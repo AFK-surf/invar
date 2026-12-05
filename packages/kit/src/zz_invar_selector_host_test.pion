@@ -3,10 +3,32 @@
 // via real host key dispatch, and that `Combobox` emits live `controls` & `active_descendant` wire ids.
 
 import "headless"
+import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
-test "kit: Selector sibling ui::Field in add_scope opens and commits via real host key dispatch" {
+fn find_wire_line_for_focus(wire : String) -> String {
+  let mut focus_id = ""
+  for raw in wire.split("\n") {
+    let line = raw.to_string()
+    if mbt_compat::str_has_prefix(line, "T\u{1F}") {
+      let mut idx = 0
+      for part in line.split("\u{1F}") {
+        if idx == 2 {
+          focus_id = part.to_string()
+          break
+        }
+        idx = idx + 1
+      }
+    } else if focus_id != "" && mbt_compat::str_has_prefix(line, "N\u{1F}\{focus_id}\u{1F}") {
+      return line
+    }
+  }
+  ""
+}
+
+test "kit: Selector sibling ui::Field in add_scope opens, puts virtual focus on the focused input, and commits" {
   let field_in = ui::Field::new(text="al")
   let empty : Option[headless::Selector[Int]] = None
   let ref_s = ui::ref_new(empty)
@@ -46,7 +68,6 @@ test "kit: Selector sibling ui::Field in add_scope opens and commits via real ho
     )
   })
   let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
-  t.set_a11y(true)
   field_in.focus()
   t.frame()
   if !s.owns_focus() {
@@ -57,19 +78,29 @@ test "kit: Selector sibling ui::Field in add_scope opens and commits via real ho
   if !s.is_open() || s.active_key() != Some(1) {
     panic("ArrowDown on scoped sibling ui::Field must open selector and land on 1")
   }
-  let wire_open1 = t.a11y_update()
   t.key(ui::key_code_down)
   t.frame()
   if s.active_key() != Some(2) {
     panic("second ArrowDown must advance active_key to 2")
   }
-  let wire_open2 = t.a11y_update()
-  if !wire_open1.contains("Combobox") || !wire_open1.contains("Listbox") || !wire_open2.contains("Combobox") {
-    panic("a11y wire must carry Combobox and Listbox updates")
+  // Enable a11y after opening so full tree captures the focused input with controls & active_descendant
+  t.set_a11y(true)
+  t.frame()
+  let wire = t.a11y_update()
+  let foc_line = find_wire_line_for_focus(wire)
+  if !foc_line.contains("\u{1F}Combobox\u{1F}") || !foc_line.contains("\u{1F}Query\u{1F}") {
+    panic("focused editable Field must expose Role::Combobox directly on the focused node, got:\n" + foc_line + "\nfull:\n" + wire)
   }
-  // Confirm active_descendant wire id changes between active=1 and active=2
-  if wire_open1 == wire_open2 {
-    panic("Combobox wire line must update when active_descendant moves from option 1 to option 2")
+  let mut parts_n = 0
+  let mut ctrl_s = ""
+  let mut act_s = ""
+  for p in foc_line.split("\u{1F}") {
+    if parts_n == 17 { ctrl_s = p.to_string() }
+    if parts_n == 18 { act_s = p.to_string() }
+    parts_n = parts_n + 1
+  }
+  if ctrl_s == "" || act_s == "" || !wire.contains("N\u{1F}\{ctrl_s}\u{1F}Listbox\u{1F}") || !wire.contains("N\u{1F}\{act_s}\u{1F}Option\u{1F}") {
+    panic("focused editable input must carry live controls & active_descendant wire ids, got ctrl=\{ctrl_s} act=\{act_s}\n" + wire)
   }
   t.key(ui::key_enter)
   t.frame()
@@ -79,27 +110,38 @@ test "kit: Selector sibling ui::Field in add_scope opens and commits via real ho
   t.dispose()
 }
 
-test "kit: Selector external sibling ui::Field outside selector node works via add_scope" {
+test "kit: external add_scope chains pre-existing on_key and stops delegating after Selector unmounts" {
+  let show_sel = signals::signal(true)
   let field_ext = ui::Field::new(text="b")
+  let pre_calls = ui::ref_new(0)
+  let open_events = ui::ref_new(0)
   let empty : Option[headless::Selector[Int]] = None
   let ref_s = ui::ref_new(empty)
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = headless::selector(
-      root,
-      fn() { "External" },
-      fn() { [1, 2] },
-      fn() { [1, 2] },
-      fn(k) { "Item \{k}" },
-      fn(sv, s) {
-        ref_s.v = Some(s)
-        let _ = s.trigger(sv, fn(v, _) {
-          let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
-        })
-      },
-      filterable=true,
-    )
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "External" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(sv, s) {
+          ref_s.v = Some(s)
+          let _ = s.trigger(sv, fn(v, _) {
+            let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
+          })
+        },
+        filterable=true,
+        on_open_change=fn(o) { if o { open_events.v = open_events.v + 1 } },
+      )
+    })
     let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
     let _ = root.box(fn(ext_group) {
+      // Pre-installed on_key that consumes Escape (returns true) and ignores ArrowDown (returns false)
+      let _ = ext_group.on_key(fn(k : view::Key) -> Bool {
+        pre_calls.v = pre_calls.v + 1
+        k.code == ui::key_escape
+      })
       s.add_scope(ext_group)
       let _ = ui::field(
         ext_group,
@@ -116,15 +158,31 @@ test "kit: Selector external sibling ui::Field outside selector node works via a
   if !s.owns_focus() {
     panic("external field must be in selector focus scope")
   }
+  // ArrowDown: pre-installed on_key returns false -> falls through to Selector and opens
   t.key(ui::key_code_down)
   t.frame()
-  if !s.is_open() || s.active_key() != Some(1) {
-    panic("ArrowDown on external add_scope ui::Field must open selector")
+  if pre_calls.v == 0 || !s.is_open() || open_events.v != 1 {
+    panic("pre-installed on_key must run first and fall through to Selector ArrowDown")
   }
+  // Escape: pre-installed on_key returns true -> keeps priority (does not close Selector)
+  t.key(ui::key_escape)
+  t.frame()
+  if !s.is_open() {
+    panic("pre-installed on_key returning true must retain priority over Selector")
+  }
+  // Close via Enter, then unmount Selector while keeping ext_group mounted
   t.key(ui::key_enter)
   t.frame()
   if s.is_open() || s.selected_keys() != [1] {
-    panic("Enter on external add_scope ui::Field must commit and close")
+    panic("Enter must commit option 1 and close")
+  }
+  show_sel.set(false)
+  t.frame()
+  let before_dead = open_events.v
+  t.key(ui::key_code_down)
+  t.frame()
+  if open_events.v != before_dead {
+    panic("unmounted Selector must not receive ArrowDown from surviving external add_scope")
   }
   t.dispose()
 }

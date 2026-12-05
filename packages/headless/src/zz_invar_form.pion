@@ -305,25 +305,27 @@ pub fn Form::validate_field(self : Form, name : String) -> Bool {
 }
 
 /// Sample registered fields once and validate every sampled value against its paired validator + optional form-level validator.
+/// Final error publication checks each sampled field's `reg_id` after ALL validators finish so a later validator
+/// unregistering or replacing an earlier field never leaves an orphan or stale error on the wrong registration.
 fn Form::validate_snapshot(self : Form) -> (Bool, Map[String, String]) {
   let snap = self.fields.copy()
   let sampled : Array[(FormFieldEntry, String)] = []
+  let sampled_regs : Map[String, Int] = Map::new()
   let vals : Map[String, String] = Map::new()
   for f in snap {
     let cur_v = signals::untracked(f.get_value)
     sampled.push((f, cur_v))
+    sampled_regs[f.name] = f.reg_id
     vals[f.name] = cur_v
   }
-  let next_errs : Map[String, String] = Map::new()
+  let raw_errs : Map[String, String] = Map::new()
   let mut ok = true
   for pair in sampled {
     let (f, cur_v) = pair
     match (f.validate)(cur_v) {
       Some(msg) if msg != "" => {
         ok = false
-        if self.is_active_registration(f.reg_id) {
-          next_errs[f.name] = msg
-        }
+        raw_errs[f.name] = msg
       }
       _ => ()
     }
@@ -335,10 +337,7 @@ fn Form::validate_snapshot(self : Form) -> (Bool, Map[String, String]) {
         match cross.get(k) {
           Some(msg) if msg != "" => {
             ok = false
-            let was_sampled = view::array_any(sampled, fn(p : (FormFieldEntry, String)) -> Bool { p.0.name == k })
-            if !was_sampled || self.has_field(k) {
-              next_errs[k] = msg
-            }
+            raw_errs[k] = msg
           }
           _ => ()
         }
@@ -346,7 +345,21 @@ fn Form::validate_snapshot(self : Form) -> (Bool, Map[String, String]) {
     }
     Option::None => ()
   }
-  self.set_errors(next_errs)
+  let final_errs : Map[String, String] = Map::new()
+  for k in raw_errs.keys() {
+    match raw_errs.get(k) {
+      Some(msg) if msg != "" =>
+        match sampled_regs.get(k) {
+          Some(orig_reg_id) =>
+            if self.is_active_registration(orig_reg_id) {
+              final_errs[k] = msg
+            }
+          Option::None => final_errs[k] = msg
+        }
+      _ => ()
+    }
+  }
+  self.set_errors(final_errs)
   (ok, vals)
 }
 

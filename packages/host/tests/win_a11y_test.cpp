@@ -42,18 +42,30 @@ static int fail(const char *msg, long detail = 0) {
   return 1;
 }
 
+static IRawElementProviderSimple *simple_of(int id) {
+  IRawElementProviderFragment *frag = fragment_of(id);
+  if (!frag) return NULL;
+  IRawElementProviderSimple *simple = NULL;
+  frag->QueryInterface(IID_PPV_ARGS(&simple));
+  frag->Release();
+  return simple;
+}
+
 int main() {
   const std::wstring sep(1, L'\x1f');
   std::wstring wire =
       L"T" + sep + L"1" + sep + L"10\n" +
       L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"400" + sep + L"300" + sep +
       sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"10,11,12,13,14\n" +
-      // 10: Combobox controlling 11 with active descendant 11
+      // 10: Combobox controlling 11 with active descendant 15
       L"N" + sep + L"10" + sep + L"Combobox" + sep + L"eE" + sep + L"0" + sep + L"0" + sep + L"120" + sep + L"30" + sep +
-      L"Country" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"100" + sep + sep + L"11" + sep + L"11\n" +
-      // 11: Listbox
+      L"Country" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"100" + sep + sep + L"11" + sep + L"15\n" +
+      // 11: Listbox holding option 15
       L"N" + sep + L"11" + sep + L"Listbox" + sep + sep + L"0" + sep + L"30" + sep + L"120" + sep + L"60" + sep +
-      L"Country" + sep + sep + sep + sep + sep + sep + sep + L"101" + sep + L"\n" +
+      L"Country" + sep + sep + sep + sep + sep + sep + sep + L"101" + sep + L"15\n" +
+      // 15: Active Option
+      L"N" + sep + L"15" + sep + L"Option" + sep + sep + L"0" + sep + L"0" + sep + L"120" + sep + L"30" + sep +
+      L"Japan" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"105" + sep + L"\n" +
       // 12: Meter with custom value text and read-only range [0, 3.5, 10]
       L"N" + sep + L"12" + sep + L"Meter" + sep + sep + L"0" + sep + L"100" + sep + L"200" + sep + L"20" + sep +
       L"Storage" + sep + L"3.5 GB free" + sep + sep + L"0" + sep + L"3.5" + sep + L"10" + sep + sep + L"102" + sep + L"\n" +
@@ -66,7 +78,7 @@ int main() {
   send_tree(wire);
 
   // 1. Meter: ValuePattern exposes custom text + RangeValuePattern is read-only & rejects SetValue
-  IRawElementProviderFragment *m_frag = fragment_of(12);
+  IRawElementProviderSimple *m_frag = simple_of(12);
   if (!m_frag) return fail("missing meter provider");
   IUnknown *val_unk = NULL;
   if (FAILED(m_frag->GetPatternProvider(UIA_ValuePatternId, &val_unk)) || !val_unk)
@@ -103,7 +115,7 @@ int main() {
   m_frag->Release();
 
   // 2. Interactive Slider: SetValue dispatches increment/decrement and rejects out-of-range
-  IRawElementProviderFragment *s_frag = fragment_of(13);
+  IRawElementProviderSimple *s_frag = simple_of(13);
   if (!s_frag) return fail("missing slider provider");
   IUnknown *srng_unk = NULL;
   if (FAILED(s_frag->GetPatternProvider(UIA_RangeValuePatternId, &srng_unk)) || !srng_unk)
@@ -123,7 +135,7 @@ int main() {
   s_frag->Release();
 
   // 3. Disabled Slider: SetValue returns UIA_E_ELEMENTNOTENABLED
-  IRawElementProviderFragment *d_frag = fragment_of(14);
+  IRawElementProviderSimple *d_frag = simple_of(14);
   if (!d_frag) return fail("missing disabled slider provider");
   IUnknown *drng_unk = NULL;
   if (FAILED(d_frag->GetPatternProvider(UIA_RangeValuePatternId, &drng_unk)) || !drng_unk)
@@ -136,7 +148,7 @@ int main() {
   d_frag->Release();
 
   // 4. Combobox: UIA_ControllerForPropertyId resolves to Listbox provider
-  IRawElementProviderFragment *c_frag = fragment_of(10);
+  IRawElementProviderSimple *c_frag = simple_of(10);
   if (!c_frag) return fail("missing combobox provider");
   VARIANT ctrl;
   VariantInit(&ctrl);
@@ -165,6 +177,19 @@ int main() {
   VariantClear(&ctrl);
   c_frag->Release();
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor)\n");
+  // 5. Active descendant: Root::GetFocus() and HasKeyboardFocus resolve to active option 15
+  focused = 10;
+  IRawElementProviderSimple *opt_frag = simple_of(15);
+  if (!opt_frag) return fail("missing option 15 provider");
+  VARIANT has_foc;
+  VariantInit(&has_foc);
+  if (FAILED(opt_frag->GetPropertyValue(UIA_HasKeyboardFocusPropertyId, &has_foc)) || has_foc.vt != VT_BOOL ||
+      has_foc.boolVal != VARIANT_TRUE)
+    return fail("active descendant option 15 must report HasKeyboardFocus=TRUE");
+  VariantClear(&has_foc);
+  opt_frag->Release();
+  if (effective_focus_id() != 15) return fail("effective_focus_id must resolve to active option 15");
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + active_descendant)\n");
   return 0;
 }

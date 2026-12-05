@@ -8229,6 +8229,21 @@ pub fn View::on_key(self : View, f : (Key) -> Bool) -> View {
 }
 
 ///|
+/// Chain an additional key handler `f` onto `self` without replacing any existing `on_key` handler:
+/// if an earlier handler was already installed, it runs first and `f` runs only when it returns `false`.
+// INVAR-EXT: non-destructive key handler chaining for composite scopes
+pub fn View::also_on_key(self : View, f : (Key) -> Bool) -> View {
+  guard self.live() is Some(n) else { return self }
+  let next : (Key) -> Bool = match n.input.on_key {
+    Some(prev) => fn(k : Key) -> Bool { if prev(k) { true } else { f(k) } }
+    Option::None => f
+  }
+  n.input_mut().on_key = Some(next)
+  n.set_key_said(n.input.key_said + 1)
+  self
+}
+
+///|
 /// A key (`code`, `mods` held) at `at`: asked of the nodes that take keys (View::on_key) that may take input now, the
 /// one drawn last first (after what holds it, after what is before it among what holds them both), each in turn till one
 /// takes it, as one event of that moment (the tree brought there first where it is in none); `above`, only what is over

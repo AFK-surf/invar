@@ -219,3 +219,46 @@ test "ui: a11y wire encodes controls and active_descendant, tracks changes, and 
   }
   t.dispose()
 }
+
+test "ui: a11y incremental pass resolves controls when target becomes semantic after controller mounted" {
+  let target_ready = signals::signal(false)
+  let target_id_ref : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let lb = root.box(fn(l : view::View) -> Unit {
+        let _ = l.says(view::Live::By(fn() -> Option[view::Said] {
+          if target_ready.get() {
+            Some(view::said(view::Role::Listbox, label="LateList"))
+          } else {
+            Option::None
+          }
+        }))
+      })
+      target_id_ref.v = Some(lb.id())
+      let _ = root.box(fn(cb : view::View) -> Unit {
+        // Static `Is` says pointing at `lb.id()` before `lb` has any semantics
+        let _ = cb.says(view::Live::Is(Some(view::said(view::Role::Combobox, label="StaticRef", controls=lb.id()))))
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.set_a11y(true)
+  t.frame(ms=16.0)
+  // Now target gains Role::Listbox without Combobox re-running `says`: incremental pass must emit controls & pass hold_a11y_whole
+  target_ready.set(true)
+  t.frame(ms=16.0)
+  let lb_wire = match target_id_ref.v { Some(id) => a11y_tree_num(id); Option::None => panic("missing lb") }
+  let wire = t.a11y_update()
+  if !wire.contains("\u{1F}\{lb_wire}\u{1F}\n") {
+    panic("incremental pass must update controls to \{lb_wire} when target becomes semantic, got:\n" + wire)
+  }
+  // And target losing semantics again must clear controls & pass hold_a11y_whole
+  target_ready.set(false)
+  t.frame(ms=16.0)
+  let wire_gone = t.a11y_update()
+  if wire_gone.contains("\u{1F}\{lb_wire}") {
+    panic("incremental pass must clear controls when target loses semantics, got:\n" + wire_gone)
+  }
+  t.dispose()
+}

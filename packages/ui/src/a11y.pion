@@ -263,12 +263,13 @@ pub struct A11yTold {
   priv mut again : Bool
   priv mut root : Array[(Int, Array[view::SaidKid])]
   priv named : mbt_compat::OrderedMap[Int, Int]
+  priv refs : mbt_compat::OrderedMap[Int, Bool]
   priv mut passes : Int
 }
 
 ///|
 fn A11yTold::new() -> A11yTold {
-  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: mbt_compat::ordered_map_new(), passes: 0 }
+  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: mbt_compat::ordered_map_new(), refs: mbt_compat::ordered_map_new(), passes: 0 }
 }
 
 /// Resolve an optional target `view::NodeId` (e.g., `controls` or `active_descendant`) to its live a11y wire id (`0` if unmounted, hidden, or modal-occluded).
@@ -551,10 +552,14 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
       told.mirror.nodes.clear()
       told.mirror.holder.clear()
       told.named.clear()
+      told.refs.clear()
     }
     return
   }
   let full = told.mirror.nodes.is_empty() || told.again || told.zoom != window_zoom_drawn.v
+  if full {
+    told.refs.clear()
+  }
   told.again = false
   told.zoom = window_zoom_drawn.v
   let nodes : Array[A11yNode] = []
@@ -573,6 +578,7 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
   let gone = told.mirror.apply(full, focus, changed)
   for k in gone {
     told.named.remove(k)
+    told.refs.remove(k)
   }
   // (the ids of the tree's nodes gone and let go: nobody's, tree_said_id)
   match view_app.v {
@@ -814,6 +820,11 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
         if e.focus && !mbt_compat::arr_iter(actions).any(fn(a) { a is view::Action::Focus }) {
           actions.push(view::Action::Focus)
         }
+        if s.controls is Some(_) || s.active_descendant is Some(_) {
+          told.refs.set(n, true)
+        } else {
+          told.refs.remove(n)
+        }
         A11yNode::{
           id: n,
           role: (s.role).to_string(),
@@ -833,7 +844,8 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           active_descendant: a11y_resolve_tree_ref(tree, s.active_descendant, old_modal),
         }
       }
-      None =>
+      None => {
+      told.refs.remove(n)
       A11yNode::{
         id: n,
         role: "ScrollArea",
@@ -852,34 +864,48 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
         controls: 0,
         active_descendant: 0,
       }
+      }
     }
     out.push(node)
   }
-  // Keep virtual-focus references (`controls` / `active_descendant`) free of dangling ids during incremental passes
-  // when a referenced target node unmounts, hides, or becomes modal-occluded without re-firing the controller's `says`.
-  if !full {
+  // Keep virtual-focus references (`controls` / `active_descendant`) synchronized in O(R) across incremental passes
+  // for BOTH target disappearance (live -> 0) and late target appearance/readability (0 -> live), scanning zero nodes
+  // on UIs with no relation-declaring controllers.
+  if !full && !told.refs.is_empty() {
     let emitted : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
     for o in out {
       emitted.set(o.id, true)
     }
-    { let __mbt_mit_ref = mbt_compat::ordered_map_iter_lazy(told.mirror.nodes); while true { match (__mbt_mit_ref.next)() { Some((k, prev)) => {
-      if (prev.controls > 0 || prev.active_descendant > 0) && !emitted.contains(k) {
-        match tree_said_ids.get(prev.widget) {
-          Some(nid) if tree.lives(nid) && tree.reads_out(nid) && tree.stack_of(nid) > old_modal =>
-            match tree.said_of(nid) {
-              Some(sd) => {
-                let next_ctrl = a11y_resolve_tree_ref(tree, sd.controls, old_modal)
-                let next_act = a11y_resolve_tree_ref(tree, sd.active_descendant, old_modal)
-                if next_ctrl != prev.controls || next_act != prev.active_descendant {
-                  out.push(A11yNode::{ ..prev, controls: next_ctrl, active_descendant: next_act })
+    let stale_refs : Array[Int] = []
+    { let __mbt_mit_ref = mbt_compat::ordered_map_iter_lazy(told.refs); while true { match (__mbt_mit_ref.next)() { Some((k, _)) => {
+      if emitted.contains(k) {
+        continue
+      }
+      match told.mirror.nodes.get(k) {
+        Some(prev) =>
+          match tree_said_ids.get(prev.widget) {
+            Some(nid) if tree.lives(nid) && tree.reads_out(nid) && tree.stack_of(nid) > old_modal =>
+              match tree.said_of(nid) {
+                Some(sd) => {
+                  if sd.controls is Option::None && sd.active_descendant is Option::None {
+                    stale_refs.push(k)
+                  }
+                  let next_ctrl = a11y_resolve_tree_ref(tree, sd.controls, old_modal)
+                  let next_act = a11y_resolve_tree_ref(tree, sd.active_descendant, old_modal)
+                  if next_ctrl != prev.controls || next_act != prev.active_descendant {
+                    out.push(A11yNode::{ ..prev, controls: next_ctrl, active_descendant: next_act })
+                  }
                 }
+                Option::None => stale_refs.push(k)
               }
-              Option::None => ()
-            }
-          _ => ()
-        }
+            _ => ()
+          }
+        Option::None => stale_refs.push(k)
       }
     }, None => break } } }
+    for k in stale_refs {
+      told.refs.remove(k)
+    }
   }
   // (the focus: a node of the tree's by the id it is read out by, else an old view's widget)
   if self.focus == 0 {

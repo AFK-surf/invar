@@ -38,13 +38,14 @@ final class A11y extends AccessibilityNodeProvider {
         float x, y, w, h;
         boolean range;
         double low, at, high;
+        int controls, activeDescendant;
         final List<Integer> kids = new ArrayList<>();
     }
 
     /**
      * Converts a 64-bit double accessibility range into a finite, distinguishable float triple `{min, current, max}`
-     * for Android `AccessibilityNodeInfo.RangeInfo`. Preserves raw floats when finite and well-resolved, and falls back
-     * to an overflow-safe normalized `[0f, 1f]` range when raw float conversion overflows or collapses distinct values.
+     * for Android `AccessibilityNodeInfo.RangeInfo`. Chooses raw vs normalized `[0f, 1f]` representation purely from
+     * the `[lo, hi]` interval (never flipping units as `at` moves across the range).
      */
     static float[] normalizedRange(double lo, double at, double hi) {
         if (!Double.isFinite(lo) || !Double.isFinite(hi)) {
@@ -54,21 +55,19 @@ final class A11y extends AccessibilityNodeProvider {
         double clampedHi = Math.max(lo, hi);
         double clampedAt = Double.isNaN(at) ? clampedLo : Math.max(clampedLo, Math.min(clampedHi, at));
         float fLo = (float) clampedLo;
-        float fAt = (float) clampedAt;
         float fHi = (float) clampedHi;
         double span = clampedHi - clampedLo;
-        boolean rawOk = Float.isFinite(fLo) && Float.isFinite(fAt) && Float.isFinite(fHi);
+        boolean rawOk = Float.isFinite(fLo) && Float.isFinite(fHi);
         if (rawOk && clampedHi > clampedLo) {
             float maxAbs = Math.max(Math.abs(fLo), Math.abs(fHi));
-            boolean precisionCollapsed = fHi <= fLo ||
-                    (Double.isFinite(span) && span > 0.0 && Math.ulp(maxAbs) >= span / 1000.0) ||
-                    (clampedAt > clampedLo && fAt <= fLo) ||
-                    (clampedAt < clampedHi && fAt >= fHi);
-            if (precisionCollapsed) {
+            if (fHi <= fLo || !Double.isFinite(span) || span <= 0.0 || Math.ulp(maxAbs) >= span / 1000.0) {
                 rawOk = false;
             }
         }
         if (rawOk) {
+            float fAt = (float) clampedAt;
+            if (fAt < fLo) fAt = fLo;
+            if (fAt > fHi) fAt = fHi;
             return new float[] { fLo, fAt, fHi };
         }
         double ratio;
@@ -234,6 +233,8 @@ final class A11y extends AccessibilityNodeProvider {
                 n.actions = f[14];
                 n.widget = Integer.parseInt(f[15]);
                 if (!f[16].isEmpty()) for (String k : f[16].split(",")) n.kids.add(Integer.parseInt(k));
+                if (f.length > 17 && !f[17].isEmpty()) n.controls = Integer.parseInt(f[17]);
+                if (f.length > 18 && !f[18].isEmpty()) n.activeDescendant = Integer.parseInt(f[18]);
                 Node was = nodes.get(n.id);
                 if (was != null) {
                     n.parent = was.parent;
@@ -431,13 +432,20 @@ final class A11y extends AccessibilityNodeProvider {
         if ((n.role.equals("Heading") || n.role.equals("ColumnHeader")) && Build.VERSION.SDK_INT >= 28) info.setHeading(true);
         if (n.role.equals("Alert")) info.setLiveRegion(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
         else if (n.role.equals("Status")) info.setLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        if (!n.value.isEmpty() && !n.role.equals("TextField") && Build.VERSION.SDK_INT >= 30) info.setStateDescription(n.value);
+        if (!n.value.isEmpty() && !n.role.equals("TextField") && Build.VERSION.SDK_INT >= 30) {
+            info.setStateDescription(n.value);
+        } else if (n.activeDescendant > 0 && Build.VERSION.SDK_INT >= 30) {
+            Node ad = nodes.get(n.activeDescendant);
+            if (ad != null && !ad.label.isEmpty()) info.setStateDescription(ad.label);
+        }
         if (!n.description.isEmpty() && Build.VERSION.SDK_INT >= 30) info.setTooltipText(n.description);
         info.setCheckable(has(n.flags, 'c'));
         info.setChecked(has(n.flags, 'C'));
         info.setSelected(has(n.flags, 's'));
         info.setEnabled(!has(n.flags, 'd'));
-        info.setFocused(inputFocus == id);
+        Node foc = nodes.get(inputFocus);
+        boolean activeFocused = foc != null && foc.activeDescendant == id;
+        info.setFocused(inputFocus == id || activeFocused);
         if (n.range) {
             float[] r = normalizedRange(n.low, n.at, n.high);
             info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(

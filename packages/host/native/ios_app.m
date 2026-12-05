@@ -2647,7 +2647,7 @@ int32_t mb_host_keyboard(void) {
 // though one read them, walked and pressed through as VoiceOver would (a11y_selfcheck).
 
 @interface MBA11yNode : NSObject
-@property(nonatomic) int nid, parent, widget;
+@property(nonatomic) int nid, parent, widget, controls, activeDescendant;
 @property(nonatomic, copy) NSString *role, *flags, *label, *value, *help, *actions;
 @property(nonatomic) CGRect rel;
 @property(nonatomic) BOOL range;
@@ -2770,6 +2770,10 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   MBA11yNode *n = self.node;
   if (!n) return nil;
   if (n.value.length) return n.value;
+  if (n.activeDescendant > 0) {
+    MBA11yNode *ad = a11y_nodes[@(n.activeDescendant)];
+    if (ad && ad.label.length) return ad.label;
+  }
   if (n.range && n.high > n.low) return [NSString stringWithFormat:@"%.0f%%", (n.at - n.low) / (n.high - n.low) * 100.0];
   return nil;
 }
@@ -2986,6 +2990,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     n.kids = [NSMutableArray array];
     if (f[16].length)
       for (NSString *k in [f[16] componentsSeparatedByString:@","]) [n.kids addObject:@(k.intValue)];
+    n.controls = f.count > 17 ? f[17].intValue : 0;
+    n.activeDescendant = f.count > 18 ? f[18].intValue : 0;
     MBA11yNode *o = a11y_nodes[@(n.nid)];
     if (o) {
       n.parent = o.parent;
@@ -2993,7 +2999,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
         if (![n.kids containsObject:k]) [let_go addObject:k];
       if (![o.kids isEqualToArray:n.kids]) shape = YES;
       if (![o.label isEqualToString:n.label] || ![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] ||
-          o.at != n.at)
+          o.at != n.at || o.controls != n.controls || o.activeDescendant != n.activeDescendant)
         changed = YES;
     } else {
       shape = YES;

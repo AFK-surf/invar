@@ -261,6 +261,30 @@ pub fn said(role : Role, label? : String, description? : String, value? : String
 }
 
 ///|
+/// Virtual-focus combobox semantics lent down to an enclosed editable `TextField` (e.g. `ui::field` inside a
+/// `headless::Selector` scope) so the actual focused input carries `Role::Combobox`, `expanded`, `controls`,
+/// and `active_descendant`.
+// INVAR-EXT: editable combobox virtual-focus context channel between headless and ui::field
+pub struct ComboboxScope {
+  pub active : () -> Bool
+  pub expanded : () -> Bool
+  pub controls : () -> Option[NodeId]
+  pub active_descendant : () -> Option[NodeId]
+}
+
+let combobox_scope_key : Lent[ComboboxScope] = Lent::new()
+
+/// Lend `cb` to descendants of `self` so an enclosed editable `TextField` adopts combobox virtual focus.
+pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> View {
+  self.lends(combobox_scope_key, cb)
+}
+
+/// Read the nearest enclosing `ComboboxScope`, if any.
+pub fn View::combobox_scope(self : View) -> Option[ComboboxScope] {
+  self.lent(combobox_scope_key)
+}
+
+///|
 /// A node of the window's tree as it is read out (Tree::said_order): which, what it said (None: it said nothing, a node
 /// hosting an old view, read out as its own say), whether it hosts one, whether it takes input now (a modal layer over
 /// it says not: Tree::allows), whether its presses are off (View::presses: disabled, read out so), where it is drawn

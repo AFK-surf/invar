@@ -659,3 +659,95 @@ test "Selector: multi-select single toggle scales linearly rather than quadratic
   fms_assert(c400 < 2000, "400-option toggle must stay linear (got \{c400})")
   fms_assert(c400 <= c200 * 2 + 32, "400-option toggle must scale <= 2x of 200 (200=\{c200}, 400=\{c400}, 100=\{c100})")
 }
+
+// ── R3 regression tests: cross-validator unregister/remount reg_id checks + controlled multi-select O(N) scaling ──
+
+test "Form: later validator unregistering or replacing earlier field never leaves orphan or stale error" {
+  let form_ref : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let _tree = fms_tree(fn(root : view::View) {
+    let _ = form(root, fn() { "Cascade" }, fn(_vals) { () }, fn(_fv, f) {
+      form_ref.v = Some(f)
+      let _ = f.register_field("a", fn() { "bad" }, validate=fn(_v) { Some("err-a") })
+      let _ = f.register_field("b", fn() { "ok" }, validate=fn(_v) {
+        f.unregister_field("a")
+        Option::None
+      })
+    })
+  })
+  let f = match form_ref.v { Some(x) => x; Option::None => panic("missing form") }
+  fms_assert(!f.validate(), "validation fails because a was invalid")
+  fms_assert(!f.has_field("a") && !f.has_errors(), "a unregistered by later validator must not retain error")
+
+  // Form-level validator replacing field c with a fresh registration must not leak old snapshot error onto new reg
+  let form_ref2 : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let _tree2 = fms_tree(fn(root : view::View) {
+    let _ = form(
+      root,
+      fn() { "Replace" },
+      fn(_vals) { () },
+      fn(_fv, f2) {
+        form_ref2.v = Some(f2)
+        let _ = f2.register_field("c", fn() { "old" }, validate=fn(_v) { Some("old-err") })
+      },
+      validate_form=fn(_vals) {
+        match form_ref2.v {
+          Some(f2) => {
+            let _ = f2.register_field("c", fn() { "fresh" })
+          }
+          Option::None => ()
+        }
+        let m : Map[String, String] = Map::new()
+        m["c"] = "stale-cross-err"
+        m
+      },
+    )
+  })
+  let f2 = match form_ref2.v { Some(x) => x; Option::None => panic("missing form2") }
+  fms_assert(!f2.validate(), "validation returns false for stale snapshot")
+  fms_assert(f2.has_field("c") && f2.error_of("c") == "", "re-registered field c must not receive stale snapshot error")
+}
+
+fn fms_controlled_multi_choose_cost(n : Int) -> Int {
+  let all : Array[FmsCountKey] = []
+  let chosen : Array[FmsCountKey] = []
+  for i = 0; i < n; i = i + 1 {
+    let k = FmsCountKey::{ id: i }
+    all.push(k)
+    if i < n / 2 {
+      chosen.push(k)
+    }
+  }
+  let sel_sig = signals::signal(chosen)
+  let sel_ref : mbt_compat::Ref[Option[Selector[FmsCountKey]]] = mbt_compat::ref_new(Option::None)
+  let tree = fms_tree(fn(root : view::View) {
+    let _ = selector(
+      root,
+      fn() { "ControlledMany" },
+      fn() { all },
+      fn() { all },
+      fn(k) { "\{k.id}" },
+      fn(sv, s) {
+        sel_ref.v = Some(s)
+        for k in all {
+          let _ = s.option(sv, k, fn() { "x" }, fn(_v, _a, _sel) { () })
+        }
+      },
+      multiple=true,
+      selected_by=fn() { sel_sig.get() },
+      on_selection_change=fn(next) { sel_sig.set(next) },
+    )
+  })
+  let s = match sel_ref.v { Some(x) => x; Option::None => panic("missing selector") }
+  fms_key_cmp_count.v = 0
+  s.choose(all[n - 1])
+  fms_step(tree)
+  fms_key_cmp_count.v
+}
+
+test "Selector: controlled multi-select single toggle scales linearly rather than quadratically" {
+  let c100 = fms_controlled_multi_choose_cost(100)
+  let c200 = fms_controlled_multi_choose_cost(200)
+  let c400 = fms_controlled_multi_choose_cost(400)
+  fms_assert(c400 < 2500, "400-option controlled toggle must stay linear (got \{c400})")
+  fms_assert(c400 <= c200 * 2 + 64, "400-option controlled toggle must scale <= 2x of 200 (100=\{c100}, 200=\{c200}, 400=\{c400})")
+}

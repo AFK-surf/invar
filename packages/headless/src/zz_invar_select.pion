@@ -77,6 +77,7 @@ pub struct Selector[K] {
   priv scope_nodes : Array[view::View]
   priv scope_rev : signals::Signal[Int]
   priv press_count : signals::Signal[Int]
+  priv alive_sig : signals::Signal[Bool]
   priv ta_buf : mbt_compat::Ref[String]
   priv ta_at : mbt_compat::Ref[Double]
   priv ta_window_ms : Double
@@ -197,6 +198,86 @@ fn Selector::clear_selected_cells[K](self : Selector[K]) -> Unit {
   })
 }
 
+/// Sync mounted option `selected_cell` signals from `prev -> cur` in linear O(|prev| + |cur| + |options|)
+/// for single-key add/remove/replace updates (the common controlled multi-select path), falling back cleanly
+/// to full sync for arbitrary bulk reshuffles.
+fn Selector::sync_selected_diff[K : Eq](self : Selector[K], prev : Array[K], cur : Array[K]) -> Unit {
+  let pn = prev.length()
+  let cn = cur.length()
+  if cn == 0 {
+    self.clear_selected_cells()
+    return
+  }
+  if cn == 1 {
+    self.sync_selected_single(cur[0])
+    return
+  }
+  if cn == pn + 1 {
+    let mut i = 0
+    while i < pn && prev[i] == cur[i] {
+      i = i + 1
+    }
+    let added = cur[i]
+    let mut j = i
+    while j < pn && prev[j] == cur[j + 1] {
+      j = j + 1
+    }
+    if j == pn {
+      self.sync_selected_key(added, true)
+      return
+    }
+  } else if pn == cn + 1 {
+    let mut i = 0
+    while i < cn && prev[i] == cur[i] {
+      i = i + 1
+    }
+    let removed = prev[i]
+    let mut j = i
+    while j < cn && prev[j + 1] == cur[j] {
+      j = j + 1
+    }
+    if j == cn {
+      if !view::array_any(cur, fn(k : K) -> Bool { k == removed }) {
+        self.sync_selected_key(removed, false)
+      }
+      return
+    }
+  } else if pn == cn {
+    let mut i = 0
+    while i < pn && prev[i] == cur[i] {
+      i = i + 1
+    }
+    if i < pn {
+      let mut j = i + 1
+      while j < pn && prev[j] == cur[j] {
+        j = j + 1
+      }
+      if j == pn {
+        let old_k = prev[i]
+        let new_k = cur[i]
+        signals::batch(fn() {
+          let keep_old = view::array_any(cur, fn(k : K) -> Bool { k == old_k })
+          for e in self.option_nodes {
+            if e.key == new_k {
+              if !e.selected_cell.untracked() {
+                e.selected_cell.set(true)
+              }
+            } else if !keep_old && e.key == old_k {
+              if e.selected_cell.untracked() {
+                e.selected_cell.set(false)
+              }
+            }
+          }
+        })
+        return
+      }
+    } else {
+      return
+    }
+  }
+  self.sync_selected_cells(cur)
+}
+
 /// The chosen keys (returned as a fresh copy: mutating it never mutates the selector's internal state).
 pub fn Selector::selected_keys[K](self : Selector[K]) -> Array[K] {
   match self.selected_by {
@@ -237,13 +318,8 @@ pub fn Selector::owns_focus[K](self : Selector[K]) -> Bool {
   signals::untracked(fn() -> Bool { self.focus_in_scope() })
 }
 
-/// Register an additional view node (e.g., ComboBox input group or Autocomplete trigger/filter)
-/// into this selector's focus scope. Ignores dead nodes or nodes from another tree.
-/// When `v` lives outside `Selector::node` (e.g., a sibling or portaled container) and has no `on_key`
-/// of its own, attaches keyboard forwarding scoped to `v.focus_within()` so focused `ui::Field` inputs
-/// receive ancestor-scoped key dispatch cleanly without duplicate handling.
-pub fn Selector::add_scope[K : Eq](self : Selector[K], v : view::View) -> Unit {
-  if !v.alive() || !physical_equal(v.tree, self.node.tree) {
+fn Selector::add_scope_inner[K : Eq](self : Selector[K], v : view::View, lend_combobox : Bool) -> Unit {
+  if !self.alive_sig.untracked() || !self.node.alive() || !v.alive() || !physical_equal(v.tree, self.node.tree) {
     return
   }
   if view::array_any(self.scope_nodes, fn(n : view::View) -> Bool { n.id() == v.id() }) {
@@ -251,9 +327,17 @@ pub fn Selector::add_scope[K : Eq](self : Selector[K], v : view::View) -> Unit {
   }
   self.scope_nodes.push(v)
   self.scope_rev.set(self.scope_rev.untracked() + 1)
-  if !self.node.tree.holds(self.node.id(), v.id()) && !v.tree.has_on_key(v.id()) {
-    let _ = v.on_key(fn(k : view::Key) -> Bool {
-      if !v.alive() || !signals::untracked(fn() -> Bool { v.focus_within() }) {
+  if lend_combobox {
+    let _ = v.lends_combobox_scope(view::ComboboxScope::{
+      active: fn() -> Bool { self.alive_sig.get() && self.node.alive() },
+      expanded: fn() -> Bool { self.is_open() },
+      controls: fn() -> Option[view::NodeId] { self.controls_id() },
+      active_descendant: fn() -> Option[view::NodeId] { self.active_descendant_id() },
+    })
+  }
+  if !self.node.tree.holds(self.node.id(), v.id()) {
+    let _ = v.also_on_key(fn(k : view::Key) -> Bool {
+      if !self.alive_sig.untracked() || !self.node.alive() || !v.alive() || !signals::untracked(fn() -> Bool { v.focus_within() }) {
         return false
       }
       self.handle_key(k, v.cause_at())
@@ -263,6 +347,16 @@ pub fn Selector::add_scope[K : Eq](self : Selector[K], v : view::View) -> Unit {
     view::array_retain(self.scope_nodes, fn(n : view::View) -> Bool { n.id() != v.id() })
     self.scope_rev.set(self.scope_rev.untracked() + 1)
   })
+}
+
+/// Register an additional view node (e.g., ComboBox input group or Autocomplete trigger/filter)
+/// into this selector's focus scope. Ignores dead nodes or nodes from another tree.
+/// Chains keyboard forwarding onto external scope containers without overriding existing handlers
+/// (and disables forwarding when the selector unmounts), and lends `view::ComboboxScope` so an
+/// enclosed editable `ui::field` exposes `Role::Combobox` + `controls` + `active_descendant`
+/// directly on the focused input element.
+pub fn Selector::add_scope[K : Eq](self : Selector[K], v : view::View) -> Unit {
+  self.add_scope_inner(v, self.filterable)
 }
 
 /// Guard a pressable node inside this selector's scope so pointer-down on it does not
@@ -642,7 +736,7 @@ let select_page_step : Int = 10
 
 /// Handle keyboard events on the trigger/input node (preserving keyboard focus on trigger/input).
 pub fn Selector::handle_key[K : Eq](self : Selector[K], k : view::Key, now : Double) -> Bool {
-  if signals::untracked(self.off) || signals::untracked(self.composing) {
+  if !self.alive_sig.untracked() || !self.node.alive() || signals::untracked(self.off) || signals::untracked(self.composing) {
     return false
   }
   let open = self.is_open_now()
@@ -779,15 +873,20 @@ pub fn selector[K : Eq](
       scope_nodes: [],
       scope_rev: signals::signal(0),
       press_count: signals::signal(0),
+      alive_sig: signals::signal(true),
       ta_buf: mbt_compat::ref_new(""),
       ta_at: mbt_compat::ref_new(-10000.0),
       ta_window_ms: 500.0,
     }
+    let _ = v.owns(fn() {
+      sel.alive_sig.set(false)
+    })
     look(v, sel)
-    // Attach keyboard dispatch on the selector container so both trigger and any descendant
-    // `ui::Field` registered via `add_scope` receive ancestor-scoped (`within=held`) host key events.
-    let _ = v.on_key(fn(k : view::Key) -> Bool {
-      if !signals::untracked(fn() -> Bool { v.focus_within() }) || !sel.owns_focus() {
+    // Chain keyboard dispatch on the selector container so both trigger and any descendant
+    // `ui::Field` registered via `add_scope` receive ancestor-scoped (`within=held`) host key events
+    // without clobbering any key handler installed by `look`.
+    let _ = v.also_on_key(fn(k : view::Key) -> Bool {
+      if !sel.alive_sig.untracked() || !v.alive() || !signals::untracked(fn() -> Bool { v.focus_within() }) || !sel.owns_focus() {
         return false
       }
       sel.handle_key(k, v.cause_at())
@@ -806,13 +905,17 @@ pub fn selector[K : Eq](
       }
       Option::None => ()
     }
-    // Controlled selected_by: keep per-option selected_cell signals synced with O(1) fanout.
+    // Controlled selected_by: keep per-option selected_cell signals synced in O(N) on single-item toggles.
     match selected_by {
       Some(sg) => {
+        let prev_sel : mbt_compat::Ref[Array[K]] = mbt_compat::ref_new(signals::untracked(sg).copy())
         v.reacts_by(
           fn() -> Array[K] { sg().copy() },
           fn(a : Array[K], b : Array[K]) -> Bool { select_key_array_eq(a, b) },
-          fn(cur : Array[K]) -> Unit { sel.sync_selected_cells(cur) },
+          fn(cur : Array[K]) -> Unit {
+            sel.sync_selected_diff(prev_sel.v, cur)
+            prev_sel.v = cur.copy()
+          },
           at_start=false,
         )
       }
@@ -966,7 +1069,7 @@ pub fn Selector::listbox[K : Eq](
   let setup = fn(v : view::View) {
     if v.alive() && physical_equal(v.tree, self.node.tree) {
       self.listbox_id.set(Some(v.id()))
-      self.add_scope(v)
+      self.add_scope_inner(v, false)
       let _ = v.owns(fn() {
         if select_same_node_id_opt(self.listbox_id.untracked(), Some(v.id())) {
           self.listbox_id.set(Option::None)
