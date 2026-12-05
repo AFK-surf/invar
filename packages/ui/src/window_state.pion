@@ -15,6 +15,18 @@ import "signals"
 let window_state_sigs : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
 
 ///|
+/// How many times the windows of the run changed (one opened beside the first, one closed): read by what goes through
+/// them (window_focused_id, a window's fallback to the app's), so a window opened or closed is met as it is.
+// kept across runs: only counts
+let windows_set_rev : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+
+///|
+/// A window of the run opened or closed (window_slots.pion): what goes through the windows told.
+fn windows_set_changed() -> Unit {
+  windows_set_rev.set(signals::untracked(fn() { windows_set_rev.get() }) + 1)
+}
+
+///|
 fn window_state_sig(wid : Int) -> signals::Signal[Int] {
   match window_state_sigs.get(wid) {
     Some(s) => s
@@ -29,7 +41,7 @@ fn window_state_sig(wid : Int) -> signals::Signal[Int] {
 ///|
 /// Whether `wid` is a window of the run now: the first, or one open beside it.
 fn window_of_run(wid : Int) -> Bool {
-  wid == 0 || windows_beside.contains(wid)
+  wid == 0 || (windows_set_rev.get() >= 0 && windows_beside.contains(wid))
 }
 
 ///|
@@ -87,6 +99,7 @@ pub fn window_focused_of(wid : Int) -> Bool {
 /// The window of the run in front now (window_focused_of), by its id: -1 where none is (the app behind another, every
 /// window of it minimized or hidden). Read again as focus moves from one window to another.
 pub fn window_focused_id() -> Int {
+  let _ = windows_set_rev.get()
   if window_focused_of(0) {
     return 0
   }

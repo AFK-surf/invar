@@ -434,6 +434,7 @@ fn build_secondary_tree_here(
       dispose_secondary_window_runtime()
       window_live_gen.remove(wid)
       windows_beside.remove(wid)
+      windows_set_changed()
       window_slots.remove(wid)
     }
     if !closed_during_open.v {
@@ -922,6 +923,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     window_closing_gen[wid] = live_gen
   }
   windows_beside.remove(wid)
+  windows_set_changed()
   match window_opening_closed.get(wid) {
     Some(arr) => {
       if live_gen > 0 {

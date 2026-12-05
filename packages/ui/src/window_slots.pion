@@ -135,6 +135,7 @@ fn window_open_register(open_arg : String, shows : String, caller : String) -> I
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
   windows_beside.set(wid, shows)
+  windows_set_changed()
   wid
 }
 
@@ -374,6 +375,7 @@ fn window_gone(wid : Int) -> Unit {
     None => ()
   }
   windows_beside.remove(wid)
+  windows_set_changed()
   window_trees.remove(wid)
   window_key_up_by_win.remove(wid)
   snapshot_clear_window(wid)

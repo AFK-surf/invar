@@ -1,8 +1,9 @@
+import "collections"
 import "hostapi"
 import "signals"
 import "view"
 
-// Phase 2A multi-window: each window's own shown / in-front state (window_state.pion), the menu's key window
+// Multi-window: each window's own shown / in-front state (window_state.pion), the menu's key window
 // (menu_window_id), the first window hidden and brought back with the windows beside it going on (Tester's
 // close_first_window, reopen_app), and timers (at_moment) of every window of the run coming while the others draw.
 
@@ -196,5 +197,21 @@ test "at_moment of every window comes while the others draw: the first's timer w
   debug_assert(fired.contains("beside"), "the window beside's timer came, got \{fired.join(",")}")
   debug_assert(fired.contains("first"), "the first's timer came with a window beside open, got \{fired.join(",")}")
   window_close_here(w1)
+  t.dispose()
+}
+
+test "window state: the window in front read again as a window opens and takes the front" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::By(fn() { "focused \{window_focused_id()}" }))
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { let _ = root.words(view::Live::Is("beside")) } })
+  t.set_window_state(0, true, false)
+  debug_assert(t.find("focused -1") is Some(_), "the app behind: none in front")
+  let w2 = window_open_here("beside")
+  t.set_window_state(w2, true, true)
+  debug_assert(t.find("focused \{w2}") is Some(_), "the new window in front, read again")
+  window_close_here(w2)
+  t.run_for(100.0)
+  debug_assert(t.find("focused -1") is Some(_), "closed: none in front, id=\{window_focused_id()} beside=\{windows_open_here().length()} words=\{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}")
   t.dispose()
 }

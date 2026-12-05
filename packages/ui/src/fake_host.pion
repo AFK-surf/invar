@@ -2218,6 +2218,13 @@ fn FakeHost::window_set_title(self : FakeHost, wid : Int, title : String) -> Uni
 ///|
 /// A window of the run to the front, while it is open (Tester::close_window_beside), kept.
 fn FakeHost::window_front_id(self : FakeHost, wid : Int) -> Bool {
+  // (the first brought back where the app hid it, as a desktop's host does: bring_back)
+  if wid == 0 {
+    if self.window_states.get(0) is Some(b) && (b & 1) == 0 {
+      self.window_shown_by_app(0, true)
+    }
+    return true
+  }
   let open = wid > 0 && wid <= self.window_ids && !self.window_ids_closed.contains(wid)
   if open {
     self.window_ids_fronted.push(wid)

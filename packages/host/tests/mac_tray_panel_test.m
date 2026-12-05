@@ -299,6 +299,7 @@ static int failed;
     }                                                                 \
   } while (0)
 
+static void pump_until(BOOL (^cond)(void), double timeoutSec);
 static int state_cb_calls, state_cb_last = -1;
 static void count_state(int32_t st) {
   state_cb_calls++;
@@ -310,7 +311,7 @@ static void frame_asks_wake(double w, double h, double scale, double t) {
   mb_host_wake_after(9000);
 }
 
-// 8. Phase 2A multi-window: each window's own wake kept while another's frame draws (the first's at_moment never lost
+// 8. Multi-window: each window's own wake kept while another's frame draws (the first's at_moment never lost
 // to a window beside it), each window's state told apart (op 8, tell_state told as focus moves between windows), a
 // menu's item said with the key window's id, the first window brought back (Dock, bring_back) no longer hidden.
 static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
@@ -356,6 +357,24 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
   // (met: every window's let go of, each frame asking its own again)
   wake_met();
   CHECK(wake_for == -1 && v0.wakeFor == -1 && v5.wakeFor == -1);
+  // (a later wake of one window's, never the earliest as it was asked, armed as it becomes the run's: the window
+  // whose wake was earlier drawing without it)
+  the_view = v5;
+  mb_host_wake_after(50);
+  double at5 = v5.wakeFor;
+  CHECK(wake_armed_for == at5);
+  the_view = v0;
+  mb_host_wake_after(200);
+  double at0b = v0.wakeFor;
+  CHECK(wake_for == at5 && wake_armed_for == at5);
+  the_view = v5;
+  [v5 drawFrameHere];
+  CHECK(wake_for == at0b);
+  CHECK(wake_armed_for == at0b);
+  // (its dispatch comes: the links woken for it, nothing left armed)
+  pump_until(^BOOL { return wake_armed_for < 0; }, 1.0);
+  CHECK(wake_armed_for < 0);
+  wake_met();
   mb_cb.frame = saved_frame;
   the_view = saved_view;
 

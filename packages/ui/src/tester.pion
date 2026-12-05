@@ -3506,6 +3506,9 @@ pub fn Tester::drawn_image_rounds(self : Tester) -> Array[((Double, Double, Doub
 pub fn Tester::app_state(self : Tester, visible : Bool, focused : Bool, awake? : Bool) -> Unit {
   let awake = awake.unwrap_or(false)
 
+  // (the app's as a whole said: what was said of each window before stands no more, each as the app is)
+  self.fake.window_states.clear()
+  self.fake.window_state_owed = false
   on_app_state((if visible { 1 } else { 0 }) | (if focused { 2 } else { 0 }) | (if awake { 4 } else { 0 }))
   self.draw()
 }

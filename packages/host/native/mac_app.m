@@ -629,6 +629,7 @@ static double wake_for = -1, building_for = -1, link_period = 1000.0 / 60.0;
 // (the run's wake as each window asks it, and met: below, with mb_host_wake_after)
 static void wake_recount(void);
 static void wake_met(void);
+static void wake_arm(double at);
 // How many frames a second what moves on by the clock needs, as the last frame said it (mb_host_frames_paced; 0: the
 // display's every frame, as anything that asks for a frame has), and what the display link was last told of it.
 static double paced_hz, link_hz = -1;
@@ -874,6 +875,8 @@ static double record_t0 = -1;
   building_for = settle ? -1 : mb_now_ms();
   mb_cb.frame(s.width, s.height, scale, settle ? settle_clock : building_for);
   building_for = -1;
+  // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet)
+  if (!settle && wake_for >= 0) wake_arm(wake_for);
   [CATransaction commit];
   in_app_frame = NO;
   window_shown_now();
@@ -3917,8 +3920,11 @@ static void wake_view_link(MBView *v) {
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
   if (v.linkAskedAt > 0 && now - v.linkAskedAt > 0.25 && !in_app_frame && v.window.isVisible &&
       (v.wid > 0 || window_seen || looked_at_run())) {
+    // (every window's wake let go of with it: each window draws its frame for it, and says its own again)
     wake_met();
-    [v requestFrame];
+    if (win_slots.count < 2) [v requestFrame];
+    else
+      for (NSNumber *k in win_slots) [win_slots[k].view requestFrame];
     return;
   }
   if (v.linkAskedAt <= 0) v.linkAskedAt = now;
@@ -3941,13 +3947,18 @@ static void wake_recount(void) {
 
 // The run's wake met (or let go of, the display asleep): every window's let go of with it, each window's frame, which
 // it asks for, saying its own again.
+// The time a dispatch is armed for (wake_arm: the latest armed; -1 none): what the run's wake is armed at already.
+static double wake_armed_for = -1;
+
 static void wake_met(void) {
   wake_for = -1;
+  wake_armed_for = -1;
   if (the_view) the_view.wakeFor = -1;
   for (NSNumber *k in win_slots) win_slots[k].view.wakeFor = -1;
 }
 
 static void wake_after_due(double at) {
+  if (wake_armed_for == at) wake_armed_for = -1;
   // (a wake asked later since, or met already: not this one's)
   if (wake_for != at) return;
   if (sleep_holds_links()) {
@@ -3986,6 +3997,15 @@ void mb_host_wake_after(double ms) {
   if (v && (v.wakeFor < 0 || at < v.wakeFor)) v.wakeFor = at;
   if (wake_for >= 0 && wake_for <= at) return;
   wake_for = at;
+  wake_arm(at);
+}
+
+// The run's wake at `at` armed: the link woken a little before it (two display frames), unless a dispatch is armed
+// for that time already. A wake of one window's that was not the earliest is armed as it becomes the run's
+// (wake_recount, as the window whose wake was earlier draws without it: drawFrameHere), never lost for want of one.
+static void wake_arm(double at) {
+  if (at < 0 || at == wake_armed_for) return;
+  wake_armed_for = at;
   double lead = at - mb_now_ms() - 2.0 * link_period;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(lead, 0) * 1e6)), dispatch_get_main_queue(), ^{
     wake_after_due(at);

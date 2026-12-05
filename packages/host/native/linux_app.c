@@ -1105,13 +1105,13 @@ static void app_state(void) {
   GtkWidget *first = win_slots[0].win;
   if (!state_cb || !first) return;
   // (shown: any window of the run's, the first put away and another open among them)
-  int shown = 0;
-  for (int k = 0; k < MB_WINS && !shown; k++)
-    if (win_slots[k].win && gtk_widget_get_mapped(win_slots[k].win)) shown = 1;
-  // (in front: any window of the run's, a window beside the first among them)
-  int front = 0;
-  for (int k = 0; k < MB_WINS && shown; k++)
-    if (win_slots[k].win && gtk_window_is_active(GTK_WINDOW(win_slots[k].win))) front = 1;
+  // (each as win_state_bits has it: mapped and not minimized, as the Mac's and Windows' say a window is shown)
+  int shown = 0, front = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    int b = win_slots[k].win ? win_state_bits(win_slots[k].win) : 0;
+    if (b & 1) shown = 1;
+    if (b & 2) front = 1;
+  }
   // (told only as it changes: the same said again tells the app nothing, and draws nothing)
   static int told = -1;
   static unsigned long long told_each = ~0ull;
