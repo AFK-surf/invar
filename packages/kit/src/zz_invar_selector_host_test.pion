@@ -420,9 +420,11 @@ test "kit: mounting/unmounting scoped Selector wakes 0 of 400 unrelated ui::Fiel
         filterable=true,
       )
     })
-  })
+  }, fanout_limit=0)
+  // Initial 400-field build establishes a11y subscriptions once; enforce fanout limit 64 for scope mount/unmount.
   t.set_a11y(true)
   t.frame()
+  signals::set_fanout_limit(64)
   unrelated_runs.v = 0
   scoped_runs.v = 0
   show_sel.set(true)

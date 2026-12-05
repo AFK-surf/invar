@@ -10796,7 +10796,7 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   self.tree.parked_slots.set(v.at, self.at)
   self.tree.bump_slot_order_rev(self.at)
   self.tree.bump_parent_rev(v.at, v.gen)
-  self.tree.combobox_scope_bump_subtree(v.at)
+  self.tree.combobox_scope_bump(v.at)
   self.tree.marked_up(self.at, true, true, false, false, true)
   self.tree.order_marked_in(self.at)
   self.tree.said_marked(self.at, holds=true)
@@ -11277,7 +11277,7 @@ fn View::take_in(self : View, v : View) -> Unit {
   }
   self.tree.bump_slot_order_rev(self.at)
   self.tree.finish_take_in_context_origins(cyclic_origins, v.at, v.gen)
-  self.tree.combobox_scope_bump_subtree(v.at)
+  self.tree.combobox_scope_bump(v.at)
   if m.inputs_in != 0 {
     self.tree.inputs_count(self.at, m.inputs_in)
   }
