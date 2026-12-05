@@ -63,7 +63,7 @@ test "node parts: saying the default makes nothing, saying otherwise makes only 
   t.dispose()
 }
 
-test "node parts: a slot made again reads as made anew, keeps its life part and shares again" {
+test "node parts: a slot made again reads as made anew, with shared parts" {
   let shown = signals::signal(true)
   let first : Array[NodeId] = []
   let again : Array[NodeId] = []
@@ -212,4 +212,51 @@ test "node parts: many lives of a slot in any order read as made anew each time"
     debug_assert(shared_defaults_untouched(), "nothing shared written in round \{round}")
   }
   t.dispose()
+}
+
+test "node parts: teardown detaches callbacks before reentry and releases every part before slot reuse" {
+  let held : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    held.push(root.box(fn(body : View) {
+      held.push(body)
+      let _ = body.words(Is("old")).on_press(fn() { () }).offset(Is((4.0, 8.0)))
+      let _ = body.box(fn(child : View) { let _ = child.words(Is("child")) })
+    }))
+    held.push(root.box(fn(other : View) { let _ = other.words(Is("other")) }))
+  })
+  let v = held[0]
+  let sibling = held[2]
+  let id = v.id()
+  let n = t.nodes[id.at]
+  let flex_before = n.flex
+  n.motion_mut().moved = (4.0, 8.0)
+  let callbacks : Array[Int] = []
+  let _ = sibling.owns(fn() { callbacks.push(2) })
+  let _ = v.owns(fn() {
+    debug_assert(!v.alive() && physical_equal(n.life, no_node_life), "old lifecycle lists are already detached")
+    debug_assert(!t.free.contains(id.at), "an active drop callback cannot recycle its own slot")
+    v.let_go()
+    t.root().drop(sibling)
+    callbacks.push(3)
+  })
+  n.life_mut().props.push((0, fn() {
+    debug_assert(physical_equal(n.life, no_node_life), "property teardown cannot see old callbacks")
+    callbacks.push(1)
+  }))
+  for _ in 0..<2 { t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false }) }
+  debug_assert(n.content is Some(_) && n.look.owned && n.motion.owned && n.input.owned, "old slot owns every part")
+  t.root().drop(v)
+  debug_assert(callbacks == [1, 2, 3], "property and drop callbacks run once in order under reentry")
+  debug_assert(!n.live && physical_equal(n.look, default_look) && physical_equal(n.input, no_node_input), "look and input detached")
+  debug_assert(physical_equal(n.motion, no_node_motion) && physical_equal(n.life, no_node_life), "motion and life detached")
+  debug_assert(physical_equal(n.kids_raw, no_kids) && physical_equal(n.flex, dead_flex_node), "children and flex released")
+  debug_assert(n.content is None && (n.draw_flags & content_flags) == 0, "cache and admission state cleared")
+  debug_assert(flex_before.children.is_empty() && flex_before.measure is None, "old layout references severed")
+  let next = t.root().box(fn(box : View) { let _ = box.width(Is(Some(16.0))) })
+  debug_assert(next.at == id.at && next.gen != id.gen && !v.alive(), "same slot, new generation")
+  debug_assert(!physical_equal(n.flex, flex_before) && !physical_equal(n.flex, dead_flex_node), "fresh independent flex box")
+  debug_assert(physical_equal(n.life, no_node_life) && n.content is None, "reuse starts without old data")
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.dispose()
+  debug_assert(shared_defaults_untouched(), "reentry and reuse never mutate the shared defaults")
 }

@@ -96,12 +96,14 @@ fn Tree::laid_with_comes_at(self : Tree, target : flex::Node, coming : Array[(In
   if bind {
     self.bound_at(t)
   }
+  guard self.nodes[0].live else { return target.height }
   for c in coming {
     let (k, was) = c
     let m = self.nodes[k]
+    if !m.live { continue }
     m.flex.style.come_mut().come_now = if back { was } else { t }
     let mut j = k
-    while j >= 0 {
+    while j >= 0 && self.nodes[j].live {
       self.nodes[j].flex.dirty = true
       j = self.nodes[j].parent
     }

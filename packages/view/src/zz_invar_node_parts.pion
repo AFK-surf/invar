@@ -1,3 +1,4 @@
+import "flex"
 import "mbt_compat"
 
 // INVAR-EXT: what a node holds past what every node reads, shared until it is its own.
@@ -11,9 +12,9 @@ import "mbt_compat"
 // arrays, tuples and closures a node starts with are shared the same way (`no_kids`, `zero4`, ...): a tuple or a
 // closure is never written in place, and kids only through Node::kids_mut.
 //
-// A node let go keeps its parts (as its fields were kept) until its slot is made again: its input and motion parts and
-// its look are then shared again; its life part (what it owns, and what is counted across its lives: drags said,
-// backs said) is kept, as it was.
+// A dead slot releases its own parts before entering the free list. Its generation still guards callbacks and handles.
+// The flex tombstone is never put in a layout. Tree::made installs a fresh flex box before making the slot live.
+let dead_flex_node : flex::Node = flex::Node::new()
 
 // kept across runs, never changed (a tuple is never written in place, an array only through Node::kids_mut, a
 // closure only called): what every node starts with, shared by all, nothing made for it
@@ -32,8 +33,9 @@ let content_seen : Int = 16
 let content_focused : Int = 32
 let content_clips_self : Int = 64
 let content_clips_way_shift : Int = 7
+let content_cached : Int = 1 << 9
 let content_flags : Int = content_ready | content_draws_any | content_seen |
-  content_focused | content_clips_self | (3 << content_clips_way_shift)
+  content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
 fn Node::draw_flag(self : Node, flag : Int) -> Bool {
   (self.draw_flags & flag) != 0
@@ -48,8 +50,14 @@ fn Node::content_ready(self : Node) -> Bool {
 }
 
 fn Node::clear_content(self : Node) -> Unit {
-  self.content = Option::None
-  self.draw_flags = self.draw_flags & content_flags.lnot()
+  let flags = self.draw_flags
+  if (flags & content_cached) != 0 { self.content = Option::None }
+  if (flags & content_flags) != 0 { self.draw_flags = flags & content_flags.lnot() }
+}
+
+fn Node::cache_content(self : Node, content : Content) -> Unit {
+  self.content = Some(content)
+  self.draw_flags = self.draw_flags | content_cached
 }
 
 fn Node::content_ring(self : Node) -> (Double, Double, Int64) {
@@ -124,7 +132,7 @@ fn Node::uncached_draw_content(self : Node, admit : Bool) -> Content {
   let c = self.materialize_content(0L, 0)
   if admit {
     if self.draw_flag(content_seen) {
-      self.content = Some(c)
+      self.cache_content(c)
     } else {
       self.set_draw_flag(content_seen, true)
     }
@@ -140,8 +148,32 @@ fn Node::peek_content(self : Node) -> Option[Content] {
 // such write so that a synchronous drawn_of or corners_drawn still sees what was last committed.
 fn Node::preserve_content(self : Node) -> Unit {
   if self.content_ready() && self.content is Option::None {
-    self.content = Some(self.materialize_content(0L, 0))
+    self.cache_content(self.materialize_content(0L, 0))
   }
+}
+
+// INVAR-EXT: read the scalar offset policy before considering a Content snapshot.
+fn Node::walk_scroll_offsets(
+  self : Node,
+  at : Int,
+  offsets : Option[(Content) -> Bool],
+  offsets_at : Option[(Int, Int) -> Bool],
+) -> Bool {
+  guard self.content_ready() else { return true }
+  if offsets_at is Some(check) { return check(at, self.gen) }
+  if offsets is Some(check) { return check(self.read_content()) }
+  true
+}
+
+fn Node::skip_draw(
+  self : Node,
+  skip : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  ord : Int, flags : Int, at : Int, x : Double, y : Double, a : Double, s : Double,
+) -> Bool {
+  if self.draw_flag(content_cached) && self.content is Some(c) {
+    return skip(ord, flags, at, self.gen, x, y, c.w, c.h, a, s)
+  }
+  skip(ord, flags, at, self.gen, x, y, self.lw, self.lh, a, s)
 }
 
 fn Node::content_size(self : Node) -> (Double, Double) {
@@ -1034,10 +1066,105 @@ fn LookImage::holds_defaults(self : LookImage) -> Bool {
 }
 
 ///|
+fn dead_flex_untouched() -> Bool {
+  let box = dead_flex_node
+  !box.room &&
+  !box.holds_gone &&
+  box.dirty &&
+  !box.p_ok &&
+  !box.left_out() &&
+  box.laid_out_at() == -1 &&
+  box.cache_gen == -1 &&
+  box.pre_gen == -1 &&
+  box.cache.length() == 0 &&
+  box.pre.is_empty() &&
+  box.children.is_empty() &&
+  box.measure is None &&
+  (box.left, box.top, box.width, box.height) == zero4 &&
+  (box.p_kw, box.p_kh, box.p_cbw, box.p_cbh) == zero4 &&
+  (box.p_w, box.p_h) == zero2 &&
+  box.first_baseline.is_nan() &&
+  box.first_line_mid.is_nan() &&
+  flex_style_has_defaults(box.style)
+}
+
+///|
+/// Compare the public Flex style state to a fresh style, including NaN-valued unset fields.
+fn flex_style_has_defaults(style : flex::Style) -> Bool {
+  let fresh = flex::Style::new()
+  style.display == fresh.display &&
+  style.position == fresh.position &&
+  style.direction == fresh.direction &&
+  style.wrap == fresh.wrap &&
+  style.justify == fresh.justify &&
+  style.align_items == fresh.align_items &&
+  style.align_self == fresh.align_self &&
+  style.align_content == fresh.align_content &&
+  style.grow == fresh.grow &&
+  style.shrink == fresh.shrink &&
+  style.aspect == fresh.aspect &&
+  style.overflow == fresh.overflow &&
+  style.drop == fresh.drop &&
+  style.fits == fresh.fits &&
+  style.one_of == fresh.one_of &&
+  style.stretch_past_max == fresh.stretch_past_max &&
+  style.fit_need.to_bits() == fresh.fit_need.to_bits() &&
+  style.soft_min.to_bits() == fresh.soft_min.to_bits() &&
+  style.get_basis() == fresh.get_basis() &&
+  style.get_width() == fresh.get_width() &&
+  style.get_height() == fresh.get_height() &&
+  style.get_min_width() == fresh.get_min_width() &&
+  style.get_min_height() == fresh.get_min_height() &&
+  style.get_max_width() == fresh.get_max_width() &&
+  style.get_max_height() == fresh.get_max_height() &&
+  style.get_margin_left() == fresh.get_margin_left() &&
+  style.get_margin_top() == fresh.get_margin_top() &&
+  style.get_margin_right() == fresh.get_margin_right() &&
+  style.get_margin_bottom() == fresh.get_margin_bottom() &&
+  style.get_padding_left() == fresh.get_padding_left() &&
+  style.get_padding_top() == fresh.get_padding_top() &&
+  style.get_padding_right() == fresh.get_padding_right() &&
+  style.get_padding_bottom() == fresh.get_padding_bottom() &&
+  style.get_border_left() == fresh.get_border_left() &&
+  style.get_border_top() == fresh.get_border_top() &&
+  style.get_border_right() == fresh.get_border_right() &&
+  style.get_border_bottom() == fresh.get_border_bottom() &&
+  style.get_inset_left() == fresh.get_inset_left() &&
+  style.get_inset_top() == fresh.get_inset_top() &&
+  style.get_inset_right() == fresh.get_inset_right() &&
+  style.get_inset_bottom() == fresh.get_inset_bottom() &&
+  style.get_gap_row() == fresh.get_gap_row() &&
+  style.get_gap_col() == fresh.get_gap_col() &&
+  style.get_box_sizing() == fresh.get_box_sizing() &&
+  style.fit_whole() == fresh.fit_whole() &&
+  style.min_held() == fresh.min_held() &&
+  style.wrap_least() == fresh.wrap_least() &&
+  style.gone_empty() == fresh.gone_empty() &&
+  style.structural() == fresh.structural() &&
+  style.come_fill() == fresh.come_fill() &&
+  style.come_across() == fresh.come_across() &&
+  style.come_foot() == fresh.come_foot() &&
+  style.cut_least().to_bits() == fresh.cut_least().to_bits() &&
+  style.content_share().to_bits() == fresh.content_share().to_bits() &&
+  style.rows_grid().to_bits() == fresh.rows_grid().to_bits() &&
+  style.come_from().to_bits() == fresh.come_from().to_bits() &&
+  style.come_to().to_bits() == fresh.come_to().to_bits() &&
+  style.come_at().to_bits() == fresh.come_at().to_bits() &&
+  style.come_now().to_bits() == fresh.come_now().to_bits() &&
+  style.come_ends().to_bits() == fresh.come_ends().to_bits() &&
+  style.come_v().to_bits() == fresh.come_v().to_bits() &&
+  style.come_goal().to_bits() == fresh.come_goal().to_bits() &&
+  style.come_whole().to_bits() == fresh.come_whole().to_bits() &&
+  style.come_group() is None &&
+  style.come_spec() is None
+}
+
+///|
 /// Whether every value shared by the nodes that say nothing of it still holds what it started with (nothing wrote
 /// into one): checked as a tree is let go, in tests and dev builds.
 fn shared_defaults_untouched() -> Bool {
   no_kids.length() == 0 &&
+  dead_flex_untouched() &&
   !no_node_input.owned &&
   no_node_input.holds_defaults() &&
   !no_node_motion.owned &&

@@ -343,7 +343,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         }
         // (a side that showed nothing, said at once: its place holds what comes whole from the first, so nothing delays
         // it; without at_once its place opens from nothing and what comes waits for it to be there)
-        let unseen = quiet ||
+        let unseen = quiet || !old.fader.alive() ||
         (at_once && old.none) ||
         (match old.held.untracked() {
           1 =>
@@ -366,7 +366,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           let (was_x, was_y, _, _) = p.laid_window_now()
           // (and as big as it was laid, out of the flow: not shrunk to what it holds, a ground stretched across its place
           // or words centred in it drawn where and as big as they were till it is gone)
-          let st = tree.nodes[old.fader.at].flex.style
+          let st = laid.style
           if laid.width == laid.width && laid.height == laid.height {
             st.set_width(.Pt(laid.width))
             st.set_height(.Pt(laid.height))
