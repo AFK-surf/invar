@@ -270,12 +270,12 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
             let why = match st.causes {
               Some(c) => {
                 let a : Array[String] = []
-                c.by.each(fn(k, cm) { a.push(k + "=" + (match cm.0 { RowSize::Comes(t) => "comes@\{mbt_compat::double_to_string(t)}"; RowSize::Goes(t) => "goes@\{mbt_compat::double_to_string(t)}"; RowSize::Changed(t) => "changed@\{mbt_compat::double_to_string(t)}" }) + "/\{mbt_compat::double_to_string(cm.1)}") })
-                " causes[" + a.join(" ") + "] way \{mbt_compat::double_to_string(c.start)}-\{mbt_compat::double_to_string(c.end)}"
+                c.by.each(fn(k, cm) { a.push(k + "=" + (match cm.0 { RowSize::Comes(t) => "comes@\{t.to_string()}"; RowSize::Goes(t) => "goes@\{t.to_string()}"; RowSize::Changed(t) => "changed@\{t.to_string()}" }) + "/\{cm.1.to_string()}") })
+                " causes[" + a.join(" ") + "] way \{c.start.to_string()}-\{c.end.to_string()}"
               }
               Option::None => ""
             }
-            out.push("row " + key + " (list " + st.named + ") " + f + " seen=[\{mbt_compat::arr_map(seen, fn(s) { "(\{mbt_compat::double_to_string(s.0)}, \{mbt_compat::double_to_string(s.1)}, \{mbt_compat::double_to_string(s.2)})" }).join(", ")}]" + why)
+            out.push("row " + key + " (list " + st.named + ") " + f + " seen=[\{mbt_compat::arr_map(seen, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]" + why)
             said = true
           }
           Option::None => ()
@@ -394,7 +394,7 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
             match fault {
               Some(f) => {
                 out.push("row " + key + " (list " + tl.named + ") " + f +
-                  " seen=[\{mbt_compat::arr_map(seen, fn(s) { "(\{mbt_compat::double_to_string(s.0)}, \{mbt_compat::double_to_string(s.1)}, \{mbt_compat::double_to_string(s.2)})" }).join(", ")}]",)
+                  " seen=[\{mbt_compat::arr_map(seen, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]",)
                 said = true
               }
               Option::None => ()
@@ -482,7 +482,7 @@ fn rows_steady_return(key : String, now : Double, d : Double, period : Double, l
       // (the hand having pressed, typed or scrolled since the way set out, back is the answer to it or to what the app
       // was told by it (a card answered, a panel shut, the composer's words gone), not a jolt of the list's own)
       if far >= rows_back_least && rest > 2.5 * period && rest < rows_return_ms && rows_steady.hand < from {
-        Some("went \{mbt_compat::double_to_string(far)} one way, stood \{mbt_compat::double_to_string(rest)} ms, came back \{mbt_compat::double_to_string(back)} at \{mbt_compat::double_to_string(now)}")
+        Some("went \{far.to_string()} one way, stood \{rest.to_string()} ms, came back \{back.to_string()} at \{now.to_string()}")
       } else {
         Option::None
       }
@@ -518,14 +518,14 @@ fn rows_steady_fault_from(seen : Array[(Double, Double, Double)], off : Int, per
         // stop on its way, whatever crumb of a point a sum leaves where it rests)
         let off_v = (v1 - (v0 + v2) / 2.0).abs()
         if off_v > rows_speed_least && off_v > 0.5 * dmax(v0.abs(), v2.abs()) + rows_sum_left {
-          return (Some("went \{mbt_compat::double_to_string(v1)} a frame between \{mbt_compat::double_to_string(v0)} and \{mbt_compat::double_to_string(v2)} at \{mbt_compat::double_to_string(s2.1)}"), turned)
+          return (Some("went \{v1.to_string()} a frame between \{v0.to_string()} and \{v2.to_string()} at \{s2.1.to_string()}"), turned)
         }
       } else if !faint && v1.abs() > rows_step_least * period / frame_period_default &&
       v1.abs() > rows_step_times * dmax(v0.abs(), v2.abs()) {
         // (the way set out between them: the rows go on from where they were at the speed it has them, which may be
         // another than before; a frame many times as far as both of those round it is no speed taken up, but a step the
         // way's setting out hid)
-        return (Some("went \{mbt_compat::double_to_string(v1)} in one frame as its list's way set out, between \{mbt_compat::double_to_string(v0)} and \{mbt_compat::double_to_string(v2)} at \{mbt_compat::double_to_string(s2.1)}"), turned)
+        return (Some("went \{v1.to_string()} in one frame as its list's way set out, between \{v0.to_string()} and \{v2.to_string()} at \{s2.1.to_string()}"), turned)
       }
     }
   }
@@ -557,7 +557,7 @@ fn rows_steady_fault_from(seen : Array[(Double, Double, Double)], off : Int, per
             return (Option::None, turned)
           }
           if at < turned + rows_turn_ms {
-            return (Some("moved \{mbt_compat::double_to_string(d)} at \{mbt_compat::double_to_string(at)}, back \{mbt_compat::double_to_string(e)} at \{mbt_compat::double_to_string(sn1.1)}, turned back at \{mbt_compat::double_to_string(turned)} before"), at)
+            return (Some("moved \{d.to_string()} at \{at.to_string()}, back \{e.to_string()} at \{sn1.1.to_string()}, turned back at \{turned.to_string()} before"), at)
           }
           return (Option::None, at)
         }
@@ -601,7 +601,7 @@ fn Tester::hold_rows_steady(self : Tester) -> Unit {
       continue
     }
     if rows_steady.found.length() > bar {
-      let said = "rows not steady (rows_steady.pion), on a frame drawn \{mbt_compat::double_to_string(self.w)}×\{mbt_compat::double_to_string(self.h)} at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}: " +
+      let said = "rows not steady (rows_steady.pion), on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}: " +
       "\{f}; \{rows_steady.found.length()} now, \{bar} known in \{rows_steady.file}"
       halt::saying(said, loc="rows_steady.pion:646:7")
     }

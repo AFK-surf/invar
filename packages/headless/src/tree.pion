@@ -16,14 +16,6 @@ pub enum TreeCheckState {
   Checked
   Indeterminate
 }
-pub fn TreeCheckState::__mbt_debug_repr(self : TreeCheckState) -> mbt_compat::MbtDebugRepr {
-  match self {
-    TreeCheckState::Unchecked => mbt_compat::mbt_debug_enum("Unchecked", [])
-    TreeCheckState::Checked => mbt_compat::mbt_debug_enum("Checked", [])
-    TreeCheckState::Indeterminate => mbt_compat::mbt_debug_enum("Indeterminate", [])
-  }
-}
-
 ///|
 /// Strategy for computing and toggling tree check states: `Cascade` aggregates enabled descendant leaves upward and
 /// toggles entire enabled subtrees; `Independent` checks each node on its own.
@@ -33,13 +25,6 @@ pub enum TreeCheckStrategy {
   Cascade
   Independent
 }
-pub fn TreeCheckStrategy::__mbt_debug_repr(self : TreeCheckStrategy) -> mbt_compat::MbtDebugRepr {
-  match self {
-    TreeCheckStrategy::Cascade => mbt_compat::mbt_debug_enum("Cascade", [])
-    TreeCheckStrategy::Independent => mbt_compat::mbt_debug_enum("Independent", [])
-  }
-}
-
 ///|
 /// Minimal structural description of a node for pure tri-state check calculations.
 

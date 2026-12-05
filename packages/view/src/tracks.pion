@@ -17,13 +17,6 @@ pub enum TrackCell {
   Said(Array[text::Run], WordsLook, RunsLook)
   Wide(Double)
 }
-pub fn TrackCell::__mbt_debug_repr(self : TrackCell) -> mbt_compat::MbtDebugRepr {
-  match self {
-    TrackCell::Said(__mbt_df0, __mbt_df1, __mbt_df2) => mbt_compat::mbt_debug_enum("Said", [{ let __mbt_dr_a_0 = __mbt_df0; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }, ((__mbt_df1).__mbt_debug_repr()), ((__mbt_df2).__mbt_debug_repr())])
-    TrackCell::Wide(__mbt_df0) => mbt_compat::mbt_debug_enum("Wide", [mbt_compat::mbt_debug_double(__mbt_df0)])
-  }
-}
-
 ///|
 /// How wide a cell of a table may be (View::tracks): `least` wrapped (the widest of what lies between two places its
 /// lines may break), `whole` on one line; `wide` where it is a width of its own that does not wrap.
@@ -34,10 +27,6 @@ pub struct TrackExtent {
   pub whole : Double
   pub wide : Bool
 }
-pub fn TrackExtent::__mbt_debug_repr(self : TrackExtent) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("TrackExtent", [("least", mbt_compat::mbt_debug_double(self.least)), ("whole", mbt_compat::mbt_debug_double(self.whole)), ("wide", mbt_compat::mbt_debug_bool(self.wide))])
-}
-
 ///|
 /// A table's columns' widths (View::tracks): `widths`, as they change; `of`, another table's cells' (a row each, a
 /// cell each) measured and shared out now, in the room as it is now, followed by nothing.

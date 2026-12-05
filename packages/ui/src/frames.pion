@@ -178,7 +178,7 @@ fn inst_named(c : Ctx, named : mbt_compat::OrderedMap[Int, Int], keys : mbt_comp
     if j == 13 {
       0.0
     } else {
-      keys.get("\{mbt_compat::double_to_string(c.inst[b + 12])} \{mbt_compat::double_to_string(c.inst[b + 13])}").unwrap_or(-1).to_double()
+      keys.get("\{c.inst[b + 12].to_string()} \{c.inst[b + 13].to_string()}").unwrap_or(-1).to_double()
     }
   } else {
     c.inst[b + j]
@@ -239,7 +239,7 @@ fn log_drawn(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   if taping() {
     draw_frames.v += 1
     let stable = if bench.mode < 0 { 1 } else { 0 }
-    tape_line("DRAWHASH \{draw_frames.v} \{mbt_compat::double_to_string(t)} \{mbt_compat::double_to_string(w)} \{mbt_compat::double_to_string(h)} \{mbt_compat::double_to_string(scale)} \{drawn_hash()} \{stable}")
+    tape_line("DRAWHASH \{draw_frames.v} \{t.to_string()} \{w.to_string()} \{h.to_string()} \{scale.to_string()} \{drawn_hash()} \{stable}")
     // MBUI_DRAW_DUMP=N: frame N drawn as text (drawn_text), a line each
     if draw_logging() && hostapi::env("MBUI_DRAW_DUMP") == draw_frames.v.to_string() {
       for line in drawn_text().split("\n") {

@@ -9,14 +9,6 @@ pub enum ButtonWent {
   ButtonMoved
   ButtonUp
 }
-pub fn ButtonWent::__mbt_debug_repr(self : ButtonWent) -> mbt_compat::MbtDebugRepr {
-  match self {
-    ButtonWent::ButtonDown => mbt_compat::mbt_debug_enum("ButtonDown", [])
-    ButtonWent::ButtonMoved => mbt_compat::mbt_debug_enum("ButtonMoved", [])
-    ButtonWent::ButtonUp => mbt_compat::mbt_debug_enum("ButtonUp", [])
-  }
-}
-
 ///|
 /// The pointer's secondary or middle button on a node that takes them (View::on_buttons): what it did, which button
 /// (the host's: 2 the secondary, 3 the middle; 0 for a move), which of the two are held after it (`held`: 2 the
@@ -34,10 +26,6 @@ pub struct Buttons {
   pub wy : Double
   pub at : Double
 }
-pub fn Buttons::__mbt_debug_repr(self : Buttons) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Buttons", [("went", ((self.went).__mbt_debug_repr())), ("button", mbt_compat::mbt_debug_int(self.button)), ("held", mbt_compat::mbt_debug_int(self.held)), ("x", mbt_compat::mbt_debug_double(self.x)), ("y", mbt_compat::mbt_debug_double(self.y)), ("wx", mbt_compat::mbt_debug_double(self.wx)), ("wy", mbt_compat::mbt_debug_double(self.wy)), ("at", mbt_compat::mbt_debug_double(self.at))])
-}
-
 ///|
 /// The bit of `held` a host's button is (Buttons): 2 the secondary, 4 the middle, 0 any other.
 pub fn button_bit(button : Int) -> Int {

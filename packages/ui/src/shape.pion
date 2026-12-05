@@ -681,7 +681,7 @@ fn Ctx::segs_whole(self : Ctx) -> Unit {
       last.tail_clean = true
     }
   }
-  let rem = mbt_compat::mod_checked_i32(self.nsegs, (4 * 6))
+  let rem = (self.nsegs % (4 * 6))
   if rem != 0 {
     let pad = (4 * 6) - rem
     let base = self.nsegs

@@ -720,7 +720,7 @@ fn sideways_up(c : Ctx, id : Int, vx : Double, vy : Double) -> Unit {
       }
       // in the motion log (MBUI_MOTION_LOG=1) as let go: where it is, how far it can go
       if sideways_logging() {
-        h_log("MOTION \{mbt_compat::double_to_string(h_now())} scrolled/\{if st.vertical { "down" } else { "across" }} at=\{mbt_compat::double_to_string(st.x)} max=\{mbt_compat::double_to_string(st.max)}")
+        h_log("MOTION \{h_now().to_string()} scrolled/\{if st.vertical { "down" } else { "across" }} at=\{st.x.to_string()} max=\{st.max.to_string()}")
       }
     }
     Option::None => ()

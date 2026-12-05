@@ -42,7 +42,7 @@ fn Tester::passes_said(self : Tester) -> Option[String] {
   }
   let (what, lines) = if moment_most > layout_passes_most {
     (
-      "laid out \{moment_most} times as of the moment \{mbt_compat::double_to_string(moment)}",
+      "laid out \{moment_most} times as of the moment \{moment.to_string()}",
       tree.passes_said(at=moment),
     )
   } else {
@@ -58,7 +58,7 @@ fn Tester::passes_said(self : Tester) -> Option[String] {
   }
   let said = mbt_compat::arr_iter(order).take(12).map(fn(l) { "  \{causes.get(l).unwrap_or(0)}× \{l}" }).collect()
   Some("the window's tree \{what} (at most \{layout_passes_most}: ui's src/ui/tester_passes.pion), the frame at " +
-    "\{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}" +
+    "\{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}" +
     (if said.is_empty() { "" } else { "; what ran them:\n" + said.join("\n") }),)
 }
 

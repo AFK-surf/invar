@@ -1066,7 +1066,7 @@ fn after_build_part_name(key : String) -> String {
     if ch == '/' || len >= 32 {
       break
     }
-    if mbt_compat::char_is_ascii_alphabetic(ch) || mbt_compat::char_is_ascii_digit(ch) || ch == '-' || ch == '_' {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' {
       out.write_char(ch)
       len += 1
     }
@@ -1242,12 +1242,12 @@ fn bench_step(c : Ctx, tree : Double, cpu : Double, present : Double) -> Unit {
     }
     h_log("BENCH slow_frames(>8ms)=\{slow} first_slow_at=\{first_slow}")
     let nd = n.to_double()
-    h_log("BENCH tree_avg=\{mbt_compat::double_to_string(bench.phases[3] / nd)} build_avg=\{mbt_compat::double_to_string(bench.phases[0] / nd)} layout_avg=\{mbt_compat::double_to_string(bench.phases[1] / nd)} paint_avg=\{mbt_compat::double_to_string(bench.phases[2] / nd)} " +
-      "flex_sized=\{mbt_compat::double_to_string(flex::counters[0].to_double() / 630.0)} flex_cached=\{mbt_compat::double_to_string(flex::counters[1].to_double() / 630.0)} flex_measured=\{mbt_compat::double_to_string(flex::counters[2].to_double() / 630.0)}")
-    h_log("BENCH frames=\{n} wall_ms=\{mbt_compat::double_to_string(wall)} fps=\{mbt_compat::double_to_string(n.to_double() * 1000.0 / wall)} " +
-      "cpu_avg=\{mbt_compat::double_to_string(sum / n.to_double())} cpu_p50=\{mbt_compat::double_to_string(p(cs, 0.5))} cpu_p99=\{mbt_compat::double_to_string(p(cs, 0.99))} cpu_max=\{mbt_compat::double_to_string(cs[n - 1])} " +
-      "present_avg=\{mbt_compat::double_to_string(psum / n.to_double())} present_p99=\{mbt_compat::double_to_string(p(ps, 0.99))} present_max=\{mbt_compat::double_to_string(ps[n - 1])} " +
-      "nodes=\{c.count} instances=\{c.ninst} rss_mb=\{mbt_compat::double_to_string(hostapi::mem_bytes() / 1048576.0)}")
+    h_log("BENCH tree_avg=\{(bench.phases[3] / nd).to_string()} build_avg=\{(bench.phases[0] / nd).to_string()} layout_avg=\{(bench.phases[1] / nd).to_string()} paint_avg=\{(bench.phases[2] / nd).to_string()} " +
+      "flex_sized=\{(flex::counters[0].to_double() / 630.0).to_string()} flex_cached=\{(flex::counters[1].to_double() / 630.0).to_string()} flex_measured=\{(flex::counters[2].to_double() / 630.0).to_string()}")
+    h_log("BENCH frames=\{n} wall_ms=\{wall.to_string()} fps=\{(n.to_double() * 1000.0 / wall).to_string()} " +
+      "cpu_avg=\{(sum / n.to_double()).to_string()} cpu_p50=\{p(cs, 0.5).to_string()} cpu_p99=\{p(cs, 0.99).to_string()} cpu_max=\{cs[n - 1].to_string()} " +
+      "present_avg=\{(psum / n.to_double()).to_string()} present_p99=\{p(ps, 0.99).to_string()} present_max=\{ps[n - 1].to_string()} " +
+      "nodes=\{c.count} instances=\{c.ninst} rss_mb=\{(hostapi::mem_bytes() / 1048576.0).to_string()}")
     if bench.gpu.length() > 0 {
       let gs = bench.gpu.copy()
       mbt_compat::arr_sort_by(gs, fn(a, b) { a.compare(b) })
@@ -1256,7 +1256,7 @@ fn bench_step(c : Ctx, tree : Double, cpu : Double, present : Double) -> Unit {
         gsum = gsum + x
       }
       let gn = gs.length()
-      h_log("BENCH gpu_avg=\{mbt_compat::double_to_string(gsum / gn.to_double())} gpu_p50=\{mbt_compat::double_to_string(gs[gn / 2])} gpu_p99=\{mbt_compat::double_to_string(gs[imin(gn - 1, gn * 99 / 100)])} gpu_max=\{mbt_compat::double_to_string(gs[gn - 1])} glass_captures=\{glass_paint.run}")
+      h_log("BENCH gpu_avg=\{(gsum / gn.to_double()).to_string()} gpu_p50=\{gs[gn / 2].to_string()} gpu_p99=\{gs[imin(gn - 1, gn * 99 / 100)].to_string()} gpu_max=\{gs[gn - 1].to_string()} glass_captures=\{glass_paint.run}")
     }
     if bench.mode == 1 {
       hostapi::exit(0)
@@ -1520,7 +1520,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
   // (after the latest key: Ctx::pointer_after_keys)
   c.pointer_after_keys = true
   if scroll_logging() {
-    h_log("TOUCH \{kind} \{mbt_compat::double_to_string(t)} \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(h_now())}")
+    h_log("TOUCH \{kind} \{t.to_string()} \{x.to_string()} \{y.to_string()} \{h_now().to_string()}")
   }
   if kind == 0 {
     let target = hit_in(c.hit_ids, c.hit_rects, x, y)
@@ -3471,8 +3471,8 @@ fn slow_probe(c : Ctx, t : Double, work : Double, present : Double, tree? : Doub
     probe_slow.v = probe_slow.v + 1
   }
   if probe_on.v == 1 && (work > probe_slow_ms || gap > 3.0 * probe_slow_ms) {
-    h_log("PROBE slow frame: work=\{mbt_compat::double_to_string(work.round())}ms (tree=\{mbt_compat::double_to_string(tree.round())} messages=\{mbt_compat::double_to_string(probe_msgs_ms.v.round())} build=\{mbt_compat::double_to_string(c.t_build.round())} " +
-      "layout=\{mbt_compat::double_to_string(c.t_layout.round())} paint=\{mbt_compat::double_to_string(c.t_paint.round())} present=\{mbt_compat::double_to_string(present.round())}) since_last=\{mbt_compat::double_to_string(gap.round())}ms " +
+    h_log("PROBE slow frame: work=\{work.round().to_string()}ms (tree=\{tree.round().to_string()} messages=\{probe_msgs_ms.v.round().to_string()} build=\{c.t_build.round().to_string()} " +
+      "layout=\{c.t_layout.round().to_string()} paint=\{c.t_paint.round().to_string()} present=\{present.round().to_string()}) since_last=\{gap.round().to_string()}ms " +
       "handed=\{messages_handed.v} nodes=\{c.count}")
   }
 }
@@ -3495,7 +3495,7 @@ fn probe_said(c : Ctx, t : Double, recording : Bool) -> Unit {
   let phase_parts : Array[String] = []
   for x in probe_phase {
     let v : Double = (x / n * 10.0).round() / 10.0
-    phase_parts.push(mbt_compat::double_to_string(v))
+    phase_parts.push(v.to_string())
   }
   let phase_avg = phase_parts.join(", ")
   let why_parts : Array[String] = []
@@ -3503,12 +3503,12 @@ fn probe_said(c : Ctx, t : Double, recording : Bool) -> Unit {
     why_parts.push(x.to_string())
   }
   let why_str = why_parts.join(", ")
-  let said = "fps=\{mbt_compat::double_to_string((n * 1000.0 / span).round())} fps_peak=\{probe_peak.v} span=\{mbt_compat::double_to_string((span / 100.0).round() / 10.0)}s cpu=\{mbt_compat::double_to_string(cpu)}% looks_alone=\{stepped} painted_alone=\{painted} (last: \{probe_last_why.v}) main_busy=\{mbt_compat::double_to_string((probe_work.v * 100.0 / span).round())}% " +
-  "work_avg=\{mbt_compat::double_to_string((probe_work.v / n * 10.0).round() / 10.0)}ms " +
-  "mem=\{mbt_compat::double_to_string(probe_mem[1].round())}MB mem_peak=\{mbt_compat::double_to_string(probe_mem[0].round())}MB " +
+  let said = "fps=\{((n * 1000.0 / span).round()).to_string()} fps_peak=\{probe_peak.v} span=\{((span / 100.0).round() / 10.0).to_string()}s cpu=\{cpu.to_string()}% looks_alone=\{stepped} painted_alone=\{painted} (last: \{probe_last_why.v}) main_busy=\{((probe_work.v * 100.0 / span).round()).to_string()}% " +
+  "work_avg=\{((probe_work.v / n * 10.0).round() / 10.0).to_string()}ms " +
+  "mem=\{probe_mem[1].round().to_string()}MB mem_peak=\{probe_mem[0].round().to_string()}MB " +
   "avg tree/msgs/build/layout/paint/present=[\{phase_avg}] nodes=\{c.count} " +
-  "drawn whole/part/none=\{probe_parts[0]}/\{probe_parts[1]}/\{probe_parts[2]} whole_why=[\{why_str}] damage_avg=\{mbt_compat::double_to_string((probe_damage.v / n * 100.0).round() / 100.0)}ms share_avg=\{mbt_compat::double_to_string((probe_share.v * 100.0 / n).round())}% " +
-  "gpu_avg=\{mbt_compat::double_to_string(if probe_gpu_n.v > 0 { (probe_gpu.v / probe_gpu_n.v.to_double() * 100.0).round() / 100.0 } else { -1.0 })}ms slow=\{probe_slow.v}"
+  "drawn whole/part/none=\{probe_parts[0]}/\{probe_parts[1]}/\{probe_parts[2]} whole_why=[\{why_str}] damage_avg=\{((probe_damage.v / n * 100.0).round() / 100.0).to_string()}ms share_avg=\{((probe_share.v * 100.0 / n).round()).to_string()}% " +
+  "gpu_avg=\{(if probe_gpu_n.v > 0 { (probe_gpu.v / probe_gpu_n.v.to_double() * 100.0).round() / 100.0 } else { -1.0 }).to_string()}ms slow=\{probe_slow.v}"
   // (each line into the record, and on the log with MBUI_PROBE=1: a Mac's, which keeps no record)
   let say = fn(line : String) {
     if probe_on.v == 1 {
@@ -3532,7 +3532,7 @@ fn probe_said(c : Ctx, t : Double, recording : Bool) -> Unit {
     say("frames motions (the 5 heaviest, ms/frames):" + probe_top(motions, 5, "ms", sep=" | "))
   }
   if probe_worst.v.1 != "" {
-    say("frames heaviest: \{mbt_compat::double_to_string(r(probe_worst.v.0))}ms \{probe_worst.v.1}")
+    say("frames heaviest: \{r(probe_worst.v.0).to_string()}ms \{probe_worst.v.1}")
   }
   if probe_channels.length() > 0 {
     say("messages (bytes/count, by channel):" + probe_top(probe_channels, 6, "B", sep=" | "))

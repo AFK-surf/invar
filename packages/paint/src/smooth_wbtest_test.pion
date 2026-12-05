@@ -1,5 +1,4 @@
 import "dmath"
-import "mbt_compat"
 
 // smooth.mbt's corners against the reference superellipse assertions: on the
 // superellipse, a circle with no smoothing, as smooth as there is room for, never a jump as a box grows.
@@ -34,7 +33,7 @@ test "a smooth corner is the web's superellipse: |x|^n + |y|^n = 1 over the radi
     for j in 0..=40 {
       let (x, y, _, _) = on_curve(160.0, s.0, 1.5707963267948966 * j.to_double() / 40.0)
       let d = corner_shape(x, y, 300.0, 200.0, 160.0, s.0, 1.0e30)
-      if !(d.abs() < s.1) { panic("assertion failed at smooth_wbtest.mbt:35: " + ("\{mbt_compat::double_to_string(s.0)} at \{j}: \{mbt_compat::double_to_string(d)} off the curve")) }
+      if !(d.abs() < s.1) { panic("assertion failed at smooth_wbtest.mbt:35: " + ("\{s.0.to_string()} at \{j}: \{d.to_string()} off the curve")) }
     }
   }
 }
@@ -67,7 +66,7 @@ test "off the curve it is the distance along its normal: within a hundredth and 
       let (x, y, nx, ny) = on_curve(r, 1.0, 1.5707963267948966 * j.to_double() / 40.0)
       for off in [-1.0, -0.5, 0.5, 1.0] {
         let d = sd_corner(x + off * nx, y + off * ny, 300.0, 200.0, r, 1.0)
-        if !((d - off).abs() < 0.015) { panic("assertion failed at smooth_wbtest.mbt:68: " + ("corner \{mbt_compat::double_to_string(r)} at \{j}, \{mbt_compat::double_to_string(off)} out: \{mbt_compat::double_to_string(d)}")) }
+        if !((d - off).abs() < 0.015) { panic("assertion failed at smooth_wbtest.mbt:68: " + ("corner \{r.to_string()} at \{j}, \{off.to_string()} out: \{d.to_string()}")) }
       }
     }
   }
@@ -154,7 +153,7 @@ test "det_pow: the power by + - × ÷ alone, as @dmath.pow's within a few units 
     for e in [0.353553, 0.5, 1.0, 1.4, 1.8284271247461903, 2.0, 2.8284271247461903] {
       let want = dmath::pow(x, e)
       let got = det_pow(x, e)
-      if !((got - want).abs() <= want * 4.0e-14) { panic("assertion failed at smooth_wbtest.mbt:156: " + ("\{mbt_compat::double_to_string(x)}^\{mbt_compat::double_to_string(e)}: \{mbt_compat::double_to_string(got)}, not \{mbt_compat::double_to_string(want)}")) }
+      if !((got - want).abs() <= want * 4.0e-14) { panic("assertion failed at smooth_wbtest.mbt:156: " + ("\{x.to_string()}^\{e.to_string()}: \{got.to_string()}, not \{want.to_string()}")) }
     }
   }
   if !(det_pow(0.0, 2.0) == 0.0) { panic("assert_eq failed at smooth_wbtest.mbt:159") }
@@ -174,7 +173,7 @@ test "worked out within a band of the curve only: the same there; beyond it, of 
         if exact.abs() < 2.0 {
           if !(banded == exact) { panic("assert_eq failed at smooth_wbtest.mbt:174") }
         } else {
-          if !(banded * exact > 0.0 && banded.abs() >= 2.0) { panic("assertion failed at smooth_wbtest.mbt:176: " + ("\{mbt_compat::double_to_string(r)} \{j} \{mbt_compat::double_to_string(off)}: \{mbt_compat::double_to_string(banded)}, \{mbt_compat::double_to_string(exact)}")) }
+          if !(banded * exact > 0.0 && banded.abs() >= 2.0) { panic("assertion failed at smooth_wbtest.mbt:176: " + ("\{r.to_string()} \{j} \{off.to_string()}: \{banded.to_string()}, \{exact.to_string()}")) }
         }
       }
     }
@@ -190,8 +189,8 @@ test "the wholly smooth corner's polynomials are its factors within 2e-5" {
     let tn = tn1 * t
     let u = dmath::pow(1.0 + tn, 1.0 / n)
     let g = (1.0 + tn1 * tn1).sqrt()
-    if !((smooth_a(t) - (1.0 + tn) / g).abs() < 2.0e-5) { panic("assertion failed at smooth_wbtest.mbt:192: " + ("a at \{mbt_compat::double_to_string(t)}")) }
-    if !((smooth_b(t) - (1.0 + tn) / (u * g)).abs() < 2.0e-5) { panic("assertion failed at smooth_wbtest.mbt:193: " + ("b at \{mbt_compat::double_to_string(t)}")) }
+    if !((smooth_a(t) - (1.0 + tn) / g).abs() < 2.0e-5) { panic("assertion failed at smooth_wbtest.mbt:192: " + ("a at \{t.to_string()}")) }
+    if !((smooth_b(t) - (1.0 + tn) / (u * g)).abs() < 2.0e-5) { panic("assertion failed at smooth_wbtest.mbt:193: " + ("b at \{t.to_string()}")) }
   }
 }
 
@@ -246,12 +245,12 @@ test "a capsule's end is Apple's: the circle's at its middle, easing into the lo
   for p in measured {
     let (u, want) = p
     let got = capsule_drop(150.0, u)
-    if !((got - want).abs() < 0.009) { panic("assertion failed at smooth_wbtest.mbt:248: " + ("at \{mbt_compat::double_to_string(u)} r: \{mbt_compat::double_to_string(got)}, measured \{mbt_compat::double_to_string(want)}")) }
+    if !((got - want).abs() < 0.009) { panic("assertion failed at smooth_wbtest.mbt:248: " + ("at \{u.to_string()} r: \{got.to_string()}, measured \{want.to_string()}")) }
   }
   // the circle's at its middle, the edge's from 1.4 r in; a circle met the edge at r with nothing left
   for u in [0.1, 0.2, 0.3] {
     let circle = 1.0 - (u * (2.0 - u)).sqrt()
-    if !((capsule_drop(150.0, u) - circle).abs() < 1.0e-9) { panic("assertion failed at smooth_wbtest.mbt:253: " + ("at \{mbt_compat::double_to_string(u)}: \{mbt_compat::double_to_string(capsule_drop(150.0, u))}, the circle \{mbt_compat::double_to_string(circle)}")) }
+    if !((capsule_drop(150.0, u) - circle).abs() < 1.0e-9) { panic("assertion failed at smooth_wbtest.mbt:253: " + ("at \{u.to_string()}: \{capsule_drop(150.0, u).to_string()}, the circle \{circle.to_string()}")) }
   }
   if !(capsule_drop(150.0, 1.0) > 0.005) { panic("assertion failed at smooth_wbtest.mbt:255: expected true") }
   if !(capsule_drop(150.0, 1.4) < 1.0e-9) { panic("assertion failed at smooth_wbtest.mbt:256: expected true") }
@@ -264,23 +263,23 @@ test "a capsule's end is Apple's: the circle's at its middle, easing into the lo
   for i in 0..=140 {
     let u = 1.45 - i.to_double() * 0.01
     let b = capsule_bend(u)
-    if !(b > -1.0e-3) { panic("assertion failed at smooth_wbtest.mbt:266: " + ("bends back at \{mbt_compat::double_to_string(u)}")) }
-    if !((b - last).abs() < 0.03) { panic("assertion failed at smooth_wbtest.mbt:267: " + ("a step at \{mbt_compat::double_to_string(u)}: \{mbt_compat::double_to_string(last)} to \{mbt_compat::double_to_string(b)}")) }
+    if !(b > -1.0e-3) { panic("assertion failed at smooth_wbtest.mbt:266: " + ("bends back at \{u.to_string()}")) }
+    if !((b - last).abs() < 0.03) { panic("assertion failed at smooth_wbtest.mbt:267: " + ("a step at \{u.to_string()}: \{last.to_string()} to \{b.to_string()}")) }
     if rises && b < last - 1.0e-4 {
       rises = false
     } else {
-      if !(rises || b <= last + 1.0e-4) { panic("assertion failed at smooth_wbtest.mbt:271: " + ("rises again at \{mbt_compat::double_to_string(u)}")) }
+      if !(rises || b <= last + 1.0e-4) { panic("assertion failed at smooth_wbtest.mbt:271: " + ("rises again at \{u.to_string()}")) }
     }
     most = dmax(most, b)
     last = b
   }
-  if !(most < 1.15) { panic("assertion failed at smooth_wbtest.mbt:276: " + ("at most \{mbt_compat::double_to_string(most)}")) }
-  if !((last - 1.0).abs() < 1.0e-3) { panic("assertion failed at smooth_wbtest.mbt:277: " + ("at the middle \{mbt_compat::double_to_string(last)}")) }
+  if !(most < 1.15) { panic("assertion failed at smooth_wbtest.mbt:276: " + ("at most \{most.to_string()}")) }
+  if !((last - 1.0).abs() < 1.0e-3) { panic("assertion failed at smooth_wbtest.mbt:277: " + ("at the middle \{last.to_string()}")) }
   // nor does the rate it bends at turn at once: where it leaves the circle and where it meets the edge
   for u in [0.325, 1.4] {
     let before = capsule_bend(u - 0.02) - capsule_bend(u - 0.01)
     let after = capsule_bend(u) - capsule_bend(u + 0.01)
-    if !((before - after).abs() < 0.01) { panic("assertion failed at smooth_wbtest.mbt:282: " + ("turns at \{mbt_compat::double_to_string(u)}: \{mbt_compat::double_to_string(before)}, \{mbt_compat::double_to_string(after)}")) }
+    if !((before - after).abs() < 0.01) { panic("assertion failed at smooth_wbtest.mbt:282: " + ("turns at \{u.to_string()}: \{before.to_string()}, \{after.to_string()}")) }
   }
   // along the straight edge and round the tip the distance is the edge's and the circle's
   for off in [-0.5, 0.5] {
@@ -297,7 +296,7 @@ test "a capsule's end is the same curve however long it is: only a box too short
     let d = i.to_double() * 0.01 * 18.0
     for y in [12.0, 16.0, 17.5, 18.5] {
       for hx in [25.2, 29.0, 300.0] {
-        if !((sd_box(hx - d, y, hx, 18.0, 18.0) - sd_box(300.0 - d, y, 300.0, 18.0, 18.0)).abs() < 1.0e-9) { panic("assertion failed at smooth_wbtest.mbt:299: " + ("\{mbt_compat::double_to_string(hx)} at \{mbt_compat::double_to_string(d)}, \{mbt_compat::double_to_string(y)}")) }
+        if !((sd_box(hx - d, y, hx, 18.0, 18.0) - sd_box(300.0 - d, y, 300.0, 18.0, 18.0)).abs() < 1.0e-9) { panic("assertion failed at smooth_wbtest.mbt:299: " + ("\{hx.to_string()} at \{d.to_string()}, \{y.to_string()}")) }
       }
     }
   }
@@ -322,7 +321,7 @@ test "a capsule's end is the same curve however long it is: only a box too short
   let mut last = capsule_drop(40.0, 1.0)
   for i in 1..=120 {
     let d = capsule_drop(40.0 + i.to_double() * 0.5, 1.0)
-    if !((d - last).abs() < 0.001) { panic("assertion failed at smooth_wbtest.mbt:324: " + ("jumps at \{mbt_compat::double_to_string(40.0 + i.to_double() * 0.5)}")) }
+    if !((d - last).abs() < 0.001) { panic("assertion failed at smooth_wbtest.mbt:324: " + ("jumps at \{(40.0 + i.to_double() * 0.5).to_string()}")) }
     last = d
   }
   // a corner with room across (wholly smooth), and a round one given in a big box (a window's): not eased

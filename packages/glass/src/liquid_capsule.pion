@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "motion"
 import "paint"
 import "signals"
@@ -20,17 +19,6 @@ pub enum LiquidCapsuleTone {
   Panel
   Prominent
 }
-pub fn LiquidCapsuleTone::__mbt_debug_repr(self : LiquidCapsuleTone) -> mbt_compat::MbtDebugRepr {
-  match self {
-    LiquidCapsuleTone::Floating => mbt_compat::mbt_debug_enum("Floating", [])
-    LiquidCapsuleTone::BarPill => mbt_compat::mbt_debug_enum("BarPill", [])
-    LiquidCapsuleTone::ViewerClear => mbt_compat::mbt_debug_enum("ViewerClear", [])
-    LiquidCapsuleTone::ViewerDark => mbt_compat::mbt_debug_enum("ViewerDark", [])
-    LiquidCapsuleTone::Panel => mbt_compat::mbt_debug_enum("Panel", [])
-    LiquidCapsuleTone::Prominent => mbt_compat::mbt_debug_enum("Prominent", [])
-  }
-}
-
 ///|
 fn capsule_tone_glass(tone : LiquidCapsuleTone, spot : Option[(Double, Double)], sol : Int64, custom_tint : Option[Int64], sharing : Bool) -> paint::Glass {
   match tone {

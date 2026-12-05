@@ -16,15 +16,6 @@ pub enum Side {
   Bottom
   Left
 }
-pub fn Side::__mbt_debug_repr(self : Side) -> mbt_compat::MbtDebugRepr {
-  match self {
-    Side::Top => mbt_compat::mbt_debug_enum("Top", [])
-    Side::Right => mbt_compat::mbt_debug_enum("Right", [])
-    Side::Bottom => mbt_compat::mbt_debug_enum("Bottom", [])
-    Side::Left => mbt_compat::mbt_debug_enum("Left", [])
-  }
-}
-
 ///|
 /// Where along the side it lines up with the anchor: their starts (the left, right to left the right), their middles,
 /// their ends. (Where what a node holds lies along its own way, spread between its ends too, is Lies: words.mbt.)
@@ -35,14 +26,6 @@ pub enum Along {
   Middle
   End
 }
-pub fn Along::__mbt_debug_repr(self : Along) -> mbt_compat::MbtDebugRepr {
-  match self {
-    Along::Start => mbt_compat::mbt_debug_enum("Start", [])
-    Along::Middle => mbt_compat::mbt_debug_enum("Middle", [])
-    Along::End => mbt_compat::mbt_debug_enum("End", [])
-  }
-}
-
 ///|
 /// Where content `w` by `h` goes by an anchor (x, y, w, h, in a window `vw` by `vh`), Radix's Popper: on `side`,
 /// `offset` away, lined up `along` it (moved `along_offset` further), kept `padding` inside the window (`flip`: to the
@@ -185,10 +168,6 @@ pub struct Beside {
   pub flip : Bool
   pub while_seen : Bool
 }
-pub fn Beside::__mbt_debug_repr(self : Beside) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Beside", [("anchor", ((self.anchor).__mbt_debug_repr())), ("side", ((self.side).__mbt_debug_repr())), ("along", ((self.along).__mbt_debug_repr())), ("offset", mbt_compat::mbt_debug_double(self.offset)), ("padding", mbt_compat::mbt_debug_double(self.padding)), ("at_pointer", mbt_compat::mbt_debug_bool(self.at_pointer)), ("width", ((self.width).__mbt_debug_repr())), ("along_offset", mbt_compat::mbt_debug_double(self.along_offset)), ("holds_side", mbt_compat::mbt_debug_bool(self.holds_side)), ("lock_side", mbt_compat::mbt_debug_bool(self.lock_side)), ("host", match (self.host) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("flip", mbt_compat::mbt_debug_bool(self.flip)), ("while_seen", mbt_compat::mbt_debug_bool(self.while_seen))])
-}
-
 ///|
 /// How wide what goes beside another is (View::beside's `width`): as wide as what it holds says (`Own`), or as wide as
 /// its anchor is laid out (`Anchor`: Radix's trigger width, a list a field offers as wide as the field).
@@ -198,13 +177,6 @@ pub enum BesideWidth {
   Own
   Anchor
 }
-pub fn BesideWidth::__mbt_debug_repr(self : BesideWidth) -> mbt_compat::MbtDebugRepr {
-  match self {
-    BesideWidth::Own => mbt_compat::mbt_debug_enum("Own", [])
-    BesideWidth::Anchor => mbt_compat::mbt_debug_enum("Anchor", [])
-  }
-}
-
 ///|
 /// Placed beside node `anchor` (place_beside: on `side`, `offset` away, lined up `along` it, kept `padding` inside the
 /// window, to the other side where it has not the room on its own), by where the anchor is and how big both are as the
@@ -688,15 +660,6 @@ pub enum Pivot {
   Drawn
   DrawnSide(Double)
 }
-pub fn Pivot::__mbt_debug_repr(self : Pivot) -> mbt_compat::MbtDebugRepr {
-  match self {
-    Pivot::At(__mbt_df0, __mbt_df1) => mbt_compat::mbt_debug_enum("At", [mbt_compat::mbt_debug_double(__mbt_df0), mbt_compat::mbt_debug_double(__mbt_df1)])
-    Pivot::FromBeside => mbt_compat::mbt_debug_enum("FromBeside", [])
-    Pivot::Drawn => mbt_compat::mbt_debug_enum("Drawn", [])
-    Pivot::DrawnSide(__mbt_df0) => mbt_compat::mbt_debug_enum("DrawnSide", [mbt_compat::mbt_debug_double(__mbt_df0)])
-  }
-}
-
 ///|
 /// Whether it is about what is drawn, across or both ways (Drawn, DrawnSide): worked out again as that
 /// changes.

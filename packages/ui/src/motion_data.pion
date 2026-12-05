@@ -213,7 +213,7 @@ fn Ctx::moving_now(self : Ctx) -> Array[String] {
   for e in self.movers {
     let r = e.m.rest_at(self.clock, self.frame_no)
     if r > self.clock {
-      let at = if r == Double::from_bits(0x7ff0000000000000L) { "not started" } else { "at rest at \{mbt_compat::double_to_string(r)} ms" }
+      let at = if r == Double::from_bits(0x7ff0000000000000L) { "not started" } else { "at rest at \{r.to_string()} ms" }
       out.push(e.what + " (" + at + ")")
     }
   }
@@ -512,7 +512,7 @@ pub fn SpringPath::go(self : SpringPath, now : Double, to : Double, v? : Double,
   } else {
     self.end = now + 1000.0 * spring_end(x - to, self.v0, self.k, self.c, self.rest)
   }
-  g().moving(self.id, self.as_moving(), what=what + " to \{mbt_compat::double_to_string(to)}", loc=loc)
+  g().moving(self.id, self.as_moving(), what=what + " to \{to.to_string()}", loc=loc)
   // (named for the record without where to: the same spring told elsewhere is the same motion)
   self.id.what = what
 }

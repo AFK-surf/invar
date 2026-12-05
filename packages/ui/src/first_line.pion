@@ -191,7 +191,7 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
         let first_mid = (first.0 + first.1) / 2.0
         let off = mid - first_mid
         if off.abs() > dmax(first_line_slack, first.2 * first_line_share) {
-          out.push("first line: \{self.named(mark)} its middle \{mbt_compat::double_to_string((off * 10.0).round() / 10.0)} off the first of the \{lines.length()} lines beside it (its \{mbt_compat::double_to_string(first.2)} high, at \{mbt_compat::double_to_string(first.0.round())}), \{self.named(b)}, in \{self.named(p)}",)
+          out.push("first line: \{self.named(mark)} its middle \{((off * 10.0).round() / 10.0).to_string()} off the first of the \{lines.length()} lines beside it (its \{first.2.to_string()} high, at \{first.0.round().to_string()}), \{self.named(b)}, in \{self.named(p)}",)
           break
         }
       }

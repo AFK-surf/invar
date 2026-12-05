@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // Where what floats beside what opened it goes (a menu under its button, a submenu beside its item, a combobox's list
 // under its field), and how fast a list scrolls by itself as a drag is held near its edge: worked out of numbers alone,
 // for a look to place and move what it draws. Nothing here makes a node or says anything of one (headless.mbt): the
@@ -16,15 +14,6 @@ pub enum AnchorSide {
   Right
   Left
 }
-pub fn AnchorSide::__mbt_debug_repr(self : AnchorSide) -> mbt_compat::MbtDebugRepr {
-  match self {
-    AnchorSide::Below => mbt_compat::mbt_debug_enum("Below", [])
-    AnchorSide::Above => mbt_compat::mbt_debug_enum("Above", [])
-    AnchorSide::Right => mbt_compat::mbt_debug_enum("Right", [])
-    AnchorSide::Left => mbt_compat::mbt_debug_enum("Left", [])
-  }
-}
-
 ///|
 /// The key that goes back toward what opened something floating on `self`'s side (ui's key codes: ← 3, → 4, ↑ 5, ↓ 6):
 /// a submenu opened on the right is closed by ←. For a menu's `close_key`.
@@ -57,23 +46,6 @@ pub enum Placement {
   LeftCenter
   LeftEnd
 }
-pub fn Placement::__mbt_debug_repr(self : Placement) -> mbt_compat::MbtDebugRepr {
-  match self {
-    Placement::BelowStart => mbt_compat::mbt_debug_enum("BelowStart", [])
-    Placement::BelowCenter => mbt_compat::mbt_debug_enum("BelowCenter", [])
-    Placement::BelowEnd => mbt_compat::mbt_debug_enum("BelowEnd", [])
-    Placement::AboveStart => mbt_compat::mbt_debug_enum("AboveStart", [])
-    Placement::AboveCenter => mbt_compat::mbt_debug_enum("AboveCenter", [])
-    Placement::AboveEnd => mbt_compat::mbt_debug_enum("AboveEnd", [])
-    Placement::RightStart => mbt_compat::mbt_debug_enum("RightStart", [])
-    Placement::RightCenter => mbt_compat::mbt_debug_enum("RightCenter", [])
-    Placement::RightEnd => mbt_compat::mbt_debug_enum("RightEnd", [])
-    Placement::LeftStart => mbt_compat::mbt_debug_enum("LeftStart", [])
-    Placement::LeftCenter => mbt_compat::mbt_debug_enum("LeftCenter", [])
-    Placement::LeftEnd => mbt_compat::mbt_debug_enum("LeftEnd", [])
-  }
-}
-
 ///|
 /// The side `self` asks for.
 pub fn Placement::side(self : Placement) -> AnchorSide {
@@ -108,10 +80,6 @@ pub struct AnchorPlaced {
   pub flipped : Bool
   pub room : Double
 }
-pub fn AnchorPlaced::__mbt_debug_repr(self : AnchorPlaced) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("AnchorPlaced", [("x", mbt_compat::mbt_debug_double(self.x)), ("y", mbt_compat::mbt_debug_double(self.y)), ("side", ((self.side).__mbt_debug_repr())), ("flipped", mbt_compat::mbt_debug_bool(self.flipped)), ("room", mbt_compat::mbt_debug_double(self.room))])
-}
-
 ///|
 /// `v` within `lo` and `hi`, at `lo` where they cross (what is bigger than the room starts at its start).
 fn clamp_in(v : Double, lo : Double, hi : Double) -> Double {

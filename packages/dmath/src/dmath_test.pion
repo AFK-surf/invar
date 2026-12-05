@@ -1,16 +1,21 @@
-import "mbt_compat"
+fn assert_digits(got : Double, want : String) -> Unit {
+  let actual = got.to_string()
+  if actual != want {
+    panic("dmath_test: got `" + actual + "`, expected `" + want + "`")
+  }
+}
 
 ///|
 test "the same digits on every machine and target: fdlibm's, as MoonBit core's examples have them" {
-  { let __mbt_aa_1 = sin(2.0); let __mbt_aa_2 : String = "0.9092974268256817"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_1)), __mbt_aa_2, "dmath_test.mbt:3") }
-  { let __mbt_aa_3 = sin(-5.0); let __mbt_aa_4 : String = "0.9589242746631385"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_3)), __mbt_aa_4, "dmath_test.mbt:4") }
-  { let __mbt_aa_5 = cos(2.5); let __mbt_aa_6 : String = "-0.8011436155469337"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_5)), __mbt_aa_6, "dmath_test.mbt:5") }
-  { let __mbt_aa_7 = cos(-5.0); let __mbt_aa_8 : String = "0.28366218546322625"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_7)), __mbt_aa_8, "dmath_test.mbt:6") }
-  { let __mbt_aa_9 = sin(31415926535897.9323846); let __mbt_aa_10 : String = "0.0012091232715481885"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_9)), __mbt_aa_10, "dmath_test.mbt:7") }
-  { let __mbt_aa_11 = cos(31415926535897.9323846); let __mbt_aa_12 : String = "0.9999992690101899"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_11)), __mbt_aa_12, "dmath_test.mbt:8") }
-  { let __mbt_aa_13 = tan(4.0); let __mbt_aa_14 : String = "1.1578212823495777"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_13)), __mbt_aa_14, "dmath_test.mbt:9") }
-  { let __mbt_aa_15 = exp(1.0); let __mbt_aa_16 : String = "2.718281828459045"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_15)), __mbt_aa_16, "dmath_test.mbt:10") }
-  { let __mbt_aa_17 = ln(10.0); let __mbt_aa_18 : String = "2.302585092994046"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_17)), __mbt_aa_18, "dmath_test.mbt:11") }
-  { let __mbt_aa_19 = pow(2.0, 0.5); let __mbt_aa_20 : String = "1.4142135623730951"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_19)), __mbt_aa_20, "dmath_test.mbt:12") }
-  { let __mbt_aa_21 = atan2(1.0, 1.0); let __mbt_aa_22 : String = "0.7853981633974483"; mbt_compat::inspect_eq(mbt_compat::double_to_string((__mbt_aa_21)), __mbt_aa_22, "dmath_test.mbt:13") }
+  assert_digits(sin(2.0), "0.9092974268256817")
+  assert_digits(sin(-5.0), "0.9589242746631385")
+  assert_digits(cos(2.5), "-0.8011436155469337")
+  assert_digits(cos(-5.0), "0.28366218546322625")
+  assert_digits(sin(31415926535897.9323846), "0.0012091232715481885")
+  assert_digits(cos(31415926535897.9323846), "0.9999992690101899")
+  assert_digits(tan(4.0), "1.1578212823495777")
+  assert_digits(exp(1.0), "2.718281828459045")
+  assert_digits(ln(10.0), "2.302585092994046")
+  assert_digits(pow(2.0, 0.5), "1.4142135623730951")
+  assert_digits(atan2(1.0, 1.0), "0.7853981633974483")
 }

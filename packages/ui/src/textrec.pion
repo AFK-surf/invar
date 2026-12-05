@@ -45,7 +45,7 @@ fn text_recording() -> Bool {
 
 ///|
 fn style_key(size : Double, weight : Int, style : Int) -> String {
-  "\{mbt_compat::double_to_string(size)}|\{weight}|\{style}"
+  "\{size.to_string()}|\{weight}|\{style}"
 }
 
 ///|

@@ -20,15 +20,6 @@ pub enum SectionState {
   Above
   Below
 }
-pub fn SectionState::__mbt_debug_repr(self : SectionState) -> mbt_compat::MbtDebugRepr {
-  match self {
-    SectionState::Flow => mbt_compat::mbt_debug_enum("Flow", [])
-    SectionState::Active => mbt_compat::mbt_debug_enum("Active", [])
-    SectionState::Above => mbt_compat::mbt_debug_enum("Above", [])
-    SectionState::Below => mbt_compat::mbt_debug_enum("Below", [])
-  }
-}
-
 ///|
 /// Summary of stacked section chrome for an optional list-owned overlay presenter (`ListPlace::set_sections`'s `chrome`).
 
@@ -198,8 +189,8 @@ fn solve_sections(geoms : Array[SectionGeom], tail_end : Double, x : Double, vh 
   let l_edge = x + te
   let b_edge = x + vh - be
   let band = dmax(0.0, b_edge - l_edge)
-  let mut top_cap = mbt_compat::int_min(mbt_compat::int_max(raw_top_cap, 0), g)
-  let mut bot_cap = mbt_compat::int_min(mbt_compat::int_max(raw_bot_cap, 0), g)
+  let mut top_cap = mbt_compat::int_min((if raw_top_cap > 0 { raw_top_cap } else { 0 }), g)
+  let mut bot_cap = mbt_compat::int_min((if raw_bot_cap > 0 { raw_bot_cap } else { 0 }), g)
   let max_cap_within = fn(hi_cap : Int, budget : Double) -> Int {
     if hi_cap <= 0 {
       return 0

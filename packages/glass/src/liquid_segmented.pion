@@ -1,3 +1,4 @@
+import "dmath"
 import "headless"
 import "mbt_compat"
 import "motion"
@@ -864,7 +865,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
                       cancel_drag()
                     } else if axis_locked.v.unwrap_or(across(d)) {
                       let p = index_at(d.wx - strip_origin_x.v)
-                      let i = clamp(mbt_compat::double_round(p), 0.0, last).to_int()
+                      let i = clamp(dmath::round_half_up(p), 0.0, last).to_int()
                       clear_press_state()
                       drag_commit(i, Option::None)
                     } else {

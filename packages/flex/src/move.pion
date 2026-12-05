@@ -331,10 +331,6 @@ pub struct ComeWith {
   pub start : Double
   pub ends : Double
 }
-pub fn ComeWith::__mbt_debug_repr(self : ComeWith) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("ComeWith", [("start", mbt_compat::mbt_debug_double(self.start)), ("ends", mbt_compat::mbt_debug_double(self.ends))])
-}
-
 ///|
 /// How long its Move to `goal` takes, `far` points away, going along `along` from `t0` ms after the way set out (at
 /// `along.start`): to `along.ends`; else as long as how far that is (move_ms; none where it is there: 0).

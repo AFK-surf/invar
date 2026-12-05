@@ -600,7 +600,7 @@ fn Stream::take_quietly(self : Stream, e : String) -> Bool {
 fn Stream::hand_over(self : Stream, ts : Double) -> Unit {
   stream_tickets.v += 1
   let n = stream_tickets.v
-  outside_start(outside_stream, n, "stream \{self.id} frame \{mbt_compat::double_to_string(ts)}")
+  outside_start(outside_stream, n, "stream \{self.id} frame \{ts.to_string()}")
   self.out.push((ts, n))
 }
 
@@ -612,7 +612,7 @@ fn Stream::hand_over(self : Stream, ts : Double) -> Unit {
 fn Stream::let_go(self : Stream, ts : Double, wake? : Bool) -> Unit {
   let wake = wake.unwrap_or(true)
 
-  self.own.push("d \{mbt_compat::double_to_string(ts)}")
+  self.own.push("d \{ts.to_string()}")
   if wake {
     self.owe()
   }
@@ -937,7 +937,7 @@ fn stream_drawn(image : Int) -> String {
   match stream_of_image(image) {
     Some(s) =>
     match (s.size, s.at) {
-      (Some((w, h)), Some(ts)) => "stream \{w}x\{h} ts=\{mbt_compat::double_to_string(ts)}"
+      (Some((w, h)), Some(ts)) => "stream \{w}x\{h} ts=\{ts.to_string()}"
       _ => "stream"
     }
     Option::None => ""
@@ -1051,7 +1051,7 @@ pub fn Tester::stream_fed(self : Tester, id : Int) -> Array[String] {
 ///|
 /// Stream `id`'s host decoded frame `ts`, `w` × `h` pixels: taken at the next frame, which shows it.
 pub fn Tester::stream_shows(self : Tester, id : Int, ts : Double, w : Int, h : Int) -> Unit {
-  fake_said(self.fake, id, "f \{mbt_compat::double_to_string(ts)} \{w} \{h}")
+  fake_said(self.fake, id, "f \{ts.to_string()} \{w} \{h}")
 }
 
 ///|
@@ -1075,7 +1075,7 @@ pub fn Tester::stream_ids(self : Tester) -> Array[Int] {
 ///|
 /// Stream `id`'s host let its frames up to `ts` go undecoded: taken at the next frame.
 pub fn Tester::stream_drops(self : Tester, id : Int, ts : Double) -> Unit {
-  fake_said(self.fake, id, "d \{mbt_compat::double_to_string(ts)}")
+  fake_said(self.fake, id, "d \{ts.to_string()}")
 }
 
 ///|

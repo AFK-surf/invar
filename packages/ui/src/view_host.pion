@@ -1508,7 +1508,7 @@ fn view_island_said() -> String {
   }
   // (and whether the one is the frame whole, the rest of the tree showing nothing: built so or in a box of its own)
   let said = "\{old_whole.v} " +
-  mbt_compat::arr_map(old_placed, fn(p) { "\{p.0.at}.\{p.0.gen}:\{mbt_compat::double_to_string(p.6)},\{mbt_compat::double_to_string(p.7)},\{mbt_compat::double_to_string(p.3)},\{mbt_compat::double_to_string(p.4)}" }).join(" ")
+  mbt_compat::arr_map(old_placed, fn(p) { "\{p.0.at}.\{p.0.gen}:\{p.6.to_string()},\{p.7.to_string()},\{p.3.to_string()},\{p.4.to_string()}" }).join(" ")
   view_island_seen.v = (old_whole.v, mbt_compat::arr_map(old_placed, fn(p) { (p.0, p.6, p.7, p.3, p.4) }), said)
   said
 }
@@ -5363,7 +5363,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
   let adaptive_ink = adaptive_ink.unwrap_or(false)
 
   let block = made.inst
-  let n = mbt_compat::div_checked_i32(block.length(), inst_size)
+  let n = (block.length() / inst_size)
   if made.ground_n == n && made.ground_n > 0 && (ground.dw != 0.0 || ground.dh != 0.0) && (made.w + ground.dw <= 0.0 || made.h + ground.dh <= 0.0) {
     return
   }
@@ -7249,7 +7249,7 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
       build: held_build,
       // (built again for another room: as tall as what it holds, for another width or window height (what its build
       // reads as Ctx::height), never for the height it is given, its own)
-      made: made_island(name, fn() { (if natural { "\{mbt_compat::double_to_string(room.v.0)}x~\{mbt_compat::double_to_string(room.v.1)} " } else { "\{mbt_compat::double_to_string(room.v.0)}x\{mbt_compat::double_to_string(room.v.1)} " }) + key() }, held_build, flows=natural),
+      made: made_island(name, fn() { (if natural { "\{room.v.0.to_string()}x~\{room.v.1.to_string()} " } else { "\{room.v.0.to_string()}x\{room.v.1.to_string()} " }) + key() }, held_build, flows=natural),
       owner: owner.v,
       watch: mbt_compat::opt_unwrap(watch.v),
       part: -1,
@@ -7597,9 +7597,9 @@ fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : B
         _ => (0, 0, 0, 0, 0)
       }
       let mem_after = h_mem_mb()
-      hostapi::perf_line("event: kind=\{what} in_frame=\{in_frame} ms=\{mbt_compat::double_to_string((elapsed * 10.0).round() / 10.0)} " +
+      hostapi::perf_line("event: kind=\{what} in_frame=\{in_frame} ms=\{((elapsed * 10.0).round() / 10.0).to_string()} " +
         "tree_made=\{made} tree_gone=\{gone} tree_bound=\{bound} tree_laid=\{laid} " +
-        "tree_alive=\{alive}->\{after} mem=\{mbt_compat::double_to_string(memory.round())}->\{mbt_compat::double_to_string(mem_after.round())}MB")
+        "tree_alive=\{alive}->\{after} mem=\{memory.round().to_string()}->\{mem_after.round().to_string()}MB")
     }
   }
 }
@@ -8905,7 +8905,7 @@ fn Ctx::back_told_host(self : Ctx) -> Unit {
 /// The middle of the box round the instances `inst` (their rects; none: the origin), as an old view's cycle look finds
 /// the point it turns about (Ctx::cycle_looks).
 fn inst_middle(inst : FixedArray[Double]) -> (Double, Double) {
-  let n = mbt_compat::div_checked_i32(inst.length(), inst_size)
+  let n = (inst.length() / inst_size)
   if n == 0 {
     return (0.0, 0.0)
   }

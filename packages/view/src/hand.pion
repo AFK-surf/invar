@@ -60,10 +60,6 @@ pub struct HandNode {
   pub weights : Array[(Int, Int)]
   pub line : Double
 }
-pub fn HandNode::__mbt_debug_repr(self : HandNode) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("HandNode", [("key", mbt_compat::mbt_debug_string(self.key)), ("holder", mbt_compat::mbt_debug_string(self.holder)), ("said", mbt_compat::mbt_debug_string(self.said)), ("lights", mbt_compat::mbt_debug_bool(self.lights)), ("y", mbt_compat::mbt_debug_double(self.y)), ("w", mbt_compat::mbt_debug_double(self.w)), ("h", mbt_compat::mbt_debug_double(self.h)), ("words", mbt_compat::mbt_debug_bool(self.words)), ("size", mbt_compat::mbt_debug_double(self.size)), ("weights", { let __mbt_dr_a_0 = self.weights; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push({ let __mbt_dr_t_1 = __mbt_dr_a_0[__mbt_dr_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_int(__mbt_dr_t_1.0), mbt_compat::mbt_debug_int(__mbt_dr_t_1.1)]) }); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("line", mbt_compat::mbt_debug_double(self.line))])
-}
-
 ///|
 /// The live nodes as last placed, by the hand's measure (HandNode), what holds each before it.
 pub fn Tree::hand_nodes(self : Tree) -> Array[HandNode] {

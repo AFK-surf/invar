@@ -21,25 +21,15 @@ pub enum BackStep {
   CalledOff
   Back
 }
-pub fn BackStep::__mbt_debug_repr(self : BackStep) -> mbt_compat::MbtDebugRepr {
-  match self {
-    BackStep::Began(__mbt_df0, __mbt_df1) => mbt_compat::mbt_debug_enum("Began", [mbt_compat::mbt_debug_double(__mbt_df0), mbt_compat::mbt_debug_double(__mbt_df1)])
-    BackStep::Moved(__mbt_df0, __mbt_df1) => mbt_compat::mbt_debug_enum("Moved", [mbt_compat::mbt_debug_double(__mbt_df0), mbt_compat::mbt_debug_double(__mbt_df1)])
-    BackStep::LetGo(__mbt_df0, __mbt_df1) => mbt_compat::mbt_debug_enum("LetGo", [mbt_compat::mbt_debug_double(__mbt_df0), mbt_compat::mbt_debug_double(__mbt_df1)])
-    BackStep::CalledOff => mbt_compat::mbt_debug_enum("CalledOff", [])
-    BackStep::Back => mbt_compat::mbt_debug_enum("Back", [])
-  }
-}
-
 ///|
 /// As tests write a back gesture's step: what `derive(Show)` wrote.
 pub fn BackStep::to_string(self : BackStep) -> String {
   let logger = StringBuilder()
   let __mbt_show_run : () -> Unit = fn() -> Unit {
     match self {
-      BackStep::Began(x, y) => logger.write_string("Began(\{mbt_compat::double_to_string(x)}, \{mbt_compat::double_to_string(y)})")
-      BackStep::Moved(x, y) => logger.write_string("Moved(\{mbt_compat::double_to_string(x)}, \{mbt_compat::double_to_string(y)})")
-      BackStep::LetGo(x, y) => logger.write_string("LetGo(\{mbt_compat::double_to_string(x)}, \{mbt_compat::double_to_string(y)})")
+      BackStep::Began(x, y) => logger.write_string("Began(\{x.to_string()}, \{y.to_string()})")
+      BackStep::Moved(x, y) => logger.write_string("Moved(\{x.to_string()}, \{y.to_string()})")
+      BackStep::LetGo(x, y) => logger.write_string("LetGo(\{x.to_string()}, \{y.to_string()})")
       BackStep::CalledOff => logger.write_string("CalledOff")
       BackStep::Back => logger.write_string("Back")
     }

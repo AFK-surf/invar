@@ -1,3 +1,4 @@
+import "halt"
 import "mbt_compat"
 
 let tree_trim_removed : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
@@ -8,7 +9,7 @@ let tree_trim_quiet_ms : Double = 150.0
 /// Return unused allocator memory on the calling thread, for example when
 /// entering the background or responding to memory pressure.
 pub fn runtime_trim() -> Unit {
-  mbt_compat::runtime_trim()
+  halt::runtime_trim()
 }
 
 fn tree_trim_reset() -> Unit {

@@ -24,10 +24,6 @@ pub struct FocusAt {
   pub hosted : Bool
   pub keys : Int
 }
-pub fn FocusAt::__mbt_debug_repr(self : FocusAt) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("FocusAt", [("id", ((self.id).__mbt_debug_repr())), ("hosted", mbt_compat::mbt_debug_bool(self.hosted)), ("keys", mbt_compat::mbt_debug_int(self.keys))])
-}
-
 ///|
 /// It can take the keyboard's focus while `on` holds (Tab goes to it in the tree's order), pressed as it has it by
 /// `keys` (focus_enter, focus_space: its on_press, as a press on it runs it). Not on, the focus on it let go of then;
@@ -630,13 +626,6 @@ pub enum Opener {
   ByNode(NodeId)
   ByOld(Int)
 }
-pub fn Opener::__mbt_debug_repr(self : Opener) -> mbt_compat::MbtDebugRepr {
-  match self {
-    Opener::ByNode(__mbt_df0) => mbt_compat::mbt_debug_enum("ByNode", [((__mbt_df0).__mbt_debug_repr())])
-    Opener::ByOld(__mbt_df0) => mbt_compat::mbt_debug_enum("ByOld", [mbt_compat::mbt_debug_int(__mbt_df0)])
-  }
-}
-
 ///|
 /// The layers that give the focus (View::focus_opens, focus_opens_first, focus_returns) that are `self` or in it opened
 /// by `opener`: each gives the focus back to it as it goes, not to what had the focus as it opened (a row a pointer

@@ -301,7 +301,7 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
         if c != 0 {
           c
         } else {
-          mbt_compat::int_compare(x, y)
+          (if x < y { -1 } else if x > y { 1 } else { 0 })
         }
       })
     }
@@ -338,7 +338,7 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
       if c != 0 {
         c
       } else {
-        mbt_compat::int_compare(x.0, y.0)
+        (if x.0 < y.0 { -1 } else if x.0 > y.0 { 1 } else { 0 })
       }
     })
   }
@@ -434,17 +434,6 @@ pub enum CmdkMove {
   NextGroup
   PrevGroup
 }
-pub fn CmdkMove::__mbt_debug_repr(self : CmdkMove) -> mbt_compat::MbtDebugRepr {
-  match self {
-    CmdkMove::NextItem => mbt_compat::mbt_debug_enum("NextItem", [])
-    CmdkMove::PrevItem => mbt_compat::mbt_debug_enum("PrevItem", [])
-    CmdkMove::FirstItem => mbt_compat::mbt_debug_enum("FirstItem", [])
-    CmdkMove::LastItem => mbt_compat::mbt_debug_enum("LastItem", [])
-    CmdkMove::NextGroup => mbt_compat::mbt_debug_enum("NextGroup", [])
-    CmdkMove::PrevGroup => mbt_compat::mbt_debug_enum("PrevGroup", [])
-  }
-}
-
 ///|
 /// Where the keys are after `by` from `selected` (cmdk's `updateSelectedByItem`, `updateSelectedByGroup`,
 /// `updateSelectedToIndex`), the choices that cannot be chosen passed over; `selected` where there is nowhere to go

@@ -16,13 +16,6 @@ pub enum PillDirection {
   Horizontal
   Vertical
 }
-pub fn PillDirection::__mbt_debug_repr(self : PillDirection) -> mbt_compat::MbtDebugRepr {
-  match self {
-    PillDirection::Horizontal => mbt_compat::mbt_debug_enum("Horizontal", [])
-    PillDirection::Vertical => mbt_compat::mbt_debug_enum("Vertical", [])
-  }
-}
-
 ///|
 /// Shared press-feedback scope lent by `liquid_pill_group_node` to its interactive children
 /// (`bind_pill_press` / `bind_pill_press_by`).

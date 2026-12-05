@@ -1,3 +1,4 @@
+import "dmath"
 // Regression tests for draw.pion transform_insts_raw / turn_insts_raw parity:
 // 1. Multi-band vector paths (kind 11) scale linearly with zero inter-band gaps.
 // 2. Liquid glass (kind 6) blur radius stays invariant under View::scale.

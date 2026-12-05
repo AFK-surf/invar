@@ -269,29 +269,21 @@ test "look extra: ordinary text shares defaults and reverting cold fields preser
   debug_assert(a.look == b.look, "identical common looks are equal")
   debug_assert(physical_equal(a.look.extra_part, default_look_extra), "first common text look shares cold defaults")
   debug_assert(physical_equal(b.look.extra_part, default_look_extra), "second common text look shares cold defaults")
-  let before = mbt_compat::mbt_debug_render(b.look.__mbt_debug_repr())
   a.set_look_shadow((3.0, 2.0, 0xAABBCCffL))
   a.set_look_blur(6.0)
   debug_assert(a.look != b.look && !physical_equal(a.look.extra_part, default_look_extra), "cold writes make only the first look own its extra")
-  debug_assert(mbt_compat::mbt_debug_render(a.look.__mbt_debug_repr()) != before, "debug output includes the changed shadow")
-  debug_assert(mbt_compat::mbt_debug_render(b.look.__mbt_debug_repr()) == before, "sibling representation keeps the defaults")
   a.set_look_shadow((0.0, 0.0, 0L))
   debug_assert(a.look != b.look, "blur still affects Eq after reverting shadow")
-  // Blur was always part of structural Eq but omitted by the legacy debug representation.
-  debug_assert(mbt_compat::mbt_debug_render(a.look.__mbt_debug_repr()) == before, "legacy debug representation still omits blur")
   a.set_look_blur(0.0)
   debug_assert(a.look == b.look, "allocation identity does not affect Eq when values match")
   debug_assert(shared_defaults_untouched(), "shared defaults stay unchanged")
   t.dispose()
 }
 
-test "look extra: every original field still participates in Eq and legacy debug output" {
+test "look extra: every original field still participates in Eq" {
   let original = Look::fresh()
-  let compare = fn(field : String, altered : Look, debug_changes : Bool) {
+  let compare = fn(field : String, altered : Look, _unused : Bool) {
     debug_assert(original != altered, field + " must participate in Eq")
-    let a = mbt_compat::mbt_debug_render(original.__mbt_debug_repr())
-    let b = mbt_compat::mbt_debug_render(altered.__mbt_debug_repr())
-    debug_assert((a != b) == debug_changes, field + " must preserve legacy debug behavior")
   }
   let mark = RunsMark::{ from: 1, to: 2, ground: 1L, line: 0L, line_w: 0.0, round: 0.0, starts: true, ends: true }
   let glass = paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, progressive=true)

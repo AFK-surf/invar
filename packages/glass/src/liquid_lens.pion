@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "dmath"
 import "motion"
 import "signals"
 import "ui"
@@ -250,7 +250,7 @@ pub fn liquid_loupe_node(root : view::View, active : () -> Bool, target : () -> 
           let full = dmin(1.0, follow.held_shown(lens))
           if full > 0.001 && (shadow_blur > 0.0 || shadow_y > 0.0) {
             let c = shadow_color()
-            let a = mbt_compat::double_round(((c & 0xFFL).to_double() * clamp(full / 0.5, 0.0, 1.0))).to_int64()
+            let a = dmath::round_half_up(((c & 0xFFL).to_double() * clamp(full / 0.5, 0.0, 1.0))).to_int64()
             (shadow_blur * full, shadow_y * full, (c & 0xFFFFFF00L) | a)
           } else {
             shadow_none

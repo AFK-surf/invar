@@ -296,7 +296,7 @@ fn hangul_compose(a : Int, b : Int) -> Option[Int] {
   if l_base <= a && a < l_base + 19 && v_base <= b && b < v_base + 21 {
     Option::Some(s_base + (a - l_base) * n_count + (b - v_base) * t_count)
   } else if s_base <= a && a <= s_base + s_count - t_count && t_base < b && b < t_base + t_count &&
-  mbt_compat::mod_checked_i32((a - s_base), t_count) == 0 {
+  ((a - s_base) % t_count) == 0 {
     Option::Some(a + (b - t_base))
   } else {
     Option::None
@@ -313,10 +313,10 @@ fn hangul_decompose(ab : Int) -> Option[(Int, Int)] {
   if si < 0 || si >= s_count {
     return Option::None
   }
-  if mbt_compat::mod_checked_i32(si, t_count) != 0 {
-    Option::Some((s_base + mbt_compat::div_checked_i32(si, t_count) * t_count, 0x11A7 + mbt_compat::mod_checked_i32(si, t_count)))
+  if (si % t_count) != 0 {
+    Option::Some((s_base + (si / t_count) * t_count, 0x11A7 + (si % t_count)))
   } else {
-    Option::Some((0x1100 + mbt_compat::div_checked_i32(si, n_count), 0x1161 + mbt_compat::div_checked_i32(mbt_compat::mod_checked_i32(si, n_count), t_count)))
+    Option::Some((0x1100 + (si / n_count), 0x1161 + ((si % n_count) / t_count)))
   }
 }
 

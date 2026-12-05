@@ -127,9 +127,9 @@ fn sort_views_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> U
     let ra = if ranks[a] < 0 { 2147483647 } else { ranks[a] }
     let rb = if ranks[b] < 0 { 2147483647 } else { ranks[b] }
     if ra != rb {
-      mbt_compat::int_compare(ra, rb)
+      (if ra < rb { -1 } else if ra > rb { 1 } else { 0 })
     } else {
-      mbt_compat::int_compare(a, b)
+      (if a < b { -1 } else if a > b { 1 } else { 0 })
     }
   })
   let snap = arr.copy()

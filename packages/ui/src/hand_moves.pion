@@ -166,11 +166,11 @@ fn Ctx::hand_faults(self : Ctx, rest : mbt_compat::OrderedMap[String, HandMark])
       let n = self.nodes[i]
       let m = mbt_compat::opt_unwrap(was[i])
       let words = if self.hand_words(i) {
-        ", its words \{mbt_compat::double_to_string(m.size)} at weight \{m.weight} on a line of \{mbt_compat::double_to_string(m.line)} at rest, \{mbt_compat::double_to_string(n.font_size)} at \{n.weight} on \{mbt_compat::double_to_string(n.line_h)} lit"
+        ", its words \{m.size.to_string()} at weight \{m.weight} on a line of \{m.line.to_string()} at rest, \{n.font_size.to_string()} at \{n.weight} on \{n.line_h.to_string()} lit"
       } else {
         ""
       }
-      out.push("\{self.named(i)} is \{mbt_compat::double_to_string(m.w.round())}×\{mbt_compat::double_to_string(m.h.round())} at rest, \{mbt_compat::double_to_string(n.fw.round())}×\{mbt_compat::double_to_string(n.fh.round())} lit\{words}")
+      out.push("\{self.named(i)} is \{m.w.round().to_string()}×\{m.h.round().to_string()} at rest, \{n.fw.round().to_string()}×\{n.fh.round().to_string()} lit\{words}")
     }
   }
   let told : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
@@ -181,7 +181,7 @@ fn Ctx::hand_faults(self : Ctx, rest : mbt_compat::OrderedMap[String, HandMark])
       let m = mbt_compat::opt_unwrap(was[i])
       let n = self.hand_mark(i)
       let holder = if p >= 0 { self.named(p) } else { "the window" }
-      out.push("\{self.named(i)} moves in \{holder} lit, from \{mbt_compat::double_to_string(m.y.round())} down in it to \{mbt_compat::double_to_string(n.y.round())}")
+      out.push("\{self.named(i)} moves in \{holder} lit, from \{m.y.round().to_string()} down in it to \{n.y.round().to_string()}")
     }
   }
   out
@@ -270,11 +270,11 @@ fn tree_hand_faults(rest : Array[view::HandNode], now : Array[view::HandNode]) -
     if grew.contains(n.key) && !holds_grown.contains(n.key) {
       let m = mbt_compat::opt_unwrap(was.get(n.key))
       let words = if n.words {
-        { let mwp : Array[String] = []; for w in m.weights { mwp.push("(\{w.0}, \{w.1})") }; let nwp : Array[String] = []; for w in n.weights { nwp.push("(\{w.0}, \{w.1})") }; let mw = mwp.join(", "); let nw = nwp.join(", "); ", its words \{mbt_compat::double_to_string(m.size)} at weights [\{mw}] on a line of \{mbt_compat::double_to_string(m.line)} at rest, \{mbt_compat::double_to_string(n.size)} at [\{nw}] on \{mbt_compat::double_to_string(n.line)} lit" }
+        { let mwp : Array[String] = []; for w in m.weights { mwp.push("(\{w.0}, \{w.1})") }; let nwp : Array[String] = []; for w in n.weights { nwp.push("(\{w.0}, \{w.1})") }; let mw = mwp.join(", "); let nw = nwp.join(", "); ", its words \{m.size.to_string()} at weights [\{mw}] on a line of \{m.line.to_string()} at rest, \{n.size.to_string()} at [\{nw}] on \{n.line.to_string()} lit" }
       } else {
         ""
       }
-      out.push("the tree's node \{n.key}\{tree_said(n)} is \{mbt_compat::double_to_string(m.w.round())}×\{mbt_compat::double_to_string(m.h.round())} at rest, \{mbt_compat::double_to_string(n.w.round())}×\{mbt_compat::double_to_string(n.h.round())} lit\{words}")
+      out.push("the tree's node \{n.key}\{tree_said(n)} is \{m.w.round().to_string()}×\{m.h.round().to_string()} at rest, \{n.w.round().to_string()}×\{n.h.round().to_string()} lit\{words}")
     }
   }
   // moved in what holds it, nothing before it there grown
@@ -290,7 +290,7 @@ fn tree_hand_faults(rest : Array[view::HandNode], now : Array[view::HandNode]) -
       !holds_grown.contains(n.holder) &&
       !told.contains(n.holder) {
         told.insert(n.holder)
-        out.push("the tree's node \{n.key}\{tree_said(n)} moves in \{n.holder} lit, from \{mbt_compat::double_to_string(m.y.round())} down in it to \{mbt_compat::double_to_string(n.y.round())}")
+        out.push("the tree's node \{n.key}\{tree_said(n)} moves in \{n.holder} lit, from \{m.y.round().to_string()} down in it to \{n.y.round().to_string()}")
       }
       Option::None => ()
     }

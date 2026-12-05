@@ -718,7 +718,7 @@ pub fn PngRows::end(self : PngRows) -> Bytes {
   }
   o.chunk("IHDR", ihdr.buf)
   // zlib's head (deflate, a 32 KB window), the deflated bytes, the Adler-32 of what was deflated
-  let idat : Array[Byte] = { mbt_compat::arr_capacity_check(z.nout + 6); [] }
+  let idat : Array[Byte] = Array::with_capacity(z.nout + 6)
   idat.push(120.to_byte())
   idat.push(1.to_byte())
   for i in 0..<z.nout {

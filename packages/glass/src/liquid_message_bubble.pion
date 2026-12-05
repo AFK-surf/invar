@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "dmath"
 import "paint"
 import "ui"
 import "view"
@@ -19,15 +19,6 @@ pub enum BubbleGroup {
   Middle
   Last
 }
-pub fn BubbleGroup::__mbt_debug_repr(self : BubbleGroup) -> mbt_compat::MbtDebugRepr {
-  match self {
-    BubbleGroup::Solo => mbt_compat::mbt_debug_enum("Solo", [])
-    BubbleGroup::First => mbt_compat::mbt_debug_enum("First", [])
-    BubbleGroup::Middle => mbt_compat::mbt_debug_enum("Middle", [])
-    BubbleGroup::Last => mbt_compat::mbt_debug_enum("Last", [])
-  }
-}
-
 ///|
 /// Base bubble corner radius (pt) for iMessage-style liquid glass bubbles.
 // moved to 00_init_order.pion: bubble_radius
@@ -141,7 +132,7 @@ pub fn neutral_bubble_ground(dark~ : Bool, bg~ : Int64, surface~ : Int64) -> Int
   let (l, _, _) = oklab_of(if dark { neutral_bubble_night } else { neutral_bubble_day })
   let (_, a, b) = oklab_of(if dark { surface } else { bg })
   let (r, g, bl) = srgb_of(l, a, b)
-  let ch = fn(x : Double) -> Int64 { mbt_compat::double_round((clamp(x, 0.0, 1.0) * 255.0)).to_int64() }
+  let ch = fn(x : Double) -> Int64 { dmath::round_half_up((clamp(x, 0.0, 1.0) * 255.0)).to_int64() }
   (ch(r) << 24) | (ch(g) << 16) | (ch(bl) << 8) | 0xFFL
 }
 

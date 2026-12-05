@@ -100,8 +100,8 @@ pub fn decode_png(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
   let mut expected_raw = 0
   for pass in passes {
     let (x0, y0, dx, dy) = pass
-    let pw = if width > x0 { mbt_compat::div_checked_i32((width - x0 + dx - 1), dx) } else { 0 }
-    let ph = if height > y0 { mbt_compat::div_checked_i32((height - y0 + dy - 1), dy) } else { 0 }
+    let pw = if width > x0 { ((width - x0 + dx - 1) / dx) } else { 0 }
+    let ph = if height > y0 { ((height - y0 + dy - 1) / dy) } else { 0 }
     if pw > 0 && ph > 0 {
       expected_raw += ph * (1 + (pw * bpp_bits + 7) / 8)
     }
@@ -111,8 +111,8 @@ pub fn decode_png(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
   }
   for pass in passes {
     let (x0, y0, dx, dy) = pass
-    let pw = if width > x0 { mbt_compat::div_checked_i32((width - x0 + dx - 1), dx) } else { 0 }
-    let ph = if height > y0 { mbt_compat::div_checked_i32((height - y0 + dy - 1), dy) } else { 0 }
+    let pw = if width > x0 { ((width - x0 + dx - 1) / dx) } else { 0 }
+    let ph = if height > y0 { ((height - y0 + dy - 1) / dy) } else { 0 }
     if pw == 0 || ph == 0 {
       continue
     }
@@ -156,9 +156,9 @@ pub fn decode_png(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
         } else if depth == 16 {
           (cur[k * 2] << 8) | cur[k * 2 + 1]
         } else {
-          let per = mbt_compat::div_checked_i32(8, depth)
-          let byte = cur[mbt_compat::div_checked_i32(k, per)]
-          let shift = 8 - depth * (mbt_compat::mod_checked_i32(k, per) + 1)
+          let per = (8 / depth)
+          let byte = cur[(k / per)]
+          let shift = 8 - depth * ((k % per) + 1)
           (byte >> shift) & ((1 << depth) - 1)
         }
       }
@@ -168,7 +168,7 @@ pub fn decode_png(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
         } else if depth == 8 {
           v
         } else {
-          mbt_compat::div_checked_i32(v * 255, ((1 << depth) - 1))
+          ((v * 255) / ((1 << depth) - 1))
         }
       }
       let trns16 = fn(k : Int) -> Int {

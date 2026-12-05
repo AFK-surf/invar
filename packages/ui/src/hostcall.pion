@@ -353,7 +353,7 @@ fn h_frame_late() -> Double {
   // (kept on the tape, before the frame's DRAWHASH, for a Tester to draw the run again by: Tester::replay_frames)
   if late > 0.0 && taping() && late_taped.v != g().frame_no {
     late_taped.v = g().frame_no
-    tape_line("LATE \{mbt_compat::double_to_string(late)}")
+    tape_line("LATE \{late.to_string()}")
   }
   late
 }

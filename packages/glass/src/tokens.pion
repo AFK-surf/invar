@@ -181,7 +181,7 @@ pub fn ui_theme() -> ui::Theme {
 /// `c` at `share` of its opacity.
 pub fn alpha(c : Int64, share : Double) -> Int64 {
   let a = (c & 0xFFL).to_double() * clamp(share, 0.0, 1.0)
-  (c & 0xFFFFFF00L) | mbt_compat::double_round(a).to_int64()
+  (c & 0xFFFFFF00L) | dmath::round_half_up(a).to_int64()
 }
 
 ///|
@@ -196,9 +196,9 @@ pub fn over(base : Int64, top : Int64) -> Int64 {
   let ch = fn(shift : Int) -> Int64 {
     let t = ((top >> shift) & 0xFFL).to_double()
     let b = ((base >> shift) & 0xFFL).to_double()
-    mbt_compat::int64_min(mbt_compat::int64_max(mbt_compat::double_round(((t * ta + b * ba * (1.0 - ta)) / oa)).to_int64(), 0L), 255L)
+    mbt_compat::int64_min(mbt_compat::int64_max(dmath::round_half_up(((t * ta + b * ba * (1.0 - ta)) / oa)).to_int64(), 0L), 255L)
   }
-  (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | mbt_compat::double_round((oa * 255.0)).to_int64()
+  (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | dmath::round_half_up((oa * 255.0)).to_int64()
 }
 
 ///|
@@ -250,7 +250,7 @@ pub fn lerp_color(a : Int64, b : Int64, f : Double) -> Int64 {
   let alpha_a = (a & 0xFFL).to_double() / 255.0
   let alpha_b = (b & 0xFFL).to_double() / 255.0
   let (r, g, bl2) = srgb_of(lerp(al, bl, f), lerp(aa, ba, f), lerp(ab, bb, f))
-  let ch = fn(x : Double) -> Int64 { mbt_compat::double_round((clamp(x, 0.0, 1.0) * 255.0)).to_int64() }
+  let ch = fn(x : Double) -> Int64 { dmath::round_half_up((clamp(x, 0.0, 1.0) * 255.0)).to_int64() }
   (ch(r) << 24) | (ch(g) << 16) | (ch(bl2) << 8) | ch(lerp(alpha_a, alpha_b, f))
 }
 

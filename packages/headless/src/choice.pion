@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "view"
 
 // The choice: an option among choices (a choice row, a radio dot, an offer row), read out its kind (Button or Radio)
@@ -16,13 +15,6 @@ pub enum ChoiceKind {
   Button
   Radio
 }
-pub fn ChoiceKind::__mbt_debug_repr(self : ChoiceKind) -> mbt_compat::MbtDebugRepr {
-  match self {
-    ChoiceKind::Button => mbt_compat::mbt_debug_enum("Button", [])
-    ChoiceKind::Radio => mbt_compat::mbt_debug_enum("Radio", [])
-  }
-}
-
 ///|
 /// A choice as its look reads it: each a reading, followed where a binding reads it.
 pub struct Choice {

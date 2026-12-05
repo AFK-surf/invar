@@ -18,5 +18,5 @@ pub fn list_text[T : mbt_compat::MbtShow](xs : Array[T]) -> String {
 
 ///|
 pub fn rect_text(r : (Double, Double, Double, Double)) -> String {
-  "(\{mbt_compat::double_to_string(r.0)}, \{mbt_compat::double_to_string(r.1)}, \{mbt_compat::double_to_string(r.2)}, \{mbt_compat::double_to_string(r.3)})"
+  "(\{r.0.to_string()}, \{r.1.to_string()}, \{r.2.to_string()}, \{r.3.to_string()})"
 }

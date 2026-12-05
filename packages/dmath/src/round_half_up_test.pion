@@ -1,0 +1,47 @@
+fn rhu_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("round_half_up_test: " + msg)
+  }
+}
+
+fn rhu_assert_bits(x : Double, want : Double, label : String) -> Unit {
+  let got = round_half_up(x)
+  rhu_assert(
+    got.to_bits() == want.to_bits(),
+    label + ": round_half_up(\{x}) got \{got} (bits=\{got.to_bits()}), want \{want} (bits=\{want.to_bits()})",
+  )
+}
+
+test "round_half_up: round-half-up toward +infinity, negative halves, and sign of zero" {
+  let neg_zero = Double::from_bits(0x8000000000000000UL.reinterpret_as_int64())
+  let pos_zero = 0.0
+
+  rhu_assert_bits(0.5, 1.0, "+0.5")
+  rhu_assert_bits(1.5, 2.0, "+1.5")
+  rhu_assert_bits(2.5, 3.0, "+2.5")
+  rhu_assert_bits(3.5, 4.0, "+3.5")
+  rhu_assert_bits(3.2, 3.0, "+3.2")
+  rhu_assert_bits(3.7, 4.0, "+3.7")
+  rhu_assert_bits(-0.5, neg_zero, "-0.5 -> -0.0")
+  rhu_assert_bits(-1.5, -1.0, "-1.5 -> -1.0")
+  rhu_assert_bits(-2.5, -2.0, "-2.5 -> -2.0")
+  rhu_assert_bits(-3.5, -3.0, "-3.5 -> -3.0")
+  rhu_assert_bits(-562.5, -562.0, "-562.5 -> -562.0 (regression)")
+  rhu_assert_bits(-3.7, -4.0, "-3.7 -> -4.0")
+  rhu_assert_bits(-3.2, -3.0, "-3.2 -> -3.0")
+
+  rhu_assert_bits(pos_zero, pos_zero, "+0.0")
+  rhu_assert_bits(neg_zero, neg_zero, "-0.0")
+  rhu_assert_bits(-0.1, neg_zero, "-0.1 -> -0.0")
+  rhu_assert_bits(-0.49999999999999994, neg_zero, "-0.5+ulp -> -0.0")
+  rhu_assert_bits(0.49999999999999994, pos_zero, "0.5-ulp -> +0.0")
+
+  let pos_inf = Double::from_bits(0x7ff0000000000000L)
+  let neg_inf = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+  let nan = Double::from_bits(0x7ff8000000000000L)
+  rhu_assert_bits(pos_inf, pos_inf, "+Inf")
+  rhu_assert_bits(neg_inf, neg_inf, "-Inf")
+  rhu_assert(round_half_up(nan).is_nan(), "NaN stays NaN")
+  rhu_assert_bits(4503599627370496.0, 4503599627370496.0, "2^52")
+  rhu_assert_bits(-4503599627370496.0, -4503599627370496.0, "-2^52")
+}

@@ -361,7 +361,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       dt1 < 0.5 * period &&
       v1 * toward + eps1 >= 0.2 * dmax(0.0, v0 * toward - eps0)
       if !sliver && v0.abs() > rows_speed_least && v1.abs() <= 0.25 {
-        return (Some("stepped \{mbt_compat::double_to_string(v0)} in its first frame then stood (\{mbt_compat::double_to_string(v1)}) at \{mbt_compat::double_to_string(s1.1)} seen=[\{mbt_compat::arr_map(all, fn(s) { "(\{mbt_compat::double_to_string(s.0)}, \{mbt_compat::double_to_string(s.1)}, \{mbt_compat::double_to_string(s.2)})" }).join(", ")}]"), turned)
+        return (Some("stepped \{v0.to_string()} in its first frame then stood (\{v1.to_string()}) at \{s1.1.to_string()} seen=[\{mbt_compat::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
       }
     }
   }
@@ -428,7 +428,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
         }
         let before = if d0 < d1 { d0 } else { d1 }
         if before <= 0.0 || d2 > stop_jerk * before {
-          return (Some("stopped dead from \{mbt_compat::double_to_string(v1)} a frame (\{mbt_compat::double_to_string(v0)} before; slowing \{mbt_compat::double_to_string(before)} then \{mbt_compat::double_to_string(d2)}) at \{mbt_compat::double_to_string(s3.1)} seen=[\{mbt_compat::arr_map(all, fn(s) { "(\{mbt_compat::double_to_string(s.0)}, \{mbt_compat::double_to_string(s.1)}, \{mbt_compat::double_to_string(s.2)})" }).join(", ")}]"), turned)
+          return (Some("stopped dead from \{v1.to_string()} a frame (\{v0.to_string()} before; slowing \{before.to_string()} then \{d2.to_string()}) at \{s3.1.to_string()} seen=[\{mbt_compat::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
         }
       }
       // (at rest, or all but, then setting out: none)
@@ -443,7 +443,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       dv01 > least &&
       dv12 > least &&
       off_net > 0.5 * dmax(v0.abs(), v2.abs()) {
-        return (Some("went \{mbt_compat::double_to_string(v1)} a frame between \{mbt_compat::double_to_string(v0)} and \{mbt_compat::double_to_string(v2)} at \{mbt_compat::double_to_string(at)} seen=[\{mbt_compat::arr_map(all, fn(s) { "(\{mbt_compat::double_to_string(s.0)}, \{mbt_compat::double_to_string(s.1)}, \{mbt_compat::double_to_string(s.2)})" }).join(", ")}]"), turned)
+        return (Some("went \{v1.to_string()} a frame between \{v0.to_string()} and \{v2.to_string()} at \{at.to_string()} seen=[\{mbt_compat::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
       }
     }
   }
@@ -1118,7 +1118,7 @@ fn Tester::report_sizes_steady(self : Tester, faults : Array[(Bool, String)]) ->
       continue
     }
     if found.length() > bar {
-      let said = "sizes not steady (sizes_steady.pion, \{check}), on a frame drawn \{mbt_compat::double_to_string(self.w)}×\{mbt_compat::double_to_string(self.h)} at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}: " +
+      let said = "sizes not steady (sizes_steady.pion, \{check}), on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}: " +
       "\{f}; \{found.length()} now, \{bar} known in \{sizes_steady.file}"
       halt::saying(said, loc="sizes_steady.pion:1133:7")
     }

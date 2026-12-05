@@ -1,6 +1,5 @@
 import "dmath"
 import "hostapi"
-import "mbt_compat"
 import "view"
 
 // How a list moves under a finger and after it, as each platform's own lists
@@ -264,7 +263,7 @@ fn Ctx::release(self : Ctx, st : ListState, v : Double, at : Double) -> Unit {
   st.held = false
   if scroll_logging() {
     let (dist, dur) = view::spline_fling(v * 1000.0 * self.scale, self.scale)
-    h_log("FLING \{mbt_compat::double_to_string(v)} \{mbt_compat::double_to_string(dist / self.scale)} \{mbt_compat::double_to_string(dur)} scale=\{mbt_compat::double_to_string(self.scale)}")
+    h_log("FLING \{v.to_string()} \{(dist / self.scale).to_string()} \{dur.to_string()} scale=\{self.scale.to_string()}")
   }
   let kind = scroll_kind()
   if kind == 2 {
@@ -508,7 +507,7 @@ fn Ctx::log_scroll(self : Ctx) -> Unit {
       if moving || off != last_logged.v {
         last_logged.v = off
         let stretch = st.over * st.over_edge.to_double()
-        h_log("SCROLL \{mbt_compat::double_to_string(self.clock)} \{mbt_compat::double_to_string(off)} \{mbt_compat::double_to_string(stretch)} \{mbt_compat::double_to_string(st.vel)}")
+        h_log("SCROLL \{self.clock.to_string()} \{off.to_string()} \{stretch.to_string()} \{st.vel.to_string()}")
       }
     }
     Option::None => ()

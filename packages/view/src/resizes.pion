@@ -223,9 +223,9 @@ fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool)
     }
   } else if st.grow > 0.0 {
     if across {
-      "it is grown (grow \{mbt_compat::double_to_string(st.grow)}): as wide as what holds it leaves it, never as wide as it comes out"
+      "it is grown (grow \{st.grow.to_string()}): as wide as what holds it leaves it, never as wide as it comes out"
     } else {
-      "it is grown (grow \{mbt_compat::double_to_string(st.grow)}): as tall as what holds it leaves it, never as tall as it comes out"
+      "it is grown (grow \{st.grow.to_string()}): as tall as what holds it leaves it, never as tall as it comes out"
     }
   } else if across && st.width_kind() != flex::LEN_AUTO {
     "it has a width said, not as wide as what it holds comes out"

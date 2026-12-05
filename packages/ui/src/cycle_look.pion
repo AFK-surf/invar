@@ -230,6 +230,6 @@ fn look_inst(a : FixedArray[Double], b : Int, l : Look, px : Double, py : Double
   }
   if l.rot != 0.0 {
     // (its clip where it is drawn: from outside the look's)
-    turn_insts(a, mbt_compat::div_checked_i32(b, inst_size), mbt_compat::div_checked_i32(b, inst_size) + 1, l.rot, px + l.dx, py + l.dy, (a[b + 16], a[b + 17], a[b + 18], a[b + 19]))
+    turn_insts(a, (b / inst_size), (b / inst_size) + 1, l.rot, px + l.dx, py + l.dy, (a[b + 16], a[b + 17], a[b + 18], a[b + 19]))
   }
 }

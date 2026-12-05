@@ -39,13 +39,6 @@ pub enum RangeThumb {
   Low
   High
 }
-pub fn RangeThumb::__mbt_debug_repr(self : RangeThumb) -> mbt_compat::MbtDebugRepr {
-  match self {
-    RangeThumb::Low => mbt_compat::mbt_debug_enum("Low", [])
-    RangeThumb::High => mbt_compat::mbt_debug_enum("High", [])
-  }
-}
-
 ///|
 /// A dual-thumb range slider as its look reads it and creates its thumbs by (`RangeSlider::thumb`).
 pub struct RangeSlider {
@@ -263,7 +256,7 @@ pub fn range_slider(parent : view::View, label : () -> String, values : () -> (D
       if whole {
         v.round().to_int().to_string()
       } else {
-        mbt_compat::double_to_string(v)
+        v.to_string()
       }
     }
   }

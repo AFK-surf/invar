@@ -139,7 +139,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     } else if ya > yb {
       1
     } else {
-      mbt_compat::int_compare(ia, ib)
+      (if ia < ib { -1 } else if ia > ib { 1 } else { 0 })
     }
   })
   for a in lines {
@@ -215,7 +215,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
       w.back = w.back + d.abs()
       if w.went >= gaps_back_least && w.back >= gaps_back_least {
         let peak = w.from + w.way * w.went
-        out.push(said + ": the room between them went \{mbt_compat::double_to_string(w.from)} to \{mbt_compat::double_to_string(peak)} and back to \{mbt_compat::double_to_string(room)} at \{mbt_compat::double_to_string(now)}, both moving (" +
+        out.push(said + ": the room between them went \{w.from.to_string()} to \{peak.to_string()} and back to \{room.to_string()} at \{now.to_string()}, both moving (" +
           (if w.way > 0.0 { "opened, then closed" } else { "closed, then opened" }) +
           ")",)
         // (from here its own way the other way)
@@ -260,7 +260,7 @@ fn Tester::hold_gaps_steady(self : Tester) -> Unit {
       continue
     }
     if gaps_steady.found.length() > bar {
-      let said = "gaps not steady (gaps_steady.pion), on a frame drawn \{mbt_compat::double_to_string(self.w)}×\{mbt_compat::double_to_string(self.h)} at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}: " +
+      let said = "gaps not steady (gaps_steady.pion), on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}: " +
       "\{f}; \{gaps_steady.found.length()} now, \{bar} known in \{gaps_steady.file}"
       halt::saying(said, loc="gaps_steady.pion:244:7")
     }

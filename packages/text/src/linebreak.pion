@@ -119,10 +119,10 @@ struct Units {
 ///|
 fn Units::make(s : String) -> Units {
   let n = mbt_compat::utf16_len(s)
-  let start = { mbt_compat::arr_capacity_check(n); [] }
-  let cls = { mbt_compat::arr_capacity_check(n); [] }
-  let flags = { mbt_compat::arr_capacity_check(n); [] }
-  let ri_run = { mbt_compat::arr_capacity_check(n); [] }
+  let start = Array::with_capacity(n)
+  let cls = Array::with_capacity(n)
+  let flags = Array::with_capacity(n)
+  let ri_run = Array::with_capacity(n)
   let mut i = 0
   while i < n {
     let u0 = mbt_compat::utf16_code_unit_at(s, i).to_int()

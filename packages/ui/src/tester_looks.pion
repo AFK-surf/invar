@@ -20,11 +20,11 @@ fn scroll_said(c : Ctx) -> Array[String] {
   for k in 0..<c.hit_ids.length() {
     let r = c.hit_rects
     let q = c.hit_clips
-    out.push("target \{c.hit_ids[k]} at \{mbt_compat::double_to_string(r[k * 4])},\{mbt_compat::double_to_string(r[k * 4 + 1])} \{mbt_compat::double_to_string(r[k * 4 + 2])}×\{mbt_compat::double_to_string(r[k * 4 + 3])} cut \{mbt_compat::double_to_string(q[k * clip_n])},\{mbt_compat::double_to_string(q[k * clip_n + 1])},\{mbt_compat::double_to_string(q[k * clip_n + 2])},\{mbt_compat::double_to_string(q[k * clip_n + 3])}",)
+    out.push("target \{c.hit_ids[k]} at \{r[k * 4].to_string()},\{r[k * 4 + 1].to_string()} \{r[k * 4 + 2].to_string()}×\{r[k * 4 + 3].to_string()} cut \{q[k * clip_n].to_string()},\{q[k * clip_n + 1].to_string()},\{q[k * clip_n + 2].to_string()},\{q[k * clip_n + 3].to_string()}",)
   }
   for sm in c.sems {
     let nd = c.nodes[sm.node]
-    out.push("read out \{sm.id} \{sm.label} at \{mbt_compat::double_to_string(nd.x)},\{mbt_compat::double_to_string(nd.y)} \{mbt_compat::double_to_string(nd.fw)}×\{mbt_compat::double_to_string(nd.fh)}")
+    out.push("read out \{sm.id} \{sm.label} at \{nd.x.to_string()},\{nd.y.to_string()} \{nd.fw.to_string()}×\{nd.fh.to_string()}")
   }
   let keys : Array[String] = []
   words_kept.each(fn(k, _) { keys.push(k) })
@@ -32,7 +32,7 @@ fn scroll_said(c : Ctx) -> Array[String] {
   for k in keys {
     let w = mbt_compat::opt_unwrap(words_kept.get(k))
     for p in w.pieces {
-      out.push("words \{k} at \{mbt_compat::double_to_string(p.x)},\{mbt_compat::double_to_string(p.y)} \{mbt_compat::double_to_string(p.w)}×\{mbt_compat::double_to_string(p.h)} from \{p.start}")
+      out.push("words \{k} at \{p.x.to_string()},\{p.y.to_string()} \{p.w.to_string()}×\{p.h.to_string()} from \{p.start}")
     }
   }
   out
@@ -171,8 +171,8 @@ fn looks_compare(c : Ctx, alone : FixedArray[Double], n : Int, wake : Double, cy
         "none"
       } else {
         let b = q * inst_size
-        "kind \{mbt_compat::double_to_string(a[b + 5])} at \{mbt_compat::double_to_string(a[b])},\{mbt_compat::double_to_string(a[b + 1])} \{mbt_compat::double_to_string(a[b + 2])}×\{mbt_compat::double_to_string(a[b + 3])}" +
-        (if slot >= 0 { " (slot \{slot}: \{mbt_compat::double_to_string(a[b + slot])})" } else { "" })
+        "kind \{a[b + 5].to_string()} at \{a[b].to_string()},\{a[b + 1].to_string()} \{a[b + 2].to_string()}×\{a[b + 3].to_string()}" +
+        (if slot >= 0 { " (slot \{slot}: \{a[b + slot].to_string()})" } else { "" })
       }
     }
     // (what is drawn there, as built whole: the words of the nodes over the place)
@@ -191,7 +191,7 @@ fn looks_compare(c : Ctx, alone : FixedArray[Double], n : Int, wake : Double, cy
     looks_fail("the frame at \{at} ms \{kind} (\{n} instances) parts from it built whole (\{m}) at instance \{first}: \{inst(alone, first, n)}, built whole \{inst(whole, first, m)}; words there: \{there.join(" | ")}; \{looks_node_moved(c, then)}")
   }
   if cycling != looks_own.cycling || wake != looks_own.wake {
-    let next = fn(cy : Bool, w : Double) { if cy { "each frame" } else { "at \{mbt_compat::double_to_string(w)}" } }
+    let next = fn(cy : Bool, w : Double) { if cy { "each frame" } else { "at \{w.to_string()}" } }
     looks_fail("the frame at \{at} ms \{kind} has its looks ask for the next \{next(cycling, wake)}, built whole \{next(looks_own.cycling, looks_own.wake)}")
   }
 }
@@ -242,7 +242,7 @@ fn looks_node_moved(c : Ctx, then : Array[(Double, Double, Double, Double, Strin
         }
         up = c.nodes[up].parent
       }
-      return "node \{i} (id \{id}, \{text}) at \{mbt_compat::double_to_string(x)},\{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(w)}×\{mbt_compat::double_to_string(h)} moved \{mbt_compat::double_to_string(tx)},\{mbt_compat::double_to_string(ty)} alpha \{mbt_compat::double_to_string(op)} then, \{mbt_compat::double_to_string(nd.x)},\{mbt_compat::double_to_string(nd.y)} \{mbt_compat::double_to_string(nd.fw)}×\{mbt_compat::double_to_string(nd.fh)} moved \{mbt_compat::double_to_string(nd.tx)},\{mbt_compat::double_to_string(nd.ty)} alpha \{mbt_compat::double_to_string(nd.opacity)} now; words in it: \{words.join(" | ")}; near: \{above}"
+      return "node \{i} (id \{id}, \{text}) at \{x.to_string()},\{y.to_string()} \{w.to_string()}×\{h.to_string()} moved \{tx.to_string()},\{ty.to_string()} alpha \{op.to_string()} then, \{nd.x.to_string()},\{nd.y.to_string()} \{nd.fw.to_string()}×\{nd.fh.to_string()} moved \{nd.tx.to_string()},\{nd.ty.to_string()} alpha \{nd.opacity.to_string()} now; words in it: \{words.join(" | ")}; near: \{above}"
     }
   }
   "every node where it was"

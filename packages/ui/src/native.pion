@@ -358,7 +358,7 @@ pub fn NativeView::tell_frame(self : NativeView, message : String) -> Unit {
 pub fn NativeView::touch(self : NativeView, mode : Touch) -> Unit {
   if self.id != 0 && !self.closed && mode != self.touch {
     self.touch = mode
-    h_view_tell(self.id, 2, "\{touch_name(mode)} \{mbt_compat::double_to_string(touch_slop() * window_zoom_drawn.v)}")
+    h_view_tell(self.id, 2, "\{touch_name(mode)} \{(touch_slop() * window_zoom_drawn.v).to_string()}")
   }
 }
 
@@ -982,7 +982,7 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
     let z = window_zoom_drawn.v
     let mut moved = shown != v.told_shown || z != v.told_zoom || v.wid != v.told_wid
     if z != v.told_zoom && v.touch != Touch::All {
-      h_view_tell(v.id, 2, "\{touch_name(v.touch)} \{mbt_compat::double_to_string(touch_slop() * z)}")
+      h_view_tell(v.id, 2, "\{touch_name(v.touch)} \{(touch_slop() * z).to_string()}")
     }
     if (v.kind == 2 || v.kind == 3) && v.told_page_scale != v.scale * z {
       v.told_page_scale = v.scale * z
@@ -1012,7 +1012,7 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
         let px = StringBuilder()
         let most = dmax(dmax(v.at[8], v.at[9]), dmax(v.at[10], v.at[11]))
         for x in [v.at[0], v.at[1], v.at[2], v.at[3], v.at[4], v.at[5], v.at[6], v.at[7], most, v.at[8], v.at[9], v.at[10], v.at[11]] {
-          px.write_string(" " + mbt_compat::double_to_string((x * self.scale)))
+          px.write_string(" " + (x * self.scale).to_string())
         }
         h_log("VIEWTOLD \{v.id}" + px.to_string())
       }
@@ -1227,7 +1227,7 @@ fn NativeView::tell_covers(self : NativeView, c : Ctx) -> Unit {
         out.write_string(" ")
       }
       let z = window_zoom_drawn.v
-      out.write_string("\{mbt_compat::double_to_string(x0 * z)} \{mbt_compat::double_to_string(y0 * z)} \{mbt_compat::double_to_string(x1 * z)} \{mbt_compat::double_to_string(y1 * z)}")
+      out.write_string("\{(x0 * z).to_string()} \{(y0 * z).to_string()} \{(x1 * z).to_string()} \{(y1 * z).to_string()}")
       n += 1
     }
   }

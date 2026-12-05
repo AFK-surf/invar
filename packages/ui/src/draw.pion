@@ -42,7 +42,7 @@ pub struct Look {
 pub fn Look::to_string(self : Look) -> String {
   let logger = StringBuilder()
   let __mbt_show_run : () -> Unit = fn() -> Unit {
-    logger.write_string("{alpha: \{mbt_compat::double_to_string(self.alpha)}, dx: \{mbt_compat::double_to_string(self.dx)}, dy: \{mbt_compat::double_to_string(self.dy)}, sx: \{mbt_compat::double_to_string(self.sx)}, sy: \{mbt_compat::double_to_string(self.sy)}, ox: \{mbt_compat::double_to_string(self.ox)}, oy: \{mbt_compat::double_to_string(self.oy)}, rot: \{mbt_compat::double_to_string(self.rot)}, circle: \{mbt_compat::double_to_string(self.circle)}, words: \{mbt_compat::double_to_string(self.words)}}")
+    logger.write_string("{alpha: \{self.alpha.to_string()}, dx: \{self.dx.to_string()}, dy: \{self.dy.to_string()}, sx: \{self.sx.to_string()}, sy: \{self.sy.to_string()}, ox: \{self.ox.to_string()}, oy: \{self.oy.to_string()}, rot: \{self.rot.to_string()}, circle: \{self.circle.to_string()}, words: \{self.words.to_string()}}")
   }
   __mbt_show_run()
   logger.to_string()
@@ -1734,7 +1734,7 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
 
   let n = self.nodes[rel]
   let ck = clip_top()
-  let count = mbt_compat::div_checked_i32(d.insts.length(), inst_size)
+  let count = (d.insts.length() / inst_size)
   while (self.ninst + count + 1) * inst_size > self.inst.length() {
     self.grow()
   }

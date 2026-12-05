@@ -110,10 +110,6 @@ pub struct TextMorph {
   pub from : Option[Double]
   pub set_out : Array[(Double, Double)]
 }
-pub fn TextMorph::__mbt_debug_repr(self : TextMorph) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("TextMorph", [("was_cells", { let __mbt_dr_a_0 = self.was_cells; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push({ let __mbt_dr_t_1 = __mbt_dr_a_0[__mbt_dr_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("now_cells", { let __mbt_dr_a_0 = self.now_cells; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push({ let __mbt_dr_t_1 = __mbt_dr_a_0[__mbt_dr_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("whole_from", mbt_compat::mbt_debug_double(self.whole_from)), ("whole_to", mbt_compat::mbt_debug_double(self.whole_to)), ("places", mbt_compat::mbt_debug_int(self.places)), ("salt", mbt_compat::mbt_debug_int(self.salt)), ("from", match (self.from) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_double(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("set_out", { let __mbt_dr_a_0 = self.set_out; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push({ let __mbt_dr_t_1 = __mbt_dr_a_0[__mbt_dr_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) })])
-}
-
 ///|
 /// Total horizontal width spanned by `cells` up to the right edge of its last cell (`0.0` when empty).
 pub fn TextMorph::cells_width(cells : Array[(Double, Double)]) -> Double {

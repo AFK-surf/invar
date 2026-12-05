@@ -187,7 +187,7 @@ fn Feed::stop(self : Feed) -> Unit {
     }
   }
   match max {
-    Some(t) => self.said.push("d \{mbt_compat::double_to_string(t)}")
+    Some(t) => self.said.push("d \{t.to_string()}")
     Option::None => ()
   }
   self.waiting.clear()
@@ -204,7 +204,7 @@ fn Feed::frame(self : Feed, data : Bytes, key : Bool, ts : Double) -> Unit {
     self.start()
   }
   if self.gen == 0 || (self.need_key && !key) {
-    self.said.push("d \{mbt_compat::double_to_string(ts)}")
+    self.said.push("d \{ts.to_string()}")
     return
   }
   self.need_key = false
@@ -219,9 +219,9 @@ fn Feed::feed(self : Feed) -> Unit {
     let i = mbt_compat::arr_remove(self.inputs, 0)
     let (ts, key, data) = mbt_compat::arr_remove(self.waiting, 0)
     self.inside.push(ts)
-    self.todo.push(FeedDo::{ cmd: "queue \{self.gen} \{i} \{mbt_compat::double_to_string(ts)} \{if key { 1 } else { 0 }}", data: data })
+    self.todo.push(FeedDo::{ cmd: "queue \{self.gen} \{i} \{ts.to_string()} \{if key { 1 } else { 0 }}", data: data })
     if self.inside.length() >= 2 {
-      self.said.push("d \{mbt_compat::double_to_string(mbt_compat::arr_remove(self.inside, 0))}")
+      self.said.push("d \{mbt_compat::arr_remove(self.inside, 0).to_string()}")
     }
   }
 }
@@ -237,7 +237,7 @@ fn Feed::pump(self : Feed) -> Unit {
     self.arrived = 0
   }
   let (i, ts) = mbt_compat::arr_remove(self.held, 0)
-  self.tell("release \{self.gen} \{i} \{mbt_compat::double_to_string(ts)}")
+  self.tell("release \{self.gen} \{i} \{ts.to_string()}")
   self.slot = 1
   self.slot_ts = ts
 }
@@ -248,7 +248,7 @@ fn Feed::latch(self : Feed, ts : Double) -> Unit {
   if self.slot != 2 || self.slot_ts != ts {
     return
   }
-  self.tell("latch \{mbt_compat::double_to_string(ts)} \{self.arrived} \{self.out_w} \{self.out_h}")
+  self.tell("latch \{ts.to_string()} \{self.arrived} \{self.out_w} \{self.out_h}")
   self.arrived = 0
   self.slot = 0
   self.pump()
@@ -335,12 +335,12 @@ fn Feed::event(self : Feed, w : Array[String]) -> Unit {
       match dnum(3) {
         Some(ts) => {
           // not a frame it can take: the buffer given back empty, the next key frame asked for
-          self.tell("empty \{self.gen} \{num(2)} \{mbt_compat::double_to_string(ts)}")
+          self.tell("empty \{self.gen} \{num(2)} \{ts.to_string()}")
           match mbt_compat::arr_search(self.inside, ts) {
             Option::Some(k) => mbt_compat::arr_remove(self.inside, k) |> ignore
             Option::None => ()
           }
-          self.said.push("d \{mbt_compat::double_to_string(ts)}")
+          self.said.push("d \{ts.to_string()}")
           self.need_key = true
           self.said.push("b")
         }
@@ -352,7 +352,7 @@ fn Feed::event(self : Feed, w : Array[String]) -> Unit {
       match dnum(2) {
         Some(ts) if self.slot == 1 && self.slot_ts == ts => {
           self.slot = 0
-          self.said.push("d \{mbt_compat::double_to_string(ts)}")
+          self.said.push("d \{ts.to_string()}")
           self.pump()
         }
         _ => ()
@@ -363,7 +363,7 @@ fn Feed::event(self : Feed, w : Array[String]) -> Unit {
       self.arrived += 1
       if self.slot == 1 {
         self.slot = 2
-        self.said.push("f \{mbt_compat::double_to_string(self.slot_ts)} \{self.out_w} \{self.out_h}")
+        self.said.push("f \{self.slot_ts.to_string()} \{self.out_w} \{self.out_h}")
       }
     }
     _ => ()

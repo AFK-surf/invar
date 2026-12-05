@@ -64,7 +64,7 @@ fn perf_touch_submitted(at : Double) -> Unit {
   let start = perf_touch_at.v
   perf_touch_at.v = -1.0
   if start >= 0.0 && hostapi::perf_recording() && at >= start + probe_slow_ms {
-    hostapi::perf_line("touch: to_submit=\{mbt_compat::double_to_string(((at - start) * 10.0).round() / 10.0)}ms")
+    hostapi::perf_line("touch: to_submit=\{(((at - start) * 10.0).round() / 10.0).to_string()}ms")
   }
 }
 
@@ -91,28 +91,6 @@ pub struct FramePerf {
   pub layout_ms : Double
   pub paint_ms : Double
   pub passes : Int
-}
-
-///|
-pub fn FramePerf::__mbt_debug_repr(self : FramePerf) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("FramePerf", [
-    ("nodes", mbt_compat::mbt_debug_int(self.nodes)),
-    ("laid", mbt_compat::mbt_debug_int(self.laid)),
-    ("placed", mbt_compat::mbt_debug_int(self.placed)),
-    ("same", mbt_compat::mbt_debug_int(self.same)),
-    ("insts", mbt_compat::mbt_debug_int(self.insts)),
-    ("looks", mbt_compat::mbt_debug_bool(self.looks)),
-    ("painted", mbt_compat::mbt_debug_bool(self.painted)),
-    ("kept", mbt_compat::mbt_debug_int(self.kept)),
-    ("rows", mbt_compat::mbt_debug_int(self.rows)),
-    ("tree_ms", mbt_compat::mbt_debug_double(self.tree_ms)),
-    ("tree_laid", mbt_compat::mbt_debug_int(self.tree_laid)),
-    ("input_ms", mbt_compat::mbt_debug_double(self.input_ms)),
-    ("build_ms", mbt_compat::mbt_debug_double(self.build_ms)),
-    ("layout_ms", mbt_compat::mbt_debug_double(self.layout_ms)),
-    ("paint_ms", mbt_compat::mbt_debug_double(self.paint_ms)),
-    ("passes", mbt_compat::mbt_debug_int(self.passes)),
-  ])
 }
 
 ///|
@@ -413,7 +391,7 @@ fn perf_log(c : Ctx, t : Double, tree : Double, work : Double, present : Double)
     return
   }
   let p = frame_perf()
-  h_log("PERF t=\{mbt_compat::double_to_string(t)} work=\{mbt_compat::double_to_string(work)} tree=\{mbt_compat::double_to_string(tree)} tree_laid=\{p.tree_laid} build=\{mbt_compat::double_to_string(c.t_build)} layout=\{mbt_compat::double_to_string(c.t_layout)} paint=\{mbt_compat::double_to_string(c.t_paint)} present=\{mbt_compat::double_to_string(present)} gpu=\{mbt_compat::double_to_string(h_gpu_ms())} nodes=\{p.nodes} laid=\{p.laid} insts=\{p.insts} looks=\{if p.looks { 1 } else { 0 }} painted=\{if p.painted { 1 } else { 0 }} share=\{mbt_compat::double_to_string(presented_share.v)} passes=\{p.passes} rows=\{nodes_run.built} kept=\{nodes_run.kept} why=\{mbt_compat::str_escape(built_why.v)}")
+  h_log("PERF t=\{t.to_string()} work=\{work.to_string()} tree=\{tree.to_string()} tree_laid=\{p.tree_laid} build=\{c.t_build.to_string()} layout=\{c.t_layout.to_string()} paint=\{c.t_paint.to_string()} present=\{present.to_string()} gpu=\{h_gpu_ms().to_string()} nodes=\{p.nodes} laid=\{p.laid} insts=\{p.insts} looks=\{if p.looks { 1 } else { 0 }} painted=\{if p.painted { 1 } else { 0 }} share=\{presented_share.v.to_string()} passes=\{p.passes} rows=\{nodes_run.built} kept=\{nodes_run.kept} why=\{mbt_compat::str_escape(built_why.v)}")
 }
 
 ///|

@@ -282,7 +282,7 @@ fn f2u32(x : Float) -> UInt {
   } else if x >= 4294967296.0 {
     0xFFFFFFFFU
   } else {
-    mbt_compat::double_to_uint(x.to_double())
+    x.to_double().to_int64().to_int().reinterpret_as_uint()
   }
 }
 

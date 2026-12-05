@@ -398,7 +398,7 @@ fn unpremul_pixmap(pixmap : skia::Pixmap) -> FixedArray[Byte] {
     let half = a / 2
     for k in 0..<3 {
       let c = src[o + k].to_int()
-      let v = mbt_compat::div_checked_i32((c * 255 + half), a)
+      let v = ((c * 255 + half) / a)
       out[o + k] = (if v > 255 { 255 } else { v }).to_byte()
     }
     out[o + 3] = a.to_byte()

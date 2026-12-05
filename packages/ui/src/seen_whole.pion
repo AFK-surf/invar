@@ -1,5 +1,4 @@
 import "halt"
-import "mbt_compat"
 
 // Words seen whole: a test says words that nothing of their page may be drawn over while it walks (words sent, flying
 // from the composer to their message: drawn in the Flying stratum, strata.pion), and every frame the Tester draws
@@ -100,8 +99,8 @@ fn Tester::hold_seen_whole_now(self : Tester) -> Unit {
   }
   match g().seen_whole_faults(words) {
     Some((by, x, y)) => {
-      let said = "words held seen whole (seen_whole.pion) drawn over on a frame drawn \{mbt_compat::double_to_string(self.w)}×\{mbt_compat::double_to_string(self.h)} at " +
-      "\{mbt_compat::double_to_string(self.fake.time)}: 「\{words}」 under 「\{by}」 at (\{mbt_compat::double_to_string(x.round())}, \{mbt_compat::double_to_string(y.round())})"
+      let said = "words held seen whole (seen_whole.pion) drawn over on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at " +
+      "\{self.fake.time.to_string()}: 「\{words}」 under 「\{by}」 at (\{x.round().to_string()}, \{y.round().to_string()})"
       halt::saying(said, loc="seen_whole.pion:102:7")
     }
     Option::None => ()

@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "view"
 
 // The table: rows of cells, read out as one (WAI-ARIA's table, not its grid: nothing in it takes the keys as a whole,
@@ -93,13 +92,6 @@ pub enum TableSortDir {
   Asc
   Desc
 }
-pub fn TableSortDir::__mbt_debug_repr(self : TableSortDir) -> mbt_compat::MbtDebugRepr {
-  match self {
-    TableSortDir::Asc => mbt_compat::mbt_debug_enum("Asc", [])
-    TableSortDir::Desc => mbt_compat::mbt_debug_enum("Desc", [])
-  }
-}
-
 ///|
 /// A cell of the head's row of `self`'s table, naming its column, in `parent` (`parent` itself where `in_node`), called
 /// `label` where it is given one (none: read by the words it holds). `look` is given its node once as it is made. Its

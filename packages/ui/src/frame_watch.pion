@@ -1464,5 +1464,5 @@ fn gpu_frames_reset() -> Unit {
 ///|
 /// GpuFrames as a line of a log (a key=value each, as the probe's PERF line).
 pub fn GpuFrames::said(self : GpuFrames) -> String {
-  "GPU frames=\{self.timed} over_8ms=\{self.over_120} over_16ms=\{self.over_60} over_24ms=\{self.over_hang} worst=\{mbt_compat::double_to_string(self.worst_ms)} dropped=\{self.dropped}"
+  "GPU frames=\{self.timed} over_8ms=\{self.over_120} over_16ms=\{self.over_60} over_24ms=\{self.over_hang} worst=\{self.worst_ms.to_string()} dropped=\{self.dropped}"
 }

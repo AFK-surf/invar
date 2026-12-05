@@ -1,3 +1,4 @@
+import "dmath"
 import "mbt_compat"
 
 // tiny-skia's Path: verbs and points, never empty, with its bounds.
@@ -130,12 +131,7 @@ pub fn Path::to_svg(self : Path) -> String {
 ///|
 /// A float as Rust's Display writes it (the shortest that reads back; whole numbers without a point).
 fn fs(x : Float) -> String {
-  let s = mbt_compat::float_to_string(x)
-  if s.ends_with(".0") {
-    mbt_compat::str_exact_view(s, end=mbt_compat::utf16_len(s) - 2)
-  } else {
-    s
-  }
+  dmath::format_float_shortest(x)
 }
 
 ///|

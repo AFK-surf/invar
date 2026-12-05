@@ -688,7 +688,7 @@ pub fn Tester::mixed_corners(self : Tester, lit? : Bool) -> Array[String] {
       "said each"
     }
     let said = mbt_compat::fixed_array_map(r, fn(k) { (k * 10.0).round() / 10.0 })
-    out.push("\{c.named(i)}: corners (\{mbt_compat::double_to_string(said[0])}, \{mbt_compat::double_to_string(said[1])}, \{mbt_compat::double_to_string(said[2])}, \{mbt_compat::double_to_string(said[3])}), \{how}")
+    out.push("\{c.named(i)}: corners (\{said[0].to_string()}, \{said[1].to_string()}, \{said[2].to_string()}, \{said[3].to_string()}), \{how}")
   }
   if lit {
     c.lit_all = false
@@ -754,7 +754,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
     if !ct.window && b.pressed_row() && b.lit_ground() && b.corner() < 0.5 {
       let a = c.nodes[p]
       if b.x - a.x > 0.5 && a.x + a.fw - (b.x + b.fw) > 0.5 {
-        out.push("\{c.named(i)} lit square under the hand, standing in from the sides of \{c.named(p)} (corner \{mbt_compat::double_to_string(a.corner())}): round it")
+        out.push("\{c.named(i)} lit square under the hand, standing in from the sides of \{c.named(p)} (corner \{a.corner().to_string()}): round it")
         continue
       }
     }
@@ -837,7 +837,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       }
       // (said as found, every one in a corner: corner_pairs)
       match corner_pairs_out.v {
-        Some(o) => o.push("\{c.named(i)} (\{mbt_compat::double_to_string(b.fw)}×\{mbt_compat::double_to_string(b.fh)}, corner \{mbt_compat::double_to_string(rb)}) in the \{corner_names[k]} of \{c.named(p)} (\{mbt_compat::double_to_string(a.fw)}×\{mbt_compat::double_to_string(a.fh)}, corner \{mbt_compat::double_to_string(ra)}): \{mbt_compat::double_to_string(dx)} and \{mbt_compat::double_to_string(dy)} in")
+        Some(o) => o.push("\{c.named(i)} (\{b.fw.to_string()}×\{b.fh.to_string()}, corner \{rb.to_string()}) in the \{corner_names[k]} of \{c.named(p)} (\{a.fw.to_string()}×\{a.fh.to_string()}, corner \{ra.to_string()}): \{dx.to_string()} and \{dy.to_string()} in")
         Option::None => ()
       }
       // a corner that never shows: past the window's foot or head (a sheet held past the bottom so its foot's corners
@@ -860,12 +860,12 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
         match (ls[k].inset(corner_roots()), ls[k].source(corner_roots())) {
           (Some(e), Some(src)) => {
             if (dx - e).abs() > 0.5 || (dy - e).abs() > 0.5 || (ra - src).abs() > 0.5 {
-              out.push("\{c.named(i)} (corner \{mbt_compat::double_to_string(rb)}) in the \{corner_names[k]} of \{c.named(p)} (corner \{mbt_compat::double_to_string(ra)}): linked to follow a corner \{mbt_compat::double_to_string(src)} round from \{mbt_compat::double_to_string(e)} in, it stands \{mbt_compat::double_to_string(dx)} and \{mbt_compat::double_to_string(dy)} from its edges",)
+              out.push("\{c.named(i)} (corner \{rb.to_string()}) in the \{corner_names[k]} of \{c.named(p)} (corner \{ra.to_string()}): linked to follow a corner \{src.to_string()} round from \{e.to_string()} in, it stands \{dx.to_string()} and \{dy.to_string()} from its edges",)
             } else if paint::CornerOf::radius(ls[k], corner_roots()) > dmin(b.fw, b.fh) / 2.0 + 0.5 &&
             (dmin(ra, c.container_room(ct)) - (dmax(dx, dy) + rb)).abs() > 0.5 {
               // A link can ask for a radius larger than its box. The renderer clips that radius to half the box,
               // producing a circle or capsule: check that shape instead of trusting the requested linked radius.
-              out.push("\{c.named(i)} (corner \{mbt_compat::double_to_string(rb)}) in the \{corner_names[k]} of \{c.named(p)} (corner \{mbt_compat::double_to_string(ra)}): linked corner is larger than its box, whose drawn shape is not concentric",)
+              out.push("\{c.named(i)} (corner \{rb.to_string()}) in the \{corner_names[k]} of \{c.named(p)} (corner \{ra.to_string()}): linked corner is larger than its box, whose drawn shape is not concentric",)
             }
             continue
           }
@@ -900,7 +900,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
         if even_capsule_in_square_window {
           continue
         }
-        out.push("\{c.named(i)} (corner \{mbt_compat::double_to_string(rb)}) by the \{corner} of \{c.named(p)} (the window's, corner \{mbt_compat::double_to_string(ra)}): \{mbt_compat::double_to_string(dx)} and \{mbt_compat::double_to_string(dy)} from its edges, not concentric with it; nothing stands there: past its arc, \{mbt_compat::double_to_string(ra + c.fit_near())} in from the side it is near",)
+        out.push("\{c.named(i)} (corner \{rb.to_string()}) by the \{corner} of \{c.named(p)} (the window's, corner \{ra.to_string()}): \{dx.to_string()} and \{dy.to_string()} from its edges, not concentric with it; nothing stands there: past its arc, \{(ra + c.fit_near()).to_string()} in from the side it is near",)
         continue
       }
       // (unless it is a circle or a capsule reaching across the container into its corners at both ends: it asks the
@@ -938,7 +938,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       // and one that does follow it, so square there that the circle in its own corner cannot follow it in turn: it
       // stands alone instead, round enough for what it holds
       if !round && even && in_step && c.holds_unfollowing(holds, i, k, rb) {
-        out.push("\{c.named(i)} (corner \{mbt_compat::double_to_string(rb)}) in the \{corner} of \{c.named(p)} (corner \{mbt_compat::double_to_string(ra)}): follows it, too square for the circle in its own corner to follow it in turn; it stands alone, round enough for that",)
+        out.push("\{c.named(i)} (corner \{rb.to_string()}) in the \{corner} of \{c.named(p)} (corner \{ra.to_string()}): follows it, too square for the circle in its own corner to follow it in turn; it stands alone, round enough for that",)
         continue
       }
       // concentric where it stands, but with a corner the ranges do not let it have (squarer than the least: as good
@@ -949,7 +949,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       if !round && even && in_step && !c.corner_fits(rb / u) && !(c.corner_fits_least(rb / u) && c.half_of(i, p)) &&
       c.fit_there(ra / u, rb / u, round, room=room_a / u) {
         let place = c.fit_place(ra / u, dx / u) * u
-        out.push("\{c.named(i)} (corner \{mbt_compat::double_to_string(rb)}) in the \{corner} of \{c.named(p)} (corner \{mbt_compat::double_to_string(ra)}): \{mbt_compat::double_to_string(dx)} from its edges, a corner the theme's ranges do not let it have; \{mbt_compat::double_to_string(place)} in, it would be \{mbt_compat::double_to_string(paint::concentric(ra, place))}",)
+        out.push("\{c.named(i)} (corner \{rb.to_string()}) in the \{corner} of \{c.named(p)} (corner \{ra.to_string()}): \{dx.to_string()} from its edges, a corner the theme's ranges do not let it have; \{place.to_string()} in, it would be \{paint::concentric(ra, place).to_string()}",)
         continue
       }
       // the ladder's corners (Theme::corner_ladder): the container's, unless round by its shape, said once; what lies
@@ -977,7 +977,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
         !c.follows_corner(ct, k, grounds) &&
         c.nodes[ct.ground].links is Option::None {
           off_ladder.insert(p)
-          out.push("\{c.named(p)} (corner \{mbt_compat::double_to_string(ra)}\{scaled_said(ra, u)}): something lies in its \{corner}, and its corner is not one of the ladder's \{list_text(active)}",)
+          out.push("\{c.named(p)} (corner \{ra.to_string()}\{scaled_said(ra, u)}): something lies in its \{corner}, and its corner is not one of the ladder's \{list_text(active)}",)
         }
         let placed_off = match off_at {
           Some(e) => (e - dmax(dx, dy)).abs() <= 0.5
@@ -986,22 +986,22 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
         // (the window's corner is the system's, never the ladder's, though it may come near one of its steps: a Mac's 16
         // zoomed out to 0.9, 17.78; what lies in it follows it, not the ladder)
         if !round && !ct.window && on_ladder(active, ra / u) && !on_ladder(active, rb / u) && !placed_off {
-          out.push("\{c.named(i)} (corner \{mbt_compat::double_to_string(rb)}\{scaled_said(rb, u)}) in the \{corner} of \{c.named(p)} (corner \{mbt_compat::double_to_string(ra)}): \{mbt_compat::double_to_string(dx)} from its edges, so a corner not one of the ladder's \{list_text(active)} (\{ladder_in(active, ra / u)})",)
+          out.push("\{c.named(i)} (corner \{rb.to_string()}\{scaled_said(rb, u)}) in the \{corner} of \{c.named(p)} (corner \{ra.to_string()}): \{dx.to_string()} from its edges, so a corner not one of the ladder's \{list_text(active)} (\{ladder_in(active, ra / u)})",)
         }
       }
       if !(even && in_step) {
         out.push(if round && even {
-          "\{c.named(p)} (corner \{mbt_compat::double_to_string(ra)}): wants corner \{mbt_compat::double_to_string(dmin(dmax(dx, dy) + rb, room_a))}, for \{c.named(i)} (round, corner \{mbt_compat::double_to_string(rb)}) in its \{corner}, \{mbt_compat::double_to_string(dx)} from both edges"
+          "\{c.named(p)} (corner \{ra.to_string()}): wants corner \{dmin(dmax(dx, dy) + rb, room_a).to_string()}, for \{c.named(i)} (round, corner \{rb.to_string()}) in its \{corner}, \{dx.to_string()} from both edges"
         } else {
-          "\{c.named(i)} (corner \{mbt_compat::double_to_string(rb)}) in the \{corner} of \{c.named(p)} (corner \{mbt_compat::double_to_string(ra)}): \{mbt_compat::double_to_string(dx)} and \{mbt_compat::double_to_string(dy)} from its edges" +
+          "\{c.named(i)} (corner \{rb.to_string()}) in the \{corner} of \{c.named(p)} (corner \{ra.to_string()}): \{dx.to_string()} and \{dy.to_string()} from its edges" +
           (
             if in_step || round {
               ""
             } else if c.corner_fits(paint::concentric(ra, dmax(dx, dy))) {
-              ", wants corner \{mbt_compat::double_to_string(paint::concentric(ra, dmax(dx, dy)))}"
+              ", wants corner \{paint::concentric(ra, dmax(dx, dy)).to_string()}"
             } else {
               // (concentric there, a corner the ranges do not let it have: where it would fit)
-              ", too far in to follow it; \{mbt_compat::double_to_string(c.fit_place(ra, dmax(dx, dy)))} in, it would be \{mbt_compat::double_to_string(paint::concentric(ra, c.fit_place(ra, dmax(dx, dy))))}"
+              ", too far in to follow it; \{c.fit_place(ra, dmax(dx, dy)).to_string()} in, it would be \{paint::concentric(ra, c.fit_place(ra, dmax(dx, dy))).to_string()}"
             }
           )
         },)
@@ -1187,7 +1187,7 @@ fn scaled_said(r : Double, u : Double) -> String {
   if u == 1.0 {
     ""
   } else {
-    ", \{mbt_compat::double_to_string(r / u)} as said, drawn \{mbt_compat::double_to_string(u)} as big"
+    ", \{(r / u).to_string()} as said, drawn \{u.to_string()} as big"
   }
 }
 
@@ -1244,7 +1244,7 @@ fn ladder_hug(ladder : Array[Double]) -> Double {
 /// said for a fault.
 fn ladder_in(ladder : Array[Double], ra : Double) -> String {
   match mbt_compat::arr_iter(ladder).find_first(fn(x) { x < ra - 0.5 }) {
-    Some(next) => "the next, \{mbt_compat::double_to_string(next)}, \{mbt_compat::double_to_string(ra - next)} in"
+    Some(next) => "the next, \{next.to_string()}, \{(ra - next).to_string()} in"
     None => "none in from it"
   }
 }
@@ -1387,7 +1387,7 @@ fn reaches_past(n : Node, host : Node) -> Bool {
 fn Ctx::named(self : Ctx, i : Int) -> String {
   let n = self.nodes[i]
   let src = self.old_source_said(i)
-  let place = "at \{mbt_compat::double_to_string(n.x.round())},\{mbt_compat::double_to_string(n.y.round())} \{mbt_compat::double_to_string(n.fw.round())}×\{mbt_compat::double_to_string(n.fh.round())}, node \{i}" +
+  let place = "at \{n.x.round().to_string()},\{n.y.round().to_string()} \{n.fw.round().to_string()}×\{n.fh.round().to_string()}, node \{i}" +
   (if src == "" { "" } else { ", " + src })
   match self.words_cut(i) {
     Some(w) => "「\{w}」 (\{place})"
@@ -1847,14 +1847,14 @@ fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : mbt_compat::OrderedMap
     match own {
       Some(r) => n.set_radii(r)
       Option::None =>
-      self.inner_faults.push("\{self.named(i)}: radius=Inner, near none of the edges of \{self.named(p)} (corner \{mbt_compat::double_to_string(ra)})",)
+      self.inner_faults.push("\{self.named(i)}: radius=Inner, near none of the edges of \{self.named(p)} (corner \{ra.to_string()})",)
     }
     return
   }
   let d = near[0].1
   if arr_any(near, fn(s) { (s.1 - d).abs() > inner_even }) {
-    let said = mbt_compat::arr_map(near, fn(s) { "\{s.0} \{mbt_compat::double_to_string(s.1)}" }).join(", ")
-    self.inner_faults.push("\{self.named(i)}: radius=Inner, at different distances from the edges of \{self.named(p)} (corner \{mbt_compat::double_to_string(ra)}): \{said}",)
+    let said = mbt_compat::arr_map(near, fn(s) { "\{s.0} \{s.1.to_string()}" }).join(", ")
+    self.inner_faults.push("\{self.named(i)}: radius=Inner, at different distances from the edges of \{self.named(p)} (corner \{ra.to_string()}): \{said}",)
     match own {
       Some(r) => n.set_radii(r)
       Option::None => ()
@@ -1902,7 +1902,7 @@ fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : mbt_compat::OrderedMap
       Some(r) => n.set_radii(r)
       Option::None => {
         let said = mbt_compat::fixed_array_map(rs, fn(k) { (k * 10.0).round() / 10.0 })
-        self.inner_faults.push("\{self.named(i)}: radius=Inner, its corners would not be alike (\{mbt_compat::double_to_string(said[0])}, \{mbt_compat::double_to_string(said[1])}, \{mbt_compat::double_to_string(said[2])}, \{mbt_compat::double_to_string(said[3])}) where it lies in only some of the corners of \{self.named(p)}: say each (Corners, LinkedEach) if that is the design",)
+        self.inner_faults.push("\{self.named(i)}: radius=Inner, its corners would not be alike (\{said[0].to_string()}, \{said[1].to_string()}, \{said[2].to_string()}, \{said[3].to_string()}) where it lies in only some of the corners of \{self.named(p)}: say each (Corners, LinkedEach) if that is the design",)
         let least = dmin(dmin(rs[0], rs[1]), dmin(rs[2], rs[3]))
         n.set_radii(FixedArray::make(4, least))
       }
@@ -2321,7 +2321,7 @@ fn Ctx::arounds_after_layout(self : Ctx) -> Unit {
           continue
         }
         if (dx - dy).abs() > inner_even {
-          self.inner_faults.push("\{self.named(p)}: radius=Around round \{self.named(i)} in its \{corner}, at different distances from its edges: \{mbt_compat::double_to_string(dx)} and \{mbt_compat::double_to_string(dy)}",)
+          self.inner_faults.push("\{self.named(p)}: radius=Around round \{self.named(i)} in its \{corner}, at different distances from its edges: \{dx.to_string()} and \{dy.to_string()}",)
           continue
         }
         let b = self.nodes[i]
@@ -2437,7 +2437,7 @@ fn Ctx::scrolled_side_fault(self : Ctx, i : Int, ct : Container) -> Option[Strin
     let round_ok = rb >= half - 0.5 && (ra - (dx + half)).abs() <= 0.5
     if (dy - dx).abs() > 0.5 || !((rb - want).abs() <= 0.5 || round_ok) {
       let name = ["top left", "top right", "bottom right", "bottom left"][k]
-      return Some("\{self.named(i)} (corner \{mbt_compat::double_to_string(rb)}) in the \{name} of \{self.named(p)} (corner \{mbt_compat::double_to_string(ra)}), in what scrolls there: \{mbt_compat::double_to_string(dx)} and \{mbt_compat::double_to_string(dy)} from its edges, wants \{mbt_compat::double_to_string(dx)} from both and corner \{mbt_compat::double_to_string(want)}",)
+      return Some("\{self.named(i)} (corner \{rb.to_string()}) in the \{name} of \{self.named(p)} (corner \{ra.to_string()}), in what scrolls there: \{dx.to_string()} and \{dy.to_string()} from its edges, wants \{dx.to_string()} from both and corner \{want.to_string()}",)
     }
   }
   Option::None

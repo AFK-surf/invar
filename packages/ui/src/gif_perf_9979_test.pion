@@ -197,9 +197,9 @@ test "gif_perf 03: multiple animated GIFs with cached want respect shared gif_fr
   while cur + 1 < m0.ends.length() && m0.ends[cur] <= at {
     cur = cur + 1
   }
-  let target_next = mbt_compat::mod_checked_i32(cur + 2, m0.keys.length())
+  let target_next = ((cur + 2) % m0.keys.length())
   gif9979_check(
-    m0.made[mbt_compat::mod_checked_i32(cur + 1, m0.keys.length())],
+    m0.made[((cur + 1) % m0.keys.length())],
     "expected next frame \{cur + 1} already made after warm-up",
   )
   gif9979_check(!m0.made[target_next], "expected frame \{target_next} unmade before stepping")

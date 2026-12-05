@@ -1,5 +1,4 @@
 import "flex"
-import "mbt_compat"
 
 // What values the window's tree's nodes are set to, by kind, for what counts them with the old frame's (ui's census.mbt:
 // how many sizes of words, paddings, corners and colours a screen uses): as each is set, not as it is drawn.
@@ -24,10 +23,6 @@ pub struct Styled {
   pub ground : Int64
   pub edge : Int64
 }
-pub fn Styled::__mbt_debug_repr(self : Styled) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Styled", [("words", mbt_compat::mbt_debug_bool(self.words)), ("size", mbt_compat::mbt_debug_double(self.size)), ("line", mbt_compat::mbt_debug_double(self.line)), ("tracking", ((self.tracking).__mbt_debug_repr())), ("words_scale", mbt_compat::mbt_debug_double(self.words_scale)), ("weights", { let __mbt_dr_a_0 = self.weights; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(mbt_compat::mbt_debug_int(__mbt_dr_a_0[__mbt_dr_i_0])); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("inks", { let __mbt_dr_a_0 = self.inks; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(mbt_compat::mbt_debug_int64(__mbt_dr_a_0[__mbt_dr_i_0])); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("spaces", { let __mbt_dr_a_0 = self.spaces; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(mbt_compat::mbt_debug_double(__mbt_dr_a_0[__mbt_dr_i_0])); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("radius", mbt_compat::mbt_debug_double(self.radius)), ("ground", mbt_compat::mbt_debug_int64(self.ground)), ("edge", mbt_compat::mbt_debug_int64(self.edge))])
-}
-
 ///|
 /// The live nodes the root holds, each one's values as set (Styled), what holds each before it.
 pub fn Tree::styled(self : Tree) -> Array[Styled] {

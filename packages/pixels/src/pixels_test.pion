@@ -128,7 +128,10 @@ test "a ThumbHash drawn back as the reference does, and its proportions" {
       for i in 0..<4 {
         mid.push(rgba[(w * 16 + 11) * 4 + i].to_int())
       }
-      { let __mbt_aa_39 = "\{w}x\{h} [\{mbt_compat::arr_map(first, fn(x) { x.to_string() }).join(", ")}] [\{mbt_compat::arr_map(mid, fn(x) { x.to_string() }).join(", ")}]"; let __mbt_aa_40 : String = "23x32 [64, 77, 113, 255, 66, 79, 114, 255] [140, 109, 88, 255]"; mbt_compat::inspect_eq((__mbt_aa_39).to_string(), __mbt_aa_40, "pixels_test.mbt:127") }
+      debug_assert(
+        "\{w}x\{h} [\{mbt_compat::arr_map(first, fn(x) { x.to_string() }).join(", ")}] [\{mbt_compat::arr_map(mid, fn(x) { x.to_string() }).join(", ")}]" == "23x32 [64, 77, 113, 255, 66, 79, 114, 255] [140, 109, 88, 255]",
+        "pixels_test decoded pixels mismatch",
+      )
       // thumbHashToApproximateAspectRatio: 5 / 7
       if !(thumbhash_ratio(hash) == Some(5.0 / 7.0)) { panic("assert_eq failed at pixels_test.mbt:132") }
       { let __mbt_aa_43 = thumbhash("\x01\x02".to_bytes()); if !(__mbt_aa_43 == None) { panic("assert_eq failed at pixels_test.mbt:133") } }

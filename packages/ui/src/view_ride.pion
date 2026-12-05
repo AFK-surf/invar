@@ -387,7 +387,7 @@ fn ride_draw_out(s : FixedArray[Double], at : Int) -> Unit {
 /// drawn out where it comes, moved with it and cut so, as many as it says (groups.h's mb_group_out). How many it wrote.
 fn ride_put_out(k : RideKept, s : FixedArray[Double], at : Int, dx : Double, dy : Double, seg_by : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Int {
   let a = k.inst
-  let m = mbt_compat::div_checked_i32(a.length(), inst_size)
+  let m = (a.length() / inst_size)
   let mut q = at
   let mut i = 0
   while i < m {
@@ -1162,7 +1162,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
     }
     from = sp.end
   }
-  self.ride_copy(k, from, mbt_compat::div_checked_i32(k.inst.length(), inst_size), dx, dy, seg_by)
+  self.ride_copy(k, from, (k.inst.length() / inst_size), dx, dy, seg_by)
   match outer {
     Some(r) => {
       let (x0, y0, x1, y1) = k.reach

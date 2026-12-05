@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "dmath"
 import "paint"
 
 // Design tokens and iOS 27 Liquid Glass recipes for controls (bar pills, floating capsules,
@@ -299,7 +299,7 @@ pub fn liquid_tab_bar_menu_glass(share : Double, spot? : Option[(Double, Double)
   if s <= 0.0 {
     return g
   }
-  let a = mbt_compat::double_round((103.0 + (128.0 - 103.0) * s)).to_int64() & 0xFFL
+  let a = dmath::round_half_up((103.0 + (128.0 - 103.0) * s)).to_int64() & 0xFFL
   { let __mbt_su_b_6 : paint::Glass = g; paint::Glass::{ blur: g.blur + (14.0 - g.blur) * s, tint: (g.tint & 0xFFFFFF00L) | a, saturation: __mbt_su_b_6.saturation, solid: __mbt_su_b_6.solid, rim_edge: __mbt_su_b_6.rim_edge, rim_lit: __mbt_su_b_6.rim_lit, rim_back: __mbt_su_b_6.rim_back, liquid: __mbt_su_b_6.liquid, rim: __mbt_su_b_6.rim, bezel: __mbt_su_b_6.bezel, refraction: __mbt_su_b_6.refraction, chroma: __mbt_su_b_6.chroma, merge: __mbt_su_b_6.merge, adaptive: __mbt_su_b_6.adaptive, shares_capture: __mbt_su_b_6.shares_capture, contained: __mbt_su_b_6.contained, spot: __mbt_su_b_6.spot, zoom: __mbt_su_b_6.zoom, strength: __mbt_su_b_6.strength, progressive: __mbt_su_b_6.progressive, layer: __mbt_su_b_6.layer, break_gap: __mbt_su_b_6.break_gap, droplet_role: __mbt_su_b_6.droplet_role, tail: __mbt_su_b_6.tail, ground_only: __mbt_su_b_6.ground_only } }
 }
 

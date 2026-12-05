@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -12,13 +11,6 @@ pub enum ScrollEdgeSide {
   Top
   Bottom
 }
-pub fn ScrollEdgeSide::__mbt_debug_repr(self : ScrollEdgeSide) -> mbt_compat::MbtDebugRepr {
-  match self {
-    ScrollEdgeSide::Top => mbt_compat::mbt_debug_enum("Top", [])
-    ScrollEdgeSide::Bottom => mbt_compat::mbt_debug_enum("Bottom", [])
-  }
-}
-
 ///|
 /// Decorates an existing scroll-edge fill node `fill` in place (zero wrapper nodes, one binding) with
 /// `liquid_scroll_edge_glass(bg=bg())` while `active()` is true, and `None` when inactive (zero hidden glass).

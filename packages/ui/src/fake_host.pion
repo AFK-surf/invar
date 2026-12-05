@@ -1510,15 +1510,15 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
 /// A view placed (device pixels, as a host is told): noted, and where it shows kept in points (what a finger on it
 /// is by).
 fn FakeHost::view_place(self : FakeHost, id : Int, px : Double, py : Double, pw : Double, ph : Double, pcx0 : Double, pcy0 : Double, pcx1 : Double, pcy1 : Double, pr0 : Double, pr1 : Double, pr2 : Double, pr3 : Double, shown : Bool) -> Unit {
-  self.views.push("place \{id} \{mbt_compat::double_to_string(px)} \{mbt_compat::double_to_string(py)} \{mbt_compat::double_to_string(pw)} \{mbt_compat::double_to_string(ph)} in \{mbt_compat::double_to_string(pcx0)} \{mbt_compat::double_to_string(pcy0)} \{mbt_compat::double_to_string(pcx1)} \{mbt_compat::double_to_string(pcy1)}" +
+  self.views.push("place \{id} \{px.to_string()} \{py.to_string()} \{pw.to_string()} \{ph.to_string()} in \{pcx0.to_string()} \{pcy0.to_string()} \{pcx1.to_string()} \{pcy1.to_string()}" +
     (if pr0 == pr1 && pr1 == pr2 && pr2 == pr3 {
       if pr0 > 0.0 {
-        " round \{mbt_compat::double_to_string(pr0)}"
+        " round \{pr0.to_string()}"
       } else {
         ""
       }
     } else {
-      " round \{mbt_compat::double_to_string(pr0)} \{mbt_compat::double_to_string(pr1)} \{mbt_compat::double_to_string(pr2)} \{mbt_compat::double_to_string(pr3)}"
+      " round \{pr0.to_string()} \{pr1.to_string()} \{pr2.to_string()} \{pr3.to_string()}"
     }) +
     (if shown { "" } else { " hidden" }) +
     // (in a window of the run beside the first, which: window_slots.pion)
@@ -1541,7 +1541,7 @@ fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
 
 ///|
 fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -> Unit {
-  self.views.push("control \{id} \{op} \{mbt_compat::double_to_string(value)}")
+  self.views.push("control \{id} \{op} \{value.to_string()}")
 }
 
 ///|
@@ -2846,7 +2846,7 @@ fn FakeHost::st_av1(self : FakeHost, id : Int, av1c : Bytes, w : Int, h : Int) -
 
 ///|
 fn FakeHost::st_frame(self : FakeHost, id : Int, data : Bytes, key : Int, ts : Double) -> Unit {
-  fake_fed(self, id, "frame key=\{key != 0} ts=\{mbt_compat::double_to_string(ts)} bytes=\{data.length()}")
+  fake_fed(self, id, "frame key=\{key != 0} ts=\{ts.to_string()} bytes=\{data.length()}")
 }
 
 ///|
@@ -2854,10 +2854,10 @@ fn FakeHost::st_frame(self : FakeHost, id : Int, data : Bytes, key : Int, ts : D
 /// for one (Tester::set_stream_hides false: one shown as st_frame's, the other not taken).
 fn FakeHost::st_frame_shown(self : FakeHost, id : Int, data : Bytes, key : Int, ts : Double, show : Int) -> Int {
   if show != 0 {
-    fake_fed(self, id, "frame key=\{key != 0} ts=\{mbt_compat::double_to_string(ts)} bytes=\{data.length()}")
+    fake_fed(self, id, "frame key=\{key != 0} ts=\{ts.to_string()} bytes=\{data.length()}")
     1
   } else if self.stream_hides {
-    fake_fed(self, id, "frame key=\{key != 0} ts=\{mbt_compat::double_to_string(ts)} bytes=\{data.length()} hidden")
+    fake_fed(self, id, "frame key=\{key != 0} ts=\{ts.to_string()} bytes=\{data.length()} hidden")
     1
   } else {
     0
@@ -2898,17 +2898,17 @@ fn FakeHost::st_audio_wanted(self : FakeHost, id : Int) -> Double {
 
 ///|
 fn FakeHost::st_audio_volume(self : FakeHost, id : Int, v : Double) -> Unit {
-  fake_fed(self, id, "volume \{mbt_compat::double_to_string(v)}")
+  fake_fed(self, id, "volume \{v.to_string()}")
 }
 
 ///|
 fn FakeHost::st_jpeg(self : FakeHost, id : Int, data : Bytes, ts : Double) -> Unit {
-  fake_fed(self, id, "jpeg ts=\{mbt_compat::double_to_string(ts)} bytes=\{data.length()}")
+  fake_fed(self, id, "jpeg ts=\{ts.to_string()} bytes=\{data.length()}")
 }
 
 ///|
 fn FakeHost::st_show(self : FakeHost, id : Int, ts : Double) -> Unit {
-  fake_fed(self, id, "show ts=\{mbt_compat::double_to_string(ts)}")
+  fake_fed(self, id, "show ts=\{ts.to_string()}")
 }
 
 ///|
@@ -2927,7 +2927,7 @@ fn FakeHost::st_direct(self : FakeHost, id : Int, route : Double, after : Double
   let video = (flags & 1) != 0
   let audio = (flags & 2) != 0
   let r = if video || audio { route.to_int() } else { 0 }
-  fake_fed(self, id, "route \{r} after=\{mbt_compat::double_to_string(after)} video=\{video} audio=\{audio}")
+  fake_fed(self, id, "route \{r} after=\{after.to_string()} video=\{video} audio=\{audio}")
 }
 
 ///|
@@ -2939,12 +2939,12 @@ fn FakeHost::st_audio(self : FakeHost, id : Int, data : Bytes) -> Unit {
 /// The pointer's picture said by the name the app gives it, its size and hot spot in points.
 fn FakeHost::st_pointer_named(self : FakeHost, id : Int, key : String, _ : () -> Bytes, w : Double, h : Double, hx : Double, hy : Double) -> Unit {
   let z = window_zoom_drawn.v
-  fake_fed(self, id, "pointer \{key} \{mbt_compat::double_to_string(w / z)}x\{mbt_compat::double_to_string(h / z)} hot=\{mbt_compat::double_to_string(hx / z)},\{mbt_compat::double_to_string(hy / z)}")
+  fake_fed(self, id, "pointer \{key} \{(w / z).to_string()}x\{(h / z).to_string()} hot=\{(hx / z).to_string()},\{(hy / z).to_string()}")
 }
 
 ///|
 fn FakeHost::st_pointer_at(self : FakeHost, id : Int, x : Double, y : Double, shown : Int) -> Unit {
-  fake_fed(self, id, if shown != 0 { "pointer at \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)}" } else { "pointer none" })
+  fake_fed(self, id, if shown != 0 { "pointer at \{x.to_string()} \{y.to_string()}" } else { "pointer none" })
 }
 
 ///|
@@ -3136,7 +3136,7 @@ fn finger(kind : Int, x : Double, y : Double) -> Unit {
       f.touch_down = (x, y)
       f.touch_at = (x, y)
       f.touch_sideways = false
-      f.views.push("finger \{id} down \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)}")
+      f.views.push("finger \{id} down \{x.to_string()} \{y.to_string()}")
       return
     }
     f.touch_view = 0
@@ -3184,7 +3184,7 @@ fn finger(kind : Int, x : Double, y : Double) -> Unit {
     5 => "second move"
     _ => "second up"
   }
-  f.views.push("finger \{id} \{name} \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)}")
+  f.views.push("finger \{id} \{name} \{x.to_string()} \{y.to_string()}")
   if kind == 2 || kind == 3 {
     f.touch_view = 0
   }
@@ -3198,7 +3198,7 @@ fn finger_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -
     Some(f) => {
       let (id, mode, _) = fake_view_under(f, x, y)
       if id > 0 && (mode == "all" || mode == "pinch") {
-        f.views.push("wheel \{id} \{mbt_compat::double_to_string(dx)} \{mbt_compat::double_to_string(dy)}")
+        f.views.push("wheel \{id} \{dx.to_string()} \{dy.to_string()}")
         return
       }
     }
@@ -3292,8 +3292,8 @@ fn picked_picture(w : Int, h : Int) -> Bytes {
     for x in 0..<w {
       let at = (y * w + x) * 4
       let sky = y * 2 < h
-      let r = if sky { 120 + mbt_compat::div_checked_i32(x * 80, w) } else { 70 + mbt_compat::div_checked_i32(y * 40, h) }
-      let g = if sky { 170 + mbt_compat::div_checked_i32(y * 60, h) } else { 120 + mbt_compat::div_checked_i32(x * 30, w) }
+      let r = if sky { 120 + ((x * 80) / w) } else { 70 + ((y * 40) / h) }
+      let g = if sky { 170 + ((y * 60) / h) } else { 120 + ((x * 30) / w) }
       let b = if sky { 230 } else { 60 }
       px[at] = r.to_byte()
       px[at + 1] = g.to_byte()

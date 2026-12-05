@@ -294,7 +294,7 @@ fn TreeTerminal::sync_frame(self : TreeTerminal, force_full : Bool) -> Unit {
       let sel_end = term_u16(b, off + 4)
       let cell_count = term_u16(b, off + 6)
       off += 8
-      let cells : Array[TermCell] = { mbt_compat::arr_capacity_check(cell_count); [] }
+      let cells : Array[TermCell] = Array::with_capacity(cell_count)
       for _ in 0..<cell_count {
         if off + 6 > nbytes {
           off = nbytes
@@ -752,7 +752,7 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
     for ch in comp_chars {
       span_cells += fake_char_width(ch)
     }
-    let comp_w = (mbt_compat::int_max(span_cells, 1)).to_double() * cell_w
+    let comp_w = ((if span_cells > 1 { span_cells } else { 1 })).to_double() * cell_w
     self.emit_rect(cur_px, cur_py, comp_w, line_h, 2.0, 0x252830F8L, 0.0, 0L, alpha)
     self.emit_rect(cur_px, cur_py + line_h - 2.0, comp_w, 1.5, 0.0, tt.eff_cur, 0.0, 0L, alpha)
     let mut col_off = 0

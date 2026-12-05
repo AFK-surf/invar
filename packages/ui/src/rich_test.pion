@@ -248,7 +248,7 @@ test "an RTL title inside a multi-run capsule keeps its padding on the visual ou
   let c_end = rl.run_c1[2]
   // Collect clusters in visual order by x
   let cs : Array[Int] = mbt_compat::arr_makei(c_end - c_start, fn(i) { c_start + i })
-  mbt_compat::arr_sort_by(cs, fn(a, b) { mbt_compat::double_compare(rl.xs[a], rl.xs[b]) })
+  mbt_compat::arr_sort_by(cs, fn(a, b) { rl.xs[a].compare(rl.xs[b]) })
   let v_first = cs[0]
   let v_last = cs[cs.length() - 1]
   // Visual leftmost has room (10.0) before its glyph; interior clusters have no pill room; visual rightmost has room after.
@@ -516,7 +516,7 @@ test "a right to left capsule with no status cut to its line: no cluster narrowe
       shown.push(c)
     }
   }
-  mbt_compat::arr_sort_by(shown, fn(a, b) { mbt_compat::double_compare(rl.xs[a], rl.xs[b]) })
+  mbt_compat::arr_sort_by(shown, fn(a, b) { rl.xs[a].compare(rl.xs[b]) })
   for i in 1..<shown.length() {
     let (p, c) = (shown[i - 1], shown[i])
     rk_check(rl.xs[p] + rl.adv[p] <= rl.xs[c] + 0.01, "\{p} over \{c}")

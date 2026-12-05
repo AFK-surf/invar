@@ -6,4 +6,6 @@ license = "MIT"
 [dependencies]
 dmath = { path = "../dmath" }
 pixels = { path = "../pixels" }
+
+[dev-dependencies]
 mbt_compat = { path = "../mbt_compat" }

@@ -17,10 +17,6 @@ pub struct GenState {
   pub done : Bool
   pub value : Double
 }
-pub fn GenState::__mbt_debug_repr(self : GenState) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("GenState", [("done", mbt_compat::mbt_debug_bool(self.done)), ("value", mbt_compat::mbt_debug_double(self.value))])
-}
-
 ///|
 /// Values over time (Motion's KeyframeGenerator): `next(t)` its state at `t` ms from its start, `velocity(t)` (per
 /// second) where it knows it, its duration when it is known beforehand (a spring by duration, keyframes), and, for a
@@ -624,7 +620,7 @@ fn js_number(x : Double) -> String {
   if x == x.floor() && x.abs() < 1.0e15 {
     x.to_int64().to_string()
   } else {
-    mbt_compat::double_to_string(x)
+    x.to_string()
   }
 }
 

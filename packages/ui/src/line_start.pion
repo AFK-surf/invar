@@ -145,7 +145,7 @@ fn Ctx::line_start_faults(self : Ctx) -> Array[String] {
       }
       guard start(k) is Some(x) else { continue }
       if x > mx + line_start_near && x < wx - gap_slack {
-        out.push("line start: \{self.named(k)} starts at \{mbt_compat::double_to_string((x * 10.0).round() / 10.0)}, between the mark \{self.named(mark)} (at \{mbt_compat::double_to_string((mx * 10.0).round() / 10.0)}) and the words \{self.named(words)} (at \{mbt_compat::double_to_string((wx * 10.0).round() / 10.0)}) on the line over it, in \{self.named(p)}",)
+        out.push("line start: \{self.named(k)} starts at \{((x * 10.0).round() / 10.0).to_string()}, between the mark \{self.named(mark)} (at \{((mx * 10.0).round() / 10.0).to_string()}) and the words \{self.named(words)} (at \{((wx * 10.0).round() / 10.0).to_string()}) on the line over it, in \{self.named(p)}",)
       }
     }
   }

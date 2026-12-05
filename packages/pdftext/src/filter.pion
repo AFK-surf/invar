@@ -193,7 +193,7 @@ fn Objects::predictor(self : Objects, data : Bytes, parms : Obj) -> Option[Bytes
       return Some(data)
     }
     let out = mbt_compat::bytes_to_array(data)
-    let rows = mbt_compat::div_checked_i32(out.length(), row)
+    let rows = (out.length() / row)
     for r in 0..<rows {
       for x in bpp..<row {
         let at = r * row + x
@@ -202,7 +202,7 @@ fn Objects::predictor(self : Objects, data : Bytes, parms : Obj) -> Option[Bytes
     }
     return Some(mbt_compat::bytes_from_array(out))
   }
-  let rows = mbt_compat::div_checked_i32((data.length() + row), (row + 1))
+  let rows = ((data.length() + row) / (row + 1))
   let out : FixedArray[Byte] = FixedArray::make(rows * row, 0.to_byte())
   for r in 0..<rows {
     let from = r * (row + 1)

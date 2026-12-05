@@ -914,7 +914,7 @@ fn Ctx::drawn_over(self : Ctx, k : Int, own : Int, px : Double, py : Double) -> 
 fn Ctx::contrast_where(self : Ctx, i : Int) -> String {
   let n = self.nodes[i]
   let src = self.old_source_said(i)
-  let at = " at \{mbt_compat::double_to_string(n.x.round())},\{mbt_compat::double_to_string(n.y.round())} \{mbt_compat::double_to_string(n.fw.round())}×\{mbt_compat::double_to_string(n.fh.round())}" +
+  let at = " at \{n.x.round().to_string()},\{n.y.round().to_string()} \{n.fw.round().to_string()}×\{n.fh.round().to_string()}" +
   (if src == "" { "" } else { " (" + src + ")" })
   // (the first words in it, depth first, or in what holds it, up to four boxes out)
   let words_in = fn(r : Int) -> String {
@@ -1152,16 +1152,16 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
         }
         let said = if r < least - 0.005 {
           let what = if is_words {
-            "words \"\{self.by_said(InstBy::Node(id))}\" \{mbt_compat::double_to_string(last_words_size)}/\{last_words_weight}"
+            "words \"\{self.by_said(InstBy::Node(id))}\" \{last_words_size.to_string()}/\{last_words_weight}"
           } else if mark == 1 {
             "icon"
           } else {
             "line"
           }
-          "\{what} (a node of the window's tree's) at \{mbt_compat::double_to_string(a[b].round())},\{mbt_compat::double_to_string(a[b + 1].round())}" +
+          "\{what} (a node of the window's tree's) at \{a[b].round().to_string()},\{a[b + 1].round().to_string()}" +
           tree_source_said(id, paren=true) +
           ": " +
-          "\{shown.hex()} on \{ground.hex()} \{ratio_said(r)}:1, under \{mbt_compat::double_to_string(least)}"
+          "\{shown.hex()} on \{ground.hex()} \{ratio_said(r)}:1, under \{least.to_string()}"
         } else {
           ""
         }
@@ -1242,13 +1242,13 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       let said = if r < least - 0.005 {
         let what = if is_words {
           let text = if mbt_compat::utf16_len(n.text) > 24 { mbt_compat::str_unsafe_substring(n.text, start=0, end=24) + "…" } else { n.text }
-          "words \"\{text.replace("\n", " ")}\" \{mbt_compat::double_to_string(n.font_size)}/\{n.weight}"
+          "words \"\{text.replace("\n", " ")}\" \{n.font_size.to_string()}/\{n.weight}"
         } else if kind == 11.0 && n.fw <= icon_most && n.fh <= icon_most {
           "icon"
         } else {
           "line"
         }
-        "\{what}\{self.contrast_where(o)}: \{shown.hex()} on \{ground.hex()} \{ratio_said(r)}:1, under \{mbt_compat::double_to_string(least)}"
+        "\{what}\{self.contrast_where(o)}: \{shown.hex()} on \{ground.hex()} \{ratio_said(r)}:1, under \{least.to_string()}"
       } else {
         ""
       }
@@ -1282,7 +1282,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
               Some((had, _)) if had >= r => ()
               _ =>
               seen = Some(
-                (r, "\{what}\{self.contrast_where(o)}: \{shown.hex()} on \{ground.hex()} \{ratio_said(r)}:1, under \{mbt_compat::double_to_string(marks)}"),
+                (r, "\{what}\{self.contrast_where(o)}: \{shown.hex()} on \{ground.hex()} \{ratio_said(r)}:1, under \{marks.to_string()}"),
               )
             }
           }

@@ -715,11 +715,11 @@ fn CffEval::operator(self : CffEval, op : Int, p : Int, depth : Int) -> Option[(
           return Option::None
         }
         let offset = self.top - count
-        let s = if shift < 0 { -(mbt_compat::mod_checked_i32(-shift, count)) } else { mbt_compat::mod_checked_i32(shift, count) }
+        let s = if shift < 0 { -(((-shift) % count)) } else { (shift % count) }
         if s != 0 {
           let vs = mbt_compat::arr_makei(count, fn(i) { (self.values[offset + i], self.is_fixed[offset + i]) })
           for i in 0..<count {
-            let j = mbt_compat::mod_checked_i32((mbt_compat::mod_checked_i32((i + s), count) + count), count)
+            let j = ((((i + s) % count) + count) % count)
             self.values[offset + j] = vs[i].0
             self.is_fixed[offset + j] = vs[i].1
           }

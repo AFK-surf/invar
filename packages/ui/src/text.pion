@@ -293,7 +293,7 @@ fn atlas_ran_short(key : Int, w : Int, h : Int) -> Unit {
 fn hash_glyph_insts(a : FixedArray[Double], first : Int, n : Int, h0 : Int64, cnt0 : Int, packed : Bool, depth : Int) -> (Int64, Int) {
   let mut h = h0
   let mut cnt = cnt0
-  let total = mbt_compat::div_checked_i32(a.length(), inst_size)
+  let total = (a.length() / inst_size)
   let start = if first < 0 { 0 } else { first }
   let end_raw = start + n
   let end = if end_raw > total { total } else { end_raw }
@@ -314,7 +314,7 @@ fn hash_glyph_insts(a : FixedArray[Double], first : Int, n : Int, h0 : Int64, cn
       match ride_groups.get(id) {
         Some(k) => {
           let (h1, c1) = if k.heads {
-            let m = mbt_compat::div_checked_i32(k.inst.length(), inst_size)
+            let m = (k.inst.length() / inst_size)
             hash_glyph_insts(k.inst, 0, m, h, cnt, true, depth + 1)
           } else {
             let g_first = a[b + 13].to_int()
@@ -2102,10 +2102,10 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
                     if text_cache.seg_shaped > seg_shapes_most {
                       seg_shapes_thin()
                     }
-                    let c_starts : Array[Int] = { mbt_compat::arr_capacity_check(sm); Array::with_capacity(sm) }
-                    let c_lens : Array[Int] = { mbt_compat::arr_capacity_check(sm); Array::with_capacity(sm) }
-                    let c_adv : Array[Double] = { mbt_compat::arr_capacity_check(sm); Array::with_capacity(sm) }
-                    let c_keys : Array[Int] = { mbt_compat::arr_capacity_check(sm); Array::with_capacity(sm) }
+                    let c_starts : Array[Int] = Array::with_capacity(sm)
+                    let c_lens : Array[Int] = Array::with_capacity(sm)
+                    let c_adv : Array[Double] = Array::with_capacity(sm)
+                    let c_keys : Array[Int] = Array::with_capacity(sm)
                     for j in 0..<sm {
                       let st = seg_buf[j * 4].to_int()
                       let ln = seg_buf[j * 4 + 1].to_int()
@@ -2203,12 +2203,12 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         }
       }
       let mut lb : Option[FixedArray[Int]] = Option::None
-      let starts : Array[Int] = { mbt_compat::arr_capacity_check(m); Array::with_capacity(m) }
-      let lens : Array[Int] = { mbt_compat::arr_capacity_check(m); Array::with_capacity(m) }
-      let adv : Array[Double] = { mbt_compat::arr_capacity_check(m); Array::with_capacity(m) }
-      let keys : Array[Int] = { mbt_compat::arr_capacity_check(m); Array::with_capacity(m) }
-      let cu : Array[Int] = { mbt_compat::arr_capacity_check(m); Array::with_capacity(m) }
-      let cjk_flags : Array[Bool] = if has_cjk_flags { { mbt_compat::arr_capacity_check(m); Array::with_capacity(m) } } else { [] }
+      let starts : Array[Int] = Array::with_capacity(m)
+      let lens : Array[Int] = Array::with_capacity(m)
+      let adv : Array[Double] = Array::with_capacity(m)
+      let keys : Array[Int] = Array::with_capacity(m)
+      let cu : Array[Int] = Array::with_capacity(m)
+      let cjk_flags : Array[Bool] = if has_cjk_flags { Array::with_capacity(m) } else { [] }
       if simple {
         for i in 0..<m {
           let st = out[i * 4].to_int()
@@ -2785,7 +2785,7 @@ fn glyphs_ahead() -> Unit {
 /// The glyphs in the atlas by their places ("u v", as an instance has them): their keys.
 fn glyph_keys() -> mbt_compat::OrderedMap[String, Int] {
   let at : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  text_cache.glyphs.each(fn(key, g) { if g.plot >= 0 { at.set("\{mbt_compat::double_to_string(g.u)} \{mbt_compat::double_to_string(g.v)}", key & 0x03FFFFFF) } })
+  text_cache.glyphs.each(fn(key, g) { if g.plot >= 0 { at.set("\{g.u.to_string()} \{g.v.to_string()}", key & 0x03FFFFFF) } })
   at
 }
 
@@ -2793,7 +2793,7 @@ fn glyph_keys() -> mbt_compat::OrderedMap[String, Int] {
 /// The glyphs in the atlas by their places, as `glyph_keys`: their whole keys, the phase (bits 26..27) kept.
 fn glyph_full_keys() -> mbt_compat::OrderedMap[String, Int] {
   let at : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  text_cache.glyphs.each(fn(key, g) { if g.plot >= 0 { at.set("\{mbt_compat::double_to_string(g.u)} \{mbt_compat::double_to_string(g.v)}", key) } })
+  text_cache.glyphs.each(fn(key, g) { if g.plot >= 0 { at.set("\{g.u.to_string()} \{g.v.to_string()}", key) } })
   at
 }
 
@@ -3037,7 +3037,7 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
   if !a.holds(w, h) {
     if w > 0 && h > 0 && !glyph_big_told.v {
       glyph_big_told.v = true
-      h_log("GLYPHBIG \{w}x\{h} px at \{mbt_compat::double_to_string(sc)} px/pt: larger than an atlas plot (\{hostapi::atlas_plot}), not drawn")
+      h_log("GLYPHBIG \{w}x\{h} px at \{sc.to_string()} px/pt: larger than an atlas plot (\{hostapi::atlas_plot}), not drawn")
     }
     text_cache.glyphs.set(key, no_glyph)
     return no_glyph
@@ -3081,7 +3081,7 @@ fn glyph(key : Int, sc : Double) -> Glyph {
     Some(g) if glyph_other_scale(g, sc) => {
       if !glyph_scale_told.v {
         glyph_scale_told.v = true
-        h_log("GLYPHSCALE placed at \{mbt_compat::double_to_string(g.sc)}, drawn at \{mbt_compat::double_to_string(sc)}, generation \{h_atlas_generation()}")
+        h_log("GLYPHSCALE placed at \{g.sc.to_string()}, drawn at \{sc.to_string()}, generation \{h_atlas_generation()}")
       }
       text_cache.glyphs.remove(key)
       glyph_moves.v += 1

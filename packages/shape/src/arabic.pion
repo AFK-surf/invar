@@ -132,7 +132,7 @@ fn arabic_reorder_marks(buffer : Buffer, start : Int, end : Int) -> Unit {
     let moved = mbt_compat::array_slice_clamp(buffer.info, start, j)
     let k = i - start
     for n in 0..<moved.length() {
-      buffer.info[start + n] = moved[mbt_compat::mod_checked_i32((n + k), moved.length())]
+      buffer.info[start + n] = moved[((n + k) % moved.length())]
     }
     let new_start = start + j - i
     let new_cc = if cc == 220 { 25 } else { 26 }

@@ -186,10 +186,10 @@ pub fn Len::to_string(self : Len) -> String {
       Len::Hug => logger.write_string("Hug")
       Len::Cut => logger.write_string("Cut")
       Len::Full => logger.write_string("Full")
-      Len::Grow(v) => logger.write_string("Grow(\{mbt_compat::double_to_string(v)})")
-      Len::Fixed(v) => logger.write_string("Fixed(\{mbt_compat::double_to_string(v)})")
-      Len::Pct(v) => logger.write_string("Pct(\{mbt_compat::double_to_string(v)})")
-      Len::Within(v) => logger.write_string("Within(\{mbt_compat::double_to_string(v)})")
+      Len::Grow(v) => logger.write_string("Grow(\{v.to_string()})")
+      Len::Fixed(v) => logger.write_string("Fixed(\{v.to_string()})")
+      Len::Pct(v) => logger.write_string("Pct(\{v.to_string()})")
+      Len::Within(v) => logger.write_string("Within(\{v.to_string()})")
       Len::S0 => logger.write_string("S0")
       Len::SPx => logger.write_string("SPx")
       Len::S0_5 => logger.write_string("S0_5")
@@ -302,7 +302,7 @@ fn Len::size(self : Len) -> Size {
     Len::Grow(k) => Size::Fill(k)
     Len::Pct(p) => Size::Pct(exact_ok(p, "Len Pct"))
     Len::Fixed(v) => Size::Px(exact_ok(v, "Len"))
-    Len::Within(v) => halt::saying("style: Within(\{mbt_compat::double_to_string(v)}) is a least across (min_w), not a size", loc="style_tokens.pion:334:18")
+    Len::Within(v) => halt::saying("style: Within(\{v.to_string()}) is a least across (min_w), not a size", loc="style_tokens.pion:334:18")
     l => Size::Px(mbt_compat::opt_unwrap(l.space()).px())
   }
 }
@@ -312,7 +312,7 @@ fn Len::size(self : Len) -> Size {
 fn Len::bound(self : Len, none_is : Double) -> Double {
   match self {
     Len::Hug | Len::Cut | Len::Full | Len::Grow(_) => none_is
-    Len::Pct(p) => halt::saying("style: a bound is not a share (Pct(\{mbt_compat::double_to_string(p)}))", loc="style_tokens.pion:344:15")
+    Len::Pct(p) => halt::saying("style: a bound is not a share (Pct(\{p.to_string()}))", loc="style_tokens.pion:344:15")
     Len::Fixed(v) | Len::Within(v) => exact_ok(v, "Len")
     l => mbt_compat::opt_unwrap(l.space()).px()
   }
@@ -526,7 +526,7 @@ pub fn Opacity::value(self : Opacity) -> Double {
     Opacity::O100 => 1.0
     Opacity::Exact(v) => {
       if !(v >= 0.0 && v <= 1.0) {
-        halt::saying("style: Opacity Exact(\{mbt_compat::double_to_string(v)}) is not within 0 … 1", loc="style_tokens.pion:541:9")
+        halt::saying("style: Opacity Exact(\{v.to_string()}) is not within 0 … 1", loc="style_tokens.pion:541:9")
       }
       v
     }
@@ -701,7 +701,7 @@ pub fn Shadow::blur_y(self : Shadow) -> (Double, Double) {
 /// what it was, rather than drawn as 0.
 fn exact_ok(v : Double, what : String) -> Double {
   if !(v >= 0.0) {
-    halt::saying("style: \{what} Exact(\{mbt_compat::double_to_string(v)}) is below 0", loc="style_tokens.pion:681:5")
+    halt::saying("style: \{what} Exact(\{v.to_string()}) is below 0", loc="style_tokens.pion:681:5")
   }
   v
 }

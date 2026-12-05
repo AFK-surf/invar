@@ -18,14 +18,6 @@ pub enum DropOn {
   OnOld(NodeId)
   Shut(NodeId)
 }
-pub fn DropOn::__mbt_debug_repr(self : DropOn) -> mbt_compat::MbtDebugRepr {
-  match self {
-    DropOn::OnNode(__mbt_df0) => mbt_compat::mbt_debug_enum("OnNode", [((__mbt_df0).__mbt_debug_repr())])
-    DropOn::OnOld(__mbt_df0) => mbt_compat::mbt_debug_enum("OnOld", [((__mbt_df0).__mbt_debug_repr())])
-    DropOn::Shut(__mbt_df0) => mbt_compat::mbt_debug_enum("Shut", [((__mbt_df0).__mbt_debug_repr())])
-  }
-}
-
 ///|
 /// What something let go at (x, y) in the window lands on (DropOn): the topmost node drawn there (by the order drawn,
 /// where the scene composed draws it, seen, within what bounds its input: View::bounds_input), whether or not it takes

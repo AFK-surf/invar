@@ -31,10 +31,6 @@ pub struct ListSeen {
   pub at_foot : Bool
   pub foot_top : Double
 }
-pub fn ListSeen::__mbt_debug_repr(self : ListSeen) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("ListSeen", [("list", ((self.list).__mbt_debug_repr())), ("rows", { let __mbt_dr_a_0 = self.rows; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push({ let __mbt_dr_t_1 = __mbt_dr_a_0[__mbt_dr_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_int(__mbt_dr_t_1.0), ((__mbt_dr_t_1.1).__mbt_debug_repr()), { let __mbt_dr_t_13 = __mbt_dr_t_1.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_13.0), mbt_compat::mbt_debug_double(__mbt_dr_t_13.1), mbt_compat::mbt_debug_double(__mbt_dr_t_13.2), mbt_compat::mbt_debug_double(__mbt_dr_t_13.3)]) }]) }); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("sight", { let __mbt_dr_t_0 = self.sight; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_int(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int(__mbt_dr_t_0.1)]) }), ("count", mbt_compat::mbt_debug_int(self.count)), ("at", mbt_compat::mbt_debug_double(self.at)), ("top", mbt_compat::mbt_debug_double(self.top)), ("past", mbt_compat::mbt_debug_double(self.past)), ("moving", mbt_compat::mbt_debug_bool(self.moving)), ("at_foot", mbt_compat::mbt_debug_bool(self.at_foot)), ("foot_top", mbt_compat::mbt_debug_double(self.foot_top))])
-}
-
 ///|
 /// Each page's list live now, in the order its node was made, as a test reads it (ListSeen), the tree laid out as of
 /// the logic's moment, each where it is drawn (Tree::drawn_of's `drawn`: a row on a flip's way where the way has it).
@@ -71,7 +67,7 @@ pub fn Tree::lists_seen(self : Tree) -> Array[ListSeen] {
         _ => ()
       }
     })
-    mbt_compat::arr_sort_by(found, fn(p, q) { mbt_compat::int_compare(p.0, q.0) })
+    mbt_compat::arr_sort_by(found, fn(p, q) { (if p.0 < q.0 { -1 } else if p.0 > q.0 { 1 } else { 0 }) })
     let s = a.scroll
     // (those the reader sees: under what covers its top, over its pinned foot, a point of them at least; a row drawn
     // under a bar over the list's top is in `rows`, not in sight, so a row brought to its top is the first in sight)
@@ -386,8 +382,8 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
       rows.push((order, num, y, dh, shows, anew, faint))
     }
     mbt_compat::arr_sort_by(rows, fn(a, b) {
-      let c = mbt_compat::int_compare(a.0, b.0)
-      if c != 0 { c } else { mbt_compat::int_compare(a.1, b.1) }
+      let c = (if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 })
+      if c != 0 { c } else { (if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 }) }
     })
     // (and every scroll that holds it: one the hand moves, or that glides, eases or is put somewhere, moves what shows of
     // the list, the rows it makes and lets go round that found anew: no step of the list's own (a page's list in a

@@ -34,13 +34,6 @@ pub enum Handed {
   Held
   Moved(Double, Double)
 }
-pub fn Handed::__mbt_debug_repr(self : Handed) -> mbt_compat::MbtDebugRepr {
-  match self {
-    Handed::Held => mbt_compat::mbt_debug_enum("Held", [])
-    Handed::Moved(__mbt_df0, __mbt_df1) => mbt_compat::mbt_debug_enum("Moved", [mbt_compat::mbt_debug_double(__mbt_df0), mbt_compat::mbt_debug_double(__mbt_df1)])
-  }
-}
-
 ///|
 /// What hosts the tree tells of a hold it hands on (View::gesture's `through`): `f` given what it went to (what a node
 /// hosts, Hosted; a node of the tree's, Dragged: the hold its already), where the finger is in the window and when it

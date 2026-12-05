@@ -120,7 +120,7 @@ pub fn slider(parent : view::View, label : () -> String, value : () -> Double, m
       if whole {
         v.round().to_int().to_string()
       } else {
-        mbt_compat::double_to_string(v)
+        v.to_string()
       }
     }
   }
