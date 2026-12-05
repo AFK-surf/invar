@@ -1,0 +1,121 @@
+fn p404_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("perf404_parity_test: " + msg)
+  }
+}
+
+test "perf404 04: utf16 <256B ASCII fast path and >1 MiB single-slot MRU cache" {
+  // <256B pure ASCII
+  let asc = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789abcdefghijklmnopqrstuvwxyz"
+  p404_assert(asc.length() < 256, "asc < 256B")
+  p404_assert(len(asc) == asc.length(), "asc len")
+  let mut i = 0
+  while i < asc.length() {
+    p404_assert(code_unit_at(asc, i) == asc.code_unit_at(i), "asc code_unit_at \{i}")
+    p404_assert(to_utf8_off(asc, i) == i, "asc to_utf8_off \{i}")
+    i = i + 1
+  }
+  p404_assert(to_utf8_off(asc, asc.length()) == asc.length(), "asc end off")
+
+  // <256B mixed ASCII + CJK + 4-byte emoji
+  let mix = "prefix-0123456789-你好😀world"
+  // 18 ASCII + 你(1) + 好(1) + 😀(2) + 5 ASCII = 27 UTF-16 units
+  p404_assert(len(mix) == 27, "mix len expected 27, got \{len(mix)}")
+  p404_assert(code_unit_at(mix, 17) == 45, "dash before CJK")
+  p404_assert(code_unit_at(mix, 18) == 0x4F60, "你")
+  p404_assert(code_unit_at(mix, 20) == 0xD83D, "emoji hi surrogate")
+  p404_assert(code_unit_at(mix, 21) == 0xDE00, "emoji lo surrogate")
+  p404_assert(code_unit_at(mix, 22) == 119, "w after emoji")
+  p404_assert(to_utf8_off(mix, 22) == 18 + 3 + 3 + 4, "utf8 off after emoji")
+
+  // >1 MiB string hits c.last MRU without pinning in 16-slot ring
+  let sb = StringBuilder()
+  let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // 64 B
+  let mut k = 0
+  while k < 17000 {
+    sb.write_string(chunk)
+    k = k + 1
+  }
+  let huge = sb.to_string()
+  p404_assert(huge.length() > U16_CACHE_MAX, "huge > 1 MiB")
+  p404_assert(len(huge) == huge.length(), "huge len")
+  p404_assert(code_unit_at(huge, 0) == 48 && code_unit_at(huge, huge.length() - 1) == 102, "huge lookup")
+  // Verify huge was NOT inserted into U16_CACHE.entries ring
+  let huge_addr = ptr_addr(str_data_ptr(huge))
+  let in_ring = U16_CACHE.with_lock(fn(c : U16Cache) -> Bool {
+    for e in c.entries {
+      if e.addr == huge_addr {
+        return true
+      }
+    }
+    false
+  })
+  p404_assert(!in_ring, ">1 MiB string must stay in c.last only, never pinned in 16-slot ring")
+
+  // 64..255 B CJK + emoji string uses index cache on non-ASCII access and agrees with utf16_units
+  let cjk = "这是一段用于测试中英混排和表情符号的聊天消息😀🚀，字节长度在64到255之间，用来验证非ASCII短串缓存正确性！"
+  p404_assert(cjk.length() >= 64 && cjk.length() < 256, "cjk in 64..255B")
+  let cjk_units = utf16_units(cjk)
+  p404_assert(len(cjk) == cjk_units.length(), "cjk len")
+  let mut j = 0
+  while j < cjk_units.length() {
+    p404_assert(code_unit_at(cjk, j) == cjk_units[j], "cjk code_unit_at \{j}")
+    let off = to_utf8_off(cjk, j)
+    p404_assert(off >= 0 && off <= cjk.length(), "cjk utf8 off \{j}")
+    j = j + 1
+  }
+  p404_assert(slice(cjk, 0, cjk_units.length()) == cjk, "cjk full slice")
+  p404_assert(utf16_exact_view(cjk, 0, cjk_units.length()) == cjk, "cjk exact view")
+  p404_assert(utf16_get_view(cjk, 0, cjk_units.length()) == Some(cjk), "cjk get view")
+  let sb_sub = StringBuilder()
+  sb_write_substring(sb_sub, cjk, 0, cjk_units.length())
+  p404_assert(sb_sub.to_string() == cjk, "cjk sb_write_substring")
+
+  // Alternating two >1 MiB strings does not thrash c.last on single hits, while 2 consecutive hits admit to c.last.
+  // Note: asserts process-global U16_CACHE.last assuming serial test execution within a test binary.
+  let sb2 = StringBuilder()
+  let chunk2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210" // 64 B
+  let mut k2 = 0
+  while k2 < 17000 {
+    sb2.write_string(chunk2)
+    k2 = k2 + 1
+  }
+  let huge2 = sb2.to_string()
+  let huge2_addr = ptr_addr(str_data_ptr(huge2))
+  // Warm huge into c.last (two consecutive hits after cjk touched c.last)
+  p404_assert(code_unit_at(huge, 0) == 48, "huge warm 1")
+  p404_assert(code_unit_at(huge, huge.length() - 1) == 102, "huge warm 2")
+  // Single hit on huge2 after huge is cached must NOT evict huge from c.last
+  p404_assert(code_unit_at(huge2, 0) == 102, "huge2 first hit head")
+  let last_still_huge = U16_CACHE.with_lock(fn(c : U16Cache) -> Bool {
+    match c.last {
+      Some(e) => e.addr == huge_addr
+      None => false
+    }
+  })
+  p404_assert(last_still_huge, "single hit on huge2 must not evict huge from c.last")
+  // Alternating huge, huge2, huge, huge2 must keep huge in c.last (no A,A,B,A,B oscillation)
+  let mut alt = 0
+  while alt < 10 {
+    p404_assert(code_unit_at(huge, 0) == 48, "alt huge head")
+    p404_assert(code_unit_at(huge2, 0) == 102, "alt huge2 head")
+    alt = alt + 1
+  }
+  let still_huge_after_alt = U16_CACHE.with_lock(fn(c : U16Cache) -> Bool {
+    match c.last {
+      Some(e) => e.addr == huge_addr
+      None => false
+    }
+  })
+  p404_assert(still_huge_after_alt, "alternating huge/huge2 must not thrash c.last")
+  // Two consecutive hits on huge2 admit huge2 into c.last
+  p404_assert(code_unit_at(huge2, 1) == 101, "huge2 second consecutive hit")
+  p404_assert(code_unit_at(huge2, huge2.length() - 1) == 48, "huge2 cached tail hit")
+  let last_now_huge2 = U16_CACHE.with_lock(fn(c : U16Cache) -> Bool {
+    match c.last {
+      Some(e) => e.addr == huge2_addr
+      None => false
+    }
+  })
+  p404_assert(last_now_huge2, "two consecutive hits on huge2 must admit huge2 to c.last")
+}

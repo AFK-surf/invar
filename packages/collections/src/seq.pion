@@ -1440,7 +1440,8 @@ pub fn array_slice_clamp[T](xs : Array[T], start : Int, end : Int) -> Array[T] {
   out
 }
 
-/// Minimum of two `Double` values: if either operand is `NaN`, returns the other.
+/// Minimum of two `Double` values (IEEE-754 `minNum`: if either operand is `NaN`, returns the other;
+/// contrast with `dmath::min` which propagates canonical `NaN`).
 pub fn double_min(a : Double, b : Double) -> Double {
   if a != a {
     b
@@ -1453,7 +1454,8 @@ pub fn double_min(a : Double, b : Double) -> Double {
   }
 }
 
-/// Maximum of two `Double` values: if either operand is `NaN`, returns the other.
+/// Maximum of two `Double` values (IEEE-754 `maxNum`: if either operand is `NaN`, returns the other;
+/// contrast with `dmath::max` which propagates canonical `NaN`).
 pub fn double_max(a : Double, b : Double) -> Double {
   if a != a {
     b

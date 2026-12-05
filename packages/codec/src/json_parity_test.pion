@@ -1,0 +1,83 @@
+import "collections"
+
+fn p404_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("perf404_parity_test: " + msg)
+  }
+}
+
+test "perf404 02: parse_json zero-Result parser and json_eq across small/large/custom objects" {
+  let raw = "{\"id\":\"m1\",\"ts\":1796316592,\"score\":-12.375,\"ok\":true,\"no\":false,\"nil\":null,\"arr\":[1,\"a\\nb\\u0041\\uD83D\\uDE00\",{\"x\":1,\"y\":2}],\"big\":{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"i\":9,\"j\":10,\"a\":99}}"
+  let parsed = match parse_json(raw) {
+    Ok(v) => v
+    Err(e) => {
+      p404_assert(false, "valid json failed: " + e)
+      Json::Null
+    }
+  }
+  let rt = match parse_json(parsed.stringify()) {
+    Ok(v) => v
+    Err(e) => {
+      p404_assert(false, "roundtrip json failed: " + e)
+      Json::Null
+    }
+  }
+  p404_assert(json_eq(parsed, rt), "roundtrip json_eq must match")
+
+  // Duplicate key in >8-key object updates in-place keeping key "a" first with value 99
+  match parsed {
+    Json::Object(root) =>
+    match collections::ordered_map_get_mapkey(root, "big") {
+      Some(Json::Object(big)) => {
+        p404_assert(big.size() == 10, "big object size == 10")
+        p404_assert(big.keys()[0] == "a", "duplicate key a stays first")
+        p404_assert(
+          match collections::ordered_map_get_mapkey(big, "a") {
+            Some(Json::Number(v, _)) => v == 99.0
+            _ => false
+          },
+          "duplicate key a updated to 99",
+        )
+      }
+      _ => p404_assert(false, "missing big object")
+    }
+    _ => p404_assert(false, "root must be object")
+  }
+
+  // json_eq with a custom new_by OrderedMap must not panic
+  let custom_obj : collections::OrderedMap[String, Json] = collections::OrderedMap::new_by(
+    fn(s : String) -> Int { collections::hash_string(s) },
+    fn(a : String, b : String) -> Bool { a == b },
+  )
+  custom_obj.set("k", Json::Number(1.0, None))
+  let std_obj = match parse_json("{\"k\":1}") {
+    Ok(v) => v
+    Err(_) => Json::Null
+  }
+  p404_assert(json_eq(std_obj, Json::Object(custom_obj)), "json_eq handles new_by RHS")
+  p404_assert(json_eq(Json::Object(custom_obj), std_obj), "json_eq handles new_by LHS")
+
+  // Malformed JSON inputs must all return Err
+  let bad = [
+    "",
+    "   ",
+    "{",
+    "{\"a\":1,}",
+    "{\"a\" 1}",
+    "[1, 2",
+    "\"unterminated",
+    "\"\\uD800\"",
+    "\"\\uDC00\"",
+    "\"\\x41\"",
+    "01",
+    "1.",
+    "1e",
+    "tru",
+    "fals",
+    "nul",
+    "1 2",
+  ]
+  for s in bad {
+    p404_assert(parse_json(s) is Err(_), "expected Err for malformed json: " + s)
+  }
+}
