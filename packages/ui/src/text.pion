@@ -81,13 +81,14 @@ fn sparse_at(a : Array[Double], c : Int) -> Double {
 }
 
 ///|
-/// Cluster `c` of a sparse per-cluster array (sparse_at) set to `v`.
 // kept across runs: shared immutable empty sentinels for text shaping & layout fast paths
 let empty_shape_bools : Array[Bool] = []
 let empty_shape_ints : Array[Int] = []
 let empty_shape_doubles : Array[Double] = []
 let empty_words_set : Array[WordsSet] = []
 
+///|
+/// Cluster `c` of a sparse per-cluster array (sparse_at) set to `v`.
 fn sparse_put(a : Array[Double], c : Int, v : Double) -> Unit {
   if physical_equal(a, empty_shape_doubles) {
     panic("must not mutate shared empty_shape_doubles sentinel")
@@ -2676,6 +2677,29 @@ fn ahead_origin_same(a : Double, b : Double, sc : Double) -> Bool {
   d == d.round()
 }
 
+fn laid_ahead_enabled() -> Bool {
+  hostapi::glyphs_ahead_able() && !(paint_phase.v == 1 && paint_ahead_able())
+}
+
+fn laid_ahead_enqueue(k : Int, pen_x : Double, ox : Double, sc : Double, z : Double) -> Bool {
+  if glyphs_laid.length() >= glyphs_ahead_most {
+    return false
+  }
+  if k >= 0 {
+    let pk = glyph_sub_at(k, ox + pen_x, sc, z)
+    if !text_cache.glyphs.contains(pk) {
+      glyphs_laid.push(pk)
+    }
+  }
+  true
+}
+
+fn laid_ahead_finish() -> Unit {
+  if glyphs_laid.length() >= glyphs_ahead_batch {
+    glyphs_laid_flush()
+  }
+}
+
 ///|
 /// The glyphs of words just laid out (layout_text, layout_rich) not drawn yet, each with the quarter-pixel phase it is
 /// drawn at (glyph_sub_at) where what holds the words stands on a whole pixel, its pen `x(c)` points into its line: for
@@ -2683,7 +2707,7 @@ fn ahead_origin_same(a : Double, b : Double, sc : Double) -> Bool {
 /// does not (centred, or at a padding of no whole pixels) has its glyphs at another phase, drawn on the frame's thread
 /// as before. Returns `true` when every cluster was processed without hitting the `glyphs_ahead_most` truncation cap.
 fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
-  if !hostapi::glyphs_ahead_able() || (paint_phase.v == 1 && paint_ahead_able()) {
+  if !laid_ahead_enabled() {
     return false
   }
   let sc = g().scale
@@ -2691,28 +2715,19 @@ fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
   let ox = measuring_origin_x.v
   let mut complete = true
   for c in 0..<keys.length() {
-    if glyphs_laid.length() >= glyphs_ahead_most {
+    if !laid_ahead_enqueue(keys[c], x(c), ox, sc, z) {
       complete = false
       break
     }
-    let k = keys[c]
-    if k >= 0 {
-      let pk = glyph_sub_at(k, ox + x(c), sc, z)
-      if !text_cache.glyphs.contains(pk) {
-        glyphs_laid.push(pk)
-      }
-    }
   }
-  if glyphs_laid.length() >= glyphs_ahead_batch {
-    glyphs_laid_flush()
-  }
+  laid_ahead_finish()
   complete
 }
 
 ///|
-/// Zero-closure twin of `laid_ahead` for `TextLayout::pen_x`, avoiding per-call closure allocation in `layout_text`.
+/// Zero-closure twin of `laid_ahead` for `TextLayout::pen_x`, avoiding per-call closure allocation in `layout_text` and `words_ahead`.
 fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
-  if !hostapi::glyphs_ahead_able() || (paint_phase.v == 1 && paint_ahead_able()) {
+  if !laid_ahead_enabled() {
     return false
   }
   let sc = g().scale
@@ -2720,21 +2735,12 @@ fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
   let ox = measuring_origin_x.v
   let mut complete = true
   for c in 0..<keys.length() {
-    if glyphs_laid.length() >= glyphs_ahead_most {
+    if !laid_ahead_enqueue(keys[c], tl.pen_x(c), ox, sc, z) {
       complete = false
       break
     }
-    let k = keys[c]
-    if k >= 0 {
-      let pk = glyph_sub_at(k, ox + tl.pen_x(c), sc, z)
-      if !text_cache.glyphs.contains(pk) {
-        glyphs_laid.push(pk)
-      }
-    }
   }
-  if glyphs_laid.length() >= glyphs_ahead_batch {
-    glyphs_laid_flush()
-  }
+  laid_ahead_finish()
   complete
 }
 
