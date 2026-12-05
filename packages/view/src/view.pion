@@ -15984,9 +15984,7 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   let ring = if focused { n.look.extra_part.focus_ring.unwrap_or(n.look.extra_part.ring) } else { n.look.extra_part.ring }
   // INVAR-EXT: a gradient or inset shadows over a box draw even where it has no ground of its own
   let draws = look_draws_any(n.look, n.hosted, ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
-  if !n.content_ready() || draws != n.draw_flag(content_draws_any) {
-    self.draws_any_rev = self.draws_any_rev + 1
-  }
+  let changed_any = !n.content_ready() || draws != n.draw_flag(content_draws_any)
   let clips_way = if n.motion.clips_said {
     if n.motion.clips_down { 1 } else { 0 }
     // INVAR-EXT: clip horizontally (way=2) for any active come_across resize as well as along_row slots
@@ -16007,11 +16005,19 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   let bones = self.bones_of_at(at)
   let bone_as = if bones != 0L { self.bone_as_at(at) } else { 0 }
   match n.motion.lift {
-    Some(l) => n.content = Some(self.lifted_content(n, l, n.materialize_content(bones, bone_as)))
-    None => match self.fills_lifted(at) {
-      Some((fw, fh)) => n.content = Some(lifted_filler_content(n, n.materialize_content(bones, bone_as), fw, fh))
-      None => if bones != 0L { n.content = Some(n.materialize_content(bones, bone_as)) }
+    Some(l) => {
+      let base = n.materialize_content(bones, bone_as)
+      // Route callbacks can query the tree while the flight geometry is being resolved.
+      n.content = Some(base)
+      n.content = Some(self.lifted_content(n, l, base))
     }
+    None => {
+      if bones != 0L { n.content = Some(n.materialize_content(bones, bone_as)) }
+      self.adapt_lifted_filler(at, n)
+    }
+  }
+  if changed_any {
+    self.draws_any_rev = self.draws_any_rev + 1
   }
   self.changed.push(id)
   if self.takes_changes {
@@ -17684,8 +17690,9 @@ pub fn Tree::drawn_of(self : Tree, id : NodeId, drawn? : Bool) -> Option[Drawn] 
   }
   let n = self.nodes[id.at]
   guard n.live && n.gen == id.gen && n.content_ready() && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
+  let content = n.read_content()
   let (x, y, a, s) = self.projected(id.at, drawn=drawn)
-  Some(self.unfolded(n.read_content(), x, y, a, s))
+  Some(self.unfolded(content, x, y, a, s))
 }
 
 ///|
@@ -17988,8 +17995,8 @@ pub fn Tree::finger_areas(self : Tree, id : NodeId) -> FingerAreas {
   let none = InWindow([])
   guard self.alive_id(id) && !self.pressless_at(id.at) && self.nodes[id.at].content_ready() else { return none }
   let n = self.nodes[id.at]
-  let (x, y, _, s) = self.projected(id.at)
   let (w, h) = n.content_size()
+  let (x, y, _, s) = self.projected(id.at)
   self.areas_of(n, x, y, w, h, s)
 }
 

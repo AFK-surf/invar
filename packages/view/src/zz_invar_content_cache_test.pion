@@ -132,7 +132,8 @@ test "content cache: focus, clipping, and bones keep their committed values" {
   let before = test_drawn_content(t, id)
   debug_assert(n.content is None && !before.draws_any && before.ring.0 == 0.0, "unfocused node draws no ring")
   debug_assert(before.clips && !before.clips_self && before.clips_way == 0, "clips down=false keeps the committed direction")
-  debug_assert(t.focus_to(Some(id), visible=true), "focus can be acquired")
+  let focused_now = t.focus_to(Some(id), visible=true)
+  debug_assert(focused_now, "focus can be acquired")
   debug_assert(test_drawn_content(t, id).ring == before.ring, "focus change waits for a new commit")
   let _ = t.frame(400.0, 300.0, now=16.0)
   let focused = test_drawn_content(t, id)
@@ -284,4 +285,30 @@ test "look extra: every original field still participates in Eq and legacy debug
   compare("image_part.image_fade", Look::{ ..original, image_part: LookImage::{ ..no_look_image, image_fade: true } }, true)
   compare("image_part.image_in", Look::{ ..original, image_part: LookImage::{ ..no_look_image, image_in: Some(((1.0, 2.0, 3.0, 4.0), 1L)) } }, true)
   compare("image_part.owned", Look::{ ..original, image_part: LookImage::{ ..no_look_image, owned: true } }, false)
+}
+
+test "content cache: drawn_of keeps its snapshot when a projection callback commits a new one" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    children.push(root.box(fn(b : View) { let _ = b.words(Is("before")) }))
+  })
+  let id = children[0].id()
+  let n = t.nodes[id.at]
+  let mut once = true
+  n.scroll_off = Some(ScrollOff::{
+    across: false,
+    by: fn(_) {
+      if once {
+        once = false
+        n.set_look_words("after")
+        t.made_again(id.at)
+      }
+      0.0
+    },
+  })
+  let first = checked_content(t.drawn_of(id))
+  let second = checked_content(t.drawn_of(id))
+  debug_assert(first.words == "before" && second.words == "after", "query captures content before invoking projection callbacks")
+  n.scroll_off = Option::None
+  t.dispose()
 }
