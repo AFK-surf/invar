@@ -47,12 +47,12 @@ static inline size_t mb_url_host(const char *u, char *out, size_t cap) {
   if (!n) return 0;
   size_t hs = 0, hn = n;
   if (a[0] == '[') {
-    const char *close = memchr(a, ']', n);
+    const char *close = (const char *)memchr(a, ']', n);
     if (!close || close == a + 1) return 0;
     hs = 1;
     hn = (size_t)(close - a) - 1;
   } else {
-    const char *colon = memchr(a, ':', n);
+    const char *colon = (const char *)memchr(a, ':', n);
     if (colon) hn = (size_t)(colon - a);
   }
   while (hn > 0 && a[hs + hn - 1] == '.') hn--;
