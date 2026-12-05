@@ -18,12 +18,29 @@ pub enum SvgFit {
 }
 
 ///|
-struct EnableCell {
-  mut enabled : Bool
+struct KeyHold {
+  mut key : String
 }
 
 ///|
-let svg_state : EnableCell = EnableCell::{ enabled: false }
+// Bounded cache limits so dynamic `xml_by` SVGs never leak `ui`'s `image_data` map while
+// repeated icons (such as tab-bar outline <-> filled switches or 1,000-row lists) stay warm with 0 re-raster.
+let warm_unreferenced_cap : Int = 32
+
+///|
+let xml_key_cache_cap : Int = 256
+
+///|
+let node_refs : Map[String, Int] = Map::new()
+
+///|
+let pinned_keys : Map[String, Bool] = Map::new()
+
+///|
+let warm_unreferenced : Array[String] = []
+
+///|
+let xml_key_cache : Map[String, String] = Map::new()
 
 ///|
 /// Installs `packages/svg`'s parsed premultiplied rasterizer (`svg::SvgDoc::parse` + `rasterize_premul`) as
@@ -31,7 +48,7 @@ let svg_state : EnableCell = EnableCell::{ enabled: false }
 /// Calling `enable` again replaces `opt` (for example after loading fonts into `opt.fonts`) and refreshes
 /// any already-registered SVGs via `ui::redraw_vector_pictures()`.
 pub fn enable(opt? : svg::Options) -> Unit {
-  let was_enabled = svg_state.enabled
+  let was_enabled = ui::has_vector_pictures()
   let opts = match opt {
     Some(o) => o
     Option::None => svg::Options::default()
@@ -42,28 +59,22 @@ pub fn enable(opt? : svg::Options) -> Unit {
       Option::None => Option::None
     }
   })
-  svg_state.enabled = true
   if was_enabled {
     ui::redraw_vector_pictures()
   }
 }
 
 ///|
-/// Marks the vector renderer as already configured by the application so `ui_svg`'s automatic lazy registration
-/// does not overwrite a custom `ui::set_vector_pictures_parsed(...)` hook.
-pub fn mark_enabled() -> Unit {
-  svg_state.enabled = true
-}
-
-///|
-/// Whether `ui_svg` has installed `packages/svg` (or been marked enabled via `mark_enabled`).
+/// Whether a global vector picture renderer is currently installed in `packages/ui`.
 pub fn is_enabled() -> Bool {
-  svg_state.enabled
+  ui::has_vector_pictures()
 }
 
 ///|
+/// Lazily installs `packages/svg` only when `packages/ui` has no global vector renderer yet.
+/// Preserves any custom renderer already configured via `ui::set_vector_pictures*` (e.g. custom fonts).
 fn ensure_enabled() -> Unit {
-  if !svg_state.enabled {
+  if !ui::has_vector_pictures() {
     enable()
   }
 }
@@ -136,14 +147,56 @@ pub fn content_key(data : Bytes) -> String {
 }
 
 ///|
+fn cached_xml_key(xml : String) -> String {
+  match xml_key_cache.get(xml) {
+    Some(k) => k
+    Option::None => {
+      let k = content_key(xml.to_bytes())
+      if xml_key_cache.length() >= xml_key_cache_cap {
+        xml_key_cache.clear()
+      }
+      xml_key_cache.set(xml, k)
+      k
+    }
+  }
+}
+
+///|
+fn arr_remove_at(arr : Array[String], idx : Int) -> String {
+  let out = arr[idx]
+  let n = arr.length()
+  let mut i = idx
+  while i + 1 < n {
+    arr[i] = arr[i + 1]
+    i = i + 1
+  }
+  let _ = arr.pop()
+  out
+}
+
+///|
+fn remove_warm_unreferenced(key : String) -> Unit {
+  let mut i = 0
+  while i < warm_unreferenced.length() {
+    if warm_unreferenced[i] == key {
+      let _ = arr_remove_at(warm_unreferenced, i)
+    } else {
+      i = i + 1
+    }
+  }
+}
+
+///|
 /// Ensures `packages/svg` is wired into `packages/ui`, registers `data` under its stable content-addressed key
-/// if not already registered, and returns that key (`""` for empty bytes).
+/// if not already registered, pins it against automatic node-unmount eviction, and returns that key (`""` for empty bytes).
 pub fn register_bytes(data : Bytes) -> String {
   if data.length() == 0 {
     return ""
   }
   ensure_enabled()
   let key = content_key(data)
+  pinned_keys.set(key, true)
+  remove_warm_unreferenced(key)
   if !ui::has_image(key) {
     ui::add_image(key, data)
   }
@@ -152,12 +205,69 @@ pub fn register_bytes(data : Bytes) -> String {
 
 ///|
 /// Registers raw SVG XML text under its content-addressed `mem:svg:...` key (auto-enabling `packages/svg` on
-/// first use) so identical SVGs across screens share one GPU texture per `(px, dpr)`.
+/// first use) and pins it so identical SVGs across screens share one GPU texture per `(px, dpr)`.
 pub fn register(xml : String) -> String {
   if xml == "" {
     return ""
   }
-  register_bytes(xml.to_bytes())
+  ensure_enabled()
+  let key = cached_xml_key(xml)
+  pinned_keys.set(key, true)
+  remove_warm_unreferenced(key)
+  if !ui::has_image(key) {
+    ui::add_image(key, xml.to_bytes())
+  }
+  key
+}
+
+///|
+/// Acquires a ref-counted node key for `svg_node` without permanently pinning it.
+fn acquire_node_key(xml : String) -> String {
+  if xml == "" {
+    return ""
+  }
+  ensure_enabled()
+  let key = cached_xml_key(xml)
+  remove_warm_unreferenced(key)
+  let next_rc = match node_refs.get(key) {
+    Some(c) => c + 1
+    Option::None => 1
+  }
+  node_refs.set(key, next_rc)
+  if !ui::has_image(key) {
+    ui::add_image(key, xml.to_bytes())
+  }
+  key
+}
+
+///|
+/// Releases one node reference to `key`. Unreferenced non-pinned keys stay in a bounded 32-entry warm LRU
+/// so tab switches hit warm textures while unbounded dynamic `xml_by` streams never leak `image_data`.
+fn release_node_key(key : String) -> Unit {
+  if key == "" {
+    return
+  }
+  match node_refs.get(key) {
+    Some(c) => {
+      if c > 1 {
+        node_refs.set(key, c - 1)
+        return
+      }
+      node_refs.remove(key)
+    }
+    Option::None => return
+  }
+  if pinned_keys.contains(key) {
+    return
+  }
+  remove_warm_unreferenced(key)
+  warm_unreferenced.push(key)
+  while warm_unreferenced.length() > warm_unreferenced_cap {
+    let oldest = arr_remove_at(warm_unreferenced, 0)
+    if !node_refs.contains(oldest) && !pinned_keys.contains(oldest) {
+      ui::forget_image(oldest)
+    }
+  }
 }
 
 ///|
@@ -170,6 +280,8 @@ pub fn register(xml : String) -> String {
 /// - When `tint` is omitted (or `0L`), preserves full multicolor SVG artwork.
 /// - Small icons (`<= 256px` physical) rasterize at exact rounded physical pixels (e.g. `24pt @ 3x -> 72x72px`)
 ///   and lock to resting layout size during `View::scale` press/hover animations.
+/// - Node-mounted SVGs are ref-counted with a 32-entry warm unreferenced LRU so toggling icons stays cached
+///   while unbounded dynamic `xml_by` sources never leak memory in `ui::image_data`.
 pub fn svg_node(
   parent : view::View,
   xml : view::Live[String],
@@ -212,9 +324,18 @@ pub fn svg_node(
       .Fill => ()
     }
     let _ = v.image_fades(view::Live::Is(fade), loc=loc)
+    let held = KeyHold::{ key: "" }
+    let _ = v.owns(fn() -> Unit {
+      if held.key != "" {
+        let old = held.key
+        held.key = ""
+        release_node_key(old)
+      }
+    })
     match xml {
       view::Live::Is(src) => {
-        let key = register(src)
+        let key = acquire_node_key(src)
+        held.key = key
         let _ = v.image(
           view::Live::Is(if key == "" { Option::None } else { Some((key, "", max_px)) }),
           loc=loc,
@@ -226,8 +347,13 @@ pub fn svg_node(
           same=fn(a, b) { a == b },
         )
         v.reacts(f, fn(src : String) -> Unit {
-          let key = register(src)
-          key_sig.set(if key == "" { Option::None } else { Some((key, "", max_px)) })
+          let next = acquire_node_key(src)
+          let prev = held.key
+          held.key = next
+          if prev != "" {
+            release_node_key(prev)
+          }
+          key_sig.set(if next == "" { Option::None } else { Some((next, "", max_px)) })
         })
         let _ = v.image(view::Live::By(fn() { key_sig.get() }), loc=loc)
       }
@@ -244,7 +370,8 @@ pub fn svg_node(
 ///|
 /// Pion-JSX first-class SVG component:
 /// `<ui_svg::Svg in={parent} xml={svg_xml} size={24.0} tint={color} />`
-/// Supports static `xml`/`tint` with zero reactive closures, or reactive `xml_by`/`tint_by` getters.
+/// Supports static `xml`/`tint` with zero reactive closures, or reactive `xml_by`/`tint_by` getters
+/// (`xml_by`/`tint_by` take precedence when provided, matching `packages/lg`).
 pub fn Svg(
   parent : view::View,
   into xml~ : view::Live[String] = view::Live::Is(""),

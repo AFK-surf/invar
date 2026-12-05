@@ -21,8 +21,9 @@
 ### 00c. `lg::composer_bar_node` / `<lg::ComposerBar>`
 - **适用场景**：苹果 Messages 级极简悬浮单层自适应液态玻璃输入胶囊（`min_height=44, r=22`，左侧扁平无框圆形 `+`/`Paperclip` 图标钮、中间透明无框 `ui::field`、右侧 `34pt` 正圆 `ArrowUp` 发送钮 + `36pt` 热区），零框套框、零矩形 `"Send"` 文字按钮。
 
-### 00d. `lg::icon_node` / `<lg::Icon>` & `lg::liquid_back_button_node` / `<lg::BackButton>`
-- **适用场景**：32 个 100% `paint::shape_of` 几何矢量图标（`ChevronLeft`、`Search`、`Plus`、`Paperclip`、`ArrowUp`、`Pin`、`Users`、`Info`、`Settings`、`Sparkles`、`Refresh`、`Minus` 等，1.6–1.8pt 线宽，零 emoji/字体依赖），以及单层悬浮自适应液态玻璃返回岛 `<lg::BackButton>`（`36×36` 正圆 `<` 岛或 `< Label` 胶囊岛，36pt 热区）。
+### 00d. `lg::icon_node` / `<lg::Icon>`, `lg::liquid_back_button_node` / `<lg::BackButton>` & `packages/ui_svg` (`<ui_svg::SvgIcon>`)
+- **适用场景**：内置 32 个 100% `paint::shape_of` 几何矢量图标（`ChevronLeft`、`Search`、`Plus`、`Paperclip`、`ArrowUp`、`Pin`、`Users`、`Info`、`Settings`、`Sparkles`、`Refresh`、`Minus` 等，1.6–1.8pt 线宽，零 emoji/字体依赖），以及单层悬浮自适应液态玻璃返回岛 `<lg::BackButton>`（`36×36` 正圆 `<` 岛或 `< Label` 胶囊岛，36pt 热区）。
+- **自定义 SVG 图标 / 多色 SVG**：需要直接渲染原始 SVG 字符串（如产品自定义 24×24 图标、带 `stroke-linecap="square"`/`currentColor` 或多色矢量插画）时，引入独立包 `packages/ui_svg` 使用 `<ui_svg::SvgIcon in={p} xml={svg_xml} size={24.0} color={ink} />` 或 `<ui_svg::Svg ... />`（精确物理像素光栅化 + 4 端 GPU 模板染色、换主题 0 重光栅化；不影响不用 SVG 的 Wasm32 包体积）。
 
 ---
 
@@ -91,6 +92,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 | 局部浅/深色子树（同窗并排深浅色 + Portal 自动继承） | `lg::theme_node` / `<lg::Theme dark={...} dark_by={...}>` + `lg::provide_dark` / `lg::provide_dark_by` / `lg::is_dark_in(v)` / `lg::colors_in(v)` / `lg::surface_in(v)` | 严禁在多主题子树里硬读全局 `lg::is_dark()` / `lg::colors()` / `lg::surface()` |
 | 连续平面→玻璃浮升容器 | `lg::lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮起渐现） | 严禁手动插值 `Glass::liquid` 或静止留 `alpha=0` 玻璃 |
 | 毛细融合 / 放大镜 / 自适应亮度 / 渐进模糊 | `lg::liquid_merge_node` / `lg::liquid_magnifier_node` / `lg::liquid_adaptive_surface_node` / `lg::liquid_progressive_blur_node` | 严禁手调 shader 参数 |
+| 自定义 SVG 字符串图标 / 多色 SVG | `packages/ui_svg`：`<ui_svg::SvgIcon>` / `<ui_svg::Svg>` / `ui_svg::register` | 严禁把原始 `<svg>` 手工改写成近似几何多边形或拼接 `View::shapes` |
 | 单测苹果双层 UI 门禁 | `lg::assert_apple_ui` / `lg::audit_glass` / `lg::assert_no_nested_glass` / `lg::count_liquid_glass` | 严禁肉眼检查代替自动门禁 |
 | 纵向/横向可滚动区域 | `ui::scroll_box` / `ui::scroll_row` / `kit::scroll_area` | 严禁在已有兄弟节点的容器上直接 `.scrolls(...)` 或遗漏 Flex 祖先 `.fill()` / `min_height(0)` |
 

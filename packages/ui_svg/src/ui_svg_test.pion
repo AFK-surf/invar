@@ -130,6 +130,101 @@ test "ui_svg: reactive xml_by clearing to empty and back hits warm cache" {
   t.dispose()
 }
 
+test "ui_svg: preserves custom ui::set_vector_pictures_parsed and re-enables after clear_vector_pictures" {
+  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
+  // 1. Custom renderer installed BEFORE first <Svg>: lazy ensure_enabled must NOT clobber it.
+  ui::set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(_px : Int) {
+      let buf = FixedArray::make(2 * 2 * 4, 255.to_byte())
+      Some((2, 2, buf))
+    })
+  })
+  debug_assert(is_enabled(), "is_enabled must reflect custom installed vector renderer")
+  let t1 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = <SvgIcon in={root} xml={inbox_outline_svg} size={24.0} color={ui::rgba(255, 255, 255, 255)} />
+    },
+    w=80.0,
+    h=80.0,
+    scale=3.0,
+    loc="ui_svg_test:6",
+  )
+  t1.frame(ms=16.0)
+  t1.finish_all()
+  t1.frame(ms=16.0)
+  // 16-byte MBRAWPRE header + 2*2*4 = 32 bytes proves custom renderer was preserved!
+  debug_assert(
+    t1.image_loads().length() == 1 && t1.image_loads()[0].0 == "bytes:32",
+    "custom vector renderer must be preserved, got \{t1.image_loads()[0].0}",
+  )
+  t1.dispose()
+
+  // 2. After ui::clear_vector_pictures(), is_enabled() becomes false and <SvgIcon> lazily restores packages/svg.
+  ui::clear_vector_pictures()
+  debug_assert(!is_enabled(), "is_enabled must become false after ui::clear_vector_pictures()")
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = <SvgIcon in={root} xml={inbox_outline_svg} size={24.0} color={ui::rgba(255, 255, 255, 255)} />
+    },
+    w=80.0,
+    h=80.0,
+    scale=3.0,
+    loc="ui_svg_test:7",
+  )
+  debug_assert(is_enabled(), "SvgIcon must lazily re-enable packages/svg after clear_vector_pictures()")
+  t2.frame(ms=16.0)
+  t2.finish_all()
+  t2.frame(ms=16.0)
+  debug_assert(
+    t2.image_loads().length() == 1 && t2.image_loads()[0].0 == "bytes:20752",
+    "restored packages/svg must rasterize 72x72 MBRAWPRE (bytes:20752), got \{t2.image_loads()[0].0}",
+  )
+  t2.dispose()
+}
+
+test "ui_svg: dynamic xml_by evicts old unreferenced keys via bounded warm LRU while keeping pinned keys" {
+  ui::host_image_bytes_known([("ui_svg_test", 8 * 1024 * 1024)])
+  let make_unique = fn(i : Int) -> String {
+    "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><!-- \{i} --><rect width=\"24\" height=\"24\" fill=\"#000\"/></svg>"
+  }
+  let keys : Array[String] = []
+  let mut pinned_key = ""
+  let idx = signals::signal(0)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      pinned_key = register(inbox_fill_svg)
+      let _ = <Svg
+        in={root}
+        xml_by={fn() { make_unique(idx.get()) }}
+        size={24.0}
+      />
+    },
+    w=80.0,
+    h=80.0,
+    scale=1.0,
+    loc="ui_svg_test:8",
+  )
+  keys.push(content_key(make_unique(0).to_bytes()))
+  t.frame(ms=16.0)
+  for i in 1..<50 {
+    keys.push(content_key(make_unique(i).to_bytes()))
+    idx.set(i)
+    t.frame(ms=16.0)
+  }
+  let mut live = 0
+  for k in keys {
+    if ui::has_image(k) {
+      live = live + 1
+    }
+  }
+  // 1 active + at most 32 warm unreferenced = 33 max live (out of 50 generated).
+  debug_assert(live <= 33 && live >= 1, "dynamic xml_by must bound live image_data keys to <=33, got \{live}")
+  debug_assert(!ui::has_image(keys[0]), "oldest dynamic key must be evicted once warm LRU exceeds 32")
+  debug_assert(ui::has_image(keys[49]), "currently active dynamic key must remain live")
+  debug_assert(ui::has_image(pinned_key), "explicitly register()-pinned key must never be evicted")
+  t.dispose()
+}
+
 test "ui_svg: empty xml mounts cleanly without loading" {
   ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
   let t = ui::Tester::tree(
