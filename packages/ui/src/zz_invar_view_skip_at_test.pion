@@ -34,7 +34,7 @@ fn skip_at_scene(root : view::View, scroll : view::Scroll, marked : signals::Sig
   }, scroll=scroll) |> ignore
 }
 
-fn skip_at_frames(enabled : Bool) -> Array[Scene] {
+fn skip_at_frames(enabled : Bool, count : Int) -> Array[Scene] {
   let scroll = view::Scroll::new()
   let marked = signals::signal(false)
   let t = Tester::tree(
@@ -44,7 +44,7 @@ fn skip_at_frames(enabled : Bool) -> Array[Scene] {
     begun=fn() { view_skip_enabled.v = enabled },
   )
   let scenes = [t.scene()]
-  for step in 1..<4 {
+  for step in 1..<count {
     scroll.put(if step == 1 { 30.0 } else if step == 2 { 330.0 } else { 0.0 })
     marked.set(step % 2 == 1)
     t.frame(ms=16.0)
@@ -55,10 +55,10 @@ fn skip_at_frames(enabled : Bool) -> Array[Scene] {
   scenes
 }
 
-test "view skip at: four frames preserve every instance lane across scopes, scroll and a drawability flip" {
-  let reference = skip_at_frames(false)
-  let pruned = skip_at_frames(true)
-  for frame in 0..<4 {
+test "view skip at: six frames preserve every instance lane across scopes, scroll and a drawability flip" {
+  let reference = skip_at_frames(false, 6)
+  let pruned = skip_at_frames(true, 6)
+  for frame in 0..<6 {
     let a = reference[frame]
     let b = pruned[frame]
     debug_assert(a.ninst > 0 && a.ninst == b.ninst, "same nonempty frame")
@@ -246,4 +246,67 @@ test "view skip at: a fade without its own clip closes before distant siblings" 
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves after the fade boundary stay uncached")
   }
   t.dispose()
+}
+
+fn skip_at_flat_leaves(words : Bool) -> Unit {
+  let flipped = signals::signal(false)
+  let distant : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    root.box(fn(marker) {
+      marker.height(.Is(Some(20.0))).shrink(.Is(0.0)).ground(.By(fn() {
+        if flipped.get() { 0x335588FFL } else { 0L }
+      })) |> ignore
+    }) |> ignore
+    for i in 0..<3000 {
+      let distant_leaf = i >= 40
+      root.box(fn(leaf) {
+        leaf.height(.Is(Some(20.0))).shrink(.Is(0.0)).bg(0x5577AAFFL) |> ignore
+        if words {
+          leaf.words(.Is("Row")) |> ignore
+        }
+        if distant_leaf {
+          leaf.offset(.Is((0.0, 1200.0))) |> ignore
+          distant.push(leaf.id())
+        }
+      }) |> ignore
+    }
+  }, w=400.0, h=820.0, keeps_sources=false)
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  debug_assert(distant.length() == 2960, "the direct offscreen leaves mounted")
+  for frame in 0..<6 {
+    if frame > 0 {
+      flipped.set(!flipped.untracked())
+      t.frame(ms=16.0)
+    }
+    for id in distant {
+      debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "offscreen leaf entered snapshot cache in frame \{frame + 1}")
+    }
+  }
+  t.dispose()
+}
+
+test "view skip at: flat offscreen backgrounds stay uncached past the ride threshold" {
+  skip_at_flat_leaves(false)
+}
+
+test "view skip at: flat offscreen words stay uncached past the ride threshold" {
+  skip_at_flat_leaves(true)
+}
+
+test "view skip at: an empty ride can be kept without a host group" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    root.box(fn(leaf) {
+      leaf.offset(.Is((0.0, 1200.0))).words(.Is("Offscreen")) |> ignore
+      ids.push(leaf.id())
+    }) |> ignore
+  }, w=400.0, h=160.0, begun=fn() { view_skip_enabled.v = false })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let kept = mbt_compat::opt_unwrap(ride_kept.get(ids[0]))
+  debug_assert(kept.out == 0 && kept.group < 0, "empty holder is retained without a group")
+  t.dispose()
+  view_skip_enabled.v = true
 }

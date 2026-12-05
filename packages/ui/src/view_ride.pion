@@ -216,13 +216,6 @@ fn RideWalks::new() -> RideWalks {
   RideWalks::{ gen: [], rev: [], same: [], x: [], y: [], a: [] }
 }
 
-// Whether another visit at this position would reach the holder recording threshold.
-fn ride_walk_can_record(at : Int, gen : Int, now : Int, x : Double, y : Double, a : Double) -> Bool {
-  let w = ride_walked.v
-  at < w.gen.length() && w.same[at] >= ride_holder_after - 1 &&
-  w.gen[at] == gen && now <= w.rev[at] && x == w.x[at] && y == w.y[at] && a == w.a[at]
-}
-
 ///|
 /// Node `id` gone through to paint it as of the count of changes `rev`, drawn at (x, y) as opaque as `a`, its count of
 /// changes `now`: how many times running it was so with nothing of it changed, this one counted (0: it changed, or is
@@ -931,7 +924,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   let segs = self.segs_from(r.seg0)
   // (kept by the host where it keeps groups and nothing of them is worked on as the frame ends; in a list drawn whole
   // as one as well, its header in that list's group where it is drawn again: ListRiding)
-  let group = if ridings.is_empty() && groups_on() && groupable {
+  let group = if n > 0 && ridings.is_empty() && groups_on() && groupable {
     ride_groups_made.v = ride_groups_made.v + 1
     ride_groups_made.v
   } else {
