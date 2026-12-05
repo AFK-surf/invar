@@ -525,3 +525,48 @@ test "content cache: 42k viewport paint admits only the visible rows over two fr
   }
   tree.dispose()
 }
+
+test "content cache: an uncommitted scroll node uses its default offset without calling the scalar policy" {
+  let ids : Array[NodeId] = []
+  let tree = parts_tree(fn(root : View) {
+    let _ = root.box(fn(parent : View) {
+      ids.push(parent.id())
+      let _ = parent.fill()
+      let _ = parent.box(fn(child : View) {
+        ids.push(child.id())
+        let _ = child.words(Is("visible"))
+      })
+    })
+  })
+  let parent = tree.nodes[ids[0].at]
+  let off = 57.0
+  parent.scroll_off = Some(ScrollOff::{ across: false, by: fn(_) { off } })
+  let collect_y = fn(full : Bool, scalar : Bool) {
+    if full { tree.shared_moving.set("unrelated", 0) }
+    let mut y = 0.0
+    let visit = fn(
+      _ : Int, _ : Int, c : Content,
+      _ : Double, pos : Double, _ : Double, _ : Double, _ : Double, _ : Double,
+    ) {
+      if c.id == ids[1] { y = pos }
+      false
+    }
+    if scalar {
+      tree.each_drawn_paint_ord(visit, offsets_at=fn(_, _) {
+        panic("a node without committed content must not call the scalar offset policy")
+      })
+    } else {
+      tree.each_drawn_paint_ord(visit, offsets=fn(_) { false })
+    }
+    if full { tree.shared_moving.remove("unrelated") }
+    y
+  }
+  let still_y = collect_y(false, false)
+  parent.clear_content()
+  for full in [false, true] {
+    let displaced = collect_y(full, false)
+    debug_assert(displaced == still_y + off, "the uncommitted holder still contributes its default offset")
+    debug_assert(collect_y(full, true) == displaced, "the scalar policy preserves the legacy default")
+  }
+  tree.dispose()
+}

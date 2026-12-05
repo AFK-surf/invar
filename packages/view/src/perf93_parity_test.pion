@@ -1,9 +1,9 @@
 // Perf-93 parity tests for `packages/view/src/{view,perf_aux}.pion` (panic-based checks that also run under `--release`):
-// - `Tree::each_drawn_walk_fast` vs `Tree::each_drawn_walk_full` (forced via `offsets=fn(_) { true }`) bit-for-bit
+// - `Tree::each_drawn_walk_fast` vs `Tree::each_drawn_walk_full` (forced via an unrelated shared-motion entry) bit-for-bit
 //   parity across `pixel_grid`, `rows_grid` (non-zero `grid_put` row snapping + `flip_in.2 != 1.0` + `flip_in.1 > 0.0`
 //   `grown_cut_at` grid-put undo), `drawn_off` (`drawn_exact=false` and `true`), non-1.0 `scale`/`alpha`, `draws`
-//   (`passing=true`), `sticky` + `spatial_reveal` (`has_map_checks=true`), `skip=true`, and mid-walk `dispose()` on
-//   both fast and full walks.
+//   (`passing=true`), `sticky` + `spatial_reveal` (`has_map_checks=true`), visitor and scalar subtree pruning, and
+//   mid-walk `dispose()` on both fast and full walks.
 // - `Tree::drawn_one` parity with `each_drawn_walk_fast` under non-zero `rows_grid` `grid_put` + `flip_in`.
 // - `node_paint_flags_fast` `PAINT_GROUND_DRAWN` field check across `ground_as_laid`, freshly built zero `GroundShape`,
 //   every non-zero field (`dx`, `dy`, `dw`, `dh`, `corners`), and `overlay_ground_drawn`.
@@ -36,13 +36,16 @@ fn v93_collect(
   draws? : (Content) -> Bool,
   offsets? : (Content) -> Bool,
   draws_rev? : Int,
-  skip_at? : Int,
+  skip_children_of? : Int,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  full~ : Bool = false,
 ) -> Array[V93Sample] {
-  let skip_at = match skip_at {
+  let skip_children_of = match skip_children_of {
     Some(v) => v
     None => -1
   }
   let out : Array[V93Sample] = []
+  if full { tree.shared_moving.set("__parity_full", 0) }
   tree.each_drawn_paint_ord(
     fn(ord, pflags, c, x, y, a, s, ux, uy) {
       out.push(V93Sample::{
@@ -59,12 +62,14 @@ fn v93_collect(
         uxb: ux.to_bits(),
         uyb: uy.to_bits(),
       })
-      c.id.at == skip_at
+      c.id.at == skip_children_of
     },
     draws?=draws,
     offsets?=offsets,
     draws_rev?=draws_rev,
+    skip_at?=skip_at,
   )
+  if full { tree.shared_moving.remove("__parity_full") }
   out
 }
 
@@ -260,8 +265,8 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
   }
 
   // 1. Full walk without draws + explicit proof that rows_grid snapping & flip_in grid-put undo actually fire
-  let fast_all = v93_collect(tree)
-  let full_all = v93_collect(tree, offsets=all_offsets)
+  let fast_all = v93_collect(tree, offsets=all_offsets)
+  let full_all = v93_collect(tree, offsets=all_offsets, full=true)
   v93_assert_same(fast_all, full_all, "all nodes")
   v93_check(fast_all.length() >= 16, "expected >=16 visited nodes")
 
@@ -318,6 +323,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
     draws=draws_fn,
     offsets=all_offsets,
     draws_rev=7,
+    full=true,
   )
   v93_assert_same(fast_draws1, full_draws, "passing draws")
   v93_assert_same(fast_draws1, fast_draws2, "cached draws_rev")
@@ -327,12 +333,27 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
   )
 
   // 3. Walk with `skip=true` returned from callback
-  let fast_skip = v93_collect(tree, skip_at=skip_wrap_id.at)
-  let full_skip = v93_collect(tree, offsets=all_offsets, skip_at=skip_wrap_id.at)
+  let fast_skip = v93_collect(tree, skip_children_of=skip_wrap_id.at)
+  let full_skip = v93_collect(tree, skip_children_of=skip_wrap_id.at, full=true)
   v93_assert_same(fast_skip, full_skip, "callback skip")
   v93_check(
     fast_skip.length() == fast_all.length() - 1,
     "skip must pass over skipped node's child",
+  )
+
+  let prune = fn(
+    _ : Int, _ : Int, at : Int, gen : Int,
+    _ : Double, _ : Double, _ : Double, _ : Double, _ : Double, _ : Double,
+  ) {
+    at == skip_wrap_id.at && gen == skip_wrap_id.gen
+  }
+  let fast_pruned = v93_collect(tree, skip_at=prune)
+  let full_pruned = v93_collect(tree, skip_at=prune, full=true)
+  v93_assert_same(fast_pruned, full_pruned, "scalar skip")
+  v93_assert_same(
+    fast_pruned,
+    mbt_compat::arr_filter(fast_skip, fn(sample) { sample.at != skip_wrap_id.at }),
+    "scalar skip also suppresses the subtree root",
   )
 
   // 4. `drawn_one` parity with `each_drawn_walk_fast` on row1, flip_scale, flip_cut, sticky, reveal
@@ -363,6 +384,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
 
   // 5. Mid-walk dispose stops cleanly on BOTH fast and full walks
   let seen_full = mbt_compat::ref_new(0)
+  tree.shared_moving.set("__parity_full", 0)
   tree.each_drawn_paint_ord(
     fn(_ord, _pflags, _c, _x, _y, _a, _s, _ux, _uy) {
       seen_full.v += 1
@@ -377,6 +399,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
     seen_full.v == 4 && tree.walking == 0 && tree.order.length() == 0,
     "full walk dispose must stop cleanly",
   )
+  tree.shared_moving.remove("__parity_full")
 
   let (tree_fast, _, _, _, _, _, _, _, _) = v93_make_tree()
   let seen_fast = mbt_compat::ref_new(0)

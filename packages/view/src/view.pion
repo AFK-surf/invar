@@ -17391,7 +17391,7 @@ pub fn Tree::laid_held_hosted(self : Tree) -> Array[(Drawn, Int, Bool)] {
 pub fn Tree::laid_held_hosted_fresh(self : Tree) -> Array[(Drawn, Int, Bool)] {
   self.laid_held_toward_at(fn(at) {
     let n = self.nodes[at]
-    n.content_ready() && n.hosted
+    n.live && n.content_ready() && n.hosted
   })
 }
 

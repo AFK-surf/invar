@@ -1651,7 +1651,7 @@ pub fn Tree::each_drawn_laid_or_past_ord(
 /// Like `Tree::each_drawn_laid_or_past_ord`, also supplying each visited node's `PAINT_*` bitmask computed
 /// directly from the already-loaded `Node` and `Look` without per-node `paint_flags_of` calls.
 /// A paint visit contributes toward snapshot cache admission. `draws_at` has the same precedence and revision rules.
-/// `offsets_at(at, gen)` takes precedence over `offsets` and is only called for nodes with a scroll offset.
+/// `offsets_at(at, gen)` takes precedence over `offsets`. Both are called only for scroll offsets on committed nodes.
 /// The read-only `skip_at(ord, pflags, at, gen, x, y, w, h, a, s)` returns true to skip the whole subtree before
 /// delivering or admitting its content. Its rectangle uses the same committed dimensions the visitor would receive.
 pub fn Tree::each_drawn_paint_ord(
