@@ -4123,10 +4123,16 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
       apply_corners(self.ninst - 1, gout)
       count += 1
     }
-    let out = gap_px + rw_px
-    self.emit_rect(x - out, y - out, c.w * s + 2.0 * out, c.h * s + 2.0 * out, 0.0, 0L, rw_px, rc, a)
-    apply_corners(self.ninst - 1, out)
-    count += 1
+    // INVAR-EXT: preserve negative-gap inset rings (ring/focus_ring (w, -g, c)) when ring_inset is false,
+    // and guard against negative width/height instances when extreme negative gap exceeds half the node size.
+    let out = (rgap + rw) * s
+    let ow = c.w * s + 2.0 * out
+    let oh = c.h * s + 2.0 * out
+    if ow > 0.0 && oh > 0.0 {
+      self.emit_rect(x - out, y - out, ow, oh, 0.0, 0L, rw_px, rc, a)
+      apply_corners(self.ninst - 1, out)
+      count += 1
+    }
   }
   inst_owners.painting = was
   inst_owners.tree_painting = was_tree
