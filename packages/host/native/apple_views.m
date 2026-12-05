@@ -11,6 +11,7 @@
 // answers only on the main thread.
 #import "apple.h"
 #import "apple_grab.h"
+#import "url_parts.h"
 #import "web_audio_hook.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
@@ -561,6 +562,13 @@ void mb_views_forget(int wid) {
 // a browser's (kind 5): why its last page did not load ("" none), and whether its web view is watched (KVO)
 @property(nonatomic, copy) NSString *pageError;
 @property(nonatomic) BOOL browserWatched;
+// a browser's partition (its data store's: browser_store) and the zones it leaves by (leave_zones); whether a person's
+// gesture set off the main frame's navigation under way (navPending: allowed, not committed or failed yet), which a
+// server's redirect of it carries on (WebKit says no redirect apart from a script's navigation: one decided while it
+// is under way is taken as its redirect)
+@property(nonatomic, copy) NSString *partition;
+@property(nonatomic, copy) NSArray<NSString *> *zones;
+@property(nonatomic) BOOL navGesture, navPending;
 // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said something
 // since it started); who takes a finger on it (view_tell 2: "all", "through", "pinch", "vertical") and the slop; how
 // long a site's request waits for its head before the app is told (view_tell 3); where the app draws what takes a press
@@ -1237,12 +1245,18 @@ static int32_t player_failure(NSError *error) {
                     decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
   if (self.kind == 5) {
     // a browser: its page goes only to http(s) addresses (and about:blank); file:, javascript:, data: and blob: stopped;
-    // any other scheme (mailto:, tel:, an app's) said to the app as a link left by, not followed. Its frames' loads are
-    // their page's own business, but none of the device's files.
+    // any other scheme (mailto:, tel:, an app's) said to the app as a link left by, not followed, as is an http(s) one
+    // into one of its zones (leave_zones: a link, a script, a redirect alike). Its frames' loads are their page's own
+    // business, but none of the device's files.
     BOOL main = a.targetFrame == nil || a.targetFrame.isMainFrame;
-    NSString *rule = mb_browser_rule(a.request.URL);
+    NSString *rule = [self browserRule:a.request.URL];
     BOOL ok = [rule isEqualToString:@"go"] || (!main && ![rule isEqualToString:@"file"]);
-    if (main && [rule isEqualToString:@"leave"]) [self say:@{@"leave" : a.request.URL.absoluteString ?: @""}];
+    if (main) {
+      BOOL gesture = [self gestureOf:a];
+      if ([rule isEqualToString:@"leave"]) [self leave:a.request.URL gesture:gesture];
+      self.navPending = ok;
+      self.navGesture = ok && gesture;
+    }
     if (!ok) vlog(@"view %d: browser navigation to %@ %@", self.vid, a.request.URL.scheme, main ? rule : @"stopped");
     decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
     return;
@@ -1271,7 +1285,7 @@ static int32_t player_failure(NSError *error) {
                forNavigationAction:(WKNavigationAction *)a
                     windowFeatures:(WKWindowFeatures *)f {
   if (self.kind == 5 && !self.closed && a.request.URL) {
-    NSString *rule = mb_browser_rule(a.request.URL);
+    NSString *rule = [self browserRule:a.request.URL];
     NSString *method = a.request.HTTPMethod.uppercaseString ?: @"GET";
     BOOL bodyless = !a.request.HTTPBody && !a.request.HTTPBodyStream;
     if ([rule isEqualToString:@"go"] && ![method isEqualToString:@"GET"] && bodyless) {
@@ -1283,10 +1297,41 @@ static int32_t player_failure(NSError *error) {
       // (the request as asked: its method and its body, a form's sent as it was)
       [wv loadRequest:a.request];
     } else if ([rule isEqualToString:@"leave"]) {
-      [self say:@{@"leave" : a.request.URL.absoluteString ?: @""}];
+      [self leave:a.request.URL gesture:[self gestureOf:a]];
     }
   }
   return nil;
+}
+
+// What a browser's main frame does going to `u`: mb_browser_rule's, but "leave" for an http(s) address in one of its
+// zones (leave_zones), which is not loaded here.
+- (NSString *)browserRule:(NSURL *)u {
+  NSString *rule = mb_browser_rule(u);
+  if (self.zones.count && [rule isEqualToString:@"go"] && u.absoluteString) {
+    const char *zs[64];
+    int n = 0;
+    for (NSString *z in self.zones)
+      if (n < 64) zs[n++] = z.UTF8String;
+    if (mb_url_in_zones(u.absoluteString.UTF8String, zs, n)) return @"leave";
+  }
+  return rule;
+}
+
+// Whether a person's gesture set off the navigation `a` (a link clicked or tapped, a form sent: WebKit's types for
+// them; a script's own, a reload, the app's load: none); one decided while the main frame's navigation is under way,
+// the redirect of it (WebKit tells none apart), carries that one's on.
+- (BOOL)gestureOf:(WKNavigationAction *)a {
+  WKNavigationType t = a.navigationType;
+  if (t == WKNavigationTypeLinkActivated || t == WKNavigationTypeFormSubmitted || t == WKNavigationTypeFormResubmitted)
+    return YES;
+  return t == WKNavigationTypeOther && self.navPending && self.navGesture;
+}
+
+// A link of a browser's left by (not followed): said to the app with whether a person's gesture set it off; its
+// address not logged (the open web's: a query may carry a token).
+- (void)leave:(NSURL *)u gesture:(BOOL)gesture {
+  [self say:@{@"leave" : u.absoluteString ?: @"", @"gesture" : @(gesture)}];
+  vlog(@"view %d: browser left by a link to %@%@", self.vid, u.scheme ?: @"none", gesture ? @" (gesture)" : @"");
 }
 
 // A browser's page's process ended (a crash, the system took its memory): said, not a blank page.
@@ -1312,6 +1357,7 @@ static int32_t player_failure(NSError *error) {
 // A new document: scripts wait for it.
 - (void)webView:(WKWebView *)wv didCommitNavigation:(WKNavigation *)n {
   self.there = NO;
+  self.navPending = NO;
 }
 
 - (void)runScripts {
@@ -1450,6 +1496,7 @@ static NSString *new_audio_token(void) {
   [self pageFailed:e];
 }
 - (void)webView:(WKWebView *)wv didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
+  self.navPending = NO;
   [self pageFailed:e];
 }
 
@@ -1884,8 +1931,6 @@ static NSString *mb_browser_rule(NSURL *u) {
   return @"leave";
 }
 
-// The browsers' data (cookies, storage, cache): one store for them all in a run, kept nowhere (non-persistent), none of
-// a page's (page_store) nor a site's (each its own), nor the system browser's.
 // Whether the authority of the address `s` (between its // and its path, query or fragment) is a host and maybe a
 // port, as the app's own check has it (ui's browser_url_allowed): no @ in it, a host not empty (an IPv6 one in
 // brackets; a name or an IPv4 address with no colon in it), a port all digits.
@@ -1921,15 +1966,65 @@ static BOOL browser_addr_ok(NSString *s) {
          !u.user && !u.password && u.host.length > 0 && browser_authority_ok(s);
 }
 
-static WKWebsiteDataStore *browser_store(void) {
-  static WKWebsiteDataStore *store;
-  if (!store) store = [WKWebsiteDataStore nonPersistentDataStore];
+// The browsers' data (cookies, storage, cache): one store for those of a partition in a run (NativeView::browser's
+// `partition`, "" the default), kept nowhere (non-persistent), none of another partition's, a page's (page_store), a
+// site's (each its own), nor the system browser's. A partition let go of (browser_drop_partition) has its store
+// cleared and forgotten: a browser opened with it after has a new one.
+static NSMutableDictionary<NSString *, WKWebsiteDataStore *> *browser_stores;
+
+static WKWebsiteDataStore *browser_store(NSString *partition) {
+  if (!browser_stores) browser_stores = [NSMutableDictionary new];
+  WKWebsiteDataStore *store = browser_stores[partition ?: @""];
+  if (!store) {
+    store = [WKWebsiteDataStore nonPersistentDataStore];
+    browser_stores[partition ?: @""] = store;
+  }
   return store;
+}
+
+void mb_host_browser_drop_partition(moonbit_string_t s) {
+  NSString *partition = mb_ns_from_string(s) ?: @"";
+  WKWebsiteDataStore *store = browser_stores[partition];
+  [browser_stores removeObjectForKey:partition];
+  // (what its browsers still open hold cleared too: their cookies, storage and cache; the views themselves the app's)
+  if (store)
+    [store removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
+               modifiedSince:[NSDate distantPast]
+           completionHandler:^{
+           }];
+  vlog(@"views: browser partition dropped (%lu characters)", (unsigned long)partition.length);
+}
+
+// A browser's `arg` (@hostapi.view_open kind 5) taken apart: its address (returned), its settings past a line break
+// (ui's browser_settings: `partition`, `leave_zones`) in `partition` and `zones`; nil where the settings are not
+// JSON (opened with none: what was asked cannot be kept).
+static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSString *> **zones) {
+  *partition = @"";
+  *zones = @[];
+  NSRange nl = [arg rangeOfString:@"\n"];
+  if (nl.location == NSNotFound) return arg;
+  NSData *d = [[arg substringFromIndex:NSMaxRange(nl)] dataUsingEncoding:NSUTF8StringEncoding];
+  id o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+  if (![o isKindOfClass:NSDictionary.class]) return nil;
+  if ([o[@"partition"] isKindOfClass:NSString.class]) *partition = o[@"partition"];
+  NSMutableArray<NSString *> *zs = [NSMutableArray new];
+  if ([o[@"leave_zones"] isKindOfClass:NSArray.class])
+    for (id z in o[@"leave_zones"])
+      if ([z isKindOfClass:NSString.class] && [z length]) [zs addObject:z];
+  *zones = zs;
+  return [arg substringToIndex:nl.location];
 }
 
 static NSArray<NSString *> *browser_watched(void) { return @[ @"title", @"URL", @"canGoBack", @"canGoForward", @"loading" ]; }
 
-static MBNative *open_browser(int32_t vid, NSString *url) {
+static MBNative *open_browser(int32_t vid, NSString *arg) {
+  NSString *partition = nil;
+  NSArray<NSString *> *zones = nil;
+  NSString *url = browser_arg(arg, &partition, &zones);
+  if (!url) {
+    vlog(@"view %d: browser refused its settings", vid);
+    return nil;
+  }
   NSURL *u = [NSURL URLWithString:url];
   if (!browser_addr_ok(url)) {
     vlog(@"view %d: browser refused its first address (%@)", vid, u.scheme ?: @"none");
@@ -1938,7 +2033,7 @@ static MBNative *open_browser(int32_t vid, NSString *url) {
   MBNative *v = [MBNative new];
   // (no page_config: nothing of the app's in its page: no message handler, no script of the host's, no audio hook)
   WKWebViewConfiguration *c = [WKWebViewConfiguration new];
-  c.websiteDataStore = browser_store();
+  c.websiteDataStore = browser_store(partition);
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
   c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
 #if TARGET_OS_IOS
@@ -1950,6 +2045,8 @@ static MBNative *open_browser(int32_t vid, NSString *url) {
   v.headWaitMs = 60000;
   v.scale = 1;
   v.pageError = @"";
+  v.partition = partition;
+  v.zones = zones;
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
   wv.navigationDelegate = v;
   wv.UIDelegate = v;

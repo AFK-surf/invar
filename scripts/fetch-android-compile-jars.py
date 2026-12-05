@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Fetch and SHA-256 verify the locked AndroidX / Media3 compile jars for scripts/check-android-host.sh.
 
-Downloads only the 10 minimal public Google Maven artifacts (~4.8 MB total) needed to
+Downloads only the 11 minimal public Google Maven artifacts (~5.0 MB total) needed to
 compile all production Android host sources (including Folds.java and NativeViews.java)
 plus ExternalNativeViewsApiCompileTest.java with javac and zero stubs.
 
 Every artifact pins both the archive SHA-256 and the extracted classes.jar SHA-256.
-Re-running on a warm directory verifies all 10 jars offline in ~0.1s with zero network calls.
+Re-running on a warm directory verifies all 11 jars offline in ~0.1s with zero network calls.
 """
 
 import argparse
@@ -74,6 +74,14 @@ ARTIFACTS = (
         "jar",
         "1e343917ebf27ba96fe4dc52b1cad7fd32b738fbc6355bb6cd5b3b305d7212d0",
         "1e343917ebf27ba96fe4dc52b1cad7fd32b738fbc6355bb6cd5b3b305d7212d0",
+    ),
+    (
+        "androidx.webkit",
+        "webkit",
+        "1.12.1",
+        "aar",
+        "18a0a51ad129e0c8563f031d46c8a7e61169f56ae84e562a0d75686941262111",
+        "b03291b19348fdb4e7c5a97b316a19d71a583f45e68fd2b9ea2ea0a867e25cad",
     ),
     (
         "androidx.media3",

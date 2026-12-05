@@ -54,6 +54,8 @@ fn FakeHost::window_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
   ext.set_window_close = fn(f : () -> Bool) -> Unit { self.window_close_hook = Some(f) }
   ext.window_hide = fn() -> Unit { self.window_shown_by_app(0, false) }
   ext.window_set_visible = fn(wid : Int, visible : Bool) -> Unit { self.window_shown_by_app(wid, visible) }
+  // (the browsers' data of a partition let go of: noted, its browsers open cleared as a host clears them)
+  ext.browser_drop_partition = fn(partition : String) -> Unit { self.browser_drop_partition(partition) }
 }
 
 ///|
@@ -1536,7 +1538,9 @@ fn FakeHost::image_free(self : FakeHost, id : Int) -> Unit {
 
 ///|
 fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
-  // (a browser's first address: refused as a host refuses it, none opened)
+  // (a browser's first address, its settings past it (browser_settings) aside: refused as a host refuses it, none
+  // opened)
+  let (arg, settings) = if kind == 5 { fake_browser_arg(arg) } else { (arg, "") }
   if kind == 5 && !browser_url_allowed(arg) {
     self.views.push("refused open 5 \{arg}")
     return 0
@@ -1545,7 +1549,11 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
   self.views.push("open \{self.view_ids} \{kind} \{utf16::len(arg)}")
   self.view_kinds.set(self.view_ids, kind)
   if kind == 5 {
-    self.browsers.set(self.view_ids, FakeBrowser::{ hist: [arg], at: 0, title: "", loading: false, error: "", reloads: 0 })
+    let (partition, zones) = fake_browser_settings(settings)
+    self.browsers.set(self.view_ids, FakeBrowser::{ hist: [arg], at: 0, title: "", loading: false, error: "", reloads: 0, partition: partition, zones: zones, cleared: 0 })
+    if settings != "" {
+      self.views.push("browser \{self.view_ids} settings \{settings}")
+    }
   }
   self.view_ids
 }
@@ -1560,6 +1568,59 @@ struct FakeBrowser {
   mut loading : Bool
   mut error : String
   mut reloads : Int
+  partition : String
+  zones : Array[String]
+  mut cleared : Int
+}
+
+///|
+/// A browser's `view_open` arg as a host splits it: its address, and its settings' JSON past a line break (none: "").
+fn fake_browser_arg(arg : String) -> (String, String) {
+  match utf16::find(arg, "\n") {
+    Some(i) => (utf16::substr(arg, start=0, end=i), utf16::substr(arg, start=i + 1, end=utf16::len(arg)))
+    None => (arg, "")
+  }
+}
+
+///|
+/// A browser's settings (browser_settings' JSON) as a host reads them: its partition ("" the default), its zones.
+fn fake_browser_settings(settings : String) -> (String, Array[String]) {
+  let zones : Array[String] = []
+  guard settings != "" else { return ("", zones) }
+  match (match codec::parse_json(settings) { Ok(v) => Some(v), Err(_) => None }) {
+    Some(.Object(m)) => {
+      match m.get("leave_zones") {
+        Option::Some(.Array(zs)) => {
+          for z in zs {
+            match z {
+              codec::Json::String(s) => zones.push(s)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      let partition = match m.get("partition") {
+        Option::Some(codec::Json::String(p)) => p
+        _ => ""
+      }
+      (partition, zones)
+    }
+    _ => ("", zones)
+  }
+}
+
+///|
+/// The browsers' data of `partition` let go of (@hostapi.browser_drop_partition): noted (Tester::browser_drops), and
+/// each browser of it open counted cleared (Tester::browser_cleared).
+fn FakeHost::browser_drop_partition(self : FakeHost, partition : String) -> Unit {
+  self.browser_drops.push(partition)
+  self.views.push("drop partition \{utf16::len(partition)}")
+  for b in self.browsers.values() {
+    if b.partition == partition {
+      b.cleared += 1
+    }
+  }
 }
 
 ///|

@@ -60,7 +60,7 @@ pub struct NativeView {
   priv frames_told : signals::Signal[Bool]
   priv page_told : signals::Signal[Int]
   priv serve : Option[(SiteRequest, SiteReply) -> Unit]
-  priv leave : (String) -> Unit
+  priv leave : (String, Bool) -> Unit
   priv replies : collections::OrderedMap[Int, SiteReply]
   priv mut path : String
   priv mut can_back : Bool
@@ -204,11 +204,11 @@ pub fn SiteReply::when_gone(self : SiteReply, f : () -> Unit) -> Unit {
 // moved to 00_init_order.pion: read_out
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String) -> NativeView {
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
   let serve = match serve { Some(v) => v, None => Option::None }
-  let leave = match leave { Some(v) => v, None => fn(_) { } }
+  let leave = match leave { Some(v) => v, None => fn(_, _) { } }
   let said = match said { Some(v) => v, None => Option::None }
   let no_answer = match no_answer { Some(v) => v, None => "" }
   let too_slow = match too_slow { Some(v) => v, None => "" }
@@ -230,7 +230,8 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     serve: serve,
     leave: leave,
     replies: collections::ordered_map_new(),
-    path: if kind == 3 || kind == 5 { arg } else { "" },
+    // (a browser's address alone, its settings past it not: browser_settings)
+    path: match path { Some(p) => p, None => if kind == 3 || kind == 5 { arg } else { "" } },
     can_back: false,
     can_forward: false,
     loading: (kind == 3 || kind == 5) && refused == "",
@@ -320,7 +321,7 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
   let no_answer = match no_answer { Some(v) => v, None => "no answer in 60 s" }
   let too_slow = match too_slow { Some(v) => v, None => "read too slowly: stopped" }
 
-  NativeView::make(3, start, Option::None, serve=Some(serve), leave=leave, said=said, no_answer=no_answer, too_slow=too_slow)
+  NativeView::make(3, start, Option::None, serve=Some(serve), leave=fn(u, _) { leave(u) }, said=said, no_answer=no_answer, too_slow=too_slow)
 }
 
 ///|
@@ -329,19 +330,177 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// no page host bridge (`post`), no `said`, and `script` runs nothing in it (a no-op, the host refusing it too). Its
 /// main frame goes only to `http:` / `https:` addresses: one elsewhere (`mailto:`, `tel:`, an app's own scheme) is not
 /// followed but told to `leave`, and `file:`, `javascript:`, `data:` and `blob:` ones are stopped (`about:blank` aside).
-/// A new window its page asks for (`target="_blank"`, `window.open`) opens in this view, as a link followed. Its
-/// cookies, storage and cache are its host's for browsers alone, kept from no run to the next (not a page's, not a
-/// site's, not the system's browser's; Android's WebView, which has one store for an app, keeps a browser's with its
-/// sites'). Where it is, its title, whether it loads and can go back or forward: `page_at`; why its last page did not
-/// load (offline, a certificate, refused): `page_error`. Driven as a site is: `go_back`, `go_forward`, `reload`, `load`
-/// (`load` of an address not allowed changes nothing but `page_error`). Kept whole as it moves between the windows of
-/// a run (the same web view: its page, history and scroll as they were). A host with no such view (the browser's, whose
-/// frames most sites refuse; Windows without WebView2; Linux without WebKitGTK 6.0) opens none: `here` is false. An
-/// address not allowed opens none either: `here` false, `page_error` says why.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit) -> NativeView {
+/// `leave_gesture` is told the same links with whether a person's click, tap or key set each off (`false`: its page's
+/// script alone, a redirect of a navigation none did; a host that cannot tell says `false`), both told where both
+/// are given. One of `leave_zones` (host names such as `app.example`, matched in any case, a final dot let go: the
+/// name itself or any name under it, an IP address only itself; none hard-wired) is not loaded in the view either: its
+/// main frame going there by a link, a script, a new window or a server's redirect is stopped and told to `leave` as
+/// any other. A new window its page asks for (`target="_blank"`, `window.open`) opens in this view, as a link followed.
+/// Its cookies, storage and cache are its host's for browsers alone, kept from no run to the next (not a page's, not a
+/// site's, not the system's browser's), and kept with those of the browsers of the same `partition` alone (`""`, the
+/// default: the browsers opened with none): never another partition's, so that each account signed in keeps its own
+/// (`browser_drop_partition` lets one go, at a sign-out). Android keeps a browser's in a WebView profile of its own
+/// where the app's AndroidX WebKit and the system's WebView have them (`MULTI_PROFILE`); where they do not, a browser
+/// of the default partition keeps its with the app's sites' (one store for an app), and one of any other partition
+/// loads no page at all (fail-closed: `page_error` says why). Where it is, its title, whether it loads and can go back or forward: `page_at`; why its
+/// last page did not load (offline, a certificate, refused): `page_error`. Driven as a site is: `go_back`,
+/// `go_forward`, `reload`, `load` (`load` of an address not allowed changes nothing but `page_error`). Kept whole as it
+/// moves between the windows of a run (the same web view: its page, history and scroll as they were). A host with no
+/// such view (the browser's, whose frames most sites refuse; Windows without WebView2; Linux without WebKitGTK 6.0)
+/// opens none: `here` is false. An address not allowed opens none either: `here` false, `page_error` says why.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String]) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
+  let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
+  let partition = match partition { Some(v) => v, None => "" }
+  let leave_zones = match leave_zones { Some(v) => v, None => [] }
   let refused = if browser_url_allowed(url) { "" } else { browser_refused(url) }
-  NativeView::make(5, url, Option::None, leave=leave, refused=refused)
+  let both = fn(u : String, gesture : Bool) {
+    leave(u)
+    leave_gesture(u, gesture)
+  }
+  NativeView::make(5, url + browser_settings(partition, leave_zones), Option::None, leave=both, refused=refused, path=url)
+}
+
+///|
+/// What a browser's `view_open` takes past its address (@hostapi.view_open kind 5): nothing where its partition is the
+/// default and it has no zone to leave by (its `arg` its address alone, as before either was), else a line break and
+/// their JSON, its zones as `browser_zone` has them (those that are none left out).
+fn browser_settings(partition : String, zones : Array[String]) -> String {
+  let kept : Array[codec::Json] = []
+  for z in zones {
+    let n = browser_zone(z)
+    if n != "" {
+      kept.push(codec::Json::string(n))
+    }
+  }
+  if partition == "" && kept.length() == 0 {
+    return ""
+  }
+  let fields : Array[(String, codec::Json)] = []
+  if partition != "" {
+    fields.push(("partition", codec::Json::string(partition)))
+  }
+  if kept.length() > 0 {
+    fields.push(("leave_zones", codec::Json::array(kept)))
+  }
+  "\n" + codec::Json::object(collections::ordered_map_from_array(fields)).stringify()
+}
+
+///|
+/// A zone of `leave_zones` as a host matches it: lower case, the brackets of an IPv6 address and a final dot let go;
+/// "" where it is no host name (empty, or with a character no host name has: a space, `/`, `@`, `:` outside an IPv6
+/// address, …).
+pub fn browser_zone(zone : String) -> String {
+  let mut z = utf16::to_lower(zone)
+  let mut n = utf16::len(z)
+  if n >= 2 && utf16::code_unit_at(z, 0).to_int() == 0x5B && utf16::code_unit_at(z, n - 1).to_int() == 0x5D {
+    z = utf16::substr(z, start=1, end=n - 1)
+    n -= 2
+  }
+  while n > 0 && utf16::code_unit_at(z, n - 1).to_int() == 0x2E {
+    z = utf16::substr(z, start=0, end=n - 1)
+    n -= 1
+  }
+  if n == 0 {
+    return ""
+  }
+  for i in 0..<n {
+    let c = utf16::code_unit_at(z, i).to_int()
+    let ok = (c >= 0x61 && c <= 0x7A) || (c >= 0x30 && c <= 0x39) || c == 0x2D || c == 0x2E || c == 0x5F || c == 0x3A || c >= 0x80
+    if !ok {
+      return ""
+    }
+  }
+  z
+}
+
+///|
+/// The host of an `http:` / `https:` address `url` as a zone is matched against it (`browser_zone`'s form: lower case,
+/// no brackets, no final dot; its user and port let go); "" where it is no such address.
+pub fn browser_url_host(url : String) -> String {
+  let lower = utf16::to_lower(url)
+  let from = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { return "" }
+  let n = utf16::len(lower)
+  let mut to = n
+  for i in from..<n {
+    let c = utf16::code_unit_at(lower, i).to_int()
+    if to == n && (c == 0x2F || c == 0x3F || c == 0x23 || c == 0x5C) {
+      to = i
+    }
+  }
+  // (its user and password before its last @ let go)
+  let mut host_from = from
+  for i in from..<to {
+    if utf16::code_unit_at(lower, i).to_int() == 0x40 {
+      host_from = i + 1
+    }
+  }
+  if host_from >= to {
+    return ""
+  }
+  let mut host_to = to
+  if utf16::code_unit_at(lower, host_from).to_int() == 0x5B {
+    host_to = host_from
+    for i in host_from..<to {
+      if host_to == host_from && utf16::code_unit_at(lower, i).to_int() == 0x5D {
+        host_to = i + 1
+      }
+    }
+    if host_to == host_from {
+      return ""
+    }
+  } else {
+    for i in host_from..<to {
+      if host_to == to && utf16::code_unit_at(lower, i).to_int() == 0x3A {
+        host_to = i
+      }
+    }
+  }
+  browser_zone(utf16::substr(lower, start=host_from, end=host_to))
+}
+
+///|
+/// Whether the address `url` is in one of `zones` (`browser_zone`'s form): its host the zone itself or a name under
+/// it (`a.app.example` under `app.example`); an IP address (v4 or v6) only the zone that is itself.
+pub fn browser_in_zones(url : String, zones : Array[String]) -> Bool {
+  let host = browser_url_host(url)
+  if host == "" {
+    return false
+  }
+  let n = utf16::len(host)
+  let mut ip = true
+  for i in 0..<n {
+    let c = utf16::code_unit_at(host, i).to_int()
+    if c == 0x3A {
+      ip = true
+      break
+    }
+    if !((c >= 0x30 && c <= 0x39) || c == 0x2E) {
+      ip = false
+    }
+  }
+  for z0 in zones {
+    let z = browser_zone(z0)
+    if z == "" {
+      continue
+    }
+    if host == z {
+      return true
+    }
+    let zn = utf16::len(z)
+    if !ip && n > zn + 1 && utf16::code_unit_at(host, n - zn - 1).to_int() == 0x2E && utf16::substr(host, start=n - zn, end=n) == z {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The browsers' data kept under `partition` (`NativeView::browser`'s; `""` the default) let go of, at a sign-out: the
+/// cookies, storage and cache of the browsers of it still open cleared at once, and a browser opened with it after
+/// starts with none (its host's store for it made anew). Nothing where the host has no browser.
+pub fn browser_drop_partition(partition : String) -> Unit {
+  h_browser_drop_partition(partition)
 }
 
 ///|
@@ -1530,7 +1689,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     }
     match e {
       .Object(m) if m.contains("leave") => {
-        (v.leave)(str("leave"))
+        (v.leave)(str("leave"), m.get("gesture") is Option::Some(.True))
         continue
       }
       _ => ()

@@ -46,22 +46,64 @@ fn fake_browser_rule(url : String) -> String {
 }
 
 ///|
-/// Browser view `id`'s page goes to `url` of its own (a link followed, a form sent, a script's `location`; a new window
-/// it asks for with `new_window`, `target="_blank"` or `window.open`, which opens in the view): followed, stopped or told
-/// to the app as its host's rule has it (each noted in Tester::views: "browser ID go|stop|leave URL").
-pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window? : Bool) -> Unit {
+/// Browser view `id`'s page goes to `url` of its own (a link followed, a form sent, a script's `location`, a server's
+/// redirect; a new window it asks for with `new_window`, `target="_blank"` or `window.open`, which opens in the view):
+/// followed, stopped or told to the app as its host's rule has it, a main frame going into one of its `leave_zones`
+/// told to the app as a link left by, not followed (each noted in Tester::views: "browser ID go|stop|leave URL", " new
+/// window", " gesture"). `user_gesture`: whether a person's click, tap or key set it off (default `false`: its page's
+/// script alone), as the host tells it with the link left by.
+pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window? : Bool, user_gesture? : Bool) -> Unit {
   let new_window = new_window.unwrap_or(false)
+  let user_gesture = user_gesture.unwrap_or(false)
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return }
-  let rule = fake_browser_rule(url)
-  f.views.push("browser \{id} \{rule} \{url}" + (if new_window { " new window" } else { "" }))
+  let rule = match fake_browser_rule(url) {
+    "go" if browser_in_zones(url, b.zones) => "leave"
+    r => r
+  }
+  f.views.push("browser \{id} \{rule} \{url}" + (if new_window { " new window" } else { "" }) + (if user_gesture { " gesture" } else { "" }))
   if rule == "go" {
     b.go(url)
   } else if rule == "leave" {
-    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("leave", codec::Json::string(url))])).stringify())
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("leave", codec::Json::string(url)), ("gesture", codec::Json::boolean(user_gesture))])).stringify())
   }
   f.wants = true
   g().wants_frame = true
+}
+
+///|
+/// The partition browser view `id` was opened with, as its host was told it (`NativeView::browser`'s `partition`; ""
+/// the default); None where `id` is no browser open.
+pub fn Tester::browser_partition(self : Tester, id : Int) -> Option[String] {
+  match self.fake.browsers.get(id) {
+    Some(b) => Some(b.partition)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The zones browser view `id` leaves by, as its host was told them (`NativeView::browser`'s `leave_zones`, as
+/// `browser_zone` has them); empty where `id` is no browser open.
+pub fn Tester::browser_zones(self : Tester, id : Int) -> Array[String] {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.zones.copy()
+    Option::None => []
+  }
+}
+
+///|
+/// The partitions whose data the app let go of (`browser_drop_partition`), in the order it did.
+pub fn Tester::browser_drops(self : Tester) -> Array[String] {
+  self.fake.browser_drops.copy()
+}
+
+///|
+/// How many times browser view `id`'s data was cleared by its partition let go of while it was open.
+pub fn Tester::browser_cleared(self : Tester, id : Int) -> Int {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.cleared
+    Option::None => 0
+  }
 }
 
 ///|

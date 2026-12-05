@@ -27,6 +27,7 @@
 #include "linux.h"
 #include "linux_soup.h"
 #include "mini_json.h"  // the app's head of an answer
+#include "url_parts.h"  // a browser's zones (leave_zones)
 #include "web_audio_hook.h"
 
 void mb_host_request_frame(void);
@@ -43,7 +44,7 @@ static const char *site_scheme = "mbui-preview", *site_root = "mbui-preview://sv
 // ---- WebKitGTK 6.0, as it is there ----
 
 // its enums' values
-enum { WK_LOAD_STARTED = 0, WK_LOAD_FINISHED = 3 };
+enum { WK_LOAD_STARTED = 0, WK_LOAD_REDIRECTED = 1, WK_LOAD_FINISHED = 3 };
 enum { WK_POLICY_NAVIGATION = 0, WK_POLICY_NEW_WINDOW = 1 };
 enum { WK_NAV_LINK = 0, WK_NAV_FORM = 1, WK_NAV_FORM_AGAIN = 4 };
 enum { WK_NETWORK_ERROR_CANCELLED = 302, WK_POLICY_ERROR_INTERRUPTED = 102 };
@@ -109,9 +110,19 @@ static struct {
 } wk;
 static void (*wk_set_is_muted)(void *, gboolean);
 static const char *(*wk_request_method)(void *);  // webkit_uri_request_get_http_method (2.12): where it is there
+// (where this WebKitGTK has them: whether a navigation is a person's gesture's or a server's redirect's, 2.20; a
+// network session's data cleared, 2.40)
+static gboolean (*wk_is_user_gesture)(void *);
+static gboolean (*wk_is_redirect)(void *);
+static void *(*wk_session_data)(void *);
+static void (*wk_data_clear)(void *, int, gint64, GCancellable *, GAsyncReadyCallback, gpointer);
+enum { WK_WEBSITE_DATA_ALL = (1 << 12) - 1 };
 static int wk_state;  // 0 not looked for, 1 here, -1 not
 static void *session;  // the views' network session (ephemeral)
-static void *browser_session;  // the browsers' (kind 5): ephemeral too, none of the pages' and sites'
+// the browsers' (kind 5): ephemeral too, one for each partition (NativeView::browser's `partition`, "" the default),
+// none of another's nor of the pages' and sites'; a partition dropped (browser_drop_partition) has its data cleared
+// and its session let go of: a browser opened with it after has a new one
+static GHashTable *browser_sessions;
 
 static void on_scheme(void *request, gpointer data);
 
@@ -151,6 +162,10 @@ static int wk_here(void) {
   WK_FNS(WK_LOAD)
   *(void **)&wk_set_is_muted = dlsym(h, "webkit_web_view_set_is_muted");
   *(void **)&wk_request_method = dlsym(h, "webkit_uri_request_get_http_method");
+  *(void **)&wk_is_user_gesture = dlsym(h, "webkit_navigation_action_is_user_gesture");
+  *(void **)&wk_is_redirect = dlsym(h, "webkit_navigation_action_is_redirect");
+  *(void **)&wk_session_data = dlsym(h, "webkit_network_session_get_website_data_manager");
+  *(void **)&wk_data_clear = dlsym(h, "webkit_website_data_manager_clear");
   void *ctx = wk.webkit_web_context_get_default();
   wk.webkit_web_context_register_uri_scheme(ctx, SITE, on_scheme, NULL, NULL);
   void *sec = wk.webkit_web_context_get_security_manager(ctx);
@@ -358,6 +373,13 @@ typedef struct View {
   int html_len;
   char *start;  // a site's first path; a browser's first address
   char *error;  // a browser's (kind 5): why its last page did not load (NULL none)
+  // a browser's partition (its network session's: browser_session_of) and the zones it leaves by (leave_zones);
+  // whether a person's gesture set off the last navigation decided, and the main frame's under way (which a server's
+  // redirect of it carries on)
+  char *partition;
+  char **zones;
+  int n_zones;
+  int last_gesture, nav_gesture;
   GtkWidget *web;  // WebKitWebView
   Box *box;
   // a site's: what it said (JSON, oldest first), its requests waiting on the app
@@ -731,6 +753,22 @@ static void leave(View *v, const char *u) {
   say(v, e);
 }
 
+// a browser's link left by (not followed), said to the app with whether a person's gesture set it off; its address
+// not logged (the open web's: a query may carry a token)
+static void leave_by(View *v, const char *u, int gesture) {
+  if (!*u) return;
+  GString *e = g_string_new("{\"leave\":");
+  jquote(e, u);
+  g_string_append(e, gesture ? ",\"gesture\":true}" : ",\"gesture\":false}");
+  say(v, e);
+  vlog("view %d: browser left by a link%s", v->vid, gesture ? " (gesture)" : "");
+}
+
+// whether the http(s) address `u` is in one of browser `v`'s zones (leave_zones)
+static int in_zones(View *v, const char *u) {
+  return v->n_zones > 0 && mb_url_in_zones(u, (const char *const *)v->zones, v->n_zones);
+}
+
 // Whether the authority `a` (`n` bytes: what is between an address's // and its path, query or fragment) is a host and
 // maybe a port: a host not empty (a name, an IPv4 address or an IPv6 one in brackets), a port all digits; a user or
 // password before an @ in it taken only where `user_ok`.
@@ -827,6 +865,14 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
     char rule = browser_rule(u);
     int nav = wk.webkit_navigation_action_get_navigation_type(action);
     int person = nav == WK_NAV_LINK || nav == WK_NAV_FORM || nav == WK_NAV_FORM_AGAIN;
+    // (a person's gesture: WebKit's own word where it has it; a redirect carries on the gesture of the main frame's
+    // navigation under way)
+    int gesture = wk_is_user_gesture ? wk_is_user_gesture(action) != 0 : person;
+    if (wk_is_redirect && wk_is_redirect(action)) gesture = v->nav_gesture;
+    // (one into its zones: a person's link or form left by here; any other (a script's, a redirect, a frame's, which
+    // WebKitGTK does not tell apart from its page's) stopped as its main frame starts or is redirected there: on_load)
+    if (rule == 'g' && person && in_zones(v, u)) rule = 'l';
+    if (type == WK_POLICY_NEW_WINDOW && rule == 'g' && in_zones(v, u)) rule = 'l';
     if (type == WK_POLICY_NEW_WINDOW) {
       const char *method =
           wk_request_method ? wk_request_method(wk.webkit_navigation_action_get_request(action)) : NULL;
@@ -839,16 +885,17 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
         set_error(v, NULL);
         wk.webkit_web_view_load_uri(v->web, u);
       } else if (rule == 'l') {
-        leave(v, u);
+        leave_by(v, u, gesture);
       }
       wk.webkit_policy_decision_ignore(decision);
       return TRUE;
     }
     if (rule == 'g') {
+      v->last_gesture = gesture;
       wk.webkit_policy_decision_use(decision);
       return TRUE;
     }
-    if (rule == 'l' && person) leave(v, u);
+    if (rule == 'l' && person) leave_by(v, u, gesture);
     else vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
     wk.webkit_policy_decision_ignore(decision);
     return TRUE;
@@ -934,9 +981,11 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
       wk.webkit_web_view_stop_loading(v->web);
       return;
     }
-    // (a browser's page itself going anywhere but an http(s) address: stopped, the page it was stays)
-    if (v->kind == 5 && u && browser_rule(u) != 'g') {
-      if (browser_rule(u) == 'l') leave(v, u);
+    // (a browser's page itself going anywhere but an http(s) address: stopped, the page it was stays; one into its
+    // zones, by a script or a redirect, too: left by)
+    if (v->kind == 5) v->nav_gesture = v->last_gesture, v->last_gesture = 0;
+    if (v->kind == 5 && u && (browser_rule(u) != 'g' || in_zones(v, u))) {
+      if (browser_rule(u) == 'l' || browser_rule(u) == 'g') leave_by(v, u, v->nav_gesture);
       vlog("view %d: browser page going to a refused address: stopped", v->vid);
       wk.webkit_web_view_stop_loading(v->web);
       return;
@@ -944,6 +993,17 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
     v->loading = 1;
     v->there = 0;
     v->load_broke = 0;
+    return;
+  }
+  // (a browser's main frame redirected into its zones: stopped, left by with the gesture of the navigation it
+  // redirects)
+  if (event == WK_LOAD_REDIRECTED && v->kind == 5) {
+    const char *u = wk.webkit_web_view_get_uri(v->web);
+    if (u && in_zones(v, u)) {
+      leave_by(v, u, v->nav_gesture);
+      vlog("view %d: browser page redirected into a zone: stopped", v->vid);
+      wk.webkit_web_view_stop_loading(v->web);
+    }
     return;
   }
   if (event != WK_LOAD_FINISHED) return;
@@ -1017,6 +1077,57 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
   return TRUE;
 }
 
+// The network session of the browsers of `partition` ("" the default): its own, ephemeral, made as the first of them
+// opens.
+static void *browser_session_of(const char *partition) {
+  if (!browser_sessions) browser_sessions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+  const char *key = partition ? partition : "";
+  void *s = g_hash_table_lookup(browser_sessions, key);
+  if (!s) {
+    s = wk.webkit_network_session_new_ephemeral();
+    g_hash_table_insert(browser_sessions, g_strdup(key), s);
+  }
+  return s;
+}
+
+void mb_host_browser_drop_partition(moonbit_string_t s) {
+  char *partition = utf8(s);
+  void *old = browser_sessions ? g_hash_table_lookup(browser_sessions, partition ? partition : "") : NULL;
+  if (old) {
+    // (what its browsers still open hold cleared: their cookies, storage and cache; the session theirs till they close)
+    if (wk_session_data && wk_data_clear) {
+      void *data = wk_session_data(old);
+      if (data) wk_data_clear(data, WK_WEBSITE_DATA_ALL, 0, NULL, NULL, NULL);
+    }
+    g_hash_table_remove(browser_sessions, partition ? partition : "");
+  }
+  vlog("views: browser partition dropped (%zu bytes)", partition ? strlen(partition) : (size_t)0);
+  g_free(partition);
+}
+
+// A browser's `arg` (@hostapi.view_open kind 5) taken apart into `v`: its address (returned, its own), its settings
+// past a line break (ui's browser_settings: `partition`, `leave_zones`); NULL where they are not JSON.
+static char *browser_arg(View *v, char *arg) {
+  char *nl = arg ? strchr(arg, '\n') : NULL;
+  if (!nl) return arg;
+  *nl = 0;
+  const char *p = nl + 1;
+  jv o;
+  int ok = jparse(&p, &o, 0) && o.kind == 'o';
+  if (ok) {
+    v->partition = g_strdup(jtext(&o, "partition"));
+    const jv *zs = jget(&o, "leave_zones");
+    if (zs && zs->kind == 'a') {
+      v->zones = g_new0(char *, zs->n + 1);
+      for (int i = 0; i < zs->n; i++)
+        if (zs->at[i].kind == 's' && *zs->at[i].s) v->zones[v->n_zones++] = g_strdup(zs->at[i].s);
+    }
+  }
+  jv_free(&o);
+  if (!ok) g_free(arg);
+  return ok ? arg : NULL;
+}
+
 static void make_web(View *v) {
   void *ucm = wk.webkit_user_content_manager_new();
   // (a browser's page: nothing of the app's in it: no script of the host's, no message handler, no audio hook)
@@ -1038,8 +1149,7 @@ static void make_web(View *v) {
     g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
   }
   gpointer id = GINT_TO_POINTER(v->vid);
-  if (v->kind == 5 && !browser_session) browser_session = wk.webkit_network_session_new_ephemeral();
-  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session : session,
+  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition) : session,
                         "user-content-manager", ucm, NULL);
   g_object_unref(ucm);
   wk.webkit_settings_set_enable_developer_extras(wk.webkit_web_view_get_settings(v->web), FALSE);
@@ -1085,13 +1195,16 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 1) return player_open(arg);
   if (kind != 2 && kind != 3 && kind != 5) return 0;
   if (!mb_app_under() || !wk_here()) return 0;
-  char *first = kind == 5 ? utf8(arg) : NULL;
+  View *v = g_new0(View, 1);
+  char *first = kind == 5 ? browser_arg(v, utf8(arg)) : NULL;
   if (kind == 5 && !browser_addr_ok(first)) {
     vlog("view: browser refused its first address");
     g_free(first);
+    g_free(v->partition);
+    g_strfreev(v->zones);
+    g_free(v);
     return 0;
   }
-  View *v = g_new0(View, 1);
   v->vid = ++next_vid;
   v->kind = kind;
   v->wid = mb_app_wid();
@@ -1190,6 +1303,8 @@ void mb_host_view_close(int32_t vid) {
   g_free(v->html);
   g_free(v->start);
   g_free(v->error);
+  g_free(v->partition);
+  g_strfreev(v->zones);
   vlog("view %d: closed", vid);
   g_free(v);
 }

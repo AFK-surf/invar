@@ -607,6 +607,115 @@ static uint16_t *u16(NSString *s) {
   return out;
 }
 
+// A navigation as WebKit would decide it (its own are made by WebKit alone): its request, its type, its frame the main
+// one (none said).
+@interface MBFakeNavAction : WKNavigationAction
+@property(nonatomic, copy) NSURLRequest *fakeRequest;
+@property(nonatomic) WKNavigationType fakeType;
+@end
+@implementation MBFakeNavAction
+- (NSURLRequest *)request {
+  return self.fakeRequest;
+}
+- (WKNavigationType)navigationType {
+  return self.fakeType;
+}
+- (WKFrameInfo *)targetFrame {
+  return nil;
+}
+@end
+
+// What browser `v` decides of its main frame going to `url` by a navigation of `type`: allowed or not.
+static BOOL decide_nav(MBNative *v, NSString *url, WKNavigationType type) {
+  MBFakeNavAction *a = [MBFakeNavAction new];
+  a.fakeRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
+  a.fakeType = type;
+  __block int got = -1;
+  [v webView:v.web
+      decidePolicyForNavigationAction:a
+                      decisionHandler:^(WKNavigationActionPolicy p) {
+                        got = p == WKNavigationActionPolicyAllow;
+                      }];
+  CHECK(got >= 0);
+  return got == 1;
+}
+
+// The last thing browser `v` said to the app, as JSON, taken.
+static NSDictionary *last_said(MBNative *v) {
+  NSString *s = v.said.lastObject;
+  [v.said removeAllObjects];
+  return s ? [NSJSONSerialization JSONObjectWithData:[s dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+}
+
+// A browser's partitions (each its own data store, made anew once dropped), its zones to leave by and whether a
+// person's gesture set a link left by off.
+static void run_browser_partitions(void) {
+  // zones as the hosts match them (url_parts.h)
+  const char *zs[] = {"app.example", "[::1]", "10.0.0.1", "Upper.Example."};
+  CHECK(mb_url_in_zones("https://app.example/x", zs, 4));
+  CHECK(mb_url_in_zones("HTTPS://A.B.APP.EXAMPLE.:8443/cb?code=1", zs, 4));
+  CHECK(mb_url_in_zones("https://user:pw@app.example@evil.example/", zs, 4) == 0);
+  CHECK(mb_url_in_zones("https://evil.example/@app.example", zs, 4) == 0);
+  CHECK(mb_url_in_zones("https://notapp.example/", zs, 4) == 0);
+  CHECK(mb_url_in_zones("https://app.example.evil.example/", zs, 4) == 0);
+  CHECK(mb_url_in_zones("http://[::1]:8080/", zs, 4));
+  CHECK(mb_url_in_zones("http://10.0.0.1/", zs, 4));
+  CHECK(mb_url_in_zones("http://110.0.0.1/", zs, 4) == 0);
+  CHECK(mb_url_in_zones("https://x.upper.example/", zs, 4));
+  CHECK(mb_url_in_zones("mailto:a@app.example", zs, 4) == 0);
+  char said[128];
+  CHECK(!strcmp(mb_url_said("https://u:p@Example.com:8443/p?code=secret#f", said, sizeof said), "https://example.com:8443"));
+  CHECK(!strcmp(mb_url_said("myapp://return/path?token=secret", said, sizeof said), "myapp://return"));
+  CHECK(!strcmp(mb_url_said("mailto:someone@example.com?subject=x", said, sizeof said), "mailto:"));
+  CHECK(!strcmp(mb_url_said("no scheme here", said, sizeof said), "-"));
+  // partitions: one store each, the same for the same; the default's none of theirs
+  int32_t a1 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"alice\"}"));
+  int32_t a2 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"alice\"}"));
+  int32_t b1 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"bob\",\"leave_zones\":[\"app.example\"]}"));
+  int32_t d = mb_host_view_open(5, u16(@"https://example.invalid/"));
+  CHECK(a1 > 0 && a2 > 0 && b1 > 0 && d > 0);
+  CHECK(mb_host_view_open(5, u16(@"https://example.invalid/\nnot json")) == 0);
+  MBNative *va1 = views[@(a1)], *va2 = views[@(a2)], *vb = views[@(b1)], *vd = views[@(d)];
+  WKWebsiteDataStore *alice = va1.web.configuration.websiteDataStore;
+  CHECK(alice == va2.web.configuration.websiteDataStore && alice == browser_store(@"alice"));
+  CHECK(alice != vb.web.configuration.websiteDataStore && alice != vd.web.configuration.websiteDataStore);
+  CHECK(vb.web.configuration.websiteDataStore != vd.web.configuration.websiteDataStore);
+  CHECK(!alice.persistent && !vb.web.configuration.websiteDataStore.persistent);
+  CHECK([vb.partition isEqualToString:@"bob"] && vb.zones.count == 1 && va1.zones.count == 0);
+  // dropped: a browser of it opened after has a new store; the others' kept
+  WKWebsiteDataStore *bob = browser_store(@"bob");
+  mb_host_browser_drop_partition(u16(@"alice"));
+  int32_t a3 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"alice\"}"));
+  CHECK(a3 > 0 && views[@(a3)].web.configuration.websiteDataStore != alice);
+  CHECK(browser_store(@"bob") == bob);
+  // its zones: a main frame going into one (a link, a script, a redirect) left by, not loaded; another followed
+  CHECK(!decide_nav(vb, @"https://login.app.example/cb?code=1", WKNavigationTypeLinkActivated));
+  NSDictionary *e = last_said(vb);
+  CHECK([e[@"leave"] isEqualToString:@"https://login.app.example/cb?code=1"] && [e[@"gesture"] boolValue]);
+  CHECK(!decide_nav(vb, @"https://app.example/", WKNavigationTypeOther));
+  e = last_said(vb);
+  CHECK(e[@"leave"] && ![e[@"gesture"] boolValue]);
+  CHECK(decide_nav(vb, @"https://other.example/", WKNavigationTypeOther));
+  CHECK(last_said(vb) == nil);
+  // a script's own going to another scheme: no gesture; a person's link: one
+  CHECK(!decide_nav(vb, @"myapp://open", WKNavigationTypeOther));
+  CHECK(![last_said(vb)[@"gesture"] boolValue]);
+  CHECK(!decide_nav(vb, @"myapp://open", WKNavigationTypeLinkActivated));
+  CHECK([last_said(vb)[@"gesture"] boolValue]);
+  // a redirect of a person's link (decided while it is under way) carries its gesture on; once it is committed none
+  [vb webView:vb.web didCommitNavigation:nil];
+  CHECK(decide_nav(vb, @"https://other.example/start", WKNavigationTypeLinkActivated));
+  CHECK(!decide_nav(vb, @"https://app.example/after-302", WKNavigationTypeOther));
+  CHECK([last_said(vb)[@"gesture"] boolValue]);
+  [vb webView:vb.web didCommitNavigation:nil];
+  CHECK(decide_nav(vb, @"https://other.example/start", WKNavigationTypeOther));
+  CHECK(!decide_nav(vb, @"https://app.example/after-302", WKNavigationTypeOther));
+  CHECK(![last_said(vb)[@"gesture"] boolValue]);
+  // the default's (no zones) follows them
+  CHECK(decide_nav(vd, @"https://app.example/", WKNavigationTypeLinkActivated));
+  for (NSNumber *id_ in @[ @(a1), @(a2), @(a3), @(b1), @(d) ]) mb_host_view_close(id_.intValue);
+}
+
 // A browser's view (kind 5): http(s) only, nothing of the app's in its page, its data its own, and the same web view as
 // it moves between windows.
 static void run_browser(void) {
@@ -641,8 +750,8 @@ static void run_browser(void) {
   CHECK(v.web.configuration.userContentController.userScripts.count == 0);
   CHECK(v.audioTok.length == 0);
   CHECK(v.web.UIDelegate == v && v.web.navigationDelegate == v);
-  CHECK(v.web.configuration.websiteDataStore == browser_store());
-  CHECK(browser_store() != page_store() && !browser_store().persistent);
+  CHECK(v.web.configuration.websiteDataStore == browser_store(@""));
+  CHECK(browser_store(@"") != page_store() && !browser_store(@"").persistent);
   // a script for its page refused
   mb_host_view_tell(b, 1, u16(@"window.webkit.messageHandlers.mbui.postMessage(document.cookie)"));
   CHECK(v.scripts.count == 0);
@@ -676,6 +785,7 @@ int main(void) {
     close(null);
     run();
     run_browser();
+    run_browser_partitions();
     fflush(stdout);
     dup2(out, 1);
     close(out);

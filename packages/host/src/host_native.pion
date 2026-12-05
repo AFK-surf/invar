@@ -449,6 +449,7 @@ extern "C" fn c_view_site_end(id : Int, req : Int, err : Ptr, err_len : Int64) -
 extern "C" fn c_view_site_state(id : Int) -> Ptr = "pion_host_view_site_state"
 extern "C" fn c_view_site_load(id : Int, path : Ptr, path_len : Int64) -> Unit = "pion_host_view_site_load"
 extern "C" fn c_view_tell(id : Int, what : Int, text : Ptr, text_len : Int64) -> Unit = "pion_host_view_tell"
+extern "C" fn c_browser_drop_partition(partition : Ptr, partition_len : Int64) -> Unit = "pion_host_browser_drop_partition"
 
 extern "C" fn c_pdf_open(data : Ptr, data_len : Int64) -> Int = "pion_host_pdf_open"
 extern "C" fn c_pdf_pages(doc : Int) -> Int = "mb_host_pdf_pages"
@@ -1045,6 +1046,9 @@ fn view_tell(id : Int, what : Int, text : String) -> Unit {
   c_view_tell(id, what, str_data_ptr(text), text.length().to_int64())
 }
 fn view_open(kind : Int, arg : String) -> Int { c_view_open(kind, str_data_ptr(arg), arg.length().to_int64()) }
+fn browser_drop_partition(partition : String) -> Unit {
+  c_browser_drop_partition(str_data_ptr(partition), partition.length().to_int64())
+}
 fn view_place(
   id : Int,
   x : Double,

@@ -25,6 +25,7 @@ pub struct HostExt {
   pub mut update_mark_ready : () -> Unit
   pub mut window_set_frame : (Int, Double, Double, Double, Double) -> Unit
   pub mut window_set_visible : (Int, Bool) -> Unit
+  pub mut browser_drop_partition : (String) -> Unit
 }
 
 /// Default no-op extension callbacks.
@@ -54,6 +55,7 @@ pub fn HostExt::noop() -> HostExt {
     update_mark_ready: fn() -> Unit { () },
     window_set_frame: fn(_wid : Int, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit { () },
     window_set_visible: fn(_wid : Int, _visible : Bool) -> Unit { () },
+    browser_drop_partition: fn(_partition : String) -> Unit { () },
   }
 }
 
@@ -548,6 +550,13 @@ pub fn window_set_visible(wid : Int, visible : Bool) -> Unit {
     return
   }
   (current_host_ext.ext.window_set_visible)(wid, visible)
+}
+
+/// The browsers' (`view_open` kind 5) data kept under `partition` (their cookies, storage and cache; `""` the
+/// browsers opened with none) let go of: what the browsers of it still open hold is cleared, and a browser opened
+/// with it after starts with none of it (a store of its own made anew). Nothing where the host has no browser.
+pub fn browser_drop_partition(partition : String) -> Unit {
+  (current_host_ext.ext.browser_drop_partition)(partition)
 }
 
 /// Tray activation payload delivered on `system_channel` under `"tray_activate"` when a tray menu

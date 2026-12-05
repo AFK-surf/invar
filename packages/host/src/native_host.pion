@@ -351,6 +351,7 @@ pub fn native_host_ext() -> hostapi::HostExt {
   ext.update_mark_ready = update_mark_ready
   ext.window_set_frame = window_set_frame
   ext.window_set_visible = window_set_visible
+  ext.browser_drop_partition = browser_drop_partition
   ext
 }
 

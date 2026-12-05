@@ -58,7 +58,7 @@ static jmethodID m_posted;
 static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_set_ime, m_clipboard, m_log, m_bench,
     m_exit, m_metrics, m_shape, m_glyph, m_glyph_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
     m_bl_open, m_bl_back, m_bl_end, m_back_enabled, m_pk_start, m_pk_state, m_pk_count, m_pk_name, m_pk_bytes, m_pk_info,
-    m_pk_end, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_place, m_v_close,
+    m_pk_end, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_drop_partition, m_v_place, m_v_close,
     m_v_control, m_v_info, m_v_read_next, m_v_read_answer, m_v_site_next, m_v_site_body, m_v_site_head,
     m_v_site_chunk, m_v_site_end, m_v_site_state, m_v_site_load, m_v_tell, m_pdf_open, m_pdf_pages, m_pdf_size, m_pdf_load, m_pdf_close,
     m_save, m_system_dark, m_font_scale, m_native_pointing, m_keyboard, m_a11y_tree, m_set_dark, m_nt_show, m_nt_cancel, m_nt_state, m_nt_text, m_set_sideways, m_set_turnable, m_word_at,
@@ -242,6 +242,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   views_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/NativeViews"));
   m_v_open = (*env)->GetStaticMethodID(env, views_cls, "open", "(ILjava/lang/String;)I");
   m_v_site_name = (*env)->GetStaticMethodID(env, views_cls, "siteName", "(Ljava/lang/String;)V");
+  m_v_drop_partition = (*env)->GetStaticMethodID(env, views_cls, "dropPartition", "(Ljava/lang/String;)V");
   m_v_place = (*env)->GetStaticMethodID(env, views_cls, "place", "(IFFFFFFFFFFFFZ)V");
   m_v_close = (*env)->GetStaticMethodID(env, views_cls, "close", "(I)V");
   m_v_lost = (*env)->GetStaticMethodID(env, views_cls, "lost", "()V");
@@ -2090,6 +2091,14 @@ void mb_host_set_site_name(moonbit_string_t name) {
   jstring n = jstr(env, name);
   (*env)->CallStaticVoidMethod(env, views_cls, m_v_site_name, n);
   (*env)->DeleteLocalRef(env, n);
+}
+
+// The browsers' data of a partition let go of (@hostapi.browser_drop_partition): NativeViews.dropPartition.
+void mb_host_browser_drop_partition(moonbit_string_t partition) {
+  JNIEnv *env = env_();
+  jstring p = jstr(env, partition);
+  (*env)->CallStaticVoidMethod(env, views_cls, m_v_drop_partition, p);
+  (*env)->DeleteLocalRef(env, p);
 }
 
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {

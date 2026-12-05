@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include "linux.h"
 #include "linux_launch.h"
+#include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "frame_pace.h"
 #include "post.h"
 #include "term.h"
@@ -1949,7 +1950,9 @@ int32_t mb_host_open_url(moonbit_string_t s) {
   else if (!g_ascii_strncasecmp(u, "https://", 8)) scheme = "https";
   else if (!g_ascii_strncasecmp(u, "mailto:", 7)) scheme = "mailto";
   if (scheme) {
-    fprintf(stdout, "%s\n", u);
+    // (its scheme and host alone on the log: its path, query and fragment may carry a code or a token)
+    char said[320];
+    fprintf(stdout, "open-url: %s\n", mb_url_said(u, said, sizeof said));
     fflush(stdout);
     if (mb_linux_scripted(g_getenv)) {
       ok = 1;

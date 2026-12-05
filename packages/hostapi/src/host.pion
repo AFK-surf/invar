@@ -2053,8 +2053,13 @@ pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
 /// own, each of whose requests the app answers (`view_site_next`); 5 a browser of the open web at `arg` (an http(s)
 /// address; any other refused: 0), nothing of the app's in its page, where it is said as a site's is (`view_site_state`,
 /// with `error`: why its last page did not load), driven as a site's (`view_control` 5, 6, 7; `view_site_load` an
-/// address), a link it may not follow said as `{"leave":…}` (`view_site_next`). Hidden until placed. 0 when this host has
-/// no such view.
+/// address), a link it may not follow said as `{"leave":…,"gesture":…}` (`view_site_next`; `gesture` whether a
+/// person's click, tap or key set it off, not its page's script alone). A browser's `arg` may go on past its address
+/// with a line break and a JSON object of its settings: `partition` (its cookies, storage and cache kept with the
+/// browsers of the same partition alone, none of another's: @hostapi.browser_drop_partition; a host that cannot keep
+/// it apart opens none), `leave_zones` (host names, lower case: its main frame going to one of them or to a name under
+/// one, by a link, a script or a redirect, is not followed but said as a link left by). Hidden until placed. 0 when
+/// this host has no such view.
 pub fn view_open(kind : Int, arg : String) -> Int {
   (current.v.view_open)(kind, arg)
 }

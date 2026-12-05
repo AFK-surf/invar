@@ -707,9 +707,9 @@ public final class Host {
             Context target = launchContext(appCtx);
             try {
                 target.startActivity(i);
-                log("open-url: " + url);
+                log("open-url: " + said(url));
             } catch (android.content.ActivityNotFoundException | SecurityException e) {
-                log("open-url: nothing takes " + url);
+                log("open-url: nothing takes " + said(url));
                 if (onFailed != null) onFailed.run();
             }
         });
@@ -745,7 +745,7 @@ public final class Host {
                     if (cur != null && !cur.isFinishing() && !cur.isDestroyed()) {
                         try {
                             cur.startActivity(view);
-                            log("open-tab: " + url);
+                            log("open-tab: " + said(url));
                             return;
                         } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
                         }
@@ -776,7 +776,7 @@ public final class Host {
         }
         if (stillWanted != null && !stillWanted.getAsBoolean()) return true;
         if (plan.kind == UrlOpener.Kind.NONE) {
-            log("open-url: nothing takes " + url);
+            log("open-url: nothing takes " + said(url));
             return false;
         }
         final Context ctx = appCtx;
@@ -846,30 +846,30 @@ public final class Host {
                 try {
                     target.startActivity(new android.content.Intent(base)
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER));
-                    log("open-url: " + url);
+                    log("open-url: " + said(url));
                     return;
                 } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
                 }
             }
             if (startTargeted(target, base, plan.appPackages)) {
-                log("open-url: " + url);
+                log("open-url: " + said(url));
                 return;
             }
         }
         if (!plan.browserPackages.isEmpty()) {
             if (startTargeted(target, base, plan.browserPackages)) {
-                log("open-url: " + url);
+                log("open-url: " + said(url));
             } else {
-                log("open-url: nothing takes " + url);
+                log("open-url: nothing takes " + said(url));
                 if (onFailed != null) onFailed.run();
             }
             return;
         }
         try {
             target.startActivity(base);
-            log("open-url: " + url);
+            log("open-url: " + said(url));
         } catch (android.content.ActivityNotFoundException | SecurityException e) {
-            log("open-url: nothing takes " + url);
+            log("open-url: nothing takes " + said(url));
             if (onFailed != null) onFailed.run();
         }
     }
@@ -923,6 +923,35 @@ public final class Host {
     static void backEnabled(boolean on) {
         backWanted = on;
         main.post(() -> { if (activity != null) activity.setBackEnabled(backWanted); });
+    }
+
+    /**
+     * What the log says of the address `url` handed to the system (url_parts.h's mb_url_said): "scheme://host[:port]" for
+     * one with an authority, "scheme:" for any other, "-" where it has no scheme; never its path, query or fragment (an
+     * OAuth code, a token, a share link's key may be in any of them) nor a user or password before an @.
+     */
+    static String said(String url) {
+        if (url == null) return "-";
+        int sl = 0;
+        while (sl < url.length() && sl < 32) {
+            char c = Character.toLowerCase(url.charAt(sl));
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) break;
+            sl++;
+        }
+        if (sl == 0 || sl >= url.length() || url.charAt(sl) != ':') return "-";
+        String scheme = url.substring(0, sl).toLowerCase(java.util.Locale.ROOT);
+        if (!url.startsWith("://", sl)) return scheme + ":";
+        int from = sl + 3, to = url.length();
+        for (int i = from; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c == '/' || c == '?' || c == '#' || c == '\\') {
+                to = i;
+                break;
+            }
+        }
+        int at = url.lastIndexOf('@', to - 1);
+        if (at >= from) from = at + 1;
+        return scheme + "://" + url.substring(from, to).toLowerCase(java.util.Locale.ROOT);
     }
 
     public static void log(String s) {
