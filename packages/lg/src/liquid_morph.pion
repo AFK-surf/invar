@@ -133,11 +133,32 @@ struct OvlMorphHandoff {
   layer_live : BoolFnCell
 }
 
+fn OvlMorphHandoff::anchor_size_now(self : OvlMorphHandoff) -> (Double, Double) {
+  if self.trigger.alive() {
+    match self.trigger.laid_size_told() {
+      Some((pw, ph)) if pw > 0.0 && ph > 0.0 => {
+        self.live_anchor.v = (pw, ph)
+        return (pw, ph)
+      }
+      _ => ()
+    }
+    let (_, _, pw, ph) = self.trigger.placed_now()
+    if pw > 0.0 && ph > 0.0 {
+      self.live_anchor.v = (pw, ph)
+      return (pw, ph)
+    }
+  }
+  self.live_anchor.v
+}
+
 fn OvlMorphHandoff::is_bridging(self : OvlMorphHandoff, node : view::View) -> Bool {
   let p = self.p_way.shown(node)
-  let gap = ovl_morph_gap(self.side, self.live_anchor.v, p)
   let active = (self.layer_live.v)()
-  active && gap < ovl_morph_break_gap && ((self.open)() || p > ovl_morph_handoff_p)
+  if !active {
+    return false
+  }
+  let gap = ovl_morph_gap(self.side, self.anchor_size_now(), p)
+  gap < ovl_morph_break_gap && ((self.open)() || p > ovl_morph_handoff_p)
 }
 
 fn ovl_setup_trigger_handoff(
@@ -208,7 +229,7 @@ fn ovl_morph_shell_geom(
   h : Double,
   side : view::Side,
   along : view::Along,
-  anchor_size : (Double, Double),
+  trig_rect : (Double, Double, Double, Double, Double),
   panel_radius : Double,
   sx : Double,
   sy : Double,
@@ -220,7 +241,19 @@ fn ovl_morph_shell_geom(
   if w <= 0.0 || h <= 0.0 {
     return (view::ground_as_laid, ovl_float_gap)
   }
-  let (tx, ty, tw, th, tr) = ovl_morph_trigger_rect(w, h, side, along, anchor_size)
+  let (tx, ty, tw, th, tr) = trig_rect
+  let tx_norm = match along {
+    Start => 0.0
+    End => w - tw
+    Middle => (w - tw) * 0.5
+  }
+  let ty_norm = match along {
+    Start => 0.0
+    End => h - th
+    Middle => (h - th) * 0.5
+  }
+  let tx_shift = tx - tx_norm
+  let ty_shift = ty - ty_norm
   let remap_scale = fn(v : Double) -> Double {
     let u = (v - ovl_morph_handoff_p) / (1.0 - ovl_morph_handoff_p)
     if u > 0.0 { u } else { 0.0 }
@@ -239,11 +272,12 @@ fn ovl_morph_shell_geom(
       let raw_mh = lerp(th, h, grow_h)
       let cur_w = if raw_mw > 4.0 { raw_mw } else { 4.0 }
       let cur_h = if raw_mh > 4.0 { raw_mh } else { 4.0 }
-      let x = match along {
+      let x_base = match along {
         Start => 0.0
         End => w - cur_w
         Middle => (w - cur_w) * 0.5
       }
+      let x = x_base + tx_shift * (1.0 - grow_w)
       (x, y, cur_w, cur_h, g)
     }
     Top => {
@@ -256,11 +290,12 @@ fn ovl_morph_shell_geom(
       let raw_mh = lerp(th, h, grow_h)
       let cur_w = if raw_mw > 4.0 { raw_mw } else { 4.0 }
       let cur_h = if raw_mh > 4.0 { raw_mh } else { 4.0 }
-      let x = match along {
+      let x_base = match along {
         Start => 0.0
         End => w - cur_w
         Middle => (w - cur_w) * 0.5
       }
+      let x = x_base + tx_shift * (1.0 - grow_w)
       (x, bot - cur_h, cur_w, cur_h, g)
     }
     Right => {
@@ -273,11 +308,12 @@ fn ovl_morph_shell_geom(
       let raw_mh = lerp(th, h, grow_h)
       let cur_w = if raw_mw > 4.0 { raw_mw } else { 4.0 }
       let cur_h = if raw_mh > 4.0 { raw_mh } else { 4.0 }
-      let y = match along {
+      let y_base = match along {
         Start => 0.0
         End => h - cur_h
         Middle => (h - cur_h) * 0.5
       }
+      let y = y_base + ty_shift * (1.0 - grow_h)
       (x, y, cur_w, cur_h, g)
     }
     Left => {
@@ -290,11 +326,12 @@ fn ovl_morph_shell_geom(
       let raw_mh = lerp(th, h, grow_h)
       let cur_w = if raw_mw > 4.0 { raw_mw } else { 4.0 }
       let cur_h = if raw_mh > 4.0 { raw_mh } else { 4.0 }
-      let y = match along {
+      let y_base = match along {
         Start => 0.0
         End => h - cur_h
         Middle => (h - cur_h) * 0.5
       }
+      let y = y_base + ty_shift * (1.0 - grow_h)
       (r_edge - cur_w, y, cur_w, cur_h, g)
     }
   }
@@ -313,9 +350,15 @@ fn ovl_attach_liquid_morph(
   handoff : OvlMorphHandoff,
   content : (view::View) -> Unit,
 ) -> () -> Bool {
-  let (_, _, pw, ph) = handoff.trigger.placed_now()
-  let anchor_size = if pw > 0.0 && ph > 0.0 { (pw, ph) } else { handoff.anchor_size }
-  handoff.live_anchor.v = anchor_size
+  let (_, _, pw0, ph0) = handoff.trigger.placed_now()
+  let init_anchor = if pw0 > 0.0 && ph0 > 0.0 { (pw0, ph0) } else { handoff.anchor_size }
+  handoff.live_anchor.v = init_anchor
+  if handoff.trigger.alive() {
+    let _ = handoff.trigger.laid_size_told()
+  }
+  let live_anchor_size = fn() -> (Double, Double) {
+    handoff.anchor_size_now()
+  }
   let morph_layer = ovl_next_morph_layer()
   let has_face = match handoff.trigger_face { Some(_) => true; None => false }
   let p_way = handoff.p_way
@@ -363,20 +406,53 @@ fn ovl_attach_liquid_morph(
         None => 0.0
       }
     }
-    let tw = anchor_size.0
-    let th = anchor_size.1
-    let tr = th * 0.5
+    let last_trig_win : signals::Ref[Option[(Double, Double, Double, Double)]] = ui::ref_new(None)
+    let last_inner_win : signals::Ref[Option[(Double, Double)]] = ui::ref_new(None)
+    let last_actual_side : signals::Ref[view::Side] = ui::ref_new(side)
+    let actual_side = fn() -> view::Side {
+      match ui::view_tree() {
+        Some(tree) =>
+        match tree.went_over(layer.id()) {
+          Some(s) => {
+            last_actual_side.v = s
+            s
+          }
+          None => last_actual_side.v
+        }
+        None => last_actual_side.v
+      }
+    }
+    let live_trigger_rect = fn(node : view::View, w : Double, h : Double) -> (Double, Double, Double, Double, Double) {
+      let _ = p_way.shown(node)
+      let (aw, ah) = live_anchor_size()
+      if handoff.trigger.alive() {
+        let (txw, tyw, tw, th) = handoff.trigger.placed_window_now()
+        if tw > 0.0 && th > 0.0 {
+          last_trig_win.v = Some((txw, tyw, tw, th))
+        }
+      }
+      if inner.alive() {
+        let (ixw, iyw, iw, ih) = inner.placed_window_now()
+        if iw > 0.0 && ih > 0.0 {
+          last_inner_win.v = Some((ixw, iyw))
+        }
+      }
+      match (last_trig_win.v, last_inner_win.v) {
+        (Some((txw, tyw, tw, th)), Some((ixw, iyw))) => (txw - ixw, tyw - iyw, tw, th, th * 0.5)
+        _ => ovl_morph_trigger_rect(w, h, actual_side(), along, (aw, ah))
+      }
+    }
     if has_face {
       let _ = inner.box(fn(trigger_shadow_box : view::View) -> Unit {
         let _ = trigger_shadow_box
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
-        .width(view::Live::Is(Some(tw)))
-        .height(view::Live::Is(Some(th)))
-        .radius(view::Live::Is(tr))
+        .width(view::Live::By(fn() { Some(live_anchor_size().0) }))
+        .height(view::Live::By(fn() { Some(live_anchor_size().1) }))
+        .radius(view::Live::By(fn() { live_anchor_size().1 * 0.5 }))
         .shadow_outside(view::Live::Is(true))
         .offset(view::Live::By(fn() {
-          let (tx, ty, _, _, _) = ovl_morph_trigger_rect(room.width(), panel_h(), side, along, anchor_size)
+          let (tx, ty, _, _, _) = live_trigger_rect(trigger_shadow_box, room.width(), panel_h())
           (tx, ty)
         }))
         .shadow(view::Live::By(fn() {
@@ -400,12 +476,14 @@ fn ovl_attach_liquid_morph(
         }
       }))
       .ground_drawn(view::Live::By(fn() {
+        let rw = room.width()
+        let rh = panel_h()
         let (shape, _) = ovl_morph_shell_geom(
-          room.width(),
-          panel_h(),
-          side,
+          rw,
+          rh,
+          actual_side(),
           along,
-          anchor_size,
+          live_trigger_rect(shadow_box, rw, rh),
           panel_radius,
           sx_way.shown(shadow_box),
           sy_way.shown(shadow_box),
@@ -421,7 +499,7 @@ fn ovl_attach_liquid_morph(
         } else {
           let p = p_way.shown(trigger_ghost)
           let ga = ovl_smoothstep(ovl_morph_handoff_p, 0.18, p)
-          let gap = ovl_morph_gap(side, anchor_size, p)
+          let gap = ovl_morph_gap(actual_side(), live_anchor_size(), p)
           let m = ovl_morph_bridge_merge_for_gap(p, gap)
           if m > 0.01 {
             ga
@@ -433,11 +511,11 @@ fn ovl_attach_liquid_morph(
       let _ = trigger_ghost
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
-      .width(view::Live::Is(Some(tw)))
-      .height(view::Live::Is(Some(th)))
-      .radius(view::Live::Is(tr))
+      .width(view::Live::By(fn() { Some(live_anchor_size().0) }))
+      .height(view::Live::By(fn() { Some(live_anchor_size().1) }))
+      .radius(view::Live::By(fn() { live_anchor_size().1 * 0.5 }))
       .offset(view::Live::By(fn() {
-        let (tx, ty, _, _, _) = ovl_morph_trigger_rect(room.width(), panel_h(), side, along, anchor_size)
+        let (tx, ty, _, _, _) = live_trigger_rect(trigger_ghost, room.width(), panel_h())
         (tx, ty)
       }))
       .alpha(view::Live::By(ghost_alpha))
@@ -445,7 +523,7 @@ fn ovl_attach_liquid_morph(
         let p = p_way.shown(trigger_ghost)
         let a = ghost_alpha()
         if a > 0.01 {
-          let gap = ovl_morph_gap(side, anchor_size, p)
+          let gap = ovl_morph_gap(actual_side(), live_anchor_size(), p)
           let m = ovl_morph_bridge_merge_for_gap(p, gap)
           Some(ovl_morph_bridge_glass(merge=m, layer=morph_layer, break_gap=ovl_morph_break_gap))
         } else {
@@ -473,7 +551,7 @@ fn ovl_attach_liquid_morph(
         }
         let ga = if has_face { 1.0 } else { ovl_smoothstep(ovl_morph_handoff_p, 0.18, p) }
         if ga > 0.01 {
-          let gap = ovl_morph_gap(side, anchor_size, p)
+          let gap = ovl_morph_gap(actual_side(), live_anchor_size(), p)
           let m = ovl_morph_bridge_merge_for_gap(p, gap)
           let mat_t = material_way.shown(shell)
           Some(ovl_morph_shell_glass(mat_t, gap, merge=m, layer=morph_layer, break_gap=ovl_morph_break_gap))
@@ -482,12 +560,14 @@ fn ovl_attach_liquid_morph(
         }
       }))
       .ground_drawn(view::Live::By(fn() {
+        let rw = room.width()
+        let rh = panel_h()
         let (shape, _) = ovl_morph_shell_geom(
-          room.width(),
-          panel_h(),
-          side,
+          rw,
+          rh,
+          actual_side(),
           along,
-          anchor_size,
+          live_trigger_rect(shell, rw, rh),
           panel_radius,
           sx_way.shown(shell),
           sy_way.shown(shell),
@@ -502,13 +582,13 @@ fn ovl_attach_liquid_morph(
           let _ = trigger_face_box
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
-          .width(view::Live::Is(Some(tw)))
-          .height(view::Live::Is(Some(th)))
+          .width(view::Live::By(fn() { Some(live_anchor_size().0) }))
+          .height(view::Live::By(fn() { Some(live_anchor_size().1) }))
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .lies_along(view::Live::Is(view::Lies::Middle))
           .offset(view::Live::By(fn() {
-            let (tx, ty, _, _, _) = ovl_morph_trigger_rect(room.width(), panel_h(), side, along, anchor_size)
+            let (tx, ty, _, _, _) = live_trigger_rect(trigger_face_box, room.width(), panel_h())
             (tx, ty)
           }))
           .scale(view::Live::By(fn() { icon_recoil_way.shown(trigger_face_box) }))

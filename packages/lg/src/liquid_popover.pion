@@ -274,24 +274,46 @@ let lg_tooltip_next_key : signals::Ref[Int] = ui::ref_new(0)
 
 /// Single-slot pure memoization of a pill-anchored popover's `lm_eval_pill_morph` so the many per-frame property
 /// closures of one morph (trigger glass / shadow / offset / scale / ground, menu glass / ground, content alpha / scale /
-/// offset) share one evaluation per `(px_win, py_win, menu_w, menu_h, closing, t)`. Every other input of the evaluation
-/// is fixed for the life of the morph that owns the slot.
+/// offset) share one evaluation per `(pill_x, pill_y, pill_w, pill_h, tx_win, px_win, py_win, menu_w, menu_h, target_r,
+/// align_x, closing, t)`.
 struct PillMorphMemo {
+  mut pill_x : Double
+  mut pill_y : Double
+  mut pill_w : Double
+  mut pill_h : Double
+  mut tx_win : Double
   mut px : Double
   mut py : Double
   mut w : Double
   mut h : Double
+  mut target_r : Double
+  mut align_x : Double
   mut closing : Bool
   mut t : Double
   mut frame : Option[LiquidMorphFrame]
 }
 
 fn PillMorphMemo::new() -> PillMorphMemo {
-  PillMorphMemo::{ px: 0.0, py: 0.0, w: 0.0, h: 0.0, closing: false, t: 0.0, frame: None }
+  PillMorphMemo::{
+    pill_x: 0.0,
+    pill_y: 0.0,
+    pill_w: 0.0,
+    pill_h: 0.0,
+    tx_win: 0.0,
+    px: 0.0,
+    py: 0.0,
+    w: 0.0,
+    h: 0.0,
+    target_r: 0.0,
+    align_x: 0.0,
+    closing: false,
+    t: 0.0,
+    frame: None,
+  }
 }
 
 /// `lm_eval_pill_morph(pill_x, pill_y, pill_w, pill_h, tx_win, px_win, py_win, menu_w, menu_h, target_r, align_x,
-/// closing, t)`, reusing the last result while the varying inputs are bit-for-bit the same (`NaN` never matches).
+/// closing, t)`, reusing the last result while all inputs are bit-for-bit the same (`NaN` never matches).
 fn PillMorphMemo::eval(
   self : PillMorphMemo,
   pill_x : Double,
@@ -311,10 +333,17 @@ fn PillMorphMemo::eval(
   match self.frame {
     Some(cached) if self.closing == closing &&
     self.t == t &&
+    self.pill_x == pill_x &&
+    self.pill_y == pill_y &&
+    self.pill_w == pill_w &&
+    self.pill_h == pill_h &&
+    self.tx_win == tx_win &&
     self.px == px_win &&
     self.py == py_win &&
     self.w == menu_w &&
-    self.h == menu_h => return cached
+    self.h == menu_h &&
+    self.target_r == target_r &&
+    self.align_x == align_x => return cached
     _ => ()
   }
   let out = lm_eval_pill_morph(
@@ -332,14 +361,35 @@ fn PillMorphMemo::eval(
     closing,
     t,
   )
+  self.pill_x = pill_x
+  self.pill_y = pill_y
+  self.pill_w = pill_w
+  self.pill_h = pill_h
+  self.tx_win = tx_win
   self.px = px_win
   self.py = py_win
   self.w = menu_w
   self.h = menu_h
+  self.target_r = target_r
+  self.align_x = align_x
   self.closing = closing
   self.t = t
   self.frame = Some(out)
   out
+}
+
+struct LivePillGeom {
+  pill_x : Double
+  pill_y : Double
+  pill_w : Double
+  pill_h_eff : Double
+  core : Double
+  tx_win : Double
+  ty_win : Double
+  tx_mid : Double
+  ty_mid : Double
+  morph_pill_y : Double
+  morph_pill_h : Double
 }
 
 fn popover_attach_pill_trigger_morph(
@@ -395,16 +445,12 @@ fn popover_attach_pill_trigger_morph(
       None => ()
     }
   })
-  let (ax, ay, aw, ah) = op.placed_window_now()
+  let (ax0, ay0, aw0, ah0) = op.placed_window_now()
   let pill_layer = ovl_next_morph_layer()
-  let (pill_x, pill_y, pill_w_raw, pill_h_raw) = trig.pill.placed_window_now()
-  let pill_h_eff = if pill_h_raw > 0.0 { pill_h_raw } else if trig.height > 0.0 { trig.height } else { ah }
-  let pill_w = if pill_w_raw > 0.0 { pill_w_raw } else if trig.height > 0.0 { trig.height } else { aw }
-  let core = dmin(pill_w, pill_h_eff)
-  let tx_win = ax + aw * 0.5
-  let ty_win = ay + ah * 0.5
-  let tx_mid = clamp(tx_win - pill_x, core * 0.5, dmax(core * 0.5, pill_w - core * 0.5))
-  let ty_mid = clamp(ty_win - pill_y, core * 0.5, dmax(core * 0.5, pill_h_eff - core * 0.5))
+  let (pill_x0, pill_y0, pill_w0_raw, pill_h0_raw) = trig.pill.placed_window_now()
+  let trig_height = trig.height
+  let pill_h0_eff = if pill_h0_raw > 0.0 { pill_h0_raw } else if trig_height > 0.0 { trig_height } else { ah0 }
+  let pill_w0 = if pill_w0_raw > 0.0 { pill_w0_raw } else if trig_height > 0.0 { trig_height } else { aw0 }
   let align_x = match along {
     Start => -1.0
     End => 1.0
@@ -413,12 +459,64 @@ fn popover_attach_pill_trigger_morph(
   let is_closing : signals::Signal[Bool] = signals::signal(false)
   let t_way = motion::NodeWay::new(0.0)
   let last_shell_bounds : signals::Ref[Option[(Double, Double, Double, Double)]] = ui::ref_new(None)
+  let last_op_bounds : signals::Ref[(Double, Double, Double, Double)] = ui::ref_new((ax0, ay0, aw0, ah0))
+  let last_pill_bounds : signals::Ref[(Double, Double, Double, Double)] = ui::ref_new((pill_x0, pill_y0, pill_w0, pill_h0_eff))
   let rest_glass = trig.rest_glass
   let trig_pill = trig.pill
   let trig_direction = trig.direction
-  let (morph_pill_y, morph_pill_h) = match trig_direction {
-    Vertical => (ty_win - core * 0.5, core)
-    Horizontal => (pill_y, pill_h_eff)
+  if op.alive() {
+    let _ = op.laid_size_told()
+  }
+  if trig_pill.alive() {
+    let _ = trig_pill.laid_size_told()
+  }
+  let live_pill_geom = fn() -> LivePillGeom {
+    let (ax, ay, aw, ah) = if op.alive() {
+      let (nx, ny, nw, nh) = op.placed_window_now()
+      if nw > 0.0 && nh > 0.0 {
+        last_op_bounds.v = (nx, ny, nw, nh)
+        (nx, ny, nw, nh)
+      } else {
+        last_op_bounds.v
+      }
+    } else {
+      last_op_bounds.v
+    }
+    let (pill_x, pill_y, pill_w, pill_h_eff) = if trig_pill.alive() {
+      let (nx, ny, nw_raw, nh_raw) = trig_pill.placed_window_now()
+      if nw_raw > 0.0 && nh_raw > 0.0 {
+        last_pill_bounds.v = (nx, ny, nw_raw, nh_raw)
+        (nx, ny, nw_raw, nh_raw)
+      } else {
+        last_pill_bounds.v
+      }
+    } else {
+      last_pill_bounds.v
+    }
+    let safe_pw = dmax(pill_w, 1.0)
+    let safe_ph = dmax(pill_h_eff, 1.0)
+    let core = dmin(safe_pw, safe_ph)
+    let tx_win = ax + aw * 0.5
+    let ty_win = ay + ah * 0.5
+    let tx_mid = clamp(tx_win - pill_x, core * 0.5, dmax(core * 0.5, safe_pw - core * 0.5))
+    let ty_mid = clamp(ty_win - pill_y, core * 0.5, dmax(core * 0.5, safe_ph - core * 0.5))
+    let (morph_pill_y, morph_pill_h) = match trig_direction {
+      Vertical => (ty_win - core * 0.5, core)
+      Horizontal => (pill_y, safe_ph)
+    }
+    LivePillGeom::{
+      pill_x,
+      pill_y,
+      pill_w: safe_pw,
+      pill_h_eff: safe_ph,
+      core,
+      tx_win,
+      ty_win,
+      tx_mid,
+      ty_mid,
+      morph_pill_y,
+      morph_pill_h,
+    }
   }
   let shell_bounds = fn() -> (Double, Double, Double, Double) {
     if v.alive() {
@@ -430,17 +528,25 @@ fn popover_attach_pill_trigger_morph(
     }
     match last_shell_bounds.v {
       Some(b) => b
-      None => (pill_x, morph_pill_y, dmax(pill_w, if width > 0.0 { width } else { 180.0 }), 220.0)
+      None => {
+        let g = live_pill_geom()
+        (g.pill_x, g.morph_pill_y, dmax(g.pill_w, if width > 0.0 { width } else { 180.0 }), 220.0)
+      }
     }
   }
   let morph_memo = PillMorphMemo::new()
+  // Captures the exact interrupted closing rect in window space (t_start, bx_win, by_win, cur_w, cur_h, radius)
+  // on mid-close reopen so multi-button pill groups transition continuously from the visible closing teardrop
+  // even when the panel origin shifts after a trigger rename.
+  let reopen_blend : signals::Ref[Option[(Double, Double, Double, Double, Double, Double)]] = ui::ref_new(None)
   let eval_frame = fn(px_win : Double, py_win : Double, mw : Double, mh : Double, closing : Bool, t : Double) -> LiquidMorphFrame {
-    morph_memo.eval(
-      pill_x,
-      morph_pill_y,
-      pill_w,
-      morph_pill_h,
-      tx_win,
+    let g = live_pill_geom()
+    let f = morph_memo.eval(
+      g.pill_x,
+      g.morph_pill_y,
+      g.pill_w,
+      g.morph_pill_h,
+      g.tx_win,
       px_win,
       py_win,
       mw,
@@ -450,10 +556,47 @@ fn popover_attach_pill_trigger_morph(
       closing,
       t,
     )
+    if !closing {
+      match reopen_blend.v {
+        Some((t0, bx_win, by_win, bw, bh, br)) => {
+          let open_end_s = lm_open_duration_ms / 1000.0
+          let dur = dmin(0.14, dmax(0.05, open_end_s - t0))
+          let dt = dmax(0.0, t - t0)
+          if dt < dur {
+            let u = lm_smoothstep(0.0, dur, dt)
+            let bx = bx_win - px_win
+            let by = by_win - py_win
+            return LiquidMorphFrame::{
+              mx: lm_lerp(bx, f.mx, u),
+              my: lm_lerp(by, f.my, u),
+              cur_w: lm_lerp(bw, f.cur_w, u),
+              cur_h: lm_lerp(bh, f.cur_h, u),
+              radius: lm_lerp(br, f.radius, u),
+              raw_value: f.raw_value,
+              push_dy: f.push_dy,
+              platter_active: true,
+              content_opacity: f.content_opacity,
+              content_blur: f.content_blur,
+              final_dy: f.final_dy,
+              open_anchor_scale: f.open_anchor_scale,
+              blob_a_emerge: f.blob_a_emerge,
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    f
   }
   let eval_trig = fn() -> (Double, Bool, LiquidMorphFrame) {
     let t = t_way.shown(trig_pill)
     let closing = is_closing.get()
+    if op.alive() {
+      let _ = op.laid_size_told()
+    }
+    if trig_pill.alive() {
+      let _ = trig_pill.laid_size_told()
+    }
     let (px_win, py_win, mw, mh) = shell_bounds()
     (t, closing, eval_frame(px_win, py_win, mw, mh, closing, t))
   }
@@ -531,44 +674,45 @@ fn popover_attach_pill_trigger_morph(
         return view::ground_as_laid
       }
       let (t, closing, f) = eval_trig()
+      let g = live_pill_geom()
       match trig_direction {
         Horizontal =>
         if !closing {
           let wp = lm_open_trigger_width(t)
-          let cw = lm_lerp(core, pill_w, wp)
-          let cx = lm_lerp(tx_mid, pill_w * 0.5, wp)
-          let r = dmin(cw, pill_h_eff) * 0.5
-          view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
+          let cw = lm_lerp(g.core, g.pill_w, wp)
+          let cx = lm_lerp(g.tx_mid, g.pill_w * 0.5, wp)
+          let r = dmin(cw, g.pill_h_eff) * 0.5
+          view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
         } else if f.platter_active {
           let wp = lm_delayed_close_width(t)
-          let cw = lm_lerp(core, pill_w, wp)
-          let cx = lm_lerp(tx_mid, pill_w * 0.5, clamp(wp, 0.0, 1.0))
-          let r = dmin(cw, pill_h_eff) * 0.5
-          view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
+          let cw = lm_lerp(g.core, g.pill_w, wp)
+          let cx = lm_lerp(g.tx_mid, g.pill_w * 0.5, clamp(wp, 0.0, 1.0))
+          let r = dmin(cw, g.pill_h_eff) * 0.5
+          view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
         } else {
-          let raw_scale = lm_lerp(core, pill_w, lm_close_trigger_width(t)) / pill_w
-          let cw = pill_w * clamp(raw_scale, 0.90, 1.04)
-          let r = pill_h_eff * 0.5
-          view::GroundShape::{ dx: (pill_w - cw) * 0.5, dy: 0.0, dw: cw - pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
+          let raw_scale = lm_lerp(g.core, g.pill_w, lm_close_trigger_width(t)) / g.pill_w
+          let cw = g.pill_w * clamp(raw_scale, 0.90, 1.04)
+          let r = g.pill_h_eff * 0.5
+          view::GroundShape::{ dx: (g.pill_w - cw) * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
         }
         Vertical =>
         if !closing {
           let wp = lm_open_trigger_width(t)
-          let ch = lm_lerp(core, pill_h_eff, wp)
-          let cy = lm_lerp(ty_mid, pill_h_eff * 0.5, wp)
-          let r = dmin(pill_w, ch) * 0.5
-          view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - pill_h_eff, corners: Some((r, r, r, r)) }
+          let ch = lm_lerp(g.core, g.pill_h_eff, wp)
+          let cy = lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, wp)
+          let r = dmin(g.pill_w, ch) * 0.5
+          view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
         } else if f.platter_active {
           let wp = lm_delayed_close_width(t)
-          let ch = lm_lerp(core, pill_h_eff, wp)
-          let cy = lm_lerp(ty_mid, pill_h_eff * 0.5, clamp(wp, 0.0, 1.0))
-          let r = dmin(pill_w, ch) * 0.5
-          view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - pill_h_eff, corners: Some((r, r, r, r)) }
+          let ch = lm_lerp(g.core, g.pill_h_eff, wp)
+          let cy = lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, clamp(wp, 0.0, 1.0))
+          let r = dmin(g.pill_w, ch) * 0.5
+          view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
         } else {
-          let raw_scale = lm_lerp(core, pill_h_eff, lm_close_trigger_width(t)) / pill_h_eff
-          let ch = pill_h_eff * clamp(raw_scale, 0.90, 1.04)
-          let r = pill_w * 0.5
-          view::GroundShape::{ dx: 0.0, dy: (pill_h_eff - ch) * 0.5, dw: 0.0, dh: ch - pill_h_eff, corners: Some((r, r, r, r)) }
+          let raw_scale = lm_lerp(g.core, g.pill_h_eff, lm_close_trigger_width(t)) / g.pill_h_eff
+          let ch = g.pill_h_eff * clamp(raw_scale, 0.90, 1.04)
+          let r = g.pill_w * 0.5
+          view::GroundShape::{ dx: 0.0, dy: (g.pill_h_eff - ch) * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
         }
       }
     }),
@@ -590,13 +734,17 @@ fn popover_attach_pill_trigger_morph(
   let mut bi = 0
   while bi < bound_children.length() {
     let child = bound_children[bi]
-    let (cx0, cy0, cw0, ch0) = child.placed_window_now()
-    let child_cx_local = cx0 + cw0 * 0.5 - pill_x
-    let child_cx_off = child_cx_local - pill_w * 0.5
-    let child_to_tx = tx_mid - child_cx_local
-    let child_cy_local = cy0 + ch0 * 0.5 - pill_y
-    let child_cy_off = child_cy_local - pill_h_eff * 0.5
-    let child_to_ty = ty_mid - child_cy_local
+    let last_child_bounds : signals::Ref[(Double, Double, Double, Double)] = ui::ref_new(child.placed_window_now())
+    let live_child_bounds = fn() -> (Double, Double, Double, Double) {
+      if child.alive() {
+        let (nx, ny, nw, nh) = child.placed_window_now()
+        if nw > 0.0 && nh > 0.0 {
+          last_child_bounds.v = (nx, ny, nw, nh)
+          return (nx, ny, nw, nh)
+        }
+      }
+      last_child_bounds.v
+    }
     let child_ov_stop = child.morph_overlay(
       alpha=view::Live::By(fn() {
         if ui::reduced_motion() {
@@ -614,6 +762,14 @@ fn popover_attach_pill_trigger_morph(
           return (0.0, 0.0)
         }
         let t = t_way.shown(child)
+        let (cx, cy, cw, ch) = live_child_bounds()
+        let g = live_pill_geom()
+        let child_cx_local = cx + cw * 0.5 - g.pill_x
+        let child_cx_off = child_cx_local - g.pill_w * 0.5
+        let child_to_tx = g.tx_mid - child_cx_local
+        let child_cy_local = cy + ch * 0.5 - g.pill_y
+        let child_cy_off = child_cy_local - g.pill_h_eff * 0.5
+        let child_to_ty = g.ty_mid - child_cy_local
         match trig_direction {
           Horizontal =>
           if !is_closing.get() {
@@ -621,8 +777,8 @@ fn popover_attach_pill_trigger_morph(
             (child_to_tx * (1.0 - wp) * 0.45, 0.0)
           } else {
             let w_prog = clamp(lm_delayed_close_width(t), 0.0, 1.0)
-            let blob_a_w = lm_lerp(core, pill_w, w_prog)
-            (-child_cx_off * (1.0 - clamp(blob_a_w / pill_w, 0.5, 1.0)), 0.0)
+            let blob_a_w = lm_lerp(g.core, g.pill_w, w_prog)
+            (-child_cx_off * (1.0 - clamp(blob_a_w / g.pill_w, 0.5, 1.0)), 0.0)
           }
           Vertical =>
           if !is_closing.get() {
@@ -630,8 +786,8 @@ fn popover_attach_pill_trigger_morph(
             (0.0, child_to_ty * (1.0 - wp) * 0.45)
           } else {
             let h_prog = clamp(lm_delayed_close_width(t), 0.0, 1.0)
-            let blob_a_h = lm_lerp(core, pill_h_eff, h_prog)
-            (0.0, -child_cy_off * (1.0 - clamp(blob_a_h / pill_h_eff, 0.5, 1.0)))
+            let blob_a_h = lm_lerp(g.core, g.pill_h_eff, h_prog)
+            (0.0, -child_cy_off * (1.0 - clamp(blob_a_h / g.pill_h_eff, 0.5, 1.0)))
           }
         }
       }),
@@ -677,6 +833,7 @@ fn popover_attach_pill_trigger_morph(
     if trig.morph_owner != my_owner || superseded.untracked() {
       return
     }
+    reopen_blend.v = None
     is_closing.set(true)
     if trig.pill.alive() {
       let (sp, _) = trig.fx.untracked()
@@ -727,32 +884,138 @@ fn popover_attach_pill_trigger_morph(
         )
       }
     } else {
-      t_way.go_from(
-        v,
-        0.0,
-        lm_open_duration_ms / 1000.0,
-        motion::tween(lm_open_duration_ms, ease=ui::Ease::Linear),
-      )
+      let cause = v.cause_at()
+      let open_end_s = lm_open_duration_ms / 1000.0
+      let was_closing = is_closing.untracked()
+      let had_leave = layer_leave_end.v > 0.0
+      let t_cur = t_way.value_at(cause)
+      let interrupted_rect : Option[(Double, Double, Double, Double, Double)] = if was_closing {
+        let (px_w, py_w, sw, sh) = shell_bounds()
+        if sw > 0.0 && sh > 0.0 {
+          let f0 = eval_frame(px_w, py_w, sw, sh, true, t_cur)
+          if f0.platter_active {
+            Some((px_w + f0.mx, py_w + f0.my, f0.cur_w, f0.cur_h, f0.radius))
+          } else {
+            None
+          }
+        } else {
+          None
+        }
+      } else {
+        None
+      }
+      match cancel_close_delay.v {
+        Some(c) => {
+          cancel_close_delay.v = None
+          c()
+        }
+        None => ()
+      }
+      match cancel_restore.v {
+        Some(c) => {
+          cancel_restore.v = None
+          c()
+        }
+        None => ()
+      }
+      layer_leave_end.v = 0.0
+      is_closing.set(false)
+      if trig.pill.alive() {
+        let (sp, _) = trig.fx.untracked()
+        trig.fx.set((sp, pill_layer))
+      }
+      let t_start = if was_closing {
+        let raw_close = clamp(lm_close_progress(t_cur), 0.0, 1.0)
+        if raw_close <= 0.001 {
+          0.0
+        } else if raw_close >= lm_open_progress(open_end_s) {
+          open_end_s
+        } else {
+          let mut lo = 0.0
+          let mut hi = open_end_s
+          let mut k = 0
+          while k < 18 {
+            let mid = (lo + hi) * 0.5
+            if lm_open_progress(mid) < raw_close {
+              lo = mid
+            } else {
+              hi = mid
+            }
+            k += 1
+          }
+          (lo + hi) * 0.5
+        }
+      } else if had_leave {
+        clamp(t_cur, 0.0, open_end_s)
+      } else {
+        0.0
+      }
+      reopen_blend.v = match interrupted_rect {
+        Some((bx_win, by_win, bw, bh, br)) => Some((t_start, bx_win, by_win, bw, bh, br))
+        None => if had_leave { reopen_blend.v } else { None }
+      }
+      if t_start >= open_end_s - 0.001 {
+        t_way.put(open_end_s)
+      } else {
+        let remain_ms = dmax(1.0, (open_end_s - t_start) * 1000.0)
+        t_way.go_from(
+          v,
+          t_start,
+          open_end_s,
+          motion::tween(remain_ms, ease=ui::Ease::Linear),
+        )
+      }
     }
   })
-  let eff_offset = match side {
-    Bottom => -(ah + trig.pad)
-    Top => -(ah + trig.pad)
-    Left => -(aw + trig.pad)
-    Right => -(aw + trig.pad)
-  }
   let eff_along_offset = match along {
     End => trig.pad
     Start => -trig.pad
     Middle => 0.0
   }
+  let beside_offset_for = fn(aw : Double, ah : Double) -> Double {
+    match side {
+      Bottom => -(ah + trig.pad)
+      Top => -(ah + trig.pad)
+      Left => -(aw + trig.pad)
+      Right => -(aw + trig.pad)
+    }
+  }
+  let last_beside_offset = fref(beside_offset_for(aw0, ah0))
   let _ = v.beside(
     op.id(),
     side=side,
     along=along,
-    offset=eff_offset,
+    offset=last_beside_offset.v,
     along_offset=eff_along_offset,
     padding=ovl_float_pad,
+  )
+  v.reacts(
+    fn() {
+      if op.alive() {
+        op.laid_size_told()
+      } else {
+        None
+      }
+    },
+    fn(sz : Option[(Double, Double)]) -> Unit {
+      match sz {
+        Some((aw, ah)) if aw > 0.0 && ah > 0.0 => {
+          let next_offset = beside_offset_for(aw, ah)
+          if (next_offset - last_beside_offset.v).abs() > 0.001 {
+            last_beside_offset.v = next_offset
+            let _ = v.beside(
+              op.id(),
+              side=side,
+              along=along,
+              offset=next_offset,
+              along_offset=eff_along_offset,
+              padding=ovl_float_pad,
+            )
+          }
+        }
+        _ => ()
+      }
+    },
   )
   if width > 0.0 {
     let _ = v.width(view::Live::Is(Some(width)))
@@ -825,6 +1088,7 @@ fn popover_attach_pill_trigger_morph(
     .moved_by(
       fn(_t : Double, _w : Double, _h : Double) -> (Double, Double) { (0.0, 0.0) },
       fn(_w : Double, _h : Double) -> Double {
+        let _ = is_closing.get()
         if superseded.get() {
           0.0
         } else if layer_leave_end.v > 0.0 {

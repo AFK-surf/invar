@@ -1077,3 +1077,971 @@ test "lg_trigger_face_preserves_caller_live_alpha_and_morph_overlay_slots_compos
   t2.dispose()
   debug_assert((a_restored - 1.0).abs() < 0.001, "cleaning up B must restore base alpha 1.0, got \{a_restored}")
 }
+
+test "lg_popover_live_anchor_tracks_trigger_rename_and_reflow_on_close" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic("lg_popover_live_anchor: " + msg)
+    }
+  }
+
+  // Case A: Long -> short rename inside a right-aligned header shifts BOTH trigger width and X center.
+  // Closing morph must target the NEW trigger geometry (no stale center bounce, no negative ground_drawn width).
+  let open_a = signals::signal(false)
+  let title_a = signals::signal("Very Long Workspace Title")
+  let pill_ref_a : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let ta = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(hdr : view::View) -> Unit {
+      let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      let tr = liquid_popover_button_node(
+        hdr,
+        host,
+        fn() { open_a.get() },
+        fn(v : Bool) -> Unit { open_a.set(v) },
+        fn() { title_a.get() },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(w : view::View) -> Unit {
+            let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Workspace options"))
+          })
+        },
+        content_label=fn() { "WsMenuA" },
+        placement=headless::Placement::BelowEnd,
+        width=200.0,
+      )
+      pill_ref_a.v = Some(tr)
+    })
+  })
+  ta.run_for(300.0)
+  let tr_a = match pill_ref_a.v { Some(v) => v; None => { check(false, "tr_a missing"); ta.dispose(); return } }
+  let (old_ax, _, old_aw, _) = tr_a.placed_window_now()
+  let old_cx = old_ax + old_aw * 0.5
+  open_a.set(true)
+  ta.run_for(450.0)
+  // Simulate picking a menu item that renames the trigger button to a much shorter label AND closes the menu
+  title_a.set("HQ")
+  open_a.set(false)
+  ta.frame(ms=16.0)
+  let (new_ax, new_ay, new_aw, _) = tr_a.placed_window_now()
+  let new_cx = new_ax + new_aw * 0.5
+  check(old_aw - new_aw > 80.0, "rename must substantially shrink trigger width (\{old_aw} -> \{new_aw})")
+  check((new_cx - old_cx).abs() > 35.0, "right-aligned shrink must shift trigger center (\{old_cx} -> \{new_cx})")
+
+  // Sample across close morph: trigger drawn width must NEVER go negative or exceed reasonable bounds,
+  // and near end of close the closing glass shell center must converge toward new_cx, NOT old_cx.
+  let tree_a = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree_a"); ta.dispose(); return } }
+  let mut min_trig_drawn_w = 1.0e9
+  let mut close_shell_cx = -1.0
+  let mut step = 0
+  while step < 18 {
+    ta.frame(ms=16.0)
+    let sh_t = tree_a.ground_drawn_of(tr_a.id())
+    let (_, _, cur_tw, _) = tr_a.placed_window_now()
+    let drawn_tw = cur_tw + sh_t.dw
+    if drawn_tw < min_trig_drawn_w {
+      min_trig_drawn_w = drawn_tw
+    }
+    if step == 10 {
+      // Find the closing popover glass shell (distinct from the trigger pill itself)
+      for g in ta.drawn_glass() {
+        if (g.1 - new_ay).abs() > 2.0 || (g.2 - new_aw).abs() > 2.0 {
+          close_shell_cx = g.0 + g.2 * 0.5
+        }
+      }
+    }
+    step += 1
+  }
+  check(min_trig_drawn_w > 12.0, "trigger pill drawn width must stay strictly positive during shrink-close (min=\{min_trig_drawn_w})")
+  check(close_shell_cx > 0.0, "closing shell glass must still be measurable mid-close")
+  let dist_new = (close_shell_cx - new_cx).abs()
+  let dist_old = (close_shell_cx - old_cx).abs()
+  check(dist_new < dist_old && dist_new < 25.0, "closing morph center \{close_shell_cx} must converge to NEW center \{new_cx} (dist=\{dist_new}), not OLD \{old_cx} (dist=\{dist_old})")
+  ta.run_for(900.0)
+  let (_, _, rest_w, _) = tr_a.placed_window_now()
+  let rest_sh = tree_a.ground_drawn_of(tr_a.id())
+  check((rest_w - new_aw).abs() < 0.5 && rest_sh.dw.abs() < 0.5 && rest_sh.dx.abs() < 0.5, "settled trigger pill must match new width with zero residual morph offset (w=\{rest_w}, dw=\{rest_sh.dw}, dx=\{rest_sh.dx})")
+  ta.dispose()
+
+  // Case A2: Pill-group shrink (long -> short) exercises popover_attach_pill_trigger_morph live shrink path.
+  let open_a2 = signals::signal(false)
+  let title_a2 = signals::signal("Very Long Organization Workspace")
+  let pill_ref_a2 : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let ta2 = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(hdr : view::View) -> Unit {
+      let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      let grp = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { open_a2.get() },
+          fn(v : Bool) -> Unit { open_a2.set(v) },
+          fn() { title_a2.get() },
+          fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+            let _ = btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            let _ = btn.words(view::Live::By(fn() { title_a2.get() }), look=words_at(14.0))
+            bind_pill_press(btn)
+          },
+          fn() { "WsMenuA2" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Pill group shrink menu"))
+            })
+          },
+          placement=headless::Placement::BelowEnd,
+          width=200.0,
+        )
+      })
+      pill_ref_a2.v = Some(grp)
+    })
+  })
+  ta2.run_for(300.0)
+  let grp_a2 = match pill_ref_a2.v { Some(v) => v; None => { check(false, "grp_a2"); ta2.dispose(); return } }
+  let (old_g2x, _, old_g2w, _) = grp_a2.placed_window_now()
+  let old_g2cx = old_g2x + old_g2w * 0.5
+  open_a2.set(true)
+  ta2.run_for(450.0)
+  title_a2.set("HQ")
+  open_a2.set(false)
+  ta2.frame(ms=16.0)
+  let (new_g2x, _, new_g2w, _) = grp_a2.placed_window_now()
+  let new_g2cx = new_g2x + new_g2w * 0.5
+  check(old_g2w - new_g2w > 80.0, "pill group shrink must substantially narrow pill (\{old_g2w} -> \{new_g2w})")
+  let tree_a2 = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree_a2"); ta2.dispose(); return } }
+  let mut min_g2_drawn_w = 1.0e9
+  let mut close_a2_cx = -1.0
+  let mut step_a2 = 0
+  while step_a2 < 18 {
+    ta2.frame(ms=16.0)
+    let sh_g = tree_a2.ground_drawn_of(grp_a2.id())
+    let (_, _, cur_gw, _) = grp_a2.placed_window_now()
+    let drawn_gw = cur_gw + sh_g.dw
+    if drawn_gw < min_g2_drawn_w {
+      min_g2_drawn_w = drawn_gw
+    }
+    if step_a2 == 13 {
+      match ta2.drawn_by_name("WsMenuA2", role=view::Role::Dialog) {
+        Some(dlg) => {
+          let sh_d = tree_a2.ground_drawn_of(dlg.id)
+          close_a2_cx = dlg.x + sh_d.dx + (dlg.w + sh_d.dw) * 0.5
+        }
+        None => ()
+      }
+    }
+    step_a2 += 1
+  }
+  check(min_g2_drawn_w > 12.0, "pill group drawn width must stay strictly positive during shrink-close (min=\{min_g2_drawn_w})")
+  check(close_a2_cx > 0.0, "pill group closing dialog must be measurable mid-close")
+  let d2_new = (close_a2_cx - new_g2cx).abs()
+  let d2_old = (close_a2_cx - old_g2cx).abs()
+  check(d2_new < d2_old && d2_new < 20.0, "pill group shrink-close center \{close_a2_cx} must converge to NEW \{new_g2cx} (dist=\{d2_new}), not OLD \{old_g2cx} (dist=\{d2_old})")
+  ta2.run_for(900.0)
+  let end_sh_a2 = tree_a2.ground_drawn_of(grp_a2.id())
+  check(end_sh_a2.dw.abs() < 0.5 && end_sh_a2.dx.abs() < 0.5, "settled pill group must have zero residual morph offset")
+  ta2.dispose()
+
+  // Case B: Short -> long rename inside a multi-button BarPillGroup (trig.pill != op, sibling bound_children).
+  let open_b = signals::signal(false)
+  let title_b = signals::signal("Go")
+  let pill_ref_b : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let sib_ref_b : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tb = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(hdr : view::View) -> Unit {
+      let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      let grp = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
+        let sib = pg.box(fn(sb : view::View) -> Unit {
+          let _ = sb.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0))).words(view::Live::Is("S"))
+          bind_pill_press(sb)
+        })
+        sib_ref_b.v = Some(sib)
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { open_b.get() },
+          fn(v : Bool) -> Unit { open_b.set(v) },
+          fn() { title_b.get() },
+          fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+            let _ = btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            let _ = btn.words(view::Live::By(fn() { title_b.get() }), look=words_at(14.0))
+            bind_pill_press(btn)
+          },
+          fn() { "WsMenuB" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Group menu"))
+            })
+          },
+          placement=headless::Placement::BelowEnd,
+          width=200.0,
+        )
+      })
+      pill_ref_b.v = Some(grp)
+    })
+  })
+  tb.run_for(300.0)
+  let grp_b = match pill_ref_b.v { Some(v) => v; None => { check(false, "grp_b"); tb.dispose(); return } }
+  let sib_b = match sib_ref_b.v { Some(v) => v; None => { check(false, "sib_b"); tb.dispose(); return } }
+  let (old_gx, _, old_gw, _) = grp_b.placed_window_now()
+  let old_gcx = old_gx + old_gw * 0.5
+  open_b.set(true)
+  tb.run_for(450.0)
+  title_b.set("Extended Organization Workspace")
+  open_b.set(false)
+  tb.frame(ms=16.0)
+  let (new_gx, _, new_gw, _) = grp_b.placed_window_now()
+  let new_gcx = new_gx + new_gw * 0.5
+  check(new_gw - old_gw > 80.0, "group trigger rename must expand group pill width (\{old_gw} -> \{new_gw})")
+  let tree_b = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree_b"); tb.dispose(); return } }
+  let mut close_b_cx = -1.0
+  let mut step_b = 0
+  while step_b < 18 {
+    tb.frame(ms=16.0)
+    if step_b == 13 {
+      match tb.drawn_by_name("WsMenuB", role=view::Role::Dialog) {
+        Some(dlg) => {
+          let sh_d = tree_b.ground_drawn_of(dlg.id)
+          close_b_cx = dlg.x + sh_d.dx + (dlg.w + sh_d.dw) * 0.5
+        }
+        None => ()
+      }
+    }
+    step_b += 1
+  }
+  check(close_b_cx > 0.0, "group closing dialog must be measurable mid-close")
+  let dist_b_new = (close_b_cx - new_gcx).abs()
+  let dist_b_old = (close_b_cx - old_gcx).abs()
+  check(dist_b_new < dist_b_old && dist_b_new < 20.0, "group closing morph center \{close_b_cx} must converge to NEW group center \{new_gcx} (dist=\{dist_b_new}), not OLD \{old_gcx} (dist=\{dist_b_old})")
+  tb.run_for(900.0)
+  let (_, _, end_gw, _) = grp_b.placed_window_now()
+  let end_sh = tree_b.ground_drawn_of(grp_b.id())
+  let (sib_wx, sib_wy, _, _) = sib_b.placed_window_now()
+  let mut sib_drawn_ok = false
+  for d in tb.drawn() {
+    if d.id == sib_b.id() {
+      sib_drawn_ok = (d.x - sib_wx).abs() < 0.5 && (d.y - sib_wy).abs() < 0.5
+    }
+  }
+  check((end_gw - new_gw).abs() < 0.5 && end_sh.dw.abs() < 0.5 && sib_drawn_ok, "settled group & sibling must have exact new width and zero residual offset")
+  tb.dispose()
+
+  // Case C: Trigger unmounted mid-close falls back safely to last valid geometry without panic or NaN.
+  let open_c = signals::signal(false)
+  let show_trig_c = signals::signal(true)
+  let tc = lg_case(fn(host : view::View) -> Unit {
+    host.show(fn() { show_trig_c.get() }, fn(slot : view::View) -> Unit {
+      let _ = liquid_popover_button_node(
+        slot,
+        host,
+        fn() { open_c.get() },
+        fn(v : Bool) -> Unit { open_c.set(v) },
+        fn() { "Transient" },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(w : view::View) -> Unit {
+            let _ = w.height(view::Live::Is(Some(90.0))).words(view::Live::Is("Body"))
+          })
+        },
+        content_label=fn() { "WsMenuC" },
+        width=180.0,
+      )
+    })
+  })
+  tc.run_for(250.0)
+  open_c.set(true)
+  tc.run_for(400.0)
+  open_c.set(false)
+  tc.frame(ms=16.0)
+  show_trig_c.set(false)
+  tc.run_for(900.0)
+  tc.dispose()
+}
+
+test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
+  // 1. Standalone right-aligned liquid_menu_node: clicking item renames trigger long -> short;
+  //    visible trigger_face copy must match live trigger width/x on every bridging frame.
+  let open_m = signals::signal(false)
+  let title_m = signals::signal("Very Long Workspace Title")
+  let opener_m : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let copy_m : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tm = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(h : view::View) -> Unit {
+      let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+      opener_m.v = Some(
+        liquid_menu_node(
+          h,
+          host,
+          fn() { open_m.get() },
+          fn(v : Bool) -> Unit { open_m.set(v) },
+          fn() { title_m.get() },
+          fn(b : view::View, _d : headless::Disclosure) -> Unit {
+            let _ = b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            let _ = b.words(view::Live::By(fn() { title_m.get() }), look=words_at(14.0))
+          },
+          fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_m.set("HQ") })] },
+          placement=headless::Placement::BelowEnd,
+          trigger_face=fn(b : view::View) -> Unit {
+            copy_m.v = Some(b)
+            let _ = b.words(view::Live::By(fn() { title_m.get() }), look=words_at(14.0))
+          },
+        ),
+      )
+    })
+  })
+  tm.run_for(300.0)
+  open_m.set(true)
+  tm.run_for(450.0)
+  let op_m = match opener_m.v { Some(v) => v; None => { check(false, "missing opener_m"); tm.dispose(); return } }
+  let cp_m = match copy_m.v { Some(v) => v; None => { check(false, "missing copy_m"); tm.dispose(); return } }
+  let (_, _, bw_m, _) = op_m.placed_window_now()
+  tm.click(view::Role::MenuItem, label="HQ")
+  let tree_m = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_m"); tm.dispose(); return } }
+  let mut saw_visible_m = false
+  let mut i_m = 0
+  while i_m < 32 {
+    tm.frame(ms=8.0)
+    let (x, _, w, _) = op_m.placed_window_now()
+    let (cx, _, cw, _) = cp_m.placed_window_now()
+    match tree_m.drawn_of(cp_m.id()) {
+      Some(d) if d.alpha > 0.95 => {
+        saw_visible_m = true
+        check(
+          (cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0,
+          "standalone menu trigger_face at \{(i_m + 1) * 8}ms must match live trigger (old=\{bw_m}, trigger=\{x}/\{w}, copy=\{cx}/\{cw})",
+        )
+      }
+      _ => ()
+    }
+    i_m += 1
+  }
+  check(saw_visible_m && title_m.get() == "HQ" && !open_m.get(), "standalone menu selection and bridging handoff must both run")
+  tm.dispose()
+
+  // 2. Left-aligned toolbar with BelowEnd (inset 0 / 260) and BelowCenter (inset 260):
+  //    leaving panel holds its last beside position while trigger shrinks on its left edge,
+  //    so trigger_face must map live trigger window coordinates into panel-local coordinates.
+  let check_left_aligned = fn(inset : Double, placement : headless::Placement) -> Unit {
+    let open_l = signals::signal(false)
+    let title_l = signals::signal("Very Long Workspace Title")
+    let opener_l : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let copy_l : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let tl = lg_case(fn(host : view::View) -> Unit {
+      let _ = host.box(fn(h : view::View) -> Unit {
+        let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(720.0))).padding(view::Live::Is((inset, 0.0, 0.0, 0.0))).lies_along(view::Live::Is(view::Lies::Start))
+        opener_l.v = Some(
+          liquid_menu_node(
+            h,
+            host,
+            fn() { open_l.get() },
+            fn(v : Bool) -> Unit { open_l.set(v) },
+            fn() { title_l.get() },
+            fn(b : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              let _ = b.words(view::Live::By(fn() { title_l.get() }), look=words_at(14.0))
+            },
+            fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_l.set("HQ") })] },
+            placement=placement,
+            trigger_face=fn(b : view::View) -> Unit {
+              copy_l.v = Some(b)
+              let _ = b.words(view::Live::By(fn() { title_l.get() }), look=words_at(14.0))
+            },
+          ),
+        )
+      })
+    })
+    tl.run_for(300.0)
+    open_l.set(true)
+    tl.run_for(450.0)
+    let op_l = match opener_l.v { Some(v) => v; None => { check(false, "missing opener_l"); tl.dispose(); return } }
+    let cp_l = match copy_l.v { Some(v) => v; None => { check(false, "missing copy_l"); tl.dispose(); return } }
+    let (_, _, bw_l, _) = op_l.placed_window_now()
+    tl.click(view::Role::MenuItem, label="HQ")
+    let tree_l = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_l"); tl.dispose(); return } }
+    let mut saw_visible_l = false
+    let mut i_l = 0
+    while i_l < 32 {
+      tl.frame(ms=8.0)
+      let (x, _, w, _) = op_l.placed_window_now()
+      let (cx, _, cw, _) = cp_l.placed_window_now()
+      match tree_l.drawn_of(cp_l.id()) {
+        Some(d) if d.alpha > 0.95 && w < bw_l - 40.0 => {
+          saw_visible_l = true
+          check(
+            (cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0,
+            "left-aligned menu copy at inset=\{inset} \{(i_l + 1) * 8}ms must match trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})",
+          )
+        }
+        _ => ()
+      }
+      i_l += 1
+    }
+    check(saw_visible_l && title_l.get() == "HQ" && !open_l.get(), "left-aligned menu handoff must run")
+    tl.dispose()
+  }
+  check_left_aligned(0.0, headless::Placement::BelowEnd)
+  check_left_aligned(260.0, headless::Placement::BelowEnd)
+  check_left_aligned(260.0, headless::Placement::BelowCenter)
+
+  // 3. BarPillGroup menu with sibling button: long -> short rename updates visible trigger_face.
+  let open_g = signals::signal(false)
+  let title_g = signals::signal("Very Long Workspace Title")
+  let opener_g : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let copy_g : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tg = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(h : view::View) -> Unit {
+      let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+      let _ = liquid_bar_pill_group_node(h, fn(pg : view::View) -> Unit {
+        let _ = pg.box(fn(sib : view::View) -> Unit {
+          let _ = sib.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(30.0))).words(view::Live::Is("S"))
+        })
+        opener_g.v = Some(
+          liquid_menu_node(
+            pg,
+            host,
+            fn() { open_g.get() },
+            fn(v : Bool) -> Unit { open_g.set(v) },
+            fn() { title_g.get() },
+            fn(b : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              let _ = b.words(view::Live::By(fn() { title_g.get() }), look=words_at(14.0))
+            },
+            fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_g.set("HQ") })] },
+            placement=headless::Placement::BelowEnd,
+            trigger_face=fn(b : view::View) -> Unit {
+              copy_g.v = Some(b)
+              let _ = b.words(view::Live::By(fn() { title_g.get() }), look=words_at(14.0))
+            },
+          ),
+        )
+      })
+    })
+  })
+  tg.run_for(300.0)
+  open_g.set(true)
+  tg.run_for(450.0)
+  let op_g = match opener_g.v { Some(v) => v; None => { check(false, "missing opener_g"); tg.dispose(); return } }
+  let cp_g = match copy_g.v { Some(v) => v; None => { check(false, "missing copy_g"); tg.dispose(); return } }
+  tg.click(view::Role::MenuItem, label="HQ")
+  let tree_g = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_g"); tg.dispose(); return } }
+  let mut saw_visible_g = false
+  let mut i_g = 0
+  while i_g < 32 {
+    tg.frame(ms=8.0)
+    let (x, _, w, _) = op_g.placed_window_now()
+    let (cx, _, cw, _) = cp_g.placed_window_now()
+    match tree_g.drawn_of(cp_g.id()) {
+      Some(d) if d.alpha > 0.95 => {
+        saw_visible_g = true
+        check(
+          (cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0,
+          "BarPillGroup menu trigger_face at \{(i_g + 1) * 8}ms must match live trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})",
+        )
+      }
+      _ => ()
+    }
+    i_g += 1
+  }
+  check(saw_visible_g && title_g.get() == "HQ" && !open_g.get(), "BarPillGroup menu selection and bridging handoff must both run")
+  tg.dispose()
+
+  // 4. Standalone popover short -> long rename with a single 32ms frame jump must match in the same frame.
+  let open_p = signals::signal(false)
+  let title_p = signals::signal("Go")
+  let opener_p : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let copy_p : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tp = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(h : view::View) -> Unit {
+      let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+      opener_p.v = Some(
+        liquid_popover_node(
+          h,
+          host,
+          fn() { open_p.get() },
+          fn(v : Bool) -> Unit { open_p.set(v) },
+          fn() { title_p.get() },
+          fn(b : view::View, _d : headless::Disclosure) -> Unit {
+            let _ = b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            let _ = b.words(view::Live::By(fn() { title_p.get() }), look=words_at(14.0))
+          },
+          fn() { "Popover" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(100.0))).words(view::Live::Is("body"))
+            })
+          },
+          placement=headless::Placement::BelowEnd,
+          trigger_face=fn(b : view::View) -> Unit {
+            copy_p.v = Some(b)
+            let _ = b.words(view::Live::By(fn() { title_p.get() }), look=words_at(14.0))
+          },
+        ),
+      )
+    })
+  })
+  tp.run_for(300.0)
+  open_p.set(true)
+  tp.run_for(450.0)
+  let op_p = match opener_p.v { Some(v) => v; None => { check(false, "missing opener_p"); tp.dispose(); return } }
+  let cp_p = match copy_p.v { Some(v) => v; None => { check(false, "missing copy_p"); tp.dispose(); return } }
+  let (_, _, bw_p, _) = op_p.placed_window_now()
+  title_p.set("Very Long Workspace Title")
+  open_p.set(false)
+  tp.frame(ms=32.0)
+  let tree_p = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_p"); tp.dispose(); return } }
+  let (x1, _, w1, _) = op_p.placed_window_now()
+  let (cx1, _, cw1, _) = cp_p.placed_window_now()
+  check(w1 > bw_p + 40.0, "popover trigger must expand (\{bw_p} -> \{w1})")
+  match tree_p.drawn_of(cp_p.id()) {
+    Some(d) if d.alpha > 0.95 => {
+      check((cw1 - w1).abs() <= 1.0 && (cx1 - x1).abs() <= 1.0, "same-frame 32ms jump trigger_face must match (trigger=\{x1}/\{w1}, copy=\{cx1}/\{cw1})")
+    }
+    _ => ()
+  }
+  let mut i_p = 0
+  while i_p < 20 {
+    tp.frame(ms=8.0)
+    let (x, _, w, _) = op_p.placed_window_now()
+    let (cx, _, cw, _) = cp_p.placed_window_now()
+    match tree_p.drawn_of(cp_p.id()) {
+      Some(d) if d.alpha > 0.95 => {
+        check((cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0, "popover trigger_face must match live trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})")
+      }
+      _ => ()
+    }
+    i_p += 1
+  }
+  tp.dispose()
+}
+
+test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
+  // 1. Interrupted reopen mid-close (both after close started and during settle_delay_ms) must
+  //    cancel pending close/restore timers, continue smoothly without flashing to a tiny pill,
+  //    restore full alpha=1, and still close cleanly afterward.
+  let run_reopen = fn(close_wait_ms : Double, open_wait_ms : Double, shrink_sib : Bool) -> Unit {
+    let opened = signals::signal(false)
+    let sibling_h = signals::signal(140.0)
+    let tr_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(
+        host,
+        fn(pg : view::View) -> Unit {
+          let _ = pg.box(fn(sib : view::View) -> Unit {
+            let _ = sib.width(view::Live::Is(Some(30.0))).height(view::Live::By(fn() { Some(sibling_h.get()) }))
+          })
+          let op = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(b : Bool) -> Unit { opened.set(b) },
+            fn() { "V" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+              bind_pill_press(tr)
+            },
+            fn() { "VertReopen" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+              })
+            },
+            placement=headless::Placement::RightEnd,
+            width=150.0,
+          )
+          tr_ref.v = Some(op)
+        },
+        direction=PillDirection::Vertical,
+      )
+    })
+    t.run_for(300.0)
+    let op = match tr_ref.v { Some(v) => v; None => { check(false, "missing op"); t.dispose(); return } }
+    let (_, old_y, _, _) = op.placed_window_now()
+    opened.set(true)
+    t.run_for(open_wait_ms)
+    if shrink_sib {
+      sibling_h.set(32.0)
+    }
+    opened.set(false)
+    t.run_for(close_wait_ms)
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree"); t.dispose(); return } }
+    let pre = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let pre_sh = tree.ground_drawn_of(pre.id)
+    let pre_w = pre.w + pre_sh.dw
+    let pre_h = pre.h + pre_sh.dh
+    if shrink_sib {
+      let (_, y, _, h) = op.placed_window_now()
+      let cy = pre.y + pre_sh.dy + pre_h * 0.5
+      check(old_y - y > 80.0 && (cy - y - h * 0.5).abs() <= 20.0, "vertical close must track new trigger Y")
+    }
+    opened.set(true)
+    t.frame(ms=1.0)
+    let next1 = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let next1_sh = tree.ground_drawn_of(next1.id)
+    let next1_w = next1.w + next1_sh.dw
+    let next1_h = next1.h + next1_sh.dh
+    check(
+      pre_w - next1_w <= 45.0 && pre_h - next1_h <= 45.0 && next1.alpha >= 0.1,
+      "reopen +1ms must not flash down to tiny pill (before=\{pre_w}x\{pre_h}, next=\{next1_w}x\{next1_h}, alpha=\{next1.alpha})",
+    )
+    t.frame(ms=16.0)
+    let next16 = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let next16_sh = tree.ground_drawn_of(next16.id)
+    let next16_w = next16.w + next16_sh.dw
+    let next16_h = next16.h + next16_sh.dh
+    check(
+      pre_w - next16_w <= 45.0 && pre_h - next16_h <= 45.0 && next16.alpha >= 0.1,
+      "reopen +16ms must stay continuous (before=\{pre_w}x\{pre_h}, next=\{next16_w}x\{next16_h}, alpha=\{next16.alpha})",
+    )
+    t.run_for(700.0)
+    let mut visible = 0
+    for item in t.drawn() {
+      if tree.said_label(item.id) == "VertReopen" && item.alpha > 0.99 {
+        visible += 1
+      }
+    }
+    let r = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let rs = tree.ground_drawn_of(r.id)
+    check(
+      visible == 1 && r.alpha > 0.99 && rs.dx.abs() <= 0.1 && rs.dy.abs() <= 0.1 && rs.dw.abs() <= 0.1 && rs.dh.abs() <= 0.1,
+      "reopened panel must settle fully visible with zero morph delta (visible=\{visible}, alpha=\{r.alpha}, dx=\{rs.dx}, dy=\{rs.dy}, dw=\{rs.dw}, dh=\{rs.dh})",
+    )
+    opened.set(false)
+    t.run_for(950.0)
+    check(t.drawn_by_name("VertReopen", role=view::Role::Dialog).is_none(), "panel must unmount cleanly after second close")
+    t.dispose()
+  }
+  run_reopen(48.0, 480.0, false)
+  run_reopen(224.0, 480.0, true)
+  run_reopen(224.0, 480.0, false)
+  run_reopen(48.0, 96.0, false)
+
+  // 2. Single-axis zero-width pill collapse mid-close must retain last valid 2D rect.
+  let sim_collapse = fn(collapse : Bool) -> Double {
+    let opened = signals::signal(false)
+    let group_width = signals::signal(200.0)
+    let gref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = host.box(fn(h : view::View) -> Unit {
+        let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+        let g = liquid_pill_group_node(
+          h,
+          fn(pg : view::View) -> Unit {
+            let _ = liquid_popover_node(
+              pg,
+              host,
+              fn() { opened.get() },
+              fn(b : Bool) -> Unit { opened.set(b) },
+              fn() { "Op" },
+              fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+                let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+                bind_pill_press(tr)
+              },
+              fn() { "CollapsePanel" },
+              fn(c : view::View) -> Unit {
+                let _ = c.box(fn(w : view::View) -> Unit {
+                  let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("body"))
+                })
+              },
+              placement=headless::Placement::BelowEnd,
+              width=180.0,
+            )
+          },
+          pad=0.0,
+        )
+        gref.v = Some(g.width(view::Live::By(fn() { Some(group_width.get()) })))
+      })
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(450.0)
+    opened.set(false)
+    t.run_for(128.0)
+    if collapse {
+      group_width.set(0.0)
+    }
+    t.run_for(96.0)
+    let panel = require_drawn(t, "CollapsePanel", view::Role::Dialog)
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree"); t.dispose(); return 0.0 } }
+    let sh = tree.ground_drawn_of(panel.id)
+    let cx = panel.x + sh.dx + (panel.w + sh.dw) * 0.5
+    t.dispose()
+    cx
+  }
+  let ctrl_cx = sim_collapse(false)
+  let zero_cx = sim_collapse(true)
+  check((zero_cx - ctrl_cx).abs() <= 12.0, "single-axis 0x40 pill collapse must retain last valid rect (ctrl=\{ctrl_cx}, zero=\{zero_cx})")
+
+  // 3. RightStart pill popover whose trigger widens while open must match fresh mount x.
+  let sim_right = fn(initial_w : Double) -> Double {
+    let opened = signals::signal(false)
+    let size = signals::signal(initial_w)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened.get() },
+          fn(b : Bool) -> Unit { opened.set(b) },
+          fn() { "Trigger" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            let _ = tr.width(view::Live::By(fn() { Some(size.get()) })).height(view::Live::Is(Some(32.0)))
+            bind_pill_press(tr)
+          },
+          fn() { "RightPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+            })
+          },
+          placement=headless::Placement::RightStart,
+          width=150.0,
+        )
+      })
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(500.0)
+    size.set(144.0)
+    t.run_for(500.0)
+    let d = require_drawn(t, "RightPanel", view::Role::Dialog)
+    t.dispose()
+    d.x
+  }
+  let reflow_x = sim_right(44.0)
+  let fresh_x = sim_right(144.0)
+  check((reflow_x - fresh_x).abs() <= 0.5, "RightStart reflowed x=\{reflow_x} must match fresh mount x=\{fresh_x}")
+
+  // 4. All four auto-flips (Above->Bottom, Below->Top, Left->Right, Right->Left) must use actual placed side
+  //    (Tree::went_over) so glass shell width expands smoothly with zero end-of-morph jump.
+  let check_flip = fn(placement : headless::Placement, is_horizontal : Bool, toward_end : Bool) -> Unit {
+    let opened = signals::signal(false)
+    let content : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = host.box(fn(slot : view::View) -> Unit {
+        let _ = slot.padding(
+          view::Live::Is(
+            if toward_end {
+              if is_horizontal { (610.0, 0.0, 0.0, 0.0) } else { (0.0, 430.0, 0.0, 0.0) }
+            } else {
+              (0.0, 0.0, 0.0, 0.0)
+            },
+          ),
+        )
+        let _ = liquid_popover_button_node(
+          slot,
+          host,
+          fn() { opened.get() },
+          fn(v : Bool) -> Unit { opened.set(v) },
+          fn() { "Go" },
+          fn(c : view::View) -> Unit {
+            content.v = Some(c)
+            let _ = c.box(fn(b : view::View) -> Unit {
+              let _ = b.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Options"))
+            })
+          },
+          width=260.0,
+          placement=placement,
+          content_label=fn() { "FlipMeasured" },
+        )
+      })
+    })
+    t.run_for(320.0)
+    opened.set(true)
+    t.run_for(160.0)
+    let panel = require_drawn(t, "FlipMeasured", view::Role::Dialog)
+    let c = match content.v { Some(v) => v; None => { check(false, "no content"); t.dispose(); return } }
+    let inner = match c.parent() { Some(v) => v; None => { check(false, "no inner"); t.dispose(); return } }
+    let tree = match ui::view_tree() { Some(v) => v; None => { check(false, "no tree"); t.dispose(); return } }
+    let shell = inner.kids()[3]
+    let expected_side = if is_horizontal {
+      if toward_end { view::Side::Left } else { view::Side::Right }
+    } else if toward_end {
+      view::Side::Top
+    } else {
+      view::Side::Bottom
+    }
+    check(tree.went_over(panel.id) == Some(expected_side), "flip fixture must place on opposite side")
+    let mut prev = -1.0
+    let mut step = 0
+    while step < 80 {
+      t.frame(ms=16.0)
+      let ds = match tree.drawn_of(shell.id()) { Some(v) => v; None => { check(false, "shell not drawn"); t.dispose(); return } }
+      let sh = tree.ground_drawn_of(shell.id())
+      let w = ds.w + sh.dw
+      if prev > 0.0 {
+        check((w - prev).abs() <= 60.0, "auto-flip shell width jump \{prev} -> \{w} at step \{step}")
+      }
+      prev = w
+      step += 1
+    }
+    check((prev - 260.0).abs() <= 2.0, "auto-flip settled shell width=\{prev}")
+    t.dispose()
+  }
+  check_flip(headless::Placement::AboveStart, false, false)
+  check_flip(headless::Placement::BelowStart, false, true)
+  check_flip(headless::Placement::LeftStart, true, false)
+  check_flip(headless::Placement::RightStart, true, true)
+
+  // 5. Horizontal multi-button pill group mid-close reopen must remain continuous in both center and size (0ms & +1ms).
+  let check_row_reopen = fn(dt_ms : Double) -> Unit {
+    let opened = signals::signal(false)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(
+        host,
+        fn(pg : view::View) -> Unit {
+          let _ = pg.box(fn(sib : view::View) -> Unit {
+            let _ = sib.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
+          })
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(b : Bool) -> Unit { opened.set(b) },
+            fn() { "RowBtn" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+              bind_pill_press(tr)
+            },
+            fn() { "RowReopen" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+              })
+            },
+            placement=headless::Placement::BelowEnd,
+            width=150.0,
+          )
+        },
+        direction=PillDirection::Horizontal,
+      )
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(480.0)
+    opened.set(false)
+    t.run_for(224.0)
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree"); t.dispose(); return } }
+    let d0 = require_drawn(t, "RowReopen", view::Role::Dialog)
+    let s0 = tree.ground_drawn_of(d0.id)
+    let w0 = d0.w + s0.dw
+    let h0 = d0.h + s0.dh
+    let cx0 = d0.x + s0.dx + w0 * 0.5
+    let cy0 = d0.y + s0.dy + h0 * 0.5
+    opened.set(true)
+    t.frame(ms=dt_ms)
+    let d1 = require_drawn(t, "RowReopen", view::Role::Dialog)
+    let s1 = tree.ground_drawn_of(d1.id)
+    let w1 = d1.w + s1.dw
+    let h1 = d1.h + s1.dh
+    let cx1 = d1.x + s1.dx + w1 * 0.5
+    let cy1 = d1.y + s1.dy + h1 * 0.5
+    check(
+      d1.alpha >= 0.9 && (cx1 - cx0).abs() <= 12.0 && (cy1 - cy0).abs() <= 12.0 &&
+        (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
+      "horizontal reopen dt=\{dt_ms}ms jumped: center=(\{cx0},\{cy0})->(\{cx1},\{cy1}), size=\{w0}x\{h0}->\{w1}x\{h1}, alpha=\{d1.alpha}",
+    )
+    t.run_for(700.0)
+    let ds = require_drawn(t, "RowReopen", view::Role::Dialog)
+    let ss = tree.ground_drawn_of(ds.id)
+    check(ds.alpha > 0.99 && ss.dw.abs() <= 0.1 && ss.dh.abs() <= 0.1, "horizontal reopened panel must settle cleanly")
+    t.dispose()
+  }
+  check_row_reopen(0.0)
+  check_row_reopen(1.0)
+
+  // 6. Mid-close reopen after trigger rename (shrink & grow) and second reversal inside close-settle delay
+  // must stay continuous in window space without jumping to the shifted panel origin or dropping active blend.
+  let check_row_handoff = fn(rename : Bool, grow : Bool, repeated : Bool) -> Unit {
+    let opened = signals::signal(false)
+    let short = "HQ"
+    let long = "Very Long Workspace Title"
+    let title = signals::signal(if grow { short } else { long })
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(
+        host,
+        fn(pg : view::View) -> Unit {
+          let _ = pg.box(fn(sib : view::View) -> Unit {
+            let _ = sib.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
+          })
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(b : Bool) -> Unit { opened.set(b) },
+            fn() { title.get() },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = tr
+              .height(view::Live::Is(Some(32.0)))
+              .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              .words(view::Live::By(fn() { title.get() }), look=words_at(14.0))
+              bind_pill_press(tr)
+            },
+            fn() { "RowHandoff" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+              })
+            },
+            placement=headless::Placement::BelowEnd,
+            width=150.0,
+          )
+        },
+        direction=PillDirection::Horizontal,
+      )
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(500.0)
+    if rename {
+      title.set(if grow { long } else { short })
+    }
+    opened.set(false)
+    t.run_for(224.0)
+    if repeated {
+      opened.set(true)
+      t.run_for(32.0)
+      opened.set(false)
+      t.run_for(24.0)
+    }
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree"); t.dispose(); return } }
+    let d0 = require_drawn(t, "RowHandoff", view::Role::Dialog)
+    let s0 = tree.ground_drawn_of(d0.id)
+    let w0 = d0.w + s0.dw
+    let h0 = d0.h + s0.dh
+    let cx0 = d0.x + s0.dx + w0 * 0.5
+    let cy0 = d0.y + s0.dy + h0 * 0.5
+    opened.set(true)
+    t.frame(ms=1.0)
+    let d1 = require_drawn(t, "RowHandoff", view::Role::Dialog)
+    let s1 = tree.ground_drawn_of(d1.id)
+    let w1 = d1.w + s1.dw
+    let h1 = d1.h + s1.dh
+    let cx1 = d1.x + s1.dx + w1 * 0.5
+    let cy1 = d1.y + s1.dy + h1 * 0.5
+    check(
+      d0.alpha >= 0.95 && d1.alpha >= 0.95 && (cx1 - cx0).abs() <= 12.0 && (cy1 - cy0).abs() <= 12.0 &&
+        (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
+      "row handoff rename=\{rename} grow=\{grow} repeated=\{repeated} jumped: center=(\{cx0},\{cy0})->(\{cx1},\{cy1}), size=\{w0}x\{h0}->\{w1}x\{h1}, alpha=\{d0.alpha}->\{d1.alpha}",
+    )
+    t.run_for(800.0)
+    let ds = require_drawn(t, "RowHandoff", view::Role::Dialog)
+    let ss = tree.ground_drawn_of(ds.id)
+    check(ds.alpha > 0.99 && ss.dx.abs() <= 0.1 && ss.dw.abs() <= 0.1, "row handoff reopened panel must settle cleanly")
+    opened.set(false)
+    t.run_for(900.0)
+    check(t.drawn_by_name("RowHandoff", role=view::Role::Dialog).is_none(), "row handoff must unmount cleanly")
+    t.dispose()
+  }
+  check_row_handoff(true, false, false)
+  check_row_handoff(true, true, false)
+  check_row_handoff(false, false, true)
+}
