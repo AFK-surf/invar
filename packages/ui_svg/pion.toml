@@ -1,0 +1,10 @@
+[package]
+name = "ui_svg"
+version = "0.1.0"
+
+license = "MIT"
+[dependencies]
+signals = { path = "../signals" }
+view = { path = "../view" }
+ui = { path = "../ui" }
+svg = { path = "../svg" }

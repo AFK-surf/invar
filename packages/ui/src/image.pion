@@ -423,6 +423,22 @@ pub fn set_vector_pictures_parsed(parse : (Bytes) -> Option[(Int) -> Option[(Int
 }
 
 ///|
+/// Clears the global vector picture renderer back to unset (`VecNone`) and drops cached parsed docs.
+pub fn clear_vector_pictures() -> Unit {
+  vector_parsed_clear()
+  vector_pictures.v = VecNone
+}
+
+///|
+/// Whether a global vector picture renderer is currently installed (`set_vector_pictures*`).
+pub fn has_vector_pictures() -> Bool {
+  match vector_pictures.v {
+    .VecNone => false
+    _ => true
+  }
+}
+
+///|
 /// An encoded picture as the host decodes it: a vector one drawn here at `px` on its longer side (PNG for straight-alpha
 /// drawers, `MBRAWPRE` for premultiplied drawers).
 fn host_bytes(src : String, data : Bytes, px : Int) -> Bytes {

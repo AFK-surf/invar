@@ -14,6 +14,7 @@ ui = { path = "../ui" }
 paint = { path = "../paint" }
 pixels = { path = "../pixels" }
 headless = { path = "../headless" }
+ui_svg = { path = "../ui_svg" }
 
 [link.macos]
 c_sources = [
