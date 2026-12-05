@@ -2290,6 +2290,53 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (as the cull: none under what moves instances after they are drawn (stretched, scattered, in perspective), nor
   // under a reveal on its way; a fade, blur or scrim over what emits nothing changes nothing)
   let skip_block = rm_cull_block | rm_unveiling
+  // INVAR-EXT: a measured skip can bypass Content only when the visitor has no draw scopes to close.
+  // Measurements themselves close in paint order before the skipped extent is added to its ancestor.
+  let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool] =
+    if view_skip_active.v {
+      Some(fn(_ord, pflags, at, gen, x, y, w, h, _a, s) {
+        let ro = rare_open.v
+        if at == 0 || !ridings.is_empty() || list_riding.v is Some(_) || grouping.v is Some(_) ||
+        (ro & rm_fading.lnot()) != 0 || has_raised || !lens_open.is_empty() || !glass_open.is_empty() ||
+        !rings.is_empty() || !clipping_out.is_empty() {
+          return false
+        }
+        let id = view::NodeId::{ at, gen }
+        if !clipping.is_empty() && !tree.holds_in_order(clipping[clipping.length() - 1], id) {
+          return false
+        }
+        // A fade only changes emitted instances. Keep using the visitor at its
+        // boundary so it closes the scope before reaching the next sibling.
+        if (ro & rm_fading) != 0 && (fading.is_empty() || !tree.holds_in_order(fading[fading.length() - 1].0, id)) {
+          return false
+        }
+        view_skip_close_to(tree, id)
+        if (has_unsteady && unsteady(id)) || (has_scrolled && view_skip_holds_scrolled(tree, id, scrolled)) {
+          return false
+        }
+        let k = clip_top()
+        if view_skip_try_at(tree, id, x, y, s, k) {
+          return true
+        }
+        // A plain leaf beyond the prefetch margin would emit nothing. Check
+        // the exact cull as well, since an empty clip has no prefetch region.
+        let sw = w * s
+        let sh = h * s
+        if dr.mode != 0 || pflags != 0 || k < 0 || !(sw >= 0.0 && sh >= 0.0) ||
+        view_near_clip(x, y, sw, sh, k, s) ||
+        !(x > clip_stack[k + 2] || y > clip_stack[k + 3] || x + sw < clip_stack[k] || y + sh < clip_stack[k + 1]) ||
+        !tree.plain_paint_leaf_at(at, gen) || tree_draws_overlay_at(at, gen) ||
+        (has_tree_scrims && tree.scrim_of(id)) || tree.clip_out_of(id) is Some(_) ||
+        view_blocks.contains_at(at, gen) || view_pictures.contains_at(at, gen) ||
+        view_shape_bands.contains_at(at, gen) || ride_kept.contains_at(at, gen) {
+          return false
+        }
+        view_skip_plain_leaf(x, y, sw, sh, s)
+        true
+      })
+    } else {
+      None
+    }
   tree.each_drawn_paint_ord(fn(_ord, pflags, c, x, y, a, s, ux, uy) {
     // (what is being drawn to be kept, all of each drawn as what is next is none of it: ended, the innermost first,
     // before anything round it is closed)
@@ -2413,7 +2460,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       (rare_open.v & skip_block) == 0 &&
       lens_open.is_empty() &&
       !(has_scrolled && view_skip_holds_scrolled(tree, cid, scrolled)) &&
-      view_skip_try(tree, c, x, y, s, sk) {
+      view_skip_try_at(tree, cid, x, y, s, sk) {
         return true
       }
       view_skip_enter(tree, c, x, y, s, pflags, sk, has_tree_scrims, node_unsteady)
@@ -2884,6 +2931,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
     } else if view_cull_enabled.v &&
+    // INVAR-EXT: when adding effects before this cull, keep skip_at eligibility in sync.
     // INVAR-EXT: cull shadowed nodes too once their full shadow halo (`3 * |blur| * s + 2`) lies outside clip.
     view_box_outside_clip(c, x, y, s, k) &&
     (rare_open.v & rm_cull_block) == 0 &&
@@ -3390,7 +3438,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }, draws_at=fn(at, gen, draws_any) {
     view_draws_at(draws_any, at, gen) ||
       (tree_has_perspective_strips && perspective_strip_has(tree_phys_id, view::NodeId::{ at, gen }))
-  }, offsets~, draws_rev=tree_fields_rev.v + tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v + perspective_strips_rev.v)
+  }, offsets~, skip_at?=skip_at, draws_rev=tree_fields_rev.v + tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v + perspective_strips_rev.v)
   // INVAR-EXT: what is still being measured kept (zz_invar_view_skip.pion)
   view_skip_end()
   while riding_now() is Some(r) {

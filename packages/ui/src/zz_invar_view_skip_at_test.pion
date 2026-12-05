@@ -1,0 +1,312 @@
+import "paint"
+import "signals"
+import "view"
+
+fn skip_at_scene(root : view::View, scroll : view::Scroll, marked : signals::Signal[Bool]) -> Unit {
+  root.scroll_box(fn(body : view::View) {
+    for i in 0..<96 {
+      let row = i
+      body.box(fn(card : view::View) {
+        card.height(.Is(Some(30.0))).bg(0xE0E8F4FFL) |> ignore
+        if row == 0 {
+          card.clip().ring(.Is((2.0, 1.0, 0x224466FFL))) |> ignore
+          card.glass(.Is(Some(paint::Glass::frosted(blur=8.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL)))) |> ignore
+          card.box(fn(label) { label.words(.Is("First row")) |> ignore }) |> ignore
+        } else if row == 1 {
+          card.turn(.Is(0.09)).shadow(.Is((4.0, 2.0, 0x00000066L))) |> ignore
+        } else if row == 2 {
+          card.box(fn(mark) {
+            mark.height(.Is(Some(6.0))).ground(.By(fn() {
+              if marked.get() { 0x335588FFL } else { 0L }
+            })) |> ignore
+          }) |> ignore
+        } else if row == 11 {
+          card.box(fn(img) {
+            img.height(.Is(Some(20.0))).image(.Is(Some(("offscreen-tile", "", 64)))) |> ignore
+          }) |> ignore
+        } else if row == 13 {
+          native(card, NativeView::page("<p>Attachment</p>")).height(.Is(Some(20.0))) |> ignore
+        } else {
+          card.box(fn(leaf) { leaf.height(.Is(Some(8.0))).bg(0x77AACCFFL) |> ignore }) |> ignore
+        }
+      }) |> ignore
+    }
+  }, scroll=scroll) |> ignore
+}
+
+fn skip_at_frames(enabled : Bool, count : Int) -> Array[Scene] {
+  let scroll = view::Scroll::new()
+  let marked = signals::signal(false)
+  let t = Tester::tree(
+    fn(root) { skip_at_scene(root, scroll, marked) },
+    w=380.0, h=180.0,
+    images=[("offscreen-tile", 16, 16)],
+    begun=fn() { view_skip_enabled.v = enabled },
+  )
+  let scenes = [t.scene()]
+  for step in 1..<count {
+    scroll.put(if step == 1 { 30.0 } else if step == 2 { 330.0 } else { 0.0 })
+    marked.set(step % 2 == 1)
+    t.frame(ms=16.0)
+    scenes.push(t.scene())
+  }
+  t.dispose()
+  view_skip_enabled.v = true
+  scenes
+}
+
+test "view skip at: six frames preserve every instance lane across scopes, scroll and a drawability flip" {
+  let reference = skip_at_frames(false, 6)
+  let pruned = skip_at_frames(true, 6)
+  for frame in 0..<6 {
+    let a = reference[frame]
+    let b = pruned[frame]
+    debug_assert(a.ninst > 0 && a.ninst == b.ninst, "same nonempty frame")
+    for i in 0..<(a.ninst * inst_size) {
+      debug_assert(a.inst[i].to_bits() == b.inst[i].to_bits(), "frame \{frame}, instance lane \{i}")
+    }
+  }
+}
+
+test "view skip at: ride history grows, isolates windows and clears on view forget" {
+  let t = Tester::tree(fn(_) { () })
+  let high = view::NodeId::{ at: 42146, gen: 4 }
+  debug_assert(ride_walked_by(high, 10, 9, 2.0, 3.0, 1.0) == 0, "first visit")
+  debug_assert(ride_walked_by(high, 11, 9, 2.0, 3.0, 1.0) == 1, "same geometry and drawing")
+  in_window(203, fn() {
+    debug_assert(ride_walked.v.gen.is_empty(), "a new window starts empty")
+    debug_assert(ride_walked_by(high, 2, 1, 4.0, 5.0, 0.5) == 0, "same slot in another window")
+  })
+  debug_assert(ride_walked_by(high, 12, 9, 2.0, 3.0, 1.0) == 2, "primary history restored")
+  in_window(203, fn() {
+    debug_assert(ride_walked_by(high, 3, 1, 4.0, 5.0, 0.5) == 1, "secondary history restored")
+  })
+  let reused = view::NodeId::{ at: high.at, gen: 5 }
+  debug_assert(ride_walked_by(reused, 13, 9, 2.0, 3.0, 1.0) == 0, "slot reuse clears the streak")
+  t.dispose()
+  debug_assert(ride_walked.v.gen.is_empty() && ride_walked.v.a.is_empty(), "view forget releases the table")
+}
+
+test "view skip at: mount and keyed reorder leave over 38000 offscreen leaves out of snapshot admission" {
+  let items = signals::signal(mbt_compat::arr_makei(3000, fn(i) { i }))
+  let distant : Array[view::NodeId] = []
+  let visible : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    root.each(fn() { items.get() }, fn(i) { i }, fn(row, item) {
+      let index = item.untracked()
+      row.row(.Is(true)).height(.Is(Some(20.0))).shrink(.Is(0.0)) |> ignore
+      for i in 0..<13 {
+        row.box(fn(leaf) {
+          leaf.width(.Is(Some(8.0))).height(.Is(Some(8.0))).bg(0x336699FFL) |> ignore
+          if index >= 25 {
+            distant.push(leaf.id())
+          } else if index == 4 && i == 0 {
+            visible.push(leaf.id())
+          }
+        }) |> ignore
+      }
+    }, at_once=true)
+  }, w=400.0, h=160.0, keeps_sources=false)
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  debug_assert(distant.length() == 38675 && visible.length() == 1, "42k-node fixture mounted")
+  // Rearrange two on-screen rows while the far nodes keep their positions.
+  items.set(mbt_compat::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
+  t.frame(ms=16.0)
+  for id in distant {
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "offscreen Content was not admitted on either paint")
+  }
+  let id = visible[0]
+  debug_assert(!tree.plain_paint_leaf_at(id.at, id.gen), "a continuously visible leaf enters the cache")
+  t.dispose()
+}
+
+test "view skip at: the first distant sibling closes the preceding clip, ring and glass" {
+  let distant : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    root.box(fn(panel) {
+      panel.height(.Is(Some(32.0))).clip()
+        .ring(.Is((2.0, 1.0, 0x225588FFL)))
+        .glass(.Is(Some(paint::Glass::frosted(blur=5.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL)))) |> ignore
+      panel.box(fn(leaf) { leaf.words(.Is("Clipped")) |> ignore }) |> ignore
+    }) |> ignore
+    for _ in 0..<6 {
+      root.box(fn(leaf) {
+        leaf.height(.Is(Some(8.0))).bg(0x5577AAFFL).offset(.Is((0.0, 1200.0))) |> ignore
+        distant.push(leaf.id())
+      }) |> ignore
+    }
+  }, w=400.0, h=160.0)
+  t.frame(ms=16.0)
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  let boundary = distant[0]
+  debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the boundary leaf visited twice to close the scope")
+  for i in 1..<distant.length() {
+    let id = distant[i]
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "later leaves stay out of admission")
+  }
+  t.dispose()
+}
+
+test "view skip at: an old block keeps its leaf on the visitor path after moving offscreen" {
+  let offset = signals::signal(0.0)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    for _ in 0..<2 {
+      root.box(fn(leaf) {
+        leaf.height(.Is(Some(14.0)))
+          .ground(.By(fn() { if offset.get() == 0.0 { 0x335588FFL } else { 0x5577AAFFL } }))
+          .offset(.By(fn() { (0.0, offset.get()) })) |> ignore
+        ids.push(leaf.id())
+      }) |> ignore
+    }
+  }, w=400.0, h=160.0)
+  let id = ids[0]
+  let peer = ids[1]
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  let old = mbt_compat::opt_unwrap(view_blocks.get_at(id.at, id.gen))
+  offset.set(1200.0)
+  t.frame(ms=16.0)
+  debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "moving commits new uncached Content")
+  view_blocks.put(id, old)
+  t.frame(ms=16.0)
+  debug_assert(!tree.plain_paint_leaf_at(id.at, id.gen), "the leaf with an old block reaches the visitor")
+  debug_assert(tree.plain_paint_leaf_at(peer.at, peer.gen), "the other distant leaf stays out of admission")
+  t.dispose()
+}
+
+test "view skip at: a scroll viewport fade allows cold culling and closes at the next sibling" {
+  let items = signals::signal(mbt_compat::arr_makei(3000, fn(i) { i }))
+  let distant : Array[view::NodeId] = []
+  let following : Array[view::NodeId] = []
+  let viewports : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    let pane = root.scroll_box(fn(body) {
+      body.each(fn() { items.get() }, fn(i) { i }, fn(row, item) {
+        let index = item.untracked()
+        row.row(.Is(true)).height(.Is(Some(20.0))).shrink(.Is(0.0)) |> ignore
+        for _ in 0..<13 {
+          row.box(fn(leaf) {
+            leaf.width(.Is(Some(8.0))).height(.Is(Some(8.0))).bg(0x336699FFL) |> ignore
+            if index >= 25 { distant.push(leaf.id()) }
+          }) |> ignore
+        }
+      }, at_once=true)
+    }, scroll=view::Scroll::new())
+    viewports.push(pane.id())
+    for _ in 0..<4 {
+      root.box(fn(leaf) {
+        leaf.height(.Is(Some(8.0))).bg(0x5577AAFFL).offset(.Is((0.0, 1200.0))) |> ignore
+        following.push(leaf.id())
+      }) |> ignore
+    }
+  }, w=400.0, h=160.0, keeps_sources=false, scroll_each_limit=0)
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  debug_assert(distant.length() == 38675 && following.length() == 4, "42k-node scroll fixture mounted")
+  debug_assert(tree.fades_of(viewports[0]).3 > 0.0, "the scroll viewport opens an end fade")
+  // Move visible rows while leaving the distant rows at their current positions.
+  items.set(mbt_compat::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
+  t.frame(ms=16.0)
+  for id in distant {
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves under the fade stay out of snapshot admission")
+  }
+  let boundary = following[0]
+  debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the first sibling visits to close the viewport scopes")
+  for i in 1..<following.length() {
+    let id = following[i]
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "later siblings can be pruned again")
+  }
+  t.dispose()
+}
+
+test "view skip at: a fade without its own clip closes before distant siblings" {
+  let distant : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    root.box(fn(panel) {
+      panel.height(.Is(Some(24.0))).fades(.Is((0.0, 8.0, 0.0, 8.0))) |> ignore
+      panel.box(fn(child) { child.height(.Is(Some(16.0))).bg(0x224466FFL) |> ignore }) |> ignore
+    }) |> ignore
+    for _ in 0..<3 {
+      root.box(fn(leaf) {
+        leaf.height(.Is(Some(8.0))).offset(.Is((0.0, 1200.0))).bg(0x5577AAFFL) |> ignore
+        distant.push(leaf.id())
+      }) |> ignore
+    }
+  }, w=400.0, h=160.0)
+  t.frame(ms=16.0)
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  let boundary = distant[0]
+  debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the visitor closes the fade even under a shared clip")
+  for i in 1..<distant.length() {
+    let id = distant[i]
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves after the fade boundary stay uncached")
+  }
+  t.dispose()
+}
+
+fn skip_at_flat_leaves(words : Bool) -> Unit {
+  let flipped = signals::signal(false)
+  let distant : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    root.box(fn(marker) {
+      marker.height(.Is(Some(20.0))).shrink(.Is(0.0)).ground(.By(fn() {
+        if flipped.get() { 0x335588FFL } else { 0L }
+      })) |> ignore
+    }) |> ignore
+    for i in 0..<3000 {
+      let distant_leaf = i >= 40
+      root.box(fn(leaf) {
+        leaf.height(.Is(Some(20.0))).shrink(.Is(0.0)).bg(0x5577AAFFL) |> ignore
+        if words {
+          leaf.words(.Is("Row")) |> ignore
+        }
+        if distant_leaf {
+          leaf.offset(.Is((0.0, 1200.0))) |> ignore
+          distant.push(leaf.id())
+        }
+      }) |> ignore
+    }
+  }, w=400.0, h=820.0, keeps_sources=false)
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  debug_assert(distant.length() == 2960, "the direct offscreen leaves mounted")
+  for frame in 0..<6 {
+    if frame > 0 {
+      flipped.set(!flipped.untracked())
+      t.frame(ms=16.0)
+    }
+    for id in distant {
+      debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "offscreen leaf entered snapshot cache in frame \{frame + 1}")
+    }
+  }
+  t.dispose()
+}
+
+test "view skip at: flat offscreen backgrounds stay uncached past the ride threshold" {
+  skip_at_flat_leaves(false)
+}
+
+test "view skip at: flat offscreen words stay uncached past the ride threshold" {
+  skip_at_flat_leaves(true)
+}
+
+test "view skip at: an empty ride can be kept without a host group" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    root.box(fn(leaf) {
+      leaf.offset(.Is((0.0, 1200.0))).words(.Is("Offscreen")) |> ignore
+      ids.push(leaf.id())
+    }) |> ignore
+  }, w=400.0, h=160.0, begun=fn() { view_skip_enabled.v = false })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let kept = mbt_compat::opt_unwrap(ride_kept.get(ids[0]))
+  debug_assert(kept.out == 0 && kept.group < 0, "empty holder is retained without a group")
+  t.dispose()
+  view_skip_enabled.v = true
+}

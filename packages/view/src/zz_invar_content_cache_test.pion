@@ -570,3 +570,38 @@ test "content cache: an uncommitted scroll node uses its default offset without 
   }
   tree.dispose()
 }
+
+test "content cache: scalar plain leaf check leaves admission untouched and rejects special paint" {
+  let ids : Array[NodeId] = []
+  let t = parts_tree(fn(root : View) {
+    let node = fn(say : (View) -> Unit) {
+      root.box(fn(v) {
+        ids.push(v.id())
+        v.width(Is(Some(20.0))).height(Is(Some(20.0))) |> ignore
+        say(v)
+      }) |> ignore
+    }
+    node(fn(v) { v.words(Is("plain")) |> ignore })
+    node(fn(v) { v.shadow(Is((4.0, 2.0, 0x000000FFL))) |> ignore })
+    node(fn(v) { v.ring(Is((2.0, 1.0, 0x2266AAFFL))) |> ignore })
+    node(fn(v) { v.focus_ring(Is(Some((2.0, 1.0, 0x2266AAFFL)))) |> ignore })
+    node(fn(v) { v.clips(Is(true)) |> ignore })
+    node(fn(v) { v.image(Is(Some(("tile", "", 32)))) |> ignore })
+    node(fn(v) { v.glass(Is(Some(paint::Glass::frosted(blur=4.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL)))) |> ignore })
+    node(fn(v) { v.words_runs(Is([words_run("prefetch")])) |> ignore })
+    node(fn(v) { v.box(fn(child) { child.words(Is("child")) |> ignore }) |> ignore })
+  })
+  let plain = ids[0]
+  debug_assert(!t.plain_paint_leaf_at(plain.at, plain.gen + 1), "wrong generation is rejected")
+  for _ in 0..<2 {
+    t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false },
+      skip_at=fn(_, _, at, gen, _, _, _, _, _, _) { t.plain_paint_leaf_at(at, gen) })
+    let n = t.nodes[plain.at]
+    debug_assert(n.content is None && !n.draw_flag(content_seen), "plain leaf never enters admission")
+  }
+  for i in 1..<ids.length() {
+    let id = ids[i]
+    debug_assert(t.nodes[id.at].content is Some(_), "special content reaches the paint visitor")
+  }
+  t.dispose()
+}

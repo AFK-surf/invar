@@ -320,7 +320,7 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
   // (how big each is drawn, where not as laid out: worked out by the walk, not again for each one, Tree::drawn_scale)
   let mut scales : Array[Double] = []
   let held = if laid && fresh {
-    tree.laid_held_toward(fn(c) { c.hosted })
+    tree.laid_held_hosted_fresh()
   } else if laid {
     tree.laid_held_hosted()
   } else {
