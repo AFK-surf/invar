@@ -901,3 +901,80 @@ test "fit_come_across: resizing one sibling reuses unchanged measured droppable 
   }
   fca_check(calls == 0, "mixed animating row unchanged child measure calls=" + calls.to_string())
 }
+
+///|
+test "fit_come_across: static adaptive drop leaf lays out at bounded width across auto and explicit height" {
+  for fits in [false, true] {
+    for explicit_h in [false, true] {
+      let root = Node::new()
+      root.style.direction = FlexDirection::Row
+      root.style.fits = fits
+      root.style.set_width(Dim::Pt(100.0))
+      root.style.set_height(Dim::Pt(32.0))
+      let child = Node::new()
+      child.style.drop = 1
+      child.style.shrink = 1.0
+      if explicit_h {
+        child.style.set_height(Dim::Pt(32.0))
+      }
+      child.measure = Some(fn(w, mode, _, _) {
+        (if mode == MeasureMode::Undefined { 0.0 } else { fmin(w, 60.0) }, 16.0)
+      })
+      root.add(child)
+      let tail = Node::new()
+      tail.style.set_width(Dim::Pt(10.0))
+      root.add(tail)
+      compute(root, round=false)
+      fca_check(!child.left_out() && child.width == 60.0 && tail.left == 60.0, "fits=" + fits.to_string() + " explicit_h=" + explicit_h.to_string() + " width=" + child.width.to_string() + " tail.x=" + tail.left.to_string() + " out=" + child.left_out().to_string())
+    }
+  }
+}
+
+///|
+test "fit_come_across: min_held fits pill preserves badge come_k gap scaling and full inner width" {
+  for now in [0.0, 60.0, 120.0, 200.0] {
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.set_width(Dim::Pt(300.0))
+    bar.style.set_height(Dim::Pt(44.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_min_held(true)
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(6.0))
+
+    let label = Node::new()
+    label.style.set_width(Dim::Pt(60.0))
+    label.style.set_height(Dim::Pt(30.0))
+    label.style.shrink = 0.0
+    pill.add(label)
+
+    let extra = Node::new()
+    extra.style.set_width(Dim::Pt(40.0))
+    extra.style.set_height(Dim::Pt(30.0))
+    extra.style.shrink = 0.0
+    extra.style.drop = 1
+    pill.add(extra)
+
+    let badge = Node::new()
+    badge.style.direction = FlexDirection::Row
+    badge.style.shrink = 0.0
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+    let badge_inner = Node::new()
+    badge_inner.style.set_width(Dim::Pt(30.0))
+    badge_inner.style.set_height(Dim::Pt(30.0))
+    badge_inner.style.shrink = 1.0
+    badge.add(badge_inner)
+    pill.add(badge)
+
+    bar.add(pill)
+    compute(bar, round=false)
+
+    let expected_gap = 6.0 * now / 200.0
+    let previous_right = if extra.left_out() { label.left + label.width } else { extra.left + extra.width }
+    let actual_gap = badge.left - previous_right
+    fca_check(fca_near(actual_gap, expected_gap) && fca_near(badge_inner.width, 30.0), "at=" + now.to_string() + " expected_gap=" + expected_gap.to_string() + " actual_gap=" + actual_gap.to_string() + " inner=" + badge_inner.width.to_string())
+  }
+}

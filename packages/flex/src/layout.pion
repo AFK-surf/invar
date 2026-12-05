@@ -912,7 +912,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       return w
     }
   }
-  let speculative = in_fit_budget.v && (subtree_peeked || (in_come_probe.v && !known(aw)))
+  let speculative = in_fit_budget.v && (subtree_peeked || (!known(aw) && (in_come_probe.v || node.room || (node.measure is Some(_) && w <= 0.0))))
   let mut n = node.cache_used
   if n >= 8 * 16 {
     if speculative {
@@ -1088,7 +1088,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       out_h.v = kh
       return w
     }
-  } else if !known(s.come_style.come_now) && s.come_style.come_k != 1.0 {
+  } else if !in_fit_budget.v && !known(s.come_style.come_now) && s.come_style.come_k != 1.0 {
     // (one taking no room holding nothing (Style's gone_empty) as much as what it holds is there: its layout says so
     // again below, layout_flex)
     s.come_mut().come_k = 1.0
@@ -2600,9 +2600,13 @@ fn fit_size_come(c : Node, kc : Double, avail_m : Double, avail_c : Double, cb_w
   fit_peeked_come.v = true
   touch(c)
   let now = cs.come_style.come_now
+  let prev_k = cs.come_style.come_k
   cs.come_mut().come_now = undef
   let natural = size_uncached(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
   cs.come_mut().come_now = now
+  if cs.come_style.come_k != prev_k {
+    cs.come_mut().come_k = prev_k
+  }
   in_come_probe.v = prev_probe
   if !prev_budget {
     in_fit_budget.v = false
@@ -2860,9 +2864,11 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
       .FitLeaf(w + mar, cs.drop, mbt_compat::ref_new(cs.drop != -1))
     }
   }
-  let w = if cs.drop != 0 || cs.fit_whole() || (cs.shrink == 0.0 && !known(bs)) {
+  let w = if cs.drop != 0 || cs.fit_whole() {
+    size_node(c, undef, undef, undef, undef, cb_w, cb_h, false)
+  } else if cs.shrink == 0.0 && !known(bs) {
     let kc = fit_item_cross(parent_s, cs, b, inner_cross)
-    let avail_m = if cs.drop != 0 || cs.fit_whole() { undef } else if known(held_main) { held_main - mar } else { undef }
+    let avail_m = if known(held_main) { held_main - mar } else { undef }
     let avail_c = if known(avail_cross) { avail_cross - (b.mar_t + b.mar_b) } else { undef }
     size_node(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
   } else if cs.min_held() {

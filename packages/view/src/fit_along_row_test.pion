@@ -57,3 +57,36 @@ test "view fits row keeps droppable sibling across along_row show entry and exit
     panic("collapsed pill width expected 124, got " + w_after.to_string())
   }
 }
+
+///|
+fn fit_by_room_geom(fits : Bool) -> String {
+  let mut room_node : Option[View] = Option::None
+  let mut next : Option[View] = Option::None
+  let t = Tree::new(fn(root) {
+    root.width(.Is(Some(100.0))).height(.Is(Some(32.0))).row(.Is(true)).fits(.Is(fits)) |> ignore
+    let r = root.by_room(fn(held, _) {
+      held.box(fn(n) { n.width(.Is(Some(60.0))).height(.Is(Some(16.0))) |> ignore }) |> ignore
+    }).drops(.Is(1)).shrink(.Is(1.0))
+    room_node = Some(r)
+    next = Some(root.box(fn(n) { n.width(.Is(Some(10.0))).shrink(.Is(0.0)) |> ignore }))
+  })
+  let _ = t.frame(100.0, 32.0, now=0.0)
+  let r = match room_node {
+    Some(v) => v
+    Option::None => panic("missing adaptive item")
+  }
+  let k = match next {
+    Some(v) => v
+    Option::None => panic("missing next item")
+  }
+  r.placed_window_now().2.to_string() + "/" + k.placed_window_now().0.to_string()
+}
+
+///|
+test "fit_along_row: static View::by_room droppable item lays out at bounded width on first frame" {
+  let ordinary = fit_by_room_geom(false)
+  let fit = fit_by_room_geom(true)
+  if fit != "60/60" || ordinary != fit {
+    panic("fits=" + fit + " ordinary=" + ordinary)
+  }
+}
