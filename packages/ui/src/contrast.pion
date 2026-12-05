@@ -305,8 +305,6 @@ fn inst_owners_raised(tops : Array[(Int, Int)], count : Int) -> Unit {
       moved.push((inst_owner(q), inst_cell_of(q), inst_tree_owner(q), inst_mark_of(q)))
     }
   }
-  let was = inst_owners.painting
-  let was_tree = inst_owners.tree_painting
   let mut to = tops[0].0
   for o in collections::arr_concat(moved, raised) {
     let (ow, cel, tr, mk) = o
@@ -322,8 +320,6 @@ fn inst_owners_raised(tops : Array[(Int, Int)], count : Int) -> Unit {
     inst_owners.set_entry(to, ow, cel.0, cel.1, pat, pgen, mk)
     to = to + 1
   }
-  inst_owners.painting = was
-  inst_owners.tree_painting = was_tree
 }
 
 ///|

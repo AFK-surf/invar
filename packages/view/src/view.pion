@@ -319,7 +319,6 @@ pub struct Node {
   priv mut parent : Int
   priv mut kids_raw : Array[Int]
   priv mut owner : Option[signals::ReactiveNode]
-  priv mut stop : Option[() -> Unit]
   priv mut leave_told : Bool
   priv mut drag_said : Int
   priv mut inputs_in : Int
@@ -699,6 +698,13 @@ pub struct Tree {
   priv mut held_kept : Array[(Drawn, Int, Bool)]
   priv mut held_kept_for : (Int, Int, Int, Int)
   priv mut held_walked : Int
+  priv owning_at : Array[Int]
+  priv owning_gen : Array[Int]
+  priv mut owner_maker : (Int) -> Option[signals::ReactiveNode]
+}
+
+fn no_owner_maker(_idx : Int) -> Option[signals::ReactiveNode] {
+  Option::None
 }
 
 ///|
@@ -1088,6 +1094,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     held_kept: [],
     held_kept_for: (-1, -1, -1, -1),
     held_walked: 0,
+    owning_at: [],
+    owning_gen: [],
+    owner_maker: no_owner_maker,
     boxes_held: 0,
     boxes_held_at: [],
     boxes_one_by_one: 0,
@@ -1128,6 +1137,26 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   // View::rests) lets go of it, so the tree is not moving for a way nothing draws, and reads it anew as it wakes,
   // where the clock has it then: @signals.rest)
   t.clock.on_unwatched(fn() { })
+  // Lazy owner materializer capturing only `nodes`/`owning_at`/`owning_gen` (never `t`, so zero RC cycle).
+  let maker_nodes = t.nodes
+  let maker_at = t.owning_at
+  let maker_gen = t.owning_gen
+  t.owner_maker = fn(idx : Int) -> Option[signals::ReactiveNode] {
+    guard idx >= 0 && idx < maker_at.length() else { return Option::None }
+    let at = maker_at[idx]
+    let gen = maker_gen[idx]
+    guard at >= 0 && at < maker_nodes.length() else { return Option::None }
+    let n = maker_nodes[at]
+    guard n.live && n.gen == gen else { return Option::None }
+    match n.owner {
+      Some(o) => Some(o)
+      Option::None => {
+        let o = signals::scope_new()
+        n.owner = Some(o)
+        Some(o)
+      }
+    }
+  }
   // register reactive room context hook & scope Tree::new under t.room
   ensure_view_ctx_hook()
   let root = t.made(-1)
@@ -1254,7 +1283,6 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
         coming: false,
         inert: false,
         owner: Option::None,
-        stop: Option::None,
         leave_told: false,
         drag_said: 0,
         input: no_node_input,
@@ -1272,11 +1300,6 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
     Some(l) if self.sources => n.life_mut().source = Some(Source::{ made: l, made_for: Option::None, said: collections::ordered_map_new() })
     _ => if n.life.owned { n.life.source = Option::None }
   }
-  let was = signals::set_active_sub(Option::None)
-  let was_owner = signals::set_owner(Option::None)
-  n.stop = Some(signals::effect_scope(fn() { n.owner = signals::active_sub() }))
-  signals::set_active_sub(was) |> ignore
-  signals::set_owner(was_owner) |> ignore
   // (an index given back and made again: in no order yet, of no top, whatever the one let go of there was)
   if at < self.order_of.length() {
     self.order_of[at] = -1
@@ -1313,8 +1336,21 @@ fn View::live(self : View) -> Option[Node] {
 /// where the node lives.
 fn View::owning(self : View, f : () -> Unit) -> Unit {
   guard self.live() is Some(n) else { return }
-  let was = signals::set_active_sub(Option::None)
-  let was_owner = signals::set_owner(n.owner)
+  let was_sub = signals::push_untracked()
+  let lazy_idx = match n.owner {
+    Some(_) => -1
+    Option::None => {
+      let idx = self.tree.owning_at.length()
+      self.tree.owning_at.push(self.at)
+      self.tree.owning_gen.push(self.gen)
+      idx
+    }
+  }
+  let owner_depth = if lazy_idx >= 0 {
+    signals::push_lazy_owner(self.tree.owner_maker, lazy_idx)
+  } else {
+    signals::push_owner(n.owner)
+  }
   let making = making_box.v
   let making_v = making_view.v
   if making is Some(_) || making_v is Some(_) {
@@ -1326,8 +1362,12 @@ fn View::owning(self : View, f : () -> Unit) -> Unit {
   } else {
     f()
   }
-  signals::set_active_sub(was) |> ignore
-  signals::set_owner(was_owner) |> ignore
+  signals::pop_owner(owner_depth)
+  if lazy_idx >= 0 {
+    self.tree.owning_at.pop() |> ignore
+    self.tree.owning_gen.pop() |> ignore
+  }
+  signals::pop_untracked(was_sub)
 }
 
 ///|
@@ -2112,6 +2152,9 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.inputs_aux_clear()
   self.perf_aux_clear()
   self.cycle_readers_clear()
+  self.owner_maker = no_owner_maker
+  self.owning_at.clear()
+  self.owning_gen.clear()
   // clear phys_id-keyed side tables on Tree::dispose so entries never leak
   self.buttons_aux_clear()
   self.motion_aux_clear()
@@ -4154,7 +4197,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         tree.binding_answered = b.answered
         b.answered = false
         tree.binding_running = tree.binding_running + 1
-        let was_sub = signals::set_active_sub(Option::None)
+        let was_sub = signals::push_untracked()
         let n = tree.nodes[at]
         if n.live && n.gen == gen {
           let work = tree.work
@@ -4174,7 +4217,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
             work.same = work.same + 1
           }
         }
-        signals::set_active_sub(was_sub) |> ignore
+        signals::pop_untracked(was_sub)
         tree.bound_by_clock = by_clock_was
         tree.binding_answered = answered_was
         tree.binding_running = tree.binding_running - 1
@@ -10258,12 +10301,13 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
       Option::None => ()
     }
   }
-  match n.stop {
-    Some(stop) => stop()
+  match n.owner {
+    Some(o) => {
+      signals::scope_stop(o)
+      n.owner = Option::None
+    }
     Option::None => ()
   }
-  n.stop = Option::None
-  n.owner = Option::None
   // (where it takes a finger let go of with it: what read it told at once, following what it read no more)
   if n.input.owned { n.input.takes = Option::None }
   if (n.input.takes_units.length() > 0) || n.input.takes_ver is Some(_) {
@@ -10403,12 +10447,13 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
       Option::None => ()
     }
   }
-  match n.stop {
-    Some(stop) => stop()
+  match n.owner {
+    Some(o) => {
+      signals::scope_stop(o)
+      n.owner = Option::None
+    }
     Option::None => ()
   }
-  n.stop = Option::None
-  n.owner = Option::None
   if n.input.owned { n.input.takes = Option::None }
   if (n.input.takes_units.length() > 0) || n.input.takes_ver is Some(_) {
     self.takes_off(n)
@@ -16385,6 +16430,39 @@ pub fn Tree::each_drawn(self : Tree, f : (Content, Double, Double, Double) -> Un
 }
 
 ///|
+/// Zero-allocation placed-vs-laid fault walk matching `each_drawn_scaled` + `placed_against_laid`,
+/// without materializing `Content` structs or 5-tuple options on valid nodes.
+pub fn Tree::each_drawn_placed_fault(
+  self : Tree,
+  f : (NodeId, Bool, Double, Double, Double, Double) -> Unit,
+) -> Unit {
+  let nodes = self.nodes
+  let order = self.order
+  let order_end = self.order_end
+  let mut cur_len = order.length()
+  let mut i = 0
+  while i < cur_len {
+    let n = nodes[order[i]]
+    if !n.live || n.out {
+      i = order_end[i]
+      continue
+    }
+    if n.content_ready() {
+      let fw = n.flex.width
+      let fh = n.flex.height
+      if !n.placed || (n.lw - fw).abs() > 0.5 || (n.lh - fh).abs() > 0.5 {
+        f(n.draw_id, n.placed, n.lw, n.lh, fw, fh)
+        let o_len = self.order.length()
+        if o_len < cur_len {
+          cur_len = o_len
+        }
+      }
+    }
+    i = i + 1
+  }
+}
+
+///|
 /// The scene gone through as each_drawn goes through it, `f` given besides how big each is drawn (its own scale and its
 /// holders', View::scale: what it draws as big about where the window draws its origin).
 /// `inputs_only`: what holds nothing that takes a finger or the pointer some way passed over whole (Node's `inputs_in`),
@@ -16843,15 +16921,19 @@ fn Tree::each_drawn_walk_full(
     // as that leaves it)
     // (drawn off where it is laid out, drawn only, by whole pixels where the host says how many a point, or exactly as
     // far as said where it says so: View::drawn_off)
-    let extra = n.look.extra_part
-    let doff = extra.drawn_off
-    let mut ox = doff.0
-    let mut oy = doff.1
-    // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
-    // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
-    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !extra.drawn_exact {
-      ox = (ox * g).round() / g
-      oy = (oy * g).round() / g
+    let mut ox = 0.0
+    let mut oy = 0.0
+    if (n.draw_flags & draw_has_off) != 0 {
+      let extra = n.look.extra_part
+      let doff = extra.drawn_off
+      ox = doff.0
+      oy = doff.1
+      // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
+      // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
+      if (ox != 0.0 || oy != 0.0) && g > 0.0 && !extra.drawn_exact {
+        ox = (ox * g).round() / g
+        oy = (oy * g).round() / g
+      }
     }
     // (numbers each its own, no tuple of them made for each node)
     let mut s = n.ls

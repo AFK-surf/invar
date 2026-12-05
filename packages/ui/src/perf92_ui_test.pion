@@ -232,3 +232,50 @@ test "perf92: ride_scan_range reordered kind/texture branches match the referenc
   u92_check(cases == n * (n + 1), "expected every combination checked")
   u92_check(empty_ride_ints.length() == 0, "shared empty_ride_ints sentinel must remain empty")
 }
+
+///|
+test "perf92: empty glyph sentinels stay unmutated and inst_owners columns stay lockstep across text/non-text churn" {
+  let words = signals::signal("Hello")
+  let shown = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(col : view::View) {
+        for i in 0..<20 {
+          let _ = col.box(fn(b : view::View) {
+            let _ = b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(20.0))).ground(view::Live::Is(0x336699FFL))
+          })
+          let _ = col.box(fn(b : view::View) {
+            let _ = b.words(view::Live::By(fn() { if i % 2 == 0 { words.get() } else { "" } }), look=view::words_plain)
+          })
+        }
+        col.show(
+          fn() { shown.get() },
+          fn(v : view::View) {
+            let _ = v.words(view::Live::By(fn() { words.get() + " shown" }), look=view::words_plain)
+          },
+          at_once=true,
+        )
+      })
+    },
+    w=400.0,
+    h=900.0,
+    scale=2.0,
+  )
+  for step in 0..<12 {
+    words.set(if step % 3 == 0 { "" } else { "Words " + step.to_string() })
+    shown.set(step % 2 == 0)
+    t.frame()
+    u92_check(empty_unplaced_glyphs.length() == 0 && empty_unplaced_glyphs.vals.length() == 0, "unplaced sentinel mutated")
+    u92_check(empty_kept_glyphs.length() == 0 && empty_kept_glyphs.uv.length() == 0, "kept sentinel mutated")
+    let n_own = inst_owners.owner.length()
+    u92_check(
+      n_own == inst_owners.cell_x0.length() &&
+      n_own == inst_owners.cell_x1.length() &&
+      n_own == inst_owners.tree_at.length() &&
+      n_own == inst_owners.tree_gen.length() &&
+      n_own == inst_owners.mark.length(),
+      "inst_owners 6 columns must remain equal length",
+    )
+  }
+  t.dispose()
+}
