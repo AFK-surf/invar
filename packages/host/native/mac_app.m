@@ -3945,11 +3945,11 @@ static void wake_recount(void) {
   wake_for = at;
 }
 
-// The run's wake met (or let go of, the display asleep): every window's let go of with it, each window's frame, which
-// it asks for, saying its own again.
 // The time a dispatch is armed for (wake_arm: the latest armed; -1 none): what the run's wake is armed at already.
 static double wake_armed_for = -1;
 
+// The run's wake met (or let go of, the display asleep): every window's let go of with it, each window's frame, which
+// it asks for, saying its own again.
 static void wake_met(void) {
   wake_for = -1;
   wake_armed_for = -1;
