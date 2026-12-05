@@ -504,7 +504,7 @@ pub struct Tree {
   priv mut draws_rev : Int
   priv mut draws_any_rev : Int
   priv mut drawn_next : FixedArray[Int]
-  priv mut drawn_next_for : (Int, Int, Int)
+  priv mut drawn_next_for : (Int, Int, Int, Bool)
   priv drawn_path : Array[Int]
   mut hosting : Int
   mut held_under : Int
@@ -901,7 +901,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     draws_rev: 0,
     draws_any_rev: 0,
     drawn_next: FixedArray::make(0, 0),
-    drawn_next_for: (-1, -1, -1),
+    drawn_next_for: (-1, -1, -1, false),
     drawn_path: [],
     hosting: -1,
     held_under: -2,
@@ -16533,7 +16533,7 @@ pub fn Tree::each_drawn_laid_or_past(self : Tree, f : (Content, Double, Double, 
 // INVAR-EXT: `wheels` (with `inputs_only`): what holds a node taking a wheel walked too (Tree::wheel_marks_now);
 // `point`: what a node bounding input (View::bounds_input) holds passed over where the point is outside it, none of it
 // found there (Tree::input_bounds), on the walk without flights
-fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool, want_flags? : Bool, wheels? : Bool, point? : (Double, Double)) -> Unit {
+fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool, want_flags? : Bool, wheels? : Bool, point? : (Double, Double), draws_at? : (Int, Int, Bool) -> Bool, admit~ : Bool = false) -> Unit {
   let drawing_rev = match drawing_rev { Some(__mbt_v) => __mbt_v, None => -1 }
   let inputs_only = match inputs_only { Some(__mbt_v) => __mbt_v, None => false }
   let want_flags = match want_flags { Some(__mbt_v) => __mbt_v, None => false }
@@ -16568,26 +16568,39 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
   // layer: what is under it painted first, as where it is in the window's stack says))
   // (as the last walk with the same `drawing_rev` worked it out, where neither the order nor whether any node draws
   // anything of its own changed since; a walk inside another's `f` its own)
-  let cache = drawing_rev >= 0 && self.walking == 1
-  let kept = cache && self.drawn_next_for == (self.draws_any_rev, drawing_rev, len)
+  let scalar = draws_at is Some(_)
+  let passing = scalar || drawing is Some(_)
+  let cache = passing && drawing_rev >= 0 && self.walking == 1
+  let revision = self.draws_any_rev
+  let kept = cache && self.drawn_next_for == (revision, drawing_rev, len, scalar)
   if cache && self.drawn_next.length() < len {
     self.drawn_next = FixedArray::make(len * 2, 0)
   }
   let nd = if cache { self.drawn_next } else { w.next_drawn }
-  let passing = drawing is Some(_)
-  if drawing is Some(draws) && !kept {
+  if passing && !kept {
     let mut next = len
     let nodes = self.nodes
     let order = self.order
-    for let mut j = len - 1; j >= 0; j = j - 1 {
-      let n = nodes[order[j]]
-      if n.content_ready() && draws(n.read_content()) {
-        next = j
+    if draws_at is Some(draws) {
+      for let mut j = len - 1; j >= 0; j = j - 1 {
+        let at = order[j]
+        let n = nodes[at]
+        if n.content_ready() && draws(at, n.gen, n.draw_flag(content_draws_any)) {
+          next = j
+        }
+        { nd[j] = next }
       }
-      { nd[j] = next }
+    } else if drawing is Some(draws) {
+      for let mut j = len - 1; j >= 0; j = j - 1 {
+        let n = nodes[order[j]]
+        if n.content_ready() && draws(n.read_content()) {
+          next = j
+        }
+        { nd[j] = next }
+      }
     }
     if cache {
-      self.drawn_next_for = (self.draws_any_rev, drawing_rev, len)
+      self.drawn_next_for = (revision, drawing_rev, len, scalar)
     }
   }
   let g = self.pixel_grid
@@ -16609,13 +16622,13 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
   let paint_bits_len = paint_bits.length()
   if !flying && !has_shared_moving && offsets is None {
     self.each_drawn_walk_fast(
-      f, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
+      f, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags, admit,
       has_stickies, has_sec_stickies, has_reveals, has_map_checks,
       paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch, has_point, px, py,
     )
   } else {
     self.each_drawn_walk_full(
-      f, offsets, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
+      f, offsets, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags, admit,
       flying, has_shared_moving, has_stickies, has_sec_stickies, has_reveals, has_map_checks,
       paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch,
     )
@@ -16704,6 +16717,7 @@ fn Tree::each_drawn_walk_fast(
   passing : Bool,
   inputs_only : Bool,
   want_flags : Bool,
+  admit : Bool,
   has_stickies : Bool,
   has_sec_stickies : Bool,
   has_reveals : Bool,
@@ -16834,7 +16848,7 @@ fn Tree::each_drawn_walk_fast(
     if n.content_ready() {
       let c = match n.content {
         Some(c) => c
-        None => n.uncached_draw_content(!inputs_only)
+        None => n.uncached_draw_content(admit)
       }
       let pflags = if want_flags {
         let holder_at = if h >= 0 { order[h] } else { -1 }
@@ -16879,6 +16893,7 @@ fn Tree::each_drawn_walk_full(
   passing : Bool,
   inputs_only : Bool,
   want_flags : Bool,
+  admit : Bool,
   flying : Bool,
   has_shared_moving : Bool,
   has_stickies : Bool,
@@ -17075,7 +17090,7 @@ fn Tree::each_drawn_walk_full(
     if n.content_ready() {
       let c = match n.content {
         Some(c) => c
-        None => n.uncached_draw_content(!inputs_only)
+        None => n.uncached_draw_content(admit)
       }
       let pflags = if want_flags {
         let holder_at = if h >= 0 { order[h] } else { -1 }

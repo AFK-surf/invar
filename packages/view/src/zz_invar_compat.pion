@@ -1307,17 +1307,21 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
 
 ///|
 /// Like `Tree::each_drawn_laid_or_past`, also passing each visited node's index in `order` directly.
+/// `draws_at` supplies the node's slot, generation, and committed `draws_any` without constructing `Content`.
+/// When both predicates are supplied, `draws_at` takes precedence. Bump `draws_rev` when the selected predicate's external inputs change.
 pub fn Tree::each_drawn_laid_or_past_ord(
   self : Tree,
   f : (Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
   draws? : (Content) -> Bool,
   offsets? : (Content) -> Bool,
   draws_rev? : Int,
+  draws_at? : (Int, Int, Bool) -> Bool,
 ) -> Unit {
   let draws_rev = match draws_rev { Some(__mbt_v) => __mbt_v, None => -1 }
   self.each_drawn_in_order(
     fn(ord, _, c, x, y, a, s, ux, uy) { f(ord, c, x, y, a, s, ux, uy) },
     drawing?=draws,
+    draws_at?=draws_at,
     offsets?=offsets,
     drawing_rev=draws_rev,
   )
@@ -1326,20 +1330,24 @@ pub fn Tree::each_drawn_laid_or_past_ord(
 ///|
 /// Like `Tree::each_drawn_laid_or_past_ord`, also supplying each visited node's `PAINT_*` bitmask computed
 /// directly from the already-loaded `Node` and `Look` without per-node `paint_flags_of` calls.
+/// A paint visit contributes toward snapshot cache admission. `draws_at` has the same precedence and revision rules.
 pub fn Tree::each_drawn_paint_ord(
   self : Tree,
   f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
   draws? : (Content) -> Bool,
   offsets? : (Content) -> Bool,
   draws_rev? : Int,
+  draws_at? : (Int, Int, Bool) -> Bool,
 ) -> Unit {
   let draws_rev = match draws_rev { Some(__mbt_v) => __mbt_v, None => -1 }
   self.each_drawn_in_order(
     f,
     drawing?=draws,
+    draws_at?=draws_at,
     offsets?=offsets,
     drawing_rev=draws_rev,
     want_flags=true,
+    admit=true,
   )
 }
 

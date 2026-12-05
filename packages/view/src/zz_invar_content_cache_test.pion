@@ -36,18 +36,21 @@ test "content cache: first walk is transient, second admits, and a new commit in
   debug_assert(n.content is None && !n.draw_flag(content_seen), "isolated queries do not admit the node")
 
   let first : Array[Content] = []
-  t.each_drawn(fn(c, _, _, _) {
+  t.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
     if c.id == id { first.push(c) }
+    false
   })
   debug_assert(first.length() == 1 && first[0].words == "first", "first walk delivers the snapshot")
   debug_assert(n.content is None && n.draw_flag(content_seen), "first walk does not retain it")
 
-  t.each_drawn(fn(c, _, _, _) {
+  t.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
     if c.id == id { debug_assert(c == first[0], "next walk sees equal content") }
+    false
   })
   debug_assert(checked_content(n.content) == first[0], "second walk retains the snapshot")
-  t.each_drawn(fn(c, _, _, _) {
+  t.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
     if c.id == id { debug_assert(physical_equal(c, checked_content(n.content)), "third walk reuses the same object") }
+    false
   })
 
   let _ = v.words(Is("second")).radius(Is(8.0))
@@ -100,14 +103,87 @@ test "content cache: predicate and offset passes never admit skipped descendants
   let leaf = children[1].id()
   let n = t.nodes[leaf.at]
   for _ in 0..<3 {
-    t.each_drawn_laid_or_past(
-      fn(c, _, _, _, _, _, _) { debug_assert(c.id != leaf, "the culled leaf must not reach the visitor"); c.id == holder },
+    t.each_drawn_paint_ord(
+      fn(_, _, c, _, _, _, _, _, _) {
+        debug_assert(c.id != leaf, "the culled leaf must not reach the visitor")
+        c.id == holder
+      },
       draws=fn(c) { c.draws_any },
       offsets=fn(_) { true },
     )
   }
   debug_assert(n.content is None && !n.draw_flag(content_seen), "predicate probes do not admit a culled descendant")
   debug_assert(t.nodes[holder.at].content is Some(_), "the visited row root is admitted")
+  t.dispose()
+}
+
+test "content cache: prepaint, inspection, and wheel walks never admit content" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    children.push(root.box(fn(b : View) { let _ = b.words(Is("row")).on_press(fn() { () }) }))
+  })
+  let id = children[0].id()
+  let n = t.nodes[id.at]
+  let hit_was = hit_walk_whole.v
+  hit_walk_whole.v = true
+  for _ in 0..<2 {
+    t.drawn() |> ignore
+    t.drawn_held() |> ignore
+    t.each_drawn_laid(fn(_, _, _, _, _, _, _) { () })
+    t.each_drawn_laid_or_past(fn(_, _, _, _, _, _, _) { false })
+    t.each_drawn_scaled(fn(_, _, _, _, _) { () })
+    t.each_drawn_laid_or_past_ord(fn(_, _, _, _, _, _, _, _) { false })
+    let mut visited = false
+    t.each_drawn_found(fn(c, _, _, _, _) { if c.id == id { visited = true } }, 10.0, 10.0, wheels=true)
+    debug_assert(visited, "the full wheel walk reached the row")
+    debug_assert(n.content is None && !n.draw_flag(content_seen), "inspection must not contribute to admission")
+  }
+  hit_walk_whole.v = hit_was
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  debug_assert(n.content is None && n.draw_flag(content_seen), "the first actual paint is still transient")
+  t.dispose()
+}
+
+test "content cache: scalar prepass matches committed metadata across predicate and drawing revisions" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    let _ = root.box(fn(outer : View) {
+      let _ = outer.box(fn(inner : View) {
+        children.push(inner.box(fn(label : View) { let _ = label.words(Is("visible")) }))
+        children.push(inner.box(fn(blank : View) { let _ = blank.width(Is(Some(20.0))).height(Is(Some(20.0))) }))
+      })
+    })
+  })
+  let label = children[0].id()
+  let blank = children[1]
+  let committed : Array[(Int, Int, Bool)] = []
+  let legacy : Array[NodeId] = []
+  t.each_drawn_laid_or_past_ord(
+    fn(_, c, _, _, _, _, _, _) { legacy.push(c.id); false },
+    draws=fn(c) { committed.push((c.id.at, c.id.gen, c.draws_any)); c.draws_any },
+    draws_rev=7,
+  )
+  let keys : Array[(Int, Int, Bool)] = []
+  let scalar : Array[NodeId] = []
+  t.each_drawn_laid_or_past_ord(
+    fn(_, c, _, _, _, _, _, _) { scalar.push(c.id); false },
+    draws=fn(_) { panic("legacy predicate must not run alongside draws_at") },
+    draws_at=fn(at, gen, draws_any) { keys.push((at, gen, draws_any)); draws_any },
+    draws_rev=7,
+    offsets=fn(_) { true },
+  )
+  debug_assert(committed.length() > 0 && keys == committed && scalar == legacy, "scalar prepass has the same order and metadata as the legacy path")
+  debug_assert(scalar.contains(label) && !scalar.contains(blank.id()), "the blank child is initially filtered")
+  debug_assert(t.nodes[label.at].content is None && !t.nodes[label.at].draw_flag(content_seen), "a scalar inspection does not admit")
+  let _ = blank.ground(Is(0xFFFFFFffL))
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  let mut found = false
+  t.each_drawn_paint_ord(
+    fn(_, _, c, _, _, _, _, _, _) { if c.id == blank.id() { found = true }; false },
+    draws_at=fn(_, _, draws_any) { draws_any },
+    draws_rev=7,
+  )
+  debug_assert(found && t.nodes[blank.at].content is None, "a draws_any flip rescans with the same external revision and a first paint stays transient")
   t.dispose()
 }
 
@@ -164,8 +240,8 @@ test "content cache: hiding clears readiness and recycling cannot revive an old 
     }, at_once=true)
   })
   let old = ids[0]
-  t.each_drawn(fn(_, _, _, _) { () })
-  t.each_drawn(fn(_, _, _, _) { () })
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
   debug_assert(t.nodes[old.at].content is Some(_), "original lifetime is admitted")
   visible.set(false)
   let _ = t.frame(400.0, 300.0, now=16.0)

@@ -157,13 +157,18 @@ bench "view sort 3000 keyed rows" {
 
 /// Paint the row roots and only the descendants of rows that intersect the viewport once measured.
 /// Keep the same reverse predicate prepass and scroll-offset callback as a paint traversal.
-fn tree_bench_paint(tree : Tree, cull : Bool) -> Int {
+fn tree_bench_paint(tree : Tree, cull : Bool, scalar~ : Bool = false) -> Int {
   let mut visited = 0
-  tree.each_drawn_paint_ord(fn(_, _, c, _, y, _, scale, _, _) {
+  let visit = fn(_ : Int, _ : Int, c : Content, _ : Double, y : Double, _ : Double, scale : Double, _ : Double, _ : Double) -> Bool {
     visited += 1
     let n = tree.nodes[c.id.at]
     cull && n.input.on_press is Some(_) && (y + c.h * scale <= 0.0 || y >= 800.0)
-  }, draws=fn(c) { c.draws_any }, draws_rev=0, offsets=fn(_) { true })
+  }
+  if scalar {
+    tree.each_drawn_paint_ord(visit, draws_at=fn(_, _, draws_any) { draws_any }, draws_rev=0, offsets=fn(_) { true })
+  } else {
+    tree.each_drawn_paint_ord(visit, draws=fn(c) { c.draws_any }, draws_rev=0, offsets=fn(_) { true })
+  }
   visited
 }
 
@@ -178,19 +183,40 @@ bench "view content mount" {
   if previous is Some(t) { t.dispose() }
 }
 
-bench "view content first full paint" {
-  let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+bench "view content mount and first full paint (scalar predicate, cold)" {
   bench_loop {
-    black_box(tree_bench_paint(tree, false)) |> ignore
+    let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+    black_box(tree_bench_paint(tree, false, scalar=true)) |> ignore
+    tree.dispose()
   }
-  tree.dispose()
 }
 
-bench "view content second culled paint" {
-  let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
-  black_box(tree_bench_paint(tree, false)) |> ignore
+bench "view content mount through second culled paint (scalar predicate, cold)" {
   bench_loop {
-    black_box(tree_bench_paint(tree, true)) |> ignore
+    let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+    black_box(tree_bench_paint(tree, false, scalar=true)) |> ignore
+    black_box(tree_bench_paint(tree, true, scalar=true)) |> ignore
+    tree.dispose()
+  }
+}
+
+bench "view content culled paint after a drawability change (scalar predicate)" {
+  let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+  black_box(tree_bench_paint(tree, false, scalar=true)) |> ignore
+  black_box(tree_bench_paint(tree, true, scalar=true)) |> ignore
+  let mut row = 0
+  for at in tree.order {
+    if tree.nodes[at].input.on_press is Some(_) {
+      row = at
+      break
+    }
+  }
+  let mut shaded = false
+  bench_loop {
+    shaded = !shaded
+    tree.nodes[row].set_look_ground(if shaded { 0x102030ffL } else { 0L })
+    tree.made_again(row)
+    black_box(tree_bench_paint(tree, true, scalar=true)) |> ignore
   }
   tree.dispose()
 }
