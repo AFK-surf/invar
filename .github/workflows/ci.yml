@@ -305,6 +305,13 @@ jobs:
             ${{ steps.pion-env.outputs.cstub_prefix }}-
           lookup-only: ${{ steps.cas-cache.outputs.cache-matched-key != '' }}
 
+      - name: Restore Android compile jars cache (AndroidX Window + Media3)
+        id: android-jars-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/android-compile-jars
+          key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
+
       - name: Run checks, audits, unit tests, Apple native, MT stress & CLI E2E (pipelined)
         run: |
           set -euo pipefail
@@ -426,7 +433,12 @@ jobs:
             PID_AG_GEN=$!
             nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
-            nice -n 10 bash scripts/check-android-host.sh --ci > "$AG_LOGS/android-static.log" 2>&1 &
+            (
+              set -euo pipefail
+              nice -n 10 bash scripts/test-fetch-android-compile-jars.sh
+              nice -n 10 python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
+              INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" nice -n 10 bash scripts/check-android-host.sh --ci --require-aars
+            ) > "$AG_LOGS/android-static.log" 2>&1 &
             PID_AG_AND=$!
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
@@ -593,6 +605,13 @@ jobs:
             ${{ runner.temp }}/pion-cas/obj/cstub_*.o
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
           key: ${{ steps.pion-env.outputs.cstub_key }}
+
+      - name: Save Android compile jars cache
+        if: ${{ success() && steps.android-jars-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/android-compile-jars
+          key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget

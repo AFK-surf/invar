@@ -16,16 +16,23 @@ cd "$ROOT"
 
 STATIC_ONLY=0
 CI_FAST=0
+REQUIRE_AARS=0
 for arg in "$@"; do
   case "$arg" in
     --static-only) STATIC_ONLY=1 ;;
     --ci) CI_FAST=1 ;;
+    --require-aars) REQUIRE_AARS=1 ;;
     *)
       echo "Unknown argument: $arg" >&2
       exit 2
       ;;
   esac
 done
+
+if [ "$STATIC_ONLY" -eq 1 ] && [ "$REQUIRE_AARS" -eq 1 ]; then
+  echo "ERROR: --static-only cannot be combined with --require-aars (step 4 is skipped in static-only mode)" >&2
+  exit 2
+fi
 
 TMP_DIRS=()
 cleanup() {
@@ -508,14 +515,24 @@ public final class R {
 EOF
   CP="$ANDROID_JAR"
   EXTRA_COUNT=0
-  for jar in \
-    "$HOME/.cache/mbui-apk/aar"/*/classes.jar \
-    "$HOME/.gradle/caches/modules-2/files-2.1/androidx.annotation/annotation-jvm"/*/*/*.jar; do
-    if [ -f "$jar" ]; then
-      CP="$CP:$jar"
-      EXTRA_COUNT=$((EXTRA_COUNT + 1))
-    fi
-  done
+  if [ -n "${INVAR_ANDROID_JARS_DIR:-}" ]; then
+    for jar in "$INVAR_ANDROID_JARS_DIR"/*.jar; do
+      if [ -f "$jar" ]; then
+        CP="$CP:$jar"
+        EXTRA_COUNT=$((EXTRA_COUNT + 1))
+      fi
+    done
+  else
+    for jar in \
+      "$HOME/.cache/invar/android-compile-jars"/*.jar \
+      "$HOME/.cache/mbui-apk/aar"/*/classes.jar \
+      "$HOME/.gradle/caches/modules-2/files-2.1/androidx.annotation/annotation-jvm"/*/*/*.jar; do
+      if [ -f "$jar" ]; then
+        CP="$CP:$jar"
+        EXTRA_COUNT=$((EXTRA_COUNT + 1))
+      fi
+    done
+  fi
 
   JAVA_FILES=()
   for f in android/app/src/main/java/dev/invar/*.java android/jzlib/src/com/jcraft/jzlib/*.java; do
@@ -529,6 +546,11 @@ EOF
     && "$JAVAP_BIN" -cp "$CP" androidx.media3.exoplayer.ExoPlayer >/dev/null 2>&1 \
     && "$JAVAP_BIN" -cp "$CP" androidx.window.layout.WindowInfoTracker >/dev/null 2>&1; then
     HAS_AARS=1
+  fi
+
+  if [ "$REQUIRE_AARS" -eq 1 ] && [ "$HAS_AARS" -ne 1 ]; then
+    echo "ERROR: --require-aars specified, but required AndroidX Window / Media3 jars or javap are missing (run: python3 scripts/fetch-android-compile-jars.py)" >&2
+    exit 1
   fi
 
   mkdir -p "$JAVAC_TMP/ext-classes"
@@ -724,6 +746,10 @@ print(f"  OK   javap exact public API allowlist verified across {len(allowlist)}
 PY
   fi
 else
+  if [ "$REQUIRE_AARS" -eq 1 ]; then
+    echo "ERROR: --require-aars specified, but javac or Android SDK android.jar was not found" >&2
+    exit 1
+  fi
   echo "  SKIP: javac or Android SDK android.jar not found on this machine"
 fi
 fi
