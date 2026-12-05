@@ -37,6 +37,7 @@ let performing_now : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: layout.mbt:603:1:29:41
 let generation : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let layout_ticket : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: layout.mbt:608:5:38:38
 pub let counters : FixedArray[Int] = FixedArray::make(3, 0)
@@ -158,8 +159,9 @@ let pools : Array[Pool] = []
 // origin: layout.mbt:1179:1:24:36
 let depth : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
-// origin: layout.mbt:1226:1:20:20
-let no_box : Box = box_of(Style::new(), undef, undef)
+// Boxes held by size computations across recursion and measure callbacks.
+let size_boxes : Array[Box] = []
+let box_depth : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: layout.mbt:3700:1:37:49
 let first_told_base : mbt_compat::Ref[Double] = mbt_compat::ref_new(undef)
@@ -258,10 +260,14 @@ let DIM_GAP_COL : Int = 24
 // The kinds of a new Style's lengths: LEN_PT for the margin, padding, border and gaps, LEN_AUTO for the rest.
 let DIM_KINDS_DEFAULT : Int64 = 0x1401555554000L
 
+// Two-bit dimensions from width through border-bottom.
+let BOX_DIM_MASK : Int64 = (1L << (2 * (DIM_BORDER_BOTTOM + 1))) - (1L << (2 * DIM_WIDTH))
+let BOX_DIM_DEFAULT : Int64 = DIM_KINDS_DEFAULT & BOX_DIM_MASK
+
 // What a Style's `extra_dims` is till it sets a seldom-set length to other than +0.0: all +0.0, never written.
 let no_extra_dims : ExtraDims = ExtraDims::new()
 
-// The low 32 bits of an Int64, and its high (Node's `gens`, `marks`, `memo_ns`: two Ints each).
+// The low 32 bits of an Int64, and its high (Node's `gens` and `marks`: two Ints each).
 let LO32 : Int64 = 0xFFFFFFFFL
 let HI32 : Int64 = LO32.lnot()
 

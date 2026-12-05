@@ -69,6 +69,15 @@ bench "flex build 42k nodes" {
   }
 }
 
+// Run with --iters 1 so each measured layout starts on a fresh tree.
+bench "flex mount 42k nodes" {
+  let root = bench_doc(3000)
+  bench_loop {
+    compute(black_box(root), width=1280.0, height=800.0, round=false, reuse=false)
+  }
+  black_box(root) |> ignore
+}
+
 bench "flex layout 42k nodes cold" {
   let root = bench_doc(3000)
   bench_loop {
@@ -94,6 +103,7 @@ bench "flex layout 42k nodes reuse one dirty word" {
     root.dirty = true
     compute(black_box(root), width=1280.0, height=800.0, round=false, reuse=true)
   }
+  black_box(root) |> ignore
 }
 
 bench "flex Node::new 42k nodes" {

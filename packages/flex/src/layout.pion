@@ -147,13 +147,13 @@ pub struct Box {
   priv mut max_h : Double
   priv mut of_cb_w : Bool
   priv mut of_cb_h : Bool
-  priv mut laid_grid : Double
+  priv mut point_padding_only : Bool
 }
 
 ///|
-/// INVAR-EXT: a box made and filled in (box_fill); a node's own box is filled in again in place (box_for, layout_flex).
-fn box_of(s : Style, cb_w : Double, cb_h : Double) -> Box {
-  let o = Box::{
+/// INVAR-EXT: boxes can be filled in place for size and item scratch storage.
+fn empty_box() -> Box {
+  Box::{
     pad_l: 0.0,
     pad_t: 0.0,
     pad_r: 0.0,
@@ -174,18 +174,66 @@ fn box_of(s : Style, cb_w : Double, cb_h : Double) -> Box {
     max_h: undef,
     of_cb_w: false,
     of_cb_h: false,
-    laid_grid: undef,
+    point_padding_only: true,
   }
-  box_fill(o, s, cb_w, cb_h)
-  o
+}
+
+fn box_of(s : Style, cb_w : Double, cb_h : Double) -> Box {
+  let b = empty_box()
+  box_fill(b, s, cb_w, cb_h)
+  b
 }
 
 ///|
-/// INVAR-EXT: box_of written into `o` (its `laid_grid` left as it is).
+/// INVAR-EXT: resolve every box field into the caller's scratch box.
 fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   // (every kind read from the one word they are kept in, `dim_kinds`; the seldom-set numbers from `extra_dims`, all
   // +0.0 while a Style has set none: no_extra_dims)
   let kinds = s.dim_kinds
+  let extra = s.extra_dims
+  let default_edges = physical_equal(extra, no_extra_dims)
+  // Common point padding with no cold geometry. Ignore the basis, gap
+  // and inset fields: they do not affect the resolved border box.
+  if (kinds & BOX_DIM_MASK) == BOX_DIM_DEFAULT && default_edges {
+    let pad_l = or_else(s.padding_left_v, 0.0)
+    let pad_t = or_else(s.padding_top_v, 0.0)
+    let pad_r = or_else(s.padding_right_v, 0.0)
+    let pad_b = or_else(s.padding_bottom_v, 0.0)
+    let min_h = if s.gone_empty { 0.0 } else { pad_t + pad_b + 0.0 }
+    // Adjacent siblings often have identical box geometry even when
+    // their styles and subtrees are distinct.
+    if o.point_padding_only &&
+      o.pad_l.to_bits() == pad_l.to_bits() &&
+      o.pad_t.to_bits() == pad_t.to_bits() &&
+      o.pad_r.to_bits() == pad_r.to_bits() &&
+      o.pad_b.to_bits() == pad_b.to_bits() &&
+      o.min_h.to_bits() == min_h.to_bits() {
+      return
+    }
+    o.pad_l = pad_l
+    o.pad_t = pad_t
+    o.pad_r = pad_r
+    o.pad_b = pad_b
+    o.bor_l = 0.0
+    o.bor_t = 0.0
+    o.bor_r = 0.0
+    o.bor_b = 0.0
+    o.mar_l = 0.0
+    o.mar_t = 0.0
+    o.mar_r = 0.0
+    o.mar_b = 0.0
+    o.w = undef
+    o.h = undef
+    o.min_w = pad_l + pad_r + 0.0
+    o.min_h = min_h
+    o.max_w = undef
+    o.max_h = undef
+    o.of_cb_w = false
+    o.of_cb_h = false
+    o.point_padding_only = true
+    return
+  }
+  o.point_padding_only = false
   let pad_lk = kind_at(kinds, DIM_PADDING_LEFT)
   let pad_tk = kind_at(kinds, DIM_PADDING_TOP)
   let pad_rk = kind_at(kinds, DIM_PADDING_RIGHT)
@@ -206,14 +254,14 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   let bor_rk = kind_at(kinds, DIM_BORDER_RIGHT)
   let bor_bk = kind_at(kinds, DIM_BORDER_BOTTOM)
   let bor_k = bor_lk | bor_rk | bor_tk | bor_bk
-  let (bor_l, bor_r, bor_t, bor_b) = if bor_k == 0 {
+  let (bor_l, bor_r, bor_t, bor_b) = if bor_k == 0 || (default_edges && (bor_k & 2) == 0) {
     (0.0, 0.0, 0.0, 0.0)
   } else {
     (
-      if bor_lk == LEN_AUTO { 0.0 } else { edge_of(bor_lk, s.extra_dims.border_left_v, cb_w) },
-      if bor_rk == LEN_AUTO { 0.0 } else { edge_of(bor_rk, s.extra_dims.border_right_v, cb_w) },
-      if bor_tk == LEN_AUTO { 0.0 } else { edge_of(bor_tk, s.extra_dims.border_top_v, cb_w) },
-      if bor_bk == LEN_AUTO { 0.0 } else { edge_of(bor_bk, s.extra_dims.border_bottom_v, cb_w) },
+      if bor_lk == LEN_AUTO { 0.0 } else { edge_of(bor_lk, extra.border_left_v, cb_w) },
+      if bor_rk == LEN_AUTO { 0.0 } else { edge_of(bor_rk, extra.border_right_v, cb_w) },
+      if bor_tk == LEN_AUTO { 0.0 } else { edge_of(bor_tk, extra.border_top_v, cb_w) },
+      if bor_bk == LEN_AUTO { 0.0 } else { edge_of(bor_bk, extra.border_bottom_v, cb_w) },
     )
   }
   let pbw = pad_l + pad_r + bor_l + bor_r
@@ -224,8 +272,8 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   let adj_h = if content_box { pbh } else { 0.0 }
   let min_wk = kind_at(kinds, DIM_MIN_WIDTH)
   let min_hk = kind_at(kinds, DIM_MIN_HEIGHT)
-  let raw_min_w = if min_wk == LEN_AUTO { undef } else { resolve_of(min_wk, s.extra_dims.min_width_v, cb_w) + adj_w }
-  let raw_min_h = if min_hk == LEN_AUTO { undef } else { resolve_of(min_hk, s.extra_dims.min_height_v, cb_h) + adj_h }
+  let raw_min_w = if min_wk == LEN_AUTO { undef } else { resolve_of(min_wk, extra.min_width_v, cb_w) + adj_w }
+  let raw_min_h = if min_hk == LEN_AUTO { undef } else { resolve_of(min_hk, extra.min_height_v, cb_h) + adj_h }
   // a box is never smaller than its padding and border
   let min_w = if known(raw_min_w) { fmax(raw_min_w, pbw) } else { pbw }
   // (one taking no room holding nothing: its padding top and foot as much as what it holds is there (layout_flex), so
@@ -243,14 +291,14 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   let mar_rk = kind_at(kinds, DIM_MARGIN_RIGHT)
   let mar_bk = kind_at(kinds, DIM_MARGIN_BOTTOM)
   let mar_k = mar_lk | mar_rk | mar_tk | mar_bk
-  let (mar_l, mar_t, mar_r, mar_b) = if mar_k == 0 {
+  let (mar_l, mar_t, mar_r, mar_b) = if mar_k == 0 || (default_edges && (mar_k & 2) == 0) {
     (0.0, 0.0, 0.0, 0.0)
   } else {
     (
-      if mar_lk == LEN_AUTO { 0.0 } else { edge_of(mar_lk, s.extra_dims.margin_left_v, cb_w) },
-      if mar_tk == LEN_AUTO { 0.0 } else { edge_of(mar_tk, s.extra_dims.margin_top_v, cb_w) },
-      if mar_rk == LEN_AUTO { 0.0 } else { edge_of(mar_rk, s.extra_dims.margin_right_v, cb_w) },
-      if mar_bk == LEN_AUTO { 0.0 } else { edge_of(mar_bk, s.extra_dims.margin_bottom_v, cb_w) },
+      if mar_lk == LEN_AUTO { 0.0 } else { edge_of(mar_lk, extra.margin_left_v, cb_w) },
+      if mar_tk == LEN_AUTO { 0.0 } else { edge_of(mar_tk, extra.margin_top_v, cb_w) },
+      if mar_rk == LEN_AUTO { 0.0 } else { edge_of(mar_rk, extra.margin_right_v, cb_w) },
+      if mar_bk == LEN_AUTO { 0.0 } else { edge_of(mar_bk, extra.margin_bottom_v, cb_w) },
     )
   }
   let wk = kind_at(kinds, DIM_WIDTH)
@@ -259,8 +307,8 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   let max_hk = kind_at(kinds, DIM_MAX_HEIGHT)
   let w = if wk == LEN_AUTO { undef } else { resolve_of(wk, s.width_v, cb_w) + adj_w }
   let h = if hk == LEN_AUTO { undef } else { resolve_of(hk, s.height_v, cb_h) + adj_h }
-  let max_w = if max_wk == LEN_AUTO { undef } else { resolve_of(max_wk, s.extra_dims.max_width_v, cb_w) + adj_w }
-  let max_h = if max_hk == LEN_AUTO { undef } else { resolve_of(max_hk, s.extra_dims.max_height_v, cb_h) + adj_h }
+  let max_w = if max_wk == LEN_AUTO { undef } else { resolve_of(max_wk, extra.max_width_v, cb_w) + adj_w }
+  let max_h = if max_hk == LEN_AUTO { undef } else { resolve_of(max_hk, extra.max_height_v, cb_h) + adj_h }
   let w_size_k = wk | min_wk | max_wk
   let edge_k = pad_k | bor_k | mar_k
   // LEN_AUTO=0, LEN_PT=1, LEN_PCT=2, LEN_WITHIN=3: `(k & 2) == 0` proves none of the kinds is LEN_PCT or LEN_WITHIN.
@@ -302,38 +350,24 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
 }
 
 ///|
-/// box_of for a node, kept on it while its style says the same (Style's
-/// ver, which every setter of a length or the box sizing bumps) and so does
-/// the containing block, as far as the box takes anything from it (of_cb_w,
-/// of_cb_h): from one compute to the next too, reusing or not, as the box
-/// is the style's and that alone. A node is sized several times (its basis,
-/// its cross size, for real), each time against the same containing block.
-///
-/// The box is the node's own, made once and filled in again when it no
-/// longer holds: a node is sized against one containing block, its
-/// parent's, so an item holding it sees no other.
 fn box_for(node : Node, cb_w : Double, cb_h : Double) -> Box {
   touch(node)
-  let s = node.style
-  // INVAR-EXT: a box it has filled in again in place, no Option made for it again (one made only for its first)
-  let b = match node.box_memo {
-    Some(b) => {
-      if (node.memo_ns >> 32).to_int() == s.ver && (!b.of_cb_w || same(node.box_cbw, cb_w)) && (!b.of_cb_h || same(node.box_cbh, cb_h)) {
-        return b
-      }
-      box_fill(b, s, cb_w, cb_h)
-      b
-    }
-    Option::None => {
-      let b = box_of(s, cb_w, cb_h)
-      node.box_memo = Some(b)
-      b
-    }
-  }
-  node.box_cbw = cb_w
-  node.box_cbh = cb_h
-  node.memo_ns = (node.memo_ns & LO32) | (s.ver.to_int64() << 32)
-  b
+  box_of(node.style, cb_w, cb_h)
+}
+
+///|
+fn box_uses_cb_width(kinds : Int64) -> Bool {
+  let widths = (2L << (DIM_WIDTH * 2)) | (2L << (DIM_MIN_WIDTH * 2)) | (2L << (DIM_MAX_WIDTH * 2))
+  // The high bit of LEN_PCT is set and the low bit is clear. Edges
+  // ignore LEN_WITHIN; widths depend on the containing block for both.
+  let edges = 0x2AAAAA8000L
+  (kinds & widths) != 0L || ((kinds & (kinds << 1).lnot()) & edges) != 0L
+}
+
+///|
+fn box_uses_cb_height(kinds : Int64) -> Bool {
+  let heights = (2L << (DIM_HEIGHT * 2)) | (2L << (DIM_MIN_HEIGHT * 2)) | (2L << (DIM_MAX_HEIGHT * 2))
+  (kinds & heights) != 0L
 }
 
 ///|
@@ -344,7 +378,7 @@ fn touch(node : Node) -> Unit {
   if node.cache_gen != generation.v {
     node.cache_gen = generation.v
     if !reusing.v || node.dirty {
-      node.memo_ns = node.memo_ns & HI32
+      node.cache_used = 0
       node.p_ok = false
       node.dirty = false
       node.pre_gen = -1
@@ -483,6 +517,57 @@ fn Box::pbh(self : Box) -> Double {
 }
 
 ///|
+/// A nested layout from a measure callback gets its own active generation
+/// and output slots. The ticket itself stays monotonic across nested calls.
+struct LayoutFrame {
+  generation : Int
+  reuse : Bool
+  grid : Double
+  absolute : Bool
+  first_asked : Int
+  first_out : Double
+  told_base : Double
+  told_mid : Double
+}
+
+fn start_layout() -> Option[LayoutFrame] {
+  let outer = if box_depth.v == 0 {
+    None
+  } else {
+    let frame = LayoutFrame::{
+      generation: generation.v,
+      reuse: reusing.v,
+      grid: placing_grid.v,
+      absolute: absolute_seen.v,
+      first_asked: first_asked.v,
+      first_out: first_out.v,
+      told_base: first_told_base.v,
+      told_mid: first_told_mid.v,
+    }
+    first_asked.v = 0
+    first_told_base.v = undef
+    first_told_mid.v = undef
+    Some(frame)
+  }
+  layout_ticket.v = layout_ticket.v + 1
+  generation.v = layout_ticket.v
+  outer
+}
+
+fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
+  if outer is Some(frame) {
+    generation.v = frame.generation
+    reusing.v = frame.reuse
+    placing_grid.v = frame.grid
+    absolute_seen.v = frame.absolute
+    first_asked.v = frame.first_asked
+    first_out.v = frame.first_out
+    first_told_base.v = frame.told_base
+    first_told_mid.v = frame.told_mid
+  }
+}
+
+///|
 /// Lays out `root` and everything under it. Positions are relative to the
 /// parent's border box and rounded to whole pixels, as Yoga does.
 ///|
@@ -512,12 +597,10 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
   let reuse = match reuse { Some(__mbt_v) => __mbt_v, None => false }
   let grid = match grid { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
-  generation.v = generation.v + 1
+  let outer = start_layout()
   // The old views and the window tree alternate on Android, each on its own grid.
-  { let __mbt_r = reusing; __mbt_r.v = (reuse && !round && (match root.box_memo {
-    Some(box) => grid == box.laid_grid
-    Option::None => grid == 0.0
-  })) }
+  let fresh = root.cache_gen == -1 && (root.gens & LO32).to_int() == -1 && root.cache_used == 0
+  reusing.v = reuse && !round && (grid == root.laid_grid || (fresh && grid == 0.0))
   placing_grid.v = grid
   absolute_seen.v = false
   let b = box_of(root.style, width, height)
@@ -553,9 +636,8 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
   if round {
     round_layout(root, 0.0, 0.0)
   }
-  if root.box_memo is Some(box) {
-    box.laid_grid = if round { undef } else { grid }
-  }
+  root.laid_grid = if round { undef } else { grid }
+  finish_layout(outer)
 }
 
 ///|
@@ -570,7 +652,7 @@ pub fn Node::laid_given(self : Node) -> Bool {
 /// `node` laid out again as it was last asked (Node::laid_given), what is under it with it, as compute() with `reuse`
 /// lays out what changed: where it is in what holds it, and its size, stand. A compute of its own (computes() counts it).
 pub fn relayout(node : Node) -> Unit {
-  generation.v = generation.v + 1
+  let outer = start_layout()
   reusing.v = true
   absolute_seen.v = false
   let kw = node.p_kw
@@ -579,6 +661,7 @@ pub fn relayout(node : Node) -> Unit {
   if absolute_seen.v {
     layout_static_absolute(node, node, 0.0, 0.0)
   }
+  finish_layout(outer)
 }
 
 ///|
@@ -697,9 +780,10 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     // two say it all.)
     if reusing.v &&
     node.p_ok &&
-    same(node.p_kw, kw) &&
-    same(node.p_kh, kh) &&
-    laid_in_cb(node, kw, kh, cb_w, cb_h) {
+    (
+      (node.p_kw == kw && node.p_kh == kh && node.p_cbw == cb_w && node.p_cbh == cb_h) ||
+      (same(node.p_kw, kw) && same(node.p_kh, kh) && laid_in_cb(node, kw, kh, cb_w, cb_h))
+    ) {
       node.p_cbw = cb_w
       node.p_cbh = cb_h
       node.gens = (node.gens & LO32) | (generation.v.to_int64() << 32)
@@ -709,7 +793,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     }
   } else {
     let c = node.cache
-    let n = (node.memo_ns & LO32).to_int()
+    let n = node.cache_used
     // a size found in another containing block holds in this one when the
     // node's box takes nothing from it (what is inside it is laid out in
     // the node's own content box), and the node was asked for the same
@@ -718,9 +802,9 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     let mut any_w = false
     let mut any_h = false
     if n > 0 {
-      let bx = box_for(node, cb_w, cb_h)
-      any_w = !bx.of_cb_w
-      any_h = !bx.of_cb_h
+      let kinds = node.style.dim_kinds
+      any_w = !box_uses_cb_width(kinds)
+      any_h = !box_uses_cb_height(kinds)
     }
     let leaf = node.children.length() == 0 && !node.room
     let mut k = 0
@@ -765,13 +849,16 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       return w
     }
   }
-  let mut n = (node.memo_ns & LO32).to_int()
+  let mut n = node.cache_used
   if n >= 8 * 16 {
     n = 0
   }
   let mut c = node.cache
   if n + 8 > c.length() {
-    let more = FixedArray::make(if n == 0 { 16 } else { n * 2 }, 0.0)
+    // Start a cold leaf with one entry. Containers are commonly sized
+    // both for their basis and their cross axis during the first layout.
+    let first = if reusing.v || node.children.length() > 0 || node.room { 16 } else { 8 }
+    let more = FixedArray::make(if n == 0 { first } else { n * 2 }, 0.0)
     for i in 0..<n {
       more[i] = c[i]
     }
@@ -786,7 +873,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   c[n + 5] = cb_h
   c[n + 6] = w
   c[n + 7] = h
-  node.memo_ns = (node.memo_ns & HI32) | ((n + 8).to_int64() & LO32)
+  node.cache_used = n + 8
   out_h.v = h
   w
 }
@@ -807,8 +894,8 @@ fn laid_in_cb(node : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   if !known(kw) || !known(kh) {
     return false
   }
-  let b = box_for(node, cb_w, cb_h)
-  (w_same || !b.of_cb_w) && (h_same || !b.of_cb_h)
+  let kinds = node.style.dim_kinds
+  (w_same || !box_uses_cb_width(kinds)) && (h_same || !box_uses_cb_height(kinds))
 }
 
 ///|
@@ -899,13 +986,32 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     // again below, layout_flex)
     s.come_k = 1.0
   }
-  let b = box_for(node, cb_w, cb_h)
-  // (its max-sizes only what it asks: given a size, it takes it; Style's stretch_past_max)
-  let b = if s.stretch_past_max && ((known(kw) && known(b.max_w)) || (known(kh) && known(b.max_h))) {
-    { let __mbt_su_b_1 : Box = b; Box::{ pad_l: __mbt_su_b_1.pad_l, pad_t: __mbt_su_b_1.pad_t, pad_r: __mbt_su_b_1.pad_r, pad_b: __mbt_su_b_1.pad_b, bor_l: __mbt_su_b_1.bor_l, bor_t: __mbt_su_b_1.bor_t, bor_r: __mbt_su_b_1.bor_r, bor_b: __mbt_su_b_1.bor_b, mar_l: __mbt_su_b_1.mar_l, mar_t: __mbt_su_b_1.mar_t, mar_r: __mbt_su_b_1.mar_r, mar_b: __mbt_su_b_1.mar_b, w: __mbt_su_b_1.w, h: __mbt_su_b_1.h, min_w: __mbt_su_b_1.min_w, min_h: __mbt_su_b_1.min_h, max_w: if known(kw) { undef } else { b.max_w }, max_h: if known(kh) { undef } else { b.max_h }, of_cb_w: __mbt_su_b_1.of_cb_w, of_cb_h: __mbt_su_b_1.of_cb_h, laid_grid: __mbt_su_b_1.laid_grid } }
-  } else {
-    b
+  // The box remains live across layout_flex and measure callbacks.
+  // A nested size call takes the next slot, even before a flex pool is entered.
+  let d = box_depth.v
+  box_depth.v = d + 1
+  if d >= size_boxes.length() {
+    size_boxes.push(empty_box())
   }
+  let b = size_boxes[d]
+  box_fill(b, s, cb_w, cb_h)
+  // Max sizes cap what a stretch-past-max item asks for. A size
+  // already given by the parent takes precedence on that axis alone.
+  if s.stretch_past_max {
+    if known(kw) && known(b.max_w) {
+      b.max_w = undef
+    }
+    if known(kh) && known(b.max_h) {
+      b.max_h = undef
+    }
+  }
+  let width = size_with_box(node, s, b, kw, kh, aw, ah, perform)
+  box_depth.v = d
+  width
+}
+
+///|
+fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw : Double, ah : Double, perform : Bool) -> Double {
   let mut w = if known(kw) { kw } else { b.w }
   let mut h = if known(kh) { kh } else { b.h }
   // a min equal to the max is a size (Chrome resolves percentages of it)
@@ -1175,9 +1281,10 @@ struct Line {
 /// Per depth of containers being laid out (each lays out its children,
 /// one level down, before it is done): its items (which of the container's
 /// children each is, its alignment, numbers, flags and line), and the lines
-/// in use and made so far to take them from. (It holds no node or box: one
-/// put in an array and taken out again is counted in and out each time.)
+/// in use and made so far to take them from. Its one item box is
+/// overwritten for each child and is distinct from nested pools' boxes.
 struct Pool {
+  item : Box
   mut count : Int
   mut at : Array[Int]
   mut aligns : Array[Align]
@@ -1256,19 +1363,6 @@ fn Pool::grow_to(self : Pool, n : Int) -> Unit {
   self.at = at
   self.aligns = aligns
   self.gap_before = gap_before
-}
-
-///|
-/// The box of a node that has none yet.
-// moved to 00_init_order.pion: no_box
-
-///|
-/// The box set up for an item of the container being laid out.
-fn item_box(n : Node) -> Box {
-  match n.box_memo {
-    Some(b) => b
-    Option::None => no_box
-  }
 }
 
 ///|
@@ -1384,7 +1478,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       performing_now.v = was_performing
       if changed > 0.0 {
         node.pre_gen = -1
-        node.memo_ns = node.memo_ns & HI32
+        node.cache_used = 0
         // (what it holds changed as it was measured: its place worked out before no longer to be kept)
         node.p_ok = false
       }
@@ -1396,6 +1490,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   depth.v = d + 1
   if d >= pools.length() {
     pools.push(Pool::{
+      item: empty_box(),
       count: 0,
       at: [],
       aligns: [],
@@ -1510,44 +1605,25 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     // INVAR-EXT: (room for all of them first: the pool's numbers read once, not again for each item)
     pool.reserve(flow.length())
     let f = pool.f
+    let cb = pool.item
     for j, c in flow {
       let cs = c.style
       if cs.position == PositionType::Absolute {
         absolute_seen.v = true
         continue
       }
-      // box_for(c, cb_w, cb_h), its calls written out (this runs for every
-      // item of every container)
+      // Touch each item up front, including ones that can skip size_node.
       if c.cache_gen != generation.v {
         c.cache_gen = generation.v
         if !reusing.v || c.dirty {
-          c.memo_ns = c.memo_ns & HI32
+          c.cache_used = 0
           c.p_ok = false
           c.dirty = false
           c.pre_gen = -1
         }
       }
-      // INVAR-EXT: (filled in again in place: no Option made for it but its first, as box_for)
-      let cb = match c.box_memo {
-        Some(memo) =>
-        if (c.memo_ns >> 32).to_int() == cs.ver && (!memo.of_cb_w || same(c.box_cbw, cb_w)) && (!memo.of_cb_h || same(c.box_cbh, cb_h)) {
-          memo
-        } else {
-          box_fill(memo, cs, cb_w, cb_h)
-          c.box_cbw = cb_w
-          c.box_cbh = cb_h
-          c.memo_ns = (c.memo_ns & LO32) | (cs.ver.to_int64() << 32)
-          memo
-        }
-        Option::None => {
-          let nb = box_of(cs, cb_w, cb_h)
-          c.box_cbw = cb_w
-          c.box_cbh = cb_h
-          c.box_memo = Some(nb)
-          c.memo_ns = (c.memo_ns & LO32) | (cs.ver.to_int64() << 32)
-          nb
-        }
-      }
+      // INVAR-EXT: use this depth's item scratch for each sibling.
+      box_fill(cb, cs, cb_w, cb_h)
       let al = item_align(s, cs)
       let margin_main = if row { cb.mar_l + cb.mar_r } else { cb.mar_t + cb.mar_b }
       let margin_cross = if row { cb.mar_t + cb.mar_b } else { cb.mar_l + cb.mar_r }
@@ -2280,7 +2356,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // to (its box the one set up above, its caches already started in
         // this compute, nothing kept for a compute that reuses), without
         // the calls
-        let ib = item_box(n)
+        let ib = pool.item
+        box_fill(ib, n.style, cb_w, cb_h)
         let w = clamp_size(iw, soft_floor(n.style, ib.min_w), ib.max_w)
         let h = clamp_size(ih, ib.min_h, ib.max_h)
         let ipbw = ib.pbw()
@@ -2966,7 +3043,7 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
     }
     let kb = box_for(k, undef, undef)
     let kept = kept_of(k, undef, undef)
-    // (what an old view says it keeps is its own: an old box says its own too, so what it holds is not summed here)
+    // (what an old view says it keeps is its own: an resolved box says its own too, so what it holds is not summed here)
     if known(kept) && !known(ks.fit_need) {
       any = true
     }
@@ -3562,14 +3639,16 @@ fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> U
 /// laid out, by its style now (a width said of it since); what it holds over the rest after it, as there. Which compute
 /// it was (what it laid out is laid out at it or after).
 pub fn absolute_relaid(holder : Node, c : Node) -> Int {
-  generation.v = generation.v + 1
+  let outer = start_layout()
   reusing.v = true
   absolute_seen.v = false
   place_absolute(holder, holder, c, 0.0, 0.0)
   if !kept(c) && c.children.length() > 0 {
     layout_static_absolute(c, c, 0.0, 0.0)
   }
-  generation.v
+  let laid = generation.v
+  finish_layout(outer)
+  laid
 }
 
 ///|
@@ -3795,6 +3874,7 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   }
   { let __mbt_r = first_asked; __mbt_r.v = (if mid { 2 } else { 1 }) }
   first_out.v = undef
+  touch(n)
   let fw = size_uncached(n, kw, kh, kw, kh, cb_w, cb_h, false)
   ignore(fw)
   let h = out_h.v
