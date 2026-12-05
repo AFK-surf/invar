@@ -312,7 +312,10 @@ test "lg_liquid_bottom_tabs_tap_no_press_and_drag_capped_lens" {
   t.run_for(200.0)
   let drag_p = drag.pressed(node)
   let iw = (408.0 - 2.0 * tab_bar_edge) / 3.0
-  let expected_lw = dmin(tabs_h * tab_bar_lens_lift_h * tab_bar_lens_aspect, iw * tab_bar_lens_aspect)
+  let pw = iw + 2.0 * (tab_bar_edge - tabs_pad)
+  let lh = tabs_h * tab_bar_lens_lift_h
+  let rest_h = tabs_h - 2.0 * tabs_pad
+  let expected_lw = dmin(dmax(lh * tab_bar_lens_aspect, pw + (lh - rest_h)), iw * tab_bar_lens_aspect)
   let mut lens_w = 0.0
   let glasses = t.drawn_glass()
   let mut i = 0
@@ -329,6 +332,84 @@ test "lg_liquid_bottom_tabs_tap_no_press_and_drag_capped_lens" {
   debug_assert(lens_w > 40.0 && lens_w <= expected_lw + 20.0, "bottom tab lifted lens width must follow lifted aspect formula")
   debug_assert(drag.pressed(node) < 0.001, "bottom tab lens must settle after drag release")
   t.dispose()
+}
+
+test "lg_liquid_bottom_tabs_cross_tab_tap_lifts_clear_lens_and_dark_pill_is_recessed_well" {
+  // 1) Dark-mode resting selection fill is a recessed dark well (black 48%), never a lighter grey
+  set_dark(Some(true))
+  let dark_fill = tab_bar_selection_fill()
+  debug_assert(dark_fill == 0x0000007AL, "dark tab_bar_selection_fill must be recessed black well 0x0000007AL")
+  set_dark(Some(false))
+  let light_fill = tab_bar_selection_fill()
+  debug_assert(light_fill == 0x00000014L, "light tab_bar_selection_fill must be 0x00000014L")
+
+  // 2) Cross-tab tap raises clear refractive glass lens mid-flight and returns to 0 hidden glass at rest
+  set_dark(Some(true))
+  let chosen = signals::signal(0)
+  let t = lg_case(fn(p) {
+    let _ = p.box(fn(b) {
+      let _ = b.width(view::Live::Is(Some(358.0)))
+      let _ = liquid_bottom_tabs_node(
+        b,
+        ["Home", "Search", "Controls", "Settings"],
+        fn() { chosen.get() },
+        fn(i) { chosen.set(i) },
+        label="Tabs",
+      )
+    })
+  })
+  debug_assert(t.drawn_glass().length() == 1, "at rest only bar glass is drawn (0 hidden lens glass)")
+  let ctrl = require_drawn(t, "Controls", view::Role::Tab)
+  t.press_at(ctrl.x + ctrl.w / 2.0, ctrl.y + ctrl.h / 2.0)
+  t.run_for(30.0)
+  t.release(ctrl.x + ctrl.w / 2.0, ctrl.y + ctrl.h / 2.0)
+  t.run_for(90.0)
+  let mid_glasses = t.drawn_glass().length()
+  t.run_shown(springs_out)
+  let rest_glasses = t.drawn_glass().length()
+  debug_assert(chosen.get() == 2, "tapping Controls selects index 2")
+  debug_assert(mid_glasses >= 2, "cross-tab tap must raise clear liquid glass lens mid-flight (got \{mid_glasses})")
+  debug_assert(rest_glasses == 1, "after tap settles, lens glass returns to None (0 hidden glass, got \{rest_glasses})")
+
+  // 3) Re-tapping the already-selected tab does NOT raise the lens
+  t.press_at(ctrl.x + ctrl.w / 2.0, ctrl.y + ctrl.h / 2.0)
+  t.run_for(30.0)
+  t.release(ctrl.x + ctrl.w / 2.0, ctrl.y + ctrl.h / 2.0)
+  t.run_for(90.0)
+  let same_tab_glasses = t.drawn_glass().length()
+  debug_assert(same_tab_glasses == 1, "tapping already-selected tab must not flash lens (got \{same_tab_glasses})")
+  t.dispose()
+
+  // 4) Collapsible tabs also lift clear lens on cross-tab tap and return to rest cleanly
+  let chosen2 = signals::signal(0)
+  let minimized = signals::signal(false)
+  let t2 = lg_case(fn(p) {
+    let _ = liquid_collapsible_tabs_node(
+      p,
+      ["Home", "Search", "Settings"],
+      fn() { chosen2.get() },
+      fn(i) { chosen2.set(i) },
+      fn() { minimized.get() },
+      fn() { minimized.set(false) },
+      fn() { () },
+      expanded_width=292.0,
+      label="Collapsible",
+    )
+  })
+  let base_g2 = t2.drawn_glass().length()
+  let set_tab = require_drawn(t2, "Settings", view::Role::Tab)
+  t2.press_at(set_tab.x + set_tab.w / 2.0, set_tab.y + set_tab.h / 2.0)
+  t2.run_for(30.0)
+  t2.release(set_tab.x + set_tab.w / 2.0, set_tab.y + set_tab.h / 2.0)
+  t2.run_for(90.0)
+  let mid_g2 = t2.drawn_glass().length()
+  t2.run_shown(springs_out)
+  let rest_g2 = t2.drawn_glass().length()
+  debug_assert(chosen2.get() == 2, "tapping collapsible Settings selects index 2")
+  debug_assert(mid_g2 > base_g2, "collapsible cross-tab tap must lift clear glass lens mid-flight")
+  debug_assert(rest_g2 == base_g2, "collapsible lens must settle back to base glass count")
+  t2.dispose()
+  set_dark(None)
 }
 
 test "lg_liquid_segmented_light_pill_tap_and_drag" {

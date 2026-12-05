@@ -24,7 +24,107 @@ fn tab_bar_lens_shadow() -> (Double, Double, Int64) {
 }
 
 fn tab_bar_selection_fill() -> Int64 {
-  if is_dark() { 0xFFFFFF1FL } else { 0x00000012L }
+  if is_dark() { 0x0000007AL } else { 0x00000014L }
+}
+
+// Event-only controller for bottom-tab clear-lens lift across finger hold/drag and cross-tab tap flight.
+// Reactive `.By(...)` bindings read only the returned closures capturing individual `motion::NodeWay`s.
+struct TabLensCtrl {
+  hold_way : motion::NodeWay
+  tap_up : motion::NodeWay
+  tap_dn : motion::NodeWay
+  tap_pill_dn : motion::NodeWay
+  mut hold_active : Bool
+}
+
+fn tab_lens_new() -> (
+  (view::View) -> Double,
+  (view::View) -> Double,
+  TabLensCtrl,
+) {
+  let hold_way = motion::NodeWay::new(0.0)
+  let tap_up = motion::NodeWay::new(0.0)
+  let tap_dn = motion::NodeWay::new(0.0)
+  let tap_pill_dn = motion::NodeWay::new(0.0)
+  let ctrl = TabLensCtrl::{
+    hold_way,
+    tap_up,
+    tap_dn,
+    tap_pill_dn,
+    hold_active: false,
+  }
+  // C-infinity probabilistic union of hold/drag lens and cross-tab tap flight droplet (no V-kink).
+  let lens_shown = fn(n : view::View) -> Double {
+    let a = clamp(hold_way.shown(n), 0.0, 1.0)
+    let b = clamp(tap_up.shown(n) - tap_dn.shown(n), 0.0, 1.0)
+    a + b - a * b
+  }
+  // Resting pill fades out as lens lifts, then returns smoothly on slower `tab_pill_in_spring` on landing.
+  let pill_alpha_shown = fn(n : view::View) -> Double {
+    let pa = clamp(hold_way.shown(n), 0.0, 1.0)
+    let pb = clamp(tap_up.shown(n) - tap_pill_dn.shown(n), 0.0, 1.0)
+    clamp((1.0 - pa) * (1.0 - pb), 0.0, 1.0)
+  }
+  (lens_shown, pill_alpha_shown, ctrl)
+}
+
+fn TabLensCtrl::lens_at(self : TabLensCtrl, t : Double) -> Double {
+  let a = clamp(self.hold_way.value_at(t), 0.0, 1.0)
+  let b = clamp(self.tap_up.value_at(t) - self.tap_dn.value_at(t), 0.0, 1.0)
+  a + b - a * b
+}
+
+fn TabLensCtrl::reset(self : TabLensCtrl) -> Unit {
+  self.hold_way.put(0.0)
+  self.tap_up.put(0.0)
+  self.tap_dn.put(0.0)
+  self.tap_pill_dn.put(0.0)
+  self.hold_active = false
+}
+
+fn TabLensCtrl::start_hold(self : TabLensCtrl, n : view::View) -> Unit {
+  if ui::reduced_motion() {
+    self.reset()
+    self.hold_way.put(1.0)
+    self.hold_active = true
+    return
+  }
+  if self.hold_active {
+    return
+  }
+  let at = n.cause_at()
+  let cur_h = self.lens_at(at)
+  self.hold_way.put(cur_h)
+  self.hold_way.go(n, 1.0, motion::liquid_lens_lift_spring)
+  self.tap_up.put(0.0)
+  self.tap_dn.put(0.0)
+  self.tap_pill_dn.put(0.0)
+  self.hold_active = true
+}
+
+fn TabLensCtrl::end_hold(self : TabLensCtrl, n : view::View) -> Unit {
+  if ui::reduced_motion() {
+    self.reset()
+    return
+  }
+  self.hold_active = false
+  self.hold_way.go(n, 0.0, motion::liquid_lens_lift_spring)
+}
+
+fn TabLensCtrl::trigger_tap_flight(self : TabLensCtrl, n : view::View, trip : Double) -> Unit {
+  if ui::reduced_motion() || self.hold_active || trip <= 4.0 {
+    return
+  }
+  let at = n.cause_at()
+  let hang_ms = clamp(160.0 + trip * 0.25, 180.0, 225.0)
+  let cur_tap = clamp(self.tap_up.value_at(at) - self.tap_dn.value_at(at), 0.0, 1.0)
+  let cur_pill = clamp(self.tap_up.value_at(at) - self.tap_pill_dn.value_at(at), 0.0, 1.0)
+  self.tap_up.put(cur_tap)
+  self.tap_up.go(n, 1.0, motion::liquid_lens_lift_spring)
+  self.tap_dn.put(0.0)
+  self.tap_dn.go(n, 1.0, motion::liquid_lens_lift_spring.delayed(hang_ms))
+  self.tap_pill_dn.put(clamp(cur_tap - cur_pill, 0.0, 1.0))
+  self.tap_pill_dn.go(n, 1.0, motion::tab_pill_in_spring.delayed(hang_ms))
 }
 
 fn tab_bar_item_w(w : Double, count : Int) -> Double {
@@ -74,7 +174,7 @@ fn tab_bar_ball_size(
   let capped_stretch = dmin(stretch, iw * 0.45)
   let (bw, bh) = if lens {
     let lh = bar_h * tab_bar_lens_lift_h
-    let lw = dmin(lh * tab_bar_lens_aspect, iw * tab_bar_lens_aspect)
+    let lw = dmin(dmax(lh * tab_bar_lens_aspect, pw + (lh - rest_h)), iw * tab_bar_lens_aspect)
     let up = clamp(held, 0.0, 1.2)
     (pw + (lw - pw) * up, rest_h + (lh - rest_h) * up)
   } else {
@@ -243,7 +343,7 @@ pub fn liquid_bottom_tabs_node(
     Some(l) => l
     None => InteractiveHighlight::new()
   }
-  let held_way = motion::NodeWay::new(0.0)
+  let (lens_shown, pill_alpha_shown, lens_ctrl) = tab_lens_new()
   let ball_x = motion::NodeWay::new(0.0)
   let placed = ui::ref_new(false)
   let last_w = fref(0.0)
@@ -304,10 +404,10 @@ pub fn liquid_bottom_tabs_node(
         last_tension.v = 300.0
         if ui::reduced_motion() {
           ball_x.put(goal_x)
-          held_way.put(1.0)
+          lens_ctrl.start_hold(g)
         } else {
           ball_x.go(g, goal_x, motion::spring(ratio=tab_bar_ball_ratio, stiffness=300.0, threshold=tab_bar_ball_rest))
-          held_way.go(g, 1.0, motion::spring(ratio=1.0, stiffness=1000.0, threshold=0.001))
+          lens_ctrl.start_hold(g)
         }
         if !dd_lifted.v {
           dd_lifted.v = true
@@ -320,12 +420,8 @@ pub fn liquid_bottom_tabs_node(
         held_flag.v = false
         drag_x.v = -1.0
         active_under.set(-1)
-        if ui::reduced_motion() {
-          held_way.put(0.0)
-        } else {
-          held_way.go(g, 0.0, motion::spring(ratio=1.0, stiffness=1000.0, threshold=0.001))
-        }
         let target_i = if commit { clamped_i } else { signals::untracked(selected) }
+        lens_ctrl.end_hold(g)
         current.v = target_i
         slide_ball_to(ww, target_i)
         if dd_lifted.v {
@@ -366,7 +462,11 @@ pub fn liquid_bottom_tabs_node(
           dd.slide_to(i.to_double())
         }
       })
-      let held_now = fn(n : view::View) -> Double { dmax(held_way.shown(n), dd.pressed(n)) }
+      let held_now = fn(n : view::View) -> Double {
+        let a = clamp(lens_shown(n), 0.0, 1.0)
+        let b = clamp(dd.pressed(n), 0.0, 1.0)
+        a + b - a * b
+      }
       let ball_shape = fn(n : view::View, lens : Bool) -> view::GroundShape {
         let ww = w()
         let (x, xv) = if placed.v {
@@ -412,8 +512,12 @@ pub fn liquid_bottom_tabs_node(
         .radius(view::Live::Is(lens_h / 2.0))
         .ground(view::Live::By(tab_bar_selection_fill))
         .alpha(view::Live::By(fn() {
-          let lensed = if ball.glass_solid() { 0.0 } else { dmin(1.0, held_now(ball)) }
-          clamp(1.0 - lensed, 0.0, 1.0)
+          if ball.glass_solid() {
+            1.0
+          } else {
+            let p_drag = clamp(1.0 - dd.pressed(ball), 0.0, 1.0)
+            dmin(pill_alpha_shown(ball), p_drag)
+          }
         }))
         .ground_drawn(view::Live::By(fn() { ball_shape(ball, false) }))
       })
@@ -477,11 +581,18 @@ pub fn liquid_bottom_tabs_node(
               held_flag.v = false
               drag_x.v = -1.0
               active_under.set(-1)
+              let prev_sel = signals::untracked(selected)
               let j = tab_bar_nearest(ww, count, px)
+              let trip = if ww > 0.0 && placed.v {
+                (tab_bar_centre(ww, count, j) - ball_x.value_at(g.cause_at())).abs()
+              } else {
+                0.0
+              }
               current.v = j
               slide_ball_to(ww, j)
               dd.slide_to(j.to_double())
-              if j != signals::untracked(selected) {
+              if j != prev_sel {
+                lens_ctrl.trigger_tap_flight(g, trip)
                 ui::haptic(ui::Haptic::TextHandleMove)
                 select(j)
               } else {
