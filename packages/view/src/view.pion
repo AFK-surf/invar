@@ -5294,8 +5294,8 @@ pub fn View::shapes(self : View, shapes : Live[Array[paint::Shape]], loc~ : Stri
 }
 
 ///|
-/// The one colour its shapes are drawn in (0: each its own): paint's; a change of it draws them again in it, nothing of
-/// their outlines worked out again.
+/// The one colour its shapes or template image are drawn in (0: each its own): paint's; a change of it redraws in the
+/// new colour without re-tessellating outlines or re-rasterizing textures (images use alpha-mask template tinting).
 
 pub fn View::tint(self : View, ink : Live[Int64], loc~ : String = "") -> View {
   self.bind(loc=loc, .Tint, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_tint(k) })

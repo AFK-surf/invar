@@ -3803,12 +3803,31 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
     // (the picture and its matte as one, cut once at the node's edge, as Ctx::picture's matte is)
     // (filling its rect, or covering it where it says so: View::image_covers, View::image_covers_at)
     Some(((ix, iy, iw, ih), matte)) => {
-      let before = self.ninst
-      self.draw_image(shown, x + ix * s, y + iy * s, iw * s, ih * s, fit, c.radius * s, a, fade=false, max_px=most, ground=matte, matte=true, frame=Some((x, y, w, h)), decode_size=decode_size)
-      // (its corners each, where it says them (View::corners), as big as it is drawn: the frame's)
-      match c.corners {
-        Some((tl, tr, br, bl)) if self.ninst > before => self.corners_last_each(tl * s, tr * s, br * s, bl * s)
-        _ => ()
+      if c.tint != 0L {
+        // Template tint uses pad.z = -1.0 (incompatible with single-pass matte pad.z = 1.0), so emit matte background
+        // first and draw the tinted image over it.
+        if (matte & 0xFFL) != 0L && w > 0.0 && h > 0.0 {
+          let before_bg = self.ninst
+          self.emit_rect(x, y, w, h, c.radius * s, matte, 0.0, 0L, a)
+          match c.corners {
+            Some((tl, tr, br, bl)) if self.ninst > before_bg => self.corners_last_each(tl * s, tr * s, br * s, bl * s)
+            _ => ()
+          }
+        }
+        let before = self.ninst
+        self.draw_image(shown, x + ix * s, y + iy * s, iw * s, ih * s, fit, c.radius * s, a, fade=false, max_px=most, decode_size=decode_size, tint=c.tint)
+        match c.corners {
+          Some((tl, tr, br, bl)) if self.ninst > before => self.corners_last_each(tl * s, tr * s, br * s, bl * s)
+          _ => ()
+        }
+      } else {
+        let before = self.ninst
+        self.draw_image(shown, x + ix * s, y + iy * s, iw * s, ih * s, fit, c.radius * s, a, fade=false, max_px=most, ground=matte, matte=true, frame=Some((x, y, w, h)), decode_size=decode_size)
+        // (its corners each, where it says them (View::corners), as big as it is drawn: the frame's)
+        match c.corners {
+          Some((tl, tr, br, bl)) if self.ninst > before => self.corners_last_each(tl * s, tr * s, br * s, bl * s)
+          _ => ()
+        }
       }
     }
     // (covering it where it says so, as an old view's picture does: View::image_covers, from where it says, across
@@ -3823,7 +3842,7 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
       let (dw, dh) = decode_size.unwrap_or((w, h))
       let (frame, is_fallback) = self.moving_key_pick(shown, dw, dh, fit, max_px=most)
       let fade = c.image_fade && moving_fades(shown)
-      self.draw_image(frame, x, y, w, h, fit, c.radius * s, a, fade=fade, max_px=most, decode_size=decode_size, cached_only=is_fallback)
+      self.draw_image(frame, x, y, w, h, fit, c.radius * s, a, fade=fade, max_px=most, decode_size=decode_size, cached_only=is_fallback, tint=c.tint)
     }
   }
   inst_owners.painting = was
