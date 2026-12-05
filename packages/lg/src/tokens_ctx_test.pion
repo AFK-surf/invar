@@ -1,0 +1,67 @@
+// Unit tests for tree-scoped `lg::dark_ctx`, `lg::provide_dark` / `provide_dark_is`,
+// `lg::is_dark_in` / `colors_in` / `surface_in`, and automatic propagation across `show_scoped` portals.
+
+import "signals"
+import "ui"
+import "view"
+
+fn lgt_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("lg_tokens_ctx_test: " + msg)
+  }
+}
+
+test "lg: tree-scoped dark_ctx isolates subtrees, propagates across show_scoped portals, and falls back to global set_dark" {
+  set_dark(Some(false))
+  let open_portal = signals::signal(true)
+  let card_mode : signals::Signal[Option[Bool]] = signals::signal(Some(true))
+  let light_child_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let dark_child_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let portal_child_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      // Sibling 1: no override -> inherits global light (false)
+      let _ = root.box(fn(c : view::View) -> Unit {
+        light_child_ref.v = Some(c)
+      })
+      // Sibling 2: dark subtree override -> opens a root-mounted show_scoped portal
+      let _ = root.box(fn(dark_card : view::View) -> Unit {
+        provide_dark(dark_card, fn() { card_mode.get() })
+        let _ = dark_card.box(fn(inner : view::View) -> Unit {
+          dark_child_ref.v = Some(inner)
+          let bind = root.show_scoped(fn() { open_portal.get() }, fn(pop : view::View) -> Unit {
+            portal_child_ref.v = Some(pop)
+          })
+          bind(inner)
+        })
+      })
+    },
+    w=320.0,
+    h=200.0,
+    theme=ui_theme,
+    dark=false,
+  )
+  t.draw()
+  let light_v = match light_child_ref.v { Some(v) => v, None => panic("light_v missing") }
+  let dark_v = match dark_child_ref.v { Some(v) => v, None => panic("dark_v missing") }
+  let portal_v = match portal_child_ref.v { Some(v) => v, None => panic("portal_v missing") }
+
+  lgt_assert(!is_dark_in(light_v) && colors_in(light_v).content == light.content, "light sibling must follow global light")
+  lgt_assert(is_dark_in(dark_v) && colors_in(dark_v).content == dark.content && surface_in(dark_v).card == surface_dark.card, "dark card must see dark tokens")
+  lgt_assert(is_dark_in(portal_v) && colors_in(portal_v).content == dark.content && surface_in(portal_v).card == surface_dark.card, "root-mounted show_scoped portal must inherit dark_ctx from dark card opener")
+
+  // Reactive toggle on dark_card propagates into the root-mounted portal without affecting light sibling.
+  card_mode.set(Some(false))
+  t.draw()
+  lgt_assert(!is_dark_in(dark_v) && !is_dark_in(portal_v), "portal must reactively follow opener card switching to light")
+
+  // Clearing card override to None falls back to global set_dark.
+  card_mode.set(None)
+  set_dark(Some(true))
+  t.draw()
+  lgt_assert(is_dark_in(light_v) && is_dark_in(dark_v) && is_dark_in(portal_v), "None override must fall back to global set_dark(Some(true))")
+
+  set_dark(None)
+  t.dispose()
+}

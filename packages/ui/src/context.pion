@@ -132,10 +132,11 @@ pub fn Context::provide_by[T](self : Context[T], v : view::View, get : () -> T) 
   self.provide(v, view::Live::By(get))
 }
 
-/// Walk `v -> v.parent() -> ... -> root` and return the nearest provided value,
-/// or `None` if `v` is disposed or no ancestor provides this context.
+/// Walk `v -> v.context_parent() -> ... -> root` (automatically bridging across `View::show_scoped` and
+/// `View::inherit_context_from` portals) and return the nearest provided value, or `None` if `v` is disposed
+/// or no logical ancestor provides this context.
 ///
-/// Reactive: subscribes to the matched provider's memoized `Computed[T]`.
+/// Reactive: subscribes to the matched provider's memoized `Computed[T]` (and any portal origin link crossed).
 pub fn Context::try_get[T](self : Context[T], v : view::View) -> Option[T] {
   if !v.alive() {
     return None
@@ -146,11 +147,13 @@ pub fn Context::try_get[T](self : Context[T], v : view::View) -> Option[T] {
     None => return None
   }
   let mut cur : Option[view::View] = Some(v)
-  while cur is Some(node) {
+  let mut steps = 0
+  while cur is Some(node) && steps < 4096 {
     match slots.get(node.id()) {
       Some(slot) => return Some(slot.memo.get())
-      None => cur = node.parent()
+      None => cur = node.context_parent()
     }
+    steps = steps + 1
   }
   None
 }

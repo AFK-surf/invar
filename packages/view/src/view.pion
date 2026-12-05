@@ -653,9 +653,10 @@ pub struct Tree {
   scrolled_ats : Array[NodeId]
   mut drawn_revs : Int
   priv mut places_rev : Int
-  // INVAR-EXT: per-slot reactive order/park revisions & parked child -> source slot map.
+  // INVAR-EXT: per-slot reactive order/park revisions, parked child -> source slot map, & portal context origins.
   priv slot_order_revs : mbt_compat::OrderedMap[Int, signals::Signal[Int]]
   priv parked_slots : mbt_compat::OrderedMap[Int, Int]
+  priv context_origins : mbt_compat::OrderedMap[Int, (signals::Signal[Option[NodeId]], mbt_compat::Ref[() -> Unit])]
   mut said_revs : Int
   mut said_seen : Int
   mut said_modal : (Int, Int, Int, Int)
@@ -1050,6 +1051,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     places_rev: 0,
     slot_order_revs: mbt_compat::ordered_map_new(),
     parked_slots: mbt_compat::ordered_map_new(),
+    context_origins: mbt_compat::ordered_map_new(),
     said_revs: 1,
     said_seen: 0,
     said_modal: (-3, -3, -3, -3),
@@ -2185,9 +2187,10 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.untracked_read_log_clear()
   self.hold_log_clear()
   self.drawn_marks.clear()
-  // INVAR-EXT: clear per-slot order revision, parked-slot, and focus-within chain tables on dispose.
+  // INVAR-EXT: clear per-slot order revision, parked-slot, portal context-origin, and focus-within chain tables on dispose.
   self.slot_order_revs.clear()
   self.parked_slots.clear()
+  self.context_origins.clear()
   self.focus_within_chain.clear()
   self.has_focus_within_readers = false
   self.looks_due.clear()
@@ -10170,8 +10173,16 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.hits_bump()
   }
   n.parent = -1
-  // INVAR-EXT: drop per-slot order revision / parked-slot entries for disposed nodes.
+  // INVAR-EXT: drop per-slot order revision / parked-slot / portal context-origin entries for disposed nodes.
   self.parked_slots.remove(at)
+  match self.context_origins.get(at) {
+    Some((_, disarm)) => {
+      (disarm.v)()
+      disarm.v = fn() { () }
+      self.context_origins.remove(at)
+    }
+    Option::None => ()
+  }
   if n.slot {
     self.slot_order_revs.remove(at)
   }

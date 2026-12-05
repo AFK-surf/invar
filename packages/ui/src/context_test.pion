@@ -366,3 +366,133 @@ test "context: provide inside signals::effect does not self-trigger" {
   t.dispose()
   ctx_assert_counts(ctx.debug_counts(), 0, 0, "effect test cleanup")
 }
+
+test "context: show_scoped portals inherit logical opener context (including late bind, nested portals, and local override)" {
+  let theme_ctx : Context[TestPalette] = Context::new(palette_light, same=palette_eq)
+  let surface_ctx : Context[String] = Context::new(fn() { "page" }, same=fn(a, b) { a == b })
+  let dark_mode = signals::signal(true)
+  let open_outer = signals::signal(true)
+  let open_inner = signals::signal(true)
+  let outer_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let inner_theme_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let inner_surface_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+
+  let t = Tester::tree(fn(root : view::View) {
+    theme_ctx.provide_is(root, palette_light())
+    let _ = root.box(fn(card : view::View) {
+      theme_ctx.provide_by(card, fn() { if dark_mode.get() { palette_dark() } else { palette_accent() } })
+      let _ = card.box(fn(trigger : view::View) {
+        // Outer portal mounted on root with when() == true BEFORE bind(trigger) runs.
+        let bind_outer = root.show_scoped(fn() { open_outer.get() }, fn(pop : view::View) {
+          surface_ctx.provide_is(pop, "overlay")
+          let _ = pop.box(fn(body : view::View) {
+            let _ = body.ground(view::Live::By(fn() {
+              outer_seen.v = theme_ctx.get(body).name
+              theme_ctx.get(body).bg
+            }))
+            // Nested second-level portal opened from inside the outer portal.
+            let bind_inner = root.show_scoped(fn() { open_inner.get() }, fn(tip : view::View) {
+              let _ = tip.box(fn(leaf : view::View) {
+                let _ = leaf.ground(view::Live::By(fn() {
+                  inner_theme_seen.v = theme_ctx.get(leaf).name
+                  inner_surface_seen.v = surface_ctx.get(leaf)
+                  theme_ctx.get(leaf).bg
+                }))
+              })
+            })
+            bind_inner(body)
+          })
+        })
+        bind_outer(trigger)
+      })
+    })
+  })
+
+  t.frame()
+  ctx_assert_str(outer_seen.v, "dark", "outer show_scoped portal must inherit dark theme after late bind")
+  ctx_assert_str(inner_theme_seen.v, "dark", "nested portal must inherit outer opener's dark theme across two hops")
+  ctx_assert_str(inner_surface_seen.v, "overlay", "nested portal must inherit outer portal's local surface override")
+
+  // Reactive theme change on opener card flows into both nested root-mounted portals.
+  dark_mode.set(false)
+  t.frame()
+  ctx_assert_str(outer_seen.v, "accent", "outer portal must reactively follow opener card theme change")
+  ctx_assert_str(inner_theme_seen.v, "accent", "nested portal must reactively follow opener card theme change")
+
+  t.dispose()
+  ctx_assert_counts(theme_ctx.debug_counts(), 0, 0, "portal theme_ctx cleaned on dispose")
+  ctx_assert_counts(surface_ctx.debug_counts(), 0, 0, "portal surface_ctx cleaned on dispose")
+}
+
+test "context: inherit_context_from supports re-target, anchor unmount, clear, and rejects cycles/cross-tree" {
+  let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
+  let show_anchor2 = signals::signal(true)
+  let seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let portal_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let anchor1_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let anchor2_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+
+  let t1 = view::Tree::new(
+    fn(root : view::View) {
+      ctx.provide_is(root, "root")
+      let a1 = root.box(fn(card1 : view::View) {
+        ctx.provide_is(card1, "card-1")
+      })
+      anchor1_ref.v = Some(a1)
+      root.show(fn() { show_anchor2.get() }, fn(card2 : view::View) {
+        ctx.provide_is(card2, "card-2")
+        anchor2_ref.v = Some(card2)
+      })
+      let p = root.box(fn(portal : view::View) {
+        let _ = portal.inherit_context_from(a1)
+        let _ = portal.ground(view::Live::By(fn() {
+          seen.v = ctx.get(portal)
+          rgba(0, 0, 0, 255)
+        }))
+      })
+      portal_ref.v = Some(p)
+    },
+    time=fn() { 0.0 },
+  )
+  let portal = ctx_unwrap_view(portal_ref.v, "portal")
+  let anchor1 = ctx_unwrap_view(anchor1_ref.v, "anchor1")
+  let anchor2 = ctx_unwrap_view(anchor2_ref.v, "anchor2")
+  t1.frame(100.0, 100.0) |> ignore
+  ctx_assert_str(seen.v, "card-1", "container-first inherit_context_from must resolve anchor1")
+
+  // Reject reverse cycle anchor1 -> portal and self-link portal -> portal without clobbering existing link.
+  let _ = anchor1.inherit_context_from(portal)
+  let _ = portal.inherit_context_from(portal)
+  t1.frame(100.0, 100.0) |> ignore
+  ctx_assert_str(seen.v, "card-1", "cycle and self-link attempts must preserve valid anchor1 link")
+
+  // Reject cross-tree link cleanly.
+  let t2 = view::Tree::new(
+    fn(r2 : view::View) { ctx.provide_is(r2, "other-tree") },
+    time=fn() { 0.0 },
+  )
+  let _ = portal.inherit_context_from(t2.root())
+  t1.frame(100.0, 100.0) |> ignore
+  ctx_assert_str(seen.v, "card-1", "cross-tree inherit_context_from must be ignored")
+
+  // Re-target portal -> anchor2 reactively, then unmount anchor2 to fall back to root.
+  let _ = portal.inherit_context_from(anchor2)
+  t1.frame(100.0, 100.0) |> ignore
+  ctx_assert_str(seen.v, "card-2", "re-targeting inherit_context_from must reactively switch to anchor2")
+
+  show_anchor2.set(false)
+  t1.frame(100.0, 100.0) |> ignore
+  ctx_assert_str(seen.v, "root", "portal must reactively fall back to root when anchor2 unmounts")
+
+  // Re-link to anchor1, then clear_context_origin reactively returns to root.
+  let _ = portal.inherit_context_from(anchor1)
+  t1.frame(100.0, 100.0) |> ignore
+  ctx_assert_str(seen.v, "card-1", "re-linking to anchor1 must restore card-1")
+  portal.clear_context_origin()
+  t1.frame(100.0, 100.0) |> ignore
+  ctx_assert_str(seen.v, "root", "clear_context_origin must reactively fall back to root")
+
+  t2.dispose()
+  t1.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "inherit_context_from cleanup")
+}

@@ -98,6 +98,40 @@ pub let dark : Colors = Colors::{
   paper: 0x121212E6L,
 }
 
+/// Tree-scoped dark-mode override (`ui::Context[Option[Bool]]`).
+/// When omitted on all logical ancestors (or returning `None`), falls back to global `is_dark()`.
+/// Automatically propagates across `View::show_scoped` portals via `View::inherit_context_from`.
+pub let dark_ctx : ui::Context[Option[Bool]] = ui::Context::new(fn() { None }, same=opt_bool_eq)
+
+/// Provide a reactive dark/light override (`Some(true)` = dark, `Some(false)` = light, `None` = inherit global)
+/// to `v`'s subtree (including portals opened inside `v`).
+pub fn provide_dark(v : view::View, dark : () -> Option[Bool]) -> Unit {
+  dark_ctx.provide_by(v, dark)
+}
+
+/// Provide a static dark/light override (`true` = dark, `false` = light) to `v`'s subtree.
+pub fn provide_dark_is(v : view::View, dark : Bool) -> Unit {
+  dark_ctx.provide_is(v, Some(dark))
+}
+
+/// Whether `v` is drawn dark: checks tree-scoped `dark_ctx` (including portal origin inheritance) first,
+/// falling back to global `is_dark()` when no logical ancestor specifies an override.
+pub fn is_dark_in(v : view::View) -> Bool {
+  match dark_ctx.get(v) {
+    Some(d) => d
+    None => is_dark()
+  }
+}
+
+/// The colours for `v`'s logical theme subtree (`is_dark_in(v)`).
+pub fn colors_in(v : view::View) -> Colors {
+  if is_dark_in(v) {
+    dark
+  } else {
+    light
+  }
+}
+
 /// The colours as a node is drawn now (light or dark: is_dark), read where they are drawn so they follow.
 pub fn colors() -> Colors {
   if is_dark() {

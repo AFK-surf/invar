@@ -572,8 +572,127 @@ pub fn View::reacts_by[T](
   })
 }
 
-/// Like `View::show`, returning a binder that ties the shown slot's lifecycle and leaving
-/// visibility to an owner `View` once that owner is known.
+fn opt_node_id_same(a : Option[NodeId], b : Option[NodeId]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn View::prepare_context_origin(self : View) -> Unit {
+  guard self.alive() else { return }
+  if self.tree.context_origins.get(self.at) is Option::None {
+    self.tree.context_origins.set(
+      self.at,
+      (signals::signal_by(Option::None, same=opt_node_id_same), mbt_compat::ref_new(fn() { () })),
+    )
+  }
+}
+
+fn View::context_parent_untracked(self : View) -> Option[View] {
+  guard self.alive() else { return Option::None }
+  if !self.tree.context_origins.is_empty() {
+    match self.tree.context_origins.get(self.at) {
+      Some((sig, _)) =>
+      match sig.untracked() {
+        Some(anchor_id) if self.tree.alive_id(anchor_id) =>
+        return Some(View::{ tree: self.tree, at: anchor_id.at, gen: anchor_id.gen })
+        _ => ()
+      }
+      Option::None => ()
+    }
+  }
+  self.parent()
+}
+
+/// Link this portal / overlay container so `ui::Context[T]` lookups walk into `anchor`'s logical ancestor chain
+/// instead of stopping at the physical host (e.g. `tree.root()`).
+///
+/// Container-first contract (matching `ui::Context::provide`): call on the portal container before mounting its
+/// children or reading context on it (`View::show_scoped` pre-arms its slot automatically so late `bind(owner)`
+/// is also reactive). Once armed, subsequent re-targets (`inherit_context_from(other)`), `clear_context_origin()`,
+/// and `anchor` unmount reactively update readers without waking unrelated subtrees.
+/// Ignores dead nodes, cross-tree links, self-links, and any link that would introduce a cycle.
+pub fn View::inherit_context_from(self : View, anchor : View) -> View {
+  guard self.alive() && anchor.alive() else { return self }
+  if self.tree_id() != anchor.tree_id() || self.id() == anchor.id() {
+    return self
+  }
+  // Cycle guard: reject if walking from `anchor` via logical context parents already reaches `self`.
+  let mut cur : Option[View] = Some(anchor)
+  let mut steps = 0
+  while cur is Some(node) && steps < 4096 {
+    if node.id() == self.id() {
+      return self
+    }
+    cur = node.context_parent_untracked()
+    steps = steps + 1
+  }
+  if steps >= 4096 {
+    return self
+  }
+  let target_id = anchor.id()
+  let target : Option[NodeId] = Some(target_id)
+  let (sig, disarm_ref) = match self.tree.context_origins.get(self.at) {
+    Some(pair) => {
+      (pair.1.v)()
+      pair.1.v = fn() { () }
+      pair
+    }
+    Option::None => {
+      let pair = (signals::signal_by(Option::None, same=opt_node_id_same), mbt_compat::ref_new(fn() { () }))
+      self.tree.context_origins.set(self.at, pair)
+      pair
+    }
+  }
+  let self_at = self.at
+  let self_gen = self.gen
+  let tree = self.tree
+  disarm_ref.v = anchor.owns_while(fn() {
+    if !tree.gone && self_at >= 0 && self_at < tree.nodes.length() && tree.nodes[self_at].live && tree.nodes[self_at].gen == self_gen {
+      if sig.untracked() == Some(target_id) {
+        sig.set(Option::None)
+      }
+    }
+  })
+  sig.set(target)
+  self
+}
+
+/// Clear any logical context origin linked on this node via `View::inherit_context_from`.
+pub fn View::clear_context_origin(self : View) -> Unit {
+  guard self.alive() else { return }
+  match self.tree.context_origins.get(self.at) {
+    Some((sig, disarm_ref)) => {
+      (disarm_ref.v)()
+      disarm_ref.v = fn() { () }
+      sig.set(Option::None)
+    }
+    Option::None => ()
+  }
+}
+
+/// Logical parent for `ui::Context[T]` resolution: follows `View::inherit_context_from` (reactive when linked)
+/// when the linked anchor is still alive, otherwise falls back to the physical `View::parent()`.
+pub fn View::context_parent(self : View) -> Option[View] {
+  guard self.alive() else { return Option::None }
+  if !self.tree.context_origins.is_empty() {
+    match self.tree.context_origins.get(self.at) {
+      Some((sig, _)) =>
+      match sig.get() {
+        Some(anchor_id) if self.tree.alive_id(anchor_id) =>
+        return Some(View::{ tree: self.tree, at: anchor_id.at, gen: anchor_id.gen })
+        _ => ()
+      }
+      Option::None => ()
+    }
+  }
+  self.parent()
+}
+
+/// Like `View::show`, returning a binder that ties the shown slot's lifecycle, leaving
+/// visibility, and logical `ui::Context[T]` inheritance to an owner `View` once that owner is known.
 pub fn View::show_scoped(
   self : View,
   when : () -> Bool,
@@ -587,6 +706,7 @@ pub fn View::show_scoped(
   guard self.alive() else { return fn(_owner) { () } }
   let away = signals::signal_by(false, same=fn(a, b) { a == b })
   let slot = self.slot(loc)
+  slot.prepare_context_origin()
   slot.show(
     fn() { !away.get() && when() },
     then,
@@ -608,6 +728,7 @@ pub fn View::show_scoped(
     if owner.id() == host.id() {
       return
     }
+    let _ = slot.inherit_context_from(owner)
     if owner.leaving_now() {
       away.set(true)
     }

@@ -331,8 +331,9 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool) -> Unit {
   if was != id {
     self.hand_told(was, fn(n) { n.input.focused_cell }, false)
     self.hand_told(id, fn(n) { n.input.focused_cell }, true)
-    // Update reactive `:focus-within` cells in O(depth) only when at least one reader exists on this tree.
-    // Both chains are leaf-to-root, so shared ancestors form a common suffix that can be skipped from the root end.
+    // Update reactive `:focus-within` cells in O(depth) once any reader has observed `focus_within()` on this tree
+    // (the flag stays set until `Tree::dispose()`). Both chains are leaf-to-root, so shared ancestors form a common
+    // suffix that can be skipped from the root end.
     if self.has_focus_within_readers {
       let new_chain : Array[NodeId] = []
       self.collect_focus_chain(id, new_chain)

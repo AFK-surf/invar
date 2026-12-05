@@ -119,6 +119,15 @@ pub fn surface() -> SurfacePalette {
   }
 }
 
+/// Tree-scoped Content Layer palette for `v`, tracking `lg::is_dark_in(v)` (including portal inheritance).
+pub fn surface_in(v : view::View) -> SurfacePalette {
+  if is_dark_in(v) {
+    surface_dark
+  } else {
+    surface_light
+  }
+}
+
 /// Concentric corner ladder (pt).
 pub let r_sheet : Double = 34.0
 pub let r_panel : Double = 26.0
