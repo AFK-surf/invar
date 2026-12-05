@@ -1127,7 +1127,7 @@ fn wheel_said(d : Driver, x : Double, y : Double, dy : String, near : Option[(vi
     _ => "nowhere"
   }
   let words = match near {
-    Some((_, w, wy)) => "\"" + w + "\" at y \{mbt_compat::double_to_string(wy)}"
+    Some((_, w, wy)) => "\"" + w + "\" at y \{wy.to_string()}"
     Option::None => "no words of the tree's"
   }
   h_log("DRIVE wheel \{dy} at \{x.to_int()},\{y.to_int()}: went to \{went}; the tree's found \{named(found)}, taken by \{named(took)}; nearest " +
@@ -1157,11 +1157,11 @@ fn wheel_followed(d : Driver) -> Unit {
     Some(e) => {
       let y = e.y + e.h / 2.0
       if (y - last).abs() >= 0.5 {
-        h_log("DRIVE wheel +\{after} ms: \"\{words}\" at y \{mbt_compat::double_to_string(y)}")
+        h_log("DRIVE wheel +\{after} ms: \"\{words}\" at y \{y.to_string()}")
         d.wheel_follow = Some((id, words, y0, y, t0))
       }
       if view_logic_at.v > t0 + wheel_follow_ms {
-        h_log("DRIVE wheel +\{after} ms: \"\{words}\" ends at y \{mbt_compat::double_to_string(y)}, from \{mbt_compat::double_to_string(y0)}")
+        h_log("DRIVE wheel +\{after} ms: \"\{words}\" ends at y \{y.to_string()}, from \{y0.to_string()}")
         d.wheel_follow = Option::None
       }
     }
@@ -1816,7 +1816,7 @@ fn drive_steps(c : Ctx) -> Unit {
         }
         let (x, y) = lowest(at)
         h_log("DRIVE latency \{mode} at \{x.to_int()},\{y.to_int()}")
-        if !h_drive(12, "\{mode} \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)}") {
+        if !h_drive(12, "\{mode} \{x.to_string()} \{y.to_string()}") {
           drive_fail(c, d, "latency: this host measures no input latency, or not \{mode} (type, scroll, drag, anim)")
           return
         }

@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // Glass, as it is said (what is drawn of it, its capture and its run, is the host's: ui's glass.mbt).
 
 ///|
@@ -36,10 +34,6 @@ pub struct Glass {
   pub tail : Int
   pub ground_only : Bool
 }
-pub fn Glass::__mbt_debug_repr(self : Glass) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Glass", [("blur", mbt_compat::mbt_debug_double(self.blur)), ("tint", mbt_compat::mbt_debug_int64(self.tint)), ("saturation", mbt_compat::mbt_debug_double(self.saturation)), ("solid", mbt_compat::mbt_debug_int64(self.solid)), ("rim_edge", mbt_compat::mbt_debug_double(self.rim_edge)), ("rim_lit", mbt_compat::mbt_debug_double(self.rim_lit)), ("rim_back", mbt_compat::mbt_debug_double(self.rim_back)), ("liquid", mbt_compat::mbt_debug_bool(self.liquid)), ("rim", mbt_compat::mbt_debug_double(self.rim)), ("bezel", mbt_compat::mbt_debug_double(self.bezel)), ("refraction", mbt_compat::mbt_debug_double(self.refraction)), ("chroma", mbt_compat::mbt_debug_double(self.chroma)), ("merge", mbt_compat::mbt_debug_double(self.merge)), ("adaptive", mbt_compat::mbt_debug_bool(self.adaptive)), ("shares_capture", mbt_compat::mbt_debug_bool(self.shares_capture)), ("contained", mbt_compat::mbt_debug_bool(self.contained)), ("spot", match (self.spot) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("zoom", mbt_compat::mbt_debug_double(self.zoom)), ("strength", mbt_compat::mbt_debug_double(self.strength)), ("progressive", mbt_compat::mbt_debug_bool(self.progressive)), ("layer", mbt_compat::mbt_debug_int(self.layer)), ("break_gap", mbt_compat::mbt_debug_double(self.break_gap)), ("droplet_role", mbt_compat::mbt_debug_int(self.droplet_role)), ("tail", mbt_compat::mbt_debug_int(self.tail)), ("ground_only", mbt_compat::mbt_debug_bool(self.ground_only))])
-}
-
 ///|
 /// Frosted glass: what is under it blurred by `blur` (CSS px), `tint` over it.
 pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation? : Double, rim_edge? : Double, rim_lit? : Double, rim_back? : Double, shares_capture? : Bool, contained? : Bool, progressive? : Bool, strength? : Double, tail? : Int) -> Glass {
@@ -201,10 +195,6 @@ pub struct ContentLens {
   pub bezel : Double
   pub alpha : Double
 }
-pub fn ContentLens::__mbt_debug_repr(self : ContentLens) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("ContentLens", [("blur", mbt_compat::mbt_debug_double(self.blur)), ("refraction", mbt_compat::mbt_debug_double(self.refraction)), ("bezel", mbt_compat::mbt_debug_double(self.bezel)), ("alpha", mbt_compat::mbt_debug_double(self.alpha))])
-}
-
 ///|
 /// Inactive foreground lens (zero blur, zero refraction, full alpha): zero-overhead resting default.
 pub fn ContentLens::none() -> ContentLens {

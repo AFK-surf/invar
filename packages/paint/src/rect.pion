@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // Rounded rectangles as data: what a node of the window's tree (View::rects) draws directly as kind 0 instances
 // (ui's scene.mbt kind 0) without path banding.
 
@@ -16,10 +14,6 @@ pub struct Rect {
   pub color : Int64
   pub corners : (Double, Double, Double, Double)
 }
-pub fn Rect::__mbt_debug_repr(self : Rect) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Rect", [("x", mbt_compat::mbt_debug_double(self.x)), ("y", mbt_compat::mbt_debug_double(self.y)), ("w", mbt_compat::mbt_debug_double(self.w)), ("h", mbt_compat::mbt_debug_double(self.h)), ("color", mbt_compat::mbt_debug_int64(self.color)), ("corners", { let __mbt_dr_t_0 = self.corners; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_double(__mbt_dr_t_0.2), mbt_compat::mbt_debug_double(__mbt_dr_t_0.3)]) })])
-}
-
 ///|
 /// A rounded rectangle (see `Rect`), square corners by default.
 pub fn rect(x : Double, y : Double, w : Double, h : Double, color~ : Int64, corners? : (Double, Double, Double, Double)) -> Rect {

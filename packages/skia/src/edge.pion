@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // tiny-skia's fixed point and edges (after Skia's SkEdge.cpp): a line,
 // quadratic or cubic stepped down the scanlines in 16.16. One struct for the three (Rust's enum of a line and the
 // curve state around it): a quadratic's q* are its c*.
@@ -47,7 +45,7 @@ fn fdot6_to_fdot16(n : Int) -> Int {
 ///|
 fn fdot6_div(a : Int, b : Int) -> Int {
   if a >= -32768 && a <= 32767 {
-    mbt_compat::div_checked_i32(left_shift(a, 16), b)
+    (left_shift(a, 16) / b)
   } else {
     fdot16_div(a, b)
   }
@@ -96,14 +94,14 @@ fn fdot16_mul(a : Int, b : Int) -> Int {
 
 ///|
 fn fdot16_div(numer : Int, denom : Int) -> Int {
-  let v = mbt_compat::div_checked_i64(left_shift64(numer.to_int64(), 16), denom.to_int64())
+  let v = (left_shift64(numer.to_int64(), 16) / denom.to_int64())
   let v = if v < -2147483648L { -2147483648L } else if v > 2147483647L { 2147483647L } else { v }
   v.to_int()
 }
 
 ///|
 fn fdot16_fast_div(a : Int, b : Int) -> Int {
-  mbt_compat::div_checked_i32(left_shift(a, 16), b)
+  (left_shift(a, 16) / b)
 }
 
 ///|
@@ -480,7 +478,7 @@ fn compute_dy(top : Int, y0 : Int) -> Int {
 fn diff_to_shift(dx : Int, dy : Int, shift_aa : Int) -> Int {
   let mut dist = cheap_distance(dx, dy)
   dist = (dist + (1 << (2 + shift_aa))) >> (3 + shift_aa)
-  (32 - mbt_compat::int_clz(dist)) >> 1
+  (32 - dist.leading_zeros()) >> 1
 }
 
 ///|

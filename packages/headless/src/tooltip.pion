@@ -300,13 +300,6 @@ pub enum TipOwner {
   Built(Int)
   Node(Int)
 }
-pub fn TipOwner::__mbt_debug_repr(self : TipOwner) -> mbt_compat::MbtDebugRepr {
-  match self {
-    TipOwner::Built(__mbt_df0) => mbt_compat::mbt_debug_enum("Built", [mbt_compat::mbt_debug_int(__mbt_df0)])
-    TipOwner::Node(__mbt_df0) => mbt_compat::mbt_debug_enum("Node", [mbt_compat::mbt_debug_int(__mbt_df0)])
-  }
-}
-
 ///|
 /// The window's tooltip slot, made anew when a Tester starts (tip_slot_reset).
 struct TipSlot {

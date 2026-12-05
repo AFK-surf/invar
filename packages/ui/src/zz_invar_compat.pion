@@ -1,3 +1,4 @@
+import "dmath"
 // Real Invar compatibility layer and downstream bridges for packages/ui.
 // Upstream UI runtime baseline commit: caa0645c917ba4038b8555f390aa77bc970256e1.
 // All functions delegate directly to upstream ui/view/hostapi state; zero silent-ignore stubs.

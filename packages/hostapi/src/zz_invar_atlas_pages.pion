@@ -345,7 +345,7 @@ fn PagedAtlas::room_free(self : PagedAtlas, pg : Int, last_plot : Int, h : Int) 
   let base = pg * per
   let first = if last_plot >= base && last_plot < base + per { last_plot - base } else { 0 }
   for k in 0..<per {
-    let pi = base + mbt_compat::mod_checked_i32(first + k, per)
+    let pi = base + ((first + k) % per)
     let p = a.plots[pi]
     if p.free_y + h <= a.plot {
       let s = a.shelf(pi, p.free_y, h)

@@ -50,18 +50,6 @@ pub struct WordsOverAt {
 }
 
 ///|
-pub fn WordsOverAt::__mbt_debug_repr(self : WordsOverAt) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("WordsOverAt", [
-    ("at", mbt_compat::mbt_debug_double(self.at)),
-    ("under", mbt_compat::mbt_debug_string(self.under)),
-    ("over", mbt_compat::mbt_debug_string(self.over)),
-    ("x", mbt_compat::mbt_debug_double(self.x)),
-    ("y", mbt_compat::mbt_debug_double(self.y)),
-    ("leaving", mbt_compat::mbt_debug_bool(self.leaving)),
-  ])
-}
-
-///|
 // kept across runs: begun anew by each Tester (words_over_begin)
 // moved to 00_init_order.pion: words_over
 
@@ -374,12 +362,12 @@ fn Tester::hold_words_over(self : Tester) -> Unit {
     let bar = words_over_bars.get(words_over.file).unwrap_or(0)
     motion_known_said("words_over", words_over.file, words_over.pairs.length(), bar, pair)
     if self.motion == MotionJudged::Count {
-      mbt_compat::mbt_println(("MOTION words_over \{words_over.file}: \{pair} at (\{mbt_compat::double_to_string(x.round())}, \{mbt_compat::double_to_string(y.round())}) at \{mbt_compat::double_to_string(self.fake.time)} (under: \{under_made}; over: \{over_made}) (the Tester made at \{looks_made_at.v})").to_string())
+      mbt_compat::mbt_println(("MOTION words_over \{words_over.file}: \{pair} at (\{x.round().to_string()}, \{y.round().to_string()}) at \{self.fake.time.to_string()} (under: \{under_made}; over: \{over_made}) (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if words_over.pairs.length() > bar {
-      let said = "words over words while it moves (words_over.pion), on a frame drawn \{mbt_compat::double_to_string(self.w)}×\{mbt_compat::double_to_string(self.h)} at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}: " +
-      "\{pair} at (\{mbt_compat::double_to_string(x.round())}, \{mbt_compat::double_to_string(y.round())}); \{words_over.pairs.length()} pairs now, \{bar} known in \{words_over.file}"
+      let said = "words over words while it moves (words_over.pion), on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}: " +
+      "\{pair} at (\{x.round().to_string()}, \{y.round().to_string()}); \{words_over.pairs.length()} pairs now, \{bar} known in \{words_over.file}"
       halt::saying(said, loc="words_over.pion:366:7")
     }
   }
@@ -422,5 +410,5 @@ pub fn Tester::words_over_now(self : Tester) -> Array[String] {
   self.reads_own()
   ignore(self)
   mbt_compat::arr_map(g()
-    .words_over_details(), fn(f) { "「\{f.0}」 under 「\{f.1}」 at (\{mbt_compat::double_to_string(f.2.round())}, \{mbt_compat::double_to_string(f.3.round())})" })
+    .words_over_details(), fn(f) { "「\{f.0}」 under 「\{f.1}」 at (\{f.2.round().to_string()}, \{f.3.round().to_string()})" })
 }

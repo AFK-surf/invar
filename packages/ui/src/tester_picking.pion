@@ -19,27 +19,6 @@ pub struct Picking {
 }
 
 ///|
-pub fn Picking::__mbt_debug_repr(self : Picking) -> mbt_compat::MbtDebugRepr {
-  let ends_repr : Array[mbt_compat::MbtDebugRepr] = []
-  for e in self.ends {
-    match e {
-      Some((x, y)) =>
-        ends_repr.push(
-          mbt_compat::mbt_debug_some(
-            mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(x), mbt_compat::mbt_debug_double(y)]),
-          ),
-        )
-      Option::None => ends_repr.push(mbt_compat::mbt_debug_none())
-    }
-  }
-  mbt_compat::mbt_debug_struct("Picking", [
-    ("text", mbt_compat::mbt_debug_string(self.text)),
-    ("finger", mbt_compat::mbt_debug_bool(self.finger)),
-    ("ends", mbt_compat::mbt_debug_array(ends_repr)),
-  ])
-}
-
-///|
 /// What an old view's own passage (kit's Pick) the frame being painted painted: its words and its ends; the last
 /// frame's (picking_painted_last), as it ends.
 // kept across runs: painted each frame, let go as a run begins (picking_reset)

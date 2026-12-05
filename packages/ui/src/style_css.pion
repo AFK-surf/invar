@@ -266,7 +266,7 @@ fn Css::int64(self : Css) -> Result[Int64, CssError] { Ok({
       self.i += 1
       return Ok(-9223372036854775807L - 1L)
     }
-    if m > mbt_compat::div_checked_i64((9223372036854775807L - d.to_int64()), base) {
+    if m > ((9223372036854775807L - d.to_int64()) / base) {
       self.fail("a number past an Int64")?
     }
     m = m * base + d.to_int64()

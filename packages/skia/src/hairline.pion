@@ -351,7 +351,7 @@ fn hair_quad2(points : Array[Point], clip : Option[ScreenIntRect], level : Int, 
 ///|
 fn compute_quad_level(points : Array[Point]) -> Int {
   let d = compute_int_quad_dist(points)
-  let mut level = (33 - mbt_compat::int_clz(d)) >> 1
+  let mut level = (33 - d.leading_zeros()) >> 1
   if level > max_quad_subdivide_level {
     level = max_quad_subdivide_level
   }

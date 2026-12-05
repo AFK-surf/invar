@@ -1,3 +1,4 @@
+import "dmath"
 import "headless"
 import "mbt_compat"
 import "paint"
@@ -473,7 +474,7 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
   let eff_step = if has_stops { stop_step } else { step }
   let snap_step = fn(raw : Double) -> Double {
     if !has_stops && step > 0.0 {
-      clamp(least + mbt_compat::double_round(((raw - least) / step)) * step, least, most)
+      clamp(least + dmath::round_half_up(((raw - least) / step)) * step, least, most)
     } else {
       clamp(raw, least, most)
     }
@@ -483,7 +484,7 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
       0
     } else {
       let frac = clamp((v - least) / span, 0.0, 1.0)
-      clamp(mbt_compat::double_round((frac * (stops - 1).to_double())), 0.0, (stops - 1).to_double()).to_int()
+      clamp(dmath::round_half_up((frac * (stops - 1).to_double())), 0.0, (stops - 1).to_double()).to_int()
     }
   }
   let value_of_stop = fn(i : Int) -> Double {
@@ -496,7 +497,7 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
   let lean_value_for = fn(raw_v : Double) -> (Int, Double) {
     let frac = if span <= 0.0 { 0.0 } else { clamp((raw_v - least) / span, 0.0, 1.0) }
     let fp = frac * (stops - 1).to_double()
-    let nearest = clamp(mbt_compat::double_round(fp), 0.0, (stops - 1).to_double()).to_int()
+    let nearest = clamp(dmath::round_half_up(fp), 0.0, (stops - 1).to_double()).to_int()
     let leaned = clamp(nearest.to_double() + (fp - nearest.to_double()) * slider_stops_lean, 0.0, (stops - 1).to_double())
     (nearest, least + span * (leaned / (stops - 1).to_double()))
   }

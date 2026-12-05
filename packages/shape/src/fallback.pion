@@ -1,5 +1,4 @@
 import "font"
-import "mbt_compat"
 
 // Positioning marks without GPOS: marks go above or below their base by combining class,
 // from the glyphs' ink boxes.
@@ -224,8 +223,8 @@ fn position_around_base(face : font::Face, plan : ShapePlan, buffer : Buffer, ba
           } else {
             num_lig_components - 1 - this_lig_component
           }
-          component_extents.x_bearing += mbt_compat::div_checked_i32(component * component_extents.width, num_lig_components)
-          component_extents.width = mbt_compat::div_checked_i32(component_extents.width, num_lig_components)
+          component_extents.x_bearing += ((component * component_extents.width) / num_lig_components)
+          component_extents.width = (component_extents.width / num_lig_components)
         }
       }
       let cc = info.modified_combining_class()

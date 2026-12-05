@@ -66,10 +66,6 @@ pub struct SourceStep {
   pub made_for : String
   pub said : Array[(String, String)]
 }
-pub fn SourceStep::__mbt_debug_repr(self : SourceStep) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("SourceStep", [("id", ((self.id).__mbt_debug_repr())), ("made", mbt_compat::mbt_debug_string(self.made)), ("made_for", mbt_compat::mbt_debug_string(self.made_for)), ("said", { let __mbt_dr_a_0 = self.said; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push({ let __mbt_dr_t_1 = __mbt_dr_a_0[__mbt_dr_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_string(__mbt_dr_t_1.0), mbt_compat::mbt_debug_string(__mbt_dr_t_1.1)]) }); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) })])
-}
-
 ///|
 /// Where node `id` was made, and what holds it out to the root, innermost first; none where it is let go or the tree
 /// keeps no sources. A structure's own node (show's, each's) holds no box: it is said as what it made is.
@@ -156,7 +152,7 @@ pub fn Tree::looks_of(self : Tree, id : NodeId) -> Array[String] {
     if r == r.floor() {
       r.to_int().to_string()
     } else {
-      mbt_compat::double_to_string(r)
+      r.to_string()
     }
   }
   let colour = fn(c : Int64) -> String {

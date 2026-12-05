@@ -17,10 +17,6 @@ pub struct WaySet {
   pub made : String
   pub part : String
 }
-pub fn WaySet::__mbt_debug_repr(self : WaySet) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("WaySet", [("kind", mbt_compat::mbt_debug_string(self.kind)), ("at", mbt_compat::mbt_debug_double(self.at)), ("made", mbt_compat::mbt_debug_string(self.made)), ("part", mbt_compat::mbt_debug_string(self.part))])
-}
-
 ///|
 /// Node `at` set out on a way of `kind` at `t`: kept where the tree keeps sources.
 fn Tree::way_set(self : Tree, at : Int, kind : String, t : Double) -> Unit {

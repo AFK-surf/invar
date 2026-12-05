@@ -185,7 +185,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
     match b.squeeze_kept() {
       Some((kept, need)) if self.squeeze_words_visible(i) && !( moved[i] && ( b.x >= sight[i * 4 + 2] || b.y >= sight[i * 4 + 3] || b.x + b.fw <= sight[i * 4] || b.y + b.fh <= sight[i * 4 + 1] ) ) => {
         if kept < squeeze_kept_chars {
-          out.push((i, "\{self.named(i)}: its words cut to \{kept} characters (they need \{mbt_compat::double_to_string(need.round())})"))
+          out.push((i, "\{self.named(i)}: its words cut to \{kept} characters (they need \{need.round().to_string()})"))
         } else if !self.squeeze_cut_said(i) {
           let shown = if b.kind == kind_text {
             match b.tl { Some(tl) => tl.text; Option::None => "" }
@@ -206,7 +206,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
       }
       match kept {
         Some((kept, need)) if kept < squeeze_kept_chars =>
-        out.push((i, "\{self.named(i)}: its placeholder cut to \{kept} characters (it needs \{mbt_compat::double_to_string(need.round())})"))
+        out.push((i, "\{self.named(i)}: its placeholder cut to \{kept} characters (it needs \{need.round().to_string()})"))
         _ => ()
       }
     }
@@ -214,7 +214,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
     if b.kind == kind_text && b.wrap && b.fw > 0.0 && b.text != "" {
       let need = b.squeeze_wrap_w()
       if need > b.fw + squeeze_slack {
-        out.push((i, "\{self.named(i)}: its words wrapped \{mbt_compat::double_to_string(b.fw.round())} across (they need \{mbt_compat::double_to_string(need.round())})"))
+        out.push((i, "\{self.named(i)}: its words wrapped \{b.fw.round().to_string()} across (they need \{need.round().to_string()})"))
       }
     }
     // the outermost box that runs past the window's edge, partly in it, where nothing it is in cuts it
@@ -225,7 +225,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
       let parent_past = p >= 0 && p < n && self.nodes[p].squeeze_past(w) > squeeze_slack
       if past > squeeze_slack && !parent_past && !self.squeeze_aside_at(i) {
         reported_edge = true
-        out.push((i, "\{self.named(i)} runs \{mbt_compat::double_to_string(past.round())} past the window's edge"))
+        out.push((i, "\{self.named(i)} runs \{past.round().to_string()} past the window's edge"))
       }
     }
     // words, or what is pressed, cut off part way by a box that clips round it: the outermost so
@@ -237,7 +237,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
       let p = b.parent
       if off > squeeze_slack && b.x < hi && b.x + b.fw > lo && !(p >= 0 && p < n && said[p]) {
         said[i] = true
-        out.push((i, "\{self.named(i)} is cut off \{mbt_compat::double_to_string(off.round())} by what clips it"))
+        out.push((i, "\{self.named(i)} is cut off \{off.round().to_string()} by what clips it"))
       }
     }
     // visible content running horizontally past its nearest unclipped visible container (shows_ground)
@@ -274,7 +274,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
         let past_g = dmax(over_l, over_r)
         if past_g > squeeze_slack && b.x < ng.x + ng.fw && b.x + b.fw > ng.x {
           ground_said[i] = true
-          out.push((i, "\{self.named(i)} runs \{mbt_compat::double_to_string(past_g.round())} past \{self.named(g)}"))
+          out.push((i, "\{self.named(i)} runs \{past_g.round().to_string()} past \{self.named(g)}"))
         }
       }
     }
@@ -309,7 +309,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
         if ox > squeeze_slack && oy > squeeze_slack {
           // (by how far along the box: across a row, down a column)
           let by = if b.dir == Dir::Row { ox } else { oy }
-          out.push((i, "\{self.named(a)} and \{self.named(c)} overlap by \{mbt_compat::double_to_string(by.round())}, in \{self.named(i)}"))
+          out.push((i, "\{self.named(a)} and \{self.named(c)} overlap by \{by.round().to_string()}, in \{self.named(i)}"))
         }
       }
     }
@@ -589,9 +589,9 @@ fn Ctx::beside_said(self : Ctx, seen : Array[Bool]) -> Array[(Int, String)] {
     // not a letter or two left on a line of its own)
     let left = mbt_compat::utf16_len(b.text) - shown.line_start[lines - 1]
     if wrapped && tl.line_start.length() == 1 && !(left >= squeeze_last_chars && self.sub_lines_beside(i)) {
-      out.push((i, "\{self.named(i)}: \{lines} lines for what shares their row (alone there, one: \{mbt_compat::double_to_string(tl.w.round())} of \{mbt_compat::double_to_string(alone.round())})"))
+      out.push((i, "\{self.named(i)}: \{lines} lines for what shares their row (alone there, one: \{tl.w.round().to_string()} of \{alone.round().to_string()})"))
     } else if cut && tl.w <= alone + squeeze_slack {
-      out.push((i, "\{self.named(i)}: cut short for what shares their row (alone there, whole: \{mbt_compat::double_to_string(tl.w.round())} of \{mbt_compat::double_to_string(alone.round())})"))
+      out.push((i, "\{self.named(i)}: cut short for what shares their row (alone there, whole: \{tl.w.round().to_string()} of \{alone.round().to_string()})"))
     }
   }
   out

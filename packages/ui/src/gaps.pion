@@ -251,7 +251,7 @@ fn Ctx::capsule_words_reach(self : Ctx, gi : Int, w : Int, left : Bool) -> Optio
   if into <= 0.0 || off >= clear - gap_slack {
     Option::None
   } else {
-    Some("\{self.named(w)} reaches into its round end, \{mbt_compat::double_to_string(inset)} in: \{mbt_compat::double_to_string(off)} from its curve, \{mbt_compat::double_to_string(clear)} from its top or foot")
+    Some("\{self.named(w)} reaches into its round end, \{inset.to_string()} in: \{off.to_string()} from its curve, \{clear.to_string()} from its top or foot")
   }
 }
 
@@ -494,7 +494,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
         }
         match gap_between(rect(a), rect(b)) {
           Some((d, _)) if d < self.lit_apart - gap_slack =>
-          out.push("rule 1: \{self.named(a)} and \{self.named(b)} light up \{mbt_compat::double_to_string(d)} apart (\{mbt_compat::double_to_string(self.lit_apart)} at least; kept lit: \{self.named(by)})",)
+          out.push("rule 1: \{self.named(a)} and \{self.named(b)} light up \{d.to_string()} apart (\{self.lit_apart.to_string()} at least; kept lit: \{self.named(by)})",)
           _ => ()
         }
       }
@@ -526,7 +526,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
         let (a, b) = (blocks[x], blocks[y])
         match gap_between(rect(a), rect(b)) {
           Some((d, _)) if d < gap_slack => {
-            let how = if d < -gap_slack { "run \{mbt_compat::double_to_string(-d)} over each other" } else { "meet" }
+            let how = if d < -gap_slack { "run \{(-d).to_string()} over each other" } else { "meet" }
             out.push("rule 3: \{self.named(a)} and \{self.named(b)} \{how}, in \{self.named(i)}")
           }
           _ => ()
@@ -617,7 +617,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       }
       for s in sides {
         if s.1 < gap_slack {
-          touched.push("\{self.named(k)} \{mbt_compat::double_to_string(s.1)} from its \{s.0}")
+          touched.push("\{self.named(k)} \{s.1.to_string()} from its \{s.0}")
         }
       }
     }
@@ -867,10 +867,10 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
     !outer_even() &&
     !away_even {
       let shown = match seen {
-        Some((sl, sr)) => " (what is seen of it \{mbt_compat::double_to_string(sl)} and \{mbt_compat::double_to_string(sr)})"
+        Some((sl, sr)) => " (what is seen of it \{sl.to_string()} and \{sr.to_string()})"
         None => ""
       }
-      out.push("rule 4: what \{self.named(gi)} holds stands \{mbt_compat::double_to_string(l)} in from its left, \{mbt_compat::double_to_string(r)} from its right" + shown)
+      out.push("rule 4: what \{self.named(gi)} holds stands \{l.to_string()} in from its left, \{r.to_string()} from its right" + shown)
     }
   }, None => break } } }
   // 5. one column's blocks aligned: the blocks that show their edges (a ground, an edge, what lights up) half as wide
@@ -981,7 +981,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
         if d.abs() > gap_slack && d.abs() < gap_align_step {
           let how = if (side == 0) == (d < 0.0) { "juts out" } else { "falls short" }
           let which = if side == 0 { "left" } else { "right" }
-          out.push("rule 5: \{self.named(k)} \{how} \{mbt_compat::double_to_string(d.abs())} at its \{which} of the others' edge, on \{self.named(on)}")
+          out.push("rule 5: \{self.named(k)} \{how} \{d.abs().to_string()} at its \{which} of the others' edge, on \{self.named(on)}")
         }
       }
     }
@@ -1097,11 +1097,11 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
           let (name, d) = s
           // (flush with it: a list whose rows are as wide as it, their grounds its own edge to edge)
           if d > gap_slack && (d - reach_of(i)).abs() > gap_slack {
-            off.push("\{mbt_compat::double_to_string(d)} from its \{name}")
+            off.push("\{d.to_string()} from its \{name}")
           }
         }
         if off.length() > 0 {
-          out.push("rule 7: \{self.named(i)} lights up in \{self.named(q)}, " + off.join(", ") + " (\{mbt_compat::double_to_string(reach_of(i))} in)",)
+          out.push("rule 7: \{self.named(i)} lights up in \{self.named(q)}, " + off.join(", ") + " (\{reach_of(i).to_string()} in)",)
         }
       }
     }, None => break } } }
@@ -1199,7 +1199,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
         }
         let d = b.x - a.x
         if d < words_in - gap_slack {
-          out.push("rule 8: \{self.named(k)} stands \{mbt_compat::double_to_string(d)} in from \{self.named(q)}'s left, its rows' words \{mbt_compat::double_to_string(words_in)}")
+          out.push("rule 8: \{self.named(k)} stands \{d.to_string()} in from \{self.named(q)}'s left, its rows' words \{words_in.to_string()}")
         }
       }
     }, None => break } } }
@@ -1364,7 +1364,7 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
         }
         match gap_between(rect(a), rect(b)) {
           Some((d, _)) if d < self.lit_apart - gap_slack =>
-          out.push("rule 1: \{self.named(a)} and \{self.named(b)} light up \{mbt_compat::double_to_string(d)} apart (\{mbt_compat::double_to_string(self.lit_apart)} at least; kept lit: \{self.named(by)})",)
+          out.push("rule 1: \{self.named(a)} and \{self.named(b)} light up \{d.to_string()} apart (\{self.lit_apart.to_string()} at least; kept lit: \{self.named(by)})",)
           _ => ()
         }
       }
@@ -1438,14 +1438,14 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
     for g in gaps {
       let (a, b, d) = g
       if d > gap_slack && !arr_any(scale, fn(s) { (d - s.px()).abs() <= gap_slack }) {
-        out.push("rule 6: \{self.named(a)} and \{self.named(b)} \{mbt_compat::double_to_string(d)} apart, off the scale, in \{self.named(i)}")
+        out.push("rule 6: \{self.named(a)} and \{self.named(b)} \{d.to_string()} apart, off the scale, in \{self.named(i)}")
       }
     }
     // 2. neighbours of one kind equally apart
     let kind_of = fn(k : Int) {
       let n = self.nodes[k]
       let across = if column { n.fw } else { n.fh }
-      "\{n.kind}/\{n.grounded()}/\{n.bg}/\{mbt_compat::double_to_string(n.radius)}/\{mbt_compat::double_to_string(n.border_w)}/\{mbt_compat::double_to_string(across.round())}"
+      "\{n.kind}/\{n.grounded()}/\{n.bg}/\{n.radius.to_string()}/\{n.border_w.to_string()}/\{across.round().to_string()}"
     }
     let kinds : mbt_compat::OrderedMap[String, Array[(Int, Int, Double)]] = mbt_compat::ordered_map_new()
     for g in gaps {
@@ -1476,7 +1476,7 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
       for g in list {
         let (a, b, d) = g
         if (d - usual).abs() > gap_slack {
-          out.push("rule 2: \{self.named(a)} and \{self.named(b)} \{mbt_compat::double_to_string(d)} apart, the others of their kind \{mbt_compat::double_to_string(usual)}, in \{self.named(i)}")
+          out.push("rule 2: \{self.named(a)} and \{self.named(b)} \{d.to_string()} apart, the others of their kind \{usual.to_string()}, in \{self.named(i)}")
         }
       }
     }, None => break } } }
@@ -1605,7 +1605,7 @@ fn Ctx::gap_meet_faults(self : Ctx, whole : Array[Bool], layer : Array[Int], pic
       }
       match gap_between((na.x, na.y, na.x + na.fw, na.y + na.fh), (nb.x, nb.y, nb.x + nb.fw, nb.y + nb.fh)) {
         Some((d, _)) if d < gap_slack && !(d >= -gap_slack && one(a, b)) => {
-          let how = if d < -gap_slack { "run \{mbt_compat::double_to_string(-d)} over each other" } else { "meet" }
+          let how = if d < -gap_slack { "run \{(-d).to_string()} over each other" } else { "meet" }
           out.push("rule 9: \{self.named(a)} and \{self.named(b)} \{how}")
         }
         _ => ()
@@ -1631,7 +1631,7 @@ fn Ctx::gap_meet_faults(self : Ctx, whole : Array[Bool], layer : Array[Int], pic
       }
       match gap_between(ra, self.gap_drawn(k)) {
         Some((d, _)) if d < gap_slack => {
-          let how = if d < -gap_slack { "run \{mbt_compat::double_to_string(-d)} over each other" } else { "meet" }
+          let how = if d < -gap_slack { "run \{(-d).to_string()} over each other" } else { "meet" }
           out.push("rule 9: \{self.named(a)} and \{self.named(k)} \{how}")
         }
         _ => ()

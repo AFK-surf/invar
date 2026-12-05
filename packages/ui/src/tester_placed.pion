@@ -45,9 +45,9 @@ fn placed_faults_now() -> Array[String] {
 fn placed_fault(at : Int, stands : (Bool, Double, Double, Double, Double)) -> Option[String] {
   let (placed, pw, ph, lw, lh) = stands
   if !placed {
-    Some("node \{at} drawn, never placed (laid out \{mbt_compat::double_to_string(lw)}×\{mbt_compat::double_to_string(lh)})")
+    Some("node \{at} drawn, never placed (laid out \{lw.to_string()}×\{lh.to_string()})")
   } else if (pw - lw).abs() > 0.5 || (ph - lh).abs() > 0.5 {
-    Some("node \{at} drawn as placed \{mbt_compat::double_to_string(pw)}×\{mbt_compat::double_to_string(ph)}, laid out \{mbt_compat::double_to_string(lw)}×\{mbt_compat::double_to_string(lh)}")
+    Some("node \{at} drawn as placed \{pw.to_string()}×\{ph.to_string()}, laid out \{lw.to_string()}×\{lh.to_string()}")
   } else {
     Option::None
   }
@@ -77,7 +77,7 @@ fn Tester::hold_placed(self : Tester) -> Unit {
   if faults.is_empty() {
     return
   }
-  let said = "drawn not as laid out (tester_placed.pion), on a frame drawn \{mbt_compat::double_to_string(self.w)}×\{mbt_compat::double_to_string(self.h)} at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}: " +
+  let said = "drawn not as laid out (tester_placed.pion), on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}: " +
   faults.length().to_string() +
   " nodes\n" +
   ({ let __mbt_ja = mbt_compat::array_slice_clamp(faults, 0, (if faults.length() < 8 { faults.length() } else { 8 })); let __mbt_js = StringBuilder(); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string("\n") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.to_string() })

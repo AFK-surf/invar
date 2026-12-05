@@ -51,7 +51,7 @@ fn said_num(nums : Array[Double], v : Option[Double]) -> Unit {
 pub fn Transition::to_string(self : Transition) -> String {
   let logger = StringBuilder()
   let __mbt_show_run : () -> Unit = fn() -> Unit {
-    logger.write_string("Transition(\{self.kind}, delay \{mbt_compat::double_to_string(self.delay)})")
+    logger.write_string("Transition(\{self.kind}, delay \{self.delay.to_string()})")
   }
   __mbt_show_run()
   logger.to_string()
@@ -60,7 +60,7 @@ pub fn Transition::to_string(self : Transition) -> String {
 ///|
 /// For debugging, its words as `Show` writes them.
 pub fn Transition::to_repr(self : Transition) -> String {
-  mbt_compat::debug_string((self).to_string())
+  "\"\{self.to_string()}\""
 }
 
 ///|

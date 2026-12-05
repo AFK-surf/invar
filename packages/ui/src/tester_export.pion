@@ -168,7 +168,7 @@ pub fn Tester::focus_said(self : Tester) -> String {
         .words(), fn(w) { w.1 >= rx - 0.5 && w.2 >= ry - 0.5 && w.1 + w.3 <= rx + rw + 0.5 && w.2 + w.4 <= ry + rh + 0.5 }), fn(w) { w.0 })
 
       let half = fn(v : Double) { (v * 2.0).round() / 2.0 }
-      "\{(s.role).to_string()} \"" + (if s.label != "" { s.label } else { words.join(" ") }) + "\" at \{mbt_compat::double_to_string(half(rx))},\{mbt_compat::double_to_string(half(ry))} \{mbt_compat::double_to_string(half(rw))}x\{mbt_compat::double_to_string(half(rh))}"
+      "\{(s.role).to_string()} \"" + (if s.label != "" { s.label } else { words.join(" ") }) + "\" at \{half(rx).to_string()},\{half(ry).to_string()} \{half(rw).to_string()}x\{half(rh).to_string()}"
     }
     Option::None => "none"
   }

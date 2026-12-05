@@ -124,7 +124,7 @@ fn Ctx::height_faults(self : Ctx) -> Array[String] {
           Some(q) => " beside " + self.named(q)
           None => ""
         }
-        out.push("height: \{self.named(row[x])} \{mbt_compat::double_to_string(a.fh)} tall, the others pressed in its row \{mbt_compat::double_to_string(usual)}\{beside}, in \{self.named(i)}",)
+        out.push("height: \{self.named(row[x])} \{a.fh.to_string()} tall, the others pressed in its row \{usual.to_string()}\{beside}, in \{self.named(i)}",)
       }
     }
   }

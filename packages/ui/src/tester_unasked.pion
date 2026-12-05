@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // A frame nothing asks for draws what the frame before it drew (Tester::frame_unasked: no motion, no wake or timer due,
 // nothing come from outside, no input, no step said): a host at rest draws none, so where one drawn all the same
 // draws otherwise, what shows at rest is not what it is worked out of, and a device shows it so till something else
@@ -43,8 +41,8 @@ fn Tester::unasked_said(self : Tester, seen : UnaskedSeen, at : Double, how : St
       "none"
     } else {
       let b = q * inst_size
-      "kind \{mbt_compat::double_to_string(a[b + 5])} at \{mbt_compat::double_to_string(a[b])},\{mbt_compat::double_to_string(a[b + 1])} \{mbt_compat::double_to_string(a[b + 2])}×\{mbt_compat::double_to_string(a[b + 3])}" +
-      (if slot >= 0 { " (slot \{slot}: \{mbt_compat::double_to_string(a[b + slot])})" } else { "" })
+      "kind \{a[b + 5].to_string()} at \{a[b].to_string()},\{a[b + 1].to_string()} \{a[b + 2].to_string()}×\{a[b + 3].to_string()}" +
+      (if slot >= 0 { " (slot \{slot}: \{a[b + slot].to_string()})" } else { "" })
     }
   }
   // (what is drawn there: the middle of the instance as drawn after, else as before)

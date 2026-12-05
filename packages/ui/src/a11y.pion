@@ -163,7 +163,7 @@ fn a11y_focused_flags(flags : String) -> String {
 /// A range as told: its least, where it is, its most (three empty fields: none).
 fn a11y_range(range : Option[(Double, Double, Double)]) -> (String, String, String) {
   match range {
-    Some((lo, v, hi)) => (mbt_compat::double_to_string(lo), mbt_compat::double_to_string(v), mbt_compat::double_to_string(hi))
+    Some((lo, v, hi)) => (lo.to_string(), v.to_string(), hi.to_string())
     Option::None => ("", "", "")
   }
 }
@@ -528,7 +528,7 @@ fn a11y_clean(s : String) -> String {
 ///|
 /// A place or a size written: to a thousandth of a point, as no screen shows finer.
 fn a11y_length(v : Double) -> String {
-  mbt_compat::double_to_string(((v * 1000.0).round() / 1000.0))
+  ((v * 1000.0).round() / 1000.0).to_string()
 }
 
 ///|
@@ -1027,7 +1027,7 @@ fn Tester::hold_a11y_whole(self : Tester) -> Unit {
   if has == whole {
     return
   }
-  let said = "what the host's accessibility was told is not what is read out, a frame drawn at \{mbt_compat::double_to_string(self.fake.time)} (ui's src/ui/a11y.pion: what changed not found):\n--- told\n\{has}--- read out\n\{whole}"
+  let said = "what the host's accessibility was told is not what is read out, a frame drawn at \{self.fake.time.to_string()} (ui's src/ui/a11y.pion: what changed not found):\n--- told\n\{has}--- read out\n\{whole}"
   halt::saying(said, loc="a11y.pion:974:3")
 }
 
@@ -1122,10 +1122,10 @@ fn Tester::hold_named(self : Tester, tree : Array[SemNode]) -> Unit {
   if bad.is_empty() {
     return
   }
-  let said = "what can be done is named (ui's src/ui/a11y.pion, sem_unnamed), on a frame drawn at \{mbt_compat::double_to_string(self.fake.time)}:\n" +
+  let said = "what can be done is named (ui's src/ui/a11y.pion, sem_unnamed), on a frame drawn at \{self.fake.time.to_string()}:\n" +
   mbt_compat::arr_map(bad, fn(s) {
     let acts = "[" + mbt_compat::arr_map(s.actions, sem_action_repr).join(", ") + "]"
-    "  \{s.describe()} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, actions \{acts}"
+    "  \{s.describe()} at \{rect_text(s.rect)}, actions \{acts}"
   }).join("\n")
   halt::saying(said, loc="a11y.pion:1073:3")
 }
@@ -1231,7 +1231,7 @@ fn __mbt_local_A11yMirror__dump_put_3(__mbt_cap_3_sb : StringBuilder, __mbt_cap_
       __mbt_cap_3_sb.write_string(" selected")
     }
     match n.range {
-      Some((lo, v, hi)) => __mbt_cap_3_sb.write_string(" range=\{mbt_compat::double_to_string(lo)}..\{mbt_compat::double_to_string(hi)}@\{mbt_compat::double_to_string(v)}")
+      Some((lo, v, hi)) => __mbt_cap_3_sb.write_string(" range=\{lo.to_string()}..\{hi.to_string()}@\{v.to_string()}")
       Option::None => ()
     }
     if f.contains("d") {

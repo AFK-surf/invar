@@ -54,7 +54,7 @@ fn XmlOut::finish(self : XmlOut) -> String {
 
 ///|
 fn fnum(x : Float) -> String {
-  mbt_compat::double_to_string(x.to_double())
+  x.to_double().to_string()
 }
 
 ///|

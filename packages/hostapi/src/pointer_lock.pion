@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 ///|
 /// The pointer held by the window (`on`) or let go of: held, the system's pointer is hidden and stays where it is, the
 /// mouse's moves come as moves where it stays, how far each went taken by pointer_delta_take (a game's view turned by
@@ -54,10 +52,6 @@ pub struct Gamepad {
   pub lt : Double
   pub rt : Double
 }
-pub fn Gamepad::__mbt_debug_repr(self : Gamepad) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Gamepad", [("index", mbt_compat::mbt_debug_int(self.index)), ("buttons", mbt_compat::mbt_debug_int(self.buttons)), ("lx", mbt_compat::mbt_debug_double(self.lx)), ("ly", mbt_compat::mbt_debug_double(self.ly)), ("rx", mbt_compat::mbt_debug_double(self.rx)), ("ry", mbt_compat::mbt_debug_double(self.ry)), ("lt", mbt_compat::mbt_debug_double(self.lt)), ("rt", mbt_compat::mbt_debug_double(self.rt))])
-}
-
 ///|
 /// A stick's axis past the dead zone (gamepad_dead_zone), within -1..1: 0 inside it.
 pub fn gamepad_axis(a : Double) -> Double {

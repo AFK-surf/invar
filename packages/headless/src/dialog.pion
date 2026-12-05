@@ -33,13 +33,6 @@ pub enum DialogKind {
   Dialog
   AlertDialog
 }
-pub fn DialogKind::__mbt_debug_repr(self : DialogKind) -> mbt_compat::MbtDebugRepr {
-  match self {
-    DialogKind::Dialog => mbt_compat::mbt_debug_enum("Dialog", [])
-    DialogKind::AlertDialog => mbt_compat::mbt_debug_enum("AlertDialog", [])
-  }
-}
-
 ///|
 /// A dialog as its look reads it: each a reading, followed where a binding reads it.
 pub struct Dialog {

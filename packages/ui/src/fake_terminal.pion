@@ -571,7 +571,7 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
           }
           if i < cs.length() {
             let final_ch = cs[i]
-            let raw_chars : Array[Char] = { mbt_compat::arr_capacity_check(i - start); [] }
+            let raw_chars : Array[Char] = Array::with_capacity(i - start)
             for k in start..<i {
               raw_chars.push(cs[k])
             }
@@ -754,7 +754,7 @@ fn FakeHost::tm_resize(_ : FakeHost, id : Int, cols : Int, rows : Int, _cw : Int
     if r.length() == cols {
       r
     } else if r.length() > cols {
-      let next : Array[FakeCell] = { mbt_compat::arr_capacity_check(cols); [] }
+      let next : Array[FakeCell] = Array::with_capacity(cols)
       for k in 0..<cols {
         next.push(r[k])
       }
@@ -928,7 +928,7 @@ fn fake_row_slice_trimmed(row : Array[FakeCell], a : Int, b : Int) -> String {
   while n > 0 && cs[n - 1] == ' ' {
     n -= 1
   }
-  let trimmed : Array[Char] = { mbt_compat::arr_capacity_check(n); [] }
+  let trimmed : Array[Char] = Array::with_capacity(n)
   for k in 0..<n {
     trimmed.push(cs[k])
   }
@@ -977,8 +977,8 @@ fn FakeHost::tm_mouse(_ : FakeHost, id : Int, action : Int, button : Int, mods :
   guard fake_terminals.get(id) is Some(t) && t.mouse_mode != 0 else { return mbt_compat::bytes_make(0, 0.to_byte()) }
   let cw = if cw > 0 { cw } else { 8 }
   let ch = if ch > 0 { ch } else { 16 }
-  let col = mbt_compat::int_clamp((mbt_compat::div_checked_i32(x, cw)), min=0, max=t.cols - 1) + 1
-  let row = mbt_compat::int_clamp((mbt_compat::div_checked_i32(y, ch)), min=0, max=t.rows - 1) + 1
+  let col = mbt_compat::int_clamp(((x / cw)), min=0, max=t.cols - 1) + 1
+  let row = mbt_compat::int_clamp(((y / ch)), min=0, max=t.rows - 1) + 1
   if action == 2 {
     if t.mouse_mode == 1000 || (t.mouse_mode == 1002 && t.buttons_down == 0) {
       return mbt_compat::bytes_make(0, 0.to_byte())
@@ -1059,7 +1059,7 @@ fn FakeHost::tm_frame(_ : FakeHost, id : Int, flags : Int) -> Bytes {
   let (cr_r, cr_g, cr_b) = t.cur_rgb.unwrap_or((0, 0, 0))
   let modes = fake_modes_bits(t)
 
-  let out : Array[Byte] = { mbt_compat::arr_capacity_check(256); [] }
+  let out : Array[Byte] = Array::with_capacity(256)
   fake_push_u8(out, 1)
   fake_push_u8(out, dirty)
   fake_push_u16(out, t.cols)

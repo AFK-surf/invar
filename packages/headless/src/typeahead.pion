@@ -80,7 +80,7 @@ pub fn Typeahead::match_next(self : Typeahead, c : Char, at : Double, live : Arr
     Option::None => 0
   }
   for d in 0..<n {
-    let i = mbt_compat::mod_checked_i32((start + d), n)
+    let i = ((start + d) % n)
     if typeahead_small(text_of(i)).starts_with(find) {
       live[i].ask_focus(visible=true) |> ignore
       return true

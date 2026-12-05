@@ -22,7 +22,7 @@ fn census_num(v : Double) -> String {
   if r == r.floor() {
     r.to_int().to_string()
   } else {
-    mbt_compat::double_to_string(r)
+    r.to_string()
   }
 }
 

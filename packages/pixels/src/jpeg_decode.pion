@@ -234,8 +234,8 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
         hmax = 1
         vmax = 1
       }
-      mcux = mbt_compat::div_checked_i32((width + 8 * hmax - 1), (8 * hmax))
-      mcuy = mbt_compat::div_checked_i32((height + 8 * vmax - 1), (8 * vmax))
+      mcux = ((width + 8 * hmax - 1) / (8 * hmax))
+      mcuy = ((height + 8 * vmax - 1) / (8 * vmax))
       for c in comps {
         if comps.length() == 1 {
           c.bw = (width + 7) / 8
@@ -350,7 +350,7 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
   let out = FixedArray::make(width * height * 4, 255.to_byte())
   let at = fn(k : Int, x : Int, y : Int) -> Int {
     let c = comps[k]
-    let w = c.bw * 8 * (if comps.length() == 1 { 1 } else { mbt_compat::div_checked_i32(hmax, c.h) })
+    let w = c.bw * 8 * (if comps.length() == 1 { 1 } else { (hmax / c.h) })
     full[k][y * w + x]
   }
   let clamp8 = fn(v : Int) -> Byte { (if v < 0 { 0 } else if v > 255 { 255 } else { v }).to_byte() }
@@ -578,8 +578,8 @@ fn jpeg_scan(r : JReader, comps : Array[JComp], scomps : Array[JComp], dc_tables
     // a non-interleaved scan covers the blocks of the component inside the image
     let hmax = mbt_compat::arr_fold(comps, 1, fn(a, x) { if x.h > a { x.h } else { a } })
     let vmax = mbt_compat::arr_fold(comps, 1, fn(a, x) { if x.v > a { x.v } else { a } })
-    let width_blocks = if comps.length() == 1 { c.bw } else { (mbt_compat::div_checked_i32((width * c.h + hmax - 1), hmax) + 7) / 8 }
-    let height_blocks = if comps.length() == 1 { c.bh } else { (mbt_compat::div_checked_i32((height * c.v + vmax - 1), vmax) + 7) / 8 }
+    let width_blocks = if comps.length() == 1 { c.bw } else { (((width * c.h + hmax - 1) / hmax) + 7) / 8 }
+    let height_blocks = if comps.length() == 1 { c.bh } else { (((height * c.v + vmax - 1) / vmax) + 7) / 8 }
     for by in 0..<height_blocks {
       for bx in 0..<width_blocks {
         if !decode_block(c, bx, by) {
@@ -828,8 +828,8 @@ fn jpeg_idct_4x4(inp : FixedArray[Int], out : FixedArray[Int], at : Int, stride 
 fn jpeg_upsample(c : JComp, hmax : Int, vmax : Int, lone : Bool) -> FixedArray[Int] {
   let w = c.bw * 8
   let h = c.bh * 8
-  let hs = if lone { 1 } else { mbt_compat::div_checked_i32(hmax, c.h) }
-  let vs = if lone { 1 } else { mbt_compat::div_checked_i32(vmax, c.v) }
+  let hs = if lone { 1 } else { (hmax / c.h) }
+  let vs = if lone { 1 } else { (vmax / c.v) }
   let src = c.plane
   if hs == 1 && vs == 1 {
     return src
@@ -888,7 +888,7 @@ fn jpeg_upsample(c : JComp, hmax : Int, vmax : Int, lone : Bool) -> FixedArray[I
     // generic: each sample repeated
     for y in 0..<oh {
       for x in 0..<ow {
-        out[y * ow + x] = src[(mbt_compat::div_checked_i32(y, vs)) * w + mbt_compat::div_checked_i32(x, hs)]
+        out[y * ow + x] = src[((y / vs)) * w + (x / hs)]
       }
     }
   }

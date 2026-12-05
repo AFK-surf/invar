@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "view"
 
 // The toggle: what is on or off, turned by a press. A checkbox or a switch (its kind: what a screen reader calls it),
@@ -23,14 +22,6 @@ pub enum ToggleKind {
   Switch
   Button
 }
-pub fn ToggleKind::__mbt_debug_repr(self : ToggleKind) -> mbt_compat::MbtDebugRepr {
-  match self {
-    ToggleKind::Checkbox => mbt_compat::mbt_debug_enum("Checkbox", [])
-    ToggleKind::Switch => mbt_compat::mbt_debug_enum("Switch", [])
-    ToggleKind::Button => mbt_compat::mbt_debug_enum("Button", [])
-  }
-}
-
 ///|
 /// A toggle as its look reads it: each a reading, followed where a binding reads it.
 pub struct Toggle {

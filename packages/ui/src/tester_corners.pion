@@ -97,11 +97,11 @@ fn corners_looked(c : Ctx) -> Unit {
       differs("node", "one", "another")
     }
     if kept.radius[i] != anew.radius[i] {
-      differs("radius", mbt_compat::double_to_string(kept.radius[i]), mbt_compat::double_to_string(anew.radius[i]))
+      differs("radius", kept.radius[i].to_string(), anew.radius[i].to_string())
     }
     let radii_said = fn(r : Option[FixedArray[Double]]) -> String {
       match r {
-        Some(r) => "[\{mbt_compat::double_to_string(r[0])}, \{mbt_compat::double_to_string(r[1])}, \{mbt_compat::double_to_string(r[2])}, \{mbt_compat::double_to_string(r[3])}]"
+        Some(r) => "[\{r[0].to_string()}, \{r[1].to_string()}, \{r[2].to_string()}, \{r[3].to_string()}]"
         Option::None => "none"
       }
     }
@@ -117,14 +117,14 @@ fn corners_looked(c : Ctx) -> Unit {
       differs("corners_worked", kept.worked[i].to_string(), anew.worked[i].to_string())
     }
     if kept.x[i] != anew.x[i] || kept.y[i] != anew.y[i] {
-      differs("place", "(\{mbt_compat::double_to_string(kept.x[i])}, \{mbt_compat::double_to_string(kept.y[i])})", "(\{mbt_compat::double_to_string(anew.x[i])}, \{mbt_compat::double_to_string(anew.y[i])})")
+      differs("place", "(\{kept.x[i].to_string()}, \{kept.y[i].to_string()})", "(\{anew.x[i].to_string()}, \{anew.y[i].to_string()})")
     }
     if kept.parent[i] != anew.parent[i] {
       differs("parent", kept.parent[i].to_string(), anew.parent[i].to_string())
     }
   }
   if kept.faults != anew.faults {
-    fail("what is said of corners not worked out (inner_faults): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = kept.faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} kept, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = anew.faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} anew")
+    fail("what is said of corners not worked out (inner_faults): \{list_text(kept.faults)} kept, \{list_text(anew.faults)} anew")
   }
 }
 

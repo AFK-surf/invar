@@ -15,13 +15,6 @@ pub enum SwipeSide {
   Left
   Right
 }
-pub fn SwipeSide::__mbt_debug_repr(self : SwipeSide) -> mbt_compat::MbtDebugRepr {
-  match self {
-    SwipeSide::Left => mbt_compat::mbt_debug_enum("Left", [])
-    SwipeSide::Right => mbt_compat::mbt_debug_enum("Right", [])
-  }
-}
-
 ///|
 /// Headless swipe-actions controller bound to a row node via `SwipeActions::bind`.
 pub struct SwipeActions {

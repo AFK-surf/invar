@@ -79,7 +79,7 @@ fn Ctx::fixed_outgrown(self : Ctx) -> Array[String] {
           }
           _ => self.sizes_steady_made(held)
         }
-        out.push("\{self.named(i)} \{mbt_compat::double_to_string((words_h * 10.0).round() / 10.0)} high, out of \{self.named(held)}\{made}, its height said, by \{mbt_compat::double_to_string((over * 10.0).round() / 10.0)}",)
+        out.push("\{self.named(i)} \{((words_h * 10.0).round() / 10.0).to_string()} high, out of \{self.named(held)}\{made}, its height said, by \{((over * 10.0).round() / 10.0).to_string()}",)
       }
     }
     out

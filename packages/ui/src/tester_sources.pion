@@ -14,7 +14,7 @@ pub fn Tester::sources_at(self : Tester, x : Double, y : Double) -> String {
   self.reads_own()
   ignore(self)
   guard view_tree() is Some(tree) else { return "no window's tree" }
-  guard tree.topmost_at(x, y) is Some(id) else { return "nothing is drawn at \{mbt_compat::double_to_string(x)},\{mbt_compat::double_to_string(y)}" }
+  guard tree.topmost_at(x, y) is Some(id) else { return "nothing is drawn at \{x.to_string()},\{y.to_string()}" }
   sources_said(tree, id)
 }
 

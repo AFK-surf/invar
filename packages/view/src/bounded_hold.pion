@@ -135,7 +135,7 @@ pub fn hold_note(ready : () -> Bool, loc~ : String = "") -> Unit {
             let at = run.node.tree.logic_said()
             if at > sample.start {
               hold_log_push(log.waterfalls, "[ASYNC_WATERFALL] Hold at \{source_place(gate.made)} started another async read at \{source_place(loc)} " +
-                "(\{mbt_compat::double_to_string(at - sample.start)}ms after \{source_place(first)}). " +
+                "(\{(at - sample.start).to_string()}ms after \{source_place(first)}). " +
                 "Fix: issue independent reads together up front before the first answer so they resolve in parallel.")
             }
           }
@@ -472,11 +472,11 @@ fn Tree::hold_log_clear(self : Tree) -> Unit {
 fn HoldSample::fault(self : HoldSample, end : Double) -> Option[String] {
   let elapsed = end - self.start
   if !self.acknowledged.v && end >= self.start + silent_hold_ms {
-    return Some("[SILENT_HOLD] Hold at \{source_place(self.loc)} waited \{mbt_compat::double_to_string(elapsed)}ms (>= \{mbt_compat::double_to_string(silent_hold_ms)}ms) with no UI acknowledgment. " +
+    return Some("[SILENT_HOLD] Hold at \{source_place(self.loc)} waited \{elapsed.to_string()}ms (>= \{silent_hold_ms.to_string()}ms) with no UI acknowledgment. " +
       "Fix: bind HoldGate::is_pending() to a visible pending or disabled state, or acknowledge optimistic feedback via HoldGate::acknowledge().",)
   }
   if self.acknowledged.v && end >= self.start + long_hold_ms {
-    return Some("[LONG_HOLD] Hold at \{source_place(self.loc)} waited \{mbt_compat::double_to_string(elapsed)}ms (>= \{mbt_compat::double_to_string(long_hold_ms)}ms). " +
+    return Some("[LONG_HOLD] Hold at \{source_place(self.loc)} waited \{elapsed.to_string()}ms (>= \{long_hold_ms.to_string()}ms). " +
       "Fix: cap local HoldGate most to 300ms or less and let remote waits enter View::bones immediately.",)
   }
   Option::None

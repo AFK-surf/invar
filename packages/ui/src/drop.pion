@@ -626,7 +626,7 @@ pub fn Tester::hold_files(self : Tester, at : Option[(Double, Double)], wid? : I
 
   let on = if wid != 0 { ",\"wid\":\{wid}" } else { "" }
   match at {
-    Some((x, y)) => self.post("mbui.drop", "{\"type\":\"over\",\"x\":\{mbt_compat::double_to_string(x)},\"y\":\{mbt_compat::double_to_string(y)}\{on}}")
+    Some((x, y)) => self.post("mbui.drop", "{\"type\":\"over\",\"x\":\{x.to_string()},\"y\":\{y.to_string()}\{on}}")
     Option::None => self.post("mbui.drop", "{\"type\":\"left\"\{on}}")
   }
 }

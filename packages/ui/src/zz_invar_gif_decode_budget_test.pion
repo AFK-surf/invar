@@ -280,7 +280,7 @@ fn gif_test_lzw_decode_ref(data : Array[Byte], min_code : Int, most : Int) -> Ar
 fn gif_test_frames_ref(data : Bytes) -> Option[GifFrames] {
   guard gif_screen(data) is Some((w, h, start)) else { return Option::None }
   let count = gif_frame_count(data)
-  if count == 0 || count > mbt_compat::div_checked_i32(gif_moving_most, w * h) {
+  if count == 0 || count > (gif_moving_most / (w * h)) {
     return Option::None
   }
   let n = data.length()

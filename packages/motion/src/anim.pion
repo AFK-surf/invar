@@ -318,7 +318,7 @@ pub fn Anim::animate(self : Anim, c : ui::Ctx, target : Double, spec : Spec, vel
       // (the motion before done at its end as gone_ms has it, its end summed another way than now: the same moment,
       // 4066.666666666667 for 4066.6666666666665, from now)
       if at > c.moment() + ui::same_moment_ms {
-        let s = "Anim::animate: start_at \{mbt_compat::double_to_string(at)} is later than now (\{mbt_compat::double_to_string(c.moment())}), told at \{loc}"
+        let s = "Anim::animate: start_at \{at.to_string()} is later than now (\{c.moment().to_string()}), told at \{loc}"
         halt::saying(s, loc="anim.mbt:336:9")
       }
       if at > c.moment() {
@@ -351,7 +351,7 @@ pub fn Anim::animate(self : Anim, c : ui::Ctx, target : Double, spec : Spec, vel
     self.running = true
     // said once, as it is told to go: frames until it is there
     let what = if self.name == "" { "an Anim" } else { "Anim \"" + self.name + "\"" }
-    self.told = what + " to \{mbt_compat::double_to_string(target)}, told at \{loc}"
+    self.told = what + " to \{target.to_string()}, told at \{loc}"
     if c.in_frame() {
       c.moving_as(self.id, self.as_moving(), self.told, tell=tell)
     } else {
@@ -574,7 +574,7 @@ pub fn animate(c : ui::Ctx, key : String, target : Double, spec? : Spec, from? :
     a.follow(c, target, spec, loc=loc)
   }
   if a.running && logging() {
-    ui::log("MOTION \{mbt_compat::double_to_string(c.moment())} \{key} value=\{mbt_compat::double_to_string(a.value)} to=\{mbt_compat::double_to_string(a.target)}")
+    ui::log("MOTION \{c.moment().to_string()} \{key} value=\{a.value.to_string()} to=\{a.target.to_string()}")
   }
   // (read so: what reads it is built again as it is told and each frame while it goes, Anim::get)
   a.get(c)

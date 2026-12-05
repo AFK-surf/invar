@@ -313,7 +313,7 @@ fn dues_wake(c : Ctx) -> Unit {
 /// Instances painted before (the first `floats` numbers of `insts`, the pieces of their shapes `segs`) drawn again,
 /// where they were: their shapes' pieces among this frame's, their glass frosting captures of this frame's.
 fn Ctx::insts_replay(self : Ctx, insts : FixedArray[Double], floats : Int, segs : Array[Double]) -> Unit {
-  let count = mbt_compat::div_checked_i32(floats, inst_size)
+  let count = (floats / inst_size)
   while (self.ninst + count + 1) * inst_size > self.inst.length() {
     self.grow()
   }

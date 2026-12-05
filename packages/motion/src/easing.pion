@@ -1,5 +1,4 @@
 import "dmath"
-import "mbt_compat"
 
 // Motion's easing functions (motion-utils src/easing, motion.dev, MIT), as functions of progress 0 → 1: cubic_bezier
 // (Motion's own solver: Newton's steps kept in a bisection bracket, so not quantised; exactly 0 and 1 at the ends),
@@ -125,13 +124,6 @@ pub enum StepsAt {
   End
   Start
 }
-pub fn StepsAt::__mbt_debug_repr(self : StepsAt) -> mbt_compat::MbtDebugRepr {
-  match self {
-    StepsAt::End => mbt_compat::mbt_debug_enum("End", [])
-    StepsAt::Start => mbt_compat::mbt_debug_enum("Start", [])
-  }
-}
-
 ///|
 /// So many equal steps (Motion's steps, CSS's steps()).
 pub fn steps(n : Int, direction? : StepsAt) -> (Double) -> Double {

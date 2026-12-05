@@ -29,10 +29,6 @@ pub struct PasskeyDone {
   pub err : String
   pub client_data : String
 }
-pub fn PasskeyDone::__mbt_debug_repr(self : PasskeyDone) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("PasskeyDone", [("code", mbt_compat::mbt_debug_int(self.code)), ("credential", mbt_compat::mbt_debug_string(self.credential)), ("authenticator_data", mbt_compat::mbt_debug_string(self.authenticator_data)), ("signature", mbt_compat::mbt_debug_string(self.signature)), ("user_handle", mbt_compat::mbt_debug_string(self.user_handle)), ("err", mbt_compat::mbt_debug_string(self.err)), ("client_data", mbt_compat::mbt_debug_string(self.client_data))])
-}
-
 ///|
 /// Whether this host can ask for a passkey at all (Windows).
 pub fn passkeys() -> Bool {

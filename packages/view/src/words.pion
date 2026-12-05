@@ -27,11 +27,6 @@ pub struct WordsLook {
   pub tabular : Option[Bool]
   pub diagonal_fractions : Bool
 }
-pub fn WordsLook::__mbt_debug_repr(self : WordsLook) -> mbt_compat::MbtDebugRepr {
-  // include tabular and diagonal_fractions fields
-  mbt_compat::mbt_debug_struct("WordsLook", [("size", mbt_compat::mbt_debug_double(self.size)), ("weight", mbt_compat::mbt_debug_int(self.weight)), ("line", mbt_compat::mbt_debug_double(self.line)), ("wrap", mbt_compat::mbt_debug_bool(self.wrap)), ("tracking", ((self.tracking).__mbt_debug_repr())), ("balance", mbt_compat::mbt_debug_bool(self.balance)), ("max_lines", mbt_compat::mbt_debug_int(self.max_lines)), ("tabular", match (self.tabular) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("diagonal_fractions", mbt_compat::mbt_debug_bool(self.diagonal_fractions))])
-}
-
 ///|
 /// How far apart a node's letters are set besides their own spacing (ui's Tracking as it is resolved): a share of
 /// their size as it is drawn (the system's size of words applied), so many points whatever their size, or so many
@@ -44,14 +39,6 @@ pub enum Spacing {
   Points(Double)
   ScaledPoints(Double)
 }
-pub fn Spacing::__mbt_debug_repr(self : Spacing) -> mbt_compat::MbtDebugRepr {
-  match self {
-    Spacing::Ems(__mbt_df0) => mbt_compat::mbt_debug_enum("Ems", [mbt_compat::mbt_debug_double(__mbt_df0)])
-    Spacing::Points(__mbt_df0) => mbt_compat::mbt_debug_enum("Points", [mbt_compat::mbt_debug_double(__mbt_df0)])
-    Spacing::ScaledPoints(__mbt_df0) => mbt_compat::mbt_debug_enum("ScaledPoints", [mbt_compat::mbt_debug_double(__mbt_df0)])
-  }
-}
-
 ///|
 /// Letters as their font sets them, nothing added.
 // moved to 00_init_order.pion: letters_own
@@ -115,10 +102,6 @@ pub struct CjkOverride {
   pub scale : Double
   pub weight_off : Int
 }
-pub fn CjkOverride::__mbt_debug_repr(self : CjkOverride) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("CjkOverride", [("face", mbt_compat::mbt_debug_int(self.face)), ("scale", mbt_compat::mbt_debug_double(self.scale)), ("weight_off", mbt_compat::mbt_debug_int(self.weight_off))])
-}
-
 ///|
 /// How a node's words in pieces (View::words_runs) are set where a piece says nothing of it itself, as an old view's
 /// paragraph is (Ctx::rich's): a link's ink and its ground while it is pressed, code's ink and ground and its share of
@@ -138,10 +121,6 @@ pub struct RunsLook {
   pub cjk : Option[CjkOverride]
   pub code_cjk : Option[CjkOverride]
 }
-pub fn RunsLook::__mbt_debug_repr(self : RunsLook) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("RunsLook", [("link", mbt_compat::mbt_debug_int64(self.link)), ("pressed", mbt_compat::mbt_debug_int64(self.pressed)), ("code_ink", mbt_compat::mbt_debug_int64(self.code_ink)), ("code_ground", mbt_compat::mbt_debug_int64(self.code_ground)), ("code_scale", mbt_compat::mbt_debug_double(self.code_scale)), ("words", mbt_compat::mbt_debug_bool(self.words)), ("cjk", match (self.cjk) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("code_cjk", match (self.code_cjk) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })])
-}
-
 ///|
 /// Pieces set as an old view's paragraph is where it says nothing of it (Ctx::rich's own).
 // moved to 00_init_order.pion: runs_plain
@@ -223,10 +202,6 @@ pub struct RunsMark {
   pub starts : Bool
   pub ends : Bool
 }
-pub fn RunsMark::__mbt_debug_repr(self : RunsMark) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("RunsMark", [("from", mbt_compat::mbt_debug_int(self.from)), ("to", mbt_compat::mbt_debug_int(self.to)), ("ground", mbt_compat::mbt_debug_int64(self.ground)), ("line", mbt_compat::mbt_debug_int64(self.line)), ("line_w", mbt_compat::mbt_debug_double(self.line_w)), ("round", mbt_compat::mbt_debug_double(self.round)), ("starts", mbt_compat::mbt_debug_bool(self.starts)), ("ends", mbt_compat::mbt_debug_bool(self.ends))])
-}
-
 ///|
 /// What of its words in pieces is marked under them as it changes, each part its own way (RunsMark): drawn under them
 /// and under what is picked of them, laid out with them (as they wrap, as big as they are drawn, where they scroll),
@@ -1071,15 +1046,6 @@ pub enum Lies {
   End
   Between
 }
-pub fn Lies::__mbt_debug_repr(self : Lies) -> mbt_compat::MbtDebugRepr {
-  match self {
-    Lies::Start => mbt_compat::mbt_debug_enum("Start", [])
-    Lies::Middle => mbt_compat::mbt_debug_enum("Middle", [])
-    Lies::End => mbt_compat::mbt_debug_enum("End", [])
-    Lies::Between => mbt_compat::mbt_debug_enum("Between", [])
-  }
-}
-
 ///|
 /// Where what it holds lies along it, as it changes (its start, by default; their middle; its end; spread from its
 /// start to its end, Lies's Between): what is left of its room on its main way before it, round it, after it or between
@@ -1186,10 +1152,6 @@ pub struct GlyphLook {
   pub scale : Double
   pub sx : Double
 }
-pub fn GlyphLook::__mbt_debug_repr(self : GlyphLook) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("GlyphLook", [("alpha", mbt_compat::mbt_debug_double(self.alpha)), ("dx", mbt_compat::mbt_debug_double(self.dx)), ("dy", mbt_compat::mbt_debug_double(self.dy)), ("scale", mbt_compat::mbt_debug_double(self.scale)), ("sx", mbt_compat::mbt_debug_double(self.sx))])
-}
-
 ///|
 /// A glyph as it is painted, for its own look (View::glyphs_by; an old view's Ctx::glyphs_by):
 /// - `index`: its number, from 0 in the order painted, the order read in. What is not a glyph (a list's mark, a
@@ -1215,10 +1177,6 @@ pub struct GlyphAt {
   pub line : Int
   pub cx : Double
 }
-pub fn GlyphAt::__mbt_debug_repr(self : GlyphAt) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("GlyphAt", [("index", mbt_compat::mbt_debug_int(self.index)), ("x", mbt_compat::mbt_debug_double(self.x)), ("y", mbt_compat::mbt_debug_double(self.y)), ("h", mbt_compat::mbt_debug_double(self.h)), ("top", mbt_compat::mbt_debug_double(self.top)), ("foot", mbt_compat::mbt_debug_double(self.foot)), ("line", mbt_compat::mbt_debug_int(self.line)), ("cx", mbt_compat::mbt_debug_double(self.cx))])
-}
-
 ///|
 /// Each glyph of its words drawn with what `f` gives for `state` as it is said now and that glyph (GlyphAt): words
 /// coming or changing a glyph at a time. `state` is bound as any property is (what a way gives at the moment drawn,

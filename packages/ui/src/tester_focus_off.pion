@@ -61,7 +61,7 @@ fn focus_off_held(said : String) -> Unit {
 /// stood, where it was made. None where nothing was left so.
 fn focus_off_left_said() -> Option[String] {
   guard focus_off_due.v is Some((_, end, key_at, what, made)) else { return Option::None }
-  Some("the keyboard's focus moved along at \{mbt_compat::double_to_string(key_at)} onto \{what}, the ways under way then ending at \{mbt_compat::double_to_string(end)}, never judged: its Tester's last frame at \{mbt_compat::double_to_string(focus_off_drawn_at.v)}, \{mbt_compat::double_to_string(end - focus_off_drawn_at.v)} short of their end (ui's src/ui/tester_focus_off.pion), the Tester made at \{made}",)
+  Some("the keyboard's focus moved along at \{key_at.to_string()} onto \{what}, the ways under way then ending at \{end.to_string()}, never judged: its Tester's last frame at \{focus_off_drawn_at.v.to_string()}, \{(end - focus_off_drawn_at.v).to_string()} short of their end (ui's src/ui/tester_focus_off.pion), the Tester made at \{made}",)
 }
 
 ///|
@@ -123,7 +123,7 @@ pub fn Tester::focus_off_said(self : Tester, judged? : String) -> Option[String]
     _ => ", an old view's widget"
   }
   let judged = if judged == "" { "" } else { " (\{judged})" }
-  Some("the keyboard's focus moved onto what is wholly outside the window (ui's src/ui/tester_focus_off.pion): \{s.describe()} at \{rect_text(s.rect)}\{judged}\{made}; the window \{mbt_compat::double_to_string(self.w)}×\{mbt_compat::double_to_string(self.h)}, at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}",)
+  Some("the keyboard's focus moved onto what is wholly outside the window (ui's src/ui/tester_focus_off.pion): \{s.describe()} at \{rect_text(s.rect)}\{judged}\{made}; the window \{self.w.to_string()}×\{self.h.to_string()}, at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}",)
 }
 
 ///|
@@ -171,7 +171,7 @@ fn Tester::focus_off_at_rest(self : Tester) -> Unit {
   if g().focus != id {
     return
   }
-  match self.focus_off_said(judged="where it stops: moved onto at \{mbt_compat::double_to_string(key_at)} as ways went, judged at their end, \{mbt_compat::double_to_string(end)}") {
+  match self.focus_off_said(judged="where it stops: moved onto at \{key_at.to_string()} as ways went, judged at their end, \{end.to_string()}") {
     Some(said) => focus_off_held(said)
     Option::None => ()
   }

@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // Forward motion verification probes on Tester: sample frames over a transition window and assert continuity
 // invariants that catch instant cuts, initial stalls, and frame-0 geometry collapses.
 
@@ -34,11 +32,11 @@ pub fn check_smooth_fade(samples : Array[(Double, Double)], from~ : Double, to~ 
   }
   let first = samples[0].1
   if (first - from).abs() > max_step {
-    return Err("smooth_fade: start alpha \{mbt_compat::double_to_string(first)} jumped from expected \{mbt_compat::double_to_string(from)} (max_step \{mbt_compat::double_to_string(max_step)})")
+    return Err("smooth_fade: start alpha \{first.to_string()} jumped from expected \{from.to_string()} (max_step \{max_step.to_string()})")
   }
   let last = samples[samples.length() - 1].1
   if (last - to).abs() > 0.15 {
-    return Err("smooth_fade: end alpha \{mbt_compat::double_to_string(last)} did not reach expected \{mbt_compat::double_to_string(to)}")
+    return Err("smooth_fade: end alpha \{last.to_string()} did not reach expected \{to.to_string()}")
   }
   let lo = (if from < to { from } else { to }) + 0.05
   let hi = (if from > to { from } else { to }) - 0.05
@@ -52,12 +50,12 @@ pub fn check_smooth_fade(samples : Array[(Double, Double)], from~ : Double, to~ 
       let prev = samples[i - 1].1
       let d = (a - prev).abs()
       if d > max_step {
-        return Err("smooth_fade: hard cut at t=\{mbt_compat::double_to_string(t)}ms: |\{mbt_compat::double_to_string(a)} - \{mbt_compat::double_to_string(prev)}| = \{mbt_compat::double_to_string(d)} > \{mbt_compat::double_to_string(max_step)}")
+        return Err("smooth_fade: hard cut at t=\{t.to_string()}ms: |\{a.to_string()} - \{prev.to_string()}| = \{d.to_string()} > \{max_step.to_string()}")
       }
     }
   }
   if mid < min_mid_frames {
-    return Err("smooth_fade: only \{mid} intermediate frames in (\{mbt_compat::double_to_string(lo)}, \{mbt_compat::double_to_string(hi)}), expected >= \{min_mid_frames}")
+    return Err("smooth_fade: only \{mid} intermediate frames in (\{lo.to_string()}, \{hi.to_string()}), expected >= \{min_mid_frames}")
   }
   Ok(())
 }
@@ -100,7 +98,7 @@ pub fn check_no_stall(samples : Array[(Double, Double)], delay_ms~ : Double, sta
     }
   }
   if max_delta < min_delta {
-    return Err("no_stall: stalled within delay=\{mbt_compat::double_to_string(delay_ms)}ms + window=\{mbt_compat::double_to_string(start_window_ms)}ms (max_delta=\{mbt_compat::double_to_string(max_delta)} < \{mbt_compat::double_to_string(min_delta)})",)
+    return Err("no_stall: stalled within delay=\{delay_ms.to_string()}ms + window=\{start_window_ms.to_string()}ms (max_delta=\{max_delta.to_string()} < \{min_delta.to_string()})",)
   }
   Ok(())
 }
@@ -127,14 +125,14 @@ pub fn check_rect_continuity(samples : Array[(Double, (Double, Double, Double, D
   let f0 = samples[0].1
   let d0 = rect_diff(f0, start_rect)
   if d0 > max_frame0_jump {
-    return Err("rect_continuity: frame 0 jump \{mbt_compat::double_to_string(d0)} > \{mbt_compat::double_to_string(max_frame0_jump)} (got \{rect_text(f0)}, expected start \{rect_text(start_rect)})",)
+    return Err("rect_continuity: frame 0 jump \{d0.to_string()} > \{max_frame0_jump.to_string()} (got \{rect_text(f0)}, expected start \{rect_text(start_rect)})",)
   }
   for i = 1; i < samples.length(); i = i + 1 {
     let prev = samples[i - 1].1
     let cur = samples[i].1
     let d = rect_diff(cur, prev)
     if d > max_step_jump {
-      return Err("rect_continuity: step jump at t=\{mbt_compat::double_to_string(samples[i].0)}ms: \{mbt_compat::double_to_string(d)} > \{mbt_compat::double_to_string(max_step_jump)} (from \{rect_text(prev)} to \{rect_text(cur)})",)
+      return Err("rect_continuity: step jump at t=\{samples[i].0.to_string()}ms: \{d.to_string()} > \{max_step_jump.to_string()} (from \{rect_text(prev)} to \{rect_text(cur)})",)
     }
   }
   Ok(())

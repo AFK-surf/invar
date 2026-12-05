@@ -109,7 +109,7 @@ fn dl_num(sb : StringBuilder, v : Double) -> Unit {
   if v == v.floor() && v.abs() < 1.0e15 {
     sb.write_string(v.to_int64().to_string())
   } else {
-    sb.write_string(mbt_compat::double_to_string(v))
+    sb.write_string(v.to_string())
   }
 }
 
@@ -299,7 +299,7 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
     let o = k * inst_size
     let kind = c.inst[o + 5]
     if kind == 1.0 || kind == 3.0 || kind == 7.0 {
-      let full_key = key_at.get("\{mbt_compat::double_to_string(c.inst[o + 12])} \{mbt_compat::double_to_string(c.inst[o + 13])}")
+      let full_key = key_at.get("\{c.inst[o + 12].to_string()} \{c.inst[o + 13].to_string()}")
       // named by its cluster, whatever its phase (one name for the four); the phase rides on the instance
       let sub = match full_key {
         Some(key) if key >= 0 => (key >> 26) & 3

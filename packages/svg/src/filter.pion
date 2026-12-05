@@ -973,11 +973,11 @@ fn convolve_matrix(target_x : Int, target_y : Int, cols : Int, rows : Int, m : A
               while tx < 0 {
                 tx += w
               }
-              tx = mbt_compat::mod_checked_i32(tx, w)
+              tx = (tx % w)
               while ty < 0 {
                 ty += h
               }
-              ty = mbt_compat::mod_checked_i32(ty, h)
+              ty = (ty % h)
             }
           }
           let k = m[(rows - oy - 1) * cols + (cols - ox - 1)]
@@ -1103,7 +1103,7 @@ fn turb_init(seed : Int) -> (FixedArray[Int], FixedArray[Double]) {
   let gradient = FixedArray::make(4 * b_len * 2, 0.0)
   let mut seed = seed
   if seed <= 0 {
-    seed = mbt_compat::mod_checked_i32(-seed, (2147483647 - 1)) + 1
+    seed = ((-seed) % (2147483647 - 1)) + 1
   }
   if seed > 2147483647 - 1 {
     seed = 2147483647 - 1

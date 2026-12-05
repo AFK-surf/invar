@@ -1008,7 +1008,7 @@ fn Tester::check_slider(self : Tester, tree : Array[SemNode], from : Int, until 
   let (lo, initial, hi) = match sl.range {
     Some((a, v, b)) => {
       if a > b || v < a - 1.0e-6 || v > b + 1.0e-6 {
-        faults.push(pattern_fault(AriaPattern::Slider, "invalid-range", "Slider \{pattern_tag(sl)} range (\{mbt_compat::double_to_string(a)}, \{mbt_compat::double_to_string(v)}, \{mbt_compat::double_to_string(b)}) violates min <= val <= max"),)
+        faults.push(pattern_fault(AriaPattern::Slider, "invalid-range", "Slider \{pattern_tag(sl)} range (\{a.to_string()}, \{v.to_string()}, \{b.to_string()}) violates min <= val <= max"),)
         return
       }
       (a, v, b)
@@ -1052,7 +1052,7 @@ fn Tester::check_slider(self : Tester, tree : Array[SemNode], from : Int, until 
         Option::None => false
       }
       if !ok_up {
-        faults.push(pattern_fault(AriaPattern::Slider, "keyboard-increment", "\{inc_name}/ArrowUp did not increment Slider \{pattern_tag(sl)} from \{mbt_compat::double_to_string(initial)}"),)
+        faults.push(pattern_fault(AriaPattern::Slider, "keyboard-increment", "\{inc_name}/ArrowUp did not increment Slider \{pattern_tag(sl)} from \{initial.to_string()}"),)
       }
     }
   } else {
@@ -1064,25 +1064,25 @@ fn Tester::check_slider(self : Tester, tree : Array[SemNode], from : Int, until 
         match read_val(t_inc) {
           Some(v2) if v2 > v + 1.0e-6 => ()
           _ =>
-          faults.push(pattern_fault(AriaPattern::Slider, "keyboard-increment", "\{inc_name} did not increment Slider \{pattern_tag(sl)} back from \{mbt_compat::double_to_string(v)}"),)
+          faults.push(pattern_fault(AriaPattern::Slider, "keyboard-increment", "\{inc_name} did not increment Slider \{pattern_tag(sl)} back from \{v.to_string()}"),)
         }
       }
       _ =>
-      faults.push(pattern_fault(AriaPattern::Slider, "keyboard-decrement", "\{dec_name} did not decrement Slider \{pattern_tag(sl)} from max \{mbt_compat::double_to_string(initial)}"),)
+      faults.push(pattern_fault(AriaPattern::Slider, "keyboard-decrement", "\{dec_name} did not decrement Slider \{pattern_tag(sl)} from max \{initial.to_string()}"),)
     }
   }
   let (t_home, _) = self.pattern_press_key(AriaPattern::Slider, key_home, "Home", faults)
   match read_val(t_home) {
     Some(v) if (v - lo).abs() <= 1.0e-6 => ()
     Some(v) =>
-    faults.push(pattern_fault(AriaPattern::Slider, "keyboard-home", "Home set Slider \{pattern_tag(sl)} to \{mbt_compat::double_to_string(v)}, expected min \{mbt_compat::double_to_string(lo)}"),)
+    faults.push(pattern_fault(AriaPattern::Slider, "keyboard-home", "Home set Slider \{pattern_tag(sl)} to \{v.to_string()}, expected min \{lo.to_string()}"),)
     Option::None => faults.push(pattern_fault(AriaPattern::Slider, "keyboard-home", "Home lost range on Slider \{pattern_tag(sl)}"))
   }
   let (t_end, _) = self.pattern_press_key(AriaPattern::Slider, key_end, "End", faults)
   match read_val(t_end) {
     Some(v) if (v - hi).abs() <= 1.0e-6 => ()
     Some(v) =>
-    faults.push(pattern_fault(AriaPattern::Slider, "keyboard-end", "End set Slider \{pattern_tag(sl)} to \{mbt_compat::double_to_string(v)}, expected max \{mbt_compat::double_to_string(hi)}"),)
+    faults.push(pattern_fault(AriaPattern::Slider, "keyboard-end", "End set Slider \{pattern_tag(sl)} to \{v.to_string()}, expected max \{hi.to_string()}"),)
     Option::None => faults.push(pattern_fault(AriaPattern::Slider, "keyboard-end", "End lost range on Slider \{pattern_tag(sl)}"))
   }
   // Restore slider back toward its initial value.

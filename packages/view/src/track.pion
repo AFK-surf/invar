@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // A pointer's velocity from its own samples, by their own times: Compose's VelocityTracker
 // (androidx.compose.ui.input.pointer.util, its default Lsq2 strategy): a quadratic fitted by least squares to the last
 // 100 ms of samples, cut at a pause of more than 40 ms, its slope at the newest sample. What the old views' lists fling
@@ -109,9 +107,9 @@ fn TrackerSaid::seed_deltas(self : TrackerSaid, to : Tracker, anchor : Double) -
   if self.n <= 0 {
     return
   }
-  let start = mbt_compat::mod_checked_i32((self.index - self.n + 1 + track_size), track_size)
+  let start = ((self.index - self.n + 1 + track_size) % track_size)
   for k in 0..<self.n {
-    let idx = mbt_compat::mod_checked_i32((start + k), track_size)
+    let idx = ((start + k) % track_size)
     to.add(self.times[idx], self.vals[idx] - anchor)
   }
 }
@@ -119,7 +117,7 @@ fn TrackerSaid::seed_deltas(self : TrackerSaid, to : Tracker, anchor : Double) -
 ///|
 /// A sample: the coordinate `v` at `t` (ms).
 pub fn Tracker::add(self : Tracker, t : Double, v : Double) -> Unit {
-  self.index = mbt_compat::mod_checked_i32((self.index + 1), track_size)
+  self.index = ((self.index + 1) % track_size)
   self.times[self.index] = t
   self.vals[self.index] = v
   if self.n < track_size {

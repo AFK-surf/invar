@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "view"
 
 // What takes a press where nothing of it is seen: a control faded all the way out (its own opacity, or a narrow box
@@ -75,7 +74,7 @@ pub fn Tester::unseen_press_faults(self : Tester) -> Array[String] {
       continue
     }
     let words = if said == "" { "a box " } else { "「\{words_short(said)}」 " }
-    out.push("unseen press: \{words}(a node of the window's tree's at \{mbt_compat::double_to_string(x.round())},\{mbt_compat::double_to_string(y.round())} \{mbt_compat::double_to_string(w.round())}×\{mbt_compat::double_to_string(h.round())}" +
+    out.push("unseen press: \{words}(a node of the window's tree's at \{x.round().to_string()},\{y.round().to_string()} \{w.round().to_string()}×\{h.round().to_string()}" +
       tree_source_said(id) +
       ") takes presses while it is not seen (opacity 0): a press on the empty place there lands on it; say it takes none while hidden (View::presses, View::takes)",)
   }

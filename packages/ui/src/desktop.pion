@@ -1272,7 +1272,7 @@ fn order_cmp(a : Array[Int], b : Array[Int]) -> Int {
 /// -1, 0 or 1 as spot `p` comes before, at or after `q` in the words of the page.
 fn spot_cmp(p : SelSpot, q : SelSpot) -> Int {
   if p.base == q.base {
-    mbt_compat::int_compare(p.off, q.off)
+    (if p.off < q.off { -1 } else if p.off > q.off { 1 } else { 0 })
   } else {
     order_cmp(p.at, q.at)
   }

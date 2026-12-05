@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // Corners linked: a corner says where its radius comes from, not a number worked out
 // in each place that needs it. The roots are the window's corner, as the system draws it (@hostapi.window_corner: 0 for
 // a square window, one maximized or filling the screen), and numbers of one's own (a theme's ladder); every other corner
@@ -30,14 +28,6 @@ pub impl Eq for CornerOf {
   }
 }
 
-pub fn CornerOf::__mbt_debug_repr(self : CornerOf) -> mbt_compat::MbtDebugRepr {
-  match self {
-    CornerOf::Window => mbt_compat::mbt_debug_enum("Window", [])
-    CornerOf::Own(__mbt_df0) => mbt_compat::mbt_debug_enum("Own", [mbt_compat::mbt_debug_double(__mbt_df0)])
-    CornerOf::Follow(__mbt_df0, __mbt_df1, __mbt_df2) => mbt_compat::mbt_debug_enum("Follow", [((__mbt_df0).__mbt_debug_repr()), mbt_compat::mbt_debug_double(__mbt_df1), mbt_compat::mbt_debug_double(__mbt_df2)])
-  }
-}
-
 ///|
 /// What lies in a rounded container's corner and what the corner rule may make of it to be concentric with it : its corner `least` at least and `most` at most, standing `near` to `far` from
 /// the container's edges. The outermost container is the window, its corner the system's (@hostapi.window_corner: a
@@ -52,10 +42,6 @@ pub struct CornerFit {
   pub near : Double
   pub far : Double
 }
-pub fn CornerFit::__mbt_debug_repr(self : CornerFit) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("CornerFit", [("least", mbt_compat::mbt_debug_double(self.least)), ("most", mbt_compat::mbt_debug_double(self.most)), ("near", mbt_compat::mbt_debug_double(self.near)), ("far", mbt_compat::mbt_debug_double(self.far))])
-}
-
 ///|
 /// What every linked corner is worked out from: the window's corner in content points, the zoom at which those points
 /// are drawn, and the theme's ranges (None: any corner, any place).
@@ -66,10 +52,6 @@ pub struct CornerRoots {
   pub fit : Option[CornerFit]
   pub zoom : Double
 }
-pub fn CornerRoots::__mbt_debug_repr(self : CornerRoots) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("CornerRoots", [("window", mbt_compat::mbt_debug_double(self.window)), ("fit", match (self.fit) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("zoom", mbt_compat::mbt_debug_double(self.zoom))])
-}
-
 ///|
 /// Its radius, from `at`.
 pub fn CornerOf::radius(self : CornerOf, at : CornerRoots) -> Double {

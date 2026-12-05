@@ -152,7 +152,7 @@ pub fn Tester::unnamed_press_faults(self : Tester) -> Array[String] {
     if has_text {
       continue
     }
-    out.push("[UNNAMED_PRESS] interactive node at \{mbt_compat::double_to_string(x.round())},\{mbt_compat::double_to_string(y.round())} \{mbt_compat::double_to_string(w.round())}×\{mbt_compat::double_to_string(h.round())}" +
+    out.push("[UNNAMED_PRESS] interactive node at \{x.round().to_string()},\{y.round().to_string()} \{w.round().to_string()}×\{h.round().to_string()}" +
       tree_source_said(id) +
       " has no accessible label or visible text; add .says(...) or use @headless.*",)
   }
@@ -219,7 +219,7 @@ fn Tester::hold_fanout_said(self : Tester) -> Option[String] {
   if faults.is_empty() {
     Option::None
   } else {
-    Some("fan-out limit exceeded on a frame drawn at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}:\n" +
+    Some("fan-out limit exceeded on a frame drawn at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}:\n" +
       faults.join("\n"),)
   }
 }
@@ -241,7 +241,7 @@ fn Tester::hold_unseen_press_said(self : Tester) -> Option[String] {
   if faults.is_empty() {
     Option::None
   } else {
-    Some("unseen press target found at rest on a frame drawn at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}:\n" +
+    Some("unseen press target found at rest on a frame drawn at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}:\n" +
       faults.join("\n"),)
   }
 }
@@ -263,7 +263,7 @@ fn Tester::hold_untracked_read_said(self : Tester) -> Option[String] {
   if faults.is_empty() {
     Option::None
   } else {
-    Some("untracked reactive read during view construction on a frame drawn at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}:\n" +
+    Some("untracked reactive read during view construction on a frame drawn at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}:\n" +
       faults.join("\n"),)
   }
 }
@@ -285,7 +285,7 @@ fn Tester::hold_unnamed_press_said(self : Tester) -> Option[String] {
   if faults.is_empty() {
     Option::None
   } else {
-    Some("unnamed interactive node found at rest on a frame drawn at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}:\n" +
+    Some("unnamed interactive node found at rest on a frame drawn at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}:\n" +
       faults.join("\n"),)
   }
 }
@@ -307,7 +307,7 @@ fn Tester::hold_scroll_each_said(self : Tester) -> Option[String] {
   if faults.is_empty() {
     Option::None
   } else {
-    Some("unvirtualized scroll-each limit exceeded on a frame drawn at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}:\n" +
+    Some("unvirtualized scroll-each limit exceeded on a frame drawn at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}:\n" +
       faults.join("\n"),)
   }
 }
@@ -329,7 +329,7 @@ fn Tester::hold_effect_in_view_said(self : Tester) -> Option[String] {
   if faults.is_empty() {
     Option::None
   } else {
-    Some("bare @signals.effect created while constructing a view node on a frame drawn at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v}:\n" +
+    Some("bare @signals.effect created while constructing a view node on a frame drawn at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}:\n" +
       faults.join("\n"),)
   }
 }

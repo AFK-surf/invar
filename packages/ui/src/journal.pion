@@ -536,7 +536,7 @@ fn journal_listens() -> Unit {
 pub fn journal() -> Array[Entry] {
   let n = journal_at[0]
   let from = if n > journal_cap { n - journal_cap } else { 0 }
-  mbt_compat::arr_makei(n - from, fn(i) { journal_ring[mbt_compat::mod_checked_i32((from + i), journal_cap)] })
+  mbt_compat::arr_makei(n - from, fn(i) { journal_ring[((from + i) % journal_cap)] })
 }
 
 ///|
@@ -547,7 +547,7 @@ pub fn hangs() -> Array[Hang] {
 
 ///|
 fn journal_put(e : Entry) -> Unit {
-  journal_ring[mbt_compat::mod_checked_i32(journal_at[0], journal_cap)] = e
+  journal_ring[(journal_at[0] % journal_cap)] = e
   journal_at[0] += 1
 }
 
@@ -934,7 +934,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
   let mut waited = 0.0
   let waits = fn(w : Worked) { dirty < 0.0 || w.end >= dirty }
   for i in first..<to {
-    match journal_ring[mbt_compat::mod_checked_i32(i, journal_cap)] {
+    match journal_ring[(i % journal_cap)] {
       Entry::Work(__mbt_sp_95) if (match __mbt_sp_95.what { Small(k, ms) => true, _ => false }) => match __mbt_sp_95.what { Small(k, ms) => {
         small += k
         small_ms += ms
@@ -972,7 +972,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
   }
   let mut contributors : Array[Worked] = []
   for i in first..<to {
-    if journal_ring[mbt_compat::mod_checked_i32(i, journal_cap)] is Entry::Work(w) && !(w.what is Small(_, _)) {
+    if journal_ring[(i % journal_cap)] is Entry::Work(w) && !(w.what is Small(_, _)) {
       let made = match trigger {
         Stall => w.ms() >= hang_stall_ms
         LateFrame => waits(w)
@@ -1101,7 +1101,7 @@ fn journal_places(why : String) -> String {
     }
   }
   { let __mbt_s_1136 = why; let __mbt_sn_1136 = __mbt_s_1136.length(); let mut __mbt_sp_1136 = 0; while __mbt_sp_1136 < __mbt_sn_1136 { let (__mbt_ch_1136, __mbt_spn_1136) = mbt_compat::str_cursor_step(__mbt_s_1136, __mbt_sp_1136); __mbt_sp_1136 = __mbt_spn_1136; let ch = __mbt_ch_1136;
-    if mbt_compat::char_is_ascii_alphabetic(ch) || mbt_compat::char_is_ascii_digit(ch) || ch == '_' || ch == '.' || ch == '/' || ch == ':' || ch == '-' || ch == '@' {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == ':' || ch == '-' || ch == '@' {
       word.write_char(ch)
     } else {
       take(word.to_string())
@@ -1149,11 +1149,11 @@ fn Done::name(self : Done) -> String {
 ///|
 /// A piece of work in a few words: its kind and ms, a frame's parts and why.
 fn Worked::said(self : Worked) -> String {
-  let head = "\{Done::name(self.what)} \{mbt_compat::double_to_string(journal_ms(self.ms()))}ms"
+  let head = "\{Done::name(self.what)} \{journal_ms(self.ms()).to_string()}ms"
   match self.what {
     Done::Frame(f) =>
     head +
-    " (tree=\{mbt_compat::double_to_string(journal_ms(f.tree))} msgs=\{mbt_compat::double_to_string(journal_ms(f.messages))} build=\{mbt_compat::double_to_string(journal_ms(f.build))} layout=\{mbt_compat::double_to_string(journal_ms(f.layout))} paint=\{mbt_compat::double_to_string(journal_ms(f.paint))} nodes=\{f.nodes} insts=\{f.insts}" +
+    " (tree=\{journal_ms(f.tree).to_string()} msgs=\{journal_ms(f.messages).to_string()} build=\{journal_ms(f.build).to_string()} layout=\{journal_ms(f.layout).to_string()} paint=\{journal_ms(f.paint).to_string()} nodes=\{f.nodes} insts=\{f.insts}" +
     (if f.passes > 1 { " passes=\{f.passes}" } else { "" }) +
     (if f.again != "" { " again: " + f.again } else { "" }) +
     (if f.why != "" { " " + f.why } else { "" }) +
@@ -1174,7 +1174,7 @@ fn Worked::notes_said(self : Worked) -> String {
       if n.0 == "gpu_dropped" {
         "gpu_dropped=\{n.1.round().to_int()}"
       } else {
-        "\{n.0} \{mbt_compat::double_to_string(journal_ms(n.1))}ms"
+        "\{n.0} \{journal_ms(n.1).to_string()}ms"
       }
     })
     .join(", ")
@@ -1190,9 +1190,9 @@ pub fn Hang::said(self : Hang) -> String {
   "trigger=\{HangTrigger::name(self.trigger)} sealed=\{Seal::name(self.sealed_by)} phase=\{if self.startup { "startup" } else { "steady" }} " +
   (if self.page != "" { "page=\{self.page} " } else { "" }) +
   (if self.arranged != "" { "arranged=\{self.arranged} " } else { "" }) +
-  (if self.window_w > 0.0 { "window=\{mbt_compat::double_to_string(self.window_w.round())}x\{mbt_compat::double_to_string(self.window_h.round())} " } else { "" }) +
-  "active=\{mbt_compat::double_to_string(journal_ms(active))}ms stall=\{mbt_compat::double_to_string(journal_ms(self.stall_ms))}ms work=\{mbt_compat::double_to_string(journal_ms(self.work_ms))}ms busy=\{mbt_compat::double_to_string(busy)}% " +
-  "pieces=\{self.pieces} small=\{self.small}/\{mbt_compat::double_to_string(journal_ms(self.small_ms))}ms lost=\{self.lost} by: " +
+  (if self.window_w > 0.0 { "window=\{self.window_w.round().to_string()}x\{self.window_h.round().to_string()} " } else { "" }) +
+  "active=\{journal_ms(active).to_string()}ms stall=\{journal_ms(self.stall_ms).to_string()}ms work=\{journal_ms(self.work_ms).to_string()}ms busy=\{busy.to_string()}% " +
+  "pieces=\{self.pieces} small=\{self.small}/\{journal_ms(self.small_ms).to_string()}ms lost=\{self.lost} by: " +
   mbt_compat::arr_map(self.contributors, fn(w) { w.said() }).join(" | ") +
   (if self.elided > 0 { " | +\{self.elided}" } else { "" })
 }

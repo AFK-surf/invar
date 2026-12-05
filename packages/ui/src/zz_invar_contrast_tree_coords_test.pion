@@ -1,6 +1,5 @@
 // Regression tests for tree-node contrast_faults coordinate formatting (` at x,y`) and fault deduplication.
 
-import "mbt_compat"
 import "paint"
 import "view"
 
@@ -38,7 +37,7 @@ test "contrast_tree_coords: words fault includes rounded glyph at x,y with and w
   debug_assert(f.contains(":1, under 4.5"), "expected WCAG 4.5 threshold suffix, got: " + f)
   let mut matched_glyph = false
   for g in glyphs {
-    let needle = " at \{mbt_compat::double_to_string(g.0.round())},\{mbt_compat::double_to_string(g.1.round())} "
+    let needle = " at \{g.0.round().to_string()},\{g.1.round().to_string()} "
     if f.contains(needle) {
       matched_glyph = true
     }
@@ -74,7 +73,7 @@ test "contrast_tree_coords: words fault includes rounded glyph at x,y with and w
   debug_assert(!f2.contains("(made at "), "did not expect source loc when keeps_sources=false, got: " + f2)
   let mut matched_glyph2 = false
   for g in glyphs2 {
-    let needle = " at \{mbt_compat::double_to_string(g.0.round())},\{mbt_compat::double_to_string(g.1.round())}: "
+    let needle = " at \{g.0.round().to_string()},\{g.1.round().to_string()}: "
     if f2.contains(needle) {
       matched_glyph2 = true
     }

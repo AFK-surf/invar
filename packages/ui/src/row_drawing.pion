@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -297,7 +296,7 @@ fn out_of_clip(k : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> B
 /// faint), for it to be painted.
 fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double, k : Int) -> Bool {
   let a0 = d.inst
-  let count = mbt_compat::div_checked_i32(a0.length(), inst_size)
+  let count = (a0.length() / inst_size)
   let (bx0, by0, bx1, by1) = (clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3])
   // each instance: 0 left out; 1 in the list's clip; 2 in a clip of its own wholly inside it, moved; 3 in one the
   // list's cuts, cut so (row_keep)

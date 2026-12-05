@@ -77,7 +77,7 @@ pub fn sha256(data : Bytes) -> String {
   tail[rem] = 128.to_byte()
   let bits = n.to_int64() * 8L
   for k in 0..<8 {
-    tail[tail_len - 1 - k] = mbt_compat::int64_to_byte(((bits >> (8 * k)) & 0xFFL))
+    tail[tail_len - 1 - k] = ((bits >> (8 * k)) & 0xFFL).to_int().to_byte()
   }
   let mut tat = 0
   while tat < tail_len {

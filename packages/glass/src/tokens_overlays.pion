@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "dmath"
 import "paint"
 
 // Liquid Glass overlay recipes and solid-fallback edge tokens.
@@ -41,7 +41,7 @@ pub fn liquid_menu_morph_glass(stage : Double, solid? : Int64, dark? : Bool, mer
       0.68 + (0.60 - 0.68) * u,
     )
   }
-  let a = mbt_compat::double_round(a_f).to_int64() & 0xFFL
+  let a = dmath::round_half_up(a_f).to_int64() & 0xFFL
   let resolved_solid = if solid != clear {
     solid
   } else if d {

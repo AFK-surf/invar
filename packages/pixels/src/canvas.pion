@@ -189,7 +189,7 @@ pub fn edge_colour(w : Int, h : Int, px : FixedArray[Byte]) -> String {
   let sb = StringBuilder()
   sb.write_char('#')
   for c in 0..<3 {
-    let v = mbt_compat::div_checked_i32(sum[c], n)
+    let v = (sum[c] / n)
     sb.write_char(mbt_compat::utf16_code_unit_at(hex, v >> 4).unsafe_to_char())
     sb.write_char(mbt_compat::utf16_code_unit_at(hex, v & 15).unsafe_to_char())
   }

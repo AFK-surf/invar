@@ -37,14 +37,6 @@ pub enum OverlayDismiss {
   Outside
   Back
 }
-pub fn OverlayDismiss::__mbt_debug_repr(self : OverlayDismiss) -> mbt_compat::MbtDebugRepr {
-  match self {
-    OverlayDismiss::Escape => mbt_compat::mbt_debug_enum("Escape", [])
-    OverlayDismiss::Outside => mbt_compat::mbt_debug_enum("Outside", [])
-    OverlayDismiss::Back => mbt_compat::mbt_debug_enum("Back", [])
-  }
-}
-
 ///|
 /// A layer of a stack, as the stack keeps it.
 struct OverlayEntry {

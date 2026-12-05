@@ -121,14 +121,14 @@ fn Ctx::grow(self : Ctx) -> Unit {
 ///|
 /// Whether the clip at `k` (in `clip_stack`) has its outer apart from it (clip_apart).
 fn clip_is_apart(k : Int) -> Bool {
-  let level = mbt_compat::div_checked_i32(k, clip_n)
+  let level = (k / clip_n)
   level < clip_apart.length() && clip_apart[level]
 }
 
 ///|
 /// The level just pushed said to have its outer apart from it, or not (clip_apart).
 fn clip_say_apart(apart : Bool) -> Unit {
-  let levels = mbt_compat::div_checked_i32(clip_stack.length(), clip_n)
+  let levels = (clip_stack.length() / clip_n)
   while clip_apart.length() > levels {
     clip_apart.pop() |> ignore
   }
@@ -145,14 +145,14 @@ fn clip_say_apart(apart : Bool) -> Unit {
 ///|
 /// Whether the clip at `k` (in `clip_stack`) is the window's own edges (clip_window).
 fn clip_is_window(k : Int) -> Bool {
-  let level = mbt_compat::div_checked_i32(k, clip_n)
+  let level = (k / clip_n)
   level < clip_window.length() && clip_window[level]
 }
 
 ///|
 /// The level just pushed said to be the window's own edges, or not (clip_window).
 fn clip_say_window(window : Bool) -> Unit {
-  let levels = mbt_compat::div_checked_i32(clip_stack.length(), clip_n)
+  let levels = (clip_stack.length() / clip_n)
   while clip_window.length() > levels {
     clip_window.pop() |> ignore
   }
@@ -716,10 +716,10 @@ fn pop_clip() -> Unit {
   // (cut, not popped: a Double popped comes boxed in its Option, an allocation each)
   let len = clip_stack.length() - clip_n
   clip_stack.truncate(if len < 0 { 0 } else { len })
-  while clip_window.length() > mbt_compat::div_checked_i32(clip_stack.length(), clip_n) {
+  while clip_window.length() > (clip_stack.length() / clip_n) {
     clip_window.pop() |> ignore
   }
-  while clip_apart.length() > mbt_compat::div_checked_i32(clip_stack.length(), clip_n) {
+  while clip_apart.length() > (clip_stack.length() / clip_n) {
     clip_apart.pop() |> ignore
   }
   while !clip_out_suspend.is_empty() && clip_out_suspend[clip_out_suspend.length() - 1] > clip_stack.length() {

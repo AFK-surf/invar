@@ -229,20 +229,20 @@ pub fn png_indexed(w : Int, h : Int, palette : FixedArray[Byte], alphas : FixedA
     ihdr.byte(b)
   }
   o.chunk("IHDR", ihdr.buf)
-  let plte : Array[Byte] = { mbt_compat::arr_capacity_check(palette.length()); [] }
+  let plte : Array[Byte] = Array::with_capacity(palette.length())
   for b in palette {
     plte.push(b)
   }
   o.chunk("PLTE", plte)
   if alphas.length() > 0 {
-    let trns : Array[Byte] = { mbt_compat::arr_capacity_check(alphas.length()); [] }
+    let trns : Array[Byte] = Array::with_capacity(alphas.length())
     for b in alphas {
       trns.push(b)
     }
     o.chunk("tRNS", trns)
   }
   let stride = (w + 1) / 2
-  let raw : Array[Byte] = { mbt_compat::arr_capacity_check(h * (stride + 1)); [] }
+  let raw : Array[Byte] = Array::with_capacity(h * (stride + 1))
   for y in 0..<h {
     raw.push(0.to_byte())
     let row = y * w

@@ -1,5 +1,4 @@
 import "hostapi"
-import "mbt_compat"
 
 // A pointer over a stream's picture drawn by its host on the stream's system video layer (@hostapi.stream_pointer), as
 // a remote screen's pointer over its picture: composited by the system with the picture, it goes where the layer goes
@@ -39,7 +38,7 @@ pub fn Stream::pointer_image(self : Stream, key : String, png : () -> Bytes, w :
   }
   let told = pointer_told(self.id)
   let z = window_zoom_drawn.v
-  let key_at_zoom = key + "/" + mbt_compat::double_to_string(z)
+  let key_at_zoom = key + "/" + z.to_string()
   if told.key == key_at_zoom {
     return
   }

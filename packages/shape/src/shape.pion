@@ -1,5 +1,4 @@
 import "font"
-import "mbt_compat"
 
 // Shaping a run with the default shaper: Unicode properties, clusters, normalization and
 // glyph mapping, GSUB, advances, GPOS (or the old `kern` table), mark widths and default ignorables.
@@ -418,7 +417,7 @@ fn fallback_spaces(face : font::Face, buffer : Buffer) -> Unit {
       }
     }
     match t {
-      1 | 2 | 3 | 4 | 5 | 6 | 16 => set(mbt_compat::div_checked_i32((upem + t / 2), t))
+      1 | 2 | 3 | 4 | 5 | 6 | 16 => set(((upem + t / 2) / t))
       17 => set(upem * 4 / 18)
       19 =>
       { for u in 0x30..=0x39 {

@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "view"
 
 // Capillary liquid bridge hysteresis primitive for iOS 27 style liquid merge and split.
@@ -24,14 +23,6 @@ pub enum BondEvent {
   Fused
   Split
 }
-pub fn BondEvent::__mbt_debug_repr(self : BondEvent) -> mbt_compat::MbtDebugRepr {
-  match self {
-    BondEvent::Steady => mbt_compat::mbt_debug_enum("Steady", [])
-    BondEvent::Fused => mbt_compat::mbt_debug_enum("Fused", [])
-    BondEvent::Split => mbt_compat::mbt_debug_enum("Split", [])
-  }
-}
-
 ///|
 /// Default liquid bloom spring on contact (`0 -> merge_max`).
 // kept across runs: a constant value

@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // The states of a control as one reading (Flutter's WidgetState set, Base UI's state prop): what a look's every
 // property is chosen by, so a look says once which state wins (StateStyle) rather than each of its properties weighing
 // hovered, pressed, the focus shown and disabled again. Read of a control's component (Button::state and the others),
@@ -22,10 +20,6 @@ pub struct ControlState {
   pub open : Bool
   pub busy : Bool
 }
-pub fn ControlState::__mbt_debug_repr(self : ControlState) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("ControlState", [("hovered", mbt_compat::mbt_debug_bool(self.hovered)), ("pressed", mbt_compat::mbt_debug_bool(self.pressed)), ("focused", mbt_compat::mbt_debug_bool(self.focused)), ("focus_shown", mbt_compat::mbt_debug_bool(self.focus_shown)), ("disabled", mbt_compat::mbt_debug_bool(self.disabled)), ("selected", mbt_compat::mbt_debug_bool(self.selected)), ("open", mbt_compat::mbt_debug_bool(self.open)), ("busy", mbt_compat::mbt_debug_bool(self.busy))])
-}
-
 ///|
 /// The button's states now; `selected` and `busy` as its look says (a button knows neither).
 pub fn Button::state(self : Button, selected? : Bool, busy? : Bool) -> ControlState {

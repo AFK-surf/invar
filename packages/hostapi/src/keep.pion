@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // A file the app has read (a drive's file, a folder zipped, a chat's picture) kept on the device, where the person
 // keeps files, as a mobile app keeps a download.
 //
@@ -29,14 +27,6 @@ pub enum KeepWay {
   Choose
   Photos
 }
-pub fn KeepWay::__mbt_debug_repr(self : KeepWay) -> mbt_compat::MbtDebugRepr {
-  match self {
-    KeepWay::Downloads => mbt_compat::mbt_debug_enum("Downloads", [])
-    KeepWay::Choose => mbt_compat::mbt_debug_enum("Choose", [])
-    KeepWay::Photos => mbt_compat::mbt_debug_enum("Photos", [])
-  }
-}
-
 ///|
 /// By its name, as tests write where a file was kept: what `derive(Show)` wrote.
 pub fn KeepWay::to_string(self : KeepWay) -> String {

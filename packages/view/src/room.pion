@@ -177,7 +177,7 @@ fn Room::measure(self : Room, w : Double) -> Unit {
       if v.alive() {
         let h = self.height_at(v, w)
         if h != cell.untracked() {
-          halt::saying("Room::tall: what reads how tall a node made by its room comes to changed that (\{mbt_compat::double_to_string(h)} for \{mbt_compat::double_to_string(cell.untracked())}): say it outside what is measured", loc="ui/src/view/room.mbt:178:11")
+          halt::saying("Room::tall: what reads how tall a node made by its room comes to changed that (\{h.to_string()} for \{cell.untracked().to_string()}): say it outside what is measured", loc="ui/src/view/room.mbt:178:11")
         }
       }
     }

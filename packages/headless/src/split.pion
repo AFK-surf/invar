@@ -16,13 +16,6 @@ pub enum SplitAxis {
   Horizontal
   Vertical
 }
-pub fn SplitAxis::__mbt_debug_repr(self : SplitAxis) -> mbt_compat::MbtDebugRepr {
-  match self {
-    SplitAxis::Horizontal => mbt_compat::mbt_debug_enum("Horizontal", [])
-    SplitAxis::Vertical => mbt_compat::mbt_debug_enum("Vertical", [])
-  }
-}
-
 ///|
 /// A split handle as its look reads it: each a reading, followed where a binding reads it.
 pub struct Split {
@@ -125,7 +118,7 @@ fn split_snap(x : Double, lo : Double, hi : Double, step : Double) -> Double {
 
 pub fn split(parent : view::View, label : () -> String, value : () -> Double, min~ : Double, max~ : Double, step~ : Double, change : (Double) -> Unit, look : (view::View, Split) -> Unit, axis? : SplitAxis, span? : () -> Double, reset? : () -> Unit, said_value? : (Double) -> String, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
   let axis = match axis { Some(v) => v, None => SplitAxis::Horizontal }
-  let said_value = match said_value { Some(v) => v, None => fn(x) { mbt_compat::double_to_string(x) } }
+  let said_value = match said_value { Some(v) => v, None => fn(x) { x.to_string() } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let lo = if min <= max { min } else { max }

@@ -40,10 +40,6 @@ pub struct MediaStatus {
   pub width : Double
   pub height : Double
 }
-pub fn MediaStatus::__mbt_debug_repr(self : MediaStatus) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("MediaStatus", [("state", mbt_compat::mbt_debug_int(self.state)), ("duration", mbt_compat::mbt_debug_double(self.duration)), ("position", mbt_compat::mbt_debug_double(self.position)), ("buffered", mbt_compat::mbt_debug_double(self.buffered)), ("playing", mbt_compat::mbt_debug_bool(self.playing)), ("buffering", mbt_compat::mbt_debug_bool(self.buffering)), ("ended", mbt_compat::mbt_debug_bool(self.ended)), ("width", mbt_compat::mbt_debug_double(self.width)), ("height", mbt_compat::mbt_debug_double(self.height))])
-}
-
 ///|
 /// How `n` stands now (nothing open: opening, of no length).
 pub fn media_status(n : Option[ui::NativeView]) -> MediaStatus {
@@ -89,17 +85,6 @@ pub enum MediaPhase {
   Ended
   Failed
 }
-pub fn MediaPhase::__mbt_debug_repr(self : MediaPhase) -> mbt_compat::MbtDebugRepr {
-  match self {
-    MediaPhase::Opening => mbt_compat::mbt_debug_enum("Opening", [])
-    MediaPhase::Buffering => mbt_compat::mbt_debug_enum("Buffering", [])
-    MediaPhase::Playing => mbt_compat::mbt_debug_enum("Playing", [])
-    MediaPhase::Paused => mbt_compat::mbt_debug_enum("Paused", [])
-    MediaPhase::Ended => mbt_compat::mbt_debug_enum("Ended", [])
-    MediaPhase::Failed => mbt_compat::mbt_debug_enum("Failed", [])
-  }
-}
-
 ///|
 /// What a double tap did, said a moment (the view's words for it): `nudge_ms` back, on, paused, played.
 
@@ -110,15 +95,6 @@ pub enum MediaNote {
   Paused
   Played
 }
-pub fn MediaNote::__mbt_debug_repr(self : MediaNote) -> mbt_compat::MbtDebugRepr {
-  match self {
-    MediaNote::Back(__mbt_df0) => mbt_compat::mbt_debug_enum("Back", [mbt_compat::mbt_debug_double(__mbt_df0)])
-    MediaNote::Ahead(__mbt_df0) => mbt_compat::mbt_debug_enum("Ahead", [mbt_compat::mbt_debug_double(__mbt_df0)])
-    MediaNote::Paused => mbt_compat::mbt_debug_enum("Paused", [])
-    MediaNote::Played => mbt_compat::mbt_debug_enum("Played", [])
-  }
-}
-
 ///|
 /// A player: what it plays and how its controls stand. One per page that plays; `key` keeps its widgets and its clocks
 /// apart from another's.
@@ -479,7 +455,7 @@ pub fn Media::nudge_ms(self : Media) -> Double {
 /// The speed after this one.
 pub fn Media::step_speed(self : Media) -> Unit {
   let i = mbt_compat::arr_search(self.speeds, self.speed).unwrap_or(0)
-  self.speed = self.speeds[mbt_compat::mod_checked_i32((i + 1), self.speeds.length())]
+  self.speed = self.speeds[((i + 1) % self.speeds.length())]
   match self.view {
     Some(n) => n.rate(self.speed)
     Option::None => ()

@@ -29,13 +29,6 @@ pub enum GroupKind {
   Radio
   Tab
 }
-pub fn GroupKind::__mbt_debug_repr(self : GroupKind) -> mbt_compat::MbtDebugRepr {
-  match self {
-    GroupKind::Radio => mbt_compat::mbt_debug_enum("Radio", [])
-    GroupKind::Tab => mbt_compat::mbt_debug_enum("Tab", [])
-  }
-}
-
 ///|
 /// Which arrow keys step along the group: `Horizontal` (← and →), `Vertical` (↑ and ↓), or `Both` (all four).
 
@@ -45,14 +38,6 @@ pub enum GroupAxis {
   Vertical
   Both
 }
-pub fn GroupAxis::__mbt_debug_repr(self : GroupAxis) -> mbt_compat::MbtDebugRepr {
-  match self {
-    GroupAxis::Horizontal => mbt_compat::mbt_debug_enum("Horizontal", [])
-    GroupAxis::Vertical => mbt_compat::mbt_debug_enum("Vertical", [])
-    GroupAxis::Both => mbt_compat::mbt_debug_enum("Both", [])
-  }
-}
-
 ///|
 /// One registered item of a `RadioGroup[K]`.
 struct GroupEntry[K] {

@@ -149,11 +149,11 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
       (od.y - ky).abs() > 0.5 ||
       (od.w - kw).abs() > 0.5 ||
       (od.h - kh).abs() > 0.5 {
-        out.push("[WINDOW_KEYS_K0] kept_away (\{mbt_compat::double_to_string(kx.round())},\{mbt_compat::double_to_string(ky.round())} \{mbt_compat::double_to_string(kw.round())}×\{mbt_compat::double_to_string(kh.round())}) drifts from owner rect (\{mbt_compat::double_to_string(od.x.round())},\{mbt_compat::double_to_string(od.y.round())} \{mbt_compat::double_to_string(od.w.round())}×\{mbt_compat::double_to_string(od.h.round())})" +
+        out.push("[WINDOW_KEYS_K0] kept_away (\{kx.round().to_string()},\{ky.round().to_string()} \{kw.round().to_string()}×\{kh.round().to_string()}) drifts from owner rect (\{od.x.round().to_string()},\{od.y.round().to_string()} \{od.w.round().to_string()}×\{od.h.round().to_string()})" +
           tree_source_said(oid),)
       }
       Option::None =>
-      out.push("[WINDOW_KEYS_K0] kept_away (\{mbt_compat::double_to_string(kx.round())},\{mbt_compat::double_to_string(ky.round())} \{mbt_compat::double_to_string(kw.round())}×\{mbt_compat::double_to_string(kh.round())}) references an unmounted or undrawn owner node" +
+      out.push("[WINDOW_KEYS_K0] kept_away (\{kx.round().to_string()},\{ky.round().to_string()} \{kw.round().to_string()}×\{kh.round().to_string()}) references an unmounted or undrawn owner node" +
         tree_source_said(oid),)
     }
     Option::None => ()
@@ -284,7 +284,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
       let iy1 = if y1 < zy1 { y1 } else { zy1 }
       if !is_occluded(id, ix0, iy0, ix1, iy1) {
         k1_reported.set(id.at, true)
-        out.push("[WINDOW_KEYS_K1] control at (\{mbt_compat::double_to_string(x0.round())},\{mbt_compat::double_to_string(y0.round())} \{mbt_compat::double_to_string((x1 - x0).round())}×\{mbt_compat::double_to_string((y1 - y0).round())}) overlaps window-keys zone (\{mbt_compat::double_to_string(zx0.round())},\{mbt_compat::double_to_string(zy0.round())}..\{mbt_compat::double_to_string(zx1.round())},\{mbt_compat::double_to_string(zy1.round())})" +
+        out.push("[WINDOW_KEYS_K1] control at (\{x0.round().to_string()},\{y0.round().to_string()} \{((x1 - x0).round()).to_string()}×\{((y1 - y0).round()).to_string()}) overlaps window-keys zone (\{zx0.round().to_string()},\{zy0.round().to_string()}..\{zx1.round().to_string()},\{zy1.round().to_string()})" +
           tree_source_said(id),)
       }
     }
@@ -325,7 +325,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
           } else {
             "capsule/fill"
           }
-          out.push("[WINDOW_KEYS_K1] \{kind} at (\{mbt_compat::double_to_string(x0.round())},\{mbt_compat::double_to_string(y0.round())} \{mbt_compat::double_to_string(bw.round())}×\{mbt_compat::double_to_string(bh.round())}) overlaps window-keys zone (\{mbt_compat::double_to_string(zx0.round())},\{mbt_compat::double_to_string(zy0.round())}..\{mbt_compat::double_to_string(zx1.round())},\{mbt_compat::double_to_string(zy1.round())})" +
+          out.push("[WINDOW_KEYS_K1] \{kind} at (\{x0.round().to_string()},\{y0.round().to_string()} \{bw.round().to_string()}×\{bh.round().to_string()}) overlaps window-keys zone (\{zx0.round().to_string()},\{zy0.round().to_string()}..\{zx1.round().to_string()},\{zy1.round().to_string()})" +
             tree_source_said(d.id),)
         }
       }
@@ -345,7 +345,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
         fill_alpha >= 0.75
         if is_hairline || is_solid_bar {
           let kind = if is_hairline { "hairline" } else { "opaque bar edge" }
-          out.push("[WINDOW_KEYS_K3] \{kind} bottom y=\{mbt_compat::double_to_string(y1.round())} intrudes into window-keys clearance (\{mbt_compat::double_to_string(ky.round())}..\{mbt_compat::double_to_string((ky + kh + 3.0).round())})" +
+          out.push("[WINDOW_KEYS_K3] \{kind} bottom y=\{y1.round().to_string()} intrudes into window-keys clearance (\{ky.round().to_string()}..\{((ky + kh + 3.0).round()).to_string()})" +
             tree_source_said(d.id),)
         }
       }
@@ -357,7 +357,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
     for g in self.glyphs_seen() {
       let (gx0, gy0, gx1, gy1) = g
       if gx1 > gx0 && gy1 > gy0 && wk_rect_hits(gx0, gy0, gx1, gy1, zx0, zy0, zx1, zy1) {
-        out.push("[WINDOW_KEYS_K1] visible glyph at (\{mbt_compat::double_to_string(gx0.round())},\{mbt_compat::double_to_string(gy0.round())}..\{mbt_compat::double_to_string(gx1.round())},\{mbt_compat::double_to_string(gy1.round())}) overlaps window-keys zone (\{mbt_compat::double_to_string(zx0.round())},\{mbt_compat::double_to_string(zy0.round())}..\{mbt_compat::double_to_string(zx1.round())},\{mbt_compat::double_to_string(zy1.round())})",)
+        out.push("[WINDOW_KEYS_K1] visible glyph at (\{gx0.round().to_string()},\{gy0.round().to_string()}..\{gx1.round().to_string()},\{gy1.round().to_string()}) overlaps window-keys zone (\{zx0.round().to_string()},\{zy0.round().to_string()}..\{zx1.round().to_string()},\{zy1.round().to_string()})",)
         break
       }
     }
@@ -368,14 +368,14 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
     for c in controls {
       let (id, x0, y0, x1, y1) = c
       if y0 < band_h - 0.5 {
-        out.push("[WINDOW_KEYS_K2] control at (\{mbt_compat::double_to_string(x0.round())},\{mbt_compat::double_to_string(y0.round())} \{mbt_compat::double_to_string((x1 - x0).round())}×\{mbt_compat::double_to_string((y1 - y0).round())}) enters dedicated top band y < \{mbt_compat::double_to_string(band_h.round())}" +
+        out.push("[WINDOW_KEYS_K2] control at (\{x0.round().to_string()},\{y0.round().to_string()} \{((x1 - x0).round()).to_string()}×\{((y1 - y0).round()).to_string()}) enters dedicated top band y < \{band_h.round().to_string()}" +
           tree_source_said(id),)
       }
     }
     for g in self.glyphs_seen() {
       let (gx0, gy0, gx1, gy1) = g
       if gx1 > gx0 && gy1 > gy0 && gy0 < band_h - 0.5 && gy1 > 0.5 {
-        out.push("[WINDOW_KEYS_K2] visible glyph at (\{mbt_compat::double_to_string(gx0.round())},\{mbt_compat::double_to_string(gy0.round())}..\{mbt_compat::double_to_string(gx1.round())},\{mbt_compat::double_to_string(gy1.round())}) enters dedicated top band y < \{mbt_compat::double_to_string(band_h.round())}",)
+        out.push("[WINDOW_KEYS_K2] visible glyph at (\{gx0.round().to_string()},\{gy0.round().to_string()}..\{gx1.round().to_string()},\{gy1.round().to_string()}) enters dedicated top band y < \{band_h.round().to_string()}",)
         break
       }
     }
@@ -392,7 +392,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
       h <= 44.0 {
         let mid = (y0 + y1) / 2.0
         if (mid - k_mid).abs() > 1.0 {
-          out.push("[WINDOW_KEYS_K2] top-bar control at (\{mbt_compat::double_to_string(x0.round())},\{mbt_compat::double_to_string(y0.round())} \{mbt_compat::double_to_string((x1 - x0).round())}×\{mbt_compat::double_to_string(h.round())}) centerline \{mbt_compat::double_to_string(mid)} differs from window-keys centerline \{mbt_compat::double_to_string(k_mid)} by > 1pt" +
+          out.push("[WINDOW_KEYS_K2] top-bar control at (\{x0.round().to_string()},\{y0.round().to_string()} \{((x1 - x0).round()).to_string()}×\{h.round().to_string()}) centerline \{mid.to_string()} differs from window-keys centerline \{k_mid.to_string()} by > 1pt" +
             tree_source_said(id),)
         }
       }

@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "view"
 
 // The toggle group: a row (or a column) of toggle buttons, each on or off (a text's bold, italic and underline: `Multiple`)
@@ -23,13 +22,6 @@ pub enum ToggleGroupKind {
   Single
   Multiple
 }
-pub fn ToggleGroupKind::__mbt_debug_repr(self : ToggleGroupKind) -> mbt_compat::MbtDebugRepr {
-  match self {
-    ToggleGroupKind::Single => mbt_compat::mbt_debug_enum("Single", [])
-    ToggleGroupKind::Multiple => mbt_compat::mbt_debug_enum("Multiple", [])
-  }
-}
-
 ///|
 /// A toggle group handed to its look to make its items by (`ToggleGroup::item`).
 pub struct ToggleGroup[K] {

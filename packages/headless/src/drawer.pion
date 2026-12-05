@@ -17,15 +17,6 @@ pub enum DrawerEdge {
   Left
   Right
 }
-pub fn DrawerEdge::__mbt_debug_repr(self : DrawerEdge) -> mbt_compat::MbtDebugRepr {
-  match self {
-    DrawerEdge::Bottom => mbt_compat::mbt_debug_enum("Bottom", [])
-    DrawerEdge::Top => mbt_compat::mbt_debug_enum("Top", [])
-    DrawerEdge::Left => mbt_compat::mbt_debug_enum("Left", [])
-    DrawerEdge::Right => mbt_compat::mbt_debug_enum("Right", [])
-  }
-}
-
 ///|
 /// Asymptotic rubber-band over-pull displacement when dragging past the maximum snap point.
 pub fn drawer_rubber_pull(over : Double, max_pull : Double) -> Double {

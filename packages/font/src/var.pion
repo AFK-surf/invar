@@ -20,7 +20,7 @@ fn fx_div(a : Int, b : Int) -> Int {
   let neg = (a < 0) != (b < 0)
   let au = a.to_int64().abs()
   let bu = b.to_int64().abs()
-  let q = if bu == 0L { 0x7FFFFFFFL } else { mbt_compat::div_checked_i64(((au << 16) + (bu >> 1)), bu) }
+  let q = if bu == 0L { 0x7FFFFFFFL } else { (((au << 16) + (bu >> 1)) / bu) }
   let q = (q & 0xFFFFFFFFL).to_int()
   if neg {
     -q
@@ -45,7 +45,7 @@ fn fx_mul_div(s : Int, a : Int, b : Int) -> Int {
   if b < 0 {
     sign = -sign
   }
-  let r = if bu > 0L { mbt_compat::div_checked_i64((su * au + (bu >> 1)), bu) } else { 0x7FFFFFFFL }
+  let r = if bu > 0L { ((su * au + (bu >> 1)) / bu) } else { 0x7FFFFFFFL }
   let r = (r & 0xFFFFFFFFL).to_int()
   if sign < 0 {
     -r

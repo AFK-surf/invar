@@ -951,7 +951,7 @@ pub fn Tester::finish_all(self : Tester) -> Unit {
       let mut x = s.to_int64() * 6364136223846793005L + 1442695040888963407L
       for i = ps.length() - 1; i > 0; i = i - 1 {
         x = x * 6364136223846793005L + 1442695040888963407L
-        let j = (mbt_compat::mod_checked_i64((x >> 33), (i + 1).to_int64())).to_int()
+        let j = (((x >> 33) % ((i + 1).to_int64()))).to_int()
         let j = if j < 0 { -j } else { j }
         let t = ps[i]
         ps[i] = ps[j]
@@ -1303,8 +1303,8 @@ pub fn Tester::frame_times_wrong(self : Tester, times : Array[Double]) -> Option
   let mut before = self.fake.time
   for i, at in times {
     if !(at > before) {
-      return Some("Tester::set_frame_times: time \{i} (\{mbt_compat::double_to_string(at)}) is not later than " +
-        (if i == 0 { "now (\{mbt_compat::double_to_string(before)})" } else { "the one before it (\{mbt_compat::double_to_string(before)})" }),)
+      return Some("Tester::set_frame_times: time \{i} (\{at.to_string()}) is not later than " +
+        (if i == 0 { "now (\{before.to_string()})" } else { "the one before it (\{before.to_string()})" }),)
     }
     before = at
   }
@@ -1331,7 +1331,7 @@ pub fn Tester::set_frame_times(self : Tester, times : Array[Double]) -> Unit {
 /// The waits asked without their own `since` that count from no cause, from the frame's moment as it began, or from
 /// the latest of several (Ctx::held, wait_look): said as MOTION lines, each a place to give its `since` or to make a node.
 fn wait_looked(kind : String, loc : String, causes : Array[(Double, String)]) -> Unit {
-  mbt_compat::mbt_println(("MOTION \{kind} \{sizes_steady.file}: \{loc} [\{mbt_compat::arr_map(causes, fn(c) { "(\{mbt_compat::double_to_string(c.0)}, \{c.1})" }).join(", ")}]").to_string())
+  mbt_compat::mbt_println(("MOTION \{kind} \{sizes_steady.file}: \{loc} [\{mbt_compat::arr_map(causes, fn(c) { "(\{c.0.to_string()}, \{c.1})" }).join(", ")}]").to_string())
 }
 
 ///|
@@ -1371,9 +1371,9 @@ fn Tester::frame_at_said(self : Tester, at : Double) -> Option[String] {
   if n < frames_at_one_most {
     return Option::None
   }
-  Some("Tester::frame_at: \{n} frames one after another at \{mbt_compat::double_to_string(at)}, the clock moved on by none: the app asks for its next " +
-    "at \{mbt_compat::double_to_string(w)} (\{self.wanted_why()})" +
-    (if w > at && w < Double::from_bits(0x7ff0000000000000L) { ", the display's frame for it \{mbt_compat::double_to_string(self.display_frame(w))}" } else { "" }),)
+  Some("Tester::frame_at: \{n} frames one after another at \{at.to_string()}, the clock moved on by none: the app asks for its next " +
+    "at \{w.to_string()} (\{self.wanted_why()})" +
+    (if w > at && w < Double::from_bits(0x7ff0000000000000L) { ", the display's frame for it \{self.display_frame(w).to_string()}" } else { "" }),)
 }
 
 ///|
@@ -1507,7 +1507,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   fake_dues_after_frame(self.fake)
   // (an answer's marks put back as what told it ended: answering.pion)
   if view::answer_marks_left() {
-    halt::saying("an answer's mark (answering, answered) left set after a frame at \{mbt_compat::double_to_string(at)}", loc="tester.pion:1597:5")
+    halt::saying("an answer's mark (answering, answered) left set after a frame at \{at.to_string()}", loc="tester.pion:1597:5")
   }
   // (what the window's tree keeps held to what working it out whole gives, where the frame changed it: the drawing
   // order and the boxes each node lays out as the frame was presented, kept_at_present; whether each takes input as
@@ -1518,14 +1518,14 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   match kept_presented.v {
     Some(why) => {
       kept_presented.v = None
-      halt::saying("after the frame at \{mbt_compat::double_to_string(at)}, as it was presented: \{why}", loc="tester.pion:1608:7")
+      halt::saying("after the frame at \{at.to_string()}, as it was presented: \{why}", loc="tester.pion:1608:7")
     }
     Option::None => ()
   }
   match view_app.v {
     Some(tree) if !bench_measuring.v =>
     match tree.kept_inputs_said() {
-      Some(why) => halt::saying("after the frame at \{mbt_compat::double_to_string(at)}: \{why}", loc="tester.pion:1615:22")
+      Some(why) => halt::saying("after the frame at \{at.to_string()}: \{why}", loc="tester.pion:1615:22")
       Option::None => ()
     }
     _ => ()
@@ -2587,14 +2587,14 @@ pub fn Tester::check_rows(self : Tester, top : Double, bottom : Double) -> Unit 
   }
   let (_, y0, _, h0) = mbt_compat::opt_unwrap(self.row(first))
   if y0 > top + 0.01 {
-    halt::saying("row \{first}, the first in view, starts at \{mbt_compat::double_to_string(y0)}, below the top \{mbt_compat::double_to_string(top)}", loc="tester.pion:2640:5")
+    halt::saying("row \{first}, the first in view, starts at \{y0.to_string()}, below the top \{top.to_string()}", loc="tester.pion:2640:5")
   }
   let mut end = y0 + h0
   for i in (first + 1)..=last {
     match self.row(i) {
       Some((_, y, _, h)) => {
         if (y - end).abs() > 0.01 {
-          halt::saying("row \{i} starts \{mbt_compat::double_to_string(y - end)} from where row \{i - 1} ends", loc="tester.pion:2647:11")
+          halt::saying("row \{i} starts \{(y - end).to_string()} from where row \{i - 1} ends", loc="tester.pion:2647:11")
         }
         end = y + h
       }
@@ -2606,7 +2606,7 @@ pub fn Tester::check_rows(self : Tester, top : Double, bottom : Double) -> Unit 
     .Tree(l) => l.count
   }
   if last < count - 1 && end < bottom - 0.01 {
-    halt::saying("row \{last}, the last in view, ends at \{mbt_compat::double_to_string(end)}, above the bottom \{mbt_compat::double_to_string(bottom)}", loc="tester.pion:2659:5")
+    halt::saying("row \{last}, the last in view, ends at \{end.to_string()}, above the bottom \{bottom.to_string()}", loc="tester.pion:2659:5")
   }
 }
 
@@ -4341,7 +4341,7 @@ fn Tester::report_corners(self : Tester, raw_faults : Array[String]) -> Unit {
   if faults.is_empty() {
     return
   }
-  let said = "the corner rule broken on a frame drawn \{mbt_compat::double_to_string(self.w)}×\{mbt_compat::double_to_string(self.h)} at \{mbt_compat::double_to_string(self.fake.time)}, the Tester made at \{looks_made_at.v} (the theme's ladder \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = c.corner_ladder; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}; the rule: ui's src/ui/corners.pion):\n" +
+  let said = "the corner rule broken on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v} (the theme's ladder \{list_text(c.corner_ladder)}; the rule: ui's src/ui/corners.pion):\n" +
   faults.join("\n")
   halt::saying(said, loc="tester.pion:4450:3")
 }

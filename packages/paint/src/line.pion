@@ -1,5 +1,4 @@
 import "dmath"
-import "mbt_compat"
 
 // Lines (Compose's drawPath with a round-capped Stroke), as data: what an old view's box (Ctx::lines) and a node of the
 // window's tree (View::lines) draw, each piece of one an instance the renderers draw as it is (ui's scene.mbt kind 10).
@@ -17,10 +16,6 @@ pub struct Line {
   pub color : Int64
   pub upto : Double
 }
-pub fn Line::__mbt_debug_repr(self : Line) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Line", [("points", { let __mbt_dr_a_0 = self.points; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push({ let __mbt_dr_t_1 = __mbt_dr_a_0[__mbt_dr_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("width", mbt_compat::mbt_debug_double(self.width)), ("color", mbt_compat::mbt_debug_int64(self.color)), ("upto", mbt_compat::mbt_debug_double(self.upto))])
-}
-
 ///|
 /// A line (see `Line`): whole unless `upto` says how much of it.
 pub fn line(points : Array[(Double, Double)], width~ : Double, color~ : Int64, upto? : Double) -> Line {

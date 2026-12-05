@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // What the window's tree did in each frame a Tester drew, as a test asks it (Tester::tree_frames_from_now): its Work's
 // counts since the frame before (nodes made, let go, laid out, words measured, bindings run: what the journal's FrameDone says of a
 // frame a device draws). For a test to hold what a part promises of what it makes (a page's list: each block made
@@ -15,17 +13,6 @@ pub struct TreeFrame {
   pub laid : Int
   pub measured : Int
   pub bindings : Int
-}
-
-///|
-pub fn TreeFrame::__mbt_debug_repr(self : TreeFrame) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("TreeFrame", [
-    ("made", mbt_compat::mbt_debug_int(self.made)),
-    ("let_go", mbt_compat::mbt_debug_int(self.let_go)),
-    ("laid", mbt_compat::mbt_debug_int(self.laid)),
-    ("measured", mbt_compat::mbt_debug_int(self.measured)),
-    ("bindings", mbt_compat::mbt_debug_int(self.bindings)),
-  ])
 }
 
 ///|

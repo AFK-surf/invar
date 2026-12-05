@@ -536,11 +536,11 @@ fn shot_drawn_of(inst : FixedArray[Double], n : Int, x : Double, y : Double) -> 
       if (inst[b + 5] == 1.0 || inst[b + 5] == 7.0) && (j == 12 || j == 13) {
         "-"
       } else if j == 0 {
-        mbt_compat::double_to_string(((v - x) * 100.0).round())
+        (((v - x) * 100.0).round()).to_string()
       } else if j == 1 {
-        mbt_compat::double_to_string(((v - y) * 100.0).round())
+        (((v - y) * 100.0).round()).to_string()
       } else {
-        mbt_compat::double_to_string((v * 100.0).round())
+        ((v * 100.0).round()).to_string()
       }
     }).join(",")
   })

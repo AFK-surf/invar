@@ -356,9 +356,9 @@ fn Ctx::tab(self : Ctx, back : Bool) -> Unit {
       0
     }
   } else if back {
-    mbt_compat::mod_checked_i32((at + n - 1), n)
+    ((at + n - 1) % n)
   } else {
-    mbt_compat::mod_checked_i32((at + 1), n)
+    ((at + 1) % n)
   }
   self.move_focus(stops[next].id)
 }
@@ -456,7 +456,7 @@ fn Ctx::roved_to(self : Ctx, code : Int) -> Option[Int] {
   } else if step == 0 {
     return Option::None
   } else if gr.wrap {
-    mbt_compat::mod_checked_i32((at + step + n), n)
+    ((at + step + n) % n)
   } else {
     imax(0, imin(n - 1, at + step))
   }

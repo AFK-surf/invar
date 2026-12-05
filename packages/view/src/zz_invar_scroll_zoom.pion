@@ -18,15 +18,6 @@ pub enum ScrollHand {
   HandPinch(DragIs, Double, Double, Double, Double)
 }
 
-pub fn ScrollHand::__mbt_debug_repr(self : ScrollHand) -> mbt_compat::MbtDebugRepr {
-  match self {
-    ScrollHand::HandDown(at) => mbt_compat::mbt_debug_enum("HandDown", [mbt_compat::mbt_debug_double(at)])
-    ScrollHand::HandAcross(dx, at) => mbt_compat::mbt_debug_enum("HandAcross", [mbt_compat::mbt_debug_double(dx), mbt_compat::mbt_debug_double(at)])
-    ScrollHand::HandLetGo(vx, at) => mbt_compat::mbt_debug_enum("HandLetGo", [mbt_compat::mbt_debug_double(vx), mbt_compat::mbt_debug_double(at)])
-    ScrollHand::HandPinch(kind, x, y, apart, at) => mbt_compat::mbt_debug_enum("HandPinch", [kind.__mbt_debug_repr(), mbt_compat::mbt_debug_double(x), mbt_compat::mbt_debug_double(y), mbt_compat::mbt_debug_double(apart), mbt_compat::mbt_debug_double(at)])
-  }
-}
-
 ///|
 /// A list's zoom: whether a finger's move across is its now, what it tells, the fingers on it where each is in the
 /// window, the two that pinch it (none: not pinched), how its one finger goes across since it was alone, whether its

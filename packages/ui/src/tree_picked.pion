@@ -31,32 +31,6 @@ pub struct WordsPicked {
 }
 
 ///|
-pub fn WordsPicked::__mbt_debug_repr(self : WordsPicked) -> mbt_compat::MbtDebugRepr {
-  let of_repr : Array[mbt_compat::MbtDebugRepr] = []
-  for s in self.of {
-    of_repr.push(mbt_compat::mbt_debug_string(s))
-  }
-  let first_in_repr = match self.first_in {
-    Some(id) => mbt_compat::mbt_debug_some(id.__mbt_debug_repr())
-    Option::None => mbt_compat::mbt_debug_none()
-  }
-  mbt_compat::mbt_debug_struct("WordsPicked", [
-    ("text", mbt_compat::mbt_debug_string(self.text)),
-    ("of", mbt_compat::mbt_debug_array(of_repr)),
-    ("within", self.within.__mbt_debug_repr()),
-    ("strays", mbt_compat::mbt_debug_int(self.strays)),
-    ("ends_in", self.ends_in.__mbt_debug_repr()),
-    ("first_in", first_in_repr),
-    ("ends_at_start", mbt_compat::mbt_debug_bool(self.ends_at_start)),
-    ("first_at", mbt_compat::mbt_debug_int(self.first_at)),
-    ("last_at", mbt_compat::mbt_debug_int(self.last_at)),
-    ("first_before", mbt_compat::mbt_debug_string(self.first_before)),
-    ("finger", mbt_compat::mbt_debug_bool(self.finger)),
-    ("made", mbt_compat::mbt_debug_int(self.made)),
-  ])
-}
-
-///|
 /// What of kind `of` the words node `v` holds are of, said for what is picked of them (WordsPicked's `of`: a message's
 /// id, by its row). The nearest that says it, it or what holds it.
 // kept across runs: what each node lends (View::lends), let go with it
