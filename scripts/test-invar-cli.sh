@@ -128,9 +128,9 @@ import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'audit failed: {d}'
 assert d['error_count'] == 0, f'audit errors: {d}'
-abi = d.get('abi_sidecar_audit', {})
-assert abi.get('ran') is True and abi.get('packages_checked', 0) >= 15, f'abi_sidecar_audit missing: {abi}'
-print('OK: audit (0 errors, %d warnings, %d ABI sidecars)' % (d['warning_count'], abi['packages_checked']))
+m2p = d.get('m2p_artifact_audit', {})
+assert m2p.get('ran') is True and m2p.get('packages_checked', 0) >= 40 and m2p.get('violations') == 0, f'm2p_artifact_audit missing: {m2p}'
+print('OK: audit (0 errors, %d warnings, %d packages m2p-clean)' % (d['warning_count'], m2p['packages_checked']))
 " "$AUD_JSON"
 
   # 3b. Verify _run_m2p_artifact_audit rejects legacy mbt2pion sidecars and provenance headers
