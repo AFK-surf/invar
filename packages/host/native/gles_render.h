@@ -5020,6 +5020,8 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
 // Exact spatial dependency box of every instance before `start` whose pixels (directly, or transitively through an
 // earlier glass capture or adaptive ink sample) reach into `m`'s grab rectangle.
 static const int *active_donor_of(void);
+static GLuint mb_layer_gl_tex(int id);
+
 static int under_dep_rect(const float *f, int32_t start, int32_t count, const Grab *m, float dep[4]) {
   float sc = (float)cur_scale;
   dep[0] = (float)m->px0 / sc;
@@ -5030,9 +5032,10 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
   float seen_tids[32];
   int seen_n = 0;
   int converged = 0;
-  for (int pass = 0; pass < 4; pass++) {
+  for (int pass = 0; pass < 32; pass++) {
     int grew = 0;
-    for (int32_t i = start - 1; i >= 0; i--) {
+    int fwd = (pass & 1) != 0;
+    for (int32_t i = fwd ? 0 : start - 1; fwd ? (i < start) : (i >= 0); i += fwd ? 1 : -1) {
       const float *bi = f + (size_t)i * MB_INST;
       float tid = bi[20];
       int k = (int)(bi[5] + 0.5f);
@@ -5180,7 +5183,10 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (lhit) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          if (bj[20] > (float)MB_STREAM_TEX) return 0;
+          int32_t jtid = (int32_t)bj[20];
+          if (jtid > MB_LAYER_TEX) {
+            if (!mb_layer_gl_tex(jtid - MB_LAYER_TEX)) return 0;
+          } else if (jtid > MB_STREAM_TEX) return 0;
           int kj = (int)(bj[5] + 0.5f);
           if (kj == 11 && seg_insts > 0) {
             if (!seg_bits_init) {
@@ -5213,7 +5219,10 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       take = (in_blur > 0 && blur_hit) || reaches(f, i, run, dep);
     }
     if (!take) continue;
-    if (tid > (float)MB_STREAM_TEX) return 0;
+    int32_t itid = (int32_t)tid;
+    if (itid > MB_LAYER_TEX) {
+      if (!mb_layer_gl_tex(itid - MB_LAYER_TEX)) return 0;
+    } else if (itid > MB_STREAM_TEX) return 0;
     const float *bi = f + (size_t)i * MB_INST;
     if (k == 11 && seg_insts > 0) {
       if (!seg_bits_init) {
@@ -5297,7 +5306,10 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
       if (lhit) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          if (bj[20] > (float)MB_STREAM_TEX) return NULL;
+          int32_t jtid = (int32_t)bj[20];
+          if (jtid > MB_LAYER_TEX) {
+            if (!mb_layer_gl_tex(jtid - MB_LAYER_TEX)) return NULL;
+          } else if (jtid > MB_STREAM_TEX) return NULL;
           for (int c = 0; c < cand_n; c++) {
             if (!(alive & (1u << c))) continue;
             glass_slot *s = cands[c];
@@ -5337,7 +5349,10 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
       take = (in_blur > 0 && blur_hit) || reaches(f, i, run, dep);
     }
     if (!take) continue;
-    if (tid > (float)MB_STREAM_TEX) return NULL;
+    int32_t itid = (int32_t)tid;
+    if (itid > MB_LAYER_TEX) {
+      if (!mb_layer_gl_tex(itid - MB_LAYER_TEX)) return NULL;
+    } else if (itid > MB_STREAM_TEX) return NULL;
     const float *bi = f + (size_t)i * MB_INST;
     for (int c = 0; c < cand_n; c++) {
       if (!(alive & (1u << c))) continue;
@@ -6404,6 +6419,7 @@ static void gl_layer_destroy(int32_t id) {
     if (gl_layers[i].fb) glDeleteFramebuffers(1, &gl_layers[i].fb);
     if (gl_layers[i].tex) glDeleteTextures(1, &gl_layers[i].tex);
     gl_layers[i] = gl_layers[--gl_layers_n];
+    slots_invalidate();
     canvas_ok = 0;
     return;
   }
@@ -6602,6 +6618,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   cur_scale = ks;
   free(lf);
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+  slots_invalidate();
   canvas_ok = 0;
   return 1;
 }
@@ -6915,6 +6932,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
   prog_now = 0;
   prog_cur = NULL;
+  slots_invalidate();
   canvas_ok = 0;
   return 1;
 }

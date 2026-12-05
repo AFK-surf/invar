@@ -444,3 +444,10 @@ test "lg_pages_mobile_360x780_all_tabs_zero_faults_and_catalog_sheet_all_categor
   }
   set_library_initial_cat(0)
 }
+
+test "lg_pages_wallpaper_shader_is_portable" {
+  let errs = ui::ShaderSource::lint_portable(wallpaper_shader_src)
+  if errs.length() > 0 {
+    panic("wallpaper_shader_src failed portable lint: \{errs[0]}")
+  }
+}

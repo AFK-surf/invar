@@ -2904,6 +2904,66 @@ int main(void) {
           free(warm); free(cold);
         }
 
+        // Safety G: forward-order 6-hop glass chain converges (0 re-blurs on static redraw) and propagates far-end edits
+        {
+          cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+          double a[8 * MB_INST];
+          double *c = a;
+          rect_at(c, 106, 0, 1, 100, 0, 1, 0, 0, 0, cur_w, cur_h);
+          c[16] = 106.0; c[18] = 107.0;
+          for (int j = 0; j < 6; j++) {
+            double *g = a + (j + 1) * MB_INST;
+            double x = 100.0 + (double)j;
+            rect_at(g, x, 0, 2, 90, 5, 1, 1, 1, -1.0 - (double)j, cur_w, cur_h);
+            g[6] = 1.0; g[7] = 3.0; g[11] = 0.0; g[15] = 1.0;
+            g[16] = x; g[18] = x + 2.0; g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
+          }
+          double *g7 = a + 7 * MB_INST;
+          rect_at(g7, 100.0, 0, 2, 90, 5, 1, 1, 1, -7.0, cur_w, cur_h);
+          g7[6] = 1.0; g7[7] = 3.0; g7[11] = 0.0; g7[15] = 1.0;
+          g7[16] = 100.0; g7[18] = 102.0; g7[22] = -1.0; g7[54] = 90.0; g7[55] = 45.0;
+          glass_forget(); canvas_lost();
+          gl_present(a, 8, 1.0, 1.0, 1.0);
+          int bc0 = blurs_made;
+          gl_present(a, 8, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc0 == 0);
+          c[8] = 0.0; c[10] = 1.0;
+          int bc1 = blurs_made;
+          gl_present(a, 8, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc1 >= 2);
+          unsigned char *warm = pixels_of_fb(test_fb);
+          glass_forget(); canvas_lost();
+          gl_present(a, 8, 1.0, 1.0, 1.0);
+          unsigned char *cold = pixels_of_fb(test_fb);
+          CHECK(memcmp(warm, cold, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(warm); free(cold);
+        }
+
+        // Safety H: offscreen MB_LAYER_TEX under glass caches on static frames and invalidates on gl_layer_render
+        {
+          cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+          double l0[MB_INST];
+          rect_at(l0, 0, 0, 120, 120, 0, 1, 0, 0, 0, 120.0, 120.0);
+          CHECK(gl_layer_render(99, 240, 240, 2.0, l0, 1) == 1);
+          double a[2 * MB_INST];
+          rect_at(a, 10, 10, 100, 100, 4, 1, 1, 1, (double)(MB_LAYER_TEX + 99), cur_w, cur_h);
+          a[12] = 0.0; a[13] = 0.0; a[14] = 1.0; a[15] = 1.0;
+          double *g = a + MB_INST;
+          rect_at(g, 20, 20, 80, 80, 5, 1, 1, 1, -1.0, cur_w, cur_h);
+          g[6] = 1.0; g[7] = 4.0; g[11] = 0.2; g[15] = 1.0;
+          glass_forget(); canvas_lost();
+          gl_present(a, 2, 1.0, 1.0, 1.0);
+          int bc0 = blurs_made;
+          gl_present(a, 2, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc0 == 0);
+          l0[8] = 0.0; l0[10] = 1.0;
+          CHECK(gl_layer_render(99, 240, 240, 2.0, l0, 1) == 1);
+          int bc1 = blurs_made;
+          gl_present(a, 2, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc1 == 1);
+          gl_layer_destroy(99);
+        }
+
         cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {

@@ -4036,6 +4036,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function slotsInvalidate() {
     for (let i = 0; i < GLASS_SLOTS; i++) glassSlots[i].valid = false;
   }
+  function slotsInvalidateAll() {
+    slotsInvalidate();
+    if (!winsOpen) return;
+    for (let w = 0; w < MB_WINS; w++) {
+      const s = wins[w];
+      if (!s || w === winActive || !s.glassSlots) continue;
+      for (let i = 0; i < GLASS_SLOTS; i++) s.glassSlots[i].valid = false;
+    }
+  }
   function glassForget() {
     slotsInvalidate();
     adForget();
@@ -4750,6 +4759,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function unstableUnder(i) {
     const tid = f32[i * INST + 20] | 0;
+    if (tid > LAYER_TEX) {
+      const L = layers.get(tid - LAYER_TEX);
+      return !L || !L.tex;
+    }
     if (tid > STREAM_TEX) return true;
     if (tid > 0 && Math.round(f32[i * INST + 5]) !== 9) {
       const im = images.get(tid);
@@ -4770,9 +4783,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const box = frameBoxes(ix), kind = ix.kind, wide = ix.wide;
     const seenTids = [];
     let converged = false;
-    for (let pass = 0; pass < 4; pass++) {
+    for (let pass = 0; pass < 32; pass++) {
       let grew = false;
-      for (let w = ix.wideN - 1; w >= 0; w--) {
+      const fwd = (pass & 1) === 1;
+      for (let w = fwd ? 0 : ix.wideN - 1; fwd ? w < ix.wideN : w >= 0; w += fwd ? 1 : -1) {
         const i = wide[w];
         if (i >= start) continue;
         if (!boxHits(box, i, dep)) continue;
@@ -5744,6 +5758,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
     slotsForget(LAYER_TEX + id);
+    slotsInvalidateAll();
     cvOk = false;
     return 1;
   };
@@ -5756,6 +5771,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (L.tex) gl.deleteTexture(L.tex);
     }
     slotsForget(LAYER_TEX + id);
+    slotsInvalidateAll();
     cvOk = false;
   };
   H.layerReadRgba = (id, dst) => {
@@ -6015,6 +6031,7 @@ void main() {
     progNow = null;
     progGen++;
     slotsForget(LAYER_TEX + targetLayerId);
+    slotsInvalidateAll();
     cvOk = false;
     return 1;
   };
@@ -6668,6 +6685,9 @@ void main() {
     const bstack = [];
     let bover = 0;
     const frameGlassClock = glassSlotsClock;
+    const cutPad = 2 / (sc > 0 ? sc : 1);
+    const cutPt = part ? [cut[0] / sc - cutPad, (th - (cut[1] + cut[3])) / sc - cutPad, (cut[0] + cut[2]) / sc + cutPad, (th - cut[1]) / sc + cutPad] : null;
+    let cutBox = null;
     while (start < n) {
       const tid = f32[start * INST + 20] | 0;
       const kind = Math.round(f32[start * INST + 5]);
@@ -6993,6 +7013,17 @@ void main() {
         continue;
       }
       // (bare words a donor serves: drawn over its capture, the one bound put back after)
+      if (cutOn && cutPt && bstack.length === 0 && !h && kind !== 17 && (tid === 0 || tid > STREAM_TEX || (images.get(tid)?.tex))) {
+        const cbox = cutBox || (cutBox = frameBoxes(frameIndex(n)));
+        let hitCut = false;
+        for (let ci = start; ci < end; ci++) {
+          if (boxHits(cbox, ci, cutPt)) { hitCut = true; break; }
+        }
+        if (!hitCut) {
+          start = end;
+          continue;
+        }
+      }
       let swappedDonor = false;
       let prevBdD = null, prevMapD = null, prevUvcD = null;
       if (runDonor < 0) {

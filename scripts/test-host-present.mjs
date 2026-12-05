@@ -400,4 +400,69 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     presentDamaged(h4.H, makeChain(false));
     assert.equal(captureBlits(h4.gl, W * 2, Hh * 2), 6, '6-glass overlapping chain invalidates all 6 layers');
   }
+
+  // Forward-order 6-step overlapping glass chain + 7th glass at start must converge (0 blurs on static redraw,
+  // and still propagate an edit under the 6th glass all the way to the 7th).
+  {
+    function makeFwdChain(red) {
+      const f = { buf: new Float64Array(8 * INST), n: 8 };
+      const c = inst(106, 0, 1, 100, 0);
+      c[8] = red ? 1 : 0; c[9] = 0; c[10] = red ? 0 : 1;
+      c[16] = 106; c[17] = 0; c[18] = 107; c[19] = Hh;
+      f.buf.set(c, 0);
+      for (let j = 0; j < 6; j++) {
+        const x = 100 + j;
+        const g = inst(x, 0, 2, 90, 5, -1 - j);
+        g[6] = 1; g[7] = 3; g[8] = g[9] = g[10] = 1; g[11] = 0; g[15] = 1;
+        g[16] = x; g[17] = 0; g[18] = x + 2; g[19] = Hh;
+        g[22] = -1; g[54] = 90; g[55] = 45;
+        f.buf.set(g, (j + 1) * INST);
+      }
+      // 7th glass overlaps glass #1 (x=100), triggering a 6-hop forward chain 1->2->3->4->5->6
+      const g7 = inst(100, 0, 2, 90, 5, -7);
+      g7[6] = 1; g7[7] = 3; g7[8] = g7[9] = g7[10] = 1; g7[11] = 0; g7[15] = 1;
+      g7[16] = 100; g7[17] = 0; g7[18] = 102; g7[19] = Hh;
+      g7[22] = -1; g7[54] = 90; g7[55] = 45;
+      f.buf.set(g7, 7 * INST);
+      return f;
+    }
+    const h5 = makeHost({ w: W, h: Hh });
+    presentDamaged(h5.H, makeFwdChain(true));
+    h5.gl.reset();
+    h5.gl.recording(true);
+    presentDamaged(h5.H, makeFwdChain(true));
+    assert.equal(captureBlits(h5.gl, W * 2, Hh * 2), 0, 'forward 6-hop glass chain converges and caches with 0 re-blurs on static redraw');
+    h5.gl.reset();
+    h5.gl.recording(true);
+    presentDamaged(h5.H, makeFwdChain(false));
+    assert.ok(captureBlits(h5.gl, W * 2, Hh * 2) >= 2, 'edit at far end of forward 6-hop chain invalidates both end and 7th glass');
+  }
+
+  // Offscreen LAYER_TEX under glass caches on static frames and invalidates on layerRender/layerDestroy
+  {
+    const LAYER_TEX = 12582912;
+    const h6 = makeHost({ w: W, h: Hh });
+    const l0 = new Float64Array(INST);
+    l0.set(inst(0, 0, 120, 120, 0), 0);
+    l0[8] = 1; l0[9] = 0; l0[10] = 0; l0[11] = 1;
+    assert.equal(h6.H.layerRender(99, 240, 240, 2, l0, 1), 1, 'layerRender succeeds');
+    const f = { buf: new Float64Array(2 * INST), n: 2 };
+    const img = inst(10, 10, 100, 100, 4, LAYER_TEX + 99);
+    img[12] = 0; img[13] = 0; img[14] = 1; img[15] = 1;
+    const g = inst(20, 20, 80, 80, 5, -1);
+    g[6] = 1; g[7] = 4; g[8] = g[9] = g[10] = 1; g[11] = 0.2; g[15] = 1;
+    f.buf.set(img, 0); f.buf.set(g, INST);
+    presentDamaged(h6.H, f);
+    h6.gl.reset();
+    h6.gl.recording(true);
+    presentDamaged(h6.H, f);
+    assert.equal(captureBlits(h6.gl, W * 2, Hh * 2), 0, 'glass over static LAYER_TEX hits blur cache (0 re-blurs)');
+    l0[8] = 0; l0[10] = 1;
+    assert.equal(h6.H.layerRender(99, 240, 240, 2, l0, 1), 1, 'layerRender update succeeds');
+    h6.gl.reset();
+    h6.gl.recording(true);
+    presentDamaged(h6.H, f);
+    assert.equal(captureBlits(h6.gl, W * 2, Hh * 2), 1, 'layerRender update invalidates glass blur cache (1 re-blur)');
+    h6.H.layerDestroy(99);
+  }
 });
