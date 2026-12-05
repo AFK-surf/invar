@@ -1,3 +1,4 @@
+import "utf16"
 // Comprehensive unit test suite for packages/ui (22 core tests covering Pure-Tree runtime,
 // Tester, FakeHost, Field, Stream, Image, ScrollBar, Theme/Glass, Keys, A11y, WindowSlots,
 // answered_from_outside, line_baseline, and paint/codec integration).
@@ -4237,7 +4238,7 @@ let st_mark : Int64 = 0xFFE066FFL
 fn st_sized_glyphs(t : Tester) -> Unit {
   let h = hostapi::host()
   h.shape = fn(s : String, size : Double, _weight : Int, _style : Int, out : FixedArray[Double]) -> Int {
-    let n = mbt_compat::utf16_len(s)
+    let n = utf16::len(s)
     let q = (size * 8.0 + 0.5).to_int()
     let mut i = 0
     while i < n && i * 4 + 3 < out.length() {

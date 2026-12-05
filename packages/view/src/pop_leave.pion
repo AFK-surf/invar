@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What a show or an each said to `pop_leave` lets go over a time leaves out of the flow (as Framer's popLayout, a
@@ -29,7 +29,7 @@ fn View::pop_leaves(self : View, v : View, ms : Double) -> Bool {
   if tree.flip_lists.length() > 0 {
     let mut p = v.at
     while p >= 0 {
-      match mbt_compat::ordered_map_get_mapkey(tree.flip_lists, p) {
+      match collections::ordered_map_get_mapkey(tree.flip_lists, p) {
         Some(tell) => {
           tell(v.at)
           break

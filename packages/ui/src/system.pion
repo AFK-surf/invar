@@ -1,5 +1,5 @@
 import "hostapi"
-import "mbt_compat"
+import "codec"
 
 // The system's bars over the app's view (the status bar, the navigation bar, a cutout), as the host says them on
 // @hostapi.system_channel (`bars`: over another app, or edge to edge): kept here as each message comes, before the
@@ -38,7 +38,7 @@ pub fn system_bars() -> SystemBars {
 /// A message on the system's channel, as it comes: the bars, the size classes and the fold it says kept.
 fn system_took(json : String) -> Unit {
   if json.contains("\"memory_warning\"") {
-    match (match mbt_compat::mbt_json_parse(json) { Ok(v) => Some(v), Err(_) => None }) {
+    match (match codec::parse_json(json) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) =>
         match m.get("memory_warning") {
           Some(.True) => g().trim_images_pressure()

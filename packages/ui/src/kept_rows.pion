@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // What the Tester asks of a list's rows kept (kept_nodes.pion), and a clip as what is in it is cut (said.pion's Moved).
 
@@ -7,7 +7,7 @@ import "mbt_compat"
 pub fn Tester::rows_kept(self : Tester) -> Int {
   self.reads_own()
   ignore(self)
-  mbt_compat::arr_iter(nodes_run.kept_at).filter(fn(k) { k.1 >= 0 }).count()
+  collections::arr_iter(nodes_run.kept_at).filter(fn(k) { k.1 >= 0 }).count()
 }
 
 ///|

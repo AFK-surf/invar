@@ -1,3 +1,4 @@
+import "collections"
 // Regression tests for `View::each_by` / `each_change_k` / `EachKept[K]` thin-generic
 // dense `row_sigs` + `free_ids` refactoring. Enforced in both debug and `--release`.
 
@@ -9,21 +10,21 @@ fn es_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn es_str[K](m : mbt_compat::OrderedMap[K, mbt_compat::Ref[String]], k : K) -> String {
+fn es_str[K](m : collections::OrderedMap[K, signals::Ref[String]], k : K) -> String {
   match m.get(k) {
     Some(r) => r.v
     Option::None => "<missing>"
   }
 }
 
-fn es_int[K](m : mbt_compat::OrderedMap[K, mbt_compat::Ref[Int]], k : K) -> Int {
+fn es_int[K](m : collections::OrderedMap[K, signals::Ref[Int]], k : K) -> Int {
   match m.get(k) {
     Some(r) => r.v
     Option::None => -999999
   }
 }
 
-fn es_arr_len[K](m : mbt_compat::OrderedMap[K, Array[Int]], k : K) -> Int {
+fn es_arr_len[K](m : collections::OrderedMap[K, Array[Int]], k : K) -> Int {
   match m.get(k) {
     Some(a) => a.length()
     Option::None => -1
@@ -39,8 +40,8 @@ test "each_slim: duplicate keys, reorder fast path, and free_ids slot recycling"
     (4, "d1"),
   ])
   let made_keys : Array[Int] = []
-  let seen_vals : mbt_compat::OrderedMap[Int, mbt_compat::Ref[String]] = mbt_compat::ordered_map_new()
-  let row_nodes : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let seen_vals : collections::OrderedMap[Int, signals::Ref[String]] = collections::ordered_map_new()
+  let row_nodes : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let tree = Tree::new(fn(root) {
     root.each(
       fn() { items.get() },
@@ -50,7 +51,7 @@ test "each_slim: duplicate keys, reorder fast path, and free_ids slot recycling"
         let init = signals::untracked(fn() { sig.get() })
         made_keys.push(init.0)
         row_nodes.set(init.0, row.at)
-        let cell = mbt_compat::ref_new("")
+        let cell = signals::ref_new("")
         seen_vals.set(init.0, cell)
         row.height(Is(Some(20.0))).alpha(By(fn() {
           let cur = sig.get()
@@ -108,9 +109,9 @@ test "each_slim: duplicate keys, reorder fast path, and free_ids slot recycling"
 
 test "each_slim: gone_rows come_back, ended cleanup, splits, and pop_leave" {
   let items : signals::Signal[Array[(Int, Int)]] = signals::signal([(1, 10), (2, 20), (3, 30)])
-  let split_key : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
-  let row_ats : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
-  let last_vals : mbt_compat::OrderedMap[Int, mbt_compat::Ref[Int]] = mbt_compat::ordered_map_new()
+  let split_key : signals::Ref[Int] = signals::ref_new(-1)
+  let row_ats : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
+  let last_vals : collections::OrderedMap[Int, signals::Ref[Int]] = collections::ordered_map_new()
   let tree = Tree::new(fn(root) {
     root.each_by(
       fn() { items.get() },
@@ -128,7 +129,7 @@ test "each_slim: gone_rows come_back, ended cleanup, splits, and pop_leave" {
           }
         }
         arr.push(row.at)
-        let cell = mbt_compat::ref_new(-1)
+        let cell = signals::ref_new(-1)
         last_vals.set(init.0, cell)
         row.height(Is(Some(24.0))).alpha(By(fn() {
           let cur = sig.get()
@@ -173,8 +174,8 @@ test "each_slim: gone_rows come_back, ended cleanup, splits, and pop_leave" {
 
   // pop_leave=true drops row cleanly without entering gone_rows.
   let p_items : signals::Signal[Array[(Int, Int)]] = signals::signal([(1, 100), (2, 200)])
-  let p_made = mbt_compat::ref_new(0)
-  let p_val = mbt_compat::ref_new(0)
+  let p_made = signals::ref_new(0)
+  let p_val = signals::ref_new(0)
   let p_tree = Tree::new(fn(root) {
     root.each(
       fn() { p_items.get() },
@@ -205,9 +206,9 @@ test "each_slim: gone_rows come_back, ended cleanup, splits, and pop_leave" {
 test "each_slim: EachKept immediate park, holding park, take, drop_holds, retire, and let_go_all" {
   let items : signals::Signal[Array[(String, Int)]] = signals::signal([("a", 1), ("b", 2), ("c", 3)])
   let keeps : signals::Signal[Array[String]] = signals::signal(["a", "b"])
-  let holds_b = mbt_compat::ref_new(true)
-  let made : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let vals : mbt_compat::OrderedMap[String, mbt_compat::Ref[Int]] = mbt_compat::ordered_map_new()
+  let holds_b = signals::ref_new(true)
+  let made : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let vals : collections::OrderedMap[String, signals::Ref[Int]] = collections::ordered_map_new()
   let tree = Tree::new(fn(root) {
     root.each(
       fn() { items.get() },
@@ -218,7 +219,7 @@ test "each_slim: EachKept immediate park, holding park, take, drop_holds, retire
       fn(row, sig) {
         let k = signals::untracked(fn() { sig.get() }).0
         made.set(k, made.get(k).unwrap_or(0) + 1)
-        let cell = mbt_compat::ref_new(-1)
+        let cell = signals::ref_new(-1)
         vals.set(k, cell)
         row.height(Is(Some(20.0))).alpha(By(fn() {
           let cur = sig.get()

@@ -80,7 +80,7 @@ test "draw hotpath: offscreen painting restores the window attachment index" {
     ids.push(native(root, NativeView::page("<html>Window only</html>")).id())
     ids.push(stream(root, Stream::new(shown=fn(_) { () }, broken=fn() { () })).id())
   })
-  let completed = mbt_compat::ref_new(false)
+  let completed = signals::ref_new(false)
   take_picture("draw-index-restore", 40.0, fn(v) {
     v.height(view::Live::Is(Some(20.0))).bg(0x446688FFL) |> ignore
   }, fn(_) { completed.v = true })
@@ -97,7 +97,7 @@ test "draw hotpath: theme reads reuse providers and follow both updated and swit
   let choose = signals::signal(false)
   let left = signals::signal(false)
   let right = signals::signal(true)
-  let calls = mbt_compat::ref_new(0)
+  let calls = signals::ref_new(0)
   set_tree_theme(fn() {
     calls.v += 1
     let dark = if choose.get() { right.get() } else { left.get() }

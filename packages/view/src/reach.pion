@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 
 // The room a press has round what is drawn smaller than it (invar's rules 1 and 2: what
@@ -198,8 +197,8 @@ pub fn Tree::covered_under(self : Tree, under : NodeId, over : NodeId, part : (D
   guard top >= 0 else { return false }
   let top_id = NodeId::{ at: top, gen: self.nodes[top].gen }
   let (px0, py0, px1, py1) = part
-  let found = mbt_compat::ref_new(false)
-  let seen_over = mbt_compat::ref_new(false)
+  let found = signals::ref_new(false)
+  let seen_over = signals::ref_new(false)
   self.each_drawn_scaled(fn(c, x, y, a, s) {
     if found.v || seen_over.v {
       return

@@ -1,5 +1,6 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -143,7 +144,7 @@ fn picked_in_order() -> Option[(Array[(SelKey, SelSpan)], SelKey)] {
     }
   })
   guard !spans.is_empty() else { return Option::None }
-  mbt_compat::arr_sort_by(spans, fn(p, q) { order_cmp(p.1.at, q.1.at) })
+  collections::arr_sort_by(spans, fn(p, q) { order_cmp(p.1.at, q.1.at) })
   let from = refresh_spot(picked.from)
   let to = refresh_spot(picked.to)
   let down = spot_cmp(from, to) <= 0
@@ -247,7 +248,7 @@ fn picked_now_worked() -> Option[WordsPicked] {
       }
     }
     match owner {
-      Some(o) => if mbt_compat::arr_last(of) != Some(o) { of.push(o) }
+      Some(o) => if collections::arr_last(of) != Some(o) { of.push(o) }
       None => strays = strays + 1
     }
   }
@@ -266,7 +267,7 @@ fn picked_now_worked() -> Option[WordsPicked] {
     first_in: first_in,
     ends_at_start: spot_cmp(from, to) > 0,
     first_at: spans[0].1.a,
-    first_before: mbt_compat::str_clamped_view(spans[0].1.text, end=spans[0].1.a),
+    first_before: utf16::clamped_view(spans[0].1.text, end=spans[0].1.a),
     last_at: spans[spans.length() - 1].1.b,
     finger: picked.finger,
     made: picked.made,
@@ -443,7 +444,7 @@ pub fn picked_menu(v : view::View, items : (WordsPicked) -> Array[(String, () ->
 fn picked_menu_own() -> Array[(String, () -> Unit)] {
   guard picked.finger && picked_now_worked() is Some(p) && view_app.v is Some(tree) else { return [] }
   guard tree.view_of(p.ends_in) is Some(v) && v.lent(picked_menus) is Some(items) else { return [] }
-  let all = mbt_compat::arr_filter(signals::untracked(fn() { items(p) }), fn(i) { i.0 != "" && !i.0.contains("\n") })
+  let all = collections::arr_filter(signals::untracked(fn() { items(p) }), fn(i) { i.0 != "" && !i.0.contains("\n") })
   if all.length() > hostapi::text_menu_own_most {
     all.truncate(hostapi::text_menu_own_most)
   }

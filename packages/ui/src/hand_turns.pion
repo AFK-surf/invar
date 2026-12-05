@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // When each of the hand's facts came to be as it is (a wait from the moment its condition came: Ctx::held's `since`):
@@ -11,12 +11,12 @@ import "signals"
 ///|
 /// What each fact is now, and since when.
 struct Turns {
-  mut over : mbt_compat::OrderedMap[Int, Double]
-  mut left : mbt_compat::OrderedMap[Int, Double]
+  mut over : collections::OrderedMap[Int, Double]
+  mut left : collections::OrderedMap[Int, Double]
   mut down : Bool
   mut down_at : Double
-  mut pointer_in : mbt_compat::OrderedMap[Int, (Bool, Double)]
-  mut keys_in : mbt_compat::OrderedMap[Int, (Bool, Double)]
+  mut pointer_in : collections::OrderedMap[Int, (Bool, Double)]
+  mut keys_in : collections::OrderedMap[Int, (Bool, Double)]
   mut start : Double
 }
 
@@ -73,7 +73,7 @@ fn turns_said(c : Ctx, at : Double, frame? : Bool) -> Unit {
     }
   })
   if frame {
-    let drawn = mbt_compat::arr_map(c.last_layers, fn(l) { l.id })
+    let drawn = collections::arr_map(c.last_layers, fn(l) { l.id })
     for m in [turns.pointer_in, turns.keys_in] {
       let old : Array[Int] = []
       m.each(fn(id, _) { if !drawn.contains(id) { old.push(id) } })
@@ -91,7 +91,7 @@ fn turns_said(c : Ctx, at : Double, frame? : Bool) -> Unit {
 
 ///|
 /// `id`'s fact in `m` now `v` at `at`: since then if it was otherwise or not said (a layer first drawn).
-fn turned(m : mbt_compat::OrderedMap[Int, (Bool, Double)], id : Int, v : Bool, at : Double) -> Unit {
+fn turned(m : collections::OrderedMap[Int, (Bool, Double)], id : Int, v : Bool, at : Double) -> Unit {
   match m.get(id) {
     Some((was, _)) if was == v => ()
     _ => m.set(id, (v, at))

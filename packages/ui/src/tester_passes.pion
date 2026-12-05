@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 
 // What causes the window's tree to be laid out lays it out a few times, never over and over: each cause a Tester's
 // frames meet is held to `layout_passes_most` passes of the tree's layout (Tree::laid_out, each that laid out or placed
@@ -48,7 +48,7 @@ fn Tester::passes_said(self : Tester) -> Option[String] {
   } else {
     ("laid out \{event_most} times in one event between frames", tree.passes_said(events=true))
   }
-  let causes : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let causes : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   let order : Array[String] = []
   for line in lines {
     if !causes.contains(line) {
@@ -56,7 +56,7 @@ fn Tester::passes_said(self : Tester) -> Option[String] {
     }
     causes.set(line, causes.get(line).unwrap_or(0) + 1)
   }
-  let said = mbt_compat::arr_iter(order).take(12).map(fn(l) { "  \{causes.get(l).unwrap_or(0)}× \{l}" }).collect()
+  let said = collections::arr_iter(order).take(12).map(fn(l) { "  \{causes.get(l).unwrap_or(0)}× \{l}" }).collect()
   Some("the window's tree \{what} (at most \{layout_passes_most}: ui's src/ui/tester_passes.pion), the frame at " +
     "\{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}" +
     (if said.is_empty() { "" } else { "; what ran them:\n" + said.join("\n") }),)

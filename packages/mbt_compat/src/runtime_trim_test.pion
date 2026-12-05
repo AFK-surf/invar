@@ -1,8 +1,0 @@
-test "runtime trim is repeatable and preserves live values" {
-  let live = Array::make(1024, 42)
-  runtime_trim()
-  debug_assert(live[1023] == 42, "the live buffer survived")
-  runtime_trim()
-  live.push(7)
-  debug_assert(live[1024] == 7, "allocator works after repeated trims")
-}

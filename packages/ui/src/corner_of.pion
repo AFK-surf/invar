@@ -50,7 +50,7 @@ pub fn tree_corner_roots_now() -> paint::CornerRoots {
 /// The theme a node of the window's tree is drawn in now: the app's, as it tells it (set_tree_theme: what its old
 /// views are built in, read as it changes); an app that tells none, the window's as each frame begins (tree_theme_said;
 /// before the first frame, the window's).
-let tree_theme_paint_cache : mbt_compat::Ref[Option[Theme]] = mbt_compat::ref_new(None)
+let tree_theme_paint_cache : signals::Ref[Option[Theme]] = signals::ref_new(None)
 
 pub fn tree_theme() -> Theme {
   let painting = paint_phase.v == 1

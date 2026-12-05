@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 import "view"
 
 // Time in a test is said by the test: an input is handed in and the frames it causes drawn, at
@@ -172,7 +172,7 @@ pub fn Tester::rest_of(self : Tester, name : String) -> Double {
 /// What is said to move after the frame just drawn, each end as it says it, kept (tester_rested).
 fn tester_rests_seen() -> Unit {
   let c = g()
-  let now : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let now : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for e in c.movers {
     let r = e.m.rest_at(c.clock, c.frame_no)
     now.set(e.what, true)
@@ -183,7 +183,7 @@ fn tester_rests_seen() -> Unit {
   // (one said to be at rest later that moves no more, cut short (put at its end, motion reduced): at rest by this
   // frame, not at the end it said)
   let cut = []
-  { let __mbt_mit_181 = mbt_compat::ordered_map_iter_lazy(tester_rested); while true { match (__mbt_mit_181.next)() { Some((what, r)) => {
+  { let __mbt_mit_181 = collections::ordered_map_iter_lazy(tester_rested); while true { match (__mbt_mit_181.next)() { Some((what, r)) => {
     if r > c.clock && !now.contains(what) {
       cut.push(what)
     }
@@ -232,7 +232,7 @@ pub fn rest_of(name : String) -> Double {
   }
   // (and those so named already at rest: their ends as they said them, the latest, where none moves now)
   if last < 0.0 {
-    { let __mbt_mit_230 = mbt_compat::ordered_map_iter_lazy(tester_rested); while true { match (__mbt_mit_230.next)() { Some((what, r)) => {
+    { let __mbt_mit_230 = collections::ordered_map_iter_lazy(tester_rested); while true { match (__mbt_mit_230.next)() { Some((what, r)) => {
       if what.contains(name) && r > last {
         last = r
       }
@@ -520,7 +520,7 @@ fn Tester::next_due(self : Tester) -> Double {
     }
   }
   // (and a decode said to take a while, at its moment: Tester::decode_after)
-  { let __mbt_mit_516 = mbt_compat::ordered_map_iter_lazy(self.fake.decode_due); while true { match (__mbt_mit_516.next)() { Some((id, at)) => {
+  { let __mbt_mit_516 = collections::ordered_map_iter_lazy(self.fake.decode_due); while true { match (__mbt_mit_516.next)() { Some((id, at)) => {
     if at > now && at < due && self.fake.images.get(id) is Option::Some(im) && im.state == 0 {
       due = at
     }
@@ -609,11 +609,11 @@ pub fn Tester::assert_idle(self : Tester) -> Unit {
   }
   let cycles = self.cycles()
   if cycles.length() > 0 {
-    mbt_compat::mbt_println(("Tester::assert_idle: idle, but for what never ends while shown: " + cycles.join("; ")).to_string())
+    halt::println(("Tester::assert_idle: idle, but for what never ends while shown: " + cycles.join("; ")).to_string())
   }
   let periodic = self.periodic()
   if periodic.length() > 0 {
-    mbt_compat::mbt_println(("Tester::assert_idle: idle, but for what comes again while shown: " + periodic.join("; ")).to_string())
+    halt::println(("Tester::assert_idle: idle, but for what comes again while shown: " + periodic.join("; ")).to_string())
   }
 }
 
@@ -702,7 +702,7 @@ pub fn Tester::rest_why(self : Tester) -> String {
   if posted != "" {
     why.push(posted)
   }
-  mbt_compat::arr_filter(why, fn(w) { w != "" }).join("; ")
+  collections::arr_filter(why, fn(w) { w != "" }).join("; ")
 }
 
 ///|
@@ -710,7 +710,7 @@ pub fn Tester::rest_why(self : Tester) -> String {
 pub fn Tester::periodic(self : Tester) -> Array[String] {
   self.reads_own()
   ignore(self)
-  mbt_compat::arr_map(g().periodic, fn(p) { "every \{p.0.to_int()} ms by \{p.1}" })
+  collections::arr_map(g().periodic, fn(p) { "every \{p.0.to_int()} ms by \{p.1}" })
 }
 
 ///|
@@ -718,7 +718,7 @@ pub fn Tester::periodic(self : Tester) -> Array[String] {
 pub fn Tester::cycles(self : Tester) -> Array[String] {
   self.reads_own()
   ignore(self)
-  mbt_compat::arr_map(g().cycles, fn(c) { "\{c.0.to_int()} ms by \{c.1}" })
+  collections::arr_map(g().cycles, fn(c) { "\{c.0.to_int()} ms by \{c.1}" })
 }
 
 ///|

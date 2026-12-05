@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Boundaries (React's and Solid's ErrorBoundary): what is made under one, and in its place what its fallback makes once
@@ -31,7 +31,7 @@ pub fn fault(said : String) -> Unit {
   if faults_stop.v {
     halt::saying(said, loc="ui/src/view/boundary.mbt:28:5")
   }
-  if !mbt_compat::ordered_map_contains_mapkey(faults_said, said) {
+  if !collections::ordered_map_contains_mapkey(faults_said, said) {
     faults_said.set(said, true)
     match fault_told.v {
       Some(f) => f(said)
@@ -73,7 +73,7 @@ pub fn View::fault(self : View, said : String) -> Unit {
 /// tree is woken for (not under what is being made or laid out as it faults), once. What shows it is `shown`'s.
 pub fn View::faults_to(self : View, shown : (String) -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
-  let told = mbt_compat::ref_new(false)
+  let told = signals::ref_new(false)
   n.life_mut().fault_to = Some(fn(said) {
     if !told.v {
       told.v = true

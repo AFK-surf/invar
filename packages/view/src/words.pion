@@ -1,5 +1,6 @@
 import "flex"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "text"
 
@@ -229,18 +230,18 @@ pub fn View::runs_marks(self : View, marks : Live[Array[RunsMark]], loc~ : Strin
 pub fn View::row_place(self : View) -> (NodeId, Array[Int]) {
   let up : Array[Int] = []
   let mut at = self
-  while at.live() is Some(_) && !mbt_compat::ordered_map_contains_mapkey(self.tree.rows_named, at.at) && at.parent() is Some(p) {
-    up.push(mbt_compat::arr_search_by(p.kids(), fn(k) { k.at == at.at }).unwrap_or(0))
+  while at.live() is Some(_) && !collections::ordered_map_contains_mapkey(self.tree.rows_named, at.at) && at.parent() is Some(p) {
+    up.push(collections::arr_search_by(p.kids(), fn(k) { k.at == at.at }).unwrap_or(0))
     at = p
   }
   // (a page's list's row, or the block made in it (marked as an each's row is): known by its key's number in that list,
   // whatever node it is made in, read as its key is (a block taken for another key is that key's row from then))
-  match mbt_compat::ordered_map_get_mapkey(self.tree.rows_named, at.at) {
+  match collections::ordered_map_get_mapkey(self.tree.rows_named, at.at) {
     Some((list, number, _)) => {
       up.push(number())
-      (list, mbt_compat::arr_rev(up))
+      (list, collections::arr_rev(up))
     }
-    Option::None => (at.id(), mbt_compat::arr_rev(up))
+    Option::None => (at.id(), collections::arr_rev(up))
   }
 }
 
@@ -250,7 +251,7 @@ pub fn View::row_place(self : View) -> (NodeId, Array[Int]) {
 pub fn View::row_named(self : View) -> Option[(View, NodeId, () -> Int)] {
   let mut at = self
   while at.live() is Some(_) {
-    match mbt_compat::ordered_map_get_mapkey(self.tree.rows_named, at.at) {
+    match collections::ordered_map_get_mapkey(self.tree.rows_named, at.at) {
       Some((list, number, _)) => return Some((at, list, number))
       Option::None =>
       match at.parent() {
@@ -268,12 +269,12 @@ pub fn View::row_named(self : View) -> Option[(View, NodeId, () -> Int)] {
 pub fn View::row_place_with(self : View, list : NodeId, row_num : Int) -> (NodeId, Array[Int]) {
   let up : Array[Int] = []
   let mut at = self
-  while at.live() is Some(_) && !mbt_compat::ordered_map_contains_mapkey(self.tree.rows_named, at.at) && at.parent() is Some(p) {
-    up.push(mbt_compat::arr_search_by(p.kids(), fn(k) { k.at == at.at }).unwrap_or(0))
+  while at.live() is Some(_) && !collections::ordered_map_contains_mapkey(self.tree.rows_named, at.at) && at.parent() is Some(p) {
+    up.push(collections::arr_search_by(p.kids(), fn(k) { k.at == at.at }).unwrap_or(0))
     at = p
   }
   up.push(row_num)
-  (list, mbt_compat::arr_rev(up))
+  (list, collections::arr_rev(up))
 }
 
 ///|
@@ -281,7 +282,7 @@ pub fn View::row_place_with(self : View, list : NodeId, row_num : Int) -> (NodeI
 /// among the list's keys now; `None` if the list is gone or no longer holds that row.
 pub fn Tree::row_order_of(self : Tree, list : NodeId, row_number : Int) -> Option[Int] {
   guard self.alive_id(list) else { return Option::None }
-  match mbt_compat::ordered_map_get_mapkey(self.rows_order_by_number, list.at) {
+  match collections::ordered_map_get_mapkey(self.rows_order_by_number, list.at) {
     Some((gen, lookup)) if gen == list.gen => lookup(row_number)
     _ => Option::None
   }
@@ -293,7 +294,7 @@ pub fn Tree::row_order_of(self : Tree, list : NodeId, row_number : Int) -> Optio
 pub fn View::row_order(self : View) -> Option[Int] {
   // (a row's node is marked so: no other node looked up)
   guard self.live() is Some(n) && n.input.each_row else { return Option::None }
-  mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(self.tree.rows_named, self.at), fn(r) { (r.2)() })
+  collections::opt_map(collections::ordered_map_get_mapkey(self.tree.rows_named, self.at), fn(r) { (r.2)() })
 }
 
 ///|
@@ -414,7 +415,7 @@ pub fn runs_least_measure(runs : Array[text::Run], _look : WordsLook, _set : Run
   let mut widest = 0
   let mut word = 0
   for r in runs {
-    { let __mbt_s_417 = r.text; let __mbt_sn_417 = __mbt_s_417.length(); let mut __mbt_sp_417 = 0; while __mbt_sp_417 < __mbt_sn_417 { let (__mbt_ch_417, __mbt_spn_417) = mbt_compat::str_cursor_step(__mbt_s_417, __mbt_sp_417); __mbt_sp_417 = __mbt_spn_417; let ch = __mbt_ch_417;
+    { let __mbt_s_417 = r.text; let __mbt_sn_417 = __mbt_s_417.length(); let mut __mbt_sp_417 = 0; while __mbt_sp_417 < __mbt_sn_417 { let (__mbt_ch_417, __mbt_spn_417) = utf16::cursor_step(__mbt_s_417, __mbt_sp_417); __mbt_sp_417 = __mbt_spn_417; let ch = __mbt_ch_417;
       if ch == ' ' || ch == '\n' {
         word = 0
       } else {
@@ -501,7 +502,7 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : String
   let (m, at, gen) = (self.tree.words_edges, self.at, n.gen)
   // (let go of with this making of the node: Tree::words_edge_of reads none of another)
   self.owns(fn() {
-    match mbt_compat::ordered_map_get_mapkey(m, at) {
+    match collections::ordered_map_get_mapkey(m, at) {
       Some((g, _)) if g == gen => {
         m.remove(at)
         self.tree.paint_map_clear(at, paint_map_words_edge)
@@ -515,7 +516,7 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : String
       m.set(at, (gen, e))
       self.tree.paint_map_set(at, paint_map_words_edge)
     } else {
-      match mbt_compat::ordered_map_get_mapkey(m, at) {
+      match collections::ordered_map_get_mapkey(m, at) {
         Some((g, _)) if g == gen => {
           m.remove(at)
           self.tree.paint_map_clear(at, paint_map_words_edge)
@@ -534,7 +535,7 @@ pub fn Tree::words_edge_of(self : Tree, id : NodeId) -> (Double, Int64) {
   if !self.paint_map_has(id.at, paint_map_words_edge) {
     return (0.0, 0L)
   }
-  match mbt_compat::ordered_map_get_mapkey(self.words_edges, id.at) {
+  match collections::ordered_map_get_mapkey(self.words_edges, id.at) {
     Some((g, e)) if g == id.gen => e
     _ => (0.0, 0L)
   }

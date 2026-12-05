@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 
 // The keyboard's focus is moved along only onto what is in the window: a key that moves it from one to the next (Tab,
 // Shift+Tab, an arrow among a menu's rows or a list's) onto a node laid out wholly past the window's edges takes a
@@ -71,7 +71,7 @@ pub fn Tester::focus_off_left(self : Tester) -> Array[String] {
   ignore(self)
   match focus_off_left_said() {
     Some(said) => {
-      mbt_compat::mbt_println(("FOCUS-OFF-LEFT " + said).to_string())
+      halt::println(("FOCUS-OFF-LEFT " + said).to_string())
       [said]
     }
     Option::None => []
@@ -83,7 +83,7 @@ pub fn Tester::focus_off_left(self : Tester) -> Array[String] {
 /// back for the new one.
 fn focus_off_begun() -> Unit {
   match focus_off_left_said() {
-    Some(said) => mbt_compat::mbt_println(("FOCUS-OFF-LEFT " + said).to_string())
+    Some(said) => halt::println(("FOCUS-OFF-LEFT " + said).to_string())
     Option::None => ()
   }
   focus_off_due.v = None
@@ -104,7 +104,7 @@ pub fn Tester::focus_off_said(self : Tester, judged? : String) -> Option[String]
   let c = g()
   guard c.focus != 0 else { return Option::None }
   let read = c.semantics_tree()
-  guard mbt_compat::arr_search_by(read, fn(s) { s.focused }) is Some(k) else { return Option::None }
+  guard collections::arr_search_by(read, fn(s) { s.focused }) is Some(k) else { return Option::None }
   let s = read[k]
   let (x, y, w, h) = s.rect
   if w <= 0.0 || h <= 0.0 {
@@ -147,7 +147,7 @@ fn Tester::focus_moved_held(self : Tester, code : Int, mods : Int, was : Int) ->
     Option::None => -1.0
   }
   if end > self.fake.time {
-    let what = match mbt_compat::arr_search_by(c.semantics_tree(), fn(s) { s.focused }) {
+    let what = match collections::arr_search_by(c.semantics_tree(), fn(s) { s.focused }) {
       Some(k) => c.semantics_tree()[k].describe()
       None => "what has no words"
     }

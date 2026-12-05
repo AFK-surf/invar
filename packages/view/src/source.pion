@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "signals"
+import "utf16"
 
 // Where in the source what the window shows was made: the way from what is seen (a fault a check found, a point of a
 // picture, words people name) to the line to change. Each node keeps where it was made (View::box, and a structure's:
@@ -15,22 +17,22 @@ import "mbt_compat"
 struct Source {
   made : String
   mut made_for : Option[String]
-  said : mbt_compat::OrderedMap[Int, (Prop, String)]
+  said : collections::OrderedMap[Int, (Prop, String)]
 }
 
 ///|
 /// A place as it is said: `module/path:line` (MoonBit's `path:line:col-line:col@module`, where it began).
 pub fn source_place(loc : String) -> String {
   let s = loc.to_string()
-  let (path, module_name) = match mbt_compat::str_rev_find(s, "@") {
-    Option::Some(i) => (mbt_compat::utf16_slice(s, 0, i), ({ let __mbt_sl_61 = s; mbt_compat::utf16_slice(__mbt_sl_61, i + 1, mbt_compat::utf16_len(__mbt_sl_61)) }))
+  let (path, module_name) = match utf16::rev_find(s, "@") {
+    Option::Some(i) => (utf16::slice(s, 0, i), ({ let __mbt_sl_61 = s; utf16::slice(__mbt_sl_61, i + 1, utf16::len(__mbt_sl_61)) }))
     Option::None => (s, "")
   }
   // (`path:line:col-line:col`: to its first line)
-  let path = match mbt_compat::str_find(path, ":") {
+  let path = match utf16::find(path, ":") {
     Some(i) =>
-    match mbt_compat::str_find(({ let __mbt_sl_62 = path; mbt_compat::utf16_slice(__mbt_sl_62, i + 1, mbt_compat::utf16_len(__mbt_sl_62)) }), ":") {
-      Some(j) => mbt_compat::utf16_slice(path, 0, i + 1 + j)
+    match utf16::find(({ let __mbt_sl_62 = path; utf16::slice(__mbt_sl_62, i + 1, utf16::len(__mbt_sl_62)) }), ":") {
+      Some(j) => utf16::slice(path, 0, i + 1 + j)
       None => path
     }
     None => path
@@ -78,10 +80,10 @@ pub fn Tree::sources_of(self : Tree, id : NodeId) -> Array[SourceStep] {
     match n.life.source {
       Some(s) if !n.slot => {
         // (in the order the properties are listed: Prop::ord)
-        let ords = mbt_compat::ordered_map_keys_iter(s.said).collect()
+        let ords = collections::ordered_map_keys_iter(s.said).collect()
         ords.sort()
-        let said = mbt_compat::arr_map(ords, fn(k) {
-          let (p, l) = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(s.said, k))
+        let said = collections::arr_map(ords, fn(k) {
+          let (p, l) = collections::opt_unwrap(collections::ordered_map_get_mapkey(s.said, k))
           ((p).to_string(), source_place(l))
         })
         out.push(SourceStep::{
@@ -105,7 +107,7 @@ pub fn Tree::sources_of(self : Tree, id : NodeId) -> Array[SourceStep] {
 /// The node drawn topmost at (x, y) in the window (by the order drawn, where the scene composed draws it: as a press
 /// finds it, whether or not it takes one), none where nothing is seen there.
 pub fn Tree::topmost_at(self : Tree, x : Double, y : Double) -> Option[NodeId] {
-  let found : mbt_compat::Ref[Option[NodeId]] = mbt_compat::ref_new(Option::None)
+  let found : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
   self.each_drawn_scaled(fn(c, cx, cy, alpha, s) {
     if alpha > 0.01 && c.draws() && x >= cx && y >= cy && x < cx + c.w * s && y < cy + c.h * s {
       found.v = Some(c.id)
@@ -128,7 +130,7 @@ pub fn Tree::looks_of(self : Tree, id : NodeId) -> Array[String] {
       Some(s) => {
         let at : Array[String] = []
         for p in props {
-          match mbt_compat::ordered_map_get_mapkey(s.said, p.ord()) {
+          match collections::ordered_map_get_mapkey(s.said, p.ord()) {
             Some((_, l)) => {
               let p = source_place(l)
               if !at.contains(p) {
@@ -161,7 +163,7 @@ pub fn Tree::looks_of(self : Tree, id : NodeId) -> Array[String] {
     sb.write_string("#")
     for let mut k = 7; k >= 0; k = k - 1 {
       let v = ((c >> (k * 4)) & 0xFL).to_int()
-      sb.write_string(mbt_compat::utf16_slice(d, v, v + 1))
+      sb.write_string(utf16::slice(d, v, v + 1))
     }
     sb.to_string()
   }
@@ -243,16 +245,16 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
     }
     found.push((c.id, b))
   })
-  let index : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let index : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for k, f in found {
     index.set(f.0.at, k)
   }
-  mbt_compat::arr_map(found, fn(f) {
+  collections::arr_map(found, fn(f) {
     let mut h = self.nodes[f.0.at].parent
-    while h >= 0 && !mbt_compat::ordered_map_contains_mapkey(index, h) {
+    while h >= 0 && !collections::ordered_map_contains_mapkey(index, h) {
       h = self.nodes[h].parent
     }
-    (f.0, f.1, mbt_compat::ordered_map_get_mapkey(index, h).unwrap_or(-1), self.top_of(f.0.at))
+    (f.0, f.1, collections::ordered_map_get_mapkey(index, h).unwrap_or(-1), self.top_of(f.0.at))
   })
 }
 

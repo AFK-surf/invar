@@ -1,5 +1,7 @@
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 
 // A run as data: what each frame drew as one number, so two runs of
 // the same steps are compared frame by frame (the same, or the first frame they part at) rather than by their last
@@ -122,7 +124,7 @@ pub fn Tester::drawn_instances_keyed(self : Tester) -> Array[Array[Double]] {
     if c.inst[k * inst_size + 5] == 12.0 {
       continue
     }
-    out.push(mbt_compat::arr_makei(inst_size, fn(j) {
+    out.push(collections::arr_makei(inst_size, fn(j) {
       if j == 12 && c.inst[k * inst_size + 5] == 11.0 {
         shape_pieces_key(c, k)
       } else {
@@ -152,8 +154,8 @@ fn shape_pieces_key(c : Ctx, k : Int) -> Double {
 ///|
 /// The pictures the last frame drew, numbered as first drawn (their host's ids, which depend on what was decoded
 /// before, are not what was drawn).
-fn image_numbers(c : Ctx) -> mbt_compat::OrderedMap[Int, Int] {
-  let named : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+fn image_numbers(c : Ctx) -> collections::OrderedMap[Int, Int] {
+  let named : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for k in 0..<c.ninst {
     let b = k * inst_size
     if c.inst[b + 5] == 4.0 {
@@ -169,7 +171,7 @@ fn image_numbers(c : Ctx) -> mbt_compat::OrderedMap[Int, Int] {
 ///|
 /// Instance `k`'s number `j` as compared: a picture's id its number as first drawn; a glyph's place in the atlas (12,
 /// 13) its key (`keys`: text.pion glyph_keys) and 0, where it is there being what was drawn before.
-fn inst_named(c : Ctx, named : mbt_compat::OrderedMap[Int, Int], keys : mbt_compat::OrderedMap[String, Int], k : Int, j : Int) -> Double {
+fn inst_named(c : Ctx, named : collections::OrderedMap[Int, Int], keys : collections::OrderedMap[String, Int], k : Int, j : Int) -> Double {
   let b = k * inst_size
   let kind = c.inst[b + 5]
   if j == 20 && kind == 4.0 {
@@ -210,14 +212,14 @@ fn drawn_hash() -> Int64 {
     }
     // a stream's picture: its frame's size and time (stream.pion)
     if c.inst[k * inst_size + 5] == 4.0 {
-      { let __mbt_s_209 = stream_drawn(c.inst[k * inst_size + 20].to_int()); let __mbt_sn_209 = __mbt_s_209.length(); let mut __mbt_sp_209 = 0; while __mbt_sp_209 < __mbt_sn_209 { let (__mbt_ch_209, __mbt_spn_209) = mbt_compat::str_cursor_step(__mbt_s_209, __mbt_sp_209); __mbt_sp_209 = __mbt_spn_209; let ch = __mbt_ch_209;
+      { let __mbt_s_209 = stream_drawn(c.inst[k * inst_size + 20].to_int()); let __mbt_sn_209 = __mbt_s_209.length(); let mut __mbt_sp_209 = 0; while __mbt_sp_209 < __mbt_sn_209 { let (__mbt_ch_209, __mbt_spn_209) = utf16::cursor_step(__mbt_s_209, __mbt_sp_209); __mbt_sp_209 = __mbt_spn_209; let ch = __mbt_ch_209;
         h = hash_mix(h, ch.to_int().to_int64())
       } }
     }
   }
   let sb = StringBuilder()
   dump_node(sb, 0, 0)
-  { let __mbt_s_216 = sb.to_string(); let __mbt_sn_216 = __mbt_s_216.length(); let mut __mbt_sp_216 = 0; while __mbt_sp_216 < __mbt_sn_216 { let (__mbt_ch_216, __mbt_spn_216) = mbt_compat::str_cursor_step(__mbt_s_216, __mbt_sp_216); __mbt_sp_216 = __mbt_spn_216; let ch = __mbt_ch_216;
+  { let __mbt_s_216 = sb.to_string(); let __mbt_sn_216 = __mbt_s_216.length(); let mut __mbt_sp_216 = 0; while __mbt_sp_216 < __mbt_sn_216 { let (__mbt_ch_216, __mbt_spn_216) = utf16::cursor_step(__mbt_s_216, __mbt_sp_216); __mbt_sp_216 = __mbt_spn_216; let ch = __mbt_ch_216;
     h = hash_mix(h, ch.to_int().to_int64())
   } }
   h
@@ -276,11 +278,11 @@ pub fn Tester::frames(self : Tester, n : Int, ms? : Double) -> Array[Int64] {
 /// When a real host's run drew its first frame (its log's first DRAWHASH line's time), if it says.
 fn run_first_frame(run : String) -> Option[Double] {
   for line in run.split("\n") {
-    match mbt_compat::str_find(line, "DRAWHASH ") {
+    match utf16::find(line, "DRAWHASH ") {
       Some(i) => {
-        let parts = mbt_compat::arr_map(mbt_compat::str_exact_view(line, start=i + 9).split(" "), fn(p) { p })
+        let parts = collections::arr_map(utf16::exact_view(line, start=i + 9).split(" "), fn(p) { p })
         if parts.length() >= 2 {
-          match (match mbt_compat::mbt_json_parse(parts[1]) { Ok(v) => Some(v), Err(_) => None }) {
+          match (match codec::parse_json(parts[1]) { Ok(v) => Some(v), Err(_) => None }) {
             Some(.Number(d, _)) => return Some(d)
             _ => ()
           }
@@ -309,7 +311,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
   let scripts : Array[String] = []
   let sent_before = self.fake.scripts_sent.length()
   let num = fn(s : String) -> Option[Double] {
-    match (match mbt_compat::mbt_json_parse(s) { Ok(v) => Some(v), Err(_) => None }) {
+    match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Number(d, _)) => Some(d)
       _ => Option::None
     }
@@ -317,28 +319,28 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
   for v in log.split("\n") {
     let line = v
     // what the host gave between two frames, handed on at its place (inputrec.pion)
-    if mbt_compat::str_find(line, "ENV ") is Some(_) {
+    if utf16::find(line, "ENV ") is Some(_) {
       replay_env(self.fake, line)
       continue
     }
-    if mbt_compat::str_find(line, "INPUT ") is Some(_) {
+    if utf16::find(line, "INPUT ") is Some(_) {
       replay_input(self.fake, line)
       fed = true
       continue
     }
-    match mbt_compat::str_find(line, "VIEWSCRIPT ") {
+    match utf16::find(line, "VIEWSCRIPT ") {
       Some(i) => {
-        scripts.push(mbt_compat::str_exact_view(line, start=i + 11))
+        scripts.push(utf16::exact_view(line, start=i + 11))
         continue
       }
       None => ()
     }
     // what the host said of its views, said again at its place (hostcall.pion: view_say); before its first frame, said
     // already (Tester::new's `run`)
-    match mbt_compat::str_find(line, "VIEWSAID ") {
+    match utf16::find(line, "VIEWSAID ") {
       Some(i) => {
         if framed {
-          self.view_said(mbt_compat::str_exact_view(line, start=i + 9)) |> ignore
+          self.view_said(utf16::exact_view(line, start=i + 9)) |> ignore
         }
         continue
       }
@@ -371,9 +373,9 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     }
     // how late the host said the frame before was, said again for the frame it said it in (hostcall.pion's
     // h_frame_late): the next drawn
-    match mbt_compat::str_find(line, "LATE ") {
+    match utf16::find(line, "LATE ") {
       Some(i) =>
-      match num(mbt_compat::str_exact_view(line, start=i + 5)) {
+      match num(utf16::exact_view(line, start=i + 5)) {
         Some(late) => {
           self.fake.late = late
           self.fake.late_after = self.fake.time
@@ -384,9 +386,9 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
       }
       None => ()
     }
-    guard mbt_compat::str_find(line, "DRAWHASH ") is Some(i) else { continue }
+    guard utf16::find(line, "DRAWHASH ") is Some(i) else { continue }
     framed = true
-    let parts = mbt_compat::arr_map(mbt_compat::str_exact_view(line, start=i + 9).split(" "), fn(p) { p })
+    let parts = collections::arr_map(utf16::exact_view(line, start=i + 9).split(" "), fn(p) { p })
     guard parts.length() >= 6 else { continue }
     guard (num(parts[0]), num(parts[1]), num(parts[2]), num(parts[3]), num(parts[4]))
     is (Some(n), Some(t), Some(w), Some(h), Some(scale)) else {
@@ -408,11 +410,11 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     // the scripts sent by now: the run's and this one's, the same in the same order
     let ours = self.fake.scripts_sent
     let k = ours.length() - sent_before
-    if k != scripts.length() || mbt_compat::int_until((0), k).iter().any(fn(j) { ours[sent_before + j] != scripts[j] }) {
+    if k != scripts.length() || collections::int_until((0), k).iter().any(fn(j) { ours[sent_before + j] != scripts[j] }) {
       out.push((
         n.to_int(),
         "VIEWSCRIPT " + scripts.join(", "),
-        "VIEWSCRIPT " + ({ let __mbt_sl_57 = ours; mbt_compat::arr_iter(mbt_compat::array_slice_clamp(__mbt_sl_57, sent_before, __mbt_sl_57.length())) }).collect().join(", "),
+        "VIEWSCRIPT " + ({ let __mbt_sl_57 = ours; collections::arr_iter(collections::array_slice_clamp(__mbt_sl_57, sent_before, __mbt_sl_57.length())) }).collect().join(", "),
       ))
     }
   }

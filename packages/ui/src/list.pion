@@ -1,6 +1,6 @@
 import "dmath"
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -506,12 +506,12 @@ pub fn Ctx::list(self : Ctx, key : String, count : Int, est : Double, row : (Int
         stint: self.stint,
         layer: self.layer_cur,
         causes: Option::None,
-        sizes: mbt_compat::ordered_map_new(),
+        sizes: collections::ordered_map_new(),
         sizes_end: -1.0,
         from_end: false,
         put_at: -1.0,
-        shown_h: mbt_compat::ordered_map_new(),
-        shown_lead: mbt_compat::ordered_map_new(),
+        shown_h: collections::ordered_map_new(),
+        shown_lead: collections::ordered_map_new(),
         sizes_mover: Mover::new(),
       }
       self.lists.set(id, s)
@@ -583,7 +583,7 @@ pub fn Ctx::list(self : Ctx, key : String, count : Int, est : Double, row : (Int
       // way)
       let comes = match (st.causes, seen) {
         (Some(c), Some(was)) if !physical_equal(was, c.keys) => {
-          let was = mbt_compat::ordered_set_from_array(was)
+          let was = collections::ordered_set_from_array(was)
           arr_any(c.keys, fn(k) { !was.contains(k) && c.by.get(k) is Some((Comes(_), _)) })
         }
         _ => false
@@ -633,7 +633,7 @@ fn Ctx::build_row(self : Ctx, li : Int, st : ListState, k : Int) -> Int {
   let row = st.row
   // (what its content reads of its rows' way: Ctx::row_way)
   let laid_by = rows_laid_by.v
-  rows_laid_by.v = mbt_compat::opt_map(st.causes, fn(c) { (c, k) })
+  rows_laid_by.v = collections::opt_map(st.causes, fn(c) { (c, k) })
   self.with_parent(r, fn() { self.scope_(k, fn() { row(k) }) })
   rows_laid_by.v = laid_by
   self.id_seed = saved_seed

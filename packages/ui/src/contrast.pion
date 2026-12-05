@@ -1,5 +1,6 @@
 import "dmath"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "paint"
 import "signals"
 import "view"
@@ -30,9 +31,9 @@ struct InstOwners {
   cell : Array[(Double, Double)]
   tree : Array[Option[view::NodeId]]
   mut tree_painting : Option[view::NodeId]
-  tree_words : mbt_compat::OrderedMap[view::NodeId, String]
+  tree_words : collections::OrderedMap[view::NodeId, String]
   mark : Array[Int]
-  own_colours : mbt_compat::OrderedSet[Int]
+  own_colours : collections::OrderedSet[Int]
 }
 
 ///|
@@ -160,8 +161,8 @@ fn Ctx::by_said(self : Ctx, by : InstBy) -> String {
     InstBy::Old(o) if o < self.count => self.words_over_words(o)
     InstBy::Node(_) => {
       let t = self.by_text(by).replace("\n", " ")
-      if mbt_compat::utf16_len(t) > 40 {
-        mbt_compat::str_unsafe_substring(t, start=0, end=40) + "…"
+      if utf16::len(t) > 40 {
+        utf16::substr(t, start=0, end=40) + "…"
       } else {
         t
       }
@@ -229,7 +230,7 @@ fn inst_owners_raised(tops : Array[(Int, Int)], count : Int) -> Unit {
   let was = inst_owners.painting
   let was_tree = inst_owners.tree_painting
   let mut to = tops[0].0
-  for o in mbt_compat::arr_concat(moved, raised) {
+  for o in collections::arr_concat(moved, raised) {
     inst_owners.painting = o.0
     inst_owners.tree_painting = o.2
     inst_owned(to)
@@ -341,7 +342,7 @@ fn Rgb::hex(self : Rgb) -> String {
   let two = fn(v : Double) {
     let n = (dmin(dmax(v, 0.0), 1.0) * 255.0).round().to_int()
     let s = n.to_string(radix=16)
-    if mbt_compat::utf16_len(s) < 2 {
+    if utf16::len(s) < 2 {
       "0" + s
     } else {
       s
@@ -494,7 +495,7 @@ fn contrast_min(a : Double, b : Double) -> Double {
 
 ///|
 fn contrast_smoothstep(e0 : Double, e1 : Double, x : Double) -> Double {
-  let t = mbt_compat::double_clamp(((x - e0) / (e1 - e0)), min=0.0, max=1.0)
+  let t = collections::double_clamp(((x - e0) / (e1 - e0)), min=0.0, max=1.0)
   t * t * (3.0 - 2.0 * t)
 }
 
@@ -512,7 +513,7 @@ fn liquid_glass_ground(bg : Rgb, tint : Rgb, col_a : Double, vis_a : Double, sat
   let tint_y = 0.2126 * tint.r + 0.7152 * tint.g + 0.0722 * tint.b
   let is_dark = tint_y < 0.35
   let base_dens = 0.404 + (col_a - 0.404) * contrast_smoothstep(0.405, 0.46, col_a)
-  let extra = mbt_compat::double_clamp(((base_dens - 0.404) / (1.0 - 0.404)), min=0.0, max=1.0)
+  let extra = collections::double_clamp(((base_dens - 0.404) / (1.0 - 0.404)), min=0.0, max=1.0)
   let overlay_knee = contrast_smoothstep(0.09, 0.16, extra)
   let (em_r, em_g, em_b, trans, lift, chroma_gain, proj_mix) = if is_dark {
     let dark_bump = 3.5 *
@@ -541,8 +542,8 @@ fn liquid_glass_ground(bg : Rgb, tint : Rgb, col_a : Double, vis_a : Double, sat
     let pm = 0.25 + (0.48 - 0.25) * contrast_smoothstep(0.0, 0.18, extra)
     (er, eg, eb, tr, lf, cg, pm)
   }
-  let trans_lum = mbt_compat::double_clamp((y * (1.0 + lift * (1.0 - y))), min=0.0, max=1.0)
-  let lt = mbt_compat::double_clamp((trans_lum * trans), min=0.0, max=1.0)
+  let trans_lum = collections::double_clamp((y * (1.0 + lift * (1.0 - y))), min=0.0, max=1.0)
+  let lt = collections::double_clamp((trans_lum * trans), min=0.0, max=1.0)
   let (base_lum, knee_scale) = if is_dark {
     let kt = trans_lum * 2.0
     let kt2 = kt * kt
@@ -566,7 +567,7 @@ fn liquid_glass_ground(bg : Rgb, tint : Rgb, col_a : Double, vis_a : Double, sat
   let raw_g = em_g + base_lum + (bg.g - y) * cs
   let raw_b = em_b + base_lum + (bg.b - y) * cs
   let em_y = 0.2126 * em_r + 0.7152 * em_g + 0.0722 * em_b
-  let lum_r = mbt_compat::double_clamp((em_y + base_lum), min=0.001, max=0.999)
+  let lum_r = collections::double_clamp((em_y + base_lum), min=0.001, max=0.999)
   let dr = raw_r - lum_r
   let dg = raw_g - lum_r
   let db = raw_b - lum_r
@@ -574,13 +575,13 @@ fn liquid_glass_ground(bg : Rgb, tint : Rgb, col_a : Double, vis_a : Double, sat
   if dr > 0.0001 { s = contrast_min(s, (1.0 - lum_r) / dr) } else if dr < -0.0001 { s = contrast_min(s, lum_r / -dr) }
   if dg > 0.0001 { s = contrast_min(s, (1.0 - lum_r) / dg) } else if dg < -0.0001 { s = contrast_min(s, lum_r / -dg) }
   if db > 0.0001 { s = contrast_min(s, (1.0 - lum_r) / db) } else if db < -0.0001 { s = contrast_min(s, lum_r / -db) }
-  let sc = mbt_compat::double_clamp(s, min=0.0, max=1.0)
-  let pr = mbt_compat::double_clamp((lum_r + dr * sc), min=0.0, max=1.0)
-  let pg = mbt_compat::double_clamp((lum_r + dg * sc), min=0.0, max=1.0)
-  let pb = mbt_compat::double_clamp((lum_r + db * sc), min=0.0, max=1.0)
-  let cl_r = mbt_compat::double_clamp(raw_r, min=0.0, max=1.0)
-  let cl_g = mbt_compat::double_clamp(raw_g, min=0.0, max=1.0)
-  let cl_b = mbt_compat::double_clamp(raw_b, min=0.0, max=1.0)
+  let sc = collections::double_clamp(s, min=0.0, max=1.0)
+  let pr = collections::double_clamp((lum_r + dr * sc), min=0.0, max=1.0)
+  let pg = collections::double_clamp((lum_r + dg * sc), min=0.0, max=1.0)
+  let pb = collections::double_clamp((lum_r + db * sc), min=0.0, max=1.0)
+  let cl_r = collections::double_clamp(raw_r, min=0.0, max=1.0)
+  let cl_g = collections::double_clamp(raw_g, min=0.0, max=1.0)
+  let cl_b = collections::double_clamp(raw_b, min=0.0, max=1.0)
   let glass : Rgb = Rgb::{
     r: cl_r + (pr - cl_r) * proj_mix,
     g: cl_g + (pg - cl_g) * proj_mix,
@@ -946,7 +947,7 @@ fn Ctx::contrast_where(self : Ctx, i : Int) -> String {
     }
     let w = words_in(q)
     if w != "" {
-      let w = if mbt_compat::utf16_len(w) > 16 { mbt_compat::str_unsafe_substring(w, start=0, end=16) + "…" } else { w }
+      let w = if utf16::len(w) > 16 { utf16::substr(w, start=0, end=16) + "…" } else { w }
       return at + " by \"" + w.replace("\n", " ") + "\""
     }
     q = self.nodes[q].parent
@@ -968,7 +969,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   { let __mbt_sit_821 = (inst_owners.own_colours).iter(); while true { match (__mbt_sit_821.next)() { Some(n) => {
     pictures.insert(n)
   }, None => break } } }
-  let disabled : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+  let disabled : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   for s in self.sems {
     if s.disabled {
       disabled.insert(s.node)
@@ -977,10 +978,10 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   let holding = self.holding()
   // each node's words at their faintest letter, a line's or an icon's pieces at their strongest: (ratio, what is said
   // where it is under the least)
-  let lines : mbt_compat::OrderedMap[Int, (Double, String)] = mbt_compat::ordered_map_new()
+  let lines : collections::OrderedMap[Int, (Double, String)] = collections::ordered_map_new()
   let order : Array[Int] = []
   let out : Array[String] = []
-  let seen : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+  let seen : collections::OrderedSet[String] = collections::ordered_set_from_array([])
   let say = fn(s : String) {
     if !seen.contains(s) {
       seen.insert(s)
@@ -990,7 +991,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   // (what a node of the window's tree draws, by node and by what it is checked as, each its own whatever else the node
   // draws: its words at their faintest letter, as an old view's are (their size and weight the tree's words',
   // view_host.pion); its shapes at their strongest piece, as an old view's icon or line)
-  let tree_lines : mbt_compat::OrderedMap[(view::NodeId, Int), (Double, String)] = mbt_compat::ordered_map_new_pair()
+  let tree_lines : collections::OrderedMap[(view::NodeId, Int), (Double, String)] = collections::ordered_map_new_pair()
   let tree_order : Array[(view::NodeId, Int)] = []
   // Collect both tree_off and tree_pictured in a single tree.said_order() pass.
   let tree_off : Array[view::NodeId] = []
@@ -1097,7 +1098,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
             last_pic_val
           } else {
             let v = match view_app.v {
-              Some(tree) => mbt_compat::opt_map(tree.drawn_of(id), fn(d) { d.picture is Some(_) }).unwrap_or(false)
+              Some(tree) => collections::opt_map(tree.drawn_of(id), fn(d) { d.picture is Some(_) }).unwrap_or(false)
               Option::None => false
             }
             last_pic_at = id.at
@@ -1125,7 +1126,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
         let shown = Rgb::laid(ground, ink, a[b + 11])
         // (a cut through to a ground under it, or that ground's own colour; words are never that)
         if !is_words &&
-        (same_rgb(shown, ground) || (a[b + 11] >= 0.999 && mbt_compat::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
+        (same_rgb(shown, ground) || (a[b + 11] >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
           continue
         }
         let r = contrast_of(shown, ground)
@@ -1228,7 +1229,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       let shown = Rgb::laid(ground, ink, a[b + 11])
       // (a cut through to a ground under it, or that ground's own colour; words are never that)
       if !is_words &&
-      (same_rgb(shown, ground) || (a[b + 11] >= 0.999 && mbt_compat::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
+      (same_rgb(shown, ground) || (a[b + 11] >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
         continue
       }
       let r = contrast_of(shown, ground)
@@ -1241,7 +1242,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       }
       let said = if r < least - 0.005 {
         let what = if is_words {
-          let text = if mbt_compat::utf16_len(n.text) > 24 { mbt_compat::str_unsafe_substring(n.text, start=0, end=24) + "…" } else { n.text }
+          let text = if utf16::len(n.text) > 24 { utf16::substr(n.text, start=0, end=24) + "…" } else { n.text }
           "words \"\{text.replace("\n", " ")}\" \{n.font_size.to_string()}/\{n.weight}"
         } else if kind == 11.0 && n.fw <= icon_most && n.fh <= icon_most {
           "icon"
@@ -1275,7 +1276,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       match self.ground_under_indexed(k, x, py, ground_idx, gpos, true) {
         Some((ground, beneath)) if !self.covered_after_indexed(x, py, InstBy::Old(o), ground_idx, after_start) => {
           let shown = Rgb::laid(ground, ink, o2)
-          let cut = o2 >= 0.999 && mbt_compat::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) })
+          let cut = o2 >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) })
           if !cut && !same_rgb(shown, ground) {
             let r = contrast_of(shown, ground)
             match seen {

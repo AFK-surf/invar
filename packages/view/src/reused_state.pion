@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What the parts of a page's list's block keep of the key it shows (View::scrolls_window's `reused`): a reused block is
@@ -22,9 +22,9 @@ import "signals"
 // mbt-attr: #warnings("-unused_field")
 
 struct ReusedSlot {
-  scrolls : mbt_compat::OrderedMap[Int, (View, Scroll)]
-  bools : mbt_compat::OrderedMap[Int, (View, Array[(signals::Signal[Bool], Bool)])]
-  on_reused : mbt_compat::OrderedMap[Int, (View, Array[() -> Unit])]
+  scrolls : collections::OrderedMap[Int, (View, Scroll)]
+  bools : collections::OrderedMap[Int, (View, Array[(signals::Signal[Bool], Bool)])]
+  on_reused : collections::OrderedMap[Int, (View, Array[() -> Unit])]
   mut kept_x : (String) -> Option[Double]
   mut kept_bool : (String) -> Option[Bool]
   kept_keys : () -> Int
@@ -40,26 +40,26 @@ struct ReusedSlot {
 /// What a page's list keeps of its keys' blocks' parts (ReusedSlot), by key: how far each that scrolls was, each switch
 /// not at its default, by path; and the keys in the order last kept.
 struct ReusedKept[K] {
-  xs : mbt_compat::OrderedMap[K, mbt_compat::OrderedMap[String, Double]]
-  bools : mbt_compat::OrderedMap[K, mbt_compat::OrderedMap[String, Bool]]
+  xs : collections::OrderedMap[K, collections::OrderedMap[String, Double]]
+  bools : collections::OrderedMap[K, collections::OrderedMap[String, Bool]]
   order : Array[K]
 }
 
 ///|
-fn ReusedKept::new[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey]() -> ReusedKept[K] {
-  ReusedKept::{ xs: mbt_compat::ordered_map_new(), bools: mbt_compat::ordered_map_new(), order: [] }
+fn ReusedKept::new[K : collections::Hash + Eq + collections::MapKey]() -> ReusedKept[K] {
+  ReusedKept::{ xs: collections::ordered_map_new(), bools: collections::ordered_map_new(), order: [] }
 }
 
 ///|
 /// What `k`'s block's parts kept: kept, or nothing kept of `k` where none keeps anything not as made.
-fn ReusedKept::keep[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ReusedKept[K], k : K, xs : mbt_compat::OrderedMap[String, Double], bools : mbt_compat::OrderedMap[String, Bool]) -> Unit {
+fn ReusedKept::keep[K : collections::Hash + Eq + collections::MapKey](self : ReusedKept[K], k : K, xs : collections::OrderedMap[String, Double], bools : collections::OrderedMap[String, Bool]) -> Unit {
   let had = self.xs.contains(k)
   if xs.is_empty() && bools.is_empty() {
     if had {
       self.xs.remove(k)
       self.bools.remove(k)
-      match mbt_compat::arr_search(self.order, k) {
-        Option::Some(i) => mbt_compat::arr_remove(self.order, i) |> ignore
+      match collections::arr_search(self.order, k) {
+        Option::Some(i) => collections::arr_remove(self.order, i) |> ignore
         Option::None => ()
       }
     }
@@ -69,15 +69,15 @@ fn ReusedKept::keep[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : Re
   self.bools.set(k, bools)
   // (the last kept last: one kept again goes after the others, those kept longest ago let go first)
   if had {
-    match mbt_compat::arr_search(self.order, k) {
-      Option::Some(i) => mbt_compat::arr_remove(self.order, i) |> ignore
+    match collections::arr_search(self.order, k) {
+      Option::Some(i) => collections::arr_remove(self.order, i) |> ignore
       Option::None => ()
     }
   }
   self.order.push(k)
   if !had {
     if self.order.length() > reused_kept_most {
-      let first = mbt_compat::arr_remove(self.order, 0)
+      let first = collections::arr_remove(self.order, 0)
       self.xs.remove(first)
       self.bools.remove(first)
     }
@@ -85,17 +85,17 @@ fn ReusedKept::keep[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : Re
 }
 
 ///|
-fn ReusedKept::x_of[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ReusedKept[K], k : K, path : String) -> Option[Double] {
+fn ReusedKept::x_of[K : collections::Hash + Eq + collections::MapKey](self : ReusedKept[K], k : K, path : String) -> Option[Double] {
   match self.xs.get(k) {
-    Some(m) => mbt_compat::ordered_map_get_mapkey(m, path)
+    Some(m) => collections::ordered_map_get_mapkey(m, path)
     Option::None => Option::None
   }
 }
 
 ///|
-fn ReusedKept::bool_of[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ReusedKept[K], k : K, path : String) -> Option[Bool] {
+fn ReusedKept::bool_of[K : collections::Hash + Eq + collections::MapKey](self : ReusedKept[K], k : K, path : String) -> Option[Bool] {
   match self.bools.get(k) {
-    Some(m) => mbt_compat::ordered_map_get_mapkey(m, path)
+    Some(m) => collections::ordered_map_get_mapkey(m, path)
     Option::None => Option::None
   }
 }
@@ -111,9 +111,9 @@ fn ReusedKept::length[K](self : ReusedKept[K]) -> Int {
 /// kept of its key now read through `x`, `b`: what they keep known by it from now, let go with it.
 fn Tree::reused_made(self : Tree, v : View, x : (String) -> Option[Double], b : (String) -> Option[Bool], kept_keys : () -> Int) -> Unit {
   let rs : ReusedSlot = ReusedSlot::{
-    scrolls: mbt_compat::ordered_map_new(),
-    bools: mbt_compat::ordered_map_new(),
-    on_reused: mbt_compat::ordered_map_new(),
+    scrolls: collections::ordered_map_new(),
+    bools: collections::ordered_map_new(),
+    on_reused: collections::ordered_map_new(),
     kept_x: x,
     kept_bool: b,
     kept_keys: kept_keys,
@@ -124,7 +124,7 @@ fn Tree::reused_made(self : Tree, v : View, x : (String) -> Option[Double], b : 
   // track reused_slots membership and invalidate cached reused_root ancestors
   self.reused_slot_mark(at, true)
   v.owns(fn() {
-    if mbt_compat::ordered_map_get_mapkey(self.reused_slots, at) is Some(r) && physical_equal(r, rs) {
+    if collections::ordered_map_get_mapkey(self.reused_slots, at) is Some(r) && physical_equal(r, rs) {
       self.reused_slots.remove(at)
       self.reused_slot_mark(at, false)
     }
@@ -145,14 +145,14 @@ fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
     if r < 0 {
       return Option::None
     }
-    return match mbt_compat::ordered_map_get_mapkey(self.reused_slots, r) {
+    return match collections::ordered_map_get_mapkey(self.reused_slots, r) {
       Some(rs) => Some((r, rs))
       Option::None => Option::None
     }
   }
   let slots = aux.is_reused_slot
   if at < slots.length() && slots[at] {
-    match mbt_compat::ordered_map_get_mapkey(self.reused_slots, at) {
+    match collections::ordered_map_get_mapkey(self.reused_slots, at) {
       Some(rs) => {
         ensure_reused_slot(aux.reused_root_seen, aux.reused_root_val, aux.reused_epoch_val, at)
         { aux.reused_root_seen[at] = ep }
@@ -181,7 +181,7 @@ fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
     if found < 0 {
       return Option::None
     }
-    return match mbt_compat::ordered_map_get_mapkey(self.reused_slots, found) {
+    return match collections::ordered_map_get_mapkey(self.reused_slots, found) {
       Some(rs) => Some((found, rs))
       Option::None => Option::None
     }
@@ -198,12 +198,12 @@ fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
       found = aux.reused_root_val[i]
       found_ep = aux.reused_epoch_val[i]
       if found >= 0 {
-        found_rs = mbt_compat::ordered_map_get_mapkey(self.reused_slots, found)
+        found_rs = collections::ordered_map_get_mapkey(self.reused_slots, found)
       }
       break
     }
     if i < slots.length() && slots[i] {
-      match mbt_compat::ordered_map_get_mapkey(self.reused_slots, i) {
+      match collections::ordered_map_get_mapkey(self.reused_slots, i) {
         Some(rs) => {
           found = i
           found_ep = rs.epoch + 1
@@ -259,7 +259,7 @@ fn Tree::reused_path(self : Tree, root : Int, at : Int) -> String {
   while i != root && i >= 0 && i < self.nodes.length() {
     let p = self.nodes[i].parent
     guard p >= 0 else { break }
-    steps.push(mbt_compat::arr_search(self.nodes[p].kids(), i).unwrap_or(-1))
+    steps.push(collections::arr_search(self.nodes[p].kids(), i).unwrap_or(-1))
     i = p
   }
   let b = StringBuilder()
@@ -276,9 +276,9 @@ fn Tree::reused_path(self : Tree, root : Int, at : Int) -> String {
 /// What its parts keep now, by path, as the block it is of (node `root`) leaves the key it shows (put by, let go, or
 /// taken for another): how far each that scrolls is (stopped there: nothing goes on by itself in a block out of sight),
 /// those scrolled past half a point; each switch not at its default.
-fn ReusedSlot::taken(self : ReusedSlot, tree : Tree, root : Int) -> (mbt_compat::OrderedMap[String, Double], mbt_compat::OrderedMap[String, Bool]) {
-  let xs : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
-  let bools : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+fn ReusedSlot::taken(self : ReusedSlot, tree : Tree, root : Int) -> (collections::OrderedMap[String, Double], collections::OrderedMap[String, Bool]) {
+  let xs : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+  let bools : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for e in self.scrolls.to_array() {
     let (at, __mbt_tup_18) = e; let (v, s) = __mbt_tup_18
     guard v.alive() else { continue }
@@ -361,7 +361,7 @@ fn Tree::reused_scroll(self : Tree, v : View, s : Scroll) -> Unit {
   let gen = v.gen
   rs.scrolls.set(at, (v, s))
   v.owns(fn() {
-    if mbt_compat::ordered_map_get_mapkey(rs.scrolls, at) is Option::Some((w, _)) && w.gen == gen {
+    if collections::ordered_map_get_mapkey(rs.scrolls, at) is Option::Some((w, _)) && w.gen == gen {
       rs.scrolls.remove(at)
     }
   })
@@ -386,13 +386,13 @@ pub fn View::reused_bool(self : View, default? : Bool) -> signals::Signal[Bool] 
   }
   let at = self.at
   let gen = self.gen
-  let mine = match mbt_compat::ordered_map_get_mapkey(rs.bools, at) {
+  let mine = match collections::ordered_map_get_mapkey(rs.bools, at) {
     Option::Some((w, xs)) if w.gen == gen => xs
     _ => {
       let xs = []
       rs.bools.set(at, (self, xs))
       self.owns(fn() {
-        if mbt_compat::ordered_map_get_mapkey(rs.bools, at) is Option::Some((w, _)) && w.gen == gen {
+        if collections::ordered_map_get_mapkey(rs.bools, at) is Option::Some((w, _)) && w.gen == gen {
           rs.bools.remove(at)
         }
       })
@@ -415,12 +415,12 @@ pub fn View::on_reused(self : View, f : () -> Unit) -> Unit {
   guard self.alive() && tree.reused_root(self.at) is Some((_, rs)) else { return }
   let at = self.at
   let gen = self.gen
-  match mbt_compat::ordered_map_get_mapkey(rs.on_reused, at) {
+  match collections::ordered_map_get_mapkey(rs.on_reused, at) {
     Option::Some((w, fs)) if w.gen == gen => fs.push(f)
     _ => {
       rs.on_reused.set(at, (self, [f]))
       self.owns(fn() {
-        if mbt_compat::ordered_map_get_mapkey(rs.on_reused, at) is Option::Some((w, _)) && w.gen == gen {
+        if collections::ordered_map_get_mapkey(rs.on_reused, at) is Option::Some((w, _)) && w.gen == gen {
           rs.on_reused.remove(at)
         }
       })

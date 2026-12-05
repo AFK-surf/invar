@@ -1,6 +1,6 @@
 import "dmath"
 import "flex"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Motion as data, not commands: a motion is said once, as it starts (or anew when its target
@@ -281,7 +281,7 @@ fn clock_moment_said(at : Double) -> Unit {
     i = i + 1
   }
   if i == clock_moments.length() || clock_moments[i] != at {
-    mbt_compat::arr_insert(clock_moments, i, at)
+    collections::arr_insert(clock_moments, i, at)
   }
 }
 
@@ -365,7 +365,7 @@ pub fn Ctx::cycle(self : Ctx, period : Double, resident? : Bool, loc~ : String =
 /// (Ctx::cycle).
 
 pub fn Ctx::loop_at(self : Ctx, length : Double, ends : Array[Double], loc~ : String = "") -> Double {
-  if !mbt_compat::arr_iter(self.cycles).any(fn(c) { c.1.to_string() == loc.to_string() }) {
+  if !collections::arr_iter(self.cycles).any(fn(c) { c.1.to_string() == loc.to_string() }) {
     self.cycles.push((length, loc))
   }
   if length <= 0.0 {
@@ -390,7 +390,7 @@ pub fn Ctx::loop_at(self : Ctx, length : Double, ends : Array[Double], loc~ : St
 fn Ctx::motion_owed(self : Ctx) -> Bool {
   let mut owed = false
   self.motion_unstarted = false
-  mbt_compat::arr_retain(self.movers, fn(e) {
+  collections::arr_retain(self.movers, fn(e) {
     let r = e.m.rest_at(self.clock, self.frame_no)
     if r > self.clock {
       owed = true
@@ -648,7 +648,7 @@ fn Ctx::tick_said(self : Ctx, cycle : Bool, period : Double, loc : String, node?
 ///|
 fn Ctx::tick_add(self : Ctx, cycle : Bool, period : Double, loc : String) -> Unit {
   let into = if cycle { self.cycles } else { self.periodic }
-  if !mbt_compat::arr_iter(into).any(fn(c) { c.1.to_string() == loc.to_string() }) {
+  if !collections::arr_iter(into).any(fn(c) { c.1.to_string() == loc.to_string() }) {
     into.push((period, loc))
   }
 }

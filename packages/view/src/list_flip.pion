@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 
 // FLIP quiet-change classification and HoldRoomFade helpers for `View::scrolls_window`.
 // Pure `Int`-keyed helpers extracted from `list_window.mbt` to avoid generic monomorphization bloat.
@@ -21,14 +21,14 @@ enum FlipQuietKind {
 /// Returns `QuietDelta` only when an active FLIP way is running (`active_ends > at && !answering`)
 /// and the entire contiguous visible span `was[first_vis ..= last_vis]` is preserved verbatim and
 /// contiguously in `ks`. Any mutation inside the visible span returns `QuietReset`.
-fn classify_flip_quiet(active_ends : Double, at : Double, answering : Bool, showing : mbt_compat::OrderedMap[Int, Bool], was : Array[Int], ks : Array[Int]) -> FlipQuietKind {
+fn classify_flip_quiet(active_ends : Double, at : Double, answering : Bool, showing : collections::OrderedMap[Int, Bool], was : Array[Int], ks : Array[Int]) -> FlipQuietKind {
   if active_ends <= at || answering {
     return .QuietReset
   }
   let mut first_vis = -1
   let mut last_vis = -1
   for i, k in was {
-    if mbt_compat::ordered_map_contains_mapkey(showing, k) {
+    if collections::ordered_map_contains_mapkey(showing, k) {
       if first_vis < 0 {
         first_vis = i
       }
@@ -40,7 +40,7 @@ fn classify_flip_quiet(active_ends : Double, at : Double, answering : Bool, show
   }
   let span_len = last_vis - first_vis + 1
   guard ks.length() >= span_len else { return .QuietReset }
-  match mbt_compat::arr_search(ks, was[first_vis]) {
+  match collections::arr_search(ks, was[first_vis]) {
     Option::Some(start) if start + span_len <= ks.length() => {
       for j in 0..<span_len {
         if ks[start + j] != was[first_vis + j] {
@@ -55,8 +55,8 @@ fn classify_flip_quiet(active_ends : Double, at : Double, answering : Bool, show
 
 ///|
 /// Builds a hash set of list keys in O(N) for FLIP diff checks.
-fn flip_key_set(ks : Array[Int]) -> mbt_compat::OrderedMap[Int, Unit] {
-  let m : mbt_compat::OrderedMap[Int, Unit] = mbt_compat::ordered_map_new_cap(ks.length())
+fn flip_key_set(ks : Array[Int]) -> collections::OrderedMap[Int, Unit] {
+  let m : collections::OrderedMap[Int, Unit] = collections::ordered_map_new_cap(ks.length())
   for k in ks {
     m.set(k, ())
   }
@@ -71,20 +71,20 @@ fn flip_steady_left(was : Array[Int], ks : Array[Int]) -> Bool {
     return false
   }
   let ks_set = flip_key_set(ks)
-  if !mbt_compat::arr_iter(was).any(fn(k) { !mbt_compat::ordered_map_contains_mapkey(ks_set, k) }) {
+  if !collections::arr_iter(was).any(fn(k) { !collections::ordered_map_contains_mapkey(ks_set, k) }) {
     return false
   }
   let was_set = flip_key_set(was)
-  !mbt_compat::arr_iter(ks).any(fn(k) { !mbt_compat::ordered_map_contains_mapkey(was_set, k) })
+  !collections::arr_iter(ks).any(fn(k) { !collections::ordered_map_contains_mapkey(was_set, k) })
 }
 
 ///|
 /// Whether the relative order of keys present in both `was` and `ks` changed, in O(N) using prebuilt key sets.
-fn flip_order_changed(was : Array[Int], ks : Array[Int], was_set : mbt_compat::OrderedMap[Int, Unit], ks_set : mbt_compat::OrderedMap[Int, Unit]) -> Bool {
+fn flip_order_changed(was : Array[Int], ks : Array[Int], was_set : collections::OrderedMap[Int, Unit], ks_set : collections::OrderedMap[Int, Unit]) -> Bool {
   if physical_equal(was, ks) {
     return false
   }
-  mbt_compat::arr_filter(was, fn(k) { mbt_compat::ordered_map_contains_mapkey(ks_set, k) }) != mbt_compat::arr_filter(ks, fn(k) { mbt_compat::ordered_map_contains_mapkey(was_set, k) })
+  collections::arr_filter(was, fn(k) { collections::ordered_map_contains_mapkey(ks_set, k) }) != collections::arr_filter(ks, fn(k) { collections::ordered_map_contains_mapkey(was_set, k) })
 }
 
 ///|
@@ -95,10 +95,10 @@ fn flip_tail_added(base_was : Array[Int], ks : Array[Int]) -> Array[Int] {
   }
   let was_set = flip_key_set(base_was)
   let mut kept = ks.length()
-  while kept > 0 && !mbt_compat::ordered_map_contains_mapkey(was_set, ks[kept - 1]) {
+  while kept > 0 && !collections::ordered_map_contains_mapkey(was_set, ks[kept - 1]) {
     kept = kept - 1
   }
-  ({ let __mbt_sl_6 = ks; mbt_compat::array_slice_clamp(__mbt_sl_6, kept, __mbt_sl_6.length()) })
+  ({ let __mbt_sl_6 = ks; collections::array_slice_clamp(__mbt_sl_6, kept, __mbt_sl_6.length()) })
 }
 
 ///|
@@ -109,13 +109,13 @@ fn flip_tail_removed(was : Array[Int], ks : Array[Int]) -> Array[Int] {
   }
   let was_set = flip_key_set(was)
   let mut kept_step = ks.length()
-  while kept_step > 0 && !mbt_compat::ordered_map_contains_mapkey(was_set, ks[kept_step - 1]) {
+  while kept_step > 0 && !collections::ordered_map_contains_mapkey(was_set, ks[kept_step - 1]) {
     kept_step = kept_step - 1
   }
   let at_end = if kept_step > 0 {
     let l = ks[kept_step - 1]
-    let i = mbt_compat::arr_search(was, l).unwrap_or(was.length() - 1)
-    ({ let __mbt_sl_7 = was; mbt_compat::array_slice_clamp(__mbt_sl_7, i + 1, __mbt_sl_7.length()) })
+    let i = collections::arr_search(was, l).unwrap_or(was.length() - 1)
+    ({ let __mbt_sl_7 = was; collections::array_slice_clamp(__mbt_sl_7, i + 1, __mbt_sl_7.length()) })
   } else {
     was
   }
@@ -123,7 +123,7 @@ fn flip_tail_removed(was : Array[Int], ks : Array[Int]) -> Array[Int] {
     return []
   }
   let ks_set = flip_key_set(ks)
-  mbt_compat::arr_filter(at_end, fn(k) { !mbt_compat::ordered_map_contains_mapkey(ks_set, k) })
+  collections::arr_filter(at_end, fn(k) { !collections::ordered_map_contains_mapkey(ks_set, k) })
 }
 
 ///|

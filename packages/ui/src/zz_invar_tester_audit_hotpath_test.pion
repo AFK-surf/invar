@@ -4,7 +4,6 @@
 // 3. Tester::audit() exact line-for-line parity with standalone audit calls (including facts=true vs facts=false)
 // 4. with_tree_nodes_then_ground_drawn parity with separate ground_drawn=false and ground_drawn=true passes
 
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -330,9 +329,9 @@ test "clip_cuts_below cached DFS matches clip_cuts_below_scan across clips, laye
 
 test "Tree::holds zero-closure fast path matches Tree::holds_in_order including dead and out-of-range ids" {
   let show_child = signals::signal(true)
-  let outer_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
-  let inner_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
-  let sib_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let outer_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let inner_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let sib_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(a : view::View) {
       outer_id.v = Some(a.id())
@@ -372,8 +371,8 @@ test "Tree::holds zero-closure fast path matches Tree::holds_in_order including 
 
 test "Tree::holds preserves logical parent containment during active shared-element flight and keeps contrast exemptions" {
   let show_fly = signals::signal(false)
-  let parent_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
-  let flying_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let parent_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let flying_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.ground(view::Live::Is(0xFFFFFFFFL))
     // `page` is the root-level layer (flight lift host); `holder` is a nested logical parent beneath it.

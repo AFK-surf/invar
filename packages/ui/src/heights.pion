@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // One height for what is pressed side by side (Tester::height_faults), measured on the frame just built as the corner
 // and the spacing rules are (corners.pion, gaps.pion): the controls a box lays out in one row, each taking presses and
@@ -73,7 +73,7 @@ fn Ctx::height_faults(self : Ctx) -> Array[String] {
   let out : Array[String] = []
   let (whole, layer) = self.shown_whole()
   // (the controls each box lays out, in its flow: none laid aside, a layer, a portal or one placed)
-  let rows : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
+  let rows : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
   let order : Array[Int] = []
   for k in 0..<self.count {
     let ch = self.nodes[k]
@@ -100,7 +100,7 @@ fn Ctx::height_faults(self : Ctx) -> Array[String] {
     for x in 0..<row.length() {
       let a = self.nodes[row[x]]
       // (those of its line: their middles within half the shorter's height of each other)
-      let line = mbt_compat::arr_filter(row, fn(o) {
+      let line = collections::arr_filter(row, fn(o) {
         let b = self.nodes[o]
         (a.y + a.fh / 2.0 - (b.y + b.fh / 2.0)).abs() < dmin(a.fh, b.fh) / 2.0
       })
@@ -112,14 +112,14 @@ fn Ctx::height_faults(self : Ctx) -> Array[String] {
       let mut usual = a.fh
       for o in line {
         let h = self.nodes[o].fh
-        let here = mbt_compat::arr_filter(line, fn(q) { (self.nodes[q].fh - h).abs() <= height_slack }).length()
+        let here = collections::arr_filter(line, fn(q) { (self.nodes[q].fh - h).abs() <= height_slack }).length()
         if here > most || (here == most && h > usual) {
           most = here
           usual = h
         }
       }
       if (a.fh - usual).abs() > height_slack {
-        let other = mbt_compat::arr_iter(line).find_first(fn(q) { (self.nodes[q].fh - usual).abs() <= height_slack })
+        let other = collections::arr_iter(line).find_first(fn(q) { (self.nodes[q].fh - usual).abs() <= height_slack })
         let beside = match other {
           Some(q) => " beside " + self.named(q)
           None => ""

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // What a frame drew, said one line for each thing drawn in the order it is drawn, the same however the frame was put
 // together (built whole, painted, drawn by the window's tree alone, of its looks): for a frame of one build to be
@@ -34,7 +35,7 @@ pub fn Tester::frame_export(self : Tester) -> Array[String] {
     let n = (v * 255.0).round().to_int()
     let n = if n < 0 { 0 } else if n > 255 { 255 } else { n }
     let d = "0123456789abcdef"
-    mbt_compat::utf16_slice(d, n / 16, n / 16 + 1) + mbt_compat::utf16_slice(d, n % 16, n % 16 + 1)
+    utf16::slice(d, n / 16, n / 16 + 1) + utf16::slice(d, n % 16, n % 16 + 1)
   }
   let kind_of = fn(k : Double) -> String {
     match k.to_int() {
@@ -122,7 +123,7 @@ pub fn Tester::probe_at(self : Tester, x : Double, y : Double) -> String {
   self.move_to(x, y)
   self.frame()
   let after = self.frame_export()
-  let counted : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let counted : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for l in before {
     counted.set(l, counted.get(l).unwrap_or(0) + 1)
   }
@@ -134,7 +135,7 @@ pub fn Tester::probe_at(self : Tester, x : Double, y : Double) -> String {
     }
   }
   let gone : Array[String] = []
-  { let __mbt_mit_134 = mbt_compat::ordered_map_iter_lazy(counted); while true { match (__mbt_mit_134.next)() { Some((l, n)) => {
+  { let __mbt_mit_134 = collections::ordered_map_iter_lazy(counted); while true { match (__mbt_mit_134.next)() { Some((l, n)) => {
     for _ in 0..<n {
       gone.push("-" + l)
     }
@@ -148,13 +149,13 @@ pub fn Tester::probe_at(self : Tester, x : Double, y : Double) -> String {
     if !s.hidden && s.actions.length() > 0 && x >= rx && x < rx + rw && y >= ry && y < ry + rh && s.depth > depth {
       depth = s.depth
 
-      let words = mbt_compat::arr_map(mbt_compat::arr_filter(self
+      let words = collections::arr_map(collections::arr_filter(self
         .words(), fn(w) { w.1 >= rx - 0.5 && w.2 >= ry - 0.5 && w.1 + w.3 <= rx + rw + 0.5 && w.2 + w.4 <= ry + rh + 0.5 }), fn(w) { w.0 })
 
       target = "\{(s.role).to_string()} \"" + (if s.label != "" { s.label } else { words.join(" ") }) + "\""
     }
   }
-  "target=\{target} cursor=\{(self.cursor()).to_string()}\n" + (mbt_compat::arr_concat(gone, came)).join("\n")
+  "target=\{target} cursor=\{(self.cursor()).to_string()}\n" + (collections::arr_concat(gone, came)).join("\n")
 }
 
 ///|
@@ -164,7 +165,7 @@ pub fn Tester::focus_said(self : Tester) -> String {
     Some(s) => {
       let (rx, ry, rw, rh) = s.rect
 
-      let words = mbt_compat::arr_map(mbt_compat::arr_filter(self
+      let words = collections::arr_map(collections::arr_filter(self
         .words(), fn(w) { w.1 >= rx - 0.5 && w.2 >= ry - 0.5 && w.1 + w.3 <= rx + rw + 0.5 && w.2 + w.4 <= ry + rh + 0.5 }), fn(w) { w.0 })
 
       let half = fn(v : Double) { (v * 2.0).round() / 2.0 }

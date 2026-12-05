@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What an answer tells is no cause of a way (a way sets out only for a
@@ -39,7 +39,7 @@ fn Tree::answer_holds(self : Tree, at : Int) -> Bool {
   let tid = self.phys_id
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
-    if mbt_compat::arr_iter(answer_held.v).any(fn(e) { e.0 == tid && e.1 == i }) {
+    if collections::arr_iter(answer_held.v).any(fn(e) { e.0 == tid && e.1 == i }) {
       return true
     }
     i = self.nodes[i].parent
@@ -75,8 +75,8 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
   // too, held till the change is told whole, Tree::at_cause; a list's block given another key, woken, its parts told as
   // they wake and as they are read anew. What is outside it is the change's as ever: an event in it makes its way)
   match within {
-    Some(v) if cause_open.v > 0 && !mbt_compat::arr_iter(answer_held.v).any(fn(e) { e.0 == v.tree.phys_id && e.1 == v.at }) =>
-    answer_held.v = mbt_compat::arr_concat(answer_held.v, [(v.tree.phys_id, v.at)])
+    Some(v) if cause_open.v > 0 && !collections::arr_iter(answer_held.v).any(fn(e) { e.0 == v.tree.phys_id && e.1 == v.at }) =>
+    answer_held.v = collections::arr_concat(answer_held.v, [(v.tree.phys_id, v.at)])
     _ => ()
   }
   // (in a batch of its own: what its writes mark is settled here before anything runs it as a change of its own, which
@@ -97,7 +97,7 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
       answer_marked.v.clear()
       let trees : Array[Tree] = []
       for d in due {
-        if !mbt_compat::arr_iter(trees).any(fn(t) { physical_equal(t, d.0) }) {
+        if !collections::arr_iter(trees).any(fn(t) { physical_equal(t, d.0) }) {
           trees.push(d.0)
         }
       }

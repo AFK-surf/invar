@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // Per-Tree bitsets mirroring `Tree::inputs_in` and `Tree::inputs_at` for O(1) membership and O(depth) ancestor
 // deduplication without changing `Tree`'s C struct layout, plus zero-allocation direct-flex-child lookup for
@@ -65,7 +65,7 @@ fn Tree::inputs_aux_clear(self : Tree) -> Unit {
     }
   }
   if found >= 0 {
-    let (_, aux) = mbt_compat::arr_remove(arr, found)
+    let (_, aux) = collections::arr_remove(arr, found)
     aux.in_bits.clear()
     aux.at_bits.clear()
     tree_inputs_auxs.v = (if arr.is_empty() { [] } else { arr.copy() })

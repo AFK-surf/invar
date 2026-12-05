@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // The hand's change to a list is followed apart from layout's other reads. That lets a small scroll which keeps the
@@ -67,7 +67,7 @@ fn Ctx::list_hand_follow(self : Ctx, id : Int, st : ListState, at : Double) -> U
 
 ///|
 fn list_hand_forget() -> Unit {
-  { let __mbt_mit_72 = mbt_compat::ordered_map_iter_lazy(list_hand_watches); while true { match (__mbt_mit_72.next)() { Some((_, w)) => {
+  { let __mbt_mit_72 = collections::ordered_map_iter_lazy(list_hand_watches); while true { match (__mbt_mit_72.next)() { Some((_, w)) => {
     w.stop()
   }, None => break } } }
   list_hand_watches.clear()
@@ -81,7 +81,7 @@ fn list_hand_forget() -> Unit {
 ///|
 fn Ctx::list_hand_end(self : Ctx) -> Unit {
   let gone : Array[Int] = []
-  { let __mbt_mit_86 = mbt_compat::ordered_map_iter_lazy(list_hand_watches); while true { match (__mbt_mit_86.next)() { Some((id, _)) => {
+  { let __mbt_mit_86 = collections::ordered_map_iter_lazy(list_hand_watches); while true { match (__mbt_mit_86.next)() { Some((id, _)) => {
     match self.lists.get(id) {
       Some(st) if st.laid == self.frame_no => ()
       _ => gone.push(id)
@@ -124,7 +124,7 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
     return blocked
   }
   let mut id = 0
-  { let __mbt_mit_129 = mbt_compat::ordered_map_iter_lazy(list_hand_dirty); while true { match (__mbt_mit_129.next)() { Some((k, _)) => {
+  { let __mbt_mit_129 = collections::ordered_map_iter_lazy(list_hand_dirty); while true { match (__mbt_mit_129.next)() { Some((k, _)) => {
     id = k
   }, None => break } } }
   let st = match self.lists.get(id) {
@@ -159,7 +159,7 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
   }
   // Do not move a row with layout-dependent side effects, an editor or a nested coordinate system. An editor outside
   // these rows stays in place and need not force their layout.
-  let stops : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let stops : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let mut r = list.first
   while r >= 0 {
     let row = self.nodes[r]
@@ -194,7 +194,7 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
   }
   if !stops.is_empty() {
     let said : Array[String] = []
-    { let __mbt_mit_199 = mbt_compat::ordered_map_iter_lazy(stops); while true { match (__mbt_mit_199.next)() { Some((k, _)) => {
+    { let __mbt_mit_199 = collections::ordered_map_iter_lazy(stops); while true { match (__mbt_mit_199.next)() { Some((k, _)) => {
       said.push(k)
     }, None => break } } }
     return said.join(",")
@@ -252,7 +252,7 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
   st.on_pixels_by = y - want
   st.left = (st.anchor, st.anchor_off, st.pending, st.at_end, st.glide)
   // (its rows kept as they are, moved: what the frame kept, Tester::rows_kept)
-  let parts = mbt_compat::arr_filter(nodes_run.kept_at, fn(k) { k.1 < 0 })
+  let parts = collections::arr_filter(nodes_run.kept_at, fn(k) { k.1 < 0 })
   nodes_run.kept_at.clear()
   nodes_run.kept_at.extend(parts)
   r = list.first

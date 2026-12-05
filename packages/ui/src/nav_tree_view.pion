@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "view"
 
 // A stack of pages for a window that is the tree alone (run_tree): every page made once as nodes (nav_view's `made`),
@@ -22,5 +22,5 @@ pub fn nav_tree_view[P](v : view::View, nav : Nav[P], kind : (P) -> String, make
   let transition = match transition { Some(v) => v, None => NavTransition::layered() }
   let tab_moves_slot = tab_moves_slot.unwrap_or(true)
 
-  nav_view(v, nav, fn(_, _) { }, bg=bg, edge=edge, ready?=ready, most=most, made=fn(p) { Some((kind(p), make)) }, keeps_made=keeps_made, keeps_left?=mbt_compat::opt_map(keeps_left, fn(key) { fn(p) { mbt_compat::opt_map(key(p), fn(id) { (id, kind(p)) }) } }), transition=transition, tab_moves_slot=tab_moves_slot)
+  nav_view(v, nav, fn(_, _) { }, bg=bg, edge=edge, ready?=ready, most=most, made=fn(p) { Some((kind(p), make)) }, keeps_made=keeps_made, keeps_left?=collections::opt_map(keeps_left, fn(key) { fn(p) { collections::opt_map(key(p), fn(id) { (id, kind(p)) }) } }), transition=transition, tab_moves_slot=tab_moves_slot)
 }

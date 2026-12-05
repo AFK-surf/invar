@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 
 // Invar extension for `packages/view`: what keeps the hit test and the paint's per-node questions from walking up the
@@ -133,11 +132,11 @@ fn Tree::hot_marks_counted(self : Tree) -> (Int, Int) {
 // the thunk empties before it calls (so nothing is kept past the call, and a call nested inside one fills its own).
 // The offset is one number along its column's way (ScrollOff), so reading it makes no pair either.
 // kept across runs: filled and emptied around each read
-let scroll_off_slot_f : mbt_compat::Ref[(Double) -> Double] = mbt_compat::ref_new(fn(_) { 0.0 })
+let scroll_off_slot_f : signals::Ref[(Double) -> Double] = signals::ref_new(fn(_) { 0.0 })
 
 ///|
 // kept across runs: filled before each read
-let scroll_off_slot_t : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+let scroll_off_slot_t : signals::Ref[Double] = signals::ref_new(0.0)
 
 ///|
 fn scroll_off_none(_t : Double) -> Double {
@@ -240,7 +239,7 @@ fn Tree::point_outside_bounds(self : Tree, at : Int, n : Node, x : Double, y : D
 /// Each walk finding what takes a point walked as it was before it passed over anything for it (Tree::each_drawn_found):
 /// what tests set to show the walk that passes over finds the same.
 // kept across runs: false but while a test compares the two
-let hit_walk_whole : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let hit_walk_whole : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 /// The scene as Tree::each_drawn_scaled goes through it for what finds what takes the point (x, y): what holds nothing

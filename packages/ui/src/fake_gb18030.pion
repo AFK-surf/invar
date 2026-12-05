@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 
 // GB18030 decoded by the Tester's fake host (fake_host.pion: @hostapi.decode_charset), as a system's tables decode it
 // (Android's, Apple's, Windows', a browser's TextDecoder): a test's program asks no system. Made by Python's codec
@@ -81,7 +81,7 @@ fn gb18030_decode(data : Bytes) -> String {
     }
     if b >= 0x40 && b <= 0xFE && b != 0x7F {
       let row = gb_rows[a - 0x81]
-      out.write_char(mbt_compat::utf16_code_unit_at(row, if b < 0x7F { b - 0x40 } else { b - 0x41 }).to_int().unsafe_to_char())
+      out.write_char(utf16::code_unit_at(row, if b < 0x7F { b - 0x40 } else { b - 0x41 }).to_int().unsafe_to_char())
       i += 2
     } else {
       out.write_char('\u{FFFD}')

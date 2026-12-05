@@ -1,6 +1,6 @@
 // Regression tests for fused scan_shape_flags (bidi/joining) and streaming merge_non_joining_clusters.
 
-import "mbt_compat"
+import "utf16"
 import "text"
 
 fn int_arr_eq(a : Array[Int], b : Array[Int]) -> Bool {
@@ -72,12 +72,12 @@ test "scan_shape_flags bidi/joining flags and segmented non-joining grapheme pat
   for cp in [0x10D00, 0x10D20, 0x10D3F, 0x11000, 0x11100, 0x111FF] {
     let s = cp.unsafe_to_char().to_string()
     debug_assert(joining(s, 0), "expected joining for SMP U+\{cp}")
-    debug_assert(may_be_joining_cu(mbt_compat::utf16_code_unit_at(s, 0).to_int()), "may_be_joining_cu missed SMP U+\{cp}")
+    debug_assert(may_be_joining_cu(utf16::code_unit_at(s, 0).to_int()), "may_be_joining_cu missed SMP U+\{cp}")
   }
   for cp in [0x10800, 0x10C00, 0x1E800, 0x1EE00] {
     let s = cp.unsafe_to_char().to_string()
     debug_assert(text::bidi_mixed(s + "a") is Some(_), "expected bidi_mixed for SMP U+\{cp}")
-    debug_assert(may_be_bidi_cu(mbt_compat::utf16_code_unit_at(s, 0).to_int()), "may_be_bidi_cu missed SMP U+\{cp}")
+    debug_assert(may_be_bidi_cu(utf16::code_unit_at(s, 0).to_int()), "may_be_bidi_cu missed SMP U+\{cp}")
   }
   // 3. Emoji/accent/symbol messages clear bidi and joining flags while RTL/Arabic/Indic/ZWJ set them.
   let emoji_msg = "\u{5B8C}\u{6210}\u{4EFB}\u{52A1} \u{2705} \u{4E0B}\u{4E00}\u{6B65} \u{2192} \u{5EF6}\u{8FDF} \u{2264} 16ms \u{1F389} \u{72B6}\u{6001} \u{1F4CA} \u{6307}\u{6807} \u{1F44D}\u{1F3FD} caf\u{00E9} e\u{0301} line1\r\nline2"
@@ -153,9 +153,9 @@ test "merge_non_joining_clusters matches full-grapheme reference on split cluste
     let has_cjk_flags = !all_cjk && out_cjk.length() == m && m > 0
     let key_for = fn(sub : String, is_c : Bool) -> Int {
       let mut h = if is_c { 9000 } else { 1000 }
-      let sn = mbt_compat::utf16_len(sub)
+      let sn = utf16::len(sub)
       for k in 0..<sn {
-        h = h * 31 + mbt_compat::utf16_code_unit_at(sub, k).to_int()
+        h = h * 31 + utf16::code_unit_at(sub, k).to_int()
       }
       h
     }
@@ -169,7 +169,7 @@ test "merge_non_joining_clusters matches full-grapheme reference on split cluste
     let cu : Array[Int] = []
     let cjk_flags : Array[Bool] = []
     let gb = if m > 1 { Some(text::graphemes(text_s)) } else { Option::None }
-    let boundary = FixedArray::make(mbt_compat::utf16_len(text_s) + 1, m <= 1)
+    let boundary = FixedArray::make(utf16::len(text_s) + 1, m <= 1)
     match gb {
       Some(g) => {
         for b in g {
@@ -225,9 +225,9 @@ test "merge_non_joining_clusters matches full-grapheme reference on split cluste
     let has_cjk_flags = !all_cjk && out_cjk.length() == m && m > 0
     let key_for = fn(sub : String, is_c : Bool) -> Int {
       let mut h = if is_c { 9000 } else { 1000 }
-      let sn = mbt_compat::utf16_len(sub)
+      let sn = utf16::len(sub)
       for k in 0..<sn {
-        h = h * 31 + mbt_compat::utf16_code_unit_at(sub, k).to_int()
+        h = h * 31 + utf16::code_unit_at(sub, k).to_int()
       }
       h
     }

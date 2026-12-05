@@ -1,5 +1,6 @@
 import "halt"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "view"
 
 // Words over words: while something moves, no frame shows one node's words drawn over another's, both seen. Whatever
@@ -30,7 +31,7 @@ import "view"
 struct WordsOver {
   mut held : Bool
   mut file : String
-  mut pairs : mbt_compat::OrderedSet[String]
+  mut pairs : collections::OrderedSet[String]
   mut frames : Array[WordsOverAt]
 }
 
@@ -75,7 +76,7 @@ pub fn words_over_closing_expected(pairs : Array[(String, String, String)]) -> U
 
 ///|
 fn words_over_expected_closing(file : String, under : String, over : String, leaving : Bool) -> Bool {
-  leaving && mbt_compat::arr_iter(words_over_closing_pairs).any(fn(p) { p == (file, under, over) })
+  leaving && collections::arr_iter(words_over_closing_pairs).any(fn(p) { p == (file, under, over) })
 }
 
 ///|
@@ -95,8 +96,8 @@ fn words_over_begin(loc : String, held : Bool) -> Unit {
   words_over.held = held
   words_over.pairs.clear()
   words_over.frames.clear()
-  words_over.file = match mbt_compat::str_find(loc, ":") {
-    Some(i) => mbt_compat::str_unsafe_substring(loc, start=0, end=i)
+  words_over.file = match utf16::find(loc, ":") {
+    Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
   }
   inst_owners.track = true
@@ -116,8 +117,8 @@ fn Ctx::words_over_words(self : Ctx, i : Int) -> String {
     }
   }
   let t = t.replace("\n", " ")
-  if mbt_compat::utf16_len(t) > 40 {
-    mbt_compat::str_unsafe_substring(t, start=0, end=40) + "…"
+  if utf16::len(t) > 40 {
+    utf16::substr(t, start=0, end=40) + "…"
   } else {
     t
   }
@@ -166,7 +167,7 @@ fn Ctx::words_over_leaving_layer(self : Ctx, under : InstBy, over : InstBy) -> B
   match (view_app.v, tree_of(over)) {
     (Some(tree), Some(top)) => {
       let above = tree.stack_of(top)
-      let below = mbt_compat::opt_map_or(tree_of(under), -1, fn(id) { tree.stack_of(id) })
+      let below = collections::opt_map_or(tree_of(under), -1, fn(id) { tree.stack_of(id) })
       tree.leaving(top) && above >= 0 && above > below
     }
     _ => false
@@ -184,8 +185,8 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
   let ls : Array[Int] = []
   // (who drew it, contrast.pion's inst_by: each known here by a number of its own, an old view's node by its index, a
   // node of the window's tree's by one below them)
-  let tree_nodes : mbt_compat::OrderedMap[view::NodeId, Int] = mbt_compat::ordered_map_new()
-  let who : mbt_compat::OrderedMap[Int, InstBy] = mbt_compat::ordered_map_new()
+  let tree_nodes : collections::OrderedMap[view::NodeId, Int] = collections::ordered_map_new()
+  let who : collections::OrderedMap[Int, InstBy] = collections::ordered_map_new()
   // (active foreground optical lens scope, kind == 8: clips child glyphs to its drawn rounded SDF and scales their alpha)
   let mut lens_hdr = -1
   let mut lens_end = -1
@@ -276,8 +277,8 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
   }
   // (glyphs met through a grid of cells, not each with each)
   let cell = 24.0
-  let grid : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
-  let pairs : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+  let grid : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
+  let pairs : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   for q in 0..<ks.length() {
     let (x0, y0, x1, y1) = rs[q]
     for gx in (x0 / cell).to_int()..=(x1 / cell).to_int() {
@@ -362,7 +363,7 @@ fn Tester::hold_words_over(self : Tester) -> Unit {
     let bar = words_over_bars.get(words_over.file).unwrap_or(0)
     motion_known_said("words_over", words_over.file, words_over.pairs.length(), bar, pair)
     if self.motion == MotionJudged::Count {
-      mbt_compat::mbt_println(("MOTION words_over \{words_over.file}: \{pair} at (\{x.round().to_string()}, \{y.round().to_string()}) at \{self.fake.time.to_string()} (under: \{under_made}; over: \{over_made}) (the Tester made at \{looks_made_at.v})").to_string())
+      halt::println(("MOTION words_over \{words_over.file}: \{pair} at (\{x.round().to_string()}, \{y.round().to_string()}) at \{self.fake.time.to_string()} (under: \{under_made}; over: \{over_made}) (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if words_over.pairs.length() > bar {
@@ -396,7 +397,7 @@ fn Ctx::words_over_made(self : Ctx, by : InstBy) -> String {
     InstBy::Old(i) => {
       let m = self.sizes_steady_made(i)
       // (" (…)" said bare)
-      if mbt_compat::utf16_len(m) > 3 { mbt_compat::str_unsafe_substring(m, start=2, end=mbt_compat::utf16_len(m) - 1) } else { "old view" }
+      if utf16::len(m) > 3 { utf16::substr(m, start=2, end=utf16::len(m) - 1) } else { "old view" }
     }
     .Nobody => ""
   }
@@ -409,6 +410,6 @@ fn Ctx::words_over_made(self : Ctx, by : InstBy) -> String {
 pub fn Tester::words_over_now(self : Tester) -> Array[String] {
   self.reads_own()
   ignore(self)
-  mbt_compat::arr_map(g()
+  collections::arr_map(g()
     .words_over_details(), fn(f) { "「\{f.0}」 under 「\{f.1}」 at (\{f.2.round().to_string()}, \{f.3.round().to_string()})" })
 }

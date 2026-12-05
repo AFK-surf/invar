@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "signals"
 
 // What a node lends what it holds (View::lends): a value of a kind (a Lent), found by any node under it however late
 // it is made (shown by a structure's binding long after what made the lender returned), from itself up (View::lent):
@@ -134,8 +134,8 @@ pub fn View::shown_across(self : View, but? : View) -> Option[(Double, Double)] 
   let (left, top, w0, h0) = self.rect()
   let right = left + w0
   let foot = top + h0
-  let lo = mbt_compat::ref_new(1.0e9)
-  let hi = mbt_compat::ref_new(-1.0e9)
+  let lo = signals::ref_new(1.0e9)
+  let hi = signals::ref_new(-1.0e9)
   let __mbt_cap_5_but = but; let __mbt_cap_5_foot = foot; let __mbt_cap_5_hi = hi; let __mbt_cap_5_left = left; let __mbt_cap_5_lo = lo; let __mbt_cap_5_right = right; let __mbt_cap_5_self = self; let __mbt_cap_5_top = top; ()
 
   // (it laid out nowhere, or what holds it: nothing of it shows)
@@ -211,7 +211,7 @@ pub fn Scroll::shown_by(self : Scroll) -> Option[View] {
 pub fn View::shown_nowhere(self : View) -> Bool {
   !self.alive() || !self.tree.held_from_root(self.at) || self.tree.out_at(self.at)
 }
-fn __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but : Option[View], __mbt_cap_5_foot : Double, __mbt_cap_5_hi : mbt_compat::Ref[Double], __mbt_cap_5_left : Double, __mbt_cap_5_lo : mbt_compat::Ref[Double], __mbt_cap_5_right : Double, __mbt_cap_5_self : View, __mbt_cap_5_top : Double, at : Int) -> Unit {
+fn __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but : Option[View], __mbt_cap_5_foot : Double, __mbt_cap_5_hi : signals::Ref[Double], __mbt_cap_5_left : Double, __mbt_cap_5_lo : signals::Ref[Double], __mbt_cap_5_right : Double, __mbt_cap_5_self : View, __mbt_cap_5_top : Double, at : Int) -> Unit {
   let v = __mbt_cap_5_self.tree.handle(at)
   let n = __mbt_cap_5_self.tree.nodes[at]
   if !n.live || n.out || n.look.alpha <= 0.0 {

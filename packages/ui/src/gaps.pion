@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // the app's spacing rules, measured on the frame just built (Tester::gap_faults), as the corner rule is (corners.pion):
 // where things stand apart from each other and from the edges of what holds them. Each fault a line saying its rule,
@@ -397,15 +397,15 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       b.y + b.fh <= a.y + a.fh + gap_slack &&
       (b.fw >= a.fw * gap_spans || b.fh >= a.fh * gap_spans)
     }
-    let lit = mbt_compat::arr_filter(lit, fn(o) {
+    let lit = collections::arr_filter(lit, fn(o) {
       dmin(self.nodes[o].fw, self.nodes[o].fh) >= gap_lit_least &&
-      !mbt_compat::arr_iter(lit).any(fn(i) { i != o && layer[i] == layer[o] && holds(o, i) })
+      !collections::arr_iter(lit).any(fn(i) { i != o && layer[i] == layer[o] && holds(o, i) })
     })
     // (the parts of one control: what lights up in a ground that is theirs alone, as large as they are with its few in
     // round them, a segmented choice's options in its track: one thing, its parts edge to edge on purpose, what is
     // chosen shown by its thumb)
-    let ground_of : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
-    let parts : mbt_compat::OrderedMap[Int, (Double, Double, Double, Double)] = mbt_compat::ordered_map_new()
+    let ground_of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+    let parts : collections::OrderedMap[Int, (Double, Double, Double, Double)] = collections::ordered_map_new()
     for i in lit {
       let mut q = self.nodes[i].parent
       while q >= 0 && layer[q] == layer[i] && !self.nodes[q].grounded() {
@@ -453,7 +453,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
     // pointer: one lit at a time)
     // (nor one whose ground is the hand's now: the pointer resting on it, a frame drawn with a hand on it, a picture's
     // hover, lights it as it would any of them, one at a time)
-    let kept = mbt_compat::arr_filter(lit, fn(i) {
+    let kept = collections::arr_filter(lit, fn(i) {
       let id = self.nodes[i].id
       self.nodes[i].grounded() && !self.hand_chooses.contains(id) && (self.lit_every || !self.hand_at(id))
     })
@@ -541,7 +541,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
   // grounded one round it
   // (the rounded grounds laid as layers under boxes of their size: rule 4's containers, rules 5, 7 and 8's grounds)
   let laid = self.layer_grounds()
-  let held : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
+  let held : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
   for i in 0..<n {
     let c = self.nodes[i]
     if !whole[i] || !(c.gap_content() || self.tree_draws(i)) || self.in_picture(i, pictures) {
@@ -568,7 +568,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       q = a.parent
     }
   }
-  { let __mbt_mit_574 = mbt_compat::ordered_map_iter_lazy(held); while true { match (__mbt_mit_574.next)() { Some(entry) => {
+  { let __mbt_mit_574 = collections::ordered_map_iter_lazy(held); while true { match (__mbt_mit_574.next)() { Some(entry) => {
     let (gi, kids) = entry
     let gb = self.nodes[gi]
     if !whole[gi] {
@@ -845,7 +845,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
     !(sx0 < sx1 && sx0 - gb.x < gb.fw / 4.0 && gb.x + gb.fw - sx1 < gb.fw / 4.0)
     // (when a top bar reserves trailing room for the window's own inset controls (`Tree::kept_away`),
     // check horizontal symmetry against the remaining width left of `kx`)
-    let away_even = match mbt_compat::opt_bind(view_tree(), fn(tr) { tr.kept_away() }) {
+    let away_even = match collections::opt_bind(view_tree(), fn(tr) { tr.kept_away() }) {
       Some((kx, ky, _kw, kh)) if gb.y <= ky + kh && gb.y + gb.fh >= ky && gb.x + gb.fw > kx => {
         let away_r = gb.x + gb.fw - kx
         ((r - away_r) - l).abs() <= 2.0 * gap_slack ||
@@ -878,7 +878,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
   // page's head and its cards, a sheet's rows), stand on the same left and right edges as the most of them (no two
   // alike: the widest's); one a little off them (more than the layout's rounding, less than a step of the scale) juts
   // out or falls short
-  let groups : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
+  let groups : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
   // (a box grounded by a layer of its size under it, a card drawn so, is grounded as one with its own: by that ground)
   let ground_of = fn(k : Int) -> Option[Int] {
     if self.nodes[k].grounded() {
@@ -916,7 +916,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       Option::None => groups.set(on, [k])
     }
   }
-  { let __mbt_mit_922 = mbt_compat::ordered_map_iter_lazy(groups); while true { match (__mbt_mit_922.next)() { Some(entry) => {
+  { let __mbt_mit_922 = collections::ordered_map_iter_lazy(groups); while true { match (__mbt_mit_922.next)() { Some(entry) => {
     let (on, all) = entry
     // (what one of them holds is laid by it, not beside it: only the outermost)
     let within = fn(i : Int, o : Int) {
@@ -926,7 +926,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       }
       q == o
     }
-    let outer = mbt_compat::arr_filter(all, fn(k) {
+    let outer = collections::arr_filter(all, fn(k) {
       for j in 0..<all.length() {
         let o = all[j]
         if o != k && within(k, o) {
@@ -948,7 +948,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
         widest = dmax(widest, self.nodes[k].fw)
       }
     }
-    let blocks = mbt_compat::arr_filter(outer, fn(k) { !band(k) && self.nodes[k].fw >= widest - 2.0 * gap_align_step })
+    let blocks = collections::arr_filter(outer, fn(k) { !band(k) && self.nodes[k].fw >= widest - 2.0 * gap_align_step })
     if blocks.length() < 2 {
       continue
     }
@@ -960,7 +960,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       let mut best = at(blocks[0])
       let mut most = 0
       for k in blocks {
-        let here = mbt_compat::arr_filter(blocks, fn(o) { (at(o) - at(k)).abs() <= gap_slack }).length()
+        let here = collections::arr_filter(blocks, fn(o) { (at(o) - at(k)).abs() <= gap_slack }).length()
         if here > most {
           most = here
           best = at(k)
@@ -994,7 +994,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
     // shown as it is: wider than tall, no ground with no hand on it (a block of its own, a code's, stands the
     // ladder's inset in), not a capsule; by the nearest box with a ground round it, in its layer, as wide as most of
     // it)
-    let rows : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
+    let rows : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
     for i in 0..<n {
       let b = self.nodes[i]
       if !whole[i] ||
@@ -1059,7 +1059,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       }
       most
     }
-    { let __mbt_mit_1065 = mbt_compat::ordered_map_iter_lazy(rows); while true { match (__mbt_mit_1065.next)() { Some(entry) => {
+    { let __mbt_mit_1065 = collections::ordered_map_iter_lazy(rows); while true { match (__mbt_mit_1065.next)() { Some(entry) => {
       let (q, list) = entry
       let a = self.nodes[q]
       let seam_over = piece_by(q, true) is Some(_)
@@ -1108,7 +1108,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
     // 8. what else stands in a box with such rows (a section's heading and words, a control under them) stands as far
     // in as the rows' words: the rows' grounds are the rows shown under the hand, their words where the box's words
     // stand
-    { let __mbt_mit_1114 = mbt_compat::ordered_map_iter_lazy(rows); while true { match (__mbt_mit_1114.next)() { Some(entry) => {
+    { let __mbt_mit_1114 = collections::ordered_map_iter_lazy(rows); while true { match (__mbt_mit_1114.next)() { Some(entry) => {
       let (q, list) = entry
       let a = self.nodes[q]
       // A page or a pane can have rows too, but its other content follows the page's own layout, not the rows'. This
@@ -1119,7 +1119,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       }
       // Its rows are the ones inset from both sides by the list-card reach. A rounded pane may hold a narrower list
       // beside its own rail; those rows do not set the alignment of the pane's other contents.
-      let list = mbt_compat::arr_filter(list, fn(i) {
+      let list = collections::arr_filter(list, fn(i) {
         let row = self.nodes[i]
         let reach = self.lit_reach_in(ground, i)
         (row.x - a.x - reach).abs() <= gap_slack && (a.x + a.fw - row.x - row.fw - reach).abs() <= gap_slack
@@ -1231,8 +1231,8 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
       (b.x, b.y, b.x + b.fw, b.y + b.fh)
     }
     let lit : Array[Int] = []
-    let chooses_set : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
-    let hand_set : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+    let chooses_set : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
+    let hand_set : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
     for i in start..<n {
       let b = self.nodes[i]
       if !whole[i] || b.kind != kind_box || b.fw <= 0.0 || b.fh <= 0.0 || !(b.grounded() || b.radius > 0.0) {
@@ -1263,12 +1263,12 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
       b.y + b.fh <= a.y + a.fh + gap_slack &&
       (b.fw >= a.fw * gap_spans || b.fh >= a.fh * gap_spans)
     }
-    let lit = mbt_compat::arr_filter(lit, fn(o) {
+    let lit = collections::arr_filter(lit, fn(o) {
       dmin(self.nodes[o].fw, self.nodes[o].fh) >= gap_lit_least &&
-      !mbt_compat::arr_iter(lit).any(fn(i) { i != o && layer[i] == layer[o] && holds(o, i) })
+      !collections::arr_iter(lit).any(fn(i) { i != o && layer[i] == layer[o] && holds(o, i) })
     })
-    let ground_of : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
-    let parts : mbt_compat::OrderedMap[Int, (Double, Double, Double, Double)] = mbt_compat::ordered_map_new()
+    let ground_of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+    let parts : collections::OrderedMap[Int, (Double, Double, Double, Double)] = collections::ordered_map_new()
     for i in lit {
       let mut q = self.nodes[i].parent
       while q >= start && layer[q] == layer[i] && !self.nodes[q].grounded() {
@@ -1316,7 +1316,7 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
       dmin(b.fw, b.fh) >= gap_lit_least &&
       !chooses_set.contains(i) &&
       (self.lit_every || !hand_set.contains(i)) {
-        if !mbt_compat::arr_iter(lit).any(fn(ch) { ch != i && layer[ch] == layer[i] && holds(i, ch) }) {
+        if !collections::arr_iter(lit).any(fn(ch) { ch != i && layer[ch] == layer[i] && holds(i, ch) }) {
           kept.push(i)
         }
       }
@@ -1348,7 +1348,7 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
       all_rows.push(i)
     }
     for k in kept {
-      if !all_rows.contains(k) && mbt_compat::arr_iter(lit).any(fn(i) { holder(k, i) >= start && like(k, i) }) {
+      if !all_rows.contains(k) && collections::arr_iter(lit).any(fn(i) { holder(k, i) >= start && like(k, i) }) {
         all_rows.push(k)
       }
     }
@@ -1447,7 +1447,7 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
       let across = if column { n.fw } else { n.fh }
       "\{n.kind}/\{n.grounded()}/\{n.bg}/\{n.radius.to_string()}/\{n.border_w.to_string()}/\{across.round().to_string()}"
     }
-    let kinds : mbt_compat::OrderedMap[String, Array[(Int, Int, Double)]] = mbt_compat::ordered_map_new()
+    let kinds : collections::OrderedMap[String, Array[(Int, Int, Double)]] = collections::ordered_map_new()
     for g in gaps {
       let (a, b, _) = g
       let ka = kind_of(a)
@@ -1458,7 +1458,7 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
         }
       }
     }
-    { let __mbt_mit_1464 = mbt_compat::ordered_map_iter_lazy(kinds); while true { match (__mbt_mit_1464.next)() { Some(entry) => {
+    { let __mbt_mit_1464 = collections::ordered_map_iter_lazy(kinds); while true { match (__mbt_mit_1464.next)() { Some(entry) => {
       let (_, list) = entry
       if list.length() < 2 {
         continue
@@ -1467,7 +1467,7 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
       let mut most = 0
       let mut usual = list[0].2
       for g in list {
-        let here = mbt_compat::arr_filter(list, fn(o) { (o.2 - g.2).abs() <= gap_slack }).length()
+        let here = collections::arr_filter(list, fn(o) { (o.2 - g.2).abs() <= gap_slack }).length()
         if here > most {
           most = here
           usual = g.2
@@ -1546,7 +1546,7 @@ fn Ctx::gap_block_edges(self : Ctx, i : Int, layer : Array[Int]) -> Bool {
 /// other, never meet (0 between them) nor run over each other, wherever they are laid out (two of one box are rule
 /// 3's); nor does such a block and words or a drawing outside it.
 /// Not held to it: what a picture draws, and a block pulled over the one before it on purpose (a margin below 0).
-fn Ctx::gap_meet_faults(self : Ctx, whole : Array[Bool], layer : Array[Int], pictures : mbt_compat::OrderedSet[Int], out : Array[String]) -> Unit {
+fn Ctx::gap_meet_faults(self : Ctx, whole : Array[Bool], layer : Array[Int], pictures : collections::OrderedSet[Int], out : Array[String]) -> Unit {
   let blocks : Array[Int] = []
   for i in 0..<self.count {
     let b = self.nodes[i]

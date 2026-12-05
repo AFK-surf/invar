@@ -1,3 +1,4 @@
+import "utf16"
 // End-to-end integration tests for `ui::Field` backed by upstream `EditorState`:
 // multi-line wrapping + Up/Down preferred_x, CJK + Emoji ZWJ deletion without UTF-8 corruption,
 // Blink 1000ms undo coalescing, IME compose/commit/undo, multi-line selection highlight rects,
@@ -38,7 +39,7 @@ test "field_editor 02: CJK + Emoji ZWJ grapheme deletion never corrupts UTF-8" {
     let _ = field(root, fld, max_lines=3, label="Chat")
   })
   fld.focus()
-  let end_pos = mbt_compat::utf16_len(fld.text())
+  let end_pos = utf16::len(fld.text())
   fld.pick(end_pos, end_pos)
   t.frame(ms=16.0)
   t.backspace()

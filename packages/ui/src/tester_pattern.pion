@@ -1,5 +1,6 @@
 import "halt"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "view"
 
 // WAI-ARIA APG interaction-pattern contract checker for Tester.
@@ -49,12 +50,12 @@ fn AriaPattern::name(self : AriaPattern) -> String {
 
 ///|
 fn pattern_blank(s : String) -> Bool {
-  mbt_compat::str_iter(s).all(fn(c) { c == ' ' || c == '\t' || c == '\n' || c == '\r' })
+  collections::str_iter(s).all(fn(c) { c == ' ' || c == '\t' || c == '\n' || c == '\r' })
 }
 
 ///|
 fn pattern_tag(s : SemNode) -> String {
-  let lbl = if pattern_blank(s.label) { "<empty>" } else { mbt_compat::str_escape(s.label) }
+  let lbl = if pattern_blank(s.label) { "<empty>" } else { utf16::escape(s.label) }
   "\{(s.role).to_string()}(label=\{lbl}, id=\{s.id})"
 }
 
@@ -235,7 +236,7 @@ fn check_single_tab_stop(pattern : AriaPattern, group : SemNode, items : Array[S
     }
   }
   if stops.length() != 1 {
-    let names = mbt_compat::arr_map(stops, pattern_tag).join(", ")
+    let names = collections::arr_map(stops, pattern_tag).join(", ")
     faults.push(pattern_fault(pattern, "single-tab-stop", "expected exactly 1 tab stop among enabled items of \{pattern_tag(group)}, found \{stops.length()} [\{names}]"),)
   }
 }
@@ -296,7 +297,7 @@ fn Tester::pattern_press_key(self : Tester, pattern : AriaPattern, code : Int, s
 
 ///|
 fn pattern_in_list(items : Array[SemNode], id : Int) -> Bool {
-  id != 0 && mbt_compat::arr_iter(items).any(fn(item) { item.id == id })
+  id != 0 && collections::arr_iter(items).any(fn(item) { item.id == id })
 }
 
 ///|
@@ -331,7 +332,7 @@ fn Tester::check_tabs(self : Tester, tree : Array[SemNode], from : Int, until : 
   }
   let (tl_from, tl_until) = pattern_subtree_range(tree, tl_idx)
   let tab_pairs = pattern_visible_role(tree, tl_from + 1, tl_until, .Tab)
-  let tabs = mbt_compat::arr_map(tab_pairs, fn(p) { p.1 })
+  let tabs = collections::arr_map(tab_pairs, fn(p) { p.1 })
   let mut selected_count = 0
   for tab in tabs {
     if pattern_blank(tab.label) {
@@ -343,7 +344,7 @@ fn Tester::check_tabs(self : Tester, tree : Array[SemNode], from : Int, until : 
       None => faults.push(pattern_fault(AriaPattern::Tabs, "missing-state", "Tab \{pattern_tag(tab)} missing selected state"))
     }
   }
-  let enabled = mbt_compat::arr_filter(tabs, fn(t) { !t.disabled })
+  let enabled = collections::arr_filter(tabs, fn(t) { !t.disabled })
   if enabled.length() < 2 {
     faults.push(pattern_fault(AriaPattern::Tabs, "insufficient-items", "TabList \{pattern_tag(tl)} requires at least 2 enabled Tab nodes, found \{enabled.length()}"),)
   }
@@ -360,7 +361,7 @@ fn Tester::check_tabs(self : Tester, tree : Array[SemNode], from : Int, until : 
   if enabled.length() < 2 {
     return
   }
-  let start = match mbt_compat::arr_iter(enabled).find_first(fn(t) { t.selected == Some(true) }) {
+  let start = match collections::arr_iter(enabled).find_first(fn(t) { t.selected == Some(true) }) {
     Some(t) => t
     None => enabled[0]
   }
@@ -441,7 +442,7 @@ fn Tester::check_radio_group(self : Tester, tree : Array[SemNode], from : Int, u
     faults.push(pattern_fault(AriaPattern::RadioGroup, "missing-label", "RadioGroup \{pattern_tag(rg)} has empty label"))
   }
   let (rg_from, rg_until) = pattern_subtree_range(tree, rg_idx)
-  let radios = mbt_compat::arr_map(pattern_visible_role(tree, rg_from + 1, rg_until, .Radio), fn(p) { p.1 })
+  let radios = collections::arr_map(pattern_visible_role(tree, rg_from + 1, rg_until, .Radio), fn(p) { p.1 })
   let mut selected_count = 0
   for r in radios {
     if pattern_blank(r.label) {
@@ -457,7 +458,7 @@ fn Tester::check_radio_group(self : Tester, tree : Array[SemNode], from : Int, u
   if selected_count > 1 {
     faults.push(pattern_fault(AriaPattern::RadioGroup, "selection-count", "RadioGroup \{pattern_tag(rg)} may have at most 1 selected Radio, found \{selected_count}"),)
   }
-  let enabled = mbt_compat::arr_filter(radios, fn(r) { !r.disabled })
+  let enabled = collections::arr_filter(radios, fn(r) { !r.disabled })
   if enabled.length() < 2 {
     faults.push(pattern_fault(AriaPattern::RadioGroup, "insufficient-items", "RadioGroup \{pattern_tag(rg)} requires at least 2 enabled Radio nodes, found \{enabled.length()}"),)
   }
@@ -467,7 +468,7 @@ fn Tester::check_radio_group(self : Tester, tree : Array[SemNode], from : Int, u
   if enabled.length() < 2 {
     return
   }
-  let start = match mbt_compat::arr_iter(enabled).find_first(fn(r) { radio_selected_state(r) == Some(true) }) {
+  let start = match collections::arr_iter(enabled).find_first(fn(r) { radio_selected_state(r) == Some(true) }) {
     Some(r) => r
     None => enabled[0]
   }
@@ -542,7 +543,7 @@ fn Tester::check_listbox(self : Tester, tree : Array[SemNode], from : Int, until
     faults.push(pattern_fault(AriaPattern::Listbox, "missing-label", "Listbox \{pattern_tag(lb)} has empty label"))
   }
   let (lb_from, lb_until) = pattern_subtree_range(tree, lb_idx)
-  let opts = mbt_compat::arr_map(pattern_visible_role(tree, lb_from + 1, lb_until, .Option), fn(p) { p.1 })
+  let opts = collections::arr_map(pattern_visible_role(tree, lb_from + 1, lb_until, .Option), fn(p) { p.1 })
   for opt in opts {
     if pattern_blank(opt.label) {
       faults.push(pattern_fault(AriaPattern::Listbox, "missing-label", "Option \{pattern_tag(opt)} has empty label"))
@@ -551,7 +552,7 @@ fn Tester::check_listbox(self : Tester, tree : Array[SemNode], from : Int, until
       faults.push(pattern_fault(AriaPattern::Listbox, "missing-state", "Option \{pattern_tag(opt)} missing selected state"))
     }
   }
-  let enabled = mbt_compat::arr_filter(opts, fn(o) { !o.disabled })
+  let enabled = collections::arr_filter(opts, fn(o) { !o.disabled })
   if enabled.length() < 2 {
     faults.push(pattern_fault(AriaPattern::Listbox, "insufficient-items", "Listbox \{pattern_tag(lb)} requires at least 2 enabled Option nodes, found \{enabled.length()}"),)
   }
@@ -650,7 +651,7 @@ fn Tester::check_menu(self : Tester, tree : Array[SemNode], from : Int, until : 
       faults.push(pattern_fault(AriaPattern::Menu, "missing-state", "menu item \{pattern_tag(item)} missing check state"))
     }
   }
-  let enabled = mbt_compat::arr_filter(items, fn(i) { !i.disabled })
+  let enabled = collections::arr_filter(items, fn(i) { !i.disabled })
   if enabled.is_empty() {
     faults.push(pattern_fault(AriaPattern::Menu, "insufficient-items", "Menu \{pattern_tag(m)} requires at least 1 enabled menu item"),)
     return
@@ -736,14 +737,14 @@ fn Tester::check_dialog(self : Tester, pattern : AriaPattern, is_alert : Bool, t
 
 ///|
 fn Tester::check_accordion(self : Tester, tree : Array[SemNode], from : Int, until : Int, faults : Array[String]) -> Unit {
-  let all_buttons = mbt_compat::arr_map(pattern_visible_role(tree, from, until, .Button), fn(p) { p.1 })
-  let triggers = mbt_compat::arr_filter(all_buttons, fn(b) { b.expanded is Some(_) })
+  let all_buttons = collections::arr_map(pattern_visible_role(tree, from, until, .Button), fn(p) { p.1 })
+  let triggers = collections::arr_filter(all_buttons, fn(b) { b.expanded is Some(_) })
   for trig in triggers {
     if pattern_blank(trig.label) {
       faults.push(pattern_fault(AriaPattern::Accordion, "missing-label", "Accordion trigger \{pattern_tag(trig)} has empty label"))
     }
   }
-  let enabled = mbt_compat::arr_filter(triggers, fn(b) { !b.disabled })
+  let enabled = collections::arr_filter(triggers, fn(b) { !b.disabled })
   if enabled.length() < 2 {
     faults.push(pattern_fault(AriaPattern::Accordion, "insufficient-triggers", "Accordion requires at least 2 enabled Button triggers with expanded state, found \{enabled.length()}"),)
     return
@@ -815,12 +816,12 @@ fn Tester::check_accordion(self : Tester, tree : Array[SemNode], from : Int, unt
 
 ///|
 fn Tester::check_disclosure(self : Tester, tree : Array[SemNode], from : Int, until : Int, faults : Array[String]) -> Unit {
-  let buttons = mbt_compat::arr_map(pattern_visible_role(tree, from, until, .Button), fn(p) { p.1 })
+  let buttons = collections::arr_map(pattern_visible_role(tree, from, until, .Button), fn(p) { p.1 })
   if buttons.is_empty() {
     faults.push(pattern_fault(AriaPattern::Disclosure, "missing-role", "no visible Button trigger found in scope"))
     return
   }
-  let trigger = match mbt_compat::arr_iter(buttons).find_first(fn(b) { b.expanded is Some(_) }) {
+  let trigger = match collections::arr_iter(buttons).find_first(fn(b) { b.expanded is Some(_) }) {
     Some(b) => b
     None => buttons[0]
   }
@@ -926,7 +927,7 @@ fn Tester::check_combobox(self : Tester, tree : Array[SemNode], from : Int, unti
   let listboxes = pattern_visible_role(tree, from, until, .Listbox)
   let (lb, opts) = if listboxes.is_empty() {
     let (cb_from, cb_until) = pattern_subtree_range(tree, cb_idx)
-    let direct_opts = mbt_compat::arr_map(pattern_visible_role(tree, cb_from + 1, cb_until, .Option), fn(p) { p.1 })
+    let direct_opts = collections::arr_map(pattern_visible_role(tree, cb_from + 1, cb_until, .Option), fn(p) { p.1 })
     if direct_opts.is_empty() {
       faults.push(pattern_fault(AriaPattern::Combobox, "missing-role", "expanded Combobox \{pattern_tag(cb)} has no visible Listbox in scope"),)
       return
@@ -935,14 +936,14 @@ fn Tester::check_combobox(self : Tester, tree : Array[SemNode], from : Int, unti
   } else {
     let (lb_idx, lb_node) = listboxes[0]
     let (lb_from, lb_until) = pattern_subtree_range(tree, lb_idx)
-    (lb_node, mbt_compat::arr_map(pattern_visible_role(tree, lb_from + 1, lb_until, .Option), fn(p) { p.1 }))
+    (lb_node, collections::arr_map(pattern_visible_role(tree, lb_from + 1, lb_until, .Option), fn(p) { p.1 }))
   }
   for opt in opts {
     if pattern_blank(opt.label) {
       faults.push(pattern_fault(AriaPattern::Combobox, "missing-label", "Combobox Option \{pattern_tag(opt)} has empty label"))
     }
   }
-  let enabled = mbt_compat::arr_filter(opts, fn(o) { !o.disabled })
+  let enabled = collections::arr_filter(opts, fn(o) { !o.disabled })
   if enabled.is_empty() {
     faults.push(pattern_fault(AriaPattern::Combobox, "insufficient-items", "expanded Combobox Listbox \{pattern_tag(lb)} has no enabled Option"),)
     return
@@ -959,7 +960,7 @@ fn Tester::check_combobox(self : Tester, tree : Array[SemNode], from : Int, unti
     Option::None => false
   }
   if !already_inside {
-    let fields = mbt_compat::arr_map(pattern_visible_role(tree, cb_from, cb_until, .TextField), fn(p) { p.1 })
+    let fields = collections::arr_map(pattern_visible_role(tree, cb_from, cb_until, .TextField), fn(p) { p.1 })
     if !fields.is_empty() && pattern_can_focus(fields[0]) {
       ignore(self.pattern_focus_node(AriaPattern::Combobox, fields[0], faults))
     } else if pattern_can_focus(cb) {
@@ -969,7 +970,7 @@ fn Tester::check_combobox(self : Tester, tree : Array[SemNode], from : Int, unti
     }
     focus_before = self.pattern_focused()
   }
-  let opt_ids = mbt_compat::arr_map(enabled, fn(o) { o.id })
+  let opt_ids = collections::arr_map(enabled, fn(o) { o.id })
   let sig_before = combobox_active_signature(self.pattern_semantics(), cb.id, opt_ids)
   let (t_down, focus_down) = self.pattern_press_key(AriaPattern::Combobox, key_down, "ArrowDown", faults)
   if focus_before is Some(_) && focus_down is Option::None {
@@ -1168,7 +1169,7 @@ fn Tester::check_toolbar(self : Tester, tree : Array[SemNode], from : Int, until
       controls.push(s)
     }
   }
-  let enabled = mbt_compat::arr_filter(controls, fn(c) { !c.disabled })
+  let enabled = collections::arr_filter(controls, fn(c) { !c.disabled })
   if enabled.length() < 2 {
     faults.push(pattern_fault(AriaPattern::Toolbar, "insufficient-items", "Toolbar \{pattern_tag(tb)} requires at least 2 enabled child controls, found \{enabled.length()}"),)
   }

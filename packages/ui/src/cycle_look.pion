@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // A look by the clock (Ctx::cycle_look): what a mark that never ends while it is shown changes as its cycle goes on (a
 // spinner's turn, the spokes' step, a waiting dot's breath, a beat), worked out where the frame's drawing ends, not
@@ -121,7 +121,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
   }
   let a = self.inst
   // what each tag's instances cover, together (x0 y0 x1 y1)
-  let boxes : mbt_compat::OrderedMap[Int, (Double, Double, Double, Double)] = mbt_compat::ordered_map_new()
+  let boxes : collections::OrderedMap[Int, (Double, Double, Double, Double)] = collections::ordered_map_new()
   let mut q = 0
   while q < self.ninst {
     let b = q * inst_size
@@ -139,13 +139,13 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
   if boxes.is_empty() {
     return
   }
-  let looks : mbt_compat::OrderedMap[Int, Look] = mbt_compat::ordered_map_new()
-  { let __mbt_mit_142 = mbt_compat::ordered_map_iter_lazy(boxes); while true { match (__mbt_mit_142.next)() { Some((tag, _)) => {
+  let looks : collections::OrderedMap[Int, Look] = collections::ordered_map_new()
+  { let __mbt_mit_142 = collections::ordered_map_iter_lazy(boxes); while true { match (__mbt_mit_142.next)() { Some((tag, _)) => {
     match cycle_frame.get(tag) {
       Some(cy) => {
         let (f, next) = cy.at(self.clock)
         looks.set(tag, (cy.look)(f))
-        if !mbt_compat::arr_iter(self.cycles).any(fn(c) { c.1.to_string() == cy.loc.to_string() }) {
+        if !collections::arr_iter(self.cycles).any(fn(c) { c.1.to_string() == cy.loc.to_string() }) {
           self.cycles.push((cy.period, cy.loc))
         }
         if next < 0.0 {
@@ -172,7 +172,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     a[b + 20] = 0.0
     match looks.get(tag) {
       Some(l) => {
-        let (x0, y0, x1, y1) = mbt_compat::opt_unwrap(boxes.get(tag))
+        let (x0, y0, x1, y1) = collections::opt_unwrap(boxes.get(tag))
         look_inst(a, b, l, x0 + l.ox * (x1 - x0), y0 + l.oy * (y1 - y0))
       }
       Option::None => ()

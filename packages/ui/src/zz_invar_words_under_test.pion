@@ -1,3 +1,4 @@
+import "collections"
 // What a mouse is over (tree_words_under) and what can be picked (tree_sels) without walking what holds nothing picked
 // (zz_invar_words_scopes.pion): no walk at all in a tree where nothing lends a scope, and where something does, exactly
 // what the whole walk finds, over every point of scenes with what lies past its box, scaled, cut, faded, lent another
@@ -17,7 +18,7 @@ fn wu_check(cond : Bool, msg : String) -> Unit {
 fn wu_whole(x : Double, y : Double) -> Bool {
   guard pointing() is Pointing::Mouse && view_app.v is Some(tree) else { return false }
   tree.laid_as_now()
-  let found = mbt_compat::ref_new(false)
+  let found = signals::ref_new(false)
   tree.each_drawn_scaled(fn(c, cx, cy, a, s) {
     if found.v || c.runs.is_empty() || a <= 0.0 || !tree.allows(c.id) {
       return
@@ -30,7 +31,7 @@ fn wu_whole(x : Double, y : Double) -> Bool {
       return
     }
     match tree.view_of(c.id) {
-      Some(v) if v.lent(words_picks) is Some(_) && mbt_compat::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => found.v = true
+      Some(v) if v.lent(words_picks) is Some(_) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => found.v = true
       _ => ()
     }
   })
@@ -49,13 +50,13 @@ fn wu_sels_whole() -> Array[view::NodeId] {
       return
     }
     match tree.view_of(c.id) {
-      Some(v) if v.lent(words_picks) is Some(_) && mbt_compat::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
+      Some(v) if v.lent(words_picks) is Some(_) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
         let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
         let x0 = dmax(x, bx0)
         let y0 = dmax(y, by0)
         let x1 = dmin(x + c.w * s, bx1)
         let y1 = dmin(y + c.h * s, by1)
-        let (hx0, hy0, hx1, hy1) = match mbt_compat::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
+        let (hx0, hy0, hx1, hy1) = match collections::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
           Some(box_v) => tree_seen_box(tree, box_v)
           None => (x0, y0, x1, y1)
         }
@@ -135,7 +136,7 @@ fn wu_same_on_rows(label : String, top : Double, rows : Int, few~ : Bool = false
 fn wu_nodes() -> Int {
   match view_app.v {
     Some(tree) => {
-      let n = mbt_compat::ref_new(0)
+      let n = signals::ref_new(0)
       tree.each_drawn_scaled(fn(_, _, _, _, _) { n.v = n.v + 1 })
       n.v
     }

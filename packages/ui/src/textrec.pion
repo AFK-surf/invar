@@ -1,5 +1,7 @@
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 
 // A host's text answered once and kept (what its system says of fonts, how it shapes words, the glyphs' keys and
 // boxes), then given again under a Tester: the laid-out tree and what is drawn are then the host's own, to the
@@ -16,12 +18,12 @@ import "mbt_compat"
 
 ///|
 struct TextTable {
-  metrics : mbt_compat::OrderedMap[String, Array[Double]]
-  shapes : mbt_compat::OrderedMap[String, Array[Double]]
-  keys : mbt_compat::OrderedMap[String, Int]
-  glyphs : mbt_compat::OrderedMap[Int, Array[Double]]
+  metrics : collections::OrderedMap[String, Array[Double]]
+  shapes : collections::OrderedMap[String, Array[Double]]
+  keys : collections::OrderedMap[String, Int]
+  glyphs : collections::OrderedMap[Int, Array[Double]]
   missing : Array[String]
-  answers : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
+  answers : collections::OrderedMap[String, codec::Json]
 }
 
 ///|
@@ -49,16 +51,16 @@ fn style_key(size : Double, weight : Int, style : Int) -> String {
 }
 
 ///|
-fn nums(a : FixedArray[Double], n : Int) -> mbt_compat::MbtJson {
-  let out : Array[mbt_compat::MbtJson] = []
+fn nums(a : FixedArray[Double], n : Int) -> codec::Json {
+  let out : Array[codec::Json] = []
   for i in 0..<n {
-    out.push(mbt_compat::MbtJson::number(a[i]))
+    out.push(codec::Json::number(a[i]))
   }
-  mbt_compat::MbtJson::array(out)
+  codec::Json::array(out)
 }
 
 ///|
-fn text_say(key : String, line : mbt_compat::MbtJson) -> Unit {
+fn text_say(key : String, line : codec::Json) -> Unit {
   if !text_said.contains(key) {
     text_said.set(key, true)
     hostapi::log("TEXTREC " + line.stringify())
@@ -68,39 +70,39 @@ fn text_say(key : String, line : mbt_compat::MbtJson) -> Unit {
 ///|
 fn rec_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
   if text_recording() {
-    let args : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::number(size), mbt_compat::MbtJson::number(weight.to_double()), mbt_compat::MbtJson::number(style.to_double())])
-    text_say("m" + style_key(size, weight, style), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("m", args), ("r", nums(out, 6))])))
+    let args : codec::Json = codec::Json::Array([codec::Json::number(size), codec::Json::number(weight.to_double()), codec::Json::number(style.to_double())])
+    text_say("m" + style_key(size, weight, style), codec::Json::Object(collections::ordered_map_from_array([("m", args), ("r", nums(out, 6))])))
   }
 }
 
 ///|
 fn rec_shape(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double], k : Int) -> Unit {
   if text_recording() {
-    let args : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::number(size), mbt_compat::MbtJson::number(weight.to_double()), mbt_compat::MbtJson::number(style.to_double()), mbt_compat::MbtJson::string(text)])
-    text_say("s" + style_key(size, weight, style) + "|" + text, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("s", args), ("r", nums(out, k * 4))])))
+    let args : codec::Json = codec::Json::Array([codec::Json::number(size), codec::Json::number(weight.to_double()), codec::Json::number(style.to_double()), codec::Json::string(text)])
+    text_say("s" + style_key(size, weight, style) + "|" + text, codec::Json::Object(collections::ordered_map_from_array([("s", args), ("r", nums(out, k * 4))])))
   }
 }
 
 ///|
 fn rec_key(text : String, size : Double, weight : Int, style : Int, key : Int) -> Unit {
   if text_recording() {
-    let args : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::number(size), mbt_compat::MbtJson::number(weight.to_double()), mbt_compat::MbtJson::number(style.to_double()), mbt_compat::MbtJson::string(text)])
-    text_say("k" + style_key(size, weight, style) + "|" + text, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("k", args), ("r", mbt_compat::MbtJson::number(key.to_double()))])))
+    let args : codec::Json = codec::Json::Array([codec::Json::number(size), codec::Json::number(weight.to_double()), codec::Json::number(style.to_double()), codec::Json::string(text)])
+    text_say("k" + style_key(size, weight, style) + "|" + text, codec::Json::Object(collections::ordered_map_from_array([("k", args), ("r", codec::Json::number(key.to_double()))])))
   }
 }
 
 ///|
 fn rec_glyph(key : Int, out : FixedArray[Double]) -> Unit {
   if text_recording() {
-    text_say("g\{key}", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("g", mbt_compat::MbtJson::number(key.to_double())), ("r", nums(out, 7))])))
+    text_say("g\{key}", codec::Json::Object(collections::ordered_map_from_array([("g", codec::Json::number(key.to_double())), ("r", nums(out, 7))])))
   }
 }
 
 ///|
-fn json_nums(j : Option[mbt_compat::MbtJson]) -> Array[Double] {
+fn json_nums(j : Option[codec::Json]) -> Array[Double] {
   match j {
     Some(.Array(a)) =>
-    mbt_compat::arr_map(a, fn(v) {
+    collections::arr_map(a, fn(v) {
       match v {
         .Number(d, _) => d
         _ => 0.0
@@ -111,7 +113,7 @@ fn json_nums(j : Option[mbt_compat::MbtJson]) -> Array[Double] {
 }
 
 ///|
-fn json_args(j : Option[mbt_compat::MbtJson]) -> Option[(String, String)] {
+fn json_args(j : Option[codec::Json]) -> Option[(String, String)] {
   match j {
     Some(.Array(arr)) if arr.length() >= 3 => {
       guard (arr[0], arr[1], arr[2]) is (.Number(size, _), .Number(weight, _), .Number(style, _)) else {
@@ -135,20 +137,20 @@ fn json_args(j : Option[mbt_compat::MbtJson]) -> Option[(String, String)] {
 /// The kept text in `lines` (MBUI_TEXT_RECORD's TEXTREC lines, or the bare JSON of each), for a Tester (its `text`).
 fn text_table_of(lines : String) -> TextTable {
   let t : TextTable = TextTable::{
-    metrics: mbt_compat::ordered_map_new(),
-    shapes: mbt_compat::ordered_map_new(),
-    keys: mbt_compat::ordered_map_new(),
-    glyphs: mbt_compat::ordered_map_new(),
+    metrics: collections::ordered_map_new(),
+    shapes: collections::ordered_map_new(),
+    keys: collections::ordered_map_new(),
+    glyphs: collections::ordered_map_new(),
     missing: [],
     answers: host_answers_of(lines),
   }
   for v in lines.split("\n") {
     let line = v
-    let start = match mbt_compat::str_find(line, "TEXTREC ") {
+    let start = match utf16::find(line, "TEXTREC ") {
       Some(i) => i + 8
       None => if line.starts_with("{") { 0 } else { continue }
     }
-    let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=start)) { Ok(v) => v, Err(_) => continue }
+    let j = match codec::parse_json(utf16::exact_view(line, start=start)) { Ok(v) => v, Err(_) => continue }
     guard j is .Object(m) else { continue }
     match (m.get("m"), m.get("s"), m.get("k"), m.get("g")) {
       (Some(_), _, _, _) =>

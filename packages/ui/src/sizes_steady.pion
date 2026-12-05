@@ -1,5 +1,6 @@
 import "halt"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 
 // Sizes steady: what draws on the screen (a ground, an edge, words, a picture) neither steps in height nor in its place
@@ -34,15 +35,15 @@ import "signals"
 struct SizesSteady {
   mut held : Bool
   mut file : String
-  mut seen : mbt_compat::OrderedMap[(Int, Int, Int64), SizesSeen]
-  mut found : mbt_compat::OrderedSet[String]
-  mut found_across : mbt_compat::OrderedSet[String]
+  mut seen : collections::OrderedMap[(Int, Int, Int64), SizesSeen]
+  mut found : collections::OrderedSet[String]
+  mut found_across : collections::OrderedSet[String]
   mut window : (Double, Double)
   mut bars : (Double, Double, Double, Double)
   mut words : Double
   mut hand : Double
-  mut puts : mbt_compat::OrderedMap[Int, (Double, Double)]
-  mut laids : mbt_compat::OrderedMap[Int, Double]
+  mut puts : collections::OrderedMap[Int, (Double, Double)]
+  mut laids : collections::OrderedMap[Int, Double]
   mut judged : Double
 }
 
@@ -74,7 +75,7 @@ struct SizesSteady {
 /// them (a frame laid out again in half a period the same frame, `scale_at` when that frame began, `scale_end` when it was
 /// last seen): what holds it grown or shrunk about a point since carries what is in it by as much more as it is further
 /// from that holder's edge (Ctx::sizes_faults' carried).
-let sizes_visit_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let sizes_visit_seq : signals::Ref[Int] = signals::ref_new(0)
 
 struct SizesSeen {
   seen : FixedArray[Array[(Double, Double, Double)]]
@@ -95,7 +96,7 @@ struct SizesSeen {
 ///|
 fn SizesSeen::new(text : String) -> SizesSeen {
   SizesSeen::{
-    seen: mbt_compat::fixed_array_makei(6, fn(_) { [] }),
+    seen: collections::fixed_array_makei(6, fn(_) { [] }),
     turned: FixedArray::make(6, -1.0e9),
     text: text,
     at: -1.0e9,
@@ -183,8 +184,8 @@ fn sizes_steady_begin(loc : String, held : Bool) -> Unit {
   sizes_steady.puts.clear()
   sizes_steady.laids.clear()
   sizes_steady.judged = -1.0e9
-  sizes_steady.file = match mbt_compat::str_find(loc, ":") {
-    Some(i) => mbt_compat::str_unsafe_substring(loc, start=0, end=i)
+  sizes_steady.file = match utf16::find(loc, ":") {
+    Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
   }
 }
@@ -224,7 +225,7 @@ fn Ctx::sizes_steady_said(self : Ctx, i : Int) -> String {
   let mut looked = 0
   while stack.length() > 0 && words == "" && looked < 400 {
     looked = looked + 1
-    let m = self.nodes[mbt_compat::opt_unwrap(stack.pop())]
+    let m = self.nodes[collections::opt_unwrap(stack.pop())]
     if (m.kind == kind_text || m.kind == kind_rich || m.kind == kind_editor) && m.text != "" {
       words = m.text
       break
@@ -239,8 +240,8 @@ fn Ctx::sizes_steady_said(self : Ctx, i : Int) -> String {
       stack.push(kids[j])
     }
   }
-  if mbt_compat::utf16_len(words) > 40 {
-    words = mbt_compat::str_unsafe_substring(words, start=0, end=40)
+  if utf16::len(words) > 40 {
+    words = utf16::substr(words, start=0, end=40)
   }
   let mut row = ""
   let mut q = i
@@ -262,7 +263,7 @@ fn Ctx::sizes_steady_said(self : Ctx, i : Int) -> String {
     }
     q = p
   }
-  "\{laid_kind(n)} \{mbt_compat::debug_string(words)}\{row}"
+  "\{laid_kind(n)} \{utf16::debug_quote(words)}\{row}"
 }
 
 ///|
@@ -361,7 +362,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       dt1 < 0.5 * period &&
       v1 * toward + eps1 >= 0.2 * dmax(0.0, v0 * toward - eps0)
       if !sliver && v0.abs() > rows_speed_least && v1.abs() <= 0.25 {
-        return (Some("stepped \{v0.to_string()} in its first frame then stood (\{v1.to_string()}) at \{s1.1.to_string()} seen=[\{mbt_compat::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
+        return (Some("stepped \{v0.to_string()} in its first frame then stood (\{v1.to_string()}) at \{s1.1.to_string()} seen=[\{collections::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
       }
     }
   }
@@ -428,7 +429,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
         }
         let before = if d0 < d1 { d0 } else { d1 }
         if before <= 0.0 || d2 > stop_jerk * before {
-          return (Some("stopped dead from \{v1.to_string()} a frame (\{v0.to_string()} before; slowing \{before.to_string()} then \{d2.to_string()}) at \{s3.1.to_string()} seen=[\{mbt_compat::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
+          return (Some("stopped dead from \{v1.to_string()} a frame (\{v0.to_string()} before; slowing \{before.to_string()} then \{d2.to_string()}) at \{s3.1.to_string()} seen=[\{collections::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
         }
       }
       // (at rest, or all but, then setting out: none)
@@ -443,7 +444,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       dv01 > least &&
       dv12 > least &&
       off_net > 0.5 * dmax(v0.abs(), v2.abs()) {
-        return (Some("went \{v1.to_string()} a frame between \{v0.to_string()} and \{v2.to_string()} at \{at.to_string()} seen=[\{mbt_compat::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
+        return (Some("went \{v1.to_string()} a frame between \{v0.to_string()} and \{v2.to_string()} at \{at.to_string()} seen=[\{collections::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
       }
     }
   }
@@ -466,7 +467,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
 // (held by its tests: a Tester holds both through Ctx::sizes_faults)
 
 fn Ctx::sizes_steady_faults(self : Ctx, now : Double, period : Double) -> Array[String] {
-  mbt_compat::arr_map(mbt_compat::arr_filter(self.sizes_faults(now, period), fn(f) { !f.0 }), fn(f) { f.1 })
+  collections::arr_map(collections::arr_filter(self.sizes_faults(now, period), fn(f) { !f.0 }), fn(f) { f.1 })
 }
 
 ///|
@@ -549,8 +550,8 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     // more; 0 in none: what is drawn in a block taken for another key is that key's, never the one before stepping, even
     // where the block was out of sight between, put by)
     let reused_ep = Array::make(k, 0)
-    let puts_now : mbt_compat::OrderedMap[Int, (Double, Double)] = mbt_compat::ordered_map_new()
-    let laids_now : mbt_compat::OrderedMap[Int, Double] = mbt_compat::ordered_map_new()
+    let puts_now : collections::OrderedMap[Int, (Double, Double)] = collections::ordered_map_new()
+    let laids_now : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
     // (what holds each before it: a node of the window's tree put among the frame's may come after what it holds)
     let order : Array[Int] = []
     let ordered = Array::make(k, false)
@@ -716,14 +717,14 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       Some(tr) => {
         let marked = tr.answered_between(sizes_steady.judged, now)
         if marked.length() > 0 {
-          let of : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+          let of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
           for i in 0..<k {
             match tree_frame_ids.get(i) {
               Some(id) => if !of.contains(id.at) { of.set(id.at, i) }
               Option::None => ()
             }
           }
-          let roots : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+          let roots : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
           for at in marked {
             guard of.get(at) is Some(i) else { continue }
             // (up to what scrolls round it, else the outermost but one: the page it is on, never all of the window)
@@ -831,7 +832,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         } else {
           seen.push((now, now, m_val))
           while seen.length() > 5 {
-            mbt_compat::arr_remove(seen, 0) |> ignore
+            collections::arr_remove(seen, 0) |> ignore
           }
         }
       }
@@ -1013,13 +1014,13 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     // not each thing in it; down by its top, across by its left edge. What holds it drawn grown or shrunk about a point
     // since the frame before, from s0 to s1, carries it by as far again as it stands from that holder's edge times
     // 1 - s0 / s1, where it is now: what is further in goes further as it grows, nothing of its own)
-    let placed : mbt_compat::OrderedMap[(Int, Bool), Double] = mbt_compat::ordered_map_new_pair()
+    let placed : collections::OrderedMap[(Int, Bool), Double] = collections::ordered_map_new_pair()
     for f in faults {
       if measure_place(f.2) {
         placed.set((f.0, measure_across(f.2)), f.3)
       }
     }
-    let carried : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+    let carried : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
     for k, f in faults {
       if !measure_place(f.2) {
         continue
@@ -1044,7 +1045,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       }
     }
     // (else the innermost of what goes together, down or across: what holds it goes with it)
-    let holds : mbt_compat::OrderedSet[(Int, Bool)] = mbt_compat::ordered_set_from_array_pair([])
+    let holds : collections::OrderedSet[(Int, Bool)] = collections::ordered_set_from_array_pair([])
     for k, f in faults {
       if carried.contains(k) {
         continue
@@ -1098,8 +1099,8 @@ fn Tester::report_sizes_steady(self : Tester, faults : Array[(Bool, String)]) ->
   for fa in faults {
     let (across, f) = fa
     // (each one's once)
-    let who = match mbt_compat::str_find(f, ": ") {
-      Some(i) => mbt_compat::str_unsafe_substring(f, start=0, end=i)
+    let who = match utf16::find(f, ": ") {
+      Some(i) => utf16::substr(f, start=0, end=i)
       None => f
     }
     let (check, found, bars) = if across {
@@ -1114,7 +1115,7 @@ fn Tester::report_sizes_steady(self : Tester, faults : Array[(Bool, String)]) ->
     let bar = bars.get(sizes_steady.file).unwrap_or(0)
     motion_known_said(check, sizes_steady.file, found.length(), bar, f)
     if self.motion == MotionJudged::Count {
-      mbt_compat::mbt_println(("MOTION \{check} \{sizes_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
+      halt::println(("MOTION \{check} \{sizes_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if found.length() > bar {

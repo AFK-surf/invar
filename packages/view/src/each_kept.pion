@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // A row of View::each kept as its key leaves (its `keeps`): put by (View::park: held by no node, so not laid out,
@@ -34,8 +34,8 @@ fn NestedPool::new(slot : View) -> NestedPool {
     }
     pool.outer_buckets.push(bucket)
     fn() {
-      match mbt_compat::arr_search_by(pool.outer_buckets, fn(b) { physical_equal(b, bucket) }) {
-        Some(i) => mbt_compat::arr_remove(pool.outer_buckets, i) |> ignore
+      match collections::arr_search_by(pool.outer_buckets, fn(b) { physical_equal(b, bucket) }) {
+        Some(i) => collections::arr_remove(pool.outer_buckets, i) |> ignore
         None => ()
       }
       for r in bucket {
@@ -61,9 +61,9 @@ fn NestedPool::add_holding(self : NestedPool, v : View) -> Unit {
 
 ///|
 fn NestedPool::remove_holding(self : NestedPool, v : View) -> Unit {
-  match mbt_compat::arr_search_by(self.holding, fn(x) { x.same(v) }) {
+  match collections::arr_search_by(self.holding, fn(x) { x.same(v) }) {
     Some(i) => {
-      mbt_compat::arr_remove(self.holding, i) |> ignore
+      collections::arr_remove(self.holding, i) |> ignore
       if self.holding.is_empty() {
         self.holding = []
       }
@@ -179,21 +179,21 @@ struct EachKept[K] {
   keys_of : () -> Array[K]
   keeps_holds : (K) -> Bool
   mut keys : Array[K]
-  put_by : mbt_compat::OrderedMap[K, ParkedMeta]
+  put_by : collections::OrderedMap[K, ParkedMeta]
   wakes : Array[() -> Unit]
   pool : NestedPool
 }
 
 ///|
-fn EachKept::new[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View, keys_of : () -> Array[K], keeps_holds : (K) -> Bool) -> EachKept[K] {
-  EachKept::{ keys_of: keys_of, keeps_holds: keeps_holds, keys: [], put_by: mbt_compat::ordered_map_new(), wakes: [], pool: NestedPool::new(slot) }
+fn EachKept::new[K : collections::Hash + Eq + collections::MapKey](slot : View, keys_of : () -> Array[K], keeps_holds : (K) -> Bool) -> EachKept[K] {
+  EachKept::{ keys_of: keys_of, keeps_holds: keeps_holds, keys: [], put_by: collections::ordered_map_new(), wakes: [], pool: NestedPool::new(slot) }
 }
 
 ///|
 /// The row put by for key `k`, as its item at `idx` is among the items again: taken into `slot` (after what it holds: put in
 /// its order as the change ends, each_place), its item set as it rests (worked out as it wakes), its waking due as the
 /// change ends (each_kept_settle). None: none put by for it.
-fn each_kept_takes[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View, kept : Option[EachKept[K]], k : K, idx : Int, set_row : (Int, Int) -> Unit, drop_row : (Int) -> Unit) -> Option[(View, Int)] {
+fn each_kept_takes[K : collections::Hash + Eq + collections::MapKey](slot : View, kept : Option[EachKept[K]], k : K, idx : Int, set_row : (Int, Int) -> Unit, drop_row : (Int) -> Unit) -> Option[(View, Int)] {
   guard kept is Some(e) && e.put_by.get(k) is Some(meta) else { return Option::None }
   e.put_by.remove(k)
   guard each_kept_take_meta(slot, e.pool, e.wakes, meta) else {
@@ -207,7 +207,7 @@ fn each_kept_takes[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : Vie
 ///|
 /// Row `r = (v, row_id)` of key `k`, gone from the items, put by where its key is kept (before it is asked of any way out: it takes
 /// none); whether it was.
-fn each_kept_parks[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View, kept : Option[EachKept[K]], k : K, r : (View, Int)) -> Bool {
+fn each_kept_parks[K : collections::Hash + Eq + collections::MapKey](slot : View, kept : Option[EachKept[K]], k : K, r : (View, Int)) -> Bool {
   guard kept is Some(e) && e.keys.contains(k) && r.0.alive() else { return false }
   let meta = if !(e.keeps_holds)(k) {
     each_kept_park_immediate(slot, r.0, r.1)
@@ -227,7 +227,7 @@ fn each_kept_parks[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : Vie
 /// As a change of the each ends: those put by whose keys are no more kept let go (held by nothing, let go by nothing
 /// else), those that stopped keeping holds drop their holds, and those taken in woken, each binding that let go of what
 /// it read or whose reads changed meanwhile worked out anew, in their places.
-fn each_kept_settle[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View, kept : Option[EachKept[K]], drop_row : (Int) -> Unit) -> Unit {
+fn each_kept_settle[K : collections::Hash + Eq + collections::MapKey](slot : View, kept : Option[EachKept[K]], drop_row : (Int) -> Unit) -> Unit {
   guard kept is Some(e) else { return }
   if !e.put_by.is_empty() {
     let ks = e.put_by.keys()

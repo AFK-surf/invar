@@ -1,5 +1,6 @@
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
 import "view"
 
 // Files dragged in from outside the app (Finder, Explorer, a file manager) and let go on its window: the host says where
@@ -297,7 +298,7 @@ fn tree_drops_of(v : view::View) -> TreeDrops {
 fn tree_drop_at(x : Double, y : Double) -> Option[(Option[EditorState], Option[view::NodeId])] {
   guard view_app.v is Some(tree) else { return Option::None }
   match tree.drop_at(x, y) {
-    Some(.OnNode(id)) => Some((mbt_compat::opt_map(tree_fields.get(id), fn(tf) { tf.st }), Some(id)))
+    Some(.OnNode(id)) => Some((collections::opt_map(tree_fields.get(id), fn(tf) { tf.st }), Some(id)))
     Some(view::DropOn::Shut(_)) => Some((Option::None, Option::None))
     Some(.OnOld(_)) => Option::None
     Option::None => {
@@ -311,7 +312,7 @@ fn tree_drop_at(x : Double, y : Double) -> Option[(Option[EditorState], Option[v
         }
       }
       match hit {
-        Some(id) => Some((mbt_compat::opt_map(tree_fields.get(id), fn(tf) { tf.st }), Some(id)))
+        Some(id) => Some((collections::opt_map(tree_fields.get(id), fn(tf) { tf.st }), Some(id)))
         Option::None => Option::None
       }
     }
@@ -428,7 +429,7 @@ fn paths_on(c : Ctx, id : Int, field : Int) -> Option[PathsLetGo] {
 ///|
 /// Paths as words: a line each.
 fn paths_words(paths : Array[DroppedPath]) -> String {
-  mbt_compat::arr_map(paths, fn(p) { p.path }).join("\n")
+  collections::arr_map(paths, fn(p) { p.path }).join("\n")
 }
 
 ///|
@@ -585,7 +586,7 @@ fn files_held_at(at : Option[(Double, Double)]) -> Unit {
     _ => ()
   }
   let id = match at {
-    Some((x, y)) if !tree_there => mbt_compat::arr_get(files_on_at(x, y), 0).unwrap_or(0)
+    Some((x, y)) if !tree_there => collections::arr_get(files_on_at(x, y), 0).unwrap_or(0)
     _ => 0
   }
   let was = files_on_held.v
@@ -651,20 +652,20 @@ pub fn Tester::drop_files(self : Tester, x : Double, y : Double, files : Array[(
   if !f.picks_by_hand {
     f.due(f.time, "files dropped", fn() { fake_pick_said(f, id) })
   }
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::string("drop")), ("x", mbt_compat::MbtJson::number(x)), ("y", mbt_compat::MbtJson::number(y)), ("pick", mbt_compat::MbtJson::number(id.to_double()))])
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("type", codec::Json::string("drop")), ("x", codec::Json::number(x)), ("y", codec::Json::number(y)), ("pick", codec::Json::number(id.to_double()))])
   if wid != 0 {
-    m.set("wid", mbt_compat::MbtJson::number(wid.to_double()))
+    m.set("wid", codec::Json::number(wid.to_double()))
   }
   if !paths.is_empty() {
-    m.set("paths", mbt_compat::MbtJson::array(
-      mbt_compat::arr_mapi(paths, fn(i, p) {
+    m.set("paths", codec::Json::array(
+      collections::arr_mapi(paths, fn(i, p) {
         let (name, bytes) = if i < files.length() { files[i] } else { ("", "".to_bytes()) }
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::string(p)), ("dir", mbt_compat::MbtJson::boolean(name.ends_with("/"))), ("size", mbt_compat::MbtJson::number(bytes.length().to_double()))])
-        mbt_compat::MbtJson::object(o)
+        let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("path", codec::Json::string(p)), ("dir", codec::Json::boolean(name.ends_with("/"))), ("size", codec::Json::number(bytes.length().to_double()))])
+        codec::Json::object(o)
       }),
     ))
   }
-  self.post("mbui.drop", mbt_compat::MbtJson::object(m).stringify())
+  self.post("mbui.drop", codec::Json::object(m).stringify())
 }
 
 ///|
@@ -673,9 +674,9 @@ pub fn Tester::drop_files(self : Tester, x : Double, y : Double, files : Array[(
 pub fn Tester::drop_words(self : Tester, x : Double, y : Double, words : String, wid? : Int) -> Unit {
   let wid = wid.unwrap_or(0)
 
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::string("words")), ("x", mbt_compat::MbtJson::number(x)), ("y", mbt_compat::MbtJson::number(y)), ("text", mbt_compat::MbtJson::string(words))])
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("type", codec::Json::string("words")), ("x", codec::Json::number(x)), ("y", codec::Json::number(y)), ("text", codec::Json::string(words))])
   if wid != 0 {
-    m.set("wid", mbt_compat::MbtJson::number(wid.to_double()))
+    m.set("wid", codec::Json::number(wid.to_double()))
   }
-  self.post("mbui.drop", mbt_compat::MbtJson::object(m).stringify())
+  self.post("mbui.drop", codec::Json::object(m).stringify())
 }

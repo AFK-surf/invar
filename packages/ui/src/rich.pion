@@ -1,6 +1,7 @@
 import "dmath"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "text"
 import "view"
 
@@ -526,8 +527,8 @@ fn layout_rich(r : Rich, max_w : Double) -> RichLayout {
     let lay = e.lay
     if !r.wrap || (lay.w <= max_w + 0.01 && max_w <= e.made) {
       if i > 0 {
-        mbt_compat::arr_remove(k.lays, i) |> ignore
-        mbt_compat::arr_insert(k.lays, 0, e)
+        collections::arr_remove(k.lays, i) |> ignore
+        collections::arr_insert(k.lays, 0, e)
       }
       if measuring_origin_known.v && paint_phase.v != 1 {
         let zoomed = words_zoom.v != 1.0
@@ -549,7 +550,7 @@ fn layout_rich(r : Rich, max_w : Double) -> RichLayout {
   let lay = rich_lines(r, k.prep, max_w)
   // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, text.pion glyphs_ahead)
   let complete = laid_ahead(lay.keys, fn(c) { lay.xs[c] + lay.pre[c] })
-  mbt_compat::arr_insert(k.lays, 0, KeptRichLay::{
+  collections::arr_insert(k.lays, 0, KeptRichLay::{
     made: max_w,
     lay: lay,
     ahead_known: complete && measuring_origin_known.v && paint_phase.v != 1,
@@ -862,7 +863,7 @@ fn rich_kept_thin() -> Unit {
   text_cache.rich_thinned = now
   let mut oldest = now
   let mut newest = -1
-  { let __mbt_mit_539 = mbt_compat::ordered_map_iter_lazy(rich_kept); while true { match (__mbt_mit_539.next)() { Some((_, k)) => {
+  { let __mbt_mit_539 = collections::ordered_map_iter_lazy(rich_kept); while true { match (__mbt_mit_539.next)() { Some((_, k)) => {
     if k.used < now {
       oldest = imin(oldest, k.used)
       newest = imax(newest, k.used)
@@ -873,7 +874,7 @@ fn rich_kept_thin() -> Unit {
   }
   let cut = oldest + (newest - oldest) / 2
   let gone : Array[Int64] = []
-  { let __mbt_mit_540 = mbt_compat::ordered_map_iter_lazy(rich_kept); while true { match (__mbt_mit_540.next)() { Some((key, k)) => {
+  { let __mbt_mit_540 = collections::ordered_map_iter_lazy(rich_kept); while true { match (__mbt_mit_540.next)() { Some((key, k)) => {
     if k.used <= cut {
       gone.push(key)
     }
@@ -888,7 +889,7 @@ fn rich_kept_thin() -> Unit {
 /// override), leaving unrelated primary UI paragraphs intact.
 fn rich_forget_face(face : Int) -> Unit {
   let gone : Array[Int64] = []
-  { let __mbt_mit_557 = mbt_compat::ordered_map_iter_lazy(rich_kept); while true { match (__mbt_mit_557.next)() { Some((key, k)) => {
+  { let __mbt_mit_557 = collections::ordered_map_iter_lazy(rich_kept); while true { match (__mbt_mit_557.next)() { Some((key, k)) => {
     let r = k.r
     let mut hit = hostapi::face_of_style(r.faces) == face
     if !hit {
@@ -956,11 +957,11 @@ fn rich_stop_context(r : Rich, k : Int) -> String {
       if next.drawing is Some(_) {
         break
       }
-      if mbt_compat::utf16_len(next.text) > 0 {
+      if utf16::len(next.text) > 0 {
         if rich_spaced_run(r, next, r.run_style(next)) {
           let end = stop_context_units(next.text, 0)
           if end > 0 {
-            return text + mbt_compat::str_unsafe_substring(next.text, start=0, end=end)
+            return text + utf16::substr(next.text, start=0, end=end)
           }
         }
         break
@@ -1051,7 +1052,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   // Chinese in it: measured by the CJK font's too (taller), as Android measures a line by the fonts it draws in (as a
   // browser, by the first font's alone: line_metrics)
   let cjk = arr_any(r.runs, fn(run) { words_cjk(run.text) })
-  let all_code_or_mono = r.runs.length() > 0 && mbt_compat::arr_iter(r.runs).all(fn(run) { run.code || run.mono })
+  let all_code_or_mono = r.runs.length() > 0 && collections::arr_iter(r.runs).all(fn(run) { run.code || run.mono })
   let base_cjk_ov = if all_code_or_mono { r.code_cjk_override } else { r.cjk_override }
   let base_eff_cjk = effective_cjk(r.faces, base_cjk_ov)
   let base_style = if base_eff_cjk is Some(_) { r.faces } else { 0 }
@@ -1073,7 +1074,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let total_runs = r.runs.length()
   let mut est_clusters = 0
   for run in r.runs {
-    est_clusters = est_clusters + mbt_compat::utf16_len(run.text)
+    est_clusters = est_clusters + utf16::len(run.text)
   }
   let sb = { let _ = est_clusters; StringBuilder() }
   let run_start : Array[Int] = Array::with_capacity(total_runs)
@@ -1146,7 +1147,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     run_c0.push(starts.length())
     let count = s.starts.length()
     // Leave the context character to its own run (including its font, key and link).
-    let n = if count > 0 && s.starts[count - 1] == mbt_compat::utf16_len(run.text) { count - 1 } else { count }
+    let n = if count > 0 && s.starts[count - 1] == utf16::len(run.text) { count - 1 } else { count }
     let (room, after) = r.run_room(run, size)
     let (left_room, right_room) = r.run_pill_edges(k, size)
     let bare_code = !spaced && rich_bare_code(r, run)
@@ -1210,7 +1211,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     }
     run_c1.push(starts.length())
     sb.write_string(run.text)
-    off = off + mbt_compat::utf16_len(run.text)
+    off = off + utf16::len(run.text)
   }
 
   // (the runs held to a mention's lone `@` before them, rich_held)
@@ -1232,8 +1233,8 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     match run.drawing {
       Some(d) => {
         if all_simple_ltr {
-          for i in 0..<mbt_compat::utf16_len(run.text) {
-            let c = mbt_compat::utf16_code_unit_at(run.text, i).to_int()
+          for i in 0..<utf16::len(run.text) {
+            let c = utf16::code_unit_at(run.text, i).to_int()
             if c != 0xFFFC && !(c >= 0x20 && c <= 0x7E) {
               all_simple_ltr = false
               break
@@ -1249,7 +1250,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         run_extra.push(0.0)
         let (left_room, right_room) = r.run_pill_edges(k, size)
         let starts_pill = run.ground is Some(_) && r.run_bg(run) != 0L && (k == 0 || !r.same_pill(r.runs[k - 1], run))
-        if mbt_compat::utf16_len(run.text) == 0 &&
+        if utf16::len(run.text) == 0 &&
           starts.length() > 0 &&
           !starts_pill &&
           (run.link == "" || (k > 0 && r.runs[k - 1].link == run.link)) {
@@ -1262,7 +1263,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         }
         run_c0.push(starts.length())
         starts.push(off)
-        lens.push(mbt_compat::utf16_len(run.text))
+        lens.push(utf16::len(run.text))
         adv.push(left_room + d.width * size + right_room)
         pre.push(left_room)
         keys.push(-2)
@@ -1270,13 +1271,13 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         run_of.push(k)
         run_c1.push(starts.length())
         sb.write_string(run.text)
-        off = off + mbt_compat::utf16_len(run.text)
+        off = off + utf16::len(run.text)
         drawings.push(Some(({ let __mbt_asc_114 : text::InlineDrawing = {
           width: d.width * size,
           height: d.height * size,
           baseline: d.baseline * size,
-          paths: mbt_compat::arr_map(d.paths, fn(path) { mbt_compat::arr_map(path, fn(p) { (mbt_compat::arr_map(p.0, fn(v) { v * size }), p.1) }) }),
-          words: mbt_compat::arr_map(d.words, fn(w) { (w.0, w.1 * size, w.2 * size, w.3 * size) }),
+          paths: collections::arr_map(d.paths, fn(path) { collections::arr_map(path, fn(p) { (collections::arr_map(p.0, fn(v) { v * size }), p.1) }) }),
+          words: collections::arr_map(d.words, fn(w) { (w.0, w.1 * size, w.2 * size, w.3 * size) }),
         }; __mbt_asc_114 })))
         spaced_before = None
         k = k + 1
@@ -1286,9 +1287,9 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     }
     let weight = r.run_weight(run)
     let style = r.run_style(run)
-    if batch && rich_can_batch_mono(r, run, style) && mbt_compat::utf16_len(run.text) <= rich_mono_batch_budget {
+    if batch && rich_can_batch_mono(r, run, style) && utf16::len(run.text) <= rich_mono_batch_budget {
       let mut k1 = k + 1
-      let mut chunk_len = mbt_compat::utf16_len(run.text)
+      let mut chunk_len = utf16::len(run.text)
       let mut last_nl_k1 = if has_nl(run.text) { k1 } else { -1 }
       while k1 < total_runs {
         let next = r.runs[k1]
@@ -1299,7 +1300,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         if next_style != style || !rich_can_batch_mono(r, next, next_style) {
           break
         }
-        let nlen = mbt_compat::utf16_len(next.text)
+        let nlen = utf16::len(next.text)
         if chunk_len + nlen > rich_mono_batch_budget {
           if last_nl_k1 >= k + 2 {
             k1 = last_nl_k1
@@ -1322,7 +1323,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
           let t = r.runs[k + j].text
           local_start[j] = loff
           chunk_sb.write_string(t)
-          loff = loff + mbt_compat::utf16_len(t)
+          loff = loff + utf16::len(t)
           local_end[j] = loff
         }
         let chunk = chunk_sb.to_string()
@@ -1421,7 +1422,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
             spaced_before = None
           }
           sb.write_string(chunk)
-          off = off + mbt_compat::utf16_len(chunk)
+          off = off + utf16::len(chunk)
           k = k1
           continue
         }
@@ -1531,7 +1532,7 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
     run_of: Array::make(n, 0),
     trail: if room == 0.0 && after == 0.0 { s.trail } else { [] },
     lead: if room == 0.0 && after == 0.0 { s.lead } else { [] },
-    len: mbt_compat::utf16_len(run.text),
+    len: utf16::len(run.text),
     base_asc: base_asc,
     base_desc: base_desc,
     extra: extra,
@@ -1872,7 +1873,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
           k = k_end + 1
         }
         if shifted {
-          let levels = mbt_compat::arr_makei(e - a, fn(j) { lay.lv[a + j] })
+          let levels = collections::arr_makei(e - a, fn(j) { lay.lv[a + j] })
           let mut x = 0.0
           for j in text::visual_order(levels) {
             xs[a + j] = x
@@ -2048,7 +2049,7 @@ pub fn RichLayout::rects(self : RichLayout, a : Int, b : Int) -> Array[(Double, 
     let sel_starts = if self.run_trails.is_empty() {
       self.starts
     } else {
-      mbt_compat::arr_makei(self.starts.length(), fn(c) {
+      collections::arr_makei(self.starts.length(), fn(c) {
         if rich_trails(self.run_trails, self.run_of, c) {
           self.starts[c] - 1
         } else {
@@ -2220,7 +2221,7 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
   // An em line follows the drawn size, including the system's non-linear text scaling.
   let line = match line_em {
     Some(em) => size * em
-    Option::None => mbt_compat::opt_map(first(line, s_line), fn(l) { self.sp(l) }).unwrap_or(self.theme.text_line * size)
+    Option::None => collections::opt_map(first(line, s_line), fn(l) { self.sp(l) }).unwrap_or(self.theme.text_line * size)
   }
   let wrap = first(wrap, st.wrap).unwrap_or(true)
   let w = first(w, opt_size(st.w)).unwrap_or(Auto)
@@ -2230,11 +2231,11 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     (None, None) => 0.0
   }
   // (on one line: its line breaks spaces, as Ctx::text's)
-  let runs = if wrap || breaks || !mbt_compat::arr_iter(runs).any(fn(r) { has_nl(r.text) }) {
+  let runs = if wrap || breaks || !collections::arr_iter(runs).any(fn(r) { has_nl(r.text) }) {
     runs
   } else {
-    match one_line(mbt_compat::arr_map(runs, fn(r) { r.text })) {
-      Some(texts) => mbt_compat::arr_mapi(runs, fn(k, r) { { let __mbt_su_b_116 : text::Run = r; text::Run::{ text: texts[k], weight: __mbt_su_b_116.weight, italic: __mbt_su_b_116.italic, emph: __mbt_su_b_116.emph, code: __mbt_su_b_116.code, mono: __mbt_su_b_116.mono, serif: __mbt_su_b_116.serif, face: __mbt_su_b_116.face, scale: __mbt_su_b_116.scale, color: __mbt_su_b_116.color, bg: __mbt_su_b_116.bg, ground: __mbt_su_b_116.ground, strike: __mbt_su_b_116.strike, underline: __mbt_su_b_116.underline, link: __mbt_su_b_116.link, drawing: __mbt_su_b_116.drawing, tabular: __mbt_su_b_116.tabular, diagonal_fractions: __mbt_su_b_116.diagonal_fractions } } })
+    match one_line(collections::arr_map(runs, fn(r) { r.text })) {
+      Some(texts) => collections::arr_mapi(runs, fn(k, r) { { let __mbt_su_b_116 : text::Run = r; text::Run::{ text: texts[k], weight: __mbt_su_b_116.weight, italic: __mbt_su_b_116.italic, emph: __mbt_su_b_116.emph, code: __mbt_su_b_116.code, mono: __mbt_su_b_116.mono, serif: __mbt_su_b_116.serif, face: __mbt_su_b_116.face, scale: __mbt_su_b_116.scale, color: __mbt_su_b_116.color, bg: __mbt_su_b_116.bg, ground: __mbt_su_b_116.ground, strike: __mbt_su_b_116.strike, underline: __mbt_su_b_116.underline, link: __mbt_su_b_116.link, drawing: __mbt_su_b_116.drawing, tabular: __mbt_su_b_116.tabular, diagonal_fractions: __mbt_su_b_116.diagonal_fractions } } })
       Option::None => runs
     }
   }
@@ -2411,7 +2412,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
   // the run the line's words end in, by the last of it that fits
   let style_of = fn(c : Int) { r.runs[lay.run_of[imin(imax(c, 0), count - 1)]] }
   let dots_w = fn(run : text::Run) {
-    mbt_compat::arr_fold(shape("…", r.run_size(run), r.run_weight(run), style=r.run_style(run), spacing=r.spacing).adv, 0.0, fn(s, x) { s + x })
+    collections::arr_fold(shape("…", r.run_size(run), r.run_weight(run), style=r.run_style(run), spacing=r.spacing).adv, 0.0, fn(s, x) { s + x })
 
   }
   let mut end = a
@@ -2460,7 +2461,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
     let runs : Array[text::Run] = []
     let mut off = 0
     for run in r.runs {
-      let n = mbt_compat::utf16_len(run.text)
+      let n = utf16::len(run.text)
       if n == 0 {
         // (drop zero-length drawings at `off == cut`, e.g. a capsule's divider/dot after the kept title or a leading
         // globe of a cut capsule, so truncation never leaves dangling marks before `…`)
@@ -2470,7 +2471,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
       } else if off + n <= cut {
         runs.push(run)
       } else if off < cut {
-        runs.push({ let __mbt_su_b_117 : text::Run = run; text::Run::{ text: mbt_compat::str_clamped_view(run.text, end=cut - off), weight: __mbt_su_b_117.weight, italic: __mbt_su_b_117.italic, emph: __mbt_su_b_117.emph, code: __mbt_su_b_117.code, mono: __mbt_su_b_117.mono, serif: __mbt_su_b_117.serif, face: __mbt_su_b_117.face, scale: __mbt_su_b_117.scale, color: __mbt_su_b_117.color, bg: __mbt_su_b_117.bg, ground: __mbt_su_b_117.ground, strike: __mbt_su_b_117.strike, underline: __mbt_su_b_117.underline, link: __mbt_su_b_117.link, drawing: __mbt_su_b_117.drawing, tabular: __mbt_su_b_117.tabular, diagonal_fractions: __mbt_su_b_117.diagonal_fractions } })
+        runs.push({ let __mbt_su_b_117 : text::Run = run; text::Run::{ text: utf16::clamped_view(run.text, end=cut - off), weight: __mbt_su_b_117.weight, italic: __mbt_su_b_117.italic, emph: __mbt_su_b_117.emph, code: __mbt_su_b_117.code, mono: __mbt_su_b_117.mono, serif: __mbt_su_b_117.serif, face: __mbt_su_b_117.face, scale: __mbt_su_b_117.scale, color: __mbt_su_b_117.color, bg: __mbt_su_b_117.bg, ground: __mbt_su_b_117.ground, strike: __mbt_su_b_117.strike, underline: __mbt_su_b_117.underline, link: __mbt_su_b_117.link, drawing: __mbt_su_b_117.drawing, tabular: __mbt_su_b_117.tabular, diagonal_fractions: __mbt_su_b_117.diagonal_fractions } })
       }
       off = off + n
     }
@@ -2598,7 +2599,7 @@ fn Ctx::paint_rich(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
 /// The ink each of a paragraph's runs is drawn in: its own, else a link's, code's (where the paragraph says one), else
 /// `words` (the paragraph's).
 fn Rich::run_colors(self : Rich, words : Int64) -> Array[Int64] {
-  mbt_compat::arr_map(self.runs, fn(run) {
+  collections::arr_map(self.runs, fn(run) {
     if run.color != 0L {
       run.color
     } else if run.link != "" {

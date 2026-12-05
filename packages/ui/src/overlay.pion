@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -445,7 +445,7 @@ fn Ctx::layer_keys(self : Ctx) -> Unit {
   // again, the layer is not dismissed by it
   let stale : Array[Int] = []
   self.dismissals.each(fn(id, _) {
-    if !mbt_compat::arr_iter(self.last_layers).any(fn(l) { l.id == id }) {
+    if !collections::arr_iter(self.last_layers).any(fn(l) { l.id == id }) {
       stale.push(id)
     }
   })
@@ -494,7 +494,7 @@ fn Ctx::focus_in_layer(self : Ctx, id : Int) -> Bool {
   if self.focus == 0 {
     return false
   }
-  match mbt_compat::arr_iter(self.last_focusables).find_first(fn(f) { f.id == self.focus }) {
+  match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == self.focus }) {
     Some(f) => {
       let mut at = f.layer
       for _ in 0..<64 {
@@ -558,7 +558,7 @@ fn Ctx::keys_here(self : Ctx) -> Bool {
     if at == 0 {
       return false
     }
-    let parent = match mbt_compat::arr_iter(self.layers).find_first(fn(l) { l.id == at }) {
+    let parent = match collections::arr_iter(self.layers).find_first(fn(l) { l.id == at }) {
       Some(l) => Some(l.parent)
       None =>
       match arr_find_first(self.last_layers, fn(l) { l.id == at }) {
@@ -594,7 +594,7 @@ fn Ctx::raise_layers(self : Ctx) -> Unit {
   }
   // (each at its place in the window's stack of layers, those of the same place, and those said at none after the one
   // built before them, in the order they were opened: Ctx::stacked)
-  let key : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let key : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let mut at = -1
   for i in tops {
     let s = self.node_stack(i)
@@ -625,7 +625,7 @@ fn Ctx::raise_layers(self : Ctx) -> Unit {
   // (what takes back, each layer's opening at its place as the layers are put (one said at none where the one built
   // before it is, kept or built anew) and where it is among them; the rest at the place said, under the layers there,
   // in the order said; what takes it now the topmost)
-  let gens : mbt_compat::OrderedMap[Int, (Int, Int, Option[view::NodeId])] = mbt_compat::ordered_map_new()
+  let gens : collections::OrderedMap[Int, (Int, Int, Option[view::NodeId])] = collections::ordered_map_new()
   for rank, l in self.layers {
     match self.layer_gen.get(l.id) {
       Some(g) => {
@@ -668,7 +668,7 @@ fn Ctx::raise_layers(self : Ctx) -> Unit {
     while j > 0 && over(e, sorted[j - 1]) {
       j = j - 1
     }
-    mbt_compat::arr_insert(sorted, j, e)
+    collections::arr_insert(sorted, j, e)
   }
   let mut chain = Unsaid
   for i = sorted.length() - 1; i >= 0; i = i - 1 {
@@ -688,7 +688,7 @@ fn stack_sorted[T](xs : Array[T], key : (T) -> Int) -> Array[T] {
     while i > 0 && key(out[i - 1]) > k {
       i = i - 1
     }
-    mbt_compat::arr_insert(out, i, x)
+    collections::arr_insert(out, i, x)
   }
   out
 }
@@ -726,7 +726,7 @@ fn Ctx::layers_focus(self : Ctx) -> Unit {
     // (its own ground in place of what outside it has the focus: Ctx::focus_taken_under, the one rule)
     if l.initial == layer_ground {
       self.focus_taken_under(l.id, self.focus == l.id ||
-        mbt_compat::arr_iter(self.focusables).any(fn(f) { f.id == self.focus && self.layer_built_in(f.layer, l.id) }))
+        collections::arr_iter(self.focusables).any(fn(f) { f.id == self.focus && self.layer_built_in(f.layer, l.id) }))
       self.layers_opened.push(l.id)
       continue
     }
@@ -756,14 +756,14 @@ fn Ctx::layers_focus(self : Ctx) -> Unit {
     if l.inert {
       continue
     }
-    let still = mbt_compat::arr_iter(self.layers).any(fn(x) { x.id == l.id && !x.inert })
+    let still = collections::arr_iter(self.layers).any(fn(x) { x.id == l.id && !x.inert })
     if still {
       continue
     }
     let back = self.layer_return.get(l.id).unwrap_or(0)
     let inside = self.focus == 0 ||
     self.focus == l.id ||
-    mbt_compat::arr_iter(self.last_focusables).any(fn(f) {
+    collections::arr_iter(self.last_focusables).any(fn(f) {
       f.id == self.focus && self.layer_within(f.layer, l.id)
     })
     if back != 0 && inside {
@@ -774,8 +774,8 @@ fn Ctx::layers_focus(self : Ctx) -> Unit {
   // is first drawn under a file over the window) does not keep it: hidden there, it would take what is typed over it
   // (Radix's FocusScope: nothing outside a trapped scope takes the focus); it goes back to what had it
   if self.focus != self.focus_before && self.editors.contains(self.focus) {
-    let modal = mbt_compat::arr_last(mbt_compat::arr_filter(self.layers, fn(l) { l.modal && !l.inert }))
-    match (modal, mbt_compat::arr_iter(self.focusables).find_first(fn(f) { f.id == self.focus })) {
+    let modal = collections::arr_last(collections::arr_filter(self.layers, fn(l) { l.modal && !l.inert }))
+    match (modal, collections::arr_iter(self.focusables).find_first(fn(f) { f.id == self.focus })) {
       (Some(m), Some(f)) if !self.layer_built_in(f.layer, m.id) => self.focus_moved(self.focus_before)
       _ => ()
     }
@@ -796,7 +796,7 @@ fn Ctx::layer_built_in(self : Ctx, l : Int, outer : Int) -> Bool {
     if at == 0 {
       return false
     }
-    at = match mbt_compat::arr_iter(self.layers).find_first(fn(x) { x.id == at }) {
+    at = match collections::arr_iter(self.layers).find_first(fn(x) { x.id == at }) {
       Some(x) => x.parent
       None =>
       match self.last_layer(at) {
@@ -813,17 +813,17 @@ fn Ctx::layer_built_in(self : Ctx, l : Int, outer : Int) -> Bool {
 fn Ctx::layers_frame_end(self : Ctx) -> Unit {
   for l in self.last_layers {
     // (not built this frame: its opening over)
-    if !mbt_compat::arr_iter(self.layers).any(fn(x) { x.id == l.id }) {
+    if !collections::arr_iter(self.layers).any(fn(x) { x.id == l.id }) {
       self.layer_gen.remove(l.id)
       self.layer_retired.remove(l.id)
       self.layer_on_dismiss.remove(l.id)
       // (its openings' backs given up let go with it: no part kept says them again past here)
-      let spent = mbt_compat::ordered_map_iter_lazy(layer_back_spent).filter(fn(e) { e.1 == l.id }).map(fn(e) { e.0 }).collect()
+      let spent = collections::ordered_map_iter_lazy(layer_back_spent).filter(fn(e) { e.1 == l.id }).map(fn(e) { e.0 }).collect()
       for g in spent {
         layer_back_spent.remove(g)
       }
     }
-    if !mbt_compat::arr_iter(self.layers).any(fn(x) { x.id == l.id }) {
+    if !collections::arr_iter(self.layers).any(fn(x) { x.id == l.id }) {
       self.layer_return.remove(l.id)
     }
   }
@@ -1118,7 +1118,7 @@ fn Ctx::layer_retired_now(self : Ctx, id : Int) -> Bool {
 fn Ctx::keys_layer(self : Ctx, from? : Int) -> Int {
   let from = from.unwrap_or(-3)
 
-  let open = mbt_compat::arr_rev(mbt_compat::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) && self.layer_stack(l) >= from }))
+  let open = collections::arr_rev(collections::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) && self.layer_stack(l) >= from }))
   match arr_find_first(open, fn(l) { l.modal || self.focus_in_layer(l.id) }) {
     Some(l) => l.id
     Option::None => 0
@@ -1149,9 +1149,9 @@ fn Ctx::keys_reach(self : Ctx, id : Int) -> Bool {
 /// where the keys go; the press outside each, from the top down; each dismissed so given up and told so then, the
 /// topmost first (Ctx::layers_dismissed).
 fn Ctx::layer_keys_now(self : Ctx) -> Unit {
-  let before : mbt_compat::OrderedMap[Int, Dismiss] = mbt_compat::ordered_map_new()
+  let before : collections::OrderedMap[Int, Dismiss] = collections::ordered_map_new()
   self.dismissals.each(fn(id, why) { before.set(id, why) })
-  let open = mbt_compat::arr_rev(mbt_compat::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) }))
+  let open = collections::arr_rev(collections::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) }))
   // (an Escape come since the frame began: in the keys the next frame takes, desk_frame_start; taken here, it is gone
   // for everything else as it is there)
   self.layer_escape(desk.mutable_keys) |> ignore
@@ -1212,7 +1212,7 @@ fn Ctx::back_layer_spent(self : Ctx) -> Unit {
 /// (one that is not dismissed by it and has no keys leaves it to those under it; one that has the keys and is not, a
 /// file over the window, to what it holds, its own Escape), taken and gone for everything else.
 fn Ctx::layer_escape(self : Ctx, keys : Array[(Int, Int, Bool)]) -> Int {
-  let open = mbt_compat::arr_rev(mbt_compat::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) }))
+  let open = collections::arr_rev(collections::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) }))
   let keys_layer = self.keys_layer()
   // (one under a modal layer of the window's tree takes no key, an Escape the tree left as none: Tree::modal_stack)
   let modal = signals::untracked(fn() { tree_modal_stack() })
@@ -1238,7 +1238,7 @@ fn Ctx::layer_escape(self : Ctx, keys : Array[(Int, Int, Bool)]) -> Int {
       // (an Escape that dismissed it is its, gone for everything else: not even what reads the keys a field took sees
       // it, a page's own Escape under it)
       if took {
-        mbt_compat::arr_retain(keys, fn(k) { k.0 != key_escape })
+        collections::arr_retain(keys, fn(k) { k.0 != key_escape })
       }
     }
     if l.id == keys_layer {

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // What the last frame laid out in less room than it needs, as it shows (Tester::squeeze_faults): two things side by
 // side drawn over each other, something cut off by the window's edge, words cut without saying they may be or cut down
@@ -52,7 +53,7 @@ pub fn Tester::squeeze_faults(self : Tester) -> Array[String] {
 
 ///|
 fn Ctx::squeeze_faults(self : Ctx) -> Array[String] {
-  mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_map(self.squeeze_said(), fn(f) { f.1 }), self.beside_faults(self.squeeze_seen())), self.tree_squeeze_said())
+  collections::arr_concat(collections::arr_concat(collections::arr_map(self.squeeze_said(), fn(f) { f.1 }), self.beside_faults(self.squeeze_seen())), self.tree_squeeze_said())
 }
 
 ///|
@@ -202,7 +203,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
     if b.kind == kind_editor {
       let kept = match tree_field_boxes.get(i) {
         Some(fb) => fb.hint_kept()
-        Option::None => mbt_compat::opt_bind(self.editors.get(b.id), fn(_) { b.hint_kept() })
+        Option::None => collections::opt_bind(self.editors.get(b.id), fn(_) { b.hint_kept() })
       }
       match kept {
         Some((kept, need)) if kept < squeeze_kept_chars =>
@@ -430,7 +431,7 @@ fn Node::squeeze_wrap_w(self : Node) -> Double {
   let mut word = StringBuilder()
   let mut in_word = false
   // (a word ends where a line may: a space, a zero-width space, a CJK character)
-  { let __mbt_s_434 = self.text + " "; let __mbt_sn_434 = __mbt_s_434.length(); let mut __mbt_sp_434 = 0; while __mbt_sp_434 < __mbt_sn_434 { let (__mbt_ch_434, __mbt_spn_434) = mbt_compat::str_cursor_step(__mbt_s_434, __mbt_sp_434); __mbt_sp_434 = __mbt_spn_434; let ch = __mbt_ch_434;
+  { let __mbt_s_434 = self.text + " "; let __mbt_sn_434 = __mbt_s_434.length(); let mut __mbt_sp_434 = 0; while __mbt_sp_434 < __mbt_sn_434 { let (__mbt_ch_434, __mbt_spn_434) = utf16::cursor_step(__mbt_s_434, __mbt_sp_434); __mbt_sp_434 = __mbt_spn_434; let ch = __mbt_ch_434;
     if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\u{200B}' || ch.to_int() >= 0x2E80 {
       if in_word {
         widest = dmax(widest, text_advance(word.to_string(), size=self.font_size, weight=self.weight))
@@ -521,7 +522,7 @@ fn Node::squeeze_past(self : Node, w : Double) -> Double {
 /// is their row's own column: its lines stand after it). Words said to be cut short there (`w=Cut`, theirs or a box's they are in on the
 /// way to that row: a name, beside a time or a count) may be.
 fn Ctx::beside_faults(self : Ctx, seen : Array[Bool]) -> Array[String] {
-  mbt_compat::arr_map(self.beside_said(seen), fn(f) { f.1 })
+  collections::arr_map(self.beside_said(seen), fn(f) { f.1 })
 }
 
 ///|
@@ -587,7 +588,7 @@ fn Ctx::beside_said(self : Ctx, seen : Array[Bool]) -> Array[(Int, String)] {
     let tl = layout_text(b.text, b.font_size, b.weight, alone, b.wrap, line=b.line_h, trim=b.line_trim, spacing=b.spacing, style=b.words_style())
     // (a note under a title beside a control across their middle takes the lines the row leaves it: sub_lines_beside;
     // not a letter or two left on a line of its own)
-    let left = mbt_compat::utf16_len(b.text) - shown.line_start[lines - 1]
+    let left = utf16::len(b.text) - shown.line_start[lines - 1]
     if wrapped && tl.line_start.length() == 1 && !(left >= squeeze_last_chars && self.sub_lines_beside(i)) {
       out.push((i, "\{self.named(i)}: \{lines} lines for what shares their row (alone there, one: \{tl.w.round().to_string()} of \{alone.round().to_string()})"))
     } else if cut && tl.w <= alone + squeeze_slack {
@@ -740,7 +741,7 @@ fn Ctx::first_words_middle(self : Ctx, k : Int) -> Option[Double] {
     return Option::None
   }
   if b.kind == kind_text || b.kind == kind_rich {
-    if mbt_compat::utf16_len(b.text.trim()) == 0 {
+    if utf16::len(b.text.trim()) == 0 {
       return Option::None
     }
     let line = match b.tl {
@@ -767,7 +768,7 @@ fn Ctx::shows_words(self : Ctx, k : Int) -> Bool {
     return false
   }
   if b.kind == kind_text {
-    return mbt_compat::utf16_len(b.text.trim()) > 0
+    return utf16::len(b.text.trim()) > 0
   }
   let mut ch = b.first
   while ch >= 0 {
@@ -786,5 +787,5 @@ pub fn Tester::beside_faults(self : Tester) -> Array[String] {
   self.reads_own()
   ignore(self)
   let c = g()
-  mbt_compat::arr_concat(c.beside_faults(c.squeeze_seen()), c.tree_squeeze_said(beside=true))
+  collections::arr_concat(c.beside_faults(c.squeeze_seen()), c.tree_squeeze_said(beside=true))
 }

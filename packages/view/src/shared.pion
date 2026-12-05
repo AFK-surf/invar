@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Shared elements (MyGo's Match, set off by its cause): two nodes said to be one thing by an id (View::shared). One a
@@ -265,7 +265,7 @@ pub fn View::shared(self : View, id : Live[String], flight : Flight, stays? : Bo
   let tree = self.tree
   let at = self.at
   let gen = self.gen
-  let first = mbt_compat::ref_new(true)
+  let first = signals::ref_new(true)
   let set = fn(s : String) {
     let n = tree.nodes[at]
     guard n.live && n.gen == gen else { return }
@@ -324,7 +324,7 @@ struct SharedHow {
 ///|
 /// How node `at` flies as the one made of a pair (SharedHow), none said: as a whole, grown, one way.
 fn Tree::shared_how_of(self : Tree, at : Int) -> Option[SharedHow] {
-  match mbt_compat::ordered_map_get_mapkey(self.motion_aux().shared_how, at) {
+  match collections::ordered_map_get_mapkey(self.motion_aux().shared_how, at) {
     Some(h) if h.gen == self.nodes[at].gen && self.nodes[at].live => Some(h)
     _ => Option::None
   }
@@ -426,7 +426,7 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
 
   let led_of = fn(_j : Int, i : Incoming) {
     let led = match self.nodes[i.node.at].motion.in_flight {
-      Some(fl) => mbt_compat::opt_map(mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }), fn(x) { leads[x] })
+      Some(fl) => collections::opt_map(collections::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }), fn(x) { leads[x] })
       Option::None => None
     }
     (led, led is Some((_, ln, _)) && ln == i.node)
@@ -459,7 +459,7 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
       }
       Option::None => None
     }
-    self.fly_from(i.node, from, look, Option::None, i.late, from_fn=Some(i.from), within=within, far_of=i.far_of, lead=leads_it, way=mbt_compat::opt_map(led, fn(l) { l.2 }), host=in_host, after=in_after, cut_fn=i.cut_from, from_cut=mbt_compat::opt_bind(i.cut_from, fn(c) { c(to) }), container=i.container, in_list=i.in_list, particle=i.particle, bare_ground=i.bare)
+    self.fly_from(i.node, from, look, Option::None, i.late, from_fn=Some(i.from), within=within, far_of=i.far_of, lead=leads_it, way=collections::opt_map(led, fn(l) { l.2 }), host=in_host, after=in_after, cut_fn=i.cut_from, from_cut=collections::opt_bind(i.cut_from, fn(c) { c(to) }), container=i.container, in_list=i.in_list, particle=i.particle, bare_ground=i.bare)
     |> ignore
   }
   // (told for this change alone)
@@ -470,10 +470,10 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
 /// Where those made in the change committed now that fly in from outside the tree (View::flies_in) set out and go,
 /// each given where it is laid out now: none where it is let go of, out of the window's tree or flies from nowhere.
 fn Tree::incoming_ends(self : Tree, all : Array[Incoming]) -> Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]] {
-  mbt_compat::arr_map(all, fn(i) {
+  collections::arr_map(all, fn(i) {
     guard self.alive_id(i.node) && self.attached(i.node.at) else { return Option::None }
     let to = self.handle(i.node.at).laid_window_now()
-    mbt_compat::opt_map((i.from)(to), fn(from) { (from, to) })
+    collections::opt_map((i.from)(to), fn(from) { (from, to) })
   })
 }
 
@@ -484,7 +484,7 @@ fn Tree::incoming_ends(self : Tree, all : Array[Incoming]) -> Array[Option[((Dou
 fn Tree::incoming_leads(self : Tree, all : Array[Incoming], ends : Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]], leads : Array[(Flight, NodeId, (Double, (Double) -> Double))]) -> Unit {
   for j, i in all {
     guard i.lead && ends[j] is Some((from, to)) && self.nodes[i.node.at].motion.in_flight is Some(fl) else { continue }
-    guard mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }) is None else { continue }
+    guard collections::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }) is None else { continue }
     let far = self.flight_far_for(i.node.at, from, to, i.far_of)
     let (ms, along) = (fl.way)(far)
     guard ms > 0.0 && far > 0.5 else { continue }
@@ -513,14 +513,14 @@ fn Tree::incoming_host(self : Tree, at : Int, from : (Double, Double, Double, Do
     !n.slot &&
     (
       n.motion.flights_within ||
-      (match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, i) {
+      (match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
         Some(sc) => !sc.across && sc.foot_at >= 0
         Option::None => false
       })
     )
     if holds {
       // (one said to set out within that list is its, wherever it sets out now: from a row a moment off its edge too)
-      if in_list && mbt_compat::ordered_map_get_mapkey(self.scrolls_at, i) is Some(sc) && !sc.across && n.scroll_held >= 0 {
+      if in_list && collections::ordered_map_get_mapkey(self.scrolls_at, i) is Some(sc) && !sc.across && n.scroll_held >= 0 {
         return (i, n.scroll_held)
       }
       let (x, y, w, h) = self.placed_window(i)
@@ -545,13 +545,13 @@ fn Tree::flight_host(self : Tree, chain : Array[NodeId], to : Int) -> (Int, Int)
   let mut i = self.nodes[to].parent
   while i > 0 {
     let n = self.nodes[i]
-    let ci = mbt_compat::arr_search_by(chain, fn(c) { c.at == i && c.gen == n.gen })
+    let ci = collections::arr_search_by(chain, fn(c) { c.at == i && c.gen == n.gen })
     match ci {
       Some(ci) if n.live && !n.slot && ci > 0 => {
         // (the one end's branch under it, the other's, by their places in the order it draws what it holds)
         let kids = self.kids_in_order(i)
-        let a = mbt_compat::arr_search(kids, below).unwrap_or(-1)
-        let b = mbt_compat::arr_search(kids, chain[ci - 1].at).unwrap_or(-1)
+        let a = collections::arr_search(kids, below).unwrap_or(-1)
+        let b = collections::arr_search(kids, chain[ci - 1].at).unwrap_or(-1)
         let later = if a < 0 || b < 0 { -1 } else if a >= b { a } else { b }
         let after = if later < 0 || later == kids.length() - 1 { -1 } else { kids[later] }
         return (i, after)
@@ -608,12 +608,12 @@ fn Tree::rides_said_way(self : Tree, at : Int) -> Bool {
   let mut p = at
   while p >= 0 {
     let n = self.nodes[p]
-    if n.live && n.coming && (mbt_compat::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.list_key_way && n.flex.style.come_spec() is Some(_))) {
+    if n.live && n.coming && (collections::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.list_key_way && n.flex.style.come_spec() is Some(_))) {
       return true
     }
     // (or a page's list's block on its one way (`flips`, Tree's flip_rows): drawn off where it is laid out as that way
     // goes, a later change moving it on while the flight goes; the flight goes with it)
-    if n.live && p != at && (mbt_compat::ordered_map_contains_mapkey(self.flip_rows, p) || mbt_compat::ordered_map_contains_mapkey(self.motion_aux().flip_rows, p)) {
+    if n.live && p != at && (collections::ordered_map_contains_mapkey(self.flip_rows, p) || collections::ordered_map_contains_mapkey(self.motion_aux().flip_rows, p)) {
       return true
     }
     p = n.parent
@@ -696,7 +696,7 @@ pub fn Tree::same_scroll_foot_split(self : Tree, a : NodeId, b : NodeId) -> Bool
   }
   let mut i = self.nodes[a.at].parent
   while i >= 0 {
-    match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, i) {
+    match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
       Some(sc) if !sc.across && sc.foot_at >= 0 && self.nodes[i].scroll_held >= 0 => {
         let held = self.nodes[i].scroll_held
         let a_foot = self.in_scroll_foot(a.at, sc)
@@ -996,7 +996,7 @@ pub fn View::flies(self : View) -> Bool {
 ///|
 /// How many living nodes have id `id` (View::shared) told `by` more.
 fn Tree::share_count(self : Tree, id : String, by : Int) -> Unit {
-  let k = mbt_compat::ordered_map_get_mapkey(self.shared_live, id).unwrap_or(0) + by
+  let k = collections::ordered_map_get_mapkey(self.shared_live, id).unwrap_or(0) + by
   if k <= 0 {
     self.shared_live.remove(id)
   } else {
@@ -1011,14 +1011,14 @@ fn Tree::share_count(self : Tree, id : String, by : Int) -> Unit {
 fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
   self.share_count(id, by)
   if self.nodes[at].motion.share_stays {
-    let all = mbt_compat::ordered_map_get_mapkey(self.shared_stays, id).unwrap_or([])
+    let all = collections::ordered_map_get_mapkey(self.shared_stays, id).unwrap_or([])
     if by > 0 {
       if !all.contains(at) {
         all.push(at)
       }
       self.shared_stays.set(id, all)
     } else {
-      mbt_compat::arr_retain(all, fn(i) { i != at })
+      collections::arr_retain(all, fn(i) { i != at })
       if all.is_empty() {
         self.shared_stays.remove(id)
       } else {
@@ -1029,7 +1029,7 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
     self.lift_marked(at)
     return
   }
-  let was = mbt_compat::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0)
+  let was = collections::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0)
   let k = was + by
   if k <= 0 {
     self.shared_moving.remove(id)
@@ -1045,7 +1045,7 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
 /// Whether node `n` (one that stays: View::shared's `stays`) is drawn nowhere now: one of its id that moves lives.
 fn Tree::stays_hidden(self : Tree, n : Node) -> Bool {
   match n.motion.share {
-    Some(id) => mbt_compat::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) > 0
+    Some(id) => collections::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) > 0
     Option::None => false
   }
 }
@@ -1053,7 +1053,7 @@ fn Tree::stays_hidden(self : Tree, n : Node) -> Bool {
 ///|
 /// What stays of id `id` drawn again as it is drawn nowhere or there once more.
 fn Tree::stays_marked(self : Tree, id : String) -> Unit {
-  match mbt_compat::ordered_map_get_mapkey(self.shared_stays, id) {
+  match collections::ordered_map_get_mapkey(self.shared_stays, id) {
     Some(all) =>
     { for at in all {
       if self.nodes[at].live {
@@ -1069,7 +1069,7 @@ fn Tree::stays_marked(self : Tree, id : String) -> Unit {
 /// layout, and some of it seen in its layer as what holds it cuts it and as what covers what scrolls it leaves it
 /// (Tree::stays_bounds); none, none.
 fn Tree::stays_end(self : Tree, id : String) -> Option[Int] {
-  guard mbt_compat::ordered_map_get_mapkey(self.shared_stays, id) is Some(all) else { return Option::None }
+  guard collections::ordered_map_get_mapkey(self.shared_stays, id) is Some(all) else { return Option::None }
   for at in all {
     let n = self.nodes[at]
     guard n.live && n.placed && self.attached(at) else { continue }
@@ -1098,7 +1098,7 @@ fn Tree::stays_bounds(self : Tree, at : Int) -> (Double, Double, Double, Double)
   let mut foot = by1
   let mut i = n.parent
   while i >= 0 {
-    match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, i) {
+    match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
       // (not where it is in that foot itself: a composer's own picture is not under its composer)
       // (not where it is in that foot itself: a composer's own picture is not under its composer)
       Some(sc) if !sc.across && !self.in_scroll_foot(at, sc) => {
@@ -1122,7 +1122,7 @@ fn Tree::stays_bounds(self : Tree, at : Int) -> (Double, Double, Double, Double)
 fn Tree::stays_clear(self : Tree, at : Int) -> Option[(Double, Double)] {
   let mut i = self.nodes[at].parent
   while i >= 0 {
-    match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, i) {
+    match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
       // (none for one in that foot itself: nothing pinned over it there)
       // (none for one in that foot itself: nothing pinned over it there)
       Some(sc) if !sc.across && self.in_scroll_foot(at, sc) => return Option::None
@@ -1161,7 +1161,7 @@ fn Tree::in_scroll_foot(self : Tree, at : Int, sc : Scroll) -> Bool {
 fn Tree::stays_scroll_of(self : Tree, at : Int) -> Int {
   let mut i = self.nodes[at].parent
   while i >= 0 {
-    match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, i) {
+    match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
       Some(sc) if !sc.across && self.in_scroll_foot(at, sc) => return -1
       Some(sc) if !sc.across && self.nodes[i].scroll_held >= 0 => return i
       _ => ()
@@ -1181,7 +1181,7 @@ fn Tree::stays_scroll_of(self : Tree, at : Int) -> Int {
 fn Tree::stays_scroll_slot(self : Tree, scroll_at : Int) -> (Int, Int) {
   guard scroll_at >= 0 && scroll_at < self.nodes.length() && self.nodes[scroll_at].live else { return (-1, -1) }
   let held = self.nodes[scroll_at].scroll_held
-  guard held >= 0 && mbt_compat::ordered_map_get_mapkey(self.scrolls_at, scroll_at) is Some(sc) else { return (-1, -1) }
+  guard held >= 0 && collections::ordered_map_get_mapkey(self.scrolls_at, scroll_at) is Some(sc) else { return (-1, -1) }
   if sc.foot_at >= 0 && sc.foot_at < self.nodes.length() && self.nodes[sc.foot_at].live {
     let hides = signals::untracked(fn() { sc.foot_hides_now() })
     if hides > 0.5 {
@@ -1477,7 +1477,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
         room_s = s
         extra = 0.0
       }
-      match mbt_compat::ordered_map_get_mapkey(self.sticky_extra, idx) {
+      match collections::ordered_map_get_mapkey(self.sticky_extra, idx) {
         Some((g, e)) if g == m.gen => extra = e
         _ => ()
       }
@@ -1708,7 +1708,7 @@ fn Tree::departs(self : Tree, holder : View, v : View) -> Bool {
     true
   } else {
     let held_id = v.id()
-    mbt_compat::arr_retain(self.departures, fn(d) { d.held != held_id })
+    collections::arr_retain(self.departures, fn(d) { d.held != held_id })
     false
   }
 }
@@ -1731,7 +1731,7 @@ fn Tree::departs_leaving(self : Tree, v : View) -> Unit {
 fn Tree::departs_of(self : Tree, v : View) -> Array[Int] {
   let found : Array[Int] = []
   self.shared_in(v.at, found)
-  mbt_compat::arr_filter(found, fn(at) { self.nodes[at].placed })
+  collections::arr_filter(found, fn(at) { self.nodes[at].placed })
 }
 
 ///|
@@ -1750,7 +1750,7 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
     // (told once a change: one leaving with what holds it as that leaves too (a row of a show said to pop out of the
     // flow with it, pop_leave.mbt) is one departure, not two)
     // (told already, as much a departure kept for as one told now)
-    guard !mbt_compat::arr_iter(self.departures).any(fn(d) { d.node.at == at && d.node.gen == n.gen }) else {
+    guard !collections::arr_iter(self.departures).any(fn(d) { d.node.at == at && d.node.gen == n.gen }) else {
       any = true
       continue
     }
@@ -1873,17 +1873,17 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   let waits : Array[Departure] = []
   // (each one let go of with one made of its id: paired below, once the lead of each Flight is known)
   let pairs : Array[(Departure, NodeId)] = []
-  let came_alone = mbt_compat::ref_new(false)
-  let went_alone = mbt_compat::ref_new(false)
+  let came_alone = signals::ref_new(false)
+  let went_alone = signals::ref_new(false)
   for id in ids {
-    let gone = mbt_compat::arr_filter(deps, fn(d) { d.id == id })
-    let come = mbt_compat::arr_filter(made, fn(a) { self.nodes[a.at].motion.share == Some(id) })
+    let gone = collections::arr_filter(deps, fn(d) { d.id == id })
+    let come = collections::arr_filter(made, fn(a) { self.nodes[a.at].motion.share == Some(id) })
     // (those that move: one that stays is none of them, View::shared's `stays`)
-    let living = mbt_compat::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) - gone.length()
+    let living = collections::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) - gone.length()
     if gone.length() > 1 || come.length() > 1 {
       // (the node it is told under: one made, else one let go of; never both looked up, as `unwrap_or(gone[0]…)`
       // did, which with none let go stopped the run on an index out of bounds before the fault was told)
-      let under = match mbt_compat::arr_get(come, 0) {
+      let under = match collections::arr_get(come, 0) {
         Option::Some(c) => c
         Option::None => gone[0].node
       }
@@ -1935,14 +1935,14 @@ fn Tree::pairs_now(self : Tree) -> Unit {
     guard self.shared_how_of(to.at) is Some(how) && how.lead && self.nodes[to.at].motion.share_flight is Some(fl) else {
       continue
     }
-    guard mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }) is None && self.alive_id(d.node) else { continue }
+    guard collections::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }) is None && self.alive_id(d.node) else { continue }
     let far = self.flight_far_for(to.at, d.from, self.handle(to.at).laid_window_now(), how.far_of)
     let (ms, along) = (fl.way)(far)
     guard ms > 0.0 && far > 0.5 else { continue }
     leads.push((fl, to, (ms, along)))
   }
   // (a container made again by the structure that let it go, in its place: the same box, there at once, nothing flies)
-  let pairs = mbt_compat::arr_filter(pairs, fn(p) {
+  let pairs = collections::arr_filter(pairs, fn(p) {
     !((match self.shared_how_of(p.1.at) { Option::Some(__mbt_sp_59) if (__mbt_sp_59.container == true) => true, _ => false }) && self.made_again_in_place(p.0, p.1.at))
   })
   // (each key a pair or one flying in comes in carried before any of them sets out: Tree::incoming_carry)
@@ -1994,7 +1994,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
     if !d.leaving &&
     !flown.contains(d.held) &&
     !let_go.contains(d.held) &&
-    !mbt_compat::arr_iter(waits).any(fn(w) { w.held == d.held }) &&
+    !collections::arr_iter(waits).any(fn(w) { w.held == d.held }) &&
     self.alive_id(d.held) {
       let_go.push(d.held)
     }
@@ -2060,7 +2060,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     self.comes_invalidate()
     if h.motion.owned { h.motion.back_at = -1.0 }
     told_going(h)
-    mbt_compat::arr_retain(self.timeline, fn(e) {
+    collections::arr_retain(self.timeline, fn(e) {
       match e {
         Leaves(i, _) => i != d.held
         _ => true
@@ -2075,8 +2075,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     let g = self.nodes[ghost]
     let p = g.parent
     if p >= 0 {
-      match mbt_compat::arr_search(self.nodes[p].kids(), ghost) {
-        Option::Some(i) => mbt_compat::arr_remove(self.nodes[p].kids(), i) |> ignore
+      match collections::arr_search(self.nodes[p].kids(), ghost) {
+        Option::Some(i) => collections::arr_remove(self.nodes[p].kids(), i) |> ignore
         Option::None => ()
       }
       if g.inputs_in != 0 {
@@ -2121,7 +2121,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   let far = self.flight_far_for(to.at, d.from, to_at, far_of)
   // (one led by another of its Flight (the lead of its change: View::shared's, View::flies_in's `lead`): that one's
   // way, landing with it; it leading, its own)
-  let led = mbt_compat::opt_map(mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, flight) }), fn(i) { leads[i] })
+  let led = collections::opt_map(collections::arr_search_by(leads, fn(l) { physical_equal(l.0, flight) }), fn(i) { leads[i] })
   let leads_it = match led {
     Some((_, n, _)) => n == to
     None => false
@@ -2269,8 +2269,8 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
     let g = self.nodes[at]
     let p = g.parent
     if p >= 0 {
-      match mbt_compat::arr_search(self.nodes[p].kids(), at) {
-        Option::Some(i) => mbt_compat::arr_remove(self.nodes[p].kids(), i) |> ignore
+      match collections::arr_search(self.nodes[p].kids(), at) {
+        Option::Some(i) => collections::arr_remove(self.nodes[p].kids(), i) |> ignore
         Option::None => ()
       }
       if g.inputs_in != 0 {
@@ -2859,8 +2859,8 @@ fn Tree::fillers_marked_in(self : Tree, at : Int, lw : Double, lh : Double) -> U
 /// Flight `f` over (come to its end, set off again, or its new one let go of): the new one drawn where it is laid out
 /// again, in its place, its old copy let go of.
 fn Tree::flight_over(self : Tree, f : Flying) -> Unit {
-  guard mbt_compat::arr_search_by(self.flights, fn(o) { physical_equal(o, f) }) is Some(i) else { return }
-  mbt_compat::arr_remove(self.flights, i) |> ignore
+  guard collections::arr_search_by(self.flights, fn(o) { physical_equal(o, f) }) is Some(i) else { return }
+  collections::arr_remove(self.flights, i) |> ignore
   let stop = f.stop
   f.stop = fn() { }
   stop()
@@ -2908,17 +2908,17 @@ fn Tree::flying_of(self : Tree, at : Int) -> Option[Flying] {
 // key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 struct TreeMotionAux {
   tree_id : Int
-  flip_rows : mbt_compat::OrderedMap[Int, ((Double, (Double) -> Double), Bool, Bool) -> Unit]
-  flip_gone : mbt_compat::OrderedMap[Int, (View, Double) -> Double]
-  feet_resized : mbt_compat::OrderedMap[Int, Double]
-  feet_lead : mbt_compat::OrderedMap[Int, (Double, Bool)]
-  flight_cells : mbt_compat::OrderedMap[Int, (Int, signals::Signal[Int])]
-  pick_faders : mbt_compat::OrderedMap[Int, Int]
-  opens_in_sight : mbt_compat::OrderedMap[Int, Int]
-  shared_how : mbt_compat::OrderedMap[Int, SharedHow]
+  flip_rows : collections::OrderedMap[Int, ((Double, (Double) -> Double), Bool, Bool) -> Unit]
+  flip_gone : collections::OrderedMap[Int, (View, Double) -> Double]
+  feet_resized : collections::OrderedMap[Int, Double]
+  feet_lead : collections::OrderedMap[Int, (Double, Bool)]
+  flight_cells : collections::OrderedMap[Int, (Int, signals::Signal[Int])]
+  pick_faders : collections::OrderedMap[Int, Int]
+  opens_in_sight : collections::OrderedMap[Int, Int]
+  shared_how : collections::OrderedMap[Int, SharedHow]
   kept_departures : Array[(Departure, Double)]
-  apart : mbt_compat::OrderedMap[Int, Int]
-  fade_out : mbt_compat::OrderedMap[Int, Int]
+  apart : collections::OrderedMap[Int, Int]
+  fade_out : collections::OrderedMap[Int, Int]
 }
 
 ///|
@@ -2943,17 +2943,17 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
   }
   let aux : TreeMotionAux = TreeMotionAux::{
     tree_id: tid,
-    flip_rows: mbt_compat::ordered_map_new(),
-    flip_gone: mbt_compat::ordered_map_new(),
-    feet_resized: mbt_compat::ordered_map_new(),
-    feet_lead: mbt_compat::ordered_map_new(),
-    flight_cells: mbt_compat::ordered_map_new(),
-    pick_faders: mbt_compat::ordered_map_new(),
-    opens_in_sight: mbt_compat::ordered_map_new(),
-    shared_how: mbt_compat::ordered_map_new(),
+    flip_rows: collections::ordered_map_new(),
+    flip_gone: collections::ordered_map_new(),
+    feet_resized: collections::ordered_map_new(),
+    feet_lead: collections::ordered_map_new(),
+    flight_cells: collections::ordered_map_new(),
+    pick_faders: collections::ordered_map_new(),
+    opens_in_sight: collections::ordered_map_new(),
+    shared_how: collections::ordered_map_new(),
     kept_departures: [],
-    apart: mbt_compat::ordered_map_new(),
-    fade_out: mbt_compat::ordered_map_new(),
+    apart: collections::ordered_map_new(),
+    fade_out: collections::ordered_map_new(),
   }
   tree_motion_auxs.v.push(aux)
   tree_motion_last.v = Some(aux)
@@ -2961,8 +2961,8 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     if tree_motion_last.v is Some(last) && physical_equal(last, aux) {
       tree_motion_last.v = Option::None
     }
-    if mbt_compat::arr_search_by(tree_motion_auxs.v, fn(it) { physical_equal(it, aux) }) is Some(i) {
-      mbt_compat::arr_remove(tree_motion_auxs.v, i) |> ignore
+    if collections::arr_search_by(tree_motion_auxs.v, fn(it) { physical_equal(it, aux) }) is Some(i) {
+      collections::arr_remove(tree_motion_auxs.v, i) |> ignore
     }
   }) |> ignore
   aux
@@ -2974,8 +2974,8 @@ fn Tree::motion_aux_clear(self : Tree) -> Unit {
   if tree_motion_last.v is Some(last) && last.tree_id == tid {
     tree_motion_last.v = Option::None
   }
-  if mbt_compat::arr_search_by(tree_motion_auxs.v, fn(it) { it.tree_id == tid }) is Some(i) {
-    let aux = mbt_compat::arr_remove(tree_motion_auxs.v, i)
+  if collections::arr_search_by(tree_motion_auxs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+    let aux = collections::arr_remove(tree_motion_auxs.v, i)
     aux.flip_rows.clear()
     aux.flip_gone.clear()
     aux.feet_resized.clear()
@@ -3002,13 +3002,13 @@ fn Tree::mark_pick_fader(self : Tree, at : Int) -> Unit {
 /// Node `at` said, as it is now, to open in sight at a page's list's foot (View::opens_in_sight).
 fn Tree::opens_in_sight(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  n.live && mbt_compat::ordered_map_get_mapkey(self.motion_aux().opens_in_sight, at) == Some(n.gen)
+  n.live && collections::ordered_map_get_mapkey(self.motion_aux().opens_in_sight, at) == Some(n.gen)
 }
 
 ///|
 fn Tree::is_pick_fader(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  n.live && mbt_compat::ordered_map_get_mapkey(self.motion_aux().pick_faders, at) == Some(n.gen)
+  n.live && collections::ordered_map_get_mapkey(self.motion_aux().pick_faders, at) == Some(n.gen)
 }
 
 ///|
@@ -3016,7 +3016,7 @@ fn Tree::is_pick_fader(self : Tree, at : Int) -> Bool {
 /// over: at those causes alone, never as it goes (what reads how far along it is follows the clock meanwhile).
 fn Tree::flight_told(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  match mbt_compat::ordered_map_get_mapkey(self.motion_aux().flight_cells, at) {
+  match collections::ordered_map_get_mapkey(self.motion_aux().flight_cells, at) {
     Some((gen, c)) if gen == n.gen => c.set(c.untracked() + 1)
     _ => ()
   }
@@ -3028,7 +3028,7 @@ fn Tree::flight_told(self : Tree, at : Int) -> Unit {
 fn View::flight_read(self : View) -> Option[Flying] {
   guard self.live() is Some(n) else { return Option::None }
   let cells = self.tree.motion_aux().flight_cells
-  let cell = match mbt_compat::ordered_map_get_mapkey(cells, self.at) {
+  let cell = match collections::ordered_map_get_mapkey(cells, self.at) {
     Some((gen, c)) if gen == n.gen => c
     _ => {
       let c = signals::signal(0)
@@ -3172,7 +3172,7 @@ fn Tree::share_let_go(self : Tree, at : Int) -> Unit {
   // (what it said of how it flies let go with it)
   if n.motion.share_flight is Some(_) {
     let how = self.motion_aux().shared_how
-    if mbt_compat::ordered_map_contains_mapkey(how, at) {
+    if collections::ordered_map_contains_mapkey(how, at) {
       how.remove(at)
     }
   }
@@ -3254,13 +3254,13 @@ fn Tree::carried(self : Tree, at : Int, from : (Double, Double, Double, Double),
       along(m)
     }
   }
-  match mbt_compat::ordered_map_get_mapkey(self.carried_rows, p) {
+  match collections::ordered_map_get_mapkey(self.carried_rows, p) {
     Some(tell) if self.carried_row_now(p) => tell((ms, rise))
     _ =>
-    match mbt_compat::ordered_map_get_mapkey(self.motion_aux().flip_rows, p) {
+    match collections::ordered_map_get_mapkey(self.motion_aux().flip_rows, p) {
       Some(tell) => tell((ms, rise), anew, lead)
       Option::None =>
-      match mbt_compat::ordered_map_get_mapkey(self.flip_rows, p) {
+      match collections::ordered_map_get_mapkey(self.flip_rows, p) {
         Some(tell) => tell((ms, rise))
         Option::None => ()
       }
@@ -3272,7 +3272,7 @@ fn Tree::carried(self : Tree, at : Int, from : (Double, Double, Double, Double),
 ///|
 /// Whether row `p`'s key comes by data in the change committed now (Tree's carried_rows: one carried by a flight).
 fn Tree::carried_row_now(self : Tree, p : Int) -> Bool {
-  mbt_compat::ordered_map_contains_mapkey(self.carried_rows, p) && self.nodes[p].live && self.nodes[p].flex.style.come_at() == self.cause_now()
+  collections::ordered_map_contains_mapkey(self.carried_rows, p) && self.nodes[p].live && self.nodes[p].flex.style.come_at() == self.cause_now()
 }
 
 ///|
@@ -3282,7 +3282,7 @@ fn Tree::carried_row(self : Tree, at : Int) -> Int {
   let flip_rows = self.motion_aux().flip_rows
   let mut p = at
   while p >= 0 {
-    if self.carried_row_now(p) || mbt_compat::ordered_map_contains_mapkey(flip_rows, p) || mbt_compat::ordered_map_contains_mapkey(self.flip_rows, p) {
+    if self.carried_row_now(p) || collections::ordered_map_contains_mapkey(flip_rows, p) || collections::ordered_map_contains_mapkey(self.flip_rows, p) {
       return p
     }
     p = self.nodes[p].parent
@@ -3305,7 +3305,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
   guard !resized.is_empty() && !self.list_feet.is_empty() else { return }
   // (the list's feet: those whose held column holds the slot)
   let feet : Array[Int] = []
-  { let __mbt_mit_3280 = mbt_compat::ordered_map_iter_lazy(self.list_feet); while true { match (__mbt_mit_3280.next)() { Some((foot, held)) => {
+  { let __mbt_mit_3280 = collections::ordered_map_iter_lazy(self.list_feet); while true { match (__mbt_mit_3280.next)() { Some((foot, held)) => {
     let mut p = slot
     while p >= 0 && p != held {
       p = self.nodes[p].parent
@@ -3315,7 +3315,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
     }
   }, None => break } } }
   guard feet.length() > 0 else { return }
-  { let __mbt_mit_3290 = mbt_compat::ordered_map_iter_lazy(resized.copy()); while true { match (__mbt_mit_3290.next)() { Some((at, t)) => {
+  { let __mbt_mit_3290 = collections::ordered_map_iter_lazy(resized.copy()); while true { match (__mbt_mit_3290.next)() { Some((at, t)) => {
     guard t == cause && self.nodes[at].live && self.nodes[at].coming else { continue }
     let st = self.nodes[at].flex.style
     guard st.come_at() == t else { continue }
@@ -3324,7 +3324,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
       p = self.nodes[p].parent
     }
     guard p >= 0 else { continue }
-    let keep = match (mbt_compat::ordered_map_get_mapkey(self.come_ways_lead, at), mbt_compat::ordered_map_get_mapkey(aux.feet_lead, at)) {
+    let keep = match (collections::ordered_map_get_mapkey(self.come_ways_lead, at), collections::ordered_map_get_mapkey(aux.feet_lead, at)) {
       (Some(w0), Some((t0, l0))) if !lead && t0 == cause && (l0 || (!anew && w0.0 > way.0)) => true
       _ => false
     }
@@ -3439,7 +3439,7 @@ pub fn View::flies_apart(self : View, loc~ : String = "") -> View {
   tree.motion_aux().apart.set(at, gen)
   self.owns(fn() {
     let apart = tree.motion_aux().apart
-    if mbt_compat::ordered_map_get_mapkey(apart, at) == Some(gen) {
+    if collections::ordered_map_get_mapkey(apart, at) == Some(gen) {
       apart.remove(at)
     }
   })
@@ -3461,7 +3461,7 @@ pub fn View::flies_fade(self : View, loc~ : String = "") -> View {
   tree.motion_aux().fade_out.set(at, gen)
   self.owns(fn() {
     let fade_out = tree.motion_aux().fade_out
-    if mbt_compat::ordered_map_get_mapkey(fade_out, at) == Some(gen) {
+    if collections::ordered_map_get_mapkey(fade_out, at) == Some(gen) {
       fade_out.remove(at)
     }
   })
@@ -3474,7 +3474,7 @@ pub fn View::flies_fade(self : View, loc~ : String = "") -> View {
 pub fn Tree::flies_fade_at(self : Tree, id : NodeId) -> Bool {
   guard !tree_motion_auxs.v.is_empty() && self.alive_id(id) else { return false }
   let fade_out = self.motion_aux().fade_out
-  !fade_out.is_empty() && mbt_compat::ordered_map_get_mapkey(fade_out, id.at) == Some(id.gen)
+  !fade_out.is_empty() && collections::ordered_map_get_mapkey(fade_out, id.at) == Some(id.gen)
 }
 
 ///|
@@ -3483,7 +3483,7 @@ pub fn Tree::flies_fade_at(self : Tree, id : NodeId) -> Bool {
 fn Tree::apart_hidden(self : Tree, at : Int) -> Bool {
   guard tree_motion_auxs.v.length() > 0 else { return false }
   let apart = self.motion_aux().apart
-  guard !apart.is_empty() && mbt_compat::ordered_map_get_mapkey(apart, at) == Some(self.nodes[at].gen) else { return false }
+  guard !apart.is_empty() && collections::ordered_map_get_mapkey(apart, at) == Some(self.nodes[at].gen) else { return false }
   let mut i = self.nodes[at].parent
   while i >= 0 {
     match self.nodes[i].motion.lift {
@@ -3500,7 +3500,7 @@ fn Tree::apart_hidden(self : Tree, at : Int) -> Bool {
 /// (the nearest that holds both is the one that held what was let go of: a composer's card made again as what is round
 /// it is made anew), not elsewhere.
 fn Tree::made_again_in_place(self : Tree, d : Departure, to : Int) -> Bool {
-  guard mbt_compat::arr_search_by(d.chain, fn(c) { c.at == d.held.at }) is Some(hi) else { return false }
+  guard collections::arr_search_by(d.chain, fn(c) { c.at == d.held.at }) is Some(hi) else { return false }
   let mut j = hi + 1
   while j < d.chain.length() && self.nodes[d.chain[j].at].slot {
     j = j + 1
@@ -3527,7 +3527,7 @@ fn Tree::incoming_carry(self : Tree, all : Array[Incoming], ends : Array[Option[
   for j, i in all {
     guard ends[j] is Some((from, to)) else { continue }
     let led = match self.nodes[i.node.at].motion.in_flight {
-      Some(fl) => mbt_compat::opt_map(mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }), fn(x) { leads[x] })
+      Some(fl) => collections::opt_map(collections::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }), fn(x) { leads[x] })
       Option::None => None
     }
     let leads_it = led is Some((_, ln, _)) && ln == i.node
@@ -3552,7 +3552,7 @@ fn Tree::paired_carry(self : Tree, d : Departure, to : NodeId, leads : Array[(Fl
     Some(h) => (h.late, h.far_of)
     Option::None => (0.0, None)
   }
-  let led = mbt_compat::opt_map(mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, flight) }), fn(i) { leads[i] })
+  let led = collections::opt_map(collections::arr_search_by(leads, fn(l) { physical_equal(l.0, flight) }), fn(i) { leads[i] })
   let leads_it = led is Some((_, n, _)) && n == to
   if led is None || leads_it {
     self.carried(to.at, d.from, self.handle(to.at).laid_window_now(), late, self.cause_now(), far_of=far_of, lead=leads_it)

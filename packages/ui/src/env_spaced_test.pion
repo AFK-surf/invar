@@ -3,7 +3,7 @@
 // depends on it, so a run's words wrap again where they wrapped. Over the fake host: CJK and full-width marks a
 // whole em. All checks use `halt::saying` so they run in both debug and `--release`.
 
-import "mbt_compat"
+import "utf16"
 
 fn spaced_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -71,7 +71,7 @@ test "a run's spacing is the Tester's before its first frame: a closing mark end
     let out : Array[String] = []
     for l in 0..<tl.line_start.length() {
       let (a, b) = tl.line_range(l)
-      out.push(mbt_compat::str_unsafe_substring(tl.text, start=a, end=b))
+      out.push(utf16::substr(tl.text, start=a, end=b))
     }
     out
   }

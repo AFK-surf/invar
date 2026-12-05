@@ -1,8 +1,8 @@
 import "halt"
-import "mbt_compat"
+import "signals"
 
-let tree_trim_removed : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-let tree_trim_due : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
+let tree_trim_removed : signals::Ref[Int] = signals::ref_new(0)
+let tree_trim_due : signals::Ref[Double] = signals::ref_new(-1.0)
 let tree_trim_threshold : Int = 2000
 let tree_trim_quiet_ms : Double = 150.0
 

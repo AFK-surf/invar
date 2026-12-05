@@ -1,6 +1,5 @@
 // Unit & adversarial lifecycle tests for `ui::Context[T]` tree-scoped reactive context.
 
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -59,11 +58,11 @@ fn ctx_unwrap_view(opt : Option[view::View], label : String) -> view::View {
 
 test "context: default fallback, ancestor inheritance, and nested subtree override" {
   let ctx : Context[TestPalette] = Context::new(palette_light)
-  let root_try : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
-  let root_read : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let outer_read : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let inner_read : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let sibling_read : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let root_try : signals::Ref[Bool] = signals::ref_new(true)
+  let root_read : signals::Ref[String] = signals::ref_new("")
+  let outer_read : signals::Ref[String] = signals::ref_new("")
+  let inner_read : signals::Ref[String] = signals::ref_new("")
+  let sibling_read : signals::Ref[String] = signals::ref_new("")
 
   let t = Tester::tree(fn(root : view::View) {
     root_try.v = ctx.try_untracked(root) is Some(_)
@@ -100,8 +99,8 @@ test "context: default fallback, ancestor inheritance, and nested subtree overri
 test "context: two distinct contexts of the same type T never collide" {
   let density : Context[Int] = Context::new(fn() { 1 })
   let depth : Context[Int] = Context::new(fn() { 10 })
-  let got_d : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let got_z : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let got_d : signals::Ref[Int] = signals::ref_new(0)
+  let got_z : signals::Ref[Int] = signals::ref_new(0)
 
   let t = Tester::tree(fn(root : view::View) {
     density.provide_is(root, 2)
@@ -124,11 +123,11 @@ test "context: two distinct contexts of the same type T never collide" {
 test "context: provide_by is memoized once per change across many consumers and isolates siblings" {
   let ctx : Context[TestPalette] = Context::new(palette_light, same=palette_eq)
   let is_dark = signals::signal(false)
-  let producer_runs : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let child_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let sib_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let leaf_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
-  let sib_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let producer_runs : signals::Ref[Int] = signals::ref_new(0)
+  let child_evals : signals::Ref[Int] = signals::ref_new(0)
+  let sib_evals : signals::Ref[Int] = signals::ref_new(0)
+  let leaf_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sib_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
 
   let t = Tester::tree(fn(root : view::View) {
     ctx.provide_is(root, palette_light())
@@ -189,8 +188,8 @@ test "context: modal with By prop before provide and 70-reader tree triggers 0 s
   let ctx : Context[TestPalette] = Context::new(palette_light, same=palette_eq)
   let show_modal = signals::signal(false)
   let modal_tint = signals::signal(rgba(30, 30, 36, 255))
-  let sib_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let modal_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let sib_evals : signals::Ref[Int] = signals::ref_new(0)
+  let modal_seen : signals::Ref[String] = signals::ref_new("")
 
   // Default Tester::tree has fanout_limit=64; 70 readers on root would trip FAN_OUT
   // if mounting an unrelated modal ever notified root's consumers.
@@ -237,11 +236,11 @@ test "context: modal with By prop before provide and 70-reader tree triggers 0 s
 
 test "context: re-providing on same node updates in place, suppresses equal values with same, and works with View::reacts" {
   let ctx : Context[TestPalette] = Context::new(palette_light, same=palette_eq)
-  let root_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
-  let leaf_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
-  let leaf_bg_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let reacts_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let reacts_runs : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let leaf_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let leaf_bg_evals : signals::Ref[Int] = signals::ref_new(0)
+  let reacts_seen : signals::Ref[String] = signals::ref_new("")
+  let reacts_runs : signals::Ref[Int] = signals::ref_new(0)
 
   let t = Tester::tree(fn(root : view::View) {
     root_ref.v = Some(root)
@@ -289,7 +288,7 @@ test "context: re-providing on same node updates in place, suppresses equal valu
 
 test "context: multi-tree isolation has zero cross-tree wakeups and dead View handles are safe" {
   let ctx : Context[TestPalette] = Context::new(palette_light)
-  let t1_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let t1_evals : signals::Ref[Int] = signals::ref_new(0)
   let t1 = view::Tree::new(fn(_r : view::View) { () })
   let t2 = view::Tree::new(fn(_r : view::View) { () })
   let r1 = t1.root()
@@ -331,9 +330,9 @@ test "context: multi-tree isolation has zero cross-tree wakeups and dead View ha
 test "context: provide inside signals::effect does not self-trigger" {
   let ctx : Context[Int] = Context::new(fn() { 0 }, same=fn(a, b) { a == b })
   let step = signals::signal(1)
-  let effect_runs : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let seen : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let p_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let effect_runs : signals::Ref[Int] = signals::ref_new(0)
+  let seen : signals::Ref[Int] = signals::ref_new(0)
+  let p_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
 
   let t = Tester::tree(fn(root : view::View) {
     let p = root.box(fn(p : view::View) {
@@ -373,9 +372,9 @@ test "context: show_scoped portals inherit logical opener context (including lat
   let dark_mode = signals::signal(true)
   let open_outer = signals::signal(true)
   let open_inner = signals::signal(true)
-  let outer_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let inner_theme_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let inner_surface_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let outer_seen : signals::Ref[String] = signals::ref_new("")
+  let inner_theme_seen : signals::Ref[String] = signals::ref_new("")
+  let inner_surface_seen : signals::Ref[String] = signals::ref_new("")
 
   let t = Tester::tree(fn(root : view::View) {
     theme_ctx.provide_is(root, palette_light())
@@ -427,10 +426,10 @@ test "context: show_scoped portals inherit logical opener context (including lat
 test "context: inherit_context_from supports re-target, anchor unmount, clear, and rejects cycles/cross-tree" {
   let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
   let show_anchor2 = signals::signal(true)
-  let seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let portal_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
-  let anchor1_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
-  let anchor2_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let seen : signals::Ref[String] = signals::ref_new("")
+  let portal_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let anchor1_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let anchor2_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
 
   let t1 = view::Tree::new(
     fn(root : view::View) {
@@ -499,10 +498,10 @@ test "context: inherit_context_from supports re-target, anchor unmount, clear, a
 
 test "context: initially-open show_scoped subscribes before first provider in tree and wakes 0 unrelated readers" {
   let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
-  let pop_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let unrelated_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let bind_ref : mbt_compat::Ref[Option[(view::View) -> Unit]] = mbt_compat::ref_new(None)
-  let root_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let pop_seen : signals::Ref[String] = signals::ref_new("")
+  let unrelated_evals : signals::Ref[Int] = signals::ref_new(0)
+  let bind_ref : signals::Ref[Option[(view::View) -> Unit]] = signals::ref_new(None)
+  let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
 
   let t = view::Tree::new(
     fn(root : view::View) {
@@ -570,9 +569,9 @@ test "context: portal tracks kept branch across pick_kept park/restore (both ord
   let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
   let which = signals::signal(0)
   let anchors : Array[view::View] = []
-  let seen_a : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let seen_b : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let unrelated_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let seen_a : signals::Ref[String] = signals::ref_new("")
+  let seen_b : signals::Ref[String] = signals::ref_new("")
+  let unrelated_evals : signals::Ref[Int] = signals::ref_new(0)
 
   let t = view::Tree::new(fn(_) { () }, time=fn() { 0.0 })
   let root = t.root()

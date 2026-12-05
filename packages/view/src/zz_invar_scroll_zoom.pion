@@ -1,3 +1,5 @@
+import "collections"
+import "signals"
 // A page's list that zooms what it holds (View::zooms: a document's pages laid out larger, moved across as the zoom
 // says). One finger is the list's as ever, by its own feel (its fling, its edges, a glide caught as the finger comes
 // down); zoomed, it takes a finger's move whichever way it goes, up and down its own, across told (how far, and how fast
@@ -26,7 +28,7 @@ pub enum ScrollHand {
 struct ScrollZoom {
   across : () -> Bool
   told : (ScrollHand) -> Unit
-  fingers : mbt_compat::OrderedMap[Int, (Double, Double)]
+  fingers : collections::OrderedMap[Int, (Double, Double)]
   mut pair : Option[(Int, Int)]
   across_track : Tracker
   mut first_move : Bool
@@ -36,7 +38,7 @@ struct ScrollZoom {
 ///|
 // kept across runs: each list's zoom by its scroll's serial, let go with the node that said it (View::zooms).
 // Wrapped in Ref so inner OrderedMap stays thread-local and never freezes closures capturing Tree/View/Signal.
-let scroll_zooms : mbt_compat::Ref[mbt_compat::OrderedMap[Int, ScrollZoom]] = mbt_compat::ref_new(mbt_compat::ordered_map_new())
+let scroll_zooms : signals::Ref[collections::OrderedMap[Int, ScrollZoom]] = signals::ref_new(collections::ordered_map_new())
 
 ///|
 /// Scroll `s`, the page's list this node holds, zooms what it holds (Scroll's list alone): zoomed (`across()`), a
@@ -50,7 +52,7 @@ pub fn View::zooms(self : View, s : Scroll, across : () -> Bool, told : (ScrollH
     ScrollZoom::{
       across: across,
       told: told,
-      fingers: mbt_compat::ordered_map_new(),
+      fingers: collections::ordered_map_new(),
       pair: Option::None,
       across_track: Tracker::new(),
       first_move: false,
@@ -63,7 +65,7 @@ pub fn View::zooms(self : View, s : Scroll, across : () -> Bool, told : (ScrollH
 ///|
 /// Whether a list's zoom takes a hold that moved (dx, dy) from where it went down: zoomed, past the slop whichever way.
 fn Scroll::zoom_claims(self : Scroll, dx : Double, dy : Double, slop : Double) -> Bool {
-  guard !self.across && mbt_compat::ordered_map_get_mapkey(scroll_zooms.v, self.serial) is Some(z) else { return false }
+  guard !self.across && collections::ordered_map_get_mapkey(scroll_zooms.v, self.serial) is Some(z) else { return false }
   signals::untracked(fn() { (z.across)() }) && dx * dx + dy * dy > slop * slop
 }
 
@@ -74,15 +76,15 @@ fn Scroll::zoom_claims(self : Scroll, dx : Double, dy : Double, slop : Double) -
 /// that took it over past the `slop` alone, as the list's own first one is); let go, how fast across since it was
 /// alone.
 fn Scroll::zoom_hand(self : Scroll, d : Drag, tree : Tree, slop : Double) -> Bool {
-  guard mbt_compat::ordered_map_get_mapkey(scroll_zooms.v, self.serial) is Some(z) else { return false }
+  guard collections::ordered_map_get_mapkey(scroll_zooms.v, self.serial) is Some(z) else { return false }
   let first = tree.downs.length() <= 1
   // (a finger down beside the list, on what is not its (a page's notes), is none of its: not paired, nor moving it,
   // the hold's first let go before it too)
-  if !mbt_compat::ordered_map_contains_mapkey(z.fingers, d.finger) && d.kind != DragIs::Off && !(d.kind == DragIs::Down && (first || tree.on_list(d.wx, d.wy, self.serial))) {
+  if !collections::ordered_map_contains_mapkey(z.fingers, d.finger) && d.kind != DragIs::Off && !(d.kind == DragIs::Down && (first || tree.on_list(d.wx, d.wy, self.serial))) {
     return true
   }
   let pinch = fn(kind : DragIs) {
-    guard z.pair is Some((a, b)) && mbt_compat::ordered_map_get_mapkey(z.fingers, a) is Some((ax, ay)) && mbt_compat::ordered_map_get_mapkey(z.fingers, b) is Some((bx, by)) else {
+    guard z.pair is Some((a, b)) && collections::ordered_map_get_mapkey(z.fingers, a) is Some((ax, ay)) && collections::ordered_map_get_mapkey(z.fingers, b) is Some((bx, by)) else {
       return
     }
     let dx = ax - bx
@@ -116,7 +118,7 @@ fn Scroll::zoom_hand(self : Scroll, d : Drag, tree : Tree, slop : Double) -> Boo
       false
     }
     DragIs::Moved => {
-      let (px, _) = mbt_compat::ordered_map_get_mapkey(z.fingers, d.finger).unwrap_or((d.wx, d.wy))
+      let (px, _) = collections::ordered_map_get_mapkey(z.fingers, d.finger).unwrap_or((d.wx, d.wy))
       z.fingers.set(d.finger, (d.wx, d.wy))
       match z.pair {
         Some((a, b)) => {
@@ -204,8 +206,8 @@ fn Tree::zoom_hand(self : Tree, id : NodeId, finger : Int, x : Double, y : Doubl
   let mut at = self.nodes[id.at].parent
   let mut to : Option[NodeId] = Option::None
   while at >= 0 && at < self.nodes.length() {
-    match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, at) {
-      Some(s) if mbt_compat::ordered_map_contains_mapkey(scroll_zooms.v, s.serial) && self.nodes[at].live && !self.pressless_own_at(at) => {
+    match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
+      Some(s) if collections::ordered_map_contains_mapkey(scroll_zooms.v, s.serial) && self.nodes[at].live && !self.pressless_own_at(at) => {
         to = Some(NodeId::{ at: at, gen: self.nodes[at].gen })
         break
       }
@@ -215,18 +217,18 @@ fn Tree::zoom_hand(self : Tree, id : NodeId, finger : Int, x : Double, y : Doubl
   }
   guard to is Some(list) else { return false }
   // (the second finger on what that list holds too: one on what is beside it, as a page's notes are, pinches nothing)
-  guard mbt_compat::ordered_map_get_mapkey(self.scrolls_at, list.at) is Some(sc) && self.on_list(x, y, sc.serial) else { return false }
+  guard collections::ordered_map_get_mapkey(self.scrolls_at, list.at) is Some(sc) && self.on_list(x, y, sc.serial) else { return false }
   let first = self.downs[0]
   // (where the first is: its last event's place)
-  let (fx, fy) = match mbt_compat::ordered_map_get_mapkey(self.held_tracks, first) {
+  let (fx, fy) = match collections::ordered_map_get_mapkey(self.held_tracks, first) {
     Some((tx, ty)) if tx.n > 0 && ty.n > 0 => (tx.vals[tx.index], ty.vals[ty.index])
     _ => (x, y)
   }
   self.hold_lost_in(id.at)
   self.held_to(Some(list))
   self.held_tracks.clear()
-  match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, list.at) {
-    Some(sc) => match mbt_compat::ordered_map_get_mapkey(scroll_zooms.v, sc.serial) {
+  match collections::ordered_map_get_mapkey(self.scrolls_at, list.at) {
+    Some(sc) => match collections::ordered_map_get_mapkey(scroll_zooms.v, sc.serial) {
       Some(z) => z.handed = Some(id)
       Option::None => ()
     }
@@ -271,8 +273,8 @@ fn Tree::zoom_down(self : Tree, id : NodeId, finger : Int, x : Double, y : Doubl
 /// while the hold is that list's; else `id`.
 fn Tree::handed_to(self : Tree, id : NodeId) -> NodeId {
   guard !scroll_zooms.v.is_empty() && self.held is Some(h) && h != id && self.alive_id(h) else { return id }
-  match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, h.at) {
-    Some(sc) => match mbt_compat::ordered_map_get_mapkey(scroll_zooms.v, sc.serial) {
+  match collections::ordered_map_get_mapkey(self.scrolls_at, h.at) {
+    Some(sc) => match collections::ordered_map_get_mapkey(scroll_zooms.v, sc.serial) {
       Some(z) if z.handed == Some(id) => h
       _ => id
     }
@@ -289,7 +291,7 @@ fn Tree::on_list(self : Tree, x : Double, y : Double, serial : Int) -> Bool {
     Target::Nothing => -1
   }
   while at >= 0 && at < self.nodes.length() {
-    match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, at) {
+    match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
       Some(s) if s.serial == serial => return true
       _ => ()
     }

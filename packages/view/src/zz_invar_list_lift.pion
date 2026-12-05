@@ -2,13 +2,14 @@
 // hand): View::drawn_over_in, View::drawn_clear_while, Scroll::edge_reaches and View::window_called_off, as the
 // upstream view package says them, till its next publish carries them.
 
-import "mbt_compat"
+import "collections"
+import "signals"
 
 ///|
 /// Whether what was let go last (Tree::went_up) was called off, as it said: set in that change and read in it, by what
 /// follows the window's hold (View::window_held), so no other window's comes between.
 // kept across runs: said by each let go, before anything reads it
-let let_go_called_off : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let let_go_called_off : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 /// Whether what was let go in the window last (Tree::went_up) was called off (the system took the touch, the pointer
@@ -29,7 +30,7 @@ pub fn View::window_called_off(self : View) -> Bool {
 pub fn View::drawn_over_in(self : View, list : View, on : Live[Bool]) -> View {
   let id = self.id()
   let set = fn(v : Bool) {
-    let was = mbt_compat::ordered_map_get_mapkey(self.tree.list_raised, list.at).unwrap_or([])
+    let was = collections::ordered_map_get_mapkey(self.tree.list_raised, list.at).unwrap_or([])
     let now : Array[NodeId] = []
     for b in was {
       if b != id {

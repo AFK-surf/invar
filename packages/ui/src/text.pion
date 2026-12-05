@@ -1,5 +1,7 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "signals"
+import "utf16"
 import "text"
 import "view"
 
@@ -149,7 +151,7 @@ struct FontShapes {
   cjk_slot : Int
   cjk_scale_pct : Int
   cjk_weight_off : Int
-  map : mbt_compat::OrderedMap[String, Shaped]
+  map : collections::OrderedMap[String, Shaped]
 }
 
 ///|
@@ -168,7 +170,7 @@ struct SegFontShapes {
   size : Double
   weight : Int
   style : Int
-  map : mbt_compat::OrderedMap[String, SegShaped]
+  map : collections::OrderedMap[String, SegShaped]
 }
 
 ///|
@@ -182,8 +184,8 @@ struct TextCache {
   mut seg_shaped : Int
   mut rich_thinned : Int
   mut seg_thinned : Int
-  metrics : mbt_compat::OrderedMap[Int64, (Double, Double, Double, Double, Double, Bool)]
-  glyphs : mbt_compat::OrderedMap[Int, Glyph]
+  metrics : collections::OrderedMap[Int64, (Double, Double, Double, Double, Double, Bool)]
+  glyphs : collections::OrderedMap[Int, Glyph]
   mut atlas : Option[hostapi::PagedAtlas]
   mut colour_atlas : Option[hostapi::PagedAtlas]
   fresh : Array[Int]
@@ -582,7 +584,7 @@ pub fn set_web_lines(on : Bool) -> Unit {
       k.shaped.clear_lays()
     }
     for f in text_cache.fonts {
-      { let __mbt_mit_360 = mbt_compat::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_360.next)() { Some((_, s)) => {
+      { let __mbt_mit_360 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_360.next)() { Some((_, s)) => {
         s.clear_lays()
       }, None => break } } }
     }
@@ -743,8 +745,8 @@ fn is_cjk(c : Int) -> Bool {
 ///|
 /// Whether any of the words is in a CJK font's characters (is_cjk).
 fn words_cjk(text : String) -> Bool {
-  for i in 0..<mbt_compat::utf16_len(text) {
-    if is_cjk(mbt_compat::utf16_code_unit_at(text, i).to_int()) {
+  for i in 0..<utf16::len(text) {
+    if is_cjk(utf16::code_unit_at(text, i).to_int()) {
       return true
     }
   }
@@ -796,7 +798,7 @@ fn set_line(line : Double, asc : Double, desc : Double, sc : Double, px : Bool, 
 
 ///|
 /// The shapes of one font (with its effective CJK companion config): looked up by the string alone, no key to build.
-fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int) -> mbt_compat::OrderedMap[String, Shaped] {
+fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int) -> collections::OrderedMap[String, Shaped] {
   match text_cache.last_font {
     Some(f) if f.size == size && f.weight == weight && f.style == style && f.spacing == spacing && f.cjk_slot == cjk_slot && f.cjk_scale_pct == cjk_scale_pct && f.cjk_weight_off == cjk_weight_off => return f.map
     _ => ()
@@ -813,7 +815,7 @@ fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_s
       return f.map
     }
   }
-  let map : mbt_compat::OrderedMap[String, Shaped] = mbt_compat::ordered_map_new()
+  let map : collections::OrderedMap[String, Shaped] = collections::ordered_map_new()
   let f : FontShapes = FontShapes::{ size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, map: map }
   text_cache.fonts.push(f)
   text_cache.last_font = Some(f)
@@ -829,7 +831,7 @@ fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_s
 // moved to 00_init_order.pion: seg_font_shapes_gone
 
 ///|
-fn seg_font_shapes(size : Double, weight : Int, style : Int) -> mbt_compat::OrderedMap[String, SegShaped] {
+fn seg_font_shapes(size : Double, weight : Int, style : Int) -> collections::OrderedMap[String, SegShaped] {
   // 2-slot MRU cache so alternating Latin/CJK segments in mixed text both hit O(1) without linear scan.
   match text_cache.seg_last_font_0 {
     Some(f) if f.size == size && f.weight == weight && f.style == style => return f.map
@@ -850,7 +852,7 @@ fn seg_font_shapes(size : Double, weight : Int, style : Int) -> mbt_compat::Orde
       return f.map
     }
   }
-  let map : mbt_compat::OrderedMap[String, SegShaped] = mbt_compat::ordered_map_new()
+  let map : collections::OrderedMap[String, SegShaped] = collections::ordered_map_new()
   let f : SegFontShapes = SegFontShapes::{ size: size, weight: weight, style: style, map: map }
   text_cache.seg_fonts.push(f)
   text_cache.seg_last_font_1 = text_cache.seg_last_font_0
@@ -868,7 +870,7 @@ fn seg_shapes_thin() -> Unit {
   let mut oldest = now
   let mut newest = -1
   for f in text_cache.seg_fonts {
-    { let __mbt_mit_646 = mbt_compat::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_646.next)() { Some((_, s)) => {
+    { let __mbt_mit_646 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_646.next)() { Some((_, s)) => {
       if s.used < now {
         oldest = imin(oldest, s.used)
         newest = imax(newest, s.used)
@@ -882,7 +884,7 @@ fn seg_shapes_thin() -> Unit {
   let mut kept = 0
   for f in text_cache.seg_fonts {
     let gone : Array[String] = []
-    { let __mbt_mit_658 = mbt_compat::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_658.next)() { Some((t, s)) => {
+    { let __mbt_mit_658 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_658.next)() { Some((t, s)) => {
       if s.used <= cut {
         gone.push(t)
       }
@@ -910,7 +912,7 @@ fn shapes_thin() -> Unit {
   let mut oldest = now
   let mut newest = -1
   for f in text_cache.fonts {
-    { let __mbt_mit_687 = mbt_compat::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_687.next)() { Some((_, s)) => {
+    { let __mbt_mit_687 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_687.next)() { Some((_, s)) => {
       if s.used < now {
         oldest = imin(oldest, s.used)
         newest = imax(newest, s.used)
@@ -924,7 +926,7 @@ fn shapes_thin() -> Unit {
   let mut kept = 0
   for f in text_cache.fonts {
     let gone : Array[String] = []
-    { let __mbt_mit_699 = mbt_compat::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_699.next)() { Some((t, s)) => {
+    { let __mbt_mit_699 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_699.next)() { Some((t, s)) => {
       if s.used <= cut {
         s.clear_lays()
         gone.push(t)
@@ -956,7 +958,7 @@ fn clear_shapes() -> Unit {
   for f in text_cache.fonts {
     // a shape and its last layout refer to each other (reference counts
     // never free a cycle): let go of the layout first
-    { let __mbt_mit_729 = mbt_compat::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_729.next)() { Some((_, s)) => {
+    { let __mbt_mit_729 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_729.next)() { Some((_, s)) => {
       s.clear_lays()
     }, None => break } } }
     f.map.clear()
@@ -989,7 +991,7 @@ fn forget_words_for_face(face : Int) -> Unit {
   let mut shaped = 0
   for f in text_cache.fonts {
     if hostapi::face_of_style(f.style) == face || f.cjk_slot == face {
-      { let __mbt_mit_760 = mbt_compat::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_760.next)() { Some((_, s)) => {
+      { let __mbt_mit_760 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_760.next)() { Some((_, s)) => {
         s.clear_lays()
       }, None => break } } }
       f.map.clear()
@@ -1031,7 +1033,7 @@ fn forget_words_for_face(face : Int) -> Unit {
   }
   rich_forget_face(face)
   let gone_metrics : Array[Int64] = []
-  { let __mbt_mit_802 = mbt_compat::ordered_map_iter_lazy(text_cache.metrics); while true { match (__mbt_mit_802.next)() { Some((k, _)) => {
+  { let __mbt_mit_802 = collections::ordered_map_iter_lazy(text_cache.metrics); while true { match (__mbt_mit_802.next)() { Some((k, _)) => {
     if hostapi::face_of_style((k & 8191L).to_int()) == face {
       gone_metrics.push(k)
     }
@@ -1040,7 +1042,7 @@ fn forget_words_for_face(face : Int) -> Unit {
     text_cache.metrics.remove(k)
   }
   let gone_marks : Array[Int] = []
-  { let __mbt_mit_811 = mbt_compat::ordered_map_iter_lazy(marks_narrow); while true { match (__mbt_mit_811.next)() { Some((k, _)) => {
+  { let __mbt_mit_811 = collections::ordered_map_iter_lazy(marks_narrow); while true { match (__mbt_mit_811.next)() { Some((k, _)) => {
     if hostapi::face_of_style(k >> 12) == face {
       gone_marks.push(k)
     }
@@ -1049,7 +1051,7 @@ fn forget_words_for_face(face : Int) -> Unit {
     marks_narrow.remove(k)
   }
   let gone_stops : Array[Int] = []
-  { let __mbt_mit_820 = mbt_compat::ordered_map_iter_lazy(spaced_stops_left); while true { match (__mbt_mit_820.next)() { Some((k, _)) => {
+  { let __mbt_mit_820 = collections::ordered_map_iter_lazy(spaced_stops_left); while true { match (__mbt_mit_820.next)() { Some((k, _)) => {
     if (k >> 12) == face {
       gone_stops.push(k)
     }
@@ -1071,8 +1073,8 @@ fn forget_words_for_face(face : Int) -> Unit {
 /// (@hostapi.style_tabular) as without, in the same font, their glyphs the same (shape asks it of the host only where
 /// it changes something, the glyphs of the rest kept once).
 fn has_digit(text : String) -> Bool {
-  for i in 0..<mbt_compat::utf16_len(text) {
-    let c = mbt_compat::utf16_code_unit_at(text, i).to_int()
+  for i in 0..<utf16::len(text) {
+    let c = utf16::code_unit_at(text, i).to_int()
     if c >= 48 && c <= 57 {
       return true
     }
@@ -1090,7 +1092,7 @@ fn stop_context_units(text : String, start : Int) -> Int {
   }
   let units = if c > 0xFFFF { 2 } else { 1 }
   if !is_unit_char(c) {
-    let sample = "\u{3002}" + mbt_compat::str_unsafe_substring(text, start=start, end=start + units)
+    let sample = "\u{3002}" + utf16::substr(text, start=start, end=start + units)
     if text::next_grapheme(sample, 0) != 1 {
       return 0
     }
@@ -1117,9 +1119,9 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
   let face = marks_face(weight, style)
   let known = marks_narrow.get(face).unwrap_or(0)
   let mut unknown = false
-  for i in 0..<mbt_compat::utf16_len(text) {
+  for i in 0..<utf16::len(text) {
     if text::width_mark(text, i) {
-      let bit = width_mark_bit(mbt_compat::utf16_code_unit_at(text, i).to_int())
+      let bit = width_mark_bit(utf16::code_unit_at(text, i).to_int())
       if bit == 0 || (known & bit) == 0 {
         unknown = true
         break
@@ -1145,7 +1147,7 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
         break
       }
       if out[j * 4 + 2] < size * marks_narrow_under {
-        seen = seen | width_mark_bit(mbt_compat::utf16_code_unit_at(text, st).to_int())
+        seen = seen | width_mark_bit(utf16::code_unit_at(text, st).to_int())
       }
     }
   }
@@ -1163,17 +1165,17 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
     }
   }
   let mut k = 0
-  let text_u16_len = mbt_compat::utf16_len(text)
+  let text_u16_len = utf16::len(text)
   for run in runs {
     let (a, b, narrow) = run
     let style = if narrow { style | hostapi::style_proportional } else { style }
     // Changing the width feature starts a shaping span, but does not end the line.
-    let extra = if keep_stops && b < text_u16_len && mbt_compat::utf16_code_unit_at(text, b - 1) == 0x3002 {
+    let extra = if keep_stops && b < text_u16_len && utf16::code_unit_at(text, b - 1) == 0x3002 {
       stop_context_units(text, b)
     } else {
       0
     }
-    let m = h_shape(mbt_compat::str_unsafe_substring(text, start=a, end=b + extra), size, weight, style, part)
+    let m = h_shape(utf16::substr(text, start=a, end=b + extra), size, weight, style, part)
     let count = if extra > 0 && m > 0 && part[(m - 1) * 4].to_int() == b - a { m - 1 } else { m }
     for j in 0..<count {
       if k >= cap {
@@ -1385,11 +1387,11 @@ fn words_spaced_in(text : String, size : Double, out : FixedArray[Double], k : I
     original_next = out[(j + 1) * 4 + 2]
     let a = out[j * 4].to_int()
     let b = out[(j + 1) * 4].to_int()
-    if a >= mbt_compat::utf16_len(text) || b >= mbt_compat::utf16_len(text) {
+    if a >= utf16::len(text) || b >= utf16::len(text) {
       continue
     }
-    let ca = mbt_compat::utf16_code_unit_at(text, a).to_int()
-    let cb = mbt_compat::utf16_code_unit_at(text, b).to_int()
+    let ca = utf16::code_unit_at(text, a).to_int()
+    let cb = utf16::code_unit_at(text, b).to_int()
     if spaced_pair(ca, cb) {
       if space_words {
         out[j * 4 + 2] = out[j * 4 + 2] + gap
@@ -1432,10 +1434,10 @@ fn words_spaced_in(text : String, size : Double, out : FixedArray[Double], k : I
   // (a mark still a whole em wide: the room a line's end or a wrapped line's start leaves out of it)
   for j in 0..<k {
     let a = out[j * 4].to_int()
-    if a >= mbt_compat::utf16_len(text) || (out[j * 4 + 2] - cjk_em).abs() > tol {
+    if a >= utf16::len(text) || (out[j * 4 + 2] - cjk_em).abs() > tol {
       continue
     }
-    let c = mbt_compat::utf16_code_unit_at(text, a).to_int()
+    let c = utf16::code_unit_at(text, a).to_int()
     let m = spaced_mark(c)
     if m == 2 {
       sparse_put(lead, j, half)
@@ -1564,14 +1566,14 @@ fn may_be_joining_cu(c : Int) -> Bool {
 /// Single-pass UTF-16 scan fusing `unit_clusters`, `is_cjk` (including supplementary high surrogates 0xD840..0xD8BF),
 /// `is_ambiguous_cjk_punct` (superset of `text::width_mark`), `may_be_bidi_cu`, and `may_be_joining_cu`.
 fn scan_shape_flags(text : String) -> Int {
-  let n = mbt_compat::utf16_len(text)
+  let n = utf16::len(text)
   let mut simple = true
   let mut has_cjk = false
   let mut has_ambig = false
   let mut has_bidi = false
   let mut has_joining = false
   for k in 0..<n {
-    let c = mbt_compat::utf16_code_unit_at(text, k).to_int()
+    let c = utf16::code_unit_at(text, k).to_int()
     if c >= 0x20 && c <= 0x7E {
       continue
     }
@@ -1693,12 +1695,12 @@ fn Shaped::breaks(self : Shaped, text : String) -> Array[Int] {
 /// Whether UTF-16 offset `pos` in `text` is unconditionally a UAX #29 extended grapheme cluster boundary independent
 /// of surrounding context (start/end of string or an adjacent `(is_unit_char, is_unit_char)` pair).
 fn is_unconditional_gb(text : String, pos : Int) -> Bool {
-  let n = mbt_compat::utf16_len(text)
+  let n = utf16::len(text)
   if pos <= 0 || pos >= n {
     pos == 0 || pos == n
   } else {
-    is_unit_char(mbt_compat::utf16_code_unit_at(text, pos - 1).to_int()) &&
-    is_unit_char(mbt_compat::utf16_code_unit_at(text, pos).to_int())
+    is_unit_char(utf16::code_unit_at(text, pos - 1).to_int()) &&
+    is_unit_char(utf16::code_unit_at(text, pos).to_int())
   }
 }
 
@@ -1724,7 +1726,7 @@ fn emit_merged_cluster(
   cjk_flags : Array[Bool],
   key_for : (String, Bool) -> Int,
 ) -> Unit {
-  let text_len = mbt_compat::utf16_len(text)
+  let text_len = utf16::len(text)
   let cst = out[ci * 4].to_int()
   let is_c = all_cjk || (has_cjk_flags && out_cjk[ci])
   let dst = starts.length()
@@ -1751,8 +1753,8 @@ fn emit_merged_cluster(
     adv.push(a)
     keys.push(if k0 == -2 {
       -2
-    } else if drawn && !is_nl(mbt_compat::utf16_code_unit_at(text, cst).to_int()) {
-      key_for(mbt_compat::str_unsafe_substring(text, start=cst, end=cend), is_c)
+    } else if drawn && !is_nl(utf16::code_unit_at(text, cst).to_int()) {
+      key_for(utf16::substr(text, start=cst, end=cend), is_c)
     } else {
       k0
     })
@@ -1762,7 +1764,7 @@ fn emit_merged_cluster(
     adv.push(out[ci * 4 + 2])
     keys.push(k0)
   }
-  cu.push(if cst < text_len { mbt_compat::utf16_code_unit_at(text, cst).to_int() } else { 0 })
+  cu.push(if cst < text_len { utf16::code_unit_at(text, cst).to_int() } else { 0 })
   if has_cjk_flags {
     cjk_flags.push(is_c)
   }
@@ -1792,7 +1794,7 @@ fn merge_non_joining_clusters(
   cjk_flags : Array[Bool],
   key_for : (String, Bool) -> Int,
 ) -> Unit {
-  let text_len = mbt_compat::utf16_len(text)
+  let text_len = utf16::len(text)
   let mut full_boundary : Option[FixedArray[Bool]] = Option::None
   let get_full_boundary = fn() -> FixedArray[Bool] {
     match full_boundary {
@@ -1825,8 +1827,8 @@ fn merge_non_joining_clusters(
       next_st == end &&
       next_st > 0 &&
       next_st < text_len &&
-      is_unit_char(mbt_compat::utf16_code_unit_at(text, next_st - 1).to_int()) &&
-      is_unit_char(mbt_compat::utf16_code_unit_at(text, next_st).to_int())
+      is_unit_char(utf16::code_unit_at(text, next_st - 1).to_int()) &&
+      is_unit_char(utf16::code_unit_at(text, next_st).to_int())
     }
     if isolated_after {
       emit_merged_cluster(
@@ -1846,8 +1848,8 @@ fn merge_non_joining_clusters(
       if cur_st == prev_end &&
         cur_st > 0 &&
         cur_st < text_len &&
-        is_unit_char(mbt_compat::utf16_code_unit_at(text, cur_st - 1).to_int()) &&
-        is_unit_char(mbt_compat::utf16_code_unit_at(text, cur_st).to_int()) {
+        is_unit_char(utf16::code_unit_at(text, cur_st - 1).to_int()) &&
+        is_unit_char(utf16::code_unit_at(text, cur_st).to_int()) {
         break
       }
       if cur_st != prev_end || cur_ln < 0 || cur_st + cur_ln > text_len {
@@ -1862,7 +1864,7 @@ fn merge_non_joining_clusters(
       let sub = if span_a == 0 && span_b == text_len {
         text
       } else {
-        mbt_compat::str_unsafe_substring(text, start=span_a, end=span_b)
+        utf16::substr(text, start=span_a, end=span_b)
       }
       let gbs = text::graphemes(sub)
       let mut gp = 0
@@ -1957,7 +1959,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
       } else {
         style
       }
-      let flags = if mbt_compat::utf16_len(text) == 0 { shape_flag_simple } else { scan_shape_flags(text) }
+      let flags = if utf16::len(text) == 0 { shape_flag_simple } else { scan_shape_flags(text) }
       let simple = (flags & shape_flag_simple) != 0
       let has_cjk = (flags & shape_flag_cjk) != 0
       let has_ambig = (flags & shape_flag_ambig) != 0
@@ -1971,7 +1973,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
       let mut all_cjk = false
       let mut seg_count = 1
       let seg_ends : Array[Int] = []
-      let m = if mbt_compat::utf16_len(text) == 0 {
+      let m = if utf16::len(text) == 0 {
         0
       } else if cjk_slot == 0 {
         shape_widths(text, size, weight, style, out, has_ambig=has_ambig, keep_stops=keep_stops)
@@ -1982,11 +1984,11 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         // Composite font stack segmentation: 4-tier fast paths avoiding unnecessary width_runs/graphemes
         let segs : Array[(Int, Int, Bool)] = []
         if simple && !has_ambig {
-          let n_u = mbt_compat::utf16_len(text)
+          let n_u = utf16::len(text)
           let mut seg_start = 0
-          let mut cur_cjk = is_cjk(mbt_compat::utf16_code_unit_at(text, 0).to_int())
+          let mut cur_cjk = is_cjk(utf16::code_unit_at(text, 0).to_int())
           for i in 1..<n_u {
-            let is_c = is_cjk(mbt_compat::utf16_code_unit_at(text, i).to_int())
+            let is_c = is_cjk(utf16::code_unit_at(text, i).to_int())
             if is_c != cur_cjk {
               segs.push((seg_start, i, cur_cjk))
               seg_start = i
@@ -1997,7 +1999,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         } else if simple {
           let wruns = text::width_runs(text)
           let mut r = 0
-          for i in 0..<mbt_compat::utf16_len(text) {
+          for i in 0..<utf16::len(text) {
             while r < wruns.length() - 1 && i >= wruns[r].1 {
               r = r + 1
             }
@@ -2060,16 +2062,16 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
             }
           }
           let mut k = 0
-          let text_u16_len = mbt_compat::utf16_len(text)
+          let text_u16_len = utf16::len(text)
           for seg in segs {
             let (sa, sb, is_c) = seg
             // Give the CJK face context across a font boundary; the segment ends at sb.
-            let extra = if is_c && keep_stops && sb < text_u16_len && mbt_compat::utf16_code_unit_at(text, sb - 1) == 0x3002 {
+            let extra = if is_c && keep_stops && sb < text_u16_len && utf16::code_unit_at(text, sb - 1) == 0x3002 {
               stop_context_units(text, sb)
             } else {
               0
             }
-            let sub = mbt_compat::str_unsafe_substring(text, start=sa, end=sb + extra)
+            let sub = utf16::substr(text, start=sa, end=sb + extra)
             let seg_size = if is_c { cjk_size } else { size }
             let seg_weight = if is_c { cjk_weight } else { weight }
             let seg_style = if is_c { cjk_style } else { style }
@@ -2078,7 +2080,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
               if extra > 0 && count > 0 && seg_buf[(count - 1) * 4].to_int() == sb - sa { count - 1 } else { count }
             }
             // Segments with appended boundary context cannot share `smap` with unstripped spans of `sub`.
-            if extra == 0 && mbt_compat::utf16_len(sub) <= 64 {
+            if extra == 0 && utf16::len(sub) <= 64 {
               let smap = seg_font_shapes(seg_size, seg_weight, seg_style)
               match smap.get(sub) {
                 Some(cached) => {
@@ -2181,8 +2183,8 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
             if idx > 0 && idx < m {
               let a = out[(idx - 1) * 4].to_int()
               let b = out[idx * 4].to_int()
-              if a < mbt_compat::utf16_len(text) && b < mbt_compat::utf16_len(text) {
-                if spaced_pair(mbt_compat::utf16_code_unit_at(text, a).to_int(), mbt_compat::utf16_code_unit_at(text, b).to_int()) {
+              if a < utf16::len(text) && b < utf16::len(text) {
+                if spaced_pair(utf16::code_unit_at(text, a).to_int(), utf16::code_unit_at(text, b).to_int()) {
                   out[(idx - 1) * 4 + 2] = out[(idx - 1) * 4 + 2] + gap
                   sparse_put(trail, idx - 1, gap)
                 }
@@ -2216,7 +2218,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
           lens.push(out[i * 4 + 1].to_int())
           adv.push(out[i * 4 + 2])
           keys.push(out[i * 4 + 3].to_int())
-          cu.push(if st < mbt_compat::utf16_len(text) { mbt_compat::utf16_code_unit_at(text, st).to_int() } else { 0 })
+          cu.push(if st < utf16::len(text) { utf16::code_unit_at(text, st).to_int() } else { 0 })
           if has_cjk_flags {
             cjk_flags.push(out_cjk[i])
           }
@@ -2228,7 +2230,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         )
       } else {
         let gb = if m > 1 { Some(text::graphemes(text)) } else { None }
-        let boundary = FixedArray::make(mbt_compat::utf16_len(text) + 1, m <= 1)
+        let boundary = FixedArray::make(utf16::len(text) + 1, m <= 1)
         match gb {
           Some(g) =>
           { for b in g {
@@ -2297,12 +2299,12 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         if u < 0 || keys[u] < 0 {
           for k in c..<e {
             let is_c = all_cjk || (has_cjk_flags && cjk_flags[k])
-            keys[k] = key_for(mbt_compat::str_unsafe_substring(text, start=starts[k], end=starts[k] + lens[k]), is_c)
+            keys[k] = key_for(utf16::substr(text, start=starts[k], end=starts[k] + lens[k]), is_c)
           }
         } else {
           let end = starts[e - 1] + lens[e - 1]
           let is_c = all_cjk || (has_cjk_flags && cjk_flags[u])
-          keys[u] = key_for(mbt_compat::str_unsafe_substring(text, start=starts[u], end=end), is_c)
+          keys[u] = key_for(utf16::substr(text, start=starts[u], end=end), is_c)
           let mut a = 0.0
           for k in u..<e {
             a = a + adv[k]
@@ -2342,7 +2344,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         Some(bd) => {
           for k in 0..<n {
             if lens[k] == 1 && bd.levels[starts[k]] % 2 == 1 && keys[k] >= 0 {
-              let c = mbt_compat::utf16_code_unit_at(text, starts[k]).to_int()
+              let c = utf16::code_unit_at(text, starts[k]).to_int()
               let m = text::mirror(c)
               if m != c {
                 let is_c = all_cjk || (has_cjk_flags && cjk_flags[k])
@@ -2360,7 +2362,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         keys: keys,
         cu: cu,
         brk: brk,
-        len: mbt_compat::utf16_len(text),
+        len: utf16::len(text),
         bidi: bd,
         simple: simple,
         pad: spacing / 2.0,
@@ -2389,9 +2391,9 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
 ///|
 /// The code point at UTF-16 offset i.
 fn cp_at(text : String, i : Int) -> Int {
-  let c = mbt_compat::utf16_code_unit_at(text, i).to_int()
-  if c >= 0xD800 && c < 0xDC00 && i + 1 < mbt_compat::utf16_len(text) {
-    let d = mbt_compat::utf16_code_unit_at(text, i + 1).to_int()
+  let c = utf16::code_unit_at(text, i).to_int()
+  if c >= 0xD800 && c < 0xDC00 && i + 1 < utf16::len(text) {
+    let d = utf16::code_unit_at(text, i + 1).to_int()
     if d >= 0xDC00 && d < 0xE000 {
       return 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00)
     }
@@ -2405,7 +2407,7 @@ fn cp_at(text : String, i : Int) -> Int {
 /// Myanmar, Khmer, Tibetan) or joins them (ZWJ, ZWNJ): a word of them is drawn whole. Arabic's digits and number
 /// signs are not (they read left to right in a right-to-left line).
 fn joining(text : String, i : Int) -> Bool {
-  if i >= mbt_compat::utf16_len(text) {
+  if i >= utf16::len(text) {
     return false
   }
   let c = cp_at(text, i)
@@ -2745,7 +2747,7 @@ fn glyphs_ahead() -> Unit {
   let keys = FixedArray::make(fresh.length() + laid.length(), 0)
   let mut n = 0
   // (each key once; a glyph laid out at a phase not asked again at phase 0 for having been shaped)
-  let asked : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let asked : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for k in laid {
     let base = k & 0x03FFFFFF
     if !glyphs_ahead_laid_keys.contains(k) && !asked.contains(k) && !text_cache.glyphs.contains(k) {
@@ -2783,16 +2785,16 @@ fn glyphs_ahead() -> Unit {
 
 ///|
 /// The glyphs in the atlas by their places ("u v", as an instance has them): their keys.
-fn glyph_keys() -> mbt_compat::OrderedMap[String, Int] {
-  let at : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+fn glyph_keys() -> collections::OrderedMap[String, Int] {
+  let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   text_cache.glyphs.each(fn(key, g) { if g.plot >= 0 { at.set("\{g.u.to_string()} \{g.v.to_string()}", key & 0x03FFFFFF) } })
   at
 }
 
 ///|
 /// The glyphs in the atlas by their places, as `glyph_keys`: their whole keys, the phase (bits 26..27) kept.
-fn glyph_full_keys() -> mbt_compat::OrderedMap[String, Int] {
-  let at : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+fn glyph_full_keys() -> collections::OrderedMap[String, Int] {
+  let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   text_cache.glyphs.each(fn(key, g) { if g.plot >= 0 { at.set("\{g.u.to_string()} \{g.v.to_string()}", key) } })
   at
 }
@@ -2992,7 +2994,7 @@ fn glyph_other_scale(g : Glyph, sc : Double) -> Bool {
 ///|
 /// Whether a glyph too large for the atlas has been logged: once a run.
 // kept across runs: only goes to true, and only says whether a line was logged
-let glyph_big_told : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let glyph_big_told : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 /// Whether a glyph found at another scale has been logged: once a run, what brought it being what is looked for.
@@ -3022,7 +3024,7 @@ fn paint_glyph_flush() -> Unit {
 }
 
 ///|
-let dry_run_glyphs : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let dry_run_glyphs : signals::Ref[Bool] = signals::ref_new(false)
 
 fn glyph_miss(key : Int, sc : Double) -> Glyph {
   if dry_run_glyphs.v {
@@ -3117,7 +3119,7 @@ fn is_nl(c : Int) -> Bool {
 ///|
 /// Whether there is a line break in `s`.
 fn has_nl(s : String) -> Bool {
-  mbt_compat::str_iter(s).any(fn(ch) { is_nl(ch.to_int()) })
+  collections::str_iter(s).any(fn(ch) { is_nl(ch.to_int()) })
 }
 
 ///|
@@ -3125,16 +3127,16 @@ fn has_nl(s : String) -> Bool {
 /// spaces round it, one space; none before the first words or after the last. `texts` are a paragraph's runs in order
 /// (a break may run from one into the next), each its own again; None where there is no line break in them.
 fn one_line(texts : Array[String]) -> Option[Array[String]] {
-  if mbt_compat::arr_iter(texts).any(has_nl) {
+  if collections::arr_iter(texts).any(has_nl) {
 
     let chars : Array[(Char, Int)] = []
     for k, s in texts {
-      { let __mbt_s_2346 = s; let __mbt_sn_2346 = __mbt_s_2346.length(); let mut __mbt_sp_2346 = 0; while __mbt_sp_2346 < __mbt_sn_2346 { let (__mbt_ch_2346, __mbt_spn_2346) = mbt_compat::str_cursor_step(__mbt_s_2346, __mbt_sp_2346); __mbt_sp_2346 = __mbt_spn_2346; let ch = __mbt_ch_2346;
+      { let __mbt_s_2346 = s; let __mbt_sn_2346 = __mbt_s_2346.length(); let mut __mbt_sp_2346 = 0; while __mbt_sp_2346 < __mbt_sn_2346 { let (__mbt_ch_2346, __mbt_spn_2346) = utf16::cursor_step(__mbt_s_2346, __mbt_sp_2346); __mbt_sp_2346 = __mbt_spn_2346; let ch = __mbt_ch_2346;
         chars.push((ch, k))
       } }
     }
     let blank = fn(ch : Char) { ch == ' ' || ch == '\t' || is_nl(ch.to_int()) }
-    let out = mbt_compat::arr_map(texts, fn(_) { StringBuilder() })
+    let out = collections::arr_map(texts, fn(_) { StringBuilder() })
     let n = chars.length()
     let mut said = false
     let mut i = 0
@@ -3162,7 +3164,7 @@ fn one_line(texts : Array[String]) -> Option[Array[String]] {
       }
       i = j
     }
-    Some(mbt_compat::arr_map(out, fn(sb) { sb.to_string() }))
+    Some(collections::arr_map(out, fn(sb) { sb.to_string() }))
   } else { Option::None }
 }
 
@@ -3213,13 +3215,13 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   for i, k in set_shapes.v {
     if k.text == text && k.size == size && k.weight == weight && k.style == style && k.set == set {
       if i + 1 < set_shapes.v.length() {
-        mbt_compat::arr_remove(set_shapes.v, i) |> ignore
+        collections::arr_remove(set_shapes.v, i) |> ignore
         set_shapes.v.push(k)
       }
       return k.shaped
     }
   }
-  let n = mbt_compat::utf16_len(text)
+  let n = utf16::len(text)
   // (the stretches that change the font, and the words between them)
   let pieces : Array[(Int, Int, Int, Int)] = []
   let mut at = 0
@@ -3238,7 +3240,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   // (all in the field's font: shaped as it is, unless a stretch leads its line: then a shape of this text's and
   // these stretches' own, whose layout kept on it is no other text's)
   if pieces.is_empty() {
-    if !mbt_compat::arr_any(set, fn(s) { s.leads }) {
+    if !collections::arr_any(set, fn(s) { s.leads }) {
       return shape(text, size, weight, style=style)
     }
     pieces.push((0, n, weight, style))
@@ -3259,7 +3261,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   let lead : Array[Double] = []
   for p in pieces {
     let (a, b, w, st) = p
-    let s = shape(mbt_compat::str_unsafe_substring(text, start=a, end=b), size, w, style=st)
+    let s = shape(utf16::substr(text, start=a, end=b), size, w, style=st)
     if s.bidi is Some(_) {
       return shape(text, size, weight, style=style)
     }
@@ -3308,7 +3310,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
     used: text_cache.frame,
   }
   if set_shapes.v.length() >= set_shapes_most {
-    mbt_compat::arr_remove(set_shapes.v, 0).shaped.clear_lays()
+    collections::arr_remove(set_shapes.v, 0).shaped.clear_lays()
   }
   set_shapes.v.push(SetShaped::{ text: text, set: set, size: size, weight: weight, style: style, shaped: shaped })
   shaped
@@ -3456,8 +3458,8 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
         continue
       }
       if i > 0 {
-        mbt_compat::arr_remove(s.lays, i) |> ignore
-        mbt_compat::arr_insert(s.lays, 0, kept)
+        collections::arr_remove(s.lays, i) |> ignore
+        collections::arr_insert(s.lays, 0, kept)
       }
       if measuring_origin_known.v && paint_phase.v != 1 {
         let zoomed = words_zoom.v != 1.0
@@ -3572,7 +3574,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
     if s.lays.length() == 3 {
       s.lays.pop() |> ignore
     }
-    mbt_compat::arr_insert(s.lays, 0, KeptTextLay::{
+    collections::arr_insert(s.lays, 0, KeptTextLay::{
       max_w: max_w,
       line: line,
       trim: trim,

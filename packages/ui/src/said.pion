@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // What a frame's builds and its paint say of it besides what they draw. Its builds: whether the mouse drags lists,
 // what is told outside once the builds are over. Its paint: where presses go (its targets), what is only pointed at,
@@ -252,7 +253,7 @@ struct SaidLog {
   mut on : Bool
   built : StringBuilder
   sb : StringBuilder
-  ids : mbt_compat::OrderedMap[Int, Int]
+  ids : collections::OrderedMap[Int, Int]
 }
 
 ///|
@@ -340,7 +341,7 @@ fn mouse_drags_len(c : Ctx) -> Int {
 ///|
 fn mouse_drags_take(c : Ctx, from : Int) -> BoolsTaken {
   ignore(c)
-  BoolsTaken::{ all: ({ let __mbt_sl_119 = desk.next_mouse_drags; mbt_compat::array_slice_clamp(__mbt_sl_119, from, __mbt_sl_119.length()) }) }
+  BoolsTaken::{ all: ({ let __mbt_sl_119 = desk.next_mouse_drags; collections::array_slice_clamp(__mbt_sl_119, from, __mbt_sl_119.length()) }) }
 }
 
 ///|
@@ -377,7 +378,7 @@ fn tells_len(c : Ctx) -> Int {
 
 ///|
 fn tells_take(c : Ctx, from : Int) -> TellsTaken {
-  TellsTaken::{ all: ({ let __mbt_sl_120 = c.tells; mbt_compat::array_slice_clamp(__mbt_sl_120, from, __mbt_sl_120.length()) }) }
+  TellsTaken::{ all: ({ let __mbt_sl_120 = c.tells; collections::array_slice_clamp(__mbt_sl_120, from, __mbt_sl_120.length()) }) }
 }
 
 ///|
@@ -723,7 +724,7 @@ fn ScrollsTaken::said_show(self : ScrollsTaken, sb : StringBuilder) -> Unit {
 fn SelsTaken::said_show(self : SelsTaken, sb : StringBuilder) -> Unit {
   for t in self.sels {
     sb.write_string(
-      "sel \{said_sel(t.base)} \{list_text(t.at)} \{said_num(t.ox)} \{said_num(t.oy)} \{said_num(t.x0)} \{said_num(t.y0)} \{said_num(t.x1)} \{said_num(t.y1)} \{mbt_compat::utf16_len(t.text)}\n",
+      "sel \{said_sel(t.base)} \{list_text(t.at)} \{said_num(t.ox)} \{said_num(t.oy)} \{said_num(t.x0)} \{said_num(t.y0)} \{said_num(t.x1)} \{said_num(t.y1)} \{utf16::len(t.text)}\n",
     )
   }
 }

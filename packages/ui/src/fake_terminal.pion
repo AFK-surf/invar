@@ -1,5 +1,6 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // The Tester's terminals (hostapi/terminal.pion): an in-memory VT grid speaking the exact binary dirty-row frame
 // protocol, mode bitmask, scrollback viewport, word/line/range selection, formatted plain text and SGR mouse encoding
@@ -51,7 +52,7 @@ struct FakeTerminal {
   mut sel : Option[((Int, Int), (Int, Int))]
   mut drag_anchor : Option[(Int, Int)]
   mut dirty_all : Bool
-  dirty_rows : mbt_compat::OrderedSet[Int]
+  dirty_rows : collections::OrderedSet[Int]
   mut last_mouse_col : Int
   mut last_mouse_row : Int
   mut buttons_down : Int
@@ -146,7 +147,7 @@ fn fake_mark_row_dirty(t : FakeTerminal, abs_y : Int) -> Unit {
 ///|
 fn fake_parse_int(s : String) -> Int {
   let mut v = 0
-  { let __mbt_s_148 = s; let __mbt_sn_148 = __mbt_s_148.length(); let mut __mbt_sp_148 = 0; while __mbt_sp_148 < __mbt_sn_148 { let (__mbt_ch_148, __mbt_spn_148) = mbt_compat::str_cursor_step(__mbt_s_148, __mbt_sp_148); __mbt_sp_148 = __mbt_spn_148; let c = __mbt_ch_148;
+  { let __mbt_s_148 = s; let __mbt_sn_148 = __mbt_s_148.length(); let mut __mbt_sp_148 = 0; while __mbt_sp_148 < __mbt_sn_148 { let (__mbt_ch_148, __mbt_spn_148) = utf16::cursor_step(__mbt_s_148, __mbt_sp_148); __mbt_sp_148 = __mbt_spn_148; let c = __mbt_ch_148;
     if c >= '0' && c <= '9' {
       v = v * 10 + (c.to_int() - '0'.to_int())
     }
@@ -157,7 +158,7 @@ fn fake_parse_int(s : String) -> Int {
 ///|
 fn fake_parse_int_str(s : String) -> Int {
   let mut v = 0
-  { let __mbt_s_159 = s; let __mbt_sn_159 = __mbt_s_159.length(); let mut __mbt_sp_159 = 0; while __mbt_sp_159 < __mbt_sn_159 { let (__mbt_ch_159, __mbt_spn_159) = mbt_compat::str_cursor_step(__mbt_s_159, __mbt_sp_159); __mbt_sp_159 = __mbt_spn_159; let c = __mbt_ch_159;
+  { let __mbt_s_159 = s; let __mbt_sn_159 = __mbt_s_159.length(); let mut __mbt_sp_159 = 0; while __mbt_sp_159 < __mbt_sn_159 { let (__mbt_ch_159, __mbt_spn_159) = utf16::cursor_step(__mbt_s_159, __mbt_sp_159); __mbt_sp_159 = __mbt_spn_159; let c = __mbt_ch_159;
     if c >= '0' && c <= '9' {
       v = v * 10 + (c.to_int() - '0'.to_int())
     }
@@ -180,7 +181,7 @@ fn fake_hex_val(c : Char) -> Int {
 
 ///|
 fn fake_parse_osc_rgb(spec : String) -> Option[(Int, Int, Int)] {
-  let cs = mbt_compat::str_scalars(spec)
+  let cs = utf16::scalars(spec)
   if cs.length() == 7 && cs[0] == '#' {
     let r = (fake_hex_val(cs[1]) << 4) | fake_hex_val(cs[2])
     let g = (fake_hex_val(cs[3]) << 4) | fake_hex_val(cs[4])
@@ -189,12 +190,12 @@ fn fake_parse_osc_rgb(spec : String) -> Option[(Int, Int, Int)] {
       return Some((r, g, b))
     }
   } else if spec.starts_with("rgb:") {
-    let parts = mbt_compat::str_unsafe_substring(spec, start=4, end=mbt_compat::utf16_len(spec)).split("/")
+    let parts = utf16::substr(spec, start=4, end=utf16::len(spec)).split("/")
     if parts.length() == 3 {
       let mut ok = true
       let rgb = [0, 0, 0]
       for k in 0..<3 {
-        let pcs = mbt_compat::str_scalars(parts[k])
+        let pcs = utf16::scalars(parts[k])
         if pcs.length() >= 2 {
           let hi = fake_hex_val(pcs[0])
           let lo = fake_hex_val(pcs[1])
@@ -268,16 +269,16 @@ fn fake_apply_sgr(t : FakeTerminal, params : String) -> Unit {
   while i < parts.length() {
     let raw = parts[i]
     if raw.contains(":") {
-      let subs = mbt_compat::arr_map(raw.split(":"), fake_parse_int)
+      let subs = collections::arr_map(raw.split(":"), fake_parse_int)
       if subs.length() >= 2 && subs[0] == 4 {
-        let style = mbt_compat::int_clamp(subs[1], min=0, max=5)
+        let style = collections::int_clamp(subs[1], min=0, max=5)
         t.sflags = (t.sflags & (0x0700).lnot()) | (style << 8)
       } else if subs.length() >= 5 && (subs[0] == 38 || subs[0] == 48 || subs[0] == 58) && subs[1] == 2 {
         let off = if subs.length() >= 6 { 3 } else { 2 }
         let rgb = (
-          mbt_compat::int_clamp(subs[off], min=0, max=255),
-          mbt_compat::int_clamp(subs[off + 1], min=0, max=255),
-          mbt_compat::int_clamp(subs[off + 2], min=0, max=255),
+          collections::int_clamp(subs[off], min=0, max=255),
+          collections::int_clamp(subs[off + 1], min=0, max=255),
+          collections::int_clamp(subs[off + 2], min=0, max=255),
         )
         if subs[0] == 38 {
           t.fg = rgb
@@ -354,9 +355,9 @@ fn fake_apply_sgr(t : FakeTerminal, params : String) -> Unit {
         i += 2
       } else if i + 4 < parts.length() && fake_parse_int(parts[i + 1]) == 2 {
         let rgb = (
-          mbt_compat::int_clamp(fake_parse_int(parts[i + 2]), min=0, max=255),
-          mbt_compat::int_clamp(fake_parse_int(parts[i + 3]), min=0, max=255),
-          mbt_compat::int_clamp(fake_parse_int(parts[i + 4]), min=0, max=255),
+          collections::int_clamp(fake_parse_int(parts[i + 2]), min=0, max=255),
+          collections::int_clamp(fake_parse_int(parts[i + 3]), min=0, max=255),
+          collections::int_clamp(fake_parse_int(parts[i + 4]), min=0, max=255),
         )
         if n == 38 {
           t.fg = rgb
@@ -382,7 +383,7 @@ fn fake_newline(t : FakeTerminal, soft_wrap : Bool) -> Unit {
     if t.cy + 1 < t.rows {
       t.cy += 1
     } else {
-      mbt_compat::arr_remove(t.alt_grid, 0) |> ignore
+      collections::arr_remove(t.alt_grid, 0) |> ignore
       t.alt_grid.push(fake_make_row(t.cols))
       t.dirty_all = true
     }
@@ -399,8 +400,8 @@ fn fake_newline(t : FakeTerminal, soft_wrap : Bool) -> Unit {
     t.grid.push(fake_make_row(t.cols))
     t.row_wrapped.push(false)
     if t.grid.length() > 4000 {
-      mbt_compat::arr_remove(t.grid, 0) |> ignore
-      mbt_compat::arr_remove(t.row_wrapped, 0) |> ignore
+      collections::arr_remove(t.grid, 0) |> ignore
+      collections::arr_remove(t.row_wrapped, 0) |> ignore
       if t.vp_top > 0 {
         t.vp_top -= 1
       }
@@ -516,9 +517,9 @@ fn FakeHost::tm_open(_ : FakeHost, cols : Int, rows : Int) -> Int {
   fake_terminals.set(fake_terminal_next.v, FakeTerminal::{
     cols: cols,
     rows: rows,
-    grid: mbt_compat::arr_makei(rows, fn(_) { fake_make_row(cols) }),
+    grid: collections::arr_makei(rows, fn(_) { fake_make_row(cols) }),
     row_wrapped: Array::make(rows, false),
-    alt_grid: mbt_compat::arr_makei(rows, fn(_) { fake_make_row(cols) }),
+    alt_grid: collections::arr_makei(rows, fn(_) { fake_make_row(cols) }),
     cx: 0,
     cy: 0,
     saved_cx: 0,
@@ -544,7 +545,7 @@ fn FakeHost::tm_open(_ : FakeHost, cols : Int, rows : Int) -> Int {
     sel: Option::None,
     drag_anchor: Option::None,
     dirty_all: true,
-    dirty_rows: mbt_compat::ordered_set_from_array([]),
+    dirty_rows: collections::ordered_set_from_array([]),
     last_mouse_col: -1,
     last_mouse_row: -1,
     buttons_down: 0,
@@ -555,8 +556,8 @@ fn FakeHost::tm_open(_ : FakeHost, cols : Int, rows : Int) -> Int {
 ///|
 fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
   guard fake_terminals.get(id) is Some(t) else { return }
-  let text = mbt_compat::utf8_decode_lossy(data)
-  let cs = mbt_compat::str_scalars(text)
+  let text = utf16::decode_utf8_lossy(data)
+  let cs = utf16::scalars(text)
   let mut i = 0
   while i < cs.length() {
     let c = cs[i]
@@ -575,13 +576,13 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
             for k in start..<i {
               raw_chars.push(cs[k])
             }
-            let raw = mbt_compat::str_from_char_array(raw_chars)
+            let raw = utf16::from_chars(raw_chars)
             match final_ch {
               'm' => fake_apply_sgr(t, raw)
               'h' | 'l' => {
                 let on = final_ch == 'h'
                 if raw.starts_with("?") {
-                  for p in mbt_compat::str_unsafe_substring(raw, start=1, end=mbt_compat::utf16_len(raw)).split(";") {
+                  for p in utf16::substr(raw, start=1, end=utf16::len(raw)).split(";") {
                     match fake_parse_int(p) {
                       1 => t.decckm = on
                       25 => t.cur_vis = on
@@ -589,15 +590,15 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
                         if on && !t.alt_screen {
                           t.saved_cx = t.cx
                           t.saved_cy = t.cy
-                          t.alt_grid = mbt_compat::arr_makei(t.rows, fn(_) { fake_make_row(t.cols) })
+                          t.alt_grid = collections::arr_makei(t.rows, fn(_) { fake_make_row(t.cols) })
                           t.alt_screen = true
                           t.cx = 0
                           t.cy = 0
                           t.dirty_all = true
                         } else if !on && t.alt_screen {
                           t.alt_screen = false
-                          t.cx = mbt_compat::int_clamp(t.saved_cx, min=0, max=t.cols - 1)
-                          t.cy = mbt_compat::int_clamp(t.saved_cy, min=0, max=t.rows - 1)
+                          t.cx = collections::int_clamp(t.saved_cx, min=0, max=t.cols - 1)
+                          t.cy = collections::int_clamp(t.saved_cy, min=0, max=t.rows - 1)
                           t.dirty_all = true
                         }
                       }
@@ -615,30 +616,30 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
               }
               'H' | 'f' => {
                 let ps = raw.split(";")
-                let r = if ps.length() >= 1 && mbt_compat::utf16_len(ps[0]) > 0 { fake_parse_int(ps[0]) - 1 } else { 0 }
-                let col = if ps.length() >= 2 && mbt_compat::utf16_len(ps[1]) > 0 { fake_parse_int(ps[1]) - 1 } else { 0 }
-                t.cy = mbt_compat::int_clamp(r, min=0, max=t.rows - 1)
-                t.cx = mbt_compat::int_clamp(col, min=0, max=t.cols - 1)
+                let r = if ps.length() >= 1 && utf16::len(ps[0]) > 0 { fake_parse_int(ps[0]) - 1 } else { 0 }
+                let col = if ps.length() >= 2 && utf16::len(ps[1]) > 0 { fake_parse_int(ps[1]) - 1 } else { 0 }
+                t.cy = collections::int_clamp(r, min=0, max=t.rows - 1)
+                t.cx = collections::int_clamp(col, min=0, max=t.cols - 1)
               }
               'A' => {
                 let n = if raw == "" { 1 } else { dmax(1.0, fake_parse_int_str(raw).to_double()).to_int() }
-                t.cy = mbt_compat::int_clamp((t.cy - n), min=0, max=t.rows - 1)
+                t.cy = collections::int_clamp((t.cy - n), min=0, max=t.rows - 1)
               }
               'B' => {
                 let n = if raw == "" { 1 } else { dmax(1.0, fake_parse_int_str(raw).to_double()).to_int() }
-                t.cy = mbt_compat::int_clamp((t.cy + n), min=0, max=t.rows - 1)
+                t.cy = collections::int_clamp((t.cy + n), min=0, max=t.rows - 1)
               }
               'C' => {
                 let n = if raw == "" { 1 } else { dmax(1.0, fake_parse_int_str(raw).to_double()).to_int() }
-                t.cx = mbt_compat::int_clamp((t.cx + n), min=0, max=t.cols - 1)
+                t.cx = collections::int_clamp((t.cx + n), min=0, max=t.cols - 1)
               }
               'D' => {
                 let n = if raw == "" { 1 } else { dmax(1.0, fake_parse_int_str(raw).to_double()).to_int() }
-                t.cx = mbt_compat::int_clamp((t.cx - n), min=0, max=t.cols - 1)
+                t.cx = collections::int_clamp((t.cx - n), min=0, max=t.cols - 1)
               }
               'G' => {
                 let n = if raw == "" { 1 } else { fake_parse_int_str(raw) }
-                t.cx = mbt_compat::int_clamp((n - 1), min=0, max=t.cols - 1)
+                t.cx = collections::int_clamp((n - 1), min=0, max=t.cols - 1)
               }
               'J' => {
                 let mode = if raw == "" { 0 } else { fake_parse_int_str(raw) }
@@ -673,9 +674,9 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
                 let abs_y = fake_active_top(t) + t.cy
                 if abs_y < g.length() {
                   let (a, b) = match mode {
-                    1 => (0, mbt_compat::int_clamp((t.cx + 1), min=0, max=g[abs_y].length()))
+                    1 => (0, collections::int_clamp((t.cx + 1), min=0, max=g[abs_y].length()))
                     2 => (0, g[abs_y].length())
-                    _ => (mbt_compat::int_clamp(t.cx, min=0, max=g[abs_y].length()), g[abs_y].length())
+                    _ => (collections::int_clamp(t.cx, min=0, max=g[abs_y].length()), g[abs_y].length())
                   }
                   for x in a..<b {
                     g[abs_y][x] = fake_blank_cell
@@ -684,7 +685,7 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
                 }
               }
               'q' if raw.ends_with(" ") => {
-                let n = fake_parse_int_str(mbt_compat::str_unsafe_substring(raw, start=0, end=mbt_compat::utf16_len(raw) - 1))
+                let n = fake_parse_int_str(utf16::substr(raw, start=0, end=utf16::len(raw) - 1))
                 match n {
                   0 | 1 => {
                     t.cur_style = 1
@@ -725,7 +726,7 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
           }
           let mut osc = osc_buf.to_string()
           if osc.ends_with("\u{1b}") {
-            osc = mbt_compat::str_unsafe_substring(osc, start=0, end=mbt_compat::utf16_len(osc) - 1)
+            osc = utf16::substr(osc, start=0, end=utf16::len(osc) - 1)
           }
           fake_apply_osc(t, osc)
         }
@@ -767,22 +768,22 @@ fn FakeHost::tm_resize(_ : FakeHost, id : Int, cols : Int, rows : Int, _cw : Int
       next
     }
   }
-  t.grid = mbt_compat::arr_map(t.grid, resize_row)
+  t.grid = collections::arr_map(t.grid, resize_row)
   while t.grid.length() < rows {
     t.grid.push(fake_make_row(cols))
     t.row_wrapped.push(false)
   }
-  t.alt_grid = mbt_compat::arr_makei(rows, fn(i) {
+  t.alt_grid = collections::arr_makei(rows, fn(i) {
     if i < t.alt_grid.length() { resize_row(t.alt_grid[i]) } else { fake_make_row(cols) }
   })
   t.cols = cols
   t.rows = rows
-  t.cx = mbt_compat::int_clamp(t.cx, min=0, max=cols - 1)
-  t.cy = mbt_compat::int_clamp(t.cy, min=0, max=rows - 1)
+  t.cx = collections::int_clamp(t.cx, min=0, max=cols - 1)
+  t.cy = collections::int_clamp(t.cy, min=0, max=rows - 1)
   if was_bottom {
     t.vp_top = fake_active_top(t)
   } else {
-    t.vp_top = mbt_compat::int_clamp(t.vp_top, min=0, max=fake_active_top(t))
+    t.vp_top = collections::int_clamp(t.vp_top, min=0, max=fake_active_top(t))
   }
   t.dirty_all = true
 }
@@ -800,10 +801,10 @@ fn FakeHost::tm_scroll(_ : FakeHost, id : Int, kind : Int, value : Int) -> Unit 
   guard fake_terminals.get(id) is Some(t) && !t.alt_screen else { return }
   let max_top = fake_active_top(t)
   let next = match kind {
-    0 => mbt_compat::int_clamp((t.vp_top + value), min=0, max=max_top)
+    0 => collections::int_clamp((t.vp_top + value), min=0, max=max_top)
     1 => 0
     2 => max_top
-    3 => mbt_compat::int_clamp(value, min=0, max=max_top)
+    3 => collections::int_clamp(value, min=0, max=max_top)
     _ => t.vp_top
   }
   if next != t.vp_top {
@@ -817,7 +818,7 @@ fn fake_is_word_char(s : String) -> Bool {
   if s == "" || s == " " {
     return false
   }
-  let c = mbt_compat::str_scalars(s)[0]
+  let c = utf16::scalars(s)[0]
   (c >= 'a' && c <= 'z') ||
   (c >= 'A' && c <= 'Z') ||
   (c >= '0' && c <= '9') ||
@@ -854,8 +855,8 @@ fn FakeHost::tm_select(_ : FakeHost, id : Int, kind : Int, x0 : Int, y0 : Int, x
     }
     2 => {
       t.drag_anchor = Option::None
-      let cy = mbt_compat::int_clamp((top + mbt_compat::int_clamp(y0, min=0, max=t.rows - 1)), min=0, max=g.length() - 1)
-      let mut cx = mbt_compat::int_clamp(x0, min=0, max=t.cols - 1)
+      let cy = collections::int_clamp((top + collections::int_clamp(y0, min=0, max=t.rows - 1)), min=0, max=g.length() - 1)
+      let mut cx = collections::int_clamp(x0, min=0, max=t.cols - 1)
       let row = g[cy]
       if row[cx].width == 0 && cx > 0 {
         cx -= 1
@@ -875,7 +876,7 @@ fn FakeHost::tm_select(_ : FakeHost, id : Int, kind : Int, x0 : Int, y0 : Int, x
           if b + w < row.length() && fake_is_word_char(row[b + w].ch) {
             b += w
           } else {
-            b = mbt_compat::int_clamp((b + w - 1), min=0, max=t.cols - 1)
+            b = collections::int_clamp((b + w - 1), min=0, max=t.cols - 1)
             break
           }
         }
@@ -886,14 +887,14 @@ fn FakeHost::tm_select(_ : FakeHost, id : Int, kind : Int, x0 : Int, y0 : Int, x
     }
     3 => {
       t.drag_anchor = Option::None
-      let cy = mbt_compat::int_clamp((top + mbt_compat::int_clamp(y0, min=0, max=t.rows - 1)), min=0, max=g.length() - 1)
+      let cy = collections::int_clamp((top + collections::int_clamp(y0, min=0, max=t.rows - 1)), min=0, max=g.length() - 1)
       t.sel = Some(((0, cy), (t.cols - 1, cy)))
       t.dirty_all = true
       1
     }
     1 => {
-      let cx0 = mbt_compat::int_clamp(x0, min=0, max=t.cols - 1)
-      let cy0 = mbt_compat::int_clamp((top + mbt_compat::int_clamp(y0, min=0, max=t.rows - 1)), min=0, max=g.length() - 1)
+      let cx0 = collections::int_clamp(x0, min=0, max=t.cols - 1)
+      let cy0 = collections::int_clamp((top + collections::int_clamp(y0, min=0, max=t.rows - 1)), min=0, max=g.length() - 1)
       let anchor = match t.drag_anchor {
         Some(a) => a
         Option::None => {
@@ -901,8 +902,8 @@ fn FakeHost::tm_select(_ : FakeHost, id : Int, kind : Int, x0 : Int, y0 : Int, x
           (cx0, cy0)
         }
       }
-      let cx1 = mbt_compat::int_clamp(x1, min=0, max=t.cols - 1)
-      let cy1 = mbt_compat::int_clamp((top + mbt_compat::int_clamp(y1, min=0, max=t.rows - 1)), min=0, max=g.length() - 1)
+      let cx1 = collections::int_clamp(x1, min=0, max=t.cols - 1)
+      let cy1 = collections::int_clamp((top + collections::int_clamp(y1, min=0, max=t.rows - 1)), min=0, max=g.length() - 1)
       t.sel = Some((anchor, (cx1, cy1)))
       t.dirty_all = true
       1
@@ -914,8 +915,8 @@ fn FakeHost::tm_select(_ : FakeHost, id : Int, kind : Int, x0 : Int, y0 : Int, x
 ///|
 fn fake_row_slice_trimmed(row : Array[FakeCell], a : Int, b : Int) -> String {
   let buf = StringBuilder()
-  let end = mbt_compat::int_clamp(b, min=0, max=row.length() - 1)
-  for x in mbt_compat::int_clamp(a, min=0, max=row.length() - 1)..=end {
+  let end = collections::int_clamp(b, min=0, max=row.length() - 1)
+  for x in collections::int_clamp(a, min=0, max=row.length() - 1)..=end {
     let cell = row[x]
     if cell.width == 0 {
       continue
@@ -923,7 +924,7 @@ fn fake_row_slice_trimmed(row : Array[FakeCell], a : Int, b : Int) -> String {
     buf.write_string(if cell.ch == "" { " " } else { cell.ch })
   }
   let s = buf.to_string()
-  let cs = mbt_compat::str_scalars(s)
+  let cs = utf16::scalars(s)
   let mut n = cs.length()
   while n > 0 && cs[n - 1] == ' ' {
     n -= 1
@@ -932,7 +933,7 @@ fn fake_row_slice_trimmed(row : Array[FakeCell], a : Int, b : Int) -> String {
   for k in 0..<n {
     trimmed.push(cs[k])
   }
-  mbt_compat::str_from_char_array(trimmed)
+  utf16::from_chars(trimmed)
 }
 
 ///|
@@ -974,17 +975,17 @@ fn FakeHost::tm_text(_ : FakeHost, id : Int, sel_only : Int) -> String {
 
 ///|
 fn FakeHost::tm_mouse(_ : FakeHost, id : Int, action : Int, button : Int, mods : Int, x : Int, y : Int, _w : Int, _h : Int, cw : Int, ch : Int) -> Bytes {
-  guard fake_terminals.get(id) is Some(t) && t.mouse_mode != 0 else { return mbt_compat::bytes_make(0, 0.to_byte()) }
+  guard fake_terminals.get(id) is Some(t) && t.mouse_mode != 0 else { return collections::bytes_make(0, 0.to_byte()) }
   let cw = if cw > 0 { cw } else { 8 }
   let ch = if ch > 0 { ch } else { 16 }
-  let col = mbt_compat::int_clamp(((x / cw)), min=0, max=t.cols - 1) + 1
-  let row = mbt_compat::int_clamp(((y / ch)), min=0, max=t.rows - 1) + 1
+  let col = collections::int_clamp(((x / cw)), min=0, max=t.cols - 1) + 1
+  let row = collections::int_clamp(((y / ch)), min=0, max=t.rows - 1) + 1
   if action == 2 {
     if t.mouse_mode == 1000 || (t.mouse_mode == 1002 && t.buttons_down == 0) {
-      return mbt_compat::bytes_make(0, 0.to_byte())
+      return collections::bytes_make(0, 0.to_byte())
     }
     if col == t.last_mouse_col && row == t.last_mouse_row {
-      return mbt_compat::bytes_make(0, 0.to_byte())
+      return collections::bytes_make(0, 0.to_byte())
     }
   }
   t.last_mouse_col = col
@@ -1018,18 +1019,18 @@ fn FakeHost::tm_mouse(_ : FakeHost, id : Int, action : Int, button : Int, mods :
   }
   if t.mouse_sgr {
     let suffix = if action == 1 && button < 4 { "m" } else { "M" }
-    mbt_compat::utf8_encode("\u{1b}[<\{code};\{col};\{row}\{suffix}")
+    utf16::encode_utf8("\u{1b}[<\{code};\{col};\{row}\{suffix}")
   } else if col <= 223 && row <= 223 {
     let cb = if action == 1 && button < 4 { 3 + (code & 28) } else { code }
-    mbt_compat::bytes_from_array([(0x1b).to_byte(), '['.to_int().to_byte(), 'M'.to_int().to_byte(), (cb + 32).to_byte(), (col + 32).to_byte(), (row + 32).to_byte()])
+    collections::bytes_from_array([(0x1b).to_byte(), '['.to_int().to_byte(), 'M'.to_int().to_byte(), (cb + 32).to_byte(), (col + 32).to_byte(), (row + 32).to_byte()])
   } else {
-    mbt_compat::bytes_make(0, 0.to_byte())
+    collections::bytes_make(0, 0.to_byte())
   }
 }
 
 ///|
 fn FakeHost::tm_frame(_ : FakeHost, id : Int, flags : Int) -> Bytes {
-  guard fake_terminals.get(id) is Some(t) else { return mbt_compat::bytes_make(0, 0.to_byte()) }
+  guard fake_terminals.get(id) is Some(t) else { return collections::bytes_make(0, 0.to_byte()) }
   let g = fake_active_grid(t)
   let top = if t.alt_screen { 0 } else { t.vp_top }
   let force_full = (flags & 1) != 0 || t.dirty_all
@@ -1086,7 +1087,7 @@ fn FakeHost::tm_frame(_ : FakeHost, id : Int, flags : Int) -> Bytes {
   fake_push_u16(out, 0)
   fake_push_u32(out, 0)
 
-  let norm_sel = mbt_compat::opt_map(t.sel, fake_norm_sel)
+  let norm_sel = collections::opt_map(t.sel, fake_norm_sel)
   let mut row_count = 0
   if dirty != 0 {
     for vy in 0..<t.rows {
@@ -1115,7 +1116,7 @@ fn FakeHost::tm_frame(_ : FakeHost, id : Int, flags : Int) -> Bytes {
           if cell.width == 0 {
             continue
           }
-          let utf8 = if cell.ch == "" || cell.ch == " " { mbt_compat::bytes_make(0, 0.to_byte()) } else { mbt_compat::utf8_encode(cell.ch) }
+          let utf8 = if cell.ch == "" || cell.ch == " " { collections::bytes_make(0, 0.to_byte()) } else { utf16::encode_utf8(cell.ch) }
           let cell_bg = (cell.sflags & 4096) != 0
           if utf8.length() == 0 && !cell_bg && (cell.sflags & (16 | 64 | 128 | 0x0700)) == 0 {
             continue
@@ -1154,7 +1155,7 @@ fn FakeHost::tm_frame(_ : FakeHost, id : Int, flags : Int) -> Bytes {
   out[row_count_at + 1] = ((row_count >> 8) & 0xff).to_byte()
   t.dirty_all = false
   t.dirty_rows.clear()
-  mbt_compat::bytes_from_array(out)
+  collections::bytes_from_array(out)
 }
 
 ///|

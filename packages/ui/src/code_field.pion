@@ -1,5 +1,6 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "text"
 
 // A one-time code typed into boxes (a sign-in's, a device paired's): one digit a box, the boxes in groups (3 and 3),
@@ -77,7 +78,7 @@ pub fn Ctx::code_field(self : Ctx, key : String, length? : Int, groups? : Array[
   let mut cleared = false
   for k = code_clears.length() - 1; k >= 0; k = k - 1 {
     if code_clears[k] == key {
-      mbt_compat::arr_remove(code_clears, k) |> ignore
+      collections::arr_remove(code_clears, k) |> ignore
       cleared = true
     }
   }
@@ -100,7 +101,7 @@ pub fn Ctx::code_field(self : Ctx, key : String, length? : Int, groups? : Array[
   } else {
     let b = StringBuilder()
     let mut n = 0
-    { let __mbt_s_101 = typed; let __mbt_sn_101 = __mbt_s_101.length(); let mut __mbt_sp_101 = 0; while __mbt_sp_101 < __mbt_sn_101 { let (__mbt_ch_101, __mbt_spn_101) = mbt_compat::str_cursor_step(__mbt_s_101, __mbt_sp_101); __mbt_sp_101 = __mbt_spn_101; let ch = __mbt_ch_101;
+    { let __mbt_s_101 = typed; let __mbt_sn_101 = __mbt_s_101.length(); let mut __mbt_sp_101 = 0; while __mbt_sp_101 < __mbt_sn_101 { let (__mbt_ch_101, __mbt_spn_101) = utf16::cursor_step(__mbt_s_101, __mbt_sp_101); __mbt_sp_101 = __mbt_spn_101; let ch = __mbt_ch_101;
       if code_digit(ch) is Some(d) && n < length {
         b.write_char(d)
         n = n + 1
@@ -127,7 +128,7 @@ pub fn Ctx::code_field(self : Ctx, key : String, length? : Int, groups? : Array[
       ends.push(at)
     }
   }
-  let digits = mbt_compat::str_scalars(st.value)
+  let digits = utf16::scalars(st.value)
   let focused = self.has_focus(id)
   let next = if digits.length() < length - 1 { digits.length() } else { length - 1 }
   // As wide as the room it is given (read back): the boxes, the room between them and the digits drawn smaller where

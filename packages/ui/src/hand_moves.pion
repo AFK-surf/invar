@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "view"
 
 // What the hand changes, measured as the corner rule is (corners.pion): the hand on a thing (a mouse's pointer resting
@@ -42,7 +42,7 @@ fn Ctx::hand_keys(self : Ctx) -> Array[String] {
   let keys : Array[String] = Array::make(self.count, "")
   // the boxes each holds with neither an id nor words, in order, and how many
   let place : Array[Int] = Array::make(self.count, 0)
-  let boxes : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let boxes : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for i in 0..<self.count {
     let n = self.nodes[i]
     if n.id == 0 && !self.hand_words(i) {
@@ -51,7 +51,7 @@ fn Ctx::hand_keys(self : Ctx) -> Array[String] {
       boxes.set(n.parent, k + 1)
     }
   }
-  let seen : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for i in 0..<self.count {
     let n = self.nodes[i]
     let base = if n.id != 0 {
@@ -81,9 +81,9 @@ fn Ctx::hand_words(self : Ctx, i : Int) -> Bool {
 
 ///|
 /// The frame just built, laid out: every node's mark (HandMark) by its key.
-fn Ctx::hand_marks(self : Ctx) -> mbt_compat::OrderedMap[String, HandMark] {
+fn Ctx::hand_marks(self : Ctx) -> collections::OrderedMap[String, HandMark] {
   let keys = self.hand_keys()
-  let marks : mbt_compat::OrderedMap[String, HandMark] = mbt_compat::ordered_map_new()
+  let marks : collections::OrderedMap[String, HandMark] = collections::ordered_map_new()
   for i in 0..<self.count {
     marks.set(keys[i], self.hand_mark(i))
   }
@@ -118,14 +118,14 @@ fn hand_near(a : Double, b : Double) -> Bool {
 /// it), once for what holds it. Across, a row may make room in it for what shows under the hand (a chat's row its
 /// station's mark moved over and its last line cut shorter for its key and its time, as the web's `paddingRight:
 /// 24` on hover); and what it lights draws in its own room as it will (a handle's grip grown).
-fn Ctx::hand_faults(self : Ctx, rest : mbt_compat::OrderedMap[String, HandMark]) -> Array[String] {
+fn Ctx::hand_faults(self : Ctx, rest : collections::OrderedMap[String, HandMark]) -> Array[String] {
   let keys = self.hand_keys()
   let grew : Array[Bool] = Array::make(self.count, false)
   let moved : Array[Bool] = Array::make(self.count, false)
   // a thing before it in what holds them grown: what moved it
   let pushed : Array[Bool] = Array::make(self.count, false)
   let was : Array[Option[HandMark]] = Array::make(self.count, Option::None)
-  let grew_in : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+  let grew_in : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   for i in 0..<self.count {
     let n = self.nodes[i]
     if grew_in.contains(n.parent) {
@@ -164,7 +164,7 @@ fn Ctx::hand_faults(self : Ctx, rest : mbt_compat::OrderedMap[String, HandMark])
   for i in 0..<self.count {
     if grew[i] && !holds_grown[i] {
       let n = self.nodes[i]
-      let m = mbt_compat::opt_unwrap(was[i])
+      let m = collections::opt_unwrap(was[i])
       let words = if self.hand_words(i) {
         ", its words \{m.size.to_string()} at weight \{m.weight} on a line of \{m.line.to_string()} at rest, \{n.font_size.to_string()} at \{n.weight} on \{n.line_h.to_string()} lit"
       } else {
@@ -173,12 +173,12 @@ fn Ctx::hand_faults(self : Ctx, rest : mbt_compat::OrderedMap[String, HandMark])
       out.push("\{self.named(i)} is \{m.w.round().to_string()}×\{m.h.round().to_string()} at rest, \{n.fw.round().to_string()}×\{n.fh.round().to_string()} lit\{words}")
     }
   }
-  let told : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+  let told : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   for i in 0..<self.count {
     let p = self.nodes[i].parent
     if moved[i] && !pushed[i] && !(p >= 0 && p < self.count && (grew[p] || holds_grown[p])) && !told.contains(p) {
       told.insert(p)
-      let m = mbt_compat::opt_unwrap(was[i])
+      let m = collections::opt_unwrap(was[i])
       let n = self.hand_mark(i)
       let holder = if p >= 0 { self.named(p) } else { "the window" }
       out.push("\{self.named(i)} moves in \{holder} lit, from \{m.y.round().to_string()} down in it to \{n.y.round().to_string()}")
@@ -235,11 +235,11 @@ pub fn Tester::hand_moves(self : Tester) -> Array[String] {
 /// nodes, one line for each that the hand lights grown or shrunk, or for words set otherwise, with nothing in it that is;
 /// and for each it lights moved up or down in what holds it, nothing before it there grown, once for what holds it.
 fn tree_hand_faults(rest : Array[view::HandNode], now : Array[view::HandNode]) -> Array[String] {
-  let was : mbt_compat::OrderedMap[String, view::HandNode] = mbt_compat::ordered_map_new()
+  let was : collections::OrderedMap[String, view::HandNode] = collections::ordered_map_new()
   for r in rest {
     was.set(r.key, r)
   }
-  let grew : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let grew : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for n in now {
     match was.get(n.key) {
       Some(m) =>
@@ -251,11 +251,11 @@ fn tree_hand_faults(rest : Array[view::HandNode], now : Array[view::HandNode]) -
     }
   }
   // (what holds one grown grew by it: told once, of the one that grew)
-  let holder_of : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let holder_of : collections::OrderedMap[String, String] = collections::ordered_map_new()
   for n in now {
     holder_of.set(n.key, n.holder)
   }
-  let holds_grown : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+  let holds_grown : collections::OrderedSet[String] = collections::ordered_set_from_array([])
   for n in now {
     if grew.contains(n.key) {
       let mut h = n.holder
@@ -268,7 +268,7 @@ fn tree_hand_faults(rest : Array[view::HandNode], now : Array[view::HandNode]) -
   let out : Array[String] = []
   for n in now {
     if grew.contains(n.key) && !holds_grown.contains(n.key) {
-      let m = mbt_compat::opt_unwrap(was.get(n.key))
+      let m = collections::opt_unwrap(was.get(n.key))
       let words = if n.words {
         { let mwp : Array[String] = []; for w in m.weights { mwp.push("(\{w.0}, \{w.1})") }; let nwp : Array[String] = []; for w in n.weights { nwp.push("(\{w.0}, \{w.1})") }; let mw = mwp.join(", "); let nw = nwp.join(", "); ", its words \{m.size.to_string()} at weights [\{mw}] on a line of \{m.line.to_string()} at rest, \{n.size.to_string()} at [\{nw}] on \{n.line.to_string()} lit" }
       } else {
@@ -278,8 +278,8 @@ fn tree_hand_faults(rest : Array[view::HandNode], now : Array[view::HandNode]) -
     }
   }
   // moved in what holds it, nothing before it there grown
-  let grown_before : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
-  let told : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+  let grown_before : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+  let told : collections::OrderedSet[String] = collections::ordered_set_from_array([])
   for n in now {
     match was.get(n.key) {
       Some(m) =>

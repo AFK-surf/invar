@@ -1,3 +1,5 @@
+import "collections"
+import "signals"
 // What a mouse moving over a 3,000-row dashboard (~39k nodes) costs to find whether it is over words picked
 // with the pointer (tree_words_under, zz_invar_words_scopes.pion), against the walk of every node it replaced: with no
 // row picked, a few, and every one.
@@ -9,7 +11,7 @@ import "view"
 fn wub_whole(x : Double, y : Double) -> Bool {
   guard view_app.v is Some(tree) else { return false }
   tree.laid_as_now()
-  let found = mbt_compat::ref_new(false)
+  let found = signals::ref_new(false)
   tree.each_drawn_scaled(fn(c, cx, cy, a, s) {
     if found.v || c.runs.is_empty() || a <= 0.0 || !tree.allows(c.id) {
       return
@@ -22,7 +24,7 @@ fn wub_whole(x : Double, y : Double) -> Bool {
       return
     }
     match tree.view_of(c.id) {
-      Some(v) if v.lent(words_picks) is Some(_) && mbt_compat::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => found.v = true
+      Some(v) if v.lent(words_picks) is Some(_) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => found.v = true
       _ => ()
     }
   })

@@ -1,7 +1,8 @@
 // Regression tests for iOS/host memory pressure & background image/GIF trim.
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "signals"
 
 fn assert_mem_pressure(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -11,7 +12,7 @@ fn assert_mem_pressure(cond : Bool, msg : String) -> Unit {
 
 fn mem_kept_bytes() -> Double {
   let mut total = 0.0
-  let it = mbt_compat::ordered_map_iter_lazy(image_cache)
+  let it = collections::ordered_map_iter_lazy(image_cache)
   while true {
     match (it.next)() {
       Some((_, list)) => {
@@ -28,7 +29,7 @@ fn mem_kept_bytes() -> Double {
 }
 
 test "memory_warning and background trim off-screen decoded images while preserving visible ones" {
-  let shown : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new(["offscreen.jpg", "visible.jpg"])
+  let shown : signals::Ref[Array[String]] = signals::ref_new(["offscreen.jpg", "visible.jpg"])
   let t = Tester::new(
     fn(c) {
       for src in shown.v {
@@ -76,7 +77,7 @@ test "memory_warning and background trim off-screen decoded images while preserv
 test "memory_warning trims off-screen animated GIF expanded frames to zero budget while keeping visible GIF frames" {
   let gif_off = gif_test_full_rect_frames_gif(8, 6, 4)
   let gif_vis = gif_test_full_rect_frames_gif(8, 6, 4)
-  let show_off : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let show_off : signals::Ref[Bool] = signals::ref_new(true)
   let t = Tester::new(
     fn(c) {
       if show_off.v {
@@ -88,8 +89,8 @@ test "memory_warning trims off-screen animated GIF expanded frames to zero budge
   add_image("mem:mp-gif-off", gif_off)
   add_image("mem:mp-gif-vis", gif_vis)
   t.draw()
-  let m_off = mbt_compat::opt_unwrap(moving_images.get("mem:mp-gif-off"))
-  let m_vis = mbt_compat::opt_unwrap(moving_images.get("mem:mp-gif-vis"))
+  let m_off = collections::opt_unwrap(moving_images.get("mem:mp-gif-off"))
+  let m_vis = collections::opt_unwrap(moving_images.get("mem:mp-gif-vis"))
   let frame_ms = m_off.ends[0]
   t.run_for(frame_ms)
   t.run_for(frame_ms)

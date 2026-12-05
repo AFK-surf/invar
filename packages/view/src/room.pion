@@ -1,6 +1,6 @@
 import "flex"
 import "halt"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What is made by the room it is given (View::by_room), Flutter's LayoutBuilder: as the layout comes to a node, what
@@ -44,7 +44,7 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
       high: signals::signal(Option::None, same=fn(a, b) { a == b }),
       measured: [],
     }
-    let made = mbt_compat::ref_new(false)
+    let made = signals::ref_new(false)
     let held = x.box(loc=loc, fn(_) { })
     n.flex.room = true
     n.flex.measure = Some(fn(w, wm, h, hm) {
@@ -159,7 +159,7 @@ pub fn Room::tall(self : Room, v : View) -> Double {
 /// What is measured in it, each measured at width `w` and told, what reads it made and said by that; then measured
 /// again, each the same (what reads how tall it is changes nothing in it). Those let go forgotten.
 fn Room::measure(self : Room, w : Double) -> Unit {
-  let live = mbt_compat::arr_filter(self.measured, fn(m) { m.0.alive() })
+  let live = collections::arr_filter(self.measured, fn(m) { m.0.alive() })
   self.measured.clear()
   self.measured.extend(live)
   let mut i = 0
@@ -221,7 +221,7 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     if p >= 0 && p != top && !self.nodes[i].slot {
       let ps = self.nodes[p].flex.style
       if (match ps.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }) && s.grow > 0.0 {
-        let items = mbt_compat::arr_filter(self.column_items(p), fn(o) {
+        let items = collections::arr_filter(self.column_items(p), fn(o) {
           let os = self.nodes[o].flex.style
           self.nodes[o].live &&
           os.display != flex::Display::DisplayNone &&

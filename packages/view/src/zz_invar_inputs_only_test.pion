@@ -2,7 +2,6 @@
 // Tree::order_spliced ancestor teardown, Tree::inherit_ancestor_sleep, shared to_stays
 // detachment, and View::park parent/double-park guards.
 
-import "mbt_compat"
 import "signals"
 
 fn targets_whole(t : Tree) -> Array[Target] {
@@ -126,7 +125,7 @@ test "let_go detaches inputs_in before drops so recycling the parent into a live
   let row = t.handle(t.nodes[0].kids()[0])
   let outer = t.handle(t.nodes[0].kids()[1])
   let inner = t.handle(t.nodes[outer.at].kids()[0])
-  let recycled = mbt_compat::ref_new(false)
+  let recycled = signals::ref_new(false)
   let _ = inner.owns(fn() {
     t.root().drop(outer)
     let b = row.box(fn(b : View) { let _ = b.points(Is(true)) })
@@ -214,13 +213,13 @@ test "order_spliced handles sibling lives_with tip dropped mid-ancestor teardown
 test "tearing down a sleeping or ancestor-sleeping subtree does not spuriously wake inner when_active hooks" {
   // Parked subtree root `n` with inner `wake` called from sibling `a`'s drop.
   let log1 : Array[String] = []
-  let held : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
-  let slot : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let slot : signals::Ref[Option[View]] = signals::ref_new(None)
   let t1 = Tree::new(
     fn(root : View) {
       slot.v = Some(root.box(fn(s : View) {
         held.v = Some(s.box(fn(n : View) {
-          let wake : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+          let wake : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
           let _ = n.box(fn(a : View) { let _ = a.width(Is(Some(5.0))).owns(fn() { (wake.v)() }) })
           let _ = n.box(fn(b : View) {
             let _ = b.when_active(fn() {
@@ -249,13 +248,13 @@ test "tearing down a sleeping or ancestor-sleeping subtree does not spuriously w
 
   // Child subtree `n` torn down while its enclosing ancestor `anc` is resting.
   let log2 : Array[String] = []
-  let anc_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
-  let sub_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let anc_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sub_ref : signals::Ref[Option[View]] = signals::ref_new(None)
   let t2 = Tree::new(
     fn(root : View) {
       anc_ref.v = Some(root.box(fn(anc : View) {
         sub_ref.v = Some(anc.box(fn(n : View) {
-          let wake : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+          let wake : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
           let _ = n.box(fn(a : View) { let _ = a.width(Is(Some(5.0))).owns(fn() { (wake.v)() }) })
           let _ = n.box(fn(b : View) {
             let _ = b.when_active(fn() {
@@ -286,7 +285,7 @@ test "tearing down a sleeping or ancestor-sleeping subtree does not spuriously w
 
 test "shared to_stays detaching an input node from a leaving parent keeps inputs_in balanced" {
   let open = signals::signal("")
-  let now = mbt_compat::ref_new(0.0)
+  let now = signals::ref_new(0.0)
   let flight = Flight::{ way: fn(_d : Double) { (200.0, fn(ms : Double) { ms / 200.0 }) } }
   let t = Tree::new(
     fn(root : View) {

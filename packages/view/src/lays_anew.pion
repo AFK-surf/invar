@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // What a node lays what it holds out at, said by what changes it (View::lays_anew): a column held at one width while
 // it is drawn at others (a chat's page on its way beside a side panel, laid out as at the narrower end all the way), laid
@@ -16,7 +16,7 @@ pub fn View::lays_anew(self : View, w : Live[Double], loc~ : String = "") -> Vie
   guard self.live() is Some(_) else { return self }
   let tree = self.tree
   let at = self.at
-  if !mbt_compat::ordered_map_contains_mapkey(tree.laid_said, at) {
+  if !collections::ordered_map_contains_mapkey(tree.laid_said, at) {
     self.owns(fn() { tree.laid_said.remove(at) }) |> ignore
   }
   self.bind(loc=loc, .LaysAnew, w, .Layout, fn(w) { tree.laid_said.set(at, w) })
@@ -27,5 +27,5 @@ pub fn View::lays_anew(self : View, w : Live[Double], loc~ : String = "") -> Vie
 /// The width node `at` says what it holds is laid out at (View::lays_anew), if it says one and lives.
 pub fn Tree::laid_said_of(self : Tree, at : Int) -> Option[Double] {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return Option::None }
-  mbt_compat::ordered_map_get_mapkey(self.laid_said, at)
+  collections::ordered_map_get_mapkey(self.laid_said, at)
 }

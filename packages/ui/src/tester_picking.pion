@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // What a Tester reads of the passage being picked now, whoever picks it: the window's tree's words or an old view's
 // paragraphs picked with the pointer (tree_select.pion, desktop.pion: `picked`), or a passage an old view picks itself in
@@ -65,8 +65,8 @@ pub fn Tester::picking(self : Tester) -> Option[Picking] {
   }
   // (each handle where only it takes the finger: its knob's side of its line, over the start's, under the end's, as
   // the two of a short passage overlap along their lines)
-  let ends = mbt_compat::arr_mapi(finger_ends, fn(k, e) {
-    mbt_compat::opt_map(e, fn(h) { (h.ex, if k == 0 { h.y + finger_knob_room / 2.0 } else { h.y + h.h - finger_knob_room / 2.0 }) })
+  let ends = collections::arr_mapi(finger_ends, fn(k, e) {
+    collections::opt_map(e, fn(h) { (h.ex, if k == 0 { h.y + finger_knob_room / 2.0 } else { h.y + h.h - finger_knob_room / 2.0 }) })
   })
   Some(Picking::{ text: text, finger: picked.finger, ends: if picked.finger { ends } else { [] } })
 }

@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Virtualized list bidirectional section stacking and sticky headers (`ListPlace::set_sections`, `View::sticky_section`,
@@ -86,7 +86,7 @@ struct SectionSolved {
   states : Array[SectionState]
   top_sums : Array[Double]
   mounted_keys : Array[Int]
-  by_key : mbt_compat::OrderedMap[Int, Int]
+  by_key : collections::OrderedMap[Int, Int]
   eff_top_cap : Int
   eff_bot_cap : Int
   active_idx : Int
@@ -123,7 +123,7 @@ fn SectionSolved::empty(top_edge : Double, bottom_edge : Double) -> SectionSolve
     states: [],
     top_sums: [],
     mounted_keys: [],
-    by_key: mbt_compat::ordered_map_new(),
+    by_key: collections::ordered_map_new(),
     eff_top_cap: 0,
     eff_bot_cap: 0,
     active_idx: -1,
@@ -189,8 +189,8 @@ fn solve_sections(geoms : Array[SectionGeom], tail_end : Double, x : Double, vh 
   let l_edge = x + te
   let b_edge = x + vh - be
   let band = dmax(0.0, b_edge - l_edge)
-  let mut top_cap = mbt_compat::int_min((if raw_top_cap > 0 { raw_top_cap } else { 0 }), g)
-  let mut bot_cap = mbt_compat::int_min((if raw_bot_cap > 0 { raw_bot_cap } else { 0 }), g)
+  let mut top_cap = collections::int_min((if raw_top_cap > 0 { raw_top_cap } else { 0 }), g)
+  let mut bot_cap = collections::int_min((if raw_bot_cap > 0 { raw_bot_cap } else { 0 }), g)
   let max_cap_within = fn(hi_cap : Int, budget : Double) -> Int {
     if hi_cap <= 0 {
       return 0
@@ -225,7 +225,7 @@ fn solve_sections(geoms : Array[SectionGeom], tail_end : Double, x : Double, vh 
   let keys : Array[Int] = Array::make(g, 0)
   let ps : Array[Double] = Array::make(g, 0.0)
   let rs : Array[Double] = Array::make(g, 0.0)
-  let by_key : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let by_key : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for j in 0..<g {
     let s = geoms[j]
     keys[j] = s.key
@@ -582,12 +582,12 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
   let sl = self.slices
   let key_of = fn(i : Int) { ids.key(sl.kid_of(i)) }
   let is_first_slice = fn(i : Int) { sl.sid(sl.kid_of(i), 0) == i }
-  let chrome_ids = mbt_compat::opt_map(chrome, fn(make_chrome) {
+  let chrome_ids = collections::opt_map(chrome, fn(make_chrome) {
     fn(v : View, read : () -> SectionChrome[Int]) {
       make_chrome(v, fn() {
         let c = read()
         SectionChrome::{
-          active: mbt_compat::opt_map(c.active, key_of),
+          active: collections::opt_map(c.active, key_of),
           above_count: c.above_count,
           below_count: c.below_count,
           above_overflow: c.above_overflow,
@@ -596,10 +596,10 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
           bottom_edge: c.bottom_edge,
           top_stack_h: c.top_stack_h,
           bot_stack_h: c.bot_stack_h,
-          top_edge_key: mbt_compat::opt_map(c.top_edge_key, key_of),
-          bot_edge_key: mbt_compat::opt_map(c.bot_edge_key, key_of),
-          top_push: mbt_compat::opt_map(c.top_push, fn(p) { (key_of(p.0), p.1) }),
-          bot_push: mbt_compat::opt_map(c.bot_push, fn(p) { (key_of(p.0), p.1) }),
+          top_edge_key: collections::opt_map(c.top_edge_key, key_of),
+          bot_edge_key: collections::opt_map(c.bot_edge_key, key_of),
+          top_push: collections::opt_map(c.top_push, fn(p) { (key_of(p.0), p.1) }),
+          bot_push: collections::opt_map(c.bot_push, fn(p) { (key_of(p.0), p.1) }),
           active_bottom: c.active_bottom,
           next_top: c.next_top,
         }
@@ -623,7 +623,7 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
 ///|
 /// Jump or glide to section heading `key` so it lands at its exact stacked top slot `L + S_j`
 /// (`offset = air_j - S_j + scroll.top_covered() - section_top_edge`), accepting scroll-end clamping cleanly.
-pub fn ListPlace::bring_section[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ListPlace[K], key : K, glide? : Bool) -> Unit {
+pub fn ListPlace::bring_section[K : collections::Hash + Eq + collections::MapKey](self : ListPlace[K], key : K, glide? : Bool) -> Unit {
   let glide = glide.unwrap_or(true)
 
   (self.at.bring_section)(self.slices.sid(self.ids.id(key), 0), glide)
@@ -631,7 +631,7 @@ pub fn ListPlace::bring_section[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKe
 
 ///|
 /// Handler-only query returning the current `SectionState` (`Flow`, `Active`, `Above`, `Below`) of section heading `key`.
-pub fn ListPlace::section_state[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ListPlace[K], key : K) -> SectionState {
+pub fn ListPlace::section_state[K : collections::Hash + Eq + collections::MapKey](self : ListPlace[K], key : K) -> SectionState {
   (self.at.section_state)(self.slices.sid(self.ids.id(key), 0))
 }
 
@@ -649,7 +649,7 @@ pub fn View::sticky_section(self : View) -> View {
   tree.paint_map_set(at, paint_map_sec_sticky)
   tree.place_marked_at(at)
   self.owns(fn() {
-    match mbt_compat::ordered_map_get_mapkey(tree.section_stickies, at) {
+    match collections::ordered_map_get_mapkey(tree.section_stickies, at) {
       Some(g) if g == gen => {
         tree.section_stickies.remove(at)
         tree.paint_map_clear(at, paint_map_sec_sticky)
@@ -672,22 +672,22 @@ struct SectionWindowHost {
   keys : () -> Array[Int]
   laid_get : () -> Column[Int]
   laid_untracked : () -> Column[Int]
-  laid_at : mbt_compat::OrderedMap[Int, Int]
-  places_of : mbt_compat::Ref[(Column[Int]) -> Places[Int]]
-  sec_under_of : mbt_compat::Ref[() -> Double]
-  laid_rev : mbt_compat::Ref[Int]
-  keys_rev : mbt_compat::Ref[Int]
-  sec_config_rev : mbt_compat::Ref[Int]
+  laid_at : collections::OrderedMap[Int, Int]
+  places_of : signals::Ref[(Column[Int]) -> Places[Int]]
+  sec_under_of : signals::Ref[() -> Double]
+  laid_rev : signals::Ref[Int]
+  keys_rev : signals::Ref[Int]
+  sec_config_rev : signals::Ref[Int]
   sections_ver : signals::Signal[Int]
   members_ver : signals::Signal[Int]
   config_ver : signals::Signal[Int]
   pinned_sections : signals::Signal[Array[Int]]
-  held_node : mbt_compat::Ref[Int]
-  sec_index_cache : mbt_compat::Ref[Option[(Int, Int, Array[Int], Int)]]
-  sec_head_set : mbt_compat::OrderedMap[Int, Bool]
-  sec_cache : mbt_compat::Ref[Option[(Int, Int, Bool, Double, Double, Double, Double, Double, Double, Int, Int, Double, Double, SectionSolved)]]
-  hooks_attached : mbt_compat::Ref[Bool]
-  chrome_v : mbt_compat::Ref[Option[View]]
+  held_node : signals::Ref[Int]
+  sec_index_cache : signals::Ref[Option[(Int, Int, Array[Int], Int)]]
+  sec_head_set : collections::OrderedMap[Int, Bool]
+  sec_cache : signals::Ref[Option[(Int, Int, Bool, Double, Double, Double, Double, Double, Double, Int, Int, Double, Double, SectionSolved)]]
+  hooks_attached : signals::Ref[Bool]
+  chrome_v : signals::Ref[Option[View]]
 }
 
 ///|
@@ -781,9 +781,9 @@ fn SectionWindowHost::solve_now(self : SectionWindowHost, all : Places[Int], x :
 }
 
 ///|
-fn SectionWindowHost::solve_pin_x(self : SectionWindowHost, all : Places[Int], vh : Double, pk : Int, raw_proj_y : Double, r_j : Double, cur_tx : Double, was_pushed : Bool, pin_span0 : mbt_compat::Ref[Option[Double]]) -> Double {
+fn SectionWindowHost::solve_pin_x(self : SectionWindowHost, all : Places[Int], vh : Double, pk : Int, raw_proj_y : Double, r_j : Double, cur_tx : Double, was_pushed : Bool, pin_span0 : signals::Ref[Option[Double]]) -> Double {
   guard self.place_at.sections is Some(_) else { return cur_tx }
-  guard mbt_compat::ordered_map_get_mapkey(self.laid_at, pk) is Some(pi) && pi < all.length() else { return cur_tx }
+  guard collections::ordered_map_get_mapkey(self.laid_at, pk) is Some(pi) && pi < all.length() else { return cur_tx }
   let (heads, tail_idx) = self.indices_now(all)
   let mut sj = -1
   for j in 0..<heads.length() {
@@ -835,7 +835,7 @@ fn SectionWindowHost::solve_pin_x(self : SectionWindowHost, all : Places[Int], v
 }
 
 ///|
-fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_views : mbt_compat::OrderedMap[Int, View], slot_oob_bind : mbt_compat::OrderedMap[Int, () -> Unit]) -> Unit {
+fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_views : collections::OrderedMap[Int, View], slot_oob_bind : collections::OrderedMap[Int, () -> Unit]) -> Unit {
   let hat = held.at
   let tree = self.list.tree
   let stacking = match self.place_at.sections {
@@ -846,16 +846,16 @@ fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_vie
     Option::None => false
   }
   if stacking {
-    { let __mbt_mit_850 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_850.next)() { Some((k, sv)) => {
-      if sv.alive() && mbt_compat::ordered_map_contains_mapkey(self.sec_head_set, k) {
+    { let __mbt_mit_850 = collections::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_850.next)() { Some((k, sv)) => {
+      if sv.alive() && collections::ordered_map_contains_mapkey(self.sec_head_set, k) {
         tree.section_slots.set(sv.at, (sv.gen, hat, k))
         tree.paint_map_set(sv.at, paint_map_section_slot)
-        match mbt_compat::ordered_map_get_mapkey(slot_oob_bind, k) {
+        match collections::ordered_map_get_mapkey(slot_oob_bind, k) {
           Some(bind) => bind()
           Option::None => ()
         }
       } else if sv.alive() {
-        match mbt_compat::ordered_map_get_mapkey(tree.section_slots, sv.at) {
+        match collections::ordered_map_get_mapkey(tree.section_slots, sv.at) {
           Some((g, h, _)) if g == sv.gen && h == hat => {
             tree.section_slots.remove(sv.at)
             tree.paint_map_clear(sv.at, paint_map_section_slot)
@@ -865,9 +865,9 @@ fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_vie
       }
     }, None => break } } }
   } else {
-    { let __mbt_mit_865 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_865.next)() { Some((_, sv)) => {
+    { let __mbt_mit_865 = collections::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_865.next)() { Some((_, sv)) => {
       if sv.alive() {
-        match mbt_compat::ordered_map_get_mapkey(tree.section_slots, sv.at) {
+        match collections::ordered_map_get_mapkey(tree.section_slots, sv.at) {
           Some((g, h, _)) if g == sv.gen && h == hat => {
             tree.section_slots.remove(sv.at)
             tree.paint_map_clear(sv.at, paint_map_section_slot)
@@ -880,7 +880,7 @@ fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_vie
 }
 
 ///|
-fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_keys : signals::Signal[Array[Int]], slot_views : mbt_compat::OrderedMap[Int, View], slot_oob_bind : mbt_compat::OrderedMap[Int, () -> Unit], laid_again : () -> Unit) -> Unit {
+fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_keys : signals::Signal[Array[Int]], slot_views : collections::OrderedMap[Int, View], slot_oob_bind : collections::OrderedMap[Int, () -> Unit], laid_again : () -> Unit) -> Unit {
   guard self.place_at.sections is Some(_) && held.alive() else { return }
   let tree = self.list.tree
   if !self.hooks_attached.v {
@@ -907,11 +907,11 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
     tree.section_lists.set(held_at, SectionListHooks::{
       dy_of: fn(k, oy) {
         let (solved, vh) = solve_for_walk()
-        match mbt_compat::ordered_map_get_mapkey(solved.by_key, k) {
+        match collections::ordered_map_get_mapkey(solved.by_key, k) {
           Some(j) => {
             let base_top = if self.pinned_sections.untracked().contains(k) && !slot_keys.untracked().contains(k) {
               let counted_all = Places::counted((self.laid_untracked)())
-              match mbt_compat::ordered_map_get_mapkey(self.laid_at, k) {
+              match collections::ordered_map_get_mapkey(self.laid_at, k) {
                 Some(i) if i < counted_all.length() => counted_all.top(i) + self.sec_off(counted_all, vh)
                 _ => solved.ps[j]
               }
@@ -956,8 +956,8 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
       },
     })
     held.owns(fn() { tree.section_lists.remove(held_at) }) |> ignore
-    let mem_watch_init = mbt_compat::ref_new(true)
-    let prev_members : mbt_compat::Ref[(Array[Int], Int)] = mbt_compat::ref_new(([], -1))
+    let mem_watch_init = signals::ref_new(true)
+    let prev_members : signals::Ref[(Array[Int], Int)] = signals::ref_new(([], -1))
     self.list.reacts(fn() {
       let v = self.sections_ver.get()
       let ks = (self.keys)()
@@ -1007,7 +1007,7 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
         laid_again()
       }
     }, at_start=true)
-    let cfg_watch_init = mbt_compat::ref_new(true)
+    let cfg_watch_init = signals::ref_new(true)
     self.list.reacts(fn() {
       let v = self.sections_ver.get()
       match self.place_at.sections {
@@ -1115,10 +1115,10 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
       })
       self.chrome_v.v = Some(ch)
       let kids = tree.nodes[self.list.at].kids()
-      match (mbt_compat::arr_search(kids, ch.at), mbt_compat::arr_search(kids, self.held_node.v)) {
+      match (collections::arr_search(kids, ch.at), collections::arr_search(kids, self.held_node.v)) {
         (Some(ci), Some(hi)) if ci > hi + 1 => {
-          mbt_compat::arr_remove(kids, ci) |> ignore
-          mbt_compat::arr_insert(kids, hi + 1, ch.at)
+          collections::arr_remove(kids, ci) |> ignore
+          collections::arr_insert(kids, hi + 1, ch.at)
           self.list.boxes_again()
           tree.order_marked_in(self.list.at)
         }
@@ -1130,7 +1130,7 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
 }
 
 ///|
-fn SectionWindowHost::attach(self : SectionWindowHost, held : View, slot_keys : signals::Signal[Array[Int]], slot_views : mbt_compat::OrderedMap[Int, View], slot_oob_bind : mbt_compat::OrderedMap[Int, () -> Unit], laid_again : () -> Unit, room_under : () -> Double, foot_room : signals::Signal[Double]) -> Unit {
+fn SectionWindowHost::attach(self : SectionWindowHost, held : View, slot_keys : signals::Signal[Array[Int]], slot_views : collections::OrderedMap[Int, View], slot_oob_bind : collections::OrderedMap[Int, () -> Unit], laid_again : () -> Unit, room_under : () -> Double, foot_room : signals::Signal[Double]) -> Unit {
   self.place_at.on_sections = fn() {
     self.sections_ver.set(self.place_at.sections_rev)
     self.clear_cache()

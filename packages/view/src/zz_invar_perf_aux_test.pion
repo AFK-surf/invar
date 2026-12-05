@@ -1,8 +1,9 @@
+import "signals"
 // Regression tests for PerfAux epoch rollover safety (epoch 0 reserved for unset stamps).
 
 test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs" {
-  let mid_at = mbt_compat::ref_new(-1)
-  let child_at = mbt_compat::ref_new(-1)
+  let mid_at = signals::ref_new(-1)
+  let child_at = signals::ref_new(-1)
   let tree = Tree::new(fn(root : View) {
     let _ = root.padding(Live::Is((17.0, 17.0, 17.0, 17.0)))
     let _ = root.box(fn(mid : View) {

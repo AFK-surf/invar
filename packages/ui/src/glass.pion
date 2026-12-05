@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "paint"
 import "signals"
 import "view"
@@ -719,7 +719,7 @@ fn Ctx::emit_group_glass(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     let alpha = alpha_in * n.opacity
     if alpha > 0.002 {
       if n.bones == 0L {
-        match mbt_compat::opt_map(n.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
+        match collections::opt_map(n.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
           Some(gl) if gl.liquid => self.emit_glass(n, gl, alpha)
           _ => ()
         }

@@ -1,5 +1,6 @@
 import "halt"
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // What reads the time as a node's property is worked out by its binding: a fault, failing the test that draws it
 // (invar's AGENTS.md, Two views: time is read where it is drawn, never as a frame is built). Such a property is worked
@@ -52,8 +53,8 @@ pub fn clock_read_known(bars : Array[(String, String, Int)]) -> Unit {
 ///|
 /// The file of a place (`module/path:line`).
 fn place_file(place : String) -> String {
-  match mbt_compat::str_rev_find(place, ":") {
-    Option::Some(k) => mbt_compat::utf16_slice(place, 0, k)
+  match utf16::rev_find(place, ":") {
+    Option::Some(k) => utf16::slice(place, 0, k)
     Option::None => place
   }
 }
@@ -74,7 +75,7 @@ pub fn clock_read_fault(how : String, place : String, found : Array[String]) -> 
   if how == "cycle" || (how == "drawn_at" && test_file(file)) {
     return Option::None
   }
-  let bar = mbt_compat::ordered_map_get_mapkey(clock_read_bars, how + " " + file).unwrap_or(0)
+  let bar = collections::ordered_map_get_mapkey(clock_read_bars, how + " " + file).unwrap_or(0)
   let places = if found.contains(place) { found.length() } else { found.length() + 1 }
   guard places > bar else { return Option::None }
   Some("the time read as a node's property is worked out by its binding (view/clock_read): " + how + " in a node made at " +
@@ -93,15 +94,15 @@ fn Tree::clock_read_in_binding(self : Tree, how : String) -> Unit {
   let n = self.nodes[self.binding_reading]
   guard n.life.source is Some(_) else { return }
   let steps = self.sources_of(NodeId::{ at: self.binding_reading, gen: n.gen })
-  guard mbt_compat::arr_get(steps, 0) is Some(first) else { return }
+  guard collections::arr_get(steps, 0) is Some(first) else { return }
   let key = how + " " + first.made + " for " + first.made_for
-  if mbt_compat::ordered_map_contains_mapkey(clock_reads_said, key) {
+  if collections::ordered_map_contains_mapkey(clock_reads_said, key) {
     return
   }
   clock_reads_said.set(key, true)
-  mbt_compat::mbt_println(("CLOCKREAD " + key).to_string())
+  halt::println(("CLOCKREAD " + key).to_string())
   let bar_key = how + " " + place_file(first.made)
-  let found = mbt_compat::ordered_map_get_mapkey(clock_read_places, bar_key).unwrap_or([])
+  let found = collections::ordered_map_get_mapkey(clock_read_places, bar_key).unwrap_or([])
   if clock_read_fault(how, first.made, found) is Some(said) {
     halt::saying(said, loc="ui/src/view/clock_read.mbt:110:5")
   }
@@ -115,7 +116,7 @@ fn Tree::clock_read_in_binding(self : Tree, how : String) -> Unit {
 /// What has read the time as a node's property was worked out by its binding, said once each (Tree::clock_read_in_binding):
 /// how, where the node was made, for what part.
 pub fn clock_reads_in_bindings() -> Array[String] {
-  let out = mbt_compat::ordered_map_keys_iter(clock_reads_said).collect()
+  let out = collections::ordered_map_keys_iter(clock_reads_said).collect()
   out.sort()
   out
 }

@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 
 // Per-Tree auxiliary caches for hot view operations (layout dirty-mark early stop, O(1) alone_due dedup,
 // O(1) drawn-pivot guard, O(1) marked_up kids-seek early stop, and lazy memoized `estimate_origin_x`),
@@ -60,7 +60,7 @@ struct PerfAux {
   // drag handoff destination across modal layer opening (View::continue_drag_from)
   mut drag_destination : Option[NodeId]
   // floating margin items grouped by column owner (View::in_margin)
-  margin_items : mbt_compat::OrderedMap[NodeId, MarginItem]
+  margin_items : collections::OrderedMap[NodeId, MarginItem]
   // live nodes leaving / said to take no press / left out (one each), and live nodes drawn clear of a
   // holder: Tree::pressless_own_at and Tree::drawn_clear_of answer at once where none is (zz_invar_hit_hot.pion)
   mut pressless_marks : Int
@@ -140,7 +140,7 @@ fn perf_aux_new() -> PerfAux {
     hand_ends_arr: [],
     hand_ends_max: -1.0,
     drag_destination: Option::None,
-    margin_items: mbt_compat::ordered_map_new(),
+    margin_items: collections::ordered_map_new(),
     pressless_marks: 0,
     drawn_clears: 0,
     drawn_clear_bys: [],
@@ -909,13 +909,13 @@ fn Tree::node_paint_flags_fast(
   if map_bits != 0 {
     if (map_bits & paint_map_section_slot) != 0 {
       is_sec_slot = true
-      match mbt_compat::ordered_map_get_mapkey(self.section_slots, at) {
+      match collections::ordered_map_get_mapkey(self.section_slots, at) {
         Some((g, _, _)) if g == n.gen => flags = flags | PAINT_SECTION_SLOT
         _ => ()
       }
     }
     if (map_bits & paint_map_words_edge) != 0 {
-      match mbt_compat::ordered_map_get_mapkey(self.words_edges, at) {
+      match collections::ordered_map_get_mapkey(self.words_edges, at) {
         Some((g, e)) if g == n.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
         _ => ()
       }

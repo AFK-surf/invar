@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // Where lines under a marked line start (Tester::line_start_faults), measured on the frame just built as the first
 // line's rule is (first_line.pion): in a column whose first line leads with a mark (an icon, a logo) and its words after
@@ -38,7 +38,7 @@ fn Ctx::line_start_faults(self : Ctx) -> Array[String] {
   let out : Array[String] = []
   let n = self.count
   let (whole, layer) = self.shown_whole()
-  let kids : Array[Array[Int]] = mbt_compat::arr_makei(n, fn(_) { [] })
+  let kids : Array[Array[Int]] = collections::arr_makei(n, fn(_) { [] })
   for i in 0..<n {
     let p = self.nodes[i].parent
     if p >= 0 && p < n {
@@ -113,7 +113,7 @@ fn Ctx::line_start_faults(self : Ctx) -> Array[String] {
     if !worded[p] || !whole[p] || pn.dir != Dir::Column || kids[p].length() < 2 {
       continue
     }
-    let lines = mbt_compat::arr_filter(kids[p], fn(k) { whole[k] && !aside(k) && layer[k] == layer[p] })
+    let lines = collections::arr_filter(kids[p], fn(k) { whole[k] && !aside(k) && layer[k] == layer[p] })
     // (its first line: the first that shows, a row leading with a mark and words after it)
     let mut head = -1
     let mut top = 1.0e9
@@ -126,13 +126,13 @@ fn Ctx::line_start_faults(self : Ctx) -> Array[String] {
     if head < 0 || self.nodes[head].dir != Dir::Row || !worded[head] {
       continue
     }
-    let parts = mbt_compat::arr_filter(kids[head], fn(k) { whole[k] && !aside(k) && layer[k] == layer[p] && start(k) is Some(_) })
-    mbt_compat::arr_sort_by(parts, fn(a, b) { self.nodes[a].x.compare(self.nodes[b].x) })
+    let parts = collections::arr_filter(kids[head], fn(k) { whole[k] && !aside(k) && layer[k] == layer[p] && start(k) is Some(_) })
+    collections::arr_sort_by(parts, fn(a, b) { self.nodes[a].x.compare(self.nodes[b].x) })
     if parts.length() < 2 || !mark_of(parts[0]) || !worded[parts[1]] {
       continue
     }
     let (mark, words) = (parts[0], parts[1])
-    let (mx, wx) = (mbt_compat::opt_unwrap(start(mark)), mbt_compat::opt_unwrap(start(words)))
+    let (mx, wx) = (collections::opt_unwrap(start(mark)), collections::opt_unwrap(start(words)))
     // (a line laid from the column's start, its mark there or reaching out past it: lines centred in what holds them,
     // a button's icon and words over another button's, start where their own widths have them)
     if wx - mx <= 2.0 * gap_slack || mx > pn.x + pn.pad_l + gap_slack {

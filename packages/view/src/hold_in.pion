@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "signals"
 
 // A hold handed in: a gesture that answers a hold alone (View::gesture's `hold`, nothing else: a row's avatar whose tap
 // is the row's) is no target of a press or a drag (Tree::target_in passes it), so a finger down on it is the first's out
@@ -44,12 +45,12 @@ pub fn Tree::hold_in_found(self : Tree, x : Double, y : Double, at : Double) -> 
 fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Double, Double)] {
   let now = self.logic_said()
   let least = self.least_now()
-  let order = mbt_compat::ref_new(0)
+  let order = signals::ref_new(0)
   // (where in the order drawn what takes it there is, as target_in finds it, and its box; the last answering a hold
   // alone there; those near it)
-  let taker = mbt_compat::ref_new(-1)
-  let taker_box = mbt_compat::ref_new((0.0, 0.0, 0.0, 0.0))
-  let hold : mbt_compat::Ref[Option[(Int, NodeId, Double, Double)]] = mbt_compat::ref_new(Option::None)
+  let taker = signals::ref_new(-1)
+  let taker_box = signals::ref_new((0.0, 0.0, 0.0, 0.0))
+  let hold : signals::Ref[Option[(Int, NodeId, Double, Double)]] = signals::ref_new(Option::None)
   let near : Array[(Int, NodeId, (Double, Double, Double, Double), Double, Double)] = []
   self.each_drawn_scaled(fn(c, cx, cy, a, s) {
     let o = order.v
@@ -69,7 +70,7 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
             Some((_, hid, _, _)) if self.covers_over(hid, c.id) => hold.v = Option::None
             _ => ()
           }
-          mbt_compat::arr_retain(near, fn(k) { !self.covers_over(k.1, c.id) })
+          collections::arr_retain(near, fn(k) { !self.covers_over(k.1, c.id) })
         }
       }
     } else if n.input.hold_only is Some((ms, slop)) {
@@ -123,7 +124,7 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
 /// The gesture answering a hold alone a finger held at (x, y) in the window holds (Tree::hold_found), none where none:
 /// what a long press there is given, as Tree::target_at says what a press there is.
 pub fn Tree::hold_at(self : Tree, x : Double, y : Double) -> Option[NodeId] {
-  mbt_compat::opt_map(self.hold_found(x, y), fn(h) { h.0 })
+  collections::opt_map(self.hold_found(x, y), fn(h) { h.0 })
 }
 
 ///|

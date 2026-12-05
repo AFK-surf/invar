@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "view"
 
 // Where in the source what a test sees was made (view's source.pion): from a point of the window, or the words drawn
@@ -45,7 +46,7 @@ fn sources_said(tree : view::Tree, id : view::NodeId) -> String {
     return "node \{id.at}: its places are not kept (Tester::new's keeps_sources)"
   }
   let lines : Array[String] = []
-  let asked = mbt_compat::arr_map(mbt_compat::arr_filter(steps, fn(s) { s.made_for != "" }), fn(s) { s.made_for })
+  let asked = collections::arr_map(collections::arr_filter(steps, fn(s) { s.made_for != "" }), fn(s) { s.made_for })
   if !asked.is_empty() {
     lines.push("asked for at: " + asked.join(" ← "))
   }
@@ -86,8 +87,8 @@ fn Ctx::old_source_said(self : Ctx, i : Int) -> String {
     return ""
   }
   // (each old view's box, the node hosting it)
-  let hosts : mbt_compat::OrderedMap[Int, view::NodeId] = mbt_compat::ordered_map_new()
-  { let __mbt_mit_86 = mbt_compat::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_86.next)() { Some((id, at)) => {
+  let hosts : collections::OrderedMap[Int, view::NodeId] = collections::ordered_map_new()
+  { let __mbt_mit_86 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_86.next)() { Some((id, at)) => {
     hosts.set(at, id)
   }, None => break } } }
   let mut b = i
@@ -108,7 +109,7 @@ fn Ctx::old_source_said(self : Ctx, i : Int) -> String {
 fn words_short(w : String) -> String {
   let sb = StringBuilder()
   let mut count = 0
-  { let __mbt_s_107 = w; let __mbt_sn_107 = __mbt_s_107.length(); let mut __mbt_sp_107 = 0; while __mbt_sp_107 < __mbt_sn_107 { let (__mbt_ch_107, __mbt_spn_107) = mbt_compat::str_cursor_step(__mbt_s_107, __mbt_sp_107); __mbt_sp_107 = __mbt_spn_107; let ch = __mbt_ch_107;
+  { let __mbt_s_107 = w; let __mbt_sn_107 = __mbt_s_107.length(); let mut __mbt_sp_107 = 0; while __mbt_sp_107 < __mbt_sn_107 { let (__mbt_ch_107, __mbt_spn_107) = utf16::cursor_step(__mbt_s_107, __mbt_sp_107); __mbt_sp_107 = __mbt_spn_107; let ch = __mbt_ch_107;
     if count == 24 {
       sb.write_string("…")
       break
@@ -161,8 +162,8 @@ pub fn Tester::audit(self : Tester) -> Array[String] {
   for f in self.tree_room_faults() {
     out.push(f)
   }
-  let squeeze_old = mbt_compat::arr_concat(
-    mbt_compat::arr_map(c.squeeze_said(), fn(f) { f.1 }),
+  let squeeze_old = collections::arr_concat(
+    collections::arr_map(c.squeeze_said(), fn(f) { f.1 }),
     c.beside_faults(c.squeeze_seen()),
   )
   // Reuse one drawn_held snapshot and two with_tree_nodes mounts (facts=true and facts=false) across all seven

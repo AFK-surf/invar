@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -57,12 +57,12 @@ fn Nav::entry[P](self : Nav[P], serial : Int) -> Option[NavPage[P]] {
     Some(e) if e.serial == serial => return Some(e)
     _ => ()
   }
-  match mbt_compat::arr_iter(self.pages).find_first(fn(e) { e.serial == serial }) {
+  match collections::arr_iter(self.pages).find_first(fn(e) { e.serial == serial }) {
     Some(e) => Some(e)
     None =>
-    match mbt_compat::arr_iter(self.shelf).find_first(fn(e) { e.serial == serial }) {
+    match collections::arr_iter(self.shelf).find_first(fn(e) { e.serial == serial }) {
       Some(e) => Some(e)
-      None => mbt_compat::opt_map(mbt_compat::arr_iter(self.kept_left).find_first(fn(x) { x.2.serial == serial }), fn(x) { x.2 })
+      None => collections::opt_map(collections::arr_iter(self.kept_left).find_first(fn(x) { x.2.serial == serial }), fn(x) { x.2 })
     }
   }
 }
@@ -110,8 +110,8 @@ pub fn Nav::takes[P](self : Nav[P], serial : Int) -> Bool {
   let leaving = self.leaving is Some(l) && l.serial == serial
   let swapping_out = self.swap_out is Some(s) && s.serial == serial
   let top = !leaving && !swapping_out && self.pages[n - 1].serial == serial
-  let shelved = mbt_compat::arr_iter(self.shelf).any(fn(e) { e.serial == serial }) ||
-  mbt_compat::arr_iter(self.kept_left).any(fn(x) { x.2.serial == serial })
+  let shelved = collections::arr_iter(self.shelf).any(fn(e) { e.serial == serial }) ||
+  collections::arr_iter(self.kept_left).any(fn(x) { x.2.serial == serial })
   !(leaving || swapping_out || shelved || (self.mode == 1 && !top))
 }
 
@@ -245,7 +245,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
     }))
     s.owns(fn() {
       match arr_search_by(nav_views, fn(e) { e.0 == k }) {
-        Some(i) => mbt_compat::arr_remove(nav_views, i) |> ignore
+        Some(i) => collections::arr_remove(nav_views, i) |> ignore
         Option::None => ()
       }
     })
@@ -311,12 +311,12 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         pv.owns(fn() {
           nav_veils.remove(pv_id)
           nav_clips.remove(pv_id)
-          let here = mbt_compat::arr_iter(nav.pages).any(fn(e) { e.serial == k }) ||
+          let here = collections::arr_iter(nav.pages).any(fn(e) { e.serial == k }) ||
           (nav.leaving is Some(e) && e.serial == k) ||
           (nav.swap_out is Some(e) && e.serial == k)
           if !here {
             match arr_search_by(nav.gone, fn(e) { e.serial == k }) {
-              Some(i) => mbt_compat::arr_remove(nav.gone, i) |> ignore
+              Some(i) => collections::arr_remove(nav.gone, i) |> ignore
               Option::None => ()
             }
             g().forget(k)
@@ -334,17 +334,17 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         // kind of page come in its place (Nav::become) the one handed to the other)
         pv.pick(at_once=true, fn() {
           nav.said.get() |> ignore
-          match mbt_compat::opt_map(nav.entry(k), fn(e) { made(e.page) }) {
+          match collections::opt_map(nav.entry(k), fn(e) { made(e.page) }) {
             Some(Some((kind, _))) => kind
             _ => ""
           }
         }, fn(b, kind) {
           b.grow(view::Live::Is(1.0)) |> ignore
-          match signals::untracked(fn() { mbt_compat::opt_map(nav.entry(k), fn(e) { (e, made(e.page)) }) }) {
+          match signals::untracked(fn() { collections::opt_map(nav.entry(k), fn(e) { (e, made(e.page)) }) }) {
             Some((e, Some((_, f)))) if kind != "" => {
               // (made the first time it shows, as its old view would first be built: a page put on under another before
               // a frame shows it makes nothing; kept from then)
-              let shown = mbt_compat::ref_new(false)
+              let shown = signals::ref_new(false)
               b.show(at_once=true, fn() {
                 if nav.shows(k) {
                   shown.v = true
@@ -366,7 +366,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
                   // (as the page is built: what it asks of where it stands, Nav::under, its own)
                   // (as the page is built: what it asks of where it stands, Nav::under, its own)
                   Some(e) => {
-                    let said = mbt_compat::ref_new("")
+                    let said = signals::ref_new("")
                     nav.built_by(e, fn() { said.v = page_key(e.page) })
                     said.v
                   }
@@ -403,7 +403,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         }
         kept
       },
-      keeps_holds=fn(k) { mbt_compat::arr_iter(nav.pages).any(fn(e) { e.serial == k }) },
+      keeps_holds=fn(k) { collections::arr_iter(nav.pages).any(fn(e) { e.serial == k }) },
       loc="src/ui/nav_view.mbt:253:5@ui",
     )
   })
@@ -421,8 +421,8 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
 fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double), ready : Option[(P) -> Bool], most : Double) -> Unit {
   let nav : Nav[P] = self
   // (what is due of it on the tree's timeline: its slide's end, or the end of its wait)
-  let due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
-  let swap_due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let swap_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   // a slide set out (at its start, said once): over at its end, the page that went let go
   let sets_out = fn() {
     (due.v)()
@@ -651,7 +651,7 @@ pub fn Nav::page_island[P](self : Nav[P], v : view::View, serial : Int, build : 
   }, key=fn() {
     match nav.flat_entry(serial) {
       Some(e) => {
-        let said = mbt_compat::ref_new("")
+        let said = signals::ref_new("")
         nav.built_by(e, fn() { said.v = key() })
         said.v
       }
@@ -774,15 +774,15 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
   }
   // (where a swipe from its edge went down, as it went down: from there it sets out, as the old frame's from press_x;
   // and, where it is another's, which, and where that is drawn from: x from its left, as it is told by the old frame's)
-  let down_x = mbt_compat::ref_new(0.0)
-  let down_wx = mbt_compat::ref_new(0.0)
+  let down_x = signals::ref_new(0.0)
+  let down_wx = signals::ref_new(0.0)
   // (where `m` was in the window as it went down, and how big it was drawn: what the stack's steps are told x from,
   // as the old frame's are from where the page was as the gesture began, whatever `m` is moved by as it goes)
-  let down_left = mbt_compat::ref_new(0.0)
-  let down_scale = mbt_compat::ref_new(1.0)
+  let down_left = signals::ref_new(0.0)
+  let down_scale = signals::ref_new(1.0)
   let from_down = fn(d : view::Drag) { (d.wx - down_left.v) / down_scale.v }
-  let swiped = mbt_compat::ref_new(false)
-  let other : mbt_compat::Ref[Option[(view::NodeId, Double)]] = mbt_compat::ref_new(None)
+  let swiped = signals::ref_new(false)
+  let other : signals::Ref[Option[(view::NodeId, Double)]] = signals::ref_new(None)
   let to_other = fn(id : view::NodeId, step : view::BackStep, at : Double) { m.tree.back_step(id, step, at) |> ignore }
   m
   .claims(fn(dx, dy) {
@@ -812,7 +812,7 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
       match d.kind {
         view::DragIs::Down => {
           other.v = match elsewhere() {
-            Some(id) => Some((id, mbt_compat::opt_map(m.tree.drawn_of(id), fn(o) { o.x }).unwrap_or(0.0)))
+            Some(id) => Some((id, collections::opt_map(m.tree.drawn_of(id), fn(o) { o.x }).unwrap_or(0.0)))
             Option::None => None
           }
           match other.v {

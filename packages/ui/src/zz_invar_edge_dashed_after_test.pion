@@ -1,3 +1,4 @@
+import "collections"
 // Regression tests for View::edge_dashed under edge_after (words, clipped children, dynamic toggle, and shot replay).
 
 test "view_host edge_dashed under edge_after: pill with words emits dashed bands after glyphs, not solid border" {
@@ -236,7 +237,7 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
   }
 
   // Verify tree_shot_paint path: all dashes after glyphs and in exact forward order.
-  let tr = mbt_compat::opt_unwrap(view_tree())
+  let tr = collections::opt_unwrap(view_tree())
   let ctx = g()
   ctx.ninst = 0
   push_clip(0.0, 0.0, 240.0, 100.0)
@@ -352,7 +353,7 @@ test "nested edge_after: solid outer card containing dashed inner card preserves
 
   check_order(g(), "view_paint")
 
-  let tr = mbt_compat::opt_unwrap(view_tree())
+  let tr = collections::opt_unwrap(view_tree())
   let ctx = g()
   ctx.ninst = 0
   push_clip(0.0, 0.0, 260.0, 160.0)

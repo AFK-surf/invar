@@ -1,6 +1,7 @@
 import "flex"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -142,7 +143,7 @@ fn start_host_window(title : String) -> Unit {
   drive_init_or_fail()
   hostapi::set_back(fn(k, x, p, e) { in_host_window(fn() { on_back(k, x, p, e) }) })
   hostapi::set_window_key(fn(code, mods) {
-    let taken = mbt_compat::ref_new(false)
+    let taken = signals::ref_new(false)
     in_host_window(fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
     if taken.v { 1 } else { 0 }
   })
@@ -225,7 +226,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   let z = window_zoom_wanted.v.get()
   if z != window_zoom_drawn.v {
     let ratio = window_zoom_drawn.v / z
-    view_point.v = mbt_compat::opt_map(view_point.v, fn(p) { (p.0 * ratio, p.1 * ratio) })
+    view_point.v = collections::opt_map(view_point.v, fn(p) { (p.0 * ratio, p.1 * ratio) })
     view_point_seen.v = (-1, false, -1)
     view_words_rescaled()
   }
@@ -486,7 +487,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // clock still while any is (mac_app.m, MBView, web/host.js), so its picture does not hang on how fast the machine is
   if outside_told.v {
     let rt = runtime()
-    let what = mbt_compat::arr_map(rt.awaited(), fn(a) { a.0 }).join(", ")
+    let what = collections::arr_map(rt.awaited(), fn(a) { a.0 }).join(", ")
     hostapi::frame_awaiting(rt.awaiting(), what)
   }
   afters_passes = frame_afters_run_passes(afters_passes)
@@ -781,14 +782,14 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   // (Ctx::after_build)
   // (those that follow where lists stand, kept: told again as a list moves with nothing built, list_scroll_fast.pion)
   list_fast_tells.clear()
-  list_fast_tells.extend(tells_once(mbt_compat::arr_filter(c.tells, fn(t) { tells_follow_lists.contains(t.0) })))
+  list_fast_tells.extend(tells_once(collections::arr_filter(c.tells, fn(t) { tells_follow_lists.contains(t.0) })))
   ()
-  let tell_ids = mbt_compat::arr_map(c.tells, fn(t) { t.0 })
+  let tell_ids = collections::arr_map(c.tells, fn(t) { t.0 })
   let tells = tells_once(c.tells)
   c.tells.clear()
   ()
   // (what is told changes what the next frame builds, though nothing came from outside: built again, frame_watch.pion)
-  looks_told(tell_ids, mbt_compat::arr_map(c.told, fn(t) { t.0 }))
+  looks_told(tell_ids, collections::arr_map(c.told, fn(t) { t.0 }))
   // what any of its builds said to tell, once each (Ctx::tell)
   let told = c.told.copy()
   c.told.clear()
@@ -1062,7 +1063,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
 fn after_build_part_name(key : String) -> String {
   let out = StringBuilder()
   let mut len = 0
-  { let __mbt_s_903 = key; let __mbt_sn_903 = __mbt_s_903.length(); let mut __mbt_sp_903 = 0; while __mbt_sp_903 < __mbt_sn_903 { let (__mbt_ch_903, __mbt_spn_903) = mbt_compat::str_cursor_step(__mbt_s_903, __mbt_sp_903); __mbt_sp_903 = __mbt_spn_903; let ch = __mbt_ch_903;
+  { let __mbt_s_903 = key; let __mbt_sn_903 = __mbt_s_903.length(); let mut __mbt_sp_903 = 0; while __mbt_sp_903 < __mbt_sn_903 { let (__mbt_ch_903, __mbt_spn_903) = utf16::cursor_step(__mbt_s_903, __mbt_sp_903); __mbt_sp_903 = __mbt_spn_903; let ch = __mbt_ch_903;
     if ch == '/' || len >= 32 {
       break
     }
@@ -1108,7 +1109,7 @@ pub fn Ctx::after_build_or_scroll(self : Ctx, key : String, f : () -> Unit) -> U
 /// What the frame's builds said to tell (Ctx::after_build, in the order said), once by its id: the last said of it,
 /// where the first was.
 fn tells_once(tells : Array[(Int, () -> Unit)]) -> Array[() -> Unit] {
-  let at : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let at : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let out : Array[() -> Unit] = []
   for t in tells {
     match at.get(t.0) {
@@ -1213,9 +1214,9 @@ fn bench_step(c : Ctx, tree : Double, cpu : Double, present : Double) -> Unit {
   if bench.frames == 630 {
     let wall = c.clock - bench.start
     let cs = bench.cpu.copy()
-    mbt_compat::arr_sort_by(cs, fn(a, b) { a.compare(b) })
+    collections::arr_sort_by(cs, fn(a, b) { a.compare(b) })
     let ps = bench.present.copy()
-    mbt_compat::arr_sort_by(ps, fn(a, b) { a.compare(b) })
+    collections::arr_sort_by(ps, fn(a, b) { a.compare(b) })
     let n = cs.length()
     let mut sum = 0.0
     for x in cs {
@@ -1250,7 +1251,7 @@ fn bench_step(c : Ctx, tree : Double, cpu : Double, present : Double) -> Unit {
       "nodes=\{c.count} instances=\{c.ninst} rss_mb=\{(hostapi::mem_bytes() / 1048576.0).to_string()}")
     if bench.gpu.length() > 0 {
       let gs = bench.gpu.copy()
-      mbt_compat::arr_sort_by(gs, fn(a, b) { a.compare(b) })
+      collections::arr_sort_by(gs, fn(a, b) { a.compare(b) })
       let mut gsum = 0.0
       for x in gs {
         gsum = gsum + x
@@ -1390,9 +1391,9 @@ fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, 
 /// from a menu put in: Field::set, its caret with it) no one's edit.
 fn pointed_edits(f : () -> Unit) -> Unit {
   let had : Array[(EditorState, String, Int, Int)] = []
-  { let __mbt_mit_1235 = mbt_compat::ordered_map_iter_lazy(g().editors); while true { match (__mbt_mit_1235.next)() { Some((_, st)) => {
+  { let __mbt_mit_1235 = collections::ordered_map_iter_lazy(g().editors); while true { match (__mbt_mit_1235.next)() { Some((_, st)) => {
     // (one Field's held by two ids, its old editor's and its node's: once)
-    if !mbt_compat::arr_iter(had).any(fn(e) { physical_equal(e.0, st) }) {
+    if !collections::arr_iter(had).any(fn(e) { physical_equal(e.0, st) }) {
       had.push((st, st.text, st.anchor, st.caret))
     }
   }, None => break } } }
@@ -2112,7 +2113,7 @@ fn Ctx::on_edge(self : Ctx, x : Double, y : Double) -> Bool {
 /// that old view may take input no more (gone, a modal layer of the window's tree over it), it is called off for it once
 /// and the rest of the gesture is nobody's (false). Done (2, 4) or called off (3), let go. A step with none held (a back
 /// said with no gesture) goes to what takes back now.
-let back_gesture_gen : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let back_gesture_gen : signals::Ref[Int] = signals::ref_new(0)
 
 fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? : Double, edge? : Int) -> Bool {
   let progress = progress.unwrap_or(-1.0)
@@ -2386,7 +2387,7 @@ fn wheel_routed(x : Double, y : Double, dx : Double, dy : Double, phase : Int, f
   // first, where it takes it (old_wheel_takes): the old frame's input then, as ever; what of other old views' is there
   // too, none of it, the tree's as it is. Where the tree asks nothing (over what takes presses only, a drag's edge),
   // the old frame's, as ever)
-  let old_took = mbt_compat::ref_new(false)
+  let old_took = signals::ref_new(false)
   let old = fn(island : view::NodeId) {
     guard old_wheel_takes(x, y, dx, dy, phase, for_back=for_back, island=Some(island)) else { return false }
     old_took.v = true
@@ -2606,7 +2607,7 @@ fn cancel_key(code : Int, mods : Int) -> (Int, Int) {
     Some(t) => t.modal_top() is Some(_)
     Option::None => false
   }
-  if tree_modal || mbt_compat::arr_iter(g().last_layers).any(fn(l) { l.modal }) {
+  if tree_modal || collections::arr_iter(g().last_layers).any(fn(l) { l.modal }) {
     (key_escape, 0)
   } else {
     (code, mods)
@@ -2861,7 +2862,7 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   // the keyboard put away by the person: what has the focus lets go of it (what is composed stays, as words)
   if kind == text_keyboard_gone {
     match c.editors.get(c.focus) {
-      Some(st) if mbt_compat::utf16_len(st.marked) > 0 => st.text_input(2, "", 0, 0, h_now())
+      Some(st) if utf16::len(st.marked) > 0 => st.text_input(2, "", 0, 0, h_now())
       _ => ()
     }
     if c.editors.contains(c.focus) || c.dev.catchers.contains(c.focus) {
@@ -2907,7 +2908,7 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
 fn float_caret(c : Ctx, st : EditorState, kind : Int, x : Double, y : Double, t : Double) -> Unit {
   guard st.tl is Some(tl) else { return }
   if kind == text_float_begin {
-    let (cx, line) = st.place_of(tl, st.caret + mbt_compat::utf16_len(st.marked))
+    let (cx, line) = st.place_of(tl, st.caret + utf16::len(st.marked))
     st.floating = Some(FloatCaret::new(x, y, cx, (line.to_double() + 0.5) * tl.line_h))
     return
   }
@@ -2941,7 +2942,7 @@ fn place_caret(st : EditorState, x : Double, y : Double, t : Double) -> Unit {
   st.sel_handles = false
   match st.tl {
     Some(tl) => {
-      if mbt_compat::utf16_len(st.marked) > 0 {
+      if utf16::len(st.marked) > 0 {
         st.text_input(2, "", 0, 0, t)
       }
       st.caret_to_point(tl, x, y)
@@ -3162,7 +3163,7 @@ pub fn Ctx::bench_frames(self : Ctx, on : Bool) -> Unit {
 pub fn Ctx::tell(self : Ctx, key : String, f : () -> Unit) -> Unit {
   if building.v {
     let id = stable_hash(key).to_int()
-    match mbt_compat::arr_search_by(self.told, fn(t) { t.0 == id }) {
+    match collections::arr_search_by(self.told, fn(t) { t.0 == id }) {
       Some(k) => self.told[k] = (id, f)
       None => self.told.push((id, f))
     }
@@ -3328,7 +3329,7 @@ fn probe_message(channel : String, json : String, bytes : Option[Bytes]) -> Unit
   if !probe_live.v {
     return
   }
-  let n = mbt_compat::utf16_len(json) +
+  let n = utf16::len(json) +
   (match bytes {
     Some(b) => b.length()
     Option::None => 0
@@ -3340,13 +3341,13 @@ fn probe_message(channel : String, json : String, bytes : Option[Bytes]) -> Unit
 ///|
 /// The `n` heaviest of `m` (by its second number, then its first), as ` <second><unit>/<first> <key>` each, `sep`
 /// between.
-fn probe_top[N : mbt_compat::MbtCompare + mbt_compat::MbtShow](m : mbt_compat::OrderedMap[String, (Int, N)], n : Int, unit : String, sep? : String) -> String {
+fn probe_top[N : collections::Ord + collections::Show](m : collections::OrderedMap[String, (Int, N)], n : Int, unit : String, sep? : String) -> String {
   let sep = match sep { Some(v) => v, None => " " }
 
   let all = m.to_array()
-  mbt_compat::arr_sort_by(all, fn(a, b) {
-    let c = mbt_compat::mbt_compare(b.1 .1, a.1 .1)
-    if c != 0 { c } else { mbt_compat::mbt_compare(b.1 .0, a.1 .0) }
+  collections::arr_sort_by(all, fn(a, b) {
+    let c = collections::compare_val(b.1 .1, a.1 .1)
+    if c != 0 { c } else { collections::compare_val(b.1 .0, a.1 .0) }
   })
   let out = StringBuilder()
   for i, e in all {
@@ -3537,7 +3538,7 @@ fn probe_said(c : Ctx, t : Double, recording : Bool) -> Unit {
   if probe_channels.length() > 0 {
     say("messages (bytes/count, by channel):" + probe_top(probe_channels, 6, "B", sep=" | "))
   }
-  { let __mbt_mit_3315 = mbt_compat::ordered_map_iter_lazy(probe_also); while true { match (__mbt_mit_3315.next)() { Some((name, f)) => {
+  { let __mbt_mit_3315 = collections::ordered_map_iter_lazy(probe_also); while true { match (__mbt_mit_3315.next)() { Some((name, f)) => {
     let line = signals::untracked(fn() { f(span) })
     if line != "" {
       say(name + ": " + line)

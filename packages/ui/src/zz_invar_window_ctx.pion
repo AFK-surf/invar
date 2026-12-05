@@ -3,7 +3,7 @@
 
 import "halt"
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -25,40 +25,40 @@ struct InvarUiCtxSnap {
   detached : Bool
 }
 
-let tree_window_size_sig : mbt_compat::Ref[signals::Signal[(Double, Double)]] = mbt_compat::ref_new(
+let tree_window_size_sig : signals::Ref[signals::Signal[(Double, Double)]] = signals::ref_new(
   signals::signal((0.0, 0.0), same=fn(a, b) { a.0 == b.0 && a.1 == b.1 }),
 )
-let tree_narrow_below_sig : mbt_compat::Ref[signals::Signal[Double]] = mbt_compat::ref_new(
+let tree_narrow_below_sig : signals::Ref[signals::Signal[Double]] = signals::ref_new(
   signals::signal(700.0, same=fn(a, b) { a == b }),
 )
-let tree_narrow_enabled_sig : mbt_compat::Ref[signals::Signal[Bool]] = mbt_compat::ref_new(
+let tree_narrow_enabled_sig : signals::Ref[signals::Signal[Bool]] = signals::ref_new(
   signals::signal(false, same=fn(a, b) { a == b }),
 )
 
-let invar_window_ctx_registered : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let logical_window_now : mbt_compat::Ref[Option[(Int, Int)]] = mbt_compat::ref_new(None)
-let disposing_window_instance : mbt_compat::Ref[Option[(Int, Int)]] = mbt_compat::ref_new(None)
-let disposing_primary_epoch : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(None)
-let disposing_primary_prev_live0 : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let window_host_detached : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let host_said_detached : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let window_switching : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let window_open_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let invar_window_ctx_registered : signals::Ref[Bool] = signals::ref_new(false)
+let logical_window_now : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
+let disposing_window_instance : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
+let disposing_primary_epoch : signals::Ref[Option[Int]] = signals::ref_new(None)
+let disposing_primary_prev_live0 : signals::Ref[Bool] = signals::ref_new(false)
+let window_host_detached : signals::Ref[Bool] = signals::ref_new(false)
+let host_said_detached : signals::Ref[Bool] = signals::ref_new(false)
+let window_switching : signals::Ref[Bool] = signals::ref_new(false)
+let window_open_seq : signals::Ref[Int] = signals::ref_new(0)
 let window_live_gen : Map[Int, Int] = Map::new()
 let window_closing_gen : Map[Int, Int] = Map::new()
-let window_active_gen : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let window_active_gen : signals::Ref[Int] = signals::ref_new(0)
 let disposing_window_slots : Map[Int, Array[() -> Unit]] = Map::new()
 let disposing_window_detached : Map[Int, Bool] = Map::new()
-let window_opening_closed : Map[Int, Array[(Int, mbt_compat::Ref[Bool])]] = Map::new()
+let window_opening_closed : Map[Int, Array[(Int, signals::Ref[Bool])]] = Map::new()
 let window_opening_saved_slot : Map[Int, Array[() -> Unit]] = Map::new()
 let primary_building_epochs : Array[Int] = []
 let primary_building_saved_slot : Map[Int, Array[() -> Unit]] = Map::new()
-let replacing_app : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let ui_ctx_depth : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-let ui_ctx_native_base : mbt_compat::Ref[Option[InvarUiCtxSnap]] = mbt_compat::ref_new(None)
-let ui_ctx_epoch : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-let ui_ctx_slots_rev : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-let ui_ctx_enter_cache : mbt_compat::Ref[Option[(Int, Int, Int, Int, () -> (() -> Unit))]] = mbt_compat::ref_new(None)
+let replacing_app : signals::Ref[Bool] = signals::ref_new(false)
+let ui_ctx_depth : signals::Ref[Int] = signals::ref_new(0)
+let ui_ctx_native_base : signals::Ref[Option[InvarUiCtxSnap]] = signals::ref_new(None)
+let ui_ctx_epoch : signals::Ref[Int] = signals::ref_new(0)
+let ui_ctx_slots_rev : signals::Ref[Int] = signals::ref_new(0)
+let ui_ctx_enter_cache : signals::Ref[Option[(Int, Int, Int, Int, () -> (() -> Unit))]] = signals::ref_new(None)
 
 fn bump_ui_ctx_slots_rev() -> Unit {
   ui_ctx_slots_rev.v = ui_ctx_slots_rev.v + 1
@@ -141,7 +141,7 @@ fn ensure_windows_kept_init() -> Unit {
 fn take_all_window_slots() -> Array[() -> Unit] {
   ensure_windows_kept_init()
   glyph_moves_seen.v = glyph_moves.v
-  mbt_compat::arr_map(windows_kept, fn(k) { (k.take)() })
+  collections::arr_map(windows_kept, fn(k) { (k.take)() })
 }
 
 fn fresh_all_window_slots() -> Unit {
@@ -154,7 +154,7 @@ fn fresh_all_window_slots() -> Unit {
 
 fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
   ensure_windows_kept_init()
-  let base = mbt_compat::arr_map(windows_kept, fn(k) { (k.take)() })
+  let base = collections::arr_map(windows_kept, fn(k) { (k.take)() })
   let saved_win_size = signals::signal_by(
     tree_window_size_sig.v.untracked(),
     same=fn(a, b) { a.0 == b.0 && a.1 == b.1 },
@@ -374,7 +374,7 @@ fn build_secondary_tree_here(
   what : String,
 ) -> Bool {
   let open_epoch = ui_ctx_epoch.v
-  let closed_during_open : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let closed_during_open : signals::Ref[Bool] = signals::ref_new(false)
   match window_opening_closed.get(wid) {
     Some(arr) => arr.push((open_gen, closed_during_open))
     None => window_opening_closed[wid] = [(open_gen, closed_during_open)]
@@ -414,7 +414,7 @@ fn build_secondary_tree_here(
   }
   match window_opening_closed.get(wid) {
     Some(arr) => {
-      let kept : Array[(Int, mbt_compat::Ref[Bool])] = []
+      let kept : Array[(Int, signals::Ref[Bool])] = []
       for entry in arr {
         if entry.0 != open_gen {
           kept.push(entry)
@@ -1010,7 +1010,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
 fn windows_reset_checked() -> Bool {
   let pre_epoch = ui_ctx_epoch.v
   while true {
-    let keys = mbt_compat::ordered_map_keys_iter(window_trees).collect()
+    let keys = collections::ordered_map_keys_iter(window_trees).collect()
     if keys.length() == 0 {
       break
     }
@@ -1086,7 +1086,7 @@ fn windows_reset_checked() -> Bool {
   }
   // Stop any per-window watches/made/ctx left in secondary slots whose trees were never built or already cleared.
   let leftover_sec_slots : Array[Array[() -> Unit]] = []
-  let rem_keys = mbt_compat::ordered_map_keys_iter(window_slots).collect()
+  let rem_keys = collections::ordered_map_keys_iter(window_slots).collect()
   for rk in rem_keys {
     if rk > 0 {
       let mut is_saved_open = false

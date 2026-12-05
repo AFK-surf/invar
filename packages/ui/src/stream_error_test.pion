@@ -1,6 +1,7 @@
 // Regression tests for Stream broken-event coalescing across both frame-start and quiet-layer batches.
 
-import "mbt_compat"
+import "collections"
+import "signals"
 
 fn stream_test_avcc() -> Bytes {
   let bs : Array[Byte] = [
@@ -10,7 +11,7 @@ fn stream_test_avcc() -> Bytes {
     (0x01).to_byte(), (0x00).to_byte(), (0x02).to_byte(), (0x68).to_byte(),
     (0xEE).to_byte(),
   ]
-  mbt_compat::bytes_from_array(bs)
+  collections::bytes_from_array(bs)
 }
 
 fn stream_test_nal(kind : Int) -> Bytes {
@@ -18,11 +19,11 @@ fn stream_test_nal(kind : Int) -> Bytes {
     (0x00).to_byte(), (0x00).to_byte(), (0x00).to_byte(), (0x01).to_byte(),
     kind.to_byte(),
   ]
-  mbt_compat::bytes_from_array(bs)
+  collections::bytes_from_array(bs)
 }
 
 test "repeated broken events in one frame coalesce to a single broken callback" {
-  let cell : mbt_compat::Ref[Option[Stream]] = mbt_compat::ref_new(None)
+  let cell : signals::Ref[Option[Stream]] = signals::ref_new(None)
   let t = Tester::new(
     fn(c) {
       match cell.v {
@@ -32,7 +33,7 @@ test "repeated broken events in one frame coalesce to a single broken callback" 
     },
     h264=true,
   )
-  let broke = mbt_compat::ref_new(0)
+  let broke = signals::ref_new(0)
   let s = Stream::new(
     shown=fn(_) { () },
     broken=fn() { broke.v += 1 },
@@ -60,7 +61,7 @@ test "repeated broken events in one frame coalesce to a single broken callback" 
 }
 
 test "layered quiet stream coalesces repeated broken events in one batch" {
-  let cell : mbt_compat::Ref[Option[Stream]] = mbt_compat::ref_new(None)
+  let cell : signals::Ref[Option[Stream]] = signals::ref_new(None)
   let t = Tester::new(
     fn(c) {
       match cell.v {
@@ -71,7 +72,7 @@ test "layered quiet stream coalesces repeated broken events in one batch" {
     h264=true,
   )
   t.set_stream_layers(true)
-  let broke = mbt_compat::ref_new(0)
+  let broke = signals::ref_new(0)
   let s = Stream::new(
     shown=fn(_) { () },
     broken=fn() { broke.v += 1 },

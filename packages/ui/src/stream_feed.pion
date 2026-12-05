@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // An H.264 decoder driven from here (a host whose @hostapi.stream_feeds is true: Android's, Streams.java with
 // MediaCodec onto a SurfaceTexture). The host only does what it is told (`stream_codec`) and says what its decoder and
@@ -216,12 +216,12 @@ fn Feed::frame(self : Feed, data : Bytes, key : Bool, ts : Double) -> Unit {
 /// The frames waiting into the free input buffers.
 fn Feed::feed(self : Feed) -> Unit {
   while self.inputs.length() > 0 && self.waiting.length() > 0 {
-    let i = mbt_compat::arr_remove(self.inputs, 0)
-    let (ts, key, data) = mbt_compat::arr_remove(self.waiting, 0)
+    let i = collections::arr_remove(self.inputs, 0)
+    let (ts, key, data) = collections::arr_remove(self.waiting, 0)
     self.inside.push(ts)
     self.todo.push(FeedDo::{ cmd: "queue \{self.gen} \{i} \{ts.to_string()} \{if key { 1 } else { 0 }}", data: data })
     if self.inside.length() >= 2 {
-      self.said.push("d \{mbt_compat::arr_remove(self.inside, 0).to_string()}")
+      self.said.push("d \{collections::arr_remove(self.inside, 0).to_string()}")
     }
   }
 }
@@ -236,7 +236,7 @@ fn Feed::pump(self : Feed) -> Unit {
     self.tell("drop \{self.arrived}")
     self.arrived = 0
   }
-  let (i, ts) = mbt_compat::arr_remove(self.held, 0)
+  let (i, ts) = collections::arr_remove(self.held, 0)
   self.tell("release \{self.gen} \{i} \{ts.to_string()}")
   self.slot = 1
   self.slot_ts = ts
@@ -258,7 +258,7 @@ fn Feed::latch(self : Feed, ts : Double) -> Unit {
 /// One of the host's words ("c ..." without the "c ").
 fn Feed::event(self : Feed, w : Array[String]) -> Unit {
   let num = fn(i : Int) -> Int {
-    match mbt_compat::arr_get(w, i) {
+    match collections::arr_get(w, i) {
       Some(s) =>
       match stream_num(s) {
         Some(d) => d.to_int()
@@ -268,12 +268,12 @@ fn Feed::event(self : Feed, w : Array[String]) -> Unit {
     }
   }
   let dnum = fn(i : Int) -> Option[Double] {
-    match mbt_compat::arr_get(w, i) {
+    match collections::arr_get(w, i) {
       Some(s) => stream_num(s)
       Option::None => Option::None
     }
   }
-  match mbt_compat::arr_get(w, 0) {
+  match collections::arr_get(w, 0) {
     Some("surf") => {
       let s = num(1)
       if s <= 0 || s == self.surface {
@@ -312,7 +312,7 @@ fn Feed::event(self : Feed, w : Array[String]) -> Unit {
       match dnum(3) {
         Some(ts) if num(4) != 0 => {
           while self.inside.length() > 0 && self.inside[0] <= ts {
-            mbt_compat::arr_remove(self.inside, 0) |> ignore
+            collections::arr_remove(self.inside, 0) |> ignore
           }
           self.held.push((i, ts))
           self.pump()
@@ -336,8 +336,8 @@ fn Feed::event(self : Feed, w : Array[String]) -> Unit {
         Some(ts) => {
           // not a frame it can take: the buffer given back empty, the next key frame asked for
           self.tell("empty \{self.gen} \{num(2)} \{ts.to_string()}")
-          match mbt_compat::arr_search(self.inside, ts) {
-            Option::Some(k) => mbt_compat::arr_remove(self.inside, k) |> ignore
+          match collections::arr_search(self.inside, ts) {
+            Option::Some(k) => collections::arr_remove(self.inside, k) |> ignore
             Option::None => ()
           }
           self.said.push("d \{ts.to_string()}")

@@ -8,7 +8,7 @@
 // for split/wipe transitions, `View::alpha` / `View::scale` for crossfades and zoom transitions).
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "pixels"
 import "signals"
 import "view"
@@ -24,10 +24,10 @@ let snapshot_id_max : Int = 2097151
 // Kept across frames until released explicitly (`FrameSnapshot::release`), on owning-view unmount
 // (`FrameSnapshot::bind`), on owning-window close (`window_gone`), or on run reset (`reset_globals` /
 // `Tester::end_run` / `images_reset`).
-let snapshot_entries : mbt_compat::OrderedMap[String, ImageEntry] = mbt_compat::ordered_map_new()
-let snapshot_layer_ids : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-let snapshot_window_ids : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-let snapshot_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1048576)
+let snapshot_entries : collections::OrderedMap[String, ImageEntry] = collections::ordered_map_new()
+let snapshot_layer_ids : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+let snapshot_window_ids : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+let snapshot_next_id : signals::Ref[Int] = signals::ref_new(1048576)
 let snapshot_warn_threshold : Int = 8
 
 fn is_snapshot_src(src : String) -> Bool {
@@ -78,7 +78,7 @@ fn snapshot_clear_all() -> Unit {
   }
   let keys : Array[String] = []
   let ids : Array[Int] = []
-  let it = mbt_compat::ordered_map_iter_lazy(snapshot_layer_ids)
+  let it = collections::ordered_map_iter_lazy(snapshot_layer_ids)
   while true {
     match (it.next)() {
       Some((k, id)) => {
@@ -106,7 +106,7 @@ fn snapshot_clear_window(wid : Int) -> Unit {
   }
   let keys : Array[String] = []
   let ids : Array[Int] = []
-  let it = mbt_compat::ordered_map_iter_lazy(snapshot_window_ids)
+  let it = collections::ordered_map_iter_lazy(snapshot_window_ids)
   while true {
     match (it.next)() {
       Some((k, w)) =>
@@ -382,7 +382,7 @@ pub fn capture_subtree_snapshot(
       if cur > 0.0 { cur } else { 1.0 }
     }
   }
-  let made : mbt_compat::Ref[Option[view::Tree]] = mbt_compat::ref_new(None)
+  let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
   let measuring_tab = fn() {
     match made.v {
       Some(tree) => tree.measuring_tabular()

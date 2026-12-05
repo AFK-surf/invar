@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 
 // The keyboard as actions (GPUI's key_dispatch.rs, keymap.rs, action.rs): a node says the contexts it is
@@ -77,7 +78,7 @@ pub fn KeyWhen::holds(self : KeyWhen, has : (String) -> Bool) -> Bool {
 /// None where it is not one.
 pub fn KeyWhen::parse(text : String) -> Option[KeyWhen] {
   let toks : Array[String] = []
-  let cs = mbt_compat::str_scalars(text)
+  let cs = utf16::scalars(text)
   let mut i = 0
   while i < cs.length() {
     let c = cs[i]
@@ -92,10 +93,10 @@ pub fn KeyWhen::parse(text : String) -> Option[KeyWhen] {
     } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' {
       let from = i
       while i < cs.length() &&
-      (mbt_compat::char_is_ascii_alphabetic(cs[i]) || mbt_compat::char_is_ascii_digit(cs[i]) || cs[i] == '_' || cs[i] == '.' || cs[i] == '-') {
+      (utf16::is_ascii_alphabetic(cs[i]) || utf16::is_ascii_digit(cs[i]) || cs[i] == '_' || cs[i] == '.' || cs[i] == '-') {
         i = i + 1
       }
-      toks.push(mbt_compat::str_from_char_array(mbt_compat::array_slice_clamp(cs, from, i)))
+      toks.push(utf16::from_chars(collections::array_slice_clamp(cs, from, i)))
     } else {
       return Option::None
     }
@@ -132,7 +133,7 @@ fn WhenParse::one(self : WhenParse) -> Option[KeyWhen] {
   match self.peek() {
     "!" => {
       self.at += 1
-      mbt_compat::opt_map(self.one(), fn(w) { KeyWhen::Not(w) })
+      collections::opt_map(self.one(), fn(w) { KeyWhen::Not(w) })
     }
     "(" => {
       self.at += 1
@@ -258,7 +259,7 @@ struct KeyNode {
 /// where it began, what ends it at its time) and why the last one ended.
 pub struct KeyBook {
   priv mut map : Keymap
-  priv nodes : mbt_compat::OrderedMap[Int, KeyNode]
+  priv nodes : collections::OrderedMap[Int, KeyNode]
   priv pending : signals::Signal[Array[Stroke]]
   priv mut pending_from : Option[NodeId]
   priv mut pending_off : () -> Unit
@@ -269,7 +270,7 @@ pub struct KeyBook {
 fn KeyBook::new() -> KeyBook {
   KeyBook::{
     map: Keymap::{ bindings: [], pending_ms: Option::None },
-    nodes: mbt_compat::ordered_map_new(),
+    nodes: collections::ordered_map_new(),
     pending: signals::signal([], same=fn(a, b) { a == b }),
     pending_from: Option::None,
     pending_off: fn() { },
@@ -282,14 +283,14 @@ fn KeyBook::new() -> KeyBook {
 fn View::key_node(self : View) -> Option[KeyNode] {
   guard self.live() is Some(_) else { return Option::None }
   let book = self.tree.keyed
-  match mbt_compat::ordered_map_get_mapkey(book.nodes, self.at) {
+  match collections::ordered_map_get_mapkey(book.nodes, self.at) {
     Some(k) if k.gen == self.gen => Some(k)
     _ => {
       let k : KeyNode = KeyNode::{ gen: self.gen, contexts: [], actions: [], said_contexts: [], said_actions: [] }
       book.nodes.set(self.at, k)
       let (at, gen) = (self.at, self.gen)
       self.owns(fn() {
-        match mbt_compat::ordered_map_get_mapkey(book.nodes, at) {
+        match collections::ordered_map_get_mapkey(book.nodes, at) {
           Some(k) if k.gen == gen => book.nodes.remove(at)
           _ => ()
         }
@@ -380,7 +381,7 @@ fn Tree::keys_end(self : Tree, why : KeysEnd) -> Unit {
 fn Tree::action_nodes(self : Tree, from : Option[NodeId], focus_only~ : Bool = false) -> Array[Int] {
   let book = self.keyed
   let mine = fn(i : Int) {
-    match mbt_compat::ordered_map_get_mapkey(book.nodes, i) {
+    match collections::ordered_map_get_mapkey(book.nodes, i) {
       Some(k) => k.gen == self.nodes[i].gen && self.nodes[i].live
       Option::None => false
     }
@@ -418,7 +419,7 @@ fn Tree::key_has(self : Tree, at : Int, facts : Array[String], name : String) ->
   }
   let mut i = at
   while i >= 0 {
-    match mbt_compat::ordered_map_get_mapkey(self.keyed.nodes, i) {
+    match collections::ordered_map_get_mapkey(self.keyed.nodes, i) {
       Some(k) if k.gen == self.nodes[i].gen && (k.contexts.contains(name) || k.said_contexts.contains(name)) =>
       return true
       _ => ()
@@ -431,11 +432,11 @@ fn Tree::key_has(self : Tree, at : Int, facts : Array[String], name : String) ->
 ///|
 /// What node `at` does for `action`, where it can now.
 fn Tree::action_at(self : Tree, at : Int, action : String) -> Array[(ActionAt) -> Bool] {
-  match mbt_compat::ordered_map_get_mapkey(self.keyed.nodes, at) {
+  match collections::ordered_map_get_mapkey(self.keyed.nodes, at) {
     Some(k) => {
       let all = k.actions.copy()
       all.extend(k.said_actions)
-      mbt_compat::arr_filter_map(all, fn(a) {
+      collections::arr_filter_map(all, fn(a) {
         if a.0 == action && signals::untracked(a.2) {
           Some(a.1)
         } else {
@@ -489,7 +490,7 @@ pub fn Tree::stroke(
   if self.cause_at < 0.0 {
     self.bring_to(t)
   }
-  let took = mbt_compat::ref_new(false)
+  let took = signals::ref_new(false)
   self.event(t, fn() {
     let book = self.keyed
     let s : Stroke = Stroke::{ code: code, mods: mods }
@@ -606,7 +607,7 @@ pub fn Tree::ask_action(self : Tree, action : String, at : Double, from? : Optio
   if self.cause_at < 0.0 {
     self.bring_to(t)
   }
-  let took = mbt_compat::ref_new(false)
+  let took = signals::ref_new(false)
   self.event(t, fn() {
     for i in self.action_nodes(from) {
       for f in self.action_at(i, action) {
@@ -675,7 +676,7 @@ pub fn Tree::actions_here(self : Tree, from? : Option[NodeId]) -> Array[String] 
     return out
   }
   for i in self.action_nodes(from) {
-    match mbt_compat::ordered_map_get_mapkey(self.keyed.nodes, i) {
+    match collections::ordered_map_get_mapkey(self.keyed.nodes, i) {
       Some(k) => {
         let all = k.actions.copy()
         all.extend(k.said_actions)
@@ -700,7 +701,7 @@ pub fn Tree::keys_said(self : Tree, id : NodeId, anew? : Bool, context? : String
 
   guard self.alive_id(id) else { return }
   // (nothing said of it yet and nothing said now: nothing made for it)
-  let had = match mbt_compat::ordered_map_get_mapkey(self.keyed.nodes, id.at) {
+  let had = match collections::ordered_map_get_mapkey(self.keyed.nodes, id.at) {
     Some(k) => k.gen == id.gen
     Option::None => false
   }

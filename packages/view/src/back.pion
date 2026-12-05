@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Back as a node of the window's tree takes it (View::takes_back: once done; View::follows_back: step by step as the
@@ -131,7 +131,7 @@ fn Tree::kids_path(self : Tree, at : Int) -> Option[Array[Int]] {
   let mut i = at
   while i != 0 {
     let p = self.nodes[i].parent
-    guard p >= 0 && mbt_compat::arr_search(self.nodes[p].kids(), i) is Option::Some(k) else { return Option::None }
+    guard p >= 0 && collections::arr_search(self.nodes[p].kids(), i) is Option::Some(k) else { return Option::None }
     path.push(k)
     i = p
   }
@@ -146,7 +146,7 @@ fn Tree::kids_path(self : Tree, at : Int) -> Option[Array[Int]] {
 /// What takes back once (View::takes_back) is told back done as the gesture is let go, or with no gesture; what follows
 /// it (View::follows_back) each step. Whether it took it.
 pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double) -> Bool {
-  let took = mbt_compat::ref_new(false)
+  let took = signals::ref_new(false)
   self.event(at, fn() {
     guard self.alive_id(id) else { return }
     let n = self.nodes[id.at]
@@ -179,7 +179,7 @@ pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double) -
 /// (Back to what follows it, done to what takes it once); held by another saying of it, or by none (said anew, called
 /// off, let go), nothing: no gesture's end taken for a back of its own. Whether it took it.
 pub fn Tree::back_done(self : Tree, id : NodeId, at : Double) -> Bool {
-  let took = mbt_compat::ref_new(false)
+  let took = signals::ref_new(false)
   self.event(at, fn() {
     guard self.backing is Some((held, said)) && held == id else { return }
     // (let go of first: what it does as it is told finds no gesture held)
@@ -315,7 +315,7 @@ pub fn Tree::forward_taker(self : Tree) -> Option[NodeId] {
 /// (Moved, LetGo, CalledOff) to the one holding it alone, as it said it then, the gesture let go as it is let go or
 /// called off. Whether it took it.
 pub fn Tree::forward_step(self : Tree, id : NodeId, step : BackStep, at : Double) -> Bool {
-  let took = mbt_compat::ref_new(false)
+  let took = signals::ref_new(false)
   self.event(at, fn() {
     guard self.alive_id(id) else { return }
     let n = self.nodes[id.at]

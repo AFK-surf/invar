@@ -1,6 +1,6 @@
 import "halt"
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "paint"
 import "pixels"
 import "signals"
@@ -43,7 +43,7 @@ struct OldIsland {
   owner : Option[signals::ReactiveNode]
   watch : signals::Watch
   mut part : Int
-  room : mbt_compat::Ref[(Double, Double)]
+  room : signals::Ref[(Double, Double)]
   natural : Option[signals::Signal[Option[Double]]]
   gives : Bool
   given : signals::Signal[Option[(Double, Double)]]
@@ -104,7 +104,7 @@ struct OldIsland {
 ///|
 /// No old view's box kept (old_boxes, old_box_of), the room by index kept.
 fn old_boxes_clear() -> Unit {
-  { let __mbt_mit_106 = mbt_compat::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_106.next)() { Some((id, _)) => {
+  { let __mbt_mit_106 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_106.next)() { Some((id, _)) => {
     old_box_of.remove(id)
   }, None => break } } }
   old_boxes.clear()
@@ -434,7 +434,7 @@ fn with_measuring_origin_double(origin_x : Double, known : Bool, f : () -> Doubl
 ///|
 /// Build a `view::Tree` with the runtime's text measurement callbacks without yet registering it as active.
 fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
-  let made : mbt_compat::Ref[Option[view::Tree]] = mbt_compat::ref_new(None)
+  let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
   let measuring_tab = fn() {
     match made.v {
       Some(tree) => tree.measuring_tabular()
@@ -986,7 +986,7 @@ fn view_shorter_measure(words : String, shorter : Array[String], look : view::Wo
   }
   // (set on one line as they are drawn, its own and the shorter ones alike: view_words_set)
   let words = view_words_set(words, look, false)
-  said_in(words, lay(words, false), mbt_compat::arr_map(shorter, fn(a) { view_words_set(a, look, false) }), width, lay).w
+  said_in(words, lay(words, false), collections::arr_map(shorter, fn(a) { view_words_set(a, look, false) }), width, lay).w
 }
 
 ///|
@@ -1030,11 +1030,11 @@ fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLo
   // what blanks follow it perhaps in two of them, as Ctx::rich's; each as weighty and inked as it was; on their lines
   // as written where they keep their breaks, as Ctx::rich's `breaks`)
   // (as given where nothing breaks them: no copy of them made)
-  let runs = if look.wrap || kept || !mbt_compat::arr_iter(runs).any(fn(r) { has_nl(r.text) }) {
+  let runs = if look.wrap || kept || !collections::arr_iter(runs).any(fn(r) { has_nl(r.text) }) {
     runs
   } else {
-    match one_line(mbt_compat::arr_map(runs, fn(r) { r.text })) {
-      Some(texts) => mbt_compat::arr_mapi(runs, fn(k, r) { { let __mbt_su_b_170 : text::Run = r; text::Run::{ text: texts[k], weight: __mbt_su_b_170.weight, italic: __mbt_su_b_170.italic, emph: __mbt_su_b_170.emph, code: __mbt_su_b_170.code, mono: __mbt_su_b_170.mono, serif: __mbt_su_b_170.serif, face: __mbt_su_b_170.face, scale: __mbt_su_b_170.scale, color: __mbt_su_b_170.color, bg: __mbt_su_b_170.bg, ground: __mbt_su_b_170.ground, strike: __mbt_su_b_170.strike, underline: __mbt_su_b_170.underline, link: __mbt_su_b_170.link, drawing: __mbt_su_b_170.drawing, tabular: __mbt_su_b_170.tabular, diagonal_fractions: __mbt_su_b_170.diagonal_fractions } } })
+    match one_line(collections::arr_map(runs, fn(r) { r.text })) {
+      Some(texts) => collections::arr_mapi(runs, fn(k, r) { { let __mbt_su_b_170 : text::Run = r; text::Run::{ text: texts[k], weight: __mbt_su_b_170.weight, italic: __mbt_su_b_170.italic, emph: __mbt_su_b_170.emph, code: __mbt_su_b_170.code, mono: __mbt_su_b_170.mono, serif: __mbt_su_b_170.serif, face: __mbt_su_b_170.face, scale: __mbt_su_b_170.scale, color: __mbt_su_b_170.color, bg: __mbt_su_b_170.bg, ground: __mbt_su_b_170.ground, strike: __mbt_su_b_170.strike, underline: __mbt_su_b_170.underline, link: __mbt_su_b_170.link, drawing: __mbt_su_b_170.drawing, tabular: __mbt_su_b_170.tabular, diagonal_fractions: __mbt_su_b_170.diagonal_fractions } } })
       Option::None => runs
     }
   }
@@ -1349,7 +1349,7 @@ fn old_place(tree : view::Tree) -> Unit {
   }
   old_place_seen.v = None
   let was = old_placed.copy()
-  let was_off = mbt_compat::arr_map(was, fn(p) { old_placed_off.get(p.0) })
+  let was_off = collections::arr_map(was, fn(p) { old_placed_off.get(p.0) })
   // (each placed before let go of by its index, the room kept: what was set is what was placed)
   for p in old_placed {
     old_placed_off.remove(p.0)
@@ -1411,11 +1411,11 @@ fn old_drawn(tree : view::Tree) -> Array[(view::Content, Double, Double, Double,
   let found : Array[(view::Content, Double, Double, Double, Double, Double, Double, Int)] = []
   for o in old_islands {
     match tree.drawn_one(o.id) {
-      Some(d) if d.0.hosted && !mbt_compat::arr_iter(found).any(fn(f) { f.7 == d.7 }) => found.push(d)
+      Some(d) if d.0.hosted && !collections::arr_iter(found).any(fn(f) { f.7 == d.7 }) => found.push(d)
       _ => ()
     }
   }
-  mbt_compat::arr_sort_by_key(found, fn(d) { d.7 })
+  collections::arr_sort_by_key(found, fn(d) { d.7 })
   found
 }
 
@@ -1508,8 +1508,8 @@ fn view_island_said() -> String {
   }
   // (and whether the one is the frame whole, the rest of the tree showing nothing: built so or in a box of its own)
   let said = "\{old_whole.v} " +
-  mbt_compat::arr_map(old_placed, fn(p) { "\{p.0.at}.\{p.0.gen}:\{p.6.to_string()},\{p.7.to_string()},\{p.3.to_string()},\{p.4.to_string()}" }).join(" ")
-  view_island_seen.v = (old_whole.v, mbt_compat::arr_map(old_placed, fn(p) { (p.0, p.6, p.7, p.3, p.4) }), said)
+  collections::arr_map(old_placed, fn(p) { "\{p.0.at}.\{p.0.gen}:\{p.6.to_string()},\{p.7.to_string()},\{p.3.to_string()},\{p.4.to_string()}" }).join(" ")
+  view_island_seen.v = (old_whole.v, collections::arr_map(old_placed, fn(p) { (p.0, p.6, p.7, p.3, p.4) }), said)
   said
 }
 
@@ -1695,7 +1695,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     Some((x, y)) => {
       let k = hit_at(self.next_hit_ids, self.next_hit_rects, self.next_hit_clips, x, y, from=layers_from, points=self.next_points, passes=self.next_passes, marks=self.next_hit_marks, bars=self.next_bars)
       // (an old layer's, over what of the tree takes it there: as a press finds one, old_layer_takes)
-      let stack = match mbt_compat::arr_iter(next_layer_hits).find_first(fn(h) { k >= h.0 && k < h.1 }) {
+      let stack = match collections::arr_iter(next_layer_hits).find_first(fn(h) { k >= h.0 && k < h.1 }) {
         Some(h) => h.2
         None => -1
       }
@@ -1768,7 +1768,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (id, bx, by, bw, bh, sigma, pop_alpha, push_idx (-1 = multiplicative fallback), a_div, mul)
   let blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double, Double)] = []
   let max_gpu_layers = 4
-  let gpu_layers : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let gpu_layers : signals::Ref[Int] = signals::ref_new(0)
   let emit_blur_marker = fn(kind : Double, bx : Double, by : Double, bw : Double, bh : Double, sigma : Double, alpha : Double) {
     let idx = self.ninst
     let need = (idx + 1) * inst_size
@@ -1838,7 +1838,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         clipping.pop() |> ignore
         pop_clip()
       } else {
-        let (_, held, by) = mbt_compat::opt_unwrap(rings.pop())
+        let (_, held, by) = collections::opt_unwrap(rings.pop())
         self.view_ring_put(held, by)
       }
     }
@@ -1847,7 +1847,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       pop_clip_out()
     }
     while lens_open.length() > 0 && !open(lens_open[lens_open.length() - 1].0, next) {
-      let (_, hdr_idx) = mbt_compat::opt_unwrap(lens_open.pop())
+      let (_, hdr_idx) = collections::opt_unwrap(lens_open.pop())
       let child_n = self.ninst - hdr_idx - 1
       if child_n > 0 {
         self.inst[hdr_idx * inst_size + 12] = child_n.to_double()
@@ -1857,7 +1857,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     while glass_open.length() > 0 && !open(glass_slots[glass_open[glass_open.length() - 1]].id, next) {
-      let idx = mbt_compat::opt_unwrap(glass_open.pop())
+      let idx = collections::opt_unwrap(glass_open.pop())
       glass_slots[idx].sub_end = self.ninst
     }
   }
@@ -1874,7 +1874,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         clipping.pop() |> ignore
         pop_clip()
       } else {
-        let (_, held, by) = mbt_compat::opt_unwrap(rings.pop())
+        let (_, held, by) = collections::opt_unwrap(rings.pop())
         self.view_ring_put(held, by)
       }
     }
@@ -1883,7 +1883,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       pop_clip_out()
     }
     while lens_open.length() > 0 && tree.holds_in_order(owner, lens_open[lens_open.length() - 1].0) {
-      let (_, hdr_idx) = mbt_compat::opt_unwrap(lens_open.pop())
+      let (_, hdr_idx) = collections::opt_unwrap(lens_open.pop())
       let child_n = self.ninst - hdr_idx - 1
       if child_n > 0 {
         self.inst[hdr_idx * inst_size + 12] = child_n.to_double()
@@ -1893,7 +1893,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     while glass_open.length() > 0 && tree.holds_in_order(owner, glass_slots[glass_open[glass_open.length() - 1]].id) {
-      let idx = mbt_compat::opt_unwrap(glass_open.pop())
+      let idx = collections::opt_unwrap(glass_open.pop())
       glass_slots[idx].sub_end = self.ninst
     }
   }
@@ -1912,7 +1912,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         clipping.pop() |> ignore
         pop_clip()
       } else {
-        let (_, held, by) = mbt_compat::opt_unwrap(rings.pop())
+        let (_, held, by) = collections::opt_unwrap(rings.pop())
         self.view_ring_put(held, by)
       }
     }
@@ -1932,7 +1932,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // block ride caching while a blur or 3D perspective scope is open so cached rows never capture unbalanced markers/layers.
   let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving
   let rm_cull_block = rm_stretching | rm_particling | rm_perspectiving
-  let rare_open : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let rare_open : signals::Ref[Int] = signals::ref_new(0)
   let tree_phys_id = tree.phys_id()
   let has_perspectives = dr.mode != mode_hits && perspective_has_tree(tree_phys_id)
   let tree_has_perspective_strips = perspective_strips_has_tree(tree_phys_id)
@@ -2000,7 +2000,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         pick = 3
       }
       if pick == 1 {
-        let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = mbt_compat::opt_unwrap(blurring.pop())
+        let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = collections::opt_unwrap(blurring.pop())
         close_scopes_inside(bid)
         if push_idx >= 0 {
           gpu_layers.v -= 1
@@ -2008,11 +2008,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           emit_blur_marker(15.0, ux, uy, uw, uh, sigma, ba)
         }
       } else if pick == 2 {
-        let at = mbt_compat::opt_unwrap(perspectiving.pop())
+        let at = collections::opt_unwrap(perspectiving.pop())
         close_scopes_inside(at.id)
         self.perspective_apply(at, self.ninst)
       } else {
-        let at = mbt_compat::opt_unwrap(particling.pop())
+        let at = collections::opt_unwrap(particling.pop())
         close_scopes_inside(at.id)
         self.particle_apply(at, at.k0, self.ninst)
       }
@@ -2075,7 +2075,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let tree_over_scrim_lens : Array[Array[(view::NodeId, FixedArray[Double])]] = []
   // (the node drawn over the scrim, where its instances begin, and what cut it where it lies as it began: the clip
   // round it then)
-  let raising : mbt_compat::Ref[Option[(view::NodeId, Int, (Double, Double, Double, Double), (Double, Double), Array[(view::NodeId, Double, Double, Double, Double, Double, Double)], Array[(view::NodeId, FixedArray[Double])])]] = mbt_compat::ref_new(None)
+  let raising : signals::Ref[Option[(view::NodeId, Int, (Double, Double, Double, Double), (Double, Double), Array[(view::NodeId, Double, Double, Double, Double, Double, Double)], Array[(view::NodeId, FixedArray[Double])])]] = signals::ref_new(None)
   let raise_close = fn(next : Option[view::NodeId]) {
     match raising.v {
       Some((id, k0, cut, box_y, anc_blurs, anc_lens)) if (match next {
@@ -2112,7 +2112,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // the walk's order, and the one being gone through now with where its instances begin. Every block of it on its way
   // whole is moved, in that order, once the walk leaves the list (design invariant, 2026-11-14: two
   // sent close together, the first still on its way))
-  let lifting : mbt_compat::Ref[Option[(view::NodeId, Array[(Int, Int)], Option[(view::NodeId, Int)])]] = mbt_compat::ref_new(None)
+  let lifting : signals::Ref[Option[(view::NodeId, Array[(Int, Int)], Option[(view::NodeId, Int)])]] = signals::ref_new(None)
   let raise_holds = fn(id : view::NodeId) {
     !raised.is_empty() && arr_any(raised, fn(r) { r.1 == id || tree.holds_in_order(id, r.1) })
   }
@@ -2165,7 +2165,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       _ => ()
     }
   }
-  let grouping : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(None)
+  let grouping : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let offsets = fn(c : view::Content) -> Bool {
     // what holds a column scrolled by its offset alone moves with the clock: never passed over whole
     // (zz_invar_view_skip.pion)
@@ -2209,14 +2209,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       true
     }
   }
-  let painted : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let painted : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let paint_layers_under = fn(stack : Int) {
     let mut ch = self.nodes[root].first
     while ch >= 0 {
       let n = self.nodes[ch]
       if (n.layer || n.portal) &&
       !painted.contains(ch) &&
-      !mbt_compat::arr_any(old_boxes.values(), fn(i) { i == ch }) &&
+      !collections::arr_any(old_boxes.values(), fn(i) { i == ch }) &&
       self.old_layer_stack(root, ch) < stack {
         painted.set(ch, true)
         self.paint(ch, 1.0)
@@ -2278,7 +2278,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       pop_clip_out()
     }
     while lens_open.length() > 0 && tree.holds_in_order(l.id, lens_open[lens_open.length() - 1].0) {
-      let (_, hdr_idx) = mbt_compat::opt_unwrap(lens_open.pop())
+      let (_, hdr_idx) = collections::opt_unwrap(lens_open.pop())
       let child_n = self.ninst - hdr_idx - 1
       if child_n > 0 {
         self.inst[hdr_idx * inst_size + 12] = child_n.to_double()
@@ -2288,7 +2288,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     while glass_open.length() > 0 && tree.holds_in_order(l.id, glass_slots[glass_open[glass_open.length() - 1]].id) {
-      let idx = mbt_compat::opt_unwrap(glass_open.pop())
+      let idx = collections::opt_unwrap(glass_open.pop())
       glass_slots[idx].sub_end = self.ninst
     }
     close_down(l.clips0, l.rings0)
@@ -2445,7 +2445,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if (ro & rm_ink) != 0 {
         while ink_stack.length() > 0 && !tree.holds_in_order(ink_stack[ink_stack.length() - 1].0, c.id) {
-          let (_, ox, oy, or_, ob) = mbt_compat::opt_unwrap(ink_stack.pop())
+          let (_, ox, oy, or_, ob) = collections::opt_unwrap(ink_stack.pop())
           glass_paint.ink_x = ox
           glass_paint.ink_y = oy
           glass_paint.ink_r = or_
@@ -2457,7 +2457,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if (ro & rm_nav_clip) != 0 {
         while nav_clipping.length() > 0 && !tree.holds_in_order(nav_clipping[nav_clipping.length() - 1].0, c.id) {
-          let (_, cut_l, cut_r, runs0) = mbt_compat::opt_unwrap(nav_clipping.pop())
+          let (_, cut_l, cut_r, runs0) = collections::opt_unwrap(nav_clipping.pop())
           nav_clip_trim(runs0, cut_l, cut_r)
         }
         if nav_clipping.is_empty() {
@@ -2510,7 +2510,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       match self.list_kept_for(tree, c, x, y, a, ux, uy, s) {
         Some(k) => {
           let at = clip_top()
-          let hc = mbt_compat::fixed_array_makei(4, fn(j) { clip_stack[at + j] })
+          let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[at + j] })
           self.list_again(k, c.id, x - k.x, y - k.y, s, s * ox, s * oy, hc)
           view_paint_work.copied = view_paint_work.copied + k.nodes
           // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
@@ -2747,7 +2747,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             damage_known.push((dmin(pf.from_x, pf.to_x) - spread - 12.0, dmin(pf.from_y, pf.to_y) - spread - 12.0, dmax(pf.from_x, pf.to_x) + max_w + spread + 12.0, dmax(pf.from_y, pf.to_y) + max_h + spread + 12.0),)
           }
           let ck = clip_top()
-          let outer_clip = mbt_compat::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
+          let outer_clip = collections::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
           particling.push(ParticleAt::{ id: c.id, pf: pf, k0: self.ninst, outer_clip: outer_clip, base_x: x, base_y: y, base_s: s, fast_fade: [] })
           rare_open.v = rare_open.v | rm_particling
         }
@@ -2764,10 +2764,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               Option::None => ()
             }
             let ck = clip_top()
-            let outer_clip = mbt_compat::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
+            let outer_clip = collections::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
             let co_top = clip_out_top()
             let outer_clip_out = if co_top >= 0 {
-              Some(mbt_compat::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
+              Some(collections::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
             } else {
               Option::None
             }
@@ -2899,7 +2899,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if c.glass is Some(_) || c.adaptive_ink || glass_paint.ink_r > 0.0 {
-      match mbt_compat::opt_map(c.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
+      match collections::opt_map(c.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
         Some(gl) if gl.liquid && gl.adaptive && gl.strength > 0.001 && !glass_paint.solid && c.bones == 0L => {
           ink_stack.push((c.id, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
           rare_open.v = rare_open.v | rm_ink
@@ -3554,11 +3554,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     Option::None => ()
   }
   while nav_clipping.length() > 0 {
-    let (_, cut_l, cut_r, runs0) = mbt_compat::opt_unwrap(nav_clipping.pop())
+    let (_, cut_l, cut_r, runs0) = collections::opt_unwrap(nav_clipping.pop())
     nav_clip_trim(runs0, cut_l, cut_r)
   }
   while ink_stack.length() > 0 {
-    let (_, ox, oy, or_, ob) = mbt_compat::opt_unwrap(ink_stack.pop())
+    let (_, ox, oy, or_, ob) = collections::opt_unwrap(ink_stack.pop())
     glass_paint.ink_x = ox
     glass_paint.ink_y = oy
     glass_paint.ink_r = or_
@@ -4022,7 +4022,7 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
   // never taken for what cut it from outside, as the loosest of its own cuts was taken when all it drew was cut by its
   // frame: a picture held up drawn square over the whole window, 2026-11-16)
   for i, r in tree_over_scrim {
-    let (x0, y0, x1, y1) = mbt_compat::arr_get(tree_over_scrim_cut, i).unwrap_or((1.0e300, 1.0e300, -1.0e300, -1.0e300))
+    let (x0, y0, x1, y1) = collections::arr_get(tree_over_scrim_cut, i).unwrap_or((1.0e300, 1.0e300, -1.0e300, -1.0e300))
     for k in r.0..<r.1 {
       let b = k * inst_size
       // release each square edge matching `tree_over_scrim_cut` independently while preserving edges
@@ -4177,16 +4177,16 @@ fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Doubl
     }
   }
   if k < o.length() {
-    mbt_compat::arr_remove(o, k) |> ignore
+    collections::arr_remove(o, k) |> ignore
   }
   if k < cl.length() {
-    mbt_compat::arr_remove(cl, k) |> ignore
+    collections::arr_remove(cl, k) |> ignore
   }
   if k < tr.length() {
-    mbt_compat::arr_remove(tr, k) |> ignore
+    collections::arr_remove(tr, k) |> ignore
   }
   if k < mk.length() {
-    mbt_compat::arr_remove(mk, k) |> ignore
+    collections::arr_remove(mk, k) |> ignore
   }
   self.ninst = n - 1
   (held, by)
@@ -4665,7 +4665,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     // where it says so a line at its foot, each line of it where that line is drawn)
     // (a round mark's ground round its words' ink, as tall above it as below: mark_round_rect)
     let mark_size = view_sp(words_scale, c.words_look.size)
-    let mark_cjk = mbt_compat::arr_iter(c.runs_marks).any(fn(m) { m.round > 0.0 }) && words_cjk(lay.text)
+    let mark_cjk = collections::arr_iter(c.runs_marks).any(fn(m) { m.round > 0.0 }) && words_cjk(lay.text)
     for m in c.runs_marks {
       if m.from < m.to {
         // (one unified inline-span painter: merges adjacent rects on the same line when rounded, rounds start/end caps as
@@ -4675,7 +4675,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
           let merged : Array[(Double, Double, Double, Double)] = []
           for r in raw {
             let (x, y, w, h) = r
-            match mbt_compat::arr_last(merged) {
+            match collections::arr_last(merged) {
               Some((lx, ly, lw, lh)) if y < ly + lh && y + h > ly => {
                 let x0 = dmin(lx, x)
                 let y0 = dmin(ly, y)
@@ -4974,7 +4974,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     glass_layer: glass_layer,
     glass_merge: glass_merge,
     glass_break_gap: glass_break_gap,
-    shares: mbt_compat::opt_map_or(eff_glass, false, fn(g) { g.shares_capture }),
+    shares: collections::opt_map_or(eff_glass, false, fn(g) { g.shares_capture }),
     solid: solid,
     glass_material: glass_material,
     glass_contrast: glass_contrast,
@@ -6009,11 +6009,11 @@ fn Ctx::old_focus_island(self : Ctx, id : Int) -> Option[view::NodeId] {
     Option::Some(__mbt_sp_178) if (match __mbt_sp_178.island { Option::Some(i) => true, _ => false }) => match __mbt_sp_178.island { Option::Some(i) => return Some(i), _ => panic("unreachable") }
     _ => ()
   }
-  match mbt_compat::arr_iter(self.focusables).find_first(fn(f) { f.id == id }) {
+  match collections::arr_iter(self.focusables).find_first(fn(f) { f.id == id }) {
     Some(__mbt_sp_179) if (match __mbt_sp_179.island { Some(i) => true, _ => false }) => match __mbt_sp_179.island { Some(i) => return Some(i), _ => panic("unreachable") }
     _ => ()
   }
-  match mbt_compat::arr_iter(self.last_focusables).find_first(fn(f) { f.id == id }) {
+  match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == id }) {
     Some(__mbt_sp_180) if (match __mbt_sp_180.island { Some(i) => true, _ => false }) => match __mbt_sp_180.island { Some(i) => return Some(i), _ => panic("unreachable") }
     _ => ()
   }
@@ -6147,7 +6147,7 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool 
   // (other fingers down beside it, scrolled: held on it too where each is now, the first leading it)
   let second = match view_down2.v {
     Some((x2, y2, events2)) if scrolls =>
-    match mbt_compat::arr_last(events2) {
+    match collections::arr_last(events2) {
       Option::Some((_, ex, ey)) => Some((ex, ey))
       Option::None => Some((x2, y2))
     }
@@ -6155,9 +6155,9 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool 
   }
   let extras : Array[(Int, Double, Double)] = []
   if scrolls {
-    { let __mbt_mit_4221 = mbt_compat::ordered_map_iter_lazy(view_down_extra); while true { match (__mbt_mit_4221.next)() { Some((slot, entry)) => {
+    { let __mbt_mit_4221 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (__mbt_mit_4221.next)() { Some((slot, entry)) => {
       let (ex0, ey0, evs) = entry
-      let (fx, fy) = match mbt_compat::arr_last(evs) {
+      let (fx, fy) = match collections::arr_last(evs) {
         Some((_, ex, ey)) => (ex, ey)
         Option::None => (ex0, ey0)
       }
@@ -6225,9 +6225,9 @@ fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -
   guard tree.claimer_of(chain, x - x2, y - y2) is Some(id) else { return false }
   let slot0_down = view_down_slot0.v
   let extras : Array[(Int, Double, Double)] = []
-  { let __mbt_mit_4291 = mbt_compat::ordered_map_iter_lazy(view_down_extra); while true { match (__mbt_mit_4291.next)() { Some((slot, entry)) => {
+  { let __mbt_mit_4291 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (__mbt_mit_4291.next)() { Some((slot, entry)) => {
     let (ex0, ey0, evs) = entry
-    let (fx, fy) = match mbt_compat::arr_last(evs) {
+    let (fx, fy) = match collections::arr_last(evs) {
       Some((_, ex, ey)) => (ex, ey)
       Option::None => (ex0, ey0)
     }
@@ -6247,7 +6247,7 @@ fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -
     let g = view_fingers[2]
     view_fingers[0] = g
     view_fingers[2] = g + 1
-    let (f1x, f1y) = match mbt_compat::arr_last(events1) {
+    let (f1x, f1y) = match collections::arr_last(events1) {
       Option::Some((_, ex, ey)) => (ex, ey)
       Option::None => (x1, y1)
     }
@@ -6284,19 +6284,19 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
   let slot0_down = view_down_slot0.v
   let second = match view_down2.v {
     Some((x2, y2, events2)) =>
-    match mbt_compat::arr_last(events2) {
+    match collections::arr_last(events2) {
       Option::Some((_, ex, ey)) => Some((ex, ey))
       Option::None => Some((x2, y2))
     }
     Option::None => None
   }
   let other_extras : Array[(Int, Double, Double)] = []
-  { let __mbt_mit_4357 = mbt_compat::ordered_map_iter_lazy(view_down_extra); while true { match (__mbt_mit_4357.next)() { Some((s, entry)) => {
+  { let __mbt_mit_4357 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (__mbt_mit_4357.next)() { Some((s, entry)) => {
     if s == slot {
       continue
     }
     let (ex0, ey0, evs) = entry
-    let (fx, fy) = match mbt_compat::arr_last(evs) {
+    let (fx, fy) = match collections::arr_last(evs) {
       Some((_, ex, ey)) => (ex, ey)
       Option::None => (ex0, ey0)
     }
@@ -6316,7 +6316,7 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
     let g = view_fingers[2]
     view_fingers[0] = g
     view_fingers[2] = g + 1
-    let (f1x, f1y) = match mbt_compat::arr_last(events1) {
+    let (f1x, f1y) = match collections::arr_last(events1) {
       Option::Some((_, ex, ey)) => (ex, ey)
       Option::None => (x1, y1)
     }
@@ -6440,7 +6440,7 @@ pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : In
   }
   let res = match view_app.v {
     Some(tree) if !brings => {
-      let took = mbt_compat::ref_new(false)
+      let took = signals::ref_new(false)
       tree.moves_unlaid(fn() { took.v = view_pointer_now(tree, kind, x, y, button, mods, false) })
       took.v
     }
@@ -6592,7 +6592,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     }
     match view_down.v {
       Some((x0, y0, chain, events)) if open => {
-        let scrolls = mbt_compat::arr_filter(chain, fn(e) { tree.claims_scroll(e.0) })
+        let scrolls = collections::arr_filter(chain, fn(e) { tree.claims_scroll(e.0) })
         if scrolls.length() > 0 {
           view_down.v = Some((x0, y0, scrolls, events))
           view_down2.v = Some((x, y, [(at, x, y)]))
@@ -6616,7 +6616,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       Some((_, _, chain, events)) if chain.length() > 0 => {
         events.push((at, x, y))
         if events.length() > view_down_most {
-          mbt_compat::arr_remove(events, 0) |> ignore
+          collections::arr_remove(events, 0) |> ignore
         }
       }
       _ => ()
@@ -6627,7 +6627,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       (Some((_, _, chain, _)), Some((_, _, events2))) if chain.length() > 0 => {
         events2.push((at, x, y))
         if events2.length() > view_down_most {
-          mbt_compat::arr_remove(events2, 0) |> ignore
+          collections::arr_remove(events2, 0) |> ignore
         }
       }
       _ => ()
@@ -6658,7 +6658,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       (Some((_, _, chain, _)), Some((_, _, evs))) if chain.length() > 0 => {
         evs.push((at, x, y))
         if evs.length() > view_down_most {
-          mbt_compat::arr_remove(evs, 0) |> ignore
+          collections::arr_remove(evs, 0) |> ignore
         }
       }
       _ => ()
@@ -6670,7 +6670,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
   }
   // (a tap of the tree's, as what took it says it was one: a node's press run, a gesture's tap, a press on nothing let go
   // where it went down; told the tree once that is done, after what it landed on: Tree::tapped)
-  let tapped = mbt_compat::ref_new(false)
+  let tapped = signals::ref_new(false)
   // (where a press goes down, in a document or not: what ⌘A picks whole, tree_select_all_target; a document picked
   // whole kept through the secondary button's, its menu over it as over words dragged over, let go of by the
   // primary's as they are: Ctx::select_press)
@@ -7199,12 +7199,12 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
     }
     let name = "old island \{old_made.v}"
     old_made.v = old_made.v + 1
-    let room : mbt_compat::Ref[(Double, Double)] = mbt_compat::ref_new((0.0, 0.0))
+    let room : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
     let id = n.id()
     // (a scope of the node's: all it makes as it is built and laid out is owned by it, stopped as the node goes)
-    let owner : mbt_compat::Ref[Option[signals::ReactiveNode]] = mbt_compat::ref_new(None)
+    let owner : signals::Ref[Option[signals::ReactiveNode]] = signals::ref_new(None)
     signals::effect_scope(fn() { owner.v = signals::active_sub() }) |> ignore
-    let watch : mbt_compat::Ref[Option[signals::Watch]] = mbt_compat::ref_new(None)
+    let watch : signals::Ref[Option[signals::Watch]] = signals::ref_new(None)
     owned_by(owner.v, fn() {
       watch.v = Some(
         signals::watch(fn() {
@@ -7251,7 +7251,7 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
       // reads as Ctx::height), never for the height it is given, its own)
       made: made_island(name, fn() { (if natural { "\{room.v.0.to_string()}x~\{room.v.1.to_string()} " } else { "\{room.v.0.to_string()}x\{room.v.1.to_string()} " }) + key() }, held_build, flows=natural),
       owner: owner.v,
-      watch: mbt_compat::opt_unwrap(watch.v),
+      watch: collections::opt_unwrap(watch.v),
       part: -1,
       room: room,
       natural: natural_h,
@@ -7266,11 +7266,11 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
     n.owns(fn() {
       match arr_search_by(old_islands, fn(o) { o.id == id }) {
         Some(i) => {
-          let o = mbt_compat::arr_remove(old_islands, i)
+          let o = collections::arr_remove(old_islands, i)
           old_presses_gone(o.id)
           // (what is made once of it among the old frame's let go; what it made, followed and kept went with its
           // scope, as its node did)
-          let keys = mbt_compat::ordered_map_iter_lazy(made_roots).filter(fn(e) { physical_equal(e.1, o.made) }).map(fn(e) { e.0 }).collect()
+          let keys = collections::ordered_map_iter_lazy(made_roots).filter(fn(e) { physical_equal(e.1, o.made) }).map(fn(e) { e.0 }).collect()
           for k in keys {
             made_roots.remove(k)
           }
@@ -7355,12 +7355,12 @@ fn old_root_hit(c : Ctx, x : Double, y : Double, pressed? : Bool) -> Bool {
 ///|
 /// What a press at (x, y) passes over of the old frame's targets (Ctx's `passes`): where what takes it of the window's
 /// tree is a top row (Tree::target_at's TopRow), each old view's under it too, as none of them takes it there.
-fn old_under_top_row(c : Ctx, x : Double, y : Double) -> mbt_compat::OrderedMap[Int, Bool] {
+fn old_under_top_row(c : Ctx, x : Double, y : Double) -> collections::OrderedMap[Int, Bool] {
   guard view_app.v is Some(tree) else { return c.passes }
   guard signals::untracked(fn() { tree.target_at(x, y) }) is .TopRow(_) else { return c.passes }
   guard !old_hits.is_empty() else { return c.passes }
-  let passes : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
-  { let __mbt_mit_5389 = mbt_compat::ordered_map_iter_lazy(c.passes); while true { match (__mbt_mit_5389.next)() { Some((id, on)) => {
+  let passes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  { let __mbt_mit_5389 = collections::ordered_map_iter_lazy(c.passes); while true { match (__mbt_mit_5389.next)() { Some((id, on)) => {
     passes.set(id, on)
   }, None => break } } }
   for h in old_hits {
@@ -7560,8 +7560,8 @@ fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : B
   let start = if recording || journaled { work_now() } else { 0.0 }
   let c0 = if journaled { work_thread_cpu() } else { -1.0 }
   let tree = if recording { view_app.v } else { None }
-  let before = mbt_compat::opt_map(tree, fn(t) { t.work() })
-  let alive = mbt_compat::opt_map(tree, fn(t) { t.alive() }).unwrap_or(0)
+  let before = collections::opt_map(tree, fn(t) { t.work() })
+  let alive = collections::opt_map(tree, fn(t) { t.alive() }).unwrap_or(0)
   let memory = if recording { h_mem_mb() } else { -1.0 }
   let in_frame = frame_running.v
   event_depth.v += 1
@@ -7681,7 +7681,7 @@ pub fn old_views_look(c : Ctx, look : Look) -> Bool {
   if old_whole.v || old_boxes.is_empty() {
     return false
   }
-  { let __mbt_mit_5712 = mbt_compat::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_5712.next)() { Some((_, i)) => {
+  { let __mbt_mit_5712 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_5712.next)() { Some((_, i)) => {
     c.look(i, look)
   }, None => break } } }
   true
@@ -7901,7 +7901,7 @@ fn Ctx::with_old_drawn[T](self : Ctx, f : () -> T) -> T {
   }
   let count = self.count
   let moved_back : Array[(Int, Double, Double, Double, Double, Double, Option[FixedArray[Double]], Double, Double, Double, Double)] = []
-  { let __mbt_mit_5927 = mbt_compat::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_5927.next)() { Some((id, b)) => {
+  { let __mbt_mit_5927 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_5927.next)() { Some((id, b)) => {
     if b >= count {
       continue
     }
@@ -7923,7 +7923,7 @@ fn Ctx::with_old_drawn[T](self : Ctx, f : () -> T) -> T {
       o.fw = o.fw * s
       o.fh = o.fh * s
       o.radius = o.radius * s
-      o.radii = mbt_compat::opt_map(o.radii, fn(r) { mbt_compat::fixed_array_makei(r.length(), fn(k) { r[k] * s }) })
+      o.radii = collections::opt_map(o.radii, fn(r) { collections::fixed_array_makei(r.length(), fn(k) { r[k] * s }) })
       o.tx = o.tx * s
       o.ty = o.ty * s
       o.border_w = o.border_w * s
@@ -7964,7 +7964,7 @@ fn old_bar_takes(c : Ctx, id : Int) -> Bool {
   while k >= 0 && c.bars[k].id != id {
     k = k - 1
   }
-  match mbt_compat::arr_iter(old_hits).find_first(fn(h) { k >= h.bars_from && k < h.bars_to }) {
+  match collections::arr_iter(old_hits).find_first(fn(h) { k >= h.bars_from && k < h.bars_to }) {
     Some(h) => old_hits_moved(c, h, view_app.v).2
     None => true
   }
@@ -8048,13 +8048,13 @@ pub fn old_takes_none(v : view::View) -> view::View {
 ///|
 /// The old view that is the whole window (old_whole), where it is placed.
 fn old_whole_island() -> Option[view::NodeId] {
-  mbt_compat::opt_map(arr_find_first(old_islands, fn(o) { arr_any(old_placed, fn(p) { p.0 == o.id }) }), fn(o) { o.id })
+  collections::opt_map(arr_find_first(old_islands, fn(o) { arr_any(old_placed, fn(p) { p.0 == o.id }) }), fn(o) { o.id })
 }
 
 ///|
 /// What may take input changed in the window's tree (Tree::on_modals: a modal layer, a node let go, leaving, said to
 /// take no press): what an old view that may take input no more holds let go of then, at that cause (view_captures_off).
-let modal_parked_field : mbt_compat::Ref[Option[(view::NodeId, Bool)]] = mbt_compat::ref_new(Option::None)
+let modal_parked_field : signals::Ref[Option[(view::NodeId, Bool)]] = signals::ref_new(Option::None)
 
 fn view_modals_told() -> Unit {
   view_captures_off(view_moment(), fn(owner) { !old_owner_open(owner) }, back_gone=fn(owner) { !held_back_open(owner) })
@@ -8187,12 +8187,12 @@ fn old_input_brought() -> Unit {
 /// for a list's bar (drawn over all of it as the frame ends), the one its list is in; none for what the old frame put
 /// over all of it at its root (its overlays).
 fn old_hit_owner(k : Int) -> Option[view::NodeId] {
-  match mbt_compat::arr_iter(old_hits).find_first(fn(h) { k >= h.from && k < h.to }) {
+  match collections::arr_iter(old_hits).find_first(fn(h) { k >= h.from && k < h.to }) {
     Some(h) => Some(h.id)
     None => {
       let c = g()
       let id = c.hit_ids[k]
-      match mbt_compat::arr_iter(c.bars).find_first(fn(b) { b.thumb == id }) {
+      match collections::arr_iter(c.bars).find_first(fn(b) { b.thumb == id }) {
         Some(b) => c.island_of_id(b.id)
         None => Option::None
       }
@@ -8364,7 +8364,7 @@ fn view_key_facts(c : Ctx, focus : Int) -> Array[String] {
 /// Ctx::focus_keeps; a layer of the old frame's open over all of it that takes the keys: a modal one, a menu, a
 /// dialog, one the focus is in, one Escape dismisses), theirs; else asked of the tree's
 /// nodes that take keys, at its moment (Tree::key_at). True where one of those took it.
-let in_on_key : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let in_on_key : signals::Ref[Bool] = signals::ref_new(false)
 
 fn view_key(code : Int, mods : Int) -> Bool {
   if !in_on_key.v {
@@ -8880,7 +8880,7 @@ fn back_owner_open(owner : Option[view::NodeId]) -> Bool {
 /// what the old views said, as a frame says it (frame_paint); what of the window's tree takes it, or may take input, as
 /// the change doing it is committed (view_modals_told: a node that takes back made, let go, leaving, said to take no
 /// press, a modal layer).
-let back_sync_pending : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let back_sync_pending : signals::Ref[Bool] = signals::ref_new(false)
 
 fn Ctx::back_told_host(self : Ctx) -> Unit {
   let takes = self.back_held is Some(_) || self.back_open(brought=false)
@@ -8909,7 +8909,7 @@ fn inst_middle(inst : FixedArray[Double]) -> (Double, Double) {
   if n == 0 {
     return (0.0, 0.0)
   }
-  let (x0, y0, x1, y1) = (mbt_compat::ref_new(1.0e30), mbt_compat::ref_new(1.0e30), mbt_compat::ref_new(-1.0e30), mbt_compat::ref_new(-1.0e30))
+  let (x0, y0, x1, y1) = (signals::ref_new(1.0e30), signals::ref_new(1.0e30), signals::ref_new(-1.0e30), signals::ref_new(-1.0e30))
   for k in 0..<n {
     let b = k * inst_size
     x0.v = dmin(x0.v, inst[b])
@@ -8926,7 +8926,7 @@ fn inst_range_middle(inst : FixedArray[Double], from : Int, upto : Int) -> (Doub
   if upto <= from {
     return (0.0, 0.0)
   }
-  let (x0, y0, x1, y1) = (mbt_compat::ref_new(1.0e30), mbt_compat::ref_new(1.0e30), mbt_compat::ref_new(-1.0e30), mbt_compat::ref_new(-1.0e30))
+  let (x0, y0, x1, y1) = (signals::ref_new(1.0e30), signals::ref_new(1.0e30), signals::ref_new(-1.0e30), signals::ref_new(-1.0e30))
   for k in from..<upto {
     let b = k * inst_size
     x0.v = dmin(x0.v, inst[b])
@@ -8978,7 +8978,7 @@ fn view_picture_shapes(id : view::NodeId, own : Array[paint::Shape], p : pixels:
   match was {
     Option::Some(v) if physical_equal(v.cut, cut) && physical_equal(v.own, own) => v.shapes
     _ => {
-      let shapes = if own.is_empty() { cut } else { mbt_compat::arr_concat(own, cut) }
+      let shapes = if own.is_empty() { cut } else { collections::arr_concat(own, cut) }
       view_pictures.put(id, ViewPicture::{ of: p, w: w, scale: scale, cut: cut, own: own, shapes: shapes })
       shapes
     }
@@ -8988,7 +8988,7 @@ fn view_picture_shapes(id : view::NodeId, own : Array[paint::Shape], p : pixels:
 ///|
 /// How wide and high shape `s` is, by its outlines' points (its stroke's half width round them): what it is as a whole.
 fn shape_extent(s : paint::Shape) -> (Double, Double) {
-  let (x0, y0, x1, y1) = (mbt_compat::ref_new(1.0e30), mbt_compat::ref_new(1.0e30), mbt_compat::ref_new(-1.0e30), mbt_compat::ref_new(-1.0e30))
+  let (x0, y0, x1, y1) = (signals::ref_new(1.0e30), signals::ref_new(1.0e30), signals::ref_new(-1.0e30), signals::ref_new(-1.0e30))
   for o in s.outlines {
     let pts = o.0
     for i in 0..<(pts.length() / 2) {
@@ -9326,7 +9326,7 @@ fn tree_said_action(id : Int, action : view::Action) -> Bool {
 fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
   let (old, nodes_of) = self.semantics_old()
   // (each old widget's old view: its box's node, -1 the whole window, -2 what is over all of it at its root)
-  let owner = mbt_compat::arr_map(nodes_of, fn(i) { self.said_owner(i) })
+  let owner = collections::arr_map(nodes_of, fn(i) { self.said_owner(i) })
   let out : Array[SemNode] = []
   let moved = Array::make(old.length(), -1)
   let said = tree.said_order()
@@ -9349,7 +9349,7 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
     moved[k] = out.length() - 1
   }
   // (those let go read out no more: their ids nobody's)
-  let gone = mbt_compat::arr_filter(tree_said_of.keys(), fn(id) { !tree.lives(id) })
+  let gone = collections::arr_filter(tree_said_of.keys(), fn(id) { !tree.lives(id) })
   for id in gone {
     match tree_said_of.get(id) {
       Option::Some(k) => tree_said_ids.remove(k)
@@ -9360,7 +9360,7 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
   // (what the old frame put over all of it at its root: as it is drawn, after the tree, each at its place in the window's
   // stack of layers among what of the tree is in it (Ctx::old_layer_stack, View::stacked); hidden under a modal layer of
   // the tree's over it, as the tree is under the old frame's modal one over it: Tree::modal_stack, Ctx::old_modal_stack)
-  let layer_of = mbt_compat::arr_map(nodes_of, fn(i) {
+  let layer_of = collections::arr_map(nodes_of, fn(i) {
     let mut r = i
     while r >= 0 && r < self.count && self.nodes[r].parent > 0 {
       r = self.nodes[r].parent
@@ -9418,11 +9418,11 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
           for a in s.actions {
             actions.push(a)
           }
-          if tree.presses_do(sn.id) && !mbt_compat::arr_iter(actions).any(fn(a) { a is .Activate }) {
+          if tree.presses_do(sn.id) && !collections::arr_iter(actions).any(fn(a) { a is .Activate }) {
             actions.push(.Activate)
           }
         }
-        if tree.can_focus(sn.id) && !mbt_compat::arr_iter(actions).any(fn(a) { a is view::Action::Focus }) {
+        if tree.can_focus(sn.id) && !collections::arr_iter(actions).any(fn(a) { a is view::Action::Focus }) {
           actions.push(view::Action::Focus)
         }
         let is_hidden = !sn.allowed || sn.hidden || stack <= old_modal
@@ -9470,7 +9470,7 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
 fn Ctx::said_owner(self : Ctx, i : Int) -> Int {
   let mut j = i
   while j >= 0 {
-    { let __mbt_mit_7333 = mbt_compat::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_7333.next)() { Some((id, b)) => {
+    { let __mbt_mit_7333 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_7333.next)() { Some((id, b)) => {
       if b == j {
         return id.at
       }
@@ -9498,7 +9498,7 @@ fn old_said_allowed(c : Ctx, id : Int) -> Bool {
     Option::None => return true
   }
   // (what said it of its node, else the node it is: a box taking presses read out by its id)
-  let node = match mbt_compat::arr_iter(c.sems).find_first(fn(s) { s.id == id }) {
+  let node = match collections::arr_iter(c.sems).find_first(fn(s) { s.id == id }) {
     Some(s) => s.node
     None => {
       let mut found = -1
@@ -9524,7 +9524,7 @@ fn old_said_allowed(c : Ctx, id : Int) -> Bool {
       return at >= tree.modal_stack() && at >= c.old_modal_stack()
     }
     -1 => tree.hosting()
-    at => mbt_compat::ordered_map_keys_iter(old_boxes).find_first(fn(k) { k.at == at })
+    at => collections::ordered_map_keys_iter(old_boxes).find_first(fn(k) { k.at == at })
   }
   match host {
     Some(h) => tree.acts_on(h)
@@ -9567,7 +9567,7 @@ fn Ctx::focus_spliced(self : Ctx) -> Array[Focusable] {
   let out : Array[Focusable] = []
   // (what the old frame put over all of it at its root: after the tree, each at its place in the window's stack of
   // layers among what of the tree is in it: Ctx::layer_stack, View::stacked)
-  let layer_stacks : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let layer_stacks : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for l in self.last_layers {
     layer_stacks.set(l.id, self.layer_stack(l))
   }
@@ -9868,7 +9868,7 @@ struct LayerFocus {
 /// The layer of layer_focus_open that holds what Ctx's focus names `id` (a node of tree `t`'s), if one does.
 fn layer_focus_holding(t : view::Tree, id : Int) -> Option[view::NodeId] {
   guard focus_node_of(id) is Some(n) else { return Option::None }
-  mbt_compat::opt_map(arr_find_first(layer_focus_open, fn(l) { t.holds(l.layer, n) }), fn(l) { l.layer })
+  collections::opt_map(arr_find_first(layer_focus_open, fn(l) { t.holds(l.layer, n) }), fn(l) { l.layer })
 }
 
 ///|
@@ -9888,7 +9888,7 @@ fn tree_focus_kept_for(node : view::NodeId, id : Int) -> Bool {
     return false
   }
   // (the layer just over it: the lowest open that does not hold it, over the one that does, if one does)
-  let under = mbt_compat::opt_map(arr_find_first(layer_focus_open, fn(l) { t.holds(l.layer, node) }), fn(l) { l.layer })
+  let under = collections::opt_map(arr_find_first(layer_focus_open, fn(l) { t.holds(l.layer, node) }), fn(l) { l.layer })
   match arr_search_by(layer_focus_open, fn(l) { !t.holds(l.layer, node) && l.back_in == under }) {
     Some(i) => {
       // (asked as the frame it opened in builds it: what it gives back; asked after: what had it as it opened kept)
@@ -10012,7 +10012,7 @@ fn Ctx::ime_held_by_sheet(self : Ctx, focus : Int) -> Bool {
   }
   match view_app.v {
     Some(tree) =>
-    { { let __mbt_mit_7859 = mbt_compat::ordered_map_iter_lazy(leaving_ime_nodes); while true { match (__mbt_mit_7859.next)() { Some((id, entry)) => {
+    { { let __mbt_mit_7859 = collections::ordered_map_iter_lazy(leaving_ime_nodes); while true { match (__mbt_mit_7859.next)() { Some((id, entry)) => {
       let (v, active) = entry
       if v.alive() && signals::untracked(fn() { v.leaving() && active() }) {
         let v_stack = signals::untracked(fn() { tree.stack_of(id) })
@@ -10064,17 +10064,17 @@ fn Ctx::old_return_active(self : Ctx, id : Int) -> Bool {
   self.layer_gen.contains(id) &&
   !self.layer_retired_now(id) &&
   !self.layers_gone.contains(id) &&
-  !mbt_compat::arr_iter(self.layers).any(fn(x) { x.id == id && x.inert }) &&
+  !collections::arr_iter(self.layers).any(fn(x) { x.id == id && x.inert }) &&
   self.layer_return.get(id).unwrap_or(0) != 0
 }
 
 ///|
 /// Topmost open old-frame layer that would return focus when closed while `self.focus == 0` (`Ctx::layers_focus`).
 fn Ctx::top_old_return_layer(self : Ctx) -> Int {
-  match mbt_compat::arr_last(mbt_compat::arr_filter(self.layers, fn(l) { !l.inert && !mbt_compat::arr_iter(self.last_layers).any(fn(x) { x.id == l.id }) && self.old_return_active(l.id) })) {
+  match collections::arr_last(collections::arr_filter(self.layers, fn(l) { !l.inert && !collections::arr_iter(self.last_layers).any(fn(x) { x.id == l.id }) && self.old_return_active(l.id) })) {
     Option::Some(l) => l.id
     Option::None =>
-    match mbt_compat::arr_last(mbt_compat::arr_filter(self.last_layers, fn(l) { !l.inert && self.old_return_active(l.id) })) {
+    match collections::arr_last(collections::arr_filter(self.last_layers, fn(l) { !l.inert && self.old_return_active(l.id) })) {
       Option::Some(l) => l.id
       Option::None => 0
     }
@@ -10096,7 +10096,7 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
       self.id_old_layer(cur)
     } else {
       let top = self.top_old_return_layer()
-      match (top, view_app.v, mbt_compat::arr_last(layer_focus_open)) {
+      match (top, view_app.v, collections::arr_last(layer_focus_open)) {
         (id, Some(t), Some(tl)) if id != 0 => {
           let ts = signals::untracked(fn() { t.stack_of(tl.layer) })
           if ts > self.last_stacks.get(id).unwrap_or(-1) { 0 } else { id }
@@ -10114,9 +10114,9 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
           next = Some(back)
           break
         }
-        at = match mbt_compat::arr_iter(self.layers).find_first(fn(x) { x.id == at }) {
+        at = match collections::arr_iter(self.layers).find_first(fn(x) { x.id == at }) {
           Some(x) => x.parent
-          None => mbt_compat::opt_map_or(self.last_layer(at), 0, fn(x) { x.parent })
+          None => collections::opt_map_or(self.last_layer(at), 0, fn(x) { x.parent })
         }
       }
     }
@@ -10161,10 +10161,10 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
               match editor_node_of(self, cur) {
                 Some(nd) => Some(nd)
                 Option::None =>
-                match mbt_compat::arr_iter(self.focusables).find_first(fn(f) { f.id == cur }) {
+                match collections::arr_iter(self.focusables).find_first(fn(f) { f.id == cur }) {
                   Some(__mbt_sp_193) if (match __mbt_sp_193.island { Some(isl) => true, _ => false }) => match __mbt_sp_193.island { Some(isl) => Some(isl), _ => panic("unreachable") }
                   _ =>
-                  match mbt_compat::arr_iter(self.last_focusables).find_first(fn(f) { f.id == cur }) {
+                  match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == cur }) {
                     Some(__mbt_sp_194) if (match __mbt_sp_194.island { Some(isl) => true, _ => false }) => match __mbt_sp_194.island { Some(isl) => Some(isl), _ => panic("unreachable") }
                     _ => None
                   }
@@ -10219,7 +10219,7 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
 fn layer_opener_back(t : view::Tree, opener : Option[view::Opener]) -> Option[(Int, Option[view::NodeId])] {
   let k = match opener {
     Some(view::Opener::ByNode(n)) if t.focus_back_takes(n) => tree_said_id(n)
-    Some(view::Opener::ByOld(k)) if mbt_compat::arr_iter(g().last_focusables).any(fn(f) { f.id == k }) => k
+    Some(view::Opener::ByOld(k)) if collections::arr_iter(g().last_focusables).any(fn(f) { f.id == k }) => k
     _ => return Option::None
   }
   Some((k, layer_focus_holding(t, k)))
@@ -10229,7 +10229,7 @@ fn layer_opener_back(t : view::Tree, opener : Option[view::Opener]) -> Option[(I
 /// The layer of layer_focus_open that holds what opened a layer (`opener`, View::opened_by), as it opens.
 fn layer_opener_in(t : view::Tree, opener : Option[view::Opener]) -> Option[view::NodeId] {
   match opener {
-    Some(view::Opener::ByNode(n)) => mbt_compat::opt_map(arr_find_first(layer_focus_open, fn(l) { t.holds(l.layer, n) }), fn(l) { l.layer })
+    Some(view::Opener::ByNode(n)) => collections::opt_map(arr_find_first(layer_focus_open, fn(l) { t.holds(l.layer, n) }), fn(l) { l.layer })
     Some(view::Opener::ByOld(k)) => layer_focus_holding(t, k)
     Option::None => Option::None
   }
@@ -10256,7 +10256,7 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     }
     Option::None => ()
   }
-  let going = mbt_compat::arr_filter(layer_focus_open, fn(l) { gone.contains(l.layer) })
+  let going = collections::arr_filter(layer_focus_open, fn(l) { gone.contains(l.layer) })
   // (what opened each, where it still takes the focus: given it back in the place of what had it as it opened, and
   // what it is in given back through as what that had is: View::opened_by)
   for l in going {
@@ -10288,7 +10288,7 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   }
   let back = match focused_in {
     Some(l) => Some(l.back)
-    Option::None if c.focus == 0 => mbt_compat::opt_map(mbt_compat::arr_last(going), fn(l) { l.back })
+    Option::None if c.focus == 0 => collections::opt_map(collections::arr_last(going), fn(l) { l.back })
     Option::None => None
   }
   // (given back only to what takes input as it is given it: not to a stop of an old view put away in the same change,
@@ -10324,8 +10324,8 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     }
     _ => false
   }
-  let back = if waits { None } else { mbt_compat::opt_filter(back, fn(b) { back_takes_input(t, b) }) }
-  let left = mbt_compat::arr_filter(layer_focus_open, fn(l) { !gone.contains(l.layer) })
+  let back = if waits { None } else { collections::opt_filter(back, fn(b) { back_takes_input(t, b) }) }
+  let left = collections::arr_filter(layer_focus_open, fn(l) { !gone.contains(l.layer) })
   layer_focus_open.clear()
   layer_focus_open.extend(left)
   match back {
@@ -10420,7 +10420,7 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   }
   // (the topmost opened a modal layer giving the focus nothing: what under it has the focus gives it up to it, as an
   // old modal layer's ground takes it, Ctx::focus_taken_under: the one rule)
-  match mbt_compat::arr_last(opened) {
+  match collections::arr_last(opened) {
     Some((layer, None)) if t.takes_focus_under(layer) => {
       let inside = match focus_node_of(c.focus) {
         Some(n) => t.holds(layer, n)
@@ -10549,7 +10549,7 @@ fn view_cursor_tell() -> Unit {
 /// modal layer over it): else `v`'s. Let go with `v`.
 pub fn yield_thumbs(v : view::View, island? : view::View) -> Unit {
   let me = v.id()
-  thumbs_yielded.set(me.at, (me, mbt_compat::opt_map(island, fn(i) { i.id() })))
+  thumbs_yielded.set(me.at, (me, collections::opt_map(island, fn(i) { i.id() })))
   v.owns(fn() {
     match thumbs_yielded.get(me.at) {
       Some((who, _)) if who == me => thumbs_yielded.remove(me.at)
@@ -10582,7 +10582,7 @@ fn view_retarget(tree : view::Tree, picked : view::Target, found : Array[view::T
   }
   guard island is Some(island) && found.contains(view::Target::Hosted(island)) else { return picked }
   match old_taker_at(tree, island, x, y) {
-    Some(token) if token % 2 == 0 && mbt_compat::arr_iter(g().bars).any(fn(b) { b.thumb == token / 2 }) => .Hosted(island)
+    Some(token) if token % 2 == 0 && collections::arr_iter(g().bars).any(fn(b) { b.thumb == token / 2 }) => .Hosted(island)
     _ => picked
   }
 }
@@ -10607,10 +10607,10 @@ fn yields_published(c : Ctx) -> Unit {
   if thumbs_yielded.is_empty() && yields_seen.v.is_empty() {
     return
   }
-  let islands = mbt_compat::arr_filter_map(thumbs_yielded.values(), fn(e) { e.1 })
+  let islands = collections::arr_filter_map(thumbs_yielded.values(), fn(e) { e.1 })
   let now = []
   for k, id in c.hit_ids {
-    guard mbt_compat::arr_iter(c.bars).any(fn(b) { b.thumb == id }) else { continue }
+    guard collections::arr_iter(c.bars).any(fn(b) { b.thumb == id }) else { continue }
     match old_hit_owner(k) {
       Some(o) if islands.contains(o) => {
         let r = k * 4
@@ -10731,7 +10731,7 @@ fn Ctx::old_layer_stack(self : Ctx, root : Int, ch : Int) -> Int {
 /// Where the old frame's layer hit target `k` is in is in the window's stack of layers (layer_hits): -1 where it is in
 /// none of them (an old view's own).
 fn old_hit_stack(k : Int) -> Int {
-  match mbt_compat::arr_iter(layer_hits).find_first(fn(h) { k >= h.0 && k < h.1 }) {
+  match collections::arr_iter(layer_hits).find_first(fn(h) { k >= h.0 && k < h.1 }) {
     Some(h) => h.2
     None => -1
   }
@@ -10885,7 +10885,7 @@ fn view_layers_first(c : Ctx) -> Unit {
     let takes = t.opens_first_takes(l.layer)
     let said_so = fn(id : view::NodeId) {
       match takes {
-        Some(f) => mbt_compat::opt_map(t.said_of(id), f).unwrap_or(false)
+        Some(f) => collections::opt_map(t.said_of(id), f).unwrap_or(false)
         Option::None => true
       }
     }
@@ -10920,7 +10920,7 @@ fn tree_layer_focused(c : Ctx, t : view::Tree, layer : view::NodeId) -> Bool {
   match focus_node_of(c.focus) {
     Some(n) => n == layer || t.holds(layer, n)
     Option::None =>
-    match mbt_compat::arr_iter(c.focusables).find_first(fn(f) { f.id == c.focus }) {
+    match collections::arr_iter(c.focusables).find_first(fn(f) { f.id == c.focus }) {
       Some(__mbt_sp_196) if (match __mbt_sp_196.island { Some(isl) => true, _ => false }) => match __mbt_sp_196.island { Some(isl) => t.holds(layer, isl), _ => panic("unreachable") }
       _ => false
     }
@@ -11030,7 +11030,7 @@ fn TreeMoves::as_moving(self : TreeMoves) -> Moving {
 /// Whether a column of the window's tree glides on by itself at `t` (a fling, a wheel's notches easing in, what shows
 /// past an end going back): drawn at every frame however slowly it goes (frame_pace.pion).
 fn tree_gliding(t : Double) -> Bool {
-  mbt_compat::arr_any(tree_glide_movers
+  collections::arr_any(tree_glide_movers
     .values(), fn(g) {
       match signals::untracked(g.1) {
         Some(end) => end > t
@@ -11047,7 +11047,7 @@ fn tree_glides_end() -> Option[Double] {
   let mut most : Option[Double] = Option::None
   for g in tree_glide_movers.values() {
     match signals::untracked(g.1) {
-      Some(end) if most is Option::None || end > mbt_compat::opt_unwrap(most) => most = Some(end)
+      Some(end) if most is Option::None || end > collections::opt_unwrap(most) => most = Some(end)
       _ => ()
     }
   }

@@ -1,5 +1,7 @@
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 
 // The system's settings the app is drawn by, kept with its frames as its input is (MBUI_DRAW_LOG=1, a Tester's tape):
 // motion reduced, transparency reduced, the system dark, the window's buttons in the app's top row; and whether the host
@@ -30,7 +32,7 @@ fn env_at_frame() -> Unit {
   if !taping() {
     return
   }
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("motion", mbt_compat::MbtJson::number(if reduced_motion() { 1.0 } else { 0.0 })), ("glass", mbt_compat::MbtJson::number(if h_glass_solid() { 1.0 } else { 0.0 })), ("dark", mbt_compat::MbtJson::number(if system_dark() { 1.0 } else { 0.0 })), ("inset", mbt_compat::MbtJson::number(if window_inset() { 1.0 } else { 0.0 })), ("audio", mbt_compat::MbtJson::number(if stream_audio_here() { 1.0 } else { 0.0 })), ("h264", mbt_compat::MbtJson::number(if h_h264_here() { 1.0 } else { 0.0 })), ("feed", mbt_compat::MbtJson::number(if h_stream_feeds() { 1.0 } else { 0.0 })), ("layer", mbt_compat::MbtJson::number(
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("motion", codec::Json::number(if reduced_motion() { 1.0 } else { 0.0 })), ("glass", codec::Json::number(if h_glass_solid() { 1.0 } else { 0.0 })), ("dark", codec::Json::number(if system_dark() { 1.0 } else { 0.0 })), ("inset", codec::Json::number(if window_inset() { 1.0 } else { 0.0 })), ("audio", codec::Json::number(if stream_audio_here() { 1.0 } else { 0.0 })), ("h264", codec::Json::number(if h_h264_here() { 1.0 } else { 0.0 })), ("feed", codec::Json::number(if h_stream_feeds() { 1.0 } else { 0.0 })), ("layer", codec::Json::number(
     if !h_stream_layers() {
       0.0
     } else if h_stream_layers_tagged() {
@@ -38,26 +40,26 @@ fn env_at_frame() -> Unit {
     } else {
       2.0
     },
-  )), ("ime", mbt_compat::MbtJson::number(g().dev.ime_inset)), ("copy", mbt_compat::MbtJson::number(if copy_shown() { 1.0 } else { 0.0 }))])
+  )), ("ime", codec::Json::number(g().dev.ime_inset)), ("copy", codec::Json::number(if copy_shown() { 1.0 } else { 0.0 }))])
   // (said only where it does: a tape without it, not)
   if h265_here() {
-    m.set("h265", mbt_compat::MbtJson::number(1.0))
+    m.set("h265", codec::Json::number(1.0))
   }
   if h_increase_contrast() {
-    m.set("contrast", mbt_compat::MbtJson::number(1.0))
+    m.set("contrast", codec::Json::number(1.0))
   }
   if av1_here() {
-    m.set("av1", mbt_compat::MbtJson::number(1.0))
+    m.set("av1", codec::Json::number(1.0))
   }
   let fs = font_scale()
   if fs != 1.0 {
-    m.set("font", mbt_compat::MbtJson::number(fs))
+    m.set("font", codec::Json::number(fs))
   }
   let spaced = spaced_now()
   if spaced != hostapi::words_spaced_none {
-    m.set("spaced", mbt_compat::MbtJson::number(spaced.to_double()))
+    m.set("spaced", codec::Json::number(spaced.to_double()))
   }
-  let line = "ENV " + mbt_compat::MbtJson::object(m).stringify()
+  let line = "ENV " + codec::Json::object(m).stringify()
   if line != env_kept.v {
     env_kept.v = line
     tape_line(line)
@@ -84,7 +86,7 @@ fn env_at_frame() -> Unit {
 /// A trace kept from before these were recorded carries one written in for it with `"from":"replay"`: what its replay
 /// had always been drawn by (a phone's window at 2 device pixels a point, UTC, the settings off), not what its run's
 /// host gave, which nothing kept (the user's, 2026-11-10: recorded again, it is the run's).
-pub fn trace_settings(line : (mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn trace_settings(line : (collections::OrderedMap[String, codec::Json]) -> Unit) -> Unit {
   settings_tracer.v = Some(line)
   settings_kept.v = ""
 }
@@ -114,20 +116,20 @@ fn frame_begun_told(t : Double) -> Unit {
 ///|
 fn settings_at_frame(w : Double, h : Double, scale : Double) -> Unit {
   guard settings_tracer.v is Some(line) else { return }
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("w", mbt_compat::MbtJson::number(w)), ("h", mbt_compat::MbtJson::number(h)), ("scale", mbt_compat::MbtJson::number(scale)), ("platform", mbt_compat::MbtJson::number(platform().to_double())), ("pointing", mbt_compat::MbtJson::number(if native_pointing() is Pointing::Finger { 1.0 } else { 0.0 })), ("utc", mbt_compat::MbtJson::number(h_utc_offset_now().to_double())), ("motion", mbt_compat::MbtJson::number(if reduced_motion() { 1.0 } else { 0.0 })), ("glass", mbt_compat::MbtJson::number(if h_glass_solid() { 1.0 } else { 0.0 })), ("dark", mbt_compat::MbtJson::number(if system_dark() { 1.0 } else { 0.0 })), ("inset", mbt_compat::MbtJson::number(if window_inset() { 1.0 } else { 0.0 })), ("ime", mbt_compat::MbtJson::number(g().dev.ime_inset)), ("copy", mbt_compat::MbtJson::number(if copy_shown() { 1.0 } else { 0.0 })), ("font", mbt_compat::MbtJson::number(font_scale()))])
-  let said = mbt_compat::MbtJson::object(m).stringify()
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("w", codec::Json::number(w)), ("h", codec::Json::number(h)), ("scale", codec::Json::number(scale)), ("platform", codec::Json::number(platform().to_double())), ("pointing", codec::Json::number(if native_pointing() is Pointing::Finger { 1.0 } else { 0.0 })), ("utc", codec::Json::number(h_utc_offset_now().to_double())), ("motion", codec::Json::number(if reduced_motion() { 1.0 } else { 0.0 })), ("glass", codec::Json::number(if h_glass_solid() { 1.0 } else { 0.0 })), ("dark", codec::Json::number(if system_dark() { 1.0 } else { 0.0 })), ("inset", codec::Json::number(if window_inset() { 1.0 } else { 0.0 })), ("ime", codec::Json::number(g().dev.ime_inset)), ("copy", codec::Json::number(if copy_shown() { 1.0 } else { 0.0 })), ("font", codec::Json::number(font_scale()))])
+  let said = codec::Json::object(m).stringify()
   if said == settings_kept.v {
     return
   }
   settings_kept.v = said
-  line(({ let __mbt_pairs_138_8 : Array[(String, mbt_compat::MbtJson)] = [("settings", mbt_compat::MbtJson::object(m))]; mbt_compat::ordered_map_from_array(__mbt_pairs_138_8) }))
+  line(({ let __mbt_pairs_138_8 : Array[(String, codec::Json)] = [("settings", codec::Json::object(m))]; collections::ordered_map_from_array(__mbt_pairs_138_8) }))
 }
 
 ///|
 /// One ENV line set again on the fake host (Tester::replay_frames).
 fn replay_env(f : FakeHost, line : String) -> Unit {
-  guard mbt_compat::str_find(line, "ENV ") is Some(i) else { return }
-  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=i + 4)) { Ok(v) => v, Err(_) => return }
+  guard utf16::find(line, "ENV ") is Some(i) else { return }
+  let j = match codec::parse_json(utf16::exact_view(line, start=i + 4)) { Ok(v) => v, Err(_) => return }
   guard j is .Object(m) else { return }
   let on = fn(k : String, was : Bool) -> Bool {
     match m.get(k) {
@@ -177,14 +179,14 @@ fn replay_env(f : FakeHost, line : String) -> Unit {
 fn env_before_frames(f : FakeHost, run : String) -> Unit {
   for v in run.split("\n") {
     let line = v
-    if mbt_compat::str_find(line, "DRAWHASH ") is Some(_) {
+    if utf16::find(line, "DRAWHASH ") is Some(_) {
       return
     }
-    if mbt_compat::str_find(line, "ENV ") is Some(_) {
+    if utf16::find(line, "ENV ") is Some(_) {
       replay_env(f, line)
     }
-    match mbt_compat::str_find(line, "VIEWSAID ") {
-      Some(i) => ignore(fake_view_said(f, mbt_compat::str_exact_view(line, start=i + 9)))
+    match utf16::find(line, "VIEWSAID ") {
+      Some(i) => ignore(fake_view_said(f, utf16::exact_view(line, start=i + 9)))
       None => ()
     }
     // what came from outside before it (the system's bars round an edge-to-edge window): the first frame takes it
@@ -208,7 +210,7 @@ pub fn Tester::set_reduce_motion(self : Tester, on : Bool) -> Unit {
 /// that is not one. What the system is and how it is pointed at (`platform`, `pointing`) are the Tester's own from
 /// when it is made (Tester::new's: settings_of), and change in no run.
 pub fn Tester::settings_said(self : Tester, line : String) -> Bool {
-  let j = match mbt_compat::mbt_json_parse(line) { Ok(v) => v, Err(_) => return false }
+  let j = match codec::parse_json(line) { Ok(v) => v, Err(_) => return false }
   guard j is .Object(o) && o.get("settings") is Option::Some(.Object(m)) else { return false }
   let num = fn(k : String) -> Option[Double] {
     match m.get(k) {
@@ -256,7 +258,7 @@ pub fn Tester::settings_said(self : Tester, line : String) -> Bool {
 /// What a Tester is made by of a run's first `{"settings":{…}}` line (Tester::new's `w`, `h`, `scale`, `platform`,
 /// `native`, `dark`), or why it cannot be: a field it lacks, said by name. A run's own line, never a default in its
 /// place (src/sfreplay: Flow::start).
-pub fn settings_of(j : mbt_compat::MbtJson) -> Result[(Double, Double, Double, Int, Pointing, Bool), String] {
+pub fn settings_of(j : codec::Json) -> Result[(Double, Double, Double, Int, Pointing, Bool), String] {
   guard j is .Object(o) && o.get("settings") is Option::Some(.Object(m)) else { return Err("no {\"settings\":…}") }
   let need = fn(k : String) -> Result[Double, String] {
     match m.get(k) {

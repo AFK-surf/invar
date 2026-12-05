@@ -1,2 +1,0 @@
-/// Wasm linear memory cannot be returned to the host.
-pub fn runtime_trim() -> Unit {}

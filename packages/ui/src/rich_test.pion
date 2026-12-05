@@ -1,3 +1,5 @@
+import "collections"
+import "utf16"
 // Rich text runs over the fake host (Latin 5 px wide at size 10, CJK 10, lines round(1.42 x size) high): inline
 // capsules of many runs (a service link's mark, title, divider, dot and status on one ground), a link's trailing
 // mark of no text (its ↗), a mention's `@` held to its title, and ink_middle.
@@ -79,7 +81,7 @@ fn rk_rich(t : Tester, s : String) -> RichLayout {
 
 ///|
 fn rk_grounds(t : Tester, color : Int64) -> Array[(Double, Double, Double, Double, Int64)] {
-  mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.4 == color })
+  collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == color })
 }
 
 ///|
@@ -247,8 +249,8 @@ test "an RTL title inside a multi-run capsule keeps its padding on the visual ou
   let c_start = rl.run_c0[1]
   let c_end = rl.run_c1[2]
   // Collect clusters in visual order by x
-  let cs : Array[Int] = mbt_compat::arr_makei(c_end - c_start, fn(i) { c_start + i })
-  mbt_compat::arr_sort_by(cs, fn(a, b) { rl.xs[a].compare(rl.xs[b]) })
+  let cs : Array[Int] = collections::arr_makei(c_end - c_start, fn(i) { c_start + i })
+  collections::arr_sort_by(cs, fn(a, b) { rl.xs[a].compare(rl.xs[b]) })
   let v_first = cs[0]
   let v_last = cs[cs.length() - 1]
   // Visual leftmost has room (10.0) before its glyph; interior clusters have no pill room; visual rightmost has room after.
@@ -387,7 +389,7 @@ test "cut_rich drops dangling zero-length drawings at the cut offset before elli
   let t2 = rk_view_one_line(runs2, 55.0)
   let rl2 = rk_rich(t2, "Hello")
   rk_check(rl2.text == "Hello…", "cut to Hello…: \{rl2.text}")
-  rk_check(mbt_compat::arr_filter(rl2.drawings, fn(d) { d is Some(_) }).length() == 0, "no drawing left before the ellipsis")
+  rk_check(collections::arr_filter(rl2.drawings, fn(d) { d is Some(_) }).length() == 0, "no drawing left before the ellipsis")
 }
 
 ///|
@@ -434,8 +436,8 @@ test "a capsule wider than a whole line cuts its title with an ellipsis and keep
   rk_check(ells == 1, "one ellipsis: \{ells}")
   rk_check(head >= 1 && hidden >= 1, "head \{head}, cut \{hidden}")
   // every offset of its words where it was: copied and selected as written
-  rk_check(rl.len == mbt_compat::utf16_len("see Panelpanelpanel:8080"), "its text's length kept")
-  rk_check(rl.starts[tc1 - 1] == mbt_compat::utf16_len("see Panelpanel") + mbt_compat::utf16_len("pane"), "the title's last offset kept")
+  rk_check(rl.len == utf16::len("see Panelpanelpanel:8080"), "its text's length kept")
+  rk_check(rl.starts[tc1 - 1] == utf16::len("see Panelpanel") + utf16::len("pane"), "the title's last offset kept")
 }
 
 ///|
@@ -516,7 +518,7 @@ test "a right to left capsule with no status cut to its line: no cluster narrowe
       shown.push(c)
     }
   }
-  mbt_compat::arr_sort_by(shown, fn(a, b) { rl.xs[a].compare(rl.xs[b]) })
+  collections::arr_sort_by(shown, fn(a, b) { rl.xs[a].compare(rl.xs[b]) })
   for i in 1..<shown.length() {
     let (p, c) = (shown[i - 1], shown[i])
     rk_check(rl.xs[p] + rl.adv[p] <= rl.xs[c] + 0.01, "\{p} over \{c}")
@@ -553,7 +555,7 @@ test "max_lines over a capsule rich_lines cut: the capsule kept as it was cut, o
   let t = rk_view_one_line(rk_cat(rk_capsule("Panelpanelpanel", ":8080"), [text::plain(" and more words after it")]), 70.0)
   let (dots, letters, digits) = rk_drawn(t, "Panel", ell)
   rk_check(dots == 1, "one ellipsis drawn, the capsule's own: \{dots}")
-  rk_check(letters < mbt_compat::utf16_len("anelpanelpanel"), "the title not drawn whole: \{letters} letters")
+  rk_check(letters < utf16::len("anelpanelpanel"), "the title not drawn whole: \{letters} letters")
   rk_check(digits == 4, "its status kept: \{digits}")
   // (words before it on the line: cut before it, one ellipsis)
   let t2 = rk_view_one_line(
@@ -562,7 +564,7 @@ test "max_lines over a capsule rich_lines cut: the capsule kept as it was cut, o
   )
   let (dots2, letters2, _) = rk_drawn(t2, "see", ell)
   rk_check(dots2 == 1, "one ellipsis drawn: \{dots2}")
-  rk_check(letters2 < 3 + mbt_compat::utf16_len("anelpanelpanel"), "the title not drawn whole: \{letters2} letters")
+  rk_check(letters2 < 3 + utf16::len("anelpanelpanel"), "the title not drawn whole: \{letters2} letters")
 }
 
 ///|

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // The hand as what is built reads it (the way there's 3): what the pointer is over, what is
@@ -61,7 +61,7 @@ fn hand_arrive(c : Ctx) -> Unit {
   let p = c.press_seen
   hand.beyond.set(c.down && ((c.px - p.x).abs() > press_slop || (c.py - p.y).abs() > press_slop))
   hand.pointing.set(pointing())
-  hand.asked.set(mbt_compat::arr_map(c.asked_actions, fn(a) { a.0 }))
+  hand.asked.set(collections::arr_map(c.asked_actions, fn(a) { a.0 }))
   signals::end_batch()
 }
 

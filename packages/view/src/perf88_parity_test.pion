@@ -1,3 +1,4 @@
+import "signals"
 // Perf-88 parity tests for `packages/view`:
 // - `Tree::cycle_read` single-pass zero-alloc path prunes dead/stale readers and reports visibility accurately.
 // - `compact_live_marked_bounds` in-place compaction preserves exact `live && marked` order.
@@ -75,8 +76,8 @@ test "perf88: paint_map_sticky, paint_map_reveal, and node_paint_flags_fast matc
   let scroll = Scroll::new()
   let sticky_on = signals::signal(Some(0.0))
   let reveal_start = signals::signal(100.0)
-  let sticky_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let reveal_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let sticky_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let reveal_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root) {
     root.box(fn(col) {
       col.width(Is(Some(240.0))).height(Is(Some(200.0))) |> ignore
@@ -110,9 +111,9 @@ test "perf88: paint_map_sticky, paint_map_reveal, and node_paint_flags_fast matc
   scroll.put(80.0)
   tree.at(50.0)
   tree.laid_out(240.0)
-  let sticky_y = mbt_compat::ref_new(-1.0)
-  let reveal_a = mbt_compat::ref_new(-1.0)
-  let pflag_mismatches = mbt_compat::ref_new(0)
+  let sticky_y = signals::ref_new(-1.0)
+  let reveal_a = signals::ref_new(-1.0)
+  let pflag_mismatches = signals::ref_new(0)
   tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, y, a, _s, _ux, _uy) {
     if pflags != tree.paint_flags_of(c.id) {
       pflag_mismatches.v += 1

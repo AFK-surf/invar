@@ -1,6 +1,7 @@
 import "codec"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -138,7 +139,7 @@ pub impl Eq for Clipboard {
 /// A read of the clipboard under way (clipboard_read), waited on (an outside ticket) until it is taken.
 pub struct ClipboardRead {
   priv host : hostapi::ClipRead
-  priv taken : mbt_compat::Ref[Bool]
+  priv taken : signals::Ref[Bool]
 }
 
 ///|
@@ -168,8 +169,8 @@ struct FakeDevice {
   reads : Array[FakeClipRead]
   held : Array[Clipboard]
   natives : Array[FakeNative]
-  native_held : Array[(String, Result[mbt_compat::MbtJson, String])]
-  native_auto : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Result[mbt_compat::MbtJson, String]]
+  native_held : Array[(String, Result[codec::Json, String])]
+  native_auto : collections::OrderedMap[String, (codec::Json) -> Result[codec::Json, String]]
 }
 
 ///|
@@ -195,7 +196,7 @@ fn FakeDevice::new(copy_shown : Bool) -> FakeDevice {
     held: [],
     natives: [],
     native_held: [],
-    native_auto: mbt_compat::ordered_map_new(),
+    native_auto: collections::ordered_map_new(),
   }
 }
 
@@ -206,7 +207,7 @@ fn FakeDevice::new(copy_shown : Bool) -> FakeDevice {
 pub fn clipboard_read() -> Option[ClipboardRead] {
   match hostapi::clip_read() {
     Some(h) => {
-      let r : ClipboardRead = ClipboardRead::{ host: h, taken: mbt_compat::ref_new(false) }
+      let r : ClipboardRead = ClipboardRead::{ host: h, taken: signals::ref_new(false) }
       outside_start(outside_clip, r.outside_id(), "the clipboard read \{r.outside_id()}")
       Some(r)
     }
@@ -226,7 +227,7 @@ pub fn ClipboardRead::got(self : ClipboardRead) -> Option[Clipboard] {
   if self.taken.v || !answer_here(outside_clip, self.outside_id()) {
     return Option::None
   }
-  let got = mbt_compat::opt_map(self.host.got(), clipboard_of)
+  let got = collections::opt_map(self.host.got(), clipboard_of)
   if got is Some(c) {
     self.taken.v = true
     answer_taken(outside_clip, self.outside_id())
@@ -262,20 +263,20 @@ fn clip_said(c : Clipboard) -> Unit {
     ClipPicture::TooLarge => ("too_large", "")
     ClipPicture::Unreadable => ("unreadable", "")
   }
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::string(c.text)), ("picture", mbt_compat::MbtJson::string(kind)), ("png", mbt_compat::MbtJson::string(png))])
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("text", codec::Json::string(c.text)), ("picture", codec::Json::string(kind)), ("png", codec::Json::string(png))])
   if c.files.length() > 0 {
-    m.set("files", mbt_compat::MbtJson::array(
-      mbt_compat::arr_map(c.files, fn(f) { mbt_compat::MbtJson::object(({ let __mbt_pairs_250_40 = [("name", mbt_compat::MbtJson::string(f.0)), ("bytes", mbt_compat::MbtJson::string(codec::hex(f.1)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_250_40) })) }),
+    m.set("files", codec::Json::array(
+      collections::arr_map(c.files, fn(f) { codec::Json::object(({ let __mbt_pairs_250_40 = [("name", codec::Json::string(f.0)), ("bytes", codec::Json::string(codec::hex(f.1)))]; collections::ordered_map_from_array(__mbt_pairs_250_40) })) }),
     ))
   }
-  tape_line("CLIPSAID " + mbt_compat::MbtJson::object(m).stringify())
+  tape_line("CLIPSAID " + codec::Json::object(m).stringify())
 }
 
 ///|
 /// A CLIPSAID line's clipboard (None: not one).
 fn clip_of_line(line : String) -> Option[Clipboard] {
-  guard mbt_compat::str_find(line, "CLIPSAID ") is Some(i) else { return Option::None }
-  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=i + 9)) { Ok(v) => v, Err(_) => return Option::None }
+  guard utf16::find(line, "CLIPSAID ") is Some(i) else { return Option::None }
+  let j = match codec::parse_json(utf16::exact_view(line, start=i + 9)) { Ok(v) => v, Err(_) => return Option::None }
   guard j is .Object(m) else { return Option::None }
   let str = fn(k : String) -> String {
     match m.get(k) {
@@ -291,7 +292,7 @@ fn clip_of_line(line : String) -> Option[Clipboard] {
   }
   let files = match m.get("files") {
     Option::Some(Array(fs)) =>
-    mbt_compat::arr_filter_map(fs, fn(f) {
+    collections::arr_filter_map(fs, fn(f) {
       guard f is .Object(fm) else { return Option::None }
       match (fm.get("name"), fm.get("bytes")) {
         (Some(String(name)), Some(String(hex))) => Some((name, codec::from_hex(hex)))
@@ -539,13 +540,13 @@ pub struct KeyCatch {
 ///|
 /// The device's state a window keeps: its key catchers by id, the soft keyboard's height as this frame began.
 pub struct DeviceState {
-  priv catchers : mbt_compat::OrderedMap[Int, Catcher]
+  priv catchers : collections::OrderedMap[Int, Catcher]
   priv mut ime_inset : Double
 }
 
 ///|
 fn DeviceState::new() -> DeviceState {
-  DeviceState::{ catchers: mbt_compat::ordered_map_new(), ime_inset: 0.0 }
+  DeviceState::{ catchers: collections::ordered_map_new(), ime_inset: 0.0 }
 }
 
 ///|
@@ -840,11 +841,11 @@ fn catcher_text(c : Ctx, kind : Int, s : String, a : Int, b : Int) -> Bool {
     }
     4 =>
     if st.composing != "" {
-      let n = mbt_compat::utf16_len(st.composing) - a
+      let n = utf16::len(st.composing) - a
       st.set_composing(if n <= 0 {
         ""
       } else {
-        mbt_compat::str_unsafe_substring(st.composing, start=0, end=n)
+        utf16::substr(st.composing, start=0, end=n)
       })
     } else {
       for _ in 0..<a {

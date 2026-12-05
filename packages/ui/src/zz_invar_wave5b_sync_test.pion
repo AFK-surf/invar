@@ -1,3 +1,4 @@
+import "signals"
 // Regression tests for:
 // - Full-stop native advance before Latin, CJK, and symbol links (including across a companion CJK font,
 //   wide ambiguous-mark reshaping, segment cache isolation, and bounded trail/lead copy).
@@ -233,8 +234,8 @@ test "stripped context punctuation does not leak trail or lead onto the next ric
 }
 
 test "WordsPicked.first_in tracks first selected paragraph in reading order for downward and upward drags" {
-  let p1_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
-  let p2_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let p1_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let p2_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   let t = Tester::tree(
     fn(r : view::View) {
       let _ = r.box(fn(col : view::View) {

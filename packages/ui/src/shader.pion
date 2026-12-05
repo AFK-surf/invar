@@ -7,7 +7,7 @@
 // `View::clip_out`, `ui::perspective_3d`, and multi-pass `PingPongTarget` simulations.
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "pixels"
 import "signals"
 import "view"
@@ -20,13 +20,13 @@ let shader_target_src_prefix : String = "invar://shader-target/"
 let shader_layer_id_min : Int = 4000001
 let shader_layer_id_max : Int = 4194303
 
-let shader_next_prog_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
-let shader_live_progs : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+let shader_next_prog_id : signals::Ref[Int] = signals::ref_new(1)
+let shader_live_progs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
-let shader_next_layer_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(4000001)
-let shader_target_entries : mbt_compat::OrderedMap[String, ImageEntry] = mbt_compat::ordered_map_new()
-let shader_target_ids : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-let shader_target_windows : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let shader_next_layer_id : signals::Ref[Int] = signals::ref_new(4000001)
+let shader_target_entries : collections::OrderedMap[String, ImageEntry] = collections::ordered_map_new()
+let shader_target_ids : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+let shader_target_windows : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 fn is_shader_target_src(src : String) -> Bool {
   src.starts_with(shader_target_src_prefix)
@@ -92,7 +92,7 @@ fn alloc_shader_layer_id() -> Option[Int] {
 pub fn shader_clear_all() -> Unit {
   if !shader_live_progs.is_empty() {
     let pids : Array[Int] = []
-    let it = mbt_compat::ordered_map_iter_lazy(shader_live_progs)
+    let it = collections::ordered_map_iter_lazy(shader_live_progs)
     while true {
       match (it.next)() {
         Some((id, _)) => pids.push(id)
@@ -107,7 +107,7 @@ pub fn shader_clear_all() -> Unit {
   if !shader_target_entries.is_empty() {
     let keys : Array[String] = []
     let ids : Array[Int] = []
-    let it = mbt_compat::ordered_map_iter_lazy(shader_target_ids)
+    let it = collections::ordered_map_iter_lazy(shader_target_ids)
     while true {
       match (it.next)() {
         Some((k, id)) => {
@@ -138,7 +138,7 @@ fn shader_clear_window(wid : Int) -> Unit {
   }
   let keys : Array[String] = []
   let ids : Array[Int] = []
-  let it = mbt_compat::ordered_map_iter_lazy(shader_target_windows)
+  let it = collections::ordered_map_iter_lazy(shader_target_windows)
   while true {
     match (it.next)() {
       Some((k, w)) =>
@@ -669,7 +669,7 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
   let bytes = body.to_bytes()
   let n = bytes.length()
   let out : Array[String] = []
-  let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::OrderedMap::new()
+  let seen : collections::OrderedMap[String, Bool] = collections::OrderedMap::new()
   let push_diag = fn(line : Int, key : String, msg : String) -> Unit {
     let k = line.to_string() + ":" + key
     if seen.get(k) is Option::None {

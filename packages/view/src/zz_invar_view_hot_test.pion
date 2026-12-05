@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 test "node id scalar hash matches the two-int compatibility hash" {
@@ -6,7 +6,7 @@ test "node id scalar hash matches the two-int compatibility hash" {
   for at in values {
     for gen in values {
       let id = NodeId::{ at, gen }
-      debug_assert(id.hash() == mbt_compat::mbt_hash(id), "NodeId hash bits changed")
+      debug_assert(id.hash() == collections::hash_value(id), "NodeId hash bits changed")
     }
   }
 }
@@ -16,8 +16,8 @@ test "leaving snapshots survive removing and recycling a sibling during a reentr
   let t = Tree::new(fn(_) { () })
   let owner : View = t.root().box(fn(_) { () })
   let branch : View = t.root().box(fn(_) { () })
-  let second = mbt_compat::ref_new(owner)
-  let recycled = mbt_compat::ref_new(owner)
+  let second = signals::ref_new(owner)
+  let recycled = signals::ref_new(owner)
   for i in 0..<2 {
     let _ = branch.box(fn(n) { let _ = n.on_leaving(fn() { calls.push(10 + i) }) })
   }
@@ -176,7 +176,7 @@ test "within pass agrees with projected bounds during a shared flight" {
 }
 
 test "within notification can dispose the whole tree" {
-  let disposed = mbt_compat::ref_new(false)
+  let disposed = signals::ref_new(false)
   let t = Tree::new(fn(root) {
     let _ = root.box(fn(n) {
       let _ = n.width(Is(Some(30.0))).height(Is(Some(20.0)))

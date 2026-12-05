@@ -1,3 +1,4 @@
+import "signals"
 // Render-thread causal ring and Redacted[T] extensions for AgentBridge and Worker.
 
 import "causal"
@@ -63,7 +64,7 @@ fn agent_run_step_action(
         true
       }
       Option::None => {
-        let ran = mbt_compat::ref_new(false)
+        let ran = signals::ref_new(false)
         tree.event(at, fn() {
           ran.v = tree_field_asked(entry.node_id, view::Action::SetText(val_))
         })

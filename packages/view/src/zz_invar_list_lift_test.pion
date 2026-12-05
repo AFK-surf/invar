@@ -1,11 +1,11 @@
 // Scroll::edge_reaches (zz_invar_list_lift.pion), as the upstream view package's own test checks it.
 
-import "mbt_compat"
+import "signals"
 
 test "told as the hand past its edge brings it to a place: once, at that moment, wherever the frames fall; called off, or away from it, never" {
   let s = Scroll::new()
-  let now = mbt_compat::ref_new(0.0)
-  let held : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let now = signals::ref_new(0.0)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(o : View) {
       held.v = Some(o)

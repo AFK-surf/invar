@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 
 // A change of state moved to, not jumped to: the web's moveState (the app web/ui/src/motion.ts). Boxes are named to
 // be moved (Ctx::box `moves`, the web's selector); a move says which of their properties go (their CSS names, as the
@@ -58,9 +58,9 @@ pub struct MoveRun {
   priv mut far_frame : Int
   priv mut solved : Bool
   priv ease : Ease
-  priv names : mbt_compat::OrderedMap[String, FixedArray[Bool]]
+  priv names : collections::OrderedMap[String, FixedArray[Bool]]
   priv vars : Array[String]
-  priv from : mbt_compat::OrderedMap[String, MoveShown]
+  priv from : collections::OrderedMap[String, MoveShown]
   priv mut waits_late : Bool
   priv mut late_at : Double
 }
@@ -182,7 +182,7 @@ pub fn Ctx::move_state(self : Ctx, moves : Array[(String, Array[String])], durat
   if self.still() {
     return
   }
-  let names : mbt_compat::OrderedMap[String, FixedArray[Bool]] = mbt_compat::ordered_map_new()
+  let names : collections::OrderedMap[String, FixedArray[Bool]] = collections::ordered_map_new()
   let vars : Array[String] = []
   for m in moves {
     let (name, props) = m
@@ -233,7 +233,7 @@ pub fn Ctx::move_state(self : Ctx, moves : Array[(String, Array[String])], durat
     waits_late: true,
     late_at: late_at,
   }
-  let what = "a move of \{list_text(mbt_compat::ordered_map_keys_iter(names).collect())} set out at \{loc}"
+  let what = "a move of \{list_text(collections::ordered_map_keys_iter(names).collect())} set out at \{loc}"
   who.what = what
   self.moving_as(who, run.as_moving(), what)
   self.move_runs.push(run)
@@ -319,15 +319,15 @@ fn Ctx::moves_said_again(self : Ctx, from : Int, to : Int) -> Unit {
 /// A frame begins: what this frame's builds show becomes the last frame's, and the moves that ended are let go.
 fn Ctx::moves_frame_start(self : Ctx) -> Unit {
   self.shown_last = self.shown_now
-  self.shown_now = mbt_compat::ordered_map_new()
+  self.shown_now = collections::ordered_map_new()
   let now = self.clock
-  mbt_compat::arr_retain(self.move_runs, fn(r) { r.ends() > now })
+  collections::arr_retain(self.move_runs, fn(r) { r.ends() > now })
 }
 
 ///|
 /// A build begins: none of the names built yet (what it shows replaces what an earlier build of the frame showed).
 fn Ctx::moves_build_start(self : Ctx) -> Unit {
-  self.shown_now = mbt_compat::ordered_map_new()
+  self.shown_now = collections::ordered_map_new()
   self.move_seen.clear()
 }
 

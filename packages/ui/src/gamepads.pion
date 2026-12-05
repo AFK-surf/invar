@@ -1,5 +1,5 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -33,10 +33,10 @@ fn gamepad_due(p : hostapi::Gamepad, was : Option[(hostapi::Gamepad, Double)], a
 /// clock (not waited for: a test's run is idle across it). Nothing told as `on` stops holding: what was told is
 /// forgotten, told again whole as it holds again.
 pub fn gamepads_follow(v : view::View, on : () -> Bool, then : (Int, Option[hostapi::Gamepad]) -> Unit) -> Unit {
-  let told : mbt_compat::OrderedMap[Int, (hostapi::Gamepad, Double)] = mbt_compat::ordered_map_new()
-  let ticking : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(None)
-  let active = mbt_compat::ref_new(false)
-  let running = mbt_compat::ref_new(false)
+  let told : collections::OrderedMap[Int, (hostapi::Gamepad, Double)] = collections::ordered_map_new()
+  let ticking : signals::Ref[Option[() -> Unit]] = signals::ref_new(None)
+  let active = signals::ref_new(false)
+  let running = signals::ref_new(false)
   let stop_tick = fn() {
     match ticking.v {
       Some(stop) => {
@@ -71,7 +71,7 @@ pub fn gamepads_follow(v : view::View, on : () -> Bool, then : (Int, Option[host
   |> ignore
   v.reacts(on, fn(_) { sync() })
 }
-fn __mbt_local_gamepads_follow_look_5(__mbt_cap_5_running : mbt_compat::Ref[Bool], __mbt_cap_5_then : (Int, Option[hostapi::Gamepad]) -> Unit, __mbt_cap_5_ticking : mbt_compat::Ref[Option[() -> Unit]], __mbt_cap_5_told : mbt_compat::OrderedMap[Int, (hostapi::Gamepad, Double)], __mbt_cap_5_v : view::View, at : Double) -> Unit {
+fn __mbt_local_gamepads_follow_look_5(__mbt_cap_5_running : signals::Ref[Bool], __mbt_cap_5_then : (Int, Option[hostapi::Gamepad]) -> Unit, __mbt_cap_5_ticking : signals::Ref[Option[() -> Unit]], __mbt_cap_5_told : collections::OrderedMap[Int, (hostapi::Gamepad, Double)], __mbt_cap_5_v : view::View, at : Double) -> Unit {
   __mbt_cap_5_ticking.v = None
   if !__mbt_cap_5_running.v || !__mbt_cap_5_v.alive() {
     return
@@ -84,7 +84,7 @@ fn __mbt_local_gamepads_follow_look_5(__mbt_cap_5_running : mbt_compat::Ref[Bool
       __mbt_cap_5_then(p.index, Some(p))
     }
   }
-  for i in mbt_compat::ordered_map_keys_iter(__mbt_cap_5_told).to_array() {
+  for i in collections::ordered_map_keys_iter(__mbt_cap_5_told).to_array() {
     if !arr_any(pads, fn(p) { p.index == i }) {
       __mbt_cap_5_told.remove(i)
       __mbt_cap_5_then(i, Option::None)

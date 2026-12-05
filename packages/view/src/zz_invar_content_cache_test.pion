@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "paint"
 import "pixels"
 import "signals"
@@ -403,8 +403,8 @@ test "content cache: hosted selection skips the draw walk when empty and emits t
   })
   let hosted = mixed.laid_held_hosted()
   debug_assert(hosted == mixed.laid_held_toward(fn(c) { c.hosted }), "hosted selection agrees with the Content predicate")
-  debug_assert(mbt_compat::arr_iter(hosted).any(fn(entry) { entry.0.id == held[0].id() }), "the hosted node is emitted")
-  debug_assert(!mbt_compat::arr_iter(hosted).any(fn(entry) { entry.0.id == held[1].id() }), "different-sized sibling is culled")
+  debug_assert(collections::arr_iter(hosted).any(fn(entry) { entry.0.id == held[0].id() }), "the hosted node is emitted")
+  debug_assert(!collections::arr_iter(hosted).any(fn(entry) { entry.0.id == held[1].id() }), "different-sized sibling is culled")
   debug_assert(physical_equal(hosted, mixed.laid_held_hosted()), "held scene is reused")
   debug_assert(hosted == mixed.laid_held_hosted_fresh(), "an uncached walk gives the same scene")
   for at in mixed.order {

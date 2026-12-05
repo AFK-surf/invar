@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // A field's edits undone and done again: ⌘Z and ⇧⌘Z on Apple's systems, Ctrl+Z and Ctrl+Y (Ctrl+Shift+Z) elsewhere,
 // and the menu bar's and , which press them. Each of the person's edits is kept as the field was before it. A
@@ -95,7 +96,7 @@ fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : 
   if !goes_on {
     self.undos.push((text, anchor, caret))
     if self.undos.length() > undo_depth {
-      mbt_compat::arr_remove(self.undos, 0) |> ignore
+      collections::arr_remove(self.undos, 0) |> ignore
     }
   }
   self.redos.clear()
@@ -130,7 +131,7 @@ fn EditorState::step(self : EditorState, s : Step, now : Double) -> Unit {
 ///|
 /// An undo or redo of it (EditorState::step's), done.
 fn EditorState::step_edit(self : EditorState, s : Step, now : Double) -> Unit {
-  if mbt_compat::utf16_len(self.marked) > 0 {
+  if utf16::len(self.marked) > 0 {
     return
   }
   let (from, to) = match s {

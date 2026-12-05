@@ -1,3 +1,4 @@
+import "signals"
 // Perf-87 parity tests for `packages/view`:
 // - `Tree::each_drawn_paint_ord` pflags parity against `Tree::paint_flags_of` across every `PAINT_*` flag,
 //   including `PAINT_RIDES_SCROLL` via `paint_map_scroll_held`, slot chains, root stack layers, and
@@ -12,13 +13,13 @@ fn v87_check(cond : Bool, msg : String) -> Unit {
 
 test "perf87: Tree::each_drawn_paint_ord pflags match paint_flags_of across all PAINT_* flags" {
   let scroll = Scroll::new()
-  let row_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let turn_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let fade_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let scrim_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let over_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let stretch_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let lens_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let row_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let turn_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let fade_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let scrim_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let over_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let stretch_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let lens_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root) {
     root.box(fn(col) {
       col.width(Is(Some(300.0))).height(Is(Some(400.0))) |> ignore
@@ -70,7 +71,7 @@ test "perf87: Tree::each_drawn_paint_ord pflags match paint_flags_of across all 
   tree.laid_out(300.0)
   // Exercise Invar's overlay_ground_drawn extension on `scrim_id`.
   tree.nodes[scrim_id.v.at].motion_mut().overlay_ground_drawn = Some(GroundShape::{ dx: 1.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None })
-  let visited = mbt_compat::ref_new(0)
+  let visited = signals::ref_new(0)
   let mismatches : Array[(Int, Int, Int)] = []
   tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, _y, _a, _s, _ux, _uy) {
     let want = tree.paint_flags_of(c.id)
@@ -99,11 +100,11 @@ test "perf87: Tree::each_drawn_paint_ord pflags match paint_flags_of across all 
 }
 
 test "perf87: Tree::transition_holds respects ancestor scope and transitions_only boundary" {
-  let outer_at = mbt_compat::ref_new(-1)
-  let inner_at = mbt_compat::ref_new(-1)
-  let isolated_at = mbt_compat::ref_new(-1)
-  let child_in_iso_at = mbt_compat::ref_new(-1)
-  let other_at = mbt_compat::ref_new(-1)
+  let outer_at = signals::ref_new(-1)
+  let inner_at = signals::ref_new(-1)
+  let isolated_at = signals::ref_new(-1)
+  let child_in_iso_at = signals::ref_new(-1)
+  let other_at = signals::ref_new(-1)
   let tree = Tree::new(fn(root) {
     root.box(fn(outer) {
       outer_at.v = outer.at

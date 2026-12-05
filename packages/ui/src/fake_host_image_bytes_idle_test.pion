@@ -1,3 +1,5 @@
+import "collections"
+import "signals"
 ///|
 fn image_bytes_idle_png_fixture() -> Bytes {
   // Minimal fake PNG payload (not SVG, not raw premul); FakeHost decodes it via image_load_bytes.
@@ -15,7 +17,7 @@ fn image_bytes_idle_png_fixture() -> Bytes {
     (0x02).to_byte(),
     (0x03).to_byte(),
   ]
-  mbt_compat::bytes_from_array(bs)
+  collections::bytes_from_array(bs)
 }
 
 ///|
@@ -34,7 +36,7 @@ fn image_bytes_idle_svg_fixture() -> Bytes {
     (0x67).to_byte(),
     (0x3E).to_byte(),
   ]
-  mbt_compat::bytes_from_array(bs)
+  collections::bytes_from_array(bs)
 }
 
 ///|
@@ -69,7 +71,7 @@ test "Tester finish=true settles image_load_bytes without leaking outside_image 
 ///|
 test "Tester finish=true settles synchronous image_load without leaking outside_image ticket" {
   let key = "async:sync-ready-idle-fixture.png"
-  let show = mbt_compat::ref_new(false)
+  let show = signals::ref_new(false)
   let t = Tester::new(
     fn(c) {
       if show.v {

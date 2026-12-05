@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Time a view waits on, by a length it declares, on the frames' clock: whether something has
@@ -303,7 +303,7 @@ fn Ctx::dues_frame_start(self : Ctx) -> Unit {
   let now = self.clock
   let due : Array[(Int, Due)] = []
   dues.each(fn(id, d) { if d.at <= now { due.push((id, d)) } })
-  mbt_compat::arr_sort_by(due, fn(a, b) { a.1.at.compare(b.1.at) })
+  collections::arr_sort_by(due, fn(a, b) { a.1.at.compare(b.1.at) })
   for p in due {
     let (id, d) = p
     // (still the one declared under its key: not called off, nor declared anew, by what ran before it)

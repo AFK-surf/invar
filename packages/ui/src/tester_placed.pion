@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 
 // What a frame draws was placed by the layout it draws by: every node of the window's tree the frame just drawn draws
 // was placed (Tree::place) as big as it is laid out now. One laid out and never placed by that layout is drawn where
@@ -80,6 +80,6 @@ fn Tester::hold_placed(self : Tester) -> Unit {
   let said = "drawn not as laid out (tester_placed.pion), on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}: " +
   faults.length().to_string() +
   " nodes\n" +
-  ({ let __mbt_ja = mbt_compat::array_slice_clamp(faults, 0, (if faults.length() < 8 { faults.length() } else { 8 })); let __mbt_js = StringBuilder(); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string("\n") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.to_string() })
+  ({ let __mbt_ja = collections::array_slice_clamp(faults, 0, (if faults.length() < 8 { faults.length() } else { 8 })); let __mbt_js = StringBuilder(); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string("\n") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.to_string() })
   halt::saying(said, loc="tester_placed.pion:81:3")
 }

@@ -6,7 +6,7 @@
 //   without skipping the node's run) and survives `f` letting go of a later subtree; pre-fetched `map_bits` keep
 //   `node_paint_flags_fast` equal to `paint_flags_of`.
 
-import "mbt_compat"
+import "signals"
 
 fn v92_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -16,7 +16,7 @@ fn v92_check(cond : Bool, msg : String) -> Unit {
 
 /// A (single kid B) -> B (3 kids C0..C2) -> each Ci 2 kids: 11 nodes under `root`, each counting its `owns` run in
 /// `drops`. Returns (A, B, [C0, C1, C2], every node of the subtree).
-fn v92_subtree(t : Tree, drops : mbt_compat::Ref[Int]) -> (View, View, Array[View], Array[View]) {
+fn v92_subtree(t : Tree, drops : signals::Ref[Int]) -> (View, View, Array[View], Array[View]) {
   let all : Array[View] = []
   let cs : Array[View] = []
   let mut a = t.root()
@@ -64,7 +64,7 @@ fn v92_no_dup_free(t : Tree) -> Bool {
 
 test "perf92: handle-free let_go_at tears a subtree down once per node and leaves the scratch stacks empty" {
   let t = Tree::new(fn(_) { () })
-  let drops = mbt_compat::ref_new(0)
+  let drops = signals::ref_new(0)
   let (a, _, _, all) = v92_subtree(t, drops)
   v92_check(all.length() == 11, "expected 11 nodes, got " + all.length().to_string())
   let let_go0 = t.work.let_go
@@ -85,7 +85,7 @@ test "perf92: handle-free let_go_at tears a subtree down once per node and leave
 
 test "perf92: let_go_at skips a sibling let go from a callback and never lets go a node made in its recycled slot" {
   let t = Tree::new(fn(_) { () })
-  let drops = mbt_compat::ref_new(0)
+  let drops = signals::ref_new(0)
   let (a, _, cs, all) = v92_subtree(t, drops)
   let c1 = cs[1]
   let c2 = cs[2]
@@ -113,7 +113,7 @@ test "perf92: let_go_at skips a sibling let go from a callback and never lets go
 
 test "perf92: handle-free retire_parked_at parks a whole subtree once per node" {
   let t = Tree::new(fn(_) { () })
-  let drops = mbt_compat::ref_new(0)
+  let drops = signals::ref_new(0)
   let (a, _, cs, all) = v92_subtree(t, drops)
   // C0 retires C1's run from its own `owns` while C1 is still queued: C1 must then be skipped, not parked twice.
   let c1 = cs[1]
@@ -159,13 +159,13 @@ fn v92_drawn_tree() -> (Tree, Array[View]) {
 test "perf92: each_drawn_in_order stops cleanly when f disposes the tree, skipping its run or not" {
   for skip in [false, true] {
     let (tree, _) = v92_drawn_tree()
-    let total = mbt_compat::ref_new(0)
+    let total = signals::ref_new(0)
     tree.each_drawn_paint_ord(fn(_ord, _pflags, _c, _x, _y, _a, _s, _ux, _uy) {
       total.v += 1
       false
     })
     v92_check(total.v >= 13, "expected root + 12 drawn nodes, got " + total.v.to_string())
-    let seen = mbt_compat::ref_new(0)
+    let seen = signals::ref_new(0)
     tree.each_drawn_paint_ord(fn(_ord, _pflags, _c, _x, _y, _a, _s, _ux, _uy) {
       seen.v += 1
       if seen.v == 3 {
@@ -182,9 +182,9 @@ test "perf92: each_drawn_in_order stops cleanly when f disposes the tree, skippi
 
 test "perf92: each_drawn_in_order survives f letting go of a later subtree and keeps pflags equal to paint_flags_of" {
   let (tree, rows) = v92_drawn_tree()
-  let mismatches = mbt_compat::ref_new(0)
-  let checked = mbt_compat::ref_new(0)
-  let seen_gone = mbt_compat::ref_new(0)
+  let mismatches = signals::ref_new(0)
+  let checked = signals::ref_new(0)
+  let seen_gone = signals::ref_new(0)
   let target = rows[4]
   let target_at = target.at
   let target_gen = target.gen

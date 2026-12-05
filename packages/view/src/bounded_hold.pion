@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Local reads may hold a transition for a declared budget on the tree's timeline. A source that knows it is waiting
@@ -42,9 +42,9 @@ struct HoldRun {
   still : () -> Bool
   give_up : () -> Unit
   go : () -> Unit
-  acknowledged : mbt_compat::Ref[Bool]
+  acknowledged : signals::Ref[Bool]
   mut conds : Array[HoldCondition]
-  slots : mbt_compat::OrderedMap[String, Array[HoldCondition]]
+  slots : collections::OrderedMap[String, Array[HoldCondition]]
   mut first : Option[String]
   mut sample : Option[(HoldLog, HoldSample)]
   mut unown : () -> Unit
@@ -55,7 +55,7 @@ struct HoldRun {
 ///|
 enum HoldCollection {
   Staged(HoldGate)
-  Checking(HoldGate, HoldRun, mbt_compat::OrderedMap[String, Int])
+  Checking(HoldGate, HoldRun, collections::OrderedMap[String, Int])
 }
 
 ///|
@@ -100,7 +100,7 @@ fn collecting_hold[T](collection : HoldCollection, make : () -> T) -> T {
 pub fn HoldGate::collect(self : HoldGate, make : () -> Unit) -> Unit {
   // Nested collection for the same gate adds to this round. After a seal, a new collection needs a new owner.
   if self.sealed_in is Some(_) &&
-  !mbt_compat::arr_iter(hold_gates.v).any(fn(entry) { entry is .Staged(gate) && physical_equal(gate, self) }) {
+  !collections::arr_iter(hold_gates.v).any(fn(entry) { entry is .Staged(gate) && physical_equal(gate, self) }) {
     self.sealed_in = Option::None
     self.staged = []
   }
@@ -118,14 +118,14 @@ pub fn hold_collecting() -> Bool {
 /// the new view shows its bones. A reactive read can redeclare the same callsite and slot on each evaluation.
 
 pub fn hold_note(ready : () -> Bool, loc~ : String = "") -> Unit {
-  match mbt_compat::arr_last(hold_gates.v) {
+  match collections::arr_last(hold_gates.v) {
     Some(.Staged(gate)) if !gate.through => gate.staged.push(HoldCondition::{ loc: loc, ready: ready })
     Some(.Checking(gate, run, seen)) => {
       let site = loc.to_string()
-      let slot = mbt_compat::ordered_map_get_mapkey(seen, site).unwrap_or(0)
+      let slot = collections::ordered_map_get_mapkey(seen, site).unwrap_or(0)
       seen.set(site, slot + 1)
       let conditions = run.slots.get_or_init(site, fn() { [] })
-      match mbt_compat::arr_get(conditions, slot) {
+      match collections::arr_get(conditions, slot) {
         Some(known) => known.ready = ready
         Option::None => {
           let condition : HoldCondition = HoldCondition::{ loc: loc, ready: ready }
@@ -172,9 +172,9 @@ fn HoldRun::new(node : View, most : Double, check : () -> Bool, still : () -> Bo
   HoldRun::{
     node: node, most: most, check: check, still: still, give_up: give_up, go: go, loc: loc,
     awaiting_seal: false,
-    acknowledged: mbt_compat::ref_new(false),
+    acknowledged: signals::ref_new(false),
     conds: [],
-    slots: mbt_compat::ordered_map_new(),
+    slots: collections::ordered_map_new(),
     first: Option::None,
     sample: Option::None,
     unown: fn() { },
@@ -284,7 +284,7 @@ enum HoldRead {
 fn HoldGate::read(self : HoldGate, run : HoldRun) -> HoldRead {
   guard self.is_current(run) else { return .Discarded }
   guard (run.still)() else { return HoldRead::Cancelled }
-  collecting_hold(.Checking(self, run, mbt_compat::ordered_map_new()), fn() {
+  collecting_hold(.Checking(self, run, collections::ordered_map_new()), fn() {
     let mut ready = (run.check)()
     // Read every condition, including those said by another condition as it is checked.
     for let mut i = 0; i < run.conds.length(); i = i + 1 {
@@ -316,7 +316,7 @@ fn HoldGate::start(self : HoldGate, run : HoldRun) -> Unit {
     return
   }
 
-  let first = mbt_compat::ref_new(Waiting)
+  let first = signals::ref_new(Waiting)
   // The node owns the wait directly so it can stop on settlement as well as on node disposal. Its signal changes
   // use the tree's structure machinery for the cause time, with drawing left to the bindings that read pending.
   let owner = signals::set_owner(Option::None)
@@ -340,7 +340,7 @@ fn HoldGate::start(self : HoldGate, run : HoldRun) -> Unit {
     return
   }
 
-  run.first = mbt_compat::opt_map(mbt_compat::arr_get(run.conds, 0), fn(c) { c.loc })
+  run.first = collections::opt_map(collections::arr_get(run.conds, 0), fn(c) { c.loc })
   let log = node.tree.hold_log()
   if self.holding.watched() {
     run.acknowledged.v = true
@@ -379,8 +379,8 @@ fn HoldGate::finish(self : HoldGate, run : HoldRun, result : HoldRead) -> Unit {
   unwatch()
   (run.unown)()
   if run.sample is Some((log, sample)) {
-    if mbt_compat::arr_search_by(log.active, fn(it) { physical_equal(it, sample) }) is Some(i) {
-      mbt_compat::arr_remove(log.active, i) |> ignore
+    if collections::arr_search_by(log.active, fn(it) { physical_equal(it, sample) }) is Some(i) {
+      collections::arr_remove(log.active, i) |> ignore
     }
     if result == .Ready && sample.fault(run.node.tree.logic_said()) is Some(fault) {
       hold_log_push(log.faults, fault)
@@ -416,7 +416,7 @@ pub fn HoldGate::stop(self : HoldGate, give_up? : Bool) -> Unit {
 struct HoldSample {
   loc : String
   start : Double
-  acknowledged : mbt_compat::Ref[Bool]
+  acknowledged : signals::Ref[Bool]
 }
 
 ///|
@@ -438,7 +438,7 @@ struct HoldLog {
 fn hold_log_push(list : Array[String], said : String) -> Unit {
   list.push(said)
   if list.length() > hold_log_max {
-    mbt_compat::arr_remove(list, 0) |> ignore
+    collections::arr_remove(list, 0) |> ignore
   }
 }
 
@@ -450,7 +450,7 @@ fn hold_log_push(list : Array[String], said : String) -> Unit {
 // key hold_logs by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::hold_log(self : Tree) -> HoldLog {
   let tid = self.phys_id
-  if mbt_compat::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) is Some(log) {
+  if collections::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) is Some(log) {
     return log
   }
   let log : HoldLog = HoldLog::{ tree_id: tid, active: [], faults: [], waterfalls: [] }
@@ -460,8 +460,8 @@ fn Tree::hold_log(self : Tree) -> HoldLog {
 
 fn Tree::hold_log_clear(self : Tree) -> Unit {
   let tid = self.phys_id
-  if mbt_compat::arr_search_by(hold_logs.v, fn(it) { it.tree_id == tid }) is Some(i) {
-    let log = mbt_compat::arr_remove(hold_logs.v, i)
+  if collections::arr_search_by(hold_logs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+    let log = collections::arr_remove(hold_logs.v, i)
     log.active.clear()
     log.faults.clear()
     log.waterfalls.clear()
@@ -486,7 +486,7 @@ fn HoldSample::fault(self : HoldSample, end : Double) -> Option[String] {
 /// Settled faults and those of currently pending transitions, read at the tree's logic time.
 pub fn Tree::hold_faults(self : Tree) -> Array[String] {
   let tid = self.phys_id
-  guard mbt_compat::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) is Some(log) else { return [] }
+  guard collections::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) is Some(log) else { return [] }
   let out = log.faults.copy()
   for sample in log.active {
     if sample.fault(self.logic_said()) is Some(fault) {
@@ -500,7 +500,7 @@ pub fn Tree::hold_faults(self : Tree) -> Array[String] {
 /// The serial async reads recorded on this tree.
 pub fn Tree::waterfall_faults(self : Tree) -> Array[String] {
   let tid = self.phys_id
-  match mbt_compat::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) {
+  match collections::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) {
     Some(log) => log.waterfalls.copy()
     None => []
   }

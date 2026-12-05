@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "text"
 import "view"
@@ -32,7 +33,7 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
   // as it is in them as of the moment (View::laid_size, laying out what was said before it), not as big as it is drawn)
   let pieces = fn() { runs_link_pieces(v, v.laid_size().0) }
   let piece_at = fn(x : Double, y : Double) -> Option[(Int, Double, Double, Double, Double)] {
-    mbt_compat::arr_iter(pieces()).find_first(fn(p) { x >= p.1 && x < p.3 && y >= p.2 && y < p.4 })
+    collections::arr_iter(pieces()).find_first(fn(p) { x >= p.1 && x < p.3 && y >= p.2 && y < p.4 })
   }
   let href = fn(k : Int) {
     let rs = signals::untracked(runs)
@@ -51,7 +52,7 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
     (x + at * s, y + p.2 * s, 0.0, (p.4 - p.2) * s)
   }
   // (a finger taken where its links' pieces are alone)
-  v.takes(fn(_, _, _) { mbt_compat::arr_map(pieces(), fn(p) { (p.1, p.2, p.3, p.4) }) }) |> ignore
+  v.takes(fn(_, _, _) { collections::arr_map(pieces(), fn(p) { (p.1, p.2, p.3, p.4) }) }) |> ignore
   // (a ground, as an old view's paragraph is (Ctx::rich: its links' pieces hits of their own, no room's targets): its
   // words, links and all, pressed on the words, no room of their own (rooms.pion), none cut from what is beside them)
   v.as_ground() |> ignore
@@ -61,7 +62,7 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
   v.cursor(.By(fn() { if pointed.get() >= 0 { Some(v.tree.pressed_shape()) } else { Some(view::Cursor::Arrow) } }))
   |> ignore
   // (held: no tap of it as it is let go)
-  let was_held = mbt_compat::ref_new(false)
+  let was_held = signals::ref_new(false)
   let told = fn(d : view::Drag, f : (Int, (Double, Double, Double, Double)) -> Unit) {
     match piece_at(d.x, d.y) {
       Some(p) => f(p.0, in_window(p, d.x))
@@ -209,7 +210,7 @@ pub fn runs_link_piece(v : view::View, first : Int, href : String) -> (Double, D
         Some((x0, y0, x1, y1)) => Some((dmin(x0, p.1), dmin(y0, p.2), dmax(x1, p.3), dmax(y1, p.4)))
       }
     }
-    mbt_compat::opt_map(box, fn(b) { (b.0, b.1, b.2 - b.0, b.3 - b.1) })
+    collections::opt_map(box, fn(b) { (b.0, b.1, b.2 - b.0, b.3 - b.1) })
   }
 }
 
@@ -223,7 +224,7 @@ pub fn runs_piece(v : view::View, from : Int, to : Int) -> (Double, Double) -> O
     let (rs, look, set) = v.runs_set_now()
     guard !rs.is_empty() && from < to else { return None }
     let (_, lay, _) = view_runs_laid(rs, look, set, w, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now())
-    guard to <= mbt_compat::utf16_len(lay.text) else { return None }
+    guard to <= utf16::len(lay.text) else { return None }
     let center = if v.words_centered_now() { w } else { -1.0 }
     let mut box : Option[(Double, Double, Double, Double)] = Option::None
     for r in lay.rects(from, to) {
@@ -234,6 +235,6 @@ pub fn runs_piece(v : view::View, from : Int, to : Int) -> (Double, Double) -> O
         Some((a, b, c, d)) => Some((dmin(a, x0), dmin(b, y0), dmax(c, x1), dmax(d, y1)))
       }
     }
-    mbt_compat::opt_map(box, fn(b) { (b.0, b.1, b.2 - b.0, b.3 - b.1) })
+    collections::opt_map(box, fn(b) { (b.0, b.1, b.2 - b.0, b.3 - b.1) })
   }
 }

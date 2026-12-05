@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // What words the last frame drew and where, a line at a time: the words of the line (the spaces it ends or starts in
 // left out), the left of its first letter and the right of its last, its baseline, its line's top and bottom, in
@@ -73,7 +74,7 @@ fn text_runs_into(out : Array[TextRun], tl : TextLayout, ox : Double, oy : Doubl
     let b = s.starts[last] + s.lens[last]
     let x = ox + dx(l)
     out.push(TextRun::{
-      text: mbt_compat::str_unsafe_substring(tl.text, start=a, end=b),
+      text: utf16::substr(tl.text, start=a, end=b),
       x0: x + tl.pen_x(first),
       x1: x + tl.xs[last] + s.adv[last] - s.pad,
       base: top + tl.ascent,
@@ -120,7 +121,7 @@ fn rich_runs_into(out : Array[TextRun], lay : RichLayout, ox : Double, oy : Doub
     let b = if last + 1 < lay.starts.length() { lay.starts[last + 1] } else { lay.len }
     let (x0, x1) = lay.span_x(first, last + 1)
     out.push(TextRun::{
-      text: mbt_compat::str_trim(mbt_compat::str_unsafe_substring(lay.text, start=a, end=b), chars=" \t\n\r\u{3000}\u{a0}"),
+      text: utf16::trim(utf16::substr(lay.text, start=a, end=b), chars=" \t\n\r\u{3000}\u{a0}"),
       x0: ox + x0 + lay.pre[first],
       x1: ox + x1,
       base: top + lay.line_base[l],
@@ -136,7 +137,7 @@ fn rich_runs_into(out : Array[TextRun], lay : RichLayout, ox : Double, oy : Doub
 pub fn Tester::text_runs(self : Tester) -> Array[TextRun] {
   self.reads_own()
   ignore(self)
-  mbt_compat::arr_concat(text_runs.runs.copy(), tree_text_runs())
+  collections::arr_concat(text_runs.runs.copy(), tree_text_runs())
 }
 
 ///|

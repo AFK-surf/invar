@@ -2,12 +2,12 @@
 // cutouts are (only a few nodes ever say them), each the window's own (ui's window_kept), drawn by the window's paint
 // over the node's ground and inside its edge, under what it holds.
 
-import "mbt_compat"
+import "collections"
 import "paint"
 
-let gradients : mbt_compat::OrderedMap[NodeId, paint::LinearGradient] = mbt_compat::ordered_map_new()
+let gradients : collections::OrderedMap[NodeId, paint::LinearGradient] = collections::ordered_map_new()
 
-let inset_shadow_sets : mbt_compat::OrderedMap[NodeId, Array[paint::InsetShadow]] = mbt_compat::ordered_map_new()
+let inset_shadow_sets : collections::OrderedMap[NodeId, Array[paint::InsetShadow]] = collections::ordered_map_new()
 
 ///|
 /// A linear gradient laid over its ground, inside its rounded outline and its edge (CSS's `linear-gradient(...)`
@@ -69,13 +69,13 @@ pub fn View::inset_shadows(self : View, s : Live[Array[paint::InsetShadow]], loc
 
 ///|
 /// The `View::gradient` side table, for per-window state swapping (ui's window_kept).
-pub fn gradients_kept() -> mbt_compat::OrderedMap[NodeId, paint::LinearGradient] {
+pub fn gradients_kept() -> collections::OrderedMap[NodeId, paint::LinearGradient] {
   gradients
 }
 
 ///|
 /// The `View::inset_shadows` side table, for per-window state swapping (ui's window_kept).
-pub fn inset_shadows_kept() -> mbt_compat::OrderedMap[NodeId, Array[paint::InsetShadow]] {
+pub fn inset_shadows_kept() -> collections::OrderedMap[NodeId, Array[paint::InsetShadow]] {
   inset_shadow_sets
 }
 

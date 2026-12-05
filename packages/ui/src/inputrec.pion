@@ -1,5 +1,7 @@
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 
 // What a real host gave the app between its frames, kept with them (MBUI_DRAW_LOG=1, frames.pion): each input as
 // the host handed it (a pointer's, a wheel's, a key's, the input method's, the system's back, the app shown or
@@ -82,24 +84,24 @@ fn took_input(kind : String, t : Double, args : Array[Double], text? : String, t
 fn input_taped(kind : String, t : Double, args : Array[Double], text? : String) -> Unit {
   let t = if view_app.v is Some(tr) && tr.moment() is Some(m) { m } else { t }
   if taping() {
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::string(kind)), ("t", mbt_compat::MbtJson::number(t)), ("a", mbt_compat::MbtJson::array(mbt_compat::arr_map(args, fn(x) { mbt_compat::MbtJson::number(x) })))])
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("k", codec::Json::string(kind)), ("t", codec::Json::number(t)), ("a", codec::Json::array(collections::arr_map(args, fn(x) { codec::Json::number(x) })))])
     match text {
-      Some(s) => m.set("s", mbt_compat::MbtJson::string(s))
+      Some(s) => m.set("s", codec::Json::string(s))
       Option::None => ()
     }
-    tape_line("INPUT " + mbt_compat::MbtJson::object(m).stringify())
+    tape_line("INPUT " + codec::Json::object(m).stringify())
   }
 }
 
 ///|
 /// One INPUT line handed on again (Tester::replay_frames), the fake host's clock at its time while it is.
 fn replay_input(f : FakeHost, line : String) -> Unit {
-  guard mbt_compat::str_find(line, "INPUT ") is Some(i) else { return }
-  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=i + 6)) { Ok(v) => v, Err(_) => return }
+  guard utf16::find(line, "INPUT ") is Some(i) else { return }
+  let j = match codec::parse_json(utf16::exact_view(line, start=i + 6)) { Ok(v) => v, Err(_) => return }
   guard j is .Object(m) else { return }
   let a : Array[Double] = match m.get("a") {
     Option::Some(Array(xs)) =>
-    mbt_compat::arr_map(xs, fn(x) {
+    collections::arr_map(xs, fn(x) {
       match x {
         .Number(d, _) => d
         _ => 0.0

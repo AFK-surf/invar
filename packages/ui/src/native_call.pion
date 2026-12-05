@@ -1,5 +1,7 @@
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 import "signals"
 
 // An app's own calls of its host (@hostapi's native.pion): what is the app's alone, by a name it gives (the app's
@@ -25,15 +27,15 @@ pub struct NativeCall {
   name : String
   host : Option[hostapi::NativeCall]
   none : Bool
-  said : signals::Signal[Option[Result[mbt_compat::MbtJson, String]]]
+  said : signals::Signal[Option[Result[codec::Json, String]]]
 }
 
 ///|
 /// A Tester's call: its name and params, its answer once given, and whether its host's event told it (fake_native_due).
 struct FakeNative {
   name : String
-  params : mbt_compat::MbtJson
-  mut answer : Option[Result[mbt_compat::MbtJson, String]]
+  params : codec::Json
+  mut answer : Option[Result[codec::Json, String]]
   mut said : Bool
 }
 
@@ -46,7 +48,7 @@ struct FakeNative {
 /// a frame built again would ask it again. `on_got`: given its answer once, in the event that takes it (as a core
 /// call's `on_done`), outside any tracking, to write state: what a call asked of a press does with its answer, where no
 /// node waits on it (NativeCall::got is that). None: nobody reads it here.
-pub fn native_call(name : String, params : mbt_compat::MbtJson, on_got? : (Result[mbt_compat::MbtJson, String]) -> Unit) -> NativeCall {
+pub fn native_call(name : String, params : codec::Json, on_got? : (Result[codec::Json, String]) -> Unit) -> NativeCall {
   match hostapi::native_call(name, params.stringify()) {
     Some(h) => {
       let c : NativeCall = NativeCall::{ name: name, host: Some(h), none: false, said: signals::signal(Option::None) }
@@ -55,7 +57,7 @@ pub fn native_call(name : String, params : mbt_compat::MbtJson, on_got? : (Resul
       c
     }
     Option::None => {
-      let r : Result[mbt_compat::MbtJson, String] = Err(native_unsupported)
+      let r : Result[codec::Json, String] = Err(native_unsupported)
       // (answered as it is asked: told so in the event that asks it)
       match on_got {
         Some(f) => signals::untracked(fn() { f(r) })
@@ -69,12 +71,12 @@ pub fn native_call(name : String, params : mbt_compat::MbtJson, on_got? : (Resul
 ///|
 /// The host's answer taken, as its event says it came (or, a host answering by the frame, as a frame begins): kept
 /// on the run's tape, the call's wait over, said (NativeCall::got), given to `on_got`. Whether it was there to take.
-fn NativeCall::take(self : NativeCall, on_got : Option[(Result[mbt_compat::MbtJson, String]) -> Unit]) -> Bool {
+fn NativeCall::take(self : NativeCall, on_got : Option[(Result[codec::Json, String]) -> Unit]) -> Bool {
   guard self.host is Some(h) && self.said.untracked() is Option::None else { return false }
   let r = match h.got() {
     Some((true, said)) =>
     Ok(
-      match mbt_compat::mbt_json_parse(said) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::string(said) },
+      match codec::parse_json(said) { Ok(v) => v, Err(_) => codec::Json::string(said) },
     )
     Some((false, why)) => Err(why)
     Option::None => return false
@@ -93,7 +95,7 @@ fn NativeCall::take(self : NativeCall, on_got : Option[(Result[mbt_compat::MbtJs
 /// Its answer once the host has given it (None until then): Ok its JSON, Err why not (`native_unsupported` on a host
 /// without native calls). A signal's read: what reads it (a binding, a `reacts`, an old view's build) is told as the
 /// answer comes, and reads the same however often.
-pub fn NativeCall::got(self : NativeCall) -> Option[Result[mbt_compat::MbtJson, String]] {
+pub fn NativeCall::got(self : NativeCall) -> Option[Result[codec::Json, String]] {
   self.said.get()
 }
 
@@ -105,23 +107,23 @@ pub fn NativeCall::name(self : NativeCall) -> String {
 
 ///|
 /// A native call's answer as the app took it, on the run's tape (NATIVESAID), for a Tester replaying it to give again.
-fn native_said(name : String, r : Result[mbt_compat::MbtJson, String]) -> Unit {
+fn native_said(name : String, r : Result[codec::Json, String]) -> Unit {
   if !taping() {
     return
   }
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::string(name))])
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::string(name))])
   match r {
     Ok(j) => m.set("ok", j)
-    Err(why) => m.set("error", mbt_compat::MbtJson::string(why))
+    Err(why) => m.set("error", codec::Json::string(why))
   }
-  tape_line("NATIVESAID " + mbt_compat::MbtJson::object(m).stringify())
+  tape_line("NATIVESAID " + codec::Json::object(m).stringify())
 }
 
 ///|
 /// A NATIVESAID line's call and answer (None: not one).
-fn native_of_line(line : String) -> Option[(String, Result[mbt_compat::MbtJson, String])] {
-  guard mbt_compat::str_find(line, "NATIVESAID ") is Some(i) else { return Option::None }
-  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=i + 11)) { Ok(v) => v, Err(_) => return Option::None }
+fn native_of_line(line : String) -> Option[(String, Result[codec::Json, String])] {
+  guard utf16::find(line, "NATIVESAID ") is Some(i) else { return Option::None }
+  let j = match codec::parse_json(utf16::exact_view(line, start=i + 11)) { Ok(v) => v, Err(_) => return Option::None }
   guard j is .Object(m) else { return Option::None }
   guard m.get("name") is Option::Some(String(name)) else { return Option::None }
   match (m.get("ok"), m.get("error")) {
@@ -133,7 +135,7 @@ fn native_of_line(line : String) -> Option[(String, Result[mbt_compat::MbtJson, 
 
 ///|
 /// `name`'s call asked first and not answered yet answered `r` (else its next call, as it is asked): told now.
-fn fake_native_give(f : FakeHost, name : String, r : Result[mbt_compat::MbtJson, String]) -> Unit {
+fn fake_native_give(f : FakeHost, name : String, r : Result[codec::Json, String]) -> Unit {
   for i, a in f.dev.natives {
     if a.name == name && a.answer is Option::None {
       a.answer = Some(r)
@@ -149,7 +151,7 @@ fn fake_native_give(f : FakeHost, name : String, r : Result[mbt_compat::MbtJson,
 /// before the clock moves on), as a device's host tells it as it comes (MB_OUTSIDE_NATIVE).
 fn fake_native_due(f : FakeHost, id : Int) -> Unit {
   f.due(f.time, "a native call answered", fn() {
-    guard mbt_compat::arr_get(f.dev.natives, id - 1) is Option::Some(a) && !a.said && a.answer is Some(r) else { return }
+    guard collections::arr_get(f.dev.natives, id - 1) is Option::Some(a) && !a.said && a.answer is Some(r) else { return }
     a.said = true
     on_outside(outside_native, id, if r is Ok(_) { 1 } else { -1 })
   })
@@ -157,7 +159,7 @@ fn fake_native_due(f : FakeHost, id : Int) -> Unit {
 
 ///|
 /// The app's native calls not answered yet, oldest first: (id, name, params), id what Tester::answer_native takes.
-pub fn Tester::native_calls(self : Tester) -> Array[(Int, String, mbt_compat::MbtJson)] {
+pub fn Tester::native_calls(self : Tester) -> Array[(Int, String, codec::Json)] {
   let out = []
   for i, a in self.fake.dev.natives {
     if a.answer is Option::None {
@@ -169,14 +171,14 @@ pub fn Tester::native_calls(self : Tester) -> Array[(Int, String, mbt_compat::Mb
 
 ///|
 /// Every native call the app asked, answered or not, oldest first: (name, params).
-pub fn Tester::native_asked(self : Tester) -> Array[(String, mbt_compat::MbtJson)] {
-  mbt_compat::arr_map(self.fake.dev.natives, fn(a) { (a.name, a.params) })
+pub fn Tester::native_asked(self : Tester) -> Array[(String, codec::Json)] {
+  collections::arr_map(self.fake.dev.natives, fn(a) { (a.name, a.params) })
 }
 
 ///|
 /// The native call `id` (Tester::native_calls) answered `json`, now: told at this moment, as a host's event (after
 /// what is going on, before the clock moves on or an input comes). Nothing if it is answered already.
-pub fn Tester::answer_native(self : Tester, id : Int, json : mbt_compat::MbtJson) -> Unit {
+pub fn Tester::answer_native(self : Tester, id : Int, json : codec::Json) -> Unit {
   fake_native_answer(self.fake, id, Ok(json))
 }
 
@@ -187,7 +189,7 @@ pub fn Tester::refuse_native(self : Tester, id : Int, why : String) -> Unit {
 }
 
 ///|
-fn fake_native_answer(f : FakeHost, id : Int, r : Result[mbt_compat::MbtJson, String]) -> Unit {
+fn fake_native_answer(f : FakeHost, id : Int, r : Result[codec::Json, String]) -> Unit {
   guard id >= 1 && id <= f.dev.natives.length() else { return }
   let a = f.dev.natives[id - 1]
   guard a.answer is Option::None else { return }
@@ -198,6 +200,6 @@ fn fake_native_answer(f : FakeHost, id : Int, r : Result[mbt_compat::MbtJson, St
 ///|
 /// `name`'s calls answered by `answer` (given the call's params) as they are asked, each told at that moment (after
 /// the event that asked): the test's host, for calls whose answer is not what the test is about.
-pub fn Tester::native_answers(self : Tester, name : String, answer : (mbt_compat::MbtJson) -> mbt_compat::MbtJson) -> Unit {
+pub fn Tester::native_answers(self : Tester, name : String, answer : (codec::Json) -> codec::Json) -> Unit {
   self.fake.dev.native_auto.set(name, fn(p) { Ok(answer(p)) })
 }

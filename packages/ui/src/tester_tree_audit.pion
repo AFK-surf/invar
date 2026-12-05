@@ -1,5 +1,6 @@
 import "halt"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -40,7 +41,7 @@ import "view"
 
 ///|
 fn is_blank_text(s : String) -> Bool {
-  { let __mbt_s_43 = s; let __mbt_sn_43 = __mbt_s_43.length(); let mut __mbt_sp_43 = 0; while __mbt_sp_43 < __mbt_sn_43 { let (__mbt_ch_43, __mbt_spn_43) = mbt_compat::str_cursor_step(__mbt_s_43, __mbt_sp_43); __mbt_sp_43 = __mbt_spn_43; let ch = __mbt_ch_43;
+  { let __mbt_s_43 = s; let __mbt_sn_43 = __mbt_s_43.length(); let mut __mbt_sp_43 = 0; while __mbt_sp_43 < __mbt_sn_43 { let (__mbt_ch_43, __mbt_spn_43) = utf16::cursor_step(__mbt_s_43, __mbt_sp_43); __mbt_sp_43 = __mbt_spn_43; let ch = __mbt_ch_43;
     if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
       return false
     }
@@ -185,7 +186,7 @@ pub fn Tester::effect_in_view_faults(self : Tester) -> Array[String] {
 ///|
 /// Lightweight audit of the current frame with zero extra frames drawn (skips unasked_faults and contrast_faults).
 pub fn Tester::light_audit(self : Tester) -> Array[String] {
-  mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(self.tree_room_faults(), self.squeeze_faults()), self.corner_faults()), self.first_line_faults()), self.unseen_press_faults()), self.fixed_outgrown()), self.unnamed_press_faults()), self.untracked_read_faults()), self.scroll_each_faults()), self.effect_in_view_faults()), self.fanout_faults()), self.hold_faults()), self.waterfall_faults())
+  collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(self.tree_room_faults(), self.squeeze_faults()), self.corner_faults()), self.first_line_faults()), self.unseen_press_faults()), self.fixed_outgrown()), self.unnamed_press_faults()), self.untracked_read_faults()), self.scroll_each_faults()), self.effect_in_view_faults()), self.fanout_faults()), self.hold_faults()), self.waterfall_faults())
 
 }
 

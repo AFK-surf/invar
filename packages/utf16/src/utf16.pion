@@ -2077,7 +2077,17 @@ pub fn int64_to_string_radix(v : Int64, radix~ : Int = 10) -> String {
   "-" + uint64_to_string_radix(mag, radix=radix)
 }
 
-/// UTF-16 / UTF-8 string helper
+/// Formats a signed 32-bit integer in base `radix` (`2..=36`).
 pub fn int_to_string_radix(v : Int, radix~ : Int = 10) -> String {
   int64_to_string_radix(v.to_int64(), radix=radix)
+}
+
+/// Returns `true` if `c` is an ASCII alphabetic letter (`'A'..'Z'` or `'a'..'z'`).
+pub fn is_ascii_alphabetic(c : Char) -> Bool {
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+/// Returns `true` if `c` is an ASCII decimal digit (`'0'..'9'`).
+pub fn is_ascii_digit(c : Char) -> Bool {
+  c >= '0' && c <= '9'
 }

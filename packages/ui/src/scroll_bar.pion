@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -294,7 +294,7 @@ fn Ctx::bar_hand(self : Ctx, id : Int) -> (Bool, Bool) {
       // (those read once and read no more let go, as bars of views made anew each time come and go: once there are
       // twice as many as were left the last time, so keeping n costs O(n) in all)
       if bars_hand.length() >= 64 && bars_hand.length() >= 2 * bars_hand_kept.v {
-        let unread = mbt_compat::ordered_map_iter_lazy(bars_hand).filter(fn(e) { !e.1.watched() }).map(fn(e) { e.0 }).collect()
+        let unread = collections::ordered_map_iter_lazy(bars_hand).filter(fn(e) { !e.1.watched() }).map(fn(e) { e.0 }).collect()
         for k in unread {
           bars_hand.remove(k)
         }

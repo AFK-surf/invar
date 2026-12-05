@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // What shakes across, said by what shakes it (View::shakes_while, motion's ShakeWay::shakes): a node drawn off where it
 // is laid out there and back along its row while a way goes, turning back again and again on purpose (a control
@@ -14,7 +14,7 @@ pub fn View::shakes_while(self : View, goes : (Double) -> Bool) -> View {
   guard self.live() is Some(_) else { return self }
   let tree = self.tree
   let at = self.at
-  if !mbt_compat::ordered_map_contains_mapkey(tree.shakes_said, at) {
+  if !collections::ordered_map_contains_mapkey(tree.shakes_said, at) {
     self.owns(fn() { tree.shakes_said.remove(at) }) |> ignore
   }
   tree.shakes_said.set(at, goes)
@@ -25,7 +25,7 @@ pub fn View::shakes_while(self : View, goes : (Double) -> Bool) -> View {
 /// Whether node `at` says it shakes across at `now` (View::shakes_while), if it says so and lives.
 pub fn Tree::shakes_at(self : Tree, at : Int, now : Double) -> Bool {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return false }
-  match mbt_compat::ordered_map_get_mapkey(self.shakes_said, at) {
+  match collections::ordered_map_get_mapkey(self.shakes_said, at) {
     Some(goes) => goes(now)
     Option::None => false
   }

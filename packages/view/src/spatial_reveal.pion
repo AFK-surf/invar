@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // What a node holds revealed in the paint (View::spatial_reveal): each thing it draws (a glyph, a list's mark, a quote's
 // bar, a rule, a code block's ground, a picture) faded in as it rises into place at its own turn, read in the order its
@@ -87,7 +87,7 @@ pub fn View::spatial_reveal(self : View, start_at : Live[Double], line_ms? : Dou
     tree.paint_map_set(at, paint_map_reveal)
   })
   self.owns(fn() {
-    match mbt_compat::ordered_map_get_mapkey(tree.reveals, at) {
+    match collections::ordered_map_get_mapkey(tree.reveals, at) {
       Some((g, _)) if g == gen => {
         tree.reveals.remove(at)
         tree.paint_map_clear(at, paint_map_reveal)
@@ -104,7 +104,7 @@ pub fn View::spatial_reveal(self : View, start_at : Live[Double], line_ms? : Dou
 /// `now`; none else (none said, said none, over, or the node gone).
 pub fn Tree::spatial_reveal_of(self : Tree, id : NodeId, now : Double) -> Option[SpatialReveal] {
   guard !self.reveals.is_empty() else { return Option::None }
-  match mbt_compat::ordered_map_get_mapkey(self.reveals, id.at) {
+  match collections::ordered_map_get_mapkey(self.reveals, id.at) {
     Some((g, r)) if g == id.gen && now < r.end_at => Some(r)
     _ => Option::None
   }
@@ -133,7 +133,7 @@ pub fn Tree::reveal_in(self : Tree, id : NodeId, now : Double) -> Bool {
   if self.reveals.is_empty() {
     return false
   }
-  { let __mbt_mit_128 = mbt_compat::ordered_map_iter_lazy(self.reveals); while true { match (__mbt_mit_128.next)() { Some((at, e)) => {
+  { let __mbt_mit_128 = collections::ordered_map_iter_lazy(self.reveals); while true { match (__mbt_mit_128.next)() { Some((at, e)) => {
     let (gen, r) = e
     if now >= r.end_at {
       continue
@@ -150,7 +150,7 @@ pub fn Tree::reveal_in(self : Tree, id : NodeId, now : Double) -> Bool {
 /// Whether the node at `at` (made `gen`) reveals what it holds and its reveal is not yet begun by the clock as it shows:
 /// none of it seen (Tree::each_drawn_in_order, Tree::drawn_one), as the paint draws none of it.
 fn Tree::reveal_waits(self : Tree, at : Int, gen : Int) -> Bool {
-  match mbt_compat::ordered_map_get_mapkey(self.reveals, at) {
+  match collections::ordered_map_get_mapkey(self.reveals, at) {
     Some((g, r)) if g == gen => self.clock.untracked() <= r.start_at
     _ => false
   }

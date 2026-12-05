@@ -1,3 +1,4 @@
+import "signals"
 // viewport subtree skip for `Ctx::view_paint` (`view_host.pion`).
 //
 // A node wholly past the clip it is drawn in is culled (`view_box_outside_clip`): nothing of its own drawn or made.
@@ -39,22 +40,22 @@ let view_skip_kept : Map[Int, ViewSkipKept] = Map::new()
 
 ///|
 /// The kept measures of the tree the paint now goes through.
-let view_skip_now : mbt_compat::Ref[ViewSkipKept] = mbt_compat::ref_new(ViewSkipKept::{ gen: [], rev: [], box: [] })
+let view_skip_now : signals::Ref[ViewSkipKept] = signals::ref_new(ViewSkipKept::{ gen: [], rev: [], box: [] })
 
 ///|
 /// Whether the paint now going through the tree passes over what lies far past its clip (set as `Ctx::view_paint`
 /// begins its walk, cleared as it ends).
-let view_skip_active : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let view_skip_active : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 /// Whether the paint may pass over what lies far past its clip at all (the cull's own switch, set_view_cull_enabled,
 /// turns it off too): off, every node is gone through as before (tests compare the two).
-let view_skip_enabled : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+let view_skip_enabled : signals::Ref[Bool] = signals::ref_new(true)
 
 ///|
 /// The count of changes the paint now going through the tree took as it began (Tree::drawn_rev_taken): what is
 /// measured is kept as of it, a node changed since (as the paint went on) not kept.
-let view_skip_paint_rev : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+let view_skip_paint_rev : signals::Ref[Int] = signals::ref_new(-1)
 
 ///|
 /// The nodes being measured, the innermost last: each one's id, and (8 numbers each)
@@ -70,7 +71,7 @@ let view_skip_scratch : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 ///|
 /// How many nodes the walk passed over whole, with all they hold, since the trees were last let go (tests).
-let view_skip_passed : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let view_skip_passed : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
 /// Kept measures all let go, with the trees they are of (view_forget).

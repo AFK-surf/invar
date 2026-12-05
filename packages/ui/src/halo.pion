@@ -1,5 +1,5 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
 
 // Words' halo (View::words_halo): the cover of their glyphs, as they are laid out and drawn, blurred and drawn in one
 // colour under them, as CSS's text-shadow with no offset. The host gives each glyph's picture back as it draws it
@@ -29,9 +29,9 @@ struct HaloPicture {
 
 ///|
 struct Halos {
-  keyed : mbt_compat::OrderedMap[String, Int]
+  keyed : collections::OrderedMap[String, Int]
   mut next : Int
-  pictures : mbt_compat::OrderedMap[Int, HaloPicture]
+  pictures : collections::OrderedMap[Int, HaloPicture]
   mut none : Bool
   mut blurred : Int
   mut put : Int
@@ -167,7 +167,7 @@ fn halo_said(a : FixedArray[Double], glyphs : Array[(Int, Int)], x0 : Double, y0
 fn halo_keep(key : Int, p : HaloPicture) -> Unit {
   if halos.pictures.length() >= halos_kept {
     let mut first : Option[(Int, String)] = Option::None
-    { let __mbt_mit_168 = mbt_compat::ordered_map_iter_lazy(halos.pictures); while true { match (__mbt_mit_168.next)() { Some((k, old)) => {
+    { let __mbt_mit_168 = collections::ordered_map_iter_lazy(halos.pictures); while true { match (__mbt_mit_168.next)() { Some((k, old)) => {
       first = Some((k, old.said))
       break
     }, None => break } } }

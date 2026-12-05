@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "signals"
 
 // A scripted run as a film (Tester::film): the film's frames at its own rate from the Tester's first frame on, each
 // the picture of the last frame the run drew by its moment. Whoever films draws the pictures (ui/src/film: a host's
@@ -36,8 +37,8 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
   let t0 = self.fake.time
   let first = self.fake.logs.copy()
   // the film's frame the picture drawn last is
-  let shown = mbt_compat::ref_new(0)
-  let failure : mbt_compat::Ref[Option[FilmFailure]] = mbt_compat::ref_new(None)
+  let shown = signals::ref_new(0)
+  let failure : signals::Ref[Option[FilmFailure]] = signals::ref_new(None)
   if !draw(self) {
     return FilmRun::{ logs: first, failure: Some(FilmFailure::Draw) }
   }
@@ -59,7 +60,7 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
   if failure.v is Option::None && !put(shown.v) {
     failure.v = Some(Write(shown.v))
   }
-  FilmRun::{ logs: mbt_compat::arr_concat(first, logs), failure: failure.v }
+  FilmRun::{ logs: collections::arr_concat(first, logs), failure: failure.v }
 }
 
 ///|
@@ -80,7 +81,7 @@ pub fn Tester::film_frame(self : Tester, script : String, frame : Int, max? : In
     n = n + 1
   }
   let logs = self.fake.logs.copy()
-  let failed = mbt_compat::arr_iter(logs).any(fn(line) { line.starts_with("DRIVE FAIL") || line == "DRIVE END 1" })
+  let failed = collections::arr_iter(logs).any(fn(line) { line.starts_with("DRIVE FAIL") || line == "DRIVE END 1" })
   // This is a requested prefix, not a failure of the script and not an instruction to quit the app.
   driver.v = None
   (n == frame && !failed, logs)

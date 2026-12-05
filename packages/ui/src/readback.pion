@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "signals"
 
 // What the view reads of the layout as it builds, read back (as words_of is, words.pion): a box's rect as this frame
 // lays it out (Ctx::laid_rect), how a list stands, where it is and how tall its rows are (Ctx::list_info, list_place,
@@ -152,11 +153,11 @@ pub fn Ctx::shown_across(self : Ctx, id : Int, but? : String) -> Option[(Double,
 fn Ctx::shown_span(self : Ctx, i : Int, left : Double, right : Double, but : String) -> Option[(Double, Double)] {
   let top = self.nodes[i].y
   let foot = top + self.nodes[i].fh
-  let lo = mbt_compat::ref_new(1.0e9)
-  let hi = mbt_compat::ref_new(-1.0e9)
+  let lo = signals::ref_new(1.0e9)
+  let hi = signals::ref_new(-1.0e9)
   let __mbt_cap_8_but = but; let __mbt_cap_8_foot = foot; let __mbt_cap_8_hi = hi; let __mbt_cap_8_left = left; let __mbt_cap_8_lo = lo; let __mbt_cap_8_right = right; let __mbt_cap_8_self = self; let __mbt_cap_8_top = top; ()
 
-  let c : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: self.nodes[i].first }
+  let c : collections::Cell[Int] = collections::Cell::{ v: self.nodes[i].first }
   while c.v >= 0 {
     __mbt_local_Ctx__shown_span_walk_8(__mbt_cap_8_but, __mbt_cap_8_foot, __mbt_cap_8_hi, __mbt_cap_8_left, __mbt_cap_8_lo, __mbt_cap_8_right, __mbt_cap_8_self, __mbt_cap_8_top, c.v)
     c.v = self.nodes[c.v].next
@@ -222,7 +223,7 @@ fn Ctx::reads_after_layout(self : Ctx) -> Unit {
   match sel_read.v {
     Some((v, loc)) => {
       sel_moved.v = self.selection_moved_now()
-      let now = mbt_compat::opt_map(selection_end_drawn(), fn(e) { (e.1 + sel_moved.v.0, e.2 + sel_moved.v.1, e.3) })
+      let now = collections::opt_map(selection_end_drawn(), fn(e) { (e.1 + sel_moved.v.0, e.2 + sel_moved.v.1, e.3) })
       if now != v {
         moved.push("selection_end, read at \{loc}")
       }
@@ -283,13 +284,13 @@ fn Ctx::reads_after_layout(self : Ctx) -> Unit {
     self.read_changed(m)
   }
 }
-fn __mbt_local_Ctx__shown_span_walk_8(__mbt_cap_8_but : String, __mbt_cap_8_foot : Double, __mbt_cap_8_hi : mbt_compat::Ref[Double], __mbt_cap_8_left : Double, __mbt_cap_8_lo : mbt_compat::Ref[Double], __mbt_cap_8_right : Double, __mbt_cap_8_self : Ctx, __mbt_cap_8_top : Double, k : Int) -> Unit {
+fn __mbt_local_Ctx__shown_span_walk_8(__mbt_cap_8_but : String, __mbt_cap_8_foot : Double, __mbt_cap_8_hi : signals::Ref[Double], __mbt_cap_8_left : Double, __mbt_cap_8_lo : signals::Ref[Double], __mbt_cap_8_right : Double, __mbt_cap_8_self : Ctx, __mbt_cap_8_top : Double, k : Int) -> Unit {
   let n = __mbt_cap_8_self.nodes[k]
   if (__mbt_cap_8_but != "" && n.moves == __mbt_cap_8_but) || n.opacity <= 0.0 {
     return
   }
   if n.first >= 0 {
-    let c : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: n.first }
+    let c : collections::Cell[Int] = collections::Cell::{ v: n.first }
     while c.v >= 0 {
       __mbt_local_Ctx__shown_span_walk_8(__mbt_cap_8_but, __mbt_cap_8_foot, __mbt_cap_8_hi, __mbt_cap_8_left, __mbt_cap_8_lo, __mbt_cap_8_right, __mbt_cap_8_self, __mbt_cap_8_top, c.v)
       c.v = __mbt_cap_8_self.nodes[c.v].next

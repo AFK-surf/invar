@@ -1,7 +1,6 @@
 // Unit tests for View::focus_within, View::has_focus_within, View::on_focused_key,
 // View::on_focused_key_first, and Live::resolve.
 
-import "mbt_compat"
 import "signals"
 
 fn fw_assert(ok : Bool, msg : String) -> Unit {
@@ -20,10 +19,10 @@ fn fw_some[T](opt : Option[T], msg : String) -> T {
 test "view: focus_within tracks direct, descendant, sibling isolation, lazy read, and unmount" {
   let show_a = signals::signal(true)
   let none_v : Option[View] = Option::None
-  let box_a_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
-  let btn_a_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
-  let box_b_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
-  let btn_b_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let box_a_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
+  let btn_a_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
+  let box_b_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
+  let btn_b_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
   let tree = Tree::new(
     fn(root : View) -> Unit {
       root.show(fn() { show_a.get() }, fn(a : View) -> Unit {
@@ -48,8 +47,8 @@ test "view: focus_within tracks direct, descendant, sibling isolation, lazy read
   let box_b = fw_some(box_b_ref.v, "box_b missing")
   let btn_b = fw_some(btn_b_ref.v, "btn_b missing")
 
-  let a_evals = mbt_compat::ref_new(0)
-  let b_evals = mbt_compat::ref_new(0)
+  let a_evals = signals::ref_new(0)
+  let b_evals = signals::ref_new(0)
   let a_within = signals::computed(fn(_prev : Option[Bool]) -> Bool {
     a_evals.v = a_evals.v + 1
     box_a.focus_within()
@@ -92,8 +91,8 @@ test "view: on_focused_key and on_focused_key_first block key stealing from unfo
   let b_keys : Array[Int] = []
   let b_first_keys : Array[Int] = []
   let none_v : Option[View] = Option::None
-  let btn_a_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
-  let btn_b_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let btn_a_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
+  let btn_b_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
 
   let tree = Tree::new(
     fn(root : View) -> Unit {
@@ -204,14 +203,14 @@ test "view: focus_within stays consistent under synchronous focus redirect from 
 
 test "view: focus_within skips common ancestor suffix cleanly on deep sibling switch" {
   let none_v : Option[View] = Option::None
-  let leaf_a_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
-  let leaf_b_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
-  let mid_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let leaf_a_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
+  let leaf_b_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
+  let mid_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
   let tree = Tree::new(
     fn(root : View) {
       let mut cur = root
       for d = 0; d < 64; d = d + 1 {
-        let next_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+        let next_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
         let _ = cur.box(fn(child : View) {
           next_ref.v = Some(child)
         })
@@ -236,7 +235,7 @@ test "view: focus_within skips common ancestor suffix cleanly on deep sibling sw
   let mid = fw_some(mid_ref.v, "mid missing")
   // Switch focus before any reader exists -> zero-cost path; then subscribe and verify seeded chain & common suffix.
   tree.focus_to(Some(leaf_a.id()), visible=true)
-  let mid_evals = mbt_compat::ref_new(0)
+  let mid_evals = signals::ref_new(0)
   let mid_fw = signals::computed(fn(_prev : Option[Bool]) -> Bool {
     mid_evals.v = mid_evals.v + 1
     mid.focus_within()

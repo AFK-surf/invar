@@ -1,3 +1,4 @@
+import "signals"
 // Regression tests for hot-path optimizations:
 // - Tree::said_order (top-down modal/stack/pressless/projection parity)
 // - Tree::reads_out (single-pass ancestor walk parity)
@@ -6,11 +7,11 @@
 
 test "view hotpaths: said_order top-down parity with modal, stack, hides, presses, drawn_off" {
   let modal_on = signals::signal(true)
-  let root_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let hidden_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let inert_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let modal_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let above_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let root_btn = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let hidden_btn = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let inert_btn = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let modal_btn = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let above_btn = signals::ref_new(NodeId::{ at: -1, gen: 0 })
 
   let tree = Tree::new(fn(root : View) {
     let _ = root.width(Live::Is(Some(400.0))).height(Live::Is(Some(300.0)))
@@ -103,8 +104,8 @@ test "view hotpaths: said_order top-down parity with modal, stack, hides, presse
 
 test "view hotpaths: Node::prop_has bitmask across low and high ordinals, prop_stop, and laid_facts" {
   let off_sig = signals::signal((2.0, 4.0))
-  let nid = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let plain_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let nid = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(b : View) {
       nid.v = b.id()
@@ -148,7 +149,7 @@ test "view hotpaths: Node::prop_has bitmask across low and high ordinals, prop_s
 }
 
 test "view hotpaths: words_within matches content words, labels, hides, and hosted" {
-  let box_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let box_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(b : View) {
       box_id.v = b.id()

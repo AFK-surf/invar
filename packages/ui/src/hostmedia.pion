@@ -1,6 +1,7 @@
 import "codec"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // What the system's media and sharing do for the app (as @hostapi's views, share-in and marks have them), through the
 // framework; under a Tester the test's (its fake host's, fake_host.pion): a player's reads of the app's bytes and its state
@@ -21,7 +22,7 @@ struct FakeRead {
 fn fake_read_next(f : FakeHost, view : Int, out : FixedArray[Double]) -> Int {
   for i, r in f.reads {
     if r.view == view {
-      mbt_compat::arr_remove(f.reads, i) |> ignore
+      collections::arr_remove(f.reads, i) |> ignore
       out[0] = r.offset
       out[1] = r.length.to_double()
       if r.req > 0 {
@@ -55,7 +56,7 @@ pub fn Tester::view_lets_go(self : Tester, view : Int, req : Int) -> Unit {
 /// What the app gave view `view`'s player for its reads answered to their end, in the order they ended: (the read's
 /// number, how many bytes in all its answers, the whole's length as the app last said it, -1 unknown).
 pub fn Tester::view_answers(self : Tester, view : Int) -> Array[(Int, Int, Double)] {
-  let given : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let given : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let ended = []
   for a in self.fake.read_answers {
     if a.0 == view {
@@ -73,14 +74,14 @@ pub fn Tester::view_answers(self : Tester, view : Int) -> Array[(Int, Int, Doubl
 /// How far into its file view `view`'s player has had its bytes: the furthest any of its reads has come with what the
 /// app gave it (where the read is from, and the bytes given it), 0 none.
 pub fn Tester::view_read_to(self : Tester, view : Int) -> Double {
-  let given : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let given : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for a in self.fake.read_answers {
     if a.0 == view {
       given.set(a.1, given.get(a.1).unwrap_or(0) + a.2)
     }
   }
   let mut most = 0.0
-  { let __mbt_mit_78 = mbt_compat::ordered_map_iter_lazy(given); while true { match (__mbt_mit_78.next)() { Some((req, n)) => {
+  { let __mbt_mit_78 = collections::ordered_map_iter_lazy(given); while true { match (__mbt_mit_78.next)() { Some((req, n)) => {
     match self.fake.read_from.get((view, req)) {
       Option::Some(from) if from + n.to_double() > most => most = from + n.to_double()
       _ => ()
@@ -154,7 +155,7 @@ pub fn Tester::set_player(self : Tester, view : Int, duration? : Double, positio
 ///|
 /// A file's kind by its name, as a system says what is shared (its type).
 fn mime_of(name : String) -> String {
-  let lower = mbt_compat::str_to_lower(name)
+  let lower = utf16::to_lower(name)
   let ends = fn(s : String) { lower.ends_with(s) }
   if ends(".png") {
     "image/png"
@@ -196,15 +197,15 @@ pub fn Tester::share_in(self : Tester, text : String, title? : String, files? : 
   let title = match title { Some(v) => v, None => "" }
   let files = match files { Some(v) => v, None => [] }
 
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::string(text)), ("title", mbt_compat::MbtJson::string(title))])
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("text", codec::Json::string(text)), ("title", codec::Json::string(title))])
   if files.length() > 0 {
-    m.set("files", mbt_compat::MbtJson::array(
-      mbt_compat::arr_map(files, fn(f) {
-        mbt_compat::MbtJson::object(({ let __mbt_pairs_212_22 = [("name", mbt_compat::MbtJson::string(f.0)), ("type", mbt_compat::MbtJson::string(mime_of(f.0))), ("size", mbt_compat::MbtJson::number(f.1.length().to_double()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_212_22) }))
+    m.set("files", codec::Json::array(
+      collections::arr_map(files, fn(f) {
+        codec::Json::object(({ let __mbt_pairs_212_22 = [("name", codec::Json::string(f.0)), ("type", codec::Json::string(mime_of(f.0))), ("size", codec::Json::number(f.1.length().to_double()))]; collections::ordered_map_from_array(__mbt_pairs_212_22) }))
       }),
     ))
   }
-  self.fake.share = Some((mbt_compat::MbtJson::object(m).stringify(), g().frame_no))
+  self.fake.share = Some((codec::Json::object(m).stringify(), g().frame_no))
   self.fake.share_files.clear()
   for f in files {
     self.fake.share_files.push(f.1)
@@ -293,7 +294,7 @@ pub fn Tester::marks_make(self : Tester, png : Bytes) -> Unit {
 ///|
 /// The marks the app had drawn onto images (draw_marks' JSON), oldest first.
 pub fn Tester::marks_drawn(self : Tester) -> Array[String] {
-  mbt_compat::arr_map(self.fake.marks, fn(m) { m.0 })
+  collections::arr_map(self.fake.marks, fn(m) { m.0 })
 }
 
 ///|
@@ -327,10 +328,10 @@ pub fn Tester::view_said(self : Tester, line : String) -> Bool {
 
 ///|
 fn fake_view_said(f : FakeHost, line : String) -> Bool {
-  let j : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(line) { Ok(v) => v, Err(_) => return false }
-  let num = fn(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], k : String) -> Option[Int] {
+  let j : codec::Json = match codec::parse_json(line) { Ok(v) => v, Err(_) => return false }
+  let num = fn(o : collections::OrderedMap[String, codec::Json], k : String) -> Option[Int] {
     match o.get(k) {
-      Some(mbt_compat::MbtJson::Number(n, _)) => Some(n.to_int())
+      Some(codec::Json::Number(n, _)) => Some(n.to_int())
       _ => Option::None
     }
   }

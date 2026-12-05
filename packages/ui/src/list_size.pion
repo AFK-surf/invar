@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -125,10 +125,10 @@ pub fn Ctx::held_look(self : Ctx, i : Int, p : Double, top? : Bool) -> Look {
     return still_look
   }
   let n = self.nodes[i]
-  let x0 : mbt_compat::MbtCell[Double] = mbt_compat::MbtCell::{ v: 1.0e18 }
-  let y0 : mbt_compat::MbtCell[Double] = mbt_compat::MbtCell::{ v: 1.0e18 }
-  let x1 : mbt_compat::MbtCell[Double] = mbt_compat::MbtCell::{ v: -1.0e18 }
-  let y1 : mbt_compat::MbtCell[Double] = mbt_compat::MbtCell::{ v: -1.0e18 }
+  let x0 : collections::Cell[Double] = collections::Cell::{ v: 1.0e18 }
+  let y0 : collections::Cell[Double] = collections::Cell::{ v: 1.0e18 }
+  let x1 : collections::Cell[Double] = collections::Cell::{ v: -1.0e18 }
+  let y1 : collections::Cell[Double] = collections::Cell::{ v: -1.0e18 }
   let __mbt_cap_6_self = self; let __mbt_cap_6_x0 = x0; let __mbt_cap_6_x1 = x1; let __mbt_cap_6_y0 = y0; let __mbt_cap_6_y1 = y1; ()
   __mbt_local_Ctx__held_look_take_6(__mbt_cap_6_self, __mbt_cap_6_x0, __mbt_cap_6_x1, __mbt_cap_6_y0, __mbt_cap_6_y1, i)
   if x1.v < x0.v || n.fw <= 0.0 || n.fh <= 0.0 {
@@ -385,7 +385,7 @@ fn Ctx::room_held_in(self : Ctx, r : Int) -> Array[Int] {
   let __mbt_cap_7_out = out; let __mbt_cap_7_self = self; ()
   __mbt_local_Ctx__room_held_in_find_7(__mbt_cap_7_out, __mbt_cap_7_self, r)
   if out.is_empty() {
-    let ch : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: self.nodes[r].first }
+    let ch : collections::Cell[Int] = collections::Cell::{ v: self.nodes[r].first }
     while ch.v >= 0 {
       out.push(ch.v)
       ch.v = self.nodes[ch.v].next
@@ -469,24 +469,24 @@ fn Sizes::as_moving(self : Sizes) -> Moving {
 /// Why each row of a list goes to another height, by its key, and the keys of its rows in order as last given (its
 /// ListRows' answer, for its layout: Ctx::list's `sized`).
 pub struct RowCauses {
-  by : mbt_compat::OrderedMap[String, (RowSize, Double)]
+  by : collections::OrderedMap[String, (RowSize, Double)]
   mut keys : Array[String]
   priv said : signals::Signal[Int]
   priv mut n : Int
   priv mut start : Double
   priv mut end : Double
-  priv own : mbt_compat::OrderedSet[String]
-  priv by_room : mbt_compat::OrderedSet[String]
-  priv not_by_room : mbt_compat::OrderedSet[String]
-  priv opened : mbt_compat::OrderedMap[String, (Double, Double)]
-  priv stood : mbt_compat::OrderedMap[String, Double]
-  priv carried : mbt_compat::OrderedMap[String, Double]
-  priv anew : mbt_compat::OrderedSet[String]
-  priv leads : mbt_compat::OrderedMap[String, Double]
+  priv own : collections::OrderedSet[String]
+  priv by_room : collections::OrderedSet[String]
+  priv not_by_room : collections::OrderedSet[String]
+  priv opened : collections::OrderedMap[String, (Double, Double)]
+  priv stood : collections::OrderedMap[String, Double]
+  priv carried : collections::OrderedMap[String, Double]
+  priv anew : collections::OrderedSet[String]
+  priv leads : collections::OrderedMap[String, Double]
   priv mut laid : Int
   priv mut way_at : Double
   priv mut way_frame : Int
-  priv way_offs : mbt_compat::OrderedMap[String, (Double, Double)]
+  priv way_offs : collections::OrderedMap[String, (Double, Double)]
   priv mut way_speed : Option[Double]
 }
 
@@ -568,9 +568,9 @@ struct GoingRow[T] {
 ///|
 /// A list's rows as the page gives them each build (ListRows::rows), and what the list made of them.
 pub struct ListRows[T] {
-  priv was : mbt_compat::OrderedMap[String, String]
+  priv was : collections::OrderedMap[String, String]
   priv mut order : Array[(String, T)]
-  priv going : mbt_compat::OrderedMap[String, GoingRow[T]]
+  priv going : collections::OrderedMap[String, GoingRow[T]]
   priv causes : RowCauses
   priv mut given : Bool
   priv mut last_keys : Array[String]
@@ -591,16 +591,16 @@ fn str_key_eq(a : String, b : String) -> Bool {
   a == b
 }
 
-fn fresh_str_set() -> mbt_compat::OrderedSet[String] {
-  mbt_compat::ordered_set_from_array([])
+fn fresh_str_set() -> collections::OrderedSet[String] {
+  collections::ordered_set_from_array([])
 }
 
 fn fresh_row_causes() -> RowCauses {
-  RowCauses::{ by: mbt_compat::ordered_map_new(), keys: [], said: signals::signal(0), n: 0, start: -1.0, end: -1.0, own: mbt_compat::ordered_set_from_array([]), by_room: mbt_compat::ordered_set_from_array([]), not_by_room: mbt_compat::ordered_set_from_array([]), opened: mbt_compat::ordered_map_new(), stood: mbt_compat::ordered_map_new(), carried: mbt_compat::ordered_map_new(), anew: mbt_compat::ordered_set_from_array([]), leads: mbt_compat::ordered_map_new(), laid: -10, way_at: -1.0, way_frame: -1, way_offs: mbt_compat::ordered_map_new(), way_speed: Option::None }
+  RowCauses::{ by: collections::ordered_map_new(), keys: [], said: signals::signal(0), n: 0, start: -1.0, end: -1.0, own: collections::ordered_set_from_array([]), by_room: collections::ordered_set_from_array([]), not_by_room: collections::ordered_set_from_array([]), opened: collections::ordered_map_new(), stood: collections::ordered_map_new(), carried: collections::ordered_map_new(), anew: collections::ordered_set_from_array([]), leads: collections::ordered_map_new(), laid: -10, way_at: -1.0, way_frame: -1, way_offs: collections::ordered_map_new(), way_speed: Option::None }
 }
 
 pub fn ListRows::new[T]() -> ListRows[T] {
-  ListRows::{ was: mbt_compat::OrderedMap::new_by(str_key_hash, str_key_eq), order: [], going: mbt_compat::OrderedMap::new_by(str_key_hash, str_key_eq), causes: fresh_row_causes(), given: false, last_keys: [], last_items: [], going_said: signals::keyed() }
+  ListRows::{ was: collections::OrderedMap::new_by(str_key_hash, str_key_eq), order: [], going: collections::OrderedMap::new_by(str_key_hash, str_key_eq), causes: fresh_row_causes(), given: false, last_keys: [], last_items: [], going_said: signals::keyed() }
 }
 
 ///|
@@ -647,7 +647,7 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
   }
   self.last_keys = keys
   self.last_items = items
-  let here : mbt_compat::OrderedMap[String, Bool] = mbt_compat::OrderedMap::new_by(str_key_hash, str_key_eq)
+  let here : collections::OrderedMap[String, Bool] = collections::OrderedMap::new_by(str_key_hash, str_key_eq)
   if !same_keys {
     for k in keys {
       here.set(k, true)
@@ -737,8 +737,8 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
     // Those that moved are the fewest whose order changed: all but the most rows kept in the order they had (one gone
     // down past others moved, not each it passed, which only kept their order among themselves)
     if !same_keys {
-      let ahead : mbt_compat::OrderedSet[String] = fresh_str_set()
-      let before : mbt_compat::OrderedMap[String, Int] = mbt_compat::OrderedMap::new_by(str_key_hash, str_key_eq)
+      let ahead : collections::OrderedSet[String] = fresh_str_set()
+      let before : collections::OrderedMap[String, Int] = collections::OrderedMap::new_by(str_key_hash, str_key_eq)
       for j, r in self.order {
         before.set(r.0, j)
       }
@@ -850,9 +850,9 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
     for i, k in keys {
       self.was.set(k, version(items[i]))
     }
-    self.order = mbt_compat::arr_mapi(keys, fn(i, k) { (k, items[i]) })
+    self.order = collections::arr_mapi(keys, fn(i, k) { (k, items[i]) })
   }
-  self.going_said.set(mbt_compat::ordered_map_keys_iter(self.going).collect())
+  self.going_said.set(collections::ordered_map_keys_iter(self.going).collect())
   // (nothing going: the arrays as given, the same ones while they are, so what is worked out of them is kept)
   if self.going.is_empty() {
     self.causes.told(keys, moved)
@@ -863,7 +863,7 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
   let all_items = items.copy()
   {
     let order = self.going.to_array()
-    mbt_compat::arr_sort_by(order, fn(a, b) { a.1.at.compare(b.1.at) })
+    collections::arr_sort_by(order, fn(a, b) { a.1.at.compare(b.1.at) })
     // (each once the row it came after is in, itself gone too maybe, as it went before this one: a row put before all
     // where that was never found)
     let mut pending = order
@@ -894,13 +894,13 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
         }) {
           at = at + 1
         }
-        mbt_compat::arr_insert(all_keys, at, k)
-        mbt_compat::arr_insert(all_items, at, go.item)
+        collections::arr_insert(all_keys, at, k)
+        collections::arr_insert(all_items, at, go.item)
       }
       if later.length() == pending.length() {
         for g in later {
-          mbt_compat::arr_insert(all_keys, 0, g.0)
-          mbt_compat::arr_insert(all_items, 0, g.1.item)
+          collections::arr_insert(all_keys, 0, g.0)
+          collections::arr_insert(all_items, 0, g.1.item)
         }
         break
       }
@@ -976,7 +976,7 @@ pub fn ListRows::went[T](self : ListRows[T], key : String) -> Option[Double] {
   if !self.going_said.has(key) {
     return Option::None
   }
-  mbt_compat::opt_map(self.going.get(key), fn(g) { g.at })
+  collections::opt_map(self.going.get(key), fn(g) { g.at })
 }
 
 ///|
@@ -1100,7 +1100,7 @@ pub fn Ctx::row_way(self : Ctx) -> Option[(Double, Double)] {
     _ => Option::None
   }
 }
-fn __mbt_local_Ctx__held_look_take_6(__mbt_cap_6_self : Ctx, __mbt_cap_6_x0 : mbt_compat::MbtCell[Double], __mbt_cap_6_x1 : mbt_compat::MbtCell[Double], __mbt_cap_6_y0 : mbt_compat::MbtCell[Double], __mbt_cap_6_y1 : mbt_compat::MbtCell[Double], j : Int) -> Unit {
+fn __mbt_local_Ctx__held_look_take_6(__mbt_cap_6_self : Ctx, __mbt_cap_6_x0 : collections::Cell[Double], __mbt_cap_6_x1 : collections::Cell[Double], __mbt_cap_6_y0 : collections::Cell[Double], __mbt_cap_6_y1 : collections::Cell[Double], j : Int) -> Unit {
   let m = __mbt_cap_6_self.nodes[j]
   if m.fw > 0.0 && m.fh > 0.0 && (m.kind != kind_box || m.grounded()) {
     __mbt_cap_6_x0.v = dmin(__mbt_cap_6_x0.v, m.x)
@@ -1108,7 +1108,7 @@ fn __mbt_local_Ctx__held_look_take_6(__mbt_cap_6_self : Ctx, __mbt_cap_6_x0 : mb
     __mbt_cap_6_x1.v = dmax(__mbt_cap_6_x1.v, m.x + m.fw)
     __mbt_cap_6_y1.v = dmax(__mbt_cap_6_y1.v, m.y + m.fh)
   }
-  let ch : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: m.first }
+  let ch : collections::Cell[Int] = collections::Cell::{ v: m.first }
   while ch.v >= 0 {
     __mbt_local_Ctx__held_look_take_6(__mbt_cap_6_self, __mbt_cap_6_x0, __mbt_cap_6_x1, __mbt_cap_6_y0, __mbt_cap_6_y1, ch.v)
     ch.v = __mbt_cap_6_self.nodes[ch.v].next
@@ -1120,7 +1120,7 @@ fn __mbt_local_Ctx__room_held_in_find_7(__mbt_cap_7_out : Array[Int], __mbt_cap_
     __mbt_cap_7_out.push(n)
     return
   }
-  let ch : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: __mbt_cap_7_self.nodes[n].first }
+  let ch : collections::Cell[Int] = collections::Cell::{ v: __mbt_cap_7_self.nodes[n].first }
   while ch.v >= 0 {
     __mbt_local_Ctx__room_held_in_find_7(__mbt_cap_7_out, __mbt_cap_7_self, ch.v)
     ch.v = __mbt_cap_7_self.nodes[ch.v].next

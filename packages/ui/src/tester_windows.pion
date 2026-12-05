@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // A Tester's windows of one run (window_slots.pion): its fake host's windows open in the run where the test says so,
 // each drawn after the first in every frame the Tester draws, at the same moment, and what the test does or reads of
@@ -95,7 +95,7 @@ pub fn Tester::window_role(self : Tester, wid : Int) -> String {
 pub fn Tester::window_acts_of(self : Tester, wid? : Int) -> Array[Int] {
   let wid = wid.unwrap_or(0)
 
-  mbt_compat::opt_map(self.fake.window_acts_by.get(wid), fn(a) { a.copy() }).unwrap_or([])
+  collections::opt_map(self.fake.window_acts_by.get(wid), fn(a) { a.copy() }).unwrap_or([])
 }
 
 ///|

@@ -18,7 +18,7 @@
 // anything is on a flight's way (Tree::flies_now: drawn in the order of what does not hold it), nothing is passed over
 // but all once one is found.
 
-import "mbt_compat"
+import "signals"
 import "view"
 
 ///|
@@ -30,9 +30,9 @@ let words_scope_lenders : Map[Int, Map[Int, Int]] = Map::new()
 ///|
 /// How many times what is over a point (tree_words_under) or what can be picked (tree_sels) went through a tree, and how
 /// many nodes those walks were handed, since the trees were last let go (tests).
-let words_scope_walks : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let words_scope_walks : signals::Ref[Int] = signals::ref_new(0)
 
-let words_scope_seen : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let words_scope_seen : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
 /// Node `v` lends a scope of words picked with the pointer (words_picked): kept, once, till it is let go.

@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What a node is to whoever cannot see it (a screen reader) and to tests that find it as it would: its role, its
@@ -270,8 +270,8 @@ pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit
   } else {
     self.tree.combobox_scope_bump(self.at)
   }
-  let removed = mbt_compat::ref_new(false)
-  let cancel_own : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+  let removed = signals::ref_new(false)
+  let cancel_own : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
   let remove = fn() -> Unit {
     if removed.v {
       return
@@ -447,7 +447,7 @@ pub fn Tree::words_within(self : Tree, id : NodeId, hosted : (NodeId) -> String,
 
   guard self.alive_id(id) else { return "" }
   let sb = StringBuilder()
-  let has_any = mbt_compat::ref_new(false)
+  let has_any = signals::ref_new(false)
   let put = fn(s : String) {
     if s != "" {
       if has_any.v {
@@ -530,8 +530,8 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   // their ancestors dirty before advancing `said_seen` so incremental `said_pass` matches full `said_pass` identically)
   let sticks_any = !self.stickies.is_empty() || !self.section_stickies.is_empty()
   if sticks_any || !self.said_sticky_dy.is_empty() {
-    let cur_dy : mbt_compat::OrderedMap[Int, Double] = mbt_compat::ordered_map_new()
-    { let __mbt_mit_435 = mbt_compat::ordered_map_iter_lazy(self.stickies); while true { match (__mbt_mit_435.next)() { Some((at, e)) => {
+    let cur_dy : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+    { let __mbt_mit_435 = collections::ordered_map_iter_lazy(self.stickies); while true { match (__mbt_mit_435.next)() { Some((at, e)) => {
       if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == e.0 {
         let (_, py, _, _) = self.projected(at)
         let mut sh = self.nodes[at].parent
@@ -545,29 +545,29 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
         cur_dy.set(at, py - hy)
       }
     }, None => break } } }
-    { let __mbt_mit_449 = mbt_compat::ordered_map_iter_lazy(self.section_stickies); while true { match (__mbt_mit_449.next)() { Some((at, g)) => {
+    { let __mbt_mit_449 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (__mbt_mit_449.next)() { Some((at, g)) => {
       if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == g {
         let dy = self.section_sticky_dy(at)
-        if dy != 0.0 || mbt_compat::ordered_map_contains_mapkey(self.said_sticky_dy, at) {
+        if dy != 0.0 || collections::ordered_map_contains_mapkey(self.said_sticky_dy, at) {
           cur_dy.set(at, dy)
         }
       }
     }, None => break } } }
     if !whole {
-      { let __mbt_mit_458 = mbt_compat::ordered_map_iter_lazy(cur_dy); while true { match (__mbt_mit_458.next)() { Some((at, dy)) => {
-        let prev = mbt_compat::ordered_map_get_mapkey(self.said_sticky_dy, at)
+      { let __mbt_mit_458 = collections::ordered_map_iter_lazy(cur_dy); while true { match (__mbt_mit_458.next)() { Some((at, dy)) => {
+        let prev = collections::ordered_map_get_mapkey(self.said_sticky_dy, at)
         if prev != Some(dy) {
           self.said_marked(at, words=false)
         }
       }, None => break } } }
-      { let __mbt_mit_464 = mbt_compat::ordered_map_iter_lazy(self.said_sticky_dy); while true { match (__mbt_mit_464.next)() { Some((at, _)) => {
-        if !mbt_compat::ordered_map_contains_mapkey(cur_dy, at) && at >= 0 && at < self.nodes.length() && self.nodes[at].live {
+      { let __mbt_mit_464 = collections::ordered_map_iter_lazy(self.said_sticky_dy); while true { match (__mbt_mit_464.next)() { Some((at, _)) => {
+        if !collections::ordered_map_contains_mapkey(cur_dy, at) && at >= 0 && at < self.nodes.length() && self.nodes[at].live {
           self.said_marked(at, words=false)
         }
       }, None => break } } }
     }
     self.said_sticky_dy.clear()
-    { let __mbt_mit_471 = mbt_compat::ordered_map_iter_lazy(cur_dy); while true { match (__mbt_mit_471.next)() { Some((at, dy)) => {
+    { let __mbt_mit_471 = collections::ordered_map_iter_lazy(cur_dy); while true { match (__mbt_mit_471.next)() { Some((at, dy)) => {
       self.said_sticky_dy.set(at, dy)
     }, None => break } } }
   }
@@ -592,13 +592,13 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   let read = fn(at : Int) { self.said_entry_at(at) && !kept_off(at) }
   let __mbt_cap_13_read = read; let __mbt_cap_13_self = self; ()
 
-  let visited : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let visited : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   // (one read out: what it says, what it is called and what it holds where `words`, `kids`)
   let entry = fn(at : Int, parent : Option[NodeId], x : Double, y : Double, s : Double, words : Bool, kids : Bool) {
     let n = self.nodes[at]
     let id = NodeId::{ at: at, gen: n.gen }
     visited.set(at, true)
-    let crossed = mbt_compat::ref_new(false)
+    let crossed = signals::ref_new(false)
     let label = match n.input.said {
       Some(said) if said.label != "" => Some(said.label)
       Some(said) if words && said.role.named_by_held() =>
@@ -657,7 +657,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     if at <= 0 || at >= self.nodes.length() || self.nodes[at].gen != gen || !read(at) || !known(NodeId::{ at: at, gen: gen }) {
       return false
     }
-    let i : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: at }
+    let i : collections::Cell[Int] = collections::Cell::{ v: at }
     while i.v >= 0 {
       let m = self.nodes[i.v]
       if !m.live || m.out || m.input.said_hidden || m.left_at >= 0.0 || m.input.bones != 0L {
@@ -668,7 +668,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     true
   }
   let parent_of = fn(at : Int) -> Option[NodeId] {
-    let i : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: self.nodes[at].parent }
+    let i : collections::Cell[Int] = collections::Cell::{ v: self.nodes[at].parent }
     while i.v > 0 {
       if read(i.v) {
         return Some(NodeId::{ at: i.v, gen: self.nodes[i.v].gen })
@@ -677,9 +677,9 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     }
     Option::None
   }
-  let again_now = self.said_again.to_array() |> mbt_compat::ordered_map_from_array
-  { let __mbt_mit_580 = mbt_compat::ordered_map_iter_lazy(again_now); while true { match (__mbt_mit_580.next)() { Some((at, gen)) => {
-    if mbt_compat::ordered_map_contains_mapkey(visited, at) {
+  let again_now = self.said_again.to_array() |> collections::ordered_map_from_array
+  { let __mbt_mit_580 = collections::ordered_map_iter_lazy(again_now); while true { match (__mbt_mit_580.next)() { Some((at, gen)) => {
+    if collections::ordered_map_contains_mapkey(visited, at) {
       continue
     }
     if !shown(at, gen) {
@@ -689,9 +689,9 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let (x, y, _, s) = self.projected(at)
     entry(at, parent_of(at), x, y, s, true, true)
   }, None => break } } }
-  let helds_now = self.said_helds.to_array() |> mbt_compat::ordered_map_from_array
-  { let __mbt_mit_592 = mbt_compat::ordered_map_iter_lazy(helds_now); while true { match (__mbt_mit_592.next)() { Some((at, gen)) => {
-    if mbt_compat::ordered_map_contains_mapkey(visited, at) {
+  let helds_now = self.said_helds.to_array() |> collections::ordered_map_from_array
+  { let __mbt_mit_592 = collections::ordered_map_iter_lazy(helds_now); while true { match (__mbt_mit_592.next)() { Some((at, gen)) => {
+    if collections::ordered_map_contains_mapkey(visited, at) {
       continue
     }
     if !shown(at, gen) || self.nodes[at].input.said is Some(_) {
@@ -702,9 +702,9 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     entry(at, parent_of(at), x, y, s, false, false)
   }, None => break } } }
   // (what the window holds: each of its layers' in their order, with its place in the window's stack)
-  let root = if whole || self.nodes[0].kids_rev > seen || mbt_compat::ordered_map_contains_mapkey(self.said_again, 0) {
+  let root = if whole || self.nodes[0].kids_rev > seen || collections::ordered_map_contains_mapkey(self.said_again, 0) {
     let out : Array[(Int, Array[SaidKid])] = []
-    let crossed = mbt_compat::ref_new(false)
+    let crossed = signals::ref_new(false)
     // (whether it holds any node that says what it is or hosts an old view, hidden or not: Tree::said_order's)
     let __mbt_cap_15_self = self; ()
 
@@ -929,7 +929,7 @@ fn words_within_walk_fast(
   }
 }
 
-fn __mbt_local_Tree__said_pass_gather_one_13(__mbt_cap_13_read : (Int) -> Bool, __mbt_cap_13_self : Tree, k : Int, out : Array[SaidKid], crossed : mbt_compat::Ref[Bool]) -> Unit {
+fn __mbt_local_Tree__said_pass_gather_one_13(__mbt_cap_13_read : (Int) -> Bool, __mbt_cap_13_self : Tree, k : Int, out : Array[SaidKid], crossed : signals::Ref[Bool]) -> Unit {
   let kn = __mbt_cap_13_self.nodes[k]
   if !kn.live || kn.out || kn.input.said_hidden || kn.left_at >= 0.0 || kn.input.bones != 0L {
     return
@@ -959,9 +959,9 @@ fn __mbt_local_Tree__said_pass_walk_14(__mbt_cap_14_entry : (Int, Option[NodeId]
   // (it itself changed: what it holds read out again, where it is drawn, whether it takes presses)
   let forced = forced || n.own_rev > __mbt_cap_14_seen
   // (where it is drawn: Tree::projected's, from the window down, unified with sticky / section-sticky offsets)
-  let ry : mbt_compat::MbtCell[Double] = mbt_compat::MbtCell::{ v: room_y }
-  let rs : mbt_compat::MbtCell[Double] = mbt_compat::MbtCell::{ v: room_s }
-  let ex : mbt_compat::MbtCell[Double] = mbt_compat::MbtCell::{ v: extra }
+  let ry : collections::Cell[Double] = collections::Cell::{ v: room_y }
+  let rs : collections::Cell[Double] = collections::Cell::{ v: room_s }
+  let ex : collections::Cell[Double] = collections::Cell::{ v: extra }
   let (x, y, s, next_hy, next_hs, next_hlh) = if n.slot {
     (px, py, ps, held_y, held_s, held_lh)
   } else {
@@ -971,14 +971,14 @@ fn __mbt_local_Tree__said_pass_walk_14(__mbt_cap_14_entry : (Int, Option[NodeId]
         rs.v = ps
         ex.v = 0.0
       }
-      match mbt_compat::ordered_map_get_mapkey(__mbt_cap_14_self.sticky_extra, at) {
+      match collections::ordered_map_get_mapkey(__mbt_cap_14_self.sticky_extra, at) {
         Some((g, e)) if g == n.gen => ex.v = e
         _ => ()
       }
     }
     let (sx, sy) = __mbt_cap_14_self.scroll_off_now(n)
     let nx = px + ps * (n.lx + sx + (1.0 - n.ls) * n.lpx)
-    let ny : mbt_compat::MbtCell[Double] = mbt_compat::MbtCell::{ v: py + ps * (n.ly + sy + (1.0 - n.ls) * n.lpy) }
+    let ny : collections::Cell[Double] = collections::Cell::{ v: py + ps * (n.ly + sy + (1.0 - n.ls) * n.lpy) }
     let ns = ps * n.ls
     if __mbt_cap_14_sticks_any && at != 0 {
       let dy = __mbt_cap_14_self.sticky_offset_for(at, n, ny.v, ns, ry.v, rs.v, held_y, held_s, held_lh, ex.v)
@@ -988,14 +988,14 @@ fn __mbt_local_Tree__said_pass_walk_14(__mbt_cap_14_entry : (Int, Option[NodeId]
     }
     (nx, ny.v, ns, ny.v, ns, n.lh)
   }
-  let up : mbt_compat::MbtCell[Option[NodeId]] = mbt_compat::MbtCell::{ v: parent }
-  let all : mbt_compat::MbtCell[Bool] = mbt_compat::MbtCell::{ v: all }
+  let up : collections::Cell[Option[NodeId]] = collections::Cell::{ v: parent }
+  let all : collections::Cell[Bool] = collections::Cell::{ v: all }
   if __mbt_cap_14_read(at) {
     let id = NodeId::{ at: at, gen: n.gen }
     // (new to what is told: all of it)
     let fresh = all.v || !__mbt_cap_14_known(id)
     all.v = fresh
-    let again = mbt_compat::ordered_map_get_mapkey(__mbt_cap_14_self.said_again, at) == Some(n.gen)
+    let again = collections::ordered_map_get_mapkey(__mbt_cap_14_self.said_again, at) == Some(n.gen)
     __mbt_cap_14_entry(at, parent, x, y, s, fresh || n.words_rev > __mbt_cap_14_seen || again, fresh || n.kids_rev > __mbt_cap_14_seen || again)
     up.v = Some(id)
   }
