@@ -531,13 +531,15 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : String
 ///|
 /// The edge round node `id`'s words (View::words_edge: how far out, its colour), as this making of it said; (0, 0)
 /// none.
+let no_words_edge : (Double, Int64) = (0.0, 0L)
+
 pub fn Tree::words_edge_of(self : Tree, id : NodeId) -> (Double, Int64) {
   if !self.paint_map_has(id.at, paint_map_words_edge) {
-    return (0.0, 0L)
+    return no_words_edge
   }
   match collections::ordered_map_get_mapkey(self.words_edges, id.at) {
     Some((g, e)) if g == id.gen => e
-    _ => (0.0, 0L)
+    _ => no_words_edge
   }
 }
 

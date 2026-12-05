@@ -5588,11 +5588,13 @@ pub fn magnifiers_kept() -> collections::OrderedMap[NodeId, (Double, Double, Dou
 ///|
 /// Node `id`'s notch (View::notch): where its circle's middle is below its top, its radius, its fillets' (a radius of
 /// 0: none).
+let no_notch : (Double, Double, Double) = (0.0, 0.0, 0.0)
+
 pub fn Tree::notch_of(self : Tree, id : NodeId) -> (Double, Double, Double) {
   if notches.is_empty() || !self.paint_map_has(id.at, paint_map_notch) || !self.alive_id(id) {
-    return (0.0, 0.0, 0.0)
+    return no_notch
   }
-  notches.get(id).unwrap_or((0.0, 0.0, 0.0))
+  notches.get(id).unwrap_or(no_notch)
 }
 
 ///|
@@ -12640,7 +12642,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     let gen = n.gen
     let vat = v.at
     // (the clock followed by the tree, not by what it holds: what rests as it closes its way does not rest this)
-    let owner = signals::set_owner(Option::None)
+    let owner_depth = signals::push_owner(Option::None)
     let stop = tree.queued(fn() {
       said.get() |> ignore
       if tree.nodes[vat].coming {
@@ -12686,7 +12688,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
         Option::None => ()
       }
     })
-    signals::set_owner(owner) |> ignore
+    signals::pop_owner(owner_depth)
     n.prop_set(Comes.ord(), stop)
   }
   said.set(said.untracked() + 1)
@@ -16430,6 +16432,10 @@ pub fn Tree::each_drawn(self : Tree, f : (Content, Double, Double, Double) -> Un
 }
 
 ///|
+/// Tolerance (points) between placed and laid-out size shared by `Tree::each_drawn_placed_fault` and `ui::placed_fault`.
+pub let placed_fault_tolerance : Double = 0.5
+
+///|
 /// Zero-allocation placed-vs-laid fault walk matching `each_drawn_scaled` + `placed_against_laid`,
 /// without materializing `Content` structs or 5-tuple options on valid nodes.
 pub fn Tree::each_drawn_placed_fault(
@@ -16450,7 +16456,7 @@ pub fn Tree::each_drawn_placed_fault(
     if n.content_ready() {
       let fw = n.flex.width
       let fh = n.flex.height
-      if !n.placed || (n.lw - fw).abs() > 0.5 || (n.lh - fh).abs() > 0.5 {
+      if !n.placed || (n.lw - fw).abs() > placed_fault_tolerance || (n.lh - fh).abs() > placed_fault_tolerance {
         f(n.draw_id, n.placed, n.lw, n.lh, fw, fh)
         let o_len = self.order.length()
         if o_len < cur_len {

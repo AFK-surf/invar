@@ -1248,7 +1248,7 @@ pub fn View::morph_overlay(
   }
   node.motion_mut().overlay_slots.push(slot)
   let stops : Array[() -> Unit] = []
-  let prev_owner = signals::set_owner(None)
+  let owner_depth = signals::push_owner(Option::None)
   match alpha {
     Some(live) =>
     morph_overlay_bind(
@@ -1325,7 +1325,7 @@ pub fn View::morph_overlay(
     }
     None => ()
   }
-  let _ = signals::set_owner(prev_owner)
+  signals::pop_owner(owner_depth)
   let cleaned = ref_new(false)
   let unown_ref : signals::Ref[Option[() -> Unit]] = ref_new(None)
   let cleanup = fn() -> Unit {

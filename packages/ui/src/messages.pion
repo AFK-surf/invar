@@ -135,13 +135,13 @@ fn frame_takes() -> Unit {
   frame_wake_asked.v = false
   guard frame_take.v is Some(take) else { return }
   view_event(fn() {
-    let was = signals::set_active_sub(Option::None)
-    let owner = signals::set_owner(Option::None)
+    let was = signals::push_untracked()
+    let owner_depth = signals::push_owner(Option::None)
     signals::start_batch()
     take()
     signals::end_batch()
-    signals::set_active_sub(was) |> ignore
-    signals::set_owner(owner) |> ignore
+    signals::pop_owner(owner_depth)
+    signals::pop_untracked(was)
   }, what="messages")
 }
 
@@ -322,8 +322,8 @@ fn take_messages() -> Unit {
   }
   let taken = messages_in.copy()
   messages_in.clear()
-  let was = signals::set_active_sub(Option::None)
-  let owner = signals::set_owner(Option::None)
+  let was = signals::push_untracked()
+  let owner_depth = signals::push_owner(Option::None)
   // (one event, as messages_take's between frames: what they tell is one change of the window's tree, committed whole
   // once all of them are handed on, not a change of its own for each structure each marks)
   view_event(fn() {
@@ -331,8 +331,8 @@ fn take_messages() -> Unit {
       hand_on(m.0, m.1, m.2)
     }
   }, what="messages")
-  signals::set_active_sub(was) |> ignore
-  signals::set_owner(owner) |> ignore
+  signals::pop_owner(owner_depth)
+  signals::pop_untracked(was)
 }
 
 ///|

@@ -42,7 +42,7 @@ fn placed_fault(at : Int, stands : (Bool, Double, Double, Double, Double)) -> Op
   let (placed, pw, ph, lw, lh) = stands
   if !placed {
     Some("node \{at} drawn, never placed (laid out \{lw.to_string()}×\{lh.to_string()})")
-  } else if (pw - lw).abs() > 0.5 || (ph - lh).abs() > 0.5 {
+  } else if (pw - lw).abs() > view::placed_fault_tolerance || (ph - lh).abs() > view::placed_fault_tolerance {
     Some("node \{at} drawn as placed \{pw.to_string()}×\{ph.to_string()}, laid out \{lw.to_string()}×\{lh.to_string()}")
   } else {
     Option::None

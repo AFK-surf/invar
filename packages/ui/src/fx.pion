@@ -47,11 +47,11 @@ pub fn runtime() -> ui_effect::Runtime {
 ///|
 fn fx_frame_start(c : Ctx) -> Unit {
   let at = whole_ms(c.clock).to_int64()
-  let was = signals::set_active_sub(Option::None)
-  let owner = signals::set_owner(Option::None)
+  let was = signals::push_untracked()
+  let owner_depth = signals::push_owner(Option::None)
   fx.v.frame(at)
-  signals::set_active_sub(was) |> ignore
-  signals::set_owner(owner) |> ignore
+  signals::pop_owner(owner_depth)
+  signals::pop_untracked(was)
 }
 
 ///|

@@ -421,10 +421,10 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
   reactive_sig.set(3)
   let _ = t.frame(400.0, 400.0, now=48.0)
   debug_assert(eff_runs[0] == 2, "stopped owner scope must not run effect after teardown")
-  // Adversarial drop+recycle inside make(v): verify reused slot clears structure_own/structure_synced and doesn't leak owner.
-  let _ = t.root().box(fn(holder : View) {
-    let inner_shown = signals::signal(true)
-    holder.show(
+  // Adversarial drop+recycle: verify reused slot clears structure_own/structure_synced and doesn't leak owner.
+  let inner_shown = signals::signal(true)
+  let holder = t.root().box(fn(h : View) {
+    h.show(
       fn() { inner_shown.get() },
       fn(v : View) {
         let _ = v.width(Is(Some(50.0)))
@@ -432,25 +432,101 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
       },
       at_once=true,
     )
-    let id_first = recycled_ids[0]
-    debug_assert(t.nodes[id_first.at].draw_flag(node_structure_own), "styled show box sets structure_own")
-    inner_shown.set(false)
-    let _ = t.frame(400.0, 400.0, now=64.0)
-    debug_assert(
-      !t.nodes[id_first.at].draw_flag(node_structure_own) && !t.nodes[id_first.at].draw_flag(node_structure_synced),
-      "show teardown clears structure_own and structure_synced",
-    )
-    let fresh = holder.box(fn(b : View) { let _ = b.width(Is(Some(20.0))) })
-    debug_assert(
-      !t.nodes[fresh.id().at].draw_flag(node_structure_own) && !t.nodes[fresh.id().at].draw_flag(node_structure_synced) &&
-      t.nodes[fresh.id().at].owner is None,
-      "reused slot starts with clean structure flags and lazy None owner",
-    )
   })
+  let _ = t.frame(400.0, 400.0, now=56.0)
+  let id_first = recycled_ids[0]
+  debug_assert(t.nodes[id_first.at].draw_flag(node_structure_own), "styled show box sets structure_own")
+  inner_shown.set(false)
+  let _ = t.frame(400.0, 400.0, now=64.0)
+  debug_assert(
+    !t.nodes[id_first.at].draw_flag(node_structure_own) && !t.nodes[id_first.at].draw_flag(node_structure_synced),
+    "show teardown clears structure_own and structure_synced",
+  )
+  let fresh = holder.box(fn(b : View) { let _ = b.width(Is(Some(20.0))) })
+  debug_assert(
+    !t.nodes[fresh.id().at].draw_flag(node_structure_own) && !t.nodes[fresh.id().at].draw_flag(node_structure_synced) &&
+    t.nodes[fresh.id().at].owner is None,
+    "reused slot starts with clean structure flags and lazy None owner",
+  )
+  let _ = t.frame(400.0, 400.0, now=72.0)
   // Verify each_drawn_placed_fault matches zero faults on a freshly placed frame.
   let faults = [0]
   t.each_drawn_placed_fault(fn(_, _, _, _, _, _) { faults[0] = faults[0] + 1 })
   debug_assert(faults[0] == 0, "freshly placed tree must report 0 placed faults")
+  t.dispose()
+}
+
+///|
+test "each_drawn_placed_fault matches each_drawn_scaled + placed_against_laid on positive faults" {
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    for i in 0..<4 {
+      let b = root.box(fn(v : View) {
+        let _ = v.width(Is(Some(40.0 + i.to_double() * 10.0))).height(Is(Some(20.0)))
+      })
+      ids.push(b.id())
+    }
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  // Inject both fault classes: unplaced node (ids[1]) and width mismatch > 0.5pt (ids[2]).
+  t.nodes[ids[1].at].placed = false
+  t.nodes[ids[2].at].lw = t.nodes[ids[2].at].flex.width + 3.25
+  let fast_out : Array[(NodeId, Bool, Double, Double, Double, Double)] = []
+  t.each_drawn_placed_fault(fn(id, placed, pw, ph, lw, lh) {
+    fast_out.push((id, placed, pw, ph, lw, lh))
+  })
+  let ref_out : Array[(NodeId, Bool, Double, Double, Double, Double)] = []
+  t.each_drawn_scaled(fn(c, _, _, _, _) {
+    match t.placed_against_laid(c.id) {
+      Some((placed, pw, ph, lw, lh)) =>
+      if !placed || (pw - lw).abs() > placed_fault_tolerance || (ph - lh).abs() > placed_fault_tolerance {
+        ref_out.push((c.id, placed, pw, ph, lw, lh))
+      }
+      Option::None => ()
+    }
+  })
+  debug_assert(fast_out.length() == 2, "must detect both injected placed faults")
+  debug_assert(fast_out.length() == ref_out.length(), "fast walk count must match reference walk")
+  for i in 0..<fast_out.length() {
+    let a = fast_out[i]
+    let b = ref_out[i]
+    debug_assert(
+      a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && a.4 == b.4 && a.5 == b.5,
+      "fast walk fault tuple must match reference walk exactly",
+    )
+  }
+  t.dispose()
+}
+
+///|
+test "Tree::corner_facts_into matches Tree::laid_facts on relative and absolute nodes" {
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    let rel = root.box(fn(v : View) {
+      let _ = v.width(Is(Some(50.0))).height(Is(Some(30.0))).margin(Is((1.0, 2.0, 3.0, 4.0))).offset(Is((5.0, -6.0)))
+    })
+    let abs = root.box(fn(v : View) {
+      let _ = v.over(Is(true)).width(Is(Some(20.0))).height(Is(Some(20.0))).margin(Is((-2.0, 0.0, 1.5, 0.5))).offset(Is((-3.0, 7.0)))
+    })
+    ids.push(rel.id())
+    ids.push(abs.id())
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let buf : FixedArray[Double] = FixedArray::make(7, 0.0)
+  for id in ids {
+    guard t.laid_facts(id) is Some(want) else {
+      debug_assert(false, "laid_facts must return Some for live node")
+      continue
+    }
+    debug_assert(t.corner_facts_into(id, buf), "corner_facts_into must return true for live node")
+    debug_assert((buf[0] != 0.0) == (want.apart >= 1), "apart parity")
+    debug_assert(buf[1] == want.off.0 && buf[2] == want.off.1, "offset parity")
+    debug_assert(buf[3] == want.margin.0 && buf[4] == want.margin.1 && buf[5] == want.margin.2 && buf[6] == want.margin.3, "margin parity")
+  }
+  let short_buf : FixedArray[Double] = FixedArray::make(6, 0.0)
+  debug_assert(!t.corner_facts_into(ids[0], short_buf), "short buffer must return false safely")
   t.dispose()
 }
 
