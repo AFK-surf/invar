@@ -471,7 +471,7 @@ pub fn AuditPolicy::default() -> AuditPolicy {
 }
 
 /// Strict policy enabling all craft gates plus reactivity (`fanout`, `unnamed_press`, `untracked_read`,
-/// `effect_in_view`), `a11y` (validates accessibility mirror parity once `Tester::a11y_start()` is active),
+/// `effect_in_view`), `a11y` (validates accessibility mirror parity once `Tester::set_a11y(true)` and `frame()` have run),
 /// and viewport shadow-clip checks (`sigma=2.5`, `include_viewport=true`).
 pub fn AuditPolicy::strict() -> AuditPolicy {
   AuditPolicy::{

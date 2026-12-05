@@ -101,8 +101,8 @@ const send = (wire) => bridge.mb_web_a11y_tree(wire, wire.length);
 
 const US = "\x1f";
 // N id role flags x y w h label value desc low at high actions widget kids
-const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", actions = "", kids = [] } = {}) =>
-  ["N", id, role, flags, x, y, w, h, label, "", "", "", "", "", actions, id, kids.join(",")].join(US);
+const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", value = "", description = "", actions = "", kids = [] } = {}) =>
+  ["N", id, role, flags, x, y, w, h, label, value, description, "", "", "", actions, id, kids.join(",")].join(US);
 const tree = (full, nodes) => [`T${US}${full ? 1 : 0}${US}0`, ...nodes].join("\n") + "\n";
 
 const root = () => doc.getElementById("a11y");
@@ -293,6 +293,39 @@ check("a parent changing meaning and place at once moves its children with it", 
   assert.equal(top(elOf(2)), "226");
   assert.equal(left(elOf(3)), "116", "grandchild placed again at once");
   assert.equal(top(elOf(3)), "227");
+});
+
+check("Link activates on Enter only (not Space), and non-empty labels expose aria-description", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [1, 2, 3] }),
+    node(1, "Link", { label: "Go", actions: "af" }),
+    node(2, "Link", { label: "Here", description: "current page", actions: "" }),
+    node(3, "Listbox", { label: "Audiences", description: "multi-select", actions: "f" }),
+  ]));
+  // Link: Space does not activate or preventDefault; Enter activates once
+  const linkEl = elOf(1);
+  assert.equal(linkEl.tabIndex, 0);
+  posted.length = 0;
+  const sp = linkEl.dispatch("keydown", { key: " " });
+  assert.equal(sp.defaultPrevented, false, "Space on Link must not preventDefault");
+  assert.deepEqual(posted, [], "Space on Link must not activate");
+  posted.length = 0;
+  const ent = linkEl.dispatch("keydown", { key: "Enter" });
+  assert.equal(ent.defaultPrevented, true, "Enter on Link activates");
+  assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["activate", 1]]);
+
+  // Current breadcrumb: no actions -> not in Tab order, aria-description preserved alongside aria-label
+  const curEl = elOf(2);
+  assert.equal(curEl.tabIndex, -1, "current breadcrumb must not be in Tab order");
+  assert.equal(curEl.getAttribute("tabindex"), null, "current breadcrumb must not set tabindex");
+  assert.equal(curEl.getAttribute("aria-label"), "Here");
+  assert.equal(curEl.getAttribute("aria-description"), "current page");
+
+  // Multi-select listbox: aria-description preserved alongside aria-label
+  const lbEl = elOf(3);
+  assert.equal(lbEl.getAttribute("role"), "listbox");
+  assert.equal(lbEl.getAttribute("aria-label"), "Audiences");
+  assert.equal(lbEl.getAttribute("aria-description"), "multi-select");
 });
 
 if (failures) {

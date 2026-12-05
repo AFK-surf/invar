@@ -234,11 +234,17 @@ pub fn Breadcrumbs::item(
           actions=if disabled() || cur { [] } else { [view::Action::Activate] },
         ))
       }))
-      .on_press(fn() {
-        if !signals::untracked(disabled) && !signals::untracked(is_current) {
-          on_press(v)
-        }
-      })
+    v.reacts(at_start=true, is_current, fn(cur : Bool) {
+      if cur {
+        let _ = v.clear_on_press()
+      } else {
+        let _ = v.on_press(fn() {
+          if !signals::untracked(disabled) && !signals::untracked(is_current) {
+            on_press(v)
+          }
+        })
+      }
+    })
   }
   if in_node {
     setup(parent)
@@ -579,6 +585,14 @@ pub struct InputOtp {
   priv mut rev_ : Int
 }
 
+fn same_view_opt(a : Option[view::View], b : Option[view::View]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => physical_equal(x.tree, y.tree) && x.id() == y.id()
+    _ => false
+  }
+}
+
 /// Create a headless `InputOtp` controller for `max_length` slots.
 pub fn InputOtp::new(
   max_length : Int,
@@ -602,7 +616,7 @@ pub fn InputOtp::new(
     state_: signals::signal_by(init, same=fn(a, b) { a == b }),
     on_change_: on_change,
     on_complete_: on_complete,
-    node_: signals::signal_by(Option::None, same=same_node),
+    node_: signals::signal_by(Option::None, same=same_view_opt),
     focus_target_: focus_target,
     rev_: 0,
   }
@@ -614,10 +628,15 @@ pub fn InputOtp::set_focus_target(self : InputOtp, target : () -> Bool) -> Unit 
 }
 
 fn InputOtp::apply(self : InputOtp, step : headless_core::OtpStep) -> Unit {
-  self.rev_ = self.rev_ + 1
-  let my_rev = self.rev_
+  let prev_rev = self.rev_
+  let my_rev = if step.changed {
+    self.rev_ = prev_rev + 1
+    self.rev_
+  } else {
+    prev_rev
+  }
   self.state_.set(step.state)
-  if step.changed {
+  if step.changed && self.rev_ == my_rev {
     (self.on_change_)(step.state.value)
   }
   if step.completed && self.rev_ == my_rev {
@@ -657,6 +676,7 @@ pub fn InputOtp::slots(self : InputOtp) -> Array[headless_core::OtpSlot] {
   headless_core::otp_slots(self.state_.get())
 }
 
+/// Compute a single `OtpSlot` at `index` without materializing the full `slots()` array.
 pub fn InputOtp::slot(self : InputOtp, index : Int) -> headless_core::OtpSlot {
   let st = self.state_.get()
   if index < 0 || index >= st.max_length {
@@ -768,7 +788,7 @@ pub fn InputOtp::root(
   let setup = fn(v : view::View) {
     self.node_.set(Some(v))
     let _ = v.owns(fn() {
-      if same_node(self.node_.untracked(), Some(v)) {
+      if same_view_opt(self.node_.untracked(), Some(v)) {
         self.node_.set(Option::None)
         if owns_focus && self.state_.untracked().is_focused {
           self.set_focused(false)
@@ -927,7 +947,7 @@ pub fn TagGroup::remove_tag[K](self : TagGroup[K], _key : K, tag_node : view::Vi
   let tid = tag_node.id()
   let mut found : Option[TagEntry[K]] = Option::None
   for e in self.entries {
-    if e.node.id() == tid {
+    if physical_equal(e.node.tree, tag_node.tree) && e.node.id() == tid {
       found = Some(e)
       break
     }

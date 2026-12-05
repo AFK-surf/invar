@@ -362,3 +362,120 @@ test "headless TagGroup remove_tag blocks disabled tags and 80-tag keyed selecti
   t2.dispose()
   hc_assert(max_n.v < 64, "80-tag keyed selection fanout must be <64, got \{max_n.v}")
 }
+
+test "headless InputOtp same-value writeback completes once and sync effect never delivers out-of-order on_change" {
+  // 1) Controlled same-value writeback inside on_change still fires on_complete once
+  let otp_ref : signals::Ref[Option[InputOtp]] = signals::ref_new(Option::None)
+  let changes : Array[String] = []
+  let completes : Array[String] = []
+  let otp = InputOtp::new(
+    2,
+    on_change=fn(v : String) {
+      changes.push(v)
+      match otp_ref.v {
+        Some(o) => o.commit_text(v)
+        Option::None => ()
+      }
+    },
+    on_complete=fn(v : String) { completes.push(v) },
+  )
+  otp_ref.v = Some(otp)
+  otp.commit_text("12")
+  hc_assert(otp.value() == "12" && otp.is_complete(), "same-value writeback keeps value 12")
+  hc_assert(changes.length() == 1 && changes[0] == "12", "same-value writeback emits 1 change")
+  hc_assert(completes.length() == 1 && completes[0] == "12", "same-value writeback emits 1 complete")
+
+  // 2) Synchronous effect normalizing "12" -> "34" emits change/complete for "34" without stale trailing "12"
+  let changes2 : Array[String] = []
+  let completes2 : Array[String] = []
+  let otp2 = InputOtp::new(
+    2,
+    on_change=fn(v : String) { changes2.push(v) },
+    on_complete=fn(v : String) { completes2.push(v) },
+  )
+  let eff = signals::effect(fn() {
+    if otp2.value() == "12" {
+      otp2.commit_text("34")
+    }
+  })
+  otp2.commit_text("12")
+  eff()
+  hc_assert(otp2.value() == "34", "normalized value must be 34")
+  hc_assert(changes2.length() == 1 && changes2[0] == "34", "sync effect must suppress stale trailing change 12")
+  hc_assert(completes2.length() == 1 && completes2[0] == "34", "sync effect emits single complete 34")
+}
+
+test "headless cross-tree TagGroup remove_tag and InputOtp root unmount respect tree identity" {
+  // 1) Two live trees with identical NodeIds: passing tree B's tag to tree A's TagGroup must fail
+  let removed_a = signals::ref_new(0)
+  let group_a : signals::Ref[Option[TagGroup[Int]]] = signals::ref_new(Option::None)
+  let tag_b : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let ta = view::Tree::new(fn(root : view::View) {
+    let _ = tag_group(
+      root,
+      fn() { "A" },
+      fn(v, tg) {
+        group_a.v = Some(tg)
+        let _ = tg.tag(v, 1, fn() { "a1" }, fn(_, _, _) { () })
+      },
+      on_remove=fn(_k : Int) { removed_a.v = removed_a.v + 1 },
+    )
+  })
+  let tb = view::Tree::new(fn(root : view::View) {
+    let _ = tag_group(
+      root,
+      fn() { "B" },
+      fn(v, tg) {
+        tag_b.v = Some(tg.tag(v, 1, fn() { "b1" }, fn(_, _, _) { () }))
+      },
+    )
+  })
+  let _ = ta.frame(200.0, 100.0, now=0.0)
+  let _ = tb.frame(200.0, 100.0, now=0.0)
+  let ga = match group_a.v { Some(g) => g, Option::None => panic("missing group A") }
+  let vb = match tag_b.v { Some(v) => v, Option::None => panic("missing tag B") }
+  let ok_cross = ga.remove_tag(1, vb)
+  ta.dispose()
+  tb.dispose()
+  hc_assert(!ok_cross && removed_a.v == 0, "cross-tree remove_tag must return false and not invoke A callback")
+
+  // 2) Mounting same InputOtp on tree B then disposing tree A must not clear tree B's focus host
+  let otp = InputOtp::new(4)
+  let t_old = view::Tree::new(fn(root : view::View) {
+    let _ = otp.root(root, fn(v, _) {
+      let _ = v.width(.Is(Some(100.0))).height(.Is(Some(32.0)))
+    })
+  })
+  let t_new = view::Tree::new(fn(root : view::View) {
+    let _ = otp.root(root, fn(v, _) {
+      let _ = v.width(.Is(Some(100.0))).height(.Is(Some(32.0)))
+    })
+  })
+  let _ = t_old.frame(200.0, 100.0, now=0.0)
+  let _ = t_new.frame(200.0, 100.0, now=0.0)
+  t_old.dispose()
+  let focused_new = otp.focus()
+  t_new.dispose()
+  hc_assert(focused_new, "disposing old tree must preserve new tree focus host")
+
+  // 3) Current breadcrumb has presses_do == false and restores press handler when no longer current
+  let count_sig = signals::signal(2)
+  let item_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let hits = signals::ref_new(0)
+  let tc = view::Tree::new(fn(root : view::View) {
+    let _ = breadcrumbs(root, fn() { count_sig.get() }, fn(v, b) {
+      item_ref.v = Some(b.item(v, 1, fn() { "Here" }, fn(_) { hits.v = hits.v + 1 }, fn(c, _) {
+        let _ = c.width(.Is(Some(80.0))).height(.Is(Some(32.0)))
+      }))
+    })
+  })
+  let _ = tc.frame(200.0, 100.0, now=0.0)
+  let item_v = match item_ref.v { Some(v) => v, Option::None => panic("missing breadcrumb") }
+  hc_assert(!tc.presses_do(item_v.id()), "current breadcrumb must not expose press handler")
+  count_sig.set(3)
+  let _ = tc.frame(200.0, 100.0, now=16.0)
+  hc_assert(tc.presses_do(item_v.id()), "non-current breadcrumb must restore press handler")
+  let _ = item_v.press()
+  tc.dispose()
+  hc_assert(hits.v == 1, "restored breadcrumb press handler must invoke on_press")
+}

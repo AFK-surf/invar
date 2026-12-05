@@ -1999,3 +1999,18 @@ pub fn Tree::beside_place_of(self : Tree, id : NodeId) -> Option[(Double, Double
     Option::None => Option::None
   }
 }
+
+///|
+/// Clear any `View::on_press` handler on this node so it is no longer treated as press-activatable
+/// (`Tree::presses_do(id) == false`) without marking the node disabled.
+pub fn View::clear_on_press(self : View) -> View {
+  guard self.live() is Some(n) else { return self }
+  if n.input.on_press is Option::None {
+    return self
+  }
+  self.mark_structure_own()
+  n.input_mut().on_press = Option::None
+  self.tree.soft_min_applied(self.at)
+  self.tree.soft_min_applied_kids(self.at)
+  self
+}
