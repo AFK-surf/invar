@@ -57,5 +57,39 @@ test "AuditPolicy composes default, strict, custom shadow_clip, and library-leve
   let nan = 0.0 / 0.0
   let p_sh = base.with_shadow_clip(sigma=nan, include_viewport=true)
   ap_assert(p_sh.shadow_clip && p_sh.shadow_sigma == 0.0 && p_sh.shadow_include_viewport, "with_shadow_clip clamps NaN sigma")
+
+  // Built-in switches are openly composable via struct update syntax
+  let p_contrast = AuditPolicy::{ ..AuditPolicy::default(), contrast: true, room: false }
+  ap_assert(p_contrast.contrast && !p_contrast.room, "built-in AuditPolicy flags are configurable")
   t.dispose()
+
+  // Faulty tree: ui_craft_audit() and audit_with(AuditPolicy::default()) return identical faults & order
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root
+        .width(.Is(Some(200.0)))
+        .height(.Is(Some(100.0)))
+        .box(fn(btn : view::View) {
+          let _ = btn
+            .width(.Is(Some(40.0)))
+            .height(.Is(Some(40.0)))
+            .ground(.Is(rgba(30, 30, 30, 255)))
+            .alpha(.Is(0.0))
+            .takes_unseen(.Is(true))
+            .says(.Is(Some(view::said(.Button, label="Hidden"))))
+            .on_press(fn() { () })
+        })
+    },
+    w=200.0,
+    h=100.0,
+    unseen_press_held=false,
+  )
+  t2.frame()
+  let craft = t2.ui_craft_audit()
+  let by_def = t2.audit_with(AuditPolicy::default())
+  ap_assert(!craft.is_empty(), "faulty tree must emit at least one default audit fault (got 0)")
+  ap_assert(craft == by_def, "ui_craft_audit must match audit_with(default) identically on faulty tree")
+  let no_unseen = t2.audit_with(AuditPolicy::{ ..AuditPolicy::default(), unseen_press: false })
+  ap_assert(no_unseen.length() < craft.length(), "disabling individual built-in gate suppresses its faults")
+  t2.dispose()
 }

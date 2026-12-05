@@ -562,6 +562,7 @@ pub fn Scroll::goes(self : Scroll) -> Bool {
 ///|
 /// How far it can go as last laid out, followed (0 before it first is).
 fn Scroll::most_now(self : Scroll) -> Double {
+  let _ = self.mount_gen.get()
   match (self.room)() {
     Some(r) => dmax(r, 0.0)
     Option::None => 0.0
@@ -1165,7 +1166,6 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
   }
   s.host = Some(self)
-  s.mount_gen.set(s.mount_gen.untracked() + 1)
   s.peers_hosts.set(self.at, (self, s))
   // (at its foot, told only as that changes: a page's list says it by its blocks (View::scrolls_window); else by how
   // far it can go as last laid out, where it is drawn)
@@ -1210,6 +1210,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // said again there, in it; never told back once all of it is laid out)
   let reach : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   s.room = fn() { reach.get() }
+  // Notify subscribers only after both `s.host` and `s.room` are installed for this mount.
+  s.mount_gen.set(s.mount_gen.untracked() + 1)
   let tree = self.tree
   let me = self.at
   // (what it holds measured as it is laid out, how far it can go and how big it shows it told: whether either came out
@@ -1674,6 +1676,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.top_cover = fn() { 0.0 }
     s.foot_at = -1
     s.host = Option::None
+    s.room = fn() { Option::None }
     s.mount_gen.set(s.mount_gen.untracked() + 1)
     s.to_foot = fn(_) { false }
     // (no glide of it told any more: Tree::on_glides)

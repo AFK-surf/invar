@@ -220,3 +220,145 @@ test "headless ScrollShadow tracks vertical reach and drawn_now reactively" {
   hc_assert(sh.has_start() && !sh.has_end() && !sh.has_both(), "at bottom: start shadow only")
   t.dispose()
 }
+
+test "headless ScrollShadow pre-mount subscriber tracks mount, unmount, and remount" {
+  let s = view::Scroll::plain()
+  let sh = scroll_shadow(s)
+  let seen = signals::ref_new(false)
+  let stop = signals::effect(fn() { seen.v = sh.has_end() })
+  hc_assert(!seen.v, "false before mount")
+
+  let t1 = view::Tree::new(fn(root : view::View) {
+    let _ = root.width(.Is(Some(100.0))).height(.Is(Some(100.0))).box(fn(box) {
+      let _ = box.width(.Is(Some(100.0))).height(.Is(Some(100.0))).scrolls(s, fn(inner) {
+        let _ = inner.width(.Is(Some(100.0))).height(.Is(Some(400.0)))
+      })
+    })
+  })
+  let _ = t1.frame(100.0, 100.0, now=0.0)
+  hc_assert(seen.v && sh.has_end(), "pre-mount subscriber sees has_end=true after mount+layout")
+
+  t1.dispose()
+  hc_assert(!seen.v && !sh.has_end(), "same subscriber sees has_end=false after unmount")
+
+  let t2 = view::Tree::new(fn(root : view::View) {
+    let _ = root.width(.Is(Some(100.0))).height(.Is(Some(100.0))).box(fn(box) {
+      let _ = box.width(.Is(Some(100.0))).height(.Is(Some(100.0))).scrolls(s, fn(inner) {
+        let _ = inner.width(.Is(Some(100.0))).height(.Is(Some(300.0)))
+      })
+    })
+  })
+  let _ = t2.frame(100.0, 100.0, now=0.0)
+  hc_assert(seen.v && sh.has_end(), "same subscriber sees has_end=true after remount")
+  stop()
+  t2.dispose()
+}
+
+test "headless InputOtp reentrant on_change clear or replace never emits stale on_complete" {
+  let holder : signals::Ref[Option[InputOtp]] = signals::ref_new(Option::None)
+  let done_log : Array[String] = []
+  let otp1 = InputOtp::new(
+    2,
+    on_change=fn(v) {
+      if v == "12" {
+        match holder.v { Some(o) => o.clear(), Option::None => () }
+      }
+    },
+    on_complete=fn(v) { done_log.push(v) },
+  )
+  holder.v = Some(otp1)
+  otp1.paste("12")
+  hc_assert(otp1.value() == "" && done_log.is_empty(), "cleared OTP must not fire stale on_complete")
+
+  let holder2 : signals::Ref[Option[InputOtp]] = signals::ref_new(Option::None)
+  let done_log2 : Array[String] = []
+  let otp2 = InputOtp::new(
+    2,
+    on_change=fn(v) {
+      if v == "12" {
+        match holder2.v { Some(o) => o.paste("34"), Option::None => () }
+      }
+    },
+    on_complete=fn(v) { done_log2.push(v) },
+  )
+  holder2.v = Some(otp2)
+  otp2.paste("12")
+  hc_assert(otp2.value() == "34" && done_log2 == ["34"], "replaced OTP completes only with final value 34")
+}
+
+test "headless Pagination next at Int.MAX does not wrap and Breadcrumbs current is not disabled/selected" {
+  let changed = signals::ref_new(0)
+  let t1 = view::Tree::new(fn(root : view::View) {
+    let _ = pagination(
+      root,
+      fn() { 2147483647 },
+      fn() { 2147483647 },
+      fn(p) { changed.v = p },
+      fn(_, pg) { pg.next() },
+    )
+  })
+  t1.dispose()
+  hc_assert(changed.v == 0, "next() at Int.MAX must not wrap to page 1, got \{changed.v}")
+
+  let cur_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t2 = view::Tree::new(fn(root : view::View) {
+    let _ = breadcrumbs(root, fn() { 2 }, fn(v, bc) {
+      cur_v.v = Some(bc.item(v, 1, fn() { "Here" }, fn(_) { () }, fn(c, _) {
+        let _ = c.width(.Is(Some(80.0))).height(.Is(Some(32.0)))
+      }))
+    })
+  })
+  let _ = t2.frame(200.0, 100.0, now=0.0)
+  let cn = match cur_v.v { Some(v) => v, Option::None => panic("missing current") }
+  let mut dis = false
+  let mut sel = false
+  for n in t2.said_order() {
+    if n.id == cn.id() {
+      dis = n.disabled
+      match n.said { Some(sd) => sel = sd.selected == Some(true), Option::None => () }
+    }
+  }
+  t2.dispose()
+  hc_assert(!dis && !sel, "current breadcrumb must not be disabled=\{dis} or selected=\{sel}")
+}
+
+test "headless TagGroup remove_tag blocks disabled tags and 80-tag keyed selection stays under fanout limit" {
+  let called = signals::ref_new(0)
+  let t1 = view::Tree::new(fn(root : view::View) {
+    let _ = tag_group(
+      root,
+      fn() { "Tags" },
+      fn(v, tg) {
+        let a = tg.tag(v, 1, fn() { "pinned" }, fn(_, _, _) { () }, disabled=fn() { true })
+        let _ = tg.remove_tag(1, a)
+      },
+      on_remove=fn(_k : Int) { called.v = called.v + 1 },
+    )
+  })
+  t1.dispose()
+  hc_assert(called.v == 0, "remove_tag on disabled tag must not invoke callback")
+
+  let chosen : signals::Keyed[Int] = signals::keyed()
+  chosen.set([0])
+  let t2 = view::Tree::new(fn(root : view::View) {
+    let _ = tag_group(
+      root,
+      fn() { "Tags80" },
+      fn(v, tg) {
+        for i in 0..<80 {
+          let _ = tg.tag(v, i, fn() { "tag" }, fn(_, _, _) { () })
+        }
+      },
+      is_selected=fn(i : Int) { chosen.has(i) },
+    )
+  })
+  let _ = t2.frame(800.0, 200.0, now=0.0)
+  let max_n = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_l, n) { if n > max_n.v { max_n.v = n } }))
+  chosen.set([1])
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  t2.dispose()
+  hc_assert(max_n.v < 64, "80-tag keyed selection fanout must be <64, got \{max_n.v}")
+}

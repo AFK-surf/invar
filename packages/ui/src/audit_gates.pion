@@ -411,39 +411,9 @@ pub fn Tester::assert_shadow_clip(
 }
 
 /// Combined UI craft audit aggregating room, scroll, corner, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
+/// Delegates directly to `self.audit_with(AuditPolicy::default())`.
 pub fn Tester::ui_craft_audit(self : Tester) -> Array[String] {
-  let out : Array[String] = []
-  for f in self.room_faults() {
-    out.push(f)
-  }
-  for f in self.tree_room_faults() {
-    out.push(f)
-  }
-  for f in self.scroll_faults() {
-    out.push(f)
-  }
-  for f in self.corner_faults() {
-    out.push(f)
-  }
-  for f in self.unseen_press_faults() {
-    out.push(f)
-  }
-  for f in self.focus_visible_faults() {
-    out.push(f)
-  }
-  for f in self.words_over_faults() {
-    out.push(f)
-  }
-  for f in self.first_line_faults() {
-    out.push(f)
-  }
-  for f in self.line_start_faults() {
-    out.push(f)
-  }
-  for f in self.shadow_clip_faults(sigma=2.0, include_viewport=false) {
-    out.push(f)
-  }
-  out
+  self.audit_with(AuditPolicy::default())
 }
 
 /// Assert that `ui_craft_audit()` returns zero faults.
@@ -472,7 +442,7 @@ pub struct AuditPolicy {
   pub effect_in_view : Bool
   pub a11y : Bool
   pub contrast : Bool
-  priv extra : Array[(Tester) -> Array[String]]
+  pub extra : Array[(Tester) -> Array[String]]
 }
 
 /// Default craft audit policy matching `Tester::ui_craft_audit()` (`sigma=2.0`, `include_viewport=false`).
@@ -501,7 +471,8 @@ pub fn AuditPolicy::default() -> AuditPolicy {
 }
 
 /// Strict policy enabling all craft gates plus reactivity (`fanout`, `unnamed_press`, `untracked_read`,
-/// `effect_in_view`), `a11y`, and viewport shadow-clip checks (`sigma=2.5`, `include_viewport=true`).
+/// `effect_in_view`), `a11y` (validates accessibility mirror parity once `Tester::a11y_start()` is active),
+/// and viewport shadow-clip checks (`sigma=2.5`, `include_viewport=true`).
 pub fn AuditPolicy::strict() -> AuditPolicy {
   AuditPolicy::{
     ..AuditPolicy::default(),

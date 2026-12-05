@@ -126,14 +126,21 @@ fn norm_hue(h : Double) -> Double {
   if dmath::is_nan(h) || (h - h) != 0.0 {
     return 0.0
   }
-  let m = h - (h / 360.0).floor() * 360.0
-  if m < 0.0 {
-    m + 360.0
-  } else if m >= 360.0 {
-    m - 360.0
-  } else {
-    m
+  // Exact IEEE-754 binary range reduction mod 360.0 (360 = 45 * 2^3 has only 6 mantissa bits,
+  // so every `360.0 * 2^k` and every subtraction `a - step` with `step <= a < 2*step` is bit-exact
+  // across the entire finite double range, including |h| > 2^53 such as 1.1e23).
+  let neg = h < 0.0
+  let mut a = h.abs()
+  while a >= 360.0 {
+    let mut step = 360.0
+    let half = a * 0.5
+    while step <= half {
+      step = step * 2.0
+    }
+    a = a - step
   }
+  let m = if neg { if a == 0.0 { 0.0 } else { 360.0 - a } } else { a }
+  if m < 0.0 || m >= 360.0 { 0.0 } else { m }
 }
 
 fn srgb_to_linear(c : Double) -> Double {

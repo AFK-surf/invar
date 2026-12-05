@@ -535,6 +535,18 @@ fn Tree::withins_tell_guarded(self : Tree) -> Unit {
   }
 }
 
+/// Register a tree-scoped structured watcher that flushes in the same `Tree::frame()` structured pass
+/// without being tied to any single child node (so parking a child does not pause it).
+/// Returns an explicit stop handle that callers must invoke on teardown.
+pub fn Tree::watch_structured[T : Eq](
+  self : Tree,
+  read : () -> T,
+  f : (T) -> Unit,
+  at_start~ : Bool = true,
+) -> () -> Unit {
+  self.structured(read, f, at_start=at_start)
+}
+
 /// React to changes of `read()` using a custom equality comparator `same`, owned by `self`.
 pub fn View::reacts_by[T](
   self : View,

@@ -42,4 +42,12 @@ test "ColorModel preserves hue across achromatic edits, delegates hex/oklch, and
   cm_assert(!safe2.h.is_nan() && !safe2.s.is_nan() && !safe2.v.is_nan(), "with_channel NaN safe")
   let oklch = c0.to_oklch()
   cm_assert(oklch.l > 0.0 && oklch.l <= 1.0, "to_oklch delegates cleanly")
+
+  // Huge finite positive & negative hues (> 2^53) wrap exactly into [0.0, 360.0)
+  let huge_pos = ColorModel::from_hsva(1.1e23, 1.0, 1.0)
+  cm_assert(huge_pos.h >= 0.0 && huge_pos.h < 360.0 && (huge_pos.h - 144.0).abs() < 1.0e-6, "1.1e23 wraps to 144.0, got \{huge_pos.h}")
+  let huge_neg = ColorModel::from_hsva(-1.1e23, 1.0, 1.0)
+  cm_assert(huge_neg.h >= 0.0 && huge_neg.h < 360.0 && (huge_neg.h - 216.0).abs() < 1.0e-6, "-1.1e23 wraps to 216.0, got \{huge_neg.h}")
+  let extreme = ColorModel::from_hsva(1.0e300, 0.5, 0.5)
+  cm_assert(extreme.h >= 0.0 && extreme.h < 360.0, "1e300 stays in [0, 360), got \{extreme.h}")
 }

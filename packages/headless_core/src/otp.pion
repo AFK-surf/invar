@@ -130,6 +130,9 @@ pub fn otp_init(
 }
 
 /// Normalize and commit a full text snapshot (e.g. after IME composition commit or controlled edit).
+/// `selection_start` and `selection_end` are 0-based Unicode code-point offsets into raw `text`
+/// (negative defaults to the end of the filtered text) and are mapped to the corresponding positions
+/// in the filtered value by counting retained characters before each endpoint.
 pub fn otp_commit_text(
   state : OtpState,
   text : String,
@@ -137,12 +140,47 @@ pub fn otp_commit_text(
   selection_end~ : Int = -1,
   allow~ : (Int) -> Bool = otp_is_digit,
 ) -> OtpStep {
-  let codes = otp_filter_codes(text, state.max_length, allow)
-  let next_val = otp_codes_to_string(codes, 0, codes.length())
+  let raw_codes = str_to_codes(text)
+  let raw_len = raw_codes.length()
+  let raw_s = if selection_start < 0 {
+    raw_len
+  } else if selection_start > raw_len {
+    raw_len
+  } else {
+    selection_start
+  }
+  let raw_e = if selection_end < 0 {
+    raw_s
+  } else if selection_end > raw_len {
+    raw_len
+  } else {
+    selection_end
+  }
+  let codes : Array[Int] = []
+  let mut mapped_s = -1
+  let mut mapped_e = -1
+  let mut idx = 0
+  while idx < raw_len {
+    if idx == raw_s {
+      mapped_s = codes.length()
+    }
+    if idx == raw_e {
+      mapped_e = codes.length()
+    }
+    if codes.length() < state.max_length && allow(raw_codes[idx]) {
+      codes.push(raw_codes[idx])
+    }
+    idx += 1
+  }
   let len = codes.length()
-  let raw_s = if selection_start < 0 { len } else { selection_start }
-  let raw_e = if selection_end < 0 { raw_s } else { selection_end }
-  let (sel_start, sel_end) = otp_clamp_sel(raw_s, raw_e, len)
+  if mapped_s < 0 {
+    mapped_s = len
+  }
+  if mapped_e < 0 {
+    mapped_e = len
+  }
+  let next_val = otp_codes_to_string(codes, 0, len)
+  let (sel_start, sel_end) = otp_clamp_sel(mapped_s, mapped_e, len)
   let active = otp_active_index(len, state.max_length, sel_start, sel_end)
   let is_complete = state.max_length > 0 && len == state.max_length
   let changed = next_val != state.value
