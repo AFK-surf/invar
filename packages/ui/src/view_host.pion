@@ -471,7 +471,7 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
         Option::None => ()
       }
     })
-  }, monotonic_measure=true, measure=fn(words, look, width, scale) {
+  }, measure=fn(words, look, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
       view_words_measure(words, look, width, scale, tabular=measuring_tab())
     })

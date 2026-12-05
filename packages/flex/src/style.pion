@@ -1267,7 +1267,6 @@ pub struct Node {
   pub mut dirty : Bool
   pub mut p_ok : Bool
   pub mut room : Bool
-  pub mut monotonic_measure : Bool
   pub mut p_kw : Double
   pub mut p_kh : Double
   pub mut p_cbw : Double
@@ -1308,7 +1307,6 @@ pub fn Node::new() -> Node {
     dirty: true,
     p_ok: false,
     room: false,
-    monotonic_measure: false,
     p_kw: 0.0,
     p_kh: 0.0,
     p_cbw: 0.0,
