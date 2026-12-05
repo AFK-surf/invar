@@ -530,7 +530,7 @@ struct LayoutFrame {
   told_mid : Double
   in_fit_budget : Bool
   fit_peeked_come : Bool
-  fit_tainted : Bool
+  in_come_probe : Bool
 }
 
 fn start_layout() -> Option[LayoutFrame] {
@@ -548,14 +548,14 @@ fn start_layout() -> Option[LayoutFrame] {
       told_mid: first_told_mid.v,
       in_fit_budget: in_fit_budget.v,
       fit_peeked_come: fit_peeked_come.v,
-      fit_tainted: fit_tainted.v,
+      in_come_probe: in_come_probe.v,
     }
     first_asked.v = 0
     first_told_base.v = undef
     first_told_mid.v = undef
     in_fit_budget.v = false
     fit_peeked_come.v = false
-    fit_tainted.v = false
+    in_come_probe.v = false
     Some(frame)
   }
   layout_ticket.v = layout_ticket.v + 1
@@ -575,7 +575,7 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     first_told_mid.v = frame.told_mid
     in_fit_budget.v = frame.in_fit_budget
     fit_peeked_come.v = frame.fit_peeked_come
-    fit_tainted.v = frame.fit_tainted
+    in_come_probe.v = frame.in_come_probe
   }
 }
 
@@ -786,7 +786,7 @@ fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Dou
 ///   real `layout_flex` runs (leaving real `Overflow::Scroll` caching 100% untouched).
 let in_fit_budget : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 let fit_peeked_come : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let fit_tainted : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let in_come_probe : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 let fit_clear_nodes : Array[(Node, Int)] = []
 let fit_saved_k : Array[(Style, Double)] = []
 
@@ -801,7 +801,6 @@ fn fit_set_temp_k(s : Style, k : Double) -> Unit {
 
 ///|
 fn fit_budget_cleanup(clear_from : Int, k_from : Int) -> Unit {
-  fit_tainted.v = false
   while fit_clear_nodes.length() > clear_from {
     match fit_clear_nodes.pop() {
       Some((n, prev_used)) => n.cache_used = prev_used
@@ -913,8 +912,13 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       return w
     }
   }
+  let speculative = in_fit_budget.v && (subtree_peeked || (in_come_probe.v && !known(aw)))
   let mut n = node.cache_used
   if n >= 8 * 16 {
+    if speculative {
+      out_h.v = h
+      return w
+    }
     n = 0
   }
   let mut c = node.cache
@@ -939,12 +943,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   c[n + 7] = h
   let prev_used = node.cache_used
   node.cache_used = n + 8
-  if in_fit_budget.v && (
-    subtree_peeked ||
-    (!known(aw) && (node.measure is Some(_) || node.children.length() > 0 || node.room)) ||
-    (fit_tainted.v && (node.children.length() > 0 || node.room))
-  ) {
-    fit_tainted.v = true
+  if speculative {
     fit_clear_nodes.push((node, prev_used))
   }
   out_h.v = h
@@ -995,21 +994,26 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
   // row's item at its basis), what it holds laid out whole all the same
   if known(s.come_style.come_now) && s.come_style.come_across {
     if !known(kw) {
+      let prev_probe = in_come_probe.v
+      if in_fit_budget.v {
+        in_come_probe.v = true
+      }
       let now = s.come_style.come_now
       s.come_mut().come_now = undef
       let natural = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, false)
       s.come_mut().come_now = now
       if in_fit_budget.v {
         fit_peeked_come.v = true
-        fit_tainted.v = true
         let (wide, k) = come_peek(s, natural)
         fit_set_temp_k(s, k)
         if known(wide) {
           if !known(kh) {
             size_uncached(node, natural, kh, aw, ah, cb_w, cb_h, false) |> ignore
           }
+          in_come_probe.v = prev_probe
           return wide
         }
+        in_come_probe.v = prev_probe
       } else {
         let wide = come_height(s, natural)
         if known(wide) {
@@ -1025,6 +1029,10 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     // an item coming or going: as tall as its way has got of what it comes to (as its style says, or what it holds comes
     // to), what it holds laid out whole from its top in that (Style's come_*); not where what lays it out gives it its
     // height
+    let prev_probe = in_come_probe.v
+    if in_fit_budget.v {
+      in_come_probe.v = true
+    }
     let now = s.come_style.come_now
     s.come_mut().come_now = undef
     let w0 = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, false)
@@ -1032,14 +1040,15 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     let natural = out_h.v
     if in_fit_budget.v {
       fit_peeked_come.v = true
-      fit_tainted.v = true
       let (tall, k) = come_peek(s, natural)
       fit_set_temp_k(s, k)
       if known(tall) {
         let w = if known(kw) { w0 } else { size_uncached(node, kw, natural, aw, ah, cb_w, cb_h, false) }
+        in_come_probe.v = prev_probe
         out_h.v = tall
         return w
       }
+      in_come_probe.v = prev_probe
     } else {
       let tall = come_height(s, natural)
       if known(tall) {
@@ -1911,7 +1920,6 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         if said_main {
           if in_fit_budget.v {
             fit_peeked_come.v = true
-            fit_tainted.v = true
             let (tall, k) = come_peek(cs, basis)
             fit_set_temp_k(cs, k)
             if known(tall) {
@@ -2584,17 +2592,18 @@ fn one_of_has_drop(node : Node) -> Bool {
 fn fit_size_come(c : Node, kc : Double, avail_m : Double, avail_c : Double, cb_w : Double, cb_h : Double) -> (Double, Double) {
   let cs = c.style
   let prev_budget = in_fit_budget.v
+  let prev_probe = in_come_probe.v
   let clear_from = fit_clear_nodes.length()
   let k_from = fit_saved_k.length()
   in_fit_budget.v = true
+  in_come_probe.v = true
   fit_peeked_come.v = true
-  fit_tainted.v = true
-  c.cache_used = 0
+  touch(c)
   let now = cs.come_style.come_now
   cs.come_mut().come_now = undef
-  let natural = size_node(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
+  let natural = size_uncached(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
   cs.come_mut().come_now = now
-  c.cache_used = 0
+  in_come_probe.v = prev_probe
   if !prev_budget {
     in_fit_budget.v = false
     fit_budget_cleanup(clear_from, k_from)
@@ -3149,9 +3158,6 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
   let clear_from = fit_clear_nodes.length()
   let k_from = fit_saved_k.length()
   in_fit_budget.v = true
-  if !prev_budget {
-    fit_tainted.v = false
-  }
   let res = fit_flow_inner(flow, room, gap, cb_w, cb_h, parent_s, inner_cross, avail_cross, held_main)
   in_fit_budget.v = prev_budget
   if !prev_budget {

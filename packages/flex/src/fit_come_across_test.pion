@@ -813,3 +813,91 @@ test "fit_come_across: scrolling container nested come_across chains stay strict
     fca_check(fits_c0 <= 4 * d + 5, "fits scroll d=" + d.to_string() + " c0=" + fits_c0.to_string())
   }
 }
+
+///|
+fn fca_run_cached_resize(moving : Bool, reuse : Bool) -> String {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(200.0))
+  holder.style.shrink = 1.0
+  holder.style.set_gap_col(Dim::Pt(4.0))
+  let slot = fca_row(-1.0, false)
+  let leaf = Node::new()
+  slot.style.shrink = 1.0
+  leaf.style.shrink = 1.0
+  leaf.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 0.0 } else { fmin(200.0, w) }, 18.0)
+  })
+  slot.add(leaf)
+  holder.add(slot)
+  root.add(holder)
+  let _ = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  fca_anim_across(slot, 0.0, 1.0, 0.0, true)
+  for j in 0..<50 {
+    let outer = 190.0 - j.to_double()
+    root.style.set_width(Dim::Pt(outer))
+    root.dirty = true
+    holder.dirty = true
+    slot.dirty = true
+    let now = if moving { 60.0 + 2.0 * j.to_double() } else { 100.0 }
+    slot.style.come_mut().come_now = now
+    compute(root, round=false, reuse=reuse)
+    if (slot.width - holder.width * now / 200.0).abs() > 0.01 {
+      return "at " + j.to_string() + " holder=" + holder.width.to_string() + " slot=" + slot.width.to_string()
+    }
+  }
+  "ok"
+}
+
+///|
+test "fit_come_across: repeated cached resizes past 16-entry ring buffer never overwrite real leaf cache" {
+  for moving in [false, true] {
+    for reuse in [false, true] {
+      let got = fca_run_cached_resize(moving, reuse)
+      fca_check(got == "ok", "moving=" + moving.to_string() + " reuse=" + reuse.to_string() + " " + got)
+    }
+  }
+}
+
+///|
+test "fit_come_across: resizing one sibling reuses unchanged measured droppable children with zero calls" {
+  let root = fca_row(500.0, true)
+  let mut calls = 0
+  for _ in 0..<28 {
+    let child = Node::new()
+    child.style.drop = 1
+    child.style.set_height(Dim::Pt(16.0))
+    child.measure = Some(fn(_, _, _, _) {
+      calls = calls + 1
+      (14.0, 16.0)
+    })
+    root.add(child)
+  }
+  let sibling = fca_kid(root, 10.0, 0)
+  compute(root, round=false, reuse=true)
+  calls = 0
+  for width in [11.0, 12.0, 13.0, 14.0] {
+    sibling.style.set_width(Dim::Pt(width))
+    sibling.dirty = true
+    root.dirty = true
+    compute(root, round=false, reuse=true)
+  }
+  fca_check(calls == 0, "static fits row unchanged child measure calls=" + calls.to_string())
+
+  // Even when another sibling in the same row is actively animating come_across, unchanged static
+  // measured children must still hit their retained cache with zero redundant calls.
+  let anim = fca_kid(root, 20.0, 0)
+  fca_anim_across(anim, 0.0, 1.0, 0.0, true)
+  root.dirty = true
+  anim.dirty = true
+  compute(root, round=false, reuse=true)
+  calls = 0
+  for now in [40.0, 80.0, 120.0, 160.0] {
+    anim.style.come_mut().come_now = now
+    anim.dirty = true
+    root.dirty = true
+    compute(root, round=false, reuse=true)
+  }
+  fca_check(calls == 0, "mixed animating row unchanged child measure calls=" + calls.to_string())
+}
