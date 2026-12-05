@@ -6,7 +6,7 @@ compile all production Android host sources (including Folds.java and NativeView
 plus ExternalNativeViewsApiCompileTest.java with javac and zero stubs.
 
 Every artifact pins both the archive SHA-256 and the extracted classes.jar SHA-256.
-Re-running on a warm directory verifies all 10 jars offline in ~15 ms with zero network calls.
+Re-running on a warm directory verifies all 10 jars offline in ~0.1s with zero network calls.
 """
 
 import argparse
@@ -225,6 +225,11 @@ def main() -> int:
         action="store_true",
         help="Print deterministic lock SHA-256 for the pinned artifact list and exit",
     )
+    parser.add_argument(
+        "--print-jars",
+        action="store_true",
+        help="Print the exact pinned jar paths under --out (one per line) and exit",
+    )
     args = parser.parse_args()
 
     if args.print_key:
@@ -232,6 +237,11 @@ def main() -> int:
         return 0
 
     out_dir = Path(args.out)
+    if args.print_jars:
+        for group, artifact, version, *_ in ARTIFACTS:
+            print(out_dir / jar_filename(group, artifact, version))
+        return 0
+
     if not args.check:
         out_dir.mkdir(parents=True, exist_ok=True)
     elif not out_dir.is_dir():
@@ -239,12 +249,21 @@ def main() -> int:
         return 1
 
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            futs = [
-                pool.submit(ensure_one, spec, out_dir, args.base_url, args.check)
-                for spec in ARTIFACTS
-            ]
-            statuses = [f.result() for f in futs]
+        if args.check:
+            statuses = [ensure_one(spec, out_dir, args.base_url, True) for spec in ARTIFACTS]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [
+                    pool.submit(ensure_one, spec, out_dir, args.base_url, False)
+                    for spec in ARTIFACTS
+                ]
+                statuses = [f.result() for f in futs]
+            expected_names = {
+                jar_filename(group, artifact, version) for group, artifact, version, *_ in ARTIFACTS
+            }
+            for stale in out_dir.glob("androidx.*_*.jar"):
+                if stale.name not in expected_names:
+                    stale.unlink()
     except Exception as err:
         print(f"ERROR: {err}", file=sys.stderr)
         return 1

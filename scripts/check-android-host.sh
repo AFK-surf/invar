@@ -516,22 +516,29 @@ EOF
   CP="$ANDROID_JAR"
   EXTRA_COUNT=0
   if [ -n "${INVAR_ANDROID_JARS_DIR:-}" ]; then
-    for jar in "$INVAR_ANDROID_JARS_DIR"/*.jar; do
+    while IFS= read -r jar; do
       if [ -f "$jar" ]; then
         CP="$CP:$jar"
         EXTRA_COUNT=$((EXTRA_COUNT + 1))
       fi
-    done
+    done < <(python3 scripts/fetch-android-compile-jars.py --print-jars --out "$INVAR_ANDROID_JARS_DIR")
   else
-    for jar in \
-      "$HOME/.cache/invar/android-compile-jars"/*.jar \
-      "$HOME/.cache/mbui-apk/aar"/*/classes.jar \
-      "$HOME/.gradle/caches/modules-2/files-2.1/androidx.annotation/annotation-jvm"/*/*/*.jar; do
+    while IFS= read -r jar; do
       if [ -f "$jar" ]; then
         CP="$CP:$jar"
         EXTRA_COUNT=$((EXTRA_COUNT + 1))
       fi
-    done
+    done < <(python3 scripts/fetch-android-compile-jars.py --print-jars --out "$HOME/.cache/invar/android-compile-jars")
+    if [ "$EXTRA_COUNT" -eq 0 ]; then
+      for jar in \
+        "$HOME/.cache/mbui-apk/aar"/*/classes.jar \
+        "$HOME/.gradle/caches/modules-2/files-2.1/androidx.annotation/annotation-jvm"/*/*/*.jar; do
+        if [ -f "$jar" ]; then
+          CP="$CP:$jar"
+          EXTRA_COUNT=$((EXTRA_COUNT + 1))
+        fi
+      done
+    fi
   fi
 
   JAVA_FILES=()
