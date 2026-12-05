@@ -215,3 +215,32 @@ test "window state: the window in front read again as a window opens and takes t
   debug_assert(t.find("focused -1") is Some(_), "closed: none in front, id=\{window_focused_id()} beside=\{windows_open_here().length()} words=\{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}")
   t.dispose()
 }
+
+test "native views: a page's view in a window beside the first never takes a press in the first at the same point" {
+  let presses = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
+      let _ = b.words(view::Live::By(fn() { "first \{presses.get()}" }))
+    }).on_press(fn() { presses.set(presses.get() + 1) })
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = native(root, NativeView::page("<html>beside</html>")).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
+    }
+  })
+  let w1 = window_open_here("beside")
+  t.run_for(50.0)
+  let fingers = fn() { collections::arr_iter(t.views()).filter(fn(l) { l.contains("finger") }).count() }
+  // (a tap in the first, where the window beside has its page's view: the first's button takes it)
+  t.tap(50.0, 30.0)
+  t.draw()
+  debug_assert(presses.get() == 1, "the first's button pressed, got \{presses.get()}")
+  debug_assert(fingers() == 0, "no finger handed to the other window's view")
+  // (the same point in the window beside: its page's view takes it)
+  t.in_window(w1, fn() { t.tap(50.0, 30.0) })
+  debug_assert(fingers() > 0, "the page's view in its own window takes the finger")
+  debug_assert(presses.get() == 1, "the first's button not pressed by the other window's tap")
+  window_close_here(w1)
+  t.dispose()
+}

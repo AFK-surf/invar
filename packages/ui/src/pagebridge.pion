@@ -56,13 +56,15 @@ pub fn Tester::view_scripts(self : Tester, id : Int) -> Array[String] {
 
 ///|
 /// The page's view a point is on (shown, the last placed of those it is on, not where a press of the app's is drawn
-/// over it), with who takes a finger on it; 0 none.
+/// over it), with who takes a finger on it; 0 none. Only the views of the window the input is handed to
+/// (Tester::in_window), as each window of a host's has its own.
 fn fake_view_under(f : FakeHost, x : Double, y : Double) -> (Int, String, Double) {
   let mut out = (0, "", 0.0)
   { let __mbt_mit_58 = collections::ordered_map_iter_lazy(f.view_at); while true { match (__mbt_mit_58.next)() { Some((id, at)) => {
     let (x0, y0, x1, y1, shown) = at
     let kind = f.view_kinds.get(id).unwrap_or(0)
     if shown &&
+    f.view_wids.get(id).unwrap_or(0) == f.window_at &&
     (kind == 2 || kind == 3) &&
     x >= x0 &&
     x < x1 &&

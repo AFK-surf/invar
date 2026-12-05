@@ -1608,6 +1608,9 @@ fn FakeHost::view_place(self : FakeHost, id : Int, px : Double, py : Double, pw 
   let (x, y, w, h) = (px / z, py / z, pw / z, ph / z)
   let (cx0, cy0, cx1, cy1) = (pcx0 / z, pcy0 / z, pcx1 / z, pcy1 / z)
   self.view_at.set(id, (dmax(x, cx0), dmax(y, cy0), dmin(x + w, cx1), dmin(y + h, cy1), shown))
+  // (the window it is placed in: a finger in another window at the same point is never its, as each window's own
+  // views are a host's)
+  self.view_wids.set(id, self.window_at)
 }
 
 ///|
@@ -1615,6 +1618,7 @@ fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
   self.views.push("close \{id}")
   self.browsers.remove(id)
   self.view_at.remove(id)
+  self.view_wids.remove(id)
   self.scripts_waiting.remove(id)
   if self.touch_view == id {
     self.touch_view = 0

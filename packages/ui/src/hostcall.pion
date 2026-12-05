@@ -192,6 +192,7 @@ pub struct FakeHost {
   priv view_kinds : collections::OrderedMap[Int, Int]
   priv browsers : collections::OrderedMap[Int, FakeBrowser]
   priv view_at : collections::OrderedMap[Int, (Double, Double, Double, Double, Bool)]
+  priv view_wids : collections::OrderedMap[Int, Int]
   priv view_touch : collections::OrderedMap[Int, (String, Double)]
   priv view_covers : collections::OrderedMap[Int, Array[Double]]
   priv mut touch_view : Int

@@ -327,12 +327,14 @@
   H.keepEnd = (id) => { keeps.delete(id); };
 
   // ---- the page shown and in front (host_native.mbt set_app_state): 1 its tab shown, | 2 it has the focus ----
-  // Told too as only which of the run's windows is shown or has the focus changes (a popup beside the page: H.windows'
-  // 8, each window's own; H.windowsSaid), the page's the same said again.
+  // Any window of the run's (the page, or a popup beside it: H.windowsNow); told too as only which of them is shown or
+  // has the focus changes (H.windows' 8, each window's own; H.windowsSaid), the app's the same said again.
   H.setAppState = (f) => {
     let was = -1, wasEach = '';
     const tellState = () => {
-      const now = (document.visibilityState === 'visible' ? 1 : 0) | (document.hasFocus() ? 2 : 0);
+      // (the app's: any window of the run's, the page or a popup beside it, as the desktops' hosts have it)
+      const now = H.windowsNow ? H.windowsNow()
+        : (document.visibilityState === 'visible' ? 1 : 0) | (document.hasFocus() ? 2 : 0);
       const each = H.windowsSaid ? H.windowsSaid() : '';
       if (now === was && each === wasEach) return;
       was = now;
@@ -11623,6 +11625,15 @@ void main() {
   // What a window's document says of it (H.windows' 8): 1 shown (its tab or popup not hidden), | 2 it has the focus.
   const docBits = (d) => {
     try { return (d.visibilityState === 'visible' ? 1 : 0) | (d.hasFocus() ? 2 : 0); } catch (e) { return 0; }
+  };
+  // The app's as a whole (H.setAppState's tellState): 1 any window of the run shown, | 2 any with the focus.
+  H.windowsNow = () => {
+    let bits = docBits(document);
+    for (let k = 1; k < MB_WINS; k++) {
+      const s = liveSlot(k);
+      if (s) bits |= docBits(s.doc);
+    }
+    return bits;
   };
   // Each window's of the run, as one string (H.setAppState's tellState: told as it changes).
   H.windowsSaid = () => {
