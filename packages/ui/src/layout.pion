@@ -94,15 +94,16 @@ fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : B
   let max_lines = max_lines.unwrap_or(0)
   let keep_tabular = keep_tabular.unwrap_or(false)
 
-  let laid = fn(w : Double) { layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular) }
-  let tl = laid(w)
+  let tl = layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular)
   // (cut after their last line where they say how many they are drawn on, unbalanced: Node::text_layout's)
   if max_lines > 0 && wrap && tl.line_start.length() > max_lines {
     lines_cut(text, tl, w, max_lines, fn(s, w, wrap, keep) {
       layout_text(s, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular || keep)
     })
   } else if balance && wrap {
-    balanced(tl, laid)
+    balanced(tl, fn(bw : Double) {
+      layout_text(text, size, weight, bw, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular)
+    })
   } else {
     tl
   }

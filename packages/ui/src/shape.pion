@@ -707,7 +707,7 @@ fn Ctx::segs_whole_at(self : Ctx) -> Int {
 /// The frame's pieces from the `at`th on (none where it put none from there: Ctx::segs_whole_at).
 fn Ctx::segs_from(self : Ctx, at : Int) -> Array[Double] {
   if at * 4 >= self.nsegs {
-    []
+    empty_view_segs
   } else {
     self.segs_slice(at * 4, self.nsegs)
   }

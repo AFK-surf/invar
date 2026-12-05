@@ -514,19 +514,53 @@ test "Tree::corner_facts_into matches Tree::laid_facts on relative and absolute 
     ids.push(abs.id())
   })
   let _ = t.frame(300.0, 200.0, now=0.0)
-  let buf : FixedArray[Double] = FixedArray::make(7, 0.0)
+  let buf : FixedArray[Double] = FixedArray::make(corner_fact_len, 0.0)
   for id in ids {
     guard t.laid_facts(id) is Some(want) else {
       debug_assert(false, "laid_facts must return Some for live node")
       continue
     }
     debug_assert(t.corner_facts_into(id, buf), "corner_facts_into must return true for live node")
-    debug_assert((buf[0] != 0.0) == (want.apart >= 1), "apart parity")
-    debug_assert(buf[1] == want.off.0 && buf[2] == want.off.1, "offset parity")
-    debug_assert(buf[3] == want.margin.0 && buf[4] == want.margin.1 && buf[5] == want.margin.2 && buf[6] == want.margin.3, "margin parity")
+    debug_assert((buf[corner_fact_apart] != 0.0) == (want.apart >= 1), "apart parity")
+    debug_assert(buf[corner_fact_off_x] == want.off.0 && buf[corner_fact_off_y] == want.off.1, "offset parity")
+    debug_assert(
+      buf[corner_fact_mar_l] == want.margin.0 &&
+      buf[corner_fact_mar_t] == want.margin.1 &&
+      buf[corner_fact_mar_r] == want.margin.2 &&
+      buf[corner_fact_mar_b] == want.margin.3,
+      "margin parity",
+    )
   }
-  let short_buf : FixedArray[Double] = FixedArray::make(6, 0.0)
+  let short_buf : FixedArray[Double] = FixedArray::make(corner_fact_len - 1, 0.0)
   debug_assert(!t.corner_facts_into(ids[0], short_buf), "short buffer must return false safely")
+  t.dispose()
+}
+
+///|
+test "push_owner(None) inside lazy owning frame does not materialize outer lazy node owner" {
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let holder = t.root().box(fn(h : View) {
+    let _ = h.width(Is(Some(200.0)))
+  })
+  let sibling = holder.box(fn(s : View) {
+    let _ = s.height(Is(Some(20.0)))
+  })
+  let _ = sibling
+  let child = holder.box(fn(c : View) {
+    let _ = c.height(Is(Some(40.0)))
+  })
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  debug_assert(t.nodes[holder.id().at].owner is None, "holder starts with lazy None owner")
+  let started = [false]
+  holder.owning(fn() {
+    // View::comes uses signals::push_owner(None)/pop_owner internally; must not materialize holder's lazy owner.
+    started[0] = holder.comes(child, 0.0, 1.0)
+  })
+  debug_assert(started[0], "comes must enter its animated path so push_owner(None) executes")
+  debug_assert(t.nodes[holder.id().at].owner is None, "comes inside lazy owning frame must keep outer owner None")
   t.dispose()
 }
 

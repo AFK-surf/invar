@@ -98,23 +98,35 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
 }
 
 ///|
-/// Zero-allocation scalar subset of `Tree::laid_facts` for corner/hung-mark checks.
-/// Writes `[apart (1.0/0.0), off_x, off_y, margin_l, margin_t, margin_r, margin_b]` into `out` (length >= 7)
-/// and returns `true` for live nodes, avoiding struct, tuple, and per-node closure allocations in hot walks.
+/// Slot indices for the Tester-internal `Tree::corner_facts_into` buffer (`out.length() >= corner_fact_len`).
+pub let corner_fact_apart : Int = 0
+pub let corner_fact_off_x : Int = 1
+pub let corner_fact_off_y : Int = 2
+pub let corner_fact_mar_l : Int = 3
+pub let corner_fact_mar_t : Int = 4
+pub let corner_fact_mar_r : Int = 5
+pub let corner_fact_mar_b : Int = 6
+pub let corner_fact_len : Int = 7
+
+///|
+/// Zero-allocation scalar subset of `Tree::laid_facts` for Tester corner/hung-mark checks.
+/// Writes `[apart (1.0/0.0), off_x, off_y, margin_l, margin_t, margin_r, margin_b]` at the
+/// `corner_fact_*` slot indices in `out` (length >= `corner_fact_len`) and returns `true` for
+/// live nodes, avoiding struct, tuple, and per-node closure allocations in hot walks.
 pub fn Tree::corner_facts_into(
   self : Tree,
   id : NodeId,
   out : FixedArray[Double],
 ) -> Bool {
-  guard out.length() >= 7 && self.alive_id(id) else { return false }
+  guard out.length() >= corner_fact_len && self.alive_id(id) else { return false }
   let n = self.nodes[id.at]
   let st = n.flex.style
-  out[0] = if st.position == flex::PositionType::Absolute { 1.0 } else { 0.0 }
-  out[1] = n.look.dx + n.motion.moved.0
-  out[2] = n.look.dy + n.motion.moved.1
-  out[3] = st.margin_left_value()
-  out[4] = st.margin_top_value()
-  out[5] = st.margin_right_value()
-  out[6] = st.margin_bottom_value()
+  out[corner_fact_apart] = if st.position == flex::PositionType::Absolute { 1.0 } else { 0.0 }
+  out[corner_fact_off_x] = n.look.dx + n.motion.moved.0
+  out[corner_fact_off_y] = n.look.dy + n.motion.moved.1
+  out[corner_fact_mar_l] = st.margin_left_value()
+  out[corner_fact_mar_t] = st.margin_top_value()
+  out[corner_fact_mar_r] = st.margin_right_value()
+  out[corner_fact_mar_b] = st.margin_bottom_value()
   true
 }

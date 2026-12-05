@@ -82,7 +82,16 @@ fn sparse_at(a : Array[Double], c : Int) -> Double {
 
 ///|
 /// Cluster `c` of a sparse per-cluster array (sparse_at) set to `v`.
+// kept across runs: shared immutable empty sentinels for text shaping & layout fast paths
+let empty_shape_bools : Array[Bool] = []
+let empty_shape_ints : Array[Int] = []
+let empty_shape_doubles : Array[Double] = []
+let empty_words_set : Array[WordsSet] = []
+
 fn sparse_put(a : Array[Double], c : Int, v : Double) -> Unit {
+  if physical_equal(a, empty_shape_doubles) {
+    panic("must not mutate shared empty_shape_doubles sentinel")
+  }
   while a.length() <= c {
     a.push(0.0)
   }
@@ -1999,9 +2008,16 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
     style
   }
   let eff = effective_cjk(style, cjk_override)
-  let (cjk_slot, cjk_scale_pct, cjk_weight_off) = match eff {
-    Some((slot, sc, woff)) => (slot, (sc * 100.0).round().to_int(), woff)
-    Option::None => (0, 100, 0)
+  let mut cjk_slot = 0
+  let mut cjk_scale_pct = 100
+  let mut cjk_weight_off = 0
+  match eff {
+    Some((slot, sc, woff)) => {
+      cjk_slot = slot
+      cjk_scale_pct = (sc * 100.0).round().to_int()
+      cjk_weight_off = woff
+    }
+    Option::None => ()
   }
   let cjk_scale = cjk_scale_pct.to_double() / 100.0
   let shapes = font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off)
@@ -2032,10 +2048,10 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         hostapi::face_of_style(style) != hostapi::face_code &&
         spaced_now() != hostapi::words_spaced_none
       let keep_stops = space_prose && cjk_autospace_on.v
-      let out_cjk : Array[Bool] = []
+      let mut out_cjk : Array[Bool] = empty_shape_bools
       let mut all_cjk = false
       let mut seg_count = 1
-      let seg_ends : Array[Int] = []
+      let mut seg_ends : Array[Int] = empty_shape_ints
       let m = if utf16::len(text) == 0 {
         0
       } else if cjk_slot == 0 {
@@ -2115,6 +2131,8 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
           all_cjk = true
           shape_widths(text, cjk_size, cjk_weight, cjk_style, out, has_ambig=has_ambig, keep_stops=keep_stops)
         } else {
+          out_cjk = []
+          seg_ends = []
           let cap = out.length() / 4
           let seg_buf = match text_cache.seg_buf {
             Some(b) if b.length() >= out.length() => b
@@ -2231,13 +2249,17 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
           k
         }
       }
-      let shift : Array[Double] = []
-      let trail : Array[Double] = []
-      let lead : Array[Double] = []
-      if m > 0 && space_prose {
+      let need_spacing = m > 0 && space_prose && (!simple || has_cjk || has_ambig)
+      let mut shift : Array[Double] = empty_shape_doubles
+      let mut trail : Array[Double] = empty_shape_doubles
+      let mut lead : Array[Double] = empty_shape_doubles
+      if need_spacing {
+        let s_shift : Array[Double] = []
+        let s_trail : Array[Double] = []
+        let s_lead : Array[Double] = []
         let mode = spaced_now()
         let use_cjk_metrics = all_cjk || out_cjk.length() > 0
-        words_spaced_in(text, size, out, m, mode == hostapi::words_spaced_here && cjk_autospace_on.v, shift=shift, trail=trail, lead=lead, cjk_em=if use_cjk_metrics { cjk_size } else { size }, stop_style=if use_cjk_metrics { cjk_style } else { 0 }, stop_weight=if use_cjk_metrics { cjk_weight } else { 400 })
+        words_spaced_in(text, size, out, m, mode == hostapi::words_spaced_here && cjk_autospace_on.v, shift=s_shift, trail=s_trail, lead=s_lead, cjk_em=if use_cjk_metrics { cjk_size } else { size }, stop_style=if use_cjk_metrics { cjk_style } else { 0 }, stop_weight=if use_cjk_metrics { cjk_weight } else { 400 })
         if mode == hostapi::words_spaced_by_host && seg_count >= 2 && cjk_autospace_on.v {
           // Cross-segment boundary spacing when host shaper only saw each segment individually
           let gap = size * 0.125
@@ -2249,31 +2271,27 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
               if a < utf16::len(text) && b < utf16::len(text) {
                 if spaced_pair(utf16::code_unit_at(text, a).to_int(), utf16::code_unit_at(text, b).to_int()) {
                   out[(idx - 1) * 4 + 2] = out[(idx - 1) * 4 + 2] + gap
-                  sparse_put(trail, idx - 1, gap)
+                  sparse_put(s_trail, idx - 1, gap)
                 }
               }
             }
           }
         }
+        if !s_shift.is_empty() { shift = s_shift }
+        if !s_trail.is_empty() { trail = s_trail }
+        if !s_lead.is_empty() { lead = s_lead }
       }
       // UAX's clusters: a host that cut one in two (a Thai vowel sign some segmenters leave on its own) is
       // made whole again. Where every unit is a standalone non-joining LTR cluster (ASCII and nearly all CJK:
       // unit_clusters), skip graphemes, joining, line_breaks and bidi_mixed.
       let has_cjk_flags = !all_cjk && out_cjk.length() == m && m > 0
-      let key_for = fn(sub : String, is_c : Bool) -> Int {
-        if is_c {
-          h_text_key(sub, cjk_size, cjk_weight, cjk_style)
-        } else {
-          h_text_key(sub, size, weight, style)
-        }
-      }
       let mut lb : Option[FixedArray[Int]] = Option::None
       let starts : Array[Int] = Array::with_capacity(m)
       let lens : Array[Int] = Array::with_capacity(m)
       let adv : Array[Double] = Array::with_capacity(m)
       let keys : Array[Int] = Array::with_capacity(m)
       let cu : Array[Int] = Array::with_capacity(m)
-      let cjk_flags : Array[Bool] = if has_cjk_flags { Array::with_capacity(m) } else { [] }
+      let cjk_flags : Array[Bool] = if has_cjk_flags { Array::with_capacity(m) } else { empty_shape_bools }
       if simple {
         for i in 0..<m {
           let st = out[i * 4].to_int()
@@ -2287,11 +2305,25 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
           }
         }
       } else if !has_joining {
+        let key_for = fn(sub : String, is_c : Bool) -> Int {
+          if is_c {
+            h_text_key(sub, cjk_size, cjk_weight, cjk_style)
+          } else {
+            h_text_key(sub, size, weight, style)
+          }
+        }
         merge_non_joining_clusters(
           text, out, m, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
           starts, lens, adv, keys, cu, cjk_flags, key_for,
         )
       } else {
+        let key_for = fn(sub : String, is_c : Bool) -> Int {
+          if is_c {
+            h_text_key(sub, cjk_size, cjk_weight, cjk_style)
+          } else {
+            h_text_key(sub, size, weight, style)
+          }
+        }
         let gb = if m > 1 { Some(text::graphemes(text)) } else { None }
         let boundary = FixedArray::make(utf16::len(text) + 1, m <= 1)
         match gb {
@@ -2362,12 +2394,14 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         if u < 0 || keys[u] < 0 {
           for k in c..<e {
             let is_c = all_cjk || (has_cjk_flags && cjk_flags[k])
-            keys[k] = key_for(utf16::substr(text, start=starts[k], end=starts[k] + lens[k]), is_c)
+            let sub = utf16::substr(text, start=starts[k], end=starts[k] + lens[k])
+            keys[k] = if is_c { h_text_key(sub, cjk_size, cjk_weight, cjk_style) } else { h_text_key(sub, size, weight, style) }
           }
         } else {
           let end = starts[e - 1] + lens[e - 1]
           let is_c = all_cjk || (has_cjk_flags && cjk_flags[u])
-          keys[u] = key_for(utf16::substr(text, start=starts[u], end=end), is_c)
+          let sub = utf16::substr(text, start=starts[u], end=end)
+          keys[u] = if is_c { h_text_key(sub, cjk_size, cjk_weight, cjk_style) } else { h_text_key(sub, size, weight, style) }
           let mut a = 0.0
           for k in u..<e {
             a = a + adv[k]
@@ -2398,7 +2432,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
           }
           brk
         }
-        Option::None => []
+        Option::None => empty_shape_ints
       }
       let bd = if !has_bidi { None } else { text::bidi_mixed(text) }
       // L4: a bracket (or another mirrored character) reading right to left is drawn as its mirror image, ")" for
@@ -2411,7 +2445,8 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
               let m = text::mirror(c)
               if m != c {
                 let is_c = all_cjk || (has_cjk_flags && cjk_flags[k])
-                keys[k] = key_for(m.unsafe_to_char().to_string(), is_c)
+                let sub = m.unsafe_to_char().to_string()
+                keys[k] = if is_c { h_text_key(sub, cjk_size, cjk_weight, cjk_style) } else { h_text_key(sub, size, weight, style) }
               }
             }
           }
@@ -2663,6 +2698,35 @@ fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
     let k = keys[c]
     if k >= 0 {
       let pk = glyph_sub_at(k, ox + x(c), sc, z)
+      if !text_cache.glyphs.contains(pk) {
+        glyphs_laid.push(pk)
+      }
+    }
+  }
+  if glyphs_laid.length() >= glyphs_ahead_batch {
+    glyphs_laid_flush()
+  }
+  complete
+}
+
+///|
+/// Zero-closure twin of `laid_ahead` for `TextLayout::pen_x`, avoiding per-call closure allocation in `layout_text`.
+fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
+  if !hostapi::glyphs_ahead_able() || (paint_phase.v == 1 && paint_ahead_able()) {
+    return false
+  }
+  let sc = g().scale
+  let z = words_zoom.v
+  let ox = measuring_origin_x.v
+  let mut complete = true
+  for c in 0..<keys.length() {
+    if glyphs_laid.length() >= glyphs_ahead_most {
+      complete = false
+      break
+    }
+    let k = keys[c]
+    if k >= 0 {
+      let pk = glyph_sub_at(k, ox + tl.pen_x(c), sc, z)
       if !text_cache.glyphs.contains(pk) {
         glyphs_laid.push(pk)
       }
@@ -3386,15 +3450,62 @@ fn Shaped::hard_end(self : Shaped, i : Int) -> Bool {
   is_nl(self.cu[i]) && !(self.cu[i] == 13 && i + 1 < self.starts.length() && self.cu[i + 1] == 10)
 }
 
+fn finish_text_line(
+  s : Shaped,
+  n : Int,
+  xs : Array[Double],
+  leads : Array[Double],
+  max_w : Double,
+  wrap : Bool,
+  line_start : Array[Int],
+  line_end : Array[Int],
+  line_w : Array[Double],
+  start : Int,
+  end : Int,
+  wraps : Bool,
+) -> Unit {
+  // width without trailing spaces, but for the words whole on one line: their spaces at the end are theirs, as
+  // Android measures a line that needs no breaking
+  let whole = n > 0 && start == 0 && end == n && !is_nl(s.cu[n - 1])
+  let mut e = end
+  while e > start && ((s.cu[e - 1] == 32 && !whole) || is_nl(s.cu[e - 1])) {
+    e = e - 1
+  }
+  // (and without the room its end leaves out of its last cluster where it wraps, or where it fits only so)
+  let lw = if e > start {
+    let full = xs[e - 1] + s.adv[e - 1] - sparse_at(leads, e - 1)
+    let t = s.trail_at(e - 1)
+    if t != 0.0 && wrap && (wraps || full > max_w + 0.01) {
+      full - t
+    } else {
+      full
+    }
+  } else {
+    0.0
+  }
+  line_start.push(start)
+  line_end.push(end)
+  line_w.push(lw)
+}
+
 ///|
-/// Both measurement and balancing use the same break decisions. A width probe only counts lines. `output`: where each
-/// cluster is (xs), its line (line_of), what its line leaves out before it (TextLayout's lead, sparse_put), and each
-/// line told as it ends (its first cluster, past its last, whether it wraps into the next).
-/// A cluster fits on its line where it would without the room a line's end leaves out of it (Shaped's trail: CSS Text
-/// 4's allow-end); a wrapped line starting with an opening mark leaves out its empty first half (space-first); a line
-/// with nowhere UAX #14 lets it break is cut where text::emergency_break_at says.
-fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, set : Array[WordsSet], wrap? : Bool, output? : (Array[Double], Array[Int], Array[Double], (Int, Int, Bool) -> Unit)) -> Int {
-  let wrap = wrap.unwrap_or(true)
+/// Single SSOT line-breaking engine shared by `count_text_lines` (probe) and `layout_text` (collect=true),
+/// avoiding per-call `finish` closures, `mut_cell` boxes, and 4-tuple `Option` wrappers.
+fn break_text_lines(
+  s : Shaped,
+  text : String,
+  max_w : Double,
+  indent : Double,
+  set : Array[WordsSet],
+  wrap : Bool,
+  collect : Bool,
+  xs : Array[Double],
+  line_of : Array[Int],
+  leads : Array[Double],
+  line_start : Array[Int],
+  line_end : Array[Int],
+  line_w : Array[Double],
+) -> Int {
   let n = s.starts.length()
   let mut lines = 0
   let mut hang = 0.0
@@ -3408,13 +3519,10 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
   while i < n {
     let c = s.cu[i]
     if s.hard_end(i) {
-      match output {
-        Some((xs, line_of, _, finish)) => {
-          xs[i] = x
-          line_of[i] = lines
-          finish(ls, i + 1, false)
-        }
-        Option::None => ()
+      if collect {
+        xs[i] = x
+        line_of[i] = lines
+        finish_text_line(s, n, xs, leads, max_w, wrap, line_start, line_end, line_w, ls, i + 1, false)
       }
       lines = lines + 1
       ls = i + 1
@@ -3455,9 +3563,8 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
       } else {
         text::emergency_break_at(text, s.starts, ls, i)
       }
-      match output {
-        Some((_, _, _, finish)) => finish(ls, brk_at, true)
-        Option::None => ()
+      if collect {
+        finish_text_line(s, n, xs, leads, max_w, wrap, line_start, line_end, line_w, ls, brk_at, true)
       }
       lines = lines + 1
       ls = brk_at
@@ -3472,27 +3579,37 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
     }
     // (an opening mark starting a wrapped line: its empty first half left out, its ink from the line's start)
     let lead = if wrapped && i == ls && hang == 0.0 && s.bidi is Option::None { s.lead_at(i) } else { 0.0 }
-    match output {
-      Some((xs, line_of, leads, _)) => {
-        xs[i] = x
-        line_of[i] = lines
-        if lead != 0.0 {
-          sparse_put(leads, i, lead)
-        }
+    if collect {
+      xs[i] = x
+      line_of[i] = lines
+      if lead != 0.0 {
+        sparse_put(leads, i, lead)
       }
-      Option::None => ()
     }
     x = x + a - lead
     i = i + 1
   }
   if ls < n || lines == 0 || (n > 0 && s.hard_end(n - 1)) {
-    match output {
-      Some((_, _, _, finish)) => finish(ls, n, false)
-      Option::None => ()
+    if collect {
+      finish_text_line(s, n, xs, leads, max_w, wrap, line_start, line_end, line_w, ls, n, false)
     }
     lines = lines + 1
   }
   lines
+}
+
+///|
+/// Both measurement and balancing use the same break decisions. A width probe only counts lines.
+/// A cluster fits on its line where it would without the room a line's end leaves out of it (Shaped's trail: CSS Text
+/// 4's allow-end); a wrapped line starting with an opening mark leaves out its empty first half (space-first); a line
+/// with nowhere UAX #14 lets it break is cut where text::emergency_break_at says.
+fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, set : Array[WordsSet], wrap? : Bool) -> Int {
+  let wrap = wrap.unwrap_or(true)
+  break_text_lines(
+    s, text, max_w, indent, set, wrap, false,
+    empty_shape_doubles, empty_shape_ints, empty_shape_doubles,
+    empty_shape_ints, empty_shape_ints, empty_shape_doubles,
+  )
 }
 
 ///|
@@ -3504,7 +3621,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
   let style = style.unwrap_or(0)
   let keep_tabular = keep_tabular.unwrap_or(false)
   let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
-  let set = match set { Some(v) => v, None => [] }
+  let set = match set { Some(v) => v, None => empty_words_set }
 
   let s = if set.is_empty() {
     shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override)
@@ -3531,7 +3648,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
         kept.ahead_zoomed != zoomed ||
         (!zoomed && !ahead_origin_same(measuring_origin_x.v, kept.ahead_ox, g().scale)) {
           let tl = kept.lay
-          if laid_ahead(s.keys, fn(c) { tl.pen_x(c) }) {
+          if laid_ahead_layout(s.keys, tl) {
             kept.ahead_known = true
             kept.ahead_ox = measuring_origin_x.v
             kept.ahead_zoomed = zoomed
@@ -3548,46 +3665,26 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
   let line_start = []
   let line_end = []
   let line_w = []
-  let leads : Array[Double] = []
+  let may_lead = wrap && !s.lead.is_empty() && s.bidi is Option::None
+  let leads : Array[Double] = if may_lead { [] } else { empty_shape_doubles }
+  let lines = break_text_lines(s, text, max_w, indent, set, wrap, true, xs, line_of, leads, line_start, line_end, line_w)
   let mut w_max = 0.0
-  let finish = fn(start : Int, end : Int, wraps : Bool) {
-    // width without trailing spaces, but for the words whole on one line: their spaces at the end are theirs, as
-    // Android measures a line that needs no breaking
-    let whole = n > 0 && start == 0 && end == n && !is_nl(s.cu[n - 1])
-    let mut e = end
-    while e > start && ((s.cu[e - 1] == 32 && !whole) || is_nl(s.cu[e - 1])) {
-      e = e - 1
-    }
-    // (and without the room its end leaves out of its last cluster where it wraps, or where it fits only so)
-    let lw = if e > start {
-      let full = xs[e - 1] + s.adv[e - 1] - sparse_at(leads, e - 1)
-      let t = s.trail_at(e - 1)
-      if t != 0.0 && wrap && (wraps || full > max_w + 0.01) {
-        full - t
-      } else {
-        full
-      }
-    } else {
-      0.0
-    }
-    line_start.push(start)
-    line_end.push(end)
-    line_w.push(lw)
+  for lw in line_w {
     if lw > w_max {
       w_max = lw
     }
   }
-
-  let lines = count_text_lines(s, text, max_w, indent, set, wrap=wrap, output=(xs, line_of, leads, finish))
+  let leads = if leads.is_empty() { empty_shape_doubles } else { leads }
   let (_, _, own_h) = font_metrics(size, weight)
-  let has_cjk_comp = effective_cjk(style, cjk_override) is Some(_)
+  let eff_cjk = effective_cjk(style, cjk_override)
+  let has_cjk_comp = eff_cjk is Some(_)
   let cjk = s.has_cjk
   let (asc, desc) = if has_cjk_comp {
     line_metrics(size, weight, cjk, style=style, cjk_override=cjk_override)
   } else {
     line_metrics(size, weight, cjk)
   }
-  let cjk_enlarged = match effective_cjk(style, cjk_override) {
+  let cjk_enlarged = match eff_cjk {
     Some((_, sc, _)) => sc > 1.0
     Option::None => false
   }
@@ -3614,7 +3711,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
       }
       lv
     }
-    Option::None => []
+    Option::None => empty_shape_ints
   }
   let tl = TextLayout::{
     text: text,
@@ -3632,7 +3729,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
     lead: leads,
   }
   // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, glyphs_ahead)
-  let complete = laid_ahead(s.keys, fn(c) { tl.pen_x(c) })
+  let complete = laid_ahead_layout(s.keys, tl)
   if indent == 0.0 {
     if s.lays.length() == 3 {
       s.lays.pop() |> ignore
