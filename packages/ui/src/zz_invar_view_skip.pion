@@ -212,9 +212,13 @@ fn view_skip_close() -> Unit {
 }
 
 ///|
-/// What is being measured and does not hold node `id` closed, the innermost first.
-fn view_skip_close_to(tree : view::Tree, id : view::NodeId) -> Unit {
-  while view_skip_ids.length() > 0 && !tree.holds_in_order(view_skip_ids[view_skip_ids.length() - 1], id) {
+/// Close measurements that do not hold the node at this slot and generation, innermost first.
+fn view_skip_close_to_at(tree : view::Tree, at : Int, gen : Int) -> Unit {
+  while !view_skip_ids.is_empty() {
+    let top = view_skip_ids[view_skip_ids.length() - 1]
+    if tree.holds_in_order_at(top.at, top.gen, at, gen) {
+      break
+    }
     view_skip_close()
   }
 }
@@ -260,15 +264,14 @@ fn view_skip_spoil() -> Unit {
 /// Called by the walk at a node ID (what no longer holds it closed by now): whether all it holds, it with it, may be
 /// passed over (drawn at (x, y) as big as `s`, its measure kept and standing, wholly past the clip `k` and its prefetch
 /// margin). Passed over, its extent is taken into what holds it being measured.
-fn view_skip_try_at(tree : view::Tree, id : view::NodeId, x : Double, y : Double, s : Double, k : Int) -> Bool {
-  let at = id.at
+fn view_skip_try_at(tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, s : Double, k : Int) -> Bool {
   let kept = view_skip_now.v
-  if k < 0 || at < 0 || at >= kept.gen.length() || kept.gen[at] != id.gen {
+  if k < 0 || at < 0 || at >= kept.gen.length() || kept.gen[at] != gen {
     return false
   }
   let kb = at * 5
   let box = kept.box
-  if box[kb + 4] != s || tree.drawn_rev(id) > kept.rev[at] {
+  if box[kb + 4] != s || tree.drawn_rev_at(at, gen) > kept.rev[at] {
     return false
   }
   let x0 = x + box[kb]
@@ -339,11 +342,11 @@ fn view_skip_enter(tree : view::Tree, c : view::Content, x : Double, y : Double,
 }
 
 ///|
-/// Whether node `id` holds any of what scrolled since it was last painted (`scrolled`): each such is drawn anew where it
+/// Whether this node holds any of what scrolled since it was last painted (`scrolled`): each such is drawn anew where it
 /// shows (damage_known), as it is come to; not passed over.
-fn view_skip_holds_scrolled(tree : view::Tree, id : view::NodeId, scrolled : Array[view::NodeId]) -> Bool {
+fn view_skip_holds_scrolled_at(tree : view::Tree, at : Int, gen : Int, scrolled : Array[view::NodeId]) -> Bool {
   for sid in scrolled {
-    if sid == id || tree.holds_in_order(id, sid) {
+    if (sid.at == at && sid.gen == gen) || tree.holds_in_order_at(at, gen, sid.at, sid.gen) {
       return true
     }
   }

@@ -2144,7 +2144,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // INVAR-EXT: what holds a column scrolled by its offset alone moves with the clock: never passed over whole
     // (zz_invar_view_skip.pion)
     if view_skip_active.v {
-      view_skip_close_to(tree, c.id)
+      view_skip_close_to_at(tree, c.id.at, c.id.gen)
       view_skip_spoil()
     }
     let k = clip_top()
@@ -2301,21 +2301,30 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         !rings.is_empty() || !clipping_out.is_empty() {
           return false
         }
-        let id = view::NodeId::{ at, gen }
-        if !clipping.is_empty() && !tree.holds_in_order(clipping[clipping.length() - 1], id) {
-          return false
+        if !clipping.is_empty() {
+          let top = clipping[clipping.length() - 1]
+          if !tree.holds_in_order_at(top.at, top.gen, at, gen) {
+            return false
+          }
         }
         // A fade only changes emitted instances. Keep using the visitor at its
         // boundary so it closes the scope before reaching the next sibling.
-        if (ro & rm_fading) != 0 && (fading.is_empty() || !tree.holds_in_order(fading[fading.length() - 1].0, id)) {
-          return false
+        if (ro & rm_fading) != 0 {
+          if fading.is_empty() {
+            return false
+          }
+          let top = fading[fading.length() - 1].0
+          if !tree.holds_in_order_at(top.at, top.gen, at, gen) {
+            return false
+          }
         }
-        view_skip_close_to(tree, id)
-        if (has_unsteady && unsteady(id)) || (has_scrolled && view_skip_holds_scrolled(tree, id, scrolled)) {
+        view_skip_close_to_at(tree, at, gen)
+        if (has_unsteady && unsteady(view::NodeId::{ at, gen })) ||
+        (has_scrolled && view_skip_holds_scrolled_at(tree, at, gen, scrolled)) {
           return false
         }
         let k = clip_top()
-        if view_skip_try_at(tree, id, x, y, s, k) {
+        if view_skip_try_at(tree, at, gen, x, y, s, k) {
           return true
         }
         // A plain leaf beyond the prefetch margin would emit nothing. Check
@@ -2326,7 +2335,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         view_near_clip(x, y, sw, sh, k, s) ||
         !(x > clip_stack[k + 2] || y > clip_stack[k + 3] || x + sw < clip_stack[k] || y + sh < clip_stack[k + 1]) ||
         !tree.plain_paint_leaf_at(at, gen) || tree_draws_overlay_at(at, gen) ||
-        (has_tree_scrims && tree.scrim_of(id)) || tree.clip_out_of(id) is Some(_) ||
+        (has_tree_scrims && tree.scrim_of(view::NodeId::{ at, gen })) ||
         view_blocks.contains_at(at, gen) || view_pictures.contains_at(at, gen) ||
         view_shape_bands.contains_at(at, gen) || ride_kept.contains_at(at, gen) {
           return false
@@ -2450,7 +2459,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // INVAR-EXT: viewport subtree skip (zz_invar_view_skip.pion): passed over whole where all it holds would be
     // culled, as measured the last time it was gone through and unchanged since; else measured as it is gone through.
     if view_skip_active.v {
-      view_skip_close_to(tree, cid)
+      view_skip_close_to_at(tree, cat, cid.gen)
       let sk = clip_top()
       let node_unsteady = has_unsteady && unsteady(cid)
       if !node_unsteady &&
@@ -2459,8 +2468,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       list_riding.v is Option::None &&
       (rare_open.v & skip_block) == 0 &&
       lens_open.is_empty() &&
-      !(has_scrolled && view_skip_holds_scrolled(tree, cid, scrolled)) &&
-      view_skip_try_at(tree, cid, x, y, s, sk) {
+      !(has_scrolled && view_skip_holds_scrolled_at(tree, cat, cid.gen, scrolled)) &&
+      view_skip_try_at(tree, cat, cid.gen, x, y, s, sk) {
         return true
       }
       view_skip_enter(tree, c, x, y, s, pflags, sk, has_tree_scrims, node_unsteady)

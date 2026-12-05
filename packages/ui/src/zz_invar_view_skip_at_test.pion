@@ -68,6 +68,32 @@ test "view skip at: six frames preserve every instance lane across scopes, scrol
   }
 }
 
+test "view skip at: scrolled containment protects the scroller and its ancestors" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.box(fn(holder) {
+      ids.push(holder.id())
+      let scroller = holder.scroll_box(fn(body) {
+        body.box(fn(leaf) { ids.push(leaf.words(.Is("Scrolled content")).id()) }) |> ignore
+      })
+      ids.push(scroller.id())
+    }) |> ignore
+    root.box(fn(sibling) { ids.push(sibling.words(.Is("Sibling")).id()) }) |> ignore
+  })
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  let holder = ids[0]
+  let child = ids[1]
+  let sid = ids[2]
+  let sibling = ids[3]
+  let scrolled = [sid]
+  debug_assert(view_skip_holds_scrolled_at(tree, holder.at, holder.gen, scrolled), "ancestor holds the scroller")
+  debug_assert(view_skip_holds_scrolled_at(tree, sid.at, sid.gen, scrolled), "the scroller holds itself")
+  debug_assert(!view_skip_holds_scrolled_at(tree, child.at, child.gen, scrolled), "a descendant does not hold its scroller")
+  debug_assert(!view_skip_holds_scrolled_at(tree, sibling.at, sibling.gen, scrolled), "unrelated sibling")
+  debug_assert(!view_skip_holds_scrolled_at(tree, sid.at, sid.gen + 1, scrolled), "wrong generation")
+  t.dispose()
+}
+
 test "view skip at: ride history grows, isolates windows and clears on view forget" {
   let t = Tester::tree(fn(_) { () })
   let high = view::NodeId::{ at: 42146, gen: 4 }
