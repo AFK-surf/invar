@@ -424,7 +424,7 @@ test "kit: mounting/unmounting scoped Selector wakes 0 of 400 unrelated ui::Fiel
   // Initial 400-field build establishes a11y subscriptions once; enforce fanout limit 64 for scope mount/unmount.
   t.set_a11y(true)
   t.frame()
-  signals::set_fanout_limit(64)
+  t.set_fanout_limit(64)
   unrelated_runs.v = 0
   scoped_runs.v = 0
   show_sel.set(true)
@@ -438,6 +438,9 @@ test "kit: mounting/unmounting scoped Selector wakes 0 of 400 unrelated ui::Fiel
   t.frame()
   if unrelated_runs.v != 0 || scoped_runs.v == 0 {
     panic("unmount local scope must wake only scoped fields: unrelated=\{unrelated_runs.v} scoped=\{scoped_runs.v}")
+  }
+  if t.fanout_faults().length() != 0 {
+    panic("expected zero fanout faults during local scope mount/unmount, got \{t.fanout_faults().length()}")
   }
   t.dispose()
 }
