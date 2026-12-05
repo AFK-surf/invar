@@ -260,3 +260,78 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
   t.dispose()
   debug_assert(shared_defaults_untouched(), "reentry and reuse never mutate the shared defaults")
 }
+
+///|
+test "draw_has_off flag tracks set_look_drawn_off and let_go_held" {
+  let off_sig = signals::signal((0.0, 0.0))
+  let box_id : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    let b = root.box(fn(v : View) {
+      let _ = v
+      .width(Is(Some(40.0)))
+      .height(Is(Some(20.0)))
+      .ground(Is(0xFF0000FFL))
+      .drawn_off(By(fn() { off_sig.get() }), exact=true)
+    })
+    box_id.push(b.id())
+  })
+  let id = box_id[0]
+  let _ = t.frame(200.0, 200.0, now=0.0)
+  let n = t.nodes[id.at]
+  debug_assert(!n.draw_flag(draw_has_off), "zero drawn_off keeps draw_has_off clear")
+  off_sig.set((3.5, -2.25))
+  let _ = t.frame(200.0, 200.0, now=16.0)
+  debug_assert(n.draw_flag(draw_has_off), "non-zero drawn_off sets draw_has_off")
+  let mut got_x = 0.0
+  let mut got_y = 0.0
+  t.each_drawn_paint_ord(fn(_, _, c, x, y, _, _, _, _) {
+    if c.id == id {
+      got_x = x
+      got_y = y
+    }
+    false
+  })
+  debug_assert((got_x - 3.5).abs() < 1.0e-9 && (got_y + 2.25).abs() < 1.0e-9, "fast walk applies non-zero drawn_off")
+  off_sig.set((0.0, 0.0))
+  let _ = t.frame(200.0, 200.0, now=32.0)
+  debug_assert(!n.draw_flag(draw_has_off), "resetting drawn_off clears draw_has_off")
+  t.each_drawn_paint_ord(fn(_, _, c, x, y, _, _, _, _) {
+    if c.id == id {
+      got_x = x
+      got_y = y
+    }
+    false
+  })
+  debug_assert(got_x.abs() < 1.0e-9 && got_y.abs() < 1.0e-9, "fast walk returns to origin after drawn_off reset")
+  off_sig.set((1.0, 0.0))
+  let _ = t.frame(200.0, 200.0, now=48.0)
+  debug_assert(n.draw_flag(draw_has_off), "non-zero drawn_off re-sets draw_has_off")
+  n.let_go_held()
+  debug_assert(!n.draw_flag(draw_has_off), "let_go_held clears draw_has_off")
+  t.dispose()
+}
+
+///|
+test "Tree::new holding_boxes preserves exact flex order across 200 direct sibling boxes" {
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(320.0))).height(Is(Some(2400.0)))
+    for i in 0..<200 {
+      let idx = i
+      let b = root.box(fn(v : View) {
+        let _ = v.height(Is(Some(10.0))).ground(Is(0x112233FFL + idx.to_int64()))
+      })
+      ids.push(b.id())
+    }
+  })
+  let _ = t.frame(320.0, 2400.0, now=0.0)
+  let root_n = t.nodes[0]
+  debug_assert(root_n.flex.children.length() == 200, "all 200 boxes flushed into root flex children")
+  for i in 0..<200 {
+    let n = t.nodes[ids[i].at]
+    let want_y = i.to_double() * 10.0
+    debug_assert((n.ly - want_y).abs() < 1.0e-6, "sibling box y coordinate matches exact mount order")
+  }
+  t.dispose()
+}

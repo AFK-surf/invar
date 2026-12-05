@@ -28,8 +28,10 @@ struct InstOwners {
   mut track : Bool
   mut painting : Int
   owner : Array[Int]
-  cell : Array[(Double, Double)]
-  tree : Array[Option[view::NodeId]]
+  cell_x : Array[Double]
+  cell_y : Array[Double]
+  tree_at : Array[Int]
+  tree_gen : Array[Int]
   mut tree_painting : Option[view::NodeId]
   tree_words : collections::OrderedMap[view::NodeId, String]
   mark : Array[Int]
@@ -44,8 +46,10 @@ struct InstOwners {
 fn inst_owners_clear() -> Unit {
   inst_owners.painting = -1
   inst_owners.owner.clear()
-  inst_owners.cell.clear()
-  inst_owners.tree.clear()
+  inst_owners.cell_x.clear()
+  inst_owners.cell_y.clear()
+  inst_owners.tree_at.clear()
+  inst_owners.tree_gen.clear()
   inst_owners.mark.clear()
   inst_owners.tree_painting = None
   inst_owners.own_colours.clear()
@@ -69,20 +73,31 @@ fn inst_owners_kept() -> Bool {
   inst_owners.on || inst_owners.track
 }
 
-let default_inst_cell : (Double, Double) = (0.0, 1.0)
-
 ///|
 /// Instance `k` drawn by the node being painted.
 fn inst_owned(k : Int) -> Unit {
   let o = inst_owners.owner
-  let cl = inst_owners.cell
-  let tr = inst_owners.tree
+  let cx = inst_owners.cell_x
+  let cy = inst_owners.cell_y
+  let tat = inst_owners.tree_at
+  let tgen = inst_owners.tree_gen
   let mk = inst_owners.mark
-  if o.length() == k && mk.length() == k && cl.length() == k && tr.length() == k {
+  let mut pat = -1
+  let mut pgen = 0
+  match inst_owners.tree_painting {
+    Some(id) => {
+      pat = id.at
+      pgen = id.gen
+    }
+    Option::None => ()
+  }
+  if o.length() == k && mk.length() == k && cx.length() == k && cy.length() == k && tat.length() == k && tgen.length() == k {
     o.push(inst_owners.painting)
     mk.push(0)
-    cl.push(default_inst_cell)
-    tr.push(inst_owners.tree_painting)
+    cx.push(0.0)
+    cy.push(1.0)
+    tat.push(pat)
+    tgen.push(pgen)
     return
   }
   while o.length() <= k {
@@ -91,15 +106,23 @@ fn inst_owned(k : Int) -> Unit {
   while mk.length() <= k {
     mk.push(0)
   }
-  while cl.length() <= k {
-    cl.push(default_inst_cell)
+  while cx.length() <= k {
+    cx.push(0.0)
   }
-  while tr.length() <= k {
-    tr.push(Option::None)
+  while cy.length() <= k {
+    cy.push(1.0)
+  }
+  while tat.length() <= k {
+    tat.push(-1)
+  }
+  while tgen.length() <= k {
+    tgen.push(0)
   }
   o[k] = inst_owners.painting
-  cl[k] = default_inst_cell
-  tr[k] = inst_owners.tree_painting
+  cx[k] = 0.0
+  cy[k] = 1.0
+  tat[k] = pat
+  tgen[k] = pgen
   mk[k] = 0
 }
 
@@ -174,8 +197,13 @@ fn Ctx::by_said(self : Ctx, by : InstBy) -> String {
 ///|
 /// The node of the window's tree that drew instance `k`, None not one of its.
 fn inst_tree_owner(k : Int) -> Option[view::NodeId] {
-  if k < inst_owners.tree.length() {
-    inst_owners.tree[k]
+  if k < inst_owners.tree_at.length() {
+    let at = inst_owners.tree_at[k]
+    if at >= 0 {
+      Some(view::NodeId::{ at: at, gen: inst_owners.tree_gen[k] })
+    } else {
+      Option::None
+    }
   } else {
     Option::None
   }
@@ -184,16 +212,17 @@ fn inst_tree_owner(k : Int) -> Option[view::NodeId] {
 ///|
 /// Glyph `k`'s cell across, from `x0` to `x1` where its picture is `gx` across `gw` wide (inst_owners' `cell`).
 fn inst_cell(k : Int, gx : Double, gw : Double, x0 : Double, x1 : Double) -> Unit {
-  if k < inst_owners.cell.length() && gw > 0.0 {
-    inst_owners.cell[k] = ((x0 - gx) / gw, (x1 - gx) / gw)
+  if k < inst_owners.cell_x.length() && gw > 0.0 {
+    inst_owners.cell_x[k] = (x0 - gx) / gw
+    inst_owners.cell_y[k] = (x1 - gx) / gw
   }
 }
 
 ///|
 /// Instance `k`'s cell (inst_owners' `cell`).
 fn inst_cell_of(k : Int) -> (Double, Double) {
-  if k < inst_owners.cell.length() {
-    inst_owners.cell[k]
+  if k < inst_owners.cell_x.length() {
+    (inst_owners.cell_x[k], inst_owners.cell_y[k])
   } else {
     (0.0, 1.0)
   }
@@ -231,11 +260,13 @@ fn inst_owners_raised(tops : Array[(Int, Int)], count : Int) -> Unit {
   let was_tree = inst_owners.tree_painting
   let mut to = tops[0].0
   for o in collections::arr_concat(moved, raised) {
-    inst_owners.painting = o.0
-    inst_owners.tree_painting = o.2
+    let (ow, cel, tr, mk) = o
+    inst_owners.painting = ow
+    inst_owners.tree_painting = tr
     inst_owned(to)
-    inst_owners.cell[to] = o.1
-    inst_owners.mark[to] = o.3
+    inst_owners.cell_x[to] = cel.0
+    inst_owners.cell_y[to] = cel.1
+    inst_owners.mark[to] = mk
     to = to + 1
   }
   inst_owners.painting = was

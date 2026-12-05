@@ -254,7 +254,8 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
   let blk : ViewBlock = ViewBlock::{
     split_strokes: false,
     inst: inst,
-    cells: [],
+    cell_x: [],
+    cell_y: [],
     marks: [],
     segs: [],
     pack: SegPack::new(),

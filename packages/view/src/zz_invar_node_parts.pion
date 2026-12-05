@@ -34,6 +34,7 @@ let content_focused : Int = 32
 let content_clips_self : Int = 64
 let content_clips_way_shift : Int = 7
 let content_cached : Int = 1 << 9
+let draw_has_off : Int = 1 << 10
 let content_flags : Int = content_ready | content_draws_any | content_seen |
   content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
@@ -1994,6 +1995,7 @@ fn Node::set_look_drawn_off(self : Node, v : (Double, Double)) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.drawn_off {
     self.look_mut().extra_mut().drawn_off = v
   }
+  self.set_draw_flag(draw_has_off, v.0 != 0.0 || v.1 != 0.0)
 }
 
 ///|
