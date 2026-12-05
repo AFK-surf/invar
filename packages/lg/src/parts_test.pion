@@ -273,9 +273,9 @@ test "lg_scroll_edge_glass_and_capsule_adaptive_default" {
   let edge = lg_scroll_edge_glass()
   debug_assert(!edge.liquid && edge.progressive, "lg_scroll_edge_glass must be progressive frosted")
   debug_assert((edge.blur - 8.0).abs() < 1.0e-6 && (edge.saturation - 1.25).abs() < 1.0e-6, "scroll edge blur=8 saturation=1.25")
-  let cap_default = lg_capsule_glass()
+  let cap_default = lg_capsule_glass(is_dark())
   debug_assert(cap_default.liquid && !cap_default.adaptive, "lg_capsule_glass defaults to adaptive=false")
-  let cap_on = lg_capsule_glass(adaptive=true)
+  let cap_on = lg_capsule_glass(is_dark(), adaptive=true)
   debug_assert(cap_on.liquid && cap_on.adaptive, "lg_capsule_glass(adaptive=true) enables adaptive")
 }
 
@@ -342,9 +342,9 @@ test "lg_liquid_bottom_tabs_cross_tab_tap_lifts_clear_lens_and_dark_pill_is_rece
   // 1) Dark-mode resting selection fill is a recessed dark well (black 30%), never a lighter grey,
   //    and lifted lens optics match calibrated iOS 27 dispersion (`chroma = 0.16`, `refraction = 13.5`, `zoom = 1.0`).
   set_dark(Some(true))
-  let dark_fill = tab_bar_selection_fill()
+  let dark_fill = tab_bar_selection_fill(true)
   debug_assert(dark_fill == 0x0000004DL, "dark tab_bar_selection_fill must be recessed black well 0x0000004DL")
-  let dark_sh = tab_bar_lens_shadow()
+  let dark_sh = tab_bar_lens_shadow(true)
   debug_assert((dark_sh.0 - 16.0).abs() < 1.0e-6 && (dark_sh.1 - 7.0).abs() < 1.0e-6 && dark_sh.2 == 0x00000038L, "dark lens shadow must be (16, 7, 0x00000038L)")
   let still_lens = liquid_tab_lens_still_glass(1.0)
   debug_assert(
@@ -354,9 +354,9 @@ test "lg_liquid_bottom_tabs_cross_tab_tap_lifts_clear_lens_and_dark_pill_is_rece
   debug_assert((tab_bar_lens_glyph_zoom(0.0, 92.0, 1.0) - tab_bar_lens_zoom).abs() < 1.0e-6, "glyph zoom at lens center must equal tab_bar_lens_zoom (1.16)")
   debug_assert((tab_bar_lens_glyph_zoom(120.0, 92.0, 1.0) - 1.0).abs() < 1.0e-6, "glyph zoom far outside lens must equal 1.0")
   set_dark(Some(false))
-  let light_fill = tab_bar_selection_fill()
+  let light_fill = tab_bar_selection_fill(false)
   debug_assert(light_fill == 0x00000014L, "light tab_bar_selection_fill must be 0x00000014L")
-  let light_sh = tab_bar_lens_shadow()
+  let light_sh = tab_bar_lens_shadow(false)
   debug_assert((light_sh.0 - 14.0).abs() < 1.0e-6 && (light_sh.1 - 6.0).abs() < 1.0e-6 && light_sh.2 == 0x00000012L, "light lens shadow must be (14, 6, 0x00000012L)")
 
   // 2) Cross-tab tap raises clear refractive glass lens mid-flight and returns to 0 hidden glass at rest
@@ -430,7 +430,7 @@ test "lg_liquid_bottom_tabs_cross_tab_tap_lifts_clear_lens_and_dark_pill_is_rece
 
   // 5) Interrupting mid-landing via re-tap or drag takeover must keep resting-pill alpha C0-continuous (no jump up)
   let pill_alpha_of = fn(tt : ui::Tester) -> (Bool, Double) {
-    let want_fill = tab_bar_selection_fill()
+    let want_fill = tab_bar_selection_fill(is_dark())
     for d in tt.drawn() {
       if d.ground == want_fill && d.w > 40.0 {
         return (true, d.alpha)
@@ -515,7 +515,7 @@ test "lg_liquid_bottom_tabs_cross_tab_tap_lifts_clear_lens_and_dark_pill_is_rece
 
 test "lg_liquid_segmented_light_pill_tap_and_drag" {
   set_dark(Some(false))
-  let idle_light = ctrl_seg_thumb_idle()
+  let idle_light = ctrl_seg_thumb_idle(false)
   let r = ((idle_light >> 24) & 0xFFL).to_double() / 255.0
   let g = ((idle_light >> 16) & 0xFFL).to_double() / 255.0
   let b = ((idle_light >> 8) & 0xFFL).to_double() / 255.0

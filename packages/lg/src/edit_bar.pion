@@ -79,9 +79,9 @@ pub fn lg_edit_bar(
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .shrink(view::Live::Is(0.0))
     .clips(view::Live::Is(true))
-    .edge(view::Live::By(fn() { if bar.glass_solid() || ui::glass_solid() { lg_solid_edge() } else { (0.0, clear) } }))
+    .edge(view::Live::By(fn() { if bar.glass_solid() || ui::glass_solid() { lg_solid_edge(is_dark_in(bar)) } else { (0.0, clear) } }))
     .lends(surface_context_lent, SurfaceContext::Content)
-    lg_apply_glass_surface(bar, fn() { lg_capsule_glass() }, shadow_by=lg_bar_pill_shadow)
+    lg_apply_glass_surface(bar, fn() { lg_capsule_glass(is_dark_in(bar)) }, shadow_by=fn() { lg_bar_pill_shadow(is_dark_in(bar)) })
 
     let look = view::WordsLook::of(font_size, weight=500, line=18.0, wrap=false)
     let n = items.length()
@@ -92,7 +92,7 @@ pub fn lg_edit_bar(
           let _ = sep
           .width(view::Live::Is(Some(1.0)))
           .height(view::Live::Is(Some(14.0)))
-          .ground(view::Live::By(fn() { if is_dark() { 0xFFFFFF26L } else { 0x0000001CL } }))
+          .ground(view::Live::By(fn() { if is_dark_in(sep) { 0xFFFFFF26L } else { 0x0000001CL } }))
           .presses(view::Live::Is(false))
         })
       }
@@ -113,9 +113,9 @@ pub fn lg_edit_bar(
           .ground(
             view::Live::By(fn() {
               if b.pressed() {
-                if is_dark() { 0xFFFFFF28L } else { 0x00000018L }
+                if is_dark_in(btn) { 0xFFFFFF28L } else { 0x00000018L }
               } else if b.hovered() {
-                if is_dark() { 0xFFFFFF16L } else { 0x0000000CL }
+                if is_dark_in(btn) { 0xFFFFFF16L } else { 0x0000000CL }
               } else {
                 clear
               }
@@ -125,7 +125,7 @@ pub fn lg_edit_bar(
           let _ = btn.box(fn(lbl : view::View) {
             let _ = lbl
             .words(view::Live::Is(item.label), ink=0L, look=look)
-            .ink(view::Live::By(fn() { colors().content }))
+            .ink(view::Live::By(fn() { colors_in(lbl).content }))
             .presses(view::Live::Is(false))
           })
         },

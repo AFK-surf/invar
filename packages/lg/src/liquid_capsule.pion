@@ -25,18 +25,19 @@ fn capsule_tone_glass(
   sol : Int64,
   custom_tint : Option[Int64],
   sharing : Bool,
+  dark : Bool,
 ) -> paint::Glass {
   match tone {
-    Floating => liquid_floating_glass(tint?=custom_tint, solid=sol, spot?=spot, sharing=sharing)
+    Floating => liquid_floating_glass(tint?=custom_tint, solid=sol, spot?=spot, sharing=sharing, dark=dark)
     BarPill => {
-      let g = liquid_bar_pill_glass(spot?=spot, solid=sol, sharing=sharing)
+      let g = liquid_bar_pill_glass(spot?=spot, solid=sol, sharing=sharing, dark=dark)
       match custom_tint {
         Some(c) => paint::Glass::{ ..g, tint: c }
         None => g
       }
     }
     ViewerClear => {
-      let g = liquid_viewer_clear_glass(spot?=spot, solid=sol, sharing=sharing)
+      let g = liquid_viewer_clear_glass(spot?=spot, solid=sol, sharing=sharing, dark=dark)
       match custom_tint {
         Some(c) => paint::Glass::{ ..g, tint: c }
         None => g
@@ -50,7 +51,7 @@ fn capsule_tone_glass(
       }
     }
     Panel => {
-      let base = maybe_sharing(liquid_panel_glass(solid=sol), sharing)
+      let base = maybe_sharing(liquid_panel_glass(solid=sol, dark=dark), sharing)
       let with_spot = match spot {
         Some(_) => paint::Glass::{ ..base, spot }
         None => base
@@ -63,7 +64,7 @@ fn capsule_tone_glass(
     Prominent => {
       let acc = match custom_tint {
         Some(c) => c
-        None => colors().accent
+        None => colors_for(dark).accent
       }
       liquid_prominent_glass(accent=acc, spot?=spot, solid=sol, sharing=sharing)
     }
@@ -122,7 +123,7 @@ pub fn liquid_capsule_decorate(
           Some(f) => f()
           None => None
         }
-        capsule_tone_glass(tone, spot, sol, custom_tint, sharing)
+        capsule_tone_glass(tone, spot, sol, custom_tint, sharing, is_dark_in(v))
       }
     }
     lg_glass_with_extra_blur(base, extra_blur)
@@ -130,7 +131,7 @@ pub fn liquid_capsule_decorate(
   let resolve_shadow = fn() -> (Double, Double, Int64) {
     match shadow {
       Some(f) => f()
-      None => glass_control_shadow()
+      None => glass_control_shadow_for(is_dark_in(v))
     }
   }
   let trig_opt : Option[PillTriggerScope] = if trigger {
@@ -215,7 +216,7 @@ pub fn liquid_capsule_decorate(
         if v.glass_solid() || ui::glass_solid() {
           match solid_edge {
             Some(f) => f()
-            None => liquid_solid_edge()
+            None => liquid_solid_edge_for(is_dark_in(v))
           }
         } else {
           (0.0, clear)
@@ -356,7 +357,7 @@ pub fn liquid_press_glass_decorate(
         Some(f) => f()
         None => None
       }
-      Some(capsule_tone_glass(tone, spot, sol, custom_tint, sharing))
+      Some(capsule_tone_glass(tone, spot, sol, custom_tint, sharing, is_dark_in(b)))
     }),
   )
   .edge(
@@ -364,7 +365,7 @@ pub fn liquid_press_glass_decorate(
       if b.glass_solid() || ui::glass_solid() {
         match solid_edge {
           Some(f) => f()
-          None => liquid_solid_edge()
+          None => liquid_solid_edge_for(is_dark_in(b))
         }
       } else {
         (0.0, clear)
@@ -375,7 +376,7 @@ pub fn liquid_press_glass_decorate(
     view::Live::By(fn() {
       match shadow {
         Some(f) => f()
-        None => glass_control_shadow()
+        None => glass_control_shadow_for(is_dark_in(b))
       }
     }),
   )
@@ -393,10 +394,10 @@ pub fn liquid_lift_shell_decorate(
   v : view::View,
   lift : () -> Double,
   flat_ground~ : Option[() -> Int64] = None,
-  glass~ : () -> paint::Glass = fn() { liquid_panel_glass() },
+  glass? : () -> paint::Glass,
   solid? : () -> Int64,
   radius~ : Option[Double] = None,
-  shadow~ : () -> (Double, Double, Int64) = glass_control_shadow,
+  shadow? : () -> (Double, Double, Int64),
   solid_edge? : () -> (Double, Int64),
   loc~ : String = "",
 ) -> Unit {
@@ -414,7 +415,10 @@ pub fn liquid_lift_shell_decorate(
       if k <= 0.001 {
         None
       } else {
-        let base = glass()
+        let base = match glass {
+          Some(gf) => gf()
+          None => liquid_panel_glass(dark=is_dark_in(v))
+        }
         let resolved : paint::Glass = match solid {
           Some(sf) => paint::Glass::{ ..base, solid: sf() }
           None => base
@@ -430,7 +434,7 @@ pub fn liquid_lift_shell_decorate(
       if k > 0.001 && (v.glass_solid() || ui::glass_solid()) {
         let (w, c) = match solid_edge {
           Some(f) => f()
-          None => liquid_solid_edge()
+          None => liquid_solid_edge_for(is_dark_in(v))
         }
         (w, alpha(c, k))
       } else {
@@ -445,7 +449,10 @@ pub fn liquid_lift_shell_decorate(
       if k <= 0.001 {
         shadow_none
       } else {
-        let (sigma, dy, color) = shadow()
+        let (sigma, dy, color) = match shadow {
+          Some(sf) => sf()
+          None => glass_control_shadow_for(is_dark_in(v))
+        }
         (sigma * k, dy * k, alpha(color, k))
       }
     }),

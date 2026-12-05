@@ -59,7 +59,10 @@ pub fn page_shell_node(
     None => false
   }
   let has_header = fn() -> Bool { has_leading || has_trailing || title() != "" || subtitle() != "" }
-  let canvas_bg = fn() -> Int64 { if grouped { surface().grouped_bg } else { surface().canvas } }
+  let canvas_bg = fn() -> Int64 {
+    let s = surface_in(parent)
+    if grouped { s.grouped_bg } else { s.canvas }
+  }
   let eff_top_inset = fn() -> Double {
     match top_inset {
       Some(v) => v
@@ -226,7 +229,7 @@ pub fn page_shell_node(
                   let _ = t_box
                   .words(view::Live::By(title), look=words_at(15.0, weight=600, lines=1))
                   .words_centered(view::Live::Is(true))
-                  .ink(view::Live::By(fn() { surface().ink }))
+                  .ink(view::Live::By(fn() { surface_in(t_box).ink }))
                   .points(view::Live::Is(false))
                 },
                 at_once=true,
@@ -237,7 +240,7 @@ pub fn page_shell_node(
                   let _ = s_box
                   .words(view::Live::By(subtitle), look=words_at(11.5, weight=400, lines=1))
                   .words_centered(view::Live::Is(true))
-                  .ink(view::Live::By(fn() { surface().ink_secondary }))
+                  .ink(view::Live::By(fn() { surface_in(s_box).ink_secondary }))
                   .points(view::Live::Is(false))
                 },
                 at_once=true,
@@ -315,7 +318,7 @@ pub fn split_shell_node(
           .shrink(view::Live::Is(0.0))
           .min_height(view::Live::Is(Some(0.0)))
           .clips(view::Live::Is(true))
-          .ground(view::Live::By(fn() { surface().sidebar }))
+          .ground(view::Live::By(fn() { surface_in(sb).sidebar }))
           sidebar(sb)
         })
         let _ = wide.box(fn(sep : view::View) -> Unit {
@@ -323,7 +326,7 @@ pub fn split_shell_node(
           .width(view::Live::Is(Some(hairline_w)))
           .height_share(view::Live::Is(1.0))
           .shrink(view::Live::Is(0.0))
-          .ground(view::Live::By(fn() { surface().separator }))
+          .ground(view::Live::By(fn() { surface_in(sep).separator }))
         })
         let _ = wide.box(fn(dt : view::View) -> Unit {
           let _ = dt.fill().clips(view::Live::Is(true))
@@ -343,7 +346,7 @@ pub fn split_shell_node(
             let _ = sb
             .fill()
             .clips(view::Live::Is(true))
-            .ground(view::Live::By(fn() { surface().sidebar }))
+            .ground(view::Live::By(fn() { surface_in(sb).sidebar }))
             sidebar(sb)
           },
           at_once=true,
@@ -395,11 +398,12 @@ fn composer_flat_icon_btn(
         .ground(view::Live::By(fn() {
           let h = hover_t()
           let p = press_t()
-          let with_h = if h > 0.001 { alpha(ovl_row_hover(), h) } else { clear }
-          if p > 0.001 { over(with_h, alpha(ovl_row_press(), p)) } else { with_h }
+          let d = is_dark_in(circle)
+          let with_h = if h > 0.001 { alpha(ovl_row_hover(d), h) } else { clear }
+          if p > 0.001 { over(with_h, alpha(ovl_row_press(d), p)) } else { with_h }
         }))
         lg_focus_ring(circle, fn() { btn.focus_shown() }, 16.0)
-        let _ = icon_node(circle, kind, size=17.0, ink=fn() { surface().ink_secondary })
+        let _ = icon_node(circle, kind, size=17.0, ink=fn() { surface_in(circle).ink_secondary })
       })
     },
   )
@@ -440,9 +444,9 @@ pub fn composer_bar_node(
     .radius(view::Live::Is(22.0))
     .padding(view::Live::Is((5.0, 5.0, 5.0, 5.0)))
     .gap(view::Live::Is(4.0))
-    .edge(view::Live::By(fn() { if cap.glass_solid() || ui::glass_solid() { lg_solid_edge() } else { (0.0, clear) } }))
+    .edge(view::Live::By(fn() { if cap.glass_solid() || ui::glass_solid() { lg_solid_edge(is_dark_in(cap)) } else { (0.0, clear) } }))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
-    lg_apply_glass_surface(cap, fn() { liquid_floating_glass(adaptive=true) }, shadow_by=lg_bar_pill_shadow)
+    lg_apply_glass_surface(cap, fn() { liquid_floating_glass(adaptive=true, dark=is_dark_in(cap)) }, shadow_by=fn() { lg_bar_pill_shadow(is_dark_in(cap)) })
 
     // Leading flat circular icon slot (zero nested glass)
     match leading {
@@ -501,14 +505,18 @@ pub fn composer_bar_node(
         enter_sends=true,
         label=signals::untracked(label),
         submitted=fn(_s : String) -> Unit { trigger_send() },
-        colors_by=fn() { (surface().ink, surface().ink_tertiary, surface().accent) },
+        colors_by=fn() {
+          let s = surface_in(cap)
+          (s.ink, s.ink_tertiary, s.accent)
+        },
       )
       let _ = typed
       .ink(view::Live::By(fn() {
+        let s = surface_in(typed)
         if field.text().length() > 0 || field.composing() {
-          surface().ink
+          s.ink
         } else {
-          surface().ink_tertiary
+          s.ink_tertiary
         }
       }))
     })
@@ -538,9 +546,10 @@ pub fn composer_bar_node(
           .lies_along(view::Live::Is(view::Lies::Middle))
           .scale(view::Live::By(fn() { lerp(1.0, 0.93, press_t()) }), about=view::Pivot::At(0.5, 0.5))
           .ground(view::Live::By(fn() {
+            let d = is_dark_in(circle)
             if eff_can_send() {
-              prominent_accent_fill(surface().accent)
-            } else if is_dark() {
+              prominent_accent_fill(surface_for(d).accent, dark=d)
+            } else if d {
               0xFFFFFF1AL
             } else {
               0x00000012L
@@ -551,7 +560,7 @@ pub fn composer_bar_node(
             circle,
             IconKind::ArrowUp,
             size=16.0,
-            ink=fn() { if eff_can_send() { white } else { surface().ink_tertiary } },
+            ink=fn() { if eff_can_send() { white } else { surface_in(circle).ink_tertiary } },
           )
         })
       },

@@ -159,13 +159,14 @@ pub fn liquid_toggle_node(
         .over(view::Live::Is(true))
         .radius(view::Live::Is(height / 2.0))
         .ground(view::Live::By(fn() {
+          let d = is_dark_in(track)
           let off_c = match track_color {
             Some(f) => f()
-            None => if is_dark() { 0x787880ADL } else { 0x78788068L }
+            None => if d { 0x787880ADL } else { 0x78788068L }
           }
           let on_c = match on_color {
             Some(f) => f()
-            None => colors().toggle_on
+            None => colors_for(d).toggle_on
           }
           lerp_color(off_c, on_c, clamp(dd.value(track), 0.0, 1.0))
         }))
@@ -212,7 +213,7 @@ pub fn liquid_toggle_node(
           .radius(view::Live::Is(th / 2.0))
           .ground(view::Live::Is(white))
           .edge(view::Live::By(fn() {
-            if is_dark() { (0.5, 0xFFFFFF18L) } else { (0.5, 0x00000014L) }
+            if is_dark_in(solid) { (0.5, 0xFFFFFF18L) } else { (0.5, 0x00000014L) }
           }))
           .alpha(view::Live::By(fn() { clamp(1.0 - clamp(lens(solid), 0.0, 1.0) * 1.8, 0.0, 1.0) }))
           .ground_drawn(view::Live::By(fn() { thumb_shape(solid, true) }))

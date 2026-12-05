@@ -24,8 +24,8 @@ fn merge_smoothstep(lo : Double, hi : Double, x : Double) -> Double {
   u * u * (3.0 - 2.0 * u)
 }
 
-fn merge_glass(merge : Double, rim~ : Double = 0.6, spot~ : Option[(Double, Double)] = None) -> paint::Glass {
-  let d = is_dark()
+fn merge_glass(merge : Double, dark : Bool, rim~ : Double = 0.6, spot~ : Option[(Double, Double)] = None) -> paint::Glass {
+  let d = dark
   let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
   let solid = if d { 0x1E1F24FFL } else { 0xFAFAFAFFL }
   match spot {
@@ -440,7 +440,7 @@ pub fn liquid_merge_node(
           .height(view::Live::Is(Some(main_h)))
           .offset(view::Live::By(main_off))
           .radius(view::Live::Is(main_h / 2.0))
-          .shadow(view::Live::By(glass_control_shadow))
+          .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(ms)) }))
           .shadow_outside(view::Live::Is(true))
       })
       let _ = shadows.box(fn(ss : view::View) -> Unit {
@@ -450,7 +450,7 @@ pub fn liquid_merge_node(
           .height(view::Live::Is(Some(sat_size)))
           .offset(view::Live::By(sat_off))
           .radius(view::Live::Is(sat_size / 2.0))
-          .shadow(view::Live::By(glass_control_shadow))
+          .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(ss)) }))
           .shadow_outside(view::Live::Is(true))
           .alpha(view::Live::By(fn() { merge_smoothstep(0.0, brk, ctrl.gap_on(ss)) }))
         let _ = ss.moved_by(sat_move, sat_end)
@@ -463,7 +463,7 @@ pub fn liquid_merge_node(
         .height(view::Live::Is(Some(main_h)))
         .offset(view::Live::By(main_off))
         .radius(view::Live::Is(main_h / 2.0))
-        .glass(view::Live::By(fn() { Some(merge_glass(ctrl.merge_on(mg))) }))
+        .glass(view::Live::By(fn() { Some(merge_glass(ctrl.merge_on(mg), is_dark_in(mg))) }))
     })
     let _ = stage.box(fn(sg : view::View) -> Unit {
       let _ = sg
@@ -473,12 +473,13 @@ pub fn liquid_merge_node(
         .offset(view::Live::By(sat_off))
         .radius(view::Live::Is(sat_size / 2.0))
         .glass(view::Live::By(fn() {
+          let d = is_dark_in(sg)
           let rim = if ctrl.dragging_sig.get() { 0.78 } else { 0.6 }
           let m = ctrl.merge_on(sg)
           if m > 0.0 {
-            Some(merge_glass(m, rim=rim))
+            Some(merge_glass(m, d, rim=rim))
           } else {
-            Some(merge_glass(0.0, rim=rim).sharing())
+            Some(merge_glass(0.0, d, rim=rim).sharing())
           }
         }))
         .ground_drawn(view::Live::By(fn() {
@@ -503,7 +504,7 @@ pub fn liquid_merge_node(
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .lies_along(view::Live::Is(view::Lies::Middle))
         let _ = ml.box(fn(w : view::View) -> Unit {
-          let _ = w.words(view::Live::By(main_label), look=words_at(type_body, weight=weight_medium)).ink(view::Live::By(fn() { colors().content }))
+          let _ = w.words(view::Live::By(main_label), look=words_at(type_body, weight=weight_medium)).ink(view::Live::By(fn() { colors_in(w).content }))
         })
       })
       let _ = fg.box(fn(hit : view::View) -> Unit {
@@ -519,7 +520,7 @@ pub fn liquid_merge_node(
           .gesture(2.0, press=fn(d : view::Drag) -> Unit { ctrl.on_press(d) }, drag=fn(d : view::Drag) -> Unit { ctrl.on_drag(d) })
         let _ = hit.moved_by(sat_move, sat_end)
         let _ = hit.box(fn(w : view::View) -> Unit {
-          let _ = w.words(view::Live::By(sat_label), look=words_at(22.0, weight=weight_medium)).ink(view::Live::By(fn() { colors().content }))
+          let _ = w.words(view::Live::By(sat_label), look=words_at(22.0, weight=weight_medium)).ink(view::Live::By(fn() { colors_in(w).content }))
         })
       })
     })

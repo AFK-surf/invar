@@ -14,8 +14,8 @@ pub fn liquid_dialog_surface_decorate(
   radius? : Double,
   solid? : () -> Int64,
   tint_light? : Int64,
-  shadow~ : () -> (Double, Double, Int64) = glass_overlay_shadow,
-  solid_edge~ : () -> (Double, Int64) = liquid_overlay_solid_edge,
+  shadow? : () -> (Double, Double, Int64),
+  solid_edge? : () -> (Double, Int64),
   clips~ : Bool = true,
 ) -> view::View {
   match radius {
@@ -30,19 +30,34 @@ pub fn liquid_dialog_surface_decorate(
   let _ = shell
   .glass(
     view::Live::By(fn() {
+      let d = is_dark_in(shell)
       let s = match solid {
         Some(f) => f()
         None => clear
       }
-      let g = liquid_dialog_glass(solid=s)
+      let g = liquid_dialog_glass(solid=s, dark=d)
       match tint_light {
-        Some(tl) => if !is_dark() { Some(paint::Glass::{ ..g, tint: tl }) } else { Some(g) }
+        Some(tl) => if !d { Some(paint::Glass::{ ..g, tint: tl }) } else { Some(g) }
         None => Some(g)
       }
     }),
   )
-  .edge(view::Live::By(fn() { if shell.glass_solid() || ui::glass_solid() { solid_edge() } else { (0.0, clear) } }))
-  .shadow(view::Live::By(shadow))
+  .edge(view::Live::By(fn() {
+    if shell.glass_solid() || ui::glass_solid() {
+      match solid_edge {
+        Some(f) => f()
+        None => liquid_overlay_solid_edge_for(is_dark_in(shell))
+      }
+    } else {
+      (0.0, clear)
+    }
+  }))
+  .shadow(view::Live::By(fn() {
+    match shadow {
+      Some(f) => f()
+      None => glass_overlay_shadow_for(is_dark_in(shell))
+    }
+  }))
   .shadow_outside(view::Live::Is(true))
   shell
 }
@@ -57,8 +72,8 @@ pub fn liquid_dialog_shell_node(
   radius~ : Double = 24.0,
   solid? : () -> Int64,
   tint_light? : Int64,
-  shadow~ : () -> (Double, Double, Int64) = glass_overlay_shadow,
-  solid_edge~ : () -> (Double, Int64) = liquid_overlay_solid_edge,
+  shadow? : () -> (Double, Double, Int64),
+  solid_edge? : () -> (Double, Int64),
   clips~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
@@ -69,8 +84,8 @@ pub fn liquid_dialog_shell_node(
       radius?=Some(radius),
       solid?=solid,
       tint_light?=tint_light,
-      shadow=shadow,
-      solid_edge=solid_edge,
+      shadow?=shadow,
+      solid_edge?=solid_edge,
       clips=clips,
     )
     body(shell)
@@ -115,12 +130,13 @@ fn dialog_button(
       .radius(view::Live::Is(btn_r))
       .ground(
         view::Live::By(fn() {
+          let d = is_dark_in(pill)
           let base = ground()
           let h = hover_t()
           let p = press_t()
-          let with_hover = if h > 0.001 { over(base, alpha(ovl_row_hover(), h)) } else { base }
+          let with_hover = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
           if p > 0.001 {
-            over(with_hover, alpha(ovl_row_press(), p))
+            over(with_hover, alpha(ovl_row_press(d), p))
           } else {
             with_hover
           }
@@ -158,7 +174,7 @@ pub fn liquid_dialog_node(
         let _ = scrim
         .over(view::Live::Is(true))
         .scrim_under()
-        .ground(view::Live::By(fn() { colors().scrim }))
+        .ground(view::Live::By(fn() { colors_in(scrim).scrim }))
         .alpha(view::Live::By(fn() { look().alpha }))
       })
       let _ = s.box(fn(room : view::View) -> Unit {
@@ -169,10 +185,10 @@ pub fn liquid_dialog_node(
         let _ = headless::dialog(room, title, open, on_close, description=text, fn(card : view::View, _dlg : headless::Dialog) -> Unit {
           let _ = card
           .radius(view::Live::Is(dialog_card_radius))
-          .shadow(view::Live::By(glass_overlay_shadow))
+          .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(card)) }))
           .shadow_outside(view::Live::Is(true))
-          .glass(view::Live::By(fn() { Some(liquid_dialog_glass()) }))
-          .edge(view::Live::By(fn() { if card.glass_solid() { liquid_overlay_solid_edge() } else { (0.0, clear) } }))
+          .glass(view::Live::By(fn() { Some(liquid_dialog_glass(dark=is_dark_in(card))) }))
+          .edge(view::Live::By(fn() { if card.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(card)) } else { (0.0, clear) } }))
           .alpha(view::Live::By(fn() { look().alpha }))
           .scale(view::Live::By(fn() { look().sx }))
           .offset(view::Live::By(fn() { (0.0, look().dy) }))
@@ -182,7 +198,7 @@ pub fn liquid_dialog_node(
             let _ = t.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(title), look=words_at(17.0, weight=ovl_weight_semibold, wrap=true))
-              .ink(view::Live::By(fn() { colors().content }))
+              .ink(view::Live::By(fn() { colors_in(w).content }))
             })
           })
           let _ = card.box(fn(t : view::View) -> Unit {
@@ -190,7 +206,10 @@ pub fn liquid_dialog_node(
             let _ = t.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(text), look=words_at(type_dialog_text, wrap=true, lines=5))
-              .ink(view::Live::By(fn() { alpha(colors().content, if is_dark() { 0.78 } else { 0.72 }) }))
+              .ink(view::Live::By(fn() {
+                let d = is_dark_in(w)
+                alpha(colors_for(d).content, if d { 0.78 } else { 0.72 })
+              }))
             })
           })
           let _ = card.box(fn(r : view::View) -> Unit {
@@ -199,8 +218,8 @@ pub fn liquid_dialog_node(
             .gap(view::Live::Is(10.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .padding(view::Live::Is((9.0, 0.0, 9.0, 9.0)))
-            let _ = dialog_button(r, cancel, on_close, cancel_ground, fn() { colors().content })
-            let _ = dialog_button(r, action, on_action, dialog_action_ground, fn() { white })
+            let _ = dialog_button(r, cancel, on_close, fn() { cancel_ground(is_dark_in(r)) }, fn() { colors_in(r).content })
+            let _ = dialog_button(r, action, on_action, fn() { dialog_action_ground(is_dark_in(r)) }, fn() { white })
           })
         })
       })
@@ -210,12 +229,12 @@ pub fn liquid_dialog_node(
 
 /// The Cancel button's ground: iOS 26/27 `UIColor.systemFill` neutral capsule fill (`rgba(120,120,128,0.16)` in
 /// Light so it stays crisp over light liquid glass, `rgba(255,255,255,0.16)` in Dark).
-fn cancel_ground() -> Int64 {
-  if is_dark() { 0xFFFFFF29L } else { 0x78788029L }
+fn cancel_ground(d : Bool) -> Int64 {
+  if d { 0xFFFFFF29L } else { 0x78788029L }
 }
 
 /// The primary Action button's ground: accessible iOS blue with >= 4.5:1 contrast against white label ink
 /// (`#0066CC` 5.57:1 in Light, `#0071E3` 4.70:1 in Dark).
-fn dialog_action_ground() -> Int64 {
-  if is_dark() { 0x0071E3FFL } else { 0x0066CCFFL }
+fn dialog_action_ground(d : Bool) -> Int64 {
+  if d { 0x0071E3FFL } else { 0x0066CCFFL }
 }

@@ -752,13 +752,13 @@ test "lg_audit_glass_negative_detects_nested_glass" {
         .height(view::Live::Is(Some(120.0)))
         .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
         .radius(view::Live::Is(24.0))
-        .glass(view::Live::By(fn() { Some(lg_panel_glass()) }))
+        .glass(view::Live::By(fn() { Some(lg_panel_glass(is_dark_in(outer))) }))
         let _ = outer.box(fn(inner : view::View) -> Unit {
           let _ = inner
           .width(view::Live::Is(Some(120.0)))
           .height(view::Live::Is(Some(48.0)))
           .radius(view::Live::Is(16.0))
-          .glass(view::Live::By(fn() { Some(lg_capsule_glass()) }))
+          .glass(view::Live::By(fn() { Some(lg_capsule_glass(is_dark_in(inner))) }))
         })
       })
     },
@@ -816,8 +816,8 @@ test "lg_button_neutral_active_no_blue_fill" {
     let accent_pill = require_button_pill(t, accent_btn)
     let expected_neutral = if dark { 0xFFFFFF22L } else { 0x00000016L }
     debug_assert(bold_pill.ground == expected_neutral, "neutral_active=true must use neutral translucent fill, not blue")
-    debug_assert(bold_pill.ground != ctrl_chip_selected_tint(), "neutral_active=true must not use ctrl_chip_selected_tint()")
-    debug_assert(accent_pill.ground == ctrl_chip_selected_tint(), "neutral_active=false keeps accent active fill")
+    debug_assert(bold_pill.ground != ctrl_chip_selected_tint(dark), "neutral_active=true must not use ctrl_chip_selected_tint()")
+    debug_assert(accent_pill.ground == ctrl_chip_selected_tint(dark), "neutral_active=false keeps accent active fill")
     assert_no_nested_glass(t, label="button neutral_active")
     t.dispose()
   }
@@ -1050,11 +1050,11 @@ test "lg_sheet_and_drawer_glass_symmetric_80_to_86_parity" {
     set_dark(Some(dark))
     let expected_rest = if dark { 0x202020CCL } else { 0xFDFCFDCCL }
     let expected_full = if dark { 0x202020DCL } else { 0xFDFCFDDCL }
-    let sg = lg_sheet_glass()
-    let dg = lg_drawer_glass()
+    let sg = lg_sheet_glass(dark)
+    let dg = lg_drawer_glass(dark)
     debug_assert(sg.tint == expected_rest, "lg_sheet_glass symmetric 80% tint")
     debug_assert(dg.tint == expected_rest, "lg_drawer_glass symmetric 80% tint")
-    let sg_exp = lg_sheet_glass_at(1.0)
+    let sg_exp = lg_sheet_glass_at(dark, 1.0)
     debug_assert(sg_exp.tint == expected_full, "lg_sheet_glass_at(1.0) symmetric 86% tint")
     debug_assert(sg_exp.blur > sg.blur, "expanded blur increases")
     debug_assert(sg_exp.refraction < sg.refraction, "expanded refraction decreases")
@@ -1677,9 +1677,9 @@ test "lg_popover_button_neutral_active_avoids_blue_tint" {
     t.run_shown(springs_out)
     let neutral_d = require_drawn(t, "Neutral Active", view::Role::Button)
     let accent_d = require_drawn(t, "Accent Active", view::Role::Button)
-    debug_assert(neutral_d.ground == ovl_action_pill_ground(), "neutral_active=true uses neutral pill ground")
-    debug_assert(neutral_d.ground != ctrl_chip_selected_tint(), "neutral_active=true must not use blue accent tint")
-    debug_assert(accent_d.ground == ctrl_chip_selected_tint(), "neutral_active=false keeps blue accent tint")
+    debug_assert(neutral_d.ground == ovl_action_pill_ground(is_dark()), "neutral_active=true uses neutral pill ground")
+    debug_assert(neutral_d.ground != ctrl_chip_selected_tint(is_dark()), "neutral_active=true must not use blue accent tint")
+    debug_assert(accent_d.ground == ctrl_chip_selected_tint(is_dark()), "neutral_active=false keeps blue accent tint")
     t.dispose()
   }
   set_dark(None)

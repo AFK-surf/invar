@@ -100,100 +100,99 @@ let ctrl_weight_semibold : Int = 600
 // Colours (light & dark, WCAG >= 4.5:1 verified against solid fallbacks)
 // ---------------------------------------------------------------------------
 
-fn ctrl_hover_ink() -> Int64 {
-  if is_dark() { white } else { black }
+fn ctrl_hover_ink(d : Bool) -> Int64 {
+  if d { white } else { black }
 }
 
-fn ctrl_divider_ink() -> Int64 {
-  if is_dark() { 0xFFFFFF29L } else { 0x0000001FL }
+fn ctrl_divider_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFF29L } else { 0x0000001FL }
 }
 
-fn ctrl_muted_ink() -> Int64 {
-  if is_dark() { 0xC8C8CEFFL } else { 0x1C1C1EFFL }
+fn ctrl_muted_ink(d : Bool) -> Int64 {
+  if d { 0xC8C8CEFFL } else { 0x1C1C1EFFL }
 }
 
-fn ctrl_placeholder_ink() -> Int64 {
-  if is_dark() { 0x8E8E93FFL } else { 0x6E6E73FFL }
+fn ctrl_placeholder_ink(d : Bool) -> Int64 {
+  if d { 0x8E8E93FFL } else { 0x6E6E73FFL }
 }
 
-fn ctrl_input_edge_ink() -> Int64 {
-  if is_dark() { 0xFFFFFF26L } else { 0x0000001CL }
+fn ctrl_input_edge_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFF26L } else { 0x0000001CL }
 }
 
-fn ctrl_clear_bg() -> Int64 {
-  if is_dark() { 0xFFFFFF29L } else { 0x0000001CL }
+fn ctrl_clear_bg(d : Bool) -> Int64 {
+  if d { 0xFFFFFF29L } else { 0x0000001CL }
 }
 
-fn ctrl_clear_ink() -> Int64 {
-  if is_dark() { 0xF2F2F7FFL } else { 0x3A3A3CFFL }
+fn ctrl_clear_ink(d : Bool) -> Int64 {
+  if d { 0xF2F2F7FFL } else { 0x3A3A3CFFL }
 }
 
-fn ctrl_danger_ink() -> Int64 {
-  if is_dark() { 0xFF6961FFL } else { 0xB42318FFL }
+fn ctrl_danger_ink(d : Bool) -> Int64 {
+  if d { 0xFF6961FFL } else { 0xB42318FFL }
 }
 
 /// Native iOS 27.0 lifted opaque pill fill at rest for segmented controls
 /// (pure white in Light, lifted medium grey `0x68686EFF` in Dark matching native `(105..111)`).
 /// Resting pills use zero border and zero shadow in both themes.
-fn ctrl_seg_thumb_idle() -> Int64 {
-  if is_dark() { 0x68686EFFL } else { 0xFFFFFFFFL }
+fn ctrl_seg_thumb_idle(d : Bool) -> Int64 {
+  if d { 0x68686EFFL } else { 0xFFFFFFFFL }
 }
 
-fn ctrl_seg_inactive_ink() -> Int64 {
-  if is_dark() { 0xFFFFFFFFL } else { 0x000000FFL }
+fn ctrl_seg_inactive_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFFFFL } else { 0x000000FFL }
 }
 
-fn ctrl_check_border_ink() -> Int64 {
-  if is_dark() { 0xFFFFFF4DL } else { 0x00000038L }
+fn ctrl_check_border_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFF4DL } else { 0x00000038L }
 }
 
 /// Unified Apple Content Layer recessed track fill (`TextField` well).
-fn ctrl_recessed_fill() -> Int64 {
-  if is_dark() { 0xFFFFFF14L } else { 0x0000000FL }
+fn ctrl_recessed_fill(d : Bool) -> Int64 {
+  if d { 0xFFFFFF14L } else { 0x0000000FL }
 }
 
 /// Native iOS 27 `tertiarySystemFill` track fill for flat `Segmented` controls over Light/Dark cards.
-fn ctrl_seg_flat_track_fill() -> Int64 {
-  if is_dark() { 0x7878803DL } else { 0x7878801FL }
+fn ctrl_seg_flat_track_fill(d : Bool) -> Int64 {
+  if d { 0x7878803DL } else { 0x7878801FL }
 }
 
 /// Unified Apple Content Layer recessed track 0.5pt hairline edge.
-fn ctrl_recessed_edge() -> (Double, Int64) {
-  if is_dark() { (0.5, 0xFFFFFF1AL) } else { (0.5, 0x00000014L) }
+fn ctrl_recessed_edge(d : Bool) -> (Double, Int64) {
+  if d { (0.5, 0xFFFFFF1AL) } else { (0.5, 0x00000014L) }
 }
 
 /// Unified Apple Content Layer tactile solid control fill (`Button` / `Chip` unselected / `Stepper` / `Select`).
-fn ctrl_flat_fill() -> Int64 {
-  if is_dark() { 0xFFFFFF1AL } else { 0x0000000EL }
+fn ctrl_flat_fill(d : Bool) -> Int64 {
+  if d { 0xFFFFFF1AL } else { 0x0000000EL }
 }
 
 /// Unified Apple Content Layer tactile solid control 0.5pt hairline edge.
-fn ctrl_flat_edge() -> (Double, Int64) {
-  if is_dark() { (0.5, 0xFFFFFF24L) } else { (0.5, 0x00000018L) }
+fn ctrl_flat_edge(d : Bool) -> (Double, Int64) {
+  if d { (0.5, 0xFFFFFF24L) } else { (0.5, 0x00000018L) }
 }
 
 /// Unified Apple Content Layer solid control hover tint overlay.
-fn ctrl_flat_hover() -> Int64 {
-  if is_dark() { 0xFFFFFF14L } else { 0x0000000CL }
+fn ctrl_flat_hover(d : Bool) -> Int64 {
+  if d { 0xFFFFFF14L } else { 0x0000000CL }
 }
 
 /// Unified Apple Content Layer solid control press tint overlay.
-fn ctrl_flat_press() -> Int64 {
-  if is_dark() { 0xFFFFFF22L } else { 0x00000016L }
+fn ctrl_flat_press(d : Bool) -> Int64 {
+  if d { 0xFFFFFF22L } else { 0x00000016L }
 }
 
 /// Unified Apple Content Layer selected / prominent accent fill (`surface().accent`, pure white ink).
-fn ctrl_flat_selected_fill() -> Int64 {
-  surface().accent
+fn ctrl_flat_selected_fill(d : Bool) -> Int64 {
+  surface_for(d).accent
 }
 
-fn ctrl_chip_selected_tint() -> Int64 {
-  if is_dark() { 0x0066D6FFL } else { 0x0058CCFFL }
+fn ctrl_chip_selected_tint(d : Bool) -> Int64 {
+  if d { 0x0066D6FFL } else { 0x0058CCFFL }
 }
 
 /// Semantic tone palette for `liquid_badge_node`: (translucent_pill_bg, solid_bg, fg_ink, dot_ink).
-fn ctrl_badge_palette(tone : LiquidTone) -> (Int64, Int64, Int64, Int64) {
-  let d = is_dark()
+fn ctrl_badge_palette(tone : LiquidTone, d : Bool) -> (Int64, Int64, Int64, Int64) {
   match tone {
     Neutral =>
     if d {
@@ -229,8 +228,7 @@ fn ctrl_badge_palette(tone : LiquidTone) -> (Int64, Int64, Int64, Int64) {
 }
 
 /// Semantic tone palette for `liquid_count_badge_node`: (glass_tint, solid_bg, fg_ink).
-fn ctrl_count_palette(tone : LiquidTone) -> (Int64, Int64, Int64) {
-  let d = is_dark()
+fn ctrl_count_palette(tone : LiquidTone, d : Bool) -> (Int64, Int64, Int64) {
   match tone {
     Neutral =>
     if d {
@@ -250,10 +248,10 @@ fn ctrl_count_palette(tone : LiquidTone) -> (Int64, Int64, Int64) {
 // ---------------------------------------------------------------------------
 
 /// Content-layer checkbox/radio fill colour (zero `Glass::liquid` so forms nest safely inside sheets & lists).
-fn ctrl_check_bg(filled : Bool, tint : Int64) -> Int64 {
+fn ctrl_check_bg(filled : Bool, tint : Int64, d : Bool) -> Int64 {
   if filled {
-    if tint != clear { tint } else { ctrl_chip_selected_tint() }
-  } else if is_dark() {
+    if tint != clear { tint } else { ctrl_chip_selected_tint(d) }
+  } else if d {
     0xFFFFFF18L
   } else {
     0xFFFFFFC8L
@@ -261,8 +259,8 @@ fn ctrl_check_bg(filled : Bool, tint : Int64) -> Int64 {
 }
 
 /// Subtle 0.5pt hairline edge for content-layer semantic badges.
-fn ctrl_badge_edge_ink() -> Int64 {
-  if is_dark() { 0xFFFFFF24L } else { 0x00000018L }
+fn ctrl_badge_edge_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFF24L } else { 0x00000018L }
 }
 
 let ctrl_badge_edge_w : Double = 0.5
@@ -345,23 +343,34 @@ fn ctrl_plus_shapes(size : Double, ink : Int64) -> Array[paint::Shape] {
 // Calibrated Liquid Glass optical recipes & control shadows
 // ---------------------------------------------------------------------------
 
+/// Subtle outside-only shadow for floating glass controls, pills, and islands for an explicit `dark` flag.
+pub fn glass_control_shadow_for(d : Bool) -> (Double, Double, Int64) {
+  if d { (6.0, 2.0, 0x00000038L) } else { (5.0, 2.0, 0x00000010L) }
+}
+
 /// Subtle outside-only shadow for floating glass controls, pills, and islands.
 pub fn glass_control_shadow() -> (Double, Double, Int64) {
-  if is_dark() { (6.0, 2.0, 0x00000038L) } else { (5.0, 2.0, 0x00000010L) }
+  glass_control_shadow_for(is_dark())
+}
+
+/// Theme-adaptive 0.5pt hairline edge for solid-glass fallback mode for an explicit `dark` flag.
+pub fn liquid_solid_edge_for(d : Bool) -> (Double, Int64) {
+  if d { (0.5, 0xFFFFFF26L) } else { (0.5, 0x0000001CL) }
 }
 
 /// Theme-adaptive 0.5pt hairline edge for solid-glass fallback mode.
 pub fn liquid_solid_edge() -> (Double, Int64) {
-  if is_dark() { (0.5, 0xFFFFFF26L) } else { (0.5, 0x0000001CL) }
+  liquid_solid_edge_for(is_dark())
 }
 
 /// Theme-adaptive press overlay ink over translucent glass: luminous white highlight over real GPU liquid glass
 /// in both Light and Dark modes (matching `.glassEffect(.interactive())` with zero grey veil), falling back
 /// to subtle dark contrast ink in Light mode when `solid=true` disables the GPU spot highlight.
-pub fn liquid_press_ink(solid~ : Bool = false) -> Int64 {
+pub fn liquid_press_ink(solid~ : Bool = false, dark? : Bool) -> Int64 {
+  let d = resolve_dark(dark)
   if !solid {
-    if is_dark() { 0xFFFFFF38L } else { 0xFFFFFF4CL }
-  } else if is_dark() {
+    if d { 0xFFFFFF38L } else { 0xFFFFFF4CL }
+  } else if d {
     0xFFFFFF38L
   } else {
     0x00000018L
@@ -379,12 +388,12 @@ fn mix_toward_black(amount : Double, c : Int64) -> Int64 {
 
 /// Native `.glassProminent` accent fill: preserves vivid system blue (`#0088FF` / `#0091FF`) by default,
 /// and optionally darkens to WCAG AA (`>= 4.6:1`) against pure white when `high_contrast=true`.
-pub fn prominent_accent_fill(accent : Int64, high_contrast~ : Bool = false) -> Int64 {
+pub fn prominent_accent_fill(accent : Int64, high_contrast~ : Bool = false, dark? : Bool) -> Int64 {
   let opaque = (accent & 0xFFFFFF00L) | 0xFFL
   if !high_contrast {
     return opaque
   }
-  let card = if is_dark() { 0x1C1C1EFFL } else { 0xFFFFFFFFL }
+  let card = if resolve_dark(dark) { 0x1C1C1EFFL } else { 0xFFFFFFFFL }
   let ok = fn(c : Int64) -> Bool {
     ui::contrast_ratio(white, c) >= 4.6 && ui::contrast_ratio(white, over(card, alpha(c, 0.85))) >= 4.6
   }
@@ -454,8 +463,9 @@ pub fn liquid_control_glass(
   blur~ : Double = 1.2,
   spot? : (Double, Double),
   sharing~ : Bool = false,
+  dark? : Bool,
 ) -> paint::Glass {
-  let d = is_dark()
+  let d = resolve_dark(dark)
   let tinted = tint != clear
   let glass_tint = if tinted {
     alpha(tint, 0.78)
@@ -467,7 +477,7 @@ pub fn liquid_control_glass(
   let solid = if tinted {
     tint
   } else if surface != clear {
-    over(colors().dialog_container, surface)
+    over(colors_for(d).dialog_container, surface)
   } else if d {
     0x1E1F24FFL
   } else {
@@ -497,8 +507,9 @@ pub fn liquid_bar_pill_glass(
   solid~ : Int64 = clear,
   sharing~ : Bool = true,
   adaptive~ : Bool = false,
+  dark? : Bool,
 ) -> paint::Glass {
-  let d = is_dark()
+  let d = resolve_dark(dark)
   let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
   let sol = if solid != clear {
     solid
@@ -532,8 +543,9 @@ pub fn liquid_floating_glass(
   spot? : (Double, Double),
   sharing~ : Bool = false,
   adaptive~ : Bool = true,
+  dark? : Bool,
 ) -> paint::Glass {
-  let d = is_dark()
+  let d = resolve_dark(dark)
   let glass_tint = match tint {
     Some(c) => c
     None => if d { 0x20202067L } else { 0xFDFCFD67L }
@@ -570,8 +582,9 @@ pub fn liquid_tab_bar_glass(
   solid~ : Int64 = clear,
   sharing~ : Bool = false,
   adaptive~ : Bool = false,
+  dark? : Bool,
 ) -> paint::Glass {
-  let d = is_dark()
+  let d = resolve_dark(dark)
   let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
   let sol = if solid != clear {
     solid
@@ -603,8 +616,9 @@ pub fn liquid_viewer_clear_glass(
   spot? : (Double, Double),
   solid~ : Int64 = clear,
   sharing~ : Bool = false,
+  dark? : Bool,
 ) -> paint::Glass {
-  let d = is_dark()
+  let d = resolve_dark(dark)
   let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
   let sol = if solid != clear {
     solid
@@ -666,9 +680,10 @@ pub fn liquid_tab_lens_still_glass(
   press : Double,
   solid~ : Int64 = clear,
   sharing~ : Bool = false,
+  dark? : Bool,
 ) -> paint::Glass {
   let p = clamp(press, 0.0, 1.0)
-  let d = is_dark()
+  let d = resolve_dark(dark)
   let sol = if solid != clear {
     solid
   } else if d {
@@ -702,9 +717,10 @@ pub fn liquid_tab_lens_glass(
   solid~ : Int64 = clear,
   sharing~ : Bool = false,
   droplet_role~ : Int = 4,
+  dark? : Bool,
 ) -> paint::Glass {
   let p = clamp(press, 0.0, 1.0)
-  let d = is_dark()
+  let d = resolve_dark(dark)
   let sol = if solid != clear {
     solid
   } else if d {

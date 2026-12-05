@@ -25,8 +25,8 @@ fn ctab_smoothstep(lo : Double, hi : Double, x : Double) -> Double {
   u * u * (3.0 - 2.0 * u)
 }
 
-fn ctab_active_ink() -> Int64 {
-  if is_dark() { 0x40A9FFFFL } else { 0x0066CCFFL }
+fn ctab_active_ink(d : Bool) -> Int64 {
+  if d { 0x40A9FFFFL } else { 0x0066CCFFL }
 }
 
 fn ctab_initial(name : String) -> String {
@@ -174,7 +174,7 @@ pub fn liquid_collapsible_tabs_node(
         .width(view::Live::Is(Some(bar_w)))
         .height(view::Live::Is(Some(ctab_h)))
         .radius(view::Live::Is(ctab_r))
-        .shadow(view::Live::By(glass_control_shadow))
+        .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(tab_sh)) }))
         .shadow_outside(view::Live::Is(true))
         .ground_drawn(view::Live::By(fn() { capsule_shape(tab_sh) }))
       })
@@ -185,7 +185,7 @@ pub fn liquid_collapsible_tabs_node(
         .height(view::Live::Is(Some(ctab_h)))
         .offset(view::Live::By(fn() { (action_x(act_sh), 0.0) }))
         .radius(view::Live::Is(ctab_r))
-        .shadow(view::Live::By(glass_control_shadow))
+        .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(act_sh)) }))
         .shadow_outside(view::Live::Is(true))
       })
     })
@@ -197,8 +197,8 @@ pub fn liquid_collapsible_tabs_node(
       .width(view::Live::Is(Some(bar_w)))
       .height(view::Live::Is(Some(ctab_h)))
       .radius(view::Live::Is(ctab_r))
-      .glass(view::Live::By(fn() { Some(liquid_tab_bar_glass(adaptive=true)) }))
-      .edge(view::Live::By(fn() { if tab_glass.glass_solid() || ui::glass_solid() { liquid_solid_edge() } else { (0.0, clear) } }))
+      .glass(view::Live::By(fn() { Some(liquid_tab_bar_glass(adaptive=true, dark=is_dark_in(tab_glass))) }))
+      .edge(view::Live::By(fn() { if tab_glass.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(tab_glass)) } else { (0.0, clear) } }))
       .ground_drawn(view::Live::By(fn() { capsule_shape(tab_glass) }))
     })
     let _ = wrap.box(fn(act_glass : view::View) -> Unit {
@@ -209,8 +209,8 @@ pub fn liquid_collapsible_tabs_node(
       .height(view::Live::Is(Some(ctab_h)))
       .offset(view::Live::By(fn() { (action_x(act_glass), 0.0) }))
       .radius(view::Live::Is(ctab_r))
-      .glass(view::Live::By(fn() { Some(liquid_tab_bar_glass(adaptive=true)) }))
-      .edge(view::Live::By(fn() { if act_glass.glass_solid() || ui::glass_solid() { liquid_solid_edge() } else { (0.0, clear) } }))
+      .glass(view::Live::By(fn() { Some(liquid_tab_bar_glass(adaptive=true, dark=is_dark_in(act_glass))) }))
+      .edge(view::Live::By(fn() { if act_glass.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(act_glass)) } else { (0.0, clear) } }))
       .scale(view::Live::By(fn() { 1.0 - 0.03 * clamp(action_press.shown(act_glass), 0.0, 1.0) }), about=view::Pivot::At(0.5, 0.5))
     })
     // Layer 2-4: Interactive foreground (expanded tabs with sliding ball + loupe, collapsed orb, sliding action orb)
@@ -233,7 +233,7 @@ pub fn liquid_collapsible_tabs_node(
             .width(view::Live::Is(Some(tab_bar_ball_box_w)))
             .height(view::Live::Is(Some(tab_bar_ball_box_h)))
             .radius(view::Live::Is(ctab_lens_h / 2.0))
-            .ground(view::Live::By(tab_bar_selection_fill))
+            .ground(view::Live::By(fn() { tab_bar_selection_fill(is_dark_in(ball)) }))
             .alpha(view::Live::By(fn() {
               if ball.glass_solid() { 1.0 } else { pill_alpha_shown(ball) }
             }))
@@ -404,7 +404,7 @@ pub fn liquid_collapsible_tabs_node(
               } else {
                 let h = clamp(lens_shown(lens), 0.0, 1.0)
                 if h > 0.001 {
-                  Some(liquid_tab_lens_still_glass(h))
+                  Some(liquid_tab_lens_still_glass(h, dark=is_dark_in(lens)))
                 } else {
                   None
                 }
@@ -413,7 +413,7 @@ pub fn liquid_collapsible_tabs_node(
             .shadow(view::Live::By(fn() {
               let h = clamp(lens_shown(lens), 0.0, 1.0)
               if h > 0.001 && !lens.glass_solid() {
-                let (s, dy, ink) = tab_bar_lens_shadow()
+                let (s, dy, ink) = tab_bar_lens_shadow(is_dark_in(lens))
                 (s * h, dy * h, alpha(ink, dmin(1.0, h / 0.5)))
               } else {
                 (0.0, 0.0, clear)
@@ -461,7 +461,7 @@ pub fn liquid_collapsible_tabs_node(
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
               .lies_along(view::Live::Is(view::Lies::Middle))
               .scale(view::Live::By(fn() { 1.0 - 0.03 * clamp(compact_press.shown(b), 0.0, 1.0) }), about=view::Pivot::At(0.5, 0.5))
-              let active_ink = fn() -> Int64 { ctab_active_ink() }
+              let active_ink = fn() -> Int64 { ctab_active_ink(is_dark_in(b)) }
               b.pick(fn() { clamp_int(chosen(), 0, if n > 0 { n - 1 } else { 0 }) }, at_once=true, fn(slot : view::View, idx : Int) -> Unit {
                 let _ = slot.lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
                 let drew = match compact_icons {
@@ -486,7 +486,7 @@ pub fn liquid_collapsible_tabs_node(
                 .over(view::Live::Is(true))
                 .points(view::Live::Is(false))
                 .radius(view::Live::Is(ctab_r))
-                .edge(view::Live::By(fn() { (2.0, colors().accent) }))
+                .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
               })
             },
           )
@@ -515,7 +515,7 @@ pub fn liquid_collapsible_tabs_node(
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
             .scale(view::Live::By(fn() { 1.0 - 0.03 * clamp(action_press.shown(b), 0.0, 1.0) }), about=view::Pivot::At(0.5, 0.5))
-            let ink = fn() -> Int64 { colors().content }
+            let ink = fn() -> Int64 { colors_in(b).content }
             match action_icon {
               Some(draw) => draw(b, ink)
               None => {
@@ -533,7 +533,7 @@ pub fn liquid_collapsible_tabs_node(
               .over(view::Live::Is(true))
               .points(view::Live::Is(false))
               .radius(view::Live::Is(ctab_r))
-              .edge(view::Live::By(fn() { (2.0, colors().accent) }))
+              .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
             })
           },
         )

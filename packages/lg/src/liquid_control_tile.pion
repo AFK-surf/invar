@@ -57,12 +57,12 @@ pub fn liquid_card_node(
     if floating {
       let _ = c.glass(view::Live::By(fn() {
         let _ = angle
-        Some(lg_capsule_glass(surface=tile_container, bezel=18.0, refraction=24.0))
+        Some(lg_capsule_glass(is_dark_in(c), surface=tile_container, bezel=18.0, refraction=24.0))
       }))
     } else {
       let _ = c
-      .ground(view::Live::By(fn() { surface().card }))
-      .edge(view::Live::By(fn() { (hairline_w, surface().separator) }))
+      .ground(view::Live::By(fn() { surface_in(c).card }))
+      .edge(view::Live::By(fn() { (hairline_w, surface_in(c).separator) }))
     }
     let _ = c.box(fn(ov : view::View) -> Unit {
       let _ = ov
@@ -141,7 +141,7 @@ pub fn liquid_control_item_node(
     .radius(view::Live::Is(tile_inner / 2.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    .ground(view::Live::By(fn() { if sw.on() { colors().accent } else { tile_inactive } }))
+    .ground(view::Live::By(fn() { if sw.on() { colors_in(c).accent } else { tile_inactive } }))
     match icon {
       Some(draw) => draw(c, fn() { white })
       None => flight_icon(c, tile_inner * 0.8, fn() { white })

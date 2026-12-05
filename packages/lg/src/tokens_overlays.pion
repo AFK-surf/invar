@@ -72,8 +72,8 @@ pub fn liquid_menu_morph_glass(
 /// Liquid glass material for floating panels (Menu, Popover, List, Disclosure).
 /// Unified overlay recipe: symmetric 50% liquid glass (`0xFDFCFD80L` light / `0x20202080L` dark),
 /// `blur=14.0`, `20/16` bevel refraction, and `chroma=0.0`.
-pub fn liquid_panel_glass(solid~ : Int64 = clear) -> paint::Glass {
-  let d = is_dark()
+pub fn liquid_panel_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
   paint::Glass::liquid(
     blur=14.0,
     tint=if d { 0x20202080L } else { 0xFDFCFD80L },
@@ -91,8 +91,8 @@ pub fn liquid_panel_glass(solid~ : Int64 = clear) -> paint::Glass {
 /// Liquid glass material for modal dialogs and dialog shells.
 /// Unified overlay recipe with deeper bevel: symmetric 50% liquid glass (`0xFDFCFD80L` light / `0x20202080L` dark),
 /// `blur=14.0`, `22/18` bevel refraction, `rim=0.65`, no dispersion.
-pub fn liquid_dialog_glass(solid~ : Int64 = clear) -> paint::Glass {
-  let d = is_dark()
+pub fn liquid_dialog_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
   paint::Glass::liquid(
     blur=14.0,
     tint=if d { 0x20202080L } else { 0xFDFCFD80L },
@@ -109,8 +109,8 @@ pub fn liquid_dialog_glass(solid~ : Int64 = clear) -> paint::Glass {
 
 /// Liquid glass material for detached floating sheets and action sheets.
 /// Symmetric 80% dense liquid glass (`0xFDFCFDCCL` light / `0x202020CCL` dark), `blur=14.0`, `20/20` bevel refraction.
-pub fn liquid_sheet_glass(solid~ : Int64 = clear) -> paint::Glass {
-  let d = is_dark()
+pub fn liquid_sheet_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
   paint::Glass::liquid(
     blur=14.0,
     tint=if d { 0x202020CCL } else { 0xFDFCFDCCL },
@@ -127,8 +127,8 @@ pub fn liquid_sheet_glass(solid~ : Int64 = clear) -> paint::Glass {
 
 /// Liquid glass material for floating island side drawers (`r=28pt`, 10pt outer margin).
 /// Symmetric 80% dense liquid glass (`0xFDFCFDCCL` light / `0x202020CCL` dark), `blur=14.0`, `22/22` bevel refraction.
-pub fn liquid_drawer_glass(solid~ : Int64 = clear) -> paint::Glass {
-  let d = is_dark()
+pub fn liquid_drawer_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
   paint::Glass::liquid(
     blur=14.0,
     tint=if d { 0x202020CCL } else { 0xFDFCFDCCL },
@@ -144,8 +144,8 @@ pub fn liquid_drawer_glass(solid~ : Int64 = clear) -> paint::Glass {
 }
 
 /// Liquid glass material for floating toast capsules (`blur=12.0`, symmetric 50% tint, `14/14` bevel).
-pub fn liquid_toast_glass(solid~ : Int64 = clear) -> paint::Glass {
-  let d = is_dark()
+pub fn liquid_toast_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
   paint::Glass::liquid(
     blur=12.0,
     tint=if d { 0x20202080L } else { 0xFDFCFD80L },
@@ -161,8 +161,8 @@ pub fn liquid_toast_glass(solid~ : Int64 = clear) -> paint::Glass {
 }
 
 /// Liquid glass material for capsule surfaces (Select trigger, Tooltip, NavBar, Toolbar).
-pub fn liquid_capsule_glass(solid~ : Int64 = clear) -> paint::Glass {
-  let d = is_dark()
+pub fn liquid_capsule_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
   paint::Glass::liquid(
     blur=3.0,
     tint=if d { 0x20202067L } else { 0xFDFCFD67L },
@@ -180,10 +180,10 @@ pub fn liquid_capsule_glass(solid~ : Int64 = clear) -> paint::Glass {
 /// Progressive blur soft scroll-edge backdrop (iOS 26 `UIScrollEdgeEffect.soft`): blurs and veils scrolled
 /// content progressively across the host node's `View::fades` band (`blur=8.5`, 50% `bg` veil,
 /// `saturation=1.25`, `progressive=true`), degrading to a solid `bg` alpha fade when glass_solid is enabled.
-pub fn liquid_scroll_edge_glass(bg~ : Int64 = clear) -> paint::Glass {
+pub fn liquid_scroll_edge_glass(bg~ : Int64 = clear, dark? : Bool) -> paint::Glass {
   let resolved = if bg != clear {
     bg
-  } else if is_dark() {
+  } else if resolve_dark(dark) {
     0x121212FFL
   } else {
     0xFFFFFFFFL
@@ -197,68 +197,77 @@ pub fn liquid_scroll_edge_glass(bg~ : Int64 = clear) -> paint::Glass {
   )
 }
 
+/// 1pt hairline border used when solid-glass fallback degrades a floating glass overlay to opaque solid, for an explicit `dark` flag.
+pub fn liquid_overlay_solid_edge_for(d : Bool) -> (Double, Int64) {
+  if d { (1.0, 0xFFFFFF24L) } else { (1.0, 0x00000018L) }
+}
+
 /// 1pt hairline border used when solid-glass fallback degrades a floating glass overlay to opaque solid.
 pub fn liquid_overlay_solid_edge() -> (Double, Int64) {
-  if is_dark() { (1.0, 0xFFFFFF24L) } else { (1.0, 0x00000018L) }
+  liquid_overlay_solid_edge_for(is_dark())
+}
+
+/// Calibrated outside-only ambient shadow for floating liquid glass overlays, for an explicit `dark` flag.
+pub fn glass_overlay_shadow_for(d : Bool) -> (Double, Double, Int64) {
+  if d { (16.0, 6.0, 0x00000048L) } else { (14.0, 6.0, 0x00000018L) }
 }
 
 /// Calibrated outside-only ambient shadow for floating liquid glass overlays (dialogs, drawers, toasts,
 /// tooltips, toolbars): pairs with `shadow_outside(Is(true))` for crisp floating elevation without interior haze.
 pub fn glass_overlay_shadow() -> (Double, Double, Int64) {
-  if is_dark() { (16.0, 6.0, 0x00000048L) } else { (14.0, 6.0, 0x00000018L) }
+  glass_overlay_shadow_for(is_dark())
 }
 
-fn ovl_row_hover() -> Int64 {
-  if is_dark() { 0xFFFFFF18L } else { 0x00000012L }
+fn ovl_row_hover(d : Bool) -> Int64 {
+  if d { 0xFFFFFF18L } else { 0x00000012L }
 }
 
-fn ovl_row_press() -> Int64 {
-  if is_dark() { 0xFFFFFF26L } else { 0x0000001FL }
+fn ovl_row_press(d : Bool) -> Int64 {
+  if d { 0xFFFFFF26L } else { 0x0000001FL }
 }
 
-fn ovl_row_selected() -> Int64 {
-  if is_dark() { 0x0091FF24L } else { 0x0088FF1AL }
+fn ovl_row_selected(d : Bool) -> Int64 {
+  if d { 0x0091FF24L } else { 0x0088FF1AL }
 }
 
-fn ovl_close_ground() -> Int64 {
-  if is_dark() { 0xFFFFFF1CL } else { 0x00000014L }
+fn ovl_close_ground(d : Bool) -> Int64 {
+  if d { 0xFFFFFF1CL } else { 0x00000014L }
 }
 
-fn ovl_action_pill_ground() -> Int64 {
-  if is_dark() { 0xFFFFFF22L } else { 0x00000016L }
+fn ovl_action_pill_ground(d : Bool) -> Int64 {
+  if d { 0xFFFFFF22L } else { 0x00000016L }
 }
 
-fn ovl_hairline() -> Int64 {
-  if is_dark() { 0xFFFFFF1FL } else { 0x0000001AL }
+fn ovl_hairline(d : Bool) -> Int64 {
+  if d { 0xFFFFFF1FL } else { 0x0000001AL }
 }
 
-fn ovl_grabber_color() -> Int64 {
-  if is_dark() { 0xFFFFFF40L } else { 0x00000033L }
+fn ovl_grabber_color(d : Bool) -> Int64 {
+  if d { 0xFFFFFF40L } else { 0x00000033L }
 }
 
-fn ovl_muted_ink() -> Int64 {
-  if is_dark() { 0xFFFFFFB8L } else { 0x000000A8L }
+fn ovl_muted_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFFB8L } else { 0x000000A8L }
 }
 
-fn ovl_destructive() -> Int64 {
-  if is_dark() { 0xFF6961FFL } else { 0xA80010FFL }
+fn ovl_destructive(d : Bool) -> Int64 {
+  if d { 0xFF6961FFL } else { 0xA80010FFL }
 }
 
-fn ovl_accent_ink() -> Int64 {
-  if is_dark() { 0x4DA6FFFFL } else { 0x0066CCFFL }
+fn ovl_accent_ink(d : Bool) -> Int64 {
+  if d { 0x4DA6FFFFL } else { 0x0066CCFFL }
 }
 
-fn ovl_track_color() -> Int64 {
-  if is_dark() { 0x78788052L } else { 0x78788029L }
+fn ovl_track_color(d : Bool) -> Int64 {
+  if d { 0x78788052L } else { 0x78788029L }
 }
 
-fn ovl_status_color(status : LiquidStatus) -> Int64 {
-  let d = is_dark()
+fn ovl_status_color(status : LiquidStatus, d : Bool) -> Int64 {
   match status {
     Info => if d { 0x4DA6FFFFL } else { 0x0066CCFFL }
     Success => if d { 0x4CD964FFL } else { 0x1B7E38FFL }
     Warning => if d { 0xFFB340FFL } else { 0x9E5A00FFL }
-    Error => ovl_destructive()
+    Error => ovl_destructive(d)
   }
 }
 
@@ -431,12 +440,13 @@ fn ovl_attach_row_ground(
   let press_t = motion::hover_fade(node, fn() { pressed() && !disabled() }, duration_ms=motion::pointer_tap_ms)
   let _ = node.ground(
     view::Live::By(fn() {
-      let base = if selected() { ovl_row_selected() } else { clear }
+      let d = is_dark_in(node)
+      let base = if selected() { ovl_row_selected(d) } else { clear }
       let h = hover_t()
       let p = press_t()
-      let with_hover = if h > 0.001 { over(base, alpha(ovl_row_hover(), h)) } else { base }
+      let with_hover = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
       if p > 0.001 {
-        over(with_hover, alpha(ovl_row_press(), p))
+        over(with_hover, alpha(ovl_row_press(d), p))
       } else {
         with_hover
       }

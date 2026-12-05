@@ -15,8 +15,8 @@ pub fn liquid_sheet_surface_decorate(
   radius? : Double,
   active~ : () -> Bool = fn() { true },
   solid? : () -> Int64,
-  shadow~ : () -> (Double, Double, Int64) = glass_overlay_shadow,
-  solid_edge~ : () -> (Double, Int64) = liquid_overlay_solid_edge,
+  shadow? : () -> (Double, Double, Int64),
+  solid_edge? : () -> (Double, Int64),
 ) -> view::View {
   match radius {
     Some(r) => {
@@ -34,13 +34,16 @@ pub fn liquid_sheet_surface_decorate(
         Some(f) => f()
         None => clear
       }
-      Some(liquid_sheet_glass(solid=s))
+      Some(liquid_sheet_glass(solid=s, dark=is_dark_in(g)))
     }),
   )
   .edge(
     view::Live::By(fn() {
       if active() && (g.glass_solid() || ui::glass_solid()) {
-        solid_edge()
+        match solid_edge {
+          Some(f) => f()
+          None => liquid_overlay_solid_edge_for(is_dark_in(g))
+        }
       } else {
         (0.0, clear)
       }
@@ -49,7 +52,10 @@ pub fn liquid_sheet_surface_decorate(
   .shadow(
     view::Live::By(fn() {
       if active() {
-        shadow()
+        match shadow {
+          Some(f) => f()
+          None => glass_overlay_shadow_for(is_dark_in(g))
+        }
       } else {
         shadow_none
       }
@@ -87,11 +93,12 @@ fn sheet_header_icon_btn(
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
       .ground(view::Live::By(fn() {
-        let base = ovl_close_ground()
+        let d = is_dark_in(pill)
+        let base = ovl_close_ground(d)
         let h_v = hover_t()
         let p_v = press_t()
-        let with_h = if h_v > 0.001 { over(base, alpha(ovl_row_hover(), h_v)) } else { base }
-        if p_v > 0.001 { over(with_h, alpha(ovl_row_press(), p_v)) } else { with_h }
+        let with_h = if h_v > 0.001 { over(base, alpha(ovl_row_hover(d), h_v)) } else { base }
+        if p_v > 0.001 { over(with_h, alpha(ovl_row_press(d), p_v)) } else { with_h }
       }))
       pill.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
         let _ = ring
@@ -99,14 +106,14 @@ fn sheet_header_icon_btn(
         .points(view::Live::Is(false))
         .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
         .radius(view::Live::By(fn() { pill_size() / 2.0 + 3.0 }))
-        .edge(view::Live::By(fn() { (2.0, colors().accent) }))
+        .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
       })
       let _ = pill.box(fn(ic : view::View) -> Unit {
         let ic_size = fn() -> Double { if compact() { ovl_sheet_compact_icon_size } else { ovl_close_icon_size } }
         let _ = ic
         .width(view::Live::By(fn() { Some(ic_size()) }))
         .height(view::Live::By(fn() { Some(ic_size()) }))
-        .shapes(view::Live::By(fn() { icon_shapes(ic_size(), colors().content) }))
+        .shapes(view::Live::By(fn() { icon_shapes(ic_size(), colors_in(ic).content) }))
       })
     })
   })
@@ -227,7 +234,7 @@ pub fn liquid_sheet_node(
         let _ = scrim
         .over(view::Live::Is(true))
         .scrim_under()
-        .ground(view::Live::By(fn() { colors().scrim }))
+        .ground(view::Live::By(fn() { colors_in(scrim).scrim }))
         .alpha(view::Live::By(fn() {
           let drag_fade = 1.0 - clamp(drag_y.shown(scrim) / 260.0, 0.0, 1.0)
           clamp(look().alpha * drag_fade, 0.0, 1.0)
@@ -374,11 +381,11 @@ pub fn liquid_sheet_node(
                 Some((top_r, top_r, bot_r, bot_r))
               }
             }))
-            .edge(view::Live::By(fn() { if card.glass_solid() { lg_solid_edge() } else { (0.0, clear) } }))
+            .edge(view::Live::By(fn() { if card.glass_solid() { lg_solid_edge(is_dark_in(card)) } else { (0.0, clear) } }))
             .alpha(view::Live::By(fn() { look().alpha }))
             .offset(view::Live::By(fn() { (0.0, look().dy + drag_y.shown(card)) }))
             .lends(surface_context_lent, SurfaceContext::Content)
-            lg_apply_glass_surface(card, fn() { lg_sheet_glass_at(detent_val(card)) }, shadow_by=glass_overlay_shadow)
+            lg_apply_glass_surface(card, fn() { lg_sheet_glass_at(is_dark_in(card), detent_val(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
             // Interactive grabber + header drag handle delegated to `headless::drawer`
             let _ = card.box(
               loc=loc,
@@ -456,13 +463,13 @@ pub fn liquid_sheet_node(
                       let _ = w
                       .words(view::Live::By(title), look=words_at(ovl_type_title, weight=ovl_weight_semibold, wrap=true))
                       .words_centered(view::Live::By(is_compact))
-                      .ink(view::Live::By(fn() { colors().content }))
+                      .ink(view::Live::By(fn() { colors_in(w).content }))
                     })
                     titles.show(fn() { subtitle() != "" }, fn(sub : view::View) -> Unit {
                       let _ = sub
                       .words(view::Live::By(subtitle), look=words_at(ovl_type_sub, wrap=true))
                       .words_centered(view::Live::By(is_compact))
-                      .ink(view::Live::By(ovl_muted_ink))
+                      .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sub)) }))
                     })
                   })
                   hdr.show(
@@ -502,7 +509,7 @@ pub fn liquid_sheet_node(
                           .width(view::Live::By(fn() { Some(grab_w()) }))
                           .height(view::Live::Is(Some(ovl_sheet_grabber_h)))
                           .radius(view::Live::Is(ovl_sheet_grabber_h / 2.0))
-                          .ground(view::Live::By(ovl_grabber_color))
+                          .ground(view::Live::By(fn() { ovl_grabber_color(is_dark_in(grab)) }))
                         })
                       },
                     )
@@ -514,7 +521,7 @@ pub fn liquid_sheet_node(
                         .width(view::Live::By(fn() { Some(grab_w()) }))
                         .height(view::Live::Is(Some(ovl_sheet_grabber_h)))
                         .radius(view::Live::Is(ovl_sheet_grabber_h / 2.0))
-                        .ground(view::Live::By(ovl_grabber_color))
+                        .ground(view::Live::By(fn() { ovl_grabber_color(is_dark_in(grab)) }))
                       })
                     })
                   }
@@ -535,7 +542,7 @@ pub fn liquid_sheet_node(
               Some(draw_footer) => {
                 let _ = card.box(fn(f : view::View) -> Unit {
                   let _ = f.box(fn(sep : view::View) -> Unit {
-                    let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(ovl_hairline))
+                    let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(sep)) }))
                   })
                   let _ = f.box(fn(inner : view::View) -> Unit {
                     let _ = inner.padding(view::Live::By(fn() {
@@ -612,7 +619,7 @@ pub fn liquid_action_sheet_node(
         let _ = scrim
         .over(view::Live::Is(true))
         .scrim_under()
-        .ground(view::Live::By(fn() { colors().scrim }))
+        .ground(view::Live::By(fn() { colors_in(scrim).scrim }))
         .alpha(view::Live::By(fn() { look().alpha }))
       })
       let _ = s.box(fn(room : view::View) -> Unit {
@@ -641,7 +648,7 @@ pub fn liquid_action_sheet_node(
               .padding(view::Live::Is((ovl_action_pad, ovl_action_pad, ovl_action_pad, ovl_action_pad)))
               .radius(view::Live::Is(ovl_action_radius))
               .lends(surface_context_lent, SurfaceContext::Content)
-              lg_apply_glass_surface(card, fn() { lg_sheet_glass() }, shadow_by=glass_overlay_shadow)
+              lg_apply_glass_surface(card, fn() { lg_sheet_glass(is_dark_in(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
               let has_header = title() != "" || message() != ""
               if has_header {
                 let _ = card.box(fn(hdr : view::View) -> Unit {
@@ -654,7 +661,7 @@ pub fn liquid_action_sheet_node(
                       let _ = w
                       .words(view::Live::By(title), look=words_at(ovl_type_sub, weight=ovl_weight_semibold, wrap=true))
                       .words_centered(view::Live::Is(true))
-                      .ink(view::Live::By(ovl_muted_ink))
+                      .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
                     })
                   }
                   if message() != "" {
@@ -662,7 +669,7 @@ pub fn liquid_action_sheet_node(
                       let _ = w
                       .words(view::Live::By(message), look=words_at(ovl_type_meta, wrap=true))
                       .words_centered(view::Live::Is(true))
-                      .ink(view::Live::By(ovl_muted_ink))
+                      .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
                     })
                   }
                 })
@@ -691,7 +698,7 @@ pub fn liquid_action_sheet_node(
                     let _ = slot.box(fn(sep : view::View) -> Unit {
                       let _ = sep.padding(view::Live::Is((ovl_list_sep_inset, 0.0, ovl_list_sep_inset, 0.0)))
                       let _ = sep.box(fn(line : view::View) -> Unit {
-                        let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(ovl_hairline))
+                        let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
                       })
                     })
                   }
@@ -731,7 +738,7 @@ pub fn liquid_action_sheet_node(
                       let _ = b.box(fn(w : view::View) -> Unit {
                         let _ = w
                         .words(view::Live::Is(lbl), look=words_at(ovl_type_heading, weight=weight_medium))
-                        .ink(view::Live::By(fn() { if destructive { ovl_destructive() } else { colors().content } }))
+                        .ink(view::Live::By(fn() { if destructive { ovl_destructive(is_dark_in(w)) } else { colors_in(w).content } }))
                       })
                     },
                   )
@@ -751,12 +758,12 @@ pub fn liquid_action_sheet_node(
                 .height(view::Live::Is(Some(ovl_action_item_h)))
                 .padding(view::Live::Is((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0)))
                 .radius(view::Live::Is(ovl_action_radius))
-                lg_apply_glass_surface(cancel_v, fn() { lg_sheet_glass() }, shadow_by=glass_overlay_shadow)
+                lg_apply_glass_surface(cancel_v, fn() { lg_sheet_glass(is_dark_in(cancel_v)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(cancel_v)) })
                 lg_focus_ring(cancel_v, fn() { btn.focus_shown() }, ovl_action_radius)
                 let _ = cancel_v.box(fn(w : view::View) -> Unit {
                   let _ = w
                   .words(view::Live::By(cancel_label), look=words_at(ovl_type_heading, weight=ovl_weight_semibold))
-                  .ink(view::Live::By(fn() { colors().content }))
+                  .ink(view::Live::By(fn() { colors_in(w).content }))
                 })
               },
             )

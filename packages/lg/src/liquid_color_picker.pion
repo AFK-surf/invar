@@ -219,16 +219,16 @@ fn cp_parse_alpha_percent(raw : String) -> Option[Int] {
 // Visual helpers (checkerboard & hairlines)
 // ---------------------------------------------------------------------------
 
-fn cp_hairline() -> Int64 {
-  if is_dark() { 0xFFFFFF29L } else { 0x0000001CL }
+fn cp_hairline(d : Bool) -> Int64 {
+  if d { 0xFFFFFF29L } else { 0x0000001CL }
 }
 
-fn cp_checker_light() -> Int64 {
-  if is_dark() { 0x2C2C2EFFL } else { 0xFFFFFFFFL }
+fn cp_checker_light(d : Bool) -> Int64 {
+  if d { 0x2C2C2EFFL } else { 0xFFFFFFFFL }
 }
 
-fn cp_checker_dark() -> Int64 {
-  if is_dark() { 0x48484CFFL } else { 0xD1D1D6FFL }
+fn cp_checker_dark(d : Bool) -> Int64 {
+  if d { 0x48484CFFL } else { 0xD1D1D6FFL }
 }
 
 fn cp_checker_shapes(w : Double, h : Double, cell : Double, sq_color : Int64) -> Array[paint::Shape] {
@@ -388,7 +388,7 @@ pub fn liquid_color_picker_node(
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
           .radius(view::Live::Is(10.0))
-          .edge(view::Live::By(fn() { (1.0, cp_hairline()) }))
+          .edge(view::Live::By(fn() { (1.0, cp_hairline(is_dark_in(bd))) }))
         })
       })
 
@@ -526,7 +526,7 @@ pub fn liquid_color_picker_node(
             .over(view::Live::Is(true))
             .points(view::Live::Is(false))
             .radius(view::Live::Is(6.0))
-            .edge(view::Live::By(fn() { (0.5, cp_hairline()) }))
+            .edge(view::Live::By(fn() { (0.5, cp_hairline(is_dark_in(bd))) }))
           })
         })
 
@@ -577,13 +577,13 @@ pub fn liquid_color_picker_node(
             .height(view::Live::Is(Some(12.0)))
             .radius(view::Live::Is(6.0))
             .clips(view::Live::Is(true))
-            .ground(view::Live::By(cp_checker_light))
+            .ground(view::Live::By(fn() { cp_checker_light(is_dark_in(track)) }))
 
             let _ = track.box(fn(chk : view::View) -> Unit {
               let _ = chk
               .over(view::Live::Is(true))
               .points(view::Live::Is(false))
-              .shapes(view::Live::By(fn() { cp_checker_shapes(width, 12.0, 4.0, cp_checker_dark()) }))
+              .shapes(view::Live::By(fn() { cp_checker_shapes(width, 12.0, 4.0, cp_checker_dark(is_dark_in(chk))) }))
             })
 
             let _ = track.box(fn(fade : view::View) -> Unit {
@@ -598,7 +598,7 @@ pub fn liquid_color_picker_node(
               .over(view::Live::Is(true))
               .points(view::Live::Is(false))
               .radius(view::Live::Is(6.0))
-              .edge(view::Live::By(fn() { (0.5, cp_hairline()) }))
+              .edge(view::Live::By(fn() { (0.5, cp_hairline(is_dark_in(bd))) }))
             })
           })
 
@@ -620,12 +620,12 @@ pub fn liquid_color_picker_node(
               .points(view::Live::Is(false))
               .radius(view::Live::Is(8.0))
               .clips(view::Live::Is(true))
-              .ground(view::Live::By(cp_checker_light))
+              .ground(view::Live::By(fn() { cp_checker_light(is_dark_in(inner)) }))
               let _ = inner.box(fn(chk : view::View) -> Unit {
                 let _ = chk
                 .over(view::Live::Is(true))
                 .points(view::Live::Is(false))
-                .shapes(view::Live::By(fn() { cp_checker_shapes(16.0, 16.0, 4.0, cp_checker_dark()) }))
+                .shapes(view::Live::By(fn() { cp_checker_shapes(16.0, 16.0, 4.0, cp_checker_dark(is_dark_in(chk))) }))
               })
               let _ = inner.box(fn(tint : view::View) -> Unit {
                 let _ = tint
@@ -704,12 +704,12 @@ pub fn liquid_color_picker_node(
                 .shrink(view::Live::Is(0.0))
                 .radius(view::Live::Is(7.0))
                 .clips(view::Live::Is(true))
-                .ground(view::Live::By(cp_checker_light))
+                .ground(view::Live::By(fn() { cp_checker_light(is_dark_in(sw)) }))
                 let _ = sw.box(fn(chk : view::View) -> Unit {
                   let _ = chk
                   .over(view::Live::Is(true))
                   .points(view::Live::Is(false))
-                  .shapes(view::Live::By(fn() { cp_checker_shapes(14.0, 14.0, 3.5, cp_checker_dark()) }))
+                  .shapes(view::Live::By(fn() { cp_checker_shapes(14.0, 14.0, 3.5, cp_checker_dark(is_dark_in(chk))) }))
                 })
                 let _ = sw.box(fn(fill : view::View) -> Unit {
                   let _ = fill
@@ -722,7 +722,7 @@ pub fn liquid_color_picker_node(
                   .over(view::Live::Is(true))
                   .points(view::Live::Is(false))
                   .radius(view::Live::Is(7.0))
-                  .edge(view::Live::By(fn() { (0.5, cp_hairline()) }))
+                  .edge(view::Live::By(fn() { (0.5, cp_hairline(is_dark_in(bd))) }))
                 })
               })
             },

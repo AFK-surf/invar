@@ -36,18 +36,18 @@ fn swatch_slash_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
   [paint::shape_of([(pts, false)], stroke=color, width=2.0)]
 }
 
-fn swatch_transparent_bg() -> Int64 {
-  if is_dark() { 0xFFFFFF1EL } else { 0xF5F5F7FFL }
+fn swatch_transparent_bg(d : Bool) -> Int64 {
+  if d { 0xFFFFFF1EL } else { 0xF5F5F7FFL }
 }
 
-fn swatch_transparent_slash() -> Int64 {
-  if is_dark() { 0xFF6961FFL } else { 0xE53935FFL }
+fn swatch_transparent_slash(d : Bool) -> Int64 {
+  if d { 0xFF6961FFL } else { 0xE53935FFL }
 }
 
-fn swatch_hairline(transparent : Bool) -> Int64 {
+fn swatch_hairline(transparent : Bool, d : Bool) -> Int64 {
   if transparent {
-    if is_dark() { 0xFFFFFF38L } else { 0x00000024L }
-  } else if is_dark() {
+    if d { 0xFFFFFF38L } else { 0x00000024L }
+  } else if d {
     0xFFFFFF29L
   } else {
     0x0000001CL
@@ -126,9 +126,9 @@ pub fn liquid_swatch_grid_node(
               .lies_along(view::Live::Is(view::Lies::Middle))
               .ground(view::Live::By(fn() {
                 let sw = entry_sig.get().swatch
-                if sw.transparent { swatch_transparent_bg() } else { sw.color }
+                if sw.transparent { swatch_transparent_bg(is_dark_in(cell)) } else { sw.color }
               }))
-              .edge(view::Live::By(fn() { (1.0, swatch_hairline(entry_sig.get().swatch.transparent)) }))
+              .edge(view::Live::By(fn() { (1.0, swatch_hairline(entry_sig.get().swatch.transparent, is_dark_in(cell))) }))
               .scale(
                 view::Live::By(fn() {
                   if ui::reduced_motion() {
@@ -149,7 +149,7 @@ pub fn liquid_swatch_grid_node(
                   .points(view::Live::Is(false))
                   .width(view::Live::Is(Some(swatch_size)))
                   .height(view::Live::Is(Some(swatch_size)))
-                  .shapes(view::Live::By(fn() { swatch_slash_shapes(swatch_size, swatch_transparent_slash()) }))
+                  .shapes(view::Live::By(fn() { swatch_slash_shapes(swatch_size, swatch_transparent_slash(is_dark_in(sl))) }))
                 },
                 at_once=true,
               )
@@ -161,7 +161,7 @@ pub fn liquid_swatch_grid_node(
                   .points(view::Live::Is(false))
                   .margin(view::Live::Is((-ring_outset, -ring_outset, -ring_outset, -ring_outset)))
                   .radius(view::Live::Is(r + ring_outset))
-                  .edge(view::Live::By(fn() { (2.0, colors().accent) }))
+                  .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
                 },
                 at_once=true,
               )

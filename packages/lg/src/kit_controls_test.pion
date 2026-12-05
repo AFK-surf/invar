@@ -816,7 +816,7 @@ test "lg_search_bar_centered_caret_theme_ring_and_apple_ui" {
   // Dark -> Light theme switch must update field colors and rendered placeholder ink
   set_dark(Some(false))
   t.frame()
-  let light_expected_ph = ctrl_placeholder_ink()
+  let light_expected_ph = ctrl_placeholder_ink(is_dark())
   let (sf_col, sf_ph, sf_caret) = sf.text_colors()
   debug_assert(sf_col == colors().content, "theme switch must update field.color")
   debug_assert(sf_ph == light_expected_ph, "theme switch must update field.ph_color")

@@ -120,7 +120,7 @@ pub fn liquid_search_morph_node(
         .width(view::Live::Is(Some(bar_w)))
         .height(view::Live::Is(Some(smorph_h)))
         .radius(view::Live::Is(smorph_r))
-        .shadow(view::Live::By(glass_control_shadow))
+        .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(bs)) }))
         .shadow_outside(view::Live::Is(true))
         .ground_drawn(view::Live::By(fn() { bar_shape(bs) }))
       })
@@ -130,7 +130,7 @@ pub fn liquid_search_morph_node(
         .width(view::Live::Is(Some(smorph_h)))
         .height(view::Live::Is(Some(smorph_h)))
         .radius(view::Live::Is(smorph_r))
-        .shadow(view::Live::By(glass_control_shadow))
+        .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(cs)) }))
         .shadow_outside(view::Live::Is(true))
         .alpha(view::Live::By(fn() {
           let p = clamp(morph_way.shown_on(cs), 0.0, 1.0)
@@ -149,7 +149,7 @@ pub fn liquid_search_morph_node(
       .glass(view::Live::By(fn() {
         let p = clamp(morph_way.shown_on(bg), 0.0, 1.0)
         let m = if p <= 0.02 { 0.0 } else { bond.merge_on(bg) }
-        Some(merge_glass(m))
+        Some(merge_glass(m, is_dark_in(bg)))
       }))
       .ground_drawn(view::Live::By(fn() { bar_shape(bg) }))
     })
@@ -165,11 +165,12 @@ pub fn liquid_search_morph_node(
         if p <= 0.02 {
           None
         } else {
+          let d = is_dark_in(cg)
           let m = bond.merge_on(cg)
           if m > 0.0 {
-            Some(merge_glass(m))
+            Some(merge_glass(m, d))
           } else {
-            Some(merge_glass(0.0).sharing())
+            Some(merge_glass(0.0, d).sharing())
           }
         }
       }))
@@ -195,8 +196,9 @@ pub fn liquid_search_morph_node(
           .height(view::Live::Is(Some(16.0)))
           .shrink(view::Live::Is(0.0))
           .shapes(view::Live::By(fn() {
+            let d = is_dark_in(ic)
             let p = clamp(morph_way.shown_on(ic), 0.0, 1.0)
-            ctrl_search_shapes(16.0, lerp_color(colors().content, ovl_muted_ink(), p))
+            ctrl_search_shapes(16.0, lerp_color(colors_for(d).content, ovl_muted_ink(d), p))
           }))
         })
       })
@@ -231,7 +233,7 @@ pub fn liquid_search_morph_node(
                 .over(view::Live::Is(true))
                 .points(view::Live::Is(false))
                 .radius(view::Live::Is(smorph_r))
-                .edge(view::Live::By(fn() { (2.0, colors().accent) }))
+                .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
               })
             },
           )
@@ -272,16 +274,20 @@ pub fn liquid_search_morph_node(
                 label=signals::untracked(label),
                 submitted=fn(s : String) -> Unit { match submitted { Some(f) => f(s); None => () } },
                 edited=fn(s : String) -> Unit { match edited { Some(f) => f(s); None => () } },
-                colors_by=fn() { (colors().content, ovl_muted_ink(), colors().accent) },
+                colors_by=fn() {
+                  let d = is_dark_in(fwrap)
+                  (colors_for(d).content, ovl_muted_ink(d), colors_for(d).accent)
+                },
               )
               let _ = typed
               .min_height(view::Live::Is(Some(36.0)))
               .drawn_off(view::Live::Is((0.0, text_dy)))
               .ink(view::Live::By(fn() {
+                let d = is_dark_in(typed)
                 if field.text().length() > 0 || field.composing() {
-                  colors().content
+                  colors_for(d).content
                 } else {
-                  ovl_muted_ink()
+                  ovl_muted_ink(d)
                 }
               }))
               .presses(view::Live::Is(true))
@@ -324,14 +330,14 @@ pub fn liquid_search_morph_node(
                   .width(view::Live::Is(Some(14.0)))
                   .height(view::Live::Is(Some(14.0)))
                   .shrink(view::Live::Is(0.0))
-                  .shapes(view::Live::By(fn() { ctrl_close_shapes(14.0, colors().content) }))
+                  .shapes(view::Live::By(fn() { ctrl_close_shapes(14.0, colors_in(ic).content) }))
                 })
                 b.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
                   let _ = ring
                   .over(view::Live::Is(true))
                   .points(view::Live::Is(false))
                   .radius(view::Live::Is(smorph_r))
-                  .edge(view::Live::By(fn() { (2.0, colors().accent) }))
+                  .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
                 })
               },
             )

@@ -52,7 +52,7 @@ pub fn liquid_lens_overlay_node(
               Some(f) => f()
               None => clear
             }
-            Some(liquid_tab_lens_glass(p, solid=sol, droplet_role=droplet_role))
+            Some(liquid_tab_lens_glass(p, solid=sol, droplet_role=droplet_role, dark=is_dark_in(l)))
           } else {
             None
           }

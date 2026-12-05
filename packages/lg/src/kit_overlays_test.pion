@@ -161,7 +161,7 @@ test "liquid_overlay_shells_and_tooltip_bubble_single_layer_glass_and_solid_fall
             let _ = d.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::Is("Composable dense glass surface for panels and switchers."), look=words_at(ovl_type_body, wrap=true))
-              .ink(view::Live::By(ovl_muted_ink))
+              .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
             })
           })
           let _ = liquid_toast_shell_node(col, fn(tb : view::View) -> Unit {
@@ -511,7 +511,7 @@ test "liquid_swatch_grid_selection_transparent_slash_a11y_and_zero_nested_glass"
   let trans_r = require_drawn(t, "Transparent", view::Role::Radio)
   let blue_r = require_drawn(t, "Blue", view::Role::Radio)
   debug_assert((trans_r.w - 24.0).abs() < 0.01 && (trans_r.h - 24.0).abs() < 0.01, "default swatch size 24pt")
-  debug_assert(swatch_slash_shapes(24.0, swatch_transparent_slash()).length() == 1, "transparent swatch must produce diagonal vector slash")
+  debug_assert(swatch_slash_shapes(24.0, swatch_transparent_slash(is_dark())).length() == 1, "transparent swatch must produce diagonal vector slash")
   t.tap(blue_r.x + blue_r.w * 0.5, blue_r.y + blue_r.h * 0.5)
   t.run_shown(springs_out)
   debug_assert(selected.get() == 2, "tapping Blue swatch must select index 2")
