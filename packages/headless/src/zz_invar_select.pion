@@ -327,30 +327,47 @@ fn Selector::add_scope_inner[K : Eq](self : Selector[K], v : view::View, lend_co
   }
   self.scope_nodes.push(v)
   self.scope_rev.set(self.scope_rev.untracked() + 1)
-  if lend_combobox {
-    let drop_cb = v.lends_combobox_scope(view::ComboboxScope::{
+  let drop_cb : () -> Unit = if lend_combobox {
+    v.lends_combobox_scope(view::ComboboxScope::{
       active: fn() -> Bool { self.alive_sig.get() && self.node.alive() },
       expanded: fn() -> Bool { self.is_open() },
       controls: fn() -> Option[view::NodeId] { self.controls_id() },
       active_descendant: fn() -> Option[view::NodeId] { self.active_descendant_id() },
     })
-    let _ = self.node.owns(drop_cb)
-    let _ = v.owns(drop_cb)
+  } else {
+    fn() { () }
   }
-  if !self.node.tree.holds(self.node.id(), v.id()) {
-    let drop_key = v.on_key_removable(fn(k : view::Key) -> Bool {
+  let drop_key : () -> Unit = if !self.node.tree.holds(self.node.id(), v.id()) {
+    v.on_key_removable(fn(k : view::Key) -> Bool {
       if !self.alive_sig.untracked() || !self.node.alive() || !v.alive() || !signals::untracked(fn() -> Bool { v.focus_within() }) {
         return false
       }
       self.handle_key(k, v.cause_at())
     })
-    let _ = self.node.owns(drop_key)
-    let _ = v.owns(drop_key)
+  } else {
+    fn() { () }
   }
-  let _ = v.owns(fn() {
+  let cleaned = mbt_compat::ref_new(false)
+  let cancel_self : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+  let cancel_v : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+  let cleanup = fn() -> Unit {
+    if cleaned.v {
+      return
+    }
+    cleaned.v = true
+    (cancel_self.v)()
+    (cancel_v.v)()
+    drop_cb()
+    drop_key()
     view::array_retain(self.scope_nodes, fn(n : view::View) -> Bool { n.id() != v.id() })
-    self.scope_rev.set(self.scope_rev.untracked() + 1)
-  })
+    if self.node.alive() {
+      self.scope_rev.set(self.scope_rev.untracked() + 1)
+    }
+  }
+  cancel_self.v = self.node.owns_while(cleanup)
+  if v.id() != self.node.id() {
+    cancel_v.v = v.owns_while(cleanup)
+  }
 }
 
 /// Register an additional view node (e.g., ComboBox input group or Autocomplete trigger/filter)

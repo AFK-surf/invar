@@ -322,6 +322,12 @@ test "kit: repeated Selector mount/unmount cycles on persistent external add_sco
   })
   field_ext.focus()
   t.frame()
+  let ext = match ref_ext.v { Some(v) => v; None => panic("missing ext") }
+  let owned_before = ext.owned_count()
+  // Verify view::Tree.nodes remains publicly readable for downstream packages
+  if ext.tree.nodes.length() == 0 {
+    panic("Tree.nodes must remain publicly readable")
+  }
   // Measure baseline base_calls before any Selector mounts
   base_calls.v = 0
   t.key(ui::key_code_down)
@@ -338,7 +344,10 @@ test "kit: repeated Selector mount/unmount cycles on persistent external add_sco
     t.frame()
     cycle = cycle + 1
   }
-  let ext = match ref_ext.v { Some(v) => v; None => panic("missing ext") }
+  let owned_after = ext.owned_count()
+  if owned_after != owned_before {
+    panic("persistent external add_scope leaked owns cleanups: before=\{owned_before} after=\{owned_after}")
+  }
   // Also verify direct removable delegates on the persistent container clean up completely
   let extra_calls = ui::ref_new(0)
   let mut d_i = 0
@@ -357,6 +366,76 @@ test "kit: repeated Selector mount/unmount cycles on persistent external add_sco
   t.frame()
   if base_calls.v != baseline || dead_calls.v != 0 || extra_calls.v != 0 {
     panic("after 100 mount/unmount cycles, expected base=\{baseline} dead=0 extra=0, got base=\{base_calls.v} dead=\{dead_calls.v} extra=\{extra_calls.v}")
+  }
+  t.dispose()
+}
+
+test "kit: mounting/unmounting scoped Selector wakes 0 of 400 unrelated ui::Fields outside scope" {
+  let show_sel = signals::signal(false)
+  let unrelated_runs = ui::ref_new(0)
+  let scoped_runs = ui::ref_new(0)
+  let empty_scope : Option[view::View] = None
+  let ref_scope = ui::ref_new(empty_scope)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(other_box) {
+      let mut i = 0
+      while i < 400 {
+        let f = ui::Field::new(text="")
+        let fv = ui::field(other_box, f, label="Other \{i}", max_lines=1)
+        fv.reacts(
+          fn() {
+            unrelated_runs.v = unrelated_runs.v + 1
+            fv.combobox_scope() is Some(_)
+          },
+          fn(_) { () },
+        )
+        i = i + 1
+      }
+    })
+    let _ = root.box(fn(scope_box) {
+      ref_scope.v = Some(scope_box)
+      let f = ui::Field::new(text="al")
+      let fv = ui::field(scope_box, f, label="Scoped", max_lines=1)
+      fv.reacts(
+        fn() {
+          scoped_runs.v = scoped_runs.v + 1
+          fv.combobox_scope() is Some(_)
+        },
+        fn(_) { () },
+      )
+    })
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "Local" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(_sv, s) {
+          match ref_scope.v {
+            Some(sb) => s.add_scope(sb)
+            None => ()
+          }
+        },
+        filterable=true,
+      )
+    })
+  })
+  t.set_a11y(true)
+  t.frame()
+  unrelated_runs.v = 0
+  scoped_runs.v = 0
+  show_sel.set(true)
+  t.frame()
+  if unrelated_runs.v != 0 || scoped_runs.v == 0 {
+    panic("mount local scope must wake only scoped fields: unrelated=\{unrelated_runs.v} scoped=\{scoped_runs.v}")
+  }
+  unrelated_runs.v = 0
+  scoped_runs.v = 0
+  show_sel.set(false)
+  t.frame()
+  if unrelated_runs.v != 0 || scoped_runs.v == 0 {
+    panic("unmount local scope must wake only scoped fields: unrelated=\{unrelated_runs.v} scoped=\{scoped_runs.v}")
   }
   t.dispose()
 }

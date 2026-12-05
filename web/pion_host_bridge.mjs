@@ -509,6 +509,56 @@ export function attachHostBridge(rt, perfHooks = {}) {
     return semanticChanged;
   }
 
+  function syncA11yImeHost(focusId) {
+    if (typeof document === "undefined" || typeof document.getElementById !== "function") return;
+    const ime = document.getElementById("ime");
+    if (!ime) return;
+    const foc = focusId && focusId !== "0" ? a11yNodes.get(focusId) : null;
+    const isEditable = !!(
+      foc &&
+      (foc.actions.includes("t") || foc.role === "TextField" || foc.role === "SearchField")
+    );
+    if (!isEditable) {
+      ime.removeAttribute("role");
+      ime.removeAttribute("aria-label");
+      ime.removeAttribute("aria-description");
+      ime.removeAttribute("aria-expanded");
+      ime.removeAttribute("aria-controls");
+      ime.removeAttribute("aria-activedescendant");
+      ime.removeAttribute("aria-disabled");
+      return;
+    }
+    const label = foc.label || foc.value || foc.description || "";
+    if (label) ime.setAttribute("aria-label", label);
+    else ime.removeAttribute("aria-label");
+    const desc = foc.description && label !== foc.description ? foc.description : "";
+    if (desc) ime.setAttribute("aria-description", desc);
+    else ime.removeAttribute("aria-description");
+    if (foc.flags.includes("d")) ime.setAttribute("aria-disabled", "true");
+    else ime.removeAttribute("aria-disabled");
+    if (foc.role === "Combobox") {
+      ime.setAttribute("role", "combobox");
+      if (foc.flags.includes("E")) ime.setAttribute("aria-expanded", "true");
+      else if (foc.flags.includes("e")) ime.setAttribute("aria-expanded", "false");
+      else ime.removeAttribute("aria-expanded");
+      if (foc.controls && foc.controls !== "0") {
+        ime.setAttribute("aria-controls", "invar-a11y-" + foc.controls);
+      } else {
+        ime.removeAttribute("aria-controls");
+      }
+      if (foc.activeDescendant && foc.activeDescendant !== "0") {
+        ime.setAttribute("aria-activedescendant", "invar-a11y-" + foc.activeDescendant);
+      } else {
+        ime.removeAttribute("aria-activedescendant");
+      }
+    } else {
+      ime.removeAttribute("role");
+      ime.removeAttribute("aria-expanded");
+      ime.removeAttribute("aria-controls");
+      ime.removeAttribute("aria-activedescendant");
+    }
+  }
+
   function applyA11yTree(wire) {
     const root = ensureA11yRoot();
     if (!root || !wire) return;
@@ -670,6 +720,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         }
       }
     }
+    syncA11yImeHost(focusId);
     lastA11yFocusId = focusId;
   }
 

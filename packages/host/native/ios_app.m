@@ -2663,6 +2663,8 @@ int32_t mb_host_keyboard(void) {
 
 static NSMutableDictionary<NSNumber *, MBA11yNode *> *a11y_nodes;
 static NSMutableDictionary<NSNumber *, MBA11yElement *> *a11y_elements;
+static int a11y_focus;
+static int a11y_active_announced;
 static BOOL a11y_watched;
 
 static BOOL a11y_has(NSString *letters, unichar c) {
@@ -2968,6 +2970,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   NSArray<NSString *> *head = [lines.firstObject componentsSeparatedByString:@"\x1f"];
   if (head.count < 3 || ![head[0] isEqualToString:@"T"]) return;
   BOOL full = [head[1] isEqualToString:@"1"];
+  int next_focus = head[2].intValue;
   if (!a11y_nodes) a11y_nodes = [NSMutableDictionary dictionary];
   // (a part told to a host that has none: all of it asked for again)
   if (!full && !a11y_nodes.count) {
@@ -2975,6 +2978,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     mb_post("a11y", resend, sizeof resend - 1, NULL, 0);
     return;
   }
+  int prev_focus = a11y_focus;
+  int prev_active = a11y_active_announced;
   if (full) {
     [a11y_nodes removeAllObjects];
     [a11y_elements removeAllObjects];
@@ -2983,7 +2988,6 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   NSMutableSet<NSNumber *> *held = [NSMutableSet set];
   NSMutableArray<NSNumber *> *let_go = [NSMutableArray array];
   BOOL shape = full, changed = NO, modal = NO;
-  int active_target = 0;
   for (NSUInteger i = 1; i < lines.count; i++) {
     NSArray<NSString *> *f = [lines[i] componentsSeparatedByString:@"\x1f"];
     if (f.count < 17 || ![f[0] isEqualToString:@"N"]) continue;
@@ -3008,11 +3012,9 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       if (![o.label isEqualToString:n.label] || ![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] ||
           o.at != n.at || o.controls != n.controls || o.activeDescendant != n.activeDescendant)
         changed = YES;
-      if (o.activeDescendant != n.activeDescendant && n.activeDescendant > 0) active_target = n.activeDescendant;
     } else {
       shape = YES;
       if (a11y_has(n.flags, 'm')) modal = YES;
-      if (n.activeDescendant > 0) active_target = n.activeDescendant;
     }
     a11y_nodes[@(n.nid)] = n;
     [told addObject:n];
@@ -3032,15 +3034,25 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     [a11y_nodes removeObjectForKey:k];
     [a11y_elements removeObjectForKey:k];
   }
+  a11y_focus = next_focus;
+  int cur_active = 0;
+  if (a11y_focus > 0) {
+    MBA11yNode *foc = a11y_nodes[@(a11y_focus)];
+    if (foc && foc.activeDescendant > 0 && a11y_nodes[@(foc.activeDescendant)]) {
+      cur_active = foc.activeDescendant;
+    }
+  }
+  a11y_active_announced = cur_active;
+  BOOL active_changed = cur_active > 0 && (cur_active != prev_active || a11y_focus != prev_focus);
   if (getenv("MBUI_A11Y_SELFCHECK") && !a11y_selfcheck_done) dispatch_async(dispatch_get_main_queue(), ^{
       a11y_selfcheck();
     });
   if (!UIAccessibilityIsVoiceOverRunning() && !UIAccessibilityIsSwitchControlRunning()) return;
   if (modal) UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
-  else if (active_target > 0 && a11y_nodes[@(active_target)]) {
-    MBA11yElement *target_el = a11y_element(active_target);
+  else if (active_changed) {
+    MBA11yElement *target_el = a11y_element(cur_active);
     UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, target_el);
-    NSString *ad_label = a11y_nodes[@(active_target)].label;
+    NSString *ad_label = a11y_nodes[@(cur_active)].label;
     if (ad_label.length) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, ad_label);
   } else if (shape || changed) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
 }

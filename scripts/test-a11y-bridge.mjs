@@ -434,6 +434,47 @@ check("editable Combobox preserves query textContent=value and lets Enter/Space 
   assert.equal(cb.textContent, "alpha");
 });
 
+check("focused host #ime textarea receives Combobox ARIA semantics and clears when focus leaves", () => {
+  const ime = new FakeElement("textarea");
+  ime.id = "ime";
+  doc.body.appendChild(ime);
+  ime.focus();
+  const wireFocused = (focusId, nodes) => [`T${US}1${US}${focusId}`, ...nodes].join("\n") + "\n";
+  send(wireFocused(41, [
+    node(0, "Region", { kids: [41, 42] }),
+    node(41, "Combobox", {
+      label: "Query",
+      value: "al",
+      flags: "eE",
+      actions: "taf",
+      controls: 42,
+      activeDescendant: 44,
+    }),
+    node(42, "Listbox", { label: "Items", kids: [43, 44] }),
+    node(43, "Option", { label: "Item 1", actions: "a" }),
+    node(44, "Option", { label: "Item 2", actions: "a" }),
+  ]));
+  assert.equal(doc.activeElement, ime, "#ime stays focused when editing");
+  assert.equal(ime.getAttribute("role"), "combobox");
+  assert.equal(ime.getAttribute("aria-label"), "Query");
+  assert.equal(ime.getAttribute("aria-expanded"), "true");
+  assert.equal(ime.getAttribute("aria-controls"), "invar-a11y-42");
+  assert.equal(ime.getAttribute("aria-activedescendant"), "invar-a11y-44");
+
+  // Focus moves to a Button: #ime clears all combobox ARIA attributes
+  send(wireFocused(45, [
+    node(0, "Region", { kids: [41, 45] }),
+    node(41, "Combobox", { label: "Query", value: "al", flags: "e", actions: "taf" }),
+    node(45, "Button", { label: "Submit", actions: "af" }),
+  ]));
+  assert.equal(ime.getAttribute("role"), null);
+  assert.equal(ime.getAttribute("aria-label"), null);
+  assert.equal(ime.getAttribute("aria-expanded"), null);
+  assert.equal(ime.getAttribute("aria-controls"), null);
+  assert.equal(ime.getAttribute("aria-activedescendant"), null);
+  doc.body.removeChild(ime);
+});
+
 if (failures) {
   console.error(`${failures} a11y bridge test(s) failed`);
   process.exit(1);

@@ -274,19 +274,53 @@ pub struct ComboboxScope {
 
 let combobox_scope_key : Lent[ComboboxScope] = Lent::new()
 
-/// Lend `cb` to descendants of `self` so an enclosed editable `TextField` reactively adopts combobox virtual focus
-/// (including fields mounted and focused before `lends_combobox_scope` is called). Returns a disposer that removes
-/// `cb` if it is still the active scope on `self` and notifies reactive readers.
+fn Tree::combobox_scope_watch(self : Tree, at : Int) -> Unit {
+  let sig = match self.combobox_scope_revs.get(at) {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal(0)
+      self.combobox_scope_revs.set(at, s)
+      s
+    }
+  }
+  let _ = sig.get()
+}
+
+fn Tree::combobox_scope_bump(self : Tree, at : Int) -> Unit {
+  match self.combobox_scope_revs.get(at) {
+    Some(s) => s.set(s.untracked() + 1)
+    Option::None => ()
+  }
+}
+
+/// Lend `cb` to descendants of `self` so enclosed editable `TextField`s reactively adopt combobox virtual focus
+/// (including fields mounted and focused before `lends_combobox_scope` is called) without waking unrelated subtrees.
+/// Returns a disposer that removes `cb` and cancels `self`'s teardown hook (zero leaked `owns` entries).
 pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit {
   guard self.alive() else { return fn() { () } }
-  let _ = self.lends(combobox_scope_key, cb)
-  self.tree.combobox_scope_rev.set(self.tree.combobox_scope_rev.untracked() + 1)
+  let lenders = combobox_scope_key.lenders
+  let n = lenders.length()
+  let mut found = -1
+  for i in 0..<n {
+    if lenders[i].0.same(self) {
+      found = i
+      break
+    }
+  }
+  if found >= 0 {
+    lenders[found] = (self, cb)
+  } else {
+    lenders.push((self, cb))
+  }
+  self.tree.combobox_scope_bump(self.at)
   let removed = mbt_compat::ref_new(false)
-  fn() -> Unit {
+  let cancel_own : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+  let remove = fn() -> Unit {
     if removed.v {
       return
     }
     removed.v = true
+    (cancel_own.v)()
     let ls = combobox_scope_key.lenders
     let len = ls.length()
     for i in 0..<len {
@@ -296,16 +330,32 @@ pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit
           ls[i] = ls[last]
         }
         ls.pop() |> ignore
-        self.tree.combobox_scope_rev.set(self.tree.combobox_scope_rev.untracked() + 1)
+        self.tree.combobox_scope_bump(self.at)
         break
       }
     }
   }
+  cancel_own.v = self.owns_while(remove)
+  remove
 }
 
-/// Read the nearest enclosing `ComboboxScope`, if any (reactive to late-bound `lends_combobox_scope` and removal).
+/// Read the nearest enclosing `ComboboxScope`, if any (reactive strictly to `self`'s ancestor chain).
 pub fn View::combobox_scope(self : View) -> Option[ComboboxScope] {
-  let _ = self.tree.combobox_scope_rev.get()
+  let tree = self.tree
+  let nodes = tree.nodes
+  let nlen = nodes.length()
+  if self.live() is Some(first_n) {
+    tree.combobox_scope_watch(self.at)
+    let mut cur = first_n.parent
+    while cur >= 0 && cur < nlen {
+      let n = nodes[cur]
+      if !n.live {
+        break
+      }
+      tree.combobox_scope_watch(cur)
+      cur = n.parent
+    }
+  }
   self.lent(combobox_scope_key)
 }
 
