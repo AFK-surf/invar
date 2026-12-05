@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 
 // Line break opportunities (UAX #14, rules LB1-LB31 with the default
 // tailoring; LB1 resolves AI, SG and XX to AL, SA to CM or AL by general
@@ -118,16 +118,16 @@ struct Units {
 
 ///|
 fn Units::make(s : String) -> Units {
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   let start = Array::with_capacity(n)
   let cls = Array::with_capacity(n)
   let flags = Array::with_capacity(n)
   let ri_run = Array::with_capacity(n)
   let mut i = 0
   while i < n {
-    let u0 = mbt_compat::utf16_code_unit_at(s, i).to_int()
+    let u0 = utf16::code_unit_at(s, i).to_int()
     let (c, step) = if u0 >= 0xD800 && u0 < 0xDC00 && i + 1 < n {
-      let u1 = mbt_compat::utf16_code_unit_at(s, i + 1).to_int()
+      let u1 = utf16::code_unit_at(s, i + 1).to_int()
       if u1 >= 0xDC00 && u1 < 0xE000 {
         (0x10000 + ((u0 - 0xD800) << 10) + (u1 - 0xDC00), 2)
       } else {
@@ -416,7 +416,7 @@ fn Units::decide(self : Units, u : Int) -> Int {
 /// hard line break, and at the end of text, LB3). Offsets inside a code
 /// point or a combining sequence are 0.
 pub fn line_breaks(s : String) -> FixedArray[Int] {
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   let out = FixedArray::make(n + 1, 0)
   if n == 0 {
     return out

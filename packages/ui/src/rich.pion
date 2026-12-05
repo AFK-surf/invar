@@ -1874,7 +1874,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
         if shifted {
           let levels = mbt_compat::arr_makei(e - a, fn(j) { lay.lv[a + j] })
           let mut x = 0.0
-          for j in text::visual_order(mbt_compat::arr_view(levels)) {
+          for j in text::visual_order(levels) {
             xs[a + j] = x
             x = x + adv_laid[a + j]
           }

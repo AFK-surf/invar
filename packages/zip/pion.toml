@@ -4,7 +4,8 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
-mbt_compat = { path = "../mbt_compat" }
+collections = { path = "../collections" }
+utf16 = { path = "../utf16" }
 
 [dev-dependencies]
 codec = { path = "../codec" }

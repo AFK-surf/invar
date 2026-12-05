@@ -110,7 +110,7 @@ test "CSV, TSV and pretty JSON" {
   let tsv = parse_csv("x\ty\n1\t2\n3\t4", '\t', 2)
   debug_assert(tsv.length() == 2 && tsv[0][1] == "y" && tsv[1][1] == "2", "tsv limit 2")
 
-  let pretty = match mbt_compat::mbt_json_parse("{\"a\":1,\"b\":[true,null],\"c\":{},\"d\":[]}") {
+  let pretty = match parse_json("{\"a\":1,\"b\":[true,null],\"c\":{},\"d\":[]}") {
     Result::Ok(v) => pretty_json(v)
     Result::Err(_) => ""
   }

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // Style of a flex node, with Yoga's defaults (column, stretch, no shrink),
 // which is also what React Native and the UI framework use.
@@ -1372,7 +1373,7 @@ pub fn Node::children_cut(self : Node, len : Int) -> Unit {
 pub fn Node::child_taken_out(self : Node, i : Int) -> Unit {
   let kids = self.children
   guard i >= 0 && i < kids.length() else { return }
-  mbt_compat::arr_remove(kids, i) |> ignore
+  collections::arr_remove(kids, i) |> ignore
   ()
 }
 

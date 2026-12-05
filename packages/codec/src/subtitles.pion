@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // Subtitles read as text: SubRip, WebVTT and ASS/SSA's dialogue lines, each a cue (from when to when, its words),
 // and what is said at a moment. Styling is left out (tags, ASS's overrides), the words and their lines kept: every
@@ -15,10 +16,10 @@ pub struct Cue {
 ///|
 /// The cues of a subtitle file `name` (its kind by its extension) in `bytes` (UTF-8, a byte order mark dropped).
 pub fn parse_subtitles(name : String, bytes : Bytes) -> Array[Cue] {
-  let text = mbt_compat::utf8_decode_lossy(mbt_compat::bytes_slice(bytes, 0, bytes.length()), ignore_bom=true)
+  let text = utf16::decode_utf8_lossy(collections::bytes_slice(bytes, 0, bytes.length()), ignore_bom=true)
   let text = text.replace("\r\n", "\n").replace("\r", "\n")
-  let ext = match mbt_compat::str_rev_find(name, ".") {
-    Option::Some(i) => mbt_compat::str_to_lower(mbt_compat::str_exact_view(name, start=i + 1))
+  let ext = match utf16::rev_find(name, ".") {
+    Option::Some(i) => utf16::to_lower(utf16::exact_view(name, start=i + 1))
     Option::None => ""
   }
   match ext {
@@ -31,17 +32,17 @@ pub fn parse_subtitles(name : String, bytes : Bytes) -> Array[Cue] {
 /// SubRip and WebVTT: blocks apart by blank lines, each with a `from --> to` line and its words under it.
 pub fn parse_timed(text : String) -> Array[Cue] {
   let out : Array[Cue] = []
-  let lines = mbt_compat::arr_map(text.split("\n"), fn(l) { l })
+  let lines = collections::arr_map(text.split("\n"), fn(l) { l })
   let mut i = 0
   while i < lines.length() {
     let line = lines[i]
-    match mbt_compat::str_find(line, "-->") {
+    match utf16::find(line, "-->") {
       Some(at) => {
-        let a = mbt_compat::str_exact_view(line, end=at).trim()
+        let a = utf16::exact_view(line, end=at).trim()
         // WebVTT's settings after the time (align:start …)
-        let rest = mbt_compat::str_exact_view(line, start=at + 3).trim()
-        let b = match mbt_compat::str_find(rest, " ") {
-          Some(k) => mbt_compat::str_exact_view(rest, end=k)
+        let rest = utf16::exact_view(line, start=at + 3).trim()
+        let b = match utf16::find(rest, " ") {
+          Some(k) => utf16::exact_view(rest, end=k)
           None => rest
         }
         i += 1
@@ -72,35 +73,35 @@ pub fn parse_ass(text : String) -> Array[Cue] {
   for raw in text.split("\n") {
     let line = raw.trim()
     if line.starts_with("[") {
-      events = mbt_compat::str_to_lower(line) == "[events]"
+      events = utf16::to_lower(line) == "[events]"
       continue
     }
     if !events {
       continue
     }
-    if mbt_compat::str_to_lower(line).starts_with("format:") {
-      fields = mbt_compat::arr_map(mbt_compat::str_exact_view(line, start=7).split(","), fn(f) { mbt_compat::str_to_lower(f.trim()) })
+    if utf16::to_lower(line).starts_with("format:") {
+      fields = collections::arr_map(utf16::exact_view(line, start=7).split(","), fn(f) { utf16::to_lower(f.trim()) })
 
       continue
     }
-    if !mbt_compat::str_to_lower(line).starts_with("dialogue:") {
+    if !utf16::to_lower(line).starts_with("dialogue:") {
       continue
     }
-    let body = mbt_compat::str_exact_view(line, start=9)
+    let body = utf16::exact_view(line, start=9)
     let n = fields.length()
     // the first n - 1 fields, then the text whole
     let parts : Array[String] = []
     let mut from = 0
-    let chars = mbt_compat::str_scalars(body)
+    let chars = utf16::scalars(body)
     for k, ch in chars {
       if ch == ',' && parts.length() < n - 1 {
-        parts.push(mbt_compat::str_from_char_array(mbt_compat::array_slice_clamp(chars, from, k)).trim())
+        parts.push(utf16::from_chars(collections::array_slice_clamp(chars, from, k)).trim())
         from = k + 1
       }
     }
-    parts.push(mbt_compat::str_from_char_array(mbt_compat::array_slice_clamp(chars, from, chars.length())))
+    parts.push(utf16::from_chars(collections::array_slice_clamp(chars, from, chars.length())))
     let get = fn(key : String) -> String {
-      match mbt_compat::arr_search(fields, key) {
+      match collections::arr_search(fields, key) {
         Option::Some(k) if k < parts.length() => parts[k]
         _ => ""
       }
@@ -111,14 +112,14 @@ pub fn parse_ass(text : String) -> Array[Cue] {
       _ => ()
     }
   }
-  mbt_compat::arr_sort_by(out, fn(a, b) { a.from.compare(b.from) })
+  collections::arr_sort_by(out, fn(a, b) { a.from.compare(b.from) })
   out
 }
 
 ///|
 fn ass_words(s : String) -> String {
   let sb = StringBuilder()
-  let chars = mbt_compat::str_scalars(s)
+  let chars = utf16::scalars(s)
   let mut i = 0
   while i < chars.length() {
     let ch = chars[i]
@@ -154,7 +155,7 @@ fn ass_words(s : String) -> String {
 /// A line's words without its tags (<i>, <font …>, WebVTT's <c.x>, <00:01.000>) and ASS-like {\an8}.
 fn strip_tags(s : String) -> String {
   let sb = StringBuilder()
-  let chars = mbt_compat::str_scalars(s)
+  let chars = utf16::scalars(s)
   let mut i = 0
   while i < chars.length() {
     let ch = chars[i]
@@ -186,24 +187,24 @@ pub fn subtitle_time(s : String) -> Option[Double] {
   if s == "" {
     return Option::None
   }
-  let (whole, frac) = match mbt_compat::str_find(s, ".") {
-    Some(k) => (mbt_compat::str_exact_view(s, end=k), mbt_compat::str_exact_view(s, start=k + 1))
+  let (whole, frac) = match utf16::find(s, ".") {
+    Some(k) => (utf16::exact_view(s, end=k), utf16::exact_view(s, start=k + 1))
     None => (s, "")
   }
-  let parts = mbt_compat::arr_map(whole.split(":"), fn(p) { p })
+  let parts = collections::arr_map(whole.split(":"), fn(p) { p })
   if parts.length() < 2 || parts.length() > 3 {
     return Option::None
   }
   let mut secs = 0.0
   for p in parts {
-    let n = match mbt_compat::str_try_parse_int(mbt_compat::utf16_slice(p, 0, mbt_compat::utf16_len(p))) { Ok(v) => v, Err(_) => return Option::None }
+    let n = match utf16::parse_int(utf16::slice(p, 0, utf16::len(p))) { Ok(v) => v, Err(_) => return Option::None }
     secs = secs * 60.0 + n.to_double()
   }
   let mut ms = secs * 1000.0
   if frac != "" {
-    let n = match mbt_compat::str_try_parse_int(mbt_compat::utf16_slice(frac, 0, mbt_compat::utf16_len(frac))) { Ok(v) => v, Err(_) => return Option::None }
+    let n = match utf16::parse_int(utf16::slice(frac, 0, utf16::len(frac))) { Ok(v) => v, Err(_) => return Option::None }
     let mut scale = 1.0
-    for _ in 0..<mbt_compat::utf16_len(frac) {
+    for _ in 0..<utf16::len(frac) {
       scale *= 10.0
     }
     ms += n.to_double() / scale * 1000.0

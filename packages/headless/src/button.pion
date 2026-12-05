@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "signals"
 import "view"
 
 // The button: what is pressed to do one thing. Pressed by a tap or a click on it, by Enter or Space while it has the
@@ -48,10 +48,10 @@ pub fn Hold::new(slop : Double, ms : Double, finger : () -> Bool, on_hold? : () 
 ///|
 /// Attach `hold` to `v`: its gesture ending in `v.press()` where a press counts, and calling `hold`'s callbacks.
 fn attach_hold(v : view::View, hold : Hold) -> Unit {
-  let held = mbt_compat::ref_new(false)
+  let held = signals::ref_new(false)
   // (whether this press counts as one as it is let go: asked as it went down, so what the press itself changed (a hold
   // that did its work) does not turn its letting go into another's press)
-  let tap_on = mbt_compat::ref_new(true)
+  let tap_on = signals::ref_new(true)
   let on_it = fn(d : view::Drag) { tap_on.v && v.finger_target(d.wx, d.wy) }
   v.gesture(hold.slop, press=fn(d) {
     tap_on.v = (hold.taps)()

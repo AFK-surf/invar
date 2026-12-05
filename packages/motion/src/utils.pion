@@ -1,5 +1,5 @@
+import "collections"
 import "halt"
-import "mbt_compat"
 import "ui"
 
 // Motion's numeric utilities (motion-utils: clamp, progress, wrap, velocityPerSecond, pipe, time conversion;
@@ -95,7 +95,7 @@ pub fn interpolate(input : Array[Double], output : Array[Double], clamp? : Bool,
     }
     let zero_range = input[0] == input[1]
     let (input, output) = if input[0] > input[n - 1] {
-      (mbt_compat::arr_rev(input), mbt_compat::arr_rev(output))
+      (collections::arr_rev(input), collections::arr_rev(output))
     } else {
       (input, output)
     }

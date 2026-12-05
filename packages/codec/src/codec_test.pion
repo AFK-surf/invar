@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // Base64, hex, a link's parts, text's bytes, CSV and JSON written out: each against what JavaScript, RFC 4648 and
 // RFC 4180 say of the same.
@@ -48,14 +49,14 @@ test "a link's part as encodeURIComponent and decodeURIComponent have it" {
 
 ///|
 test "text's bytes" {
-  if !(looks_like_text(mbt_compat::utf8_encode("纯文本 plain"))) { panic("assertion failed at codec_test.mbt:49: expected true") }
+  if !(looks_like_text(utf16::encode_utf8("纯文本 plain"))) { panic("assertion failed at codec_test.mbt:49: expected true") }
   if !(!looks_like_text("\x00\x01\x02".to_bytes())) { panic("assertion failed at codec_test.mbt:50: expected true") }
   if !(!looks_like_text("\xff\xfe".to_bytes())) { panic("assertion failed at codec_test.mbt:51: expected true") }
-  if !(utf8_text(mbt_compat::utf8_encode("会议"), 100) == "会议") { panic("assert_eq failed at codec_test.mbt:52") }
+  if !(utf8_text(utf16::encode_utf8("会议"), 100) == "会议") { panic("assert_eq failed at codec_test.mbt:52") }
   // a character the cut splits, and a byte of none
-  if !(utf8_text(mbt_compat::utf8_encode("会议"), 4) == "会\u{FFFD}") { panic("assert_eq failed at codec_test.mbt:54") }
+  if !(utf8_text(utf16::encode_utf8("会议"), 4) == "会\u{FFFD}") { panic("assert_eq failed at codec_test.mbt:54") }
   if !(utf8_text("a\xffb".to_bytes(), 100) == "a\u{FFFD}b") { panic("assert_eq failed at codec_test.mbt:55") }
-  let half = mbt_compat::utf8_encode("ab会")
+  let half = utf16::encode_utf8("ab会")
   if !(utf8_end(half, 0, 4, true) == 2) { panic("assert_eq failed at codec_test.mbt:57") }
   if !(utf8_end(half, 0, 4, false) == 4) { panic("assert_eq failed at codec_test.mbt:58") }
   if !(utf8_end(half, 0, 5, true) == 5) { panic("assert_eq failed at codec_test.mbt:59") }
@@ -72,6 +73,6 @@ test "CSV and TSV" {
 
 ///|
 test "JSON written out" {
-  let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("a", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("b", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::True, mbt_compat::MbtJson::Null])), ("c", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())), ("d", mbt_compat::MbtJson::Array([]))]))
+  let v : Json = Json::Object(collections::ordered_map_from_array([("a", Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("b", Json::Array([Json::True, Json::Null])), ("c", Json::Object(collections::ordered_map_new())), ("d", Json::Array([]))]))
   if !(pretty_json(v) == "{\n  \"a\": 1,\n  \"b\": [\n    true,\n    null\n  ],\n  \"c\": {},\n  \"d\": []\n}") { panic("assert_eq failed at codec_test.mbt:74") }
 }

@@ -1,5 +1,5 @@
+import "utf16"
 import "font"
-import "mbt_compat"
 import "skia"
 
 // usvg's units and options.
@@ -274,13 +274,13 @@ fn is_condition_passed(doc : SDoc, node : Int, opt : Options) -> Bool {
   match doc.attr(node, "systemLanguage") {
     Some(langs) => {
       for lang in langs.split(",") {
-        let lang = mbt_compat::str_trim(lang, chars=" \t\n\r")
+        let lang = utf16::trim(lang, chars=" \t\n\r")
         if opt.languages.contains(lang) {
           return true
         }
-        match mbt_compat::str_find(lang, "-") {
+        match utf16::find(lang, "-") {
           Some(idx) => {
-            let prefix = mbt_compat::str_exact_view(lang, end=idx)
+            let prefix = utf16::exact_view(lang, end=idx)
             if opt.languages.contains(prefix) {
               return true
             }

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "ui"
 import "view"
 
@@ -50,7 +50,7 @@ pub fn presence_look(v : view::View, enter : Trans, exit? : Trans, gate? : (() -
     Some(o) => moves(o)
     Option::None => false
   })
-  let shown = presence_in(v, enter.spec, exit?=mbt_compat::opt_map(exit, fn(o) { o.spec }), carries=carries, gate?=gate, stop_gate=stop_gate)
+  let shown = presence_in(v, enter.spec, exit?=collections::opt_map(exit, fn(o) { o.spec }), carries=carries, gate?=gate, stop_gate=stop_gate)
   fn() {
     let p = shown()
     match exit {

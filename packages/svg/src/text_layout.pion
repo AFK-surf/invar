@@ -1,6 +1,7 @@
+import "collections"
+import "utf16"
 import "dmath"
 import "font"
-import "mbt_compat"
 import "shape"
 import "skia"
 import "text"
@@ -160,7 +161,7 @@ fn resolved_font_cache_key(id : Int, variations : Array[(String, Float)]) -> Str
   sb.write_string(id.to_string())
   for v in variations {
     sb.write_char('|')
-    sb.write_string(mbt_compat::utf16_len(v.0).to_string())
+    sb.write_string(utf16::len(v.0).to_string())
     sb.write_char(':')
     sb.write_string(v.0)
     sb.write_char('=')
@@ -172,7 +173,7 @@ fn resolved_font_cache_key(id : Int, variations : Array[(String, Float)]) -> Str
 ///|
 fn cached_resolved_font(cache : Cache, db : font::FontDb, id : Int, variations : Array[(String, Float)]) -> Option[ResolvedFont] {
   let key = resolved_font_cache_key(id, variations)
-  match mbt_compat::ordered_map_get_mapkey(cache.resolved_fonts, key) {
+  match collections::ordered_map_get_mapkey(cache.resolved_fonts, key) {
     Some(f) => Some(f)
     Option::None =>
     match load_resolved_font(db, id, variations) {
@@ -198,7 +199,7 @@ fn varied_shaper_cache_key(id : Int, coords : Array[Int]) -> String {
 
 ///|
 fn select_font(db : font::FontDb, font : SFont) -> Option[Int] {
-  let names : Array[font::Family] = mbt_compat::arr_map(font.families, fn(f) {
+  let names : Array[font::Family] = collections::arr_map(font.families, fn(f) {
     match f {
       FontFamily::FSerif => font::Family::Serif
       FontFamily::FSansSerif => .SansSerif
@@ -314,11 +315,11 @@ struct LSpan {
 ///|
 fn layout_and_flatten(text : ParsedText, opt : Options, cache : Cache) -> Option[SText] {
   let db = opt.fonts
-  let fonts : mbt_compat::OrderedMap[String, ResolvedFont] = mbt_compat::ordered_map_new()
+  let fonts : collections::OrderedMap[String, ResolvedFont] = collections::ordered_map_new()
   for chunk in text.chunks {
     for span in chunk.spans {
       let key = span.font.key()
-      if !mbt_compat::ordered_map_contains_mapkey(fonts, key) {
+      if !collections::ordered_map_contains_mapkey(fonts, key) {
         match select_font(db, span.font) {
           Some(id) =>
           match cached_resolved_font(cache, db, id, span.font.variations) {
@@ -355,7 +356,7 @@ fn layout_and_flatten(text : ParsedText, opt : Options, cache : Cache) -> Option
       text_ts = text_ts.pre_rotate_at(90.0, x, y)
     }
     for span in chunk.spans {
-      let font = match mbt_compat::ordered_map_get_mapkey(fonts, span.font.key()) {
+      let font = match collections::ordered_map_get_mapkey(fonts, span.font.key()) {
         Some(f) => f
         Option::None => continue
       }
@@ -411,7 +412,7 @@ fn layout_and_flatten(text : ParsedText, opt : Options, cache : Cache) -> Option
         }
         Option::None => ()
       }
-      let fill = mbt_compat::opt_map(span.fill, fn(f) { Fill::{ ..f, rule: .Winding } })
+      let fill = collections::opt_map(span.fill, fn(f) { Fill::{ ..f, rule: .Winding } })
       match convert_span(span, clusters, span_ts) {
         Some((span_clusters, sb)) => {
           bbox = bbox.expand(sb.left, sb.top, sb.right, sb.bottom)
@@ -485,7 +486,7 @@ fn layout_and_flatten(text : ParsedText, opt : Options, cache : Cache) -> Option
       }
       builder = skia::PathBuilder::new()
     }
-    let span_coords : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
+    let span_coords : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
     for g in span.glyphs {
       match colr_glyph(g.face, g.id) {
         Some(tree) => {
@@ -519,7 +520,7 @@ fn layout_and_flatten(text : ParsedText, opt : Options, cache : Cache) -> Option
         }
         Option::None => ()
       }
-      let coords = match mbt_compat::ordered_map_get_mapkey(span_coords, g.face_id) {
+      let coords = match collections::ordered_map_get_mapkey(span_coords, g.face_id) {
         Some(c) => c
         Option::None => {
           let c = g.face.coords(effective_variations(g.face, span.variations, span.font_size, span.optical_auto))
@@ -709,7 +710,7 @@ fn process_anchor(a : Int, w : Float) -> Float {
 
 ///|
 fn resolve_relative_shifts(text : ParsedText, chunk : TextChunk, offset : Int, clusters : Array[Cluster]) -> (Array[(Float, Float)], Array[Int]) {
-  let order = mbt_compat::arr_makei(clusters.length(), fn(i) { i })
+  let order = collections::arr_makei(clusters.length(), fn(i) { i })
   // a stable sort by byte offset
   for i in 1..<order.length() {
     let v = order[i]
@@ -725,15 +726,15 @@ fn resolve_relative_shifts(text : ParsedText, chunk : TextChunk, offset : Int, c
   let mut sy : Float = 0.0
   for i in order {
     let cp = offset + chunk.char_at_byte(clusters[i].byte_idx)
-    sx = sx + mbt_compat::arr_get(text.dx, cp).unwrap_or(0.0)
-    sy = sy + mbt_compat::arr_get(text.dy, cp).unwrap_or(0.0)
+    sx = sx + collections::arr_get(text.dx, cp).unwrap_or(0.0)
+    sy = sy + collections::arr_get(text.dy, cp).unwrap_or(0.0)
     shifts[i] = (sx, sy)
   }
   (shifts, order)
 }
 
 ///|
-fn resolve_clusters_positions(text : ParsedText, chunk : TextChunk, offset : Int, fonts : mbt_compat::OrderedMap[String, ResolvedFont], clusters : Array[Cluster]) -> (Float, Float) {
+fn resolve_clusters_positions(text : ParsedText, chunk : TextChunk, offset : Int, fonts : collections::OrderedMap[String, ResolvedFont], clusters : Array[Cluster]) -> (Float, Float) {
   match chunk.flow {
     TextFlow::Linear => {
       let (shifts, order) = resolve_relative_shifts(text, chunk, offset, clusters)
@@ -763,7 +764,7 @@ fn resolve_clusters_positions(text : ParsedText, chunk : TextChunk, offset : Int
       for i, c in clusters {
         let cp = offset + chunk.char_at_byte(c.byte_idx)
         c.transform = c.transform.pre_translate(x + shifts[i].0, shifts[i].1)
-        match mbt_compat::arr_get(text.rotate, cp) {
+        match collections::arr_get(text.rotate, cp) {
           Some(angle) =>
           if !approx_zero(angle) {
             c.transform = c.transform.pre_rotate(angle)
@@ -801,7 +802,7 @@ fn resolve_clusters_positions(text : ParsedText, chunk : TextChunk, offset : Int
         let cp = offset + chunk.char_at_byte(c.byte_idx)
         let baseline_shift = match chunk_span_at(chunk, c.byte_idx) {
           Some(span) =>
-          match mbt_compat::ordered_map_get_mapkey(fonts, span.font.key()) {
+          match collections::ordered_map_get_mapkey(fonts, span.font.key()) {
             Some(f) => -resolve_baseline(span, f, text.vertical)
             Option::None => 0.0
           }
@@ -811,7 +812,7 @@ fn resolve_clusters_positions(text : ParsedText, chunk : TextChunk, offset : Int
         if !approx_zero(dy) || !approx_zero(baseline_shift) {
           c.transform = c.transform.pre_translate(0.0, fd((dy - baseline_shift).to_double()))
         }
-        match mbt_compat::arr_get(text.rotate, cp) {
+        match collections::arr_get(text.rotate, cp) {
           Some(a) => if !approx_zero(a) { c.transform = c.transform.pre_rotate(a) }
           Option::None => ()
         }
@@ -869,11 +870,11 @@ fn collect_normals(text : ParsedText, clusters : Array[Cluster], shifts : Array[
 }
 
 ///|
-fn process_chunk(chunk : TextChunk, fonts : mbt_compat::OrderedMap[String, ResolvedFont], db : font::FontDb, cache : Cache) -> Array[Cluster] {
-  let positions : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+fn process_chunk(chunk : TextChunk, fonts : collections::OrderedMap[String, ResolvedFont], db : font::FontDb, cache : Cache) -> Array[Cluster] {
+  let positions : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   let mut glyphs : Array[TGlyph] = []
   for span in chunk.spans {
-    let font = match mbt_compat::ordered_map_get_mapkey(fonts, span.font.key()) {
+    let font = match collections::ordered_map_get_mapkey(fonts, span.font.key()) {
       Some(f) => f
       Option::None => continue
     }
@@ -897,7 +898,7 @@ fn process_chunk(chunk : TextChunk, fonts : mbt_compat::OrderedMap[String, Resol
           break
         }
       }
-      if idx < 0 || mbt_compat::ordered_set_contains_mapkey(positions, idx) {
+      if idx < 0 || collections::ordered_set_contains_mapkey(positions, idx) {
         continue
       }
       positions.insert(idx)
@@ -905,13 +906,13 @@ fn process_chunk(chunk : TextChunk, fonts : mbt_compat::OrderedMap[String, Resol
       if prev_len < g.cluster_len {
         for _ in 1..<g.cluster_len {
           if idx + 1 < glyphs.length() {
-            ignore(mbt_compat::arr_remove(glyphs, idx + 1))
+            ignore(collections::arr_remove(glyphs, idx + 1))
           }
         }
       } else if prev_len > g.cluster_len {
         for j in 1..<prev_len {
           if k < tmp.length() {
-            mbt_compat::arr_insert(glyphs, idx + j, tmp[k])
+            collections::arr_insert(glyphs, idx + j, tmp[k])
             k += 1
           }
         }
@@ -1049,7 +1050,7 @@ fn apply_writing_mode(vertical : Bool, clusters : Array[Cluster]) -> Unit {
 
 ///|
 fn apply_letter_spacing(chunk : TextChunk, clusters : Array[Cluster]) -> Unit {
-  if !mbt_compat::arr_iter(chunk.spans).any(fn(s) { !approx_zero(s.letter_spacing) }) {
+  if !collections::arr_iter(chunk.spans).any(fn(s) { !approx_zero(s.letter_spacing) }) {
     return
   }
   let n = clusters.length()
@@ -1090,7 +1091,7 @@ fn script_supports_letter_spacing(c : Int) -> Bool {
 
 ///|
 fn apply_word_spacing(chunk : TextChunk, clusters : Array[Cluster]) -> Unit {
-  if !mbt_compat::arr_iter(chunk.spans).any(fn(s) { !approx_zero(s.word_spacing) }) {
+  if !collections::arr_iter(chunk.spans).any(fn(s) { !approx_zero(s.word_spacing) }) {
     return
   }
   for c in clusters {
@@ -1132,7 +1133,7 @@ fn shape_text(chunk : TextChunk, font : ResolvedFont, small_caps : Bool, kerning
       Option::None => break
     }
     let fb = shape(fallback)
-    if mbt_compat::arr_iter(fb).all(fn(g) { g.id != 0 }) {
+    if collections::arr_iter(fb).all(fn(g) { g.id != 0 }) {
       glyphs = fb
       break
     }
@@ -1163,7 +1164,7 @@ fn visual_runs(chunk : TextChunk) -> Array[(Int, Int, Bool)] {
   if !bidi.is_mixed() {
     return [(0, n, false)]
   }
-  let unit_levels = bidi.line_levels(0, mbt_compat::utf16_len(s))
+  let unit_levels = bidi.line_levels(0, utf16::len(s))
   // a level per character (its first code unit's)
   let levels = []
   let mut u = 0
@@ -1181,8 +1182,8 @@ fn visual_runs(chunk : TextChunk) -> Array[(Int, Int, Bool)] {
     }
     runs.push((start, i, l))
   }
-  let order = text::visual_order(({ let __mbt_sl_19 = mbt_compat::arr_map(runs, fn(r) { r.2 }); mbt_compat::ArrayBuf::from_array(__mbt_sl_19).view(0, __mbt_sl_19.length()) }))
-  mbt_compat::arr_map(order, fn(k) { (runs[k].0, runs[k].1, runs[k].2 % 2 == 1) })
+  let order = text::visual_order(collections::arr_map(runs, fn(r) { r.2 }))
+  collections::arr_map(order, fn(k) { (runs[k].0, runs[k].1, runs[k].2 % 2 == 1) })
 }
 
 ///|
@@ -1194,7 +1195,7 @@ fn shape_with_font(chunk : TextChunk, font : ResolvedFont, small_caps : Bool, ke
   } else {
     let coords = font.face.coords(effective_variations(font.face, variations, font_size, optical_auto))
     let key = varied_shaper_cache_key(font.id, coords)
-    match mbt_compat::ordered_map_get_mapkey(cache.varied_shapers, key) {
+    match collections::ordered_map_get_mapkey(cache.varied_shapers, key) {
       Some(s) => s
       Option::None => {
         let s = shape::ShapeFont::new(font.face, coords=coords)
@@ -1241,7 +1242,7 @@ fn svg_glyph(face : font::Face, glyph : Int) -> Option[Node] {
   } else {
     data
   }
-  let text = match mbt_compat::utf8_decode_strict(data) { Ok(v) => v, Err(_) => return Option::None }
+  let text = match utf16::decode_utf8_strict(data) { Ok(v) => v, Err(_) => return Option::None }
   guard tree_from_str(text, Options::default()) is Some(tree) else { return Option::None }
   if start == end {
     Some(.NGroup(tree.root))
@@ -1317,8 +1318,8 @@ fn raster_glyph(g : PosGlyph) -> Option[(SImage, skia::Transform)] {
 /// The span's variations, plus opsz at the font size where sizing is automatic and the font has that axis without
 /// it being set (usvg's effective_variations).
 fn effective_variations(face : font::Face, variations : Array[(String, Float)], font_size : Float, optical_auto : Bool) -> Array[(String, Float)] {
-  if optical_auto && !mbt_compat::arr_iter(variations).any(fn(v) { v.0 == "opsz" }) && face.has_axis("opsz") {
-    mbt_compat::arr_concat(variations, [("opsz", font_size)])
+  if optical_auto && !collections::arr_iter(variations).any(fn(v) { v.0 == "opsz" }) && face.has_axis("opsz") {
+    collections::arr_concat(variations, [("opsz", font_size)])
   } else {
     variations
   }

@@ -1,6 +1,5 @@
 // Unit tests for headless::controllable[T].
 
-import "mbt_compat"
 import "signals"
 
 fn ctrl_assert(ok : Bool, msg : String) -> Unit {
@@ -16,7 +15,7 @@ test "headless: controllable uncontrolled mode updates reactively and respects s
     1,
     on_change=fn(v : Int) { seen.push(v) },
   )
-  let evals = mbt_compat::ref_new(0)
+  let evals = signals::ref_new(0)
   let doubled = signals::computed(fn(_prev : Option[Int]) -> Int {
     evals.v = evals.v + 1
     get() * 2

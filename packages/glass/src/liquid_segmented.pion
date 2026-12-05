@@ -1,6 +1,6 @@
+import "collections"
 import "dmath"
 import "headless"
-import "mbt_compat"
 import "motion"
 import "signals"
 import "ui"
@@ -241,17 +241,17 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
     Option::None =>
     DampedDrag::new(first, lo=0.0, hi=last_init, held_scale=ctrl_seg_held_scale)
   }
-  let current = mbt_compat::ref_new(signals::untracked(selected))
-  let strip_origin_x = mbt_compat::ref_new(0.0)
-  let felt : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
-  let finger_previewing = mbt_compat::ref_new(false)
-  let press_was_finger = mbt_compat::ref_new(false)
-  let pressing_here = mbt_compat::ref_new(false)
-  let drag_active = mbt_compat::ref_new(false)
-  let axis_locked : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(Option::None)
-  let press_idx : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
-  let press_on_selected = mbt_compat::ref_new(false)
-  let press_labels : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
+  let current = signals::ref_new(signals::untracked(selected))
+  let strip_origin_x = signals::ref_new(0.0)
+  let felt : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+  let finger_previewing = signals::ref_new(false)
+  let press_was_finger = signals::ref_new(false)
+  let pressing_here = signals::ref_new(false)
+  let drag_active = signals::ref_new(false)
+  let axis_locked : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+  let press_idx : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+  let press_on_selected = signals::ref_new(false)
+  let press_labels : signals::Ref[Array[String]] = signals::ref_new([])
   headless::radio_group(made_for=loc, parent, fn() { said }, selected, on_select, kind=kind, axis=headless::GroupAxis::Horizontal, shown=shown, in_node=in_node, fn(g, rg) {
     let count_fn = fn() {
       let n = labels().length()
@@ -285,8 +285,8 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
       }
       true
     }
-    let deferred_sync = mbt_compat::ref_new(0)
-    let was_shown = mbt_compat::ref_new(signals::untracked(shown))
+    let deferred_sync = signals::ref_new(0)
+    let was_shown = signals::ref_new(signals::untracked(shown))
     let can_drive_dd = fn() {
       signals::untracked(shown) && !dd.gesture_active_elsewhere(g) && !dd.has_other_host(g)
     }
@@ -422,7 +422,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
     let build_body = fn(host : view::View, x_offset : Double, room_w : () -> Double) {
       let w_of = fn(k : Int) -> Double {
         match widths {
-          Some(ws_fn) => mbt_compat::arr_get(ws_fn(), k).unwrap_or(0.0)
+          Some(ws_fn) => collections::arr_get(ws_fn(), k).unwrap_or(0.0)
           Option::None => {
             let n = count_fn()
             dmax(0.0, (room_w() - gap * (n - 1).to_double()) / n.to_double())

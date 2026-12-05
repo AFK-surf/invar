@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // tiny-skia's pixmaps and masks: premultiplied RGBA bytes, rows from the top; a mask
 // is a byte a pixel.
@@ -94,7 +95,7 @@ pub fn Pixmap::demultiplied(self : Pixmap) -> FixedArray[Byte] {
 
 ///|
 pub fn Pixmap::clone_rect(self : Pixmap, rect : IntRect) -> Option[Pixmap] {
-  let rect = match mbt_compat::opt_unwrap(IntRect::from_xywh(0, 0, self.width, self.height)).intersect(rect) {
+  let rect = match collections::opt_unwrap(IntRect::from_xywh(0, 0, self.width, self.height)).intersect(rect) {
     Some(r) => r
     None => return Option::None
   }
@@ -121,7 +122,7 @@ fn Pixmap::as_subpixmap(self : Pixmap) -> SubPixmap {
 
 ///|
 fn Pixmap::subpixmap(self : Pixmap, rect : IntRect) -> Option[SubPixmap] {
-  match mbt_compat::opt_unwrap(IntRect::from_xywh(0, 0, self.width, self.height)).intersect(rect) {
+  match collections::opt_unwrap(IntRect::from_xywh(0, 0, self.width, self.height)).intersect(rect) {
     Some(r) =>
     Some(SubPixmap::{
       data: self.data,
@@ -210,7 +211,7 @@ fn Mask::as_subpixmap(self : Mask) -> SubPixmap {
 
 ///|
 fn Mask::subpixmap(self : Mask, rect : IntRect) -> Option[SubPixmap] {
-  match mbt_compat::opt_unwrap(IntRect::from_xywh(0, 0, self.width, self.height)).intersect(rect) {
+  match collections::opt_unwrap(IntRect::from_xywh(0, 0, self.width, self.height)).intersect(rect) {
     Some(r) =>
     Some(SubPixmap::{ data: self.data, offset: r.y * self.width + r.x, width: r.width, height: r.height, real_width: self.width })
     None => Option::None
@@ -224,7 +225,7 @@ fn Mask::mask_ctx(self : Mask) -> MaskCtx {
 
 ///|
 fn Mask::submask_ctx(self : Mask, rect : IntRect) -> Option[MaskCtx] {
-  match mbt_compat::opt_unwrap(IntRect::from_xywh(0, 0, self.width, self.height)).intersect(rect) {
+  match collections::opt_unwrap(IntRect::from_xywh(0, 0, self.width, self.height)).intersect(rect) {
     Some(r) => Some(MaskCtx::{ data: self.data, offset: r.y * self.width + r.x, real_width: self.width })
     None => Option::None
   }
@@ -293,7 +294,7 @@ pub fn Mask::size(self : Mask) -> IntSize {
 ///|
 /// The mask times `path` filled (Mask::intersect_path).
 pub fn Mask::intersect_path(self : Mask, path : Path, fill_rule : FillRule, anti_alias : Bool, transform : Transform) -> Unit {
-  let submask = mbt_compat::opt_unwrap(Mask::new(self.width, self.height))
+  let submask = collections::opt_unwrap(Mask::new(self.width, self.height))
   submask.fill_path(path, fill_rule, anti_alias, transform)
   for i in 0..<self.data.length() {
     self.data[i] = premultiply_u8(self.data[i].to_int(), submask.data[i].to_int()).to_byte()
@@ -329,7 +330,7 @@ pub fn Pixmap::as_mut(self : Pixmap) -> Pixmap {
 ///|
 /// Its pixels, rows from the top.
 pub fn Pixmap::pixels(self : Pixmap) -> Array[PremultipliedColorU8] {
-  mbt_compat::arr_makei(self.width * self.height, fn(i) {
+  collections::arr_makei(self.width * self.height, fn(i) {
     { r: self.data[i * 4].to_int(), g: self.data[i * 4 + 1].to_int(), b: self.data[i * 4 + 2].to_int(), a: self.data[i * 4 + 3].to_int() }
   })
 }

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 
 // Property lookup: the generated tables (tables.mbt) are range lists packed
 // into strings; they are decoded once into sorted starts and values and
@@ -39,14 +39,14 @@ fn digit(c : Int) -> Int {
 fn RangeTable::decode(data : String) -> RangeTable {
   let starts = []
   let vals = []
-  let n = mbt_compat::utf16_len(data)
+  let n = utf16::len(data)
   let mut i = 0
   let mut start = 0
   let mut nums = 0
   let mut acc = 0
   let mut shift = 0
   while i < n {
-    let d = digit(mbt_compat::utf16_code_unit_at(data, i).to_int())
+    let d = digit(utf16::code_unit_at(data, i).to_int())
     i = i + 1
     if d < 0 {
       continue
@@ -142,9 +142,9 @@ fn RangeTable::get(self : RangeTable, c : Int) -> Int {
 /// The code point starting at UTF-16 offset i (a lone surrogate stands for
 /// itself).
 fn code_point_at(s : String, i : Int) -> Int {
-  let c = mbt_compat::utf16_code_unit_at(s, i).to_int()
-  if c >= 0xD800 && c < 0xDC00 && i + 1 < mbt_compat::utf16_len(s) {
-    let d = mbt_compat::utf16_code_unit_at(s, i + 1).to_int()
+  let c = utf16::code_unit_at(s, i).to_int()
+  if c >= 0xD800 && c < 0xDC00 && i + 1 < utf16::len(s) {
+    let d = utf16::code_unit_at(s, i + 1).to_int()
     if d >= 0xDC00 && d < 0xE000 {
       return 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00)
     }
@@ -165,9 +165,9 @@ fn cp_len(c : Int) -> Int {
 /// The start of the code point that ends at offset i.
 fn cp_before(s : String, i : Int) -> Int {
   if i >= 2 {
-    let d = mbt_compat::utf16_code_unit_at(s, i - 1).to_int()
+    let d = utf16::code_unit_at(s, i - 1).to_int()
     if d >= 0xDC00 && d < 0xE000 {
-      let c = mbt_compat::utf16_code_unit_at(s, i - 2).to_int()
+      let c = utf16::code_unit_at(s, i - 2).to_int()
       if c >= 0xD800 && c < 0xDC00 {
         return i - 2
       }

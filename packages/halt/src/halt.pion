@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // A run stopped says why, and where, before it stops.
 //
 // MoonBit's `abort(msg)` prints `msg` on native, but on wasm-gc (where the tests run on local machines) it is
@@ -18,7 +16,7 @@ pub fn said(msg : String, loc : String) -> String {
 /// Stops the run, its words and the caller's place printed first (on wasm-gc an abort's own words are lost).
 
 pub fn saying[T](msg : String, loc~ : String = "") -> T {
-  mbt_compat::mbt_println((said(msg, loc)).to_string())
+  println((said(msg, loc)).to_string())
   flush_out()
   abort(msg) // det-ok(abort-unsaid): the one abort, its words printed on the line above
 }

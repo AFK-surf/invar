@@ -1,6 +1,6 @@
+import "collections"
 import "codec"
 import "hostapi"
-import "mbt_compat"
 import "signals"
 import "ui"
 
@@ -454,7 +454,7 @@ pub fn Media::nudge_ms(self : Media) -> Double {
 ///|
 /// The speed after this one.
 pub fn Media::step_speed(self : Media) -> Unit {
-  let i = mbt_compat::arr_search(self.speeds, self.speed).unwrap_or(0)
+  let i = collections::arr_search(self.speeds, self.speed).unwrap_or(0)
   self.speed = self.speeds[((i + 1) % self.speeds.length())]
   match self.view {
     Some(n) => n.rate(self.speed)

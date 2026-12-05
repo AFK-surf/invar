@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // A font database (fontdb 0.24): faces loaded from font files with their families, style, weight and stretch, and
 // CSS's font matching over them (CSS Fonts 3 §5.2, as fontdb does it after font-kit).
@@ -50,7 +50,7 @@ pub struct FontDb {
   mut cursive : String
   mut fantasy : String
   mut monospace : String
-  parsed : mbt_compat::OrderedMap[Int, Face]
+  parsed : collections::OrderedMap[Int, Face]
 }
 
 ///|
@@ -62,7 +62,7 @@ pub fn FontDb::new() -> FontDb {
     cursive: "Comic Sans MS",
     fantasy: "Impact",
     monospace: "Courier New",
-    parsed: mbt_compat::ordered_map_new(),
+    parsed: collections::ordered_map_new(),
   }
 }
 
@@ -147,7 +147,7 @@ fn face_info(data : Bytes, index : Int, id : Int) -> Option[FaceInfo] {
         out.push((r.text, is_english_us(r)))
       }
     }
-    if !mbt_compat::arr_iter(out).any(fn(f) { f.1 }) {
+    if !collections::arr_iter(out).any(fn(f) { f.1 }) {
       for r in names {
         if r.name_id == name_id && is_mac_roman(r) {
           out.push((r.text, is_english_us(r)))
@@ -250,7 +250,7 @@ pub fn FontDb::family_name(self : FontDb, f : Family) -> String {
 pub fn FontDb::query(self : FontDb, families : Array[Family], weight : Int, stretch : Int, style : FontStyle) -> Option[Int] {
   for family in families {
     let name = self.family_name(family)
-    let candidates = mbt_compat::arr_filter(self.faces, fn(f) { mbt_compat::arr_iter(f.families).any(fn(n) { n.0 == name }) })
+    let candidates = collections::arr_filter(self.faces, fn(f) { collections::arr_iter(f.families).any(fn(n) { n.0 == name }) })
     if !candidates.is_empty() {
       match find_best_match(candidates, weight, stretch, style) {
         Some(i) => return Some(candidates[i].id)
@@ -263,26 +263,26 @@ pub fn FontDb::query(self : FontDb, families : Array[Family], weight : Int, stre
 
 ///|
 fn find_best_match(c : Array[FaceInfo], weight : Int, stretch : Int, style : FontStyle) -> Option[Int] {
-  let mut set = mbt_compat::arr_makei(c.length(), fn(i) { i })
+  let mut set = collections::arr_makei(c.length(), fn(i) { i })
   // 4a: font-stretch
-  let matching_stretch = if mbt_compat::arr_iter(set).any(fn(i) { c[i].stretch == stretch }) {
+  let matching_stretch = if collections::arr_iter(set).any(fn(i) { c[i].stretch == stretch }) {
     stretch
   } else if stretch <= 5 {
-    let narrower = mbt_compat::arr_filter(set, fn(i) { c[i].stretch < stretch })
+    let narrower = collections::arr_filter(set, fn(i) { c[i].stretch < stretch })
     if !narrower.is_empty() {
       c[min_by(narrower, fn(i) { stretch - c[i].stretch })].stretch
     } else {
       c[min_by(set, fn(i) { c[i].stretch - stretch })].stretch
     }
   } else {
-    let wider = mbt_compat::arr_filter(set, fn(i) { c[i].stretch > stretch })
+    let wider = collections::arr_filter(set, fn(i) { c[i].stretch > stretch })
     if !wider.is_empty() {
       c[min_by(wider, fn(i) { c[i].stretch - stretch })].stretch
     } else {
       c[min_by(set, fn(i) { stretch - c[i].stretch })].stretch
     }
   }
-  set = mbt_compat::arr_filter(set, fn(i) { c[i].stretch == matching_stretch })
+  set = collections::arr_filter(set, fn(i) { c[i].stretch == matching_stretch })
   // 4b: font-style
   let prefs : Array[FontStyle] = match style {
     FontStyle::Italic => [FontStyle::Italic, FontStyle::Oblique, FontStyle::Normal]
@@ -291,7 +291,7 @@ fn find_best_match(c : Array[FaceInfo], weight : Int, stretch : Int, style : Fon
   }
   let mut matching_style : Option[FontStyle] = Option::None
   for p in prefs {
-    if mbt_compat::arr_iter(set).any(fn(i) { c[i].style == p }) {
+    if collections::arr_iter(set).any(fn(i) { c[i].style == p }) {
       matching_style = Some(p)
       break
     }
@@ -300,32 +300,32 @@ fn find_best_match(c : Array[FaceInfo], weight : Int, stretch : Int, style : Fon
     Some(s) => s
     Option::None => return Option::None
   }
-  set = mbt_compat::arr_filter(set, fn(i) { c[i].style == matching_style })
+  set = collections::arr_filter(set, fn(i) { c[i].style == matching_style })
   // 4c: font-weight
   let w = weight
-  let matching_weight = if mbt_compat::arr_iter(set).any(fn(i) { c[i].weight == w }) {
+  let matching_weight = if collections::arr_iter(set).any(fn(i) { c[i].weight == w }) {
     w
-  } else if w >= 400 && w < 450 && mbt_compat::arr_iter(set).any(fn(i) { c[i].weight == 500 }) {
+  } else if w >= 400 && w < 450 && collections::arr_iter(set).any(fn(i) { c[i].weight == 500 }) {
     500
-  } else if w >= 450 && w <= 500 && mbt_compat::arr_iter(set).any(fn(i) { c[i].weight == 400 }) {
+  } else if w >= 450 && w <= 500 && collections::arr_iter(set).any(fn(i) { c[i].weight == 400 }) {
     400
   } else if w <= 500 {
-    let thinner = mbt_compat::arr_filter(set, fn(i) { c[i].weight <= w })
+    let thinner = collections::arr_filter(set, fn(i) { c[i].weight <= w })
     if !thinner.is_empty() {
       c[min_by(thinner, fn(i) { w - c[i].weight })].weight
     } else {
       c[min_by(set, fn(i) { c[i].weight - w })].weight
     }
   } else {
-    let fatter = mbt_compat::arr_filter(set, fn(i) { c[i].weight >= w })
+    let fatter = collections::arr_filter(set, fn(i) { c[i].weight >= w })
     if !fatter.is_empty() {
       c[min_by(fatter, fn(i) { c[i].weight - w })].weight
     } else {
       c[min_by(set, fn(i) { w - c[i].weight })].weight
     }
   }
-  set = mbt_compat::arr_filter(set, fn(i) { c[i].weight == matching_weight })
-  mbt_compat::arr_get(set, 0)
+  set = collections::arr_filter(set, fn(i) { c[i].weight == matching_weight })
+  collections::arr_get(set, 0)
 }
 
 ///|

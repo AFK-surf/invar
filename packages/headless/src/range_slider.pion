@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -53,8 +52,8 @@ pub struct RangeSlider {
   priv text_of : (Double) -> String
   priv on_change_ : (Double, Double) -> Unit
   priv dragging_ : signals::Signal[Option[RangeThumb]]
-  priv low_node : mbt_compat::Ref[Option[view::View]]
-  priv high_node : mbt_compat::Ref[Option[view::View]]
+  priv low_node : signals::Ref[Option[view::View]]
+  priv high_node : signals::Ref[Option[view::View]]
 }
 
 ///|
@@ -272,8 +271,8 @@ pub fn range_slider(parent : view::View, label : () -> String, values : () -> (D
     text_of: text_of,
     on_change_: on_change,
     dragging_: signals::signal(Option::None),
-    low_node: mbt_compat::ref_new(Option::None),
-    high_node: mbt_compat::ref_new(Option::None),
+    low_node: signals::ref_new(Option::None),
+    high_node: signals::ref_new(Option::None),
   }
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     let able = fn() { !disabled() }

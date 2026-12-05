@@ -1,5 +1,4 @@
 import "halt"
-import "mbt_compat"
 import "motion"
 import "signals"
 import "view"
@@ -44,16 +43,16 @@ pub struct DampedDrag {
   priv press : motion::NodeWay
   priv scale_x : motion::NodeWay
   priv scale_y : motion::NodeWay
-  priv node : mbt_compat::Ref[Option[view::View]]
-  priv active_driver : mbt_compat::Ref[Option[view::View]]
-  priv gest_owner : mbt_compat::Ref[Option[view::View]]
+  priv node : signals::Ref[Option[view::View]]
+  priv active_driver : signals::Ref[Option[view::View]]
+  priv gest_owner : signals::Ref[Option[view::View]]
   priv gest_seq : signals::Signal[Int]
   priv host_seq : signals::Signal[Int]
   priv bounds_seq : signals::Signal[Int]
-  priv last : mbt_compat::Ref[Option[(Double, Double)]]
-  priv letting_go : mbt_compat::Ref[Option[() -> Unit]]
-  priv stilling : mbt_compat::Ref[Option[() -> Unit]]
-  priv last_release : mbt_compat::Ref[(Double, Bool, Double)]
+  priv last : signals::Ref[Option[(Double, Double)]]
+  priv letting_go : signals::Ref[Option[() -> Unit]]
+  priv stilling : signals::Ref[Option[() -> Unit]]
+  priv last_release : signals::Ref[(Double, Bool, Double)]
   priv mut letting_go_scheduled : Int
   priv mut stilling_scheduled : Int
 }
@@ -77,16 +76,16 @@ pub fn DampedDrag::new(initial : Double, lo~ : Double, hi~ : Double, threshold? 
     press: motion::NodeWay::new(0.0),
     scale_x: motion::NodeWay::new(rest_scale),
     scale_y: motion::NodeWay::new(rest_scale),
-    node: mbt_compat::ref_new(Option::None),
-    active_driver: mbt_compat::ref_new(Option::None),
-    gest_owner: mbt_compat::ref_new(Option::None),
+    node: signals::ref_new(Option::None),
+    active_driver: signals::ref_new(Option::None),
+    gest_owner: signals::ref_new(Option::None),
     gest_seq: signals::signal(0),
     host_seq: signals::signal(0),
     bounds_seq: signals::signal(0),
-    last: mbt_compat::ref_new(Option::None),
-    letting_go: mbt_compat::ref_new(Option::None),
-    stilling: mbt_compat::ref_new(Option::None),
-    last_release: mbt_compat::ref_new((0.025, false, 0.0)),
+    last: signals::ref_new(Option::None),
+    letting_go: signals::ref_new(Option::None),
+    stilling: signals::ref_new(Option::None),
+    last_release: signals::ref_new((0.025, false, 0.0)),
     letting_go_scheduled: 0,
     stilling_scheduled: 0,
   }

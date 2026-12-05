@@ -1,3 +1,5 @@
+import "collections"
+
 struct TestBox[T] {
   mut item : Option[T]
 }
@@ -760,7 +762,7 @@ test "signals: generic Keyed[Int] and KeyedList[Int, String] move_before and res
   let r1_before = k1_runs[0]
   let r2_before = k2_runs[0]
   let r3_before = k3_runs[0]
-  let next_vals : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
+  let next_vals : collections::OrderedMap[Int, String] = collections::ordered_map_new()
   next_vals.set(1, "a")
   next_vals.set(3, "c2")
   next_vals.set(4, "d")
@@ -776,7 +778,7 @@ test "signals: generic Keyed[Int] and KeyedList[Int, String] move_before and res
   // reset edge cases: duplicate keys deduped, missing vals filtered, same order value-only update keeps order_runs silent
   let order_before_val_only = order_runs[0]
   let r3_before_val_only = k3_runs[0]
-  let vals_same_order : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
+  let vals_same_order : collections::OrderedMap[Int, String] = collections::ordered_map_new()
   vals_same_order.set(1, "a")
   vals_same_order.set(3, "c3")
   vals_same_order.set(4, "d")

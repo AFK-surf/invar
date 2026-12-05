@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -47,11 +46,11 @@ pub struct TooltipGroup[K] {
   priv show : (Option[K]) -> Unit
   priv open_delay_ms : Double
   priv warmup_ms : Double
-  priv closed_at : mbt_compat::Ref[Option[Double]]
-  priv last : mbt_compat::Ref[Option[view::NodeId]]
-  priv glided : mbt_compat::Ref[Option[(view::NodeId, Double)]]
+  priv closed_at : signals::Ref[Option[Double]]
+  priv last : signals::Ref[Option[view::NodeId]]
+  priv glided : signals::Ref[Option[(view::NodeId, Double)]]
   // generation counter for TooltipGroup::dismiss
-  priv gen : mbt_compat::Ref[Int]
+  priv gen : signals::Ref[Int]
 }
 
 ///|
@@ -62,7 +61,7 @@ pub fn TooltipGroup::new[K](shown : () -> Option[K], show : (Option[K]) -> Unit,
   let open_delay_ms = open_delay_ms.unwrap_or(400.0)
   let warmup_ms = warmup_ms.unwrap_or(300.0)
 
-  TooltipGroup::{ shown: shown, show: show, open_delay_ms: open_delay_ms, warmup_ms: warmup_ms, closed_at: mbt_compat::ref_new(Option::None), last: mbt_compat::ref_new(Option::None), glided: mbt_compat::ref_new(Option::None), gen: mbt_compat::ref_new(0) }
+  TooltipGroup::{ shown: shown, show: show, open_delay_ms: open_delay_ms, warmup_ms: warmup_ms, closed_at: signals::ref_new(Option::None), last: signals::ref_new(Option::None), glided: signals::ref_new(Option::None), gen: signals::ref_new(0) }
 }
 
 // dismiss any shown or pending tooltip and reset warmup/glide state.
@@ -158,14 +157,14 @@ pub fn TooltipGroup::trigger[K : Eq](self : TooltipGroup[K], node : view::View, 
   }
 
   // (what is waited for: the tip's opening, called off by whatever closes it)
-  let waiting : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let waiting : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let call_off = fn() {
     (waiting.v)()
     waiting.v = fn() { }
   }
-  let touch_held = mbt_compat::ref_new(false)
+  let touch_held = signals::ref_new(false)
   let touch_lifted = signals::signal(false)
-  let lifted_cancel : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let lifted_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let stop_lifted = fn() {
     (lifted_cancel.v)()
     lifted_cancel.v = fn() { }

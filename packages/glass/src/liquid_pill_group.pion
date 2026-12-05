@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "motion"
 import "paint"
 import "signals"
@@ -87,7 +87,7 @@ pub fn bind_pill_press_by(child : view::View, down : () -> Bool) -> Unit {
     Some(trig) => trig.children.push(child)
     None => ()
   }
-  let active = mbt_compat::ref_new(false)
+  let active = signals::ref_new(false)
   let release = fn() {
     if active.v {
       active.v = false
@@ -129,7 +129,7 @@ pub fn bind_pill_press_by(child : view::View, down : () -> Bool) -> Unit {
           }
         }
         if idx >= 0 {
-          ignore(mbt_compat::arr_remove(trig.children, idx))
+          ignore(collections::arr_remove(trig.children, idx))
           if trig.children.is_empty() {
             trig.children = []
           }

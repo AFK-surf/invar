@@ -1,5 +1,5 @@
+import "collections"
 import "font"
-import "mbt_compat"
 
 // The OpenType layout tables as harfrust reads them (ot/mod.rs, ot/lookup/build.rs): GDEF's
 // glyph classes, GSUB's and GPOS's script, feature and lookup lists, coverage and class definitions. Everything is
@@ -386,7 +386,7 @@ fn LayoutTable::feature_lookups(self : LayoutTable, d : Bytes, index : Int) -> A
     return []
   }
   let count = rd16(d, f + 2)
-  mbt_compat::arr_makei(count, fn(i) { rd16(d, f + 4 + i * 2) })
+  collections::arr_makei(count, fn(i) { rd16(d, f + 4 + i * 2) })
 }
 
 ///|

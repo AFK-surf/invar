@@ -1,5 +1,6 @@
+import "collections"
+import "utf16"
 import "codec"
-import "mbt_compat"
 
 // Environment variables given as base64 (scripted runs: a script, an account's JSON), as Android's `--es env`
 // (split at `;`, quoted by adb's shell) passes them whole.
@@ -7,7 +8,7 @@ import "mbt_compat"
 ///|
 /// UTF-8 bytes from base64 (standard or URL-safe; padding and anything else skipped: @codec.from_base64), as text.
 pub fn from_base64(s : String) -> String {
-  mbt_compat::utf8_decode_lossy(({ let __mbt_sl_1 = codec::from_base64(s); mbt_compat::bytes_slice(__mbt_sl_1, 0, __mbt_sl_1.length()) }))
+  utf16::decode_utf8_lossy(({ let __mbt_sl_1 = codec::from_base64(s); collections::bytes_slice(__mbt_sl_1, 0, __mbt_sl_1.length()) }))
 }
 
 ///|

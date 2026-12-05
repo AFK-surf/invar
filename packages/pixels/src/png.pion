@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
+
 
 // Pixels made here written as a PNG (a picture to hand to the host, as @ui.add_image takes it, or to a clipboard): its
 // rows in stored deflate blocks, nothing compressed (what is made here is small; every decoder reads it).
@@ -29,7 +31,7 @@ fn PngOut::u32(self : PngOut, v : UInt) -> Unit {
 fn PngOut::chunk(self : PngOut, kind : String, data : Array[Byte]) -> Unit {
   self.u32(data.length().reinterpret_as_uint())
   let start = self.buf.length()
-  { let __mbt_s_30 = kind; let __mbt_sn_30 = __mbt_s_30.length(); let mut __mbt_sp_30 = 0; while __mbt_sp_30 < __mbt_sn_30 { let (__mbt_ch_30, __mbt_spn_30) = mbt_compat::str_cursor_step(__mbt_s_30, __mbt_sp_30); __mbt_sp_30 = __mbt_spn_30; let ch = __mbt_ch_30;
+  { let __mbt_s_30 = kind; let __mbt_sn_30 = __mbt_s_30.length(); let mut __mbt_sp_30 = 0; while __mbt_sp_30 < __mbt_sn_30 { let (__mbt_ch_30, __mbt_spn_30) = utf16::cursor_step(__mbt_s_30, __mbt_sp_30); __mbt_sp_30 = __mbt_spn_30; let ch = __mbt_ch_30;
     self.byte(ch.to_int())
   } }
   for b in data {
@@ -211,7 +213,7 @@ pub fn png(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
   // (IEND)
   png_chunk_head(out, o, 0, 0x49454E44)
   png_crc(out, o + 4, o + 8)
-  mbt_compat::bytes_from_array(mbt_compat::fixed_array_slice_clamp(out, 0, out.length()))
+  collections::bytes_from_array(collections::fixed_array_slice_clamp(out, 0, out.length()))
 }
 
 ///|
@@ -256,5 +258,5 @@ pub fn png_indexed(w : Int, h : Int, palette : FixedArray[Byte], alphas : FixedA
   }
   o.chunk("IDAT", png_stored_idat(raw))
   o.chunk("IEND", [])
-  mbt_compat::bytes_from_array(o.buf)
+  collections::bytes_from_array(o.buf)
 }

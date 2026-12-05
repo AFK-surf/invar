@@ -11,6 +11,8 @@
 members = [
   # Layer 0 — pure-Pion foundations
   "packages/mbt_compat",
+  "packages/collections",
+  "packages/utf16",
   "packages/halt",
   "packages/redacted",
   "packages/causal",
@@ -83,6 +85,8 @@ members = [
 
 [workspace.dependencies]
 mbt_compat = { path = "packages/mbt_compat" }
+collections = { path = "packages/collections" }
+utf16 = { path = "packages/utf16" }
 halt = { path = "packages/halt" }
 dmath = { path = "packages/dmath" }
 color = { path = "packages/color" }

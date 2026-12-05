@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What a node reads out of a whole value by key (SolidJS's store reconciled over a keyed list, and its selector): a
@@ -14,13 +14,13 @@ import "signals"
 /// data), comes or goes, and what reads its keys (`keys`) only as one comes, goes or moves. Two items of one key: the
 /// first is the one kept. Followed while the node lives, as a node's reaction is (View::reacts: at rest with it, read
 /// anew as it wakes), let go with it.
-pub fn View::keyed_by[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, V : Eq](self : View, items : () -> Array[V], key_of : (V) -> K, same? : (V, V) -> Bool) -> signals::KeyedList[K, V] {
+pub fn View::keyed_by[K : collections::Hash + Eq + collections::MapKey, V : Eq](self : View, items : () -> Array[V], key_of : (V) -> K, same? : (V, V) -> Bool) -> signals::KeyedList[K, V] {
   let same = match same { Some(v) => v, None => signals::same_value }
 
   let list : signals::KeyedList[K, V] = signals::keyed_list(same=same)
   self.reacts(items, fn(all) {
     let keys : Array[K] = []
-    let vals : mbt_compat::OrderedMap[K, V] = mbt_compat::ordered_map_new()
+    let vals : collections::OrderedMap[K, V] = collections::ordered_map_new()
     for v in all {
       let k = key_of(v)
       if vals.contains(k) {
@@ -38,7 +38,7 @@ pub fn View::keyed_by[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, V : Eq]
 /// Whether a key is the one `chosen()` says (none: no key is), read by member (a Keyed): what reads it for a key is
 /// told only as that key comes to be chosen or stops being so, never as the choice moves between two others. Followed
 /// while the node lives, as View::keyed_by's source is.
-pub fn View::selected[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : View, chosen : () -> Option[K]) -> (K) -> Bool {
+pub fn View::selected[K : collections::Hash + Eq + collections::MapKey](self : View, chosen : () -> Option[K]) -> (K) -> Bool {
   let set : signals::Keyed[K] = signals::keyed()
   self.reacts(chosen, fn(c) {
     match c {

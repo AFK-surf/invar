@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -157,9 +157,9 @@ pub fn toggle_tree_check[K : Eq](nodes : Array[TreeCheckNode[K]], checked : Arra
   match strategy {
     TreeCheckStrategy::Independent =>
     if checked.contains(key) {
-      mbt_compat::arr_filter(checked, fn(k) { k != key })
+      collections::arr_filter(checked, fn(k) { k != key })
     } else {
-      mbt_compat::arr_concat(checked, [key])
+      collections::arr_concat(checked, [key])
     }
     TreeCheckStrategy::Cascade =>
     match target {
@@ -182,7 +182,7 @@ pub fn toggle_tree_check[K : Eq](nodes : Array[TreeCheckNode[K]], checked : Arra
         let subtree : Array[K] = []
         let visited_s : Array[K] = []
         collect_enabled_subtree(nodes, n.key, visited_s, subtree)
-        let base = mbt_compat::arr_filter(checked, fn(k) { !subtree.contains(k) })
+        let base = collections::arr_filter(checked, fn(k) { !subtree.contains(k) })
         if all_checked {
           base
         } else {
@@ -197,9 +197,9 @@ pub fn toggle_tree_check[K : Eq](nodes : Array[TreeCheckNode[K]], checked : Arra
       }
       _ =>
       if checked.contains(key) {
-        mbt_compat::arr_filter(checked, fn(k) { k != key })
+        collections::arr_filter(checked, fn(k) { k != key })
       } else {
-        mbt_compat::arr_concat(checked, [key])
+        collections::arr_concat(checked, [key])
       }
     }
   }
@@ -596,7 +596,7 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
       Some(f) => f
       Option::None => fn() { None }
     }
-    let removed_pos : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
+    let removed_pos : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
     self.entries.push(TreeEntry::{ node: v, key: key, parent_key: parent_key, has_children: has_children, off: off, text: text.unwrap_or(label) })
     // keep tree entries in visual tree order as dynamic branches mount.
     insert_last_by_tree_order(self.entries, fn(e) { e.node })
@@ -680,7 +680,7 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
         }
       }
       removed_pos.v = pos
-      mbt_compat::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
+      collections::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
       if self.entries.is_empty() {
         self.entries = []
       }

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "view"
 
 // The menu: a list of things to do, one of them done by a press and the menu then the caller's to close. The menu says
@@ -345,7 +345,7 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
     }
     self.entries.push(MenuEntry::{ node: v, text: label })
     v.owns(fn() {
-      mbt_compat::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
+      collections::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
       if self.entries.is_empty() {
         self.entries = []
       }

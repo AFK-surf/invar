@@ -1,0 +1,52 @@
+test "collections: OrderedMap preserves insertion order and updates in place" {
+  let m : OrderedMap[String, Int] = ordered_map_new()
+  m.set("b", 2)
+  m.set("a", 1)
+  m.set("c", 3)
+  m.set("b", 20)
+  debug_assert(m.length() == 3, "len")
+  debug_assert(m.get("b") == Some(20), "updated val")
+  let keys = ordered_map_keys_iter(m).collect()
+  debug_assert(keys == ["b", "a", "c"], "insertion order preserved")
+  m.remove("a")
+  debug_assert(ordered_map_keys_iter(m).collect() == ["b", "c"], "order after remove")
+}
+
+test "collections: OrderedSet and Cell and sort_by" {
+  let s = ordered_set_from_array(["x", "y", "x", "z"])
+  debug_assert(s.length() == 3, "set dedup")
+  debug_assert(s.contains("y"), "contains y")
+  let c = cell(41)
+  c.v = c.v + 1
+  debug_assert(c.v == 42, "cell")
+  let xs = [3, 1, 2]
+  arr_sort_by(xs, fn(a, b) { if a < b { -1 } else if a > b { 1 } else { 0 } })
+  debug_assert(xs == [1, 2, 3], "sort_by")
+}
+
+test "collections: String Ord uses short-lex UTF-16 ordering" {
+  debug_assert(compare_val("k9", "alpha") < 0, "shorter UTF-16 length sorts first")
+  debug_assert(compare_val("İİ", "ék9😀") < 0, "2 UTF-16 units < 5 UTF-16 units")
+  debug_assert(compare_val("ab", "ac") < 0, "equal length ASCII lex order")
+  debug_assert(compare_val("🎉", "😀") < 0, "equal length astral surrogate pair order")
+  let ss = ["alpha", "k9", "ék9😀", "İİ", "b"]
+  arr_sort_string(ss)
+  debug_assert(ss == ["b", "k9", "İİ", "alpha", "ék9😀"], "arr_sort_string short-lex UTF-16")
+}
+
+test "collections: str_iter strictly validates UTF-8 (rejects surrogates and overlong)" {
+  let sur = bytes_from_array([0xED.to_byte(), 0xA8.to_byte(), 0xB3.to_byte()]).to_string()
+  let sur_chars = str_iter(sur).collect()
+  debug_assert(sur_chars.length() == 3, "surrogate bytes yield 3 replacement chars")
+  for ch in sur_chars {
+    debug_assert(ch == '\u{FFFD}', "surrogate byte yields U+FFFD")
+  }
+  let ovl = bytes_from_array([0xF0.to_byte(), 0x89.to_byte(), 0xA7.to_byte(), 0x95.to_byte()]).to_string()
+  let ovl_chars = str_iter(ovl).collect()
+  debug_assert(ovl_chars.length() == 4, "overlong 4-byte sequence yields 4 replacement chars")
+  for ch in ovl_chars {
+    debug_assert(ch == '\u{FFFD}', "overlong byte yields U+FFFD")
+  }
+  let valid = str_iter("aé中😀").collect()
+  debug_assert(valid == ['a', 'é', '中', '😀'], "valid 1/2/3/4-byte scalars preserved")
+}

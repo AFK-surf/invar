@@ -1,8 +1,8 @@
 // Comprehensive pure-Pion unit tests for Wave 2 headless primitives (10 modules)
 // plus FocusRecovery whole-container unmount hardening and zero-draw invariants.
 
+import "utf16"
 import "dmath"
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -332,13 +332,13 @@ test "p1-04 TriggerMenu UTF-16 & Chinese detection, boundary check, apply_trigge
 
   // Chinese preceding space + @ MUST trigger safely with UTF-16 offsets
   let cn = "你好 @张三"
-  let cn_u16 = mbt_compat::utf16_len(cn)
-  let prefix_u16 = mbt_compat::utf16_len("你好 ")
+  let cn_u16 = utf16::len(cn)
+  let prefix_u16 = utf16::len("你好 ")
   match detect_trigger(cn, cn_u16, rules) {
     Some(m) => {
       assert(m.trigger == "@" && m.query == "张三" && m.start == prefix_u16 && m.end == cn_u16, "Chinese trigger match")
       let (next_text, next_cur) = apply_trigger(cn, m, "@ZhangSan")
-      assert(next_text == "你好 @ZhangSan " && next_cur == mbt_compat::utf16_len(next_text), "apply_trigger replaces Chinese query")
+      assert(next_text == "你好 @ZhangSan " && next_cur == utf16::len(next_text), "apply_trigger replaces Chinese query")
     }
     None => panic("expected Chinese @ trigger match")
   }

@@ -1,0 +1,18 @@
+test "utf16: ASCII, CJK, and astral surrogate-pair offsets and slices" {
+  let s = "a中😀b"
+  // 'a' (1), '中' (1), '😀' (2 UTF-16 code units), 'b' (1) => total 5
+  debug_assert(len(s) == 5, "utf16 len")
+  debug_assert(code_unit_at(s, 0) == 97, "a")
+  debug_assert(code_unit_at(s, 1) == 0x4E2D, "CJK")
+  debug_assert(code_unit_at(s, 2) == 0xD83D, "high surrogate")
+  debug_assert(code_unit_at(s, 3) == 0xDE00, "low surrogate")
+  debug_assert(code_unit_at(s, 4) == 98, "b")
+  debug_assert(substr(s, start=1, end=4) == "中😀", "substr")
+  debug_assert(find(s, "😀") == Some(2), "find emoji")
+  debug_assert(to_utf8_off(s, 4) == 8, "to_utf8_off")
+  debug_assert(from_utf8_off(s, 8) == 4, "from_utf8_off")
+  debug_assert(to_lower("AbC") == "abc", "to_lower")
+  debug_assert(to_upper("aBc") == "ABC", "to_upper")
+  debug_assert(trim("  hi\t\n") == "hi", "trim")
+  debug_assert(replace_first("aba", old="a", new="X") == "Xba", "replace_first")
+}

@@ -1,7 +1,6 @@
 // Unit tests for shared component-library motion combinators (`press_scale`, `fades_in`,
 // `arrives`, `eases_to`, `springs_to`, `draws_in`), `RunClock`, and `HoldDrive`.
 
-import "mbt_compat"
 import "signals"
 import "ui"
 import "view"
@@ -18,11 +17,11 @@ test "motion combinators: fades_in, arrives, eases_to, springs_to, draws_in resp
   let on = signals::signal(false)
   let target = signals::signal(10.0)
   let reduced_sig = signals::signal(false)
-  let fades_seen = mbt_compat::ref_new(0.0)
-  let arrives_seen = mbt_compat::ref_new(0.0)
-  let eases_seen = mbt_compat::ref_new(0.0)
-  let springs_seen = mbt_compat::ref_new(0.0)
-  let draws_seen = mbt_compat::ref_new(0.0)
+  let fades_seen = signals::ref_new(0.0)
+  let arrives_seen = signals::ref_new(0.0)
+  let eases_seen = signals::ref_new(0.0)
+  let springs_seen = signals::ref_new(0.0)
+  let draws_seen = signals::ref_new(0.0)
 
   let t = ui::Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(v : view::View) {
@@ -94,9 +93,9 @@ test "motion combinators: fades_in, arrives, eases_to, springs_to, draws_in resp
 }
 
 test "motion combinators: RunClock timeline progress, restart, cancel, unmount safety" {
-  let done_count = mbt_compat::ref_new(0)
-  let prog_seen = mbt_compat::ref_new(0.0)
-  let clock_ref : mbt_compat::Ref[Option[RunClock]] = mbt_compat::ref_new(Option::None)
+  let done_count = signals::ref_new(0)
+  let prog_seen = signals::ref_new(0.0)
+  let clock_ref : signals::Ref[Option[RunClock]] = signals::ref_new(Option::None)
   let show_box = signals::signal(true)
 
   let t = ui::Tester::tree(fn(root : view::View) {
@@ -157,9 +156,9 @@ test "motion combinators: RunClock timeline progress, restart, cancel, unmount s
 
 test "motion combinators: HoldDrive keyboard hold, early key_up recoil, focus loss cancel, and full completion" {
   ui::set_reduced_motion(Some(true)) // HoldDrive safety duration must still require full hold_ms!
-  let done_count = mbt_compat::ref_new(0)
-  let prog_seen = mbt_compat::ref_new(0.0)
-  let drive_ref : mbt_compat::Ref[Option[HoldDrive]] = mbt_compat::ref_new(Option::None)
+  let done_count = signals::ref_new(0)
+  let prog_seen = signals::ref_new(0.0)
+  let drive_ref : signals::Ref[Option[HoldDrive]] = signals::ref_new(Option::None)
 
   let t = ui::Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(btn : view::View) {
@@ -264,7 +263,7 @@ test "motion combinators: press_scale compresses while pressed and stays 1.0 whe
 test "motion combinators: HoldDrive window blur, unrelated key_up, fresh re-press duration, and unmount cleanup" {
   ui::set_reduced_motion(Some(false))
   // 1. Window focus loss (app_state visible=true, focused=false) cancels keyboard hold.
-  let n_blur = mbt_compat::ref_new(0)
+  let n_blur = signals::ref_new(0)
   let hds : Array[HoldDrive] = []
   let t1 = ui::Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(btn : view::View) {
@@ -309,7 +308,7 @@ test "motion combinators: HoldDrive window blur, unrelated key_up, fresh re-pres
 test "motion combinators: RunClock synchronous re-entrant cancel, dispose cleanup, and on_done restart idles cleanly" {
   // 1. Synchronous cancel inside effect observing running() must suppress completion.
   let cl : Array[RunClock] = []
-  let n_cancel = mbt_compat::ref_new(0)
+  let n_cancel = signals::ref_new(0)
   let t1 = ui::Tester::tree(fn(root : view::View) {
     cl.push(RunClock::new(root, 200.0, on_done=fn() { n_cancel.v = n_cancel.v + 1 }))
   })
@@ -333,7 +332,7 @@ test "motion combinators: RunClock synchronous re-entrant cancel, dispose cleanu
 
   // 3. Re-entrant restart inside on_done completes second run and then settles to 0/10 idle frames.
   let cl2 : Array[RunClock] = []
-  let n_restart = mbt_compat::ref_new(0)
+  let n_restart = signals::ref_new(0)
   let t2 = ui::Tester::tree(fn(root : view::View) {
     let c = RunClock::new(root, 80.0, on_done=fn() {
       n_restart.v = n_restart.v + 1
@@ -397,7 +396,7 @@ test "motion combinators: HoldDrive 80 idle instances cause zero blur fanout and
 
   // 2. Disabling input (`presses(false)`) mid-hold cancels active keyboard hold cleanly.
   let enabled = signals::signal(true)
-  let n = mbt_compat::ref_new(0)
+  let n = signals::ref_new(0)
   let hs : Array[HoldDrive] = []
   let t2 = ui::Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(btn : view::View) {

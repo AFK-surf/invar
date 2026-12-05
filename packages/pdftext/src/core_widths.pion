@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 
 // The widths of the standard fonts a PDF may name without embedding or measuring them, ASCII 32 to 126 in 1/1000 of
 // their size (Adobe Core 14 AFM). Oblique faces are as wide as upright ones; every Courier glyph is 600.
@@ -25,11 +25,11 @@ import "mbt_compat"
 /// The widths of the standard font `name` stands for (its subset's prefix left off, the usual names of its metric
 /// twins too): a table, or Courier's one width; None where it is no standard font.
 fn core_widths(name : String) -> Option[(Option[FixedArray[Int]], Int)] {
-  let plain = match mbt_compat::str_find(name, "+") {
-    Some(6) => mbt_compat::str_exact_view(name, start=7)
+  let plain = match utf16::find(name, "+") {
+    Some(6) => utf16::exact_view(name, start=7)
     _ => name
   }
-  let low = mbt_compat::str_to_lower(plain)
+  let low = utf16::to_lower(plain)
   let bold = low.contains("bold")
   let italic = low.contains("italic") || low.contains("oblique")
   if low.starts_with("courier") {

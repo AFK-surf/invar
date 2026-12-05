@@ -1,3 +1,5 @@
+import "collections"
+
 
 fn make_bytes_arr(n : Int, fill : Byte) -> Array[Byte] {
   let out : Array[Byte] = []
@@ -284,7 +286,7 @@ test "pixels: png_with_dpi / png_with_phys embeds and replaces pHYs cleanly" {
   for b in [0x7F, 0xFF, 0xFF, 0xF0, 0x74, 0x45, 0x58, 0x74, 0x00, 0x00, 0x00, 0x00] {
     evil.push(b as Byte)
   }
-  let evil_bytes = mbt_compat::bytes_from_array(evil)
+  let evil_bytes = collections::bytes_from_array(evil)
   debug_assert(png_phys(evil_bytes) is None, "overflow chunk length returns None")
   debug_assert(png_with_dpi(evil_bytes, 144.0).length() == evil_bytes.length(), "overflow chunk length returns input unchanged")
 }

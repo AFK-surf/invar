@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
+
 
 // SHA-256 (FIPS 180-4): what a file unzipped is checked against (a face's files say the hash of each).
 
@@ -96,7 +98,7 @@ pub fn sha256(data : Bytes) -> String {
   for x in h {
     for k in 0..<8 {
       let d = ((x >> (28 - 4 * k)) & 15U).reinterpret_as_int()
-      sb.write_char(mbt_compat::opt_unwrap(mbt_compat::str_get_char(digits, d)))
+      sb.write_char(collections::opt_unwrap(utf16::char_at(digits, d)))
     }
   }
   sb.to_string()

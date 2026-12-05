@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "utf16"
+
 
 // svgtypes' paints, paint order, transform origins (transform_origin.rs,
 // directional_position.rs) and enable-background.
@@ -23,7 +24,7 @@ enum SPaint {
 
 ///|
 fn parse_paint(text : String) -> Option[SPaint] {
-  let text = mbt_compat::str_trim(text, chars=" \t\n\r")
+  let text = utf16::trim(text, chars=" \t\n\r")
   match text {
     "none" => Some(.PaintNone)
     "inherit" => Some(.PaintInherit)

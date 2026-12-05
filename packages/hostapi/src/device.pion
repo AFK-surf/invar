@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // What an app asks of the device beyond its window and its fields (as a mobile app's remote screen does,
 // apps/android/.../remote): the keyboard taken by a key catcher (a focus with no text of its own: what is typed is
@@ -82,14 +83,14 @@ pub fn ClipRead::got(self : ClipRead) -> Option[ClipGot] {
   match cl_state(self.id) {
     0 => Option::None
     1 => {
-      let files = mbt_compat::arr_makei(cl_files(self.id), fn(i) { (cl_file_name(self.id, i), cl_file(self.id, i)) })
+      let files = collections::arr_makei(cl_files(self.id), fn(i) { (cl_file_name(self.id, i), cl_file(self.id, i)) })
       let got = ClipGot::{ text: cl_text(self.id), picture: cl_picture(self.id), png: cl_png(self.id), files: files }
       cl_end(self.id)
       Some(got)
     }
     _ => {
       cl_end(self.id)
-      Some(ClipGot::{ text: "", picture: clip_unreadable, png: mbt_compat::bytes_make(0, 0.to_byte()), files: [] })
+      Some(ClipGot::{ text: "", picture: clip_unreadable, png: collections::bytes_make(0, 0.to_byte()), files: [] })
     }
   }
 }
@@ -98,7 +99,7 @@ pub fn ClipRead::got(self : ClipRead) -> Option[ClipGot] {
 /// Words put on the clipboard, `label` what the system shows of where they came from (Android's ClipData label; ""
 /// none).
 pub fn clip_set_text(text : String, label : String) -> Unit {
-  cl_set(text, mbt_compat::bytes_make(0, 0.to_byte()), label)
+  cl_set(text, collections::bytes_make(0, 0.to_byte()), label)
 }
 
 ///|

@@ -1,7 +1,6 @@
 // Regression tests for hover_fade and hover_fade_keyed snapping immediately inside
 // view::answering(...) while preserving normal tween transitions outside answering.
 
-import "mbt_compat"
 import "signals"
 import "ui"
 import "view"
@@ -10,8 +9,8 @@ test "tools: hover_fade and hover_fade_keyed snap immediately inside answering w
   ui::set_reduced_motion(Some(false))
   let active = signals::signal(false)
   let keyed_on = signals::signal(false)
-  let seen_plain : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
-  let seen_keyed : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let seen_plain : signals::Ref[Double] = signals::ref_new(0.0)
+  let seen_keyed : signals::Ref[Double] = signals::ref_new(0.0)
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     let _ = root.box(fn(b : view::View) -> Unit {
       let p1 = hover_fade(b, fn() -> Bool { active.get() }, duration_ms=100.0)
@@ -55,8 +54,8 @@ test "tools: hover_fade and hover_fade_keyed still tween normally outside answer
   ui::set_reduced_motion(Some(false))
   let active = signals::signal(false)
   let keyed_on = signals::signal(false)
-  let seen_plain : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
-  let seen_keyed : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let seen_plain : signals::Ref[Double] = signals::ref_new(0.0)
+  let seen_keyed : signals::Ref[Double] = signals::ref_new(0.0)
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     let _ = root.box(fn(b : view::View) -> Unit {
       let p1 = hover_fade(b, fn() -> Bool { active.get() }, duration_ms=120.0)

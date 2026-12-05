@@ -1,0 +1,577 @@
+pub struct Iter[T] {
+  next : () -> Option[T]
+}
+
+/// Lazy short-circuiting pull iterator over `(A, B)` pairs matching `Iter2[A, B]`.
+pub struct Iter2[A, B] {
+  next : () -> Option[(A, B)]
+}
+
+pub fn Iter2::each[A, B](self : Iter2[A, B], f : (A, B) -> Unit) -> Unit {
+  let step = self.next
+  while true {
+    match step() {
+      Some((a, b)) => f(a, b)
+      None => return
+    }
+  }
+}
+
+pub fn Iter2::to_array[A, B](self : Iter2[A, B]) -> Array[(A, B)] {
+  let step = self.next
+  let out : Array[(A, B)] = []
+  while true {
+    match step() {
+      Some(p) => out.push(p)
+      None => return out
+    }
+  }
+  out
+}
+
+pub fn Iter2::collect[A, B](self : Iter2[A, B]) -> Array[(A, B)] {
+  self.to_array()
+}
+
+pub fn Iter2::iter[A, B](self : Iter2[A, B]) -> Iter[(A, B)] {
+  Iter::{ next: self.next }
+}
+
+struct IterIntCell {
+  mut v : Int
+}
+
+struct IterInt64Cell {
+  mut v : Int64
+}
+
+/// `Int::until(end, step~, inclusive~)` lazy iterator.
+/// Uses `Int64` internally to avoid 32-bit signed overflow near `Int::max_value`/`Int::min_value`.
+pub fn int_until(
+  start : Int,
+  end : Int,
+  step~ : Int = 1,
+  inclusive~ : Bool = false,
+) -> Iter[Int] {
+  let cur = IterInt64Cell::{ v: start.to_int64() }
+  let end64 = end.to_int64()
+  let step64 = step.to_int64()
+  Iter::{
+    next: fn() -> Option[Int] {
+      if step64 == 0L {
+        return None
+      }
+      let c = cur.v
+      if step64 > 0L {
+        if inclusive {
+          if c > end64 {
+            return None
+          }
+        } else if c >= end64 {
+          return None
+        }
+      } else if inclusive {
+        if c < end64 {
+          return None
+        }
+      } else if c <= end64 {
+        return None
+      }
+      cur.v = c + step64
+      Some(c.to_int())
+    },
+  }
+}
+
+/// `Iter::new(f : () -> T?) -> Iter[T]` lazy pull iterator constructor.
+pub fn iter_new[T](f : () -> Option[T]) -> Iter[T] {
+  Iter::{ next: f }
+}
+
+/// `Iter2::new(f : () -> (K, V)?) -> Iter2[K, V]` lazy pull iterator constructor.
+pub fn iter2_new[K, V](f : () -> Option[(K, V)]) -> Iter2[K, V] {
+  Iter2::{ next: f }
+}
+
+/// `Iter2(it : Iter[(K, V)]) -> Iter2[K, V]` newtype constructor.
+pub fn iter2_from_iter[K, V](it : Iter[(K, V)]) -> Iter2[K, V] {
+  Iter2::{ next: it.next }
+}
+
+/// Lazy iterator over `(index, elem)` pairs of `Array[T]` (`Array::iter2`).
+pub fn arr_iter2[T](xs : Array[T]) -> Iter2[Int, T] {
+  let pos = IterIntCell::{ v: 0 }
+  let init_len = xs.length()
+  Iter2::{
+    next: fn() -> Option[(Int, T)] {
+      let i = pos.v
+      let limit = if init_len < xs.length() { init_len } else { xs.length() }
+      if i >= limit {
+        return None
+      }
+      pos.v = i + 1
+      Some((i, xs[i]))
+    },
+  }
+}
+
+/// Lazy reverse iterator over `Array[T]` (`Array::rev_iter`).
+pub fn arr_rev_iter[T](xs : Array[T]) -> Iter[T] {
+  let pos = IterIntCell::{ v: xs.length() - 1 }
+  Iter::{
+    next: fn() -> Option[T] {
+      let cur_len = xs.length()
+      let mut i = pos.v
+      if i >= cur_len {
+        i = cur_len - 1
+      }
+      if i < 0 {
+        return None
+      }
+      pos.v = i - 1
+      Some(xs[i])
+    },
+  }
+}
+
+/// Lazy iterator over `(K, V)` entries of `OrderedMap[K, V]` (`Map::iter2`).
+pub fn ordered_map_iter2[K, V](m : OrderedMap[K, V]) -> Iter2[K, V] {
+  Iter2::{ next: ordered_map_iter_lazy(m).next }
+}
+
+/// Lazy iterator over `Array[T]` (snapshots initial length at creation to match `Array::iter`).
+pub fn arr_iter[T](xs : Array[T]) -> Iter[T] {
+  let pos = IterIntCell::{ v: 0 }
+  let init_len = xs.length()
+  Iter::{
+    next: fn() -> Option[T] {
+      let i = pos.v
+      let limit = if init_len < xs.length() { init_len } else { xs.length() }
+      if i >= limit {
+        return None
+      }
+      pos.v = i + 1
+      Some(xs[i])
+    },
+  }
+}
+
+/// Lazy iterator over `FixedArray[T]`.
+pub fn fixed_array_iter[T](xs : FixedArray[T]) -> Iter[T] {
+  let pos = IterIntCell::{ v: 0 }
+  Iter::{
+    next: fn() -> Option[T] {
+      let i = pos.v
+      if i >= xs.length() {
+        return None
+      }
+      pos.v = i + 1
+      Some(xs[i])
+    },
+  }
+}
+
+/// Lazy iterator over Unicode scalar values (`Char`) of `s`.
+/// Malformed UTF-8 bytes (overlong sequences, UTF-16 surrogates, > U+10FFFF,
+/// or truncated sequences) yield `U+FFFD` one byte at a time.
+pub fn str_iter(s : String) -> Iter[Char] {
+  let n = s.length()
+  let mut pos = 0
+  Iter::{
+    next: fn() -> Option[Char] {
+      if pos >= n {
+        Option::None
+      } else {
+        let l = utf8_seq_len(s, pos)
+        let cp = utf8_seq_scalar(s, pos, l)
+        pos = pos + l
+        Option::Some(cp.unsafe_to_char())
+      }
+    },
+  }
+}
+
+/// Lazy iterator over `(K, V)` entries of `OrderedMap[K, V]` in insertion order.
+/// Snapshots live keys at iterator creation time and reads current values via `m.get(k)`
+/// at visit time: reflects in-place updates to unvisited keys, skips deleted keys, and
+/// never suffers out-of-bounds slot access when deletions trigger table compaction.
+pub fn ordered_map_iter_lazy[K, V](m : OrderedMap[K, V]) -> Iter[(K, V)] {
+  let ks = m.keys()
+  let pos = IterIntCell::{ v: 0 }
+  Iter::{
+    next: fn() -> Option[(K, V)] {
+      while pos.v < ks.length() {
+        let k = ks[pos.v]
+        pos.v = pos.v + 1
+        match m.get(k) {
+          Some(v) => return Some((k, v))
+          None => ()
+        }
+      }
+      None
+    },
+  }
+}
+
+/// Lazy iterator over keys of `OrderedMap[K, V]` in insertion order (`Map::keys`).
+/// Snapshots live keys at iterator creation time so deleting an unvisited key during iteration
+/// preserves `Map::keys()` callback count while still advancing lazily.
+pub fn ordered_map_keys_iter[K, V](m : OrderedMap[K, V]) -> Iter[K] {
+  let ks = m.keys()
+  let pos = IterIntCell::{ v: 0 }
+  let n = ks.length()
+  Iter::{
+    next: fn() -> Option[K] {
+      if pos.v < n {
+        let i = pos.v
+        pos.v = i + 1
+        Some(ks[i])
+      } else {
+        None
+      }
+    },
+  }
+}
+
+/// Lazy iterator over values of `OrderedMap[K, V]` in insertion order (`Map::values`).
+/// Snapshots live keys at iterator creation time and reads current values via `m.get(k)`
+/// at visit time: reflects in-place updates to unvisited keys, skips deleted keys, and
+/// matches `ordered_map_iter_lazy`.
+pub fn ordered_map_values_iter[K, V](m : OrderedMap[K, V]) -> Iter[V] {
+  let ks = m.keys()
+  let pos = IterIntCell::{ v: 0 }
+  Iter::{
+    next: fn() -> Option[V] {
+      while pos.v < ks.length() {
+        let k = ks[pos.v]
+        pos.v = pos.v + 1
+        match m.get(k) {
+          Some(v) => return Some(v)
+          None => ()
+        }
+      }
+      None
+    },
+  }
+}
+
+/// Consuming alias for `Iter::next()` (`Iter::head`): advances the iterator on each call.
+pub fn Iter::head[T](self : Iter[T]) -> Option[T] {
+  (self.next)()
+}
+
+pub fn Iter::map[T, U](self : Iter[T], f : (T) -> U) -> Iter[U] {
+  let inner = self.next
+  Iter::{
+    next: fn() -> Option[U] {
+      match inner() {
+        Some(x) => Some(f(x))
+        None => None
+      }
+    },
+  }
+}
+
+pub fn Iter::filter[T](self : Iter[T], pred : (T) -> Bool) -> Iter[T] {
+  let inner = self.next
+  Iter::{
+    next: fn() -> Option[T] {
+      while true {
+        match inner() {
+          Some(x) => if pred(x) { return Some(x) }
+          None => return None
+        }
+      }
+      None
+    },
+  }
+}
+
+pub fn Iter::filter_map[T, U](self : Iter[T], f : (T) -> Option[U]) -> Iter[U] {
+  let inner = self.next
+  Iter::{
+    next: fn() -> Option[U] {
+      while true {
+        match inner() {
+          Some(x) =>
+          match f(x) {
+            Some(u) => return Some(u)
+            None => ()
+          }
+          None => return None
+        }
+      }
+      None
+    },
+  }
+}
+
+pub fn Iter::flat_map[T, U](self : Iter[T], f : (T) -> Iter[U]) -> Iter[U] {
+  let inner = self.next
+  let cur : Array[Option[Iter[U]]] = [None]
+  Iter::{
+    next: fn() -> Option[U] {
+      while true {
+        match cur[0] {
+          Some(sub) => {
+            let sub_next = sub.next
+            match sub_next() {
+              Some(u) => return Some(u)
+              None => cur[0] = None
+            }
+          }
+          None =>
+          match inner() {
+            Some(x) => cur[0] = Some(f(x))
+            None => return None
+          }
+        }
+      }
+      None
+    },
+  }
+}
+
+pub fn Iter::take[T](self : Iter[T], n : Int) -> Iter[T] {
+  let inner = self.next
+  let rem = IterIntCell::{ v: if n < 0 { 0 } else { n } }
+  Iter::{
+    next: fn() -> Option[T] {
+      if rem.v <= 0 {
+        return None
+      }
+      rem.v = rem.v - 1
+      inner()
+    },
+  }
+}
+
+pub fn Iter::drop[T](self : Iter[T], n : Int) -> Iter[T] {
+  let inner = self.next
+  let skip = IterIntCell::{ v: if n < 0 { 0 } else { n } }
+  Iter::{
+    next: fn() -> Option[T] {
+      while skip.v > 0 {
+        skip.v = skip.v - 1
+        match inner() {
+          Some(_) => ()
+          None => return None
+        }
+      }
+      inner()
+    },
+  }
+}
+
+pub fn Iter::zip[T, U](self : Iter[T], other : Iter[U]) -> Iter[(T, U)] {
+  let a = self.next
+  let b = other.next
+  Iter::{
+    next: fn() -> Option[(T, U)] {
+      match a() {
+        Some(x) =>
+        match b() {
+          Some(y) => Some((x, y))
+          None => None
+        }
+        None => None
+      }
+    },
+  }
+}
+
+pub fn Iter::any[T](self : Iter[T], pred : (T) -> Bool) -> Bool {
+  let step = self.next
+  while true {
+    match step() {
+      Some(x) => if pred(x) { return true }
+      None => return false
+    }
+  }
+  false
+}
+
+pub fn Iter::all[T](self : Iter[T], pred : (T) -> Bool) -> Bool {
+  let step = self.next
+  while true {
+    match step() {
+      Some(x) => if !pred(x) { return false }
+      None => return true
+    }
+  }
+  true
+}
+
+pub fn Iter::fold[T, A](self : Iter[T], init~ : A, f : (A, T) -> A) -> A {
+  let step = self.next
+  let mut acc = init
+  while true {
+    match step() {
+      Some(x) => acc = f(acc, x)
+      None => return acc
+    }
+  }
+  acc
+}
+
+pub fn Iter::each[T](self : Iter[T], f : (T) -> Unit) -> Unit {
+  let step = self.next
+  while true {
+    match step() {
+      Some(x) => f(x)
+      None => return
+    }
+  }
+}
+
+pub fn Iter::collect[T](self : Iter[T]) -> Array[T] {
+  let step = self.next
+  let out : Array[T] = []
+  while true {
+    match step() {
+      Some(x) => out.push(x)
+      None => return out
+    }
+  }
+  out
+}
+
+/// `it.to_array()`: the same as `collect()` -- pulls the elements
+/// left, in order, so a partly consumed iterator yields its rest and an
+/// exhausted one (or a second call) yields `[]`.
+pub fn Iter::to_array[T](self : Iter[T]) -> Array[T] {
+  self.collect()
+}
+
+pub fn Iter::count[T](self : Iter[T]) -> Int {
+  let step = self.next
+  let mut n = 0
+  while true {
+    match step() {
+      Some(_) => n = n + 1
+      None => return n
+    }
+  }
+  n
+}
+
+pub fn Iter::find_first[T](self : Iter[T], pred : (T) -> Bool) -> Option[T] {
+  let step = self.next
+  while true {
+    match step() {
+      Some(x) => if pred(x) { return Some(x) }
+      None => return None
+    }
+  }
+  None
+}
+
+pub fn Iter::join(self : Iter[String], sep : String) -> String {
+  let step = self.next
+  let sb = StringBuilder()
+  let mut first = true
+  while true {
+    match step() {
+      Some(s) => {
+        if !first {
+          sb.write_string(sep)
+        }
+        first = false
+        sb.write_string(s)
+      }
+      None => return sb.to_string()
+    }
+  }
+  sb.to_string()
+}
+
+/// Idempotent `Iter::iter()` returning `self`.
+pub fn Iter::iter[T](self : Iter[T]) -> Iter[T] {
+  self
+}
+
+/// Consuming `Iter::last()`: advances to the final element, or `None` if empty.
+pub fn Iter::last[T](self : Iter[T]) -> Option[T] {
+  let step = self.next
+  let mut res : Option[T] = None
+  while true {
+    match step() {
+      Some(x) => res = Some(x)
+      None => return res
+    }
+  }
+  res
+}
+
+/// Byte length of the strict UTF-8 sequence starting at byte `i`
+/// (1 for any malformed, overlong, surrogate, > U+10FFFF, or truncated byte).
+fn utf8_seq_len(s : String, i : Int) -> Int {
+  let n = s.length()
+  let b0 = s.code_unit_at(i)
+  if b0 < 0x80 {
+    return 1
+  }
+  let want = if b0 >= 0xC2 && b0 <= 0xDF {
+    2
+  } else if b0 >= 0xE0 && b0 <= 0xEF {
+    3
+  } else if b0 >= 0xF0 && b0 <= 0xF4 {
+    4
+  } else {
+    0
+  }
+  if want == 0 || i + want > n {
+    return 1
+  }
+  let b1 = s.code_unit_at(i + 1)
+  let lo = if b0 == 0xE0 {
+    0xA0
+  } else if b0 == 0xF0 {
+    0x90
+  } else {
+    0x80
+  }
+  let hi = if b0 == 0xED {
+    0x9F
+  } else if b0 == 0xF4 {
+    0x8F
+  } else {
+    0xBF
+  }
+  if b1 < lo || b1 > hi {
+    return 1
+  }
+  let mut k = 2
+  while k < want {
+    let bk = s.code_unit_at(i + k)
+    if bk < 0x80 || bk > 0xBF {
+      return 1
+    }
+    k = k + 1
+  }
+  want
+}
+
+/// Unicode scalar value of the validated UTF-8 sequence of length `n` at byte `i`
+/// (returns `0xFFFD` for any 1-byte malformed sequence).
+fn utf8_seq_scalar(s : String, i : Int, n : Int) -> Int {
+  let b0 = s.code_unit_at(i)
+  if n == 1 {
+    if b0 < 0x80 {
+      return b0
+    }
+    return 0xFFFD
+  }
+  if n == 2 {
+    return ((b0 & 0x1F) << 6) | (s.code_unit_at(i + 1) & 0x3F)
+  }
+  if n == 3 {
+    return ((b0 & 0x0F) << 12) |
+    ((s.code_unit_at(i + 1) & 0x3F) << 6) |
+    (s.code_unit_at(i + 2) & 0x3F)
+  }
+  ((b0 & 0x07) << 18) |
+  ((s.code_unit_at(i + 1) & 0x3F) << 12) |
+  ((s.code_unit_at(i + 2) & 0x3F) << 6) |
+  (s.code_unit_at(i + 3) & 0x3F)
+}

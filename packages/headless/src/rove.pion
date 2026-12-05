@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -57,7 +57,7 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let preferred = match preferred { Some(v) => v, None => fn() { false } }
 
-  let removed_pos : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
+  let removed_pos : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
   self.items.push(RoveEntry::{ node: v, off: disabled, first: preferred })
   // keep roving members in visual tree order as dynamic items mount.
   insert_last_by_tree_order(self.items, fn(e) { e.node })
@@ -119,7 +119,7 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
       }
     }
     removed_pos.v = pos
-    mbt_compat::arr_retain(self.items, fn(e) { e.node.id() != v.id() })
+    collections::arr_retain(self.items, fn(e) { e.node.id() != v.id() })
     if self.items.is_empty() {
       self.items = []
       // dispose shared stop_at memo once the last member unmounts.
@@ -149,7 +149,7 @@ pub fn RovingFocus::live(self : RovingFocus) -> Array[view::View] {
   self.made.get() |> ignore
   track_views_slot_order(self.items, fn(e) { e.node })
   sort_views_by_tree_order(self.items, fn(e) { e.node })
-  mbt_compat::arr_filter_map(self.items, fn(e) { if view_attached(e.node) && e.node.takes_input() && !(e.off)() { Some(e.node) } else { Option::None } })
+  collections::arr_filter_map(self.items, fn(e) { if view_attached(e.node) && e.node.takes_input() && !(e.off)() { Some(e.node) } else { Option::None } })
 }
 
 ///|
@@ -161,7 +161,7 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
   // track ancestor slot order/park changes so parking `last` or reordering items updates the Tab stop,
   // while static subtrees and unrelated lists elsewhere in the tree subscribe to zero signals.
   track_views_slot_order(self.items, fn(e) { e.node })
-  let live = mbt_compat::arr_filter(self.items, fn(e) { view_attached(e.node) && e.node.takes_input() && !(e.off)() })
+  let live = collections::arr_filter(self.items, fn(e) { view_attached(e.node) && e.node.takes_input() && !(e.off)() })
   match self.last.get() {
     Some(id) =>
     { for let mut i = 0; i < live.length(); i = i + 1 {
@@ -185,7 +185,7 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
       Option::None => Option::None
     }
   }
-  let live_nodes = mbt_compat::arr_map(live, fn(e) { e.node })
+  let live_nodes = collections::arr_map(live, fn(e) { e.node })
   match earliest_view_by_tree_order(live_nodes) {
     Some(node) => Some(node.id())
     Option::None => Option::None

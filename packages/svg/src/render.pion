@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "skia"
 import "zip"
 
@@ -71,7 +72,7 @@ fn max_filter_bbox(width : Int, height : Int) -> skia::IntRect {
   }
   match r {
     Some(r) => r
-    Option::None => mbt_compat::opt_unwrap(skia::IntRect::from_ltrb(-2147483648 / 2, -2147483648 / 2, 2147483647 / 2, 2147483647 / 2))
+    Option::None => collections::opt_unwrap(skia::IntRect::from_ltrb(-2147483648 / 2, -2147483648 / 2, 2147483647 / 2, 2147483647 / 2))
   }
 }
 
@@ -305,7 +306,7 @@ fn render_pattern_pixmap(p : SPattern, ctx : RContext, transform : skia::Transfo
 
 ///|
 fn apply_clip(clip : ClipPath, transform : skia::Transform, pixmap : skia::Pixmap) -> Unit {
-  let clip_pixmap = mbt_compat::opt_unwrap(skia::Pixmap::new(pixmap.width, pixmap.height))
+  let clip_pixmap = collections::opt_unwrap(skia::Pixmap::new(pixmap.width, pixmap.height))
   clip_pixmap.fill(skia::color_black)
   clip_draw_children(clip.root, .Clear, transform.pre_concat(clip.transform), clip_pixmap)
   match clip.clip_path {
@@ -325,7 +326,7 @@ fn clip_draw_children(parent : Group, mode : skia::BlendMode, transform : skia::
         if !p.visible {
           continue
         }
-        let ctx : RContext = RContext::{ max_bbox: mbt_compat::opt_unwrap(skia::IntRect::from_xywh(0, 0, 1, 1)) }
+        let ctx : RContext = RContext::{ max_bbox: collections::opt_unwrap(skia::IntRect::from_xywh(0, 0, 1, 1)) }
         ignore(fill_path(p, mode, ctx, transform, pixmap))
       }
       .NText(t) => clip_draw_children(t.flattened, mode, transform, pixmap)
@@ -343,7 +344,7 @@ fn clip_draw_children(parent : Group, mode : skia::BlendMode, transform : skia::
 
 ///|
 fn clip_group(children : Group, clip : ClipPath, transform : skia::Transform, pixmap : skia::Pixmap) -> Unit {
-  let clip_pixmap = mbt_compat::opt_unwrap(skia::Pixmap::new(pixmap.width, pixmap.height))
+  let clip_pixmap = collections::opt_unwrap(skia::Pixmap::new(pixmap.width, pixmap.height))
   clip_draw_children(children, .SourceOver, transform, clip_pixmap)
   apply_clip(clip, transform, clip_pixmap)
   let paint = skia::PixmapPaint::default()
@@ -359,9 +360,9 @@ fn apply_mask(mask : Mask, ctx : RContext, transform : skia::Transform, pixmap :
     pixmap.fill(skia::color_transparent)
     return
   }
-  let mask_pixmap = mbt_compat::opt_unwrap(skia::Pixmap::new(pixmap.width, pixmap.height))
+  let mask_pixmap = collections::opt_unwrap(skia::Pixmap::new(pixmap.width, pixmap.height))
   {
-    let alpha_mask = mbt_compat::opt_unwrap(skia::Mask::new(pixmap.width, pixmap.height))
+    let alpha_mask = collections::opt_unwrap(skia::Mask::new(pixmap.width, pixmap.height))
     alpha_mask.fill_path(skia::PathBuilder::from_rect(mask.rect.to_rect()), skia::FillRule::Winding, true, transform)
     render_nodes(mask.root, ctx, transform, mask_pixmap)
     mask_pixmap.apply_mask(alpha_mask)
@@ -446,7 +447,7 @@ pub fn SvgDoc::parse(data : Bytes, opt? : Options) -> Option[SvgDoc] {
   } else {
     data
   }
-  let text = match mbt_compat::utf8_decode_strict(data) { Ok(v) => v, Err(_) => return Option::None }
+  let text = match utf16::decode_utf8_strict(data) { Ok(v) => v, Err(_) => return Option::None }
   match tree_from_str(text, opt) {
     Some(tree) => Some(SvgDoc::{ tree: tree, })
     Option::None => Option::None

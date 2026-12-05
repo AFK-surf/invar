@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -17,7 +16,7 @@ pub struct Slider {
   priv min : Double
   priv max : Double
   priv off : () -> Bool
-  priv hand : mbt_compat::Ref[Bool]
+  priv hand : signals::Ref[Bool]
 }
 
 ///|
@@ -136,8 +135,8 @@ pub fn slider(parent : view::View, label : () -> String, value : () -> Double, m
       f(slider_snap(signals::untracked(value), min, max, step))
     }
   }
-  let hand = mbt_compat::ref_new(false)
-  let active_drag = mbt_compat::ref_new(false)
+  let hand = signals::ref_new(false)
+  let active_drag = signals::ref_new(false)
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     let able = fn() { !disabled() }
     look(v, Slider::{ node: v, now: value, min: min, max: max, off: disabled, hand: hand })

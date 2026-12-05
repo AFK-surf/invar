@@ -4,10 +4,11 @@ version = "0.1.0"
 
 license = "MIT AND Apache-2.0"
 [dependencies]
+collections = { path = "../collections" }
+utf16 = { path = "../utf16" }
 flex = { path = "../flex" }
 halt = { path = "../halt" }
 dmath = { path = "../dmath" }
 signals = { path = "../signals" }
 view = { path = "../view" }
 ui = { path = "../ui" }
-mbt_compat = { path = "../mbt_compat" }

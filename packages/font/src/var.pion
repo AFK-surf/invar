@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // Variable fonts (read-fonts' fvar, avar, item variation stores, HVAR, MVAR and gvar; font-types' fixed point
 // numbers): a location's normalized coordinates, deltas for metrics, advances and layout values, and the deltas
@@ -152,7 +152,7 @@ pub fn Face::coords(self : Face, settings : Array[(String, Float)]) -> Array[Int
     }
     Option::None => ()
   }
-  mbt_compat::arr_map(fixed, fn(v) { (v + 2) >> 2 })
+  collections::arr_map(fixed, fn(v) { (v + 2) >> 2 })
 }
 
 ///|
@@ -695,8 +695,8 @@ fn Face::simple_deltas(self : Face, glyph : Int, xs : Array[Int], ys : Array[Int
         }
       }
       Some(pts) => {
-        let ix = mbt_compat::arr_map(xs, fn(v) { v << 16 })
-        let iy = mbt_compat::arr_map(ys, fn(v) { v << 16 })
+        let ix = collections::arr_map(xs, fn(v) { v << 16 })
+        let iy = collections::arr_map(ys, fn(v) { v << 16 })
         let touched = Array::make(n, false)
         for i in pts {
           let d = r.next()

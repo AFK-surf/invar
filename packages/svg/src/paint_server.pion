@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "skia"
 
 // usvg's paint servers: gradients and patterns, and their units made user space once the
@@ -12,7 +13,7 @@ enum ServerOrColor {
 
 ///|
 fn convert_paint_server(doc : SDoc, node : Int, state : State, cache : Cache) -> Option[ServerOrColor] {
-  match mbt_compat::ordered_map_get_mapkey(cache.paint, doc.element_id(node)) {
+  match collections::ordered_map_get_mapkey(cache.paint, doc.element_id(node)) {
     Some(p) => return Some(.Server(p))
     Option::None => ()
   }
@@ -31,7 +32,7 @@ fn convert_paint_server(doc : SDoc, node : Int, state : State, cache : Cache) ->
 
 ///|
 fn non_empty_id(s : String) -> Option[String] {
-  if mbt_compat::str_trim(s, chars=" \t\n\r") == "" {
+  if utf16::trim(s, chars=" \t\n\r") == "" {
     Option::None
   } else {
     Some(s)
@@ -166,7 +167,7 @@ fn find_gradient_with_stops(doc : SDoc, node : Int) -> Option[Int] {
     if !is_gradient_element(doc.tag(link)) {
       return Option::None
     }
-    if mbt_compat::arr_iter(doc.children(link)).any(fn(n) { doc.tag(n) == "stop" }) {
+    if collections::arr_iter(doc.children(link)).any(fn(n) { doc.tag(n) == "stop" }) {
       return Some(link)
     }
   }
@@ -219,7 +220,7 @@ fn convert_stops(doc : SDoc, grad : Int) -> Array[Stop] {
       let o2 = stops[i + 1].offset
       let o3 = stops[i + 2].offset
       if approx_eq_ulps(o1, o2, 4) && approx_eq_ulps(o2, o3, 4) {
-        ignore(mbt_compat::arr_remove(stops, i + 1))
+        ignore(collections::arr_remove(stops, i + 1))
       } else {
         i += 1
       }
@@ -343,7 +344,7 @@ fn uses_context_bbox(group : Group) -> Bool {
       Option::None => false
     }
   }
-  mbt_compat::arr_iter(group.children).any(fn(n) {
+  collections::arr_iter(group.children).any(fn(n) {
     match n {
       NGroup(g) => !g.is_context_element && uses_context_bbox(g)
       NPath(p) => fill_uses(p.fill) || stroke_uses(p.stroke)

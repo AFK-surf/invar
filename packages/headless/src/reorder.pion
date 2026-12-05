@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -28,7 +28,7 @@ pub struct Reorder[K] {
   priv slop : Double
   priv off : () -> Bool
   priv draft : signals::Signal[Option[ReorderDraft[K]]]
-  priv pending : mbt_compat::Ref[Option[(K, Int, Double)]]
+  priv pending : signals::Ref[Option[(K, Int, Double)]]
 }
 
 ///|
@@ -46,7 +46,7 @@ pub fn Reorder::new[K : Eq](keys : () -> Array[K], on_commit : (K, Int, Int) -> 
     slop: slop,
     off: disabled,
     draft: signals::signal(Option::None),
-    pending: mbt_compat::ref_new(Option::None),
+    pending: signals::ref_new(Option::None),
   }
 }
 
@@ -82,7 +82,7 @@ pub fn Reorder::start_drag[K : Eq](self : Reorder[K], key : K, pointer_pos : Dou
     return
   }
   let ks = (self.keys)()
-  guard mbt_compat::arr_search(ks, key) is Option::Some(idx) else { return }
+  guard collections::arr_search(ks, key) is Option::Some(idx) else { return }
   if self.slop <= 0.0 {
     self.pending.v = Option::None
     self.draft.set(Some(ReorderDraft::{ key: key, from_index: idx, to_index: idx, by_keyboard: false }))
@@ -205,7 +205,7 @@ pub fn Reorder::item[K : Eq](self : Reorder[K], v : view::View, key : K, rtl? : 
       Option::None =>
       if k.code == typeahead_key_space {
         let ks = (self.keys)()
-        match mbt_compat::arr_search(ks, key) {
+        match collections::arr_search(ks, key) {
           Option::Some(idx) => {
             self.pending.v = Option::None
             self.draft.set(Some(ReorderDraft::{ key: key, from_index: idx, to_index: idx, by_keyboard: true }))
@@ -271,7 +271,7 @@ pub fn reorder_apply[K](items : Array[K], from : Int, to : Int) -> Array[K] {
       out.push(items[i])
     }
   }
-  mbt_compat::arr_insert(out, target, moved)
+  collections::arr_insert(out, target, moved)
   out
 }
 
@@ -353,7 +353,7 @@ pub fn Transfer::start[C, K : Eq](self : Transfer[C, K], container : C, key : K)
     return
   }
   let items = (self.items_of)(container)
-  guard mbt_compat::arr_search(items, key) is Option::Some(idx) else { return }
+  guard collections::arr_search(items, key) is Option::Some(idx) else { return }
   self.draft.set(Some(TransferDraft::{
     key: key,
     from_container: container,
@@ -404,7 +404,7 @@ pub fn Transfer::step_container[C : Eq, K](self : Transfer[C, K], delta : Int) -
       if n == 0 {
         return
       }
-      guard mbt_compat::arr_search(cs, d.to_container) is Option::Some(ci) else { return }
+      guard collections::arr_search(cs, d.to_container) is Option::Some(ci) else { return }
       let raw = ci + delta
       let next_ci = if raw < 0 { 0 } else if raw >= n { n - 1 } else { raw }
       if next_ci != ci {
@@ -466,7 +466,7 @@ pub fn Transfer::item[C : Eq, K : Eq](self : Transfer[C, K], v : view::View, con
       Option::None =>
       if k.code == typeahead_key_space {
         let items = (self.items_of)(container)
-        match mbt_compat::arr_search(items, key) {
+        match collections::arr_search(items, key) {
           Option::Some(idx) => {
             self.draft.set(Some(TransferDraft::{
               key: key,

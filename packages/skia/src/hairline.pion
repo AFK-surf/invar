@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // tiny-skia's hairlines (src/scan/hairline.rs, hairline_aa.rs, after Skia's SkScan_Hairline.cpp and
 // SkScan_Antihair.cpp): strokes thinner than a pixel drawn as lines, curves cut into lines; the anti-aliased ones
@@ -38,7 +39,7 @@ fn hairline_aa_stroke_path(path : Path, line_cap : LineCap, clip : ScreenIntRect
 ///|
 fn hair_line_rgn(points : Array[Point], clip : Option[ScreenIntRect], blitter : Blitter) -> Unit {
   let max : Float = 32767.0
-  let fixed_bounds = mbt_compat::opt_unwrap(Rect::from_ltrb(-max, -max, max, max))
+  let fixed_bounds = collections::opt_unwrap(Rect::from_ltrb(-max, -max, max, max))
   let clip_bounds = match clip {
     Some(c) => Some(c.to_rect())
     Option::None => None
@@ -435,7 +436,7 @@ fn hair_cubic2(points : Array[Point], clip : Option[ScreenIntRect], line_proc : 
     t = t + dt
     tmp[i] = coeff.eval(t)
   }
-  if mbt_compat::arr_iter(tmp).all(fn(p) { p.is_finite() }) {
+  if collections::arr_iter(tmp).all(fn(p) { p.is_finite() }) {
     tmp[lines] = points[3]
     line_proc.call(tmp, clip, blitter)
   }
@@ -591,7 +592,7 @@ fn call_hline_blitter(x : Int, y : Option[Int], count : Int, alpha : Int, blitte
 ///|
 fn anti_hair_line_rgn(points : Array[Point], clip : Option[ScreenIntRect], blitter : Blitter) -> Unit {
   let max : Float = 32767.0
-  let fixed_bounds = mbt_compat::opt_unwrap(Rect::from_ltrb(-max, -max, max, max))
+  let fixed_bounds = collections::opt_unwrap(Rect::from_ltrb(-max, -max, max, max))
   let clip_bounds = match clip {
     Some(c) => c.to_rect().outset(1.0, 1.0)
     Option::None => None
@@ -1028,8 +1029,8 @@ fn RectClipBlitter::blit_anti_h(self : RectClipBlitter, x : Int, y : Int, antial
   if x0 < self.clip.x {
     let dx = self.clip.x - x0
     break_at(aa, 0, rs, 0, dx)
-    aa = mbt_compat::fixed_array_makei(aa.length() - dx, fn(i) { aa[i + dx] })
-    rs = mbt_compat::fixed_array_makei(rs.length() - dx, fn(i) { rs[i + dx] })
+    aa = collections::fixed_array_makei(aa.length() - dx, fn(i) { aa[i + dx] })
+    rs = collections::fixed_array_makei(rs.length() - dx, fn(i) { rs[i + dx] })
     x0 = self.clip.x
   }
   if x1 > self.clip.right() {

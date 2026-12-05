@@ -1,7 +1,6 @@
 // Headless Form & Fieldset: field registration/unregistration, name->value collection,
 // sync/submit validation, cross-field error routing to nested FieldError, and group disabled inheritance.
 
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -44,8 +43,8 @@ pub struct Form {
   priv validate_form : Option[(Map[String, String]) -> Map[String, String]]
   priv on_submit : (Map[String, String]) -> Unit
   priv submitting_ : signals::Signal[Bool]
-  priv next_reg : mbt_compat::Ref[Int]
-  priv in_submit : mbt_compat::Ref[Bool]
+  priv next_reg : signals::Ref[Int]
+  priv in_submit : signals::Ref[Bool]
 }
 
 fn Form::prune_unused_error_signals(self : Form) -> Unit {
@@ -492,8 +491,8 @@ pub fn form(
       validate_form,
       on_submit,
       submitting_: signals::signal(false),
-      next_reg: mbt_compat::ref_new(0),
-      in_submit: mbt_compat::ref_new(false),
+      next_reg: signals::ref_new(0),
+      in_submit: signals::ref_new(false),
     }
     look(v, f)
     let _ = v

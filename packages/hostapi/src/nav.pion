@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "codec"
+import "collections"
+
 
 // The system's own controls for the app's places and actions, where the platform draws them and the app hands them
 // over instead of drawing its own: iOS's (ios_app.m: a column of buttons at the view's trailing edge in the system's
@@ -67,22 +69,22 @@ pub struct NavBar {
 }
 
 ///|
-fn nav_item_json(i : NavItem) -> mbt_compat::MbtJson {
-  let menu : Array[mbt_compat::MbtJson] = mbt_compat::arr_map(i.menu, fn(m) {
-    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::string(m.0)), ("title", mbt_compat::MbtJson::string(m.1)), ("checked", mbt_compat::MbtJson::boolean(m.2)), ("icon", mbt_compat::MbtJson::string(m.3)), ("dot", mbt_compat::MbtJson::boolean(m.4))]))
+fn nav_item_json(i : NavItem) -> codec::Json {
+  let menu : Array[codec::Json] = collections::arr_map(i.menu, fn(m) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::string(m.0)), ("title", codec::Json::string(m.1)), ("checked", codec::Json::boolean(m.2)), ("icon", codec::Json::string(m.3)), ("dot", codec::Json::boolean(m.4))]))
   })
-  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::string(i.id)), ("title", mbt_compat::MbtJson::string(i.title)), ("icon", mbt_compat::MbtJson::string(i.icon)), ("dot", mbt_compat::MbtJson::boolean(i.dot)), ("prominent", mbt_compat::MbtJson::boolean(i.prominent)), ("menu", mbt_compat::MbtJson::array(menu))]))
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::string(i.id)), ("title", codec::Json::string(i.title)), ("icon", codec::Json::string(i.icon)), ("dot", codec::Json::boolean(i.dot)), ("prominent", codec::Json::boolean(i.prominent)), ("menu", codec::Json::array(menu))]))
 }
 
 ///|
 /// The bars as JSON for the host (ios_app.m mb_host_nav_bar).
 pub fn NavBar::to_json(self : NavBar) -> String {
-  let groups : Array[mbt_compat::MbtJson] = mbt_compat::arr_map(self.groups, fn(g) {
-    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::array(mbt_compat::arr_map(g.items, nav_item_json))), ("foot", mbt_compat::MbtJson::boolean(g.foot)), ("foldable", mbt_compat::MbtJson::boolean(g.foldable))]))
+  let groups : Array[codec::Json] = collections::arr_map(self.groups, fn(g) {
+    codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::array(collections::arr_map(g.items, nav_item_json))), ("foot", codec::Json::boolean(g.foot)), ("foldable", codec::Json::boolean(g.foldable))]))
   })
-  let j : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("floating", mbt_compat::MbtJson::array(mbt_compat::arr_map(self.floating, fn(f) {
-    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("item", nav_item_json(f.item)), ("x", mbt_compat::MbtJson::number(f.x)), ("y", mbt_compat::MbtJson::number(f.y)), ("w", mbt_compat::MbtJson::number(f.w)), ("h", mbt_compat::MbtJson::number(f.h)), ("blocked", mbt_compat::MbtJson::boolean(f.blocked))]))
-  }))), ("groups", mbt_compat::MbtJson::array(groups)), ("selected", mbt_compat::MbtJson::string(self.selected)), ("ink", mbt_compat::MbtJson::number(self.ink.to_double())), ("chosen_ink", mbt_compat::MbtJson::number(self.chosen_ink.to_double())), ("more_icon", mbt_compat::MbtJson::string(self.more_icon)), ("bare", mbt_compat::MbtJson::boolean(self.bare)), ("title", mbt_compat::MbtJson::string(self.title))]))
+  let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("floating", codec::Json::array(collections::arr_map(self.floating, fn(f) {
+    codec::Json::Object(collections::ordered_map_from_array([("item", nav_item_json(f.item)), ("x", codec::Json::number(f.x)), ("y", codec::Json::number(f.y)), ("w", codec::Json::number(f.w)), ("h", codec::Json::number(f.h)), ("blocked", codec::Json::boolean(f.blocked))]))
+  }))), ("groups", codec::Json::array(groups)), ("selected", codec::Json::string(self.selected)), ("ink", codec::Json::number(self.ink.to_double())), ("chosen_ink", codec::Json::number(self.chosen_ink.to_double())), ("more_icon", codec::Json::string(self.more_icon)), ("bare", codec::Json::boolean(self.bare)), ("title", codec::Json::string(self.title))]))
   j.stringify()
 }
 

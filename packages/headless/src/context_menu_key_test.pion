@@ -1,6 +1,5 @@
 // Keyboard context-menu verification (`Tree::menu_for`) for `headless::context_menu`.
 
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -13,8 +12,8 @@ fn hcm_assert(cond : Bool, msg : String) -> Unit {
 test "headless::context_menu opens via Tree::menu_for on trigger and focused child, and respects disabled" {
   let disabled = signals::signal(false)
   let opened : Array[(Double, Double, Double, Double)] = []
-  let trig_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
-  let child_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let trig_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let child_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   let tree = view::Tree::new(fn(root : view::View) {
     let _ = root.width(.Is(Some(300.0))).height(.Is(Some(160.0)))
     let cm = context_menu(

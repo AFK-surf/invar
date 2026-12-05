@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -256,7 +256,7 @@ pub fn Listbox::option[K](self : Listbox[K], parent : view::View, key : K, label
     // keep listbox entries in visual tree order as dynamic options mount.
     insert_last_by_tree_order(self.entries, fn(e) { e.node })
     v.owns(fn() {
-      mbt_compat::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
+      collections::arr_retain(self.entries, fn(e) { e.node.id() != v.id() })
       if self.entries.is_empty() {
         self.entries = []
       }

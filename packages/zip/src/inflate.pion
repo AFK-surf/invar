@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // What was deflated (RFC 1951), and gzip's file of it (RFC 1952), made whole again: a font fetched gzipped (an app's
 // faces, fetched as the core gets them) unzipped where it is kept. Decoding each code by a table of its longest
@@ -150,7 +151,7 @@ fn fixed() -> (Huff, Huff) {
       for i in 0..<288 {
         lens[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }
       }
-      let f = (mbt_compat::opt_unwrap(huff(lens, 0, 288)), mbt_compat::opt_unwrap(huff(lens, 288, 30)))
+      let f = (collections::opt_unwrap(huff(lens, 0, 288)), collections::opt_unwrap(huff(lens, 288, 30)))
       fixed_codes.v = Some(f)
       f
     }
@@ -292,7 +293,7 @@ pub fn inflate(data : Bytes, start? : Int, size? : Int) -> Option[Bytes] {
   let start = start.unwrap_or(0)
   let size = size.unwrap_or(0)
 
-  mbt_compat::opt_map(inflate_at(data, start, size), fn(r) { r.0 })
+  collections::opt_map(inflate_at(data, start, size), fn(r) { r.0 })
 }
 
 ///|
@@ -300,7 +301,7 @@ pub fn inflate(data : Bytes, start? : Int, size? : Int) -> Option[Bytes] {
 pub fn inflate_most(data : Bytes, most : Int, start? : Int) -> Option[Bytes] {
   let start = start.unwrap_or(0)
 
-  mbt_compat::opt_map(inflate_at(data, start, 0, most=most), fn(r) { r.0 })
+  collections::opt_map(inflate_at(data, start, 0, most=most), fn(r) { r.0 })
 }
 
 ///|
@@ -355,7 +356,7 @@ fn inflate_at(data : Bytes, start : Int, size : Int, most? : Int) -> Option[(Byt
     return Option::None
   }
   // the bytes whole that are still in `buf` were not the deflated ones'
-  Some((mbt_compat::bytes_from_array(mbt_compat::fixed_array_slice_clamp(out.buf, 0, out.len)), b.at - b.n / 8))
+  Some((collections::bytes_from_array(collections::fixed_array_slice_clamp(out.buf, 0, out.len)), b.at - b.n / 8))
 }
 
 ///|

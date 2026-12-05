@@ -1,5 +1,5 @@
+import "collections"
 import "dmath"
-import "mbt_compat"
 
 // Motion's keyframe generators (motion-dom src/animation/generators): spring (by stiffness, damping and mass, or by
 // duration or visual duration and bounce, Motion's own conversion between the two), inertia (a decay by power and time
@@ -248,7 +248,7 @@ fn resolve_spring(stiffness : Option[Double], damping : Option[Double], mass : O
   if time_defined {
     if truthy(visual_duration) {
       let ratio = bounce_to_damping_ratio(or_else(bounce, 0.0))
-      let root = two_pi / (mbt_compat::opt_unwrap(visual_duration) * 1.2) * overdamped_freq_scale(ratio, two_pi / 1.2)
+      let root = two_pi / (collections::opt_unwrap(visual_duration) * 1.2) * overdamped_freq_scale(ratio, two_pi / 1.2)
       k = root * root
       d = 2.0 * ratio * k.sqrt()
     } else {
@@ -359,7 +359,7 @@ pub fn spring_generator(from : Double, to : Double, stiffness? : Double, damping
     let done = if !o.from_duration {
       seconds_to_ms(vel(t)).abs() <= s.rest_speed && (s.target - current).abs() <= s.rest_delta
     } else {
-      t >= mbt_compat::opt_unwrap(o.duration)
+      t >= collections::opt_unwrap(o.duration)
     }
     GenState::{ done, value: if done { s.target } else { current } }
   }
@@ -500,7 +500,7 @@ pub fn fill_offset(offset : Array[Double], remaining : Int) -> Unit {
 ///|
 /// Offsets (0 … 1) as times in a `duration` (Motion's convertOffsetToTimes).
 pub fn offsets_to_times(offset : Array[Double], duration : Double) -> Array[Double] {
-  mbt_compat::arr_map(offset, fn(o) { o * duration })
+  collections::arr_map(offset, fn(o) { o * duration })
 }
 
 ///|
@@ -508,7 +508,7 @@ pub fn offsets_to_times(offset : Array[Double], duration : Double) -> Array[Doub
 /// defaultEasing).
 pub fn default_easing(count : Int, easing? : (Double) -> Double) -> Array[(Double) -> Double] {
   let e = easing.unwrap_or(ease_in_out)
-  mbt_compat::arr_makei(if count > 1 { count - 1 } else { 0 }, fn(_) { e })
+  collections::arr_makei(if count > 1 { count - 1 } else { 0 }, fn(_) { e })
 }
 
 ///|
@@ -636,7 +636,7 @@ pub fn linear_easing(easing : (Double) -> Double, duration : Double, resolution?
   let resolution = resolution.unwrap_or(10.0)
 
   let n = dmax(js_round(duration / resolution), 2.0).to_int()
-  let points = mbt_compat::arr_makei(n, fn(i) { js_number(js_round(easing(i.to_double() / (n - 1).to_double()) * 10000.0) / 10000.0) })
+  let points = collections::arr_makei(n, fn(i) { js_number(js_round(easing(i.to_double() / (n - 1).to_double()) * 10000.0) / 10000.0) })
   "linear(" + points.join(", ") + ")"
 }
 

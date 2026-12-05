@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -147,10 +146,10 @@ fn SwipeActions::apply_offset(self : SwipeActions, raw : Double) -> Double {
 /// 0 with no jump and identical results across frame rates (slow open requires `threshold * width + slop` total travel
 /// from touch-down; velocity flick thresholds are unaffected).
 pub fn SwipeActions::bind(self : SwipeActions, v : view::View) -> Unit {
-  let start_wx = mbt_compat::ref_new(0.0)
-  let start_offset = mbt_compat::ref_new(0.0)
-  let claimed = mbt_compat::ref_new(false)
-  let slop_shifted = mbt_compat::ref_new(false)
+  let start_wx = signals::ref_new(0.0)
+  let start_offset = signals::ref_new(0.0)
+  let claimed = signals::ref_new(false)
+  let slop_shifted = signals::ref_new(false)
   let swipes_on = fn(dx : Double, dy : Double) -> Bool {
     if signals::untracked(self.disabled_) || (self.left_width <= 0.0 && self.right_width <= 0.0) {
       return false

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "view"
 
 // A shortcut as a person reads it, in their system's own words: ⇧⌘K on a Mac's keys, Ctrl+Shift+K on Windows' or
@@ -98,9 +99,9 @@ pub fn format_stroke(stroke : view::Stroke, apple~ : Bool) -> String {
     return caps.join("+")
   }
   let key = caps[caps.length() - 1]
-  let mods = ({ let __mbt_ja = mbt_compat::array_slice_clamp(caps, 0, caps.length() - 1); let __mbt_js = StringBuilder(); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string("") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.to_string() })
+  let mods = ({ let __mbt_ja = collections::array_slice_clamp(caps, 0, caps.length() - 1); let __mbt_js = StringBuilder(); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string("") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.to_string() })
   // (a key of a word's name, Space, kept apart from the glyphs before it)
-  if mods != "" && mbt_compat::utf16_len(key) > 1 {
+  if mods != "" && utf16::len(key) > 1 {
     mods + " " + key
   } else {
     mods + key
@@ -111,5 +112,5 @@ pub fn format_stroke(stroke : view::Stroke, apple~ : Bool) -> String {
 /// Keys one after another (a binding of several strokes: G then I, ⌘K then ←) as a person reads them: each stroke
 /// (`format_stroke`) set apart by a space ("G I", "⌘K ←"; "Ctrl+K ←").
 pub fn format_chord(strokes : Array[view::Stroke], apple~ : Bool) -> String {
-  mbt_compat::arr_map(strokes, fn(s) { format_stroke(s, apple=apple) }).join(" ")
+  collections::arr_map(strokes, fn(s) { format_stroke(s, apple=apple) }).join(" ")
 }

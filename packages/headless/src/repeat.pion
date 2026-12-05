@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -18,7 +17,7 @@ pub fn repeat_hold(v : view::View, step : () -> Unit, delay_ms? : Double, interv
 
   // use reactive Signal for `stopped` so `v.reacts` satisfies INVAR_E008 reactive audit.
   let stopped = signals::signal(false)
-  let cancel : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let clear_timer = fn() {
     (cancel.v)()
     cancel.v = fn() { }
@@ -40,7 +39,7 @@ pub fn repeat_hold(v : view::View, step : () -> Unit, delay_ms? : Double, interv
   v.owns(stop) |> ignore
   stop
 }
-fn __mbt_local_repeat_hold_schedule_1(__mbt_cap_1_cancel : mbt_compat::Ref[() -> Unit], __mbt_cap_1_disabled : () -> Bool, __mbt_cap_1_interval_ms : Double, __mbt_cap_1_step : () -> Unit, __mbt_cap_1_stopped : signals::Signal[Bool], __mbt_cap_1_v : view::View, target_at : Double) -> Unit {
+fn __mbt_local_repeat_hold_schedule_1(__mbt_cap_1_cancel : signals::Ref[() -> Unit], __mbt_cap_1_disabled : () -> Bool, __mbt_cap_1_interval_ms : Double, __mbt_cap_1_step : () -> Unit, __mbt_cap_1_stopped : signals::Signal[Bool], __mbt_cap_1_v : view::View, target_at : Double) -> Unit {
   if __mbt_cap_1_stopped.untracked() || __mbt_cap_1_interval_ms <= 0.0 {
     return
   }

@@ -1,15 +1,16 @@
+import "halt"
+
 // Verify that `hostapi::env` reads real process environment variables during package
 // `init_consts` (before `host::install()` runs) while `Host::noop()` remains a pure no-op.
 // Uses `panic(...)` instead of `debug_assert(...)` so assertions execute under both debug
 // and `--release`.
 
-import "mbt_compat"
 
 let startup_env_captured_path : String = env("PATH")
 let startup_env_captured_unset : String = env("INVAR_HOSTAPI_STARTUP_ENV_UNSET_987654")
 
 test "hostapi_startup_env_available_during_init_consts" {
-  let expected_path = match mbt_compat::mbt_get_env("PATH") {
+  let expected_path = match halt::get_env("PATH") {
     Some(v) => v
     None => ""
   }

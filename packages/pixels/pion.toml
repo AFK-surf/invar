@@ -4,9 +4,10 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+collections = { path = "../collections" }
+utf16 = { path = "../utf16" }
 dmath = { path = "../dmath" }
 zip = { path = "../zip" }
-mbt_compat = { path = "../mbt_compat" }
 
 [dev-dependencies]
 halt = { path = "../halt" }

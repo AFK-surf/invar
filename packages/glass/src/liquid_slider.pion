@@ -1,6 +1,6 @@
+import "collections"
 import "dmath"
 import "headless"
-import "mbt_compat"
 import "paint"
 import "signals"
 import "ui"
@@ -512,7 +512,7 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
         if has_stops {
           let names = match stop_labels {
             Some(f) => f()
-            Option::None => mbt_compat::arr_makei(stops, fn(i) { lbl_fn(value_of_stop(i)) })
+            Option::None => collections::arr_makei(stops, fn(i) { lbl_fn(value_of_stop(i)) })
           }
           for n in names {
             want = dmax(want, label_w(n))
@@ -525,18 +525,18 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
       Option::None => thumb_w_px
     }
   }
-  let on_thumb = mbt_compat::ref_new(false)
-  let did_drag = mbt_compat::ref_new(false)
+  let on_thumb = signals::ref_new(false)
+  let did_drag = signals::ref_new(false)
   // (where the finger went down across the window, and the value it held then: each move puts the value where that
   // point has gone, so held past an end and brought back it comes off the end only as the finger reaches where it
   // stopped, never summed move by move, which would slip under the finger)
-  let from_x = mbt_compat::ref_new(0.0)
-  let from_val = mbt_compat::ref_new(0.0)
+  let from_x = signals::ref_new(0.0)
+  let from_val = signals::ref_new(0.0)
   // (how far the thumb's middle travels end to end, as the finger came down: what a move of it along the track is of
   // the whole)
-  let travel_px = mbt_compat::ref_new(1.0)
-  let raw_drag_val = mbt_compat::ref_new(signals::untracked(value))
-  let felt_stop = mbt_compat::ref_new(stop_index_of(signals::untracked(value)))
+  let travel_px = signals::ref_new(1.0)
+  let raw_drag_val = signals::ref_new(signals::untracked(value))
+  let felt_stop = signals::ref_new(stop_index_of(signals::untracked(value)))
   let live_stop : signals::Signal[Option[Int]] = signals::signal(Option::None)
   let live_val = fn() -> Double {
     if has_stops {

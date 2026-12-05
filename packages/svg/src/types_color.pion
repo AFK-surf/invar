@@ -1,5 +1,5 @@
+import "utf16"
 import "dmath"
-import "mbt_compat"
 
 // svgtypes' colours and transform lists.
 
@@ -132,8 +132,8 @@ fn Stream::parse_color(self : Stream) -> Option[SColor] {
   if self.cur() == 0x23 {
     self.pos += 1
     let h = self.consume_bytes(is_hex_b)
-    let c = fn(i : Int) { mbt_compat::utf16_code_unit_at(h, i).to_int() }
-    match mbt_compat::utf16_len(h) {
+    let c = fn(i : Int) { utf16::code_unit_at(h, i).to_int() }
+    match utf16::len(h) {
       6 => color = SColor::{ red: hex_pair(c(0), c(1)), green: hex_pair(c(2), c(3)), blue: hex_pair(c(4), c(5)), alpha: 255 }
       8 =>
       color = SColor::{
@@ -148,7 +148,7 @@ fn Stream::parse_color(self : Stream) -> Option[SColor] {
     }
     return Some(color)
   }
-  let name = mbt_compat::str_to_lower(self.consume_ascii_ident())
+  let name = utf16::to_lower(self.consume_ascii_ident())
   { let mut __mbt_tval_1 = None; let __mbt_try_0 = fn() -> MbtTryOutcome[Option[SColor], MbtFailure] { __mbt_tval_1 = Some({ if name == "rgb" || name == "rgba" {
     if !self.consume_byte(0x28) {
       return .MbtTryRet(Option::None)
@@ -267,7 +267,7 @@ fn Stream::parse_color(self : Stream) -> Option[SColor] {
 fn Stream::try_consume_none(self : Stream) -> Bool {
   self.skip_spaces()
   let save = self.pos
-  if mbt_compat::str_to_lower(self.consume_ascii_ident()) == "none" {
+  if utf16::to_lower(self.consume_ascii_ident()) == "none" {
     true
   } else {
     self.pos = save

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "ui"
 import "view"
 
@@ -113,7 +113,7 @@ pub struct TextMorph {
 ///|
 /// Total horizontal width spanned by `cells` up to the right edge of its last cell (`0.0` when empty).
 pub fn TextMorph::cells_width(cells : Array[(Double, Double)]) -> Double {
-  match mbt_compat::arr_last(cells) {
+  match collections::arr_last(cells) {
     Some((x, w)) => x + w / 2.0
     Option::None => 0.0
   }

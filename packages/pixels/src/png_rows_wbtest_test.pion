@@ -1,5 +1,5 @@
+import "collections"
 import "halt"
-import "mbt_compat"
 import "zip"
 
 // pixels' PNG written a few rows at a time: what it deflated inflated again (zip) and unfiltered is the
@@ -28,7 +28,7 @@ fn be32(a : Array[Byte], at : Int) -> Int {
 ///|
 /// A PNG's size and its pixels as RGB: its IDATs' bytes inflated, its Adler-32 checked, each row unfiltered.
 fn png_rgb(png : Bytes) -> (Int, Int, Array[Int]) {
-  let a = mbt_compat::bytes_to_array(png)
+  let a = collections::bytes_to_array(png)
   let w = be32(a, 16)
   let h = be32(a, 20)
   let z : Array[Byte] = []
@@ -42,7 +42,7 @@ fn png_rgb(png : Bytes) -> (Int, Int, Array[Int]) {
     }
     at = at + 12 + len
   }
-  let raw = mbt_compat::bytes_to_array(mbt_compat::opt_unwrap(zip::inflate(mbt_compat::bytes_from_array(z), start=2)))
+  let raw = collections::bytes_to_array(collections::opt_unwrap(zip::inflate(collections::bytes_from_array(z), start=2)))
   let mut s1 = 1
   let mut s2 = 0
   for v in raw {

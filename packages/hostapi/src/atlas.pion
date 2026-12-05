@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // Where glyphs go in a host's atlas (glyph, glyph_put): its square plots, each filled a shelf at a time, left to right
 // and top to bottom. Full, the shelf drawn from longest ago that is tall enough is emptied for what comes next and its
@@ -117,7 +118,7 @@ pub fn Atlas::place(self : Atlas, key : Int, w : Int, h : Int, gone : (Int) -> U
     guard self.room(h, gone) is Some(s) else { return Option::None }
     self.opens.push(s)
     if self.opens.length() > atlas_open_most {
-      mbt_compat::arr_remove(self.opens, 0) |> ignore
+      collections::arr_remove(self.opens, 0) |> ignore
     }
     at = s
   }
@@ -151,7 +152,7 @@ fn Atlas::fits(self : Atlas, i : Int, w : Int, h : Int) -> Bool {
 /// longest ago emptied whole. None of what this frame draws from; None where there is none such.
 fn Atlas::room(self : Atlas, h : Int, gone : (Int) -> Unit) -> Option[Int] {
   // room no shelf has taken
-  let first = match mbt_compat::arr_last(self.opens) {
+  let first = match collections::arr_last(self.opens) {
     Some(i) => self.shelves[i].plot
     Option::None => 0
   }
@@ -189,7 +190,7 @@ fn Atlas::room(self : Atlas, h : Int, gone : (Int) -> Unit) -> Option[Int] {
     }
   }
   if best >= 0 {
-    mbt_compat::arr_retain(self.opens, fn(i) { i != best })
+    collections::arr_retain(self.opens, fn(i) { i != best })
     let s = self.shelves[best]
     for k in s.keys {
       gone(k)
@@ -228,7 +229,7 @@ fn Atlas::room(self : Atlas, h : Int, gone : (Int) -> Unit) -> Option[Int] {
   }
   guard at >= 0 else { return Option::None }
   let p = self.plots[at]
-  mbt_compat::arr_retain(self.opens, fn(i) { self.shelves[i].plot != at })
+  collections::arr_retain(self.opens, fn(i) { self.shelves[i].plot != at })
   for i in p.shelves {
     let s = self.shelves[i]
     for k in s.keys {

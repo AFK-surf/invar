@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "ui"
 import "view"
@@ -11,7 +12,7 @@ import "view"
 /// Split `words` into its Unicode scalar values, one per rolling slot.
 pub fn rolling_chars(words : String) -> Array[Char] {
   let out = []
-  { let __mbt_s_8 = words; let __mbt_sn_8 = __mbt_s_8.length(); let mut __mbt_sp_8 = 0; while __mbt_sp_8 < __mbt_sn_8 { let (__mbt_ch_8, __mbt_spn_8) = mbt_compat::str_cursor_step(__mbt_s_8, __mbt_sp_8); __mbt_sp_8 = __mbt_spn_8; let c = __mbt_ch_8;
+  { let __mbt_s_8 = words; let __mbt_sn_8 = __mbt_s_8.length(); let mut __mbt_sp_8 = 0; while __mbt_sp_8 < __mbt_sn_8 { let (__mbt_ch_8, __mbt_spn_8) = utf16::cursor_step(__mbt_s_8, __mbt_sp_8); __mbt_sp_8 = __mbt_spn_8; let c = __mbt_ch_8;
     out.push(c)
   } }
   out
@@ -34,7 +35,7 @@ pub fn rolling_slots_node(parent : view::View, words : () -> String, dir : () ->
     // Key each slot by distance from the right end so prefix insertions/removals preserve right-aligned slot identity.
     v.each(fn() {
       let n = rolling_chars(words()).length()
-      mbt_compat::arr_makei(n, fn(i) { n - 1 - i })
+      collections::arr_makei(n, fn(i) { n - 1 - i })
     }, fn(k) { k }, fn(slot, place) {
       let char_now = fn() {
         let cs = rolling_chars(words())
@@ -57,7 +58,7 @@ fn rolling_slot(s : view::View, char_now : () -> String, dir : () -> Double, sty
   let held = signals::untracked(char_now)
   let shown : signals::Signal[String] = signals::signal(held)
   let gone : signals::Signal[String] = signals::signal("")
-  let way_dir = mbt_compat::ref_new(1.0)
+  let way_dir = signals::ref_new(1.0)
   let roll = NodeWay::new(1.0)
   s.reacts(fn() { (char_now(), dir()) }, at_start=false, fn(now) {
     let (c, d) = now

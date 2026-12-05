@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // A flexbox layout engine following the CSS Flexible Box algorithm with
 // Yoga's defaults and rounding, checked against Yoga's tests (generated
@@ -2473,9 +2474,9 @@ fn one_of_has_drop(node : Node) -> Bool {
 /// - `FitOneOf`: `one_of` row with droppable candidates stepping `idx = 0 -> 1 -> ... -> m` (`m` = left out)
 /// - `FitRow`: nested `fits && !one_of && is_row` container whose width recomputes bottom-up as descendants step/drop
 enum FitItem {
-  FitLeaf(Double, Int, mbt_compat::Ref[Bool])
-  FitOneOf(Double, Double, Double, Double, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
-  FitRow(Double, Double, Double, Double, Double, Double, Int, Array[FitItem], Int, mbt_compat::Ref[Bool])
+  FitLeaf(Double, Int, collections::Cell[Bool])
+  FitOneOf(Double, Double, Double, Double, Array[Node], Array[Double], Array[Int], collections::Cell[Int])
+  FitRow(Double, Double, Double, Double, Double, Double, Int, Array[FitItem], Int, collections::Cell[Bool])
 }
 
 ///|
@@ -2509,7 +2510,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       cands_drop.push(k.style.drop)
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
-    return .FitOneOf(b.pbw(), mar, min_w, b.max_w, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
+    return .FitOneOf(b.pbw(), mar, min_w, b.max_w, cands_node, cands_w, cands_drop, collections::cell(0))
   }
   if cs.fits && !cs.one_of && is_row(cs.direction) && !known(b.w) {
     let parts = flow_children(c)
@@ -2526,7 +2527,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       kids.push(fit_item_build(k, undef, undef, undef))
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
-    return .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, more_idx, kids, cs.drop, mbt_compat::ref_new(true))
+    return .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, more_idx, kids, cs.drop, collections::cell(true))
   }
   let least = if known(b.min_w) { b.min_w } else { 0.0 }
   let w = if cs.drop != 0 || cs.fit_whole() || (cs.shrink == 0.0 && !known(b.w)) {
@@ -2546,7 +2547,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       raw
     }
   }
-  .FitLeaf(w + mar, cs.drop, mbt_compat::ref_new(cs.drop != -1))
+  .FitLeaf(w + mar, cs.drop, collections::cell(cs.drop != -1))
 }
 
 ///|
@@ -2645,7 +2646,7 @@ fn fit_item_width(item : FitItem) -> Double {
 }
 
 ///|
-fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : mbt_compat::Ref[Int], best_act : mbt_compat::Ref[Option[() -> Unit]]) -> Unit {
+fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : collections::Cell[Int], best_act : collections::Cell[Option[() -> Unit]]) -> Unit {
   for j, item in items {
     if j == skip {
       continue
@@ -2732,8 +2733,8 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
     }
     let mut left = 0
     while total > room + 0.01 {
-      let best_drop = mbt_compat::ref_new(0)
-      let best_act : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+      let best_drop = collections::cell(0)
+      let best_act : collections::Cell[Option[() -> Unit]] = collections::cell(Option::None)
       fit_find_best(items, more_idx, best_drop, best_act)
       match best_act.v {
         Some(act) => {
@@ -3177,8 +3178,8 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
   }
   let mut total = line_total()
   while total > room + 0.01 {
-    let best_drop = mbt_compat::ref_new(0)
-    let best_act : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+    let best_drop = collections::cell(0)
+    let best_act : collections::Cell[Option[() -> Unit]] = collections::cell(Option::None)
     fit_find_best(row_items, -1, best_drop, best_act)
     match best_act.v {
       Some(act) => {

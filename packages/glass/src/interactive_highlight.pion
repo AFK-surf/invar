@@ -1,6 +1,5 @@
 import "dmath"
 import "halt"
-import "mbt_compat"
 import "motion"
 import "signals"
 import "view"
@@ -33,7 +32,7 @@ pub struct InteractiveHighlight {
   priv dy : motion::NodeWay
   priv start : signals::Signal[(Double, Double)]
   priv size : signals::Signal[(Double, Double)]
-  priv node : mbt_compat::Ref[Option[view::View]]
+  priv node : signals::Ref[Option[view::View]]
 }
 
 ///|
@@ -45,7 +44,7 @@ pub fn InteractiveHighlight::new() -> InteractiveHighlight {
     dy: motion::NodeWay::new(0.0),
     start: signals::signal((0.0, 0.0)),
     size: signals::signal((0.0, 0.0)),
-    node: mbt_compat::ref_new(Option::None),
+    node: signals::ref_new(Option::None),
   }
 }
 

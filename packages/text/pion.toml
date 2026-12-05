@@ -4,4 +4,5 @@ version = "0.1.0"
 license = "MIT AND Unicode-3.0"
 
 [dependencies]
-mbt_compat = { path = "../mbt_compat" }
+collections = { path = "../collections" }
+utf16 = { path = "../utf16" }

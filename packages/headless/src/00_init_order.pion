@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "signals"
 import "view"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
@@ -111,7 +112,7 @@ let ni_key_page_up : Int = 15
 let ni_key_page_down : Int = 16
 
 // origin: overlay.mbt:63:1:49:61
-let overlay_stacks : mbt_compat::Ref[Array[OverlayStack]] = mbt_compat::ref_new([])
+let overlay_stacks : signals::Ref[Array[OverlayStack]] = signals::ref_new([])
 
 // origin: radio_group.mbt:122:1:28:28
 let group_key_left : Int = 3
@@ -192,7 +193,7 @@ let split_key_home : Int = 8
 let split_key_end : Int = 9
 
 // origin: toaster.mbt:129:1:44:63
-let toasters : mbt_compat::OrderedMap[String, ToasterTimes] = mbt_compat::ordered_map_new()
+let toasters : collections::OrderedMap[String, ToasterTimes] = collections::ordered_map_new()
 
 // origin: tooltip.mbt:31:5:34:34
 pub let tooltip_close : String = "tooltip.close"
@@ -210,7 +211,7 @@ pub let tooltip_skip_ms : Double = 300.0
 pub let tooltip_lifted_ms : Double = 1500.0
 
 // origin: tooltip.mbt:318:1:31:43
-let tip_slot : mbt_compat::Ref[TipSlot] = mbt_compat::ref_new(TipSlot::new())
+let tip_slot : signals::Ref[TipSlot] = signals::ref_new(TipSlot::new())
 
 // origin: typeahead.mbt:8:1:32:32
 let typeahead_key_char : Int = 1000

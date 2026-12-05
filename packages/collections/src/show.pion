@@ -1,0 +1,34 @@
+/// Printable value trait for generic diagnostic formatting helpers.
+pub trait Show {
+  fn to_string(self : Self) -> String
+}
+
+impl Show for Int {
+  fn to_string(self : Int) -> String {
+    self.to_string()
+  }
+}
+
+impl Show for Int64 {
+  fn to_string(self : Int64) -> String {
+    self.to_string()
+  }
+}
+
+impl Show for Double {
+  fn to_string(self : Double) -> String {
+    self.to_string()
+  }
+}
+
+impl Show for Bool {
+  fn to_string(self : Bool) -> String {
+    self.to_string()
+  }
+}
+
+impl Show for String {
+  fn to_string(self : String) -> String {
+    self
+  }
+}

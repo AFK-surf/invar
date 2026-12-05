@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
@@ -17,13 +17,13 @@ let autofill_told : Int = 16
 let autofill_said : signals::Signal[Option[(String, String, String)]] = signals::signal(Option::None)
 
 // origin: browser_login.mbt:22:1:32:44
-let polled : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+let polled : collections::Cell[() -> Unit] = collections::cell(fn() { })
 
 // origin: browser_login.mbt:42:1:59:71
-let outside_waits : mbt_compat::Ref[(Int, Int, () -> Bool) -> Unit] = mbt_compat::ref_new(fn(_, _, f) { f() |> ignore })
+let outside_waits : collections::Cell[(Int, Int, () -> Bool) -> Unit] = collections::cell(fn(_, _, f) { f() |> ignore })
 
 // origin: browser_login.mbt:52:1:49:61
-let outside_lets_go : mbt_compat::Ref[(Int, Int) -> Unit] = mbt_compat::ref_new(fn(_, _) { })
+let outside_lets_go : collections::Cell[(Int, Int) -> Unit] = collections::cell(fn(_, _) { })
 
 // origin: device.mbt:33:5:27:27
 pub let clip_none : Int = 0
@@ -91,7 +91,7 @@ pub let haptic_keyboard_tap : Int = 5
 // origin: host.mbt:744:1:27:39
 // initialize startup host via startup_default_host() (invar_ext.pion) so process getenv
 // is wired by data dependency before any intra-package or downstream init_consts reads hostapi::env.
-let current : mbt_compat::Ref[Host] = mbt_compat::ref_new(startup_default_host())
+let current : collections::Cell[Host] = collections::cell(startup_default_host())
 
 // origin: host.mbt:1165:5:35:35
 pub let words_spaced_here : Int = 0
@@ -145,7 +145,7 @@ let turnable_now : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) 
 pub let view_tex_base : Int = 8388608
 
 // origin: nav.mbt:112:1:39:58
-let nav_said : mbt_compat::Ref[Option[(NavBar, Bool)]] = mbt_compat::ref_new(Option::None)
+let nav_said : collections::Cell[Option[(NavBar, Bool)]] = collections::cell(Option::None)
 
 // origin: passkeys.mbt:88:1:29:29
 let b64url_chars : String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -157,10 +157,10 @@ let op_told : Int = 15
 let op_list_ttl_ms : Double = 300000.0
 
 // origin: passwords.mbt:250:1:40:52
-let op_list_cache_json : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+let op_list_cache_json : collections::Cell[String] = collections::cell("")
 
 // origin: passwords.mbt:254:1:38:50
-let op_list_cache_at : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
+let op_list_cache_at : collections::Cell[Double] = collections::cell(-1.0)
 
 // origin: pointer_lock.mbt:28:5:31:31
 pub let gamepads_most : Int = 4
@@ -256,7 +256,7 @@ pub let term_mode_has_selection : Int = 64
 pub let term_mode_viewport_active : Int = 128
 
 // origin: work_note.mbt:11:1:68:87
-let work_noting : mbt_compat::Ref[Option[(() -> Double, (String, Double) -> Unit)]] = mbt_compat::ref_new(Option::None)
+let work_noting : collections::Cell[Option[(() -> Double, (String, Double) -> Unit)]] = collections::cell(Option::None)
 
 // origin: work_note.mbt:21:1:30:30
 let work_noted_ms : Double = 0.1

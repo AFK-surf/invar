@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
+
 
 // simplecss 0.2 (what usvg reads <style> and `style` with): a CSS 2.1 subset's rule sets sorted by specificity,
 // declarations with !important, and selector matching over an XML document's elements.
@@ -26,12 +28,12 @@ fn AttrOp::matches(self : AttrOp, value : String) -> Bool {
   match self {
     .Exists => true
     .Matches(v) => value == v
-    .Contains(v) => mbt_compat::arr_any(value.split(" "), fn(s) { s == v })
+    .Contains(v) => collections::arr_any(value.split(" "), fn(s) { s == v })
     .StartsWith(v) =>
     if value == v {
       true
     } else if value.starts_with(v) {
-      mbt_compat::utf16_len(value) > mbt_compat::utf16_len(v) && mbt_compat::utf16_code_unit_at(value, mbt_compat::utf16_len(v)).to_int() == 0x2D
+      utf16::len(value) > utf16::len(v) && utf16::code_unit_at(value, utf16::len(v)).to_int() == 0x2D
     } else {
       false
     }
@@ -109,13 +111,13 @@ struct CStream {
 
 ///|
 fn CStream::at_end(self : CStream) -> Bool {
-  self.pos >= mbt_compat::utf16_len(self.text)
+  self.pos >= utf16::len(self.text)
 }
 
 ///|
 fn CStream::cur(self : CStream) -> Int {
-  if self.pos < mbt_compat::utf16_len(self.text) {
-    mbt_compat::utf16_code_unit_at(self.text, self.pos).to_int()
+  if self.pos < utf16::len(self.text) {
+    utf16::code_unit_at(self.text, self.pos).to_int()
   } else {
     -1
   }
@@ -123,8 +125,8 @@ fn CStream::cur(self : CStream) -> Int {
 
 ///|
 fn CStream::next_byte(self : CStream) -> Int {
-  if self.pos + 1 < mbt_compat::utf16_len(self.text) {
-    mbt_compat::utf16_code_unit_at(self.text, self.pos + 1).to_int()
+  if self.pos + 1 < utf16::len(self.text) {
+    utf16::code_unit_at(self.text, self.pos + 1).to_int()
   } else {
     -1
   }
@@ -167,7 +169,7 @@ fn CStream::skip_bytes(self : CStream, f : (Int) -> Bool) -> Unit {
 
 ///|
 fn CStream::slice(self : CStream, a : Int, b : Int) -> String {
-  mbt_compat::str_exact_view(self.text, start=a, end=b)
+  utf16::exact_view(self.text, start=a, end=b)
 }
 
 ///|
@@ -268,7 +270,7 @@ fn parse_style_sheet(rules : Array[CssRule], text : String) -> Array[CssRule] {
       ignore(consume_statement(s, rules))
     }
   }
-  let kept = mbt_compat::arr_filter(rules, fn(r) { !r.declarations.is_empty() })
+  let kept = collections::arr_filter(rules, fn(r) { !r.declarations.is_empty() })
   // (a stable sort by specificity)
   let n = kept.length()
   for i in 1..<n {
@@ -334,7 +336,7 @@ fn consume_rule_set(s : CStream, rules : Array[CssRule]) -> Bool {
     if s.cur() == 0x2C {
       s.pos += 1
     }
-    let (selector, offset) = parse_selector(mbt_compat::str_exact_view(s.text, start=s.pos))
+    let (selector, offset) = parse_selector(utf16::exact_view(s.text, start=s.pos))
     s.pos += offset
     s.skip_spaces()
     match selector {
@@ -437,7 +439,7 @@ fn consume_declaration(s : CStream) -> Option[Declaration] {
       return Option::None
     }
   }
-  let value = mbt_compat::str_trim(s.slice(start, end), chars=" \t\n\r\u{0C}")
+  let value = utf16::trim(s.slice(start, end), chars=" \t\n\r\u{0C}")
   if !s.skip_spaces_and_comments() {
     return Option::None
   }
@@ -447,7 +449,7 @@ fn consume_declaration(s : CStream) -> Option[Declaration] {
     if !s.skip_spaces_and_comments() {
       return Option::None
     }
-    if mbt_compat::str_exact_view(s.text, start=s.pos).starts_with("important") {
+    if utf16::exact_view(s.text, start=s.pos).starts_with("important") {
       s.pos += 9
       important = true
     }
@@ -647,7 +649,7 @@ fn parse_selector(text : String) -> (Option[Selector], Int) {
           }
           let start = s.pos
           s.skip_bytes(fn(c) { c != 0x29 })
-          let lang = mbt_compat::str_trim(s.slice(start, s.pos), chars=" \t\n\r")
+          let lang = utf16::trim(s.slice(start, s.pos), chars=" \t\n\r")
           if !s.consume_byte(0x29) || lang == "" {
             finished = true
             return Some((Option::None, false))

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
@@ -1255,7 +1256,7 @@ let ucd_u8 : FixedArray[Int] = packed_ints((
     // origin: unicode.mbt:213:1:38:38
     // origin-probes: mbt_idx_probe=254:6
     let modified_ccc : FixedArray[Int] = {
-      let t = mbt_compat::fixed_array_makei(256, fn(i) { i })
+      let t = collections::fixed_array_makei(256, fn(i) { i })
       let pairs = [
         (10, 22),
         (11, 15),

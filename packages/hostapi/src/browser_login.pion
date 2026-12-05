@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "utf16"
+
 
 // A sign-in in the browser that comes back to this machine, the way command-line tools sign in (OAuth's loopback
 // redirect, RFC 8252 §7.3), for any app and any service: the host listens on 127.0.0.1 at a port the system picks, the
@@ -96,7 +97,7 @@ pub fn BrowserLogin::back(self : BrowserLogin) -> Option[String] {
   // (the host's own state, come with no event: what reads it as it is built, built each frame while it does)
   call_polled()
   let s = bl_back(self.id)
-  if mbt_compat::utf16_len(s) == 0 {
+  if utf16::len(s) == 0 {
     Option::None
   } else {
     Some(s)

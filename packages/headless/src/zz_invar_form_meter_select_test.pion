@@ -2,7 +2,6 @@
 // `Meter`, `Form` / `Fieldset` / `form_disabled_inherited`, and `Selector[K]`.
 
 import "headless_core"
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -30,10 +29,10 @@ fn fms_key(code : Int, mods~ : Int = 0, at~ : Double = 0.0) -> view::Key {
 
 test "headless/meter: clamping, NaN/Inf/inverted/huge-span bounds, custom text, and Role::Meter ARIA" {
   let v_sig = signals::signal(75.0)
-  let m_ref : mbt_compat::Ref[Option[Meter]] = mbt_compat::ref_new(Option::None)
-  let m_inv_ref : mbt_compat::Ref[Option[Meter]] = mbt_compat::ref_new(Option::None)
-  let m_huge_ref : mbt_compat::Ref[Option[Meter]] = mbt_compat::ref_new(Option::None)
-  let m_custom_ref : mbt_compat::Ref[Option[Meter]] = mbt_compat::ref_new(Option::None)
+  let m_ref : signals::Ref[Option[Meter]] = signals::ref_new(Option::None)
+  let m_inv_ref : signals::Ref[Option[Meter]] = signals::ref_new(Option::None)
+  let m_huge_ref : signals::Ref[Option[Meter]] = signals::ref_new(Option::None)
+  let m_custom_ref : signals::Ref[Option[Meter]] = signals::ref_new(Option::None)
 
   let tree = fms_tree(fn(root : view::View) {
     let _ = meter(
@@ -119,13 +118,13 @@ test "headless/form: registration, remount reg_id safety, cross-field validation
   let show_second = signals::signal(false)
   let form_off = signals::signal(false)
   let fs_off = signals::signal(false)
-  let submitted_count = mbt_compat::ref_new(0)
-  let submitted_email = mbt_compat::ref_new("")
-  let form_ref : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
-  let inner_fs_ref : mbt_compat::Ref[Option[Fieldset]] = mbt_compat::ref_new(Option::None)
-  let inherited_node : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let email_err_reads = mbt_compat::ref_new(0)
-  let pw_err_reads = mbt_compat::ref_new(0)
+  let submitted_count = signals::ref_new(0)
+  let submitted_email = signals::ref_new("")
+  let form_ref : signals::Ref[Option[Form]] = signals::ref_new(Option::None)
+  let inner_fs_ref : signals::Ref[Option[Fieldset]] = signals::ref_new(Option::None)
+  let inherited_node : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let email_err_reads = signals::ref_new(0)
+  let pw_err_reads = signals::ref_new(0)
 
   let tree = fms_tree(fn(root : view::View) {
     let _ = form(
@@ -216,7 +215,7 @@ test "headless/form: registration, remount reg_id safety, cross-field validation
   fms_assert(!f.has_field("remounted"), "unmounting active owner must unregister field")
 
   // 2. Cross-tree owner registration rejected cleanly
-  let other_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let other_root : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let _other_tree = view::Tree::new(fn(r) { other_root.v = Some(r) })
   let foreign_v = match other_root.v { Some(v) => v; Option::None => panic("missing foreign") }
   let bad_reg = f.register_field("foreign", fn() { "x" }, owner=foreign_v)
@@ -267,8 +266,8 @@ test "headless/select: single/multi select, filter-safe selection, O(1) fanout, 
     }
   }
   let composing = signals::signal(false)
-  let sel_ref : mbt_compat::Ref[Option[Selector[String]]] = mbt_compat::ref_new(Option::None)
-  let trig_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let sel_ref : signals::Ref[Option[Selector[String]]] = signals::ref_new(Option::None)
+  let trig_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let open_events : Array[Bool] = []
 
   let tree = fms_tree(fn(root : view::View) {
@@ -344,9 +343,9 @@ test "headless/select: single/multi select, filter-safe selection, O(1) fanout, 
     keys100.push(i)
   }
   let filter_even = signals::signal(false)
-  let multi_ref : mbt_compat::Ref[Option[Selector[Int]]] = mbt_compat::ref_new(Option::None)
-  let sel_wakes = mbt_compat::ref_new(0)
-  let act_wakes = mbt_compat::ref_new(0)
+  let multi_ref : signals::Ref[Option[Selector[Int]]] = signals::ref_new(Option::None)
+  let sel_wakes = signals::ref_new(0)
+  let act_wakes = signals::ref_new(0)
   let t2 = fms_tree(fn(root : view::View) {
     let _ = selector(
       root,
@@ -395,11 +394,11 @@ test "headless/select: controlled open_by/selected_by O(1) sync, Tab non-trappin
   let opts = ["a", "b", "c"]
   let open_sig = signals::signal(false)
   let sel_sig = signals::signal(["b"])
-  let sel_ref : mbt_compat::Ref[Option[Selector[String]]] = mbt_compat::ref_new(Option::None)
-  let trig_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let other_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let opt_b_sel = mbt_compat::ref_new(false)
-  let opt_c_sel = mbt_compat::ref_new(false)
+  let sel_ref : signals::Ref[Option[Selector[String]]] = signals::ref_new(Option::None)
+  let trig_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let other_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let opt_b_sel = signals::ref_new(false)
+  let opt_c_sel = signals::ref_new(false)
   let open_asked : Array[Bool] = []
 
   let tree = fms_tree(fn(root : view::View) {
@@ -469,8 +468,8 @@ test "headless/select: controlled open_by/selected_by O(1) sync, Tab non-trappin
 // ── R2 regression tests: Form single-snapshot / disabled press / error pruning, Meter single-sample, Selector cross-tree & linear multi-select ──
 
 test "Form: re-entrant unregister during get_value or validate_field cannot submit invalid value or leave orphan error" {
-  let form_ref : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
-  let submitted = mbt_compat::ref_new(0)
+  let form_ref : signals::Ref[Option[Form]] = signals::ref_new(Option::None)
+  let submitted = signals::ref_new(0)
   let _tree = fms_tree(fn(root : view::View) {
     let _ = form(root, fn() { "Order" }, fn(_vals) { submitted.v = submitted.v + 1 }, fn(_v, f) {
       form_ref.v = Some(f)
@@ -503,8 +502,8 @@ test "Form: re-entrant unregister during get_value or validate_field cannot subm
 
 test "Form: disabled form blocks child button a11y activation and restores on re-enable" {
   let off_sig = signals::signal(true)
-  let clicks = mbt_compat::ref_new(0)
-  let btn_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let clicks = signals::ref_new(0)
+  let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tree = fms_tree(fn(root : view::View) {
     let _ = form(
       root,
@@ -527,7 +526,7 @@ test "Form: disabled form blocks child button a11y activation and restores on re
 }
 
 test "Form: dynamic field registration and unregistration retain zero error signals" {
-  let form_ref : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let form_ref : signals::Ref[Option[Form]] = signals::ref_new(Option::None)
   let _tree = fms_tree(fn(root : view::View) {
     let _ = form(root, fn() { "Dynamic" }, fn(_vals) { () }, fn(_fv, f) {
       form_ref.v = Some(f)
@@ -543,7 +542,7 @@ test "Form: dynamic field registration and unregistration retain zero error sign
 }
 
 test "Meter: samples value getter exactly once per semantic update" {
-  let samples = mbt_compat::ref_new(0)
+  let samples = signals::ref_new(0)
   let tree = fms_tree(fn(root : view::View) {
     let _ = meter(
       root,
@@ -574,7 +573,7 @@ test "Meter: samples value getter exactly once per semantic update" {
 }
 
 test "Selector: cross-tree option, trigger, and clear_button cannot mutate original selector" {
-  let sel_ref : mbt_compat::Ref[Option[Selector[Int]]] = mbt_compat::ref_new(Option::None)
+  let sel_ref : signals::Ref[Option[Selector[Int]]] = signals::ref_new(Option::None)
   let _t1 = fms_tree(fn(root : view::View) {
     let _ = selector(
       root,
@@ -587,9 +586,9 @@ test "Selector: cross-tree option, trigger, and clear_button cannot mutate origi
     )
   })
   let s = match sel_ref.v { Some(x) => x; Option::None => panic("missing selector") }
-  let opt_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let trig_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let clr_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let opt_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let trig_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let clr_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let _t2 = fms_tree(fn(root : view::View) {
     opt_ref.v = Some(s.option(root, 1, fn() { "Item 1" }, fn(_v, _a, _sel) { () }))
     trig_ref.v = Some(s.trigger(root, fn(_v, _sel) { () }))
@@ -609,7 +608,7 @@ struct FmsCountKey {
   id : Int
 }
 
-let fms_key_cmp_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let fms_key_cmp_count : signals::Ref[Int] = signals::ref_new(0)
 
 impl Eq for FmsCountKey {
   fn equal(a : FmsCountKey, b : FmsCountKey) -> Bool {
@@ -628,7 +627,7 @@ fn fms_multi_choose_cost(n : Int) -> Int {
       chosen.push(k)
     }
   }
-  let sel_ref : mbt_compat::Ref[Option[Selector[FmsCountKey]]] = mbt_compat::ref_new(Option::None)
+  let sel_ref : signals::Ref[Option[Selector[FmsCountKey]]] = signals::ref_new(Option::None)
   let _tree = fms_tree(fn(root : view::View) {
     let _ = selector(
       root,
@@ -663,7 +662,7 @@ test "Selector: multi-select single toggle scales linearly rather than quadratic
 // ── R3 regression tests: cross-validator unregister/remount reg_id checks + controlled multi-select O(N) scaling ──
 
 test "Form: later validator unregistering or replacing earlier field never leaves orphan or stale error" {
-  let form_ref : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let form_ref : signals::Ref[Option[Form]] = signals::ref_new(Option::None)
   let _tree = fms_tree(fn(root : view::View) {
     let _ = form(root, fn() { "Cascade" }, fn(_vals) { () }, fn(_fv, f) {
       form_ref.v = Some(f)
@@ -679,7 +678,7 @@ test "Form: later validator unregistering or replacing earlier field never leave
   fms_assert(!f.has_field("a") && !f.has_errors(), "a unregistered by later validator must not retain error")
 
   // Form-level validator replacing field c with a fresh registration must not leak old snapshot error onto new reg
-  let form_ref2 : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let form_ref2 : signals::Ref[Option[Form]] = signals::ref_new(Option::None)
   let _tree2 = fms_tree(fn(root : view::View) {
     let _ = form(
       root,
@@ -718,7 +717,7 @@ fn fms_controlled_multi_choose_cost(n : Int) -> Int {
     }
   }
   let sel_sig = signals::signal(chosen)
-  let sel_ref : mbt_compat::Ref[Option[Selector[FmsCountKey]]] = mbt_compat::ref_new(Option::None)
+  let sel_ref : signals::Ref[Option[Selector[FmsCountKey]]] = signals::ref_new(Option::None)
   let tree = fms_tree(fn(root : view::View) {
     let _ = selector(
       root,

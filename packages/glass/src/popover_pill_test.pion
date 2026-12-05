@@ -1,3 +1,5 @@
+import "collections"
+
 fn popover_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
     halt::saying(msg)
@@ -32,7 +34,7 @@ test "liquid_pill_group_node(popover=true) emits popover-density glass (blur=14,
       dark=dark,
     )
     t.draw()
-    let insts = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 22 && a[5] == 6.0 })
+    let insts = collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 22 && a[5] == 6.0 })
     popover_assert(insts.length() == 1, "expected 1 liquid glass instance")
     let g = insts[0]
     let alpha_byte = (g[11] * 255.0).round().to_int64()

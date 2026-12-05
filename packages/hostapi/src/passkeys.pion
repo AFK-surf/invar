@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
+
 
 // This device's passkeys, for an app that signs a sign-in it does not make itself (for example: a page of a station's
 // browser seen and driven from the app asks for one): the platform's authenticator asked
@@ -42,7 +44,7 @@ pub fn passkeys() -> Bool {
 pub fn passkey_get(rp_id : String, client_data : String, allow : Array[String], user_verification : String) -> Option[PasskeyRun] {
   // (to the host: the relying party, the client data, the verification, the ids in hex joined by commas, each ended
   // by a unit separator, U+001F)
-  let ids = mbt_compat::arr_filter(mbt_compat::arr_map(allow, hex_of_b64url), fn(h) { h != "" }).join(",")
+  let ids = collections::arr_filter(collections::arr_map(allow, hex_of_b64url), fn(h) { h != "" }).join(",")
   let id = wa_get("\{rp_id}\u{1f}\{client_data}\u{1f}\{user_verification}\u{1f}\{ids}\u{1f}")
   if id <= 0 {
     Option::None
@@ -61,9 +63,9 @@ pub fn PasskeyRun::done(self : PasskeyRun) -> Option[PasskeyDone] {
   }
   // (from the host: its code, the credential, the authenticator data, the signature, the user handle (hex), and why
   // it failed, then the client data it made where it made its own, each ended by a unit separator)
-  let parts = mbt_compat::arr_map(s.split("\u{1f}"), fn(p) { p })
-  let part = fn(i : Int) { mbt_compat::arr_get(parts, i).unwrap_or("") }
-  let code = match mbt_compat::str_try_parse_int(({ let __mbt_sl_6 = part(0); mbt_compat::utf16_slice(__mbt_sl_6, 0, mbt_compat::utf16_len(__mbt_sl_6)) })) { Ok(v) => v, Err(_) => -1 }
+  let parts = collections::arr_map(s.split("\u{1f}"), fn(p) { p })
+  let part = fn(i : Int) { collections::arr_get(parts, i).unwrap_or("") }
+  let code = match utf16::parse_int(({ let __mbt_sl_6 = part(0); utf16::slice(__mbt_sl_6, 0, utf16::len(__mbt_sl_6)) })) { Ok(v) => v, Err(_) => -1 }
   Some(PasskeyDone::{
     code: code,
     credential: b64url_of_hex(part(1)),
@@ -99,7 +101,7 @@ pub fn b64url_of_hex(hex : String) -> String {
       -1
     }
   }
-  let cs = mbt_compat::str_scalars(hex)
+  let cs = utf16::scalars(hex)
   if cs.length() % 2 != 0 {
     return ""
   }
@@ -112,7 +114,7 @@ pub fn b64url_of_hex(hex : String) -> String {
     bytes.push(hi * 16 + lo)
   }
   let out = StringBuilder()
-  let alphabet = mbt_compat::str_scalars(b64url_chars)
+  let alphabet = utf16::scalars(b64url_chars)
   for let mut i = 0; i < bytes.length(); i = i + 3 {
     let n = bytes.length() - i
     let b0 = bytes[i]
@@ -133,15 +135,15 @@ pub fn b64url_of_hex(hex : String) -> String {
 ///|
 /// Base64url (padded or not) as hex, lower case; "" for what is not base64url.
 pub fn hex_of_b64url(s : String) -> String {
-  let alphabet = mbt_compat::str_scalars(b64url_chars)
+  let alphabet = utf16::scalars(b64url_chars)
   let bits = StringBuilder()
   let mut acc = 0
   let mut held = 0
-  { let __mbt_s_143 = s; let __mbt_sn_143 = __mbt_s_143.length(); let mut __mbt_sp_143 = 0; while __mbt_sp_143 < __mbt_sn_143 { let (__mbt_ch_143, __mbt_spn_143) = mbt_compat::str_cursor_step(__mbt_s_143, __mbt_sp_143); __mbt_sp_143 = __mbt_spn_143; let c = __mbt_ch_143;
+  { let __mbt_s_143 = s; let __mbt_sn_143 = __mbt_s_143.length(); let mut __mbt_sp_143 = 0; while __mbt_sp_143 < __mbt_sn_143 { let (__mbt_ch_143, __mbt_spn_143) = utf16::cursor_step(__mbt_s_143, __mbt_sp_143); __mbt_sp_143 = __mbt_spn_143; let c = __mbt_ch_143;
     if c == '=' {
       continue
     }
-    let v = match mbt_compat::arr_search(alphabet, c) {
+    let v = match collections::arr_search(alphabet, c) {
       Option::Some(v) => v
       Option::None => return ""
     }
@@ -150,8 +152,8 @@ pub fn hex_of_b64url(s : String) -> String {
     if held >= 8 {
       held = held - 8
       let b = (acc >> held) & 0xFF
-      bits.write_char(mbt_compat::str_scalars("0123456789abcdef")[b >> 4])
-      bits.write_char(mbt_compat::str_scalars("0123456789abcdef")[b & 15])
+      bits.write_char(utf16::scalars("0123456789abcdef")[b >> 4])
+      bits.write_char(utf16::scalars("0123456789abcdef")[b & 15])
     }
   } }
   bits.to_string()

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "ui"
 
@@ -6,10 +6,10 @@ import "ui"
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
 // origin: anim.mbt:86:1:48:67
-let laid_ways : mbt_compat::Ref[Option[Array[(Anim, AnimWay)]]] = mbt_compat::ref_new(Option::None)
+let laid_ways : signals::Ref[Option[Array[(Anim, AnimWay)]]] = signals::ref_new(Option::None)
 
 // origin: anim.mbt:497:1:30:49
-let anims : mbt_compat::OrderedMap[Int, Anim] = mbt_compat::ordered_map_new()
+let anims : collections::OrderedMap[Int, Anim] = collections::ordered_map_new()
 
 // origin: anim.mbt:502:1:33:33
 let anims_moving : Array[Int] = []
@@ -79,35 +79,35 @@ let mo : MotionState = MotionState::{
   entries: [],
   laid: false,
   at: [],
-  recs: mbt_compat::ordered_map_new(),
+  recs: collections::ordered_map_new(),
   dead: [],
-  lists: mbt_compat::ordered_map_new(),
+  lists: collections::ordered_map_new(),
   ghosts: [],
 }
 
 // origin: layer.mbt:403:1:29:41
-let installed : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let installed : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: layer.mbt:481:1:29:41
-let motion_log : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+let motion_log : signals::Ref[Int] = signals::ref_new(-1)
 
 // origin: layer.mbt:882:1:35:47
-let measures_laid_in : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+let measures_laid_in : signals::Ref[Int] = signals::ref_new(-1)
 
 // origin: layer.mbt:1292:5:28:28
 pub let lift_ms : Double = 480.0
 
 // origin: layer.mbt:1494:1:41:60
-let reveal_heights : mbt_compat::OrderedMap[Int, Double] = mbt_compat::ordered_map_new()
+let reveal_heights : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
 
 // origin: layer.mbt:1634:1:78:104
-let together : mbt_compat::OrderedMap[String, (Double, Array[(Anim, Double, Spec, Option[Double])])] = mbt_compat::ordered_map_new()
+let together : collections::OrderedMap[String, (Double, Array[(Anim, Double, Spec, Option[Double])])] = collections::ordered_map_new()
 
 // origin: layer.mbt:1640:1:38:57
-let cause_at : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+let cause_at : collections::OrderedMap[String, Double] = collections::ordered_map_new()
 
 // origin: layer.mbt:1647:1:47:66
-let foot_moved : mbt_compat::OrderedMap[String, (Int, Double)] = mbt_compat::ordered_map_new()
+let foot_moved : collections::OrderedMap[String, (Int, Double)] = collections::ordered_map_new()
 
 // origin: layer.mbt:1691:1:31:31
 let reshape_moving : Double = 0.05
@@ -122,25 +122,25 @@ let part_moving : Double = 30.0
 let room_soft : Double = ui::cut_soft_most
 
 // origin: layer.mbt:2551:1:51:70
-let measure_at : mbt_compat::OrderedMap[Int, signals::Signal[Int]] = mbt_compat::ordered_map_new()
+let measure_at : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
 
 // origin: layer.mbt:2558:1:53:72
-let measure_size : mbt_compat::OrderedMap[Int, signals::Signal[Int]] = mbt_compat::ordered_map_new()
+let measure_size : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
 
 // origin: layer.mbt:2563:1:53:72
-let measure_tall : mbt_compat::OrderedMap[Int, signals::Signal[Int]] = mbt_compat::ordered_map_new()
+let measure_tall : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
 
 // origin: layer.mbt:2568:1:54:73
-let measure_radii : mbt_compat::OrderedMap[Int, signals::Signal[Int]] = mbt_compat::ordered_map_new()
+let measure_radii : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
 
 // origin: layer.mbt:2614:1:82:120
-let measures_held : mbt_compat::Ref[Option[Array[(mbt_compat::OrderedMap[Int, signals::Signal[Int]], Int, String)]]] = mbt_compat::ref_new(Option::None)
+let measures_held : signals::Ref[Option[Array[(collections::OrderedMap[Int, signals::Signal[Int]], Int, String)]]] = signals::ref_new(Option::None)
 
 // origin: layer.mbt:2670:1:40:59
-let measure_names : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
+let measure_names : collections::OrderedMap[Int, String] = collections::ordered_map_new()
 
 // origin: layer.mbt:2675:1:39:58
-let measure_told : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let measure_told : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 // origin: liquid_bond.mbt:27:5:38:38
 pub let liquid_merge_spring : Spec = spring(ratio=0.78, stiffness=520.0, threshold=0.01)
@@ -278,7 +278,7 @@ pub let zoom_fling_ms : Double = 325.0
 let press_in : Spec = Spec::Tween(70.0, .Out, 0.0)
 
 // origin: ripple.mbt:37:1:41:60
-let ripples : mbt_compat::OrderedMap[Int, Array[Ripple]] = mbt_compat::ordered_map_new()
+let ripples : collections::OrderedMap[Int, Array[Ripple]] = collections::ordered_map_new()
 
 // origin: ripple.mbt:41:5:36:36
 pub let ripple_enter_ms : Double = 200.0
@@ -290,7 +290,7 @@ pub let ripple_exit_ms : Double = 150.0
 pub let ripple_tap_ms : Double = ripple_enter_ms + ripple_exit_ms
 
 // origin: ripple.mbt:64:1:48:67
-let pointer_presses : mbt_compat::OrderedMap[Int, PointerPress] = mbt_compat::ordered_map_new()
+let pointer_presses : collections::OrderedMap[Int, PointerPress] = collections::ordered_map_new()
 
 // origin: ripple.mbt:68:5:37:37
 pub let pointer_enter_ms : Double = 70.0
@@ -377,7 +377,7 @@ pub let glyph_rise_px : Double = 6.0
 pub let glyph_change_in_ms : Double = glyph_line_ms + glyph_reveal_ms * 1.2
 
 // origin: way.mbt:202:1:34:46
-let ways_said_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let ways_said_count : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: zoom.mbt:563:5:36:36
 pub let zoom_pull_least : Double = 0.6

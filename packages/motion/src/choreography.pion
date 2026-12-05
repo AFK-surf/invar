@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "ui"
 import "view"
@@ -27,7 +27,7 @@ pub struct Choreography {
 ///|
 /// Create a choreography at rest (all tracks at 0.0).
 pub fn Choreography::new(tracks : Array[TrackSpec]) -> Choreography {
-  let ways = mbt_compat::arr_map(tracks, fn(_) { Way::new(0.0) })
+  let ways = collections::arr_map(tracks, fn(_) { Way::new(0.0) })
   Choreography::{ specs: tracks.copy(), ways: ways, ended: signals::signal(0), due: [] }
 }
 
@@ -93,7 +93,7 @@ pub fn Choreography::arm(self : Choreography, n : view::View) -> Unit {
   // Replace any prior arm on this same node without disturbing other armed nodes.
   for let mut i = self.due.length() - 1; i >= 0; i = i - 1 {
     if self.due[i].0 == id {
-      let (_, cancel) = mbt_compat::arr_remove(self.due, i)
+      let (_, cancel) = collections::arr_remove(self.due, i)
       cancel()
     }
   }
@@ -102,11 +102,11 @@ pub fn Choreography::arm(self : Choreography, n : view::View) -> Unit {
   let remove_entry = fn() {
     for let mut i = self.due.length() - 1; i >= 0; i = i - 1 {
       if self.due[i].0 == id {
-        mbt_compat::arr_remove(self.due, i) |> ignore
+        collections::arr_remove(self.due, i) |> ignore
       }
     }
   }
-  let unkeep : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let unkeep : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
   let drop_unkeep = fn() {
     match unkeep.v {
       Some(f) => {

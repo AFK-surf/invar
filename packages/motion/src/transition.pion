@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // Motion's transitions for animate and Anim (Motion's `transition` and its `type`): spring (by physics, or by duration
 // or visual duration and bounce), tween (two keyframes eased), keyframes (through values at times), inertia (a decay
@@ -29,7 +30,7 @@ pub impl Eq for Transition {
       self.delay == other.delay &&
       nums == others &&
       fns.length() == other_fns.length() &&
-      mbt_compat::arr_iter(fns).zip(mbt_compat::arr_iter(other_fns)).all(fn(p) { physical_equal(p.0, p.1) })
+      collections::arr_iter(fns).zip(collections::arr_iter(other_fns)).all(fn(p) { physical_equal(p.0, p.1) })
       _ => physical_equal(self, other)
     }
   }
@@ -129,8 +130,8 @@ pub fn keyframes_to(values : Array[Double], duration? : Double, times? : Array[D
 
   // (its own copies, what it goes through and what it is said by the same: the caller's arrays changed after are not it)
   let values = values.copy()
-  let times = mbt_compat::opt_map(times, fn(ts) { ts.copy() })
-  let eases = mbt_compat::opt_map(eases, fn(es) { es.copy() })
+  let times = collections::opt_map(times, fn(ts) { ts.copy() })
+  let eases = collections::opt_map(eases, fn(es) { es.copy() })
   let nums = [values.length().to_double()]
   nums.extend(values)
   nums.push(duration)

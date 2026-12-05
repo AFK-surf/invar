@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -57,13 +56,13 @@ pub struct Submenu {
   priv close_delay_ms : Double
   priv corridor_ms : Double
   priv rtl : Bool
-  priv waiting : mbt_compat::Ref[() -> Unit]
+  priv waiting : signals::Ref[() -> Unit]
   priv opener : signals::Signal[Option[view::View]]
   priv shown : signals::Signal[Option[view::View]]
-  priv inner : mbt_compat::Ref[Option[Menu]]
-  priv enter : mbt_compat::Ref[Bool]
-  priv last_on_opener : mbt_compat::Ref[Option[(Double, Double)]]
-  priv by_hand : mbt_compat::Ref[Bool]
+  priv inner : signals::Ref[Option[Menu]]
+  priv enter : signals::Ref[Bool]
+  priv last_on_opener : signals::Ref[Option[(Double, Double)]]
+  priv by_hand : signals::Ref[Bool]
 }
 
 ///|
@@ -84,14 +83,14 @@ pub fn Submenu::new(open : () -> Bool, set_open : (Bool) -> Unit, open_delay_ms?
     close_delay_ms: close_delay_ms,
     corridor_ms: corridor_ms,
     rtl: rtl,
-    waiting: mbt_compat::ref_new(fn() { }),
+    waiting: signals::ref_new(fn() { }),
     // (nodes, kept by their ids: a node is no value to compare)
     opener: signals::signal_by(Option::None, same=same_node),
     shown: signals::signal_by(Option::None, same=same_node),
-    inner: mbt_compat::ref_new(Option::None),
-    enter: mbt_compat::ref_new(false),
-    last_on_opener: mbt_compat::ref_new(Option::None),
-    by_hand: mbt_compat::ref_new(false),
+    inner: signals::ref_new(Option::None),
+    enter: signals::ref_new(false),
+    last_on_opener: signals::ref_new(Option::None),
+    by_hand: signals::ref_new(false),
   }
 }
 

@@ -53,8 +53,8 @@ pub struct NodeId {
 }
 impl mbt_compat::MbtHash for NodeId {
   fn hash_combine(self : NodeId, hasher : mbt_compat::MbtHasher) -> Unit {
-    self.at.hash_combine(hasher)
-    self.gen.hash_combine(hasher)
+    hasher.combine_int(self.at)
+    hasher.combine_int(self.gen)
   }
 }
 

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // svgtypes' font families and the `font` shorthand.
 
@@ -78,7 +79,7 @@ fn Stream::parse_font_families(self : Stream) -> Option[Array[FontFamily]] {
       }
     }
   }
-  Some(mbt_compat::arr_filter(families, fn(f) {
+  Some(collections::arr_filter(families, fn(f) {
     match f {
       FontFamily::FNamed(s) => s != ""
       _ => true

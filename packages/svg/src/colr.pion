@@ -1,5 +1,5 @@
+import "utf16"
 import "font"
-import "mbt_compat"
 import "skia"
 
 // usvg's COLR glyphs: a color glyph's paint written out as a small SVG document (paths of the
@@ -254,7 +254,7 @@ fn GlyphPainter::outline_glyph(self : GlyphPainter, glyph : Int) -> Option[skia:
         }
       }
       let s = sb.to_string()
-      self.path = if mbt_compat::utf16_len(s) > 0 { mbt_compat::str_exact_view(s, end=mbt_compat::utf16_len(s) - 1) } else { s }
+      self.path = if utf16::len(s) > 0 { utf16::exact_view(s, end=utf16::len(s) - 1) } else { s }
       if min_x <= max_x && min_y <= max_y {
         bounds = skia::Rect::from_ltrb(min_x, min_y, max_x, max_y)
       }

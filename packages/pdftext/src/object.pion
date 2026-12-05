@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // A PDF's objects, read from its bytes for the words on its pages (page.mbt). The file comes from elsewhere: every read
 // is bounded, what is damaged reads as nothing, and nothing here aborts. Objects are found by walking the file, so a
@@ -12,9 +13,9 @@ enum Obj {
   Str(Bytes)
   Name(String)
   List(Array[Obj])
-  Dict(mbt_compat::OrderedMap[String, Obj])
+  Dict(collections::OrderedMap[String, Obj])
   Link(Int)
-  Stream(mbt_compat::OrderedMap[String, Obj], Int, Int)
+  Stream(collections::OrderedMap[String, Obj], Int, Int)
   Op(String)
 }
 
@@ -190,7 +191,7 @@ fn Lex::literal(self : Lex) -> Obj {
       out.push(c.to_byte())
     }
   }
-  .Str(mbt_compat::bytes_from_array(out))
+  .Str(collections::bytes_from_array(out))
 }
 
 ///|
@@ -217,7 +218,7 @@ fn Lex::hex(self : Lex) -> Obj {
   if high >= 0 {
     out.push((high * 16).to_byte())
   }
-  .Str(mbt_compat::bytes_from_array(out))
+  .Str(collections::bytes_from_array(out))
 }
 
 ///|
@@ -328,7 +329,7 @@ fn Lex::next(self : Lex, depth? : Int) -> Option[Obj] {
     60 =>
     if self.peek_at(1) == 60 {
       self.i += 2
-      let d : mbt_compat::OrderedMap[String, Obj] = mbt_compat::ordered_map_new()
+      let d : collections::OrderedMap[String, Obj] = collections::ordered_map_new()
       while true {
         match self.next(depth=depth + 1) {
           Option::None => break
@@ -376,8 +377,8 @@ fn Lex::next(self : Lex, depth? : Int) -> Option[Obj] {
 /// A PDF's objects.
 struct Objects {
   b : Bytes
-  at : mbt_compat::OrderedMap[Int, Int]
-  read : mbt_compat::OrderedMap[Int, Obj]
+  at : collections::OrderedMap[Int, Int]
+  read : collections::OrderedMap[Int, Obj]
   mut root : Obj
   mut encrypted : Bool
   mut decoded : Int
@@ -385,11 +386,11 @@ struct Objects {
 
 ///|
 fn matches(b : Bytes, i : Int, word : String) -> Bool {
-  if i < 0 || i + mbt_compat::utf16_len(word) > b.length() {
+  if i < 0 || i + utf16::len(word) > b.length() {
     return false
   }
-  for k in 0..<mbt_compat::utf16_len(word) {
-    if b[i + k].to_int() != mbt_compat::utf16_code_unit_at(word, k).to_int() {
+  for k in 0..<utf16::len(word) {
+    if b[i + k].to_int() != utf16::code_unit_at(word, k).to_int() {
       return false
     }
   }
@@ -399,8 +400,8 @@ fn matches(b : Bytes, i : Int, word : String) -> Bool {
 ///|
 /// Where `word` next is from `i`, -1 if nowhere before `to`.
 fn find(b : Bytes, word : String, i : Int, to : Int) -> Int {
-  let first = mbt_compat::utf16_code_unit_at(word, 0).to_int()
-  let last = imin(to, b.length()) - mbt_compat::utf16_len(word)
+  let first = utf16::code_unit_at(word, 0).to_int()
+  let last = imin(to, b.length()) - utf16::len(word)
   let mut k = imax(i, 0)
   while k <= last {
     if b[k].to_int() == first && matches(b, k, word) {
@@ -495,7 +496,7 @@ fn Objects::scan(b : Bytes) -> Option[Objects] {
   if b.length() > MOST_FILE || find(b, "%PDF-", 0, imin(1024, b.length())) < 0 {
     return Option::None
   }
-  let o : Objects = Objects::{ b: b, at: mbt_compat::ordered_map_new(), read: mbt_compat::ordered_map_new(), root: Obj::Null, encrypted: false, decoded: 0 }
+  let o : Objects = Objects::{ b: b, at: collections::ordered_map_new(), read: collections::ordered_map_new(), root: Obj::Null, encrypted: false, decoded: 0 }
   let stms : Array[Int] = []
   let mut catalog = -1
   let mut i = 0
@@ -568,7 +569,7 @@ fn Objects::scan(b : Bytes) -> Option[Objects] {
 }
 
 ///|
-fn Objects::trailer(self : Objects, d : mbt_compat::OrderedMap[String, Obj]) -> Unit {
+fn Objects::trailer(self : Objects, d : collections::OrderedMap[String, Obj]) -> Unit {
   match d.get("Root") {
     Option::Some(r) if (match r { Link(_) => true, _ => false }) => self.root = r
     _ => ()
@@ -652,7 +653,7 @@ fn Objects::of(self : Objects, v : Option[Obj]) -> Obj {
 }
 
 ///|
-fn Objects::dict(self : Objects, v : Option[Obj]) -> Option[mbt_compat::OrderedMap[String, Obj]] {
+fn Objects::dict(self : Objects, v : Option[Obj]) -> Option[collections::OrderedMap[String, Obj]] {
   match self.of(v) {
     .Dict(d) | .Stream(d, _, _) => Some(d)
     _ => Option::None
@@ -687,7 +688,7 @@ fn Objects::name_of(self : Objects, v : Option[Obj]) -> String {
 /// Numbers of array `v`, each resolved.
 fn Objects::nums(self : Objects, v : Option[Obj]) -> Array[Double] {
   match self.of(v) {
-    .List(a) => mbt_compat::arr_map(a, fn(x) { self.num(Some(x), 0.0) })
+    .List(a) => collections::arr_map(a, fn(x) { self.num(Some(x), 0.0) })
     _ => []
   }
 }
@@ -698,11 +699,11 @@ fn Objects::stream_bytes(self : Objects, s : Obj) -> Option[Bytes] {
   guard s is .Stream(d, from, to) else { return Option::None }
   let filters : Array[String] = match self.of(d.get("Filter")) {
     .Name(f) => [f]
-    .List(a) => mbt_compat::arr_map(a, fn(x) { self.name_of(Some(x)) })
+    .List(a) => collections::arr_map(a, fn(x) { self.name_of(Some(x)) })
     _ => []
   }
   let parms : Array[Obj] = match self.of(d.get("DecodeParms")) {
-    .List(a) => mbt_compat::arr_map(a, fn(x) { self.get(x) })
+    .List(a) => collections::arr_map(a, fn(x) { self.get(x) })
     p if (match p { .Dict(_) => true, _ => false }) => [p]
     _ => []
   }
@@ -747,5 +748,5 @@ fn slice(b : Bytes, from : Int, to : Int) -> Bytes {
   if e <= a {
     return "".to_bytes()
   }
-  mbt_compat::bytes_makei(e - a, fn(i) { b[a + i] })
+  collections::bytes_makei(e - a, fn(i) { b[a + i] })
 }

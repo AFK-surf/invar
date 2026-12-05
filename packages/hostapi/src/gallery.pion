@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "utf16"
+
 
 // The device's gallery, for a picker's recent photos and videos (a mobile app's attachment picker
 // RecentPhotos): how much of it the app may read (Android: READ_MEDIA_IMAGES and READ_MEDIA_VIDEO, or on Android 14 and
@@ -131,7 +132,7 @@ fn ga_int(s : String) -> Int64 {
   let mut neg = false
   let mut any = false
   let mut first = true
-  { let __mbt_s_115 = s; let __mbt_sn_115 = __mbt_s_115.length(); let mut __mbt_sp_115 = 0; while __mbt_sp_115 < __mbt_sn_115 { let (__mbt_ch_115, __mbt_spn_115) = mbt_compat::str_cursor_step(__mbt_s_115, __mbt_sp_115); __mbt_sp_115 = __mbt_spn_115; let ch = __mbt_ch_115;
+  { let __mbt_s_115 = s; let __mbt_sn_115 = __mbt_s_115.length(); let mut __mbt_sp_115 = 0; while __mbt_sp_115 < __mbt_sn_115 { let (__mbt_ch_115, __mbt_spn_115) = utf16::cursor_step(__mbt_s_115, __mbt_sp_115); __mbt_sp_115 = __mbt_spn_115; let ch = __mbt_ch_115;
     if first && ch == '-' {
       neg = true
     } else if ch >= '0' && ch <= '9' {

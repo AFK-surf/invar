@@ -1,3 +1,5 @@
+import "collections"
+
 // DerivedSignal, Optimistic, first_told, Keyed, KeyedList.
 
 pub fn first_told_with(by : (() -> Unit) -> Unit) -> Unit {
@@ -586,7 +588,7 @@ pub fn KeyedList::move_before[K : Eq, V](
 pub fn KeyedList::reset[K : Eq, V](
   self : KeyedList[K, V],
   keys : Array[K],
-  vals : mbt_compat::OrderedMap[K, V],
+  vals : collections::OrderedMap[K, V],
 ) -> Unit {
   let next_keys : Array[K] = []
   let seen : Map[K, Bool] = Map::new()
