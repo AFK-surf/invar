@@ -257,17 +257,18 @@ fn view_skip_spoil() -> Unit {
 }
 
 ///|
-/// Called by the walk at a slot and generation (what no longer holds it closed by now): whether all it holds, it with it, may be
+/// Called by the walk at a node ID (what no longer holds it closed by now): whether all it holds, it with it, may be
 /// passed over (drawn at (x, y) as big as `s`, its measure kept and standing, wholly past the clip `k` and its prefetch
 /// margin). Passed over, its extent is taken into what holds it being measured.
-fn view_skip_try_at(tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, s : Double, k : Int) -> Bool {
+fn view_skip_try_at(tree : view::Tree, id : view::NodeId, x : Double, y : Double, s : Double, k : Int) -> Bool {
+  let at = id.at
   let kept = view_skip_now.v
-  if k < 0 || at < 0 || at >= kept.gen.length() || kept.gen[at] != gen {
+  if k < 0 || at < 0 || at >= kept.gen.length() || kept.gen[at] != id.gen {
     return false
   }
   let kb = at * 5
   let box = kept.box
-  if box[kb + 4] != s || tree.drawn_rev(view::NodeId::{ at, gen }) > kept.rev[at] {
+  if box[kb + 4] != s || tree.drawn_rev(id) > kept.rev[at] {
     return false
   }
   let x0 = x + box[kb]

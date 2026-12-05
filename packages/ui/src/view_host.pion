@@ -2309,7 +2309,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           return false
         }
         let k = clip_top()
-        if view_skip_try_at(tree, at, gen, x, y, s, k) {
+        if view_skip_try_at(tree, id, x, y, s, k) {
           return true
         }
         // A plain leaf beyond the prefetch margin would emit nothing. Check
@@ -2463,7 +2463,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       (rare_open.v & skip_block) == 0 &&
       lens_open.is_empty() &&
       !(has_scrolled && view_skip_holds_scrolled(tree, cid, scrolled)) &&
-      view_skip_try_at(tree, cat, cid.gen, x, y, s, sk) {
+      view_skip_try_at(tree, cid, x, y, s, sk) {
         return true
       }
       view_skip_enter(tree, c, x, y, s, pflags, sk, has_tree_scrims, node_unsteady)
