@@ -143,10 +143,25 @@ pub fn Context::try_get[T](self : Context[T], v : view::View) -> Option[T] {
   }
   let tid = v.tree_id()
   let slots = self.by_tree.get(tid)
-  if slots is None && !v.has_context_origins() {
+  let has_portals = v.has_context_origins()
+  if slots is None && !has_portals {
     return None
   }
   let mut cur : Option[view::View] = Some(v)
+  if !has_portals {
+    let s = match slots {
+      Some(m) => m
+      None => return None
+    }
+    while cur is Some(node) {
+      match s.get(node.id()) {
+        Some(slot) => return Some(slot.memo.get())
+        None => cur = node.parent()
+      }
+    }
+    return None
+  }
+  let mut crossed_portal = false
   while cur is Some(node) {
     match slots {
       Some(s) =>
@@ -156,7 +171,11 @@ pub fn Context::try_get[T](self : Context[T], v : view::View) -> Option[T] {
       }
       None => ()
     }
-    cur = node.context_parent()
+    let (next, jumped) = node.context_parent_step(track_physical=crossed_portal)
+    if jumped {
+      crossed_portal = true
+    }
+    cur = next
   }
   None
 }

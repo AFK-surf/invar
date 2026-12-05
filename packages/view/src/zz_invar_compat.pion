@@ -861,24 +861,33 @@ pub fn View::clear_context_origin(self : View) -> Unit {
   }
 }
 
-/// Logical parent for `ui::Context[T]` resolution: follows `View::inherit_context_from` (reactive when linked)
-/// when the linked anchor is still alive, otherwise tracks physical parent changes (`View::park`/`View::take_in`)
-/// for active reactive observers and returns `View::parent()`.
-pub fn View::context_parent(self : View) -> Option[View] {
-  guard self.alive() else { return Option::None }
+/// Single context-walk step: returns `(parent_view, crossed_portal_origin)`.
+/// Only subscribes to physical-parent revisions (`View::park`/`View::take_in`) when `track_physical` is true,
+/// keeping normal non-portal subtrees strictly zero-allocation.
+pub fn View::context_parent_step(self : View, track_physical~ : Bool = true) -> (Option[View], Bool) {
+  guard self.alive() else { return (Option::None, false) }
   if !self.tree.context_origins.is_empty() {
     match self.tree.context_origins.get(self.at) {
       Some((entry_gen, sig, _)) if entry_gen == self.gen =>
       match sig.get() {
         Some(anchor_id) if self.tree.alive_id(anchor_id) =>
-        return Some(View::{ tree: self.tree, at: anchor_id.at, gen: anchor_id.gen })
+        return (Some(View::{ tree: self.tree, at: anchor_id.at, gen: anchor_id.gen }), true)
         _ => ()
       }
       _ => ()
     }
   }
-  self.tree.track_parent_of(self.at, self.gen)
-  self.parent()
+  if track_physical {
+    self.tree.track_parent_of(self.at, self.gen)
+  }
+  (self.parent(), false)
+}
+
+/// Logical parent for `ui::Context[T]` resolution: follows `View::inherit_context_from` (reactive when linked)
+/// when the linked anchor is still alive, otherwise tracks physical parent changes (`View::park`/`View::take_in`)
+/// for active reactive observers and returns `View::parent()`.
+pub fn View::context_parent(self : View) -> Option[View] {
+  self.context_parent_step(track_physical=true).0
 }
 
 /// Like `View::show`, returning a binder that ties the shown slot's lifecycle, leaving
