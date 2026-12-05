@@ -4849,6 +4849,9 @@ static void show_blur(const Grab *m, const level *L) {
 static int glass_blurs;  // captures copied and blurred (blur_grab), not shown from a slot (read by the tests)
 
 extern "C" int invar_win_glass_blurs(void) { return glass_blurs; }
+extern "C" void invar_win_glass_forget(void) {
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) gslots[i].valid = 0;
+}
 
 // Capture m copied out of target, its stream holes' pictures put in, and blurred (into one of the levels: the one
 // returned); NULL when the levels cannot be had.
