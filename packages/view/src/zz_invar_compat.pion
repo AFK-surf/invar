@@ -1751,7 +1751,7 @@ pub fn Tree::holds_in_order_at(self : Tree, outer_at : Int, outer_gen : Int, inn
   self.holds(NodeId::{ at: outer_at, gen: outer_gen }, NodeId::{ at: inner_at, gen: inner_gen })
 }
 
-// INVAR-EXT: inspect an unmaterialized leaf before the host considers a rectangular cull.
+// inspect an unmaterialized leaf before the host considers a rectangular cull.
 /// Whether this committed leaf has no special content needing an offscreen paint visit.
 /// Callers still check paint-order flags, host overlays and paint scopes.
 pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {

@@ -224,7 +224,7 @@ pub let LEN_WITHIN : Int = 3
 // origin: style.mbt:1202:1:30:30
 let no_pre : Array[Double] = []
 
-// INVAR-EXT: What a node keeps of its sizes when it keeps none (Node's `cache`, never written: size_node gives one
+// What a node keeps of its sizes when it keeps none (Node's `cache`, never written: size_node gives one
 // that keeps a size its own before writing it, a FixedArray of no length having no slot to write).
 let no_cache : FixedArray[Double] = []
 
@@ -282,11 +282,11 @@ let no_come_style : ComeStyle = ComeStyle::new()
 let LO32 : Int64 = 0xFFFFFFFFL
 let HI32 : Int64 = LO32.lnot()
 
-// INVAR-EXT: What a container's items have of a row that leaves out what it has not the room for (fit_flow's widths
+// What a container's items have of a row that leaves out what it has not the room for (fit_flow's widths
 // and its flags) where it is no such row (never written: read only below its length, which is 0).
 let no_fit_main : Array[Double] = []
 
-// INVAR-EXT: (as no_fit_main, for fit_flow's flags)
+// (as no_fit_main, for fit_flow's flags)
 let no_fit_keep : Array[Bool] = []
 
 // origin: style.mbt:1273:1:28:28

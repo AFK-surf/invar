@@ -87,7 +87,7 @@ pub fn set_tree_theme(f : () -> Theme) -> Unit {
   set_tree_theme_provider(Some(tree_theme_provider(f, reactive=true)))
 }
 
-// INVAR-EXT: Memoize the result of an app's reactive provider across mount, layout and paint.
+// Memoize the result of an app's reactive provider across mount, layout and paint.
 struct TreeThemeProvider {
   read : () -> Theme
   resolved : Option[signals::Computed[Theme]]

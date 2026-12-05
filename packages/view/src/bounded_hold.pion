@@ -84,7 +84,7 @@ pub fn HoldGate::new(acknowledged? : Bool, once? : Bool, loc~ : String = "") -> 
 }
 
 ///|
-// INVAR-EXT: hold_gates wrapped in Ref so inner Array stays thread-local
+// hold_gates wrapped in Ref so inner Array stays thread-local
 fn collecting_hold[T](collection : HoldCollection, make : () -> T) -> T {
   let depth = hold_gates.v.length()
   hold_gates.v.push(collection)
@@ -420,7 +420,7 @@ struct HoldSample {
 }
 
 ///|
-// INVAR-EXT: key HoldLog by Tree.phys_id instead of Tree reference/unown closure so module global never freezes Tree
+// key HoldLog by Tree.phys_id instead of Tree reference/unown closure so module global never freezes Tree
 struct HoldLog {
   tree_id : Int
   active : Array[HoldSample]
@@ -447,7 +447,7 @@ fn hold_log_push(list : Array[String], said : String) -> Unit {
 // moved to 00_init_order.pion: hold_logs
 
 ///|
-// INVAR-EXT: key hold_logs by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key hold_logs by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::hold_log(self : Tree) -> HoldLog {
   let tid = self.phys_id
   if mbt_compat::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) is Some(log) {

@@ -147,7 +147,7 @@ pub struct Content {
   pub image_fade : Bool
   pub image_in : Option[((Double, Double, Double, Double), Int64)]
   pub glass : Option[paint::Glass]
-  // INVAR-EXT: blur, turn, turn_drawn carried on Content
+  // blur, turn, turn_drawn carried on Content
   pub blur : Double
   pub turn : Double
   pub turn_drawn : Bool
@@ -168,7 +168,7 @@ pub struct Content {
   pub draws_any : Bool
 }
 pub fn Content::__mbt_debug_repr(self : Content) -> mbt_compat::MbtDebugRepr {
-  // INVAR-EXT: include blur, turn, turn_drawn fields
+  // include blur, turn, turn_drawn fields
   mbt_compat::mbt_debug_struct("Content", [("id", ((self.id).__mbt_debug_repr())), ("w", mbt_compat::mbt_debug_double(self.w)), ("h", mbt_compat::mbt_debug_double(self.h)), ("ground", mbt_compat::mbt_debug_int64(self.ground)), ("ink", mbt_compat::mbt_debug_int64(self.ink)), ("words", mbt_compat::mbt_debug_string(self.words)), ("words_drawn", match (self.words_drawn) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_string(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("words_look", ((self.words_look).__mbt_debug_repr())), ("runs", { let __mbt_dr_a_0 = self.runs; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("runs_look", ((self.runs_look).__mbt_debug_repr())), ("runs_pressed", mbt_compat::mbt_debug_int(self.runs_pressed)), ("runs_picked", { let __mbt_dr_t_0 = self.runs_picked; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_int(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int(__mbt_dr_t_0.1)]) }), ("runs_marks", { let __mbt_dr_a_0 = self.runs_marks; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("shadow", { let __mbt_dr_t_0 = self.shadow; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.2)]) }), ("halo", { let __mbt_dr_t_0 = self.halo; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.1)]) }), ("rects", { let __mbt_dr_a_0 = self.rects; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("shapes", { let __mbt_dr_a_0 = self.shapes; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("lines", { let __mbt_dr_a_0 = self.lines; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("tint", mbt_compat::mbt_debug_int64(self.tint)), ("radius", mbt_compat::mbt_debug_double(self.radius)), ("corners", match (self.corners) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_double(__mbt_dr_t_1.2), mbt_compat::mbt_debug_double(__mbt_dr_t_1.3)]) }), None => mbt_compat::mbt_debug_none() }), ("edge", { let __mbt_dr_t_0 = self.edge; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.1)]) }), ("ring", { let __mbt_dr_t_0 = self.ring; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.2)]) }), ("image", match (self.image) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_string(__mbt_dr_t_1.0), mbt_compat::mbt_debug_string(__mbt_dr_t_1.1), mbt_compat::mbt_debug_int(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("image_for", { let __mbt_dr_t_0 = self.image_for; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1)]) }), ("image_cover", mbt_compat::mbt_debug_bool(self.image_cover)), ("image_contain", mbt_compat::mbt_debug_bool(self.image_contain)), ("image_cover_at", match (self.image_cover_at) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("image_fade", mbt_compat::mbt_debug_bool(self.image_fade)), ("image_in", match (self.image_in) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([{ let __mbt_dr_t_11 = __mbt_dr_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_11.0), mbt_compat::mbt_debug_double(__mbt_dr_t_11.1), mbt_compat::mbt_debug_double(__mbt_dr_t_11.2), mbt_compat::mbt_debug_double(__mbt_dr_t_11.3)]) }, mbt_compat::mbt_debug_int64(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("glass", match (self.glass) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("blur", mbt_compat::mbt_debug_double(self.blur)), ("turn", mbt_compat::mbt_debug_double(self.turn)), ("turn_drawn", mbt_compat::mbt_debug_bool(self.turn_drawn)), ("adaptive_ink", mbt_compat::mbt_debug_bool(self.adaptive_ink)), ("hosted", mbt_compat::mbt_debug_bool(self.hosted)), ("clips", mbt_compat::mbt_debug_bool(self.clips)), ("clips_self", mbt_compat::mbt_debug_bool(self.clips_self)), ("clips_way", mbt_compat::mbt_debug_int(self.clips_way)), ("words_center", mbt_compat::mbt_debug_bool(self.words_center)), ("words_breaks", mbt_compat::mbt_debug_bool(self.words_breaks)), ("words_optical", mbt_compat::mbt_debug_bool(self.words_optical)), ("words_tabular", match (self.words_tabular) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("glyphs_said", mbt_compat::mbt_debug_int(self.glyphs_said)), ("ellipsis_past", mbt_compat::mbt_debug_bool(self.ellipsis_past)), ("picture", match (self.picture) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("bones", mbt_compat::mbt_debug_int64(self.bones)), ("bone_as", mbt_compat::mbt_debug_int(self.bone_as)), ("draws_any", mbt_compat::mbt_debug_bool(self.draws_any))])
 }
 
@@ -256,7 +256,7 @@ pub struct Drawn {
   pub image_fade : Bool
   pub image_in : Option[((Double, Double, Double, Double), Int64)]
   pub glass : Option[paint::Glass]
-  // INVAR-EXT: blur, turn, turn_drawn carried on Content
+  // blur, turn, turn_drawn carried on Content
   pub blur : Double
   pub turn : Double
   pub turn_drawn : Bool
@@ -276,7 +276,7 @@ pub struct Drawn {
   pub bone_as : Int
 }
 pub fn Drawn::__mbt_debug_repr(self : Drawn) -> mbt_compat::MbtDebugRepr {
-  // INVAR-EXT: include blur, turn, turn_drawn fields
+  // include blur, turn, turn_drawn fields
   mbt_compat::mbt_debug_struct("Drawn", [("id", ((self.id).__mbt_debug_repr())), ("x", mbt_compat::mbt_debug_double(self.x)), ("y", mbt_compat::mbt_debug_double(self.y)), ("w", mbt_compat::mbt_debug_double(self.w)), ("h", mbt_compat::mbt_debug_double(self.h)), ("alpha", mbt_compat::mbt_debug_double(self.alpha)), ("ground", mbt_compat::mbt_debug_int64(self.ground)), ("ink", mbt_compat::mbt_debug_int64(self.ink)), ("words", mbt_compat::mbt_debug_string(self.words)), ("words_look", ((self.words_look).__mbt_debug_repr())), ("runs", { let __mbt_dr_a_0 = self.runs; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("runs_look", ((self.runs_look).__mbt_debug_repr())), ("runs_pressed", mbt_compat::mbt_debug_int(self.runs_pressed)), ("runs_picked", { let __mbt_dr_t_0 = self.runs_picked; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_int(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int(__mbt_dr_t_0.1)]) }), ("runs_marks", { let __mbt_dr_a_0 = self.runs_marks; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("shadow", { let __mbt_dr_t_0 = self.shadow; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.2)]) }), ("halo", { let __mbt_dr_t_0 = self.halo; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.1)]) }), ("rects", { let __mbt_dr_a_0 = self.rects; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("shapes", { let __mbt_dr_a_0 = self.shapes; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("lines", { let __mbt_dr_a_0 = self.lines; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("tint", mbt_compat::mbt_debug_int64(self.tint)), ("radius", mbt_compat::mbt_debug_double(self.radius)), ("corners", match (self.corners) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_double(__mbt_dr_t_1.2), mbt_compat::mbt_debug_double(__mbt_dr_t_1.3)]) }), None => mbt_compat::mbt_debug_none() }), ("edge", { let __mbt_dr_t_0 = self.edge; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.1)]) }), ("ring", { let __mbt_dr_t_0 = self.ring; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.2)]) }), ("image", match (self.image) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_string(__mbt_dr_t_1.0), mbt_compat::mbt_debug_string(__mbt_dr_t_1.1), mbt_compat::mbt_debug_int(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("image_for", { let __mbt_dr_t_0 = self.image_for; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1)]) }), ("image_cover", mbt_compat::mbt_debug_bool(self.image_cover)), ("image_contain", mbt_compat::mbt_debug_bool(self.image_contain)), ("image_cover_at", match (self.image_cover_at) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("image_fade", mbt_compat::mbt_debug_bool(self.image_fade)), ("image_in", match (self.image_in) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([{ let __mbt_dr_t_11 = __mbt_dr_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_11.0), mbt_compat::mbt_debug_double(__mbt_dr_t_11.1), mbt_compat::mbt_debug_double(__mbt_dr_t_11.2), mbt_compat::mbt_debug_double(__mbt_dr_t_11.3)]) }, mbt_compat::mbt_debug_int64(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("glass", match (self.glass) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("blur", mbt_compat::mbt_debug_double(self.blur)), ("turn", mbt_compat::mbt_debug_double(self.turn)), ("turn_drawn", mbt_compat::mbt_debug_bool(self.turn_drawn)), ("adaptive_ink", mbt_compat::mbt_debug_bool(self.adaptive_ink)), ("hosted", mbt_compat::mbt_debug_bool(self.hosted)), ("clips", mbt_compat::mbt_debug_bool(self.clips)), ("clips_self", mbt_compat::mbt_debug_bool(self.clips_self)), ("clips_way", mbt_compat::mbt_debug_int(self.clips_way)), ("words_center", mbt_compat::mbt_debug_bool(self.words_center)), ("words_breaks", mbt_compat::mbt_debug_bool(self.words_breaks)), ("words_optical", mbt_compat::mbt_debug_bool(self.words_optical)), ("words_tabular", match (self.words_tabular) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("glyphs_said", mbt_compat::mbt_debug_int(self.glyphs_said)), ("ellipsis_past", mbt_compat::mbt_debug_bool(self.ellipsis_past)), ("picture", match (self.picture) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("bones", mbt_compat::mbt_debug_int64(self.bones)), ("bone_as", mbt_compat::mbt_debug_int(self.bone_as))])
 }
 
@@ -370,7 +370,7 @@ pub struct Node {
   priv mut left_at : Double
   priv mut coming : Bool
   priv mut inert : Bool
-  // INVAR-EXT: what few nodes have, each part made as it is first written (Node::input_mut and the others) and read
+  // what few nodes have, each part made as it is first written (Node::input_mut and the others) and read
   // as its defaults until then (Node::input: no_node_input), so a node is one slab object of what every node reads
   priv mut input : NodeInput
   priv mut motion : NodeMotion
@@ -380,10 +380,10 @@ pub struct Node {
 ///|
 /// The nodes made once of a window, its clock and what it did.
 pub struct Tree {
-  // INVAR-EXT: physical tree identity & paired room signal for multi-window isolation
+  // physical tree identity & paired room signal for multi-window isolation
   phys_id : Int
   mut has_life_callbacks : Bool
-  // INVAR-EXT: the tree's own hot-path caches (perf_aux.pion), read with no lookup
+  // the tree's own hot-path caches (perf_aux.pion), read with no lookup
   perf : PerfAux
   room : signals::Signal[(Double, Double)]
   clock : signals::Signal[Double]
@@ -395,7 +395,7 @@ pub struct Tree {
   places : signals::Signal[Int]
   time : Option[() -> Double]
   mut cause_at : Double
-  // INVAR-EXT: keep sibling reactive effects within the same flush sharing one cause_at
+  // keep sibling reactive effects within the same flush sharing one cause_at
   mut flush_cause_at : Double
   measure : (String, WordsLook, Double, Double) -> (Double, Double)
   measure_runs : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double)
@@ -407,7 +407,7 @@ pub struct Tree {
   mut measuring_origin_x : Double
   mut measuring_origin_known : Bool
   sources : Bool
-  // INVAR-EXT: per-node combobox-scope revision & removable key delegate map (zero cost when unused)
+  // per-node combobox-scope revision & removable key delegate map (zero cost when unused)
   priv mut combobox_scope_lenders : Int
   priv mut combobox_scope_reparented : Bool
   priv combobox_scope_revs : mbt_compat::OrderedMap[Int, signals::Signal[Int]]
@@ -575,7 +575,7 @@ pub struct Tree {
   focus_first_takes : mbt_compat::OrderedMap[NodeId, (Said) -> Bool]
   layer_openers : mbt_compat::OrderedMap[NodeId, Opener]
   mut on_layers_focus : (Array[NodeId], Array[(NodeId, Option[NodeId])]) -> Unit
-  // INVAR-EXT: track whether host has registered on_layers_focus
+  // track whether host has registered on_layers_focus
   mut has_layers_focus : Bool
   mut point_stop : Option[() -> Unit]
   mut gone : Bool
@@ -622,7 +622,7 @@ pub struct Tree {
   scrolled_ats : Array[NodeId]
   mut drawn_revs : Int
   priv mut places_rev : Int
-  // INVAR-EXT: per-slot reactive order/park revisions, parked child -> source slot map, portal context origins, & per-node physical-parent revisions.
+  // per-slot reactive order/park revisions, parked child -> source slot map, portal context origins, & per-node physical-parent revisions.
   priv slot_order_revs : mbt_compat::OrderedMap[Int, signals::Signal[Int]]
   priv parked_slots : mbt_compat::OrderedMap[Int, Int]
   priv context_origins : mbt_compat::OrderedMap[Int, (Int, signals::Signal[Option[NodeId]], mbt_compat::Ref[() -> Unit])]
@@ -1144,7 +1144,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   // View::rests) lets go of it, so the tree is not moving for a way nothing draws, and reads it anew as it wakes,
   // where the clock has it then: @signals.rest)
   t.clock.on_unwatched(fn() { })
-  // INVAR-EXT: register reactive room context hook & scope Tree::new under t.room
+  // register reactive room context hook & scope Tree::new under t.room
   ensure_view_ctx_hook()
   let root = t.made(-1)
   with_tree_room(t.room, fn() {
@@ -1178,7 +1178,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
 
   self.work.made = self.work.made + 1
   self.hits_bump()
-  // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches when adding a node
+  // invalidate comes_end_flow / come_set_out_in caches when adding a node
   self.comes_invalidate()
   let at = match self.free.pop() {
     Some(i) => {
@@ -1186,7 +1186,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       let n = self.nodes[i]
       n.gen = n.gen + 1
       n.draw_id = NodeId::{ at: i, gen: n.gen }
-      // INVAR-EXT: a dead slot's marks wiped uncounted before it lives again (zz_invar_hit_hot.pion)
+      // a dead slot's marks wiped uncounted before it lives again (zz_invar_hit_hot.pion)
       n.hot_marks_reborn()
       n.flex = flex::Node::new()
       n.live = true
@@ -1435,7 +1435,7 @@ pub fn View::drawn_while(self : View, goes : (Double) -> Bool) -> Double {
 // moved to 00_init_order.pion: last_cycle_readers
 
 ///|
-// INVAR-EXT: key tree_cycle_readers/last_cycle_readers by Tree.phys_id instead of Tree reference
+// key tree_cycle_readers/last_cycle_readers by Tree.phys_id instead of Tree reference
 fn Tree::cycle_readers_opt(self : Tree) -> Option[mbt_compat::OrderedMap[Int, (Int, Double)]] {
   let tid = self.phys_id
   match last_cycle_readers.v {
@@ -1493,7 +1493,7 @@ fn Tree::cycle_readers_clear(self : Tree) -> Unit {
       tree_cycle_readers.v = []
     }
   }
-  // INVAR-EXT: clear per-Tree resident_windows and quiet_cycles side tables on Tree::dispose
+  // clear per-Tree resident_windows and quiet_cycles side tables on Tree::dispose
   self.cycle_extra_clear()
 }
 
@@ -1503,7 +1503,7 @@ fn Tree::cycle_readers_clear(self : Tree) -> Unit {
 /// (Tree::cycle_read); as Ctx::cycle is an old view's.
 pub fn View::cycle(self : View, period : Double) -> Double {
   self.tree.clock_read_in_binding("cycle")
-  // INVAR-EXT: quiet_cycles silences ambient cycles on covered/peeking subtrees
+  // quiet_cycles silences ambient cycles on covered/peeking subtrees
   if self.tree.quiet_cycles_at(self.at) {
     return 0.0
   }
@@ -1548,7 +1548,7 @@ fn Tree::beat_set(self : Tree, ms : Double) -> Unit {
 /// cycle is (Ctx::cycle's `resident`): what hosts the tree wakes for its next step, said `later` (Tree::resident_next),
 /// not a frame after each frame. When `wake_from` > 0 (ms into each period), the decoration stays static during
 /// `[0, wake_from)` so `Tree::resident_next` sleeps until the first resident step at or after `wake_from`.
-// INVAR-EXT: quiet_cycles + wake_from sleep window support on View::cycle_resident
+// quiet_cycles + wake_from sleep window support on View::cycle_resident
 pub fn View::cycle_resident(self : View, period : Double, wake_from? : Double) -> Double {
   let wake_from = match wake_from { Some(__mbt_v) => __mbt_v, None => 0.0 }
   if self.tree.quiet_cycles_at(self.at) {
@@ -1634,7 +1634,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool) -> B
   let mut held_s = 1.0
   let mut held_lh = 0.0
   let mut extra = 0.0
-  // INVAR-EXT: hoist active quiet_cycles map once per node_visible walk
+  // hoist active quiet_cycles map once per node_visible walk
   let quiet_nodes = self.quiet_cycles_active_nodes()
   for let mut k = chain.length() - 1; k >= 0; k = k - 1 {
     let idx = chain[k]
@@ -1748,7 +1748,7 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
       gone.push(at)
     }
   }, None => break } } }
-  // INVAR-EXT: drop stale resident_windows alongside gone resident_readers
+  // drop stale resident_windows alongside gone resident_readers
   if !gone.is_empty() {
     let windows = self.resident_windows_opt()
     for at in gone {
@@ -1835,7 +1835,7 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
 ///|
 /// The resident clock's next active step after the moment drawn now (Tree::drawn_at's): respects `wake_from` windows
 /// declared via `View::cycle_resident` so decorations with long static phases sleep until their next changing step.
-// INVAR-EXT: wake_from sleep window scheduling in Tree::resident_next
+// wake_from sleep window scheduling in Tree::resident_next
 pub fn Tree::resident_next(self : Tree) -> Double {
   let now = resident_of(self.clock.untracked())
   let step_next = now + resident_step_ms
@@ -1886,7 +1886,7 @@ pub fn Tree::resident_next(self : Tree) -> Double {
 /// as an old view's cycle has them drawn, a wait, not a motion (Tree::clock_read). Parked/covered subtrees, left-out
 /// nodes, zero-alpha ancestors, and nodes slid/scrolled completely outside the window or their ancestors' clip bounds
 /// draw nothing and wake no frames.
-// INVAR-EXT: Perf-88 single-pass zero-alloc Tree::cycle_read
+// Perf-88 single-pass zero-alloc Tree::cycle_read
 pub fn Tree::cycle_read(self : Tree) -> Bool {
   if !self.beat.watched_awake() {
     return false
@@ -1922,7 +1922,7 @@ pub fn Tree::cycle_read(self : Tree) -> Bool {
 }
 
 ///|
-// INVAR-EXT: Perf-88 in-place zero-alloc compaction for pulls_marked
+// Perf-88 in-place zero-alloc compaction for pulls_marked
 fn compact_live_marked_bounds(arr : Array[Bound]) -> Unit {
   let n = arr.length()
   if n == 0 {
@@ -2102,13 +2102,13 @@ pub fn Tree::alive(self : Tree) -> Int {
 ///|
 /// The whole tree let go: every node's scope stopped, what goes with it run, callbacks and measures dropped.
 pub fn Tree::dispose(self : Tree) -> Unit {
-  // INVAR-EXT: nothing wrote into what nodes share until they write their own (zz_invar_node_parts.pion)
+  // nothing wrote into what nodes share until they write their own (zz_invar_node_parts.pion)
   debug_assert(shared_defaults_untouched(), "a value shared by every node (default_look, no_node_input, no_kids, ...) was written")
   self.gone = true
   // (what follows the pointer held by nothing of the tree's nodes: let go with it, told nothing more)
   self.point_stopped()
   if self.nodes.length() > 0 && self.nodes[0].live {
-    // INVAR-EXT: track active Tree::dispose() depth for tree_disposing()
+    // track active Tree::dispose() depth for tree_disposing()
     tree_disposing_depth.v = tree_disposing_depth.v + 1
     self.root().let_go()
     tree_disposing_depth.v = tree_disposing_depth.v - 1
@@ -2126,13 +2126,13 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.inputs_aux_clear()
   self.perf_aux_clear()
   self.cycle_readers_clear()
-  // INVAR-EXT: clear phys_id-keyed side tables on Tree::dispose so entries never leak
+  // clear phys_id-keyed side tables on Tree::dispose so entries never leak
   self.buttons_aux_clear()
   self.motion_aux_clear()
   self.untracked_read_log_clear()
   self.hold_log_clear()
   self.drawn_marks.clear()
-  // INVAR-EXT: clear per-slot order revision, parked-slot, portal context-origin, parent-rev, and focus-within chain tables on dispose.
+  // clear per-slot order revision, parked-slot, portal context-origin, parent-rev, and focus-within chain tables on dispose.
   self.slot_order_revs.clear()
   self.parked_slots.clear()
   self.context_origins.clear()
@@ -2213,7 +2213,7 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
     Option::None => ()
   }
   n.kids_mut().push(v.at)
-  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
+  // clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
   let old_slot = self.tree.parked_slots.get(v.at)
   self.tree.parked_slots.remove(v.at)
   match old_slot {
@@ -2244,7 +2244,7 @@ fn View::structure_box(self : View, make : (View) -> Unit, loc~ : String = "") -
   let v = self.tree.made(self.at, words_as_said=n.input.words_as_said, loc=loc)
   self.tree.nodes[v.at].input_mut().structure_box = true
   n.kids_mut().push(v.at)
-  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
+  // clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
   let old_slot = self.tree.parked_slots.get(v.at)
   self.tree.parked_slots.remove(v.at)
   match old_slot {
@@ -3030,7 +3030,7 @@ enum Phase {
 /// Initialize `b.watch` with non-generic `notify` and `on_marked` closures so generic `Tree::queued[T]` and
 /// `View::bind[T]` do not monomorphize these closures per `T`.
 fn Tree::bound_init(self : Tree, b : Bound) -> signals::Watch {
-  // INVAR-EXT: bind watch inside owner tree room scope
+  // bind watch inside owner tree room scope
   let room_at_make = current_tree_room_ref.v
   current_tree_room_ref.v = Some(self.room)
   let w = signals::watch(fn() {
@@ -3350,7 +3350,7 @@ fn Tree::structured_by(self : Tree, read : () -> Int, then : (Int) -> Unit, at_s
     watch: Option::None,
     queued: false,
   }
-  // INVAR-EXT: bind structured_by watch & callbacks inside owner tree room scope
+  // bind structured_by watch & callbacks inside owner tree room scope
   let room_at_make = current_tree_room_ref.v
   current_tree_room_ref.v = Some(self.room)
   let w = signals::watch(fn() {
@@ -3451,7 +3451,7 @@ fn Tree::structured_by(self : Tree, read : () -> Int, then : (Int) -> Unit, at_s
 /// `f` done as of the moment of the change being committed (the one being committed, else the host's now): the tree
 /// brought there first (what had left by then let go), that moment its cause's for all `f` reads and does; what is
 /// marked taken where `f` says it changed something.
-// INVAR-EXT: share flush_cause_at across sibling effects in the same flush so at_moment(cause_at) runs after sibling mounts
+// share flush_cause_at across sibling effects in the same flush so at_moment(cause_at) runs after sibling mounts
 fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
   let already_in_cause = self.cause_at >= 0.0
   let already_in_flush = !already_in_cause && self.flush_cause_at >= 0.0
@@ -3496,7 +3496,7 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
   // yet: held till the flush telling it is over, as it was while that flush ran nested in this one)
   if in_turn && answer_held.v.length() > held_was.length() {
     // (only what this change held let go: another's put back before it is not set again)
-    // INVAR-EXT: answer_held keyed by Tree.phys_id
+    // answer_held keyed by Tree.phys_id
     let mine = mbt_compat::arr_filter(answer_held.v, fn(e) {
       !mbt_compat::arr_iter(held_was).any(fn(w) { w.0 == e.0 && w.1 == e.1 })
     })
@@ -3555,7 +3555,7 @@ enum Prop {
   Tint
   Radius
   Glass
-  // INVAR-EXT: Gaussian blur property channel
+  // Gaussian blur property channel
   Blur
   AdaptiveInk
   Says
@@ -3649,12 +3649,12 @@ enum Prop {
   ContentLens
   CutMiddle
   QuietCycles
-  ClipOut // INVAR-EXT: View::clip_out
-  Gradient // INVAR-EXT: View::gradient
-  InsetShadows // INVAR-EXT: View::inset_shadows
-  RingGapColor // INVAR-EXT: View::ring_gap_color
-  RingInset // INVAR-EXT: View::ring_inset
-  GroupAlpha // INVAR-EXT: View::group_alpha
+  ClipOut // View::clip_out
+  Gradient // View::gradient
+  InsetShadows // View::inset_shadows
+  RingGapColor // View::ring_gap_color
+  RingInset // View::ring_inset
+  GroupAlpha // View::group_alpha
 }
 
 ///|
@@ -3780,12 +3780,12 @@ pub fn Prop::to_string(self : Prop) -> String {
       .ContentLens => "ContentLens"
       .CutMiddle => "CutMiddle"
       .QuietCycles => "QuietCycles"
-      .ClipOut => "ClipOut" // INVAR-EXT: View::clip_out
-      .Gradient => "Gradient" // INVAR-EXT: View::gradient
-      .InsetShadows => "InsetShadows" // INVAR-EXT: View::inset_shadows
-      .RingGapColor => "RingGapColor" // INVAR-EXT: View::ring_gap_color
-      .RingInset => "RingInset" // INVAR-EXT: View::ring_inset
-      .GroupAlpha => "GroupAlpha" // INVAR-EXT: View::group_alpha
+      .ClipOut => "ClipOut" // View::clip_out
+      .Gradient => "Gradient" // View::gradient
+      .InsetShadows => "InsetShadows" // View::inset_shadows
+      .RingGapColor => "RingGapColor" // View::ring_gap_color
+      .RingInset => "RingInset" // View::ring_inset
+      .GroupAlpha => "GroupAlpha" // View::group_alpha
     })
   }
   __mbt_show_run()
@@ -3947,12 +3947,12 @@ fn Prop::ord(self : Prop) -> Int {
     .Blur => 111
     .CutMiddle => 112
     .QuietCycles => 113
-    .ClipOut => 114 // INVAR-EXT: View::clip_out
-    .Gradient => 115 // INVAR-EXT: View::gradient
-    .InsetShadows => 116 // INVAR-EXT: View::inset_shadows
-    .RingGapColor => 117 // INVAR-EXT: View::ring_gap_color
-    .RingInset => 118 // INVAR-EXT: View::ring_inset
-    .GroupAlpha => 119 // INVAR-EXT: View::group_alpha
+    .ClipOut => 114 // View::clip_out
+    .Gradient => 115 // View::gradient
+    .InsetShadows => 116 // View::inset_shadows
+    .RingGapColor => 117 // View::ring_gap_color
+    .RingInset => 118 // View::ring_inset
+    .GroupAlpha => 119 // View::group_alpha
   }
 }
 
@@ -4590,7 +4590,7 @@ pub fn View::over(self : View, on : Live[Bool], from_top? : Bool, edges? : (Opti
       }
     }
     s.position = if on { .Absolute } else { .Relative }
-    // INVAR-EXT: invalidate comes_end_flow cache on position change
+    // invalidate comes_end_flow cache on position change
     self.tree.comes_invalidate()
     match edges {
       Some((l, t, r, b)) => {
@@ -4626,7 +4626,7 @@ pub fn View::over_at(self : View, edges : Live[(Option[Double], Option[Double], 
       }
     }
     s.position = .Absolute
-    // INVAR-EXT: invalidate comes_end_flow cache on position change
+    // invalidate comes_end_flow cache on position change
     self.tree.comes_invalidate()
     let (l, t, r, b) = e
     s.set_inset_left(at(l))
@@ -4977,7 +4977,7 @@ pub fn Tree::claimer_of(self : Tree, chain : Array[(NodeId, Int)], dx : Double, 
 /// what holds both. Paint's.
 pub fn View::drawn_clear_of(self : View, by : View) -> View {
   guard self.live() is Some(n) else { return self }
-  // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+  // counted (zz_invar_hit_hot.pion)
   self.tree.drawn_clear_set(n, Some(by.id()))
   self.tree.marked()
   self
@@ -4986,9 +4986,9 @@ pub fn View::drawn_clear_of(self : View, by : View) -> View {
 ///|
 /// Whether node `id` is drawn clear of how node `by` draws what it holds (View::drawn_clear_of: it, or what holds it
 /// under `by`, said clear of `by`'s).
-// INVAR-EXT: O(1) where no live node is drawn clear of a holder (zz_invar_hit_hot.pion)
+// O(1) where no live node is drawn clear of a holder (zz_invar_hit_hot.pion)
 pub fn Tree::drawn_clear_of(self : Tree, id : NodeId, by : NodeId) -> Bool {
-  // INVAR-EXT: at once where no live node is drawn clear of `by` (a column's bar drawn clear of its column leaves every
+  // at once where no live node is drawn clear of `by` (a column's bar drawn clear of its column leaves every
   // other `by` asked of none), and only then is `id` looked at and walked up from
   if self.drawn_clear_none_of(by) {
     return false
@@ -6471,7 +6471,7 @@ pub fn Tree::content_lens_of(self : Tree, id : NodeId) -> paint::ContentLens {
 pub fn Tree::ground_drawn_of(self : Tree, id : NodeId) -> GroundShape {
   if self.alive_id(id) {
     let n = self.nodes[id.at]
-    // INVAR-EXT: compose morph_overlay ground_drawn providers
+    // compose morph_overlay ground_drawn providers
     let g = match n.motion.overlay_ground_drawn_fn {
       Some(gf) => {
         let (px, py, pw, ph) = View::{ tree: self, at: id.at, gen: id.gen }.placed_window_now()
@@ -7038,7 +7038,7 @@ pub fn View::presses(self : View, on : Live[Bool]) -> View {
   n.prop_stop(Prop::Presses.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
-    // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+    // counted (zz_invar_hit_hot.pion)
     self.tree.inert_set(n, !on)
     self.tree.soft_min_applied(self.at)
     self.tree.soft_min_applied_kids(self.at)
@@ -7531,7 +7531,7 @@ fn Tree::modals_now(self : Tree) -> Unit {
   self.layers_focus_told()
   if !self.modals.is_empty() {
     match self.held {
-      // INVAR-EXT: keep drag hold across modal opening when handed off via View::continue_drag_from
+      // keep drag hold across modal opening when handed off via View::continue_drag_from
       Some(h) if !self.allows(h) && !self.drag_continues() => self.hold_lost_in(0)
       _ => ()
     }
@@ -7592,7 +7592,7 @@ pub fn Tree::modal_top_lets_back(self : Tree) -> Bool {
 /// where each is among what holds it as the tree is now (as Tree::ordered makes the order the next frame draws in),
 /// whether a frame made that order since or not.
 pub fn Tree::modal_top(self : Tree) -> Option[NodeId] {
-  // INVAR-EXT: skip top_path allocation when no modal layers are registered
+  // skip top_path allocation when no modal layers are registered
   if self.modals.is_empty() {
     return Option::None
   }
@@ -8150,7 +8150,7 @@ pub fn View::on_wheel(self : View, f : (Wheel) -> Unit) -> View {
     true
   })
   n.set_wheel_said(n.input.wheel_said + 1)
-  // INVAR-EXT: known to a wheel's walk (Tree::wheel_marks_now)
+  // known to a wheel's walk (Tree::wheel_marks_now)
   self.tree.wheel_node_said(self.id())
   self
 }
@@ -8163,7 +8163,7 @@ pub fn View::on_wheel_moves(self : View, f : (Wheel) -> Bool) -> View {
   guard self.live() is Some(n) else { return self }
   n.input_mut().on_wheel = Some(f)
   n.set_wheel_said(n.input.wheel_said + 1)
-  // INVAR-EXT: known to a wheel's walk (Tree::wheel_marks_now)
+  // known to a wheel's walk (Tree::wheel_marks_now)
   self.tree.wheel_node_said(self.id())
   self
 }
@@ -8224,7 +8224,7 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
     // (all that takes it there, in the order drawn: the last the topmost)
     let hits : Array[NodeId] = []
     let now = self.logic_said()
-    // INVAR-EXT: only what holds what a wheel can land on walked (what takes input, Node's `inputs_in`, or a wheel,
+    // only what holds what a wheel can land on walked (what takes input, Node's `inputs_in`, or a wheel,
     // Tree::wheel_marks_now), what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
     self.each_drawn_found(fn(c, cx, cy, _, s) {
       if self.finger_on(c, cx, cy, s, x, y, now, tracked=false, wheel=true) {
@@ -8328,7 +8328,7 @@ pub fn View::on_key(self : View, f : (Key) -> Bool) -> View {
   guard self.live() is Some(n) else { return self }
   self.tree.key_delegates.remove(self.at)
   n.input_mut().on_key = Some(f)
-  // INVAR-EXT: regular on_key clears prior on_key_first priority
+  // regular on_key clears prior on_key_first priority
   if n.input.owned { n.input.key_first = false }
   n.set_key_said(n.input.key_said + 1)
   self
@@ -8339,7 +8339,7 @@ pub fn View::on_key(self : View, f : (Key) -> Bool) -> View {
 /// Any pre-existing `on_key` runs first; `f` runs only if earlier handlers return `false`.
 /// Calling the returned closure removes `f` and restores the original `on_key` when no delegates remain,
 /// preventing handler accumulation across repeated mount/unmount cycles on persistent containers.
-// INVAR-EXT: removable non-destructive key delegate chaining for composite scopes
+// removable non-destructive key delegate chaining for composite scopes
 pub fn View::on_key_removable(self : View, f : (Key) -> Bool) -> () -> Unit {
   guard self.live() is Some(n) else { return fn() { () } }
   let at = self.at
@@ -8408,16 +8408,16 @@ pub fn View::on_key_removable(self : View, f : (Key) -> Bool) -> () -> Unit {
 /// takes it, as one event of that moment (the tree brought there first where it is in none); `above`, only what is over
 /// that in the window's stack of layers (View::stacked: the old frame's layer under it taking the keys); `within`, only what
 /// holds that node (itself too). True where one took it.
-// INVAR-EXT: optional first_only for View::on_key_first
+// optional first_only for View::on_key_first
 pub fn Tree::key_at(self : Tree, code : Int, mods : Int, at : Double, above? : Int, within? : Option[NodeId], first_only~ : Bool = false) -> Bool {
   let above = match above { Some(__mbt_v) => __mbt_v, None => -3 }
   let within = match within { Some(__mbt_v) => __mbt_v, None => Option::None }
 
   if self.nodes.length() == 0 || !self.nodes[0].live {
-    last_key_taker_id.v = Option::None // INVAR-EXT: clear before early return
+    last_key_taker_id.v = Option::None // clear before early return
     return false
   }
-  last_key_taker_id.v = Option::None // INVAR-EXT: reset exact key-down taker before dispatch
+  last_key_taker_id.v = Option::None // reset exact key-down taker before dispatch
   let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
   if self.cause_at < 0.0 {
     self.bring_to(t)
@@ -8451,7 +8451,7 @@ pub fn Tree::key_at(self : Tree, code : Int, mods : Int, at : Double, above? : I
         continue
       }
       if signals::untracked(fn() { f(Key::{ code: code, mods: mods, at: t }) }) {
-        last_key_taker_id.v = Some(id) // INVAR-EXT: record exact key-down taker for paired key-up
+        last_key_taker_id.v = Some(id) // record exact key-down taker for paired key-up
         took.v = true
         break
       }
@@ -8984,7 +8984,7 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
     if !self.moves_unlaid {
       self.laid_now(via=9) |> ignore
     }
-    // INVAR-EXT: follow hold handed to a zooming list (scroll_zoom)
+    // follow hold handed to a zooming list (scroll_zoom)
     let id = self.handed_to(id)
     let holding = match self.held {
       Some(h) => h == id
@@ -9042,7 +9042,7 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
             told(DragIs::Off, g, drag_still)
           }
         }
-        // INVAR-EXT: allow continuing drag into modal destination registered by View::continue_drag_from
+        // allow continuing drag into modal destination registered by View::continue_drag_from
         if self.pressless_own_at(id.at) || (!self.allows(id) && !(holding && self.drag_continues())) {
           if holding {
             off()
@@ -9059,7 +9059,7 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
             took.v = true
             told(DragIs::Down, finger, track_now(true))
           } else if self.zoom_hand(id, finger, x, y, t) {
-            // INVAR-EXT: hand waiting gesture hold to zooming list on second finger (scroll_zoom)
+            // hand waiting gesture hold to zooming list on second finger (scroll_zoom)
             took.v = true
           } else {
             // (one more than it takes: the hold called off)
@@ -9136,7 +9136,7 @@ fn bound_still(n : Node, id : NodeId, said : Int) -> Bool {
 ///|
 /// Maximum number of simultaneous fingers accepted by node `id`'s `on_drag` (0 if not live).
 pub fn Tree::max_fingers(self : Tree, id : NodeId) -> Int {
-  // INVAR-EXT: follow hold handed to a zooming list (scroll_zoom)
+  // follow hold handed to a zooming list (scroll_zoom)
   let id = self.handed_to(id)
   if self.alive_id(id) {
     self.nodes[id.at].life.fingers
@@ -9506,7 +9506,7 @@ fn View::bump_going(self : View) -> Unit {
 
 ///|
 /// The binding of its property `ord` (Prop::ord) stopped, where it has one: taken out first, then stopped.
-// INVAR-EXT: maintain prop_mask_lo/prop_mask_hi for O(1) Node::prop_has
+// maintain prop_mask_lo/prop_mask_hi for O(1) Node::prop_has
 fn Node::prop_stop(self : Node, ord : Int) -> Unit {
   if !self.prop_has(ord) {
     return
@@ -9624,7 +9624,7 @@ fn rest_bit_has(bits : Array[UInt], idx : Int) -> Bool {
 // moved to 00_init_order.pion: last_rest_book
 
 ///|
-// INVAR-EXT: key tree_rest_books/last_rest_book by Tree.phys_id instead of Tree reference
+// key tree_rest_books/last_rest_book by Tree.phys_id instead of Tree reference
 fn Tree::rest_book_opt(self : Tree) -> Option[RestBook] {
   let tid = self.phys_id
   match last_rest_book.v {
@@ -10212,10 +10212,10 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   // closing menu's `gone` may synchronously tear down this node's parent and recycle that slot into an unrelated live
   // subtree, so `inputs_count`, `marked_up` and `order_taken_out` must run against the real parent first, and `n.live`
   // must already be false so no callback can re-enter `let_go` on this node)
-  // INVAR-EXT: its marks counted no more as it dies (zz_invar_hit_hot.pion)
+  // its marks counted no more as it dies (zz_invar_hit_hot.pion)
   self.hot_marks_dead(n)
   n.live = false
-  // INVAR-EXT: clear making_box/making_view if the node under construction is disposed mid-make
+  // clear making_box/making_view if the node under construction is disposed mid-make
   if making_box.v is Some((btid, bat, bgen, _, _, _)) && btid == self.phys_id && bat == at && bgen == gen {
     making_box.v = Option::None
   }
@@ -10236,14 +10236,14 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.hits_bump()
   }
   n.parent = -1
-  // INVAR-EXT: drop per-slot order revision / parked-slot / portal context-origin / parent-rev entries for disposed nodes.
+  // drop per-slot order revision / parked-slot / portal context-origin / parent-rev entries for disposed nodes.
   self.parked_slots.remove(at)
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
   if n.slot {
     self.slot_order_revs.remove(at)
   }
-  // INVAR-EXT: invalidate reused_root and comes caches on detach
+  // invalidate reused_root and comes caches on detach
   self.reparent_invalidate()
   if n.input.owned { n.input.inputs_own = false }
   n.inputs_in = 0
@@ -10326,7 +10326,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if n.look.pivot.drawn() { self.drawn_pivots_add(-1) }
   if n.input.behind { self.behind_set -= 1 }
   if n.input.transitions_only { self.transitions_only_set -= 1 }
-  // INVAR-EXT: clear quiet_cycles side-table entry on let_go_at
+  // clear quiet_cycles side-table entry on let_go_at
   self.quiet_cycles_clear_node(at)
   if n.input.default_press { self.defaults_set -= 1 }
   if n.input.bones != 0L { self.bones_set -= 1 }
@@ -10352,7 +10352,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.key_delegates.remove(at)
   self.combobox_scope_revs.remove(at)
   n.let_go_held()
-  // INVAR-EXT: clear root-owned diagnostic logs when root node is torn down directly
+  // clear root-owned diagnostic logs when root node is torn down directly
   if at == 0 {
     self.untracked_read_log_clear()
     self.hold_log_clear()
@@ -10377,10 +10377,10 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   guard self.live_node_at(at, gen) is Some(_) else { return }
   self.share_let_go(at)
   guard self.live_node_at(at, gen) is Some(n) else { return }
-  // INVAR-EXT: its marks counted no more as it dies (zz_invar_hit_hot.pion)
+  // its marks counted no more as it dies (zz_invar_hit_hot.pion)
   self.hot_marks_dead(n)
   n.live = false
-  // INVAR-EXT: clear making_box/making_view if the node under construction is disposed mid-make
+  // clear making_box/making_view if the node under construction is disposed mid-make
   if making_box.v is Some((btid, bat, bgen, _, _, _)) && btid == self.phys_id && bat == at && bgen == gen {
     making_box.v = Option::None
   }
@@ -10397,7 +10397,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
     }
   }
   n.parent = -1
-  // INVAR-EXT: invalidate reused_root and comes caches on parked detach
+  // invalidate reused_root and comes caches on parked detach
   self.reparent_invalidate()
   if n.input.owned { n.input.inputs_own = false }
   n.inputs_in = 0
@@ -10478,7 +10478,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
     n.input.transitions_only = false
     n.input.behind = false
   }
-  // INVAR-EXT: clear quiet_cycles, portal context-origin, & parent-rev side-table entries on retire_parked_at
+  // clear quiet_cycles, portal context-origin, & parent-rev side-table entries on retire_parked_at
   self.quiet_cycles_clear_node(at)
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
@@ -10525,7 +10525,7 @@ fn View::slot(self : View, loc : String) -> View {
   self.tree.nodes[v.at].slot = true
   self.tree.soft_min_applied(v.at)
   n.kids_mut().push(v.at)
-  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
+  // clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
   let old_slot = self.tree.parked_slots.get(v.at)
   self.tree.parked_slots.remove(v.at)
   match old_slot {
@@ -10888,7 +10888,7 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   }
   m.parent = -1
   self.tree.reparent_invalidate()
-  // INVAR-EXT: record parking source slot and notify scoped slot-order & physical-parent readers.
+  // record parking source slot and notify scoped slot-order & physical-parent readers.
   self.tree.parked_slots.set(v.at, self.at)
   self.tree.bump_slot_order_rev(self.at)
   self.tree.bump_parent_rev(v.at, v.gen)
@@ -11363,12 +11363,12 @@ fn Tree::wake_subtree_preorder(self : Tree, book : RestBook, at : Int, parent_co
 /// in its place there.
 fn View::take_in(self : View, v : View) -> Unit {
   guard self.live() is Some(n) && v.live() is Some(m) && m.parent < 0 else { return }
-  // INVAR-EXT: find any portal context-origin links reachable from `self` into `v`'s parked subtree before mutating `parent` (O(depth) fast path).
+  // find any portal context-origin links reachable from `self` into `v`'s parked subtree before mutating `parent` (O(depth) fast path).
   let cyclic_origins = self.tree.collect_cyclic_context_origins(self.at, v.at)
   m.parent = self.at
   self.tree.reparent_invalidate()
   n.kids_mut().push(v.at)
-  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots, plus coherent context-parent/origin updates.
+  // clear parked source slot and notify both source (on cross-slot transfer) and destination slots, plus coherent context-parent/origin updates.
   let old_slot = self.tree.parked_slots.get(v.at)
   self.tree.parked_slots.remove(v.at)
   match old_slot {
@@ -11406,7 +11406,7 @@ fn View::take_in(self : View, v : View) -> Unit {
 /// row the same across where `along_row` is said (Tree::along_row_at; with `at_once`, or where no row lays it out, a
 /// fault).
 
-// INVAR-EXT: optional lives_with? forwarding to show_scoped
+// optional lives_with? forwarding to show_scoped
 pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? : Double, at_once? : Bool, along_row? : Bool, pop_leave? : Bool, lives_with? : View, loc~ : String = "") -> Unit {
   let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
@@ -11415,7 +11415,7 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
 
   match lives_with {
     Some(owner) => {
-      // INVAR-EXT: skip show_scoped when either host or owner is already dead
+      // skip show_scoped when either host or owner is already dead
       guard self.alive() && owner.alive() else { return }
       let bind = self.show_scoped(when, then, leave=leave, at_once=at_once, along_row=along_row, pop_leave=pop_leave, loc=loc)
       bind(owner)
@@ -12201,7 +12201,7 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
     for v in order {
       kids.push(v)
     }
-    // INVAR-EXT: notify scoped readers of this slot after `sn.kids()` reflects `order`.
+    // notify scoped readers of this slot after `sn.kids()` reflects `order`.
     tree.bump_slot_order_rev(slot.at)
     let h = tree.box_holder(mbt_compat::arr_get(made, 0).unwrap_or(slot.at))
     let mut one_by_one = few
@@ -12391,9 +12391,9 @@ fn View::leave(self : View, v : View, ms : Double) -> Unit {
   self.tree.way_set(v.at, "fades", now)
   let p = gone_at(n, now)
   n.set_span(ms)
-  // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+  // counted (zz_invar_hit_hot.pion)
   self.tree.left_at_set(n, now - p * ms)
-  // INVAR-EXT: invalidate come_set_out_in cache on left_at write
+  // invalidate come_set_out_in cache on left_at write
   self.tree.comes_invalidate()
   self.tree.said_marked(v.at, state=true, kids=true)
   if n.motion.owned { n.motion.back_at = -1.0 }
@@ -12418,9 +12418,9 @@ fn View::come_back(self : View, v : View) -> Unit {
   let now = self.tree.cause_now()
   n.set_back_from(gone_at(n, now))
   n.set_back_at(now)
-  // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+  // counted (zz_invar_hit_hot.pion)
   self.tree.left_at_set(n, -1.0)
-  // INVAR-EXT: invalidate come_set_out_in cache on left_at reset
+  // invalidate come_set_out_in cache on left_at reset
   self.tree.comes_invalidate()
   // (it and what it holds told it is back: told anew as it next starts leaving)
   self.tree.tell_back(v.at)
@@ -12463,7 +12463,7 @@ fn View::come_back(self : View, v : View) -> Unit {
 /// as it is measured here, below: said after, its curve was run to a Move's end by how far, not its own). `anew`: from
 /// `from` still, at rest, on a way it set out on at this same moment (a show's in the place of one closing its way at
 /// it: View::goes), which has had it nowhere yet.
-// INVAR-EXT: support across? : Bool on View::comes for View::resizes(across=true)
+// support across? : Bool on View::comes for View::resizes(across=true)
 fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool, fill? : Bool, spec? : (Double, (Double) -> Double), foot? : Bool, anew? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool) -> Bool {
   let stays = match stays { Some(__mbt_v) => __mbt_v, None => false }
   let fill = match fill { Some(__mbt_v) => __mbt_v, None => false }
@@ -12596,7 +12596,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       come.come_plan = come.come_goal
     }
   }
-  // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches on come_at / come_ends update
+  // invalidate comes_end_flow / come_set_out_in caches on come_at / come_ends update
   tree.comes_invalidate()
   // (under a page's list on a host's grid whose keys make their way (not said at_once: Tree's list_inner, joining), in
   // one of its blocks, its head or its foot: on that grid as it goes, so what holds it goes one way with it; not a slot
@@ -13029,7 +13029,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   // (what comes measured at the group's moment, how tall it goes to known: come_height's)
   self.measured_now()
   flex::come_group_set(g)
-  // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches after come_group_settle
+  // invalidate comes_end_flow / come_set_out_in caches after come_group_settle
   self.comes_invalidate()
   guard g.set else { return }
   for w in live {
@@ -13451,8 +13451,8 @@ fn Tree::wheelless_at(self : Tree, at : Int) -> Bool {
 ///|
 /// Whether node `at` or what holds it is leaving, said to take no press or left out of its row (View::drops: laid out
 /// nowhere), whatever a modal layer says of it.
-// INVAR-EXT: bind n once per hop without retaining self.nodes in pressless_own_at / out_at
-// INVAR-EXT: O(1) where no live node carries any of these marks (zz_invar_hit_hot.pion)
+// bind n once per hop without retaining self.nodes in pressless_own_at / out_at
+// O(1) where no live node carries any of these marks (zz_invar_hit_hot.pion)
 fn Tree::pressless_own_at(self : Tree, at : Int) -> Bool {
   if self.pressless_marked_none() {
     return false
@@ -13795,7 +13795,7 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
     signals::end_batch()
     return
   }
-  // INVAR-EXT: only store Tree in global active_event_tree when batch_owed_at >= 0.0 so normal events never freeze Tree
+  // only store Tree in global active_event_tree when batch_owed_at >= 0.0 so normal events never freeze Tree
   let prev_active = active_event_tree.v
   let active_touched = if self.batch_owed_at >= 0.0 {
     active_event_tree.v = Some(self)
@@ -13962,7 +13962,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     }
     n.leave_told = false
     self.buttons_clear_at(at)
-    // INVAR-EXT: clear quiet_cycles side-table entry on drain_parked_garbage
+    // clear quiet_cycles side-table entry on drain_parked_garbage
     self.quiet_cycles_clear_node(at)
     self.drawn_clear_set(n, Option::None)
     n.drag_said = n.drag_said + 1
@@ -14559,7 +14559,7 @@ pub fn Tree::frame(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
   if self.nodes.length() == 0 || !self.nodes[0].live {
     return false
   }
-  // INVAR-EXT: run frame inside with_tree_room and keep paired self.room signal updated
+  // run frame inside with_tree_room and keep paired self.room signal updated
   with_tree_room(self.room, fn() {
     if w != self.last_w || h != self.last_h {
       let w_changed = w != self.last_w
@@ -14612,7 +14612,7 @@ pub fn Tree::bring_to(self : Tree, at : Double) -> Unit {
     self.batch_owed_at = -1.0
     return
   }
-  // INVAR-EXT: run bring_to inside with_tree_room
+  // run bring_to inside with_tree_room
   with_tree_room(self.room, fn() {
     self.advance(at)
     self.batch_owed_at = -1.0
@@ -14708,7 +14708,7 @@ fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
   self.laid_depth = self.laid_depth + 1
   self.laid_out_inner(upto)
   self.laid_depth = self.laid_depth - 1
-  // INVAR-EXT: if laid_passes_most broke a chain, request the next frame so leftover work continues
+  // if laid_passes_most broke a chain, request the next frame so leftover work continues
   if self.laid_depth == 0 && self.laid_passes >= laid_passes_most && self.laid_left() {
     self.marked()
   }
@@ -14836,7 +14836,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       }
     }
     self.besides_placed()
-    // INVAR-EXT: place floating margin items after layout and scrolling (View::in_margin)
+    // place floating margin items after layout and scrolling (View::in_margin)
     if self.has_margin_items() {
       self.margins_placed()
     }
@@ -14944,14 +14944,14 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     self.pointer_still_holds() |> ignore
   }
   let pointer_ready = !self.withins_passing && self.laid_passes < laid_passes_most
-  // INVAR-EXT: preserve pointer_again when laid_passes_most defers pointer_within to next frame
+  // preserve pointer_again when laid_passes_most defers pointer_within to next frame
   if !self.withins_passing &&
   !pointer_ready &&
   (placing || pointer_needed ||
     (self.bar_cols.length() > 0 && (ordered || self.changed.length() > 0 || self.bars_due))) {
     self.pointer_again = true
   }
-  // INVAR-EXT: drain re-entrant pointer_again moves and escalate bars_near_told -> withins_told
+  // drain re-entrant pointer_again moves and escalate bars_near_told -> withins_told
   if (placing || pointer_needed) && pointer_ready {
     self.pointer_pass = self.pointer_pass + 1
     self.withins_passing = true
@@ -15199,7 +15199,7 @@ fn Tree::shown_now(self : Tree) -> Unit {
 /// no size of nothing). The tree's own alone (what moves it by its size, View::moved_by; what is tucked over a column's
 /// top, Scroll::tucks): what is made is never made by what the layout came to, told back (what is made by its room is
 /// made in it, View::by_room). Never a motion's target.
-// INVAR-EXT: keep View::laid_size_told public for packages/kit
+// keep View::laid_size_told public for packages/kit
 pub fn View::laid_size_told(self : View) -> Option[(Double, Double)] {
   guard self.live() is Some(n) else { return Option::None }
   let cell = match n.input.size_cell {
@@ -15814,7 +15814,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
     sx = (sx * g + 0.5).floor() / g
     sy = (sy * g + 0.5).floor() / g
   }
-  // INVAR-EXT: compose morph_overlay dx/dy/alpha
+  // compose morph_overlay dx/dy/alpha
   let x = n.flex.left + dx + n.motion.overlay_dx + sx + n.motion.moved.0 + n.motion.flip_across.0
   // (a page's list's first row on the host's pixels where it sets them so: Tree::rows_placed)
   let (iy, _, fo, fa) = n.motion.flip_in
@@ -15851,7 +15851,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   // otherwise: Tree::said_marked)
   let came = !n.placed || out != n.out
   if out != n.out {
-    // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+    // counted (zz_invar_hit_hot.pion)
     self.out_set(n, out)
     self.outs_changed = true
     self.sizes_due = true
@@ -15914,12 +15914,12 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   self.draws_rev = self.draws_rev + 1
   let focused = n.look.extra_part.focus_ring is Some(_) && self.focused == Some(id) && self.focus_visible
   let ring = if focused { n.look.extra_part.focus_ring.unwrap_or(n.look.extra_part.ring) } else { n.look.extra_part.ring }
-  // INVAR-EXT: a gradient or inset shadows over a box draw even where it has no ground of its own
+  // a gradient or inset shadows over a box draw even where it has no ground of its own
   let draws = look_draws_any(n.look, n.hosted, ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
   let changed_any = !n.content_ready() || draws != n.draw_flag(content_draws_any)
   let clips_way = if n.motion.clips_said {
     if n.motion.clips_down { 1 } else { 0 }
-    // INVAR-EXT: clip horizontally (way=2) for any active come_across resize as well as along_row slots
+    // clip horizontally (way=2) for any active come_across resize as well as along_row slots
   } else if (n.coming && n.flex.style.come_across()) || self.along_row_at(at) {
     2
   } else if n.motion.come_open_top {
@@ -16463,8 +16463,8 @@ pub fn Tree::each_drawn_laid_or_past(self : Tree, f : (Content, Double, Double, 
 ///|
 /// The scene gone through as each_drawn_laid goes through it, `f` given besides each one's place in the order (Tree's
 /// `order`, what holds it there `order_holder`'s) and optionally its `PAINT_*` bitmask (`want_flags`).
-// INVAR-EXT: Perf-87 fused PAINT_* bitmask emission in Tree::each_drawn_in_order
-// INVAR-EXT: `wheels` (with `inputs_only`): what holds a node taking a wheel walked too (Tree::wheel_marks_now);
+// Perf-87 fused PAINT_* bitmask emission in Tree::each_drawn_in_order
+// `wheels` (with `inputs_only`): what holds a node taking a wheel walked too (Tree::wheel_marks_now);
 // `point`: what a node bounding input (View::bounds_input) holds passed over where the point is outside it, none of it
 // found there (Tree::input_bounds), on the walk without flights
 fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool, want_flags? : Bool, wheels? : Bool, point? : (Double, Double), draws_at? : (Int, Int, Bool) -> Bool, offsets_at? : (Int, Int) -> Bool, skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool, admit~ : Bool = false) -> Unit {
@@ -16571,7 +16571,7 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
 }
 
 ///|
-// INVAR-EXT: Cold row-grid undo helper extracted from Tree::each_drawn_in_order.
+// Cold row-grid undo helper extracted from Tree::each_drawn_in_order.
 // (grown from its top on its block's way (flip_in's), or cut as tall as that way has it (Tree::grown_cut_of):
 // where that way has it, its row's put on the grid taken back, so that its foot, which the way holds where it
 // is, is not seen to shake by half a pixel as its row is put on the grid frame by frame against its growth)
@@ -16592,7 +16592,7 @@ fn Tree::each_drawn_row_grid_adjust(
 }
 
 ///|
-// INVAR-EXT: Cold sticky/reveal helper extracted from Tree::each_drawn_in_order.
+// Cold sticky/reveal helper extracted from Tree::each_drawn_in_order.
 fn Tree::each_drawn_apply_map_checks(
   self : Tree,
   i : Int,
@@ -16635,7 +16635,7 @@ fn Tree::each_drawn_apply_map_checks(
 }
 
 ///|
-// INVAR-EXT: Compact non-flying walk extracted from Tree::each_drawn_in_order (when !flying && !has_shared_moving) to cut register spills & RC overhead. Mirrors `each_drawn_walk_full` line-for-line on all shared
+// Compact non-flying walk extracted from Tree::each_drawn_in_order (when !flying && !has_shared_moving) to cut register spills & RC overhead. Mirrors `each_drawn_walk_full` line-for-line on all shared
 // steps: any upstream sync or behavior change MUST update both `each_drawn_walk_full` and `each_drawn_walk_fast`.
 fn Tree::each_drawn_walk_fast(
   self : Tree,
@@ -16805,7 +16805,7 @@ fn Tree::each_drawn_walk_fast(
         continue
       }
     }
-    // INVAR-EXT: a point outside what bounds input holds: none of what it holds is found there (each_drawn_in_order's
+    // a point outside what bounds input holds: none of what it holds is found there (each_drawn_in_order's
     // `point`, Tree::point_outside_bounds), passed over as one left out is
     if has_point && n.input.bounds_input && i < cur_len && self.point_outside_bounds(node_at, n, px, py) {
       i = order_end[i]
@@ -16816,7 +16816,7 @@ fn Tree::each_drawn_walk_fast(
 }
 
 ///|
-// INVAR-EXT: Full walk (flights or shared movement) extracted from Tree::each_drawn_in_order;
+// Full walk (flights or shared movement) extracted from Tree::each_drawn_in_order;
 // preserves upstream comments verbatim for 1:1 sync traceability (keep `each_drawn_walk_fast` in sync).
 fn Tree::each_drawn_walk_full(
   self : Tree,
@@ -16849,7 +16849,7 @@ fn Tree::each_drawn_walk_full(
   wmarks : Array[Int],
   wepoch : Int,
 ) -> Unit {
-  // INVAR-EXT: hoist invariant arrays/flags and short-circuit rows_at >= 0 before grown_cut_at
+  // hoist invariant arrays/flags and short-circuit rows_at >= 0 before grown_cut_at
   let nodes = self.nodes
   let order = self.order
   let order_holder = self.order_holder
@@ -17219,7 +17219,7 @@ fn Walk::fit(self : Walk, len : Int) -> Unit {
 
 ///|
 /// A node's content unfolded where the window draws it, as big as it is drawn.
-// INVAR-EXT: single-pass Drawn construction with direct turn parameters (avoids redundant alive_id + grown_cut_of in drawn/drawn_held)
+// single-pass Drawn construction with direct turn parameters (avoids redundant alive_id + grown_cut_of in drawn/drawn_held)
 fn unfolded_with_turn(
   c : Content,
   x : Double,
@@ -17307,7 +17307,7 @@ fn Tree::unfolded_with(
 }
 
 ///|
-// INVAR-EXT: unfold live turn/turn_drawn and blur onto Drawn
+// unfold live turn/turn_drawn and blur onto Drawn
 fn Tree::unfolded(self : Tree, c : Content, x : Double, y : Double, a : Double, s : Double) -> Drawn {
   self.unfolded_with(c, x, y, a, s, c.h * s, c.radius, c.corners)
 }
@@ -17349,7 +17349,7 @@ fn Tree::presses_said(self : Tree, at : Int) -> Bool {
 /// drawn round it) and whether it is a press target (Tree::presses_said: not one that says it takes none): for a check of
 /// where things stand in what holds them (ui's corner rule). `scales`, where given: how big each is drawn pushed to it in
 /// the same order, as the walk composes it (Tree::drawn_scale's, worked out once for all).
-// INVAR-EXT: optional cull rectangle for offscreen viewport culling
+// optional cull rectangle for offscreen viewport culling
 pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, Double, Double, Double)) -> Array[(Drawn, Int, Bool)] {
   let out : Array[(Drawn, Int, Bool)] = []
   let len = self.order.length()
@@ -17419,7 +17419,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
 
 pub let drawn_reach_least : Double = 48.0
 
-// INVAR-EXT: compute reach directly from Content before unfolding Drawn so culled nodes skip unfolded_with_turn
+// compute reach directly from Content before unfolding Drawn so culled nodes skip unfolded_with_turn
 fn content_reach(c : Content, x : Double, y : Double, w : Double, h : Double, turn : Double) -> (Double, Double, Double, Double) {
   let (sb, sy, sc) = c.shadow
   let shadow = if sc != 0L && sb > 0.0 { sb * 3.0 + sy.abs() } else { 0.0 }
@@ -17607,7 +17607,7 @@ pub fn Tree::holds_drawn(self : Tree, id : NodeId) -> Bool {
 
 ///|
 /// Whether node `inner` is `outer` or held by it (both alive as they are named): what it draws drawn in it.
-// INVAR-EXT: O(1) order-interval fast path when draw order equals logical tree (no active flights or deferred section slots); direct alive_id check avoids per-call closure allocation.
+// O(1) order-interval fast path when draw order equals logical tree (no active flights or deferred section slots); direct alive_id check avoids per-call closure allocation.
 pub fn Tree::holds(self : Tree, outer : NodeId, inner : NodeId) -> Bool {
   if !self.alive_id(outer) || !self.alive_id(inner) {
     return false
@@ -17687,7 +17687,7 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
   let drawn = match drawn { Some(__mbt_v) => __mbt_v, None => false }
   let for_beside = match for_beside { Some(__mbt_v) => __mbt_v, None => false }
 
-  // INVAR-EXT: the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
+  // the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
   // made inside this one (what a column's offset or a flight reads) pushes above `top` and cuts back to it, as this one
   // cuts back to `base` as it ends
   let aux = self.perf_aux()
@@ -17697,7 +17697,7 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
   // of the room the nearest column that scrolls shows in, how big that is, what holds each and how far past its foot
   // what holds one lets it go; none said, none of it looked at)
   let sticks = !self.stickies.is_empty() || !self.section_stickies.is_empty()
-  // INVAR-EXT: in a pass that keeps them (Tree::withins_told), where each holder is placed is kept as it is worked out
+  // in a pass that keeps them (Tree::withins_told), where each holder is placed is kept as it is worked out
   // and taken up again from the nearest kept: where nothing sticks and nothing flies, where a node is placed is worked
   // out from its holders' alone, in order down from the root, so what is kept of one holder is the same for all it holds
   let memo = aux.proj_memo_on && !drawn && !for_beside && !sticks && self.flights.length() == 0
@@ -17744,7 +17744,7 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
       held_lh = if k < top - 1 { self.nodes[chain[k + 1]].lh } else { 0.0 }
     }
     // (and as far as a column scrolls it now: Node's scroll_off)
-    // INVAR-EXT: read into numbers, no pair made where none is said (one each level of each call, every node placed)
+    // read into numbers, no pair made where none is said (one each level of each call, every node placed)
     let mut sx = 0.0
     let mut sy = 0.0
     if m.scroll_off is Some(_) {
@@ -17874,7 +17874,7 @@ pub fn View::hosted(self : View, make? : (View) -> Unit) -> View {
   let make = match make { Some(__mbt_v) => __mbt_v, None => fn(v) { v.grow(Live::Is(1.0)) |> ignore } }
 
   let tree = self.tree
-  // INVAR-EXT: supply upstream #callsite(autofill(loc)) value (mbt2pion dot_needs_loc omits
+  // supply upstream #callsite(autofill(loc)) value (mbt2pion dot_needs_loc omits
   // autofill loc on unresolved receiver dot-calls) so Tree::source_of / Ctx::old_source_said
   // report "in an old view made at ..." for hosted views.
   self.box(fn(v) {
@@ -18102,7 +18102,7 @@ pub fn Tree::target_at(self : Tree, x : Double, y : Double) -> Target {
 fn Tree::finger_on(self : Tree, c : Content, cx : Double, cy : Double, s : Double, x : Double, y : Double, at : Double, tracked~ : Bool, wheel? : Bool) -> Bool {
   let wheel = match wheel { Some(__mbt_v) => __mbt_v, None => false }
 
-  // INVAR-EXT: where it is drawn asked first, in a few comparisons: whether it takes the point at all is asked only of
+  // where it is drawn asked first, in a few comparisons: whether it takes the point at all is asked only of
   // what is under it (that walks up what holds it; what it reads makes no answer of the walk's, it being false here)
   if x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s {
     return false
@@ -18142,7 +18142,7 @@ fn Tree::target_in(self : Tree, x : Double, y : Double, tracked~ : Bool) -> (Tar
   let order = mbt_compat::ref_new(0)
   // (the last drawn there that hides what is under it: Node::covers)
   let covered = mbt_compat::ref_new(-1)
-  // INVAR-EXT: what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
+  // what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
   self.each_drawn_found(fn(c, cx, cy, a, s) {
     let o = order.v
     order.v = o + 1
@@ -18253,7 +18253,7 @@ pub fn Tree::points_now(self : Tree) -> Option[NodeId] {
 fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
   let at = self.logic_said()
   let found : mbt_compat::Ref[Option[NodeId]] = mbt_compat::ref_new(Option::None)
-  // INVAR-EXT: what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
+  // what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
   self.each_drawn_found(fn(c, cx, cy, a, s) {
     let n = self.nodes[c.id.at]
     if a <= unseen_alpha && !n.input.takes_unseen && self.unseen_at_rest(c.id.at) {
@@ -18342,7 +18342,7 @@ pub fn Tree::on_offset(self : Tree, moved : (NodeId) -> Unit) -> Unit {
 /// the pointer is within told anew where it is a mouse's (Tree::withins_told: what is under it moved, the pointer not),
 /// what goes beside one of what it holds placed again (View::beside: the popover of a row of it goes with it), and what
 /// hosts the tree told (Tree::on_offset).
-// INVAR-EXT: guard re-entrant offset_told via withins_passing / pointer_again and snapshot besides_at
+// guard re-entrant offset_told via withins_passing / pointer_again and snapshot besides_at
 fn Tree::offset_told(self : Tree, at : Int) -> Unit {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return }
   let id = NodeId::{ at: at, gen: self.nodes[at].gen }
@@ -18370,7 +18370,7 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
 ///|
 /// How far node `n` is drawn off by the column that scrolls it (Node's scroll_off) at the moment what is drawn is drawn,
 /// read once, nothing followed: what moves it says so (Tree::on_offset). Nothing where none does.
-// INVAR-EXT: read untracked with nothing made to read it (scroll_off_untracked, zz_invar_hit_hot.pion)
+// read untracked with nothing made to read it (scroll_off_untracked, zz_invar_hit_hot.pion)
 fn Tree::scroll_off_now(self : Tree, n : Node) -> (Double, Double) {
   match n.scroll_off {
     Some(o) => o.at(self.clock.untracked())
@@ -18549,7 +18549,7 @@ pub fn Tree::lives(self : Tree, id : NodeId) -> Bool {
 /// Whether what node `id` holds may be read out and acted on as a screen reader asks, as the tree is now (its bindings
 /// marked worked out first): it lives, no modal layer it is not in is over it, neither it nor what holds it is kept
 /// from what is read out (View::hides). What an old view hosted in it says, read so.
-// INVAR-EXT: single-pass ancestor walk fusing held_from_root, allows, out_at, and said_hidden/left_at/bones
+// single-pass ancestor walk fusing held_from_root, allows, out_at, and said_hidden/left_at/bones
 pub fn Tree::reads_out(self : Tree, id : NodeId) -> Bool {
   self.pull()
   if !self.alive_id(id) {
@@ -18893,7 +18893,7 @@ fn Tree::held_to(self : Tree, h : Option[NodeId], immediate? : Bool) -> Unit {
     _ => ()
   }
   if was != h {
-    // INVAR-EXT: clear drag handoff destination when hold changes or ends
+    // clear drag handoff destination when hold changes or ends
     self.clear_drag_destination()
     self.pressing = h
     self.hand_told(was, fn(n) { n.input.pressed_cell }, false)
@@ -19039,7 +19039,7 @@ pub fn Tree::point_at(self : Tree, x : Double, y : Double) -> Unit {
   if x < 0.0 || y < 0.0 {
     self.pointer_now(x, y)
     self.point_stopped()
-    // INVAR-EXT: clear points_hover on mouse-leave
+    // clear points_hover on mouse-leave
     self.points_hover = Option::None
     self.pointed_to(Option::None)
     return
@@ -19119,7 +19119,7 @@ pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -
 /// The pointer at (x, y) in the window as it is said (none: below 0), what is followed there (Tree::follow_point, the
 /// host's way and Tree::point_at's): where it is kept, and only where it moved, what goes beside its point placed again
 /// (View::beside's `at_pointer`: its place alone, nothing laid out again).
-// INVAR-EXT: guard re-entrant pointer_now via withins_passing / pointer_again and snapshot besides_at
+// guard re-entrant pointer_now via withins_passing / pointer_again and snapshot besides_at
 fn Tree::pointer_now(self : Tree, x : Double, y : Double) -> Unit {
   let p = if x < 0.0 || y < 0.0 { (-1.0, -1.0) } else { (x, y) }
   if self.pointer_xy == p {
@@ -19215,19 +19215,19 @@ fn Tree::within_simple(self : Tree) -> Bool {
 ///|
 /// Each node whose being under the pointer is read told it again, as it is now (the pointer moved, or what is placed):
 /// those let go dropped. Whether any was told otherwise.
-// INVAR-EXT: snapshot & clear withins_at before cell.set so re-entrant mount/drop cannot OOB or drop new observers
+// snapshot & clear withins_at before cell.set so re-entrant mount/drop cannot OOB or drop new observers
 fn Tree::withins_told(self : Tree) -> Bool {
   let mut changed = self.bars_near_told()
   if self.withins_at.length() == 0 {
     return changed
   }
-  // INVAR-EXT: where the holders are placed kept through the pass (Tree::projected), all of it forgotten as soon as any
+  // where the holders are placed kept through the pass (Tree::projected), all of it forgotten as soon as any
   // is told (what it sets may move anything) and as the pass ends
   let aux = self.perf_aux()
   let memo_was = aux.proj_memo_on
   aux.proj_memo_on = true
   proj_memo_forget(aux)
-  // INVAR-EXT: first only looked at, nothing changed: those before the first that is let go or reads otherwise now
+  // first only looked at, nothing changed: those before the first that is let go or reads otherwise now
   // would each only be kept as it is (none told, none dropped), so the pass begins at that one; with none, the pass
   // leaves them all as they are
   let mut simple = self.within_simple()
@@ -19474,7 +19474,7 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
 ///|
 /// Which column's bar the pointer is along (View::bar_near) told anew, each that follows it: whether any was told
 /// otherwise.
-// INVAR-EXT: snapshot & clear bar_cols before cell.set so re-entrant mount/drop cannot OOB or drop new columns
+// snapshot & clear bar_cols before cell.set so re-entrant mount/drop cannot OOB or drop new columns
 fn Tree::bars_near_told(self : Tree) -> Bool {
   self.bars_due = false
   guard self.bar_cols.length() > 0 else { return false }
@@ -19612,7 +19612,7 @@ fn Tree::bump_slot_order_rev(self : Tree, slot_at : Int) -> Unit {
 /// parking source slot when `id` or an ancestor is currently parked) and root-layer ordering via
 /// `Tree::places_read()` (`View::stacked` and `View::over_all`). Unrelated slots elsewhere in the
 /// tree never wake this reader.
-// INVAR-EXT: scoped ancestor-slot and root-layer order tracking for roving focus and composite entry lists.
+// scoped ancestor-slot and root-layer order tracking for roving focus and composite entry lists.
 pub fn Tree::track_order_of(self : Tree, id : NodeId) -> Unit {
   guard self.alive_id(id) else { return }
   let mut cur = id.at
@@ -19648,7 +19648,7 @@ pub fn Tree::track_order_of(self : Tree, id : NodeId) -> Unit {
 ///|
 /// Return a monotonic visual-preorder rank for each node in `ids` (`-1` when dead, root, or not
 /// attached to root), strictly matching `Tree::drawn_later` in O(N) / O(N log N) bulk time.
-// INVAR-EXT: O(1)-amortized bulk visual-order ranking for composite focus/entry sorting.
+// O(1)-amortized bulk visual-order ranking for composite focus/entry sorting.
 pub fn Tree::visual_ranks(self : Tree, ids : Array[NodeId]) -> Array[Int] {
   let n = ids.length()
   let out : Array[Int] = Array::make(n, -1)

@@ -1,4 +1,4 @@
-// INVAR-EXT: WebSocket connections, using the outside-message queue like streaming HTTP.
+// WebSocket connections, using the outside-message queue like streaming HTTP.
 
 import "mbt_compat"
 

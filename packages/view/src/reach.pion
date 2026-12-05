@@ -225,7 +225,7 @@ pub fn Tree::covered_under(self : Tree, under : NodeId, over : NodeId, part : (D
 
 ///|
 /// The node over all else of the window (View::over_all) node `id` is in, it or what holds it; -1 none.
-// INVAR-EXT: keep Tree::over_all_of public for ui/view_host
+// keep Tree::over_all_of public for ui/view_host
 pub fn Tree::over_all_of(self : Tree, id : NodeId) -> Int {
   guard self.alive_id(id) else { return -1 }
   let mut i = id.at
@@ -252,7 +252,7 @@ pub fn Tree::pressed_as_drawn(self : Tree, id : NodeId) -> Bool {
 /// taking over holds), drawn smaller than its room, taking presses now; not one only pointed at (View::points), nor
 /// one pressed only where it is drawn: a column's edge (Node::as_drawn), one saying where it takes a finger
 /// (View::takes), one hosting an old view (whose own are its). Only arithmetic on what the walk gives it, but for one that near.
-// INVAR-EXT: the target made only for one kept (asked of every pressable node the walk passes, far from the point)
+// the target made only for one kept (asked of every pressable node the walk passes, far from the point)
 fn Tree::near_said(self : Tree, n : Node, c : Content, cx : Double, cy : Double, s : Double, x : Double, y : Double, least : Double, order : Int, out : Array[Near]) -> Unit {
   let dragged = n.input.on_drag is Some(_) && n.input.claims is Option::None
   if !dragged && n.input.on_press is Option::None {

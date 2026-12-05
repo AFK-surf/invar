@@ -1,4 +1,4 @@
-// INVAR-EXT: Invar-unique UI craft audit gates wrapping upstream Tester audit methods.
+// Invar-unique UI craft audit gates wrapping upstream Tester audit methods.
 // Upstream contrast.pion, corners.pion, first_line.pion, line_start.pion,
 // tester_focus_visible.pion, tester_unseen_press.pion, and words_over.pion
 // provide the core fault detectors; this file provides assertion wrappers,

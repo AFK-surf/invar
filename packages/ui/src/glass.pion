@@ -136,7 +136,7 @@ fn reset_glass() -> Unit {
   glass_paint.solid = false
   glass_paint.material = Liquid
   glass_paint.contrast = false
-  // INVAR-EXT: preserve explicit set_glass_solid() override across Tester::tree reset_globals()
+  // preserve explicit set_glass_solid() override across Tester::tree reset_globals()
   glass_paint.forced = glass_forced_said.v.untracked()
   signals::untracked(fn() { glass_light_angle_said.v.set(0.0) })
   signals::untracked(fn() { glass_material_said.v.set(Liquid) })
@@ -314,7 +314,7 @@ fn material_lens(l : paint::ContentLens) -> paint::ContentLens {
 /// Pure clear optical magnifying lenses (`liquid && tint alpha == 0 && zoom > 1`) and progressive scroll edges
 /// (`!liquid && progressive`) are exempted so drag loupes and scroll fades stay optically clean.
 fn effective_glass(gl : paint::Glass, contrast : Bool) -> paint::Glass {
-  // INVAR-EXT: continuous frost-level modulation via glass_frost_said (0.0..1.0) combined with system increase-contrast
+  // continuous frost-level modulation via glass_frost_said (0.0..1.0) combined with system increase-contrast
   let frost = glass_frost_said.v.untracked()
   let f = dmin(dmax(frost + (if contrast { 0.22 } else { 0.0 }), 0.0), 0.95)
   if f <= 0.0001 {

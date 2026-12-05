@@ -43,7 +43,7 @@ pub fn words_picked(v : view::View, apart? : Bool) -> Unit {
   let existing = if !apart { v.lent(words_picks) } else { None }
   let scope_id = mbt_compat::opt_unwrap_or_else(existing, fn() { v.id() })
   v.lends(words_picks, scope_id).lends(view::runs_picker, words_picker) |> ignore
-  // INVAR-EXT: kept as lending, by its tree: what walks for what can be picked pass over the rest by
+  // kept as lending, by its tree: what walks for what can be picked pass over the rest by
   // (zz_invar_words_scopes.pion)
   words_scope_note(v)
   if existing is Option::None {
@@ -617,7 +617,7 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
     Some(tree) => {
       // (laid out as of the moment it is asked: what an event finds)
       tree.laid_as_now()
-      // INVAR-EXT: no node lending a scope, nothing to find: no walk; what holds none of it passed over whole
+      // no node lending a scope, nothing to find: no walk; what holds none of it passed over whole
       // (zz_invar_words_scopes.pion)
       guard words_region_of(tree) is Some(region) else { return out }
       tree.each_drawn_laid_or_past_ord(fn(ord, c, x, y, a, s, _, _) {
@@ -809,7 +809,7 @@ fn tree_words_under(x : Double, y : Double, laid? : Bool) -> Bool {
   if laid {
     tree.laid_as_now()
   }
-  // INVAR-EXT: no node lending a scope, nothing to find: no walk. Else what holds none of it, what lies where the point
+  // no node lending a scope, nothing to find: no walk. Else what holds none of it, what lies where the point
   // is cut away, and all once one is found passed over whole (zz_invar_words_scopes.pion)
   guard words_region_of(tree) is Some(region) else { return false }
   let found = mbt_compat::ref_new(false)

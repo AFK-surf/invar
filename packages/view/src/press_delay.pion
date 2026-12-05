@@ -29,7 +29,7 @@ struct PressDelayState {
 // moved to 00_init_order.pion: last_press_delay
 
 ///|
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::press_delay_opt(self : Tree) -> Option[PressDelayState] {
   let tid = self.phys_id
   match last_press_delay.v {

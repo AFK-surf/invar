@@ -28,7 +28,7 @@ pub struct WordsLook {
   pub diagonal_fractions : Bool
 }
 pub fn WordsLook::__mbt_debug_repr(self : WordsLook) -> mbt_compat::MbtDebugRepr {
-  // INVAR-EXT: include tabular and diagonal_fractions fields
+  // include tabular and diagonal_fractions fields
   mbt_compat::mbt_debug_struct("WordsLook", [("size", mbt_compat::mbt_debug_double(self.size)), ("weight", mbt_compat::mbt_debug_int(self.weight)), ("line", mbt_compat::mbt_debug_double(self.line)), ("wrap", mbt_compat::mbt_debug_bool(self.wrap)), ("tracking", ((self.tracking).__mbt_debug_repr())), ("balance", mbt_compat::mbt_debug_bool(self.balance)), ("max_lines", mbt_compat::mbt_debug_int(self.max_lines)), ("tabular", match (self.tabular) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("diagonal_fractions", mbt_compat::mbt_debug_bool(self.diagonal_fractions))])
 }
 

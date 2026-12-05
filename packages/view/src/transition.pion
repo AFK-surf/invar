@@ -150,7 +150,7 @@ fn Tree::transitions_only_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
-// INVAR-EXT: Perf-87 index-loop transition scope check without closure allocation
+// Perf-87 index-loop transition scope check without closure allocation
 fn Tree::transition_within(self : Tree, at : Int, s : Int) -> Bool {
   if s < 0 {
     return true

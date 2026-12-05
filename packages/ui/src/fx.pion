@@ -1,4 +1,4 @@
-// INVAR-EXT: Native CPS bridge to packages/ui_effect (EffectScope, Ctx::fork, Ctx::effect).
+// Native CPS bridge to packages/ui_effect (EffectScope, Ctx::fork, Ctx::effect).
 
 import "ui_effect"
 import "signals"

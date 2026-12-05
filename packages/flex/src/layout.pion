@@ -151,7 +151,7 @@ pub struct Box {
 }
 
 ///|
-/// INVAR-EXT: boxes can be filled in place for size and item scratch storage.
+/// boxes can be filled in place for size and item scratch storage.
 fn empty_box() -> Box {
   Box::{
     pad_l: 0.0,
@@ -185,7 +185,7 @@ fn box_of(s : Style, cb_w : Double, cb_h : Double) -> Box {
 }
 
 ///|
-/// INVAR-EXT: resolve every box field into the caller's scratch box.
+/// resolve every box field into the caller's scratch box.
 fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   // (every kind read from the one word they are kept in, `dim_kinds`; the seldom-set numbers from `extra_dims`, all
   // +0.0 while a Style has set none: no_extra_dims)
@@ -1327,7 +1327,7 @@ fn Pool::grow(self : Pool) -> Unit {
 }
 
 ///|
-/// INVAR-EXT: Room for `n` items at least, before any is added (layout_flex, as many as its container's flow holds):
+/// Room for `n` items at least, before any is added (layout_flex, as many as its container's flow holds):
 /// none of its arrays made again while they are added, so they are read once for all of them.
 fn Pool::reserve(self : Pool, n : Int) -> Unit {
   let cur = self.flags.length()
@@ -1339,7 +1339,7 @@ fn Pool::reserve(self : Pool, n : Int) -> Unit {
 }
 
 ///|
-/// INVAR-EXT: Room for `n` items (more than it has), those it has kept: Pool::grow's arrays at a size given.
+/// Room for `n` items (more than it has), those it has kept: Pool::grow's arrays at a size given.
 fn Pool::grow_to(self : Pool, n : Int) -> Unit {
   let k = self.count
   let f = Array::make(n * ITEM, 0.0)
@@ -1508,7 +1508,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let flow = flow_children(node)
   // a row that leaves out what it has not the room for (Style's `drop`), as it is in this room
   let all = flow
-  // INVAR-EXT: (no row that leaves out what it has not the room for: nothing made for it, the shared empty arrays)
+  // (no row that leaves out what it has not the room for: nothing made for it, the shared empty arrays)
   let mut fit_fixed = no_fit_main
   let mut fit_no_shrink = no_fit_keep
   let flow = if s.one_of && row {
@@ -1554,7 +1554,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // there, Style's gone_empty)
   let mut gone_cut = 0.0
   let fw = if fast {
-    // INVAR-EXT: (room for all of them first, as below: its arrays read once)
+    // (room for all of them first, as below: its arrays read once)
     pool.reserve(flow.length())
     let f = pool.f
     for j, c in flow {
@@ -1602,7 +1602,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let mut any_fits = false
     // (an item on its way along this row: Style's come_across, its gap below)
     let mut comes_across = false
-    // INVAR-EXT: (room for all of them first: the pool's numbers read once, not again for each item)
+    // (room for all of them first: the pool's numbers read once, not again for each item)
     pool.reserve(flow.length())
     let f = pool.f
     let cb = pool.item
@@ -1622,7 +1622,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           c.pre_gen = -1
         }
       }
-      // INVAR-EXT: use this depth's item scratch for each sibling.
+      // use this depth's item scratch for each sibling.
       box_fill(cb, cs, cb_w, cb_h)
       let al = item_align(s, cs)
       let margin_main = if row { cb.mar_l + cb.mar_r } else { cb.mar_t + cb.mar_b }
@@ -1858,7 +1858,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
       }
     }
-    // INVAR-EXT: (the pool's own, as long as its items: read and written only where one comes or goes)
+    // (the pool's own, as long as its items: read and written only where one comes or goes)
     let gap_before = pool.gap_before
     if comes {
       for k in 0..<count {
@@ -2285,7 +2285,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       (!known(avail_inner_h) || avail_inner_h >= cross_size) &&
       fmax(fh - pbh, 0.0) == cross_size
     } else {
-      // INVAR-EXT: skip NoWrap column pre-pass reuse when rows_grid snaps hypothetical heights
+      // skip NoWrap column pre-pass reuse when rows_grid snaps hypothetical heights
       rows_g <= 0.0 &&
       !col_by_height &&
       !any_neg_col_margin &&
@@ -3603,7 +3603,7 @@ fn last_resort(pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double
 /// border box in cb's.
 fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> Unit {
   let gone = node.holds_gone
-  // INVAR-EXT: re-check node.children.length() each step because a measure callback may mutate node.children
+  // re-check node.children.length() each step because a measure callback may mutate node.children
   let mut i = 0
   while i < node.children.length() {
     let c = node.children[i]

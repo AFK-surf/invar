@@ -420,7 +420,7 @@ fn Tree::keys_end(self : Tree, why : KeysEnd) -> Unit {
 /// The nodes that do actions as a key from `from` (the node with the focus, or what hosts it; None: none has it) asks
 /// them: `from` and what holds it, the innermost first, those that may take input; then the rest that may, the one
 /// drawn last first.
-// INVAR-EXT: optional focus_only for Tree::stroke
+// optional focus_only for Tree::stroke
 fn Tree::action_nodes(self : Tree, from : Option[NodeId], focus_only~ : Bool = false) -> Array[Int] {
   let book = self.keyed
   let mine = fn(i : Int) {
@@ -511,7 +511,7 @@ fn strokes_begin(keys : Array[Stroke], head : Array[Stroke]) -> Bool {
 /// came of a sequence under way, as one event of that moment (the tree brought there first where it is in none). A
 /// binding whole with it done by the first node that takes it; one it goes on with but does not end, it held under way;
 /// none, a sequence under way ended (Unmatched, Escape Cancelled) and the key matched alone. True where it was taken.
-// INVAR-EXT: optional scoped_only / focus_only / pending_only for ui/view_host
+// optional scoped_only / focus_only / pending_only for ui/view_host
 pub fn Tree::stroke(
   self : Tree,
   code : Int,

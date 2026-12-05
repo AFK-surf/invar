@@ -1,4 +1,4 @@
-// INVAR-EXT: viewport subtree skip for `Ctx::view_paint` (`view_host.pion`).
+// viewport subtree skip for `Ctx::view_paint` (`view_host.pion`).
 //
 // A node wholly past the clip it is drawn in is culled (`view_box_outside_clip`): nothing of its own drawn or made.
 // What it holds is still gone through, node by node, each culled in turn, as what it holds may lie anywhere (laid out

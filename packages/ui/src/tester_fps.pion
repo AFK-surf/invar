@@ -1,4 +1,4 @@
-// INVAR-EXT: Process-environment tester FPS / motion / corners hooks (native + wasm32 safe).
+// Process-environment tester FPS / motion / corners hooks (native + wasm32 safe).
 
 import "mbt_compat"
 

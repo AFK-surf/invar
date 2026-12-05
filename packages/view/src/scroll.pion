@@ -1138,7 +1138,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let fill = match fill { Some(__mbt_v) => __mbt_v, None => false }
 
   guard self.live() is Some(_) else { return self }
-  // INVAR-EXT: record sibling count before View::scrolls for Tree::scroll_faults
+  // record sibling count before View::scrolls for Tree::scroll_faults
   let prev_kids = self.tree.nodes[self.at].kids().length()
   if prev_kids > 0 {
     self.tree.nodes[self.at].set_scroll_had_siblings(prev_kids)
@@ -1466,7 +1466,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   self.box(fn(held) {
     inner.v = Some(held)
     self.tree.nodes[self.at].scroll_held = held.at
-    // INVAR-EXT: Perf-87 mark scroll-held container in paint_map_bits for O(1) PAINT_RIDES_SCROLL
+    // Perf-87 mark scroll-held container in paint_map_bits for O(1) PAINT_RIDES_SCROLL
     self.tree.paint_map_set(held.at, paint_map_scroll_held)
     self.tree.kids_seek_invalidate()
     self.tree.nodes[self.at].set_scroll_across(across)
@@ -1760,7 +1760,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (a page's list's pulled past its end, where its platform's is)
     let can = (if along < 0.0 { x < s.most() } else { x > 0.0 }) ||
     (s.as_list && (self.tree.list_feel)().0 != Desktop)
-    // INVAR-EXT: allow zoomed list to claim 2D pan past slop (scroll_zoom)
+    // allow zoomed list to claim 2D pan past slop (scroll_zoom)
     let takes = (along.abs() > slop() && along.abs() >= other.abs() && can) || s.zoom_claims(dx, dy, slop())
     s.claimed = takes
     takes
@@ -1768,7 +1768,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (held, its own terms: what it holds moved as far as the hand, as big as it is drawn; multiple fingers at once, the
   // last down leading it, others' moves kept without moving it, velocity tracked over cumulative driven deltas)
   .on_drag(fn(d) {
-    // INVAR-EXT: route 2D pan and two-finger pinch through scroll_zoom
+    // route 2D pan and two-finger pinch through scroll_zoom
     guard !s.zoom_hand(d, self.tree, slop()) else { return }
     // (where the hand is along it, in its own terms and the window's, and how fast: across, along the row)
     let (hy, hwy) = if across { (d.x, d.wx) } else { (d.y, d.wy) }

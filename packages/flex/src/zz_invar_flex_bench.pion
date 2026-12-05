@@ -1,4 +1,4 @@
-// INVAR-EXT: Tree-scale build and layout benchmarks: a 3,000-line document of ~42k nodes (a column scroller of rows, each row a
+// Tree-scale build and layout benchmarks: a 3,000-line document of ~42k nodes (a column scroller of rows, each row a
 // fixed gutter, a wrapping run of measured words and a padded badge), shaped like what a code or chat view builds.
 
 ///|

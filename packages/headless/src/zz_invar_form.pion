@@ -1,4 +1,4 @@
-// INVAR-EXT: Headless Form & Fieldset: field registration/unregistration, name->value collection,
+// Headless Form & Fieldset: field registration/unregistration, name->value collection,
 // sync/submit validation, cross-field error routing to nested FieldError, and group disabled inheritance.
 
 import "mbt_compat"

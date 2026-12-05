@@ -47,7 +47,7 @@ pub fn Tree::fault(self : Tree, id : NodeId, said : String) -> Unit {
   self.fault_boundary_only(id, said)
 }
 
-// INVAR-EXT: notify nearest ancestor boundary without re-invoking global fault(said)
+// notify nearest ancestor boundary without re-invoking global fault(said)
 fn Tree::fault_boundary_only(self : Tree, id : NodeId, said : String) -> Unit {
   let mut at = if self.alive_id(id) { id.at } else { -1 }
   while at >= 0 {

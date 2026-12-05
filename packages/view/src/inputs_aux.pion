@@ -19,7 +19,7 @@ struct InputsAux {
 // moved to 00_init_order.pion: last_inputs_aux
 
 ///|
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::inputs_aux_opt(self : Tree) -> Option[InputsAux] {
   let tid = self.phys_id
   match last_inputs_aux.v {

@@ -1263,7 +1263,7 @@ fn h_image_load(src : String, max_px : Int) -> Int {
   if text_recording() {
     rec_image_asked(id, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("is", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::string(src), mbt_compat::MbtJson::number(max_px.to_double())]))])))
   }
-  // INVAR-EXT: defer outside_start until image_done polls image_info once (avoids double image_info poll on load)
+  // defer outside_start until image_done polls image_info once (avoids double image_info poll on load)
   id
 }
 

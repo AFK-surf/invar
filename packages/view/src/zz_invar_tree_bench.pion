@@ -1,4 +1,4 @@
-// INVAR-EXT: Tree-scale benchmarks of the view tree itself (pionc bench, stripped from every other build): a 3,000-row
+// Tree-scale benchmarks of the view tree itself (pionc bench, stripped from every other build): a 3,000-row
 // document of ~42k nodes in one column that scrolls with its bar, each row read as the pointer comes into it
 // (View::pointer_within), built, made again into the slots it let go, and scrolled under a still pointer.
 
@@ -292,7 +292,7 @@ bench "view content filter 3000 rows 42k nodes" {
   }
   tree.dispose()
 }
-// INVAR-EXT: Shared fixture for the two-frame paint admission regression and its benchmark.
+// Shared fixture for the two-frame paint admission regression and its benchmark.
 fn prune_fixture() -> Tree {
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(panel : View) {

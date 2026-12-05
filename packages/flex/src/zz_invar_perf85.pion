@@ -1,4 +1,4 @@
-// INVAR-EXT: Position-only critically damped Move evaluation (Perf-85).
+// Position-only critically damped Move evaluation (Perf-85).
 
 import "dmath"
 

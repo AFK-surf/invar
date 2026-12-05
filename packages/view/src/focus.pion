@@ -714,7 +714,7 @@ fn View::layer_focus(self : View, target : Option[NodeId]) -> View {
 /// lowest first as they are drawn, each with the node it gives the focus to (`opened`: the focus to the topmost's,
 /// where it can take it; each giving it back to what had it before it, the one under it's; none: View::focus_returns,
 /// the focus left where it is, what is over it giving back what had it before it).
-// INVAR-EXT: retain initial-mount focus_opened until host registers on_layers_focus
+// retain initial-mount focus_opened until host registers on_layers_focus
 pub fn Tree::on_layers_focus(self : Tree, f : (Array[NodeId], Array[(NodeId, Option[NodeId])]) -> Unit) -> Unit {
   self.on_layers_focus = f
   self.has_layers_focus = true

@@ -1,7 +1,7 @@
 import "mbt_compat"
 import "view"
 
-// INVAR-EXT: One slot lookup for content supplied by UI rather than by view::Content.
+// One slot lookup for content supplied by UI rather than by view::Content.
 // Multiple kinds can attach at the same (slot, generation). Keep other generations
 // until their owners dispose them, even if the slot has already been reused.
 struct TreeDrawSlot {

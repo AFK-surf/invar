@@ -531,7 +531,7 @@ pub fn agent_act(tree : view::Tree, step : AgentStep, allow? : (AgentApproval) -
     None => ()
   }
   let at = agent_tree_moment(tree)
-  // INVAR-EXT: attribute agent_act as a root Fact when ui::causal_ring() is enabled
+  // attribute agent_act as a root Fact when ui::causal_ring() is enabled
   // (guarding before string concat / closure allocation for true zero overhead when disabled;
   // never logs SetValue payloads).
   let ok = if ui_causal_ring_inst.is_enabled() {

@@ -1,4 +1,4 @@
-// INVAR-EXT: a host's glyph atlas in pages (a texture array), placed into by the shelves of atlas.pion's Atlas.
+// a host's glyph atlas in pages (a texture array), placed into by the shelves of atlas.pion's Atlas.
 //
 // A page is a square `side` pixels a side, the host's atlas_size; a glyph on page `p` is said `p * side` down past its
 // place in it (its v), so an instance says its page with no field more and a frame drawing from many pages is still one
