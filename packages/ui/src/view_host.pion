@@ -2295,13 +2295,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool] =
     if view_skip_active.v {
       Some(fn(_ord, pflags, at, gen, x, y, w, h, a, s) {
+        let ro = rare_open.v
         if at == 0 || !ridings.is_empty() || list_riding.v is Some(_) || grouping.v is Some(_) ||
-        rare_open.v != 0 || has_raised || !lens_open.is_empty() || !glass_open.is_empty() ||
+        (ro & rm_fading.lnot()) != 0 || has_raised || !lens_open.is_empty() || !glass_open.is_empty() ||
         !rings.is_empty() || !clipping_out.is_empty() {
           return false
         }
         let id = view::NodeId::{ at, gen }
         if !clipping.is_empty() && !tree.holds_in_order(clipping[clipping.length() - 1], id) {
+          return false
+        }
+        // A fade only changes emitted instances. Keep using the visitor at its
+        // boundary so it closes the scope before reaching the next sibling.
+        if (ro & rm_fading) != 0 && (fading.is_empty() || !tree.holds_in_order(fading[fading.length() - 1].0, id)) {
           return false
         }
         view_skip_close_to(tree, id)
@@ -2327,7 +2333,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
         // Keep the visit history. At the recording threshold the visitor
         // may set up a holder even for zero instances, affecting group IDs.
-        if glass_paint.ink_r == 0.0 {
+        if (ro & rm_ride_block) == 0 && glass_paint.ink_r == 0.0 {
           let now = tree.drawn_rev(id)
           if ride_walk_can_record(at, gen, now, x, y, a) {
             return false

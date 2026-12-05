@@ -176,3 +176,74 @@ test "view skip at: an old block keeps its leaf on the visitor path after moving
   debug_assert(tree.plain_paint_leaf_at(peer.at, peer.gen), "the other distant leaf stays out of admission")
   t.dispose()
 }
+
+test "view skip at: a scroll viewport fade allows cold culling and closes at the next sibling" {
+  let items = signals::signal(mbt_compat::arr_makei(3000, fn(i) { i }))
+  let distant : Array[view::NodeId] = []
+  let following : Array[view::NodeId] = []
+  let viewports : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    let pane = root.scroll_box(fn(body) {
+      body.each(fn() { items.get() }, fn(i) { i }, fn(row, item) {
+        let index = item.untracked()
+        row.row(.Is(true)).height(.Is(Some(20.0))).shrink(.Is(0.0)) |> ignore
+        for _ in 0..<13 {
+          row.box(fn(leaf) {
+            leaf.width(.Is(Some(8.0))).height(.Is(Some(8.0))).bg(0x336699FFL) |> ignore
+            if index >= 25 { distant.push(leaf.id()) }
+          }) |> ignore
+        }
+      }, at_once=true)
+    }, scroll=view::Scroll::new())
+    viewports.push(pane.id())
+    for _ in 0..<4 {
+      root.box(fn(leaf) {
+        leaf.height(.Is(Some(8.0))).bg(0x5577AAFFL).offset(.Is((0.0, 1200.0))) |> ignore
+        following.push(leaf.id())
+      }) |> ignore
+    }
+  }, w=400.0, h=160.0, keeps_sources=false, scroll_each_limit=0)
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  debug_assert(distant.length() == 38675 && following.length() == 4, "42k-node scroll fixture mounted")
+  debug_assert(tree.fades_of(viewports[0]).3 > 0.0, "the scroll viewport opens an end fade")
+  // Move visible rows while leaving the distant rows at their current positions.
+  items.set(mbt_compat::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
+  t.frame(ms=16.0)
+  for id in distant {
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves under the fade stay out of snapshot admission")
+  }
+  let boundary = following[0]
+  debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the first sibling visits to close the viewport scopes")
+  for i in 1..<following.length() {
+    let id = following[i]
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "later siblings can be pruned again")
+  }
+  t.dispose()
+}
+
+test "view skip at: a fade without its own clip closes before distant siblings" {
+  let distant : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.clip() |> ignore
+    root.box(fn(panel) {
+      panel.height(.Is(Some(24.0))).fades(.Is((0.0, 8.0, 0.0, 8.0))) |> ignore
+      panel.box(fn(child) { child.height(.Is(Some(16.0))).bg(0x224466FFL) |> ignore }) |> ignore
+    }) |> ignore
+    for _ in 0..<3 {
+      root.box(fn(leaf) {
+        leaf.height(.Is(Some(8.0))).offset(.Is((0.0, 1200.0))).bg(0x5577AAFFL) |> ignore
+        distant.push(leaf.id())
+      }) |> ignore
+    }
+  }, w=400.0, h=160.0)
+  t.frame(ms=16.0)
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  let boundary = distant[0]
+  debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the visitor closes the fade even under a shared clip")
+  for i in 1..<distant.length() {
+    let id = distant[i]
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves after the fade boundary stay uncached")
+  }
+  t.dispose()
+}
