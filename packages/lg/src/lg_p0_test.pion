@@ -1358,6 +1358,11 @@ test "lg_popover_live_anchor_tracks_trigger_rename_and_reflow_on_close" {
 }
 
 test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
   // 1. Standalone right-aligned liquid_menu_node: clicking item renames trigger long -> short;
   //    visible trigger_face copy must match live trigger width/x on every bridging frame.
   let open_m = signals::signal(false)
@@ -1391,11 +1396,11 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
   tm.run_for(300.0)
   open_m.set(true)
   tm.run_for(450.0)
-  let op_m = match opener_m.v { Some(v) => v; None => { debug_assert(false, "missing opener_m"); tm.dispose(); return } }
-  let cp_m = match copy_m.v { Some(v) => v; None => { debug_assert(false, "missing copy_m"); tm.dispose(); return } }
+  let op_m = match opener_m.v { Some(v) => v; None => { check(false, "missing opener_m"); tm.dispose(); return } }
+  let cp_m = match copy_m.v { Some(v) => v; None => { check(false, "missing copy_m"); tm.dispose(); return } }
   let (_, _, bw_m, _) = op_m.placed_window_now()
   tm.click(view::Role::MenuItem, label="HQ")
-  let tree_m = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "missing tree_m"); tm.dispose(); return } }
+  let tree_m = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_m"); tm.dispose(); return } }
   let mut saw_visible_m = false
   let mut i_m = 0
   while i_m < 32 {
@@ -1405,7 +1410,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
     match tree_m.drawn_of(cp_m.id()) {
       Some(d) if d.alpha > 0.95 => {
         saw_visible_m = true
-        debug_assert(
+        check(
           (cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0,
           "standalone menu trigger_face at \{(i_m + 1) * 8}ms must match live trigger (old=\{bw_m}, trigger=\{x}/\{w}, copy=\{cx}/\{cw})",
         )
@@ -1414,10 +1419,75 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
     }
     i_m += 1
   }
-  debug_assert(saw_visible_m && title_m.get() == "HQ" && !open_m.get(), "standalone menu selection and bridging handoff must both run")
+  check(saw_visible_m && title_m.get() == "HQ" && !open_m.get(), "standalone menu selection and bridging handoff must both run")
   tm.dispose()
 
-  // 2. BarPillGroup menu with sibling button: long -> short rename updates visible trigger_face.
+  // 2. Left-aligned toolbar with BelowEnd (inset 0 / 260) and BelowCenter (inset 260):
+  //    leaving panel holds its last beside position while trigger shrinks on its left edge,
+  //    so trigger_face must map live trigger window coordinates into panel-local coordinates.
+  let check_left_aligned = fn(inset : Double, placement : headless::Placement) -> Unit {
+    let open_l = signals::signal(false)
+    let title_l = signals::signal("Very Long Workspace Title")
+    let opener_l : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let copy_l : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let tl = lg_case(fn(host : view::View) -> Unit {
+      let _ = host.box(fn(h : view::View) -> Unit {
+        let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(720.0))).padding(view::Live::Is((inset, 0.0, 0.0, 0.0))).lies_along(view::Live::Is(view::Lies::Start))
+        opener_l.v = Some(
+          liquid_menu_node(
+            h,
+            host,
+            fn() { open_l.get() },
+            fn(v : Bool) -> Unit { open_l.set(v) },
+            fn() { title_l.get() },
+            fn(b : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              let _ = b.words(view::Live::By(fn() { title_l.get() }), look=words_at(14.0))
+            },
+            fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_l.set("HQ") })] },
+            placement=placement,
+            trigger_face=fn(b : view::View) -> Unit {
+              copy_l.v = Some(b)
+              let _ = b.words(view::Live::By(fn() { title_l.get() }), look=words_at(14.0))
+            },
+          ),
+        )
+      })
+    })
+    tl.run_for(300.0)
+    open_l.set(true)
+    tl.run_for(450.0)
+    let op_l = match opener_l.v { Some(v) => v; None => { check(false, "missing opener_l"); tl.dispose(); return } }
+    let cp_l = match copy_l.v { Some(v) => v; None => { check(false, "missing copy_l"); tl.dispose(); return } }
+    let (_, _, bw_l, _) = op_l.placed_window_now()
+    tl.click(view::Role::MenuItem, label="HQ")
+    let tree_l = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_l"); tl.dispose(); return } }
+    let mut saw_visible_l = false
+    let mut i_l = 0
+    while i_l < 32 {
+      tl.frame(ms=8.0)
+      let (x, _, w, _) = op_l.placed_window_now()
+      let (cx, _, cw, _) = cp_l.placed_window_now()
+      match tree_l.drawn_of(cp_l.id()) {
+        Some(d) if d.alpha > 0.95 && w < bw_l - 40.0 => {
+          saw_visible_l = true
+          check(
+            (cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0,
+            "left-aligned menu copy at inset=\{inset} \{(i_l + 1) * 8}ms must match trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})",
+          )
+        }
+        _ => ()
+      }
+      i_l += 1
+    }
+    check(saw_visible_l && title_l.get() == "HQ" && !open_l.get(), "left-aligned menu handoff must run")
+    tl.dispose()
+  }
+  check_left_aligned(0.0, headless::Placement::BelowEnd)
+  check_left_aligned(260.0, headless::Placement::BelowEnd)
+  check_left_aligned(260.0, headless::Placement::BelowCenter)
+
+  // 3. BarPillGroup menu with sibling button: long -> short rename updates visible trigger_face.
   let open_g = signals::signal(false)
   let title_g = signals::signal("Very Long Workspace Title")
   let opener_g : signals::Ref[Option[view::View]] = ui::ref_new(None)
@@ -1454,10 +1524,10 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
   tg.run_for(300.0)
   open_g.set(true)
   tg.run_for(450.0)
-  let op_g = match opener_g.v { Some(v) => v; None => { debug_assert(false, "missing opener_g"); tg.dispose(); return } }
-  let cp_g = match copy_g.v { Some(v) => v; None => { debug_assert(false, "missing copy_g"); tg.dispose(); return } }
+  let op_g = match opener_g.v { Some(v) => v; None => { check(false, "missing opener_g"); tg.dispose(); return } }
+  let cp_g = match copy_g.v { Some(v) => v; None => { check(false, "missing copy_g"); tg.dispose(); return } }
   tg.click(view::Role::MenuItem, label="HQ")
-  let tree_g = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "missing tree_g"); tg.dispose(); return } }
+  let tree_g = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_g"); tg.dispose(); return } }
   let mut saw_visible_g = false
   let mut i_g = 0
   while i_g < 32 {
@@ -1467,7 +1537,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
     match tree_g.drawn_of(cp_g.id()) {
       Some(d) if d.alpha > 0.95 => {
         saw_visible_g = true
-        debug_assert(
+        check(
           (cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0,
           "BarPillGroup menu trigger_face at \{(i_g + 1) * 8}ms must match live trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})",
         )
@@ -1476,10 +1546,10 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
     }
     i_g += 1
   }
-  debug_assert(saw_visible_g && title_g.get() == "HQ" && !open_g.get(), "BarPillGroup menu selection and bridging handoff must both run")
+  check(saw_visible_g && title_g.get() == "HQ" && !open_g.get(), "BarPillGroup menu selection and bridging handoff must both run")
   tg.dispose()
 
-  // 3. Standalone popover short -> long rename with a single 32ms frame jump must match in the same frame.
+  // 4. Standalone popover short -> long rename with a single 32ms frame jump must match in the same frame.
   let open_p = signals::signal(false)
   let title_p = signals::signal("Go")
   let opener_p : signals::Ref[Option[view::View]] = ui::ref_new(None)
@@ -1516,19 +1586,19 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
   tp.run_for(300.0)
   open_p.set(true)
   tp.run_for(450.0)
-  let op_p = match opener_p.v { Some(v) => v; None => { debug_assert(false, "missing opener_p"); tp.dispose(); return } }
-  let cp_p = match copy_p.v { Some(v) => v; None => { debug_assert(false, "missing copy_p"); tp.dispose(); return } }
+  let op_p = match opener_p.v { Some(v) => v; None => { check(false, "missing opener_p"); tp.dispose(); return } }
+  let cp_p = match copy_p.v { Some(v) => v; None => { check(false, "missing copy_p"); tp.dispose(); return } }
   let (_, _, bw_p, _) = op_p.placed_window_now()
   title_p.set("Very Long Workspace Title")
   open_p.set(false)
   tp.frame(ms=32.0)
-  let tree_p = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "missing tree_p"); tp.dispose(); return } }
+  let tree_p = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_p"); tp.dispose(); return } }
   let (x1, _, w1, _) = op_p.placed_window_now()
   let (cx1, _, cw1, _) = cp_p.placed_window_now()
-  debug_assert(w1 > bw_p + 40.0, "popover trigger must expand (\{bw_p} -> \{w1})")
+  check(w1 > bw_p + 40.0, "popover trigger must expand (\{bw_p} -> \{w1})")
   match tree_p.drawn_of(cp_p.id()) {
     Some(d) if d.alpha > 0.95 => {
-      debug_assert((cw1 - w1).abs() <= 1.0 && (cx1 - x1).abs() <= 1.0, "same-frame 32ms jump trigger_face must match (trigger=\{x1}/\{w1}, copy=\{cx1}/\{cw1})")
+      check((cw1 - w1).abs() <= 1.0 && (cx1 - x1).abs() <= 1.0, "same-frame 32ms jump trigger_face must match (trigger=\{x1}/\{w1}, copy=\{cx1}/\{cw1})")
     }
     _ => ()
   }
@@ -1539,7 +1609,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
     let (cx, _, cw, _) = cp_p.placed_window_now()
     match tree_p.drawn_of(cp_p.id()) {
       Some(d) if d.alpha > 0.95 => {
-        debug_assert((cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0, "popover trigger_face must match live trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})")
+        check((cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0, "popover trigger_face must match live trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})")
       }
       _ => ()
     }
@@ -1549,8 +1619,14 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
 }
 
 test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
   // 1. Interrupted reopen mid-close (both after close started and during settle_delay_ms) must
-  //    cancel pending close/restore timers, restore full alpha=1, and still close cleanly afterward.
+  //    cancel pending close/restore timers, continue smoothly without flashing to a tiny pill,
+  //    restore full alpha=1, and still close cleanly afterward.
   let run_reopen = fn(close_wait_ms : Double, open_wait_ms : Double, shrink_sib : Bool) -> Unit {
     let opened = signals::signal(false)
     let sibling_h = signals::signal(140.0)
@@ -1587,7 +1663,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
       )
     })
     t.run_for(300.0)
-    let op = match tr_ref.v { Some(v) => v; None => { debug_assert(false, "missing op"); t.dispose(); return } }
+    let op = match tr_ref.v { Some(v) => v; None => { check(false, "missing op"); t.dispose(); return } }
     let (_, old_y, _, _) = op.placed_window_now()
     opened.set(true)
     t.run_for(open_wait_ms)
@@ -1596,15 +1672,35 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
     }
     opened.set(false)
     t.run_for(close_wait_ms)
-    let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "missing tree"); t.dispose(); return } }
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree"); t.dispose(); return } }
+    let pre = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let pre_sh = tree.ground_drawn_of(pre.id)
+    let pre_w = pre.w + pre_sh.dw
+    let pre_h = pre.h + pre_sh.dh
     if shrink_sib {
       let (_, y, _, h) = op.placed_window_now()
-      let d = require_drawn(t, "VertReopen", view::Role::Dialog)
-      let sh = tree.ground_drawn_of(d.id)
-      let cy = d.y + sh.dy + (d.h + sh.dh) * 0.5
-      debug_assert(old_y - y > 80.0 && (cy - y - h * 0.5).abs() <= 20.0, "vertical close must track new trigger Y")
+      let cy = pre.y + pre_sh.dy + pre_h * 0.5
+      check(old_y - y > 80.0 && (cy - y - h * 0.5).abs() <= 20.0, "vertical close must track new trigger Y")
     }
     opened.set(true)
+    t.frame(ms=1.0)
+    let next1 = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let next1_sh = tree.ground_drawn_of(next1.id)
+    let next1_w = next1.w + next1_sh.dw
+    let next1_h = next1.h + next1_sh.dh
+    check(
+      pre_w - next1_w <= 45.0 && pre_h - next1_h <= 45.0 && next1.alpha >= 0.1,
+      "reopen +1ms must not flash down to tiny pill (before=\{pre_w}x\{pre_h}, next=\{next1_w}x\{next1_h}, alpha=\{next1.alpha})",
+    )
+    t.frame(ms=16.0)
+    let next16 = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let next16_sh = tree.ground_drawn_of(next16.id)
+    let next16_w = next16.w + next16_sh.dw
+    let next16_h = next16.h + next16_sh.dh
+    check(
+      pre_w - next16_w <= 45.0 && pre_h - next16_h <= 45.0 && next16.alpha >= 0.1,
+      "reopen +16ms must stay continuous (before=\{pre_w}x\{pre_h}, next=\{next16_w}x\{next16_h}, alpha=\{next16.alpha})",
+    )
     t.run_for(700.0)
     let mut visible = 0
     for item in t.drawn() {
@@ -1614,15 +1710,16 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
     }
     let r = require_drawn(t, "VertReopen", view::Role::Dialog)
     let rs = tree.ground_drawn_of(r.id)
-    debug_assert(
+    check(
       visible == 1 && r.alpha > 0.99 && rs.dx.abs() <= 0.1 && rs.dy.abs() <= 0.1 && rs.dw.abs() <= 0.1 && rs.dh.abs() <= 0.1,
       "reopened panel must settle fully visible with zero morph delta (visible=\{visible}, alpha=\{r.alpha}, dx=\{rs.dx}, dy=\{rs.dy}, dw=\{rs.dw}, dh=\{rs.dh})",
     )
     opened.set(false)
     t.run_for(950.0)
-    debug_assert(t.drawn_by_name("VertReopen", role=view::Role::Dialog).is_none(), "panel must unmount cleanly after second close")
+    check(t.drawn_by_name("VertReopen", role=view::Role::Dialog).is_none(), "panel must unmount cleanly after second close")
     t.dispose()
   }
+  run_reopen(48.0, 480.0, false)
   run_reopen(224.0, 480.0, true)
   run_reopen(224.0, 480.0, false)
   run_reopen(48.0, 96.0, false)
@@ -1673,7 +1770,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
     }
     t.run_for(96.0)
     let panel = require_drawn(t, "CollapsePanel", view::Role::Dialog)
-    let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return 0.0 } }
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree"); t.dispose(); return 0.0 } }
     let sh = tree.ground_drawn_of(panel.id)
     let cx = panel.x + sh.dx + (panel.w + sh.dw) * 0.5
     t.dispose()
@@ -1681,7 +1778,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
   }
   let ctrl_cx = sim_collapse(false)
   let zero_cx = sim_collapse(true)
-  debug_assert((zero_cx - ctrl_cx).abs() <= 12.0, "single-axis 0x40 pill collapse must retain last valid rect (ctrl=\{ctrl_cx}, zero=\{zero_cx})")
+  check((zero_cx - ctrl_cx).abs() <= 12.0, "single-axis 0x40 pill collapse must retain last valid rect (ctrl=\{ctrl_cx}, zero=\{zero_cx})")
 
   // 3. RightStart pill popover whose trigger widens while open must match fresh mount x.
   let sim_right = fn(initial_w : Double) -> Double {
@@ -1721,5 +1818,5 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
   }
   let reflow_x = sim_right(44.0)
   let fresh_x = sim_right(144.0)
-  debug_assert((reflow_x - fresh_x).abs() <= 0.5, "RightStart reflowed x=\{reflow_x} must match fresh mount x=\{fresh_x}")
+  check((reflow_x - fresh_x).abs() <= 0.5, "RightStart reflowed x=\{reflow_x} must match fresh mount x=\{fresh_x}")
 }

@@ -848,6 +848,11 @@ fn popover_attach_pill_trigger_morph(
         )
       }
     } else {
+      let cause = v.cause_at()
+      let open_end_s = lm_open_duration_ms / 1000.0
+      let was_closing = is_closing.untracked()
+      let had_leave = layer_leave_end.v > 0.0
+      let t_cur = t_way.value_at(cause)
       match cancel_close_delay.v {
         Some(c) => {
           cancel_close_delay.v = None
@@ -868,12 +873,43 @@ fn popover_attach_pill_trigger_morph(
         let (sp, _) = trig.fx.untracked()
         trig.fx.set((sp, pill_layer))
       }
-      t_way.go_from(
-        v,
-        0.0,
-        lm_open_duration_ms / 1000.0,
-        motion::tween(lm_open_duration_ms, ease=ui::Ease::Linear),
-      )
+      let t_start = if was_closing {
+        let raw_close = clamp(lm_close_progress(t_cur), 0.0, 1.0)
+        if raw_close <= 0.001 {
+          0.0
+        } else if raw_close >= lm_open_progress(open_end_s) {
+          open_end_s
+        } else {
+          let mut lo = 0.0
+          let mut hi = open_end_s
+          let mut k = 0
+          while k < 18 {
+            let mid = (lo + hi) * 0.5
+            if lm_open_progress(mid) < raw_close {
+              lo = mid
+            } else {
+              hi = mid
+            }
+            k += 1
+          }
+          (lo + hi) * 0.5
+        }
+      } else if had_leave {
+        clamp(t_cur, 0.0, open_end_s)
+      } else {
+        0.0
+      }
+      if t_start >= open_end_s - 0.001 {
+        t_way.put(open_end_s)
+      } else {
+        let remain_ms = dmax(1.0, (open_end_s - t_start) * 1000.0)
+        t_way.go_from(
+          v,
+          t_start,
+          open_end_s,
+          motion::tween(remain_ms, ease=ui::Ease::Linear),
+        )
+      }
     }
   })
   let eff_along_offset = match along {
