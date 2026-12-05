@@ -1865,13 +1865,15 @@ static BOOL had_hinge;
 // frame the same on both screens): an iPhone Duo's (a hinge), iOS 27.1 on.
 int32_t mb_host_nav_able(void) {
   if (the_controller.traitCollection.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return 0;
-  if (![the_root isKindOfClass:MBTabs.class]) return 0;
-  // (a hinge once seen where the view is, the inner screen's; or the system's bars down the side, the outer one's)
-  if (the_controller.hinge >= 0) had_hinge = YES;
-  if (had_hinge) return 1;
+  if (@available(iOS 18.0, *)) {
+    if (![the_root isKindOfClass:MBTabs.class]) return 0;
+    // (a hinge once seen where the view is, the inner screen's; or the system's bars down the side, the outer one's)
+    if (the_controller.hinge >= 0) had_hinge = YES;
+    if (had_hinge) return 1;
 #ifdef __IPHONE_27_1
-  if (@available(iOS 27.1, *)) return the_controller.traitCollection.verticalBarEdge != UIVerticalBarEdgeUnspecified ? 1 : 0;
+    if (@available(iOS 27.1, *)) return the_controller.traitCollection.verticalBarEdge != UIVerticalBarEdgeUnspecified ? 1 : 0;
 #endif
+  }
   return 0;
 }
 
