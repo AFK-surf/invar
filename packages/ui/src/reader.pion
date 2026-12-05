@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 
 // Reading: a chapter (paragraphs, headings, pictures, rules) cut into pages
 // of a given size. Positions in a chapter are
@@ -75,7 +75,7 @@ pub struct Pages {
 ///|
 fn block_len(b : Block) -> Int {
   match b {
-    Block::Para(s) | Block::Heading(s) => mbt_compat::utf16_len(s)
+    Block::Para(s) | Block::Heading(s) => utf16::len(s)
     Block::Picture(_, _, _) | Block::Rule => 1
   }
 }
@@ -225,10 +225,10 @@ pub fn Pages::text_of(self : Pages, i : Int) -> String {
         let (a, b) = tl.line_range(li)
         match self.blocks[bi] {
           Block::Para(s) | Block::Heading(s) => {
-            if mbt_compat::utf16_len(sb.to_string()) > 0 {
+            if utf16::len(sb.to_string()) > 0 {
               sb.write_char('\n')
             }
-            sb.write_string(mbt_compat::str_exact_view(s, start=a, end=b))
+            sb.write_string(utf16::exact_view(s, start=a, end=b))
           }
           _ => ()
         }

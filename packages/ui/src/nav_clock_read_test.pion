@@ -1,3 +1,4 @@
+import "collections"
 import "signals"
 import "view"
 
@@ -57,7 +58,7 @@ test "nav_flat_view s.each carries source loc so drawn_at matches clock_read bar
   t.dispose()
 }
 
-test "view::Check implements mbt_compat::MbtShow for some_text and list_text" {
+test "view::Check implements collections::Show for some_text and list_text" {
   debug_assert(some_text(Some(view::Check::Off)) == "Some(Off)", "Off MbtShow")
   debug_assert(some_text(Some(view::Check::On)) == "Some(On)", "On MbtShow")
   debug_assert(some_text(Some(view::Check::Mixed)) == "Some(Mixed)", "Mixed MbtShow")

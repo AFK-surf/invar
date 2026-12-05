@@ -1,5 +1,5 @@
 import "damage"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Each frame a Tester draws as a host would see it: whether the app asked for it, whether it drew something else than
@@ -103,7 +103,7 @@ fn host_frame_drawn(at : Double) -> Unit {
   let hash = drawn_hash()
   let parts = host_parts_last.v
   let c = g()
-  let area = mbt_compat::arr_iter(parts).fold(init=0.0, fn(a, q) { if q.2 < 0.0 || a < 0.0 { -1.0 } else { a + q.2 * q.3 } })
+  let area = collections::arr_iter(parts).fold(init=0.0, fn(a, q) { if q.2 < 0.0 || a < 0.0 { -1.0 } else { a + q.2 * q.3 } })
   let share = if area < 0.0 {
     1.0
   } else if c.window_w > 0.0 && c.window_h > 0.0 {

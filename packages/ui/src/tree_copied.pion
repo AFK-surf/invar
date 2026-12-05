@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "text"
 import "view"
 
@@ -61,10 +62,10 @@ pub struct WordsCopied {
 /// (selected_words') and their HTML (picked_html's, "" where none has a shape or a style); those with no words, as
 /// what is picked of none, left out.
 pub fn words_copied(parts : Array[WordsCopied]) -> (String, String) {
-  let parts = mbt_compat::arr_filter(parts, fn(p) { p.text != "" })
-  let words = copied_words(mbt_compat::arr_map(parts, fn(p) { (p.shape, p.text) }))
-  let html = copied_html(mbt_compat::arr_map(parts, fn(p) {
-    CopiedPart::{ shape: p.shape, runs: p.runs, text: p.text, a: 0, b: mbt_compat::utf16_len(p.text) }
+  let parts = collections::arr_filter(parts, fn(p) { p.text != "" })
+  let words = copied_words(collections::arr_map(parts, fn(p) { (p.shape, p.text) }))
+  let html = copied_html(collections::arr_map(parts, fn(p) {
+    CopiedPart::{ shape: p.shape, runs: p.runs, text: p.text, a: 0, b: utf16::len(p.text) }
   }))
   (words, html)
 }
@@ -86,7 +87,7 @@ fn picked_html() -> String {
     }
     let shape = match v {
       Some(v) =>
-      match mbt_compat::opt_map(v.lent(words_shapes), fn(f) { f() }) {
+      match collections::opt_map(v.lent(words_shapes), fn(f) { f() }) {
         Some(sh) => Some(sh)
         None => s.shape
       }
@@ -110,7 +111,7 @@ fn html_text(s : String, breaks? : Bool) -> String {
   let breaks = breaks.unwrap_or(true)
 
   let sb = StringBuilder()
-  { let __mbt_s_83 = s; let __mbt_sn_83 = __mbt_s_83.length(); let mut __mbt_sp_83 = 0; while __mbt_sp_83 < __mbt_sn_83 { let (__mbt_ch_83, __mbt_spn_83) = mbt_compat::str_cursor_step(__mbt_s_83, __mbt_sp_83); __mbt_sp_83 = __mbt_spn_83; let c = __mbt_ch_83;
+  { let __mbt_s_83 = s; let __mbt_sn_83 = __mbt_s_83.length(); let mut __mbt_sp_83 = 0; while __mbt_sp_83 < __mbt_sn_83 { let (__mbt_ch_83, __mbt_spn_83) = utf16::cursor_step(__mbt_s_83, __mbt_sp_83); __mbt_sp_83 = __mbt_spn_83; let c = __mbt_ch_83;
     match c {
       '&' => sb.write_string("&amp;")
       '<' => sb.write_string("&lt;")
@@ -131,20 +132,20 @@ fn copied_pieces(p : CopiedPart) -> (String, Bool) {
   let bold = !(p.shape is Some(WordsShape::Heading(_)))
   let mut total = 0
   for r in p.runs {
-    total = total + mbt_compat::utf16_len(r.text)
+    total = total + utf16::len(r.text)
   }
-  if p.runs.is_empty() || total != mbt_compat::utf16_len(p.text) {
-    return (html_text(mbt_compat::str_clamped_view(p.text, start=p.a, end=p.b)), false)
+  if p.runs.is_empty() || total != utf16::len(p.text) {
+    return (html_text(utf16::clamped_view(p.text, start=p.a, end=p.b)), false)
   }
   let sb = StringBuilder()
   let mut styled = false
   let mut off = 0
   for r in p.runs {
-    let len = mbt_compat::utf16_len(r.text)
+    let len = utf16::len(r.text)
     let from = if p.a > off { p.a } else { off }
     let upto = if p.b < off + len { p.b } else { off + len }
     if from < upto {
-      let words = html_text(mbt_compat::str_clamped_view(r.text, start=from - off, end=upto - off))
+      let words = html_text(utf16::clamped_view(r.text, start=from - off, end=upto - off))
       let opens = StringBuilder()
       let closes : Array[String] = []
       if r.link != "" {
@@ -170,7 +171,7 @@ fn copied_pieces(p : CopiedPart) -> (String, Bool) {
       styled = styled || closes.length() > 0
       sb.write_string(opens.to_string())
       sb.write_string(words)
-      mbt_compat::arr_rev_each(closes, fn(c) { sb.write_string(c) })
+      collections::arr_rev_each(closes, fn(c) { sb.write_string(c) })
     }
     off = off + len
   }
@@ -278,7 +279,7 @@ fn copied_html(parts : Array[CopiedPart]) -> String {
           out.write_string("<pre><code>")
           code = Some(id)
         }
-        out.write_string(html_text(mbt_compat::str_clamped_view(p.text, start=p.a, end=p.b), breaks=false))
+        out.write_string(html_text(utf16::clamped_view(p.text, start=p.a, end=p.b), breaks=false))
       }
       Some(WordsShape::Quote(id)) => {
         close_lists(0)

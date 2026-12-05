@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 import "paint"
 
 // Styles (ui's ui/style.pion): what a box or a line of words looks like, said once as a value and named, built of the
@@ -303,7 +303,7 @@ fn Len::size(self : Len) -> Size {
     Len::Pct(p) => Size::Pct(exact_ok(p, "Len Pct"))
     Len::Fixed(v) => Size::Px(exact_ok(v, "Len"))
     Len::Within(v) => halt::saying("style: Within(\{v.to_string()}) is a least across (min_w), not a size", loc="style_tokens.pion:334:18")
-    l => Size::Px(mbt_compat::opt_unwrap(l.space()).px())
+    l => Size::Px(collections::opt_unwrap(l.space()).px())
   }
 }
 
@@ -314,7 +314,7 @@ fn Len::bound(self : Len, none_is : Double) -> Double {
     Len::Hug | Len::Cut | Len::Full | Len::Grow(_) => none_is
     Len::Pct(p) => halt::saying("style: a bound is not a share (Pct(\{p.to_string()}))", loc="style_tokens.pion:344:15")
     Len::Fixed(v) | Len::Within(v) => exact_ok(v, "Len")
-    l => mbt_compat::opt_unwrap(l.space()).px()
+    l => collections::opt_unwrap(l.space()).px()
   }
 }
 

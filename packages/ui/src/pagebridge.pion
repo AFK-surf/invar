@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "codec"
+import "collections"
 
 // A page's view and the app, under a Tester (native.pion: NativeView::page's and ::site's `said`, ::script, ::touch):
 // what a page's host says to the app put in its queue by the test (Tester::view_says, site_no_answer, site_too_slow),
@@ -28,7 +29,7 @@ fn fake_site_push(f : FakeHost, id : Int, event : String) -> Unit {
 /// View `id`'s page says `text` to the app (its scripts' the page host bridge `post(text)`): `said` hears it as the next frame
 /// begins, after what was said before it.
 pub fn Tester::view_says(self : Tester, id : Int, text : String) -> Unit {
-  fake_site_push(self.fake, id, mbt_compat::MbtJson::object(({ let __mbt_pairs_29_46 = [("said", mbt_compat::MbtJson::string(text))]; mbt_compat::ordered_map_from_array(__mbt_pairs_29_46) })).stringify())
+  fake_site_push(self.fake, id, codec::Json::object(({ let __mbt_pairs_29_46 = [("said", codec::Json::string(text))]; collections::ordered_map_from_array(__mbt_pairs_29_46) })).stringify())
   g().wants_frame = true
 }
 
@@ -58,7 +59,7 @@ pub fn Tester::view_scripts(self : Tester, id : Int) -> Array[String] {
 /// over it), with who takes a finger on it; 0 none.
 fn fake_view_under(f : FakeHost, x : Double, y : Double) -> (Int, String, Double) {
   let mut out = (0, "", 0.0)
-  { let __mbt_mit_58 = mbt_compat::ordered_map_iter_lazy(f.view_at); while true { match (__mbt_mit_58.next)() { Some((id, at)) => {
+  { let __mbt_mit_58 = collections::ordered_map_iter_lazy(f.view_at); while true { match (__mbt_mit_58.next)() { Some((id, at)) => {
     let (x0, y0, x1, y1, shown) = at
     let kind = f.view_kinds.get(id).unwrap_or(0)
     if shown &&

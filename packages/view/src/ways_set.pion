@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // What ways the tree set out as it was told, each where what goes was made (src/view/source.mbt's places): for a Tester
 // to read what came or went with a way in a stretch it walks (a way is
@@ -24,9 +24,9 @@ fn Tree::way_set(self : Tree, at : Int, kind : String, t : Double) -> Unit {
   let (made, part) = self.source_of(NodeId::{ at: at, gen: self.nodes[at].gen })
   // (none read for long: the oldest half let go of, so what is kept stays small)
   if self.ways_set.length() >= 4096 {
-    let keep = ({ let __mbt_sl_78 = self.ways_set; mbt_compat::array_slice_clamp(__mbt_sl_78, 2048, __mbt_sl_78.length()) })
+    let keep = ({ let __mbt_sl_78 = self.ways_set; collections::array_slice_clamp(__mbt_sl_78, 2048, __mbt_sl_78.length()) })
     self.ways_set.clear()
-    mbt_compat::arr_push_iter(self.ways_set, mbt_compat::arr_iter(keep))
+    collections::arr_push_iter(self.ways_set, collections::arr_iter(keep))
   }
   self.ways_set.push(WaySet::{ kind: kind, at: t, made: made, part: part })
 }

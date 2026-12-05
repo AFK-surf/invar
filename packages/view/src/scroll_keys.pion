@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // A column that scrolls (View::scrolls, a page's list's too) answers the keys an old view's list does (ui's
@@ -63,7 +63,7 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
   let (px, py) = self.pointer_said()
   guard px >= 0.0 && py >= 0.0 else { return Option::None }
   let now = self.logic_said()
-  let found : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
+  let found : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
   // (of what takes input there, as a wheel finds it: what is only drawn over it (a bar's glass) passed)
   self.each_drawn_scaled(fn(c, cx, cy, _, s) {
     if self.finger_on(c, cx, cy, s, px, py, now, tracked=false) {
@@ -80,7 +80,7 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
   guard found.v is Some(i) else { return Option::None }
   let mut q = i
   while q >= 0 {
-    if mbt_compat::ordered_map_contains_mapkey(self.scrolls_at, q) {
+    if collections::ordered_map_contains_mapkey(self.scrolls_at, q) {
       return Some(q)
     }
     q = self.nodes[q].parent
@@ -96,7 +96,7 @@ fn Tree::scroll_holding_focus(self : Tree, f : NodeId) -> Bool {
   }
   let mut q = f.at
   while q >= 0 {
-    if mbt_compat::ordered_map_contains_mapkey(self.scrolls_at, q) {
+    if collections::ordered_map_contains_mapkey(self.scrolls_at, q) {
       return true
     }
     q = self.nodes[q].parent

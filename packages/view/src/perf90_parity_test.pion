@@ -1,3 +1,4 @@
+import "signals"
 // Perf-90 parity tests for `packages/view`:
 // - Fused `View::bind` + non-generic `Tree::bound_init`/`bound_stop_fn` parity (initial apply, unchanged `work.same`,
 //   reactive updates, `bindings_held` cleanup on `let_go`, no revival after stop).
@@ -23,10 +24,10 @@ fn v90_eq_d(a : Double, b : Double, msg : String) -> Unit {
 test "perf90: fused View::bind and lazy Tree::structured_by settle preserve counts, looks_reading, and answering semantics" {
   let color = signals::signal(0x112233FFL)
   let show_flag = signals::signal(false)
-  let shown_count = mbt_compat::ref_new(0)
-  let saw_looks_reading = mbt_compat::ref_new(false)
-  let saw_transition_on_mount = mbt_compat::ref_new(false)
-  let holder : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let shown_count = signals::ref_new(0)
+  let saw_looks_reading = signals::ref_new(false)
+  let saw_transition_on_mount = signals::ref_new(false)
+  let holder : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   let tree = Tree::new(fn(root) {
     root.width(Is(Some(240.0))).height(Is(Some(120.0))) |> ignore
     root.box(fn(b) {
@@ -95,7 +96,7 @@ test "perf90: fused View::bind and lazy Tree::structured_by settle preserve coun
 
 test "perf90: Scroll::drawn_off matches Scroll::drawn_by bit-for-bit across grids" {
   let sc = Scroll::new()
-  let box_at = mbt_compat::ref_new(-1)
+  let box_at = signals::ref_new(-1)
   let tree = Tree::new(fn(root) {
     root.width(Is(Some(300.0))).height(Is(Some(200.0))) |> ignore
     root.box(fn(b) {

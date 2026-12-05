@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "view"
 
 // What values the last frame's nodes take, by kind (Tester::census): how many sizes of words, paddings, corners and
@@ -32,14 +33,14 @@ fn census_hex(c : Int64) -> String {
   let sb = StringBuilder()
   for k in 0..<8 {
     let d = ((c >> ((7 - k) * 4)) & 0xFL).to_int()
-    sb.write_char(mbt_compat::utf16_code_unit_at(digits, d).unsafe_to_char())
+    sb.write_char(utf16::code_unit_at(digits, d).unsafe_to_char())
   }
   sb.to_string()
 }
 
 ///|
-fn census_sorted(m : mbt_compat::OrderedMap[String, Bool]) -> Array[String] {
-  let out = mbt_compat::ordered_map_keys_iter(m).collect()
+fn census_sorted(m : collections::OrderedMap[String, Bool]) -> Array[String] {
+  let out = collections::ordered_map_keys_iter(m).collect()
   out.sort()
   out
 }
@@ -50,11 +51,11 @@ pub fn Tester::census(self : Tester) -> Census {
   self.reads_own()
   ignore(self)
   let c = g()
-  let text : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let weight : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let space : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let radius : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let color : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let text : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let weight : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let space : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let radius : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let color : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for i in 0..<c.count {
     let n = c.nodes[i]
     if n.kind == kind_text || n.kind == kind_rich {

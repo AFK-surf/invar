@@ -1,9 +1,9 @@
 // exact node ID that consumed the most recent `Tree::key_at` call, enabling
 // exact down-to-up pairing in `ui::on_key_up` without heuristic guessing.
 
-import "mbt_compat"
+import "signals"
 
-let last_key_taker_id : mbt_compat::Ref[Option[NodeId]] = mbt_compat::ref_new(None)
+let last_key_taker_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
 
 ///|
 /// The exact live `NodeId` whose `View::on_key` handler returned `true` in the most recent

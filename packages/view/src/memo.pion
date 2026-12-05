@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 
 // A node-owned memoized derivation (`View::memo`): shares a computed value across bindings on and under a node so the
@@ -12,8 +11,8 @@ import "signals"
 
 pub fn View::memo[T : Eq](self : View, f : () -> T, same? : (T, T) -> Bool, loc~ : String = "") -> () -> T {
   let tree = self.tree
-  let read_clock = mbt_compat::ref_new(false)
-  let prev_read_clock = mbt_compat::ref_new(false)
+  let read_clock = signals::ref_new(false)
+  let prev_read_clock = signals::ref_new(false)
   let eq = match same {
     Some(s) => s
     Option::None => fn(a, b) { a == b }

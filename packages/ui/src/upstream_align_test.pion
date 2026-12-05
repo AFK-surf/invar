@@ -1,3 +1,4 @@
+import "collections"
 // Regression tests for upstream alignment of view_layers_focus, view_words_found, Tester::rect_of, and key_reaches_node.
 
 import "signals"
@@ -194,7 +195,7 @@ test "FakeHost image_load_bytes stays pending during first frame and settles on 
     h=120.0,
     finish=true,
   )
-  add_image(key, mbt_compat::bytes_from_array(bs))
+  add_image(key, collections::bytes_from_array(bs))
   t.frame(ms=16.0)
   debug_assert(t.pending().length() == 1, "image_load_bytes must stay pending until next frame auto-finish, got \{t.pending().length()}")
   t.frame(ms=16.0)

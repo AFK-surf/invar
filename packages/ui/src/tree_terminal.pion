@@ -1,5 +1,6 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -132,7 +133,7 @@ pub fn terminal_grid_metrics(size : Double) -> (Double, Double, Double) {
     Option::None => {
       let cw = text_advance("M", size=size, style=hostapi::style_mono)
       let (asc, desc, _) = font_metrics(size, 400, style=hostapi::style_mono)
-      let m = (if cw > 1.0 { cw } else { mbt_compat::double_max((size * 0.6), 4.0) }, asc, desc)
+      let m = (if cw > 1.0 { cw } else { collections::double_max((size * 0.6), 4.0) }, asc, desc)
       term_metrics_cache.set(qsize, m)
       m
     }
@@ -327,19 +328,19 @@ fn TreeTerminal::sync_frame(self : TreeTerminal, force_full : Bool) -> Unit {
           0L
         }
         let text = if ulen > 0 && off + ulen <= nbytes {
-          let s = mbt_compat::utf8_decode_lossy(mbt_compat::bytes_slice(b, off, off + ulen))
+          let s = utf16::decode_utf8_lossy(collections::bytes_slice(b, off, off + ulen))
           off += ulen
           s
         } else {
           if ulen > 0 {
-            off = mbt_compat::int_min((off + ulen), nbytes)
+            off = collections::int_min((off + ulen), nbytes)
           }
           ""
         }
-        let cp = if mbt_compat::utf16_len(text) == 1 {
-          mbt_compat::utf16_code_unit_at(text, 0).to_int()
-        } else if mbt_compat::utf16_len(text) == 2 {
-          let cs = mbt_compat::str_scalars(text)
+        let cp = if utf16::len(text) == 1 {
+          utf16::code_unit_at(text, 0).to_int()
+        } else if utf16::len(text) == 2 {
+          let cs = utf16::scalars(text)
           if cs.length() == 1 { cs[0].to_int() } else { -1 }
         } else {
           -1
@@ -556,7 +557,7 @@ fn Ctx::paint_term_underline(self : Ctx, style : Int, x : Double, y : Double, w 
       let mut px = x
       let mut up = false
       while px < x + w - 0.5 {
-        let sw = mbt_compat::double_min((x + w - px), 2.0)
+        let sw = collections::double_min((x + w - px), 2.0)
         self.emit_rect(px, if up { uy - 1.2 } else { uy + 0.3 }, sw, 1.1, 0.0, color, 0.0, 0L, alpha)
         px += 2.0
         up = !up
@@ -565,7 +566,7 @@ fn Ctx::paint_term_underline(self : Ctx, style : Int, x : Double, y : Double, w 
     4 => {
       let mut px = x
       while px < x + w - 0.5 {
-        let sw = mbt_compat::double_min((x + w - px), 1.5)
+        let sw = collections::double_min((x + w - px), 1.5)
         self.emit_rect(px, uy, sw, 1.0, 0.0, color, 0.0, 0L, alpha)
         px += 3.0
       }
@@ -573,7 +574,7 @@ fn Ctx::paint_term_underline(self : Ctx, style : Int, x : Double, y : Double, w 
     5 => {
       let mut px = x
       while px < x + w - 0.5 {
-        let sw = mbt_compat::double_min((x + w - px), 3.5)
+        let sw = collections::double_min((x + w - px), 3.5)
         self.emit_rect(px, uy, sw, 1.0, 0.0, color, 0.0, 0L, alpha)
         px += 5.5
       }
@@ -633,8 +634,8 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
       self.emit_rect(rx, ry, rw, line_h, 0.0, run.color, 0.0, 0L, alpha)
     }
     if row.sel_start != 0xffff && row.sel_end >= row.sel_start && row.sel_start < tt.cols {
-      let sx0 = mbt_compat::int_clamp(row.sel_start, min=0, max=tt.cols - 1)
-      let sx1 = mbt_compat::int_clamp(row.sel_end, min=sx0, max=tt.cols - 1)
+      let sx0 = collections::int_clamp(row.sel_start, min=0, max=tt.cols - 1)
+      let sx1 = collections::int_clamp(row.sel_end, min=sx0, max=tt.cols - 1)
       let rx = ox + sx0.to_double() * cell_w
       let rw = (sx1 - sx0 + 1).to_double() * cell_w
       self.emit_rect(rx, ry, rw, line_h, 2.0, tt.selection_bg, 0.0, 0L, alpha)
@@ -652,7 +653,7 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
       self.emit_rect(cur_px, cur_py, cw, line_h, 1.0, 0L, 1.2, tt.eff_cur, alpha * 0.85)
     } else if tt.cursor_style == 0 {
       // Beam / bar cursor
-      self.emit_rect(cur_px, cur_py + 1.0, 2.0, mbt_compat::double_max((line_h - 2.0), 2.0), 1.0, tt.eff_cur, 0.0, 0L, alpha)
+      self.emit_rect(cur_px, cur_py + 1.0, 2.0, collections::double_max((line_h - 2.0), 2.0), 1.0, tt.eff_cur, 0.0, 0L, alpha)
     } else if tt.cursor_style == 2 {
       // Underline cursor
       self.emit_rect(cur_px, cur_py + line_h - 2.5, cw, 2.0, 0.5, tt.eff_cur, 0.0, 0L, alpha)
@@ -747,7 +748,7 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
 
   // Pass 3: IME preedit (composing) overlay anchored directly at the cursor cell
   if composing != "" && tt.cursor_y >= 0 && tt.cursor_y < max_rows {
-    let comp_chars = mbt_compat::str_scalars(composing)
+    let comp_chars = utf16::scalars(composing)
     let mut span_cells = 0
     for ch in comp_chars {
       span_cells += fake_char_width(ch)
@@ -773,7 +774,7 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
       }
       col_off += fake_char_width(ch)
     }
-    self.emit_rect(cur_px + comp_w, cur_py + 2.0, 1.8, mbt_compat::double_max((line_h - 4.0), 2.0), 0.9, tt.eff_cur, 0.0, 0L, alpha)
+    self.emit_rect(cur_px + comp_w, cur_py + 2.0, 1.8, collections::double_max((line_h - 4.0), 2.0), 0.9, tt.eff_cur, 0.0, 0L, alpha)
   }
 
   // Pass 4: Scrollback thumb along the right edge when history exists (`sb_total > sb_len`)
@@ -791,16 +792,16 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
       frame_clock.v.get() |> ignore
       self.motion_read = true
       self.wake_at_time(tt.sb_changed_at + 900.0, later=true)
-      0.42 * mbt_compat::double_clamp(((900.0 - age) / 300.0), min=0.0, max=1.0)
+      0.42 * collections::double_clamp(((900.0 - age) / 300.0), min=0.0, max=1.0)
     } else {
       0.0
     }
     if thumb_alpha > 0.01 {
-      let track_h = mbt_compat::double_max((h - 8.0), 8.0)
+      let track_h = collections::double_max((h - 8.0), 8.0)
       let ratio = tt.sb_len.to_double() / tt.sb_total.to_double()
-      let thumb_h = mbt_compat::double_clamp((track_h * ratio), min=24.0, max=track_h)
-      let max_off = mbt_compat::int_max((tt.sb_total - tt.sb_len), 1).to_double()
-      let frac = mbt_compat::double_clamp((tt.sb_offset.to_double() / max_off), min=0.0, max=1.0)
+      let thumb_h = collections::double_clamp((track_h * ratio), min=24.0, max=track_h)
+      let max_off = collections::int_max((tt.sb_total - tt.sb_len), 1).to_double()
+      let frac = collections::double_clamp((tt.sb_offset.to_double() / max_off), min=0.0, max=1.0)
       let thumb_y = uy + 4.0 + (track_h - thumb_h) * frac
       self.emit_rect(ux + w - 5.5, thumb_y, 3.5, thumb_h, 1.75, 0xFFFFFFFCL, 0.0, 0L, alpha * thumb_alpha)
     }
@@ -877,13 +878,13 @@ pub fn terminal_grid(parent : view::View, term : () -> Option[hostapi::Terminal]
 /// local selection), mouse click/double-click/triple-click/drag selection, and touch single-finger smooth/inertial
 /// scrollback pan + long-press word selection + tap focus.
 pub fn terminal_grid_gesture(grid : view::View, term : () -> Option[hostapi::Terminal], sync_modes : () -> Int, can_type : () -> Bool, cell_at : (Double, Double) -> (Int, Int), send_mouse : (Int, Int, Double, Double, Int) -> Unit, scroll_by_px : (Double, Int) -> Bool, stop_fling : () -> Unit, start_fling : (Double, Double) -> Unit, bump_drawn : () -> Unit, clear_selection : () -> Unit, focus_desktop : () -> Unit, focus_touch : () -> Unit) -> view::View {
-  let last_click_at : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1000.0)
-  let last_click_cell : mbt_compat::Ref[(Int, Int)] = mbt_compat::ref_new((-1, -1))
-  let click_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let drag_mode : mbt_compat::Ref[Int] = mbt_compat::ref_new(0) // 0 none, 1 select, 2 pan_scroll, 3 mouse_sgr
-  let sel_anchor : mbt_compat::Ref[(Int, Int)] = mbt_compat::ref_new((0, 0))
-  let pan_prev_y : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
-  let mouse_down_sent : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let last_click_at : signals::Ref[Double] = signals::ref_new(-1000.0)
+  let last_click_cell : signals::Ref[(Int, Int)] = signals::ref_new((-1, -1))
+  let click_count : signals::Ref[Int] = signals::ref_new(0)
+  let drag_mode : signals::Ref[Int] = signals::ref_new(0) // 0 none, 1 select, 2 pan_scroll, 3 mouse_sgr
+  let sel_anchor : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
+  let pan_prev_y : signals::Ref[Double] = signals::ref_new(0.0)
+  let mouse_down_sent : signals::Ref[Bool] = signals::ref_new(false)
   grid.gesture(touch_slop(), press=fn(d) {
     stop_fling()
     pan_prev_y.v = d.wy

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "text"
 
@@ -64,8 +64,8 @@ pub fn TracksKept::new() -> TracksKept {
 pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : () -> Double, share : (Array[Array[TrackExtent]], Double) -> (Array[Double], Double), kept? : TracksKept) -> Tracks {
   let tree = self.tree
   let measured = fn(rows : Array[Array[TrackCell]], scale : Double) {
-    mbt_compat::arr_map(rows, fn(row) {
-      mbt_compat::arr_map(row, fn(cell) {
+    collections::arr_map(rows, fn(row) {
+      collections::arr_map(row, fn(cell) {
         match cell {
           TrackCell::Said(runs, look, set) => {
             tree.work.measured = tree.work.measured + 1

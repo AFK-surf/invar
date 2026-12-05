@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -41,7 +41,7 @@ pub fn words_picked(v : view::View, apart? : Bool) -> Unit {
   let apart = apart.unwrap_or(false)
 
   let existing = if !apart { v.lent(words_picks) } else { None }
-  let scope_id = mbt_compat::opt_unwrap_or_else(existing, fn() { v.id() })
+  let scope_id = collections::opt_unwrap_or_else(existing, fn() { v.id() })
   v.lends(words_picks, scope_id).lends(view::runs_picker, words_picker) |> ignore
   // kept as lending, by its tree: what walks for what can be picked pass over the rest by
   // (zz_invar_words_scopes.pion)
@@ -202,7 +202,7 @@ pub fn words_select_all(
   read_on? : ReadOn,
 ) -> Unit {
   let has_text = match has_text { Some(v) => v, None => fn() { true } }
-  let scope_id = mbt_compat::opt_unwrap_or_else(v.lent(words_picks), fn() { v.id() })
+  let scope_id = collections::opt_unwrap_or_else(v.lent(words_picks), fn() { v.id() })
   let owner = v.id()
   v.lends(select_all_docs, owner) |> ignore
   select_all_scopes.set(scope_id, SelectAllDoc::{ owner: owner, all: all, has_text: has_text, read_on: read_on })
@@ -300,7 +300,7 @@ fn picked_span_of_in(k : SelKey, of : view::NodeId) -> (Int, Int) {
 ///|
 /// Whether `picked.spans` currently has any non-empty span in `(tree_id, list, row_num)`.
 fn picked_row_has_any(tree_id : Int, list : view::NodeId, row_num : Int) -> Bool {
-  let found = mbt_compat::ref_new(false)
+  let found = signals::ref_new(false)
   picked.spans.each(fn(k, s) {
     if !found.v && s.a < s.b {
       match k {
@@ -365,7 +365,7 @@ fn row_picked_reader(row_v : view::View, list : view::NodeId, number : () -> Int
 /// What is picked with the pointer changed: told what follows it (each node's words of the window's tree: what of them
 /// is picked, words_picked_span), each paragraph whose span changed alone, at once.
 fn picked_told() -> Unit {
-  let active_rows : mbt_compat::OrderedSet[(Int, view::NodeId, Int)] = mbt_compat::ordered_set_from_array_triple([])
+  let active_rows : collections::OrderedSet[(Int, view::NodeId, Int)] = collections::ordered_set_from_array_triple([])
   picked.spans.each(fn(k, s) {
     if s.a < s.b {
       match k {
@@ -422,9 +422,9 @@ fn words_picked_span(v : view::View) -> view::Live[(Int, Int)] {
   // (what it is of, for a document picked whole: the document it is in, else its scope, picked_all_in)
   let v_scope = match v.lent(select_all_docs) {
     Some(d) => d
-    Option::None => mbt_compat::opt_unwrap_or_else(v.lent(words_picks), fn() { v.id() })
+    Option::None => collections::opt_unwrap_or_else(v.lent(words_picks), fn() { v.id() })
   }
-  let row_read = mbt_compat::opt_map(v.row_named(), fn(t) { (t.1, row_picked_reader(t.0, t.1, t.2)) })
+  let row_read = collections::opt_map(v.row_named(), fn(t) { (t.1, row_picked_reader(t.0, t.1, t.2)) })
   .By(fn() {
     let k = match row_read {
       Some((list, read)) => {
@@ -631,13 +631,13 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
         match tree.view_of(c.id) {
           // (where its words are picked, by the picker that picks them: not where a block in it was lent another)
           // (where its words are picked, by the picker that picks them: not where a block in it was lent another)
-          Some(v) if v.lent(words_picks) is Some(scope_id) && mbt_compat::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
+          Some(v) if v.lent(words_picks) is Some(scope_id) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
             let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
             let x0 = dmax(x, bx0)
             let y0 = dmax(y, by0)
             let x1 = dmin(x + c.w * s, bx1)
             let y1 = dmin(y + c.h * s, by1)
-            let (hx0, hy0, hx1, hy1) = match mbt_compat::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
+            let (hx0, hy0, hx1, hy1) = match collections::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
               Some(box_v) => tree_seen_box(tree, box_v)
               None => (x0, y0, x1, y1)
             }
@@ -648,7 +648,7 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
             let (place, row_depth) = tree_place_with_row(v)
             let base = tree_key(v)
             let of = v.lent(picked_ofs)
-            let shape = mbt_compat::opt_map(v.lent(words_shapes), fn(f) { f() })
+            let shape = collections::opt_map(v.lent(words_shapes), fn(f) { f() })
             // (who shows it, what it is of: what is picked of it told by them, picked_now)
             picked_shown_by(base, v, scope_id)
             out.push(SelTarget::{
@@ -716,14 +716,14 @@ fn tree_place_with_row(v : view::View) -> (Array[Int], Int) {
     at = p
   }
   let row_depth = if row_from_bottom >= 0 { up.length() - 1 - row_from_bottom } else { -1 }
-  (mbt_compat::arr_rev(up), row_depth)
+  (collections::arr_rev(up), row_depth)
 }
 
 ///|
 /// The paragraphs that can be picked as they are shown now: an old view's as its last frame painted them, the window's
 /// tree's as it is laid out now (tree_sels).
 fn sels_shown() -> Array[SelTarget] {
-  mbt_compat::arr_concat(desk.sels, tree_sels())
+  collections::arr_concat(desk.sels, tree_sels())
 }
 
 ///|
@@ -758,7 +758,7 @@ fn tree_in_scope(tree : view::Tree, within : view::NodeId, x : Double, y : Doubl
 /// The selection scope (words_picked) of what is at window point (x, y) (Tree::drop_at), if it is in one.
 fn tree_scope_hit(tree : view::Tree, x : Double, y : Double) -> Option[view::NodeId] {
   match tree.drop_at(x, y) {
-    Some(.OnNode(id)) => mbt_compat::opt_bind(tree.view_of(id), fn(v) { v.lent(words_picks) })
+    Some(.OnNode(id)) => collections::opt_bind(tree.view_of(id), fn(v) { v.lent(words_picks) })
     _ => Option::None
   }
 }
@@ -812,8 +812,8 @@ fn tree_words_under(x : Double, y : Double, laid? : Bool) -> Bool {
   // no node lending a scope, nothing to find: no walk. Else what holds none of it, what lies where the point
   // is cut away, and all once one is found passed over whole (zz_invar_words_scopes.pion)
   guard words_region_of(tree) is Some(region) else { return false }
-  let found = mbt_compat::ref_new(false)
-  let seen = mbt_compat::ref_new(0)
+  let found = signals::ref_new(false)
+  let seen = signals::ref_new(0)
   // (no marks made: nothing passed over by them, not asked of each node)
   let marked = region.marks is Some(_)
   tree.each_drawn_laid_or_past_ord(fn(ord, c, cx, cy, a, s, _, _) {
@@ -828,7 +828,7 @@ fn tree_words_under(x : Double, y : Double, laid? : Bool) -> Bool {
       let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
       if !(x < bx0 || y < by0 || x >= bx1 || y >= by1) {
         match tree.view_of(c.id) {
-          Some(v) if v.lent(words_picks) is Some(_) && mbt_compat::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) =>
+          Some(v) if v.lent(words_picks) is Some(_) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) =>
             found.v = true
           _ => ()
         }

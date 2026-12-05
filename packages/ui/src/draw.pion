@@ -1,6 +1,7 @@
 import "dmath"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -1176,8 +1177,8 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
       d.segs.clear()
       // (copied whole, not a number at a time: every row of a list that may leave is kept so on every frame)
       let len = (self.ninst - i0) * inst_size
-      mbt_compat::arr_resize(d.insts, len, 0.0)
-      mbt_compat::arr_unsafe_blit_fixed(d.insts, 0, self.inst, i0 * inst_size, len)
+      collections::arr_resize(d.insts, len, 0.0)
+      collections::arr_unsafe_blit_fixed(d.insts, 0, self.inst, i0 * inst_size, len)
       // its shapes' pieces, kept with it (the frame's go with the frame)
       let mut q = 0
       while q < d.insts.length() {
@@ -1886,7 +1887,7 @@ fn Ctx::editor_drawn_across(self : Ctx, n : Node) -> Option[(Double, Double)] {
         // (its placeholder as far as it shows now, read as it is, not followed: what reads this reads it for what
         // moves over it, laid out again each frame of that move)
         let ph = signals::untracked(fn() { st.ph_shown() })
-        let w = if mbt_compat::utf16_len(st.text) == 0 && (ph & 0xFFL) != 0L && mbt_compat::utf16_len(n.text) > 0 {
+        let w = if utf16::len(st.text) == 0 && (ph & 0xFFL) != 0L && utf16::len(n.text) > 0 {
           n.hint_shown().w
         } else {
           tl.w
@@ -1996,7 +1997,7 @@ fn motion_reduced_asked() -> Bool {
   if reduce_env.v < 0 {
     reduce_env.v = (if hostapi::env("MBUI_REDUCE_MOTION") == "1" { 1 } else { 0 })
   }
-  reduce_env.v == 1 || mbt_compat::opt_unwrap_or_else(motion_chosen.v, fn() { hostapi::reduce_motion() })
+  reduce_env.v == 1 || collections::opt_unwrap_or_else(motion_chosen.v, fn() { hostapi::reduce_motion() })
 }
 
 ///|
@@ -2076,7 +2077,7 @@ pub fn Field::lines(self : Field) -> Option[FieldLines] {
   let st = self.st
   guard st.tl is Some(tl) else { return Option::None }
   let n = tl.shaped.starts.length()
-  let at = fn(c : Int) { if c < n { tl.shaped.starts[c] } else { mbt_compat::utf16_len(tl.text) } }
+  let at = fn(c : Int) { if c < n { tl.shaped.starts[c] } else { utf16::len(tl.text) } }
   let (rx, ry, rw, rh) = st.room
   let (x, y, _, _) = st.drawn_box(st.ox, st.oy, 0.0, 0.0)
   let scale = match st.drawn_now() {
@@ -2085,8 +2086,8 @@ pub fn Field::lines(self : Field) -> Option[FieldLines] {
   }
   Some(FieldLines::{
     text: tl.text,
-    starts: mbt_compat::arr_map(tl.line_start, at),
-    ends: mbt_compat::arr_map(tl.line_end, at),
+    starts: collections::arr_map(tl.line_start, at),
+    ends: collections::arr_map(tl.line_end, at),
     room: st.drawn_box(rx, ry, rw, rh),
     layout: tl,
     x: x,

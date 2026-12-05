@@ -1,10 +1,11 @@
+import "signals"
 // Regression tests for single-pass Tree::unfolded_with in Tree::drawn and Tree::drawn_held.
 
 test "drawn and drawn_held single-pass unfold preserves cut, radius, corners, turn, blur, and cull" {
-  let id_unscaled = mbt_compat::ref_new(-1)
-  let id_scaled = mbt_compat::ref_new(-1)
-  let id_cut = mbt_compat::ref_new(-1)
-  let id_none_corners = mbt_compat::ref_new(-1)
+  let id_unscaled = signals::ref_new(-1)
+  let id_scaled = signals::ref_new(-1)
+  let id_cut = signals::ref_new(-1)
+  let id_none_corners = signals::ref_new(-1)
 
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(b : View) {

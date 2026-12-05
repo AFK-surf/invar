@@ -7,7 +7,7 @@
 // Zero `view` ABI drift; multiple widgets safely share one hardware capture session via refcounting.
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -116,8 +116,8 @@ pub struct MicStream {
   mut destroyed : Bool
   mut last_seq : Int
   mut last_state_code : Int
-  smooth_rms : mbt_compat::Ref[Double]
-  smooth_peak : mbt_compat::Ref[Double]
+  smooth_rms : signals::Ref[Double]
+  smooth_peak : signals::Ref[Double]
   smooth_bands : Array[Double]
   state_sig : signals::Signal[MicState]
   seq_sig : signals::Signal[Int]
@@ -125,9 +125,9 @@ pub struct MicStream {
   peak_sig : signals::Signal[Double]
 }
 
-let mic_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
-let mic_streams : mbt_compat::OrderedMap[Int, MicStream] = mbt_compat::ordered_map_new()
-let mic_hw_running : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let mic_next_id : signals::Ref[Int] = signals::ref_new(1)
+let mic_streams : collections::OrderedMap[Int, MicStream] = collections::ordered_map_new()
+let mic_hw_running : signals::Ref[Bool] = signals::ref_new(false)
 let mic_poll_buf : FixedArray[Double] = FixedArray::make(4 + hostapi::mic_max_bands, 0.0)
 
 fn mic_resample_band(buf : FixedArray[Double], raw_n : Int, dst_n : Int, dst_i : Int) -> Double {
@@ -162,7 +162,7 @@ fn mic_resample_band(buf : FixedArray[Double], raw_n : Int, dst_n : Int, dst_i :
 }
 
 fn mic_has_running_stream() -> Bool {
-  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  let it = collections::ordered_map_iter_lazy(mic_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => {
@@ -254,8 +254,8 @@ pub fn MicStream::new(bands? : Int, smoothing? : Double) -> MicStream {
     destroyed: false,
     last_seq: -1,
     last_state_code: hostapi::mic_state_idle,
-    smooth_rms: mbt_compat::ref_new(0.0),
-    smooth_peak: mbt_compat::ref_new(0.0),
+    smooth_rms: signals::ref_new(0.0),
+    smooth_peak: signals::ref_new(0.0),
     smooth_bands: smooth_bands,
     state_sig: signals::signal(MicState::Idle),
     seq_sig: signals::signal(0),
@@ -399,7 +399,7 @@ pub fn MicStream::band_count(self : MicStream) -> Int {
 pub fn mic_on_outside(state_code : Int, seq : Int) -> Unit {
   let n = hostapi::mic_poll(mic_poll_buf, 4 + hostapi::mic_max_bands)
   let running_list : Array[MicStream] = []
-  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  let it = collections::ordered_map_iter_lazy(mic_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => {
@@ -431,7 +431,7 @@ pub fn mic_on_outside(state_code : Int, seq : Int) -> Unit {
 /// Number of currently running `MicStream` instances.
 pub fn mic_active_count() -> Int {
   let mut cnt = 0
-  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  let it = collections::ordered_map_iter_lazy(mic_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => {
@@ -453,7 +453,7 @@ pub fn mic_stream_live_count() -> Int {
 /// Destroys all `MicStream` instances owned by secondary window `wid`.
 fn mic_clear_window(wid : Int) -> Unit {
   let to_drop : Array[MicStream] = []
-  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  let it = collections::ordered_map_iter_lazy(mic_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => {
@@ -472,7 +472,7 @@ fn mic_clear_window(wid : Int) -> Unit {
 /// Stops and destroys all live `MicStream` instances and resets fake test mic state.
 pub fn mic_clear_all() -> Unit {
   let all : Array[MicStream] = []
-  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  let it = collections::ordered_map_iter_lazy(mic_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => all.push(s)

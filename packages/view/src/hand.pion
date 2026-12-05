@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 
 // What the hand changes of the window's tree's nodes, for what measures it (ui's hand_moves.mbt: a frame built with
@@ -79,11 +80,11 @@ fn hand_weights(look : Look) -> Array[(Int, Int)] {
   let pieces = if look.extra_part.runs.is_empty() { [words_run(look.words)] } else { look.extra_part.runs }
   for r in pieces {
     let w = if r.weight == 0 { look.words_look.weight } else { r.weight }
-    let k = mbt_compat::utf16_len(r.text)
+    let k = utf16::len(r.text)
     if k == 0 {
       continue
     }
-    match mbt_compat::arr_last(out) {
+    match collections::arr_last(out) {
       Some((was, at)) if at == w => out[out.length() - 1] = (was + k, w)
       _ => out.push((k, w))
     }

@@ -1,0 +1,70 @@
+fn p404_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("perf404_parity_test: " + msg)
+  }
+}
+
+test "perf404 01: OrderedMap small-mode (<=8) promotion to hash mode, remove/reinsert/copy/clear/mapkey parity" {
+  let m : OrderedMap[String, Int] = ordered_map_new_str()
+  p404_assert(m.keys_tbl.slots.length() == 0, "new map starts in lazy small mode (0 slots)")
+
+  // Insert 8 keys (stays in small mode)
+  let mut i = 0
+  while i < 8 {
+    ordered_map_set_mapkey(m, "k\{i}", i * 10)
+    i = i + 1
+  }
+  p404_assert(m.size() == 8 && m.keys_tbl.slots.length() == 0, "8 entries remain in small mode")
+  // Overwrite existing key in small mode preserves insertion order
+  ordered_map_set_mapkey(m, "k3", 333)
+  p404_assert(m.size() == 8 && m.keys_tbl.slots.length() == 0, "overwrite keeps small mode")
+  p404_assert(ordered_map_get_mapkey(m, "k3") == Some(333), "mapkey get updated value")
+  p404_assert(m.get("k3") == Some(333), "closure get matches mapkey get")
+
+  // Copy in small mode preserves order and stays in small mode
+  let cp = m.copy()
+  p404_assert(cp.keys_tbl.slots.length() == 0 && cp == m, "small copy stays small and equal")
+
+  // Remove in small mode, then insert 2 more keys -> promotes cleanly to hash mode at 9th slot
+  m.remove("k1")
+  m.remove("k6")
+  p404_assert(m.size() == 6 && m.keys_tbl.slots.length() == 0, "remove stays in small mode")
+  p404_assert(ordered_map_get_mapkey(m, "k1") is None, "removed k1 absent")
+  ordered_map_set_mapkey(m, "k8", 80)
+  p404_assert(m.size() == 7 && m.keys_tbl.slots.length() >= 8, "9th total entry promotes to hash mode")
+  ordered_map_set_mapkey(m, "k1", 111)
+  p404_assert(m.size() == 8, "reinserted k1 count == 8")
+
+  // Verify exact insertion order: k0, k2, k3, k4, k5, k7, k8, k1
+  let ks = m.keys()
+  let want = ["k0", "k2", "k3", "k4", "k5", "k7", "k8", "k1"]
+  p404_assert(ks.length() == want.length(), "keys length mismatch")
+  let mut j = 0
+  while j < want.length() {
+    p404_assert(ks[j] == want[j], "insertion order mismatch at \{j}: got \{ks[j]}, want \{want[j]}")
+    j = j + 1
+  }
+  p404_assert(ordered_map_get_mapkey(m, "k1") == Some(111), "reinserted k1 value")
+  p404_assert(m.get("k8") == Some(80), "closure get after promotion")
+  p404_assert(ordered_map_contains_mapkey(m, "k3") && !ordered_map_contains_mapkey(m, "k6"), "contains_mapkey after promotion")
+
+  // Clear in small mode vs hash mode
+  cp.clear()
+  p404_assert(cp.is_empty() && cp.keys_tbl.slots.length() == 0, "clear small map stays empty")
+  cp.set("after", 42)
+  p404_assert(cp.get("after") == Some(42), "reuse cleared small map")
+
+  // new_by custom comparator also works seamlessly across small->hash promotion
+  let custom : OrderedMap[Int, String] = OrderedMap::new_by(
+    fn(k : Int) -> Int { k * 31 },
+    fn(a : Int, b : Int) -> Bool { a == b },
+  )
+  p404_assert(custom.keys_tbl.slots.length() == 0, "new_by starts in small mode")
+  let mut c = 0
+  while c < 12 {
+    custom.set(c, "v\{c}")
+    c = c + 1
+  }
+  p404_assert(custom.size() == 12 && custom.keys_tbl.slots.length() >= 16, "new_by promoted cleanly")
+  p404_assert(custom.get(0) == Some("v0") && custom.get(11) == Some("v11"), "new_by lookup after promotion")
+}

@@ -1,6 +1,0 @@
-extern "C" fn c_pion_rt_trim() -> Unit = "pion_rt_trim"
-
-/// Release unused allocator pages and cached blocks on the calling thread.
-pub fn runtime_trim() -> Unit {
-  c_pion_rt_trim()
-}

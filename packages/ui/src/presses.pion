@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 import "view"
 
 // What takes the presses landing on a box that takes none itself (Ctx::presses_to): a surface over several things,
@@ -35,7 +35,7 @@ pub fn Ctx::presses_to_node(self : Ctx, node : view::NodeId) -> Unit {
 /// to hold it (presses_held=false: a test that says one wrong on purpose, to find it).
 fn Ctx::check_press_owners(self : Ctx) -> Unit {
   guard presses_hold.v else { return }
-  match mbt_compat::arr_get(self.presses_unheld(), 0) {
+  match collections::arr_get(self.presses_unheld(), 0) {
     Option::Some(s) => halt::saying(s, loc="presses.pion:35:16")
     Option::None => ()
   }

@@ -1,5 +1,5 @@
 import "dmath"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // A column that scrolls as a page's list does (Scroll::list): as an old view's list (ui's Ctx::list, its scroll.mbt)
@@ -509,7 +509,7 @@ fn list_planned(t : Double, x0 : Double, speed : Double, way : ListWay, same : D
     let end_x = x0 + sign * dmax(0.0, way.gone(speed, len) - way.eats)
     Fling::{ x0: x0, v0: speed, t0: t, end_t: t + len, end_x: end_x, till: bound, way: Some(ListWay::{ ..way, same }) }
   }
-  if f.end_t <= t && mbt_compat::opt_unwrap(f.way).hit is Option::None {
+  if f.end_t <= t && collections::opt_unwrap(f.way).hit is Option::None {
     return Option::None
   }
   Some(f)

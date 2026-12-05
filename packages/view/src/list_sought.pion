@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 
 // What a go-to brings in a page's list's block (View::sought): the piece of a node in it that is what was meant (a
 // search's match, a quoted passage), marked by the node as it is made. Asked to bring the block with it
@@ -61,7 +61,7 @@ fn Tree::width_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     let ks = self.nodes[k].flex.style
     let mut kw = if (match ps.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }) {
       if ks.grow > 0.0 {
-        let items = mbt_compat::arr_filter(self.column_items(holder), fn(o) {
+        let items = collections::arr_filter(self.column_items(holder), fn(o) {
           let os = self.nodes[o].flex.style
           self.nodes[o].live &&
           os.display != flex::Display::DisplayNone &&

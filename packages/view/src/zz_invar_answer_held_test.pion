@@ -2,7 +2,6 @@
 // into View::reacts, waking parked View::each / View::pick branches via answering(within=...),
 // and list_window quiet/FLIP gating on answering_now() || answer_holds.
 
-import "mbt_compat"
 import "signals"
 
 fn drawn_word_rows(tree : Tree) -> Array[(String, Double, Double)] {
@@ -40,9 +39,9 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
   let active = signals::signal("a")
   let rows = signals::signal(["r1", "r2", "r3"])
   let after_wake = signals::signal(0)
-  let react_saw_answering : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(None)
-  let post_wake_saw_answering : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(None)
-  let now = mbt_compat::ref_new(0.0)
+  let react_saw_answering : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let post_wake_saw_answering : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let now = signals::ref_new(0.0)
   let tree = Tree::new(
     fn(root : View) {
       let _ = root.box(fn(col : View) {
@@ -161,8 +160,8 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
   //    propagates answer_holds into both reacts and scrolls_reused without starting row animations.
   let pick_key = signals::signal("p1")
   let pick_rows = signals::signal(["a1", "a2", "a3"])
-  let pick_react_answering : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(None)
-  let now2 = mbt_compat::ref_new(0.0)
+  let pick_react_answering : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let now2 = signals::ref_new(0.0)
   let tree2 = Tree::new(
     fn(root : View) {
       let _ = root.box(fn(col : View) {
@@ -232,8 +231,8 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
 }
 
 test "answer_held is scoped by (Tree, node) and never leaks across independent trees" {
-  let held_view : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
-  let other_view : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let held_view : signals::Ref[Option[View]] = signals::ref_new(None)
+  let other_view : signals::Ref[Option[View]] = signals::ref_new(None)
   let tree_a = Tree::new(fn(root : View) {
     let _ = root.box(fn(b : View) {
       held_view.v = Some(b)
@@ -255,10 +254,10 @@ test "answer_held is scoped by (Tree, node) and never leaks across independent t
   // Both boxes have the same numeric node index on their respective trees.
   debug_assert(va.at == vb.at, "expected matching node index across identical trees")
 
-  let saw_a = mbt_compat::ref_new(false)
-  let saw_b = mbt_compat::ref_new(false)
-  let saw_with_a = mbt_compat::ref_new(false)
-  let saw_with_b = mbt_compat::ref_new(false)
+  let saw_a = signals::ref_new(false)
+  let saw_b = signals::ref_new(false)
+  let saw_with_a = signals::ref_new(false)
+  let saw_with_b = signals::ref_new(false)
   tree_a.at_cause(fn() {
     answering(fn() { () }, within=va)
     saw_a.v = tree_a.answer_holds(va.at)
@@ -277,7 +276,7 @@ test "answer_held is scoped by (Tree, node) and never leaks across independent t
 test "waking parked branch with flips=true settles reordered list_window quietly" {
   let active = signals::signal("a")
   let rows = signals::signal(["f1", "f2", "f3"])
-  let now = mbt_compat::ref_new(0.0)
+  let now = signals::ref_new(0.0)
   let tree = Tree::new(
     fn(root : View) {
       let _ = root.box(fn(col : View) {

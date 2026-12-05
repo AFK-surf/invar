@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "pixels"
 import "signals"
 import "view"
@@ -112,8 +112,8 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
     Option::Some(__mbt_sp_136) if (match __mbt_sp_136.tree { Some(st) => true, _ => false }) => match __mbt_sp_136.tree { Some(st) => st.tree.dispose(), _ => panic("unreachable") }
     _ => ()
   }
-  let held : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
-  let made : mbt_compat::Ref[Option[view::Tree]] = mbt_compat::ref_new(None)
+  let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
   let measuring_tab = fn() {
     match made.v {
       Some(tree) => tree.measuring_tabular()
@@ -174,7 +174,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
       })
     }, time=fn() { h_event_time() })
   })
-  let st = ShotTree::{ tree: tree, held: mbt_compat::opt_unwrap(held.v), w: w }
+  let st = ShotTree::{ tree: tree, held: collections::opt_unwrap(held.v), w: w }
   c.shots.set(id, Shot::{
     done: fn(png) {
       tree.dispose()
@@ -199,7 +199,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
 /// The pictures made as nodes (take_picture) laid out in this frame, at its moment, while each is being taken: built
 /// so, as a shot built in it is (Ctx::shot).
 fn Ctx::pictures_built(self : Ctx) -> Unit {
-  { let __mbt_mit_198 = mbt_compat::ordered_map_iter_lazy(self.shots); while true { match (__mbt_mit_198.next)() { Some((_, s)) => {
+  { let __mbt_mit_198 = collections::ordered_map_iter_lazy(self.shots); while true { match (__mbt_mit_198.next)() { Some((_, s)) => {
     match s.tree {
       Some(st) => {
         signals::untracked(fn() {
@@ -217,7 +217,7 @@ fn Ctx::pictures_built(self : Ctx) -> Unit {
 ///|
 /// Every shot let go untold (a run's end): the trees of the pictures made as nodes with them.
 fn Ctx::shots_let_go(self : Ctx) -> Unit {
-  { let __mbt_mit_216 = mbt_compat::ordered_map_iter_lazy(self.shots); while true { match (__mbt_mit_216.next)() { Some((_, s)) => {
+  { let __mbt_mit_216 = collections::ordered_map_iter_lazy(self.shots); while true { match (__mbt_mit_216.next)() { Some((_, s)) => {
     match s.tree {
       Some(st) => st.tree.dispose()
       Option::None => ()
@@ -295,7 +295,7 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   let runs = seg_runs.copy()
   let tops = dr.tops.copy()
   let window_scale = self.scale
-  { let __mbt_mit_288 = mbt_compat::ordered_map_iter_lazy(self.shots); while true { match (__mbt_mit_288.next)() { Some((_, s)) => {
+  { let __mbt_mit_288 = collections::ordered_map_iter_lazy(self.shots); while true { match (__mbt_mit_288.next)() { Some((_, s)) => {
     if s.layer < 0 || s.node < 0 {
       continue
     }
@@ -356,7 +356,7 @@ fn Ctx::shots_after_present(self : Ctx, at : Double) -> Unit {
   }
   let ended : Array[(Int, Option[Bytes])] = []
   let gone : Array[Int] = []
-  { let __mbt_mit_349 = mbt_compat::ordered_map_iter_lazy(self.shots); while true { match (__mbt_mit_349.next)() { Some((id, s)) => {
+  { let __mbt_mit_349 = collections::ordered_map_iter_lazy(self.shots); while true { match (__mbt_mit_349.next)() { Some((id, s)) => {
     let (layer, node) = (s.layer, s.node)
     s.layer = -1
     s.node = -1
@@ -529,9 +529,9 @@ pub fn Tester::shots(self : Tester) -> Array[Array[String]] {
 /// Each instance a shot drew (`inst`, `n` of them), from its root's corner (`x`, `y`), as a test compares them: its
 /// numbers to a hundredth, a glyph's place in its atlas left out; in one order.
 fn shot_drawn_of(inst : FixedArray[Double], n : Int, x : Double, y : Double) -> Array[String] {
-  let out = mbt_compat::arr_makei(n, fn(k) {
+  let out = collections::arr_makei(n, fn(k) {
     let b = k * inst_size
-    mbt_compat::arr_makei(inst_size, fn(j) {
+    collections::arr_makei(inst_size, fn(j) {
       let v = inst[b + j]
       if (inst[b + 5] == 1.0 || inst[b + 5] == 7.0) && (j == 12 || j == 13) {
         "-"
@@ -552,7 +552,7 @@ fn shot_drawn_of(inst : FixedArray[Double], n : Int, x : Double, y : Double) -> 
 /// Each shot taken (Ctx::take_shot), oldest first: its picture's size in pixels and each instance it drew, from its
 /// root's corner (shot_drawn_of).
 pub fn Tester::shot_drawn(self : Tester) -> Array[((Int, Int), Array[String])] {
-  mbt_compat::arr_makei(self.fake.shot_sizes.length(), fn(i) { (self.fake.shot_sizes[i], self.fake.shot_drawn[i]) })
+  collections::arr_makei(self.fake.shot_sizes.length(), fn(i) { (self.fake.shot_sizes[i], self.fake.shot_drawn[i]) })
 }
 
 ///|
@@ -596,7 +596,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   let rings : Array[(view::NodeId, FixedArray[Double])] = []
   let blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double, Double)] = []
   let max_gpu_layers = 4
-  let gpu_layers : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let gpu_layers : signals::Ref[Int] = signals::ref_new(0)
   let emit_shot_blur = fn(kind : Double, bx : Double, by : Double, bw : Double, bh : Double, sigma : Double, alpha : Double) {
     let idx = self.ninst
     let need = (idx + 1) * inst_size
@@ -659,7 +659,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
         clipping.pop() |> ignore
         pop_clip()
       } else {
-        let (_, held) = mbt_compat::opt_unwrap(rings.pop())
+        let (_, held) = collections::opt_unwrap(rings.pop())
         self.shot_ring_put(held)
       }
     }
@@ -676,7 +676,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       }
     }
     while blurring.length() > 0 && !open(blurring[blurring.length() - 1].0) {
-      let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = mbt_compat::opt_unwrap(blurring.pop())
+      let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = collections::opt_unwrap(blurring.pop())
       close_inner(fn(id) { !tree.holds_in_order(bid, id) })
       if push_idx >= 0 {
         gpu_layers.v -= 1
@@ -816,7 +816,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   view_shape_bands.swap(bands)
   tree_fields.swap(fields)
   tree_natives.clear()
-  { let __mbt_mit_653 = mbt_compat::ordered_map_iter_lazy(natives); while true { match (__mbt_mit_653.next)() { Some((id, n)) => {
+  { let __mbt_mit_653 = collections::ordered_map_iter_lazy(natives); while true { match (__mbt_mit_653.next)() { Some((id, n)) => {
     tree_natives.set(id, n)
   }, None => break } } }
   tree_draw_fallback.v = draw_fallback
@@ -824,7 +824,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     tree_draw_rebuild()
   }
   inst_owners.tree_words.clear()
-  { let __mbt_mit_657 = mbt_compat::ordered_map_iter_lazy(words); while true { match (__mbt_mit_657.next)() { Some((id, w)) => {
+  { let __mbt_mit_657 = collections::ordered_map_iter_lazy(words); while true { match (__mbt_mit_657.next)() { Some((id, w)) => {
     inst_owners.tree_words.set(id, w)
   }, None => break } } }
   view_paint_work.made = work.made
@@ -863,7 +863,7 @@ fn tree_shot_words(tree : view::Tree) -> Array[String] {
     if c.words != "" {
       out.push(c.words)
     } else if !c.runs.is_empty() {
-      out.push(mbt_compat::arr_map(c.runs, fn(r) { r.text }).join(""))
+      out.push(collections::arr_map(c.runs, fn(r) { r.text }).join(""))
     }
   })
   out
@@ -875,7 +875,7 @@ fn tree_shot_words(tree : view::Tree) -> Array[String] {
 pub fn Tester::picture_images(self : Tester) -> Array[(String, Double, Double)] {
   self.reads_own()
   let out = []
-  { let __mbt_mit_708 = mbt_compat::ordered_map_iter_lazy(g().shots); while true { match (__mbt_mit_708.next)() { Some((_, s)) => {
+  { let __mbt_mit_708 = collections::ordered_map_iter_lazy(g().shots); while true { match (__mbt_mit_708.next)() { Some((_, s)) => {
     match s.tree {
       Some(st) =>
       { for d in st.tree.drawn() {

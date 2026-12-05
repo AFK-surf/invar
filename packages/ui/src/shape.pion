@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "paint"
 
 // Shapes (Compose's drawPath, an SVG's or a vector drawable's paths): outlines filled and stroked, drawn by the GPU as
@@ -340,7 +340,7 @@ fn shape_band_of(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Doub
     shape_bands_known.clear()
   }
   // (by a copy of its outlines: one of theirs changed after is not the outlines these were made of)
-  shape_bands_known.set(ShapeBandsKey::{ outlines: mbt_compat::arr_map(outlines, fn(o) { (o.0.copy(), o.1) }), fill: fill, hw: hw, even_odd: even_odd, split: split }, out)
+  shape_bands_known.set(ShapeBandsKey::{ outlines: collections::arr_map(outlines, fn(o) { (o.0.copy(), o.1) }), fill: fill, hw: hw, even_odd: even_odd, split: split }, out)
   out
 }
 
@@ -361,8 +361,8 @@ struct ShapeBandsKey {
   even_odd : Bool
   split : Bool
 }
-impl mbt_compat::MbtHash for ShapeBandsKey {
-  fn hash_combine(self : ShapeBandsKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for ShapeBandsKey {
+  fn hash_combine(self : ShapeBandsKey, hasher : collections::Hasher) -> Unit {
     for __he0 in self.outlines { { let __ht1 = __he0; for __he2 in __ht1.0 { hasher.combine_double(__he2) }; hasher.combine_bool(__ht1.1); } }
     hasher.combine_bool(self.fill)
     hasher.combine_double(self.hw)
@@ -372,12 +372,12 @@ impl mbt_compat::MbtHash for ShapeBandsKey {
 }
 
 pub fn ShapeBandsKey::hash(self : ShapeBandsKey) -> Int {
-  mbt_compat::mbt_hash(self)
+  collections::hash_value(self)
 }
 
-impl mbt_compat::MapKey for ShapeBandsKey {
+impl collections::MapKey for ShapeBandsKey {
   fn key_hash(self : ShapeBandsKey) -> Int {
-    mbt_compat::mbt_hash(self)
+    collections::hash_value(self)
   }
   fn key_eq(self : ShapeBandsKey, other : ShapeBandsKey) -> Bool {
     self == other
@@ -442,7 +442,7 @@ fn shape_band_made(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Do
   if band_count == 0 {
     return out
   }
-  let buckets : Array[Array[Int]] = mbt_compat::arr_makei(band_count, fn(_) { [] })
+  let buckets : Array[Array[Int]] = collections::arr_makei(band_count, fn(_) { [] })
   for k in 0..<count {
     let ya = dmin(segs[4 * k + 1], segs[4 * k + 3])
     let yb = dmax(segs[4 * k + 1], segs[4 * k + 3])
@@ -728,7 +728,7 @@ fn Ctx::segs_cut(self : Ctx, len : Int) -> Unit {
       }
       break
     }
-    mbt_compat::arr_unsafe_pop(seg_runs) |> ignore
+    collections::arr_unsafe_pop(seg_runs) |> ignore
   }
 }
 

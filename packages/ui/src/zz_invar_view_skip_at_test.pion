@@ -1,3 +1,4 @@
+import "collections"
 import "paint"
 import "signals"
 import "view"
@@ -80,7 +81,7 @@ test "view skip at: scrolled containment protects the scroller and its ancestors
     }) |> ignore
     root.box(fn(sibling) { ids.push(sibling.words(.Is("Sibling")).id()) }) |> ignore
   })
-  let tree = mbt_compat::opt_unwrap(view_tree())
+  let tree = collections::opt_unwrap(view_tree())
   let holder = ids[0]
   let child = ids[1]
   let sid = ids[2]
@@ -114,7 +115,7 @@ test "view skip at: ride history grows, isolates windows and clears on view forg
 }
 
 test "view skip at: mount and keyed reorder leave over 38000 offscreen leaves out of snapshot admission" {
-  let items = signals::signal(mbt_compat::arr_makei(3000, fn(i) { i }))
+  let items = signals::signal(collections::arr_makei(3000, fn(i) { i }))
   let distant : Array[view::NodeId] = []
   let visible : Array[view::NodeId] = []
   let t = Tester::tree(fn(root) {
@@ -134,10 +135,10 @@ test "view skip at: mount and keyed reorder leave over 38000 offscreen leaves ou
       }
     }, at_once=true)
   }, w=400.0, h=160.0, keeps_sources=false)
-  let tree = mbt_compat::opt_unwrap(view_tree())
+  let tree = collections::opt_unwrap(view_tree())
   debug_assert(distant.length() == 38675 && visible.length() == 1, "42k-node fixture mounted")
   // Rearrange two on-screen rows while the far nodes keep their positions.
-  items.set(mbt_compat::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
+  items.set(collections::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
   t.frame(ms=16.0)
   for id in distant {
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "offscreen Content was not admitted on either paint")
@@ -165,7 +166,7 @@ test "view skip at: the first distant sibling closes the preceding clip, ring an
     }
   }, w=400.0, h=160.0)
   t.frame(ms=16.0)
-  let tree = mbt_compat::opt_unwrap(view_tree())
+  let tree = collections::opt_unwrap(view_tree())
   let boundary = distant[0]
   debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the boundary leaf visited twice to close the scope")
   for i in 1..<distant.length() {
@@ -191,8 +192,8 @@ test "view skip at: an old block keeps its leaf on the visitor path after moving
   }, w=400.0, h=160.0)
   let id = ids[0]
   let peer = ids[1]
-  let tree = mbt_compat::opt_unwrap(view_tree())
-  let old = mbt_compat::opt_unwrap(view_blocks.get_at(id.at, id.gen))
+  let tree = collections::opt_unwrap(view_tree())
+  let old = collections::opt_unwrap(view_blocks.get_at(id.at, id.gen))
   offset.set(1200.0)
   t.frame(ms=16.0)
   debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "moving commits new uncached Content")
@@ -204,7 +205,7 @@ test "view skip at: an old block keeps its leaf on the visitor path after moving
 }
 
 test "view skip at: a scroll viewport fade allows cold culling and closes at the next sibling" {
-  let items = signals::signal(mbt_compat::arr_makei(3000, fn(i) { i }))
+  let items = signals::signal(collections::arr_makei(3000, fn(i) { i }))
   let distant : Array[view::NodeId] = []
   let following : Array[view::NodeId] = []
   let viewports : Array[view::NodeId] = []
@@ -230,11 +231,11 @@ test "view skip at: a scroll viewport fade allows cold culling and closes at the
       }) |> ignore
     }
   }, w=400.0, h=160.0, keeps_sources=false, scroll_each_limit=0)
-  let tree = mbt_compat::opt_unwrap(view_tree())
+  let tree = collections::opt_unwrap(view_tree())
   debug_assert(distant.length() == 38675 && following.length() == 4, "42k-node scroll fixture mounted")
   debug_assert(tree.fades_of(viewports[0]).3 > 0.0, "the scroll viewport opens an end fade")
   // Move visible rows while leaving the distant rows at their current positions.
-  items.set(mbt_compat::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
+  items.set(collections::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
   t.frame(ms=16.0)
   for id in distant {
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves under the fade stay out of snapshot admission")
@@ -264,7 +265,7 @@ test "view skip at: a fade without its own clip closes before distant siblings" 
     }
   }, w=400.0, h=160.0)
   t.frame(ms=16.0)
-  let tree = mbt_compat::opt_unwrap(view_tree())
+  let tree = collections::opt_unwrap(view_tree())
   let boundary = distant[0]
   debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the visitor closes the fade even under a shared clip")
   for i in 1..<distant.length() {
@@ -298,7 +299,7 @@ fn skip_at_flat_leaves(words : Bool) -> Unit {
       }) |> ignore
     }
   }, w=400.0, h=820.0, keeps_sources=false)
-  let tree = mbt_compat::opt_unwrap(view_tree())
+  let tree = collections::opt_unwrap(view_tree())
   debug_assert(distant.length() == 2960, "the direct offscreen leaves mounted")
   for frame in 0..<6 {
     if frame > 0 {
@@ -331,7 +332,7 @@ test "view skip at: an empty ride can be kept without a host group" {
   }, w=400.0, h=160.0, begun=fn() { view_skip_enabled.v = false })
   t.frame(ms=16.0)
   t.frame(ms=16.0)
-  let kept = mbt_compat::opt_unwrap(ride_kept.get(ids[0]))
+  let kept = collections::opt_unwrap(ride_kept.get(ids[0]))
   debug_assert(kept.out == 0 && kept.group < 0, "empty holder is retained without a group")
   t.dispose()
   view_skip_enabled.v = true

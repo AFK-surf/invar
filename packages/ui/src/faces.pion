@@ -1,5 +1,5 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -432,7 +432,7 @@ fn faces_from_env() -> Unit {
   }
   faces_env_read.v = true
   for item in h_env("MBUI_FACES").split(";") {
-    let parts = mbt_compat::arr_map(item.split(":"), fn(p) { p })
+    let parts = collections::arr_map(item.split(":"), fn(p) { p })
     if parts.length() < 2 {
       continue
     }

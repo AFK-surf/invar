@@ -8,7 +8,8 @@
 // - `node_paint_flags_fast` `PAINT_GROUND_DRAWN` field check across `ground_as_laid`, freshly built zero `GroundShape`,
 //   every non-zero field (`dx`, `dy`, `dw`, `dh`, `corners`), and `overlay_ground_drawn`.
 
-import "mbt_compat"
+import "collections"
+import "signals"
 
 fn v93_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -124,12 +125,12 @@ fn v93_make_tree() -> (
 ) {
   let scroll = Scroll::list()
   let row_ids : Array[NodeId] = []
-  let flip_scale_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let flip_cut_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let plain_kid_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let sticky_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let reveal_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let skip_wrap_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let flip_scale_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let flip_cut_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_kid_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let sticky_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let reveal_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let skip_wrap_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root) {
     root.width(Is(Some(360.0))).height(Is(Some(600.0))) |> ignore
     root.scrolls(scroll, fn(rows) {
@@ -352,7 +353,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
   v93_assert_same(fast_pruned, full_pruned, "scalar skip")
   v93_assert_same(
     fast_pruned,
-    mbt_compat::arr_filter(fast_skip, fn(sample) { sample.at != skip_wrap_id.at }),
+    collections::arr_filter(fast_skip, fn(sample) { sample.at != skip_wrap_id.at }),
     "scalar skip also suppresses the subtree root",
   )
 
@@ -383,7 +384,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
   }
 
   // 5. Mid-walk dispose stops cleanly on BOTH fast and full walks
-  let seen_full = mbt_compat::ref_new(0)
+  let seen_full = signals::ref_new(0)
   tree.shared_moving.set("__parity_full", 0)
   tree.each_drawn_paint_ord(
     fn(_ord, _pflags, _c, _x, _y, _a, _s, _ux, _uy) {
@@ -402,7 +403,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
   tree.shared_moving.remove("__parity_full")
 
   let (tree_fast, _, _, _, _, _, _, _, _) = v93_make_tree()
-  let seen_fast = mbt_compat::ref_new(0)
+  let seen_fast = signals::ref_new(0)
   tree_fast.each_drawn_paint_ord(fn(_ord, _pflags, _c, _x, _y, _a, _s, _ux, _uy) {
     seen_fast.v += 1
     if seen_fast.v == 4 {
@@ -479,7 +480,7 @@ test "perf93: node_paint_flags_fast PAINT_GROUND_DRAWN field check matches paint
     )
   }
 
-  let checked = mbt_compat::ref_new(0)
+  let checked = signals::ref_new(0)
   tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, _y, _a, _s, _ux, _uy) {
     v93_check(
       pflags == tree.paint_flags_of(c.id),

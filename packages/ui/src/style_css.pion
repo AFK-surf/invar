@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "utf16"
 
 // A Style said as text, `css("row h=S7 px=S2 radius=Lg hovered{bg=Hover}")`: what `style(…)` says, read as the app
 // starts. An app's named styles are constants (a top-level `let`), and moonc made each `style(…)` call ~5-10 KB of C
@@ -89,8 +89,8 @@ fn Css::fail[T](self : Css, what : String) -> Result[T, CssError] {
 ///|
 /// The character it is at; NUL past the end.
 fn Css::peek(self : Css) -> Char {
-  if self.i < mbt_compat::utf16_len(self.s) {
-    mbt_compat::utf16_code_unit_at(self.s, self.i).to_int().unsafe_to_char()
+  if self.i < utf16::len(self.s) {
+    utf16::code_unit_at(self.s, self.i).to_int().unsafe_to_char()
   } else {
     '\u{0}'
   }
@@ -98,7 +98,7 @@ fn Css::peek(self : Css) -> Char {
 
 ///|
 fn Css::space(self : Css) -> Unit {
-  while self.i < mbt_compat::utf16_len(self.s) {
+  while self.i < utf16::len(self.s) {
     match self.peek() {
       ' ' | '\n' | '\t' => self.i += 1
       _ => break
@@ -111,7 +111,7 @@ fn Css::space(self : Css) -> Unit {
 fn Css::name(self : Css) -> Result[String, CssError] { Ok({
   self.space()
   let a = self.i
-  while self.i < mbt_compat::utf16_len(self.s) {
+  while self.i < utf16::len(self.s) {
     match self.peek() {
       __mbt_rp_156 if (__mbt_rp_156 >= 'a' && __mbt_rp_156 <= 'z') || (__mbt_rp_156 >= 'A' && __mbt_rp_156 <= 'Z') || (__mbt_rp_156 >= '0' && __mbt_rp_156 <= '9') || (__mbt_rp_156 == '_') => self.i += 1
       _ => break
@@ -120,7 +120,7 @@ fn Css::name(self : Css) -> Result[String, CssError] { Ok({
   if self.i == a {
     self.fail("a name wanted")?
   }
-  mbt_compat::str_exact_view(self.s, start=a, end=self.i)
+  utf16::exact_view(self.s, start=a, end=self.i)
 }) }
 
 ///|
@@ -179,7 +179,7 @@ fn Css::num(self : Css) -> Result[Double, CssError] { Ok({
   let mut e = 0
   let mut digits = false
   let mut point = false
-  while self.i < mbt_compat::utf16_len(self.s) {
+  while self.i < utf16::len(self.s) {
     let c = self.peek()
     match c {
       __mbt_rp_157 if (__mbt_rp_157 >= '0' && __mbt_rp_157 <= '9') => {
@@ -241,16 +241,16 @@ fn Css::int64(self : Css) -> Result[Int64, CssError] { Ok({
     self.i += 1
   }
   let hex = self.peek() == '0' &&
-  self.i + 1 < mbt_compat::utf16_len(self.s) &&
-  (mbt_compat::utf16_code_unit_at(self.s, self.i + 1).to_int() == 'x'.to_int() ||
-    mbt_compat::utf16_code_unit_at(self.s, self.i + 1).to_int() == 'X'.to_int())
+  self.i + 1 < utf16::len(self.s) &&
+  (utf16::code_unit_at(self.s, self.i + 1).to_int() == 'x'.to_int() ||
+    utf16::code_unit_at(self.s, self.i + 1).to_int() == 'X'.to_int())
   if hex {
     self.i += 2
   }
   let base = if hex { 16L } else { 10L }
   let mut m = 0L
   let mut digits = false
-  while self.i < mbt_compat::utf16_len(self.s) {
+  while self.i < utf16::len(self.s) {
     let c = self.peek()
     let d = match c {
       __mbt_rp_158 if (__mbt_rp_158 >= '0' && __mbt_rp_158 <= '9') => c.to_int() - 48
@@ -656,7 +656,7 @@ fn Css::patch(self : Css, states : Option[CssStates]) -> Result[Patch, CssError]
   let mut opacity : Option[Opacity] = Option::None
   while true {
     self.space()
-    if self.i >= mbt_compat::utf16_len(self.s) {
+    if self.i >= utf16::len(self.s) {
       if states is Option::None {
         self.fail("a block not closed")?
       }
@@ -740,7 +740,7 @@ fn Css::patch(self : Css, states : Option[CssStates]) -> Result[Patch, CssError]
     // an item ends at a space, a block's end or the text's
     match self.peek() {
       ' ' | '\n' | '\t' | '}' => ()
-      _ if self.i >= mbt_compat::utf16_len(self.s) => ()
+      _ if self.i >= utf16::len(self.s) => ()
       _ => self.fail("an item not ended by a space")?
     }
   }

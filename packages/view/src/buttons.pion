@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "signals"
 
 ///|
 /// What a button other than the primary did (View::on_buttons): went down, moved held, went up.
@@ -65,7 +66,7 @@ pub fn View::on_middle(self : View, f : (Buttons) -> Unit) -> View {
 // key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 struct TreeButtonsAux {
   tree_id : Int
-  on_buttons : mbt_compat::OrderedMap[Int, (Int, Int, (Buttons) -> Unit)]
+  on_buttons : collections::OrderedMap[Int, (Int, Int, (Buttons) -> Unit)]
   mut held : Option[(NodeId, Int)]
   mut moves_held : Bool
 }
@@ -103,15 +104,15 @@ fn Tree::buttons_aux(self : Tree) -> TreeButtonsAux {
   if self.buttons_aux_opt() is Some(aux) {
     return aux
   }
-  let aux : TreeButtonsAux = TreeButtonsAux::{ tree_id: self.phys_id, on_buttons: mbt_compat::ordered_map_new(), held: Option::None, moves_held: false }
+  let aux : TreeButtonsAux = TreeButtonsAux::{ tree_id: self.phys_id, on_buttons: collections::ordered_map_new(), held: Option::None, moves_held: false }
   tree_buttons_auxs.v.push(aux)
   tree_buttons_last.v = Some(aux)
   self.root().owns_while(fn() {
     if tree_buttons_last.v is Some(last) && physical_equal(last, aux) {
       tree_buttons_last.v = Option::None
     }
-    if mbt_compat::arr_search_by(tree_buttons_auxs.v, fn(it) { physical_equal(it, aux) }) is Some(i) {
-      mbt_compat::arr_remove(tree_buttons_auxs.v, i) |> ignore
+    if collections::arr_search_by(tree_buttons_auxs.v, fn(it) { physical_equal(it, aux) }) is Some(i) {
+      collections::arr_remove(tree_buttons_auxs.v, i) |> ignore
     }
   }) |> ignore
   aux
@@ -123,8 +124,8 @@ fn Tree::buttons_aux_clear(self : Tree) -> Unit {
   if tree_buttons_last.v is Some(last) && last.tree_id == tid {
     tree_buttons_last.v = Option::None
   }
-  if mbt_compat::arr_search_by(tree_buttons_auxs.v, fn(it) { it.tree_id == tid }) is Some(i) {
-    let aux = mbt_compat::arr_remove(tree_buttons_auxs.v, i)
+  if collections::arr_search_by(tree_buttons_auxs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+    let aux = collections::arr_remove(tree_buttons_auxs.v, i)
     aux.on_buttons.clear()
   }
 }
@@ -135,7 +136,7 @@ fn Tree::buttons_of(self : Tree, at : Int, bit? : Int) -> Option[(Buttons) -> Un
   let bit = bit.unwrap_or(6)
 
   guard self.buttons_aux_opt() is Some(aux) else { return Option::None }
-  match mbt_compat::ordered_map_get_mapkey(aux.on_buttons, at) {
+  match collections::ordered_map_get_mapkey(aux.on_buttons, at) {
     Some((gen, mask, f)) if at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == gen && (mask & bit) != 0 => Some(f)
     _ => Option::None
   }
@@ -195,7 +196,7 @@ pub fn Tree::buttons_down(self : Tree, x : Double, y : Double, at : Double, butt
     }
     _ => aux.held = Option::None
   }
-  let took = mbt_compat::ref_new(-1)
+  let took = signals::ref_new(-1)
   let asked = self.asked_at(x, y, at, fn(_) { false }, fn(n, lx, ly, t) {
     // (held from its down on, what it does as it goes down seeing it held)
     if took.v >= 0 {

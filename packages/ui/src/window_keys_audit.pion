@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -159,10 +159,10 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
     Option::None => ()
   }
   let scales : Array[Double] = []
-  let drawn : Array[view::Drawn] = mbt_compat::arr_map(tree.drawn_held(scales=scales), fn(h) { h.0 })
+  let drawn : Array[view::Drawn] = collections::arr_map(tree.drawn_held(scales=scales), fn(h) { h.0 })
   // Record draw-order index per node and collect non-owner opaque / top progressive scroll-edge occluders
   // using composite opacity (fill alpha * node alpha), paint clip bounds, and ancestor fade ramps.
-  let draw_idx : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let draw_idx : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let occluders : Array[(Int, view::NodeId, Double, Double, Double, Double, Double, Double, WkFade)] = []
   let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double))] = []
   for i, d in drawn {
@@ -238,7 +238,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
     false
   }
   // Collect visible, unclipped, non-occluded, non-owner interactive controls (bounded by input_bounds).
-  let seen_ctrl : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen_ctrl : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let controls : Array[(view::NodeId, Double, Double, Double, Double)] = []
   for pb in tree.press_boxes() {
     let id = pb.0
@@ -272,7 +272,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
   let zy0 = ky
   let zx1 = kx + kw
   let zy1 = ky + kh
-  let k1_reported : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let k1_reported : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   // K1 (controls): no non-owner interactive control overlaps [kx - 4, kx + kw] x [ky, ky + kh]
   // (unless the overlapping region itself is occluded by a later opaque bar/veil or progressive top scrim).
   for c in controls {
@@ -352,7 +352,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
     }
   }
   // K1 (glyph fallback for legacy/hosted old-view text).
-  let has_hosted = mbt_compat::arr_any(drawn, fn(d) { d.hosted })
+  let has_hosted = collections::arr_any(drawn, fn(d) { d.hosted })
   if !k1_text_hit && has_hosted {
     for g in self.glyphs_seen() {
       let (gx0, gy0, gx1, gy1) = g

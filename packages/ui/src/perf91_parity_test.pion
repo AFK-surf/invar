@@ -1,3 +1,4 @@
+import "signals"
 // Perf-91 parity tests for `packages/ui/src/{by_node,shape,view_ride}.pion`:
 // - `ByNode::{is_empty, length, get_at, contains_at, remove_at, each, swap}` parity with the `NodeId` operations.
 // - `seg_inst_put` full-6 unrolled write and partial tail match the reference over pre-dirtied destination buffers.
@@ -48,7 +49,7 @@ test "perf91: ByNode at-based accessors and each match NodeId operations" {
   m.swap(other)
   u91_check(m.is_empty(), "swapped-out ByNode must be empty")
   u91_check(other.get_at(5, 3) == Some(20), "swapped-in ByNode must hold the entry")
-  let visited = mbt_compat::ref_new(0)
+  let visited = signals::ref_new(0)
   m.each(fn(_id, _v) { visited.v += 1 })
   u91_check(visited.v == 0, "each on empty must visit nothing")
 }

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // Words a box whose height is said in points does not hold: their line as drawn (at the system's size of words) higher
 // than the box, or reaching out of it (a chip 16 high round words 20 high at 1.3, the app's fill chip before).
@@ -74,7 +74,7 @@ fn Ctx::fixed_outgrown(self : Ctx) -> Array[String] {
         // (where the box was made and its height said: a node's own, or the app's node an old view's is drawn in)
         let made = match (tree_frame_ids.get(held), view_tree()) {
           (Some(id), Some(tree)) => {
-            let said = mbt_compat::arr_filter(tree.looks_of(id), fn(l) { l.starts_with("box ") && l.contains("said at") })
+            let said = collections::arr_filter(tree.looks_of(id), fn(l) { l.starts_with("box ") && l.contains("said at") })
             tree_source_said(id, paren=true) + (if said.is_empty() { "" } else { " [" + said.join("; ") + "]" })
           }
           _ => self.sizes_steady_made(held)

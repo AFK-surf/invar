@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // A height change declared makes its way (View::resizes): said on a node in a handler, its coming out another height
@@ -59,7 +59,7 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
   // (Tree::feet_carried); those of another moment forgotten as one is said)
   if !across && foot && spec is Option::None && tree.list_of(self.at) != self.at {
     let resized = tree.motion_aux().feet_resized
-    let gone = mbt_compat::ordered_map_iter_lazy(resized).filter(fn(e) { e.1 != at }).map(fn(e) { e.0 }).to_array()
+    let gone = collections::ordered_map_iter_lazy(resized).filter(fn(e) { e.1 != at }).map(fn(e) { e.0 }).to_array()
     for g in gone {
       resized.remove(g)
     }
@@ -100,7 +100,7 @@ pub fn View::shown_by(self : View, of : View, f : (Double) -> GroundShape) -> Vi
   let them = of.at
   tree.shown_bys.set(me, (of.id(), f))
   tree.paint_map_set(me, paint_map_shown_by)
-  let fs = match mbt_compat::ordered_map_get_mapkey(tree.shown_followers, them) {
+  let fs = match collections::ordered_map_get_mapkey(tree.shown_followers, them) {
     Some(fs) => fs
     Option::None => {
       let fs = []
@@ -112,9 +112,9 @@ pub fn View::shown_by(self : View, of : View, f : (Double) -> GroundShape) -> Vi
   self.owns(fn() {
     tree.shown_bys.remove(me)
     tree.paint_map_clear(me, paint_map_shown_by)
-    match mbt_compat::ordered_map_get_mapkey(tree.shown_followers, them) {
+    match collections::ordered_map_get_mapkey(tree.shown_followers, them) {
       Some(fs) => {
-        let left = mbt_compat::arr_filter(fs, fn(f) { f != me })
+        let left = collections::arr_filter(fs, fn(f) { f != me })
         if left.is_empty() {
           tree.shown_followers.remove(them)
         } else {
@@ -140,7 +140,7 @@ pub fn View::ground_by_placed(self : View, of : View) -> View {
   let tree = self.tree
   let me = self.at
   let them = of.at
-  let fs = match mbt_compat::ordered_map_get_mapkey(tree.placed_followers, them) {
+  let fs = match collections::ordered_map_get_mapkey(tree.placed_followers, them) {
     Some(fs) => fs
     Option::None => {
       let fs = []
@@ -150,9 +150,9 @@ pub fn View::ground_by_placed(self : View, of : View) -> View {
   }
   fs.push(me)
   self.owns(fn() {
-    match mbt_compat::ordered_map_get_mapkey(tree.placed_followers, them) {
+    match collections::ordered_map_get_mapkey(tree.placed_followers, them) {
       Some(fs) => {
-        let left = mbt_compat::arr_filter(fs, fn(f) { f != me })
+        let left = collections::arr_filter(fs, fn(f) { f != me })
         if left.is_empty() {
           tree.placed_followers.remove(them)
         } else {
@@ -171,7 +171,7 @@ pub fn View::ground_by_placed(self : View, of : View) -> View {
 /// Whether the positions of the children of `holder` set the ground of `id`.
 pub fn Tree::ground_follows_placed(self : Tree, id : NodeId, holder : NodeId) -> Bool {
   self.alive_id(id) && self.alive_id(holder) &&
-  mbt_compat::ordered_map_get_mapkey(self.placed_followers, holder.at) is Some(followers) && followers.contains(id.at)
+  collections::ordered_map_get_mapkey(self.placed_followers, holder.at) is Some(followers) && followers.contains(id.at)
 }
 
 ///|
@@ -182,7 +182,7 @@ fn Tree::placed_told(self : Tree, at : Int) -> Unit {
   while h >= 0 && self.nodes[h].slot {
     h = self.nodes[h].parent
   }
-  guard h >= 0 && mbt_compat::ordered_map_get_mapkey(self.placed_followers, h) is Some(fs) else { return }
+  guard h >= 0 && collections::ordered_map_get_mapkey(self.placed_followers, h) is Some(fs) else { return }
   for f in fs {
     if f != at && self.nodes[f].live {
       self.places_rev = self.places_rev + 1

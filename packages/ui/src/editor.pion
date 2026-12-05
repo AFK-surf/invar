@@ -1,5 +1,6 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "text"
 
@@ -20,18 +21,18 @@ fn sub(s : String, a : Int, b : Int) -> String {
   if a >= b {
     ""
   } else {
-    mbt_compat::str_unsafe_substring(s, start=a, end=b)
+    utf16::substr(s, start=a, end=b)
   }
 }
 
 ///|
 fn EditorState::display(self : EditorState) -> String {
-  if mbt_compat::utf16_len(self.marked) == 0 {
+  if utf16::len(self.marked) == 0 {
     self.text
   } else {
     sub(self.text, 0, self.caret) +
     self.marked +
-    sub(self.text, self.caret, mbt_compat::utf16_len(self.text))
+    sub(self.text, self.caret, utf16::len(self.text))
   }
 }
 
@@ -46,7 +47,7 @@ fn EditorState::look_of(self : EditorState, d : String) -> (String, Array[(Int, 
       Some((w, o, spans)) if w == d => (o, spans)
       _ => {
         let (o, spans) = f(d)
-        let shown = if mbt_compat::utf16_len(o) == mbt_compat::utf16_len(d) { o } else { d }
+        let shown = if utf16::len(o) == utf16::len(d) { o } else { d }
         self.looked = Some((d, shown, spans))
         (shown, spans)
       }
@@ -60,16 +61,16 @@ fn EditorState::look_of(self : EditorState, d : String) -> (String, Array[(Int, 
 /// the ranges after it moved along (one it is within grown over it).
 fn EditorState::look_shown(self : EditorState) -> (String, Array[(Int, Int, Int64)]) {
   let (o, spans) = self.look_of(self.text)
-  let ml = mbt_compat::utf16_len(self.marked)
+  let ml = utf16::len(self.marked)
   if ml == 0 {
     return (o, spans)
   }
   let at = self.caret
-  let moved = mbt_compat::arr_map(spans, fn(r) {
+  let moved = collections::arr_map(spans, fn(r) {
     let (a, b, k) = r
     (if a >= at { a + ml } else { a }, if b > at { b + ml } else { b }, k)
   })
-  (sub(o, 0, at) + self.marked + sub(o, at, mbt_compat::utf16_len(o)), moved)
+  (sub(o, 0, at) + self.marked + sub(o, at, utf16::len(o)), moved)
 }
 
 ///|
@@ -78,15 +79,15 @@ fn EditorState::look_shown(self : EditorState) -> (String, Array[(Int, Int, Int6
 /// of a secret.
 fn EditorState::sets_shown(self : EditorState) -> Array[WordsSet] {
   guard !field_sets.v.is_empty() && !self.secret else { return [] }
-  guard mbt_compat::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self) }) is Some(at) else { return [] }
+  guard collections::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self) }) is Some(at) else { return [] }
   let f = field_sets.v[at].1
   let set = f(self.text)
-  let ml = mbt_compat::utf16_len(self.marked)
+  let ml = utf16::len(self.marked)
   if ml == 0 || set.is_empty() {
     return set
   }
   let at = self.caret
-  mbt_compat::arr_map(set, fn(s) { { let __mbt_su_b_22 : WordsSet = s; WordsSet::{ from: if s.from >= at { s.from + ml } else { s.from }, to: if s.to > at { s.to + ml } else { s.to }, weight: __mbt_su_b_22.weight, style: __mbt_su_b_22.style, color: __mbt_su_b_22.color, ground: __mbt_su_b_22.ground, strike: __mbt_su_b_22.strike, leads: __mbt_su_b_22.leads } } })
+  collections::arr_map(set, fn(s) { { let __mbt_su_b_22 : WordsSet = s; WordsSet::{ from: if s.from >= at { s.from + ml } else { s.from }, to: if s.to > at { s.to + ml } else { s.to }, weight: __mbt_su_b_22.weight, style: __mbt_su_b_22.style, color: __mbt_su_b_22.color, ground: __mbt_su_b_22.ground, strike: __mbt_su_b_22.strike, leads: __mbt_su_b_22.leads } } })
 }
 
 ///|
@@ -98,7 +99,7 @@ fn EditorState::shown(self : EditorState) -> String {
     return self.look_shown().0
   }
   let b = StringBuilder()
-  for _ in 0..<mbt_compat::utf16_len(d) {
+  for _ in 0..<utf16::len(d) {
     b.write_char('\u{2022}')
   }
   b.to_string()
@@ -124,7 +125,7 @@ fn EditorState::delete_selection(self : EditorState) -> Bool {
   if a == b {
     return false
   }
-  self.put_words(sub(self.text, 0, a) + sub(self.text, b, mbt_compat::utf16_len(self.text)))
+  self.put_words(sub(self.text, 0, a) + sub(self.text, b, utf16::len(self.text)))
   self.caret = a
   self.anchor = a
   true
@@ -165,8 +166,8 @@ fn sync_ime_if_focused_outside_build(st : EditorState) -> Unit {
 ///|
 fn EditorState::insert(self : EditorState, s : String) -> Unit {
   self.delete_selection() |> ignore
-  self.put_words(sub(self.text, 0, self.caret) + s + sub(self.text, self.caret, mbt_compat::utf16_len(self.text)))
-  self.caret = self.caret + mbt_compat::utf16_len(s)
+  self.put_words(sub(self.text, 0, self.caret) + s + sub(self.text, self.caret, utf16::len(self.text)))
+  self.caret = self.caret + utf16::len(s)
   self.anchor = self.caret
   self.marked = ""
 }
@@ -181,8 +182,8 @@ fn prev_boundary(t : String, off : Int) -> Int {
 /// The grapheme cluster boundary after `off`, which may lie inside a cluster
 /// (an input method can put the caret anywhere).
 fn next_boundary(t : String, off : Int) -> Int {
-  if off >= mbt_compat::utf16_len(t) {
-    return mbt_compat::utf16_len(t)
+  if off >= utf16::len(t) {
+    return utf16::len(t)
   }
   text::next_grapheme(t, text::prev_grapheme(t, off + 1))
 }
@@ -345,7 +346,7 @@ fn between_words(c : Int) -> Bool {
 
 ///|
 fn between_words_at(t : String, i : Int) -> Bool {
-  between_words(mbt_compat::utf16_code_unit_at(t, i).to_int())
+  between_words(utf16::code_unit_at(t, i).to_int())
 }
 
 ///|
@@ -366,7 +367,7 @@ fn word_start_before(t : String, off : Int) -> Int {
 ///|
 /// The end of the word after `off` in `t` (the one it is in, or the one after what lies between them).
 fn word_end_after(t : String, off : Int) -> Int {
-  let n = mbt_compat::utf16_len(t)
+  let n = utf16::len(t)
   let mut i = off
   while i < n && between_words_at(t, i) {
     i = next_boundary(t, i)
@@ -381,7 +382,7 @@ fn word_end_after(t : String, off : Int) -> Int {
 /// The start of the word after the one `off` is in (Windows' Ctrl+→): the rest of that word, and what lies after it,
 /// passed over.
 fn next_word_start(t : String, off : Int) -> Int {
-  let n = mbt_compat::utf16_len(t)
+  let n = utf16::len(t)
   let mut i = off
   if i < n && !between_words_at(t, i) {
     i = imax(word_at(t, i).1, next_boundary(t, i))
@@ -396,14 +397,14 @@ fn next_word_start(t : String, off : Int) -> Int {
 /// The start (`d` -1) or the end (1) of the paragraph of `t` that `off` is in: after the line break before it, before
 /// the one after it.
 fn paragraph_end(t : String, off : Int, d : Int) -> Int {
-  let n = mbt_compat::utf16_len(t)
+  let n = utf16::len(t)
   let mut i = off
   if d < 0 {
-    while i > 0 && !is_nl(mbt_compat::utf16_code_unit_at(t, i - 1).to_int()) {
+    while i > 0 && !is_nl(utf16::code_unit_at(t, i - 1).to_int()) {
       i = i - 1
     }
   } else {
-    while i < n && !is_nl(mbt_compat::utf16_code_unit_at(t, i).to_int()) {
+    while i < n && !is_nl(utf16::code_unit_at(t, i).to_int()) {
       i = i + 1
     }
   }
@@ -430,7 +431,7 @@ fn EditorState::place_of(self : EditorState, tl : TextLayout, off : Int) -> (Dou
 fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, y : Double) -> Unit {
   let line = imin(imax(((y - self.oy) / tl.line_h).to_int(), 0), imax(tl.line_start.length() - 1, 0))
   let (off, up) = tl.offset_on(x - self.ox, line)
-  self.caret = imin(off, mbt_compat::utf16_len(self.text))
+  self.caret = imin(off, utf16::len(self.text))
   self.upstream = if up { self.caret } else { -1 }
 }
 
@@ -439,7 +440,7 @@ fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, 
 /// there shows so too.
 fn EditorState::reach(self : EditorState, off : Int, r : Reach, up : Bool) -> (Int, Bool) {
   let t = self.text
-  let n = mbt_compat::utf16_len(t)
+  let n = utf16::len(t)
   match r {
     .Grapheme(d) => (if d < 0 { prev_boundary(t, off) } else { next_boundary(t, off) }, false)
     Reach::Line(d) =>
@@ -520,7 +521,7 @@ fn EditorState::erase(self : EditorState, r : Reach, up : Bool) -> Unit {
   let a = imin(to, self.caret)
   let b = imax(to, self.caret)
   if a < b {
-    self.put_words(sub(t, 0, a) + sub(t, b, mbt_compat::utf16_len(t)))
+    self.put_words(sub(t, 0, a) + sub(t, b, utf16::len(t)))
     self.caret = a
     self.anchor = a
   }
@@ -598,17 +599,17 @@ pub fn FieldEdit::span(self : FieldEdit) -> (Int, Int, Int) {
 /// What changed words `was` into `now`: the same in both up to `start`, then the end in `was` of what was taken and the
 /// end in `now` of what was put in (after them the same again in both).
 pub fn words_changed(was : String, now : String) -> (Int, Int, Int) {
-  let most = if mbt_compat::utf16_len(was) < mbt_compat::utf16_len(now) { mbt_compat::utf16_len(was) } else { mbt_compat::utf16_len(now) }
+  let most = if utf16::len(was) < utf16::len(now) { utf16::len(was) } else { utf16::len(now) }
   let mut start = 0
-  while start < most && mbt_compat::utf16_code_unit_at(was, start).to_int() == mbt_compat::utf16_code_unit_at(now, start).to_int() {
+  while start < most && utf16::code_unit_at(was, start).to_int() == utf16::code_unit_at(now, start).to_int() {
     start += 1
   }
   let mut end = 0
   while end < most - start &&
-  mbt_compat::utf16_code_unit_at(was, mbt_compat::utf16_len(was) - 1 - end).to_int() == mbt_compat::utf16_code_unit_at(now, mbt_compat::utf16_len(now) - 1 - end).to_int() {
+  utf16::code_unit_at(was, utf16::len(was) - 1 - end).to_int() == utf16::code_unit_at(now, utf16::len(now) - 1 - end).to_int() {
     end += 1
   }
-  (start, mbt_compat::utf16_len(was) - end, mbt_compat::utf16_len(now) - end)
+  (start, utf16::len(was) - end, utf16::len(now) - end)
 }
 
 ///|
@@ -655,11 +656,11 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
     Option::None =>
     if code == key_select_all {
       self.anchor = 0
-      self.caret = mbt_compat::utf16_len(t)
+      self.caret = utf16::len(t)
       // (from the floating menu, over words picked or the caret: picked, both handles and the menu over all of it)
       if picked || menu_was {
-        self.sel_handles = mbt_compat::utf16_len(t) > 0
-        self.menu = mbt_compat::utf16_len(t) > 0
+        self.sel_handles = utf16::len(t) > 0
+        self.menu = utf16::len(t) > 0
       }
     } else if code == key_copy || code == key_cut {
       let (a, b) = self.sel()
@@ -678,11 +679,11 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
       // (⌘Enter, Ctrl+Enter elsewhere, where Enter is a new line and that sends: `command_sends`)
       let command = (mods & (if h_keys() == 0 { mod_cmd } else { mod_ctrl })) != 0
       if shift || !(self.enter_sends || (self.command_sends && command)) {
-        if mbt_compat::utf16_len(self.marked) > 0 {
+        if utf16::len(self.marked) > 0 {
           self.put_text(2, "", 0, 0, now)
         }
         self.insert("\n")
-      } else if mbt_compat::utf16_len(self.marked) > 0 {
+      } else if utf16::len(self.marked) > 0 {
         // (a composition under way: what it chose put in, nothing sent; a host's input method keeps its Enter, this is
         // where one gave it on)
         self.put_text(2, "", 0, 0, now)
@@ -746,7 +747,7 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     self.upstream = -1
   }
   if kind == 0 || kind == text_paste {
-    if self.limit > 0 && mbt_compat::utf16_len(s) >= self.limit {
+    if self.limit > 0 && utf16::len(s) >= self.limit {
       self.pasted = Some(s)
     } else {
       self.insert(s)
@@ -755,7 +756,7 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     self.delete_selection() |> ignore
     self.marked = s
     // Marked-text events carry a UTF-16 location and length. AppKit can select the whole pinyin clause.
-    let n = mbt_compat::utf16_len(s)
+    let n = utf16::len(s)
     let start = imin(imax(a, 0), n)
     self.marked_caret = start + imin(imax(b, 0), n - start)
   } else if kind == 2 {
@@ -764,7 +765,7 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     self.insert(m)
   } else if kind == 3 {
     // the input method moves the selection (iOS)
-    let n = mbt_compat::utf16_len(self.text)
+    let n = utf16::len(self.text)
     self.anchor = imin(imax(a, 0), n)
     self.caret = imin(imax(b, 0), n)
   } else if kind == text_composing {
@@ -781,14 +782,14 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
 /// composition holding the caret is kept apart, at the caret, as the field keeps one; one that does not is let be as
 /// words. As much put in at once as the field's limit or more is a paste, not put in (`pasted`), as kind 0's.
 fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int) -> Unit {
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   let ca = self.comp_a
   let cb = self.comp_b
   self.comp_a = -1
   self.comp_b = -1
   let sa = imin(imax(a, 0), n)
   let sb = imin(imax(b, 0), n)
-  let grown = n - mbt_compat::utf16_len(self.display())
+  let grown = n - utf16::len(self.display())
   if self.limit > 0 && grown >= self.limit && sa == sb && sa >= grown {
     self.pasted = Some(sub(s, sa - grown, sa))
     // (the host's words now hold it, the field's do not: unless told the field's again, each word typed after it
@@ -912,9 +913,9 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   st.limit = paste_limit
   st.enter_sends = enter_sends.unwrap_or(enter_sends_by(max_lines, ime_action))
   st.command_sends = command_sends
-  st.on_submit = mbt_compat::opt_map(on_submit, fn(f) { self.in_said_scope_1(f) })
-  st.on_change = mbt_compat::opt_map(on_change, fn(f) { self.in_said_scope_1(f) })
-  st.on_edit = mbt_compat::opt_map(on_edit, fn(f) { self.in_said_scope_1(f) })
+  st.on_submit = collections::opt_map(on_submit, fn(f) { self.in_said_scope_1(f) })
+  st.on_change = collections::opt_map(on_change, fn(f) { self.in_said_scope_1(f) })
+  st.on_edit = collections::opt_map(on_edit, fn(f) { self.in_said_scope_1(f) })
   st.leaves = leaves
   st.ime_action = ime_action
   st.secret = secret
@@ -972,7 +973,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
     Some(t) => {
       st.ime_let_go_owed()
       st.anchor = 0
-      st.caret = mbt_compat::utf16_len(st.text)
+      st.caret = utf16::len(st.text)
       st.text_input(0, t, 0, 0, self.clock)
       st.bump_app_edit()
     }
@@ -1585,7 +1586,7 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
   // its scroll bar, where its words scroll in it (scroll_bar.pion)
   let bar = bar()
   let focused = self.has_focus(fb.id)
-  let ml = mbt_compat::utf16_len(st.marked)
+  let ml = utf16::len(st.marked)
   // selection (kept visible while a menu or modal parks the field's focus)
   let (a, b) = st.sel()
   if (focused || self.focus_parked(fb.id)) && a != b && ml == 0 {
@@ -1628,7 +1629,7 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
       self.emit_rect(st.ox + sx, y, dmax(ex - sx, 2.0), tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
     }
   }
-  if mbt_compat::utf16_len(st.text) == 0 && ml == 0 && mbt_compat::utf16_len(fb.hint) > 0 {
+  if utf16::len(st.text) == 0 && ml == 0 && utf16::len(fb.hint) > 0 {
     // (a placeholder in no ink at all, hidden for now, is not drawn: nothing there to be seen or read)
     let ph = st.ph_shown()
     if (ph & 0xFFL) != 0L {
@@ -1748,7 +1749,7 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
   // hanging from the middle of its foot, a circle 25 across under a corner turned to point up, over everything (a
   // popup's, a window of its own over the app's on Android: no box cuts it and nothing painted after it covers it,
   // Ctx::paint_top)
-  if focused && st.handle && field_touch_feel() && a == b && ml == 0 && mbt_compat::utf16_len(st.text) > 0 {
+  if focused && st.handle && field_touch_feel() && a == b && ml == 0 && utf16::len(st.text) > 0 {
     let (cx, cy, cw, ch) = st.caret_box(tl, fb, st.caret)
     let x = cx + cw / 2.0
     let y = cy + ch
@@ -1842,7 +1843,7 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
 /// and guarantees a terminal `h_set_ime` emission even when the focused editor is not yet laid out.
 fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
   match self.editors.get(self.typing_allowed()) {
-    Some(st) if mbt_compat::utf16_len(st.marked) > 0 => {
+    Some(st) if utf16::len(st.marked) > 0 => {
       let old_text = st.text
       let old_a = st.anchor
       let old_b = st.caret
@@ -1943,7 +1944,7 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
       self.ime_session_was_secret = false
       h_ime_field_session(next_sess)
     }
-    let (x, y, h) = mbt_compat::opt_unwrap(self.dev.catchers.get(focus)).place.unwrap_or((0.0, self.height, 1.0))
+    let (x, y, h) = collections::opt_unwrap(self.dev.catchers.get(focus)).place.unwrap_or((0.0, self.height, 1.0))
     let tag = if catch_mode == 2 { "catch2" } else { "catch" }
     let sig = "\{tag} \{focus} \{x.to_string()} \{y.to_string()} \{h.to_string()}"
     if sig != self.ime_sig || need_new_epoch || action_changed {
@@ -1989,7 +1990,7 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
         // (where it is drawn, as big)
         let (x, y, w, h) = st.drawn_box(x, y, 2.0, tl.line_h)
         let (a, b) = st.sel()
-        let sig = "\{x.to_int()},\{y.to_int()},\{w.to_string()},\{h.to_string()},\{a},\{b},\{mbt_compat::utf16_len(st.text)},\{stable_hash(st.text)}"
+        let sig = "\{x.to_int()},\{y.to_int()},\{w.to_string()},\{h.to_string()},\{a},\{b},\{utf16::len(st.text)},\{stable_hash(st.text)}"
         if sig != self.ime_sig || st.retell || st.let_go || in_frame.v || need_new_epoch || action_changed {
           self.ime_sig = sig
           st.retell = false
@@ -2072,8 +2073,8 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     text: text,
     source_text: Option::None,
     source_generation: 0,
-    caret: mbt_compat::utf16_len(text),
-    anchor: mbt_compat::utf16_len(text),
+    caret: utf16::len(text),
+    anchor: utf16::len(text),
     marked: "",
     marked_caret: 0,
     handle: false,
@@ -2202,7 +2203,7 @@ pub fn Field::new(text? : String) -> Field {
 /// same order, only how wide and in what face. What `set` reads (a signal) lays the field out again as it changes.
 /// Stretches in order and apart; none said, or none given of some words: all alike.
 pub fn Field::sets(self : Field, set : (String) -> Array[WordsSet]) -> Unit {
-  match mbt_compat::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self.st) }) {
+  match collections::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self.st) }) {
     Some(at) => field_sets.v[at] = (self.st, set)
     None => field_sets.v.push((self.st, set))
   }
@@ -2291,8 +2292,8 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], flush : Bo
   let st = self.st
   st.submitted = Option::None
   let at = match caret {
-    Some(k) => imin(imax(k, 0), mbt_compat::utf16_len(text))
-    Option::None => mbt_compat::utf16_len(text)
+    Some(k) => imin(imax(k, 0), utf16::len(text))
+    Option::None => utf16::len(text)
   }
   if st.text == text && st.marked == "" && st.caret == at && st.anchor == at {
     st.bump_app_edit()
@@ -2378,18 +2379,18 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   let old_text = st.text
   let old_a = st.anchor
   let old_b = st.caret
-  let cur_len = mbt_compat::utf16_len(old_text)
+  let cur_len = utf16::len(old_text)
   let want_a = imin(imax(from, 0), cur_len)
   let want_b = imin(imax(to, 0), cur_len)
   if want_a == old_a && want_b == old_b {
     return
   }
-  let had_marked = mbt_compat::utf16_len(st.marked) > 0
+  let had_marked = utf16::len(st.marked) > 0
   if had_marked {
     st.let_go = true
     st.put_text(2, "", 0, 0, 0.0)
   }
-  let new_len = mbt_compat::utf16_len(st.text)
+  let new_len = utf16::len(st.text)
   st.anchor = imin(imax(from, 0), new_len)
   st.caret = imin(imax(to, 0), new_len)
   st.pref_x = -1.0
@@ -2415,7 +2416,7 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
 ///|
 fn Field::commit_composing_inner(self : Field, flush : Bool) -> String {
   let st = self.st
-  if mbt_compat::utf16_len(st.marked) > 0 {
+  if utf16::len(st.marked) > 0 {
     signals::start_batch()
     // (the input method still composing it: told it is let go, or it goes on composing into words gone and puts its
     // result in after them, a dictation's sentence back in the field it was sent from)
@@ -2464,7 +2465,7 @@ fn Ctx::put_editor_text(self : Ctx, key : String, text : String) -> Unit {
       }
       st.ime_let_go_owed()
       st.put_words(text)
-      st.caret = mbt_compat::utf16_len(text)
+      st.caret = utf16::len(text)
       st.anchor = st.caret
       st.upstream = -1
       st.blink0 = self.clock
@@ -2524,7 +2525,7 @@ pub fn Ctx::editor_focused(self : Ctx, key : String) -> Bool {
 pub fn Ctx::blur(self : Ctx) -> Unit {
   let had = self.focus != 0
   self.focus_moved(0)
-  for k in mbt_compat::ordered_map_keys_iter(self.layer_return).collect() {
+  for k in collections::ordered_map_keys_iter(self.layer_return).collect() {
     self.layer_return.set(k, 0)
   }
   // (the window's tree's layers too: none of them gives it back as it goes, view_layers_focus; nor keeps what asks for
@@ -2556,7 +2557,7 @@ pub fn Ctx::blur(self : Ctx) -> Unit {
 /// there instead, the menu over it all the same, to paste: Android's EditText offers in an empty field too).
 fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Double) -> Bool {
   guard self.tl is Some(_) else { return false }
-  if mbt_compat::utf16_len(self.marked) > 0 {
+  if utf16::len(self.marked) > 0 {
     self.text_input(2, "", 0, 0, now)
   }
   // (laid out anew as what was composed is committed: the layout as it is now)
@@ -2571,14 +2572,14 @@ fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Doub
     self.caret_to_point(tl, x, y)
     self.anchor = self.caret
     self.sel_handles = false
-    self.handle = mbt_compat::utf16_len(self.text) > 0
+    self.handle = utf16::len(self.text) > 0
     self.menu = true
     false
   }
   let lx = x - self.ox
   let ly = y - self.oy
   let lines = tl.line_start.length()
-  if self.secret || mbt_compat::utf16_len(self.text) == 0 || lines == 0 {
+  if self.secret || utf16::len(self.text) == 0 || lines == 0 {
     return place_only()
   }
   // (over the first line or under the last: the field's own room round its words)
@@ -2590,12 +2591,12 @@ fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Doub
   if lx < -2.0 || lx > tl.line_w[line] {
     return place_only()
   }
-  let char_off = tl.picked_at(lx, line, mbt_compat::utf16_len(self.text))
+  let char_off = tl.picked_at(lx, line, utf16::len(self.text))
   if char_off < 0 {
     return place_only()
   }
   let (a, b) = word_at(self.text, char_off)
-  if b <= a || mbt_compat::utf16_len(mbt_compat::str_trim(sub(self.text, a, b), chars=" \t\n\r\u{3000}\u{200B}")) == 0 {
+  if b <= a || utf16::len(utf16::trim(sub(self.text, a, b), chars=" \t\n\r\u{3000}\u{200B}")) == 0 {
     return place_only()
   }
   self.handle = false
@@ -2621,7 +2622,7 @@ fn EditorState::tap_caret_at(self : EditorState, was_focused : Bool, x : Double,
   let was_up = self.caret_up()
   let was_marked = self.marked != ""
   place_caret_at(self, x, y, t)
-  self.handle = mbt_compat::utf16_len(self.text) > 0
+  self.handle = utf16::len(self.text) > 0
   if was_focused && !was_marked && was_a == was_b && self.caret == was_caret && self.caret_up() == was_up {
     self.menu = !was_menu
   }
@@ -2638,7 +2639,7 @@ enum PickBy {
 /// The word (a secret's words all one, as a move by words has them) or the paragraph `off` is in.
 fn EditorState::unit_at(self : EditorState, off : Int, by : PickBy) -> (Int, Int) {
   match by {
-    PickBy::Words if self.secret => (0, mbt_compat::utf16_len(self.text))
+    PickBy::Words if self.secret => (0, utf16::len(self.text))
     PickBy::Words => word_at(self.text, off)
     .Paragraphs => (paragraph_end(self.text, off, -1), paragraph_end(self.text, off, 1))
   }
@@ -2668,7 +2669,7 @@ fn EditorState::widen_by_pointer(self : EditorState, x : Double, y : Double, t :
   self.sel_handles = false
   match self.tl {
     Some(tl) => {
-      if mbt_compat::utf16_len(self.marked) > 0 {
+      if utf16::len(self.marked) > 0 {
         self.text_input(2, "", 0, 0, t)
       }
       self.caret_to_point(tl, x, y)
@@ -2687,7 +2688,7 @@ fn EditorState::widen_to(self : EditorState, x : Double, y : Double, by? : PickB
     Some(t) => t
     Option::None => return
   }
-  let off = imin(tl.offset_at(x - self.ox, y - self.oy), mbt_compat::utf16_len(self.text))
+  let off = imin(tl.offset_at(x - self.ox, y - self.oy), utf16::len(self.text))
   let (a, b) = self.unit_at(off, by)
   if off >= self.word_a {
     self.anchor = self.word_a
@@ -2740,14 +2741,14 @@ fn EditorState::sel_handle_to(self : EditorState, which : Int, x : Double, y : D
     Option::None => return
   }
   let tip = y - dy
-  let off = imin(tl.offset_at(x - self.ox, tip - tl.line_h / 2.0 - self.oy), mbt_compat::utf16_len(self.text))
+  let off = imin(tl.offset_at(x - self.ox, tip - tl.line_h / 2.0 - self.oy), utf16::len(self.text))
   let (a, b) = self.sel()
   if which == 2 {
     self.anchor = b
     self.caret = imin(off, imax(b - 1, 0))
   } else {
     self.anchor = a
-    self.caret = imax(off, imin(a + 1, mbt_compat::utf16_len(self.text)))
+    self.caret = imax(off, imin(a + 1, utf16::len(self.text)))
   }
 }
 
@@ -2756,7 +2757,7 @@ fn EditorState::sel_handle_to(self : EditorState, which : Int, x : Double, y : D
 /// paste always, select all unless all is picked.
 fn EditorState::can(self : EditorState) -> Int {
   let (a, b) = self.sel()
-  let n = mbt_compat::utf16_len(self.text)
+  let n = utf16::len(self.text)
   (if a != b && !self.secret { hostapi::text_menu_cut | hostapi::text_menu_copy } else { 0 }) |
   hostapi::text_menu_paste |
   (if n > 0 && !(a == 0 && b == n) { hostapi::text_menu_select_all } else { 0 })
@@ -2888,7 +2889,7 @@ fn Ctx::sync_text_menu(self : Ctx) -> Unit {
   // (the words of the app's own items where it offers some, a line each: told before the menu, picked_menu)
   let own = match want {
     Some((_, _, _, _, can)) if (can & hostapi::text_menu_own_item) != 0 =>
-    mbt_compat::arr_map(picked_menu_own(), fn(i) { i.0 }).join("\n")
+    collections::arr_map(picked_menu_own(), fn(i) { i.0 }).join("\n")
     _ => ""
   }
   let menu_epoch = match field_want {

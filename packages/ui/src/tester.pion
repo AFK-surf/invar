@@ -1,6 +1,7 @@
 import "halt"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -512,14 +513,14 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     clipboard: "",
     badge: 0,
     auto_launch: false,
-    hotkeys: mbt_compat::ordered_map_new(),
-    app_said: mbt_compat::ordered_map_new(),
+    hotkeys: collections::ordered_map_new(),
+    app_said: collections::ordered_map_new(),
     app_told: [],
     local_fonts: "",
     local_fonts_info: "",
-    face_ligatures: mbt_compat::ordered_map_new(),
+    face_ligatures: collections::ordered_map_new(),
     host_autospace: true,
-    families_given: mbt_compat::ordered_map_new(),
+    families_given: collections::ordered_map_new(),
     unreadable_fonts: [],
     mods: 0,
     clipboard_secret: -1.0,
@@ -544,15 +545,15 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     reduce_motion: false,
     display_hz: 0.0,
     logs: [],
-    image_sizes: mbt_compat::ordered_map_new(),
+    image_sizes: collections::ordered_map_new(),
     image_loads: [],
-    image_srcs: mbt_compat::ordered_map_new(),
-    images: mbt_compat::ordered_map_new(),
-    fail_images: mbt_compat::ordered_map_new(),
+    image_srcs: collections::ordered_map_new(),
+    images: collections::ordered_map_new(),
+    fail_images: collections::ordered_map_new(),
     image_ids: 0,
-    decode_after: mbt_compat::ordered_map_new(),
-    decode_due: mbt_compat::ordered_map_new(),
-    image_bytes: mbt_compat::ordered_map_new(),
+    decode_after: collections::ordered_map_new(),
+    decode_due: collections::ordered_map_new(),
+    image_bytes: collections::ordered_map_new(),
     image_bytes_now: 0,
     image_bytes_most: 0,
     made_at: loc.to_string(),
@@ -560,7 +561,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     ui_face: 0.0,
     generation: 0,
     generation_asks: 0,
-    generation_on_face_add: mbt_compat::ref_new(false),
+    generation_on_face_add: signals::ref_new(false),
     tabular: 0.0,
     cjk_marks: false,
     words_spaced: hostapi::words_spaced_none,
@@ -568,11 +569,11 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     atlas_pages_most: 1,
     atlas_pages_now: 1,
     atlas_pages_said: [],
-    faces_wider: mbt_compat::ordered_map_new(),
+    faces_wider: collections::ordered_map_new(),
     latin: Option::None,
     views: [],
     view_ids: 0,
-    view_ready: mbt_compat::ordered_map_new(),
+    view_ready: collections::ordered_map_new(),
     view_reads: 0,
     auto_finish: finish,
     finished: [],
@@ -591,11 +592,11 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     windows_in_process: false,
     window_ids: 0,
     window_at: 0,
-    window_sizes: mbt_compat::ordered_map_new(),
-    window_insets: mbt_compat::ordered_map_new(),
-    window_zooms: mbt_compat::ordered_map_new(),
-    window_snaps: mbt_compat::ordered_map_new(),
-    window_acts_by: mbt_compat::ordered_map_new(),
+    window_sizes: collections::ordered_map_new(),
+    window_insets: collections::ordered_map_new(),
+    window_zooms: collections::ordered_map_new(),
+    window_snaps: collections::ordered_map_new(),
+    window_acts_by: collections::ordered_map_new(),
     window_ids_fronted: [],
     window_ids_closed: [],
     opened: [],
@@ -614,7 +615,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     a11y_said: "",
     a11y_told: A11yMirror::new(),
     a11y_held: 0,
-    env: mbt_compat::ordered_map_from_array(env),
+    env: collections::ordered_map_from_array(env),
     app_version: app_version,
     notices: [],
     notice_opened: "",
@@ -626,7 +627,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     notice_asks: 0,
     notice_settings: 0,
     notice_due: Option::None,
-    pdfs: mbt_compat::ordered_map_new(),
+    pdfs: collections::ordered_map_new(),
     picks: [],
     pick_asks: [],
     keeps: [],
@@ -637,8 +638,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     reads: [],
     read_ids: 0,
     read_answers: [],
-    read_from: mbt_compat::ordered_map_new_pair(),
-    players: mbt_compat::ordered_map_new(),
+    read_from: collections::ordered_map_new_pair(),
+    players: collections::ordered_map_new(),
     share: Option::None,
     share_files: [],
     marks: [],
@@ -658,23 +659,23 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     reveals: false,
     revealed: [],
     perf_bytes: 0.0,
-    view_texts: mbt_compat::ordered_map_new_pair(),
-    view_stills: mbt_compat::ordered_map_new(),
-    view_infos: mbt_compat::ordered_map_new(),
-    site_states: mbt_compat::ordered_map_new(),
-    site_bodies: mbt_compat::ordered_map_new_pair(),
-    site_of: mbt_compat::ordered_map_new(),
-    view_kinds: mbt_compat::ordered_map_new(),
-    view_at: mbt_compat::ordered_map_new(),
-    view_touch: mbt_compat::ordered_map_new(),
-    view_covers: mbt_compat::ordered_map_new(),
+    view_texts: collections::ordered_map_new_pair(),
+    view_stills: collections::ordered_map_new(),
+    view_infos: collections::ordered_map_new(),
+    site_states: collections::ordered_map_new(),
+    site_bodies: collections::ordered_map_new_pair(),
+    site_of: collections::ordered_map_new(),
+    view_kinds: collections::ordered_map_new(),
+    view_at: collections::ordered_map_new(),
+    view_touch: collections::ordered_map_new(),
+    view_covers: collections::ordered_map_new(),
     touch_view: 0,
     touch_down: (0.0, 0.0),
     touch_at: (0.0, 0.0),
     touch_sideways: false,
-    scripts_waiting: mbt_compat::ordered_map_new(),
-    scripts_run: mbt_compat::ordered_map_new(),
-    page_there: mbt_compat::ordered_map_new(),
+    scripts_waiting: collections::ordered_map_new(),
+    scripts_run: collections::ordered_map_new(),
+    page_there: collections::ordered_map_new(),
     scripts_sent: [],
     h264: h264,
     audio_here: false,
@@ -684,16 +685,16 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     stream_layers: false,
     stream_layers_srgb: false,
     stream_ids: 0,
-    streams_fed: mbt_compat::ordered_map_new(),
-    stream_said: mbt_compat::ordered_map_new(),
+    streams_fed: collections::ordered_map_new(),
+    stream_said: collections::ordered_map_new(),
     stream_hides: true,
-    stream_audio_clock: mbt_compat::ordered_map_new(),
-    stream_audio_wanted: mbt_compat::ordered_map_new(),
+    stream_audio_clock: collections::ordered_map_new(),
+    stream_audio_wanted: collections::ordered_map_new(),
     dev: FakeDevice::new(copy_shown),
-    pixels_of_src: mbt_compat::ordered_map_new(),
-    pixels_of: mbt_compat::ordered_map_new(),
+    pixels_of_src: collections::ordered_map_new(),
+    pixels_of: collections::ordered_map_new(),
     live: live,
-    live_images: mbt_compat::ordered_map_new(),
+    live_images: collections::ordered_map_new(),
     shots: [],
     shot_sizes: [],
     shot_drawn: [],
@@ -766,15 +767,15 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   // (the file each bar of its is held by: motion_runs)
   if motion_runs() {
     let at = loc.to_string()
-    let file = match mbt_compat::str_find(at, ":") {
-      Some(i) => mbt_compat::str_unsafe_substring(at, start=0, end=i)
+    let file = match utf16::find(at, ":") {
+      Some(i) => utf16::substr(at, start=0, end=i)
       None => at
     }
-    mbt_compat::mbt_println(("MOTION made \{file}").to_string())
+    halt::println(("MOTION made \{file}").to_string())
     // (and counted here, a run at a rate counting its file (motion_counted): what may say it leaves the list, a file
     // never run so, a sweep of the default rate's alone, says nothing of it)
     if test_motion_judged(at) == Count {
-      mbt_compat::mbt_println(("MOTION counting \{file}").to_string())
+      halt::println(("MOTION counting \{file}").to_string())
     }
   }
   looks_unjudged.v = false
@@ -837,7 +838,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   effect_in_view_hold.v = effect_in_view_held
   // a host's run replayed: its first frame where the host drew it (its first DRAWHASH), the display's frames from
   // there; else the display's first frame after `time`
-  match mbt_compat::opt_bind(run, run_first_frame) {
+  match collections::opt_bind(run, run_first_frame) {
     Some(at) => {
       t.origin = at
       t.frame_at(at)
@@ -857,7 +858,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
 /// ready yet.
 pub fn Tester::pending(self : Tester) -> Array[(Int, Int)] {
   let out : Array[(Int, Int)] = []
-  let ids = mbt_compat::ordered_map_keys_iter(self.fake.images).collect()
+  let ids = collections::ordered_map_keys_iter(self.fake.images).collect()
   ids.sort()
   for id in ids {
     if self.fake.images.get(id) is Option::Some(im) && im.state == 0 {
@@ -876,9 +877,9 @@ pub fn Tester::pending(self : Tester) -> Array[(Int, Int)] {
 /// Images the host could not decode, by the id it gave them. `image_src` says each one's source. Unlike `pending`,
 /// these will not become ready; a picture exporter can refuse to write an incomplete image.
 pub fn Tester::failed_images(self : Tester) -> Array[Int] {
-  let ids = mbt_compat::ordered_map_keys_iter(self.fake.images).collect()
+  let ids = collections::ordered_map_keys_iter(self.fake.images).collect()
   ids.sort()
-  mbt_compat::arr_filter(ids, fn(id) {
+  collections::arr_filter(ids, fn(id) {
     match self.fake.images.get(id) {
       Option::Some(im) => im.state < 0
       Option::None => false
@@ -937,7 +938,7 @@ pub fn Tester::finished_order(self : Tester) -> Array[(Int, Int)] {
 pub fn Tester::awaited(self : Tester) -> Array[String] {
   self.reads_own()
   ignore(self)
-  mbt_compat::arr_map(runtime().awaited(), fn(a) { a.0 })
+  collections::arr_map(runtime().awaited(), fn(a) { a.0 })
 }
 
 ///|
@@ -1035,7 +1036,7 @@ pub enum MotionJudged {
 pub fn motion_counted(files : Array[String]) -> Unit {
   if motion_runs() {
     for f in files {
-      mbt_compat::mbt_println(("MOTION counted \{f}").to_string())
+      halt::println(("MOTION counted \{f}").to_string())
     }
   }
   for f in files {
@@ -1189,7 +1190,7 @@ fn Tester::at_due(self : Tester, t : Double) -> Double {
 /// The display's first frame after `t` (Tester::frame): of its frames' times (set_frame_times) while they last, else on
 /// its period (a moment a hair short of one of its frames, grid_hair, that frame's own).
 fn Tester::tick_after(self : Tester, t : Double) -> Double {
-  match mbt_compat::arr_search_by(self.times, fn(f) { f > t }) {
+  match collections::arr_search_by(self.times, fn(f) { f > t }) {
     Some(i) => self.times[i]
     None => {
       if t == Double::from_bits(0x7ff0000000000000L) {
@@ -1230,7 +1231,7 @@ pub fn Tester::frames_between(self : Tester, from : Double, to : Double) -> Int 
 ///|
 /// The display's first frame at or after `t`.
 fn Tester::tick_at(self : Tester, t : Double) -> Double {
-  match mbt_compat::arr_search_by(self.times, fn(f) { f >= t }) {
+  match collections::arr_search_by(self.times, fn(f) { f >= t }) {
     Some(i) => self.times[i]
     None => {
       if t == Double::from_bits(0x7ff0000000000000L) {
@@ -1331,7 +1332,7 @@ pub fn Tester::set_frame_times(self : Tester, times : Array[Double]) -> Unit {
 /// The waits asked without their own `since` that count from no cause, from the frame's moment as it began, or from
 /// the latest of several (Ctx::held, wait_look): said as MOTION lines, each a place to give its `since` or to make a node.
 fn wait_looked(kind : String, loc : String, causes : Array[(Double, String)]) -> Unit {
-  mbt_compat::mbt_println(("MOTION \{kind} \{sizes_steady.file}: \{loc} [\{mbt_compat::arr_map(causes, fn(c) { "(\{c.0.to_string()}, \{c.1})" }).join(", ")}]").to_string())
+  halt::println(("MOTION \{kind} \{sizes_steady.file}: \{loc} [\{collections::arr_map(causes, fn(c) { "(\{c.0.to_string()}, \{c.1})" }).join(", ")}]").to_string())
 }
 
 ///|
@@ -1654,7 +1655,7 @@ pub fn Tester::type_text(self : Tester, s : String) -> Unit {
 /// The input method's composition, with the caret at its end.
 pub fn Tester::compose(self : Tester, s : String) -> Unit {
   posted_tell()
-  on_text(1, s, mbt_compat::utf16_len(s), 0)
+  on_text(1, s, utf16::len(s), 0)
   self.draw()
 }
 
@@ -1721,7 +1722,7 @@ pub fn Tester::find_last(self : Tester, s : String) -> Option[(Double, Double)] 
   self.reads_own()
   ignore(self)
   let c = g()
-  let found : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(None)
+  let found : signals::Ref[Option[(Double, Double)]] = signals::ref_new(None)
   let over : Array[Int] = []
   let __mbt_cap_9_c = c; let __mbt_cap_9_found = found; let __mbt_cap_9_over = over; let __mbt_cap_9_s = s; ()
   for i in 0..<c.count {
@@ -1805,7 +1806,7 @@ pub fn Tester::text_menu_own(self : Tester) -> Array[String] {
   if self.fake.text_menu_own == "" {
     []
   } else {
-    mbt_compat::arr_map(self.fake.text_menu_own.split("\n"), fn(s) { s })
+    collections::arr_map(self.fake.text_menu_own.split("\n"), fn(s) { s })
   }
 }
 
@@ -1875,7 +1876,7 @@ pub fn Tester::family_given(self : Tester, face : Int) -> String {
 ///|
 /// What the app told its own native call `name` (@hostapi.app_tell), the arguments, oldest first.
 pub fn Tester::app_told(self : Tester, name : String) -> Array[String] {
-  mbt_compat::arr_map(mbt_compat::arr_filter(self.fake.app_told, fn(t) { t.0 == name }), fn(t) { t.1 })
+  collections::arr_map(collections::arr_filter(self.fake.app_told, fn(t) { t.0 == name }), fn(t) { t.1 })
 }
 
 ///|
@@ -1940,7 +1941,7 @@ pub fn Tester::views(self : Tester) -> Array[String] {
 /// The nodes of the window's tree that hold a native view now (ui's native), in the order they were made: one made
 /// again for what it shows is another node, though its view (kept past it) stays open.
 pub fn Tester::native_nodes(_self : Tester) -> Array[view::NodeId] {
-  mbt_compat::ordered_map_keys_iter(tree_natives).collect()
+  collections::ordered_map_keys_iter(tree_natives).collect()
 }
 
 ///|
@@ -2071,18 +2072,18 @@ fn dump_node(sb : StringBuilder, i : Int, depth : Int) -> Unit {
       Some(tl) => tl.line_start.length()
       Option::None => 0
     }
-    sb.write_string(" \{mbt_compat::str_escape(n.text)} lines=\{lines}")
+    sb.write_string(" \{utf16::escape(n.text)} lines=\{lines}")
   }
   if n.kind == kind_rich {
     let lines = match n.rl {
       Some(rl) => rl.line_start.length()
       Option::None => 0
     }
-    sb.write_string(" \{mbt_compat::str_escape(n.text)} lines=\{lines}")
+    sb.write_string(" \{utf16::escape(n.text)} lines=\{lines}")
   }
   if n.kind == kind_editor {
     match c.editors.get(n.id) {
-      Some(st) => sb.write_string(" \{mbt_compat::str_escape(st.shown())} caret=\{st.caret}")
+      Some(st) => sb.write_string(" \{utf16::escape(st.shown())} caret=\{st.caret}")
       Option::None => ()
     }
   }
@@ -2120,7 +2121,7 @@ pub fn Tester::image_nodes(self : Tester) -> Array[(String, Double, Double)] {
 /// as laid out, and how opaque it is drawn (its and its ancestors' opacities and looks' alphas, multiplied).
 pub fn Tester::words(self : Tester) -> Array[(String, Double, Double, Double, Double, Double)] {
   self.reads_own()
-  mbt_compat::arr_map(self.words_marked(), fn(w) { w.0 })
+  collections::arr_map(self.words_marked(), fn(w) { w.0 })
 }
 
 ///|
@@ -2233,7 +2234,7 @@ fn Tester::words_marked(self : Tester) -> Array[((String, Double, Double, Double
 /// a picture drawn small to stand for itself, say), as a person reading the screen out would have them.
 pub fn Tester::words_said(self : Tester) -> Array[(String, Double, Double, Double, Double, Double)] {
   self.reads_own()
-  mbt_compat::arr_map(mbt_compat::arr_filter(self.words_marked(), fn(w) { !w.1 }), fn(w) { w.0 })
+  collections::arr_map(collections::arr_filter(self.words_marked(), fn(w) { !w.1 }), fn(w) { w.0 })
 }
 
 ///|
@@ -2326,7 +2327,7 @@ pub fn Tester::list_row_boxes(self : Tester) -> Array[Array[(Double, Double, Dou
   let out = self.old_list_row_boxes()
   if out.is_empty() {
     for l in tree_lists() {
-      out.push(mbt_compat::arr_map(l.rows, fn(r) { r.2 }))
+      out.push(collections::arr_map(l.rows, fn(r) { r.2 }))
     }
   }
   out
@@ -2364,9 +2365,9 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
     if n.bones == 0L && n.kind == kind_text && n.text.contains(s) {
       match n.tl {
         Some(tl) =>
-        return mbt_compat::arr_makei(tl.line_start.length(), fn(l) {
+        return collections::arr_makei(tl.line_start.length(), fn(l) {
           let (a, b) = tl.line_range(l)
-          mbt_compat::str_unsafe_substring(tl.text, start=a, end=b)
+          utf16::substr(tl.text, start=a, end=b)
         })
         Option::None => ()
       }
@@ -2374,9 +2375,9 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
     if n.bones == 0L && n.kind == kind_rich && n.text.contains(s) {
       match n.rl {
         Some(rl) =>
-        return mbt_compat::arr_makei(rl.line_count(), fn(l) {
+        return collections::arr_makei(rl.line_count(), fn(l) {
           let (a, b) = rl.line_range(l)
-          mbt_compat::str_unsafe_substring(rl.text, start=a, end=b)
+          utf16::substr(rl.text, start=a, end=b)
         })
         Option::None => ()
       }
@@ -2388,7 +2389,7 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
   // is drawn)
   match view_tree() {
     Some(tree) => {
-      let found : mbt_compat::Ref[Option[Array[String]]] = mbt_compat::ref_new(None)
+      let found : signals::Ref[Option[Array[String]]] = signals::ref_new(None)
       tree.each_drawn(fn(d, _, _, alpha) {
         guard found.v is Option::None && d.bones == 0L && alpha > 0.0 && d.words.contains(s) else { return }
         if !d.runs.is_empty() {
@@ -2402,9 +2403,9 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
             tabular=d.words_tabular,
           )
           found.v = Some(
-            mbt_compat::arr_makei(lay.line_count(), fn(l) {
+            collections::arr_makei(lay.line_count(), fn(l) {
               let (a, b) = lay.line_range(l)
-              mbt_compat::str_unsafe_substring(lay.text, start=a, end=b)
+              utf16::substr(lay.text, start=a, end=b)
             }),
           )
           return
@@ -2417,9 +2418,9 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
         let look = d.words_look
         let scale = tree.words_scale_of(d.id)
         let tl = layout_words(view_words_set(shown, look, d.words_breaks), view_sp(scale, look.size), look.weight, if look.wrap { d.w } else { 1.0e9 }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=d.words_tabular), max_lines=look.max_lines)
-        let lines = mbt_compat::arr_makei(tl.line_start.length(), fn(l) {
+        let lines = collections::arr_makei(tl.line_start.length(), fn(l) {
           let (a, b) = tl.line_range(l)
-          mbt_compat::str_unsafe_substring(tl.text, start=a, end=b)
+          utf16::substr(tl.text, start=a, end=b)
         })
         if !look.wrap && tl.w > d.w + 0.5 && lines.length() > 0 {
           lines[lines.length() - 1] = lines[lines.length() - 1] + "…"
@@ -2476,7 +2477,7 @@ fn Tester::list_on(self : Tester) -> ListOn {
     }
   }
   // (a page's list of the tree's: the main one of the page in front, as an old view's frame has one list on screen)
-  match mbt_compat::opt_bind(view_app.v, fn(tree) { tree.list_in_front() }) {
+  match collections::opt_bind(view_app.v, fn(tree) { tree.list_in_front() }) {
     Some(l) => .Tree(l)
     None => halt::saying("no list on screen", loc="tester.pion:2534:13")
   }
@@ -2506,7 +2507,7 @@ pub fn Tester::scroll_to(self : Tester, item : Int) -> Unit {
     }
     // (a page's list: that row brought to its top as its ListPlace brings it, as it is next laid out)
     // (a page's list: that row brought to its top as its ListPlace brings it, as it is next laid out)
-    .Tree(l) => mbt_compat::opt_unwrap(view_app.v).list_bring(l.list, item)
+    .Tree(l) => collections::opt_unwrap(view_app.v).list_bring(l.list, item)
   }
   // (the list put there by the test, no hand on it: taken at the next frame as a step of the test's, built whole)
   test_stepped()
@@ -2519,7 +2520,7 @@ pub fn Tester::scroll_to_end(self : Tester) -> Unit {
       st.scroll_to_end()
       st.put_at = g().clock
     }
-    .Tree(l) => mbt_compat::opt_unwrap(view_app.v).list_to_end(l.list)
+    .Tree(l) => collections::opt_unwrap(view_app.v).list_to_end(l.list)
   }
   test_stepped()
 }
@@ -2585,7 +2586,7 @@ pub fn Tester::check_rows(self : Tester, top : Double, bottom : Double) -> Unit 
   if last < first || first < 0 {
     halt::saying("no row in view", loc="tester.pion:2636:5")
   }
-  let (_, y0, _, h0) = mbt_compat::opt_unwrap(self.row(first))
+  let (_, y0, _, h0) = collections::opt_unwrap(self.row(first))
   if y0 > top + 0.01 {
     halt::saying("row \{first}, the first in view, starts at \{y0.to_string()}, below the top \{top.to_string()}", loc="tester.pion:2640:5")
   }
@@ -2630,8 +2631,8 @@ pub fn Tester::press(self : Tester, name : String) -> Unit {
     "Tab" => key_tab
     "Space" => key_space
     _ =>
-    if mbt_compat::utf16_len(name) == 1 {
-      key_of_char(mbt_compat::opt_unwrap(mbt_compat::str_iter(name).next()))
+    if utf16::len(name) == 1 {
+      key_of_char(collections::opt_unwrap(collections::str_iter(name).next()))
     } else {
       halt::saying("no key \{name}", loc="tester.pion:2686:9")
     }
@@ -3195,7 +3196,7 @@ pub fn Tester::rich_of(self : Tester, s : String) -> Option[(RichLayout, Double,
   match view_app.v {
     Some(tree) => {
       tree.laid_as_now()
-      let found : mbt_compat::Ref[Option[(RichLayout, Double, Double)]] = mbt_compat::ref_new(None)
+      let found : signals::Ref[Option[(RichLayout, Double, Double)]] = signals::ref_new(None)
       tree.each_drawn_scaled(fn(c, x, y, a, _) {
         guard found.v is Option::None && !c.runs.is_empty() && a > 0.0 && c.bones == 0L else { return }
         let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
@@ -3239,10 +3240,10 @@ pub fn Tester::run_rects(self : Tester, s : String) -> Array[(Double, Double, Do
   self.reads_own()
   match old_rich_of(s) {
     Some((rl, x, y)) =>
-    match mbt_compat::str_find(rl.text, s) {
+    match utf16::find(rl.text, s) {
       Some(a) =>
-      mbt_compat::arr_map(rl
-        .rects(a, a + mbt_compat::utf16_len(s)), fn(r) { (r.0 + x, r.1 + y, r.2, r.3) })
+      collections::arr_map(rl
+        .rects(a, a + utf16::len(s)), fn(r) { (r.0 + x, r.1 + y, r.2, r.3) })
 
       None => []
     }
@@ -3262,9 +3263,9 @@ fn tree_run_rects(s : String) -> Array[(Double, Double, Double, Double)] {
       return
     }
     let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
-    match mbt_compat::str_find(lay.text, s) {
+    match utf16::find(lay.text, s) {
       Some(i) =>
-      { for r in lay.rects(i, i + mbt_compat::utf16_len(s)) {
+      { for r in lay.rects(i, i + utf16::len(s)) {
         // (each line where it is drawn: in the middle of the node where it says so, view_host's picked rects')
         let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, if c.words_center { c.w } else { -1.0 })
         out.push((x + (r.0 + dx) * sc, y + r.1 * sc, r.2 * sc, r.3 * sc))
@@ -3353,7 +3354,7 @@ pub fn Tester::drawn_instances(self : Tester) -> Array[Array[Double]] {
   self.reads_own()
   ignore(self)
   let c = g()
-  mbt_compat::arr_makei(c.ninst, fn(k) { mbt_compat::arr_makei(inst_size, fn(j) { c.inst[k * inst_size + j] }) })
+  collections::arr_makei(c.ninst, fn(k) { collections::arr_makei(inst_size, fn(j) { c.inst[k * inst_size + j] }) })
 }
 
 ///|
@@ -3754,8 +3755,8 @@ fn Tester::node_named(self : Tester, what : String) -> Int {
     }
   }
   if found < 0 {
-    let exact = if what.starts_with("=") && mbt_compat::utf16_len(what) > 1 {
-      Some(mbt_compat::str_unsafe_substring(what, start=1, end=mbt_compat::utf16_len(what)))
+    let exact = if what.starts_with("=") && utf16::len(what) > 1 {
+      Some(utf16::substr(what, start=1, end=utf16::len(what)))
     } else {
       None
     }
@@ -4112,10 +4113,10 @@ fn Find::said(self : Find) -> String {
   let sb = StringBuilder()
   sb.write_string((self.role).to_string())
   if self.label != "" {
-    sb.write_string(" \{mbt_compat::str_escape(self.label)}")
+    sb.write_string(" \{utf16::escape(self.label)}")
   }
   if self.has != "" {
-    sb.write_string(" holding \{mbt_compat::str_escape(self.has)}")
+    sb.write_string(" holding \{utf16::escape(self.has)}")
   }
   match self.checked {
     Some(c) => sb.write_string(" checked=\{(c).to_string()}")
@@ -4360,14 +4361,14 @@ fn Tester::report_corners(self : Tester, raw_faults : Array[String]) -> Unit {
 /// another part, another size, the rule's other words. Said once, after the Tester is made, for the rest of it.
 pub fn Tester::corners_known(self : Tester, known : Array[String]) -> Unit {
   ignore(self)
-  corners_known_now.v = mbt_compat::arr_map(known, corner_fault_unplaced)
+  corners_known_now.v = collections::arr_map(known, corner_fault_unplaced)
 }
 
 ///|
 /// Of `faults`, those the test does not know (Tester::corners_known): what Tester::hold_corners fails on.
 fn corners_unknown(faults : Array[String]) -> Array[String] {
   let known = corners_known_now.v
-  mbt_compat::arr_filter(faults, fn(f) { !known.contains(corner_fault_unplaced(f)) })
+  collections::arr_filter(faults, fn(f) { !known.contains(corner_fault_unplaced(f)) })
 }
 
 ///|
@@ -4375,10 +4376,10 @@ fn corners_unknown(faults : Array[String]) -> Array[String] {
 /// `node n` as `node *` (Tester::corners_known's way of comparing).
 pub fn corner_fault_unplaced(fault : String) -> String {
   let sb = StringBuilder()
-  let cs = mbt_compat::str_scalars(fault)
+  let cs = utf16::scalars(fault)
   let n = cs.length()
   let starts = fn(i : Int, w : String) -> Bool {
-    let ws = mbt_compat::str_scalars(w)
+    let ws = utf16::scalars(w)
     if i + ws.length() > n {
       return false
     }
@@ -4472,7 +4473,7 @@ pub fn Tester::bones_drawn(self : Tester) -> Int {
   }
   n
 }
-fn __mbt_local_Tester__find_last_walk_9(__mbt_cap_9_c : Ctx, __mbt_cap_9_found : mbt_compat::Ref[Option[(Double, Double)]], __mbt_cap_9_over : Array[Int], __mbt_cap_9_s : String, i : Int, overlay : Bool) -> Unit {
+fn __mbt_local_Tester__find_last_walk_9(__mbt_cap_9_c : Ctx, __mbt_cap_9_found : signals::Ref[Option[(Double, Double)]], __mbt_cap_9_over : Array[Int], __mbt_cap_9_s : String, i : Int, overlay : Bool) -> Unit {
   if !overlay && __mbt_cap_9_c.drawn_entry(i) is Some(e) && e.z == z_flying {
     __mbt_cap_9_over.push(i)
     return
@@ -4482,7 +4483,7 @@ fn __mbt_local_Tester__find_last_walk_9(__mbt_cap_9_c : Ctx, __mbt_cap_9_found :
   n.text.contains(__mbt_cap_9_s) {
     __mbt_cap_9_found.v = Some((n.x + n.fw / 2.0, n.y + n.fh / 2.0))
   }
-  let k : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: n.first }
+  let k : collections::Cell[Int] = collections::Cell::{ v: n.first }
   while k.v >= 0 {
     __mbt_local_Tester__find_last_walk_9(__mbt_cap_9_c, __mbt_cap_9_found, __mbt_cap_9_over, __mbt_cap_9_s, k.v, false)
     k.v = __mbt_cap_9_c.nodes[k.v].next

@@ -1,3 +1,4 @@
+import "collections"
 // Perf-86 regression tests for `packages/view`:
 // - `Tree::hand_at_end` / `Tree::ways_end` zero-alloc max tracking across out-of-order removals.
 // - `Tree::place_marked_at` scalar comparison parity and `zero_quad_d` reuse.
@@ -50,7 +51,7 @@ test "perf86: Tree::hand_at_end and ways_end track max across out-of-order ends"
 
 test "perf86: View::bind same counter and place_marked_at zero_quad_d parity" {
   let s = signals::signal(10.0)
-  let node_at = mbt_compat::ref_new(-1)
+  let node_at = signals::ref_new(-1)
   let tree = Tree::new(fn(root) {
     root.box(fn(b) {
       node_at.v = b.at
@@ -113,15 +114,15 @@ test "perf86: View::each with keeps handles empty and non-empty put_by transitio
 }
 
 test "perf86: paint_map_section_slot tracks set/clear and slot recycling cleanly" {
-  let root_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
-  let box_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let root_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let box_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   let tree = Tree::new(fn(root) {
     root_ref.v = Some(root)
     root.box(fn(b) { box_ref.v = Some(b) }) |> ignore
   })
   tree.laid_out(200.0)
-  let root = mbt_compat::opt_unwrap(root_ref.v)
-  let b = mbt_compat::opt_unwrap(box_ref.v)
+  let root = collections::opt_unwrap(root_ref.v)
+  let b = collections::opt_unwrap(box_ref.v)
   let at = b.at
   v86_check(!tree.paint_map_has(at, paint_map_section_slot), "initial section_slot bit false")
   tree.paint_map_set(at, paint_map_section_slot)

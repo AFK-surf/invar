@@ -1,5 +1,7 @@
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -536,7 +538,7 @@ fn journal_listens() -> Unit {
 pub fn journal() -> Array[Entry] {
   let n = journal_at[0]
   let from = if n > journal_cap { n - journal_cap } else { 0 }
-  mbt_compat::arr_makei(n - from, fn(i) { journal_ring[((from + i) % journal_cap)] })
+  collections::arr_makei(n - from, fn(i) { journal_ring[((from + i) % journal_cap)] })
 }
 
 ///|
@@ -571,11 +573,11 @@ fn journal_take_notes() -> Array[(String, Double)] {
   if journal_notes.is_empty() {
     []
   } else {
-    let all = mbt_compat::arr_filter(journal_notes.to_array(), fn(n) { n.1 >= journal_floor_ms })
+    let all = collections::arr_filter(journal_notes.to_array(), fn(n) { n.1 >= journal_floor_ms })
     journal_notes.clear()
-    mbt_compat::arr_sort_by(all, fn(a, b) { b.1.compare(a.1) })
+    collections::arr_sort_by(all, fn(a, b) { b.1.compare(a.1) })
     if all.length() > journal_notes_kept {
-      mbt_compat::array_slice_clamp(all, 0, journal_notes_kept)
+      collections::array_slice_clamp(all, 0, journal_notes_kept)
     } else {
       all
     }
@@ -707,7 +709,7 @@ fn journal_report_offscreen_piece(what : Done, start : Double, end : Double, cpu
     elided: 0,
   }
   if hangs_found.length() >= hangs_kept_most {
-    mbt_compat::arr_remove(hangs_found, 0) |> ignore
+    collections::arr_remove(hangs_found, 0) |> ignore
   }
   hangs_found.push(hang)
   let line = hang.said()
@@ -990,14 +992,14 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
   if seal == Seal::Presented && dirty >= 0.0 {
     start = dmin(start, dirty)
   }
-  mbt_compat::arr_sort_by(contributors, fn(a, b) { b.ms().compare(a.ms()) })
+  collections::arr_sort_by(contributors, fn(a, b) { b.ms().compare(a.ms()) })
   let elided = if contributors.length() > hang_contributors_kept {
     contributors.length() - hang_contributors_kept
   } else {
     0
   }
   if elided > 0 {
-    contributors = mbt_compat::array_slice_clamp(contributors, 0, hang_contributors_kept)
+    contributors = collections::array_slice_clamp(contributors, 0, hang_contributors_kept)
   }
   let hang = Hang::{
     trigger: trigger,
@@ -1028,7 +1030,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
     shown_counts[shown_slot.v * 4 + count] += 1
   }
   if hangs_found.length() >= hangs_kept_most {
-    mbt_compat::arr_remove(hangs_found, 0) |> ignore
+    collections::arr_remove(hangs_found, 0) |> ignore
   }
   hangs_found.push(hang)
   let line = hang.said()
@@ -1047,11 +1049,11 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_sample_mem()
   let since = journal_counts[5]
   let n = frame_band_ms.length() + 1
-  let bands = fn(kind : Int) { mbt_compat::arr_makei(n, fn(i) { journal_bands[kind * n + i] }) }
+  let bands = fn(kind : Int) { collections::arr_makei(n, fn(i) { journal_bands[kind * n + i] }) }
   let gpu_by_page = gpu_by_page_take()
   let late_n = late_band_ms.length() + 1
   let extra : SummaryExtra = SummaryExtra::{
-    late_counts: mbt_compat::arr_makei(late_n, fn(i) { journal_late_bands[i] }),
+    late_counts: collections::arr_makei(late_n, fn(i) { journal_late_bands[i] }),
     late_worst: journal_extra_ms[0],
     mem_peak_mb: journal_extra_ms[1],
     gpu_by_page: gpu_by_page,
@@ -1071,7 +1073,7 @@ fn journal_said_shown(at : Double) -> Unit {
     gpu: gpu_frames_take(),
   }
   if summary_extras.v.length() >= hangs_kept_most {
-    mbt_compat::arr_remove(summary_extras.v, 0) |> ignore
+    collections::arr_remove(summary_extras.v, 0) |> ignore
   }
   summary_extras.v.push((summary, extra))
   journal_counts.fill(0.0)
@@ -1100,7 +1102,7 @@ fn journal_places(why : String) -> String {
       out.push(w)
     }
   }
-  { let __mbt_s_1136 = why; let __mbt_sn_1136 = __mbt_s_1136.length(); let mut __mbt_sp_1136 = 0; while __mbt_sp_1136 < __mbt_sn_1136 { let (__mbt_ch_1136, __mbt_spn_1136) = mbt_compat::str_cursor_step(__mbt_s_1136, __mbt_sp_1136); __mbt_sp_1136 = __mbt_spn_1136; let ch = __mbt_ch_1136;
+  { let __mbt_s_1136 = why; let __mbt_sn_1136 = __mbt_s_1136.length(); let mut __mbt_sp_1136 = 0; while __mbt_sp_1136 < __mbt_sn_1136 { let (__mbt_ch_1136, __mbt_spn_1136) = utf16::cursor_step(__mbt_s_1136, __mbt_sp_1136); __mbt_sp_1136 = __mbt_spn_1136; let ch = __mbt_ch_1136;
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == ':' || ch == '-' || ch == '@' {
       word.write_char(ch)
     } else {
@@ -1109,7 +1111,7 @@ fn journal_places(why : String) -> String {
     }
   } }
   take(word.to_string())
-  mbt_compat::arr_map(out, fn(w) { " " + w }).join("")
+  collections::arr_map(out, fn(w) { " " + w }).join("")
 }
 
 ///|
@@ -1170,7 +1172,7 @@ fn Worked::notes_said(self : Worked) -> String {
     ""
   } else {
     " on " +
-    mbt_compat::arr_map(self.notes, fn(n) {
+    collections::arr_map(self.notes, fn(n) {
       if n.0 == "gpu_dropped" {
         "gpu_dropped=\{n.1.round().to_int()}"
       } else {
@@ -1193,7 +1195,7 @@ pub fn Hang::said(self : Hang) -> String {
   (if self.window_w > 0.0 { "window=\{self.window_w.round().to_string()}x\{self.window_h.round().to_string()} " } else { "" }) +
   "active=\{journal_ms(active).to_string()}ms stall=\{journal_ms(self.stall_ms).to_string()}ms work=\{journal_ms(self.work_ms).to_string()}ms busy=\{busy.to_string()}% " +
   "pieces=\{self.pieces} small=\{self.small}/\{journal_ms(self.small_ms).to_string()}ms lost=\{self.lost} by: " +
-  mbt_compat::arr_map(self.contributors, fn(w) { w.said() }).join(" | ") +
+  collections::arr_map(self.contributors, fn(w) { w.said() }).join(" | ") +
   (if self.elided > 0 { " | +\{self.elided}" } else { "" })
 }
 
@@ -1201,80 +1203,80 @@ pub fn Hang::said(self : Hang) -> String {
 /// The hang as JSON (what an app sends of it: the app's reports.pion): its times from its start (ms), each
 /// contributor its kind, start, ms, and a frame's parts; what the app showed as `page`, how it laid it out as
 /// `arranged` and the window's size as `window_w`, `window_h` (none said: no field).
-pub fn Hang::json(self : Hang) -> mbt_compat::MbtJson {
+pub fn Hang::json(self : Hang) -> codec::Json {
   let active = self.end - self.start
   let mut has_gpu_slow = false
-  let contributors = mbt_compat::arr_map(self.contributors, fn(w) {
-    let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::string(Done::name(w.what))), ("start_ms", mbt_compat::MbtJson::number(journal_ms(w.start - self.start))), ("ms", mbt_compat::MbtJson::number(journal_ms(w.ms())))])
+  let contributors = collections::arr_map(self.contributors, fn(w) {
+    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::string(Done::name(w.what))), ("start_ms", codec::Json::number(journal_ms(w.start - self.start))), ("ms", codec::Json::number(journal_ms(w.ms())))])
     if w.notes.length() > 0 {
-      let parts : Array[mbt_compat::MbtJson] = []
+      let parts : Array[codec::Json] = []
       for n in w.notes {
         if n.0 == "cpu" {
-          o.set("cpu", mbt_compat::MbtJson::number(journal_ms(n.1)))
+          o.set("cpu", codec::Json::number(journal_ms(n.1)))
         } else if n.0 == "late_ms" {
-          o.set("late_ms", mbt_compat::MbtJson::number(journal_ms(n.1)))
+          o.set("late_ms", codec::Json::number(journal_ms(n.1)))
         } else if n.0 == "gpu_ms" {
           let v = journal_ms(n.1)
-          o.set("gpu_ms", mbt_compat::MbtJson::number(v))
+          o.set("gpu_ms", codec::Json::number(v))
           if v >= gpu_budget_hang_ms {
             has_gpu_slow = true
           }
         } else if n.0 == "gpu_dropped" {
           let v = n.1.round()
-          o.set("gpu_dropped", mbt_compat::MbtJson::number(v))
+          o.set("gpu_dropped", codec::Json::number(v))
           if v > 0.0 {
             has_gpu_slow = true
           }
         } else {
-          parts.push(mbt_compat::MbtJson::object(({ let __mbt_pairs_1264_35 = [("part", mbt_compat::MbtJson::string(n.0)), ("ms", mbt_compat::MbtJson::number(journal_ms(n.1)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1264_35) })))
+          parts.push(codec::Json::object(({ let __mbt_pairs_1264_35 = [("part", codec::Json::string(n.0)), ("ms", codec::Json::number(journal_ms(n.1)))]; collections::ordered_map_from_array(__mbt_pairs_1264_35) })))
         }
       }
       if parts.length() > 0 {
-        o.set("parts", mbt_compat::MbtJson::array(parts))
+        o.set("parts", codec::Json::array(parts))
       }
     }
     if w.what is Done::Frame(f) {
-      o.set("tree_ms", mbt_compat::MbtJson::number(journal_ms(f.tree)))
-      o.set("messages_ms", mbt_compat::MbtJson::number(journal_ms(f.messages)))
-      o.set("build_ms", mbt_compat::MbtJson::number(journal_ms(f.build)))
-      o.set("layout_ms", mbt_compat::MbtJson::number(journal_ms(f.layout)))
-      o.set("paint_ms", mbt_compat::MbtJson::number(journal_ms(f.paint)))
-      o.set("nodes", mbt_compat::MbtJson::number(f.nodes.to_double()))
-      o.set("insts", mbt_compat::MbtJson::number(f.insts.to_double()))
-      o.set("made", mbt_compat::MbtJson::number(f.made.to_double()))
-      o.set("let_go", mbt_compat::MbtJson::number(f.let_go.to_double()))
-      o.set("laid", mbt_compat::MbtJson::number(f.laid.to_double()))
-      o.set("measured", mbt_compat::MbtJson::number(f.measured.to_double()))
-      o.set("passes", mbt_compat::MbtJson::number(f.passes.to_double()))
-      o.set("bindings", mbt_compat::MbtJson::number(f.bindings.to_double()))
+      o.set("tree_ms", codec::Json::number(journal_ms(f.tree)))
+      o.set("messages_ms", codec::Json::number(journal_ms(f.messages)))
+      o.set("build_ms", codec::Json::number(journal_ms(f.build)))
+      o.set("layout_ms", codec::Json::number(journal_ms(f.layout)))
+      o.set("paint_ms", codec::Json::number(journal_ms(f.paint)))
+      o.set("nodes", codec::Json::number(f.nodes.to_double()))
+      o.set("insts", codec::Json::number(f.insts.to_double()))
+      o.set("made", codec::Json::number(f.made.to_double()))
+      o.set("let_go", codec::Json::number(f.let_go.to_double()))
+      o.set("laid", codec::Json::number(f.laid.to_double()))
+      o.set("measured", codec::Json::number(f.measured.to_double()))
+      o.set("passes", codec::Json::number(f.passes.to_double()))
+      o.set("bindings", codec::Json::number(f.bindings.to_double()))
       if f.again != "" {
-        o.set("again", mbt_compat::MbtJson::string(f.again))
+        o.set("again", codec::Json::string(f.again))
       }
-      o.set("why", mbt_compat::MbtJson::string(f.why))
+      o.set("why", codec::Json::string(f.why))
     }
-    mbt_compat::MbtJson::object(o)
+    codec::Json::object(o)
   })
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("trigger", mbt_compat::MbtJson::string(HangTrigger::name(self.trigger))), ("sealed_by", mbt_compat::MbtJson::string(Seal::name(self.sealed_by))), ("phase", mbt_compat::MbtJson::string(if self.startup { "startup" } else { "steady" })), ("active_ms", mbt_compat::MbtJson::number(journal_ms(active))), ("stall_ms", mbt_compat::MbtJson::number(journal_ms(self.stall_ms))), ("work_ms", mbt_compat::MbtJson::number(journal_ms(self.work_ms))), ("busy_fraction", mbt_compat::MbtJson::number(
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("trigger", codec::Json::string(HangTrigger::name(self.trigger))), ("sealed_by", codec::Json::string(Seal::name(self.sealed_by))), ("phase", codec::Json::string(if self.startup { "startup" } else { "steady" })), ("active_ms", codec::Json::number(journal_ms(active))), ("stall_ms", codec::Json::number(journal_ms(self.stall_ms))), ("work_ms", codec::Json::number(journal_ms(self.work_ms))), ("busy_fraction", codec::Json::number(
     if active > 0.0 { (dmin(self.work_ms / active, 1.0) * 100.0).round() / 100.0 } else { 1.0 },
-  )), ("pieces", mbt_compat::MbtJson::number(self.pieces.to_double())), ("small_count", mbt_compat::MbtJson::number(self.small.to_double())), ("small_ms", mbt_compat::MbtJson::number(journal_ms(self.small_ms))), ("lost", mbt_compat::MbtJson::number(self.lost.to_double())), ("contributors", mbt_compat::MbtJson::array(contributors)), ("contributors_elided", mbt_compat::MbtJson::number(self.elided.to_double()))])
+  )), ("pieces", codec::Json::number(self.pieces.to_double())), ("small_count", codec::Json::number(self.small.to_double())), ("small_ms", codec::Json::number(journal_ms(self.small_ms))), ("lost", codec::Json::number(self.lost.to_double())), ("contributors", codec::Json::array(contributors)), ("contributors_elided", codec::Json::number(self.elided.to_double()))])
   if self.trigger is HangTrigger::LateFrame && self.work_ms < probe_slow_ms && has_gpu_slow {
-    o.set("gpu_only", mbt_compat::MbtJson::boolean(true))
+    o.set("gpu_only", codec::Json::boolean(true))
   }
   if self.page != "" {
-    o.set("page", mbt_compat::MbtJson::string(self.page))
+    o.set("page", codec::Json::string(self.page))
   }
   if self.arranged != "" {
-    o.set("arranged", mbt_compat::MbtJson::string(self.arranged))
+    o.set("arranged", codec::Json::string(self.arranged))
   }
   if self.window_w > 0.0 {
-    o.set("window_w", mbt_compat::MbtJson::number(self.window_w.round()))
-    o.set("window_h", mbt_compat::MbtJson::number(self.window_h.round()))
+    o.set("window_w", codec::Json::number(self.window_w.round()))
+    o.set("window_h", codec::Json::number(self.window_h.round()))
   }
   let hz = hostapi::display_hz()
   if hz > 0.0 {
-    o.set("display_hz", mbt_compat::MbtJson::number(hz.round()))
+    o.set("display_hz", codec::Json::number(hz.round()))
   }
-  mbt_compat::MbtJson::object(o)
+  codec::Json::object(o)
 }
 
 ///|
@@ -1291,47 +1293,47 @@ fn summary_extra_of(s : HangSummary) -> Option[SummaryExtra] {
 /// The summary as JSON (reports.pion's): its counts by what was shown as `by_page`, each name's [frames, stalls, late
 /// frames, blocking] (none said yet: under ""); what the drawing side did as `gpu`, where its host said any (a GPU
 /// time known, a frame never drawn).
-pub fn HangSummary::json(self : HangSummary) -> mbt_compat::MbtJson {
-  let by_page : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+pub fn HangSummary::json(self : HangSummary) -> codec::Json {
+  let by_page : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   for p in self.by_page {
     by_page.set(p.0, journal_counts_json([p.1, p.2, p.3, p.4]))
   }
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("shown_ms", mbt_compat::MbtJson::number(journal_ms(self.shown_ms))), ("work_ms", mbt_compat::MbtJson::number(journal_ms(self.work_ms))), ("frames", mbt_compat::MbtJson::number(self.frames.to_double())), ("stalls", mbt_compat::MbtJson::number(self.stalls.to_double())), ("late_frames", mbt_compat::MbtJson::number(self.late.to_double())), ("blocking", mbt_compat::MbtJson::number(self.blocking.to_double())), ("frames_by_ms", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("bounds", mbt_compat::MbtJson::array(mbt_compat::arr_makei(frame_band_ms.length(), fn(i) { mbt_compat::MbtJson::number(frame_band_ms[i]) }))), ("still", journal_counts_json(self.still)), ("still_laid", journal_counts_json(self.still_laid)), ("moved", journal_counts_json(self.moved)), ("moved_laid", journal_counts_json(self.moved_laid))]))), ("by_page", mbt_compat::MbtJson::object(by_page))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("shown_ms", codec::Json::number(journal_ms(self.shown_ms))), ("work_ms", codec::Json::number(journal_ms(self.work_ms))), ("frames", codec::Json::number(self.frames.to_double())), ("stalls", codec::Json::number(self.stalls.to_double())), ("late_frames", codec::Json::number(self.late.to_double())), ("blocking", codec::Json::number(self.blocking.to_double())), ("frames_by_ms", codec::Json::Object(collections::ordered_map_from_array([("bounds", codec::Json::array(collections::arr_makei(frame_band_ms.length(), fn(i) { codec::Json::number(frame_band_ms[i]) }))), ("still", journal_counts_json(self.still)), ("still_laid", journal_counts_json(self.still_laid)), ("moved", journal_counts_json(self.moved)), ("moved_laid", journal_counts_json(self.moved_laid))]))), ("by_page", codec::Json::object(by_page))])
   let extra = summary_extra_of(self)
   match extra {
     Some(e) => {
       if e.late_worst > 0.0 {
-        o.set("late_to_screen", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("bounds", mbt_compat::MbtJson::array(mbt_compat::arr_makei(late_band_ms.length(), fn(i) { mbt_compat::MbtJson::number(late_band_ms[i]) }))), ("counts", journal_counts_json(e.late_counts)), ("worst_ms", mbt_compat::MbtJson::number(journal_ms(e.late_worst)))])))
+        o.set("late_to_screen", codec::Json::Object(collections::ordered_map_from_array([("bounds", codec::Json::array(collections::arr_makei(late_band_ms.length(), fn(i) { codec::Json::number(late_band_ms[i]) }))), ("counts", journal_counts_json(e.late_counts)), ("worst_ms", codec::Json::number(journal_ms(e.late_worst)))])))
       }
       if e.mem_peak_mb > 0.0 {
-        o.set("mem_peak_mb", mbt_compat::MbtJson::number(journal_ms(e.mem_peak_mb)))
+        o.set("mem_peak_mb", codec::Json::number(journal_ms(e.mem_peak_mb)))
       }
     }
     Option::None => ()
   }
   let g = self.gpu
   if g.timed > 0 || g.dropped > 0 {
-    let gpu_obj : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("frames", mbt_compat::MbtJson::number(g.timed.to_double())), ("over_8ms", mbt_compat::MbtJson::number(g.over_120.to_double())), ("over_16ms", mbt_compat::MbtJson::number(g.over_60.to_double())), ("over_24ms", mbt_compat::MbtJson::number(g.over_hang.to_double())), ("worst_ms", mbt_compat::MbtJson::number(journal_ms(g.worst_ms))), ("dropped", mbt_compat::MbtJson::number(g.dropped.to_double()))])
+    let gpu_obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("frames", codec::Json::number(g.timed.to_double())), ("over_8ms", codec::Json::number(g.over_120.to_double())), ("over_16ms", codec::Json::number(g.over_60.to_double())), ("over_24ms", codec::Json::number(g.over_hang.to_double())), ("worst_ms", codec::Json::number(journal_ms(g.worst_ms))), ("dropped", codec::Json::number(g.dropped.to_double()))])
     match extra {
       Some(e) if !e.gpu_by_page.is_empty() => {
-        let gbp : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let gbp : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
         for p in e.gpu_by_page {
-          gbp.set(p.0, mbt_compat::MbtJson::array([mbt_compat::MbtJson::number(p.1.to_double()), mbt_compat::MbtJson::number(p.2.to_double()), mbt_compat::MbtJson::number(p.3.to_double()), mbt_compat::MbtJson::number(p.4.to_double()), mbt_compat::MbtJson::number(journal_ms(p.5)), mbt_compat::MbtJson::number(p.6.to_double())]))
+          gbp.set(p.0, codec::Json::array([codec::Json::number(p.1.to_double()), codec::Json::number(p.2.to_double()), codec::Json::number(p.3.to_double()), codec::Json::number(p.4.to_double()), codec::Json::number(journal_ms(p.5)), codec::Json::number(p.6.to_double())]))
         }
-        gpu_obj.set("by_page", mbt_compat::MbtJson::object(gbp))
+        gpu_obj.set("by_page", codec::Json::object(gbp))
       }
       _ => ()
     }
-    o.set("gpu", mbt_compat::MbtJson::object(gpu_obj))
+    o.set("gpu", codec::Json::object(gpu_obj))
   }
   let hz = hostapi::display_hz()
   if hz > 0.0 {
-    o.set("display_hz", mbt_compat::MbtJson::number(hz.round()))
+    o.set("display_hz", codec::Json::number(hz.round()))
   }
-  mbt_compat::MbtJson::object(o)
+  codec::Json::object(o)
 }
 
 ///|
-fn journal_counts_json(counts : Array[Int]) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::array(mbt_compat::arr_map(counts, fn(k) { mbt_compat::MbtJson::number(k.to_double()) }))
+fn journal_counts_json(counts : Array[Int]) -> codec::Json {
+  codec::Json::array(collections::arr_map(counts, fn(k) { codec::Json::number(k.to_double()) }))
 }

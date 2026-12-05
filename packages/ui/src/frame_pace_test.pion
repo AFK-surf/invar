@@ -1,7 +1,7 @@
 // Regression tests for clock-driven frame pacing: finite eased motions draw at full display
 // refresh rate while standalone slow ambient cycles still pace down.
 
-import "mbt_compat"
+import "signals"
 import "view"
 
 fn frame_pace_test_rates(make : (view::View) -> Unit, n~ : Int) -> Array[Double] {
@@ -59,7 +59,7 @@ test "a standalone slow ambient cycle still paces down to 15 Hz" {
 }
 
 test "finite motion running alongside a slow cycle holds full rate until finite motion ends, then paces down" {
-  let end_ms : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let end_ms : signals::Ref[Double] = signals::ref_new(0.0)
   let t = Tester::new(
     fn(_c) { () },
     w=400.0,

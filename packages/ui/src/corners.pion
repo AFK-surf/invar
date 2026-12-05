@@ -1,6 +1,7 @@
 import "dmath"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "paint"
 import "signals"
 import "view"
@@ -674,7 +675,7 @@ pub fn Tester::mixed_corners(self : Tester, lit? : Bool) -> Array[String] {
       continue
     }
     let half = dmin(b.fw, b.fh) / 2.0
-    let r = mbt_compat::fixed_array_map(b.radii_now(), fn(k) { dmin(k, half) })
+    let r = collections::fixed_array_map(b.radii_now(), fn(k) { dmin(k, half) })
     let most = dmax(dmax(r[0], r[1]), dmax(r[2], r[3]))
     let least = dmin(dmin(r[0], r[1]), dmin(r[2], r[3]))
     if most - least <= 0.5 {
@@ -687,7 +688,7 @@ pub fn Tester::mixed_corners(self : Tester, lit? : Bool) -> Array[String] {
     } else {
       "said each"
     }
-    let said = mbt_compat::fixed_array_map(r, fn(k) { (k * 10.0).round() / 10.0 })
+    let said = collections::fixed_array_map(r, fn(k) { (k * 10.0).round() / 10.0 })
     out.push("\{c.named(i)}: corners (\{said[0].to_string()}, \{said[1].to_string()}, \{said[2].to_string()}, \{said[3].to_string()}), \{how}")
   }
   if lit {
@@ -730,7 +731,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
   let pictures = c.pictures()
   let ladder = c.corner_ladder
   let runs = ladder_runs(ladder)
-  let off_ladder : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+  let off_ladder : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   let holds = c.round_held(grounds, pictures)
   for i in 0..<c.count {
     let b = c.nodes[i]
@@ -1038,8 +1039,8 @@ fn Ctx::too_square(self : Ctx, ra : Double, rb : Double) -> Bool {
 /// then round it) and how round it is (its half). One in its corner as far from both its edges, where what follows a
 /// corner may stand (Theme::corner_fit far), whether the box is round enough for it there or not (a composer's send
 /// 10 in, its corner following a window's 6).
-fn Ctx::round_held(self : Ctx, grounds : mbt_compat::OrderedMap[Int, Int], pictures : mbt_compat::OrderedSet[Int]) -> mbt_compat::OrderedMap[Int, Array[(Int, Double)]] {
-  let out : mbt_compat::OrderedMap[Int, Array[(Int, Double)]] = mbt_compat::ordered_map_new()
+fn Ctx::round_held(self : Ctx, grounds : collections::OrderedMap[Int, Int], pictures : collections::OrderedSet[Int]) -> collections::OrderedMap[Int, Array[(Int, Double)]] {
+  let out : collections::OrderedMap[Int, Array[(Int, Double)]] = collections::ordered_map_new()
   for j in 0..<self.count {
     let b = self.nodes[j]
     if !(b.shows_ground() || b.lit_ground()) || b.layer {
@@ -1094,11 +1095,11 @@ fn Ctx::round_held(self : Ctx, grounds : mbt_compat::OrderedMap[Int, Int], pictu
 ///|
 /// Whether box `i` holds in its corner `k` a circle or a capsule (round_held) that could not follow that corner were
 /// it `rb` round (as following its own container's would make it): one too round for it there.
-fn Ctx::holds_unfollowing(self : Ctx, holds : mbt_compat::OrderedMap[Int, Array[(Int, Double)]], i : Int, k : Int, rb : Double) -> Bool {
+fn Ctx::holds_unfollowing(self : Ctx, holds : collections::OrderedMap[Int, Array[(Int, Double)]], i : Int, k : Int, rb : Double) -> Bool {
   match holds.get(i) {
     Some(list) => {
       let b = self.nodes[i]
-      mbt_compat::arr_iter(list).any(fn(h) { h.0 == k && self.too_square(dmin(rb, dmin(b.fw, b.fh) / 2.0), h.1) })
+      collections::arr_iter(list).any(fn(h) { h.0 == k && self.too_square(dmin(rb, dmin(b.fw, b.fh) / 2.0), h.1) })
     }
     Option::None => false
   }
@@ -1243,7 +1244,7 @@ fn ladder_hug(ladder : Array[Double]) -> Double {
 /// How far in from a corner of `ra` (one of the ladder's) a smooth box stands to be round by the next of the ladder's,
 /// said for a fault.
 fn ladder_in(ladder : Array[Double], ra : Double) -> String {
-  match mbt_compat::arr_iter(ladder).find_first(fn(x) { x < ra - 0.5 }) {
+  match collections::arr_iter(ladder).find_first(fn(x) { x < ra - 0.5 }) {
     Some(next) => "the next, \{next.to_string()}, \{(ra - next).to_string()} in"
     None => "none in from it"
   }
@@ -1260,7 +1261,7 @@ fn ladder_in(ladder : Array[Double], ra : Double) -> String {
 /// badge on an icon, a remove button on a picture, a dot's halo, its place that thing's, not the corner's), or on the
 /// corner of something larger, moved off its place past the edge of what it is laid over (a file card's remove button
 /// over its top right corner: its place the card's corner, not the container's).
-fn Ctx::corner_exempt(self : Ctx, i : Int, p : Int, ra : Double, ground : Int, pictures : mbt_compat::OrderedSet[Int]) -> Bool {
+fn Ctx::corner_exempt(self : Ctx, i : Int, p : Int, ra : Double, ground : Int, pictures : collections::OrderedSet[Int]) -> Bool {
   let (up_down, across) = self.scrolls_between(i, p)
   if up_down || across || self.in_picture(p, pictures) {
     return true
@@ -1351,9 +1352,9 @@ fn unhung(n : Node, near : Array[(String, Double)], hung : Array[(Double, Double
   if !any {
     return near
   }
-  let has = fn(name : String) { mbt_compat::arr_iter(near).any(fn(s) { s.0 == name }) }
-  let live : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
-  let gone : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+  let has = fn(name : String) { collections::arr_iter(near).any(fn(s) { s.0 == name }) }
+  let live : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+  let gone : collections::OrderedSet[String] = collections::ordered_set_from_array([])
   for k in 0..<4 {
     let sx = if corner_left(k) { "left" } else { "right" }
     let sy = if k < 2 { "top" } else { "bottom" }
@@ -1367,7 +1368,7 @@ fn unhung(n : Node, near : Array[(String, Double)], hung : Array[(Double, Double
       }
     }
   }
-  mbt_compat::arr_filter(near, fn(s) { !gone.contains(s.0) || live.contains(s.0) })
+  collections::arr_filter(near, fn(s) { !gone.contains(s.0) || live.contains(s.0) })
 }
 
 ///|
@@ -1413,7 +1414,7 @@ fn Ctx::words_cut(self : Ctx, i : Int) -> Option[String] {
   }
   let sb = StringBuilder()
   let mut count = 0
-  { let __mbt_s_1285 = w; let __mbt_sn_1285 = __mbt_s_1285.length(); let mut __mbt_sp_1285 = 0; while __mbt_sp_1285 < __mbt_sn_1285 { let (__mbt_ch_1285, __mbt_spn_1285) = mbt_compat::str_cursor_step(__mbt_s_1285, __mbt_sp_1285); __mbt_sp_1285 = __mbt_spn_1285; let ch = __mbt_ch_1285;
+  { let __mbt_s_1285 = w; let __mbt_sn_1285 = __mbt_s_1285.length(); let mut __mbt_sp_1285 = 0; while __mbt_sp_1285 < __mbt_sn_1285 { let (__mbt_ch_1285, __mbt_spn_1285) = utf16::cursor_step(__mbt_s_1285, __mbt_sp_1285); __mbt_sp_1285 = __mbt_spn_1285; let ch = __mbt_ch_1285;
     if count == 24 {
       sb.write_string("…")
       break
@@ -1465,7 +1466,7 @@ fn Ctx::scroll_still(self : Ctx, q : Int, st : Sideways) -> Bool {
   let inner = if st.box == q {
     st.inner
   } else {
-    match mbt_compat::arr_iter(st.others).find_first(fn(bi) { bi.0 == q }) {
+    match collections::arr_iter(st.others).find_first(fn(bi) { bi.0 == q }) {
       Some(bi) => bi.1
       None => -1
     }
@@ -1497,8 +1498,8 @@ fn Ctx::scroll_still(self : Ctx, q : Int, st : Sideways) -> Bool {
 
 ///|
 /// The nodes said to be pictures (Role Image) this frame, the old views' and the tree's (in_picture).
-fn Ctx::pictures(self : Ctx) -> mbt_compat::OrderedSet[Int] {
-  let out : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+fn Ctx::pictures(self : Ctx) -> collections::OrderedSet[Int] {
+  let out : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   { let __mbt_sit_1373 = (tree_pictures).iter(); while true { match (__mbt_sit_1373.next)() { Some(i) => {
     out.insert(i)
   }, None => break } } }
@@ -1514,7 +1515,7 @@ fn Ctx::pictures(self : Ctx) -> mbt_compat::OrderedSet[Int] {
 /// Whether node `i` is in a picture (said to be one: Role Image, itself or what holds it): a drawing of something else
 /// (another system's screen, its banner and its dock, as a setting's preview shows them), whose corners, and what is
 /// in them, are what it draws, not the theme's. (A picture in a container's corner is the rule's as any box.)
-fn Ctx::in_picture(self : Ctx, i : Int, pictures : mbt_compat::OrderedSet[Int]) -> Bool {
+fn Ctx::in_picture(self : Ctx, i : Int, pictures : collections::OrderedSet[Int]) -> Bool {
   if pictures.is_empty() {
     return false
   }
@@ -1534,7 +1535,7 @@ fn Ctx::in_picture(self : Ctx, i : Int, pictures : mbt_compat::OrderedSet[Int]) 
 /// the same size (a composer's glass drawn beside what it holds: `grounds`, Ctx::layer_grounds). Its node, the node
 /// whose ground its corners are, whether it is the window; None when there is none. Tester::corner_faults and `Inner` (corners_after_layout) both ask
 /// this, so they measure against the same container.
-fn Ctx::corner_container(self : Ctx, i : Int, grounds : mbt_compat::OrderedMap[Int, Int]) -> Option[Container] {
+fn Ctx::corner_container(self : Ctx, i : Int, grounds : collections::OrderedMap[Int, Int]) -> Option[Container] {
   let mut p = self.nodes[i].parent
   let mut top = i
   while p >= 0 {
@@ -1620,7 +1621,7 @@ fn Ctx::place_fits(self : Ctx, d : Double) -> Bool {
 /// it there (follows_corner_at), or its corners are all alike and one of them does (a composer opened at a panel's foot,
 /// as round as its foot's corners make it there, its top's the same: InnerOr's own, corners not alike being a design's;
 /// the user, 2026-10-26, the tape's 28 making it 24.8).
-fn Ctx::follows_corner(self : Ctx, ct : Container, k : Int, grounds : mbt_compat::OrderedMap[Int, Int]) -> Bool {
+fn Ctx::follows_corner(self : Ctx, ct : Container, k : Int, grounds : collections::OrderedMap[Int, Int]) -> Bool {
   let p = ct.node
   if self.follows_corner_at(p, k, self.container_r(ct, k), grounds) {
     return true
@@ -1646,7 +1647,7 @@ fn Ctx::follows_corner(self : Ctx, ct : Container, k : Int, grounds : mbt_compat
 /// the outer one's, not one of the ladder's to keep. One past the window's side there (a pane beside the one in use,
 /// which comes over whole into the window's side) by how far it stands from the window's top and foot, where it will
 /// be in that corner.
-fn Ctx::follows_corner_at(self : Ctx, p : Int, k : Int, ra : Double, grounds : mbt_compat::OrderedMap[Int, Int]) -> Bool {
+fn Ctx::follows_corner_at(self : Ctx, p : Int, k : Int, ra : Double, grounds : collections::OrderedMap[Int, Int]) -> Bool {
   if self.window_container(p) {
     return true
   }
@@ -1678,8 +1679,8 @@ fn Ctx::follows_corner_at(self : Ctx, p : Int, k : Int, ra : Double, grounds : m
 /// The rounded grounds laid as layers the size of what they are under: for a box, the rounded node (a fill, an edge or
 /// glass) of its own size below it, through boxes all of that size (the composer's glass, a card's ground drawn
 /// apart from what it holds): the box's corner is that ground's.
-fn Ctx::layer_grounds(self : Ctx) -> mbt_compat::OrderedMap[Int, Int] {
-  let out : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+fn Ctx::layer_grounds(self : Ctx) -> collections::OrderedMap[Int, Int] {
+  let out : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for gi in 0..<self.count {
     let gn = self.nodes[gi]
     if gn.kind != kind_box || gn.corner() < 6.0 || !(gn.grounded() || gn.glass is Some(_)) {
@@ -1762,7 +1763,7 @@ fn Ctx::corners_worked_out(self : Ctx, fresh~ : Bool) -> Unit {
 ///|
 /// A corner said `Inner` or `InnerOr`, node `i`'s (corners_in_corners, in the order built: its container worked out
 /// before it).
-fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : mbt_compat::OrderedMap[Int, Int], hung : Array[(Double, Double)]) -> Unit {
+fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : collections::OrderedMap[Int, Int], hung : Array[(Double, Double)]) -> Unit {
   let n = self.nodes[i]
   // (`InnerOr`: its own corners where they lie in no container's corner, as built)
   let own = if self.inners_or.contains(i) { Some(n.radii_now()) } else { None }
@@ -1792,7 +1793,7 @@ fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : mbt_compat::OrderedMap
   // row of a list in it scrolls past its top and foot, so what it is near is the sides it lies between; a card of a
   // strip scrolled sideways, past its sides, so what it is near is its top and foot)
   let (up_down, across) = self.scrolls_between(i, p)
-  let near = unhung(n, mbt_compat::arr_filter(sides, fn(s) {
+  let near = unhung(n, collections::arr_filter(sides, fn(s) {
     s.1 >= -inner_even &&
     s.1 < ra - radius_hair &&
     !(up_down && (s.0 == "top" || s.0 == "bottom")) &&
@@ -1830,9 +1831,9 @@ fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : mbt_compat::OrderedMap
     let end = sides[if k < 2 { 1 } else { 3 }].1
     side >= -inner_even && side < rk - radius_hair && end >= -inner_even && end < rk - radius_hair
   }
-  let nearest = mbt_compat::arr_fold(near, 1.0e30, fn(m, s) { dmin(m, s.1) })
+  let nearest = collections::arr_fold(near, 1.0e30, fn(m, s) { dmin(m, s.1) })
   let dropped = FixedArray::make(4, false)
-  let near = mbt_compat::arr_filter(near, fn(s) {
+  let near = collections::arr_filter(near, fn(s) {
     let (k1, k2) = edge_corners(s.0)
     let only_cut = (cut[k1] || !in_corner(k1)) && (cut[k2] || !in_corner(k2)) && (cut[k1] || cut[k2])
     if s.1 > nearest + inner_even && only_cut {
@@ -1853,7 +1854,7 @@ fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : mbt_compat::OrderedMap
   }
   let d = near[0].1
   if arr_any(near, fn(s) { (s.1 - d).abs() > inner_even }) {
-    let said = mbt_compat::arr_map(near, fn(s) { "\{s.0} \{s.1.to_string()}" }).join(", ")
+    let said = collections::arr_map(near, fn(s) { "\{s.0} \{s.1.to_string()}" }).join(", ")
     self.inner_faults.push("\{self.named(i)}: radius=Inner, at different distances from the edges of \{self.named(p)} (corner \{ra.to_string()}): \{said}",)
     match own {
       Some(r) => n.set_radii(r)
@@ -1901,7 +1902,7 @@ fn Ctx::inner_after_layout(self : Ctx, i : Int, grounds : mbt_compat::OrderedMap
     match own {
       Some(r) => n.set_radii(r)
       Option::None => {
-        let said = mbt_compat::fixed_array_map(rs, fn(k) { (k * 10.0).round() / 10.0 })
+        let said = collections::fixed_array_map(rs, fn(k) { (k * 10.0).round() / 10.0 })
         self.inner_faults.push("\{self.named(i)}: radius=Inner, its corners would not be alike (\{said[0].to_string()}, \{said[1].to_string()}, \{said[2].to_string()}, \{said[3].to_string()}) where it lies in only some of the corners of \{self.named(p)}: say each (Corners, LinkedEach) if that is the design",)
         let least = dmin(dmin(rs[0], rs[1]), dmin(rs[2], rs[3]))
         n.set_radii(FixedArray::make(4, least))
@@ -1929,12 +1930,12 @@ fn alike(rs : FixedArray[Double]) -> Bool {
 /// or a circle (its corner half its shorter side) is round by its shape: where it stands is what makes it concentric
 /// (its distance and its half), which corner_faults checks; so is one too small for the corner it would have
 /// there, and one at different distances from the two edges: each keeps its own.
-fn Ctx::corners_in_corners(self : Ctx, grounds : mbt_compat::OrderedMap[Int, Int]) -> Unit {
-  let inner : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+fn Ctx::corners_in_corners(self : Ctx, grounds : collections::OrderedMap[Int, Int]) -> Unit {
+  let inner : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   for i in self.inners {
     inner.insert(i)
   }
-  let said : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+  let said : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   for i in self.arounds {
     said.insert(i)
   }
@@ -2361,7 +2362,7 @@ fn Ctx::with_old_laid[T](self : Ctx, count : Int, f : () -> T) -> T {
     __mbt_local_Ctx__with_old_laid_go_4(__mbt_cap_4_dx, __mbt_cap_4_dy, __mbt_cap_4_self, i)
   }
 
-  let carried = mbt_compat::arr_map(mbt_compat::arr_filter(old_boxes
+  let carried = collections::arr_map(collections::arr_filter(old_boxes
     .values(), fn(b) { b < count && self.nodes[b].moved_carries }), fn(b) { (b, self.nodes[b].moved_x, self.nodes[b].moved_y) })
 
   for c in carried {
@@ -2514,7 +2515,7 @@ fn __mbt_local_Ctx__with_old_laid_go_4(__mbt_cap_4_dx : Double, __mbt_cap_4_dy :
   let n = __mbt_cap_4_self.nodes[k]
   n.x = n.x + __mbt_cap_4_dx
   n.y = n.y + __mbt_cap_4_dy
-  let ch : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: n.first }
+  let ch : collections::Cell[Int] = collections::Cell::{ v: n.first }
   while ch.v >= 0 {
     __mbt_local_Ctx__with_old_laid_go_4(__mbt_cap_4_dx, __mbt_cap_4_dy, __mbt_cap_4_self, ch.v)
     ch.v = __mbt_cap_4_self.nodes[ch.v].next

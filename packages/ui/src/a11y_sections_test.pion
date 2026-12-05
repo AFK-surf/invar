@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -173,7 +173,7 @@ test "cut_across disjoint and touching intersections emit inverted square clips 
       debug_assert(saw_live, "expected leaf instance in view_paint (cull=false) for rounded=\{rounded} separated=\{separated}")
 
       // 2. Shot / tree_shot_paint path
-      let tr = mbt_compat::opt_unwrap(view_tree())
+      let tr = collections::opt_unwrap(view_tree())
       let ctx = g()
       ctx.ninst = 0
       push_clip(0.0, 0.0, 200.0, 140.0)

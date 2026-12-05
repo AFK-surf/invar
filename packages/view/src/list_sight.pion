@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // What a page's list has in sight, told to handlers (ListPlace::on_sight, ListPlace::sight_now): for what keeps
 // accounts and tells the core of them (what is read, the way back to its foot, a table of contents following), never
@@ -91,7 +91,7 @@ pub fn ListPlace::wake[K](self : ListPlace[K]) -> Unit {
 /// it, what it has in sight as it is counted now; none before its first layout.
 pub fn ListPlace::sight_now[K](self : ListPlace[K]) -> Option[Sight[K]] {
   let now = if self.at.sight_fns.is_empty() { (self.at.sight_of)() } else { self.at.sight }
-  mbt_compat::opt_map(now, fn(s) { s.keyed(self.ids, self.slices) })
+  collections::opt_map(now, fn(s) { s.keyed(self.ids, self.slices) })
 }
 
 ///|
@@ -99,7 +99,7 @@ pub fn ListPlace::sight_now[K](self : ListPlace[K]) -> Option[Sight[K]] {
 /// (`on_sight` and `sight_now` tell where that leaves it, at its end): for what records where the reader left the list
 /// as they leave it mid-glide, never for what is made or bound. None before its first layout or once it is let go.
 pub fn ListPlace::sight_live[K](self : ListPlace[K]) -> Option[Sight[K]] {
-  mbt_compat::opt_map((self.at.sight_of)(), fn(s) { s.keyed(self.ids, self.slices) })
+  collections::opt_map((self.at.sight_of)(), fn(s) { s.keyed(self.ids, self.slices) })
 }
 
 ///|
@@ -108,7 +108,7 @@ pub fn ListPlace::sight_live[K](self : ListPlace[K]) -> Option[Sight[K]] {
 /// not made; `measured`: none as well where a block from `from` down to `to` is not measured yet (how far is then not
 /// known, only guessed). `from_slice`, `to_slice`: which slice of each key (View::scrolls_window's `slices`), its first
 /// where it says none.
-pub fn ListPlace::span_between[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ListPlace[K], from : K, to : K, from_slice? : Int, to_slice? : Int, measured? : Bool) -> Option[Double] {
+pub fn ListPlace::span_between[K : collections::Hash + Eq + collections::MapKey](self : ListPlace[K], from : K, to : K, from_slice? : Int, to_slice? : Int, measured? : Bool) -> Option[Double] {
   let from_slice = from_slice.unwrap_or(0)
   let to_slice = to_slice.unwrap_or(0)
   let measured = measured.unwrap_or(false)
@@ -130,8 +130,8 @@ fn Sight::keyed[K](self : Sight[Int], ids : ListKeys[K], sl : SliceIds) -> Sight
     tall: self.tall,
     last: ids.key(sl.kid_of(self.last)),
     last_slice: sl.slice_of(self.last),
-    whole: mbt_compat::opt_map(self.whole, fn(i) { ids.key(sl.kid_of(i)) }),
-    whole_slice: mbt_compat::opt_map_or(self.whole, 0, fn(i) { sl.slice_of(i) }),
+    whole: collections::opt_map(self.whole, fn(i) { ids.key(sl.kid_of(i)) }),
+    whole_slice: collections::opt_map_or(self.whole, 0, fn(i) { sl.slice_of(i) }),
     from_top: self.from_top,
     from_foot: self.from_foot,
     shows: self.shows,
@@ -177,8 +177,8 @@ fn sight_counted[K](all : Places[K], s : Scroll, t : Double, foot : Double, room
   // (the first with something showing under what covers its top (Scroll::top_covered: the bar it runs under), how far
   // down it that edge is)
   let under = x + s.top_covered()
-  let i = mbt_compat::int_min(all.first_past(under), n - 1)
-  let j = mbt_compat::int_max((mbt_compat::int_min(all.first_past(below - 1.0e-6), n - 1)), i)
+  let i = collections::int_min(all.first_past(under), n - 1)
+  let j = collections::int_max((collections::int_min(all.first_past(below - 1.0e-6), n - 1)), i)
   // (wholly in what shows: its foot no lower than the foot's top, its top no higher than the edge under what covers its
   // top)
   // (and drawn whole: before the first from the first in sight on still on its way in)
@@ -188,7 +188,7 @@ fn sight_counted[K](all : Places[K], s : Scroll, t : Double, foot : Double, room
       c = q
     }
   }
-  let k = mbt_compat::int_min((all.first_past(below - foot + 1.0e-6) - 1), c - 1)
+  let k = collections::int_min((all.first_past(below - foot + 1.0e-6) - 1), c - 1)
   let whole = if k >= 0 && k >= i && all.top(k) >= under - 1.0e-6 { Some(all.key(k)) } else { None }
   Some(Sight::{
     first: all.key(i),

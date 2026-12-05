@@ -1,3 +1,4 @@
+import "signals"
 // Perf-91 parity tests for `packages/view/src/{perf_aux,view}.pion`:
 // - `paint_map_{magnifies,cut_across,notch,shadow_out,edge_dashed}` bitmask set/clear/cleanup lifecycle and exact
 //   parity on `Tree::{magnifies,cut_across,notch,shadow_outside,edge_dashed}_of`.
@@ -24,8 +25,8 @@ test "perf91: paint_map side-map bits track edge_dashed, notch, shadow_outside, 
   let cut_across : signals::Signal[Option[(Double, Double)]] = signals::signal(Some((4.0, 40.0)))
   let mag : signals::Signal[Option[(Double, Double, Double)]] = signals::signal(Some((10.0, 20.0, 1.5)))
   let show_target = signals::signal(true)
-  let target_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let plain_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let target_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root) {
     root.show(fn() { show_target.get() }, fn(host) {
       host.box(fn(b) {
@@ -118,9 +119,9 @@ test "perf91: node_paint_flags_fast matches paint_flags_of across map_bits and f
     |> ignore
   })
   tree.laid_out(200.0)
-  let checked = mbt_compat::ref_new(0)
-  let mismatches = mbt_compat::ref_new(0)
-  let words_edge_seen = mbt_compat::ref_new(false)
+  let checked = signals::ref_new(0)
+  let mismatches = signals::ref_new(0)
+  let words_edge_seen = signals::ref_new(false)
   tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, _y, _a, _s, _ux, _uy) {
     if c.id.at != 0 {
       if pflags != tree.paint_flags_of(c.id) {

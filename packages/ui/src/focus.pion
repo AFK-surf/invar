@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -279,7 +279,7 @@ fn Ctx::focus_frame_start(self : Ctx) -> Unit {
 fn Ctx::tab_stops(self : Ctx) -> Array[Focusable] {
   let trap = self.trapping_layer()
   let out : Array[Focusable] = []
-  let seen : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for f in self.focus_spliced() {
     // (and what of the window's tree is over the trapping layer in the window's stack of layers: no layer under it
     // traps it, View::stacked; under a modal layer of the tree's over it, an old one's none: Tree::allows)
@@ -325,7 +325,7 @@ fn Ctx::group_stop(self : Ctx, gid : Int) -> Focusable {
 ///|
 /// Group `gid`'s items as the last frame built them.
 fn Ctx::group_items(self : Ctx, gid : Int) -> Array[Focusable] {
-  mbt_compat::arr_filter(self.last_focusables, fn(f) { f.group == gid && island_keys(f.island) })
+  collections::arr_filter(self.last_focusables, fn(f) { f.group == gid && island_keys(f.island) })
 }
 
 ///|
@@ -522,7 +522,7 @@ fn Ctx::focus_on_press(self : Ctx, target : Int) -> Unit {
 fn Ctx::focus_frame_end(self : Ctx) -> Unit {
   // A one-time code is entered only while its boxes are shown. Its state can outlive those boxes on the same page,
   // but it must not keep the keyboard once they are gone.
-  if code_fields.contains(self.focus) && !mbt_compat::arr_iter(self.focusables).any(fn(f) { f.id == self.focus }) {
+  if code_fields.contains(self.focus) && !collections::arr_iter(self.focusables).any(fn(f) { f.id == self.focus }) {
     self.focus_moved(0)
   }
   // A field with the focus whose old view built again without it (an `if` around it now false), or a field or key
@@ -531,7 +531,7 @@ fn Ctx::focus_frame_end(self : Ctx) -> Unit {
   // in old_islands, not built now) is the stack's to put aside and give back (Nav::told_focus).
   if self.focus != 0 {
     if self.editors.contains(self.focus) {
-      let island = match mbt_compat::arr_iter(self.last_focusables).find_first(fn(f) { f.id == self.focus }) {
+      let island = match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == self.focus }) {
         Some(f) => f.island
         None =>
         match self.island_of_id(self.focus) {
@@ -542,7 +542,7 @@ fn Ctx::focus_frame_end(self : Ctx) -> Unit {
         }
       }
       match island {
-        Some(i) if (islands_built.contains(i) || !arr_any(old_islands, fn(o) { o.id == i })) && !mbt_compat::arr_iter(self.focusables).any(fn(f) { f.id == self.focus }) => self.focus_moved(0)
+        Some(i) if (islands_built.contains(i) || !arr_any(old_islands, fn(o) { o.id == i })) && !collections::arr_iter(self.focusables).any(fn(f) { f.id == self.focus }) => self.focus_moved(0)
         _ => ()
       }
     } else {
@@ -685,7 +685,7 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
 /// Where the old frame's layer `id` (as the last frame built it) is in the window's stack of layers (Ctx::layer_stack);
 /// -1 where it is none of them.
 fn Ctx::layer_stack_of(self : Ctx, id : Int) -> Int {
-  match mbt_compat::arr_iter(self.last_layers).find_first(fn(l) { l.id == id }) {
+  match collections::arr_iter(self.last_layers).find_first(fn(l) { l.id == id }) {
     Some(l) => self.layer_stack(l)
     None => -1
   }

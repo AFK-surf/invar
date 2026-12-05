@@ -1,6 +1,7 @@
 import "codec"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 
 // Every call to the platform goes through here, each asked of @hostapi's host whoever it is. A Tester's is its fake
@@ -53,15 +54,15 @@ pub struct FakeHost {
   priv mut reduce_motion : Bool
   priv mut display_hz : Double
   priv logs : Array[String]
-  priv image_sizes : mbt_compat::OrderedMap[String, (Int, Int)]
+  priv image_sizes : collections::OrderedMap[String, (Int, Int)]
   priv image_loads : Array[(String, Int)]
-  priv image_srcs : mbt_compat::OrderedMap[Int, String]
-  priv images : mbt_compat::OrderedMap[Int, FakeImage]
-  priv fail_images : mbt_compat::OrderedMap[Int, Bool]
+  priv image_srcs : collections::OrderedMap[Int, String]
+  priv images : collections::OrderedMap[Int, FakeImage]
+  priv fail_images : collections::OrderedMap[Int, Bool]
   priv mut image_ids : Int
-  priv decode_after : mbt_compat::OrderedMap[String, Double]
-  priv decode_due : mbt_compat::OrderedMap[Int, Double]
-  priv image_bytes : mbt_compat::OrderedMap[Int, Int]
+  priv decode_after : collections::OrderedMap[String, Double]
+  priv decode_due : collections::OrderedMap[Int, Double]
+  priv image_bytes : collections::OrderedMap[Int, Int]
   priv mut image_bytes_now : Int
   priv mut image_bytes_most : Int
   priv made_at : String
@@ -69,7 +70,7 @@ pub struct FakeHost {
   priv mut ui_face : Double
   priv mut generation : Int
   priv mut generation_asks : Int
-  priv generation_on_face_add : mbt_compat::Ref[Bool]
+  priv generation_on_face_add : signals::Ref[Bool]
   priv mut tabular : Double
   priv mut cjk_marks : Bool
   priv mut words_spaced : Int
@@ -77,11 +78,11 @@ pub struct FakeHost {
   priv mut atlas_pages_most : Int
   priv mut atlas_pages_now : Int
   priv atlas_pages_said : Array[Int]
-  priv faces_wider : mbt_compat::OrderedMap[Int, Double]
+  priv faces_wider : collections::OrderedMap[Int, Double]
   priv mut latin : Option[(FixedArray[Double], FixedArray[Double])]
   priv views : Array[String]
   priv mut view_ids : Int
-  priv view_ready : mbt_compat::OrderedMap[Int, Int]
+  priv view_ready : collections::OrderedMap[Int, Int]
   priv mut view_reads : Int
   priv auto_finish : Bool
   priv finished : Array[(Int, Int)]
@@ -100,23 +101,23 @@ pub struct FakeHost {
   priv mut windows_in_process : Bool
   priv mut window_ids : Int
   priv mut window_at : Int
-  priv window_sizes : mbt_compat::OrderedMap[Int, (Double, Double)]
-  priv window_insets : mbt_compat::OrderedMap[Int, Bool]
-  priv window_zooms : mbt_compat::OrderedMap[Int, Bool]
-  priv window_snaps : mbt_compat::OrderedMap[Int, Int]
-  priv window_acts_by : mbt_compat::OrderedMap[Int, Array[Int]]
+  priv window_sizes : collections::OrderedMap[Int, (Double, Double)]
+  priv window_insets : collections::OrderedMap[Int, Bool]
+  priv window_zooms : collections::OrderedMap[Int, Bool]
+  priv window_snaps : collections::OrderedMap[Int, Int]
+  priv window_acts_by : collections::OrderedMap[Int, Array[Int]]
   priv window_ids_fronted : Array[Int]
   priv window_ids_closed : Array[Int]
   priv mut badge : Int
   priv mut auto_launch : Bool
-  priv hotkeys : mbt_compat::OrderedMap[String, String]
-  priv app_said : mbt_compat::OrderedMap[String, String]
+  priv hotkeys : collections::OrderedMap[String, String]
+  priv app_said : collections::OrderedMap[String, String]
   priv app_told : Array[(String, String)]
   priv mut local_fonts : String
   priv mut local_fonts_info : String
-  priv face_ligatures : mbt_compat::OrderedMap[Int, Bool]
+  priv face_ligatures : collections::OrderedMap[Int, Bool]
   priv mut host_autospace : Bool
-  priv families_given : mbt_compat::OrderedMap[Int, String]
+  priv families_given : collections::OrderedMap[Int, String]
   priv unreadable_fonts : Array[String]
   priv mut mods : Int
   priv opened : Array[String]
@@ -135,7 +136,7 @@ pub struct FakeHost {
   priv mut a11y_said : String
   priv a11y_told : A11yMirror
   priv mut a11y_held : Int
-  priv env : mbt_compat::OrderedMap[String, String]
+  priv env : collections::OrderedMap[String, String]
   priv app_version : Int
   priv notices : Array[Notice]
   priv mut notice_opened : String
@@ -147,7 +148,7 @@ pub struct FakeHost {
   priv mut notice_asks : Int
   priv mut notice_due : Option[(Bool, Int)]
   priv mut notice_settings : Int
-  priv pdfs : mbt_compat::OrderedMap[Int, (String, Int)]
+  priv pdfs : collections::OrderedMap[Int, (String, Int)]
   priv picks : Array[hostapi::Picked]
   priv pick_asks : Array[FakePick]
   priv keeps : Array[FakeKeep]
@@ -158,8 +159,8 @@ pub struct FakeHost {
   priv reads : Array[FakeRead]
   priv mut read_ids : Int
   priv read_answers : Array[(Int, Int, Int, Double, Bool)]
-  priv read_from : mbt_compat::OrderedMap[(Int, Int), Double]
-  priv players : mbt_compat::OrderedMap[Int, FixedArray[Double]]
+  priv read_from : collections::OrderedMap[(Int, Int), Double]
+  priv players : collections::OrderedMap[Int, FixedArray[Double]]
   priv mut share : Option[(String, Int)]
   priv share_files : Array[Bytes]
   priv marks : Array[(String, Int)]
@@ -179,23 +180,23 @@ pub struct FakeHost {
   priv mut reveals : Bool
   priv revealed : Array[String]
   priv mut perf_bytes : Double
-  priv view_texts : mbt_compat::OrderedMap[(Int, Int), String]
-  priv view_stills : mbt_compat::OrderedMap[Int, Array[Bytes]]
-  priv view_infos : mbt_compat::OrderedMap[Int, (Int, FixedArray[Double])]
-  priv site_states : mbt_compat::OrderedMap[Int, String]
-  priv site_bodies : mbt_compat::OrderedMap[(Int, Int), Bytes]
-  priv site_of : mbt_compat::OrderedMap[Int, Array[String]]
-  priv view_kinds : mbt_compat::OrderedMap[Int, Int]
-  priv view_at : mbt_compat::OrderedMap[Int, (Double, Double, Double, Double, Bool)]
-  priv view_touch : mbt_compat::OrderedMap[Int, (String, Double)]
-  priv view_covers : mbt_compat::OrderedMap[Int, Array[Double]]
+  priv view_texts : collections::OrderedMap[(Int, Int), String]
+  priv view_stills : collections::OrderedMap[Int, Array[Bytes]]
+  priv view_infos : collections::OrderedMap[Int, (Int, FixedArray[Double])]
+  priv site_states : collections::OrderedMap[Int, String]
+  priv site_bodies : collections::OrderedMap[(Int, Int), Bytes]
+  priv site_of : collections::OrderedMap[Int, Array[String]]
+  priv view_kinds : collections::OrderedMap[Int, Int]
+  priv view_at : collections::OrderedMap[Int, (Double, Double, Double, Double, Bool)]
+  priv view_touch : collections::OrderedMap[Int, (String, Double)]
+  priv view_covers : collections::OrderedMap[Int, Array[Double]]
   priv mut touch_view : Int
   priv mut touch_down : (Double, Double)
   priv mut touch_at : (Double, Double)
   priv mut touch_sideways : Bool
-  priv scripts_waiting : mbt_compat::OrderedMap[Int, Array[String]]
-  priv scripts_run : mbt_compat::OrderedMap[Int, Array[String]]
-  priv page_there : mbt_compat::OrderedMap[Int, Bool]
+  priv scripts_waiting : collections::OrderedMap[Int, Array[String]]
+  priv scripts_run : collections::OrderedMap[Int, Array[String]]
+  priv page_there : collections::OrderedMap[Int, Bool]
   priv scripts_sent : Array[String]
   priv mut audio_here : Bool
   priv mut h264 : Bool
@@ -205,16 +206,16 @@ pub struct FakeHost {
   priv mut stream_layers : Bool
   priv mut stream_layers_srgb : Bool
   priv mut stream_ids : Int
-  priv streams_fed : mbt_compat::OrderedMap[Int, Array[String]]
-  priv stream_said : mbt_compat::OrderedMap[Int, Array[String]]
+  priv streams_fed : collections::OrderedMap[Int, Array[String]]
+  priv stream_said : collections::OrderedMap[Int, Array[String]]
   priv mut stream_hides : Bool
-  priv stream_audio_clock : mbt_compat::OrderedMap[Int, (Double, Double)]
-  priv stream_audio_wanted : mbt_compat::OrderedMap[Int, Double]
+  priv stream_audio_clock : collections::OrderedMap[Int, (Double, Double)]
+  priv stream_audio_wanted : collections::OrderedMap[Int, Double]
   priv dev : FakeDevice
-  priv pixels_of_src : mbt_compat::OrderedMap[String, FixedArray[Byte]]
-  priv pixels_of : mbt_compat::OrderedMap[Int, FixedArray[Byte]]
+  priv pixels_of_src : collections::OrderedMap[String, FixedArray[Byte]]
+  priv pixels_of : collections::OrderedMap[Int, FixedArray[Byte]]
   priv live : Option[Live]
-  priv live_images : mbt_compat::OrderedMap[Int, Int]
+  priv live_images : collections::OrderedMap[Int, Int]
   priv shots : Array[Array[String]]
   priv shot_sizes : Array[(Int, Int)]
   priv shot_drawn : Array[Array[String]]
@@ -255,7 +256,7 @@ pub struct Live {
 ///|
 /// A picture asked of the live host (its id there `mine`), decoded there: the fake's image of its sizes (failed if it
 /// did not decode), the host's kept by it (Tester::live_image); the answer recorded as a host's is.
-fn live_image(f : FakeHost, l : Live, mine : Int, head : mbt_compat::MbtJson) -> Int {
+fn live_image(f : FakeHost, l : Live, mine : Int, head : codec::Json) -> Int {
   let info = FixedArray::make(4, 0.0)
   let mut st = (l.host.image_info)(mine, info)
   let mut turns = 0
@@ -444,8 +445,8 @@ fn h_request_frame() -> Unit {
 
 ///|
 /// The host's next frame asked for what the frames' watch saw change (frame_watch.pion): nothing come from outside.
-let frame_owed_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-let outside_event_woke : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+let frame_owed_count : signals::Ref[Int] = signals::ref_new(0)
+let outside_event_woke : signals::Ref[Int] = signals::ref_new(-1)
 
 fn h_frame_owed() -> Unit {
   frame_owed_count.v = frame_owed_count.v + 1
@@ -600,7 +601,7 @@ fn h_present(buf : FixedArray[Double], count : Int, track_step~ : Bool = true) -
   hostapi::set_glass_light_angle(la)
   // (a frame of its looks alone with only lists moved by their headers (looks_frame): those headers compared alone)
   let moved = if looks_heads_only.v {
-    presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, mbt_compat::arr_map(list_heads, fn(h) { h.at }), known=damage_known, light_angle=la, track_step=track_step)
+    presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, collections::arr_map(list_heads, fn(h) { h.at }), known=damage_known, light_angle=la, track_step=track_step)
   } else {
     None
   }
@@ -635,7 +636,7 @@ fn h_present(buf : FixedArray[Double], count : Int, track_step~ : Bool = true) -
   // (what of it cannot be seen left out: drawn the same, to the byte, with less to draw; where only its lists' headers
   // moved, those alone asked again)
   let occluded = if heads_moved {
-    presented.occlude_moved(buf, count, c.window_w, c.window_h, mbt_compat::arr_map(list_heads, fn(h) { h.at }))
+    presented.occlude_moved(buf, count, c.window_w, c.window_h, collections::arr_map(list_heads, fn(h) { h.at }))
   } else {
     None
   }
@@ -782,8 +783,8 @@ fn h_clipboard_secret_off() -> Unit {
 fn h_word_at(text : String, off : Int) -> (Int, Int) {
   let (s, e) = hostapi::word_at(text, off)
   if text_recording() {
-    let head : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::string(text), mbt_compat::MbtJson::number(off.to_double())])
-    let line : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("wa", head), ("r", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::number(s.to_double()), mbt_compat::MbtJson::number(e.to_double())]))]))
+    let head : codec::Json = codec::Json::Array([codec::Json::string(text), codec::Json::number(off.to_double())])
+    let line : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("wa", head), ("r", codec::Json::Array([codec::Json::number(s.to_double()), codec::Json::number(e.to_double())]))]))
     text_say("wa|" + head.stringify(), line)
   }
   (s, e)
@@ -999,11 +1000,11 @@ fn answers_by_the_frame() -> Unit {
   if outside_tickets.is_empty() {
     return
   }
-  let kinds : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
-  { let __mbt_mit_998 = mbt_compat::ordered_map_iter_lazy(outside_tickets); while true { match (__mbt_mit_998.next)() { Some((k, _)) => {
+  let kinds : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  { let __mbt_mit_998 = collections::ordered_map_iter_lazy(outside_tickets); while true { match (__mbt_mit_998.next)() { Some((k, _)) => {
     kinds.set((k >> 32).to_int(), true)
   }, None => break } } }
-  { let __mbt_mit_1001 = mbt_compat::ordered_map_iter_lazy(kinds); while true { match (__mbt_mit_1001.next)() { Some((kind, _)) => {
+  { let __mbt_mit_1001 = collections::ordered_map_iter_lazy(kinds); while true { match (__mbt_mit_1001.next)() { Some((kind, _)) => {
     if kind < answers_told.length() &&
     kind != outside_update &&
     hostapi::answers_by_frame(kind) {
@@ -1070,7 +1071,7 @@ fn takers_by_the_frame() -> Unit {
     return
   }
   let ks = []
-  { let __mbt_mit_1067 = mbt_compat::ordered_map_iter_lazy(outside_takers); while true { match (__mbt_mit_1067.next)() { Some((k, _)) => {
+  { let __mbt_mit_1067 = collections::ordered_map_iter_lazy(outside_takers); while true { match (__mbt_mit_1067.next)() { Some((k, _)) => {
     ks.push(k)
   }, None => break } } }
   for k in ks {
@@ -1261,7 +1262,7 @@ fn h_log(s : String) -> Unit {
 fn h_image_load(src : String, max_px : Int) -> Int {
   let id = hostapi::image_load(src, max_px)
   if text_recording() {
-    rec_image_asked(id, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("is", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::string(src), mbt_compat::MbtJson::number(max_px.to_double())]))])))
+    rec_image_asked(id, codec::Json::Object(collections::ordered_map_from_array([("is", codec::Json::Array([codec::Json::string(src), codec::Json::number(max_px.to_double())]))])))
   }
   // defer outside_start until image_done polls image_info once (avoids double image_info poll on load)
   id
@@ -1287,7 +1288,7 @@ fn outside_waits_image(id : Int, what : String) -> Unit {
 fn h_image_load_bytes(data : Bytes, max_px : Int, src : String) -> Int {
   let id = hostapi::image_load_bytes(data, max_px)
   if text_recording() {
-    rec_image_asked(id, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ib", image_bytes_head(data, max_px))])))
+    rec_image_asked(id, codec::Json::Object(collections::ordered_map_from_array([("ib", image_bytes_head(data, max_px))])))
   }
   outside_waits_image(id, "image \{id} (\{data.length()} bytes) \{src}")
   id
@@ -1295,8 +1296,8 @@ fn h_image_load_bytes(data : Bytes, max_px : Int, src : String) -> Int {
 
 ///|
 /// What a decode of bytes is kept by (hostrec.pion): the bytes' name, their length, the size asked for.
-fn image_bytes_head(data : Bytes, max_px : Int) -> mbt_compat::MbtJson {
-  mbt_compat::MbtJson::Array([mbt_compat::MbtJson::string(bytes_name(data)), mbt_compat::MbtJson::number(data.length().to_double()), mbt_compat::MbtJson::number(max_px.to_double())])
+fn image_bytes_head(data : Bytes, max_px : Int) -> codec::Json {
+  codec::Json::Array([codec::Json::string(bytes_name(data)), codec::Json::number(data.length().to_double()), codec::Json::number(max_px.to_double())])
 }
 
 ///|
@@ -1400,35 +1401,35 @@ fn h_view_site_next(id : Int) -> String {
 /// tracer and the tape as `{"site":{"view":N,"event":E}}`.
 fn site_told(id : Int, event : String) -> Unit {
   guard views_tracer.v is Some(_) || taping() else { return }
-  view_say(({ let __mbt_pairs_1602_12 : Array[(String, mbt_compat::MbtJson)] = [("site", mbt_compat::MbtJson::object(({ let __mbt_pairs_1602_35 = [("view", mbt_compat::MbtJson::number(id.to_double())), ("event", site_event_kept(event))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1602_35) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1602_12) }))
+  view_say(({ let __mbt_pairs_1602_12 : Array[(String, codec::Json)] = [("site", codec::Json::object(({ let __mbt_pairs_1602_35 = [("view", codec::Json::number(id.to_double())), ("event", site_event_kept(event))]; collections::ordered_map_from_array(__mbt_pairs_1602_35) })))]; collections::ordered_map_from_array(__mbt_pairs_1602_12) }))
 }
 
 ///|
 /// What a record keeps of a site's page's event: all but what would carry who it is (a record is committed with the
 /// tests): a credential's header (Authorization, Cookie, Set-Cookie, one whose name says token, key, secret, auth or
 /// session) and such a field of the path's query, each kept as "-", what a Tester's host then gives in its place.
-fn site_event_kept(event : String) -> mbt_compat::MbtJson {
-  match (match mbt_compat::mbt_json_parse(event) { Ok(v) => Some(v), Err(_) => None }) {
+fn site_event_kept(event : String) -> codec::Json {
+  match (match codec::parse_json(event) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Object(m)) => {
       let out = m.copy()
       match m.get("headers") {
         Option::Some(Array(hs)) =>
-        out.set("headers", mbt_compat::MbtJson::array(
-          mbt_compat::arr_map(hs, fn(h) {
+        out.set("headers", codec::Json::array(
+          collections::arr_map(hs, fn(h) {
             match h {
-              __mbt_mc_82 => match __mbt_mc_82 { mbt_compat::MbtJson::Array(__mbt_ap_81) => if __mbt_ap_81.length() == 2 { let __mbt_el_83 = __mbt_ap_81[0]; let __mbt_el_84 = __mbt_ap_81[1]; match (__mbt_el_83, __mbt_el_84) { (.String(__mbt_pb_k_80), .String(_)) => if ({ let k = __mbt_pb_k_80; secret_name(k) }) { { let k = __mbt_pb_k_80; mbt_compat::MbtJson::array([mbt_compat::MbtJson::string(k), mbt_compat::MbtJson::string("-")]) } } else { match __mbt_mc_82 { _ => h } }, _ => match __mbt_mc_82 { _ => h } } } else { match __mbt_mc_82 { _ => h } }, _ => match __mbt_mc_82 { _ => h } }
+              __mbt_mc_82 => match __mbt_mc_82 { codec::Json::Array(__mbt_ap_81) => if __mbt_ap_81.length() == 2 { let __mbt_el_83 = __mbt_ap_81[0]; let __mbt_el_84 = __mbt_ap_81[1]; match (__mbt_el_83, __mbt_el_84) { (.String(__mbt_pb_k_80), .String(_)) => if ({ let k = __mbt_pb_k_80; secret_name(k) }) { { let k = __mbt_pb_k_80; codec::Json::array([codec::Json::string(k), codec::Json::string("-")]) } } else { match __mbt_mc_82 { _ => h } }, _ => match __mbt_mc_82 { _ => h } } } else { match __mbt_mc_82 { _ => h } }, _ => match __mbt_mc_82 { _ => h } }
             }
           }),
         ))
         _ => ()
       }
       match m.get("path") {
-        Option::Some(String(p)) => out.set("path", mbt_compat::MbtJson::string(query_kept(p)))
+        Option::Some(String(p)) => out.set("path", codec::Json::string(query_kept(p)))
         _ => ()
       }
-      mbt_compat::MbtJson::object(out)
+      codec::Json::object(out)
     }
-    _ => mbt_compat::MbtJson::string("-")
+    _ => codec::Json::string("-")
   }
 }
 
@@ -1437,11 +1438,11 @@ fn site_event_kept(event : String) -> mbt_compat::MbtJson {
 /// site_event_kept's); other words that name one, "-" whole; else as it was.
 fn site_body_kept(b : Bytes) -> Bytes {
   // (its bytes a char each: the JSON's or the form's names are ASCII, what else is in it kept byte for byte)
-  let s = mbt_compat::str_from_char_array(mbt_compat::arr_makei(b.length(), fn(i) { b[i].to_int().unsafe_to_char() }))
+  let s = utf16::from_chars(collections::arr_makei(b.length(), fn(i) { b[i].to_int().unsafe_to_char() }))
   let bytes_of = fn(t : String) -> Bytes {
-    mbt_compat::bytes_makei(mbt_compat::utf16_len(t), fn(i) { mbt_compat::utf16_code_unit_at(t, i).to_int().to_byte() })
+    collections::bytes_makei(utf16::len(t), fn(i) { utf16::code_unit_at(t, i).to_int().to_byte() })
   }
-  match (match mbt_compat::mbt_json_parse(s) { Ok(v) => Some(v), Err(_) => None }) {
+  match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
     Some(j) if (match j { .Object(_) => true, _ => false }) => {
       let kept = json_kept(j)
       if kept == j {
@@ -1453,7 +1454,7 @@ fn site_body_kept(b : Bytes) -> Bytes {
     _ =>
     if s.contains("=") && !s.contains(" ") && !s.contains("\n") {
       let kept = query_kept("?" + s)
-      let kept = mbt_compat::str_unsafe_substring(kept, start=1, end=mbt_compat::utf16_len(kept))
+      let kept = utf16::substr(kept, start=1, end=utf16::len(kept))
       if kept == s {
         b
       } else {
@@ -1469,16 +1470,16 @@ fn site_body_kept(b : Bytes) -> Bytes {
 
 ///|
 /// A JSON value with its objects' credential fields "-".
-fn json_kept(j : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+fn json_kept(j : codec::Json) -> codec::Json {
   match j {
     .Object(m) => {
-      let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
-      { let __mbt_mit_1441 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_1441.next)() { Some((k, v)) => {
-        out.set(k, if secret_name(k) { mbt_compat::MbtJson::string("-") } else { json_kept(v) })
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      { let __mbt_mit_1441 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_1441.next)() { Some((k, v)) => {
+        out.set(k, if secret_name(k) { codec::Json::string("-") } else { json_kept(v) })
       }, None => break } } }
-      mbt_compat::MbtJson::object(out)
+      codec::Json::object(out)
     }
-    .Array(xs) => mbt_compat::MbtJson::array(mbt_compat::arr_map(xs, json_kept))
+    .Array(xs) => codec::Json::array(collections::arr_map(xs, json_kept))
     _ => j
   }
 }
@@ -1486,26 +1487,26 @@ fn json_kept(j : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
 ///|
 /// Whether a header's or a query field's name says it carries a credential.
 fn secret_name(name : String) -> Bool {
-  let n = mbt_compat::str_to_lower(name)
+  let n = utf16::to_lower(name)
   n == "cookie" ||
   n == "set-cookie" ||
-  mbt_compat::arr_iter(["auth", "token", "key", "secret", "session", "password", "sig"]).any(fn(w) { n.contains(w) })
+  collections::arr_iter(["auth", "token", "key", "secret", "session", "password", "sig"]).any(fn(w) { n.contains(w) })
 }
 
 ///|
 /// A path with its query's credential fields' values "-".
 fn query_kept(path : String) -> String {
-  match mbt_compat::str_find(path, "?") {
+  match utf16::find(path, "?") {
     None => path
     Some(q) => {
-      let fields = mbt_compat::arr_map(mbt_compat::str_unsafe_substring(path, start=q + 1, end=mbt_compat::utf16_len(path)).split("&"), fn(f) {
+      let fields = collections::arr_map(utf16::substr(path, start=q + 1, end=utf16::len(path)).split("&"), fn(f) {
         let f = f
-        match mbt_compat::str_find(f, "=") {
-          Some(i) if secret_name(mbt_compat::str_unsafe_substring(f, start=0, end=i)) => mbt_compat::str_unsafe_substring(f, start=0, end=i) + "=-"
+        match utf16::find(f, "=") {
+          Some(i) if secret_name(utf16::substr(f, start=0, end=i)) => utf16::substr(f, start=0, end=i) + "=-"
           _ => f
         }
       })
-      mbt_compat::str_unsafe_substring(path, start=0, end=q) + "?" + fields.join("&")
+      utf16::substr(path, start=0, end=q) + "?" + fields.join("&")
     }
   }
 }
@@ -1527,7 +1528,7 @@ fn h_view_tell(id : Int, what : Int, text : String) -> Unit {
 fn h_view_site_body(id : Int, req : Int) -> Bytes {
   let b = hostapi::view_site_body(id, req)
   if views_tracer.v is Some(_) || taping() {
-    view_say(({ let __mbt_pairs_1730_14 : Array[(String, mbt_compat::MbtJson)] = [("sitebody", mbt_compat::MbtJson::object(({ let __mbt_pairs_1731_32 = [("view", mbt_compat::MbtJson::number(id.to_double())), ("req", mbt_compat::MbtJson::number(req.to_double()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1731_32) }))), ("b", mbt_compat::MbtJson::string(codec::hex(site_body_kept(b))))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1730_14) }))
+    view_say(({ let __mbt_pairs_1730_14 : Array[(String, codec::Json)] = [("sitebody", codec::Json::object(({ let __mbt_pairs_1731_32 = [("view", codec::Json::number(id.to_double())), ("req", codec::Json::number(req.to_double()))]; collections::ordered_map_from_array(__mbt_pairs_1731_32) }))), ("b", codec::Json::string(codec::hex(site_body_kept(b))))]; collections::ordered_map_from_array(__mbt_pairs_1730_14) }))
   }
   b
 }
@@ -1553,8 +1554,8 @@ fn h_view_site_state(id : Int) -> String {
   let st = hostapi::view_site_state(id)
   if st != "" && (views_tracer.v is Some(_) || taping()) && sites_told_state.get(id) != Some(st) {
     sites_told_state.set(id, st)
-    let j : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(st) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::string(st) }
-    view_say(({ let __mbt_pairs_1760_14 : Array[(String, mbt_compat::MbtJson)] = [("sitestate", mbt_compat::MbtJson::object(({ let __mbt_pairs_1760_42 = [("view", mbt_compat::MbtJson::number(id.to_double())), ("state", j)]; mbt_compat::ordered_map_from_array(__mbt_pairs_1760_42) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1760_14) }))
+    let j : codec::Json = match codec::parse_json(st) { Ok(v) => v, Err(_) => codec::Json::string(st) }
+    view_say(({ let __mbt_pairs_1760_14 : Array[(String, codec::Json)] = [("sitestate", codec::Json::object(({ let __mbt_pairs_1760_42 = [("view", codec::Json::number(id.to_double())), ("state", j)]; collections::ordered_map_from_array(__mbt_pairs_1760_42) })))]; collections::ordered_map_from_array(__mbt_pairs_1760_14) }))
   }
   st
 }
@@ -1573,7 +1574,7 @@ fn h_view_text(id : Int, what : Int) -> Option[String] {
 fn h_view_still(id : Int) -> Bytes {
   let b = hostapi::view_still(id)
   if views_tracer.v is Some(_) || taping() {
-    view_say(({ let __mbt_pairs_1779_14 : Array[(String, mbt_compat::MbtJson)] = [("still", mbt_compat::MbtJson::object(({ let __mbt_pairs_1779_38 = [("view", mbt_compat::MbtJson::number(id.to_double()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1779_38) }))), ("b", mbt_compat::MbtJson::string(codec::hex(b)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1779_14) }))
+    view_say(({ let __mbt_pairs_1779_14 : Array[(String, codec::Json)] = [("still", codec::Json::object(({ let __mbt_pairs_1779_38 = [("view", codec::Json::number(id.to_double()))]; collections::ordered_map_from_array(__mbt_pairs_1779_38) }))), ("b", codec::Json::string(codec::hex(b)))]; collections::ordered_map_from_array(__mbt_pairs_1779_14) }))
   }
   b
 }
@@ -1595,7 +1596,7 @@ fn h_view_still(id : Int) -> Bytes {
 /// (`{"sitestate":…}`); a stream's events as they are taken (`{"stream":{"id":N,"e":E}}`, stream.pion): what a run keeps
 /// beside its other messages (its own clock added), for a
 /// Tester to be told again (Tester::view_said). Under a Tester, nothing.
-pub fn trace_views(line : (mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit) -> Unit {
+pub fn trace_views(line : (collections::OrderedMap[String, codec::Json]) -> Unit) -> Unit {
   views_tracer.v = Some(line)
 }
 
@@ -1606,7 +1607,7 @@ fn view_told(id : Int, what : Int, text : String) -> Unit {
     return
   }
   views_told_text.set((id, what), text)
-  view_say(({ let __mbt_pairs_1812_12 : Array[(String, mbt_compat::MbtJson)] = [("view", mbt_compat::MbtJson::object(({ let __mbt_pairs_1813_26 = [("view", mbt_compat::MbtJson::number(id.to_double())), ("what", mbt_compat::MbtJson::number(what.to_double())), ("text", mbt_compat::MbtJson::string(text))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1813_26) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1812_12) }))
+  view_say(({ let __mbt_pairs_1812_12 : Array[(String, codec::Json)] = [("view", codec::Json::object(({ let __mbt_pairs_1813_26 = [("view", codec::Json::number(id.to_double())), ("what", codec::Json::number(what.to_double())), ("text", codec::Json::string(text))]; collections::ordered_map_from_array(__mbt_pairs_1813_26) })))]; collections::ordered_map_from_array(__mbt_pairs_1812_12) }))
 }
 
 ///|
@@ -1616,21 +1617,21 @@ fn view_told(id : Int, what : Int, text : String) -> Unit {
 ///|
 fn view_info_told(id : Int, state : Int, out : FixedArray[Double]) -> Unit {
   guard views_tracer.v is Some(_) || taping() else { return }
-  let at = mbt_compat::MbtJson::array(mbt_compat::arr_makei(10, fn(i) { mbt_compat::MbtJson::number(out[i]) }))
+  let at = codec::Json::array(collections::arr_makei(10, fn(i) { codec::Json::number(out[i]) }))
   let key = "\{state} " + at.stringify()
   if views_told_info.get(id) == Some(key) {
     return
   }
   views_told_info.set(id, key)
-  view_say(({ let __mbt_pairs_1834_12 : Array[(String, mbt_compat::MbtJson)] = [("info", mbt_compat::MbtJson::object(({ let __mbt_pairs_1835_26 = [("view", mbt_compat::MbtJson::number(id.to_double())), ("state", mbt_compat::MbtJson::number(state.to_double())), ("at", at)]; mbt_compat::ordered_map_from_array(__mbt_pairs_1835_26) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1834_12) }))
+  view_say(({ let __mbt_pairs_1834_12 : Array[(String, codec::Json)] = [("info", codec::Json::object(({ let __mbt_pairs_1835_26 = [("view", codec::Json::number(id.to_double())), ("state", codec::Json::number(state.to_double())), ("at", at)]; collections::ordered_map_from_array(__mbt_pairs_1835_26) })))]; collections::ordered_map_from_array(__mbt_pairs_1834_12) }))
 }
 
 ///|
 /// What the host said of a view, told: to the app's tracer (@ui.trace_views), and on a run's tape (VIEWSAID lines in
 /// their place among its frames: what Tester::replay_frames and a screen's Tester say again, Tester::view_said).
-fn view_say(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn view_say(m : collections::OrderedMap[String, codec::Json]) -> Unit {
   if taping() {
-    tape_line("VIEWSAID " + mbt_compat::MbtJson::object(m).stringify())
+    tape_line("VIEWSAID " + codec::Json::object(m).stringify())
   }
   match views_tracer.v {
     Some(t) => t(m)
@@ -1659,15 +1660,15 @@ fn h_view_read_next(id : Int, out : FixedArray[Double]) -> Int {
 /// ui's own contracts replay asks none).
 fn view_read_told(id : Int, req : Int, out : FixedArray[Double]) -> Unit {
   guard views_tracer.v is Some(t) else { return }
-  let read : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("view", mbt_compat::MbtJson::number(id.to_double()))])
+  let read : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::number(id.to_double()))])
   if req > 0 {
-    read.set("req", mbt_compat::MbtJson::number(req.to_double()))
-    read.set("offset", mbt_compat::MbtJson::number(out[0]))
-    read.set("length", mbt_compat::MbtJson::number(out[1]))
+    read.set("req", codec::Json::number(req.to_double()))
+    read.set("offset", codec::Json::number(out[0]))
+    read.set("length", codec::Json::number(out[1]))
   } else {
-    read.set("gone", mbt_compat::MbtJson::number((-req).to_double()))
+    read.set("gone", codec::Json::number((-req).to_double()))
   }
-  t(({ let __mbt_pairs_1885_5 : Array[(String, mbt_compat::MbtJson)] = [("read", mbt_compat::MbtJson::object(read))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1885_5) }))
+  t(({ let __mbt_pairs_1885_5 : Array[(String, codec::Json)] = [("read", codec::Json::object(read))]; collections::ordered_map_from_array(__mbt_pairs_1885_5) }))
 }
 
 ///|
@@ -1689,12 +1690,12 @@ fn h_pdf_open(data : Bytes) -> Int {
 
 ///|
 /// A PDF's answers' head: its bytes' name and length, and `more`.
-fn pdf_head(named : (String, Int), more : Array[Int]) -> mbt_compat::MbtJson {
-  let a : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::string(named.0), mbt_compat::MbtJson::number(named.1.to_double())]
+fn pdf_head(named : (String, Int), more : Array[Int]) -> codec::Json {
+  let a : Array[codec::Json] = [codec::Json::string(named.0), codec::Json::number(named.1.to_double())]
   for m in more {
-    a.push(mbt_compat::MbtJson::number(m.to_double()))
+    a.push(codec::Json::number(m.to_double()))
   }
-  mbt_compat::MbtJson::array(a)
+  codec::Json::array(a)
 }
 
 ///|
@@ -1702,7 +1703,7 @@ fn h_pdf_pages(doc : Int) -> Int {
   let n = hostapi::pdf_pages(doc)
   match g().host_rec.pdfs.get(doc) {
     Option::Some(named) if text_recording() => {
-      let line : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("pn", pdf_head(named, [])), ("r", mbt_compat::MbtJson::number(n.to_double()))]))
+      let line : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("pn", pdf_head(named, [])), ("r", codec::Json::number(n.to_double()))]))
       text_say(line.stringify(), line)
     }
     _ => ()
@@ -1715,7 +1716,7 @@ fn h_pdf_page_size(doc : Int, page : Int, out : FixedArray[Double]) -> Unit {
   hostapi::pdf_page_size(doc, page, out)
   match g().host_rec.pdfs.get(doc) {
     Option::Some(named) if text_recording() => {
-      let line : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ps", pdf_head(named, [page])), ("r", nums(out, 2))]))
+      let line : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("ps", pdf_head(named, [page])), ("r", nums(out, 2))]))
       text_say(line.stringify(), line)
     }
     _ => ()
@@ -1726,7 +1727,7 @@ fn h_pdf_page_size(doc : Int, page : Int, out : FixedArray[Double]) -> Unit {
 fn h_pdf_page_load(doc : Int, page : Int, max_px : Int) -> Int {
   let id = hostapi::pdf_page_load(doc, page, max_px)
   match g().host_rec.pdfs.get(doc) {
-    Option::Some(named) if text_recording() => rec_image_asked(id, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("pi", pdf_head(named, [page, max_px]))])))
+    Option::Some(named) if text_recording() => rec_image_asked(id, codec::Json::Object(collections::ordered_map_from_array([("pi", pdf_head(named, [page, max_px]))])))
     _ => ()
   }
   outside_start(outside_image, id, "image \{id} (PDF \{doc}, page \{page})")

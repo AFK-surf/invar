@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -53,7 +53,7 @@ pub fn Tester::set_fanout_limit(self : Tester, limit : Int) -> Unit {
   }
   signals::fanout_limit.v = limit
   signals::on_fanout.v = Some(fn(loc, count) {
-    let place = mbt_compat::opt_map(loc, view::source_place).unwrap_or("<unknown>")
+    let place = collections::opt_map(loc, view::source_place).unwrap_or("<unknown>")
     tester_fanout_faults.push("[FAN_OUT] Signal write at \{place} notified \{count} subscribers (>= \{limit}). " +
       "Fix: isolate per-row reads with View::keyed_by / @signals.keyed_list or selection membership with " +
       "View::selected / @signals.keyed instead of reading a whole list in every item.",)

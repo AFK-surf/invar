@@ -1,5 +1,7 @@
+import "collections"
+import "signals"
 fn paint_ahead_hits(asked : Array[Int]) -> (Int, Int, Int) {
-  let at : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let at : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for k in asked {
     at.set(k & 0x0FFFFFFF, true)
   }
@@ -66,7 +68,7 @@ test "mid-paint view_rephase dispatches batch glyphs_ahead on Windows only and s
   let first_rephase_n = asked.length()
   debug_assert(first_rephase_n >= 10, "expected view_rephase mid-paint batch prewarm >= 10, got \{first_rephase_n}")
   debug_assert(fake_ahead_paint_count.v == first_rephase_n, "expected all view_rephase keys to carry paint-priority bit")
-  let seen : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for k in asked {
     debug_assert((k & paint_ahead_prio_bit) != 0, "expected paint_ahead_prio_bit on view_rephase key: \{k}")
     debug_assert(!seen.contains(k), "duplicate key dispatched in view_rephase prewarm: \{k}")
@@ -153,8 +155,8 @@ test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blo
   fake_ahead.v = None
   // Layout dispatches (`prio == 0`) and paint-priority promotions (`prio != 0`) are disjoint tiers: zero duplicates
   // within either tier, and paint-priority dispatches cover 100% of visible painted glyphs.
-  let seen_layout : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
-  let seen_paint : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen_layout : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let seen_paint : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let paint_only : Array[Int] = []
   for k in asked {
     if (k & paint_ahead_prio_bit) != 0 {
@@ -342,7 +344,7 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   glyphs_forget()
   let shot_asked : Array[Int] = []
   fake_ahead.v = Some(shot_asked)
-  let got_shot : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let got_shot : signals::Ref[Bool] = signals::ref_new(false)
   take_picture("perf70_win_shot", 240.0, fn(b) {
     let _ = b.box(fn(v) {
       let _ = v
@@ -355,8 +357,8 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   fake_ahead.v = None
   debug_assert(got_shot.v, "expected take_picture callback to run")
   debug_assert(shot_asked.length() >= 8, "expected non-empty shot_asked for zoomed Windows shot, got \{shot_asked.length()}")
-  let seen_layout_s : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
-  let seen_paint_s : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen_layout_s : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let seen_paint_s : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for k in shot_asked {
     if (k & paint_ahead_prio_bit) != 0 {
       debug_assert(!seen_paint_s.contains(k), "duplicate paint-priority key in zoomed Windows shot: \{k}")
@@ -475,7 +477,7 @@ test "mid-paint view_rephase dispatches only phase-changed glyphs and skips unch
     })
   })
   t.draw()
-  let before_keys : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let before_keys : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   text_cache.glyphs.each(fn(k, _g) { before_keys.set(k, true) })
   debug_assert(before_keys.length() == sample.length(), "expected initial draw to place all 20 glyphs")
   let block = find_cached_view_block(sample.length())
@@ -494,7 +496,7 @@ test "mid-paint view_rephase dispatches only phase-changed glyphs and skips unch
   debug_assert(ok, "expected mixed view_rephase to succeed")
   let n_asked = asked.length()
   let n_paint = fake_ahead_paint_count.v
-  let expected_changed : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let expected_changed : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   text_cache.glyphs.each(fn(k, _g) {
     if !before_keys.contains(k) {
       expected_changed.set(k, true)
@@ -505,7 +507,7 @@ test "mid-paint view_rephase dispatches only phase-changed glyphs and skips unch
   debug_assert(changed_n >= 4 && unchanged_n >= 4, "expected mixed view_rephase with >= 4 changed and >= 4 unchanged kept glyphs, got changed=\{changed_n}, unchanged=\{unchanged_n}")
   debug_assert(n_asked == changed_n, "expected dispatched count (\{n_asked}) to match exact changed-phase count (\{changed_n})")
   debug_assert(n_paint == n_asked, "expected all view_rephase mid-paint keys to carry paint-priority bit (\{n_paint}/\{n_asked})")
-  let asked_set : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let asked_set : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for raw_k in asked {
     debug_assert((raw_k & paint_ahead_prio_bit) != 0, "expected paint_ahead_prio_bit on view_rephase key: \{raw_k}")
     let k = raw_k & 0x0FFFFFFF
@@ -547,7 +549,7 @@ test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in 
   debug_assert(paint_ahead_scans.v == scans_before + 1, "expected exactly 1 frame-start prescan on first frame")
   let layout_keys : Array[Int] = []
   let paint_keys : Array[Int] = []
-  let seen_paint : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen_paint : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for k in asked {
     if (k & paint_ahead_prio_bit) != 0 {
       debug_assert(!seen_paint.contains(k), "duplicate paint-priority key: \{k}")

@@ -20,7 +20,7 @@ import "dmath"
 //   - fake_host.pion: async: image default size/state, empty src skip
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "text"
 import "view"
@@ -54,7 +54,7 @@ pub fn array_remove_at[T](arr : Array[T], idx : Int) -> Unit {
   if idx < 0 || idx >= arr.length() {
     return
   }
-  let _ = mbt_compat::arr_remove(arr, idx)
+  let _ = collections::arr_remove(arr, idx)
 }
 
 // --- Host / theme / motion bridges ---
@@ -138,7 +138,7 @@ pub fn scroll_row(
 // --- Persistent before-frame hooks (preserved across first ui::run / Tester::tree) ---
 
 let before_frame_hooks : Array[(Int, () -> Unit)] = []
-let before_frame_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
+let before_frame_next_id : signals::Ref[Int] = signals::ref_new(1)
 
 pub fn on_before_frame(cb : () -> Unit) -> Int {
   let id = before_frame_next_id.v
@@ -151,7 +151,7 @@ pub fn remove_before_frame(id : Int) -> Unit {
   let mut i = 0
   while i < before_frame_hooks.length() {
     if before_frame_hooks[i].0 == id {
-      let _ = mbt_compat::arr_remove(before_frame_hooks, i)
+      let _ = collections::arr_remove(before_frame_hooks, i)
       return
     }
     i += 1
@@ -171,7 +171,7 @@ fn run_before_frame_hooks() -> Unit {
 // --- Over-scrim floor stack ---
 
 let over_scrim_stack : Array[(Int, (Double, Double) -> Option[(Double, Double)])] = []
-let over_scrim_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
+let over_scrim_next_id : signals::Ref[Int] = signals::ref_new(1)
 let over_scrim_token_win : Map[Int, Int] = Map::new()
 
 fn current_over_scrim_floor(c : Ctx) -> Option[(Double, Double)] {
@@ -194,7 +194,7 @@ fn remove_over_scrim_floor_here(token : Int) -> Unit {
   let mut i = 0
   while i < over_scrim_stack.length() {
     if over_scrim_stack[i].0 == token {
-      let _ = mbt_compat::arr_remove(over_scrim_stack, i)
+      let _ = collections::arr_remove(over_scrim_stack, i)
       return
     }
     i += 1
@@ -222,7 +222,7 @@ pub fn image_bytes_for(key : String) -> Option[Bytes] {
 }
 
 pub fn images_pending() -> Bool {
-  let it = mbt_compat::ordered_map_iter_lazy(image_cache)
+  let it = collections::ordered_map_iter_lazy(image_cache)
   while true {
     match (it.next)() {
       Some((_, list)) => {
@@ -239,7 +239,7 @@ pub fn images_pending() -> Bool {
 }
 
 pub fn images_reset() -> Unit {
-  let it = mbt_compat::ordered_map_iter_lazy(image_cache)
+  let it = collections::ordered_map_iter_lazy(image_cache)
   while true {
     match (it.next)() {
       Some((_, list)) => {
@@ -580,7 +580,7 @@ pub fn view_scene_last() -> Scene {
   Scene::{ inst: snap, ninst: n, width: c.width, height: c.height, scale: c.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: ScenePerf::zero(n) }
 }
 
-let standalone_encode : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let standalone_encode : signals::Ref[Bool] = signals::ref_new(false)
 
 pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Double, now : Double) -> Scene {
   let prev_app = view_app.v
@@ -625,7 +625,7 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
   // Poll any pending native image decodes before encoding the frame (needed when
   // an offscreen host pumps decodes via pump_main_loop without invoking image_decoded).
   let mut polled_ready = false
-  let img_it = mbt_compat::ordered_map_iter_lazy(image_cache)
+  let img_it = collections::ordered_map_iter_lazy(image_cache)
   while true {
     match (img_it.next)() {
       Some((src, list)) => {
@@ -746,7 +746,7 @@ pub fn Tester::a11y_faults(self : Tester) -> Array[String] {
 
 pub fn image_cache_count() -> Int {
   let mut n = image_data.length()
-  let it = mbt_compat::ordered_map_iter_lazy(image_cache)
+  let it = collections::ordered_map_iter_lazy(image_cache)
   while true {
     match (it.next)() {
       Some((_, list)) => n = n + list.length()
@@ -756,7 +756,7 @@ pub fn image_cache_count() -> Int {
   n
 }
 
-let glass_frost_said : mbt_compat::Ref[signals::Signal[Double]] = mbt_compat::ref_new(signals::signal(0.0, same=fn(a, b) { a == b }))
+let glass_frost_said : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(0.0, same=fn(a, b) { a == b }))
 
 pub fn set_glass_frost(frost : Double) -> Unit {
   let v = if frost != frost || frost <= 0.0 {
@@ -776,7 +776,7 @@ pub fn glass_frost() -> Double {
   glass_frost_said.v.get()
 }
 
-let view_cull_enabled : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+let view_cull_enabled : signals::Ref[Bool] = signals::ref_new(true)
 
 pub fn set_view_cull_enabled(on : Bool) -> Unit {
   view_cull_enabled.v = on
@@ -1275,14 +1275,14 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     clipboard: "",
     badge: 0,
     auto_launch: false,
-    hotkeys: mbt_compat::ordered_map_new(),
-    app_said: mbt_compat::ordered_map_new(),
+    hotkeys: collections::ordered_map_new(),
+    app_said: collections::ordered_map_new(),
     app_told: [],
     local_fonts: "",
     local_fonts_info: "",
-    face_ligatures: mbt_compat::ordered_map_new(),
+    face_ligatures: collections::ordered_map_new(),
     host_autospace: true,
-    families_given: mbt_compat::ordered_map_new(),
+    families_given: collections::ordered_map_new(),
     unreadable_fonts: [],
     mods: 0,
     clipboard_secret: -1.0,
@@ -1304,15 +1304,15 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     reduce_motion: false,
     display_hz: 0.0,
     logs: [],
-    image_sizes: mbt_compat::ordered_map_new(),
+    image_sizes: collections::ordered_map_new(),
     image_loads: [],
-    image_srcs: mbt_compat::ordered_map_new(),
-    images: mbt_compat::ordered_map_new(),
-    fail_images: mbt_compat::ordered_map_new(),
+    image_srcs: collections::ordered_map_new(),
+    images: collections::ordered_map_new(),
+    fail_images: collections::ordered_map_new(),
     image_ids: 0,
-    decode_after: mbt_compat::ordered_map_new(),
-    decode_due: mbt_compat::ordered_map_new(),
-    image_bytes: mbt_compat::ordered_map_new(),
+    decode_after: collections::ordered_map_new(),
+    decode_due: collections::ordered_map_new(),
+    image_bytes: collections::ordered_map_new(),
     image_bytes_now: 0,
     image_bytes_most: 0,
     made_at: "",
@@ -1320,7 +1320,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     ui_face: 0.0,
     generation: 0,
     generation_asks: 0,
-    generation_on_face_add: mbt_compat::ref_new(false),
+    generation_on_face_add: signals::ref_new(false),
     tabular: 0.0,
     cjk_marks: false,
     words_spaced: hostapi::words_spaced_none,
@@ -1328,11 +1328,11 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     atlas_pages_most: 1,
     atlas_pages_now: 1,
     atlas_pages_said: [],
-    faces_wider: mbt_compat::ordered_map_new(),
+    faces_wider: collections::ordered_map_new(),
     latin: Option::None,
     views: [],
     view_ids: 0,
-    view_ready: mbt_compat::ordered_map_new(),
+    view_ready: collections::ordered_map_new(),
     view_reads: 0,
     auto_finish: false,
     finished: [],
@@ -1351,11 +1351,11 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     windows_in_process: false,
     window_ids: 0,
     window_at: 0,
-    window_sizes: mbt_compat::ordered_map_new(),
-    window_insets: mbt_compat::ordered_map_new(),
-    window_zooms: mbt_compat::ordered_map_new(),
-    window_snaps: mbt_compat::ordered_map_new(),
-    window_acts_by: mbt_compat::ordered_map_new(),
+    window_sizes: collections::ordered_map_new(),
+    window_insets: collections::ordered_map_new(),
+    window_zooms: collections::ordered_map_new(),
+    window_snaps: collections::ordered_map_new(),
+    window_acts_by: collections::ordered_map_new(),
     window_ids_fronted: [],
     window_ids_closed: [],
     opened: [],
@@ -1374,7 +1374,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     a11y_said: "",
     a11y_told: A11yMirror::new(),
     a11y_held: 0,
-    env: mbt_compat::ordered_map_new(),
+    env: collections::ordered_map_new(),
     app_version: 0,
     notices: [],
     notice_opened: "",
@@ -1386,7 +1386,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     notice_asks: 0,
     notice_settings: 0,
     notice_due: Option::None,
-    pdfs: mbt_compat::ordered_map_new(),
+    pdfs: collections::ordered_map_new(),
     picks: [],
     pick_asks: [],
     keeps: [],
@@ -1397,8 +1397,8 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     reads: [],
     read_ids: 0,
     read_answers: [],
-    read_from: mbt_compat::ordered_map_new_pair(),
-    players: mbt_compat::ordered_map_new(),
+    read_from: collections::ordered_map_new_pair(),
+    players: collections::ordered_map_new(),
     share: Option::None,
     share_files: [],
     marks: [],
@@ -1418,23 +1418,23 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     reveals: false,
     revealed: [],
     perf_bytes: 0.0,
-    view_texts: mbt_compat::ordered_map_new_pair(),
-    view_stills: mbt_compat::ordered_map_new(),
-    view_infos: mbt_compat::ordered_map_new(),
-    site_states: mbt_compat::ordered_map_new(),
-    site_bodies: mbt_compat::ordered_map_new_pair(),
-    site_of: mbt_compat::ordered_map_new(),
-    view_kinds: mbt_compat::ordered_map_new(),
-    view_at: mbt_compat::ordered_map_new(),
-    view_touch: mbt_compat::ordered_map_new(),
-    view_covers: mbt_compat::ordered_map_new(),
+    view_texts: collections::ordered_map_new_pair(),
+    view_stills: collections::ordered_map_new(),
+    view_infos: collections::ordered_map_new(),
+    site_states: collections::ordered_map_new(),
+    site_bodies: collections::ordered_map_new_pair(),
+    site_of: collections::ordered_map_new(),
+    view_kinds: collections::ordered_map_new(),
+    view_at: collections::ordered_map_new(),
+    view_touch: collections::ordered_map_new(),
+    view_covers: collections::ordered_map_new(),
     touch_view: 0,
     touch_down: (0.0, 0.0),
     touch_at: (0.0, 0.0),
     touch_sideways: false,
-    scripts_waiting: mbt_compat::ordered_map_new(),
-    scripts_run: mbt_compat::ordered_map_new(),
-    page_there: mbt_compat::ordered_map_new(),
+    scripts_waiting: collections::ordered_map_new(),
+    scripts_run: collections::ordered_map_new(),
+    page_there: collections::ordered_map_new(),
     scripts_sent: [],
     h264: false,
     audio_here: false,
@@ -1444,16 +1444,16 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     stream_layers: false,
     stream_layers_srgb: false,
     stream_ids: 0,
-    streams_fed: mbt_compat::ordered_map_new(),
-    stream_said: mbt_compat::ordered_map_new(),
+    streams_fed: collections::ordered_map_new(),
+    stream_said: collections::ordered_map_new(),
     stream_hides: true,
-    stream_audio_clock: mbt_compat::ordered_map_new(),
-    stream_audio_wanted: mbt_compat::ordered_map_new(),
+    stream_audio_clock: collections::ordered_map_new(),
+    stream_audio_wanted: collections::ordered_map_new(),
     dev: FakeDevice::new(false),
-    pixels_of_src: mbt_compat::ordered_map_new(),
-    pixels_of: mbt_compat::ordered_map_new(),
+    pixels_of_src: collections::ordered_map_new(),
+    pixels_of: collections::ordered_map_new(),
     live: Option::None,
-    live_images: mbt_compat::ordered_map_new(),
+    live_images: collections::ordered_map_new(),
     shots: [],
     shot_sizes: [],
     shot_drawn: [],
@@ -1487,7 +1487,7 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   prev
 }
 
-let view_blocks_enabled : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+let view_blocks_enabled : signals::Ref[Bool] = signals::ref_new(true)
 
 pub fn set_view_blocks_enabled(on : Bool) -> Unit {
   view_blocks_enabled.v = on
@@ -1502,11 +1502,11 @@ pub enum DamageReport {
   Rects(Array[(Double, Double, Double, Double)])
 }
 
-let in_frame_looks_hook : mbt_compat::Ref[Option[(Scene, Scene, DamageReport, Double, Double, Double, Double, Double, Double) -> Unit]] = mbt_compat::ref_new(Option::None)
-let damage_report_poison : mbt_compat::Ref[Option[DamageReport]] = mbt_compat::ref_new(Option::None)
-let view_block_poison : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let looks_ref_pass : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let underlay_painter_hook : mbt_compat::Ref[Option[(Scene, Double, Double, Double, Double) -> Unit]] = mbt_compat::ref_new(Option::None)
+let in_frame_looks_hook : signals::Ref[Option[(Scene, Scene, DamageReport, Double, Double, Double, Double, Double, Double) -> Unit]] = signals::ref_new(Option::None)
+let damage_report_poison : signals::Ref[Option[DamageReport]] = signals::ref_new(Option::None)
+let view_block_poison : signals::Ref[Bool] = signals::ref_new(false)
+let looks_ref_pass : signals::Ref[Bool] = signals::ref_new(false)
+let underlay_painter_hook : signals::Ref[Option[(Scene, Double, Double, Double, Double) -> Unit]] = signals::ref_new(Option::None)
 
 pub fn set_in_frame_looks_hook(f : Option[(Scene, Scene, DamageReport, Double, Double, Double, Double, Double, Double) -> Unit]) -> Unit {
   in_frame_looks_hook.v = f
@@ -1538,7 +1538,7 @@ fn same_focus(a : Option[view::NodeId], b : Option[view::NodeId]) -> Bool {
   }
 }
 
-let pending_focus_field : mbt_compat::Ref[Option[EditorState]] = mbt_compat::ref_new(Option::None)
+let pending_focus_field : signals::Ref[Option[EditorState]] = signals::ref_new(Option::None)
 
 fn clear_pending_focus_field(st : EditorState) -> Unit {
   match pending_focus_field.v {
@@ -1683,12 +1683,12 @@ pub fn tester_capture_halts(f : () -> Unit) -> Array[String] {
   caught
 }
 
-let last_damage_report : mbt_compat::Ref[DamageReport] = mbt_compat::ref_new(DamageReport::Full)
-let prev_damage_ninst : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
-let prev_damage_inst : mbt_compat::Ref[FixedArray[Double]] = mbt_compat::ref_new(FixedArray::make(1, 0.0))
-let prev_damage_light : mbt_compat::Ref[Double] = mbt_compat::ref_new(-999.0)
-let prev_damage_atlas : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
-let prev_damage_bg : mbt_compat::Ref[Int64] = mbt_compat::ref_new(-1L)
+let last_damage_report : signals::Ref[DamageReport] = signals::ref_new(DamageReport::Full)
+let prev_damage_ninst : signals::Ref[Int] = signals::ref_new(-1)
+let prev_damage_inst : signals::Ref[FixedArray[Double]] = signals::ref_new(FixedArray::make(1, 0.0))
+let prev_damage_light : signals::Ref[Double] = signals::ref_new(-999.0)
+let prev_damage_atlas : signals::Ref[Int] = signals::ref_new(-1)
+let prev_damage_bg : signals::Ref[Int64] = signals::ref_new(-1L)
 
 fn rects_cover_bbox(rects : Array[(Double, Double, Double, Double)], bx0 : Double, by0 : Double, bx1 : Double, by1 : Double) -> Bool {
   if bx1 <= bx0 || by1 <= by0 {
@@ -1916,7 +1916,7 @@ pub fn EditorState::display_text(self : EditorState) -> String {
 let host_drop_channel : String = "mbui.drop"
 
 pub fn drop_host_pick(pick : Int, x~ : Double = 0.0, y~ : Double = 0.0, wid~ : Int = 0) -> Bool {
-  let res = mbt_compat::ref_new(false)
+  let res = signals::ref_new(false)
   let run_drop = fn() {
     match tree_paths_at(g(), x, y, [], pick) {
       TreeDropped::Took => res.v = true

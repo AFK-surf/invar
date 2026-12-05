@@ -14,7 +14,7 @@
 // immediately before invocation so an earlier handler unmounting or disabling a later node never
 // dispatches to a stale target.
 
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -38,10 +38,10 @@ struct KeyUpCand {
   slot : KeyUpNodeSlot
 }
 
-let key_up_by_tree : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, KeyUpNodeSlot]] = mbt_compat::OrderedMap::new()
-let key_down_target_by_tree : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[Int, view::NodeId]] = mbt_compat::OrderedMap::new()
-let window_key_up_by_win : mbt_compat::OrderedMap[Int, Array[WindowKeyUpSlot]] = mbt_compat::OrderedMap::new()
-let window_key_up_id_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let key_up_by_tree : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, KeyUpNodeSlot]] = collections::OrderedMap::new()
+let key_down_target_by_tree : collections::OrderedMap[Int, collections::OrderedMap[Int, view::NodeId]] = collections::OrderedMap::new()
+let window_key_up_by_win : collections::OrderedMap[Int, Array[WindowKeyUpSlot]] = collections::OrderedMap::new()
+let window_key_up_id_seq : signals::Ref[Int] = signals::ref_new(0)
 
 /// Attach a key-up handler to `v` (returning `v` for fluent chaining).
 ///
@@ -67,7 +67,7 @@ pub fn on_key_up(v : view::View, f : (view::Key) -> Bool) -> view::View {
       }
     }
     None => {
-      let fresh : mbt_compat::OrderedMap[view::NodeId, KeyUpNodeSlot] = mbt_compat::OrderedMap::new()
+      let fresh : collections::OrderedMap[view::NodeId, KeyUpNodeSlot] = collections::OrderedMap::new()
       key_up_by_tree.set(tid, fresh)
       fresh
     }
@@ -217,7 +217,7 @@ fn record_down_slot(tid : Int, code : Int, nid : view::NodeId) -> Unit {
   let map = match key_down_target_by_tree.get(tid) {
     Some(existing) => existing
     None => {
-      let fresh : mbt_compat::OrderedMap[Int, view::NodeId] = mbt_compat::OrderedMap::new()
+      let fresh : collections::OrderedMap[Int, view::NodeId] = collections::OrderedMap::new()
       key_down_target_by_tree.set(tid, fresh)
       fresh
     }

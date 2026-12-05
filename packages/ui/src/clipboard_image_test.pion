@@ -1,7 +1,8 @@
 // Vector pictures (SVG) copied to the clipboard are rasterized to PNG so native clipboards accept them.
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "signals"
 import "pixels"
 
 ///|
@@ -17,7 +18,7 @@ fn clip_test_ascii(s : String) -> Bytes {
   for i in 0..<s.length() {
     out.push(s[i].to_int().to_byte())
   }
-  mbt_compat::bytes_from_array(out)
+  collections::bytes_from_array(out)
 }
 
 ///|
@@ -38,7 +39,7 @@ fn clip_test_px_eq(rgba : FixedArray[Byte], off : Int, r : Int, g : Int, b : Int
 
 ///|
 test "clipboard_set_image rasterizes opaque SVG via VecParsedPremul, reuses parsed cache, and outputs valid PNG" {
-  let parse_calls : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let parse_calls : signals::Ref[Int] = signals::ref_new(0)
   let draw_px : Array[Int] = []
   set_vector_pictures_parsed(fn(data) {
     ignore(data)
@@ -168,10 +169,10 @@ test "clipboard_set_image preserves alpha for translucent SVG, rejects unrasteri
   clip_test_check(!clipboard_set_image(svg), "zero-width raster returns false")
   clip_test_check(got.length() == 1, "clipboard untouched on invalid dims")
   // Empty bytes return false.
-  clip_test_check(!clipboard_set_image(mbt_compat::bytes_from_array([])), "empty bytes returns false")
+  clip_test_check(!clipboard_set_image(collections::bytes_from_array([])), "empty bytes returns false")
   clip_test_check(got.length() == 1, "clipboard untouched on empty bytes")
   // Raster bytes (JPEG) pass through unchanged.
-  let jpg = mbt_compat::bytes_from_array([
+  let jpg = collections::bytes_from_array([
     0xFF.to_byte(), 0xD8.to_byte(), 0xFF.to_byte(), 0xE0.to_byte(),
     0x66.to_byte(), 0x61.to_byte(), 0x6B.to_byte(), 0x65.to_byte(),
   ])

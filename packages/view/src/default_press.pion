@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "signals"
 
 // The default button (AppKit's: the button whose key equivalent is Return; HTML's implicit submission): a node said
 // to be pressed by Enter that nothing with the focus takes (View::default_press). Enter goes first to what has the
@@ -57,7 +58,7 @@ pub fn Tree::default_of(self : Tree, from : Option[NodeId]) -> Option[NodeId] {
   }
   let found : Array[Int] = []
   self.topmost_from(top, fn(n) { n.input.default_press }, found)
-  let taking = mbt_compat::arr_filter(found, fn(i) { self.nodes[i].input.on_press is Some(_) && !self.pressless_at(i) })
+  let taking = collections::arr_filter(found, fn(i) { self.nodes[i].input.on_press is Some(_) && !self.pressless_at(i) })
   match taking {
     __mbt_ap_2 if (__mbt_ap_2).length() == 1 && (match __mbt_ap_2[0] { one => true, _ => false }) => match __mbt_ap_2[0] { one => Some(NodeId::{ at: one, gen: self.nodes[one].gen }), _ => panic("unreachable") }
     _ => Option::None
@@ -69,7 +70,7 @@ pub fn Tree::default_of(self : Tree, from : Option[NodeId]) -> Option[NodeId] {
 /// default it presses (Tree::default_of), as one event of that moment, its press run as a press on it is (what it
 /// opens or shuts held where it is). Whether one was pressed.
 pub fn Tree::press_default_at(self : Tree, at : Double, from~ : Option[NodeId]) -> Bool {
-  let pressed = mbt_compat::ref_new(false)
+  let pressed = signals::ref_new(false)
   self.event(at, fn() {
     // (what it says as of then: its bindings marked worked out first, Tree::pull)
     self.pull()

@@ -1,5 +1,5 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What a frame does again, by what it read. A frame's work, from taking what came from outside
@@ -81,7 +81,7 @@ fn told_moment() -> (Double, String) {
 fn watch_told_moment() -> Unit {
   told_sets.v = signals::sets_said()
   let m = told_moment()
-  if !mbt_compat::arr_iter(frame_told_moments).any(fn(x) { x.0 == m.0 }) {
+  if !collections::arr_iter(frame_told_moments).any(fn(x) { x.0 == m.0 }) {
     frame_told_moments.push(m)
   }
 }
@@ -679,7 +679,7 @@ fn list_looks(c : Ctx) -> Unit {
       while j > 0 && ride_spans[j - 1] > h.at {
         j = j - 1
       }
-      mbt_compat::arr_insert(ride_spans, j, h.at)
+      collections::arr_insert(ride_spans, j, h.at)
     }
     match tree.glide_end_of(tree.scroll_off_by(h.id)) {
       Some(end) if c.clock < end => {
@@ -844,7 +844,7 @@ struct LooksTold {
 /// whole unless it told the same as the one before (said again each frame) and drew the same (looks_left).
 fn looks_told(after : Array[Int], told : Array[Int]) -> Unit {
   looks_tells.before = looks_tells.now
-  looks_tells.now = mbt_compat::arr_concat(after, told)
+  looks_tells.now = collections::arr_concat(after, told)
 }
 
 ///|

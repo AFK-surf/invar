@@ -1,6 +1,7 @@
 import "flex"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "paint"
 import "signals"
 import "view"
@@ -94,12 +95,12 @@ pub struct ListState {
   priv mut stint : Int
   priv mut layer : Int
   priv mut causes : Option[RowCauses]
-  priv sizes : mbt_compat::OrderedMap[String, RowSizing]
+  priv sizes : collections::OrderedMap[String, RowSizing]
   priv mut sizes_end : Double
   priv mut from_end : Bool
   priv mut put_at : Double
-  priv shown_h : mbt_compat::OrderedMap[String, Double]
-  priv shown_lead : mbt_compat::OrderedMap[String, Double]
+  priv shown_h : collections::OrderedMap[String, Double]
+  priv shown_lead : collections::OrderedMap[String, Double]
   priv sizes_mover : Mover
 }
 
@@ -220,14 +221,14 @@ pub struct Ctx {
   mut next_hit_ends : Array[Int]
   mut hit_marks : Array[Int]
   mut next_hit_marks : Array[Int]
-  built_ids : mbt_compat::OrderedMap[Int, Int]
-  marks_ahead : mbt_compat::OrderedMap[Int, Int]
-  focus_ahead : mbt_compat::OrderedMap[Int, Focusable]
-  mut points : mbt_compat::OrderedMap[Int, Bool]
-  mut passes : mbt_compat::OrderedMap[Int, Bool]
-  mut next_passes : mbt_compat::OrderedMap[Int, Bool]
+  built_ids : collections::OrderedMap[Int, Int]
+  marks_ahead : collections::OrderedMap[Int, Int]
+  focus_ahead : collections::OrderedMap[Int, Focusable]
+  mut points : collections::OrderedMap[Int, Bool]
+  mut passes : collections::OrderedMap[Int, Bool]
+  mut next_passes : collections::OrderedMap[Int, Bool]
   mut passing : Int
-  mut next_points : mbt_compat::OrderedMap[Int, Bool]
+  mut next_points : collections::OrderedMap[Int, Bool]
   mut next_point_hits : Array[Int]
   mut scroll_ids : Array[Int]
   mut scroll_rects : Array[Double]
@@ -288,10 +289,10 @@ pub struct Ctx {
   mut menu_sig : String
   mut edit_can_told : Int
   mut handle_dy : Double
-  lists : mbt_compat::OrderedMap[Int, ListState]
-  editors : mbt_compat::OrderedMap[Int, EditorState]
+  lists : collections::OrderedMap[Int, ListState]
+  editors : collections::OrderedMap[Int, EditorState]
   dev : DeviceState
-  springs : mbt_compat::OrderedMap[Int, SpringPath]
+  springs : collections::OrderedMap[Int, SpringPath]
   mut movers : Array[MoverEntry]
   mut cycling : Bool
   mut cycles : Array[(Double, String)]
@@ -304,31 +305,31 @@ pub struct Ctx {
   mut read_back_moved : Bool
   mut read_back_key : String
   mut read_back_whole : Bool
-  laid_reads : mbt_compat::OrderedMap[Int, (Option[(Double, Double, Double, Double)], String)]
-  size_reads : mbt_compat::OrderedMap[Int, (Option[(Double, Double)], String)]
-  place_reads : mbt_compat::OrderedMap[Int, (String, Option[(Int, Double, Double)])]
+  laid_reads : collections::OrderedMap[Int, (Option[(Double, Double, Double, Double)], String)]
+  size_reads : collections::OrderedMap[Int, (Option[(Double, Double)], String)]
+  place_reads : collections::OrderedMap[Int, (String, Option[(Int, Double, Double)])]
   mut info_reads : Array[(String, () -> Bool)]
-  row_reads : mbt_compat::OrderedMap[(Int, Int), (String, Option[Double])]
-  words_reads : mbt_compat::OrderedMap[String, Bool]
-  words_shape_reads : mbt_compat::OrderedMap[String, Bool]
-  left_ids : mbt_compat::OrderedMap[Int, Bool]
-  left_reads : mbt_compat::OrderedMap[Int, (Bool, String)]
-  cut_ids : mbt_compat::OrderedMap[Int, Bool]
-  laid_watch : mbt_compat::OrderedMap[Int, Int]
-  tallest_h : mbt_compat::OrderedMap[Int, Double]
+  row_reads : collections::OrderedMap[(Int, Int), (String, Option[Double])]
+  words_reads : collections::OrderedMap[String, Bool]
+  words_shape_reads : collections::OrderedMap[String, Bool]
+  left_ids : collections::OrderedMap[Int, Bool]
+  left_reads : collections::OrderedMap[Int, (Bool, String)]
+  cut_ids : collections::OrderedMap[Int, Bool]
+  laid_watch : collections::OrderedMap[Int, Int]
+  tallest_h : collections::OrderedMap[Int, Double]
   mut tallest_new : Bool
-  laid_rects : mbt_compat::OrderedMap[Int, (Double, Double, Double, Double)]
-  shown_watch : mbt_compat::OrderedMap[Int, (Int, String)]
-  shown_spans : mbt_compat::OrderedMap[Int, (Double, Double)]
+  laid_rects : collections::OrderedMap[Int, (Double, Double, Double, Double)]
+  shown_watch : collections::OrderedMap[Int, (Int, String)]
+  shown_spans : collections::OrderedMap[Int, (Double, Double)]
   mut nav_rest : Double
   mut clear : (Double, Double, Double)
   host_rec : HostRec
-  covers : mbt_compat::OrderedMap[Int, CoverState]
+  covers : collections::OrderedMap[Int, CoverState]
   mut cover_asks : Array[CoverAsk]
   mut owner : Int
   mut stint : Int
-  owned : mbt_compat::OrderedMap[Int, Array[Int]]
-  owned_releases : mbt_compat::OrderedMap[Int, OwnedReleases]
+  owned : collections::OrderedMap[Int, Array[Int]]
+  owned_releases : collections::OrderedMap[Int, OwnedReleases]
   mut back : Option[(Int, Double, Double, Double, Double) -> Unit]
   mut back_node : Int
   mut back_edge : Double
@@ -341,11 +342,11 @@ pub struct Ctx {
   mut back_island_next : Option[view::NodeId]
   mut back_chain : BackList
   mut back_chain_next : BackList
-  layer_gen : mbt_compat::OrderedMap[Int, Int]
+  layer_gen : collections::OrderedMap[Int, Int]
   mut layer_hook : Option[(Dismiss) -> Unit]
-  layer_on_dismiss : mbt_compat::OrderedMap[Int, (Int, (Dismiss) -> Unit)]
-  layer_retired : mbt_compat::OrderedMap[Int, Int]
-  layers_gone : mbt_compat::OrderedSet[Int]
+  layer_on_dismiss : collections::OrderedMap[Int, (Int, (Dismiss) -> Unit)]
+  layer_retired : collections::OrderedMap[Int, Int]
+  layers_gone : collections::OrderedSet[Int]
   mut back_held : Option[BackHeld]
   mut back_off : Bool
   mut forward_held : Option[BackHeld]
@@ -360,15 +361,15 @@ pub struct Ctx {
   mut inners : Array[Int]
   mut inners_or : Array[Int]
   mut move_runs : Array[MoveRun]
-  mut shown_now : mbt_compat::OrderedMap[String, MoveShown]
-  mut shown_last : mbt_compat::OrderedMap[String, MoveShown]
-  move_seen : mbt_compat::OrderedMap[String, Int]
+  mut shown_now : collections::OrderedMap[String, MoveShown]
+  mut shown_last : collections::OrderedMap[String, MoveShown]
+  move_seen : collections::OrderedMap[String, Int]
   mut arounds : Array[Int]
   mut inner_faults : Array[String]
   mut corner_ladder : Array[Double]
   mut corner_fit : Option[paint::CornerFit]
-  lit_asked : mbt_compat::OrderedSet[Int]
-  hand_chooses : mbt_compat::OrderedSet[Int]
+  lit_asked : collections::OrderedSet[Int]
+  hand_chooses : collections::OrderedSet[Int]
   mut hand_was : (Double, Double)
   mut hand_moved : Bool
   mut lit_apart : Double
@@ -388,24 +389,24 @@ pub struct Ctx {
   mut focus_before : Int
   mut focusables : Array[Focusable]
   mut last_focusables : Array[Focusable]
-  groups : mbt_compat::OrderedMap[Int, Group]
+  groups : collections::OrderedMap[Int, Group]
   mut group_cur : Int
   mut layers : Array[Layer]
   mut last_layers : Array[Layer]
   mut built_count : Int
-  last_stacks : mbt_compat::OrderedMap[Int, Int]
+  last_stacks : collections::OrderedMap[Int, Int]
   mut layers_opened : Array[Int]
   mut tells : Array[(Int, () -> Unit)]
   mut told : Array[(Int, () -> Unit)]
-  shots : mbt_compat::OrderedMap[Int, Shot]
+  shots : collections::OrderedMap[Int, Shot]
   mut shot_scale : Double
   mut layer_cur : Int
   mut stack_cur : Int
   mut keys_layer : Int
-  dismissals : mbt_compat::OrderedMap[Int, Dismiss]
-  layer_return : mbt_compat::OrderedMap[Int, Int]
-  editor_layer : mbt_compat::OrderedMap[Int, Int]
-  focus_island : mbt_compat::OrderedMap[Int, view::NodeId]
+  dismissals : collections::OrderedMap[Int, Dismiss]
+  layer_return : collections::OrderedMap[Int, Int]
+  editor_layer : collections::OrderedMap[Int, Int]
+  focus_island : collections::OrderedMap[Int, view::NodeId]
   mut focus_returned : Bool
   mut press_down : Option[(Double, Double)]
   mut press_down_tree : Bool
@@ -472,14 +473,14 @@ fn Ctx::new() -> Ctx {
     next_hit_ends: [],
     hit_marks: [],
     next_hit_marks: [],
-    built_ids: mbt_compat::ordered_map_new(),
-    marks_ahead: mbt_compat::ordered_map_new(),
-    focus_ahead: mbt_compat::ordered_map_new(),
-    points: mbt_compat::ordered_map_new(),
-    passes: mbt_compat::ordered_map_new(),
-    next_passes: mbt_compat::ordered_map_new(),
+    built_ids: collections::ordered_map_new(),
+    marks_ahead: collections::ordered_map_new(),
+    focus_ahead: collections::ordered_map_new(),
+    points: collections::ordered_map_new(),
+    passes: collections::ordered_map_new(),
+    next_passes: collections::ordered_map_new(),
     passing: 0,
-    next_points: mbt_compat::ordered_map_new(),
+    next_points: collections::ordered_map_new(),
     next_point_hits: [],
     scroll_ids: [],
     scroll_rects: [],
@@ -540,10 +541,10 @@ fn Ctx::new() -> Ctx {
     menu_sig: "",
     edit_can_told: -1,
     handle_dy: 0.0,
-    lists: mbt_compat::ordered_map_new(),
-    editors: mbt_compat::ordered_map_new(),
+    lists: collections::ordered_map_new(),
+    editors: collections::ordered_map_new(),
     dev: DeviceState::new(),
-    springs: mbt_compat::ordered_map_new(),
+    springs: collections::ordered_map_new(),
     movers: [],
     cycling: false,
     cycles: [],
@@ -556,31 +557,31 @@ fn Ctx::new() -> Ctx {
     read_back_moved: false,
     read_back_key: "",
     read_back_whole: false,
-    laid_reads: mbt_compat::ordered_map_new(),
-    size_reads: mbt_compat::ordered_map_new(),
-    place_reads: mbt_compat::ordered_map_new(),
+    laid_reads: collections::ordered_map_new(),
+    size_reads: collections::ordered_map_new(),
+    place_reads: collections::ordered_map_new(),
     info_reads: [],
-    row_reads: mbt_compat::ordered_map_new_pair(),
-    words_reads: mbt_compat::ordered_map_new(),
-    words_shape_reads: mbt_compat::ordered_map_new(),
-    left_ids: mbt_compat::ordered_map_new(),
-    left_reads: mbt_compat::ordered_map_new(),
-    cut_ids: mbt_compat::ordered_map_new(),
-    laid_watch: mbt_compat::ordered_map_new(),
-    tallest_h: mbt_compat::ordered_map_new(),
+    row_reads: collections::ordered_map_new_pair(),
+    words_reads: collections::ordered_map_new(),
+    words_shape_reads: collections::ordered_map_new(),
+    left_ids: collections::ordered_map_new(),
+    left_reads: collections::ordered_map_new(),
+    cut_ids: collections::ordered_map_new(),
+    laid_watch: collections::ordered_map_new(),
+    tallest_h: collections::ordered_map_new(),
     tallest_new: false,
-    laid_rects: mbt_compat::ordered_map_new(),
-    shown_watch: mbt_compat::ordered_map_new(),
-    shown_spans: mbt_compat::ordered_map_new(),
+    laid_rects: collections::ordered_map_new(),
+    shown_watch: collections::ordered_map_new(),
+    shown_spans: collections::ordered_map_new(),
     nav_rest: -1.0,
     clear: (0.961, 0.961, 0.969),
     host_rec: HostRec::new(),
-    covers: mbt_compat::ordered_map_new(),
+    covers: collections::ordered_map_new(),
     cover_asks: [],
     owner: 0,
     stint: 0,
-    owned: mbt_compat::ordered_map_new(),
-    owned_releases: mbt_compat::ordered_map_new(),
+    owned: collections::ordered_map_new(),
+    owned_releases: collections::ordered_map_new(),
     back: Option::None,
     back_node: -1,
     back_edge: 20.0,
@@ -591,11 +592,11 @@ fn Ctx::new() -> Ctx {
     back_island_next: Option::None,
     back_chain: .Unsaid,
     back_chain_next: .Unsaid,
-    layer_gen: mbt_compat::ordered_map_new(),
+    layer_gen: collections::ordered_map_new(),
     layer_hook: Option::None,
-    layer_on_dismiss: mbt_compat::ordered_map_new(),
-    layer_retired: mbt_compat::ordered_map_new(),
-    layers_gone: mbt_compat::ordered_set_from_array([]),
+    layer_on_dismiss: collections::ordered_map_new(),
+    layer_retired: collections::ordered_map_new(),
+    layers_gone: collections::ordered_set_from_array([]),
     back_held: Option::None,
     back_off: false,
     forward_held: Option::None,
@@ -612,14 +613,14 @@ fn Ctx::new() -> Ctx {
     inners: [],
     inners_or: [],
     move_runs: [],
-    shown_now: mbt_compat::ordered_map_new(),
-    shown_last: mbt_compat::ordered_map_new(),
-    move_seen: mbt_compat::ordered_map_new(),
+    shown_now: collections::ordered_map_new(),
+    shown_last: collections::ordered_map_new(),
+    move_seen: collections::ordered_map_new(),
     arounds: [],
     corner_ladder: [],
     corner_fit: Option::None,
-    lit_asked: mbt_compat::ordered_set_from_array([]),
-    hand_chooses: mbt_compat::ordered_set_from_array([]),
+    lit_asked: collections::ordered_set_from_array([]),
+    hand_chooses: collections::ordered_set_from_array([]),
     hand_was: (-1.0, -1.0),
     hand_moved: false,
     lit_apart: 0.0,
@@ -640,24 +641,24 @@ fn Ctx::new() -> Ctx {
     focus_before: 0,
     focusables: [],
     last_focusables: [],
-    groups: mbt_compat::ordered_map_new(),
+    groups: collections::ordered_map_new(),
     group_cur: 0,
     layers: [],
     last_layers: [],
     built_count: 0,
-    last_stacks: mbt_compat::ordered_map_new(),
+    last_stacks: collections::ordered_map_new(),
     layers_opened: [],
     tells: [],
     told: [],
-    shots: mbt_compat::ordered_map_new(),
+    shots: collections::ordered_map_new(),
     shot_scale: 0.0,
     layer_cur: 0,
     stack_cur: -1,
     keys_layer: 0,
-    dismissals: mbt_compat::ordered_map_new(),
-    layer_return: mbt_compat::ordered_map_new(),
-    editor_layer: mbt_compat::ordered_map_new(),
-    focus_island: mbt_compat::ordered_map_new(),
+    dismissals: collections::ordered_map_new(),
+    layer_return: collections::ordered_map_new(),
+    editor_layer: collections::ordered_map_new(),
+    focus_island: collections::ordered_map_new(),
     focus_returned: false,
     press_down: Option::None,
     press_down_tree: false,
@@ -739,7 +740,7 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   self.double_clicked = []
   self.press_chain = []
   self.lists.clear()
-  { let __mbt_mit_711 = mbt_compat::ordered_map_iter_lazy(self.editors); while true { match (__mbt_mit_711.next)() { Some((id, st)) => {
+  { let __mbt_mit_711 = collections::ordered_map_iter_lazy(self.editors); while true { match (__mbt_mit_711.next)() { Some((id, st)) => {
     editor_gone(st, id)
   }, None => break } } }
   self.editors.clear()
@@ -857,11 +858,11 @@ pub fn Ctx::id(self : Ctx, key : String) -> Int {
 /// `key`'s stable_hash as an id's: the same string as one asked before (a literal key, the same each frame: a motion's
 /// name, a part's) found by itself in a small table and not hashed again; another hashed and put there.
 fn key_hash(key : String) -> Int {
-  let n = mbt_compat::utf16_len(key)
+  let n = utf16::len(key)
   if n == 0 {
     return stable_hash(key).to_int()
   }
-  let at = (n * 31 + mbt_compat::utf16_code_unit_at(key, 0).to_int() * 7 + mbt_compat::utf16_code_unit_at(key, n - 1).to_int()) & (key_hashes_n - 1)
+  let at = (n * 31 + utf16::code_unit_at(key, 0).to_int() * 7 + utf16::code_unit_at(key, n - 1).to_int()) & (key_hashes_n - 1)
   if physical_equal(key_hashes_of[at], key) {
     return key_hashes[at]
   }
@@ -889,7 +890,7 @@ pub fn Ctx::scope_(self : Ctx, key : Int, body : () -> Unit) -> Unit {
   self.id_stack.push(self.id_seed)
   self.id_seed = mix(self.id_seed, key + 1)
   body()
-  self.id_seed = mbt_compat::opt_unwrap(self.id_stack.pop())
+  self.id_seed = collections::opt_unwrap(self.id_stack.pop())
 }
 
 // ---------------------------------------------------------------------------
@@ -2182,7 +2183,7 @@ pub fn Ctx::pointer_velocity(self : Ctx) -> (Double, Double) {
 /// Those from `from` on alone; what is only pointed at, what passes the pointer on, each one's marks (parallel to `ids`)
 /// and the bars, as `points`, `passes`, `marks` and `bars` say (the targets given out last, by default: those `ids`
 /// are, where they are the frame's).
-fn hit_at(ids : Array[Int], rects : Array[Double], clips : Array[Double], x : Double, y : Double, pressed? : Bool, from? : Int, points? : mbt_compat::OrderedMap[Int, Bool], passes? : mbt_compat::OrderedMap[Int, Bool], marks? : Array[Int], bars? : Array[BarAt]) -> Int {
+fn hit_at(ids : Array[Int], rects : Array[Double], clips : Array[Double], x : Double, y : Double, pressed? : Bool, from? : Int, points? : collections::OrderedMap[Int, Bool], passes? : collections::OrderedMap[Int, Bool], marks? : Array[Int], bars? : Array[BarAt]) -> Int {
   let pressed = pressed.unwrap_or(false)
   let from = from.unwrap_or(0)
   let points = match points { Some(v) => v, None => g().points }
@@ -2221,7 +2222,7 @@ fn hit_at(ids : Array[Int], rects : Array[Double], clips : Array[Double], x : Do
       x < rects[r + 2] &&
       y >= rects[r + 1] &&
       y < rects[r + 3] &&
-      mbt_compat::arr_iter(bars).any(fn(b) { b.thumb == ids[j] }) &&
+      collections::arr_iter(bars).any(fn(b) { b.thumb == ids[j] }) &&
       in_round_clip(clips, j, x, y) &&
       (!hits || old_hit_open(j)) {
         return j
@@ -2288,7 +2289,7 @@ pub fn finger_target() -> Double {
 /// over it reached . By a finger and a pointer alike (the
 /// user, 2026-10-26: drawn small with a keyboard and mouse, a press's room is not), so what lights under the pointer is
 /// what a click there presses. What is only pointed at is never reached for.
-fn press_reach(ids : Array[Int], rects : Array[Double], clips : Array[Double], top : Int, x : Double, y : Double, passes? : mbt_compat::OrderedMap[Int, Bool]) -> Int {
+fn press_reach(ids : Array[Int], rects : Array[Double], clips : Array[Double], top : Int, x : Double, y : Double, passes? : collections::OrderedMap[Int, Bool]) -> Int {
   let passes = match passes { Some(v) => v, None => g().passes }
 
   if top >= 0 && captures.contains(ids[top]) {

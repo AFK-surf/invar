@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // A hold handed through: a node (a cover over what is shown and not in use) whose press is its own (a tap, a drag),
@@ -88,7 +88,7 @@ fn Tree::through_found(self : Tree, id : NodeId, x : Double, y : Double, t : Dou
 fn Tree::target_under(self : Tree, id : NodeId, x : Double, y : Double) -> (Target, Option[Int]) {
   let at = self.logic_said()
   let found : Array[Target] = []
-  let past = mbt_compat::ref_new(false)
+  let past = signals::ref_new(false)
   self.each_drawn_scaled(fn(c, cx, cy, _, s) {
     if past.v || self.holds(id, c.id) {
       past.v = true
@@ -209,7 +209,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
       let said = n.drag_said
       // (the finger's own events from where it went down, by their own times, as the one that held it first counted
       // them: how fast it goes as it is handed on, the move that handed it counted as it is told)
-      let down_speed = match mbt_compat::ordered_map_get_mapkey(self.held_tracks, th.finger) {
+      let down_speed = match collections::ordered_map_get_mapkey(self.held_tracks, th.finger) {
         Some((tx, ty)) => DragSpeed::{ across: Some(tx.said_at(now)), down: Some(ty.said_at(now)) }
         Option::None => self.tracked(th.finger, true, [], th.down_at, dx, dy)
       }
@@ -233,7 +233,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
       // (moved: the move that handed it its, from where it went down, while it holds it still)
       if why is Handed::Moved(_, _) && self.held == Some(u) && bound_still(self.nodes[u.at], u, said) {
         // (the move that handed it on counted once already, as the one holding it was told it: its speed as of then)
-        let moved_speed = match mbt_compat::ordered_map_get_mapkey(self.held_tracks, th.finger) {
+        let moved_speed = match collections::ordered_map_get_mapkey(self.held_tracks, th.finger) {
           Some((tx, ty)) => DragSpeed::{ across: Some(tx.said_at(now)), down: Some(ty.said_at(now)) }
           Option::None => drag_still
         }

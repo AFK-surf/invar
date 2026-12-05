@@ -1,6 +1,8 @@
 import "halt"
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "signals"
 import "view"
 
 // The windows of one run (window_kept.pion's head): which is in place, what each of the others keeps meanwhile, what
@@ -71,7 +73,7 @@ pub fn window_kept(take : () -> (() -> Unit), fresh : () -> Unit) -> Unit {
   }
   let k = WindowKept::{ take: take, fresh: fresh }
   windows_kept.push(k)
-  { let __mbt_mit_71 = mbt_compat::ordered_map_iter_lazy(window_slots); while true { match (__mbt_mit_71.next)() { Some((_, slot)) => {
+  { let __mbt_mit_71 = collections::ordered_map_iter_lazy(window_slots); while true { match (__mbt_mit_71.next)() { Some((_, slot)) => {
     slot.push(fresh)
   }, None => break } } }
 }
@@ -94,8 +96,8 @@ pub fn when_window_closed(f : (Int) -> Unit) -> Unit {
 ///|
 /// The windows open beside the first, by their ids, oldest first, and what each shows.
 pub fn windows_open_here() -> Array[(Int, String)] {
-  let out = mbt_compat::ordered_map_iter_lazy(windows_beside).collect()
-  mbt_compat::arr_sort_by_key(out, fn(w) { w.0 })
+  let out = collections::ordered_map_iter_lazy(windows_beside).collect()
+  collections::arr_sort_by_key(out, fn(w) { w.0 })
   out
 }
 
@@ -179,33 +181,33 @@ pub fn WindowSpec::new(what? : String, role? : String, title? : String, w? : Dou
 /// As the host is told it (@hostapi.window_open_id): a JSON object of what is said, nothing for what is left as the
 /// host has it ("role", "title", "w", "h", "minW", "minH", "inset", "what").
 pub fn WindowSpec::to_json_string(self : WindowSpec) -> String {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if self.role != "" {
-    m.set("role", mbt_compat::MbtJson::string(self.role))
+    m.set("role", codec::Json::string(self.role))
   }
   if self.title != "" {
-    m.set("title", mbt_compat::MbtJson::string(self.title))
+    m.set("title", codec::Json::string(self.title))
   }
   if self.w > 0.0 {
-    m.set("w", mbt_compat::MbtJson::number(self.w))
+    m.set("w", codec::Json::number(self.w))
   }
   if self.h > 0.0 {
-    m.set("h", mbt_compat::MbtJson::number(self.h))
+    m.set("h", codec::Json::number(self.h))
   }
   if self.min_w > 0.0 {
-    m.set("minW", mbt_compat::MbtJson::number(self.min_w))
+    m.set("minW", codec::Json::number(self.min_w))
   }
   if self.min_h > 0.0 {
-    m.set("minH", mbt_compat::MbtJson::number(self.min_h))
+    m.set("minH", codec::Json::number(self.min_h))
   }
   match self.inset {
-    Some(b) => m.set("inset", mbt_compat::MbtJson::boolean(b))
+    Some(b) => m.set("inset", codec::Json::boolean(b))
     Option::None => ()
   }
   if self.what != "" {
-    m.set("what", mbt_compat::MbtJson::string(self.what))
+    m.set("what", codec::Json::string(self.what))
   }
-  mbt_compat::MbtJson::object(m).stringify()
+  codec::Json::object(m).stringify()
 }
 
 ///|
@@ -272,7 +274,7 @@ fn in_tree_window(tree : view::Tree, f : () -> Unit) -> Unit {
     Some(0)
   } else {
     let mut found = None
-    { let __mbt_mit_264 = mbt_compat::ordered_map_iter_lazy(window_trees); while true { match (__mbt_mit_264.next)() { Some((wid, t)) => {
+    { let __mbt_mit_264 = collections::ordered_map_iter_lazy(window_trees); while true { match (__mbt_mit_264.next)() { Some((wid, t)) => {
       if physical_equal(t, tree) {
         found = Some(wid)
       }
@@ -327,7 +329,7 @@ fn window_put_in(wid : Int) -> Bool {
     windows_kept.extend(theirs)
   }
   glyph_moves_seen.v = glyph_moves.v
-  window_slots.set(from, mbt_compat::arr_map(windows_kept, fn(k) { (k.take)() }))
+  window_slots.set(from, collections::arr_map(windows_kept, fn(k) { (k.take)() }))
   window_now.now = wid
   match window_slots.get(wid) {
     Some(put) => {
@@ -434,7 +436,7 @@ fn windows_reset() -> Bool {
 
 ///|
 /// What `r` holds kept apart for each window (window_kept), a window made anew starting with `fresh()`.
-pub fn window_kept_ref[T](r : mbt_compat::Ref[T], fresh : () -> T) -> Unit {
+pub fn window_kept_ref[T](r : signals::Ref[T], fresh : () -> T) -> Unit {
   let k = kept_ref(r, fresh)
   window_kept(k.take, k.fresh)
 }
@@ -468,14 +470,14 @@ pub fn window_kept_array[T](a : Array[T], fresh? : () -> Array[T]) -> Unit {
 
 ///|
 /// What `m` holds kept apart for each window, a window made anew starting with none.
-pub fn window_kept_map[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, V](m : mbt_compat::OrderedMap[K, V]) -> Unit {
+pub fn window_kept_map[K : collections::Hash + Eq + collections::MapKey, V](m : collections::OrderedMap[K, V]) -> Unit {
   let k = kept_map(m)
   window_kept(k.take, k.fresh)
 }
 
 ///|
 /// What `s` holds kept apart for each window, a window made anew starting with none.
-pub fn window_kept_set[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](s : mbt_compat::OrderedSet[K]) -> Unit {
+pub fn window_kept_set[K : collections::Hash + Eq + collections::MapKey](s : collections::OrderedSet[K]) -> Unit {
   let k = kept_set(s)
   window_kept(k.take, k.fresh)
 }

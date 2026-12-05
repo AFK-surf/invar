@@ -1,5 +1,6 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -60,8 +61,8 @@ struct TreeField {
 
 ///|
 fn tree_field_ask_drop(id : view::NodeId) -> Unit {
-  match mbt_compat::arr_search(tree_fields_asked, id) {
-    Option::Some(i) => mbt_compat::arr_remove(tree_fields_asked, i) |> ignore
+  match collections::arr_search(tree_fields_asked, id) {
+    Option::Some(i) => collections::arr_remove(tree_fields_asked, i) |> ignore
     Option::None => ()
   }
 }
@@ -485,7 +486,7 @@ pub fn Field::focused(self : Field) -> Bool {
     }
     Option::None => ()
   }
-  let id = if mbt_compat::opt_map_or(g().editors.get(self.st.built_id), false, fn(e) { physical_equal(e, self.st) }) {
+  let id = if collections::opt_map_or(g().editors.get(self.st.built_id), false, fn(e) { physical_equal(e, self.st) }) {
     self.st.built_id
   } else {
     0
@@ -499,7 +500,7 @@ pub fn Field::parked(self : Field) -> Bool {
   let c = g()
   let id = match self.st.tree_node {
     Some(n) if tree_fields.contains(n) => tree_said_of.get(n).unwrap_or(0)
-    _ if mbt_compat::opt_map_or(c.editors.get(self.st.built_id), false, fn(e) { physical_equal(e, self.st) }) => self.st.built_id
+    _ if collections::opt_map_or(c.editors.get(self.st.built_id), false, fn(e) { physical_equal(e, self.st) }) => self.st.built_id
     _ => 0
   }
   hand.focus_id.get() |> ignore
@@ -528,7 +529,7 @@ pub fn Ctx::focus_field(self : Ctx, field : Field) -> Unit {
       let n = self.nodes[i]
       // (the node by the id it was built at, and that id's editor this Field's still: one built after at the same key
       // with another Field holds that one, not this)
-      if n.kind == kind_editor && n.id == st.built_id && mbt_compat::opt_map_or(self.editors.get(n.id), false, fn(e) { physical_equal(e, st) }) {
+      if n.kind == kind_editor && n.id == st.built_id && collections::opt_map_or(self.editors.get(n.id), false, fn(e) { physical_equal(e, st) }) {
         // (under a modal layer of the tree's over the old view built now, kept for the layer to give back, as
         // Ctx::focus_editor's)
         if !view_focus_kept_for(self, st.built_id) {
@@ -700,7 +701,7 @@ fn tree_field_target_of(id : view::NodeId) -> Option[view::NodeId] {
   match tree_field_menu_areas.get(id) {
     Some((field, enabled)) if signals::untracked(enabled) =>
     match field.st.tree_node {
-      Some(fid) if tree_fields.contains(fid) && mbt_compat::opt_map_or(view_app.v, false, fn(t) { t.can_focus(fid) }) => Some(fid)
+      Some(fid) if tree_fields.contains(fid) && collections::opt_map_or(view_app.v, false, fn(t) { t.can_focus(fid) }) => Some(fid)
       _ => Option::None
     }
     _ => Option::None
@@ -784,8 +785,8 @@ pub fn on_field_menu(v : view::View, f : (Int, Double, Double, Int) -> Unit) -> 
   let seq = field_menu_seq.v
   field_menu_asked.push((seq, f))
   v.owns(fn() {
-    match mbt_compat::arr_search_by(field_menu_asked, fn(e) { e.0 == seq }) {
-      Some(i) => mbt_compat::arr_remove(field_menu_asked, i) |> ignore
+    match collections::arr_search_by(field_menu_asked, fn(e) { e.0 == seq }) {
+      Some(i) => collections::arr_remove(field_menu_asked, i) |> ignore
       None => ()
     }
   })
@@ -830,7 +831,7 @@ pub fn Field::open_menu(self : Field, x : Double, y : Double) -> Unit {
     _ => {
       let id = self.st.built_id
       let c = g()
-      guard id != 0 && mbt_compat::opt_map_or(c.editors.get(id), false, fn(e) { physical_equal(e, self.st) }) else { return }
+      guard id != 0 && collections::opt_map_or(c.editors.get(id), false, fn(e) { physical_equal(e, self.st) }) else { return }
       if c.focus != id {
         c.focus_field(self)
       }
@@ -985,7 +986,7 @@ fn caret_at_end(st : EditorState, t : Double) -> Unit {
   st.blink0 = t
   st.menu = false
   st.sel_handles = false
-  st.caret = mbt_compat::utf16_len(st.text)
+  st.caret = utf16::len(st.text)
   st.anchor = st.caret
   st.upstream = -1
 }
@@ -999,7 +1000,7 @@ fn tree_field_held(id : view::NodeId) -> Unit {
   // (the press still its: the tree's hold on its node, none called off since however it was (the window behind, a
   // second finger, taken over, its node taking no press); else nothing of it kept)
   let still_pressed = match tf.pressed_node {
-    Some(pid) if pid != id => mbt_compat::opt_map_or(tf.view.tree.view_of(pid), false, fn(pv) { pv.pressed() })
+    Some(pid) if pid != id => collections::opt_map_or(tf.view.tree.view_of(pid), false, fn(pv) { pv.pressed() })
     _ => tf.view.pressed()
   }
   guard still_pressed else {
@@ -1157,7 +1158,7 @@ fn tree_field_tapped(id : view::NodeId) -> Unit {
   } else {
     if to_end {
       caret_at_end(st, t)
-      st.handle = mbt_compat::utf16_len(st.text) > 0
+      st.handle = utf16::len(st.text) > 0
     } else {
       st.tap_caret_at(was_focused, x, y, t)
     }
@@ -1319,7 +1320,7 @@ fn tree_fields_pointed(over : Option[view::NodeId]) -> Unit {
     match id {
       Some(n) =>
       match tree_said_of.get(n) {
-        Option::Some(k) if mbt_compat::opt_map_or(sideways.get(k), false, fn(sw) { sw.max > 1.0 }) => tree_field_redraw()
+        Option::Some(k) if collections::opt_map_or(sideways.get(k), false, fn(sw) { sw.max > 1.0 }) => tree_field_redraw()
         _ => ()
       }
       Option::None => ()
@@ -1422,7 +1423,7 @@ fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
       let st = tf.st
       st.ime_let_go_owed()
       st.anchor = 0
-      st.caret = mbt_compat::utf16_len(st.text)
+      st.caret = utf16::len(st.text)
       st.text_input(0, t, 0, 0, view_moment())
       st.bump_app_edit()
       // (what it gave up by them (a paste's limit reached), told it at this input's moment)
@@ -1468,7 +1469,7 @@ fn tree_fields_pasting(now : Double) -> Unit {
   check_here()
   let cur_wid = current_window_id()
   let wids : Array[Int] = []
-  { let __mbt_mit_ws = mbt_compat::ordered_map_iter_lazy(windows_beside); while true { match (__mbt_mit_ws.next)() { Some((wid, _)) => {
+  { let __mbt_mit_ws = collections::ordered_map_iter_lazy(windows_beside); while true { match (__mbt_mit_ws.next)() { Some((wid, _)) => {
     if wid != cur_wid { wids.push(wid) }
   }, None => break } } }
   for wid in wids {
@@ -1634,7 +1635,7 @@ pub fn Tester::drawn_words_found(self : Tester) -> Array[(view::Drawn, Int, Bool
   ignore(self)
   guard view_tree() is Some(tree) else { return [] }
   let c = g()
-  mbt_compat::arr_map(tree
+  collections::arr_map(tree
     .drawn_held(), fn(e) {
       let (d, holder, presses) = e
       let size = match tree_fields.get(d.id) {
@@ -1660,11 +1661,11 @@ pub fn Tester::drawn_words_found(self : Tester) -> Array[(view::Drawn, Int, Bool
 fn placeholder_crossfade(f : view::View, field : Field, by : () -> String, shown : signals::Signal[String]) -> Unit {
   let st = field.st
   // (its fade: from, to, from when, how long, on what curve)
-  let from_v = mbt_compat::ref_new(1.0)
-  let to_v = mbt_compat::ref_new(1.0)
-  let start = mbt_compat::ref_new(-1.0 / 0.0)
-  let ms = mbt_compat::ref_new(0.0)
-  let ease : mbt_compat::Ref[Ease] = mbt_compat::ref_new(Out)
+  let from_v = signals::ref_new(1.0)
+  let to_v = signals::ref_new(1.0)
+  let start = signals::ref_new(-1.0 / 0.0)
+  let ms = signals::ref_new(0.0)
+  let ease : signals::Ref[Ease] = signals::ref_new(Out)
   let value_at = fn(t : Double) {
     if ms.v <= 0.0 || t >= start.v + ms.v {
       to_v.v
@@ -1685,7 +1686,7 @@ fn placeholder_crossfade(f : view::View, field : Field, by : () -> String, shown
     let ends = start.v + ms.v
     value_at(f.drawn_while(fn(t) { t < ends }))
   })
-  let off : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let off : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   f.owns(fn() { (off.v)() }) |> ignore
   f.reacts(by, fn(wanted) {
     (off.v)()

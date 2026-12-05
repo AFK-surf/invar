@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // A pointer-dependent layout can have no fixed point: showing something under
 // the pointer can move it out from under it, and hiding it move it back. Once
@@ -85,18 +85,18 @@ fn Tree::pointer_cycle_seen(self : Tree, passes : Int, seen : Array[PointerStill
     return false
   }
   let now = self.pointer_observations()
-  if passes >= pointer_passes_most || mbt_compat::arr_iter(seen).any(fn(old) { old == now }) {
+  if passes >= pointer_passes_most || collections::arr_iter(seen).any(fn(old) { old == now }) {
     // Only hold the observers that changed in the loop. Other observers must
     // keep working while these wait for their own geometry or inputs to change.
     let within = []
     for i, w in now.within {
-      if mbt_compat::arr_iter(seen).any(fn(old) { mbt_compat::arr_get(old.within, i) != Some(w) }) {
+      if collections::arr_iter(seen).any(fn(old) { collections::arr_get(old.within, i) != Some(w) }) {
         within.push(w)
       }
     }
     let bars = []
     for i, b in now.bars {
-      if mbt_compat::arr_iter(seen).any(fn(old) { mbt_compat::arr_get(old.bars, i) != Some(b) }) {
+      if collections::arr_iter(seen).any(fn(old) { collections::arr_get(old.bars, i) != Some(b) }) {
         bars.push(b)
       }
     }
@@ -148,7 +148,7 @@ fn Tree::pointer_still_holds(self : Tree) -> Bool {
 fn Tree::pointer_within_still(self : Tree, at : Int, gen : Int) -> Bool {
   match self.pointer_still {
     Option::None => false
-    Some(was) => mbt_compat::arr_iter(was.within).any(fn(w) { w.0.at == at && w.0.gen == gen })
+    Some(was) => collections::arr_iter(was.within).any(fn(w) { w.0.at == at && w.0.gen == gen })
   }
 }
 
@@ -156,7 +156,7 @@ fn Tree::pointer_within_still(self : Tree, at : Int, gen : Int) -> Bool {
 fn Tree::pointer_bar_still(self : Tree, at : Int, gen : Int) -> Bool {
   match self.pointer_still {
     Option::None => false
-    Some(was) => mbt_compat::arr_iter(was.bars).any(fn(b) { b.0.at == at && b.0.gen == gen })
+    Some(was) => collections::arr_iter(was.bars).any(fn(b) { b.0.at == at && b.0.gen == gen })
   }
 }
 

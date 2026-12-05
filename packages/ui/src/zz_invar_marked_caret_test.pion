@@ -1,6 +1,7 @@
 // Regression tests for IME marked-text selected-range caret, candidate rect, and scroll tracking.
 
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "view"
 
 fn marked_field_tester(f : Field, w : Double, max_lines~ : Int = 1) -> Tester {
@@ -16,7 +17,7 @@ fn marked_field_tester(f : Field, w : Double, max_lines~ : Int = 1) -> Tester {
 }
 
 fn caret_snapshot(t : Tester, f : Field) -> (Array[(Double, Double, Double, Double, Int64)], (Double, Double, Double, Double)) {
-  let drawn = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.4 == f.st.caret_color })
+  let drawn = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == f.st.caret_color })
   (drawn, t.ime_rect())
 }
 
@@ -74,7 +75,7 @@ test "marked caret: narrow field scrolls to the IME caret when only the marked s
     let f = Field::new()
     let t = marked_field_tester(f, 30.0, max_lines=lines)
     let marked = "leisi leisi leisi leisi"
-    on_text(1, marked, 0, mbt_compat::utf16_len(marked))
+    on_text(1, marked, 0, utf16::len(marked))
     t.draw()
     debug_assert(
       f.st.scroll_x > 0.0 || f.st.scroll > 0.0,
@@ -95,7 +96,7 @@ test "marked caret: clamps negative/overflow ranges and respects UTF-16 length f
   let t = marked_field_tester(f, 200.0)
   // Surrogate pair U+1F600 has 4 UTF-8 bytes but 2 UTF-16 code units.
   let emoji_clause = "\u{1F600}ab"
-  let u16_len = mbt_compat::utf16_len(emoji_clause)
+  let u16_len = utf16::len(emoji_clause)
   debug_assert(u16_len == 4, "expected UTF-16 len 4, got \{u16_len}")
 
   on_text(1, emoji_clause, -5, 99)

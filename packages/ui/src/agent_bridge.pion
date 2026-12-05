@@ -1,5 +1,7 @@
 import "causal"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 import "view"
 
 // Runtime Agent Bridge protocol built natively on `@view.Tree`.
@@ -230,7 +232,7 @@ fn agent_confirm_of(tree : view::Tree, id : view::NodeId) -> Option[String] {
     Option::None => ()
   }
   let mut best : Option[(view::NodeId, String)] = Option::None
-  { let __mbt_mit_234 = mbt_compat::ordered_map_iter_lazy(agent_confirms); while true { match (__mbt_mit_234.next)() { Some((cid, reason)) => {
+  { let __mbt_mit_234 = collections::ordered_map_iter_lazy(agent_confirms); while true { match (__mbt_mit_234.next)() { Some((cid, reason)) => {
     if tree.holds(cid, id) {
       match best {
         Option::None => best = Some((cid, reason))
@@ -247,7 +249,7 @@ fn agent_confirm_of(tree : view::Tree, id : view::NodeId) -> Option[String] {
 ///|
 fn agent_ascii_lower(s : String) -> String {
   let sb = StringBuilder()
-  { let __mbt_s_251 = s; let __mbt_sn_251 = __mbt_s_251.length(); let mut __mbt_sp_251 = 0; while __mbt_sp_251 < __mbt_sn_251 { let (__mbt_ch_251, __mbt_spn_251) = mbt_compat::str_cursor_step(__mbt_s_251, __mbt_sp_251); __mbt_sp_251 = __mbt_spn_251; let ch = __mbt_ch_251;
+  { let __mbt_s_251 = s; let __mbt_sn_251 = __mbt_s_251.length(); let mut __mbt_sp_251 = 0; while __mbt_sp_251 < __mbt_sn_251 { let (__mbt_ch_251, __mbt_spn_251) = utf16::cursor_step(__mbt_s_251, __mbt_sp_251); __mbt_sp_251 = __mbt_spn_251; let ch = __mbt_ch_251;
     let code = ch.to_int()
     if code >= 65 && code <= 90 {
       sb.write_char((code + 32).unsafe_to_char())
@@ -323,7 +325,7 @@ pub fn agent_snapshot(tree : view::Tree) -> Array[AgentEntry] {
       if s.actions.contains(view::Action::Decrement) || (s.role == view::Role::Slider && s.range is Some(_)) {
         agent_push_unique(actions, "decrement")
       }
-      let has_set_text = mbt_compat::arr_iter(s.actions).any(fn(a) { a is .SetText(_) })
+      let has_set_text = collections::arr_iter(s.actions).any(fn(a) { a is .SetText(_) })
       if agent_writers.contains(sn.id) || tree_fields.contains(sn.id) || has_set_text {
         agent_push_unique(actions, "set_value")
       }
@@ -453,7 +455,7 @@ fn agent_resolve_target(entries : Array[AgentEntry], target : String) -> Result[
     return Ok(exact[0])
   }
   if exact.length() > 1 {
-    return Err(AgentActError::Ambiguous(mbt_compat::arr_map(exact, fn(e) { e.ref_id })))
+    return Err(AgentActError::Ambiguous(collections::arr_map(exact, fn(e) { e.ref_id })))
   }
   let needle = agent_ascii_lower(target)
   let ci_exact : Array[AgentEntry] = []
@@ -466,7 +468,7 @@ fn agent_resolve_target(entries : Array[AgentEntry], target : String) -> Result[
     return Ok(ci_exact[0])
   }
   if ci_exact.length() > 1 {
-    return Err(AgentActError::Ambiguous(mbt_compat::arr_map(ci_exact, fn(e) { e.ref_id })))
+    return Err(AgentActError::Ambiguous(collections::arr_map(ci_exact, fn(e) { e.ref_id })))
   }
   if needle != "" {
     let sub : Array[AgentEntry] = []
@@ -479,7 +481,7 @@ fn agent_resolve_target(entries : Array[AgentEntry], target : String) -> Result[
       return Ok(sub[0])
     }
     if sub.length() > 1 {
-      return Err(AgentActError::Ambiguous(mbt_compat::arr_map(sub, fn(e) { e.ref_id })))
+      return Err(AgentActError::Ambiguous(collections::arr_map(sub, fn(e) { e.ref_id })))
     }
   }
   Err(AgentActError::NotFound(target))
@@ -612,37 +614,37 @@ pub fn Tester::agent_act(self : Tester, step : AgentStep, allow? : (AgentApprova
 }
 
 ///|
-fn agent_opt_bool_json(v : Option[Bool]) -> mbt_compat::MbtJson {
+fn agent_opt_bool_json(v : Option[Bool]) -> codec::Json {
   match v {
-    Some(b) => mbt_compat::MbtJson::boolean(b)
-    Option::None => mbt_compat::MbtJson::null()
+    Some(b) => codec::Json::boolean(b)
+    Option::None => codec::Json::null()
   }
 }
 
 ///|
-fn agent_opt_string_json(v : Option[String]) -> mbt_compat::MbtJson {
+fn agent_opt_string_json(v : Option[String]) -> codec::Json {
   match v {
-    Some(s) => mbt_compat::MbtJson::string(s)
-    Option::None => mbt_compat::MbtJson::null()
+    Some(s) => codec::Json::string(s)
+    Option::None => codec::Json::null()
   }
 }
 
 ///|
 /// Serialize `entries` to a structured JSON array string suitable for LLM tool output.
 pub fn agent_snapshot_json(entries : Array[AgentEntry]) -> String {
-  let arr : Array[mbt_compat::MbtJson] = []
+  let arr : Array[codec::Json] = []
   for e in entries {
     let check_json = match e.check {
-      Some(c) => mbt_compat::MbtJson::string((c).to_string())
-      Option::None => mbt_compat::MbtJson::null()
+      Some(c) => codec::Json::string((c).to_string())
+      Option::None => codec::Json::null()
     }
     let range_json = match e.range {
       Some((lo, cur, hi)) =>
-      mbt_compat::MbtJson::object(({ let __mbt_pairs_673_22 = [("min", mbt_compat::MbtJson::number(lo)), ("value", mbt_compat::MbtJson::number(cur)), ("max", mbt_compat::MbtJson::number(hi))]; mbt_compat::ordered_map_from_array(__mbt_pairs_673_22) }))
-      Option::None => mbt_compat::MbtJson::null()
+      codec::Json::object(({ let __mbt_pairs_673_22 = [("min", codec::Json::number(lo)), ("value", codec::Json::number(cur)), ("max", codec::Json::number(hi))]; collections::ordered_map_from_array(__mbt_pairs_673_22) }))
+      Option::None => codec::Json::null()
     }
-    let obj : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("ref_id", mbt_compat::MbtJson::string(e.ref_id)), ("role", mbt_compat::MbtJson::string((e.role).to_string())), ("label", mbt_compat::MbtJson::string(e.label)), ("description", mbt_compat::MbtJson::string(e.description)), ("value", mbt_compat::MbtJson::string(e.value)), ("redacted", mbt_compat::MbtJson::boolean(e.redacted)), ("check", check_json), ("expanded", agent_opt_bool_json(e.expanded)), ("selected", agent_opt_bool_json(e.selected)), ("pressed", agent_opt_bool_json(e.pressed)), ("disabled", mbt_compat::MbtJson::boolean(e.disabled)), ("range", range_json), ("confirm", agent_opt_string_json(e.confirm)), ("actions", mbt_compat::MbtJson::array(mbt_compat::arr_map(e.actions, mbt_compat::MbtJson::string))), ("source", mbt_compat::MbtJson::string(e.source))])
-    arr.push(mbt_compat::MbtJson::object(obj))
+    let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("ref_id", codec::Json::string(e.ref_id)), ("role", codec::Json::string((e.role).to_string())), ("label", codec::Json::string(e.label)), ("description", codec::Json::string(e.description)), ("value", codec::Json::string(e.value)), ("redacted", codec::Json::boolean(e.redacted)), ("check", check_json), ("expanded", agent_opt_bool_json(e.expanded)), ("selected", agent_opt_bool_json(e.selected)), ("pressed", agent_opt_bool_json(e.pressed)), ("disabled", codec::Json::boolean(e.disabled)), ("range", range_json), ("confirm", agent_opt_string_json(e.confirm)), ("actions", codec::Json::array(collections::arr_map(e.actions, codec::Json::string))), ("source", codec::Json::string(e.source))])
+    arr.push(codec::Json::object(obj))
   }
-  mbt_compat::MbtJson::array(arr).stringify()
+  codec::Json::array(arr).stringify()
 }

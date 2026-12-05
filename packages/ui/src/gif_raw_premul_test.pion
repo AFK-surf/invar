@@ -1,7 +1,8 @@
 // Regression tests for animated GIF MBRAWPRE encoding, LZW hot-loop parity/4096 full-table clear,
 // cross-key parsed SVG caching, and Fant box-filter area-averaging downscale.
 
-import "mbt_compat"
+import "collections"
+import "signals"
 
 ///|
 fn str_to_ascii_bytes(s : String) -> Bytes {
@@ -9,7 +10,7 @@ fn str_to_ascii_bytes(s : String) -> Bytes {
   for i in 0..<s.length() {
     out.push(s[i].to_int().to_byte())
   }
-  mbt_compat::bytes_from_array(out)
+  collections::bytes_from_array(out)
 }
 
 ///|
@@ -87,7 +88,7 @@ fn rich_lzw_gif(w : Int, h : Int) -> Bytes {
     let mut size = 9
     let mut next = 258
     let mut full_codes = 0
-    let dict : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+    let dict : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
     push_code(clear, size)
     let total = fw * fh
     let mut prev = -1
@@ -156,7 +157,7 @@ fn rich_lzw_gif(w : Int, h : Int) -> Bytes {
   // Frame 5: full high-entropy opaque frame (disposal 1) exercising 4096 full LZW table + deferred clear
   emit_frame(0, 0, w, h, 1, -1, false, 6)
   out.push(0x3B.to_byte())
-  mbt_compat::bytes_from_array(out)
+  collections::bytes_from_array(out)
 }
 
 ///|
@@ -260,7 +261,7 @@ test "downscale_raw_premul 4x and 3.2x area-averaging preserves 1px vertical whi
 
 ///|
 test "vector_parsed_lookup shares parsed SVG across distinct mem: keys and registers src for O(1) hits" {
-  let parse_calls : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let parse_calls : signals::Ref[Int] = signals::ref_new(0)
   let draw_calls : Array[Int] = []
   set_vector_pictures_parsed(fn(data) {
     ignore(data)
@@ -374,7 +375,7 @@ test "GIF fast LZW + MBRAWPRE frame encoding, 4096 full table clear, clipped rec
   // Prefix truncation & deterministic byte mutations on smaller rich GIF must never panic and keep premul invariant
   let small_rich = rich_lzw_gif(32, 24)
   for cut in 0..<(small_rich.length() + 1) {
-    let prefix = mbt_compat::bytes_slice(small_rich, 0, cut)
+    let prefix = collections::bytes_slice(small_rich, 0, cut)
     match gif_frames(prefix) {
       Some(g) => {
         for k in 0..<g.frames.length() {
@@ -396,7 +397,7 @@ test "GIF fast LZW + MBRAWPRE frame encoding, 4096 full table clear, clipped rec
       rng = (rng * 1103515245 + 12345) & 0x7FFFFFFF
       mut_buf[idx] = ((rng >> 16) & 0xFF).to_byte()
     }
-    let mutated = mbt_compat::bytes_from_array(mut_buf)
+    let mutated = collections::bytes_from_array(mut_buf)
     match gif_frames(mutated) {
       Some(g) => {
         for k in 0..<g.frames.length() {
@@ -460,7 +461,7 @@ test "GIF fast LZW + MBRAWPRE frame encoding, 4096 full table clear, clipped rec
     for v in ints {
       bs.push(v.to_byte())
     }
-    match gif_frames(mbt_compat::bytes_from_array(bs)) {
+    match gif_frames(collections::bytes_from_array(bs)) {
       Some(g) => {
         for k in 0..<g.frames.length() {
           assert_binary_alpha_premul(g.frames[k], "edge \{label} frame \{k}")
@@ -571,7 +572,7 @@ test "GIF interlaced row mapping and disposal=2 sub-rect clear produce exact pix
   }
   push_exact_gif_frame(g_inter, 0, 0, 2, 8, 1, -1, true, inter_idx)
   g_inter.push(0x3B.to_byte())
-  guard gif_frames(mbt_compat::bytes_from_array(g_inter)) is Some(dec_inter) else {
+  guard gif_frames(collections::bytes_from_array(g_inter)) is Some(dec_inter) else {
     debug_assert(false, "expected interlaced gif_frames")
     return
   }
@@ -603,7 +604,7 @@ test "GIF interlaced row mapping and disposal=2 sub-rect clear produce exact pix
   push_exact_gif_frame(g_disp, 1, 1, 2, 2, 2, -1, false, [2, 2, 2, 2])
   push_exact_gif_frame(g_disp, 0, 0, 1, 1, 1, -1, false, [3])
   g_disp.push(0x3B.to_byte())
-  guard gif_frames(mbt_compat::bytes_from_array(g_disp)) is Some(dec_disp) else {
+  guard gif_frames(collections::bytes_from_array(g_disp)) is Some(dec_disp) else {
     debug_assert(false, "expected disposal gif_frames")
     return
   }

@@ -1,6 +1,7 @@
 import "codec"
 import "halt"
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // A frame as a draw list (.dl): what a renderer needs to draw it, and nothing of how it was built. A Tester over a
 // host's kept text (Tester::new(text=)) draws a screen's frame as that host would; its draw list, handed to the host's
@@ -66,13 +67,13 @@ pub fn Tester::drawlist_images(self : Tester) -> Array[(Int, String, Bytes)] {
 ///|
 /// The images drawn in the last frame, in the order the instances first draw them: (id, source, px).
 fn drawn_images(c : Ctx) -> Array[(Int, String, Int)] {
-  let by_id : mbt_compat::OrderedMap[Int, (String, Int)] = mbt_compat::ordered_map_new()
+  let by_id : collections::OrderedMap[Int, (String, Int)] = collections::ordered_map_new()
   image_cache.each(fn(src, es) {
     for e in es {
       by_id.set(e.id, (src, e.px))
     }
   })
-  let seen : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let out : Array[(Int, String, Int)] = []
   for k in 0..<c.ninst {
     let b = k * inst_size
@@ -121,25 +122,25 @@ fn font_and_text(sk : String) -> Option[((Double, Int, Int), String)] {
     return Option::None
   }
   let n = fn(s : String) -> Double {
-    match (match mbt_compat::mbt_json_parse(s) { Ok(v) => Some(v), Err(_) => None }) {
+    match (match codec::parse_json(s) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Number(d, _)) => d
       _ => 0.0
     }
   }
-  let skip = mbt_compat::utf16_len(parts[0]) + mbt_compat::utf16_len(parts[1]) + mbt_compat::utf16_len(parts[2]) + 3
-  Some(((n(parts[0]), n(parts[1]).to_int(), n(parts[2]).to_int()), mbt_compat::str_exact_view(sk, start=skip)))
+  let skip = utf16::len(parts[0]) + utf16::len(parts[1]) + utf16::len(parts[2]) + 3
+  Some(((n(parts[0]), n(parts[1]).to_int(), n(parts[2]).to_int()), utf16::exact_view(sk, start=skip)))
 }
 
 ///|
 /// What glyph `key` is, by the kept text: (font, cluster, words), by the rule the format says.
-fn glyph_names() -> mbt_compat::OrderedMap[Int, ((Double, Int, Int), Int, String)] {
-  let named : mbt_compat::OrderedMap[Int, ((Double, Int, Int), Int, String)] = mbt_compat::ordered_map_new()
+fn glyph_names() -> collections::OrderedMap[Int, ((Double, Int, Int), Int, String)] {
+  let named : collections::OrderedMap[Int, ((Double, Int, Int), Int, String)] = collections::ordered_map_new()
   // shorter words, then words before in UTF-16 order, then a lower cluster; by themselves (-1) before any
   let better = fn(a : ((Double, Int, Int), Int, String), b : ((Double, Int, Int), Int, String)) -> Bool {
     if (a.1 < 0) != (b.1 < 0) {
       a.1 < 0
-    } else if mbt_compat::utf16_len(a.2) != mbt_compat::utf16_len(b.2) {
-      mbt_compat::utf16_len(a.2) < mbt_compat::utf16_len(b.2)
+    } else if utf16::len(a.2) != utf16::len(b.2) {
+      utf16::len(a.2) < utf16::len(b.2)
     } else if a.2 != b.2 {
       a.2 < b.2
     } else {
@@ -199,7 +200,7 @@ fn drawlist_lacks() -> Option[String] {
   match text_table.v {
     Some(t) if t.missing.length() > 0 =>
     Some("Tester::drawlist: the host's kept text lacks \{t.missing.length()} of what was drawn (record its text again): " +
-      mbt_compat::array_slice_clamp(t.missing, 0, 5).join(", "),)
+      collections::array_slice_clamp(t.missing, 0, 5).join(", "),)
     _ => Option::None
   }
 }
@@ -293,8 +294,8 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
   let key_at = glyph_full_keys()
   let names = glyph_names()
   // each glyph drawn, numbered as first drawn, by its name (one name, one number)
-  let glyph_no : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let inst_glyph : mbt_compat::OrderedMap[Int, (Int, Int)] = mbt_compat::ordered_map_new()
+  let glyph_no : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let inst_glyph : collections::OrderedMap[Int, (Int, Int)] = collections::ordered_map_new()
   for k in 0..<c.ninst {
     let o = k * inst_size
     let kind = c.inst[o + 5]
@@ -311,7 +312,7 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
           Some(((size, weight, style), cluster, text)) => {
             let s = StringBuilder()
             dl_num(s, size)
-            s.write_string(" \{weight} \{style} \{cluster} " + mbt_compat::MbtJson::string(text).stringify())
+            s.write_string(" \{weight} \{style} \{cluster} " + codec::Json::string(text).stringify())
             s.to_string()
           }
           Option::None => no_glyph_name(k)
@@ -331,10 +332,10 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
     }
   }
   // each image drawn, numbered as first drawn
-  let image_no : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let image_no : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for n, e in drawn_images(c) {
     image_no.set(e.0, n)
-    sb.write_string("image \{n} \{e.2} " + mbt_compat::MbtJson::string(e.1).stringify())
+    sb.write_string("image \{n} \{e.2} " + codec::Json::string(e.1).stringify())
     match image_data.get(e.1) {
       Some(data) => {
         sb.write_string(" \{data.length()}")
@@ -386,8 +387,8 @@ pub fn drawlist_first_unlike(a : String, b : String) -> Option[(Int, String, Str
   let lb = b.split("\n")
   let n = if la.length() > lb.length() { la.length() } else { lb.length() }
   for i in 0..<n {
-    let x = mbt_compat::opt_map(mbt_compat::arr_get(la, i), fn(v) { v }).unwrap_or("")
-    let y = mbt_compat::opt_map(mbt_compat::arr_get(lb, i), fn(v) { v }).unwrap_or("")
+    let x = collections::opt_map(collections::arr_get(la, i), fn(v) { v }).unwrap_or("")
+    let y = collections::opt_map(collections::arr_get(lb, i), fn(v) { v }).unwrap_or("")
     if i >= la.length() || i >= lb.length() || !dl_line_same(x, y) {
       return Some((i + 1, x, y))
     }
@@ -400,13 +401,13 @@ fn dl_line_same(x : String, y : String) -> Bool {
   if x == y {
     return true
   }
-  let wx = mbt_compat::arr_filter(x.split(" "), fn(w) { w != "" })
-  let wy = mbt_compat::arr_filter(y.split(" "), fn(w) { w != "" })
+  let wx = collections::arr_filter(x.split(" "), fn(w) { w != "" })
+  let wy = collections::arr_filter(y.split(" "), fn(w) { w != "" })
   if wx.length() != wy.length() {
     return false
   }
   // (only the lines of numbers: a glyph's or an image's words, and bytes' base64, word for word)
-  match mbt_compat::opt_map(mbt_compat::arr_get(wx, 0), fn(w) { w }) {
+  match collections::opt_map(collections::arr_get(wx, 0), fn(w) { w }) {
     Some("window") | Some("clear") | Some("i") => ()
     _ => return false
   }
@@ -435,12 +436,12 @@ fn dl_number(w : String) -> Option[Double] {
   if w == "" {
     return Option::None
   }
-  { let __mbt_s_433 = w; let __mbt_sn_433 = __mbt_s_433.length(); let mut __mbt_sp_433 = 0; while __mbt_sp_433 < __mbt_sn_433 { let (__mbt_ch_433, __mbt_spn_433) = mbt_compat::str_cursor_step(__mbt_s_433, __mbt_sp_433); __mbt_sp_433 = __mbt_spn_433; let ch = __mbt_ch_433;
+  { let __mbt_s_433 = w; let __mbt_sn_433 = __mbt_s_433.length(); let mut __mbt_sp_433 = 0; while __mbt_sp_433 < __mbt_sn_433 { let (__mbt_ch_433, __mbt_spn_433) = utf16::cursor_step(__mbt_s_433, __mbt_sp_433); __mbt_sp_433 = __mbt_spn_433; let ch = __mbt_ch_433;
     if !((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E') {
       return Option::None
     }
   } }
-  match (match mbt_compat::mbt_json_parse(w) { Ok(v) => Some(v), Err(_) => None }) {
+  match (match codec::parse_json(w) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Number(d, _)) => Some(d)
     _ => Option::None
   }

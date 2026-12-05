@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "view"
 
 // The room a press has (the app's rules 1 and 2, its the user, 2026-10-26), measured on the
@@ -100,7 +100,7 @@ pub fn Tester::hover_only_faults(self : Tester) -> Array[String] {
     return []
   }
   let c = g()
-  let rest : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+  let rest : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
   for i in c.press_targets() {
     rest.insert(c.nodes[i].id)
   }
@@ -124,7 +124,7 @@ pub fn Tester::hover_only_faults(self : Tester) -> Array[String] {
     }
     let b = c.nodes[i]
     let (mx, my) = (b.x + b.fw / 2.0, b.y + b.fh / 2.0)
-    let held = mbt_compat::arr_iter(held_at).any(fn(r) { mx >= r.0 && mx < r.2 && my >= r.1 && my < r.3 })
+    let held = collections::arr_iter(held_at).any(fn(r) { mx >= r.0 && mx < r.2 && my >= r.1 && my < r.3 })
     if !held {
       out.push("hover: \{c.named(i)} shows only under the hand, and what it stands on opens no menu on a hold")
     }
@@ -183,11 +183,11 @@ fn Ctx::room_faults(self : Ctx) -> Array[String] {
   // each one's room as the hit test reaches it (@view.press_room): grown round its middle, moved in from the window's
   // edge rather than cut short there, cut to what holds it that takes presses
   let window = (0.0, 0.0, self.width, self.height)
-  let boxes = mbt_compat::arr_map(targets, fn(i) {
+  let boxes = collections::arr_map(targets, fn(i) {
     let b = self.nodes[i]
     (b.x, b.y, b.x + b.fw, b.y + b.fh)
   })
-  let cuts = mbt_compat::arr_map(targets, fn(i) {
+  let cuts = collections::arr_map(targets, fn(i) {
     match holder[i] {
       -1 => window
       h => {
@@ -236,7 +236,7 @@ fn Ctx::room_faults(self : Ctx) -> Array[String] {
 /// (tree_room_faults).
 fn rooms_parted(boxes : Array[(Double, Double, Double, Double)], cuts : Array[(Double, Double, Double, Double)], window : (Double, Double, Double, Double), meet : (Int, Int) -> Bool, over : (Int, Int, Double, Double) -> Unit) -> Array[(Double, Double, Double, Double)] {
   let least = room_least()
-  let rooms = mbt_compat::arr_mapi(boxes, fn(j, b) { view::press_room(b.0, b.1, b.2, b.3, cuts[j], window, least) })
+  let rooms = collections::arr_mapi(boxes, fn(j, b) { view::press_room(b.0, b.1, b.2, b.3, cuts[j], window, least) })
   for j in 0..<boxes.length() {
     for k in (j + 1)..<boxes.length() {
       if !meet(j, k) {

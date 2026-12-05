@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Delayed visual press indication inside scrollable containers (iOS `delaysContentTouches` / Android Compose
@@ -17,7 +17,7 @@ struct PressDelayState {
   mut cancel : () -> Unit
   mut pending : Option[NodeId]
   mut shown : Option[NodeId]
-  cells : mbt_compat::OrderedMap[Int, (Int, signals::Signal[Bool])]
+  cells : collections::OrderedMap[Int, (Int, signals::Signal[Bool])]
 }
 
 ///|
@@ -55,7 +55,7 @@ fn Tree::press_delay_state(self : Tree) -> PressDelayState {
         cancel: fn() { },
         pending: Option::None,
         shown: Option::None,
-        cells: mbt_compat::ordered_map_new(),
+        cells: collections::ordered_map_new(),
       }
       let pair = (self.phys_id, st)
       tree_press_delays.v.push(pair)
@@ -103,7 +103,7 @@ fn Tree::press_delay_clear(self : Tree) -> Unit {
     }
   }
   if found {
-    tree_press_delays.v = mbt_compat::arr_filter(arr, fn(e) { e.0 != tid })
+    tree_press_delays.v = collections::arr_filter(arr, fn(e) { e.0 != tid })
   }
 }
 
@@ -137,7 +137,7 @@ fn Tree::press_delay_for(self : Tree, id : NodeId) -> Double {
 ///|
 fn Tree::press_shown_tell(self : Tree, st : PressDelayState, id : Option[NodeId], on : Bool) -> Unit {
   guard id is Some(i) && self.alive_id(i) else { return }
-  match mbt_compat::ordered_map_get_mapkey(st.cells, i.at) {
+  match collections::ordered_map_get_mapkey(st.cells, i.at) {
     Some((gen, s)) if gen == i.gen => s.set(on || self.lit_every)
     _ => ()
   }
@@ -188,7 +188,7 @@ fn Tree::press_shown_update(self : Tree, h : Option[NodeId], immediate : Bool) -
 /// Remove a disposed node's `press_shown` cell so pooled slots never retain stale signals.
 fn Tree::press_shown_drop(self : Tree, at : Int, gen : Int) -> Unit {
   guard self.press_delay_opt() is Some(st) else { return }
-  match mbt_compat::ordered_map_get_mapkey(st.cells, at) {
+  match collections::ordered_map_get_mapkey(st.cells, at) {
     Some((g, _)) if g == gen => st.cells.remove(at)
     _ => ()
   }
@@ -198,7 +198,7 @@ fn Tree::press_shown_drop(self : Tree, at : Int, gen : Int) -> Unit {
 /// Update all live `press_shown` cells when `Tree::lit_all` toggles for Tester look measurements.
 fn Tree::press_shown_lit_all(self : Tree, on : Bool) -> Unit {
   guard self.press_delay_opt() is Some(st) else { return }
-  { let __mbt_mit_196 = mbt_compat::ordered_map_iter_lazy(st.cells); while true { match (__mbt_mit_196.next)() { Some((at, entry)) => {
+  { let __mbt_mit_196 = collections::ordered_map_iter_lazy(st.cells); while true { match (__mbt_mit_196.next)() { Some((at, entry)) => {
     let (gen, s) = entry
     let id : NodeId = NodeId::{ at: at, gen: gen }
     if self.alive_id(id) {
@@ -211,7 +211,7 @@ fn Tree::press_shown_lit_all(self : Tree, on : Bool) -> Unit {
 fn Tree::press_shown_watched(self : Tree, id : NodeId) -> Bool {
   match self.press_delay_opt() {
     Some(st) =>
-    match mbt_compat::ordered_map_get_mapkey(st.cells, id.at) {
+    match collections::ordered_map_get_mapkey(st.cells, id.at) {
       Some((gen, _)) => gen == id.gen
       Option::None => false
     }
@@ -238,7 +238,7 @@ pub fn View::press_shown(self : View) -> Bool {
     Some(st) => {
       self.tree.ground_reads(ground_read_hand)
       let id = self.id()
-      let s = match mbt_compat::ordered_map_get_mapkey(st.cells, self.at) {
+      let s = match collections::ordered_map_get_mapkey(st.cells, self.at) {
         Some((gen, s)) if gen == self.gen => s
         _ => {
           let s = signals::signal(self.tree.lit_every || st.shown == Some(id), same=fn(a, b) { a == b })

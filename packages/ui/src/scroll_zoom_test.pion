@@ -1,3 +1,4 @@
+import "collections"
 import "signals"
 import "view"
 
@@ -63,7 +64,7 @@ test "a list that zooms: two fingers on a gesture over it hand it both and pinch
   )
   // (the one left scrolls the list on from where it is; another down pinches again)
   seen.clear()
-  let before = s.at(mbt_compat::opt_unwrap(view_tree()))
+  let before = s.at(collections::opt_unwrap(view_tree()))
   for i, e in [
     (1, 7, 100.0, 150.0),
     (1, 7, 100.0, 100.0),
@@ -75,7 +76,7 @@ test "a list that zooms: two fingers on a gesture over it hand it both and pinch
     step(i + 4, e)
   }
   t.drawn_now()
-  let after = s.at(mbt_compat::opt_unwrap(view_tree()))
+  let after = s.at(collections::opt_unwrap(view_tree()))
   sz_assert(
     after > before + 50.0,
     "scrolled by the one left: \{after} from \{before}",
@@ -171,7 +172,7 @@ test "scroll_zoom: pinch keeps last release position, ignores off-list second fi
   // 2b. List ALREADY holds finger 1 (after vertical scroll claim); second finger landing OFF the list (x=500)
   //     must neither pair nor pinch, and finger 1 continues scrolling (locks Scroll::zoom_hand on_list guard).
   seen.clear()
-  let before_off = s.at(mbt_compat::opt_unwrap(view_tree()))
+  let before_off = s.at(collections::opt_unwrap(view_tree()))
   for i, e in [
     (0, 5, 100.0, 300.0),
     (1, 5, 100.0, 200.0),
@@ -184,7 +185,7 @@ test "scroll_zoom: pinch keeps last release position, ignores off-list second fi
     step(i + 14, e)
   }
   t.drawn_now()
-  let after_off = s.at(mbt_compat::opt_unwrap(view_tree()))
+  let after_off = s.at(collections::opt_unwrap(view_tree()))
   sz_assert(after_off > before_off + 100.0, "finger 1 keeps scrolling while off-list finger 2 is ignored")
   sz_assert_eq_strs(seen, ["drag Off", "down", "letgo"], "off-list second finger on held list must not pinch")
 

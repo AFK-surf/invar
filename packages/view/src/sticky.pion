@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // A node held at the top of what scrolls it (View::sticky), as CSS's `position: sticky` holds one: laid out where it
 // is, drawn no higher than so far under the top of the room the nearest column that scrolls it shows in, and no lower
@@ -30,7 +30,7 @@ pub fn View::sticky(self : View, top : Live[Option[Double]], loc~ : String = "")
     }
   })
   self.owns(fn() {
-    match mbt_compat::ordered_map_get_mapkey(tree.stickies, at) {
+    match collections::ordered_map_get_mapkey(tree.stickies, at) {
       Some((g, _)) if g == gen => {
         tree.stickies.remove(at)
         tree.paint_map_clear(at, paint_map_sticky)
@@ -51,7 +51,7 @@ fn View::sticky_foot_extra(self : View, extra : Double) -> Unit {
   let tree = self.tree
   let at = self.at
   let gen = self.gen
-  let was = mbt_compat::ordered_map_get_mapkey(tree.sticky_extra, at)
+  let was = collections::ordered_map_get_mapkey(tree.sticky_extra, at)
   if extra == 0.0 {
     if was is Some(_) {
       tree.sticky_extra.remove(at)
@@ -64,7 +64,7 @@ fn View::sticky_foot_extra(self : View, extra : Double) -> Unit {
   }
   if was is Option::None {
     self.owns(fn() {
-      match mbt_compat::ordered_map_get_mapkey(tree.sticky_extra, at) {
+      match collections::ordered_map_get_mapkey(tree.sticky_extra, at) {
         Some((g, _)) if g == gen => tree.sticky_extra.remove(at)
         _ => ()
       }
@@ -88,7 +88,7 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
     if o >= 0 {
       let end = self.order_end[o]
       let n = self.order_of.length()
-      { let __mbt_mit_79 = mbt_compat::ordered_map_iter_lazy(self.stickies); while true { match (__mbt_mit_79.next)() { Some((at, e)) => {
+      { let __mbt_mit_79 = collections::ordered_map_iter_lazy(self.stickies); while true { match (__mbt_mit_79.next)() { Some((at, e)) => {
         if at < n {
           let i = self.order_of[at]
           if i >= o && i < end && self.nodes[at].live && self.nodes[at].gen == e.0 {
@@ -96,7 +96,7 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
           }
         }
       }, None => break } } }
-      { let __mbt_mit_87 = mbt_compat::ordered_map_iter_lazy(self.section_stickies); while true { match (__mbt_mit_87.next)() { Some((at, g)) => {
+      { let __mbt_mit_87 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (__mbt_mit_87.next)() { Some((at, g)) => {
         if at < n {
           let i = self.order_of[at]
           if i >= o && i < end && self.nodes[at].live && self.nodes[at].gen == g && self.section_sticky_dy(at) != 0.0 {
@@ -107,13 +107,13 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
       return false
     }
   }
-  { let __mbt_mit_98 = mbt_compat::ordered_map_iter_lazy(self.stickies); while true { match (__mbt_mit_98.next)() { Some((at, e)) => {
+  { let __mbt_mit_98 = collections::ordered_map_iter_lazy(self.stickies); while true { match (__mbt_mit_98.next)() { Some((at, e)) => {
     let sid : NodeId = NodeId::{ at: at, gen: e.0 }
     if sid == id || self.holds_in_order(id, sid) {
       return true
     }
   }, None => break } } }
-  { let __mbt_mit_104 = mbt_compat::ordered_map_iter_lazy(self.section_stickies); while true { match (__mbt_mit_104.next)() { Some((at, g)) => {
+  { let __mbt_mit_104 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (__mbt_mit_104.next)() { Some((at, g)) => {
     let sid : NodeId = NodeId::{ at: at, gen: g }
     if (sid == id || self.holds_in_order(id, sid)) && self.section_sticky_dy(at) != 0.0 {
       return true
@@ -128,18 +128,18 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
 /// `ListRiding` group translation so looks-only scroll frames crossing `dy == 0 -> dy != 0` never translate headings
 /// rigidly, while keeping every ancestor's `whole` grouping and `ride_kept` caching untouched.
 pub fn Tree::is_section_sticky_scroll(self : Tree, id : NodeId) -> Bool {
-  !self.section_stickies.is_empty() && mbt_compat::ordered_map_contains_mapkey(self.section_lists, id.at) && self.alive_id(id)
+  !self.section_stickies.is_empty() && collections::ordered_map_contains_mapkey(self.section_lists, id.at) && self.alive_id(id)
 }
 
 ///|
 /// Whether node `id` itself is held at a top (View::sticky, said Some) or is a currently displaced section sticky node
 /// (View::sticky_section with `dy != 0`): where it is drawn down what holds it is the hold's (sizes_steady's).
 pub fn Tree::is_sticky(self : Tree, id : NodeId) -> Bool {
-  match mbt_compat::ordered_map_get_mapkey(self.stickies, id.at) {
+  match collections::ordered_map_get_mapkey(self.stickies, id.at) {
     Some((g, _)) if g == id.gen => return true
     _ => ()
   }
-  match mbt_compat::ordered_map_get_mapkey(self.section_stickies, id.at) {
+  match collections::ordered_map_get_mapkey(self.section_stickies, id.at) {
     Some(g) => g == id.gen && self.section_sticky_dy(id.at) != 0.0
     Option::None => false
   }
@@ -162,12 +162,12 @@ pub fn Tree::sticks_drawn(self : Tree) -> Bool {
     return !self.stickies.is_empty() || !self.section_lists.is_empty()
   }
   let n = self.order_of.length()
-  { let __mbt_mit_153 = mbt_compat::ordered_map_iter_lazy(self.stickies); while true { match (__mbt_mit_153.next)() { Some((at, e)) => {
+  { let __mbt_mit_153 = collections::ordered_map_iter_lazy(self.stickies); while true { match (__mbt_mit_153.next)() { Some((at, e)) => {
     if at < n && self.order_of[at] >= 0 && self.nodes[at].live && self.nodes[at].gen == e.0 {
       return true
     }
   }, None => break } } }
-  { let __mbt_mit_158 = mbt_compat::ordered_map_iter_lazy(self.section_stickies); while true { match (__mbt_mit_158.next)() { Some((at, g)) => {
+  { let __mbt_mit_158 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (__mbt_mit_158.next)() { Some((at, g)) => {
     if at < n && self.order_of[at] >= 0 && self.nodes[at].live && self.nodes[at].gen == g && self.section_sticky_dy(at) != 0.0 {
       return true
     }
@@ -188,7 +188,7 @@ fn Tree::section_slot_of(self : Tree, at : Int, stop_at_scroll? : Bool) -> Optio
     if !n.live {
       return Option::None
     }
-    match mbt_compat::ordered_map_get_mapkey(self.section_slots, i) {
+    match collections::ordered_map_get_mapkey(self.section_slots, i) {
       Some((gen, held_at, key)) if gen == n.gen => return Some((i, held_at, key))
       _ => ()
     }
@@ -205,7 +205,7 @@ fn Tree::section_slot_of(self : Tree, at : Int, stop_at_scroll? : Bool) -> Optio
 fn Tree::section_sticky_dy(self : Tree, at : Int) -> Double {
   match self.section_slot_of(at) {
     Some((_, held_at, key)) =>
-    match mbt_compat::ordered_map_get_mapkey(self.section_lists, held_at) {
+    match collections::ordered_map_get_mapkey(self.section_lists, held_at) {
       Some(hooks) => (hooks.dy_of)(key, 0.0)
       Option::None => 0.0
     }
@@ -221,7 +221,7 @@ pub fn Tree::section_clip_of(self : Tree, id : NodeId) -> Option[(Double, Double
   guard !self.section_slots.is_empty() && self.alive_id(id) else { return Option::None }
   match self.section_slot_of(id.at, stop_at_scroll=false) {
     Some((_, held_at, _)) =>
-    match mbt_compat::ordered_map_get_mapkey(self.section_lists, held_at) {
+    match collections::ordered_map_get_mapkey(self.section_lists, held_at) {
       Some(hooks) => (hooks.clip_of)()
       Option::None => Option::None
     }
@@ -232,7 +232,7 @@ pub fn Tree::section_clip_of(self : Tree, id : NodeId) -> Option[(Double, Double
 ///|
 /// Whether node `id` itself is a registered section-heading slot (the foreground-pass root for a section heading).
 pub fn Tree::is_section_slot_id(self : Tree, id : NodeId) -> Bool {
-  match mbt_compat::ordered_map_get_mapkey(self.section_slots, id.at) {
+  match collections::ordered_map_get_mapkey(self.section_slots, id.at) {
     Some((gen, _, _)) => gen == id.gen
     Option::None => false
   }
@@ -245,7 +245,7 @@ fn Tree::sticky_offset_for(self : Tree, at : Int, n : Node, y : Double, s : Doub
   let with_drawn_off = with_drawn_off.unwrap_or(false)
 
   if !self.stickies.is_empty() {
-    match mbt_compat::ordered_map_get_mapkey(self.stickies, at) {
+    match collections::ordered_map_get_mapkey(self.stickies, at) {
       Some((g, off)) if g == n.gen => {
         let most = dmax(0.0, held_y + (held_lh + extra) * held_s - n.lh * s - y)
         let mut dy = dclamp(room_y + off * room_s - y, 0.0, most)
@@ -259,11 +259,11 @@ fn Tree::sticky_offset_for(self : Tree, at : Int, n : Node, y : Double, s : Doub
     }
   }
   if !self.section_stickies.is_empty() {
-    match mbt_compat::ordered_map_get_mapkey(self.section_stickies, at) {
+    match collections::ordered_map_get_mapkey(self.section_stickies, at) {
       Some(g) if g == n.gen =>
       match self.section_slot_of(at) {
         Some((slot_at, held_at, key)) =>
-        match mbt_compat::ordered_map_get_mapkey(self.section_lists, held_at) {
+        match collections::ordered_map_get_mapkey(self.section_lists, held_at) {
           Some(hooks) => {
             let oy = if with_drawn_off {
               let sn = self.nodes[slot_at]
@@ -296,7 +296,7 @@ fn Tree::sticky_offset_for(self : Tree, at : Int, n : Node, y : Double, s : Doub
 /// How far down node `n` (at `i` in the order) is drawn off where it is laid out by `View::sticky` or
 /// `View::sticky_section`, using the unified `Tree::sticky_offset_for` resolver.
 fn Tree::sticky_dy_at(self : Tree, i : Int, at : Int, n : Node, y : Double, s : Double, wy : (Int) -> Double, ws : (Int) -> Double) -> Double {
-  if !self.stickies.is_empty() && mbt_compat::ordered_map_contains_mapkey(self.stickies, at) {
+  if !self.stickies.is_empty() && collections::ordered_map_contains_mapkey(self.stickies, at) {
     let h = self.order_holder[i]
     guard h >= 0 else { return 0.0 }
     let mut j = h
@@ -305,7 +305,7 @@ fn Tree::sticky_dy_at(self : Tree, i : Int, at : Int, n : Node, y : Double, s : 
     while j >= 0 {
       let jat = self.order[j]
       if !told {
-        match mbt_compat::ordered_map_get_mapkey(self.sticky_extra, jat) {
+        match collections::ordered_map_get_mapkey(self.sticky_extra, jat) {
           Some((g, e)) if g == self.nodes[jat].gen => {
             extra = e
             told = true
@@ -323,7 +323,7 @@ fn Tree::sticky_dy_at(self : Tree, i : Int, at : Int, n : Node, y : Double, s : 
     let held = self.nodes[self.order[h]]
     return self.sticky_offset_for(at, n, y, s, wy(room), ws(room), wy(h), ws(h), held.lh, extra, with_drawn_off=true)
   }
-  if !self.section_stickies.is_empty() && mbt_compat::ordered_map_contains_mapkey(self.section_stickies, at) {
+  if !self.section_stickies.is_empty() && collections::ordered_map_contains_mapkey(self.section_stickies, at) {
     let room_s = match self.section_slot_of(at) {
       Some((_, held_at, _)) if held_at >= 0 && held_at < self.order_of.length() && self.order_of[held_at] >= 0 =>
       ws(self.order_of[held_at])
@@ -345,7 +345,7 @@ fn Tree::sticky_dy_plain_arrays(self : Tree, i : Int, at : Int, n : Node, y : Do
   while j >= 0 {
     let jat = self.order[j]
     if !told {
-      match mbt_compat::ordered_map_get_mapkey(self.sticky_extra, jat) {
+      match collections::ordered_map_get_mapkey(self.sticky_extra, jat) {
         Some((g, e)) if g == self.nodes[jat].gen => {
           extra = e
           told = true

@@ -1,5 +1,7 @@
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -40,7 +42,7 @@ pub struct NativeView {
   priv id : Int
   priv kind : Int
   priv read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit]
-  priv reading : mbt_compat::OrderedMap[Int, () -> Unit]
+  priv reading : collections::OrderedMap[Int, () -> Unit]
   priv info : FixedArray[signals::Signal[Double]]
   priv state : signals::Signal[Int]
   priv mut decode_since : Double
@@ -58,7 +60,7 @@ pub struct NativeView {
   priv page_told : signals::Signal[Int]
   priv serve : Option[(SiteRequest, SiteReply) -> Unit]
   priv leave : (String) -> Unit
-  priv replies : mbt_compat::OrderedMap[Int, SiteReply]
+  priv replies : collections::OrderedMap[Int, SiteReply]
   priv mut path : String
   priv mut can_back : Bool
   priv mut can_forward : Bool
@@ -147,8 +149,8 @@ pub fn SiteReply::head(self : SiteReply, status : Int, headers : Array[(String, 
     return
   }
   self.headed = true
-  let a = mbt_compat::arr_map(headers, fn(h) { mbt_compat::MbtJson::array([mbt_compat::MbtJson::string(h.0), mbt_compat::MbtJson::string(h.1)]) })
-  h_view_site_head(self.view, self.req, status, mbt_compat::MbtJson::array(a).stringify())
+  let a = collections::arr_map(headers, fn(h) { codec::Json::array([codec::Json::string(h.0), codec::Json::string(h.1)]) })
+  h_view_site_head(self.view, self.req, status, codec::Json::array(a).stringify())
 }
 
 ///|
@@ -219,10 +221,10 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     island: Option::None,
     told_covers: "",
     read: read,
-    reading: mbt_compat::ordered_map_new(),
+    reading: collections::ordered_map_new(),
     serve: serve,
     leave: leave,
-    replies: mbt_compat::ordered_map_new(),
+    replies: collections::ordered_map_new(),
     path: if kind == 3 { arg } else { "" },
     can_back: false,
     can_forward: false,
@@ -231,7 +233,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     scale: 1.0,
     told_zoom: 1.0,
     told_page_scale: 1.0,
-    info: mbt_compat::fixed_array_makei(10, fn(_) { signals::signal(0.0, same=fn(a, b) { a == b }) }),
+    info: collections::fixed_array_makei(10, fn(_) { signals::signal(0.0, same=fn(a, b) { a == b }) }),
     state: signals::signal(0, same=fn(a, b) { a == b }),
     decode_since: -1.0,
     grab_since: -1.0,
@@ -255,7 +257,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     v.stood()
     // a site's host told how long a request waits for its head and how much of an answer may wait to be read
     if kind == 3 {
-      h_view_tell(v.id, 3, mbt_compat::MbtJson::object(({ let __mbt_pairs_278_22 = [("head_wait_ms", mbt_compat::MbtJson::number(site_head_wait_ms)), ("backlog", mbt_compat::MbtJson::number(site_backlog_max.to_double()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_278_22) })).stringify())
+      h_view_tell(v.id, 3, codec::Json::object(({ let __mbt_pairs_278_22 = [("head_wait_ms", codec::Json::number(site_head_wait_ms)), ("backlog", codec::Json::number(site_backlog_max.to_double()))]; collections::ordered_map_from_array(__mbt_pairs_278_22) })).stringify())
     }
   }
   v
@@ -315,7 +317,7 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 pub fn NativeView::script(self : NativeView, js : String) -> Unit {
   if self.id != 0 && !self.closed {
     if taping() {
-      tape_line("VIEWSCRIPT \{self.id} \{mbt_compat::utf16_len(js)} \{script_hash(js)}")
+      tape_line("VIEWSCRIPT \{self.id} \{utf16::len(js)} \{script_hash(js)}")
     }
     h_view_tell(self.id, 1, js)
   }
@@ -325,14 +327,14 @@ pub fn NativeView::script(self : NativeView, js : String) -> Unit {
 /// A script's hash on a run's tape (its UTF-16 code units, FNV-1a, 32 bits in hex).
 fn script_hash(js : String) -> String {
   let mut h = 0x811c9dc5U
-  for i in 0..<mbt_compat::utf16_len(js) {
-    h = (h ^ mbt_compat::utf16_code_unit_at(js, i).to_int().reinterpret_as_uint()) * 0x01000193U
+  for i in 0..<utf16::len(js) {
+    h = (h ^ utf16::code_unit_at(js, i).to_int().reinterpret_as_uint()) * 0x01000193U
   }
   let digits = "0123456789abcdef"
   let out = StringBuilder()
   for k in 0..<8 {
     let d = ((h >> (28 - 4 * k)) & 15U).reinterpret_as_int()
-    out.write_char(mbt_compat::opt_unwrap(mbt_compat::str_get_char(digits, d)))
+    out.write_char(collections::opt_unwrap(utf16::char_at(digits, d)))
   }
   out.to_string()
 }
@@ -442,8 +444,8 @@ pub fn NativeView::close(self : NativeView) -> Unit {
   }
   if self.id != 0 {
     h_view_close(self.id)
-    mbt_compat::arr_retain(open_views, fn(v) { !physical_equal(v, self) })
-    mbt_compat::arr_retain(stacked_views, fn(id) { id != self.id })
+    collections::arr_retain(open_views, fn(v) { !physical_equal(v, self) })
+    collections::arr_retain(stacked_views, fn(id) { id != self.id })
     // a grab it was asked and had not answered is answered no more (a host tells a closed view's nothing)
     outside_end(outside_grab, self.id)
   }
@@ -477,11 +479,11 @@ pub fn NativeView::frames(self : NativeView) -> Option[Array[Double]] {
   self.frame_times = match h_view_text(self.id, 1) {
     Some(t) =>
 
-    Some(mbt_compat::arr_filter_map(t
+    Some(collections::arr_filter_map(t
       .split(","), fn(x) {
-        let v : Option[mbt_compat::MbtJson] = match mbt_compat::mbt_json_parse(x) { Ok(v) => Some(v), Err(_) => Option::None }
+        let v : Option[codec::Json] = match codec::parse_json(x) { Ok(v) => Some(v), Err(_) => Option::None }
         match v {
-          Some(mbt_compat::MbtJson::Number(n, _)) => Some(n)
+          Some(codec::Json::Number(n, _)) => Some(n)
           _ => None
         }
     }),)
@@ -1054,8 +1056,8 @@ fn NativeView::take_reads(self : NativeView) -> Unit {
       }
       let id = v.id
       // (answered to its end, or let go of: nothing more of it handed on)
-      let ended = mbt_compat::ref_new(false)
-      let gone = mbt_compat::ref_new(false)
+      let ended = signals::ref_new(false)
+      let gone = signals::ref_new(false)
       let stop = read(read_out[0], read_out[1].to_int(), fn(data, total, more) {
         if ended.v || gone.v || v.closed {
           return
@@ -1084,16 +1086,16 @@ fn NativeView::take_reads(self : NativeView) -> Unit {
 /// them in the order they were opened (or first placed), which is not the order they are painted in once one is opened
 /// while another shows, or one comes back into view under another. Each shown view is raised to the top in turn
 /// (`view_tell` 5) when the order of those shown is not the one told last; one alone is over nothing.
-fn Ctx::stack_views(self : Ctx, holes : mbt_compat::OrderedMap[Int, Int]) -> Unit {
+fn Ctx::stack_views(self : Ctx, holes : collections::OrderedMap[Int, Int]) -> Unit {
   ignore(self)
-  let shown = mbt_compat::arr_filter(open_views, fn(v) { !v.closed && v.id != 0 && v.wid == window_now.now && holes.contains(v.id) })
-  mbt_compat::arr_sort_by_key(shown, fn(v) { holes.get(v.id).unwrap_or(0) })
-  let ids = mbt_compat::arr_map(shown, fn(v) { v.id })
+  let shown = collections::arr_filter(open_views, fn(v) { !v.closed && v.id != 0 && v.wid == window_now.now && holes.contains(v.id) })
+  collections::arr_sort_by_key(shown, fn(v) { holes.get(v.id).unwrap_or(0) })
+  let ids = collections::arr_map(shown, fn(v) { v.id })
   if ids == stacked_views {
     return
   }
   stacked_views.clear()
-  mbt_compat::arr_push_iter(stacked_views, mbt_compat::arr_iter(ids))
+  collections::arr_push_iter(stacked_views, collections::arr_iter(ids))
   if ids.length() < 2 {
     return
   }
@@ -1103,14 +1105,14 @@ fn Ctx::stack_views(self : Ctx, holes : mbt_compat::OrderedMap[Int, Int]) -> Uni
   // on a run's log (MBUI_DRAW_LOG): the order told, for the host's own saying how it stacked them (VIEWSTACK) to be
   // compared with (scripts/host_contract.sh HOST views)
   if draw_logging() {
-    h_log("VIEWSTACKTOLD " + mbt_compat::arr_map(ids, fn(id) { id.to_string() }).join(" "))
+    h_log("VIEWSTACKTOLD " + collections::arr_map(ids, fn(id) { id.to_string() }).join(" "))
   }
 }
 
 ///|
 /// The native views whose holes the frame's instances hold, as it ends: where each is among them (its first number).
-fn Ctx::holes_drawn(self : Ctx) -> mbt_compat::OrderedMap[Int, Int] {
-  let at : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+fn Ctx::holes_drawn(self : Ctx) -> collections::OrderedMap[Int, Int] {
+  let at : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let a = self.inst
   let mut k = 0
   while k < self.ninst {
@@ -1128,7 +1130,7 @@ fn Ctx::holes_drawn(self : Ctx) -> mbt_compat::OrderedMap[Int, Int] {
 /// as a list's rows sliding while words sent fly; a row drawn again lower), its hole with it; the view, placed where its
 /// node was laid out, stayed there, out of step with its hole. The hole's move (and scale) taken to the view's content
 /// and clip, the clip cut by where the hole's own clip was taken.
-fn Ctx::follow_holes(self : Ctx, at : mbt_compat::OrderedMap[Int, Int]) -> Unit {
+fn Ctx::follow_holes(self : Ctx, at : collections::OrderedMap[Int, Int]) -> Unit {
   if at.is_empty() {
     return
   }
@@ -1189,7 +1191,7 @@ fn NativeView::tell_covers(self : NativeView, c : Ctx) -> Unit {
   let rects = c.next_hit_rects
   for j in v.hits_before..<c.next_hit_ids.length() {
     let r = (rects[j * 4], rects[j * 4 + 1], rects[j * 4 + 2], rects[j * 4 + 3])
-    let island = mbt_compat::arr_iter(next_old_hits).find_first(fn(o) { j >= o.from && j < o.to })
+    let island = collections::arr_iter(next_old_hits).find_first(fn(o) { j >= o.from && j < o.to })
     let r = match island {
       Some(o) => {
         let (at_x, at_y, on, _) = old_hits_moved(c, o, tree)
@@ -1282,7 +1284,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     if said == "" {
       break
     }
-    let e = match mbt_compat::mbt_json_parse(said) { Ok(v) => v, Err(_) => continue }
+    let e = match codec::parse_json(said) { Ok(v) => v, Err(_) => continue }
     let num = fn(k : String) -> Int {
       match e {
         .Object(m) =>
@@ -1336,7 +1338,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         Some(r) if !r.ended && !r.gone => {
           if late >= 0 && !r.headed {
             r.head(502, [("Content-Type", "text/plain; charset=utf-8")])
-            r.chunk(mbt_compat::utf8_encode(v.no_answer))
+            r.chunk(utf16::encode_utf8(v.no_answer))
             r.end()
           } else if slow >= 0 {
             r.end(error=v.too_slow)
@@ -1369,7 +1371,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         Option::Some(Array(hs)) =>
         { for h in hs {
           match h {
-            __mbt_mc_108 => match __mbt_mc_108 { mbt_compat::MbtJson::Array(__mbt_ap_107) => if __mbt_ap_107.length() == 2 { let __mbt_el_109 = __mbt_ap_107[0]; let __mbt_el_110 = __mbt_ap_107[1]; match (__mbt_el_109, __mbt_el_110) { (.String(__mbt_pb_k_105), .String(__mbt_pb_x_106)) => { let k = __mbt_pb_k_105; let x = __mbt_pb_x_106; headers.push((k, x)) }, _ => match __mbt_mc_108 { _ => () } } } else { match __mbt_mc_108 { _ => () } }, _ => match __mbt_mc_108 { _ => () } }
+            __mbt_mc_108 => match __mbt_mc_108 { codec::Json::Array(__mbt_ap_107) => if __mbt_ap_107.length() == 2 { let __mbt_el_109 = __mbt_ap_107[0]; let __mbt_el_110 = __mbt_ap_107[1]; match (__mbt_el_109, __mbt_el_110) { (.String(__mbt_pb_k_105), .String(__mbt_pb_x_106)) => { let k = __mbt_pb_k_105; let x = __mbt_pb_x_106; headers.push((k, x)) }, _ => match __mbt_mc_108 { _ => () } } } else { match __mbt_mc_108 { _ => () } }, _ => match __mbt_mc_108 { _ => () } }
           }
         } }
         _ => ()
@@ -1387,7 +1389,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     let reply : SiteReply = SiteReply::{ view: v.id, req: req, headed: false, ended: false, gone: false, on_gone: fn() { } }
     v.replies.set(req, reply)
     let body = if str("method") == "GET" || str("method") == "HEAD" {
-      mbt_compat::bytes_make(0, 0.to_byte())
+      collections::bytes_make(0, 0.to_byte())
     } else {
       h_view_site_body(v.id, req)
     }
@@ -1399,7 +1401,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
   }
   // ended replies kept no longer
   let done = []
-  { let __mbt_mit_1405 = mbt_compat::ordered_map_iter_lazy(v.replies); while true { match (__mbt_mit_1405.next)() { Some((k, r)) => {
+  { let __mbt_mit_1405 = collections::ordered_map_iter_lazy(v.replies); while true { match (__mbt_mit_1405.next)() { Some((k, r)) => {
     if r.ended {
       done.push(k)
     }
@@ -1409,7 +1411,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
   }
   let st = h_view_site_state(v.id)
   if st != "" {
-    match (match mbt_compat::mbt_json_parse(st) { Ok(v) => Some(v), Err(_) => None }) {
+    match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => {
         let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
         let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed)
@@ -1478,7 +1480,7 @@ pub fn Pdf::close(self : Pdf) -> Unit {
   }
   let prefix = "pdf:\{self.doc}/"
   let gone = []
-  { let __mbt_mit_1485 = mbt_compat::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_1485.next)() { Some((src, list)) => {
+  { let __mbt_mit_1485 = collections::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_1485.next)() { Some((src, list)) => {
     if src.starts_with(prefix) {
       for e in list {
         h_image_free(e.id)
@@ -1497,8 +1499,8 @@ pub fn Pdf::close(self : Pdf) -> Unit {
 ///|
 /// A page's image, `src` being "pdf:<doc>/<page>": its id, as an image's load gives.
 fn pdf_page_load(src : String, max_px : Int) -> Int {
-  let rest = mbt_compat::str_unsafe_substring(src, start=4, end=mbt_compat::utf16_len(src))
-  let parts = mbt_compat::arr_map(rest.split("/"), fn(s) { s })
+  let rest = utf16::substr(src, start=4, end=utf16::len(src))
+  let parts = collections::arr_map(rest.split("/"), fn(s) { s })
   if parts.length() != 2 {
     return 0
   }
@@ -1511,11 +1513,11 @@ fn pdf_page_load(src : String, max_px : Int) -> Int {
 ///|
 /// A whole number written in digits.
 fn digits(s : String) -> Option[Int] {
-  if mbt_compat::utf16_len(s) == 0 {
+  if utf16::len(s) == 0 {
     return Option::None
   }
   let mut n = 0
-  { let __mbt_s_1522 = s; let __mbt_sn_1522 = __mbt_s_1522.length(); let mut __mbt_sp_1522 = 0; while __mbt_sp_1522 < __mbt_sn_1522 { let (__mbt_ch_1522, __mbt_spn_1522) = mbt_compat::str_cursor_step(__mbt_s_1522, __mbt_sp_1522); __mbt_sp_1522 = __mbt_spn_1522; let ch = __mbt_ch_1522;
+  { let __mbt_s_1522 = s; let __mbt_sn_1522 = __mbt_s_1522.length(); let mut __mbt_sp_1522 = 0; while __mbt_sp_1522 < __mbt_sn_1522 { let (__mbt_ch_1522, __mbt_spn_1522) = utf16::cursor_step(__mbt_s_1522, __mbt_sp_1522); __mbt_sp_1522 = __mbt_spn_1522; let ch = __mbt_ch_1522;
     let d = ch.to_int() - '0'.to_int()
     if d < 0 || d > 9 {
       return Option::None

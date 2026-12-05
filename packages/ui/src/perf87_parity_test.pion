@@ -1,3 +1,4 @@
+import "collections"
 // Perf-87 parity tests for `packages/ui`:
 // - `ride_put` sparse `band_ats` / `glass_ats` post-pass + `e_valid` specialized fast paths (`has_dy && !has_dx`,
 //   `!has_shift`, sub-slice `i0 > 0`) bit-exact against reference loop.
@@ -145,7 +146,7 @@ test "perf87: emit_segs whole-run SegPack caching matches uncached emission for 
     }
     c.segs_put(segs9, p9)
     c.emit_segs()
-    let out = mbt_compat::fixed_array_makei(c.ninst * inst_size, fn(i) { c.inst[i] })
+    let out = collections::fixed_array_makei(c.ninst * inst_size, fn(i) { c.inst[i] })
     seg_runs.clear()
     out
   }
@@ -190,7 +191,7 @@ test "perf87: emit_segs whole-run SegPack caching matches uncached emission for 
   c_cut.segs_push(66.0)
   c_cut.segs_put(segs9, pack9)
   c_cut.emit_segs()
-  let f_cut = mbt_compat::fixed_array_makei(c_cut.ninst * inst_size, fn(i) { c_cut.inst[i] })
+  let f_cut = collections::fixed_array_makei(c_cut.ninst * inst_size, fn(i) { c_cut.inst[i] })
   seg_runs.clear()
   u86_assert_same_bits(f_cut, ref_dirty, "emit_segs segs_cut clears tail_clean")
 
@@ -205,7 +206,7 @@ test "perf87: emit_segs whole-run SegPack caching matches uncached emission for 
     c.segs_push(22.0)
     c.segs_push(11.0)
     c.emit_segs()
-    let out = mbt_compat::fixed_array_makei(c.ninst * inst_size, fn(i) { c.inst[i] })
+    let out = collections::fixed_array_makei(c.ninst * inst_size, fn(i) { c.inst[i] })
     seg_runs.clear()
     out
   }
@@ -330,7 +331,7 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
     c.scale = 2.0
     c.view_blit(view::NodeId::{ at: 2, gen: 1 }, blk, x, y, 1.0, lx, ly)
     let want = build_ref(k1, x, y, lx, ly)
-    let got = mbt_compat::fixed_array_makei(c.ninst * inst_size, fn(i) { c.inst[i] })
+    let got = collections::fixed_array_makei(c.ninst * inst_size, fn(i) { c.inst[i] })
     got_pairs.push((got, want))
   }
 
@@ -342,7 +343,7 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
   c2.scale = 2.0
   c2.view_blit(view::NodeId::{ at: 2, gen: 1 }, blk, 20.3, 25.7, 1.0, 15.1, 18.9)
   let want2 = build_ref(k2, 20.3, 25.7, 15.1, 18.9)
-  let got2 = mbt_compat::fixed_array_makei(c2.ninst * inst_size, fn(i) { c2.inst[i] })
+  let got2 = collections::fixed_array_makei(c2.ninst * inst_size, fn(i) { c2.inst[i] })
   got_pairs.push((got2, want2))
 
   // Also test tier 0 and tier 1 with seg_base != 0 (kind == 11 band instance).

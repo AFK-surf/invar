@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // A mark on the first line (Tester::first_line_faults), measured on the frame just built as the corner, the spacing
 // and the one height rules are (corners.pion, gaps.pion, heights.pion): beside a block of several lines, an icon, a mark
@@ -66,7 +66,7 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
   let n = self.count
   let (whole, layer) = self.shown_whole()
   // (what each holds, by what it says holds it: an old view's boxes held by the tree's node they are drawn in too)
-  let kids : Array[Array[Int]] = mbt_compat::arr_makei(n, fn(_) { [] })
+  let kids : Array[Array[Int]] = collections::arr_makei(n, fn(_) { [] })
   for i in 0..<n {
     let p = self.nodes[i].parent
     if p >= 0 && p < n {
@@ -134,7 +134,7 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
         }
       }
       if lines.length() >= 2 {
-        mbt_compat::arr_sort_by(lines, fn(a, b) { a.0.compare(b.0) })
+        collections::arr_sort_by(lines, fn(a, b) { a.0.compare(b.0) })
         blocks.push((b, lines))
       }
     }

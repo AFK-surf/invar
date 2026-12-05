@@ -1,3 +1,5 @@
+import "collections"
+import "signals"
 // Regression tests for opening-bracket chws pen shift, paragraph-wide CJK line height,
 // 3-slot plain text layout LRU cache, rich geometry reuse, midpoint cache thinning,
 // zero-alloc balance line counting, and ellipsized fast paths.
@@ -61,7 +63,7 @@ fn opt_glyph_xs(t : Tester) -> Array[Double] {
 
 fn opt_expected_phased_keys(keys : Array[Int], x : (Int) -> Double, ox : Double, sc : Double, z : Double) -> Array[Int] {
   let out : Array[Int] = []
-  let seen : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for c, k in keys {
     if k >= 0 {
       let pk = glyph_sub_at(k, ox + x(c), sc, z)
@@ -332,8 +334,8 @@ test "glyphs_ahead skips queuing and host dispatch when glyphs_ahead_able is fal
   let h = hostapi::host()
   let orig_able = h.glyphs_ahead_able
   let orig_ahead = h.glyphs_ahead
-  let calls = mbt_compat::ref_new(0)
-  let keys_seen = mbt_compat::ref_new(0)
+  let calls = signals::ref_new(0)
+  let keys_seen = signals::ref_new(0)
   h.glyphs_ahead = fn(_keys : FixedArray[Int], n : Int) -> Unit {
     calls.v = calls.v + 1
     keys_seen.v = keys_seen.v + n

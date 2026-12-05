@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // A touch screen's fingers as each host has them (each by the system's own id for it, from its down to its end:
 // Android's pointer id, a UITouch, a GDK sequence, a Windows pointer id) made the app's two: the pointer's (0 down,
@@ -105,7 +105,7 @@ fn touch_kind(phase : Int, id : Int) -> Int {
 fn touch_kind_in(phase : Int, id : Int, allow_extra : Bool) -> (Int, Int) {
   let first = touch_down[0] && touch_slots[0] == id
   let second = touch_down[1] && touch_slots[1] == id
-  let extra_idx = mbt_compat::arr_search_by(touch_extra, fn(e) { e.0 == id })
+  let extra_idx = collections::arr_search_by(touch_extra, fn(e) { e.0 == id })
   match phase {
     0 =>
     if !touch_down[0] && !touch_down[1] && touch_extra.is_empty() {
@@ -153,7 +153,7 @@ fn touch_kind_in(phase : Int, id : Int, allow_extra : Bool) -> (Int, Int) {
       match extra_idx {
         Some(i) => {
           let slot = touch_extra[i].1
-          mbt_compat::arr_remove(touch_extra, i) |> ignore
+          collections::arr_remove(touch_extra, i) |> ignore
           if !touch_down[0] && !touch_down[1] && touch_extra.is_empty() {
             (18, slot)
           } else {
@@ -215,7 +215,7 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
   if phase == 2 &&
   ((touch_down[0] && touch_slots[0] == id) ||
     (touch_down[1] && touch_slots[1] == id) ||
-    mbt_compat::arr_iter(touch_extra).any(fn(e) { e.0 == id })) {
+    collections::arr_iter(touch_extra).any(fn(e) { e.0 == id })) {
     perf_touch_started()
   }
   // (a finger's, so as of its moment: pointer_in's)

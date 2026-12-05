@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 
 // What a host answers of pictures and PDFs, kept with its text (textrec.pion) and given again under a Tester: how large a
 // picture decodes (from its bytes or its source, at the size asked), how many pages a PDF has and how large each is,
@@ -15,13 +17,13 @@ import "mbt_compat"
 ///|
 /// What is being recorded of the host's answers, by its ids: what each picture asked is (its line's head), each PDF.
 pub struct HostRec {
-  priv images : mbt_compat::OrderedMap[Int, mbt_compat::MbtJson]
-  priv pdfs : mbt_compat::OrderedMap[Int, (String, Int)]
+  priv images : collections::OrderedMap[Int, codec::Json]
+  priv pdfs : collections::OrderedMap[Int, (String, Int)]
 }
 
 ///|
 fn HostRec::new() -> HostRec {
-  HostRec::{ images: mbt_compat::ordered_map_new(), pdfs: mbt_compat::ordered_map_new() }
+  HostRec::{ images: collections::ordered_map_new(), pdfs: collections::ordered_map_new() }
 }
 
 ///|
@@ -32,14 +34,14 @@ fn bytes_name(data : Bytes) -> String {
   let sb = StringBuilder()
   for k in 0..<16 {
     let d = ((h >> ((15 - k) * 4)) & 15L).to_int()
-    sb.write_char(mbt_compat::utf16_code_unit_at(hex, d).unsafe_to_char())
+    sb.write_char(utf16::code_unit_at(hex, d).unsafe_to_char())
   }
   sb.to_string()
 }
 
 ///|
 /// A picture asked of the host, to be recorded once it is decoded (its id, its line's head).
-fn rec_image_asked(id : Int, head : mbt_compat::MbtJson) -> Unit {
+fn rec_image_asked(id : Int, head : codec::Json) -> Unit {
   if text_recording() {
     g().host_rec.images.set(id, head)
   }
@@ -52,11 +54,11 @@ fn rec_image_ready(id : Int, out : FixedArray[Double]) -> Unit {
     match g().host_rec.images.get(id) {
       Option::Some(head) => {
         g().host_rec.images.remove(id)
-        let line : mbt_compat::MbtJson = match head {
+        let line : codec::Json = match head {
           .Object(m) => {
-            let o = mbt_compat::ordered_map_from_array(m.to_array())
+            let o = collections::ordered_map_from_array(m.to_array())
             o.set("r", nums(out, 4))
-            mbt_compat::MbtJson::object(o)
+            codec::Json::object(o)
           }
           _ => head
         }
@@ -69,15 +71,15 @@ fn rec_image_ready(id : Int, out : FixedArray[Double]) -> Unit {
 
 ///|
 /// The kept answers of pictures and PDFs, by their lines' heads ("ib|…", "is|…", "pn|…", "ps|…", "pi|…").
-fn host_answers_of(lines : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
-  let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+fn host_answers_of(lines : String) -> collections::OrderedMap[String, codec::Json] {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   for v in lines.split("\n") {
     let line = v
-    let start = match mbt_compat::str_find(line, "TEXTREC ") {
+    let start = match utf16::find(line, "TEXTREC ") {
       Some(i) => i + 8
       None => if line.starts_with("{") { 0 } else { continue }
     }
-    let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=start)) { Ok(v) => v, Err(_) => continue }
+    let j = match codec::parse_json(utf16::exact_view(line, start=start)) { Ok(v) => v, Err(_) => continue }
     guard j is .Object(m) else { continue }
     for kind in ["ib", "is", "pn", "ps", "pi", "wa"] {
       match (m.get(kind), m.get("r")) {
@@ -92,7 +94,7 @@ fn host_answers_of(lines : String) -> mbt_compat::OrderedMap[String, mbt_compat:
 ///|
 /// The kept answer for `kind` asked with `head`, if a Tester has kept text and it has this; what it lacks is said
 /// (Tester::text_missing).
-fn kept_answer(kind : String, head : mbt_compat::MbtJson) -> Option[mbt_compat::MbtJson] {
+fn kept_answer(kind : String, head : codec::Json) -> Option[codec::Json] {
   guard text_table.v is Some(t) else { return Option::None }
   let key = kind + "|" + head.stringify()
   match t.answers.get(key) {
@@ -106,8 +108,8 @@ fn kept_answer(kind : String, head : mbt_compat::MbtJson) -> Option[mbt_compat::
 
 ///|
 /// A kept picture's four sizes (w, h, ow, oh).
-fn kept_sizes(r : Option[mbt_compat::MbtJson]) -> Option[(Double, Double, Double, Double)] {
+fn kept_sizes(r : Option[codec::Json]) -> Option[(Double, Double, Double, Double)] {
   match r {
-    __mbt_mc_90 => match __mbt_mc_90 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_89)) => if __mbt_ap_89.length() >= 4 { let __mbt_el_91 = __mbt_ap_89[0]; let __mbt_el_92 = __mbt_ap_89[1]; let __mbt_el_93 = __mbt_ap_89[2]; let __mbt_el_94 = __mbt_ap_89[3]; match (__mbt_el_91, __mbt_el_92, __mbt_el_93, __mbt_el_94) { (mbt_compat::MbtJson::Number(__mbt_pb_w_85, _), mbt_compat::MbtJson::Number(__mbt_pb_h_86, _), mbt_compat::MbtJson::Number(__mbt_pb_ow_87, _), mbt_compat::MbtJson::Number(__mbt_pb_oh_88, _)) => { let w = __mbt_pb_w_85; let h = __mbt_pb_h_86; let ow = __mbt_pb_ow_87; let oh = __mbt_pb_oh_88; Some((w, h, ow, oh)) }, _ => match __mbt_mc_90 { _ => Option::None } } } else { match __mbt_mc_90 { _ => Option::None } }, _ => match __mbt_mc_90 { _ => Option::None } }
+    __mbt_mc_90 => match __mbt_mc_90 { Option::Some(codec::Json::Array(__mbt_ap_89)) => if __mbt_ap_89.length() >= 4 { let __mbt_el_91 = __mbt_ap_89[0]; let __mbt_el_92 = __mbt_ap_89[1]; let __mbt_el_93 = __mbt_ap_89[2]; let __mbt_el_94 = __mbt_ap_89[3]; match (__mbt_el_91, __mbt_el_92, __mbt_el_93, __mbt_el_94) { (codec::Json::Number(__mbt_pb_w_85, _), codec::Json::Number(__mbt_pb_h_86, _), codec::Json::Number(__mbt_pb_ow_87, _), codec::Json::Number(__mbt_pb_oh_88, _)) => { let w = __mbt_pb_w_85; let h = __mbt_pb_h_86; let ow = __mbt_pb_ow_87; let oh = __mbt_pb_oh_88; Some((w, h, ow, oh)) }, _ => match __mbt_mc_90 { _ => Option::None } } } else { match __mbt_mc_90 { _ => Option::None } }, _ => match __mbt_mc_90 { _ => Option::None } }
   }
 }

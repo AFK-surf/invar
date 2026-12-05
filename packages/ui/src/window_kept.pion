@@ -1,5 +1,5 @@
 import "damage"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -22,18 +22,18 @@ struct WindowKept {
 }
 
 ///|
-fn kept_ref[T](r : mbt_compat::Ref[T], fresh : () -> T) -> WindowKept {
+fn kept_ref[T](r : signals::Ref[T], fresh : () -> T) -> WindowKept {
   WindowKept::{ take: fn() { let v = r.v; fn() { r.v = v } }, fresh: fn() { r.v = fresh() } }
 }
 
 ///|
-fn kept_map[K : Eq, V](m : mbt_compat::OrderedMap[K, V]) -> WindowKept {
+fn kept_map[K : Eq, V](m : collections::OrderedMap[K, V]) -> WindowKept {
   WindowKept::{
     take: fn() {
       let held = m.copy()
       fn() {
         m.clear()
-        { let __mbt_mit_30 = mbt_compat::ordered_map_iter_lazy(held); while true { match (__mbt_mit_30.next)() { Some((k, v)) => {
+        { let __mbt_mit_30 = collections::ordered_map_iter_lazy(held); while true { match (__mbt_mit_30.next)() { Some((k, v)) => {
           m.set(k, v)
         }, None => break } } }
       }
@@ -43,7 +43,7 @@ fn kept_map[K : Eq, V](m : mbt_compat::OrderedMap[K, V]) -> WindowKept {
 }
 
 ///|
-fn kept_set[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](s : mbt_compat::OrderedSet[K]) -> WindowKept {
+fn kept_set[K : collections::Hash + Eq + collections::MapKey](s : collections::OrderedSet[K]) -> WindowKept {
   WindowKept::{
     take: fn() {
       let held = s.iter().collect()
@@ -84,7 +84,7 @@ fn kept_fixed[T](a : FixedArray[T], fresh : () -> FixedArray[T]) -> WindowKept {
   }
   WindowKept::{
     take: fn() {
-      let held = mbt_compat::fixed_array_makei(a.length(), fn(i) { a[i] })
+      let held = collections::fixed_array_makei(a.length(), fn(i) { a[i] })
       fn() { put(held) }
     },
     fresh: fn() { put(fresh()) },
@@ -132,7 +132,7 @@ fn window_kept_ui_1() -> Array[WindowKept] {
   [kept_struct(fn() { let held = Picked::{ ..picked }; fn() { picked.window_put(held) } }, fn() { picked.window_put(Picked::{
     from: no_spot,
     to: no_spot,
-    spans: mbt_compat::ordered_map_new(),
+    spans: collections::ordered_map_new(),
     dragging: false,
     list: 0,
     across: 0,
@@ -154,7 +154,7 @@ fn window_kept_ui_1() -> Array[WindowKept] {
     shown: 0,
     old_shape: 0,
     pasting: Option::None,
-    pasted: mbt_compat::ordered_map_new(),
+    pasted: collections::ordered_map_new(),
     next_mouse_drags: [],
     mouse_drags: true,
     selecting: false,
@@ -212,8 +212,8 @@ fn window_kept_ui_3() -> Array[WindowKept] {
     gaps_steady.window_put(GapsSteady::{
       held: true,
       file: "",
-      ways: mbt_compat::ordered_map_new(),
-      found: mbt_compat::ordered_set_from_array([]),
+      ways: collections::ordered_map_new(),
+      found: collections::ordered_set_from_array([]),
       window: (-1.0, -1.0),
       words: -1.0,
     })
@@ -263,12 +263,12 @@ fn window_kept_ui_3() -> Array[WindowKept] {
     asked: signals::keyed(),
     over_now: [],
   }) }), kept_struct(fn() { let held = Turns::{ ..turns }; fn() { turns.window_put(held) } }, fn() { turns.window_put(Turns::{
-    over: mbt_compat::ordered_map_new(),
-    left: mbt_compat::ordered_map_new(),
+    over: collections::ordered_map_new(),
+    left: collections::ordered_map_new(),
     down: false,
     down_at: 0.0,
-    pointer_in: mbt_compat::ordered_map_new(),
-    keys_in: mbt_compat::ordered_map_new(),
+    pointer_in: collections::ordered_map_new(),
+    keys_in: collections::ordered_map_new(),
     start: 0.0,
   }) }), kept_ref(window_size, fn() { signals::signal((0.0, 0.0), same=fn(a, b) { a == b }) }), kept_ref(pixel_grid, fn() { signals::signal((0.0, false), same=fn(a, b) { a == b }) }), kept_array(damage_known, fn() { [] })]
 }
@@ -314,18 +314,18 @@ fn window_kept_ui_5() -> Array[WindowKept] {
       rows_steady.window_put(RowsSteady::{
         held: true,
         file: "",
-        seen: mbt_compat::ordered_map_new(),
-        found: mbt_compat::ordered_set_from_array([]),
-        lists: mbt_compat::ordered_map_new(),
+        seen: collections::ordered_map_new(),
+        found: collections::ordered_set_from_array([]),
+        lists: collections::ordered_map_new(),
         window: (-1.0, -1.0),
         words: -1.0,
-        turned: mbt_compat::ordered_map_new(),
-        went: mbt_compat::ordered_map_new(),
+        turned: collections::ordered_map_new(),
+        went: collections::ordered_map_new(),
         hand: -1.0e9,
         judged: -1.0e9,
-        laids: mbt_compat::ordered_map_new(),
-        tree_gens: mbt_compat::ordered_map_new(),
-        anchors: mbt_compat::ordered_map_new(),
+        laids: collections::ordered_map_new(),
+        tree_gens: collections::ordered_map_new(),
+        anchors: collections::ordered_map_new(),
       })
       rows_steady.held = held
       rows_steady.file = file
@@ -335,15 +335,15 @@ fn window_kept_ui_5() -> Array[WindowKept] {
       sizes_steady.window_put(SizesSteady::{
         held: true,
         file: "",
-        seen: mbt_compat::ordered_map_new_triple(),
-        found: mbt_compat::ordered_set_from_array([]),
-        found_across: mbt_compat::ordered_set_from_array([]),
+        seen: collections::ordered_map_new_triple(),
+        found: collections::ordered_set_from_array([]),
+        found_across: collections::ordered_set_from_array([]),
         window: (-1.0, -1.0),
         bars: (-1.0, -1.0, -1.0, -1.0),
         words: -1.0,
         hand: -1.0e9,
-        puts: mbt_compat::ordered_map_new(),
-        laids: mbt_compat::ordered_map_new(),
+        puts: collections::ordered_map_new(),
+        laids: collections::ordered_map_new(),
         judged: -1.0e9,
       })
       sizes_steady.held = held
@@ -386,7 +386,7 @@ fn window_kept_ui_10() -> Array[WindowKept] {
 fn window_kept_ui_11() -> Array[WindowKept] {
   [kept_struct(fn() { let kept = WordsOver::{ ..words_over }; fn() { words_over.window_put(kept) } }, fn() {
     let (held, file) = (words_over.held, words_over.file)
-    words_over.window_put(WordsOver::{ held: true, file: "", pairs: mbt_compat::ordered_set_from_array([]), frames: [] })
+    words_over.window_put(WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [] })
     words_over.held = held
     words_over.file = file
   }), kept_array(words_over_closing_pairs, fn() { [] }), kept_by_node(tree_terminals), kept_ref(tree_terminals_rev, fn() { 0 }), kept_ref(drive_acting, fn() { false }), kept_array(over_scrim_stack, fn() { [] })]

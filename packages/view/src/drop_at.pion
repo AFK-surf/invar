@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 
 // What is let go on the window from outside (files, words: ui's drop.mbt) is the node's drawn where it is let go, and
@@ -26,7 +25,7 @@ pub enum DropOn {
 /// Shut where the one there is under a modal layer it is not in. None where nothing is.
 pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
   let at = self.logic_said()
-  let found : mbt_compat::Ref[Option[DropOn]] = mbt_compat::ref_new(Option::None)
+  let found : signals::Ref[Option[DropOn]] = signals::ref_new(Option::None)
   self.each_drawn_scaled(fn(c, cx, cy, a, s) {
     if a <= 0.01 || x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s {
       return

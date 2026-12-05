@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -24,7 +24,7 @@ pub struct Made {
   priv mut node : Option[Node]
   priv watch : signals::Watch
   priv mut on_press : Option[() -> Unit]
-  priv held : mbt_compat::Ref[Option[RowNodes]]
+  priv held : signals::Ref[Option[RowNodes]]
   priv island : Option[(String, () -> String, Bool, Bool)]
   priv old : Bool
 }
@@ -48,7 +48,7 @@ struct MadeChanging {
 /// A watch of what a made node's fill, or what makes what it holds, read: told, the frame is built again for it (as
 /// for a list's row kept as its nodes: kept_nodes.pion), between frames one owed; and the row or part kept as its nodes
 /// it is in (`held`), built again with it, as though it read it itself.
-fn made_watch(held : mbt_compat::Ref[Option[RowNodes]]) -> signals::Watch {
+fn made_watch(held : signals::Ref[Option[RowNodes]]) -> signals::Watch {
   signals::watch(fn() {
     match held.v {
       Some(rn) => rn.watch.touch()
@@ -68,7 +68,7 @@ fn made_watch(held : mbt_compat::Ref[Option[RowNodes]]) -> signals::Watch {
 pub fn made_box(fill : (Ctx) -> Unit, kids? : Array[Made]) -> Made {
   let kids = match kids { Some(v) => v, None => [] }
 
-  let held = mbt_compat::ref_new(None)
+  let held = signals::ref_new(None)
   Made::{ fill: fill, kids: .Kept(kids), node: Option::None, watch: made_watch(held), on_press: Option::None, held: held, island: Option::None, old: false }
 }
 
@@ -83,7 +83,7 @@ pub fn made_island(name : String, key : () -> String, body : (Ctx) -> Unit, read
   let read_out = read_out.unwrap_or(true)
   let flows = flows.unwrap_or(false)
 
-  let held = mbt_compat::ref_new(None)
+  let held = signals::ref_new(None)
   Made::{
     fill: body,
     kids: .Kept([]),
@@ -101,7 +101,7 @@ pub fn made_island(name : String, key : () -> String, body : (Ctx) -> Unit, read
 /// watch follows what it reads, as it follows the rest of the frame built the old way (the way
 /// there's 3: the old view in what is made once, its islands kept as they are where it is the frame's).
 pub fn made_old(body : (Ctx) -> Unit) -> Made {
-  let held = mbt_compat::ref_new(None)
+  let held = signals::ref_new(None)
   Made::{
     fill: body,
     kids: .Kept([]),
@@ -117,7 +117,7 @@ pub fn made_old(body : (Ctx) -> Unit) -> Made {
 ///|
 /// A node made by `fill`, holding what `kids` makes (made_each, made_show), made anew as what it read changes.
 pub fn made_holding(fill : (Ctx) -> Unit, kids : () -> Array[Made]) -> Made {
-  let held = mbt_compat::ref_new(None)
+  let held = signals::ref_new(None)
   Made::{
     fill: fill,
     kids: .Made(MadeChanging::{ make: kids, watch: made_watch(held), now: [] }),
@@ -141,9 +141,9 @@ pub fn Made::on_press(self : Made, f : () -> Unit) -> Made {
 ///|
 /// What `items` holds, a node each made by `row` from its item as a signal of its own: made as its key (`key`) comes,
 /// kept while it stays (its item set anew there: what reads it filled anew), let go as it goes; in `items`' order.
-pub fn made_each[T : Eq, K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](items : () -> Array[T], key : (T) -> K, row : (signals::Signal[T]) -> Made) -> () -> Array[Made] {
-  let kept_list : mbt_compat::Ref[Array[(K, signals::Signal[T], Made)]] = mbt_compat::ref_new([])
-  let kept_idx : mbt_compat::Ref[mbt_compat::OrderedMap[K, Int]] = mbt_compat::ref_new(mbt_compat::ordered_map_new())
+pub fn made_each[T : Eq, K : collections::Hash + Eq + collections::MapKey](items : () -> Array[T], key : (T) -> K, row : (signals::Signal[T]) -> Made) -> () -> Array[Made] {
+  let kept_list : signals::Ref[Array[(K, signals::Signal[T], Made)]] = signals::ref_new([])
+  let kept_idx : signals::Ref[collections::OrderedMap[K, Int]] = signals::ref_new(collections::ordered_map_new())
   fn() {
     let now = items()
     let cur = kept_list.v
@@ -190,7 +190,7 @@ pub fn made_each[T : Eq, K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](item
     }
     if any_gone {
       let next_list : Array[(K, signals::Signal[T], Made)] = []
-      let next_idx : mbt_compat::OrderedMap[K, Int] = mbt_compat::ordered_map_new()
+      let next_idx : collections::OrderedMap[K, Int] = collections::ordered_map_new()
       let gone : Array[Made] = []
       for i in 0..<old_len {
         let entry = cur[i]
@@ -227,7 +227,7 @@ pub fn made_each[T : Eq, K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](item
 ///|
 /// What `then` makes while `when` holds (made once as it comes to hold, let go as it stops), else nothing.
 pub fn made_show(when : () -> Bool, then : () -> Made) -> () -> Array[Made] {
-  let shown : mbt_compat::Ref[Option[Made]] = mbt_compat::ref_new(None)
+  let shown : signals::Ref[Option[Made]] = signals::ref_new(None)
   fn() {
     if when() {
       match shown.v {
@@ -255,7 +255,7 @@ pub fn made_show(when : () -> Bool, then : () -> Made) -> () -> Array[Made] {
 /// What `make` makes of which of its cases `which` says holds (Solid's Switch): made once as that case comes, let go as
 /// another does, kept while it stays.
 pub fn made_pick[K : Eq](which : () -> K, make : (K) -> Made) -> () -> Array[Made] {
-  let shown : mbt_compat::Ref[Option[(K, Made)]] = mbt_compat::ref_new(None)
+  let shown : signals::Ref[Option[(K, Made)]] = signals::ref_new(None)
   fn() {
     let k = which()
     match shown.v {
@@ -331,7 +331,7 @@ fn Made::let_go(self : Made) -> Unit {
 ///|
 /// A run begins: nothing made is kept.
 fn made_forget() -> Unit {
-  { let __mbt_mit_284 = mbt_compat::ordered_map_iter_lazy(made_roots); while true { match (__mbt_mit_284.next)() { Some((_, m)) => {
+  { let __mbt_mit_284 = collections::ordered_map_iter_lazy(made_roots); while true { match (__mbt_mit_284.next)() { Some((_, m)) => {
     m.let_go()
   }, None => break } } }
   made_roots.clear()
@@ -576,7 +576,7 @@ fn island_said_press(which : Int, id : Int, f : () -> Unit) -> Unit {
       let m = match island_presses.get(k) {
         Some(m) => m
         Option::None => {
-          let m : mbt_compat::OrderedMap[(Int, Int), () -> Unit] = mbt_compat::ordered_map_new_pair()
+          let m : collections::OrderedMap[(Int, Int), () -> Unit] = collections::ordered_map_new_pair()
           island_presses.set(k, m)
           m
         }
@@ -609,7 +609,7 @@ fn island_said_id(kind : Int, id : Int) -> Unit {
       let k = (i.at, i.gen)
       match island_lists.get(k) {
         Some(m) => m.set((kind, id), true)
-        Option::None => { let m : mbt_compat::OrderedMap[(Int, Int), Bool] = mbt_compat::ordered_map_new_pair(); m.set((kind, id), true); island_lists.set(k, m) }
+        Option::None => { let m : collections::OrderedMap[(Int, Int), Bool] = collections::ordered_map_new_pair(); m.set((kind, id), true); island_lists.set(k, m) }
       }
     }
     Option::None => ()
@@ -623,9 +623,9 @@ fn old_presses_gone(i : view::NodeId) -> Unit {
   match island_lists.get((i.at, i.gen)) {
     Some(ls) => {
       island_lists.remove((i.at, i.gen))
-      { let __mbt_mit_578 = mbt_compat::ordered_map_iter_lazy(ls); while true { match (__mbt_mit_578.next)() { Some((k, _)) => {
+      { let __mbt_mit_578 = collections::ordered_map_iter_lazy(ls); while true { match (__mbt_mit_578.next)() { Some((k, _)) => {
         // (unless another old view built it too: one made again in its place, as it went)
-        if !mbt_compat::arr_any(island_lists.values(), fn(o) { o.contains(k) }) {
+        if !collections::arr_any(island_lists.values(), fn(o) { o.contains(k) }) {
           let (kind, id) = k
           if kind == 0 {
             list_counts.remove(id)
@@ -652,7 +652,7 @@ fn old_presses_gone(i : view::NodeId) -> Unit {
   }
   guard island_presses.get((i.at, i.gen)) is Some(m) else { return }
   island_presses.remove((i.at, i.gen))
-  { let __mbt_mit_607 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_607.next)() { Some((k, f)) => {
+  { let __mbt_mit_607 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_607.next)() { Some((k, f)) => {
     let (which, id) = k
     let presses = if which == 0 {
       made_presses

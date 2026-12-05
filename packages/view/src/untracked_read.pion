@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // A bare read as a box is made keeps a snapshot the graph cannot update. The signal graph calls us only when no
@@ -17,10 +17,10 @@ import "signals"
 struct UntrackedReadLog {
   tree_id : Int
   faults : Array[String]
-  seen : mbt_compat::OrderedMap[String, Bool]
-  places : mbt_compat::OrderedMap[String, Array[String]]
+  seen : collections::OrderedMap[String, Bool]
+  places : collections::OrderedMap[String, Array[String]]
   effect_faults : Array[String]
-  effect_seen : mbt_compat::OrderedMap[String, Bool]
+  effect_seen : collections::OrderedMap[String, Bool]
 }
 
 ///|
@@ -49,13 +49,13 @@ pub fn untracked_read_fault(place : String, found : Array[String], detail : Stri
   let file = place_file(place)
   guard !test_file(file) else { return Option::None }
   let count = if found.contains(place) { found.length() } else { found.length() + 1 }
-  if count > mbt_compat::ordered_map_get_mapkey(untracked_read_bars, file).unwrap_or(0) { Some(detail) } else { Option::None }
+  if count > collections::ordered_map_get_mapkey(untracked_read_bars, file).unwrap_or(0) { Some(detail) } else { Option::None }
 }
 
 ///|
 // key untracked_read_logs, making_box, and making_view by Tree.phys_id to avoid freezing Tree
 fn find_untracked_read_log_by_id(tid : Int) -> Option[UntrackedReadLog] {
-  mbt_compat::arr_iter(untracked_read_logs.v).find_first(fn(log) { log.tree_id == tid })
+  collections::arr_iter(untracked_read_logs.v).find_first(fn(log) { log.tree_id == tid })
 }
 
 fn find_untracked_read_log(tree : Tree) -> Option[UntrackedReadLog] {
@@ -69,10 +69,10 @@ fn untracked_read_log_by_id(tid : Int) -> UntrackedReadLog {
   let log : UntrackedReadLog = UntrackedReadLog::{
     tree_id: tid,
     faults: [],
-    seen: mbt_compat::ordered_map_new(),
-    places: mbt_compat::ordered_map_new(),
+    seen: collections::ordered_map_new(),
+    places: collections::ordered_map_new(),
     effect_faults: [],
-    effect_seen: mbt_compat::ordered_map_new(),
+    effect_seen: collections::ordered_map_new(),
   }
   untracked_read_logs.v.push(log)
   log
@@ -95,13 +95,13 @@ fn Tree::untracked_read_log_clear(self : Tree) -> Unit {
     let mut i = making_box_boundary_faults.v.length() - 1
     while i >= 0 {
       if making_box_boundary_faults.v[i].0 == tid {
-        mbt_compat::arr_remove(making_box_boundary_faults.v, i) |> ignore
+        collections::arr_remove(making_box_boundary_faults.v, i) |> ignore
       }
       i = i - 1
     }
   }
-  if mbt_compat::arr_search_by(untracked_read_logs.v, fn(it) { it.tree_id == tid }) is Some(i) {
-    let log = mbt_compat::arr_remove(untracked_read_logs.v, i)
+  if collections::arr_search_by(untracked_read_logs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+    let log = collections::arr_remove(untracked_read_logs.v, i)
     log.faults.clear()
     log.seen.clear()
     log.places.clear()
@@ -116,7 +116,7 @@ fn Tree::flush_making_box_boundary_faults(self : Tree) -> Unit {
   let mut i = 0
   while i < making_box_boundary_faults.v.length() {
     if making_box_boundary_faults.v[i].0 == tid {
-      let (_, id, said) = mbt_compat::arr_remove(making_box_boundary_faults.v, i)
+      let (_, id, said) = collections::arr_remove(making_box_boundary_faults.v, i)
       pending.push((id, said))
     } else {
       i = i + 1
@@ -136,7 +136,7 @@ fn untracked_box_read(_dep : signals::ReactiveNode) -> Unit {
   let first_made_for = if made_for_raw == "" { "" } else { source_place(made_for_raw) }
   let log = untracked_read_log_by_id(tid)
   let key = first_made + " for " + first_made_for
-  guard !mbt_compat::ordered_map_contains_mapkey(log.seen, key) else { return }
+  guard !collections::ordered_map_contains_mapkey(log.seen, key) else { return }
   let part = if first_made_for == "" { "" } else { " (for " + first_made_for + ")" }
   let detail = "[STRICT_READ_UNTRACKED] Reactive value was read with .get() without tracking while making node at \{first_made}\{part}; " +
   "later changes will not update this node. Fix: wrap reactive reads in Live::By(fn() { ... }), View::reacts, " +
@@ -159,7 +159,7 @@ fn effect_in_view_made(loc : String) -> Unit {
   guard making_view.v is Some((tid, _, _)) else { return }
   let log = untracked_read_log_by_id(tid)
   let place = source_place(loc)
-  guard !mbt_compat::ordered_map_contains_mapkey(log.effect_seen, place) else { return }
+  guard !collections::ordered_map_contains_mapkey(log.effect_seen, place) else { return }
   log.effect_seen.set(place, true)
   let detail = "[EFFECT_IN_VIEW] Bare @signals.effect created while constructing a View node at \{place}; " +
   "bare effects do not rest when the node is parked. Fix: use View::reacts, Live::By(fn() { ... }), or View::owns."
@@ -225,7 +225,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
   guard at >= 0 && at < tree.nodes.length() else { return }
   let n = tree.nodes[at]
   guard n.live else { return }
-  if at != scroll_at && mbt_compat::ordered_map_contains_mapkey(tree.scrolls_at, at) {
+  if at != scroll_at && collections::ordered_map_contains_mapkey(tree.scrolls_at, at) {
     return
   }
   if n.slot {
@@ -244,7 +244,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
         }
         Option::None => {
           let sid : NodeId = NodeId::{ at: scroll_at, gen: tree.nodes[scroll_at].gen }
-          match mbt_compat::arr_get(tree.sources_of(sid), 0) {
+          match collections::arr_get(tree.sources_of(sid), 0) {
             Some(first) => " at " + first.made
             Option::None => ""
           }
@@ -269,7 +269,7 @@ pub fn Tree::scroll_each_faults(self : Tree, limit? : Int) -> Array[String] {
     return []
   }
   let out : Array[String] = []
-  { let __mbt_mit_218 = mbt_compat::ordered_map_iter_lazy(self.scrolls_at); while true { match (__mbt_mit_218.next)() { Some((scroll_at, s)) => {
+  { let __mbt_mit_218 = collections::ordered_map_iter_lazy(self.scrolls_at); while true { match (__mbt_mit_218.next)() { Some((scroll_at, s)) => {
     if scroll_at < 0 || scroll_at >= self.nodes.length() || !self.nodes[scroll_at].live {
       continue
     }

@@ -1,6 +1,7 @@
 import "flex"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 
 // Layout: the tree goes to the flexbox engine in ui/flex (checked against
@@ -182,7 +183,7 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
       return if keep_tabular { lay("…", true) } else { dots }
     }
     let cut = if end < shaped.starts.length() { shaped.starts[end] } else { shaped.len }
-    lay(mbt_compat::str_exact_view(s, end=cut) + "…", keep_tabular)
+    lay(utf16::exact_view(s, end=cut) + "…", keep_tabular)
   }
   let mut out = cut_at(end)
   // (what it ends in set wider before the dots than before what followed it (a full-width mark a half em closer
@@ -232,7 +233,7 @@ fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (Stri
   let keep_tabular = has_digit(text)
   let cut_at = fn(end : Int) {
     let cut = if end < count { s.starts[end] } else { s.len }
-    lay(mbt_compat::str_exact_view(text, end=cut) + "…", w, true, keep_tabular)
+    lay(utf16::exact_view(text, end=cut) + "…", w, true, keep_tabular)
   }
   let mut out = cut_at(end)
   // (its last line wider with the dots than it was measured (a full-width mark set closer before what followed it
@@ -354,7 +355,7 @@ fn Ctx::on_px(self : Ctx, v : Double, whole : Bool) -> Double {
 /// whole pixels, each of those lengths is rounded as layout rounds it, and the box is rounded up so it can hold the
 /// content. Adding unrounded lengths and rounding only the total can leave the contents narrower than measured.
 pub fn Ctx::fitting_width(self : Ctx, content : Double, lengths : Array[Double]) -> Double {
-  let width = mbt_compat::arr_fold(lengths, content, fn(sum, length) { sum + self.on_px(length, self.whole_px) })
+  let width = collections::arr_fold(lengths, content, fn(sum, length) { sum + self.on_px(length, self.whole_px) })
   if self.whole_px { (width * self.scale).ceil() / self.scale } else { width }
 }
 
@@ -1404,7 +1405,7 @@ fn field_scroll_for(
     Some(s) => s.x
     Option::None => st.scroll
   }
-  let now = (caret, st.anchor, mbt_compat::utf16_len(st.text) + mbt_compat::utf16_len(st.marked))
+  let now = (caret, st.anchor, utf16::len(st.text) + utf16::len(st.marked))
   let follow_changed = sw is Option::None || now != st.followed
   let mut sy = was
   if follow_changed {

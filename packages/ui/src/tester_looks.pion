@@ -1,5 +1,7 @@
 import "halt"
-import "mbt_compat"
+import "collections"
+import "signals"
+import "utf16"
 
 // A Tester's look at each frame painted alone or of its looks alone (frame_watch.pion): the same frame built whole
 // after it, as it began, nothing it says to tell told, and the two compared, the test failing where they differ; what
@@ -30,7 +32,7 @@ fn scroll_said(c : Ctx) -> Array[String] {
   words_kept.each(fn(k, _) { keys.push(k) })
   keys.sort()
   for k in keys {
-    let w = mbt_compat::opt_unwrap(words_kept.get(k))
+    let w = collections::opt_unwrap(words_kept.get(k))
     for p in w.pieces {
       out.push("words \{k} at \{p.x.to_string()},\{p.y.to_string()} \{p.w.to_string()}×\{p.h.to_string()} from \{p.start}")
     }
@@ -89,10 +91,10 @@ fn looks_off_window(a : FixedArray[Double], b : Int, w : Double, h : Double) -> 
   x1 <= 0.0 || x0 >= w || y1 <= 0.0 || y0 >= h
 }
 
-let looks_seen_buf_a : mbt_compat::Ref[FixedArray[Double]] = mbt_compat::ref_new(FixedArray::make(1, 0.0))
-let looks_seen_buf_b : mbt_compat::Ref[FixedArray[Double]] = mbt_compat::ref_new(FixedArray::make(1, 0.0))
+let looks_seen_buf_a : signals::Ref[FixedArray[Double]] = signals::ref_new(FixedArray::make(1, 0.0))
+let looks_seen_buf_b : signals::Ref[FixedArray[Double]] = signals::ref_new(FixedArray::make(1, 0.0))
 
-fn looks_seen_into(a : FixedArray[Double], n : Int, w : Double, h : Double, buf : mbt_compat::Ref[FixedArray[Double]]) -> (FixedArray[Double], Int) {
+fn looks_seen_into(a : FixedArray[Double], n : Int, w : Double, h : Double, buf : signals::Ref[FixedArray[Double]]) -> (FixedArray[Double], Int) {
   let need = n * inst_size + 1
   let out = if buf.v.length() >= need {
     buf.v
@@ -294,7 +296,7 @@ pub fn Tester::motion_unjudged(self : Tester, on : Bool) -> Unit {
   // (its file's bars not set beside what it found, none of it looked for: motion_runs, `MOTION unjudged <file>`)
   if on && motion_runs() {
     let at = looks_made_at.v
-    mbt_compat::mbt_println(("MOTION unjudged \{match mbt_compat::str_find(at, ":") { Some(i) => mbt_compat::str_unsafe_substring(at, start=0, end=i); None => at }}").to_string())
+    halt::println(("MOTION unjudged \{match utf16::find(at, ":") { Some(i) => utf16::substr(at, start=0, end=i); None => at }}").to_string())
   }
 }
 
@@ -438,7 +440,7 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
         while k < was.length() && k < now.length() && was[k] == now[k] {
           k = k + 1
         }
-        looks_fail("the frame at \{t.to_int()} ms, a list moved with nothing built, parts from it built whole: \{mbt_compat::arr_get(was, k).unwrap_or("none")}, built whole \{mbt_compat::arr_get(now, k).unwrap_or("none")}; built whole because \{built_why.v}")
+        looks_fail("the frame at \{t.to_int()} ms, a list moved with nothing built, parts from it built whole: \{collections::arr_get(was, k).unwrap_or("none")}, built whole \{collections::arr_get(now, k).unwrap_or("none")}; built whole because \{built_why.v}")
       }
     }
     Option::None => ()

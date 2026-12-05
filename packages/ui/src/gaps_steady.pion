@@ -1,5 +1,6 @@
 import "halt"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -49,8 +50,8 @@ struct GapWay {
 struct GapsSteady {
   mut held : Bool
   mut file : String
-  mut ways : mbt_compat::OrderedMap[String, GapWay]
-  mut found : mbt_compat::OrderedSet[String]
+  mut ways : collections::OrderedMap[String, GapWay]
+  mut found : collections::OrderedSet[String]
   mut window : (Double, Double)
   mut words : Double
 }
@@ -81,8 +82,8 @@ fn gaps_steady_begin(loc : String, held : Bool) -> Unit {
   gaps_steady.found.clear()
   gaps_steady.window = (-1.0, -1.0)
   gaps_steady.words = -1.0
-  gaps_steady.file = match mbt_compat::str_find(loc, ":") {
-    Some(i) => mbt_compat::str_unsafe_substring(loc, start=0, end=i)
+  gaps_steady.file = match utf16::find(loc, ":") {
+    Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
   }
 }
@@ -90,8 +91,8 @@ fn gaps_steady_begin(loc : String, held : Bool) -> Unit {
 ///|
 fn gaps_said(s : String) -> String {
   let one = s.replace("\n", " ")
-  if mbt_compat::utf16_len(one) > 24 {
-    mbt_compat::str_clamped_view(one, end=24) + "…"
+  if utf16::len(one) > 24 {
+    utf16::clamped_view(one, end=24) + "…"
   } else {
     one
   }
@@ -111,12 +112,12 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     return out
   }
   // (each line drawn once, seen, in the window)
-  let said = mbt_compat::arr_filter(self.gaps_words(), fn(w) { w.5 >= words_over_seen_least })
-  let count : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let said = collections::arr_filter(self.gaps_words(), fn(w) { w.5 >= words_over_seen_least })
+  let count : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for w in said {
     count.set(w.0, count.get(w.0).unwrap_or(0) + 1)
   }
-  let lines = mbt_compat::arr_filter(said, fn(w) {
+  let lines = collections::arr_filter(said, fn(w) {
     count.get(w.0) == Some(1) &&
     w.4 > 0.0 &&
     w.3 > 0.0 &&
@@ -125,13 +126,13 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     w.1 + w.3 > 0.0 &&
     w.1 < self.w
   })
-  let here : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+  let here : collections::OrderedSet[String] = collections::ordered_set_from_array([])
   let tree = view_tree()
   // Sort line indices by (y, original_index) so binary search + first qualifying match yields the exact same
   // nearest-below (minimum y, earliest original index on tie) without O(L^2) same_scroll_foot_split scans.
   let n_lines = lines.length()
-  let by_y : Array[Int] = mbt_compat::arr_makei(n_lines, fn(i) { i })
-  mbt_compat::arr_sort_by(by_y, fn(ia, ib) {
+  let by_y : Array[Int] = collections::arr_makei(n_lines, fn(i) { i })
+  collections::arr_sort_by(by_y, fn(ia, ib) {
     let ya = lines[ia].2
     let yb = lines[ib].2
     if ya < yb {
@@ -245,8 +246,8 @@ fn Tester::hold_gaps_steady(self : Tester) -> Unit {
   }
   for f in faults {
     // (each pair's once)
-    let who = match mbt_compat::str_find(f, ": ") {
-      Some(i) => mbt_compat::str_unsafe_substring(f, start=0, end=i)
+    let who = match utf16::find(f, ": ") {
+      Some(i) => utf16::substr(f, start=0, end=i)
       None => f
     }
     if gaps_steady.found.contains(who) {
@@ -256,7 +257,7 @@ fn Tester::hold_gaps_steady(self : Tester) -> Unit {
     let bar = gaps_steady_bars.get(gaps_steady.file).unwrap_or(0)
     motion_known_said("gaps_steady", gaps_steady.file, gaps_steady.found.length(), bar, f)
     if self.motion == MotionJudged::Count {
-      mbt_compat::mbt_println(("MOTION gaps_steady \{gaps_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
+      halt::println(("MOTION gaps_steady \{gaps_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if gaps_steady.found.length() > bar {

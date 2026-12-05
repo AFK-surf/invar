@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // Words that may be selected: the rich paragraphs in a box (a message's Markdown, a person's words), taken in the order
 // they are laid out as one text, one paragraph to a line. The app marks the box while building it (Ctx::words) with a
@@ -92,7 +93,7 @@ pub fn Ctx::words_shape_of(self : Ctx, key : String) -> Option[Words] {
 /// were the pass before, and is placed again as the frame is built again. Words nothing read move with their box.
 fn Ctx::words_after_layout(self : Ctx) -> Unit {
   words_sel.clear()
-  let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   // (the boxes marked, from the nodes: Node's `words`)
   let words_marks : Array[WordsMark] = []
   for i in 0..<self.count {
@@ -117,7 +118,7 @@ fn Ctx::words_after_layout(self : Ctx) -> Unit {
           if pieces.length() > 0 {
             sb.write_char('\n')
           }
-          let start = mbt_compat::utf16_len(sb.to_string())
+          let start = utf16::len(sb.to_string())
           sb.write_string(rl.text)
           pieces.push(WordsPiece::{
             layout: rl,
@@ -129,9 +130,9 @@ fn Ctx::words_after_layout(self : Ctx) -> Unit {
           })
           if m.a < m.b {
             let la = imax(m.a - start, 0)
-            let lb = imin(m.b - start, mbt_compat::utf16_len(rl.text))
+            let lb = imin(m.b - start, utf16::len(rl.text))
             if la < lb {
-              words_sel.set(i, (la, lb, m.color, m.round, m.a >= start, m.b <= start + mbt_compat::utf16_len(rl.text)))
+              words_sel.set(i, (la, lb, m.color, m.round, m.a >= start, m.b <= start + utf16::len(rl.text)))
             }
           }
         }
@@ -213,7 +214,7 @@ fn Ctx::paint_selection(self : Ctx, i : Int, lay : RichLayout, ox : Double, oy :
       let lines : Array[(Double, Double, Double, Double)] = []
       for r in lay.rects(a, b) {
         let (x, y, w, h) = r
-        match mbt_compat::arr_last(lines) {
+        match collections::arr_last(lines) {
           Some((lx, ly, lw, lh)) if y < ly + lh && y + h > ly => {
             let x0 = dmin(lx, x)
             let y0 = dmin(ly, y)
@@ -241,10 +242,10 @@ fn Ctx::paint_selection(self : Ctx, i : Int, lay : RichLayout, ox : Double, oy :
 ///|
 /// The text from `a` until `b` (clamped to it).
 pub fn Words::slice(self : Words, a : Int, b : Int) -> String {
-  let n = mbt_compat::utf16_len(self.text)
+  let n = utf16::len(self.text)
   let a = imax(0, imin(a, n))
   let b = imax(a, imin(b, n))
-  mbt_compat::str_clamped_view(self.text, start=a, end=b)
+  utf16::clamped_view(self.text, start=a, end=b)
 }
 
 ///|
@@ -271,7 +272,7 @@ pub fn Words::offset_at(self : Words, x : Double, y : Double) -> Int {
   match hit {
     Some(p) => {
       let off = p.layout.offset_at(x - p.x, y - p.y)
-      p.start + imax(0, imin(off, mbt_compat::utf16_len(p.layout.text)))
+      p.start + imax(0, imin(off, utf16::len(p.layout.text)))
     }
     Option::None => {
       for p in self.pieces {
@@ -279,7 +280,7 @@ pub fn Words::offset_at(self : Words, x : Double, y : Double) -> Int {
           return p.start
         }
       }
-      mbt_compat::utf16_len(self.text)
+      utf16::len(self.text)
     }
   }
 }
@@ -290,7 +291,7 @@ pub fn Words::rects(self : Words, a : Int, b : Int) -> Array[(Double, Double, Do
   let out = []
   for p in self.pieces {
     let la = imax(a - p.start, 0)
-    let lb = imin(b - p.start, mbt_compat::utf16_len(p.layout.text))
+    let lb = imin(b - p.start, utf16::len(p.layout.text))
     if la < lb {
       for r in p.layout.rects(la, lb) {
         out.push((p.x + r.0, p.y + r.1, r.2, r.3))
@@ -310,7 +311,7 @@ pub fn Words::word_at(self : Words, off : Int) -> (Int, Int) {
 ///|
 /// UTF-16 code unit length of the laid-out words text.
 pub fn Words::utf16_len(self : Words) -> Int {
-  mbt_compat::utf16_len(self.text)
+  utf16::len(self.text)
 }
 
 ///|
@@ -398,7 +399,7 @@ pub fn Words::clamp_end(self : Words, start : Int, at : Int) -> Option[Int] {
     return Some(contains_at_e)
   }
   if has_before_at {
-    return Some(imin(at, mbt_compat::utf16_len(self.text)))
+    return Some(imin(at, utf16::len(self.text)))
   }
   Some(first_e)
 }
@@ -408,15 +409,15 @@ pub fn Words::clamp_end(self : Words, start : Int, at : Int) -> Option[Int] {
 /// CFStringTokenizer, the browser's Intl.Segmenter), else this one's own: letters and digits together, a Han, kana or
 /// Hangul character alone, anything else (a space, a mark) alone.
 pub fn word_at(text : String, off : Int) -> (Int, Int) {
-  let n = mbt_compat::utf16_len(text)
+  let n = utf16::len(text)
   if n == 0 {
     return (0, 0)
   }
   let i = imax(0, imin(off, n - 1))
   let (s, e) = h_word_at(text, i)
   if s >= 0 && e > s && s <= i && i < e {
-    let w = mbt_compat::str_clamped_view(text, start=s, end=e)
-    if mbt_compat::utf16_len(mbt_compat::str_trim(w, chars=" \t\n")) > 0 {
+    let w = utf16::clamped_view(text, start=s, end=e)
+    if utf16::len(utf16::trim(w, chars=" \t\n")) > 0 {
       return (s, e)
     }
     return (i, i + 1)
@@ -448,12 +449,12 @@ fn word_kind(c : Int) -> Int {
 
 ///|
 fn own_word_at(text : String, i : Int) -> (Int, Int) {
-  let unit = fn(k : Int) -> Int { mbt_compat::utf16_code_unit_at(text, k).to_int() }
+  let unit = fn(k : Int) -> Int { utf16::code_unit_at(text, k).to_int() }
   let k = word_kind(unit(i))
   if k != 1 {
     // a surrogate pair stays whole
     let c = unit(i)
-    if c >= 0xD800 && c <= 0xDBFF && i + 1 < mbt_compat::utf16_len(text) {
+    if c >= 0xD800 && c <= 0xDBFF && i + 1 < utf16::len(text) {
       return (i, i + 2)
     }
     if c >= 0xDC00 && c <= 0xDFFF && i > 0 {
@@ -461,7 +462,7 @@ fn own_word_at(text : String, i : Int) -> (Int, Int) {
     }
     return (i, i + 1)
   }
-  let n = mbt_compat::utf16_len(text)
+  let n = utf16::len(text)
   let mut s = i
   while s > 0 && word_kind(unit(s - 1)) == 1 {
     s = s - 1

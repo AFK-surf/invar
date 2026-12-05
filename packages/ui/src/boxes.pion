@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // Every node of the last frame with where it is drawn and the few things a page's look is compared by (Tester::boxes):
 // what a tool holding an app against another app's page reads (the app's apps/ui/src/sflayout, against the web's
@@ -77,7 +77,7 @@ pub fn Tester::boxes(self : Tester) -> Array[Laid] {
   let c = g()
   let out = []
   // (what a screen reader is told a node is called, where the box was given no label of its own: the last to say)
-  let said : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
+  let said : collections::OrderedMap[Int, String] = collections::ordered_map_new()
   for s in c.sems {
     if s.label != "" {
       said.set(s.node, s.label)

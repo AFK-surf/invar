@@ -1,3 +1,4 @@
+import "signals"
 // Tests for `View::clip_out`, `Tree::clip_out_of`, `paint_map_clip_out`, and `clip_outs_kept` (`--release`-enforced).
 
 fn co_check(cond : Bool, msg : String) -> Unit {
@@ -9,8 +10,8 @@ fn co_check(cond : Bool, msg : String) -> Unit {
 test "view: clip_out live binding, paint_map bit lifecycle, and dispose cleanup" {
   let cutout : signals::Signal[Option[(Double, Double, Double, Double, Double)]] =
     signals::signal(Some((10.0, 20.0, 96.0, 73.0, 36.5)))
-  let box_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let plain_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let box_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root) {
     root.box(fn(b) {
       box_id.v = b.id()

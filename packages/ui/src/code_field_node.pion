@@ -1,5 +1,6 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "text"
 import "view"
@@ -47,7 +48,7 @@ fn code_digit(ch : Char) -> Option[Char] {
 fn code_digits(typed : String, length : Int) -> String {
   let b = StringBuilder()
   let mut n = 0
-  { let __mbt_s_44 = typed; let __mbt_sn_44 = __mbt_s_44.length(); let mut __mbt_sp_44 = 0; while __mbt_sp_44 < __mbt_sn_44 { let (__mbt_ch_44, __mbt_spn_44) = mbt_compat::str_cursor_step(__mbt_s_44, __mbt_sp_44); __mbt_sp_44 = __mbt_spn_44; let ch = __mbt_ch_44;
+  { let __mbt_s_44 = typed; let __mbt_sn_44 = __mbt_s_44.length(); let mut __mbt_sp_44 = 0; while __mbt_sp_44 < __mbt_sn_44 { let (__mbt_ch_44, __mbt_spn_44) = utf16::cursor_step(__mbt_s_44, __mbt_sp_44); __mbt_sp_44 = __mbt_spn_44; let ch = __mbt_ch_44;
     if code_digit(ch) is Some(d) && n < length {
       b.write_char(d)
       n = n + 1
@@ -91,14 +92,14 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
     }
   }
   rows.push((from, length))
-  let widest = mbt_compat::arr_fold(rows, 0, fn(m, r) { if r.1 - r.0 > m { r.1 - r.0 } else { m } })
+  let widest = collections::arr_fold(rows, 0, fn(m, r) { if r.1 - r.0 > m { r.1 - r.0 } else { m } })
   let one_row = length.to_double() * box_w +
   (length - 1 + rows.length() - 1).to_double() * gap +
   (rows.length() - 1).to_double() * group_gap
   let group_row = widest.to_double() * box_w + (widest - 1).to_double() * gap
   // (the complete code last told: none since it was not complete; the digits it holds as last typed)
-  let told : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(None)
-  let kept = mbt_compat::ref_new(signals::untracked(fn() { code_digits(input.text(), length) }))
+  let told : signals::Ref[Option[String]] = signals::ref_new(None)
+  let kept = signals::ref_new(signals::untracked(fn() { code_digits(input.text(), length) }))
   parent.by_room(loc=loc, fn(held, room) {
     // As wide as its room: drawn smaller where one row is wider than that, down to `min_scale`; narrower still, a row
     // a group, as large as that room lets them be, never larger than asked.
@@ -113,7 +114,7 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
     }
     let shown = fn() { code_digits(input.text(), length) }
     // the field itself over the boxes, its words unseen: a tap there gives it the keys (they take none of their own)
-    let typing : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+    let typing : signals::Ref[Option[view::View]] = signals::ref_new(None)
     held.box(fn(over) {
       over.over(view::Live::Is(true)) |> ignore
       let f = field(over, input, font_size=font_size, max_lines=1, line=box_h, color=0x00000000L, placeholder_color=0x00000000L, caret_color=0x00000000L, enter_sends=true, ime_action=hostapi::ime_action_number, label=label, edited=fn(t) {
@@ -127,7 +128,7 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
           input.set(d)
         }
         kept.v = d
-        if mbt_compat::utf16_len(d) == length && told.v != Some(d) {
+        if utf16::len(d) == length && told.v != Some(d) {
           told.v = Some(d)
           typed(d)
         }
@@ -159,10 +160,10 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
                 view::Live::By(fn() {
                   let k = inks()
                   let digits = shown()
-                  let next = if mbt_compat::utf16_len(digits) < length - 1 { mbt_compat::utf16_len(digits) } else { length - 1 }
+                  let next = if utf16::len(digits) < length - 1 { utf16::len(digits) } else { length - 1 }
                   let ink = if wrong() && digits == "" {
                     k.wrong
-                  } else if enabled() && i == next && mbt_compat::opt_map_or(typing.v, false, fn(f) { f.focused() }) {
+                  } else if enabled() && i == next && collections::opt_map_or(typing.v, false, fn(f) { f.focused() }) {
                     k.next
                   } else {
                     k.edge
@@ -173,9 +174,9 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
               .lines_up(view::Live::Is(Some(.Middle)))
               .lies_along(view::Live::Is(.Middle))
               |> ignore
-              b.show(fn() { i < mbt_compat::utf16_len(shown()) }, fn(d) {
+              b.show(fn() { i < utf16::len(shown()) }, fn(d) {
                 d
-                .words_runs(view::Live::By(fn() { [text::span(mbt_compat::str_scalars(shown())[i].to_string(), mono=mono)] }))
+                .words_runs(view::Live::By(fn() { [text::span(utf16::scalars(shown())[i].to_string(), mono=mono)] }))
                 .words_look(
                   view::Live::By(fn() {
                     { let __mbt_su_b_5 : view::WordsLook = view::words_plain; view::WordsLook::{ size: font_size * scale(), weight: weight, line: font_size * scale(), wrap: false, tracking: __mbt_su_b_5.tracking, balance: __mbt_su_b_5.balance, max_lines: __mbt_su_b_5.max_lines, tabular: __mbt_su_b_5.tabular, diagonal_fractions: __mbt_su_b_5.diagonal_fractions } }
@@ -196,7 +197,7 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
     // next try): typed again, it is told again)
     held.reacts(shown, fn(d) {
       kept.v = d
-      if mbt_compat::utf16_len(d) < length {
+      if utf16::len(d) < length {
         told.v = None
       }
     })

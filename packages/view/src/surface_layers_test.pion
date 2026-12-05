@@ -1,3 +1,4 @@
+import "signals"
 // Tests for `View::gradient` / `View::inset_shadows`, their side tables and paint_map bits, and what a node with them
 // draws (Content::draws_any).
 
@@ -10,8 +11,8 @@ fn svl_check(cond : Bool, msg : String) -> Unit {
 test "view: gradient and inset shadows bind live, set their bits, draw without a ground, and go with the node" {
   let grad : signals::Signal[Option[paint::LinearGradient]] = signals::signal(Some(paint::linear_gradient(from=0xFFFFFF1AL, to=0xFFFFFF00L)))
   let shades : signals::Signal[Array[paint::InsetShadow]] = signals::signal([paint::inset_shadow(color=0xFFFFFF33L, dy=1.0)])
-  let box_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
-  let plain_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let box_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root) {
     root.box(fn(b) {
       box_id.v = b.id()

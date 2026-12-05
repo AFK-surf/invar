@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What an answer changed at once (answering.mbt), marked where it changed: a structure's part made or let go as an
@@ -111,7 +111,7 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
       Some(ends) if signals::untracked(ends) > t => return true
       _ => ()
     }
-    if n.motion.lift is Some(_) && mbt_compat::arr_iter(self.flights).any(fn(f) { f.node.at == q && f.start + f.dur > t }) {
+    if n.motion.lift is Some(_) && collections::arr_iter(self.flights).any(fn(f) { f.node.at == q && f.start + f.dur > t }) {
       return true
     }
     if q == within {
@@ -192,7 +192,7 @@ fn View::carried_by(self : View, ends : () -> Double) -> Unit {
   guard self.live() is Some(n) else { return }
   let m = self.tree.carried
   let gen = n.gen
-  let said = match mbt_compat::ordered_map_get_mapkey(m, self.at) {
+  let said = match collections::ordered_map_get_mapkey(m, self.at) {
     Some((g, _)) => g == gen
     Option::None => false
   }
@@ -200,7 +200,7 @@ fn View::carried_by(self : View, ends : () -> Double) -> Unit {
   guard !said else { return }
   let at = self.at
   self.owns(fn() {
-    match mbt_compat::ordered_map_get_mapkey(m, at) {
+    match collections::ordered_map_get_mapkey(m, at) {
       Some((g, _)) if g == gen => m.remove(at)
       _ => ()
     }
@@ -211,7 +211,7 @@ fn View::carried_by(self : View, ends : () -> Double) -> Unit {
 ///|
 /// When the way carrying node `at` as it is now is over (Tree::on_way_at): none where none was said of this making of it.
 fn Tree::carried_ends(self : Tree, at : Int) -> Option[() -> Double] {
-  match mbt_compat::ordered_map_get_mapkey(self.carried, at) {
+  match collections::ordered_map_get_mapkey(self.carried, at) {
     Some((g, ends)) if at < self.nodes.length() && self.nodes[at].gen == g => Some(ends)
     _ => Option::None
   }

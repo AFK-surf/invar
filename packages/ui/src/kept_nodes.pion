@@ -1,5 +1,5 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -34,7 +34,7 @@ struct RowNodes {
   mut laid_h : Double
   mut laid_cut : Bool
   mut row_key : Option[String]
-  laid_pass : mbt_compat::Ref[Int]
+  laid_pass : signals::Ref[Int]
   store : Array[Node]
   mut n : Int
   mut base : Int
@@ -79,7 +79,7 @@ struct RowNodes {
   mut built_frame : Int
   mut built_at : Double
   mut shown : Int
-  holder : mbt_compat::Ref[Option[RowNodes]]
+  holder : signals::Ref[Option[RowNodes]]
   mut inner : Array[(RowNodes, Int)]
   inner_now : Array[RowNodes]
 }
@@ -182,7 +182,7 @@ pub fn built_again(f : (Int) -> Unit) -> Unit {
 fn Ctx::rows_detach(self : Ctx) -> Unit {
   nodes_run.building = None
   nodes_run.pass = nodes_run.pass + 1
-  { let __mbt_mit_184 = mbt_compat::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_184.next)() { Some((_, rn)) => {
+  { let __mbt_mit_184 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_184.next)() { Some((_, rn)) => {
     if !rn.in_pool {
       continue
     }
@@ -351,7 +351,7 @@ fn rows_nodes_end(c : Ctx) -> Unit {
     return
   }
   let gone = []
-  { let __mbt_mit_353 = mbt_compat::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_353.next)() { Some((key, rn)) => {
+  { let __mbt_mit_353 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_353.next)() { Some((key, rn)) => {
     if rn.shown != c.frame_no {
       gone.push(key)
     }
@@ -404,7 +404,7 @@ fn Node::unlinked(self : Node) -> Unit {
 ///|
 /// Put back as a run begins (reset_globals): no row kept, what they read let go.
 fn nodes_forget() -> Unit {
-  { let __mbt_mit_406 = mbt_compat::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_406.next)() { Some((_, rn)) => {
+  { let __mbt_mit_406 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_406.next)() { Some((_, rn)) => {
     rn.watch.stop()
     row_drawing_forget(rn)
     row_nodes_unlinked(rn)
@@ -446,7 +446,7 @@ fn rows_frame_start() -> Unit {
 ///|
 /// What a row's or a part's build read, followed (made where it is built: owned by what owns that): told, the row or the
 /// part is built again; among another's nodes (`holder`), that one with it.
-fn row_watch(list : Int, item : Int, laid_pass : mbt_compat::Ref[Int], holder : mbt_compat::Ref[Option[RowNodes]]) -> signals::Watch {
+fn row_watch(list : Int, item : Int, laid_pass : signals::Ref[Int], holder : signals::Ref[Option[RowNodes]]) -> signals::Watch {
   signals::watch(fn() {
     // (among another's nodes: that one built again for it, it with it, and what holds that, out to the last: one put
     // back puts back what it holds as it was)
@@ -560,8 +560,8 @@ fn row_nodes_owned(rn : RowNodes) -> RowNodes {
 /// A row of list `list`, item `item`, not built yet.
 fn row_nodes_new(list : Int, item : Int) -> RowNodes {
   // (the pass it was last laid in: told in a pass before it is laid in it, it reads anew as it is)
-  let laid_pass = mbt_compat::ref_new(-1)
-  let holder : mbt_compat::Ref[Option[RowNodes]] = mbt_compat::ref_new(None)
+  let laid_pass = signals::ref_new(-1)
+  let holder : signals::Ref[Option[RowNodes]] = signals::ref_new(None)
   let watch = row_watch(list, item, laid_pass, holder)
   RowNodes::{
     list: list,
@@ -834,7 +834,7 @@ fn Ctx::nodes_end(self : Ctx, rn : RowNodes, r : Int, b : NodesBegun, part~ : Bo
   rn.n = self.count - r
   rn.in_pool = true
   // (the parts kept among its nodes, where among them)
-  rn.inner = mbt_compat::arr_map(rn.inner_now, fn(i) { (i, i.base - r) })
+  rn.inner = collections::arr_map(rn.inner_now, fn(i) { (i, i.base - r) })
   rn.inner_now.clear()
   rn.scale = self.scale
   rn.whole_px = self.whole_px
@@ -904,7 +904,7 @@ fn Ctx::nodes_end(self : Ctx, rn : RowNodes, r : Int, b : NodesBegun, part~ : Bo
   if rn.ok {
     for j in 0..<rn.n {
       let nd = self.nodes[r + j]
-      rn.laid_looks.push((nd.opacity, nd.radius, mbt_compat::opt_map(nd.radii, fn(a) { a.copy() }), nd.corners_worked))
+      rn.laid_looks.push((nd.opacity, nd.radius, collections::opt_map(nd.radii, fn(a) { a.copy() }), nd.corners_worked))
       // (how its nodes hold each other as it built them, from its first: what holds its root is where it is put back;
       // a list's rows are its layout's, none as built)
       let at = fn(i : Int) { if i >= r && i < r + rn.n { i - r } else { -1 } }
@@ -999,7 +999,7 @@ fn Ctx::nodes_put_back(self : Ctx, rn : RowNodes, parent : Int) -> Int {
     let (opacity, radius, radii, worked) = rn.laid_looks[j]
     nd.opacity = opacity
     nd.radius = radius
-    nd.radii = mbt_compat::opt_map(radii, fn(a) { a.copy() })
+    nd.radii = collections::opt_map(radii, fn(a) { a.copy() })
     nd.corners_worked = worked
     let (up, first, last, next) = rn.links[j]
     nd.parent = if j == 0 { parent } else { at(up) }
@@ -1283,15 +1283,15 @@ pub fn Tester::rows_read_built(self : Tester) -> Int {
 /// Why the rows and the parts of the last frame that may not be kept may not (a part's said so), each reason once with
 /// how many (a test's, a bench's).
 pub fn rows_unkept() -> Array[(String, Int)] {
-  let by : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  { let __mbt_mit_1287 = mbt_compat::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_1287.next)() { Some((_, rn)) => {
+  let by : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  { let __mbt_mit_1287 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_1287.next)() { Some((_, rn)) => {
     if !rn.ok && rn.why != "" {
       let why = if rn.item < 0 { "a part: " + rn.why } else { rn.why }
       by.set(why, by.get(why).unwrap_or(0) + 1)
     }
   }, None => break } } }
   let out = []
-  { let __mbt_mit_1294 = mbt_compat::ordered_map_iter_lazy(by); while true { match (__mbt_mit_1294.next)() { Some((k, v)) => {
+  { let __mbt_mit_1294 = collections::ordered_map_iter_lazy(by); while true { match (__mbt_mit_1294.next)() { Some((k, v)) => {
     out.push((k, v))
   }, None => break } } }
   out

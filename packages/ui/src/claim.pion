@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // Who a press is (Compose's way: no one's as it goes down; whoever's own way it moves past the slop first). What
 // scrolls or is dragged under it, innermost first, waits: a list (up and down), a drag area (along its axis), a
@@ -45,7 +45,7 @@ fn claim_chain(c : Ctx, x : Double, y : Double) -> Array[Int] {
   if reached != top && reached >= 0 {
     let id = c.hit_ids[reached]
     if drags.contains(id) && !out.contains(id) {
-      mbt_compat::arr_insert(out, 0, id)
+      collections::arr_insert(out, 0, id)
     }
   }
   out
@@ -137,7 +137,7 @@ fn claim_down(c : Ctx, x : Double, y : Double) -> Unit {
   let chain = if desk.mouse_drags {
     under
   } else {
-    mbt_compat::arr_filter(under, fn(id) { !c.lists.contains(id) })
+    collections::arr_filter(under, fn(id) { !c.lists.contains(id) })
   }
   c.press_chain = chain
   c.drag_scroll = if chain.length() > 0 { chain[0] } else { 0 }

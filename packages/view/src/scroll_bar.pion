@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // The bar along a column that scrolls (View::scrolls' `bar`), as an old view's (ui's scroll_bar.mbt): a thumb along its
@@ -238,7 +238,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       Option::None => Option::None
     }
   }
-  let along = mbt_compat::ref_new((0.0, 0.0, 0.0, 0.0, 0.0))
+  let along = signals::ref_new((0.0, 0.0, 0.0, 0.0, 0.0))
   let track_along = fn(x : Double) {
     let (vh, ends, content, start, end) = along.v
     bar_track_of(ends, vh - 2.0 * ends, vh - 2.0 * ends, content - 2.0 * ends, x, start, end, b.least, b.inset)
@@ -328,11 +328,11 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         by: fn(t) { track_along(s.where_at(if s.goes_on() { t } else { 0.0 })).0 - track_along(0.0).0 },
         across: across,
       })
-      thumb.owns(fn() { if mbt_compat::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } }) |> ignore
-      let held_y = mbt_compat::ref_new(0.0)
+      thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } }) |> ignore
+      let held_y = signals::ref_new(0.0)
       // (how far the hand has gone past an end of the track since it took the thumb, in its own points: given back
       // first as it comes back, so the thumb stays under the point it took, as a web page's bar's does)
-      let past = mbt_compat::ref_new(0.0)
+      let past = signals::ref_new(0.0)
       let long = fn() { Some(track(0.0).1 + b.grab * 2.0) }
       let thick = Is(Some(b.size + b.grab * 2.0))
       // (along its right; across, along its foot)

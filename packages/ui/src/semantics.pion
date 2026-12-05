@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "view"
 
 // What the widgets are, for whoever cannot see them (a screen reader) and for tests that find them as it would
@@ -456,7 +457,7 @@ fn Ctx::own_words(self : Ctx, i : Int) -> String {
 fn Ctx::collect_own_words(self : Ctx, i : Int, sb : StringBuilder) -> Unit {
   let n = self.nodes[i]
   if (n.kind == kind_text || n.kind == kind_rich) && n.text != "" {
-    if mbt_compat::utf16_len(sb.to_string()) > 0 {
+    if utf16::len(sb.to_string()) > 0 {
       sb.write_char(' ')
     }
     sb.write_string(n.text)
@@ -465,7 +466,7 @@ fn Ctx::collect_own_words(self : Ctx, i : Int, sb : StringBuilder) -> Unit {
   while ch >= 0 {
     // (as Compose merges what a clickable holds: a widget's words that takes nothing itself, a box's label, words;
     // not what is pressed on its own)
-    let said = mbt_compat::arr_filter(self.sems, fn(s) { s.node == ch })
+    let said = collections::arr_filter(self.sems, fn(s) { s.node == ch })
     let words = if self.press_target(ch) {
       ""
     } else if said.length() > 0 {
@@ -484,7 +485,7 @@ fn Ctx::collect_own_words(self : Ctx, i : Int, sb : StringBuilder) -> Unit {
       ""
     }
     if words != "" {
-      if mbt_compat::utf16_len(sb.to_string()) > 0 {
+      if utf16::len(sb.to_string()) > 0 {
         sb.write_char(' ')
       }
       sb.write_string(words)
@@ -505,7 +506,7 @@ fn Ctx::words_in(self : Ctx, i : Int) -> String {
 fn Ctx::collect_words(self : Ctx, i : Int, sb : StringBuilder) -> Unit {
   let n = self.nodes[i]
   if (n.kind == kind_text || n.kind == kind_rich) && n.text != "" {
-    if mbt_compat::utf16_len(sb.to_string()) > 0 {
+    if utf16::len(sb.to_string()) > 0 {
       sb.write_char(' ')
     }
     sb.write_string(n.text)
@@ -518,7 +519,7 @@ fn Ctx::collect_words(self : Ctx, i : Int, sb : StringBuilder) -> Unit {
       if s.node == ch && (s.hidden || s.label != "") {
         skip = true
         if !s.hidden {
-          if mbt_compat::utf16_len(sb.to_string()) > 0 {
+          if utf16::len(sb.to_string()) > 0 {
             sb.write_char(' ')
           }
           sb.write_string(s.label)
@@ -556,10 +557,10 @@ pub fn SemNode::describe(self : SemNode) -> String {
   let sb = StringBuilder()
   sb.write_string((self.role).to_string())
   if self.label != "" {
-    sb.write_string(" \{mbt_compat::str_escape(self.label)}")
+    sb.write_string(" \{utf16::escape(self.label)}")
   }
   if self.value != "" {
-    sb.write_string(" value=\{mbt_compat::str_escape(self.value)}")
+    sb.write_string(" value=\{utf16::escape(self.value)}")
   }
   match self.check {
     Some(view::Check::Off) => sb.write_string(" unchecked")

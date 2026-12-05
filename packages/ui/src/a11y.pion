@@ -1,5 +1,7 @@
 import "halt"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 import "view"
 
 // The widgets told to the system's accessibility (a screen reader: VoiceOver, TalkBack, Narrator), as AccessKit tells
@@ -70,14 +72,14 @@ pub struct A11yNode {
 /// leaves it: what the app keeps of what it told (A11yTold) and a test's fake host of what it was told, made the same
 /// way a host makes it.
 struct A11yMirror {
-  nodes : mbt_compat::OrderedMap[Int, A11yNode]
-  holder : mbt_compat::OrderedMap[Int, Int]
+  nodes : collections::OrderedMap[Int, A11yNode]
+  holder : collections::OrderedMap[Int, Int]
   mut focus : Int
 }
 
 ///|
 fn A11yMirror::new() -> A11yMirror {
-  A11yMirror::{ nodes: mbt_compat::ordered_map_new(), holder: mbt_compat::ordered_map_new(), focus: 0 }
+  A11yMirror::{ nodes: collections::ordered_map_new(), holder: collections::ordered_map_new(), focus: 0 }
 }
 
 ///|
@@ -86,7 +88,7 @@ fn A11yMirror::new() -> A11yMirror {
 fn A11yMirror::apply(self : A11yMirror, full : Bool, focus : Int, told : Array[A11yNode]) -> Array[Int] {
   let gone : Array[Int] = []
   if full {
-    { let __mbt_mit_83 = mbt_compat::ordered_map_iter_lazy(self.nodes); while true { match (__mbt_mit_83.next)() { Some((k, _)) => {
+    { let __mbt_mit_83 = collections::ordered_map_iter_lazy(self.nodes); while true { match (__mbt_mit_83.next)() { Some((k, _)) => {
       gone.push(k)
     }, None => break } } }
     self.nodes.clear()
@@ -94,7 +96,7 @@ fn A11yMirror::apply(self : A11yMirror, full : Bool, focus : Int, told : Array[A
   }
   self.focus = focus
   // (what this update's hold: none of it gone, wherever it was)
-  let held : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let held : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for n in told {
     for k in n.kids {
       held.set(k, true)
@@ -105,7 +107,7 @@ fn A11yMirror::apply(self : A11yMirror, full : Bool, focus : Int, told : Array[A
     match self.nodes.get(n.id) {
       Some(was) =>
       if was.kids.length() > 8 && !n.kids.is_empty() {
-        let now_kids : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+        let now_kids : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
         for k in n.kids {
           now_kids.set(k, true)
         }
@@ -153,18 +155,18 @@ fn A11yMirror::lines(self : A11yMirror) -> String {
 /// Flags with the focus's `f` in its place among them (before `m`).
 fn a11y_focused_flags(flags : String) -> String {
   if flags.contains("m") {
-    mbt_compat::str_replace(flags, old="m", new="fm")
+    utf16::replace_first(flags, old="m", new="fm")
   } else {
     flags + "f"
   }
 }
 
-///|
-/// A range as told: its least, where it is, its most (three empty fields: none).
 fn a11y_num(v : Double) -> String {
   (if v == 0.0 { 0.0 } else { v }).to_string()
 }
 
+///|
+/// A range as told: its least, where it is, its most (three empty fields: none).
 fn a11y_range(range : Option[(Double, Double, Double)]) -> (String, String, String) {
   match range {
     Some((lo, v, hi)) => (a11y_num(lo), a11y_num(v), a11y_num(hi))
@@ -193,7 +195,7 @@ fn A11yNode::line(self : A11yNode) -> String {
     hi,
     self.actions,
     self.widget.to_string(),
-    mbt_compat::arr_map(self.kids, fn(k) { k.to_string() }).join(","),
+    collections::arr_map(self.kids, fn(k) { k.to_string() }).join(","),
   ].join(a11y_sep)
   if self.controls > 0 || self.active_descendant > 0 {
     let ctrl_s = if self.controls > 0 { self.controls.to_string() } else { "" }
@@ -223,14 +225,14 @@ fn a11y_update_text(full : Bool, focus : Int, told : Array[A11yNode]) -> String 
 fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
   let lines = text.split("\n")
   guard lines.length() > 0 else { return Option::None }
-  let head = mbt_compat::arr_map(lines[0].split(a11y_sep), fn(v) { v })
+  let head = collections::arr_map(lines[0].split(a11y_sep), fn(v) { v })
   guard head.length() >= 3 && head[0] == "T" else { return Option::None }
   let num = a11y_int
   let real = a11y_real
   let told : Array[A11yNode] = []
   for i = 1; i < lines.length(); i = i + 1 {
     let l = lines[i]
-    let f = mbt_compat::arr_map(l.split(a11y_sep), fn(v) { v })
+    let f = collections::arr_map(l.split(a11y_sep), fn(v) { v })
     if f.length() < 17 || f[0] != "N" {
       continue
     }
@@ -248,7 +250,7 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       range: if f[12] == "" { Option::None } else { Some((real(f[11]), real(f[12]), real(f[13]))) },
       actions: f[14],
       widget: num(f[15]),
-      kids: if f[16] == "" { [] } else { mbt_compat::arr_map(f[16].split(","), fn(k) { num(k) }) },
+      kids: if f[16] == "" { [] } else { collections::arr_map(f[16].split(","), fn(k) { num(k) }) },
       controls: if f.length() > 17 && f[17] != "" { num(f[17]) } else { 0 },
       active_descendant: if f.length() > 18 && f[18] != "" { num(f[18]) } else { 0 },
     })
@@ -266,14 +268,14 @@ pub struct A11yTold {
   priv mut zoom : Double
   priv mut again : Bool
   priv mut root : Array[(Int, Array[view::SaidKid])]
-  priv named : mbt_compat::OrderedMap[Int, Int]
-  priv refs : mbt_compat::OrderedMap[Int, Bool]
+  priv named : collections::OrderedMap[Int, Int]
+  priv refs : collections::OrderedMap[Int, Bool]
   priv mut passes : Int
 }
 
 ///|
 fn A11yTold::new() -> A11yTold {
-  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: mbt_compat::ordered_map_new(), refs: mbt_compat::ordered_map_new(), passes: 0 }
+  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: collections::ordered_map_new(), refs: collections::ordered_map_new(), passes: 0 }
 }
 
 /// Resolve an optional target `view::NodeId` (e.g., `controls` or `active_descendant`) to its live a11y wire id (`0` if unmounted, hidden, or modal-occluded).
@@ -300,8 +302,8 @@ fn a11y_tree_num(id : view::NodeId) -> Int {
 /// What the numbers of an old view's widgets are given by (a11y_old_num): those given this pass, and how many of each
 /// key named so far.
 struct A11yNames {
-  used : mbt_compat::OrderedMap[Int, Bool]
-  seen : mbt_compat::OrderedMap[String, Int]
+  used : collections::OrderedMap[Int, Bool]
+  seen : collections::OrderedMap[String, Int]
 }
 
 ///|
@@ -341,9 +343,9 @@ fn a11y_at(v : Double) -> Double {
 fn a11y_olds(old : Array[SemNode], ks : Array[Int], top : Int, named : Int, top_at : (Double, Double), hide : (Int) -> Bool, off : Bool, rect : (Int) -> (Double, Double, Double, Double), names : A11yNames, out : Array[A11yNode]) -> Array[Int] {
   let tops : Array[Int] = []
   // by index in `old`: its node's number (0 hidden), where it is, its node in `out`
-  let num : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
-  let place : mbt_compat::OrderedMap[Int, (Double, Double)] = mbt_compat::ordered_map_new()
-  let made : mbt_compat::OrderedMap[Int, A11yNode] = mbt_compat::ordered_map_new()
+  let num : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let place : collections::OrderedMap[Int, (Double, Double)] = collections::ordered_map_new()
+  let made : collections::OrderedMap[Int, A11yNode] = collections::ordered_map_new()
   for k in ks {
     let s = old[k]
     if s.hidden || hide(k) {
@@ -406,7 +408,7 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
   let tree = self.semantics_tree()
   // by the tree's index: the node's number (0 hidden)
   let num = Array::make(tree.length(), 0)
-  let names : A11yNames = A11yNames::{ used: mbt_compat::ordered_map_new(), seen: mbt_compat::ordered_map_new() }
+  let names : A11yNames = A11yNames::{ used: collections::ordered_map_new(), seen: collections::ordered_map_new() }
   let sb = StringBuilder()
   for k, s in tree {
     if s.hidden {
@@ -523,7 +525,7 @@ fn a11y_clean(s : String) -> String {
     return s
   }
   let sb = StringBuilder()
-  { let __mbt_s_476 = s; let __mbt_sn_476 = __mbt_s_476.length(); let mut __mbt_sp_476 = 0; while __mbt_sp_476 < __mbt_sn_476 { let (__mbt_ch_476, __mbt_spn_476) = mbt_compat::str_cursor_step(__mbt_s_476, __mbt_sp_476); __mbt_sp_476 = __mbt_spn_476; let ch = __mbt_ch_476;
+  { let __mbt_s_476 = s; let __mbt_sn_476 = __mbt_s_476.length(); let mut __mbt_sp_476 = 0; while __mbt_sp_476 < __mbt_sn_476 { let (__mbt_ch_476, __mbt_spn_476) = utf16::cursor_step(__mbt_s_476, __mbt_sp_476); __mbt_sp_476 = __mbt_spn_476; let ch = __mbt_ch_476;
     sb.write_char(if ch == '\n' || ch == '\u{1F}' { ' ' } else { ch })
   } }
   sb.to_string()
@@ -539,7 +541,7 @@ fn a11y_length(v : Double) -> String {
 /// FNV-1a over the words' code units (a number of their own from frame to frame, not the runtime's hash).
 fn a11y_hash(s : String) -> Int {
   let mut h = 0x811C9DC5U
-  { let __mbt_s_492 = s; let __mbt_sn_492 = __mbt_s_492.length(); let mut __mbt_sp_492 = 0; while __mbt_sp_492 < __mbt_sn_492 { let (__mbt_ch_492, __mbt_spn_492) = mbt_compat::str_cursor_step(__mbt_s_492, __mbt_sp_492); __mbt_sp_492 = __mbt_spn_492; let ch = __mbt_ch_492;
+  { let __mbt_s_492 = s; let __mbt_sn_492 = __mbt_s_492.length(); let mut __mbt_sp_492 = 0; while __mbt_sp_492 < __mbt_sn_492 { let (__mbt_ch_492, __mbt_spn_492) = utf16::cursor_step(__mbt_s_492, __mbt_sp_492); __mbt_sp_492 = __mbt_spn_492; let ch = __mbt_ch_492;
     h = (h ^ ch.to_int().reinterpret_as_uint()) * 0x01000193U
   } }
   h.reinterpret_as_int()
@@ -574,7 +576,7 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
   let changed = if full {
     nodes
   } else {
-    mbt_compat::arr_filter(nodes, fn(n) { told.mirror.nodes.get(n.id) != Some(n) })
+    collections::arr_filter(nodes, fn(n) { told.mirror.nodes.get(n.id) != Some(n) })
   }
   if !full && changed.is_empty() && focus == told.mirror.focus {
     return
@@ -610,7 +612,7 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
 /// first. The number of the node with the focus (0 none).
 fn Ctx::a11y_old_pass(self : Ctx, out : Array[A11yNode]) -> Int {
   let (old, _) = self.semantics_old()
-  let names : A11yNames = A11yNames::{ used: mbt_compat::ordered_map_new(), seen: mbt_compat::ordered_map_new() }
+  let names : A11yNames = A11yNames::{ used: collections::ordered_map_new(), seen: collections::ordered_map_new() }
   let root : A11yNode = A11yNode::{
     id: 0,
     role: "Group",
@@ -630,7 +632,7 @@ fn Ctx::a11y_old_pass(self : Ctx, out : Array[A11yNode]) -> Int {
     active_descendant: 0,
   }
   out.push(root)
-  let ks = mbt_compat::arr_makei(old.length(), fn(k) { k })
+  let ks = collections::arr_makei(old.length(), fn(k) { k })
   let tops = a11y_olds(old, ks, 0, 0, (0.0, 0.0), fn(_) { false }, false, fn(k) { old[k].rect }, names, out)
   for t in tops {
     root.kids.push(t)
@@ -662,8 +664,8 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
   let told = self.a11y
   let (old, nodes_of) = self.semantics_old()
   // (each old widget's old view: its box's node, -1 the whole window, -2 what is over all of it at its root)
-  let owner = mbt_compat::arr_map(nodes_of, fn(i) { self.said_owner(i) })
-  let layer_of = mbt_compat::arr_map(nodes_of, fn(i) {
+  let owner = collections::arr_map(nodes_of, fn(i) { self.said_owner(i) })
+  let layer_of = collections::arr_map(nodes_of, fn(i) {
     let mut r = i
     while r >= 0 && r < self.count && self.nodes[r].parent > 0 {
       r = self.nodes[r].parent
@@ -672,7 +674,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
   })
   let tree_modal = tree.modal_stack()
   let old_modal = self.old_modal_stack()
-  let names : A11yNames = A11yNames::{ used: mbt_compat::ordered_map_new(), seen: mbt_compat::ordered_map_new() }
+  let names : A11yNames = A11yNames::{ used: collections::ordered_map_new(), seen: collections::ordered_map_new() }
   let island_rect = fn(k : Int) {
     match self.island_now(nodes_of[k]) {
       Some((px, py, qx, qy, sc)) => {
@@ -817,11 +819,11 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           for a in s.actions {
             actions.push(a)
           }
-          if e.presses && !mbt_compat::arr_iter(actions).any(fn(a) { a is .Activate }) {
+          if e.presses && !collections::arr_iter(actions).any(fn(a) { a is .Activate }) {
             actions.push(.Activate)
           }
         }
-        if e.focus && !mbt_compat::arr_iter(actions).any(fn(a) { a is view::Action::Focus }) {
+        if e.focus && !collections::arr_iter(actions).any(fn(a) { a is view::Action::Focus }) {
           actions.push(view::Action::Focus)
         }
         if s.controls is Some(_) || s.active_descendant is Some(_) {
@@ -876,12 +878,12 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
   // for BOTH target disappearance (live -> 0) and late target appearance/readability (0 -> live), scanning zero nodes
   // on UIs with no relation-declaring controllers.
   if !full && !told.refs.is_empty() {
-    let emitted : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+    let emitted : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
     for o in out {
       emitted.set(o.id, true)
     }
     let stale_refs : Array[Int] = []
-    { let __mbt_mit_ref = mbt_compat::ordered_map_iter_lazy(told.refs); while true { match (__mbt_mit_ref.next)() { Some((k, _)) => {
+    { let __mbt_mit_ref = collections::ordered_map_iter_lazy(told.refs); while true { match (__mbt_mit_ref.next)() { Some((k, _)) => {
       if emitted.contains(k) {
         continue
       }
@@ -919,7 +921,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     Some(id) =>
     if tree.holds(tree.root().id(), id) && tree.reads_out(id) && tree.stack_of(id) > old_modal {
       let n = a11y_tree_num(id)
-      if told.mirror.nodes.contains(n) || mbt_compat::arr_iter(out).any(fn(o) { o.id == n }) {
+      if told.mirror.nodes.contains(n) || collections::arr_iter(out).any(fn(o) { o.id == n }) {
         n
       } else {
         0
@@ -936,7 +938,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
 /// name}`), asked of it now; `{"action": "resend"}`: all of it told again with the next frame (a host that made its
 /// view again).
 fn a11y_took(json : String) -> Unit {
-  let v = match mbt_compat::mbt_json_parse(json) { Ok(v) => v, Err(_) => return }
+  let v = match codec::parse_json(json) { Ok(v) => v, Err(_) => return }
   guard v is .Object(m) else { return }
   let act_val = match m.get("action") {
     Option::Some(v) => Some(v)
@@ -1040,7 +1042,7 @@ fn Tester::hold_a11y_whole(self : Tester) -> Unit {
 fn a11y_int(s : String) -> Int {
   let mut n = 0
   let mut neg = false
-  for i, ch in mbt_compat::str_scalars(s) {
+  for i, ch in utf16::scalars(s) {
     if i == 0 && ch == '-' {
       neg = true
     } else if ch >= '0' && ch <= '9' {
@@ -1060,7 +1062,7 @@ fn a11y_int(s : String) -> Int {
 /// A place, a size or a range's number as an update writes it (Double's own: sign, digits, a point, digits, an
 /// exponent; 0 where it is none).
 fn a11y_real(s : String) -> Double {
-  let chars = mbt_compat::str_scalars(s)
+  let chars = utf16::scalars(s)
   let mut i = 0
   let neg = chars.length() > 0 && chars[0] == '-'
   if neg {
@@ -1081,7 +1083,7 @@ fn a11y_real(s : String) -> Double {
     }
   }
   if i < chars.length() && (chars[i] == 'e' || chars[i] == 'E') {
-    let e = a11y_int(mbt_compat::str_replace(mbt_compat::str_from_char_array(({ let __mbt_sl_1 = chars; mbt_compat::array_slice_clamp(__mbt_sl_1, i + 1, __mbt_sl_1.length()) })), old="+", new=""))
+    let e = a11y_int(utf16::replace_first(utf16::from_chars(({ let __mbt_sl_1 = chars; collections::array_slice_clamp(__mbt_sl_1, i + 1, __mbt_sl_1.length()) })), old="+", new=""))
     for _ in 0..<(if e < 0 { -e } else { e }) {
       v = if e < 0 { v / 10.0 } else { v * 10.0 }
     }
@@ -1099,8 +1101,8 @@ fn a11y_real(s : String) -> Double {
 fn sem_unnamed(s : SemNode) -> Bool {
   !s.hidden &&
   tree_said_ids.contains(s.id) &&
-  mbt_compat::str_iter(s.label).all(fn(c) { c == ' ' }) &&
-  mbt_compat::arr_iter(s.actions).any(fn(a) { (match a { .Activate | .SetText(_) | view::Action::Increment | view::Action::Decrement => true, _ => false }) })
+  collections::str_iter(s.label).all(fn(c) { c == ' ' }) &&
+  collections::arr_iter(s.actions).any(fn(a) { (match a { .Activate | .SetText(_) | view::Action::Increment | view::Action::Decrement => true, _ => false }) })
 }
 
 ///|
@@ -1122,13 +1124,13 @@ fn sem_action_repr(a : view::Action) -> String {
 
 ///|
 fn Tester::hold_named(self : Tester, tree : Array[SemNode]) -> Unit {
-  let bad = mbt_compat::arr_filter(tree, sem_unnamed)
+  let bad = collections::arr_filter(tree, sem_unnamed)
   if bad.is_empty() {
     return
   }
   let said = "what can be done is named (ui's src/ui/a11y.pion, sem_unnamed), on a frame drawn at \{self.fake.time.to_string()}:\n" +
-  mbt_compat::arr_map(bad, fn(s) {
-    let acts = "[" + mbt_compat::arr_map(s.actions, sem_action_repr).join(", ") + "]"
+  collections::arr_map(bad, fn(s) {
+    let acts = "[" + collections::arr_map(s.actions, sem_action_repr).join(", ") + "]"
     "  \{s.describe()} at \{rect_text(s.rect)}, actions \{acts}"
   }).join("\n")
   halt::saying(said, loc="a11y.pion:1073:3")
@@ -1151,7 +1153,7 @@ fn A11yMirror::dump(self : A11yMirror) -> String {
   __mbt_local_A11yMirror__dump_put_3(__mbt_cap_3_sb, __mbt_cap_3_self, 0, 0)
   sb.to_string()
 }
-fn __mbt_local_A11yMirror__apply_drop_1(__mbt_cap_1_gone : Array[Int], __mbt_cap_1_held : mbt_compat::OrderedMap[Int, Bool], __mbt_cap_1_self : A11yMirror, k : Int) -> Unit {
+fn __mbt_local_A11yMirror__apply_drop_1(__mbt_cap_1_gone : Array[Int], __mbt_cap_1_held : collections::OrderedMap[Int, Bool], __mbt_cap_1_self : A11yMirror, k : Int) -> Unit {
   if __mbt_cap_1_held.contains(k) {
     return
   }
@@ -1216,10 +1218,10 @@ fn __mbt_local_A11yMirror__dump_put_3(__mbt_cap_3_sb : StringBuilder, __mbt_cap_
     }
     __mbt_cap_3_sb.write_string(n.role)
     if n.label != "" {
-      __mbt_cap_3_sb.write_string(" \{mbt_compat::str_escape(n.label)}")
+      __mbt_cap_3_sb.write_string(" \{utf16::escape(n.label)}")
     }
     if n.value != "" {
-      __mbt_cap_3_sb.write_string(" value=\{mbt_compat::str_escape(n.value)}")
+      __mbt_cap_3_sb.write_string(" value=\{utf16::escape(n.value)}")
     }
     let f = n.flags
     if f.contains("c") {

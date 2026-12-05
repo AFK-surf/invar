@@ -1,6 +1,6 @@
 import "flex"
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "pixels"
 import "signals"
 
@@ -92,7 +92,7 @@ fn named_image_state(name : String) -> (Int, Array[String]) {
   if image_cache.contains(name) {
     named.push(name)
   } else {
-    { let __mbt_mit_91 = mbt_compat::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_91.next)() { Some((src, _)) => {
+    { let __mbt_mit_91 = collections::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_91.next)() { Some((src, _)) => {
       if src.starts_with(name) || src.ends_with(name) {
         named.push(src)
       }
@@ -108,7 +108,7 @@ fn named_image_state(name : String) -> (Int, Array[String]) {
   let mut pending = false
   let mut failed = false
   let mut ready = false
-  for e in mbt_compat::opt_unwrap(image_cache.get(named[0])) {
+  for e in collections::opt_unwrap(image_cache.get(named[0])) {
     if e.px > 0 {
       if e.state == 0 {
         pending = true
@@ -214,7 +214,7 @@ fn image_cache_renew(key : String) -> Unit {
           image_dropped(e)
         }
       }
-      mbt_compat::arr_retain(list, fn(e) { e.state == 1 })
+      collections::arr_retain(list, fn(e) { e.state == 1 })
       for e in list {
         e.px = 0
       }
@@ -323,7 +323,7 @@ fn vector_parsed_remove(key : String) -> Unit {
     vector_parsed_cache.remove(key)
     for i in 0..<vector_parsed_order.v.length() {
       if vector_parsed_order.v[i] == key {
-        mbt_compat::arr_remove(vector_parsed_order.v, i) |> ignore
+        collections::arr_remove(vector_parsed_order.v, i) |> ignore
         break
       }
     }
@@ -344,7 +344,7 @@ fn vector_parsed_touch(key : String) -> Unit {
   }
   for i in 0..<n {
     if vector_parsed_order.v[i] == key {
-      mbt_compat::arr_remove(vector_parsed_order.v, i) |> ignore
+      collections::arr_remove(vector_parsed_order.v, i) |> ignore
       break
     }
   }
@@ -363,7 +363,7 @@ fn vector_parsed_lookup(src : String, data : Bytes) -> Option[(Int) -> Option[(I
   // Reuse parsed SVG documents across distinct `mem:` keys holding identical bytes (e.g. Chat tile -> Viewer).
   // Cache has at most `vector_parsed_max_entries` (4) entries and is cleared on `redraw_vector_pictures()`.
   let mut hit : Option[(Int) -> Option[(Int, Int, FixedArray[Byte])]] = Option::None
-  { let __mbt_mit_vpl = mbt_compat::ordered_map_iter_lazy(vector_parsed_cache); while true { match (__mbt_mit_vpl.next)() { Some((k, v)) => {
+  { let __mbt_mit_vpl = collections::ordered_map_iter_lazy(vector_parsed_cache); while true { match (__mbt_mit_vpl.next)() { Some((k, v)) => {
     let (cached_bytes, draw) = v
     if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && (cached_bytes == data)) {
       vector_parsed_touch(k)
@@ -393,7 +393,7 @@ fn vector_parsed_insert(key : String, data : Bytes, draw : (Int) -> Option[(Int,
     return
   }
   while vector_parsed_order.v.length() >= vector_parsed_max_entries {
-    let oldest = mbt_compat::arr_remove(vector_parsed_order.v, 0)
+    let oldest = collections::arr_remove(vector_parsed_order.v, 0)
     vector_parsed_cache.remove(oldest)
   }
   vector_parsed_cache.set(key, (data, draw))
@@ -532,7 +532,7 @@ fn host_bytes(src : String, data : Bytes, px : Int) -> Bytes {
 pub fn redraw_vector_pictures() -> Unit {
   vector_parsed_clear()
   signals::start_batch()
-  { let __mbt_mit_482 = mbt_compat::ordered_map_iter_lazy(image_data); while true { match (__mbt_mit_482.next)() { Some((src, d)) => {
+  { let __mbt_mit_482 = collections::ordered_map_iter_lazy(image_data); while true { match (__mbt_mit_482.next)() { Some((src, d)) => {
     guard looks_like_svg(d) else { continue }
     pixels_forget(src)
     match image_cache.get(src) {
@@ -543,7 +543,7 @@ pub fn redraw_vector_pictures() -> Unit {
             image_dropped(e)
           }
         }
-        mbt_compat::arr_retain(list, fn(e) { e.state != -1 })
+        collections::arr_retain(list, fn(e) { e.state != -1 })
         for e in list {
           e.px = 0
         }
@@ -804,7 +804,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
       oh: 0.0,
       used: used,
       ready_at: 0.0,
-      follows: mbt_compat::opt_map(fallback, fn(f) { f.ready_at }),
+      follows: collections::opt_map(fallback, fn(f) { f.ready_at }),
       mover: Mover::new(),
       fade_told: false,
     }
@@ -813,7 +813,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     while k < list.length() && list[k].px < want {
       k = k + 1
     }
-    mbt_compat::arr_insert(list, k, e)
+    collections::arr_insert(list, k, e)
     image_added(src, e)
     // (done at once, as the host decoded it, or failed, while asked: so at the moment it was asked, this build's, said
     // as a word of the host's that it is done is, image_decoded)
@@ -851,7 +851,7 @@ pub fn image_any_ready(src : String) -> Bool {
     return snapshot_entry(src) is Some(_)
   }
   match image_cache.get(src) {
-    Some(list) => mbt_compat::arr_iter(list).any(fn(e) { e.state == 1 })
+    Some(list) => collections::arr_iter(list).any(fn(e) { e.state == 1 })
     Option::None => false
   }
 }
@@ -925,14 +925,14 @@ fn Ctx::trim_images_to(self : Ctx, budget : Double) -> Unit {
     return
   }
   let all : Array[(String, ImageEntry)] = []
-  { let __mbt_mit_734 = mbt_compat::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_734.next)() { Some((src, list)) => {
+  { let __mbt_mit_734 = collections::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_734.next)() { Some((src, list)) => {
     for e in list {
       if e.used < self.frame_no && e.state != 0 {
         all.push((src, e))
       }
     }
   }, None => break } } }
-  mbt_compat::arr_sort_by(all, fn(a, b) { (if a.1.used < b.1.used { -1 } else if a.1.used > b.1.used { 1 } else { 0 }) })
+  collections::arr_sort_by(all, fn(a, b) { (if a.1.used < b.1.used { -1 } else if a.1.used > b.1.used { 1 } else { 0 }) })
   for item in all {
     if total <= budget {
       break
@@ -943,7 +943,7 @@ fn Ctx::trim_images_to(self : Ctx, budget : Double) -> Unit {
     image_dropped(e)
     match image_cache.get(src) {
       Some(list) => {
-        mbt_compat::arr_retain(list, fn(x) { x.id != e.id })
+        collections::arr_retain(list, fn(x) { x.id != e.id })
         if list.length() == 0 {
           image_cache.remove(src)
           image_forget(src)
@@ -1144,7 +1144,7 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
       // polluting `gif_pixels_spent`)
       let unbounded = shooting.v
       let budget = gif_frame_pixel_budget.v
-      let spent = mbt_compat::ref_new(self.gif_pixels_spent)
+      let spent = signals::ref_new(self.gif_pixels_spent)
       let want_was_made = m.made[want]
       let got = if want_was_made {
         want
@@ -1398,7 +1398,7 @@ struct ImageSaid {
   size : signals::Signal[Option[(Double, Double)]]
   decodes : signals::Signal[Int]
   bytes : signals::Signal[Bool]
-  sizes : mbt_compat::OrderedMap[Int, signals::Signal[DecodeState]]
+  sizes : collections::OrderedMap[Int, signals::Signal[DecodeState]]
 }
 
 ///|
@@ -1431,7 +1431,7 @@ fn image_said(src : String) -> ImageSaid {
         size: signals::signal(init_size, same=fn(a, b) { a == b }),
         decodes: signals::signal(0),
         bytes: signals::signal(!src.starts_with("mem:") || image_data.contains(src), same=fn(a, b) { a == b }),
-        sizes: mbt_compat::ordered_map_new(),
+        sizes: collections::ordered_map_new(),
       }
       images_said.set(src, s)
       s
@@ -1445,7 +1445,7 @@ fn ImageSaid::watched(self : ImageSaid) -> Bool {
   if self.size.watched() || self.decodes.watched() || self.bytes.watched() {
     return true
   }
-  { let __mbt_mit_1079 = mbt_compat::ordered_map_iter_lazy(self.sizes); while true { match (__mbt_mit_1079.next)() { Some((_, s)) => {
+  { let __mbt_mit_1079 = collections::ordered_map_iter_lazy(self.sizes); while true { match (__mbt_mit_1079.next)() { Some((_, s)) => {
     if s.watched() {
       return true
     }
@@ -1474,7 +1474,7 @@ fn image_bytes_here(key : String) -> Unit {
 fn decode_state_now(src : String, want : Int) -> DecodeState {
   match image_cache.get(src) {
     Some(list) =>
-    if mbt_compat::arr_iter(list).any(fn(e) { e.state == 1 && e.px == want }) {
+    if collections::arr_iter(list).any(fn(e) { e.state == 1 && e.px == want }) {
       .DecodeDone
     } else if arr_any(list, fn(e) { e.state == -1 && e.px >= want }) {
       .DecodeFailed
@@ -1503,7 +1503,7 @@ fn decode_state(src : String, want : Int) -> signals::Signal[DecodeState] {
 /// The states of `src`'s decodes to the sizes followed, told as its cache now has them (one done or failed, as the host
 /// says; or let go to be drawn again).
 fn sizes_told(src : String, said : ImageSaid) -> Unit {
-  { let __mbt_mit_1138 = mbt_compat::ordered_map_iter_lazy(said.sizes); while true { match (__mbt_mit_1138.next)() { Some((want, s)) => {
+  { let __mbt_mit_1138 = collections::ordered_map_iter_lazy(said.sizes); while true { match (__mbt_mit_1138.next)() { Some((want, s)) => {
     s.set(decode_state_now(src, want))
   }, None => break } } }
 }
@@ -1522,7 +1522,7 @@ fn image_forget(src : String) -> Unit {
 /// What is said of the pictures no longer kept and followed by nothing (one read of a picture never decoded, say).
 fn images_said_trim() -> Unit {
   let gone = []
-  { let __mbt_mit_1157 = mbt_compat::ordered_map_iter_lazy(images_said); while true { match (__mbt_mit_1157.next)() { Some((src, s)) => {
+  { let __mbt_mit_1157 = collections::ordered_map_iter_lazy(images_said); while true { match (__mbt_mit_1157.next)() { Some((src, s)) => {
     if !s.watched() && !image_cache.contains(src) {
       gone.push(src)
     }
@@ -1586,14 +1586,14 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
   // (a decode of what it showed before, ready now (px 0, only standing in): its size no longer this picture's)
   let current = e.state == 1 && e.px > 0
   // (a decode of what it shows now ready: what stood in for it, of what it showed before, let go of)
-  if current && image_cache.get(src) is Some(list) && mbt_compat::arr_iter(list).any(fn(x) { x.px == 0 }) {
+  if current && image_cache.get(src) is Some(list) && collections::arr_iter(list).any(fn(x) { x.px == 0 }) {
     for x in list {
       if x.px == 0 {
         h_image_free(x.id)
         image_dropped(x)
       }
     }
-    mbt_compat::arr_retain(list, fn(x) { x.px != 0 })
+    collections::arr_retain(list, fn(x) { x.px != 0 })
   }
   signals::start_batch()
   if current {
@@ -1633,7 +1633,7 @@ fn image_ready_asking_none(src : String) -> Bool {
     return false
   }
   match image_cache.get(src) {
-    Some(list) => mbt_compat::arr_iter(list).any(fn(e) { e.state == 1 })
+    Some(list) => collections::arr_iter(list).any(fn(e) { e.state == 1 })
     Option::None => false
   }
 }
@@ -1709,7 +1709,7 @@ pub fn image_decoding(src : String) -> Bool {
     return true
   }
   match image_cache.get(src) {
-    Some(list) => mbt_compat::arr_iter(list).any(fn(e) { e.state == 0 }) && !mbt_compat::arr_iter(list).any(fn(e) { e.state != 0 })
+    Some(list) => collections::arr_iter(list).any(fn(e) { e.state == 0 }) && !collections::arr_iter(list).any(fn(e) { e.state != 0 })
     Option::None => false
   }
 }

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Where a node is seen in the window now, for what an app draws flying from it or back into it on its own nodes (a
@@ -40,7 +40,7 @@ pub fn View::seen_place(self : View) -> Option[SeenPlace] {
   let mut clear = None
   let mut i = n.parent
   while i >= 0 && clear is None {
-    match mbt_compat::ordered_map_get_mapkey(self.tree.scrolls_at, i) {
+    match collections::ordered_map_get_mapkey(self.tree.scrolls_at, i) {
       Some(sc) if !sc.across => {
         let (_, sy, s) = self.tree.placed(i, drawn=true)
         let sh = self.tree.nodes[i].flex.height * s

@@ -1,10 +1,12 @@
 // Process-environment tester FPS / motion / corners hooks (native + wasm32 safe).
 
-import "mbt_compat"
+import "codec"
+import "halt"
+import "utf16"
 
 fn parse_fps_between(fps : String) -> Double {
-  match mbt_compat::mbt_json_parse(fps) {
-    Ok(mbt_compat::MbtJson::Number(n, _)) => {
+  match codec::parse_json(fps) {
+    Ok(codec::Json::Number(n, _)) => {
       if n > 0.0 && n < Double::from_bits(0x7ff0000000000000L) {
         1000.0 / n
       } else {
@@ -20,7 +22,7 @@ fn parse_fps_between(fps : String) -> Double {
 /// default): MBUI_TEST_FPS (frames a second) that rate's, a run of the tests at a frame rate, which must come out the
 /// same. Reads the test program's own environment (returns 0.0 on browser wasm32 where no process env exists).
 fn test_frames_between() -> Double {
-  let fps = mbt_compat::mbt_get_env("MBUI_TEST_FPS").unwrap_or("")
+  let fps = halt::get_env("MBUI_TEST_FPS").unwrap_or("")
   parse_fps_between(fps)
 }
 
@@ -28,8 +30,8 @@ fn judge_motion_mode(mode : String, loc : String) -> MotionJudged {
   match mode {
     "judge" => MotionJudged::Judge
     "count" => {
-      let file = match mbt_compat::str_find(loc, ":") {
-        Some(i) => mbt_compat::str_unsafe_substring(loc, start=0, end=i)
+      let file = match utf16::find(loc, ":") {
+        Some(i) => utf16::substr(loc, start=0, end=i)
         None => loc
       }
       if motion_counted_files.contains(file) {
@@ -49,7 +51,7 @@ fn judge_motion_mode(mode : String, loc : String) -> MotionJudged {
 /// still counted (`motion_counted`) and judges the rest (callers must pass `loc="file:line:col"`, as injected by
 /// `mbt2pion`; an omitted empty `loc` fails closed to `Judge`).
 fn test_motion_judged(loc : String) -> MotionJudged {
-  let mode = mbt_compat::mbt_get_env("MBUI_TEST_MOTION").unwrap_or("")
+  let mode = halt::get_env("MBUI_TEST_MOTION").unwrap_or("")
   judge_motion_mode(mode, loc)
 }
 
@@ -61,7 +63,7 @@ fn is_corners_looked_env(v : String) -> Bool {
 /// Whether a Tester looks at each frame's corners worked out with what is kept (`tester_corners.pion`):
 /// `MBUI_CORNERS_LOOK=0` disables it; otherwise (the default) it is enabled.
 fn test_corners_looked() -> Bool {
-  is_corners_looked_env(mbt_compat::mbt_get_env("MBUI_CORNERS_LOOK").unwrap_or(""))
+  is_corners_looked_env(halt::get_env("MBUI_CORNERS_LOOK").unwrap_or(""))
 }
 
 fn is_motion_run_env(motion : String, bars : String) -> Bool {
@@ -73,8 +75,8 @@ fn is_motion_run_env(motion : String, bars : String) -> Bool {
 /// goes (`MBUI_TEST_MOTION` non-empty), or one at the default rate told to (`MBUI_TEST_BARS=1`).
 fn motion_runs() -> Bool {
   if motion_run_said.v < 0 {
-    let motion = mbt_compat::mbt_get_env("MBUI_TEST_MOTION").unwrap_or("")
-    let bars = mbt_compat::mbt_get_env("MBUI_TEST_BARS").unwrap_or("")
+    let motion = halt::get_env("MBUI_TEST_MOTION").unwrap_or("")
+    let bars = halt::get_env("MBUI_TEST_BARS").unwrap_or("")
     motion_run_said.v = if is_motion_run_env(motion, bars) { 1 } else { 0 }
   }
   motion_run_said.v == 1
@@ -85,7 +87,7 @@ fn motion_runs() -> Bool {
 fn motion_bars_said(check : String, bars : Array[(String, Int)]) -> Unit {
   if motion_runs() {
     for b in bars {
-      mbt_compat::mbt_println("MOTION bar " + check + " " + b.0 + " " + b.1.to_string())
+      halt::println("MOTION bar " + check + " " + b.0 + " " + b.1.to_string())
     }
   }
 }
@@ -95,7 +97,7 @@ fn motion_bars_said(check : String, bars : Array[(String, Int)]) -> Unit {
 /// `MOTION known <check> <file> <n>/<bar>: <what>`.
 fn motion_known_said(check : String, file : String, n : Int, bar : Int, what : String) -> Unit {
   if motion_runs() {
-    mbt_compat::mbt_println(
+    halt::println(
       "MOTION known " + check + " " + file + " " + n.to_string() + "/" + bar.to_string() + ": " + what,
     )
   }

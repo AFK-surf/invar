@@ -1,6 +1,6 @@
 // Invar downstream compatibility bridge and pure-method extensions for `packages/view`.
 
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // ── Reactive tree room context & disposal depth ─────────────────────────────
@@ -462,7 +462,7 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
   }
   let stack : Array[Int] = [at]
   while !stack.is_empty() {
-    let cur = mbt_compat::opt_unwrap(stack.pop())
+    let cur = collections::opt_unwrap(stack.pop())
     if cur >= 0 && cur < nodes.length() {
       let n = nodes[cur]
       if node_has(n) {
@@ -595,7 +595,7 @@ fn Tree::laid_left(self : Tree) -> Bool {
   (self.sizes_due && !self.sized.is_empty()) ||
   !self.laid_waits.is_empty() ||
   !self.shows_due.is_empty() ||
-  mbt_compat::ordered_map_size(self.focus_holds) > 0 ||
+  collections::ordered_map_size(self.focus_holds) > 0 ||
   self.pointer_again
 }
 
@@ -699,7 +699,7 @@ fn Tree::context_graph_reaches(self : Tree, start_at : Int, target_at : Int) -> 
   if start_at < 0 || start_at >= self.nodes.length() || !self.nodes[start_at].live {
     return false
   }
-  let visited : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let visited : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let stack : Array[Int] = [start_at]
   while !stack.is_empty() {
     let u = match stack.pop() {
@@ -774,7 +774,7 @@ fn Tree::collect_cyclic_context_origins(self : Tree, host_at : Int, parked_at : 
     return []
   }
   let broken : Array[Int] = []
-  let visited : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let visited : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let stack : Array[Int] = [host_at]
   while !stack.is_empty() {
     let u = match stack.pop() {
@@ -882,7 +882,7 @@ fn View::prepare_context_origin(self : View) -> Unit {
   }
   self.tree.context_origins.set(
     self.at,
-    (self.gen, signals::signal_by(Option::None, same=opt_node_id_same), mbt_compat::ref_new(fn() { () })),
+    (self.gen, signals::signal_by(Option::None, same=opt_node_id_same), signals::ref_new(fn() { () })),
   )
 }
 
@@ -920,13 +920,13 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
     Some(_) => {
       self.tree.drop_context_origin_at(self.at)
       let s = signals::signal_by(Option::None, same=opt_node_id_same)
-      let d = mbt_compat::ref_new(fn() { () })
+      let d = signals::ref_new(fn() { () })
       self.tree.context_origins.set(self.at, (self.gen, s, d))
       (s, d)
     }
     Option::None => {
       let s = signals::signal_by(Option::None, same=opt_node_id_same)
-      let d = mbt_compat::ref_new(fn() { () })
+      let d = signals::ref_new(fn() { () })
       self.tree.context_origins.set(self.at, (self.gen, s, d))
       (s, d)
     }
@@ -1463,7 +1463,7 @@ fn array_is_int(a : Array[Int], b : Array[Int]) -> Bool {
   a.length() == b.length() && (a.length() == 0 || array_data_ptr(a) == array_data_ptr(b))
 }
 
-impl mbt_compat::MbtShow for Check {
+impl collections::Show for Check {
   fn to_string(self : Check) -> String {
     match self {
       Check::Off => "Off"
@@ -1604,7 +1604,7 @@ fn Tree::margin_bounds(
 /// Place the whole margin after layout and scrolling have placed its paragraphs. Each item keeps its own hit box.
 fn Tree::margins_placed(self : Tree) -> Unit {
   guard self.perf_aux_opt() is Some(aux) else { return }
-  let groups : mbt_compat::OrderedMap[NodeId, Array[(Double, Double, View, MarginItem)]] = mbt_compat::ordered_map_new()
+  let groups : collections::OrderedMap[NodeId, Array[(Double, Double, View, MarginItem)]] = collections::ordered_map_new()
   aux.margin_items.each(fn(id, item) {
     guard self.view_of(id) is Some(cell) && self.alive_id(item.group) && self.held_from_root(id.at) &&
       !self.leaving_at(id.at) &&
@@ -1621,7 +1621,7 @@ fn Tree::margins_placed(self : Tree) -> Unit {
     group.push((y, x, cell, item))
   })
   groups.each(fn(group_id, group) {
-    mbt_compat::arr_sort_by(group, fn(a, b) {
+    collections::arr_sort_by(group, fn(a, b) {
       if a.0 != b.0 {
         a.0.compare(b.0)
       } else if a.1 != b.1 {
@@ -1837,10 +1837,10 @@ pub fn Tree::each_drawn_paint_ord(
 // ── Idle wakeup elimination: quiet_cycles, wake_from windows, node_cycles ──
 
 // kept across runs: per-Tree side table + 1-slot MRU cache for `View::cycle_resident` wake_from windows, cleared on `Tree::dispose`
-let tree_resident_windows : signals::Ref[Array[(Int, mbt_compat::OrderedMap[Int, (Int, Double, Double)])]] = signals::ref_new([])
-let last_resident_windows : signals::Ref[Option[(Int, mbt_compat::OrderedMap[Int, (Int, Double, Double)])]] = signals::ref_new(None)
+let tree_resident_windows : signals::Ref[Array[(Int, collections::OrderedMap[Int, (Int, Double, Double)])]] = signals::ref_new([])
+let last_resident_windows : signals::Ref[Option[(Int, collections::OrderedMap[Int, (Int, Double, Double)])]] = signals::ref_new(None)
 
-fn Tree::resident_windows_opt(self : Tree) -> Option[mbt_compat::OrderedMap[Int, (Int, Double, Double)]] {
+fn Tree::resident_windows_opt(self : Tree) -> Option[collections::OrderedMap[Int, (Int, Double, Double)]] {
   let tid = self.phys_id
   match last_resident_windows.v {
     Some((t, m)) if t == tid => return Some(m)
@@ -1855,7 +1855,7 @@ fn Tree::resident_windows_opt(self : Tree) -> Option[mbt_compat::OrderedMap[Int,
   Option::None
 }
 
-fn Tree::resident_windows_get(self : Tree) -> mbt_compat::OrderedMap[Int, (Int, Double, Double)] {
+fn Tree::resident_windows_get(self : Tree) -> collections::OrderedMap[Int, (Int, Double, Double)] {
   let tid = self.phys_id
   match last_resident_windows.v {
     Some((t, m)) if t == tid => return m
@@ -1867,7 +1867,7 @@ fn Tree::resident_windows_get(self : Tree) -> mbt_compat::OrderedMap[Int, (Int, 
       return entry.1
     }
   }
-  let m : mbt_compat::OrderedMap[Int, (Int, Double, Double)] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[Int, (Int, Double, Double)] = collections::ordered_map_new()
   let pair = (tid, m)
   tree_resident_windows.v.push(pair)
   last_resident_windows.v = Some(pair)
@@ -1875,10 +1875,10 @@ fn Tree::resident_windows_get(self : Tree) -> mbt_compat::OrderedMap[Int, (Int, 
 }
 
 // kept across runs: per-Tree side state + 1-slot MRU cache for `View::quiet_cycles` (active count, change signal, per-node set), cleared on `Tree::dispose`
-let tree_quiet_cycles : signals::Ref[Array[(Int, signals::Ref[Int], signals::Signal[Int], mbt_compat::OrderedMap[Int, Bool])]] = signals::ref_new([])
-let last_quiet_cycles : signals::Ref[Option[(Int, signals::Ref[Int], signals::Signal[Int], mbt_compat::OrderedMap[Int, Bool])]] = signals::ref_new(None)
+let tree_quiet_cycles : signals::Ref[Array[(Int, signals::Ref[Int], signals::Signal[Int], collections::OrderedMap[Int, Bool])]] = signals::ref_new([])
+let last_quiet_cycles : signals::Ref[Option[(Int, signals::Ref[Int], signals::Signal[Int], collections::OrderedMap[Int, Bool])]] = signals::ref_new(None)
 
-fn Tree::quiet_cycles_opt(self : Tree) -> Option[(signals::Ref[Int], signals::Signal[Int], mbt_compat::OrderedMap[Int, Bool])] {
+fn Tree::quiet_cycles_opt(self : Tree) -> Option[(signals::Ref[Int], signals::Signal[Int], collections::OrderedMap[Int, Bool])] {
   let tid = self.phys_id
   match last_quiet_cycles.v {
     Some((t, c, s, nodes)) if t == tid => return Some((c, s, nodes))
@@ -1893,13 +1893,13 @@ fn Tree::quiet_cycles_opt(self : Tree) -> Option[(signals::Ref[Int], signals::Si
   Option::None
 }
 
-fn Tree::quiet_cycles_ensure(self : Tree) -> (signals::Ref[Int], signals::Signal[Int], mbt_compat::OrderedMap[Int, Bool]) {
+fn Tree::quiet_cycles_ensure(self : Tree) -> (signals::Ref[Int], signals::Signal[Int], collections::OrderedMap[Int, Bool]) {
   match self.quiet_cycles_opt() {
     Some(triple) => triple
     Option::None => {
       let c : signals::Ref[Int] = signals::ref_new(0)
       let s = signals::signal(0)
-      let nodes : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+      let nodes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
       let entry = (self.phys_id, c, s, nodes)
       tree_quiet_cycles.v.push(entry)
       last_quiet_cycles.v = Some(entry)
@@ -1910,7 +1910,7 @@ fn Tree::quiet_cycles_ensure(self : Tree) -> (signals::Ref[Int], signals::Signal
 
 fn Tree::quiet_cycles_set_node(self : Tree, at : Int, q : Bool) -> Bool {
   let (c, s, nodes) = self.quiet_cycles_ensure()
-  let had = mbt_compat::ordered_map_contains_mapkey(nodes, at)
+  let had = collections::ordered_map_contains_mapkey(nodes, at)
   if had == q {
     return false
   }
@@ -1928,7 +1928,7 @@ fn Tree::quiet_cycles_set_node(self : Tree, at : Int, q : Bool) -> Bool {
 fn Tree::quiet_cycles_clear_node(self : Tree, at : Int) -> Unit {
   match self.quiet_cycles_opt() {
     Some((c, s, nodes)) if c.v > 0 =>
-      if mbt_compat::ordered_map_contains_mapkey(nodes, at) {
+      if collections::ordered_map_contains_mapkey(nodes, at) {
         nodes.remove(at)
         c.v = if c.v - 1 < 0 { 0 } else { c.v - 1 }
         s.set(s.untracked() + 1)
@@ -1937,7 +1937,7 @@ fn Tree::quiet_cycles_clear_node(self : Tree, at : Int) -> Unit {
   }
 }
 
-fn Tree::quiet_cycles_active_nodes(self : Tree) -> Option[mbt_compat::OrderedMap[Int, Bool]] {
+fn Tree::quiet_cycles_active_nodes(self : Tree) -> Option[collections::OrderedMap[Int, Bool]] {
   match self.quiet_cycles_opt() {
     Some((c, _, nodes)) if c.v > 0 => Some(nodes)
     _ => Option::None
@@ -1956,7 +1956,7 @@ fn Tree::quiet_cycles_at(self : Tree, at : Int) -> Bool {
       }
       let mut i = at
       while i >= 0 {
-        if mbt_compat::ordered_map_contains_mapkey(nodes, i) {
+        if collections::ordered_map_contains_mapkey(nodes, i) {
           return true
         }
         i = self.nodes[i].parent
@@ -1981,7 +1981,7 @@ fn Tree::cycle_extra_clear(self : Tree) -> Unit {
     }
   }
   if wfound >= 0 {
-    let (_, m) = mbt_compat::arr_remove(warr, wfound)
+    let (_, m) = collections::arr_remove(warr, wfound)
     m.clear()
     if warr.is_empty() {
       tree_resident_windows.v = []
@@ -2000,7 +2000,7 @@ fn Tree::cycle_extra_clear(self : Tree) -> Unit {
     }
   }
   if qfound >= 0 {
-    let (_, _, _, nodes) = mbt_compat::arr_remove(qarr, qfound)
+    let (_, _, _, nodes) = collections::arr_remove(qarr, qfound)
     nodes.clear()
     if qarr.is_empty() {
       tree_quiet_cycles.v = []
@@ -2040,7 +2040,7 @@ pub fn Tree::node_cycles(self : Tree, id : NodeId) -> Bool {
   let gen = id.gen
   match self.cycle_readers_opt() {
     Some(readers) if !readers.is_empty() =>
-      match mbt_compat::ordered_map_get_mapkey(readers, at) {
+      match collections::ordered_map_get_mapkey(readers, at) {
         Some((g, t)) if g == gen && t == self.beat.untracked() => true
         _ => false
       }
@@ -2109,7 +2109,7 @@ pub fn View::clip_out(
 
 ///|
 /// The `View::clip_out` side table for per-window state swapping (`ui/window_kept`).
-pub fn clip_outs_kept() -> mbt_compat::OrderedMap[NodeId, (Double, Double, Double, Double, Double)] {
+pub fn clip_outs_kept() -> collections::OrderedMap[NodeId, (Double, Double, Double, Double, Double)] {
   clip_outs
 }
 

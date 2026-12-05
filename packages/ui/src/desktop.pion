@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "text"
 import "view"
@@ -212,7 +213,7 @@ struct Desk {
   mut shown : Int
   mut old_shape : Int
   mut pasting : Option[(Int, ClipboardRead)]
-  mut pasted : mbt_compat::OrderedMap[Int, Array[(String, Bytes)]]
+  mut pasted : collections::OrderedMap[Int, Array[(String, Bytes)]]
   mut next_mouse_drags : Array[Bool]
   mut mouse_drags : Bool
   mut selecting : Bool
@@ -233,8 +234,8 @@ enum SelKey {
   Para(Int)
   Words(Int, Int, Int, Option[Int], String)
 }
-impl mbt_compat::MbtHash for SelKey {
-  fn hash_combine(self : SelKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for SelKey {
+  fn hash_combine(self : SelKey, hasher : collections::Hasher) -> Unit {
     match self {
       .NoSel => hasher.combine_int(0)
       .Para(__v0) => { hasher.combine_int(1); hasher.combine_int(__v0); }
@@ -244,12 +245,12 @@ impl mbt_compat::MbtHash for SelKey {
 }
 
 pub fn SelKey::hash(self : SelKey) -> Int {
-  mbt_compat::mbt_hash(self)
+  collections::hash_value(self)
 }
 
-impl mbt_compat::MapKey for SelKey {
+impl collections::MapKey for SelKey {
   fn key_hash(self : SelKey) -> Int {
-    mbt_compat::mbt_hash(self)
+    collections::hash_value(self)
   }
   fn key_eq(self : SelKey, other : SelKey) -> Bool {
     self == other
@@ -318,14 +319,14 @@ fn SelTarget::offset_at_clamped(self : SelTarget, x : Double, y : Double) -> Int
   } else {
     y
   }
-  imax(0, imin(self.offset_at(x, cy), mbt_compat::utf16_len(self.text)))
+  imax(0, imin(self.offset_at(x, cy), utf16::len(self.text)))
 }
 
 ///|
 /// What of paragraph `t` is picked, a rectangle a line, in its own terms as it is drawn (its lines in their middles
 /// where they stand so).
 fn SelTarget::picked_rects(self : SelTarget) -> Array[(Double, Double, Double, Double)] {
-  mbt_compat::arr_map(selected_rects(self.base, self.lay), fn(r) { (r.0 + rich_shift_at(self.lay, r.1 + r.3 / 2.0, self.center), r.1, r.2, r.3) })
+  collections::arr_map(selected_rects(self.base, self.lay), fn(r) { (r.0 + rich_shift_at(self.lay, r.1 + r.3 / 2.0, self.center), r.1, r.2, r.3) })
 }
 
 ///|
@@ -362,7 +363,7 @@ struct SelSpan {
 struct Picked {
   mut from : SelSpot
   mut to : SelSpot
-  mut spans : mbt_compat::OrderedMap[SelKey, SelSpan]
+  mut spans : collections::OrderedMap[SelKey, SelSpan]
   mut dragging : Bool
   mut list : Int
   mut across : Int
@@ -440,7 +441,7 @@ fn desk_build_start() -> Unit {
 /// As a frame ends (its targets in place): the shapes and drag areas it said are the ones in force, the pointer's
 /// target found again where it rests (what moved under it), its shape shown.
 fn Ctx::desk_frame_end(self : Ctx) -> Unit {
-  desk.mouse_drags = match mbt_compat::arr_last(desk.next_mouse_drags) {
+  desk.mouse_drags = match collections::arr_last(desk.next_mouse_drags) {
     Some(on) => on
     Option::None => true
   }
@@ -668,7 +669,7 @@ pub fn Ctx::right_clicked_own(self : Ctx, id : Int) -> Option[(Double, Double)] 
   ignore(self)
   hand_events_read()
   for m in desk.menus {
-    if mbt_compat::arr_get(m.0, 0) == Some(id) {
+    if collections::arr_get(m.0, 0) == Some(id) {
       return Some((m.1, m.2))
     }
   }
@@ -689,7 +690,7 @@ pub fn Ctx::menu_asked(self : Ctx, id : Int) -> Option[(Double, Double)] {
     if m.0.contains(id) {
       // (the first under it, topmost first, that asked for a menu as the frame it was laid out in was built: what
       // asks for the first time this frame goes by itself)
-      let innermost = match mbt_compat::arr_iter(m.0).find_first(fn(u) { (hit_marks(u) & mark_asks) != 0 }) {
+      let innermost = match collections::arr_iter(m.0).find_first(fn(u) { (hit_marks(u) & mark_asks) != 0 }) {
         Some(u) => u
         None => id
       }
@@ -968,7 +969,7 @@ fn tsv_cell_escape(s : String) -> String {
   }
   let sb = StringBuilder()
   sb.write_char('"')
-  { let __mbt_s_1018 = s; let __mbt_sn_1018 = __mbt_s_1018.length(); let mut __mbt_sp_1018 = 0; while __mbt_sp_1018 < __mbt_sn_1018 { let (__mbt_ch_1018, __mbt_spn_1018) = mbt_compat::str_cursor_step(__mbt_s_1018, __mbt_sp_1018); __mbt_sp_1018 = __mbt_spn_1018; let c = __mbt_ch_1018;
+  { let __mbt_s_1018 = s; let __mbt_sn_1018 = __mbt_s_1018.length(); let mut __mbt_sp_1018 = 0; while __mbt_sp_1018 < __mbt_sn_1018 { let (__mbt_ch_1018, __mbt_spn_1018) = utf16::cursor_step(__mbt_s_1018, __mbt_sp_1018); __mbt_sp_1018 = __mbt_spn_1018; let c = __mbt_ch_1018;
     if c == '"' {
       sb.write_string("\"\"")
     } else {
@@ -997,8 +998,8 @@ fn selected_words() -> String {
   if spans.is_empty() {
     return ""
   }
-  mbt_compat::arr_sort_by(spans, fn(p, q) { order_cmp(p.at, q.at) })
-  copied_words(mbt_compat::arr_map(spans, fn(s) { (s.shape, mbt_compat::str_clamped_view(s.text, start=s.a, end=s.b)) }))
+  collections::arr_sort_by(spans, fn(p, q) { order_cmp(p.at, q.at) })
+  copied_words(collections::arr_map(spans, fn(s) { (s.shape, utf16::clamped_view(s.text, start=s.a, end=s.b)) }))
 }
 
 ///|
@@ -1018,13 +1019,13 @@ fn copied_words(parts : Array[(Option[WordsShape], String)]) -> String {
     }
   }
   if !has_cell {
-    return mbt_compat::arr_map(parts, fn(p) { p.1 }).join("\n")
+    return collections::arr_map(parts, fn(p) { p.1 }).join("\n")
   }
   // Group consecutive parts belonging to the exact same (table_id, row, col) cell.
   let grouped : Array[(Option[WordsShape], String)] = []
   for p in parts {
     let (shape, piece) = p
-    match (mbt_compat::arr_last(grouped), shape) {
+    match (collections::arr_last(grouped), shape) {
       (Some((Some(Cell(ptid, prow, pcol, phead)), prev)), Some(Cell(tid, row, col, _))) if ptid == tid && prow == row && pcol == col => grouped[grouped.length() - 1] = (Some(WordsShape::Cell(ptid, prow, pcol, phead)), prev + "\n" + piece)
       _ => grouped.push((shape, piece))
     }
@@ -1104,7 +1105,7 @@ fn Ctx::page_order(self : Ctx, i : Int) -> Array[Int] {
     up.push(self.node_place(k))
     k = self.nodes[k].parent
   }
-  mbt_compat::arr_rev(up)
+  collections::arr_rev(up)
 }
 
 ///|
@@ -1265,7 +1266,7 @@ fn order_cmp(a : Array[Int], b : Array[Int]) -> Int {
       return if a[k] < b[k] { -1 } else { 1 }
     }
   }
-  mbt_compat::int_compare(a.length(), b.length())
+  collections::int_compare(a.length(), b.length())
 }
 
 ///|
@@ -1402,7 +1403,7 @@ fn sel_spot_at(laid : Array[SelTarget], x : Double, y : Double) -> Option[(SelTa
     return Some((first, 0))
   }
   if y >= max_hy1 {
-    return Some((last, mbt_compat::utf16_len(last.text)))
+    return Some((last, utf16::len(last.text)))
   }
   match band_hit {
     Some(t) => Some((t, t.offset_at_clamped(x, y)))
@@ -1431,11 +1432,11 @@ fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
   // the paragraphs laid out: their words and where they stand in the page, now (a finger's: of the old view it picked
   // in, as a dialog's selection stays in it); only those a press may pick (Ctx::sel_at's old_owner_open): a page's
   // words lying under a modal layer's (a file read over its chat) are no end of what is picked in it, nor between
-  let laid = mbt_compat::arr_filter((mbt_compat::arr_concat(self.sel_laid(), tree_sels())), fn(t) {
+  let laid = collections::arr_filter((collections::arr_concat(self.sel_laid(), tree_sels())), fn(t) {
     t.layer == picked.layer && (!picked.finger || t.island == picked.island) && old_owner_open(t.island)
   })
 
-  let drawn : mbt_compat::OrderedMap[SelKey, SelSpan] = mbt_compat::ordered_map_new()
+  let drawn : collections::OrderedMap[SelKey, SelSpan] = collections::ordered_map_new()
   for t in laid {
     if !drawn.contains(t.base) {
       drawn.set(t.base, SelSpan::{ a: 0, b: 0, text: t.text, at: t.at, row_depth: t.row_depth, of: t.of, shape: t.shape, runs: t.runs })
@@ -1480,16 +1481,16 @@ fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
   } else {
     (picked.to, picked.from)
   }
-  let known : mbt_compat::OrderedMap[SelKey, SelSpan] = mbt_compat::ordered_map_new()
+  let known : collections::OrderedMap[SelKey, SelSpan] = collections::ordered_map_new()
   picked.spans.each(fn(k, s) {
     if !drawn.contains(k) {
       known.set(k, { let __mbt_su_b_11 : SelSpan = s; SelSpan::{ a: __mbt_su_b_11.a, b: __mbt_su_b_11.b, text: __mbt_su_b_11.text, at: refresh_at(k, s.at, s.row_depth), row_depth: __mbt_su_b_11.row_depth, of: __mbt_su_b_11.of, shape: __mbt_su_b_11.shape, runs: __mbt_su_b_11.runs } })
     }
   })
   drawn.each(fn(k, d) { known.set(k, d) })
-  let spans : mbt_compat::OrderedMap[SelKey, SelSpan] = mbt_compat::ordered_map_new()
+  let spans : collections::OrderedMap[SelKey, SelSpan] = collections::ordered_map_new()
   known.each(fn(k, s) {
-    let n = mbt_compat::utf16_len(s.text)
+    let n = utf16::len(s.text)
     let a = if k == lo.base {
       lo.off
     } else if order_cmp(s.at, lo.at) > 0 {
@@ -1673,7 +1674,7 @@ fn Ctx::sel_at(self : Ctx, x : Double, y : Double) -> Option[SelTarget] {
     y >= t.y0 &&
     y < t.y1 &&
     old_owner_open(t.island) &&
-    (over is Option::None || mbt_compat::opt_map(over, fn(o) { has_prefix(t.at, o) }) == Some(true)) {
+    (over is Option::None || collections::opt_map(over, fn(o) { has_prefix(t.at, o) }) == Some(true)) {
       return Some(t)
     }
     k = k - 1
@@ -1846,7 +1847,7 @@ pub fn Ctx::selection_made(self : Ctx) -> Int {
 pub fn Ctx::selection_in(self : Ctx, i : Int) -> Bool {
   guard !picked.dragging && picked.layer is .OldLayer(_) && i >= 0 && i < self.count else { return false }
   let mut any = false
-  { let __mbt_mit_1876 = mbt_compat::ordered_map_iter_lazy(picked.spans); while true { match (__mbt_mit_1876.next)() { Some((_, span)) => {
+  { let __mbt_mit_1876 = collections::ordered_map_iter_lazy(picked.spans); while true { match (__mbt_mit_1876.next)() { Some((_, span)) => {
     if span.a < span.b {
       any = true
       break
@@ -1860,7 +1861,7 @@ pub fn Ctx::selection_in(self : Ctx, i : Int) -> Bool {
   }
   let nodes : Array[Int] = []
   self.rich_nodes(i, nodes)
-  let own : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let own : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for j in nodes {
     let n = self.nodes[j]
     match (n.rcut, n.rich) {
@@ -1868,7 +1869,7 @@ pub fn Ctx::selection_in(self : Ctx, i : Int) -> Bool {
       _ => ()
     }
   }
-  { let __mbt_mit_1898 = mbt_compat::ordered_map_iter_lazy(picked.spans); while true { match (__mbt_mit_1898.next)() { Some((key, span)) => {
+  { let __mbt_mit_1898 = collections::ordered_map_iter_lazy(picked.spans); while true { match (__mbt_mit_1898.next)() { Some((key, span)) => {
     if span.a >= span.b {
       continue
     }
@@ -1969,7 +1970,7 @@ pub fn Ctx::selection_box(self : Ctx) -> Option[(Double, Double, Double, Double)
 
 pub fn Ctx::selection_end(self : Ctx, loc~ : String = "") -> Option[(Double, Double, Double)] {
   ignore(self)
-  let v = mbt_compat::opt_map(selection_end_drawn(), fn(e) {
+  let v = collections::opt_map(selection_end_drawn(), fn(e) {
     let (dx, dy) = sel_moved.v
     (e.1 + dx, e.2 + dy, e.3)
   })
@@ -2028,7 +2029,7 @@ fn selection_end_drawn() -> Option[(SelTarget, Double, Double, Double)] {
       }
     }
   }
-  mbt_compat::opt_map(end, fn(e) { (e.0, e.2, e.3, e.4) })
+  collections::opt_map(end, fn(e) { (e.0, e.2, e.3, e.4) })
 }
 
 ///|
@@ -2064,5 +2065,5 @@ fn Ctx::select_move(self : Ctx, x : Double, y : Double) -> Bool {
     return false
   }
   self.select_to(x, y)
-  mbt_compat::arr_any(picked.spans.values(), fn(s) { s.a < s.b })
+  collections::arr_any(picked.spans.values(), fn(s) { s.a < s.b })
 }

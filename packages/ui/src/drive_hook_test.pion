@@ -1,3 +1,4 @@
+import "signals"
 ///|
 test "drive_hook: opt-in enable_drive wires hooks, Tester::drive runs to DRIVE PASS, and unset hook fails fast on MBUI_DRIVE" {
   let prev_init = drive_init_hook.v
@@ -31,7 +32,7 @@ test "drive_hook: opt-in enable_drive wires hooks, Tester::drive runs to DRIVE P
 
   // 2. When MBUI_DRIVE is non-empty without enable_drive(), fail fast instead of silently hanging.
   t.fake.logs.clear()
-  let exited : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(None)
+  let exited : signals::Ref[Option[Int]] = signals::ref_new(None)
   drive_init_or_fail_with("exit", fn(code) { exited.v = Some(code) })
   let mut saw_fail_msg = false
   for line in t.fake.logs {

@@ -1,5 +1,5 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "text"
 import "view"
@@ -78,7 +78,7 @@ fn wsa_look(wrap? : Bool) -> view::WordsLook {
 fn wsa_doc(
   parent : view::View,
   place : view::ListPlace[Int],
-  nodes : mbt_compat::OrderedMap[Int, view::View],
+  nodes : collections::OrderedMap[Int, view::View],
   n? : Int,
   w? : Double,
   all? : () -> (String, String),
@@ -111,7 +111,7 @@ fn wsa_doc(
   |> ignore
 }
 
-fn wsa_lit_copied(nodes : mbt_compat::OrderedMap[Int, view::View], copied : String, none : Array[Int]) -> Unit {
+fn wsa_lit_copied(nodes : collections::OrderedMap[Int, view::View], copied : String, none : Array[Int]) -> Unit {
   nodes.each(fn(i, node) {
     if !node.shown_nowhere() && node.runs_picked_now().0 < node.runs_picked_now().1 {
       wsa_assert(copied.contains("line \{i} payload"), "row \{i} lit and copied")
@@ -129,8 +129,8 @@ test "words_select_all 01: Cmd/Ctrl+A selects whole virtualized document, highli
   let full_text = rows.join("\n")
   let keys = wsa_make_keys(rows.length())
   let look = wsa_look()
-  let body_nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
-  let gutter_nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let body_nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let gutter_nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   set_view_app(fn(root) {
     root.box(fn(page) {
       page.width(.Is(Some(400.0))).height(.Is(Some(140.0))) |> ignore
@@ -188,7 +188,7 @@ test "words_select_all 01: Cmd/Ctrl+A selects whole virtualized document, highli
   wsa_assert_eq_str(t.clipboard(), full_text, "clipboard full")
   place.bring(25)
   t.draw()
-  let saw_late = mbt_compat::ref_new(false)
+  let saw_late = signals::ref_new(false)
   body_nodes.each(fn(i, node) {
     if i >= 20 && !node.shown_nowhere() {
       saw_late.v = true
@@ -233,9 +233,9 @@ test "words_select_all 03: non-document scope beside document never lights rows 
   let t = Tester::new(fn(_c) { }, w=800.0, h=140.0)
   t.check_looks(false)
   let chat_place : view::ListPlace[Int] = view::ListPlace::new()
-  let chat_nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let chat_nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let doc_place : view::ListPlace[Int] = view::ListPlace::new()
-  let doc_nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let doc_nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text(name="doc")
   set_view_app(fn(root) {
     root.box(fn(row) {
@@ -288,8 +288,8 @@ test "words_select_all 04: provider called once on Cmd+A, never on frames/wheel/
   let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
-  let calls = mbt_compat::ref_new(0)
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let calls = signals::ref_new(0)
   let whole = wsa_doc_text()
   set_view_app(fn(root) {
     wsa_doc(root, place, nodes, all=fn() {
@@ -320,8 +320,8 @@ test "words_select_all 05: partial document (has_text=false) offers no Select Al
   let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
-  let read = mbt_compat::ref_new(false)
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let read = signals::ref_new(false)
   let whole = wsa_doc_text()
   set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }, has=fn() { read.v }) })
   t.draw()
@@ -349,8 +349,8 @@ test "words_select_all 06: target priority across two documents (last press > mo
   t.check_looks(false)
   let lp : view::ListPlace[Int] = view::ListPlace::new()
   let rp : view::ListPlace[Int] = view::ListPlace::new()
-  let ln : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
-  let rn : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let ln : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let rn : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let left = wsa_doc_text(n=3, name="left")
   let right = wsa_doc_text(n=3, name="right")
   set_view_app(fn(root) {
@@ -440,7 +440,7 @@ test "words_select_all 08: finger Select All in document picks whole doc, highli
   let t = Tester::new(fn(_c) { }, w=400.0, h=140.0, platform=2, pointing=Pointing::Finger)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text()
   set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }) })
   t.draw()
@@ -504,7 +504,7 @@ test "words_select_all 10: finger Select All has no handles, menu over seen box,
   let t = Tester::new(fn(_c) { }, w=400.0, h=140.0, platform=2, pointing=Pointing::Finger)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text()
   set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }) })
   t.draw()
@@ -542,7 +542,7 @@ test "words_select_all 11: Shift+click after whole Select All clears whole selec
   let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text()
   set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }) })
   t.draw()
@@ -613,14 +613,14 @@ test "words_select_all 13: ReadOn waits across parts, aborts under modal, and dr
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text()
   let come = signals::signal(1)
-  let read = mbt_compat::ref_new(false)
-  let can = mbt_compat::ref_new(true)
-  let reads = mbt_compat::ref_new(0)
+  let read = signals::ref_new(false)
+  let can = signals::ref_new(true)
+  let reads = signals::ref_new(0)
   let modal = signals::signal(false)
-  let doc_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let doc_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   set_view_app(fn(root) {
     root.box(fn(doc) {
       doc.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
@@ -677,7 +677,7 @@ test "words_select_all 14: scrolling 400 rows while selected whole bounds signal
   let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text(n=400)
   set_view_app(fn(root) { wsa_doc(root, place, nodes, n=400, all=fn() { (whole, "") }) })
   t.draw()
@@ -736,7 +736,7 @@ test "words_select_all 16: secondary click keeps whole selection; primary press 
   let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text()
   set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }) })
   t.draw()
@@ -757,12 +757,12 @@ test "words_select_all 17: ReadOn failure clears picked_all_waits and sets picke
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text()
   let come = signals::signal(1)
   let can = signals::signal(true)
-  let reads = mbt_compat::ref_new(0)
-  let doc_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let reads = signals::ref_new(0)
+  let doc_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   set_view_app(fn(root) {
     root.box(fn(doc) {
       doc.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
@@ -806,9 +806,9 @@ test "words_select_all 18: document inside shared scope uses own box and never l
   t.check_looks(false)
   let look = wsa_look()
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text(name="doc")
-  let chat_n : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let chat_n : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   set_view_app(fn(root) {
     root.box(fn(row) {
       row.row(.Is(true)).width(.Is(Some(800.0))).height(.Is(Some(140.0))) |> ignore
@@ -864,7 +864,7 @@ test "words_select_all 19: finger Select All in partial doc picks nothing more, 
   let t = Tester::new(fn(_c) { }, w=400.0, h=140.0, platform=2, pointing=Pointing::Finger)
   t.check_looks(false)
   let place : view::ListPlace[Int] = view::ListPlace::new()
-  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   let whole = wsa_doc_text()
   set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }, has=fn() { false }) })
   t.draw()

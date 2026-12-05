@@ -1,6 +1,6 @@
 import "flex"
 import "halt"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // Whether a node's words show cut short as it is laid out at a change's moment (View::words_cut_now), as an old view's
@@ -115,7 +115,7 @@ fn Tree::cut_read_said(self : Tree) -> Option[String] {
   guard at >= 0 && at < self.nodes.length() else { return Option::None }
   let n = self.nodes[at]
   guard n.life.source is Some(_) else { return Option::None }
-  let made = match mbt_compat::arr_get(self.sources_of(NodeId::{ at: at, gen: n.gen }), 0) {
+  let made = match collections::arr_get(self.sources_of(NodeId::{ at: at, gen: n.gen }), 0) {
     Some(s) => s.made
     Option::None => "?"
   }

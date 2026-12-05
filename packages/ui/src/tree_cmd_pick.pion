@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -53,7 +54,7 @@ struct CmdHover {
 /// scope highlights and underlines the clause under the pointer (or the active selection if the pointer is over it),
 /// and clicking it invokes `on_click(of, text)`.
 pub fn words_cmd_pick(v : view::View, enabled : () -> Bool, accent : () -> Int64, on_click : (String, String) -> Unit) -> Unit {
-  let scope_id = mbt_compat::opt_unwrap_or_else(v.lent(words_picks), fn() { v.id() })
+  let scope_id = collections::opt_unwrap_or_else(v.lent(words_picks), fn() { v.id() })
   cmd_pick_scopes.set(scope_id, CmdPickScope::{ enabled: enabled, accent: accent, on_click: on_click })
   v.owns(fn() {
     cmd_pick_scopes.remove(scope_id)
@@ -212,7 +213,7 @@ fn cmd_pick_cjk_char(u : Int) -> Bool {
 /// a CJK terminator anywhere, `!`/`?` before whitespace, EOL, or CJK, or `.`/`;` before whitespace or EOL (so URLs
 /// like `the app`, versions like `0.1.2`, and file names like `foo.pion` stay intact).
 fn cmd_pick_is_stop(text : String, i : Int, line_end : Int) -> Bool {
-  let u = mbt_compat::utf16_code_unit_at(text, i).to_int()
+  let u = utf16::code_unit_at(text, i).to_int()
   if cmd_pick_cjk_stop(u) {
     return true
   }
@@ -220,7 +221,7 @@ fn cmd_pick_is_stop(text : String, i : Int, line_end : Int) -> Bool {
     if i + 1 >= line_end {
       return true
     }
-    let next = mbt_compat::utf16_code_unit_at(text, i + 1).to_int()
+    let next = utf16::code_unit_at(text, i + 1).to_int()
     if cmd_pick_space(next) {
       return true
     }
@@ -228,7 +229,7 @@ fn cmd_pick_is_stop(text : String, i : Int, line_end : Int) -> Bool {
       return true
     }
     if (next == 0x22 || next == 0x27 || next == 0x29 || next == 0x5D || next == 0x300D || next == 0x201D) &&
-    (i + 2 >= line_end || cmd_pick_space(mbt_compat::utf16_code_unit_at(text, i + 2).to_int())) {
+    (i + 2 >= line_end || cmd_pick_space(utf16::code_unit_at(text, i + 2).to_int())) {
       return true
     }
   }
@@ -275,11 +276,11 @@ fn cmd_snap_scope(layer : SelLayer) -> Bool {
 /// whitespace or EOL (so numbers like `1,000` and lists like `a,b` stay intact). A comma ends the picked clause
 /// without being part of it.
 fn cmd_pick_is_comma(text : String, i : Int, line_end : Int) -> Bool {
-  let u = mbt_compat::utf16_code_unit_at(text, i).to_int()
+  let u = utf16::code_unit_at(text, i).to_int()
   if u == 0xFF0C {
     return true
   }
-  u == 0x2C && (i + 1 >= line_end || cmd_pick_space(mbt_compat::utf16_code_unit_at(text, i + 1).to_int()))
+  u == 0x2C && (i + 1 >= line_end || cmd_pick_space(utf16::code_unit_at(text, i + 1).to_int()))
 }
 
 ///|
@@ -287,10 +288,10 @@ fn cmd_pick_is_comma(text : String, i : Int, line_end : Int) -> Bool {
 fn cmd_pick_trim(text : String, a : Int, b : Int) -> (Int, Int) {
   let mut s = a
   let mut e = b
-  while s < e && cmd_pick_space(mbt_compat::utf16_code_unit_at(text, s).to_int()) {
+  while s < e && cmd_pick_space(utf16::code_unit_at(text, s).to_int()) {
     s = s + 1
   }
-  while e > s && cmd_pick_space(mbt_compat::utf16_code_unit_at(text, e - 1).to_int()) {
+  while e > s && cmd_pick_space(utf16::code_unit_at(text, e - 1).to_int()) {
     e = e - 1
   }
   (s, e)
@@ -300,17 +301,17 @@ fn cmd_pick_trim(text : String, a : Int, b : Int) -> (Int, Int) {
 /// Find the clause (between sentence terminators or commas, or a single line) containing UTF-16 offset `off` in
 /// `text`. A sentence terminator stays in the clause; a comma does not.
 fn cmd_pick_sentence(text : String, off : Int) -> (Int, Int) {
-  let n = mbt_compat::utf16_len(text)
+  let n = utf16::len(text)
   if n == 0 {
     return (0, 0)
   }
   let mut p = if off < 0 { 0 } else if off >= n { n - 1 } else { off }
   let mut line_start = p
-  while line_start > 0 && mbt_compat::utf16_code_unit_at(text, line_start - 1).to_int() != 0x0A {
+  while line_start > 0 && utf16::code_unit_at(text, line_start - 1).to_int() != 0x0A {
     line_start = line_start - 1
   }
   let mut line_end = p
-  while line_end < n && mbt_compat::utf16_code_unit_at(text, line_end).to_int() != 0x0A {
+  while line_end < n && utf16::code_unit_at(text, line_end).to_int() != 0x0A {
     line_end = line_end + 1
   }
   if p >= line_end && p > line_start {
@@ -331,7 +332,7 @@ fn cmd_pick_sentence(text : String, off : Int) -> (Int, Int) {
     if cmd_pick_is_stop(text, e, line_end) {
       e = e + 1
       if e < line_end {
-        let u = mbt_compat::utf16_code_unit_at(text, e).to_int()
+        let u = utf16::code_unit_at(text, e).to_int()
         if u == 0x22 || u == 0x27 || u == 0x29 || u == 0x5D || u == 0x300D || u == 0x201D || u == 0xFF09 {
           e = e + 1
         }
@@ -360,7 +361,7 @@ fn tree_cmd_hover_at(tree : view::Tree, x : Double, y : Double) -> Option[CmdHov
     .Pressed(id) => Some(id)
     _ => return Option::None
   }
-  let hit : mbt_compat::Ref[Option[(view::Content, view::View, view::NodeId, CmdPickScope, String, Double, Double, Double)]] = mbt_compat::ref_new(None)
+  let hit : signals::Ref[Option[(view::Content, view::View, view::NodeId, CmdPickScope, String, Double, Double, Double)]] = signals::ref_new(None)
   tree.each_drawn_scaled(fn(c, cx, cy, a, s) {
     if c.runs.is_empty() || a <= 0.0 || !tree.allows(c.id) {
       return
@@ -379,7 +380,7 @@ fn tree_cmd_hover_at(tree : view::Tree, x : Double, y : Double) -> Option[CmdHov
     match tree.view_of(c.id) {
       Some(v) =>
       match (v.lent(words_picks), v.lent(picked_ofs)) {
-        (Some(scope_id), Some(of)) if mbt_compat::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) =>
+        (Some(scope_id), Some(of)) if collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) =>
         match cmd_pick_scopes.get(scope_id) {
           Some(scope_) if signals::untracked(scope_.enabled) =>
           hit.v = Some((c, v, scope_id, scope_, of, cx, cy, s))
@@ -404,13 +405,13 @@ fn tree_cmd_hover_at(tree : view::Tree, x : Double, y : Double) -> Option[CmdHov
     Some(sp) if sp.a < sp.b && off >= sp.a && off <= sp.b => {
       let full = match signals::untracked(picked_now) {
         Some(p) if p.of.length() == 1 && p.strays == 0 && p.of[0] == of => p.text
-        _ => mbt_compat::str_exact_view(lay.text, start=sp.a, end=sp.b)
+        _ => utf16::exact_view(lay.text, start=sp.a, end=sp.b)
       }
       (sp.a, sp.b, full)
     }
     _ => {
       let (sa, sb) = cmd_pick_sentence(lay.text, off)
-      let slice = if sa < sb { mbt_compat::str_exact_view(lay.text, start=sa, end=sb) } else { "" }
+      let slice = if sa < sb { utf16::exact_view(lay.text, start=sa, end=sb) } else { "" }
       (sa, sb, slice)
     }
   }
@@ -562,7 +563,7 @@ fn paint_cmd_hover(ctx : Ctx, c : view::Content, lay : RichLayout, center_in : D
       let lines : Array[(Double, Double, Double, Double)] = []
       for r in raw {
         let (x, y, w, h0) = r
-        match mbt_compat::arr_last(lines) {
+        match collections::arr_last(lines) {
           Some((lx, ly, lw, lh)) if y < ly + lh && y + h0 > ly => {
             let x0 = dmin(lx, x)
             let y0 = dmin(ly, y)
@@ -595,7 +596,7 @@ fn paint_cmd_hover(ctx : Ctx, c : view::Content, lay : RichLayout, center_in : D
         let lines : Array[(Double, Double, Double, Double)] = []
         for r in raw {
           let (x, y, w, h0) = r
-          match mbt_compat::arr_last(lines) {
+          match collections::arr_last(lines) {
             Some((lx, ly, lw, lh)) if y < ly + lh && y + h0 > ly => {
               let x0 = dmin(lx, x)
               let y0 = dmin(ly, y)

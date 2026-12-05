@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "signals"
 import "view"
 
 // One slot lookup for content supplied by UI rather than by view::Content.
@@ -13,11 +14,11 @@ struct TreeDrawSlot {
 // The scalar index is authoritative for empty and single-generation slots.
 let tree_draw_empty : Int = -1
 let tree_draw_collision : Int = -2
-let tree_draw_active : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-let tree_draw_fallback : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let tree_draw_active : signals::Ref[Int] = signals::ref_new(0)
+let tree_draw_fallback : signals::Ref[Bool] = signals::ref_new(false)
 // The arrays are swapped by reference when changing windows. The scalar read borrows its array.
-let tree_draw_gens : mbt_compat::Ref[Array[Int]] = mbt_compat::ref_new([])
-let tree_draw_slots : mbt_compat::Ref[Array[Option[TreeDrawSlot]]] = mbt_compat::ref_new([])
+let tree_draw_gens : signals::Ref[Array[Int]] = signals::ref_new([])
+let tree_draw_slots : signals::Ref[Array[Option[TreeDrawSlot]]] = signals::ref_new([])
 
 fn tree_draws_overlay_at(at : Int, gen : Int) -> Bool {
   if tree_draw_fallback.v {
@@ -113,7 +114,7 @@ fn tree_draw_rebuild() -> Unit {
   tree_fields.each(fn(id, _) { tree_draw_attach(id) })
   tree_streams.each(fn(id, _) { tree_draw_attach(id) })
   tree_terminals.each(fn(id, _) { tree_draw_attach(id) })
-  for id in mbt_compat::ordered_map_keys_iter(tree_natives).collect() {
+  for id in collections::ordered_map_keys_iter(tree_natives).collect() {
     tree_draw_attach(id)
   }
 }

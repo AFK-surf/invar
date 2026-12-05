@@ -1,5 +1,5 @@
 import "hostapi"
-import "mbt_compat"
+import "signals"
 import "view"
 
 // A stream (stream.pion: a picture the host decodes frame by frame) as a node of the window's tree (ui's stream), in
@@ -57,7 +57,7 @@ pub fn stream(parent : view::View, s : Stream, fit? : Fit, closes? : Bool, layer
     in_tree_window(tree, fn() {
       let root = tree.root().id()
       let gone : Array[view::NodeId] = []
-      let live_dup = mbt_compat::ref_new(false)
+      let live_dup = signals::ref_new(false)
       tree_streams.each(fn(o, e) {
         if o != id && physical_equal(e.stream, s) {
           if tree.holds(root, o) && !tree.leaving(o) && !tree.laid_out_nowhere(o) {

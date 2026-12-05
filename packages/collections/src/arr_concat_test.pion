@@ -1,0 +1,19 @@
+fn aex_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("arr_extend_test: " + msg)
+  }
+}
+
+test "collections: arr_concat and Array::copy produce independent arrays" {
+  let a : Array[String] = ["one", "two"]
+  let b : Array[String] = ["three"]
+  let c = arr_concat(a, b)
+  a.push("mut_a")
+  b.push("mut_b")
+  aex_check(c.length() == 3 && c[0] == "one" && c[2] == "three", "arr_concat independence")
+
+  let orig : Array[Double] = [10.0, 20.0, 30.0]
+  let cp = orig.copy()
+  orig[0] = 999.0
+  aex_check(cp.length() == 3 && cp[0] == 10.0 && cp[2] == 30.0, "arr_copy independence")
+}

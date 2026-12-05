@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // The keyboard's focus on a node of the window's tree: what can take it (View::focusable), in the tree's order with what
@@ -72,7 +72,7 @@ pub fn View::focusable(self : View, on : Live[Bool], keys? : Int, tab? : Bool) -
     Live::By(f) =>
     self.owning(fn() {
       // (its first reading, done as it is said, by this call; each after it, as what it read changed)
-      let first = mbt_compat::ref_new(true)
+      let first = signals::ref_new(true)
       let stop = self.tree.structured(f, fn(v) {
         self.owning(fn() { set(v, first.v) })
         first.v = false
@@ -305,7 +305,7 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool) -> Unit {
       Some(to) => {
         let mut i = to.at
         while i >= 0 && self.focus_row_list is Option::None {
-          match mbt_compat::ordered_map_get_mapkey(self.rows_named, i) {
+          match collections::ordered_map_get_mapkey(self.rows_named, i) {
             Some(r) => self.focus_row_list = Some(r.0)
             Option::None => i = self.nodes[i].parent
           }
@@ -430,7 +430,7 @@ pub fn Tree::can_focus(self : Tree, id : NodeId) -> Bool {
 /// at `at`: where it still has the focus then, can take it and takes presses, its on_press, as a press on it runs it.
 /// Whether it was pressed.
 pub fn Tree::press_focused_at(self : Tree, id : NodeId, at : Double) -> Bool {
-  let pressed = mbt_compat::ref_new(false)
+  let pressed = signals::ref_new(false)
   self.event(at, fn() {
     // (what it says as of then: its bindings marked worked out first, Tree::pull)
     self.pull()
@@ -674,7 +674,7 @@ fn View::layer_focus(self : View, target : Option[NodeId]) -> View {
   let layer = self.id()
   let tree = self.tree
   // (gone: told once as it goes; come back as it leaves (the same node, shown again), opened again)
-  let gone = mbt_compat::ref_new(false)
+  let gone = signals::ref_new(false)
   let went = fn() {
     if !gone.v {
       gone.v = true
@@ -743,7 +743,7 @@ fn Tree::layers_focus_told(self : Tree) -> Unit {
   // (those open as the change leaves them: not let go, not leaving; one gone and come back in it, open)
   let opened : Array[(NodeId, Option[NodeId])] = []
   for o in self.focus_opened {
-    if self.alive_id(o.0) && !self.leaving_at(o.0.at) && !mbt_compat::arr_iter(opened).any(fn(p) { p.0 == o.0 }) {
+    if self.alive_id(o.0) && !self.leaving_at(o.0.at) && !collections::arr_iter(opened).any(fn(p) { p.0 == o.0 }) {
       opened.push(o)
     }
   }
@@ -756,12 +756,12 @@ fn Tree::layers_focus_told(self : Tree) -> Unit {
         while j > 0 && drawn_after(by[j - 1].1, p) {
           j = j - 1
         }
-        mbt_compat::arr_insert(by, j, (o, p))
+        collections::arr_insert(by, j, (o, p))
       }
       Option::None => ()
     }
   }
-  (self.on_layers_focus)(gone, mbt_compat::arr_map(by, fn(e) { e.0 }))
+  (self.on_layers_focus)(gone, collections::arr_map(by, fn(e) { e.0 }))
 }
 
 ///|
@@ -785,7 +785,7 @@ pub fn View::tab_stop(self : View, on : Live[Bool]) -> View {
     Live::Is(v) => set(v, true)
     Live::By(f) =>
     self.owning(fn() {
-      let first = mbt_compat::ref_new(true)
+      let first = signals::ref_new(true)
       let stop = self.tree.structured(f, fn(v) {
         self.owning(fn() { set(v, first.v) })
         first.v = false

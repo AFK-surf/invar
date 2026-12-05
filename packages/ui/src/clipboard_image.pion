@@ -2,7 +2,7 @@
 // and GTK GdkTexture decode raster formats (PNG, JPEG, WebP, ...) but silently reject SVG bytes.
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "pixels"
 
 ///|
@@ -14,7 +14,7 @@ let clipboard_svg_max_px : Int = 4096
 ///|
 /// Read-only lookup of a cached parsed vector drawer for `data` without mutating cache keys.
 fn vector_parsed_find(data : Bytes) -> Option[(Int) -> Option[(Int, Int, FixedArray[Byte])]] {
-  let it = mbt_compat::ordered_map_iter_lazy(vector_parsed_cache)
+  let it = collections::ordered_map_iter_lazy(vector_parsed_cache)
   while true {
     match (it.next)() {
       Some((_, v)) => {

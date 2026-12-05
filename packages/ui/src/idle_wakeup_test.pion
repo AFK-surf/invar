@@ -10,7 +10,7 @@
 //    at or after wake_from, ticks every 100 ms in the active phase, and takes the minimum across
 //    multiple visible resident readers.
 
-import "mbt_compat"
+import "collections"
 import "paint"
 import "signals"
 import "view"
@@ -55,7 +55,7 @@ test "quiet_cycles silences both wait and resident cycles under a visible peekin
     })
   })
   t.draw()
-  let tree = mbt_compat::opt_unwrap(view_tree())
+  let tree = collections::opt_unwrap(view_tree())
   assert_idle_wakeup(!tree.cycle_read(), "quiet_cycles must silence cycle_read on peeking subtree")
   assert_idle_wakeup(!tree.resident_read(), "quiet_cycles must silence resident_read on peeking subtree")
   assert_idle_wakeup(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "quiet_cycles must ask host for no frames")
@@ -89,7 +89,7 @@ test "a spinning node inside a grouped Scroll::list still paces below full displ
       let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
       let _ = col.scrolls_window(
         s,
-        fn() { mbt_compat::arr_makei(20, fn(k) { k }) },
+        fn() { collections::arr_makei(20, fn(k) { k }) },
         est=48.0,
         follows=fn() { false },
         fn(row : view::View, i : Int) {
@@ -168,7 +168,7 @@ test "resident 10 Hz mark inside grouped Scroll::list retains single-group heade
       let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
       let _ = col.scrolls_window(
         s,
-        fn() { mbt_compat::arr_makei(20, fn(k) { k }) },
+        fn() { collections::arr_makei(20, fn(k) { k }) },
         est=48.0,
         follows=fn() { false },
         fn(row : view::View, i : Int) {
@@ -224,7 +224,7 @@ test "cycle_resident wake_from sleeps resident_next until active phase and respe
     })
   })
   t.frame_at(0.0)
-  let tree = mbt_compat::opt_unwrap(view_tree())
+  let tree = collections::opt_unwrap(view_tree())
   assert_idle_wakeup(tree.resident_read(), "wake_from reader must report resident_read() == true")
   // wake_from=4250.0 rounds up to first 100 ms resident step = 4300.0.
   let next0 = tree.resident_next()
@@ -256,8 +256,8 @@ test "cycle_resident wake_from sleeps resident_next until active phase and respe
 
 test "quiet_cycles short-circuits View::cycle evaluation while a sibling active spinner drives beat" {
   let quiet = signals::signal(true)
-  let quiet_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let active_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let quiet_evals : signals::Ref[Int] = signals::ref_new(0)
+  let active_evals : signals::Ref[Int] = signals::ref_new(0)
   let t = Tester::new(fn(_c) { () }, w=300.0, h=200.0, platform=0)
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(panel : view::View) {

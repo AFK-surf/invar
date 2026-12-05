@@ -1,3 +1,4 @@
+import "collections"
 // Regression tests for PerfAux caches in reused_root/reused_epoch_of, comes_end_flow/on_way_at,
 // and come_set_out_in (invalidation, future-timestamp handling, absolute-position exclusion, and epoch rollover).
 
@@ -6,7 +7,7 @@ import "signals"
 
 test "reused_root and reused_epoch_of cache invalidates on told_reused, removal, and rollover" {
   let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
-  let outside_at = mbt_compat::ref_new(-1)
+  let outside_at = signals::ref_new(-1)
   let slot_nodes : Array[Int] = []
   let child_nodes : Array[Int] = []
   let s = Scroll::new()
@@ -49,7 +50,7 @@ test "reused_root and reused_epoch_of cache invalidates on told_reused, removal,
   debug_assert(tree.reused_epoch_of(child_idx) == Some(0), "descendant warm hit stays Some(0)")
 
   // Trigger told_reused on the slot directly and verify immediate cache invalidation
-  match mbt_compat::ordered_map_get_mapkey(tree.reused_slots, slot_idx) {
+  match collections::ordered_map_get_mapkey(tree.reused_slots, slot_idx) {
     Some(rs) => {
       rs.told_reused(tree)
       debug_assert(tree.reused_epoch_of(slot_idx) == Some(1), "slot epoch must advance to 1 immediately")
@@ -76,9 +77,9 @@ test "reused_root and reused_epoch_of cache invalidates on told_reused, removal,
 }
 
 test "comes_end_flow and on_way_at cache invalidates on come_ends, position, and rollover" {
-  let sib_a = mbt_compat::ref_new(-1)
-  let sib_b = mbt_compat::ref_new(-1)
-  let sib_c = mbt_compat::ref_new(-1)
+  let sib_a = signals::ref_new(-1)
+  let sib_b = signals::ref_new(-1)
+  let sib_c = signals::ref_new(-1)
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(a : View) {
       sib_a.v = a.at
@@ -133,8 +134,8 @@ test "comes_end_flow and on_way_at cache invalidates on come_ends, position, and
 }
 
 test "come_set_out_in cache tracks future timestamps, monotonic advance, backwards time, and left_at" {
-  let parent_at = mbt_compat::ref_new(-1)
-  let child_at = mbt_compat::ref_new(-1)
+  let parent_at = signals::ref_new(-1)
+  let child_at = signals::ref_new(-1)
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(p : View) {
       parent_at.v = p.at

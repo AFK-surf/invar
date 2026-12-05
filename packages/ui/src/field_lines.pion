@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 
 // A field's lines as it shows them, for an app that steps through other words in it (a composer's history, Up and Down
@@ -33,7 +34,7 @@ struct FieldRoom {
 /// Field `st` laid out in `w` of `fb` (Ctx::lay_out_field's): kept as its room (field_rooms).
 fn field_room_said(st : EditorState, fb : FieldBox, w : Double) -> Unit {
   let rooms = field_rooms.v
-  match mbt_compat::arr_search_by(rooms, fn(r) { physical_equal(r.st, st) }) {
+  match collections::arr_search_by(rooms, fn(r) { physical_equal(r.st, st) }) {
     Some(at) => {
       let r = rooms[at]
       if at == rooms.length() - 1 &&
@@ -45,7 +46,7 @@ fn field_room_said(st : EditorState, fb : FieldBox, w : Double) -> Unit {
       r.trim == fb.trim {
         return
       }
-      mbt_compat::arr_remove(rooms, at) |> ignore
+      collections::arr_remove(rooms, at) |> ignore
     }
     None => ()
   }
@@ -61,7 +62,7 @@ fn field_room_said(st : EditorState, fb : FieldBox, w : Double) -> Unit {
     },
   )
   if rooms.length() > field_rooms_most {
-    mbt_compat::arr_remove(rooms, 0) |> ignore
+    collections::arr_remove(rooms, 0) |> ignore
   }
 }
 
@@ -74,13 +75,13 @@ fn field_rooms_forget() -> Unit {
 /// `text` laid out as field `st`'s words were last (its room, its look and stretches set apart as they would show
 /// it, nothing composed); None where it has not been laid out.
 fn EditorState::laid_as_now(self : EditorState, text : String) -> Option[TextLayout] {
-  guard mbt_compat::arr_search_by(field_rooms.v, fn(r) { physical_equal(r.st, self) }) is Some(at) else {
+  guard collections::arr_search_by(field_rooms.v, fn(r) { physical_equal(r.st, self) }) is Some(at) else {
     return Option::None
   }
   let r = field_rooms.v[at]
   let shown = if self.secret {
     let b = StringBuilder()
-    for _ in 0..<mbt_compat::utf16_len(text) {
+    for _ in 0..<utf16::len(text) {
       b.write_char('\u{2022}')
     }
     b.to_string()
@@ -88,7 +89,7 @@ fn EditorState::laid_as_now(self : EditorState, text : String) -> Option[TextLay
     match self.look {
       Some(f) => {
         let (o, _) = f(text)
-        if mbt_compat::utf16_len(o) == mbt_compat::utf16_len(text) {
+        if utf16::len(o) == utf16::len(text) {
           o
         } else {
           text
@@ -100,7 +101,7 @@ fn EditorState::laid_as_now(self : EditorState, text : String) -> Option[TextLay
   let set = if self.secret {
     []
   } else {
-    match mbt_compat::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self) }) {
+    match collections::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self) }) {
       Some(i) => (field_sets.v[i].1)(text)
       Option::None => []
     }
@@ -131,7 +132,7 @@ pub fn Field::caret_lines(self : Field) -> (Bool, Bool) {
     return (false, false)
   }
   let t = st.text
-  let n = mbt_compat::utf16_len(t)
+  let n = utf16::len(t)
   let off = imin(imax(st.caret, 0), n)
   match st.tl {
     Some(tl) if tl.text == st.shown() => {
@@ -141,14 +142,14 @@ pub fn Field::caret_lines(self : Field) -> (Bool, Bool) {
     _ => {
       let mut before = false
       for i in 0..<off {
-        if is_nl(mbt_compat::utf16_code_unit_at(t, i).to_int()) {
+        if is_nl(utf16::code_unit_at(t, i).to_int()) {
           before = true
           break
         }
       }
       let mut after = false
       for i in off..<n {
-        if is_nl(mbt_compat::utf16_code_unit_at(t, i).to_int()) {
+        if is_nl(utf16::code_unit_at(t, i).to_int()) {
           after = true
           break
         }
@@ -239,7 +240,7 @@ pub fn Field::put(
   self.set(text, caret=caret)
   let at = st.caret
   st.anchor = match anchor {
-    Some(a) => imin(imax(a, 0), mbt_compat::utf16_len(st.text))
+    Some(a) => imin(imax(a, 0), utf16::len(st.text))
     Option::None => at
   }
   st.upstream = if upstream { at } else { -1 }

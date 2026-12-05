@@ -2,7 +2,7 @@
 // and gallery metadata natural-dimension seeding before first thumbnail decode.
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -107,24 +107,24 @@ test "offscreen strip images stay deferred beyond near-clip margin both when fad
   t.draw()
   let loads_faded = t.image_loads().length()
   gc_assert(loads_faded > 0 && loads_faded <= 6, "expected 1..6 faded prefetches, got \{loads_faded}")
-  gc_assert(!mbt_compat::arr_iter(t.image_loads()).any(fn(l) { l.0 == "strip/img_29.png" }), "far tile 29 must not decode at alpha=0")
+  gc_assert(!collections::arr_iter(t.image_loads()).any(fn(l) { l.0 == "strip/img_29.png" }), "far tile 29 must not decode at alpha=0")
 
   // Fade to opacity=1.0: still only visible + near-clip tiles decode.
   alpha.set(1.0)
   t.draw()
   let loads_visible = t.image_loads().length()
   gc_assert(loads_visible <= 6, "expected <= 6 visible+near prefetches, got \{loads_visible}")
-  gc_assert(!mbt_compat::arr_iter(t.image_loads()).any(fn(l) { l.0 == "strip/img_29.png" }), "far tile 29 must not decode before scroll")
+  gc_assert(!collections::arr_iter(t.image_loads()).any(fn(l) { l.0 == "strip/img_29.png" }), "far tile 29 must not decode before scroll")
 
   // Scroll to the end: tile 29 comes into view and decodes on demand.
   scroll.put(3000.0)
   t.draw()
-  gc_assert(mbt_compat::arr_iter(t.image_loads()).any(fn(l) { l.0 == "strip/img_29.png" }), "tile 29 must decode once scrolled into view")
+  gc_assert(collections::arr_iter(t.image_loads()).any(fn(l) { l.0 == "strip/img_29.png" }), "tile 29 must decode once scrolled into view")
 }
 
 test "gallery metadata seeds image_natural before decode so tall FitCover decodes once at final bucket" {
   let srcs : signals::Signal[Array[String]] = signals::signal_by([], same=fn(_, _) { false })
-  let read_ref : mbt_compat::Ref[Option[GalleryRead]] = mbt_compat::ref_new(Option::None)
+  let read_ref : signals::Ref[Option[GalleryRead]] = signals::ref_new(Option::None)
   let t = Tester::new(
     fn(_c) { () },
     tree=fn(root : view::View) {
@@ -178,7 +178,7 @@ test "gallery metadata seeds image_natural before decode so tall FitCover decode
           // Natural size is known immediately from gallery metadata before any decode has run.
           gc_assert(image_natural("gallery/tall.png") == Some((1080.0, 2400.0)), "expected image_natural seeded from gallery metadata")
           gc_assert(t.image_loads().is_empty(), "no decode should have run before mounting tile")
-          srcs.set(mbt_compat::arr_map(got, fn(p) { p.src }))
+          srcs.set(collections::arr_map(got, fn(p) { p.src }))
         }
         Option::None => gc_assert(false, "expected gallery read ready")
       }
@@ -186,7 +186,7 @@ test "gallery metadata seeds image_natural before decode so tall FitCover decode
   }
   t.draw()
   t.run_for(50.0)
-  let tall_loads = mbt_compat::arr_filter(t.image_loads(), fn(l) { l.0 == "gallery/tall.png" })
+  let tall_loads = collections::arr_filter(t.image_loads(), fn(l) { l.0 == "gallery/tall.png" })
   // Must decode ONCE directly at the high-res FitCover bucket (1024), never a wasted 512 decode first.
   gc_assert(tall_loads.length() == 1, "expected exactly 1 decode for tall gallery photo, got \{tall_loads.length()}")
   gc_assert(tall_loads[0].1 >= 1024, "expected final high-res bucket >= 1024 on first decode, got \{tall_loads[0].1}")

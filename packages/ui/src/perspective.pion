@@ -6,7 +6,8 @@
 // Reuses the 6-platform `hostapi::layer_render` / `layer_destroy` (`MB_LAYER_TEX`) offscreen layer API.
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "signals"
 import "view"
 
 // Disjoint float32-safe reserved layer ID band `[2_097_152, 4_000_000]` for `ui::perspective_3d`
@@ -489,13 +490,13 @@ struct PerspectiveAt {
   outer_clip_out : Option[FixedArray[Double]]
 }
 
-let perspective_nodes : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, PerspectiveNodeState]] = mbt_compat::ordered_map_new()
-let perspective_strip_nodes : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, PerspectiveStripsState]] = mbt_compat::ordered_map_new()
-let perspective_strips_rev : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-let perspective_live_layers : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
-let perspective_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(2097152)
-let layer_tex_revs : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
-let pending_window_dirty_tids : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
+let perspective_nodes : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, PerspectiveNodeState]] = collections::ordered_map_new()
+let perspective_strip_nodes : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, PerspectiveStripsState]] = collections::ordered_map_new()
+let perspective_strips_rev : signals::Ref[Int] = signals::ref_new(0)
+let perspective_live_layers : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+let perspective_next_id : signals::Ref[Int] = signals::ref_new(2097152)
+let layer_tex_revs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+let pending_window_dirty_tids : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
 
 fn bump_layer_tex_rev(tid : Int) -> Unit {
   let prev = match layer_tex_revs.get(tid) {
@@ -629,7 +630,7 @@ fn perspective_clear_all() -> Unit {
     return
   }
   let ids : Array[Int] = []
-  let it = mbt_compat::ordered_map_iter_lazy(perspective_live_layers)
+  let it = collections::ordered_map_iter_lazy(perspective_live_layers)
   while true {
     match (it.next)() {
       Some((id, _)) => ids.push(id)
@@ -647,12 +648,12 @@ fn perspective_clear_all() -> Unit {
 fn perspective_clear_window(wid : Int) -> Unit {
   if !perspective_nodes.is_empty() {
     let empty_trees : Array[Int] = []
-    let it_t = mbt_compat::ordered_map_iter_lazy(perspective_nodes)
+    let it_t = collections::ordered_map_iter_lazy(perspective_nodes)
     while true {
       match (it_t.next)() {
         Some((tid, bucket)) => {
           let rm : Array[view::NodeId] = []
-          let it_n = mbt_compat::ordered_map_iter_lazy(bucket)
+          let it_n = collections::ordered_map_iter_lazy(bucket)
           while true {
             match (it_n.next)() {
               Some((nid, st)) => if st.wid == wid { rm.push(nid) }
@@ -682,12 +683,12 @@ fn perspective_clear_window(wid : Int) -> Unit {
   }
   if !perspective_strip_nodes.is_empty() {
     let empty_trees : Array[Int] = []
-    let it_t = mbt_compat::ordered_map_iter_lazy(perspective_strip_nodes)
+    let it_t = collections::ordered_map_iter_lazy(perspective_strip_nodes)
     while true {
       match (it_t.next)() {
         Some((tid, bucket)) => {
           let rm : Array[view::NodeId] = []
-          let it_n = mbt_compat::ordered_map_iter_lazy(bucket)
+          let it_n = collections::ordered_map_iter_lazy(bucket)
           while true {
             match (it_n.next)() {
               Some((nid, st)) => if st.wid == wid { rm.push(nid) }
@@ -713,7 +714,7 @@ fn perspective_clear_window(wid : Int) -> Unit {
   }
   if !perspective_live_layers.is_empty() {
     let ids : Array[Int] = []
-    let it = mbt_compat::ordered_map_iter_lazy(perspective_live_layers)
+    let it = collections::ordered_map_iter_lazy(perspective_live_layers)
     while true {
       match (it.next)() {
         Some((id, w)) => if w == wid { ids.push(id) }
@@ -752,7 +753,7 @@ pub fn perspective_3d(v : view::View, spec : () -> Perspective3D) -> Unit {
   let bucket = match perspective_nodes.get(tid) {
     Some(m) => m
     Option::None => {
-      let m : mbt_compat::OrderedMap[view::NodeId, PerspectiveNodeState] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[view::NodeId, PerspectiveNodeState] = collections::ordered_map_new()
       perspective_nodes.set(tid, m)
       m
     }
@@ -829,7 +830,7 @@ pub fn perspective_strips(
   let bucket = match perspective_strip_nodes.get(tid) {
     Some(m) => m
     Option::None => {
-      let m : mbt_compat::OrderedMap[view::NodeId, PerspectiveStripsState] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[view::NodeId, PerspectiveStripsState] = collections::ordered_map_new()
       perspective_strip_nodes.set(tid, m)
       m
     }
@@ -1340,10 +1341,10 @@ fn Ctx::emit_view_perspective_strips(
           return
         }
         let ck = clip_top()
-        let outer_clip = mbt_compat::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
+        let outer_clip = collections::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
         let co_top = clip_out_top()
         let outer_clip_out = if co_top >= 0 {
-          Some(mbt_compat::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
+          Some(collections::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
         } else {
           Option::None
         }

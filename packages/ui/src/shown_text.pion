@@ -1,10 +1,10 @@
-import "mbt_compat"
+import "collections"
 
 ///|
 /// What `Show` wrote for an option, an array and four numbers of plain values, written out: for a text that is a value
 /// (a key, a line a script or a test reads, what a test compares as it was written), kept as it was when the `Show` of
 /// a composed value went. A value shown for a person who debugs is `Repr(x)`, not these.
-pub fn some_text[T : mbt_compat::MbtShow](o : Option[T]) -> String {
+pub fn some_text[T : collections::Show](o : Option[T]) -> String {
   match o {
     Some(v) => "Some(\{(v).to_string()})"
     Option::None => "None"
@@ -12,8 +12,8 @@ pub fn some_text[T : mbt_compat::MbtShow](o : Option[T]) -> String {
 }
 
 ///|
-pub fn list_text[T : mbt_compat::MbtShow](xs : Array[T]) -> String {
-  "[" + mbt_compat::arr_map(xs, fn(x) { x.to_string() }).join(", ") + "]"
+pub fn list_text[T : collections::Show](xs : Array[T]) -> String {
+  "[" + collections::arr_map(xs, fn(x) { x.to_string() }).join(", ") + "]"
 }
 
 ///|

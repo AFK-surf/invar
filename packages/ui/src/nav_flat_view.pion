@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -48,7 +48,7 @@ fn Nav::flat_entry[P](self : Nav[P], serial : Int) -> Option[NavPage[P]] {
   match self.entry(serial) {
     Some(e) => Some(e)
     Option::None =>
-    match mbt_compat::opt_filter(self.flat_kept_entry(), fn(e) { e.serial == serial }) {
+    match collections::opt_filter(self.flat_kept_entry(), fn(e) { e.serial == serial }) {
       Some(e) => Some(e)
       // (to be put by on its kept left as the stack stands whole: Nav::parks_soon)
       // (to be put by on its kept left as the stack stands whole: Nav::parks_soon)
@@ -64,7 +64,7 @@ fn Nav::flat_entry[P](self : Nav[P], serial : Int) -> Option[NavPage[P]] {
 pub fn Nav::page_of[P](self : Nav[P], serial : Int) -> Option[(P, Option[P])] {
   self.said.get() |> ignore
   self.shown.get() |> ignore
-  mbt_compat::opt_map(self.flat_entry(serial), fn(e) { (e.page, e.under) })
+  collections::opt_map(self.flat_entry(serial), fn(e) { (e.page, e.under) })
 }
 
 ///|
@@ -73,7 +73,7 @@ pub fn Nav::page_of[P](self : Nav[P], serial : Int) -> Option[(P, Option[P])] {
 pub fn Nav::stint_of[P](self : Nav[P], serial : Int) -> Option[Int] {
   self.said.get() |> ignore
   self.shown.get() |> ignore
-  mbt_compat::opt_map(self.flat_entry(serial), fn(e) { e.stint })
+  collections::opt_map(self.flat_entry(serial), fn(e) { e.stint })
 }
 
 ///|
@@ -82,7 +82,7 @@ pub fn Nav::stint_of[P](self : Nav[P], serial : Int) -> Option[Int] {
 fn Nav::flat_entries[P](self : Nav[P]) -> Array[Int] {
   self.said.get() |> ignore
   self.shown.get() |> ignore
-  let all = mbt_compat::arr_map(self.pages, fn(e) { e.serial })
+  let all = collections::arr_map(self.pages, fn(e) { e.serial })
   match self.leaving {
     Some(e) => all.push(e.serial)
     Option::None => ()
@@ -164,19 +164,19 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
     }))
     s.owns(fn() {
       match arr_search_by(nav_views, fn(e) { e.0 == k }) {
-        Some(i) => mbt_compat::arr_remove(nav_views, i) |> ignore
+        Some(i) => collections::arr_remove(nav_views, i) |> ignore
         Option::None => ()
       }
     })
     |> ignore
     // (the entries a node of it holds now: what left the stack with none, let go of as it stands, Nav::flat_gone)
-    let held : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::OrderedMap::new_by(fn(k : Int) -> Int { k }, fn(a : Int, b : Int) -> Bool { a == b })
+    let held : collections::OrderedMap[Int, Bool] = collections::OrderedMap::new_by(fn(k : Int) -> Int { k }, fn(a : Int, b : Int) -> Bool { a == b })
     // (what is pushed over the page in place slides as a phone's, its wait and its slide at their causes)
     nav.held_by(s, fn() { s.laid_size() }, Some(fn(p) { !nav.top_over() || over_ready(p) }), most)
     // (where it stands as a change left it, as a whole: told once each change is told whole, while it is held)
     // (what kind of page made once each of `keys` is, as what it is and what `made` reads to say so are now)
     let kinds_of = fn(keys : Array[Int]) {
-      mbt_compat::arr_map(keys, fn(k) {
+      collections::arr_map(keys, fn(k) {
         match nav.flat_entry(k) {
           Some(e) =>
           match made(e.page) {
@@ -213,7 +213,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
             Option::None => false
           }
         }
-        let keys = mbt_compat::arr_filter(all, fn(k) { shown.contains(k) || (!is_made(k) && !nav.waiting_taken_back(k)) })
+        let keys = collections::arr_filter(all, fn(k) { shown.contains(k) || (!is_made(k) && !nav.waiting_taken_back(k)) })
         // (those on the shelf, on the kept left, and covered on the stack, put by at rest: none of them while it shows,
         // one kept shown in place as it goes on the shelf put by once its owner lets it go)
         let kept : Array[Int] = []
@@ -249,13 +249,13 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
       if nav.keeps_left is Option::None {
         return
       }
-      let keep = mbt_compat::arr_filter(nav.gone, fn(e) {
+      let keep = collections::arr_filter(nav.gone, fn(e) {
         held.contains(e.serial) && !(nav.flat_kept_entry() is Some(kept) && kept.serial == e.serial)
       })
       for e in keep {
         match arr_search_by(nav.gone, fn(g) { g.serial == e.serial }) {
           Some(i) => {
-            mbt_compat::arr_remove(nav.gone, i) |> ignore
+            collections::arr_remove(nav.gone, i) |> ignore
             if !nav.try_park_left(e) {
               nav.gone.push(e)
             }
@@ -265,12 +265,12 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
       }
     }
     let gone_free = fn() {
-      let free = mbt_compat::arr_filter(nav.gone, fn(e) {
+      let free = collections::arr_filter(nav.gone, fn(e) {
         !held.contains(e.serial) && !(nav.flat_kept_entry() is Some(kept) && kept.serial == e.serial)
       })
       for e in free {
         match arr_search_by(nav.gone, fn(g) { g.serial == e.serial }) {
-          Some(i) => mbt_compat::arr_remove(nav.gone, i) |> ignore
+          Some(i) => collections::arr_remove(nav.gone, i) |> ignore
           Option::None => ()
         }
         g().forget(e.serial)
@@ -313,7 +313,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
       fn() { seen.get().keys },
       fn(k) { k },
       keeps=fn() { seen.get().kept },
-      keeps_holds=fn(k) { mbt_compat::arr_iter(nav.pages).any(fn(e) { e.serial == k }) && !nav.waiting_taken_back(k) },
+      keeps_holds=fn(k) { collections::arr_iter(nav.pages).any(fn(e) { e.serial == k }) && !nav.waiting_taken_back(k) },
       fn(pv, serial) {
         let k = serial.untracked()
         held.set(k, true)
@@ -371,12 +371,12 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
           nav_veils.remove(pv_id)
           nav_clips.remove(pv_id)
           held.remove(k)
-          let here = mbt_compat::arr_iter(nav.pages).any(fn(e) { e.serial == k }) ||
+          let here = collections::arr_iter(nav.pages).any(fn(e) { e.serial == k }) ||
           (nav.leaving is Some(e) && e.serial == k) ||
           (nav.flat_kept_entry() is Some(e) && e.serial == k)
           if !here {
             match arr_search_by(nav.gone, fn(e) { e.serial == k }) {
-              Some(i) => mbt_compat::arr_remove(nav.gone, i) |> ignore
+              Some(i) => collections::arr_remove(nav.gone, i) |> ignore
               Option::None => ()
             }
             g().forget(k)
@@ -394,10 +394,10 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
         // kept while it is held, laid out nowhere while it does not show: as nav_view's)
         pv.pick(at_once=true, fn() {
           let st = seen.get()
-          match mbt_compat::arr_search(st.keys, k) {
+          match collections::arr_search(st.keys, k) {
             Option::Some(i) => st.kinds[i]
             Option::None =>
-            match mbt_compat::arr_search(st.kept, k) {
+            match collections::arr_search(st.kept, k) {
               Option::Some(i) => st.kept_kinds[i]
               Option::None => ""
             }
@@ -405,9 +405,9 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
         }, fn(pb, kind) {
           // (as tall as the stack's room, never as what it holds: what is in it scrolls in that, or is cut to it)
           pb.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))) |> ignore
-          match signals::untracked(fn() { mbt_compat::opt_map(nav.flat_entry(k), fn(e) { (e, made(e.page)) }) }) {
+          match signals::untracked(fn() { collections::opt_map(nav.flat_entry(k), fn(e) { (e, made(e.page)) }) }) {
             Some((e, Some((_, f)))) if kind != "" => {
-              let shown = mbt_compat::ref_new(false)
+              let shown = signals::ref_new(false)
               pb.show(at_once=true, fn() {
                 if shows() {
                   shown.v = true
@@ -436,7 +436,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
               let key = fn() {
                 match entry {
                   Some(e) => {
-                    let said = mbt_compat::ref_new("")
+                    let said = signals::ref_new("")
                     nav.built_by(e, fn() { said.v = page_key(e.page) })
                     said.v
                   }
@@ -456,7 +456,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
                     nav.said.get() |> ignore
                     let e = match nav.entry(k) {
                       Some(e) => Some(e)
-                      Option::None => mbt_compat::opt_filter(nav.flat_kept_entry(), fn(e) { e.serial == k })
+                      Option::None => collections::opt_filter(nav.flat_kept_entry(), fn(e) { e.serial == k })
                     }
                     match e {
                       Some(e) =>

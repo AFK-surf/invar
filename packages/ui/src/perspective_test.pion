@@ -3,7 +3,6 @@
 // `ui::perspective_strips`, and graceful fallback when `hostapi::layer_render` is unavailable.
 
 import "hostapi"
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -307,8 +306,8 @@ test "ui: blurred ancestor of perspective_3d keeps kind 14/15 balanced (LIFO sco
 }
 
 test "ui: perspective_3d ancestor captures blurred child with balanced kind 14/15 inside layer" {
-  let captured_k14 = mbt_compat::ref_new(0)
-  let captured_k15 = mbt_compat::ref_new(0)
+  let captured_k14 = signals::ref_new(0)
+  let captured_k15 = signals::ref_new(0)
   let ry = signals::signal(0.0)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
@@ -418,7 +417,7 @@ test "ui: perspective_3d isolates identical NodeIds across distinct Trees (multi
     scale=2.0,
   )
   // Build a second independent Tree whose first child has the exact same NodeId (at=1, gen=0).
-  let aux_card_id = mbt_compat::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let aux_card_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
   let aux_tree = view::Tree::new(fn(root : view::View) -> Unit {
     let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
     let _ = root.box(fn(card : view::View) -> Unit {
@@ -560,7 +559,7 @@ test "ui: perspective_strips on nested empty container (no ground/edge/children)
   t.dispose()
 
   // Also verify late attachment after frame 1 invalidates Tree's cached draws_rev bitmap.
-  let late_view : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let late_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let late_calls = [0]
   let t2 = Tester::tree(
     fn(root : view::View) -> Unit {

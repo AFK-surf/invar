@@ -1,6 +1,7 @@
 import "codec"
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 
 // Messages from outside the frames (rule 1): what a core answers, posted on its channel by the
@@ -212,7 +213,7 @@ fn fake_post(f : FakeHost, channel : String, json : String, bytes : Option[Bytes
 /// As a frame begins, before it is decided what it does again (frame_watch.pion): all that was posted since the last,
 /// taken from the host in the order posted, said come from outside where any came (so the frame is built and hands
 /// them on: take_messages).
-let messages_handed_between : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let messages_handed_between : signals::Ref[Int] = signals::ref_new(0)
 
 fn messages_arrive() -> Unit {
   messages_handed.v = messages_handed_between.v
@@ -270,8 +271,8 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes])]) -> Unit {
   // (what comes after each, shown first to a channel that asks, as it sees it: on_messages_ahead)
   if messages_in.is_empty() && message_ahead.length() > 0 && !taping() {
     message_ahead.each(fn(channel, ahead) {
-      if mbt_compat::arr_iter(came).any(fn(m) { m.0 == channel }) {
-        ahead(mbt_compat::arr_map(came, fn(m) { if m.0 == channel { Some((m.1, m.2)) } else { None } }))
+      if collections::arr_iter(came).any(fn(m) { m.0 == channel }) {
+        ahead(collections::arr_map(came, fn(m) { if m.0 == channel { Some((m.1, m.2)) } else { None } }))
       }
     })
   }
@@ -365,25 +366,25 @@ fn hand_on(channel : String, json : String, bytes : Option[Bytes]) -> Unit {
 
 ///|
 fn message_line(channel : String, json : String, bytes : Option[Bytes]) -> String {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("c", mbt_compat::MbtJson::string(channel)), ("j", mbt_compat::MbtJson::string(json))])
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("c", codec::Json::string(channel)), ("j", codec::Json::string(json))])
   match bytes {
-    Some(b) => m.set("b", mbt_compat::MbtJson::string(codec::base64(b)))
+    Some(b) => m.set("b", codec::Json::string(codec::base64(b)))
     Option::None => ()
   }
-  mbt_compat::MbtJson::object(m).stringify()
+  codec::Json::object(m).stringify()
 }
 
 ///|
 /// Whether a line of a run's log is a MSG line (a dump's text is not one).
 fn is_message_line(line : String) -> Bool {
-  mbt_compat::str_find(line, "MSG {") is Some(_) && mbt_compat::str_find(line, "DRAWDUMP ") is None
+  utf16::find(line, "MSG {") is Some(_) && utf16::find(line, "DRAWDUMP ") is None
 }
 
 ///|
 /// One MSG line posted again (Tester::replay_frames): the frame the tape has after it takes it, as the run's did.
 fn replay_message(f : FakeHost, line : String) -> Unit {
-  guard mbt_compat::str_find(line, "MSG {") is Some(i) else { return }
-  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=i + 4)) { Ok(v) => v, Err(_) => return }
+  guard utf16::find(line, "MSG {") is Some(i) else { return }
+  let j = match codec::parse_json(utf16::exact_view(line, start=i + 4)) { Ok(v) => v, Err(_) => return }
   guard j is .Object(m) else { return }
   guard (m.get("c"), m.get("j")) is (Some(String(channel)), Some(String(json))) else { return }
   let bytes = match m.get("b") {
@@ -399,7 +400,7 @@ fn posted_left() -> String {
   if fake_posted.length() == 0 {
     return ""
   }
-  let on = mbt_compat::arr_map(fake_posted, fn(m) { m.0 })
+  let on = collections::arr_map(fake_posted, fn(m) { m.0 })
   "\{fake_posted.length()} messages posted that no frame took (on \{on.join(", ")})"
 }
 

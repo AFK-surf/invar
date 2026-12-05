@@ -1,7 +1,7 @@
 // Regression test: Tester::lines_of reads a View::words_runs node's lines as its runs lay out (view_runs_laid), not as
 // its joined words would lay out in the plain look.
 
-import "mbt_compat"
+import "utf16"
 import "text"
 import "view"
 
@@ -37,7 +37,7 @@ test "lines_of: words_runs node returns the lines its runs lay out at its width"
         debug_assert(lay.line_count() == lines.length(), "lines_of gives the runs layout's line count")
         for l in 0..<lay.line_count() {
           let (a, b) = lay.line_range(l)
-          let want = mbt_compat::str_unsafe_substring(lay.text, start=a, end=b)
+          let want = utf16::substr(lay.text, start=a, end=b)
           debug_assert(lines[l] == want, "line \{l} is the runs layout's: \{lines[l]} vs \{want}")
         }
         // The plain-words layout of the same words at the same width breaks elsewhere (the larger run is wider).
@@ -48,7 +48,7 @@ test "lines_of: words_runs node returns the lines its runs lay out at its width"
         if same {
           for l in 0..<lay.line_count() {
             let (a, b) = tl.line_range(l)
-            if mbt_compat::str_unsafe_substring(tl.text, start=a, end=b) != lines[l] { same = false }
+            if utf16::substr(tl.text, start=a, end=b) != lines[l] { same = false }
           }
         }
         debug_assert(!same, "the runs' lines are not the plain words' lines")

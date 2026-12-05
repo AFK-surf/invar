@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "view"
 
 // The squeeze's rules (squeeze.pion) held to the window's tree: its nodes put among the frame's as they are drawn
@@ -236,9 +236,9 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : 
   w.allow_ellipsis = cut_said
   w.w = if cut_said && !k.wrap { Size::Cut } else { Size::Auto }
   w.shorter = match cached_facts {
-    Some(f) => if f.shorter.is_empty() { [] } else { mbt_compat::arr_map(f.shorter, fn(s) { view_words_set(s, k, false) }) }
+    Some(f) => if f.shorter.is_empty() { [] } else { collections::arr_map(f.shorter, fn(s) { view_words_set(s, k, false) }) }
     Option::None => match tree.laid_facts(d.id) {
-      Some(f) => if f.shorter.is_empty() { [] } else { mbt_compat::arr_map(f.shorter, fn(s) { view_words_set(s, k, false) }) }
+      Some(f) => if f.shorter.is_empty() { [] } else { collections::arr_map(f.shorter, fn(s) { view_words_set(s, k, false) }) }
       Option::None => []
     }
   }
@@ -311,7 +311,7 @@ fn Ctx::tree_squeeze_said(self : Ctx, beside? : Bool) -> Array[String] {
     }
     let out : Array[String] = []
     let said = self.beside_said(self.squeeze_seen())
-    for f in (if beside { said } else { mbt_compat::arr_concat(self.squeeze_said(), said) }) {
+    for f in (if beside { said } else { collections::arr_concat(self.squeeze_said(), said) }) {
       let (i, line) = f
       if i < from {
         continue

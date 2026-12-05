@@ -1,3 +1,5 @@
+import "collections"
+import "signals"
 // Regression tests for phys_id-keyed view side tables, Ref-wrapped thread-local scratch arrays,
 // scoped making_box/making_view diagnostics, and conditional active_event_tree tracking.
 
@@ -41,8 +43,8 @@ test "phys_id-keyed side tables isolate concurrent trees and clean up on Tree::d
   let cb = b.cycle_readers_get()
   ca.set(1, (10, 100.0))
   cb.set(1, (20, 200.0))
-  debug_assert(a.cycle_readers_opt() is Some(m) && mbt_compat::ordered_map_get_mapkey(m, 1) == Some((10, 100.0)), "cycle_readers A")
-  debug_assert(b.cycle_readers_opt() is Some(m) && mbt_compat::ordered_map_get_mapkey(m, 1) == Some((20, 200.0)), "cycle_readers B")
+  debug_assert(a.cycle_readers_opt() is Some(m) && collections::ordered_map_get_mapkey(m, 1) == Some((10, 100.0)), "cycle_readers A")
+  debug_assert(b.cycle_readers_opt() is Some(m) && collections::ordered_map_get_mapkey(m, 1) == Some((20, 200.0)), "cycle_readers B")
 
   let ra = a.rest_book()
   let rb = b.rest_book()
@@ -72,29 +74,29 @@ test "phys_id-keyed side tables isolate concurrent trees and clean up on Tree::d
   debug_assert(a.rest_book_opt().is_none(), "A rest_book cleared on dispose")
   debug_assert(a.hold_faults().is_empty(), "A hold_log cleared on dispose")
   debug_assert(a.untracked_read_faults().is_empty(), "A untracked_read_log cleared on dispose")
-  debug_assert(!mbt_compat::arr_iter(tree_buttons_auxs.v).any(fn(it) { it.tree_id == a.phys_id }), "A buttons_aux removed")
-  debug_assert(!mbt_compat::arr_iter(tree_motion_auxs.v).any(fn(it) { it.tree_id == a.phys_id }), "A motion_aux removed")
+  debug_assert(!collections::arr_iter(tree_buttons_auxs.v).any(fn(it) { it.tree_id == a.phys_id }), "A buttons_aux removed")
+  debug_assert(!collections::arr_iter(tree_motion_auxs.v).any(fn(it) { it.tree_id == a.phys_id }), "A motion_aux removed")
 
   // Verify B is completely untouched
   debug_assert(b.inputs_aux_opt() is Some(x) && physical_equal(x, ib), "B inputs_aux preserved")
   debug_assert(b.perf_aux_opt() is Some(x) && physical_equal(x, pb), "B perf_aux preserved")
   debug_assert(b.press_delay_opt() is Some(x) && physical_equal(x, db), "B press_delay preserved")
-  debug_assert(b.cycle_readers_opt() is Some(m) && mbt_compat::ordered_map_get_mapkey(m, 1) == Some((20, 200.0)), "B cycle_readers preserved")
+  debug_assert(b.cycle_readers_opt() is Some(m) && collections::ordered_map_get_mapkey(m, 1) == Some((20, 200.0)), "B cycle_readers preserved")
   debug_assert(b.rest_book_opt() is Some(bk) && bk.epoch == 22, "B rest_book preserved")
   debug_assert(b.hold_faults().length() == 1 && b.hold_faults()[0] == "fault-b", "B hold_log preserved")
   debug_assert(b.untracked_read_faults().length() == 1 && b.untracked_read_faults()[0] == "read-b", "B untracked_read_log preserved")
-  debug_assert(mbt_compat::arr_iter(tree_buttons_auxs.v).any(fn(it) { it.tree_id == b.phys_id }), "B buttons_aux preserved")
-  debug_assert(mbt_compat::arr_iter(tree_motion_auxs.v).any(fn(it) { it.tree_id == b.phys_id }), "B motion_aux preserved")
+  debug_assert(collections::arr_iter(tree_buttons_auxs.v).any(fn(it) { it.tree_id == b.phys_id }), "B buttons_aux preserved")
+  debug_assert(collections::arr_iter(tree_motion_auxs.v).any(fn(it) { it.tree_id == b.phys_id }), "B motion_aux preserved")
 
   b.dispose()
-  debug_assert(!mbt_compat::arr_iter(tree_buttons_auxs.v).any(fn(it) { it.tree_id == b.phys_id }), "B buttons_aux removed")
-  debug_assert(!mbt_compat::arr_iter(tree_motion_auxs.v).any(fn(it) { it.tree_id == b.phys_id }), "B motion_aux removed")
+  debug_assert(!collections::arr_iter(tree_buttons_auxs.v).any(fn(it) { it.tree_id == b.phys_id }), "B buttons_aux removed")
+  debug_assert(!collections::arr_iter(tree_motion_auxs.v).any(fn(it) { it.tree_id == b.phys_id }), "B motion_aux removed")
 }
 
 test "Ref-wrapped buttons_aux and motion_aux preserve View-capturing on_buttons and flip_rows callbacks" {
-  let right_hits = mbt_compat::ref_new(0)
-  let flip_hits = mbt_compat::ref_new(0)
-  let box_at = mbt_compat::ref_new(-1)
+  let right_hits = signals::ref_new(0)
+  let flip_hits = signals::ref_new(0)
+  let box_at = signals::ref_new(-1)
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(b : View) {
       box_at.v = b.at
@@ -113,8 +115,8 @@ test "Ref-wrapped buttons_aux and motion_aux preserve View-capturing on_buttons 
   })
   let _ = tree.frame(200.0, 100.0, now=0.0)
   debug_assert(box_at.v > 0, "box node created")
-  debug_assert(tree.buttons_aux_opt() is Some(baux) && mbt_compat::ordered_map_contains_mapkey(baux.on_buttons, box_at.v), "on_buttons registered")
-  match mbt_compat::ordered_map_get_mapkey(tree.motion_aux().flip_rows, box_at.v) {
+  debug_assert(tree.buttons_aux_opt() is Some(baux) && collections::ordered_map_contains_mapkey(baux.on_buttons, box_at.v), "on_buttons registered")
+  match collections::ordered_map_get_mapkey(tree.motion_aux().flip_rows, box_at.v) {
     Some(cb) => cb((100.0, fn(x : Double) { x }), false, false)
     Option::None => debug_assert(false, "flip_rows callback missing")
   }
@@ -126,7 +128,7 @@ test "Ref-wrapped buttons_aux and motion_aux preserve View-capturing on_buttons 
   debug_assert(right_hits.v == 1, "on_buttons callback invoked with live View capture")
   tree.dispose()
   debug_assert(tree.buttons_aux_opt().is_none(), "buttons_aux cleared after dispose")
-  debug_assert(!mbt_compat::arr_iter(tree_motion_auxs.v).any(fn(it) { it.tree_id == tree.phys_id }), "motion_aux cleared after dispose")
+  debug_assert(!collections::arr_iter(tree_motion_auxs.v).any(fn(it) { it.tree_id == tree.phys_id }), "motion_aux cleared after dispose")
 }
 
 test "making_box untracked read flushes boundary fault and making_view records bare effect" {
@@ -165,9 +167,9 @@ test "making_box untracked read flushes boundary fault and making_view records b
 
 test "event_said skips active_event_tree on normal events and settles batch_owed_at on transition" {
   let flag = signals::signal(0)
-  let saw_active_normal = mbt_compat::ref_new(false)
-  let saw_active_batched = mbt_compat::ref_new(false)
-  let settled_in_transition = mbt_compat::ref_new(false)
+  let saw_active_normal = signals::ref_new(false)
+  let saw_active_batched = signals::ref_new(false)
+  let settled_in_transition = signals::ref_new(false)
 
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(b : View) {

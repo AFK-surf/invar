@@ -1,3 +1,4 @@
+import "signals"
 // Unit tests for `Role::{List, ListItem, Alert, Timer}` string serialization, equality,
 // and WAI-ARIA `named_by_held` author-naming contract.
 
@@ -33,8 +34,8 @@ test "view: Role::{List, ListItem, Alert, Timer} to_string, equality, and named_
 
 test "view: combobox_scope has zero park/take_in binding wakeups when unused and tracks late/reparented lenders" {
   let shown = signals::signal(true)
-  let says_runs = mbt_compat::ref_new(0)
-  let host_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let says_runs = signals::ref_new(0)
+  let host_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   let t = Tree::new(fn(root) {
     root.each(
       fn() { if shown.get() { [0] } else { [] } },

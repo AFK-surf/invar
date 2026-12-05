@@ -19,7 +19,7 @@
 //   that disposes its `Computed[T]`, removes its slot on unmount or `Tree::dispose()`,
 //   and drops empty per-tree tables automatically.
 
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -44,7 +44,7 @@ pub struct Context[T] {
   priv default_fn : () -> T
   priv same : (T, T) -> Bool
   priv broadcast : Bool
-  priv by_tree : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, ContextSlot[T]]]
+  priv by_tree : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, ContextSlot[T]]]
 }
 
 fn eval_live_ctx[T](v : view::Live[T]) -> T {
@@ -70,7 +70,7 @@ pub fn Context::new[T](default_fn : () -> T, same? : (T, T) -> Bool, broadcast~ 
     default_fn,
     same: cmp,
     broadcast,
-    by_tree: mbt_compat::OrderedMap::new(),
+    by_tree: collections::OrderedMap::new(),
   }
 }
 
@@ -101,7 +101,7 @@ pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live
       }
     }
     None => {
-      let fresh : mbt_compat::OrderedMap[view::NodeId, ContextSlot[T]] = mbt_compat::OrderedMap::new()
+      let fresh : collections::OrderedMap[view::NodeId, ContextSlot[T]] = collections::OrderedMap::new()
       self.by_tree.set(tid, fresh)
       fresh
     }

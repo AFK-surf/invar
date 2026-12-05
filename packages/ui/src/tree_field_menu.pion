@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 import "view"
 
 // A custom editing bar over a focused text field's selection or caret (symmetrical to tree_picked.pion's picked_bar /
@@ -106,7 +106,7 @@ fn tree_keeps_field_menu_at(tree : view::Tree, x : Double, y : Double) -> Bool {
 /// bar (`field_menu_bar`).
 fn Ctx::field_menu_compute(self : Ctx) -> (Option[FieldMenuNow], Bool) {
   match self.editors.get(self.focus) {
-    Some(st) if st.menu && mbt_compat::utf16_len(st.marked) == 0 =>
+    Some(st) if st.menu && utf16::len(st.marked) == 0 =>
     match st.tl {
       Some(tl) => {
         let (a, b) = st.sel()

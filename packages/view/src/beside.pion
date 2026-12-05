@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What goes beside another (a tip by what it tells of, a menu by its trigger): which side of its anchor, lined up how
@@ -484,7 +484,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
 /// elsewhere than it was composed again there. What goes beside itself or what it holds, or beside what comes round to
 /// it again (a ring of them), goes beside nothing: where it is laid out, each time. Those let go dropped.
 fn Tree::besides_placed(self : Tree) -> Unit {
-  let live = mbt_compat::arr_filter(self.besides_at, fn(at) { self.nodes[at].live && self.nodes[at].input.beside is Some(_) })
+  let live = collections::arr_filter(self.besides_at, fn(at) { self.nodes[at].live && self.nodes[at].input.beside is Some(_) })
   // (those let go, or beside nothing now: no width kept for them)
   if live.length() != self.besides_at.length() && self.beside_widths.length() > 0 {
     for at in self.besides_at {
@@ -496,7 +496,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
   self.besides_at.clear()
   self.besides_at.extend(live)
   // (1 being placed, 2 placed beside its anchor, 3 refused: where it is laid out)
-  let state : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let state : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let set_unplaced = fn(at : Int, unplaced : Bool) -> Unit {
     let n = self.nodes[at]
     n.set_beside_unplaced(unplaced)
@@ -549,7 +549,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
 /// first placed); its width kept in the layout's own (Tree's beside_widths), never told a binding.
 fn Tree::beside_widened(self : Tree, at : Int, w : Double) -> Unit {
   let n = self.nodes[at]
-  if mbt_compat::ordered_map_get_mapkey(self.beside_widths, at) == Some(w) {
+  if collections::ordered_map_get_mapkey(self.beside_widths, at) == Some(w) {
     return
   }
   self.beside_widths.set(at, w)
@@ -580,7 +580,7 @@ fn Tree::besides_widened_now(self : Tree) -> Unit {
       continue
     }
     let w = self.nodes[b.anchor.at].flex.width
-    if mbt_compat::ordered_map_get_mapkey(self.beside_widths, at) == Some(w) {
+    if collections::ordered_map_get_mapkey(self.beside_widths, at) == Some(w) {
       continue
     }
     self.beside_widths.set(at, w)
@@ -597,7 +597,7 @@ fn Tree::besides_widened_now(self : Tree) -> Unit {
 /// anchor no longer kept, made again by the next (its own again where `own`, laid out so as anything said of it is).
 /// Nothing where it was never made so.
 fn Tree::beside_narrowed(self : Tree, at : Int, own : Bool) -> Unit {
-  guard mbt_compat::ordered_map_contains_mapkey(self.beside_widths, at) else { return }
+  guard collections::ordered_map_contains_mapkey(self.beside_widths, at) else { return }
   self.beside_widths.remove(at)
   if own {
     self.nodes[at].flex.style.set_width(.Auto)
@@ -950,7 +950,7 @@ pub fn View::keeps_width[T : Eq](self : View, by : () -> T, most? : () -> Double
   // (the window's size among them: its first frame's too, the first it is laid out in)
   // (measured once for each change, once it is told whole: what else it tells made and set first (a node shown in it,
   // its words said again, told after this), whether a frame is drawn after it or not)
-  let asked = mbt_compat::ref_new(false)
+  let asked = signals::ref_new(false)
   self.reacts(fn() { (by(), self.window()) }, fn(_) {
     if asked.v {
       return
@@ -970,8 +970,8 @@ pub fn View::keeps_width[T : Eq](self : View, by : () -> T, most? : () -> Double
   })
   self
 }
-fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> Unit, __mbt_cap_1_self : Tree, __mbt_cap_1_set_unplaced : (Int, Bool) -> Unit, __mbt_cap_1_state : mbt_compat::OrderedMap[Int, Int], at : Int) -> Bool {
-  match mbt_compat::ordered_map_get_mapkey(__mbt_cap_1_state, at) {
+fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> Unit, __mbt_cap_1_self : Tree, __mbt_cap_1_set_unplaced : (Int, Bool) -> Unit, __mbt_cap_1_state : collections::OrderedMap[Int, Int], at : Int) -> Bool {
+  match collections::ordered_map_get_mapkey(__mbt_cap_1_state, at) {
     Some(1) => return false
     Some(2) => return true
     Some(_) => return false
@@ -1040,7 +1040,7 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
     return stay(false)
   }
   // (beside itself or what it holds: refused)
-  let i : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: b.anchor.at }
+  let i : collections::Cell[Int] = collections::Cell::{ v: b.anchor.at }
   while i.v >= 0 {
     if i.v == at {
       __mbt_cap_1_refused(at)
@@ -1050,8 +1050,8 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   }
   let host_at : Option[Int] = match b.host {
     Some(h) if __mbt_cap_1_self.alive_id(h) && h.at != at && __mbt_cap_1_self.held_from_root(h.at) && !__mbt_cap_1_self.out_at(h.at) && !__mbt_cap_1_self.leaving_at(h.at) => {
-      let k : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: h.at }
-      let in_at : mbt_compat::MbtCell[Bool] = mbt_compat::MbtCell::{ v: false }
+      let k : collections::Cell[Int] = collections::Cell::{ v: h.at }
+      let in_at : collections::Cell[Bool] = collections::Cell::{ v: false }
       while k.v >= 0 {
         if k.v == at {
           in_at.v = true
@@ -1071,7 +1071,7 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
     Option::None => ()
   }
   for start in starts {
-    let i : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: start }
+    let i : collections::Cell[Int] = collections::Cell::{ v: start }
     while i.v >= 0 {
       if __mbt_cap_1_self.nodes[i.v].input.beside is Some(_) && !__mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused, __mbt_cap_1_self, __mbt_cap_1_set_unplaced, __mbt_cap_1_state, i.v) {
         __mbt_cap_1_refused(at)

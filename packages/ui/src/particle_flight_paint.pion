@@ -1,5 +1,5 @@
 import "dmath"
-import "mbt_compat"
+import "collections"
 import "view"
 
 // Particle dissolve-and-reassemble flight rendering (@view.View::flies_in / View::shared with `particle=true`):
@@ -156,7 +156,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
   let count = till_k - from_k
   let keep_owners = inst_owners_kept()
   // Snapshot original instances and owners so we can safely truncate and grow while splitting glyphs/tiles.
-  let snap = mbt_compat::fixed_array_makei(count * inst_size, fn(i) { self.inst[from_k * inst_size + i] })
+  let snap = collections::fixed_array_makei(count * inst_size, fn(i) { self.inst[from_k * inst_size + i] })
   let ow_snap : Array[Int] = []
   let cel_snap : Array[(Double, Double)] = []
   let tre_snap : Array[Option[view::NodeId]] = []

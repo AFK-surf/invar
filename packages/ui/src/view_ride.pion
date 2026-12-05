@@ -1,7 +1,7 @@
 import "damage"
 import "halt"
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -320,7 +320,7 @@ fn ride_let_go(id : view::NodeId) -> Unit {
 fn ride_let_go_all() -> Unit {
   ride_walked.v = RideWalks::new()
   ride_unkept.clear()
-  { let __mbt_mit_299 = mbt_compat::ordered_map_iter_lazy(ride_groups); while true { match (__mbt_mit_299.next)() { Some((g, _)) => {
+  { let __mbt_mit_299 = collections::ordered_map_iter_lazy(ride_groups); while true { match (__mbt_mit_299.next)() { Some((g, _)) => {
     ride_groups_gone.push(g)
   }, None => break } } }
   ride_groups.clear()
@@ -526,7 +526,7 @@ fn Ctx::spans_cut(self : Ctx) -> Unit {
 ///|
 /// The innermost of what is being drawn to be kept.
 fn riding_now() -> Option[Riding] {
-  mbt_compat::arr_last(ridings)
+  collections::arr_last(ridings)
 }
 
 ///|
@@ -933,7 +933,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   let spots = if r.spots.is_empty() {
     empty_ride_spots
   } else {
-    mbt_compat::arr_map(r.spots, fn(s) { { let __mbt_su_b_198 : RideSpot = s; RideSpot::{ at: s.at - r.k0, end: s.end - r.k0, c: __mbt_su_b_198.c, x: __mbt_su_b_198.x, y: __mbt_su_b_198.y, s: __mbt_su_b_198.s, a: __mbt_su_b_198.a, clip: __mbt_su_b_198.clip, apart: __mbt_su_b_198.apart, window: __mbt_su_b_198.window } } })
+    collections::arr_map(r.spots, fn(s) { { let __mbt_su_b_198 : RideSpot = s; RideSpot::{ at: s.at - r.k0, end: s.end - r.k0, c: __mbt_su_b_198.c, x: __mbt_su_b_198.x, y: __mbt_su_b_198.y, s: __mbt_su_b_198.s, a: __mbt_su_b_198.a, clip: __mbt_su_b_198.clip, apart: __mbt_su_b_198.apart, window: __mbt_su_b_198.window } } })
   }
   let kept : RideKept = RideKept::{
     rev: r.rev,
@@ -976,7 +976,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   if group >= 0 {
     ride_groups.set(group, kept)
     presented.group_set(group, inst, n)
-    hostapi::group_set(group, inst, mbt_compat::fixed_array_makei(n, fn(i) { moves[i].to_double() }), n)
+    hostapi::group_set(group, inst, collections::fixed_array_makei(n, fn(i) { moves[i].to_double() }), n)
   }
 }
 
@@ -2139,7 +2139,7 @@ fn ride_glyphs_kept(kept : Array[(Int, Double, Double)]) -> Unit {
 /// since there were `clips` clips and `rings` edges open: view_paint's).
 fn Ctx::list_ride_begin(self : Ctx, c : view::Content, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, clips : Int, rings : Int) -> Unit {
   let k = clip_top()
-  let hc = mbt_compat::fixed_array_makei(4, fn(j) { clip_stack[k + j] })
+  let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[k + j] })
   push_unclipped()
   list_riding_moving_gif.v = false
   list_riding.v = (Some(ListRiding::{
@@ -2451,7 +2451,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   } else {
     ride_keep(l.id, kept)
     presented.group_set(group, inst, m)
-    hostapi::group_set(group, inst, mbt_compat::fixed_array_makei(m, fn(i) { moves[i].to_double() }), m)
+    hostapi::group_set(group, inst, collections::fixed_array_makei(m, fn(i) { moves[i].to_double() }), m)
   }
   ride_groups.set(group, kept)
   let s = self.inst

@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 
 // A Tester's look at the corners worked out once laid out (Ctx::corners_after_layout) by what is kept for them: the
 // window's tree's walk to what holds an old view (Tree::laid_held_hosted), the nodes it is put among the frame's in
@@ -44,7 +44,7 @@ fn Ctx::corners_taken(self : Ctx) -> CornersTaken {
     let n = self.nodes[i]
     taken.nodes.push(n)
     taken.radius.push(n.radius)
-    taken.radii.push(mbt_compat::opt_map(n.radii, fn(r) { r.copy() }))
+    taken.radii.push(collections::opt_map(n.radii, fn(r) { r.copy() }))
     taken.worked.push(n.corners_worked)
     taken.x.push(n.x)
     taken.y.push(n.y)
@@ -60,7 +60,7 @@ fn Ctx::corners_put_back(self : Ctx, taken : CornersTaken) -> Unit {
     let n = taken.nodes[i]
     self.nodes[i] = n
     n.radius = taken.radius[i]
-    n.radii = mbt_compat::opt_map(taken.radii[i], fn(r) { r.copy() })
+    n.radii = collections::opt_map(taken.radii[i], fn(r) { r.copy() })
     n.corners_worked = taken.worked[i]
     n.x = taken.x[i]
     n.y = taken.y[i]
@@ -107,7 +107,7 @@ fn corners_looked(c : Ctx) -> Unit {
     }
     let same_radii = match (kept.radii[i], anew.radii[i]) {
       (None, None) => true
-      (Some(a), Some(b)) => a.length() == b.length() && mbt_compat::fixed_array_iter(a).zip(mbt_compat::fixed_array_iter(b)).all(fn(p) { p.0 == p.1 })
+      (Some(a), Some(b)) => a.length() == b.length() && collections::fixed_array_iter(a).zip(collections::fixed_array_iter(b)).all(fn(p) { p.0 == p.1 })
       _ => false
     }
     if !same_radii {

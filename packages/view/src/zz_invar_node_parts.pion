@@ -1,5 +1,5 @@
 import "flex"
-import "mbt_compat"
+import "collections"
 
 // what a node holds past what every node reads, shared until it is its own.
 //
@@ -189,7 +189,7 @@ fn Node::image_mut(self : Node) -> LookImage {
 }
 
 struct KidsRemoval {
-  positions : mbt_compat::OrderedMap[Int, Int]
+  positions : collections::OrderedMap[Int, Int]
   removed : Array[Bool]
 }
 
@@ -215,7 +215,7 @@ fn Node::kids_mut(self : Node) -> Array[Int] {
 /// point. A callback that reads or mutates the children sees them compacted in their original order.
 fn Node::begin_kids_removal(self : Node) -> Unit {
   let kids = self.kids()
-  let positions : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new_cap(kids.length())
+  let positions : collections::OrderedMap[Int, Int] = collections::ordered_map_new_cap(kids.length())
   for i, at in kids {
     positions.set(at, i)
   }
@@ -241,13 +241,13 @@ fn Node::remove_kid(self : Node, at : Int) -> Unit {
   let kids = self.kids_raw
   match self.life.kids_removing {
     Some(batch) => {
-      if mbt_compat::ordered_map_get_mapkey(batch.positions, at) is Some(i) {
+      if collections::ordered_map_get_mapkey(batch.positions, at) is Some(i) {
         batch.removed[i] = true
       }
     }
     Option::None => {
-      if mbt_compat::arr_search(kids, at) is Some(i) {
-        mbt_compat::arr_remove(kids, i) |> ignore
+      if collections::arr_search(kids, at) is Some(i) {
+        collections::arr_remove(kids, i) |> ignore
       }
     }
   }

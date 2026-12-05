@@ -1,7 +1,7 @@
 import "dmath"
 import "flex"
 import "halt"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // A column that scrolls up and down in a node (View::scrolls), as an old view's box kept to a height does (ui's
@@ -56,7 +56,7 @@ pub struct Scroll {
   priv mut fill : (Option[Double], Option[(Option[Double], Double)], Bool) -> Unit
   priv mut fill_put : () -> Unit
   priv mut whole : Option[() -> Double]
-  priv settle_off : mbt_compat::Ref[() -> Unit]
+  priv settle_off : signals::Ref[() -> Unit]
   priv hand_fingers : Array[(Int, Double, Double)]
   priv mut hand_cum : Double
   priv hand_track : Tracker
@@ -65,8 +65,8 @@ pub struct Scroll {
   priv mut caught_at : Double
   priv hand_on : signals::Signal[Bool]
   priv mut claimed : Bool
-  priv peers_scrolled : mbt_compat::OrderedMap[Int, (Double) -> Unit]
-  priv peers_hosts : mbt_compat::OrderedMap[Int, (View, Scroll)]
+  priv peers_scrolled : collections::OrderedMap[Int, (Double) -> Unit]
+  priv peers_hosts : collections::OrderedMap[Int, (View, Scroll)]
   priv serial : Int
   priv as_list : Bool
   priv rows_list : Bool
@@ -127,7 +127,7 @@ pub struct Scroll {
 
 ///|
 fn Scroll::is_notch_landed(self : Scroll) -> Bool {
-  mbt_compat::ordered_map_get_mapkey(scroll_notch_landed, self.serial).unwrap_or(false)
+  collections::ordered_map_get_mapkey(scroll_notch_landed, self.serial).unwrap_or(false)
 }
 
 ///|
@@ -227,7 +227,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     fill: fn(_, _, _) { },
     fill_put: fn() { },
     whole: Option::None,
-    settle_off: mbt_compat::ref_new(fn() { }),
+    settle_off: signals::ref_new(fn() { }),
     hand_fingers: [],
     hand_cum: 0.0,
     hand_track: Tracker::new(),
@@ -236,8 +236,8 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     caught_at: -1.0e9,
     hand_on: signals::signal(false, same=fn(a, b) { a == b }),
     claimed: false,
-    peers_scrolled: mbt_compat::ordered_map_new(),
-    peers_hosts: mbt_compat::ordered_map_new(),
+    peers_scrolled: collections::ordered_map_new(),
+    peers_hosts: collections::ordered_map_new(),
     to_foot: fn(_) { false },
     serial: {
       scrolls_made.v += 1
@@ -325,7 +325,7 @@ fn Scroll::rest_now(self : Scroll) -> Option[Double] {
     // (a page's list's notches easing in and what shows past an end going back, each its own: at rest as the later is)
     // (a page's list's notches easing in and what shows past an end going back, each its own: at rest as the later is)
     Option::None => {
-      let eased = mbt_compat::opt_map(self.notch.get(), fn(n) { n.t0 + n.end })
+      let eased = collections::opt_map(self.notch.get(), fn(n) { n.t0 + n.end })
       let back = match self.past.get() {
         Option::Some(__mbt_sp_27) if (match __mbt_sp_27.back { Some(p) => true, _ => false }) => match __mbt_sp_27.back { Some(p) => Some(p.rest), _ => panic("unreachable") }
         _ => None
@@ -852,7 +852,7 @@ pub fn Scroll::at_foot_now(self : Scroll) -> Bool {
 /// standing limit the reader has not moved it off (ListPlace::follow_from); or on its glide back to it
 /// (ListPlace::to_end) not stopped by another way. Else whether it is at its foot.
 pub fn Scroll::follows_now(self : Scroll) -> Bool {
-  match mbt_compat::ordered_map_get_mapkey(scroll_follows_said, self.serial) {
+  match collections::ordered_map_get_mapkey(scroll_follows_said, self.serial) {
     Some(f) => f()
     Option::None => self.at_foot_now()
   }
@@ -863,7 +863,7 @@ pub fn Scroll::follows_now(self : Scroll) -> Bool {
 /// hand, the wheel, another ask): told only as that comes to be so or stops. A way back to its foot shows none
 /// meanwhile, as the old view's list's `gliding`.
 pub fn Scroll::glides_to_foot(self : Scroll) -> Bool {
-  match mbt_compat::ordered_map_get_mapkey(scroll_glides_foot_said, self.serial) {
+  match collections::ordered_map_get_mapkey(scroll_glides_foot_said, self.serial) {
     Some(f) => f()
     Option::None => false
   }
@@ -873,7 +873,7 @@ pub fn Scroll::glides_to_foot(self : Scroll) -> Bool {
 /// Scrolled by the hand at `t` (the wheel, a finger, a fling, a part brought into sight): what is told so told (its
 /// bar), and what hosts the tree that it moved (Scroll::offset_said).
 fn Scroll::scrolled_at(self : Scroll, t : Double) -> Unit {
-  { let __mbt_mit_864 = mbt_compat::ordered_map_iter_lazy(self.peers_scrolled); while true { match (__mbt_mit_864.next)() { Some((_, f)) => {
+  { let __mbt_mit_864 = collections::ordered_map_iter_lazy(self.peers_scrolled); while true { match (__mbt_mit_864.next)() { Some((_, f)) => {
     f(t)
   }, None => break } } }
   self.offset_said()
@@ -985,7 +985,7 @@ fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
 pub fn Scroll::edge_toward(self : Scroll, speed : Double) -> Unit {
   let active = match self.host {
     Some(v) if v.alive() => Some((v, self))
-    _ => mbt_compat::arr_get(self.shown_peers(), 0)
+    _ => collections::arr_get(self.shown_peers(), 0)
   }
   guard active is Some((v, s)) else { return }
   signals::untracked(fn() {
@@ -1086,7 +1086,7 @@ pub fn View::scroll_holding(self : View, across? : Bool) -> Option[Scroll] {
   guard self.alive() else { return Option::None }
   let mut at = self.at
   while at >= 0 {
-    match mbt_compat::ordered_map_get_mapkey(self.tree.scrolls_at, at) {
+    match collections::ordered_map_get_mapkey(self.tree.scrolls_at, at) {
       Some(s) if s.across == across && (s.host is Some(h) && h.alive()) => return Some(s)
       _ => ()
     }
@@ -1189,7 +1189,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let across = s.across
   // (how tall it is, as it is asked: what shows past its ends is in its heights; across, how wide)
   s.tall = fn() { if self.live() is Some(n) { if across { n.flex.width } else { n.flex.height } } else { 0.0 } }
-  let inner : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let inner : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   self.clips(Live::Is(true)).bounds_input(Live::Is(true)) |> ignore
   // (across: a row, what it holds laid out along it as wide as it is; narrower than that where what holds it is)
   if across {
@@ -1219,9 +1219,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (how big what it holds came to as it was last measured, and, where what holds it measured it by what it holds, how
   // big that made it and the most it could be: made otherwise as it is laid out (what shows measured anew), what holds
   // it laid out again by it)
-  let last_whole = mbt_compat::ref_new(0.0)
-  let sized_by : mbt_compat::Ref[Option[(Int, Double, Double)]] = mbt_compat::ref_new(Option::None)
-  let adaptive_gen : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+  let last_whole = signals::ref_new(0.0)
+  let sized_by : signals::Ref[Option[(Int, Double, Double)]] = signals::ref_new(Option::None)
+  let adaptive_gen : signals::Ref[Int] = signals::ref_new(-1)
   let tucked_h = fn() -> Double {
     match s.tuck_at.get() {
       Some(at) if (s.tuck_kept)() => at
@@ -1261,10 +1261,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // tall that was then and where it was scrolled to; none once the hand moves it or all the press set off has ended.
   // Where it was put for that last, and the room kept under what it holds for it: as much as that asks while it is
   // held, then no more than still shows of it)
-  let press_pin : mbt_compat::Ref[Option[(View, Array[View], Double, Double)]] = mbt_compat::ref_new(Option::None)
-  let press_put = mbt_compat::ref_new(0.0)
-  let press_ends = mbt_compat::ref_new(false)
-  let press_unpin : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let press_pin : signals::Ref[Option[(View, Array[View], Double, Double)]] = signals::ref_new(Option::None)
+  let press_put = signals::ref_new(0.0)
+  let press_ends = signals::ref_new(false)
+  let press_unpin : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let press_room : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
   let over_h = fn(over : Array[View]) {
     let mut h = 0.0
@@ -1284,7 +1284,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     match press_pin.v {
       // (moved since by the hand, or put elsewhere, or what was pressed or what was over it let go: held no more)
       // (moved since by the hand, or put elsewhere, or what was pressed or what was over it let go: held no more)
-      Some((v, over, _, _)) if x != press_put.v || !v.alive() || mbt_compat::arr_iter(over).any(fn(o) { !o.alive() }) => {
+      Some((v, over, _, _)) if x != press_put.v || !v.alive() || collections::arr_iter(over).any(fn(o) { !o.alive() }) => {
         press_pin.v = Option::None
         (press_unpin.v)()
       }
@@ -1516,7 +1516,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // nothing made for one of several beside each other that never has it)
   match bar {
     Some(b) => {
-      let made = mbt_compat::ref_new(false)
+      let made = signals::ref_new(false)
       let make = fn() {
         guard !made.v else { return }
         made.v = true
@@ -1572,7 +1572,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (how far it can go told otherwise as it is laid out: where it is put within that, then and after, a fling under way
   // stopped where it is then; as an old view's box kept to a height is, sideways_after_layout)
   // (not laid out yet: how far it can go not known, nothing put)
-  self.reacts(fn() { mbt_compat::opt_map((s.room)(), fn(r) { dmax(r, 0.0) }) }, fn(known) {
+  self.reacts(fn() { collections::opt_map((s.room)(), fn(r) { dmax(r, 0.0) }) }, fn(known) {
     guard known is Some(most) else { return }
     let t = self.tree.logic_said()
     // (the hand past its edge: on from where it has it now as far as it can go now, its end then; parked at its end, on
@@ -1600,12 +1600,12 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   })
   // (let go with it: no fling of it settles after)
   self.owns(fn() {
-    match mbt_compat::ordered_map_get_mapkey(self.tree.scrolls_at, self.at) {
+    match collections::ordered_map_get_mapkey(self.tree.scrolls_at, self.at) {
       Some(o) if physical_equal(o, s) => self.tree.scrolls_at.remove(self.at)
       _ => ()
     }
     s.peers_scrolled.remove(self.at)
-    match mbt_compat::ordered_map_get_mapkey(s.peers_hosts, self.at) {
+    match collections::ordered_map_get_mapkey(s.peers_hosts, self.at) {
       Some((h, _)) if h.same(self) => s.peers_hosts.remove(self.at)
       _ => ()
     }
@@ -1688,7 +1688,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   if !across {
     let tree = self.tree
     let at = self.at
-    self.reacts(fn() { (tree.env.keyboard_inset)() }, fn(_) { if mbt_compat::ordered_map_contains_mapkey(tree.focus_holds, at) { tree.marked() } }, at_start=false)
+    self.reacts(fn() { (tree.env.keyboard_inset)() }, fn(_) { if collections::ordered_map_contains_mapkey(tree.focus_holds, at) { tree.marked() } }, at_start=false)
   }
   self
   // (the wheel up or down more than across, as an old view's box kept to a height takes it: sideways_wheel_moves)
@@ -1807,7 +1807,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
             Option::None => s.hand_track.add(d.at, 0.0)
           }
         }
-        mbt_compat::arr_retain(s.hand_fingers, fn(f) { f.0 != d.finger })
+        collections::arr_retain(s.hand_fingers, fn(f) { f.0 != d.finger })
         s.hand_fingers.push((d.finger, hy, hwy))
       }
       DragIs::Moved => {
@@ -1862,7 +1862,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
             break
           }
         }
-        mbt_compat::arr_retain(s.hand_fingers, fn(f) { f.0 != d.finger })
+        collections::arr_retain(s.hand_fingers, fn(f) { f.0 != d.finger })
         if !s.hand_fingers.is_empty() {
           return
         }
@@ -1976,7 +1976,7 @@ pub fn Tree::holds_rows(self : Tree, id : NodeId) -> Bool {
 /// rule: a row of a list's as it scrolls).
 pub fn Tree::scroll_corrected(self : Tree, id : NodeId) -> Double {
   guard self.alive_id(id) else { return 0.0 }
-  match mbt_compat::ordered_map_get_mapkey(self.lists_scrolled, id.at) {
+  match collections::ordered_map_get_mapkey(self.lists_scrolled, id.at) {
     Some(s) => s.corrected
     Option::None => 0.0
   }
@@ -1989,11 +1989,11 @@ pub fn Tree::scroll_corrected(self : Tree, id : NodeId) -> Double {
 /// scroll was put in all for what came out another height over what shows (Tree::scroll_corrected). What a test reads of
 /// how its list was reckoned against what it came to.
 pub fn Tree::lists_reckoned(self : Tree) -> Array[(Double, Double, Double, Double)] {
-  let ats = mbt_compat::ordered_map_keys_iter(self.lists_scrolled).to_array()
+  let ats = collections::ordered_map_keys_iter(self.lists_scrolled).to_array()
   ats.sort()
-  mbt_compat::arr_filter_map(ats, fn(at) {
+  collections::arr_filter_map(ats, fn(at) {
     let n = self.nodes[at]
-    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && mbt_compat::ordered_map_get_mapkey(self.lists_scrolled, at) is Some(s) else {
+    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && collections::ordered_map_get_mapkey(self.lists_scrolled, at) is Some(s) else {
       return Option::None
     }
     Some((self.nodes[n.scroll_held].flex.height, n.flex.height, s.at(self), s.corrected))
@@ -2004,11 +2004,11 @@ pub fn Tree::lists_reckoned(self : Tree) -> Array[(Double, Double, Double, Doubl
 /// Whether each page's list live now (Tree::lists_reckoned's, in the same order) is at its foot (Scroll::at_foot_now):
 /// what a test reads of a page's list being at its end, as what follows the newest reads it.
 pub fn Tree::lists_at_foot(self : Tree) -> Array[Bool] {
-  let ats = mbt_compat::ordered_map_keys_iter(self.lists_scrolled).to_array()
+  let ats = collections::ordered_map_keys_iter(self.lists_scrolled).to_array()
   ats.sort()
-  mbt_compat::arr_filter_map(ats, fn(at) {
+  collections::arr_filter_map(ats, fn(at) {
     let n = self.nodes[at]
-    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && mbt_compat::ordered_map_get_mapkey(self.lists_scrolled, at) is Some(s) else {
+    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && collections::ordered_map_get_mapkey(self.lists_scrolled, at) is Some(s) else {
       return Option::None
     }
     Some(s.at_foot_now())
@@ -2072,7 +2072,7 @@ pub fn Tree::in_scroller(self : Tree, id : NodeId) -> Bool {
 /// or the node scrolls nothing.
 pub fn Tree::scroll_put_at(self : Tree, at : Int) -> Double {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return -1.0e9 }
-  match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, at) {
+  match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
     Some(s) => s.put_at
     Option::None => -1.0e9
   }
@@ -2095,7 +2095,7 @@ pub fn Scroll::keys_changed(self : Scroll) -> Unit {
 /// ui's sizes_steady.mbt, as Tree::scroll_put_at); -1e9 where they never did, or it scrolls nothing.
 pub fn Tree::scroll_keys_at(self : Tree, at : Int) -> Double {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return -1.0e9 }
-  match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, at) {
+  match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
     Some(s) => s.keys_at
     Option::None => -1.0e9
   }

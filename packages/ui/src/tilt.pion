@@ -11,7 +11,7 @@
 // Multiple widgets safely share one hardware sensor subscription via refcounting.
 
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -175,9 +175,9 @@ pub struct TiltStream {
   mut destroyed : Bool
   mut last_seq : Int
   mut last_state_code : Int
-  smooth_pitch : mbt_compat::Ref[Double]
-  smooth_roll : mbt_compat::Ref[Double]
-  smooth_yaw : mbt_compat::Ref[Double]
+  smooth_pitch : signals::Ref[Double]
+  smooth_roll : signals::Ref[Double]
+  smooth_yaw : signals::Ref[Double]
   state_sig : signals::Signal[TiltState]
   seq_sig : signals::Signal[Int]
   pitch_sig : signals::Signal[Double]
@@ -185,13 +185,13 @@ pub struct TiltStream {
   yaw_sig : signals::Signal[Double]
 }
 
-let tilt_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
-let tilt_streams : mbt_compat::OrderedMap[Int, TiltStream] = mbt_compat::ordered_map_new()
-let tilt_hw_running : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let tilt_next_id : signals::Ref[Int] = signals::ref_new(1)
+let tilt_streams : collections::OrderedMap[Int, TiltStream] = collections::ordered_map_new()
+let tilt_hw_running : signals::Ref[Bool] = signals::ref_new(false)
 let tilt_poll_buf : FixedArray[Double] = FixedArray::make(5, 0.0)
 
 fn tilt_has_running_stream() -> Bool {
-  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  let it = collections::ordered_map_iter_lazy(tilt_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => {
@@ -272,9 +272,9 @@ pub fn TiltStream::new(smoothing? : Double) -> TiltStream {
     destroyed: false,
     last_seq: -1,
     last_state_code: hostapi::tilt_state_idle,
-    smooth_pitch: mbt_compat::ref_new(0.0),
-    smooth_roll: mbt_compat::ref_new(0.0),
-    smooth_yaw: mbt_compat::ref_new(0.0),
+    smooth_pitch: signals::ref_new(0.0),
+    smooth_roll: signals::ref_new(0.0),
+    smooth_yaw: signals::ref_new(0.0),
     state_sig: signals::signal(TiltState::Idle),
     seq_sig: signals::signal(0),
     pitch_sig: signals::signal(0.0),
@@ -410,7 +410,7 @@ pub fn TiltStream::is_active(self : TiltStream) -> Bool {
 pub fn tilt_on_outside(state_code : Int, seq : Int) -> Unit {
   let n = hostapi::tilt_poll(tilt_poll_buf, 5)
   let running_list : Array[TiltStream] = []
-  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  let it = collections::ordered_map_iter_lazy(tilt_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => {
@@ -442,7 +442,7 @@ pub fn tilt_on_outside(state_code : Int, seq : Int) -> Unit {
 /// Number of currently running `TiltStream` instances.
 pub fn tilt_active_count() -> Int {
   let mut cnt = 0
-  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  let it = collections::ordered_map_iter_lazy(tilt_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => {
@@ -464,7 +464,7 @@ pub fn tilt_stream_live_count() -> Int {
 /// Destroys all `TiltStream` instances owned by secondary window `wid`.
 fn tilt_clear_window(wid : Int) -> Unit {
   let to_drop : Array[TiltStream] = []
-  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  let it = collections::ordered_map_iter_lazy(tilt_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => {
@@ -483,7 +483,7 @@ fn tilt_clear_window(wid : Int) -> Unit {
 /// Stops and destroys all live `TiltStream` instances and resets fake test tilt state.
 pub fn tilt_clear_all() -> Unit {
   let all : Array[TiltStream] = []
-  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  let it = collections::ordered_map_iter_lazy(tilt_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => all.push(s)

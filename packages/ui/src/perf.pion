@@ -1,5 +1,6 @@
 import "hostapi"
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // What a frame did, for whoever measures the app (a scripted run measured offscreen: ui/src/film's bench, the app's
 // scripts/appbench.sh): how much was built, laid out and drawn, and how long each took by the clock the work is timed
@@ -340,7 +341,7 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
     if measuring {
       each(self, frame)
     } else {
-      measuring = mbt_compat::arr_iter(self.fake.logs).any(fn(l) { l == "DRIVE LOG measure" })
+      measuring = collections::arr_iter(self.fake.logs).any(fn(l) { l == "DRIVE LOG measure" })
       bench_measuring.v = measuring
     }
     n = n + 1
@@ -391,7 +392,7 @@ fn perf_log(c : Ctx, t : Double, tree : Double, work : Double, present : Double)
     return
   }
   let p = frame_perf()
-  h_log("PERF t=\{t.to_string()} work=\{work.to_string()} tree=\{tree.to_string()} tree_laid=\{p.tree_laid} build=\{c.t_build.to_string()} layout=\{c.t_layout.to_string()} paint=\{c.t_paint.to_string()} present=\{present.to_string()} gpu=\{h_gpu_ms().to_string()} nodes=\{p.nodes} laid=\{p.laid} insts=\{p.insts} looks=\{if p.looks { 1 } else { 0 }} painted=\{if p.painted { 1 } else { 0 }} share=\{presented_share.v.to_string()} passes=\{p.passes} rows=\{nodes_run.built} kept=\{nodes_run.kept} why=\{mbt_compat::str_escape(built_why.v)}")
+  h_log("PERF t=\{t.to_string()} work=\{work.to_string()} tree=\{tree.to_string()} tree_laid=\{p.tree_laid} build=\{c.t_build.to_string()} layout=\{c.t_layout.to_string()} paint=\{c.t_paint.to_string()} present=\{present.to_string()} gpu=\{h_gpu_ms().to_string()} nodes=\{p.nodes} laid=\{p.laid} insts=\{p.insts} looks=\{if p.looks { 1 } else { 0 }} painted=\{if p.painted { 1 } else { 0 }} share=\{presented_share.v.to_string()} passes=\{p.passes} rows=\{nodes_run.built} kept=\{nodes_run.kept} why=\{utf16::escape(built_why.v)}")
 }
 
 ///|

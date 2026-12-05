@@ -1,6 +1,6 @@
 import "dmath"
 import "hostapi"
-import "mbt_compat"
+import "collections"
 import "signals"
 
 // What scrolls inside a list that scrolls up and down: sideways (a code block that is not wrapped, a wide table, as
@@ -514,7 +514,7 @@ fn Ctx::shows_after_layout(self : Ctx) -> Unit {
     return
   }
   // the boxes scrolling this build, by their node: their id and state
-  let boxes : mbt_compat::OrderedMap[Int, (Int, Sideways)] = mbt_compat::ordered_map_new()
+  let boxes : collections::OrderedMap[Int, (Int, Sideways)] = collections::ordered_map_new()
   sideways.each(fn(id, st) {
     if st.frame == self.build_no && !st.field && st.box >= 0 {
       boxes.set(st.box, (id, st))

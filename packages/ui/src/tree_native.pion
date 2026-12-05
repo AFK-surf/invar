@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "view"
 
 // A native view (a page, a player: native.pion) as a node of the window's tree (ui's native), in place of an old view's
@@ -58,7 +58,7 @@ pub fn native(parent : view::View, view : NativeView, corners? : () -> (Double, 
       let root = tree.root().id()
       let gone : Array[view::NodeId] = []
       let mut live_dup = false
-      { let __mbt_mit_59 = mbt_compat::ordered_map_iter_lazy(tree_natives); while true { match (__mbt_mit_59.next)() { Some((o, e)) => {
+      { let __mbt_mit_59 = collections::ordered_map_iter_lazy(tree_natives); while true { match (__mbt_mit_59.next)() { Some((o, e)) => {
         if o != id && physical_equal(e.view, view) {
           if tree.holds(root, o) && !tree.leaving(o) && !tree.laid_out_nowhere(o) {
             live_dup = true

@@ -1,7 +1,8 @@
 // Regression tests for `Field::caret_lines`, `Field::first_line_end`, `Field::kept`, `Field::put_kept`, and `Field::put`.
 // All assertions use `field_lines_assert` (panic on failure) so they execute in both debug and `--release` builds.
 
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "view"
 
@@ -21,7 +22,7 @@ test "field_lines 01: caret_lines fallback before layout (ASCII, CJK+emoji UTF-1
   // Multi-line with CJK + 4-byte emoji (2 UTF-16 code units) before and after newlines
   let s = "你好😀\n中间行\n末行🚀"
   // UTF-16 indices: 你(0) 好(1) 😀(2,3) \n(4) 中(5) 间(6) 行(7) \n(8) 末(9) 行(10) 🚀(11,12) -> len=13
-  field_lines_assert(mbt_compat::utf16_len(s) == 13, "expected UTF-16 len 13, got \{mbt_compat::utf16_len(s)}")
+  field_lines_assert(utf16::len(s) == 13, "expected UTF-16 len 13, got \{utf16::len(s)}")
   let m = Field::new(text=s)
   m.pick(0, 0)
   field_lines_assert(m.caret_lines() == (true, false), "first line start")
@@ -69,7 +70,7 @@ test "field_lines 02: soft-wrap caret_lines, upstream wrap boundary, and first_l
   // Laid out at 110pt width: first_line_end on long single-paragraph text must soft-wrap with upstream=true
   let (wrap_off, wrap_up) = f.first_line_end(long_msg)
   field_lines_assert(
-    wrap_off > 0 && wrap_off < mbt_compat::utf16_len(long_msg) && wrap_up,
+    wrap_off > 0 && wrap_off < utf16::len(long_msg) && wrap_up,
     "wrapped first_line_end expected (0 < off < len, true), got (\{wrap_off}, \{wrap_up})",
   )
 
@@ -95,7 +96,7 @@ test "field_lines 02: soft-wrap caret_lines, upstream wrap boundary, and first_l
   )
 
   // Caret at end of wrapped text -> last visual line
-  let end_off = mbt_compat::utf16_len(long_msg)
+  let end_off = utf16::len(long_msg)
   f.put(long_msg, end_off)
   t.frame(ms=16.0)
   field_lines_assert(f.caret_lines() == (false, true), "caret at end must be on last visual line")
@@ -115,8 +116,8 @@ test "field_lines 02: soft-wrap caret_lines, upstream wrap boundary, and first_l
 
 test "field_lines 03: kept, put, put_kept restore selection, upstream, undo/redo, batch reactivity, and CJK anchor clamp" {
   let f = Field::new()
-  let effect_runs = mbt_compat::ref_new(0)
-  let seen_text = mbt_compat::ref_new("")
+  let effect_runs = signals::ref_new(0)
+  let seen_text = signals::ref_new("")
   let dispose_eff = signals::effect(fn() {
     effect_runs.v = effect_runs.v + 1
     seen_text.v = f.text()
@@ -220,8 +221,8 @@ test "field_lines 04: field_rooms LRU cap (8), secret/look/sets layout, and run 
   }
   let secret_f = Field::new(text="pw")
   let look_f = Field::new(text="hi")
-  let sets_called = mbt_compat::ref_new(0)
-  let look_called = mbt_compat::ref_new(0)
+  let sets_called = signals::ref_new(0)
+  let look_called = signals::ref_new(0)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
       let _ = b.width(view::Live::Is(Some(100.0)))
@@ -257,11 +258,11 @@ test "field_lines 04: field_rooms LRU cap (8), secret/look/sets layout, and run 
   // First 4 fields were evicted; latest fields (secret_f, look_f) are retained
   field_lines_assert(fields[0].st.laid_as_now("abc") is Option::None, "oldest field should be evicted from field_rooms")
   field_lines_assert(secret_f.st.laid_as_now("你好世界") is Some(_), "secret field retained in field_rooms")
-  let secret_tl = mbt_compat::opt_unwrap(secret_f.st.laid_as_now("你好世界"))
+  let secret_tl = collections::opt_unwrap(secret_f.st.laid_as_now("你好世界"))
   // 4 CJK chars -> 4 bullet code points (UTF-16 len 4), NOT 12 UTF-8 byte bullets
   field_lines_assert(
-    mbt_compat::utf16_len(secret_tl.text) == 4,
-    "secret laid_as_now must emit 1 bullet per UTF-16 unit (4), got \{mbt_compat::utf16_len(secret_tl.text)}",
+    utf16::len(secret_tl.text) == 4,
+    "secret laid_as_now must emit 1 bullet per UTF-16 unit (4), got \{utf16::len(secret_tl.text)}",
   )
 
   let calls_before = sets_called.v

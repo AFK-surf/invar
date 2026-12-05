@@ -1,6 +1,8 @@
 import "halt"
 import "hostapi"
-import "mbt_compat"
+import "codec"
+import "collections"
+import "utf16"
 import "pixels"
 import "text"
 
@@ -77,7 +79,7 @@ fn FakeHost::drive(self : FakeHost, kind : Int, text : String) -> Bool {
   if kind != 8 {
     return false
   }
-  let wh = mbt_compat::arr_map(text.split("x"), fn(v) { number(v) })
+  let wh = collections::arr_map(text.split("x"), fn(v) { number(v) })
   if wh.length() < 2 {
     return false
   }
@@ -91,21 +93,21 @@ fn FakeHost::drive(self : FakeHost, kind : Int, text : String) -> Bool {
 /// a file each of a few bytes named as its path ends (a folder, ending in "/", empty). False where the step says no
 /// place.
 fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
-  guard mbt_compat::str_find(text, " ") is Some(i) else { return false }
-  let after_x = ({ let __mbt_sl_24 = text; mbt_compat::utf16_slice(__mbt_sl_24, i + 1, mbt_compat::utf16_len(__mbt_sl_24)) })
-  let (y_said, rest) = match mbt_compat::str_find(after_x, " ") {
-    Some(k) => (mbt_compat::utf16_slice(after_x, 0, k), ({ let __mbt_sl_25 = after_x; mbt_compat::utf16_slice(__mbt_sl_25, k + 1, mbt_compat::utf16_len(__mbt_sl_25)) }))
+  guard utf16::find(text, " ") is Some(i) else { return false }
+  let after_x = ({ let __mbt_sl_24 = text; utf16::slice(__mbt_sl_24, i + 1, utf16::len(__mbt_sl_24)) })
+  let (y_said, rest) = match utf16::find(after_x, " ") {
+    Some(k) => (utf16::slice(after_x, 0, k), ({ let __mbt_sl_25 = after_x; utf16::slice(__mbt_sl_25, k + 1, utf16::len(__mbt_sl_25)) }))
     None => (after_x, "")
   }
-  let x = number(mbt_compat::utf16_slice(text, 0, i))
+  let x = number(utf16::slice(text, 0, i))
   let y = number(y_said)
-  let paths = mbt_compat::arr_map(mbt_compat::arr_filter(rest.split("|"), fn(p) { p != "" }), fn(p) { p })
+  let paths = collections::arr_map(collections::arr_filter(rest.split("|"), fn(p) { p != "" }), fn(p) { p })
   if f.picks.is_empty() {
     for p in paths {
       let dir = p.ends_with("/")
-      let base = if dir { mbt_compat::utf16_slice(p, 0, mbt_compat::utf16_len(p) - 1) } else { p }
-      let name = match mbt_compat::str_rev_find(base, "/") {
-        Option::Some(i) => ({ let __mbt_sl_26 = base; mbt_compat::utf16_slice(__mbt_sl_26, i + 1, mbt_compat::utf16_len(__mbt_sl_26)) })
+      let base = if dir { utf16::slice(p, 0, utf16::len(p) - 1) } else { p }
+      let name = match utf16::rev_find(base, "/") {
+        Option::Some(i) => ({ let __mbt_sl_26 = base; utf16::slice(__mbt_sl_26, i + 1, utf16::len(__mbt_sl_26)) })
         Option::None => base
       }
       let bytes = if dir { "".to_bytes() } else { "file".to_bytes() }
@@ -117,20 +119,20 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
   if !f.picks_by_hand {
     f.due(f.time, "files dropped", fn() { fake_pick_said(f, id) })
   }
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::string("drop")), ("x", mbt_compat::MbtJson::number(x)), ("y", mbt_compat::MbtJson::number(y)), ("pick", mbt_compat::MbtJson::number(id.to_double()))])
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("type", codec::Json::string("drop")), ("x", codec::Json::number(x)), ("y", codec::Json::number(y)), ("pick", codec::Json::number(id.to_double()))])
   if !paths.is_empty() {
-    m.set("paths", mbt_compat::MbtJson::array(
-      mbt_compat::arr_mapi(paths, fn(i, p) {
-        let size = match mbt_compat::arr_get(f.picks, i) {
+    m.set("paths", codec::Json::array(
+      collections::arr_mapi(paths, fn(i, p) {
+        let size = match collections::arr_get(f.picks, i) {
           Some(p) => p.size
           Option::None => 0.0
         }
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::string(p)), ("dir", mbt_compat::MbtJson::boolean(p.ends_with("/"))), ("size", mbt_compat::MbtJson::number(size))])
-        mbt_compat::MbtJson::object(o)
+        let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("path", codec::Json::string(p)), ("dir", codec::Json::boolean(p.ends_with("/"))), ("size", codec::Json::number(size))])
+        codec::Json::object(o)
       }),
     ))
   }
-  fake_post(f, "mbui.drop", mbt_compat::MbtJson::object(m).stringify(), Option::None)
+  fake_post(f, "mbui.drop", codec::Json::object(m).stringify(), Option::None)
   true
 }
 
@@ -205,7 +207,7 @@ fn FakeHost::pk_photo(self : FakeHost, _ : String) -> Int {
 ///|
 /// Ask `id` answered with what the pickers give: told as a host's event tells it (on_outside, MB_OUTSIDE_PICK).
 fn fake_pick_said(f : FakeHost, id : Int) -> Unit {
-  guard mbt_compat::arr_get(f.pick_asks, id - 1) is Some(a) && !a.said else { return }
+  guard collections::arr_get(f.pick_asks, id - 1) is Some(a) && !a.said else { return }
   a.said = true
   on_outside(outside_pick, id, 1)
 }
@@ -213,7 +215,7 @@ fn fake_pick_said(f : FakeHost, id : Int) -> Unit {
 ///|
 /// How ask `id` goes: 0 asking (till its answer is told: fake_pick_said), 1 answered, -1 let go of or none.
 fn FakeHost::pk_state(self : FakeHost, id : Int) -> Int {
-  match mbt_compat::arr_get(self.pick_asks, id - 1) {
+  match collections::arr_get(self.pick_asks, id - 1) {
     Some(a) if !a.taken => if a.said { 1 } else { 0 }
     _ => -1
   }
@@ -226,7 +228,7 @@ fn FakeHost::pk_count(self : FakeHost, _ : Int) -> Int {
 
 ///|
 fn FakeHost::pk_name(self : FakeHost, _ : Int, i : Int) -> String {
-  match mbt_compat::arr_get(self.picks, i) {
+  match collections::arr_get(self.picks, i) {
     Some(p) => p.name
     Option::None => ""
   }
@@ -234,7 +236,7 @@ fn FakeHost::pk_name(self : FakeHost, _ : Int, i : Int) -> String {
 
 ///|
 fn FakeHost::pk_bytes(self : FakeHost, _ : Int, i : Int) -> Bytes {
-  match mbt_compat::arr_get(self.picks, i) {
+  match collections::arr_get(self.picks, i) {
     Some(p) => p.bytes
     Option::None => "".to_bytes()
   }
@@ -242,7 +244,7 @@ fn FakeHost::pk_bytes(self : FakeHost, _ : Int, i : Int) -> Bytes {
 
 ///|
 fn FakeHost::pk_info(self : FakeHost, _ : Int, i : Int) -> String {
-  match mbt_compat::arr_get(self.picks, i) {
+  match collections::arr_get(self.picks, i) {
     Some(p) => "\{p.held}\t\{p.size.to_int64()}\t\{p.src}"
     Option::None => ""
   }
@@ -251,7 +253,7 @@ fn FakeHost::pk_info(self : FakeHost, _ : Int, i : Int) -> String {
 ///|
 /// An ask let go of (answered, or a drop nothing took): taken.
 fn FakeHost::pk_end(self : FakeHost, id : Int) -> Unit {
-  match mbt_compat::arr_get(self.pick_asks, id - 1) {
+  match collections::arr_get(self.pick_asks, id - 1) {
     Some(a) => a.taken = true
     Option::None => ()
   }
@@ -271,7 +273,7 @@ fn FakeHost::kp_begin(self : FakeHost, name : String, mime : String, way : Int) 
 
 ///|
 fn FakeHost::kp_append(self : FakeHost, id : Int, data : Bytes) -> Int {
-  match mbt_compat::arr_get(self.keeps, id - 1) {
+  match collections::arr_get(self.keeps, id - 1) {
     Some(k) if k.finished < 0 && !k.ended => {
       { let __mbt_b_269 = data; let mut __mbt_bi_269 = 0; while __mbt_bi_269 < __mbt_b_269.length() { let __mbt_bk_269 = __mbt_bi_269; __mbt_bi_269 = __mbt_bi_269 + 1; let b = __mbt_b_269[__mbt_bk_269];
         k.data.push(b)
@@ -284,7 +286,7 @@ fn FakeHost::kp_append(self : FakeHost, id : Int, data : Bytes) -> Int {
 
 ///|
 fn FakeHost::kp_finish(self : FakeHost, id : Int) -> Unit {
-  match mbt_compat::arr_get(self.keeps, id - 1) {
+  match collections::arr_get(self.keeps, id - 1) {
     Some(k) if k.finished < 0 => {
       k.finished = g().frame_no
       self.wants = true
@@ -296,7 +298,7 @@ fn FakeHost::kp_finish(self : FakeHost, id : Int) -> Unit {
 ///|
 /// How a keep stands: kept from the frame after it was finished (1), called off (2), keeping (0), none (-1).
 fn FakeHost::kp_state(self : FakeHost, id : Int) -> Int {
-  match mbt_compat::arr_get(self.keeps, id - 1) {
+  match collections::arr_get(self.keeps, id - 1) {
     Some(k) if k.ended && k.finished < 0 => 2
     Some(k) if k.finished >= 0 && g().frame_no > k.finished => 1
     Some(_) => 0
@@ -308,7 +310,7 @@ fn FakeHost::kp_state(self : FakeHost, id : Int) -> Int {
 /// Where it was kept: where the system keeps downloads ("Download/" and its name; in MBUI_DOWNLOADS_DIR, as a
 /// scripted run's host keeps there, its path).
 fn FakeHost::kp_where(self : FakeHost, id : Int) -> String {
-  match mbt_compat::arr_get(self.keeps, id - 1) {
+  match collections::arr_get(self.keeps, id - 1) {
     Some(k) =>
     match self.env.get("MBUI_DOWNLOADS_DIR").unwrap_or("") {
       "" => "Download/" + k.name
@@ -320,7 +322,7 @@ fn FakeHost::kp_where(self : FakeHost, id : Int) -> String {
 
 ///|
 fn FakeHost::kp_end(self : FakeHost, id : Int) -> Unit {
-  match mbt_compat::arr_get(self.keeps, id - 1) {
+  match collections::arr_get(self.keeps, id - 1) {
     Some(k) => k.ended = true
     Option::None => ()
   }
@@ -472,12 +474,12 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
   if kept_shape(text, size, weight, style, out) is Some(k) {
     return k
   }
-  let n = mbt_compat::utf16_len(text)
+  let n = utf16::len(text)
   let cap = out.length() / 4
   let mut i = 0
   let mut k = 0
   while i < n && k < cap {
-    let c = mbt_compat::utf16_code_unit_at(text, i).to_int()
+    let c = utf16::code_unit_at(text, i).to_int()
     let len = text::next_grapheme(text, i) - i
     let mono = (style & hostapi::style_mono) != 0
     // (a letter measured as a real face measures it: latin_advances)
@@ -555,9 +557,9 @@ fn FakeHost::text_key(self : FakeHost, text : String, size : Double, weight : In
     Some(k) => k
     Option::None =>
     if text_table.v is Some(_) {
-      mbt_compat::utf16_code_unit_at(text, 0).to_int() | fake_fallback_glyph_bit
+      utf16::code_unit_at(text, 0).to_int() | fake_fallback_glyph_bit
     } else {
-      mbt_compat::utf16_code_unit_at(text, 0).to_int()
+      utf16::code_unit_at(text, 0).to_int()
     }
   }
 }
@@ -797,7 +799,7 @@ fn FakeHost::layer_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
       _ => Option::None
     }
   }
-  let layers : mbt_compat::OrderedMap[Int, (Int, Int, Double, Int)] = mbt_compat::ordered_map_new()
+  let layers : collections::OrderedMap[Int, (Int, Int, Double, Int)] = collections::ordered_map_new()
   ext.layer_supported = fn() -> Bool {
     match outside() {
       Some(o) => (o.layer_supported)()
@@ -979,9 +981,9 @@ fn FakeHost::word_at(self : FakeHost, text : String, off : Int) -> (Int, Int) {
   }
   match text_table.v {
     Some(_) => {
-      let head : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::string(text), mbt_compat::MbtJson::number(off.to_double())])
+      let head : codec::Json = codec::Json::Array([codec::Json::string(text), codec::Json::number(off.to_double())])
       match kept_answer("wa", head) {
-        __mbt_mc_30 => match __mbt_mc_30 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_29)) => if __mbt_ap_29.length() >= 2 { let __mbt_el_31 = __mbt_ap_29[0]; let __mbt_el_32 = __mbt_ap_29[1]; match (__mbt_el_31, __mbt_el_32) { (mbt_compat::MbtJson::Number(__mbt_pb_s_27, _), mbt_compat::MbtJson::Number(__mbt_pb_e_28, _)) => { let s = __mbt_pb_s_27; let e = __mbt_pb_e_28; (s.to_int(), e.to_int()) }, _ => match __mbt_mc_30 { _ => (-1, -1) } } } else { match __mbt_mc_30 { _ => (-1, -1) } }, _ => match __mbt_mc_30 { _ => (-1, -1) } }
+        __mbt_mc_30 => match __mbt_mc_30 { Option::Some(codec::Json::Array(__mbt_ap_29)) => if __mbt_ap_29.length() >= 2 { let __mbt_el_31 = __mbt_ap_29[0]; let __mbt_el_32 = __mbt_ap_29[1]; match (__mbt_el_31, __mbt_el_32) { (codec::Json::Number(__mbt_pb_s_27, _), codec::Json::Number(__mbt_pb_e_28, _)) => { let s = __mbt_pb_s_27; let e = __mbt_pb_e_28; (s.to_int(), e.to_int()) }, _ => match __mbt_mc_30 { _ => (-1, -1) } } } else { match __mbt_mc_30 { _ => (-1, -1) } }, _ => match __mbt_mc_30 { _ => (-1, -1) } }
       }
     }
     Option::None => (-1, -1)
@@ -1040,9 +1042,9 @@ fn FakeHost::log(self : FakeHost, s : String) -> Unit {
 /// kept with the text; else as the test made it up (Tester::new's images), one it does not know failed at once.
 fn FakeHost::image_load(self : FakeHost, src : String, max_px : Int) -> Int {
   self.image_loads.push((src, max_px))
-  let head : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::string(src), mbt_compat::MbtJson::number(max_px.to_double())])
+  let head : codec::Json = codec::Json::Array([codec::Json::string(src), codec::Json::number(max_px.to_double())])
   let id = match self.live {
-    Some(l) => live_image(self, l, (l.host.image_load)(src, max_px), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("is", head)])))
+    Some(l) => live_image(self, l, (l.host.image_load)(src, max_px), codec::Json::Object(collections::ordered_map_from_array([("is", head)])))
     Option::None => {
       let id = match (self.image_sizes.get(src), text_table.v) {
         (None, Some(_)) =>
@@ -1262,7 +1264,7 @@ fn FakeHost::image_load_bytes(self : FakeHost, data : Bytes, max_px : Int) -> In
   let id = match self.live {
     Some(l) => {
       let head = image_bytes_head(data, max_px)
-      live_image(self, l, (l.host.image_load_bytes)(data, max_px), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ib", head)])))
+      live_image(self, l, (l.host.image_load_bytes)(data, max_px), codec::Json::Object(collections::ordered_map_from_array([("ib", head)])))
     }
     Option::None =>
     if is_raw_premul(data) {
@@ -1311,7 +1313,7 @@ fn FakeHost::image_load_bytes(self : FakeHost, data : Bytes, max_px : Int) -> In
     }
   }
   // (said to take a while: done that long after it is asked for, Tester::decode_bytes_after)
-  match mbt_compat::arr_search_by(fake_decode_bytes_after.v, fn(d) { (d.0 == data) }) {
+  match collections::arr_search_by(fake_decode_bytes_after.v, fn(d) { (d.0 == data) }) {
     Some(i) => self.decode_due.set(id, self.time + fake_decode_bytes_after.v[i].1)
     None =>
     if looks_like_svg(data) {
@@ -1368,15 +1370,15 @@ pub fn host_image_bytes_known(bars : Array[(String, Int)]) -> Unit {
 ///|
 /// Stops the test where what the host holds of the bytes handed over goes over its file's bar by more than a tenth.
 fn host_image_bytes_held(f : FakeHost) -> Unit {
-  let file = match mbt_compat::str_find(f.made_at, ":") {
-    Some(i) => mbt_compat::str_unsafe_substring(f.made_at, start=0, end=i)
+  let file = match utf16::find(f.made_at, ":") {
+    Some(i) => utf16::substr(f.made_at, start=0, end=i)
     None => f.made_at
   }
   let bar = host_image_bytes_bars.get(file).unwrap_or(host_image_bytes_free)
   // (the most each file's Testers held, said as it grows: motion_runs, `MOTION held host_image_bytes <file> <bytes>`)
   if motion_runs() && f.image_bytes_now > host_image_bytes_most.get(file).unwrap_or(0) {
     host_image_bytes_most.set(file, f.image_bytes_now)
-    mbt_compat::mbt_println(("MOTION held host_image_bytes \{file} \{f.image_bytes_now}").to_string())
+    halt::println(("MOTION held host_image_bytes \{file} \{f.image_bytes_now}").to_string())
   }
   if f.image_bytes_now.to_int64() * 10L > bar.to_int64() * 11L {
     halt::saying("the host holds \{f.image_bytes_now} bytes handed over for decodes at once (fake_host.pion: host_image_bytes_known), " +
@@ -1501,7 +1503,7 @@ fn FakeHost::image_free(self : FakeHost, id : Int) -> Unit {
 ///|
 fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
   self.view_ids += 1
-  self.views.push("open \{self.view_ids} \{kind} \{mbt_compat::utf16_len(arg)}")
+  self.views.push("open \{self.view_ids} \{kind} \{utf16::len(arg)}")
   self.view_kinds.set(self.view_ids, kind)
   self.view_ids
 }
@@ -1600,8 +1602,8 @@ fn fake_view_info(f : FakeHost, id : Int, out : FixedArray[Double]) -> Int {
 /// What its sites say, the view's own first (Tester::view_says…), then the views' common queue (Tester::site_says).
 fn FakeHost::view_site_next(self : FakeHost, id : Int) -> String {
   let e = match self.site_of.get(id) {
-    Some(q) if q.length() > 0 => mbt_compat::arr_remove(q, 0)
-    _ => if self.site.length() > 0 { mbt_compat::arr_remove(self.site, 0) } else { "" }
+    Some(q) if q.length() > 0 => collections::arr_remove(q, 0)
+    _ => if self.site.length() > 0 { collections::arr_remove(self.site, 0) } else { "" }
   }
   // (a page that said something is there: what was sent to it runs)
   if e.starts_with("{\"said\"") {
@@ -1617,24 +1619,24 @@ fn FakeHost::view_site_next(self : FakeHost, id : Int) -> String {
 /// something since it started), in the order sent.
 fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> Unit {
   if what == 1 {
-    self.scripts_sent.push("\{id} \{mbt_compat::utf16_len(text)} \{script_hash(text)}")
+    self.scripts_sent.push("\{id} \{utf16::len(text)} \{script_hash(text)}")
     match self.scripts_waiting.get(id) {
       Some(q) => q.push(text)
       Option::None => self.scripts_waiting.set(id, [text])
     }
     fake_scripts_flush(self, id)
   } else if what == 2 {
-    let parts = mbt_compat::arr_map(text.split(" "), fn(p) { p })
-    let slop = match (match mbt_compat::mbt_json_parse(mbt_compat::arr_get(parts, 1).unwrap_or("0")) { Ok(v) => Some(v), Err(_) => None }) {
+    let parts = collections::arr_map(text.split(" "), fn(p) { p })
+    let slop = match (match codec::parse_json(collections::arr_get(parts, 1).unwrap_or("0")) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Number(n, _)) => n
       _ => 0.0
     }
-    self.view_touch.set(id, (mbt_compat::arr_get(parts, 0).unwrap_or("all"), slop))
+    self.view_touch.set(id, (collections::arr_get(parts, 0).unwrap_or("all"), slop))
     self.views.push("touch \{id} \{text}")
   } else if what == 4 {
     let rects : Array[Double] = []
     for p in text.split(" ") {
-      match (match mbt_compat::mbt_json_parse(p) { Ok(v) => Some(v), Err(_) => None }) {
+      match (match codec::parse_json(p) { Ok(v) => Some(v), Err(_) => None }) {
         Some(.Number(n, _)) => rects.push(n)
         _ => ()
       }
@@ -1659,7 +1661,7 @@ fn fake_page_there(f : FakeHost, id : Int) -> Bool {
   }
   let loading = match f.site_states.get(id) {
     Some(st) =>
-    match (match mbt_compat::mbt_json_parse(st) { Ok(v) => Some(v), Err(_) => None }) {
+    match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => m.get("loading") is Option::Some(.True)
       _ => false
     }
@@ -1683,7 +1685,7 @@ fn fake_scripts_flush(f : FakeHost, id : Int) -> Unit {
       }
       for js in q {
         run.push(js)
-        f.views.push("script \{id} \{mbt_compat::utf16_len(js)} \{script_hash(js)}")
+        f.views.push("script \{id} \{utf16::len(js)} \{script_hash(js)}")
       }
       q.clear()
     }
@@ -1694,7 +1696,7 @@ fn fake_scripts_flush(f : FakeHost, id : Int) -> Unit {
 ///|
 /// A request's body: as the run recorded it (Tester::view_said); else none.
 fn FakeHost::view_site_body(self : FakeHost, id : Int, req : Int) -> Bytes {
-  self.site_bodies.get((id, req)).unwrap_or(mbt_compat::bytes_make(0, 0.to_byte()))
+  self.site_bodies.get((id, req)).unwrap_or(collections::bytes_make(0, 0.to_byte()))
 }
 
 ///|
@@ -1739,7 +1741,7 @@ fn FakeHost::view_text(self : FakeHost, id : Int, what : Int) -> Option[String] 
 /// The oldest frame grabbed, taken (the grab's state back to none asked, as a host's).
 fn FakeHost::view_still(self : FakeHost, id : Int) -> Bytes {
   let b = match self.view_stills.get(id) {
-    Some(q) if q.length() > 0 => mbt_compat::arr_remove(q, 0)
+    Some(q) if q.length() > 0 => collections::arr_remove(q, 0)
     _ => "".to_bytes()
   }
   if self.view_texts.get((id, 2)) == Some("2") {
@@ -1781,7 +1783,7 @@ fn FakeHost::pdf_pages(self : FakeHost, doc : Int) -> Int {
     // as the host counted them, when kept with the text; else the fake's 3
     Some(named) if text_table.v is Some(_) =>
     match kept_answer("pn", pdf_head(named, [])) {
-      Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int()
+      Some(codec::Json::Number(n, _)) => n.to_int()
       _ => 3
     }
     Some(_) => 3
@@ -1796,7 +1798,7 @@ fn FakeHost::pdf_page_size(self : FakeHost, doc : Int, page : Int, out : FixedAr
   match self.pdfs.get(doc) {
     Some(named) if text_table.v is Some(_) =>
     match kept_answer("ps", pdf_head(named, [page])) {
-      __mbt_mc_36 => match __mbt_mc_36 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_35)) => if __mbt_ap_35.length() >= 2 { let __mbt_el_37 = __mbt_ap_35[0]; let __mbt_el_38 = __mbt_ap_35[1]; match (__mbt_el_37, __mbt_el_38) { (mbt_compat::MbtJson::Number(__mbt_pb_w_33, _), mbt_compat::MbtJson::Number(__mbt_pb_h_34, _)) => { let w = __mbt_pb_w_33; let h = __mbt_pb_h_34; {
+      __mbt_mc_36 => match __mbt_mc_36 { Option::Some(codec::Json::Array(__mbt_ap_35)) => if __mbt_ap_35.length() >= 2 { let __mbt_el_37 = __mbt_ap_35[0]; let __mbt_el_38 = __mbt_ap_35[1]; match (__mbt_el_37, __mbt_el_38) { (codec::Json::Number(__mbt_pb_w_33, _), codec::Json::Number(__mbt_pb_h_34, _)) => { let w = __mbt_pb_w_33; let h = __mbt_pb_h_34; {
         out[0] = w
         out[1] = h
       } }, _ => match __mbt_mc_36 { _ => () } } } else { match __mbt_mc_36 { _ => () } }, _ => match __mbt_mc_36 { _ => () } }
@@ -2026,8 +2028,8 @@ fn FakeHost::window_open(self : FakeHost, what : String) -> Bool {
 ///|
 /// A window brought to the front where one opened for `what` is open still (Tester::close_window), kept.
 fn FakeHost::window_front(self : FakeHost, what : String) -> Bool {
-  let open = mbt_compat::arr_iter(self.windows_opened).filter(fn(w) { w == what }).count() >
-  mbt_compat::arr_iter(self.windows_closed).filter(fn(w) { w == what }).count()
+  let open = collections::arr_iter(self.windows_opened).filter(fn(w) { w == what }).count() >
+  collections::arr_iter(self.windows_closed).filter(fn(w) { w == what }).count()
   if open {
     self.windows_fronted.push(what)
   }
@@ -2061,10 +2063,10 @@ fn FakeHost::window_open_id(self : FakeHost, what : String) -> Int {
   guard self.windows_in_process else { return 0 }
   self.window_ids = self.window_ids + 1
   let wid = self.window_ids
-  let parsed = match mbt_compat::mbt_json_parse(what) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::null() }
-  let said : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = match parsed {
+  let parsed = match codec::parse_json(what) { Ok(v) => v, Err(_) => codec::Json::null() }
+  let said : collections::OrderedMap[String, codec::Json] = match parsed {
     .Object(m) => m
-    _ => mbt_compat::ordered_map_new()
+    _ => collections::ordered_map_new()
   }
   if !self.window_sizes.contains(wid) {
     match (said.get("w"), said.get("h")) {
@@ -2169,7 +2171,7 @@ fn FakeHost::mk_start(self : FakeHost, _ : Bytes, marks : String) -> Int {
 /// How drawing `id` goes: 0 drawing (until the frame after it was asked, or by hand: at once, the test's word told
 /// as a host's event), 1 drawn, -1 none.
 fn FakeHost::mk_state(self : FakeHost, id : Int) -> Int {
-  match mbt_compat::arr_get(self.marks, id - 1) {
+  match collections::arr_get(self.marks, id - 1) {
     Some((_, frame)) => if self.marks_by_hand || g().frame_no > frame { 1 } else { 0 }
     Option::None => -1
   }
@@ -2177,7 +2179,7 @@ fn FakeHost::mk_state(self : FakeHost, id : Int) -> Int {
 
 ///|
 fn FakeHost::mk_png(self : FakeHost, id : Int) -> Bytes {
-  mbt_compat::arr_get(self.marks_out, id - 1).unwrap_or("".to_bytes())
+  collections::arr_get(self.marks_out, id - 1).unwrap_or("".to_bytes())
 }
 
 ///|
@@ -2271,7 +2273,7 @@ fn FakeHost::window_corner(self : FakeHost) -> Double {
     0.0
   } else {
     match self.window_corners {
-      Some(k) => mbt_compat::fixed_array_fold(k, 0.0, fn(m, r) { dmax(m, r) })
+      Some(k) => collections::fixed_array_fold(k, 0.0, fn(m, r) { dmax(m, r) })
       Option::None => self.window_corner
     }
   }
@@ -2379,7 +2381,7 @@ fn FakeHost::hold_words(self : FakeHost, channel : String, title : String, body 
 /// The legacy encodings it decodes (@hostapi.decode_charset): GB18030 and the two it holds (fake_gb18030.pion); the
 /// system's others are a host's own (its contract's).
 fn fake_charset(charset : String) -> Bool {
-  let c = mbt_compat::str_to_upper(charset)
+  let c = utf16::to_upper(charset)
   c == "GB18030" || c == "GBK" || c == "GB2312"
 }
 
@@ -2452,7 +2454,7 @@ fn FakeHost::pw_able(_ : FakeHost) -> Bool {
 ///|
 fn FakeHost::pw_run(_ : FakeHost, args : String) -> Int {
   guard fake_op.v is Some(_) else { return 0 }
-  let given = mbt_compat::arr_map(args.split("\u{1f}"), fn(a) { a })
+  let given = collections::arr_map(args.split("\u{1f}"), fn(a) { a })
   // (each argument ended by the separator: the last piece is none)
   ignore(given.pop())
   fake_op_runs.push(given)
@@ -2541,8 +2543,8 @@ fn FakeHost::wa_able(_ : FakeHost) -> Bool {
 ///|
 fn FakeHost::wa_get(_ : FakeHost, ask : String) -> Int {
   guard fake_passkey.v is Some(_) else { return 0 }
-  let p = mbt_compat::arr_map(ask.split("\u{1f}"), fn(a) { a })
-  fake_passkey_asks.push((mbt_compat::arr_get(p, 0).unwrap_or(""), mbt_compat::arr_get(p, 1).unwrap_or(""), mbt_compat::arr_get(p, 2).unwrap_or(""), mbt_compat::arr_get(p, 3).unwrap_or("")))
+  let p = collections::arr_map(ask.split("\u{1f}"), fn(a) { a })
+  fake_passkey_asks.push((collections::arr_get(p, 0).unwrap_or(""), collections::arr_get(p, 1).unwrap_or(""), collections::arr_get(p, 2).unwrap_or(""), collections::arr_get(p, 3).unwrap_or("")))
   fake_passkey_asks.length()
 }
 
@@ -2632,7 +2634,7 @@ fn FakeHost::cl_set(self : FakeHost, text : String, png : Bytes, label : String)
 fn FakeHost::cl_read(self : FakeHost) -> Int {
   let ask : FakeClipRead = FakeClipRead::{ answer: Option::None }
   if self.dev.held.length() > 0 {
-    ask.answer = Some((mbt_compat::arr_remove(self.dev.held, 0), g().frame_no))
+    ask.answer = Some((collections::arr_remove(self.dev.held, 0), g().frame_no))
     self.wants = true
   }
   self.dev.reads.push(ask)
@@ -2642,7 +2644,7 @@ fn FakeHost::cl_read(self : FakeHost) -> Int {
 ///|
 /// What read `id` was answered with, from the frame after it was given.
 fn FakeHost::clip_given(self : FakeHost, id : Int) -> Option[Clipboard] {
-  guard mbt_compat::arr_get(self.dev.reads, id - 1) is Option::Some(r) else { return Option::None }
+  guard collections::arr_get(self.dev.reads, id - 1) is Option::Some(r) else { return Option::None }
   match r.answer {
     Some((c, at)) if g().frame_no > at => Some(c)
     _ => Option::None
@@ -2681,7 +2683,7 @@ fn FakeHost::cl_picture(self : FakeHost, id : Int) -> Int {
 fn FakeHost::cl_png(self : FakeHost, id : Int) -> Bytes {
   match self.clip_given(id) {
     Option::Some(__mbt_sp_42) if (match __mbt_sp_42.picture { ClipPicture::Png(b) => true, _ => false }) => match __mbt_sp_42.picture { ClipPicture::Png(b) => b, _ => panic("unreachable") }
-    _ => mbt_compat::bytes_make(0, 0.to_byte())
+    _ => collections::bytes_make(0, 0.to_byte())
   }
 }
 
@@ -2705,7 +2707,7 @@ fn FakeHost::cl_file_name(self : FakeHost, id : Int, i : Int) -> String {
 fn FakeHost::cl_file(self : FakeHost, id : Int, i : Int) -> Bytes {
   match self.clip_given(id) {
     Some(c) if i >= 0 && i < c.files.length() => c.files[i].1
-    _ => mbt_compat::bytes_make(0, 0.to_byte())
+    _ => collections::bytes_make(0, 0.to_byte())
   }
 }
 
@@ -2715,18 +2717,18 @@ fn FakeHost::cl_file(self : FakeHost, id : Int, i : Int) -> Bytes {
 
 ///|
 fn FakeHost::find_notice(self : FakeHost, text : String) -> Option[Int] {
-  mbt_compat::arr_search_by(self.notices, fn(n) { n.title.contains(text) || n.body.contains(text) })
+  collections::arr_search_by(self.notices, fn(n) { n.title.contains(text) || n.body.contains(text) })
 }
 
 ///|
 fn FakeHost::open_notice(self : FakeHost, index : Int) -> Unit {
-  self.notice_opened = mbt_compat::arr_remove(self.notices, index).opens
+  self.notice_opened = collections::arr_remove(self.notices, index).opens
 }
 
 ///|
 /// A notification shown: kept, one of the same tag replaced.
 fn FakeHost::nt_show(self : FakeHost, channel : String, tag : String, title : String, body : String, opens : String) -> Unit {
-  let kept = mbt_compat::arr_filter(self.notices, fn(n) { tag == "" || n.tag != tag })
+  let kept = collections::arr_filter(self.notices, fn(n) { tag == "" || n.tag != tag })
   self.notices.clear()
   self.notices.extend(kept)
   self.notices.push(Notice::{ channel: channel, tag: tag, title: title, body: body, opens: opens })
@@ -2734,7 +2736,7 @@ fn FakeHost::nt_show(self : FakeHost, channel : String, tag : String, title : St
 
 ///|
 fn FakeHost::nt_cancel(self : FakeHost, tag : String) -> Unit {
-  let kept = mbt_compat::arr_filter(self.notices, fn(n) { n.tag != tag })
+  let kept = collections::arr_filter(self.notices, fn(n) { n.tag != tag })
   self.notices.clear()
   self.notices.extend(kept)
 }
@@ -2951,7 +2953,7 @@ fn FakeHost::st_pointer_at(self : FakeHost, id : Int, x : Double, y : Double, sh
 /// Stream `id`'s next event, as the test or the run said it.
 fn FakeHost::st_next(self : FakeHost, id : Int) -> String {
   match self.stream_said.get(id) {
-    Some(q) if q.length() > 0 => mbt_compat::arr_remove(q, 0)
+    Some(q) if q.length() > 0 => collections::arr_remove(q, 0)
     _ => ""
   }
 }
@@ -3038,8 +3040,8 @@ fn FakeHost::post_next(_ : FakeHost) -> Option[(String, String, Bytes)] {
   if fake_posted.is_empty() {
     return Option::None
   }
-  let (channel, json, b) = mbt_compat::arr_remove(fake_posted, 0)
-  Some((channel, json, b.unwrap_or(mbt_compat::bytes_make(0, 0.to_byte()))))
+  let (channel, json, b) = collections::arr_remove(fake_posted, 0)
+  Some((channel, json, b.unwrap_or(collections::bytes_make(0, 0.to_byte()))))
 }
 
 // The app's own calls of its host (@hostapi native.pion; @ui's native_call.pion) as a test has them: each waits until
@@ -3050,7 +3052,7 @@ fn FakeHost::post_next(_ : FakeHost) -> Option[(String, String, Bytes)] {
 ///|
 /// A call asked (its id, from 1: its place).
 fn FakeHost::ncall_call(self : FakeHost, name : String, params : String) -> Int {
-  let params = match mbt_compat::mbt_json_parse(params) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::string(params) }
+  let params = match codec::parse_json(params) { Ok(v) => v, Err(_) => codec::Json::string(params) }
   let ask : FakeNative = FakeNative::{ name: name, params: params, answer: Option::None, said: false }
   let mut held = -1
   for i, h in self.dev.native_held {
@@ -3060,7 +3062,7 @@ fn FakeHost::ncall_call(self : FakeHost, name : String, params : String) -> Int 
     }
   }
   if held >= 0 {
-    ask.answer = Some(mbt_compat::arr_remove(self.dev.native_held, held).1)
+    ask.answer = Some(collections::arr_remove(self.dev.native_held, held).1)
   } else {
     match self.dev.native_auto.get(name) {
       Option::Some(answer) => ask.answer = Some(answer(params))
@@ -3077,8 +3079,8 @@ fn FakeHost::ncall_call(self : FakeHost, name : String, params : String) -> Int 
 
 ///|
 /// Call `id`'s answer, once its host's event told it (fake_native_due).
-fn FakeHost::native_given(self : FakeHost, id : Int) -> Option[Result[mbt_compat::MbtJson, String]] {
-  guard mbt_compat::arr_get(self.dev.natives, id - 1) is Option::Some(a) && a.said else { return Option::None }
+fn FakeHost::native_given(self : FakeHost, id : Int) -> Option[Result[codec::Json, String]] {
+  guard collections::arr_get(self.dev.natives, id - 1) is Option::Some(a) && a.said else { return Option::None }
   a.answer
 }
 
@@ -3228,10 +3230,10 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
     "appsaid" => {
       // (what the app's own native call `NAME` says from here on, `NAME TEXT`, as a device's host comes to say it:
       // changed outside the app, posted on its channel as the host tells it, app_calls.h)
-      match mbt_compat::str_find(arg, " ") {
+      match utf16::find(arg, " ") {
         Some(i) => {
-          let name = mbt_compat::utf16_slice(arg, 0, i)
-          self.app_said.set(name, ({ let __mbt_sl_43 = arg; mbt_compat::utf16_slice(__mbt_sl_43, i + 1, mbt_compat::utf16_len(__mbt_sl_43)) }))
+          let name = utf16::slice(arg, 0, i)
+          self.app_said.set(name, ({ let __mbt_sl_43 = arg; utf16::slice(__mbt_sl_43, i + 1, utf16::len(__mbt_sl_43)) }))
           fake_post(self, name, "{}", Option::None)
           ""
         }
@@ -3252,16 +3254,16 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
     "picks" => {
       self.picks.clear()
       for part in arg.split(" ") {
-        match mbt_compat::str_rev_find(part, ":") {
+        match utf16::rev_find(part, ":") {
           Option::Some(i) => {
             // (NAME:SIZE so many bytes; NAME:WxH a picture so many pixels across and down, as a picker gives a
             // photo: its bytes a PNG's)
-            let said = ({ let __mbt_sl_44 = part; mbt_compat::utf16_slice(__mbt_sl_44, i + 1, mbt_compat::utf16_len(__mbt_sl_44)) })
-            let bytes = match mbt_compat::str_find(said, "x") {
-              Some(k) => { let slen = mbt_compat::utf16_len(said); picked_picture(digits_of(mbt_compat::str_unsafe_substring(said, start=0, end=k)), digits_of(mbt_compat::str_unsafe_substring(said, start=k + 1, end=slen))) }
-              None => mbt_compat::bytes_make(digits_of(said), 120.to_byte())
+            let said = ({ let __mbt_sl_44 = part; utf16::slice(__mbt_sl_44, i + 1, utf16::len(__mbt_sl_44)) })
+            let bytes = match utf16::find(said, "x") {
+              Some(k) => { let slen = utf16::len(said); picked_picture(digits_of(utf16::substr(said, start=0, end=k)), digits_of(utf16::substr(said, start=k + 1, end=slen))) }
+              None => collections::bytes_make(digits_of(said), 120.to_byte())
             }
-            self.picks.push({ name: mbt_compat::utf16_slice(part, 0, i), bytes: bytes, held: 0, size: bytes.length().to_double(), src: "" })
+            self.picks.push({ name: utf16::slice(part, 0, i), bytes: bytes, held: 0, size: bytes.length().to_double(), src: "" })
           }
           Option::None => ()
         }
@@ -3276,7 +3278,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
 /// The number `s`'s digits say.
 fn digits_of(s : String) -> Int {
   let mut n = 0
-  { let __mbt_s_3071 = s; let __mbt_sn_3071 = __mbt_s_3071.length(); let mut __mbt_sp_3071 = 0; while __mbt_sp_3071 < __mbt_sn_3071 { let (__mbt_ch_3071, __mbt_spn_3071) = mbt_compat::str_cursor_step(__mbt_s_3071, __mbt_sp_3071); __mbt_sp_3071 = __mbt_spn_3071; let ch = __mbt_ch_3071;
+  { let __mbt_s_3071 = s; let __mbt_sn_3071 = __mbt_s_3071.length(); let mut __mbt_sp_3071 = 0; while __mbt_sp_3071 < __mbt_sn_3071 { let (__mbt_ch_3071, __mbt_spn_3071) = utf16::cursor_step(__mbt_s_3071, __mbt_sp_3071); __mbt_sp_3071 = __mbt_spn_3071; let ch = __mbt_ch_3071;
     n = n * 10 + (ch.to_int() - 48)
   } }
   n
@@ -3328,7 +3330,7 @@ fn FakeHost::keeps_sources(self : FakeHost) -> Bool {
 /// Over a host's kept text, as that host said of its fonts (any of them), asked of nothing new; else not.
 fn FakeHost::lines_on_pixels(_ : FakeHost) -> Bool {
   match text_table.v {
-    Some(t) => mbt_compat::arr_any(t.metrics.values(), fn(r) { r.length() > 5 && r[5] == 1.0 })
+    Some(t) => collections::arr_any(t.metrics.values(), fn(r) { r.length() > 5 && r[5] == 1.0 })
     Option::None => false
   }
 }
@@ -3351,7 +3353,7 @@ fn posted_tell() -> Unit {
     Option::None => return
   }
   while fake_dues.length() > 0 && fake_dues[0].0 <= now + 1.0e-9 {
-    let (_, _, _, f) = mbt_compat::arr_remove(fake_dues, 0)
+    let (_, _, _, f) = collections::arr_remove(fake_dues, 0)
     f()
     if fake_posted.length() > 0 {
       on_outside(outside_posted, 0, 0)
@@ -3429,7 +3431,7 @@ pub fn FakeHost::due(self : FakeHost, at : Double, what : String, f : () -> Unit
   while i > 0 && (fake_dues[i - 1].0 > at || (fake_dues[i - 1].0 == at && fake_dues[i - 1].1 > entry.1)) {
     i -= 1
   }
-  mbt_compat::arr_insert(fake_dues, i, entry)
+  collections::arr_insert(fake_dues, i, entry)
 }
 
 ///|

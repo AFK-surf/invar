@@ -7,7 +7,6 @@
 //   - 200x mount/unmount leak check, mid-dispatch unmount (focus-chain + others), window listener disposal,
 //     re-entrant registration, dead view no-op, and secondary window `window_gone` cleanup.
 
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -261,7 +260,7 @@ test "key_up: 200x leak check, mid-dispatch unmount (focus-chain + others), wind
 
   // Window-scoped on_window_key_up: LIFO, mid-dispatch cross-dispose (`still_live`), idempotent dispose, and re-entrancy.
   log.clear()
-  let d1_ref : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+  let d1_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
   let d1 = on_window_key_up(fn(code : Int, mods : Int) -> Bool {
     log.push("w1:\{code}:\{mods}")
     false
@@ -292,7 +291,7 @@ test "key_up: 200x leak check, mid-dispatch unmount (focus-chain + others), wind
 
   // Re-entrant window listener registration from inside a node handler & dead view no-op.
   log.clear()
-  let dead_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let dead_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
   let t3 = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
       dead_ref.v = Some(b)

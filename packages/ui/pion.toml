@@ -4,6 +4,8 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+collections = { path = "../collections" }
+utf16 = { path = "../utf16" }
 halt = { path = "../halt" }
 dmath = { path = "../dmath" }
 codec = { path = "../codec" }
@@ -16,7 +18,6 @@ signals = { path = "../signals" }
 view = { path = "../view" }
 damage = { path = "../damage" }
 ui_effect = { path = "../ui_effect" }
-mbt_compat = { path = "../mbt_compat" }
 causal = { path = "../causal" }
 redacted = { path = "../redacted" }
 

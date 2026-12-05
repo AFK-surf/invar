@@ -6,14 +6,13 @@
 //    right-edge scrollbar hover trigger, wakes on its own foot, and leaves the
 //    vertical right edge outside the overlay working normally.
 
-import "mbt_compat"
 import "signals"
 
 test "bar_near_at: full-width across scroller inside vertical column never shadows right edge off its foot" {
   let show_overlay = signals::signal(false)
-  let vert_near = mbt_compat::ref_new(false)
-  let across_near = mbt_compat::ref_new(false)
-  let overlay_near = mbt_compat::ref_new(false)
+  let vert_near = signals::ref_new(false)
+  let across_near = signals::ref_new(false)
+  let overlay_near = signals::ref_new(false)
 
   let t = Tree::new(fn(root : View) {
     let _ = root.width(Live::Is(Some(300.0))).height(Live::Is(Some(200.0)))
@@ -63,8 +62,8 @@ test "bar_near_at: full-width across scroller inside vertical column never shado
 }
 
 test "bar_near_at: sibling upper across overlay still occludes lower vertical right edge" {
-  let vert_near = mbt_compat::ref_new(false)
-  let across_near = mbt_compat::ref_new(false)
+  let vert_near = signals::ref_new(false)
+  let across_near = signals::ref_new(false)
 
   let t = Tree::new(fn(root : View) {
     let _ = root.width(Live::Is(Some(300.0))).height(Live::Is(Some(200.0)))

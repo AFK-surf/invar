@@ -1,5 +1,5 @@
 import "halt"
-import "mbt_compat"
+import "collections"
 import "paint"
 import "view"
 
@@ -1907,7 +1907,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     glass_paint.in_group = glass_paint.in_group + 1
   }
   let ink = (glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare)
-  match mbt_compat::opt_map(n.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
+  match collections::opt_map(n.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
     Some(gl) if gl.liquid && gl.adaptive && !glass_paint.solid => {
       glass_paint.ink_x = n.x + n.fw / 2.0
       glass_paint.ink_y = n.y + n.fh / 2.0
