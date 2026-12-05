@@ -434,6 +434,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (ONE) {
             systemFrameNeeded = true;
             MBText.reset();
+            if (lost) Native.imagesUntold();
             if (!started) {
                 started = true;
                 // (a run to a declared moment: the app's clock is its frames' from the start, shotFrame below)
@@ -654,6 +655,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (mine != setUp) {
             Native.surfaceCreated();
             MBText.reset();
+            Native.imagesUntold();
             Native.resize(getWidth(), getHeight());
             mine = ++setUp;
             sys = true;
