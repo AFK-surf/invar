@@ -4219,7 +4219,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     cv = { t, fb, w: W, h: Hh };
   }
 
-  function grabOf(start, end, count, donorOf = null) {
+  function grabOf(start, end, count, donorOf = null, boundsOnly = false) {
     const a = start * INST;
     // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
     const kind = Math.round(f32[a + 5]);
@@ -4332,6 +4332,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const px0 = Math.max(0, Math.floor((capX0 - margin) * sc)), px1 = Math.min(W, Math.ceil((capX1 + margin) * sc));
     const pb0 = Math.max(0, Hh - Math.ceil((capY1 + margin) * sc)), pb1 = Math.min(Hh, Hh - Math.floor((capY0 - margin) * sc));
     if (px1 <= px0 || pb1 <= pb0 || x1 <= x0 || y1 <= y0) return null;
+    if (boundsOnly) return { px0, pb0, w: px1 - px0, h: pb1 - pb0, top: Hh };
     // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
     if (cutOn && (px1 <= cut[0] || cut[0] + cut[2] <= px0 || pb1 <= cut[1] || cut[1] + cut[3] <= pb0)) return null;
     const w = px1 - px0, h = pb1 - pb0;
@@ -4639,6 +4640,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       y0 = Math.min(ay0, ay1, ay2, ay3) - 1;
       y1 = Math.max(ay0, ay1, ay2, ay3) + 1;
     }
+    if (kind !== 14 && kind !== 15 && (angle === 0 || f32[b + 35] > 0.5)) {
+      const cb = (kind === 6 && (f32[b + 23] > 0 || f32[run * INST + 23] > 0)) ? run * INST : b;
+      const cpad = (f32[cb + 24] > 0 || f32[cb + 25] > 0 || f32[cb + 26] > 0 || f32[cb + 27] > 0) ? 1 : 0;
+      if (f32[cb + 16] - cpad > x0) x0 = f32[cb + 16] - cpad;
+      if (f32[cb + 17] - cpad > y0) y0 = f32[cb + 17] - cpad;
+      if (f32[cb + 18] + cpad < x1) x1 = f32[cb + 18] + cpad;
+      if (f32[cb + 19] + cpad < y1) y1 = f32[cb + 19] + cpad;
+      if (f32[cb + 44] > 0 || f32[cb + 45] > 0 || f32[cb + 46] > 0 || f32[cb + 47] > 0) {
+        if (f32[cb + 40] - 1 > x0) x0 = f32[cb + 40] - 1;
+        if (f32[cb + 41] - 1 > y0) y0 = f32[cb + 41] - 1;
+        if (f32[cb + 42] + 1 < x1) x1 = f32[cb + 42] + 1;
+        if (f32[cb + 43] + 1 < y1) y1 = f32[cb + 43] + 1;
+      }
+      if (x1 <= x0 || y1 <= y0) {
+        out[o] = 1e9; out[o + 1] = 1e9; out[o + 2] = -1e9; out[o + 3] = -1e9;
+        return;
+      }
+    }
     out[o] = x0; out[o + 1] = y0; out[o + 2] = x1; out[o + 3] = y1;
   }
   const reachOne = new Float64Array(4);
@@ -4656,10 +4675,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // A capture once looked over every instance before it, its glass's every instance and every hole each: ten captures
   // over a canvas of 17k instances went over it a hundred times a frame.
   let f32Gen = 0;
-  const fix = { f32: null, gen: -1, n: -1, kind: new Int32Array(0), box: new Float64Array(0), boxed: false,
+  const fix = { f32: null, gen: -1, n: -1, sc: -1, kind: new Int32Array(0), box: new Float64Array(0), boxed: false,
     wide: new Int32Array(0), wideN: 0, holes: new Int32Array(0), holesN: 0, tidAt: new Map(), ext: new Map() };
   function frameIndexFree() {
-    fix.f32 = null; fix.gen = -1; fix.n = -1;
+    fix.f32 = null; fix.gen = -1; fix.n = -1; fix.sc = -1;
     fix.kind = new Int32Array(0); fix.box = new Float64Array(0); fix.wide = new Int32Array(0); fix.holes = new Int32Array(0);
     fix.tidAt.clear(); fix.ext.clear();
   }
@@ -4684,7 +4703,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (at) at.push(i);
         else tidAt.set(tid, [i]);
       }
-      if (tid < 0 || k === 7 || ((k === 10 || k === 11) && f32[b + 23] > 0)) wide[wideN++] = i;
+      if (tid < 0 || k === 8 || k === 7 || ((k === 10 || k === 11) && f32[b + 23] > 0)) wide[wideN++] = i;
       if (k === 9) holes[holesN++] = i;
     }
     fix.wideN = wideN; fix.holesN = holesN;
@@ -4711,40 +4730,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   // What the capture `tid` (its instances, frameIndex's) reaches, its margin round its instances' boxes, as underTake
   // widens by it: x0 y0 x1 y1, null where it has no box.
-  function captureExt(ix, tid) {
+  function captureExt(ix, tid, count, sc, donorOf) {
+    if (ix.sc !== sc || ix.donorOf !== donorOf) { ix.ext.clear(); ix.sc = sc; ix.donorOf = donorOf; }
     const had = ix.ext.get(tid);
     if (had !== undefined) return had;
     const at = ix.tidAt.get(tid);
-    const a = at[0] * INST;
-    const gkind = Math.round(f32[a + 5]);
-    const isContained = gkind === 5 && f32[a + 7] < 0;
-    const blurR = (gkind === 6 && f32[a + 7] < 0) ? 0 : Math.abs(f32[a + 7]);
-    const mergedLiquid = gkind === 6 && f32[a + 23] > 0;
-    const unmergedLiquid = gkind === 6 && !mergedLiquid;
-    let margin = (isContained || (gkind === 5 && f32[a + 22] < -0.5)) ? 0 : 3 * blurR + (gkind === 6 ? f32[a + 21] * (1 + Math.abs(f32[a + 22])) + Math.max(f32[a + 23], 0) : 0) + 2;
-    let gx0 = 1e9, gy0 = 1e9, gx1 = -1e9, gy1 = -1e9;
-    for (let q = 0; q < at.length; q++) {
-      const b = at[q] * INST;
-      let bx0, by0, bx1, by1;
-      if (gkind === 6) {
-        const m23 = Math.max(unmergedLiquid ? f32[b + 23] : f32[a + 23], 0) + (unmergedLiquid && f32[b + 23] < -0.5 ? 8 : 0);
-        bx0 = f32[b] - m23; by0 = f32[b + 1] - m23;
-        bx1 = f32[b] + f32[b + 2] + m23; by1 = f32[b + 1] + f32[b + 3] + m23;
-        if (unmergedLiquid) {
-          const bm = 3 * blurR + f32[b + 21] * (1 + Math.abs(f32[b + 22])) + Math.max(f32[b + 23], 0) + 2;
-          if (bm > margin) margin = bm;
-        }
-      } else {
-        const t5 = gkind === 5 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5 && f32[b + 23] > -2.5 ? 8 : 0;
-        bx0 = Math.max(f32[b] - t5, f32[b + 16]); by0 = Math.max(f32[b + 1] - t5, f32[b + 17]);
-        bx1 = Math.min(f32[b] + f32[b + 2] + t5, f32[b + 18]); by1 = Math.min(f32[b + 1] + f32[b + 3] + t5, f32[b + 19]);
-      }
-      if (bx0 < gx0) gx0 = bx0;
-      if (by0 < gy0) gy0 = by0;
-      if (bx1 > gx1) gx1 = bx1;
-      if (by1 > gy1) gy1 = by1;
+    const firstI = at[0];
+    let runEnd = firstI + 1;
+    while (runEnd < count && f32[runEnd * INST + 20] === tid) {
+      const ek = ix.kind[runEnd];
+      if (ek === 8 || ek === 14 || ek === 15) break;
+      runEnd++;
     }
-    const ext = gx1 > gx0 && gy1 > gy0 ? [gx0 - margin - 2, gy0 - margin - 2, gx1 + margin + 2, gy1 + margin + 2] : null;
+    const gm = grabOf(firstI, runEnd, count, donorOf, true);
+    const ext = gm ? [gm.px0 / sc, (gm.top - (gm.pb0 + gm.h)) / sc, (gm.px0 + gm.w) / sc, (gm.top - gm.pb0) / sc] : null;
     ix.ext.set(tid, ext);
     return ext;
   }
@@ -4764,12 +4763,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // instances before it that reach that: what they show depends on what is behind them too), into underIdx, and the
   // rows of pieces the shapes of them read, into underRows; false where some of it is not drawn as it will be (an
   // image still to come), when nothing of it may be kept. Nothing is copied: a slot compares with it where it is.
-  function underTake(start, count, pieces, m) {
+  function underTake(start, count, pieces, m, donorOf = null) {
     const sc = rtScale();
-    const dep = [m.px0 / sc - 1, (m.top - (m.pb0 + m.h)) / sc - 1, (m.px0 + m.w) / sc + 1, (m.top - m.pb0) / sc + 1];
+    const dep = [m.px0 / sc, (m.top - (m.pb0 + m.h)) / sc, (m.px0 + m.w) / sc, (m.top - m.pb0) / sc];
     const ix = frameIndex(count);
     const box = frameBoxes(ix), kind = ix.kind, wide = ix.wide;
     const seenTids = [];
+    let converged = false;
     for (let pass = 0; pass < 4; pass++) {
       let grew = false;
       for (let w = ix.wideN - 1; w >= 0; w--) {
@@ -4780,14 +4780,42 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const tid = f32[bi + 20];
         if (tid < 0) {
           if (seenTids.indexOf(tid) >= 0) continue;
-          if (seenTids.length < 32) seenTids.push(tid);
-          const ext = captureExt(ix, tid);
+          if (seenTids.length >= 32) return false;
+          seenTids.push(tid);
+          const ext = captureExt(ix, tid, count, sc, donorOf);
           if (ext) {
             if (ext[0] < dep[0]) { dep[0] = ext[0]; grew = true; }
             if (ext[1] < dep[1]) { dep[1] = ext[1]; grew = true; }
             if (ext[2] > dep[2]) { dep[2] = ext[2]; grew = true; }
             if (ext[3] > dep[3]) { dep[3] = ext[3]; grew = true; }
           }
+        } else if (kind[i] === 8) {
+          let cn = Math.round(f32[bi + 12]);
+          if (cn < 0) cn = 0;
+          if (i + 1 + cn > start) cn = start - i - 1;
+          for (let j = i + 1; j <= i + cn; j++) {
+            const kj = kind[j];
+            const bj = j * INST;
+            if (kj === 7 && f32[bj + 23] < 0) {
+              const [cx, cy, hx, hy] = bareTextBox(f32, bj);
+              if (cx - hx < dep[0]) { dep[0] = cx - hx; grew = true; }
+              if (cy - hy < dep[1]) { dep[1] = cy - hy; grew = true; }
+              if (cx + hx > dep[2]) { dep[2] = cx + hx; grew = true; }
+              if (cy + hy > dep[3]) { dep[3] = cy + hy; grew = true; }
+            } else if (kj === 7 || ((kj === 10 || kj === 11) && f32[bj + 23] > 0)) {
+              const rad = f32[bj + 23] + 4;
+              if (f32[bj + 21] - rad < dep[0]) { dep[0] = f32[bj + 21] - rad; grew = true; }
+              if (f32[bj + 22] - rad < dep[1]) { dep[1] = f32[bj + 22] - rad; grew = true; }
+              if (f32[bj + 21] + rad > dep[2]) { dep[2] = f32[bj + 21] + rad; grew = true; }
+              if (f32[bj + 22] + rad > dep[3]) { dep[3] = f32[bj + 22] + rad; grew = true; }
+            }
+          }
+        } else if (kind[i] === 7 && f32[bi + 23] < 0) {
+          const [cx, cy, hx, hy] = bareTextBox(f32, bi);
+          if (cx - hx < dep[0]) { dep[0] = cx - hx; grew = true; }
+          if (cy - hy < dep[1]) { dep[1] = cy - hy; grew = true; }
+          if (cx + hx > dep[2]) { dep[2] = cx + hx; grew = true; }
+          if (cy + hy > dep[3]) { dep[3] = cy + hy; grew = true; }
         } else {
           const rad = f32[bi + 23] + 4;
           const ex0 = f32[bi + 21] - rad, ey0 = f32[bi + 22] - rad;
@@ -4798,14 +4826,45 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (ey1 > dep[3]) { dep[3] = ey1; grew = true; }
         }
       }
-      if (!grew) break;
+      if (!grew) { converged = true; break; }
     }
+    if (!converged) return false;
     if (underIdx.length < start) underIdx = new Int32Array(Math.max(start, underIdx.length * 2));
     const rowsAll = count - pieces;
     let inBlur = 0, blurHit = false;
     let picked = 0, rowsN = 0, floats = 0;
     for (let i = 0; i < start; i++) {
       const k = kind[i];
+      if (k === 8) {
+        let cn = Math.round(f32[i * INST + 12]);
+        if (cn < 0) cn = 0;
+        if (i + 1 + cn > start) cn = start - i - 1;
+        if (blurHit || boxHits(box, i, dep)) {
+          for (let j = i; j <= i + cn; j++) {
+            if (unstableUnder(j)) return false;
+            if (kind[j] === 11 && rowsAll > 0) {
+              const f0 = Math.round(f32[j * INST + 12]);
+              const fn = Math.round(f32[j * INST + 13]);
+              if (fn > 0 && f0 >= 0) {
+                const r0 = Math.min(rowsAll, (f0 / 6) | 0), r1 = Math.min(rowsAll, ((f0 + fn + 5) / 6) | 0);
+                if (r1 > r0) {
+                  if (underRows.length < rowsN + 2) {
+                    const grown = new Int32Array(underRows.length * 2);
+                    grown.set(underRows.subarray(0, rowsN));
+                    underRows = grown;
+                  }
+                  underRows[rowsN++] = pieces + r0;
+                  underRows[rowsN++] = pieces + r1;
+                }
+              }
+            }
+            underIdx[picked++] = j;
+            floats += INST;
+          }
+        }
+        i += cn;
+        continue;
+      }
       if (k === 14) {
         if (inBlur === 0) blurHit = boxHits(box, i, dep);
         inBlur++;
@@ -5174,7 +5233,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const m = grabOf(start, end, count, donorOf);
     if (!m) return false;
     const key = [rtW(), rtH(), rtScale(), r, g, b];
-    const known = underTake(start, count, pieces, m);
+    const known = underTake(start, count, pieces, m, donorOf);
     let s = known ? slotSame(m, key) : null;
     let reblurred = false;
     if (!s) {

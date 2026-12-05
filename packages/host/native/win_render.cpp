@@ -4848,6 +4848,8 @@ static void show_blur(const Grab *m, const level *L) {
 
 static int glass_blurs;  // captures copied and blurred (blur_grab), not shown from a slot (read by the tests)
 
+extern "C" int invar_win_glass_blurs(void) { return glass_blurs; }
+
 // Capture m copied out of target, its stream holes' pictures put in, and blurred (into one of the levels: the one
 // returned); NULL when the levels cannot be had.
 static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, int ph) {
@@ -5099,6 +5101,10 @@ static void slots_free(void) {
   under_now_cap = under_now_n = 0;
 }
 
+extern "C" void invar_win_glass_forget(void) {
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) gslots[i].valid = 0;
+}
+
 // Whether instance i (its run of glass starting at `run`) draws anything in g (x0, y0, x1, y1, points): its quad as
 // the vertex shader makes it (grown round its rect, liquid glass over its group's bounds, rotated when turned).
 static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
@@ -5133,6 +5139,23 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
     x0 -= 1.0f; x1 += 1.0f;
     y0 -= 1.0f; y1 += 1.0f;
   }
+  if (kind != 14 && kind != 15 && (kind == 17 || b[32] == 0.0f || b[35] > 0.5f)) {
+    const float *cb = (kind == 6 && (b[23] > 0.0f || f[(size_t)run * MB_INST + 23] > 0.0f))
+                          ? (f + (size_t)run * MB_INST)
+                          : b;
+    float cpad = (cb[24] > 0.0f || cb[25] > 0.0f || cb[26] > 0.0f || cb[27] > 0.0f) ? 1.0f : 0.0f;
+    if (cb[16] - cpad > x0) x0 = cb[16] - cpad;
+    if (cb[17] - cpad > y0) y0 = cb[17] - cpad;
+    if (cb[18] + cpad < x1) x1 = cb[18] + cpad;
+    if (cb[19] + cpad < y1) y1 = cb[19] + cpad;
+    if (cb[44] > 0.0f || cb[45] > 0.0f || cb[46] > 0.0f || cb[47] > 0.0f) {
+      if (cb[40] - 1.0f > x0) x0 = cb[40] - 1.0f;
+      if (cb[41] - 1.0f > y0) y0 = cb[41] - 1.0f;
+      if (cb[42] + 1.0f < x1) x1 = cb[42] + 1.0f;
+      if (cb[43] + 1.0f < y1) y1 = cb[43] + 1.0f;
+    }
+    if (x1 <= x0 || y1 <= y0) return 0;
+  }
   return x1 > g[0] && x0 < g[2] && y1 > g[1] && y0 < g[3];
 }
 
@@ -5140,18 +5163,48 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
 // transitively through an earlier glass capture or adaptive ink sample) reach into the capture's rectangle, a lens's
 // children with it, a blur layer's whole content with it, and the frame's shapes' pieces (from `pieces` on) where a
 // shape is among them. 0 when a stream, a native view's hole or an offscreen layer is among them.
-static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m) {
+static const int *active_donor_of(void);
+static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m, int pw, int ph) {
   float sc = (float)vscale;
-  float dep[4] = {(float)m->px0 / sc - 1.0f, (float)m->py0 / sc - 1.0f, (float)(m->px0 + m->w) / sc + 1.0f,
-                  (float)(m->py0 + m->h) / sc + 1.0f};
+  float dep[4] = {(float)m->px0 / sc, (float)m->py0 / sc, (float)(m->px0 + m->w) / sc,
+                  (float)(m->py0 + m->h) / sc};
+  const int *donor_of = active_donor_of();
   float seen_tids[32];
   int seen_n = 0;
+  int converged = 0;
   for (int pass = 0; pass < 4; pass++) {
     int grew = 0;
     for (int32_t i = start - 1; i >= 0; i--) {
       const float *bi = f + (size_t)i * MB_INST;
       float tid = bi[20];
       int k = (int)(bi[5] + 0.5f);
+      if (k == 8) {
+        int32_t cn = (int32_t)(bi[12] + 0.5f);
+        if (cn < 0) cn = 0;
+        if (i + 1 + cn > start) cn = start - i - 1;
+        if (reaches(f, i, i, dep)) {
+          for (int32_t j = i + 1; j <= i + cn; j++) {
+            const float *bj = f + (size_t)j * MB_INST;
+            int kj = (int)(bj[5] + 0.5f);
+            int jad = kj == 7 || ((kj == 10 || kj == 11) && bj[23] > 0.0f);
+            if (!jad) continue;
+            float ex0, ey0, ex1, ey1;
+            if (kj == 7 && bj[23] < 0.0f) {
+              float cx, cy, hx, hy;
+              mb_bare_text_boxf(bj, &cx, &cy, &hx, &hy);
+              ex0 = cx - hx; ey0 = cy - hy; ex1 = cx + hx; ey1 = cy + hy;
+            } else {
+              float rad = bj[23] + 4.0f;
+              ex0 = bj[21] - rad; ey0 = bj[22] - rad; ex1 = bj[21] + rad; ey1 = bj[22] + rad;
+            }
+            if (ex0 < dep[0]) { dep[0] = ex0; grew = 1; }
+            if (ey0 < dep[1]) { dep[1] = ey0; grew = 1; }
+            if (ex1 > dep[2]) { dep[2] = ex1; grew = 1; }
+            if (ey1 > dep[3]) { dep[3] = ey1; grew = 1; }
+          }
+        }
+        continue;
+      }
       int is_glass = tid < 0.0f;
       int is_ad = k == 7 || ((k == 10 || k == 11) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
@@ -5166,49 +5219,34 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           if (seen_tids[s] == tid) { already = 1; break; }
         }
         if (already) continue;
-        if (seen_n < 32) seen_tids[seen_n++] = tid;
+        if (seen_n >= 32) return 0;
+        seen_tids[seen_n++] = tid;
         int32_t first_i = run;
         for (int32_t j = 0; j < run; j++) {
           if (f[(size_t)j * MB_INST + 20] == tid) { first_i = j; break; }
         }
-        const float *a = f + (size_t)first_i * MB_INST;
-        int gkind = (int)(a[5] + 0.5f);
-        int is_contained = (gkind == 5 && a[7] < 0.0f);
-        float raw_blur_r = (gkind == 6 && a[7] < 0.0f) ? 0.0f : fabsf(a[7]);
-        int is_clear_r = (gkind == 6 && a[7] >= -0.001f && a[7] <= 0.1f && a[11] < 0.12f);
-        float blur_r = (is_clear_r && a[11] > 0.01f && raw_blur_r < 0.1f) ? 1.2f : raw_blur_r;
-        float clear_rs = (gkind == 6 && fabsf(a[7]) < 0.01f && a[11] > 0.005f && a[11] < 0.31f) ? 2.20f : 1.0f;
-        int merged_liquid = (gkind == 6 && a[23] > 0.0f);
-        int unmerged_liquid = (gkind == 6 && !merged_liquid);
-        float margin = (is_contained || (gkind == 5 && a[22] < -0.5f)) ? 0.0f : 3.0f * blur_r + (gkind == 6 ? a[21] * clear_rs * (1.0f + fabsf(a[22])) + fmaxf(a[23], 0.0f) : 0.0f) + 2.0f;
-        float gx0 = 1e9f, gy0 = 1e9f, gx1 = -1e9f, gy1 = -1e9f;
-        for (int32_t j = first_i; j < count; j++) {
-          const float *b = f + (size_t)j * MB_INST;
-          if (b[20] != tid) continue;
-          float bx0, by0, bx1, by1;
-          if (gkind == 6) {
-            float m23 = fmaxf(unmerged_liquid ? b[23] : a[23], 0.0f) + ((unmerged_liquid && b[23] < -0.5f) ? 8.0f : 0.0f);
-            bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
-            if (unmerged_liquid) {
-              float bm = 3.0f * blur_r + b[21] * clear_rs * (1.0f + fabsf(b[22])) + fmaxf(b[23], 0.0f) + 2.0f;
-              if (bm > margin) margin = bm;
-            }
-          } else {
-            float t5 = (gkind == 5 && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f) ? 8.0f : 0.0f;
-            bx0 = fmaxf(b[0] - t5, b[16]); by0 = fmaxf(b[1] - t5, b[17]);
-            bx1 = fminf(b[0] + b[2] + t5, b[18]); by1 = fminf(b[1] + b[3] + t5, b[19]);
-          }
-          gx0 = fminf(gx0, bx0); gy0 = fminf(gy0, by0);
-          gx1 = fmaxf(gx1, bx1); gy1 = fmaxf(gy1, by1);
+        int32_t run_end = first_i + 1;
+        while (run_end < count && f[(size_t)run_end * MB_INST + 20] == tid) {
+          int ek = (int)(f[(size_t)run_end * MB_INST + 5] + 0.5f);
+          if (ek == 8 || ek == 14 || ek == 15) break;
+          run_end++;
         }
-        if (gx1 > gx0 && gy1 > gy0) {
-          float ex0 = gx0 - margin - 2.0f, ey0 = gy0 - margin - 2.0f;
-          float ex1 = gx1 + margin + 2.0f, ey1 = gy1 + margin + 2.0f;
+        Grab gm;
+        if (grab_of_with_donors(&gm, f, first_i, run_end, count, pw, ph, donor_of)) {
+          float ex0 = (float)gm.px0 / sc, ey0 = (float)gm.py0 / sc;
+          float ex1 = (float)(gm.px0 + gm.w) / sc, ey1 = (float)(gm.py0 + gm.h) / sc;
           if (ex0 < dep[0]) { dep[0] = ex0; grew = 1; }
           if (ey0 < dep[1]) { dep[1] = ey0; grew = 1; }
           if (ex1 > dep[2]) { dep[2] = ex1; grew = 1; }
           if (ey1 > dep[3]) { dep[3] = ey1; grew = 1; }
         }
+      } else if (k == 7 && bi[23] < 0.0f) {
+        float cx, cy, hx, hy;
+        mb_bare_text_boxf(bi, &cx, &cy, &hx, &hy);
+        if (cx - hx < dep[0]) { dep[0] = cx - hx; grew = 1; }
+        if (cy - hy < dep[1]) { dep[1] = cy - hy; grew = 1; }
+        if (cx + hx > dep[2]) { dep[2] = cx + hx; grew = 1; }
+        if (cy + hy > dep[3]) { dep[3] = cy + hy; grew = 1; }
       } else {
         float rad = bi[23] + 4.0f;
         float ex0 = bi[21] - rad, ey0 = bi[22] - rad;
@@ -5219,8 +5257,9 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
         if (ey1 > dep[3]) { dep[3] = ey1; grew = 1; }
       }
     }
-    if (!grew) break;
+    if (!grew) { converged = 1; break; }
   }
+  if (!converged) return 0;
   size_t most = ((size_t)start + (size_t)(count > pieces ? count - pieces : 0)) * MB_INST;
   if (most == 0) most = MB_INST;
   if (under_now_cap < most) {
@@ -5723,7 +5762,7 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
   if (cut_on && (m.px0 + m.w <= cut.left || cut.right <= m.px0 || m.py0 + m.h <= cut.top || cut.bottom <= m.py0))
     return 0;
   double key[7] = {(double)pw, (double)ph, vscale, (double)bg[0], (double)bg[1], (double)bg[2], (double)clear};
-  int known = own_target && under_take(f, start, count, pieces, &m);
+  int known = own_target && under_take(f, start, count, pieces, &m, pw, ph);
   int slot = known ? slot_same(&m, key) : -1;
   int reblurred = slot < 0;
   if (slot >= 0) {

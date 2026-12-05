@@ -270,3 +270,134 @@ test('frames told unchanged still let glass not drawn for GLASS_IDLE frames go, 
   assert.equal(gl.ops.filter((o) => o[0] !== 'deleteTexture' && o[0] !== 'deleteFramebuffer').length, 0,
     'nothing else done for frames told unchanged');
 });
+
+test('cross-pane clipped progressive glass does not re-blur when adjacent pane scrolls, unless unclipped or rounded-clipped', () => {
+  const W = 400, Hh = 200, seam = 160;
+  function makeSplit(scrollY, { unclipped = false, rounded = false, tint = 0.25 } = {}) {
+    const parts = [];
+    const rbg = inst(seam, 0, W - seam, Hh, 0);
+    rbg[16] = seam; rbg[17] = 0; rbg[18] = W; rbg[19] = Hh;
+    parts.push(rbg);
+    const rcard = inst(seam, scrollY, W - seam, 36, 0);
+    rcard[8] = tint; rcard[9] = 0.55; rcard[10] = 0.90;
+    rcard[16] = unclipped ? 0 : seam; rcard[17] = 0; rcard[18] = W; rcard[19] = Hh;
+    if (rounded) { rcard[24] = rcard[25] = rcard[26] = rcard[27] = 6; }
+    parts.push(rcard);
+    const rscrim = inst(seam, 0, W - seam, 36, 5, -1);
+    rscrim[6] = 1.08; rscrim[7] = 8; rscrim[8] = rscrim[9] = rscrim[10] = 0.95; rscrim[11] = 0.2;
+    rscrim[15] = 1; rscrim[16] = seam; rscrim[17] = 0; rscrim[18] = W; rscrim[19] = Hh;
+    rscrim[22] = -1; rscrim[54] = 36; rscrim[55] = 18;
+    parts.push(rscrim);
+    const lbg = inst(0, 0, seam, Hh, 0);
+    lbg[16] = 0; lbg[17] = 0; lbg[18] = seam; lbg[19] = Hh;
+    parts.push(lbg);
+    const lcard = inst(6, 6, seam - 12, 24, 0);
+    lcard[16] = 0; lcard[17] = 0; lcard[18] = seam; lcard[19] = Hh;
+    parts.push(lcard);
+    const lscrim = inst(0, 0, seam, 36, 5, -2);
+    lscrim[6] = 1.08; lscrim[7] = 8; lscrim[8] = lscrim[9] = lscrim[10] = 0.95; lscrim[11] = 0.2;
+    lscrim[15] = 1; lscrim[16] = 0; lscrim[17] = 0; lscrim[18] = seam; lscrim[19] = Hh;
+    lscrim[22] = -1; lscrim[54] = 36; lscrim[55] = 18;
+    parts.push(lscrim);
+    const f = { buf: new Float64Array(parts.length * INST), n: parts.length };
+    parts.forEach((p, i) => f.buf.set(p, i * INST));
+    return f;
+  }
+  const { H, gl } = makeHost({ w: W, h: Hh });
+  gl.recording(true);
+  presentDamaged(H, makeSplit(8));
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'cold frame blurs both panes');
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, makeSplit(18));
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 1, 'scrolling right pane only re-blurs right pane; left pane hits cache');
+  // Unclipped neighbor at seam must invalidate left pane (2 blurs)
+  presentDamaged(H, makeSplit(8, { unclipped: true, tint: 0.25 }));
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, makeSplit(8, { unclipped: true, tint: 0.9 }));
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'unclipped neighbor at seam invalidates left pane');
+  // Rounded-clipped neighbor at seam must conservatively invalidate left pane (2 blurs)
+  presentDamaged(H, makeSplit(8, { rounded: true, tint: 0.25 }));
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, makeSplit(8, { rounded: true, tint: 0.9 }));
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'rounded-clipped neighbor at seam invalidates left pane');
+
+  // Cross-pane kind-8 content lens: right-clipped child color change must invalidate left glass
+  {
+    function makeLens(red) {
+      const lens = inst(0, 0, 320, 180, 8);
+      lens[7] = 6; lens[12] = 1; lens[16] = 0; lens[17] = 0; lens[18] = W; lens[19] = Hh;
+      const child = inst(157, 0, 42, 100, 0);
+      child[8] = red ? 1 : 0; child[9] = 0; child[10] = red ? 0 : 1;
+      child[16] = seam; child[17] = 0; child[18] = W; child[19] = Hh;
+      const lg = inst(0, 0, seam, 90, 5, -1);
+      lg[6] = 1.08; lg[7] = 8; lg[8] = lg[9] = lg[10] = 1; lg[11] = 0.2;
+      lg[15] = 1; lg[16] = 0; lg[17] = 0; lg[18] = seam; lg[19] = Hh;
+      lg[22] = -1; lg[54] = 90; lg[55] = 45;
+      const f = { buf: new Float64Array(3 * INST), n: 3 };
+      f.buf.set(lens, 0); f.buf.set(child, INST); f.buf.set(lg, 2 * INST);
+      return f;
+    }
+    const h2 = makeHost({ w: W, h: Hh });
+    presentDamaged(h2.H, makeLens(true));
+    h2.gl.reset();
+    h2.gl.recording(true);
+    presentDamaged(h2.H, makeLens(false));
+    assert.equal(captureBlits(h2.gl, W * 2, Hh * 2), 1, 'cross-pane lens child change invalidates left glass');
+  }
+
+  // Upstream progressive glass widened by bare adaptive text must propagate to downstream glass
+  {
+    function makeBare(red) {
+      const c = inst(seam, 0, 120, 100, 0);
+      c[8] = red ? 1 : 0; c[9] = 0; c[10] = red ? 0 : 1;
+      c[16] = seam; c[17] = 0; c[18] = W; c[19] = Hh;
+      const g = inst(0, 0, seam, 90, 5, -1);
+      g[6] = 1.08; g[7] = 8; g[8] = g[9] = g[10] = 1; g[11] = 0.2;
+      g[15] = 1; g[16] = 0; g[17] = 0; g[18] = seam; g[19] = Hh;
+      g[22] = -1; g[54] = 90; g[55] = 45;
+      const t = inst(210, 30, 16, 16, 7);
+      t[6] = 17; t[14] = 16; t[15] = 16; t[16] = 0; t[17] = 0; t[18] = W; t[19] = Hh;
+      t[21] = 218; t[22] = 38; t[23] = -(8 * 4096 + 8);
+      const gg = Float64Array.from(g);
+      gg[20] = -2;
+      const f = { buf: new Float64Array(4 * INST), n: 4 };
+      f.buf.set(c, 0); f.buf.set(g, INST); f.buf.set(t, 2 * INST); f.buf.set(gg, 3 * INST);
+      return f;
+    }
+    const h3 = makeHost({ w: W, h: Hh });
+    presentDamaged(h3.H, makeBare(true));
+    h3.gl.reset();
+    h3.gl.recording(true);
+    presentDamaged(h3.H, makeBare(false));
+    assert.equal(captureBlits(h3.gl, W * 2, Hh * 2), 2, 'bare-text-widened upstream glass propagates to downstream glass');
+  }
+
+  // 6-step overlapping progressive glass chain must invalidate all 6 layers (backward scan + fail-closed)
+  {
+    function makeChain(red) {
+      const f = { buf: new Float64Array(7 * INST), n: 7 };
+      const c = inst(100, 0, 1, 100, 0);
+      c[8] = red ? 1 : 0; c[9] = 0; c[10] = red ? 0 : 1;
+      c[16] = 100; c[17] = 0; c[18] = 101; c[19] = Hh;
+      f.buf.set(c, 0);
+      for (let j = 0; j < 6; j++) {
+        const x = 100 + j;
+        const g = inst(x, 0, 2, 90, 5, -1 - j);
+        g[6] = 1; g[7] = 3; g[8] = g[9] = g[10] = 1; g[11] = 0; g[15] = 1;
+        g[16] = x; g[17] = 0; g[18] = x + 2; g[19] = Hh;
+        g[22] = -1; g[54] = 90; g[55] = 45;
+        f.buf.set(g, (j + 1) * INST);
+      }
+      return f;
+    }
+    const h4 = makeHost({ w: W, h: Hh });
+    presentDamaged(h4.H, makeChain(true));
+    h4.gl.reset();
+    h4.gl.recording(true);
+    presentDamaged(h4.H, makeChain(false));
+    assert.equal(captureBlits(h4.gl, W * 2, Hh * 2), 6, '6-glass overlapping chain invalidates all 6 layers');
+  }
+});
