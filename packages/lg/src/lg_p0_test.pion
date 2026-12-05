@@ -1957,4 +1957,91 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
   }
   check_row_reopen(0.0)
   check_row_reopen(1.0)
+
+  // 6. Mid-close reopen after trigger rename (shrink & grow) and second reversal inside close-settle delay
+  // must stay continuous in window space without jumping to the shifted panel origin or dropping active blend.
+  let check_row_handoff = fn(rename : Bool, grow : Bool, repeated : Bool) -> Unit {
+    let opened = signals::signal(false)
+    let short = "HQ"
+    let long = "Very Long Workspace Title"
+    let title = signals::signal(if grow { short } else { long })
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(
+        host,
+        fn(pg : view::View) -> Unit {
+          let _ = pg.box(fn(sib : view::View) -> Unit {
+            let _ = sib.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
+          })
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(b : Bool) -> Unit { opened.set(b) },
+            fn() { title.get() },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = tr
+              .height(view::Live::Is(Some(32.0)))
+              .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              .words(view::Live::By(fn() { title.get() }), look=words_at(14.0))
+              bind_pill_press(tr)
+            },
+            fn() { "RowHandoff" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+              })
+            },
+            placement=headless::Placement::BelowEnd,
+            width=150.0,
+          )
+        },
+        direction=PillDirection::Horizontal,
+      )
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(500.0)
+    if rename {
+      title.set(if grow { long } else { short })
+    }
+    opened.set(false)
+    t.run_for(224.0)
+    if repeated {
+      opened.set(true)
+      t.run_for(32.0)
+      opened.set(false)
+      t.run_for(24.0)
+    }
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree"); t.dispose(); return } }
+    let d0 = require_drawn(t, "RowHandoff", view::Role::Dialog)
+    let s0 = tree.ground_drawn_of(d0.id)
+    let w0 = d0.w + s0.dw
+    let h0 = d0.h + s0.dh
+    let cx0 = d0.x + s0.dx + w0 * 0.5
+    let cy0 = d0.y + s0.dy + h0 * 0.5
+    opened.set(true)
+    t.frame(ms=1.0)
+    let d1 = require_drawn(t, "RowHandoff", view::Role::Dialog)
+    let s1 = tree.ground_drawn_of(d1.id)
+    let w1 = d1.w + s1.dw
+    let h1 = d1.h + s1.dh
+    let cx1 = d1.x + s1.dx + w1 * 0.5
+    let cy1 = d1.y + s1.dy + h1 * 0.5
+    check(
+      d0.alpha >= 0.95 && d1.alpha >= 0.95 && (cx1 - cx0).abs() <= 12.0 && (cy1 - cy0).abs() <= 12.0 &&
+        (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
+      "row handoff rename=\{rename} grow=\{grow} repeated=\{repeated} jumped: center=(\{cx0},\{cy0})->(\{cx1},\{cy1}), size=\{w0}x\{h0}->\{w1}x\{h1}, alpha=\{d0.alpha}->\{d1.alpha}",
+    )
+    t.run_for(800.0)
+    let ds = require_drawn(t, "RowHandoff", view::Role::Dialog)
+    let ss = tree.ground_drawn_of(ds.id)
+    check(ds.alpha > 0.99 && ss.dx.abs() <= 0.1 && ss.dw.abs() <= 0.1, "row handoff reopened panel must settle cleanly")
+    opened.set(false)
+    t.run_for(900.0)
+    check(t.drawn_by_name("RowHandoff", role=view::Role::Dialog).is_none(), "row handoff must unmount cleanly")
+    t.dispose()
+  }
+  check_row_handoff(true, false, false)
+  check_row_handoff(true, true, false)
+  check_row_handoff(false, false, true)
 }

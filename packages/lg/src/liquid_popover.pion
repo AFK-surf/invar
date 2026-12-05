@@ -535,9 +535,9 @@ fn popover_attach_pill_trigger_morph(
     }
   }
   let morph_memo = PillMorphMemo::new()
-  // Captures the exact interrupted closing rect (t_start, mx, my, cur_w, cur_h, radius) on mid-close reopen
-  // so multi-button pill groups transition continuously from the visible closing teardrop instead of snapping
-  // to the opening curve's per-button origin.
+  // Captures the exact interrupted closing rect in window space (t_start, bx_win, by_win, cur_w, cur_h, radius)
+  // on mid-close reopen so multi-button pill groups transition continuously from the visible closing teardrop
+  // even when the panel origin shifts after a trigger rename.
   let reopen_blend : signals::Ref[Option[(Double, Double, Double, Double, Double, Double)]] = ui::ref_new(None)
   let eval_frame = fn(px_win : Double, py_win : Double, mw : Double, mh : Double, closing : Bool, t : Double) -> LiquidMorphFrame {
     let g = live_pill_geom()
@@ -558,12 +558,14 @@ fn popover_attach_pill_trigger_morph(
     )
     if !closing {
       match reopen_blend.v {
-        Some((t0, bx, by, bw, bh, br)) => {
+        Some((t0, bx_win, by_win, bw, bh, br)) => {
           let open_end_s = lm_open_duration_ms / 1000.0
           let dur = dmin(0.14, dmax(0.05, open_end_s - t0))
           let dt = dmax(0.0, t - t0)
           if dt < dur {
             let u = lm_smoothstep(0.0, dur, dt)
+            let bx = bx_win - px_win
+            let by = by_win - py_win
             return LiquidMorphFrame::{
               mx: lm_lerp(bx, f.mx, u),
               my: lm_lerp(by, f.my, u),
@@ -892,7 +894,7 @@ fn popover_attach_pill_trigger_morph(
         if sw > 0.0 && sh > 0.0 {
           let f0 = eval_frame(px_w, py_w, sw, sh, true, t_cur)
           if f0.platter_active {
-            Some((f0.mx, f0.my, f0.cur_w, f0.cur_h, f0.radius))
+            Some((px_w + f0.mx, py_w + f0.my, f0.cur_w, f0.cur_h, f0.radius))
           } else {
             None
           }
@@ -949,8 +951,8 @@ fn popover_attach_pill_trigger_morph(
         0.0
       }
       reopen_blend.v = match interrupted_rect {
-        Some((bx, by, bw, bh, br)) => Some((t_start, bx, by, bw, bh, br))
-        None => None
+        Some((bx_win, by_win, bw, bh, br)) => Some((t_start, bx_win, by_win, bw, bh, br))
+        None => if had_leave { reopen_blend.v } else { None }
       }
       if t_start >= open_end_s - 0.001 {
         t_way.put(open_end_s)
