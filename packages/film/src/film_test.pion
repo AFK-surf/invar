@@ -2764,3 +2764,99 @@ test "film_v19_portable_shader_matches_win_header_and_renders_on_gpu" {
   sh1.destroy()
   t.dispose()
 }
+
+test "gpu: View::image + View::tint template alpha-mask renders exact colors on Metal/GLES3 with zero re-rasterization" {
+  host::install()
+  film_check(init_offscreen(120.0, 80.0, 2.0), "init_offscreen failed")
+  let tint_sig = signals::signal(ui::rgba(240, 48, 32, 255))
+  let raster_count = signals::signal(0)
+  ui::set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      raster_count.set(raster_count.untracked() + 1)
+      // Black premultiplied alpha-mask (RGB=0,0,0 everywhere): left half alpha=255, right half alpha=128.
+      // Only a true alpha-mask template shader (pad.z < -0.5) turns RGB=(0,0,0) into the requested tint color!
+      let buf = FixedArray::make(px * px * 4, 0.to_byte())
+      let half = px / 2
+      for y in 0..<px {
+        for x in 0..<px {
+          let o = (y * px + x) * 4
+          buf[o + 3] = (if x < half { 255 } else { 128 }).to_byte()
+        }
+      }
+      Some((px, px, buf))
+    })
+  })
+  let t = native_tester(
+    fn(root : view::View) -> Unit {
+      ui::add_image("mem:gpu-tint-mask", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\"/>".to_bytes())
+      let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255))).box(fn(b : view::View) -> Unit {
+        let _ = b.width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .image(view::Live::Is(Some(("mem:gpu-tint-mask", "", 256))))
+          .image_fades(view::Live::Is(false))
+          .tint(view::Live::By(fn() { tint_sig.get() }))
+      })
+    },
+    120.0,
+    80.0,
+    2.0,
+    Option::None,
+    false,
+    -1,
+    true,
+    false,
+    0.0,
+  )
+  let _ = settle_images(t, 120.0, 80.0, 2.0)
+  t.frame(ms=16.0)
+  film_check(raster_count.untracked() == 1, "initial black alpha-mask SVG must rasterize exactly once at 80px, got \{raster_count.untracked()}")
+
+  // Verify red tint (240, 48, 32, 255) on black background: left half ~(240, 48, 32), right half ~50% (120, 24, 16).
+  let snap1 = match ui::capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("capture_frame_snapshot failed for red tint")
+  }
+  let (w1, h1, p1) = match snap1.read_rgba() {
+    Some(v) => v
+    Option::None => abort("snap1.read_rgba failed for red tint")
+  }
+  snap1.release()
+  film_check(w1 == 240 && h1 == 160, "expected 240x160 readback, got \{w1}x\{h1}")
+  let lo = (40 * w1 + 20) * 4
+  let ro = (40 * w1 + 60) * 4
+  film_check(
+    (p1[lo].to_int() - 240).abs() <= 4 && (p1[lo + 1].to_int() - 48).abs() <= 4 && (p1[lo + 2].to_int() - 32).abs() <= 4,
+    "red template left pixel mismatch: (\{p1[lo].to_int()},\{p1[lo + 1].to_int()},\{p1[lo + 2].to_int()})",
+  )
+  film_check(
+    (p1[ro].to_int() - 120).abs() <= 4 && (p1[ro + 1].to_int() - 24).abs() <= 4 && (p1[ro + 2].to_int() - 16).abs() <= 4,
+    "red template right 50%-alpha pixel mismatch: (\{p1[ro].to_int()},\{p1[ro + 1].to_int()},\{p1[ro + 2].to_int()})",
+  )
+
+  // Dynamically switch tint to semi-transparent blue (16, 128, 240, 128) — ZERO re-rasterization!
+  tint_sig.set(ui::rgba(16, 128, 240, 128))
+  t.frame(ms=16.0)
+  film_check(raster_count.untracked() == 1, "changing tint must NOT re-rasterize SVG, got \{raster_count.untracked()}")
+  let snap2 = match ui::capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("capture_frame_snapshot failed for blue tint")
+  }
+  let (w2, _, p2) = match snap2.read_rgba() {
+    Some(v) => v
+    Option::None => abort("snap2.read_rgba failed for blue tint")
+  }
+  snap2.release()
+  let lo2 = (40 * w2 + 20) * 4
+  let ro2 = (40 * w2 + 60) * 4
+  film_check(
+    (p2[lo2].to_int() - 8).abs() <= 4 && (p2[lo2 + 1].to_int() - 64).abs() <= 4 && (p2[lo2 + 2].to_int() - 120).abs() <= 4,
+    "semi-blue template left pixel mismatch: (\{p2[lo2].to_int()},\{p2[lo2 + 1].to_int()},\{p2[lo2 + 2].to_int()})",
+  )
+  film_check(
+    (p2[ro2].to_int() - 4).abs() <= 4 && (p2[ro2 + 1].to_int() - 32).abs() <= 4 && (p2[ro2 + 2].to_int() - 60).abs() <= 4,
+    "semi-blue template right 25%-effective pixel mismatch: (\{p2[ro2].to_int()},\{p2[ro2 + 1].to_int()},\{p2[ro2 + 2].to_int()})",
+  )
+
+  ui::set_vector_pictures(fn(_, _) { Option::None })
+  t.dispose()
+}

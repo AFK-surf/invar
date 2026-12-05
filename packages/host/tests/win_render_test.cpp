@@ -1970,6 +1970,65 @@ static int run_warp_smoke(void) {
            v15_ok ? "PASS" : "FAIL", d_cold, d_scroll, d_cold2, px_same, d_unc, d_rnd, d_lens, px_lens, d_bare, px_bare, d_chain, px_chain, d_fwd_static, d_fwd_edit, px_fwd, lay_ok, d_lay_cold, d_lay_static, d_lay_unrel, d_lay_edit, d_lay_unrel2);
     ok &= v15_ok;
   }
+
+  // V21-Kind4-Template-Tint: verify kind == 4 pad.z < -0.5 template alpha-mask tint on black premul texture
+  // and pad.z == 0.0 multiply tint on white texture.
+  {
+    int mask_id = 410;
+    int white_id = 411;
+    // Render a black premul layer (left half alpha=1.0, right half alpha=0.5) and a white layer via layer_render.
+    double l_mask[2 * INST_SIZE];
+    memset(l_mask, 0, sizeof(l_mask));
+    l_mask[0] = 0.0; l_mask[1] = 0.0; l_mask[2] = 16.0; l_mask[3] = 32.0; l_mask[5] = 0.0; l_mask[11] = 1.0;
+    l_mask[18] = 32.0; l_mask[19] = 32.0;
+    l_mask[INST_SIZE + 0] = 16.0; l_mask[INST_SIZE + 1] = 0.0; l_mask[INST_SIZE + 2] = 16.0; l_mask[INST_SIZE + 3] = 32.0; l_mask[INST_SIZE + 5] = 0.0; l_mask[INST_SIZE + 11] = 0.5;
+    l_mask[INST_SIZE + 18] = 32.0; l_mask[INST_SIZE + 19] = 32.0;
+    double l_white[INST_SIZE];
+    memset(l_white, 0, sizeof(l_white));
+    l_white[0] = 0.0; l_white[1] = 0.0; l_white[2] = 32.0; l_white[3] = 32.0; l_white[5] = 0.0;
+    l_white[8] = 1.0; l_white[9] = 1.0; l_white[10] = 1.0; l_white[11] = 1.0;
+    l_white[18] = 32.0; l_white[19] = 32.0;
+
+    int l_ok = mb_host_layer_render(mask_id, 64, 64, 2.0, l_mask, 2) == 1 &&
+               mb_host_layer_render(white_id, 64, 64, 2.0, l_white, 1) == 1;
+
+    double scene[2 * INST_SIZE];
+    memset(scene, 0, sizeof(scene));
+    // Instance 0: template tint (pad.z = -1.0) turning black alpha-mask into red (240, 48, 32, 255).
+    scene[0] = 10.0; scene[1] = 10.0; scene[2] = 32.0; scene[3] = 32.0; scene[5] = 4.0;
+    scene[8] = 240.0 / 255.0; scene[9] = 48.0 / 255.0; scene[10] = 32.0 / 255.0; scene[11] = 1.0;
+    scene[12] = 0.0; scene[13] = 0.0; scene[14] = 1.0; scene[15] = 1.0;
+    scene[18] = 160.0; scene[19] = 120.0;
+    scene[20] = (double)(MB_LAYER_TEX + mask_id);
+    scene[22] = -1.0;
+    // Instance 1: normal multiply tint (pad.z = 0.0) modulating white texture by (32, 200, 96, 128).
+    double *s1 = scene + INST_SIZE;
+    s1[0] = 60.0; s1[1] = 10.0; s1[2] = 32.0; s1[3] = 32.0; s1[5] = 4.0;
+    s1[8] = 32.0 / 255.0; s1[9] = 200.0 / 255.0; s1[10] = 96.0 / 255.0; s1[11] = 128.0 / 255.0;
+    s1[12] = 0.0; s1[13] = 0.0; s1[14] = 1.0; s1[15] = 1.0;
+    s1[18] = 160.0; s1[19] = 120.0;
+    s1[20] = (double)(MB_LAYER_TEX + white_id);
+    s1[22] = 0.0;
+
+    uint8_t *px = (uint8_t *)calloc(320 * 240 * 4, 1);
+    int rb_ok = px && render_rgba(scene, 2, 0.0, 0.0, 0.0, 2.0, 320, 240, px);
+    int t_left = ((26 * 2) * 320 + (18 * 2)) * 4;
+    int t_right = ((26 * 2) * 320 + (34 * 2)) * 4;
+    int m_mid = ((26 * 2) * 320 + (76 * 2)) * 4;
+    int v21_ok = l_ok && rb_ok &&
+      abs((int)px[t_left + 0] - 240) <= 4 && abs((int)px[t_left + 1] - 48) <= 4 && abs((int)px[t_left + 2] - 32) <= 4 &&
+      abs((int)px[t_right + 0] - 120) <= 4 && abs((int)px[t_right + 1] - 24) <= 4 && abs((int)px[t_right + 2] - 16) <= 4 &&
+      abs((int)px[m_mid + 0] - 16) <= 4 && abs((int)px[m_mid + 1] - 100) <= 4 && abs((int)px[m_mid + 2] - 48) <= 4;
+    printf("  [%s] V21-Kind4-Template-Tint: left=(%u,%u,%u) right=(%u,%u,%u) mul=(%u,%u,%u)\n",
+           v21_ok ? "PASS" : "FAIL",
+           px ? px[t_left + 0] : 0u, px ? px[t_left + 1] : 0u, px ? px[t_left + 2] : 0u,
+           px ? px[t_right + 0] : 0u, px ? px[t_right + 1] : 0u, px ? px[t_right + 2] : 0u,
+           px ? px[m_mid + 0] : 0u, px ? px[m_mid + 1] : 0u, px ? px[m_mid + 2] : 0u);
+    free(px);
+    mb_host_layer_destroy(mask_id);
+    mb_host_layer_destroy(white_id);
+    ok &= v21_ok;
+  }
   return ok;
 }
 

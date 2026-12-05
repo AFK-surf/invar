@@ -1,6 +1,7 @@
 import "flex"
 import "hostapi"
 import "mbt_compat"
+import "pixels"
 import "signals"
 
 // Images: decoded by the host to the size they are shown at (rounded up to
@@ -162,6 +163,13 @@ pub fn add_image(key : String, data : Bytes) -> Unit {
   // a GIF that moves: its frames each a picture (gif.pion)
   if !add_gif(key, data) {
     image_data.set(key, data)
+    if looks_like_svg(data) {
+      image_svg_keys.add(key)
+    } else {
+      image_svg_keys.remove(key)
+    }
+  } else {
+    image_svg_keys.remove(key)
   }
   image_bytes_here(key)
   if changed {
@@ -233,6 +241,11 @@ pub fn add_vector_image(key : String, data : Bytes, draw : (Bytes, Int) -> Optio
   // (a GIF handed over as it before: its frames let go of, gif.pion)
   moving_forget(key)
   image_data.set(key, data)
+  if looks_like_svg(data) {
+    image_svg_keys.add(key)
+  } else {
+    image_svg_keys.remove(key)
+  }
   image_vector_drawers.set(key, draw)
   image_bytes_here(key)
   if changed {
@@ -560,6 +573,42 @@ fn bucket(px : Double) -> Int {
 }
 
 ///|
+/// Whether `src` is an in-memory SVG/SVGZ vector picture that this runtime rasterizes directly via a per-key drawer
+/// (`add_vector_image`) or the registered global vector renderer (`set_vector_pictures*`). O(1) lookup via `image_svg_keys`.
+fn is_vector_image(src : String) -> Bool {
+  if !image_svg_keys.contains(src) {
+    return false
+  }
+  if image_vector_drawers.contains(src) {
+    return true
+  }
+  match vector_pictures.v {
+    .VecNone => false
+    _ => true
+  }
+}
+
+///|
+/// Target cache pixel tier (longer side) for `src` at requested physical size `px`.
+/// Small/icon vector SVGs (`px <= 256.0`) rasterize at exact rounded physical pixels (`1..=256`) so 1 texel maps 1:1
+/// to 1 physical pixel without power-of-two bilinear scaling blur; larger SVGs and raster images keep power-of-two
+/// buckets (`64..=8192`) so smooth pinch-zoom does not re-decode every frame.
+fn image_want_px(src : String, px : Double) -> Int {
+  if is_vector_image(src) && px > 0.0 && px <= 256.0 {
+    let exact = (px + 0.5).floor().to_int()
+    if exact < 1 {
+      1
+    } else if exact > 256 {
+      256
+    } else {
+      exact
+    }
+  } else {
+    bucket(px)
+  }
+}
+
+///|
 fn ImageEntry::poll(self : ImageEntry, now : Double) -> Unit {
   // INVAR-EXT: do not re-poll pending async images during Tester reference looks rebuild
   if looks_ref_pass.v {
@@ -614,7 +663,7 @@ fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageE
   }
   match image_cache.get(src) {
     Some(list) => {
-      let want = bucket(px)
+      let want = image_want_px(src, px)
       let mut good : Option[ImageEntry] = Option::None
       let mut bigger : Option[ImageEntry] = Option::None
       let mut smaller : Option[ImageEntry] = Option::None
@@ -672,7 +721,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
   if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
     return Option::None
   }
-  let want = bucket(px)
+  let want = image_want_px(src, px)
   let list = match image_cache.get(src) {
     Some(l) => l
     Option::None => {
@@ -715,7 +764,8 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
   let fallback = if bigger is Some(_) { bigger } else { smaller }
   if good is Option::None && !pending && !failed {
     let draw_px = if image_vector_drawers.contains(src) && px > 0.0 && px < want.to_double() {
-      px.ceil().to_int()
+      let exact = (px + 0.5).floor().to_int()
+      if exact < 1 { 1 } else { exact }
     } else {
       want
     }
@@ -801,7 +851,7 @@ fn image_awaited(src : String, px : Double) -> Bool {
   if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
     return true
   }
-  let want = bucket(px)
+  let want = image_want_px(src, px)
   match image_cache.get(src) {
     Some(list) => {
       let mut coming = false
@@ -1209,7 +1259,7 @@ fn moving_fades(src : String) -> Bool {
 /// size of the box; `ground` under it until it is in (decoded, faded in), never under it once it is: its edge's
 /// pixels, partly covered by it, would show that through as a rim round it. A `matte` is instead composited into the
 /// same image before its edge is cut. `frame`, when given, is the box in which a picture and matte are drawn.
-fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Double, bh : Double, fit : Fit, radius : Double, alpha : Double, fade? : Bool, max_px? : Int, ground? : Int64, matte? : Bool, frame? : Option[(Double, Double, Double, Double)], decode_size? : Option[(Double, Double)], cached_only? : Bool) -> Unit {
+fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Double, bh : Double, fit : Fit, radius : Double, alpha : Double, fade? : Bool, max_px? : Int, ground? : Int64, matte? : Bool, frame? : Option[(Double, Double, Double, Double)], decode_size? : Option[(Double, Double)], cached_only? : Bool, tint? : Int64) -> Unit {
   let fade = match fade { Some(__mbt_v) => __mbt_v, None => true }
   let max_px = match max_px { Some(__mbt_v) => __mbt_v, None => 8192 }
   let ground = match ground { Some(__mbt_v) => __mbt_v, None => 0L }
@@ -1217,6 +1267,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   let frame = match frame { Some(__mbt_v) => __mbt_v, None => Option::None }
   let decode_size = match decode_size { Some(__mbt_v) => __mbt_v, None => Option::None }
   let cached_only = match cached_only { Some(__mbt_v) => __mbt_v, None => false }
+  let tint = match tint { Some(__mbt_v) => __mbt_v, None => 0L }
 
   let (gx, gy, gw, gh) = frame.unwrap_or((bx, by, bw, bh))
   let grounded = (ground & 0xFFL) != 0L && gw > 0.0 && gh > 0.0
@@ -1230,7 +1281,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   // an older failed decode irrelevant; a smaller fallback does not stand in for the requested resolution.
   if !cached_only && !shooting.v {
     let needs_decode = match found {
-      Some(e) => e.px != bucket(px)
+      Some(e) => e.px != image_want_px(src, px)
       Option::None => true
     }
     if needs_decode {
@@ -1308,7 +1359,17 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
     self.inst[base + 22] = 1.0
     self.inst[base + 23] = fade
   } else {
-    self.push_inst(x, y, w, h, radius, 4.0, 0.0, 0.0, 0xFFFFFFFFL, alpha * fade, u0, v0, du, dv)
+    if tint != 0L {
+      let eff_tint = match ink_now.v {
+        Some(ink) => pixels::tinted(tint, Some(ink))
+        Option::None => tint
+      }
+      self.push_inst(x, y, w, h, radius, 4.0, 0.0, 0.0, eff_tint, alpha * fade, u0, v0, du, dv)
+      // pad.z = -1.0 activates template alpha-mask tinting across all 4 GPU backends.
+      self.inst[(self.ninst - 1) * inst_size + 22] = -1.0
+    } else {
+      self.push_inst(x, y, w, h, radius, 4.0, 0.0, 0.0, 0xFFFFFFFFL, alpha * fade, u0, v0, du, dv)
+    }
   }
   self.inst[(self.ninst - 1) * inst_size + 20] = e.id.to_double()
 }
@@ -1571,6 +1632,7 @@ pub fn forget_image(key : String) -> Unit {
   pixels_forget(key)
   vector_parsed_remove(key)
   image_data.remove(key)
+  image_svg_keys.remove(key)
   image_vector_drawers.remove(key)
   match image_cache.get(key) {
     Some(list) => {

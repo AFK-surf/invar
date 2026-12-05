@@ -2630,6 +2630,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (v_pad.x < 0.5 && max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) <= 0.0 &&
             max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0 &&
             all(greaterThanEqual(v_clip.xy, v_rect.xy)) && all(lessThanEqual(v_clip.zw, v_rect.xy + v_rect.zw))) edge = 1.0;
+      } else if (v_pad.z < -0.5) {
+        // Template alpha-mask tint (matches pixels::tinted / SwiftUI .renderingMode(.template)).
+        pic = vec4(col.rgb * pic.a, pic.a);
+      } else {
+        pic.rgb *= col.rgb;
       }
       o = pic * (col.a * edge);
       return;

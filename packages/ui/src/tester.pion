@@ -236,6 +236,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   clock_tree_read.v = -1.0e9
   perf_bytes_said.set(-1.0)
   image_vector_drawers.clear()
+  image_svg_keys.clear()
   vector_parsed_clear()
   moving_reset()
   pixels_reset()
@@ -317,6 +318,7 @@ fn leaked_state() -> Array[String] {
   check("picked", (if picked.from.base != .NoSel { 1 } else { 0 }) + picked.spans.length())
   check("image_cache", image_cache.length())
   check("image_vector_drawers", image_vector_drawers.length())
+  check("image_svg_keys", image_svg_keys.length())
   // (a GIF that moves, its decoder with it: GifCycle)
   check("moving_images", moving_images.length())
   check("gif_catch_up", gif_catch_up.length())

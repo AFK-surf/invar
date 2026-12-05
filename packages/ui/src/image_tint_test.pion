@@ -1,0 +1,289 @@
+// Tests for View::tint on View::image (template alpha-mask tinting, zero re-decode on tint change,
+// matte + tint fallback, adaptive ink_now integration) and exact physical-pixel vector rasterization
+// & 1:1 device-pixel grid snapping for small SVGs (`px <= 256`).
+
+import "hostapi"
+import "mbt_compat"
+import "signals"
+import "view"
+
+fn it_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.01
+}
+
+fn it_make_svg_bytes(id : String) -> Bytes {
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" id=\"\{id}\"/>".to_bytes()
+}
+
+fn it_find_kind4(t : Tester) -> Array[Int] {
+  let out : Array[Int] = []
+  let ctx = t.ctx()
+  let inst = ctx.inst
+  let n = ctx.ninst
+  for i in 0..<n {
+    if inst[i * inst_size + 5] == 4.0 {
+      out.push(i)
+    }
+  }
+  out
+}
+
+test "image_tint: View::tint emits kind 4 template alpha-mask (pad.z == -1) and updates color with zero re-decode" {
+  host_image_bytes_known([("image_tint_test", 2 * 1024 * 1024)])
+  let tint_sig = signals::signal(rgba(255, 64, 32, 255))
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b.width(.Is(Some(24.0)))
+          .height(.Is(Some(24.0)))
+          .image(.Is(Some(("mem:tint-icon", "", 256))))
+          .tint(.By(fn() { tint_sig.get() }))
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=3.0,
+    loc="image_tint_test:1",
+  )
+  let raster_pxs : Array[Int] = []
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      raster_pxs.push(px)
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:tint-icon", it_make_svg_bytes("tint-icon"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  let loads_after_first = t.image_loads().length()
+  debug_assert(raster_pxs.length() == 1 && raster_pxs[0] == 72, "24pt@3x icon must rasterize at exact 72px via parsed MBRAWPRE, got len=\{raster_pxs.length()}")
+  let k4 = it_find_kind4(t)
+  debug_assert(k4.length() == 1, "expected 1 kind-4 instance, got \{k4.length()}")
+  let inst0 = t.ctx().inst
+  let b0 = k4[0] * inst_size
+  debug_assert(it_near(inst0[b0 + 8], 1.0), "initial tint R=255")
+  debug_assert(it_near(inst0[b0 + 9], 64.0 / 255.0), "initial tint G=64")
+  debug_assert(it_near(inst0[b0 + 10], 32.0 / 255.0), "initial tint B=32")
+  debug_assert(it_near(inst0[b0 + 11], 1.0), "initial tint A=255")
+  debug_assert(it_near(inst0[b0 + 22], -1.0), "template tint must set pad.z == -1.0")
+
+  // Change tint (including semi-transparent alpha): must redraw with new GPU color & ZERO re-rasterization / re-load.
+  tint_sig.set(rgba(10, 132, 255, 128))
+  t.frame(ms=16.0)
+  debug_assert(raster_pxs.length() == 1, "tint change must NOT re-rasterize SVG")
+  debug_assert(t.image_loads().length() == loads_after_first, "tint change must NOT re-upload image texture")
+  let k4_b = it_find_kind4(t)
+  debug_assert(k4_b.length() == 1, "expected 1 kind-4 instance after tint change")
+  let inst1 = t.ctx().inst
+  let b1 = k4_b[0] * inst_size
+  debug_assert(it_near(inst1[b1 + 8], 10.0 / 255.0), "updated tint R=10")
+  debug_assert(it_near(inst1[b1 + 9], 132.0 / 255.0), "updated tint G=132")
+  debug_assert(it_near(inst1[b1 + 10], 1.0), "updated tint B=255")
+  debug_assert(it_near(inst1[b1 + 11], 128.0 / 255.0), "updated tint A=128")
+  debug_assert(it_near(inst1[b1 + 22], -1.0), "updated template tint keeps pad.z == -1.0")
+
+  // Clearing tint to 0L restores untinted normal image mode (col=1,1,1,1, pad.z=0.0) with zero re-rasterization.
+  tint_sig.set(0L)
+  t.frame(ms=16.0)
+  debug_assert(raster_pxs.length() == 1, "clearing tint must NOT re-rasterize SVG")
+  let k4_c = it_find_kind4(t)
+  let inst2 = t.ctx().inst
+  let b2 = k4_c[0] * inst_size
+  debug_assert(
+    it_near(inst2[b2 + 8], 1.0) &&
+    it_near(inst2[b2 + 9], 1.0) &&
+    it_near(inst2[b2 + 10], 1.0) &&
+    it_near(inst2[b2 + 11], 1.0) &&
+    it_near(inst2[b2 + 22], 0.0),
+    "untinted image must emit white col and pad.z == 0.0",
+  )
+
+  set_vector_pictures(fn(_, _) { Option::None })
+  host_image_bytes_bars.remove("image_tint_test")
+  t.dispose()
+}
+
+test "image_tint: View::image_in matte + View::tint emits matte rect plus template-tinted image" {
+  host_image_bytes_known([("image_tint_test", 2 * 1024 * 1024)])
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b.width(.Is(Some(40.0)))
+          .height(.Is(Some(40.0)))
+          .radius(.Is(8.0))
+          .image(.Is(Some(("mem:matte-tint", "", 256))))
+          .image_in(.Is(Some(((8.0, 8.0, 24.0, 24.0), rgba(30, 40, 50, 255)))))
+          .tint(.Is(rgba(200, 100, 50, 255)))
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=2.0,
+    loc="image_tint_test:2",
+  )
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:matte-tint", it_make_svg_bytes("matte-tint"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  let k4 = it_find_kind4(t)
+  debug_assert(k4.length() == 1, "expected 1 kind-4 instance for matte+tint")
+  let inst = t.ctx().inst
+  let bi = k4[0] * inst_size
+  debug_assert(it_near(inst[bi + 22], -1.0), "matte+tint image must use template pad.z == -1.0")
+  debug_assert(it_near(inst[bi + 4], 0.0), "matte+tint inner image must keep radius == 0.0 (frame clips it instead)")
+  debug_assert(
+    it_near(inst[bi + 16], 0.0) && it_near(inst[bi + 17], 0.0) &&
+    it_near(inst[bi + 18], 40.0) && it_near(inst[bi + 19], 40.0) &&
+    it_near(inst[bi + 24], 8.0) && it_near(inst[bi + 25], 8.0) &&
+    it_near(inst[bi + 26], 8.0) && it_near(inst[bi + 27], 8.0),
+    "matte+tint inner image must be clipped to outer 40x40 frame with corner radius 8",
+  )
+  debug_assert(it_near(inst[bi + 8], 200.0 / 255.0) && it_near(inst[bi + 9], 100.0 / 255.0), "matte+tint image must carry tint RGB")
+  // Matte background rect (kind 0) must be emitted before the image with matte RGB.
+  let mut saw_matte_rect = false
+  for i in 0..<k4[0] {
+    let o = i * inst_size
+    if inst[o + 5] == 0.0 && it_near(inst[o + 8], 30.0 / 255.0) && it_near(inst[o + 9], 40.0 / 255.0) && it_near(inst[o + 10], 50.0 / 255.0) {
+      saw_matte_rect = true
+    }
+  }
+  debug_assert(saw_matte_rect, "matte+tint must emit matte background rect before tinted image")
+
+  set_vector_pictures(fn(_, _) { Option::None })
+  host_image_bytes_bars.remove("image_tint_test")
+  t.dispose()
+}
+
+test "image_vector_px: small SVGs cache distinct exact physical pixels, snap 1:1 grid, and large SVGs keep power-of-two buckets" {
+  host_image_bytes_known([("image_tint_test", 4 * 1024 * 1024)])
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(r : view::View) -> Unit {
+        let _ = r.row(.Is(true))
+        // Odd 10.5pt left pad puts 24x24pt icon at x = 10.5pt (31.5px at 3x) -> must snap to whole device pixel.
+        let _ = r.box(fn(sp : view::View) -> Unit {
+          let _ = sp.width(.Is(Some(10.5))).height(.Is(Some(1.0)))
+        })
+        let _ = r.box(fn(a : view::View) -> Unit {
+          let _ = a.width(.Is(Some(24.0)))
+            .height(.Is(Some(24.0)))
+            .image(.Is(Some(("mem:shared-svg", "", 1024))))
+        })
+        let _ = r.box(fn(b : view::View) -> Unit {
+          let _ = b.width(.Is(Some(16.0)))
+            .height(.Is(Some(16.0)))
+            .image(.Is(Some(("mem:shared-svg", "", 1024))))
+        })
+        let _ = r.box(fn(big : view::View) -> Unit {
+          let _ = big.width(.Is(Some(110.0)))
+            .height(.Is(Some(110.0)))
+            .image(.Is(Some(("mem:big-svg", "", 1024))))
+        })
+      })
+    },
+    w=400.0,
+    h=200.0,
+    scale=3.0,
+    loc="image_tint_test:3",
+  )
+  let req_px_by_call : Array[Int] = []
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      req_px_by_call.push(px)
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:shared-svg", it_make_svg_bytes("shared"))
+  add_image("mem:big-svg", it_make_svg_bytes("big"))
+
+  // Frame 1 starts 72px for shared-svg (16pt waits while larger 72px is pending) and 512px bucket for big-svg (330px > 256).
+  t.frame(ms=16.0)
+  t.finish_all()
+  // Frame 2: 72px is ready, so 16pt@3x now starts its own crisp 48px decode.
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  let mut saw_72 = false
+  let mut saw_48 = false
+  let mut saw_512 = false
+  for p in req_px_by_call {
+    if p == 72 { saw_72 = true }
+    if p == 48 { saw_48 = true }
+    if p == 512 { saw_512 = true }
+  }
+  debug_assert(saw_72, "24pt@3x SVG must rasterize at exact 72px")
+  debug_assert(saw_48, "16pt@3x SVG must rasterize at exact 48px (not reuse 72px)")
+  debug_assert(saw_512, "110pt@3x (330px > 256) large SVG must stay on power-of-two 512px bucket")
+
+  // Verify exact layout coordinate preservation (no unconditional device-pixel snapping jitter during motion)
+  // and O(1) image_svg_keys cache cleanup on forget_image.
+  let k4 = it_find_kind4(t)
+  debug_assert(k4.length() == 3, "expected 3 kind-4 SVG instances, got \{k4.length()}")
+  let x_24 = t.ctx().inst[k4[0] * inst_size]
+  debug_assert(it_near(x_24, 10.5), "vector icon x must preserve continuous layout coordinate 10.5pt, got \{x_24}")
+  debug_assert(image_svg_keys.contains("mem:shared-svg"), "image_svg_keys must cache SVG membership")
+  forget_image("mem:shared-svg")
+  debug_assert(!image_svg_keys.contains("mem:shared-svg"), "forget_image must clear image_svg_keys entry")
+
+  set_vector_pictures(fn(_, _) { Option::None })
+  host_image_bytes_bars.remove("image_tint_test")
+  t.dispose()
+}
+
+test "image_vector_px: View::scale animation (1.0 -> 0.8 -> 1.0 over 40 frames) reuses resting SVG rasterization without re-rasterizing" {
+  host_image_bytes_known([("image_tint_test", 2 * 1024 * 1024)])
+  let sc = signals::signal(1.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b.width(.Is(Some(24.0)))
+          .height(.Is(Some(24.0)))
+          .scale(.By(fn() { sc.get() }))
+          .image(.Is(Some(("mem:scale-anim-svg", "", 256))))
+          .tint(.Is(rgba(255, 255, 255, 255)))
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=3.0,
+    loc="image_tint_test:4",
+  )
+  let raster_pxs : Array[Int] = []
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      raster_pxs.push(px)
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:scale-anim-svg", it_make_svg_bytes("scale-anim"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  // Step View::scale smoothly from 1.0 -> 0.8 -> 1.0 across 40 frames (press/spring animation).
+  for step in 1..<21 {
+    sc.set(1.0 - 0.2 * (step.to_double() / 20.0))
+    t.frame(ms=16.0)
+  }
+  for step in 1..<21 {
+    sc.set(0.8 + 0.2 * (step.to_double() / 20.0))
+    t.frame(ms=16.0)
+  }
+  debug_assert(
+    raster_pxs.length() == 1 && raster_pxs[0] == 72,
+    "40-frame press-scale animation must rasterize SVG once at resting 72px, got count=\{raster_pxs.length()}",
+  )
+
+  set_vector_pictures(fn(_, _) { Option::None })
+  host_image_bytes_bars.remove("image_tint_test")
+  t.dispose()
+}

@@ -2493,13 +2493,71 @@ function buildHtmlPage(programs) {
             glErrors: errs,
           });
         }
+        // Check 6: real web/host.js kind == 4 template alpha-mask tint (pad.z = -1.0) & multiply tint (pad.z = 0.0).
+        {
+          const maskInst = new Float64Array(2 * INST);
+          maskInst[0] = 0; maskInst[1] = 0; maskInst[2] = 16; maskInst[3] = 32; maskInst[5] = 0; maskInst[11] = 1.0;
+          maskInst[18] = 32; maskInst[19] = 32;
+          maskInst[INST + 0] = 16; maskInst[INST + 1] = 0; maskInst[INST + 2] = 16; maskInst[INST + 3] = 32; maskInst[INST + 5] = 0; maskInst[INST + 11] = 0.5;
+          maskInst[INST + 18] = 32; maskInst[INST + 19] = 32;
+          const whiteInst = new Float64Array(INST);
+          whiteInst[0] = 0; whiteInst[1] = 0; whiteInst[2] = 32; whiteInst[3] = 32; whiteInst[5] = 0;
+          whiteInst[8] = 1.0; whiteInst[9] = 1.0; whiteInst[10] = 1.0; whiteInst[11] = 1.0;
+          whiteInst[18] = 32; whiteInst[19] = 32;
+          const lmOk = H.layerRender(6, 64, 64, 2.0, maskInst, 2);
+          const lwOk = H.layerRender(7, 64, 64, 2.0, whiteInst, 1);
+
+          const cw = hostCanvas.width || 160;
+          const ch = hostCanvas.height || 120;
+          const dpr = Math.max(1, window.devicePixelRatio || 1);
+          const lpw = cw / dpr;
+          const lph = ch / dpr;
+          const tintBuf = new Float64Array(2 * INST);
+          // Left half of viewport: black alpha-mask tinted red (240, 48, 32, 255) via pad.z = -1.0.
+          tintBuf[0] = 0; tintBuf[1] = 0; tintBuf[2] = lpw * 0.5; tintBuf[3] = lph; tintBuf[5] = 4;
+          tintBuf[8] = 240 / 255; tintBuf[9] = 48 / 255; tintBuf[10] = 32 / 255; tintBuf[11] = 1.0;
+          tintBuf[12] = 0; tintBuf[13] = 0; tintBuf[14] = 1; tintBuf[15] = 1;
+          tintBuf[18] = lpw; tintBuf[19] = lph;
+          tintBuf[20] = LAYER_TEX + 6; tintBuf[22] = -1.0;
+          // Right half of viewport: white layer modulated by (32, 200, 96, 128) via pad.z = 0.0.
+          tintBuf[INST + 0] = lpw * 0.5; tintBuf[INST + 1] = 0; tintBuf[INST + 2] = lpw * 0.5; tintBuf[INST + 3] = lph; tintBuf[INST + 5] = 4;
+          tintBuf[INST + 8] = 32 / 255; tintBuf[INST + 9] = 200 / 255; tintBuf[INST + 10] = 96 / 255; tintBuf[INST + 11] = 128 / 255;
+          tintBuf[INST + 12] = 0; tintBuf[INST + 13] = 0; tintBuf[INST + 14] = 1; tintBuf[INST + 15] = 1;
+          tintBuf[INST + 18] = lpw; tintBuf[INST + 19] = lph;
+          tintBuf[INST + 20] = LAYER_TEX + 7; tintBuf[INST + 22] = 0.0;
+          H.present(tintBuf, 2, 0, 0, 0);
+          const pxLeft = new Uint8Array(4);
+          const pxRight = new Uint8Array(4);
+          const pxMul = new Uint8Array(4);
+          hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+          const cy = Math.floor(ch * 0.5);
+          hgl.readPixels(Math.floor(cw * 0.125), cy, 1, 1, hgl.RGBA, hgl.UNSIGNED_BYTE, pxLeft);
+          hgl.readPixels(Math.floor(cw * 0.375), cy, 1, 1, hgl.RGBA, hgl.UNSIGNED_BYTE, pxRight);
+          hgl.readPixels(Math.floor(cw * 0.75), cy, 1, 1, hgl.RGBA, hgl.UNSIGNED_BYTE, pxMul);
+          H.layerDestroy(6);
+          H.layerDestroy(7);
+          const errs = drainHostErr();
+          const ok = lmOk === 1 && lwOk === 1 && errs.length === 0 &&
+            nearRgba(pxLeft, [240, 48, 32, 255], 4) &&
+            nearRgba(pxRight, [120, 24, 16, 255], 4) &&
+            nearRgba(pxMul, [16, 100, 48, 255], 4);
+          if (ok) hostPassed++;
+          hostChecks.push({
+            name: 'host:kind4_template_and_multiply_tint',
+            ok,
+            pxLeft: [...pxLeft],
+            pxRight: [...pxRight],
+            pxMul: [...pxMul],
+            glErrors: errs,
+          });
+        }
       }
     } catch (err) {
       hostChecks.push({ name: 'host:exception', ok: false, error: String(err && err.stack || err) });
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 5,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 6,
       passed,
       total: programs.length,
       drawPassed,
@@ -2658,7 +2716,9 @@ runCheck()
         const tag = hc.ok ? 'PASS' : 'FAIL';
         const detail = hc.error
           ? ` error=${hc.error}`
-          : ` top=${JSON.stringify(hc.top)} bot=${JSON.stringify(hc.bot)}${hc.mainTop ? ` mainTop=${JSON.stringify(hc.mainTop)} mainBot=${JSON.stringify(hc.mainBot)}` : ''}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`;
+          : hc.pxLeft
+            ? ` pxLeft=${JSON.stringify(hc.pxLeft)} pxRight=${JSON.stringify(hc.pxRight)} pxMul=${JSON.stringify(hc.pxMul)}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`
+            : ` top=${JSON.stringify(hc.top)} bot=${JSON.stringify(hc.bot)}${hc.mainTop ? ` mainTop=${JSON.stringify(hc.mainTop)} mainBot=${JSON.stringify(hc.mainBot)}` : ''}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`;
         console.log(`  [${tag}] ${hc.name}${detail}`);
       }
       if (report.error) console.error(`  ERROR: ${report.error}`);
