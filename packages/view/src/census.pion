@@ -56,7 +56,7 @@ fn __mbt_local_Tree__styled_walk_2(__mbt_cap_2_out : Array[Styled], __mbt_cap_2_
   if words {
     // (each piece that says something in its own weight and ink, the node's where it says none: @text.Run's; the
     // whole of it as the node sets it where it is in no pieces)
-    let pieces = if l.runs.is_empty() { [words_run(l.words)] } else { l.runs }
+    let pieces = if l.extra_part.runs.is_empty() { [words_run(l.words)] } else { l.extra_part.runs }
     for r in pieces {
       if r.text == "" {
         continue

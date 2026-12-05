@@ -86,65 +86,27 @@ pub struct Look {
   pub mut words : String
   pub mut words_drawn : Option[String]
   pub mut words_look : WordsLook
-  pub mut runs : Array[text::Run]
-  pub mut runs_look : RunsLook
-  pub mut runs_pressed : Int
-  pub mut runs_picked : (Int, Int)
-  pub mut runs_marks : Array[RunsMark]
-  pub mut shadow : (Double, Double, Int64)
-  pub mut halo : (Double, Int64)
-  pub mut rects : Array[paint::Rect]
-  pub mut shapes : Array[paint::Shape]
-  pub mut tint : Int64
-  pub mut lines : Array[paint::Line]
   pub mut edge : (Double, Int64)
-  pub mut ring : (Double, Double, Int64)
-  pub mut focus_ring : Option[(Double, Double, Int64)]
   // (the picture it draws and how: View::image and the others of it, shared with every look that draws none until it
   // is said, Look::image_mut)
   priv mut image_part : LookImage
   // (whether it is a node's own: false only in `default_look`, Node::look_mut)
   priv owned : Bool
   pub mut radius : Double
-  pub mut corners : Option[(Double, Double, Double, Double)]
-  pub mut glass : Option[paint::Glass]
-  // INVAR-EXT: Gaussian blur radius for offscreen blur layer
-  pub mut blur : Double
-  pub mut adaptive_ink : Bool
-  pub mut content_lens : paint::ContentLens
   pub mut alpha : Double
   pub mut dx : Double
   pub mut dy : Double
-  pub mut sx : Double
-  pub mut sy : Double
   pub mut scale : Double
   pub mut pivot : Pivot
-  pub mut scale_shift : Double
-  pub mut scale_peak : Double
-  pub mut scale_for_beside : Bool
-  pub mut turn : Double
-  pub mut turn_drawn : Bool
-  pub mut fades : (Double, Double, Double, Double)
-  pub mut stretch : Double
-  pub mut drawn_off : (Double, Double)
-  pub mut drawn_exact : Bool
-  pub mut ground_drawn : GroundShape
-  pub mut cut_soft : Bool
-  pub mut drawn_as : String
   pub mut clips : Bool
-  pub mut clips_past : Double
-  pub mut fades_past_in : Option[NodeId]
-  pub mut fades_past : Double
   pub mut words_center : Bool
   pub mut words_breaks : Bool
   pub mut words_optical : Bool
   pub mut words_tabular : Option[Bool]
-  pub mut glyphs_said : Int
-  pub mut ellipsis_past : Bool
-  pub mut picture : Option[pixels::Vector]
+  priv mut extra_part : LookExtra
 }
 pub fn Look::__mbt_debug_repr(self : Look) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Look", [("ground", mbt_compat::mbt_debug_int64(self.ground)), ("ground_over", mbt_compat::mbt_debug_int64(self.ground_over)), ("ink", mbt_compat::mbt_debug_int64(self.ink)), ("words", mbt_compat::mbt_debug_string(self.words)), ("words_drawn", match (self.words_drawn) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_string(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("words_look", ((self.words_look).__mbt_debug_repr())), ("runs", { let __mbt_dr_a_0 = self.runs; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("runs_look", ((self.runs_look).__mbt_debug_repr())), ("runs_pressed", mbt_compat::mbt_debug_int(self.runs_pressed)), ("runs_picked", { let __mbt_dr_t_0 = self.runs_picked; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_int(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int(__mbt_dr_t_0.1)]) }), ("runs_marks", { let __mbt_dr_a_0 = self.runs_marks; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("shadow", { let __mbt_dr_t_0 = self.shadow; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.2)]) }), ("halo", { let __mbt_dr_t_0 = self.halo; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.1)]) }), ("rects", { let __mbt_dr_a_0 = self.rects; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("shapes", { let __mbt_dr_a_0 = self.shapes; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("tint", mbt_compat::mbt_debug_int64(self.tint)), ("lines", { let __mbt_dr_a_0 = self.lines; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("edge", { let __mbt_dr_t_0 = self.edge; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.1)]) }), ("ring", { let __mbt_dr_t_0 = self.ring; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.2)]) }), ("focus_ring", match (self.focus_ring) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("image", match (self.image_part.image) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_string(__mbt_dr_t_1.0), mbt_compat::mbt_debug_string(__mbt_dr_t_1.1), mbt_compat::mbt_debug_int(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("image_for", { let __mbt_dr_t_0 = self.image_part.image_for; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1)]) }), ("image_cover", mbt_compat::mbt_debug_bool(self.image_part.image_cover)), ("image_contain", mbt_compat::mbt_debug_bool(self.image_part.image_contain)), ("image_cover_at", match (self.image_part.image_cover_at) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("image_fade", mbt_compat::mbt_debug_bool(self.image_part.image_fade)), ("image_in", match (self.image_part.image_in) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([{ let __mbt_dr_t_11 = __mbt_dr_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_11.0), mbt_compat::mbt_debug_double(__mbt_dr_t_11.1), mbt_compat::mbt_debug_double(__mbt_dr_t_11.2), mbt_compat::mbt_debug_double(__mbt_dr_t_11.3)]) }, mbt_compat::mbt_debug_int64(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("radius", mbt_compat::mbt_debug_double(self.radius)), ("corners", match (self.corners) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_double(__mbt_dr_t_1.2), mbt_compat::mbt_debug_double(__mbt_dr_t_1.3)]) }), None => mbt_compat::mbt_debug_none() }), ("glass", match (self.glass) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("adaptive_ink", mbt_compat::mbt_debug_bool(self.adaptive_ink)), ("content_lens", ((self.content_lens).__mbt_debug_repr())), ("alpha", mbt_compat::mbt_debug_double(self.alpha)), ("dx", mbt_compat::mbt_debug_double(self.dx)), ("dy", mbt_compat::mbt_debug_double(self.dy)), ("sx", mbt_compat::mbt_debug_double(self.sx)), ("sy", mbt_compat::mbt_debug_double(self.sy)), ("scale", mbt_compat::mbt_debug_double(self.scale)), ("pivot", ((self.pivot).__mbt_debug_repr())), ("scale_shift", mbt_compat::mbt_debug_double(self.scale_shift)), ("scale_peak", mbt_compat::mbt_debug_double(self.scale_peak)), ("scale_for_beside", mbt_compat::mbt_debug_bool(self.scale_for_beside)), ("turn", mbt_compat::mbt_debug_double(self.turn)), ("turn_drawn", mbt_compat::mbt_debug_bool(self.turn_drawn)), ("fades", { let __mbt_dr_t_0 = self.fades; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_double(__mbt_dr_t_0.2), mbt_compat::mbt_debug_double(__mbt_dr_t_0.3)]) }), ("stretch", mbt_compat::mbt_debug_double(self.stretch)), ("drawn_off", { let __mbt_dr_t_0 = self.drawn_off; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1)]) }), ("drawn_exact", mbt_compat::mbt_debug_bool(self.drawn_exact)), ("ground_drawn", ((self.ground_drawn).__mbt_debug_repr())), ("cut_soft", mbt_compat::mbt_debug_bool(self.cut_soft)), ("drawn_as", mbt_compat::mbt_debug_string(self.drawn_as)), ("clips", mbt_compat::mbt_debug_bool(self.clips)), ("clips_past", mbt_compat::mbt_debug_double(self.clips_past)), ("fades_past_in", match (self.fades_past_in) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("fades_past", mbt_compat::mbt_debug_double(self.fades_past)), ("words_center", mbt_compat::mbt_debug_bool(self.words_center)), ("words_breaks", mbt_compat::mbt_debug_bool(self.words_breaks)), ("words_optical", mbt_compat::mbt_debug_bool(self.words_optical)), ("words_tabular", match (self.words_tabular) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("glyphs_said", mbt_compat::mbt_debug_int(self.glyphs_said)), ("ellipsis_past", mbt_compat::mbt_debug_bool(self.ellipsis_past)), ("picture", match (self.picture) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })])
+  mbt_compat::mbt_debug_struct("Look", [("ground", mbt_compat::mbt_debug_int64(self.ground)), ("ground_over", mbt_compat::mbt_debug_int64(self.ground_over)), ("ink", mbt_compat::mbt_debug_int64(self.ink)), ("words", mbt_compat::mbt_debug_string(self.words)), ("words_drawn", match (self.words_drawn) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_string(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("words_look", ((self.words_look).__mbt_debug_repr())), ("runs", { let __mbt_dr_a_0 = self.extra_part.runs; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("runs_look", ((self.extra_part.runs_look).__mbt_debug_repr())), ("runs_pressed", mbt_compat::mbt_debug_int(self.extra_part.runs_pressed)), ("runs_picked", { let __mbt_dr_t_0 = self.extra_part.runs_picked; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_int(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int(__mbt_dr_t_0.1)]) }), ("runs_marks", { let __mbt_dr_a_0 = self.extra_part.runs_marks; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("shadow", { let __mbt_dr_t_0 = self.extra_part.shadow; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.2)]) }), ("halo", { let __mbt_dr_t_0 = self.extra_part.halo; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.1)]) }), ("rects", { let __mbt_dr_a_0 = self.extra_part.rects; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("shapes", { let __mbt_dr_a_0 = self.extra_part.shapes; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("tint", mbt_compat::mbt_debug_int64(self.extra_part.tint)), ("lines", { let __mbt_dr_a_0 = self.extra_part.lines; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("edge", { let __mbt_dr_t_0 = self.edge; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.1)]) }), ("ring", { let __mbt_dr_t_0 = self.extra_part.ring; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_0.2)]) }), ("focus_ring", match (self.extra_part.focus_ring) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_int64(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("image", match (self.image_part.image) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_string(__mbt_dr_t_1.0), mbt_compat::mbt_debug_string(__mbt_dr_t_1.1), mbt_compat::mbt_debug_int(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("image_for", { let __mbt_dr_t_0 = self.image_part.image_for; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1)]) }), ("image_cover", mbt_compat::mbt_debug_bool(self.image_part.image_cover)), ("image_contain", mbt_compat::mbt_debug_bool(self.image_part.image_contain)), ("image_cover_at", match (self.image_part.image_cover_at) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("image_fade", mbt_compat::mbt_debug_bool(self.image_part.image_fade)), ("image_in", match (self.image_part.image_in) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([{ let __mbt_dr_t_11 = __mbt_dr_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_11.0), mbt_compat::mbt_debug_double(__mbt_dr_t_11.1), mbt_compat::mbt_debug_double(__mbt_dr_t_11.2), mbt_compat::mbt_debug_double(__mbt_dr_t_11.3)]) }, mbt_compat::mbt_debug_int64(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("radius", mbt_compat::mbt_debug_double(self.radius)), ("corners", match (self.extra_part.corners) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_double(__mbt_dr_t_1.2), mbt_compat::mbt_debug_double(__mbt_dr_t_1.3)]) }), None => mbt_compat::mbt_debug_none() }), ("glass", match (self.extra_part.glass) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("adaptive_ink", mbt_compat::mbt_debug_bool(self.extra_part.adaptive_ink)), ("content_lens", ((self.extra_part.content_lens).__mbt_debug_repr())), ("alpha", mbt_compat::mbt_debug_double(self.alpha)), ("dx", mbt_compat::mbt_debug_double(self.dx)), ("dy", mbt_compat::mbt_debug_double(self.dy)), ("sx", mbt_compat::mbt_debug_double(self.extra_part.sx)), ("sy", mbt_compat::mbt_debug_double(self.extra_part.sy)), ("scale", mbt_compat::mbt_debug_double(self.scale)), ("pivot", ((self.pivot).__mbt_debug_repr())), ("scale_shift", mbt_compat::mbt_debug_double(self.extra_part.scale_shift)), ("scale_peak", mbt_compat::mbt_debug_double(self.extra_part.scale_peak)), ("scale_for_beside", mbt_compat::mbt_debug_bool(self.extra_part.scale_for_beside)), ("turn", mbt_compat::mbt_debug_double(self.extra_part.turn)), ("turn_drawn", mbt_compat::mbt_debug_bool(self.extra_part.turn_drawn)), ("fades", { let __mbt_dr_t_0 = self.extra_part.fades; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1), mbt_compat::mbt_debug_double(__mbt_dr_t_0.2), mbt_compat::mbt_debug_double(__mbt_dr_t_0.3)]) }), ("stretch", mbt_compat::mbt_debug_double(self.extra_part.stretch)), ("drawn_off", { let __mbt_dr_t_0 = self.extra_part.drawn_off; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_0.0), mbt_compat::mbt_debug_double(__mbt_dr_t_0.1)]) }), ("drawn_exact", mbt_compat::mbt_debug_bool(self.extra_part.drawn_exact)), ("ground_drawn", ((self.extra_part.ground_drawn).__mbt_debug_repr())), ("cut_soft", mbt_compat::mbt_debug_bool(self.extra_part.cut_soft)), ("drawn_as", mbt_compat::mbt_debug_string(self.extra_part.drawn_as)), ("clips", mbt_compat::mbt_debug_bool(self.clips)), ("clips_past", mbt_compat::mbt_debug_double(self.extra_part.clips_past)), ("fades_past_in", match (self.extra_part.fades_past_in) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("fades_past", mbt_compat::mbt_debug_double(self.extra_part.fades_past)), ("words_center", mbt_compat::mbt_debug_bool(self.words_center)), ("words_breaks", mbt_compat::mbt_debug_bool(self.words_breaks)), ("words_optical", mbt_compat::mbt_debug_bool(self.words_optical)), ("words_tabular", match (self.words_tabular) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("glyphs_said", mbt_compat::mbt_debug_int(self.extra_part.glyphs_said)), ("ellipsis_past", mbt_compat::mbt_debug_bool(self.extra_part.ellipsis_past)), ("picture", match (self.extra_part.picture) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })])
 }
 
 ///|
@@ -242,15 +204,15 @@ fn look_draws_any(l : Look, hosted : Bool, ring : (Double, Double, Int64)) -> Bo
   (ring.0 > 0.0 && (ring.2 & 0xFFL) != 0L) ||
   l.image_part.image is Some(_) ||
   l.words != "" ||
-  !l.rects.is_empty() ||
-  !l.shapes.is_empty() ||
-  !l.lines.is_empty() ||
-  l.picture is Some(_) ||
-  l.glass is Some(_) ||
-  l.blur > 0.0 ||
-  l.shadow.0 > 0.0 ||
+  !l.extra_part.rects.is_empty() ||
+  !l.extra_part.shapes.is_empty() ||
+  !l.extra_part.lines.is_empty() ||
+  l.extra_part.picture is Some(_) ||
+  l.extra_part.glass is Some(_) ||
+  l.extra_part.blur > 0.0 ||
+  l.extra_part.shadow.0 > 0.0 ||
   hosted ||
-  !l.runs.is_empty() ||
+  !l.extra_part.runs.is_empty() ||
   l.words_drawn is Some(_)
 }
 
@@ -401,8 +363,8 @@ pub struct Node {
   priv mut lpx : Double
   priv mut lpy : Double
   priv mut drawn_box : (Double, Double, Double, Double)
-  priv mut drawn_stale : Bool
-  priv mut drew : Bool
+  priv mut draw_flags : Int
+  priv mut draw_id : NodeId
   priv mut content : Option[Content]
   priv mut left_at : Double
   priv mut coming : Bool
@@ -1207,6 +1169,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       self.perf_slot_recycled(i)
       let n = self.nodes[i]
       n.gen = n.gen + 1
+      n.draw_id = NodeId::{ at: i, gen: n.gen }
       // INVAR-EXT: a dead slot's marks wiped uncounted before it lives again (zz_invar_hit_hot.pion)
       n.hot_marks_reborn()
       n.live = true
@@ -1231,7 +1194,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       }
       // (how it looks shared again with every node that says nothing of it: Node::look_mut makes its own)
       n.look = default_look
-      n.drew = false
+      n.draw_flags = draw_box_stale
       n.parent = parent
       if n.life.owned {
         n.life.prop_mask_lo = 0L
@@ -1265,8 +1228,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       n.lpx = 0.0
       n.lpy = 0.0
       n.drawn_box = zero4
-      n.drawn_stale = true
-      n.content = Option::None
+      n.clear_content()
       self.draws_rev = self.draws_rev + 1
       self.draws_any_rev = self.draws_any_rev + 1
       self.left_at_set(n, -1.0)
@@ -1314,8 +1276,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
         lpx: 0.0,
         lpy: 0.0,
         drawn_box: zero4,
-        drawn_stale: true,
-        drew: false,
+        draw_flags: draw_box_stale,
+        draw_id: NodeId::{ at: self.nodes.length(), gen: 0 },
         content: Option::None,
         left_at: -1.0,
         coming: false,
@@ -1714,7 +1676,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool) -> B
       held_lh = if k < chain.length() - 1 { self.nodes[chain[k + 1]].lh } else { 0.0 }
     }
     let (sx, sy) = self.scroll_off_now(m)
-    let (ox, oy) = m.look.drawn_off
+    let (ox, oy) = m.look.extra_part.drawn_off
     x = x + s * (m.lx + sx + ox + (1.0 - m.ls) * m.lpx)
     y = y + s * (m.ly + sy + oy + (1.0 - m.ls) * m.lpy)
     a = a * m.la * (if k < chain.length() - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
@@ -1744,7 +1706,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool) -> B
     }
     if k > 0 && m.motion.clips_said {
       let my0 = y
-      let my1 = y + dmax(0.0, m.lh + m.look.clips_past + self.fades_past_now(idx)) * s
+      let my1 = y + dmax(0.0, m.lh + m.look.extra_part.clips_past + self.fades_past_now(idx)) * s
       if my0 > cy0 {
         cy0 = my0
       }
@@ -1853,7 +1815,7 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
           i = self.order_end[i]
           continue
         }
-        if n.content is Some(_) {
+        if n.content_ready() {
           return true
         }
         i = i + 1
@@ -2571,8 +2533,8 @@ fn Tree::drawn_stale_from(self : Tree, at : Int) -> Unit {
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
-    if n.look.pivot.drawn() && !n.drawn_stale {
-      n.drawn_stale = true
+    if n.look.pivot.drawn() && !n.draw_flag(draw_box_stale) {
+      n.set_draw_flag(draw_box_stale, true)
       self.place_marked_at(i)
     }
     i = n.parent
@@ -2591,8 +2553,8 @@ fn Tree::look_marked_at(self : Tree, at : Int) -> Unit {
   }
   // (whether it draws, as it changes: the middle of what each that holds it draws, it too)
   let draws = draws_of(n)
-  if n.drew != draws {
-    n.drew = draws
+  if n.draw_flag(draw_box_own) != draws {
+    n.set_draw_flag(draw_box_own, draws)
     self.drawn_stale_from(at)
   }
 }
@@ -2622,8 +2584,8 @@ fn Tree::place_marked_at(self : Tree, at : Int, hits? : Bool) -> Unit {
   // what each that holds it draws, not its own)
   let ox = n.look.dx + n.motion.moved.0 + n.motion.flip_across.0
   let oy = n.look.dy + n.motion.moved.1 + n.motion.flip_in.0
-  let sx = n.look.sx
-  let sy = n.look.sy
+  let sx = n.look.extra_part.sx
+  let sy = n.look.extra_part.sy
   let prev = n.motion.drawn_off
   if prev.0 != ox || prev.1 != oy || prev.2 != sx || prev.3 != sy {
     n.motion_mut().drawn_off = if ox == 0.0 && oy == 0.0 && sx == 0.0 && sy == 0.0 {
@@ -4727,7 +4689,7 @@ pub fn View::fades_past(self : View, within : View, beyond? : Double) -> View {
 /// while it stands at the foot of what holds it so; none for one let go).
 pub fn Tree::clips_past_of(self : Tree, id : NodeId) -> Double {
   if self.alive_id(id) {
-    self.nodes[id.at].look.clips_past + self.fades_past_now(id.at)
+    self.nodes[id.at].look.extra_part.clips_past + self.fades_past_now(id.at)
   } else {
     0.0
   }
@@ -4738,7 +4700,7 @@ pub fn Tree::clips_past_of(self : Tree, id : NodeId) -> Double {
 /// in and that one's `beyond`, while nothing of that is laid out under it (within half a point); else none.
 fn Tree::fades_past_now(self : Tree, at : Int) -> Double {
   let n = self.nodes[at]
-  guard n.look.fades_past_in is Some(w) && self.alive_id(w) else { return 0.0 }
+  guard n.look.extra_part.fades_past_in is Some(w) && self.alive_id(w) else { return 0.0 }
   // (its foot as laid out in `w`, what holds it on the way there each where it is laid out in what holds that)
   let mut y = n.flex.height
   let mut i = at
@@ -4755,7 +4717,7 @@ fn Tree::fades_past_now(self : Tree, at : Int) -> Double {
   let st = wn.flex.style
   let pb = if st.padding_bottom_kind() == flex::LEN_PT { st.padding_bottom_value() } else { 0.0 }
   if y >= wn.flex.height - pb - 0.5 {
-    dmax(0.0, wn.flex.height - y) + n.look.fades_past
+    dmax(0.0, wn.flex.height - y) + n.look.extra_part.fades_past
   } else {
     0.0
   }
@@ -5104,7 +5066,7 @@ pub fn Tree::draw_clip_bounds(self : Tree, id : NodeId) -> (Double, Double, Doub
     }
     if n.look.clips {
       let (x, y, sc) = self.placed(i, drawn=true)
-      let ch = dmax(0.0, n.flex.height + n.look.clips_past + self.fades_past_now(i)) * sc
+      let ch = dmax(0.0, n.flex.height + n.look.extra_part.clips_past + self.fades_past_now(i)) * sc
       let (x1, y1) = (x + n.flex.width * sc, y + ch)
       b = if n.motion.clips_down {
         (b.0, dmax(b.1, y), b.2, dmin(b.3, y1))
@@ -5372,7 +5334,7 @@ pub fn View::corners(self : View, corners : Live[Option[(Double, Double, Double,
 /// it, read as that is drawn.
 pub fn View::corners_said(self : View) -> (Double, Double, Double, Double) {
   guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
-  match n.look.corners {
+  match n.look.extra_part.corners {
     Some(k) => k
     Option::None => (n.look.radius, n.look.radius, n.look.radius, n.look.radius)
   }
@@ -5385,10 +5347,8 @@ pub fn View::corners_said(self : View) -> (Double, Double, Double, Double) {
 pub fn View::corners_drawn(self : View) -> (Double, Double, Double, Double) {
   guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
   match n.content {
-    Option::Some(__mbt_sp_70) if (match __mbt_sp_70.corners { Some(k) => true, _ => false }) => match __mbt_sp_70.corners { Some(k) => k, _ => panic("unreachable") }
-    Option::Some(__mbt_sp_71) => match __mbt_sp_71.radius { radius => (radius, radius, radius, radius), _ => panic("unreachable") }
-    Option::None => self.corners_said()
-    _ => panic("unreachable")
+    Some(c) => c.corners.unwrap_or((c.radius, c.radius, c.radius, c.radius))
+    None => self.corners_said()
   }
 }
 
@@ -5665,7 +5625,7 @@ pub fn View::focus_ring_theme(self : View, loc~ : String = "") -> View {
 /// done draws the frame again), which of the two decided then: paint's.
 
 pub fn View::image(self : View, image : Live[Option[(String, String, Int)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, Prop::Image, image, .Paint, fn(i) { self.tree.nodes[self.at].look_mut().image_mut().image = i })
+  self.bind(loc=loc, Prop::Image, image, .Paint, fn(i) { self.tree.nodes[self.at].image_mut().image = i })
   self
 }
 
@@ -5674,7 +5634,7 @@ pub fn View::image(self : View, image : Live[Option[(String, String, Int)]], loc
 /// for as tall (an old view's FitCover: a face, a mark put up); else, as said none, filling it; paint's.
 
 pub fn View::image_covers(self : View, on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageCover, on, .Paint, fn(on) { self.tree.nodes[self.at].look_mut().image_mut().image_cover = on })
+  self.bind(loc=loc, .ImageCover, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut().image_cover = on })
   self
 }
 
@@ -5685,7 +5645,7 @@ pub fn View::image_covers(self : View, on : Live[Bool], loc~ : String = "") -> V
 /// what the box shows of it, its box the picture drawn; None, as View::image_covers says. Said, it covers it whatever else is said. Paint's.
 
 pub fn View::image_covers_at(self : View, at : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageCoverAt, at, .Paint, fn(at) { self.tree.nodes[self.at].look_mut().image_mut().image_cover_at = at })
+  self.bind(loc=loc, .ImageCoverAt, at, .Paint, fn(at) { self.tree.nodes[self.at].image_mut().image_cover_at = at })
   self
 }
 
@@ -5695,7 +5655,7 @@ pub fn View::image_covers_at(self : View, at : Live[Option[(Double, Double)]], l
 /// filling it; covering it said too, covering it. Paint's.
 
 pub fn View::image_contains(self : View, on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageContain, on, .Paint, fn(on) { self.tree.nodes[self.at].look_mut().image_mut().image_contain = on })
+  self.bind(loc=loc, .ImageContain, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut().image_contain = on })
   self
 }
 
@@ -5704,7 +5664,7 @@ pub fn View::image_contains(self : View, on : Live[Bool], loc~ : String = "") ->
 /// Ctx::image's `fade`), as it changes; else, as said none, there at once once it is; paint's.
 
 pub fn View::image_fades(self : View, on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageFade, on, .Paint, fn(on) { self.tree.nodes[self.at].look_mut().image_mut().image_fade = on })
+  self.bind(loc=loc, .ImageFade, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut().image_fade = on })
   self
 }
 
@@ -5714,7 +5674,7 @@ pub fn View::image_fades(self : View, on : Live[Bool], loc~ : String = "") -> Vi
 /// where it goes, its decode for that room asked for as it sets out; paint's.
 
 pub fn View::image_for(self : View, room : Live[(Double, Double)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageFor, room, .Paint, fn(r) { self.tree.nodes[self.at].look_mut().image_mut().image_for = r })
+  self.bind(loc=loc, .ImageFor, room, .Paint, fn(r) { self.tree.nodes[self.at].image_mut().image_for = r })
   self
 }
 
@@ -5726,7 +5686,7 @@ pub fn View::image_for(self : View, room : Live[(Double, Double)], loc~ : String
 /// View::image_covers_at says so (a still of other proportions than the rect cut, never stretched to it). Paint's.
 
 pub fn View::image_in(self : View, at : Live[Option[((Double, Double, Double, Double), Int64)]], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ImageIn, at, .Paint, fn(i) { self.tree.nodes[self.at].look_mut().image_mut().image_in = i })
+  self.bind(loc=loc, .ImageIn, at, .Paint, fn(i) { self.tree.nodes[self.at].image_mut().image_in = i })
   self
 }
 
@@ -5882,13 +5842,13 @@ fn Tree::moved_of(self : Tree, n : Node) -> (Double, Double) {
 /// placed): its offset, its shift by how big it is laid out, and how far what moves it by that moved it as it was
 /// placed (View::moved_by).
 fn off_x(n : Node) -> Double {
-  n.look.dx + n.look.sx * n.flex.width + n.motion.moved.0 + n.motion.flip_across.0
+  n.look.dx + n.look.extra_part.sx * n.flex.width + n.motion.moved.0 + n.motion.flip_across.0
 }
 
 ///|
 /// How far node `n` is drawn off where it is laid out down (off_x's other).
 fn off_y(n : Node) -> Double {
-  n.look.dy + n.look.sy * n.flex.height + n.motion.moved.1 + n.motion.flip_in.0
+  n.look.dy + n.look.extra_part.sy * n.flex.height + n.motion.moved.1 + n.motion.flip_in.0
 }
 
 ///|
@@ -5898,7 +5858,7 @@ fn Tree::off_now(self : Tree, n : Node) -> (Double, Double) {
   let (mx, my) = self.moved_of(n)
   // (and as far as a column scrolls it now: Node's scroll_off)
   let (sx, sy) = self.scroll_off_now(n)
-  (n.look.dx + n.look.sx * n.flex.width + mx + sx, n.look.dy + n.look.sy * n.flex.height + my + sy)
+  (n.look.dx + n.look.extra_part.sx * n.flex.width + mx + sx, n.look.dy + n.look.extra_part.sy * n.flex.height + my + sy)
 }
 
 ///|
@@ -5988,7 +5948,7 @@ pub fn View::stretches(self : View, ov : Live[Double], loc~ : String = "") -> Vi
 /// How node `id` draws what it holds stretched (View::stretches; 0 for one let go).
 pub fn Tree::stretch_of(self : Tree, id : NodeId) -> Double {
   if self.alive_id(id) {
-    self.nodes[id.at].look.stretch
+    self.nodes[id.at].look.extra_part.stretch
   } else {
     0.0
   }
@@ -5998,7 +5958,7 @@ pub fn Tree::stretch_of(self : Tree, id : NodeId) -> Double {
 /// How far before its edges what node `id` holds fades out towards them (View::fades; none for one let go).
 pub fn Tree::fades_of(self : Tree, id : NodeId) -> (Double, Double, Double, Double) {
   if self.alive_id(id) {
-    self.nodes[id.at].look.fades
+    self.nodes[id.at].look.extra_part.fades
   } else {
     (0.0, 0.0, 0.0, 0.0)
   }
@@ -6012,11 +5972,11 @@ pub fn Tree::fades_of(self : Tree, id : NodeId) -> (Double, Double, Double, Doub
 fn Tree::pivot_of(self : Tree, at : Int, w : Double, h : Double) -> (Double, Double) {
   let n = self.nodes[at]
   guard n.look.pivot.drawn() else { return n.pivot_at(w, h) }
-  if n.drawn_stale {
+  if n.draw_flag(draw_box_stale) {
     let words = mbt_compat::ref_new(0)
     n.drawn_box = self.drawn_box_of(at, lines=n.look.pivot is Pivot::DrawnSide(_), words=words)
     n.set_drawn_words(words.v)
-    n.drawn_stale = false
+    n.set_draw_flag(draw_box_stale, false)
   }
   let (x0, y0, x1, y1) = n.drawn_box
   match n.look.pivot {
@@ -6251,14 +6211,14 @@ fn draws_of(n : Node) -> Bool {
   (l.ground & 0xFFL) != 0L ||
   (l.ground_over & 0xFFL) != 0L ||
   (l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) ||
-  (l.ring.0 > 0.0 && (l.ring.2 & 0xFFL) != 0L) ||
+  (l.extra_part.ring.0 > 0.0 && (l.extra_part.ring.2 & 0xFFL) != 0L) ||
   l.image_part.image is Some(_) ||
   l.words != "" ||
-  !l.runs.is_empty() ||
-  !l.rects.is_empty() ||
-  !l.shapes.is_empty() ||
-  !l.lines.is_empty() ||
-  l.picture is Some(_) ||
+  !l.extra_part.runs.is_empty() ||
+  !l.extra_part.rects.is_empty() ||
+  !l.extra_part.shapes.is_empty() ||
+  !l.extra_part.lines.is_empty() ||
+  l.extra_part.picture is Some(_) ||
   n.hosted
 }
 
@@ -6266,14 +6226,14 @@ fn draws_of(n : Node) -> Bool {
 /// Whether node `n` draws its words and nothing else of its own (draws_of's).
 fn words_alone(n : Node) -> Bool {
   let l = n.look
-  (l.words != "" || !l.runs.is_empty()) &&
+  (l.words != "" || !l.extra_part.runs.is_empty()) &&
   (l.ground & 0xFFL) == 0L &&
   !(l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) &&
   l.image_part.image is Option::None &&
-  l.rects.is_empty() &&
-  l.shapes.is_empty() &&
-  l.lines.is_empty() &&
-  l.picture is Option::None &&
+  l.extra_part.rects.is_empty() &&
+  l.extra_part.shapes.is_empty() &&
+  l.extra_part.lines.is_empty() &&
+  l.extra_part.picture is Option::None &&
   !n.hosted
 }
 
@@ -6397,7 +6357,7 @@ pub fn View::cuts_softly(self : View, on : Live[Bool], loc~ : String = "") -> Vi
 /// What node `id` holds past its top and its foot as it is laid out, and how tall it is (where it cuts softly:
 /// View::cuts_softly; None where it does not, or is let go).
 pub fn Tree::cut_soft_of(self : Tree, id : NodeId) -> Option[(Double, Double, Double)] {
-  guard self.alive_id(id) && self.nodes[id.at].look.cut_soft else { return Option::None }
+  guard self.alive_id(id) && self.nodes[id.at].look.extra_part.cut_soft else { return Option::None }
   let h = self.nodes[id.at].flex.height
   // (the top and foot of what it holds, as laid out in it)
   let (top, foot) = (mbt_compat::ref_new(0.0), mbt_compat::ref_new(h))
@@ -6419,7 +6379,7 @@ pub fn View::drawn_off(self : View, d : Live[(Double, Double)], exact? : Bool, l
   let exact = match exact { Some(__mbt_v) => __mbt_v, None => false }
 
   let look = self.tree.nodes[self.at].look
-  if look.drawn_exact != exact {
+  if look.extra_part.drawn_exact != exact {
     self.tree.nodes[self.at].set_look_drawn_exact(exact)
     self.tree.places_rev = self.tree.places_rev + 1
   }
@@ -6482,7 +6442,7 @@ pub fn View::content_lens(self : View, lens : Live[paint::ContentLens], loc~ : S
 /// Foreground optical lens of node `id` (View::content_lens; none for one let go).
 pub fn Tree::content_lens_of(self : Tree, id : NodeId) -> paint::ContentLens {
   if self.alive_id(id) {
-    self.nodes[id.at].look.content_lens
+    self.nodes[id.at].look.extra_part.content_lens
   } else {
     paint::ContentLens::none()
   }
@@ -6504,11 +6464,11 @@ pub fn Tree::ground_drawn_of(self : Tree, id : NodeId) -> GroundShape {
         Some(ov) => ov
         Option::None =>
         if !self.paint_map_has(id.at, paint_map_shown_by) {
-          n.look.ground_drawn
+          n.look.extra_part.ground_drawn
         } else {
           match mbt_compat::ordered_map_get_mapkey(self.shown_bys, id.at) {
             Some((of, f)) if self.alive_id(of) => f(self.nodes[of.at].flex.height)
-            _ => n.look.ground_drawn
+            _ => n.look.extra_part.ground_drawn
           }
         }
       }
@@ -6543,9 +6503,9 @@ fn Tree::grown_cut_at(self : Tree, at : Int) -> Double {
   let less = n.motion.flip_in.1
   if less > 0.0 &&
   (mbt_compat::utf16_len(n.look.words) > 0 ||
-    n.look.runs.length() > 0 ||
+    n.look.extra_part.runs.length() > 0 ||
     n.look.image_part.image is Some(_) ||
-    n.look.shapes.length() > 0) &&
+    n.look.extra_part.shapes.length() > 0) &&
   !mbt_compat::arr_iter(n.kids()).any(fn(k) { self.nodes[k].live }) {
     less
   } else {
@@ -6984,7 +6944,7 @@ pub fn Tree::turn_of(self : Tree, id : NodeId) -> (Double, Bool) {
 /// nothing made for it, as each node painted reads it.
 pub fn Tree::turn_angle_of(self : Tree, id : NodeId) -> Double {
   if self.alive_id(id) {
-    self.nodes[id.at].look.turn
+    self.nodes[id.at].look.extra_part.turn
   } else {
     0.0
   }
@@ -6993,7 +6953,7 @@ pub fn Tree::turn_angle_of(self : Tree, id : NodeId) -> Double {
 ///|
 /// Whether node `id` turns about the middle of what it draws, not of its box (View::turn; not for one let go).
 pub fn Tree::turns_about_drawn(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].look.turn_drawn
+  self.alive_id(id) && self.nodes[id.at].look.extra_part.turn_drawn
 }
 
 ///|
@@ -7016,8 +6976,8 @@ pub fn View::scale(self : View, s : Live[Double], about? : Pivot, max_shift? : D
   let moves_besides = match moves_besides { Some(__mbt_v) => __mbt_v, None => true }
 
   if self.live() is Some(n) {
-    if n.look.owned { n.look.scale_peak = 0.0 }
-    if n.look.scale_for_beside != moves_besides {
+    n.set_look_scale_peak(0.0)
+    if n.look.extra_part.scale_for_beside != moves_besides {
       n.set_look_scale_for_beside(moves_besides)
       self.tree.places_rev = self.tree.places_rev + 1
     }
@@ -7028,12 +6988,12 @@ pub fn View::scale(self : View, s : Live[Double], about? : Pivot, max_shift? : D
     n.set_look_scale_shift(max_shift)
     n.set_look_scale_for_beside(moves_besides)
     let d = (s - 1.0).abs()
-    if d > n.look.scale_peak {
+    if d > n.look.extra_part.scale_peak {
       n.set_look_scale_peak(d)
     }
     // (grown about another point: what it draws worked out afresh for the middle of it, where it says so)
     if n.look.pivot != about {
-      n.drawn_stale = true
+      n.set_draw_flag(draw_box_stale, true)
       let was_drawn = n.look.pivot.drawn()
       let now_drawn = about.drawn()
       if was_drawn != now_drawn {
@@ -7791,13 +7751,13 @@ pub fn View::words(self : View, words : Live[String], ink? : Int64, look? : Word
     aux.measuring_ox_ready = false
     tree.measuring_origin_known = true
     // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written)
-    let (mw, mh) = if look.runs.is_empty() {
+    let (mw, mh) = if look.extra_part.runs.is_empty() {
       (if look.words_breaks { tree.measure_kept } else { tree.measure })(look.words, look.words_look, offered, scale)
     } else {
       (if look.words_breaks { tree.measure_runs_kept } else { tree.measure_runs })(
-        look.runs,
+        look.extra_part.runs,
         look.words_look,
-        look.runs_look,
+        look.extra_part.runs_look,
         offered,
         scale,
       )
@@ -7810,7 +7770,7 @@ pub fn View::words(self : View, words : Live[String], ink? : Int64, look? : Word
     }
     // (on one line wider than it may be, saying shorter ones: as wide as what of them would be drawn there, as an old
     // view's leaf_size has it; what is drawn chosen once it is laid out, Tree::shorter_in, not by this)
-    let mw = if look.runs.is_empty() &&
+    let mw = if look.extra_part.runs.is_empty() &&
     !look.words_look.wrap &&
     nd.motion.shorter.length() > 0 &&
     wm == .AtMost &&
@@ -7831,7 +7791,7 @@ pub fn View::words(self : View, words : Live[String], ink? : Int64, look? : Word
   })
   self.bind(loc=loc, .Words, words, .Both, fn(s) {
     tree.nodes[at].set_look_words(s)
-    if tree.nodes[at].look.owned { tree.nodes[at].look.runs = [] }
+    tree.nodes[at].set_look_runs([])
     // (on one line in a column: no wider than it, Tree::capped_applied)
     tree.capped_applied(at)
     // (words alone again: whether its shorter words hold, how it gives way with them, as they do now)
@@ -10034,23 +9994,8 @@ fn Node::let_go_held(self : Node) -> Unit {
   if look.owned {
     look.words = ""
     look.words_drawn = Option::None
-    if look.runs.length() > 0 {
-      look.runs = []
-    }
-    if look.runs_marks.length() > 0 {
-      look.runs_marks = []
-    }
-    if look.shapes.length() > 0 {
-      look.shapes = []
-    }
-    if look.lines.length() > 0 {
-      look.lines = []
-    }
     if look.image_part.owned { look.image_part.image = Option::None }
-    look.picture = Option::None
-    look.glass = Option::None
-    look.adaptive_ink = false
-    look.drawn_as = ""
+    look.extra_part = default_look_extra
   }
   if self.motion.shorter.length() > 0 {
     if self.motion.owned { self.motion.shorter = [] }
@@ -10075,7 +10020,7 @@ fn Node::let_go_held(self : Node) -> Unit {
     self.motion.share_flight = Option::None
     self.motion.in_flight = Option::None
   }
-  self.content = Option::None
+  self.clear_content()
   if self.motion.owned { self.motion.scroll_shown = Option::None }
   if self.input.owned {
     self.input.claims = Option::None
@@ -10388,7 +10333,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   n.flex.holds_gone = false
   self.rest_scope_dispose(at, gen)
   self.press_shown_drop(at, gen)
-  n.content = Option::None
+  n.clear_content()
   self.draws_rev = self.draws_rev + 1
   self.draws_any_rev = self.draws_any_rev + 1
   if self.hosting == at {
@@ -14092,7 +14037,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     n.flex.room = false
     n.flex.children_cut(0)
     n.flex.holds_gone = false
-    n.content = Option::None
+    n.clear_content()
     n.let_go_held()
     if self.takes_changes {
       self.removed.push(NodeId::{ at: at, gen: gen })
@@ -15424,7 +15369,7 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
     self.work.laid = self.work.laid + 1
     // (laid out anew: what it holds may be laid out otherwise, the middle of what it draws with it)
     if n.look.pivot.drawn() {
-      n.drawn_stale = true
+      n.set_draw_flag(draw_box_stale, true)
     }
   }
   // (where it says shorter words, cuts in the middle, or drew some: what it draws decided anew, its own where it says none now)
@@ -15455,7 +15400,7 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
   }
   let in_column = p >= 0 && !((match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
   let st = n.flex.style
-  let one_line = (n.look.words != "" || !n.look.runs.is_empty()) && !n.look.words_look.wrap
+  let one_line = (n.look.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
   let said = match n.motion.max_w_said {
     Some(Some(w)) => Some(w)
     _ => None
@@ -15488,7 +15433,7 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
 fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.live else { return }
-  let shorter = n.motion.shorter.length() > 0 && n.look.runs.is_empty() && !n.look.words_look.wrap
+  let shorter = n.motion.shorter.length() > 0 && n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap
   let mut p = n.parent
   while p >= 0 && self.nodes[p].slot {
     p = self.nodes[p].parent
@@ -15550,7 +15495,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held))
   let soft = if ineligible {
     mbt_compat::double_nan()
-  } else if (n.look.words != "" || !n.look.runs.is_empty()) &&
+  } else if (n.look.words != "" || !n.look.extra_part.runs.is_empty()) &&
   !n.look.words_look.wrap &&
   n.flex.children.length() == 0 {
     let pbw = st.padding_left_value() +
@@ -15567,7 +15512,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
       let ci = self.single_flex_kid(at)
       if ci >= 0 {
         let c = self.nodes[ci]
-        if !c.input.cut && c.motion.shorter.length() > 0 && c.look.runs.is_empty() && !c.look.words_look.wrap && c.motion.min_w_said is Option::None {
+        if !c.input.cut && c.motion.shorter.length() > 0 && c.look.extra_part.runs.is_empty() && !c.look.words_look.wrap && c.motion.min_w_said is Option::None {
           st.padding_left_value() + st.padding_right_value() + st.border_left_value() + st.border_right_value()
         } else {
           -1.0
@@ -15659,7 +15604,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
   if ci >= 0 {
     let c = self.nodes[ci]
     let cs = c.flex.style
-    let is_shorter = !c.input.cut && c.motion.shorter.length() > 0 && c.look.runs.is_empty() && !c.look.words_look.wrap
+    let is_shorter = !c.input.cut && c.motion.shorter.length() > 0 && c.look.extra_part.runs.is_empty() && !c.look.words_look.wrap
     if c.input.cut || is_shorter || c.input.structure_synced {
       synced = true
       let shrink = if c.input.structure_synced { cs.shrink } else { 1.0 }
@@ -15692,7 +15637,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
       }
       let cut_least = if c.input.structure_synced {
         cs.cut_least
-      } else if c.input.cut && !c.look.words_look.wrap && (c.look.words != "" || !c.look.runs.is_empty()) {
+      } else if c.input.cut && !c.look.words_look.wrap && (c.look.words != "" || !c.look.extra_part.runs.is_empty()) {
         flex::cut_kept_ems * c.look.words_look.size * signals::untracked(fn() { self.words_scale_at(ci) })
       } else {
         0.0 / 0.0
@@ -15883,7 +15828,7 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
   let fits = fn(s : String) { (self.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0 <= w + 0.5 }
   let mut shown : Option[String] = Option::None
   // (one line's words alone: words that wrap have the room of their lines, as an old view's do; none said now, its own)
-  if n.look.runs.is_empty() && !n.look.words_look.wrap && !fits(n.look.words) {
+  if n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap && !fits(n.look.words) {
     if n.motion.shorter.length() > 0 {
       shown = Some(n.motion.shorter[n.motion.shorter.length() - 1])
       for alt in n.motion.shorter {
@@ -15929,8 +15874,8 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
     dx = (dx * g + 0.5).floor() / g
     dy = (dy * g + 0.5).floor() / g
   }
-  let mut sx = n.look.sx * w
-  let mut sy = n.look.sy * h
+  let mut sx = n.look.extra_part.sx * w
+  let mut sy = n.look.extra_part.sy * h
   if g > 0.0 && (sx != 0.0 || sy != 0.0) {
     // (whole pixels of the host's, half-up so two edge-to-edge pages or lanes at p and p - 1 stay flush on integer
     // pixel widths while keeping retained rows whole-pixel aligned and avoiding four-phase glyph re-phasing mid-slide)
@@ -16012,7 +15957,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   }
   if went {
     self.work.composed = self.work.composed + 1
-    self.composed.push(n.drawn_id_at(at))
+    self.composed.push(n.draw_id)
   }
   if sized || n.look_due {
     self.made_again_inner(at, (went || sized) && came)
@@ -16032,98 +15977,41 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
     self.touched(at)
   }
   n.look_due = false
-  let id = n.drawn_id_at(at)
+  let id = n.draw_id
   self.work.instances = self.work.instances + 1
   self.draws_rev = self.draws_rev + 1
-  let drew = match n.content {
-    Some(c) => Some(c.draws_any)
-    Option::None => None
+  let focused = n.look.extra_part.focus_ring is Some(_) && self.focused == Some(id) && self.focus_visible
+  let ring = if focused { n.look.extra_part.focus_ring.unwrap_or(n.look.extra_part.ring) } else { n.look.extra_part.ring }
+  // INVAR-EXT: a gradient or inset shadows over a box draw even where it has no ground of its own
+  let draws = look_draws_any(n.look, n.hosted, ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
+  if !n.content_ready() || draws != n.draw_flag(content_draws_any) {
+    self.draws_any_rev = self.draws_any_rev + 1
   }
-  let ring = if self.focused == Some(id) && self.focus_visible {
-    n.look.focus_ring.unwrap_or(n.look.ring)
-  } else {
-    n.look.ring
-  }
-  n.content = Some(Content::{
-    id: id,
-    w: n.lw,
-    h: n.lh,
-    ground: blend_ground(n.look.ground, n.look.ground_over),
-    ink: n.look.ink,
-    words: n.look.words,
-    words_drawn: n.look.words_drawn,
-    rects: n.look.rects,
-    shapes: n.look.shapes,
-    lines: n.look.lines,
-    tint: n.look.tint,
-    radius: n.look.radius,
-    corners: n.look.corners,
-    edge: n.look.edge,
-    ring: ring,
-    image: n.look.image_part.image,
-    image_for: n.look.image_part.image_for,
-    image_cover: n.look.image_part.image_cover,
-    image_contain: n.look.image_part.image_contain,
-    image_cover_at: n.look.image_part.image_cover_at,
-    image_fade: n.look.image_part.image_fade,
-    image_in: n.look.image_part.image_in,
-    glass: n.look.glass,
-    blur: n.look.blur,
-    turn: n.look.turn,
-    turn_drawn: n.look.turn_drawn,
-    adaptive_ink: n.look.adaptive_ink,
-    words_look: n.look.words_look,
-    runs: n.look.runs,
-    runs_look: n.look.runs_look,
-    runs_pressed: n.look.runs_pressed,
-    runs_picked: n.look.runs_picked,
-    runs_marks: n.look.runs_marks,
-    shadow: n.look.shadow,
-    halo: n.look.halo,
-    hosted: n.hosted,
-    clips: n.look.clips,
-    clips_self: n.look.clips && n.coming && !n.motion.come_uncut,
-    clips_way: if n.motion.clips_said {
-      if n.motion.clips_down {
-        1
-      } else {
-        0
-      }
+  let clips_way = if n.motion.clips_said {
+    if n.motion.clips_down { 1 } else { 0 }
     // INVAR-EXT: clip horizontally (way=2) for any active come_across resize as well as along_row slots
-    } else if (n.coming && n.flex.style.come_across) || self.along_row_at(at) {
-      2
-    } else if n.motion.come_open_top {
-      3
-    } else {
-      1
-    },
-    words_center: n.look.words_center,
-    words_breaks: n.look.words_breaks,
-    words_optical: n.look.words_optical,
-    words_tabular: n.look.words_tabular,
-    glyphs_said: n.look.glyphs_said,
-    ellipsis_past: n.look.ellipsis_past,
-    picture: n.look.picture,
-    bones: self.bones_of_at(at),
-    bone_as: self.bone_as_at(at),
-    // INVAR-EXT: a gradient or inset shadows over a box draw even where it has no ground of its own
-    draws_any: look_draws_any(n.look, n.hosted, ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows),
-  })
-  // (on a flight's way: as big as it is drawn there, as it looks there, shared.mbt; one that fills what is on its way
-  // (a picture's box in its frame) as big as that is there: Tree::fills_lifted)
-  match (n.motion.lift, n.content) {
-    (Some(l), Some(c)) => n.content = Some(self.lifted_content(n, l, c))
-    (None, Some(c)) =>
-    match self.fills_lifted(at) {
-      Some((fw, fh)) => n.content = Some(lifted_filler_content(n, c, fw, fh))
-      Option::None => ()
-    }
-    _ => ()
+  } else if (n.coming && n.flex.style.come_across) || self.along_row_at(at) {
+    2
+  } else if n.motion.come_open_top {
+    3
+  } else {
+    1
   }
-  // (whether it draws anything of its own told otherwise only where that changed: what a walk keeps of the order)
-  match (drew, n.content) {
-    (Some(d), Some(c)) if d == c.draws_any => ()
-    _ => self.draws_any_rev = self.draws_any_rev + 1
+  n.clear_content()
+  n.draw_flags = n.draw_flags | content_ready | (clips_way << content_clips_way_shift)
+  n.set_draw_flag(content_draws_any, draws)
+  n.set_draw_flag(content_focused, focused)
+  n.set_draw_flag(content_clips_self, n.look.clips && n.coming && !n.motion.come_uncut)
+
+  // Flight geometry and inherited bones depend on other nodes. Capture them while committing this content.
+  let bones = self.bones_of_at(at)
+  let bone_as = if bones != 0L { self.bone_as_at(at) } else { 0 }
+  match n.motion.lift {
+    Some(l) => n.content = Some(self.lifted_content(n, l, n.materialize_content(bones, bone_as)))
+    None => match self.fills_lifted(at) {
+      Some((fw, fh)) => n.content = Some(lifted_filler_content(n, n.materialize_content(bones, bone_as), fw, fh))
+      None => if bones != 0L { n.content = Some(n.materialize_content(bones, bone_as)) }
+    }
   }
   self.changed.push(id)
   if self.takes_changes {
@@ -16686,9 +16574,9 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
     let nodes = self.nodes
     let order = self.order
     for let mut j = len - 1; j >= 0; j = j - 1 {
-      match nodes[order[j]].content {
-        Some(c) if draws(c) => next = j
-        _ => ()
+      let n = nodes[order[j]]
+      if n.content_ready() && draws(n.read_content()) {
+        next = j
       }
       { nd[j] = next }
     }
@@ -16847,11 +16735,11 @@ fn Tree::each_drawn_walk_fast(
     let mut ox = 0.0
     let mut oy = 0.0
     {
-      let doff = n.look.drawn_off
+      let doff = n.look.extra_part.drawn_off
       ox = doff.0
       oy = doff.1
     }
-    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
+    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.extra_part.drawn_exact {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
@@ -16937,25 +16825,23 @@ fn Tree::each_drawn_walk_fast(
     { ws[i] = s }
     { ux[i] = lx }
     { uy[i] = ly }
-    match n.content {
-      Some(c) => {
-        let pflags = if want_flags {
-          let holder_at = if h >= 0 { order[h] } else { -1 }
-          self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, false)
-        } else {
-          0
-        }
-        let skip = f(i, pflags, c, x, y, a, s, lx, ly)
-        let o_len = self.order.length()
-        if o_len < cur_len {
-          cur_len = o_len
-        }
-        if skip {
-          i = if i < cur_len { order_end[i] } else { cur_len }
-          continue
-        }
+    if n.content_ready() {
+      let c = n.read_content(admit=!inputs_only)
+      let pflags = if want_flags {
+        let holder_at = if h >= 0 { order[h] } else { -1 }
+        self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, false)
+      } else {
+        0
       }
-      None => ()
+      let skip = f(i, pflags, c, x, y, a, s, lx, ly)
+      let o_len = self.order.length()
+      if o_len < cur_len {
+        cur_len = o_len
+      }
+      if skip {
+        i = if i < cur_len { order_end[i] } else { cur_len }
+        continue
+      }
     }
     // INVAR-EXT: a point outside what bounds input holds: none of what it holds is found there (each_drawn_in_order's
     // `point`, Tree::point_outside_bounds), passed over as one left out is
@@ -17028,13 +16914,13 @@ fn Tree::each_drawn_walk_full(
     let mut ox = 0.0
     let mut oy = 0.0
     {
-      let doff = n.look.drawn_off
+      let doff = n.look.extra_part.drawn_off
       ox = doff.0
       oy = doff.1
     }
     // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
     // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
-    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
+    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.extra_part.drawn_exact {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
@@ -17060,7 +16946,7 @@ fn Tree::each_drawn_walk_full(
       }
       // INVAR-EXT: check offsets before matching n.content to avoid copying 50-field Content when offsets is None
       if (match offsets {
-        Some(o) => match n.content {
+        Some(o) => match n.peek_content() {
           Some(c) => o(c)
           None => true
         }
@@ -17177,28 +17063,26 @@ fn Tree::each_drawn_walk_full(
     { ws[i] = s }
     { ux[i] = lx }
     { uy[i] = ly }
-    match n.content {
-      Some(c) => {
-        let pflags = if want_flags {
-          let holder_at = if h >= 0 { order[h] } else { -1 }
-          self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, flying)
-        } else {
-          0
-        }
-        let skip = f(i, pflags, c, x, y, a, s, lx, ly)
-        // (only `f` can dispose or shrink `order` (the tree let go of from inside `f`: nothing more of it walked, as it
-        // went before); sync `cur_len` here instead of calling `order.length()` on every node)
-        let o_len = self.order.length()
-        if o_len < cur_len {
-          cur_len = o_len
-        }
-        if skip {
-          // (what it holds drawn by `f` as it was: passed over, as one left out is)
-          i = if i < cur_len { order_end[i] } else { cur_len }
-          continue
-        }
+    if n.content_ready() {
+      let c = n.read_content(admit=!inputs_only)
+      let pflags = if want_flags {
+        let holder_at = if h >= 0 { order[h] } else { -1 }
+        self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, flying)
+      } else {
+        0
       }
-      None => ()
+      let skip = f(i, pflags, c, x, y, a, s, lx, ly)
+      // (only `f` can dispose or shrink `order` (the tree let go of from inside `f`: nothing more of it walked, as it
+      // went before); sync `cur_len` here instead of calling `order.length()` on every node)
+      let o_len = self.order.length()
+      if o_len < cur_len {
+        cur_len = o_len
+      }
+      if skip {
+        // (what it holds drawn by `f` as it was: passed over, as one left out is)
+        i = if i < cur_len { order_end[i] } else { cur_len }
+        continue
+      }
     }
     i = i + 1
   }
@@ -17213,7 +17097,7 @@ pub fn Tree::drawn_one(self : Tree, id : NodeId) -> Option[(Content, Double, Dou
   guard self.alive_id(id) && id.at < self.order_of.length() else { return Option::None }
   let i = self.order_of[id.at]
   guard i >= 0 && i < self.order.length() else { return Option::None }
-  guard self.nodes[id.at].content is Some(c) else { return Option::None }
+  guard self.nodes[id.at].peek_content() is Some(c) else { return Option::None }
   // (where each of the path is drawn, by its place in the order: what a mark in it is carried by, Tree::mark_on_flight)
   let path_drawn : mbt_compat::OrderedMap[Int, (Double, Double, Double)] = mbt_compat::ordered_map_new()
   let path = self.drawn_path
@@ -17239,9 +17123,9 @@ pub fn Tree::drawn_one(self : Tree, id : NodeId) -> Option[(Content, Double, Dou
       return Option::None
     }
     // (each as Tree::each_drawn_in_order works it out: written the same, the same numbers)
-    let mut ox = n.look.drawn_off.0
-    let mut oy = n.look.drawn_off.1
-    if g > 0.0 && !n.look.drawn_exact && (ox != 0.0 || oy != 0.0) {
+    let mut ox = n.look.extra_part.drawn_off.0
+    let mut oy = n.look.extra_part.drawn_off.1
+    if g > 0.0 && !n.look.extra_part.drawn_exact && (ox != 0.0 || oy != 0.0) {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
@@ -17453,7 +17337,7 @@ fn Tree::unfolded_with(
 ) -> Drawn {
   let (turn, turn_drawn) = if self.alive_id(c.id) {
     let n = self.nodes[c.id.at]
-    (n.look.turn, n.look.turn_drawn)
+    (n.look.extra_part.turn, n.look.extra_part.turn_drawn)
   } else {
     (c.turn, c.turn_drawn)
   }
@@ -17478,8 +17362,8 @@ pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
     let alive = n.live && n.gen == c.id.gen
     let cut = if alive && n.motion.flip_in.1 > 0.0 { self.grown_cut_at(c.id.at) } else { 0.0 }
     let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
-    let turn = if alive { n.look.turn } else { c.turn }
-    let turn_drawn = if alive { n.look.turn_drawn } else { c.turn_drawn }
+    let turn = if alive { n.look.extra_part.turn } else { c.turn }
+    let turn_drawn = if alive { n.look.extra_part.turn_drawn } else { c.turn_drawn }
     out.push(unfolded_with_turn(c, x, y, a, s, dh, c.radius, c.corners, turn, turn_drawn))
   })
   out
@@ -17526,8 +17410,8 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
     let alive = n.live && n.gen == c.id.gen
     let cut = if alive && n.motion.flip_in.1 > 0.0 { self.grown_cut_at(c.id.at) } else { 0.0 }
     let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
-    let turn = if alive { n.look.turn } else { c.turn }
-    let turn_drawn = if alive { n.look.turn_drawn } else { c.turn_drawn }
+    let turn = if alive { n.look.extra_part.turn } else { c.turn }
+    let turn_drawn = if alive { n.look.extra_part.turn_drawn } else { c.turn_drawn }
     let dw = c.w * s
     if culling {
       let mut ch = order_holder[i]
@@ -17636,7 +17520,7 @@ pub fn Tree::laid_held_toward(self : Tree, wanted : (Content) -> Bool) -> Array[
   let len = self.order.length()
   let keep : Array[Bool] = Array::make(len, false)
   for i in 0..<len {
-    match self.nodes[self.order[i]].content {
+    match self.nodes[self.order[i]].peek_content() {
       Some(c) if wanted(c) => {
         let mut j = i
         while j >= 0 && !keep[j] {
@@ -17799,9 +17683,9 @@ pub fn Tree::drawn_of(self : Tree, id : NodeId, drawn? : Bool) -> Option[Drawn] 
     return Option::None
   }
   let n = self.nodes[id.at]
-  guard n.live && n.gen == id.gen && n.content is Some(c) && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
+  guard n.live && n.gen == id.gen && n.content_ready() && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
   let (x, y, a, s) = self.projected(id.at, drawn=drawn)
-  Some(self.unfolded(c, x, y, a, s))
+  Some(self.unfolded(n.read_content(), x, y, a, s))
 }
 
 ///|
@@ -17812,7 +17696,7 @@ pub fn Tree::drawn_place(self : Tree, id : NodeId) -> Option[(Double, Double, Do
     return Option::None
   }
   let n = self.nodes[id.at]
-  guard n.live && n.gen == id.gen && n.content is Some(_) && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
+  guard n.live && n.gen == id.gen && n.content_ready() && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
   Some(self.projected(id.at))
 }
 
@@ -17895,11 +17779,11 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
     let mut ox = 0.0
     let mut oy = 0.0
     if drawn {
-      let doff = m.look.drawn_off
+      let doff = m.look.extra_part.drawn_off
       ox = doff.0
       oy = doff.1
     }
-    let ms = if for_beside && !m.look.scale_for_beside { 1.0 } else { m.ls }
+    let ms = if for_beside && !m.look.extra_part.scale_for_beside { 1.0 } else { m.ls }
     x = x + s * (m.lx + sx + ox + (1.0 - ms) * m.lpx)
     y = y + s * (m.ly + sy + oy + (1.0 - ms) * m.lpy)
     a = a * m.la * (if k < top - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
@@ -18102,10 +17986,11 @@ pub fn FingerAreas::__mbt_debug_repr(self : FingerAreas) -> mbt_compat::MbtDebug
 /// takes of it (View::takes).
 pub fn Tree::finger_areas(self : Tree, id : NodeId) -> FingerAreas {
   let none = InWindow([])
-  guard self.alive_id(id) && !self.pressless_at(id.at) && self.nodes[id.at].content is Some(c) else { return none }
+  guard self.alive_id(id) && !self.pressless_at(id.at) && self.nodes[id.at].content_ready() else { return none }
   let n = self.nodes[id.at]
   let (x, y, _, s) = self.projected(id.at)
-  self.areas_of(n, x, y, c.w, c.h, s)
+  let (w, h) = n.content_size()
+  self.areas_of(n, x, y, w, h, s)
 }
 
 ///|
@@ -19151,7 +19036,7 @@ fn Tree::pointed_fallback_above(self : Tree, at : Int) -> Option[NodeId] {
       let takes = alone ||
       (m.input.on_drag is Some(_) && m.input.claims is Option::None && m.input.hold_only is Option::None) ||
       m.input.on_press is Some(_)
-      if takes && m.content is Some(c) {
+      if takes && m.peek_content() is Some(c) {
         let (cx, cy, _, s) = self.projected(p)
         if self.finger_on(c, cx, cy, s, px, py, self.logic_said(), tracked=false) {
           let id : NodeId = NodeId::{ at: p, gen: m.gen }
@@ -20246,8 +20131,8 @@ fn __mbt_local_Tree__drawn_box_of_take_17(__mbt_cap_17_box : Array[Double], __mb
   }
   let side = if __mbt_cap_17_lines && side == 0 && p >= 0 && !m.slot { __mbt_cap_17_self.laid_side(p, i) } else { side }
   let draws = draws_of(m)
-  m.drew = draws
-  m.set_drawn_off((m.look.dx + m.motion.moved.0 + m.motion.flip_across.0, m.look.dy + m.motion.moved.1 + m.motion.flip_in.0, m.look.sx, m.look.sy))
+  m.set_draw_flag(draw_box_own, draws)
+  m.set_drawn_off((m.look.dx + m.motion.moved.0 + m.motion.flip_across.0, m.look.dy + m.motion.moved.1 + m.motion.flip_in.0, m.look.extra_part.sx, m.look.extra_part.sy))
   if draws && m.flex.width > 0.0 && m.flex.height > 0.0 {
     // (lines: one that draws only words draws its lines across, not its box: as wide as the widest, at its start or
     // in its middle as its words stand)

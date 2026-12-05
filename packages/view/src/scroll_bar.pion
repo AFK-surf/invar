@@ -180,7 +180,7 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
       return (0.0, 0.0)
     }
     if !m.slot && m.look.clips {
-      let (tl, tr, br, bl) = match m.look.corners {
+      let (tl, tr, br, bl) = match m.look.extra_part.corners {
         Some(k) => k
         Option::None => (m.look.radius, m.look.radius, m.look.radius, m.look.radius)
       }

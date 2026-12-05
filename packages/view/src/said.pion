@@ -573,9 +573,11 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     if n.input.said is Option::None {
       self.said_helds.set(at, n.gen)
     }
-    let rect = match n.content {
-      Some(c) => (x, y, c.w * s, c.h * s)
-      Option::None => (0.0, 0.0, 0.0, 0.0)
+    let rect = if n.content_ready() {
+      let (w, h) = n.content_size()
+      (x, y, w * s, h * s)
+    } else {
+      (0.0, 0.0, 0.0, 0.0)
     }
     entries.push(SaidEntry::{
       id: id,
@@ -721,8 +723,8 @@ fn said_order_walk_fast(
     let bdy = n.ly + sy + (1.0 - ms) * n.lpy
     cur_x = px + ps * bdx
     cur_y = py + ps * bdy
-    cur_dx = pdx + ps * (bdx + n.look.drawn_off.0)
-    cur_dy = pdy + ps * (bdy + n.look.drawn_off.1)
+    cur_dx = pdx + ps * (bdx + n.look.extra_part.drawn_off.0)
+    cur_dy = pdy + ps * (bdy + n.look.extra_part.drawn_off.1)
     cur_s = ps * ms
   }
   let mut next_parent = parent
@@ -732,18 +734,20 @@ fn said_order_walk_fast(
     let rect = if anc_out {
       (0.0, 0.0, 0.0, 0.0)
     } else {
-      match n.content {
-        Some(c) => if cur_fast {
+      if n.content_ready() {
+        let (w, h) = n.content_size()
+        if cur_fast {
           if n.hosted {
-            (cur_x, cur_y, c.w * cur_s, c.h * cur_s)
+            (cur_x, cur_y, w * cur_s, h * cur_s)
           } else {
-            (cur_dx, cur_dy, c.w * cur_s, c.h * cur_s)
+            (cur_dx, cur_dy, w * cur_s, h * cur_s)
           }
         } else {
           let (rx, ry, _ra, rs) = self.projected(at, drawn=!n.hosted)
-          (rx, ry, c.w * rs, c.h * rs)
+          (rx, ry, w * rs, h * rs)
         }
-        Option::None => (0.0, 0.0, 0.0, 0.0)
+      } else {
+        (0.0, 0.0, 0.0, 0.0)
       }
     }
     let allowed = if modal_is_slot {
@@ -839,11 +843,11 @@ fn words_within_walk_fast(
   can_draw : Bool,
 ) -> Unit {
   let n = self.nodes[at]
-  if can_draw && n.live {
+  if can_draw && n.live && n.content_ready() {
+    // (on their lines as written where they keep their breaks, View::words_breaks: as they are, `set` none of theirs)
     match n.content {
-      // (on their lines as written where they keep their breaks, View::words_breaks: as they are, `set` none of theirs)
       Some(c) => put(if c.words_breaks { c.words } else { set(c.words, c.words_look) })
-      Option::None => ()
+      None => put(if n.look.words_breaks { n.look.words } else { set(n.look.words, n.look.words_look) })
     }
   }
   for k in self.kids_in_order(at) {

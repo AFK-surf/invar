@@ -23,12 +23,131 @@ let zero4 : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
 let flip_none : (Double, Double, Double, Double) = (0.0, 0.0, 1.0, 1.0)
 let come_off_none : () -> Unit = fn() { }
 
-/// Composition and content share the immutable handle for this generation.
-fn Node::drawn_id_at(self : Node, at : Int) -> NodeId {
-  match self.content {
-    Some(c) if c.id.gen == self.gen => c.id
-    _ => NodeId::{ at, gen: self.gen }
+let draw_box_stale : Int = 1
+let draw_box_own : Int = 2
+
+let content_ready : Int = 4
+let content_draws_any : Int = 8
+let content_seen : Int = 16
+let content_focused : Int = 32
+let content_clips_self : Int = 64
+let content_clips_way_shift : Int = 7
+let content_flags : Int = content_ready | content_draws_any | content_seen |
+  content_focused | content_clips_self | (3 << content_clips_way_shift)
+
+fn Node::draw_flag(self : Node, flag : Int) -> Bool {
+  (self.draw_flags & flag) != 0
+}
+
+fn Node::set_draw_flag(self : Node, flag : Int, value : Bool) -> Unit {
+  self.draw_flags = if value { self.draw_flags | flag } else { self.draw_flags & flag.lnot() }
+}
+
+fn Node::content_ready(self : Node) -> Bool {
+  self.draw_flag(content_ready)
+}
+
+fn Node::clear_content(self : Node) -> Unit {
+  self.content = Option::None
+  self.draw_flags = self.draw_flags & content_flags.lnot()
+}
+
+fn Node::content_ring(self : Node) -> (Double, Double, Int64) {
+  let ext = self.look.extra_part
+  if self.draw_flag(content_focused) { ext.focus_ring.unwrap_or(ext.ring) } else { ext.ring }
+}
+
+fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content {
+  Content::{
+    id: n.draw_id,
+    w: n.lw,
+    h: n.lh,
+    ground: blend_ground(n.look.ground, n.look.ground_over),
+    ink: n.look.ink,
+    words: n.look.words,
+    words_drawn: n.look.words_drawn,
+    rects: n.look.extra_part.rects,
+    shapes: n.look.extra_part.shapes,
+    lines: n.look.extra_part.lines,
+    tint: n.look.extra_part.tint,
+    radius: n.look.radius,
+    corners: n.look.extra_part.corners,
+    edge: n.look.edge,
+    ring: n.content_ring(),
+    image: n.look.image_part.image,
+    image_for: n.look.image_part.image_for,
+    image_cover: n.look.image_part.image_cover,
+    image_contain: n.look.image_part.image_contain,
+    image_cover_at: n.look.image_part.image_cover_at,
+    image_fade: n.look.image_part.image_fade,
+    image_in: n.look.image_part.image_in,
+    glass: n.look.extra_part.glass,
+    blur: n.look.extra_part.blur,
+    turn: n.look.extra_part.turn,
+    turn_drawn: n.look.extra_part.turn_drawn,
+    adaptive_ink: n.look.extra_part.adaptive_ink,
+    words_look: n.look.words_look,
+    runs: n.look.extra_part.runs,
+    runs_look: n.look.extra_part.runs_look,
+    runs_pressed: n.look.extra_part.runs_pressed,
+    runs_picked: n.look.extra_part.runs_picked,
+    runs_marks: n.look.extra_part.runs_marks,
+    shadow: n.look.extra_part.shadow,
+    halo: n.look.extra_part.halo,
+    hosted: n.hosted,
+    clips: n.look.clips,
+    clips_self: n.draw_flag(content_clips_self),
+    clips_way: (n.draw_flags >> content_clips_way_shift) & 3,
+    words_center: n.look.words_center,
+    words_breaks: n.look.words_breaks,
+    words_optical: n.look.words_optical,
+    words_tabular: n.look.words_tabular,
+    glyphs_said: n.look.extra_part.glyphs_said,
+    ellipsis_past: n.look.extra_part.ellipsis_past,
+    picture: n.look.extra_part.picture,
+    bones,
+    bone_as,
+    draws_any: n.draw_flag(content_draws_any),
   }
+}
+
+// Only a delivered draw counts toward admission. A predicate prepass, hit test, or isolated query
+// can inspect every node before a culled paint has a chance to skip them.
+fn Node::read_content(self : Node, admit~ : Bool = false) -> Content {
+  if self.content is Some(c) { return c }
+  let c = self.materialize_content(0L, 0)
+  if admit {
+    if self.draw_flag(content_seen) {
+      self.content = Some(c)
+    } else {
+      self.set_draw_flag(content_seen, true)
+    }
+  }
+  c
+}
+
+fn Node::peek_content(self : Node) -> Option[Content] {
+  if self.content_ready() { Some(self.read_content()) } else { Option::None }
+}
+
+// The look can change before the next placement pass. Retain the committed snapshot before the first
+// such write so that a synchronous drawn_of or corners_drawn still sees what was last committed.
+fn Node::preserve_content(self : Node) -> Unit {
+  if self.content_ready() && self.content is Option::None {
+    self.content = Some(self.materialize_content(0L, 0))
+  }
+}
+
+fn Node::content_size(self : Node) -> (Double, Double) {
+  match self.content {
+    Some(c) => (c.w, c.h)
+    None => (self.lw, self.lh)
+  }
+}
+
+fn Node::image_mut(self : Node) -> LookImage {
+  self.preserve_content()
+  self.look_mut().image_mut()
 }
 
 struct KidsRemoval {
@@ -136,6 +255,103 @@ fn Look::image_mut(self : Look) -> LookImage {
   }
 }
 
+/// Paint and placement options that most nodes leave at their defaults.
+#derive(Eq)
+struct LookExtra {
+  mut runs : Array[text::Run]
+  mut runs_look : RunsLook
+  mut runs_pressed : Int
+  mut runs_picked : (Int, Int)
+  mut runs_marks : Array[RunsMark]
+  mut shadow : (Double, Double, Int64)
+  mut halo : (Double, Int64)
+  mut rects : Array[paint::Rect]
+  mut shapes : Array[paint::Shape]
+  mut tint : Int64
+  mut lines : Array[paint::Line]
+  mut ring : (Double, Double, Int64)
+  mut focus_ring : Option[(Double, Double, Int64)]
+  mut corners : Option[(Double, Double, Double, Double)]
+  mut glass : Option[paint::Glass]
+  // INVAR-EXT: Gaussian blur radius for offscreen blur layer
+  mut blur : Double
+  mut adaptive_ink : Bool
+  mut content_lens : paint::ContentLens
+  mut sx : Double
+  mut sy : Double
+  mut scale_shift : Double
+  mut scale_peak : Double
+  mut scale_for_beside : Bool
+  mut turn : Double
+  mut turn_drawn : Bool
+  mut fades : (Double, Double, Double, Double)
+  mut stretch : Double
+  mut drawn_off : (Double, Double)
+  mut drawn_exact : Bool
+  mut ground_drawn : GroundShape
+  mut cut_soft : Bool
+  mut drawn_as : String
+  mut clips_past : Double
+  mut fades_past_in : Option[NodeId]
+  mut fades_past : Double
+  mut glyphs_said : Int
+  mut ellipsis_past : Bool
+  mut picture : Option[pixels::Vector]
+}
+
+// All untouched looks share this part. Identity only controls writes, so it does not enter structural Eq.
+let default_look_extra : LookExtra = LookExtra::fresh()
+
+fn LookExtra::fresh() -> LookExtra {
+  LookExtra::{
+    runs: [],
+    runs_look: runs_plain,
+    runs_pressed: -1,
+    runs_picked: (0, 0),
+    runs_marks: [],
+    shadow: (0.0, 0.0, 0L),
+    halo: (0.0, 0L),
+    rects: [],
+    shapes: [],
+    tint: 0L,
+    lines: [],
+    ring: (0.0, 0.0, 0L),
+    focus_ring: Option::None,
+    stretch: 0.0,
+    corners: Option::None,
+    glass: Option::None,
+    blur: 0.0,
+    adaptive_ink: false,
+    content_lens: paint::ContentLens::none(),
+    sx: 0.0,
+    sy: 0.0,
+    scale_shift: 0.0,
+    scale_peak: 0.0,
+    scale_for_beside: true,
+    turn: 0.0,
+    turn_drawn: false,
+    fades: (0.0, 0.0, 0.0, 0.0),
+    drawn_off: (0.0, 0.0),
+    drawn_exact: false,
+    ground_drawn: ground_as_laid,
+    cut_soft: false,
+    drawn_as: "",
+    clips_past: 0.0,
+    fades_past_in: Option::None,
+    fades_past: 0.0,
+    glyphs_said: 0,
+    ellipsis_past: false,
+    picture: Option::None,
+  }
+}
+
+fn Look::extra_mut(self : Look) -> LookExtra {
+  if physical_equal(self.extra_part, default_look_extra) {
+    self.extra_part = LookExtra::{ ..default_look_extra }
+  }
+  self.extra_part
+}
+
 // kept across runs, never written: how every node looks that says nothing of how it looks (a box that only holds and
 // lays out others), shared by all of them; Node::look_mut makes a node its own the first time it is written. Its
 // arrays are never changed in place either (each set anew), so a look made from it may share them.
@@ -152,57 +368,20 @@ fn Look::fresh() -> Look {
     words: "",
     words_drawn: Option::None,
     words_look: words_plain,
-    runs: [],
-    runs_look: runs_plain,
-    runs_pressed: -1,
-    runs_picked: (0, 0),
-    runs_marks: [],
-    shadow: (0.0, 0.0, 0L),
-    halo: (0.0, 0L),
-    rects: [],
-    shapes: [],
-    tint: 0L,
-    lines: [],
     edge: (0.0, 0L),
-    ring: (0.0, 0.0, 0L),
-    focus_ring: Option::None,
     image_part: no_look_image,
-    stretch: 0.0,
     radius: 0.0,
-    corners: Option::None,
-    glass: Option::None,
-    blur: 0.0,
-    adaptive_ink: false,
-    content_lens: paint::ContentLens::none(),
     alpha: 1.0,
     dx: 0.0,
     dy: 0.0,
-    sx: 0.0,
-    sy: 0.0,
     scale: 1.0,
     pivot: Pivot::At(0.5, 0.5),
-    scale_shift: 0.0,
-    scale_peak: 0.0,
-    scale_for_beside: true,
-    turn: 0.0,
-    turn_drawn: false,
-    fades: (0.0, 0.0, 0.0, 0.0),
-    drawn_off: (0.0, 0.0),
-    drawn_exact: false,
-    ground_drawn: ground_as_laid,
-    cut_soft: false,
-    drawn_as: "",
     clips: false,
-    clips_past: 0.0,
-    fades_past_in: Option::None,
-    fades_past: 0.0,
     words_center: false,
     words_breaks: false,
     words_optical: false,
     words_tabular: Option::None,
-    glyphs_said: 0,
-    ellipsis_past: false,
-    picture: Option::None,
+    extra_part: default_look_extra,
   }
 }
 
@@ -861,7 +1040,8 @@ fn shared_defaults_untouched() -> Bool {
   no_node_life.holds_defaults() &&
   !no_look_image.owned &&
   no_look_image.holds_defaults() &&
-  default_look == Look::fresh()
+  default_look == Look::fresh() &&
+  default_look_extra == LookExtra::fresh()
 }
 // ---------------------------------------------------------------------------------------------------------------
 // Fields written where the value may be the default: into the node's own part, or a part made only for what is not the
@@ -1568,10 +1748,9 @@ fn Node::set_near_rest(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_look_adaptive_ink(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
-    self.look.adaptive_ink = v
-  } else if v != default_look.adaptive_ink {
-    self.look_mut().adaptive_ink = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.adaptive_ink {
+    self.preserve_content()
+    self.look_mut().extra_mut().adaptive_ink = v
   }
 }
 
@@ -1586,82 +1765,70 @@ fn Node::set_look_alpha(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_look_blur(self : Node, v : Double) -> Unit {
-  if self.look.owned {
-    self.look.blur = v
-  } else if v != default_look.blur {
-    self.look_mut().blur = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.blur {
+    self.preserve_content()
+    self.look_mut().extra_mut().blur = v
   }
 }
 
 ///|
 fn Node::set_look_clips(self : Node, v : Bool) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.clips = v
   } else if v != default_look.clips {
+    self.preserve_content()
     self.look_mut().clips = v
   }
 }
 
 ///|
 fn Node::set_look_clips_past(self : Node, v : Double) -> Unit {
-  if self.look.owned {
-    self.look.clips_past = v
-  } else if v != default_look.clips_past {
-    self.look_mut().clips_past = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.clips_past {
+    self.look_mut().extra_mut().clips_past = v
   }
 }
 
 ///|
 fn Node::set_look_content_lens(self : Node, v : paint::ContentLens) -> Unit {
-  if self.look.owned {
-    self.look.content_lens = v
-  } else if v != default_look.content_lens {
-    self.look_mut().content_lens = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.content_lens {
+    self.look_mut().extra_mut().content_lens = v
   }
 }
 
 ///|
 fn Node::set_look_corners(self : Node, v : Option[(Double, Double, Double, Double)]) -> Unit {
-  if self.look.owned {
-    self.look.corners = v
-  } else if v is Some(_) {
-    self.look_mut().corners = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    self.preserve_content()
+    self.look_mut().extra_mut().corners = v
   }
 }
 
 ///|
 fn Node::set_look_cut_soft(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
-    self.look.cut_soft = v
-  } else if v != default_look.cut_soft {
-    self.look_mut().cut_soft = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.cut_soft {
+    self.look_mut().extra_mut().cut_soft = v
   }
 }
 
 ///|
 fn Node::set_look_drawn_as(self : Node, v : String) -> Unit {
-  if self.look.owned {
-    self.look.drawn_as = v
-  } else if v != default_look.drawn_as {
-    self.look_mut().drawn_as = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.drawn_as {
+    self.look_mut().extra_mut().drawn_as = v
   }
 }
 
 ///|
 fn Node::set_look_drawn_exact(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
-    self.look.drawn_exact = v
-  } else if v != default_look.drawn_exact {
-    self.look_mut().drawn_exact = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.drawn_exact {
+    self.look_mut().extra_mut().drawn_exact = v
   }
 }
 
 ///|
 fn Node::set_look_drawn_off(self : Node, v : (Double, Double)) -> Unit {
-  if self.look.owned {
-    self.look.drawn_off = v
-  } else if v != default_look.drawn_off {
-    self.look_mut().drawn_off = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.drawn_off {
+    self.look_mut().extra_mut().drawn_off = v
   }
 }
 
@@ -1686,135 +1853,128 @@ fn Node::set_look_dy(self : Node, v : Double) -> Unit {
 ///|
 fn Node::set_look_edge(self : Node, v : (Double, Int64)) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.edge = v
   } else if v != default_look.edge {
+    self.preserve_content()
     self.look_mut().edge = v
   }
 }
 
 ///|
 fn Node::set_look_ellipsis_past(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
-    self.look.ellipsis_past = v
-  } else if v != default_look.ellipsis_past {
-    self.look_mut().ellipsis_past = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ellipsis_past {
+    self.preserve_content()
+    self.look_mut().extra_mut().ellipsis_past = v
   }
 }
 
 ///|
 fn Node::set_look_fades(self : Node, v : (Double, Double, Double, Double)) -> Unit {
-  if self.look.owned {
-    self.look.fades = v
-  } else if v != default_look.fades {
-    self.look_mut().fades = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.fades {
+    self.look_mut().extra_mut().fades = v
   }
 }
 
 ///|
 fn Node::set_look_fades_past(self : Node, v : Double) -> Unit {
-  if self.look.owned {
-    self.look.fades_past = v
-  } else if v != default_look.fades_past {
-    self.look_mut().fades_past = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.fades_past {
+    self.look_mut().extra_mut().fades_past = v
   }
 }
 
 ///|
 fn Node::set_look_fades_past_in(self : Node, v : Option[NodeId]) -> Unit {
-  if self.look.owned {
-    self.look.fades_past_in = v
-  } else if v is Some(_) {
-    self.look_mut().fades_past_in = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    self.look_mut().extra_mut().fades_past_in = v
   }
 }
 
 ///|
 fn Node::set_look_focus_ring(self : Node, v : Option[(Double, Double, Int64)]) -> Unit {
-  if self.look.owned {
-    self.look.focus_ring = v
-  } else if v is Some(_) {
-    self.look_mut().focus_ring = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    self.preserve_content()
+    self.look_mut().extra_mut().focus_ring = v
   }
 }
 
 ///|
 fn Node::set_look_glass(self : Node, v : Option[paint::Glass]) -> Unit {
-  if self.look.owned {
-    self.look.glass = v
-  } else if v is Some(_) {
-    self.look_mut().glass = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    self.preserve_content()
+    self.look_mut().extra_mut().glass = v
   }
 }
 
 ///|
 fn Node::set_look_glyphs_said(self : Node, v : Int) -> Unit {
-  if self.look.owned {
-    self.look.glyphs_said = v
-  } else if v != default_look.glyphs_said {
-    self.look_mut().glyphs_said = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.glyphs_said {
+    self.preserve_content()
+    self.look_mut().extra_mut().glyphs_said = v
   }
 }
 
 ///|
 fn Node::set_look_ground(self : Node, v : Int64) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.ground = v
   } else if v != default_look.ground {
+    self.preserve_content()
     self.look_mut().ground = v
   }
 }
 
 ///|
 fn Node::set_look_ground_drawn(self : Node, v : GroundShape) -> Unit {
-  if self.look.owned {
-    self.look.ground_drawn = v
-  } else if v != default_look.ground_drawn {
-    self.look_mut().ground_drawn = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ground_drawn {
+    self.look_mut().extra_mut().ground_drawn = v
   }
 }
 
 ///|
 fn Node::set_look_ground_over(self : Node, v : Int64) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.ground_over = v
   } else if v != default_look.ground_over {
+    self.preserve_content()
     self.look_mut().ground_over = v
   }
 }
 
 ///|
 fn Node::set_look_halo(self : Node, v : (Double, Int64)) -> Unit {
-  if self.look.owned {
-    self.look.halo = v
-  } else if v != default_look.halo {
-    self.look_mut().halo = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.halo {
+    self.preserve_content()
+    self.look_mut().extra_mut().halo = v
   }
 }
 
 ///|
 fn Node::set_look_ink(self : Node, v : Int64) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.ink = v
   } else if v != default_look.ink {
+    self.preserve_content()
     self.look_mut().ink = v
   }
 }
 
 ///|
 fn Node::set_look_lines(self : Node, v : Array[paint::Line]) -> Unit {
-  if self.look.owned {
-    self.look.lines = v
-  } else if v.length() > 0 {
-    self.look_mut().lines = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
+    self.preserve_content()
+    self.look_mut().extra_mut().lines = v
   }
 }
 
 ///|
 fn Node::set_look_picture(self : Node, v : Option[pixels::Vector]) -> Unit {
-  if self.look.owned {
-    self.look.picture = v
-  } else if v is Some(_) {
-    self.look_mut().picture = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    self.preserve_content()
+    self.look_mut().extra_mut().picture = v
   }
 }
 
@@ -1830,72 +1990,67 @@ fn Node::set_look_pivot(self : Node, v : Pivot) -> Unit {
 ///|
 fn Node::set_look_radius(self : Node, v : Double) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.radius = v
   } else if v != default_look.radius {
+    self.preserve_content()
     self.look_mut().radius = v
   }
 }
 
 ///|
 fn Node::set_look_rects(self : Node, v : Array[paint::Rect]) -> Unit {
-  if self.look.owned {
-    self.look.rects = v
-  } else if v.length() > 0 {
-    self.look_mut().rects = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
+    self.preserve_content()
+    self.look_mut().extra_mut().rects = v
   }
 }
 
 ///|
 fn Node::set_look_ring(self : Node, v : (Double, Double, Int64)) -> Unit {
-  if self.look.owned {
-    self.look.ring = v
-  } else if v != default_look.ring {
-    self.look_mut().ring = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ring {
+    self.preserve_content()
+    self.look_mut().extra_mut().ring = v
   }
 }
 
 ///|
 fn Node::set_look_runs(self : Node, v : Array[text::Run]) -> Unit {
-  if self.look.owned {
-    self.look.runs = v
-  } else if v.length() > 0 {
-    self.look_mut().runs = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
+    self.preserve_content()
+    self.look_mut().extra_mut().runs = v
   }
 }
 
 ///|
 fn Node::set_look_runs_look(self : Node, v : RunsLook) -> Unit {
-  if self.look.owned {
-    self.look.runs_look = v
-  } else if v != default_look.runs_look {
-    self.look_mut().runs_look = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_look {
+    self.preserve_content()
+    self.look_mut().extra_mut().runs_look = v
   }
 }
 
 ///|
 fn Node::set_look_runs_marks(self : Node, v : Array[RunsMark]) -> Unit {
-  if self.look.owned {
-    self.look.runs_marks = v
-  } else if v.length() > 0 {
-    self.look_mut().runs_marks = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
+    self.preserve_content()
+    self.look_mut().extra_mut().runs_marks = v
   }
 }
 
 ///|
 fn Node::set_look_runs_picked(self : Node, v : (Int, Int)) -> Unit {
-  if self.look.owned {
-    self.look.runs_picked = v
-  } else if v != default_look.runs_picked {
-    self.look_mut().runs_picked = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_picked {
+    self.preserve_content()
+    self.look_mut().extra_mut().runs_picked = v
   }
 }
 
 ///|
 fn Node::set_look_runs_pressed(self : Node, v : Int) -> Unit {
-  if self.look.owned {
-    self.look.runs_pressed = v
-  } else if v != default_look.runs_pressed {
-    self.look_mut().runs_pressed = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.runs_pressed {
+    self.preserve_content()
+    self.look_mut().extra_mut().runs_pressed = v
   }
 }
 
@@ -1910,108 +2065,93 @@ fn Node::set_look_scale(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_look_scale_for_beside(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
-    self.look.scale_for_beside = v
-  } else if v != default_look.scale_for_beside {
-    self.look_mut().scale_for_beside = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.scale_for_beside {
+    self.look_mut().extra_mut().scale_for_beside = v
   }
 }
 
 ///|
 fn Node::set_look_scale_peak(self : Node, v : Double) -> Unit {
-  if self.look.owned {
-    self.look.scale_peak = v
-  } else if v != default_look.scale_peak {
-    self.look_mut().scale_peak = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.scale_peak {
+    self.look_mut().extra_mut().scale_peak = v
   }
 }
 
 ///|
 fn Node::set_look_scale_shift(self : Node, v : Double) -> Unit {
-  if self.look.owned {
-    self.look.scale_shift = v
-  } else if v != default_look.scale_shift {
-    self.look_mut().scale_shift = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.scale_shift {
+    self.look_mut().extra_mut().scale_shift = v
   }
 }
 
 ///|
 fn Node::set_look_shadow(self : Node, v : (Double, Double, Int64)) -> Unit {
-  if self.look.owned {
-    self.look.shadow = v
-  } else if v != default_look.shadow {
-    self.look_mut().shadow = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.shadow {
+    self.preserve_content()
+    self.look_mut().extra_mut().shadow = v
   }
 }
 
 ///|
 fn Node::set_look_shapes(self : Node, v : Array[paint::Shape]) -> Unit {
-  if self.look.owned {
-    self.look.shapes = v
-  } else if v.length() > 0 {
-    self.look_mut().shapes = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
+    self.preserve_content()
+    self.look_mut().extra_mut().shapes = v
   }
 }
 
 ///|
 fn Node::set_look_stretch(self : Node, v : Double) -> Unit {
-  if self.look.owned {
-    self.look.stretch = v
-  } else if v != default_look.stretch {
-    self.look_mut().stretch = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.stretch {
+    self.look_mut().extra_mut().stretch = v
   }
 }
 
 ///|
 fn Node::set_look_sx(self : Node, v : Double) -> Unit {
-  if self.look.owned {
-    self.look.sx = v
-  } else if v != default_look.sx {
-    self.look_mut().sx = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.sx {
+    self.look_mut().extra_mut().sx = v
   }
 }
 
 ///|
 fn Node::set_look_sy(self : Node, v : Double) -> Unit {
-  if self.look.owned {
-    self.look.sy = v
-  } else if v != default_look.sy {
-    self.look_mut().sy = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.sy {
+    self.look_mut().extra_mut().sy = v
   }
 }
 
 ///|
 fn Node::set_look_tint(self : Node, v : Int64) -> Unit {
-  if self.look.owned {
-    self.look.tint = v
-  } else if v != default_look.tint {
-    self.look_mut().tint = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.tint {
+    self.preserve_content()
+    self.look_mut().extra_mut().tint = v
   }
 }
 
 ///|
 fn Node::set_look_turn(self : Node, v : Double) -> Unit {
-  if self.look.owned {
-    self.look.turn = v
-  } else if v != default_look.turn {
-    self.look_mut().turn = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.turn {
+    self.preserve_content()
+    self.look_mut().extra_mut().turn = v
   }
 }
 
 ///|
 fn Node::set_look_turn_drawn(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
-    self.look.turn_drawn = v
-  } else if v != default_look.turn_drawn {
-    self.look_mut().turn_drawn = v
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.turn_drawn {
+    self.preserve_content()
+    self.look_mut().extra_mut().turn_drawn = v
   }
 }
 
 ///|
 fn Node::set_look_words(self : Node, v : String) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.words = v
   } else if v != default_look.words {
+    self.preserve_content()
     self.look_mut().words = v
   }
 }
@@ -2019,8 +2159,10 @@ fn Node::set_look_words(self : Node, v : String) -> Unit {
 ///|
 fn Node::set_look_words_breaks(self : Node, v : Bool) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.words_breaks = v
   } else if v != default_look.words_breaks {
+    self.preserve_content()
     self.look_mut().words_breaks = v
   }
 }
@@ -2028,8 +2170,10 @@ fn Node::set_look_words_breaks(self : Node, v : Bool) -> Unit {
 ///|
 fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.words_center = v
   } else if v != default_look.words_center {
+    self.preserve_content()
     self.look_mut().words_center = v
   }
 }
@@ -2037,8 +2181,10 @@ fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
 ///|
 fn Node::set_look_words_drawn(self : Node, v : Option[String]) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.words_drawn = v
   } else if v is Some(_) {
+    self.preserve_content()
     self.look_mut().words_drawn = v
   }
 }
@@ -2046,8 +2192,10 @@ fn Node::set_look_words_drawn(self : Node, v : Option[String]) -> Unit {
 ///|
 fn Node::set_look_words_look(self : Node, v : WordsLook) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.words_look = v
   } else if v != default_look.words_look {
+    self.preserve_content()
     self.look_mut().words_look = v
   }
 }
@@ -2055,8 +2203,10 @@ fn Node::set_look_words_look(self : Node, v : WordsLook) -> Unit {
 ///|
 fn Node::set_look_words_optical(self : Node, v : Bool) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.words_optical = v
   } else if v != default_look.words_optical {
+    self.preserve_content()
     self.look_mut().words_optical = v
   }
 }
@@ -2064,8 +2214,10 @@ fn Node::set_look_words_optical(self : Node, v : Bool) -> Unit {
 ///|
 fn Node::set_look_words_tabular(self : Node, v : Option[Bool]) -> Unit {
   if self.look.owned {
+    self.preserve_content()
     self.look.words_tabular = v
   } else if v is Some(_) {
+    self.preserve_content()
     self.look_mut().words_tabular = v
   }
 }

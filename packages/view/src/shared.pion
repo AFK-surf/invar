@@ -726,7 +726,7 @@ pub fn Tree::lift_particle_of(self : Tree, id : NodeId) -> Option[LiftParticle] 
   let (hx, hy) = self.held_off(l.follow)
   let (tx, ty) = (x0 + hx, y0 + hy)
   let dst = self.nodes[l.follow]
-  let to_r = match dst.look.corners {
+  let to_r = match dst.look.extra_part.corners {
     Some((tl, tr, br, bl)) => dmax(dmax(tl, tr), dmax(br, bl))
     Option::None => dst.look.radius
   }
@@ -1425,7 +1425,7 @@ fn Tree::lifted_place(self : Tree, n : Node, l : Lift) -> (Double, Double, Doubl
 ///|
 /// Its corners in points: those it says, else its radius at each.
 fn corners_of(look : Look) -> (Double, Double, Double, Double) {
-  match look.corners {
+  match look.extra_part.corners {
     Some(c) => c
     Option::None => (look.radius, look.radius, look.radius, look.radius)
   }
@@ -1486,7 +1486,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       held_lh = if k < chain.length() - 1 { self.nodes[chain[k + 1]].lh } else { 0.0 }
     }
     let (sx, sy) = self.scroll_off_now(m)
-    let (ox, oy) = m.look.drawn_off
+    let (ox, oy) = m.look.extra_part.drawn_off
     x = x + s * (m.lx + sx + ox + (1.0 - m.ls) * m.lpx)
     y = y + s * (m.ly + sy + oy + (1.0 - m.ls) * m.lpy)
     s = s * m.ls
@@ -1527,7 +1527,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       let ch0 = if clips_self {
         dmax(0.0, m.flex.height - grown_cut)
       } else {
-        dmax(0.0, m.flex.height + m.look.clips_past)
+        dmax(0.0, m.flex.height + m.look.extra_part.clips_past)
       }
       let w = m.flex.width * s
       let h = ch0 * s
@@ -2459,7 +2459,7 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
   // read (a frame drawn before that, as a host's while its list waits for the old view in its foot, drew its bubble's
   // ground whole where its bare words set out))
   self.lift_marked(to.at)
-  if self.nodes[to.at].content is Some(_) {
+  if self.nodes[to.at].content_ready() {
     self.made_again(to.at)
   }
   self.lifted_order()
@@ -3398,7 +3398,7 @@ fn Tree::held_off(self : Tree, at : Int) -> (Double, Double) {
   let mut y = 0.0
   let mut i = self.nodes[at].parent
   while i >= 0 {
-    let (a, b) = self.nodes[i].look.drawn_off
+    let (a, b) = self.nodes[i].look.extra_part.drawn_off
     x = x + a
     y = y + b
     i = self.nodes[i].parent

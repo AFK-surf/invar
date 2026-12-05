@@ -80,7 +80,7 @@ pub fn Tree::hand_nodes(self : Tree) -> Array[HandNode] {
 /// are set alike): a piece's own (View::words_runs), else the words' (WordsLook's).
 fn hand_weights(look : Look) -> Array[(Int, Int)] {
   let out : Array[(Int, Int)] = []
-  let pieces = if look.runs.is_empty() { [words_run(look.words)] } else { look.runs }
+  let pieces = if look.extra_part.runs.is_empty() { [words_run(look.words)] } else { look.extra_part.runs }
   for r in pieces {
     let w = if r.weight == 0 { look.words_look.weight } else { r.weight }
     let k = mbt_compat::utf16_len(r.text)

@@ -154,3 +154,114 @@ bench "view sort 3000 keyed rows" {
   }
   tree.dispose()
 }
+
+/// Paint the row roots and only the descendants of rows that intersect the viewport once measured.
+/// Keep the same reverse predicate prepass and scroll-offset callback as a paint traversal.
+fn tree_bench_paint(tree : Tree, cull : Bool) -> Int {
+  let mut visited = 0
+  tree.each_drawn_paint_ord(fn(_, _, c, _, y, _, scale, _, _) {
+    visited += 1
+    let n = tree.nodes[c.id.at]
+    cull && n.input.on_press is Some(_) && (y + c.h * scale <= 0.0 || y >= 800.0)
+  }, draws=fn(c) { c.draws_any }, draws_rev=0, offsets=fn(_) { true })
+  visited
+}
+
+bench "view content mount" {
+  let mut previous : Option[Tree] = None
+  bench_loop {
+    if previous is Some(t) { t.dispose() }
+    let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+    black_box(tree.nodes.length()) |> ignore
+    previous = Some(tree)
+  }
+  if previous is Some(t) { t.dispose() }
+}
+
+bench "view content first full paint" {
+  let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+  bench_loop {
+    black_box(tree_bench_paint(tree, false)) |> ignore
+  }
+  tree.dispose()
+}
+
+bench "view content second culled paint" {
+  let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+  black_box(tree_bench_paint(tree, false)) |> ignore
+  bench_loop {
+    black_box(tree_bench_paint(tree, true)) |> ignore
+  }
+  tree.dispose()
+}
+
+bench "view content scroll frames 3 to 65" {
+  let scroll = Scroll::new()
+  let tree = tree_bench_doc(3000, signals::signal(true), scroll, signals::signal(-1))
+  black_box(tree_bench_paint(tree, false)) |> ignore
+  black_box(tree_bench_paint(tree, true)) |> ignore
+  tree.pointer_is(600.0, 300.0)
+  let mut now = 32.0
+  bench_loop {
+    for f in 2..<65 {
+      scroll.put((f * 37 % 2000).to_double())
+      let _ = tree.frame(1280.0, 800.0, now=now)
+      black_box(tree_bench_paint(tree, true)) |> ignore
+      now += 16.0
+    }
+  }
+  tree.dispose()
+}
+
+fn tree_bench_content_order(items : signals::Signal[Array[Int]]) -> Tree {
+  let hovered = signals::signal(-1)
+  let tree = Tree::new(fn(root : View) {
+    root.each(fn() { items.get() }, fn(i) { i }, fn(holder, item) {
+      tree_bench_row(holder, item.untracked(), hovered)
+    }, at_once=true)
+  })
+  let _ = tree.frame(1280.0, 800.0, now=0.0)
+  tree
+}
+
+bench "view content sort 3000 rows 42k nodes" {
+  let ascending : Array[Int] = []
+  let descending : Array[Int] = []
+  for i in 0..<3000 {
+    ascending.push(i)
+    descending.push(2999 - i)
+  }
+  let items = signals::signal(ascending)
+  let tree = tree_bench_content_order(items)
+  let mut now = 16.0
+  bench_loop {
+    items.set(descending)
+    let _ = tree.frame(1280.0, 800.0, now=now)
+    items.set(ascending)
+    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    now += 32.0
+    black_box(tree.places_rev()) |> ignore
+  }
+  tree.dispose()
+}
+
+bench "view content filter 3000 rows 42k nodes" {
+  let all : Array[Int] = []
+  let selected : Array[Int] = []
+  for i in 0..<3000 {
+    all.push(i)
+    if i % 30 == 0 { selected.push(i) }
+  }
+  let items = signals::signal(all)
+  let tree = tree_bench_content_order(items)
+  let mut now = 16.0
+  bench_loop {
+    items.set(selected)
+    let _ = tree.frame(1280.0, 800.0, now=now)
+    items.set(all)
+    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    now += 32.0
+    black_box(tree.nodes.length()) |> ignore
+  }
+  tree.dispose()
+}

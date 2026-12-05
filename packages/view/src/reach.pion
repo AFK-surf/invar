@@ -100,7 +100,7 @@ fn Node::as_drawn(self : Node) -> Bool {
 /// (no ink showing through it, the node not fading), or glass (a bar frosted over what scrolls under it). What is under
 /// it there is out of sight (Tree::reached: an old view's own under a bar is none of it there).
 fn Node::covers(self : Node, a : Double) -> Bool {
-  self.look.glass is Some(_) || (a >= 1.0 && (self.look.ground & 0xFFL) == 0xFFL)
+  self.look.extra_part.glass is Some(_) || (a >= 1.0 && (self.look.ground & 0xFFL) == 0xFFL)
 }
 
 ///|
@@ -111,7 +111,7 @@ fn Tree::fades_ramp_at(self : Tree, id : NodeId, x : Double, y : Double) -> Doub
   let mut p = self.nodes[id.at].parent
   while p >= 0 {
     let anc = self.nodes[p]
-    let (fl, ft, fr, fb) = anc.look.fades
+    let (fl, ft, fr, fb) = anc.look.extra_part.fades
     if fl > 0.0 || ft > 0.0 || fr > 0.0 || fb > 0.0 {
       let (ax, ay, aw, ah) = self.placed_window(p)
       if fl > 0.0 {
