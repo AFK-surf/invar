@@ -62,6 +62,7 @@ struct NodeSlot {
   mut on_dispose : Option[() -> Unit]
   mut on_free : Option[() -> Unit]
   mut holds : Bool
+  mut broadcast : Bool
   mut alive : Bool
 }
 
@@ -85,7 +86,7 @@ struct GraphState {
   free_links : Array[Int]
   free_watches : Array[Int]
   check_frames : Array[(Int, Int, Int, Int)]
-  propagate_frames : Array[(Int, Int)]
+  propagate_frames : Array[(Int, Int, Bool)]
   inner_recursed : Array[(Int, Int)]
   computed_extra_reads : Array[Int]
   mut cycle : Int
@@ -202,6 +203,7 @@ fn alloc_node(
       s.on_dispose = None
       s.on_free = None
       s.holds = false
+      s.broadcast = false
       s.alive = true
       id
     }
@@ -222,6 +224,7 @@ fn alloc_node(
         on_dispose: None,
         on_free: None,
         holds: false,
+        broadcast: false,
         alive: true,
       })
       id
@@ -235,6 +238,7 @@ fn free_node(id : Int) -> Unit {
     return
   }
   s.alive = false
+  s.broadcast = false
   s.flags = flag_none
   s.deps = -1
   s.deps_tail = -1
@@ -431,10 +435,14 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
     return
   }
   let first_inserted = g.queued_length
+  let mut exempt_woken = 0
   let mut link_id = start
   let mut link_gen = g.links[start].gen
+  let start_dep = g.links[start].dep
+  let mut cur_broadcast = start_dep >= 0 && g.nodes[start_dep].alive && g.nodes[start_dep].broadcast
   let mut next = g.links[start].next_sub
   let mut next_gen = if next >= 0 { g.links[next].gen } else { 0 }
+  let mut next_broadcast = cur_broadcast
   let base = g.propagate_frames.length()
   let rec_base = g.inner_recursed.length()
   while true {
@@ -463,20 +471,27 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
           flags = flag_none
         }
         if (flags & flag_watching) != 0 {
+          let before_q = g.queued_length
           notify_node(sub)
+          if cur_broadcast {
+            exempt_woken += g.queued_length - before_q
+          }
         }
         if (flags & flag_mutable) != 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen {
           let sub_subs = g.nodes[sub].subs
           if sub_subs >= 0 && g.links[sub_subs].alive {
+            let child_broadcast = cur_broadcast || sub_slot.broadcast
             link_id = sub_subs
             link_gen = g.links[sub_subs].gen
+            cur_broadcast = child_broadcast
             let next_sub = g.links[sub_subs].next_sub
             if next_sub >= 0 && g.links[next_sub].alive {
               if next >= 0 && g.links[next].alive && g.links[next].gen == next_gen {
-                g.propagate_frames.push((next, next_gen))
+                g.propagate_frames.push((next, next_gen, next_broadcast))
               }
               next = next_sub
               next_gen = g.links[next_sub].gen
+              next_broadcast = child_broadcast
             }
             continue
           }
@@ -486,21 +501,24 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
     if next >= 0 && g.links[next].alive && g.links[next].gen == next_gen {
       link_id = next
       link_gen = next_gen
+      cur_broadcast = next_broadcast
       next = g.links[link_id].next_sub
       next_gen = if next >= 0 { g.links[next].gen } else { 0 }
       continue
     }
     let mut resumed = false
     while g.propagate_frames.length() > base {
-      let (popped, popped_gen) = match g.propagate_frames.pop() {
+      let (popped, popped_gen, popped_broadcast) = match g.propagate_frames.pop() {
         Some(f) => f
-        None => (-1, 0)
+        None => (-1, 0, false)
       }
       if popped >= 0 && g.links[popped].alive && g.links[popped].gen == popped_gen {
         link_id = popped
         link_gen = popped_gen
+        cur_broadcast = popped_broadcast
         next = g.links[popped].next_sub
         next_gen = if next >= 0 { g.links[next].gen } else { 0 }
+        next_broadcast = popped_broadcast
         resumed = true
         break
       }
@@ -523,7 +541,7 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
     }
   }
   if fanout_limit.v > 0 {
-    let woken = g.queued_length - first_inserted
+    let woken = g.queued_length - first_inserted - exempt_woken
     if woken >= fanout_limit.v {
       match on_fanout.v {
         Some(tell) => tell(setting_at(), woken)

@@ -16,8 +16,8 @@ pub fn liquid_panel_surface_decorate(
   solid? : () -> Int64,
   merge? : () -> Double,
   active~ : () -> Bool = fn() { true },
-  shadow~ : () -> (Double, Double, Int64) = glass_overlay_shadow,
-  solid_edge~ : () -> (Double, Int64) = liquid_overlay_solid_edge,
+  shadow? : () -> (Double, Double, Int64),
+  solid_edge? : () -> (Double, Int64),
   clips~ : Bool = true,
 ) -> view::View {
   match radius {
@@ -39,7 +39,7 @@ pub fn liquid_panel_surface_decorate(
         Some(f) => f()
         None => clear
       }
-      let g = liquid_panel_glass(solid=s)
+      let g = liquid_panel_glass(solid=s, dark=is_dark_in(v))
       match merge {
         Some(mf) => {
           let m = mf()
@@ -56,7 +56,10 @@ pub fn liquid_panel_surface_decorate(
   .edge(
     view::Live::By(fn() {
       if active() && (v.glass_solid() || ui::glass_solid()) {
-        solid_edge()
+        match solid_edge {
+          Some(f) => f()
+          None => liquid_overlay_solid_edge_for(is_dark_in(v))
+        }
       } else {
         (0.0, clear)
       }
@@ -65,7 +68,10 @@ pub fn liquid_panel_surface_decorate(
   .shadow(
     view::Live::By(fn() {
       if active() {
-        shadow()
+        match shadow {
+          Some(f) => f()
+          None => glass_overlay_shadow_for(is_dark_in(v))
+        }
       } else {
         shadow_none
       }
@@ -84,8 +90,8 @@ pub fn liquid_panel_shell_node(
   solid? : () -> Int64,
   merge? : () -> Double,
   active~ : () -> Bool = fn() { true },
-  shadow~ : () -> (Double, Double, Int64) = glass_overlay_shadow,
-  solid_edge~ : () -> (Double, Int64) = liquid_overlay_solid_edge,
+  shadow? : () -> (Double, Double, Int64),
+  solid_edge? : () -> (Double, Int64),
   clips~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
@@ -97,8 +103,8 @@ pub fn liquid_panel_shell_node(
       solid?=solid,
       merge?=merge,
       active=active,
-      shadow=shadow,
-      solid_edge=solid_edge,
+      shadow?=shadow,
+      solid_edge?=solid_edge,
       clips=clips,
     )
     body(v)

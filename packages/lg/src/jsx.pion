@@ -1068,3 +1068,15 @@ pub fn ComposerBar(
     loc=loc,
   )
 }
+
+/// 34. Tree-scoped light/dark theme provider (bridges anchored Portals automatically).
+/// When both `dark` and `dark_by` are provided, `dark_by` takes precedence; omitting both resets to global `set_dark()`.
+pub fn Theme(
+  parent : view::View,
+  dark? : Bool,
+  dark_by? : () -> Option[Bool],
+  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  loc~ : String = "",
+) -> view::View {
+  theme_node(parent, children, dark?=dark, dark_by?=dark_by, loc=loc)
+}

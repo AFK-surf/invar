@@ -79,12 +79,13 @@ fn ovl_next_morph_layer() -> Int {
   id
 }
 
-fn ovl_morph_bridge_glass(merge~ : Double, layer~ : Int = 0, break_gap~ : Double = 0.0) -> paint::Glass {
+fn ovl_morph_bridge_glass(dark : Bool, merge~ : Double, layer~ : Int = 0, break_gap~ : Double = 0.0) -> paint::Glass {
   let m = if merge > 0.0 { merge } else { 0.0 }
-  liquid_menu_morph_glass(0.0, merge=m, layer=layer, break_gap=break_gap)
+  liquid_menu_morph_glass(0.0, dark=dark, merge=m, layer=layer, break_gap=break_gap)
 }
 
 fn ovl_morph_shell_glass(
+  dark : Bool,
   mat_t : Double,
   gap : Double,
   merge~ : Double,
@@ -92,15 +93,15 @@ fn ovl_morph_shell_glass(
   break_gap~ : Double = 0.0,
 ) -> paint::Glass {
   if merge > 0.01 {
-    return liquid_menu_morph_glass(0.5 * clamp(mat_t, 0.0, 1.0), merge=merge, layer=layer, break_gap=break_gap)
+    return liquid_menu_morph_glass(0.5 * clamp(mat_t, 0.0, 1.0), dark=dark, merge=merge, layer=layer, break_gap=break_gap)
   }
   let mt = clamp(mat_t, 0.0, 1.0)
   let gt = ovl_smoothstep(ovl_morph_break_gap, ovl_float_gap - 0.1, gap)
   let t = if mt < gt { mt } else { gt }
   if t >= 0.999 {
-    return liquid_panel_glass()
+    return liquid_panel_glass(dark=dark)
   }
-  liquid_menu_morph_glass(0.5 + 0.5 * t)
+  liquid_menu_morph_glass(0.5 + 0.5 * t, dark=dark)
 }
 
 fn ovl_trigger_recoil_way(trigger : view::View, open : () -> Bool) -> motion::NodeWay {
@@ -456,7 +457,7 @@ fn ovl_attach_liquid_morph(
           (tx, ty)
         }))
         .shadow(view::Live::By(fn() {
-          if handoff.is_bridging(trigger_shadow_box) { glass_control_shadow() } else { shadow_none }
+          if handoff.is_bridging(trigger_shadow_box) { glass_control_shadow_for(is_dark_in(trigger_shadow_box)) } else { shadow_none }
         }))
       })
     }
@@ -471,7 +472,7 @@ fn ovl_attach_liquid_morph(
         if ga <= 0.001 {
           shadow_none
         } else {
-          let (s, dy, ink) = glass_overlay_shadow()
+          let (s, dy, ink) = glass_overlay_shadow_for(is_dark_in(shadow_box))
           (s, dy, alpha(ink, ga))
         }
       }))
@@ -525,7 +526,7 @@ fn ovl_attach_liquid_morph(
         if a > 0.01 {
           let gap = ovl_morph_gap(actual_side(), live_anchor_size(), p)
           let m = ovl_morph_bridge_merge_for_gap(p, gap)
-          Some(ovl_morph_bridge_glass(merge=m, layer=morph_layer, break_gap=ovl_morph_break_gap))
+          Some(ovl_morph_bridge_glass(is_dark_in(trigger_ghost), merge=m, layer=morph_layer, break_gap=ovl_morph_break_gap))
         } else {
           None
         }
@@ -554,7 +555,7 @@ fn ovl_attach_liquid_morph(
           let gap = ovl_morph_gap(actual_side(), live_anchor_size(), p)
           let m = ovl_morph_bridge_merge_for_gap(p, gap)
           let mat_t = material_way.shown(shell)
-          Some(ovl_morph_shell_glass(mat_t, gap, merge=m, layer=morph_layer, break_gap=ovl_morph_break_gap))
+          Some(ovl_morph_shell_glass(is_dark_in(shell), mat_t, gap, merge=m, layer=morph_layer, break_gap=ovl_morph_break_gap))
         } else {
           None
         }

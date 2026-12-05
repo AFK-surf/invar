@@ -125,7 +125,7 @@ pub fn icon_node(
 ) -> view::View {
   let color_fn = match ink {
     Some(f) => f
-    None => fn() -> Int64 { colors().content }
+    None => fn() -> Int64 { colors_in(parent).content }
   }
   icons::icon_node(parent, icon_name(kind), size=size, ink=color_fn, loc=loc)
 }
@@ -203,7 +203,7 @@ pub fn liquid_back_button_node(
         .padding(view::Live::By(fn() { if has_label() { (9.0, 0.0, 13.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }))
         .gap(view::Live::By(fn() { if has_label() { 3.0 } else { 0.0 } }))
         .radius(view::Live::Is(r))
-        .shadow(view::Live::By(lg_bar_pill_shadow))
+        .shadow(view::Live::By(fn() { lg_bar_pill_shadow(is_dark_in(island)) }))
         .shadow_outside(view::Live::Is(true))
         .glass(view::Live::By(fn() {
           let sp = if hl.pressed(island) > 0.001 {
@@ -212,9 +212,9 @@ pub fn liquid_back_button_node(
           } else {
             None
           }
-          Some(liquid_bar_pill_glass(spot?=sp, adaptive=true))
+          Some(liquid_bar_pill_glass(spot?=sp, adaptive=true, dark=is_dark_in(island)))
         }))
-        .edge(view::Live::By(fn() { if island.glass_solid() || ui::glass_solid() { lg_solid_edge() } else { (0.0, clear) } }))
+        .edge(view::Live::By(fn() { if island.glass_solid() || ui::glass_solid() { lg_solid_edge(is_dark_in(island)) } else { (0.0, clear) } }))
         .scale(
           view::Live::By(fn() {
             if ui::reduced_motion() { 1.0 } else { lerp(1.0, 0.96, clamp(press_way.shown(island), 0.0, 1.0)) }
@@ -227,17 +227,17 @@ pub fn liquid_back_button_node(
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
           .radius(view::Live::Is(r))
-          .ground(view::Live::By(fn() { liquid_press_ink(solid=island.glass_solid() || ui::glass_solid()) }))
+          .ground(view::Live::By(fn() { liquid_press_ink(solid=island.glass_solid() || ui::glass_solid(), dark=is_dark_in(ov)) }))
           .alpha(view::Live::By(fn() { clamp(press_way.shown(ov), 0.0, 1.0) }))
         })
-        let _ = icon_node(island, IconKind::ChevronLeft, size=17.0, ink=fn() { colors().content })
+        let _ = icon_node(island, IconKind::ChevronLeft, size=17.0, ink=fn() { colors_in(island).content })
         island.show(
           has_label,
           fn(lbl_slot : view::View) -> Unit {
             let _ = lbl_slot.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(label), look=words_at(14.0, weight=500))
-              .ink(view::Live::By(fn() { colors().content }))
+              .ink(view::Live::By(fn() { colors_in(w).content }))
             })
           },
           at_once=true,

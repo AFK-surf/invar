@@ -26,16 +26,16 @@ let tab_bar_flex_unit_peak : Double = 0.04274538748148292
 let tab_bar_flex_onset_ms : Double = 60.0
 let tab_bar_drag_flex_gain : Double = (0.072 / 339.0) / tab_bar_flex_unit_peak
 
-fn tab_bar_lens_shadow() -> (Double, Double, Int64) {
-  if is_dark() {
+fn tab_bar_lens_shadow(d : Bool) -> (Double, Double, Int64) {
+  if d {
     (16.0, 7.0, 0x00000038L)
   } else {
     (14.0, 6.0, 0x00000012L)
   }
 }
 
-fn tab_bar_selection_fill() -> Int64 {
-  if is_dark() { 0x0000004DL } else { 0x00000014L }
+fn tab_bar_selection_fill(d : Bool) -> Int64 {
+  if d { 0x0000004DL } else { 0x00000014L }
 }
 
 fn tab_bar_smoothstep(e0 : Double, e1 : Double, x : Double) -> Double {
@@ -602,7 +602,7 @@ pub fn liquid_bottom_tab_node(
     let _ = t.box(fn(f : view::View) -> Unit {
       let _ = f.lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(0.0)).scale(view::Live::By(fn() { scale(f) }))
       content(f, fn() {
-        let c = colors()
+        let c = colors_in(f)
         lerp_color(c.content, c.accent, clamp(lit(f), 0.0, 1.0))
       })
     })
@@ -626,7 +626,7 @@ pub fn liquid_bottom_tab_node(
       .points(view::Live::Is(false))
       .margin(view::Live::Is((focus_hx, tabs_pad, focus_hx, tabs_pad)))
       .radius(view::Live::Is(focus_h / 2.0))
-      .edge(view::Live::By(fn() { (2.0, colors().accent) }))
+      .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
     })
   })
 }
@@ -899,7 +899,7 @@ pub fn liquid_bottom_tabs_node(
         .width(view::Live::By(fn() { Some(w()) }))
         .height(view::Live::Is(Some(height)))
         .radius(view::Live::Is(height / 2.0))
-        .shadow(view::Live::By(glass_control_shadow))
+        .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(bar)) }))
         .shadow_outside(view::Live::Is(true))
         .ground_drawn(view::Live::By(fn() {
           let ww = w()
@@ -913,7 +913,7 @@ pub fn liquid_bottom_tabs_node(
             view::GroundShape::{ dx: (ww - bw) / 2.0, dy: (height - bh) / 2.0, dw: bw - ww, dh: bh - height, corners: Some((r, r, r, r)) }
           }
         }))
-        lg_apply_glass_surface(bar, fn() { liquid_tab_bar_glass(adaptive=true) })
+        lg_apply_glass_surface(bar, fn() { liquid_tab_bar_glass(adaptive=true, dark=is_dark_in(bar)) })
       })
       // Layer 2: Resting selection pill (under icons/labels, zero-relayout ground_drawn)
       let _ = inner.box(fn(ball : view::View) -> Unit {
@@ -923,7 +923,7 @@ pub fn liquid_bottom_tabs_node(
         .width(view::Live::Is(Some(tab_bar_ball_box_w)))
         .height(view::Live::Is(Some(tab_bar_ball_box_h)))
         .radius(view::Live::Is(lens_h / 2.0))
-        .ground(view::Live::By(tab_bar_selection_fill))
+        .ground(view::Live::By(fn() { tab_bar_selection_fill(is_dark_in(ball)) }))
         .alpha(view::Live::By(fn() {
           if ball.glass_solid() {
             1.0
@@ -1090,7 +1090,7 @@ pub fn liquid_bottom_tabs_node(
           } else {
             let h = clamp(held_now(lens), 0.0, 1.0)
             if h > 0.001 {
-              Some(liquid_tab_lens_still_glass(h))
+              Some(liquid_tab_lens_still_glass(h, dark=is_dark_in(lens)))
             } else {
               None
             }
@@ -1099,7 +1099,7 @@ pub fn liquid_bottom_tabs_node(
         .shadow(view::Live::By(fn() {
           let h = clamp(held_now(lens), 0.0, 1.0)
           if h > 0.001 && !lens.glass_solid() {
-            let (s, dy, ink) = tab_bar_lens_shadow()
+            let (s, dy, ink) = tab_bar_lens_shadow(is_dark_in(lens))
             (s * h, dy * h, alpha(ink, dmin(1.0, h / 0.5)))
           } else {
             (0.0, 0.0, clear)

@@ -115,13 +115,13 @@ pub fn liquid_segmented_node(
       if is_flat {
         // Flat: Native iOS 27 tertiarySystemFill recessed track (zero resting glass).
         let _ = g
-        .ground(view::Live::By(ctrl_seg_flat_track_fill))
-        .edge(view::Live::By(ctrl_recessed_edge))
+        .ground(view::Live::By(fn() { ctrl_seg_flat_track_fill(is_dark_in(g)) }))
+        .edge(view::Live::By(fn() { ctrl_recessed_edge(is_dark_in(g)) }))
       } else {
         let _ = g.edge(view::Live::By(fn() {
-          if g.glass_solid() || ui::glass_solid() { liquid_solid_edge() } else { (0.0, clear) }
+          if g.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(g)) } else { (0.0, clear) }
         }))
-        lg_apply_glass_surface(g, fn() { lg_capsule_glass() })
+        lg_apply_glass_surface(g, fn() { lg_capsule_glass(is_dark_in(g)) })
       }
       match width {
         Some(w) => {
@@ -265,7 +265,7 @@ pub fn liquid_segmented_node(
             .width(view::Live::Is(Some(0.0)))
             .height(view::Live::By(fn() { Some(inner_h()) }))
             .radius(view::Live::By(fn() { inner_h() / 2.0 }))
-            .ground(view::Live::By(ctrl_seg_thumb_idle))
+            .ground(view::Live::By(fn() { ctrl_seg_thumb_idle(is_dark_in(pill)) }))
             .alpha(view::Live::By(fn() { clamp(1.0 - clamp(lens(pill), 0.0, 1.0) * 1.6, 0.0, 1.0) }))
             .ground_drawn(view::Live::By(fn() { thumb_shape(pill) }))
           })
@@ -404,8 +404,9 @@ pub fn liquid_segmented_node(
                           words_at(sz, weight=if it.chosen() { 600 } else { weight_medium })
                         }))
                         .ink(view::Live::By(fn() {
+                          let d = is_dark_in(w)
                           let lit = clamp(1.0 - (dd.value(w) - idx_f).abs(), 0.0, 1.0)
-                          lerp_color(ctrl_seg_inactive_ink(), colors().content, lit)
+                          lerp_color(ctrl_seg_inactive_ink(d), colors_for(d).content, lit)
                         }))
                       })
                     }
@@ -453,7 +454,7 @@ pub fn liquid_segmented_node(
                       (0.0, out, 0.0, out)
                     }))
                     .radius(view::Live::By(fn() { inner_h() / 2.0 }))
-                    .edge(view::Live::By(fn() { (ctrl_focus_w, colors().accent) }))
+                    .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
                   })
                 },
               )
@@ -515,7 +516,7 @@ pub fn liquid_segmented_node(
                     zoom_add=0.0,
                     rim_max=1.0,
                     tint=0xFFFFFF00L,
-                    solid=ctrl_seg_thumb_idle(),
+                    solid=ctrl_seg_thumb_idle(is_dark_in(gl)),
                     droplet_role=3,
                   ),
                 )

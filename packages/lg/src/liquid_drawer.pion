@@ -25,8 +25,8 @@ pub fn liquid_drawer_surface_decorate(
   radius? : Double,
   active~ : () -> Bool = fn() { true },
   solid? : () -> Int64,
-  shadow~ : () -> (Double, Double, Int64) = glass_overlay_shadow,
-  solid_edge~ : () -> (Double, Int64) = liquid_overlay_solid_edge,
+  shadow? : () -> (Double, Double, Int64),
+  solid_edge? : () -> (Double, Int64),
   clips~ : Bool = true,
 ) -> view::View {
   match radius {
@@ -48,13 +48,16 @@ pub fn liquid_drawer_surface_decorate(
         Some(f) => f()
         None => clear
       }
-      Some(liquid_drawer_glass(solid=s))
+      Some(liquid_drawer_glass(solid=s, dark=is_dark_in(v)))
     }),
   )
   .edge(
     view::Live::By(fn() {
       if active() && (v.glass_solid() || ui::glass_solid()) {
-        solid_edge()
+        match solid_edge {
+          Some(f) => f()
+          None => liquid_overlay_solid_edge_for(is_dark_in(v))
+        }
       } else {
         (0.0, clear)
       }
@@ -63,7 +66,10 @@ pub fn liquid_drawer_surface_decorate(
   .shadow(
     view::Live::By(fn() {
       if active() {
-        shadow()
+        match shadow {
+          Some(f) => f()
+          None => glass_overlay_shadow_for(is_dark_in(v))
+        }
       } else {
         shadow_none
       }
@@ -206,7 +212,7 @@ pub fn liquid_drawer_node(
             let _ = card
             .grow(view::Live::Is(1.0))
             .radius(view::Live::Is(radius))
-            .shadow(view::Live::By(glass_overlay_shadow))
+            .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(card)) }))
             .shadow_outside(view::Live::Is(true))
             .glass(
               view::Live::By(fn() {
@@ -214,10 +220,10 @@ pub fn liquid_drawer_node(
                   Some(f) => f()
                   None => clear
                 }
-                Some(liquid_drawer_glass(solid=c))
+                Some(liquid_drawer_glass(solid=c, dark=is_dark_in(card)))
               }),
             )
-            .edge(view::Live::By(fn() { if card.glass_solid() { liquid_overlay_solid_edge() } else { (0.0, clear) } }))
+            .edge(view::Live::By(fn() { if card.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(card)) } else { (0.0, clear) } }))
             .clips(view::Live::Is(true))
             .offset(view::Live::By(fn() { (slide.shown(card), 0.0) }))
             .lends(surface_context_lent, SurfaceContext::Content)
@@ -247,12 +253,12 @@ pub fn liquid_drawer_node(
                       let _ = titles.box(fn(w : view::View) -> Unit {
                         let _ = w
                         .words(view::Live::By(title), look=words_at(ovl_type_title, weight=ovl_weight_semibold, wrap=true))
-                        .ink(view::Live::By(fn() { colors().content }))
+                        .ink(view::Live::By(fn() { colors_in(w).content }))
                       })
                       titles.show(fn() { subtitle() != "" }, fn(sub : view::View) -> Unit {
                         let _ = sub
                         .words(view::Live::By(subtitle), look=words_at(ovl_type_sub, wrap=true))
-                        .ink(view::Live::By(ovl_muted_ink))
+                        .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sub)) }))
                       })
                     })
                     let _ = headless::button(hdr, fn() { "Close" }, fn(_e) -> Unit { dr.close() }, loc=loc, fn(btn_v : view::View, btn : headless::Button) -> Unit {
@@ -274,25 +280,26 @@ pub fn liquid_drawer_node(
                         .lines_up(view::Live::Is(Some(view::Along::Middle)))
                         .lies_along(view::Live::Is(view::Lies::Middle))
                         .ground(view::Live::By(fn() {
-                          let base = ovl_close_ground()
+                          let d = is_dark_in(pill)
+                          let base = ovl_close_ground(d)
                           let h_v = hover_t()
                           let p_v = press_t()
-                          let with_h = if h_v > 0.001 { over(base, alpha(ovl_row_hover(), h_v)) } else { base }
-                          if p_v > 0.001 { over(with_h, alpha(ovl_row_press(), p_v)) } else { with_h }
+                          let with_h = if h_v > 0.001 { over(base, alpha(ovl_row_hover(d), h_v)) } else { base }
+                          if p_v > 0.001 { over(with_h, alpha(ovl_row_press(d), p_v)) } else { with_h }
                         }))
                         lg_focus_ring(pill, fn() { btn.focus_shown() }, ovl_close_btn_size / 2.0)
                         let _ = pill.box(fn(ic : view::View) -> Unit {
                           let _ = ic
                           .width(view::Live::Is(Some(ovl_close_icon_size)))
                           .height(view::Live::Is(Some(ovl_close_icon_size)))
-                          .shapes(view::Live::By(fn() { ovl_close_shapes(ovl_close_icon_size, colors().content) }))
+                          .shapes(view::Live::By(fn() { ovl_close_shapes(ovl_close_icon_size, colors_in(ic).content) }))
                         })
                       })
                     })
                   })
                   // Hairline separator below header
                   let _ = pan.box(fn(sep : view::View) -> Unit {
-                    let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(ovl_hairline))
+                    let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(sep)) }))
                   })
                 }
                 // Body slot (strictly zero glass-on-glass)
@@ -308,7 +315,7 @@ pub fn liquid_drawer_node(
                   Some(draw_footer) => {
                     let _ = pan.box(fn(f : view::View) -> Unit {
                       let _ = f.box(fn(sep : view::View) -> Unit {
-                        let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(ovl_hairline))
+                        let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(sep)) }))
                       })
                       let _ = f.box(fn(inner : view::View) -> Unit {
                         let _ = inner.padding(view::Live::Is((ovl_drawer_pad, ovl_drawer_pad, ovl_drawer_pad, ovl_drawer_pad)))

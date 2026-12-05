@@ -23,8 +23,8 @@ pub fn liquid_popover_surface_decorate(
   p : view::View,
   radius? : Double,
   solid? : () -> Int64,
-  shadow~ : () -> (Double, Double, Int64) = glass_overlay_shadow,
-  solid_edge~ : () -> (Double, Int64) = liquid_overlay_solid_edge,
+  shadow? : () -> (Double, Double, Int64),
+  solid_edge? : () -> (Double, Int64),
   clips~ : Bool = true,
   alpha? : () -> Double,
   scale? : () -> Double,
@@ -40,6 +40,12 @@ pub fn liquid_popover_surface_decorate(
       None => clear
     }
   }
+  let resolve_shadow = fn() -> (Double, Double, Int64) {
+    match shadow {
+      Some(f) => f()
+      None => glass_overlay_shadow_for(is_dark_in(p))
+    }
+  }
   match radius {
     Some(r) => {
       let _ = p.radius(view::Live::Is(r))
@@ -50,7 +56,16 @@ pub fn liquid_popover_surface_decorate(
     let _ = p.clips(view::Live::Is(true))
   }
   let _ = p
-  .edge(view::Live::By(fn() { if p.glass_solid() || ui::glass_solid() { solid_edge() } else { (0.0, clear) } }))
+  .edge(view::Live::By(fn() {
+    if p.glass_solid() || ui::glass_solid() {
+      match solid_edge {
+        Some(f) => f()
+        None => liquid_overlay_solid_edge_for(is_dark_in(p))
+      }
+    } else {
+      (0.0, clear)
+    }
+  }))
   .shadow_outside(view::Live::Is(true))
   match morph {
     Some(eval_morph) => {
@@ -82,13 +97,14 @@ pub fn liquid_popover_surface_decorate(
       )
       .glass(
         view::Live::By(fn() {
+          let d = is_dark_in(p)
           let s = resolve_solid()
           match eval_morph() {
             Some((t, closing, _, _, f)) => {
               if closing && !f.platter_active {
                 None
               } else if p.glass_solid() || ui::glass_solid() || ui::reduced_motion() {
-                Some(liquid_panel_glass(solid=s))
+                Some(liquid_panel_glass(solid=s, dark=d))
               } else if !closing {
                 if f.raw_value <= 0.001 {
                   None
@@ -99,13 +115,14 @@ pub fn liquid_popover_surface_decorate(
                       liquid_menu_morph_glass(
                         stage,
                         solid=s,
+                        dark=d,
                         merge=14.0 * f.open_anchor_scale,
                         layer=layer,
                         break_gap=break_gap,
                       ),
                     )
                   } else {
-                    Some(liquid_menu_morph_glass(stage, solid=s))
+                    Some(liquid_menu_morph_glass(stage, solid=s, dark=d))
                   }
                 }
               } else {
@@ -116,17 +133,18 @@ pub fn liquid_popover_surface_decorate(
                     liquid_menu_morph_glass(
                       stage,
                       solid=s,
+                      dark=d,
                       merge=lm_close_blend(f.raw_value),
                       layer=layer,
                       break_gap=close_break_gap,
                     ),
                   )
                 } else {
-                  Some(liquid_menu_morph_glass(stage, solid=s))
+                  Some(liquid_menu_morph_glass(stage, solid=s, dark=d))
                 }
               }
             }
-            None => Some(liquid_panel_glass(solid=s))
+            None => Some(liquid_panel_glass(solid=s, dark=d))
           }
         }),
       )
@@ -158,18 +176,18 @@ pub fn liquid_popover_surface_decorate(
               if closing && !f.platter_active {
                 shadow_none
               } else if p.glass_solid() || ui::glass_solid() || ui::reduced_motion() {
-                shadow()
+                resolve_shadow()
               } else {
                 let ga = lm_smoothstep(0.25, 0.78, clamp(f.raw_value, 0.0, 1.0))
                 if ga <= 0.001 {
                   shadow_none
                 } else {
-                  let (s, dy, ink) = shadow()
+                  let (s, dy, ink) = resolve_shadow()
                   (s, dy, popover_fade_ink(ink, ga))
                 }
               }
             }
-            None => shadow()
+            None => resolve_shadow()
           }
         }),
       )
@@ -193,7 +211,7 @@ pub fn liquid_popover_surface_decorate(
       p
     }
     None => {
-      let _ = p.glass(view::Live::By(fn() { Some(liquid_panel_glass(solid=resolve_solid())) })).shadow(view::Live::By(shadow))
+      let _ = p.glass(view::Live::By(fn() { Some(liquid_panel_glass(solid=resolve_solid(), dark=is_dark_in(p))) })).shadow(view::Live::By(resolve_shadow))
       match alpha {
         Some(af) => {
           let _ = p.alpha(view::Live::By(af))
@@ -220,8 +238,8 @@ pub fn liquid_tooltip_surface_decorate(
   radius? : Double,
   active~ : () -> Bool = fn() { true },
   solid? : () -> Int64,
-  shadow~ : () -> (Double, Double, Int64) = glass_overlay_shadow,
-  solid_edge~ : () -> (Double, Int64) = liquid_overlay_solid_edge,
+  shadow? : () -> (Double, Double, Int64),
+  solid_edge? : () -> (Double, Int64),
   panel~ : Bool = false,
 ) -> view::View {
   match radius {
@@ -237,21 +255,25 @@ pub fn liquid_tooltip_surface_decorate(
       if !active() {
         return None
       }
+      let d = is_dark_in(v)
       let s = match solid {
         Some(f) => f()
         None => clear
       }
       if panel {
-        Some(liquid_panel_glass(solid=s))
+        Some(liquid_panel_glass(solid=s, dark=d))
       } else {
-        Some(liquid_capsule_glass(solid=s))
+        Some(liquid_capsule_glass(solid=s, dark=d))
       }
     }),
   )
   .edge(
     view::Live::By(fn() {
       if active() && (v.glass_solid() || ui::glass_solid()) {
-        solid_edge()
+        match solid_edge {
+          Some(f) => f()
+          None => liquid_overlay_solid_edge_for(is_dark_in(v))
+        }
       } else {
         (0.0, clear)
       }
@@ -260,7 +282,10 @@ pub fn liquid_tooltip_surface_decorate(
   .shadow(
     view::Live::By(fn() {
       if active() {
-        shadow()
+        match shadow {
+          Some(f) => f()
+          None => glass_overlay_shadow_for(is_dark_in(v))
+        }
       } else {
         shadow_none
       }
@@ -610,14 +635,14 @@ fn popover_attach_pill_trigger_morph(
         None
       } else {
         let stage = 0.5 * lm_smoothstep(0.0, 0.06, t)
-        Some(liquid_menu_morph_glass(stage, layer=pill_layer, break_gap=32.0))
+        Some(liquid_menu_morph_glass(stage, dark=is_dark_in(trig_pill), layer=pill_layer, break_gap=32.0))
       }
     } else if f.platter_active {
       if f.blob_a_emerge <= 0.001 {
         None
       } else {
         let stage = 0.5 * lm_smoothstep(0.0, 0.12, f.raw_value)
-        Some(liquid_menu_morph_glass(stage, layer=pill_layer, break_gap=24.0))
+        Some(liquid_menu_morph_glass(stage, dark=is_dark_in(trig_pill), layer=pill_layer, break_gap=24.0))
       }
     } else {
       Some(rest_glass())
@@ -625,11 +650,11 @@ fn popover_attach_pill_trigger_morph(
   })
   trig.morph_shadow.v = Some(fn() -> (Double, Double, Int64) {
     if ui::reduced_motion() {
-      return glass_control_shadow()
+      return glass_control_shadow_for(is_dark_in(trig_pill))
     }
     let (_, closing, f) = eval_trig()
     if closing && !f.platter_active {
-      glass_control_shadow()
+      glass_control_shadow_for(is_dark_in(trig_pill))
     } else {
       shadow_none
     }
@@ -1299,18 +1324,19 @@ pub fn liquid_popover_button_node(
     Some(_) => !show_label
     None => false
   }
-  let eff_tint = fn() -> Int64 {
+  let eff_tint = fn(d : Bool) -> Int64 {
     if active() && !neutral_active {
-      ctrl_chip_selected_tint()
+      ctrl_chip_selected_tint(d)
     } else {
       clear
     }
   }
-  let face_ink = fn() -> Int64 {
-    if eff_tint() != clear {
+  let face_ink = fn(v : view::View) -> Int64 {
+    let d = is_dark_in(v)
+    if eff_tint(d) != clear {
       white
     } else {
-      colors().content
+      colors_for(d).content
     }
   }
   let draw_face = fn(bx : view::View) -> Unit {
@@ -1325,7 +1351,7 @@ pub fn liquid_popover_button_node(
             .shrink(view::Live::Is(0.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
-            draw_icon(ic, face_ink)
+            draw_icon(ic, fn() { face_ink(ic) })
           })
         }
         None => ()
@@ -1333,7 +1359,7 @@ pub fn liquid_popover_button_node(
       let _ = bx.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(label), look=words_at(label_sz))
-        .ink(view::Live::By(face_ink))
+        .ink(view::Live::By(fn() { face_ink(w) }))
       })
     } else {
       match icon {
@@ -1343,7 +1369,7 @@ pub fn liquid_popover_button_node(
             .shrink(view::Live::Is(0.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
-            draw_icon(ic, face_ink)
+            draw_icon(ic, fn() { face_ink(ic) })
           })
         }
         None => {
@@ -1351,7 +1377,7 @@ pub fn liquid_popover_button_node(
           let _ = bx.box(fn(w : view::View) -> Unit {
             let _ = w
             .words(view::Live::By(label), look=words_at(label_sz))
-            .ink(view::Live::By(face_ink))
+            .ink(view::Live::By(fn() { face_ink(w) }))
           })
         }
       }
@@ -1383,15 +1409,16 @@ pub fn liquid_popover_button_node(
       let hover_t = motion::hover_fade(t, fn() { disc.hovered() && !disc.disabled() })
       let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
       let _ = t.ground(view::Live::By(fn() {
-        let et = eff_tint()
+        let d = is_dark_in(t)
+        let et = eff_tint(d)
         if et != clear {
           et
         } else {
-          let base = if open() || (active() && neutral_active) { ovl_action_pill_ground() } else { clear }
+          let base = if open() || (active() && neutral_active) { ovl_action_pill_ground(d) } else { clear }
           let h = hover_t()
           let p = press_t()
-          let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(), h)) } else { base }
-          if p > 0.001 { over(with_h, alpha(ovl_row_press(), p)) } else { with_h }
+          let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
+          if p > 0.001 { over(with_h, alpha(ovl_row_press(d), p)) } else { with_h }
         }
       }))
     } else if flat {
@@ -1399,34 +1426,36 @@ pub fn liquid_popover_button_node(
       let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
       let _ = t
       .ground(view::Live::By(fn() {
-        let et = eff_tint()
+        let d = is_dark_in(t)
+        let et = eff_tint(d)
         if et != clear {
           et
         } else {
           let base = if open() || (active() && neutral_active) {
-            ovl_action_pill_ground()
-          } else if is_dark() {
+            ovl_action_pill_ground(d)
+          } else if d {
             0xFFFFFF22L
           } else {
             0x00000012L
           }
           let h = hover_t()
           let p = press_t()
-          let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(), h)) } else { base }
-          if p > 0.001 { over(with_h, alpha(ovl_row_press(), p)) } else { with_h }
+          let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
+          if p > 0.001 { over(with_h, alpha(ovl_row_press(d), p)) } else { with_h }
         }
       }))
       .edge(view::Live::By(fn() {
-        if eff_tint() != clear {
+        let d = is_dark_in(t)
+        if eff_tint(d) != clear {
           (0.0, clear)
-        } else if is_dark() {
+        } else if d {
           (0.5, 0xFFFFFF24L)
         } else {
           (0.5, 0x0000001AL)
         }
       }))
     } else {
-      lg_apply_glass_surface(t, fn() { lg_capsule_glass() })
+      lg_apply_glass_surface(t, fn() { lg_capsule_glass(is_dark_in(t)) })
     }
     if is_circle {
       let _ = t.width(view::Live::Is(Some(height)))
@@ -1506,7 +1535,7 @@ pub fn liquid_tooltip_bubble_node(
     .max_width(view::Live::Is(Some(ovl_tooltip_max_w)))
     .padding(view::Live::Is((ovl_tooltip_px, ovl_tooltip_py, ovl_tooltip_px, ovl_tooltip_py)))
     .radius(view::Live::Is(ovl_tooltip_radius))
-    .shadow(view::Live::By(glass_overlay_shadow))
+    .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(b)) }))
     .shadow_outside(view::Live::Is(true))
     .glass(
       view::Live::By(fn() {
@@ -1514,21 +1543,21 @@ pub fn liquid_tooltip_bubble_node(
           Some(f) => f()
           None => clear
         }
-        Some(liquid_capsule_glass(solid=s))
+        Some(liquid_capsule_glass(solid=s, dark=is_dark_in(b)))
       }),
     )
-    .edge(view::Live::By(fn() { if b.glass_solid() { liquid_overlay_solid_edge() } else { (0.0, clear) } }))
+    .edge(view::Live::By(fn() { if b.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(b)) } else { (0.0, clear) } }))
     let _ = b.box(fn(w : view::View) -> Unit {
-      let _ = w.shrink(view::Live::Is(1.0)).words(view::Live::By(text), look=words_at(ovl_type_sub, wrap=true)).ink(view::Live::By(fn() { colors().content }))
+      let _ = w.shrink(view::Live::Is(1.0)).words(view::Live::By(text), look=words_at(ovl_type_sub, wrap=true)).ink(view::Live::By(fn() { colors_in(w).content }))
     })
     b.show(fn() { shortcut() != "" }, fn(kbd : view::View) -> Unit {
       let _ = kbd
       .shrink(view::Live::Is(0.0))
       .padding(view::Live::Is((6.0, 2.0, 6.0, 2.0)))
       .radius(view::Live::Is(ovl_tooltip_radius - ovl_tooltip_py))
-      .ground(view::Live::By(ovl_close_ground))
+      .ground(view::Live::By(fn() { ovl_close_ground(is_dark_in(kbd)) }))
       let _ = kbd.box(fn(kw : view::View) -> Unit {
-        let _ = kw.words(view::Live::By(shortcut), look=words_at(ovl_type_meta, weight=weight_medium)).ink(view::Live::By(ovl_muted_ink))
+        let _ = kw.words(view::Live::By(shortcut), look=words_at(ovl_type_meta, weight=weight_medium)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(kw)) }))
       })
     })
   })

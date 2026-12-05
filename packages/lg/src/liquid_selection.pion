@@ -58,12 +58,12 @@ pub fn liquid_checkbox_node(
         .radius(view::Live::Is(ctrl_check_radius))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        .ground(view::Live::By(fn() { ctrl_check_bg(filled(), tint) }))
+        .ground(view::Live::By(fn() { ctrl_check_bg(filled(), tint, is_dark_in(bx)) }))
         .edge(view::Live::By(fn() {
           if filled() {
             (0.0, clear)
           } else {
-            (ctrl_hairline_w, ctrl_check_border_ink())
+            (ctrl_hairline_w, ctrl_check_border_ink(is_dark_in(bx)))
           }
         }))
         .scale(view::Live::By(fn() { 1.0 - 0.10 * clamp(press_way.shown(bx), 0.0, 1.0) }))
@@ -72,7 +72,7 @@ pub fn liquid_checkbox_node(
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
           .radius(view::Live::Is(ctrl_check_radius))
-          .ground(view::Live::By(ctrl_hover_ink))
+          .ground(view::Live::By(fn() { ctrl_hover_ink(is_dark_in(hov)) }))
           .alpha(view::Live::By(fn() { clamp(hover_way.shown(hov), 0.0, 1.0) * ctrl_hover_alpha }))
       })
       bx.show(
@@ -104,7 +104,7 @@ pub fn liquid_checkbox_node(
     row.show(
       fn() { label() != "" },
       fn(w : view::View) -> Unit {
-        let _ = w.words(view::Live::By(label), look=words_at(ctrl_type_body, wrap=true)).ink(view::Live::By(fn() { colors().content }))
+        let _ = w.words(view::Live::By(label), look=words_at(ctrl_type_body, wrap=true)).ink(view::Live::By(fn() { colors_in(w).content }))
       },
       at_once=true,
     )
@@ -181,12 +181,12 @@ pub fn liquid_radio_group_node(
                   .radius(view::Live::Is(r))
                   .lines_up(view::Live::Is(Some(view::Along::Middle)))
                   .lies_along(view::Live::Is(view::Lies::Middle))
-                  .ground(view::Live::By(fn() { ctrl_check_bg(it.chosen(), tint) }))
+                  .ground(view::Live::By(fn() { ctrl_check_bg(it.chosen(), tint, is_dark_in(circle)) }))
                   .edge(view::Live::By(fn() {
                     if it.chosen() {
                       (0.0, clear)
                     } else {
-                      (ctrl_hairline_w, ctrl_check_border_ink())
+                      (ctrl_hairline_w, ctrl_check_border_ink(is_dark_in(circle)))
                     }
                   }))
                   .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_way.shown(circle), 0.0, 1.0) }))
@@ -195,7 +195,7 @@ pub fn liquid_radio_group_node(
                     .over(view::Live::Is(true))
                     .points(view::Live::Is(false))
                     .radius(view::Live::Is(r))
-                    .ground(view::Live::By(ctrl_hover_ink))
+                    .ground(view::Live::By(fn() { ctrl_hover_ink(is_dark_in(hov)) }))
                     .alpha(view::Live::By(fn() { clamp(hover_way.shown(hov), 0.0, 1.0) * ctrl_hover_alpha }))
                 })
                 circle.show(
@@ -220,7 +220,7 @@ pub fn liquid_radio_group_node(
               let _ = row.box(fn(w : view::View) -> Unit {
                 let _ = w
                   .words(view::Live::By(fn() { item_sig.get().1 }), look=words_at(ctrl_type_body, wrap=true))
-                  .ink(view::Live::By(fn() { colors().content }))
+                  .ink(view::Live::By(fn() { colors_in(w).content }))
               })
             },
           )
@@ -282,7 +282,7 @@ pub fn liquid_stepper_node(
             look=words_at(ctrl_type_body, weight=weight_medium),
           )
           .words_centered(view::Live::Is(true))
-          .ink(view::Live::By(fn() { colors().content }))
+          .ink(view::Live::By(fn() { colors_in(v).content }))
       })
     }
     let _ = root.box(fn(cap : view::View) -> Unit {
@@ -297,10 +297,10 @@ pub fn liquid_stepper_node(
       // Content Layer / glass overlay (`is_flat`): solid tactile capsule; floating: Liquid Glass.
       if is_flat {
         let _ = cap
-          .ground(view::Live::By(ctrl_flat_fill))
-          .edge(view::Live::By(ctrl_flat_edge))
+          .ground(view::Live::By(fn() { ctrl_flat_fill(is_dark_in(cap)) }))
+          .edge(view::Live::By(fn() { ctrl_flat_edge(is_dark_in(cap)) }))
       } else {
-        lg_apply_glass_surface(cap, fn() { lg_capsule_glass() })
+        lg_apply_glass_surface(cap, fn() { lg_capsule_glass(is_dark_in(cap)) })
       }
       let dec_disabled = fn() -> Bool { disabled() || value() <= min }
       let inc_disabled = fn() -> Bool { disabled() || value() >= max }
@@ -345,14 +345,15 @@ pub fn liquid_stepper_node(
                 .points(view::Live::Is(false))
                 .radius(view::Live::Is(r_inner))
                 .ground(view::Live::By(fn() {
+                  let d = is_dark_in(hov)
                   let h_v = hover_t()
                   let p_v = press_t()
                   if is_flat {
-                    let with_h = if h_v > 0.001 { alpha(ctrl_flat_hover(), h_v) } else { clear }
-                    if p_v > 0.001 { over(with_h, alpha(ctrl_flat_press(), p_v)) } else { with_h }
+                    let with_h = if h_v > 0.001 { alpha(ctrl_flat_hover(d), h_v) } else { clear }
+                    if p_v > 0.001 { over(with_h, alpha(ctrl_flat_press(d), p_v)) } else { with_h }
                   } else {
                     let amt = dmax(h_v * 0.5, p_v) * ctrl_press_glow_alpha
-                    if amt > 0.001 { alpha(ctrl_hover_ink(), amt) } else { clear }
+                    if amt > 0.001 { alpha(ctrl_hover_ink(d), amt) } else { clear }
                   }
                 }))
             })
@@ -363,9 +364,9 @@ pub fn liquid_stepper_node(
                 .shrink(view::Live::Is(0.0))
                 .shapes(view::Live::By(fn() {
                   if is_plus {
-                    ctrl_plus_shapes(ctrl_stepper_icon_size, colors().content)
+                    ctrl_plus_shapes(ctrl_stepper_icon_size, colors_in(ic).content)
                   } else {
-                    ctrl_minus_shapes(ctrl_stepper_icon_size, colors().content)
+                    ctrl_minus_shapes(ctrl_stepper_icon_size, colors_in(ic).content)
                   }
                 }))
             })
@@ -374,7 +375,7 @@ pub fn liquid_stepper_node(
                 .over(view::Live::Is(true))
                 .points(view::Live::Is(false))
                 .radius(view::Live::Is(r_inner))
-                .edge(view::Live::By(fn() { (ctrl_focus_w, colors().accent) }))
+                .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
             })
           })
         })
@@ -394,7 +395,7 @@ pub fn liquid_stepper_node(
           .height(view::Live::Is(Some(div_h)))
           .shrink(view::Live::Is(0.0))
           .margin(view::Live::Is((ctrl_group_item_gap, 0.0, ctrl_group_item_gap, 0.0)))
-          .ground(view::Live::By(ctrl_divider_ink))
+          .ground(view::Live::By(fn() { ctrl_divider_ink(is_dark_in(div)) }))
       })
       make_btn(
         fn() { "Increase " + label() },
@@ -424,40 +425,40 @@ pub fn liquid_chip_node(
   loc~ : String = "",
 ) -> view::View {
   let is_flat = is_flat_in(parent, flat)
-  let eff_glass_tint = fn() -> Int64 {
+  let eff_glass_tint = fn(d : Bool) -> Int64 {
     if selected() {
-      if tint != clear { tint } else { ctrl_chip_selected_tint() }
+      if tint != clear { tint } else { ctrl_chip_selected_tint(d) }
     } else {
       clear
     }
   }
-  let eff_flat_fill = fn() -> Int64 {
+  let eff_flat_fill = fn(d : Bool) -> Int64 {
     if selected() {
-      if tint != clear { tint } else { ctrl_flat_selected_fill() }
+      if tint != clear { tint } else { ctrl_flat_selected_fill(d) }
     } else {
-      ctrl_flat_fill()
+      ctrl_flat_fill(d)
     }
   }
-  let eff_flat_edge = fn() -> (Double, Int64) {
+  let eff_flat_edge = fn(d : Bool) -> (Double, Int64) {
     if selected() {
-      if is_dark() { (0.5, 0xFFFFFF1FL) } else { (0.0, clear) }
+      if d { (0.5, 0xFFFFFF1FL) } else { (0.0, clear) }
     } else {
-      ctrl_flat_edge()
+      ctrl_flat_edge(d)
     }
   }
-  let fg_ink = fn() -> Int64 { if selected() { white } else { colors().content } }
+  let fg_ink = fn(v : view::View) -> Int64 { if selected() { white } else { colors_in(v).content } }
   let draw_body = fn(c : view::View) -> Unit {
     match lead {
       Some(draw_lead) => {
         let _ = c.box(fn(l : view::View) -> Unit {
           let _ = l.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
-          draw_lead(l, fg_ink)
+          draw_lead(l, fn() { fg_ink(l) })
         })
       }
       None => ()
     }
     let _ = c.box(fn(w : view::View) -> Unit {
-      let _ = w.words(view::Live::By(label), look=words_at(ctrl_type_chip, weight=weight_medium)).ink(view::Live::By(fg_ink))
+      let _ = w.words(view::Live::By(label), look=words_at(ctrl_type_chip, weight=weight_medium)).ink(view::Live::By(fn() { fg_ink(w) }))
     })
   }
   match on_remove {
@@ -503,10 +504,13 @@ pub fn liquid_chip_node(
           // Content Layer / glass overlay (`is_flat`): solid Apple control; floating: Liquid Glass.
           if is_flat {
             let _ = face
-              .ground(view::Live::By(eff_flat_fill))
-              .edge(view::Live::By(eff_flat_edge))
+              .ground(view::Live::By(fn() { eff_flat_fill(is_dark_in(face)) }))
+              .edge(view::Live::By(fn() { eff_flat_edge(is_dark_in(face)) }))
           } else {
-            lg_apply_glass_surface(face, fn() { lg_capsule_glass(tint=eff_glass_tint(), bezel=12.0, refraction=14.0) }, shadow=shadow_thumb)
+            lg_apply_glass_surface(face, fn() {
+              let d = is_dark_in(face)
+              lg_capsule_glass(d, tint=eff_glass_tint(d), bezel=12.0, refraction=14.0)
+            }, shadow=shadow_thumb)
           }
           let _ = face.box(fn(hov : view::View) -> Unit {
             let _ = hov
@@ -514,14 +518,15 @@ pub fn liquid_chip_node(
               .points(view::Live::Is(false))
               .radius(view::Live::Is(ctrl_chip_r))
               .ground(view::Live::By(fn() {
+                let d = is_dark_in(hov)
                 let h_v = hover_t()
                 let p_v = press_t()
                 if is_flat {
-                  let with_h = if h_v > 0.001 { alpha(ctrl_flat_hover(), h_v) } else { clear }
-                  if p_v > 0.001 { over(with_h, alpha(ctrl_flat_press(), p_v)) } else { with_h }
+                  let with_h = if h_v > 0.001 { alpha(ctrl_flat_hover(d), h_v) } else { clear }
+                  if p_v > 0.001 { over(with_h, alpha(ctrl_flat_press(d), p_v)) } else { with_h }
                 } else {
                   let amt = dmax(h_v * 0.5, p_v) * ctrl_press_glow_alpha
-                  if amt > 0.001 { alpha(ctrl_hover_ink(), amt) } else { clear }
+                  if amt > 0.001 { alpha(ctrl_hover_ink(d), amt) } else { clear }
                 }
               }))
           })
@@ -554,10 +559,13 @@ pub fn liquid_chip_node(
           .alpha(view::Live::By(fn() { if disabled() { ctrl_disabled_alpha } else { 1.0 } }))
         if is_flat {
           let _ = cap
-            .ground(view::Live::By(eff_flat_fill))
-            .edge(view::Live::By(eff_flat_edge))
+            .ground(view::Live::By(fn() { eff_flat_fill(is_dark_in(cap)) }))
+            .edge(view::Live::By(fn() { eff_flat_edge(is_dark_in(cap)) }))
         } else {
-          lg_apply_glass_surface(cap, fn() { lg_capsule_glass(tint=eff_glass_tint(), bezel=12.0, refraction=14.0) }, shadow=shadow_thumb)
+          lg_apply_glass_surface(cap, fn() {
+            let d = is_dark_in(cap)
+            lg_capsule_glass(d, tint=eff_glass_tint(d), bezel=12.0, refraction=14.0)
+          }, shadow=shadow_thumb)
         }
         let build_main = fn(m : view::View, is_disabled : () -> Bool, is_hovered : () -> Bool, is_pressed : () -> Bool, is_focus : () -> Bool) -> Unit {
           let hover_t = motion::hover_fade(m, fn() { !is_disabled() && is_hovered() })
@@ -584,14 +592,15 @@ pub fn liquid_chip_node(
                 .points(view::Live::Is(false))
                 .radius(view::Live::Is(inner_r))
                 .ground(view::Live::By(fn() {
+                  let d = is_dark_in(hov)
                   let h_v = hover_t()
                   let p_v = press_t()
                   if is_flat {
-                    let with_h = if h_v > 0.001 { alpha(ctrl_flat_hover(), h_v) } else { clear }
-                    if p_v > 0.001 { over(with_h, alpha(ctrl_flat_press(), p_v)) } else { with_h }
+                    let with_h = if h_v > 0.001 { alpha(ctrl_flat_hover(d), h_v) } else { clear }
+                    if p_v > 0.001 { over(with_h, alpha(ctrl_flat_press(d), p_v)) } else { with_h }
                   } else {
                     let amt = dmax(h_v * 0.5, p_v) * ctrl_press_glow_alpha
-                    if amt > 0.001 { alpha(ctrl_hover_ink(), amt) } else { clear }
+                    if amt > 0.001 { alpha(ctrl_hover_ink(d), amt) } else { clear }
                   }
                 }))
             })
@@ -601,7 +610,7 @@ pub fn liquid_chip_node(
                 .over(view::Live::Is(true))
                 .points(view::Live::Is(false))
                 .radius(view::Live::Is(inner_r))
-                .edge(view::Live::By(fn() { (ctrl_focus_w, colors().accent) }))
+                .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
             })
           })
         }
@@ -642,14 +651,15 @@ pub fn liquid_chip_node(
                 .points(view::Live::Is(false))
                 .radius(view::Live::Is(inner_r))
                 .ground(view::Live::By(fn() {
+                  let d = is_dark_in(hov)
                   let h_v = hover_t()
                   let p_v = press_t()
                   if is_flat {
-                    let with_h = if h_v > 0.001 { alpha(ctrl_flat_hover(), h_v) } else { clear }
-                    if p_v > 0.001 { over(with_h, alpha(ctrl_flat_press(), p_v)) } else { with_h }
+                    let with_h = if h_v > 0.001 { alpha(ctrl_flat_hover(d), h_v) } else { clear }
+                    if p_v > 0.001 { over(with_h, alpha(ctrl_flat_press(d), p_v)) } else { with_h }
                   } else {
                     let amt = dmax(h_v * 0.5, p_v) * ctrl_press_glow_alpha
-                    if amt > 0.001 { alpha(ctrl_hover_ink(), amt) } else { clear }
+                    if amt > 0.001 { alpha(ctrl_hover_ink(d), amt) } else { clear }
                   }
                 }))
             })
@@ -658,14 +668,14 @@ pub fn liquid_chip_node(
                 .width(view::Live::Is(Some(ctrl_clear_icon_size)))
                 .height(view::Live::Is(Some(ctrl_clear_icon_size)))
                 .shrink(view::Live::Is(0.0))
-                .shapes(view::Live::By(fn() { ctrl_close_shapes(ctrl_clear_icon_size, fg_ink()) }))
+                .shapes(view::Live::By(fn() { ctrl_close_shapes(ctrl_clear_icon_size, fg_ink(ic)) }))
             })
             circle.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
               let _ = ring
                 .over(view::Live::Is(true))
                 .points(view::Live::Is(false))
                 .radius(view::Live::Is(inner_r))
-                .edge(view::Live::By(fn() { (ctrl_focus_w, colors().accent) }))
+                .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
             })
           })
         })
@@ -691,8 +701,8 @@ pub fn liquid_badge_node(
       .padding(view::Live::Is((ctrl_badge_px, 0.0, ctrl_badge_px, 0.0)))
       .gap(view::Live::Is(ctrl_badge_gap))
       .radius(view::Live::Is(ctrl_badge_r))
-      .ground(view::Live::By(fn() { ctrl_badge_palette(tone).0 }))
-      .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink()) }))
+      .ground(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(b)).0 }))
+      .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink(is_dark_in(b))) }))
       .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=label())) }))
     if dot {
       let _ = b.box(fn(d : view::View) -> Unit {
@@ -701,13 +711,13 @@ pub fn liquid_badge_node(
           .height(view::Live::Is(Some(ctrl_badge_dot)))
           .shrink(view::Live::Is(0.0))
           .radius(view::Live::Is(ctrl_badge_dot / 2.0))
-          .ground(view::Live::By(fn() { ctrl_badge_palette(tone).3 }))
+          .ground(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(d)).3 }))
       })
     }
     let _ = b.box(fn(w : view::View) -> Unit {
       let _ = w
         .words(view::Live::By(label), look=words_at(ctrl_type_badge, weight=weight_medium))
-        .ink(view::Live::By(fn() { ctrl_badge_palette(tone).2 }))
+        .ink(view::Live::By(fn() { ctrl_badge_palette(tone, is_dark_in(w)).2 }))
     })
   })
 }
@@ -736,14 +746,14 @@ pub fn liquid_count_badge_node(
           .shrink(view::Live::Is(0.0))
           .padding(view::Live::Is((ctrl_count_px, 0.0, ctrl_count_px, 0.0)))
           .radius(view::Live::Is(ctrl_count_r))
-          .ground(view::Live::By(fn() { ctrl_count_palette(tone).1 }))
-          .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink()) }))
+          .ground(view::Live::By(fn() { ctrl_count_palette(tone, is_dark_in(b)).1 }))
+          .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink(is_dark_in(b))) }))
           .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=shown_text())) }))
         let _ = b.box(fn(w : view::View) -> Unit {
           let _ = w
             .words(view::Live::By(shown_text), look=words_at(ctrl_type_count, weight=ctrl_weight_semibold))
             .words_centered(view::Live::Is(true))
-            .ink(view::Live::By(fn() { ctrl_count_palette(tone).2 }))
+            .ink(view::Live::By(fn() { ctrl_count_palette(tone, is_dark_in(w)).2 }))
         })
       },
       at_once=true,

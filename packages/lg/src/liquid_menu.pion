@@ -172,7 +172,7 @@ pub fn liquid_menu_node(
                   let _ = sep.box(fn(line : view::View) -> Unit {
                     let _ = line
                     .height(view::Live::Is(Some(ovl_hairline_h)))
-                    .ground(view::Live::By(ovl_hairline))
+                    .ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
                     .says(view::Live::Is(Some(view::said(view::Role::Separator))))
                   })
                 })
@@ -194,7 +194,7 @@ pub fn liquid_menu_node(
                   },
                   fn(r : view::View, item : headless::MenuItem) -> Unit {
                     let ink = fn() -> Int64 {
-                      if destructive { ovl_destructive() } else { colors().content }
+                      if destructive { ovl_destructive(is_dark_in(r)) } else { colors_in(r).content }
                     }
                     let _ = r
                     .row(view::Live::Is(true))
@@ -227,7 +227,7 @@ pub fn liquid_menu_node(
                     })
                     if shortcut != "" {
                       let _ = r.box(fn(sc : view::View) -> Unit {
-                        let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(ovl_muted_ink))
+                        let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
                       })
                     }
                   },
@@ -275,15 +275,15 @@ pub fn liquid_menu_node(
                         let _ = chk
                         .width(view::Live::Is(Some(ovl_menu_icon_size)))
                         .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                        .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, colors().content) }))
+                        .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, colors_in(chk).content) }))
                       })
                     })
                     let _ = r.box(fn(w : view::View) -> Unit {
-                      let _ = w.grow(view::Live::Is(1.0)).words(view::Live::Is(label), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+                      let _ = w.grow(view::Live::Is(1.0)).words(view::Live::Is(label), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors_in(w).content }))
                     })
                     if shortcut != "" {
                       let _ = r.box(fn(sc : view::View) -> Unit {
-                        let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(ovl_muted_ink))
+                        let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
                       })
                     }
                   },
@@ -385,7 +385,7 @@ pub fn liquid_menu_panel_node(
       .padding(view::Live::Is((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad)))
       .gap(view::Live::Is(ovl_menu_item_gap_y))
       .radius(view::Live::Is(ovl_menu_radius))
-      lg_apply_glass_surface(panel, fn() { lg_panel_glass() }, shadow_by=glass_overlay_shadow)
+      lg_apply_glass_surface(panel, fn() { lg_panel_glass(is_dark_in(panel)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(panel)) })
       panel.show(
         fn() { header() != "" },
         fn(hdr : view::View) -> Unit {
@@ -393,7 +393,7 @@ pub fn liquid_menu_panel_node(
           let _ = hdr.box(fn(w : view::View) -> Unit {
             let _ = w
             .words(view::Live::By(header), look=words_at(ovl_type_meta, weight=ovl_weight_semibold))
-            .ink(view::Live::By(ovl_muted_ink))
+            .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
           })
         },
         at_once=true,
@@ -409,7 +409,7 @@ pub fn liquid_menu_panel_node(
               let _ = sep.box(fn(line : view::View) -> Unit {
                 let _ = line
                 .height(view::Live::Is(Some(ovl_hairline_h)))
-                .ground(view::Live::By(ovl_hairline))
+                .ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
                 .says(view::Live::Is(Some(view::said(view::Role::Separator))))
               })
             })
@@ -426,7 +426,7 @@ pub fn liquid_menu_panel_node(
               },
               fn(r : view::View, item : headless::MenuItem) -> Unit {
                 let ink = fn() -> Int64 {
-                  if row_sig.get().entry.destructive { ovl_destructive() } else { colors().content }
+                  if row_sig.get().entry.destructive { ovl_destructive(is_dark_in(r)) } else { colors_in(r).content }
                 }
                 let _ = r
                 .row(view::Live::Is(true))
@@ -473,7 +473,7 @@ pub fn liquid_menu_panel_node(
                   fn(sc : view::View) -> Unit {
                     let _ = sc
                     .words(view::Live::By(fn() { row_sig.get().entry.shortcut }), look=words_at(ovl_type_meta))
-                    .ink(view::Live::By(ovl_muted_ink))
+                    .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
                   },
                   at_once=true,
                 )
@@ -522,21 +522,21 @@ pub fn liquid_menu_panel_node(
                     let _ = chk
                     .width(view::Live::Is(Some(ovl_menu_icon_size)))
                     .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                    .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, colors().content) }))
+                    .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, colors_in(chk).content) }))
                   })
                 })
                 let _ = r.box(fn(w : view::View) -> Unit {
                   let _ = w
                   .grow(view::Live::Is(1.0))
                   .words(view::Live::By(fn() { row_sig.get().entry.label }), look=words_at(ovl_type_body))
-                  .ink(view::Live::By(fn() { colors().content }))
+                  .ink(view::Live::By(fn() { colors_in(w).content }))
                 })
                 r.show(
                   fn() { row_sig.get().entry.shortcut != "" },
                   fn(sc : view::View) -> Unit {
                     let _ = sc
                     .words(view::Live::By(fn() { row_sig.get().entry.shortcut }), look=words_at(ovl_type_meta))
-                    .ink(view::Live::By(ovl_muted_ink))
+                    .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
                   },
                   at_once=true,
                 )
@@ -582,21 +582,22 @@ pub fn liquid_menu_button_node(
     Some(_) => !show_label
     None => false
   }
-  let eff_tint = fn() -> Int64 {
+  let eff_tint_in = fn(n : view::View) -> Int64 {
     if active() {
-      ctrl_chip_selected_tint()
+      ctrl_chip_selected_tint(is_dark_in(n))
     } else {
       clear
     }
   }
-  let face_ink = fn() -> Int64 {
-    if eff_tint() != clear {
+  let face_ink_in = fn(n : view::View) -> Int64 {
+    if eff_tint_in(n) != clear {
       white
     } else {
-      colors().content
+      colors_in(n).content
     }
   }
   let draw_face = fn(bx : view::View) -> Unit {
+    let face_ink = fn() -> Int64 { face_ink_in(bx) }
     if show_label {
       let _ = bx
       .padding(view::Live::Is((pad_x, 0.0, pad_x, 0.0)))
@@ -666,15 +667,16 @@ pub fn liquid_menu_button_node(
       let hover_t = motion::hover_fade(t, fn() { disc.hovered() && !disc.disabled() })
       let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
       let _ = t.ground(view::Live::By(fn() {
-        let et = eff_tint()
+        let d = is_dark_in(t)
+        let et = eff_tint_in(t)
         if et != clear {
           et
         } else {
-          let base = if open() { ovl_action_pill_ground() } else { clear }
+          let base = if open() { ovl_action_pill_ground(d) } else { clear }
           let h = hover_t()
           let p = press_t()
-          let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(), h)) } else { base }
-          if p > 0.001 { over(with_h, alpha(ovl_row_press(), p)) } else { with_h }
+          let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
+          if p > 0.001 { over(with_h, alpha(ovl_row_press(d), p)) } else { with_h }
         }
       }))
     } else if flat {
@@ -682,34 +684,35 @@ pub fn liquid_menu_button_node(
       let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
       let _ = t
       .ground(view::Live::By(fn() {
-        let et = eff_tint()
+        let d = is_dark_in(t)
+        let et = eff_tint_in(t)
         if et != clear {
           et
         } else {
           let base = if open() {
-            ovl_action_pill_ground()
-          } else if is_dark() {
+            ovl_action_pill_ground(d)
+          } else if d {
             0xFFFFFF22L
           } else {
             0x00000012L
           }
           let h = hover_t()
           let p = press_t()
-          let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(), h)) } else { base }
-          if p > 0.001 { over(with_h, alpha(ovl_row_press(), p)) } else { with_h }
+          let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
+          if p > 0.001 { over(with_h, alpha(ovl_row_press(d), p)) } else { with_h }
         }
       }))
       .edge(view::Live::By(fn() {
-        if eff_tint() != clear {
+        if eff_tint_in(t) != clear {
           (0.0, clear)
-        } else if is_dark() {
+        } else if is_dark_in(t) {
           (0.5, 0xFFFFFF24L)
         } else {
           (0.5, 0x0000001AL)
         }
       }))
     } else {
-      lg_apply_glass_surface(t, fn() { lg_capsule_glass() })
+      lg_apply_glass_surface(t, fn() { lg_capsule_glass(is_dark_in(t)) })
     }
     if is_circle {
       let _ = t.width(view::Live::Is(Some(height)))
@@ -812,7 +815,7 @@ pub fn liquid_select_node(
       .ink(view::Live::By(fn() {
         let opts = options()
         let i = selected()
-        if i >= 0 && i < opts.length() { colors().content } else { ovl_muted_ink() }
+        if i >= 0 && i < opts.length() { colors_in(w).content } else { ovl_muted_ink(is_dark_in(w)) }
       }))
     })
     let _ = bx.box(fn(chev : view::View) -> Unit {
@@ -820,7 +823,7 @@ pub fn liquid_select_node(
       .width(view::Live::Is(Some(ovl_select_chevron)))
       .height(view::Live::Is(Some(ovl_select_chevron)))
       .turn(view::Live::By(fn() { chev_way.shown(chev) }))
-      .shapes(view::Live::By(fn() { ovl_chevron_down_shapes(ovl_select_chevron, ovl_muted_ink()) }))
+      .shapes(view::Live::By(fn() { ovl_chevron_down_shapes(ovl_select_chevron, ovl_muted_ink(is_dark_in(chev))) }))
     })
   }
   let hit_h = dmax(ovl_select_h, ctrl_hit_least)
@@ -863,15 +866,16 @@ pub fn liquid_select_node(
           let press_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.pressed() }, duration_ms=motion::pointer_tap_ms)
           let _ = pill
           .ground(view::Live::By(fn() {
-            let base = ctrl_flat_fill()
+            let d = is_dark_in(pill)
+            let base = ctrl_flat_fill(d)
             let h = hover_t()
             let p = press_t()
-            let with_h = if h > 0.001 { over(base, alpha(ctrl_flat_hover(), h)) } else { base }
-            if p > 0.001 { over(with_h, alpha(ctrl_flat_press(), p)) } else { with_h }
+            let with_h = if h > 0.001 { over(base, alpha(ctrl_flat_hover(d), h)) } else { base }
+            if p > 0.001 { over(with_h, alpha(ctrl_flat_press(d), p)) } else { with_h }
           }))
-          .edge(view::Live::By(ctrl_flat_edge))
+          .edge(view::Live::By(fn() { ctrl_flat_edge(is_dark_in(pill)) }))
         } else {
-          lg_apply_glass_surface(pill, fn() { lg_capsule_glass() })
+          lg_apply_glass_surface(pill, fn() { lg_capsule_glass(is_dark_in(pill)) })
         }
         lg_focus_ring(pill, fn() { disc.focus_shown() }, ovl_select_radius)
         draw_select_face(pill)
@@ -969,17 +973,17 @@ pub fn liquid_select_node(
                       let _ = chk
                       .width(view::Live::Is(Some(ovl_menu_icon_size)))
                       .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                      .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, ovl_accent_ink()) }))
+                      .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, ovl_accent_ink(is_dark_in(chk))) }))
                     })
                   })
                   let _ = r.box(fn(col : view::View) -> Unit {
                     let _ = col.grow(view::Live::Is(1.0)).gap(view::Live::Is(ovl_text_gap))
                     let _ = col.box(fn(w : view::View) -> Unit {
-                      let _ = w.words(view::Live::Is(opt_val.label), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+                      let _ = w.words(view::Live::Is(opt_val.label), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors_in(w).content }))
                     })
                     if opt_val.detail != "" {
                       let _ = col.box(fn(d : view::View) -> Unit {
-                        let _ = d.words(view::Live::Is(opt_val.detail), look=words_at(ovl_type_meta)).ink(view::Live::By(ovl_muted_ink))
+                        let _ = d.words(view::Live::Is(opt_val.detail), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(d)) }))
                       })
                     }
                   })

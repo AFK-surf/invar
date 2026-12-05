@@ -8,6 +8,7 @@ import "view"
 
 /// Unified regular floating capsule / pill / bar / tile Liquid Glass material.
 fn lg_capsule_glass(
+  dark : Bool,
   tint~ : Int64 = clear,
   surface~ : Int64 = clear,
   bezel~ : Double = 14.0,
@@ -16,7 +17,7 @@ fn lg_capsule_glass(
   merge~ : Double = 0.0,
   adaptive~ : Bool = false,
 ) -> paint::Glass {
-  let d = is_dark()
+  let d = dark
   let tinted = tint != clear
   let glass_tint = if tinted {
     alpha(tint, 0.78)
@@ -28,7 +29,7 @@ fn lg_capsule_glass(
   let solid = if tinted {
     tint
   } else if surface != clear {
-    over(colors().dialog_container, surface)
+    over(colors_for(d).dialog_container, surface)
   } else if d {
     0x1E1F24FFL
   } else {
@@ -48,9 +49,9 @@ fn lg_capsule_glass(
   )
 }
 
-/// Progressive scroll-edge frosted glass (aligned with `sf-ui` `glass_scroll_edge()`).
-pub fn lg_scroll_edge_glass() -> paint::Glass {
-  let bg = (colors().paper & 0xFFFFFF00L) | 0xFFL
+/// Progressive scroll-edge frosted glass for an explicit `dark` flag.
+pub fn lg_scroll_edge_glass_for(d : Bool) -> paint::Glass {
+  let bg = (colors_for(d).paper & 0xFFFFFF00L) | 0xFFL
   paint::Glass::frosted(
     blur=8.0,
     tint=alpha(bg, 0.36),
@@ -60,13 +61,19 @@ pub fn lg_scroll_edge_glass() -> paint::Glass {
   )
 }
 
+/// Progressive scroll-edge frosted glass (aligned with `sf-ui` `glass_scroll_edge()`).
+pub fn lg_scroll_edge_glass() -> paint::Glass {
+  lg_scroll_edge_glass_for(is_dark())
+}
+
 /// Unified floating panel / menu / popover / list / disclosure / dialog Liquid Glass
 /// (symmetric 50% `0x20202080L` dark / `0xFDFCFD80L` light, `blur=14.0`, `20/16` bevel refraction, `chroma=0.0`).
 fn lg_panel_glass(
+  dark : Bool,
   bezel~ : Double = 20.0,
   refraction~ : Double = 16.0,
 ) -> paint::Glass {
-  let d = is_dark()
+  let d = dark
   paint::Glass::liquid(
     blur=14.0,
     tint=if d { 0x20202080L } else { 0xFDFCFD80L },
@@ -83,10 +90,11 @@ fn lg_panel_glass(
 
 /// Unified detached floating sheet / action sheet Liquid Glass (80% symmetric veil `0xCC`).
 fn lg_sheet_glass(
+  dark : Bool,
   bezel~ : Double = 20.0,
   refraction~ : Double = 20.0,
 ) -> paint::Glass {
-  let d = is_dark()
+  let d = dark
   paint::Glass::liquid(
     blur=14.0,
     tint=if d { 0x202020CCL } else { 0xFDFCFDCCL },
@@ -104,12 +112,12 @@ fn lg_sheet_glass(
 /// Liquid glass material for floating sheets that morph smoothly from a detached glass island
 /// (`detent = 0.0`, 80% symmetric `0xCC`) into a high-readability full-height liquid glass surface
 /// (`detent = 1.0`, 86% symmetric `0xDC`) in both light and dark modes.
-fn lg_sheet_glass_at(detent : Double) -> paint::Glass {
+fn lg_sheet_glass_at(dark : Bool, detent : Double) -> paint::Glass {
   let t = clamp(detent, 0.0, 1.0)
   if t <= 0.001 {
-    return lg_sheet_glass()
+    return lg_sheet_glass(dark)
   }
-  let d = is_dark()
+  let d = dark
   let a = lerp(204.0, 220.0, t).round().to_int64() & 0xFFL
   let tint = if d { 0x20202000L | a } else { 0xFDFCFD00L | a }
   paint::Glass::liquid(
@@ -128,8 +136,8 @@ fn lg_sheet_glass_at(detent : Double) -> paint::Glass {
 
 /// Liquid glass material for floating island side drawers (`r=28pt`, 10pt outer margin).
 /// Symmetric 80% dense liquid glass (`0xFDFCFDCCL` light / `0x202020CCL` dark).
-fn lg_drawer_glass() -> paint::Glass {
-  let d = is_dark()
+fn lg_drawer_glass(dark : Bool) -> paint::Glass {
+  let d = dark
   paint::Glass::liquid(
     blur=14.0,
     tint=if d { 0x202020CCL } else { 0xFDFCFDCCL },
@@ -145,8 +153,8 @@ fn lg_drawer_glass() -> paint::Glass {
 }
 
 /// 1pt hairline border used when `glass_solid()` degrades a floating glass drawer or sheet to opaque solid.
-fn lg_solid_edge() -> (Double, Int64) {
-  if is_dark() { (1.0, 0xFFFFFF24L) } else { (1.0, 0x00000018L) }
+fn lg_solid_edge(dark : Bool) -> (Double, Int64) {
+  if dark { (1.0, 0xFFFFFF24L) } else { (1.0, 0x00000018L) }
 }
 
 /// Unified clear refractive loupe / lifted thumb Liquid Glass while pressed/dragged (`press` in `0.0..1.0`).
@@ -190,8 +198,8 @@ fn lg_seg_lens_shadow(_press : Double) -> (Double, Double, Int64) {
 
 /// Tight outside-only ambient shadow for floating top bar liquid glass pills (PR #8052 `bar_pill_shadow`):
 /// avoids drooping halos and inter-pill shadow bleed on 6pt-spaced top bar groups.
-fn lg_bar_pill_shadow() -> (Double, Double, Int64) {
-  if is_dark() {
+fn lg_bar_pill_shadow(dark : Bool) -> (Double, Double, Int64) {
+  if dark {
     (6.0, 2.0, 0x00000040L)
   } else {
     (4.0, 1.5, 0x00000012L)
@@ -227,7 +235,7 @@ fn lg_apply_glass_surface(
     None =>
     match shadow {
       Some(s) => view::Live::Is(s)
-      None => view::Live::By(glass_control_shadow)
+      None => view::Live::By(fn() { glass_control_shadow_for(is_dark_in(v)) })
     }
   }
   let _ = v
@@ -256,7 +264,7 @@ pub fn lg_glass_lift_surface(
       None =>
       match shadow {
         Some(s) => s
-        None => glass_control_shadow()
+        None => glass_control_shadow_for(is_dark_in(v))
       }
     }
   }
@@ -267,7 +275,7 @@ pub fn lg_glass_lift_surface(
       if k <= 0.001 {
         None
       } else {
-        Some(lg_capsule_glass().at_strength(k))
+        Some(lg_capsule_glass(is_dark_in(v)).at_strength(k))
       }
     }),
     loc=loc,
@@ -310,7 +318,7 @@ fn lg_focus_ring(
   parent : view::View,
   shown : () -> Bool,
   radius : Double,
-  color~ : () -> Int64 = fn() { colors().accent },
+  color? : () -> Int64,
 ) -> Unit {
   parent.show(shown, fn(ring : view::View) -> Unit {
     let _ = ring
@@ -318,6 +326,12 @@ fn lg_focus_ring(
     .points(view::Live::Is(false))
     .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
     .radius(view::Live::Is(radius + 3.0))
-    .edge(view::Live::By(fn() { (2.0, color()) }))
+    .edge(view::Live::By(fn() {
+      let c = match color {
+        Some(f) => f()
+        None => colors_in(ring).accent
+      }
+      (2.0, c)
+    }))
   })
 }

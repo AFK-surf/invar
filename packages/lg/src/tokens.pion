@@ -28,6 +28,44 @@ fn opt_bool_eq(a : Option[Bool], b : Option[Bool]) -> Bool {
 /// Light or dark as the app says (None: as the window is, its theme's `dark`).
 let dark_said : signals::Signal[Option[Bool]] = signals::signal_by(None, same=opt_bool_eq)
 
+/// Tree-scoped dark-mode context (`Some(true)` = dark, `Some(false)` = light, `None` = inherit global `set_dark` / window theme).
+/// Marked `broadcast=true` so switching an entire subtree's theme via `provide_dark_by` or `<lg::Theme dark_by={...}>`
+/// never triggers false `[FAN_OUT]` halts in `Tester` while keeping non-theme fan-out checks intact.
+let dark_ctx_ref : ui::Context[Option[Bool]] = ui::Context::new(fn() { None }, same=opt_bool_eq, broadcast=true)
+
+/// Return the tree-scoped dark-mode `ui::Context` used by `packages/lg` components (crossing Portals via `View::show_scoped` / `inherit_context_from`).
+pub fn dark_ctx() -> ui::Context[Option[Bool]] {
+  dark_ctx_ref
+}
+
+/// Scope a fixed light or dark appearance (`Some(true)` / `Some(false)`, or `None` to reset a subtree back to global `set_dark` / window theme) to `parent` and its descendants (including anchored Portals).
+pub fn provide_dark(parent : view::View, dark : Option[Bool]) -> Unit {
+  dark_ctx_ref.provide_is(parent, dark)
+}
+
+/// Scope a reactive light or dark appearance to `parent` and its descendants (including anchored Portals).
+pub fn provide_dark_by(parent : view::View, dark : () -> Option[Bool]) -> Unit {
+  dark_ctx_ref.provide_by(parent, dark)
+}
+
+/// Mount a container box that scopes a light/dark appearance override (`dark=true`/`false`, reactive `dark_by`, or omitted to reset a nested subtree back to global `set_dark` / window theme) to `body` and any Portals anchored inside it.
+/// When both `dark` and `dark_by` are provided, `dark_by` takes precedence (matching `*_by` across `packages/lg`).
+pub fn theme_node(
+  parent : view::View,
+  body : (view::View) -> Unit,
+  dark? : Bool,
+  dark_by? : () -> Option[Bool],
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, fn(host : view::View) -> Unit {
+    match dark_by {
+      Some(get) => provide_dark_by(host, get)
+      None => provide_dark(host, dark)
+    }
+    body(host)
+  })
+}
+
 /// Light or dark from now on (None: as the window is).
 pub fn set_dark(dark : Option[Bool]) -> Unit {
   // Full-page theme switch notifies all theme-bound nodes; temporarily exempt from fanout_limit.
@@ -43,6 +81,22 @@ pub fn is_dark() -> Bool {
   match dark_said.get() {
     Some(d) => d
     None => ui::tree_theme().dark
+  }
+}
+
+/// Whether `v`'s subtree is drawn dark: nearest `provide_dark` / `dark_ctx()` provider (automatically bridging Portals), else global `is_dark()`.
+pub fn is_dark_in(v : view::View) -> Bool {
+  match dark_ctx_ref.get(v) {
+    Some(d) => d
+    None => is_dark()
+  }
+}
+
+/// Resolve an optional explicit `dark` override, defaulting to global `is_dark()`.
+fn resolve_dark(dark : Option[Bool]) -> Bool {
+  match dark {
+    Some(d) => d
+    None => is_dark()
   }
 }
 
@@ -98,13 +152,23 @@ pub let dark : Colors = Colors::{
   paper: 0x121212E6L,
 }
 
-/// The colours as a node is drawn now (light or dark: is_dark), read where they are drawn so they follow.
-pub fn colors() -> Colors {
-  if is_dark() {
+/// The colours for an explicit `dark` mode flag.
+pub fn colors_for(d : Bool) -> Colors {
+  if d {
     dark
   } else {
     light
   }
+}
+
+/// The colours for `v`'s subtree (`is_dark_in(v)`), reactive to nearest `provide_dark` / `dark_ctx()` provider.
+pub fn colors_in(v : view::View) -> Colors {
+  colors_for(is_dark_in(v))
+}
+
+/// The colours as a node is drawn now (light or dark: is_dark), read where they are drawn so they follow.
+pub fn colors() -> Colors {
+  colors_for(is_dark())
 }
 
 /// White, as a thumb's surface at rest and an accent button's words are.

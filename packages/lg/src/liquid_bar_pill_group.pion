@@ -32,7 +32,7 @@ pub fn liquid_bar_pill_group_node(
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .shrink(view::Live::Is(0.0))
     .clips(view::Live::Is(true))
-    .edge(view::Live::By(fn() { if g.glass_solid() || ui::glass_solid() { lg_solid_edge() } else { (0.0, clear) } }))
+    .edge(view::Live::By(fn() { if g.glass_solid() || ui::glass_solid() { lg_solid_edge(is_dark_in(g)) } else { (0.0, clear) } }))
     .lends(surface_context_lent, SurfaceContext::Content)
     .says(
       view::Live::By(fn() {
@@ -46,8 +46,8 @@ pub fn liquid_bar_pill_group_node(
     )
     lg_apply_glass_surface(
       g,
-      fn() { lg_glass_with_extra_blur(lg_capsule_glass(adaptive=true), extra_blur) },
-      shadow_by=lg_bar_pill_shadow,
+      fn() { lg_glass_with_extra_blur(lg_capsule_glass(is_dark_in(g), adaptive=true), extra_blur) },
+      shadow_by=fn() { lg_bar_pill_shadow(is_dark_in(g)) },
     )
     body(g)
   })

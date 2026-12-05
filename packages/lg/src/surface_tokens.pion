@@ -110,13 +110,23 @@ pub let surface_dark : SurfacePalette = SurfacePalette::{
   code_header: 0x1D1E24FFL,
 }
 
-/// Active Content Layer palette, automatically tracking `lg::is_dark()`.
-pub fn surface() -> SurfacePalette {
-  if is_dark() {
+/// Content Layer palette for an explicit `dark` mode flag.
+pub fn surface_for(d : Bool) -> SurfacePalette {
+  if d {
     surface_dark
   } else {
     surface_light
   }
+}
+
+/// Content Layer palette for `v`'s subtree (`is_dark_in(v)`), reactive to nearest `provide_dark` / `dark_ctx()` provider.
+pub fn surface_in(v : view::View) -> SurfacePalette {
+  surface_for(is_dark_in(v))
+}
+
+/// Active Content Layer palette, automatically tracking `lg::is_dark()`.
+pub fn surface() -> SurfacePalette {
+  surface_for(is_dark())
 }
 
 /// Concentric corner ladder (pt).
@@ -179,10 +189,10 @@ pub fn surface_card_node(
     .gap(view::Live::Is(gap))
     .radius(view::Live::Is(radius))
     .ground(view::Live::By(fn() {
-      let s = surface()
+      let s = surface_in(card)
       if secondary { s.card_secondary } else { s.card }
     }))
-    .edge(view::Live::By(fn() { (hairline_w, surface().separator) }))
+    .edge(view::Live::By(fn() { (hairline_w, surface_in(card).separator) }))
     .lends(surface_context_lent, SurfaceContext::Content)
     .says(view::Live::By(fn() {
       let l = label()
@@ -212,7 +222,7 @@ pub fn surface_section_node(
       let _ = h.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(header), look=words_at(12.0, weight=600))
-        .ink(view::Live::By(fn() { surface().ink_secondary }))
+        .ink(view::Live::By(fn() { surface_in(w).ink_secondary }))
       })
     })
     let _ = surface_card_node(
@@ -228,7 +238,7 @@ pub fn surface_section_node(
       let _ = f.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(footer), look=words_at(12.0, wrap=true))
-        .ink(view::Live::By(fn() { surface().ink_secondary }))
+        .ink(view::Live::By(fn() { surface_in(w).ink_secondary }))
       })
     })
   })
@@ -251,8 +261,8 @@ pub fn surface_code_block_node(
     let _ = block
     .min_width(view::Live::Is(Some(0.0)))
     .radius(view::Live::Is(radius))
-    .ground(view::Live::By(fn() { surface().code_bg }))
-    .edge(view::Live::By(fn() { (hairline_w, surface().separator) }))
+    .ground(view::Live::By(fn() { surface_in(block).code_bg }))
+    .edge(view::Live::By(fn() { (hairline_w, surface_in(block).separator) }))
     .clips(view::Live::Is(true))
     .says(view::Live::By(fn() {
       let l = lang()
@@ -268,7 +278,7 @@ pub fn surface_code_block_node(
       .height(view::Live::Is(Some(36.0)))
       .rigid()
       .padding(view::Live::Is((12.0, 0.0, 6.0, 0.0)))
-      .ground(view::Live::By(fn() { surface().code_header }))
+      .ground(view::Live::By(fn() { surface_in(hdr).code_header }))
       let _ = hdr.box(fn(lbl : view::View) -> Unit {
         let _ = lbl
         .words(
@@ -278,7 +288,7 @@ pub fn surface_code_block_node(
           }),
           look=words_at(11.5, weight=600),
         )
-        .ink(view::Live::By(fn() { surface().ink_secondary }))
+        .ink(view::Live::By(fn() { surface_in(lbl).ink_secondary }))
       })
       let copy_r = concentric(radius, 6.0)
       let _ = headless::button(
@@ -312,8 +322,9 @@ pub fn surface_code_block_node(
             .ground(view::Live::By(fn() {
               let h = hover_t()
               let p = press_t()
-              let with_h = if h > 0.001 { alpha(surface().row_hover, h) } else { clear }
-              if p > 0.001 { over(with_h, alpha(surface().row_selected, p)) } else { with_h }
+              let s = surface_in(pill)
+              let with_h = if h > 0.001 { alpha(s.row_hover, h) } else { clear }
+              if p > 0.001 { over(with_h, alpha(s.row_selected, p)) } else { with_h }
             }))
             lg_focus_ring(pill, fn() { btn.focus_shown() }, copy_r)
             let _ = pill.box(fn(w : view::View) -> Unit {
@@ -322,7 +333,7 @@ pub fn surface_code_block_node(
                 view::Live::By(fn() { if copied.get() { "Copied" } else { "Copy" } }),
                 look=words_at(12.0, weight=500),
               )
-              .ink(view::Live::By(fn() { surface().ink_secondary }))
+              .ink(view::Live::By(fn() { surface_in(w).ink_secondary }))
             })
           })
         },
@@ -334,7 +345,7 @@ pub fn surface_code_block_node(
       let _ = sep
       .height(view::Live::Is(Some(hairline_w)))
       .rigid()
-      .ground(view::Live::By(fn() { surface().separator }))
+      .ground(view::Live::By(fn() { surface_in(sep).separator }))
     })
 
     // Horizontally scrollable code body (never clips long lines on narrow viewports)
@@ -351,7 +362,7 @@ pub fn surface_code_block_node(
             let _ = w
             .words_runs(code_runs, look=words_at(12.5, weight=400, wrap=false))
             .words_breaks(view::Live::Is(true))
-            .ink(view::Live::By(fn() { surface().ink }))
+            .ink(view::Live::By(fn() { surface_in(w).ink }))
           })
         },
         fill=false,

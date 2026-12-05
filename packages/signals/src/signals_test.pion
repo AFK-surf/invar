@@ -1411,3 +1411,72 @@ test "thin-generic Watch::read and Computed::get state matrix (nested active_sub
   cached_ctx_pair.clear()
   check(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks after thin-generic matrix")
 }
+
+test "signals: broadcast hub exempts fanout_limit without masking non-broadcast siblings" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let hits : Array[Int] = []
+  set_fanout_limit(8)
+  set_on_fanout(Some(fn(_loc : String, n : Int) -> Unit { hits.push(n) }))
+
+  let src = signal(0)
+  let hub = computed(fn(_prev : Option[Int]) -> Int { src.get() * 2 })
+  hub.set_broadcast(true)
+
+  // 1. 20 subscribers behind broadcast hub must NOT trigger fanout_limit=8
+  let stops_hub : Array[() -> Unit] = []
+  let mut i = 0
+  while i < 20 {
+    stops_hub.push(effect(fn() -> Unit { let _ = hub.get() }))
+    i += 1
+  }
+  src.set(1)
+  debug_assert(hits.length() == 0, "broadcast hub subscribers must be exempt from fanout_limit (got \{hits.length()} hits)")
+
+  // 2. Single-subscriber broadcast child must NOT leak broadcast state to outer non-broadcast siblings on `src`
+  let stops_direct : Array[() -> Unit] = []
+  let mut j = 0
+  while j < 10 {
+    stops_direct.push(effect(fn() -> Unit { let _ = src.get() }))
+    j += 1
+  }
+  src.set(2)
+  debug_assert(hits.length() == 1 && hits[0] == 10, "non-broadcast siblings on same upstream signal must still report exact count 10 (got hits=\{hits.length()})")
+
+  // 3. Single-subscriber broadcast Computed followed by non-broadcast outer siblings (next_sub < 0 branch)
+  let src2 = signal(0)
+  let solo_hub = computed(fn(_prev : Option[Int]) -> Int { src2.get() + 1 })
+  solo_hub.set_broadcast(true)
+  let stop_solo = effect(fn() -> Unit { let _ = solo_hub.get() })
+  let stops_outer : Array[() -> Unit] = []
+  let mut k = 0
+  while k < 9 {
+    stops_outer.push(effect(fn() -> Unit { let _ = src2.get() }))
+    k += 1
+  }
+  src2.set(1)
+  debug_assert(hits.length() == 2 && hits[1] == 9, "single-subscriber broadcast computed must not mask outer siblings (expected 9)")
+
+  // 4. Signal::set_broadcast exempts direct subscribers of that broadcast signal
+  let bsig = signal(0)
+  bsig.set_broadcast(true)
+  let stops_bsig : Array[() -> Unit] = []
+  let mut m = 0
+  while m < 16 {
+    stops_bsig.push(effect(fn() -> Unit { let _ = bsig.get() }))
+    m += 1
+  }
+  bsig.set(1)
+  debug_assert(hits.length() == 2, "broadcast signal direct subscribers must be exempt")
+
+  set_fanout_limit(0)
+  set_on_fanout(None)
+  for s in stops_hub { s() }
+  for s in stops_direct { s() }
+  stop_solo()
+  for s in stops_outer { s() }
+  for s in stops_bsig { s() }
+  hub.dispose()
+  solo_hub.dispose()
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks after broadcast fanout test")
+}

@@ -18,6 +18,7 @@ struct SignalState[T] {
   same : (T, T) -> Bool
   mut node_id : Int
   mut holds : Bool
+  mut broadcast : Bool
   mut on_unwatched_cb : Option[() -> Unit]
 }
 
@@ -31,6 +32,7 @@ struct ComputedState[T] {
   same : (T, T) -> Bool
   mut node_id : Int
   mut holds : Bool
+  mut broadcast : Bool
   mut cached_clean : Bool
   mut untracked_dispose : Bool
   mut read_dependency : Option[Computed[Unit]]
@@ -472,6 +474,7 @@ fn ensure_signal_slot[T](state : SignalState[T]) -> Int {
   let slot = g.nodes[id]
   slot.cleanup = state.on_unwatched_cb
   slot.holds = state.holds
+  slot.broadcast = state.broadcast
   slot.on_free = Some(fn() -> Unit {
     state.current = state.pending
     state.node_id = -1
@@ -487,6 +490,7 @@ pub fn signal_by[T](initial : T, same~ : (T, T) -> Bool) -> Signal[T] {
     same,
     node_id: -1,
     holds: false,
+    broadcast: false,
     on_unwatched_cb: None,
   }
   Signal::{ state }
@@ -526,6 +530,7 @@ fn ensure_computed_slot[T](state : ComputedState[T]) -> Int {
   let id = alloc_node(init_flags, kind_computed, None, -1, Some(upd))
   let slot = g.nodes[id]
   slot.holds = state.holds
+  slot.broadcast = state.broadcast
   slot.on_free = Some(fn() -> Unit {
     let s = g.nodes[id]
     state.cached_clean = s.deps < 0 && (s.flags & (flag_dirty | flag_pending)) == 0 && state.value.is_some()
@@ -543,6 +548,7 @@ pub fn computed_by_at[T](getter : (Option[T]) -> T, same : (T, T) -> Bool, loc :
     same,
     node_id: -1,
     holds: false,
+    broadcast: false,
     cached_clean: false,
     untracked_dispose: false,
     read_dependency: None,
@@ -1325,6 +1331,27 @@ pub fn Signal::get[T](self : Signal[T]) -> T {
 
 pub fn Computed::made_at[T](self : Computed[T]) -> String {
   self.state.made_at
+}
+
+/// Mark this signal as an intentional subtree/theme broadcast source whose downstream notifications
+/// are exempt from `fanout_limit` checks (unrelated non-broadcast subscribers of other signals remain checked).
+pub fn Signal::set_broadcast[T](self : Signal[T], on : Bool) -> Unit {
+  self.state.broadcast = on
+  let id = self.state.node_id
+  if id >= 0 && g.nodes[id].alive {
+    g.nodes[id].broadcast = on
+  }
+}
+
+/// Mark this computed as an intentional subtree/theme broadcast hub (e.g. a theme `ui::Context` memo)
+/// whose downstream notifications are exempt from `fanout_limit` checks while non-broadcast subscribers of
+/// upstream signals remain strictly audited.
+pub fn Computed::set_broadcast[T](self : Computed[T], on : Bool) -> Unit {
+  self.state.broadcast = on
+  let id = self.state.node_id
+  if id >= 0 && g.nodes[id].alive {
+    g.nodes[id].broadcast = on
+  }
 }
 
 pub fn Signal::set[T](self : Signal[T], value : T, loc~ : String = "") -> Unit {

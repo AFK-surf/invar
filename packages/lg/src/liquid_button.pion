@@ -74,14 +74,14 @@ pub fn liquid_button_node(
     let r = height / 2.0
     let label_sz = if height <= 32.0 { 13.0 } else if height <= 36.0 { 15.0 } else { 16.0 }
     let is_neutral_active = fn() -> Bool { neutral_active && !prominent && tint == clear && active() }
-    let neutral_active_bg = fn() -> Int64 { if is_dark() { 0xFFFFFF22L } else { 0x00000016L } }
-    let eff_tint = fn() -> Int64 {
+    let neutral_active_bg = fn(d : Bool) -> Int64 { if d { 0xFFFFFF22L } else { 0x00000016L } }
+    let eff_tint = fn(d : Bool) -> Int64 {
       if tint != clear {
         tint
       } else if prominent {
-        colors().accent
+        colors_for(d).accent
       } else if active() && !neutral_active {
-        ctrl_chip_selected_tint()
+        ctrl_chip_selected_tint(d)
       } else {
         clear
       }
@@ -151,20 +151,21 @@ pub fn liquid_button_node(
         let hover_t = motion::hover_fade(b, fn() { btn.hovered() && !btn.disabled() })
         let press_t = motion::hover_fade(b, fn() { btn.pressed() && !btn.disabled() }, duration_ms=motion::pointer_tap_ms)
         let _ = pill.ground(view::Live::By(fn() {
+          let d = is_dark_in(pill)
           let h = hover_t()
           let p = press_t()
-          let t = eff_tint()
+          let t = eff_tint(d)
           if prominent {
-            let base = if tint != clear { tint } else { ctrl_flat_selected_fill() }
+            let base = if tint != clear { tint } else { ctrl_flat_selected_fill(d) }
             let with_h = if h > 0.001 { over(base, alpha(0xFFFFFF18L, h)) } else { base }
             if p > 0.001 { over(with_h, alpha(0x00000024L, p)) } else { with_h }
           } else if t != clear {
             let with_h = if h > 0.001 { over(t, alpha(0xFFFFFF18L, h)) } else { t }
             if p > 0.001 { over(with_h, alpha(0x00000024L, p)) } else { with_h }
           } else {
-            let base = if is_neutral_active() { neutral_active_bg() } else { clear }
-            let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(), h)) } else { base }
-            if p > 0.001 { over(with_h, alpha(ovl_row_press(), p)) } else { with_h }
+            let base = if is_neutral_active() { neutral_active_bg(d) } else { clear }
+            let with_h = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
+            if p > 0.001 { over(with_h, alpha(ovl_row_press(d), p)) } else { with_h }
           }
         }))
       } else if is_flat {
@@ -172,11 +173,12 @@ pub fn liquid_button_node(
         let press_t = motion::hover_fade(b, fn() { btn.pressed() && !btn.disabled() }, duration_ms=motion::pointer_tap_ms)
         let _ = pill
         .ground(view::Live::By(fn() {
+          let d = is_dark_in(pill)
           let h = hover_t()
           let p = press_t()
-          let t = eff_tint()
+          let t = eff_tint(d)
           if prominent {
-            let base = if tint != clear { tint } else { ctrl_flat_selected_fill() }
+            let base = if tint != clear { tint } else { ctrl_flat_selected_fill(d) }
             let with_h = if h > 0.001 { over(base, alpha(0xFFFFFF18L, h)) } else { base }
             if p > 0.001 { over(with_h, alpha(0x00000024L, p)) } else { with_h }
           } else if t != clear {
@@ -184,29 +186,31 @@ pub fn liquid_button_node(
             if p > 0.001 { over(with_h, alpha(0x00000024L, p)) } else { with_h }
           } else {
             let base = if is_neutral_active() {
-              neutral_active_bg()
+              neutral_active_bg(d)
             } else if surface != clear {
               surface
             } else {
-              ctrl_flat_fill()
+              ctrl_flat_fill(d)
             }
-            let with_h = if h > 0.001 { over(base, alpha(ctrl_flat_hover(), h)) } else { base }
-            if p > 0.001 { over(with_h, alpha(ctrl_flat_press(), p)) } else { with_h }
+            let with_h = if h > 0.001 { over(base, alpha(ctrl_flat_hover(d), h)) } else { base }
+            if p > 0.001 { over(with_h, alpha(ctrl_flat_press(d), p)) } else { with_h }
           }
         }))
         .edge(view::Live::By(fn() {
-          if prominent || eff_tint() != clear {
+          let d = is_dark_in(pill)
+          if prominent || eff_tint(d) != clear {
             (0.0, clear)
           } else {
-            ctrl_flat_edge()
+            ctrl_flat_edge(d)
           }
         }))
       } else {
         let _ = pill
-        .shadow(view::Live::By(glass_control_shadow))
+        .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(pill)) }))
         .shadow_outside(view::Live::Is(true))
         .glass(view::Live::By(fn() {
-          let surf = if is_neutral_active() { neutral_active_bg() } else { surface }
+          let d = is_dark_in(pill)
+          let surf = if is_neutral_active() { neutral_active_bg(d) } else { surface }
           let sp = if interactive && hl.pressed(pill) > 0.001 {
             let (w, h) = hl.size.get()
             if w > 0.0 && h > 0.0 {
@@ -217,15 +221,15 @@ pub fn liquid_button_node(
           } else {
             None
           }
-          let t = eff_tint()
+          let t = eff_tint(d)
           if prominent || t != clear {
-            let acc = prominent_accent_fill(if t != clear { t } else { colors().accent })
+            let acc = prominent_accent_fill(if t != clear { t } else { colors_for(d).accent }, dark=d)
             Some(liquid_prominent_glass(accent=acc, spot?=sp, solid=acc, sharing=sharing))
           } else {
-            Some(liquid_control_glass(tint=clear, surface=surf, bezel=14.0, refraction=18.0, spot?=sp, sharing=sharing))
+            Some(liquid_control_glass(tint=clear, surface=surf, bezel=14.0, refraction=18.0, spot?=sp, sharing=sharing, dark=d))
           }
         }))
-        .edge(view::Live::By(fn() { if pill.glass_solid() || ui::glass_solid() { liquid_solid_edge() } else { (0.0, clear) } }))
+        .edge(view::Live::By(fn() { if pill.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(pill)) } else { (0.0, clear) } }))
       }
       lg_focus_ring(pill, fn() { btn.focus_shown() }, r)
       if interactive {
@@ -234,7 +238,7 @@ pub fn liquid_button_node(
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
           .radius(view::Live::Is(r))
-          .ground(view::Live::By(fn() { liquid_press_ink(solid=pill.glass_solid() || ui::glass_solid()) }))
+          .ground(view::Live::By(fn() { liquid_press_ink(solid=pill.glass_solid() || ui::glass_solid(), dark=is_dark_in(ov)) }))
           .alpha(view::Live::By(fn() {
             if is_flat {
               0.0
@@ -255,7 +259,10 @@ pub fn liquid_button_node(
             let _ = c.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(label), look=words_at(label_sz))
-              .ink(view::Live::By(fn() { if prominent || eff_tint() != clear { white } else { colors().content } }))
+              .ink(view::Live::By(fn() {
+                let d = is_dark_in(w)
+                if prominent || eff_tint(d) != clear { white } else { colors_for(d).content }
+              }))
             })
           }
         }

@@ -303,7 +303,7 @@ pub fn liquid_slider_node(
             .ground(view::Live::By(fn() {
               match track_color {
                 Some(f) => f()
-                None => colors().track
+                None => colors_in(track).track
               }
             }))
             .ground_drawn(view::Live::By(fn() {
@@ -337,7 +337,7 @@ pub fn liquid_slider_node(
             .ground(view::Live::By(fn() {
               match fill_color {
                 Some(f) => f()
-                None => colors().accent
+                None => colors_in(fill).accent
               }
             }))
             .ground_drawn(view::Live::By(fn() {
@@ -365,7 +365,7 @@ pub fn liquid_slider_node(
                 .height(view::Live::Is(Some(dot_side)))
                 .radius(view::Live::Is(dot_side / 2.0))
                 .offset(view::Live::By(fn() { (w() * frac - dot_side / 2.0, (thumb_h_px - dot_side) / 2.0) }))
-                .ground(view::Live::By(fn() { if is_dark() { 0xFFFFFF55L } else { 0x00000038L } }))
+                .ground(view::Live::By(fn() { if is_dark_in(dot) { 0xFFFFFF55L } else { 0x00000038L } }))
               })
               i += 1
             }
@@ -406,10 +406,10 @@ pub fn liquid_slider_node(
               .height(view::Live::Is(Some(thumb_h_px)))
               .radius(view::Live::Is(thumb_h_px / 2.0))
               .ground(view::Live::By(fn() {
-                if has_label && is_dark() { 0x2C2C2EFFL } else { white }
+                if has_label && is_dark_in(solid) { 0x2C2C2EFFL } else { white }
               }))
               .edge(view::Live::By(fn() {
-                if is_dark() { (0.5, 0xFFFFFF18L) } else { (0.5, 0x00000014L) }
+                if is_dark_in(solid) { (0.5, 0xFFFFFF18L) } else { (0.5, 0x00000014L) }
               }))
               .alpha(view::Live::By(fn() { clamp(1.0 - clamp(lens(solid), 0.0, 1.0) * 1.8, 0.0, 1.0) }))
               .ground_drawn(view::Live::By(fn() { thumb_shape(solid) }))
@@ -457,7 +457,7 @@ pub fn liquid_slider_node(
                   let _ = lbl.box(fn(wt : view::View) -> Unit {
                     let _ = wt
                     .words(view::Live::By(fn() { lbl_fn(live_val()) }), look=words_at(ctrl_type_label, weight=weight_medium))
-                    .ink(view::Live::By(fn() { colors().content }))
+                    .ink(view::Live::By(fn() { colors_in(wt).content }))
                   })
                 })
               }
@@ -484,7 +484,7 @@ pub fn liquid_slider_node(
                   .lies_along(view::Live::Is(view::Lies::Middle))
                   .padding(view::Live::Is((8.0, 3.0, 8.0, 3.0)))
                   .radius(view::Live::Is(11.0))
-                  .ground(view::Live::By(fn() { colors().content }))
+                  .ground(view::Live::By(fn() { colors_in(bub).content }))
                   .alpha(view::Live::By(fn() { clamp(dd.pressed(bub), 0.0, 1.0) }))
                   .scale(view::Live::By(fn() { lerp(0.92, 1.0, clamp(dd.pressed(bub), 0.0, 1.0)) }), about=view::Pivot::At(0.5, 1.0))
                   .moved_by(
@@ -498,7 +498,7 @@ pub fn liquid_slider_node(
                   let _ = bub.box(fn(wt : view::View) -> Unit {
                     let _ = wt
                     .words(view::Live::By(fn() { fmt_fn(live_val()) }), look=words_at(ctrl_type_caption, weight=weight_medium))
-                    .ink(view::Live::By(fn() { if is_dark() { black } else { white } }))
+                    .ink(view::Live::By(fn() { if is_dark_in(wt) { black } else { white } }))
                   })
                 },
                 at_once=true,
@@ -513,7 +513,7 @@ pub fn liquid_slider_node(
             .height(view::Live::Is(Some(thumb_h_px + 6.0)))
             .radius(view::Live::Is(thumb_h_px / 2.0 + 3.0))
             .offset(view::Live::By(fn() { (slider_thumb_x_for(w(), eff_tw(), dd.progress(ring), has_label) - 3.0, -3.0) }))
-            .edge(view::Live::By(fn() { (2.0, colors().accent) }))
+            .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
           })
         })
       })

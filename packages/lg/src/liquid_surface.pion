@@ -57,7 +57,7 @@ pub fn liquid_scroll_edge_node(
               Some(f) => f()
               None => clear
             }
-            Some(liquid_scroll_edge_glass(bg=color))
+            Some(liquid_scroll_edge_glass(bg=color, dark=is_dark_in(fill)))
           } else {
             None
           }
@@ -92,18 +92,19 @@ pub fn liquid_progressive_blur_node(
 ) -> view::View {
   parent.box(loc=loc, fn(b : view::View) -> Unit {
     let _ = b.height(view::Live::Is(Some(height))).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
-    let glass = fn() -> paint::Glass {
-      let tint = alpha(colors().blur_tint, blur_band_tint)
-      paint::Glass::frosted(blur=blur_band_blur, tint=tint, solid=colors().blur_tint, contained=false, progressive=true)
+    let glass = fn(v : view::View) -> paint::Glass {
+      let c = colors_in(v)
+      let tint = alpha(c.blur_tint, blur_band_tint)
+      paint::Glass::frosted(blur=blur_band_blur, tint=tint, solid=c.blur_tint, contained=false, progressive=true)
     }
     let _ = b.box(fn(mask : view::View) -> Unit {
       let _ = mask.over(view::Live::Is(true)).fades(view::Live::Is((0.0, 0.0, 0.0, height)))
       let _ = mask.box(fn(layer : view::View) -> Unit {
-        let _ = layer.over(view::Live::Is(true)).glass(view::Live::By(fn() { Some(glass()) }))
+        let _ = layer.over(view::Live::Is(true)).glass(view::Live::By(fn() { Some(glass(layer)) }))
       })
     })
     let _ = b.box(fn(w : view::View) -> Unit {
-      let _ = w.words(view::Live::By(words), look=words_at(type_body)).ink(view::Live::By(fn() { colors().content }))
+      let _ = w.words(view::Live::By(words), look=words_at(type_body)).ink(view::Live::By(fn() { colors_in(w).content }))
     })
   })
 }
@@ -148,7 +149,7 @@ pub fn liquid_adaptive_surface_node(
     .radius(view::Live::Is(adaptive_radius))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    .shadow(view::Live::By(glass_control_shadow))
+    .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(c)) }))
     .shadow_outside(view::Live::Is(true))
     .glass(view::Live::By(fn() { Some(adaptive_glass(luminance(), size)) }))
     let _ = c.box(fn(w : view::View) -> Unit {
@@ -170,11 +171,11 @@ pub fn liquid_adaptive_surface_node(
 }
 
 /// The magnifier's glass (iOS 27 clear loupe over 1.5× zoomed text).
-fn magnifier_glass() -> paint::Glass {
+fn magnifier_glass(d : Bool) -> paint::Glass {
   paint::Glass::liquid(
     blur=0.0,
     tint=0xFFFFFF00L,
-    solid=colors().paper,
+    solid=colors_for(d).paper,
     saturation=1.0,
     rim=0.6,
     bezel=8.0,
@@ -271,7 +272,7 @@ fn loupe_render_lines(
     let _ = parent.box(loc=loc, fn(r : view::View) -> Unit {
       let _ = r.height(view::Live::Is(Some(row_h))).lies_along(view::Live::Is(view::Lies::Middle))
       let _ = r.box(fn(w : view::View) -> Unit {
-        let _ = w.words(view::Live::Is(line), look=look).ink(view::Live::By(fn() { colors().content }))
+        let _ = w.words(view::Live::Is(line), look=look).ink(view::Live::By(fn() { colors_in(w).content }))
       })
     })
   }
@@ -333,7 +334,7 @@ pub fn liquid_magnifier_node(
     let _ = m.box(fn(page : view::View) -> Unit {
       let _ = page
       .radius(view::Live::Is(page_radius))
-      .ground(view::Live::By(fn() { colors().paper }))
+      .ground(view::Live::By(fn() { colors_in(page).paper }))
       .padding(view::Live::Is((page_pad, page_pad, page_pad, page_pad)))
       let _ = page.box(fn(text_box : view::View) -> Unit {
         let _ = text_box.gesture(
@@ -357,7 +358,7 @@ pub fn liquid_magnifier_node(
             .width(view::Live::Is(Some(caret_w)))
             .height(view::Live::Is(Some(caret_h)))
             .radius(view::Live::Is(caret_w / 2.0))
-            .ground(view::Live::By(fn() { colors().accent }))
+            .ground(view::Live::By(fn() { colors_in(cursor).accent }))
             .offset(view::Live::By(fn() {
               let (row, _, cx, _) = pos.get()
               (cx - caret_w * 0.5, row.to_double() * line_h + (line_h - caret_h) * 0.5)
@@ -373,7 +374,7 @@ pub fn liquid_magnifier_node(
             .width(view::Live::Is(Some(lens_w)))
             .height(view::Live::Is(Some(lens_h)))
             .radius(view::Live::Is(lens_r))
-            .shadow(view::Live::By(glass_control_shadow))
+            .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(lens_wrap)) }))
             .shadow_outside(view::Live::Is(true))
             .offset(view::Live::By(fn() {
               let (row, _, cx, _) = pos.get()
@@ -412,7 +413,7 @@ pub fn liquid_magnifier_node(
               .points(view::Live::Is(false))
               .radius(view::Live::Is(lens_r))
               .clips(view::Live::Is(true))
-              .ground(view::Live::By(fn() { colors().paper | 0xFFL }))
+              .ground(view::Live::By(fn() { colors_in(zoom_clip).paper | 0xFFL }))
               let _ = zoom_clip.scrolls(view::Scroll::across(), fn(vp : view::View) -> Unit {
                 let _ = vp.over(view::Live::Is(true)).points(view::Live::Is(false))
                 let _ = vp.box(fn(zoom_stage : view::View) -> Unit {
@@ -433,7 +434,7 @@ pub fn liquid_magnifier_node(
                     .width(view::Live::Is(Some(3.5)))
                     .height(view::Live::Is(Some(30.0)))
                     .radius(view::Live::Is(1.75))
-                    .ground(view::Live::By(fn() { colors().accent }))
+                    .ground(view::Live::By(fn() { colors_in(zcaret).accent }))
                     .offset(view::Live::By(fn() {
                       let (row, _, _, cx15) = pos.get()
                       (cx15 - 1.75, row.to_double() * line_h_15 + 3.0)
@@ -447,7 +448,7 @@ pub fn liquid_magnifier_node(
               .over(view::Live::Is(true))
               .points(view::Live::Is(false))
               .radius(view::Live::Is(lens_r))
-              .glass(view::Live::By(fn() { Some(magnifier_glass()) }))
+              .glass(view::Live::By(fn() { Some(magnifier_glass(is_dark_in(glass_cap))) }))
             })
           })
         })

@@ -43,6 +43,7 @@ struct ContextSlot[T] {
 pub struct Context[T] {
   priv default_fn : () -> T
   priv same : (T, T) -> Bool
+  priv broadcast : Bool
   priv by_tree : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, ContextSlot[T]]]
 }
 
@@ -58,7 +59,9 @@ fn eval_live_ctx[T](v : view::Live[T]) -> T {
 ///
 /// Pass optional `same` to suppress downstream notifications when a re-provided
 /// `Live::Is` value or recomputed `Live::By` value equals the previous value.
-pub fn Context::new[T](default_fn : () -> T, same? : (T, T) -> Bool) -> Context[T] {
+/// Pass `broadcast=true` for subtree-wide theme/appearance contexts whose intentional
+/// fan-out across an entire subtree should not trip `signals::fanout_limit` audits.
+pub fn Context::new[T](default_fn : () -> T, same? : (T, T) -> Bool, broadcast~ : Bool = false) -> Context[T] {
   let cmp = match same {
     Some(f) => f
     None => fn(_a : T, _b : T) -> Bool { false }
@@ -66,6 +69,7 @@ pub fn Context::new[T](default_fn : () -> T, same? : (T, T) -> Bool) -> Context[
   Context::{
     default_fn,
     same: cmp,
+    broadcast,
     by_tree: mbt_compat::OrderedMap::new(),
   }
 }
@@ -107,6 +111,9 @@ pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live
     fn(_prev : Option[T]) -> T { eval_live_ctx(source.get()) },
     same=self.same,
   )
+  if self.broadcast {
+    memo.set_broadcast(true)
+  }
   slots.set(nid, ContextSlot::{ source, memo })
   let _ = v.owns(fn() {
     memo.dispose()
