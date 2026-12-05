@@ -464,6 +464,12 @@ fn popover_attach_pill_trigger_morph(
   let rest_glass = trig.rest_glass
   let trig_pill = trig.pill
   let trig_direction = trig.direction
+  if op.alive() {
+    let _ = op.laid_size_told()
+  }
+  if trig_pill.alive() {
+    let _ = trig_pill.laid_size_told()
+  }
   let live_pill_geom = fn() -> LivePillGeom {
     let (ax, ay, aw, ah) = if op.alive() {
       let (nx, ny, nw, nh) = op.placed_window_now()
@@ -481,11 +487,6 @@ fn popover_attach_pill_trigger_morph(
       if nw_raw > 0.0 && nh_raw > 0.0 {
         last_pill_bounds.v = (nx, ny, nw_raw, nh_raw)
         (nx, ny, nw_raw, nh_raw)
-      } else if nw_raw > 0.0 || nh_raw > 0.0 {
-        let ph = if nh_raw > 0.0 { nh_raw } else if trig_height > 0.0 { trig_height } else { ah }
-        let pw = if nw_raw > 0.0 { nw_raw } else if trig_height > 0.0 { trig_height } else { aw }
-        last_pill_bounds.v = (nx, ny, pw, ph)
-        (nx, ny, pw, ph)
       } else {
         last_pill_bounds.v
       }
@@ -555,6 +556,12 @@ fn popover_attach_pill_trigger_morph(
   let eval_trig = fn() -> (Double, Bool, LiquidMorphFrame) {
     let t = t_way.shown(trig_pill)
     let closing = is_closing.get()
+    if op.alive() {
+      let _ = op.laid_size_told()
+    }
+    if trig_pill.alive() {
+      let _ = trig_pill.laid_size_told()
+    }
     let (px_win, py_win, mw, mh) = shell_bounds()
     (t, closing, eval_frame(px_win, py_win, mw, mh, closing, t))
   }
@@ -841,6 +848,26 @@ fn popover_attach_pill_trigger_morph(
         )
       }
     } else {
+      match cancel_close_delay.v {
+        Some(c) => {
+          cancel_close_delay.v = None
+          c()
+        }
+        None => ()
+      }
+      match cancel_restore.v {
+        Some(c) => {
+          cancel_restore.v = None
+          c()
+        }
+        None => ()
+      }
+      layer_leave_end.v = 0.0
+      is_closing.set(false)
+      if trig.pill.alive() {
+        let (sp, _) = trig.fx.untracked()
+        trig.fx.set((sp, pill_layer))
+      }
       t_way.go_from(
         v,
         0.0,
@@ -849,24 +876,55 @@ fn popover_attach_pill_trigger_morph(
       )
     }
   })
-  let eff_offset = match side {
-    Bottom => -(ah0 + trig.pad)
-    Top => -(ah0 + trig.pad)
-    Left => -(aw0 + trig.pad)
-    Right => -(aw0 + trig.pad)
-  }
   let eff_along_offset = match along {
     End => trig.pad
     Start => -trig.pad
     Middle => 0.0
   }
+  let beside_offset_for = fn(aw : Double, ah : Double) -> Double {
+    match side {
+      Bottom => -(ah + trig.pad)
+      Top => -(ah + trig.pad)
+      Left => -(aw + trig.pad)
+      Right => -(aw + trig.pad)
+    }
+  }
+  let last_beside_offset = fref(beside_offset_for(aw0, ah0))
   let _ = v.beside(
     op.id(),
     side=side,
     along=along,
-    offset=eff_offset,
+    offset=last_beside_offset.v,
     along_offset=eff_along_offset,
     padding=ovl_float_pad,
+  )
+  v.reacts(
+    fn() {
+      if op.alive() {
+        op.laid_size_told()
+      } else {
+        None
+      }
+    },
+    fn(sz : Option[(Double, Double)]) -> Unit {
+      match sz {
+        Some((aw, ah)) if aw > 0.0 && ah > 0.0 => {
+          let next_offset = beside_offset_for(aw, ah)
+          if (next_offset - last_beside_offset.v).abs() > 0.001 {
+            last_beside_offset.v = next_offset
+            let _ = v.beside(
+              op.id(),
+              side=side,
+              along=along,
+              offset=next_offset,
+              along_offset=eff_along_offset,
+              padding=ovl_float_pad,
+            )
+          }
+        }
+        _ => ()
+      }
+    },
   )
   if width > 0.0 {
     let _ = v.width(view::Live::Is(Some(width)))
@@ -939,6 +997,7 @@ fn popover_attach_pill_trigger_morph(
     .moved_by(
       fn(_t : Double, _w : Double, _h : Double) -> (Double, Double) { (0.0, 0.0) },
       fn(_w : Double, _h : Double) -> Double {
+        let _ = is_closing.get()
         if superseded.get() {
           0.0
         } else if layer_leave_end.v > 0.0 {

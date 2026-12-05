@@ -133,11 +133,32 @@ struct OvlMorphHandoff {
   layer_live : BoolFnCell
 }
 
+fn OvlMorphHandoff::anchor_size_now(self : OvlMorphHandoff) -> (Double, Double) {
+  if self.trigger.alive() {
+    match self.trigger.laid_size_told() {
+      Some((pw, ph)) if pw > 0.0 && ph > 0.0 => {
+        self.live_anchor.v = (pw, ph)
+        return (pw, ph)
+      }
+      _ => ()
+    }
+    let (_, _, pw, ph) = self.trigger.placed_now()
+    if pw > 0.0 && ph > 0.0 {
+      self.live_anchor.v = (pw, ph)
+      return (pw, ph)
+    }
+  }
+  self.live_anchor.v
+}
+
 fn OvlMorphHandoff::is_bridging(self : OvlMorphHandoff, node : view::View) -> Bool {
   let p = self.p_way.shown(node)
-  let gap = ovl_morph_gap(self.side, self.live_anchor.v, p)
   let active = (self.layer_live.v)()
-  active && gap < ovl_morph_break_gap && ((self.open)() || p > ovl_morph_handoff_p)
+  if !active {
+    return false
+  }
+  let gap = ovl_morph_gap(self.side, self.anchor_size_now(), p)
+  gap < ovl_morph_break_gap && ((self.open)() || p > ovl_morph_handoff_p)
 }
 
 fn ovl_setup_trigger_handoff(
@@ -316,15 +337,11 @@ fn ovl_attach_liquid_morph(
   let (_, _, pw0, ph0) = handoff.trigger.placed_now()
   let init_anchor = if pw0 > 0.0 && ph0 > 0.0 { (pw0, ph0) } else { handoff.anchor_size }
   handoff.live_anchor.v = init_anchor
+  if handoff.trigger.alive() {
+    let _ = handoff.trigger.laid_size_told()
+  }
   let live_anchor_size = fn() -> (Double, Double) {
-    if handoff.trigger.alive() {
-      let (_, _, pw, ph) = handoff.trigger.placed_now()
-      if pw > 0.0 && ph > 0.0 {
-        handoff.live_anchor.v = (pw, ph)
-        return (pw, ph)
-      }
-    }
-    handoff.live_anchor.v
+    handoff.anchor_size_now()
   }
   let morph_layer = ovl_next_morph_layer()
   let has_face = match handoff.trigger_face { Some(_) => true; None => false }
