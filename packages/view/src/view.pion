@@ -407,6 +407,8 @@ pub struct Tree {
   mut measuring_origin_known : Bool
   sources : Bool
   // INVAR-EXT: per-node combobox-scope revision & removable key delegate map (zero cost when unused)
+  priv mut combobox_scope_lenders : Int
+  priv mut combobox_scope_reparented : Bool
   priv combobox_scope_revs : mbt_compat::OrderedMap[Int, signals::Signal[Int]]
   priv key_delegates : mbt_compat::OrderedMap[Int, (Int, Option[(Key) -> Bool], Array[(Int, (Key) -> Bool)])]
   priv mut next_key_delegate : Int
@@ -828,6 +830,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     measuring_origin_x: 0.0,
     measuring_origin_known: false,
     sources: sources,
+    combobox_scope_lenders: 0,
+    combobox_scope_reparented: false,
     combobox_scope_revs: mbt_compat::ordered_map_new(),
     key_delegates: mbt_compat::ordered_map_new(),
     next_key_delegate: 0,
@@ -2132,6 +2136,8 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.parked_slots.clear()
   self.context_origins.clear()
   self.parent_revs.clear()
+  self.combobox_scope_lenders = 0
+  self.combobox_scope_reparented = false
   self.combobox_scope_revs.clear()
   self.key_delegates.clear()
   self.focus_within_chain.clear()
@@ -10796,7 +10802,11 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   self.tree.parked_slots.set(v.at, self.at)
   self.tree.bump_slot_order_rev(self.at)
   self.tree.bump_parent_rev(v.at, v.gen)
-  self.tree.combobox_scope_bump(v.at)
+  if self.tree.combobox_scope_lenders > 0 {
+    self.tree.combobox_scope_bump(v.at)
+  } else {
+    self.tree.combobox_scope_reparented = true
+  }
   self.tree.marked_up(self.at, true, true, false, false, true)
   self.tree.order_marked_in(self.at)
   self.tree.said_marked(self.at, holds=true)
@@ -11277,7 +11287,11 @@ fn View::take_in(self : View, v : View) -> Unit {
   }
   self.tree.bump_slot_order_rev(self.at)
   self.tree.finish_take_in_context_origins(cyclic_origins, v.at, v.gen)
-  self.tree.combobox_scope_bump(v.at)
+  if self.tree.combobox_scope_lenders > 0 {
+    self.tree.combobox_scope_bump(v.at)
+  } else {
+    self.tree.combobox_scope_reparented = true
+  }
   if m.inputs_in != 0 {
     self.tree.inputs_count(self.at, m.inputs_in)
   }

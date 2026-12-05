@@ -293,6 +293,31 @@ fn Tree::combobox_scope_bump(self : Tree, at : Int) -> Unit {
   }
 }
 
+fn Tree::combobox_scope_bump_subtree(self : Tree, root : Int) -> Unit {
+  if self.combobox_scope_revs.is_empty() {
+    return
+  }
+  let nlen = self.nodes.length()
+  let stack : Array[Int] = [root]
+  while !stack.is_empty() {
+    let at = match stack.pop() {
+      Some(v) => v
+      Option::None => break
+    }
+    if at < 0 || at >= nlen {
+      continue
+    }
+    let n = self.nodes[at]
+    if !n.live {
+      continue
+    }
+    self.combobox_scope_bump(at)
+    for child in n.kids_raw {
+      stack.push(child)
+    }
+  }
+}
+
 /// Lend `cb` to descendants of `self` so enclosed editable `TextField`s reactively adopt combobox virtual focus
 /// (including fields mounted and focused before `lends_combobox_scope` is called) without waking unrelated subtrees.
 /// Returns a disposer that removes `cb` and cancels `self`'s teardown hook (zero leaked `owns` entries).
@@ -311,8 +336,13 @@ pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit
     lenders[found] = (self, cb)
   } else {
     lenders.push((self, cb))
+    self.tree.combobox_scope_lenders = self.tree.combobox_scope_lenders + 1
   }
-  self.tree.combobox_scope_bump(self.at)
+  if self.tree.combobox_scope_reparented {
+    self.tree.combobox_scope_bump_subtree(self.at)
+  } else {
+    self.tree.combobox_scope_bump(self.at)
+  }
   let removed = mbt_compat::ref_new(false)
   let cancel_own : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
   let remove = fn() -> Unit {
@@ -330,6 +360,9 @@ pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit
           ls[i] = ls[last]
         }
         ls.pop() |> ignore
+        if self.tree.combobox_scope_lenders > 0 {
+          self.tree.combobox_scope_lenders = self.tree.combobox_scope_lenders - 1
+        }
         self.tree.combobox_scope_bump(self.at)
         break
       }
