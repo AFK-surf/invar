@@ -1,8 +1,8 @@
 // Offscreen PNG snapshot (picture / picture_tree / picture_bytes) and H.264 MP4 recording (film / film_tree)
 // driven by ui::Tester::tree and rendered via Apple Metal or Linux EGL/GLES3 (packages/host).
-// Note: offscreen rendering renders the pure GPU scene only and does not mount OS `NativeView::site` views
-// (`WKWebView` / `WebKitGTK` / `WebView2`); pages with embedded WebViews or OS video layers require real-window
-// recording.
+// Note: offscreen rendering renders the pure GPU scene only and does not mount OS `NativeView` (`site` / `page` /
+// `video`, e.g. `WKWebView` / `WebKitGTK` / `WebView2`); pages with embedded WebViews or OS video layers require
+// real-window recording.
 // Ported from libs/ui/src/film/{picture.pion,film.pion,scene.pion}.
 
 import "host"

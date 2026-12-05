@@ -1,8 +1,8 @@
 // Shared portable GLSL -> HLSL fixture for win_render_test.cpp V19-Custom-Shader-PingPong.
 // V19_PORTABLE_HLSL_1 and V19_PORTABLE_HLSL_2 are the exact byte-for-byte output of
-// `ui::ShaderSource::portable(V19_PORTABLE_GLSL_{1,2}).hlsl()`, enforced in CI by
-// `packages/film/src/film_test.pion` (which reads this file directly from disk and also
-// compiles/renders both passes on Metal/GLES3) and `packages/ui/src/shader_test.pion`.
+// `ui::ShaderSource::portable(V19_PORTABLE_GLSL_{1,2}).hlsl()`, locked directly against
+// this file on disk by `packages/film/src/film_test.pion` (which also compiles and renders
+// both passes on Metal/GLES3; `packages/ui/src/shader_test.pion` carries a GPU-free copy).
 #ifndef INVAR_WIN_V19_PORTABLE_HLSL_H
 #define INVAR_WIN_V19_PORTABLE_HLSL_H
 

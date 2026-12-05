@@ -2585,39 +2585,66 @@ test "film_layer_read_rgba_and_encode_png_real_gpu" {
   t.dispose()
 }
 
-fn extract_c_string_block(text : String, name : String) -> String {
+fn try_extract_c_string_block(text : String, name : String) -> Result[String, String] {
   let begin_mark = "// BEGIN " + name
   let end_mark = "// END " + name
   let sb = StringBuilder::new()
-  let mut in_block = false
-  let mut found = false
+  let mut state = 0 // 0=before, 1=in_block, 2=expect_semi, 3=done
   let lines = text.split("\n")
   for raw_line in lines {
     let line = if raw_line.ends_with("\r") { raw_line.slice(0, raw_line.length() - 1) } else { raw_line }
-    if line == begin_mark {
-      in_block = true
-      found = true
+    if state == 0 {
+      if line == begin_mark {
+        state = 1
+      }
       continue
     }
-    if line == end_mark {
-      in_block = false
+    if state == 1 {
+      if line == end_mark {
+        state = 2
+        continue
+      }
+      let trimmed = line.trim()
+      if trimmed == "" {
+        continue
+      }
+      if !(trimmed.starts_with("\"") && trimmed.ends_with("\"") && trimmed.length() >= 2) {
+        return Err("non-literal or trailing-comment line inside " + name + ": " + trimmed)
+      }
+      let inner = trimmed.slice(1, trimmed.length() - 1)
+      let (body, add_nl) = if inner.ends_with("\\n") {
+        (inner.slice(0, inner.length() - 2), true)
+      } else {
+        (inner, false)
+      }
+      if body.contains("\\") || body.contains("\"") {
+        return Err("unsupported escape or embedded quote inside " + name + ": " + trimmed)
+      }
+      sb.write_string(body)
+      if add_nl {
+        sb.write_string("\n")
+      }
+      continue
+    }
+    if state == 2 {
+      if line.trim() != ";" {
+        return Err("expected ';' immediately after " + end_mark + ", got: " + line.trim())
+      }
+      state = 3
       break
     }
-    if in_block {
-      let trimmed = line.trim()
-      if trimmed.starts_with("\"") && trimmed.ends_with("\"") && trimmed.length() >= 2 {
-        let inner = trimmed.slice(1, trimmed.length() - 1)
-        if inner.ends_with("\\n") {
-          sb.write_string(inner.slice(0, inner.length() - 2))
-          sb.write_string("\n")
-        } else {
-          sb.write_string(inner)
-        }
-      }
-    }
   }
-  film_check(found && !in_block, "win_v19_portable_hlsl.h missing complete block \{name}")
-  sb.to_string()
+  if state != 3 {
+    return Err("incomplete block " + name + " (state=\{state})")
+  }
+  Ok(sb.to_string())
+}
+
+fn extract_c_string_block(text : String, name : String) -> String {
+  match try_extract_c_string_block(text, name) {
+    Ok(s) => s
+    Err(e) => abort("win_v19_portable_hlsl.h parse error: " + e)
+  }
 }
 
 fn bytes_to_ascii_string(b : Bytes) -> String {
@@ -2629,6 +2656,20 @@ fn bytes_to_ascii_string(b : Bytes) -> String {
 }
 
 test "film_v19_portable_shader_matches_win_header_and_renders_on_gpu" {
+  // 0. Fail-closed parser self-checks: trailing comment, unsupported escape, or extra literal before ';' must fail.
+  film_check(
+    try_extract_c_string_block("// BEGIN X\n    \"ok\\n\" // hidden\n// END X\n;\n", "X") is Err(_),
+    "trailing comment inside block must be rejected",
+  )
+  film_check(
+    try_extract_c_string_block("// BEGIN X\n    \"a\\tb\\n\"\n// END X\n;\n", "X") is Err(_),
+    "unsupported backslash escape inside block must be rejected",
+  )
+  film_check(
+    try_extract_c_string_block("// BEGIN X\n    \"ok\\n\"\n// END X\n    \"sneaky\\n\"\n;\n", "X") is Err(_),
+    "extra C string between END and ';' must be rejected",
+  )
+
   // 1. Read packages/host/tests/win_v19_portable_hlsl.h directly from disk so translator drift is impossible.
   let raw_bytes = match read_file_bytes("packages/host/tests/win_v19_portable_hlsl.h") {
     Some(b) => b
