@@ -1121,6 +1121,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     tilt_on_outside(id, state)
     return
   }
+  if kind == outside_gpu_reset {
+    gpu_surface_reset()
+    return
+  }
   // (a window beside the first closed: let go of between frames, the first window's state in place)
   if kind == outside_window {
     window_closed_heard(id)

@@ -675,3 +675,70 @@ test('slotTex downscales oversized layer texture (tid > LAYER_TEX) asynchronousl
   b.popupRafs.shift()();
   assert.equal(b.secondary.texUploads.length, 1);
 });
+
+test('secondary window glass does not cache empty backdrop while oversized layer slotTex is still pending', async () => {
+  const LAYER_TEX = 12582912;
+  let layerTid = 0;
+  let hostRef = null;
+  const drawLayerUnderGlass = () => {
+    if (!layerTid || !hostRef) return;
+    const buf = new Float64Array(2 * 60);
+    // Instance 0: oversized offscreen layer drawn as image quad
+    buf[0] = 0; buf[1] = 0; buf[2] = 140; buf[3] = 100;
+    buf[5] = 4;
+    buf[8] = 1; buf[9] = 1; buf[10] = 1; buf[11] = 1;
+    buf[12] = 0; buf[13] = 0; buf[14] = 1; buf[15] = 1;
+    buf[16] = 0; buf[17] = 0; buf[18] = 200; buf[19] = 200;
+    buf[20] = layerTid;
+    // Instance 1: frosted glass directly over the layer
+    const g = 60;
+    buf[g + 0] = 20; buf[g + 1] = 20; buf[g + 2] = 64; buf[g + 3] = 64;
+    buf[g + 5] = 5; buf[g + 6] = 1; buf[g + 7] = 4;
+    buf[g + 8] = 1; buf[g + 9] = 1; buf[g + 10] = 1; buf[g + 11] = 0;
+    buf[g + 15] = 1;
+    buf[g + 16] = 0; buf[g + 17] = 0; buf[g + 18] = 200; buf[g + 19] = 200;
+    buf[g + 20] = -1;
+    hostRef.renderDirty(0, 0, -1, -1);
+    hostRef.present(buf, 2, 0, 0, 0);
+  };
+  const b = makeBrowser({
+    maxTex: 64,
+    layerFill: [255, 0, 0, 255],
+    secondaryGlOpts: { maxTex: 4 },
+    onFrame: drawLayerUnderGlass,
+  });
+  hostRef = b.host;
+  await tick();
+
+  assert.equal(b.host.layerRender(1, 8, 4, 1, new Float64Array(0), 0), 1);
+  layerTid = LAYER_TEX + 1;
+  const wid = b.host.windows(1, 0, JSON.stringify({ w: 200, h: 200 }));
+  assert.equal(wid, 1);
+
+  // Track blur blits on the secondary GL context
+  let secBlits = 0;
+  const origBlit = b.secondary.gl.blitFramebuffer;
+  b.secondary.gl.blitFramebuffer = (...args) => { secBlits++; return origBlit(...args); };
+
+  // Frame 1: layer upload is pending -> glass must capture now (not cache empty backdrop)
+  b.host.requestFrame();
+  b.popupRafs.shift()();
+  assert.equal(b.secondary.texUploads.length, 0);
+  assert.ok(secBlits > 0, 'initial frame captures glass');
+
+  // Async upload finishes and schedules redraw
+  await tick();
+  assert.equal(b.secondary.texUploads.length, 1);
+  assert.ok(b.popupRafs.length > 0, 'async upload scheduled secondary redraw');
+
+  // Frame 2 (first frame after upload completes): glass MUST re-capture the now-ready layer (not reuse empty cache!)
+  secBlits = 0;
+  b.popupRafs.shift()();
+  assert.ok(secBlits > 0, 'first frame after async slotTex completion must re-capture glass with ready layer');
+
+  // Frame 3 (static after ready): glass hits blur cache (0 capture blits)
+  secBlits = 0;
+  b.host.requestFrame();
+  b.popupRafs.shift()();
+  assert.equal(secBlits, 0, 'subsequent static frame hits secondary glass blur cache');
+});

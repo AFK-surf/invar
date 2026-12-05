@@ -433,6 +433,7 @@
   const OUTSIDE_KEY_UP = 19; // Hardware/logical key release, id = key code, state = modifiers.
   const OUTSIDE_MIC = 20; // Live microphone state or amplitude update, id = state, state = seq.
   const OUTSIDE_TILT = 21; // Device orientation / tilt state or angle update, id = state, state = seq.
+  const OUTSIDE_GPU_RESET = 22; // Offscreen GPU surfaces/contexts reset (e.g. WebGL contextRestored).
   let outside = null, awaiting = 0, why = '';
   const told = new Set();
   H.setOutside = (f) => { outside = f; return true; };
@@ -4774,12 +4775,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const tid = f32[i * INST + 20] | 0;
     if (tid > LAYER_TEX) {
       const L = layers.get(tid - LAYER_TEX);
-      return !L || !L.tex;
+      if (!L || !L.tex) return true;
+      if (winActive !== 0) {
+        const s = wins[winActive];
+        const e = s && s.texs.get(tid);
+        if (!e || !e.tex || e.pending) return true;
+      }
+      return false;
     }
     if (tid > STREAM_TEX) return true;
     if (tid > 0 && Math.round(f32[i * INST + 5]) !== 9) {
       const im = images.get(tid);
       if (!im || !im.tex) return true;
+      if (winActive !== 0) {
+        const s = wins[winActive];
+        const e = s && s.texs.get(tid);
+        if (!e || !e.tex || e.pending) return true;
+      }
     }
     return false;
   }
@@ -7076,6 +7088,7 @@ void main() {
       const im = h ? null : texSourceOf(tid);
       const tex = !im || !im.tex ? null : winActive === 0 ? im.tex : slotTex(wins[winActive], tid, im);
       if (!h && tid > STREAM_TEX && !tex) {
+        if (tid > LAYER_TEX) drewMissing = true;
         unswapDonor();
         start = end;
         continue;
@@ -10348,6 +10361,7 @@ void main() {
     }
     contextLoser = null;
     contextAnew = true;
+    if (outside) outside(OUTSIDE_GPU_RESET, 0, 0);
     H.requestFrame();
   };
   // (@hostapi.drive: 10 the context lost as a browser loses it, and given back; 11 whether it has been)
@@ -11237,6 +11251,13 @@ void main() {
           }
           myEntry.tex = t;
           myEntry.pending = false;
+          s.cvOk = false;
+          if (s.glassSlots) {
+            const target = Math.fround(tid);
+            for (let i = 0; i < GLASS_SLOTS; i++) {
+              if (slotUsesTid(s.glassSlots[i], target)) s.glassSlots[i].valid = false;
+            }
+          }
           H.requestFrame();
         } catch (err) {
           if (s.texs.get(tid) === myEntry) s.texs.delete(tid);

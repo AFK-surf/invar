@@ -959,8 +959,10 @@ int main(void) {
         rect_at(g2, 220, 20, 80, 80, 5, 1, 1, 1, -2.0);
         g2[6] = 1.0; g2[7] = 4.0; g2[11] = 0.2; g2[15] = 1.0;
         glass_forget(); shown_ok = 0; canvas_ok = 0;
+        int bc_cold = blurs_made;
         mb_host_render_dirty(0, 0, 400, 200);
         mb_render_present(a, 3, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc_cold == 2);
         int bc0 = blurs_made;
         mb_host_render_dirty(0, 0, 400, 200);
         mb_render_present(a, 3, 1, 1, 1); present_drain();

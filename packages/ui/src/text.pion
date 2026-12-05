@@ -243,10 +243,6 @@ fn text_arrive() -> Unit {
     // (and the frame drawn whole: its glyphs drawn again where they were, the same numbers, other pixels: hostcall.pion
     // `presented`)
     presented.forget()
-    // (offscreen GPU surfaces such as GpuCanvas targets may have been cleared across a GPU context reset)
-    if !first {
-      gpu_surface_reset()
-    }
     // (and on the first frame too where something was shaped or measured before it, as a run's tree is brought before
     // its first frame (set_view_app: a column's width measured as it is made): shaped while the generation was not yet
     // read, its glyphs' keys those of a host that may since have forgotten them (a web page's scale or a face changed

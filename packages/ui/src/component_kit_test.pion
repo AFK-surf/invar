@@ -220,17 +220,23 @@ test "ui: GpuCanvas auto-recovers on GPU context reset and pure DPR change witho
   ck_assert(canvas.draw(pass, 391.0, 844.0, uniforms=[391.0, 844.0]), "initial draw succeeds")
   ck_assert(runs.v == 1 && last_pw.v == 782 && last_ph.v == 1688, "initial 2x draw must be 782x1688")
 
-  // 1. Simulated WebGL contextRestored (atlas_generation advances at identical size & scale)
+  // 1. Ordinary font/atlas generation bump must NOT re-run static GpuCanvas
   t.fake.generation = t.fake.generation + 1
   t.draw()
-  ck_assert(runs.v == 2 && last_pw.v == 782 && last_ph.v == 1688, "GPU context reset must re-run static GpuCanvas at same size, runs=\{runs.v}")
+  ck_assert(runs.v == 1 && last_pw.v == 782 && last_ph.v == 1688, "font/atlas generation change alone must not re-run static GpuCanvas, runs=\{runs.v}")
 
-  // 2. Pure DPR change (2.0 -> 3.0) at identical 391x844 logical size
+  // 2. Real GPU context reset (outside_gpu_reset = 22, e.g. WebGL contextRestored) must re-run static GpuCanvas once
+  on_outside(outside_gpu_reset, 0, 0)
+  t.draw()
+  ck_assert(runs.v == 2 && last_pw.v == 782 && last_ph.v == 1688, "GPU context reset must re-run static GpuCanvas once at same size, runs=\{runs.v}")
+
+  // 3. Pure DPR change (2.0 -> 3.0) with accompanying atlas generation bump at identical 391x844 logical size must rebuild exactly once
   let sr_before = scale_reads.v
   t.fake.scale = 3.0
+  t.fake.generation = t.fake.generation + 1
   t.draw()
   ck_assert(scale_reads.v == sr_before + 1, "View::pixel_scale must be reactive on pure DPR change")
-  ck_assert(runs.v == 3 && last_pw.v == 1173 && last_ph.v == 2532, "pure DPR 2->3 must rebuild GpuCanvas to 1173x2532, got \{last_pw.v}x\{last_ph.v} runs=\{runs.v}")
+  ck_assert(runs.v == 3 && last_pw.v == 1173 && last_ph.v == 2532, "pure DPR 2->3 must rebuild GpuCanvas exactly once to 1173x2532, got \{last_pw.v}x\{last_ph.v} runs=\{runs.v}")
   let target = ck_some(canvas.target(), "target missing after DPR change")
   ck_assert(target.width() == 1173 && target.height() == 2532, "ShaderTarget dimensions must match 1173x2532")
 

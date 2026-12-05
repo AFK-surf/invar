@@ -459,7 +459,10 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     const g2 = inst(220, 20, 80, 80, 5, -2);
     g2[6] = 1; g2[7] = 4; g2[8] = g2[9] = g2[10] = 1; g2[11] = 0.2; g2[15] = 1;
     f.buf.set(img, 0); f.buf.set(g1, INST); f.buf.set(g2, 2 * INST);
+    h6.gl.reset();
+    h6.gl.recording(true);
     presentDamaged(h6.H, f);
+    assert.equal(captureBlits(h6.gl, W * 2, Hh * 2), 2, 'cold frame blurs both visible glass slots (2 blurs)');
     h6.gl.reset();
     h6.gl.recording(true);
     presentDamaged(h6.H, f);
