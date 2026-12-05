@@ -139,3 +139,90 @@ fn fade_end_with_flip(went : Double, flips : Bool, flip_way : Option[flex::FlipW
   }
   end
 }
+
+///|
+/// Where each key is among `ks`.
+fn list_rank_of(ks : Array[Int]) -> collections::OrderedMap[Int, Int] {
+  let m : collections::OrderedMap[Int, Int] = collections::ordered_map_new_cap(ks.length())
+  for i, k in ks {
+    m.set(k, i)
+  }
+  m
+}
+
+///|
+/// Which of the rows that showed (top to bottom) lie on a longest run of them still in the order they showed in:
+/// `ranks[i]` is where the `i`th is among the keys now (none: gone). A row on no such run moved past its neighbours
+/// (taken to the end, put elsewhere) and is no ground to hold what shows by; one on any of them is. O(V) where every
+/// survivor kept its order, else O(V²) over the few that show (a run ending at each, one starting at each).
+fn list_in_stable_order(ranks : Array[Option[Int]]) -> Array[Bool] {
+  let n = ranks.length()
+  let on = Array::make(n, false)
+  let at : Array[Int] = []
+  let v : Array[Int] = []
+  for i, r in ranks {
+    if r is Some(x) {
+      at.push(i)
+      v.push(x)
+    }
+  }
+  let m = v.length()
+  let mut rising = true
+  for j in 1..<m {
+    if v[j] <= v[j - 1] {
+      rising = false
+      break
+    }
+  }
+  if rising {
+    for i in at {
+      on[i] = true
+    }
+    return on
+  }
+  let ending = Array::make(m, 1)
+  for j in 0..<m {
+    for i in 0..<j {
+      if v[i] < v[j] && ending[i] + 1 > ending[j] {
+        ending[j] = ending[i] + 1
+      }
+    }
+  }
+  let starting = Array::make(m, 1)
+  let mut j = m - 1
+  while j >= 0 {
+    for i in (j + 1)..<m {
+      if v[j] < v[i] && starting[i] + 1 > starting[j] {
+        starting[j] = starting[i] + 1
+      }
+    }
+    j = j - 1
+  }
+  let mut best = 0
+  for e in ending {
+    if e > best {
+      best = e
+    }
+  }
+  for i in 0..<m {
+    if ending[i] + starting[i] - 1 == best {
+      on[at[i]] = true
+    }
+  }
+  on
+}
+
+///|
+/// The row to hold what shows by as the keys change: of the rows that showed (top to bottom, `ranks` where each is
+/// among the keys now, none where gone), the first that lies on a longest run of them still in their order
+/// (list_in_stable_order). One taken to the end of the list is never it: its neighbours, left in their order where
+/// they were, hold what shows. None where all of them are gone.
+fn list_anchor_stable(ranks : Array[Option[Int]]) -> Option[Int] {
+  let on = list_in_stable_order(ranks)
+  for i, b in on {
+    if b {
+      return Some(i)
+    }
+  }
+  Option::None
+}
