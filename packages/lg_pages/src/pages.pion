@@ -442,10 +442,10 @@ fn studio_bar(parent : view::View, dialog_open : signals::Signal[Bool]) -> Unit 
       })
       studio_bar_pill(
         right,
-        fn() { if lg::is_dark_in(right) { "Switch to Light" } else { "Switch to Dark" } },
+        fn() { if lg::is_dark() { "Switch to Light" } else { "Switch to Dark" } },
         fn() { lg::set_dark(Some(!lg::is_dark())) },
         fn(b) {
-          b.pick(fn() { lg::is_dark_in(b) }, fn(ic, d) {
+          b.pick(fn() { lg::is_dark() }, fn(ic, d) {
             if d {
               icon_moon(ic, 14.0, fn() { lg::colors_in(ic).content })
             } else {
@@ -454,7 +454,7 @@ fn studio_bar(parent : view::View, dialog_open : signals::Signal[Bool]) -> Unit 
           }, at_once=true)
           let _ = b.box(fn(w) {
             let _ = w
-            .words(view::Live::By(fn() { if lg::is_dark_in(w) { "Dark" } else { "Light" } }), look=lg::words_at(12.0, weight=500))
+            .words(view::Live::By(fn() { if lg::is_dark() { "Dark" } else { "Light" } }), look=lg::words_at(12.0, weight=500))
             .ink(view::Live::By(fn() { lg::colors_in(w).content }))
           })
         },
@@ -801,7 +801,7 @@ fn optics_inspector(
       let _ = toggles.row(view::Live::Is(true)).wraps(view::Live::Is(Some(8.0))).gap(view::Live::Is(20.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).padding(view::Live::Is((0.0, 2.0, 0.0, 2.0)))
       let _ = toggles.box(fn(t1) {
         let _ = t1.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-        let _ = lg::liquid_toggle_node(t1, fn() { lg::is_dark_in(t1) }, fn(v) { lg::set_dark(Some(v)) }, fn() { "Dark" })
+        let _ = lg::liquid_toggle_node(t1, fn() { lg::is_dark() }, fn(v) { lg::set_dark(Some(v)) }, fn() { "Dark" })
         let _ = t1.box(fn(lbl) {
           let _ = lbl.words(view::Live::Is("Dark"), look=lg::words_at(12.5, weight=500)).ink(view::Live::By(fn() { lg::colors_in(lbl).content }))
         })
@@ -1225,15 +1225,15 @@ fn deck_scene(
                 let _ = rr.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between))
                 let _ = lg::liquid_control_item_node(
                   rr,
-                  fn() { lg::is_dark_in(rr) },
+                  fn() { lg::is_dark() },
                   fn(v) {
                     lg::set_dark(Some(v))
                     last_action.set(if v { "Dark Studio" } else { "Light Studio" })
                   },
                   fn() { "Dark Studio" },
                   icon=fn(box, _ink) {
-                    let deck_ink = fn() { if lg::is_dark_in(box) { lg::white } else { 0x1C2430D9L } }
-                    box.pick(fn() { lg::is_dark_in(box) }, fn(inner, d) {
+                    let deck_ink = fn() { if lg::is_dark() || lg::is_dark_in(box) { lg::white } else { 0x1C2430D9L } }
+                    box.pick(fn() { lg::is_dark() }, fn(inner, d) {
                       if d {
                         icon_moon(inner, 26.0, deck_ink)
                       } else {

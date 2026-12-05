@@ -1084,12 +1084,12 @@ fn lib_navigation_section(
                 let _ = rr.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between))
                 let _ = lg::liquid_control_item_node(
                   rr,
-                  fn() { lg::is_dark_in(rr) },
+                  fn() { lg::is_dark() },
                   fn(v) { lg::set_dark(Some(v)) },
                   fn() { "Deck Theme" },
                   icon=fn(box, _ink) {
-                    let ink = fn() { if lg::is_dark_in(box) { lg::white } else { 0x1C2430D9L } }
-                    box.pick(fn() { lg::is_dark_in(box) }, fn(inner, d) {
+                    let ink = fn() { if lg::is_dark() || lg::is_dark_in(box) { lg::white } else { 0x1C2430D9L } }
+                    box.pick(fn() { lg::is_dark() }, fn(inner, d) {
                       if d { icon_moon(inner, 24.0, ink) } else { icon_sun(inner, 24.0, ink) }
                     }, at_once=true)
                   },

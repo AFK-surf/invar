@@ -490,6 +490,36 @@ test "lg_pages_respects_tree_scoped_dark_ctx_without_mutating_global" {
     }
     None => debug_assert(false, "Optical Parameters must exist")
   }
+  // Global theme switches inside a dark-scoped subtree must still read & toggle global lg::is_dark() consistently.
+  let switch_check = fn(id : view::NodeId) -> Option[view::Check] {
+    match ui::view_tree() {
+      Some(tr) =>
+        match tr.said_of(id) {
+          Some(s) => s.check
+          None => None
+        }
+      None => None
+    }
+  }
+  match t.drawn_by_name("Dark", role=view::Role::Switch) {
+    Some(sw) => {
+      debug_assert(switch_check(sw.id) == Some(view::Check::Off), "Dark switch must reflect global lg::is_dark() == false inside dark-scoped subtree")
+      t.tap(sw.x + sw.w / 2.0, sw.y + sw.h / 2.0)
+      t.run_shown(settled)
+      debug_assert(lg::is_dark(), "first tap on Dark switch must toggle global lg::is_dark() to true")
+      match t.drawn_by_name("Dark", role=view::Role::Switch) {
+        Some(sw2) => {
+          debug_assert(switch_check(sw2.id) == Some(view::Check::On), "Dark switch check state must match global true")
+          t.tap(sw2.x + sw2.w / 2.0, sw2.y + sw2.h / 2.0)
+          t.run_shown(settled)
+          debug_assert(!lg::is_dark(), "second tap on Dark switch must toggle global lg::is_dark() back to false")
+          debug_assert(switch_check(sw2.id) == Some(view::Check::Off), "Dark switch check state must return to Off")
+        }
+        None => debug_assert(false, "Dark switch must remain visible after first tap")
+      }
+    }
+    None => debug_assert(false, "Dark switch must exist in Optical Parameters")
+  }
   // Flip scoped dark_by back to Light without touching global lg::set_dark().
   dark_override.set(Some(false))
   t.run_shown(settled)
@@ -503,4 +533,5 @@ test "lg_pages_respects_tree_scoped_dark_ctx_without_mutating_global" {
     None => debug_assert(false, "Optical Parameters must exist after flip")
   }
   t.dispose()
+  lg::set_dark(None)
 }
