@@ -120,3 +120,88 @@ pub fn Tester::set_window_zoomed_of(self : Tester, wid : Int, on : Bool) -> Unit
     self.fake.wants = true
   }
 }
+
+///|
+/// The host says window `wid` of the run (0 the first, or one open beside it) is shown or not and in front or not (a
+/// window minimized, another made the key window: @ui.window_visible_of, window_focused_of), as a desktop's host tells
+/// it, the app's state as a whole told with it (any window shown, any in front; app_visible, app_focused). One window
+/// in front at a time: the one said so takes it from the others. A window none was said of stands as the app does.
+pub fn Tester::set_window_state(self : Tester, wid : Int, visible : Bool, focused : Bool) -> Unit {
+  guard wid >= 0 else { return }
+  if visible && focused {
+    let ids = collections::arr_map(collections::ordered_map_iter_lazy(self.fake.window_states).collect(), fn(e) { e.0 })
+    for k in ids {
+      match self.fake.window_states.get(k) {
+        Some(b) if k != wid => self.fake.window_states.set(k, b & 1)
+        _ => ()
+      }
+    }
+  }
+  self.fake.window_states.set(wid, (if visible { 1 } else { 0 }) | (if visible && focused { 2 } else { 0 }))
+  self.fake.window_state_owed = true
+  self.window_states_tell()
+  self.draw()
+}
+
+///|
+/// What was said of the windows of the run since it was last told (set_window_state, the app's window_hide,
+/// window_set_visible), told the app as a desktop's host tells it: the app's state, any window shown, any in front (one
+/// none was said of as the app stood), told again even where that is the same, each window's own read anew.
+fn Tester::window_states_tell(self : Tester) -> Unit {
+  guard self.fake.window_state_owed else { return }
+  self.fake.window_state_owed = false
+  let mut shown = false
+  let mut front = false
+  let ids = [0]
+  for w in windows_open_here() {
+    ids.push(w.0)
+  }
+  for k in ids {
+    let b = match self.fake.window_states.get(k) {
+      Some(b) => b
+      Option::None => if k == 0 { app_state.v & 3 } else { app_state.v & 1 }
+    }
+    shown = shown || (b & 1) != 0
+    front = front || (b & 2) != 0
+  }
+  on_app_state((if shown { 1 } else { 0 }) | (if front { 2 } else { 0 }) | (app_state.v & 4))
+}
+
+///|
+/// The person closes the first window of the run (its close button, ⌘W): the app's hook asked first
+/// (@hostapi.set_window_close: false keeps it, the app hiding it or not as it says). Let close, as a desktop's host has
+/// it where the app is no bundle of its own: hidden while a window beside it is open (the run going on, the windows
+/// beside it as they are), else the run ends ("run_end" kept). Whether the hook let it close; then a frame drawn.
+pub fn Tester::close_first_window(self : Tester) -> Bool {
+  let closes = match self.fake.window_close_hook {
+    Some(f) => f()
+    Option::None => true
+  }
+  if !closes {
+    self.fake.lifecycle_log.push("window_close_kept:0")
+  } else if windows_open_here().is_empty() {
+    self.fake.lifecycle_log.push("run_end")
+  } else {
+    self.fake.window_shown_by_app(0, false)
+  }
+  self.window_states_tell()
+  self.draw()
+  closes
+}
+
+///|
+/// The app's icon clicked again (the Dock's, macOS's applicationShouldHandleReopen): its first window brought back, shown
+/// and in front, wherever it was put away or hidden; then a frame drawn.
+pub fn Tester::reopen_app(self : Tester) -> Unit {
+  self.fake.lifecycle_log.push("reopen")
+  self.fake.window_shown_by_app(0, true)
+  self.window_states_tell()
+  self.draw()
+}
+
+///|
+/// What befell the windows of the run, oldest first: "window_hide:<wid>", "window_show:<wid>" (the app's, or the
+/// host's), "window_close_kept:0" (the app's hook kept it), "run_end", "reopen", "window_close_id:<wid>".
+pub fn Tester::window_lifecycle(self : Tester) -> Array[String] {
+  self.fake.lifecycle_log.copy()
+}

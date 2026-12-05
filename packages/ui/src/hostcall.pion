@@ -108,6 +108,9 @@ pub struct FakeHost {
   priv window_acts_by : collections::OrderedMap[Int, Array[Int]]
   priv window_ids_fronted : Array[Int]
   priv window_ids_closed : Array[Int]
+  priv window_states : collections::OrderedMap[Int, Int]
+  priv mut window_close_hook : Option[() -> Bool]
+  priv mut window_state_owed : Bool
   priv mut badge : Int
   priv mut auto_launch : Bool
   priv hotkeys : collections::OrderedMap[String, String]

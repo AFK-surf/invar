@@ -604,7 +604,8 @@ static void tray_chose(int i) {
   if (!tray_left_event) bring_back();
   GString *b = g_string_new("{\"menu\":\"");
   json_put(b, a);
-  g_string_append(b, "\"}");
+  // (the window it is for: the first, brought back for it; none where the icon's click is the app's own, a panel's)
+  g_string_append_printf(b, "\",\"wid\":%d}", tray_left_event ? -1 : 0);
   say_system(b->str, b->len);
   g_string_free(b, TRUE);
 }

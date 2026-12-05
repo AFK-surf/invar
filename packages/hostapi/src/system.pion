@@ -52,7 +52,9 @@ import "collections"
 //   the app may not install apps yet: the system's page for that leave was opened instead.
 // - `{"install": {"name": …, "error": …}}`: a package handed to the system's installer could not be installed
 //   (written, or the installer said it failed; the person's no is not a failure).
-// - `{"menu": action}`: one of the app's items in the menu bar chosen (@hostapi.menu_setup: an item's `action`).
+// - `{"menu": action, "wid": wid}`: one of the app's items in the menu bar chosen (@hostapi.menu_setup: an item's
+//   `action`), `wid` the window of the run in front (the key window) as it was chosen, -1 where none was (the app
+//   behind, a tray's menu): system_menu_window.
 // - `{"nav": id}`: a tab or an item of the system's own bars chosen (nav.mbt: iOS's tab bar and navigation bar).
 // - `{"nav_action": {"x": …, "y": …, "w": …, "h": …}}`: where the system's bars put the app's action of its own (iOS
 //   27's prominent tab: an iPhone Duo's round one at the column's foot) in the app's view, in points (`w` 0: none

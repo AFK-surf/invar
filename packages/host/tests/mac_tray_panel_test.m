@@ -91,6 +91,9 @@ static void test_outside_cb(int32_t kind, int32_t id, int32_t state) {
 }
 static BOOL fake_in_bundle = NO;
 #define MB_MAC_IN_BUNDLE() (fake_in_bundle)
+// (-1: the system's NSApp.isActive; 0 or 1: as a test says, for what window_state_bits tells of the key window)
+static int fake_app_active = -1;
+#define MB_APP_IS_ACTIVE() (fake_app_active >= 0 ? fake_app_active != 0 : NSApp.isActive)
 
 #import "../native/mac_app.m"
 
@@ -123,6 +126,29 @@ static BOOL fake_in_bundle = NO;
 }
 - (void)close {
   self.closeCalls++;
+  self.mockVisible = NO;
+}
+@end
+
+// A window whose state on the screen a test says (shown, minimized, covered, the key window), the window server's
+// own not asked: what window_state_bits and tell_state read of it.
+@interface MockStateWindow : NSWindow
+@property(nonatomic) BOOL mockVisible;
+@property(nonatomic) BOOL mockMini;
+@property(nonatomic) BOOL mockCovered;
+@property(nonatomic) BOOL mockKey;
+@end
+@implementation MockStateWindow
+- (BOOL)isVisible { return self.mockVisible; }
+- (BOOL)isMiniaturized { return self.mockMini; }
+- (NSWindowOcclusionState)occlusionState { return self.mockCovered ? 0 : NSWindowOcclusionStateVisible; }
+- (BOOL)isKeyWindow { return self.mockKey; }
+- (void)makeKeyAndOrderFront:(id)sender {
+  (void)sender;
+  self.mockVisible = YES;
+}
+- (void)orderOut:(id)sender {
+  (void)sender;
   self.mockVisible = NO;
 }
 @end
@@ -272,6 +298,161 @@ static int failed;
       failed = 1;                                                     \
     }                                                                 \
   } while (0)
+
+static int state_cb_calls, state_cb_last = -1;
+static void count_state(int32_t st) {
+  state_cb_calls++;
+  state_cb_last = st;
+}
+static void frame_asks_wake(double w, double h, double scale, double t) {
+  (void)w, (void)h, (void)scale, (void)t;
+  frame_calls++;
+  mb_host_wake_after(9000);
+}
+
+// 8. Phase 2A multi-window: each window's own wake kept while another's frame draws (the first's at_moment never lost
+// to a window beside it), each window's state told apart (op 8, tell_state told as focus moves between windows), a
+// menu's item said with the key window's id, the first window brought back (Dock, bring_back) no longer hidden.
+static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
+  NSRect r = NSMakeRect(0, 0, 400, 300);
+  MBView *v5 = [[MBView alloc] initWithFrame:r];
+  v5.wid = 5;
+  MockStateWindow *m5 = [[MockStateWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled
+                                                             backing:NSBackingStoreBuffered defer:YES];
+  MBWinSlot *s5 = [MBWinSlot new];
+  s5.wid = 5;
+  s5.win = m5;
+  s5.view = v5;
+  s5.a11yNodes = [NSMutableDictionary new];
+  s5.a11yElements = [NSMutableDictionary new];
+  win_slots[@5] = s5;
+  CHECK(v5.wakeFor == -1);
+
+  // 8a. The first's frame asks a wake (its tree's at_moment); the window beside it draws a frame asking none: the
+  // first's wake is the run's still (it was set back to none by that frame, and the first drew no frame for it).
+  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  MBView *saved_view = the_view;
+  wake_met();
+  CHECK(wake_for == -1);
+  the_view = v0;
+  mb_host_wake_after(5000);
+  double at0 = v0.wakeFor;
+  CHECK(at0 > 0 && wake_for == at0);
+  the_view = v5;
+  [v5 drawFrameHere];
+  CHECK(v0.wakeFor == at0);
+  CHECK(wake_for == at0);
+  // (its frame asking one later: the earliest is the run's, each window's its own)
+  mb_cb.frame = frame_asks_wake;
+  [v5 drawFrameHere];
+  CHECK(v5.wakeFor > at0);
+  CHECK(wake_for == at0);
+  // (the first's frame asking none now: the one beside it is the run's)
+  mb_cb.frame = dummy_frame;
+  the_view = v0;
+  [v0 drawFrameHere];
+  CHECK(v0.wakeFor == -1);
+  CHECK(wake_for == v5.wakeFor && wake_for > 0);
+  // (met: every window's let go of, each frame asking its own again)
+  wake_met();
+  CHECK(wake_for == -1 && v0.wakeFor == -1 && v5.wakeFor == -1);
+  mb_cb.frame = saved_frame;
+  the_view = saved_view;
+
+  // 8b. Each window's state (op 8) and tell_state told as focus moves between windows, the app's as a whole the same.
+  NSWindow *saved_w0 = s0.win;
+  MockStateWindow *m0 = [[MockStateWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled
+                                                             backing:NSBackingStoreBuffered defer:YES];
+  s0.win = m0;
+  fake_app_active = 1;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  asleep_at = 0;
+  screens_asleep = 0;
+  m0.mockVisible = YES;
+  m0.mockKey = YES;
+  m5.mockVisible = YES;
+  m5.mockKey = NO;
+  told_state = -1;
+  told_windows = UINT64_MAX;
+  state_cb_calls = 0;
+  mb_host_set_app_state(count_state);
+  tell_state();
+  CHECK(state_cb_calls == 1 && state_cb_last == 3);
+  CHECK(mb_host_windows(8, 0, NULL) == (8 | 3));
+  CHECK(mb_host_windows(8, 5, NULL) == (8 | 1));
+  CHECK(mb_host_windows(8, 9, NULL) == 0);
+  CHECK(mb_host_windows(8, -1, NULL) == 0);
+  // (the key window now the one beside the first: the app still shown and in front, told all the same)
+  m0.mockKey = NO;
+  m5.mockKey = YES;
+  tell_state();
+  CHECK(state_cb_calls == 2 && state_cb_last == 3);
+  CHECK(mb_host_windows(8, 0, NULL) == (8 | 1));
+  CHECK(mb_host_windows(8, 5, NULL) == (8 | 3));
+  // (nothing changed: nothing told)
+  tell_state();
+  CHECK(state_cb_calls == 2);
+  // (the first minimized, then covered: shown no more, told)
+  m0.mockMini = YES;
+  tell_state();
+  CHECK(state_cb_calls == 3 && mb_host_windows(8, 0, NULL) == 8);
+  m0.mockMini = NO;
+  m0.mockCovered = YES;
+  tell_state();
+  CHECK(mb_host_windows(8, 0, NULL) == 8);
+  m0.mockCovered = NO;
+  // (the app behind another: no window of it in front)
+  fake_app_active = 0;
+  tell_state();
+  CHECK(state_cb_last == 1 && mb_host_windows(8, 5, NULL) == (8 | 1));
+  fake_app_active = 1;
+
+  // 8c. A menu's item chosen says the key window's id with its action (the one beside the first), -1 with none.
+  (void)drain_system_posts();
+  MBAppDelegate *del = [MBAppDelegate new];
+  NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"New Tab" action:@selector(menuChosen:) keyEquivalent:@""];
+  item.representedObject = @"newTab";
+  [del menuChosen:item];
+  NSArray<NSDictionary *> *said = drain_system_posts();
+  BOOL found = NO;
+  for (NSDictionary *d in said)
+    if ([d[@"menu"] isEqual:@"newTab"]) {
+      found = YES;
+      CHECK([d[@"wid"] isEqual:@5]);
+    }
+  CHECK(found);
+  m5.mockKey = NO;
+  if (NSApp.keyWindow == nil || win_of(NSApp.keyWindow) < 0) {
+    [del menuChosen:item];
+    said = drain_system_posts();
+    found = NO;
+    for (NSDictionary *d in said)
+      if ([d[@"menu"] isEqual:@"newTab"]) {
+        found = YES;
+        CHECK([d[@"wid"] isEqual:@(-1)]);
+      }
+    CHECK(found);
+  }
+
+  // 8d. The first hidden by the app (window_hide) while the one beside it is open: the run goes on; brought back by
+  // the Dock (no reopen hook of the app's), shown and no longer said hidden.
+  m0.mockVisible = NO;
+  window_hidden = 1;
+  [del applicationShouldHandleReopen:NSApp hasVisibleWindows:YES];
+  CHECK(m0.mockVisible == YES);
+  CHECK(window_hidden == 0);
+  CHECK(mb_host_windows(8, 0, NULL) & 1);
+
+  mb_host_set_app_state(NULL);
+  fake_app_active = -1;
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  s0.win = saved_w0;
+  [win_slots removeObjectForKey:@5];
+  told_state = -1;
+  told_windows = UINT64_MAX;
+}
 
 @interface MBFallbackLinkProbe : NSObject
 @property(nonatomic) int ticks;
@@ -1150,6 +1331,8 @@ int main(void) {
       CHECK(keyup_events == 7 && keyup_last_code == 1032 && keyup_last_mods == 0);
 
       mb_host_set_outside(NULL);
+      crash_stage = 8;
+      test_multiwindow_phase2a(v0, s0);
       test_fallback_display_link(v0);
     }
   }

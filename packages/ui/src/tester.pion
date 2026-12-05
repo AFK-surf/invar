@@ -157,6 +157,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   tester_size.v = None
   env_kept.v = ""
   app_state.v = 3
+  window_states_reset()
   app_shown_said.set(true)
   app_front_said.set(true)
   app_on_said.set(true)
@@ -599,6 +600,9 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     window_acts_by: collections::ordered_map_new(),
     window_ids_fronted: [],
     window_ids_closed: [],
+    window_states: collections::ordered_map_new(),
+    window_close_hook: Option::None,
+    window_state_owed: false,
     opened: [],
     dark: dark,
     inset: window_inset,
@@ -740,6 +744,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   f.atlas_pages_ext(ext)
   f.ime_ext(ext)
   f.layer_ext(ext)
+  f.window_ext(ext)
   hostapi::set_host_ext(ext)
   reset_globals(keep_glyph_atlas?=keep_glyph_atlas)
   // (each pass of a frame's build that kept rows built again keeping none and compared: tester_rows.pion)
@@ -1383,6 +1388,8 @@ fn Tester::frame_at_said(self : Tester, at : Double) -> Option[String] {
 /// there, nothing later: no step or end taken past it), what is drawn sampled at `shown` (a moment later, as a host's
 /// frame is drawn for its vsync). The next events may come at any moment from `now`.
 pub fn Tester::frame_shown_at(self : Tester, now : Double, shown : Double) -> Unit {
+  // (what the app did to its windows since, hidden or shown again, told it as the host tells it: tester_windows.pion)
+  self.window_states_tell()
   // (the first window's frame, its state in place, then each window of the run beside it: tester_windows.pion)
   as_window(0, fn() { self.frame_shown_first(now, shown) })
   self.frames_beside(now, shown)

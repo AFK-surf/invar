@@ -60,9 +60,26 @@ fn system_took(json : String) -> Unit {
       .SizeClasses(width, height) => system_size_class_now.set(Some(SystemSizeClass::{ width: width, height: height }))
       .Fold(hinge, divisions) => system_fold_now.set(SystemFold::{ hinge: hinge, divisions: divisions })
       .NavAction(x, y, w, h) => system_nav_action_now.set(if w > 0.0 && h > 0.0 { Some((x, y, w, h)) } else { None })
+      // (the window it was chosen in, the key window then: what the app's handler of it, after this, reads)
+      .Menu(_) => menu_window_said.v = hostapi::system_menu_window(json).unwrap_or(-1)
       _ => ()
     }
   }
+}
+
+///|
+/// The window of the run that was the key window as the app's last menu item was chosen (`{"menu": action, "wid": …}`
+/// on @hostapi.system_channel), -1 where none was or the host said none (the app behind, a tray's menu, an older
+/// host). Put back by each Tester (messages_reset).
+// kept across runs: put back as a run begins (messages_reset)
+let menu_window_said : signals::Ref[Int] = signals::ref_new(-1)
+
+///|
+/// The window the app's last menu item was chosen in (its key window then: 0 the first, or one beside it), -1 where
+/// none was: what the app's own handler of the menu (@ui.on_message on @hostapi.system_channel, told after this is
+/// taken) does it in, `as_window(menu_window_id(), ...)`, as ⌘W closes that window and not the first.
+pub fn menu_window_id() -> Int {
+  menu_window_said.v
 }
 
 ///|

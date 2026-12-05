@@ -307,7 +307,14 @@ static void links_claimed(void) {
 
 static void (*state_cb)(int32_t);
 static int state_told = -1;
+static unsigned long long windows_told = ~0ull;
 void mb_host_set_app_state(void (*f)(int32_t)) { state_cb = f; }
+// What the app is told of window `h` of the run (mb_host_windows' 8, tell_state): 1 while it is shown (not hidden nor
+// minimized), | 2 while it is also the foreground window (the one the keys go to).
+static int win_state_bits(HWND h) {
+  if (!h || !IsWindowVisible(h) || IsIconic(h)) return 0;
+  return 1 | (GetForegroundWindow() == h ? 2 : 0);
+}
 static void tell_state(void) {
   for (int k = 0; k < MB_WINS; k++)
     if (win_slots[k].h) mb_views_window_visible(k, IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h));
@@ -320,7 +327,12 @@ static void tell_state(void) {
   int front = shown && win_of(GetForegroundWindow()) >= 0;
   // (| 4: the app goes on with its window not shown, as what comes from outside asks: win_app.c draw_frame)
   int s = (shown ? 1 : 0) | (front ? 2 : 0) | 4;
-  if (s == state_told) return;
+  // (and as which of its windows is shown or in front changes, the app's the same: each window's own, op 8)
+  unsigned long long each = 0;
+  for (int k = 0; k < MB_WINS; k++)
+    if (win_slots[k].h) each |= (unsigned long long)win_state_bits(win_slots[k].h) << (2 * k);
+  if (s == state_told && each == windows_told) return;
+  windows_told = each;
   int prev = state_told;
   state_told = s;
   if (prev >= 0 && ((!(prev & 1) && (s & 1)) || (!(prev & 2) && (s & 2)))) mb_win_notify_refresh();
@@ -938,8 +950,10 @@ static void tray_chose(int i) {
   if (n <= 1) return;
   char b[400];
   size_t o = (size_t)snprintf(b, sizeof b, "{\"menu\":\"");
-  o = json_put(b, o, sizeof b - 3, w, n - 1);
-  o += (size_t)snprintf(b + o, sizeof b - o, "\"}");
+  // (room kept for what follows the action: `","wid":-1}` and its end)
+  o = json_put(b, o, sizeof b - 16, w, n - 1);
+  // (the window it is for: the first, brought back for it; none where the icon's click is the app's own, a panel's)
+  o += (size_t)snprintf(b + o, sizeof b - o, "\",\"wid\":%d}", tray_left_event ? -1 : 0);
   if (!tray_left_event) bring_back();
   say_system(b, o);
 }

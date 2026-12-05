@@ -3082,6 +3082,9 @@ fn on_app_state_now(s : Int) -> Unit {
 ///|
 /// The app's state as `s` says it (1 shown, 2 in front, 4 going on not shown): who is told of it told, a frame asked.
 fn app_state_taken(s : Int) -> Unit {
+  // (each window's own first: the host tells the app's state again as only which window is shown or in front changes,
+  // the app's the same, window_state.pion)
+  window_states_refresh()
   if s == app_state.v {
     return
   }
