@@ -116,6 +116,21 @@ pub fn View::blur_is(self : View, radius : Double, loc~ : String = "") -> View {
   self.blur(Is(radius), loc=loc)
 }
 
+/// Set static offscreen group opacity in `[0.0, 1.0]`: equivalent to `self.group_alpha(Is(a))`.
+pub fn View::group_alpha_is(self : View, a : Double, loc~ : String = "") -> View {
+  self.group_alpha(Is(a), loc=loc)
+}
+
+/// Set static ring gap fill colour (`0xRRGGBBAAL`): equivalent to `self.ring_gap_color(Is(color))`.
+pub fn View::ring_gap_color_is(self : View, color : Int64, loc~ : String = "") -> View {
+  self.ring_gap_color(Is(color), loc=loc)
+}
+
+/// Set static inset ring mode: equivalent to `self.ring_inset(Is(inset))`.
+pub fn View::ring_inset_is(self : View, inset : Bool, loc~ : String = "") -> View {
+  self.ring_inset(Is(inset), loc=loc)
+}
+
 /// Set static layout visibility (`true` = `Flex`, `false` = `DisplayNone`):
 /// equivalent to `self.laid_nowhere(Is(!visible))`.
 pub fn View::shown_is(self : View, visible : Bool, loc~ : String = "") -> View {

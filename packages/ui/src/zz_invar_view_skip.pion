@@ -162,7 +162,8 @@ view::PAINT_FADES_OR_SOFT |
 view::PAINT_STRETCH |
 view::PAINT_SECTION_SLOT |
 view::PAINT_OVER_SCRIM |
-view::PAINT_WORDS_EDGE
+view::PAINT_WORDS_EDGE |
+view::PAINT_GROUP_ALPHA
 
 ///|
 /// The innermost node being measured closed: kept, where nothing in it may not be passed over, as of its count of

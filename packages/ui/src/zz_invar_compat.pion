@@ -2133,6 +2133,148 @@ pub fn Scene::pop_blur_layer(
   )
 }
 
+/// Push a zero-blur passthrough offscreen group layer (`kind == 14`, `slot 6 = 1.0`, `slot 7 = 0.0`).
+pub fn Scene::push_group_layer(
+  self : Scene,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  clip_x~ : Double = 0.0,
+  clip_y~ : Double = 0.0,
+  clip_x1~ : Double = 1.0e9,
+  clip_y1~ : Double = 1.0e9,
+) -> Int {
+  self.push_inst(
+    x, y, w, h, 0.0, 14.0, 1.0, 0.0, c64(0xFFFF, 0xFFFF), 1.0,
+    0.0, 0.0, 0.0, 0.0,
+    clip_x=clip_x, clip_y=clip_y, clip_x1=clip_x1, clip_y1=clip_y1,
+  )
+}
+
+/// Pop a zero-blur passthrough offscreen group layer (`kind == 15`, `slot 6 = 1.0`, `slot 7 = 0.0`)
+/// and composite it onto the parent target with `alpha`.
+pub fn Scene::pop_group_layer(
+  self : Scene,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  alpha~ : Double = 1.0,
+  clip_x~ : Double = 0.0,
+  clip_y~ : Double = 0.0,
+  clip_x1~ : Double = 1.0e9,
+  clip_y1~ : Double = 1.0e9,
+) -> Int {
+  self.push_inst(
+    x, y, w, h, 0.0, 15.0, 1.0, 0.0, c64(0xFFFF, 0xFFFF), alpha,
+    0.0, 0.0, 0.0, 0.0,
+    clip_x=clip_x, clip_y=clip_y, clip_x1=clip_x1, clip_y1=clip_y1,
+  )
+}
+
+/// Union the emitted instances inside an open `kind == 14` offscreen layer scope (`push_idx + 1 .. self.ninst`)
+/// into its bounding box, clamp to the layer's ancestor clip, back-patch the `kind == 14` push marker in place,
+/// and return `(x, y, w, h)` for the matching `kind == 15` pop marker.
+fn Ctx::blur_patch_bbox(
+  self : Ctx,
+  push_idx : Int,
+  bx : Double,
+  by : Double,
+  bw : Double,
+  bh : Double,
+) -> (Double, Double, Double, Double) {
+  let mut x0 = bx
+  let mut y0 = by
+  let mut x1 = bx + dmax(0.0, bw)
+  let mut y1 = by + dmax(0.0, bh)
+  if push_idx >= 0 && push_idx < self.ninst {
+    let mut i = push_idx + 1
+    while i < self.ninst {
+      let b = i * inst_size
+      let k = (self.inst[b + 5] + 0.5).to_int()
+      if k != 12 {
+        let ix = self.inst[b]
+        let iy = self.inst[b + 1]
+        let iw = self.inst[b + 2]
+        let ih = self.inst[b + 3]
+        let mut lx0 = dmin(ix, ix + iw)
+        let mut ly0 = dmin(iy, iy + ih)
+        let mut lx1 = dmax(ix, ix + iw)
+        let mut ly1 = dmax(iy, iy + ih)
+        if k != 14 && k != 15 && k != 17 && self.inst[b + 32].abs() > 1.0e-5 {
+          let cx = (lx0 + lx1) * 0.5
+          let cy = (ly0 + ly1) * 0.5
+          let dx = lx1 - cx
+          let dy = ly1 - cy
+          let rad = (dx * dx + dy * dy).sqrt()
+          lx0 = cx - rad
+          ly0 = cy - rad
+          lx1 = cx + rad
+          ly1 = cy + rad
+        }
+        let pad = if k == 2 {
+          self.inst[b + 7].abs() * 3.0 + 2.0
+        } else if k == 14 || k == 15 {
+          if self.inst[b + 7] > 0.0 { self.inst[b + 7] * 3.0 + 2.0 } else { 0.0 }
+        } else if k == 8 {
+          dmax(self.inst[b + 7], 0.0) * 3.0 + dmax(self.inst[b + 14], 0.0) + 4.0
+        } else {
+          0.0
+        }
+        lx0 = lx0 - pad
+        ly0 = ly0 - pad
+        lx1 = lx1 + pad
+        ly1 = ly1 + pad
+        // Intersect child's own clip when finite so clipped scroll children do not inflate offscreen bounds.
+        let cc0 = self.inst[b + 16]
+        let cc1 = self.inst[b + 17]
+        let cc2 = self.inst[b + 18]
+        let cc3 = self.inst[b + 19]
+        if cc2 > cc0 && cc3 > cc1 && cc2 < 1.0e8 && cc3 < 1.0e8 {
+          lx0 = dmax(lx0, cc0 - pad)
+          ly0 = dmax(ly0, cc1 - pad)
+          lx1 = dmin(lx1, cc2 + pad)
+          ly1 = dmin(ly1, cc3 + pad)
+        }
+        if lx1 > lx0 && ly1 > ly0 {
+          if x1 <= x0 || y1 <= y0 {
+            x0 = lx0
+            y0 = ly0
+            x1 = lx1
+            y1 = ly1
+          } else {
+            x0 = dmin(x0, lx0)
+            y0 = dmin(y0, ly0)
+            x1 = dmax(x1, lx1)
+            y1 = dmax(y1, ly1)
+          }
+        }
+      }
+      i += 1
+    }
+    let pb = push_idx * inst_size
+    let pc0 = self.inst[pb + 16]
+    let pc1 = self.inst[pb + 17]
+    let pc2 = self.inst[pb + 18]
+    let pc3 = self.inst[pb + 19]
+    if pc2 > pc0 && pc3 > pc1 && pc2 < 1.0e8 && pc3 < 1.0e8 {
+      x0 = dmax(x0, pc0)
+      y0 = dmax(y0, pc1)
+      x1 = dmin(x1, pc2)
+      y1 = dmin(y1, pc3)
+    }
+    let fw = dmax(0.0, x1 - x0)
+    let fh = dmax(0.0, y1 - y0)
+    self.inst[pb] = x0
+    self.inst[pb + 1] = y0
+    self.inst[pb + 2] = fw
+    self.inst[pb + 3] = fh
+    return (x0, y0, fw, fh)
+  }
+  (x0, y0, dmax(0.0, x1 - x0), dmax(0.0, y1 - y0))
+}
+
 /// Sample a retained offscreen GPU layer (`hostapi::layer_render`) as a `kind == 4` image instance.
 /// Layer IDs in `[1_048_576, 4_000_000]` are reserved by `ui::capture_frame_snapshot`; manual callers
 /// should use IDs in `1..1_000_000`.

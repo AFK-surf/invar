@@ -899,6 +899,9 @@ fn Tree::node_paint_flags_fast(
   if look.extra_part.stretch != 0.0 {
     flags = flags | PAINT_STRETCH
   }
+  if look.extra_part.group_alpha < 1.0 {
+    flags = flags | PAINT_GROUP_ALPHA
+  }
   if n.input.over_scrim {
     flags = flags | PAINT_OVER_SCRIM
   }

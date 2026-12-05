@@ -1,0 +1,130 @@
+// Wave A3b UI scene & shot tests: ring_gap_color, ring_inset, and group_alpha offscreen layers.
+
+test "wave_a3b: outer ring_gap_color emits gap band then outer ring after children with seam guard" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.over_xy(40.0, 30.0)
+        .size(100.0, 40.0)
+        .r(10.0)
+        .bg(0x224488FFL)
+        .ring(view::Live::Is((3.0, 2.0, 0x007AFFFFL)))
+        .ring_gap_color_is(0xFFFFFFFFL)
+      let _ = b.box(fn(ch : view::View) {
+        let _ = ch.size(20.0, 20.0).bg(0xFF0000FFL)
+      })
+    })
+  }, w=300.0, h=200.0, scale=1.0)
+  let sc = t.scene()
+  // Expect 4 kind==0 rects: [0] node bg, [1] child bg, [2] white gap band, [3] blue outer ring.
+  debug_assert(sc.ninst == 4, "expected 4 instances (bg + child + gap band + outer ring), got " + sc.ninst.to_string())
+  let gap_b = 2 * inst_size
+  let ring_b = 3 * inst_size
+  // Gap band is white (1,1,1,1) expanded by 2.0 + 0.5 seam guard = 2.5 outward around (40,30,100,40)
+  debug_assert((sc.inst[gap_b] - 37.5).abs() < 1.0e-5 && (sc.inst[gap_b + 1] - 27.5).abs() < 1.0e-5, "gap band origin")
+  debug_assert((sc.inst[gap_b + 2] - 105.0).abs() < 1.0e-5 && (sc.inst[gap_b + 6] - 2.5).abs() < 1.0e-5, "gap band width & stroke")
+  debug_assert((sc.inst[gap_b + 12] - 1.0).abs() < 1.0e-5 && (sc.inst[gap_b + 13] - 1.0).abs() < 1.0e-5, "gap band white stroke colour")
+  // Outer ring is blue expanded by 2.0 + 3.0 = 5.0 outward: (35, 25, 110, 50), stroke=3.0, radius=15.0
+  debug_assert((sc.inst[ring_b] - 35.0).abs() < 1.0e-5 && (sc.inst[ring_b + 1] - 25.0).abs() < 1.0e-5, "outer ring origin")
+  debug_assert((sc.inst[ring_b + 2] - 110.0).abs() < 1.0e-5 && (sc.inst[ring_b + 6] - 3.0).abs() < 1.0e-5, "outer ring size & stroke")
+  debug_assert((sc.inst[ring_b + 36] - 15.0).abs() < 1.0e-5, "outer ring concentric corner radius")
+  t.dispose()
+}
+
+test "wave_a3b: ring_inset draws gap band and ring strictly inside node bounds without parent-clip cutoff" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(clip_box : view::View) {
+      let _ = clip_box.over_xy(20.0, 20.0).size(120.0, 44.0).r(12.0).clip()
+      let _ = clip_box.box(fn(row : view::View) {
+        let _ = row.size(120.0, 44.0)
+          .r(12.0)
+          .bg(0x1E293BFFL)
+          .ring(view::Live::Is((2.0, 2.0, 0x38BDF8FFL)))
+          .ring_gap_color_is(0xFFFFFFFFL)
+          .ring_inset_is(true)
+      })
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  let sc = t.scene()
+  debug_assert(sc.ninst == 3, "expected bg + inset gap + inset ring")
+  let gap_b = 1 * inst_size
+  let ring_b = 2 * inst_size
+  // Inset gap band stays at exact node bounds (20, 20, 120, 44), corner radius 12
+  debug_assert((sc.inst[gap_b] - 20.0).abs() < 1.0e-5 && (sc.inst[gap_b + 2] - 120.0).abs() < 1.0e-5, "inset gap stays in bounds")
+  debug_assert((sc.inst[gap_b + 36] - 12.0).abs() < 1.0e-5, "inset gap keeps node radius")
+  // Inset ring sits inside gap: (22, 22, 116, 40), stroke=2.0, corner radius = 12 - 2 = 10
+  debug_assert((sc.inst[ring_b] - 22.0).abs() < 1.0e-5 && (sc.inst[ring_b + 1] - 22.0).abs() < 1.0e-5, "inset ring origin")
+  debug_assert((sc.inst[ring_b + 2] - 116.0).abs() < 1.0e-5 && (sc.inst[ring_b + 3] - 40.0).abs() < 1.0e-5, "inset ring size")
+  debug_assert((sc.inst[ring_b + 36] - 10.0).abs() < 1.0e-5, "inset ring inner-concentric radius")
+  t.dispose()
+}
+
+test "wave_a3b: View::group_alpha encodes slot6=1/slot7=0 passthrough, factors alpha_div, unions overflow bbox, culls 0.0, and merges with blur" {
+  let t = Tester::tree(fn(root : view::View) {
+    // 1. outer.alpha(0.5) -> inner.group_alpha(0.4) with overflowing badge child
+    let _ = root.box(fn(outer : view::View) {
+      let _ = outer.over_xy(10.0, 10.0).size(100.0, 60.0).alpha_is(0.5)
+      let _ = outer.box(fn(inner : view::View) {
+        let _ = inner.size(60.0, 40.0).bg(0xFF0000FFL).group_alpha_is(0.4)
+        let _ = inner.box(fn(badge : view::View) {
+          let _ = badge.over_xy(50.0, 0.0).size(30.0, 20.0).bg(0x0000FFFFL)
+        })
+      })
+    })
+    // 2. group_alpha(0.0) culls entire subtree (0 instances emitted)
+    let _ = root.box(fn(hidden : view::View) {
+      let _ = hidden.over_xy(150.0, 10.0).size(50.0, 50.0).bg(0x00FF00FFL).group_alpha_is(0.0)
+      let _ = hidden.box(fn(ch : view::View) {
+        let _ = ch.size(20.0, 20.0).bg(0xFFFF00FFL)
+      })
+    })
+    // 3. blur(4.0) + group_alpha(0.6) merges into a single kind 14/15 pair with sigma=4.0, slot6=0.0, pop alpha=0.6
+    let _ = root.box(fn(combo : view::View) {
+      let _ = combo.over_xy(10.0, 100.0).size(60.0, 30.0).bg(0x112233FFL).blur_is(4.0).group_alpha_is(0.6)
+    })
+  }, w=300.0, h=200.0, scale=1.0)
+  let sc = t.scene()
+  // Expect:
+  //   [0] kind=14 passthrough (slot6=1, slot7=0), bbox width back-patched to 80 (60 + overflowing badge up to x=90 from x=10)
+  //   [1] inner red rect at alpha=1.0 (NOT 0.5 or 0.2!)
+  //   [2] badge blue rect at alpha=1.0
+  //   [3] kind=15 passthrough (slot6=1, slot7=0), pop alpha = 0.5 * 0.4 = 0.2
+  //   (hidden subtree emits 0 instances!)
+  //   [4] kind=14 blur+group_alpha (slot6=0, slot7=4.0)
+  //   [5] combo rect at alpha=1.0
+  //   [6] kind=15 blur+group_alpha (slot6=0, slot7=4.0), pop alpha = 0.6
+  debug_assert(sc.ninst == 7, "expected 7 instances total, got " + sc.ninst.to_string())
+  let b0 = 0 * inst_size
+  let b1 = 1 * inst_size
+  let b2 = 2 * inst_size
+  let b3 = 3 * inst_size
+  let b4 = 4 * inst_size
+  let b5 = 5 * inst_size
+  let b6 = 6 * inst_size
+  debug_assert((sc.inst[b0 + 5] - 14.0).abs() < 1.0e-5 && (sc.inst[b0 + 6] - 1.0).abs() < 1.0e-5 && sc.inst[b0 + 7].abs() < 1.0e-5, "push passthrough slot6=1 slot7=0")
+  debug_assert((sc.inst[b0 + 2] - 80.0).abs() < 1.0e-5 && (sc.inst[b3 + 2] - 80.0).abs() < 1.0e-5, "overflowing badge unioned into push & pop bbox width=80")
+  debug_assert((sc.inst[b1 + 11] - 1.0).abs() < 1.0e-5 && (sc.inst[b2 + 11] - 1.0).abs() < 1.0e-5, "children inside group_alpha draw at alpha=1.0 (zero bleed)")
+  debug_assert((sc.inst[b3 + 5] - 15.0).abs() < 1.0e-5 && (sc.inst[b3 + 6] - 1.0).abs() < 1.0e-5 && (sc.inst[b3 + 11] - 0.2).abs() < 1.0e-5, "pop passthrough applies outer 0.5 * inner 0.4 = 0.2")
+  debug_assert((sc.inst[b4 + 5] - 14.0).abs() < 1.0e-5 && sc.inst[b4 + 6].abs() < 1.0e-5 && (sc.inst[b4 + 7] - 4.0).abs() < 1.0e-5, "blur+group_alpha single push with sigma=4")
+  debug_assert((sc.inst[b5 + 11] - 1.0).abs() < 1.0e-5, "combo child draws at alpha=1.0")
+  debug_assert((sc.inst[b6 + 5] - 15.0).abs() < 1.0e-5 && (sc.inst[b6 + 11] - 0.6).abs() < 1.0e-5, "combo pop applies alpha=0.6 once")
+  t.dispose()
+}
+
+test "wave_a3b: nested group_alpha emits LIFO passthrough pairs with independent pop alphas" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(outer : view::View) {
+      let _ = outer.over_xy(10.0, 10.0).size(100.0, 80.0).group_alpha_is(0.5)
+      let _ = outer.box(fn(inner : view::View) {
+        let _ = inner.size(60.0, 40.0).bg(0x00FF00FFL).group_alpha_is(0.4)
+      })
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  let sc = t.scene()
+  debug_assert(sc.ninst == 5, "outer push + inner push + rect + inner pop + outer pop")
+  debug_assert((sc.inst[0 * inst_size + 5] - 14.0).abs() < 1.0e-5 && (sc.inst[0 * inst_size + 6] - 1.0).abs() < 1.0e-5, "outer push")
+  debug_assert((sc.inst[1 * inst_size + 5] - 14.0).abs() < 1.0e-5 && (sc.inst[1 * inst_size + 6] - 1.0).abs() < 1.0e-5, "inner push")
+  debug_assert((sc.inst[2 * inst_size + 11] - 1.0).abs() < 1.0e-5, "leaf draws at alpha=1.0")
+  debug_assert((sc.inst[3 * inst_size + 5] - 15.0).abs() < 1.0e-5 && (sc.inst[3 * inst_size + 11] - 0.4).abs() < 1.0e-5, "inner pop alpha=0.4")
+  debug_assert((sc.inst[4 * inst_size + 5] - 15.0).abs() < 1.0e-5 && (sc.inst[4 * inst_size + 11] - 0.5).abs() < 1.0e-5, "outer pop alpha=0.5")
+  t.dispose()
+}

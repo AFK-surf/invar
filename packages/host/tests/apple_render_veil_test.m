@@ -995,6 +995,61 @@ int main(void) {
         printf("apple_render_veil_test: cross_pane_glass_isolation ok (1x/2x + unclipped/rounded/lens/bare-text/chain safety)\n");
       }
     }
+
+    // Group-alpha zero-blur passthrough (kind == 14/15, slot 6 = 1.0, slot 7 = 0.0):
+    // overlapping opaque red + blue inside alpha=0.5 layer over white must produce zero red bleed
+    // (R=128, G=128, B=255, NOT per-leaf R=128, G=64, B=191), and nested layers multiply cleanly.
+    {
+      int f0 = failed;
+      mb_render_set_size(160, 80, 2);
+      double a[10 * MB_INST];
+      int n = 0;
+      // Outer group layer (alpha=0.5) at (10, 10, 80, 40)
+      rect_at(a + n * MB_INST, 10, 10, 80, 40, 14, 1, 1, 1, 0);
+      a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; n++;
+      // Opaque red (10..70) + overlapping opaque blue (30..90)
+      rect_at(a + n * MB_INST, 10, 10, 60, 40, 0, 1, 0, 0, 0); n++;
+      rect_at(a + n * MB_INST, 30, 10, 60, 40, 0, 0, 0, 1, 0); n++;
+      // Pop outer group layer with alpha=0.5
+      rect_at(a + n * MB_INST, 10, 10, 80, 40, 15, 1, 1, 1, 0);
+      a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; a[n * MB_INST + 11] = 0.5; n++;
+      // Nested group layers (0.5 * 0.5 = 0.25) with opaque green at (105, 10, 40, 40)
+      rect_at(a + n * MB_INST, 105, 10, 40, 40, 14, 1, 1, 1, 0);
+      a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; n++;
+      rect_at(a + n * MB_INST, 105, 10, 40, 40, 14, 1, 1, 1, 0);
+      a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; n++;
+      rect_at(a + n * MB_INST, 105, 10, 40, 40, 0, 0, 1, 0, 0); n++;
+      rect_at(a + n * MB_INST, 105, 10, 40, 40, 15, 1, 1, 1, 0);
+      a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; a[n * MB_INST + 11] = 0.5; n++;
+      rect_at(a + n * MB_INST, 105, 10, 40, 40, 15, 1, 1, 1, 0);
+      a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; a[n * MB_INST + 11] = 0.5; n++;
+
+      glass_forget(); shown_ok = 0; canvas_ok = 0;
+      mb_host_render_dirty(0, 0, 160, 80);
+      mb_render_present(a, n, 1, 1, 1); present_drain();
+      int pw = 0, ph = 0;
+      uint8_t *px = read_texture(canvas, &pw, &ph);
+      CHECK(px != NULL && pw == 320 && ph == 160);
+      if (px) {
+        // Metal BGRA8Unorm: byte 0=B, 1=G, 2=R
+        uint8_t *p_red = px + (60 * pw + 40) * 4;
+        uint8_t *p_ovl = px + (60 * pw + 100) * 4;
+        uint8_t *p_blu = px + (60 * pw + 160) * 4;
+        uint8_t *p_out = px + (60 * pw + 10) * 4;
+        uint8_t *p_nst = px + (60 * pw + 250) * 4;
+        CHECK(abs((int)p_red[2] - 255) <= 2 && abs((int)p_red[1] - 128) <= 2 && abs((int)p_red[0] - 128) <= 2);
+        CHECK(abs((int)p_ovl[2] - 128) <= 2 && abs((int)p_ovl[1] - 128) <= 2 && abs((int)p_ovl[0] - 255) <= 2);
+        CHECK(abs((int)p_blu[2] - 128) <= 2 && abs((int)p_blu[1] - 128) <= 2 && abs((int)p_blu[0] - 255) <= 2);
+        CHECK(p_out[2] == 255 && p_out[1] == 255 && p_out[0] == 255);
+        CHECK(abs((int)p_nst[2] - 191) <= 3 && abs((int)p_nst[1] - 255) <= 2 && abs((int)p_nst[0] - 191) <= 3);
+        if (failed == f0) {
+          printf("apple_render_veil_test: group_alpha_passthrough ok (red=%d/%d/%d ovl=%d/%d/%d nested=%d/%d/%d)\n",
+                 p_red[2], p_red[1], p_red[0], p_ovl[2], p_ovl[1], p_ovl[0], p_nst[2], p_nst[1], p_nst[0]);
+        }
+        free(px);
+      }
+      mb_render_set_size(400, 300, 2);
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;

@@ -594,16 +594,59 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   let clipping : Array[view::NodeId] = []
   let clipping_out : Array[view::NodeId] = []
   let rings : Array[(view::NodeId, FixedArray[Double])] = []
-  let close_to = fn(next : Option[view::NodeId]) {
-    let open = fn(id : view::NodeId) {
-      match next {
-        Some(n) => tree.holds_in_order(id, n)
-        Option::None => false
+  let blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double)] = []
+  let emit_shot_blur = fn(kind : Double, bx : Double, by : Double, bw : Double, bh : Double, sigma : Double, alpha : Double) {
+    let idx = self.ninst
+    let need = (idx + 1) * inst_size
+    if need > self.inst.length() {
+      let mut cap = if self.inst.length() > 0 { self.inst.length() * 2 } else { inst_size * 16 }
+      while cap < need { cap = cap * 2 }
+      let grown = FixedArray::make(cap, 0.0)
+      if idx > 0 { self.inst.blit_to(grown, len=idx * inst_size) }
+      self.inst = grown
+    }
+    let b = idx * inst_size
+    for j in 0..<inst_size { self.inst[b + j] = 0.0 }
+    self.inst[b] = bx
+    self.inst[b + 1] = by
+    self.inst[b + 2] = bw
+    self.inst[b + 3] = bh
+    self.inst[b + 5] = kind
+    if sigma < 0.0 {
+      self.inst[b + 6] = 1.0
+      self.inst[b + 7] = 0.0
+    } else {
+      self.inst[b + 6] = 0.0
+      self.inst[b + 7] = sigma
+    }
+    self.inst[b + 8] = 1.0
+    self.inst[b + 9] = 1.0
+    self.inst[b + 10] = 1.0
+    self.inst[b + 11] = alpha
+    let ck = clip_top()
+    if ck >= 0 {
+      self.inst[b + 16] = clip_stack[ck]
+      self.inst[b + 17] = clip_stack[ck + 1]
+      self.inst[b + 18] = clip_stack[ck + 2]
+      self.inst[b + 19] = clip_stack[ck + 3]
+      self.inst[b + 24] = clip_stack[ck + 4]
+      self.inst[b + 25] = clip_stack[ck + 5]
+      self.inst[b + 26] = clip_stack[ck + 6]
+      self.inst[b + 27] = clip_stack[ck + 7]
+      self.inst[b + 28] = clip_stack[ck + 8]
+      self.inst[b + 29] = clip_stack[ck + 9]
+      self.inst[b + 30] = clip_stack[ck + 10]
+      self.inst[b + 31] = clip_stack[ck + 11]
+      for j in 0..<12 {
+        self.inst[b + 40 + j] = clip_stack[ck + 12 + j]
       }
     }
+    self.ninst = idx + 1
+  }
+  let close_inner = fn(open_pred : (view::NodeId) -> Bool) {
     while true {
-      let clip_out = clipping.length() > 0 && !open(clipping[clipping.length() - 1])
-      let ring_out = rings.length() > 0 && !open(rings[rings.length() - 1].0)
+      let clip_out = clipping.length() > 0 && !open_pred(clipping[clipping.length() - 1])
+      let ring_out = rings.length() > 0 && !open_pred(rings[rings.length() - 1].0)
       if !clip_out && !ring_out {
         break
       }
@@ -618,10 +661,27 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
         self.shot_ring_put(held)
       }
     }
-    while clipping_out.length() > 0 && !open(clipping_out[clipping_out.length() - 1]) {
+    while clipping_out.length() > 0 && !open_pred(clipping_out[clipping_out.length() - 1]) {
       clipping_out.pop() |> ignore
       pop_clip_out()
     }
+  }
+  let close_to = fn(next : Option[view::NodeId]) {
+    let open = fn(id : view::NodeId) {
+      match next {
+        Some(n) => tree.holds_in_order(id, n)
+        Option::None => false
+      }
+    }
+    while blurring.length() > 0 && !open(blurring[blurring.length() - 1].0) {
+      let (bid, bx, by, bw, bh, sigma, ba, push_idx, _) = mbt_compat::opt_unwrap(blurring.pop())
+      close_inner(fn(id) { !tree.holds_in_order(bid, id) })
+      if push_idx >= 0 {
+        let (ux, uy, uw, uh) = self.blur_patch_bbox(push_idx, bx, by, bw, bh)
+        emit_shot_blur(15.0, ux, uy, uw, uh, sigma, ba)
+      }
+    }
+    close_inner(open)
   }
   tree.each_drawn_laid(fn(c, x, y, a, s, ux, uy) {
     match only_under {
@@ -652,11 +712,34 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       }
       clipping.push(c.id)
     }
+    let ga = tree.group_alpha_of(c.id)
+    let mut a_eff = if blurring.is_empty() {
+      a
+    } else {
+      let div = blurring[blurring.length() - 1].8
+      if div > 0.0001 { dclamp(a / div, 0.0, 1.0) } else { 0.0 }
+    }
+    if ga <= 0.002 {
+      // Push a zero-alpha sentinel so descendants inside `each_drawn_laid` also get a_eff = 0.0.
+      blurring.push((c.id, x, y, 0.0, 0.0, 0.0, 0.0, -1, 0.0))
+      return
+    }
+    if c.blur > 0.0 || ga < 0.9999 {
+      let sigma = if c.blur > 0.0 { c.blur * s } else { -1.0 }
+      let pop_alpha = dclamp(a_eff * ga, 0.0, 1.0)
+      emit_shot_blur(14.0, x, y, c.w * s, c.h * s, sigma, 1.0)
+      let push_idx = self.ninst - 1
+      blurring.push((c.id, x, y, c.w * s, c.h * s, sigma, pop_alpha, push_idx, a))
+      a_eff = 1.0
+    }
+    if a_eff <= 0.002 {
+      return
+    }
     let ground_drawn = tree.ground_drawn_of(c.id)
-    let rings_drawn = self.view_drawn(tree, c, x, y, a, s, ux, uy, tree.turn_angle_of(c.id), ground_drawn)
+    let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, tree.turn_angle_of(c.id), ground_drawn)
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
-    let outer_ring_at = self.emit_outer_ring(c, x, y, a, s)
+    let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, x, y, a_eff, s)
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     if c.clips && !c.clips_self {
       let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + tree.clips_past_of(c.id)) * s, s)
@@ -682,8 +765,20 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       }
       _ => ()
     }
-    if outer_ring_at >= 0 && outer_ring_at < self.ninst {
-      rings.push((c.id, self.shot_ring_take(outer_ring_at)))
+    if outer_ring_at >= 0 && outer_ring_count > 0 && outer_ring_at + outer_ring_count <= self.ninst {
+      if outer_ring_count == 1 {
+        rings.push((c.id, self.shot_ring_take(outer_ring_at)))
+      } else {
+        let taken : Array[FixedArray[Double]] = []
+        for _ in 0..<outer_ring_count {
+          taken.push(self.shot_ring_take(outer_ring_at))
+        }
+        let mut ti = taken.length() - 1
+        while ti >= 0 {
+          rings.push((c.id, taken[ti]))
+          ti = ti - 1
+        }
+      }
     }
     if ring_at >= 0 && ring_count > 0 && ring_at + ring_count <= self.ninst {
       if ring_count == 1 {

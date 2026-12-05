@@ -2994,6 +2994,53 @@ int main(void) {
           printf("gles_render: cross_pane_glass_isolation ok (scales=1x/2x/2.75x + unclipped/rounded/subpixel/lens/bare-text/chain safety)\n");
         }
       }
+
+      // Group-alpha zero-blur passthrough (kind == 14/15, slot 6 = 1.0, slot 7 = 0.0):
+      // overlapping opaque red + blue inside alpha=0.5 layer over white must yield zero red bleed
+      // (R=128, G=128, B=255), and nested layers multiply cleanly (0.5 * 0.5 = 0.25 green over white).
+      {
+        int f0 = failed;
+        double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+        cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+        double a[10 * MB_INST];
+        int n = 0;
+        rect_at(a + n * MB_INST, 10, 10, 80, 40, 14, 1, 1, 1, 0, cur_w, cur_h);
+        a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; n++;
+        rect_at(a + n * MB_INST, 10, 10, 60, 40, 0, 1, 0, 0, 0, cur_w, cur_h); n++;
+        rect_at(a + n * MB_INST, 30, 10, 60, 40, 0, 0, 0, 1, 0, cur_w, cur_h); n++;
+        rect_at(a + n * MB_INST, 10, 10, 80, 40, 15, 1, 1, 1, 0, cur_w, cur_h);
+        a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; a[n * MB_INST + 11] = 0.5; n++;
+        rect_at(a + n * MB_INST, 100, 10, 40, 40, 14, 1, 1, 1, 0, cur_w, cur_h);
+        a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; n++;
+        rect_at(a + n * MB_INST, 100, 10, 40, 40, 14, 1, 1, 1, 0, cur_w, cur_h);
+        a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; n++;
+        rect_at(a + n * MB_INST, 100, 10, 40, 40, 0, 0, 1, 0, 0, cur_w, cur_h); n++;
+        rect_at(a + n * MB_INST, 100, 10, 40, 40, 15, 1, 1, 1, 0, cur_w, cur_h);
+        a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; a[n * MB_INST + 11] = 0.5; n++;
+        rect_at(a + n * MB_INST, 100, 10, 40, 40, 15, 1, 1, 1, 0, cur_w, cur_h);
+        a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; a[n * MB_INST + 11] = 0.5; n++;
+        glass_forget(); canvas_ok = 0;
+        gl_present(a, n, 1.0, 1.0, 1.0);
+        unsigned char *px = pixels_of_fb(target_fb);
+        // GL RGBA bottom-up: row = fb_h - 1 - py (y=30pt -> py=60)
+        int row = fb_h - 1 - 60;
+        unsigned char *p_red = px + ((size_t)row * (size_t)fb_w + 40) * 4;
+        unsigned char *p_ovl = px + ((size_t)row * (size_t)fb_w + 100) * 4;
+        unsigned char *p_blu = px + ((size_t)row * (size_t)fb_w + 160) * 4;
+        unsigned char *p_out = px + ((size_t)row * (size_t)fb_w + 10) * 4;
+        unsigned char *p_nst = px + ((size_t)row * (size_t)fb_w + 240) * 4;
+        CHECK(abs((int)p_red[0] - 255) <= 2 && abs((int)p_red[1] - 128) <= 2 && abs((int)p_red[2] - 128) <= 2);
+        CHECK(abs((int)p_ovl[0] - 128) <= 2 && abs((int)p_ovl[1] - 128) <= 2 && abs((int)p_ovl[2] - 255) <= 2);
+        CHECK(abs((int)p_blu[0] - 128) <= 2 && abs((int)p_blu[1] - 128) <= 2 && abs((int)p_blu[2] - 255) <= 2);
+        CHECK(p_out[0] == 255 && p_out[1] == 255 && p_out[2] == 255);
+        CHECK(abs((int)p_nst[0] - 191) <= 3 && abs((int)p_nst[1] - 255) <= 2 && abs((int)p_nst[2] - 191) <= 3);
+        free(px);
+        cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: group_alpha_passthrough ok\n");
+        }
+      }
     }
   }
 

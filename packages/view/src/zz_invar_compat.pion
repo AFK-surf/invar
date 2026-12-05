@@ -416,6 +416,41 @@ pub fn View::blur(self : View, radius : Live[Double], loc~ : String = "") -> Vie
   self
 }
 
+/// Offscreen group opacity in `[0.0, 1.0]` applied once to this node and its flattened subtree (CSS `opacity` /
+/// CoreAnimation `allowsGroupOpacity` semantics: overlapping opaque children do not bleed through each other).
+/// `1.0` (default) takes the zero-overhead fast path with no offscreen layer.
+pub fn View::group_alpha(self : View, alpha : Live[Double], loc~ : String = "") -> View {
+  self.bind(loc=loc, .GroupAlpha, alpha, .Paint, fn(a) {
+    let clamped = if a <= 0.0 { 0.0 } else if a >= 1.0 { 1.0 } else { a }
+    self.tree.nodes[self.at].set_look_group_alpha(clamped)
+  })
+  self
+}
+
+///|
+/// Node `id`'s ring gap fill colour (`View::ring_gap_color`; `0L` = transparent).
+pub fn Tree::ring_gap_color_of(self : Tree, id : NodeId) -> Int64 {
+  guard id.at >= 0 && id.at < self.nodes.length() else { return 0L }
+  let n = self.nodes[id.at]
+  if n.live && n.gen == id.gen { n.look.extra_part.ring_gap_color } else { 0L }
+}
+
+///|
+/// Whether node `id`'s ring / focus ring draws inset inside its bounds (`View::ring_inset`).
+pub fn Tree::ring_inset_of(self : Tree, id : NodeId) -> Bool {
+  guard id.at >= 0 && id.at < self.nodes.length() else { return false }
+  let n = self.nodes[id.at]
+  if n.live && n.gen == id.gen { n.look.extra_part.ring_inset } else { false }
+}
+
+///|
+/// Node `id`'s offscreen group opacity (`View::group_alpha`; `1.0` = default fast path).
+pub fn Tree::group_alpha_of(self : Tree, id : NodeId) -> Double {
+  guard id.at >= 0 && id.at < self.nodes.length() else { return 1.0 }
+  let n = self.nodes[id.at]
+  if n.live && n.gen == id.gen { n.look.extra_part.group_alpha } else { 1.0 }
+}
+
 /// Priority key handler queried before keymap bindings, focused fields, and regular `View::on_key`.
 pub fn View::on_key_first(self : View, f : (Key) -> Bool) -> View {
   let _ = self.on_key(f)
@@ -1620,6 +1655,7 @@ pub let PAINT_SECTION_SLOT : Int = 256
 pub let PAINT_OVER_SCRIM : Int = 512
 pub let PAINT_WORDS_EDGE : Int = 1024
 pub let PAINT_RIDES_SCROLL : Int = 2048
+pub let PAINT_GROUP_ALPHA : Int = 4096
 
 ///|
 /// Snapshot bitmask of optional paint features active on live node `id`, checked with a single liveness lookup.
@@ -1691,7 +1727,7 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
   physical_equal(extra, default_look_extra) ||
     (extra.shadow.0 == 0.0 && extra.ring.0 == 0.0 && extra.focus_ring is None &&
     extra.halo.0 == 0.0 && extra.glass is None && !extra.adaptive_ink &&
-    extra.blur == 0.0 && extra.picture is None && extra.runs.is_empty())
+    extra.blur == 0.0 && extra.group_alpha >= 1.0 && extra.picture is None && extra.runs.is_empty())
 }
 
 ///|

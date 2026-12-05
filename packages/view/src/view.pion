@@ -210,6 +210,7 @@ fn look_draws_any(l : Look, hosted : Bool, ring : (Double, Double, Int64)) -> Bo
   l.extra_part.picture is Some(_) ||
   l.extra_part.glass is Some(_) ||
   l.extra_part.blur > 0.0 ||
+  l.extra_part.group_alpha < 1.0 ||
   l.extra_part.shadow.0 > 0.0 ||
   hosted ||
   !l.extra_part.runs.is_empty() ||
@@ -3651,6 +3652,9 @@ enum Prop {
   ClipOut // INVAR-EXT: View::clip_out
   Gradient // INVAR-EXT: View::gradient
   InsetShadows // INVAR-EXT: View::inset_shadows
+  RingGapColor // INVAR-EXT: View::ring_gap_color
+  RingInset // INVAR-EXT: View::ring_inset
+  GroupAlpha // INVAR-EXT: View::group_alpha
 }
 
 ///|
@@ -3779,6 +3783,9 @@ pub fn Prop::to_string(self : Prop) -> String {
       .ClipOut => "ClipOut" // INVAR-EXT: View::clip_out
       .Gradient => "Gradient" // INVAR-EXT: View::gradient
       .InsetShadows => "InsetShadows" // INVAR-EXT: View::inset_shadows
+      .RingGapColor => "RingGapColor" // INVAR-EXT: View::ring_gap_color
+      .RingInset => "RingInset" // INVAR-EXT: View::ring_inset
+      .GroupAlpha => "GroupAlpha" // INVAR-EXT: View::group_alpha
     })
   }
   __mbt_show_run()
@@ -3943,6 +3950,9 @@ fn Prop::ord(self : Prop) -> Int {
     .ClipOut => 114 // INVAR-EXT: View::clip_out
     .Gradient => 115 // INVAR-EXT: View::gradient
     .InsetShadows => 116 // INVAR-EXT: View::inset_shadows
+    .RingGapColor => 117 // INVAR-EXT: View::ring_gap_color
+    .RingInset => 118 // INVAR-EXT: View::ring_inset
+    .GroupAlpha => 119 // INVAR-EXT: View::group_alpha
   }
 }
 
@@ -5606,6 +5616,23 @@ pub fn View::focus_ring(self : View, r : Live[Option[(Double, Double, Int64)]], 
 
 pub fn View::focus_ring_theme(self : View, loc~ : String = "") -> View {
   self.focus_ring(loc=loc, Live::Is(Some((-1.0, 0.0, 0L))))
+}
+
+///|
+/// Optional solid fill colour (`0xRRGGBBAAL`, `0L` = transparent) for the concentric gap band between the node's
+/// edge and its `View::ring` / `View::focus_ring` stroke, giving WCAG dual-contrast focus rings over any surface.
+pub fn View::ring_gap_color(self : View, color : Live[Int64], loc~ : String = "") -> View {
+  self.bind(loc=loc, .RingGapColor, color, .Paint, fn(c) { self.tree.nodes[self.at].set_look_ring_gap_color(c) })
+  self
+}
+
+///|
+/// Draws this node's `View::ring` / `View::focus_ring` (and optional `ring_gap_color` band) inset inside the node's
+/// own bounds instead of expanding outward, preventing tight parent clips (table rows, clipped lists) from cutting off
+/// focus rings.
+pub fn View::ring_inset(self : View, inset : Live[Bool], loc~ : String = "") -> View {
+  self.bind(loc=loc, .RingInset, inset, .Paint, fn(v) { self.tree.nodes[self.at].set_look_ring_inset(v) })
+  self
 }
 
 ///|

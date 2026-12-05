@@ -1,0 +1,86 @@
+// Wave A3b unit tests: View::ring_gap_color, View::ring_inset, View::group_alpha.
+
+test "wave_a3b: View::ring_gap_color, View::ring_inset, View::group_alpha getters, clamping, sets_together, and PAINT_GROUP_ALPHA" {
+  let gap_sig = signals::signal(0xFFFFFFFFL)
+  let inset_sig = signals::signal(false)
+  let alpha_sig = signals::signal(0.6)
+  let target_ids : Array[NodeId] = []
+  let wrapper_ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      target_ids.push(b.id())
+      let _ = b.size(100.0, 40.0)
+        .ring(Is((2.0, 2.0, 0x007AFFFFL)))
+        .ring_gap_color(By(fn() { gap_sig.get() }))
+        .ring_inset(By(fn() { inset_sig.get() }))
+        .group_alpha(By(fn() { alpha_sig.get() }))
+    })
+    let _ = root.box(fn(w : View) {
+      wrapper_ids.push(w.id())
+      let _ = w.size(80.0, 40.0).sets_together(fn() { true }, fn(_ : Bool) {
+        let _ = w.ring_gap_color_is(0x112233FFL).ring_inset_is(true).group_alpha_is(-0.5)
+      })
+    })
+  })
+  t.laid_out(400.0)
+  let tid = target_ids[0]
+  let wid = wrapper_ids[0]
+
+  debug_assert(t.ring_gap_color_of(tid) == 0xFFFFFFFFL, "initial ring_gap_color")
+  debug_assert(!t.ring_inset_of(tid), "initial ring_inset false")
+  debug_assert((t.group_alpha_of(tid) - 0.6).abs() < 1.0e-6, "initial group_alpha 0.6")
+  debug_assert((t.paint_flags_of(tid) & PAINT_GROUP_ALPHA) != 0, "PAINT_GROUP_ALPHA set when < 1.0")
+
+  // Pure wrapper with group_alpha < 1.0 must stay in drawn_held (draws_any == true) and clamp negative to 0.0
+  debug_assert(t.ring_gap_color_of(wid) == 0x112233FFL, "sets_together ring_gap_color_is")
+  debug_assert(t.ring_inset_of(wid), "sets_together ring_inset_is")
+  debug_assert(t.group_alpha_of(wid) == 0.0, "negative group_alpha clamped to 0.0")
+  debug_assert((t.paint_flags_of(wid) & PAINT_GROUP_ALPHA) != 0, "wrapper has PAINT_GROUP_ALPHA")
+  let mut saw_wrapper = false
+  t.each_drawn_laid(fn(c, _, _, _, _, _, _) {
+    if c.id == wid { saw_wrapper = true }
+  })
+  debug_assert(saw_wrapper, "pure wrapper with group_alpha < 1.0 must be visited by each_drawn_laid")
+
+  // Reactive updates and clamping > 1.0 -> 1.0 clears PAINT_GROUP_ALPHA
+  gap_sig.set(0x000000FFL)
+  inset_sig.set(true)
+  alpha_sig.set(1.5)
+  t.laid_out(400.0)
+  debug_assert(t.ring_gap_color_of(tid) == 0x000000FFL, "reactive ring_gap_color update")
+  debug_assert(t.ring_inset_of(tid), "reactive ring_inset update")
+  debug_assert(t.group_alpha_of(tid) == 1.0, "group_alpha > 1.0 clamped to 1.0")
+  debug_assert((t.paint_flags_of(tid) & PAINT_GROUP_ALPHA) == 0, "PAINT_GROUP_ALPHA cleared at 1.0")
+  t.dispose()
+}
+
+test "wave_a3b: free-pool node recycle resets ring_gap_color, ring_inset, and group_alpha to defaults" {
+  let phase = signals::signal(0)
+  let reused_ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    let _ = root.pick(fn() { phase.get() }, fn(slot : View, p : Int) {
+      if p == 0 {
+        let _ = slot.box(fn(b : View) {
+          let _ = b.size(60.0, 30.0)
+            .ring_gap_color_is(0xABCDEF99L)
+            .ring_inset_is(true)
+            .group_alpha_is(0.4)
+        })
+      } else {
+        let _ = slot.box(fn(b : View) {
+          reused_ids.push(b.id())
+          let _ = b.size(60.0, 30.0)
+        })
+      }
+    })
+  })
+  t.laid_out(200.0)
+  phase.set(1)
+  t.laid_out(200.0)
+  let rid = reused_ids[0]
+  debug_assert(t.ring_gap_color_of(rid) == 0L, "recycled node resets ring_gap_color to 0L")
+  debug_assert(!t.ring_inset_of(rid), "recycled node resets ring_inset to false")
+  debug_assert(t.group_alpha_of(rid) == 1.0, "recycled node resets group_alpha to 1.0")
+  debug_assert((t.paint_flags_of(rid) & PAINT_GROUP_ALPHA) == 0, "recycled node clears PAINT_GROUP_ALPHA")
+  t.dispose()
+}
