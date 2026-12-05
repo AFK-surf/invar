@@ -594,7 +594,9 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   let clipping : Array[view::NodeId] = []
   let clipping_out : Array[view::NodeId] = []
   let rings : Array[(view::NodeId, FixedArray[Double])] = []
-  let blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double)] = []
+  let blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double, Double)] = []
+  let max_gpu_layers = 4
+  let gpu_layers : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
   let emit_shot_blur = fn(kind : Double, bx : Double, by : Double, bw : Double, bh : Double, sigma : Double, alpha : Double) {
     let idx = self.ninst
     let need = (idx + 1) * inst_size
@@ -674,9 +676,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       }
     }
     while blurring.length() > 0 && !open(blurring[blurring.length() - 1].0) {
-      let (bid, bx, by, bw, bh, sigma, ba, push_idx, _) = mbt_compat::opt_unwrap(blurring.pop())
+      let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = mbt_compat::opt_unwrap(blurring.pop())
       close_inner(fn(id) { !tree.holds_in_order(bid, id) })
       if push_idx >= 0 {
+        gpu_layers.v -= 1
         let (ux, uy, uw, uh) = self.blur_patch_bbox(push_idx, bx, by, bw, bh)
         emit_shot_blur(15.0, ux, uy, uw, uh, sigma, ba)
       }
@@ -713,24 +716,35 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       clipping.push(c.id)
     }
     let ga = tree.group_alpha_of(c.id)
+    let parent_a_div = if blurring.is_empty() { 1.0 } else { blurring[blurring.length() - 1].8 }
+    let parent_mul = if blurring.is_empty() { 1.0 } else { blurring[blurring.length() - 1].9 }
     let mut a_eff = if blurring.is_empty() {
       a
+    } else if parent_a_div > 0.0001 {
+      dclamp(a / parent_a_div * parent_mul, 0.0, 1.0)
     } else {
-      let div = blurring[blurring.length() - 1].8
-      if div > 0.0001 { dclamp(a / div, 0.0, 1.0) } else { 0.0 }
+      0.0
     }
     if ga <= 0.002 {
       // Push a zero-alpha sentinel so descendants inside `each_drawn_laid` also get a_eff = 0.0.
-      blurring.push((c.id, x, y, 0.0, 0.0, 0.0, 0.0, -1, 0.0))
+      blurring.push((c.id, x, y, 0.0, 0.0, 0.0, 0.0, -1, 0.0, 0.0))
       return
     }
     if c.blur > 0.0 || ga < 0.9999 {
-      let sigma = if c.blur > 0.0 { c.blur * s } else { -1.0 }
-      let pop_alpha = dclamp(a_eff * ga, 0.0, 1.0)
-      emit_shot_blur(14.0, x, y, c.w * s, c.h * s, sigma, 1.0)
-      let push_idx = self.ninst - 1
-      blurring.push((c.id, x, y, c.w * s, c.h * s, sigma, pop_alpha, push_idx, a))
-      a_eff = 1.0
+      let need_fallback = gpu_layers.v >= max_gpu_layers || (c.blur <= 0.0 && tree.subtree_has_backdrop(c.id))
+      if need_fallback {
+        let new_mul = dclamp(parent_mul * ga, 0.0, 1.0)
+        blurring.push((c.id, x, y, c.w * s, c.h * s, 0.0, 0.0, -1, parent_a_div, new_mul))
+        a_eff = dclamp(a_eff * ga, 0.0, 1.0)
+      } else {
+        let sigma = if c.blur > 0.0 { c.blur * s } else { -1.0 }
+        let pop_alpha = dclamp(a_eff * ga, 0.0, 1.0)
+        emit_shot_blur(14.0, x, y, c.w * s, c.h * s, sigma, 1.0)
+        let push_idx = self.ninst - 1
+        gpu_layers.v += 1
+        blurring.push((c.id, x, y, c.w * s, c.h * s, sigma, pop_alpha, push_idx, a, 1.0))
+        a_eff = 1.0
+      }
     }
     if a_eff <= 0.002 {
       return

@@ -128,3 +128,69 @@ test "wave_a3b: nested group_alpha emits LIFO passthrough pairs with independent
   debug_assert((sc.inst[4 * inst_size + 5] - 15.0).abs() < 1.0e-5 && (sc.inst[4 * inst_size + 11] - 0.5).abs() < 1.0e-5, "outer pop alpha=0.5")
   t.dispose()
 }
+
+test "wave_a3b: nested group_alpha beyond 4 GPU layers falls back to multiplicative alpha without losing opacity" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(l0 : view::View) {
+      let _ = l0.size(80.0, 80.0).group_alpha_is(0.9)
+      let _ = l0.box(fn(l1 : view::View) {
+        let _ = l1.size(80.0, 80.0).group_alpha_is(0.9)
+        let _ = l1.box(fn(l2 : view::View) {
+          let _ = l2.size(80.0, 80.0).group_alpha_is(0.9)
+          let _ = l2.box(fn(l3 : view::View) {
+            let _ = l3.size(80.0, 80.0).group_alpha_is(0.9)
+            let _ = l3.box(fn(l4 : view::View) {
+              let _ = l4.size(80.0, 80.0).group_alpha_is(0.9)
+              let _ = l4.box(fn(leaf : view::View) {
+                let _ = leaf.size(40.0, 40.0).bg(0xFF0000FFL).alpha_is(0.3).group_alpha_is(0.5)
+              })
+            })
+          })
+        })
+      })
+    })
+  }, w=100.0, h=100.0, scale=1.0)
+  let sc = t.scene()
+  let mut pushes = 0
+  let mut pops = 0
+  let mut leaf_a = -1.0
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * inst_size
+    let k = (sc.inst[b + 5] + 0.5).to_int()
+    if k == 14 { pushes += 1 }
+    if k == 15 { pops += 1 }
+    if k == 0 { leaf_a = sc.inst[b + 11] }
+    i += 1
+  }
+  debug_assert(pushes == 4 && pops == 4, "must cap GPU offscreen layers at 4, got " + pushes.to_string() + "/" + pops.to_string())
+  // Layers 0..3 own 0.9^4 on GPU; layers 4 (0.9) + leaf (alpha=0.3 * group_alpha=0.5) multiply into leaf_a = 0.135
+  debug_assert((leaf_a - 0.135).abs() < 1.0e-4, "overflow leaf must keep multiplicative alpha 0.9*0.3*0.5=0.135, got " + leaf_a.to_string())
+  t.dispose()
+}
+
+test "wave_a3b: group_alpha containing backdrop-sampling View::glass falls back to multiplicative alpha (0 kind 14/15)" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(g : view::View) {
+      let _ = g.over_xy(10.0, 10.0).size(80.0, 40.0).group_alpha_is(0.5)
+      let _ = g.box(fn(gl : view::View) {
+        let _ = gl.size(80.0, 40.0).r(12.0)
+          .glass(view::Live::Is(Some(paint::Glass::frosted(blur=6.0, tint=rgba(255, 255, 255, 40), solid=rgba(240, 240, 244, 255)))))
+      })
+    })
+  }, w=120.0, h=80.0, scale=1.0)
+  let sc = t.scene()
+  let mut layers = 0
+  let mut saw_glass = false
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * inst_size
+    let k = (sc.inst[b + 5] + 0.5).to_int()
+    if k == 14 || k == 15 { layers += 1 }
+    if k == 5 || k == 6 { saw_glass = true }
+    i += 1
+  }
+  debug_assert(layers == 0, "group_alpha over glass must not emit offscreen kind 14/15 layers")
+  debug_assert(saw_glass, "glass inside group_alpha must still render")
+  t.dispose()
+}

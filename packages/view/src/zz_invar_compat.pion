@@ -418,13 +418,64 @@ pub fn View::blur(self : View, radius : Live[Double], loc~ : String = "") -> Vie
 
 /// Offscreen group opacity in `[0.0, 1.0]` applied once to this node and its flattened subtree (CSS `opacity` /
 /// CoreAnimation `allowsGroupOpacity` semantics: overlapping opaque children do not bleed through each other).
-/// `1.0` (default) takes the zero-overhead fast path with no offscreen layer.
+/// `1.0` (default) takes the zero-overhead fast path with no offscreen layer. Subtrees containing live
+/// backdrop-sampling `View::glass` / `View::content_lens` or exceeding the 4-layer GPU nesting budget
+/// automatically fall back to multiplicative opacity so backdrop refraction/frosting and opacity stay intact.
 pub fn View::group_alpha(self : View, alpha : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .GroupAlpha, alpha, .Paint, fn(a) {
     let clamped = if a <= 0.0 { 0.0 } else if a >= 1.0 { 1.0 } else { a }
     self.tree.nodes[self.at].set_look_group_alpha(clamped)
   })
   self
+}
+
+///|
+/// Whether node `id` or any live visible descendant uses backdrop-sampling `View::glass` or `View::content_lens`.
+pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
+  let at = id.at
+  let nodes = self.nodes
+  guard at >= 0 && at < nodes.length() else { return false }
+  let root = nodes[at]
+  guard root.live && root.gen == id.gen else { return false }
+  let node_has = fn(n : Node) -> Bool {
+    if !n.live || n.out {
+      return false
+    }
+    let ext = n.look.extra_part
+    !physical_equal(ext, default_look_extra) &&
+    (ext.glass is Some(_) || ext.content_lens.blur > 0.05 || ext.content_lens.refraction > 0.05)
+  }
+  if !self.order_due && at < self.order_of.length() {
+    let o = self.order_of[at]
+    if o >= 0 && o < self.order.length() && self.order[o] == at && o < self.order_end.length() {
+      let end = self.order_end[o]
+      let lim = if end <= self.order.length() { end } else { self.order.length() }
+      let mut i = o
+      while i < lim {
+        if node_has(nodes[self.order[i]]) {
+          return true
+        }
+        i += 1
+      }
+      return false
+    }
+  }
+  let stack : Array[Int] = [at]
+  while !stack.is_empty() {
+    let cur = mbt_compat::opt_unwrap(stack.pop())
+    if cur >= 0 && cur < nodes.length() {
+      let n = nodes[cur]
+      if node_has(n) {
+        return true
+      }
+      if n.live && !n.out {
+        for k in n.kids() {
+          stack.push(k)
+        }
+      }
+    }
+  }
+  false
 }
 
 ///|

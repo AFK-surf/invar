@@ -4,12 +4,52 @@
 
 import "host"
 import "hostapi"
+import "paint"
 import "ui"
 import "view"
 
+fn a3b_unique_png(tag : String) -> String {
+  "/tmp/invar_wave_a3b_" + tag + "_" + hostapi::now().to_int().to_string() + ".png"
+}
+
+fn a3b_read_px(path : String, x : Int, y : Int) -> (Int, Int, Int) {
+  host::install()
+  let img_id = hostapi::image_load(path, 4096)
+  debug_assert(img_id > 0, "image_load must succeed for " + path)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 200 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  debug_assert(st == 1, "decoded PNG must reach ready state for " + path)
+  let pw = info[0].to_int()
+  let ph = info[1].to_int()
+  let px = FixedArray::make(pw * ph * 4, 0 as Byte)
+  debug_assert(hostapi::image_pixels(img_id, px), "image_pixels must succeed for " + path)
+  let o = (y * pw + x) * 4
+  (px[o].to_int(), px[o + 1].to_int(), px[o + 2].to_int())
+}
+
+fn a3b_nest(v : view::View, depth : Int, leaf_alpha : Double) -> Unit {
+  if depth == 0 {
+    let _ = v.box(fn(leaf : view::View) {
+      let _ = leaf.size(40.0, 40.0).bg(0xFF0000FFL).alpha_is(leaf_alpha).group_alpha_is(0.5)
+    })
+    return
+  }
+  let _ = v.box(fn(g : view::View) {
+    let _ = g.size(40.0, 40.0).group_alpha_is(0.9)
+    a3b_nest(g, depth - 1, leaf_alpha)
+  })
+}
+
 test "wave_a3b_3x_metal_offscreen_group_alpha_and_focus_rings" {
   debug_assert(is_supported(), "Apple macOS host must support offscreen film/picture")
-  let png_path = "/tmp/invar_wave_a3b_3x.png"
+  let env_path = ui::env("INVAR_WAVE_A3B_SHOT")
+  let png_path = if env_path != "" { env_path } else { a3b_unique_png("3x") }
   let w_pt = 640.0
   let h_pt = 420.0
   let sc = 3.0
@@ -219,4 +259,68 @@ test "wave_a3b_3x_metal_offscreen_group_alpha_and_focus_rings" {
     "AFTER ring_inset must render bright cyan ring inside tight-clipped row")
   debug_assert(px[off_inset_before + 2].to_int() < 80,
     "BEFORE outer ring on tight-clipped row must be clipped off (dark row bg)")
+}
+
+test "wave_a3b_metal_nested_group_alpha_beyond_4_layers_preserves_opacity" {
+  debug_assert(is_supported(), "Apple macOS host must support offscreen film/picture")
+  for depth in [0, 2, 3, 4, 5] {
+    let path = a3b_unique_png("nest_d" + depth.to_string())
+    let ok = picture(fn(root : view::View) {
+      let _ = root.size(60.0, 60.0).bg(0xFFFFFFFFL)
+      a3b_nest(root, depth, 0.3)
+    }, path=path, w=60.0, h=60.0, scale=1.0)
+    debug_assert(ok, "nested group_alpha render must succeed at depth=" + depth.to_string())
+    let (r, g, b) = a3b_read_px(path, 20, 20)
+    let mut exp_a = 0.3 * 0.5
+    for _ in 0..<depth { exp_a = exp_a * 0.9 }
+    let exp_g = (255.0 * (1.0 - exp_a)).to_int()
+    debug_assert(r >= 250 && (g - exp_g).abs() <= 4 && (b - exp_g).abs() <= 4,
+      "depth=" + depth.to_string() + " expected G/B~" + exp_g.to_string() + ", got (" + r.to_string() + "," + g.to_string() + "," + b.to_string() + ")")
+  }
+}
+
+test "wave_a3b_metal_glass_inside_group_alpha_preserves_live_backdrop" {
+  debug_assert(is_supported(), "Apple macOS host must support offscreen film/picture")
+  // 1. Frosted glass at ga = 1.0, 0.999, 0.5 over split blue/white backdrop (must never turn dark gray!)
+  for ga in [1.0, 0.999, 0.5] {
+    let path = a3b_unique_png("frosted_" + (ga * 1000.0).to_int().to_string())
+    let ok = picture(fn(root : view::View) {
+      let _ = root.size(120.0, 60.0).bg(0xFFFFFFFFL)
+      let _ = root.box(fn(stripe : view::View) {
+        let _ = stripe.over_xy(0.0, 0.0).size(60.0, 60.0).bg(0x0000FFFFL)
+      })
+      let _ = root.box(fn(g : view::View) {
+        let _ = g.over_xy(20.0, 10.0).size(80.0, 40.0).group_alpha_is(ga)
+        let _ = g.box(fn(gl : view::View) {
+          let _ = gl.size(80.0, 40.0).r(12.0)
+            .glass(view::Live::Is(Some(paint::Glass::frosted(blur=6.0, tint=ui::rgba(255, 255, 255, 40), solid=ui::rgba(240, 240, 244, 255)))))
+        })
+      })
+    }, path=path, w=120.0, h=60.0, scale=1.0)
+    debug_assert(ok, "frosted glass inside group_alpha render must succeed")
+    let (r1, g1, b1) = a3b_read_px(path, 30, 30)
+    let (r2, g2, b2) = a3b_read_px(path, 90, 30)
+    debug_assert(b1 >= 220 && r1 <= 80, "frosted ga=" + ga.to_string() + " over blue must stay blue, got (" + r1.to_string() + "," + g1.to_string() + "," + b1.to_string() + ")")
+    debug_assert(r2 >= 235 && g2 >= 235 && b2 >= 235, "frosted ga=" + ga.to_string() + " over white must stay bright white, got (" + r2.to_string() + "," + g2.to_string() + "," + b2.to_string() + ")")
+  }
+  // 2. Clear liquid glass at group_alpha = 0.5 over split blue/white backdrop
+  let cpath = a3b_unique_png("clear_05")
+  let cok = picture(fn(root : view::View) {
+    let _ = root.size(120.0, 60.0).bg(0xFFFFFFFFL)
+    let _ = root.box(fn(stripe : view::View) {
+      let _ = stripe.over_xy(0.0, 0.0).size(60.0, 60.0).bg(0x0000FFFFL)
+    })
+    let _ = root.box(fn(g : view::View) {
+      let _ = g.over_xy(20.0, 10.0).size(80.0, 40.0).group_alpha_is(0.5)
+      let _ = g.box(fn(gl : view::View) {
+        let _ = gl.size(80.0, 40.0).r(12.0)
+          .glass(view::Live::Is(Some(paint::Glass::clear(refraction=18.0, bezel=12.0))))
+      })
+    })
+  }, path=cpath, w=120.0, h=60.0, scale=1.0)
+  debug_assert(cok, "clear glass inside group_alpha render must succeed")
+  let (cr1, cg1, cb1) = a3b_read_px(cpath, 30, 30)
+  let (cr2, cg2, cb2) = a3b_read_px(cpath, 90, 30)
+  debug_assert(cb1 >= 220 && cr1 <= 80, "clear ga=0.5 over blue must stay blue, got (" + cr1.to_string() + "," + cg1.to_string() + "," + cb1.to_string() + ")")
+  debug_assert(cr2 >= 235 && cg2 >= 235 && cb2 >= 235, "clear ga=0.5 over white must stay bright white, got (" + cr2.to_string() + "," + cg2.to_string() + "," + cb2.to_string() + ")")
 }
