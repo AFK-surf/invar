@@ -274,13 +274,38 @@ pub struct ComboboxScope {
 
 let combobox_scope_key : Lent[ComboboxScope] = Lent::new()
 
-/// Lend `cb` to descendants of `self` so an enclosed editable `TextField` adopts combobox virtual focus.
-pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> View {
-  self.lends(combobox_scope_key, cb)
+/// Lend `cb` to descendants of `self` so an enclosed editable `TextField` reactively adopts combobox virtual focus
+/// (including fields mounted and focused before `lends_combobox_scope` is called). Returns a disposer that removes
+/// `cb` if it is still the active scope on `self` and notifies reactive readers.
+pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit {
+  guard self.alive() else { return fn() { () } }
+  let _ = self.lends(combobox_scope_key, cb)
+  self.tree.combobox_scope_rev.set(self.tree.combobox_scope_rev.untracked() + 1)
+  let removed = mbt_compat::ref_new(false)
+  fn() -> Unit {
+    if removed.v {
+      return
+    }
+    removed.v = true
+    let ls = combobox_scope_key.lenders
+    let len = ls.length()
+    for i in 0..<len {
+      if ls[i].0.same(self) && physical_equal(ls[i].1, cb) {
+        let last = len - 1
+        if i != last {
+          ls[i] = ls[last]
+        }
+        ls.pop() |> ignore
+        self.tree.combobox_scope_rev.set(self.tree.combobox_scope_rev.untracked() + 1)
+        break
+      }
+    }
+  }
 }
 
-/// Read the nearest enclosing `ComboboxScope`, if any.
+/// Read the nearest enclosing `ComboboxScope`, if any (reactive to late-bound `lends_combobox_scope` and removal).
 pub fn View::combobox_scope(self : View) -> Option[ComboboxScope] {
+  let _ = self.tree.combobox_scope_rev.get()
   self.lent(combobox_scope_key)
 }
 

@@ -186,3 +186,177 @@ test "kit: external add_scope chains pre-existing on_key and stops delegating af
   }
   t.dispose()
 }
+
+test "kit: late-bound add_scope on already-mounted focused ui::Field upgrades to Combobox and reverts on unmount" {
+  let show_sel = signals::signal(false)
+  let field_ext = ui::Field::new(text="al")
+  let empty_ext : Option[view::View] = None
+  let ref_ext = ui::ref_new(empty_ext)
+  let empty_s : Option[headless::Selector[Int]] = None
+  let ref_s = ui::ref_new(empty_s)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(ext_group) {
+      ref_ext.v = Some(ext_group)
+      let _ = ui::field(
+        ext_group,
+        field_ext,
+        label="Late Query",
+        max_lines=1,
+        leaves=[ui::key_code_down, ui::key_code_up, ui::key_enter],
+      )
+    })
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "Late" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(sv, s) {
+          ref_s.v = Some(s)
+          match ref_ext.v {
+            Some(ext) => s.add_scope(ext)
+            None => ()
+          }
+          sv.show(fn() { s.is_open() }, fn(p) {
+            let _ = s.listbox(p, fn(l) {
+              for k in [1, 2] {
+                let _ = s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+                  let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(28.0)))
+                })
+              }
+            })
+          })
+        },
+        filterable=true,
+      )
+    })
+  })
+  // Focus field BEFORE Selector mounts
+  field_ext.focus()
+  t.set_a11y(true)
+  t.frame()
+  let wire_before = t.a11y_update()
+  let foc_before = find_wire_line_for_focus(wire_before)
+  if !foc_before.contains("\u{1F}TextField\u{1F}") || !foc_before.contains("\u{1F}Late Query\u{1F}") {
+    panic("persistent field before Selector mount must be TextField, got:\n" + foc_before)
+  }
+  // Now mount Selector which calls late add_scope(ext_group), then open via ArrowDown
+  show_sel.set(true)
+  t.frame()
+  let s = match ref_s.v { Some(x) => x; None => panic("missing late selector") }
+  t.key(ui::key_code_down)
+  t.frame()
+  if !s.is_open() || s.active_key() != Some(1) {
+    panic("ArrowDown after late add_scope must open selector and highlight 1")
+  }
+  let wire_open = t.a11y_update()
+  let foc_open = find_wire_line_for_focus(wire_open)
+  if !foc_open.contains("\u{1F}Combobox\u{1F}") || !foc_open.contains("\u{1F}Late Query\u{1F}") {
+    panic("late-bound add_scope must reactively upgrade already-mounted field to Combobox, got:\n" + foc_open + "\nfull:\n" + wire_open)
+  }
+  let mut parts_n = 0
+  let mut ctrl_s = ""
+  let mut act_s = ""
+  for p in foc_open.split("\u{1F}") {
+    if parts_n == 17 { ctrl_s = p.to_string() }
+    if parts_n == 18 { act_s = p.to_string() }
+    parts_n = parts_n + 1
+  }
+  if ctrl_s == "" || act_s == "" || !wire_open.contains("N\u{1F}\{ctrl_s}\u{1F}Listbox\u{1F}") || !wire_open.contains("N\u{1F}\{act_s}\u{1F}Option\u{1F}") {
+    panic("late-bound Combobox must emit live controls & active_descendant, got ctrl=\{ctrl_s} act=\{act_s}\n" + wire_open)
+  }
+  // Unmount Selector while keeping persistent field mounted and focused -> must revert to TextField
+  show_sel.set(false)
+  t.frame()
+  t.set_a11y(false)
+  t.set_a11y(true)
+  t.frame()
+  let wire_after = t.a11y_update()
+  let foc_after = find_wire_line_for_focus(wire_after)
+  if !foc_after.contains("\u{1F}TextField\u{1F}") {
+    panic("unmounting late-bound Selector must revert persistent field back to TextField, got:\n" + foc_after)
+  }
+  t.dispose()
+}
+
+test "kit: repeated Selector mount/unmount cycles on persistent external add_scope leave zero retained delegates" {
+  let show_sel = signals::signal(false)
+  let field_ext = ui::Field::new(text="")
+  let base_calls = ui::ref_new(0)
+  let dead_calls = ui::ref_new(0)
+  let empty_ext : Option[view::View] = None
+  let ref_ext = ui::ref_new(empty_ext)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(ext_group) {
+      ref_ext.v = Some(ext_group)
+      let _ = ext_group.on_key(fn(_k : view::Key) -> Bool {
+        base_calls.v = base_calls.v + 1
+        false
+      })
+      let _ = ui::field(
+        ext_group,
+        field_ext,
+        label="Persistent",
+        max_lines=1,
+        leaves=[ui::key_code_down],
+      )
+    })
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "Transient" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(_sv, s) {
+          match ref_ext.v {
+            Some(ext) => s.add_scope(ext)
+            None => ()
+          }
+        },
+        filterable=true,
+        on_open_change=fn(_) { dead_calls.v = dead_calls.v + 1 },
+      )
+    })
+  })
+  field_ext.focus()
+  t.frame()
+  // Measure baseline base_calls before any Selector mounts
+  base_calls.v = 0
+  t.key(ui::key_code_down)
+  t.frame()
+  let baseline = base_calls.v
+  if baseline == 0 {
+    panic("expected baseline base_calls > 0")
+  }
+  let mut cycle = 0
+  while cycle < 100 {
+    show_sel.set(true)
+    t.frame()
+    show_sel.set(false)
+    t.frame()
+    cycle = cycle + 1
+  }
+  let ext = match ref_ext.v { Some(v) => v; None => panic("missing ext") }
+  // Also verify direct removable delegates on the persistent container clean up completely
+  let extra_calls = ui::ref_new(0)
+  let mut d_i = 0
+  while d_i < 100 {
+    let dispose = ext.on_key_removable(fn(_k : view::Key) -> Bool {
+      extra_calls.v = extra_calls.v + 1
+      false
+    })
+    dispose()
+    d_i = d_i + 1
+  }
+  base_calls.v = 0
+  dead_calls.v = 0
+  extra_calls.v = 0
+  t.key(ui::key_code_down)
+  t.frame()
+  if base_calls.v != baseline || dead_calls.v != 0 || extra_calls.v != 0 {
+    panic("after 100 mount/unmount cycles, expected base=\{baseline} dead=0 extra=0, got base=\{base_calls.v} dead=\{dead_calls.v} extra=\{extra_calls.v}")
+  }
+  t.dispose()
+}

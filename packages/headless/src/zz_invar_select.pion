@@ -328,20 +328,24 @@ fn Selector::add_scope_inner[K : Eq](self : Selector[K], v : view::View, lend_co
   self.scope_nodes.push(v)
   self.scope_rev.set(self.scope_rev.untracked() + 1)
   if lend_combobox {
-    let _ = v.lends_combobox_scope(view::ComboboxScope::{
+    let drop_cb = v.lends_combobox_scope(view::ComboboxScope::{
       active: fn() -> Bool { self.alive_sig.get() && self.node.alive() },
       expanded: fn() -> Bool { self.is_open() },
       controls: fn() -> Option[view::NodeId] { self.controls_id() },
       active_descendant: fn() -> Option[view::NodeId] { self.active_descendant_id() },
     })
+    let _ = self.node.owns(drop_cb)
+    let _ = v.owns(drop_cb)
   }
   if !self.node.tree.holds(self.node.id(), v.id()) {
-    let _ = v.also_on_key(fn(k : view::Key) -> Bool {
+    let drop_key = v.on_key_removable(fn(k : view::Key) -> Bool {
       if !self.alive_sig.untracked() || !self.node.alive() || !v.alive() || !signals::untracked(fn() -> Bool { v.focus_within() }) {
         return false
       }
       self.handle_key(k, v.cause_at())
     })
+    let _ = self.node.owns(drop_key)
+    let _ = v.owns(drop_key)
   }
   let _ = v.owns(fn() {
     view::array_retain(self.scope_nodes, fn(n : view::View) -> Bool { n.id() != v.id() })
@@ -885,12 +889,13 @@ pub fn selector[K : Eq](
     // Chain keyboard dispatch on the selector container so both trigger and any descendant
     // `ui::Field` registered via `add_scope` receive ancestor-scoped (`within=held`) host key events
     // without clobbering any key handler installed by `look`.
-    let _ = v.also_on_key(fn(k : view::Key) -> Bool {
+    let drop_root_key = v.on_key_removable(fn(k : view::Key) -> Bool {
       if !sel.alive_sig.untracked() || !v.alive() || !signals::untracked(fn() -> Bool { v.focus_within() }) || !sel.owns_focus() {
         return false
       }
       sel.handle_key(k, v.cause_at())
     })
+    let _ = v.owns(drop_root_key)
     // Controlled open_by: land active_key whenever the parent opens the popup.
     match open_by {
       Some(og) => {

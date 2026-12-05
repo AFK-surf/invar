@@ -387,6 +387,53 @@ check("Combobox virtual focus exposes aria-controls and aria-activedescendant re
   assert.equal(cb.getAttribute("aria-activedescendant"), null);
 });
 
+check("editable Combobox preserves query textContent=value and lets Enter/Space bubble without activating ancestors", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [30, 32] }),
+    node(30, "Group", { label: "Form Card", actions: "a", kids: [31] }),
+    node(31, "Combobox", {
+      label: "Query",
+      value: "al",
+      flags: "eE",
+      actions: "taf",
+      controls: 32,
+      activeDescendant: 34,
+    }),
+    node(32, "Listbox", { label: "Items", kids: [33, 34] }),
+    node(33, "Option", { label: "Item 1", actions: "a" }),
+    node(34, "Option", { label: "Item 2", actions: "a" }),
+  ]));
+  const cb = elOf(31);
+  assert.equal(cb.getAttribute("role"), "combobox");
+  assert.equal(cb.getAttribute("aria-label"), "Query");
+  assert.equal(cb.textContent, "al", "Combobox textContent must reflect value, not label");
+  assert.equal(cb.getAttribute("aria-valuetext"), null, "Combobox should not emit range-only aria-valuetext");
+  assert.equal(cb.getAttribute("aria-controls"), "invar-a11y-32");
+  assert.equal(cb.getAttribute("aria-activedescendant"), "invar-a11y-34");
+
+  for (const key of ["Enter", " "]) {
+    posted.length = 0;
+    const ev = cb.dispatch("keydown", { key });
+    assert.equal(ev.defaultPrevented, false, `editable Combobox ${JSON.stringify(key)} must not preventDefault`);
+    assert.equal(ev.stopped, false, `editable Combobox ${JSON.stringify(key)} must bubble to window host`);
+    assert.deepEqual(posted, [], `editable Combobox ${JSON.stringify(key)} must not synthesize activate on self or Group`);
+  }
+
+  // Updating query value updates textContent cleanly while keeping aria-label
+  send(tree(false, [
+    node(31, "Combobox", {
+      label: "Query",
+      value: "alpha",
+      flags: "eE",
+      actions: "taf",
+      controls: 32,
+      activeDescendant: 34,
+    }),
+  ]));
+  assert.equal(cb.getAttribute("aria-label"), "Query");
+  assert.equal(cb.textContent, "alpha");
+});
+
 if (failures) {
   console.error(`${failures} a11y bridge test(s) failed`);
   process.exit(1);

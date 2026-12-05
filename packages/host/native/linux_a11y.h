@@ -156,15 +156,23 @@ static GtkATContext *a11y_obj_context(GtkAccessible *self) {
   return o->ctx ? g_object_ref(o->ctx) : NULL;
 }
 
+static int a11y_effective_focus(void) {
+  if (!a11y_focus) return 0;
+  A11yNode *foc = a11y_node(a11y_focus);
+  if (foc && foc->active_descendant > 0 && a11y_node(foc->active_descendant)) {
+    return foc->active_descendant;
+  }
+  return a11y_focus;
+}
+
 static gboolean a11y_obj_state(GtkAccessible *self, GtkAccessiblePlatformState state) {
   A11yNode *n = a11y_node(((MBA11yObj *)self)->nid);
   if (!n) return FALSE;
   switch (state) {
     case GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSABLE: return a11y_has(n->actions, 'a') || a11y_has(n->actions, 'f');
     case GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED: {
-      if (n->nid == a11y_focus) return TRUE;
-      A11yNode *foc = a11y_focus ? a11y_node(a11y_focus) : NULL;
-      return foc && foc->active_descendant == n->nid;
+      int ef = a11y_effective_focus();
+      return ef != 0 && n->nid == ef;
     }
     default: return FALSE;
   }

@@ -177,19 +177,46 @@ int main() {
   VariantClear(&ctrl);
   c_frag->Release();
 
-  // 5. Active descendant: Root::GetFocus() and HasKeyboardFocus resolve to active option 15
+  // 5. Active descendant: Root::GetFocus() and HasKeyboardFocus resolve to active option 15 (single focus)
   focused = 10;
-  IRawElementProviderSimple *opt_frag = simple_of(15);
-  if (!opt_frag) return fail("missing option 15 provider");
-  VARIANT has_foc;
-  VariantInit(&has_foc);
-  if (FAILED(opt_frag->GetPropertyValue(UIA_HasKeyboardFocusPropertyId, &has_foc)) || has_foc.vt != VT_BOOL ||
-      has_foc.boolVal != VARIANT_TRUE)
+  Root *test_root = new Root();
+  IRawElementProviderFragment *got_focus = NULL;
+  if (FAILED(test_root->GetFocus(&got_focus)) || !got_focus)
+    return fail("Root::GetFocus() must return active descendant fragment");
+  IRawElementProviderSimple *got_simple = NULL;
+  if (FAILED(got_focus->QueryInterface(IID_PPV_ARGS(&got_simple))) || !got_simple)
+    return fail("Root::GetFocus() result must implement IRawElementProviderSimple");
+  VARIANT foc_name, foc_ct, foc_has;
+  VariantInit(&foc_name);
+  VariantInit(&foc_ct);
+  VariantInit(&foc_has);
+  if (FAILED(got_simple->GetPropertyValue(UIA_NamePropertyId, &foc_name)) || foc_name.vt != VT_BSTR ||
+      wcscmp(foc_name.bstrVal, L"Japan") != 0)
+    return fail("Root::GetFocus() must resolve to option 'Japan'");
+  if (FAILED(got_simple->GetPropertyValue(UIA_ControlTypePropertyId, &foc_ct)) || foc_ct.vt != VT_I4 ||
+      foc_ct.lVal != UIA_ListItemControlTypeId)
+    return fail("Root::GetFocus() must have ListItem control type");
+  if (FAILED(got_simple->GetPropertyValue(UIA_HasKeyboardFocusPropertyId, &foc_has)) || foc_has.vt != VT_BOOL ||
+      foc_has.boolVal != VARIANT_TRUE)
     return fail("active descendant option 15 must report HasKeyboardFocus=TRUE");
-  VariantClear(&has_foc);
-  opt_frag->Release();
-  if (effective_focus_id() != 15) return fail("effective_focus_id must resolve to active option 15");
+  VariantClear(&foc_name);
+  VariantClear(&foc_ct);
+  VariantClear(&foc_has);
+  got_simple->Release();
+  got_focus->Release();
+  test_root->Release();
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + active_descendant)\n");
+  // Controller 10 must report HasKeyboardFocus=FALSE while active descendant 15 holds focus
+  IRawElementProviderSimple *cb_foc = simple_of(10);
+  if (!cb_foc) return fail("missing combobox 10 provider");
+  VARIANT cb_has;
+  VariantInit(&cb_has);
+  if (FAILED(cb_foc->GetPropertyValue(UIA_HasKeyboardFocusPropertyId, &cb_has)) || cb_has.vt != VT_BOOL ||
+      cb_has.boolVal != VARIANT_FALSE)
+    return fail("combobox 10 must report HasKeyboardFocus=FALSE while option 15 is active descendant");
+  VariantClear(&cb_has);
+  cb_foc->Release();
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus)\n");
   return 0;
 }

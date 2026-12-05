@@ -141,6 +141,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
   // Accessibility live DOM mirror (lazily created on first tree sync)
   let a11yEl = null;
   const a11yNodes = new Map();
+  const a11yKeyPassthrough = new WeakSet();
   let a11ySyncingFocus = false;
   let lastA11yFocusId = "0";
   const pendingA11yGeom = new Set();
@@ -274,11 +275,27 @@ export function attachHostBridge(rt, perfHooks = {}) {
         deliverA11yAction({ op: "focus", action: "focus", id: Number(nid) });
       });
       el.addEventListener("keydown", (e) => {
+        if (a11yKeyPassthrough.has(e)) return;
         const cur = a11yNodes.get(nid);
         if (!cur || cur.flags.includes("d")) {
           if (cur && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
             e.stopPropagation();
+          }
+          return;
+        }
+        // Editable controls (TextField, SearchField, editable Combobox) and Combobox triggers
+        // let Enter / Space pass through to the host key pipeline without synthesizing a11y
+        // `activate` or triggering pressable a11y ancestors (Selector commits active option on
+        // Enter and editable fields type Space).
+        if (
+          cur.actions.includes("t") ||
+          cur.role === "TextField" ||
+          cur.role === "SearchField" ||
+          cur.role === "Combobox"
+        ) {
+          if (e.key === "Enter" || e.key === " ") {
+            a11yKeyPassthrough.add(e);
           }
           return;
         }
@@ -339,13 +356,22 @@ export function attachHostBridge(rt, perfHooks = {}) {
     }
 
     const isGenericText = node.role === "Text" || (spec.tag === "span" && spec.role === null);
+    const isValueTextRole =
+      node.role === "Combobox" || node.role === "TextField" || node.role === "SearchField";
     const hasKids = node.kids && node.kids.length > 0;
     const label = node.label || node.value || node.description || "";
-    if (!last || last.label !== label || last.isGenericText !== isGenericText || last.hasKids !== hasKids) {
+    const textContent = isValueTextRole ? (node.value || "") : label;
+    if (
+      !last ||
+      last.label !== label ||
+      last.textContent !== textContent ||
+      last.isGenericText !== isGenericText ||
+      last.hasKids !== hasKids
+    ) {
       if (!isGenericText && label) el.setAttribute("aria-label", label);
       else el.removeAttribute("aria-label");
       if (!hasKids) {
-        if (el.textContent !== label) el.textContent = label;
+        if (el.textContent !== textContent) el.textContent = textContent;
       }
       semanticChanged = true;
     }
@@ -399,8 +425,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
       semanticChanged = true;
     }
 
-    if (!last || last.value !== node.value) {
-      if (node.value) el.setAttribute("aria-valuetext", node.value);
+    if (!last || last.value !== node.value || last.isValueTextRole !== isValueTextRole) {
+      if (node.value && !isValueTextRole) el.setAttribute("aria-valuetext", node.value);
       else el.removeAttribute("aria-valuetext");
       semanticChanged = true;
     }
@@ -450,8 +476,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
     node._last = {
       role: spec.role,
       label,
+      textContent,
       description,
       isGenericText,
+      isValueTextRole,
       hasKids,
       value: node.value,
       hasRange: node.hasRange,

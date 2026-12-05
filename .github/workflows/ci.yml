@@ -426,7 +426,7 @@ jobs:
             PID_AG_GEN=$!
             nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
-            nice -n 10 bash scripts/check-android-host.sh --static-only > "$AG_LOGS/android-static.log" 2>&1 &
+            nice -n 10 bash scripts/check-android-host.sh > "$AG_LOGS/android-static.log" 2>&1 &
             PID_AG_AND=$!
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
@@ -1081,7 +1081,7 @@ jobs:
             PID_AG_GEN=$!
             nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
-            nice -n 10 bash scripts/check-android-host.sh --static-only > "$AG_LOGS/android-static.log" 2>&1 &
+            nice -n 10 bash scripts/check-android-host.sh > "$AG_LOGS/android-static.log" 2>&1 &
             PID_AG_AND=$!
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!

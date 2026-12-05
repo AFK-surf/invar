@@ -4156,13 +4156,18 @@ static id a11y_hit(NSPoint screen) {
   return best ? a11y_element(best) : nil;
 }
 
-static id a11y_focused_element(void) {
-  if (!a11y_focus) return nil;
+static int a11y_effective_focus(void) {
+  if (!a11y_focus) return 0;
   MBA11yNode *foc = a11y_nodes[@(a11y_focus)];
   if (foc && foc.activeDescendant > 0 && a11y_nodes[@(foc.activeDescendant)]) {
-    return a11y_element(foc.activeDescendant);
+    return foc.activeDescendant;
   }
-  return a11y_element(a11y_focus);
+  return a11y_focus;
+}
+
+static id a11y_focused_element(void) {
+  int ef = a11y_effective_focus();
+  return ef ? a11y_element(ef) : nil;
 }
 
 // what is asked of the node's widget, posted to the app (`text`: the words a set_text puts in it)
@@ -4254,10 +4259,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   return !a11y_has(self.node.flags, 'd');
 }
 - (BOOL)isAccessibilityFocused {
-  if (!self.node) return NO;
-  if (self.nid == a11y_focus) return YES;
-  MBA11yNode *foc = a11y_focus ? a11y_nodes[@(a11y_focus)] : nil;
-  return foc && foc.activeDescendant == self.nid;
+  int ef = a11y_effective_focus();
+  return self.node != nil && ef != 0 && self.nid == ef;
 }
 - (BOOL)isAccessibilitySelected {
   return a11y_has(self.node.flags, 's');

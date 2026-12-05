@@ -406,7 +406,11 @@ pub struct Tree {
   mut measuring_origin_x : Double
   mut measuring_origin_known : Bool
   sources : Bool
-  mut nodes : Array[Node]
+  // INVAR-EXT: reactive combobox-scope revision & removable key delegate map (zero cost when unused)
+  priv combobox_scope_rev : signals::Signal[Int]
+  priv key_delegates : mbt_compat::OrderedMap[Int, (Int, Option[(Key) -> Bool], Array[(Int, (Key) -> Bool)])]
+  priv mut next_key_delegate : Int
+  priv mut nodes : Array[Node]
   mut free : Array[Int]
   looks_due : Array[Int]
   places_due : Array[Int]
@@ -824,6 +828,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     measuring_origin_x: 0.0,
     measuring_origin_known: false,
     sources: sources,
+    combobox_scope_rev: signals::signal(0),
+    key_delegates: mbt_compat::ordered_map_new(),
+    next_key_delegate: 0,
     nodes: [],
     free: [],
     looks_due: [],
@@ -8221,6 +8228,7 @@ pub fn Key::__mbt_debug_repr(self : Key) -> mbt_compat::MbtDebugRepr {
 /// nothing else is told of then. Asked topmost first (Tree::key_at).
 pub fn View::on_key(self : View, f : (Key) -> Bool) -> View {
   guard self.live() is Some(n) else { return self }
+  self.tree.key_delegates.remove(self.at)
   n.input_mut().on_key = Some(f)
   // INVAR-EXT: regular on_key clears prior on_key_first priority
   if n.input.owned { n.input.key_first = false }
@@ -8229,18 +8237,71 @@ pub fn View::on_key(self : View, f : (Key) -> Bool) -> View {
 }
 
 ///|
-/// Chain an additional key handler `f` onto `self` without replacing any existing `on_key` handler:
-/// if an earlier handler was already installed, it runs first and `f` runs only when it returns `false`.
-// INVAR-EXT: non-destructive key handler chaining for composite scopes
-pub fn View::also_on_key(self : View, f : (Key) -> Bool) -> View {
-  guard self.live() is Some(n) else { return self }
-  let next : (Key) -> Bool = match n.input.on_key {
-    Some(prev) => fn(k : Key) -> Bool { if prev(k) { true } else { f(k) } }
-    Option::None => f
+/// Attach a removable key handler `f` onto `self` without replacing any pre-existing `on_key` handler.
+/// Any pre-existing `on_key` runs first; `f` runs only if earlier handlers return `false`.
+/// Calling the returned closure removes `f` and restores the original `on_key` when no delegates remain,
+/// preventing handler accumulation across repeated mount/unmount cycles on persistent containers.
+// INVAR-EXT: removable non-destructive key delegate chaining for composite scopes
+pub fn View::on_key_removable(self : View, f : (Key) -> Bool) -> () -> Unit {
+  guard self.live() is Some(n) else { return fn() { () } }
+  let at = self.at
+  let gen = n.gen
+  let tree = self.tree
+  let lid = tree.next_key_delegate + 1
+  tree.next_key_delegate = lid
+  let need_install = match tree.key_delegates.get(at) {
+    Some((g, _, listeners)) if g == gen => {
+      listeners.push((lid, f))
+      false
+    }
+    _ => {
+      let base = n.input.on_key
+      let listeners : Array[(Int, (Key) -> Bool)] = [(lid, f)]
+      tree.key_delegates.set(at, (gen, base, listeners))
+      true
+    }
   }
-  n.input_mut().on_key = Some(next)
-  n.set_key_said(n.input.key_said + 1)
-  self
+  if need_install {
+    n.input_mut().on_key = Some(fn(k : Key) -> Bool {
+      match tree.key_delegates.get(at) {
+        Some((g, base, listeners)) if g == gen => {
+          match base {
+            Some(bf) => if bf(k) { return true }
+            Option::None => ()
+          }
+          let snap = listeners.copy()
+          for entry in snap {
+            if (entry.1)(k) {
+              return true
+            }
+          }
+          false
+        }
+        _ => false
+      }
+    })
+    n.set_key_said(n.input.key_said + 1)
+  }
+  let removed = mbt_compat::ref_new(false)
+  fn() -> Unit {
+    if removed.v {
+      return
+    }
+    removed.v = true
+    match tree.key_delegates.get(at) {
+      Some((g, base, listeners)) if g == gen => {
+        array_retain(listeners, fn(e : (Int, (Key) -> Bool)) -> Bool { e.0 != lid })
+        if listeners.length() == 0 {
+          tree.key_delegates.remove(at)
+          if at >= 0 && at < tree.nodes.length() && tree.nodes[at].live && tree.nodes[at].gen == gen {
+            tree.nodes[at].input_mut().on_key = base
+            tree.nodes[at].set_key_said(tree.nodes[at].input.key_said + 1)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
 }
 
 ///|
@@ -10190,6 +10251,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   // signals and the functions it was given, and all they hold. Nothing reads them of an index let go (a handle on it
   // finds nothing), and Tree::made sets each again; what counts on how it was set (behind_set, bones_set…) put back
   // above)
+  self.key_delegates.remove(at)
   n.let_go_held()
   // INVAR-EXT: clear root-owned diagnostic logs when root node is torn down directly
   if at == 0 {
@@ -13795,6 +13857,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     self.quiet_cycles_clear_node(at)
     self.drawn_clear_set(n, Option::None)
     n.drag_said = n.drag_said + 1
+    self.key_delegates.remove(at)
     n.let_go_held()
     if self.takes_changes {
       self.removed.push(NodeId::{ at: at, gen: gen })

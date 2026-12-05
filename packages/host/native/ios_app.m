@@ -2769,11 +2769,16 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 - (NSString *)accessibilityValue {
   MBA11yNode *n = self.node;
   if (!n) return nil;
-  if (n.value.length) return n.value;
+  NSString *adLabel = nil;
   if (n.activeDescendant > 0) {
     MBA11yNode *ad = a11y_nodes[@(n.activeDescendant)];
-    if (ad && ad.label.length) return ad.label;
+    if (ad && ad.label.length) adLabel = ad.label;
   }
+  if (n.value.length && adLabel.length && ![n.value isEqualToString:adLabel]) {
+    return [NSString stringWithFormat:@"%@, %@", n.value, adLabel];
+  }
+  if (n.value.length) return n.value;
+  if (adLabel.length) return adLabel;
   if (n.range && n.high > n.low) return [NSString stringWithFormat:@"%.0f%%", (n.at - n.low) / (n.high - n.low) * 100.0];
   return nil;
 }
@@ -2788,11 +2793,12 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   if (!buttons)
     buttons = [NSSet setWithArray:@[
       @"Button", @"Checkbox", @"Switch", @"Radio", @"Tab", @"MenuItem", @"MenuItemCheckbox", @"MenuItemRadio",
-      @"Option", @"Combobox"
+      @"Option"
     ]];
   NSString *r = n.role;
   UIAccessibilityTraits t = UIAccessibilityTraitNone;
-  if ([buttons containsObject:r]) t |= UIAccessibilityTraitButton;
+  if ([buttons containsObject:r] || ([r isEqualToString:@"Combobox"] && !a11y_has(n.actions, 't')))
+    t |= UIAccessibilityTraitButton;
   if ([r isEqualToString:@"Link"]) t |= UIAccessibilityTraitLink;
   if ([r isEqualToString:@"Heading"] || [r isEqualToString:@"ColumnHeader"]) t |= UIAccessibilityTraitHeader;
   if ([r isEqualToString:@"Image"]) t |= UIAccessibilityTraitImage;
@@ -2977,6 +2983,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   NSMutableSet<NSNumber *> *held = [NSMutableSet set];
   NSMutableArray<NSNumber *> *let_go = [NSMutableArray array];
   BOOL shape = full, changed = NO, modal = NO;
+  int active_target = 0;
   for (NSUInteger i = 1; i < lines.count; i++) {
     NSArray<NSString *> *f = [lines[i] componentsSeparatedByString:@"\x1f"];
     if (f.count < 17 || ![f[0] isEqualToString:@"N"]) continue;
@@ -3001,9 +3008,11 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       if (![o.label isEqualToString:n.label] || ![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] ||
           o.at != n.at || o.controls != n.controls || o.activeDescendant != n.activeDescendant)
         changed = YES;
+      if (o.activeDescendant != n.activeDescendant && n.activeDescendant > 0) active_target = n.activeDescendant;
     } else {
       shape = YES;
       if (a11y_has(n.flags, 'm')) modal = YES;
+      if (n.activeDescendant > 0) active_target = n.activeDescendant;
     }
     a11y_nodes[@(n.nid)] = n;
     [told addObject:n];
@@ -3028,7 +3037,12 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     });
   if (!UIAccessibilityIsVoiceOverRunning() && !UIAccessibilityIsSwitchControlRunning()) return;
   if (modal) UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
-  else if (shape || changed) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
+  else if (active_target > 0 && a11y_nodes[@(active_target)]) {
+    MBA11yElement *target_el = a11y_element(active_target);
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, target_el);
+    NSString *ad_label = a11y_nodes[@(active_target)].label;
+    if (ad_label.length) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, ad_label);
+  } else if (shape || changed) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
 }
 
 int32_t mb_host_system_dark(void) {
