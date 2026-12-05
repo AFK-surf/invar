@@ -30,3 +30,78 @@ test "view: Role::{List, ListItem, Alert, Timer} to_string, equality, and named_
     panic("Role::ListItem, Alert, and Timer must allow naming from held text")
   }
 }
+
+test "view: combobox_scope has zero park/take_in binding wakeups when unused and tracks late/reparented lenders" {
+  let shown = signals::signal(true)
+  let says_runs = mbt_compat::ref_new(0)
+  let host_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let t = Tree::new(fn(root) {
+    root.each(
+      fn() { if shown.get() { [0] } else { [] } },
+      fn(i) { i },
+      fn(slot, _) {
+        host_ref.v = Some(slot)
+        let _ = slot.box(fn(field) {
+          let _ = field.says(Live::By(fn() {
+            says_runs.v = says_runs.v + 1
+            match field.combobox_scope() {
+              Some(cb) if (cb.active)() => Some(said(Role::Combobox, expanded=(cb.expanded)()))
+              _ => Some(said(Role::TextField))
+            }
+          }))
+        })
+      },
+      keeps=fn() { [0] },
+    )
+  })
+  t.frame(100.0, 100.0)
+  if says_runs.v != 1 {
+    panic("expected 1 initial says run, got \{says_runs.v}")
+  }
+  // Park and wake via keeps: must trigger 0 extra says runs when no ComboboxScope exists
+  shown.set(false)
+  t.frame(100.0, 100.0)
+  shown.set(true)
+  t.frame(100.0, 100.0)
+  if says_runs.v != 1 {
+    panic("park/take_in with 0 combobox lenders must trigger 0 extra says runs, got \{says_runs.v}")
+  }
+  // Late lender added on ancestor (0 -> 1) must wake the field and switch role to Combobox
+  let host = match host_ref.v {
+    Some(h) => h
+    Option::None => panic("host missing")
+  }
+  let cb = ComboboxScope::{
+    active: fn() { true },
+    expanded: fn() { true },
+    controls: fn() { Option::None },
+    active_descendant: fn() { Option::None },
+  }
+  let dispose_cb = host.lends_combobox_scope(cb)
+  t.frame(100.0, 100.0)
+  if says_runs.v != 2 {
+    panic("expected late lends_combobox_scope to wake says (runs=2), got \{says_runs.v}")
+  }
+  // Removing the lender (1 -> 0) must wake the field back to TextField
+  dispose_cb()
+  t.frame(100.0, 100.0)
+  if says_runs.v != 3 {
+    panic("expected removing combobox lender to wake says (runs=3), got \{says_runs.v}")
+  }
+  // Park/take_in after returning to 0 lenders must again trigger 0 extra says runs
+  shown.set(false)
+  t.frame(100.0, 100.0)
+  shown.set(true)
+  t.frame(100.0, 100.0)
+  if says_runs.v != 3 {
+    panic("park/take_in after returning to 0 lenders must trigger 0 extra says runs, got \{says_runs.v}")
+  }
+  // Re-adding a lender after park/take_in at 0 lenders must still wake the field
+  let dispose_cb2 = host.lends_combobox_scope(cb)
+  t.frame(100.0, 100.0)
+  if says_runs.v != 4 {
+    panic("expected re-added combobox lender after reparent to wake says (runs=4), got \{says_runs.v}")
+  }
+  dispose_cb2()
+  t.dispose()
+}
