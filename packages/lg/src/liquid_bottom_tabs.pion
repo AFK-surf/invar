@@ -819,7 +819,9 @@ pub fn liquid_bottom_tabs_node(
         if dd_lifted.v {
           dd_lifted.v = false
           dd.update_value(target_i.to_double())
-          dd.release()
+          if dd_self_gen.untracked() == dd.press_gen.untracked() {
+            dd.release()
+          }
         } else {
           dd.slide_to(target_i.to_double())
         }

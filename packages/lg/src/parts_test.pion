@@ -1057,6 +1057,18 @@ test "lg_liquid_bottom_tabs_external_drag_press_survives_after_pointer_hold_and_
   let after_tap = strength()
   dd.release()
   t.run_shown(springs_out)
-  t.dispose()
   require_true(before_tap > 0.95 && after_tap > 0.95, "externally held lens must stay lifted during cross-tab tap: before=\{before_tap}, after=\{after_tap}")
+
+  // Overlapping takeover: pointer hold -> external dd.press() while held -> pointer release must NOT release external press
+  t.press_at(x, y)
+  t.run_for(350.0)
+  dd.press()
+  t.run_shown(springs_out)
+  t.release(x, y)
+  t.run_shown(springs_out)
+  let after_overlap_release = strength()
+  dd.release()
+  t.run_shown(springs_out)
+  t.dispose()
+  require_true(after_overlap_release > 0.95, "pointer release must not drop lens after external dd.press() takeover: got \{after_overlap_release}")
 }
