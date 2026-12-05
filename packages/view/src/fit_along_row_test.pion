@@ -188,3 +188,61 @@ test "fits row View::show(along_row=true) bounded and shrinkable nested rows kee
     panic("shrinkable nested: " + r2)
   }
 }
+
+///|
+fn fit_along_shown_declared_constraints(width : Double, max_w : Option[Double], basis : Option[Double]) -> String {
+  let shown = signals::signal(false)
+  let mut button : Option[View] = Option::None
+  let mut badge : Option[View] = Option::None
+  let tree = Tree::new(fn(root) {
+    root.row(.Is(true)).fits(.Is(true)).width(.Is(Some(90.0))).height(.Is(Some(32.0))) |> ignore
+    root.show(along_row=true, fn() { shown.get() }, fn(item) {
+      badge = Some(item)
+      item.width(.Is(Some(width))).height(.Is(Some(32.0))).shrink(.Is(1.0)) |> ignore
+      if max_w is Some(_) {
+        item.max_width(.Is(max_w)) |> ignore
+      }
+      if basis is Some(_) {
+        item.basis(.Is(basis)) |> ignore
+      }
+    })
+    button = Some(root.box(fn(c) {
+      c.width(.Is(Some(38.0))).height(.Is(Some(32.0))).drops(.Is(1)).shrink(.Is(0.0)) |> ignore
+    }))
+    root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+  })
+  let _ = tree.frame(90.0, 32.0, now=0.0)
+  let b = match button {
+    Some(v) => v
+    Option::None => panic("button missing")
+  }
+  tree.event(10.0, fn() { shown.set(true) })
+  let mut trace = ""
+  for i in 0..<81 {
+    let at = 10.0 + i.to_double() * 5.0
+    let _ = tree.frame(90.0, 32.0, now=at)
+    let bw = b.placed_window_now().2
+    if bw != 38.0 {
+      let w = match badge {
+        Some(v) => v.placed_window_now().2
+        Option::None => -1.0
+      }
+      trace = trace + " @" + at.to_string() + " badge=" + w.to_string() + " button=" + bw.to_string()
+    }
+  }
+  if trace == "" { "steady" } else { trace }
+}
+
+///|
+test "fits row View::show(along_row=true) capped width and explicit basis keep fitting sibling visible" {
+  for w in [30.0, 80.0] {
+    let r = fit_along_shown_declared_constraints(w, Some(30.0), Option::None)
+    if r != "steady" {
+      panic("capped w=" + w.to_string() + r)
+    }
+  }
+  let r_basis = fit_along_shown_declared_constraints(80.0, Option::None, Some(20.0))
+  if r_basis != "steady" {
+    panic("basis<width:" + r_basis)
+  }
+}

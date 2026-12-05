@@ -1406,3 +1406,109 @@ test "fit_come_across: nested min_held explicit width keeps fitting sibling visi
     "direct min_held entry continuity: 195=" + drop_at_195.to_string() + " 200=" + drop_at_200.to_string() + " 201=" + drop_at_201.to_string() + " tail=" + tail2.left.to_string(),
   )
 }
+
+///|
+fn fca_r12_plateau(exit : Bool, width : Double, nested~ : Bool = false) -> (Bool, String) {
+  let root = fca_row(90.0, true)
+  let parent = if nested {
+    let holder = fca_row(-1.0, true)
+    holder.style.shrink = 1.0
+    holder.style.set_basis(Dim::Pt(100.0))
+    holder.style.set_min_held(true)
+    root.add(holder)
+    holder
+  } else {
+    root
+  }
+  let badge = fca_kid(parent, width, 0)
+  badge.style.shrink = 1.0
+  badge.style.set_max_width(Dim::Pt(30.0))
+  let button = fca_kid(root, 38.0, 1)
+  let tail = fca_kid(root, 8.0, 0)
+  fca_anim_across(badge, if exit { width } else { 0.0 }, if exit { 0.0 } else { 1.0 }, 0.0, true)
+  let mut steady = true
+  let mut trace = ""
+  for at in [0.0, 50.0, 75.0, 100.0, 150.0, 195.0, 200.0, 201.0] {
+    badge.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+    badge.dirty = true
+    parent.dirty = true
+    root.dirty = true
+    compute(root, round=false, reuse=true)
+    if button.width != 38.0 || button.left_out() {
+      steady = false
+    }
+    trace = trace + " @" + at.to_string() + "=" + badge.width.to_string() + "/" + button.width.to_string() + "/" + tail.left.to_string()
+  }
+  (steady, trace)
+}
+
+///|
+test "fits row declared width respects max_width and explicit basis across entry, exit, rest, and nested min_held" {
+  // Direct & nested max_width cap: entry and exit plateau never hide a 38pt sibling that fits in 90pt
+  for nested in [false, true] {
+    for exit in [false, true] {
+      for w in [30.0, 80.0] {
+        let (steady, trace) = fca_r12_plateau(exit, w, nested~)
+        fca_check(steady, "max_width plateau nested=" + nested.to_string() + " exit=" + exit.to_string() + " w=" + w.to_string() + trace)
+      }
+    }
+  }
+  // Explicit basis below width (both direct and nested min_held): 20 + 38 + 8 = 66 <= 90 stays visible across all frames and rest
+  for nested in [false, true] {
+    let root = fca_row(90.0, true)
+    let parent = if nested {
+      let holder = fca_row(-1.0, true)
+      holder.style.shrink = 1.0
+      holder.style.set_basis(Dim::Pt(100.0))
+      holder.style.set_min_held(true)
+      root.add(holder)
+      holder
+    } else {
+      root
+    }
+    let badge = fca_kid(parent, 80.0, 0)
+    badge.style.shrink = 1.0
+    badge.style.set_basis(Dim::Pt(20.0))
+    let button = fca_kid(root, 38.0, 1)
+    let tail = fca_kid(root, 8.0, 0)
+    fca_anim_across(badge, 0.0, 1.0, 0.0, true)
+    let mut trace = ""
+    let mut ok = true
+    for at in [0.0, 100.0, 195.0, 200.0, 201.0] {
+      badge.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+      badge.dirty = true
+      parent.dirty = true
+      root.dirty = true
+      compute(root, round=false, reuse=true)
+      if button.width != 38.0 || button.left_out() {
+        ok = false
+      }
+      trace = trace + " @" + at.to_string() + "=" + badge.width.to_string() + "/" + button.width.to_string() + "/" + tail.left.to_string()
+    }
+    fca_check(ok, "basis below width nested=" + nested.to_string() + trace)
+  }
+  // Nested non-shrinking item with explicit basis below content width honors basis at every frame and rest
+  let root3 = fca_row(90.0, true)
+  let holder3 = fca_row(-1.0, true)
+  holder3.style.shrink = 1.0
+  holder3.style.set_basis(Dim::Pt(100.0))
+  holder3.style.set_min_held(true)
+  root3.add(holder3)
+  let item3 = Node::new()
+  item3.style.shrink = 0.0
+  item3.style.set_basis(Dim::Pt(20.0))
+  item3.style.set_height(Dim::Pt(32.0))
+  holder3.add(item3)
+  let _ = fca_kid(item3, 80.0, 0)
+  let button3 = fca_kid(root3, 38.0, 1)
+  let _ = fca_kid(root3, 8.0, 0)
+  fca_anim_across(item3, 0.0, 1.0, 0.0, true)
+  for at in [0.0, 100.0, 195.0, 200.0, 201.0] {
+    item3.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+    item3.dirty = true
+    holder3.dirty = true
+    root3.dirty = true
+    compute(root3, round=false, reuse=true)
+    fca_check(button3.width == 38.0 && !button3.left_out(), "nested shrink=0 basis<content at=" + at.to_string() + " bw=" + button3.width.to_string())
+  }
+}

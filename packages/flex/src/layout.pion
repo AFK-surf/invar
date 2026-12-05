@@ -2708,6 +2708,28 @@ fn fit_come_one_of_eval(c : Node, pb : Double, min_w : Double, max_w : Double, b
 }
 
 ///|
+/// Effective rest main-axis size for an item with explicit `bs = basis_said(...)`,
+/// matching `layout_flex`'s hypothetical main size `clamp_size(max(bs, pbw), min_w, max_w)`.
+fn fit_declared_main(bs : Double, pbw : Double, min_w : Double, max_w : Double) -> Double {
+  clamp_size(fmax(bs, pbw), min_w, max_w)
+}
+
+///|
+/// Effective animated main-axis size and `come_k` for an item with explicit `bs = basis_said(...)`,
+/// matching `layout_flex`'s `come_across` hypothetical main size (pure read-only `come_peek`).
+fn fit_come_declared_main(cs : Style, bs : Double, pbw : Double, min_w : Double, max_w : Double) -> (Double, Double) {
+  let base = fmax(bs, pbw)
+  let (tall, k) = come_peek(cs, base)
+  let narrowed = k < 1.0
+  let w = if known(tall) {
+    clamp_size(tall, if narrowed { undef } else { min_w }, max_w)
+  } else {
+    clamp_size(base, min_w, max_w)
+  }
+  (w, k)
+}
+
+///|
 fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inner_cross : Double, avail_cross : Double, held_main : Double, parent_gap : Double, hyp_cap : Double) -> FitItem {
   let cs = c.style
   let b = box_for(c, cb_w, cb_h)
@@ -2792,15 +2814,10 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
   let rest_min = if cs.min_held() { row_item_min(c, b, cb_w, cb_h) } else { b.min_w }
   if self_come {
     if known(bs) {
-      // Explicit width/basis: pure read-only `come_peek` (never mutates `Style`).
-      let (tall, k) = come_peek(cs, fmax(bs, b.pbw()))
+      // Explicit width/basis: pure read-only `fit_come_declared_main` (never mutates `Style`).
+      let (come_w, k) = fit_come_declared_main(cs, bs, b.pbw(), rest_min, b.max_w)
       let narrowed = k < 1.0
       let gap_k = if cs.come_style.come_fill && narrowed { k } else { 1.0 }
-      let come_w = if known(tall) {
-        clamp_size(tall, if narrowed { undef } else { rest_min }, b.max_w)
-      } else {
-        clamp_size(fmax(bs, b.pbw()), rest_min, b.max_w)
-      }
       let w = if cs.drop != 0 || cs.fit_whole() || cs.shrink == 0.0 {
         come_w
       } else if cs.min_held() {
@@ -2810,11 +2827,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
           rest_min
         }
       } else if known(b.w) {
-        if narrowed && known(tall) {
-          fmin(tall, b.w)
-        } else {
-          b.w
-        }
+        come_w
       } else {
         let eff_least = if narrowed { 0.0 } else { least }
         let kept = kept_of(c, cb_w, cb_h)
@@ -2867,7 +2880,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
   }
   let w = if cs.drop != 0 || cs.fit_whole() || cs.shrink == 0.0 {
     if known(bs) {
-      clamp_size(fmax(bs, b.pbw()), rest_min, b.max_w)
+      fit_declared_main(bs, b.pbw(), rest_min, b.max_w)
     } else {
       let kc = fit_item_cross(parent_s, cs, b, inner_cross)
       let avail_m = if cs.drop != 0 || cs.fit_whole() { undef } else if known(held_main) { held_main - mar } else { undef }
@@ -2877,12 +2890,12 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
   } else if cs.min_held() {
     rest_min
   } else if known(b.w) {
-    b.w
+    fit_declared_main(bs, b.pbw(), rest_min, b.max_w)
   } else {
     let kept = kept_of(c, cb_w, cb_h)
     let raw = if known(kept) { fmax(least, kept) } else { least }
     if known(bs) {
-      let hyp = clamp_size(fmax(bs, b.pbw()), least, b.max_w)
+      let hyp = fit_declared_main(bs, b.pbw(), least, b.max_w)
       fmin(hyp, raw)
     } else {
       raw
@@ -3513,7 +3526,7 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
         any = true
         sk
       } else if known(kb.w) {
-        kb.w
+        fit_declared_main(basis_said(ks, kb, true, undef), kb.pbw(), kb.min_w, kb.max_w)
       } else if ks.shrink == 0.0 || ks.min_held() {
         size_node(k, undef, undef, undef, undef, undef, undef, false)
       } else {
@@ -3537,69 +3550,70 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
 
 ///|
 /// Pure read-only animated width and `come_k` for a `come_across` item `k` (explicit `basis_said` via
-/// `come_peek`, else `fit_size_come`), matching `layout_flex`'s basis-animation path.
+/// `fit_come_declared_main`, else `fit_size_come` clamped by `[min_w, max_w]`), matching `layout_flex`.
 fn part_come_extent(k : Node, kb : Box) -> (Double, Double) {
   let ks = k.style
   let bs = basis_said(ks, kb, true, undef)
   if known(bs) {
-    let base = fmax(bs, kb.pbw())
-    let (tall, ck) = come_peek(ks, base)
-    (if known(tall) { tall } else { base }, ck)
+    fit_come_declared_main(ks, bs, kb.pbw(), kb.min_w, kb.max_w)
   } else {
-    fit_size_come(k, undef, undef, undef, undef, undef)
+    let (raw_w, ck) = fit_size_come(k, undef, undef, undef, undef, undef)
+    let narrowed = ck < 1.0
+    (clamp_size(raw_w, if narrowed { undef } else { kb.min_w }, kb.max_w), ck)
   }
 }
 
 ///|
 /// The least item `k` (its box `kb`, `kept` what a row that leaves out what has not the room keeps of it: kept_of) comes
 /// to in such a row once all of it that may leave has (fit_least_held), as an old view's fit_least has it: never
-/// narrower than what it holds (min_held), as row_item_min has it; a width of its own, that; what never gives way
-/// (shrink 0), as wide as what it holds; the rest at their min-width, padding and border, or what is kept of them.
+/// narrower than what it holds (min_held), as row_item_min has it; a width of its own, that (clamped to its effective
+/// basis/min/max); what never gives way (shrink 0), as wide as what it holds; the rest at their min-width, padding and
+/// border, or what is kept of them.
 fn part_least_and_gap(k : Node, kb : Box, kept : Double) -> (Double, Double) {
   let ks = k.style
   if known(ks.come_style.come_now) && ks.come_style.come_across {
-    if ks.min_held() {
-      let (come_w, ck) = part_come_extent(k, kb)
-      let narrowed = ck < 1.0
-      let gap_k = if ks.come_style.come_fill && narrowed { ck } else { 1.0 }
-      let m = row_item_min(k, kb, undef, undef)
-      let w = if narrowed { fmin(clamp_size(come_w, undef, kb.max_w), m) } else { m }
-      return (w, gap_k)
-    }
-    if known(kb.w) {
-      let (come_w, ck) = part_come_extent(k, kb)
-      let narrowed = ck < 1.0
-      let gap_k = if ks.come_style.come_fill && narrowed { ck } else { 1.0 }
-      let w = if narrowed { fmin(come_w, kb.w) } else { kb.w }
-      return (w, gap_k)
-    }
-    if ks.shrink == 0.0 {
-      let (come_w, ck) = fit_size_come(k, undef, undef, undef, undef, undef)
-      let narrowed = ck < 1.0
-      let gap_k = if ks.come_style.come_fill && narrowed { ck } else { 1.0 }
-      return (come_w, gap_k)
-    }
     let (come_w, ck) = part_come_extent(k, kb)
     let narrowed = ck < 1.0
     let gap_k = if ks.come_style.come_fill && narrowed { ck } else { 1.0 }
-    if narrowed {
-      return (fmin(clamp_size(come_w, undef, kb.max_w), or_else(kept, 0.0)), gap_k)
+    if ks.min_held() {
+      let m = row_item_min(k, kb, undef, undef)
+      return (if narrowed { fmin(come_w, m) } else { m }, gap_k)
     }
-    return (fmax(fmax(or_else(kb.min_w, 0.0), kb.pbw()), or_else(kept, 0.0)), gap_k)
+    if known(kb.w) || ks.shrink == 0.0 {
+      return (come_w, gap_k)
+    }
+    if narrowed {
+      return (fmin(come_w, or_else(kept, 0.0)), gap_k)
+    }
+    let raw = fmax(fmax(or_else(kb.min_w, 0.0), kb.pbw()), or_else(kept, 0.0))
+    let bs = basis_said(ks, kb, true, undef)
+    return (if known(bs) { fmin(come_w, raw) } else { raw }, gap_k)
   }
   (part_least(k, kb, kept), 1.0)
 }
 
 ///|
 fn part_least(k : Node, kb : Box, kept : Double) -> Double {
-  if k.style.min_held() {
+  let ks = k.style
+  if ks.min_held() {
     row_item_min(k, kb, undef, undef)
   } else if known(kb.w) {
-    kb.w
-  } else if k.style.shrink == 0.0 {
-    size_node(k, undef, undef, undef, undef, undef, undef, false)
+    fit_declared_main(basis_said(ks, kb, true, undef), kb.pbw(), kb.min_w, kb.max_w)
+  } else if ks.shrink == 0.0 {
+    let bs = basis_said(ks, kb, true, undef)
+    if known(bs) {
+      fit_declared_main(bs, kb.pbw(), kb.min_w, kb.max_w)
+    } else {
+      size_node(k, undef, undef, undef, undef, undef, undef, false)
+    }
   } else {
-    fmax(fmax(or_else(kb.min_w, 0.0), kb.pbw()), or_else(kept, 0.0))
+    let raw = fmax(fmax(or_else(kb.min_w, 0.0), kb.pbw()), or_else(kept, 0.0))
+    let bs = basis_said(ks, kb, true, undef)
+    if known(bs) {
+      fmin(fit_declared_main(bs, kb.pbw(), kb.min_w, kb.max_w), raw)
+    } else {
+      raw
+    }
   }
 }
 
