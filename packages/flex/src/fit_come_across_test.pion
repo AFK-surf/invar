@@ -687,3 +687,129 @@ test "fit_come_across: transparent static wrapper around animated bounded slot m
     }
   }
 }
+
+///|
+fn fca_run_padding(fits : Bool, gap : Double, shrink : Double) -> String {
+  let root = fca_row(100.0, fits)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  holder.style.set_gap_col(Dim::Pt(gap))
+  let child = Node::new()
+  child.style.shrink = shrink
+  child.style.set_padding(Dim::Pct(10.0))
+  holder.add(child)
+  root.add(holder)
+  let _ = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  fca_anim_across(child, 0.0, 1.0, 0.0, true)
+  let mut path = ""
+  for now in [0.0, 100.0, 200.0] {
+    child.style.come_mut().come_now = now
+    root.dirty = true
+    holder.dirty = true
+    child.dirty = true
+    compute(root, round=false, reuse=true)
+    path = path + "/" + child.width.to_string()
+  }
+  path + " ends=" + child.style.come_style.come_ends.to_string()
+}
+
+///|
+test "fit_come_across: shrinkable nested fits row with percent padding does not commit ends=0 during budget" {
+  for shrink in [1.0, 0.0] {
+    let got = fca_run_padding(true, 4.0, shrink)
+    let ctrl = fca_run_padding(false, 4.0, shrink)
+    let zero = fca_run_padding(true, 0.0, shrink)
+    fca_check(got == "/0/6/12 ends=200" && got == ctrl && got == zero, "shrink=" + shrink.to_string() + " fits=" + got + " ord=" + ctrl + " zero=" + zero)
+  }
+}
+
+///|
+fn fca_run_room(fits : Bool, gap : Double, shrink : Double, wrapped : Bool) -> String {
+  let root = fca_row(100.0, fits)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  holder.style.set_gap_col(Dim::Pt(gap))
+  let child = Node::new()
+  child.style.shrink = shrink
+  child.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 0.0 } else { fmin(w, 200.0) }, 18.0)
+  })
+  let mut wrap_opt : Option[Node] = Option::None
+  if wrapped {
+    let wrap = fca_row(-1.0, false)
+    wrap.style.shrink = 0.0
+    wrap.add(child)
+    holder.add(wrap)
+    wrap_opt = Some(wrap)
+  } else {
+    holder.add(child)
+  }
+  root.add(holder)
+  let _ = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  fca_anim_across(child, 0.0, 1.0, 0.0, true)
+  let mut path = ""
+  for now in [0.0, 100.0, 200.0] {
+    child.style.come_mut().come_now = now
+    root.dirty = true
+    holder.dirty = true
+    match wrap_opt {
+      Some(w) => w.dirty = true
+      Option::None => ()
+    }
+    child.dirty = true
+    compute(root, round=false, reuse=true)
+    path = path + "/" + child.width.to_string()
+  }
+  path + " ends=" + child.style.come_style.come_ends.to_string()
+}
+
+///|
+test "fit_come_across: shrinkable nested fits row with finite-room measure callback does not poison cache or ends" {
+  for shrink in [1.0, 0.0] {
+    let got = fca_run_room(true, 4.0, shrink, false)
+    let ctrl = fca_run_room(false, 4.0, shrink, false)
+    let zero = fca_run_room(true, 0.0, shrink, false)
+    fca_check(got == "/0/30/60 ends=200" && got == ctrl && got == zero, "shrink=" + shrink.to_string() + " fits=" + got + " ord=" + ctrl + " zero=" + zero)
+  }
+  let w_got = fca_run_room(true, 4.0, 0.0, true)
+  let w_ctrl = fca_run_room(false, 4.0, 0.0, true)
+  fca_check(w_got == "/0/30/60 ends=200" && w_got == w_ctrl, "wrapped fits=" + w_got + " ord=" + w_ctrl)
+}
+
+///|
+fn fca_build_scroll(depth : Int, fits : Bool) -> Node {
+  let root = fca_row(500.0, fits)
+  root.style.overflow = Overflow::Scroll
+  let mut held = root
+  for _ in 0..<depth {
+    let row = fca_row(-1.0, false)
+    fca_anim_across(row, 0.0, 1.0, 100.0, true)
+    held.add(row)
+    held = row
+  }
+  let leaf = Node::new()
+  leaf.measure = Some(fn(_, _, _, _) { (40.0, 32.0) })
+  held.add(leaf)
+  let _ = fca_kid(root, 25.0, 1)
+  root
+}
+
+///|
+test "fit_come_across: scrolling container nested come_across chains stay strictly linear in depth" {
+  for d in [7, 10, 12, 16] {
+    let r_ord = fca_build_scroll(d, false)
+    counters[0] = 0
+    compute(r_ord, round=false)
+    let ord_c0 = counters[0]
+    let r_fits = fca_build_scroll(d, true)
+    counters[0] = 0
+    compute(r_fits, round=false)
+    let fits_c0 = counters[0]
+    fca_check(ord_c0 <= 2 * d + 5, "ord scroll d=" + d.to_string() + " c0=" + ord_c0.to_string())
+    fca_check(fits_c0 <= 4 * d + 5, "fits scroll d=" + d.to_string() + " c0=" + fits_c0.to_string())
+  }
+}
