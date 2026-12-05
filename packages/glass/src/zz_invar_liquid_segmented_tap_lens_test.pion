@@ -263,7 +263,7 @@ test "liquid_segmented_node: wide 3-segment 2-hop tap uses C1 soft ceiling with 
   t.tap(r2.0 + r2.2 / 2.0, r2.1 + r2.3 / 2.0)
   let widths : Array[Double] = []
   let mut max_w = 0.0
-  let mut hard_stall = false
+  let mut max_abs_d2 = 0.0
   let mut prev_delta = 0.0
   let mut has_prev_delta = false
   for _ in 0..<18 {
@@ -282,8 +282,11 @@ test "liquid_segmented_node: wide 3-segment 2-hop tap uses C1 soft ceiling with 
       }
       if widths.length() > 0 {
         let delta = lw - widths[widths.length() - 1]
-        if has_prev_delta && prev_delta > 3.5 && delta >= 0.0 && delta < 0.25 {
-          hard_stall = true
+        if has_prev_delta {
+          let d2 = (delta - prev_delta).abs()
+          if d2 > max_abs_d2 {
+            max_abs_d2 = d2
+          }
         }
         prev_delta = delta
         has_prev_delta = true
@@ -294,7 +297,7 @@ test "liquid_segmented_node: wide 3-segment 2-hop tap uses C1 soft ceiling with 
   seg_must(widths.length() >= 4, "must observe lifted lens across multiple 60fps frames")
   seg_must(max_w > rw + 18.0, "lens must stretch into the soft-cap headroom above base overhang")
   seg_must(max_w < rw + ctrl_seg_max_grow_x - 0.05, "C1 soft ceiling must stay strictly below hard cap")
-  seg_must(!hard_stall, "lens width must never slam into a C0 hard-clamp cliff (+>3.5 -> <0.25)")
+  seg_must(max_abs_d2 <= 1.8, "second-difference |d2(w)| must stay smooth (<= 1.8pt/frame^2, no C0 clamp kink)")
 
   // Settle cleanly to rest with zero glass and zero pending timers.
   t.run_for(ui::move_most_ms)
