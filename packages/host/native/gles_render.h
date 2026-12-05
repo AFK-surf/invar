@@ -7524,6 +7524,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         const float *a = fbuf + (size_t)start * MB_INST;
         float sc = (float)cur_scale;
         float sigma = fabsf(a[7]);
+        int passthrough = (sigma <= 0.0f && a[6] > 0.5f);
         float margin = sigma > 0.0f ? ceilf(3.0f * sigma) + 2.0f : 0.0f;
         int top = vy0 + vhp;
         int px0 = (int)floorf((a[0] - margin) * sc), px1 = (int)ceilf((a[0] + a[2] + margin) * sc);
@@ -7533,8 +7534,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         if (pb0 < vy0) pb0 = vy0;
         if (pb1 > top) pb1 = top;
         int bw = px1 - px0, bh = pb1 - pb0;
-        BlurLayer L = {px0, pb0, bw, bh, top, 0, sigma, target_fb, cut_on, {cut[0], cut[1], cut[2], cut[3]}};
-        if (sigma > 0.0f && bw > 0 && bh > 0 && ensure_blur_layer(bdepth, fb_w, fb_h)) {
+        BlurLayer L = {px0, pb0, bw, bh, top, 0, passthrough ? -1.0f : sigma, target_fb, cut_on, {cut[0], cut[1], cut[2], cut[3]}};
+        if ((passthrough || sigma > 0.0f) && bw > 0 && bh > 0 && ensure_blur_layer(bdepth, fb_w, fb_h)) {
           L.active = 1;
           target_fb = bl_lv[bdepth].fb;
           cut_on = 1;
@@ -7574,7 +7575,44 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           start++;
           continue;
         }
-        if (ensure_blur_py(L.w, L.h)) {
+        if (L.sigma < 0.0f) {
+          float sc = (float)cur_scale;
+          target_fb = L.prev_fb;
+          cut_on = L.prev_cut_on;
+          memcpy(cut, L.prev_cut, sizeof cut);
+          main_state();
+          float comp[MB_INST];
+          memcpy(comp, fbuf + (size_t)start * MB_INST, MB_INST * sizeof(float));
+          comp[0] = (float)L.px0 / sc;
+          comp[1] = (float)(L.top - (L.pb0 + L.h)) / sc;
+          comp[2] = (float)L.w / sc;
+          comp[3] = (float)L.h / sc;
+          comp[4] = 0.0f;
+          comp[5] = 4.0f;
+          comp[6] = 0.0f;
+          comp[7] = 0.0f;
+          comp[8] = 1.0f;
+          comp[9] = 1.0f;
+          comp[10] = 1.0f;
+          float W = (float)bl_lv[bdepth].w, H = (float)bl_lv[bdepth].h;
+          comp[12] = (float)L.px0 / W;
+          comp[13] = (float)(L.pb0 + L.h) / H;
+          comp[14] = (float)L.w / W;
+          comp[15] = -(float)L.h / H;
+          comp[20] = 0.0f; comp[21] = 0.0f; comp[22] = 0.0f; comp[23] = 0.0f;
+          comp[32] = 0.0f; comp[33] = 0.0f; comp[34] = 0.0f; comp[35] = 0.0f;
+          comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
+          use_prog(MB_PROG_UI);
+          set_img_mips(1);
+          glActiveTexture(GL_TEXTURE1);
+          glBindTexture(GL_TEXTURE_2D, bl_lv[bdepth].t);
+          glBindBuffer(GL_ARRAY_BUFFER, vbo);
+          glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)((size_t)(pieces + 1) * MB_INST * sizeof(float)),
+                          MB_INST * sizeof(float), comp);
+          draw_run(pieces + 1, 1);
+          glActiveTexture(GL_TEXTURE1);
+          glBindTexture(GL_TEXTURE_2D, stand_tex);
+        } else if (ensure_blur_py(L.w, L.h)) {
           glDisable(GL_BLEND);
           glDisable(GL_SCISSOR_TEST);
           glBindFramebuffer(GL_FRAMEBUFFER, bl_py[0].fb);

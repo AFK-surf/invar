@@ -309,6 +309,10 @@ struct LookExtra {
   mut lines : Array[paint::Line]
   mut ring : (Double, Double, Int64)
   mut focus_ring : Option[(Double, Double, Int64)]
+  // INVAR-EXT: ring gap fill colour (0L = transparent gap), inset ring mode, and offscreen group opacity.
+  mut ring_gap_color : Int64
+  mut ring_inset : Bool
+  mut group_alpha : Double
   mut corners : Option[(Double, Double, Double, Double)]
   mut glass : Option[paint::Glass]
   // INVAR-EXT: Gaussian blur radius for offscreen blur layer
@@ -355,6 +359,9 @@ fn LookExtra::fresh() -> LookExtra {
     lines: [],
     ring: (0.0, 0.0, 0L),
     focus_ring: Option::None,
+    ring_gap_color: 0L,
+    ring_inset: false,
+    group_alpha: 1.0,
     stretch: 0.0,
     corners: Option::None,
     glass: Option::None,
@@ -1901,6 +1908,30 @@ fn Node::set_look_blur(self : Node, v : Double) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.blur {
     self.preserve_content()
     self.look_mut().extra_mut().blur = v
+  }
+}
+
+///|
+fn Node::set_look_ring_gap_color(self : Node, v : Int64) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ring_gap_color {
+    self.preserve_content()
+    self.look_mut().extra_mut().ring_gap_color = v
+  }
+}
+
+///|
+fn Node::set_look_ring_inset(self : Node, v : Bool) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.ring_inset {
+    self.preserve_content()
+    self.look_mut().extra_mut().ring_inset = v
+  }
+}
+
+///|
+fn Node::set_look_group_alpha(self : Node, v : Double) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.group_alpha {
+    self.preserve_content()
+    self.look_mut().extra_mut().group_alpha = v
   }
 }
 

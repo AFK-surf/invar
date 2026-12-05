@@ -6064,6 +6064,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         const float *a = f + (size_t)start * MB_INST;
         float sc = (float)vscale;
         float sigma = fabsf(a[7]);
+        int passthrough = (sigma <= 0.0f && a[6] > 0.5f);
         float margin = sigma > 0.0f ? ceilf(3.0f * sigma) + 2.0f : 0.0f;
         int px0 = (int)floorf((a[0] - margin) * sc), py0 = (int)floorf((a[1] - margin) * sc);
         int px1 = (int)ceilf((a[0] + a[2] + margin) * sc), py1 = (int)ceilf((a[1] + a[3] + margin) * sc);
@@ -6072,8 +6073,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         if (px1 > pw) px1 = pw;
         if (py1 > ph) py1 = ph;
         int bw = px1 - px0, bh = py1 - py0;
-        BlurLayer L = {px0, py0, bw, bh, 0, sigma, cur_rtv, cut_on, cut};
-        if (sigma > 0.0f && bw > 0 && bh > 0 && ensure_blur_layer(bdepth, pw, ph)) {
+        BlurLayer L = {px0, py0, bw, bh, 0, passthrough ? -1.0f : sigma, cur_rtv, cut_on, cut};
+        if ((passthrough || sigma > 0.0f) && bw > 0 && bh > 0 && ensure_blur_layer(bdepth, pw, ph)) {
           static const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
           L.active = 1;
           ctx->ClearRenderTargetView(bl_lv[bdepth].rt, zero);
@@ -6110,7 +6111,49 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           start++;
           continue;
         }
-        if (ensure_blur_py(L.w, L.h) && ensure_bl_comp_vbuf()) {
+        if (L.sigma < 0.0f && ensure_bl_comp_vbuf()) {
+          ID3D11ShaderResourceView *none[3] = {NULL, NULL, NULL};
+          ctx->PSSetShaderResources(0, 3, none);
+          ctx->VSSetShaderResources(0, 3, none);
+          cur_rtv = L.prev_rtv;
+          cut_on = L.prev_cut_on;
+          cut = L.prev_cut;
+          main_state(cur_rtv, pw, ph);
+          float sc = (float)vscale;
+          float comp[MB_INST];
+          memcpy(comp, f + (size_t)start * MB_INST, MB_INST * sizeof(float));
+          comp[0] = (float)L.px0 / sc;
+          comp[1] = (float)L.py0 / sc;
+          comp[2] = (float)L.w / sc;
+          comp[3] = (float)L.h / sc;
+          comp[4] = 0.0f;
+          comp[5] = 4.0f;
+          comp[6] = 0.0f;
+          comp[7] = 0.0f;
+          comp[8] = 1.0f;
+          comp[9] = 1.0f;
+          comp[10] = 1.0f;
+          float W = (float)bl_lv[bdepth].w, H = (float)bl_lv[bdepth].h;
+          comp[12] = (float)L.px0 / W;
+          comp[13] = (float)L.py0 / H;
+          comp[14] = (float)L.w / W;
+          comp[15] = (float)L.h / H;
+          comp[20] = 0.0f; comp[21] = 0.0f; comp[22] = 0.0f; comp[23] = 0.0f;
+          comp[32] = 0.0f; comp[33] = 0.0f; comp[34] = 0.0f; comp[35] = 0.0f;
+          comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
+          D3D11_MAPPED_SUBRESOURCE cm;
+          if (SUCCEEDED(ctx->Map(bl_comp_vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm))) {
+            memcpy(cm.pData, comp, MB_INST * sizeof(float));
+            ctx->Unmap(bl_comp_vbuf, 0);
+            UINT stride = MB_INST * sizeof(float), off = 0;
+            ctx->IASetVertexBuffers(0, 1, &bl_comp_vbuf, &stride, &off);
+            ctx->PSSetShaderResources(1, 1, &bl_lv[bdepth].srv);
+            ctx->PSSetShader(kind_ps(4), NULL, 0);
+            ctx->DrawInstanced(6, 1, 0, 0);
+            ctx->IASetVertexBuffers(0, 1, &vbuf, &stride, &off);
+            ctx->PSSetShaderResources(1, 1, &stand_srv);
+          }
+        } else if (L.sigma > 0.0f && ensure_blur_py(L.w, L.h) && ensure_bl_comp_vbuf()) {
           static const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
           ID3D11ShaderResourceView *none[3] = {NULL, NULL, NULL};
           ctx->PSSetShaderResources(0, 3, none);

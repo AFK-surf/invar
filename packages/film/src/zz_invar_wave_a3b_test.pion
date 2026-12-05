@@ -1,0 +1,326 @@
+// Wave A3b end-to-end 3x native Metal offscreen visual & pixel parity test:
+// 1. View::alpha (per-leaf bleed) vs View::group_alpha (flattened offscreen opacity, zero overlap bleed)
+// 2. Plain outer ring vs View::ring_gap_color dual-contrast outer ring + View::ring_inset inside tight clip.
+
+import "host"
+import "hostapi"
+import "paint"
+import "ui"
+import "view"
+
+fn a3b_unique_png(tag : String) -> String {
+  "/tmp/invar_wave_a3b_" + tag + "_" + hostapi::now().to_int().to_string() + ".png"
+}
+
+fn a3b_read_px(path : String, x : Int, y : Int) -> (Int, Int, Int) {
+  host::install()
+  let img_id = hostapi::image_load(path, 4096)
+  debug_assert(img_id > 0, "image_load must succeed for " + path)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 200 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  debug_assert(st == 1, "decoded PNG must reach ready state for " + path)
+  let pw = info[0].to_int()
+  let ph = info[1].to_int()
+  let px = FixedArray::make(pw * ph * 4, 0 as Byte)
+  debug_assert(hostapi::image_pixels(img_id, px), "image_pixels must succeed for " + path)
+  let o = (y * pw + x) * 4
+  (px[o].to_int(), px[o + 1].to_int(), px[o + 2].to_int())
+}
+
+fn a3b_nest(v : view::View, depth : Int, leaf_alpha : Double) -> Unit {
+  if depth == 0 {
+    let _ = v.box(fn(leaf : view::View) {
+      let _ = leaf.size(40.0, 40.0).bg(0xFF0000FFL).alpha_is(leaf_alpha).group_alpha_is(0.5)
+    })
+    return
+  }
+  let _ = v.box(fn(g : view::View) {
+    let _ = g.size(40.0, 40.0).group_alpha_is(0.9)
+    a3b_nest(g, depth - 1, leaf_alpha)
+  })
+}
+
+test "wave_a3b_3x_metal_offscreen_group_alpha_and_focus_rings" {
+  debug_assert(is_supported(), "Apple macOS host must support offscreen film/picture")
+  let env_path = ui::env("INVAR_WAVE_A3B_SHOT")
+  let png_path = if env_path != "" { env_path } else { a3b_unique_png("3x") }
+  let w_pt = 640.0
+  let h_pt = 420.0
+  let sc = 3.0
+  let hdr_look = view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 600 }
+  let sub_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500 }
+  let btn_look = view::WordsLook::{ ..view::words_plain, size: 12.5, weight: 600 }
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      let _ = root.as_col().size(w_pt, h_pt).bg(0xF3F5F8FFL).pad_all(24.0).gap(view::Live::Is(18.0))
+      // Header bar
+      let _ = root.box(fn(hdr : view::View) -> Unit {
+        let _ = hdr.as_row().size(592.0, 30.0).gap(view::Live::Is(24.0))
+        let _ = hdr.box(fn(l : view::View) -> Unit {
+          let _ = l.size(284.0, 30.0).bg(0xE2E8F0FFL).r(8.0)
+          let _ = l.box(fn(t : view::View) -> Unit {
+            let _ = t.over_xy(12.0, 7.0).size(260.0, 18.0)
+              .words(view::Live::Is("BEFORE — Per-leaf alpha / Plain ring"), look=hdr_look)
+              .ink(view::Live::Is(0x334155FFL))
+          })
+        })
+        let _ = hdr.box(fn(r : view::View) -> Unit {
+          let _ = r.size(284.0, 30.0).bg(0xDBEAFEFFL).r(8.0)
+          let _ = r.box(fn(t : view::View) -> Unit {
+            let _ = t.over_xy(12.0, 7.0).size(260.0, 18.0)
+              .words(view::Live::Is("AFTER — group_alpha / gap + inset ring"), look=hdr_look)
+              .ink(view::Live::Is(0x1D4ED8FFL))
+          })
+        })
+      })
+
+      // Row 1: Group Opacity comparison (0.50 over crisp white card stage)
+      let _ = root.box(fn(row1 : view::View) -> Unit {
+        let _ = row1.as_row().size(592.0, 152.0).gap(view::Live::Is(24.0))
+        // Row 1 Left: BEFORE per-leaf alpha_is(0.5)
+        let _ = row1.box(fn(stage : view::View) -> Unit {
+          let _ = stage.size(284.0, 152.0).bg(0xFFFFFFFFL).r(14.0).border(0xE2E8F0FFL, 1.0)
+          let _ = stage.box(fn(lbl : view::View) -> Unit {
+            let _ = lbl.over_xy(16.0, 14.0).size(252.0, 18.0)
+              .words(view::Live::Is("View::alpha(0.5) — overlap bleed"), look=sub_look)
+              .ink(view::Live::Is(0x64748BFFL))
+          })
+          // Overlapping opaque red card + blue pill + green badge under per-leaf alpha(0.5)
+          let _ = stage.box(fn(grp : view::View) -> Unit {
+            let _ = grp.over_xy(24.0, 44.0).size(220.0, 88.0).alpha_is(0.5)
+            let _ = grp.box(fn(card : view::View) -> Unit {
+              let _ = card.over_xy(0.0, 8.0).size(150.0, 72.0).r(14.0).bg(0xEF4444FFL)
+            })
+            let _ = grp.box(fn(pill : view::View) -> Unit {
+              let _ = pill.over_xy(60.0, 22.0).size(120.0, 48.0).r(14.0).bg(0x2563EBFFL)
+            })
+            let _ = grp.box(fn(badge : view::View) -> Unit {
+              let _ = badge.over_xy(126.0, 0.0).size(52.0, 52.0).r(26.0).bg(0x10B981FFL)
+            })
+          })
+        })
+        // Row 1 Right: AFTER group_alpha_is(0.5)
+        let _ = row1.box(fn(stage : view::View) -> Unit {
+          let _ = stage.size(284.0, 152.0).bg(0xFFFFFFFFL).r(14.0).border(0xCBD5E1FFL, 1.0)
+          let _ = stage.box(fn(lbl : view::View) -> Unit {
+            let _ = lbl.over_xy(16.0, 14.0).size(252.0, 18.0)
+              .words(view::Live::Is("View::group_alpha(0.5) — zero bleed"), look=sub_look)
+              .ink(view::Live::Is(0x1D4ED8FFL))
+          })
+          let _ = stage.box(fn(grp : view::View) -> Unit {
+            let _ = grp.over_xy(24.0, 44.0).size(220.0, 88.0).group_alpha_is(0.5)
+            let _ = grp.box(fn(card : view::View) -> Unit {
+              let _ = card.over_xy(0.0, 8.0).size(150.0, 72.0).r(14.0).bg(0xEF4444FFL)
+            })
+            let _ = grp.box(fn(pill : view::View) -> Unit {
+              let _ = pill.over_xy(60.0, 22.0).size(120.0, 48.0).r(14.0).bg(0x2563EBFFL)
+            })
+            let _ = grp.box(fn(badge : view::View) -> Unit {
+              let _ = badge.over_xy(126.0, 0.0).size(52.0, 52.0).r(26.0).bg(0x10B981FFL)
+            })
+          })
+        })
+      })
+
+      // Row 2: Focus rings (dual-contrast outer ring_gap_color + inset ring inside tight-clipped list row)
+      let _ = root.box(fn(row2 : view::View) -> Unit {
+        let _ = row2.as_row().size(592.0, 152.0).gap(view::Live::Is(24.0))
+        // Row 2 Left: BEFORE (plain outer ring on matching dark-blue surface + clipped outer ring on tight row)
+        let _ = row2.box(fn(stage : view::View) -> Unit {
+          let _ = stage.size(284.0, 152.0).bg(0x0F172AFFL).r(14.0)
+          let _ = stage.box(fn(lbl : view::View) -> Unit {
+            let _ = lbl.over_xy(16.0, 14.0).size(252.0, 18.0)
+              .words(view::Live::Is("Plain ring — low gap / clipped row"), look=sub_look)
+              .ink(view::Live::Is(0x94A3B8FFL))
+          })
+          // Plain outer ring without gap color on dark surface
+          let _ = stage.box(fn(btn : view::View) -> Unit {
+            let _ = btn.over_xy(24.0, 46.0).size(236.0, 36.0).r(10.0).bg(0x007AFFFFL)
+              .ring(view::Live::Is((2.5, 2.0, 0x007AFFFFL)))
+            let _ = btn.box(fn(t : view::View) -> Unit {
+              let _ = t.over_xy(14.0, 10.0).size(208.0, 18.0)
+                .words(view::Live::Is("Primary Action"), look=btn_look)
+                .ink(view::Live::Is(0xFFFFFFFFL))
+            })
+          })
+          // Tight-clipped list row with outer ring (gets clipped off!)
+          let _ = stage.box(fn(clip_row : view::View) -> Unit {
+            let _ = clip_row.over_xy(24.0, 98.0).size(236.0, 38.0).r(10.0).clip()
+            let _ = clip_row.box(fn(item : view::View) -> Unit {
+              let _ = item.size(236.0, 38.0).r(10.0).bg(0x1E293BFFL)
+                .ring(view::Live::Is((2.5, 2.0, 0x38BDF8FFL)))
+              let _ = item.box(fn(t : view::View) -> Unit {
+                let _ = t.over_xy(14.0, 11.0).size(208.0, 18.0)
+                  .words(view::Live::Is("Clipped Row (outer ring cut)"), look=sub_look)
+                  .ink(view::Live::Is(0xE2E8F0FFL))
+              })
+            })
+          })
+        })
+        // Row 2 Right: AFTER (ring_gap_color white contrast band + ring_inset inside tight-clipped row)
+        let _ = row2.box(fn(stage : view::View) -> Unit {
+          let _ = stage.size(284.0, 152.0).bg(0x0F172AFFL).r(14.0)
+          let _ = stage.box(fn(lbl : view::View) -> Unit {
+            let _ = lbl.over_xy(16.0, 14.0).size(252.0, 18.0)
+              .words(view::Live::Is("ring_gap_color + ring_inset"), look=sub_look)
+              .ink(view::Live::Is(0x38BDF8FFL))
+          })
+          // Dual-contrast outer ring with white gap color
+          let _ = stage.box(fn(btn : view::View) -> Unit {
+            let _ = btn.over_xy(24.0, 46.0).size(236.0, 36.0).r(10.0).bg(0x007AFFFFL)
+              .ring(view::Live::Is((2.5, 2.0, 0x38BDF8FFL)))
+              .ring_gap_color_is(0xFFFFFFFFL)
+            let _ = btn.box(fn(t : view::View) -> Unit {
+              let _ = t.over_xy(14.0, 10.0).size(208.0, 18.0)
+                .words(view::Live::Is("Primary Action (dual-contrast)"), look=btn_look)
+                .ink(view::Live::Is(0xFFFFFFFFL))
+            })
+          })
+          // Tight-clipped list row with inset dual-contrast ring (100% visible!)
+          let _ = stage.box(fn(clip_row : view::View) -> Unit {
+            let _ = clip_row.over_xy(24.0, 98.0).size(236.0, 38.0).r(10.0).clip()
+            let _ = clip_row.box(fn(item : view::View) -> Unit {
+              let _ = item.size(236.0, 38.0).r(10.0).bg(0x1E293BFFL)
+                .ring(view::Live::Is((2.5, 2.0, 0x38BDF8FFL)))
+                .ring_gap_color_is(0xFFFFFFFFL)
+                .ring_inset_is(true)
+              let _ = item.box(fn(t : view::View) -> Unit {
+                let _ = t.over_xy(14.0, 11.0).size(208.0, 18.0)
+                  .words(view::Live::Is("Clipped Row (inset visible)"), look=sub_look)
+                  .ink(view::Live::Is(0xE2E8F0FFL))
+              })
+            })
+          })
+        })
+      })
+    },
+    path=png_path,
+    w=w_pt,
+    h=h_pt,
+    scale=sc,
+    dark=false,
+  )
+  debug_assert(ok, "film::picture 3x Wave A3b Metal render must succeed")
+
+  // Verify 3x native pixel dimensions (1920 x 1260) and exact group_alpha vs per-leaf alpha pixel parity
+  let png_bytes = match read_file_bytes(png_path) {
+    Some(b) => b
+    None => { debug_assert(false, "PNG must be readable"); return }
+  }
+  let pw = read_be32(png_bytes, 16)
+  let ph = read_be32(png_bytes, 20)
+  debug_assert(pw == 1920 && ph == 1260, "expected 3x native 1920x1260 PNG, got " + pw.to_string() + "x" + ph.to_string())
+
+  host::install()
+  let img_id = hostapi::image_load(png_path, 2048)
+  debug_assert(img_id > 0, "image_load must succeed")
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 200 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  debug_assert(st == 1, "decoded 3x PNG must reach ready state")
+  let px = FixedArray::make(pw * ph * 4, 0 as Byte)
+  debug_assert(hostapi::image_pixels(img_id, px), "image_pixels must succeed")
+
+  // Sample overlap region of red card (#EF4444) + blue pill (#2563EB) at y=24+30+18+44+44=160pt -> py=480:
+  let py_ovl = 480
+  let off_before = (py_ovl * pw + 384) * 4
+  let off_after = (py_ovl * pw + 1308) * 4
+  let br = px[off_before].to_int()
+  let bg = px[off_before + 1].to_int()
+  let bb = px[off_before + 2].to_int()
+  let ar = px[off_after].to_int()
+  let ag = px[off_after + 1].to_int()
+  let ab = px[off_after + 2].to_int()
+  debug_assert((ar - 146).abs() <= 4 && (ag - 177).abs() <= 4 && (ab - 245).abs() <= 4,
+    "AFTER group_alpha overlap must match clean 50% blue over white (146,177,245), got (" + ar.to_string() + "," + ag.to_string() + "," + ab.to_string() + ")")
+  debug_assert(ag - bg >= 35 && ab - bb >= 35,
+    "BEFORE per-leaf alpha must visibly bleed red (G/B dropped >=35 vs AFTER), before=(" + br.to_string() + "," + bg.to_string() + "," + bb.to_string() + ") after=(" + ar.to_string() + "," + ag.to_string() + "," + ab.to_string() + ")")
+
+  // Row 2 Right dual-contrast gap pixel just above button (y = 24+30+18+152+18+46 - 1 = 287pt -> py = 861, x = 472pt -> px = 1416) is white
+  let off_gap = (861 * pw + 1416) * 4
+  debug_assert(px[off_gap].to_int() >= 245 && px[off_gap + 1].to_int() >= 245 && px[off_gap + 2].to_int() >= 245,
+    "AFTER ring_gap_color band must render crisp white above button")
+
+  // Row 2 Right inset ring inside clipped row (top edge y = 24+30+18+152+18+98 = 340pt; inset ring at y=342..344.5pt -> y=343pt -> py=1029)
+  let off_inset_after = (1029 * pw + 1416) * 4
+  let off_inset_before = (1029 * pw + 492) * 4
+  debug_assert(px[off_inset_after + 2].to_int() >= 220 && px[off_inset_after + 1].to_int() >= 170,
+    "AFTER ring_inset must render bright cyan ring inside tight-clipped row")
+  debug_assert(px[off_inset_before + 2].to_int() < 80,
+    "BEFORE outer ring on tight-clipped row must be clipped off (dark row bg)")
+}
+
+test "wave_a3b_metal_nested_group_alpha_beyond_4_layers_preserves_opacity" {
+  debug_assert(is_supported(), "Apple macOS host must support offscreen film/picture")
+  for depth in [0, 2, 3, 4, 5] {
+    let path = a3b_unique_png("nest_d" + depth.to_string())
+    let ok = picture(fn(root : view::View) {
+      let _ = root.size(60.0, 60.0).bg(0xFFFFFFFFL)
+      a3b_nest(root, depth, 0.3)
+    }, path=path, w=60.0, h=60.0, scale=1.0)
+    debug_assert(ok, "nested group_alpha render must succeed at depth=" + depth.to_string())
+    let (r, g, b) = a3b_read_px(path, 20, 20)
+    let mut exp_a = 0.3 * 0.5
+    for _ in 0..<depth { exp_a = exp_a * 0.9 }
+    let exp_g = (255.0 * (1.0 - exp_a)).to_int()
+    debug_assert(r >= 250 && (g - exp_g).abs() <= 4 && (b - exp_g).abs() <= 4,
+      "depth=" + depth.to_string() + " expected G/B~" + exp_g.to_string() + ", got (" + r.to_string() + "," + g.to_string() + "," + b.to_string() + ")")
+  }
+}
+
+test "wave_a3b_metal_glass_inside_group_alpha_preserves_live_backdrop" {
+  debug_assert(is_supported(), "Apple macOS host must support offscreen film/picture")
+  // 1. Frosted glass at ga = 1.0, 0.999, 0.5 over split blue/white backdrop (must never turn dark gray!)
+  for ga in [1.0, 0.999, 0.5] {
+    let path = a3b_unique_png("frosted_" + (ga * 1000.0).to_int().to_string())
+    let ok = picture(fn(root : view::View) {
+      let _ = root.size(120.0, 60.0).bg(0xFFFFFFFFL)
+      let _ = root.box(fn(stripe : view::View) {
+        let _ = stripe.over_xy(0.0, 0.0).size(60.0, 60.0).bg(0x0000FFFFL)
+      })
+      let _ = root.box(fn(g : view::View) {
+        let _ = g.over_xy(20.0, 10.0).size(80.0, 40.0).group_alpha_is(ga)
+        let _ = g.box(fn(gl : view::View) {
+          let _ = gl.size(80.0, 40.0).r(12.0)
+            .glass(view::Live::Is(Some(paint::Glass::frosted(blur=6.0, tint=ui::rgba(255, 255, 255, 40), solid=ui::rgba(240, 240, 244, 255)))))
+        })
+      })
+    }, path=path, w=120.0, h=60.0, scale=1.0)
+    debug_assert(ok, "frosted glass inside group_alpha render must succeed")
+    let (r1, g1, b1) = a3b_read_px(path, 30, 30)
+    let (r2, g2, b2) = a3b_read_px(path, 90, 30)
+    debug_assert(b1 >= 220 && r1 <= 80, "frosted ga=" + ga.to_string() + " over blue must stay blue, got (" + r1.to_string() + "," + g1.to_string() + "," + b1.to_string() + ")")
+    debug_assert(r2 >= 235 && g2 >= 235 && b2 >= 235, "frosted ga=" + ga.to_string() + " over white must stay bright white, got (" + r2.to_string() + "," + g2.to_string() + "," + b2.to_string() + ")")
+  }
+  // 2. Clear liquid glass at group_alpha = 0.5 over split blue/white backdrop
+  let cpath = a3b_unique_png("clear_05")
+  let cok = picture(fn(root : view::View) {
+    let _ = root.size(120.0, 60.0).bg(0xFFFFFFFFL)
+    let _ = root.box(fn(stripe : view::View) {
+      let _ = stripe.over_xy(0.0, 0.0).size(60.0, 60.0).bg(0x0000FFFFL)
+    })
+    let _ = root.box(fn(g : view::View) {
+      let _ = g.over_xy(20.0, 10.0).size(80.0, 40.0).group_alpha_is(0.5)
+      let _ = g.box(fn(gl : view::View) {
+        let _ = gl.size(80.0, 40.0).r(12.0)
+          .glass(view::Live::Is(Some(paint::Glass::clear(refraction=18.0, bezel=12.0))))
+      })
+    })
+  }, path=cpath, w=120.0, h=60.0, scale=1.0)
+  debug_assert(cok, "clear glass inside group_alpha render must succeed")
+  let (cr1, cg1, cb1) = a3b_read_px(cpath, 30, 30)
+  let (cr2, cg2, cb2) = a3b_read_px(cpath, 90, 30)
+  debug_assert(cb1 >= 220 && cr1 <= 80, "clear ga=0.5 over blue must stay blue, got (" + cr1.to_string() + "," + cg1.to_string() + "," + cb1.to_string() + ")")
+  debug_assert(cr2 >= 235 && cg2 >= 235 && cb2 >= 235, "clear ga=0.5 over white must stay bright white, got (" + cr2.to_string() + "," + cg2.to_string() + "," + cb2.to_string() + ")")
+}

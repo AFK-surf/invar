@@ -6729,7 +6729,8 @@ void main() {
           continue;
         }
         const bi = start * INST;
-        const sigma = Math.max(f32[bi + 7], 0);
+        const sigma = Math.abs(f32[bi + 7]);
+        const passthrough = (sigma <= 0 && f32[bi + 6] > 0.5);
         const margin = sigma > 0 ? Math.ceil(3 * sigma) + 2 : 0;
         const px0 = Math.max(0, Math.floor((f32[bi] - margin) * sc));
         const py0 = Math.max(0, Math.floor((f32[bi + 1] - margin) * sc));
@@ -6737,14 +6738,14 @@ void main() {
         const py1 = Math.min(th, Math.ceil((f32[bi + 1] + f32[bi + 3] + margin) * sc));
         const bw = px1 - px0, bh = py1 - py0;
         const pb0 = th - (py0 + bh);
-        if (bw <= 0 || bh <= 0 || sigma <= 0) {
-          bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma, active: false });
+        if (bw <= 0 || bh <= 0 || (!passthrough && sigma <= 0)) {
+          bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: false });
           start++;
           continue;
         }
         const depth = bstack.length;
         ensureBlurLayer(depth, tw, th);
-        bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma, active: true });
+        bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true });
         target = blFb[depth];
         cutOn = true;
         cut[0] = px0; cut[1] = pb0; cut[2] = bw; cut[3] = bh;
@@ -6773,38 +6774,41 @@ void main() {
           continue;
         }
         const depth = bstack.length;
-        ensureBlurPy(L.w, L.h);
-        const sp = L.sigma * sc;
+        const passthrough = L.sigma < 0;
         let k = 0;
-        while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
-        const sk = sp / (1 << k);
-        const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
-        const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
-        const lw = [L.w, 0, 0, 0], lh = [L.h, 0, 0, 0];
-        for (let j = 1; j <= 3; j++) {
-          lw[j] = (lw[j - 1] + 1) >> 1;
-          lh[j] = (lh[j - 1] + 1) >> 1;
-        }
-        gl.disable(gl.BLEND);
-        gl.disable(gl.SCISSOR_TEST);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, blPy[0].fb);
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, blFb[depth]);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, blPy[0].fb);
-        gl.blitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-        // (no passes where the context is lost: the copy shown as it is)
-        if (ensurePost()) {
-          gl.useProgram(post);
-          for (let j = 1; j <= k; j++) {
-            postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
+        if (!passthrough) {
+          ensureBlurPy(L.w, L.h);
+          const sp = L.sigma * sc;
+          while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
+          const sk = sp / (1 << k);
+          const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
+          const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
+          const lw = [L.w, 0, 0, 0], lh = [L.h, 0, 0, 0];
+          for (let j = 1; j <= 3; j++) {
+            lw[j] = (lw[j - 1] + 1) >> 1;
+            lh[j] = (lh[j - 1] + 1) >> 1;
           }
-          if (sg > 0.3) {
-            postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true);
-            postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
+          gl.disable(gl.BLEND);
+          gl.disable(gl.SCISSOR_TEST);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, blPy[0].fb);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, blFb[depth]);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, blPy[0].fb);
+          gl.blitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          // (no passes where the context is lost: the copy shown as it is)
+          if (ensurePost()) {
+            gl.useProgram(post);
+            for (let j = 1; j <= k; j++) {
+              postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
+            }
+            if (sg > 0.3) {
+              postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true);
+              postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
+            }
+          } else {
+            k = 0;
           }
-        } else {
-          k = 0;
         }
         let parent = bstack.length - 1;
         while (parent >= 0 && !bstack[parent].active) parent--;
@@ -6832,17 +6836,24 @@ void main() {
         blComp[8] = 1;
         blComp[9] = 1;
         blComp[10] = 1;
-        const d = 1 << k, W = blPy[k].w, Hh = blPy[k].h;
-        blComp[12] = 0;
-        blComp[13] = L.h / (d * Hh);
-        blComp[14] = L.w / (d * W);
-        blComp[15] = -L.h / (d * Hh);
+        if (passthrough) {
+          blComp[12] = L.px0 / tw;
+          blComp[13] = (L.pb0 + L.h) / th;
+          blComp[14] = L.w / tw;
+          blComp[15] = -L.h / th;
+        } else {
+          const d = 1 << k, W = blPy[k].w, Hh = blPy[k].h;
+          blComp[12] = 0;
+          blComp[13] = L.h / (d * Hh);
+          blComp[14] = L.w / (d * W);
+          blComp[15] = -L.h / (d * Hh);
+        }
         blComp[20] = blComp[21] = blComp[22] = blComp[23] = 0;
         blComp.fill(0, 32, 40);
         useProg(hasOwnProg(4) ? 4 : -1);
         setImgMips(1);
         gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, blPy[k].t);
+        gl.bindTexture(gl.TEXTURE_2D, passthrough ? blTex[depth] : blPy[k].t);
         gl.bindVertexArray(blCompVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, blCompBuf);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, blComp);

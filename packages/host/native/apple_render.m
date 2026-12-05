@@ -4874,17 +4874,18 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
     int tid = (int)f[start * MB_INST + 20];
     int kind = (int)(f[start * MB_INST + 5] + 0.5f), hole = kind == 9;
     if (kind == 14) {
-      if (!levels_sized) {
-        levels_sized = 1;
-        size_levels_once(f, start, count, tw, th);
-      }
       if (bdepth >= MB_BLUR_LAYERS) {
         bover++;
         start++;
         continue;
       }
       const float *bl = f + (size_t)start * MB_INST;
-      float sigma = fmaxf(bl[7], 0.0f);
+      float sigma = fabsf(bl[7]);
+      int passthrough = (sigma <= 0.0f && bl[6] > 0.5f);
+      if (!passthrough && !levels_sized) {
+        levels_sized = 1;
+        size_levels_once(f, start, count, tw, th);
+      }
       float margin = sigma > 0.0f ? ceilf(3.0f * sigma) + 2.0f : 0.0f;
       int px0 = (int)floorf((bl[0] - margin) * sc_f), py0 = (int)floorf((bl[1] - margin) * sc_f);
       int px1 = (int)ceilf((bl[0] + bl[2] + margin) * sc_f), py1 = (int)ceilf((bl[1] + bl[3] + margin) * sc_f);
@@ -4893,14 +4894,14 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       if (px1 > tw) px1 = tw;
       if (py1 > th) py1 = th;
       int bw = px1 - px0, bh = py1 - py0;
-      if (bw <= 0 || bh <= 0 || sigma <= 0.0f) {
-        bstack[bdepth++] = (BlurFrame){px0, py0, bw, bh, 0, sigma};
+      if (bw <= 0 || bh <= 0 || (!passthrough && sigma <= 0.0f)) {
+        bstack[bdepth++] = (BlurFrame){px0, py0, bw, bh, 0, passthrough ? -1.0f : sigma};
         start++;
         continue;
       }
       [enc endEncoding];
       ensure_blur_layer(bdepth, tw, th);
-      bstack[bdepth] = (BlurFrame){px0, py0, bw, bh, 1, sigma};
+      bstack[bdepth] = (BlurFrame){px0, py0, bw, bh, 1, passthrough ? -1.0f : sigma};
       cur_target = bl_tex[bdepth];
       bdepth++;
       sc_on = 1;
@@ -4926,31 +4927,34 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
         continue;
       }
       [enc endEncoding];
-      ensure_levels(L.w, L.h, tw, th);
-      float sp = L.sigma * sc_f;
+      int passthrough = L.sigma < 0.0f;
       int k = 0;
-      while (k < 3 && sp / (float)(1 << (k + 1)) >= 2.0f) k++;
-      float sk = sp / (float)(1 << k);
-      float pre = k > 0 ? 0.75f * (1.0f - powf(0.25f, (float)k)) / 3.0f + 1.0f / 6.0f : 0.0f;
-      float sg = sqrtf(fmaxf(sk * sk - pre, 0.0f));
-      int lw[4], lh[4];
-      lw[0] = L.w; lh[0] = L.h;
-      for (int j = 1; j <= 3; j++) {
-        lw[j] = (lw[j - 1] + 1) / 2;
-        lh[j] = (lh[j - 1] + 1) / 2;
-      }
-      clear_tex(cb, lv[0]);
-      id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-      [bl copyFromTexture:bl_tex[bdepth] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(L.px0, L.py0, 0)
-               sourceSize:MTLSizeMake(L.w, L.h, 1) toTexture:lv[0] destinationSlice:0 destinationLevel:0
-        destinationOrigin:MTLOriginMake(0, 0, 0)];
-      [bl endEncoding];
-      for (int j = 1; j <= k; j++)
-        post_pass_clear(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
-      if (sg > 0.3f) {
-        ensure_ltmp(lw[k], lh[k]);
-        post_pass_clear(cb, lv[k], lw[k], lh[k], ltmp, lw[k], lh[k], 2, sg, 1, 0, NULL);
-        post_pass_clear(cb, ltmp, lw[k], lh[k], lv[k], lw[k], lh[k], 2, sg, 0, 1, NULL);
+      if (!passthrough) {
+        ensure_levels(L.w, L.h, tw, th);
+        float sp = L.sigma * sc_f;
+        while (k < 3 && sp / (float)(1 << (k + 1)) >= 2.0f) k++;
+        float sk = sp / (float)(1 << k);
+        float pre = k > 0 ? 0.75f * (1.0f - powf(0.25f, (float)k)) / 3.0f + 1.0f / 6.0f : 0.0f;
+        float sg = sqrtf(fmaxf(sk * sk - pre, 0.0f));
+        int lw[4], lh[4];
+        lw[0] = L.w; lh[0] = L.h;
+        for (int j = 1; j <= 3; j++) {
+          lw[j] = (lw[j - 1] + 1) / 2;
+          lh[j] = (lh[j - 1] + 1) / 2;
+        }
+        clear_tex(cb, lv[0]);
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        [bl copyFromTexture:bl_tex[bdepth] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(L.px0, L.py0, 0)
+                 sourceSize:MTLSizeMake(L.w, L.h, 1) toTexture:lv[0] destinationSlice:0 destinationLevel:0
+          destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [bl endEncoding];
+        for (int j = 1; j <= k; j++)
+          post_pass_clear(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
+        if (sg > 0.3f) {
+          ensure_ltmp(lw[k], lh[k]);
+          post_pass_clear(cb, lv[k], lw[k], lh[k], ltmp, lw[k], lh[k], 2, sg, 1, 0, NULL);
+          post_pass_clear(cb, ltmp, lw[k], lh[k], lv[k], lw[k], lh[k], 2, sg, 0, 1, NULL);
+        }
       }
       int parent = bdepth - 1;
       while (parent >= 0 && !bstack[parent].active) parent--;
@@ -4978,15 +4982,24 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       comp[8] = 1.0f;
       comp[9] = 1.0f;
       comp[10] = 1.0f;
-      float d = (float)(1 << k), W = (float)lv[k].width, H = (float)lv[k].height;
-      comp[12] = 0.0f;
-      comp[13] = 0.0f;
-      comp[14] = (float)L.w / (d * W);
-      comp[15] = (float)L.h / (d * H);
+      id<MTLTexture> comp_tex = passthrough ? bl_tex[bdepth] : lv[k];
+      if (passthrough) {
+        float W = (float)comp_tex.width, H = (float)comp_tex.height;
+        comp[12] = (float)L.px0 / W;
+        comp[13] = (float)L.py0 / H;
+        comp[14] = (float)L.w / W;
+        comp[15] = (float)L.h / H;
+      } else {
+        float d = (float)(1 << k), W = (float)comp_tex.width, H = (float)comp_tex.height;
+        comp[12] = 0.0f;
+        comp[13] = 0.0f;
+        comp[14] = (float)L.w / (d * W);
+        comp[15] = (float)L.h / (d * H);
+      }
       comp[20] = comp[21] = comp[22] = comp[23] = 0.0f;
       memset(comp + 32, 0, 8 * sizeof(float));
       [enc setRenderPipelineState:kind_pipe(p, 4)];
-      [enc setFragmentTexture:lv[k] atIndex:1];
+      [enc setFragmentTexture:comp_tex atIndex:1];
       [enc setVertexBytes:comp length:sizeof comp atIndex:0];
       [enc setFragmentBytes:comp length:sizeof comp atIndex:0];
       [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:0];

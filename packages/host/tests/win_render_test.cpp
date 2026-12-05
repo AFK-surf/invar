@@ -2029,6 +2029,41 @@ static int run_warp_smoke(void) {
     mb_host_layer_destroy(white_id);
     ok &= v21_ok;
   }
+
+  // V16: Group-alpha zero-blur passthrough (kind == 14/15, slot 6 = 1.0, slot 7 = 0.0):
+  // overlapping opaque red + blue inside alpha=0.5 layer over white must yield zero red bleed
+  // (R=128, G=128, B=255), and nested layers multiply cleanly (0.5 * 0.5 = 0.25 green over white).
+  {
+    const int W = 320, H = 240;
+    const double sc = 2.0;
+    double ga[10 * INST_SIZE];
+    int n = 0;
+    push_inst(ga, &n, 10.0, 10.0, 80.0, 40.0, 0.0, 14.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(ga, &n, 10.0, 10.0, 60.0, 40.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(ga, &n, 30.0, 10.0, 60.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(ga, &n, 10.0, 10.0, 80.0, 40.0, 0.0, 15.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(ga, &n, 105.0, 10.0, 40.0, 40.0, 0.0, 14.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(ga, &n, 105.0, 10.0, 40.0, 40.0, 0.0, 14.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(ga, &n, 105.0, 10.0, 40.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(ga, &n, 105.0, 10.0, 40.0, 40.0, 0.0, 15.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(ga, &n, 105.0, 10.0, 40.0, 40.0, 0.0, 15.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0);
+    static uint8_t px[W * H * 4];
+    int got = render_rgba(ga, n, 1.0, 1.0, 1.0, sc, W, H, px);
+    uint8_t *p_red = px + (60 * W + 40) * 4;
+    uint8_t *p_ovl = px + (60 * W + 100) * 4;
+    uint8_t *p_blu = px + (60 * W + 160) * 4;
+    uint8_t *p_out = px + (60 * W + 10) * 4;
+    uint8_t *p_nst = px + (60 * W + 250) * 4;
+    int v16_ok = got &&
+                 abs((int)p_red[0] - 255) <= 2 && abs((int)p_red[1] - 128) <= 2 && abs((int)p_red[2] - 128) <= 2 &&
+                 abs((int)p_ovl[0] - 128) <= 2 && abs((int)p_ovl[1] - 128) <= 2 && abs((int)p_ovl[2] - 255) <= 2 &&
+                 abs((int)p_blu[0] - 128) <= 2 && abs((int)p_blu[1] - 128) <= 2 && abs((int)p_blu[2] - 255) <= 2 &&
+                 p_out[0] == 255 && p_out[1] == 255 && p_out[2] == 255 &&
+                 abs((int)p_nst[0] - 191) <= 3 && abs((int)p_nst[1] - 255) <= 2 && abs((int)p_nst[2] - 191) <= 3;
+    printf("  [%s] V16-GroupAlpha-Passthrough: red=%d/%d/%d ovl=%d/%d/%d nested=%d/%d/%d\n",
+           v16_ok ? "PASS" : "FAIL", p_red[0], p_red[1], p_red[2], p_ovl[0], p_ovl[1], p_ovl[2], p_nst[0], p_nst[1], p_nst[2]);
+    ok &= v16_ok;
+  }
   return ok;
 }
 
