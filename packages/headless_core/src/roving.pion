@@ -20,20 +20,6 @@ pub enum RovingDir {
   Last
 }
 
-/// Key code constants matching Invar's standard navigation & control key codes (`packages/ui`).
-pub let key_left : Int = 3
-pub let key_right : Int = 4
-pub let key_up : Int = 5
-pub let key_down : Int = 6
-pub let key_enter : Int = 7
-pub let key_home : Int = 8
-pub let key_end : Int = 9
-pub let key_page_up : Int = 15
-pub let key_page_down : Int = 16
-pub let key_escape : Int = 17
-pub let key_tab : Int = 18
-pub let key_space : Int = 1032
-
 /// Map a key code to a `RovingDir` given `axis` and `rtl`.
 pub fn roving_key_dir(axis : GroupAxis, rtl : Bool, code : Int) -> Option[RovingDir] {
   if code == key_home {

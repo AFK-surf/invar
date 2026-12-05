@@ -1,0 +1,123 @@
+// Unit tests for composable `ui::AuditPolicy` and key-code parity with `headless_core::keys`.
+
+import "headless_core"
+import "view"
+
+fn ap_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("audit_policy_test: " + msg)
+  }
+}
+
+test "headless_core key codes and modifiers match ui constants 1:1" {
+  ap_assert(headless_core::key_backspace == key_code_backspace, "key_backspace")
+  ap_assert(headless_core::key_delete == key_code_delete, "key_delete")
+  ap_assert(headless_core::key_left == key_code_left, "key_left")
+  ap_assert(headless_core::key_right == key_code_right, "key_right")
+  ap_assert(headless_core::key_up == key_code_up, "key_up")
+  ap_assert(headless_core::key_down == key_code_down, "key_down")
+  ap_assert(headless_core::key_enter == key_code_enter && headless_core::key_enter == key_enter, "key_enter")
+  ap_assert(headless_core::key_home == key_code_home, "key_home")
+  ap_assert(headless_core::key_end == key_code_end, "key_end")
+  ap_assert(headless_core::key_select_all == key_code_select_all, "key_select_all")
+  ap_assert(headless_core::key_copy == key_code_copy, "key_copy")
+  ap_assert(headless_core::key_cut == key_code_cut, "key_cut")
+  ap_assert(headless_core::key_page_up == key_code_page_up, "key_page_up")
+  ap_assert(headless_core::key_page_down == key_code_page_down, "key_page_down")
+  ap_assert(headless_core::key_escape == key_escape, "key_escape")
+  ap_assert(headless_core::key_tab == key_tab, "key_tab")
+  ap_assert(headless_core::key_space == key_space, "key_space")
+  ap_assert(headless_core::mod_shift == mod_shift_key, "mod_shift")
+  ap_assert(headless_core::mod_ctrl == mod_ctrl, "mod_ctrl")
+  ap_assert(headless_core::mod_alt == mod_alt, "mod_alt")
+  ap_assert(headless_core::mod_cmd == mod_cmd, "mod_cmd")
+}
+
+test "AuditPolicy composes default, strict, custom shadow_clip, and library-level checks without mutating base policy" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(.Is(Some(240.0))).height(.Is(Some(120.0))).ground(.Is(rgba(255, 255, 255, 255)))
+    },
+    w=240.0,
+    h=120.0,
+  )
+  t.frame()
+  let base = AuditPolicy::default()
+  ap_assert(t.audit_with(base).is_empty(), "default policy passes clean tree")
+  t.assert_audit_with(base, label="clean default")
+  ap_assert(t.audit_with(AuditPolicy::strict()).is_empty(), "strict policy passes clean tree")
+
+  // with_check returns a new policy without mutating base
+  let custom = base.with_check(fn(_tester : Tester) -> Array[String] { ["custom: domain invariant failed"] })
+  ap_assert(t.audit_with(base).is_empty(), "base policy remains unmutated")
+  let fs = t.audit_with(custom)
+  ap_assert(fs.length() == 1 && fs[0] == "custom: domain invariant failed", "custom check runs via audit_with")
+
+  // with_shadow_clip guards negative/NaN sigma cleanly
+  let nan = 0.0 / 0.0
+  let p_sh = base.with_shadow_clip(sigma=nan, include_viewport=true)
+  ap_assert(p_sh.shadow_clip && p_sh.shadow_sigma == 0.0 && p_sh.shadow_include_viewport, "with_shadow_clip clamps NaN sigma")
+
+  // Built-in switches are openly composable via struct update syntax
+  let p_contrast = AuditPolicy::{ ..AuditPolicy::default(), contrast: true, room: false }
+  ap_assert(p_contrast.contrast && !p_contrast.room, "built-in AuditPolicy flags are configurable")
+  t.dispose()
+
+  // Faulty tree: ui_craft_audit() and audit_with(AuditPolicy::default()) return identical faults & order
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root
+        .width(.Is(Some(200.0)))
+        .height(.Is(Some(100.0)))
+        .box(fn(btn : view::View) {
+          let _ = btn
+            .width(.Is(Some(40.0)))
+            .height(.Is(Some(40.0)))
+            .ground(.Is(rgba(30, 30, 30, 255)))
+            .alpha(.Is(0.0))
+            .takes_unseen(.Is(true))
+            .says(.Is(Some(view::said(.Button, label="Hidden"))))
+            .on_press(fn() { () })
+        })
+    },
+    w=200.0,
+    h=100.0,
+    unseen_press_held=false,
+  )
+  t2.frame()
+  let craft = t2.ui_craft_audit()
+  let by_def = t2.audit_with(AuditPolicy::default())
+  ap_assert(!craft.is_empty(), "faulty tree must emit at least one default audit fault (got 0)")
+  ap_assert(craft == by_def, "ui_craft_audit must match audit_with(default) identically on faulty tree")
+  let no_unseen = t2.audit_with(AuditPolicy::{ ..AuditPolicy::default(), unseen_press: false })
+  ap_assert(no_unseen.length() < craft.length(), "disabling individual built-in gate suppresses its faults")
+  t2.dispose()
+
+  // Standalone View::clear_on_press updates a11y mirror cleanly with zero a11y_faults
+  let target_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(.Is(Some(120.0))).height(.Is(Some(40.0))).box(fn(g : view::View) {
+        let _ = g
+          .width(.Is(Some(100.0)))
+          .height(.Is(Some(32.0)))
+          .ground(.Is(rgba(40, 40, 40, 255)))
+          .says(.Is(Some(view::said(.Group, label="Card"))))
+          .on_press(fn() { () })
+        target_ref.v = Some(g)
+      })
+    },
+    w=120.0,
+    h=40.0,
+  )
+  t3.set_a11y(true)
+  t3.frame()
+  ap_assert(t3.a11y_faults().is_empty(), "initial a11y mirror clean before clear_on_press")
+  match target_ref.v {
+    Some(g) => { let _ = g.clear_on_press() }
+    Option::None => panic("missing target node")
+  }
+  t3.frame()
+  ap_assert(t3.a11y_faults().is_empty(), "clear_on_press must sync a11y mirror with zero faults")
+  t3.dispose()
+}

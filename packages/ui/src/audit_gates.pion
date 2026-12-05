@@ -411,42 +411,134 @@ pub fn Tester::assert_shadow_clip(
 }
 
 /// Combined UI craft audit aggregating room, scroll, corner, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
+/// Delegates directly to `self.audit_with(AuditPolicy::default())`.
 pub fn Tester::ui_craft_audit(self : Tester) -> Array[String] {
-  let out : Array[String] = []
-  for f in self.room_faults() {
-    out.push(f)
-  }
-  for f in self.tree_room_faults() {
-    out.push(f)
-  }
-  for f in self.scroll_faults() {
-    out.push(f)
-  }
-  for f in self.corner_faults() {
-    out.push(f)
-  }
-  for f in self.unseen_press_faults() {
-    out.push(f)
-  }
-  for f in self.focus_visible_faults() {
-    out.push(f)
-  }
-  for f in self.words_over_faults() {
-    out.push(f)
-  }
-  for f in self.first_line_faults() {
-    out.push(f)
-  }
-  for f in self.line_start_faults() {
-    out.push(f)
-  }
-  for f in self.shadow_clip_faults(sigma=2.0, include_viewport=false) {
-    out.push(f)
-  }
-  out
+  self.audit_with(AuditPolicy::default())
 }
 
 /// Assert that `ui_craft_audit()` returns zero faults.
 pub fn Tester::assert_ui_craft(self : Tester, label~ : String = "") -> Unit {
   assert_fault_list("ui_craft_audit", self.ui_craft_audit(), label)
+}
+
+/// Composable, style-agnostic audit policy aggregating `ui::Tester` layout, scroll, a11y,
+/// reactivity, contrast, and custom library-level checks (e.g. glass nesting) into one reusable value.
+pub struct AuditPolicy {
+  pub room : Bool
+  pub tree_room : Bool
+  pub scroll : Bool
+  pub corner : Bool
+  pub unseen_press : Bool
+  pub focus_visible : Bool
+  pub words_over : Bool
+  pub first_line : Bool
+  pub line_start : Bool
+  pub shadow_clip : Bool
+  pub shadow_sigma : Double
+  pub shadow_include_viewport : Bool
+  pub fanout : Bool
+  pub unnamed_press : Bool
+  pub untracked_read : Bool
+  pub effect_in_view : Bool
+  pub a11y : Bool
+  pub contrast : Bool
+  pub extra : Array[(Tester) -> Array[String]]
+}
+
+/// Default craft audit policy matching `Tester::ui_craft_audit()` (`sigma=2.0`, `include_viewport=false`).
+pub fn AuditPolicy::default() -> AuditPolicy {
+  AuditPolicy::{
+    room: true,
+    tree_room: true,
+    scroll: true,
+    corner: true,
+    unseen_press: true,
+    focus_visible: true,
+    words_over: true,
+    first_line: true,
+    line_start: true,
+    shadow_clip: true,
+    shadow_sigma: 2.0,
+    shadow_include_viewport: false,
+    fanout: false,
+    unnamed_press: false,
+    untracked_read: false,
+    effect_in_view: false,
+    a11y: false,
+    contrast: false,
+    extra: [],
+  }
+}
+
+/// Strict policy enabling all craft gates plus reactivity (`fanout`, `unnamed_press`, `untracked_read`,
+/// `effect_in_view`), `a11y` (validates accessibility mirror parity once `Tester::set_a11y(true)` and `frame()` have run),
+/// and viewport shadow-clip checks (`sigma=2.5`, `include_viewport=true`).
+pub fn AuditPolicy::strict() -> AuditPolicy {
+  AuditPolicy::{
+    ..AuditPolicy::default(),
+    shadow_sigma: 2.5,
+    shadow_include_viewport: true,
+    fanout: true,
+    unnamed_press: true,
+    untracked_read: true,
+    effect_in_view: true,
+    a11y: true,
+  }
+}
+
+/// Return a copy of `self` with shadow-clip gate enabled and configured to `(sigma, include_viewport)`.
+pub fn AuditPolicy::with_shadow_clip(
+  self : AuditPolicy,
+  sigma~ : Double = 2.5,
+  include_viewport~ : Bool = true,
+) -> AuditPolicy {
+  let s = if sigma.is_nan() || sigma < 0.0 { 0.0 } else { sigma }
+  AuditPolicy::{ ..self, shadow_clip: true, shadow_sigma: s, shadow_include_viewport: include_viewport }
+}
+
+/// Return a copy of `self` with an additional domain-specific fault checker appended (pure, non-mutating).
+pub fn AuditPolicy::with_check(
+  self : AuditPolicy,
+  check : (Tester) -> Array[String],
+) -> AuditPolicy {
+  let next = self.extra.copy()
+  next.push(check)
+  AuditPolicy::{ ..self, extra: next }
+}
+
+/// Run all enabled gates in `policy` (plus any custom `with_check` predicates) and return combined faults.
+pub fn Tester::audit_with(self : Tester, policy : AuditPolicy) -> Array[String] {
+  let out : Array[String] = []
+  let push_all = fn(fs : Array[String]) {
+    for f in fs {
+      out.push(f)
+    }
+  }
+  if policy.room { push_all(self.room_faults()) }
+  if policy.tree_room { push_all(self.tree_room_faults()) }
+  if policy.scroll { push_all(self.scroll_faults()) }
+  if policy.corner { push_all(self.corner_faults()) }
+  if policy.unseen_press { push_all(self.unseen_press_faults()) }
+  if policy.focus_visible { push_all(self.focus_visible_faults()) }
+  if policy.words_over { push_all(self.words_over_faults()) }
+  if policy.first_line { push_all(self.first_line_faults()) }
+  if policy.line_start { push_all(self.line_start_faults()) }
+  if policy.shadow_clip {
+    push_all(self.shadow_clip_faults(sigma=policy.shadow_sigma, include_viewport=policy.shadow_include_viewport))
+  }
+  if policy.fanout { push_all(self.fanout_faults()) }
+  if policy.unnamed_press { push_all(self.unnamed_press_faults()) }
+  if policy.untracked_read { push_all(self.untracked_read_faults()) }
+  if policy.effect_in_view { push_all(self.effect_in_view_faults()) }
+  if policy.a11y { push_all(self.a11y_faults()) }
+  if policy.contrast { push_all(self.contrast_faults()) }
+  for check in policy.extra {
+    push_all(check(self))
+  }
+  out
+}
+
+/// Assert that `audit_with(policy)` returns zero faults.
+pub fn Tester::assert_audit_with(self : Tester, policy : AuditPolicy, label~ : String = "") -> Unit {
+  assert_fault_list("audit_with", self.audit_with(policy), label)
 }

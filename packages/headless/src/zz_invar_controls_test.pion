@@ -1,0 +1,490 @@
+// Unit tests for style-agnostic headless controls (`ScrollShadow`, `Breadcrumbs`, `Pagination`,
+// `Link`, `InputOtp`, `TagGroup`) using pure `view::Tree`.
+
+import "headless_core"
+import "signals"
+import "view"
+
+fn hc_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("zz_invar_controls_test: " + msg)
+  }
+}
+
+test "headless Link exposes Role::Link, href, focus_enter-only key mask, press, and disabled guard" {
+  let hits = signals::ref_new(0)
+  let off = signals::signal(false)
+  let link_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let handle_ref : signals::Ref[Option[Link]] = signals::ref_new(Option::None)
+  let t = view::Tree::new(fn(root : view::View) {
+    let v = link(
+      root,
+      fn() { "Docs" },
+      fn(_v) { hits.v = hits.v + 1 },
+      fn(v, l) {
+        handle_ref.v = Some(l)
+        let _ = v.width(.Is(Some(80.0))).height(.Is(Some(28.0)))
+      },
+      href=fn() { "https://example.com" },
+      disabled=fn() { off.get() },
+      current=fn() { true },
+    )
+    link_ref.v = Some(v)
+  })
+  let _ = t.frame(200.0, 100.0, now=0.0)
+  let lv = match link_ref.v { Some(v) => v, Option::None => panic("missing link") }
+  let lh = match handle_ref.v { Some(h) => h, Option::None => panic("missing link handle") }
+  hc_assert(lh.href() == "https://example.com" && !lh.disabled(), "link href and enabled")
+  hc_assert(t.focus_keys_of(lv.id()) == view::focus_enter, "ARIA Link activates on Enter only, not Space")
+  hc_assert(lv.ask_focus(visible=true) && lh.focused(), "link focuses")
+  lh.press()
+  hc_assert(hits.v == 1, "press activates link once, got \{hits.v}")
+  // Disabling blocks press and clears focus
+  off.set(true)
+  let _ = t.frame(200.0, 100.0, now=16.0)
+  lh.press()
+  hc_assert(hits.v == 1 && lh.disabled() && !lh.focused(), "disabled link blocks press and releases focus")
+  t.dispose()
+}
+
+test "headless Breadcrumbs collapses and expands reactively, marking last item current=page" {
+  let bc_ref : signals::Ref[Option[Breadcrumbs]] = signals::ref_new(Option::None)
+  let last_hits = signals::ref_new(0)
+  let first_hits = signals::ref_new(0)
+  let first_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let last_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = view::Tree::new(fn(root : view::View) {
+    let _ = breadcrumbs(
+      root,
+      fn() { 5 },
+      fn(v, bc) {
+        bc_ref.v = Some(bc)
+        first_v.v = Some(bc.item(v, 0, fn() { "Home" }, fn(_) { first_hits.v = first_hits.v + 1 }, fn(_, _) { () }))
+        last_v.v = Some(bc.item(v, 4, fn() { "Current" }, fn(_) { last_hits.v = last_hits.v + 1 }, fn(_, _) { () }))
+      },
+      max_items=3,
+    )
+  })
+  let _ = t.frame(400.0, 60.0, now=0.0)
+  let bc = match bc_ref.v { Some(b) => b, Option::None => panic("missing bc") }
+  hc_assert(
+    bc.slots() == [BreadcrumbSlot::Item(0), BreadcrumbSlot::Ellipsis, BreadcrumbSlot::Item(3), BreadcrumbSlot::Item(4)],
+    "collapsed breadcrumb slots",
+  )
+  bc.expand()
+  hc_assert(bc.expanded() && bc.slots().length() == 5, "expanded breadcrumb slots")
+  let fv = match first_v.v { Some(v) => v, Option::None => panic("missing first") }
+  let lv = match last_v.v { Some(v) => v, Option::None => panic("missing last") }
+  let _ = fv.press()
+  let _ = lv.press()
+  hc_assert(first_hits.v == 1 && last_hits.v == 0, "non-last item activates, last current item does not")
+  t.dispose()
+}
+
+test "headless Pagination navigates, disables boundary buttons, and roves focus" {
+  let cur = signals::signal(1)
+  let pg_ref : signals::Ref[Option[Pagination]] = signals::ref_new(Option::None)
+  let b1 : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let b2 : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = view::Tree::new(fn(root : view::View) {
+    let _ = pagination(
+      root,
+      fn() { 5 },
+      fn() { cur.get() },
+      fn(p) { cur.set(p) },
+      fn(v, pg) {
+        pg_ref.v = Some(pg)
+        let _ = pg.prev_button(v, fn(_, _) { () })
+        b1.v = Some(pg.page_button(v, 1, fn(_, _) { () }))
+        b2.v = Some(pg.page_button(v, 2, fn(_, _) { () }))
+        let _ = pg.next_button(v, fn(_, _) { () })
+      },
+    )
+  })
+  let _ = t.frame(400.0, 60.0, now=0.0)
+  let pg = match pg_ref.v { Some(p) => p, Option::None => panic("missing pg") }
+  hc_assert(!pg.can_prev() && pg.can_next(), "page 1 cannot prev, can next")
+  pg.next()
+  hc_assert(cur.get() == 2 && pg.can_prev(), "next advances to page 2")
+  pg.go_to(99)
+  hc_assert(cur.get() == 5 && !pg.can_next(), "go_to clamps to total")
+  let v1 = match b1.v { Some(v) => v, Option::None => panic("missing b1") }
+  let v2 = match b2.v { Some(v) => v, Option::None => panic("missing b2") }
+  hc_assert(v1.ask_focus(visible=true), "focus page 1")
+  let _ = t.key_at(headless_core::key_right, 0, 10.0)
+  hc_assert(v2.focused(), "ArrowRight roves from page 1 to page 2")
+  t.dispose()
+}
+
+test "headless InputOtp tracks completion, external focus target, and unmount focus cleanup" {
+  let completed = signals::ref_new("")
+  let ext_focused = signals::ref_new(0)
+  let otp = InputOtp::new(
+    4,
+    on_complete=fn(v) { completed.v = v },
+  )
+  let show = signals::signal(true)
+  let root_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = view::Tree::new(fn(root : view::View) {
+    root.show(fn() { show.get() }, fn(v) {
+      root_v.v = Some(otp.root(v, fn(r, c) {
+        let _ = c.slot_node(r, 0, fn(_, _) { () })
+        let _ = c.slot_node(r, 1, fn(_, _) { () })
+      }))
+    })
+  })
+  let _ = t.frame(200.0, 60.0, now=0.0)
+  hc_assert(otp.focus() && otp.focused(), "standalone root focuses")
+  otp.paste("98-76")
+  hc_assert(otp.value() == "9876" && otp.is_complete() && completed.v == "9876", "paste completes")
+  // Unmounting root while focused clears retained focused() state
+  show.set(false)
+  let _ = t.frame(200.0, 60.0, now=16.0)
+  hc_assert(!otp.focused(), "unmount clears focused() on retained InputOtp")
+  // External focus target
+  otp.set_focus_target(fn() { ext_focused.v = ext_focused.v + 1; true })
+  hc_assert(otp.focus() && ext_focused.v == 1, "external focus target called")
+  t.dispose()
+}
+
+test "headless TagGroup Backspace removes tag and focuses visual neighbor even after reorder" {
+  let items = signals::signal(["a", "b", "c"])
+  let removed = signals::ref_new("")
+  let nodes : signals::Ref[Array[(String, view::View)]] = signals::ref_new([])
+  let t = view::Tree::new(fn(root : view::View) {
+    let _ = tag_group(
+      root,
+      fn() { "Tags" },
+      fn(v, tg) {
+        v.each(
+          fn() { items.get() },
+          fn(k : String) { k },
+          fn(slot : view::View, item : signals::Signal[String]) {
+            let k = item.untracked()
+            let tv = tg.tag(
+              slot,
+              k,
+              fn() { item.get() },
+              fn(n, _sel, _off) { let _ = n.width(.Is(Some(40.0))).height(.Is(Some(24.0))) },
+            )
+            nodes.v.push((k, tv))
+          },
+        )
+      },
+      on_remove=fn(k : String) {
+        removed.v = k
+        let cur = items.untracked()
+        let next : Array[String] = []
+        for x in cur {
+          if x != k { next.push(x) }
+        }
+        items.set(next)
+      },
+    )
+  })
+  let _ = t.frame(300.0, 60.0, now=0.0)
+  // Reorder visually to ["c", "a", "b"] so visual next neighbor of "a" is "b" (not "c"!)
+  items.set(["c", "a", "b"])
+  let _ = t.frame(300.0, 60.0, now=16.0)
+  let mut va : Option[view::View] = Option::None
+  let mut vb : Option[view::View] = Option::None
+  for pair in nodes.v {
+    if pair.0 == "a" { va = Some(pair.1) }
+    if pair.0 == "b" { vb = Some(pair.1) }
+  }
+  let na = match va { Some(v) => v, Option::None => panic("missing a") }
+  let nb = match vb { Some(v) => v, Option::None => panic("missing b") }
+  hc_assert(na.ask_focus(visible=true), "focus tag a")
+  let _ = t.key_at(headless_core::key_backspace, 0, 10.0)
+  hc_assert(removed.v == "a", "Backspace removed tag a, got \{removed.v}")
+  hc_assert(nb.focused(), "focus transferred to visual next neighbor b")
+  t.dispose()
+}
+
+test "headless ScrollShadow tracks vertical reach and drawn_now reactively" {
+  let sc = view::Scroll::plain()
+  let sh = scroll_shadow(sc, vertical=true, threshold=2.0)
+  hc_assert(sh.vertical() && !sh.has_start() && !sh.has_end() && !sh.has_both(), "unmounted scroll has no shadows")
+  let t = view::Tree::new(fn(root : view::View) {
+    let _ = root.width(.Is(Some(100.0))).height(.Is(Some(100.0))).box(fn(box) {
+      let _ = box.width(.Is(Some(100.0))).height(.Is(Some(100.0))).scrolls(sc, fn(inner) {
+        let _ = inner.width(.Is(Some(100.0))).height(.Is(Some(400.0)))
+      })
+    })
+  })
+  let _ = t.frame(100.0, 100.0, now=0.0)
+  hc_assert(!sh.has_start() && sh.has_end() && !sh.has_both(), "at top: end shadow only")
+  sc.put(150.0)
+  hc_assert(sh.has_start() && sh.has_end() && sh.has_both(), "mid-scroll: both shadows")
+  sc.put(300.0)
+  hc_assert(sh.has_start() && !sh.has_end() && !sh.has_both(), "at bottom: start shadow only")
+  t.dispose()
+}
+
+test "headless ScrollShadow pre-mount subscriber tracks mount, unmount, and remount" {
+  let s = view::Scroll::plain()
+  let sh = scroll_shadow(s)
+  let seen = signals::ref_new(false)
+  let stop = signals::effect(fn() { seen.v = sh.has_end() })
+  hc_assert(!seen.v, "false before mount")
+
+  let t1 = view::Tree::new(fn(root : view::View) {
+    let _ = root.width(.Is(Some(100.0))).height(.Is(Some(100.0))).box(fn(box) {
+      let _ = box.width(.Is(Some(100.0))).height(.Is(Some(100.0))).scrolls(s, fn(inner) {
+        let _ = inner.width(.Is(Some(100.0))).height(.Is(Some(400.0)))
+      })
+    })
+  })
+  let _ = t1.frame(100.0, 100.0, now=0.0)
+  hc_assert(seen.v && sh.has_end(), "pre-mount subscriber sees has_end=true after mount+layout")
+
+  t1.dispose()
+  hc_assert(!seen.v && !sh.has_end(), "same subscriber sees has_end=false after unmount")
+
+  let t2 = view::Tree::new(fn(root : view::View) {
+    let _ = root.width(.Is(Some(100.0))).height(.Is(Some(100.0))).box(fn(box) {
+      let _ = box.width(.Is(Some(100.0))).height(.Is(Some(100.0))).scrolls(s, fn(inner) {
+        let _ = inner.width(.Is(Some(100.0))).height(.Is(Some(300.0)))
+      })
+    })
+  })
+  let _ = t2.frame(100.0, 100.0, now=0.0)
+  hc_assert(seen.v && sh.has_end(), "same subscriber sees has_end=true after remount")
+  stop()
+  t2.dispose()
+}
+
+test "headless InputOtp reentrant on_change clear or replace never emits stale on_complete" {
+  let holder : signals::Ref[Option[InputOtp]] = signals::ref_new(Option::None)
+  let done_log : Array[String] = []
+  let otp1 = InputOtp::new(
+    2,
+    on_change=fn(v) {
+      if v == "12" {
+        match holder.v { Some(o) => o.clear(), Option::None => () }
+      }
+    },
+    on_complete=fn(v) { done_log.push(v) },
+  )
+  holder.v = Some(otp1)
+  otp1.paste("12")
+  hc_assert(otp1.value() == "" && done_log.is_empty(), "cleared OTP must not fire stale on_complete")
+
+  let holder2 : signals::Ref[Option[InputOtp]] = signals::ref_new(Option::None)
+  let done_log2 : Array[String] = []
+  let otp2 = InputOtp::new(
+    2,
+    on_change=fn(v) {
+      if v == "12" {
+        match holder2.v { Some(o) => o.paste("34"), Option::None => () }
+      }
+    },
+    on_complete=fn(v) { done_log2.push(v) },
+  )
+  holder2.v = Some(otp2)
+  otp2.paste("12")
+  hc_assert(otp2.value() == "34" && done_log2 == ["34"], "replaced OTP completes only with final value 34")
+}
+
+test "headless Pagination next at Int.MAX does not wrap and Breadcrumbs current is not disabled/selected" {
+  let changed = signals::ref_new(0)
+  let t1 = view::Tree::new(fn(root : view::View) {
+    let _ = pagination(
+      root,
+      fn() { 2147483647 },
+      fn() { 2147483647 },
+      fn(p) { changed.v = p },
+      fn(_, pg) { pg.next() },
+    )
+  })
+  t1.dispose()
+  hc_assert(changed.v == 0, "next() at Int.MAX must not wrap to page 1, got \{changed.v}")
+
+  let cur_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t2 = view::Tree::new(fn(root : view::View) {
+    let _ = breadcrumbs(root, fn() { 2 }, fn(v, bc) {
+      cur_v.v = Some(bc.item(v, 1, fn() { "Here" }, fn(_) { () }, fn(c, _) {
+        let _ = c.width(.Is(Some(80.0))).height(.Is(Some(32.0)))
+      }))
+    })
+  })
+  let _ = t2.frame(200.0, 100.0, now=0.0)
+  let cn = match cur_v.v { Some(v) => v, Option::None => panic("missing current") }
+  let mut dis = false
+  let mut sel = false
+  for n in t2.said_order() {
+    if n.id == cn.id() {
+      dis = n.disabled
+      match n.said { Some(sd) => sel = sd.selected == Some(true), Option::None => () }
+    }
+  }
+  t2.dispose()
+  hc_assert(!dis && !sel, "current breadcrumb must not be disabled=\{dis} or selected=\{sel}")
+}
+
+test "headless TagGroup remove_tag blocks disabled tags and 80-tag keyed selection stays under fanout limit" {
+  let called = signals::ref_new(0)
+  let t1 = view::Tree::new(fn(root : view::View) {
+    let _ = tag_group(
+      root,
+      fn() { "Tags" },
+      fn(v, tg) {
+        let a = tg.tag(v, 1, fn() { "pinned" }, fn(_, _, _) { () }, disabled=fn() { true })
+        let _ = tg.remove_tag(1, a)
+      },
+      on_remove=fn(_k : Int) { called.v = called.v + 1 },
+    )
+  })
+  t1.dispose()
+  hc_assert(called.v == 0, "remove_tag on disabled tag must not invoke callback")
+
+  let chosen : signals::Keyed[Int] = signals::keyed()
+  chosen.set([0])
+  let t2 = view::Tree::new(fn(root : view::View) {
+    let _ = tag_group(
+      root,
+      fn() { "Tags80" },
+      fn(v, tg) {
+        for i in 0..<80 {
+          let _ = tg.tag(v, i, fn() { "tag" }, fn(_, _, _) { () })
+        }
+      },
+      is_selected=fn(i : Int) { chosen.has(i) },
+    )
+  })
+  let _ = t2.frame(800.0, 200.0, now=0.0)
+  let max_n = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_l, n) { if n > max_n.v { max_n.v = n } }))
+  chosen.set([1])
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  t2.dispose()
+  hc_assert(max_n.v < 64, "80-tag keyed selection fanout must be <64, got \{max_n.v}")
+}
+
+test "headless InputOtp same-value writeback completes once and sync effect never delivers out-of-order on_change" {
+  // 1) Controlled same-value writeback inside on_change still fires on_complete once
+  let otp_ref : signals::Ref[Option[InputOtp]] = signals::ref_new(Option::None)
+  let changes : Array[String] = []
+  let completes : Array[String] = []
+  let otp = InputOtp::new(
+    2,
+    on_change=fn(v : String) {
+      changes.push(v)
+      match otp_ref.v {
+        Some(o) => o.commit_text(v)
+        Option::None => ()
+      }
+    },
+    on_complete=fn(v : String) { completes.push(v) },
+  )
+  otp_ref.v = Some(otp)
+  otp.commit_text("12")
+  hc_assert(otp.value() == "12" && otp.is_complete(), "same-value writeback keeps value 12")
+  hc_assert(changes.length() == 1 && changes[0] == "12", "same-value writeback emits 1 change")
+  hc_assert(completes.length() == 1 && completes[0] == "12", "same-value writeback emits 1 complete")
+
+  // 2) Synchronous effect normalizing "12" -> "34" emits change/complete for "34" without stale trailing "12"
+  let changes2 : Array[String] = []
+  let completes2 : Array[String] = []
+  let otp2 = InputOtp::new(
+    2,
+    on_change=fn(v : String) { changes2.push(v) },
+    on_complete=fn(v : String) { completes2.push(v) },
+  )
+  let eff = signals::effect(fn() {
+    if otp2.value() == "12" {
+      otp2.commit_text("34")
+    }
+  })
+  otp2.commit_text("12")
+  eff()
+  hc_assert(otp2.value() == "34", "normalized value must be 34")
+  hc_assert(changes2.length() == 1 && changes2[0] == "34", "sync effect must suppress stale trailing change 12")
+  hc_assert(completes2.length() == 1 && completes2[0] == "34", "sync effect emits single complete 34")
+}
+
+test "headless cross-tree TagGroup remove_tag and InputOtp root unmount respect tree identity" {
+  // 1) Two live trees with identical NodeIds: passing tree B's tag to tree A's TagGroup must fail
+  let removed_a = signals::ref_new(0)
+  let group_a : signals::Ref[Option[TagGroup[Int]]] = signals::ref_new(Option::None)
+  let tag_b : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let ta = view::Tree::new(fn(root : view::View) {
+    let _ = tag_group(
+      root,
+      fn() { "A" },
+      fn(v, tg) {
+        group_a.v = Some(tg)
+        let _ = tg.tag(v, 1, fn() { "a1" }, fn(_, _, _) { () })
+      },
+      on_remove=fn(_k : Int) { removed_a.v = removed_a.v + 1 },
+    )
+  })
+  let tb = view::Tree::new(fn(root : view::View) {
+    let _ = tag_group(
+      root,
+      fn() { "B" },
+      fn(v, tg) {
+        tag_b.v = Some(tg.tag(v, 1, fn() { "b1" }, fn(_, _, _) { () }))
+      },
+    )
+  })
+  let _ = ta.frame(200.0, 100.0, now=0.0)
+  let _ = tb.frame(200.0, 100.0, now=0.0)
+  let ga = match group_a.v { Some(g) => g, Option::None => panic("missing group A") }
+  let vb = match tag_b.v { Some(v) => v, Option::None => panic("missing tag B") }
+  let ok_cross = ga.remove_tag(1, vb)
+  ta.dispose()
+  tb.dispose()
+  hc_assert(!ok_cross && removed_a.v == 0, "cross-tree remove_tag must return false and not invoke A callback")
+
+  // 2) Mounting same InputOtp on tree B then blurring/disposing tree A must not clear tree B's focus host
+  let otp = InputOtp::new(4)
+  let old_host : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t_old = view::Tree::new(fn(root : view::View) {
+    old_host.v = Some(otp.root(root, fn(v, _) {
+      let _ = v.width(.Is(Some(100.0))).height(.Is(Some(32.0)))
+    }))
+  })
+  let t_new = view::Tree::new(fn(root : view::View) {
+    let _ = otp.root(root, fn(v, _) {
+      let _ = v.width(.Is(Some(100.0))).height(.Is(Some(32.0)))
+    })
+  })
+  let _ = t_old.frame(200.0, 100.0, now=0.0)
+  let _ = t_new.frame(200.0, 100.0, now=0.0)
+  let old_v = match old_host.v { Some(v) => v, Option::None => panic("missing old host") }
+  let _ = t_old.focus_to(Some(old_v.id()))
+  let _ = t_old.frame(200.0, 100.0, now=16.0)
+  let focused_new_before_blur = otp.focus()
+  let _ = t_new.frame(200.0, 100.0, now=32.0)
+  let _ = t_old.focus_to(Option::None)
+  let _ = t_old.frame(200.0, 100.0, now=48.0)
+  hc_assert(focused_new_before_blur && otp.focused(), "blurring stale old host must not clear new host focused state")
+  t_old.dispose()
+  let focused_new = otp.focus()
+  t_new.dispose()
+  hc_assert(focused_new, "disposing old tree must preserve new tree focus host")
+
+  // 3) Current breadcrumb has presses_do == false and restores press handler when no longer current
+  let count_sig = signals::signal(2)
+  let item_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let hits = signals::ref_new(0)
+  let tc = view::Tree::new(fn(root : view::View) {
+    let _ = breadcrumbs(root, fn() { count_sig.get() }, fn(v, b) {
+      item_ref.v = Some(b.item(v, 1, fn() { "Here" }, fn(_) { hits.v = hits.v + 1 }, fn(c, _) {
+        let _ = c.width(.Is(Some(80.0))).height(.Is(Some(32.0)))
+      }))
+    })
+  })
+  let _ = tc.frame(200.0, 100.0, now=0.0)
+  let item_v = match item_ref.v { Some(v) => v, Option::None => panic("missing breadcrumb") }
+  hc_assert(!tc.presses_do(item_v.id()), "current breadcrumb must not expose press handler")
+  count_sig.set(3)
+  let _ = tc.frame(200.0, 100.0, now=16.0)
+  hc_assert(tc.presses_do(item_v.id()), "non-current breadcrumb must restore press handler")
+  let _ = item_v.press()
+  tc.dispose()
+  hc_assert(hits.v == 1, "restored breadcrumb press handler must invoke on_press")
+}

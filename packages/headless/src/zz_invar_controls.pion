@@ -1,0 +1,1090 @@
+// INVAR-EXT: Style-agnostic headless primitives (`ScrollShadow`, `Breadcrumbs`, `Pagination`,
+// `Link`, `InputOtp`, `TagGroup`) kept out of generated files with zero `ui` dependency.
+
+import "halt"
+import "headless_core"
+import "mbt_compat"
+import "signals"
+import "view"
+
+// ---- ScrollShadow ----
+
+/// Reactive scroll-edge shadow state for a `view::Scroll`.
+/// Strictly subscribes to tracked `Scroll::reach` and `Scroll::drawn_now` (never reads untracked `at`/`most`).
+pub struct ScrollShadow {
+  priv scroll_ : view::Scroll
+  priv threshold_ : Double
+}
+
+/// Construct a reactive `ScrollShadow` tracking `scroll`.
+/// Axis is derived from `!scroll.is_across()`; if `vertical` is explicitly supplied, it must match `scroll`.
+pub fn scroll_shadow(
+  scroll : view::Scroll,
+  vertical? : Bool,
+  threshold~ : Double = 1.0,
+) -> ScrollShadow {
+  let scroll_vertical = !scroll.is_across()
+  match vertical {
+    Some(v) =>
+      if v != scroll_vertical {
+        halt::saying("scroll_shadow: vertical argument does not match scroll axis")
+      }
+    Option::None => ()
+  }
+  let t = if threshold.is_nan() || threshold < 0.0 { 0.0 } else { threshold }
+  ScrollShadow::{ scroll_: scroll, threshold_: t }
+}
+
+/// The underlying `view::Scroll`.
+pub fn ScrollShadow::scroll(self : ScrollShadow) -> view::Scroll {
+  self.scroll_
+}
+
+/// Whether this shadow tracks vertical scrolling (`true`) or horizontal scrolling (`false`).
+pub fn ScrollShadow::vertical(self : ScrollShadow) -> Bool {
+  !self.scroll_.is_across()
+}
+
+/// Minimum scroll offset / remaining distance (in points) before an edge shadow appears.
+pub fn ScrollShadow::threshold(self : ScrollShadow) -> Double {
+  self.threshold_
+}
+
+/// Whether content extends before the current viewport start (top for vertical, start for horizontal).
+pub fn ScrollShadow::has_start(self : ScrollShadow) -> Bool {
+  let reach = self.scroll_.reach()
+  if reach <= self.threshold_ {
+    return false
+  }
+  self.scroll_.drawn_now() > self.threshold_
+}
+
+/// Whether content extends past the current viewport end (bottom for vertical, end for horizontal).
+pub fn ScrollShadow::has_end(self : ScrollShadow) -> Bool {
+  let reach = self.scroll_.reach()
+  if reach <= self.threshold_ {
+    return false
+  }
+  self.scroll_.drawn_now() < reach - self.threshold_
+}
+
+/// Whether both start and end shadows are active.
+pub fn ScrollShadow::has_both(self : ScrollShadow) -> Bool {
+  self.has_start() && self.has_end()
+}
+
+// ---- Breadcrumbs ----
+
+/// One visible entry in a collapsed or expanded breadcrumbs trail.
+#derive(Eq)
+pub enum BreadcrumbSlot {
+  Item(Int)
+  Ellipsis
+}
+
+/// Compute which item indices (0-based) are visible for `count` items under `max_items`
+/// (keeping `items_before_collapse` at start and `items_after_collapse` at end).
+pub fn breadcrumbs_collapse(
+  count : Int,
+  max_items : Int,
+  items_before_collapse~ : Int = 1,
+  items_after_collapse~ : Int = 2,
+) -> Array[BreadcrumbSlot] {
+  let out : Array[BreadcrumbSlot] = []
+  if count <= 0 {
+    return out
+  }
+  if max_items <= 0 || count <= max_items {
+    let mut i = 0
+    while i < count {
+      out.push(BreadcrumbSlot::Item(i))
+      i += 1
+    }
+    return out
+  }
+  let before = if items_before_collapse < 1 { 1L } else { items_before_collapse.to_int64() }
+  let after = if items_after_collapse < 1 { 1L } else { items_after_collapse.to_int64() }
+  let count64 = count.to_int64()
+  if before + after >= count64 {
+    let mut i = 0
+    while i < count {
+      out.push(BreadcrumbSlot::Item(i))
+      i += 1
+    }
+    return out
+  }
+  let before_i = before.to_int()
+  let after_i = after.to_int()
+  let mut i = 0
+  while i < before_i {
+    out.push(BreadcrumbSlot::Item(i))
+    i += 1
+  }
+  out.push(BreadcrumbSlot::Ellipsis)
+  let mut j = count - after_i
+  while j < count {
+    out.push(BreadcrumbSlot::Item(j))
+    j += 1
+  }
+  out
+}
+
+/// Headless breadcrumbs controller.
+pub struct Breadcrumbs {
+  priv node : view::View
+  priv count_ : () -> Int
+  priv max_items : Int
+  priv items_before : Int
+  priv items_after : Int
+  priv expanded_sig : signals::Signal[Bool]
+}
+
+pub fn Breadcrumbs::node(self : Breadcrumbs) -> view::View {
+  self.node
+}
+
+pub fn Breadcrumbs::expanded(self : Breadcrumbs) -> Bool {
+  self.expanded_sig.get()
+}
+
+pub fn Breadcrumbs::expand(self : Breadcrumbs) -> Unit {
+  self.expanded_sig.set(true)
+}
+
+pub fn Breadcrumbs::slots(self : Breadcrumbs) -> Array[BreadcrumbSlot] {
+  let n = (self.count_)()
+  if self.expanded_sig.get() {
+    breadcrumbs_collapse(n, 0)
+  } else {
+    breadcrumbs_collapse(
+      n,
+      self.max_items,
+      items_before_collapse=self.items_before,
+      items_after_collapse=self.items_after,
+    )
+  }
+}
+
+/// Mount a headless `Breadcrumbs` navigation landmark (`Role::Navigation`).
+pub fn breadcrumbs(
+  parent : view::View,
+  count : () -> Int,
+  look : (view::View, Breadcrumbs) -> Unit,
+  label~ : () -> String = fn() { "Breadcrumb" },
+  max_items~ : Int = 0,
+  items_before_collapse~ : Int = 1,
+  items_after_collapse~ : Int = 2,
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let setup = fn(v : view::View) {
+    let bc = Breadcrumbs::{
+      node: v,
+      count_: count,
+      max_items,
+      items_before: items_before_collapse,
+      items_after: items_after_collapse,
+      expanded_sig: signals::signal(false),
+    }
+    look(v, bc)
+    let _ = v.says(view::Live::By(fn() -> Option[view::Said] {
+      Some(view::said(view::Role::Navigation, label=label()))
+    }))
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+/// Mount one breadcrumb item: non-last items are interactive `Role::Link` (Enter activates);
+/// the last item is marked `current=Some("page")` and non-interactive by default.
+pub fn Breadcrumbs::item(
+  self : Breadcrumbs,
+  parent : view::View,
+  index : Int,
+  label : () -> String,
+  on_press : (view::View) -> Unit,
+  look : (view::View, () -> Bool) -> Unit,
+  disabled~ : () -> Bool = fn() { false },
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let is_current = fn() -> Bool {
+    let n = (self.count_)()
+    n > 0 && index == n - 1
+  }
+  let setup = fn(v : view::View) {
+    let not_disabled = fn() -> Bool { !disabled() }
+    let interactive = fn() -> Bool { !disabled() && !is_current() }
+    look(v, is_current)
+    let _ = v
+      .presses(view::Live::By(not_disabled))
+      .focusable(view::Live::By(interactive), keys=view::focus_enter)
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        let cur = is_current()
+        Some(view::said(
+          view::Role::Link,
+          label=label(),
+          description=if cur { "current page" } else { "" },
+          actions=if disabled() || cur { [] } else { [view::Action::Activate] },
+        ))
+      }))
+    v.reacts(at_start=true, is_current, fn(cur : Bool) {
+      if cur {
+        let _ = v.clear_on_press()
+      } else {
+        let _ = v.on_press(fn() {
+          if !signals::untracked(disabled) && !signals::untracked(is_current) {
+            on_press(v)
+          }
+        })
+      }
+    })
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+// ---- Pagination ----
+
+/// Headless pagination controller (`Role::Navigation`) with `headless_core::pagination_items` ellipsis
+/// and horizontal roving focus.
+pub struct Pagination {
+  priv node : view::View
+  priv total_ : () -> Int
+  priv current_ : () -> Int
+  priv on_change : (Int) -> Unit
+  priv siblings : Int
+  priv boundaries : Int
+  priv off : () -> Bool
+  priv roving : RovingFocus
+}
+
+pub fn Pagination::node(self : Pagination) -> view::View {
+  self.node
+}
+
+pub fn Pagination::total(self : Pagination) -> Int {
+  (self.total_)()
+}
+
+pub fn Pagination::current(self : Pagination) -> Int {
+  (self.current_)()
+}
+
+pub fn Pagination::can_prev(self : Pagination) -> Bool {
+  let t = (self.total_)()
+  !(self.off)() && t > 1 && (self.current_)() > 1
+}
+
+pub fn Pagination::can_next(self : Pagination) -> Bool {
+  let t = (self.total_)()
+  !(self.off)() && t > 1 && (self.current_)() < t
+}
+
+pub fn Pagination::tokens(self : Pagination) -> Array[headless_core::PageToken] {
+  headless_core::pagination_items(
+    (self.total_)(),
+    (self.current_)(),
+    siblings=self.siblings,
+    boundaries=self.boundaries,
+  )
+}
+
+pub fn Pagination::go_to(self : Pagination, page : Int) -> Unit {
+  if signals::untracked(self.off) {
+    return
+  }
+  let t = signals::untracked(self.total_)
+  if t <= 0 {
+    return
+  }
+  let p = if page < 1 { 1 } else if page > t { t } else { page }
+  if p != signals::untracked(self.current_) {
+    (self.on_change)(p)
+  }
+}
+
+pub fn Pagination::prev(self : Pagination) -> Unit {
+  if signals::untracked(self.off) {
+    return
+  }
+  let t = signals::untracked(self.total_)
+  let cur = signals::untracked(self.current_)
+  if t <= 0 || cur <= 1 {
+    return
+  }
+  self.go_to(if cur > t { t } else { cur - 1 })
+}
+
+pub fn Pagination::next(self : Pagination) -> Unit {
+  if signals::untracked(self.off) {
+    return
+  }
+  let t = signals::untracked(self.total_)
+  let cur = signals::untracked(self.current_)
+  if t <= 0 || cur >= t {
+    return
+  }
+  self.go_to(if cur < 1 { 1 } else { cur + 1 })
+}
+
+/// Mount a headless `Pagination` container (`Role::Navigation`) in `parent`.
+pub fn pagination(
+  parent : view::View,
+  total : () -> Int,
+  current : () -> Int,
+  on_change : (Int) -> Unit,
+  look : (view::View, Pagination) -> Unit,
+  label~ : () -> String = fn() { "Pagination" },
+  siblings~ : Int = 1,
+  boundaries~ : Int = 1,
+  disabled~ : () -> Bool = fn() { false },
+  rtl~ : Bool = false,
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let setup = fn(v : view::View) {
+    let pg = Pagination::{
+      node: v,
+      total_: total,
+      current_: current,
+      on_change,
+      siblings,
+      boundaries,
+      off: disabled,
+      roving: RovingFocus::new(axis=GroupAxis::Horizontal, roving=true, wraps=false, rtl=rtl),
+    }
+    look(v, pg)
+    let _ = v
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        Some(view::said(view::Role::Navigation, label=label()))
+      }))
+      .on_focused_key(fn(k : view::Key) -> Bool {
+        if signals::untracked(disabled) || k.mods != 0 {
+          return false
+        }
+        pg.roving.step(k.code) is Some(_)
+      })
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+/// Mount a numbered page button (`Role::Button`, `current=Some("page")` when active).
+pub fn Pagination::page_button(
+  self : Pagination,
+  parent : view::View,
+  page : Int,
+  look : (view::View, () -> Bool) -> Unit,
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let setup = fn(v : view::View) {
+    let active = fn() -> Bool { (self.current_)() == page }
+    let able = fn() -> Bool { !(self.off)() }
+    look(v, active)
+    let _ = v
+      .presses(view::Live::By(able))
+      .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        let is_cur = active()
+        Some(view::said(
+          view::Role::Button,
+          label="Page \{page}",
+          description=if is_cur { "current page" } else { "" },
+          pressed=is_cur,
+        ))
+      }))
+      .on_press(fn() { self.go_to(page) })
+    self.roving.add(v, disabled=self.off, preferred=active)
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+/// Mount a previous-page button (`Role::Button`, disabled on page 1).
+pub fn Pagination::prev_button(
+  self : Pagination,
+  parent : view::View,
+  look : (view::View, Button) -> Unit,
+  label~ : () -> String = fn() { "Previous page" },
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let off = fn() -> Bool { !self.can_prev() }
+  let v = button(
+    parent,
+    label,
+    fn(_n : view::View) { self.prev() },
+    look,
+    disabled=off,
+    in_node=in_node,
+    made_for?=made_for,
+    loc=loc,
+  )
+  self.roving.add(v, disabled=off)
+  v
+}
+
+/// Mount a next-page button (`Role::Button`, disabled on last page).
+pub fn Pagination::next_button(
+  self : Pagination,
+  parent : view::View,
+  look : (view::View, Button) -> Unit,
+  label~ : () -> String = fn() { "Next page" },
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let off = fn() -> Bool { !self.can_next() }
+  let v = button(
+    parent,
+    label,
+    fn(_n : view::View) { self.next() },
+    look,
+    disabled=off,
+    in_node=in_node,
+    made_for?=made_for,
+    loc=loc,
+  )
+  self.roving.add(v, disabled=off)
+  v
+}
+
+// ---- Link ----
+
+/// A headless link (`Role::Link`) as its look reads it.
+pub struct Link {
+  priv node : view::View
+  priv off : () -> Bool
+  priv href_ : () -> String
+}
+
+pub fn Link::node(self : Link) -> view::View {
+  self.node
+}
+
+pub fn Link::disabled(self : Link) -> Bool {
+  (self.off)()
+}
+
+pub fn Link::href(self : Link) -> String {
+  (self.href_)()
+}
+
+pub fn Link::pressed(self : Link) -> Bool {
+  self.node.pressed()
+}
+
+pub fn Link::hovered(self : Link) -> Bool {
+  self.node.pointed()
+}
+
+pub fn Link::focused(self : Link) -> Bool {
+  self.node.focused()
+}
+
+pub fn Link::focus_shown(self : Link) -> Bool {
+  self.node.focus_shown()
+}
+
+pub fn Link::press(self : Link) -> Unit {
+  if !signals::untracked(self.off) {
+    let _ = self.node.press()
+  }
+}
+
+/// Mount a headless link in `parent` (`Role::Link`): pointer press & Enter activate once;
+/// Space does NOT activate (per ARIA Link pattern); `disabled` blocks focus and activation.
+pub fn link(
+  parent : view::View,
+  label : () -> String,
+  on_press : (view::View) -> Unit,
+  look : (view::View, Link) -> Unit,
+  href~ : () -> String = fn() { "" },
+  disabled~ : () -> Bool = fn() { false },
+  focusable~ : Bool = true,
+  current~ : () -> Bool = fn() { false },
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let setup = fn(v : view::View) {
+    let able = fn() -> Bool { !disabled() }
+    look(v, Link::{ node: v, off: disabled, href_: href })
+    let _ = v
+      .presses(view::Live::By(able))
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        let h = href()
+        let desc = if current() {
+          if h == "" { "current page" } else { h + " (current page)" }
+        } else {
+          h
+        }
+        Some(view::said(
+          view::Role::Link,
+          label=label(),
+          description=desc,
+          actions=if disabled() { [] } else { [view::Action::Activate] },
+        ))
+      }))
+      .on_press(fn() {
+        if !signals::untracked(disabled) {
+          on_press(v)
+        }
+      })
+    if focusable {
+      // ARIA Link: focusable with Enter-only keyboard activation routes cleanly through on_press once.
+      let _ = v.focusable(view::Live::By(able), keys=view::focus_enter)
+    }
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+// ---- InputOtp ----
+
+/// Headless OTP controller holding reactive `headless_core::OtpState` and accessibility bindings.
+/// Zero `ui` dependency: receives committed text / selection / edit callbacks from an outer look library.
+pub struct InputOtp {
+  priv allow_ : (Int) -> Bool
+  priv disabled_ : () -> Bool
+  priv invalid_ : () -> Bool
+  priv label_ : () -> String
+  priv description_ : () -> String
+  priv state_ : signals::Signal[headless_core::OtpState]
+  priv on_change_ : (String) -> Unit
+  priv on_complete_ : (String) -> Unit
+  priv node_ : signals::Signal[Option[view::View]]
+  priv mut focus_target_ : Option[() -> Bool]
+  priv mut rev_ : Int
+}
+
+fn same_view_opt(a : Option[view::View], b : Option[view::View]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => physical_equal(x.tree, y.tree) && x.id() == y.id()
+    _ => false
+  }
+}
+
+/// Create a headless `InputOtp` controller for `max_length` slots.
+pub fn InputOtp::new(
+  max_length : Int,
+  value~ : String = "",
+  allow~ : (Int) -> Bool = headless_core::otp_is_digit,
+  label~ : () -> String = fn() { "One-time code" },
+  description~ : () -> String = fn() { "" },
+  disabled~ : () -> Bool = fn() { false },
+  invalid~ : () -> Bool = fn() { false },
+  on_change~ : (String) -> Unit = fn(_) { () },
+  on_complete~ : (String) -> Unit = fn(_) { () },
+  focus_target? : () -> Bool,
+) -> InputOtp {
+  let init = headless_core::otp_init(max_length, initial=value, allow=allow)
+  InputOtp::{
+    allow_: allow,
+    disabled_: disabled,
+    invalid_: invalid,
+    label_: label,
+    description_: description,
+    state_: signals::signal_by(init, same=fn(a, b) { a == b }),
+    on_change_: on_change,
+    on_complete_: on_complete,
+    node_: signals::signal_by(Option::None, same=same_view_opt),
+    focus_target_: focus_target,
+    rev_: 0,
+  }
+}
+
+/// Bind or replace the external focus target callback (used when `owns_focus=false`).
+pub fn InputOtp::set_focus_target(self : InputOtp, target : () -> Bool) -> Unit {
+  self.focus_target_ = Some(target)
+}
+
+fn InputOtp::apply(self : InputOtp, step : headless_core::OtpStep) -> Unit {
+  let prev_rev = self.rev_
+  let my_rev = if step.changed {
+    self.rev_ = prev_rev + 1
+    self.rev_
+  } else {
+    prev_rev
+  }
+  self.state_.set(step.state)
+  if step.changed && self.rev_ == my_rev {
+    (self.on_change_)(step.state.value)
+  }
+  if step.completed && self.rev_ == my_rev {
+    (self.on_complete_)(step.state.value)
+  }
+}
+
+pub fn InputOtp::value(self : InputOtp) -> String {
+  self.state_.get().value
+}
+
+pub fn InputOtp::max_length(self : InputOtp) -> Int {
+  self.state_.get().max_length
+}
+
+pub fn InputOtp::active_index(self : InputOtp) -> Int {
+  self.state_.get().active_index
+}
+
+pub fn InputOtp::focused(self : InputOtp) -> Bool {
+  self.state_.get().is_focused
+}
+
+pub fn InputOtp::disabled(self : InputOtp) -> Bool {
+  (self.disabled_)()
+}
+
+pub fn InputOtp::invalid(self : InputOtp) -> Bool {
+  (self.invalid_)()
+}
+
+pub fn InputOtp::is_complete(self : InputOtp) -> Bool {
+  self.state_.get().is_complete
+}
+
+pub fn InputOtp::slots(self : InputOtp) -> Array[headless_core::OtpSlot] {
+  headless_core::otp_slots(self.state_.get())
+}
+
+/// Compute a single `OtpSlot` at `index` without materializing the full `slots()` array.
+pub fn InputOtp::slot(self : InputOtp, index : Int) -> headless_core::OtpSlot {
+  let st = self.state_.get()
+  if index < 0 || index >= st.max_length {
+    return headless_core::OtpSlot::{ index, char: "", is_active: false, has_fake_caret: false }
+  }
+  let codes = headless_core::str_to_codes(st.value)
+  let ch = if index < codes.length() {
+    let sb = StringBuilder::new()
+    sb.write_char(codes[index].unsafe_to_char())
+    sb.to_string()
+  } else {
+    ""
+  }
+  let is_active = st.is_focused && index == st.active_index
+  headless_core::OtpSlot::{
+    index,
+    char: ch,
+    is_active,
+    has_fake_caret: is_active && ch == "",
+  }
+}
+
+pub fn InputOtp::commit_text(
+  self : InputOtp,
+  text : String,
+  selection_start~ : Int = -1,
+  selection_end~ : Int = -1,
+) -> Unit {
+  if signals::untracked(self.disabled_) {
+    return
+  }
+  let cur = self.state_.untracked()
+  let step = headless_core::otp_commit_text(
+    cur,
+    text,
+    selection_start=selection_start,
+    selection_end=selection_end,
+    allow=self.allow_,
+  )
+  self.apply(step)
+}
+
+pub fn InputOtp::replace_range(self : InputOtp, start : Int, end : Int, text : String) -> Unit {
+  if signals::untracked(self.disabled_) {
+    return
+  }
+  let cur = self.state_.untracked()
+  let step = headless_core::otp_replace_range(cur, start, end, text, allow=self.allow_)
+  self.apply(step)
+}
+
+pub fn InputOtp::paste(self : InputOtp, text : String) -> Unit {
+  if signals::untracked(self.disabled_) {
+    return
+  }
+  let cur = self.state_.untracked()
+  let step = headless_core::otp_paste(cur, text, allow=self.allow_)
+  self.apply(step)
+}
+
+pub fn InputOtp::backspace(self : InputOtp) -> Unit {
+  if signals::untracked(self.disabled_) {
+    return
+  }
+  let cur = self.state_.untracked()
+  let step = headless_core::otp_backspace(cur)
+  self.apply(step)
+}
+
+pub fn InputOtp::set_selection(self : InputOtp, start : Int, end : Int) -> Unit {
+  let cur = self.state_.untracked()
+  self.state_.set(headless_core::otp_select(cur, start, end))
+}
+
+pub fn InputOtp::set_focused(self : InputOtp, focused : Bool) -> Unit {
+  let cur = self.state_.untracked()
+  self.state_.set(headless_core::otp_set_focused(cur, focused))
+}
+
+pub fn InputOtp::clear(self : InputOtp) -> Unit {
+  self.commit_text("", selection_start=0, selection_end=0)
+}
+
+pub fn InputOtp::focus(self : InputOtp) -> Bool {
+  if signals::untracked(self.disabled_) {
+    return false
+  }
+  match self.focus_target_ {
+    Some(f) => f()
+    Option::None =>
+      match self.node_.untracked() {
+        Some(n) => if n.alive() { n.ask_focus(visible=true) } else { false }
+        Option::None => false
+      }
+  }
+}
+
+/// Mount the OTP root container (`owns_focus=true` for standalone focusable `Role::TextField`;
+/// `owns_focus=false` when an outer text field owns focus & IME via `set_focus_target`).
+pub fn InputOtp::root(
+  self : InputOtp,
+  parent : view::View,
+  look : (view::View, InputOtp) -> Unit,
+  owns_focus~ : Bool = true,
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let setup = fn(v : view::View) {
+    self.node_.set(Some(v))
+    let _ = v.owns(fn() {
+      if same_view_opt(self.node_.untracked(), Some(v)) {
+        self.node_.set(Option::None)
+        if owns_focus && self.state_.untracked().is_focused {
+          self.set_focused(false)
+        }
+      }
+    })
+    look(v, self)
+    if owns_focus {
+      let able = fn() -> Bool { !(self.disabled_)() }
+      let _ = v
+        .presses(view::Live::By(able))
+        .focusable(view::Live::By(able), keys=0)
+        .says(view::Live::By(fn() -> Option[view::Said] {
+          Some(view::said(
+            view::Role::TextField,
+            label=(self.label_)(),
+            description=(self.description_)(),
+            value=self.value(),
+          ))
+        }))
+        .on_press(fn() {
+          if !signals::untracked(self.disabled_) {
+            let _ = v.ask_focus()
+          }
+        })
+      v.reacts(
+        fn() -> Bool { v.focused() },
+        fn(now : Bool) {
+          if same_view_opt(self.node_.untracked(), Some(v)) {
+            self.set_focused(now)
+          }
+        },
+      )
+    }
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+/// Mount an individual OTP slot node; pressing it moves the active slot to `index` and focuses the OTP root.
+/// Exposes a non-empty accessible slot label (`Role::Group`, `"Digit N"`) so empty slots pass strict unnamed-press audits
+/// without introducing nested `Role::TextField` or `Role::Button` controls inside the OTP root.
+pub fn InputOtp::slot_node(
+  self : InputOtp,
+  parent : view::View,
+  index : Int,
+  look : (view::View, () -> headless_core::OtpSlot) -> Unit,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  parent.box(
+    fn(v : view::View) {
+      look(v, fn() -> headless_core::OtpSlot { self.slot(index) })
+      let able = fn() -> Bool { !(self.disabled_)() }
+      let _ = v
+        .presses(view::Live::By(able))
+        .says(view::Live::By(fn() -> Option[view::Said] {
+          let s = self.slot(index)
+          Some(view::said(
+            view::Role::Group,
+            label="Digit \{index + 1}",
+            value=if s.char == "" { "empty" } else { s.char },
+          ))
+        }))
+        .on_press(fn() {
+          if !signals::untracked(self.disabled_) {
+            self.set_selection(index, index + 1)
+            let _ = self.focus()
+          }
+        })
+    },
+    made_for?=made_for,
+    loc=loc,
+  )
+}
+
+// ---- TagGroup ----
+
+struct TagEntry[K] {
+  key : K
+  node : view::View
+  off : () -> Bool
+}
+
+/// Headless tag group controller (`Role::Listbox` + `Role::Option` tags):
+/// single/multi selection, horizontal roving focus in live visual tree order,
+/// and Backspace/Delete removal that transfers focus to the adjacent surviving visual tag.
+pub struct TagGroup[K] {
+  priv node : view::View
+  priv multiple : Bool
+  priv off : () -> Bool
+  priv is_selected : (K) -> Bool
+  priv on_select : Option[(K) -> Unit]
+  priv on_remove : Option[(K) -> Unit]
+  priv roving : RovingFocus
+  priv entries : Array[TagEntry[K]]
+}
+
+pub fn TagGroup::node[K](self : TagGroup[K]) -> view::View {
+  self.node
+}
+
+pub fn TagGroup::disabled[K](self : TagGroup[K]) -> Bool {
+  (self.off)()
+}
+
+pub fn TagGroup::multiple[K](self : TagGroup[K]) -> Bool {
+  self.multiple
+}
+
+fn TagGroup::adjacent_of[K](self : TagGroup[K], target_id : view::NodeId) -> Option[view::View] {
+  sort_views_by_tree_order(self.entries, fn(e : TagEntry[K]) { e.node })
+  let n = self.entries.length()
+  let mut pos = -1
+  let mut i = 0
+  while i < n {
+    if self.entries[i].node.id() == target_id {
+      pos = i
+      break
+    }
+    i += 1
+  }
+  if pos < 0 {
+    return Option::None
+  }
+  let ok = fn(e : TagEntry[K]) -> Bool {
+    e.node.id() != target_id &&
+    e.node.alive() &&
+    !e.node.leaving() &&
+    e.node.takes_input() &&
+    !signals::untracked(e.off)
+  }
+  let mut fwd = pos + 1
+  while fwd < n {
+    if ok(self.entries[fwd]) {
+      return Some(self.entries[fwd].node)
+    }
+    fwd += 1
+  }
+  let mut bwd = pos - 1
+  while bwd >= 0 {
+    if ok(self.entries[bwd]) {
+      return Some(self.entries[bwd].node)
+    }
+    bwd -= 1
+  }
+  Option::None
+}
+
+/// Remove the registered tag bound to `tag_node` (verifying that `tag_node` belongs to this group,
+/// is live, takes input, and is not disabled) and transfer keyboard focus to its adjacent surviving visual tag.
+pub fn TagGroup::remove_tag[K](self : TagGroup[K], _key : K, tag_node : view::View) -> Bool {
+  if signals::untracked(self.off) {
+    return false
+  }
+  let tid = tag_node.id()
+  let mut found : Option[TagEntry[K]] = Option::None
+  for e in self.entries {
+    if physical_equal(e.node.tree, tag_node.tree) && e.node.id() == tid {
+      found = Some(e)
+      break
+    }
+  }
+  let entry = match found {
+    Some(e) => e
+    Option::None => return false
+  }
+  if !entry.node.alive() ||
+    entry.node.leaving() ||
+    !entry.node.takes_input() ||
+    signals::untracked(entry.off) {
+    return false
+  }
+  match self.on_remove {
+    Some(f) => {
+      let neighbor = self.adjacent_of(tid)
+      f(entry.key)
+      match neighbor {
+        Some(nv) => if nv.alive() { let _ = nv.ask_focus(visible=true) }
+        Option::None => ()
+      }
+      true
+    }
+    Option::None => false
+  }
+}
+
+/// Mount a headless `TagGroup` (`Role::Listbox` with `multiselectable`) in `parent`.
+pub fn tag_group[K](
+  parent : view::View,
+  label : () -> String,
+  look : (view::View, TagGroup[K]) -> Unit,
+  is_selected? : (K) -> Bool,
+  on_select? : (K) -> Unit,
+  on_remove? : (K) -> Unit,
+  multiple~ : Bool = false,
+  wraps~ : Bool = false,
+  rtl~ : Bool = false,
+  disabled~ : () -> Bool = fn() { false },
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let is_sel_fn : (K) -> Bool = match is_selected {
+    Some(f) => f
+    Option::None => fn(_k : K) -> Bool { false }
+  }
+  let setup = fn(v : view::View) {
+    let tg = TagGroup::{
+      node: v,
+      multiple,
+      off: disabled,
+      is_selected: is_sel_fn,
+      on_select,
+      on_remove,
+      roving: RovingFocus::new(axis=GroupAxis::Horizontal, roving=true, wraps=wraps, rtl=rtl),
+      entries: [],
+    }
+    look(v, tg)
+    let _ = v
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        Some(view::said(
+          view::Role::Listbox,
+          label=label(),
+          description=if multiple { "multi-select" } else { "" },
+        ))
+      }))
+      .on_focused_key(fn(k : view::Key) -> Bool {
+        if signals::untracked(disabled) || k.mods != 0 {
+          return false
+        }
+        tg.roving.step(k.code) is Some(_)
+      })
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+/// Mount one tag (`Role::Option`) in `TagGroup`: Space/Enter selects, Backspace/Delete removes and focuses neighbor.
+pub fn TagGroup::tag[K](
+  self : TagGroup[K],
+  parent : view::View,
+  key : K,
+  label : () -> String,
+  look : (view::View, () -> Bool, () -> Bool) -> Unit,
+  disabled~ : () -> Bool = fn() { false },
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let setup = fn(v : view::View) {
+    let off = fn() -> Bool { (self.off)() || disabled() }
+    let able = fn() -> Bool { !off() }
+    let sel = fn() -> Bool { (self.is_selected)(key) }
+    self.entries.push(TagEntry::{ key, node: v, off })
+    let _ = v.owns(fn() {
+      mbt_compat::arr_retain(self.entries, fn(e : TagEntry[K]) -> Bool { e.node.id() != v.id() })
+    })
+    look(v, sel, off)
+    let _ = v
+      .presses(view::Live::By(able))
+      .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        Some(view::said(view::Role::Option, label=label(), selected=sel()))
+      }))
+      .on_press(fn() {
+        if !signals::untracked(off) {
+          match self.on_select {
+            Some(f) => f(key)
+            Option::None => ()
+          }
+        }
+      })
+      .on_focused_key(fn(k : view::Key) -> Bool {
+        if signals::untracked(off) || k.mods != 0 || !signals::untracked(fn() { v.focused() }) {
+          return false
+        }
+        if k.code == headless_core::key_backspace || k.code == headless_core::key_delete {
+          return self.remove_tag(key, v)
+        }
+        false
+      })
+    self.roving.add(v, disabled=off, preferred=sel)
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}

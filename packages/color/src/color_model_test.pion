@@ -1,0 +1,53 @@
+// Unit tests for `ColorModel` and `ColorChannel` in Layer-0 `packages/color`.
+
+fn cm_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("color_model_test: " + msg)
+  }
+}
+
+test "ColorModel preserves hue across achromatic edits, delegates hex/oklch, and guards non-finite inputs" {
+  let c0 = ColorModel::from_hsva(210.0, 0.8, 0.9, alpha=0.5)
+  cm_assert((c0.h - 210.0).abs() < 1.0e-6 && (c0.alpha - 0.5).abs() < 1.0e-6, "from_hsva stores values")
+
+  // Dropping saturation or brightness to 0 preserves hue!
+  let gray = c0.with_channel(ColorChannel::Saturation, 0.0)
+  cm_assert((gray.h - 210.0).abs() < 1.0e-6 && gray.s == 0.0, "saturation=0 preserves hue")
+  let black = c0.with_channel(ColorChannel::Brightness, 0.0)
+  cm_assert((black.h - 210.0).abs() < 1.0e-6 && black.v == 0.0, "brightness=0 preserves hue")
+  let rgb_zero = ColorModel::from_srgba(Srgba::new(0.0, 0.0, 0.0), fallback_hue=135.0)
+  cm_assert((rgb_zero.h - 135.0).abs() < 1.0e-6, "from_srgba uses fallback_hue on achromatic color")
+
+  // Hex roundtrip
+  let parsed = match ColorModel::parse_hex("#33669980") {
+    Some(m) => m
+    Option::None => panic("expected valid hex")
+  }
+  cm_assert(parsed.to_hex() == "#336699", "to_hex RGB matches")
+  cm_assert(parsed.to_hex(include_alpha=true) == "#33669980", "to_hex RGBA matches")
+  cm_assert(parsed.to_rgba8() == 0x33669980L, "to_rgba8 matches")
+
+  // Channel norm & stepping
+  let stepped = c0.step_channel(ColorChannel::Hue, 1, large=true)
+  cm_assert((stepped.h - 220.0).abs() < 1.0e-6, "large hue step +10")
+  let normed = c0.with_channel_norm(ColorChannel::Alpha, 0.25)
+  cm_assert((normed.channel_norm(ColorChannel::Alpha) - 0.25).abs() < 1.0e-6, "alpha norm roundtrip")
+
+  // Non-finite NaN/Inf inputs never produce NaN fields
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let safe = ColorModel::from_hsva(nan, inf, nan, alpha=inf)
+  cm_assert(!safe.h.is_nan() && !safe.s.is_nan() && !safe.v.is_nan() && !safe.alpha.is_nan(), "NaN/Inf clamped safely")
+  let safe2 = c0.with_channel(ColorChannel::Red, nan)
+  cm_assert(!safe2.h.is_nan() && !safe2.s.is_nan() && !safe2.v.is_nan(), "with_channel NaN safe")
+  let oklch = c0.to_oklch()
+  cm_assert(oklch.l > 0.0 && oklch.l <= 1.0, "to_oklch delegates cleanly")
+
+  // Huge finite positive & negative hues (> 2^53) wrap exactly into [0.0, 360.0)
+  let huge_pos = ColorModel::from_hsva(1.1e23, 1.0, 1.0)
+  cm_assert(huge_pos.h >= 0.0 && huge_pos.h < 360.0 && (huge_pos.h - 144.0).abs() < 1.0e-6, "1.1e23 wraps to 144.0, got \{huge_pos.h}")
+  let huge_neg = ColorModel::from_hsva(-1.1e23, 1.0, 1.0)
+  cm_assert(huge_neg.h >= 0.0 && huge_neg.h < 360.0 && (huge_neg.h - 216.0).abs() < 1.0e-6, "-1.1e23 wraps to 216.0, got \{huge_neg.h}")
+  let extreme = ColorModel::from_hsva(1.0e300, 0.5, 0.5)
+  cm_assert(extreme.h >= 0.0 && extreme.h < 360.0, "1e300 stays in [0, 360), got \{extreme.h}")
+}

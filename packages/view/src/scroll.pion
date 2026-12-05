@@ -74,6 +74,7 @@ pub struct Scroll {
   priv notch : signals::Signal[Option[Notch]]
   priv mut tall : () -> Double
   priv mut host : Option[View]
+  priv mount_gen : signals::Signal[Int]
   priv across : Bool
   priv edge : signals::Signal[Option[Edge]]
   priv tuck_at : signals::Signal[Option[Double]]
@@ -248,6 +249,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     notch: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
     tall: fn() { 0.0 },
     host: Option::None,
+    mount_gen: signals::signal(0, same=fn(a, b) { a == b }),
     edge: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
     tuck_at: signals::signal(Option::None, same=fn(a, b) { a == b }),
     tuck_owed: false,
@@ -454,6 +456,22 @@ pub fn Scroll::drawn(self : Scroll, tree : Tree) -> Double {
 }
 
 ///|
+/// Whether this scroll moves horizontally (`Scroll::across`).
+pub fn Scroll::is_across(self : Scroll) -> Bool {
+  self.across
+}
+
+///|
+/// Reactive drawn scroll offset using this scroll's mounted host tree (`where_at(0.0)` while unmounted).
+pub fn Scroll::drawn_now(self : Scroll) -> Double {
+  let _ = self.mount_gen.get()
+  match self.host {
+    Some(v) => self.drawn(v.tree)
+    Option::None => self.where_at(0.0)
+  }
+}
+
+///|
 /// What it holds above where it is grew by `d` (less, where less than 0: rows above those in sight measured anew, come
 /// or gone), as of the logic's moment, a page's list's alone (Scroll::list): where it is and what it is on by itself
 /// moved by as much, so what is in sight stays where it is drawn; a wheel's notches easing in go on as they were; a
@@ -544,6 +562,7 @@ pub fn Scroll::goes(self : Scroll) -> Bool {
 ///|
 /// How far it can go as last laid out, followed (0 before it first is).
 fn Scroll::most_now(self : Scroll) -> Double {
+  let _ = self.mount_gen.get()
   match (self.room)() {
     Some(r) => dmax(r, 0.0)
     Option::None => 0.0
@@ -1191,6 +1210,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // said again there, in it; never told back once all of it is laid out)
   let reach : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   s.room = fn() { reach.get() }
+  // Notify subscribers only after both `s.host` and `s.room` are installed for this mount.
+  s.mount_gen.set(s.mount_gen.untracked() + 1)
   let tree = self.tree
   let me = self.at
   // (what it holds measured as it is laid out, how far it can go and how big it shows it told: whether either came out
@@ -1655,6 +1676,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.top_cover = fn() { 0.0 }
     s.foot_at = -1
     s.host = Option::None
+    s.room = fn() { Option::None }
+    s.mount_gen.set(s.mount_gen.untracked() + 1)
     s.to_foot = fn(_) { false }
     // (no glide of it told any more: Tree::on_glides)
     (self.tree.glides_gone)(s.serial)

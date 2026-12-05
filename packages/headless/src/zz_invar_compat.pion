@@ -197,9 +197,18 @@ fn track_views_slot_order[T](arr : Array[T], node_of : (T) -> view::View) -> Uni
   }
 }
 
-// INVAR-EXT: shared per-group Computed[Option[NodeId]] for Tab-stop resolution (reused by both
-// RovingFocus and RadioGroup via its private `rove` handle); disposed when the last member unmounts.
-let rove_stop_cache : Array[(RovingFocus, signals::Computed[Option[view::NodeId]])] = []
+// INVAR-EXT: shared per-group Computed[Option[NodeId]] + Keyed[NodeId] selector driven by a single
+// tree-level structured watcher (`Tree::watch_structured`) so Tab-stop updates flush in the exact
+// same `Tree::frame()` structured pass (never paused by parked `keeps` rows), keep per-item fanout
+// strictly O(1) (<=2 notifications on selection change), and tear down cleanly when the last member unmounts.
+struct RoveStopEntry {
+  rf : RovingFocus
+  computed : signals::Computed[Option[view::NodeId]]
+  selected : signals::Keyed[view::NodeId]
+  stop_watch : () -> Unit
+}
+
+let rove_stop_cache : Array[RoveStopEntry] = []
 
 fn opt_node_id_eq(a : Option[view::NodeId], b : Option[view::NodeId]) -> Bool {
   match (a, b) {
@@ -209,29 +218,53 @@ fn opt_node_id_eq(a : Option[view::NodeId], b : Option[view::NodeId]) -> Bool {
   }
 }
 
-fn rove_stop_cached_with(rf : RovingFocus, compute : (Option[Option[view::NodeId]]) -> Option[view::NodeId]) -> Option[view::NodeId] {
+fn rove_stop_entry_for(
+  rf : RovingFocus,
+  tree : view::Tree,
+  compute : (Option[Option[view::NodeId]]) -> Option[view::NodeId],
+) -> RoveStopEntry {
   for let mut i = 0; i < rove_stop_cache.length(); i = i + 1 {
-    if physical_equal(rove_stop_cache[i].0, rf) {
-      return rove_stop_cache[i].1.get()
+    if physical_equal(rove_stop_cache[i].rf, rf) {
+      return rove_stop_cache[i]
     }
   }
   let depth = signals::push_owner(Option::None)
   let c = signals::computed_by(compute, same=opt_node_id_eq)
+  let sel : signals::Keyed[view::NodeId] = signals::keyed()
+  let stop_watch = tree.watch_structured(
+    fn() -> Option[view::NodeId] { c.get() },
+    fn(nid : Option[view::NodeId]) {
+      match nid {
+        Some(id) => sel.set([id])
+        Option::None => sel.set([])
+      }
+    },
+  )
   signals::pop_owner(depth)
-  rove_stop_cache.push((rf, c))
-  c.get()
+  let entry = RoveStopEntry::{ rf, computed: c, selected: sel, stop_watch }
+  rove_stop_cache.push(entry)
+  entry
 }
 
-fn rove_stop_cached(rf : RovingFocus) -> Option[view::NodeId] {
-  rove_stop_cached_with(rf, fn(_) { rf.stop_at() })
+fn rove_stop_keyed_with(
+  rf : RovingFocus,
+  tree : view::Tree,
+  compute : (Option[Option[view::NodeId]]) -> Option[view::NodeId],
+) -> signals::Keyed[view::NodeId] {
+  rove_stop_entry_for(rf, tree, compute).selected
+}
+
+fn rove_stop_keyed(rf : RovingFocus, tree : view::Tree) -> signals::Keyed[view::NodeId] {
+  rove_stop_keyed_with(rf, tree, fn(_) { rf.stop_at() })
 }
 
 fn rove_stop_cache_drop(rf : RovingFocus) -> Unit {
   let mut i = 0
   while i < rove_stop_cache.length() {
-    if physical_equal(rove_stop_cache[i].0, rf) {
-      let (_, c) = mbt_compat::arr_remove(rove_stop_cache, i)
-      c.dispose()
+    if physical_equal(rove_stop_cache[i].rf, rf) {
+      let entry = mbt_compat::arr_remove(rove_stop_cache, i)
+      (entry.stop_watch)()
+      entry.computed.dispose()
       if rove_stop_cache.is_empty() {
         mbt_compat::arr_shrink_to_fit(rove_stop_cache)
       }

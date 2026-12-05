@@ -1,0 +1,97 @@
+// Unit tests for Layer-0 `headless_core` additions: `keys`, `pagination`, and `otp`.
+
+fn a4_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("controls_core_test: " + msg)
+  }
+}
+
+test "pagination_items handles edge totals, left/right/both ellipses, and clamping" {
+  a4_assert(pagination_items(0, 1).is_empty(), "total=0 returns empty")
+  a4_assert(pagination_items(-3, 1).is_empty(), "negative total returns empty")
+  a4_assert(
+    pagination_items(5, 3) == [PageToken::Page(1), PageToken::Page(2), PageToken::Page(3), PageToken::Page(4), PageToken::Page(5)],
+    "small total has no ellipsis",
+  )
+  a4_assert(
+    pagination_items(10, 2) == [
+      PageToken::Page(1),
+      PageToken::Page(2),
+      PageToken::Page(3),
+      PageToken::Page(4),
+      PageToken::Page(5),
+      PageToken::Ellipsis,
+      PageToken::Page(10),
+    ],
+    "near start shows right ellipsis",
+  )
+  a4_assert(
+    pagination_items(10, 5) == [
+      PageToken::Page(1),
+      PageToken::Ellipsis,
+      PageToken::Page(4),
+      PageToken::Page(5),
+      PageToken::Page(6),
+      PageToken::Ellipsis,
+      PageToken::Page(10),
+    ],
+    "middle shows both ellipses",
+  )
+  a4_assert(
+    pagination_items(10, 99) == [
+      PageToken::Page(1),
+      PageToken::Ellipsis,
+      PageToken::Page(6),
+      PageToken::Page(7),
+      PageToken::Page(8),
+      PageToken::Page(9),
+      PageToken::Page(10),
+    ],
+    "clamped current near end shows left ellipsis",
+  )
+  // Int.MAX boundaries/siblings/total never overflow or loop forever
+  a4_assert(pagination_items(10, 5, siblings=2147483647).length() == 10, "huge siblings emits all 10 pages")
+  a4_assert(pagination_items(10, 5, boundaries=2147483647).length() == 10, "huge boundaries emits all 10 pages")
+  let max_end = pagination_items(2147483647, 2147483647)
+  a4_assert(
+    max_end == [
+      PageToken::Page(1),
+      PageToken::Ellipsis,
+      PageToken::Page(2147483643),
+      PageToken::Page(2147483644),
+      PageToken::Page(2147483645),
+      PageToken::Page(2147483646),
+      PageToken::Page(2147483647),
+    ],
+    "Int.MAX total terminates cleanly at last page",
+  )
+}
+
+test "otp reducer filters, pastes, replaces mid-segment, backspaces, and tracks fake caret" {
+  let s0 = otp_init(6, initial="a1b2")
+  a4_assert(s0.value == "12" && s0.active_index == 2 && !s0.is_complete, "init filters non-digits")
+
+  let p_bad = otp_paste(s0, "xyz!!!")
+  a4_assert(!p_bad.changed && p_bad.state.value == "12", "paste with 0 allowed chars ignored")
+
+  let p_ok = otp_paste(s0, "12-34-56-78")
+  a4_assert(p_ok.changed && p_ok.completed && p_ok.state.value == "123456" && p_ok.state.is_complete, "paste filters and truncates to 6")
+
+  let rep = otp_replace_range(p_ok.state, 2, 2, "9")
+  a4_assert(rep.changed && rep.completed && rep.state.value == "129456", "overwrite slot 2 on full OTP")
+
+  let bs = otp_backspace(otp_select(rep.state, 3, 3))
+  a4_assert(bs.changed && !bs.completed && bs.state.value == "12456" && bs.state.active_index == 2, "backspace deletes slot 2")
+
+  let f = otp_set_focused(otp_init(4, initial="7"), true)
+  let slots = otp_slots(f)
+  a4_assert(slots.length() == 4, "4 slots")
+  a4_assert(slots[0].char == "7" && !slots[0].is_active && !slots[0].has_fake_caret, "slot 0 filled")
+  a4_assert(slots[1].char == "" && slots[1].is_active && slots[1].has_fake_caret, "slot 1 active with fake caret")
+  a4_assert(otp_filter("aB9-Z0", 4, allow=otp_is_alnum) == "aB9Z", "alnum predicate works")
+
+  // Selection offsets into raw text map through filtered characters accurately
+  let sel_mapped = otp_commit_text(otp_init(4), "1x23", selection_start=2, selection_end=2).state
+  let after_bs = otp_backspace(sel_mapped).state
+  a4_assert(sel_mapped.value == "123" && sel_mapped.sel_start == 1 && after_bs.value == "23", "1x23 caret@2 maps to 1|23 -> backspace=23, got caret=\{sel_mapped.sel_start}, val=\{after_bs.value}")
+}

@@ -1,0 +1,79 @@
+// Pure pagination token model with boundary/sibling ellipsis collapsing.
+// Uses 64-bit arithmetic internally so extreme inputs (`Int.MAX` total/siblings/boundaries) never overflow or loop forever.
+
+/// One item in a pagination bar: either a 1-based page number or an ellipsis gap.
+#derive(Eq)
+pub enum PageToken {
+  Page(Int)
+  Ellipsis
+}
+
+fn push_page_range(out : Array[PageToken], start : Int64, end : Int64) -> Unit {
+  if end < start {
+    return
+  }
+  let mut p = start
+  while p <= end {
+    out.push(PageToken::Page(p.to_int()))
+    p = p + 1L
+  }
+}
+
+/// Compute the ordered list of pagination tokens for `total` pages (1-based) and `current` page,
+/// keeping `boundaries` pages at each end and `siblings` pages on each side of `current`.
+pub fn pagination_items(
+  total : Int,
+  current : Int,
+  siblings~ : Int = 1,
+  boundaries~ : Int = 1,
+) -> Array[PageToken] {
+  let out : Array[PageToken] = []
+  if total <= 0 {
+    return out
+  }
+  let total64 = total.to_int64()
+  let cur64 = if current < 1 { 1L } else if current > total { total64 } else { current.to_int64() }
+  let sib64 = if siblings < 0 { 0L } else if siblings > total { total64 } else { siblings.to_int64() }
+  let bnd64 = if boundaries < 0 { 0L } else if boundaries > total { total64 } else { boundaries.to_int64() }
+
+  // Total slots that fit without needing any ellipsis
+  let total_slots = bnd64 * 2L + sib64 * 2L + 3L
+  if total64 <= total_slots {
+    push_page_range(out, 1L, total64)
+    return out
+  }
+
+  let left_min = bnd64 + 2L
+  let left_sib = if cur64 - sib64 > left_min { cur64 - sib64 } else { left_min }
+  let right_max = total64 - bnd64 - 1L
+  let right_sib = if cur64 + sib64 < right_max { cur64 + sib64 } else { right_max }
+
+  let show_left_dots = left_sib > bnd64 + 2L
+  let show_right_dots = right_sib < total64 - bnd64 - 1L
+
+  if !show_left_dots && show_right_dots {
+    let left_count = bnd64 + sib64 * 2L + 2L
+    let left_end = if left_count < total64 { left_count } else { total64 }
+    push_page_range(out, 1L, left_end)
+    out.push(PageToken::Ellipsis)
+    push_page_range(out, total64 - bnd64 + 1L, total64)
+    return out
+  }
+
+  if show_left_dots && !show_right_dots {
+    push_page_range(out, 1L, bnd64)
+    out.push(PageToken::Ellipsis)
+    let right_start = total64 - (bnd64 + sib64 * 2L + 1L)
+    let rs = if right_start < 1L { 1L } else { right_start }
+    push_page_range(out, rs, total64)
+    return out
+  }
+
+  // Both ellipses shown
+  push_page_range(out, 1L, bnd64)
+  out.push(PageToken::Ellipsis)
+  push_page_range(out, left_sib, right_sib)
+  out.push(PageToken::Ellipsis)
+  push_page_range(out, total64 - bnd64 + 1L, total64)
+  out
+}

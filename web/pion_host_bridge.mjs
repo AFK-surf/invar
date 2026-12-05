@@ -294,13 +294,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
         }
         // Handled here for every tag, <button> included: left to the browser,
         // the key would also reach the ancestors' listeners first.
-        if ((e.key === "Enter" || e.key === " ") && (cur.actions.includes("a") || spec.tag === "button")) {
+        // WAI-ARIA links activate on Enter only; Space is left alone.
+        const activatesOnKey = e.key === "Enter" || (e.key === " " && cur.role !== "Link");
+        if (activatesOnKey && (cur.actions.includes("a") || spec.tag === "button")) {
           e.preventDefault();
           e.stopPropagation();
           activateA11yNode(nid);
         } else if ((e.key === "Enter" || e.key === " ") && e.target === el) {
-          // A control that does not activate (a Slider inside a pressable Row)
-          // keeps its own Enter and Space from the ancestor that would.
+          // A control that does not activate on this key (e.g. Slider, or Space on a Link)
+          // keeps it from bubbling to a pressable ancestor while leaving default behavior intact.
           e.stopPropagation();
         }
       });
@@ -343,6 +345,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (!hasKids) {
         if (el.textContent !== label) el.textContent = label;
       }
+      semanticChanged = true;
+    }
+
+    const description = node.description && label !== node.description ? node.description : "";
+    if (!last || last.description !== description) {
+      if (description) el.setAttribute("aria-description", description);
+      else el.removeAttribute("aria-description");
       semanticChanged = true;
     }
 
@@ -424,6 +433,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     node._last = {
       role: spec.role,
       label,
+      description,
       isGenericText,
       hasKids,
       value: node.value,

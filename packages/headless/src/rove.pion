@@ -6,7 +6,7 @@
 // source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f453ff4e0a1cccbbba61708f845f28bb0e19c1d26746980cdabb56f336cfccf
+// abi-sha256: 9796d3d7529dafa470d508e0858dea88200c76abd26ce0c201d0b530022bd0c0
 
 import "mbt_compat"
 import "signals"
@@ -139,8 +139,9 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
   })
   |> ignore
   if self.roving {
-    // INVAR-EXT: share one Computed stop_at across all members of this RovingFocus.
-    v.tab_stop(.By(fn() { rove_stop_cached(self) == Some(v.id()) })) |> ignore
+    // INVAR-EXT: O(1)-fanout Keyed selector over shared Computed stop_at across all members.
+    let stop_sel = rove_stop_keyed(self, v.tree)
+    v.tab_stop(.By(fn() { stop_sel.has(v.id()) })) |> ignore
     v.reacts(fn() { v.focused() }, fn(f) {
       if f {
         // INVAR-EXT: sync tree order on focus so unmount recovery uses visual order after live reorders.

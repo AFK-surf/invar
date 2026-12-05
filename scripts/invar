@@ -1520,6 +1520,7 @@ REACTIVE_SAFE_SIGNAL_PREFIXES = (
     "signals::Computed[",
     "signals::DerivedSignal[",
     "signals::Optimistic[",
+    "signals::Keyed[",
     "signals::KeyedList[",
     "signals::Action[",
     "signals::ActionTicket[",
@@ -1530,6 +1531,7 @@ REACTIVE_WRITABLE_SIGNAL_PREFIXES = (
     "signals::Signal[",
     "signals::DerivedSignal[",
     "signals::Optimistic[",
+    "signals::Keyed[",
     "signals::KeyedList[",
     "signals::Action[",
 )

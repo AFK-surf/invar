@@ -1,0 +1,207 @@
+// Hue-preserving color-picker channel model (`ColorChannel`, `ColorModel`) built directly on `packages/color`.
+// Preserves hue across zero-saturation / zero-brightness edits and guards non-finite inputs cleanly.
+
+/// Color channel selector for color-picker area & slider controllers.
+#derive(Eq)
+pub enum ColorChannel {
+  Hue
+  Saturation
+  Brightness
+  HslSaturation
+  Lightness
+  Red
+  Green
+  Blue
+  Alpha
+}
+
+/// Canonical color-picker model storing HSVA so hue survives achromatic (`s == 0` / `v == 0`) edits.
+#derive(Eq)
+pub struct ColorModel {
+  /// Hue in `[0.0, 360.0)`
+  pub h : Double
+  /// HSV saturation in `[0.0, 1.0]`
+  pub s : Double
+  /// HSV value / brightness in `[0.0, 1.0]`
+  pub v : Double
+  /// Alpha in `[0.0, 1.0]`
+  pub alpha : Double
+}
+
+fn cm_finite(x : Double, fallback : Double) -> Double {
+  if x.is_nan() || x.is_inf() { fallback } else { x }
+}
+
+/// Construct a `ColorModel` from HSVA (`h` wrapped to `[0, 360)`, `s`/`v`/`alpha` clamped to `[0, 1]`).
+pub fn ColorModel::from_hsva(h : Double, s : Double, v : Double, alpha~ : Double = 1.0) -> ColorModel {
+  ColorModel::{
+    h: norm_hue(cm_finite(h, 0.0)),
+    s: clamp01(cm_finite(s, 0.0)),
+    v: clamp01(cm_finite(v, 0.0)),
+    alpha: clamp01(cm_finite(alpha, 1.0)),
+  }
+}
+
+/// Construct a `ColorModel` from `Srgba`, preserving `fallback_hue` when achromatic (`s == 0`).
+pub fn ColorModel::from_srgba(c : Srgba, fallback_hue~ : Double = 0.0) -> ColorModel {
+  let hsv = srgba_to_hsva(c)
+  let h = if hsv.s < 1.0e-7 { norm_hue(cm_finite(fallback_hue, 0.0)) } else { norm_hue(cm_finite(hsv.h, 0.0)) }
+  ColorModel::{
+    h,
+    s: clamp01(cm_finite(hsv.s, 0.0)),
+    v: clamp01(cm_finite(hsv.v, 0.0)),
+    alpha: clamp01(cm_finite(hsv.alpha, 1.0)),
+  }
+}
+
+/// Construct a `ColorModel` from RGBA (`r, g, b, alpha` in `[0, 1]`).
+pub fn ColorModel::from_rgba(r : Double, g : Double, b : Double, alpha~ : Double = 1.0) -> ColorModel {
+  ColorModel::from_srgba(Srgba::new(
+    clamp01(cm_finite(r, 0.0)),
+    clamp01(cm_finite(g, 0.0)),
+    clamp01(cm_finite(b, 0.0)),
+    alpha=clamp01(cm_finite(alpha, 1.0)),
+  ))
+}
+
+/// Construct a `ColorModel` from HSLA (`h` in `[0, 360)`, `s`/`l`/`alpha` in `[0, 1]`).
+pub fn ColorModel::from_hsla(h : Double, s : Double, l : Double, alpha~ : Double = 1.0) -> ColorModel {
+  let hh = norm_hue(cm_finite(h, 0.0))
+  let sc = clamp01(cm_finite(s, 0.0))
+  let lc = clamp01(cm_finite(l, 0.0))
+  let v = lc + sc * (if lc < 1.0 - lc { lc } else { 1.0 - lc })
+  let sv = if v < 1.0e-7 { 0.0 } else { 2.0 * (1.0 - lc / v) }
+  ColorModel::from_hsva(hh, sv, v, alpha=alpha)
+}
+
+/// Convert to `Srgba`.
+pub fn ColorModel::to_srgba(self : ColorModel) -> Srgba {
+  hsva_to_srgba(Hsva::new(self.h, self.s, self.v, alpha=self.alpha))
+}
+
+/// Convert to HSVA tuple `(h, s, v, alpha)`.
+pub fn ColorModel::to_hsva(self : ColorModel) -> (Double, Double, Double, Double) {
+  (self.h, self.s, self.v, self.alpha)
+}
+
+/// Convert to HSLA tuple `(h, s, l, alpha)`, preserving `self.h` across achromatic colors.
+pub fn ColorModel::to_hsla(self : ColorModel) -> (Double, Double, Double, Double) {
+  let l = self.v * (1.0 - self.s * 0.5)
+  let denom = if l < 1.0 - l { l } else { 1.0 - l }
+  let sl = if denom < 1.0e-7 { 0.0 } else { (self.v - l) / denom }
+  (self.h, clamp01(sl), clamp01(l), self.alpha)
+}
+
+/// Convert to `Oklch`.
+pub fn ColorModel::to_oklch(self : ColorModel) -> Oklch {
+  oklab_to_oklch(srgb_to_oklab(self.to_srgba()))
+}
+
+/// Pack as `0xRRGGBBAA` `Int64`.
+pub fn ColorModel::to_rgba8(self : ColorModel) -> Int64 {
+  pack_rgba8(self.to_srgba())
+}
+
+/// Range `(min, max, step)` for `channel`.
+pub fn color_channel_range(channel : ColorChannel) -> (Double, Double, Double) {
+  match channel {
+    ColorChannel::Hue => (0.0, 360.0, 1.0)
+    ColorChannel::Saturation => (0.0, 1.0, 0.01)
+    ColorChannel::Brightness => (0.0, 1.0, 0.01)
+    ColorChannel::HslSaturation => (0.0, 1.0, 0.01)
+    ColorChannel::Lightness => (0.0, 1.0, 0.01)
+    ColorChannel::Red => (0.0, 255.0, 1.0)
+    ColorChannel::Green => (0.0, 255.0, 1.0)
+    ColorChannel::Blue => (0.0, 255.0, 1.0)
+    ColorChannel::Alpha => (0.0, 1.0, 0.01)
+  }
+}
+
+/// Read the value of `channel` in its native range.
+pub fn ColorModel::channel(self : ColorModel, channel : ColorChannel) -> Double {
+  match channel {
+    ColorChannel::Hue => self.h
+    ColorChannel::Saturation => self.s
+    ColorChannel::Brightness => self.v
+    ColorChannel::HslSaturation => self.to_hsla().1
+    ColorChannel::Lightness => self.to_hsla().2
+    ColorChannel::Red => (self.to_srgba().r * 255.0).round()
+    ColorChannel::Green => (self.to_srgba().g * 255.0).round()
+    ColorChannel::Blue => (self.to_srgba().b * 255.0).round()
+    ColorChannel::Alpha => self.alpha
+  }
+}
+
+/// Return a new `ColorModel` with `channel` updated to `value` (preserving hue on achromatic edits).
+pub fn ColorModel::with_channel(self : ColorModel, channel : ColorChannel, value : Double) -> ColorModel {
+  let vf = cm_finite(value, self.channel(channel))
+  match channel {
+    ColorChannel::Hue => ColorModel::{ h: norm_hue(vf), s: self.s, v: self.v, alpha: self.alpha }
+    ColorChannel::Saturation => ColorModel::{ h: self.h, s: clamp01(vf), v: self.v, alpha: self.alpha }
+    ColorChannel::Brightness => ColorModel::{ h: self.h, s: self.s, v: clamp01(vf), alpha: self.alpha }
+    ColorChannel::HslSaturation => {
+      let (_, _, l, a) = self.to_hsla()
+      ColorModel::from_hsla(self.h, clamp01(vf), l, alpha=a)
+    }
+    ColorChannel::Lightness => {
+      let (_, sl, _, a) = self.to_hsla()
+      ColorModel::from_hsla(self.h, sl, clamp01(vf), alpha=a)
+    }
+    ColorChannel::Red => {
+      let c = self.to_srgba()
+      ColorModel::from_srgba(Srgba::new(clamp01(vf / 255.0), c.g, c.b, alpha=c.alpha), fallback_hue=self.h)
+    }
+    ColorChannel::Green => {
+      let c = self.to_srgba()
+      ColorModel::from_srgba(Srgba::new(c.r, clamp01(vf / 255.0), c.b, alpha=c.alpha), fallback_hue=self.h)
+    }
+    ColorChannel::Blue => {
+      let c = self.to_srgba()
+      ColorModel::from_srgba(Srgba::new(c.r, c.g, clamp01(vf / 255.0), alpha=c.alpha), fallback_hue=self.h)
+    }
+    ColorChannel::Alpha => ColorModel::{ h: self.h, s: self.s, v: self.v, alpha: clamp01(vf) }
+  }
+}
+
+/// Read normalized `[0.0, 1.0]` fraction of `channel`.
+pub fn ColorModel::channel_norm(self : ColorModel, channel : ColorChannel) -> Double {
+  let (lo, hi, _) = color_channel_range(channel)
+  if hi <= lo {
+    0.0
+  } else {
+    clamp01((self.channel(channel) - lo) / (hi - lo))
+  }
+}
+
+/// Set `channel` from normalized `[0.0, 1.0]` fraction.
+pub fn ColorModel::with_channel_norm(self : ColorModel, channel : ColorChannel, t : Double) -> ColorModel {
+  let (lo, hi, _) = color_channel_range(channel)
+  let tc = clamp01(cm_finite(t, 0.0))
+  let v = if channel == ColorChannel::Hue {
+    if tc >= 1.0 { 359.999 } else { lo + tc * (hi - lo) }
+  } else {
+    lo + tc * (hi - lo)
+  }
+  self.with_channel(channel, v)
+}
+
+/// Step `channel` by `dir` (`+1` / `-1`) times its default step (or `10x` when `large=true`).
+pub fn ColorModel::step_channel(self : ColorModel, channel : ColorChannel, dir : Int, large~ : Bool = false) -> ColorModel {
+  let (_, _, st) = color_channel_range(channel)
+  let mult = if large { 10.0 } else { 1.0 }
+  let delta = dir.to_double() * st * mult
+  self.with_channel(channel, self.channel(channel) + delta)
+}
+
+/// Format as `#RRGGBB` (or `#RRGGBBAA` when `include_alpha=true`).
+pub fn ColorModel::to_hex(self : ColorModel, include_alpha~ : Bool = false) -> String {
+  to_hex(self.to_rgba8(), include_alpha=include_alpha)
+}
+
+/// Parse `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA` (leading `#` optional).
+pub fn ColorModel::parse_hex(raw : String) -> Option[ColorModel] {
+  match parse_hex(raw) {
+    Some(rgba) => Some(ColorModel::from_srgba(unpack_rgba8(rgba)))
+    Option::None => Option::None
+  }
+}
