@@ -1011,7 +1011,7 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
     }
     // Explicitly re-enqueue laid phases even when layout_text hit its memo at the same origin_x, so callers can retry
     // after host backpressure/eviction (`AHEAD_MOST`) that does not bump `glyph_moves`.
-    laid_ahead(tl.shaped.keys, fn(c) { tl.pen_x(c) }) |> ignore
+    laid_ahead_layout(tl.shaped.keys, tl) |> ignore
     tl.w
   })
 }
