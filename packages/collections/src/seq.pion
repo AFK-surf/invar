@@ -1,9 +1,9 @@
-/// Invar native collection primitive
+/// `FixedArray::makei(n, f)`.
 pub fn fixed_array_makei[T](n : Int, f : (Int) -> T) -> FixedArray[T] {
   FixedArray::makei(if n > 0 { n } else { 0 }, f)
 }
 
-/// Invar native collection primitive
+/// `src.blit_to(dst, len~, src_offset~, dst_offset~)`.
 pub fn fixed_array_blit_to[T](
   src : Array[T],
   dst : Array[T],
@@ -33,7 +33,7 @@ pub fn fixed_array_blit_to[T](
   }
 }
 
-/// Invar native collection primitive
+/// `xs.map(f)`.
 pub fn arr_map[T, U](xs : Array[T], f : (T) -> U) -> Array[U] {
   let out : Array[U] = Array::with_capacity(xs.length())
   for x in xs {
@@ -42,7 +42,7 @@ pub fn arr_map[T, U](xs : Array[T], f : (T) -> U) -> Array[U] {
   out
 }
 
-/// Invar native collection primitive
+/// `xs.mapi(f)`.
 pub fn arr_mapi[T, U](xs : Array[T], f : (Int, T) -> U) -> Array[U] {
   let out : Array[U] = Array::with_capacity(xs.length())
   for i, x in xs {
@@ -51,7 +51,7 @@ pub fn arr_mapi[T, U](xs : Array[T], f : (Int, T) -> U) -> Array[U] {
   out
 }
 
-/// Invar native collection primitive
+/// `xs.filter(f)`.
 pub fn arr_filter[T](xs : Array[T], f : (T) -> Bool) -> Array[T] {
   let out : Array[T] = []
   for x in xs {
@@ -62,7 +62,7 @@ pub fn arr_filter[T](xs : Array[T], f : (T) -> Bool) -> Array[T] {
   out
 }
 
-/// Invar native collection primitive
+/// `xs.retain(f)` (in-place filter matching `core/builtin/array.mbt:2086`).
 /// Zero-copy fast path; panics fail-closed if an indirect alias mutates `xs.length()` during `f`.
 pub fn arr_retain[T](xs : Array[T], f : (T) -> Bool) -> Unit {
   let n = xs.length()
@@ -91,7 +91,7 @@ pub fn arr_retain[T](xs : Array[T], f : (T) -> Bool) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// `xs.filter_map(f)` (matching `core/builtin/array.mbt:2868`).
 /// Zero-copy fast path; panics fail-closed if an indirect alias mutates `xs.length()` during `f`.
 pub fn arr_filter_map[T, U](xs : Array[T], f : (T) -> Option[U]) -> Array[U] {
   let out : Array[U] = []
@@ -113,21 +113,21 @@ pub fn arr_filter_map[T, U](xs : Array[T], f : (T) -> Option[U]) -> Array[U] {
   out
 }
 
-/// Invar native collection primitive
+/// `xs.each(f)`.
 pub fn arr_each[T](xs : Array[T], f : (T) -> Unit) -> Unit {
   for x in xs {
     f(x)
   }
 }
 
-/// Invar native collection primitive
+/// `xs.eachi(f)`.
 pub fn arr_eachi[T](xs : Array[T], f : (Int, T) -> Unit) -> Unit {
   for i, x in xs {
     f(i, x)
   }
 }
 
-/// Invar native collection primitive
+/// `xs.fold(init~, f)`: left fold.
 pub fn arr_fold[T, A](xs : Array[T], init : A, f : (A, T) -> A) -> A {
   let mut acc = init
   for x in xs {
@@ -136,7 +136,7 @@ pub fn arr_fold[T, A](xs : Array[T], init : A, f : (A, T) -> A) -> A {
   acc
 }
 
-/// Invar native collection primitive
+/// `xs.last()`.
 pub fn arr_last[T](xs : Array[T]) -> Option[T] {
   let n = xs.length()
   if n == 0 {
@@ -146,7 +146,7 @@ pub fn arr_last[T](xs : Array[T]) -> Option[T] {
   }
 }
 
-/// Invar native collection primitive
+/// `xs.insert(i, v)`: panics unless `0 <= i <= length`.
 pub fn arr_insert[T](xs : Array[T], i : Int, v : T) -> Unit {
   let n = xs.length()
   if i < 0 || i > n {
@@ -165,7 +165,7 @@ pub fn arr_insert[T](xs : Array[T], i : Int, v : T) -> Unit {
   xs[i] = v
 }
 
-/// Invar native collection primitive
+/// `xs.remove(i)`: returns the removed element; panics unless
 /// `0 <= i < length`.
 pub fn arr_remove[T](xs : Array[T], i : Int) -> T {
   let n = xs.length()
@@ -182,7 +182,7 @@ pub fn arr_remove[T](xs : Array[T], i : Int) -> T {
   v
 }
 
-/// Invar native collection primitive
+/// `xs.search(v)`: returns the first index where `xs[i] == v`, or `None`.
 pub fn arr_search[T](xs : Array[T], v : T) -> Option[Int] {
   let n = xs.length()
   let mut i = 0
@@ -195,7 +195,7 @@ pub fn arr_search[T](xs : Array[T], v : T) -> Option[Int] {
   None
 }
 
-/// Invar native collection primitive
+/// `xs.contains(v)`: true iff some element equals `v`.
 pub fn arr_contains[T](xs : Array[T], v : T) -> Bool {
   match arr_search(xs, v) {
     Some(_) => true
@@ -204,12 +204,12 @@ pub fn arr_contains[T](xs : Array[T], v : T) -> Bool {
 }
 
 // ---------------------------------------------------------------------------
-// `arr_sort_by`: the same algorithm as Invar native collection primitive
+// `arr_sort_by`: deterministic introsort/timsort-style stable-on-ties sort.
 // standard algorithm reference
 // with insertion ("bubble") sort for runs of <= 16, median-of-3 / ninther
 // pivots, a sortedness probe, equal-to-predecessor skipping and a heapsort
 // fallback. Reproducing it step by step keeps the final order of elements that
-// compare equal identical to Invar native collection primitive
+// Elements that compare equal keep a deterministic order.
 
 fn sort_swap[T](xs : Array[T], i : Int, j : Int) -> Unit {
   let t = xs[i]
@@ -241,7 +241,7 @@ fn sort_bubble[T](xs : Array[T], lo : Int, hi : Int, cmp : (T, T) -> Int) -> Uni
 }
 
 /// Insertion sort tolerating at most 8 out-of-place elements; false when it
-/// gives up (the range is then partially reordered, as in Invar native collection primitive
+/// gives up (the range is then partially reordered, as in standard).
 fn sort_try_bubble[T](
   xs : Array[T],
   lo : Int,
@@ -452,14 +452,14 @@ fn sort_quick[T](
   }
 }
 
-/// Invar native collection primitive
-/// elements end in the same order as in Invar native collection primitive
+/// `xs.sort_by(cmp)`: in place, `cmp` returns <0 / 0 / >0; equal
+/// elements end in the same order as in (not stable).
 pub fn arr_sort_by[T](xs : Array[T], cmp : (T, T) -> Int) -> Unit {
   let n = xs.length()
   sort_quick(xs, 0, n, cmp, None, sort_get_limit(n))
 }
 
-/// Invar native collection primitive
+/// `Compare` for the key types `sort_by_key` sorts by.
 pub trait Ord {
   compare_val(self : Self, other : Self) -> Int
 }
@@ -488,7 +488,7 @@ impl Ord for UInt64 {
   }
 }
 
-/// `NaN` compares equal to everything and `-0.0` to `0.0` (Invar native collection primitive
+/// `NaN` compares equal to everything and `-0.0` to `0.0`.
 /// Pion's total-order `Double::compare`.
 impl Ord for Double {
   fn compare_val(self : Double, other : Double) -> Int {
@@ -502,7 +502,7 @@ impl Ord for Float {
   }
 }
 
-/// UTF-16 length first, then code units (Invar native collection primitive
+/// UTF-16 length first, then UTF-16 code units (short-lex order).
 impl Ord for String {
   fn compare_val(self : String, other : String) -> Int {
     cmp_str(self, other)
@@ -527,9 +527,9 @@ impl Ord for Bool {
   }
 }
 
-/// Invar native collection primitive
+/// `xs.sort_by_key(key)`: `arr_sort_by` (unstable sort)
 /// comparing `key(a)` then `key(b)` on every comparison, so `key` runs twice
-/// per comparison in Invar native collection primitive
+/// per comparison in order and ties end where puts them.
 pub fn arr_sort_by_key[T, K : Ord](xs : Array[T], key : (T) -> K) -> Unit {
   arr_sort_by(xs, fn(a : T, b : T) -> Int {
     let ka = key(a)
@@ -537,7 +537,7 @@ pub fn arr_sort_by_key[T, K : Ord](xs : Array[T], key : (T) -> K) -> Unit {
   })
 }
 
-/// Invar native collection primitive
+/// `opt.map(f)`.
 pub fn opt_map[T, U](o : Option[T], f : (T) -> U) -> Option[U] {
   match o {
     Some(x) => Some(f(x))
@@ -545,7 +545,7 @@ pub fn opt_map[T, U](o : Option[T], f : (T) -> U) -> Option[U] {
   }
 }
 
-/// Invar native collection primitive
+/// `res.map(f)`.
 pub fn result_map[T, U, E](r : Result[T, E], f : (T) -> U) -> Result[U, E] {
   match r {
     Ok(x) => Ok(f(x))
@@ -553,7 +553,7 @@ pub fn result_map[T, U, E](r : Result[T, E], f : (T) -> U) -> Result[U, E] {
   }
 }
 
-/// Invar native collection primitive
+/// `opt.unwrap()`: panics on `None`.
 pub fn opt_unwrap[T](o : Option[T]) -> T {
   match o {
     Some(x) => x
@@ -561,7 +561,7 @@ pub fn opt_unwrap[T](o : Option[T]) -> T {
   }
 }
 
-/// Invar native collection primitive
+/// `Array::makei(n, f)`.
 pub fn arr_makei[T](n : Int, f : (Int) -> T) -> Array[T] {
   let out : Array[T] = Array::with_capacity(if n > 0 { n } else { 0 })
   let mut i = 0
@@ -572,7 +572,7 @@ pub fn arr_makei[T](n : Int, f : (Int) -> T) -> Array[T] {
   out
 }
 
-/// Invar native collection primitive
+/// `xs.iter().any(f)`.
 pub fn arr_any[T](xs : Array[T], f : (T) -> Bool) -> Bool {
   for x in xs {
     if f(x) {
@@ -582,7 +582,7 @@ pub fn arr_any[T](xs : Array[T], f : (T) -> Bool) -> Bool {
   false
 }
 
-/// Invar native collection primitive
+/// `xs.iter().all(f)`.
 pub fn arr_all[T](xs : Array[T], f : (T) -> Bool) -> Bool {
   for x in xs {
     if !f(x) {
@@ -592,7 +592,7 @@ pub fn arr_all[T](xs : Array[T], f : (T) -> Bool) -> Bool {
   true
 }
 
-/// Invar native collection primitive
+/// `a + b` on `Array[T]`.
 pub fn arr_concat[T](a : Array[T], b : Array[T]) -> Array[T] {
   let out : Array[T] = Array::with_capacity(a.length() + b.length())
   out.extend(a)
@@ -600,7 +600,7 @@ pub fn arr_concat[T](a : Array[T], b : Array[T]) -> Array[T] {
   out
 }
 
-/// Invar native collection primitive
+/// `Bytes::makei(n, f)`.
 pub fn bytes_makei(n : Int, f : (Int) -> Byte) -> Bytes {
   let m = if n < 0 { 0 } else { n }
   let buf = Bytes::new(m)
@@ -612,7 +612,7 @@ pub fn bytes_makei(n : Int, f : (Int) -> Byte) -> Bytes {
   buf
 }
 
-/// Invar native collection primitive
+/// `Bytes::from_array(xs)`.
 pub fn bytes_from_array(xs : Array[Byte]) -> Bytes {
   let n = xs.length()
   let buf = Bytes::new(n)
@@ -624,7 +624,7 @@ pub fn bytes_from_array(xs : Array[Byte]) -> Bytes {
   buf
 }
 
-/// Invar native collection primitive
+/// `Bytes::from_array(xs)` when `xs` is a `FixedArray[Byte]` (`ArrayView[Byte]` coercion).
 pub fn bytes_from_fixed_array(xs : FixedArray[Byte]) -> Bytes {
   let n = xs.length()
   let buf = Bytes::new(n)
@@ -636,7 +636,7 @@ pub fn bytes_from_fixed_array(xs : FixedArray[Byte]) -> Bytes {
   buf
 }
 
-/// Invar native collection primitive
+/// `b[start:end]` on `Bytes` (clamped).
 pub fn bytes_slice(b : Bytes, start : Int, end : Int) -> Bytes {
   let n = b.length()
   let lo = if start < 0 { 0 } else if start > n { n } else { start }
@@ -652,7 +652,7 @@ pub fn bytes_slice(b : Bytes, start : Int, end : Int) -> Bytes {
   out
 }
 
-/// Invar native collection primitive
+/// `Bytes::clamped_view(start~, end~)`.
 pub fn bytes_clamped_view(b : Bytes, start~ : Int = 0, end? : Int) -> Bytes {
   let e = match end {
     Some(v) => v
@@ -661,7 +661,7 @@ pub fn bytes_clamped_view(b : Bytes, start~ : Int = 0, end? : Int) -> Bytes {
   bytes_slice(b, start, e)
 }
 
-/// Invar native collection primitive
+/// `FixedArray[start:end]` clamped slice copy to `Array[T]`.
 pub fn fixed_array_slice_clamp[T](xs : FixedArray[T], start : Int, end : Int) -> Array[T] {
   let n = xs.length()
   let lo = if start < 0 { 0 } else if start > n { n } else { start }
@@ -676,7 +676,7 @@ pub fn fixed_array_slice_clamp[T](xs : FixedArray[T], start : Int, end : Int) ->
   out
 }
 
-/// Invar native collection primitive
+/// `FixedArray::sort_by(cmp)`.
 pub fn fixed_array_sort_by[T](xs : FixedArray[T], cmp : (T, T) -> Int) -> Unit {
   let n = xs.length()
   if n <= 1 {
@@ -696,21 +696,21 @@ pub fn fixed_array_sort_by[T](xs : FixedArray[T], cmp : (T, T) -> Int) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// `FixedArray[Int64]::sort()`.
 pub fn fixed_array_sort_i64(xs : FixedArray[Int64]) -> Unit {
   fixed_array_sort_by(xs, fn(a : Int64, b : Int64) -> Int {
     if a < b { -1 } else if a > b { 1 } else { 0 }
   })
 }
 
-/// Invar native collection primitive
+/// `FixedArray[Int]::sort()`.
 pub fn fixed_array_sort_int(xs : FixedArray[Int]) -> Unit {
   fixed_array_sort_by(xs, fn(a : Int, b : Int) -> Int {
     if a < b { -1 } else if a > b { 1 } else { 0 }
   })
 }
 
-/// Invar native collection primitive
+/// `a.compare(b)` on `Float` (`-1`, `0`, `1`; any comparison with NaN returns `0`).
 pub fn float_compare(a : Float, b : Float) -> Int {
   if a < b {
     -1
@@ -721,91 +721,91 @@ pub fn float_compare(a : Float, b : Float) -> Int {
   }
 }
 
-/// Invar native collection primitive
+/// `Array[Double]::sort()`.
 pub fn arr_sort_double(xs : Array[Double]) -> Unit {
   arr_sort_by(xs, fn(a : Double, b : Double) -> Int { cmp_double(a, b) })
 }
 
-/// Invar native collection primitive
+/// `Array[Float]::sort()`.
 pub fn arr_sort_float(xs : Array[Float]) -> Unit {
   arr_sort_by(xs, fn(a : Float, b : Float) -> Int { float_compare(a, b) })
 }
 
-/// Invar native collection primitive
+/// `Array[String]::sort()`: `String::compare` order (shorter UTF-16
 /// length first, then UTF-16 code units), not Pion's byte order, so
 /// `["alpha", "k9", "b"]` sorts to `["b", "k9", "alpha"]`.
 pub fn arr_sort_string(xs : Array[String]) -> Unit {
   arr_sort_by(xs, fn(a : String, b : String) -> Int { cmp_str(a, b) })
 }
 
-/// Invar native collection primitive
+/// `Array[UInt]::sort()`.
 pub fn arr_sort_uint(xs : Array[UInt]) -> Unit {
   arr_sort_by(xs, fn(a : UInt, b : UInt) -> Int { uint_compare(a, b) })
 }
 
-/// Invar native collection primitive
+/// `Array[UInt64]::sort()`.
 pub fn arr_sort_uint64(xs : Array[UInt64]) -> Unit {
   arr_sort_by(xs, fn(a : UInt64, b : UInt64) -> Int {
     if a < b { -1 } else if a > b { 1 } else { 0 }
   })
 }
 
-/// Invar native collection primitive
+/// `Array[Byte]::sort()`.
 pub fn arr_sort_byte(xs : Array[Byte]) -> Unit {
   arr_sort_by(xs, fn(a : Byte, b : Byte) -> Int {
     if a < b { -1 } else if a > b { 1 } else { 0 }
   })
 }
 
-/// Invar native collection primitive
+/// `Array[Char]::sort()`.
 pub fn arr_sort_char(xs : Array[Char]) -> Unit {
   arr_sort_by(xs, fn(a : Char, b : Char) -> Int {
     if a < b { -1 } else if a > b { 1 } else { 0 }
   })
 }
 
-/// Invar native collection primitive
+/// `FixedArray[String]::sort()` (`String::compare` order, see `arr_sort_string`).
 pub fn fixed_array_sort_string(xs : FixedArray[String]) -> Unit {
   fixed_array_sort_by(xs, fn(a : String, b : String) -> Int { cmp_str(a, b) })
 }
 
-/// Invar native collection primitive
+/// `FixedArray[Double]::sort()`.
 pub fn fixed_array_sort_double(xs : FixedArray[Double]) -> Unit {
   fixed_array_sort_by(xs, fn(a : Double, b : Double) -> Int { cmp_double(a, b) })
 }
 
-/// Invar native collection primitive
+/// `FixedArray[Float]::sort()`.
 pub fn fixed_array_sort_float(xs : FixedArray[Float]) -> Unit {
   fixed_array_sort_by(xs, fn(a : Float, b : Float) -> Int { float_compare(a, b) })
 }
 
-/// Invar native collection primitive
+/// `FixedArray[UInt]::sort()`.
 pub fn fixed_array_sort_uint(xs : FixedArray[UInt]) -> Unit {
   fixed_array_sort_by(xs, fn(a : UInt, b : UInt) -> Int { uint_compare(a, b) })
 }
 
-/// Invar native collection primitive
+/// `FixedArray[UInt64]::sort()`.
 pub fn fixed_array_sort_uint64(xs : FixedArray[UInt64]) -> Unit {
   fixed_array_sort_by(xs, fn(a : UInt64, b : UInt64) -> Int {
     if a < b { -1 } else if a > b { 1 } else { 0 }
   })
 }
 
-/// Invar native collection primitive
+/// `FixedArray[Byte]::sort()`.
 pub fn fixed_array_sort_byte(xs : FixedArray[Byte]) -> Unit {
   fixed_array_sort_by(xs, fn(a : Byte, b : Byte) -> Int {
     if a < b { -1 } else if a > b { 1 } else { 0 }
   })
 }
 
-/// Invar native collection primitive
+/// `FixedArray[Char]::sort()`.
 pub fn fixed_array_sort_char(xs : FixedArray[Char]) -> Unit {
   fixed_array_sort_by(xs, fn(a : Char, b : Char) -> Int {
     if a < b { -1 } else if a > b { 1 } else { 0 }
   })
 }
 
-/// Invar native collection primitive
+/// `src.blit_to(dst, len~, src_offset~, dst_offset~)` on `FixedArray[T]`.
 pub fn fixed_array_blit_to_fa[T](
   src : FixedArray[T],
   dst : FixedArray[T],
@@ -833,42 +833,42 @@ pub fn fixed_array_blit_to_fa[T](
   }
 }
 
-/// Invar native collection primitive
+/// `Int64::to_byte()`.
 pub fn int64_to_byte(x : Int64) -> Byte {
   x.to_int().to_byte()
 }
 
-/// Invar native collection primitive
+/// `UInt64::lnot()`.
 pub fn uint64_lnot(x : UInt64) -> UInt64 {
   x ^ 18446744073709551615UL
 }
 
-/// Invar native collection primitive
+/// `Int::compare(other)`.
 pub fn int_compare(a : Int, b : Int) -> Int {
   if a < b { -1 } else if a > b { 1 } else { 0 }
 }
 
-/// Invar native collection primitive
+/// `Int64::compare(other)` (overflow-free).
 pub fn i64_compare(a : Int64, b : Int64) -> Int {
   if a < b { -1 } else if a > b { 1 } else { 0 }
 }
 
-/// Invar native collection primitive
+/// `Int::min(other)`.
 pub fn int_min(a : Int, b : Int) -> Int {
   if a < b { a } else { b }
 }
 
-/// Invar native collection primitive
+/// `Int::max(other)`.
 pub fn int_max(a : Int, b : Int) -> Int {
   if a > b { a } else { b }
 }
 
-/// Invar native collection primitive
+/// `UInt::compare(other)`.
 pub fn uint_compare(a : UInt, b : UInt) -> Int {
   if a < b { -1 } else if a > b { 1 } else { 0 }
 }
 
-/// Invar native collection primitive
+/// `Bytes::to_array()`.
 pub fn bytes_to_array(b : Bytes) -> Array[Byte] {
   let out : Array[Byte] = []
   let mut i = 0
@@ -879,17 +879,17 @@ pub fn bytes_to_array(b : Bytes) -> Array[Byte] {
   out
 }
 
-/// Invar native collection primitive
+/// `Bytes::unsafe_get(i)` (Pion indexing is bounds-checked).
 pub fn bytes_unsafe_get(b : Bytes, idx : Int) -> Byte {
   b[idx]
 }
 
-/// Invar native collection primitive
+/// `BytesView::unsafe_get(i)` (Pion indexing is bounds-checked).
 pub fn bytes_view_unsafe_get(bv : BytesView, idx : Int) -> Byte {
   bv[idx]
 }
 
-/// Invar native collection primitive
+/// `Array::get(i) -> Option[T]`.
 pub fn arr_get[T](xs : Array[T], i : Int) -> Option[T] {
   if i < 0 || i >= xs.length() {
     None
@@ -898,12 +898,12 @@ pub fn arr_get[T](xs : Array[T], i : Int) -> Option[T] {
   }
 }
 
-/// Invar native collection primitive
+/// `Array::release_unused()`: safe no-op in Pion RC runtime.
 pub fn arr_release_unused[T](_xs : Array[T]) -> Unit {
   ()
 }
 
-/// Invar native collection primitive
+/// `Bytes::make(len, fill)`: returns empty `Bytes` when `len <= 0` (no panic).
 pub fn bytes_make(len : Int, fill : Byte) -> Bytes {
   if len <= 0 {
     return Bytes::new(0)
@@ -917,12 +917,12 @@ pub fn bytes_make(len : Int, fill : Byte) -> Bytes {
   buf
 }
 
-/// Invar native collection primitive
+/// `Float::is_nan(x)`.
 pub fn float_is_nan(x : Float) -> Bool {
   x != x
 }
 
-/// Invar native collection primitive
+/// `Array::search_by(pred) -> Option[Int]`.
 pub fn arr_search_by[T](xs : Array[T], pred : (T) -> Bool) -> Option[Int] {
   let n = xs.length()
   let mut i = 0
@@ -935,7 +935,7 @@ pub fn arr_search_by[T](xs : Array[T], pred : (T) -> Bool) -> Option[Int] {
   None
 }
 
-/// Invar native collection primitive
+/// `Array::find_first(pred) -> Option[T]`.
 pub fn arr_find_first[T](xs : Array[T], pred : (T) -> Bool) -> Option[T] {
   let n = xs.length()
   let mut i = 0
@@ -949,10 +949,10 @@ pub fn arr_find_first[T](xs : Array[T], pred : (T) -> Bool) -> Option[T] {
   None
 }
 
-/// Invar native collection primitive
+/// `Array::push_iter(iter)`: streams items produced by `iter` into `xs` one by one.
 /// Because `arr_iter` snapshots `init_len` on construction, both streaming evaluation order
 /// (`xs.push_iter([0, 0].iter().map(fn(_) { xs.length() }))`) and self-append
-/// (`xs.push_iter(xs.iter())`) match Invar native collection primitive
+/// (`xs.push_iter(xs.iter())`) preserve standard semantics.
 pub fn arr_push_iter[T](xs : Array[T], it : Iter[T]) -> Unit {
   let step = it.next
   while true {
@@ -963,7 +963,7 @@ pub fn arr_push_iter[T](xs : Array[T], it : Iter[T]) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// `Array::rev()`: returns a new array with elements in reverse order.
 pub fn arr_rev[T](xs : Array[T]) -> Array[T] {
   let out : Array[T] = []
   let mut i = xs.length() - 1
@@ -974,7 +974,7 @@ pub fn arr_rev[T](xs : Array[T]) -> Array[T] {
   out
 }
 
-/// Invar native collection primitive
+/// `Array::drain(begin, end)`: removes `[begin, end)` from `xs` and returns the removed elements.
 pub fn arr_drain[T](xs : Array[T], begin : Int, end : Int) -> Array[T] {
   let n = xs.length()
   if begin < 0 || end < begin || end > n {
@@ -1004,7 +1004,7 @@ pub fn arr_drain[T](xs : Array[T], begin : Int, end : Int) -> Array[T] {
   removed
 }
 
-/// Invar native collection primitive
+/// `Option::map_or(default, f)`: returns `f(v)` for `Some(v)` or `default` for `None`.
 pub fn opt_map_or[T, U](o : Option[T], default : U, f : (T) -> U) -> U {
   match o {
     Some(v) => f(v)
@@ -1012,7 +1012,7 @@ pub fn opt_map_or[T, U](o : Option[T], default : U, f : (T) -> U) -> U {
   }
 }
 
-/// Invar native collection primitive
+/// `Option::bind(f)`: flat-maps `Option[T]` with `f : (T) -> Option[U]`.
 pub fn opt_bind[T, U](o : Option[T], f : (T) -> Option[U]) -> Option[U] {
   match o {
     Some(v) => f(v)
@@ -1020,12 +1020,12 @@ pub fn opt_bind[T, U](o : Option[T], f : (T) -> Option[U]) -> Option[U] {
   }
 }
 
-/// Invar native collection primitive
+/// `@buffer.Buffer` / `Buffer(capacity=...)` growable byte buffer compatibility type.
 pub struct BytesBuf {
   buf : Array[Byte]
 }
 
-/// Create a new empty `BytesBuf` (evaluates `capacity` for side effects; matches Invar native collection primitive
+/// Create a new empty `BytesBuf` (evaluates `capacity` for side effects; matches `Buffer(capacity=...)`).
 pub fn bytes_buf_new(capacity~ : Int = 0) -> BytesBuf {
   if capacity < 0 {
     abort("Buffer::new: negative capacity")
@@ -1033,7 +1033,7 @@ pub fn bytes_buf_new(capacity~ : Int = 0) -> BytesBuf {
   BytesBuf::{ buf: [] }
 }
 
-/// Create a new empty `BytesBuf` with explicit capacity check (aborts on negative capacity to match Invar native collection primitive
+/// Create a new empty `BytesBuf` with explicit capacity check (aborts on negative capacity to preserve standard).
 pub fn bytes_buf_new_with_capacity(cap : Int) -> BytesBuf {
   if cap < 0 {
     abort("Buffer::new: negative capacity")
@@ -1082,7 +1082,7 @@ pub fn BytesBuf::reset(self : BytesBuf) -> Unit {
   self.buf.clear()
 }
 
-/// Invar native collection primitive
+/// `Int::clamp(min~, max~)`: clamps `x` into `[min, max]`. Panics if `min > max`.
 pub fn int_clamp(x : Int, min~ : Int = 0, max~ : Int = 0) -> Int {
   if min > max {
     panic("abort: Int::clamp: min > max")
@@ -1096,17 +1096,17 @@ pub fn int_clamp(x : Int, min~ : Int = 0, max~ : Int = 0) -> Int {
   }
 }
 
-/// Invar native collection primitive
+/// `Int64::min(a, b)`.
 pub fn int64_min(a : Int64, b : Int64) -> Int64 {
   if a < b { a } else { b }
 }
 
-/// Invar native collection primitive
+/// `Int64::max(a, b)`.
 pub fn int64_max(a : Int64, b : Int64) -> Int64 {
   if a > b { a } else { b }
 }
 
-/// Invar native collection primitive
+/// `Int64::clamp(min~, max~)`: clamps `x` into `[min, max]`. Panics if `min > max`.
 pub fn int64_clamp(x : Int64, min~ : Int64 = 0L, max~ : Int64 = 0L) -> Int64 {
   if min > max {
     panic("abort: Int64::clamp: min > max")
@@ -1120,7 +1120,7 @@ pub fn int64_clamp(x : Int64, min~ : Int64 = 0L, max~ : Int64 = 0L) -> Int64 {
   }
 }
 
-/// Invar native collection primitive
+/// `FixedArray::map(f)`.
 pub fn fixed_array_map[T, U](xs : FixedArray[T], f : (T) -> U) -> FixedArray[U] {
   let out : Array[U] = []
   let mut i = 0
@@ -1131,7 +1131,7 @@ pub fn fixed_array_map[T, U](xs : FixedArray[T], f : (T) -> U) -> FixedArray[U] 
   FixedArray::from_array(out)
 }
 
-/// Invar native collection primitive
+/// `FixedArray::fold(init~, f)`: left fold.
 pub fn fixed_array_fold[T, A](xs : FixedArray[T], init : A, f : (A, T) -> A) -> A {
   let mut acc = init
   let mut i = 0
@@ -1142,7 +1142,7 @@ pub fn fixed_array_fold[T, A](xs : FixedArray[T], init : A, f : (A, T) -> A) -> 
   acc
 }
 
-/// Invar native collection primitive
+/// `FixedArray[String]::join(sep)`.
 pub fn fixed_array_join(xs : FixedArray[String], sep : String) -> String {
   let n = xs.length()
   if n == 0 {
@@ -1163,7 +1163,7 @@ pub fn fixed_array_join(xs : FixedArray[String], sep : String) -> String {
   sb.to_string()
 }
 
-/// Invar native collection primitive
+/// `Option::filter(f)`.
 pub fn opt_filter[T](o : Option[T], f : (T) -> Bool) -> Option[T] {
   match o {
     Some(x) => if f(x) { Some(x) } else { None }
@@ -1171,7 +1171,7 @@ pub fn opt_filter[T](o : Option[T], f : (T) -> Bool) -> Option[T] {
   }
 }
 
-/// Invar native collection primitive
+/// `Option::unwrap_or_else(f)`.
 pub fn opt_unwrap_or_else[T](o : Option[T], f : () -> T) -> T {
   match o {
     Some(x) => x
@@ -1179,7 +1179,7 @@ pub fn opt_unwrap_or_else[T](o : Option[T], f : () -> T) -> T {
   }
 }
 
-/// Invar native collection primitive
+/// `Result::unwrap()`.
 pub fn result_unwrap[T, E](r : Result[T, E]) -> T {
   match r {
     Ok(v) => v
@@ -1187,7 +1187,7 @@ pub fn result_unwrap[T, E](r : Result[T, E]) -> T {
   }
 }
 
-/// Invar native collection primitive
+/// `Array::dedup()` — removes consecutive duplicate elements in place.
 pub fn arr_dedup[T : Eq](xs : Array[T]) -> Unit {
   let n = xs.length()
   if n <= 1 {
@@ -1209,7 +1209,7 @@ pub fn arr_dedup[T : Eq](xs : Array[T]) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// `Iter::drop(n)` fallback on `Array[T]` (e.g. `s.split(...).drop(n)` where Pion `String::split` returns `Array[String]`).
 pub fn arr_drop[T](xs : Array[T], n : Int) -> Array[T] {
   let len = xs.length()
   let start = if n < 0 { 0 } else if n > len { len } else { n }
@@ -1222,7 +1222,7 @@ pub fn arr_drop[T](xs : Array[T], n : Int) -> Array[T] {
   out
 }
 
-/// Invar native collection primitive
+/// `Array::resize(new_len, val)`.
 pub fn arr_resize[T](xs : Array[T], new_len : Int, val_ : T) -> Unit {
   if new_len < 0 {
     panic("abort: Array::resize: negative length \{new_len}")
@@ -1235,7 +1235,7 @@ pub fn arr_resize[T](xs : Array[T], new_len : Int, val_ : T) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// `Array::unsafe_blit_fixed(dst, dst_offset, src, src_offset, len)`.
 pub fn arr_unsafe_blit_fixed[T](
   dst : Array[T],
   dst_offset : Int,
@@ -1256,7 +1256,7 @@ pub fn arr_unsafe_blit_fixed[T](
   }
 }
 
-/// Invar native collection primitive
+/// `Array::unsafe_pop()`: pops and returns the last element (panics if empty).
 pub fn arr_unsafe_pop[T](xs : Array[T]) -> T {
   match xs.pop() {
     Some(v) => v
@@ -1264,7 +1264,7 @@ pub fn arr_unsafe_pop[T](xs : Array[T]) -> T {
   }
 }
 
-/// Invar native collection primitive
+/// `Array::rev_each(f)`: iterates elements from last to first.
 pub fn arr_rev_each[T](xs : Array[T], f : (T) -> Unit) -> Unit {
   let mut i = xs.length() - 1
   while i >= 0 {
@@ -1273,12 +1273,12 @@ pub fn arr_rev_each[T](xs : Array[T], f : (T) -> Unit) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// Compare two values implementing `Ord`.
 pub fn compare_val[T : Ord](a : T, b : T) -> Int {
   a.compare_val(b)
 }
 
-/// Invar native collection primitive
+/// `Array[Array[T]]::flatten() -> Array[T]`.
 pub fn arr_flatten[T](xss : Array[Array[T]]) -> Array[T] {
   let out : Array[T] = []
   let mut i = 0
@@ -1294,17 +1294,17 @@ pub fn arr_flatten[T](xss : Array[Array[T]]) -> Array[T] {
   out
 }
 
-/// Invar native collection primitive
+/// `Char::compare(other) -> Int` (`-1`, `0`, `1`).
 pub fn char_compare(a : Char, b : Char) -> Int {
   if a < b { -1 } else if a > b { 1 } else { 0 }
 }
 
-/// Invar native collection primitive
+/// `@cmp.maximum(a, b)` for `T : Ord` (`if a > b { a } else { b }`, returns `b` on tie).
 pub fn cmp_maximum[T : Ord](a : T, b : T) -> T {
   if a.compare_val(b) > 0 { a } else { b }
 }
 
-/// Invar native collection primitive
+/// `@cmp.minimum(a, b)` for `T : Ord`.
 pub fn cmp_minimum[T : Ord](a : T, b : T) -> T {
   if a.compare_val(b) <= 0 { a } else { b }
 }
@@ -1360,21 +1360,69 @@ fn cmp_bool(a : Bool, b : Bool) -> Int {
   if a == b { 0 } else if a { 1 } else { -1 }
 }
 
-fn cmp_str(a : String, b : String) -> Int {
-  if a == b { return 0 }
-  let la = a.length()
-  let lb = b.length()
-  let n = if la < lb { la } else { lb }
+fn utf16_unit_len(s : String) -> Int {
+  let n = s.length()
+  let mut i = 0
+  let mut units = 0
+  while i < n {
+    let l = utf8_seq_len(s, i)
+    units = units + (if l == 4 { 2 } else { 1 })
+    i = i + l
+  }
+  units
+}
+
+fn utf16_units_arr(s : String) -> Array[Int] {
+  let out : Array[Int] = []
+  let n = s.length()
   let mut i = 0
   while i < n {
-    let ca = a.code_unit_at(i)
-    let cb = b.code_unit_at(i)
-    if ca != cb {
-      return if ca < cb { -1 } else { 1 }
+    let l = utf8_seq_len(s, i)
+    let cp = utf8_seq_scalar(s, i, l)
+    if cp >= 0x10000 {
+      let adj = cp - 0x10000
+      out.push(0xD800 + (adj >> 10))
+      out.push(0xDC00 + (adj & 0x3FF))
+    } else {
+      out.push(cp)
+    }
+    i = i + l
+  }
+  out
+}
+
+/// Short-lex UTF-16 string ordering: UTF-16 code unit length first, then UTF-16 code units.
+fn cmp_str(a : String, b : String) -> Int {
+  if a == b {
+    return 0
+  }
+  let la = utf16_unit_len(a)
+  let lb = utf16_unit_len(b)
+  if la != lb {
+    return if la < lb { -1 } else { 1 }
+  }
+  if a.length() == la && b.length() == lb {
+    let mut k = 0
+    while k < la {
+      let ca = a.code_unit_at(k)
+      let cb = b.code_unit_at(k)
+      if ca != cb {
+        return if ca < cb { -1 } else { 1 }
+      }
+      k = k + 1
+    }
+    return 0
+  }
+  let ua = utf16_units_arr(a)
+  let ub = utf16_units_arr(b)
+  let mut i = 0
+  while i < la {
+    if ua[i] != ub[i] {
+      return if ua[i] < ub[i] { -1 } else { 1 }
     }
     i = i + 1
   }
-  if la < lb { -1 } else { 1 }
+  0
 }
 
 /// Clamped slice copy of `xs[start..end]` (both ends clamped to `0..=xs.length()`, inverted range empty).

@@ -603,7 +603,7 @@ pub fn parse_json(s : String) -> Result[Json, String] {
   }
 }
 
-pub fn nativejson_eq(a : Json, b : Json) -> Bool {
+pub fn json_eq(a : Json, b : Json) -> Bool {
   match (a, b) {
     (Json::Null, Json::Null) => true
     (Json::True, Json::True) => true
@@ -616,7 +616,7 @@ pub fn nativejson_eq(a : Json, b : Json) -> Bool {
       }
       let mut i = 0
       while i < xs.length() {
-        if !nativejson_eq(xs[i], ys[i]) {
+        if !json_eq(xs[i], ys[i]) {
           return false
         }
         i = i + 1
@@ -635,13 +635,13 @@ pub fn nativejson_eq(a : Json, b : Json) -> Bool {
         if xm.slot_live(i) {
           let k = xm.slot_key(i)
           if !ym_custom && i < yn && ym.slot_live(i) && ym.slot_key(i) == k {
-            if !nativejson_eq(xm.slot_val(i), ym.slot_val(i)) {
+            if !json_eq(xm.slot_val(i), ym.slot_val(i)) {
               return false
             }
           } else {
             let found = if ym_custom { ym.get(k) } else { collections::ordered_map_get_mapkey(ym, k) }
             match found {
-              Some(yv) => if !nativejson_eq(xm.slot_val(i), yv) { return false }
+              Some(yv) => if !json_eq(xm.slot_val(i), yv) { return false }
               None => return false
             }
           }
@@ -656,7 +656,7 @@ pub fn nativejson_eq(a : Json, b : Json) -> Bool {
 
 pub impl Eq for Json {
   fn equal(self : Json, other : Json) -> Bool {
-    nativejson_eq(self, other)
+    json_eq(self, other)
   }
 }
 

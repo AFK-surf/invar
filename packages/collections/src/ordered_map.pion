@@ -4,12 +4,12 @@ pub trait MapKey {
   key_eq(self : Self, other : Self) -> Bool
 }
 
-/// Invar native collection primitive
+/// xxHash32 `Hasher` (seed=0 default, bit-for-bit identical to wasm-gc `core/builtin/hasher.mbt`).
 pub struct Hasher {
   mut acc : UInt
 }
 
-fn nativerotl32(x : UInt, r : Int) -> UInt {
+fn rotl32(x : UInt, r : Int) -> UInt {
   (x << r) | (x >> (32 - r))
 }
 
@@ -18,11 +18,11 @@ pub fn Hasher::new(seed~ : Int = 0) -> Hasher {
 }
 
 pub fn Hasher::consume4(self : Hasher, x : UInt) -> Unit {
-  self.acc = nativerotl32(self.acc + x * 0xC2B2AE3DU, 17) * 0x27D4EB2FU
+  self.acc = rotl32(self.acc + x * 0xC2B2AE3DU, 17) * 0x27D4EB2FU
 }
 
 pub fn Hasher::consume1(self : Hasher, b : Byte) -> Unit {
-  self.acc = nativerotl32(self.acc + b.to_int().reinterpret_as_uint() * 0x165667B1U, 11) * 0x9E3779B1U
+  self.acc = rotl32(self.acc + b.to_int().reinterpret_as_uint() * 0x165667B1U, 11) * 0x9E3779B1U
 }
 
 pub fn Hasher::combine_uint(self : Hasher, v : UInt) -> Unit {
@@ -66,15 +66,15 @@ pub fn Hasher::combine_double(self : Hasher, v : Double) -> Unit {
   self.combine_int64(if b == 0x8000000000000000UL.reinterpret_as_int64() { 0L } else { b })
 }
 
-fn nativexxh_consume4(acc : UInt, x : UInt) -> UInt {
-  nativerotl32(acc + 4U + x * 0xC2B2AE3DU, 17) * 0x27D4EB2FU
+fn xxh_consume4(acc : UInt, x : UInt) -> UInt {
+  rotl32(acc + 4U + x * 0xC2B2AE3DU, 17) * 0x27D4EB2FU
 }
 
-fn nativexxh_consume1(acc : UInt, b : Byte) -> UInt {
-  nativerotl32(acc + b.to_int().reinterpret_as_uint() * 0x165667B1U, 11) * 0x9E3779B1U
+fn xxh_consume1(acc : UInt, b : Byte) -> UInt {
+  rotl32(acc + b.to_int().reinterpret_as_uint() * 0x165667B1U, 11) * 0x9E3779B1U
 }
 
-fn nativexxh_finalize(acc : UInt) -> Int {
+fn xxh_finalize(acc : UInt) -> Int {
   let mut a = acc
   a = a ^ (a >> 15)
   a = a * 0x85EBCA77U
@@ -84,7 +84,7 @@ fn nativexxh_finalize(acc : UInt) -> Int {
   a.reinterpret_as_int()
 }
 
-fn nativexxh_combine_string_acc(init_acc : UInt, s : String) -> UInt {
+fn xxh_combine_string_acc(init_acc : UInt, s : String) -> UInt {
   let mut acc = init_acc
   let n = s.length()
   let mut i = 0
@@ -99,14 +99,14 @@ fn nativexxh_combine_string_acc(init_acc : UInt, s : String) -> UInt {
       if (b1 & 0xC0) == 0x80 {
         let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
         if cp >= 0x80 {
-          acc = nativexxh_consume4(acc, cp.reinterpret_as_uint())
+          acc = xxh_consume4(acc, cp.reinterpret_as_uint())
           i = i + 2
         } else {
-          acc = nativexxh_consume4(acc, 0xFFFDU)
+          acc = xxh_consume4(acc, 0xFFFDU)
           i = i + 1
         }
       } else {
-        acc = nativexxh_consume4(acc, 0xFFFDU)
+        acc = xxh_consume4(acc, 0xFFFDU)
         i = i + 1
       }
     } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
@@ -115,14 +115,14 @@ fn nativexxh_combine_string_acc(init_acc : UInt, s : String) -> UInt {
       if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
         let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
         if cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF) {
-          acc = nativexxh_consume4(acc, cp.reinterpret_as_uint())
+          acc = xxh_consume4(acc, cp.reinterpret_as_uint())
           i = i + 3
         } else {
-          acc = nativexxh_consume4(acc, 0xFFFDU)
+          acc = xxh_consume4(acc, 0xFFFDU)
           i = i + 1
         }
       } else {
-        acc = nativexxh_consume4(acc, 0xFFFDU)
+        acc = xxh_consume4(acc, 0xFFFDU)
         i = i + 1
       }
     } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
@@ -135,19 +135,19 @@ fn nativexxh_combine_string_acc(init_acc : UInt, s : String) -> UInt {
           let adj = cp - 0x10000
           let hi = (0xD800 + (adj >> 10)).reinterpret_as_uint()
           let lo = (0xDC00 + (adj & 0x3FF)).reinterpret_as_uint()
-          acc = nativexxh_consume4(acc, hi)
-          acc = nativexxh_consume4(acc, lo)
+          acc = xxh_consume4(acc, hi)
+          acc = xxh_consume4(acc, lo)
           i = i + 4
         } else {
-          acc = nativexxh_consume4(acc, 0xFFFDU)
+          acc = xxh_consume4(acc, 0xFFFDU)
           i = i + 1
         }
       } else {
-        acc = nativexxh_consume4(acc, 0xFFFDU)
+        acc = xxh_consume4(acc, 0xFFFDU)
         i = i + 1
       }
     } else {
-      acc = nativexxh_consume4(acc, 0xFFFDU)
+      acc = xxh_consume4(acc, 0xFFFDU)
       i = i + 1
     }
   }
@@ -155,9 +155,9 @@ fn nativexxh_combine_string_acc(init_acc : UInt, s : String) -> UInt {
 }
 
 /// Zero-allocation single-pass O(N) UTF-8 -> UTF-16 xxHash32 (seed=0),
-/// bit-for-bit identical to Invar native collection primitive
-pub fn nativehash_string(s : String) -> Int {
-  let mut a = nativexxh_combine_string_acc(0x165667B1U, s)
+/// Computes the xxHash32 digest of a string's UTF-16 code units.
+pub fn xxh_string(s : String) -> Int {
+  let mut a = xxh_combine_string_acc(0x165667B1U, s)
   a = a ^ (a >> 15)
   a = a * 0x85EBCA77U
   a = a ^ (a >> 13)
@@ -166,7 +166,7 @@ pub fn nativehash_string(s : String) -> Int {
   a.reinterpret_as_int()
 }
 
-fn nativehash_u32(v : UInt) -> Int {
+fn hash_u32(v : UInt) -> Int {
   let t = 0x165667B5U + v * 0xC2B2AE3DU
   let mut a = ((t << 17) | (t >> 15)) * 0x27D4EB2FU
   a = a ^ (a >> 15)
@@ -177,7 +177,7 @@ fn nativehash_u32(v : UInt) -> Int {
   a.reinterpret_as_int()
 }
 
-fn nativehash_u64(u : UInt64) -> Int {
+fn hash_u64(u : UInt64) -> Int {
   let t1 = 0x165667B9U + u.to_int().reinterpret_as_uint() * 0xC2B2AE3DU
   let acc1 = ((t1 << 17) | (t1 >> 15)) * 0x27D4EB2FU
   let t2 = acc1 + (u >> 32UL).to_int().reinterpret_as_uint() * 0xC2B2AE3DU
@@ -190,80 +190,80 @@ fn nativehash_u64(u : UInt64) -> Int {
   a.reinterpret_as_int()
 }
 
-/// Invar native collection primitive
+/// seed-zero xxHash32 for a single Int.
 pub fn hash_int(v : Int) -> Int {
-  nativehash_u32(v.reinterpret_as_uint())
+  hash_u32(v.reinterpret_as_uint())
 }
 
-/// Invar native collection primitive
+/// seed-zero xxHash32 for two Int fields, in order.
 pub fn hash_int2(a : Int, b : Int) -> Int {
-  let acc = nativexxh_consume4(0x165667B1U, a.reinterpret_as_uint())
-  nativexxh_finalize(nativexxh_consume4(acc, b.reinterpret_as_uint()))
+  let acc = xxh_consume4(0x165667B1U, a.reinterpret_as_uint())
+  xxh_finalize(xxh_consume4(acc, b.reinterpret_as_uint()))
 }
 
-/// Invar native collection primitive
-pub fn nativehash_int3(a : Int, b : Int, c : Int) -> Int {
-  let acc = nativexxh_consume4(0x165667B1U, a.reinterpret_as_uint())
-  let acc = nativexxh_consume4(acc, b.reinterpret_as_uint())
-  nativexxh_finalize(nativexxh_consume4(acc, c.reinterpret_as_uint()))
+/// Computes the xxHash32 digest of three `Int` values.
+pub fn hash_int3(a : Int, b : Int, c : Int) -> Int {
+  let acc = xxh_consume4(0x165667B1U, a.reinterpret_as_uint())
+  let acc = xxh_consume4(acc, b.reinterpret_as_uint())
+  xxh_finalize(xxh_consume4(acc, c.reinterpret_as_uint()))
 }
 
-/// Invar native collection primitive
-pub fn nativehash_int64(v : Int64) -> Int {
-  nativehash_u64(v.reinterpret_as_uint64())
+/// Computes the xxHash32 digest of an `Int64`.
+pub fn hash_int64(v : Int64) -> Int {
+  hash_u64(v.reinterpret_as_uint64())
 }
 
-/// Invar native collection primitive
-pub fn nativehash_uint(v : UInt) -> Int {
-  nativehash_u32(v)
+/// Computes the xxHash32 digest of a `UInt`.
+pub fn hash_uint(v : UInt) -> Int {
+  hash_u32(v)
 }
 
-/// Invar native collection primitive
-pub fn nativehash_uint64(v : UInt64) -> Int {
-  nativehash_u64(v)
+/// Computes the xxHash32 digest of a `UInt64`.
+pub fn hash_uint64(v : UInt64) -> Int {
+  hash_u64(v)
 }
 
-/// Invar native collection primitive
-pub fn nativehash_double(v : Double) -> Int {
+/// Computes the xxHash32 digest of a `Double` (normalizing `-0.0` to `+0.0`).
+pub fn hash_double(v : Double) -> Int {
   let bits = v.to_bits().reinterpret_as_uint64()
-  nativehash_u64(if bits == 0x8000000000000000UL { 0UL } else { bits })
+  hash_u64(if bits == 0x8000000000000000UL { 0UL } else { bits })
 }
 
-/// Invar native collection primitive
-pub fn nativehash_float(v : Float) -> Int {
+/// Computes the xxHash32 digest of a `Float` (normalizing `-0.0f` to `+0.0f`).
+pub fn hash_float(v : Float) -> Int {
   let bits = v.reinterpret_as_uint()
-  nativehash_u32(if bits == 0x80000000U { 0U } else { bits })
+  hash_u32(if bits == 0x80000000U { 0U } else { bits })
 }
 
-/// Invar native collection primitive
-pub fn nativehash_byte(v : Byte) -> Int {
-  nativexxh_finalize(nativexxh_consume1(0x165667B1U, v))
+/// Computes the xxHash32 digest of a `Byte`.
+pub fn hash_byte(v : Byte) -> Int {
+  xxh_finalize(xxh_consume1(0x165667B1U, v))
 }
 
-/// Invar native collection primitive
-pub fn nativehash_bool(v : Bool) -> Int {
-  nativehash_u32(if v { 1U } else { 0U })
+/// Computes the xxHash32 digest of a `Bool`.
+pub fn hash_bool(v : Bool) -> Int {
+  hash_u32(if v { 1U } else { 0U })
 }
 
-/// Invar native collection primitive
-pub fn nativehash_char(v : Char) -> Int {
-  nativehash_u32(v.to_int().reinterpret_as_uint())
+/// Computes the xxHash32 digest of a `Char`.
+pub fn hash_char(v : Char) -> Int {
+  hash_u32(v.to_int().reinterpret_as_uint())
 }
 
 pub fn Hasher::combine_string(self : Hasher, s : String) -> Unit {
-  self.acc = nativexxh_combine_string_acc(self.acc, s)
+  self.acc = xxh_combine_string_acc(self.acc, s)
 }
 
 pub fn Hasher::finalize(self : Hasher) -> Int {
-  nativexxh_finalize(self.acc)
+  xxh_finalize(self.acc)
 }
 
-/// Invar native collection primitive
+/// `Hash` trait compatibility for `Hash::hash(k)` and `#derive(Hash)`.
 pub trait Hash {
   hash_combine(self : Self, hasher : Hasher) -> Unit
 }
 
-/// Invar native collection primitive
+/// Computes the xxHash32 digest of any `Hash` value.
 pub fn hash_value[T : Hash](x : T) -> Int {
   let h = Hasher::new()
   x.hash_combine(h)
@@ -483,7 +483,7 @@ pub fn hash_string(s : String) -> Int {
 impl MapKey for Int {
   fn key_hash(self : Int) -> Int {
     // Bijective 2-multiply 32-bit finalizer (lowbias32, internal bucket placement only;
-    // `Hash` / `hash_value` retains bit-for-bit Invar native collection primitive
+    // `Hash` / `hash_value` retains deterministic xxHash32 hashing.
     let mut x = self.reinterpret_as_uint()
     x = x ^ (x >> 16)
     x = x * 0x7FEB352DU
@@ -500,7 +500,7 @@ impl MapKey for Int {
 
 impl MapKey for Int64 {
   fn key_hash(self : Int64) -> Int {
-    nativehash_int64(self)
+    hash_int64(self)
   }
 
   fn key_eq(self : Int64, other : Int64) -> Bool {
@@ -526,7 +526,7 @@ impl MapKey for UInt {
 
 impl MapKey for UInt64 {
   fn key_hash(self : UInt64) -> Int {
-    nativehash_uint64(self)
+    hash_uint64(self)
   }
 
   fn key_eq(self : UInt64, other : UInt64) -> Bool {
@@ -536,7 +536,7 @@ impl MapKey for UInt64 {
 
 impl MapKey for Double {
   fn key_hash(self : Double) -> Int {
-    nativehash_double(self)
+    hash_double(self)
   }
 
   fn key_eq(self : Double, other : Double) -> Bool {
@@ -546,7 +546,7 @@ impl MapKey for Double {
 
 impl MapKey for Float {
   fn key_hash(self : Float) -> Int {
-    nativehash_float(self)
+    hash_float(self)
   }
 
   fn key_eq(self : Float, other : Float) -> Bool {
@@ -556,7 +556,7 @@ impl MapKey for Float {
 
 impl MapKey for Byte {
   fn key_hash(self : Byte) -> Int {
-    nativehash_byte(self)
+    hash_byte(self)
   }
 
   fn key_eq(self : Byte, other : Byte) -> Bool {
@@ -566,7 +566,7 @@ impl MapKey for Byte {
 
 impl MapKey for Char {
   fn key_hash(self : Char) -> Int {
-    nativehash_char(self)
+    hash_char(self)
   }
 
   fn key_eq(self : Char, other : Char) -> Bool {
@@ -576,7 +576,7 @@ impl MapKey for Char {
 
 impl MapKey for Bool {
   fn key_hash(self : Bool) -> Int {
-    nativehash_bool(self)
+    hash_bool(self)
   }
 
   fn key_eq(self : Bool, other : Bool) -> Bool {
@@ -587,7 +587,7 @@ impl MapKey for Bool {
 impl MapKey for String {
   fn key_hash(self : String) -> Int {
     // Fast FNV-1a over raw UTF-8 code units (internal bucket placement only;
-    // `Hash` / `hash_value` retains bit-for-bit Invar native collection primitive
+    // `Hash` / `hash_value` retains deterministic xxHash32 hashing.
     // Inlined directly from `hash_string` to remain a zero-call leaf function;
     // keep both implementations identical (parity enforced in `ordered_map_test.pion`).
     let mut h = -2128831035
@@ -620,7 +620,7 @@ impl MapKey for String {
 impl MapKey for Unit {
   fn key_hash(self : Unit) -> Int {
     let _ = self
-    nativehash_u32(0U)
+    hash_u32(0U)
   }
 
   fn key_eq(self : Unit, other : Unit) -> Bool {
@@ -772,12 +772,12 @@ pub fn OrderedMap::new_by[K, V](
   ordered_map_new_raw(hash, eq, true)
 }
 
-/// Empty map for a `MapKey` key type (Invar native collection primitive
+/// Empty map for a `MapKey` key type (`Map::new()` / `{}`).
 pub fn OrderedMap::new[K : MapKey, V]() -> OrderedMap[K, V] {
   ordered_map_new()
 }
 
-/// Invar native collection primitive
+/// `Map::from_array` / map literal: later duplicates replace the value
 /// and keep the first position.
 pub fn OrderedMap::from_array[K : MapKey, V](
   pairs : Array[(K, V)],
@@ -785,7 +785,7 @@ pub fn OrderedMap::from_array[K : MapKey, V](
   ordered_map_from_array(pairs)
 }
 
-/// Invar native collection primitive
+/// `Map::from_iter`: later duplicates replace the value and keep the first position.
 pub fn OrderedMap::from_iter[K : MapKey, V](
   it : Iter[(K, V)],
 ) -> OrderedMap[K, V] {
@@ -824,11 +824,11 @@ pub fn ordered_map_from_iter[K : MapKey, V](
   m
 }
 
-/// Invar native collection primitive
-/// evaluated (in that order, by the caller): aborts like Invar native collection primitive
+/// `Map(pairs, capacity=cap)` once `pairs` and then `cap` have been
+/// evaluated (in that order, by the caller): aborts like core on a
 /// negative capacity or one above the largest table (`calc_grow_threshold(2^30)`
 /// entries), then builds the map like `from_array`. The capacity only sizes
-/// Invar native collection primitive
+/// table; iteration order is insertion order either way.
 pub fn ordered_map_from_array_cap[K : MapKey, V](
   pairs : Array[(K, V)],
   cap : Int,
@@ -837,13 +837,13 @@ pub fn ordered_map_from_array_cap[K : MapKey, V](
   ordered_map_from_array(pairs)
 }
 
-/// Invar native collection primitive
+/// `Map([], capacity=cap)`: the capacity checks, then an empty map.
 pub fn ordered_map_new_cap[K : MapKey, V](cap : Int) -> OrderedMap[K, V] {
   map_capacity_check(0, cap)
   ordered_map_new()
 }
 
-/// Aborts exactly where Invar native collection primitive
+/// Aborts exactly where `Map::Map(arr, capacity=cap)` does.
 pub fn map_capacity_check(len : Int, cap : Int) -> Unit {
   if cap < 0 {
     panic("abort: capacity must be non-negative")
@@ -855,7 +855,7 @@ pub fn map_capacity_check(len : Int, cap : Int) -> Unit {
   }
 }
 
-/// Empty map keyed by a pair of `MapKey` types (Invar native collection primitive
+/// Empty map keyed by a pair of `MapKey` types (`Map[(A, B), V]`):
 /// Pion has no trait impls on tuple types, so pair keys hash and compare
 /// component-wise through `new_by`.
 pub fn ordered_map_new_pair[A : MapKey, B : MapKey, V]() -> OrderedMap[(A, B), V] {
@@ -964,16 +964,16 @@ pub fn triple_key_hash[A : MapKey, B : MapKey, C : MapKey](k : (A, B, C)) -> Int
   hash_combine(hash_combine(k.0.key_hash(), k.1.key_hash()), k.2.key_hash())
 }
 
-/// Invar native collection primitive
-pub fn nativehash_pair[A : Hash, B : Hash](k : (A, B)) -> Int {
+/// Computes the combined hash of a 2-tuple key.
+pub fn hash_pair[A : Hash, B : Hash](k : (A, B)) -> Int {
   let h = Hasher::new()
   k.0.hash_combine(h)
   k.1.hash_combine(h)
   h.finalize()
 }
 
-/// Invar native collection primitive
-pub fn nativehash_triple[A : Hash, B : Hash, C : Hash](k : (A, B, C)) -> Int {
+/// Computes the combined hash of a 3-tuple key.
+pub fn hash_triple[A : Hash, B : Hash, C : Hash](k : (A, B, C)) -> Int {
   let h = Hasher::new()
   k.0.hash_combine(h)
   k.1.hash_combine(h)
@@ -981,8 +981,8 @@ pub fn nativehash_triple[A : Hash, B : Hash, C : Hash](k : (A, B, C)) -> Int {
   h.finalize()
 }
 
-/// Invar native collection primitive
-pub fn nativehash_array[T : Hash](xs : Array[T]) -> Int {
+/// Computes the combined hash of an `Array[T]` key.
+pub fn hash_array[T : Hash](xs : Array[T]) -> Int {
   let h = Hasher::new()
   let mut i = 0
   while i < xs.length() {
@@ -1472,7 +1472,7 @@ fn table_cap_for(count : Int) -> Int {
   cap
 }
 
-/// Invar native collection primitive
+/// `m.set(k, v)` / `m[k] = v`.
 pub fn OrderedMap::set[K, V](self : OrderedMap[K, V], k : K, v : V) -> Unit {
   let kt = self.keys_tbl
   let r = kt.probe_or_insert(k)
@@ -1488,7 +1488,7 @@ pub fn OrderedMap::set[K, V](self : OrderedMap[K, V], k : K, v : V) -> Unit {
   self.evals.push(v)
 }
 
-/// Invar native collection primitive
+/// `m.get(k)`.
 pub fn OrderedMap::get[K, V](self : OrderedMap[K, V], k : K) -> Option[V] {
   let kt = self.keys_tbl
   if kt.count == 0 {
@@ -1502,7 +1502,7 @@ pub fn OrderedMap::get[K, V](self : OrderedMap[K, V], k : K) -> Option[V] {
   }
 }
 
-/// Invar native collection primitive
+/// `m.get_or_default(k, d)`.
 pub fn OrderedMap::get_or_default[K, V](
   self : OrderedMap[K, V],
   k : K,
@@ -1520,7 +1520,7 @@ pub fn OrderedMap::get_or_default[K, V](
   }
 }
 
-/// Invar native collection primitive
+/// `m.get_or_init(k, default)`: returns existing value without calling `default`,
 /// or inserts `default()` and returns it.
 pub fn OrderedMap::get_or_init[K, V](
   self : OrderedMap[K, V],
@@ -1539,7 +1539,7 @@ pub fn OrderedMap::get_or_init[K, V](
   v
 }
 
-/// Invar native collection primitive
+/// `m.copy()`: shallow copy preserving insertion order and live entries.
 pub fn OrderedMap::copy[K, V](self : OrderedMap[K, V]) -> OrderedMap[K, V] {
   let kt = self.keys_tbl
   let nv = compact_live_array(self.evals, kt.elive, kt.count)
@@ -1605,7 +1605,7 @@ pub fn ordered_map_is_custom_by[K, V](m : OrderedMap[K, V]) -> Bool {
   m.keys_tbl.is_custom_by
 }
 
-/// Invar native collection primitive
+/// `m.contains(k)`.
 pub fn OrderedMap::contains[K, V](self : OrderedMap[K, V], k : K) -> Bool {
   let kt = self.keys_tbl
   if kt.count == 0 {
@@ -1614,7 +1614,7 @@ pub fn OrderedMap::contains[K, V](self : OrderedMap[K, V], k : K) -> Bool {
   kt.find_entry(k) >= 0
 }
 
-/// Invar native collection primitive
+/// `m.remove(k)`: no-op when absent.
 pub fn OrderedMap::remove[K, V](self : OrderedMap[K, V], k : K) -> Unit {
   let kt = self.keys_tbl
   if kt.count == 0 {
@@ -1643,22 +1643,22 @@ fn OrderedMap::compact_after_remove[K, V](self : OrderedMap[K, V]) -> Unit {
   kt.rebuild_keys(cap)
 }
 
-/// Invar native collection primitive
+/// `m.size()` / `m.length()`.
 pub fn OrderedMap::size[K, V](self : OrderedMap[K, V]) -> Int {
   self.keys_tbl.count
 }
 
-/// Invar native collection primitive
+/// `m.length()` alias for `m.size()`.
 pub fn OrderedMap::length[K, V](self : OrderedMap[K, V]) -> Int {
   self.size()
 }
 
-/// Invar native collection primitive
+/// `m.is_empty()`.
 pub fn OrderedMap::is_empty[K, V](self : OrderedMap[K, V]) -> Bool {
   self.keys_tbl.count == 0
 }
 
-/// Invar native collection primitive
+/// `m.clear()`.
 pub fn OrderedMap::clear[K, V](self : OrderedMap[K, V]) -> Unit {
   let mode = self.keys_tbl.clear_keys()
   if mode == 1 {
@@ -1668,7 +1668,7 @@ pub fn OrderedMap::clear[K, V](self : OrderedMap[K, V]) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// `m.each(fn(k, v) { ... })`, insertion order.
 pub fn OrderedMap::each[K, V](
   self : OrderedMap[K, V],
   f : (K, V) -> Unit,
@@ -1684,7 +1684,7 @@ pub fn OrderedMap::each[K, V](
   }
 }
 
-/// Invar native collection primitive
+/// `m.eachi(fn(i, k, v) { ... })`: `i` counts live entries from 0.
 pub fn OrderedMap::eachi[K, V](
   self : OrderedMap[K, V],
   f : (Int, K, V) -> Unit,
@@ -1702,19 +1702,19 @@ pub fn OrderedMap::eachi[K, V](
   }
 }
 
-/// Keys in insertion order (Invar native collection primitive
+/// Keys in insertion order (`m.keys().collect()`).
 pub fn OrderedMap::keys[K, V](self : OrderedMap[K, V]) -> Array[K] {
   let kt = self.keys_tbl
   compact_live_array(kt.ekeys, kt.elive, kt.count)
 }
 
-/// Values in insertion order (Invar native collection primitive
+/// Values in insertion order (`m.values().collect()`).
 pub fn OrderedMap::values[K, V](self : OrderedMap[K, V]) -> Array[V] {
   let kt = self.keys_tbl
   compact_live_array(self.evals, kt.elive, kt.count)
 }
 
-/// `(key, value)` pairs in insertion order (Invar native collection primitive
+/// `(key, value)` pairs in insertion order (`m.to_array()`).
 pub fn OrderedMap::to_array[K, V](self : OrderedMap[K, V]) -> Array[(K, V)] {
   let kt = self.keys_tbl
   let out : Array[(K, V)] = Array::with_capacity(kt.count)
@@ -1751,7 +1751,7 @@ pub fn ordered_map_from_map[K : MapKey, V](m : Map[K, V]) -> OrderedMap[K, V] {
   out
 }
 
-/// Top-level helper wrappers matching `native` Stage B rewrites.
+/// Top-level `OrderedMap` helper functions.
 pub fn ordered_map_size[K, V](m : OrderedMap[K, V]) -> Int {
   m.size()
 }
@@ -1764,7 +1764,7 @@ pub fn ordered_map_iter[K, V](m : OrderedMap[K, V]) -> Array[(K, V)] {
   m.to_array()
 }
 
-/// Invar native collection primitive
+/// `m.map(fn(k, v) { ... })`: returns a new map preserving keys,
 /// insertion order, and hash/eq functions, with mapped values.
 /// Snapshots live keys and reads current values via `self.get(k)` so mutations/compactions
 /// inside `f` never cause out-of-bounds slot access.
@@ -1812,12 +1812,12 @@ pub fn OrderedMap::slot_val[K, V](self : OrderedMap[K, V], i : Int) -> V {
   self.evals[i]
 }
 
-/// Invar native collection primitive
+/// `m.iter2()` lazy iterator over `(K, V)` entries in insertion order.
 pub fn OrderedMap::iter2[K, V](self : OrderedMap[K, V]) -> Iter2[K, V] {
   Iter2::{ next: ordered_map_iter_lazy(self).next }
 }
 
-/// Invar native collection primitive
+/// `a == b` / `a.equal(b)` (order-independent map equality).
 pub fn OrderedMap::equal[K, V : Eq](
   self : OrderedMap[K, V],
   other : OrderedMap[K, V],

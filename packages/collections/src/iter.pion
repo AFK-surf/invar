@@ -2,7 +2,7 @@ pub struct Iter[T] {
   next : () -> Option[T]
 }
 
-/// Lazy short-circuiting pull iterator over `(A, B)` pairs matching Invar native collection primitive
+/// Lazy short-circuiting pull iterator over `(A, B)` pairs matching `Iter2[A, B]`.
 pub struct Iter2[A, B] {
   next : () -> Option[(A, B)]
 }
@@ -45,7 +45,7 @@ struct IterInt64Cell {
   mut v : Int64
 }
 
-/// Invar native collection primitive
+/// `Int::until(end, step~, inclusive~)` lazy iterator.
 /// Uses `Int64` internally to avoid 32-bit signed overflow near `Int::max_value`/`Int::min_value`.
 pub fn int_until(
   start : Int,
@@ -83,22 +83,22 @@ pub fn int_until(
   }
 }
 
-/// Invar native collection primitive
-pub fn nativeiter_new[T](f : () -> Option[T]) -> Iter[T] {
+/// `Iter::new(f : () -> T?) -> Iter[T]` lazy pull iterator constructor.
+pub fn iter_new[T](f : () -> Option[T]) -> Iter[T] {
   Iter::{ next: f }
 }
 
-/// Invar native collection primitive
-pub fn nativeiter2_new[K, V](f : () -> Option[(K, V)]) -> Iter2[K, V] {
+/// `Iter2::new(f : () -> (K, V)?) -> Iter2[K, V]` lazy pull iterator constructor.
+pub fn iter2_new[K, V](f : () -> Option[(K, V)]) -> Iter2[K, V] {
   Iter2::{ next: f }
 }
 
-/// Invar native collection primitive
-pub fn nativeiter2_from_iter[K, V](it : Iter[(K, V)]) -> Iter2[K, V] {
+/// `Iter2(it : Iter[(K, V)]) -> Iter2[K, V]` newtype constructor.
+pub fn iter2_from_iter[K, V](it : Iter[(K, V)]) -> Iter2[K, V] {
   Iter2::{ next: it.next }
 }
 
-/// Lazy iterator over `(index, elem)` pairs of `Array[T]` (Invar native collection primitive
+/// Lazy iterator over `(index, elem)` pairs of `Array[T]` (`Array::iter2`).
 pub fn arr_iter2[T](xs : Array[T]) -> Iter2[Int, T] {
   let pos = IterIntCell::{ v: 0 }
   let init_len = xs.length()
@@ -115,7 +115,7 @@ pub fn arr_iter2[T](xs : Array[T]) -> Iter2[Int, T] {
   }
 }
 
-/// Lazy reverse iterator over `Array[T]` (Invar native collection primitive
+/// Lazy reverse iterator over `Array[T]` (`Array::rev_iter`).
 pub fn arr_rev_iter[T](xs : Array[T]) -> Iter[T] {
   let pos = IterIntCell::{ v: xs.length() - 1 }
   Iter::{
@@ -134,12 +134,12 @@ pub fn arr_rev_iter[T](xs : Array[T]) -> Iter[T] {
   }
 }
 
-/// Lazy iterator over `(K, V)` entries of `OrderedMap[K, V]` (Invar native collection primitive
+/// Lazy iterator over `(K, V)` entries of `OrderedMap[K, V]` (`Map::iter2`).
 pub fn ordered_map_iter2[K, V](m : OrderedMap[K, V]) -> Iter2[K, V] {
   Iter2::{ next: ordered_map_iter_lazy(m).next }
 }
 
-/// Lazy iterator over `Array[T]` (snapshots initial length at creation to match Invar native collection primitive
+/// Lazy iterator over `Array[T]` (snapshots initial length at creation to match `Array::iter`).
 pub fn arr_iter[T](xs : Array[T]) -> Iter[T] {
   let pos = IterIntCell::{ v: 0 }
   let init_len = xs.length()
@@ -172,6 +172,8 @@ pub fn fixed_array_iter[T](xs : FixedArray[T]) -> Iter[T] {
 }
 
 /// Lazy iterator over Unicode scalar values (`Char`) of `s`.
+/// Malformed UTF-8 bytes (overlong sequences, UTF-16 surrogates, > U+10FFFF,
+/// or truncated sequences) yield `U+FFFD` one byte at a time.
 pub fn str_iter(s : String) -> Iter[Char] {
   let n = s.length()
   let mut pos = 0
@@ -180,9 +182,10 @@ pub fn str_iter(s : String) -> Iter[Char] {
       if pos >= n {
         Option::None
       } else {
-        let (ch, next_pos) = iter_utf8_step(s, pos)
-        pos = next_pos
-        Option::Some(ch)
+        let l = utf8_seq_len(s, pos)
+        let cp = utf8_seq_scalar(s, pos, l)
+        pos = pos + l
+        Option::Some(cp.unsafe_to_char())
       }
     },
   }
@@ -210,9 +213,9 @@ pub fn ordered_map_iter_lazy[K, V](m : OrderedMap[K, V]) -> Iter[(K, V)] {
   }
 }
 
-/// Lazy iterator over keys of `OrderedMap[K, V]` in insertion order (Invar native collection primitive
+/// Lazy iterator over keys of `OrderedMap[K, V]` in insertion order (`Map::keys`).
 /// Snapshots live keys at iterator creation time so deleting an unvisited key during iteration
-/// preserves Invar native collection primitive
+/// preserves `Map::keys()` callback count while still advancing lazily.
 pub fn ordered_map_keys_iter[K, V](m : OrderedMap[K, V]) -> Iter[K] {
   let ks = m.keys()
   let pos = IterIntCell::{ v: 0 }
@@ -230,7 +233,7 @@ pub fn ordered_map_keys_iter[K, V](m : OrderedMap[K, V]) -> Iter[K] {
   }
 }
 
-/// Lazy iterator over values of `OrderedMap[K, V]` in insertion order (Invar native collection primitive
+/// Lazy iterator over values of `OrderedMap[K, V]` in insertion order (`Map::values`).
 /// Snapshots live keys at iterator creation time and reads current values via `m.get(k)`
 /// at visit time: reflects in-place updates to unvisited keys, skips deleted keys, and
 /// matches `ordered_map_iter_lazy`.
@@ -252,7 +255,7 @@ pub fn ordered_map_values_iter[K, V](m : OrderedMap[K, V]) -> Iter[V] {
   }
 }
 
-/// Consuming alias for `Iter::next()` (Invar native collection primitive
+/// Consuming alias for `Iter::next()` (`Iter::head`): advances the iterator on each call.
 pub fn Iter::head[T](self : Iter[T]) -> Option[T] {
   (self.next)()
 }
@@ -433,7 +436,7 @@ pub fn Iter::collect[T](self : Iter[T]) -> Array[T] {
   out
 }
 
-/// Invar native collection primitive
+/// `it.to_array()`: the same as `collect()` -- pulls the elements
 /// left, in order, so a partly consumed iterator yields its rest and an
 /// exhausted one (or a second call) yields `[]`.
 pub fn Iter::to_array[T](self : Iter[T]) -> Array[T] {
@@ -500,34 +503,75 @@ pub fn Iter::last[T](self : Iter[T]) -> Option[T] {
   res
 }
 
-fn iter_utf8_step(s : String, pos : Int) -> (Char, Int) {
+/// Byte length of the strict UTF-8 sequence starting at byte `i`
+/// (1 for any malformed, overlong, surrogate, > U+10FFFF, or truncated byte).
+fn utf8_seq_len(s : String, i : Int) -> Int {
   let n = s.length()
-  let b0 = s.code_unit_at(pos)
+  let b0 = s.code_unit_at(i)
   if b0 < 0x80 {
-    return (b0.unsafe_to_char(), pos + 1)
+    return 1
   }
-  if b0 >= 0xC2 && b0 <= 0xDF && pos + 1 < n {
-    let b1 = s.code_unit_at(pos + 1)
-    if (b1 & 0xC0) == 0x80 {
-      return ((((b0 & 0x1F) << 6) | (b1 & 0x3F)).unsafe_to_char(), pos + 2)
+  let want = if b0 >= 0xC2 && b0 <= 0xDF {
+    2
+  } else if b0 >= 0xE0 && b0 <= 0xEF {
+    3
+  } else if b0 >= 0xF0 && b0 <= 0xF4 {
+    4
+  } else {
+    0
+  }
+  if want == 0 || i + want > n {
+    return 1
+  }
+  let b1 = s.code_unit_at(i + 1)
+  let lo = if b0 == 0xE0 {
+    0xA0
+  } else if b0 == 0xF0 {
+    0x90
+  } else {
+    0x80
+  }
+  let hi = if b0 == 0xED {
+    0x9F
+  } else if b0 == 0xF4 {
+    0x8F
+  } else {
+    0xBF
+  }
+  if b1 < lo || b1 > hi {
+    return 1
+  }
+  let mut k = 2
+  while k < want {
+    let bk = s.code_unit_at(i + k)
+    if bk < 0x80 || bk > 0xBF {
+      return 1
     }
+    k = k + 1
   }
-  if b0 >= 0xE0 && b0 <= 0xEF && pos + 2 < n {
-    let b1 = s.code_unit_at(pos + 1)
-    let b2 = s.code_unit_at(pos + 2)
-    if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
-      let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
-      return (cp.unsafe_to_char(), pos + 3)
+  want
+}
+
+/// Unicode scalar value of the validated UTF-8 sequence of length `n` at byte `i`
+/// (returns `0xFFFD` for any 1-byte malformed sequence).
+fn utf8_seq_scalar(s : String, i : Int, n : Int) -> Int {
+  let b0 = s.code_unit_at(i)
+  if n == 1 {
+    if b0 < 0x80 {
+      return b0
     }
+    return 0xFFFD
   }
-  if b0 >= 0xF0 && b0 <= 0xF4 && pos + 3 < n {
-    let b1 = s.code_unit_at(pos + 1)
-    let b2 = s.code_unit_at(pos + 2)
-    let b3 = s.code_unit_at(pos + 3)
-    if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
-      let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
-      return (cp.unsafe_to_char(), pos + 4)
-    }
+  if n == 2 {
+    return ((b0 & 0x1F) << 6) | (s.code_unit_at(i + 1) & 0x3F)
   }
-  (0xFFFD.unsafe_to_char(), pos + 1)
+  if n == 3 {
+    return ((b0 & 0x0F) << 12) |
+    ((s.code_unit_at(i + 1) & 0x3F) << 6) |
+    (s.code_unit_at(i + 2) & 0x3F)
+  }
+  ((b0 & 0x07) << 18) |
+  ((s.code_unit_at(i + 1) & 0x3F) << 12) |
+  ((s.code_unit_at(i + 2) & 0x3F) << 6) |
+  (s.code_unit_at(i + 3) & 0x3F)
 }

@@ -66,17 +66,17 @@ pub fn OrderedSet::new_by[K](
   ordered_set_new_raw(hash, eq, true)
 }
 
-/// Empty set for a `MapKey` key type (Invar native collection primitive
+/// Empty set for a `MapKey` key type (`Set::new()`).
 pub fn OrderedSet::new[K : MapKey]() -> OrderedSet[K] {
   ordered_set_new()
 }
 
-/// Invar native collection primitive
+/// `Set::from_array(xs)`.
 pub fn OrderedSet::from_array[K : MapKey](xs : Array[K]) -> OrderedSet[K] {
   ordered_set_from_array(xs)
 }
 
-/// Invar native collection primitive
+/// `Set::from_iter(it)`.
 pub fn OrderedSet::from_iter[K : MapKey](it : Iter[K]) -> OrderedSet[K] {
   ordered_set_from_iter(it)
 }
@@ -106,7 +106,7 @@ pub fn ordered_set_from_iter[K : MapKey](it : Iter[K]) -> OrderedSet[K] {
   s
 }
 
-/// Empty set keyed by a pair of `MapKey` types (Invar native collection primitive
+/// Empty set keyed by a pair of `MapKey` types (`Set[(A, B)]`).
 pub fn ordered_set_new_pair[A : MapKey, B : MapKey]() -> OrderedSet[(A, B)] {
   OrderedSet::new_by(fn(k : (A, B)) -> Int { pair_key_hash(k) }, fn(
     a : (A, B),
@@ -136,7 +136,7 @@ pub fn ordered_set_from_iter_pair[A : MapKey, B : MapKey](
   s
 }
 
-/// Empty set keyed by a triple of `MapKey` types (Invar native collection primitive
+/// Empty set keyed by a triple of `MapKey` types (`Set[(A, B, C)]`).
 pub fn ordered_set_new_triple[A : MapKey, B : MapKey, C : MapKey]() -> OrderedSet[(A, B, C)] {
   OrderedSet::new_by(fn(k : (A, B, C)) -> Int { triple_key_hash(k) }, fn(
     a : (A, B, C),
@@ -236,7 +236,7 @@ fn OrderedSet::compact_nodes[K](self : OrderedSet[K]) -> Unit {
   self.rehash(set_cap_for(self.size))
 }
 
-/// Invar native collection primitive
+/// `s.add_and_check(k)`: inserts `k` if absent, returning `true` iff newly inserted.
 pub fn OrderedSet::add_and_check[K](self : OrderedSet[K], k : K) -> Bool {
   let h = self.hash_fn(k)
   let mask = self.buckets.length() - 1
@@ -305,17 +305,17 @@ pub fn OrderedSet::add_and_check[K](self : OrderedSet[K], k : K) -> Bool {
   true
 }
 
-/// Invar native collection primitive
+/// `s.add(k)`.
 pub fn OrderedSet::add[K](self : OrderedSet[K], k : K) -> Unit {
   let _ = self.add_and_check(k)
 }
 
-/// Invar native collection primitive
+/// `s.insert(k)` (alias of `add`).
 pub fn OrderedSet::insert[K](self : OrderedSet[K], k : K) -> Unit {
   let _ = self.add_and_check(k)
 }
 
-/// Invar native collection primitive
+/// `s.contains(k)`.
 pub fn OrderedSet::contains[K](self : OrderedSet[K], k : K) -> Bool {
   if self.size == 0 {
     return false
@@ -362,7 +362,7 @@ pub fn ordered_set_is_custom_by[K](s : OrderedSet[K]) -> Bool {
   s.is_custom_by
 }
 
-/// Invar native collection primitive
+/// `s.remove_and_check(k)`: removes `k` if present, returning `true` iff removed.
 pub fn OrderedSet::remove_and_check[K](self : OrderedSet[K], k : K) -> Bool {
   let h = self.hash_fn(k)
   let b = self.find_bucket(k, h)
@@ -422,7 +422,7 @@ fn OrderedSet::remove_bucket[K](self : OrderedSet[K], b : Int) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// `s.remove(k)`: no-op when absent.
 pub fn OrderedSet::remove[K](self : OrderedSet[K], k : K) -> Unit {
   let _ = self.remove_and_check(k)
 }
@@ -477,7 +477,7 @@ fn OrderedSet::remove_slot[K](self : OrderedSet[K], slot : Int, h : Int, allow_c
   }
 }
 
-/// Invar native collection primitive
+/// `s.retain(f)`: keeps only elements for which `f(k)` returns `true`.
 pub fn OrderedSet::retain[K](self : OrderedSet[K], f : (K) -> Bool) -> Unit {
   let mut cur = self.head
   while true {
@@ -496,7 +496,7 @@ pub fn OrderedSet::retain[K](self : OrderedSet[K], f : (K) -> Bool) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// `s.clear()`: resets table state cleanly; any live iterator keeps
 /// walking its detached forward chain and RC reclaims it once dropped.
 pub fn OrderedSet::clear[K](self : OrderedSet[K]) -> Unit {
   if self.size == 0 && self.used == 0 && self.nodes.length() == 0 {
@@ -522,7 +522,7 @@ pub fn OrderedSet::clear[K](self : OrderedSet[K]) -> Unit {
   self.used = 0
 }
 
-/// Invar native collection primitive
+/// `s.copy()`.
 pub fn OrderedSet::copy[K](self : OrderedSet[K]) -> OrderedSet[K] {
   let out = ordered_set_new_raw(self.hash_fn, self.eq_fn, self.is_custom_by)
   let mut cur = self.head
@@ -538,17 +538,17 @@ pub fn OrderedSet::copy[K](self : OrderedSet[K]) -> OrderedSet[K] {
   out
 }
 
-/// Invar native collection primitive
+/// `s.length()`.
 pub fn OrderedSet::length[K](self : OrderedSet[K]) -> Int {
   self.size
 }
 
-/// Invar native collection primitive
+/// `s.size()`.
 pub fn OrderedSet::size[K](self : OrderedSet[K]) -> Int {
   self.size
 }
 
-/// Invar native collection primitive
+/// `s.is_empty()`.
 pub fn OrderedSet::is_empty[K](self : OrderedSet[K]) -> Bool {
   self.size == 0
 }
@@ -558,7 +558,7 @@ pub fn OrderedSet::slot_table_len[K](self : OrderedSet[K]) -> Int {
   self.nodes.length()
 }
 
-/// Invar native collection primitive
+/// `s.to_array()`: keys in insertion order.
 pub fn OrderedSet::to_array[K](self : OrderedSet[K]) -> Array[K] {
   let out : Array[K] = Array::with_capacity(self.size)
   let mut cur = self.head
@@ -574,7 +574,7 @@ pub fn OrderedSet::to_array[K](self : OrderedSet[K]) -> Array[K] {
   out
 }
 
-/// Invar native collection primitive
+/// `s.iter()`: captures `(curr = head, remaining = size)`, advances
 /// `curr = node.next` and decrements `remaining` BEFORE yielding `Some(node.key)`.
 pub fn OrderedSet::iter[K](self : OrderedSet[K]) -> Iter[K] {
   let st = SetIterState::{ curr: self.head, remaining: self.size }
@@ -599,7 +599,7 @@ pub fn OrderedSet::iter[K](self : OrderedSet[K]) -> Iter[K] {
   }
 }
 
-/// Invar native collection primitive
+/// `s.each(f)` (walks live `head -> next` links directly).
 pub fn OrderedSet::each[K](self : OrderedSet[K], f : (K) -> Unit) -> Unit {
   let mut cur = self.head
   while true {
@@ -613,7 +613,7 @@ pub fn OrderedSet::each[K](self : OrderedSet[K], f : (K) -> Unit) -> Unit {
   }
 }
 
-/// Invar native collection primitive
+/// `s.eachi(f)` (walks live `head -> next` links directly).
 pub fn OrderedSet::eachi[K](self : OrderedSet[K], f : (Int, K) -> Unit) -> Unit {
   let mut cur = self.head
   let mut i = 0
@@ -629,7 +629,7 @@ pub fn OrderedSet::eachi[K](self : OrderedSet[K], f : (Int, K) -> Unit) -> Unit 
   }
 }
 
-/// Invar native collection primitive
+/// `a.union(b)`.
 pub fn OrderedSet::union[K](self : OrderedSet[K], other : OrderedSet[K]) -> OrderedSet[K] {
   let out = ordered_set_new_raw(self.hash_fn, self.eq_fn, self.is_custom_by || other.is_custom_by)
   self.each(fn(k : K) -> Unit { out.add(k) })
@@ -637,7 +637,7 @@ pub fn OrderedSet::union[K](self : OrderedSet[K], other : OrderedSet[K]) -> Orde
   out
 }
 
-/// Invar native collection primitive
+/// `a.intersection(b)`.
 pub fn OrderedSet::intersection[K](self : OrderedSet[K], other : OrderedSet[K]) -> OrderedSet[K] {
   let out = ordered_set_new_raw(self.hash_fn, self.eq_fn, self.is_custom_by || other.is_custom_by)
   self.each(fn(k : K) -> Unit {
@@ -648,7 +648,7 @@ pub fn OrderedSet::intersection[K](self : OrderedSet[K], other : OrderedSet[K]) 
   out
 }
 
-/// Invar native collection primitive
+/// `a.difference(b)`.
 pub fn OrderedSet::difference[K](self : OrderedSet[K], other : OrderedSet[K]) -> OrderedSet[K] {
   let out = ordered_set_new_raw(self.hash_fn, self.eq_fn, self.is_custom_by || other.is_custom_by)
   self.each(fn(k : K) -> Unit {
@@ -659,7 +659,7 @@ pub fn OrderedSet::difference[K](self : OrderedSet[K], other : OrderedSet[K]) ->
   out
 }
 
-/// Invar native collection primitive
+/// `a.symmetric_difference(b)`.
 pub fn OrderedSet::symmetric_difference[K](self : OrderedSet[K], other : OrderedSet[K]) -> OrderedSet[K] {
   let out = ordered_set_new_raw(self.hash_fn, self.eq_fn, self.is_custom_by || other.is_custom_by)
   self.each(fn(k : K) -> Unit {
@@ -675,7 +675,7 @@ pub fn OrderedSet::symmetric_difference[K](self : OrderedSet[K], other : Ordered
   out
 }
 
-/// Invar native collection primitive
+/// `a.is_subset(b)`.
 pub fn OrderedSet::is_subset[K](self : OrderedSet[K], other : OrderedSet[K]) -> Bool {
   if self.size > other.size {
     return false
@@ -695,7 +695,7 @@ pub fn OrderedSet::is_subset[K](self : OrderedSet[K], other : OrderedSet[K]) -> 
   true
 }
 
-/// Invar native collection primitive
+/// `a.is_disjoint(b)`.
 pub fn OrderedSet::is_disjoint[K](self : OrderedSet[K], other : OrderedSet[K]) -> Bool {
   let mut cur = self.head
   while true {
@@ -712,7 +712,7 @@ pub fn OrderedSet::is_disjoint[K](self : OrderedSet[K], other : OrderedSet[K]) -
   true
 }
 
-/// Invar native collection primitive
+/// `a == b` / `a.equal(b)` (order-independent set equality).
 pub fn OrderedSet::equal[K](self : OrderedSet[K], other : OrderedSet[K]) -> Bool {
   if self.size != other.size {
     return false

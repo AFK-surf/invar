@@ -332,7 +332,7 @@ fn decimal_to_double(self : ParseDecimal) -> Result[Double, String] {
   Ok(Double::from_bits(bits))
 }
 
-/// Validate underscores in a decimal floating-point literal (Invar native collection primitive
+/// Validate underscores in a decimal floating-point literal (`check_underscore` rules).
 /// Underscores may only appear between two ASCII decimal digits (never leading, trailing,
 /// consecutive, or adjacent to `.`, `e`, `E`, `+`, `-`, or letters).
 fn check_double_underscore(s : String) -> Bool {

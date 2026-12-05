@@ -5,7 +5,7 @@ test "codec::parse_json and Json::stringify round-trip (native & wasm)" {
       let out = v.stringify()
       match parse_json(out) {
         Ok(v2) => {
-          if !nativejson_eq(v, v2) {
+          if !json_eq(v, v2) {
             panic("json_test: roundtrip mismatch: " + out)
           }
         }
