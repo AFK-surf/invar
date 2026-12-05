@@ -120,26 +120,16 @@ test "perf92: merge_liquid_layers bounded window keeps inst_owners and bone_inst
   let c = u92_frame()
   let was_on = inst_owners.on
   let saved_owner = inst_owners.owner.copy()
-  let saved_cx = inst_owners.cell_x.copy()
-  let saved_cy = inst_owners.cell_y.copy()
+  let saved_x0 = inst_owners.cell_x0.copy()
+  let saved_x1 = inst_owners.cell_x1.copy()
   let saved_tat = inst_owners.tree_at.copy()
   let saved_tgen = inst_owners.tree_gen.copy()
   let saved_mark = inst_owners.mark.copy()
   let saved_bones = bone_insts.to_array()
   inst_owners.on = true
-  inst_owners.owner.clear()
-  inst_owners.cell_x.clear()
-  inst_owners.cell_y.clear()
-  inst_owners.tree_at.clear()
-  inst_owners.tree_gen.clear()
-  inst_owners.mark.clear()
+  inst_owners.clear_entries()
   for k in 0..<29 {
-    inst_owners.owner.push(1000 + k)
-    inst_owners.cell_x.push(k.to_double())
-    inst_owners.cell_y.push(1.0)
-    inst_owners.tree_at.push(k)
-    inst_owners.tree_gen.push(7)
-    inst_owners.mark.push(k)
+    inst_owners.push_entry(1000 + k, k.to_double(), 1.0, k, 7, k)
   }
   bone_insts.clear()
   bone_insts.insert(4) // prefix
@@ -147,36 +137,16 @@ test "perf92: merge_liquid_layers bounded window keeps inst_owners and bone_inst
   bone_insts.insert(25) // suffix
   c.merge_liquid_layers(0, [u92_slot(1, 12, 13, 12, 15, 10.0), u92_slot(2, 16, 17, 16, 19, 64.0)])
   let owners = inst_owners.owner.copy()
-  let cxs = inst_owners.cell_x.copy()
-  let cys = inst_owners.cell_y.copy()
+  let x0s = inst_owners.cell_x0.copy()
+  let x1s = inst_owners.cell_x1.copy()
   let tats = inst_owners.tree_at.copy()
   let tgens = inst_owners.tree_gen.copy()
   let marks = inst_owners.mark.copy()
   let bones = bone_insts.to_array()
   inst_owners.on = was_on
-  inst_owners.owner.clear()
-  inst_owners.cell_x.clear()
-  inst_owners.cell_y.clear()
-  inst_owners.tree_at.clear()
-  inst_owners.tree_gen.clear()
-  inst_owners.mark.clear()
-  for v in saved_owner {
-    inst_owners.owner.push(v)
-  }
-  for v in saved_cx {
-    inst_owners.cell_x.push(v)
-  }
-  for v in saved_cy {
-    inst_owners.cell_y.push(v)
-  }
-  for v in saved_tat {
-    inst_owners.tree_at.push(v)
-  }
-  for v in saved_tgen {
-    inst_owners.tree_gen.push(v)
-  }
-  for v in saved_mark {
-    inst_owners.mark.push(v)
+  inst_owners.clear_entries()
+  for i in 0..<saved_owner.length() {
+    inst_owners.push_entry(saved_owner[i], saved_x0[i], saved_x1[i], saved_tat[i], saved_tgen[i], saved_mark[i])
   }
   bone_insts.clear()
   for v in saved_bones {
@@ -185,7 +155,7 @@ test "perf92: merge_liquid_layers bounded window keeps inst_owners and bone_inst
   for k in 0..<29 {
     let src = c.inst[k * inst_size + 12].to_int()
     u92_check(owners[k] == 1000 + src, "owner at " + k.to_string() + " not in step with instance " + src.to_string())
-    u92_check(cxs[k] == src.to_double() && cys[k] == 1.0, "cell at " + k.to_string() + " not in step")
+    u92_check(x0s[k] == src.to_double() && x1s[k] == 1.0, "cell at " + k.to_string() + " not in step")
     u92_check(tats[k] == src && tgens[k] == 7, "tree at " + k.to_string() + " not in step")
     u92_check(marks[k] == src, "mark at " + k.to_string() + " not in step")
   }

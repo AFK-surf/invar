@@ -372,8 +372,8 @@ test "glyphs_held_drawn protects ride_kept hosted island in standalone subtree f
     match ride_kept.get(id) {
       Option::Some(k) => {
         for g in k.kept {
-          for entry in g {
-            island_keys.push(entry.0)
+          for key in g.key {
+            island_keys.push(key)
           }
         }
       }

@@ -212,9 +212,11 @@ test "perf89: lazy Riding sentinels remain unmutated and ride_push_kept ignores 
     island: false,
     holder: true,
   }
-  ride_push_kept(r, [])
+  ride_push_kept(r, KeptGlyphs::new())
   u89_check(physical_equal(r.kept, empty_ride_kept), "empty glyph array must not allocate r.kept")
-  ride_push_kept(r, [(42, 1.0, 2.0)])
+  let k1 = KeptGlyphs::new()
+  k1.push(42, 1.0, 2.0)
+  ride_push_kept(r, k1)
   u89_check(!physical_equal(r.kept, empty_ride_kept), "non-empty push must detach from sentinel")
   u89_check(r.kept.length() == 1, "r.kept must hold 1 entry")
   u89_check(empty_ride_kept.length() == 0, "shared empty_ride_kept sentinel must remain empty")

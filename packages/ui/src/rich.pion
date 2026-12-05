@@ -2845,7 +2845,7 @@ fn link_piece(c : Ctx, id : Int, x : Double, y : Double) -> (Double, Double, Dou
 /// (`colors`), as opaque as `alpha`, those of lines between `cy0` and `cy1`: set on the pixels where they are made, and
 /// each told to `unplaced` where it is before that (instance, x, the line's baseline, the glyph's own offset down), for
 /// what places it again elsewhere (a node's words, view_blit), as emit_text tells its own.
-fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced? : Array[UnplacedGlyph], center_in? : Double) -> Unit {
+fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced? : UnplacedGlyphs, center_in? : Double) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
 
   let sc = self.scale
@@ -2972,17 +2972,17 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
     // look moves it by after that)
     match unplaced {
       Some(u) =>
-      u.push(UnplacedGlyph::{
-        at: self.ninst,
-        x: ox + lay.xs[c] + lay.pre[c],
-        ox: g.ox / z,
-        base: top + lay.line_base[l] - rise,
-        oy: g.oy / z,
-        own_x: gx - set_x,
-        own_y: gy - set_y,
-        key: base_key,
-        z: z,
-      })
+      u.push(
+        self.ninst,
+        ox + lay.xs[c] + lay.pre[c],
+        g.ox / z,
+        top + lay.line_base[l] - rise,
+        g.oy / z,
+        gx - set_x,
+        gy - set_y,
+        base_key,
+        z,
+      )
       Option::None => ()
     }
     // (its halo's, where its words have one: halo.pion)

@@ -457,10 +457,64 @@ fn glyphs_forget() -> Unit {
 // moved to 00_init_order.pion: glyph_moves
 
 ///|
+/// Flat 2-array scalar layout of atlas glyphs drawn by a kept block or row (`key[i]`, `uv[2*i..2*i+1]`),
+/// avoiding per-glyph tuple heap allocs while minimizing array-growth checks and headers.
+struct KeptGlyphs {
+  key : Array[Int]
+  uv : Array[Double]
+}
+
+fn KeptGlyphs::new() -> KeptGlyphs {
+  KeptGlyphs::{ key: [], uv: [] }
+}
+
+fn KeptGlyphs::with_capacity(n : Int) -> KeptGlyphs {
+  KeptGlyphs::{ key: Array::with_capacity(n), uv: Array::with_capacity(n * 2) }
+}
+
+fn KeptGlyphs::length(self : KeptGlyphs) -> Int {
+  self.key.length()
+}
+
+fn KeptGlyphs::is_empty(self : KeptGlyphs) -> Bool {
+  self.key.is_empty()
+}
+
+fn KeptGlyphs::clear(self : KeptGlyphs) -> Unit {
+  self.key.clear()
+  self.uv.clear()
+}
+
+fn KeptGlyphs::push(self : KeptGlyphs, key : Int, u : Double, v : Double) -> Unit {
+  self.key.push(key)
+  self.uv.push(u)
+  self.uv.push(v)
+}
+
+fn KeptGlyphs::set_at(self : KeptGlyphs, i : Int, key : Int, u : Double, v : Double) -> Unit {
+  self.key[i] = key
+  let p = i * 2
+  self.uv[p] = u
+  self.uv[p + 1] = v
+}
+
+fn KeptGlyphs::copy(self : KeptGlyphs) -> KeptGlyphs {
+  KeptGlyphs::{ key: self.key.copy(), uv: self.uv.copy() }
+}
+
+fn KeptGlyphs::extend(self : KeptGlyphs, other : KeptGlyphs) -> Unit {
+  self.key.extend(other.key)
+  self.uv.extend(other.uv)
+}
+
+// kept across runs: shared immutable empty sentinel for non-text blocks
+let empty_kept_glyphs : KeptGlyphs = KeptGlyphs::new()
+
+///|
 /// Glyph `key` drawn from where `g` is, told to what is made to be kept (glyphs_kept).
 fn glyph_kept(key : Int, g : Glyph) -> Unit {
   match glyphs_kept.v {
-    Some(a) => a.push((key, g.u, g.v))
+    Some(a) => a.push(key, g.u, g.v)
     Option::None => ()
   }
 }
@@ -469,11 +523,14 @@ fn glyph_kept(key : Int, g : Glyph) -> Unit {
 /// Whether the glyphs `kept` (glyphs_kept's) are each where they were in the atlas still, at `sc` pixels a point, as
 /// glyphs_still asks, none said drawn from in this frame (what is not drawn now: Atlas::drawn keeps a shelf through the
 /// frame, and one drawn from by nothing on the screen may be emptied).
-fn glyphs_there(kept : Array[(Int, Double, Double)], sc : Double) -> Bool {
-  for k in kept {
-    let (key, u, v) = k
-    match text_cache.glyphs.get(key) {
-      Some(g) if g.u == u && g.v == v && !glyph_other_scale(g, sc) => ()
+fn glyphs_there(kept : KeptGlyphs, sc : Double) -> Bool {
+  let keys = kept.key
+  let uv = kept.uv
+  let n = keys.length()
+  for i in 0..<n {
+    let p = i * 2
+    match text_cache.glyphs.get(keys[i]) {
+      Some(g) if g.u == uv[p] && g.v == uv[p + 1] && !glyph_other_scale(g, sc) => ()
       _ => return false
     }
   }
@@ -484,11 +541,14 @@ fn glyphs_there(kept : Array[(Int, Double, Double)], sc : Double) -> Bool {
 /// Whether the glyphs `kept` (glyphs_kept's) are each where they were in the atlas still, each kept there through this
 /// frame as what draws from it is (Atlas::drawn); else (one moved or gone, or one there was no room for as it was made,
 /// told at -1, -1: never one in the atlas) what draws them is to be made again.
-fn glyphs_still(kept : Array[(Int, Double, Double)], sc : Double) -> Bool {
-  for k in kept {
-    let (key, u, v) = k
-    match text_cache.glyphs.get(key) {
-      Some(g) if g.u == u && g.v == v && !glyph_other_scale(g, sc) =>
+fn glyphs_still(kept : KeptGlyphs, sc : Double) -> Bool {
+  let keys = kept.key
+  let uv = kept.uv
+  let n = keys.length()
+  for i in 0..<n {
+    let p = i * 2
+    match text_cache.glyphs.get(keys[i]) {
+      Some(g) if g.u == uv[p] && g.v == uv[p + 1] && !glyph_other_scale(g, sc) =>
       if g.plot >= 0 { atlas_of(g.in_colour).drawn(g.plot) }
       _ => return false
     }

@@ -2927,7 +2927,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     blocks.push((v, key))
     // (known by its key as the row it is made for, read as its key is: taken for another key, that one's row from then;
     // where a word in it is placed, View::row_place stops at it)
-    self.tree.nodes[v.at].input_mut().each_row = true
+    self.tree.nodes[v.at].set_draw_flag(node_each_row, true)
     let named = (
       self.id(),
       fn() { number_of(key()) },
@@ -7345,7 +7345,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       |> ignore
       let slot_at = slot.at
       // (its key's row: where a word in it is placed, View::row_place stops at it)
-      self.tree.nodes[slot_at].input_mut().each_row = true
+      self.tree.nodes[slot_at].set_draw_flag(node_each_row, true)
       // (its number as its slot is made: a key moved among them, its row split, numbered anew for the one opening where
       // it is now, this one closing keeping its own)
       let number = number_of(k)

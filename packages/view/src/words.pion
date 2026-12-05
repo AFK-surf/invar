@@ -293,7 +293,7 @@ pub fn Tree::row_order_of(self : Tree, list : NodeId, row_number : Int) -> Optio
 /// for any other node: the order its rows are in, whichever of them are made.
 pub fn View::row_order(self : View) -> Option[Int] {
   // (a row's node is marked so: no other node looked up)
-  guard self.live() is Some(n) && n.input.each_row else { return Option::None }
+  guard self.live() is Some(n) && n.is_each_row() else { return Option::None }
   collections::opt_map(collections::ordered_map_get_mapkey(self.tree.rows_named, self.at), fn(r) { (r.2)() })
 }
 
@@ -855,7 +855,7 @@ fn Tree::cuts_under(self : Tree, at : Int) -> Unit {
     if self.nodes[k].motion.shorter.length() > 0 {
       self.give_way_applied(k)
     }
-    if self.nodes[k].input.structure_box {
+    if self.nodes[k].draw_flag(node_structure_box) {
       self.cuts_under(k)
       self.structure_row_sync_one(k)
     }

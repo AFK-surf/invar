@@ -306,31 +306,26 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
   // 6. Keep `inst_owners` and `bone_insts` bit-identical with the permuted instance stream.
   if inst_owners_kept() {
     let o = inst_owners.owner
-    let cx = inst_owners.cell_x
-    let cy = inst_owners.cell_y
+    let x0 = inst_owners.cell_x0
+    let x1 = inst_owners.cell_x1
     let tat = inst_owners.tree_at
     let tgen = inst_owners.tree_gen
     let mk = inst_owners.mark
     let saved_o : Array[Int] = Array::make(total, -1)
-    let saved_cx : Array[Double] = Array::make(total, 0.0)
-    let saved_cy : Array[Double] = Array::make(total, 1.0)
+    let saved_x0 : Array[Double] = Array::make(total, 0.0)
+    let saved_x1 : Array[Double] = Array::make(total, 1.0)
     let saved_tat : Array[Int] = Array::make(total, -1)
     let saved_tgen : Array[Int] = Array::make(total, 0)
     let saved_mk : Array[Int] = Array::make(total, 0)
+    let n_own = o.length()
     for rel in 0..<total {
       let k = lo + rel
-      if k < o.length() {
+      if k < n_own {
         saved_o[rel] = o[k]
-      }
-      if k < cx.length() {
-        saved_cx[rel] = cx[k]
-        saved_cy[rel] = cy[k]
-      }
-      if k < tat.length() {
+        saved_x0[rel] = x0[k]
+        saved_x1[rel] = x1[k]
         saved_tat[rel] = tat[k]
         saved_tgen[rel] = tgen[k]
-      }
-      if k < mk.length() {
         saved_mk[rel] = mk[k]
       }
     }
@@ -348,18 +343,12 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
     for dst_rel in 0..<total {
       let src_rel = perm[dst_rel] - lo
       let dst = lo + dst_rel
-      if dst < o.length() {
+      if dst < n_own {
         o[dst] = saved_o[src_rel]
-      }
-      if dst < cx.length() {
-        cx[dst] = saved_cx[src_rel]
-        cy[dst] = saved_cy[src_rel]
-      }
-      if dst < tat.length() {
+        x0[dst] = saved_x0[src_rel]
+        x1[dst] = saved_x1[src_rel]
         tat[dst] = saved_tat[src_rel]
         tgen[dst] = saved_tgen[src_rel]
-      }
-      if dst < mk.length() {
         mk[dst] = saved_mk[src_rel]
       }
       if has_bones && saved_bones[src_rel] {
