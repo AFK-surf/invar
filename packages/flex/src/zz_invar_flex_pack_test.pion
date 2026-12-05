@@ -1,7 +1,6 @@
 // Style's lengths kept as two bits of kind apiece in one word (`dim_kinds`) and the seldom-set numbers in an ExtraDims
-// made only when one is set to other than +0.0 (no_extra_dims till then); Node's six Ints kept two to a word (`gens`,
-// `marks`, `memo_ns`). Each read and write as it was with a field apiece: kinds and numbers to the bit, `ver` bumped by
-// every setter, no slot written by another's setter.
+// made only when one is set to other than +0.0 (no_extra_dims till then). Node's generations and marks are
+// kept two to a word (`gens`, `marks`). Each setter updates only its own length.
 
 struct PackDim {
   name : String
@@ -283,7 +282,7 @@ test "pack: a new Style's lengths are Yoga's defaults, no ExtraDims of its own" 
   debug_assert((s.dim_kinds >> 50) == 0L, "nothing above bit 49")
 }
 
-test "pack: each length set to each kind reads back as set, no other length touched, ver bumped once" {
+test "pack: each length set to each kind reads back as set, no other length touched" {
   let dims = pack_dims()
   let kinds = [LEN_AUTO, LEN_PT, LEN_PCT, LEN_WITHIN]
   for i in 0..<dims.length() {
@@ -291,9 +290,7 @@ test "pack: each length set to each kind reads back as set, no other length touc
     for k in kinds {
       let s = Style::new()
       let v = if k == LEN_AUTO { 0.0 } else { 12.5 + i.to_double() }
-      let ver0 = s.ver
       (d.set)(s, pack_dim_of(k, v))
-      debug_assert(s.ver == ver0 + 1, d.name + ": ver bumped once")
       debug_assert((d.kind)(s) == k, d.name + ": kind as set")
       debug_assert(pack_bits((d.value)(s)) == pack_bits(v), d.name + ": number as set")
       debug_assert((d.get)(s) == pack_dim_of(k, v), d.name + ": Dim as set")
@@ -301,9 +298,8 @@ test "pack: each length set to each kind reads back as set, no other length touc
       // a number other than +0.0 in a seldom-set length gives the Style an ExtraDims of its own; any other, none
       let own = !physical_equal(s.extra_dims, no_extra_dims)
       debug_assert(own == (d.cold && k != LEN_AUTO), d.name + ": ExtraDims only for a cold number set")
-      // and back to Auto: kind and number as a new Style's Auto, ver bumped again
+      // and back to Auto: kind and number as a new Style's Auto
       (d.set)(s, Dim::Auto)
-      debug_assert(s.ver == ver0 + 2, d.name + ": ver bumped by Auto too")
       debug_assert((d.kind)(s) == LEN_AUTO && pack_bits((d.value)(s)) == 0L, d.name + ": Auto again")
     }
   }
@@ -380,9 +376,7 @@ test "pack: reset puts every length back to its default, an ExtraDims of its own
   }
   let e = s.extra_dims
   debug_assert(!physical_equal(e, no_extra_dims), "made one")
-  let ver0 = s.ver
   s.reset()
-  debug_assert(s.ver == ver0 + 1, "ver bumped")
   pack_assert_defaults(s, -1, "reset")
   debug_assert(physical_equal(s.extra_dims, e), "kept its own, zeroed")
   let fresh = Style::new()
@@ -419,13 +413,13 @@ test "pack: a box from a Style with cold lengths set is the box the same lengths
   debug_assert(physical_equal(root.style.extra_dims, no_extra_dims), "root none")
 }
 
-test "pack: Node's six Ints two to a word: new, laid out, left out and hidden as with a field apiece" {
+test "pack: Node's layout generations and marks two to a word: new, laid out, left out and hidden as with a field apiece" {
   let n = Node::new()
   debug_assert(n.laid_out_at() == -1, "laid out nowhere yet")
   debug_assert(!n.left_out(), "on line 0")
   debug_assert((n.gens & LO32).to_int() == -1 && (n.gens >> 32).to_int() == -1, "laid_gen and skip_gen -1")
   debug_assert((n.marks & LO32).to_int() == -1 && (n.marks >> 32).to_int() == 0, "hidden_gen -1, line 0")
-  debug_assert((n.memo_ns & LO32).to_int() == 0 && (n.memo_ns >> 32).to_int() == -1, "cache_n 0, box_ver -1")
+  debug_assert(n.cache_used == 0, "no cached sizes")
   let root = Node::new()
   root.style.direction = FlexDirection::Row
   root.style.fits = true

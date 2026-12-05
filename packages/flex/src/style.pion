@@ -249,9 +249,7 @@ fn Style::extra(self : Style) -> ExtraDims {
 /// Style of a flex node. Each length is a kind (LEN_AUTO, LEN_PT, LEN_PCT, LEN_WITHIN: two bits of `dim_kinds`) and a
 /// number (its points or percent: a field of its own for the width, height, padding and gaps, read in every layout; in
 /// `extra_dims` for the rest, all +0.0 while that is the shared no_extra_dims), set only with `set_<name>(Dim)` (the
-/// box sizing with `set_box_sizing`), which keeps a node's box while they are the same (`ver`); read with
-/// `get_<name>()`, or `<name>_kind()` and `<name>_value()`. Kept to 55 fields: a Style is 464 bytes, in the
-/// allocator's 512-byte class (95 fields, 784 bytes, took a 1,024-byte one).
+/// box sizing with `set_box_sizing`). Read them with `get_<name>()`, or `<name>_kind()` and `<name>_value()`.
 pub struct Style {
   pub mut display : Display
   pub mut position : PositionType
@@ -297,7 +295,6 @@ pub struct Style {
   pub mut gone_empty : Bool
   pub mut structural : Bool
   pub mut rows_grid : Double
-  priv mut ver : Int
   priv mut dim_kinds : Int64
   priv mut extra_dims : ExtraDims
   priv mut width_v : Double
@@ -357,7 +354,6 @@ pub fn Style::new() -> Style {
     gone_empty: false,
     structural: false,
     rows_grid: 0.0,
-    ver: 0,
     dim_kinds: DIM_KINDS_DEFAULT,
     extra_dims: no_extra_dims,
     width_v: 0.0,
@@ -401,7 +397,6 @@ pub fn Style::reset(self : Style) -> Unit {
   self.structural = false
   self.come_fill = false
   self.come_turn = Option::None
-  self.ver = self.ver + 1
   self.dim_kinds = DIM_KINDS_DEFAULT
   // (its cold lengths kept as they were made, written over with zeros: none made again for a node reused)
   if !physical_equal(self.extra_dims, no_extra_dims) {
@@ -426,7 +421,6 @@ pub fn Style::set_basis(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().basis_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -449,7 +443,6 @@ pub fn Style::get_basis(self : Style) -> Dim {
 pub fn Style::set_width(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_WIDTH, dim_k(d))
   self.width_v = dim_v(d)
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -472,7 +465,6 @@ pub fn Style::get_width(self : Style) -> Dim {
 pub fn Style::set_height(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_HEIGHT, dim_k(d))
   self.height_v = dim_v(d)
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -500,7 +492,6 @@ pub fn Style::set_min_width(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().min_width_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -528,7 +519,6 @@ pub fn Style::set_min_height(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().min_height_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -556,7 +546,6 @@ pub fn Style::set_max_width(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().max_width_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -584,7 +573,6 @@ pub fn Style::set_max_height(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().max_height_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -612,7 +600,6 @@ pub fn Style::set_margin_left(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().margin_left_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -640,7 +627,6 @@ pub fn Style::set_margin_top(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().margin_top_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -668,7 +654,6 @@ pub fn Style::set_margin_right(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().margin_right_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -696,7 +681,6 @@ pub fn Style::set_margin_bottom(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().margin_bottom_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -719,7 +703,6 @@ pub fn Style::get_margin_bottom(self : Style) -> Dim {
 pub fn Style::set_padding_left(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_PADDING_LEFT, dim_k(d))
   self.padding_left_v = dim_v(d)
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -742,7 +725,6 @@ pub fn Style::get_padding_left(self : Style) -> Dim {
 pub fn Style::set_padding_top(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_PADDING_TOP, dim_k(d))
   self.padding_top_v = dim_v(d)
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -765,7 +747,6 @@ pub fn Style::get_padding_top(self : Style) -> Dim {
 pub fn Style::set_padding_right(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_PADDING_RIGHT, dim_k(d))
   self.padding_right_v = dim_v(d)
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -788,7 +769,6 @@ pub fn Style::get_padding_right(self : Style) -> Dim {
 pub fn Style::set_padding_bottom(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_PADDING_BOTTOM, dim_k(d))
   self.padding_bottom_v = dim_v(d)
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -816,7 +796,6 @@ pub fn Style::set_border_left(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().border_left_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -844,7 +823,6 @@ pub fn Style::set_border_top(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().border_top_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -872,7 +850,6 @@ pub fn Style::set_border_right(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().border_right_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -900,7 +877,6 @@ pub fn Style::set_border_bottom(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().border_bottom_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -928,7 +904,6 @@ pub fn Style::set_inset_left(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().inset_left_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -956,7 +931,6 @@ pub fn Style::set_inset_top(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().inset_top_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -984,7 +958,6 @@ pub fn Style::set_inset_right(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().inset_right_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -1012,7 +985,6 @@ pub fn Style::set_inset_bottom(self : Style, d : Dim) -> Unit {
   } else if !zero_bits(v) {
     self.extra().inset_bottom_v = v
   }
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -1035,7 +1007,6 @@ pub fn Style::get_inset_bottom(self : Style) -> Dim {
 pub fn Style::set_gap_row(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_GAP_ROW, dim_k(d))
   self.gap_row_v = dim_v(d)
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -1058,7 +1029,6 @@ pub fn Style::get_gap_row(self : Style) -> Dim {
 pub fn Style::set_gap_col(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_GAP_COL, dim_k(d))
   self.gap_col_v = dim_v(d)
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -1078,18 +1048,14 @@ pub fn Style::get_gap_col(self : Style) -> Dim {
 }
 
 ///|
-/// Whether it takes no room holding nothing (its `gone_empty`), its box (no least of its padding so) made again.
+/// Whether it takes no room holding nothing (its `gone_empty`).
 pub fn Style::set_gone_empty(self : Style, on : Bool) -> Unit {
-  if self.gone_empty != on {
-    self.gone_empty = on
-    self.ver = self.ver + 1
-  }
+  self.gone_empty = on
 }
 
 ///|
 pub fn Style::set_box_sizing(self : Style, b : BoxSizing) -> Unit {
   self.box_sizing = b
-  self.ver = self.ver + 1
 }
 
 ///|
@@ -1135,9 +1101,6 @@ pub struct Node {
   pub mut pre_gen : Int
   pub mut cache : FixedArray[Double]
   pub mut cache_gen : Int
-  pub mut box_cbw : Double
-  pub mut box_cbh : Double
-  pub mut box_memo : Option[Box]
   pub mut dirty : Bool
   pub mut p_ok : Bool
   pub mut room : Bool
@@ -1151,15 +1114,13 @@ pub struct Node {
   pub mut holds_gone : Bool
   pub mut first_baseline : Double
   pub mut first_line_mid : Double
-  // (two Ints to each of these, its low 32 bits and its high (LO32, HI32), so a Node is 29 fields, 256 bytes, in the
-  // allocator's 256-byte class: `gens` the compute() that last laid it out (laid_out_at) and the one that last kept its
-  // layout as it was (kept), -1 none; `marks` its laid-out compute as it was last hidden (DisplayNone), -1 none, and the
-  // line of its parent's flow it was last laid out on, -1 left out (left_out); `memo_ns` how many of its `cache` slots
-  // hold sizes it was measured at, and its style's `ver` as `box_memo` was last filled in, -1 none. Read and written
-  // with the masks where they are used, no call between: a call there costs a count of references to the node)
+  // Each word stores two Ints. gens contains the generation in which
+  // the node was last laid out or kept. marks contains the generation
+  // in which it was hidden and its line in the parent (-1 if left out).
   priv mut gens : Int64
   priv mut marks : Int64
-  priv mut memo_ns : Int64
+  priv mut cache_used : Int
+  priv mut laid_grid : Double
 }
 
 ///|
@@ -1180,9 +1141,6 @@ pub fn Node::new() -> Node {
     height: 0.0,
     cache: no_cache,
     cache_gen: -1,
-    box_cbw: 0.0,
-    box_cbh: 0.0,
-    box_memo: Option::None,
     dirty: true,
     p_ok: false,
     room: false,
@@ -1198,7 +1156,8 @@ pub fn Node::new() -> Node {
     first_line_mid: undef,
     gens: -1L,
     marks: LO32,
-    memo_ns: HI32,
+    cache_used: 0,
+    laid_grid: undef,
   }
 }
 

@@ -83,7 +83,7 @@ fn perf90_ref_box_of(s : Style, cb_w : Double, cb_h : Double) -> Box {
     max_h: max_h,
     of_cb_w: of_cb_w,
     of_cb_h: of_cb_h,
-    laid_grid: undef,
+    point_padding_only: false,
   }
 }
 
@@ -109,6 +109,8 @@ test "perf90: box_of bitwise edge/size fast paths match reference across all Dim
           s.set_max_height(d)
           let got_a = box_of(s, cb_w, cb_h)
           let ref_a = perf90_ref_box_of(s, cb_w, cb_h)
+          f90_check(box_uses_cb_width(s.dim_kinds) == ref_a.of_cb_w, "width mask")
+          f90_check(box_uses_cb_height(s.dim_kinds) == ref_a.of_cb_h, "height mask")
           f90_check(got_a.of_cb_w == ref_a.of_cb_w, "a.of_cb_w")
           f90_check(got_a.of_cb_h == ref_a.of_cb_h, "a.of_cb_h")
           f90_eq_d(got_a.min_w, ref_a.min_w, "a.min_w")
