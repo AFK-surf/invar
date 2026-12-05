@@ -1045,3 +1045,132 @@ test "fit_come_across: clearing finished entry keeps stretched aspect drop badge
     "rest jump: left_out=" + was_out.to_string() + "->" + badge.left_out().to_string() + " tail_x=" + was_left.to_string() + "->" + tail.left.to_string(),
   )
 }
+
+///|
+fn fca_end_or_rest(kind : Int, basis : Double, content : Double, shrink : Double, drop : Int, gap : Double, now : Double, reuse : Bool) -> String {
+  let root = fca_row(100.0, true)
+  root.style.set_gap_col(Dim::Pt(gap))
+  let badge = Node::new()
+  badge.style.shrink = shrink
+  badge.style.drop = drop
+  if basis >= 0.0 {
+    badge.style.set_basis(Dim::Pt(basis))
+  }
+  match kind {
+    0 => badge.measure = Some(fn(_, _, _, _) { (content, 12.0) })
+    1 => {
+      let _ = fca_kid(badge, content, 0)
+    }
+    2 => {
+      let _ = fca_kid(badge, content, 0)
+      badge.style.direction = FlexDirection::Row
+      badge.style.fits = true
+    }
+    3 => badge.style.aspect = 2.0
+    _ => {
+      let _ = fca_kid(badge, content, 0)
+      badge.style.set_min_held(true)
+    }
+  }
+  root.add(badge)
+  let tail = fca_kid(root, 48.0, 0)
+  let _ = fca_kid(root, 4.0, 1)
+  if known(now) {
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+  }
+  compute(root, round=false, reuse=reuse)
+  badge.left_out().to_string() + "/" + badge.width.to_string() + "/" + tail.left.to_string()
+}
+
+///|
+test "fit_come_across: explicit basis and min_held keep finished entry identical to rest across 240 combinations" {
+  // Explicit basis with aspect=2 fits cleanly across entry endpoint and rest
+  let root = fca_row(100.0, true)
+  let badge = Node::new()
+  badge.style.set_basis(Dim::Pt(20.0))
+  badge.style.aspect = 2.0
+  badge.style.drop = 1
+  badge.style.shrink = 0.0
+  root.add(badge)
+  let tail = fca_kid(root, 48.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 200.0, true)
+  compute(root, round=false, reuse=true)
+  let end_x = tail.left
+  badge.style.come_mut().come_now = undef
+  root.dirty = true
+  badge.dirty = true
+  compute(root, round=false, reuse=true)
+  fca_check(
+    end_x == 20.0 && tail.left == 20.0 && !badge.left_out(),
+    "explicit basis aspect: end_x=" + end_x.to_string() + " rest_x=" + tail.left.to_string() + " badge_out=" + badge.left_out().to_string(),
+  )
+
+  // Large explicit basis stays dropped at rest instead of reappearing
+  let root2 = fca_row(100.0, true)
+  let badge2 = Node::new()
+  badge2.style.set_basis(Dim::Pt(70.0))
+  badge2.style.drop = 1
+  badge2.style.shrink = 0.0
+  let _ = fca_kid(badge2, 12.0, 0)
+  root2.add(badge2)
+  let tail2 = fca_kid(root2, 48.0, 0)
+  fca_anim_across(badge2, 0.0, 1.0, 200.0, true)
+  compute(root2, round=false, reuse=true)
+  let end_out2 = badge2.left_out()
+  let end_x2 = tail2.left
+  badge2.style.come_mut().come_now = undef
+  root2.dirty = true
+  badge2.dirty = true
+  compute(root2, round=false, reuse=true)
+  fca_check(
+    end_out2 && badge2.left_out() && end_x2 == 0.0 && tail2.left == 0.0,
+    "large basis: out=" + end_out2.to_string() + "->" + badge2.left_out().to_string() + " tail_x=" + end_x2.to_string() + "->" + tail2.left.to_string(),
+  )
+
+  // min_held content minimum counted at animation end as well as rest
+  let root3 = fca_row(100.0, true)
+  let badge3 = Node::new()
+  badge3.style.set_basis(Dim::Pt(20.0))
+  badge3.style.set_min_held(true)
+  badge3.style.drop = 1
+  let _ = fca_kid(badge3, 80.0, 0)
+  root3.add(badge3)
+  let tail3 = fca_kid(root3, 48.0, 0)
+  fca_anim_across(badge3, 0.0, 1.0, 200.0, true)
+  compute(root3, round=false, reuse=true)
+  let end_x3 = tail3.left
+  let end_out3 = badge3.left_out()
+  badge3.style.come_mut().come_now = undef
+  root3.dirty = true
+  badge3.dirty = true
+  compute(root3, round=false, reuse=true)
+  fca_check(
+    end_x3 == 0.0 && tail3.left == 0.0 && end_out3 && badge3.left_out(),
+    "min_held basis: end_x=" + end_x3.to_string() + " rest_x=" + tail3.left.to_string(),
+  )
+
+  // Exhaustive 240-combination endpoint vs rest parity matrix
+  let mut bad = 0
+  let mut obs = ""
+  for kind in 0..<5 {
+    for basis in [-1.0, 20.0, 70.0] {
+      for content in [12.0, 80.0] {
+        for shrink in [0.0, 1.0] {
+          for drop in [0, 1] {
+            for gap in [0.0, 4.0] {
+              let a = fca_end_or_rest(kind, basis, content, shrink, drop, gap, 200.0, true)
+              let b = fca_end_or_rest(kind, basis, content, shrink, drop, gap, undef, true)
+              if a != b {
+                if bad < 10 {
+                  obs = obs + "\n" + kind.to_string() + "/" + basis.to_string() + "/" + content.to_string() + "/" + shrink.to_string() + "/" + drop.to_string() + "/" + gap.to_string() + " " + a + " vs " + b
+                }
+                bad = bad + 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  fca_check(bad == 0, "matrix mismatches=" + bad.to_string() + obs)
+}
