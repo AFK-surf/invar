@@ -3796,7 +3796,21 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
   } else {
     stand_in
   }
-  let decode_size = if judged && stand_in == "" { Some((fw, fh)) } else { None }
+  let (base_w, base_h) = match c.image_in {
+    Some(((_, _, iw, ih), _)) => (iw, ih)
+    Option::None => (c.w, c.h)
+  }
+  // Lock small vector SVGs (`<= 256px`) to their unscaled layout size during press/hover/spring scale animations
+  // (`s in [0.25, 1.25]`) so animated scaling reuses the crisp resting texture instead of re-rasterizing every frame.
+  let lock_vector_layout_px = !judged && stand_in == "" && is_vector_image(shown) &&
+    s >= 0.25 && s <= 1.25 && dmax(base_w, base_h) * self.scale <= 256.0
+  let decode_size = if judged && stand_in == "" {
+    Some((fw, fh))
+  } else if lock_vector_layout_px {
+    Some((base_w, base_h))
+  } else {
+    None
+  }
   match c.image_in {
     // (the picture and its matte as one, cut once at the node's edge, as Ctx::picture's matte is)
     // (filling its rect, or covering it where it says so: View::image_covers, View::image_covers_at)
@@ -3804,8 +3818,8 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
     // (filling its rect, or covering it where it says so: View::image_covers, View::image_covers_at)
     Some(((ix, iy, iw, ih), matte)) => {
       if c.tint != 0L {
-        // Template tint uses pad.z = -1.0 (incompatible with single-pass matte pad.z = 1.0), so emit matte background
-        // first and draw the tinted image over it.
+        // Template tint uses pad.z = -1.0 (incompatible with single-pass matte pad.z = 1.0), so emit the rounded
+        // matte background first, clip to the outer frame's rounded rect, and draw the untrimmed inner tinted image.
         if (matte & 0xFFL) != 0L && w > 0.0 && h > 0.0 {
           let before_bg = self.ninst
           self.emit_rect(x, y, w, h, c.radius * s, matte, 0.0, 0L, a)
@@ -3814,12 +3828,16 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
             _ => ()
           }
         }
-        let before = self.ninst
-        self.draw_image(shown, x + ix * s, y + iy * s, iw * s, ih * s, fit, c.radius * s, a, fade=false, max_px=most, decode_size=decode_size, tint=c.tint)
-        match c.corners {
-          Some((tl, tr, br, bl)) if self.ninst > before => self.corners_last_each(tl * s, tr * s, br * s, bl * s)
-          _ => ()
+        let frame_r = match c.corners {
+          Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
+          Option::None => {
+            let r = c.radius * s
+            (r, r, r, r)
+          }
         }
+        push_clip_r(x, y, x + w, y + h, frame_r, (0.0, 0.0, 0.0, 0.0))
+        self.draw_image(shown, x + ix * s, y + iy * s, iw * s, ih * s, fit, 0.0, a, fade=false, max_px=most, decode_size=decode_size, tint=c.tint)
+        pop_clip()
       } else {
         let before = self.ninst
         self.draw_image(shown, x + ix * s, y + iy * s, iw * s, ih * s, fit, c.radius * s, a, fade=false, max_px=most, ground=matte, matte=true, frame=Some((x, y, w, h)), decode_size=decode_size)

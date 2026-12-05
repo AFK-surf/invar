@@ -1778,6 +1778,9 @@ let image_data : mbt_compat::OrderedMap[String, Bytes] = mbt_compat::ordered_map
 // origin: image.pion:134:1:89:115
 let image_vector_drawers : mbt_compat::OrderedMap[String, (Bytes, Int) -> Option[(Int, Int, FixedArray[Byte])]] = mbt_compat::ordered_map_new()
 
+// Cached `looks_like_svg(data)` membership for keys in `image_data`, updated on `add_image`/`add_vector_image`/`forget_image`.
+let image_svg_keys : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_new()
+
 // origin: image.pion:138:1:29:29
 let image_budget : Double = 192.0 * 1024.0 * 1024.0
 

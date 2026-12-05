@@ -2716,7 +2716,9 @@ runCheck()
         const tag = hc.ok ? 'PASS' : 'FAIL';
         const detail = hc.error
           ? ` error=${hc.error}`
-          : ` top=${JSON.stringify(hc.top)} bot=${JSON.stringify(hc.bot)}${hc.mainTop ? ` mainTop=${JSON.stringify(hc.mainTop)} mainBot=${JSON.stringify(hc.mainBot)}` : ''}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`;
+          : hc.pxLeft
+            ? ` pxLeft=${JSON.stringify(hc.pxLeft)} pxRight=${JSON.stringify(hc.pxRight)} pxMul=${JSON.stringify(hc.pxMul)}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`
+            : ` top=${JSON.stringify(hc.top)} bot=${JSON.stringify(hc.bot)}${hc.mainTop ? ` mainTop=${JSON.stringify(hc.mainTop)} mainBot=${JSON.stringify(hc.mainBot)}` : ''}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`;
         console.log(`  [${tag}] ${hc.name}${detail}`);
       }
       if (report.error) console.error(`  ERROR: ${report.error}`);

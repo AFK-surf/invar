@@ -253,6 +253,7 @@ pub fn images_reset() -> Unit {
   image_by_id.clear()
   image_bytes.v = 0.0
   image_data.clear()
+  image_svg_keys.clear()
   snapshot_clear_all()
   perspective_clear_all()
   shader_clear_all()
@@ -982,6 +983,7 @@ pub fn Tester::set_fps(self : Tester, rate : Double) -> Unit {
 
 pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit {
   image_data.clear()
+  image_svg_keys.clear()
   ui_causal_ring_reset()
   press_rules.v = PressRules::{ finger: 44.0, mouse: 36.0, large_from: Option::None }
   if !keep_glyph_atlas {

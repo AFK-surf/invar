@@ -1971,7 +1971,7 @@ static int run_warp_smoke(void) {
     ok &= v15_ok;
   }
 
-  // V20-Kind4-Template-Tint: verify kind == 4 pad.z < -0.5 template alpha-mask tint on black premul texture
+  // V21-Kind4-Template-Tint: verify kind == 4 pad.z < -0.5 template alpha-mask tint on black premul texture
   // and pad.z == 0.0 multiply tint on white texture.
   {
     int mask_id = 410;
@@ -2015,19 +2015,19 @@ static int run_warp_smoke(void) {
     int t_left = ((26 * 2) * 320 + (18 * 2)) * 4;
     int t_right = ((26 * 2) * 320 + (34 * 2)) * 4;
     int m_mid = ((26 * 2) * 320 + (76 * 2)) * 4;
-    int v20_ok = l_ok && rb_ok &&
+    int v21_ok = l_ok && rb_ok &&
       abs((int)px[t_left + 0] - 240) <= 4 && abs((int)px[t_left + 1] - 48) <= 4 && abs((int)px[t_left + 2] - 32) <= 4 &&
       abs((int)px[t_right + 0] - 120) <= 4 && abs((int)px[t_right + 1] - 24) <= 4 && abs((int)px[t_right + 2] - 16) <= 4 &&
       abs((int)px[m_mid + 0] - 16) <= 4 && abs((int)px[m_mid + 1] - 100) <= 4 && abs((int)px[m_mid + 2] - 48) <= 4;
-    printf("  [%s] V20-Kind4-Template-Tint: left=(%u,%u,%u) right=(%u,%u,%u) mul=(%u,%u,%u)\n",
-           v20_ok ? "PASS" : "FAIL",
+    printf("  [%s] V21-Kind4-Template-Tint: left=(%u,%u,%u) right=(%u,%u,%u) mul=(%u,%u,%u)\n",
+           v21_ok ? "PASS" : "FAIL",
            px ? px[t_left + 0] : 0u, px ? px[t_left + 1] : 0u, px ? px[t_left + 2] : 0u,
            px ? px[t_right + 0] : 0u, px ? px[t_right + 1] : 0u, px ? px[t_right + 2] : 0u,
            px ? px[m_mid + 0] : 0u, px ? px[m_mid + 1] : 0u, px ? px[m_mid + 2] : 0u);
     free(px);
     mb_host_layer_destroy(mask_id);
     mb_host_layer_destroy(white_id);
-    ok &= v20_ok;
+    ok &= v21_ok;
   }
   return ok;
 }

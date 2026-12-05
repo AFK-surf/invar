@@ -163,6 +163,13 @@ pub fn add_image(key : String, data : Bytes) -> Unit {
   // a GIF that moves: its frames each a picture (gif.pion)
   if !add_gif(key, data) {
     image_data.set(key, data)
+    if looks_like_svg(data) {
+      image_svg_keys.add(key)
+    } else {
+      image_svg_keys.remove(key)
+    }
+  } else {
+    image_svg_keys.remove(key)
   }
   image_bytes_here(key)
   if changed {
@@ -234,6 +241,11 @@ pub fn add_vector_image(key : String, data : Bytes, draw : (Bytes, Int) -> Optio
   // (a GIF handed over as it before: its frames let go of, gif.pion)
   moving_forget(key)
   image_data.set(key, data)
+  if looks_like_svg(data) {
+    image_svg_keys.add(key)
+  } else {
+    image_svg_keys.remove(key)
+  }
   image_vector_drawers.set(key, draw)
   image_bytes_here(key)
   if changed {
@@ -562,22 +574,17 @@ fn bucket(px : Double) -> Int {
 
 ///|
 /// Whether `src` is an in-memory SVG/SVGZ vector picture that this runtime rasterizes directly via a per-key drawer
-/// (`add_vector_image`) or the registered global vector renderer (`set_vector_pictures*`).
+/// (`add_vector_image`) or the registered global vector renderer (`set_vector_pictures*`). O(1) lookup via `image_svg_keys`.
 fn is_vector_image(src : String) -> Bool {
-  match image_data.get(src) {
-    Some(d) => {
-      if !looks_like_svg(d) {
-        return false
-      }
-      if image_vector_drawers.contains(src) {
-        return true
-      }
-      match vector_pictures.v {
-        .VecNone => false
-        _ => true
-      }
-    }
-    Option::None => false
+  if !image_svg_keys.contains(src) {
+    return false
+  }
+  if image_vector_drawers.contains(src) {
+    return true
+  }
+  match vector_pictures.v {
+    .VecNone => false
+    _ => true
   }
 }
 
@@ -1352,23 +1359,16 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
     self.inst[base + 22] = 1.0
     self.inst[base + 23] = fade
   } else {
-    // Snap exact 1:1 physical-pixel vector textures onto device-pixel boundaries so crisp horizontal/vertical strokes
-    // hit texel centers without half-pixel bilinear blur (skipped during smooth scale animations where w*scale != e.w).
-    let (dx, dy) = if is_vector_image(src) && self.scale > 0.0 && u0 == 0.0 && v0 == 0.0 && du == 1.0 && dv == 1.0 && (w * self.scale - e.w).abs() < 0.05 && (h * self.scale - e.h).abs() < 0.05 {
-      ((x * self.scale + 0.5).floor() / self.scale, (y * self.scale + 0.5).floor() / self.scale)
-    } else {
-      (x, y)
-    }
     if tint != 0L {
       let eff_tint = match ink_now.v {
         Some(ink) => pixels::tinted(tint, Some(ink))
         Option::None => tint
       }
-      self.push_inst(dx, dy, w, h, radius, 4.0, 0.0, 0.0, eff_tint, alpha * fade, u0, v0, du, dv)
+      self.push_inst(x, y, w, h, radius, 4.0, 0.0, 0.0, eff_tint, alpha * fade, u0, v0, du, dv)
       // pad.z = -1.0 activates template alpha-mask tinting across all 4 GPU backends.
       self.inst[(self.ninst - 1) * inst_size + 22] = -1.0
     } else {
-      self.push_inst(dx, dy, w, h, radius, 4.0, 0.0, 0.0, 0xFFFFFFFFL, alpha * fade, u0, v0, du, dv)
+      self.push_inst(x, y, w, h, radius, 4.0, 0.0, 0.0, 0xFFFFFFFFL, alpha * fade, u0, v0, du, dv)
     }
   }
   self.inst[(self.ninst - 1) * inst_size + 20] = e.id.to_double()
@@ -1632,6 +1632,7 @@ pub fn forget_image(key : String) -> Unit {
   pixels_forget(key)
   vector_parsed_remove(key)
   image_data.remove(key)
+  image_svg_keys.remove(key)
   image_vector_drawers.remove(key)
   match image_cache.get(key) {
     Some(list) => {

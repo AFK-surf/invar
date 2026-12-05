@@ -138,6 +138,14 @@ test "image_tint: View::image_in matte + View::tint emits matte rect plus templa
   let inst = t.ctx().inst
   let bi = k4[0] * inst_size
   debug_assert(it_near(inst[bi + 22], -1.0), "matte+tint image must use template pad.z == -1.0")
+  debug_assert(it_near(inst[bi + 4], 0.0), "matte+tint inner image must keep radius == 0.0 (frame clips it instead)")
+  debug_assert(
+    it_near(inst[bi + 16], 0.0) && it_near(inst[bi + 17], 0.0) &&
+    it_near(inst[bi + 18], 40.0) && it_near(inst[bi + 19], 40.0) &&
+    it_near(inst[bi + 24], 8.0) && it_near(inst[bi + 25], 8.0) &&
+    it_near(inst[bi + 26], 8.0) && it_near(inst[bi + 27], 8.0),
+    "matte+tint inner image must be clipped to outer 40x40 frame with corner radius 8",
+  )
   debug_assert(it_near(inst[bi + 8], 200.0 / 255.0) && it_near(inst[bi + 9], 100.0 / 255.0), "matte+tint image must carry tint RGB")
   // Matte background rect (kind 0) must be emitted before the image with matte RGB.
   let mut saw_matte_rect = false
@@ -216,12 +224,64 @@ test "image_vector_px: small SVGs cache distinct exact physical pixels, snap 1:1
   debug_assert(saw_48, "16pt@3x SVG must rasterize at exact 48px (not reuse 72px)")
   debug_assert(saw_512, "110pt@3x (330px > 256) large SVG must stay on power-of-two 512px bucket")
 
-  // Verify 1:1 physical-pixel grid snapping on the 24pt@3x icon placed at x = 10.5pt (31.5px -> 32.0px).
+  // Verify exact layout coordinate preservation (no unconditional device-pixel snapping jitter during motion)
+  // and O(1) image_svg_keys cache cleanup on forget_image.
   let k4 = it_find_kind4(t)
   debug_assert(k4.length() == 3, "expected 3 kind-4 SVG instances, got \{k4.length()}")
   let x_24 = t.ctx().inst[k4[0] * inst_size]
-  let px_x = x_24 * 3.0
-  debug_assert((px_x - px_x.round()).abs() < 1.0e-6, "1:1 vector icon x must snap to whole device pixel, got x=\{x_24} (px=\{px_x})")
+  debug_assert(it_near(x_24, 10.5), "vector icon x must preserve continuous layout coordinate 10.5pt, got \{x_24}")
+  debug_assert(image_svg_keys.contains("mem:shared-svg"), "image_svg_keys must cache SVG membership")
+  forget_image("mem:shared-svg")
+  debug_assert(!image_svg_keys.contains("mem:shared-svg"), "forget_image must clear image_svg_keys entry")
+
+  set_vector_pictures(fn(_, _) { Option::None })
+  host_image_bytes_bars.remove("image_tint_test")
+  t.dispose()
+}
+
+test "image_vector_px: View::scale animation (1.0 -> 0.8 -> 1.0 over 40 frames) reuses resting SVG rasterization without re-rasterizing" {
+  host_image_bytes_known([("image_tint_test", 2 * 1024 * 1024)])
+  let sc = signals::signal(1.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b.width(.Is(Some(24.0)))
+          .height(.Is(Some(24.0)))
+          .scale(.By(fn() { sc.get() }))
+          .image(.Is(Some(("mem:scale-anim-svg", "", 256))))
+          .tint(.Is(rgba(255, 255, 255, 255)))
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=3.0,
+    loc="image_tint_test:4",
+  )
+  let raster_pxs : Array[Int] = []
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      raster_pxs.push(px)
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:scale-anim-svg", it_make_svg_bytes("scale-anim"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  // Step View::scale smoothly from 1.0 -> 0.8 -> 1.0 across 40 frames (press/spring animation).
+  for step in 1..<21 {
+    sc.set(1.0 - 0.2 * (step.to_double() / 20.0))
+    t.frame(ms=16.0)
+  }
+  for step in 1..<21 {
+    sc.set(0.8 + 0.2 * (step.to_double() / 20.0))
+    t.frame(ms=16.0)
+  }
+  debug_assert(
+    raster_pxs.length() == 1 && raster_pxs[0] == 72,
+    "40-frame press-scale animation must rasterize SVG once at resting 72px, got count=\{raster_pxs.length()}",
+  )
 
   set_vector_pictures(fn(_, _) { Option::None })
   host_image_bytes_bars.remove("image_tint_test")
