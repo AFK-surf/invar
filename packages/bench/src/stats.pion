@@ -31,6 +31,88 @@ pub fn counter_f(key : String, v : Double, digits~ : Int = 4) -> BenchCounter {
   BenchCounter::{ key, val_json: fmt_double(v, digits) }
 }
 
+/// Per-iteration hardware counter sampler shared by every CPU benchmark loop:
+/// `begin()` right before the timed region, `end()` right after it, then
+/// `with_counters(...)` appends `p50_hw_instructions` / `p50_hw_cycles` only when
+/// real positive deltas were measured (never a fake 0 when counters are unavailable).
+pub struct HwSampler {
+  ok : Bool
+  inst : Array[Int64]
+  cyc : Array[Int64]
+  mut i0 : Int64
+  mut c0 : Int64
+}
+
+pub fn hw_sampler() -> HwSampler {
+  HwSampler::{ ok: hw_counters_ok(), inst: [], cyc: [], i0: -1L, c0: -1L }
+}
+
+pub fn HwSampler::begin(self : HwSampler) -> Unit {
+  if self.ok {
+    let (i, c) = hw_read()
+    self.i0 = i
+    self.c0 = c
+  }
+}
+
+pub fn HwSampler::end(self : HwSampler) -> Unit {
+  if self.ok && self.i0 >= 0L && self.c0 >= 0L {
+    let (i1, c1) = hw_read()
+    if i1 > self.i0 && c1 > self.c0 {
+      self.inst.push(i1 - self.i0)
+      self.cyc.push(c1 - self.c0)
+    }
+  }
+  self.i0 = -1L
+  self.c0 = -1L
+}
+
+pub fn HwSampler::with_counters(self : HwSampler, counters : Array[BenchCounter]) -> Array[BenchCounter] {
+  for c in hw_counters(self.inst, self.cyc) {
+    counters.push(c)
+  }
+  counters
+}
+
+/// P50 of a set of strictly positive Int64 samples, or -1L when there are none.
+pub fn p50_positive_i64(samples : Array[Int64]) -> Int64 {
+  let ds : Array[Double] = []
+  for v in samples {
+    if v > 0L {
+      ds.push(v.to_double())
+    }
+  }
+  if ds.length() == 0 {
+    return -1L
+  }
+  sort_doubles(ds)
+  let p = percentile_sorted(ds, 50.0).round().to_int64()
+  if p > 0L { p } else { -1L }
+}
+
+/// `p50_hw_instructions` / `p50_hw_cycles` counters from per-iteration deltas;
+/// empty when no positive samples exist, so unavailable counters are simply absent.
+pub fn hw_counters(inst : Array[Int64], cyc : Array[Int64]) -> Array[BenchCounter] {
+  let out : Array[BenchCounter] = []
+  let pi = p50_positive_i64(inst)
+  let pc = p50_positive_i64(cyc)
+  if pi > 0L && pc > 0L {
+    out.push(counter_i64("p50_hw_instructions", pi))
+    out.push(counter_i64("p50_hw_cycles", pc))
+  }
+  out
+}
+
+/// Value of a counter by key, if present.
+pub fn counter_value(r : BenchResult, key : String) -> Option[String] {
+  for c in r.counters {
+    if c.key == key {
+      return Some(c.val_json)
+    }
+  }
+  None
+}
+
 pub fn sort_doubles(a : Array[Double]) -> Unit {
   let n = a.length()
   if n <= 1 {
@@ -268,8 +350,21 @@ pub fn format_cpu_table(results : Array[BenchResult], rss_kb : Int64) -> String 
   sb.write_string(pad_left("P99(ms)", 11))
   sb.write_string(pad_left("Mean(ms)", 11))
   sb.write_string(pad_left("Ops/s", 12))
+  let mut show_inst = false
+  for r in results {
+    if counter_value(r, "p50_hw_instructions").is_some() {
+      show_inst = true
+    }
+  }
+  if show_inst {
+    sb.write_string(pad_left("P50(inst)", 15))
+  }
   sb.write_string("  Checksum\n")
-  sb.write_string("--------------------------------------------------------------------------------------------------------\n")
+  sb.write_string("--------------------------------------------------------------------------------------------------------")
+  if show_inst {
+    sb.write_string("---------------")
+  }
+  sb.write_string("\n")
   for r in results {
     sb.write_string(pad_right(r.name, 30))
     sb.write_string(pad_left(r.iters.to_string(), 7))
@@ -278,6 +373,13 @@ pub fn format_cpu_table(results : Array[BenchResult], rss_kb : Int64) -> String 
     sb.write_string(pad_left(fmt_double(r.p99_ms, 3), 11))
     sb.write_string(pad_left(fmt_double(r.mean_ms, 3), 11))
     sb.write_string(pad_left(fmt_double(r.ops_per_sec, 1), 12))
+    if show_inst {
+      let inst = match counter_value(r, "p50_hw_instructions") {
+        Some(v) => v
+        None => "-"
+      }
+      sb.write_string(pad_left(inst, 15))
+    }
     sb.write_string("  ")
     sb.write_string(r.checksum.to_string())
     sb.write_string("\n")

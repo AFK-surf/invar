@@ -92,8 +92,10 @@ pub fn bench_signals_fanout_10k(warmup~ : Int = 5, iters~ : Int = 40) -> FanoutM
   let total_samples : Array[Double] = []
   let mut checksum : Int64 = 1469598103934665603L
 
+  let hw = hw_sampler()
   for i in 0..<iters {
     let idx = i % 100
+    hw.begin()
     let t0 = now_ms()
     roots[idx].set(step + i * 17)
     let t1 = now_ms()
@@ -103,6 +105,7 @@ pub fn bench_signals_fanout_10k(warmup~ : Int = 5, iters~ : Int = 40) -> FanoutM
       }
     })
     let t2 = now_ms()
+    hw.end()
     single_samples.push(t1 - t0)
     batch_samples.push(t2 - t1)
     total_samples.push(t2 - t0)
@@ -122,7 +125,7 @@ pub fn bench_signals_fanout_10k(warmup~ : Int = 5, iters~ : Int = 40) -> FanoutM
     counter_int("leaves", 10000),
   ]
   FanoutMetrics::{
-    result: summarize_samples("signals_fanout_10k", total_samples, checksum, counters),
+    result: summarize_samples("signals_fanout_10k", total_samples, checksum, hw.with_counters(counters)),
     single_evals,
     batch_evals,
   }
@@ -178,10 +181,13 @@ pub fn bench_signals_diamond_200(warmup~ : Int = 10, iters~ : Int = 100) -> Diam
 
   let samples : Array[Double] = []
   let mut checksum : Int64 = 1469598103934665603L
+  let hw = hw_sampler()
   for i in 0..<iters {
+    hw.begin()
     let t0 = now_ms()
     root.set(1000 + i)
     let t1 = now_ms()
+    hw.end()
     samples.push(t1 - t0)
     checksum = mix_hash(checksum, last_val.v.to_int64())
   }
@@ -193,7 +199,7 @@ pub fn bench_signals_diamond_200(warmup~ : Int = 10, iters~ : Int = 100) -> Diam
     counter_int("evals_per_write", evals_per_write),
   ]
   DiamondMetrics::{
-    result: summarize_samples("signals_diamond_200", samples, checksum, counters),
+    result: summarize_samples("signals_diamond_200", samples, checksum, hw.with_counters(counters)),
     evals_per_write,
   }
 }
@@ -237,10 +243,13 @@ pub fn bench_tree_mount(name : String, rows : Int, warmup~ : Int = 2, iters~ : I
   let samples : Array[Double] = []
   let mut checksum : Int64 = 1469598103934665603L
   let mut drawn_n = 0
+  let hw = hw_sampler()
   for _ in 0..<iters {
+    hw.begin()
     let t0 = now_ms()
     let (h, n) = run_once()
     let t1 = now_ms()
+    hw.end()
     samples.push(t1 - t0)
     checksum = mix_hash(checksum, h)
     drawn_n = n
@@ -250,7 +259,7 @@ pub fn bench_tree_mount(name : String, rows : Int, warmup~ : Int = 2, iters~ : I
     counter_int("rows", rows),
     counter_int("drawn_nodes", drawn_n),
   ]
-  summarize_samples(name, samples, checksum, counters)
+  summarize_samples(name, samples, checksum, hw.with_counters(counters))
 }
 
 // ── 4. tree_update_10pct_1k ────────────────────────────────────────────
@@ -272,9 +281,9 @@ pub fn bench_tree_update_10pct_1k(warmup~ : Int = 3, iters~ : Int = 25) -> Bench
         let co = colors[i]
         let _ = root.box(fn(v : view::View) {
           let _ = v
-            .height(view::Live::Is(Some(24.0)))
-            .ground(view::Live::By(fn() { co.get() }))
-            .words(view::Live::By(fn() { tx.get() }))
+          .height(view::Live::Is(Some(24.0)))
+          .ground(view::Live::By(fn() { co.get() }))
+          .words(view::Live::By(fn() { tx.get() }))
         })
       }
     },
@@ -308,10 +317,13 @@ pub fn bench_tree_update_10pct_1k(warmup~ : Int = 3, iters~ : Int = 25) -> Bench
   let mut last_inst = 0
   let mut checksum : Int64 = 1469598103934665603L
 
+  let hw = hw_sampler()
   for _ in 0..<iters {
+    hw.begin()
     let t0 = now_ms()
     do_step(tick)
     let t1 = now_ms()
+    hw.end()
     let perf = ui::view_scene_last().perf
     samples.push(t1 - t0)
     layout_s.push(perf.layout_ms)
@@ -332,7 +344,7 @@ pub fn bench_tree_update_10pct_1k(warmup~ : Int = 3, iters~ : Int = 25) -> Bench
     counter_int("dirty_rects", last_dirty),
     counter_int("instances", last_inst),
   ]
-  summarize_samples("tree_update_10pct_1k", samples, checksum, counters)
+  summarize_samples("tree_update_10pct_1k", samples, checksum, hw.with_counters(counters))
 }
 
 // ── 5. tree_swap_rows_1k ───────────────────────────────────────────────
@@ -386,10 +398,13 @@ pub fn bench_tree_swap_rows_1k(warmup~ : Int = 5, iters~ : Int = 40) -> SwapMetr
 
   let samples : Array[Double] = []
   let mut checksum : Int64 = 1469598103934665603L
+  let hw = hw_sampler()
   for _ in 0..<iters {
+    hw.begin()
     let t0 = now_ms()
     let h = do_swap()
     let t1 = now_ms()
+    hw.end()
     samples.push(t1 - t0)
     checksum = mix_hash(checksum, h)
   }
@@ -404,7 +419,7 @@ pub fn bench_tree_swap_rows_1k(warmup~ : Int = 5, iters~ : Int = 40) -> SwapMetr
     counter_int("recreated_on_swap", final_created - initial_created),
   ]
   SwapMetrics::{
-    result: summarize_samples("tree_swap_rows_1k", samples, checksum, counters),
+    result: summarize_samples("tree_swap_rows_1k", samples, checksum, hw.with_counters(counters)),
     initial_created,
     final_created,
   }
@@ -464,7 +479,9 @@ pub fn bench_flex_deep_20x2k_resize(warmup~ : Int = 5, iters~ : Int = 40) -> Ben
   let total_samples : Array[Double] = []
   let mut checksum : Int64 = 1469598103934665603L
 
+  let hw = hw_sampler()
   for i in 0..<iters {
+    hw.begin()
     let t0 = now_ms()
     deep_leaf.style.set_height(flex::Dim::Pt(18.0 + (i % 13).to_double()))
     flex::compute(root)
@@ -473,6 +490,7 @@ pub fn bench_flex_deep_20x2k_resize(warmup~ : Int = 5, iters~ : Int = 40) -> Ben
     root.style.set_width(flex::Dim::Pt(rw))
     flex::compute(root)
     let t2 = now_ms()
+    hw.end()
 
     leaf_samples.push(t1 - t0)
     resize_samples.push(t2 - t1)
@@ -488,7 +506,7 @@ pub fn bench_flex_deep_20x2k_resize(warmup~ : Int = 5, iters~ : Int = 40) -> Ben
     counter_f("leaf_mutate_p50_ms", percentile_sorted(leaf_samples, 50.0)),
     counter_f("root_resize_p50_ms", percentile_sorted(resize_samples, 50.0)),
   ]
-  summarize_samples("flex_deep_20x2k_resize", total_samples, checksum, counters)
+  summarize_samples("flex_deep_20x2k_resize", total_samples, checksum, hw.with_counters(counters))
 }
 
 // ── 7. scene_encode_2k_and_damage_1 ────────────────────────────────────
@@ -543,14 +561,17 @@ pub fn bench_scene_encode_2k_and_damage_1(warmup~ : Int = 3, iters~ : Int = 25) 
   let mut last_area_pct = 0.0
   let mut checksum : Int64 = 1469598103934665603L
 
+  let hw = hw_sampler()
   for i in 0..<iters {
     btn_color.set(if i % 2 == 0 { 0x10B981FFL } else { 0xF59E0BFFL })
+    hw.begin()
     let t0 = now_ms()
     bench_tester.frame(ms=16.0)
     let sc = bench_tester.scene()
     let t1 = now_ms()
     let rects = dmg.next(sc.inst, sc.ninst, 1280.0, 800.0, 2.0, 0.08, 0.09, 0.11)
     let t2 = now_ms()
+    hw.end()
 
     encode_s.push(t1 - t0)
     damage_s.push(t2 - t1)
@@ -582,7 +603,7 @@ pub fn bench_scene_encode_2k_and_damage_1(warmup~ : Int = 3, iters~ : Int = 25) 
     counter_f("damage_p50_ms", percentile_sorted(damage_s, 50.0)),
   ]
   DamageMetrics::{
-    result: summarize_samples("scene_encode_2k_and_damage_1", total_s, checksum, counters),
+    result: summarize_samples("scene_encode_2k_and_damage_1", total_s, checksum, hw.with_counters(counters)),
     instances: last_inst,
     dirty_rects: last_dirty,
     dirty_area_pct: last_area_pct,
@@ -593,8 +614,8 @@ pub fn bench_scene_encode_2k_and_damage_1(warmup~ : Int = 3, iters~ : Int = 25) 
 
 pub fn bench_text_unicode_wrap_cjk(warmup~ : Int = 5, iters~ : Int = 40) -> BenchResult {
   let chunk =
-    "Invar 渲染引擎支持中文、English、日本語（ひらがな・カタカナ・漢字）与标点符号，例如：「高速レイアウト」和\xE2\x80\x9CLiquid Glass\xE2\x80\x9D！\n" +
-    "Emoji ZWJ: \xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7 \xF0\x9F\x87\xA8\xF0\x9F\x87\xB3 \xF0\x9F\x87\xAF\xF0\x9F\x87\xB5 | Bidi: hello \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D 2026 (test).\n"
+  "Invar 渲染引擎支持中文、English、日本語（ひらがな・カタカナ・漢字）与标点符号，例如：「高速レイアウト」和\xE2\x80\x9CLiquid Glass\xE2\x80\x9D！\n" +
+  "Emoji ZWJ: \xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7 \xF0\x9F\x87\xA8\xF0\x9F\x87\xB3 \xF0\x9F\x87\xAF\xF0\x9F\x87\xB5 | Bidi: hello \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D 2026 (test).\n"
   let sb = StringBuilder::new()
   // ~10 KB mixed Unicode corpus
   for _ in 0..<45 {
@@ -624,10 +645,13 @@ pub fn bench_text_unicode_wrap_cjk(warmup~ : Int = 5, iters~ : Int = 40) -> Benc
   let mut g_cnt = 0
   let mut b_cnt = 0
   let mut w_cnt = 0
+  let hw = hw_sampler()
   for _ in 0..<iters {
+    hw.begin()
     let t0 = now_ms()
     let (h, gc, bc, wc) = run_once()
     let t1 = now_ms()
+    hw.end()
     samples.push(t1 - t0)
     checksum = mix_hash(checksum, h)
     g_cnt = gc
@@ -648,7 +672,7 @@ pub fn bench_text_unicode_wrap_cjk(warmup~ : Int = 5, iters~ : Int = 40) -> Benc
     counter_int("width_runs", w_cnt),
     counter_f("mb_per_sec", mb_per_sec, digits=2),
   ]
-  summarize_samples("text_unicode_wrap_cjk", samples, checksum, counters)
+  summarize_samples("text_unicode_wrap_cjk", samples, checksum, hw.with_counters(counters))
 }
 
 // ── 9a. skia_aa_100x ───────────────────────────────────────────────────
@@ -696,10 +720,13 @@ pub fn bench_skia_aa_100x(warmup~ : Int = 2, iters~ : Int = 10) -> BenchResult {
 
   let samples : Array[Double] = []
   let mut checksum : Int64 = 1469598103934665603L
+  let hw = hw_sampler()
   for _ in 0..<iters {
+    hw.begin()
     let t0 = now_ms()
     let h = run_once()
     let t1 = now_ms()
+    hw.end()
     samples.push(t1 - t0)
     checksum = mix_hash(checksum, h)
   }
@@ -709,35 +736,35 @@ pub fn bench_skia_aa_100x(warmup~ : Int = 2, iters~ : Int = 10) -> BenchResult {
     counter_int("height", 400),
     counter_int("draws_per_iter", 200),
   ]
-  summarize_samples("skia_aa_100x", samples, checksum, counters)
+  summarize_samples("skia_aa_100x", samples, checksum, hw.with_counters(counters))
 }
 
 // ── 9b. svg_parse_raster ───────────────────────────────────────────────
 
 pub fn bench_svg_parse_raster(warmup~ : Int = 3, iters~ : Int = 25) -> BenchResult {
   let src =
-    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' width='256' height='256'>" +
-    "<defs>" +
-    "<linearGradient id='bg' x1='0%' y1='0%' x2='100%' y2='100%'>" +
-    "<stop offset='0%' stop-color='#0f172a'/>" +
-    "<stop offset='50%' stop-color='#1e3a8a'/>" +
-    "<stop offset='100%' stop-color='#06b6d4'/>" +
-    "</linearGradient>" +
-    "<radialGradient id='orb' cx='40%' cy='35%' r='60%'>" +
-    "<stop offset='0%' stop-color='#fde047'/>" +
-    "<stop offset='60%' stop-color='#f97316'/>" +
-    "<stop offset='100%' stop-color='#be123c'/>" +
-    "</radialGradient>" +
-    "<clipPath id='cardClip'><rect x='16' y='16' width='224' height='224' rx='28'/></clipPath>" +
-    "</defs>" +
-    "<g clip-path='url(#cardClip)'>" +
-    "<rect width='256' height='256' fill='url(#bg)'/>" +
-    "<circle cx='128' cy='112' r='64' fill='url(#orb)'/>" +
-    "<path d='M 24 196 C 64 136, 112 224, 152 164 C 184 116, 212 180, 232 148 L 232 240 L 24 240 Z' fill='#38bdf8' fill-opacity='0.65'/>" +
-    "<path d='M 36 68 L 96 42 L 156 84 L 220 48 L 204 116 L 128 92 Z' fill='none' stroke='#f8fafc' stroke-width='4' stroke-linejoin='round'/>" +
-    "<rect x='48' y='168' width='160' height='36' rx='18' fill='#ffffff' fill-opacity='0.22' stroke='#ffffff' stroke-opacity='0.5' stroke-width='2'/>" +
-    "</g>" +
-    "</svg>"
+  "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' width='256' height='256'>" +
+  "<defs>" +
+  "<linearGradient id='bg' x1='0%' y1='0%' x2='100%' y2='100%'>" +
+  "<stop offset='0%' stop-color='#0f172a'/>" +
+  "<stop offset='50%' stop-color='#1e3a8a'/>" +
+  "<stop offset='100%' stop-color='#06b6d4'/>" +
+  "</linearGradient>" +
+  "<radialGradient id='orb' cx='40%' cy='35%' r='60%'>" +
+  "<stop offset='0%' stop-color='#fde047'/>" +
+  "<stop offset='60%' stop-color='#f97316'/>" +
+  "<stop offset='100%' stop-color='#be123c'/>" +
+  "</radialGradient>" +
+  "<clipPath id='cardClip'><rect x='16' y='16' width='224' height='224' rx='28'/></clipPath>" +
+  "</defs>" +
+  "<g clip-path='url(#cardClip)'>" +
+  "<rect width='256' height='256' fill='url(#bg)'/>" +
+  "<circle cx='128' cy='112' r='64' fill='url(#orb)'/>" +
+  "<path d='M 24 196 C 64 136, 112 224, 152 164 C 184 116, 212 180, 232 148 L 232 240 L 24 240 Z' fill='#38bdf8' fill-opacity='0.65'/>" +
+  "<path d='M 36 68 L 96 42 L 156 84 L 220 48 L 204 116 L 128 92 Z' fill='none' stroke='#f8fafc' stroke-width='4' stroke-linejoin='round'/>" +
+  "<rect x='48' y='168' width='160' height='36' rx='18' fill='#ffffff' fill-opacity='0.22' stroke='#ffffff' stroke-opacity='0.5' stroke-width='2'/>" +
+  "</g>" +
+  "</svg>"
   let opt = svg::Options::default()
 
   let run_once = fn() -> (Int64, Int, Int) {
@@ -765,10 +792,13 @@ pub fn bench_svg_parse_raster(warmup~ : Int = 3, iters~ : Int = 25) -> BenchResu
   let mut checksum : Int64 = 1469598103934665603L
   let mut pw = 0
   let mut ph = 0
+  let hw = hw_sampler()
   for _ in 0..<iters {
+    hw.begin()
     let t0 = now_ms()
     let (h, w, hh) = run_once()
     let t1 = now_ms()
+    hw.end()
     samples.push(t1 - t0)
     checksum = mix_hash(checksum, h)
     pw = w
@@ -780,7 +810,7 @@ pub fn bench_svg_parse_raster(warmup~ : Int = 3, iters~ : Int = 25) -> BenchResu
     counter_int("height", ph),
     counter_int("svg_bytes", src.length()),
   ]
-  summarize_samples("svg_parse_raster", samples, checksum, counters)
+  summarize_samples("svg_parse_raster", samples, checksum, hw.with_counters(counters))
 }
 
 // ── 10. motion_springs_50x120f ─────────────────────────────────────────
@@ -856,11 +886,14 @@ pub fn bench_motion_springs_50x120f(warmup~ : Int = 10, iters~ : Int = 100) -> M
 
   let samples : Array[Double] = []
   let mut checksum : Int64 = 1469598103934665603L
+  let hw = hw_sampler()
   for i in 0..<iters {
     let target = if i % 2 == 0 { 320.0 + i.to_double() } else { 40.0 + i.to_double() }
+    hw.begin()
     let t0 = now_ms()
     let h = run_once(target)
     let t1 = now_ms()
+    hw.end()
     samples.push(t1 - t0)
     checksum = mix_hash(checksum, h)
   }
@@ -874,7 +907,7 @@ pub fn bench_motion_springs_50x120f(warmup~ : Int = 10, iters~ : Int = 100) -> M
     counter_f("max_60_vs_120_err", max_err, digits=9),
   ]
   MotionMetrics::{
-    result: summarize_samples("motion_springs_50x120f", samples, checksum, counters),
+    result: summarize_samples("motion_springs_50x120f", samples, checksum, hw.with_counters(counters)),
     fps_parity_ok,
     max_endpoint_err: max_err,
   }
