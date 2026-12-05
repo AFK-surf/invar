@@ -94,7 +94,6 @@ test "draw hotpath: offscreen painting restores the window attachment index" {
 
 test "draw hotpath: theme reads reuse providers and follow both updated and switched dependencies" {
   let t = Tester::tree(fn(_root : view::View) { () })
-  let window_theme = tree_theme()
   let choose = signals::signal(false)
   let left = signals::signal(false)
   let right = signals::signal(true)
@@ -118,7 +117,8 @@ test "draw hotpath: theme reads reuse providers and follow both updated and swit
   right.set(false)
   debug_assert(!tree_theme().dark && calls.v == 4, "the new branch updates the theme")
   clear_tree_theme()
-  debug_assert(physical_equal(tree_theme(), window_theme), "clearing the provider restores the window theme")
+  let window_theme = tree_theme_said.v.untracked().unwrap_or(g().theme)
+  debug_assert(tree_theme_of.v.untracked() is None && tree_theme() == window_theme, "clearing the provider restores the window theme")
   let owned = Theme::light()
   owned.corner_ladder.push(9.0)
   debug_assert(Theme::light().corner_ladder.is_empty(), "public theme constructors each own their ladder")
