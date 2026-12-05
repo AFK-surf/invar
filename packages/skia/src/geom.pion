@@ -7,7 +7,7 @@ import "collections"
 /// A point (a value: every operation makes a new one).
 
 #derive(Eq)
-pub struct Point {
+pub val struct Point {
   pub x : Float
   pub y : Float
 }
@@ -578,7 +578,7 @@ pub fn NonZeroRect::to_int_rect(self : NonZeroRect) -> IntRect {
 /// A size of whole pixels, neither side 0.
 
 #derive(Eq)
-pub struct IntSize {
+pub val struct IntSize {
   pub width : Int
   pub height : Int
 }
@@ -640,7 +640,7 @@ fn size_scale(s1 : IntSize, s2 : IntSize, expand : Bool) -> IntSize {
 /// A size of finite sides above 0.
 
 #derive(Eq)
-pub struct Size {
+pub val struct Size {
   pub width : Float
   pub height : Float
 }

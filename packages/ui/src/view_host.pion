@@ -2555,7 +2555,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (what a column scrolls by its offset alone, drawn whole as one (`offsets`): drawn again by its header alone where
     // nothing of it changed since, all it holds passed over; else begun, in a clip open from here, its open clip closed
     // with it)
-    if grouping.v == Some(c.id) {
+    if grouping.v is Some(gid) && gid == cid {
       grouping.v = None
       let (ox, oy) = tree.scroll_off_of(c.id, self.clock).unwrap_or((0.0, 0.0))
       match self.list_kept_for(tree, c, x, y, a, ux, uy, s) {

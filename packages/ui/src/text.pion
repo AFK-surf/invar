@@ -2677,23 +2677,20 @@ fn ahead_origin_same(a : Double, b : Double, sc : Double) -> Bool {
   d == d.round()
 }
 
+///|
 fn laid_ahead_enabled() -> Bool {
   hostapi::glyphs_ahead_able() && !(paint_phase.v == 1 && paint_ahead_able())
 }
 
-fn laid_ahead_enqueue(k : Int, pen_x : Double, ox : Double, sc : Double, z : Double) -> Bool {
-  if glyphs_laid.length() >= glyphs_ahead_most {
-    return false
+///|
+fn laid_ahead_enqueue(k : Int, pen_x : Double, ox : Double, sc : Double, z : Double) -> Unit {
+  let pk = glyph_sub_at(k, ox + pen_x, sc, z)
+  if !text_cache.glyphs.contains(pk) {
+    glyphs_laid.push(pk)
   }
-  if k >= 0 {
-    let pk = glyph_sub_at(k, ox + pen_x, sc, z)
-    if !text_cache.glyphs.contains(pk) {
-      glyphs_laid.push(pk)
-    }
-  }
-  true
 }
 
+///|
 fn laid_ahead_finish() -> Unit {
   if glyphs_laid.length() >= glyphs_ahead_batch {
     glyphs_laid_flush()
@@ -2715,9 +2712,13 @@ fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
   let ox = measuring_origin_x.v
   let mut complete = true
   for c in 0..<keys.length() {
-    if !laid_ahead_enqueue(keys[c], x(c), ox, sc, z) {
+    if glyphs_laid.length() >= glyphs_ahead_most {
       complete = false
       break
+    }
+    let k = keys[c]
+    if k >= 0 {
+      laid_ahead_enqueue(k, x(c), ox, sc, z)
     }
   }
   laid_ahead_finish()
@@ -2735,9 +2736,13 @@ fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
   let ox = measuring_origin_x.v
   let mut complete = true
   for c in 0..<keys.length() {
-    if !laid_ahead_enqueue(keys[c], tl.pen_x(c), ox, sc, z) {
+    if glyphs_laid.length() >= glyphs_ahead_most {
       complete = false
       break
+    }
+    let k = keys[c]
+    if k >= 0 {
+      laid_ahead_enqueue(k, tl.pen_x(c), ox, sc, z)
     }
   }
   laid_ahead_finish()

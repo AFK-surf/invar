@@ -11,7 +11,7 @@ pub enum OverlayDismissReason {
 }
 
 /// One layer entry in `OverlayStackCore`.
-pub struct OverlayLayer {
+pub val struct OverlayLayer {
   pub id : Int
   pub close_on_escape : Bool
   pub close_on_outside : Bool

@@ -273,10 +273,20 @@ test "perf92: empty glyph sentinels stay unmutated and inst_owners columns stay 
       empty_shape_doubles.is_empty() &&
       empty_words_set.is_empty() &&
       empty_view_segs.is_empty() &&
+      empty_seg_pack.packed is Option::None &&
+      empty_seg_pack.flat is Option::None &&
+      !empty_seg_pack.seen &&
       empty_cell_xs.is_empty() &&
       empty_view_marks.is_empty() &&
-      empty_shape_marks.is_empty(),
-      "shared empty sentinels must remain empty",
+      empty_shape_marks.is_empty() &&
+      empty_text_spans.is_empty() &&
+      empty_f64_fixed.length() == 0 &&
+      empty_bool_fixed.length() == 0 &&
+      empty_ride_spots.is_empty() &&
+      empty_ride_kept.is_empty() &&
+      empty_ride_ints.is_empty() &&
+      empty_ride_doubles.is_empty(),
+      "all 16 ui shared empty sentinels must remain empty",
     )
     let n_own = inst_owners.owner.length()
     u92_check(

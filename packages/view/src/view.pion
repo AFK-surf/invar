@@ -48,7 +48,7 @@ pub enum Live[T] {
 /// Who a node is: its index and its making there (an index made again is another node).
 
 #derive(Eq)
-pub struct NodeId {
+pub val struct NodeId {
   pub at : Int
   pub gen : Int
 }

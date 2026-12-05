@@ -10,7 +10,7 @@
 /// on, checked), what it opens open, at work.
 
 #derive(Eq)
-pub struct ControlState {
+pub val struct ControlState {
   pub hovered : Bool
   pub pressed : Bool
   pub focused : Bool
