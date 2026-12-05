@@ -1019,3 +1019,44 @@ test "lg_liquid_bottom_tabs_linear_drag_target_rubber_band_and_continuous_flex_w
   tc2.dispose()
   set_dark(None)
 }
+
+test "lg_liquid_bottom_tabs_external_drag_press_survives_after_pointer_hold_and_tap" {
+  let tab_i = signals::signal(0)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.16)
+  let t = lg_case(
+    fn(p) {
+      let _ = liquid_bottom_tabs_node(p, ["A", "B", "C"], fn() { tab_i.get() }, fn(i) { tab_i.set(i) }, label="Tabs", drag=dd)
+    },
+    w=358.0,
+  )
+  let a = require_drawn(t, "A", view::Role::Tab)
+  let b = require_drawn(t, "B", view::Role::Tab)
+  let x = a.x + a.w / 2.0
+  let y = a.y + a.h / 2.0
+  t.press_at(x, y)
+  t.run_for(350.0)
+  t.release(x, y)
+  t.run_shown(springs_out)
+  dd.press()
+  t.run_shown(springs_out)
+  let strength = fn() -> Double {
+    for d in t.drawn() {
+      match d.glass {
+        Some(g) => if g.droplet_role == 4 { return g.strength }
+        None => ()
+      }
+    }
+    0.0
+  }
+  let before_tap = strength()
+  let bx = b.x + b.w / 2.0
+  t.press_at(bx, y)
+  t.run_for(30.0)
+  t.release(bx, y)
+  t.run_for(16.0)
+  let after_tap = strength()
+  dd.release()
+  t.run_shown(springs_out)
+  t.dispose()
+  require_true(before_tap > 0.95 && after_tap > 0.95, "externally held lens must stay lifted during cross-tab tap: before=\{before_tap}, after=\{after_tap}")
+}

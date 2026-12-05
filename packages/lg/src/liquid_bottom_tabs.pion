@@ -743,7 +743,7 @@ pub fn liquid_bottom_tabs_node(
   let current = ui::ref_new(signals::untracked(selected))
   let held_flag = ui::ref_new(false)
   let dd_lifted = ui::ref_new(false)
-  let dd_self_driven = signals::signal(false)
+  let dd_self_gen = signals::signal(-1)
   let drag_x = fref(-1.0)
   let drag_last_vx = fref(0.0)
   let felt_idx = ui::ref_new(signals::untracked(selected))
@@ -793,10 +793,10 @@ pub fn liquid_bottom_tabs_node(
           ball_x.go(g, goal_x, motion::spring(ratio=1.0, stiffness=tab_bar_ball_drag_k, threshold=tab_bar_ball_rest))
           lens_ctrl.track_drag(g, ww, count, px, is_hold)
         }
-        if !dd_lifted.v {
+        if !dd_lifted.v && (dd_self_gen.untracked() == dd.press_gen.untracked() || dd.pressed(g) <= 0.001) {
           dd_lifted.v = true
-          dd_self_driven.set(true)
           dd.press()
+          dd_self_gen.set(dd.press_gen.untracked())
         }
         dd.update_value(pos_from_x(ww, px))
       }
@@ -856,7 +856,7 @@ pub fn liquid_bottom_tabs_node(
       })
       let held_now = fn(n : view::View) -> Double {
         let a = clamp(lens_shown(n), 0.0, 1.0)
-        if dd_self_driven.get() && a > 0.001 {
+        if dd_self_gen.get() == dd.press_gen.get() {
           a
         } else {
           let b = clamp(dd.pressed(n), 0.0, 1.0)
@@ -925,7 +925,7 @@ pub fn liquid_bottom_tabs_node(
         .alpha(view::Live::By(fn() {
           if ball.glass_solid() {
             1.0
-          } else if dd_self_driven.get() && lens_shown(ball) > 0.001 {
+          } else if dd_self_gen.get() == dd.press_gen.get() {
             pill_alpha_shown(ball)
           } else {
             let p_drag = clamp(1.0 - dd.pressed(ball), 0.0, 1.0)
