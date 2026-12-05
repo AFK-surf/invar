@@ -161,9 +161,13 @@ fn a11y_focused_flags(flags : String) -> String {
 
 ///|
 /// A range as told: its least, where it is, its most (three empty fields: none).
+fn a11y_num(v : Double) -> String {
+  (if v == 0.0 { 0.0 } else { v }).to_string()
+}
+
 fn a11y_range(range : Option[(Double, Double, Double)]) -> (String, String, String) {
   match range {
-    Some((lo, v, hi)) => (lo.to_string(), v.to_string(), hi.to_string())
+    Some((lo, v, hi)) => (a11y_num(lo), a11y_num(v), a11y_num(hi))
     Option::None => ("", "", "")
   }
 }
@@ -528,7 +532,7 @@ fn a11y_clean(s : String) -> String {
 ///|
 /// A place or a size written: to a thousandth of a point, as no screen shows finer.
 fn a11y_length(v : Double) -> String {
-  ((v * 1000.0).round() / 1000.0).to_string()
+  a11y_num((v * 1000.0).round() / 1000.0)
 }
 
 ///|

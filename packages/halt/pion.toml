@@ -6,3 +6,7 @@ license = "MIT"
 
 [dependencies]
 mbt_compat = { path = "../mbt_compat" }
+
+[targets]
+"src/runtime_trim_native.pion" = ["native"]
+"src/runtime_trim_wasm.pion" = ["wasm"]

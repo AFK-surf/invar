@@ -1,0 +1,21 @@
+fn assert_ff(x : Float, want : String, label : String) -> Unit {
+  let got = format_float_shortest(x)
+  if got != want {
+    panic("float_fmt_test: " + label + ": got `" + got + "`, want `" + want + "`")
+  }
+}
+
+test "format_float_shortest: binary32 shortest round-trip parity (native & wasm)" {
+  assert_ff(0.0f, "0", "0")
+  assert_ff(-0.0f, "0", "-0")
+  assert_ff(1.0f, "1", "1")
+  assert_ff(-0.5f, "-0.5", "-0.5")
+  assert_ff(0.1f, "0.1", "0.1f")
+  assert_ff(1.2f, "1.2", "1.2f")
+  assert_ff(33.3f, "33.3", "33.3f")
+  assert_ff(1.0e-7f, "1e-7", "1e-7f")
+  assert_ff(1.2345678f, "1.2345678", "1.2345678f")
+  assert_ff(Float::from_bits(0x7f800000), "Infinity", "+Inf")
+  assert_ff(Float::from_bits(0xff800000U.reinterpret_as_int()), "-Infinity", "-Inf")
+  assert_ff(Float::from_bits(0x7fc00000), "NaN", "NaN")
+}

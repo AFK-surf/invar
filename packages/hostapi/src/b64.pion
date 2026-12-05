@@ -23,6 +23,6 @@ pub fn env_text(name : String) -> String {
 
 ///|
 test "from_base64 decodes UTF-8 text" {
-  { let __mbt_aa_2 = from_base64("5L2g5aW9LCBtYmVv"); let __mbt_aa_3 : String = "你好, mbeo"; { let actual = (__mbt_aa_2).to_string(); let expected = __mbt_aa_3; if actual != expected { panic("abort: inspect failed at " + "b64.mbt:23" + ": got `" + actual + "`, expected `" + expected + "`") } } }
-  { let __mbt_aa_4 = from_base64("eyJhIjoxfQ=="); let __mbt_aa_5 : String = "{\"a\":1}"; { let actual = (__mbt_aa_4).to_string(); let expected = __mbt_aa_5; if actual != expected { panic("abort: inspect failed at " + "b64.mbt:24" + ": got `" + actual + "`, expected `" + expected + "`") } } }
+  debug_assert(from_base64("5L2g5aW9LCBtYmVv") == "你好, mbeo", "b64 utf8 decode")
+  debug_assert(from_base64("eyJhIjoxfQ==") == "{\"a\":1}", "b64 json decode")
 }

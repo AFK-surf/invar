@@ -465,7 +465,7 @@ test "skia: mask, draw_pixmap, and path to_svg" {
   dst.draw_pixmap(0, 0, pm, pp, Transform::identity(), None)
   debug_assert(unwrap_opt(dst.pixel(6, 6), "dp").g == 255, "draw_pixmap")
 
-  // Path::to_svg & tight bounds
+  // Path::to_svg & tight bounds (integers + binary32 shortest-roundtrip decimals)
   let pb = PathBuilder::new()
   pb.move_to(1.0f, 2.0f)
   pb.line_to(3.0f, 4.0f)
@@ -474,6 +474,17 @@ test "skia: mask, draw_pixmap, and path to_svg" {
   debug_assert(path.to_svg() == "M 1 2 L 3 4 Z", "to_svg")
   let tb = unwrap_opt(path.compute_tight_bounds(), "tb")
   debug_assert(tb.left == 1.0f && tb.top == 2.0f && tb.right == 3.0f && tb.bottom == 4.0f, "tight bounds")
+
+  let pbf = PathBuilder::new()
+  pbf.move_to(0.1f, -0.5f)
+  pbf.line_to(1.2f, 33.3f)
+  pbf.line_to(1.0e-7f, 1.2345678f)
+  pbf.close()
+  let path_f = unwrap_opt(pbf.finish(), "svg_pf")
+  debug_assert(
+    path_f.to_svg() == "M 0.1 -0.5 L 1.2 33.3 L 1e-7 1.2345678 Z",
+    "to_svg decimal shortest roundtrip: " + path_f.to_svg(),
+  )
 }
 
 fn fill_pattern_pixmap(pm : Pixmap) -> Unit {

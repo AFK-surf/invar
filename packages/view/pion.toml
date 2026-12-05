@@ -12,7 +12,3 @@ pixels = { path = "../pixels" }
 signals = { path = "../signals" }
 text = { path = "../text" }
 mbt_compat = { path = "../mbt_compat" }
-
-[targets]
-"src/runtime_trim_native.pion" = ["native"]
-"src/runtime_trim_wasm.pion" = ["wasm"]

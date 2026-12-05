@@ -2,6 +2,7 @@
 // document of ~42k nodes in one column that scrolls with its bar, each row read as the pointer comes into it
 // (View::pointer_within), built, made again into the slots it let go, and scrolled under a still pointer.
 
+import "halt"
 import "signals"
 
 ///|
@@ -371,7 +372,7 @@ bench "view 42k drop and trim" {
   let old = tree.handle(at)
   bench_loop {
     tree.root().drop(old)
-    runtime_trim()
+    halt::runtime_trim()
     black_box(tree.nodes.length() - tree.free.length()) |> ignore
   }
   tree.dispose()
