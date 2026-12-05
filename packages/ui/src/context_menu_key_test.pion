@@ -128,11 +128,16 @@ test "context_menu_key: focused Field opens field context menu anchored at caret
   ed.focus()
   t.frame()
 
-  // Caret starts at end of line 3 ("third line"): should be left of box center (230) and near line 3 vertically.
+  // Caret starts at end of line 3 ("third line"): must match Tester::ime_rect() bottom-left exactly (and stay left of box center 230).
+  let (ime_x, ime_y, _ime_w, ime_h) = t.ime_rect()
   t.key(key_code_context_menu)
   cmk_assert(pts.length() == 1, "ContextMenu opens focused Field menu, got \{pts.length()}")
   let (x_l3, y_l3) = pts[0]
   cmk_assert(x_l3 < 180.0, "caret anchor x (\{x_l3}) must track text end, not wide 420pt box center (230)")
+  cmk_assert(
+    cmk_near(x_l3, ime_x) && cmk_near(y_l3, ime_y + ime_h),
+    "caret anchor (\{x_l3},\{y_l3}) must match ime_rect bottom-left (\{ime_x},\{ime_y + ime_h})",
+  )
 
   // Move caret to start of document (line 1, col 0): anchor moves left and up by ~2 lines.
   ed.st.caret = 0
