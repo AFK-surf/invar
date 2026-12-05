@@ -2584,3 +2584,183 @@ test "film_layer_read_rgba_and_encode_png_real_gpu" {
   sh_f16.destroy()
   t.dispose()
 }
+
+fn try_extract_c_string_block(text : String, name : String) -> Result[String, String] {
+  let decl_line = "static const char *" + name + " ="
+  let begin_mark = "// BEGIN " + name
+  let end_mark = "// END " + name
+  let sb = StringBuilder::new()
+  let mut state = 0 // 0=before, 1=in_block, 2=expect_semi, 3=done
+  let mut prev_non_empty = ""
+  let lines = text.split("\n")
+  for raw_line in lines {
+    let line = if raw_line.ends_with("\r") { raw_line.slice(0, raw_line.length() - 1) } else { raw_line }
+    let trimmed = line.trim()
+    if state == 0 {
+      if line == begin_mark {
+        if prev_non_empty != decl_line {
+          return Err("expected '" + decl_line + "' immediately before " + begin_mark + ", got: " + prev_non_empty)
+        }
+        state = 1
+      } else if trimmed != "" {
+        prev_non_empty = trimmed
+      }
+      continue
+    }
+    if state == 1 {
+      if line == end_mark {
+        state = 2
+        continue
+      }
+      if trimmed == "" {
+        continue
+      }
+      if !(trimmed.starts_with("\"") && trimmed.ends_with("\"") && trimmed.length() >= 2) {
+        return Err("non-literal or trailing-comment line inside " + name + ": " + trimmed)
+      }
+      let inner = trimmed.slice(1, trimmed.length() - 1)
+      let (body, add_nl) = if inner.ends_with("\\n") {
+        (inner.slice(0, inner.length() - 2), true)
+      } else {
+        (inner, false)
+      }
+      if body.contains("\\") || body.contains("\"") {
+        return Err("unsupported escape or embedded quote inside " + name + ": " + trimmed)
+      }
+      sb.write_string(body)
+      if add_nl {
+        sb.write_string("\n")
+      }
+      continue
+    }
+    if state == 2 {
+      if trimmed != ";" {
+        return Err("expected ';' immediately after " + end_mark + ", got: " + trimmed)
+      }
+      state = 3
+      break
+    }
+  }
+  if state != 3 {
+    return Err("incomplete block " + name + " (state=\{state})")
+  }
+  Ok(sb.to_string())
+}
+
+fn extract_c_string_block(text : String, name : String) -> String {
+  match try_extract_c_string_block(text, name) {
+    Ok(s) => s
+    Err(e) => abort("win_v19_portable_hlsl.h parse error: " + e)
+  }
+}
+
+fn bytes_to_ascii_string(b : Bytes) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<b.length() {
+    sb.write_char(b[i].to_int().unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+test "film_v19_portable_shader_matches_win_header_and_renders_on_gpu" {
+  // 0. Fail-closed parser self-checks: sneaky literal before BEGIN, trailing comment, unsupported escape, or extra literal before ';' must fail.
+  film_check(
+    try_extract_c_string_block("static const char *X =\n    \"sneaky\\n\"\n// BEGIN X\n    \"ok\\n\"\n// END X\n;\n", "X") is Err(_),
+    "extra C string between declaration and BEGIN must be rejected",
+  )
+  film_check(
+    try_extract_c_string_block("static const char *X =\n// BEGIN X\n    \"ok\\n\" // hidden\n// END X\n;\n", "X") is Err(_),
+    "trailing comment inside block must be rejected",
+  )
+  film_check(
+    try_extract_c_string_block("static const char *X =\n// BEGIN X\n    \"a\\tb\\n\"\n// END X\n;\n", "X") is Err(_),
+    "unsupported backslash escape inside block must be rejected",
+  )
+  film_check(
+    try_extract_c_string_block("static const char *X =\n// BEGIN X\n    \"ok\\n\"\n// END X\n    \"sneaky\\n\"\n;\n", "X") is Err(_),
+    "extra C string between END and ';' must be rejected",
+  )
+
+  // 1. Read packages/host/tests/win_v19_portable_hlsl.h directly from disk so translator drift is impossible.
+  let raw_bytes = match read_file_bytes("packages/host/tests/win_v19_portable_hlsl.h") {
+    Some(b) => b
+    Option::None =>
+      match read_file_bytes("../host/tests/win_v19_portable_hlsl.h") {
+        Some(b) => b
+        Option::None =>
+          match read_file_bytes("../../packages/host/tests/win_v19_portable_hlsl.h") {
+            Some(b) => b
+            Option::None => abort("cannot locate packages/host/tests/win_v19_portable_hlsl.h")
+          }
+      }
+  }
+  let header = bytes_to_ascii_string(raw_bytes)
+  let g1 = extract_c_string_block(header, "V19_PORTABLE_GLSL_1")
+  let h1 = extract_c_string_block(header, "V19_PORTABLE_HLSL_1")
+  let g2 = extract_c_string_block(header, "V19_PORTABLE_GLSL_2")
+  let h2 = extract_c_string_block(header, "V19_PORTABLE_HLSL_2")
+  let src1 = match ui::ShaderSource::try_portable(g1) {
+    Ok(s) => s
+    Err(es) => abort("V19_PORTABLE_GLSL_1 failed lint_portable: " + es.join("; "))
+  }
+  let src2 = match ui::ShaderSource::try_portable(g2) {
+    Ok(s) => s
+    Err(es) => abort("V19_PORTABLE_GLSL_2 failed lint_portable: " + es.join("; "))
+  }
+  film_check(src1.hlsl() == h1, "win_v19_portable_hlsl.h V19_PORTABLE_HLSL_1 drifted from ShaderSource::portable().hlsl()")
+  film_check(src2.hlsl() == h2, "win_v19_portable_hlsl.h V19_PORTABLE_HLSL_2 drifted from ShaderSource::portable().hlsl()")
+
+  // 2. Compile and run the exact same portable shaders on real Metal / GLES3 GPU and match V19 WARP pixel assertions.
+  host::install()
+  film_check(init_offscreen(160.0, 120.0, 1.0), "init_offscreen must succeed")
+  let t = native_tester(
+    fn(root : view::View) { let _ = root.fill().ground(view::Live::Is(ui::rgba(16, 16, 20, 255))) },
+    160.0,
+    120.0,
+    1.0,
+    Option::None,
+    false,
+    -1,
+    true,
+    false,
+    0.0,
+  )
+  t.frame(ms=16.0)
+  let sh1 = match ui::CustomShader::compile_portable(g1) {
+    Ok(s) => s
+    Err(es) => abort("V19_PORTABLE_GLSL_1 failed GPU compile: " + es.join("; "))
+  }
+  let sh2 = match ui::CustomShader::compile_portable(g2) {
+    Ok(s) => s
+    Err(es) => abort("V19_PORTABLE_GLSL_2 failed GPU compile: " + es.join("; "))
+  }
+  let la = ui::ShaderTarget::new(160, 120, float16=true)
+  let lb = ui::ShaderTarget::new(160, 120, float16=false)
+  film_check(sh1.run(la), "V19 pass 1 GPU run failed")
+  film_check(sh2.run(lb, uniforms=[0.25, 0.0, 0.0, 0.0], inputs=[la.texture_id()]), "V19 pass 2 GPU run failed")
+  let (w, h, px) = match lb.read_rgba() {
+    Some(v) => v
+    Option::None => abort("V19 pass 2 read_rgba failed")
+  }
+  film_check(w == 160 && h == 120, "V19 read_rgba size mismatch")
+  let tl = (12 * 160 + 16) * 4
+  let tr = (12 * 160 + 144) * 4
+  let bl = (108 * 160 + 16) * 4
+  film_check(
+    px[tl].to_int() >= 120 && px[tl].to_int() <= 136 && px[tl + 1].to_int() >= 120 && px[tl + 1].to_int() <= 136 && px[tl + 2].to_int() <= 40 && px[tl + 3].to_int() == 255,
+    "V19 GPU tl pixel mismatch: (\{px[tl].to_int()},\{px[tl + 1].to_int()},\{px[tl + 2].to_int()},\{px[tl + 3].to_int()})",
+  )
+  film_check(
+    px[tr].to_int() >= 120 && px[tr].to_int() <= 136 && px[tr + 1].to_int() >= 120 && px[tr + 1].to_int() <= 136 && px[tr + 2].to_int() >= 215,
+    "V19 GPU tr pixel mismatch: (\{px[tr].to_int()},\{px[tr + 1].to_int()},\{px[tr + 2].to_int()})",
+  )
+  film_check(
+    px[bl].to_int() >= 120 && px[bl].to_int() <= 136 && px[bl + 1].to_int() >= 215 && px[bl + 2].to_int() <= 40,
+    "V19 GPU bl pixel mismatch: (\{px[bl].to_int()},\{px[bl + 1].to_int()},\{px[bl + 2].to_int()})",
+  )
+  lb.destroy()
+  la.destroy()
+  sh2.destroy()
+  sh1.destroy()
+  t.dispose()
+}

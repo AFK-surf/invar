@@ -27,6 +27,7 @@
 #include <string.h>
 #include "win.h"
 #include "cr_mips.h"
+#include "win_v19_portable_hlsl.h"
 
 static size_t g_test_buf_len = 0;
 static ID3D11ShaderResourceView *g_test_pic_srv = NULL;
@@ -1494,19 +1495,11 @@ static int run_warp_smoke(void) {
     const int LA = 4000010, LB = 4000011;
     static uint8_t pbuf[320 * 240 * 4];
     int bad_ok = (mb_host_shader_create(10, "", "", "invalid hlsl !!!") == 0);
-    const char *h1 =
-        "float4 invar_frag(float2 uv) {\n"
-        "  return _iv_v4(-0.5, 0.25, uv.x, uv.y);\n"
-        "}\n";
-    const char *h2 =
-        "static const float H_BIAS = 1.0;\n"
-        "float4 invar_frag(float2 uv) {\n"
-        "  float4 p = invar_tex0(uv);\n"
-        "  float g = uv.y < 0.5 ? (p.g + invar_u(0).x) : p.a;\n"
-        "  return _iv_v4(p.r + H_BIAS, g, p.b, 1.0);\n"
-        "}\n";
-    int c1 = mb_host_shader_create(11, "", "", h1);
-    int c2 = mb_host_shader_create(12, "", "", h2);
+    // Feed real `ui::ShaderSource::portable(...).hlsl()` translator output (byte-locked in win_v19_portable_hlsl.h).
+    (void)V19_PORTABLE_GLSL_1;
+    (void)V19_PORTABLE_GLSL_2;
+    int c1 = mb_host_shader_create(11, "", "", V19_PORTABLE_HLSL_1);
+    int c2 = mb_host_shader_create(12, "", "", V19_PORTABLE_HLSL_2);
     int r1 = mb_host_shader_run(11, LA, 160, 120, NULL, 0, NULL, 0, 1);
     int32_t self_tid[1] = {MB_LAYER_TEX + LB};
     int alias_ok = (mb_host_shader_run(12, LB, 160, 120, NULL, 0, self_tid, 1, 0) == 0);

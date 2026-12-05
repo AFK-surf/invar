@@ -187,7 +187,7 @@ PIONC=$PIONC bash scripts/check-linux-host.sh      # Linux: compiles all 11 EGL/
 PIONC=$PIONC bash scripts/bench.sh [--out bench.json] [--compare baseline.json] [--cpu-only] [--filter <substr>]
 ```
 
-> **Offscreen rendering (`packages/film`)**: `film::picture` and `film::film` support both **macOS Apple Metal** and **Linux EGL/GLES3** (including headless Mesa `llvmpipe`).
+> **Offscreen rendering (`packages/film`)**: `film::picture` and `film::film` support both **macOS Apple Metal** and **Linux EGL/GLES3** (including headless Mesa `llvmpipe`). Offscreen mode does not mount OS `NativeView` (`site` / `page` / `video`, e.g. `WKWebView` / `WebKitGTK` / `WebView2`) views; pages with embedded WebViews or OS video layers require real-window recording.
 
 ---
 

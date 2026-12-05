@@ -705,3 +705,50 @@ test "shader_target_read_rgba_and_encode_png_roundtrip_and_guards" {
   hostapi::reset_layer_read_hook()
   hostapi::set_host_ext(hostapi::HostExt::noop())
 }
+
+test "shader_v19_portable_translator_hlsl_parity" {
+  let g1 =
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  vec2 z = vec2(uv.x, uv.y);\n" +
+    "  return vec4(-0.5, 0.25, z.x, z.y);\n" +
+    "}\n"
+  let h1 =
+    "float4 invar_frag(float2 uv) {\n" +
+    "  float2 z = _iv_v2(uv.x, uv.y);\n" +
+    "  return _iv_v4(-0.5, 0.25, z.x, z.y);\n" +
+    "}\n"
+  let g2 =
+    "const float H_BIAS = 1.0;\n" +
+    "float v19_wrap(float x) {\n" +
+    "  float m = mod(x + 2.0, 2.0);\n" +
+    "  return mix(m, fract(m), 0.0);\n" +
+    "}\n" +
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  vec4 p = invar_tex0(uv);\n" +
+    "  float unit_inv = inversesqrt(1.0);\n" +
+    "  float ang = atan(0.0, 1.0);\n" +
+    "  float g = uv.y < 0.5 ? (v19_wrap(p.g + invar_u(0).x) * unit_inv + ang) : p.a;\n" +
+    "  return vec4(p.r + H_BIAS, g, p.b, 1.0);\n" +
+    "}\n"
+  let h2 =
+    "static const float H_BIAS = 1.0;\n" +
+    "float v19_wrap(float x) {\n" +
+    "  float m = invar_mod(x + 2.0, 2.0);\n" +
+    "  return mix(m, fract(m), 0.0);\n" +
+    "}\n" +
+    "float4 invar_frag(float2 uv) {\n" +
+    "  float4 p = invar_tex0(uv);\n" +
+    "  float unit_inv = rsqrt(1.0);\n" +
+    "  float ang = atan2(0.0, 1.0);\n" +
+    "  float g = uv.y < 0.5 ? (v19_wrap(p.g + invar_u(0).x) * unit_inv + ang) : p.a;\n" +
+    "  return _iv_v4(p.r + H_BIAS, g, p.b, 1.0);\n" +
+    "}\n"
+  match ShaderSource::try_portable(g1) {
+    Ok(src1) => sh_check(src1.hlsl() == h1, "V19 pass 1 HLSL translator output mismatch")
+    Err(es) => sh_check(false, "V19 pass 1 failed lint_portable: " + es.join("; "))
+  }
+  match ShaderSource::try_portable(g2) {
+    Ok(src2) => sh_check(src2.hlsl() == h2, "V19 pass 2 HLSL translator output mismatch")
+    Err(es) => sh_check(false, "V19 pass 2 failed lint_portable: " + es.join("; "))
+  }
+}
