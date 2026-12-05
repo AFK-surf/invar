@@ -2939,28 +2939,47 @@ int main(void) {
           free(warm); free(cold);
         }
 
-        // Safety H: offscreen MB_LAYER_TEX under glass caches on static frames and invalidates on gl_layer_render
+        // Safety H: offscreen MB_LAYER_TEX under glass caches on static frames, ignores unrelated layers,
+        // and selectively invalidates only glass referencing the updated layer
         {
           cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
           double l0[MB_INST];
           rect_at(l0, 0, 0, 120, 120, 0, 1, 0, 0, 0, 120.0, 120.0);
           CHECK(gl_layer_render(99, 240, 240, 2.0, l0, 1) == 1);
-          double a[2 * MB_INST];
+          double l_unrel[MB_INST];
+          rect_at(l_unrel, 0, 0, 4, 4, 0, 0, 1, 0, 0, 4.0, 4.0);
+          CHECK(gl_layer_render(100, 8, 8, 2.0, l_unrel, 1) == 1);
+          double a[3 * MB_INST];
           rect_at(a, 10, 10, 100, 100, 4, 1, 1, 1, (double)(MB_LAYER_TEX + 99), cur_w, cur_h);
           a[12] = 0.0; a[13] = 0.0; a[14] = 1.0; a[15] = 1.0;
-          double *g = a + MB_INST;
-          rect_at(g, 20, 20, 80, 80, 5, 1, 1, 1, -1.0, cur_w, cur_h);
-          g[6] = 1.0; g[7] = 4.0; g[11] = 0.2; g[15] = 1.0;
-          glass_forget(); canvas_lost();
-          gl_present(a, 2, 1.0, 1.0, 1.0);
+          double *g1 = a + MB_INST;
+          rect_at(g1, 20, 20, 80, 80, 5, 1, 1, 1, -1.0, cur_w, cur_h);
+          g1[6] = 1.0; g1[7] = 4.0; g1[11] = 0.2; g1[15] = 1.0;
+          double *g2 = a + 2 * MB_INST;
+          rect_at(g2, 220, 20, 80, 80, 5, 1, 1, 1, -2.0, cur_w, cur_h);
+          g2[6] = 1.0; g2[7] = 4.0; g2[11] = 0.2; g2[15] = 1.0;
+          glass_forget(); canvas_ok = 0;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
           int bc0 = blurs_made;
-          gl_present(a, 2, 1.0, 1.0, 1.0);
+          gl_present(a, 3, 1.0, 1.0, 1.0);
           CHECK(blurs_made - bc0 == 0);
+          // Unrelated layer update must not invalidate either glass slot (0 re-blurs)
+          l_unrel[8] = 1.0;
+          CHECK(gl_layer_render(100, 8, 8, 2.0, l_unrel, 1) == 1);
+          int bc_unrel = blurs_made;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc_unrel == 0);
+          // Relevant layer update invalidates only g1 (1 re-blur, g2 remains cached)
           l0[8] = 0.0; l0[10] = 1.0;
           CHECK(gl_layer_render(99, 240, 240, 2.0, l0, 1) == 1);
           int bc1 = blurs_made;
-          gl_present(a, 2, 1.0, 1.0, 1.0);
+          gl_present(a, 3, 1.0, 1.0, 1.0);
           CHECK(blurs_made - bc1 == 1);
+          // Unrelated layer destroy must not invalidate either glass slot (0 re-blurs)
+          gl_layer_destroy(100);
+          int bc_unrel2 = blurs_made;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc_unrel2 == 0);
           gl_layer_destroy(99);
         }
 

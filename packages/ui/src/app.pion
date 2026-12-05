@@ -277,6 +277,9 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   c.window_w = w
   c.window_h = h
   c.scale = scale
+  if c.scale_sig.untracked() != scale {
+    c.scale_sig.set(scale)
+  }
   c.whole_px = whole_px_layout()
   faces_from_env()
   atlas_said.v = Some(h_atlas_generation())
@@ -583,6 +586,9 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   // the theme set for this width (a phone's when narrower than its bound: Ctx::set_theme)
   c.pick_theme()
   c.scale = scale
+  if c.scale_sig.untracked() != scale {
+    c.scale_sig.set(scale)
+  }
   // (what was laid out on other pixels laid out again, a node's and a row's kept as laid out: layout.pion, kept_nodes.pion)
   c.whole_px = whole_px_layout()
   c.clock = t

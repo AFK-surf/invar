@@ -633,7 +633,7 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
 /// Ctx::view_unseen; View::image_ask for what is wanted before it is drawn); and the focus let go of as Ctx::blur lets it
 /// go, on either side.
 fn view_drawn_by(t : view::Tree) -> Unit {
-  t.drawn_by(words_scale=fn() { font_scale() }, pixel_scale=fn() { g().scale }, glass_solid=fn() { g().glass_solid() }, keyboard_inset=fn() { ime_said.get() }, image_ready=fn(src, _) { image_ready_asking_none(src) }, image_ask=fn(src, px) { g().image_ready(src, px) |> ignore }, focus_let_go=fn() { g().blur() })
+  t.drawn_by(words_scale=fn() { font_scale() }, pixel_scale=fn() { g().scale_sig.get() }, glass_solid=fn() { g().glass_solid() }, keyboard_inset=fn() { ime_said.get() }, image_ready=fn(src, _) { image_ready_asking_none(src) }, image_ask=fn(src, px) { g().image_ready(src, px) |> ignore }, focus_let_go=fn() { g().blur() })
 }
 
 ///|

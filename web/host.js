@@ -4036,13 +4036,26 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function slotsInvalidate() {
     for (let i = 0; i < GLASS_SLOTS; i++) glassSlots[i].valid = false;
   }
-  function slotsInvalidateAll() {
-    slotsInvalidate();
+  function slotUsesTid(s, target) {
+    if (!s || !s.valid || !s.under || !s.picked) return false;
+    const u = s.under;
+    for (let p = 0; p < s.picked; p++) {
+      if (u[p * INST + 20] === target) return true;
+    }
+    return false;
+  }
+  function slotsInvalidateLayer(tid) {
+    const target = Math.fround(tid);
+    for (let i = 0; i < GLASS_SLOTS; i++) {
+      if (slotUsesTid(glassSlots[i], target)) glassSlots[i].valid = false;
+    }
     if (!winsOpen) return;
     for (let w = 0; w < MB_WINS; w++) {
       const s = wins[w];
       if (!s || w === winActive || !s.glassSlots) continue;
-      for (let i = 0; i < GLASS_SLOTS; i++) s.glassSlots[i].valid = false;
+      for (let i = 0; i < GLASS_SLOTS; i++) {
+        if (slotUsesTid(s.glassSlots[i], target)) s.glassSlots[i].valid = false;
+      }
     }
   }
   function glassForget() {
@@ -5758,7 +5771,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
     slotsForget(LAYER_TEX + id);
-    slotsInvalidateAll();
+    slotsInvalidateLayer(LAYER_TEX + id);
     cvOk = false;
     return 1;
   };
@@ -5771,7 +5784,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (L.tex) gl.deleteTexture(L.tex);
     }
     slotsForget(LAYER_TEX + id);
-    slotsInvalidateAll();
+    slotsInvalidateLayer(LAYER_TEX + id);
     cvOk = false;
   };
   H.layerReadRgba = (id, dst) => {
@@ -6031,7 +6044,7 @@ void main() {
     progNow = null;
     progGen++;
     slotsForget(LAYER_TEX + targetLayerId);
-    slotsInvalidateAll();
+    slotsInvalidateLayer(LAYER_TEX + targetLayerId);
     cvOk = false;
     return 1;
   };

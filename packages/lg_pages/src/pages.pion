@@ -272,13 +272,12 @@ fn wallpaper(w : view::View, grid_on : () -> Bool, boost : () -> Bool) -> Unit {
     let _ = paper.reacts(
       fn() {
         let (pw, ph) = paper.laid_size_told().unwrap_or((0.0, 0.0))
-        let sc = paper.pixel_scale()
         let dk = if lg::is_dark() { 1 } else { 0 }
         let bs = if boost() { 1 } else { 0 }
-        (pw, ph, sc, dk, bs)
+        (pw, ph, dk, bs)
       },
       fn(st) {
-        let (pw, ph, _sc, dk, bs) = st
+        let (pw, ph, dk, bs) = st
         if pw >= 1.0 && ph >= 1.0 {
           let gain = if bs == 1 { 1.32 } else { 1.0 }
           let _ = canvas.draw(pass, pw, ph, uniforms=[pw, ph, dk.to_double(), gain])
