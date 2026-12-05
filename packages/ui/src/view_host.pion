@@ -8360,6 +8360,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
       Some(nid) => {
         if tree.menu_for(nid, view_moment()) {
           h_frame_owed()
+          key_up_record_down_exact(tree, code, Some(nid))
           return true
         }
       }

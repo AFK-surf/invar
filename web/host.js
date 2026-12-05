@@ -10011,12 +10011,22 @@ void main() {
         return;
       }
       const k = e.code || e.key;
+      if (e.key === 'ContextMenu' && (isImeEl(e.target) || (!e.target?.isContentEditable && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)))) {
+        e.preventDefault();
+      }
       const entry = heldKeys.get(k);
       if (entry) {
         heldKeys.delete(k);
         outside?.(OUTSIDE_KEY_UP, entry.code, modsOf(e));
       }
     }, true);
+    // Windows Chromium triggers native contextmenu on ContextMenu keyup targeting document.activeElement (often body
+    // when no IME field is focused); suppress it on non-input targets while leaving embedded DOM inputs intact.
+    on(win, 'contextmenu', (e) => {
+      if (!e.target?.isContentEditable && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) {
+        e.preventDefault();
+      }
+    });
     on(win, 'blur', resetKeys);
     on(doc, 'visibilitychange', () => { if (doc.hidden) resetKeys(); });
     const command = (e) => keysCmd() === 8 ? e.metaKey : e.ctrlKey;

@@ -85,10 +85,14 @@ final class Device {
             case KeyEvent.KEYCODE_PAGE_DOWN: code = 16; break;
             case KeyEvent.KEYCODE_ESCAPE: code = 17; break;
             case KeyEvent.KEYCODE_TAB: code = 18; break;
-            case KeyEvent.KEYCODE_F10: code = 51; break;
+            case KeyEvent.KEYCODE_INSERT: code = 41; break;
             case KeyEvent.KEYCODE_MENU: code = 54; break;
             case KeyEvent.KEYCODE_SPACE: code = 1032; break;
-            default: code = 0;
+            default: {
+                int kc = e.getKeyCode();
+                code = (kc >= KeyEvent.KEYCODE_F1 && kc <= KeyEvent.KEYCODE_F12)
+                    ? 42 + (kc - KeyEvent.KEYCODE_F1) : 0;
+            }
         }
         if (code != 0) return new int[] {code, mods};
         if ((mods & (2 | 4 | 8)) == 0) return null;

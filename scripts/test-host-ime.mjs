@@ -684,9 +684,16 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   H.setIme(false, 0, 0, 0, 0, "", 0, 0);
   keys.length = 0;
 
-  // Window (no IME): ContextMenu and Shift+F10 reach app; plain F10 stays with browser.
+  // Window (no IME): ContextMenu (keydown + keyup) and Shift+F10 reach app; plain F10 stays with browser;
+  // native contextmenu on body is suppressed while external DOM inputs keep theirs.
   let eCtx = win.dispatch("keydown", { key: "ContextMenu", code: "ContextMenu" });
-  assert.equal(eCtx.defaultPrevented, true, "window ContextMenu defaultPrevented");
+  assert.equal(eCtx.defaultPrevented, true, "window ContextMenu keydown defaultPrevented");
+  let eCtxUp = win.dispatch("keyup", { key: "ContextMenu", code: "ContextMenu" });
+  assert.equal(eCtxUp.defaultPrevented, true, "window ContextMenu keyup defaultPrevented (Win Chromium)");
+  let eBodyCtx = win.dispatch("contextmenu", { target: doc.body });
+  assert.equal(eBodyCtx.defaultPrevented, true, "window contextmenu on body suppressed");
+  let eExtInputCtx = win.dispatch("contextmenu", { target: { tagName: "INPUT" } });
+  assert.equal(eExtInputCtx.defaultPrevented, false, "external DOM INPUT keeps native contextmenu");
   let eSf10 = win.dispatch("keydown", { key: "F10", code: "F10", shiftKey: true });
   assert.equal(eSf10.defaultPrevented, true, "window Shift+F10 defaultPrevented");
   let eF10 = win.dispatch("keydown", { key: "F10", code: "F10" });
