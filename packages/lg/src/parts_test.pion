@@ -409,6 +409,74 @@ test "lg_liquid_bottom_tabs_cross_tab_tap_lifts_clear_lens_and_dark_pill_is_rece
   debug_assert(mid_g2 > base_g2, "collapsible cross-tab tap must lift clear glass lens mid-flight")
   debug_assert(rest_g2 == base_g2, "collapsible lens must settle back to base glass count")
   t2.dispose()
+
+  // 5) Interrupting mid-landing via re-tap or drag takeover must keep resting-pill alpha C0-continuous (no jump up)
+  let pill_alpha_of = fn(tt : ui::Tester) -> Double {
+    for d in tt.drawn() {
+      if d.ground == 0x0000007AL && d.w > 40.0 {
+        return d.alpha
+      }
+    }
+    0.0
+  }
+  // 5a) Re-tap mid-landing (A -> C, wait 270ms, press A 30ms, release A)
+  let chosen3 = signals::signal(0)
+  let t3 = lg_case(fn(p) {
+    let _ = p.box(fn(b) {
+      let _ = b.width(view::Live::Is(Some(358.0)))
+      let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen3.get() }, fn(i) { chosen3.set(i) }, label="Tabs")
+    })
+  })
+  let ta = require_drawn(t3, "A", view::Role::Tab)
+  let tc = require_drawn(t3, "C", view::Role::Tab)
+  t3.press_at(tc.x + tc.w / 2.0, tc.y + tc.h / 2.0)
+  t3.run_for(30.0)
+  t3.release(tc.x + tc.w / 2.0, tc.y + tc.h / 2.0)
+  t3.run_for(270.0)
+  t3.press_at(ta.x + ta.w / 2.0, ta.y + ta.h / 2.0)
+  t3.run_for(30.0)
+  let alpha_before_retap = pill_alpha_of(t3)
+  t3.release(ta.x + ta.w / 2.0, ta.y + ta.h / 2.0)
+  t3.frame()
+  let alpha_after_retap = pill_alpha_of(t3)
+  debug_assert(
+    alpha_after_retap <= alpha_before_retap + 0.02,
+    "mid-landing re-tap must not jump pill alpha up (\{alpha_before_retap} -> \{alpha_after_retap})",
+  )
+  t3.run_shown(springs_out)
+  debug_assert(t3.drawn_glass().length() == 1, "re-tap settles cleanly to 1 bar glass")
+  t3.dispose()
+
+  // 5b) Drag takeover mid-landing (A -> C, wait 270ms, press A 30ms, drag 30pt)
+  let chosen4 = signals::signal(0)
+  let t4 = lg_case(fn(p) {
+    let _ = p.box(fn(b) {
+      let _ = b.width(view::Live::Is(Some(358.0)))
+      let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen4.get() }, fn(i) { chosen4.set(i) }, label="Tabs")
+    })
+  })
+  let ta4 = require_drawn(t4, "A", view::Role::Tab)
+  let tc4 = require_drawn(t4, "C", view::Role::Tab)
+  t4.press_at(tc4.x + tc4.w / 2.0, tc4.y + tc4.h / 2.0)
+  t4.run_for(30.0)
+  t4.release(tc4.x + tc4.w / 2.0, tc4.y + tc4.h / 2.0)
+  t4.run_for(270.0)
+  let ax4 = ta4.x + ta4.w / 2.0
+  let ay4 = ta4.y + ta4.h / 2.0
+  t4.press_at(ax4, ay4)
+  t4.run_for(30.0)
+  let alpha_before_drag = pill_alpha_of(t4)
+  t4.move_to(ax4 + 30.0, ay4)
+  t4.frame()
+  let alpha_after_drag = pill_alpha_of(t4)
+  debug_assert(
+    alpha_after_drag <= alpha_before_drag + 0.02,
+    "mid-landing drag takeover must not jump pill alpha up (\{alpha_before_drag} -> \{alpha_after_drag})",
+  )
+  t4.release(ax4 + 30.0, ay4)
+  t4.run_shown(springs_out)
+  debug_assert(t4.drawn_glass().length() == 1, "drag takeover settles cleanly to 1 bar glass")
+  t4.dispose()
   set_dark(None)
 }
 

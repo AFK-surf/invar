@@ -29,10 +29,15 @@ fn tab_bar_selection_fill() -> Int64 {
 
 // Event-only controller for bottom-tab clear-lens lift across finger hold/drag and cross-tab tap flight.
 // Reactive `.By(...)` bindings read only the returned closures capturing individual `motion::NodeWay`s.
+// Lens lift (`hold_way`, `tap_up`/`tap_dn`) and resting-pill hiding (`hold_pill_way`, `tap_pill_up`/`tap_pill_dn`)
+// track their own curves independently so interrupting mid-landing (re-tap or drag takeover) is strictly C0-continuous
+// with zero resting-pill alpha jump.
 struct TabLensCtrl {
   hold_way : motion::NodeWay
+  hold_pill_way : motion::NodeWay
   tap_up : motion::NodeWay
   tap_dn : motion::NodeWay
+  tap_pill_up : motion::NodeWay
   tap_pill_dn : motion::NodeWay
   mut hold_active : Bool
 }
@@ -43,13 +48,17 @@ fn tab_lens_new() -> (
   TabLensCtrl,
 ) {
   let hold_way = motion::NodeWay::new(0.0)
+  let hold_pill_way = motion::NodeWay::new(0.0)
   let tap_up = motion::NodeWay::new(0.0)
   let tap_dn = motion::NodeWay::new(0.0)
+  let tap_pill_up = motion::NodeWay::new(0.0)
   let tap_pill_dn = motion::NodeWay::new(0.0)
   let ctrl = TabLensCtrl::{
     hold_way,
+    hold_pill_way,
     tap_up,
     tap_dn,
+    tap_pill_up,
     tap_pill_dn,
     hold_active: false,
   }
@@ -61,8 +70,8 @@ fn tab_lens_new() -> (
   }
   // Resting pill fades out as lens lifts, then returns smoothly on slower `tab_pill_in_spring` on landing.
   let pill_alpha_shown = fn(n : view::View) -> Double {
-    let pa = clamp(hold_way.shown(n), 0.0, 1.0)
-    let pb = clamp(tap_up.shown(n) - tap_pill_dn.shown(n), 0.0, 1.0)
+    let pa = clamp(hold_pill_way.shown(n), 0.0, 1.0)
+    let pb = clamp(tap_pill_up.shown(n) - tap_pill_dn.shown(n), 0.0, 1.0)
     clamp((1.0 - pa) * (1.0 - pb), 0.0, 1.0)
   }
   (lens_shown, pill_alpha_shown, ctrl)
@@ -74,10 +83,18 @@ fn TabLensCtrl::lens_at(self : TabLensCtrl, t : Double) -> Double {
   a + b - a * b
 }
 
+fn TabLensCtrl::pill_hide_at(self : TabLensCtrl, t : Double) -> Double {
+  let pa = clamp(self.hold_pill_way.value_at(t), 0.0, 1.0)
+  let pb = clamp(self.tap_pill_up.value_at(t) - self.tap_pill_dn.value_at(t), 0.0, 1.0)
+  clamp(1.0 - (1.0 - pa) * (1.0 - pb), 0.0, 1.0)
+}
+
 fn TabLensCtrl::reset(self : TabLensCtrl) -> Unit {
   self.hold_way.put(0.0)
+  self.hold_pill_way.put(0.0)
   self.tap_up.put(0.0)
   self.tap_dn.put(0.0)
+  self.tap_pill_up.put(0.0)
   self.tap_pill_dn.put(0.0)
   self.hold_active = false
 }
@@ -86,6 +103,7 @@ fn TabLensCtrl::start_hold(self : TabLensCtrl, n : view::View) -> Unit {
   if ui::reduced_motion() {
     self.reset()
     self.hold_way.put(1.0)
+    self.hold_pill_way.put(1.0)
     self.hold_active = true
     return
   }
@@ -94,10 +112,14 @@ fn TabLensCtrl::start_hold(self : TabLensCtrl, n : view::View) -> Unit {
   }
   let at = n.cause_at()
   let cur_h = self.lens_at(at)
+  let cur_hide = self.pill_hide_at(at)
   self.hold_way.put(cur_h)
   self.hold_way.go(n, 1.0, motion::liquid_lens_lift_spring)
+  self.hold_pill_way.put(cur_hide)
+  self.hold_pill_way.go(n, 1.0, motion::liquid_lens_lift_spring)
   self.tap_up.put(0.0)
   self.tap_dn.put(0.0)
+  self.tap_pill_up.put(0.0)
   self.tap_pill_dn.put(0.0)
   self.hold_active = true
 }
@@ -109,6 +131,7 @@ fn TabLensCtrl::end_hold(self : TabLensCtrl, n : view::View) -> Unit {
   }
   self.hold_active = false
   self.hold_way.go(n, 0.0, motion::liquid_lens_lift_spring)
+  self.hold_pill_way.go(n, 0.0, motion::tab_pill_in_spring)
 }
 
 fn TabLensCtrl::trigger_tap_flight(self : TabLensCtrl, n : view::View, trip : Double) -> Unit {
@@ -118,12 +141,14 @@ fn TabLensCtrl::trigger_tap_flight(self : TabLensCtrl, n : view::View, trip : Do
   let at = n.cause_at()
   let hang_ms = clamp(160.0 + trip * 0.25, 180.0, 225.0)
   let cur_tap = clamp(self.tap_up.value_at(at) - self.tap_dn.value_at(at), 0.0, 1.0)
-  let cur_pill = clamp(self.tap_up.value_at(at) - self.tap_pill_dn.value_at(at), 0.0, 1.0)
+  let cur_hide = clamp(self.tap_pill_up.value_at(at) - self.tap_pill_dn.value_at(at), 0.0, 1.0)
   self.tap_up.put(cur_tap)
   self.tap_up.go(n, 1.0, motion::liquid_lens_lift_spring)
   self.tap_dn.put(0.0)
   self.tap_dn.go(n, 1.0, motion::liquid_lens_lift_spring.delayed(hang_ms))
-  self.tap_pill_dn.put(clamp(cur_tap - cur_pill, 0.0, 1.0))
+  self.tap_pill_up.put(cur_hide)
+  self.tap_pill_up.go(n, 1.0, motion::liquid_lens_lift_spring)
+  self.tap_pill_dn.put(0.0)
   self.tap_pill_dn.go(n, 1.0, motion::tab_pill_in_spring.delayed(hang_ms))
 }
 
