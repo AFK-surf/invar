@@ -1354,6 +1354,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (the anchor, where it is one of those moved, put on the first of its stand-ins that did not move: anchor_moved,
   // below)
   let anchor_moved : signals::Ref[(collections::OrderedMap[Int, Bool]) -> Unit] = signals::ref_new(fn(_) { })
+  // (the anchor, where it is gone or moved past the others that showed with it, put on the first of them still in the
+  // order they showed in, whatever the change and however it is shown: anchor_stable, below)
+  let anchor_stable : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let laid_grid = signals::ref_new(-1.0)
   // (whether the last working out changed anything: worked out again with the same keys and no height told otherwise
   // (woken from rest, View::on_rest), what follows it is told nothing)
@@ -1579,6 +1582,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if moved_now.v.length() > 0 {
           (anchor_moved.v)(moved_now.v)
         }
+      }
+      if laid_once && keys_diff {
+        (anchor_stable.v)()
       }
       // (those that showed and are gone, each over the first after it still among them (none: at their foot), as far
       // under the top of what showed as it was; those moved, over the first after it that stays where it was)
@@ -2160,6 +2166,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // moved it or it was asked somewhere since)
   let read_keeps = signals::ref_new(false)
   let anchor_else_start : Array[Option[Double]] = []
+  // (how tall each stand-in was as the anchor was last put, and how tall what showed was then: those drawn in sight
+  // as the keys change, alone, judge which of them kept their order, anchor_stable)
+  let anchor_else_h : Array[Double] = []
+  let anchor_vh = signals::ref_new(0.0)
+  // (how far block `k` is drawn down off where it is laid out now: a `flips` way's, as it goes; none else)
+  let drawn_dy : signals::Ref[(Int) -> Double] = signals::ref_new(fn(_) { 0.0 })
   // (how many blocks it had, and its last, as it was said held where it is at its foot (Scroll::holds_here): blocks
   // come or gone since, with it still at its foot, and it follows its foot again)
   let held_with : signals::Ref[(Int, Option[Int])] = signals::ref_new((0, Option::None))
@@ -3340,6 +3352,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     anchor_x.v = Some(x)
     anchor_else.clear()
     anchor_else_start.clear()
+    anchor_else_h.clear()
+    anchor_vh.v = vh
     // (held by a marked start: the stand-ins' starts read for the next few marked under it, in sight)
     let mut starts_left = if read is Some(_) { 3 } else { 0 }
     let after = match read {
@@ -3359,8 +3373,60 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           None
         }
         anchor_else_start.push(st)
+        anchor_else_h.push(all.h(i))
       }
     }
+  }
+  anchor_stable.v = fn() {
+    guard !s.at_foot() else { return }
+    guard anchor.v is Some((a, a_off)) else { return }
+    let pk = pinned_key.untracked()
+    let secs = pinned_sections.untracked()
+    let vh = anchor_vh.v
+    // (the anchor and those that showed with it, as they are drawn in sight now (a way going draws them off where
+    // they were laid out), but what is pinned: each with how far under the top of what shows it is drawn)
+    let cands : Array[(Int, Double, Option[Double], Double)] = []
+    let mut has_anchor = false
+    for j, o in anchor_else {
+      guard pk != Some(o.0) && !secs.contains(o.0) else { continue }
+      let y = (drawn_dy.v)(o.0) - o.1
+      guard y < vh && y + collections::arr_get(anchor_else_h, j).unwrap_or(0.0) > 0.0 else { continue }
+      if o.0 == a {
+        has_anchor = true
+      }
+      cands.push((o.0, o.1, collections::arr_get(anchor_else_start, j).unwrap_or(Option::None), y))
+    }
+    if !has_anchor && !collections::arr_iter(anchor_else).any(fn(o) { o.0 == a }) {
+      cands.push((a, a_off, anchor_start.v, (drawn_dy.v)(a) - a_off))
+    }
+    guard cands.length() > 0 else { return }
+    // (top to bottom as drawn)
+    for i in 1..<cands.length() {
+      let mut j = i
+      while j > 0 && cands[j - 1].3 > cands[j].3 {
+        let t = cands[j - 1]
+        cands[j - 1] = cands[j]
+        cands[j] = t
+        j = j - 1
+      }
+    }
+    let ranks = collections::arr_map(cands, fn(c) { collections::ordered_map_get_mapkey(laid_at, c.0) })
+    let on = list_in_stable_order(ranks)
+    let mut first = -1
+    for i, c in cands {
+      if on[i] {
+        if c.0 == a {
+          return
+        }
+        if first < 0 {
+          first = i
+        }
+      }
+    }
+    guard first >= 0 else { return }
+    let (k, off, st, _) = cands[first]
+    anchor.v = Some((k, off))
+    anchor_start.v = st
   }
   // (the anchor one of the keys that moved among them: what shows held by the first of its stand-ins that stayed, where it
   // showed, not by one gone elsewhere taking what shows with it)
@@ -4269,6 +4335,26 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             seen = seen + 1
           }
           let j = if seen < all.length() && all.top(seen) < at_now + vh { seen } else { j }
+          // (the one that held what showed, under it, seen and showing still, where one between them was never seen
+          // as it is (made out of sight, measured otherwise than counted as it comes in): that one holds it, what comes
+          // in over it measured anew moving it none)
+          let mut unseen_between = false
+          if j < i && i < all.length() {
+            for q in (j + 1)..<i {
+              if !collections::ordered_map_contains_mapkey(seen_rows, all.key(q)) {
+                unseen_between = true
+                break
+              }
+            }
+          }
+          let j = if unseen_between &&
+          collections::ordered_map_contains_mapkey(seen_rows, all.key(i)) &&
+          holds(all.key(i)) &&
+          all.top(i) < at_now + vh {
+            i
+          } else {
+            j
+          }
           ai = j
           aoff = at_now - all.top(j)
           // (where a block marks what is read in it: the first whose start showed, as the list was last laid out, under
@@ -5508,6 +5594,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       _ => (0.0, 0.0, 0.0, 0.0)
     }
   }
+  if flips {
+    drawn_dy.v = fn(k) { flip_at(k, self.tree.logic_said()).1 }
+  }
   // (as drawn now, bound: following the clock while the way goes)
   let flip_drawn = fn(k : Int, v : View) -> (Double, Double, Double, Double) {
     match flip_way.get() {
@@ -5599,6 +5688,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       flip_whole.clear()
       flip_in_clear()
       flip_way.set(Option::None, loc="ui/src/view/list_window.mbt:5815:7")
+    }
+  }
+  // (a way still going at `at` as a change comes that sets none out of its own (quiet, or nothing of it come, gone or
+  // moved), the answer not being told: kept, each block's offset left of it going on from where it is drawn, what the
+  // change moved there at once; let go of, every block would jump the rest of its way)
+  let flip_goes_on = fn(at : Double) -> Bool {
+    match flip_way.untracked() {
+      Some(w) => w.ends() > at && !answering_now() && !self.tree.answer_holds(self.at)
+      Option::None => false
     }
   }
   let steady_left : signals::Ref[Bool] = signals::ref_new(false)
@@ -5928,6 +6026,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   flip_came.clear()
                   moved_now.v = collections::ordered_map_new()
                   self.tree.answer_mark(self.at)
+                  if flip_goes_on(at) {
+                    return
+                  }
                   (flip_end_off.v)()
                   flip_items.clear()
                   flip_new.clear()
@@ -5979,12 +6080,32 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             !(jumped_at.v == at && off_foot > 0.0) &&
             signals::untracked(fn() { s.at_foot() && follows() }) {
               let mut down = 0.0
+              // (of those that showed and stay, those still in the order they showed in: one moved past the others (put at
+              // the end) comes down to where it is now, the rest kept where they were by none of that)
+              let stay : Array[(Int, Double, Double)] = []
               { let __mbt_mit_5976 = collections::ordered_map_iter_lazy(before); while true { match (__mbt_mit_5976.next)() { Some((k, b)) => {
                 match collections::ordered_map_get_mapkey(after, k) {
-                  Some(a) if ks_has(k) && was_has(k) && b.1 + b.3 > before_list_y && b.1 < before_list_y + before_list_h => down = dmax(down, a.1 - b.1)
+                  // (from where it was laid out: what a way still going drew it off by is that way's, not this change's)
+                  Some(a) if ks_has(k) && was_has(k) && b.1 + b.3 > before_list_y && b.1 < before_list_y + before_list_h => stay.push((k, b.1, a.1 + flip_at(k, at).1))
                   _ => ()
                 }
               }, None => break } } }
+              for i in 1..<stay.length() {
+                let mut j = i
+                while j > 0 && stay[j - 1].1 > stay[j].1 {
+                  let t = stay[j - 1]
+                  stay[j - 1] = stay[j]
+                  stay[j] = t
+                  j = j - 1
+                }
+              }
+              let ks_at = list_rank_of(ks)
+              let kept = list_in_stable_order(collections::arr_map(stay, fn(e) { collections::ordered_map_get_mapkey(ks_at, e.0) }))
+              for i, e in stay {
+                if kept[i] {
+                  down = dmax(down, e.2 - e.1)
+                }
+              }
               if down > 0.001 {
                 foot_room.set(foot_room.untracked() + down, loc="ui/src/view/list_window.mbt:6218:15")
                 self.tree.laid_now() |> ignore
@@ -6035,6 +6156,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               self.tree.answer_mark(self.at)
             }
             guard came else {
+              if flip_goes_on(at) {
+                return
+              }
               (flip_end_off.v)()
               flip_items.clear()
               flip_new.clear()
@@ -7583,6 +7707,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     anchor_again.v = fn(_) { }
     seen_before.v = fn(_) { [] }
     anchor_moved.v = fn(_) { }
+    anchor_stable.v = fn() { }
+    drawn_dy.v = fn(_) { 0.0 }
     ways_off.v = fn() { }
     unpin.v = fn() { }
     floor_off.v = fn() { }

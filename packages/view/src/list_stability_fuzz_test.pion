@@ -1,0 +1,1085 @@
+import "signals"
+import "collections"
+
+// List stability under change, at 120 Hz on a fake clock: `list_anchor_stable` alone, directed regressions, and five
+// deterministic random streams (top-anchored, a chat at its foot, overlapping FLIP ways, the wheel amid changes, rows
+// measured otherwise than counted). What shows is held to within half a point: the row it is held by stays where it
+// was drawn, a way set out mid-flight sets out from where each row is drawn, a wheel's step moves every row that
+// showed by the step exactly, and at rest every row is drawn as tall as it is, in order, meeting the next with no gap
+// nor overlap, what shows covered, at its foot where it follows it.
+
+///|
+/// Half a point: the most anything that should stay still may move.
+let lsf_tol : Double = 0.5
+
+///|
+/// One 120 Hz frame (ms).
+let lsf_dt : Double = 1000.0 / 120.0
+
+// ---------- SplitMix64 ----------
+
+///|
+struct LsfRng {
+  mut s : UInt64
+}
+
+///|
+fn LsfRng::new(seed : UInt64) -> LsfRng {
+  LsfRng::{ s: seed }
+}
+
+///|
+fn LsfRng::next(self : LsfRng) -> UInt64 {
+  self.s = self.s + 0x9E3779B97F4A7C15UL
+  let mut z = self.s
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL
+  z ^ (z >> 31)
+}
+
+///|
+/// Uniform in `0 ..< n` (0 where `n <= 0`).
+fn LsfRng::below(self : LsfRng, n : Int) -> Int {
+  if n <= 0 {
+    return 0
+  }
+  (self.next() >> 33).to_int() % n
+}
+
+///|
+fn LsfRng::chance(self : LsfRng, pct : Int) -> Bool {
+  self.below(100) < pct
+}
+
+// ---------- the list under test ----------
+
+///|
+/// How the list is said: from its end and following it (a chat), its changes flipped, rows counted `est` tall.
+struct LsfSay {
+  from_end : Bool
+  follows : Bool
+  flips : Bool
+  at_once : Bool
+  est : Double
+}
+
+///|
+fn lsf_say(from_end? : Bool, follows? : Bool, flips? : Bool, at_once? : Bool, est? : Double) -> LsfSay {
+  LsfSay::{
+    from_end: from_end.unwrap_or(false),
+    follows: follows.unwrap_or(false),
+    flips: flips.unwrap_or(false),
+    at_once: at_once.unwrap_or(false),
+    est: est.unwrap_or(40.0),
+  }
+}
+
+///|
+/// A list of rows `r<key>`, each as tall as its own signal says, in a 390 × `vh` box, on a fake clock.
+struct LsfRig {
+  clock : signals::Ref[Double]
+  keys : signals::Signal[Array[Int]]
+  hs : collections::OrderedMap[Int, signals::Signal[Double]]
+  rows : collections::OrderedMap[Int, View]
+  scroll : Scroll
+  mut tree : Tree
+  vh : Double
+  say : LsfSay
+  mut next_key : Int
+  fails : Array[String]
+  mut checks : Int
+  trail : Array[String]
+}
+
+///|
+fn LsfRig::h_sig(self : LsfRig, k : Int, h : Double) -> signals::Signal[Double] {
+  match collections::ordered_map_get_mapkey(self.hs, k) {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal(h, same=fn(a, b) { a == b })
+      self.hs.set(k, s)
+      s
+    }
+  }
+}
+
+///|
+fn LsfRig::h_of(self : LsfRig, k : Int) -> Double {
+  match collections::ordered_map_get_mapkey(self.hs, k) {
+    Some(s) => s.untracked()
+    Option::None => -1.0
+  }
+}
+
+///|
+fn lsf_rig(n : Int, say : LsfSay, h : (Int) -> Double, vh? : Double) -> LsfRig {
+  let vh = vh.unwrap_or(300.0)
+  let ks : Array[Int] = []
+  for i in 0..<n {
+    ks.push(i)
+  }
+  let r = LsfRig::{
+    clock: ref_new(0.0),
+    keys: signals::signal_by(ks, same=fn(a, b) { array_is_int(a, b) }),
+    hs: collections::ordered_map_new(),
+    rows: collections::ordered_map_new(),
+    scroll: Scroll::list(),
+    tree: Tree::new(fn(_) { }),
+    vh,
+    say,
+    next_key: n,
+    fails: [],
+    checks: 0,
+    trail: [],
+  }
+  r.tree.dispose()
+  for i in 0..<n {
+    r.h_sig(i, h(i)) |> ignore
+  }
+  let clock = r.clock
+  r.tree = Tree::new(
+    fn(root : View) {
+      let _ = root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        let _ = p.width(Is(Some(390.0))).height(Is(Some(vh)))
+        let _ = p.scrolls_window(
+          r.scroll,
+          fn() { r.keys.get() },
+          fn(slot : View, k : Int) {
+            let hs = r.h_sig(k, say.est)
+            let _ = slot.box(fn(b : View) {
+              r.rows.set(k, b)
+              let _ = b.height(By(fn() { Some(hs.get()) }))
+              let _ = b.words(Is("r\{k}"))
+            })
+          },
+          est=say.est,
+          flips=say.flips,
+          at_once=say.at_once,
+          from_end=say.from_end,
+          follows=fn() { say.follows },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let _ = r.tree.frame(390.0, vh, now=0.0)
+  r
+}
+
+///|
+fn LsfRig::frame(self : LsfRig) -> Unit {
+  let _ = self.tree.frame(390.0, self.vh, now=self.clock.v)
+}
+
+///|
+/// On by `n` frames of 120 Hz, each drawn.
+fn LsfRig::tick(self : LsfRig, n : Int) -> Unit {
+  for _ in 0..<n {
+    self.clock.v = self.clock.v + lsf_dt
+    self.frame()
+  }
+}
+
+///|
+/// On till all that moves has long come to rest (a few 120 Hz frames, then a jump, then frames again).
+fn LsfRig::rest(self : LsfRig) -> Unit {
+  self.tick(3)
+  self.clock.v = self.clock.v + 3000.0
+  self.frame()
+  self.tick(3)
+}
+
+///|
+fn lsf_key_of(words : String) -> Int {
+  guard words.length() > 1 && words.code_unit_at(0) == 'r'.to_int() else { return -1 }
+  let mut k = 0
+  for i in 1..<words.length() {
+    let c = words.code_unit_at(i)
+    guard c >= '0'.to_int() && c <= '9'.to_int() else { return -1 }
+    k = k * 10 + (c - '0'.to_int())
+  }
+  k
+}
+
+///|
+/// Each row drawn (key, top, height, alpha), top to bottom.
+fn LsfRig::drawn_rows(self : LsfRig) -> Array[(Int, Double, Double, Double)] {
+  let out : Array[(Int, Double, Double, Double)] = []
+  for d in self.tree.drawn() {
+    let k = lsf_key_of(d.words)
+    if k >= 0 {
+      out.push((k, d.y, d.h, d.alpha))
+    }
+  }
+  for i in 1..<out.length() {
+    let mut j = i
+    while j > 0 && out[j - 1].1 > out[j].1 {
+      let t = out[j - 1]
+      out[j - 1] = out[j]
+      out[j] = t
+      j = j - 1
+    }
+  }
+  out
+}
+
+///|
+/// The rows that show (any of them inside the box), top to bottom.
+fn LsfRig::seen(self : LsfRig) -> Array[(Int, Double, Double, Double)] {
+  collections::arr_filter(self.drawn_rows(), fn(r) { r.1 + r.2 > 0.001 && r.1 < self.vh - 0.001 })
+}
+
+///|
+fn lsf_find(rows : Array[(Int, Double, Double, Double)], k : Int) -> Option[(Int, Double, Double, Double)] {
+  for r in rows {
+    if r.0 == k {
+      return Some(r)
+    }
+  }
+  Option::None
+}
+
+///|
+fn lsf_rows_text(rows : Array[(Int, Double, Double, Double)]) -> String {
+  collections::arr_map(rows, fn(r) { "r\{r.0}@\{(r.1 * 10.0).round() / 10.0}+\{r.2}" }).join(" ")
+}
+
+///|
+fn LsfRig::fail(self : LsfRig, what : String) -> Unit {
+  if self.fails.length() < 8 {
+    let n = self.trail.length()
+    let last = collections::array_slice_clamp(self.trail, n - 4, n).join(" / ")
+    self.fails.push("[after: \{last}] " + what + " @t=\{self.clock.v} scroll=\{self.scroll.drawn(self.tree)} most=\{self.scroll.most()}")
+  }
+}
+
+///|
+fn LsfRig::at_bound(self : LsfRig) -> Bool {
+  let x = self.scroll.drawn(self.tree)
+  x <= lsf_tol || x >= self.scroll.most() - lsf_tol
+}
+
+///|
+/// The row that should hold what shows over a change from `before` (drawn rows that showed) to keys `ks`: the first
+/// of them on a longest run still in their order (list_anchor_stable).
+fn lsf_expected_anchor(before : Array[(Int, Double, Double, Double)], ks : Array[Int]) -> Option[(Int, Double, Double, Double)] {
+  let at = list_rank_of(ks)
+  let ranks = collections::arr_map(before, fn(r) { collections::ordered_map_get_mapkey(at, r.0) })
+  // (none left in order with another, of two or more: no row is surer than another to hold what shows)
+  let v = collections::arr_filter_map(ranks, fn(r) { r })
+  let mut best = if v.is_empty() { 0 } else { 1 }
+  let ending = Array::make(v.length(), 1)
+  for j in 0..<v.length() {
+    for i in 0..<j {
+      if v[i] < v[j] && ending[i] + 1 > ending[j] {
+        ending[j] = ending[i] + 1
+      }
+    }
+    if ending[j] > best {
+      best = ending[j]
+    }
+  }
+  guard v.length() < 2 || best >= 2 else { return Option::None }
+  match list_anchor_stable(ranks) {
+    Some(i) => Some(before[i])
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Anchor invariance across a change made just now: the row that should hold what shows is drawn where it was. Where
+/// the scroll stopped at one of its ends (what is under or over it too short now), only toward where that end put it:
+/// lower at its foot, higher at its top. Not where it followed its foot.
+fn LsfRig::check_anchor(self : LsfRig, before : Array[(Int, Double, Double, Double)], foot_before : Bool, tag : String) -> Unit {
+  self.checks = self.checks + 1
+  guard !foot_before else { return }
+  guard lsf_expected_anchor(before, self.keys.untracked()) is Some(a) else { return }
+  let x = self.scroll.drawn(self.tree)
+  let at_top = x <= lsf_tol
+  let at_foot = x >= self.scroll.most() - lsf_tol
+  let fits = fn(got : Double, want : Double) {
+    let d = got - want
+    d.abs() <= lsf_tol || (at_foot && d > 0.0) || (at_top && d < 0.0)
+  }
+  let drawn = self.drawn_rows()
+  match lsf_find(drawn, a.0) {
+    Some(now) =>
+    if !fits(now.1, a.1) {
+      self.fail("\{tag}: anchor r\{a.0} drawn at \{now.1}, was \{a.1}; was \{lsf_rows_text(before)}; now \{lsf_rows_text(drawn)}")
+    }
+    Option::None => {
+      // (out of sight now (shrunk over the top, or the end it stopped at put it out of sight): the first drawn under it
+      // starts where the anchor and those between now end)
+      let ks = self.keys.untracked()
+      let mut next : Option[(Double, Double)] = Option::None
+      match collections::arr_search(ks, a.0) {
+        Some(i) => {
+          let mut y = a.1 + self.h_of(a.0)
+          let mut j = i + 1
+          while j < ks.length() && next is Option::None {
+            match lsf_find(drawn, ks[j]) {
+              Some(n) => next = Some((n.1, y))
+              Option::None => y = y + self.h_of(ks[j])
+            }
+            j = j + 1
+          }
+        }
+        Option::None => ()
+      }
+      match next {
+        Some((got, want)) if fits(got, want) => ()
+        // (none drawn under it: the end it stopped at put all of it under what shows)
+        Option::None if at_foot => ()
+        _ => self.fail("\{tag}: anchor r\{a.0} lost; was \{lsf_rows_text(before)}; now \{lsf_rows_text(self.seen())}")
+      }
+    }
+  }
+}
+
+///|
+/// Continuity across a change made just now (a way set out, a quiet change outside what shows): each row drawn
+/// before and after where it was drawn.
+fn LsfRig::check_still(self : LsfRig, before : Array[(Int, Double, Double, Double)], tag : String) -> Unit {
+  self.checks = self.checks + 1
+  let now = self.drawn_rows()
+  for b in before {
+    match lsf_find(now, b.0) {
+      Some(n) if (n.1 - b.1).abs() > lsf_tol => self.fail("\{tag}: r\{b.0} jumped \{b.1} -> \{n.1}")
+      _ => ()
+    }
+  }
+}
+
+///|
+/// At rest: every row that shows drawn whole, as tall as it is said, in the keys' order, meeting the next with no gap
+/// nor overlap, none missing between, what shows covered where the list is long enough, at its foot where it follows.
+fn LsfRig::check_rest(self : LsfRig, tag : String) -> Unit {
+  self.checks = self.checks + 1
+  // (flipped at its foot, what was over a row that went or shrank there never comes down: the room it left kept under
+  // the last row, going as the hand scrolls it off. Scrolled off and back to the foot, none of it is left)
+  if self.say.flips && self.say.follows {
+    match collections::arr_last(self.seen()) {
+      Some(l) if l.1 + l.2 < self.vh - lsf_tol && collections::arr_last(self.keys.untracked()) == Some(l.0) => {
+        let room = self.vh - (l.1 + l.2)
+        let _ = self.tree.wheel_at(100.0, 100.0, 0.0, -(room + 20.0), 0, self.clock.v)
+        self.tick(2)
+        let _ = self.tree.wheel_at(100.0, 100.0, 0.0, room + 400.0, 0, self.clock.v)
+        self.rest()
+      }
+      _ => ()
+    }
+  }
+  let rows = self.seen()
+  let ks = self.keys.untracked()
+  let at = list_rank_of(ks)
+  if ks.is_empty() {
+    return
+  }
+  if rows.is_empty() {
+    self.fail("\{tag}: nothing shows of \{ks.length()} rows")
+    return
+  }
+  let mut total = 0.0
+  for k in ks {
+    total = total + self.h_of(k)
+  }
+  for i, r in rows {
+    if r.3 < 0.999 {
+      self.fail("\{tag}: r\{r.0} still fading (alpha \{r.3})")
+    }
+    if (r.2 - self.h_of(r.0)).abs() > lsf_tol {
+      self.fail("\{tag}: r\{r.0} drawn \{r.2} tall, is \{self.h_of(r.0)}")
+    }
+    if i > 0 {
+      let p = rows[i - 1]
+      let gap = r.1 - (p.1 + p.2)
+      if gap.abs() > lsf_tol {
+        self.fail("\{tag}: gap \{gap} between r\{p.0} and r\{r.0}")
+      }
+      match (collections::ordered_map_get_mapkey(at, p.0), collections::ordered_map_get_mapkey(at, r.0)) {
+        (Some(a), Some(b)) if b != a + 1 => self.fail("\{tag}: r\{p.0} (#\{a}) then r\{r.0} (#\{b})")
+        (Some(_), Some(_)) => ()
+        _ => self.fail("\{tag}: a row drawn that is not among the keys")
+      }
+    }
+  }
+  let first = rows[0]
+  let last = rows[rows.length() - 1]
+  if total >= self.vh + lsf_tol {
+    if first.1 > lsf_tol {
+      self.fail("\{tag}: top uncovered, first r\{first.0} at \{first.1}")
+    }
+    if last.1 + last.2 < self.vh - lsf_tol {
+      self.fail("\{tag}: foot uncovered, last r\{last.0} ends \{last.1 + last.2}")
+    }
+  }
+  if self.say.follows && self.scroll.at_foot_now() {
+    if ks[ks.length() - 1] != last.0 || (total >= self.vh && (last.1 + last.2 - self.vh).abs() > lsf_tol) {
+      self.fail("\{tag}: at its foot but r\{last.0} ends \{last.1 + last.2}")
+    }
+  }
+}
+
+///|
+/// Held at its foot across a quiet change made just now: its last row ends at the box's foot, where all of it is taller
+/// than the box.
+fn LsfRig::check_foot(self : LsfRig, tag : String) -> Unit {
+  self.checks = self.checks + 1
+  let ks = self.keys.untracked()
+  let mut total = 0.0
+  for k in ks {
+    total = total + self.h_of(k)
+  }
+  guard ks.length() > 0 && total > self.vh + lsf_tol else { return }
+  match lsf_find(self.drawn_rows(), ks[ks.length() - 1]) {
+    Some(l) if (l.1 + l.2 - self.vh).abs() <= lsf_tol => ()
+    Some(l) => self.fail("\{tag}: off its foot, r\{l.0} ends \{l.1 + l.2}")
+    Option::None => self.fail("\{tag}: off its foot, the last not drawn")
+  }
+}
+
+///|
+fn LsfRig::done(self : LsfRig, label : String) -> Unit {
+  let fails = self.fails.copy()
+  let checks = self.checks
+  self.tree.dispose()
+  debug_assert(fails.is_empty(), label + " (\{checks} checks): " + fails.join(" | "))
+}
+
+///|
+/// Sets the keys in an event now, quietly or as a transition.
+fn LsfRig::set_keys(self : LsfRig, ks : Array[Int], way : Bool) -> Unit {
+  self.tree.event(self.clock.v, fn() {
+    if way {
+      transition(fn() { self.keys.set(ks) })
+    } else {
+      self.keys.set(ks)
+    }
+  })
+  self.frame()
+}
+
+///|
+fn LsfRig::set_h(self : LsfRig, k : Int, h : Double, way : Bool) -> Unit {
+  let s = self.h_sig(k, h)
+  let row = collections::ordered_map_get_mapkey(self.rows, k)
+  self.tree.event(self.clock.v, fn() {
+    if way {
+      // (its height's way said in the change, where its row is made: View::resizes)
+      transition(fn() {
+        match row {
+          Some(v) if v.alive() => v.resizes() |> ignore
+          _ => ()
+        }
+        s.set(h)
+      })
+    } else {
+      s.set(h)
+    }
+  })
+  self.frame()
+}
+
+///|
+fn LsfRig::fresh(self : LsfRig, h : Double) -> Int {
+  let k = self.next_key
+  self.next_key = k + 1
+  self.h_sig(k, h) |> ignore
+  k
+}
+
+///|
+/// One step of the wheel, `dy` points (down the list: positive), drawn in the next frame: each row that showed moved
+/// up by `dy` exactly, unless the scroll came to one of its ends.
+fn LsfRig::wheel_step(self : LsfRig, dy : Double, tag : String) -> Unit {
+  self.checks = self.checks + 1
+  // (a way going moves the rows by itself: judged only from rest, a frame on showing nothing moved)
+  let mut still = true
+  if self.say.flips {
+    let s0 = self.drawn_rows()
+    self.tick(1)
+    let s1 = self.drawn_rows()
+    still = s0.length() == s1.length()
+    for i in 0..<s0.length() {
+      if still && (s0[i].0 != s1[i].0 || (s0[i].1 - s1[i].1).abs() > 0.001 || (s0[i].2 - s1[i].2).abs() > 0.001) {
+        still = false
+      }
+    }
+  }
+  let before = self.seen()
+  // (within how far it can go, as it was laid out: a step past an end stops there)
+  let x0 = self.scroll.drawn(self.tree)
+  let inside = x0 + dy > lsf_tol && x0 + dy < self.scroll.most() - lsf_tol
+  let _ = self.tree.wheel_at(100.0, 100.0, 0.0, dy, 0, self.clock.v)
+  self.tick(1)
+  guard still && inside && !self.at_bound() else { return }
+  let now = self.drawn_rows()
+  for b in before {
+    match lsf_find(now, b.0) {
+      Some(n) if (n.1 - (b.1 - dy)).abs() > lsf_tol => {
+        self.fail("\{tag}: wheel \{dy}: r\{b.0} \{b.1} -> \{n.1}; was \{lsf_rows_text(before)}; now \{lsf_rows_text(self.seen())} keys \{self.keys.untracked().length()} x0 \{x0}")
+        return
+      }
+      _ => ()
+    }
+  }
+}
+
+// ---------- key edits ----------
+
+///|
+fn lsf_without(ks : Array[Int], k : Int) -> Array[Int] {
+  collections::arr_filter(ks, fn(x) { x != k })
+}
+
+///|
+fn lsf_insert(ks : Array[Int], i : Int, k : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for j, x in ks {
+    if j == i {
+      out.push(k)
+    }
+    out.push(x)
+  }
+  if i >= ks.length() {
+    out.push(k)
+  }
+  out
+}
+
+///|
+/// Index among `ks` of a random key from the part `where` names: 0 over what shows, 1 among it, 2 under it.
+fn LsfRig::pick(self : LsfRig, rng : LsfRng, where_ : Int) -> Option[Int] {
+  let ks = self.keys.untracked()
+  guard ks.length() > 0 else { return Option::None }
+  // (what is drawn, the slots' margin too, by where each is among the keys: drawn off where it is laid out mid-way,
+  // its order down the box is not theirs)
+  let at = list_rank_of(ks)
+  let mut lo = ks.length()
+  let mut hi = -1
+  for r in self.drawn_rows() {
+    match collections::ordered_map_get_mapkey(at, r.0) {
+      Some(i) => {
+        lo = collections::int_min(lo, i)
+        hi = collections::int_max(hi, i)
+      }
+      Option::None => ()
+    }
+  }
+  if hi < 0 {
+    lo = 0
+    hi = ks.length() - 1
+  }
+  let (a, b) = match where_ {
+    0 => (0, lo - 1)
+    1 => (lo, hi)
+    _ => (hi + 1, ks.length() - 1)
+  }
+  guard b >= a else { return Option::None }
+  Some(a + rng.below(b - a + 1))
+}
+
+///|
+/// One random change of keys or a height: what changed told for the log.
+fn LsfRig::random_edit(self : LsfRig, rng : LsfRng, way : Bool, hmin : Double, hmax : Double) -> String {
+  let ks = self.keys.untracked()
+  let rand_h = fn() { hmin + rng.below((hmax - hmin).to_int() + 1).to_double() }
+  let op = rng.below(7)
+  let where_ = rng.below(3)
+  match op {
+    0 => {
+      let n = 1 + rng.below(3)
+      let i = match self.pick(rng, where_) {
+        Some(i) => i
+        Option::None => ks.length()
+      }
+      let mut out = ks
+      for j in 0..<n {
+        out = lsf_insert(out, i + j, self.fresh(rand_h()))
+      }
+      self.set_keys(out, way)
+      "insert \{n} at \{i}"
+    }
+    1 =>
+    match self.pick(rng, where_) {
+      Some(i) if ks.length() > 4 => {
+        self.set_keys(lsf_without(ks, ks[i]), way)
+        "delete #\{i}"
+      }
+      _ => "none"
+    }
+    2 =>
+    match (self.pick(rng, where_), ks.length() > 2) {
+      (Some(i), true) => {
+        let k = ks[i]
+        let rest = lsf_without(ks, k)
+        let to = rng.below(rest.length() + 1)
+        self.set_keys(lsf_insert(rest, to, k), way)
+        "move #\{i} to #\{to}"
+      }
+      _ => "none"
+    }
+    3 => {
+      // the top row that shows to the end of the list
+      let seen = self.seen()
+      guard seen.length() > 1 else { return "none" }
+      let k = seen[0].0
+      let out = lsf_without(ks, k)
+      out.push(k)
+      self.set_keys(out, way)
+      "top r\{k} to end"
+    }
+    4 => {
+      // the two top rows that show gone, the third to the end
+      let seen = self.seen()
+      guard seen.length() > 3 else { return "none" }
+      let mut out = lsf_without(lsf_without(ks, seen[0].0), seen[1].0)
+      out = lsf_without(out, seen[2].0)
+      out.push(seen[2].0)
+      self.set_keys(out, way)
+      "top two gone, third to end"
+    }
+    _ =>
+    match self.pick(rng, where_) {
+      Some(i) => {
+        let h = rand_h()
+        self.set_h(ks[i], h, way)
+        "height #\{i} -> \{h}"
+      }
+      Option::None => "none"
+    }
+  }
+}
+
+// ---------- list_anchor_stable ----------
+
+test "list_anchor_stable: edges, fast path, moved, removed, reversed, ties" {
+  let none : Array[Option[Int]] = []
+  debug_assert(list_anchor_stable(none) == Option::None, "empty")
+  debug_assert(list_anchor_stable([Option::None, Option::None]) == Option::None, "all gone")
+  debug_assert(list_anchor_stable([Some(7)]) == Some(0), "one")
+  debug_assert(list_anchor_stable([Option::None, Some(7)]) == Some(1), "one survivor after a gone one")
+  debug_assert(list_anchor_stable([Some(3), Some(4), Some(9), Some(12)]) == Some(0), "rising: the first")
+  // the top row taken to the end: its neighbours, in their order, hold
+  debug_assert(list_anchor_stable([Some(59), Some(25), Some(26), Some(27), Some(28)]) == Some(1), "top to end")
+  // the two top gone, the third taken to the end: the fourth holds
+  debug_assert(list_anchor_stable([Option::None, Option::None, Some(57), Some(22), Some(23), Some(24)]) == Some(3), "two gone, third to end")
+  // all reversed: every one a run of one, the first holds
+  debug_assert(list_anchor_stable([Some(5), Some(4), Some(3), Some(2)]) == Some(0), "reversed")
+  // two runs as long: the one starting first
+  debug_assert(list_anchor_stable([Some(10), Some(11), Some(1), Some(2)]) == Some(0), "tie: the first run")
+  debug_assert(list_anchor_stable([Some(1), Some(10), Some(2), Some(11)]) == Some(0), "tie interleaved")
+  // a row moved up among them, not the top
+  debug_assert(list_anchor_stable([Some(1), Some(2), Some(0), Some(3), Some(4)]) == Some(0), "middle row moved up")
+  let on = list_in_stable_order([Some(9), Some(1), Option::None, Some(2), Some(0), Some(3)])
+  debug_assert(on == [false, true, false, true, false, true], "membership")
+}
+
+// ---------- directed ----------
+
+test "list stability: a plain list's top row moved to the end, quietly, holds what shows" {
+  for at_once in [false, true] {
+    let r = lsf_rig(60, lsf_say(at_once~), fn(_) { 40.0 })
+    r.scroll.put(1010.0)
+    r.tick(2)
+    let before = r.seen()
+    debug_assert(before[0].0 == 25, "r25 on top")
+    let out = lsf_without(r.keys.untracked(), 25)
+    out.push(25)
+    r.set_keys(out, false)
+    r.check_anchor(before, false, "top to end")
+    match lsf_find(r.drawn_rows(), 26) {
+      Some(x) => debug_assert((x.1 - 30.0).abs() <= lsf_tol, "r26 stays at 30: \{x.1}")
+      Option::None => debug_assert(false, "r26 drawn")
+    }
+    r.rest()
+    r.check_rest("rest")
+    r.done("top to end (at_once=\{at_once})")
+  }
+}
+
+test "list stability: the top row gone and the next moved to the end: the third holds" {
+  let r = lsf_rig(60, lsf_say(), fn(_) { 40.0 })
+  r.scroll.put(1010.0)
+  r.tick(2)
+  let before = r.seen()
+  let out = lsf_without(lsf_without(r.keys.untracked(), 25), 26)
+  out.push(26)
+  r.set_keys(out, false)
+  match lsf_find(r.drawn_rows(), 27) {
+    Some(x) => debug_assert((x.1 - 70.0).abs() <= lsf_tol, "r27 stays at 70: \{x.1}")
+    Option::None => debug_assert(false, "r27 drawn")
+  }
+  r.check_anchor(before, false, "gone + moved")
+  r.rest()
+  r.check_rest("rest")
+  r.done("gone + moved")
+}
+
+test "list stability: flips, a second way set out 40 ms into the first, sets out from where rows are drawn" {
+  let r = lsf_rig(60, lsf_say(flips=true), fn(_) { 40.0 })
+  r.scroll.put(400.0)
+  r.tick(2)
+  let ks = r.keys.untracked()
+  // first: a row put in among those that show
+  r.set_keys(lsf_insert(ks, 13, r.fresh(60.0)), true)
+  r.tick(5)
+  let before = r.drawn_rows()
+  r.set_keys(lsf_without(r.keys.untracked(), 14), true)
+  r.check_still(before, "second way")
+  r.rest()
+  r.check_rest("rest")
+  r.done("overlapping ways")
+}
+
+test "list stability: flips, a quiet change out of sight mid-way moves nothing drawn" {
+  let r = lsf_rig(60, lsf_say(flips=true), fn(_) { 40.0 })
+  r.scroll.put(400.0)
+  r.tick(2)
+  r.set_keys(lsf_insert(r.keys.untracked(), 13, r.fresh(60.0)), true)
+  r.tick(4)
+  // under what shows
+  let before = r.drawn_rows()
+  r.set_keys(lsf_insert(r.keys.untracked(), 50, r.fresh(40.0)), false)
+  r.check_still(before, "quiet under")
+  r.tick(2)
+  // over what shows
+  let before = r.drawn_rows()
+  r.set_keys(lsf_without(r.keys.untracked(), 2), false)
+  r.check_still(before, "quiet over")
+  r.tick(2)
+  // a height over what shows
+  let before = r.drawn_rows()
+  r.set_h(1, 90.0, false)
+  r.check_still(before, "quiet height over")
+  r.rest()
+  r.check_rest("rest")
+  r.done("quiet mid-way")
+}
+
+test "list stability: rows over what shows measured taller than counted move nothing that shows" {
+  let r = lsf_rig(80, lsf_say(est=40.0), fn(_) { 120.0 })
+  r.scroll.put(3000.0)
+  r.tick(2)
+  // up a step at a time: each row measured as it comes in, what shows moved by the step alone
+  // (the scroll itself put further down by as much as was measured over it: what shows moved by the wheel alone)
+  for _ in 0..<40 {
+    r.wheel_step(-30.0, "settle")
+  }
+  r.rest()
+  r.check_rest("rest")
+  r.done("measured settle")
+}
+
+test "list stability: flips, a row's height on its way, a change elsewhere in a transition keeps that way" {
+  let r = lsf_rig(60, lsf_say(flips=true), fn(_) { 40.0 })
+  r.scroll.put(400.0)
+  r.tick(2)
+  r.set_h(12, 80.0, true)
+  r.tick(6)
+  // (a row far under what shows taken out in a transition: nothing of it comes, goes or moves in sight)
+  let before = r.drawn_rows()
+  r.set_keys(lsf_without(r.keys.untracked(), 40), true)
+  r.check_still(before, "change elsewhere")
+  r.tick(1)
+  match lsf_find(r.drawn_rows(), 12) {
+    Some(x) => debug_assert(x.2 < 79.0, "r12 still on its way: \{x.2}")
+    Option::None => debug_assert(false, "r12 drawn")
+  }
+  r.rest()
+  r.check_rest("rest")
+  r.done("way kept")
+}
+
+test "list stability: a wheel turned on past its foot keeps it following its foot" {
+  let r = lsf_rig(30, lsf_say(from_end=true, follows=true), fn(i) { 40.0 + ((i * 29) % 61).to_double() })
+  r.tick(2)
+  let _ = r.tree.wheel_at(100.0, 100.0, 0.0, 100.0, 0, r.clock.v)
+  r.tick(1)
+  let out = r.keys.untracked().copy()
+  out.push(r.fresh(50.0))
+  r.set_keys(out, false)
+  r.check_foot("new after a wheel at its foot")
+  r.rest()
+  r.check_rest("rest")
+  r.done("wheel at foot")
+}
+
+test "list stability: flips at its foot, the top row moved to the end leaves no room under the last" {
+  let r = lsf_rig(30, lsf_say(from_end=true, follows=true, flips=true), fn(i) { 40.0 + ((i * 29) % 61).to_double() })
+  r.tick(2)
+  let top = r.seen()[0].0
+  let out = lsf_without(r.keys.untracked(), top)
+  out.push(top)
+  let before = r.drawn_rows()
+  r.set_keys(out, true)
+  r.check_still(before, "moved to the end")
+  r.rest()
+  match collections::arr_last(r.seen()) {
+    Some(l) => debug_assert(l.0 == top && (l.1 + l.2 - r.vh).abs() <= lsf_tol, "r\{l.0} last, ends \{l.1 + l.2}")
+    Option::None => debug_assert(false, "rows drawn")
+  }
+  r.done("moved to end at foot")
+}
+
+test "list stability: flips at its foot, a way set out mid-way counts no room for the way going" {
+  let r = lsf_rig(30, lsf_say(from_end=true, follows=true, flips=true), fn(_) { 60.0 })
+  r.tick(2)
+  let ks = r.keys.untracked()
+  r.set_h(ks[ks.length() - 2], 30.0, true)
+  r.tick(4)
+  let before = r.drawn_rows()
+  r.set_keys(lsf_without(r.keys.untracked(), 0), true)
+  r.check_still(before, "second way")
+  r.rest()
+  r.check_rest("rest")
+  r.done("residual not room")
+}
+
+// ---------- 120 Hz random streams ----------
+
+///|
+/// Edits quietly, each judged by the row that should hold what shows; a few frames between; now and then put
+/// somewhere else, now and then judged at rest.
+fn lsf_quiet_stream(r : LsfRig, rng : LsfRng, steps : Int, hmin : Double, hmax : Double, tag : String) -> Unit {
+  for step in 0..<steps {
+    if rng.chance(10) {
+      r.scroll.put(rng.below((r.scroll.most() + 1.0).to_int()).to_double())
+      r.tick(2)
+    }
+    let before = r.seen()
+    let foot = r.scroll.at_foot_now()
+    let what = r.random_edit(rng, false, hmin, hmax)
+    r.trail.push(what)
+    r.check_anchor(before, foot, "\{tag}#\{step} \{what}")
+    r.tick(rng.below(6))
+    if rng.chance(15) {
+      r.rest()
+      r.check_rest("\{tag}#\{step} rest")
+    }
+  }
+  r.rest()
+  r.check_rest("\{tag} end")
+}
+
+///|
+fn lsf_stream1(seed : UInt64, steps : Int) -> Unit {
+  let rng = LsfRng::new(seed)
+  let r = lsf_rig(80, lsf_say(at_once=seed % 2UL == 0UL), fn(i) { 30.0 + ((i * 37) % 51).to_double() })
+  r.scroll.put(1200.0)
+  r.tick(2)
+  lsf_quiet_stream(r, rng, steps, 30.0, 80.0, "s1")
+  r.done("stream 1 seed \{seed}")
+}
+
+test "list stability fuzz 1: top-anchored, quiet edits over, in and under what shows" {
+  for seed in [11UL, 12UL, 13UL] {
+    lsf_stream1(seed, 50)
+  }
+}
+
+///|
+fn lsf_stream2(seed : UInt64, steps : Int) -> Unit {
+  let rng = LsfRng::new(seed)
+  // (odd seeds: its changes flipped, half of them on a way)
+  let flips = seed % 2UL == 1UL
+  let r = lsf_rig(30, lsf_say(from_end=true, follows=true, flips~), fn(i) { 40.0 + ((i * 29) % 61).to_double() })
+  r.tick(2)
+  for step in 0..<steps {
+    let before = r.seen()
+    let drawn = r.drawn_rows()
+    let foot = r.scroll.at_foot_now()
+    let ks = r.keys.untracked()
+    let way = flips && rng.chance(50)
+    let op = rng.below(6)
+    let what = match op {
+      0 => {
+        // the newest growing as it streams in
+        let k = ks[ks.length() - 1]
+        let h = r.h_of(k) + 8.0 + rng.below(30).to_double()
+        r.set_h(k, h, way)
+        "tail grows to \{h}"
+      }
+      1 => {
+        let k = r.fresh(40.0 + rng.below(60).to_double())
+        let out = ks.copy()
+        out.push(k)
+        r.set_keys(out, way)
+        "new r\{k}"
+      }
+      2 => {
+        // a page of history over all of it
+        let page : Array[Int] = []
+        for _ in 0..<8 {
+          page.push(r.fresh(40.0 + rng.below(60).to_double()))
+        }
+        let out : Array[Int] = []
+        out.extend(page)
+        out.extend(ks)
+        r.set_keys(out, way)
+        "history page"
+      }
+      3 => {
+        let dy = if rng.chance(50) { -(20.0 + rng.below(140).to_double()) } else { 20.0 + rng.below(140).to_double() }
+        r.wheel_step(dy, "s2#\{step}")
+        "wheel \{dy}"
+      }
+      _ => r.random_edit(rng, way, 40.0, 100.0)
+    }
+    r.trail.push(what + (if way { " (way)" } else { "" }))
+    if op != 3 {
+      if way {
+        r.check_still(drawn, "s2#\{step} way: \{what}")
+      } else {
+        r.check_anchor(before, foot, "s2#\{step} \{what}")
+        if foot && !flips {
+          r.check_foot("s2#\{step} \{what}")
+        }
+      }
+    }
+    r.tick(rng.below(6))
+    if rng.chance(20) {
+      r.rest()
+      r.check_rest("s2#\{step} rest")
+    }
+  }
+  r.rest()
+  r.check_rest("s2 end")
+  r.done("stream 2 seed \{seed}")
+}
+
+test "list stability fuzz 2: a chat from its end, following it: the last growing, new ones, history over it" {
+  // (301, 345, 363: flipped, each once let a row moved to the end, a way's offset or a stand-in drawn out of sight
+  // throw it off where it stood)
+  for seed in [21UL, 22UL, 301UL, 345UL, 363UL] {
+    lsf_stream2(seed, 50)
+  }
+}
+
+///|
+fn lsf_stream3(seed : UInt64, steps : Int) -> Unit {
+  let rng = LsfRng::new(seed)
+  let r = lsf_rig(70, lsf_say(flips=true), fn(i) { 36.0 + ((i * 23) % 41).to_double() })
+  r.scroll.put(900.0)
+  r.tick(2)
+  for step in 0..<steps {
+    let before = r.drawn_rows()
+    if rng.chance(70) {
+      let what = r.random_edit(rng, true, 30.0, 90.0)
+      r.trail.push(what + " (way)")
+      r.check_still(before, "s3#\{step} way: \{what}")
+    } else {
+      // quiet, out of sight: a row put in, taken out or grown over or under what shows
+      let where_ = if rng.chance(50) { 0 } else { 2 }
+      match r.pick(rng, where_) {
+        Some(i) => {
+          let ks = r.keys.untracked()
+          match rng.below(3) {
+            0 => r.set_keys(lsf_insert(ks, if where_ == 0 { i } else { i + 1 }, r.fresh(50.0)), false)
+            1 => r.set_keys(lsf_without(ks, ks[i]), false)
+            _ => r.set_h(ks[i], 30.0 + rng.below(60).to_double(), false)
+          }
+          r.trail.push("quiet \{where_}")
+          r.check_still(before, "s3#\{step} quiet \{where_}")
+        }
+        Option::None => ()
+      }
+    }
+    // (the next at any phase of the way: at once, a few frames on, or once at rest)
+    r.tick(rng.below(24))
+    if rng.chance(10) {
+      r.rest()
+      r.check_rest("s3#\{step} rest")
+    }
+  }
+  r.rest()
+  r.check_rest("s3 end")
+  r.done("stream 3 seed \{seed}")
+}
+
+test "list stability fuzz 3: overlapping FLIP ways and quiet changes out of sight mid-way" {
+  for seed in [31UL, 32UL, 33UL] {
+    lsf_stream3(seed, 40)
+  }
+}
+
+///|
+fn lsf_stream4(seed : UInt64, steps : Int) -> Unit {
+  let rng = LsfRng::new(seed)
+  let r = lsf_rig(90, lsf_say(), fn(i) { 30.0 + ((i * 41) % 71).to_double() })
+  r.scroll.put(1500.0)
+  r.tick(2)
+  for step in 0..<steps {
+    if rng.chance(55) {
+      let dy = (if rng.chance(50) { -1.0 } else { 1.0 }) * (4.0 + rng.below(90).to_double())
+      r.wheel_step(dy, "s4#\{step}")
+      r.trail.push("wheel \{dy}")
+    } else {
+      let before = r.seen()
+      let what = r.random_edit(rng, false, 30.0, 100.0)
+      r.trail.push(what)
+      r.check_anchor(before, false, "s4#\{step} \{what}")
+    }
+    r.tick(rng.below(3))
+    if rng.chance(8) {
+      r.rest()
+      r.check_rest("s4#\{step} rest")
+    }
+  }
+  r.rest()
+  r.check_rest("s4 end")
+  r.done("stream 4 seed \{seed}")
+}
+
+test "list stability fuzz 4: the wheel amid quiet changes" {
+  // (252: a row changed out of sight, brought in by the wheel under one measured as it was counted, once moved what
+  // showed)
+  for seed in [41UL, 42UL, 252UL] {
+    lsf_stream4(seed, 60)
+  }
+}
+
+///|
+fn lsf_stream5(seed : UInt64, steps : Int) -> Unit {
+  let rng = LsfRng::new(seed)
+  let hs : Array[Double] = []
+  for _ in 0..<120 {
+    hs.push(24.0 + rng.below(117).to_double())
+  }
+  let r = lsf_rig(120, lsf_say(est=48.0), fn(i) { hs[i] })
+  r.tick(1)
+  for step in 0..<steps {
+    match rng.below(5) {
+      0 => {
+        // far off, among rows never measured
+        r.scroll.put(rng.below((r.scroll.most() + 1.0).to_int()).to_double())
+        r.tick(2)
+      }
+      1 | 2 => {
+        let dy = (if rng.chance(60) { -1.0 } else { 1.0 }) * (10.0 + rng.below(110).to_double())
+        r.wheel_step(dy, "s5#\{step}")
+      }
+      _ => {
+        let before = r.seen()
+        let what = r.random_edit(rng, false, 24.0, 140.0)
+        r.trail.push(what)
+        r.check_anchor(before, false, "s5#\{step} \{what}")
+      }
+    }
+    r.tick(rng.below(3))
+    if rng.chance(10) {
+      r.rest()
+      r.check_rest("s5#\{step} rest")
+    }
+  }
+  r.rest()
+  r.check_rest("s5 end")
+  r.done("stream 5 seed \{seed}")
+}
+
+test "list stability fuzz 5: rows 24 to 140 tall counted 48, measured as they come in" {
+  for seed in [51UL, 52UL, 53UL] {
+    lsf_stream5(seed, 50)
+  }
+}

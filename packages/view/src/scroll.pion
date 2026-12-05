@@ -905,8 +905,14 @@ fn Scroll::held_dy(self : Scroll, tree : Tree, at : Int, t : Double) -> Double {
 ///|
 /// Moved by `d` (down the column) at `t`, as far as it can go: whether it moved.
 fn Scroll::moved(self : Scroll, t : Double, d : Double) -> Bool {
+  let at_foot = self.at_foot()
   let was = self.stopped(t)
   let to = dclamp(was + d, signals::untracked(fn() { self.top_now() }), self.most())
+  // (at its foot however far that comes to be and moved none (turned on past it): there still, followed as it was)
+  if at_foot && to == was {
+    self.x.set(Double::from_bits(0x7ff0000000000000L))
+    return false
+  }
   self.x.set(to)
   self.tuck_met(to)
   if to != was {
