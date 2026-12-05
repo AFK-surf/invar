@@ -112,33 +112,87 @@ test "context_menu_key: modal isolation and explicit on_key/keymap precedence" {
   t.dispose()
 }
 
-test "context_menu_key: focused Field opens field context menu outside IME composition and suppresses while composing" {
-  let ed = Field::new(text="hello world")
-  let hits = signals::ref_new(0)
+test "context_menu_key: focused Field opens field context menu anchored at caret across lines and suppresses while composing" {
+  let ed = Field::new(text="hello world\nsecond line\nthird line")
+  let pts : Array[(Double, Double)] = []
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.width(.Is(Some(300.0))).height(.Is(Some(120.0)))
-      on_field_menu(root, fn(_id, _x, _y, _can) { hits.v = hits.v + 1 })
-      let _ = field(root, ed).width(.Is(Some(200.0))).height(.Is(Some(36.0)))
+      let _ = root.width(.Is(Some(500.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
+      on_field_menu(root, fn(_id, x, y, _can) { pts.push((x, y)) })
+      let _ = field(root, ed, min_lines=4, max_lines=4).width(.Is(Some(420.0))).height(.Is(Some(120.0)))
     },
-    w=300.0,
-    h=120.0,
+    w=500.0,
+    h=200.0,
   )
   t.frame()
   ed.focus()
   t.frame()
 
+  // Caret starts at end of line 3 ("third line"): must match Tester::ime_rect() bottom-left exactly (and stay left of box center 230).
+  let (ime_x, ime_y, _ime_w, ime_h) = t.ime_rect()
   t.key(key_code_context_menu)
-  cmk_assert(hits.v == 1, "ContextMenu opens focused Field menu, got \{hits.v}")
+  cmk_assert(pts.length() == 1, "ContextMenu opens focused Field menu, got \{pts.length()}")
+  let (x_l3, y_l3) = pts[0]
+  cmk_assert(x_l3 < 180.0, "caret anchor x (\{x_l3}) must track text end, not wide 420pt box center (230)")
+  cmk_assert(
+    cmk_near(x_l3, ime_x) && cmk_near(y_l3, ime_y + ime_h),
+    "caret anchor (\{x_l3},\{y_l3}) must match ime_rect bottom-left (\{ime_x},\{ime_y + ime_h})",
+  )
+
+  // Move caret to start of document (line 1, col 0): anchor moves left and up by ~2 lines.
+  ed.st.caret = 0
+  ed.st.anchor = 0
   t.key(key_code_f10, mods=mod_shift_key)
-  cmk_assert(hits.v == 2, "Shift+F10 opens focused Field menu, got \{hits.v}")
+  cmk_assert(pts.length() == 2, "Shift+F10 opens focused Field menu, got \{pts.length()}")
+  let (x_l1_start, y_l1) = pts[1]
+  cmk_assert(x_l1_start < x_l3 - 20.0, "caret at line 1 col 0 (\{x_l1_start}) must be left of end of line 3 (\{x_l3})")
+  cmk_assert(y_l3 > y_l1 + 20.0, "caret on line 3 (\{y_l3}) must be below line 1 (\{y_l1})")
 
   // Active IME composition must suppress keyboard context menu.
   ed.st.marked = "ni"
   t.key(key_code_context_menu)
   t.key(key_code_f10, mods=mod_shift_key)
-  cmk_assert(hits.v == 2, "IME composition must suppress keyboard context menu, got \{hits.v}")
+  cmk_assert(pts.length() == 2, "IME composition must suppress keyboard context menu, got \{pts.length()}")
   ed.st.marked = ""
+  t.dispose()
+}
+
+test "context_menu_key: Tree::menu_for clamps out-of-box anchor_pt and falls back to center on NaN" {
+  let events : Array[(Double, Double, Double, Double)] = []
+  let node_id : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(.Is(Some(300.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
+      let b = root.box(fn(box_v : view::View) {
+        let _ = box_v
+          .width(.Is(Some(100.0)))
+          .height(.Is(Some(60.0)))
+          .on_menu(fn(m : view::Menu) { events.push((m.x, m.y, m.wx, m.wy)) })
+      })
+      node_id.push(b.id())
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.frame()
+  let tree = match view_app.v {
+    Some(tr) => tr
+    Option::None => panic("missing tree")
+  }
+  let id = node_id[0]
+
+  // Box is at [20..120, 20..80]: out-of-bounds (-50, 999) clamps to (20, 80) window / (0, 60) local.
+  cmk_assert(tree.menu_for(id, 16.0, anchor_pt=Some((-50.0, 999.0))), "clamped anchor_pt succeeds")
+  let (lx0, ly0, wx0, wy0) = events[0]
+  cmk_assert(cmk_near(wx0, 20.0) && cmk_near(wy0, 80.0), "clamped window expected (20,80), got (\{wx0},\{wy0})")
+  cmk_assert(cmk_near(lx0, 0.0) && cmk_near(ly0, 60.0), "clamped local expected (0,60), got (\{lx0},\{ly0})")
+
+  // Non-finite anchor_pt (NaN / Inf) falls back cleanly to box center (70, 50) window / (50, 30) local.
+  let nan = 0.0 / 0.0
+  cmk_assert(tree.menu_for(id, 32.0, anchor_pt=Some((nan, 1.0 / 0.0))), "NaN/Inf anchor_pt falls back safely")
+  let (lx1, ly1, wx1, wy1) = events[1]
+  cmk_assert(cmk_near(wx1, 70.0) && cmk_near(wy1, 50.0), "fallback window expected (70,50), got (\{wx1},\{wy1})")
+  cmk_assert(cmk_near(lx1, 50.0) && cmk_near(ly1, 30.0), "fallback local expected (50,30), got (\{lx1},\{ly1})")
   t.dispose()
 }
 

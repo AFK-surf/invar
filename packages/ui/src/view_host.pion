@@ -8358,7 +8358,19 @@ fn view_key(code : Int, mods : Int) -> Bool {
      ((code == key_code_context_menu && mods == 0) || (code == key_code_f10 && mods == mod_shift_key)) {
     match held {
       Some(nid) => {
-        if tree.menu_for(nid, view_moment()) {
+        let caret_anchor : Option[(Double, Double)] = match field_ed {
+          Some(st) =>
+            match st.tl {
+              Some(tl) => {
+                let (cx, cl) = st.place_of(tl, st.display_caret())
+                let (bx, by, _bw, bh) = st.drawn_box(st.ox + cx, st.oy + cl.to_double() * tl.line_h, 2.0, tl.line_h)
+                if bh > 0.0 { Some((bx, by + bh)) } else { Option::None }
+              }
+              Option::None => Option::None
+            }
+          Option::None => Option::None
+        }
+        if tree.menu_for(nid, view_moment(), anchor_pt=caret_anchor) {
           h_frame_owed()
           key_up_record_down_exact(tree, code, Some(nid))
           return true

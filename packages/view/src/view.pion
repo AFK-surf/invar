@@ -8017,10 +8017,12 @@ pub fn Tree::menu_at(self : Tree, x : Double, y : Double, at : Double) -> Bool {
 ///|
 /// The keyboard asking for a context menu on node `id` at `at` (ContextMenu / Shift+F10): walks from `id` outward to
 /// the first node that asks for one (View::on_menu), stopping at an old-view host, a modal boundary, or the root (never
-/// firing on a dead, disabled, leaving, or modal-obscured node). Anchors the Menu at `id`'s laid-out center in window
-/// coordinates (falling back to the handling node's box if `id` has zero size) and converts into the handler's local
-/// coordinates, as one event at `at`; returns true when a handler ran.
-pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double) -> Bool {
+/// firing on a dead, disabled, leaving, or modal-obscured node). When `anchor_pt` is given with finite window
+/// coordinates (e.g. a focused text field's caret), anchors there clamped to the anchor node's laid-out box; otherwise
+/// anchors at `id`'s laid-out center (falling back to the handling node's box if `id` has zero size), converting into
+/// the handler's local coordinates as one event at `at`; returns true when a handler ran.
+pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option[(Double, Double)]) -> Bool {
+  let anchor_pt = match anchor_pt { Some(v) => v, Option::None => Option::None }
   let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
   if self.cause_at < 0.0 {
     self.bring_to(t)
@@ -8044,8 +8046,19 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double) -> Bool {
               i
             }
             let (ax, ay, as_) = self.placed(anchor)
-            let wx = ax + self.nodes[anchor].flex.width * 0.5 * as_
-            let wy = ay + self.nodes[anchor].flex.height * 0.5 * as_
+            let aw = self.nodes[anchor].flex.width * as_
+            let ah = self.nodes[anchor].flex.height * as_
+            let (wx, wy) = match anchor_pt {
+              Some((awx, awy)) if awx - awx == 0.0 && awy - awy == 0.0 =>
+                if aw > 0.0 && ah > 0.0 {
+                  let cx = if awx < ax { ax } else if awx > ax + aw { ax + aw } else { awx }
+                  let cy = if awy < ay { ay } else if awy > ay + ah { ay + ah } else { awy }
+                  (cx, cy)
+                } else {
+                  (awx, awy)
+                }
+              _ => (ax + aw * 0.5, ay + ah * 0.5)
+            }
             let (nx, ny, ns) = self.placed(i)
             let lx = if ns > 0.0 { (wx - nx) / ns } else { 0.0 }
             let ly = if ns > 0.0 { (wy - ny) / ns } else { 0.0 }
