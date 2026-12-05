@@ -52,11 +52,26 @@ test "color: CSS Color 5 try_mix_oklab and try_mix_oklch shorter-arc, powerless 
   c_assert(try_mix_oklab(red, Some(-1.0), blue, None) is Option::None, "negative percentage must fail")
   c_assert(try_mix_oklab(red, Some(101.0), blue, None) is Option::None, ">100 percentage must fail")
   c_assert(try_mix_oklab(red, Some(0.0 / 0.0), blue, None) is Option::None, "NaN percentage must fail")
-  let zero = try_mix_oklab(red, Some(0.0), blue, Some(0.0))
-  match zero {
-    Some(z) => c_assert(z.alpha == 0.0, "0% + 0% mix must be transparent")
-    None => panic("0% + 0% mix should return Some(transparent)")
-  }
+  // CSS Color 5 0% + 0%: preserves equal-weighted color coordinates while setting final alpha to 0.
+  let teal_lch = Oklch::new(0.5431, 0.0927, 194.8)
+  let olive_lch = Oklch::new(0.5807, 0.1266, 109.8)
+  let z_lch = mix_oklch(teal_lch, Some(0.0), olive_lch, Some(0.0))
+  c_assert(
+    near(z_lch.l, 0.5619, eps=1.0e-5) &&
+    near(z_lch.c, 0.10965, eps=1.0e-5) &&
+    near(z_lch.h, 152.3, eps=1.0e-5) &&
+    z_lch.alpha == 0.0,
+    "0% + 0% OKLCH mix must match W3C teal/olive (0.5619, 0.10965, 152.3, 0), got (\{z_lch.l}, \{z_lch.c}, \{z_lch.h}, \{z_lch.alpha})",
+  )
+  let z_lab = mix_oklab(red, Some(0.0), blue, Some(0.0))
+  let eq_lab = mix_oklab(red, Some(50.0), blue, Some(50.0))
+  c_assert(
+    near(z_lab.l, eq_lab.l, eps=1.0e-9) &&
+    near(z_lab.a, eq_lab.a, eps=1.0e-9) &&
+    near(z_lab.b, eq_lab.b, eps=1.0e-9) &&
+    z_lab.alpha == 0.0,
+    "0% + 0% OKLab mix must preserve equal-weighted coordinates with alpha=0",
+  )
   // OKLCH shorter-arc interpolation across 350° -> 10° should pass through 0°, not 180°.
   let c1 = Oklch::new(0.6, 0.15, 350.0)
   let c2 = Oklch::new(0.6, 0.15, 10.0)

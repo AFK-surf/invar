@@ -656,7 +656,7 @@ pub struct Tree {
   // INVAR-EXT: per-slot reactive order/park revisions, parked child -> source slot map, & portal context origins.
   priv slot_order_revs : mbt_compat::OrderedMap[Int, signals::Signal[Int]]
   priv parked_slots : mbt_compat::OrderedMap[Int, Int]
-  priv context_origins : mbt_compat::OrderedMap[Int, (signals::Signal[Option[NodeId]], mbt_compat::Ref[() -> Unit])]
+  priv context_origins : mbt_compat::OrderedMap[Int, (Int, signals::Signal[Option[NodeId]], mbt_compat::Ref[() -> Unit])]
   mut said_revs : Int
   mut said_seen : Int
   mut said_modal : (Int, Int, Int, Int)
@@ -10175,14 +10175,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   n.parent = -1
   // INVAR-EXT: drop per-slot order revision / parked-slot / portal context-origin entries for disposed nodes.
   self.parked_slots.remove(at)
-  match self.context_origins.get(at) {
-    Some((_, disarm)) => {
-      (disarm.v)()
-      disarm.v = fn() { () }
-      self.context_origins.remove(at)
-    }
-    Option::None => ()
-  }
+  self.drop_context_origin_at(at)
   if n.slot {
     self.slot_order_revs.remove(at)
   }
@@ -10553,8 +10546,9 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
     n.input.transitions_only = false
     n.input.behind = false
   }
-  // INVAR-EXT: clear quiet_cycles side-table entry on retire_parked_at
+  // INVAR-EXT: clear quiet_cycles & portal context-origin side-table entries on retire_parked_at
   self.quiet_cycles_clear_node(at)
+  self.drop_context_origin_at(at)
   if n.input.default_press {
     self.defaults_set -= 1
   }
@@ -11430,6 +11424,8 @@ fn View::take_in(self : View, v : View) -> Unit {
   guard self.live() is Some(n) && v.live() is Some(m) && m.parent < 0 else { return }
   m.parent = self.at
   self.tree.reparent_invalidate()
+  // INVAR-EXT: break any portal context-origin link made cyclic by physical reparenting.
+  self.tree.prune_cyclic_context_origins()
   n.kids_mut().push(v.at)
   // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
   let old_slot = self.tree.parked_slots.get(v.at)

@@ -580,30 +580,116 @@ fn opt_node_id_same(a : Option[NodeId], b : Option[NodeId]) -> Bool {
   }
 }
 
-fn View::prepare_context_origin(self : View) -> Unit {
-  guard self.alive() else { return }
-  if self.tree.context_origins.get(self.at) is Option::None {
-    self.tree.context_origins.set(
-      self.at,
-      (signals::signal_by(Option::None, same=opt_node_id_same), mbt_compat::ref_new(fn() { () })),
-    )
+fn Tree::drop_context_origin_at(self : Tree, at : Int) -> Unit {
+  if self.context_origins.is_empty() {
+    return
+  }
+  match self.context_origins.get(at) {
+    Some((_, _, disarm)) => {
+      (disarm.v)()
+      disarm.v = fn() { () }
+      self.context_origins.remove(at)
+    }
+    Option::None => ()
   }
 }
 
-fn View::context_parent_untracked(self : View) -> Option[View] {
-  guard self.alive() else { return Option::None }
-  if !self.tree.context_origins.is_empty() {
-    match self.tree.context_origins.get(self.at) {
-      Some((sig, _)) =>
-      match sig.untracked() {
-        Some(anchor_id) if self.tree.alive_id(anchor_id) =>
-        return Some(View::{ tree: self.tree, at: anchor_id.at, gen: anchor_id.gen })
+/// Reachability in the union graph `(physical parent) U (active logical context origin)`.
+/// Maintaining acyclicity of this union graph guarantees that clearing any subset of logical
+/// links (explicitly or on anchor unmount) can never expose a cycle.
+fn Tree::context_graph_reaches(self : Tree, start_at : Int, target_at : Int) -> Bool {
+  if start_at < 0 || start_at >= self.nodes.length() || !self.nodes[start_at].live {
+    return false
+  }
+  let visited : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let stack : Array[Int] = [start_at]
+  while !stack.is_empty() {
+    let u = match stack.pop() {
+      Some(x) => x
+      Option::None => break
+    }
+    if u == target_at {
+      return true
+    }
+    if visited.get(u) is Some(_) {
+      continue
+    }
+    visited.set(u, true)
+    if u < 0 || u >= self.nodes.length() {
+      continue
+    }
+    let un = self.nodes[u]
+    if !un.live {
+      continue
+    }
+    let phys = un.parent
+    if phys >= 0 && phys < self.nodes.length() && self.nodes[phys].live && visited.get(phys) is Option::None {
+      stack.push(phys)
+    }
+    if !self.context_origins.is_empty() {
+      match self.context_origins.get(u) {
+        Some((entry_gen, sig, _)) if entry_gen == un.gen =>
+        match sig.untracked() {
+          Some(anchor_id) if self.alive_id(anchor_id) && visited.get(anchor_id.at) is Option::None =>
+          stack.push(anchor_id.at)
+          _ => ()
+        }
         _ => ()
+      }
+    }
+  }
+  false
+}
+
+/// After physical reparenting (`View::take_in`), clear any active logical context-origin link
+/// whose target can now reach its source in `(physical parent) U (logical origin)`.
+fn Tree::prune_cyclic_context_origins(self : Tree) -> Unit {
+  if self.context_origins.is_empty() {
+    return
+  }
+  let keys = self.context_origins.keys()
+  for src_at in keys {
+    if src_at < 0 || src_at >= self.nodes.length() || !self.nodes[src_at].live {
+      self.drop_context_origin_at(src_at)
+      continue
+    }
+    let src_gen = self.nodes[src_at].gen
+    match self.context_origins.get(src_at) {
+      Some((entry_gen, sig, disarm)) =>
+      if entry_gen != src_gen {
+        self.drop_context_origin_at(src_at)
+      } else {
+        match sig.untracked() {
+          Some(target_id) if self.alive_id(target_id) =>
+          if self.context_graph_reaches(target_id.at, src_at) {
+            (disarm.v)()
+            disarm.v = fn() { () }
+            sig.set(Option::None)
+          }
+          _ => ()
+        }
       }
       Option::None => ()
     }
   }
-  self.parent()
+}
+
+fn View::prepare_context_origin(self : View) -> Unit {
+  guard self.alive() else { return }
+  match self.tree.context_origins.get(self.at) {
+    Some((entry_gen, _, _)) if entry_gen == self.gen => return
+    Some(_) => self.tree.drop_context_origin_at(self.at)
+    Option::None => ()
+  }
+  self.tree.context_origins.set(
+    self.at,
+    (self.gen, signals::signal_by(Option::None, same=opt_node_id_same), mbt_compat::ref_new(fn() { () })),
+  )
+}
+
+/// Whether this node's tree currently has any registered portal context origins.
+pub fn View::has_context_origins(self : View) -> Bool {
+  self.alive() && !self.tree.context_origins.is_empty()
 }
 
 /// Link this portal / overlay container so `ui::Context[T]` lookups walk into `anchor`'s logical ancestor chain
@@ -613,37 +699,37 @@ fn View::context_parent_untracked(self : View) -> Option[View] {
 /// children or reading context on it (`View::show_scoped` pre-arms its slot automatically so late `bind(owner)`
 /// is also reactive). Once armed, subsequent re-targets (`inherit_context_from(other)`), `clear_context_origin()`,
 /// and `anchor` unmount reactively update readers without waking unrelated subtrees.
-/// Ignores dead nodes, cross-tree links, self-links, and any link that would introduce a cycle.
+/// Ignores dead nodes, cross-tree links, self-links, and any link that would introduce a cycle in the union of
+/// physical-parent and logical-origin edges (so clearing inner overrides or unmounting anchors stays acyclic).
 pub fn View::inherit_context_from(self : View, anchor : View) -> View {
   guard self.alive() && anchor.alive() else { return self }
   if self.tree_id() != anchor.tree_id() || self.id() == anchor.id() {
     return self
   }
-  // Cycle guard: reject if walking from `anchor` via logical context parents already reaches `self`.
-  let mut cur : Option[View] = Some(anchor)
-  let mut steps = 0
-  while cur is Some(node) && steps < 4096 {
-    if node.id() == self.id() {
-      return self
-    }
-    cur = node.context_parent_untracked()
-    steps = steps + 1
-  }
-  if steps >= 4096 {
+  // Union-graph DAG guard: reject if `anchor` can reach `self` via any mix of physical or logical edges.
+  if self.tree.context_graph_reaches(anchor.at, self.at) {
     return self
   }
   let target_id = anchor.id()
   let target : Option[NodeId] = Some(target_id)
   let (sig, disarm_ref) = match self.tree.context_origins.get(self.at) {
-    Some(pair) => {
-      (pair.1.v)()
-      pair.1.v = fn() { () }
-      pair
+    Some((entry_gen, s, d)) if entry_gen == self.gen => {
+      (d.v)()
+      d.v = fn() { () }
+      (s, d)
+    }
+    Some(_) => {
+      self.tree.drop_context_origin_at(self.at)
+      let s = signals::signal_by(Option::None, same=opt_node_id_same)
+      let d = mbt_compat::ref_new(fn() { () })
+      self.tree.context_origins.set(self.at, (self.gen, s, d))
+      (s, d)
     }
     Option::None => {
-      let pair = (signals::signal_by(Option::None, same=opt_node_id_same), mbt_compat::ref_new(fn() { () }))
-      self.tree.context_origins.set(self.at, pair)
-      pair
+      let s = signals::signal_by(Option::None, same=opt_node_id_same)
+      let d = mbt_compat::ref_new(fn() { () })
+      self.tree.context_origins.set(self.at, (self.gen, s, d))
+      (s, d)
     }
   }
   let self_at = self.at
@@ -664,11 +750,12 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
 pub fn View::clear_context_origin(self : View) -> Unit {
   guard self.alive() else { return }
   match self.tree.context_origins.get(self.at) {
-    Some((sig, disarm_ref)) => {
+    Some((entry_gen, sig, disarm_ref)) if entry_gen == self.gen => {
       (disarm_ref.v)()
       disarm_ref.v = fn() { () }
       sig.set(Option::None)
     }
+    Some(_) => self.tree.drop_context_origin_at(self.at)
     Option::None => ()
   }
 }
@@ -679,13 +766,13 @@ pub fn View::context_parent(self : View) -> Option[View] {
   guard self.alive() else { return Option::None }
   if !self.tree.context_origins.is_empty() {
     match self.tree.context_origins.get(self.at) {
-      Some((sig, _)) =>
+      Some((entry_gen, sig, _)) if entry_gen == self.gen =>
       match sig.get() {
         Some(anchor_id) if self.tree.alive_id(anchor_id) =>
         return Some(View::{ tree: self.tree, at: anchor_id.at, gen: anchor_id.gen })
         _ => ()
       }
-      Option::None => ()
+      _ => ()
     }
   }
   self.parent()

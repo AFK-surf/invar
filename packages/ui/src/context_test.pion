@@ -496,3 +496,72 @@ test "context: inherit_context_from supports re-target, anchor unmount, clear, a
   t1.dispose()
   ctx_assert_counts(ctx.debug_counts(), 0, 0, "inherit_context_from cleanup")
 }
+
+test "context: initially-open show_scoped subscribes before first provider in tree and wakes 0 unrelated readers" {
+  let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
+  let pop_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let unrelated_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let bind_ref : mbt_compat::Ref[Option[(view::View) -> Unit]] = mbt_compat::ref_new(None)
+  let root_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+
+  let t = view::Tree::new(
+    fn(root : view::View) {
+      root_ref.v = Some(root)
+      // Mount an initially-open portal BEFORE any provider exists in this tree.
+      let bind = root.show_scoped(fn() { true }, fn(pop : view::View) {
+        let _ = pop.ground(view::Live::By(fn() {
+          pop_seen.v = ctx.get(pop)
+          rgba(0, 0, 0, 255)
+        }))
+      })
+      bind_ref.v = Some(bind)
+      // Unrelated sibling branch reading the same unprovided context must not wake when portal binds.
+      let _ = root.box(fn(other : view::View) {
+        let _ = other.ground(view::Live::By(fn() {
+          unrelated_evals.v = unrelated_evals.v + 1
+          let _ = ctx.get(other)
+          rgba(0, 0, 0, 255)
+        }))
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(100.0, 100.0) |> ignore
+  ctx_assert_str(pop_seen.v, "default", "portal starts at default before first provider")
+  let evals_before = unrelated_evals.v
+
+  // Now create the first provider in the tree and bind the portal to it.
+  let root = ctx_unwrap_view(root_ref.v, "root")
+  let opener = root.box(fn(op : view::View) {
+    ctx.provide_is(op, "card")
+  })
+  match bind_ref.v {
+    Some(bind) => bind(opener)
+    None => panic("missing bind")
+  }
+  t.frame(100.0, 100.0) |> ignore
+  ctx_assert_str(pop_seen.v, "card", "portal must reactively resolve first provider after late bind")
+  ctx_assert_int(unrelated_evals.v, evals_before, "unrelated reader must wake 0 times on portal bind")
+
+  t.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "first-provider portal cleanup")
+}
+
+test "context: deep physical trees (>4096 levels) retain root provider" {
+  let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
+  let t = view::Tree::new(
+    fn(root : view::View) { ctx.provide_is(root, "root") },
+    time=fn() { 0.0 },
+  )
+  let mut node = t.root()
+  for _i in 0..<4095 {
+    node = node.box(fn(_) { () })
+  }
+  ctx_assert_str(ctx.get(node), "root", "depth 4095 resolves root")
+  node = node.box(fn(_) { () })
+  ctx_assert_str(ctx.get(node), "root", "depth 4096 resolves root")
+  node = node.box(fn(_) { () })
+  ctx_assert_str(ctx.get(node), "root", "depth 4097 resolves root")
+  t.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "deep tree cleanup")
+}

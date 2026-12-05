@@ -410,7 +410,7 @@ fn normalize_mix_weights(pct1 : Option[Double], pct2 : Option[Double]) -> Option
   }
   let sum = p1 + p2
   if sum == 0.0 {
-    return Some((0.0, 0.0, 0.0))
+    return Some((0.5, 0.5, 0.0))
   }
   let w1 = p1 / sum
   let w2 = p2 / sum
@@ -429,9 +429,6 @@ pub fn try_mix_oklab(
   let (w1, w2, alpha_mult) = match normalize_mix_weights(pct1, pct2) {
     Some(w) => w
     None => return None
-  }
-  if alpha_mult == 0.0 {
-    return Some(Oklab::transparent())
   }
   let a1 = clamp01(c1.alpha)
   let a2 = clamp01(c2.alpha)
@@ -457,9 +454,6 @@ pub fn try_mix_oklch(
   let (w1, w2, alpha_mult) = match normalize_mix_weights(pct1, pct2) {
     Some(w) => w
     None => return None
-  }
-  if alpha_mult == 0.0 {
-    return Some(Oklch::transparent())
   }
   let a1 = clamp01(c1.alpha)
   let a2 = clamp01(c2.alpha)

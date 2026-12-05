@@ -142,18 +142,21 @@ pub fn Context::try_get[T](self : Context[T], v : view::View) -> Option[T] {
     return None
   }
   let tid = v.tree_id()
-  let slots = match self.by_tree.get(tid) {
-    Some(s) => s
-    None => return None
+  let slots = self.by_tree.get(tid)
+  if slots is None && !v.has_context_origins() {
+    return None
   }
   let mut cur : Option[view::View] = Some(v)
-  let mut steps = 0
-  while cur is Some(node) && steps < 4096 {
-    match slots.get(node.id()) {
-      Some(slot) => return Some(slot.memo.get())
-      None => cur = node.context_parent()
+  while cur is Some(node) {
+    match slots {
+      Some(s) =>
+      match s.get(node.id()) {
+        Some(slot) => return Some(slot.memo.get())
+        None => ()
+      }
+      None => ()
     }
-    steps = steps + 1
+    cur = node.context_parent()
   }
   None
 }
