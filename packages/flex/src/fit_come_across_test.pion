@@ -1701,3 +1701,123 @@ test "fits row declared width respects max_width and explicit basis across entry
     }
   }
 }
+
+
+///|
+test "fit_come_across: static flat and nested fits rows reuse single-pass monotonic leaf measurement" {
+  for nested in [false, true] {
+    for drop_val in [0, 1] {
+      for fit_w in [false, true] {
+        let root = fca_row(300.0, true)
+        root.style.set_height(Dim::Pt(40.0))
+        let host = if nested {
+          let inner = fca_row(-1.0, true)
+          inner.style.shrink = 1.0
+          root.add(inner)
+          inner
+        } else {
+          root
+        }
+        let mut calls = 0
+        let leaf = Node::new()
+        leaf.monotonic_measure = true
+        leaf.style.drop = drop_val
+        leaf.style.shrink = 0.0
+        if fit_w {
+          leaf.style.set_fit_whole(true)
+        }
+        leaf.measure = Some(fn(w, mode, _, _) {
+          calls = calls + 1
+          let nat = 72.0
+          (if mode == MeasureMode::Undefined { nat } else { fmin(nat, w) }, 18.0)
+        })
+        host.add(leaf)
+        let extra = fca_kid(host, 40.0, 2)
+        compute(root, round=false)
+        fca_check(
+          calls == 1 && fca_near(leaf.width, 72.0) && !leaf.left_out() && !extra.left_out(),
+          "nested=" + nested.to_string() + " drop=" + drop_val.to_string() + " fit_whole=" + fit_w.to_string() + " calls=" + calls.to_string() + " w=" + leaf.width.to_string(),
+        )
+      }
+    }
+  }
+}
+
+///|
+test "fit_come_across: wrapped nested fits row hides unused overflow slot and matches non-fits width" {
+  let mut obs = ""
+  for fits in [false, true] {
+    let root = fca_row(120.0, fits)
+    let wrap = fca_row(-1.0, false)
+    wrap.style.drop = 1
+    wrap.style.shrink = 0.0
+    let bar = fca_row(-1.0, true)
+    let _ = fca_kid(bar, 40.0, 0)
+    let _ = fca_kid(bar, 20.0, 1)
+    let more = fca_kid(bar, 10.0, -1)
+    wrap.add(bar)
+    root.add(wrap)
+    let tail = fca_kid(root, 10.0, 0)
+    compute(root, round=false, reuse=true)
+    obs = obs + "/" + wrap.width.to_string() + ":" + bar.width.to_string() + ":" + more.left_out().to_string() + ":" + tail.left.to_string()
+  }
+  fca_check(obs == "/60:60:true:60/60:60:true:60", obs)
+}
+
+///|
+test "fit_come_across: wrapped room-adaptive drop item keeps bounded width across reuse passes" {
+  for fits in [false, true] {
+    let root = fca_row(100.0, fits)
+    root.style.set_height(Dim::Pt(32.0))
+    let room_node = Node::new()
+    room_node.room = true
+    let inner = Node::new()
+    inner.style.set_height(Dim::Pt(16.0))
+    room_node.add(inner)
+    room_node.measure = Some(fn(w, mode, _, _) {
+      let target = if mode == MeasureMode::Undefined { 0.0 } else { fmin(w, 60.0) }
+      inner.style.set_width(Dim::Pt(target))
+      inner.dirty = true
+      (1.0, 0.0)
+    })
+    let wrap = fca_row(-1.0, false)
+    wrap.style.drop = 1
+    wrap.style.shrink = 1.0
+    wrap.add(room_node)
+    root.add(wrap)
+    let tail = fca_kid(root, 10.0, 0)
+    compute(root, round=false, reuse=true)
+    fca_check(
+      !wrap.left_out() && wrap.width == 60.0 && tail.left == 60.0,
+      "cold fits=" + fits.to_string() + " w=" + wrap.width.to_string() + " tail.x=" + tail.left.to_string(),
+    )
+    root.dirty = true
+    wrap.dirty = true
+    compute(root, round=false, reuse=true)
+    fca_check(
+      !wrap.left_out() && wrap.width == 60.0 && tail.left == 60.0,
+      "reuse fits=" + fits.to_string() + " w=" + wrap.width.to_string() + " tail.x=" + tail.left.to_string(),
+    )
+  }
+}
+
+
+///|
+test "fit_come_across: explicit infinite max_width remains an ordinary available width in retained cache" {
+  let max = 1.0 / 0.0
+  for cap in [1.0e6, max] {
+    let holder = Node::new()
+    holder.style.direction = FlexDirection::Row
+    holder.style.set_height(Dim::Pt(32.0))
+    holder.style.set_max_width(Dim::Pt(cap))
+    let leaf = Node::new()
+    leaf.measure = Some(fn(w, mode, _, _) {
+      (if mode == MeasureMode::Undefined { 8.0 } else { fmin(w, 60.0) }, 16.0)
+    })
+    holder.add(leaf)
+    compute(holder, round=false, reuse=true)
+    fca_check(leaf.width == 60.0, "ordinary layout width=" + leaf.width.to_string())
+    let intrinsic = measured_width(leaf, 32.0)
+    fca_check(intrinsic == 8.0, "max=" + cap.to_string() + " intrinsic=" + intrinsic.to_string())
+  }
+}

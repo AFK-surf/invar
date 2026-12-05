@@ -148,7 +148,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
         make(b)
       })
       |> ignore
-    }, measure=fn(words, look, width, scale) {
+    }, monotonic_measure=true, measure=fn(words, look, width, scale) {
       with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
         view_words_measure(words, look, width, scale, tabular=measuring_tab())
       })

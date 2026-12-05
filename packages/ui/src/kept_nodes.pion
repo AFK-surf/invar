@@ -398,6 +398,7 @@ fn row_nodes_unlinked(rn : RowNodes) -> Unit {
 /// out again, it is told both again.
 fn Node::unlinked(self : Node) -> Unit {
   self.fl.measure = Option::None
+  self.fl.monotonic_measure = false
   self.fl.children_cut(0)
 }
 

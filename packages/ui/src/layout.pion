@@ -799,6 +799,7 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
     // (measured or not goes with its kind, compared above: told how as it is laid out as a leaf, and let go of as it is
     // laid out as one no more, so that a node never laid out as a leaf (one put among the frame's to be read, as the
     // corner rule puts the window's tree's: with_tree_nodes) holds nothing that holds it, and goes when let go of)
+    f.monotonic_measure = k == kind_text || k == kind_rich || k == kind_image
     if f.measure is Option::None {
       f.measure = Some(fn(w, wm, h, hm) { leaf_size(n, w, wm, h, hm) })
     }
@@ -862,6 +863,7 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
   } else {
     if f.measure is Some(_) {
       f.measure = Option::None
+      f.monotonic_measure = false
     }
     let kids = f.children
     let pd = if n.dir == Dir::Row { 1 } else { 2 }

@@ -418,6 +418,7 @@ pub fn capture_subtree_snapshot(
         })
         |> ignore
       },
+      monotonic_measure=true,
       measure=fn(words, look, width, s) {
         with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
           view_words_measure(words, look, width, s, tabular=measuring_tab())

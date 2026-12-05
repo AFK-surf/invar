@@ -402,6 +402,7 @@ pub struct Tree {
   measure_kept : (String, WordsLook, Double, Double) -> (Double, Double)
   measure_runs_kept : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double)
   measure_runs_least : (Array[text::Run], WordsLook, RunsLook, Double) -> Double
+  monotonic_words : Bool
   mut measuring_tabular : Option[Bool]
   mut measuring_origin_x : Double
   mut measuring_origin_known : Bool
@@ -763,8 +764,12 @@ pub struct View {
 /// where `sources` (source.mbt). Where `takes_changes`, what it changes and lets go of is kept for whoever takes it
 /// (Tree::take_changed, Tree::take_removed: a host drawing it), from its first node; else it is kept only from the
 /// first time it is taken.
-pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_shorter? : (String, Array[String], WordsLook, Double, Double) -> Double, measure_kept? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs_kept? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_runs_least? : (Array[text::Run], WordsLook, RunsLook, Double) -> Double, time? : () -> Double, sources? : Bool, takes_changes? : Bool) -> Tree {
+pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_shorter? : (String, Array[String], WordsLook, Double, Double) -> Double, measure_kept? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs_kept? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_runs_least? : (Array[text::Run], WordsLook, RunsLook, Double) -> Double, time? : () -> Double, sources? : Bool, takes_changes? : Bool, monotonic_measure? : Bool) -> Tree {
   let takes_changes = match takes_changes { Some(__mbt_v) => __mbt_v, None => false }
+  let monotonic_words = match monotonic_measure {
+    Some(__mbt_v) => __mbt_v
+    None => measure is Option::None && measure_runs is Option::None && measure_kept is Option::None && measure_runs_kept is Option::None
+  }
   let measure = match measure { Some(__mbt_v) => __mbt_v, None => words_measure }
   let measure_runs = match measure_runs { Some(__mbt_v) => __mbt_v, None => runs_measure }
   let measure_runs_least = match measure_runs_least { Some(__mbt_v) => __mbt_v, None => runs_least_measure }
@@ -820,6 +825,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     measure_kept: measure_kept.unwrap_or(measure),
     measure_runs_kept: measure_runs_kept.unwrap_or(measure_runs),
     measure_runs_least: measure_runs_least,
+    monotonic_words: monotonic_words,
     measuring_tabular: Option::None,
     measuring_origin_x: 0.0,
     measuring_origin_known: false,
@@ -7709,6 +7715,7 @@ pub fn View::words(self : View, words : Live[String], ink? : Int64, look? : Word
   // (cut short as said before its words were: what of them is kept, as they look now)
   tree.cut_applied(at)
   // (it measures what the node holds now, by its index: dropped as it is let go)
+  n.flex.monotonic_measure = tree.monotonic_words
   n.flex.measure = Some(fn(w, wm, _h, _hm) {
     let offered = match wm {
       .Exactly | .AtMost => w
@@ -7900,6 +7907,7 @@ pub fn View::measured[K : Eq](self : View, content : Live[K], size : (K, Option[
   guard self.live() is Some(n) else { return self }
   let tree = self.tree
   let k : mbt_compat::Ref[Option[K]] = mbt_compat::ref_new(Option::None)
+  n.flex.monotonic_measure = false
   n.flex.measure = Some(fn(w, wm, _h, _hm) {
     tree.work.measured = tree.work.measured + 1
     match k.v {
@@ -9978,6 +9986,7 @@ fn Node::let_go_held(self : Node) -> Unit {
   let box = self.flex
   if box.measure is Some(_) { box.measure = Option::None }
   box.room = false
+  box.monotonic_measure = false
   if !box.children.is_empty() { box.children_cut(0) }
   box.holds_gone = false
   self.flex = dead_flex_node
