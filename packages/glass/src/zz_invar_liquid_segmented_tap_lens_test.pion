@@ -1,0 +1,193 @@
+// INVAR-EXT: regression tests for tap-flight clear liquid glass lens on `liquid_segmented_node`.
+
+import "signals"
+import "ui"
+import "view"
+
+test "liquid_segmented_node: tap switch lifts clear glass lens mid-flight and settles to 0 glass (mouse & finger, light & dark)" {
+  for dark in [false, true] {
+    for is_finger in [false, true] {
+      for glass_track in [false, true] {
+        let seg_idx = signals::signal(0)
+        let pointing = if is_finger { ui::Pointing::Finger } else { ui::Pointing::Mouse }
+        let t = ui::Tester::new(fn(_c) { }, w=360.0, h=140.0, dark=dark, platform=if is_finger { 1 } else { 0 }, pointing=pointing, native=pointing)
+        set_dark(Some(dark))
+        ui::set_glass_solid(None)
+        ui::set_view_app(fn(root : view::View) {
+          let _ = root.box(fn(page : view::View) {
+            let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+            let _ = liquid_segmented_node(
+              page,
+              fn() { ["Steps", "Details", "Logs"] },
+              fn() { seg_idx.get() },
+              fn(i : Int) { seg_idx.set(i) },
+              width=240.0,
+              height=32.0,
+              glass_track=glass_track,
+            )
+          })
+        })
+        t.draw()
+        let base_glass = if glass_track { 1 } else { 0 }
+        check_eq_i(t.drawn_glass().length(), base_glass, "rest must have only track glass (0 when embedded)")
+
+        // Tap unselected "Details" -> lifts clear liquid glass lens mid-flight, drawn AFTER text glyphs, then settles back to base_glass.
+        let r1 = t.get(view::Role::Tab, label="Details").rect
+        let cx1 = r1.0 + r1.2 / 2.0
+        let cy1 = r1.1 + r1.3 / 2.0
+        t.tap(cx1, cy1)
+        check_eq_i(seg_idx.untracked(), 1, "tap switched selection to 1")
+
+        let mut saw_clear_lens = false
+        let mut saw_z_order_ok = false
+        let mut max_lens_h = 0.0
+        let mut step = 0
+        while step < 12 {
+          t.run_for(20.0)
+          let insts = t.drawn_instances()
+          let mut last_glyph_idx = -1
+          let mut lens_idx = -1
+          let mut idx = 0
+          while idx < insts.length() {
+            let inst = insts[idx]
+            if inst[5] == 1.0 {
+              last_glyph_idx = idx
+            } else if inst[5] == 6.0 && inst[14] == 0.0 && (inst[7] - -48.0).abs() < 0.01 {
+              lens_idx = idx
+              if inst[3] > max_lens_h {
+                max_lens_h = inst[3]
+              }
+            }
+            idx = idx + 1
+          }
+          if lens_idx >= 0 {
+            saw_clear_lens = true
+            if last_glyph_idx >= 0 && lens_idx > last_glyph_idx {
+              saw_z_order_ok = true
+            }
+          }
+          step = step + 1
+        }
+        check_eq_b(saw_clear_lens, true, "tap switch must lift clear droplet_role=3 glass lens mid-flight")
+        check_eq_b(saw_z_order_ok, true, "tap lens must draw after text glyphs")
+        check(max_lens_h > 40.0, "tap lens must visibly lift taller than 32pt track")
+
+        // Verify total tap-flight lift+land finishes strictly within ui::move_most_ms (already ran 240ms above -> run remaining up to move_most_ms)
+        t.run_for(ui::move_most_ms - 240.0)
+        check_eq_i(t.drawn_glass().length(), base_glass, "settled tap within move_most_ms must return to resting glass count")
+        check_eq_i(t.audit().length(), 0, "settled tap audit must be empty")
+        t.assert_idle()
+
+        // Tapping already-selected "Details" must NOT lift a lens.
+        t.tap(cx1, cy1)
+        let mut same_tap_lensed = false
+        let mut s2 = 0
+        while s2 < 8 {
+          t.run_for(20.0)
+          if t.drawn_glass().length() > base_glass {
+            same_tap_lensed = true
+          }
+          s2 = s2 + 1
+        }
+        check_eq_b(same_tap_lensed, false, "tapping already-selected segment must not lift lens")
+        t.run_for(glass_test_settle_ms)
+        check_eq_i(t.drawn_glass().length(), base_glass, "same-segment tap stays at rest glass count")
+
+        // Mid-flight reversal (1 -> 2, then 60ms later tap 0) stays continuous and settles cleanly.
+        let r2 = t.get(view::Role::Tab, label="Logs").rect
+        let r0 = t.get(view::Role::Tab, label="Steps").rect
+        t.tap(r2.0 + r2.2 / 2.0, r2.1 + r2.3 / 2.0)
+        t.run_for(60.0)
+        check(t.drawn_glass().length() > base_glass, "lens lifted before reversal")
+        t.tap(r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0)
+        check_eq_i(seg_idx.untracked(), 0, "reversal switched selection to 0")
+        t.run_for(80.0)
+        check(t.drawn_glass().length() > base_glass, "lens remains lifted during reversal flight")
+        t.run_for(glass_test_settle_ms)
+        check_eq_i(t.drawn_glass().length(), base_glass, "reversal settles back to resting glass count")
+        check_eq_i(t.audit().length(), 0, "reversal settled audit must be empty")
+      }
+    }
+  }
+  set_dark(None)
+}
+
+test "liquid_segmented_node: solid mode, reduced_motion, rejected tap, and programmatic change keep 0 tap lens" {
+  // 1. solid mode and reduced_motion
+  for mode in [0, 1] {
+    let seg_idx = signals::signal(0)
+    let t = ui::Tester::new(fn(_c) { }, w=360.0, h=140.0, dark=false, platform=0, pointing=.Mouse, native=.Mouse)
+    set_dark(Some(false))
+    ui::set_glass_solid(if mode == 0 { Some(true) } else { None })
+    if mode == 1 {
+      t.set_reduce_motion(true)
+    }
+    ui::set_view_app(fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+        let _ = liquid_segmented_node(
+          page,
+          fn() { ["A", "B"] },
+          fn() { seg_idx.get() },
+          fn(i : Int) { seg_idx.set(i) },
+          width=200.0,
+          height=32.0,
+          glass_track=false,
+        )
+      })
+    })
+    t.draw()
+    let rb = t.get(view::Role::Tab, label="B").rect
+    t.tap(rb.0 + rb.2 / 2.0, rb.1 + rb.3 / 2.0)
+    check_eq_i(seg_idx.untracked(), 1, "switched in solid/reduced mode")
+    let mut step = 0
+    while step < 10 {
+      t.run_for(25.0)
+      check_eq_i(t.drawn_glass().length(), 0, "solid/reduced tap must emit 0 glass")
+      step = step + 1
+    }
+    t.run_for(glass_test_settle_ms)
+    check_eq_i(t.drawn_glass().length(), 0, "solid/reduced settled 0 glass")
+    ui::set_glass_solid(None)
+  }
+
+  // 2. Rejected tap and programmatic selected change keep 0 glass
+  let seg_idx = signals::signal(0)
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=140.0, dark=false, platform=0, pointing=.Mouse, native=.Mouse)
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(page : view::View) {
+      let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      let _ = liquid_segmented_node(
+        page,
+        fn() { ["A", "B"] },
+        fn() { seg_idx.get() },
+        fn(_i : Int) { () },
+        width=200.0,
+        height=32.0,
+        glass_track=false,
+      )
+    })
+  })
+  t.draw()
+  let rb = t.get(view::Role::Tab, label="B").rect
+  t.tap(rb.0 + rb.2 / 2.0, rb.1 + rb.3 / 2.0)
+  let mut k = 0
+  while k < 10 {
+    t.run_for(20.0)
+    check_eq_i(t.drawn_glass().length(), 0, "rejected tap must keep 0 glass")
+    k = k + 1
+  }
+  seg_idx.set(1)
+  t.draw()
+  let mut k2 = 0
+  while k2 < 10 {
+    t.run_for(20.0)
+    check_eq_i(t.drawn_glass().length(), 0, "programmatic change must keep 0 glass")
+    k2 = k2 + 1
+  }
+  t.run_for(glass_test_settle_ms)
+  check_eq_i(t.drawn_glass().length(), 0, "programmatic settled 0 glass")
+  set_dark(None)
+}

@@ -405,9 +405,10 @@ pub fn DampedDrag::release(self : DampedDrag, within_frac? : Double, relative_tr
   let aim = self.value.target()
   let down = fn() {
     self.clear_gest_owner()
+    // INVAR-EXT: settle scale_x/scale_y in lockstep with press on release so hidden glass does not keep the tree awake past move_most_ms.
     self.press.go(n, 0.0, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.mbt:396:5-396:57")
-    self.scale_x.go(n, self.rest_scale, motion::backdrop_scale_x_spring, loc="ui/src/glass/damped_drag.mbt:397:5-397:73")
-    self.scale_y.go(n, self.rest_scale, motion::backdrop_scale_y_spring, loc="ui/src/glass/damped_drag.mbt:398:5-398:73")
+    self.scale_x.go(n, self.rest_scale, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.mbt:397:5-397:73")
+    self.scale_y.go(n, self.rest_scale, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.mbt:398:5-398:73")
   }
   let within = if relative_trip {
     let dist = (aim - self.value.value_at(now)).abs()
