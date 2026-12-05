@@ -274,6 +274,8 @@ pub fn DampedDrag::same_host(self : DampedDrag, other : Option[view::View]) -> B
 /// fallback or dead-host recovery).
 pub fn DampedDrag::drop_lens(self : DampedDrag) -> Unit {
   self.cancel_release()
+  // INVAR-EXT: also cancel any pending post-press tail snap on immediate lens drop.
+  self.cancel_still()
   self.clear_gest_owner()
   self.press.put(0.0, loc="ui/src/glass/damped_drag.mbt:265:3-265:22")
   self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.mbt:266:3-266:36")
@@ -405,10 +407,26 @@ pub fn DampedDrag::release(self : DampedDrag, within_frac? : Double, relative_tr
   let aim = self.value.target()
   let down = fn() {
     self.clear_gest_owner()
-    // INVAR-EXT: settle scale_x/scale_y in lockstep with press on release so hidden glass does not keep the tree awake past move_most_ms.
     self.press.go(n, 0.0, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.mbt:396:5-396:57")
-    self.scale_x.go(n, self.rest_scale, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.mbt:397:5-397:73")
-    self.scale_y.go(n, self.rest_scale, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.mbt:398:5-398:73")
+    self.scale_x.go(n, self.rest_scale, motion::backdrop_scale_x_spring, loc="ui/src/glass/damped_drag.mbt:397:5-397:73")
+    self.scale_y.go(n, self.rest_scale, motion::backdrop_scale_y_spring, loc="ui/src/glass/damped_drag.mbt:398:5-398:73")
+    // INVAR-EXT: preserve exact backdrop_scale_x/y_spring bounce while visible, then snap hidden tails once press settles to 0.
+    let press_end = self.press.end()
+    if press_end <= n.cause_at() {
+      self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.mbt:397:5-397:73")
+      self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.mbt:398:5-398:73")
+      self.speed.put(0.0, loc="ui/src/glass/damped_drag.mbt:463:7-463:58")
+    } else {
+      self.cancel_still()
+      self.stilling.v = Some(n.at_moment(press_end, fn() {
+        self.stilling.v = Option::None
+        if !self.pressing() {
+          self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.mbt:397:5-397:73")
+          self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.mbt:398:5-398:73")
+          self.speed.put(0.0, loc="ui/src/glass/damped_drag.mbt:463:7-463:58")
+        }
+      }, loc="ui/src/glass/damped_drag.mbt:460:5-464:7"))
+    }
   }
   let within = if relative_trip {
     let dist = (aim - self.value.value_at(now)).abs()

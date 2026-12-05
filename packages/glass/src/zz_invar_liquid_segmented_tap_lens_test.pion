@@ -191,3 +191,34 @@ test "liquid_segmented_node: solid mode, reduced_motion, rejected tap, and progr
   check_eq_i(t.drawn_glass().length(), 0, "programmatic settled 0 glass")
   set_dark(None)
 }
+
+test "damped_drag: release preserves original backdrop_scale_x/y_spring curve while visible and idles cleanly after press ends" {
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=ctrl_seg_held_scale)
+  let host_ref : Array[view::View] = []
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = page.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(36.0)))
+      dd.attach(b)
+      host_ref.push(b)
+    })
+  })
+  let host = host_ref[host_ref.length() - 1]
+  t.by_hand(fn() { dd.press() })
+  t.run_for(glass_test_hold_ms)
+  check(dd.pressed(host) > 0.9, "held press near 1.0 before release")
+  t.by_hand(fn() { dd.release() })
+  // At +90ms into descent, press is descending fast (k=1000) while scale_x/scale_y still retain softer k=250 bounce (> 1.03)
+  t.run_for(90.0)
+  let p_mid = dd.pressed(host)
+  let (sx_mid, sy_mid) = dd.jelly(host, 10.0)
+  check(p_mid > 0.05 && p_mid < 0.45, "press mid-descent should be in (0.05, 0.45)")
+  check(sx_mid > 1.0 + 0.35 * (ctrl_seg_held_scale - 1.0), "scale_x must preserve softer backdrop_scale_x_spring curve while visible")
+  check(sy_mid > 1.0 + 0.35 * (ctrl_seg_held_scale - 1.0), "scale_y must preserve softer backdrop_scale_y_spring curve while visible")
+  // Within ui::move_most_ms, hidden scale tails are snapped cleanly so tree is 100% idle
+  t.run_for(ui::move_most_ms - 90.0)
+  let (sx_end, sy_end) = dd.jelly(host, 10.0)
+  check_eq_f(sx_end, 1.0, "scale_x settled to rest_scale")
+  check_eq_f(sy_end, 1.0, "scale_y settled to rest_scale")
+  t.assert_idle()
+  set_dark(None)
+}

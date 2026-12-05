@@ -507,10 +507,14 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
           dd.end_gesture(g)
           dd.slide_to(settled.to_double(), spec=motion::snappy_damped)
         } else if settled != prev && !ui::reduced_motion() {
-          // INVAR-EXT: lift clear liquid glass lens during tap-flight switch and settle back to opaque pill on arrival.
+          // INVAR-EXT: lift clear liquid glass lens during tap-flight switch with subtle launch jelly stretch, settling back to opaque pill on arrival.
+          let hops = (settled - prev).to_double()
+          let dir = if hops > 0.0 { 1.0 } else { -1.0 }
+          let mag = clamp(hops.abs(), 1.0, 2.0)
           dd.claim_gesture(g)
           dd.press()
           dd.settle_to(settled.to_double(), spec=motion::snappy_damped, within_frac=0.08, relative_trip=true)
+          dd.speed.go(g, 0.0, speed_spring(dd.threshold), velocity=dir * (38.0 + 18.0 * (mag - 1.0)), loc="ui/src/glass/damped_drag.mbt:486:3-486:54")
         } else {
           dd.end_gesture(g)
           dd.slide_to(settled.to_double(), spec=motion::snappy_damped)
@@ -698,8 +702,9 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
             |> ignore
           }
           // Gesture target directly on the item (no nested pressable box, keeping 36pt press_room intact).
-          // Intentional mouse vs touch asymmetry: mouse press on an unselected segment never grabs the thumb or
-          // lifts a lens; mouse drag/hold only activates on the already-selected segment.
+          // Mouse press/hold on an unselected segment never grabs the thumb or lifts a lens while pressed
+          // (preserving slow-click and drag-away cancel); mouse drag/hold activates only on the already-selected
+          // segment, while releasing a tap/click that switches selection lifts the clear lens across the flight.
           seg.gesture(ui::touch_slop(), press=fn(d) {
             if !dd.same_host(Some(g)) {
               dd.attach(g)
