@@ -1,0 +1,1703 @@
+// Regression tests for `fits` (`fit_flow`, `fit_line`, `fit_least_held`, `kept_of`) with `come_across` children:
+// - Fixed-width, explicit-basis, auto-width, `one_of`, and nested `fits` rows animating along a row.
+// - Horizontal gap scaling (`come_k` when `come_fill == true`, full gap when `come_fill == false`).
+// - Single-engine cache reuse (leaf measured once even under 7-level nested animations) and `come_peek`
+//   isolation (never mutating `Style::come_turn` while reusing deterministic shared `CurtainRun::turn`).
+
+fn fca_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("fit_come_across_test: " + msg)
+  }
+}
+
+fn fca_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.05
+}
+
+fn fca_row(width : Double, fits : Bool) -> Node {
+  let n = Node::new()
+  n.style.direction = FlexDirection::Row
+  n.style.fits = fits
+  if width >= 0.0 {
+    n.style.set_width(Dim::Pt(width))
+  }
+  n.style.set_height(Dim::Pt(32.0))
+  n
+}
+
+fn fca_kid(n : Node, w : Double, drop : Int) -> Node {
+  let k = Node::new()
+  k.style.shrink = 0.0
+  k.style.drop = drop
+  k.style.set_width(Dim::Pt(w))
+  k.style.set_height(Dim::Pt(32.0))
+  n.add(k)
+  k
+}
+
+fn fca_anim_across(n : Node, from : Double, to : Double, now : Double, fill : Bool) -> Unit {
+  let c = n.style.come_mut()
+  c.come_from = from
+  c.come_to = to
+  c.come_v = 0.0
+  c.come_at = 0.0
+  c.come_now = now
+  c.come_ends = 0.0 / 0.0
+  c.come_plan = 0.0 / 0.0
+  c.come_goal = 0.0 / 0.0
+  c.come_whole = 0.0 / 0.0
+  c.come_k = 1.0
+  c.come_spec = Some((200.0, fn(u) { u }))
+  c.come_across = true
+  c.come_fill = fill
+}
+
+test "fit_come_across: nested fits pill keeps droppable sibling across fixed-width entry and exit" {
+  // Entry: badge animates 0 -> 34pt (come_fill = true) inside a fits pill inside a 390pt fits bar.
+  for now in [0.0, 20.0, 50.0, 100.0, 150.0, 190.0, 200.0] {
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.fits = true
+    bar.style.set_width(Dim::Pt(390.0))
+    bar.style.set_height(Dim::Pt(44.0))
+    bar.style.set_gap_col(Dim::Pt(8.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(4.0))
+
+    let primary = fca_kid(pill, 56.0, 0)
+    let secondary = fca_kid(pill, 56.0, 2)
+    let badge = fca_kid(pill, 34.0, 0)
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+
+    let spacer = Node::new()
+    spacer.style.grow = 1.0
+    let end_pill = Node::new()
+    end_pill.style.set_width(Dim::Pt(100.0))
+    end_pill.style.set_height(Dim::Pt(34.0))
+    end_pill.style.shrink = 0.0
+
+    bar.add(pill)
+    bar.add(spacer)
+    bar.add(end_pill)
+    compute(bar, round=false)
+
+    fca_check(!primary.left_out() && !secondary.left_out() && !badge.left_out(), "entry kept at now=" + now.to_string())
+    let expected_pill_w = 8.0 + 56.0 + 4.0 + 56.0 + 4.0 * badge.style.come_style.come_k + badge.width
+    fca_check(fca_near(pill.width, expected_pill_w), "entry pill w=" + pill.width.to_string() + " exp=" + expected_pill_w.to_string())
+  }
+
+  // Exit: badge animates 34pt -> 0pt (come_fill = true) inside a tight 184pt bar (secondary stays once badge shrinks).
+  for now in [0.0, 100.0, 150.0, 200.0] {
+    let bar = fca_row(140.0, true)
+    bar.style.set_gap_col(Dim::Pt(4.0))
+    let _ = fca_kid(bar, 50.0, 0)
+    let badge = fca_kid(bar, 40.0, 0)
+    fca_anim_across(badge, 40.0, 0.0, now, true)
+    let tail = fca_kid(bar, 60.0, 1)
+    compute(bar, round=false)
+    let want_kept = now >= 100.0
+    fca_check(!tail.left_out() == want_kept, "exit now=" + now.to_string() + " tail_out=" + tail.left_out().to_string())
+  }
+}
+
+test "fit_come_across: tight bar keeps droppable sibling during early entry and drops only once animated width+gap exceeds room" {
+  // Room 100pt, gap 10pt: primary(40) + badge(0->40, fill=true) + sibling(40, drop=1).
+  // Total = 40 + 10*k + 40*k + 10 + 40 = 90 + 50*k; overflows 100pt only when k > 0.2 (now > 40ms).
+  for now in [0.0, 20.0, 40.0, 60.0, 100.0, 200.0] {
+    let bar = fca_row(100.0, true)
+    bar.style.set_gap_col(Dim::Pt(10.0))
+    let _ = fca_kid(bar, 40.0, 0)
+    let badge = fca_kid(bar, 40.0, 0)
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+    let sib = fca_kid(bar, 40.0, 1)
+    compute(bar, round=false)
+    let should_keep = now <= 40.0
+    fca_check(!sib.left_out() == should_keep, "tight entry now=" + now.to_string() + " sib_out=" + sib.left_out().to_string())
+  }
+}
+
+test "fit_come_across: come_fill=false keeps full gap in fits budget" {
+  // Room 105pt, gap 10pt: primary(40) + badge(0->40, fill=false @ 50ms -> 10pt) + sib(40, drop=1).
+  // Full gaps = 20pt -> 40 + 10 + 40 + 20 = 110 > 105 -> must drop sib!
+  let bar = fca_row(105.0, true)
+  bar.style.set_gap_col(Dim::Pt(10.0))
+  let _ = fca_kid(bar, 40.0, 0)
+  let badge = fca_kid(bar, 40.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 50.0, false)
+  let sib = fca_kid(bar, 40.0, 1)
+  compute(bar, round=false)
+  fca_check(sib.left_out(), "come_fill=false must keep full gap and drop sib")
+}
+
+test "fit_come_across: animated fit row in fit_line keeps allocated width" {
+  let bar = fca_row(80.0, false)
+  let pill = fca_row(-1.0, true)
+  let _ = fca_kid(pill, 100.0, 0)
+  fca_anim_across(pill, 0.0, 1.0, 100.0, true)
+  bar.add(pill)
+  let tail = fca_kid(bar, 50.0, 0)
+  tail.style.shrink = 1.0
+  compute(bar, round=false)
+  fca_check(fca_near(pill.width, 50.0) && fca_near(tail.width, 30.0), "pill=" + pill.width.to_string() + " tail=" + tail.width.to_string())
+}
+
+test "fit_come_across: nested aspect ratio inside auto come_across container resolves with real cross height" {
+  let bar = fca_row(200.0, true)
+  let slot = Node::new()
+  slot.style.direction = FlexDirection::Row
+  slot.style.shrink = 1.0
+  let badge = Node::new()
+  badge.style.aspect = 2.0
+  badge.style.shrink = 1.0
+  fca_anim_across(slot, 0.0, 1.0, 0.0, true)
+  fca_anim_across(badge, 0.0, 1.0, 0.0, true)
+  slot.add(badge)
+  bar.add(slot)
+  let _ = fca_kid(bar, 20.0, 1)
+  let mut path = ""
+  for now in [0.0, 100.0, 200.0] {
+    bar.dirty = true
+    slot.dirty = true
+    badge.dirty = true
+    slot.style.come_mut().come_now = now
+    badge.style.come_mut().come_now = now
+    compute(bar, round=false, reuse=true)
+    path = path + "/" + badge.width.to_string()
+  }
+  fca_check(path == "/0/32/64", "aspect path=" + path + " ends=" + badge.style.come_style.come_ends.to_string())
+
+  // Same with non-zero parent gap (forces fit_flow to measure slot directly via real size_node with kc=32).
+  let bar2 = fca_row(200.0, true)
+  bar2.style.set_gap_col(Dim::Pt(12.0))
+  let slot2 = Node::new()
+  slot2.style.direction = FlexDirection::Row
+  slot2.style.shrink = 1.0
+  let badge2 = Node::new()
+  badge2.style.aspect = 2.0
+  badge2.style.shrink = 1.0
+  fca_anim_across(slot2, 0.0, 1.0, 0.0, true)
+  fca_anim_across(badge2, 0.0, 1.0, 0.0, true)
+  slot2.add(badge2)
+  bar2.add(slot2)
+  let _ = fca_kid(bar2, 20.0, 1)
+  let mut path2 = ""
+  for now in [0.0, 100.0, 200.0] {
+    bar2.dirty = true
+    slot2.dirty = true
+    badge2.dirty = true
+    slot2.style.come_mut().come_now = now
+    badge2.style.come_mut().come_now = now
+    compute(bar2, round=false, reuse=true)
+    path2 = path2 + "/" + badge2.width.to_string()
+  }
+  fca_check(path2 == "/0/32/64", "aspect(gap=12) path=" + path2)
+}
+
+test "fit_come_across: fits row explicit animated basis (shrink=0) drops sibling when animated basis overflows and matches rest frame" {
+  let bar = fca_row(60.0, true)
+  let pill = fca_row(-1.0, true)
+  pill.style.set_basis(Dim::Pt(100.0))
+  let _ = fca_kid(pill, 20.0, 0)
+  fca_anim_across(pill, 0.0, 1.0, 100.0, true)
+  bar.add(pill)
+  let tail = fca_kid(bar, 20.0, 1)
+  compute(bar, round=false)
+  fca_check(tail.left_out(), "midflight pill=" + pill.width.to_string() + " tail_out=" + tail.left_out().to_string())
+
+  // Final frame (now=200ms) and resting frame (come_now=undef) must agree identically.
+  pill.style.come_mut().come_now = 200.0
+  bar.dirty = true
+  pill.dirty = true
+  compute(bar, round=false, reuse=true)
+  let final_out = tail.left_out()
+  pill.style.come_mut().come_now = undef
+  bar.dirty = true
+  pill.dirty = true
+  compute(bar, round=false, reuse=true)
+  fca_check(final_out && tail.left_out(), "final_out=" + final_out.to_string() + " rest_out=" + tail.left_out().to_string())
+}
+
+test "fit_come_across: cold fit and reused boundary frames use nested child current gap" {
+  let root = fca_row(135.0, true)
+  let holder = fca_row(-1.0, false)
+  holder.style.set_gap_col(Dim::Pt(20.0))
+  let _ = fca_kid(holder, 40.0, 0)
+  let badge = fca_kid(holder, 40.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 100.0, true)
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  root.add(holder)
+  let sibling = fca_kid(root, 100.0, 1)
+  compute(root, round=false)
+  fca_check(!sibling.left_out() && fca_near(holder.width, 35.0), "cold holder=" + holder.width.to_string() + " out=" + sibling.left_out().to_string())
+
+  let root2 = fca_row(134.0, true)
+  let holder2 = fca_row(-1.0, false)
+  holder2.style.set_gap_col(Dim::Pt(20.0))
+  let _ = fca_kid(holder2, 40.0, 0)
+  let badge2 = fca_kid(holder2, 40.0, 0)
+  fca_anim_across(badge2, 0.0, 1.0, 0.0, true)
+  fca_anim_across(holder2, 0.0, 1.0, 0.0, true)
+  root2.add(holder2)
+  let sibling2 = fca_kid(root2, 100.0, 1)
+  let mut path = ""
+  let mut geometry = true
+  for now in [0.0, 50.0, 100.0, 110.0, 200.0] {
+    root2.dirty = true
+    holder2.dirty = true
+    badge2.dirty = true
+    holder2.style.come_mut().come_now = now
+    badge2.style.come_mut().come_now = now
+    compute(root2, round=false, reuse=true)
+    let want = (now / 200.0) * (40.0 + 60.0 * (now / 200.0))
+    geometry = geometry && fca_near(want, holder2.width)
+    path = path + "/" + sibling2.left_out().to_string()
+  }
+  fca_check(geometry && path == "/false/false/true/true/true", "boundary path=" + path)
+}
+
+test "fit_come_across: static and animated basis sub-rows retain global drop priority" {
+  // Static basis with shrink=1
+  let root0 = fca_row(85.0, true)
+  let holder0 = fca_row(-1.0, true)
+  holder0.style.set_basis(Dim::Pt(80.0))
+  holder0.style.shrink = 1.0
+  let _ = fca_kid(holder0, 20.0, 0)
+  let high0 = fca_kid(holder0, 60.0, 2)
+  root0.add(holder0)
+  let low0 = fca_kid(root0, 40.0, 1)
+  compute(root0, round=false)
+  fca_check(!high0.left_out() && low0.left_out(), "static basis priority")
+
+  // Animated 0->80pt final frame matches resting frame
+  let root = fca_row(85.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(80.0))
+  holder.style.shrink = 1.0
+  let _ = fca_kid(holder, 20.0, 0)
+  let high = fca_kid(holder, 60.0, 2)
+  root.add(holder)
+  let low = fca_kid(root, 40.0, 1)
+  fca_anim_across(holder, 0.0, 1.0, 200.0, true)
+  compute(root, round=false, reuse=true)
+  let before = holder.width.to_string() + "/" + high.left_out().to_string() + "/" + low.left_out().to_string()
+  holder.style.come_mut().come_now = undef
+  root.dirty = true
+  holder.dirty = true
+  compute(root, round=false, reuse=true)
+  let after = holder.width.to_string() + "/" + high.left_out().to_string() + "/" + low.left_out().to_string()
+  fca_check(before == "80/false/true" && before == after, "final=" + before + " rest=" + after)
+
+  // Midflight replacement 120->80pt retains global priority
+  let root2 = fca_row(85.0, true)
+  let holder2 = fca_row(-1.0, true)
+  holder2.style.set_basis(Dim::Pt(80.0))
+  holder2.style.shrink = 1.0
+  let _ = fca_kid(holder2, 20.0, 0)
+  let high2 = fca_kid(holder2, 60.0, 2)
+  root2.add(holder2)
+  let low2 = fca_kid(root2, 40.0, 1)
+  fca_anim_across(holder2, 120.0, 1.0, 100.0, false)
+  compute(root2, round=false)
+  fca_check(!high2.left_out() && low2.left_out(), "midflight holder=" + holder2.width.to_string())
+
+  // Post-drop retained content sets animated basis (R5 P1 #1)
+  let root3 = fca_row(75.0, true)
+  let holder3 = fca_row(-1.0, true)
+  holder3.style.set_basis(Dim::Pt(100.0))
+  holder3.style.shrink = 0.0
+  let _ = fca_kid(holder3, 20.0, 0)
+  let inner3 = fca_kid(holder3, 80.0, 1)
+  root3.add(holder3)
+  let outer3 = fca_kid(root3, 40.0, 2)
+  fca_anim_across(holder3, 0.0, 1.0, 100.0, true)
+  compute(root3, round=false)
+  fca_check(
+    inner3.left_out() && !outer3.left_out() && fca_near(holder3.width, 10.0) && fca_near(outer3.left, 10.0),
+    "post-drop width=" + holder3.width.to_string() + " outer_out=" + outer3.left_out().to_string() + " outer_x=" + outer3.left.to_string(),
+  )
+}
+
+test "fit_come_across: cross axis of vertical animated aspect child inside horizontal animated container" {
+  // R5 P1 #2
+  let root = fca_row(85.0, true)
+  root.style.align_items = Align::FlexStart
+  let holder = Node::new()
+  holder.style.direction = FlexDirection::Row
+  holder.style.align_items = Align::FlexStart
+  holder.style.shrink = 0.0
+  root.add(holder)
+  let child = Node::new()
+  child.style.aspect = 2.0
+  child.measure = Some(fn(_, _, _, _) { (20.0, 32.0) })
+  holder.add(child)
+  fca_anim_across(child, 0.0, 1.0, 100.0, true)
+  child.style.come_mut().come_across = false
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  let sibling = fca_kid(root, 60.0, 1)
+  compute(root, round=false)
+  fca_check(
+    sibling.left_out() && fca_near(holder.width, 32.0),
+    "holder=" + holder.width.to_string() + " child=" + child.width.to_string() + " sibling_out=" + sibling.left_out().to_string(),
+  )
+}
+
+test "fit_come_across: independent compute from measure commits own frame" {
+  let other = fca_row(100.0, false)
+  other.style.set_gap_col(Dim::Pt(12.0))
+  let badge = fca_kid(other, 40.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(other, 20.0, 0)
+  let root = fca_row(150.0, true)
+  let holder = Node::new()
+  let mut ran = false
+  holder.measure = Some(fn(_, _, _, _) {
+    if !ran {
+      ran = true
+      compute(other, round=false, reuse=true)
+    }
+    (40.0, 32.0)
+  })
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  root.add(holder)
+  let _ = fca_kid(root, 20.0, 1)
+  compute(root, round=false)
+  fca_check(
+    ran && fca_near(tail.left, 26.0) && fca_near(badge.style.come_style.come_ends, 200.0),
+    "other tail x=" + tail.left.to_string() + " ends=" + badge.style.come_style.come_ends.to_string(),
+  )
+}
+
+test "fit_come_across: come_peek leaves Style come_turn untouched while sharing CurtainRun turn" {
+  let n = Node::new()
+  fca_anim_across(n, 10.0, 1.0, 20.0, true)
+  n.style.come_mut().come_spec = Option::None
+  n.style.come_mut().come_v = -0.5
+  let _ = come_peek(n.style, 50.0)
+  fca_check(n.style.come_style.come_turn is Option::None, "come_peek must not seed Style come_turn")
+
+  let run_peek = CurtainRun::new([50.0], 10.0, -0.5, 50.0, 0.0)
+  let nc = Node::new()
+  fca_anim_across(nc, 10.0, 1.0, 20.0, true)
+  nc.style.set_come_curtain(Some((run_peek, 0)))
+  let _ = come_peek(nc.style, 50.0)
+  fca_check(run_peek.turn is Some(_), "come_peek should memoize shared CurtainRun::turn once")
+
+  let root = fca_row(250.0, false)
+  let badge = fca_kid(root, 50.0, 0)
+  let run_live = CurtainRun::new([50.0], 10.0, -0.5, 50.0, 0.0)
+  fca_anim_across(badge, 10.0, 1.0, 20.0, true)
+  badge.style.set_come_curtain(Some((run_live, 0)))
+  compute(root, round=false)
+  fca_check(run_live.turn is Some(_), "ordinary layout must populate shared CurtainRun::turn")
+}
+
+test "fit_come_across: deeply nested auto come_across animations measure leaf once per compute" {
+  let mut observations = ""
+  for depth in [1, 2, 3, 4, 5, 6, 7] {
+    let root = fca_row(500.0, true)
+    let mut holder = root
+    for _ in 0..<depth {
+      let p = fca_row(-1.0, false)
+      fca_anim_across(p, 0.0, 1.0, 100.0, true)
+      holder.add(p)
+      holder = p
+    }
+    let mut calls = 0
+    let leaf = Node::new()
+    leaf.measure = Some(fn(_, _, _, _) {
+      calls = calls + 1
+      (40.0, 32.0)
+    })
+    holder.add(leaf)
+    let _ = fca_kid(root, 25.0, 1)
+    compute(root, round=false)
+    observations = observations + "/" + calls.to_string()
+  }
+  fca_check(observations == "/1/1/1/1/1/1/1", "leaf measure counts: " + observations)
+}
+
+test "fit_come_across: bounded measured leaf uses parent available width at midpoint" {
+  let root = fca_row(100.0, true)
+  let leaf = Node::new()
+  leaf.style.shrink = 0.0
+  leaf.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 200.0 } else { fmin(w, 200.0) }, 18.0)
+  })
+  root.add(leaf)
+  fca_anim_across(leaf, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(root, 40.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !tail.left_out() && fca_near(leaf.width, 50.0) && fca_near(leaf.style.come_style.come_plan, 100.0),
+    "out=" + tail.left_out().to_string() + " width=" + leaf.width.to_string() + " plan=" + leaf.style.come_style.come_plan.to_string(),
+  )
+}
+
+test "fit_come_across: nested percentage basis child with gap animates smoothly without latching ends=0" {
+  let root = fca_row(200.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.set_gap_col(Dim::Pt(4.0))
+  root.add(holder)
+  let child = Node::new()
+  child.style.set_basis(Dim::Pct(50.0))
+  child.style.shrink = 1.0
+  holder.add(child)
+  let _ = fca_kid(root, 20.0, 1)
+  fca_anim_across(child, 0.0, 1.0, 0.0, true)
+  let mut path = ""
+  for now in [0.0, 100.0, 200.0] {
+    root.dirty = true
+    holder.dirty = true
+    child.dirty = true
+    child.style.come_mut().come_now = now
+    compute(root, round=false, reuse=true)
+    path = path + "/" + child.width.to_string()
+  }
+  fca_check(path == "/0/25/50" && fca_near(child.style.come_style.come_ends, 200.0), "width path=" + path + " ends=" + child.style.come_style.come_ends.to_string())
+}
+
+test "fit_come_across: stretched nested fits row clamps max_height for inner aspect child" {
+  let root = fca_row(45.0, true)
+  let holder = Node::new()
+  holder.style.direction = FlexDirection::Row
+  holder.style.fits = true
+  holder.style.set_max_height(Dim::Pt(16.0))
+  let child = Node::new()
+  child.style.aspect = 2.0
+  child.style.shrink = 0.0
+  holder.add(child)
+  root.add(holder)
+  fca_anim_across(child, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(root, 20.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !tail.left_out() && fca_near(holder.width, 16.0) && fca_near(holder.height, 16.0),
+    "out=" + tail.left_out().to_string() + " holder=" + holder.width.to_string() + "x" + holder.height.to_string(),
+  )
+}
+
+test "fit_come_across: one_of with explicit basis budgets animated basis before stepping" {
+  let root = fca_row(60.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.one_of = true
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 0.0
+  let _ = fca_kid(holder, 20.0, 2)
+  let _ = fca_kid(holder, 10.0, 0)
+  root.add(holder)
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(root, 20.0, 1)
+  compute(root, round=false)
+  fca_check(
+    tail.left_out() && fca_near(holder.width, 50.0),
+    "out=" + tail.left_out().to_string() + " holder=" + holder.width.to_string() + " right=" + (tail.left + tail.width).to_string(),
+  )
+}
+
+test "fit_come_across: shrinkable basis min_held leaf keeps sibling across midpoint, endpoint, and rest" {
+  let root = fca_row(75.0, true)
+  let leaf = Node::new()
+  leaf.style.set_basis(Dim::Pt(100.0))
+  leaf.style.set_min_held(true)
+  leaf.style.shrink = 1.0
+  let _ = fca_kid(leaf, 10.0, 0)
+  root.add(leaf)
+  fca_anim_across(leaf, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(root, 40.0, 1)
+  for now in [100.0, 200.0, 0.0 / 0.0] {
+    root.dirty = true
+    leaf.dirty = true
+    tail.dirty = true
+    leaf.style.come_mut().come_now = now
+    compute(root, round=false, reuse=true)
+    fca_check(
+      !tail.left_out() && fca_near(leaf.width, 35.0) && fca_near(tail.width, 40.0),
+      "now=" + now.to_string() + " out=" + tail.left_out().to_string() + " leaf=" + leaf.width.to_string() + " tail=" + tail.width.to_string(),
+    )
+  }
+}
+
+test "fit_come_across: shrinking nested fits row remeasures bounded leaf instead of stale cache reuse" {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  let leaf = Node::new()
+  leaf.style.shrink = 0.0
+  leaf.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 200.0 } else { fmin(w, 200.0) }, 18.0)
+  })
+  fca_anim_across(leaf, 0.0, 1.0, 100.0, true)
+  holder.add(leaf)
+  root.add(holder)
+  let fixed = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  compute(root, round=false)
+  fca_check(
+    fca_near(fixed.width, 40.0) && fca_near(holder.width, 60.0) && fca_near(leaf.width, 30.0),
+    "holder=" + holder.width.to_string() + " leaf=" + leaf.width.to_string(),
+  )
+}
+
+test "fit_come_across: eight-member cold reversing CurtainRun in fits row populates shared turn once" {
+  let root = fca_row(500.0, true)
+  let run = CurtainRun::new([50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0], 200.0, -0.5, 400.0, 0.0)
+  for i in 0..<8 {
+    let k = fca_kid(root, 50.0, 0)
+    k.style.set_come_curtain(Some((run, i)))
+    let c = k.style.come_mut()
+    c.come_now = 20.0
+    c.come_to = 1.0
+    c.come_across = true
+    c.come_fill = true
+  }
+  let tail = fca_kid(root, 10.0, 1)
+  compute(root, round=false)
+  fca_check(!tail.left_out() && run.turn is Some(_), "tail_out=" + tail.left_out().to_string())
+}
+
+test "fit_come_across: shrinkable nested fits row defers percentage child width until layout" {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  let child = fca_kid(holder, 0.0, 0)
+  child.style.set_width(Dim::Pct(50.0))
+  root.add(holder)
+  let tail = fca_kid(root, 60.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !tail.left_out() && fca_near(holder.width, 40.0) && fca_near(child.width, 20.0),
+    "holder=" + holder.width.to_string() + " child=" + child.width.to_string() + " tail_out=" + tail.left_out().to_string(),
+  )
+}
+
+test "fit_come_across: shrinkable nested fits row defers percentage gap until layout" {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(120.0))
+  holder.style.shrink = 1.0
+  holder.style.set_gap_col(Dim::Pct(20.0))
+  let _ = fca_kid(holder, 15.0, 0)
+  let last = fca_kid(holder, 15.0, 0)
+  root.add(holder)
+  let tail = fca_kid(root, 60.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !tail.left_out() && fca_near(holder.width, 40.0) && fca_near(last.left, 23.0),
+    "holder=" + holder.width.to_string() + " last=" + last.left.to_string() + " tail_out=" + tail.left_out().to_string(),
+  )
+}
+
+test "fit_come_across: constrained come_across container around bounded leaf remeasures after holder shrinks" {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  let slot = fca_row(-1.0, false)
+  let label = Node::new()
+  label.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 200.0 } else { fmin(w, 200.0) }, 18.0)
+  })
+  slot.add(label)
+  fca_anim_across(slot, 0.0, 1.0, 100.0, true)
+  holder.add(slot)
+  root.add(holder)
+  let fixed = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  compute(root, round=false)
+  fca_check(
+    fca_near(fixed.width, 40.0) && fca_near(holder.width, 60.0) && fca_near(slot.width, 30.0) && fca_near(label.width, 60.0),
+    "holder=" + holder.width.to_string() + " slot=" + slot.width.to_string() + " label=" + label.width.to_string(),
+  )
+}
+
+test "fit_come_across: nested fits pill animating across keeps inner droppable button across all frames" {
+  let mut obs = ""
+  let mut widths = ""
+  for now in [0.0, 50.0, 100.0, 200.0] {
+    let outer = Node::new()
+    outer.style.direction = FlexDirection::Row
+    outer.style.set_width(Dim::Pt(400.0))
+    outer.style.set_height(Dim::Pt(44.0))
+
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.fits = true
+    bar.style.set_gap_col(Dim::Pt(8.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(4.0))
+    fca_anim_across(pill, 0.0, 1.0, now, true)
+
+    let k1 = fca_kid(pill, 40.0, 0)
+    k1.style.set_height(Dim::Pt(30.0))
+    let k2 = fca_kid(pill, 40.0, 1)
+    k2.style.set_height(Dim::Pt(30.0))
+    let sibling = fca_kid(bar, 60.0, 2)
+    sibling.style.set_height(Dim::Pt(30.0))
+    bar.children.clear()
+    bar.add(pill)
+    bar.add(sibling)
+    outer.add(bar)
+    compute(outer, round=false)
+    obs = obs + "/" + k2.left_out().to_string() + ":" + sibling.left_out().to_string()
+    widths = widths + "/" + pill.width.to_string()
+  }
+  fca_check(obs == "/false:false/false:false/false:false/false:false" && widths == "/0/23/46/92", "obs=" + obs + " widths=" + widths)
+}
+
+test "fit_come_across: transparent static wrapper around animated bounded slot matches fits=false across bounds" {
+  for fits in [false, true] {
+    for cap in [200.0, 100.0] {
+      let root = fca_row(100.0, fits)
+      let holder = fca_row(-1.0, fits)
+      holder.style.set_basis(Dim::Pt(100.0))
+      holder.style.shrink = 1.0
+      let slot = fca_row(-1.0, false)
+      let label = Node::new()
+      label.measure = Some(fn(w, wm, _, _) {
+        (if wm == MeasureMode::Undefined { cap } else { fmin(w, cap) }, 18.0)
+      })
+      slot.add(label)
+      fca_anim_across(slot, 0.0, 1.0, 100.0, true)
+      let wrap = fca_row(-1.0, false)
+      wrap.add(slot)
+      holder.add(wrap)
+      root.add(holder)
+      let fixed = fca_kid(root, 40.0, 0)
+      let _ = fca_kid(root, 0.0, 1)
+      compute(root, round=false)
+      fca_check(
+        fca_near(fixed.width, 40.0) &&
+        fca_near(holder.width, 60.0) &&
+        fca_near(wrap.width, 30.0) &&
+        fca_near(slot.width, 30.0) &&
+        fca_near(label.width, 60.0),
+        "fits=" + fits.to_string() + " cap=" + cap.to_string() + " holder=" + holder.width.to_string() + " wrap=" + wrap.width.to_string() + " slot=" + slot.width.to_string() + " label=" + label.width.to_string(),
+      )
+    }
+  }
+}
+
+///|
+fn fca_run_padding(fits : Bool, gap : Double, shrink : Double) -> String {
+  let root = fca_row(100.0, fits)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  holder.style.set_gap_col(Dim::Pt(gap))
+  let child = Node::new()
+  child.style.shrink = shrink
+  child.style.set_padding(Dim::Pct(10.0))
+  holder.add(child)
+  root.add(holder)
+  let _ = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  fca_anim_across(child, 0.0, 1.0, 0.0, true)
+  let mut path = ""
+  for now in [0.0, 100.0, 200.0] {
+    child.style.come_mut().come_now = now
+    root.dirty = true
+    holder.dirty = true
+    child.dirty = true
+    compute(root, round=false, reuse=true)
+    path = path + "/" + child.width.to_string()
+  }
+  path + " ends=" + child.style.come_style.come_ends.to_string()
+}
+
+///|
+test "fit_come_across: shrinkable nested fits row with percent padding does not commit ends=0 during budget" {
+  for shrink in [1.0, 0.0] {
+    let got = fca_run_padding(true, 4.0, shrink)
+    let ctrl = fca_run_padding(false, 4.0, shrink)
+    let zero = fca_run_padding(true, 0.0, shrink)
+    fca_check(got == "/0/6/12 ends=200" && got == ctrl && got == zero, "shrink=" + shrink.to_string() + " fits=" + got + " ord=" + ctrl + " zero=" + zero)
+  }
+}
+
+///|
+fn fca_run_room(fits : Bool, gap : Double, shrink : Double, wrapped : Bool) -> String {
+  let root = fca_row(100.0, fits)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  holder.style.set_gap_col(Dim::Pt(gap))
+  let child = Node::new()
+  child.style.shrink = shrink
+  child.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 0.0 } else { fmin(w, 200.0) }, 18.0)
+  })
+  let mut wrap_opt : Option[Node] = Option::None
+  if wrapped {
+    let wrap = fca_row(-1.0, false)
+    wrap.style.shrink = 0.0
+    wrap.add(child)
+    holder.add(wrap)
+    wrap_opt = Some(wrap)
+  } else {
+    holder.add(child)
+  }
+  root.add(holder)
+  let _ = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  fca_anim_across(child, 0.0, 1.0, 0.0, true)
+  let mut path = ""
+  for now in [0.0, 100.0, 200.0] {
+    child.style.come_mut().come_now = now
+    root.dirty = true
+    holder.dirty = true
+    match wrap_opt {
+      Some(w) => w.dirty = true
+      Option::None => ()
+    }
+    child.dirty = true
+    compute(root, round=false, reuse=true)
+    path = path + "/" + child.width.to_string()
+  }
+  path + " ends=" + child.style.come_style.come_ends.to_string()
+}
+
+///|
+test "fit_come_across: shrinkable nested fits row with finite-room measure callback does not poison cache or ends" {
+  for shrink in [1.0, 0.0] {
+    let got = fca_run_room(true, 4.0, shrink, false)
+    let ctrl = fca_run_room(false, 4.0, shrink, false)
+    let zero = fca_run_room(true, 0.0, shrink, false)
+    fca_check(got == "/0/30/60 ends=200" && got == ctrl && got == zero, "shrink=" + shrink.to_string() + " fits=" + got + " ord=" + ctrl + " zero=" + zero)
+  }
+  let w_got = fca_run_room(true, 4.0, 0.0, true)
+  let w_ctrl = fca_run_room(false, 4.0, 0.0, true)
+  fca_check(w_got == "/0/30/60 ends=200" && w_got == w_ctrl, "wrapped fits=" + w_got + " ord=" + w_ctrl)
+}
+
+///|
+fn fca_build_scroll(depth : Int, fits : Bool) -> Node {
+  let root = fca_row(500.0, fits)
+  root.style.overflow = Overflow::Scroll
+  let mut held = root
+  for _ in 0..<depth {
+    let row = fca_row(-1.0, false)
+    fca_anim_across(row, 0.0, 1.0, 100.0, true)
+    held.add(row)
+    held = row
+  }
+  let leaf = Node::new()
+  leaf.measure = Some(fn(_, _, _, _) { (40.0, 32.0) })
+  held.add(leaf)
+  let _ = fca_kid(root, 25.0, 1)
+  root
+}
+
+///|
+test "fit_come_across: scrolling container nested come_across chains stay strictly linear in depth" {
+  for d in [7, 10, 12, 16] {
+    let r_ord = fca_build_scroll(d, false)
+    counters[0] = 0
+    compute(r_ord, round=false)
+    let ord_c0 = counters[0]
+    let r_fits = fca_build_scroll(d, true)
+    counters[0] = 0
+    compute(r_fits, round=false)
+    let fits_c0 = counters[0]
+    fca_check(ord_c0 <= 2 * d + 5, "ord scroll d=" + d.to_string() + " c0=" + ord_c0.to_string())
+    fca_check(fits_c0 <= 4 * d + 5, "fits scroll d=" + d.to_string() + " c0=" + fits_c0.to_string())
+  }
+}
+
+///|
+fn fca_run_cached_resize(moving : Bool, reuse : Bool) -> String {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(200.0))
+  holder.style.shrink = 1.0
+  holder.style.set_gap_col(Dim::Pt(4.0))
+  let slot = fca_row(-1.0, false)
+  let leaf = Node::new()
+  slot.style.shrink = 1.0
+  leaf.style.shrink = 1.0
+  leaf.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 0.0 } else { fmin(200.0, w) }, 18.0)
+  })
+  slot.add(leaf)
+  holder.add(slot)
+  root.add(holder)
+  let _ = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  fca_anim_across(slot, 0.0, 1.0, 0.0, true)
+  for j in 0..<50 {
+    let outer = 190.0 - j.to_double()
+    root.style.set_width(Dim::Pt(outer))
+    root.dirty = true
+    holder.dirty = true
+    slot.dirty = true
+    let now = if moving { 60.0 + 2.0 * j.to_double() } else { 100.0 }
+    slot.style.come_mut().come_now = now
+    compute(root, round=false, reuse=reuse)
+    if (slot.width - holder.width * now / 200.0).abs() > 0.01 {
+      return "at " + j.to_string() + " holder=" + holder.width.to_string() + " slot=" + slot.width.to_string()
+    }
+  }
+  "ok"
+}
+
+///|
+test "fit_come_across: repeated cached resizes past 16-entry ring buffer never overwrite real leaf cache" {
+  for moving in [false, true] {
+    for reuse in [false, true] {
+      let got = fca_run_cached_resize(moving, reuse)
+      fca_check(got == "ok", "moving=" + moving.to_string() + " reuse=" + reuse.to_string() + " " + got)
+    }
+  }
+}
+
+///|
+test "fit_come_across: resizing one sibling reuses unchanged measured droppable children with zero calls" {
+  let root = fca_row(500.0, true)
+  let mut calls = 0
+  for _ in 0..<28 {
+    let child = Node::new()
+    child.style.drop = 1
+    child.style.set_height(Dim::Pt(16.0))
+    child.measure = Some(fn(_, _, _, _) {
+      calls = calls + 1
+      (14.0, 16.0)
+    })
+    root.add(child)
+  }
+  let sibling = fca_kid(root, 10.0, 0)
+  compute(root, round=false, reuse=true)
+  calls = 0
+  for width in [11.0, 12.0, 13.0, 14.0] {
+    sibling.style.set_width(Dim::Pt(width))
+    sibling.dirty = true
+    root.dirty = true
+    compute(root, round=false, reuse=true)
+  }
+  fca_check(calls == 0, "static fits row unchanged child measure calls=" + calls.to_string())
+
+  // Even when another sibling in the same row is actively animating come_across, unchanged static
+  // measured children must still hit their retained cache with zero redundant calls.
+  let anim = fca_kid(root, 20.0, 0)
+  fca_anim_across(anim, 0.0, 1.0, 0.0, true)
+  root.dirty = true
+  anim.dirty = true
+  compute(root, round=false, reuse=true)
+  calls = 0
+  for now in [40.0, 80.0, 120.0, 160.0] {
+    anim.style.come_mut().come_now = now
+    anim.dirty = true
+    root.dirty = true
+    compute(root, round=false, reuse=true)
+  }
+  fca_check(calls == 0, "mixed animating row unchanged child measure calls=" + calls.to_string())
+}
+
+///|
+test "fit_come_across: static adaptive drop leaf lays out at bounded width across auto and explicit height" {
+  for fits in [false, true] {
+    for explicit_h in [false, true] {
+      let root = Node::new()
+      root.style.direction = FlexDirection::Row
+      root.style.fits = fits
+      root.style.set_width(Dim::Pt(100.0))
+      root.style.set_height(Dim::Pt(32.0))
+      let child = Node::new()
+      child.style.drop = 1
+      child.style.shrink = 1.0
+      if explicit_h {
+        child.style.set_height(Dim::Pt(32.0))
+      }
+      child.measure = Some(fn(w, mode, _, _) {
+        (if mode == MeasureMode::Undefined { 0.0 } else { fmin(w, 60.0) }, 16.0)
+      })
+      root.add(child)
+      let tail = Node::new()
+      tail.style.set_width(Dim::Pt(10.0))
+      root.add(tail)
+      compute(root, round=false)
+      fca_check(!child.left_out() && child.width == 60.0 && tail.left == 60.0, "fits=" + fits.to_string() + " explicit_h=" + explicit_h.to_string() + " width=" + child.width.to_string() + " tail.x=" + tail.left.to_string() + " out=" + child.left_out().to_string())
+    }
+  }
+}
+
+///|
+test "fit_come_across: min_held fits pill preserves badge come_k gap scaling and full inner width" {
+  for now in [0.0, 60.0, 120.0, 200.0] {
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.set_width(Dim::Pt(300.0))
+    bar.style.set_height(Dim::Pt(44.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_min_held(true)
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(6.0))
+
+    let label = Node::new()
+    label.style.set_width(Dim::Pt(60.0))
+    label.style.set_height(Dim::Pt(30.0))
+    label.style.shrink = 0.0
+    pill.add(label)
+
+    let extra = Node::new()
+    extra.style.set_width(Dim::Pt(40.0))
+    extra.style.set_height(Dim::Pt(30.0))
+    extra.style.shrink = 0.0
+    extra.style.drop = 1
+    pill.add(extra)
+
+    let badge = Node::new()
+    badge.style.direction = FlexDirection::Row
+    badge.style.shrink = 0.0
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+    let badge_inner = Node::new()
+    badge_inner.style.set_width(Dim::Pt(30.0))
+    badge_inner.style.set_height(Dim::Pt(30.0))
+    badge_inner.style.shrink = 1.0
+    badge.add(badge_inner)
+    pill.add(badge)
+
+    bar.add(pill)
+    compute(bar, round=false)
+
+    let expected_gap = 6.0 * now / 200.0
+    let previous_right = if extra.left_out() { label.left + label.width } else { extra.left + extra.width }
+    let actual_gap = badge.left - previous_right
+    fca_check(fca_near(actual_gap, expected_gap) && fca_near(badge_inner.width, 30.0), "at=" + now.to_string() + " expected_gap=" + expected_gap.to_string() + " actual_gap=" + actual_gap.to_string() + " inner=" + badge_inner.width.to_string())
+  }
+}
+
+///|
+test "fit_come_across: shrinkable nested fits row adaptive measure with padding and nonzero undef keeps bounded width" {
+  // Case A: measure(Undefined) => 0 with padding=3 (outer width 6 > 0 during budget)
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  root.add(holder)
+  let child = Node::new()
+  child.style.shrink = 0.0
+  child.style.set_padding(Dim::Pt(3.0))
+  child.measure = Some(fn(w, mode, _, _) {
+    (if mode == MeasureMode::Undefined { 0.0 } else { fmin(40.0, w) }, 12.0)
+  })
+  holder.add(child)
+  let _ = fca_kid(root, 35.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  compute(root, round=false)
+  fca_check(
+    holder.width == 65.0 && child.width == 46.0 && !child.left_out(),
+    "padded adaptive: holder=" + holder.width.to_string() + " child=" + child.width.to_string() + " left_out=" + child.left_out().to_string(),
+  )
+
+  // Case B: measure(Undefined) => 8 without padding (nonzero undef return)
+  let root2 = fca_row(100.0, true)
+  let holder2 = fca_row(-1.0, true)
+  holder2.style.set_basis(Dim::Pt(100.0))
+  holder2.style.shrink = 1.0
+  root2.add(holder2)
+  let child2 = Node::new()
+  child2.style.shrink = 0.0
+  child2.measure = Some(fn(w, mode, _, _) {
+    (if mode == MeasureMode::Undefined { 8.0 } else { fmin(40.0, w) }, 12.0)
+  })
+  holder2.add(child2)
+  let _ = fca_kid(root2, 35.0, 0)
+  let _ = fca_kid(root2, 0.0, 1)
+  compute(root2, round=false)
+  fca_check(
+    holder2.width == 65.0 && child2.width == 40.0 && !child2.left_out(),
+    "nonzero undef adaptive: holder=" + holder2.width.to_string() + " child=" + child2.width.to_string() + " left_out=" + child2.left_out().to_string(),
+  )
+}
+
+///|
+test "fit_come_across: clearing finished entry keeps stretched aspect drop badge and tail identical" {
+  let root = fca_row(100.0, true)
+  let badge = Node::new()
+  badge.style.aspect = 2.0
+  badge.style.drop = 1
+  root.add(badge)
+  let tail = fca_kid(root, 50.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 200.0, true)
+  compute(root, round=false, reuse=true)
+  let was_out = badge.left_out()
+  let was_left = tail.left
+  fca_check(was_out && was_left == 0.0, "end frame: left_out=" + was_out.to_string() + " tail_x=" + was_left.to_string())
+  badge.style.come_mut().come_now = undef
+  root.dirty = true
+  badge.dirty = true
+  compute(root, round=false, reuse=true)
+  fca_check(
+    was_out == badge.left_out() && was_left == tail.left && tail.left + tail.width <= 100.0,
+    "rest jump: left_out=" + was_out.to_string() + "->" + badge.left_out().to_string() + " tail_x=" + was_left.to_string() + "->" + tail.left.to_string(),
+  )
+}
+
+///|
+fn fca_end_or_rest(kind : Int, basis : Double, content : Double, shrink : Double, drop : Int, gap : Double, now : Double, reuse : Bool) -> String {
+  let root = fca_row(100.0, true)
+  root.style.set_gap_col(Dim::Pt(gap))
+  let badge = Node::new()
+  badge.style.shrink = shrink
+  badge.style.drop = drop
+  if basis >= 0.0 {
+    badge.style.set_basis(Dim::Pt(basis))
+  }
+  match kind {
+    0 => badge.measure = Some(fn(_, _, _, _) { (content, 12.0) })
+    1 => {
+      let _ = fca_kid(badge, content, 0)
+    }
+    2 => {
+      let _ = fca_kid(badge, content, 0)
+      badge.style.direction = FlexDirection::Row
+      badge.style.fits = true
+    }
+    3 => badge.style.aspect = 2.0
+    _ => {
+      let _ = fca_kid(badge, content, 0)
+      badge.style.set_min_held(true)
+    }
+  }
+  root.add(badge)
+  let tail = fca_kid(root, 48.0, 0)
+  let _ = fca_kid(root, 4.0, 1)
+  if known(now) {
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+  }
+  compute(root, round=false, reuse=reuse)
+  badge.left_out().to_string() + "/" + badge.width.to_string() + "/" + tail.left.to_string()
+}
+
+///|
+test "fit_come_across: explicit basis and min_held keep finished entry identical to rest across 240 combinations" {
+  // Explicit basis with aspect=2 fits cleanly across entry endpoint and rest
+  let root = fca_row(100.0, true)
+  let badge = Node::new()
+  badge.style.set_basis(Dim::Pt(20.0))
+  badge.style.aspect = 2.0
+  badge.style.drop = 1
+  badge.style.shrink = 0.0
+  root.add(badge)
+  let tail = fca_kid(root, 48.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 200.0, true)
+  compute(root, round=false, reuse=true)
+  let end_x = tail.left
+  badge.style.come_mut().come_now = undef
+  root.dirty = true
+  badge.dirty = true
+  compute(root, round=false, reuse=true)
+  fca_check(
+    end_x == 20.0 && tail.left == 20.0 && !badge.left_out(),
+    "explicit basis aspect: end_x=" + end_x.to_string() + " rest_x=" + tail.left.to_string() + " badge_out=" + badge.left_out().to_string(),
+  )
+
+  // Large explicit basis stays dropped at rest instead of reappearing
+  let root2 = fca_row(100.0, true)
+  let badge2 = Node::new()
+  badge2.style.set_basis(Dim::Pt(70.0))
+  badge2.style.drop = 1
+  badge2.style.shrink = 0.0
+  let _ = fca_kid(badge2, 12.0, 0)
+  root2.add(badge2)
+  let tail2 = fca_kid(root2, 48.0, 0)
+  fca_anim_across(badge2, 0.0, 1.0, 200.0, true)
+  compute(root2, round=false, reuse=true)
+  let end_out2 = badge2.left_out()
+  let end_x2 = tail2.left
+  badge2.style.come_mut().come_now = undef
+  root2.dirty = true
+  badge2.dirty = true
+  compute(root2, round=false, reuse=true)
+  fca_check(
+    end_out2 && badge2.left_out() && end_x2 == 0.0 && tail2.left == 0.0,
+    "large basis: out=" + end_out2.to_string() + "->" + badge2.left_out().to_string() + " tail_x=" + end_x2.to_string() + "->" + tail2.left.to_string(),
+  )
+
+  // min_held content minimum counted at animation end as well as rest
+  let root3 = fca_row(100.0, true)
+  let badge3 = Node::new()
+  badge3.style.set_basis(Dim::Pt(20.0))
+  badge3.style.set_min_held(true)
+  badge3.style.drop = 1
+  let _ = fca_kid(badge3, 80.0, 0)
+  root3.add(badge3)
+  let tail3 = fca_kid(root3, 48.0, 0)
+  fca_anim_across(badge3, 0.0, 1.0, 200.0, true)
+  compute(root3, round=false, reuse=true)
+  let end_x3 = tail3.left
+  let end_out3 = badge3.left_out()
+  badge3.style.come_mut().come_now = undef
+  root3.dirty = true
+  badge3.dirty = true
+  compute(root3, round=false, reuse=true)
+  fca_check(
+    end_x3 == 0.0 && tail3.left == 0.0 && end_out3 && badge3.left_out(),
+    "min_held basis: end_x=" + end_x3.to_string() + " rest_x=" + tail3.left.to_string(),
+  )
+
+  // Exhaustive 240-combination endpoint vs rest parity matrix
+  let mut bad = 0
+  let mut obs = ""
+  for kind in 0..<5 {
+    for basis in [-1.0, 20.0, 70.0] {
+      for content in [12.0, 80.0] {
+        for shrink in [0.0, 1.0] {
+          for drop in [0, 1] {
+            for gap in [0.0, 4.0] {
+              let a = fca_end_or_rest(kind, basis, content, shrink, drop, gap, 200.0, true)
+              let b = fca_end_or_rest(kind, basis, content, shrink, drop, gap, undef, true)
+              if a != b {
+                if bad < 10 {
+                  obs = obs + "\n" + kind.to_string() + "/" + basis.to_string() + "/" + content.to_string() + "/" + shrink.to_string() + "/" + drop.to_string() + "/" + gap.to_string() + " " + a + " vs " + b
+                }
+                bad = bad + 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  fca_check(bad == 0, "matrix mismatches=" + bad.to_string() + obs)
+}
+
+///|
+fn fca_r9_end_states(mode : Int, one_of : Bool) -> (String, String) {
+  let root = fca_row(100.0, true)
+  let item = fca_row(-1.0, true)
+  item.style.one_of = one_of
+  item.style.shrink = if mode == 2 { 1.0 } else { 0.0 }
+  item.style.set_basis(Dim::Pt(if mode == 0 { 80.0 } else { 20.0 }))
+  if mode == 0 {
+    item.style.set_max_width(Dim::Pt(30.0))
+  }
+  if mode == 1 {
+    item.style.set_min_width(Dim::Pt(70.0))
+  }
+  let child = fca_kid(item, if mode == 2 { 72.0 } else { 12.0 }, if one_of { 2 } else { 0 })
+  if mode == 2 {
+    child.style.shrink = 1.0
+  }
+  if one_of {
+    let _ = fca_kid(item, 8.0, 0)
+  }
+  root.add(item)
+  let optional = fca_kid(root, 48.0, 1)
+  let tail = fca_kid(root, 8.0, 0)
+  let snapshot = fn() -> String {
+    item.width.to_string() + "/" + child.width.to_string() + "/" + optional.width.to_string() + "/" + tail.left.to_string()
+  }
+  fca_anim_across(item, 0.0, 1.0, 200.0, true)
+  compute(root, round=false, reuse=true)
+  let before = snapshot()
+  item.style.come_mut().come_now = undef
+  item.dirty = true
+  root.dirty = true
+  compute(root, round=false, reuse=true)
+  (before, snapshot())
+}
+
+///|
+fn fca_r9_nested_sample(kind : Int, bound : Int, basis : Double, shrink : Double, rank : Int, phase : Double) -> String {
+  let root = fca_row(100.0, true)
+  let item = fca_row(-1.0, true)
+  item.style.shrink = shrink
+  item.style.one_of = kind == 1
+  item.style.drop = rank
+  if basis >= 0.0 {
+    item.style.set_basis(Dim::Pt(basis))
+  }
+  if bound == 1 {
+    item.style.set_max_width(Dim::Pt(30.0))
+  }
+  if bound == 2 {
+    item.style.set_min_width(Dim::Pt(70.0))
+  }
+  if bound == 3 {
+    item.style.set_min_held(true)
+  }
+  let inner = fca_kid(item, if kind == 2 { 72.0 } else { 12.0 }, if kind == 1 { 2 } else { 0 })
+  if kind == 1 {
+    let _ = fca_kid(item, 8.0, 0)
+  }
+  root.add(item)
+  let optional = fca_kid(root, 48.0, 1)
+  let tail = fca_kid(root, 8.0, 0)
+  if known(phase) {
+    fca_anim_across(item, 0.0, 1.0, phase, true)
+  }
+  compute(root, round=false, reuse=true)
+  item.left_out().to_string() + "/" + item.width.to_string() + "/" + inner.width.to_string() + "/" + optional.left_out().to_string() + "/" + tail.left.to_string()
+}
+
+///|
+test "fit_come_across: bounded and shrinking nested fits/one_of rows match rest across 144 combinations" {
+  for one_of in [false, true] {
+    for mode in [0, 1] {
+      let (end, rest) = fca_r9_end_states(mode, one_of)
+      fca_check(end == rest, "one_of=" + one_of.to_string() + " mode=" + mode.to_string() + " end=" + end + " rest=" + rest)
+    }
+  }
+  let (end2, rest2) = fca_r9_end_states(2, false)
+  fca_check(end2 == rest2 && end2 == "20/20/48/68", "shrinking nested: end=" + end2 + " rest=" + rest2)
+
+  let mut diff = 0
+  let mut obs = ""
+  for kind in [0, 1, 2] {
+    for bound in [0, 1, 2, 3] {
+      for bs in [-1.0, 20.0, 80.0] {
+        for shrink in [0.0, 1.0] {
+          for rank in [0, 2] {
+            let a = fca_r9_nested_sample(kind, bound, bs, shrink, rank, 200.0)
+            let b = fca_r9_nested_sample(kind, bound, bs, shrink, rank, undef)
+            if a != b {
+              diff = diff + 1
+              obs = obs + "\n" + kind.to_string() + "/" + bound.to_string() + "/" + bs.to_string() + "/" + shrink.to_string() + "/" + rank.to_string() + ": " + a + " -> " + b
+            }
+          }
+        }
+      }
+    }
+  }
+  fca_check(diff == 0, "nested fits matrix mismatches=" + diff.to_string() + obs)
+}
+
+///|
+fn fca_r10_badge_trace() -> (String, String, Bool, String) {
+  let root = fca_row(90.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_min_held(true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  root.add(holder)
+  let inner = fca_row(80.0, true)
+  inner.style.set_min_held(true)
+  inner.style.shrink = 1.0
+  holder.add(inner)
+  let label = fca_kid(inner, 12.0, 0)
+  let outer = fca_kid(root, 38.0, 1)
+  let tail = fca_kid(root, 8.0, 0)
+  let mut end = ""
+  let mut rest = ""
+  let mut visible = true
+  let mut trace = ""
+  fca_anim_across(inner, 0.0, 1.0, 0.0, true)
+  for at in [0.0, 100.0, 195.0, 200.0, 201.0, 205.0] {
+    inner.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+    inner.dirty = true
+    holder.dirty = true
+    root.dirty = true
+    compute(root, round=false, reuse=true)
+    if outer.left_out() || outer.width != 38.0 {
+      visible = false
+    }
+    let s = holder.width.to_string() + "/" + inner.width.to_string() + "/" + label.width.to_string() + "/" + outer.width.to_string() + "/" + tail.left.to_string()
+    trace = trace + " @" + at.to_string() + "=" + s
+    if at == 200.0 {
+      end = s
+    }
+    if at == 201.0 {
+      rest = s
+    }
+  }
+  (end, rest, visible, trace)
+}
+
+///|
+test "fit_come_across: nested min_held explicit width keeps fitting sibling visible across entry and rest" {
+  let (end, rest, visible, trace) = fca_r10_badge_trace()
+  fca_check(end == rest, "end!=rest:" + trace)
+  fca_check(visible, "sibling dropped during entry:" + trace)
+  fca_check(end == "44/44/12/38/82", "unexpected end geometry:" + trace)
+
+  // Exhaustive 144-combination nested min_held matrix covering both width > content and width < content,
+  // fits/non-fits inner rows, shrink=0/1, and min_w/max_w bounds
+  let mut bad = 0
+  let mut obs = ""
+  for inner_fits in [false, true] {
+    for inner_min_held in [false, true] {
+      for inner_w in [-1.0, 12.0, 80.0] {
+        for label_w in [12.0, 72.0] {
+          for inner_shrink in [0.0, 1.0] {
+            for bound in [0, 1, 2] {
+              let root = fca_row(90.0, true)
+              let holder = fca_row(-1.0, true)
+              holder.style.set_min_held(true)
+              holder.style.set_basis(Dim::Pt(100.0))
+              holder.style.shrink = 1.0
+              root.add(holder)
+              let inner = fca_row(inner_w, inner_fits)
+              inner.style.set_min_held(inner_min_held)
+              inner.style.shrink = inner_shrink
+              if bound == 1 {
+                inner.style.set_max_width(Dim::Pt(30.0))
+              } else if bound == 2 {
+                inner.style.set_min_width(Dim::Pt(50.0))
+              }
+              holder.add(inner)
+              let label = fca_kid(inner, label_w, 0)
+              let outer = fca_kid(root, 38.0, 1)
+              let tail = fca_kid(root, 8.0, 0)
+              fca_anim_across(inner, 0.0, 1.0, 200.0, true)
+              compute(root, round=false, reuse=true)
+              let end_s = holder.width.to_string() + "/" + inner.width.to_string() + "/" + label.width.to_string() + "/" + outer.left_out().to_string() + "/" + outer.width.to_string() + "/" + tail.left.to_string()
+              inner.style.come_mut().come_now = undef
+              inner.dirty = true
+              holder.dirty = true
+              root.dirty = true
+              compute(root, round=false, reuse=true)
+              let rest_s = holder.width.to_string() + "/" + inner.width.to_string() + "/" + label.width.to_string() + "/" + outer.left_out().to_string() + "/" + outer.width.to_string() + "/" + tail.left.to_string()
+              if end_s != rest_s {
+                if bad < 10 {
+                  obs = obs + "\nfits=" + inner_fits.to_string() + " mh=" + inner_min_held.to_string() + " w=" + inner_w.to_string() + " lw=" + label_w.to_string() + " sh=" + inner_shrink.to_string() + " b=" + bound.to_string() + ": " + end_s + " vs " + rest_s
+                }
+                bad = bad + 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  fca_check(bad == 0, "nested min_held matrix mismatches=" + bad.to_string() + obs)
+
+  // Direct-child min_held explicit width: sibling that cannot fit drops smoothly mid-entry rather than at 200ms
+  let root2 = fca_row(90.0, true)
+  let direct = fca_row(80.0, true)
+  direct.style.set_min_held(true)
+  direct.style.shrink = 1.0
+  root2.add(direct)
+  let _ = fca_kid(direct, 50.0, 0)
+  let opt2 = fca_kid(root2, 45.0, 1)
+  let tail2 = fca_kid(root2, 8.0, 0)
+  fca_anim_across(direct, 0.0, 1.0, 0.0, true)
+  let mut drop_at_195 = false
+  let mut drop_at_200 = false
+  let mut drop_at_201 = false
+  for at in [0.0, 100.0, 195.0, 200.0, 201.0] {
+    direct.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+    direct.dirty = true
+    root2.dirty = true
+    compute(root2, round=false, reuse=true)
+    if at == 195.0 {
+      drop_at_195 = opt2.left_out()
+    } else if at == 200.0 {
+      drop_at_200 = opt2.left_out()
+    } else if at == 201.0 {
+      drop_at_201 = opt2.left_out()
+    }
+  }
+  fca_check(
+    drop_at_195 && drop_at_200 && drop_at_201 && tail2.left == 80.0,
+    "direct min_held entry continuity: 195=" + drop_at_195.to_string() + " 200=" + drop_at_200.to_string() + " 201=" + drop_at_201.to_string() + " tail=" + tail2.left.to_string(),
+  )
+}
+
+///|
+fn fca_r12_plateau(exit : Bool, width : Double, nested~ : Bool = false) -> (Bool, String) {
+  let root = fca_row(90.0, true)
+  let parent = if nested {
+    let holder = fca_row(-1.0, true)
+    holder.style.shrink = 1.0
+    holder.style.set_basis(Dim::Pt(100.0))
+    holder.style.set_min_held(true)
+    root.add(holder)
+    holder
+  } else {
+    root
+  }
+  let badge = fca_kid(parent, width, 0)
+  badge.style.shrink = 1.0
+  badge.style.set_max_width(Dim::Pt(30.0))
+  let button = fca_kid(root, 38.0, 1)
+  let tail = fca_kid(root, 8.0, 0)
+  fca_anim_across(badge, if exit { width } else { 0.0 }, if exit { 0.0 } else { 1.0 }, 0.0, true)
+  let mut steady = true
+  let mut trace = ""
+  for at in [0.0, 50.0, 75.0, 100.0, 150.0, 195.0, 200.0, 201.0] {
+    badge.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+    badge.dirty = true
+    parent.dirty = true
+    root.dirty = true
+    compute(root, round=false, reuse=true)
+    if button.width != 38.0 || button.left_out() {
+      steady = false
+    }
+    trace = trace + " @" + at.to_string() + "=" + badge.width.to_string() + "/" + button.width.to_string() + "/" + tail.left.to_string()
+  }
+  (steady, trace)
+}
+
+///|
+test "fits row declared width respects max_width and explicit basis across entry, exit, rest, and nested min_held" {
+  // Direct & nested max_width cap: entry and exit plateau never hide a 38pt sibling that fits in 90pt
+  for nested in [false, true] {
+    for exit in [false, true] {
+      for w in [30.0, 80.0] {
+        let (steady, trace) = fca_r12_plateau(exit, w, nested~)
+        fca_check(steady, "max_width plateau nested=" + nested.to_string() + " exit=" + exit.to_string() + " w=" + w.to_string() + trace)
+      }
+    }
+  }
+  // Explicit basis below width (both direct and nested min_held): 20 + 38 + 8 = 66 <= 90 stays visible across all frames and rest
+  for nested in [false, true] {
+    let root = fca_row(90.0, true)
+    let parent = if nested {
+      let holder = fca_row(-1.0, true)
+      holder.style.shrink = 1.0
+      holder.style.set_basis(Dim::Pt(100.0))
+      holder.style.set_min_held(true)
+      root.add(holder)
+      holder
+    } else {
+      root
+    }
+    let badge = fca_kid(parent, 80.0, 0)
+    badge.style.shrink = 1.0
+    badge.style.set_basis(Dim::Pt(20.0))
+    let button = fca_kid(root, 38.0, 1)
+    let tail = fca_kid(root, 8.0, 0)
+    fca_anim_across(badge, 0.0, 1.0, 0.0, true)
+    let mut trace = ""
+    let mut ok = true
+    for at in [0.0, 100.0, 195.0, 200.0, 201.0] {
+      badge.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+      badge.dirty = true
+      parent.dirty = true
+      root.dirty = true
+      compute(root, round=false, reuse=true)
+      if button.width != 38.0 || button.left_out() {
+        ok = false
+      }
+      trace = trace + " @" + at.to_string() + "=" + badge.width.to_string() + "/" + button.width.to_string() + "/" + tail.left.to_string()
+    }
+    fca_check(ok, "basis below width nested=" + nested.to_string() + trace)
+  }
+  // Nested non-shrinking item with explicit basis below content width honors basis at every frame and rest
+  let root3 = fca_row(90.0, true)
+  let holder3 = fca_row(-1.0, true)
+  holder3.style.shrink = 1.0
+  holder3.style.set_basis(Dim::Pt(100.0))
+  holder3.style.set_min_held(true)
+  root3.add(holder3)
+  let item3 = Node::new()
+  item3.style.shrink = 0.0
+  item3.style.set_basis(Dim::Pt(20.0))
+  item3.style.set_height(Dim::Pt(32.0))
+  holder3.add(item3)
+  let _ = fca_kid(item3, 80.0, 0)
+  let button3 = fca_kid(root3, 38.0, 1)
+  let _ = fca_kid(root3, 8.0, 0)
+  fca_anim_across(item3, 0.0, 1.0, 0.0, true)
+  for at in [0.0, 100.0, 195.0, 200.0, 201.0] {
+    item3.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+    item3.dirty = true
+    holder3.dirty = true
+    root3.dirty = true
+    compute(root3, round=false, reuse=true)
+    fca_check(button3.width == 38.0 && !button3.left_out(), "nested shrink=0 basis<content at=" + at.to_string() + " bw=" + button3.width.to_string())
+  }
+  // Shrinkable item with basis > width (both static and animated, direct and nested min_held)
+  for fits in [false, true] {
+    let root4 = fca_row(90.0, fits)
+    let item4 = fca_kid(root4, 20.0, 0)
+    item4.style.shrink = 1.0
+    item4.style.set_basis(Dim::Pt(80.0))
+    let btn4 = fca_kid(root4, 38.0, 1)
+    let tail4 = fca_kid(root4, 8.0, 0)
+    compute(root4, round=false)
+    fca_check(
+      item4.width == 44.0 && btn4.width == 38.0 && tail4.left == 82.0,
+      "shrinkable basis>width fits=" + fits.to_string() + " item=" + item4.width.to_string() + " btn=" + btn4.width.to_string() + " tail=" + tail4.left.to_string(),
+    )
+  }
+  for nested in [false, true] {
+    let root5 = fca_row(90.0, true)
+    let parent5 = if nested {
+      let holder5 = fca_row(-1.0, true)
+      holder5.style.shrink = 1.0
+      holder5.style.set_basis(Dim::Pt(100.0))
+      holder5.style.set_min_held(true)
+      root5.add(holder5)
+      holder5
+    } else {
+      root5
+    }
+    let item5 = fca_kid(parent5, 20.0, 0)
+    item5.style.shrink = 1.0
+    item5.style.set_basis(Dim::Pt(80.0))
+    let btn5 = fca_kid(root5, 38.0, 1)
+    let tail5 = fca_kid(root5, 8.0, 0)
+    fca_anim_across(item5, 0.0, 1.0, 0.0, true)
+    for at in [0.0, 50.0, 100.0, 150.0, 200.0, 201.0] {
+      item5.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+      item5.dirty = true
+      parent5.dirty = true
+      root5.dirty = true
+      compute(root5, round=false, reuse=true)
+      fca_check(
+        btn5.width == 38.0 && !btn5.left_out() && tail5.left + tail5.width <= 90.001,
+        "animated basis>width nested=" + nested.to_string() + " at=" + at.to_string() + " btn=" + btn5.width.to_string() + " tail=" + tail5.left.to_string(),
+      )
+    }
+  }
+  // Column child's vertical flex-basis must never leak into horizontal soft_min_of or kept_of
+  for vertical in [20.0, 80.0] {
+    let root6 = fca_row(68.0, false)
+    root6.style.set_height(Dim::Pt(160.0))
+    let col6 = fca_kid(root6, 100.0, 0)
+    col6.style.direction = FlexDirection::Column
+    col6.style.set_height(Dim::Pt(160.0))
+    col6.style.soft_min = -1.0
+    let child6 = fca_kid(col6, 20.0, 0)
+    child6.style.set_height(Dim::Pt(20.0))
+    child6.style.set_basis(Dim::Pt(vertical))
+    let other6 = fca_kid(col6, 12.0, 0)
+    other6.style.set_height(Dim::Pt(12.0))
+    other6.style.soft_min = 12.0
+    let tail6 = fca_kid(root6, 8.0, 0)
+    compute(root6, round=false)
+    fca_check(
+      col6.width == 60.0 && tail6.left == 60.0 && child6.width == 20.0,
+      "column vertical basis soft_min vertical=" + vertical.to_string() + " col=" + col6.width.to_string() + " tail=" + tail6.left.to_string(),
+    )
+
+    let root7 = fca_row(90.0, true)
+    root7.style.set_height(Dim::Pt(160.0))
+    let col7 = Node::new()
+    col7.style.direction = FlexDirection::Column
+    col7.style.set_height(Dim::Pt(160.0))
+    col7.style.shrink = 1.0
+    col7.style.set_basis(Dim::Pt(80.0))
+    root7.add(col7)
+    let child7 = fca_kid(col7, 20.0, 0)
+    child7.style.set_height(Dim::Pt(20.0))
+    child7.style.set_basis(Dim::Pt(vertical))
+    let text7 = Node::new()
+    text7.measure = Some(fn(_, _, _, _) { (12.0, 12.0) })
+    text7.style.set_cut_least(12.0)
+    col7.add(text7)
+    let btn7 = fca_kid(root7, 38.0, 1)
+    let tail7 = fca_kid(root7, 8.0, 0)
+    compute(root7, round=false)
+    fca_check(
+      btn7.width == 38.0 && tail7.left == 82.0,
+      "column vertical basis kept_of vertical=" + vertical.to_string() + " btn=" + btn7.width.to_string() + " tail=" + tail7.left.to_string(),
+    )
+  }
+  // Shrinkable one_of with unused alternative drop rank matches leaf declared-width budget (both basis>width and width-only, static and animated)
+  let root8 = fca_row(90.0, true)
+  let group8 = fca_row(20.0, true)
+  group8.style.one_of = true
+  group8.style.shrink = 1.0
+  group8.style.set_basis(Dim::Pt(80.0))
+  root8.add(group8)
+  let primary8 = fca_kid(group8, 20.0, 0)
+  let alt8 = fca_kid(group8, 8.0, 0)
+  let btn8 = fca_kid(root8, 38.0, 1)
+  let tail8 = fca_kid(root8, 8.0, 0)
+  for rank in [0, 2, 0] {
+    alt8.style.drop = rank
+    alt8.dirty = true
+    group8.dirty = true
+    root8.dirty = true
+    compute(root8, round=false, reuse=true)
+    fca_check(
+      primary8.width == 20.0 && alt8.left_out() && btn8.width == 38.0 && tail8.left == 82.0,
+      "one_of unused rank=" + rank.to_string() + " g=" + group8.width.to_string() + " btn=" + btn8.width.to_string() + " tail=" + tail8.left.to_string(),
+    )
+  }
+  // Reverse symmetry: width=80, basis=auto, shrink=1 must stay identical across unused alt rank=0,2,0
+  let root9 = fca_row(90.0, true)
+  let group9 = fca_row(80.0, true)
+  group9.style.one_of = true
+  group9.style.shrink = 1.0
+  root9.add(group9)
+  let _ = fca_kid(group9, 20.0, 0)
+  let alt9 = fca_kid(group9, 8.0, 0)
+  let btn9 = fca_kid(root9, 38.0, 1)
+  let _ = fca_kid(root9, 8.0, 0)
+  let mut w_rank0 = -1.0
+  for rank in [0, 2, 0] {
+    alt9.style.drop = rank
+    alt9.dirty = true
+    group9.dirty = true
+    root9.dirty = true
+    compute(root9, round=false, reuse=true)
+    if w_rank0 < 0.0 {
+      w_rank0 = btn9.width
+    }
+    fca_check(btn9.width == w_rank0, "one_of width-only symmetry rank=" + rank.to_string() + " bw=" + btn9.width.to_string() + " expected=" + w_rank0.to_string())
+  }
+  // Animated shrinkable one_of with unused droppable alternative keeps fitting button throughout entry and rest
+  let root10 = fca_row(90.0, true)
+  let group10 = fca_row(20.0, true)
+  group10.style.one_of = true
+  group10.style.shrink = 1.0
+  group10.style.set_basis(Dim::Pt(80.0))
+  root10.add(group10)
+  let _ = fca_kid(group10, 20.0, 0)
+  let _ = fca_kid(group10, 8.0, 2)
+  let btn10 = fca_kid(root10, 38.0, 1)
+  let _ = fca_kid(root10, 8.0, 0)
+  fca_anim_across(group10, 0.0, 1.0, 0.0, true)
+  for at in [0.0, 50.0, 100.0, 150.0, 200.0, 201.0] {
+    group10.style.come_mut().come_now = if at > 200.0 { undef } else { at }
+    group10.dirty = true
+    root10.dirty = true
+    compute(root10, round=false, reuse=true)
+    fca_check(btn10.width == 38.0, "animated one_of basis>width at=" + at.to_string() + " bw=" + btn10.width.to_string())
+  }
+  // 48-case static matrix: changing unused candidate rank (0 vs 2) preserves exact expected visibility and geometry
+  for room in [90.0, 108.0] {
+    for width in [20.0, 44.0, 60.0, 80.0] {
+      for basis in [20.0, 60.0, 80.0] {
+        for shrink in [0.0, 1.0] {
+          let eff = if shrink == 0.0 { basis } else { fmin(width, basis) }
+          let expect_btn = if eff + 38.0 + 8.0 <= room + 0.01 { 38.0 } else { 0.0 }
+          let mut res0 = ""
+          for rank in [0, 2] {
+            let rootm = fca_row(room, true)
+            let grpm = fca_row(width, true)
+            grpm.style.one_of = true
+            grpm.style.set_basis(Dim::Pt(basis))
+            grpm.style.shrink = shrink
+            rootm.add(grpm)
+            let prim = fca_kid(grpm, 20.0, 0)
+            let altm = fca_kid(grpm, 8.0, rank)
+            let btnm = fca_kid(rootm, 38.0, 1)
+            let tailm = fca_kid(rootm, 8.0, 0)
+            compute(rootm, round=false)
+            let s = prim.width.to_string() + "/" + altm.width.to_string() + "/" + btnm.width.to_string() + "/" + tailm.left.to_string()
+            fca_check(
+              btnm.width == expect_btn,
+              "one_of 48-matrix expected room=" + room.to_string() + " w=" + width.to_string() + " b=" + basis.to_string() + " sh=" + shrink.to_string() + " rank=" + rank.to_string() + " got=" + s + " expect_btn=" + expect_btn.to_string(),
+            )
+            if rank == 0 {
+              res0 = s
+            } else {
+              fca_check(
+                s == res0,
+                "one_of 48-matrix drift room=" + room.to_string() + " w=" + width.to_string() + " b=" + basis.to_string() + " sh=" + shrink.to_string() + " r0=" + res0 + " r2=" + s,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}

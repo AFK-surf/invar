@@ -1,0 +1,341 @@
+import "signals"
+
+test "view fits row keeps droppable sibling across along_row show entry and exit" {
+  let show_badge = signals::signal(false)
+  let mut drop_v : Option[View] = Option::None
+  let mut pill_v : Option[View] = Option::None
+  let t = Tree::new(fn(root : View) {
+    root.width(.Is(Some(390.0))).height(.Is(Some(44.0))).row(.Is(true)).fits(.Is(true)).gap(.Is(8.0)) |> ignore
+    let pill = root.box(fn(p) {
+      p.row(.Is(true)).fits(.Is(true)).padding(.Is((4.0, 4.0, 4.0, 4.0))).gap(.Is(4.0)) |> ignore
+      p.box(fn(b) { b.width(.Is(Some(56.0))).height(.Is(Some(34.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+      let d = p.box(fn(b) { b.width(.Is(Some(56.0))).height(.Is(Some(34.0))).shrink(.Is(0.0)).drops(.Is(2)) |> ignore })
+      drop_v = Some(d)
+      p.show(along_row=true, fn() { show_badge.get() }, fn(k) {
+        k.width(.Is(Some(34.0))).height(.Is(Some(34.0))).shrink(.Is(0.0)) |> ignore
+      })
+    })
+    pill_v = Some(pill)
+    root.box(fn(sp) { sp.grow(.Is(1.0)) |> ignore }) |> ignore
+    root.box(fn(end) { end.width(.Is(Some(100.0))).height(.Is(Some(34.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+  })
+  let _ = t.frame(390.0, 44.0, now=0.0)
+  let pv = match pill_v { Some(v) => v, Option::None => panic("missing pill") }
+  let dv = match drop_v { Some(v) => v, Option::None => panic("missing drop") }
+  let w_rest = pv.placed_window_now().2
+  if (w_rest - 124.0).abs() > 0.5 {
+    panic("rest pill width expected 124, got " + w_rest.to_string())
+  }
+  t.event(10.0, fn() { show_badge.set(true) })
+  let mut max_w = w_rest
+  for step in 0..<35 {
+    let at = 10.0 + step.to_double() * 16.0
+    let _ = t.frame(390.0, 44.0, now=at)
+    let dw = dv.placed_window_now().2
+    if dw < 55.0 {
+      panic("droppable sibling flickered out during along_row entry at t=" + at.to_string() + " w=" + dw.to_string())
+    }
+    let pw = pv.placed_window_now().2
+    if pw > max_w {
+      max_w = pw
+    }
+  }
+  if (max_w - 162.0).abs() > 0.5 {
+    panic("expanded pill width expected 162, got " + max_w.to_string())
+  }
+  t.event(600.0, fn() { show_badge.set(false) })
+  for step in 0..<35 {
+    let at = 600.0 + step.to_double() * 16.0
+    let _ = t.frame(390.0, 44.0, now=at)
+    let dw = dv.placed_window_now().2
+    if dw < 55.0 {
+      panic("droppable sibling flickered out during along_row exit at t=" + at.to_string() + " w=" + dw.to_string())
+    }
+  }
+  let w_after = pv.placed_window_now().2
+  if (w_after - 124.0).abs() > 0.5 {
+    panic("collapsed pill width expected 124, got " + w_after.to_string())
+  }
+}
+
+///|
+fn fit_by_room_geom(fits : Bool) -> String {
+  let mut room_node : Option[View] = Option::None
+  let mut next : Option[View] = Option::None
+  let t = Tree::new(fn(root) {
+    root.width(.Is(Some(100.0))).height(.Is(Some(32.0))).row(.Is(true)).fits(.Is(fits)) |> ignore
+    let r = root.by_room(fn(held, _) {
+      held.box(fn(n) { n.width(.Is(Some(60.0))).height(.Is(Some(16.0))) |> ignore }) |> ignore
+    }).drops(.Is(1)).shrink(.Is(1.0))
+    room_node = Some(r)
+    next = Some(root.box(fn(n) { n.width(.Is(Some(10.0))).shrink(.Is(0.0)) |> ignore }))
+  })
+  let _ = t.frame(100.0, 32.0, now=0.0)
+  let r = match room_node {
+    Some(v) => v
+    Option::None => panic("missing adaptive item")
+  }
+  let k = match next {
+    Some(v) => v
+    Option::None => panic("missing next item")
+  }
+  r.placed_window_now().2.to_string() + "/" + k.placed_window_now().0.to_string()
+}
+
+///|
+test "fit_along_row: static View::by_room droppable item lays out at bounded width on first frame" {
+  let ordinary = fit_by_room_geom(false)
+  let fit = fit_by_room_geom(true)
+  if fit != "60/60" || ordinary != fit {
+    panic("fits=" + fit + " ordinary=" + ordinary)
+  }
+}
+
+///|
+test "fits row View::show(along_row=true) with explicit basis and aspect stays after entry" {
+  let visible = signals::signal(false)
+  let mut tail : Option[View] = Option::None
+  let tree = Tree::new(fn(root) {
+    root.width(.Is(Some(100.0))).height(.Is(Some(32.0))).row(.Is(true)).fits(.Is(true)) |> ignore
+    root.show(along_row=true, fn() { visible.get() }, fn(badge) {
+      badge.basis(.Is(Some(20.0))).aspect(.Is(2.0)).drops(.Is(1)).shrink(.Is(0.0)) |> ignore
+    })
+    tail = Some(root.box(fn(n) {
+      n.width(.Is(Some(48.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore
+    }))
+  })
+  let _ = tree.frame(100.0, 32.0, now=0.0)
+  let t = match tail {
+    Some(v) => v
+    Option::None => panic("missing tail")
+  }
+  tree.event(10.0, fn() { visible.set(true) })
+  let mut max_x = 0.0
+  let mut x = 0.0
+  for step in 0..<66 {
+    let _ = tree.frame(100.0, 32.0, now=10.0 + 16.0 * step.to_double())
+    x = t.placed_window_now().0
+    if x > max_x {
+      max_x = x
+    }
+  }
+  if (x - 20.0).abs() > 0.05 {
+    panic("maximum tail x=" + max_x.to_string() + " settled x=" + x.to_string())
+  }
+}
+
+///|
+fn fit_along_shown_nested(shrinks : Bool) -> String {
+  let on = signals::signal(false)
+  let mut optional : Option[View] = Option::None
+  let mut nested_child : Option[View] = Option::None
+  let tree = Tree::new(fn(root) {
+    root.width(.Is(Some(100.0))).height(.Is(Some(32.0))).row(.Is(true)).fits(.Is(true)) |> ignore
+    root.show(along_row=true, fn() { on.get() }, fn(item) {
+      item.row(.Is(true)).fits(.Is(true)).basis(.Is(Some(if shrinks { 20.0 } else { 80.0 }))).shrink(.Is(if shrinks { 1.0 } else { 0.0 })) |> ignore
+      if !shrinks {
+        item.max_width(.Is(Some(30.0))) |> ignore
+      }
+      nested_child = Some(item.box(fn(c) {
+        c.width(.Is(Some(if shrinks { 72.0 } else { 12.0 }))).height(.Is(Some(24.0))).shrink(.Is(if shrinks { 1.0 } else { 0.0 })) |> ignore
+      }))
+    })
+    optional = Some(root.box(fn(c) {
+      c.width(.Is(Some(48.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)).drops(.Is(1)) |> ignore
+    }))
+    root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+  })
+  let _ = tree.frame(100.0, 32.0, now=0.0)
+  let c = match optional {
+    Some(v) => v
+    Option::None => panic("missing optional")
+  }
+  tree.event(10.0, fn() { on.set(true) })
+  let mut smallest = 48.0
+  let mut prev = -1.0
+  let mut changes = ""
+  for step in 0..<81 {
+    let at = 10.0 + step.to_double() * 10.0
+    let _ = tree.frame(100.0, 32.0, now=at)
+    let w = c.placed_window_now().2
+    if w < smallest {
+      smallest = w
+    }
+    if w != prev {
+      changes = changes + " @" + at.to_string() + "=" + w.to_string()
+      prev = w
+    }
+  }
+  let inside = match nested_child {
+    Some(v) => v.placed_window_now().2
+    Option::None => -1.0
+  }
+  if smallest == 48.0 {
+    "steady"
+  } else {
+    changes + " child=" + inside.to_string()
+  }
+}
+
+///|
+test "fits row View::show(along_row=true) bounded and shrinkable nested rows keep optional sibling visible" {
+  let r1 = fit_along_shown_nested(false)
+  if r1 != "steady" {
+    panic("bounded nested: " + r1)
+  }
+  let r2 = fit_along_shown_nested(true)
+  if r2 != "steady" {
+    panic("shrinkable nested: " + r2)
+  }
+}
+
+///|
+fn fit_along_shown_declared_constraints(width : Double, max_w : Option[Double], basis : Option[Double]) -> String {
+  let shown = signals::signal(false)
+  let mut button : Option[View] = Option::None
+  let mut badge : Option[View] = Option::None
+  let tree = Tree::new(fn(root) {
+    root.row(.Is(true)).fits(.Is(true)).width(.Is(Some(90.0))).height(.Is(Some(32.0))) |> ignore
+    root.show(along_row=true, fn() { shown.get() }, fn(item) {
+      badge = Some(item)
+      item.width(.Is(Some(width))).height(.Is(Some(32.0))).shrink(.Is(1.0)) |> ignore
+      if max_w is Some(_) {
+        item.max_width(.Is(max_w)) |> ignore
+      }
+      if basis is Some(_) {
+        item.basis(.Is(basis)) |> ignore
+      }
+    })
+    button = Some(root.box(fn(c) {
+      c.width(.Is(Some(38.0))).height(.Is(Some(32.0))).drops(.Is(1)).shrink(.Is(0.0)) |> ignore
+    }))
+    root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+  })
+  let _ = tree.frame(90.0, 32.0, now=0.0)
+  let b = match button {
+    Some(v) => v
+    Option::None => panic("button missing")
+  }
+  tree.event(10.0, fn() { shown.set(true) })
+  let mut trace = ""
+  for i in 0..<81 {
+    let at = 10.0 + i.to_double() * 5.0
+    let _ = tree.frame(90.0, 32.0, now=at)
+    let bw = b.placed_window_now().2
+    if bw != 38.0 {
+      let w = match badge {
+        Some(v) => v.placed_window_now().2
+        Option::None => -1.0
+      }
+      trace = trace + " @" + at.to_string() + " badge=" + w.to_string() + " button=" + bw.to_string()
+    }
+  }
+  if trace == "" { "steady" } else { trace }
+}
+
+///|
+test "fits row View::show(along_row=true) capped width and explicit basis keep fitting sibling visible" {
+  for w in [30.0, 80.0] {
+    let r = fit_along_shown_declared_constraints(w, Some(30.0), Option::None)
+    if r != "steady" {
+      panic("capped w=" + w.to_string() + r)
+    }
+  }
+  let r_basis = fit_along_shown_declared_constraints(80.0, Option::None, Some(20.0))
+  if r_basis != "steady" {
+    panic("basis<width:" + r_basis)
+  }
+  let r_basis_gt = fit_along_shown_declared_constraints(20.0, Option::None, Some(80.0))
+  if r_basis_gt != "steady" {
+    panic("basis>width:" + r_basis_gt)
+  }
+}
+
+///|
+test "fits row static basis>width and column vertical basis preserve row geometry" {
+  for fits in [false, true] {
+    let mut button : Option[View] = Option::None
+    let mut badge : Option[View] = Option::None
+    let tree = Tree::new(fn(root) {
+      root.row(.Is(true)).fits(.Is(fits)).width(.Is(Some(90.0))).height(.Is(Some(32.0))) |> ignore
+      badge = Some(root.box(fn(item) {
+        item.width(.Is(Some(20.0))).basis(.Is(Some(80.0))).height(.Is(Some(32.0))).shrink(.Is(1.0)) |> ignore
+      }))
+      button = Some(root.box(fn(c) {
+        c.width(.Is(Some(38.0))).height(.Is(Some(32.0))).drops(.Is(1)).shrink(.Is(0.0)) |> ignore
+      }))
+      root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+    })
+    let _ = tree.frame(90.0, 32.0, now=0.0)
+    let b = match button {
+      Some(v) => v.placed_window_now().2
+      Option::None => -1.0
+    }
+    let w = match badge {
+      Some(v) => v.placed_window_now().2
+      Option::None => -1.0
+    }
+    if b != 38.0 || w != 44.0 {
+      panic("static basis>width fits=" + fits.to_string() + " badge=" + w.to_string() + " button=" + b.to_string())
+    }
+  }
+  for vertical in [20.0, 80.0] {
+    let mut tail : Option[View] = Option::None
+    let tree = Tree::new(fn(root) {
+      root.row(.Is(true)).width(.Is(Some(68.0))).height(.Is(Some(160.0))) |> ignore
+      root.box(fn(col) {
+        col.row(.Is(false)).basis(.Is(Some(100.0))).height(.Is(Some(160.0))).shrink(.Is(0.0)) |> ignore
+        col.box(fn(block) {
+          block.width(.Is(Some(20.0))).height(.Is(Some(20.0))).basis(.Is(Some(vertical))).shrink(.Is(0.0)) |> ignore
+        }) |> ignore
+        col.box(fn(label) { label.words(.Is("x"), look=WordsLook::of(12.0, wrap=false)) |> ignore }) |> ignore
+      }) |> ignore
+      tail = Some(root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }))
+    })
+    let _ = tree.frame(68.0, 160.0, now=0.0)
+    let right = match tail {
+      Some(v) => {
+        let bx = v.placed_window_now()
+        bx.0 + bx.2
+      }
+      Option::None => -1.0
+    }
+    if right != 68.0 {
+      panic("column vertical basis=" + vertical.to_string() + " right=" + right.to_string())
+    }
+  }
+  // Public View::one_of: changing an unused alternative's drops rank must not hide a fitting sibling button
+  let rank = signals::signal(0)
+  let mut first : Option[View] = Option::None
+  let mut second : Option[View] = Option::None
+  let mut button3 : Option[View] = Option::None
+  let tree3 = Tree::new(fn(root) {
+    root.row(.Is(true)).fits(.Is(true)).width(.Is(Some(90.0))).height(.Is(Some(32.0))) |> ignore
+    root.box(fn(group) {
+      group.row(.Is(true)).one_of(.Is(true)).width(.Is(Some(20.0))).basis(.Is(Some(80.0))).shrink(.Is(1.0)) |> ignore
+      first = Some(group.box(fn(c) { c.width(.Is(Some(20.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }))
+      second = Some(group.box(fn(c) {
+        c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)).drops(.By(fn() { rank.get() })) |> ignore
+      }))
+    }) |> ignore
+    button3 = Some(root.box(fn(c) {
+      c.width(.Is(Some(38.0))).height(.Is(Some(32.0))).drops(.Is(1)).shrink(.Is(0.0)) |> ignore
+    }))
+    root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+  })
+  let w_of = fn(v : Option[View]) -> Double {
+    match v {
+      Some(node) => node.placed_window_now().2
+      Option::None => -1.0
+    }
+  }
+  for i in 0..<3 {
+    let r = if i == 1 { 2 } else { 0 }
+    let at = i.to_double() * 10.0
+    tree3.event(at, fn() { rank.set(r) })
+    let _ = tree3.frame(90.0, 32.0, now=at)
+    if w_of(first) != 20.0 || w_of(second) != 0.0 || w_of(button3) != 38.0 {
+      panic("one_of rank=" + r.to_string() + " first=" + w_of(first).to_string() + " second=" + w_of(second).to_string() + " button=" + w_of(button3).to_string())
+    }
+  }
+}
