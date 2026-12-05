@@ -532,10 +532,16 @@ pub fn DampedDrag::tap_switch(self : DampedDrag, owner : view::View, v : Double,
   let within_frac = within_frac.unwrap_or(0.08)
   let press_cutoff = press_cutoff.unwrap_or(seg_lens_alpha_floor)
 
+  let lift_floor = if press_cutoff > 0.0 { press_cutoff } else { 0.001 }
+  let was_lifted = self.pressing() || self.press.value_at(owner.cause_at()) > lift_floor
   self.claim_gesture(owner)
   self.press()
   self.settle_to(v, spec=sp, within_frac=within_frac, relative_trip=true, press_cutoff=press_cutoff)
-  if self.pressing() && hops != 0.0 {
+  // Only inject the one-shot launch jelly impulse when lifting from rest. A mid-flight
+  // re-tap while the lens is already lifted keeps `self.speed`'s C1 trajectory via `settle_to`:
+  // slamming an opposite-sign impulse drives `speed` across 0 (C0 V-cusp dip in `|speed|` width),
+  // while re-injecting a same-sign impulse during reversal adds `-dlw/2` against `rx` braking.
+  if !was_lifted && self.pressing() && hops != 0.0 {
     let dir = if hops > 0.0 { 1.0 } else { -1.0 }
     let mag = clamp(hops.abs(), 1.0, 2.0)
     self.speed.go(owner, 0.0, speed_spring(self.threshold), velocity=dir * (38.0 + 18.0 * (mag - 1.0)), loc="ui/src/glass/damped_drag.mbt:486:3-486:54")
