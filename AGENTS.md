@@ -159,7 +159,9 @@ invar check --json                                 # type-check workspace in one
 invar test --json                                  # run deduplicated workspace unit tests in parallel (--pkg defaults to --only-pkg; pass --with-deps or -j/--jobs)
 invar new my_app --template jsx-app                # scaffold a new Pion-JSX + ui::Worker app
 invar web build|dev|check                          # build/serve/verify wasm32 showcase & JS bridge
+invar docs [topic|Symbol|search <words>] --json    # look up rules/design/catalog/cli/packages and pub symbols (file:line + signature + ///)
 invar shot / invar diff / invar compare            # deterministic offscreen PNG render, pixel diff & ROI side-by-side compare
+invar shot --all --out <dir> --json                # build once, render every preset (default --scale 3), per-preset report
 invar host-check                                   # native iOS Metal / Linux EGL+GLES3 host gates
 invar bench                                        # unified CPU + GPU + wasm32 benchmark suite
 
