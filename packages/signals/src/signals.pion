@@ -297,6 +297,18 @@ pub fn set_active_sub(sub : Option[ReactiveNode]) -> Option[ReactiveNode] {
   prev
 }
 
+/// Suspend reactive tracking without allocating an `Option[ReactiveNode]`; restore with `pop_untracked`.
+pub fn push_untracked() -> Int {
+  let prev = g.active_sub
+  g.active_sub = -1
+  prev
+}
+
+/// Restore the raw active subscriber id saved by `push_untracked`.
+pub fn pop_untracked(prev : Int) -> Unit {
+  g.active_sub = prev
+}
+
 fn live_owner_pair(owner : Option[ReactiveNode]) -> (Int, Int) {
   match owner {
     Some(n) =>

@@ -486,6 +486,9 @@ fn KeptGlyphs::clear(self : KeptGlyphs) -> Unit {
 }
 
 fn KeptGlyphs::push(self : KeptGlyphs, key : Int, u : Double, v : Double) -> Unit {
+  if physical_equal(self, empty_kept_glyphs) {
+    panic("must not mutate shared empty_kept_glyphs sentinel")
+  }
   self.key.push(key)
   self.uv.push(u)
   self.uv.push(v)

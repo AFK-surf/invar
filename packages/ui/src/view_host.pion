@@ -253,8 +253,8 @@ fn view_handed_comes(c : Ctx) -> Unit {
 /// A glyph in a node's `ViewBlock` before it is set on the pixels, with its base key and zoom so its horizontal
 /// subpixel phase (glyph_sub_at) can be updated in place without rebuilding the block.
 /// Compact 2-array flat layout of glyphs recorded before final composition (`view_made` -> `view_rephase` / `view_blit`):
-/// `meta` holds stride-2 `(at, key)` ints and `vals` holds stride-7 `(x, ox, base, oy, own_x, own_y, z)` doubles
-/// so all 7 doubles for glyph `i` share a single 56-byte cache line with zero per-glyph heap allocs or RC ops.
+/// `meta` holds stride-2 `(at, key)` ints and `vals` holds a contiguous 56-byte stride-7 `(x, ox, base, oy, own_x, own_y, z)`
+/// double layout with zero per-glyph heap allocs or RC ops in `view_blit`'s tight loop.
 struct UnplacedGlyphs {
   meta : Array[Int]
   vals : Array[Double]
@@ -288,6 +288,9 @@ fn UnplacedGlyphs::push(
   key : Int,
   z : Double,
 ) -> Unit {
+  if physical_equal(self, empty_unplaced_glyphs) {
+    panic("must not mutate shared empty_unplaced_glyphs sentinel")
+  }
   let m = self.meta
   m.push(at)
   m.push(key)
