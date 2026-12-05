@@ -693,6 +693,104 @@ int main(void) {
                max_diff_1x, max_diff_2x, leaf_mid_1x);
       }
     }
+
+    // Cross-pane progressive glass cache isolation (Metal): scrolling right pane clipped to [seam, W]
+    // must NOT invalidate stationary left pane progressive scrim clipped to [0, seam] (0 re-blurs, 0-byte diff),
+    // while unclipped & rounded-clipped neighbors at x = seam MUST conservatively invalidate.
+    {
+      int f0 = failed;
+      double scales[2] = {1.0, 2.0};
+      for (int si = 0; si < 2; si++) {
+        double sc = scales[si];
+        double W = 400.0, H = 200.0, seam = 160.0;
+        mb_render_set_size(W, H, sc);
+        double sc0[8 * MB_INST], sc1[8 * MB_INST];
+        int n = 0;
+        // Right pane drawn BEFORE left scrim
+        rect_at(sc0 + n * MB_INST, seam, 0.0, W - seam, H, 0, 0.94, 0.95, 0.97, 0);
+        sc0[n * MB_INST + 16] = seam; sc0[n * MB_INST + 18] = W; n++;
+        rect_at(sc0 + n * MB_INST, seam, 8.0, W - seam, 36.0, 0, 0.25, 0.55, 0.90, 0);
+        sc0[n * MB_INST + 16] = seam; sc0[n * MB_INST + 18] = W; n++;
+        rect_at(sc0 + n * MB_INST, seam, 0.0, W - seam, 36.0, 5, 0.95, 0.95, 0.96, -1);
+        sc0[n * MB_INST + 6] = 1.08; sc0[n * MB_INST + 7] = 8.0; sc0[n * MB_INST + 11] = 0.2;
+        sc0[n * MB_INST + 15] = 1.0; sc0[n * MB_INST + 16] = seam; sc0[n * MB_INST + 18] = W;
+        sc0[n * MB_INST + 22] = -1.0; sc0[n * MB_INST + 54] = 36.0; sc0[n * MB_INST + 55] = 18.0; n++;
+        // Left pane (stationary content + progressive scrim tid=-2)
+        rect_at(sc0 + n * MB_INST, 0.0, 0.0, seam, H, 0, 0.90, 0.91, 0.93, 0);
+        sc0[n * MB_INST + 16] = 0.0; sc0[n * MB_INST + 18] = seam; n++;
+        rect_at(sc0 + n * MB_INST, 6.0, 6.0, seam - 12.0, 24.0, 0, 0.85, 0.30, 0.30, 0);
+        sc0[n * MB_INST + 16] = 0.0; sc0[n * MB_INST + 18] = seam; n++;
+        rect_at(sc0 + n * MB_INST, 0.0, 0.0, seam, 36.0, 5, 0.95, 0.95, 0.96, -2);
+        sc0[n * MB_INST + 6] = 1.08; sc0[n * MB_INST + 7] = 8.0; sc0[n * MB_INST + 11] = 0.2;
+        sc0[n * MB_INST + 15] = 1.0; sc0[n * MB_INST + 16] = 0.0; sc0[n * MB_INST + 18] = seam;
+        sc0[n * MB_INST + 22] = -1.0; sc0[n * MB_INST + 54] = 36.0; sc0[n * MB_INST + 55] = 18.0; n++;
+
+        memcpy(sc1, sc0, (size_t)n * MB_INST * sizeof(double));
+        sc1[1 * MB_INST + 1] = 18.0;
+
+        glass_forget();
+        mb_host_render_dirty(0, 0, W, H);
+        int b0 = blurs_made;
+        mb_render_present(sc0, n, 1.0, 1.0, 1.0);
+        present_drain();
+        CHECK(blurs_made - b0 == 2);
+
+        mb_host_render_dirty(0, 0, W, H);
+        int b1 = blurs_made;
+        mb_render_present(sc1, n, 1.0, 1.0, 1.0);
+        present_drain();
+        CHECK(blurs_made - b1 == 1);
+        int pw1 = 0, ph1 = 0;
+        uint8_t *px_cached = read_texture(canvas, &pw1, &ph1);
+
+        glass_forget();
+        mb_host_render_dirty(0, 0, W, H);
+        mb_render_present(sc1, n, 1.0, 1.0, 1.0);
+        present_drain();
+        int pw2 = 0, ph2 = 0;
+        uint8_t *px_cold = read_texture(canvas, &pw2, &ph2);
+        CHECK(px_cached && px_cold && pw1 == pw2 && ph1 == ph2 &&
+              memcmp(px_cached, px_cold, (size_t)pw1 * (size_t)ph1 * 4u) == 0);
+        free(px_cached);
+        free(px_cold);
+
+        // Safety A: unclipped right-pane rect at x = seam MUST invalidate left pane (2 blurs)
+        double sc_unc0[8 * MB_INST], sc_unc1[8 * MB_INST];
+        memcpy(sc_unc0, sc0, (size_t)n * MB_INST * sizeof(double));
+        sc_unc0[1 * MB_INST + 16] = 0.0;
+        memcpy(sc_unc1, sc_unc0, (size_t)n * MB_INST * sizeof(double));
+        sc_unc1[1 * MB_INST + 8] = 0.90;
+        glass_forget();
+        mb_host_render_dirty(0, 0, W, H);
+        mb_render_present(sc_unc0, n, 1.0, 1.0, 1.0);
+        present_drain();
+        mb_host_render_dirty(0, 0, W, H);
+        int bu = blurs_made;
+        mb_render_present(sc_unc1, n, 1.0, 1.0, 1.0);
+        present_drain();
+        CHECK(blurs_made - bu == 2);
+
+        // Safety B: rounded-clipped right-pane rect at x = seam MUST conservatively invalidate (2 blurs)
+        double sc_rnd0[8 * MB_INST], sc_rnd1[8 * MB_INST];
+        memcpy(sc_rnd0, sc0, (size_t)n * MB_INST * sizeof(double));
+        sc_rnd0[1 * MB_INST + 24] = sc_rnd0[1 * MB_INST + 25] = sc_rnd0[1 * MB_INST + 26] = sc_rnd0[1 * MB_INST + 27] = 6.0;
+        memcpy(sc_rnd1, sc_rnd0, (size_t)n * MB_INST * sizeof(double));
+        sc_rnd1[1 * MB_INST + 8] = 0.90;
+        glass_forget();
+        mb_host_render_dirty(0, 0, W, H);
+        mb_render_present(sc_rnd0, n, 1.0, 1.0, 1.0);
+        present_drain();
+        mb_host_render_dirty(0, 0, W, H);
+        int br = blurs_made;
+        mb_render_present(sc_rnd1, n, 1.0, 1.0, 1.0);
+        present_drain();
+        CHECK(blurs_made - br == 2);
+      }
+      mb_render_set_size(400, 300, 2);
+      if (failed == f0) {
+        printf("apple_render_veil_test: cross_pane_glass_isolation ok (1x/2x + unclipped/rounded safety)\n");
+      }
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;

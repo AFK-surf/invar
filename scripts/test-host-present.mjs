@@ -270,3 +270,57 @@ test('frames told unchanged still let glass not drawn for GLASS_IDLE frames go, 
   assert.equal(gl.ops.filter((o) => o[0] !== 'deleteTexture' && o[0] !== 'deleteFramebuffer').length, 0,
     'nothing else done for frames told unchanged');
 });
+
+test('cross-pane clipped progressive glass does not re-blur when adjacent pane scrolls, unless unclipped or rounded-clipped', () => {
+  const W = 400, Hh = 200, seam = 160;
+  function makeSplit(scrollY, { unclipped = false, rounded = false, tint = 0.25 } = {}) {
+    const parts = [];
+    const rbg = inst(seam, 0, W - seam, Hh, 0);
+    rbg[16] = seam; rbg[17] = 0; rbg[18] = W; rbg[19] = Hh;
+    parts.push(rbg);
+    const rcard = inst(seam, scrollY, W - seam, 36, 0);
+    rcard[8] = tint; rcard[9] = 0.55; rcard[10] = 0.90;
+    rcard[16] = unclipped ? 0 : seam; rcard[17] = 0; rcard[18] = W; rcard[19] = Hh;
+    if (rounded) { rcard[24] = rcard[25] = rcard[26] = rcard[27] = 6; }
+    parts.push(rcard);
+    const rscrim = inst(seam, 0, W - seam, 36, 5, -1);
+    rscrim[6] = 1.08; rscrim[7] = 8; rscrim[8] = rscrim[9] = rscrim[10] = 0.95; rscrim[11] = 0.2;
+    rscrim[15] = 1; rscrim[16] = seam; rscrim[17] = 0; rscrim[18] = W; rscrim[19] = Hh;
+    rscrim[22] = -1; rscrim[54] = 36; rscrim[55] = 18;
+    parts.push(rscrim);
+    const lbg = inst(0, 0, seam, Hh, 0);
+    lbg[16] = 0; lbg[17] = 0; lbg[18] = seam; lbg[19] = Hh;
+    parts.push(lbg);
+    const lcard = inst(6, 6, seam - 12, 24, 0);
+    lcard[16] = 0; lcard[17] = 0; lcard[18] = seam; lcard[19] = Hh;
+    parts.push(lcard);
+    const lscrim = inst(0, 0, seam, 36, 5, -2);
+    lscrim[6] = 1.08; lscrim[7] = 8; lscrim[8] = lscrim[9] = lscrim[10] = 0.95; lscrim[11] = 0.2;
+    lscrim[15] = 1; lscrim[16] = 0; lscrim[17] = 0; lscrim[18] = seam; lscrim[19] = Hh;
+    lscrim[22] = -1; lscrim[54] = 36; lscrim[55] = 18;
+    parts.push(lscrim);
+    const f = { buf: new Float64Array(parts.length * INST), n: parts.length };
+    parts.forEach((p, i) => f.buf.set(p, i * INST));
+    return f;
+  }
+  const { H, gl } = makeHost({ w: W, h: Hh });
+  gl.recording(true);
+  presentDamaged(H, makeSplit(8));
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'cold frame blurs both panes');
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, makeSplit(18));
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 1, 'scrolling right pane only re-blurs right pane; left pane hits cache');
+  // Unclipped neighbor at seam must invalidate left pane (2 blurs)
+  presentDamaged(H, makeSplit(8, { unclipped: true, tint: 0.25 }));
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, makeSplit(8, { unclipped: true, tint: 0.9 }));
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'unclipped neighbor at seam invalidates left pane');
+  // Rounded-clipped neighbor at seam must conservatively invalidate left pane (2 blurs)
+  presentDamaged(H, makeSplit(8, { rounded: true, tint: 0.25 }));
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, makeSplit(8, { rounded: true, tint: 0.9 }));
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'rounded-clipped neighbor at seam invalidates left pane');
+});

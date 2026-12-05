@@ -33,6 +33,7 @@ static ID3D11ShaderResourceView *g_test_pic_srv = NULL;
 
 extern "C" {
 int mb_render_init_offscreen(double w, double h, double scale);
+int invar_win_glass_blurs(void);
 void mb_host_render_dirty(double x, double y, double w, double h);
 void invar_win_shader_stats(int *baked_hits, int *disk_hits, int *runtime_compiles);
 void invar_win_shader_stats_reset(void);
@@ -1743,6 +1744,66 @@ static int run_warp_smoke(void) {
       }
     }
     ok &= v14_ok;
+  }
+
+  // V15: Cross-pane progressive glass cache isolation (D3D11)
+  {
+    int v15_ok = 1;
+    const int W = 320, H = 200;
+    const double sc = 2.0, Wp = 160.0, Hp = 100.0, seam = 80.0;
+    static uint8_t rgba_cached[W * H * 4], rgba_cold[W * H * 4];
+    double sc0[8 * MB_INST], sc1[8 * MB_INST];
+    memset(sc0, 0, sizeof sc0);
+    int n = 0;
+    auto add_rect = [&](double x, double y, double w, double h, double k, double r, double g, double b, double a, double tid, double cx0, double cx1) {
+      double *d = sc0 + (n++) * MB_INST;
+      d[0] = x; d[1] = y; d[2] = w; d[3] = h; d[5] = k;
+      d[8] = r; d[9] = g; d[10] = b; d[11] = a;
+      d[16] = cx0; d[17] = 0.0; d[18] = cx1; d[19] = Hp;
+      d[20] = tid;
+      return d;
+    };
+    add_rect(seam, 0.0, Wp - seam, Hp, 0.0, 0.94, 0.95, 0.97, 1.0, 0.0, seam, Wp);
+    add_rect(seam, 8.0, Wp - seam, 32.0, 0.0, 0.25, 0.55, 0.90, 1.0, 0.0, seam, Wp);
+    double *rg = add_rect(seam, 0.0, Wp - seam, 32.0, 5.0, 0.95, 0.95, 0.96, 0.2, -1.0, seam, Wp);
+    rg[6] = 1.08; rg[7] = 8.0; rg[15] = 1.0; rg[22] = -1.0; rg[54] = 32.0; rg[55] = 16.0;
+    add_rect(0.0, 0.0, seam, Hp, 0.0, 0.90, 0.91, 0.93, 1.0, 0.0, 0.0, seam);
+    add_rect(4.0, 6.0, seam - 8.0, 24.0, 0.0, 0.85, 0.30, 0.30, 1.0, 0.0, 0.0, seam);
+    double *lg = add_rect(0.0, 0.0, seam, 32.0, 5.0, 0.95, 0.95, 0.96, 0.2, -2.0, 0.0, seam);
+    lg[6] = 1.08; lg[7] = 8.0; lg[15] = 1.0; lg[22] = -1.0; lg[54] = 32.0; lg[55] = 16.0;
+
+    memcpy(sc1, sc0, (size_t)n * MB_INST * sizeof(double));
+    sc1[1 * MB_INST + 1] = 18.0; // scroll right pane
+
+    // Cold frame + right-pane scroll frame
+    int b0 = invar_win_glass_blurs();
+    if (!render_rgba(sc0, n, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int d_cold = invar_win_glass_blurs() - b0;
+    int b1 = invar_win_glass_blurs();
+    if (!render_rgba(sc1, n, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_scroll = invar_win_glass_blurs() - b1;
+    // Compare against cold redraw (change bg slightly and back to invalidate slots)
+    double dummy[MB_INST];
+    memset(dummy, 0, sizeof dummy);
+    if (!render_rgba(dummy, 0, 0.5, 0.5, 0.5, sc, W, H, rgba_cold)) v15_ok = 0;
+    if (!render_rgba(sc1, n, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int px_same = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
+
+    // Safety: unclipped right-pane rect at x = seam must invalidate left pane (d_unc == 2)
+    double sc_unc0[8 * MB_INST], sc_unc1[8 * MB_INST];
+    memcpy(sc_unc0, sc0, (size_t)n * MB_INST * sizeof(double));
+    sc_unc0[1 * MB_INST + 16] = 0.0;
+    memcpy(sc_unc1, sc_unc0, (size_t)n * MB_INST * sizeof(double));
+    sc_unc1[1 * MB_INST + 8] = 0.90;
+    if (!render_rgba(sc_unc0, n, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int bu = invar_win_glass_blurs();
+    if (!render_rgba(sc_unc1, n, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int d_unc = invar_win_glass_blurs() - bu;
+
+    v15_ok = v15_ok && (d_cold == 2) && (d_scroll == 1) && px_same && (d_unc == 2);
+    printf("  [%s] V15-CrossPane-Glass-Isolation: cold=%d(==2) scroll=%d(==1) pxSame=%d unclipped=%d(==2)\n",
+           v15_ok ? "PASS" : "FAIL", d_cold, d_scroll, px_same, d_unc);
+    ok &= v15_ok;
   }
   return ok;
 }

@@ -4848,6 +4848,8 @@ static void show_blur(const Grab *m, const level *L) {
 
 static int glass_blurs;  // captures copied and blurred (blur_grab), not shown from a slot (read by the tests)
 
+extern "C" int invar_win_glass_blurs(void) { return glass_blurs; }
+
 // Capture m copied out of target, its stream holes' pictures put in, and blurred (into one of the levels: the one
 // returned); NULL when the levels cannot be had.
 static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, int ph) {
@@ -5133,6 +5135,23 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
     x0 -= 1.0f; x1 += 1.0f;
     y0 -= 1.0f; y1 += 1.0f;
   }
+  if (kind != 14 && kind != 15 && (kind == 17 || b[32] == 0.0f || b[35] > 0.5f)) {
+    const float *cb = (kind == 6 && (b[23] > 0.0f || f[(size_t)run * MB_INST + 23] > 0.0f))
+                          ? (f + (size_t)run * MB_INST)
+                          : b;
+    float cpad = (cb[24] > 0.0f || cb[25] > 0.0f || cb[26] > 0.0f || cb[27] > 0.0f) ? 1.0f : 0.0f;
+    if (cb[16] - cpad > x0) x0 = cb[16] - cpad;
+    if (cb[17] - cpad > y0) y0 = cb[17] - cpad;
+    if (cb[18] + cpad < x1) x1 = cb[18] + cpad;
+    if (cb[19] + cpad < y1) y1 = cb[19] + cpad;
+    if (cb[44] > 0.0f || cb[45] > 0.0f || cb[46] > 0.0f || cb[47] > 0.0f) {
+      if (cb[40] - 1.0f > x0) x0 = cb[40] - 1.0f;
+      if (cb[41] - 1.0f > y0) y0 = cb[41] - 1.0f;
+      if (cb[42] + 1.0f < x1) x1 = cb[42] + 1.0f;
+      if (cb[43] + 1.0f < y1) y1 = cb[43] + 1.0f;
+    }
+    if (x1 <= x0 || y1 <= y0) return 0;
+  }
   return x1 > g[0] && x0 < g[2] && y1 > g[1] && y0 < g[3];
 }
 
@@ -5142,8 +5161,8 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
 // shape is among them. 0 when a stream, a native view's hole or an offscreen layer is among them.
 static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m) {
   float sc = (float)vscale;
-  float dep[4] = {(float)m->px0 / sc - 1.0f, (float)m->py0 / sc - 1.0f, (float)(m->px0 + m->w) / sc + 1.0f,
-                  (float)(m->py0 + m->h) / sc + 1.0f};
+  float dep[4] = {(float)m->px0 / sc, (float)m->py0 / sc, (float)(m->px0 + m->w) / sc,
+                  (float)(m->py0 + m->h) / sc};
   float seen_tids[32];
   int seen_n = 0;
   for (int pass = 0; pass < 4; pass++) {
@@ -5202,8 +5221,18 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           gx1 = fmaxf(gx1, bx1); gy1 = fmaxf(gy1, by1);
         }
         if (gx1 > gx0 && gy1 > gy0) {
-          float ex0 = gx0 - margin - 2.0f, ey0 = gy0 - margin - 2.0f;
-          float ex1 = gx1 + margin + 2.0f, ey1 = gy1 + margin + 2.0f;
+          float ex0, ey0, ex1, ey1;
+          if (margin <= 0.0f) {
+            ex0 = floorf(gx0 * sc) / sc;
+            ey0 = floorf(gy0 * sc) / sc;
+            ex1 = ceilf(gx1 * sc) / sc;
+            ey1 = ceilf(gy1 * sc) / sc;
+          } else {
+            ex0 = gx0 - margin - 2.0f;
+            ey0 = gy0 - margin - 2.0f;
+            ex1 = gx1 + margin + 2.0f;
+            ey1 = gy1 + margin + 2.0f;
+          }
           if (ex0 < dep[0]) { dep[0] = ex0; grew = 1; }
           if (ey0 < dep[1]) { dep[1] = ey0; grew = 1; }
           if (ex1 > dep[2]) { dep[2] = ex1; grew = 1; }

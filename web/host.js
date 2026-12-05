@@ -4639,6 +4639,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       y0 = Math.min(ay0, ay1, ay2, ay3) - 1;
       y1 = Math.max(ay0, ay1, ay2, ay3) + 1;
     }
+    if (kind !== 14 && kind !== 15 && (angle === 0 || f32[b + 35] > 0.5)) {
+      const cb = (kind === 6 && (f32[b + 23] > 0 || f32[run * INST + 23] > 0)) ? run * INST : b;
+      const cpad = (f32[cb + 24] > 0 || f32[cb + 25] > 0 || f32[cb + 26] > 0 || f32[cb + 27] > 0) ? 1 : 0;
+      if (f32[cb + 16] - cpad > x0) x0 = f32[cb + 16] - cpad;
+      if (f32[cb + 17] - cpad > y0) y0 = f32[cb + 17] - cpad;
+      if (f32[cb + 18] + cpad < x1) x1 = f32[cb + 18] + cpad;
+      if (f32[cb + 19] + cpad < y1) y1 = f32[cb + 19] + cpad;
+      if (f32[cb + 44] > 0 || f32[cb + 45] > 0 || f32[cb + 46] > 0 || f32[cb + 47] > 0) {
+        if (f32[cb + 40] - 1 > x0) x0 = f32[cb + 40] - 1;
+        if (f32[cb + 41] - 1 > y0) y0 = f32[cb + 41] - 1;
+        if (f32[cb + 42] + 1 < x1) x1 = f32[cb + 42] + 1;
+        if (f32[cb + 43] + 1 < y1) y1 = f32[cb + 43] + 1;
+      }
+      if (x1 <= x0 || y1 <= y0) {
+        out[o] = 1e9; out[o + 1] = 1e9; out[o + 2] = -1e9; out[o + 3] = -1e9;
+        return;
+      }
+    }
     out[o] = x0; out[o + 1] = y0; out[o + 2] = x1; out[o + 3] = y1;
   }
   const reachOne = new Float64Array(4);
@@ -4656,10 +4674,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // A capture once looked over every instance before it, its glass's every instance and every hole each: ten captures
   // over a canvas of 17k instances went over it a hundred times a frame.
   let f32Gen = 0;
-  const fix = { f32: null, gen: -1, n: -1, kind: new Int32Array(0), box: new Float64Array(0), boxed: false,
+  const fix = { f32: null, gen: -1, n: -1, sc: -1, kind: new Int32Array(0), box: new Float64Array(0), boxed: false,
     wide: new Int32Array(0), wideN: 0, holes: new Int32Array(0), holesN: 0, tidAt: new Map(), ext: new Map() };
   function frameIndexFree() {
-    fix.f32 = null; fix.gen = -1; fix.n = -1;
+    fix.f32 = null; fix.gen = -1; fix.n = -1; fix.sc = -1;
     fix.kind = new Int32Array(0); fix.box = new Float64Array(0); fix.wide = new Int32Array(0); fix.holes = new Int32Array(0);
     fix.tidAt.clear(); fix.ext.clear();
   }
@@ -4711,7 +4729,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   // What the capture `tid` (its instances, frameIndex's) reaches, its margin round its instances' boxes, as underTake
   // widens by it: x0 y0 x1 y1, null where it has no box.
-  function captureExt(ix, tid) {
+  function captureExt(ix, tid, sc) {
+    if (ix.sc !== sc) { ix.ext.clear(); ix.sc = sc; }
     const had = ix.ext.get(tid);
     if (had !== undefined) return had;
     const at = ix.tidAt.get(tid);
@@ -4744,7 +4763,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (bx1 > gx1) gx1 = bx1;
       if (by1 > gy1) gy1 = by1;
     }
-    const ext = gx1 > gx0 && gy1 > gy0 ? [gx0 - margin - 2, gy0 - margin - 2, gx1 + margin + 2, gy1 + margin + 2] : null;
+    const ext = gx1 > gx0 && gy1 > gy0
+      ? (margin <= 0
+          ? [Math.floor(gx0 * sc) / sc, Math.floor(gy0 * sc) / sc, Math.ceil(gx1 * sc) / sc, Math.ceil(gy1 * sc) / sc]
+          : [gx0 - margin - 2, gy0 - margin - 2, gx1 + margin + 2, gy1 + margin + 2])
+      : null;
     ix.ext.set(tid, ext);
     return ext;
   }
@@ -4766,7 +4789,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // image still to come), when nothing of it may be kept. Nothing is copied: a slot compares with it where it is.
   function underTake(start, count, pieces, m) {
     const sc = rtScale();
-    const dep = [m.px0 / sc - 1, (m.top - (m.pb0 + m.h)) / sc - 1, (m.px0 + m.w) / sc + 1, (m.top - m.pb0) / sc + 1];
+    const dep = [m.px0 / sc, (m.top - (m.pb0 + m.h)) / sc, (m.px0 + m.w) / sc, (m.top - m.pb0) / sc];
     const ix = frameIndex(count);
     const box = frameBoxes(ix), kind = ix.kind, wide = ix.wide;
     const seenTids = [];
@@ -4781,7 +4804,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (tid < 0) {
           if (seenTids.indexOf(tid) >= 0) continue;
           if (seenTids.length < 32) seenTids.push(tid);
-          const ext = captureExt(ix, tid);
+          const ext = captureExt(ix, tid, sc);
           if (ext) {
             if (ext[0] < dep[0]) { dep[0] = ext[0]; grew = true; }
             if (ext[1] < dep[1]) { dep[1] = ext[1]; grew = true; }
