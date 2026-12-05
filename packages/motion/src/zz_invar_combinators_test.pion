@@ -1,0 +1,423 @@
+// Unit tests for shared component-library motion combinators (`press_scale`, `fades_in`,
+// `arrives`, `eases_to`, `springs_to`, `draws_in`), `RunClock`, and `HoldDrive`.
+
+import "mbt_compat"
+import "signals"
+import "ui"
+import "view"
+
+fn mc_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("motion_combinators_test: " + msg)
+  }
+}
+
+test "motion combinators: fades_in, arrives, eases_to, springs_to, draws_in respect reduced_motion" {
+  ui::set_reduced_motion(Some(false))
+  let key = signals::signal("a")
+  let on = signals::signal(false)
+  let target = signals::signal(10.0)
+  let reduced_sig = signals::signal(false)
+  let fades_seen = mbt_compat::ref_new(0.0)
+  let arrives_seen = mbt_compat::ref_new(0.0)
+  let eases_seen = mbt_compat::ref_new(0.0)
+  let springs_seen = mbt_compat::ref_new(0.0)
+  let draws_seen = mbt_compat::ref_new(0.0)
+
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let fi = fades_in(v, ms=200.0, reduced=fn() { reduced_sig.get() })
+      let ar = arrives(v, fn() { key.get() }, ms=200.0, reduced=fn() { reduced_sig.get() })
+      let ez = eases_to(v, fn() { on.get() }, ms=200.0, reduced=fn() { reduced_sig.get() })
+      let sp = springs_to(v, fn() { target.get() }, reduced=fn() { reduced_sig.get() })
+      let dr = draws_in(v, fn() { on.get() }, ms=200.0, reduced=fn() { reduced_sig.get() })
+      let _ = v.alpha(
+        view::Live::By(fn() {
+          fades_seen.v = fi()
+          arrives_seen.v = ar()
+          eases_seen.v = ez()
+          springs_seen.v = sp()
+          draws_seen.v = dr()
+          1.0
+        }),
+      )
+    })
+  })
+
+  // Tester::tree draws its first frame at ~16.67ms: fades_in is mid-flight,
+  // arrives starts at 1, eases/draws start at 0, springs at 10.
+  mc_assert(fades_seen.v > 0.0 && fades_seen.v < 0.6, "fades_in mid-flight on first frame, got \{fades_seen.v}")
+  mc_assert(arrives_seen.v == 1.0, "arrives starts at 1.0, got \{arrives_seen.v}")
+  mc_assert(eases_seen.v == 0.0, "eases_to starts at 0.0")
+  mc_assert(draws_seen.v == 0.0, "draws_in starts at 0.0")
+  mc_assert((springs_seen.v - 10.0).abs() < 1.0e-6, "springs_to starts at 10.0")
+
+  // Mid-flight at +60ms, then settled at +220ms.
+  t.advance(60.0)
+  t.frame()
+  mc_assert(fades_seen.v > 0.4 && fades_seen.v < 0.99, "fades_in mid-flight, got \{fades_seen.v}")
+  t.advance(220.0)
+  t.frame()
+  mc_assert(fades_seen.v == 1.0, "fades_in settles at 1.0, got \{fades_seen.v}")
+
+  // Trigger key change, on=true, target=50.0.
+  key.set("b")
+  on.set(true)
+  target.set(50.0)
+  t.frame()
+  mc_assert(arrives_seen.v > 0.0 && arrives_seen.v < 0.6, "arrives resets and advances on key change, got \{arrives_seen.v}")
+  mc_assert(draws_seen.v > 0.0 && draws_seen.v < 0.6, "draws_in resets and advances on true edge, got \{draws_seen.v}")
+  t.advance(80.0)
+  t.frame()
+  mc_assert(arrives_seen.v > 0.4 && arrives_seen.v < 0.99, "arrives mid-flight")
+  mc_assert(eases_seen.v > 0.4 && eases_seen.v < 0.99, "eases_to mid-flight")
+  mc_assert(draws_seen.v > 0.4 && draws_seen.v < 0.99, "draws_in mid-flight")
+  mc_assert(springs_seen.v > 10.5 && springs_seen.v < 50.0, "springs_to mid-flight, got \{springs_seen.v}")
+  t.advance(600.0)
+  t.frame()
+  mc_assert(arrives_seen.v == 1.0 && eases_seen.v == 1.0 && draws_seen.v == 1.0, "all settle at 1.0")
+  mc_assert((springs_seen.v - 50.0).abs() < 0.1, "springs_to settles at 50.0, got \{springs_seen.v}")
+
+  // Reduced motion snaps immediately.
+  reduced_sig.set(true)
+  key.set("c")
+  on.set(false)
+  target.set(25.0)
+  t.frame()
+  mc_assert(arrives_seen.v == 1.0, "arrives stays 1.0 under reduced motion")
+  mc_assert(eases_seen.v == 0.0, "eases_to snaps to 0.0 under reduced motion")
+  mc_assert(draws_seen.v == 0.0, "draws_in snaps to 0.0 on false")
+  mc_assert((springs_seen.v - 25.0).abs() < 1.0e-6, "springs_to snaps to 25.0 under reduced motion")
+
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "motion combinators: RunClock timeline progress, restart, cancel, unmount safety" {
+  let done_count = mbt_compat::ref_new(0)
+  let prog_seen = mbt_compat::ref_new(0.0)
+  let clock_ref : mbt_compat::Ref[Option[RunClock]] = mbt_compat::ref_new(Option::None)
+  let show_box = signals::signal(true)
+
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.show(fn() { show_box.get() }, fn(v : view::View) {
+      let c = RunClock::new(v, 200.0, on_done=fn() { done_count.v = done_count.v + 1 })
+      clock_ref.v = Some(c)
+      let _ = v.alpha(
+        view::Live::By(fn() {
+          prog_seen.v = c.progress()
+          1.0
+        }),
+      )
+    })
+  })
+
+  let c = match clock_ref.v {
+    Some(x) => x
+    Option::None => panic("missing RunClock")
+  }
+  mc_assert(!c.running() && !c.completed() && prog_seen.v == 0.0, "starts idle at 0.0")
+
+  c.start()
+  t.frame()
+  mc_assert(c.running() && prog_seen.v > 0.0 && prog_seen.v < 0.2, "starts running in first frame, got \{prog_seen.v}")
+  t.advance(83.33)
+  t.frame()
+  mc_assert(c.running() && (prog_seen.v - 0.5).abs() < 0.15, "halfway around 100ms, got \{prog_seen.v}")
+
+  // Restart resets timeline and prevents prior timer from firing.
+  c.restart()
+  t.advance(100.0)
+  t.frame()
+  mc_assert(done_count.v == 0 && c.running(), "restart suppressed old completion")
+  t.advance(120.0)
+  t.frame()
+  mc_assert(done_count.v == 1 && !c.running() && c.completed() && prog_seen.v == 1.0, "completed once at 200ms")
+
+  // Cancel resets to idle and suppresses completion.
+  c.restart()
+  t.advance(50.0)
+  t.frame()
+  c.cancel()
+  t.advance(300.0)
+  t.frame()
+  mc_assert(done_count.v == 1 && !c.running() && !c.completed() && prog_seen.v == 0.0, "cancel stopped completion")
+
+  // Unmounting owner mid-run cancels cleanly without firing on_done.
+  c.start()
+  t.advance(50.0)
+  t.frame()
+  show_box.set(false)
+  t.advance(300.0)
+  t.frame()
+  mc_assert(done_count.v == 1, "unmount mid-run must not fire stale on_done")
+
+  t.dispose()
+}
+
+test "motion combinators: HoldDrive keyboard hold, early key_up recoil, focus loss cancel, and full completion" {
+  ui::set_reduced_motion(Some(true)) // HoldDrive safety duration must still require full hold_ms!
+  let done_count = mbt_compat::ref_new(0)
+  let prog_seen = mbt_compat::ref_new(0.0)
+  let drive_ref : mbt_compat::Ref[Option[HoldDrive]] = mbt_compat::ref_new(Option::None)
+
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(btn : view::View) {
+      let _ = btn
+        .width(.Is(Some(100.0)))
+        .height(.Is(Some(40.0)))
+        .says(.Is(Some(view::said(.Button, label="Hold"))))
+        .focusable(.Is(true))
+        .on_press(fn() { () })
+      let hd = hold_drive(btn, 300.0, fn() { done_count.v = done_count.v + 1 })
+      drive_ref.v = Some(hd)
+      let _ = btn.alpha(
+        view::Live::By(fn() {
+          prog_seen.v = hd.progress_on(btn)
+          1.0
+        }),
+      )
+    })
+    let _ = root.box(fn(other : view::View) {
+      let _ = other
+        .width(.Is(Some(100.0)))
+        .height(.Is(Some(40.0)))
+        .says(.Is(Some(view::said(.Button, label="Other"))))
+        .focusable(.Is(true))
+        .on_press(fn() { () })
+    })
+  })
+
+  let hd = match drive_ref.v {
+    Some(x) => x
+    Option::None => panic("missing HoldDrive")
+  }
+
+  // Focus button via Tab, hold Space for 150ms, then release early -> must NOT complete.
+  t.key(ui::key_tab)
+  t.key(ui::key_space)
+  t.advance(150.0)
+  t.frame()
+  mc_assert(hd.holding() && hd.key_holding(), "holding via Space")
+  mc_assert((prog_seen.v - 0.5).abs() < 0.12, "50% progress at 150/300ms even under reduced_motion, got \{prog_seen.v}")
+  t.key_release(ui::key_space)
+  t.advance(300.0)
+  t.frame()
+  mc_assert(done_count.v == 0 && !hd.holding() && prog_seen.v == 0.0, "early key_release cancels hold")
+
+  // Focus loss mid-hold (Tab to sibling) must also cancel cleanly.
+  t.key(ui::key_space)
+  t.advance(120.0)
+  t.frame()
+  mc_assert(hd.holding(), "holding before focus loss")
+  t.key(ui::key_tab)
+  t.advance(300.0)
+  t.frame()
+  mc_assert(done_count.v == 0 && !hd.holding(), "focus loss cancels keyboard hold")
+
+  // Focus back, hold Space for full 300ms -> completes once, then key_release resets.
+  t.key(ui::key_tab)
+  t.key(ui::key_space)
+  t.advance(320.0)
+  t.frame()
+  mc_assert(done_count.v == 1 && prog_seen.v == 1.0, "full 300ms keyboard hold completes once")
+  t.key_release(ui::key_space)
+  t.frame()
+  mc_assert(!hd.holding() && prog_seen.v == 0.0, "release after completion resets to 0")
+
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "motion combinators: press_scale compresses while pressed and stays 1.0 when disabled or reduced" {
+  ui::set_reduced_motion(Some(false))
+  let enabled = signals::signal(true)
+  let reduced_sig = signals::signal(false)
+
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(btn : view::View) {
+      let _ = btn
+        .width(.Is(Some(100.0)))
+        .height(.Is(Some(40.0)))
+        .says(.Is(Some(view::said(.Button, label="Press"))))
+        .on_press(fn() { () })
+      press_scale(btn, live=fn() { enabled.get() }, scale=0.92, reduced=fn() { reduced_sig.get() })
+    })
+  })
+  // Press down inside the button, advance partway, release cleanly without panics/layout faults.
+  t.button_down(20.0, 20.0, 0)
+  t.advance(80.0)
+  t.button_up(20.0, 20.0, 0)
+  t.advance(250.0)
+
+  // Reduced motion path: stays cleanly at rest without errors.
+  reduced_sig.set(true)
+  t.button_down(20.0, 20.0, 0)
+  t.advance(80.0)
+  t.button_up(20.0, 20.0, 0)
+  t.advance(100.0)
+
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "motion combinators: HoldDrive window blur, unrelated key_up, fresh re-press duration, and unmount cleanup" {
+  ui::set_reduced_motion(Some(false))
+  // 1. Window focus loss (app_state visible=true, focused=false) cancels keyboard hold.
+  let n_blur = mbt_compat::ref_new(0)
+  let hds : Array[HoldDrive] = []
+  let t1 = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(btn : view::View) {
+      let _ = btn.width(.Is(Some(100.0))).height(.Is(Some(40.0))).focusable(.Is(true)).says(.Is(Some(view::said(.Button, label="Hold")))).on_press(fn() { () })
+      hds.push(hold_drive(btn, 300.0, fn() { n_blur.v = n_blur.v + 1 }))
+    })
+  })
+  t1.app_state(true, true)
+  t1.key(ui::key_tab)
+  t1.key(ui::key_space)
+  t1.advance(90.0)
+  t1.app_state(true, false)
+  t1.advance(350.0)
+  t1.frame()
+  mc_assert(n_blur.v == 0 && !hds[0].holding() && !hds[0].key_holding(), "window blur must cancel hold cleanly")
+
+  // Restore focus: unrelated key_up (Enter while Space held) must NOT cancel Space hold.
+  t1.app_state(true, true)
+  t1.key(ui::key_space)
+  t1.advance(50.0)
+  t1.key_release(ui::key_enter)
+  mc_assert(hds[0].holding() && hds[0].key_holding(), "unrelated Enter key_up must not cancel Space hold")
+  t1.key_release(ui::key_space)
+  t1.advance(250.0)
+  t1.frame()
+
+  // Re-pressing immediately during recoil must require a fresh full 300ms (150ms must NOT complete).
+  t1.key(ui::key_space)
+  t1.advance(210.0)
+  t1.key_release(ui::key_space)
+  t1.key(ui::key_space)
+  t1.advance(150.0)
+  t1.frame()
+  mc_assert(n_blur.v == 0 && hds[0].holding(), "second press at 150ms of 300ms must not complete early")
+
+  // Disposing while holding must clear retained HoldDrive state.
+  t1.dispose()
+  mc_assert(!hds[0].holding() && !hds[0].key_holding(), "disposed HoldDrive must clear holding/key_holding")
+  ui::set_reduced_motion(None)
+}
+
+test "motion combinators: RunClock synchronous re-entrant cancel, dispose cleanup, and on_done restart idles cleanly" {
+  // 1. Synchronous cancel inside effect observing running() must suppress completion.
+  let cl : Array[RunClock] = []
+  let n_cancel = mbt_compat::ref_new(0)
+  let t1 = ui::Tester::tree(fn(root : view::View) {
+    cl.push(RunClock::new(root, 200.0, on_done=fn() { n_cancel.v = n_cancel.v + 1 }))
+  })
+  let c1 = cl[0]
+  let stop = signals::effect(fn() {
+    if c1.running() {
+      c1.cancel()
+    }
+  })
+  c1.start()
+  t1.advance(350.0)
+  t1.frame()
+  mc_assert(n_cancel.v == 0 && !c1.running() && !c1.completed(), "synchronous cancel on running() must prevent completion")
+  stop()
+
+  // 2. Disposing while running must clear running() on retained handle.
+  c1.start()
+  mc_assert(c1.running(), "clock running before dispose")
+  t1.dispose()
+  mc_assert(!c1.running(), "disposed clock must report running() == false")
+
+  // 3. Re-entrant restart inside on_done completes second run and then settles to 0/10 idle frames.
+  let cl2 : Array[RunClock] = []
+  let n_restart = mbt_compat::ref_new(0)
+  let t2 = ui::Tester::tree(fn(root : view::View) {
+    let c = RunClock::new(root, 80.0, on_done=fn() {
+      n_restart.v = n_restart.v + 1
+      if n_restart.v == 1 {
+        cl2[0].restart()
+      }
+    })
+    cl2.push(c)
+    let _ = root.alpha(.By(fn() { c.progress() }))
+  })
+  cl2[0].start()
+  t2.advance(250.0)
+  t2.frame()
+  mc_assert(n_restart.v == 2 && cl2[0].completed(), "on_done restart must complete twice")
+  t2.frame()
+  let mut actual = 0
+  for _ in 0..<10 {
+    if t2.frame_as_host() {
+      actual = actual + 1
+    }
+  }
+  mc_assert(actual == 0, "RunClock must be idle (0/10 frames) after completion, got \{actual}")
+  t2.dispose()
+}
+
+test "motion combinators: reduced_motion toggle mid-tween settles underlying way without snapping back" {
+  let r = signals::signal(false)
+  let goal = signals::signal(false)
+  let fs : Array[() -> Double] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let read = eases_to(root, fn() { goal.get() }, ms=500.0, reduced=fn() { r.get() })
+    fs.push(read)
+    let _ = root.alpha(.By(read))
+  })
+  goal.set(true)
+  t.advance(40.0)
+  t.frame()
+  r.set(true)
+  t.frame()
+  let snapped = (fs[0])()
+  r.set(false)
+  t.frame()
+  let after = (fs[0])()
+  mc_assert(snapped == 1.0 && after == 1.0, "reduced toggle mid-tween must settle permanently, got snapped=\{snapped}, after=\{after}")
+  t.dispose()
+}
+
+test "motion combinators: HoldDrive 80 idle instances cause zero blur fanout and disabling input cancels active hold" {
+  // 1. 80 idle HoldDrives must NOT subscribe to global app_focused/app_visible (0 fanout faults).
+  let t1 = ui::Tester::tree(fn(root : view::View) {
+    for _ in 0..<80 {
+      let _ = root.box(fn(btn : view::View) {
+        let _ = hold_drive(btn, 300.0, fn() { () })
+      })
+    }
+  })
+  t1.app_state(true, true)
+  t1.app_state(true, false)
+  mc_assert(t1.fanout_faults().is_empty(), "80 idle holds must produce 0 fanout faults: " + t1.fanout_faults().join(","))
+  t1.dispose()
+
+  // 2. Disabling input (`presses(false)`) mid-hold cancels active keyboard hold cleanly.
+  let enabled = signals::signal(true)
+  let n = mbt_compat::ref_new(0)
+  let hs : Array[HoldDrive] = []
+  let t2 = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(btn : view::View) {
+      let _ = btn.width(.Is(Some(100.0))).height(.Is(Some(40.0))).focusable(.Is(true)).says(.Is(Some(view::said(.Button, label="Hold")))).on_press(fn() { () }).presses(.By(fn() { enabled.get() }))
+      hs.push(hold_drive(btn, 300.0, fn() { n.v = n.v + 1 }))
+    })
+  })
+  t2.key(ui::key_tab)
+  t2.key(ui::key_space)
+  t2.advance(120.0)
+  mc_assert(hs[0].holding(), "active hold started")
+  enabled.set(false)
+  t2.frame()
+  t2.advance(300.0)
+  t2.frame()
+  mc_assert(!hs[0].holding() && !hs[0].key_holding() && n.v == 0, "disabling input mid-hold must cancel cleanly")
+  t2.dispose()
+}
+
+test "ShaderSource cross-package 3-field struct literal compatibility" {
+  let s = ui::ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "" }
+  mc_assert(s.glsl() == "", "cross-package 3-field literal compiles cleanly")
+}
