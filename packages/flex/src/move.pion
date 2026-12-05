@@ -636,6 +636,65 @@ fn curtain_turn(r : CurtainRun) -> Option[ComeTurn] {
 }
 
 ///|
+/// Pure read-only counterpart of `curtain_turn`: never writes `r.turn`.
+fn curtain_turn_peek(r : CurtainRun) -> Option[ComeTurn] {
+  let v = r.v_total
+  if v == 0.0 || come_toward(r.from_total, v, r.goal_total) {
+    return Option::None
+  }
+  let far = r.goal_total - r.from_total
+  match r.turn {
+    Some(tr) if tr.v == v && tr.far == far && tr.ends.is_nan() => Some(tr)
+    _ => Some(come_turned(v, far, Option::None))
+  }
+}
+
+///|
+/// Pure read-only counterpart of `CurtainRun::state_on`: never writes `self.turn`.
+fn CurtainRun::state_on_peek(self : CurtainRun, t : Double) -> (Double, Double) {
+  let dur = self.ends - self.at
+  if dur <= 0.0 || t >= time_gone(dur, 0.0) {
+    return (self.goal_total, 0.0)
+  }
+  let (r, v) = match self.group {
+    Some(g) if g.set => come_group_way_scalar(g, self.from_total, self.v_total, self.goal_total, t)
+    _ => come_way_by(self.from_total, self.v_total, self.goal_total, self.goal_total, t, turn?=curtain_turn_peek(self))
+  }
+  (fmax(fmin(r, self.total), 0.0), v)
+}
+
+///|
+/// Pure read-only counterpart of `CurtainRun::total_on`: never writes `self.turn`.
+fn CurtainRun::total_on_peek(self : CurtainRun, t : Double) -> Double {
+  let (raw, _) = self.state_on_peek(t)
+  let g = self.grid
+  if g <= 0.0 {
+    return raw
+  }
+  let q = if self.goal_total < self.from_total {
+    fmax((raw * g + 0.000001).floor() / g, self.goal_total)
+  } else if self.goal_total > self.from_total {
+    fmin((raw * g - 0.000001).ceil() / g, self.goal_total)
+  } else {
+    (raw * g + 0.5).floor() / g
+  }
+  fmax(fmin(q, self.total), 0.0)
+}
+
+///|
+/// Pure read-only counterpart of `CurtainRun::slot_height_on`: never writes `self.turn`.
+fn CurtainRun::slot_height_on_peek(self : CurtainRun, idx : Int, t : Double) -> Double {
+  guard idx >= 0 && idx < self.wholes.length() else { return 0.0 }
+  let r = self.total_on_peek(t)
+  let h = fmax(fmin(r - self.offs[idx], self.wholes[idx]), 0.0)
+  if self.grid > 0.0 {
+    (h * self.grid + 0.5).floor() / self.grid
+  } else {
+    h
+  }
+}
+
+///|
 /// Unquantized scalar height and velocity `(R_raw, v)` of this curtain `t` ms after `self.at`.
 pub fn CurtainRun::state_on(self : CurtainRun, t : Double) -> (Double, Double) {
   let dur = self.ends - self.at
@@ -920,7 +979,7 @@ fn come_height(s : Style, natural : Double) -> Double {
         come.come_k = fmax(fmin(come.come_to, 1.0), 0.0)
         return if come.come_to >= 1.0 { 0.0 / 0.0 } else { 0.0 }
       }
-      let tall = run.slot_height_on(idx, t)
+      let tall = run.slot_height_on_peek(idx, t)
       come.come_k = if h_nat > 0.0 { fmax(fmin(tall / h_nat, 1.0), 0.0) } else { come.come_to }
       return tall
     }
@@ -984,7 +1043,7 @@ fn come_peek(s : Style, natural : Double) -> (Double, Double) {
         let k = fmax(fmin(come.come_to, 1.0), 0.0)
         return (if come.come_to >= 1.0 { 0.0 / 0.0 } else { 0.0 }, k)
       }
-      let tall = run.slot_height_on(idx, t)
+      let tall = run.slot_height_on_peek(idx, t)
       let k = if h_nat > 0.0 { fmax(fmin(tall / h_nat, 1.0), 0.0) } else { come.come_to }
       return (tall, k)
     }
@@ -1026,7 +1085,7 @@ fn come_peek(s : Style, natural : Double) -> (Double, Double) {
 /// Pure read-only counterpart of `come_tall_on`: never writes `s.come_turn`.
 fn come_tall_on_peek(s : Style, goal : Double, t : Double) -> Double {
   match s.come_curtain() {
-    Some((run, idx)) => return run.slot_height_on(idx, t)
+    Some((run, idx)) => return run.slot_height_on_peek(idx, t)
     Option::None => ()
   }
   let said = match (s.come_style.come_group, s.come_style.come_spec) {
@@ -1059,7 +1118,7 @@ fn come_tall_on_peek(s : Style, goal : Double, t : Double) -> Double {
 /// back sets out from (come_state) is as it is.
 fn come_tall_on(s : Style, goal : Double, t : Double) -> Double {
   match s.come_curtain() {
-    Some((run, idx)) => return run.slot_height_on(idx, t)
+    Some((run, idx)) => return run.slot_height_on_peek(idx, t)
     Option::None => ()
   }
   let said = match (s.come_style.come_group, s.come_style.come_spec) {

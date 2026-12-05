@@ -615,3 +615,106 @@ test "fit_come_across: fits row with explicit animated basis drops overflowing s
   compute(bar, round=false)
   fca_check(tail.left_out(), "explicit animated basis (50pt) + tail (20pt) must drop tail in 60pt bar")
 }
+
+test "fit_come_across: static shrinkable fits row with explicit basis retains global drop priority" {
+  let root = fca_row(85.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(80.0))
+  holder.style.shrink = 1.0
+  let _ = fca_kid(holder, 20.0, 0)
+  let high = fca_kid(holder, 60.0, 2)
+  root.add(holder)
+  let low = fca_kid(root, 40.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !high.left_out() && low.left_out(),
+    "holder=" + holder.width.to_string() + " high_out=" + high.left_out().to_string() + " low_out=" + low.left_out().to_string(),
+  )
+}
+
+test "fit_come_across: nested animating holder and badge scale inner gap during cold and reused fits" {
+  // Cold layout: holder (0.5) * (40 + 20*0.5 + 40*0.5) = 35pt -> 35 + 100 = 135pt fits!
+  let root = fca_row(135.0, true)
+  let holder = fca_row(-1.0, false)
+  holder.style.set_gap_col(Dim::Pt(20.0))
+  let _ = fca_kid(holder, 40.0, 0)
+  let badge = fca_kid(holder, 40.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 100.0, true)
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  root.add(holder)
+  let sibling = fca_kid(root, 100.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !sibling.left_out() && fca_near(holder.width, 35.0),
+    "cold nested gap: holder=" + holder.width.to_string() + " badge=" + badge.width.to_string() + " out=" + sibling.left_out().to_string(),
+  )
+
+  // Reused frames crossing exact drop boundary (134pt): 100ms gives holder=35pt -> 135>134 drops sibling
+  let root2 = fca_row(134.0, true)
+  let holder2 = fca_row(-1.0, false)
+  holder2.style.set_gap_col(Dim::Pt(20.0))
+  let _ = fca_kid(holder2, 40.0, 0)
+  let badge2 = fca_kid(holder2, 40.0, 0)
+  fca_anim_across(badge2, 0.0, 1.0, 0.0, true)
+  fca_anim_across(holder2, 0.0, 1.0, 0.0, true)
+  root2.add(holder2)
+  let sibling2 = fca_kid(root2, 100.0, 1)
+  let mut path = ""
+  let mut geometry = true
+  for now in [0.0, 50.0, 100.0, 110.0, 200.0] {
+    root2.dirty = true
+    holder2.dirty = true
+    badge2.dirty = true
+    holder2.style.come_mut().come_now = now
+    badge2.style.come_mut().come_now = now
+    compute(root2, round=false, reuse=true)
+    let want = (now / 200.0) * (40.0 + 60.0 * (now / 200.0))
+    geometry = geometry && fca_near(want, holder2.width)
+    path = path + "/" + sibling2.left_out().to_string()
+  }
+  fca_check(geometry && path == "/false/false/true/true/true", "reused nested gap path=" + path)
+}
+
+test "fit_come_across: re-entrant compute inside measure callback isolates peeking_come" {
+  let other = fca_row(100.0, false)
+  other.style.set_gap_col(Dim::Pt(12.0))
+  let badge = fca_kid(other, 40.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(other, 20.0, 0)
+  let root = fca_row(150.0, true)
+  let holder = Node::new()
+  let mut ran = false
+  holder.measure = Some(fn(_, _, _, _) {
+    if !ran {
+      ran = true
+      compute(other, round=false, reuse=true)
+    }
+    (40.0, 32.0)
+  })
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  root.add(holder)
+  let _ = fca_kid(root, 20.0, 1)
+  compute(root, round=false)
+  fca_check(
+    ran && fca_near(tail.left, 26.0) && fca_near(badge.style.come_style.come_ends, 200.0),
+    "re-entrant compute: tail.left=" + tail.left.to_string() + " ends=" + badge.style.come_style.come_ends.to_string(),
+  )
+}
+
+test "fit_come_across: isolated peek preserves live pre_gen and reversing CurtainRun turn cache" {
+  let holder = fca_row(-1.0, false)
+  let _ = fca_kid(holder, 40.0, 0)
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  holder.cache_gen = generation.v
+  holder.pre_gen = generation.v
+  let before = holder.pre_gen
+  let _ = come_across_peek(holder, box_of(holder.style, 200.0, 32.0), 200.0, 32.0)
+  fca_check(holder.pre_gen == before, "pre_gen mutated: " + before.to_string() + " -> " + holder.pre_gen.to_string())
+
+  let run = CurtainRun::new([50.0], 10.0, -0.5, 50.0, 0.0)
+  let n = Node::new()
+  fca_anim_across(n, 10.0, 1.0, 20.0, true)
+  n.style.set_come_curtain(Some((run, 0)))
+  let _ = come_peek(n.style, 50.0)
+  fca_check(run.turn is Option::None, "curtain turn cache must stay None during come_peek")
+}

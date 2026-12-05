@@ -203,11 +203,11 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
     // Adjacent siblings often have identical box geometry even when
     // their styles and subtrees are distinct.
     if o.point_padding_only &&
-      o.pad_l.to_bits() == pad_l.to_bits() &&
-      o.pad_t.to_bits() == pad_t.to_bits() &&
-      o.pad_r.to_bits() == pad_r.to_bits() &&
-      o.pad_b.to_bits() == pad_b.to_bits() &&
-      o.min_h.to_bits() == min_h.to_bits() {
+    o.pad_l.to_bits() == pad_l.to_bits() &&
+    o.pad_t.to_bits() == pad_t.to_bits() &&
+    o.pad_r.to_bits() == pad_r.to_bits() &&
+    o.pad_b.to_bits() == pad_b.to_bits() &&
+    o.min_h.to_bits() == min_h.to_bits() {
       return
     }
     o.pad_l = pad_l
@@ -375,6 +375,9 @@ fn box_uses_cb_height(kinds : Int64) -> Bool {
 /// forgotten unless the compute reuses it and the node is not dirty.
 /// (Written out where every item of a container is set up: layout_flex.)
 fn touch(node : Node) -> Unit {
+  if peeking_come.v {
+    return
+  }
   if node.cache_gen != generation.v {
     node.cache_gen = generation.v
     if !reusing.v || node.dirty {
@@ -528,10 +531,12 @@ struct LayoutFrame {
   first_out : Double
   told_base : Double
   told_mid : Double
+  peeking_come : Bool
+  peek_come_k : Double
 }
 
 fn start_layout() -> Option[LayoutFrame] {
-  let outer = if box_depth.v == 0 {
+  let outer = if box_depth.v == 0 && !peeking_come.v {
     None
   } else {
     let frame = LayoutFrame::{
@@ -543,10 +548,14 @@ fn start_layout() -> Option[LayoutFrame] {
       first_out: first_out.v,
       told_base: first_told_base.v,
       told_mid: first_told_mid.v,
+      peeking_come: peeking_come.v,
+      peek_come_k: peek_come_k.v,
     }
     first_asked.v = 0
     first_told_base.v = undef
     first_told_mid.v = undef
+    peeking_come.v = false
+    peek_come_k.v = 1.0
     Some(frame)
   }
   layout_ticket.v = layout_ticket.v + 1
@@ -564,6 +573,8 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     first_out.v = frame.first_out
     first_told_base.v = frame.told_base
     first_told_mid.v = frame.told_mid
+    peeking_come.v = frame.peeking_come
+    peek_come_k.v = frame.peek_come_k
   }
 }
 
@@ -791,7 +802,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       out_h.v = node.p_h
       return node.p_w
     }
-  } else {
+  } else if !peeking_come.v {
     let c = node.cache
     let n = node.cache_used
     // a size found in another containing block holds in this one when the
@@ -932,6 +943,11 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       s.come_mut().come_now = now
       let wide = if peeking_come.v {
         let (t, k) = come_peek(s, natural)
+        if known(t) {
+          size_uncached(node, natural, kh, aw, ah, cb_w, cb_h, perform) |> ignore
+          peek_come_k.v = k
+          return t
+        }
         peek_come_k.v = k
         t
       } else {
@@ -956,6 +972,12 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     let natural = out_h.v
     let tall = if peeking_come.v {
       let (t, k) = come_peek(s, natural)
+      if known(t) {
+        let w = size_uncached(node, kw, natural, aw, ah, cb_w, cb_h, perform)
+        out_h.v = t
+        peek_come_k.v = k
+        return w
+      }
       peek_come_k.v = k
       t
     } else {
@@ -1372,6 +1394,7 @@ fn Pool::grow_to(self : Pool, n : Int) -> Unit {
     line_of[i] = self.line_of[i]
     at[i] = self.at[i]
     aligns[i] = self.aligns[i]
+    gap_before[i] = self.gap_before[i]
   }
   self.f = f
   self.flags = flags
@@ -1492,7 +1515,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       performing_now.v = perform
       let (changed, _) = m(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
       performing_now.v = was_performing
-      if changed > 0.0 {
+      if changed > 0.0 && !peeking_come.v {
         node.pre_gen = -1
         node.cache_used = 0
         // (what it holds changed as it was measured: its place worked out before no longer to be kept)
@@ -1629,7 +1652,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         continue
       }
       // Touch each item up front, including ones that can skip size_node.
-      if c.cache_gen != generation.v {
+      if !peeking_come.v && c.cache_gen != generation.v {
         c.cache_gen = generation.v
         if !reusing.v || c.dirty {
           c.cache_used = 0
@@ -1821,6 +1844,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // (coming or going down a column, or along a row (Style's come_across), as long along it as its way has got of
       // what it comes to, however long it is said to be, its least too: Style's come_*; as what it holds comes to, worked
       // out so as it was sized above)
+      if peeking_come.v {
+        { pool.gap_before[k] = 1.0 }
+      }
       if known(cs.come_style.come_now) && cs.come_style.come_across == row {
         if row {
           comes_across = true
@@ -1828,11 +1854,11 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
         let item_k = if said_main {
           if peeking_come.v {
-            let (tall, k) = come_peek(cs, basis)
+            let (tall, k_v) = come_peek(cs, basis)
             if known(tall) {
               basis = tall
             }
-            k
+            k_v
           } else {
             let tall = come_height(cs, basis)
             if known(tall) {
@@ -1845,10 +1871,22 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         } else {
           cs.come_style.come_k
         }
+        if peeking_come.v {
+          let gap_k = if row {
+            if cs.come_style.come_fill && item_k < 1.0 { item_k } else { 1.0 }
+          } else if item_k < 1.0 && !cs.come_style.come_fill {
+            1.0
+          } else {
+            item_k
+          }
+          { pool.gap_before[k] = gap_k }
+        }
         if item_k < 1.0 {
           { f[i + MIN_MAIN] = undef }
           { f[i + PB_MAIN] = 0.0 }
         }
+      } else if peeking_come.v && !row && cs.gone_empty() && !known(cs.come_style.come_now) {
+        { pool.gap_before[k] = peek_come_k.v }
       }
       { f[i + BASIS] = basis }
       { f[i + HYP] = clamp_size(basis, f[i + MIN_MAIN], max_main) }
@@ -1869,7 +1907,17 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     // on its way from as tall as one in its place was has it all along, that one's gap its own (View::arrives). None
     // such, none worked out)
     let mut comes = false
-    if !row {
+    let gap_before = pool.gap_before
+    if peeking_come.v {
+      if !row || comes_across {
+        for k in 0..<count {
+          if gap_before[k] < 1.0 {
+            comes = true
+            break
+          }
+        }
+      }
+    } else if !row {
       for k in 0..<count {
         let cs = flow[at[k]].style
         if cs.come_style.come_k < 1.0 && (cs.come_style.come_fill || !known(cs.come_style.come_now)) {
@@ -1888,8 +1936,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       }
     }
     // INVAR-EXT: (the pool's own, as long as its items: read and written only where one comes or goes)
-    let gap_before = pool.gap_before
-    if comes {
+    if comes && !peeking_come.v {
       for k in 0..<count {
         gap_before[k] = gap_main
       }
@@ -1936,7 +1983,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         let mut all = 0.0
         for k in ln.start..<ln.end {
           let cs = flow[at[k]].style
-          let here = if row {
+          let here = if peeking_come.v {
+            gap_before[k]
+          } else if row {
             row_come_gap_k(cs)
           } else if cs.come_style.come_k < 1.0 && known(cs.come_style.come_now) && !cs.come_style.come_fill {
             1.0
@@ -2294,7 +2343,11 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         fh = if known(h0) { h0 } else { fmax(fh - gone_cut * (b.pad_t + b.pad_b), 0.0) }
       }
       // (the gap before it in what holds it: as much as it is there)
-      if !peeking_come.v && !known(s.come_style.come_now) && s.come_style.come_k != 1.0 - gone_cut {
+      if peeking_come.v {
+        if !known(s.come_style.come_now) {
+          peek_come_k.v = 1.0 - gone_cut
+        }
+      } else if !known(s.come_style.come_now) && s.come_style.come_k != 1.0 - gone_cut {
         s.come_mut().come_k = 1.0 - gone_cut
       }
     }
@@ -2362,7 +2415,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         { pre[j + 3] = f[i + CROSS_POS] }
       }
       node.pre_gen = generation.v
-    } else if !perform {
+    } else if !perform && !peeking_come.v {
       node.pre_gen = -1
     }
     fw
@@ -2626,7 +2679,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
     }
   }
   let bs = basis_said(cs, b, true, cb_w)
-  if cs.fits && !cs.one_of && is_row(cs.direction) && !known(bs) {
+  if cs.fits && !cs.one_of && is_row(cs.direction) && !known(b.w) && (!self_come || !known(bs)) {
     let parts = flow_children(c)
     let gap = edge_of(kind_at(cs.dim_kinds, DIM_GAP_COL), cs.gap_col_v, undef)
     let kids = []
