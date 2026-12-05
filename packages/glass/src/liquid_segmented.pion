@@ -62,6 +62,22 @@ pub fn SegThumbLook::default(glass_track? : Bool, jelly? : (view::View) -> (Doub
 /// above labels after the caller populates its items. Both layers animate solely via paint-layer `ground_drawn`
 /// (`laid == 0`) and degrade cleanly under `glass_solid()`.
 
+// INVAR-EXT: C1-smooth asymptotic ceiling for horizontal jelly stretch so wide segments
+// never hit a C0 hard-clamp cliff (sizes_across) when tap-flight or fast drag peaks.
+fn seg_soft_cap_grow_x(base_grow_x : Double, vel_extra : Double, cap : Double) -> Double {
+  let base = dmin(base_grow_x, cap)
+  if vel_extra > 0.0 {
+    let room = dmax(0.0, cap - base)
+    if room > 0.0 {
+      base + room * vel_extra / (room + vel_extra)
+    } else {
+      base
+    }
+  } else {
+    dmin(base_grow_x + vel_extra, cap)
+  }
+}
+
 pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> Option[(Double, Double, Double, Double)], pressed : (view::View) -> Double, look? : SegThumbLook, loc~ : String = "") -> () -> Unit {
   let look = match look { Some(__mbt_v) => __mbt_v, None => SegThumbLook::default() }
 
@@ -180,13 +196,13 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
               Some(th_fn) => {
                 let th = th_fn()
                 let base_grow_x = lerp(0.0, look.overhang_x, p)
-                let grow_x = dmin(base_grow_x + rw * (vel_sx - 1.0), ctrl_seg_max_grow_x)
+                let grow_x = seg_soft_cap_grow_x(base_grow_x, rw * (vel_sx - 1.0), ctrl_seg_max_grow_x)
                 let base_lh = lerp(rh, th + 13.0, p)
                 (dmax(0.0, rw + grow_x), dmax(0.0, base_lh * vel_sy))
               }
               Option::None => {
                 let base_grow_x = look.overhang_x * p
-                let grow_x = dmin(base_grow_x + rw * (vel_sx - 1.0), ctrl_seg_max_grow_x)
+                let grow_x = seg_soft_cap_grow_x(base_grow_x, rw * (vel_sx - 1.0), ctrl_seg_max_grow_x)
                 (dmax(0.0, rw + grow_x), dmax(0.0, (rh + look.overhang_y * p) * vel_sy))
               }
             }
