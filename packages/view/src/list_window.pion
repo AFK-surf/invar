@@ -3396,7 +3396,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       cands.push((o.0, o.1, collections::arr_get(anchor_else_start, j).unwrap_or(Option::None), y))
     }
-    if !has_anchor && !collections::arr_iter(anchor_else).any(fn(o) { o.0 == a }) {
+    if !has_anchor && pk != Some(a) && !secs.contains(a) && !collections::arr_iter(anchor_else).any(fn(o) { o.0 == a }) {
       cands.push((a, a_off, anchor_start.v, (drawn_dy.v)(a) - a_off))
     }
     guard cands.length() > 0 else { return }
@@ -5690,13 +5690,51 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       flip_way.set(Option::None, loc="ui/src/view/list_window.mbt:5815:7")
     }
   }
-  // (a way still going at `at` as a change comes that sets none out of its own (quiet, or nothing of it come, gone or
-  // moved), the answer not being told: kept, each block's offset left of it going on from where it is drawn, what the
-  // change moved there at once; let go of, every block would jump the rest of its way)
-  let flip_goes_on = fn(at : Double) -> Bool {
-    match flip_way.untracked() {
-      Some(w) => w.ends() > at && !answering_now() && !self.tree.answer_holds(self.at)
-      Option::None => false
+  // (a way still going at `at` as a change in a transition comes that sets none out of its own (nothing of it come,
+  // gone or moved in sight), the answer not being told, all that showed from `was` still there in a run in `ks`: kept,
+  // each block's offset left of it going on from where it is drawn; let go of, every block would jump the rest of its
+  // way. Where what showed changed, its offsets are of places no longer theirs: let go of, as a quiet change does)
+  let flip_goes_on = fn(at : Double, was : Array[Int], ks : Array[Int]) -> Bool {
+    let active_ends = collections::opt_map_or(flip_way.untracked(), -1.0, fn(w) { w.ends() })
+    classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, was, ks) is .QuietDelta
+  }
+  // (the way kept: one come among them since it set out drawn as far off as the nearest over it still on it (else the
+  // nearest under it), going on with it, not laid where it rests beside those still drawn off theirs)
+  let flip_ride = fn(was : Array[Int], ks : Array[Int]) {
+    guard !physical_equal(was, ks) else { return }
+    let was_set = flip_key_set(was)
+    let mut last : Option[flex::FlipItem] = Option::None
+    let first_unset : Array[Int] = []
+    let mut rode = false
+    for k in ks {
+      match collections::ordered_map_get_mapkey(flip_items, k) {
+        Some(it) => {
+          if last is Option::None {
+            // (over its top: as far off as it)
+            for u in first_unset {
+              flip_items.set(u, flex::FlipItem::{ off: (0.0, it.off.1, 0.0, 0.0), v: (0.0, it.v.1, 0.0, 0.0) })
+              rode = true
+            }
+            first_unset.clear()
+          }
+          last = Some(it)
+        }
+        Option::None =>
+        if !collections::ordered_map_contains_mapkey(was_set, k) {
+          match last {
+            // (under its foot as that is drawn: as far off as it, less what it is drawn shorter by)
+            Some(it) => {
+              flip_items.set(k, flex::FlipItem::{ off: (0.0, it.off.1 - it.off.3, 0.0, 0.0), v: (0.0, it.v.1 - it.v.3, 0.0, 0.0) })
+              rode = true
+            }
+            Option::None => first_unset.push(k)
+          }
+        }
+      }
+    }
+    // (what is drawn by the way read again, those come with it)
+    if rode {
+      flip_way.set(flip_way.untracked(), loc="view/src/list_window.pion:flip_ride")
     }
   }
   let steady_left : signals::Ref[Bool] = signals::ref_new(false)
@@ -5893,6 +5931,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         0.0
       }
       let before : collections::OrderedMap[Int, (Double, Double, Double, Double)] = collections::ordered_map_new()
+      // (how far each was drawn off where it was laid out by a way still going, as `before` counts it)
+      let before_dy : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
       let mut before_list_y = 0.0
       let mut before_list_h = 0.0
       if !self.tree.nowhere_at(self.at) && self.was_placed() && !self.tree.out_at(self.at) {
@@ -5912,6 +5952,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           let near_k = if d > 0.0 && collections::ordered_map_contains_mapkey(flip_new, k) { 0.0 } else { near }
           let a = if a.abs() < near_k { 0.0 } else { a }
           let b = if b.abs() < near_k { 0.0 } else { b }
+          before_dy.set(k, b)
           before.set(k, (x + a, y + scroll_pre_dy + b, w - c, h - d))
         }, None => break } } }
       }
@@ -6015,6 +6056,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   came_once.v = Some(false)
                   flip_came.clear()
                   moved_now.v = collections::ordered_map_new()
+                  flip_ride(was, ks)
                   return
                 }
                 _ =>
@@ -6026,9 +6068,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   flip_came.clear()
                   moved_now.v = collections::ordered_map_new()
                   self.tree.answer_mark(self.at)
-                  if flip_goes_on(at) {
-                    return
-                  }
                   (flip_end_off.v)()
                   flip_items.clear()
                   flip_new.clear()
@@ -6086,7 +6125,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               { let __mbt_mit_5976 = collections::ordered_map_iter_lazy(before); while true { match (__mbt_mit_5976.next)() { Some((k, b)) => {
                 match collections::ordered_map_get_mapkey(after, k) {
                   // (from where it was laid out: what a way still going drew it off by is that way's, not this change's)
-                  Some(a) if ks_has(k) && was_has(k) && b.1 + b.3 > before_list_y && b.1 < before_list_y + before_list_h => stay.push((k, b.1, a.1 + flip_at(k, at).1))
+                  Some(a) if ks_has(k) && was_has(k) && b.1 + b.3 > before_list_y && b.1 < before_list_y + before_list_h => stay.push((k, b.1, a.1 + collections::ordered_map_get_mapkey(before_dy, k).unwrap_or(0.0)))
                   _ => ()
                 }
               }, None => break } } }
@@ -6156,7 +6195,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               self.tree.answer_mark(self.at)
             }
             guard came else {
-              if flip_goes_on(at) {
+              if !inner && flip_goes_on(at, was, ks) {
+                flip_ride(was, ks)
                 return
               }
               (flip_end_off.v)()

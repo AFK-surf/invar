@@ -88,6 +88,10 @@ struct LsfRig {
   mut next_key : Int
   fails : Array[String]
   mut checks : Int
+  // (when the last change in a transition came, and the last that moved keys among the others: what is drawn off
+  // where it is laid out since, rows flying past others)
+  mut way_at : Double
+  mut moved_at : Double
   trail : Array[String]
 }
 
@@ -130,6 +134,8 @@ fn lsf_rig(n : Int, say : LsfSay, h : (Int) -> Double, vh? : Double) -> LsfRig {
     next_key: n,
     fails: [],
     checks: 0,
+    way_at: -1.0e9,
+    moved_at: -1.0e9,
     trail: [],
   }
   r.tree.dispose()
@@ -440,16 +446,68 @@ fn LsfRig::check_foot(self : LsfRig, tag : String) -> Unit {
 }
 
 ///|
+/// Whether a way may still be going (set out within the last two seconds).
+fn LsfRig::in_flight(self : LsfRig) -> Bool {
+  self.clock.v - self.way_at < 2000.0
+}
+
+///|
+/// Two rows among the keys drawn over each other, or down the box out of the keys' order: what is wrong, none where
+/// nothing is.
+fn LsfRig::order_fault(self : LsfRig) -> Option[String] {
+  let at = list_rank_of(self.keys.untracked())
+  let rows = collections::arr_filter(self.drawn_rows(), fn(r) { collections::ordered_map_contains_mapkey(at, r.0) && r.2 > 0.001 })
+  for i in 1..<rows.length() {
+    let p = rows[i - 1]
+    let r = rows[i]
+    if p.1 + p.2 - r.1 > lsf_tol {
+      return Some("r\{p.0} (\{p.1}+\{p.2}) over r\{r.0} at \{r.1}")
+    }
+    match (collections::ordered_map_get_mapkey(at, p.0), collections::ordered_map_get_mapkey(at, r.0)) {
+      (Some(a), Some(b)) if b < a => return Some("r\{p.0} (#\{a}) drawn over r\{r.0} (#\{b})")
+      _ => ()
+    }
+  }
+  Option::None
+}
+
+///|
+/// Whether no two rows are drawn over each other or out of order (LsfRig::order_fault).
+fn LsfRig::order_holds(self : LsfRig) -> Bool {
+  self.order_fault() is Option::None
+}
+
+///|
+/// No two rows among the keys drawn over each other, and drawn down the box in the keys' order, unless rows are flying
+/// past others on a way set out lately (keys moved among them).
+fn LsfRig::check_order(self : LsfRig, tag : String) -> Unit {
+  self.checks = self.checks + 1
+  guard self.clock.v - self.moved_at >= 2000.0 else { return }
+  match self.order_fault() {
+    Some(f) => self.fail("\{tag}: \{f}")
+    Option::None => ()
+  }
+}
+
+///|
 fn LsfRig::done(self : LsfRig, label : String) -> Unit {
   let fails = self.fails.copy()
   let checks = self.checks
   self.tree.dispose()
+  debug_assert(checks > 0, label + ": no checks ran")
   debug_assert(fails.is_empty(), label + " (\{checks} checks): " + fails.join(" | "))
 }
 
 ///|
 /// Sets the keys in an event now, quietly or as a transition.
 fn LsfRig::set_keys(self : LsfRig, ks : Array[Int], way : Bool) -> Unit {
+  if way {
+    let was = self.keys.untracked()
+    self.way_at = self.clock.v
+    if flip_order_changed(was, ks, flip_key_set(was), flip_key_set(ks)) {
+      self.moved_at = self.clock.v
+    }
+  }
   self.tree.event(self.clock.v, fn() {
     if way {
       transition(fn() { self.keys.set(ks) })
@@ -463,6 +521,9 @@ fn LsfRig::set_keys(self : LsfRig, ks : Array[Int], way : Bool) -> Unit {
 ///|
 fn LsfRig::set_h(self : LsfRig, k : Int, h : Double, way : Bool) -> Unit {
   let s = self.h_sig(k, h)
+  if way {
+    self.way_at = self.clock.v
+  }
   let row = collections::ordered_map_get_mapkey(self.rows, k)
   self.tree.event(self.clock.v, fn() {
     if way {
@@ -837,6 +898,30 @@ test "list stability: flips at its foot, a way set out mid-way counts no room fo
   r.done("residual not room")
 }
 
+test "list stability: flips, a quiet change in sight mid-way lets the way go: no row over another" {
+  for removed in [true, false] {
+    let r = lsf_rig(60, lsf_say(flips=true), fn(_) { 40.0 })
+    r.scroll.put(400.0)
+    r.tick(2)
+    // (a row put in among those that show: those under it drawn from where they were, down to where they are)
+    let k = r.fresh(60.0)
+    r.set_keys(lsf_insert(r.keys.untracked(), 13, k), true)
+    r.tick(5)
+    // (quietly, mid-way: that row taken out again, or another put in over those going)
+    if removed {
+      r.set_keys(lsf_without(r.keys.untracked(), k), false)
+    } else {
+      r.set_keys(lsf_insert(r.keys.untracked(), 12, r.fresh(50.0)), false)
+    }
+    r.check_order("quiet in sight mid-way")
+    r.tick(1)
+    r.check_order("a frame on")
+    r.rest()
+    r.check_rest("rest")
+    r.done("quiet in sight mid-way (removed=\{removed})")
+  }
+}
+
 // ---------- 120 Hz random streams ----------
 
 ///|
@@ -892,6 +977,9 @@ fn lsf_stream2(seed : UInt64, steps : Int) -> Unit {
     let foot = r.scroll.at_foot_now()
     let ks = r.keys.untracked()
     let way = flips && rng.chance(50)
+    let in_flight = r.in_flight()
+    // (judged only where none was over another as it came: what a way going draws so is that way's)
+    let order_was = r.order_holds()
     let op = rng.below(6)
     let what = match op {
       0 => {
@@ -931,7 +1019,10 @@ fn lsf_stream2(seed : UInt64, steps : Int) -> Unit {
     if op != 3 {
       if way {
         r.check_still(drawn, "s2#\{step} way: \{what}")
-      } else {
+      } else if flips && in_flight && order_was {
+        // (quiet mid-way: what showed changed lets the way go, every row at once where it is laid out, none over another)
+        r.check_order("s2#\{step} quiet mid-way: \{what}")
+      } else if !(flips && in_flight) {
         r.check_anchor(before, foot, "s2#\{step} \{what}")
         if foot && !flips {
           r.check_foot("s2#\{step} \{what}")
@@ -982,6 +1073,7 @@ fn lsf_stream3(seed : UInt64, steps : Int) -> Unit {
           }
           r.trail.push("quiet \{where_}")
           r.check_still(before, "s3#\{step} quiet \{where_}")
+          r.check_order("s3#\{step} quiet \{where_}")
         }
         Option::None => ()
       }
