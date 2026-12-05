@@ -554,6 +554,8 @@ static void ios_held_release_all(void) {
       case UIKeyboardHIDUsageKeyboardRightArrow: code = 4; break;
       case UIKeyboardHIDUsageKeyboardUpArrow: code = 5; break;
       case UIKeyboardHIDUsageKeyboardDownArrow: code = 6; break;
+      case UIKeyboardHIDUsageKeyboardApplication: if (mods == 0) code = 54; break;
+      case UIKeyboardHIDUsageKeyboardF10: if (mods == 1) code = 51; break;
       default: break;
     }
     if (code) {

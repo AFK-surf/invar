@@ -1645,10 +1645,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             });
             return true;
         }
-        int k = keyCode(code);
+        int mods = Device.keyMods(e);
+        int k = (code == KeyEvent.KEYCODE_F10 && mods == 1) ? 51 : keyCode(code);
         if (k != 0) {
             heldKeys.put(code, k);
-            int mods = Device.keyMods(e);
             toApp(() -> {
                 if (Host.activeViewGen != vgen) return;
                 if (targeted && Host.appImeEpoch != epoch) return;
@@ -1750,6 +1750,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             case KeyEvent.KEYCODE_NUMPAD_ENTER: return 7;
             case KeyEvent.KEYCODE_MOVE_HOME: return 8;
             case KeyEvent.KEYCODE_MOVE_END: return 9;
+            // Forward hardware Menu key to app's View::on_menu (suppressed from legacy Android options menu).
+            case KeyEvent.KEYCODE_MENU: return 54;
             default: return 0;
         }
     }

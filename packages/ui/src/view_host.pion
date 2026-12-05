@@ -8350,8 +8350,24 @@ fn view_key(code : Int, mods : Int) -> Bool {
     key_up_record_down_exact(tree, code, tree.last_key_taker())
     return true
   }
-  actions() ||
-  (mods == 0 && code == key_enter && !field && view_default_pressed(tree, held))
+  if actions() {
+    return true
+  }
+  // Keyboard context-menu invocation (ContextMenu key or Shift+F10) on the focused node, outside IME composition.
+  if !field_composing &&
+     ((code == key_code_context_menu && mods == 0) || (code == key_code_f10 && mods == mod_shift_key)) {
+    match held {
+      Some(nid) => {
+        if tree.menu_for(nid, view_moment()) {
+          h_frame_owed()
+          key_up_record_down_exact(tree, code, Some(nid))
+          return true
+        }
+      }
+      Option::None => ()
+    }
+  }
+  mods == 0 && code == key_enter && !field && view_default_pressed(tree, held)
 }
 
 ///|

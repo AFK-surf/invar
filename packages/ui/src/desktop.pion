@@ -169,6 +169,10 @@ pub fn key_of_char(ch : Char) -> Int {
 // moved to 00_init_order.pion: key_code_f12
 
 ///|
+/// Dedicated ContextMenu / Application key (VK_APPS, GDK_KEY_Menu, kVK_ContextualMenu, KEYCODE_MENU, DOM ContextMenu).
+// moved to 00_init_order.pion: key_code_context_menu
+
+///|
 /// Whether a focused field takes key `code` as its own (its moves and deletions, Enter, select all, copy, cut), not
 /// Escape, Tab or a character's key.
 fn field_key(code : Int) -> Bool {

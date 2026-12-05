@@ -9957,10 +9957,10 @@ void main() {
     };
     takePresses = presses;
     presses(canvas);
-    const keymap = { Backspace: 1, Delete: 2, ArrowLeft: 3, ArrowRight: 4, ArrowUp: 5, ArrowDown: 6, Enter: 7, Home: 8, End: 9, PageUp: 15, PageDown: 16, Escape: 17, Tab: 18 };
+    const keymap = { Backspace: 1, Delete: 2, ArrowLeft: 3, ArrowRight: 4, ArrowUp: 5, ArrowDown: 6, Enter: 7, Home: 8, End: 9, PageUp: 15, PageDown: 16, Escape: 17, Tab: 18, ContextMenu: 54 };
     // Insert and the function keys are a key catcher's alone (a remote screen, a terminal: ui's named_key), so the
     // browser's own F5, F3, F6, F7 work everywhere else.
-    const catchKeymap = { Insert: 41, F1: 42, F2: 43, F3: 44, F4: 45, F5: 46, F6: 47, F7: 48, F8: 49, F9: 50, F10: 51, F11: 52, F12: 53 };
+    const catchKeymap = { Insert: 41, F1: 42, F2: 43, F3: 44, F4: 45, F5: 46, F6: 47, F7: 48, F8: 49, F9: 50, F10: 51, F11: 52, F12: 53, ContextMenu: 54 };
     // (the key a physical key is on a US keyboard: a shortcut with Alt or Ctrl on a layout whose key gives no Latin
     // letter, or none at all, as macOS's Option does)
     const codeChar = (code) => {
@@ -10011,12 +10011,22 @@ void main() {
         return;
       }
       const k = e.code || e.key;
+      if (e.key === 'ContextMenu' && (isImeEl(e.target) || (!e.target?.isContentEditable && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)))) {
+        e.preventDefault();
+      }
       const entry = heldKeys.get(k);
       if (entry) {
         heldKeys.delete(k);
         outside?.(OUTSIDE_KEY_UP, entry.code, modsOf(e));
       }
     }, true);
+    // Windows Chromium triggers native contextmenu on ContextMenu keyup targeting document.activeElement (often body
+    // when no IME field is focused); suppress it on non-input targets while leaving embedded DOM inputs intact.
+    on(win, 'contextmenu', (e) => {
+      if (!e.target?.isContentEditable && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) {
+        e.preventDefault();
+      }
+    });
     on(win, 'blur', resetKeys);
     on(doc, 'visibilitychange', () => { if (doc.hidden) resetKeys(); });
     const command = (e) => keysCmd() === 8 ? e.metaKey : e.ctrlKey;
@@ -10034,7 +10044,9 @@ void main() {
     };
     // (the window's input method fields: its textarea, and its password input for a secret's field)
     const imeEls = [ta, pw].filter(Boolean);
-    for (const field of imeEls) on(field, 'keydown', (e) => {
+    for (const field of imeEls) {
+      on(field, 'contextmenu', (e) => e.preventDefault());
+      on(field, 'keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       const mods = modsOf(e);
       // a key catcher's focus (device, below): Insert and F1-F12 its own, and Alt too makes a shortcut; select all,
@@ -10065,9 +10077,15 @@ void main() {
         else if (c.length === 1 && !browserKey(e, c)) { emitKey(e, 1000 + c.charCodeAt(0), mods); e.preventDefault(); }
         return; // paste arrives as a paste event
       }
+      if (!catching && e.key === 'F10' && mods === 1) {
+        emitKey(e, 51, mods);
+        e.preventDefault();
+        return;
+      }
       const code = keymap[e.key];
       if (code) { emitKey(e, code, mods); e.preventDefault(); }
     });
+    }
     // with no field focused, the keys are the app's (its shortcuts, Escape, the arrows; a character as 1000 + it)
     on(win, 'keydown', (e) => {
       const keptEsc = e === escKept;
@@ -10078,6 +10096,11 @@ void main() {
         if (goBack(e)) return;
       }
       const mods = modsOf(e);
+      if (!catching && e.key === 'F10' && mods === 1) {
+        emitKey(e, 51, mods);
+        e.preventDefault();
+        return;
+      }
       const code = keymap[e.key];
       if (code) { emitKey(e, code, mods); e.preventDefault(); return; }
       const c = e.key.length === 1 ? e.key.toLowerCase() : '';

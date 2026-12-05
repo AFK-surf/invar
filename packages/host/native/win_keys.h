@@ -37,6 +37,7 @@ static int catch_code(WPARAM vk, int mods, int altgr) {
     case VK_NEXT: code = 16; break;
     case VK_ESCAPE: code = 17; break;
     case VK_TAB: code = 18; break;
+    case VK_APPS: code = 54; break;
     case VK_INSERT: code = mods == 1 ? 0 : 41; break; // leave Shift+Insert to local paste_key (Raycast / clipboard managers)
     default:
       // Leave Alt+F4 (without Ctrl/Win) to DefWindowProc so it still closes the window like macOS ⌘Q.

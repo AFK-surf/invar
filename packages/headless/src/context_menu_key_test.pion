@@ -1,0 +1,56 @@
+// Keyboard context-menu verification (`Tree::menu_for`) for `headless::context_menu`.
+
+import "mbt_compat"
+import "signals"
+import "view"
+
+fn hcm_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("headless_context_menu_key_test: " + msg)
+  }
+}
+
+test "headless::context_menu opens via Tree::menu_for on trigger and focused child, and respects disabled" {
+  let disabled = signals::signal(false)
+  let opened : Array[(Double, Double, Double, Double)] = []
+  let trig_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let child_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let tree = view::Tree::new(fn(root : view::View) {
+    let _ = root.width(.Is(Some(300.0))).height(.Is(Some(160.0)))
+    let cm = context_menu(
+      root,
+      fn(m : view::Menu) { opened.push((m.x, m.y, m.wx, m.wy)) },
+      fn(v : view::View) {
+        let _ = v.width(.Is(Some(160.0))).height(.Is(Some(48.0))).pad(.Is(8.0)).focusable(.Is(true), keys=0)
+        let inner = v.box(fn(b : view::View) {
+          let _ = b.width(.Is(Some(40.0))).height(.Is(Some(20.0))).focusable(.Is(true), keys=0)
+        })
+        child_id.v = Some(inner.id())
+      },
+      disabled=fn() { disabled.get() },
+    )
+    trig_id.v = Some(cm.id())
+  })
+  let _ = tree.frame(300.0, 160.0, now=0.0)
+  let tid = match trig_id.v {
+    Some(id) => id
+    Option::None => panic("missing trigger id")
+  }
+  let cid = match child_id.v {
+    Some(id) => id
+    Option::None => panic("missing child id")
+  }
+
+  hcm_assert(tree.menu_for(tid, 16.0), "menu_for on trigger returns true")
+  hcm_assert(opened.length() == 1, "trigger opened once")
+  hcm_assert((opened[0].2 - 80.0).abs() < 0.5 && (opened[0].3 - 24.0).abs() < 0.5, "trigger anchored at (80, 24)")
+
+  // Focused child inside context_menu bubbles to trigger and anchors at child center (8+20=28, 8+10=18).
+  hcm_assert(tree.menu_for(cid, 32.0), "menu_for on focused child returns true")
+  hcm_assert(opened.length() == 2, "child bubbled to trigger")
+  hcm_assert((opened[1].2 - 28.0).abs() < 0.5 && (opened[1].3 - 18.0).abs() < 0.5, "child anchored at (28, 18)")
+
+  disabled.set(true)
+  let _ = tree.menu_for(tid, 48.0)
+  hcm_assert(opened.length() == 2, "disabled headless::context_menu stays closed on menu_for")
+}
