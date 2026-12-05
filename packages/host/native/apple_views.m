@@ -477,7 +477,7 @@ void mb_views_forget(int wid) {
 @property(nonatomic, strong) NSArray *pictures;           // each one (CGImage), at the view's size
 @end
 
-@interface MBNative : NSObject <WKNavigationDelegate>
+@interface MBNative : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic) int32_t vid, kind;
 @property(nonatomic) int wid;                 // window id holding this view's box (-1 if detached)
 @property(nonatomic, strong) PView *box;      // clips: at the clip rect
@@ -558,6 +558,9 @@ void mb_views_forget(int wid) {
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, MBSiteReq *> *reqs;
 @property(nonatomic) int32_t nextReq;
 @property(nonatomic) double scale;
+// a browser's (kind 5): why its last page did not load ("" none), and whether its web view is watched (KVO)
+@property(nonatomic, copy) NSString *pageError;
+@property(nonatomic) BOOL browserWatched;
 // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said something
 // since it started); who takes a finger on it (view_tell 2: "all", "through", "pinch", "vertical") and the slop; how
 // long a site's request waits for its head before the app is told (view_tell 3); where the app draws what takes a press
@@ -607,7 +610,8 @@ void mb_host_set_site_name(moonbit_string_t name) {
 }
 static int32_t next_vid;
 static int64_t next_z;  // the z the next view opened or raised takes: over all the others
-static void *kStatus = &kStatus, *kReady = &kReady;
+static void *kStatus = &kStatus, *kReady = &kReady, *kBrowser = &kBrowser;
+static NSString *mb_browser_rule(NSURL *u);
 
 static void fill_info(AVAssetResourceLoadingRequest *req, NSString *uti, long long total) {
   AVAssetResourceLoadingContentInformationRequest *ci = req.contentInformationRequest;
@@ -1123,6 +1127,11 @@ static int32_t player_failure(NSError *error) {
                       ofObject:(id)o
                         change:(NSDictionary *)change
                        context:(void *)ctx {
+  // (a browser's web view: where it is, its title, its history, whether it loads changed: the app reads it next frame)
+  if (ctx == kBrowser) {
+    mb_host_request_frame();
+    return;
+  }
   if (ctx != kStatus && ctx != kReady) {
     [super observeValueForKeyPath:path ofObject:o change:change context:ctx];
     return;
@@ -1226,6 +1235,18 @@ static int32_t player_failure(NSError *error) {
 - (void)webView:(WKWebView *)wv
     decidePolicyForNavigationAction:(WKNavigationAction *)a
                     decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+  if (self.kind == 5) {
+    // a browser: its page goes only to http(s) addresses (and about:blank); file:, javascript:, data: and blob: stopped;
+    // any other scheme (mailto:, tel:, an app's) said to the app as a link left by, not followed. Its frames' loads are
+    // their page's own business, but none of the device's files.
+    BOOL main = a.targetFrame == nil || a.targetFrame.isMainFrame;
+    NSString *rule = mb_browser_rule(a.request.URL);
+    BOOL ok = [rule isEqualToString:@"go"] || (!main && ![rule isEqualToString:@"file"]);
+    if (main && [rule isEqualToString:@"leave"]) [self say:@{@"leave" : a.request.URL.absoluteString ?: @""}];
+    if (!ok) vlog(@"view %d: browser navigation to %@ %@", self.vid, a.request.URL.scheme, main ? rule : @"stopped");
+    decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    return;
+  }
   if (self.kind == 3) {
     // a site: its own scheme, and any frame in it; a link elsewhere is said to the app, not followed
     NSString *sc = a.request.URL.scheme;
@@ -1243,6 +1264,39 @@ static int32_t player_failure(NSError *error) {
   decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
+// A new window its page asks for (target="_blank", window.open): none made; a browser's goes there in this view, as a
+// link followed (its address through the same rule: decidePolicyForNavigationAction).
+- (WKWebView *)webView:(WKWebView *)wv
+    createWebViewWithConfiguration:(WKWebViewConfiguration *)c
+               forNavigationAction:(WKNavigationAction *)a
+                    windowFeatures:(WKWindowFeatures *)f {
+  if (self.kind == 5 && !self.closed && a.request.URL) {
+    NSString *rule = mb_browser_rule(a.request.URL);
+    NSString *method = a.request.HTTPMethod.uppercaseString ?: @"GET";
+    BOOL bodyless = !a.request.HTTPBody && !a.request.HTTPBodyStream;
+    if ([rule isEqualToString:@"go"] && ![method isEqualToString:@"GET"] && bodyless) {
+      // (a form sent to a new window whose data WebKit does not hand over: not sent again as a GET, said)
+      self.pageError = @"a form sent to a new window was not followed (its data would have been lost)";
+      vlog(@"view %d: browser new window %@ not followed", self.vid, method);
+      mb_host_request_frame();
+    } else if ([rule isEqualToString:@"go"]) {
+      // (the request as asked: its method and its body, a form's sent as it was)
+      [wv loadRequest:a.request];
+    } else if ([rule isEqualToString:@"leave"]) {
+      [self say:@{@"leave" : a.request.URL.absoluteString ?: @""}];
+    }
+  }
+  return nil;
+}
+
+// A browser's page's process ended (a crash, the system took its memory): said, not a blank page.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
+  if (self.kind != 5 || self.closed) return;
+  self.pageError = @"the page's process ended";
+  vlog(@"view %d: browser page's process ended", self.vid);
+  mb_host_request_frame();
+}
+
 - (void)say:(NSDictionary *)event {
   NSData *d = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
   if (!d) return;
@@ -1251,6 +1305,7 @@ static int32_t player_failure(NSError *error) {
 }
 
 - (void)webView:(WKWebView *)wv didStartProvisionalNavigation:(WKNavigation *)n {
+  if (self.kind == 5) self.pageError = @"";
   mb_host_request_frame();
 }
 
@@ -1325,12 +1380,13 @@ static NSString *new_audio_token(void) {
     eval_page_audio(self, @"suspend");
   }
   [self runScripts];
-  if (self.kind == 3) {
+  if (self.kind == 3 || self.kind == 5) {
+    if (self.kind == 5) self.pageError = @"";
     [self refreshSnap];
     mb_host_request_frame();
-    if (!self.loaded) vlog(@"view %d: site page loaded (%@)", self.vid, wv.URL.path);
+    if (!self.loaded) vlog(@"view %d: %@ page loaded (%@)", self.vid, self.kind == 5 ? @"browser" : @"site", wv.URL.path);
   }
-  if (self.kind == 3) [self tell:1];
+  if (self.kind == 3 || self.kind == 5) [self tell:1];
   if (self.closed || self.loaded) return;
   self.loaded = YES;
   vlog(@"view %d: page loaded", self.vid);
@@ -1372,6 +1428,18 @@ static NSString *new_audio_token(void) {
 }
 
 - (void)pageFailed:(NSError *)e {
+  // a browser's: said (offline, a certificate refused, a host not found), the view kept for the next; one it went
+  // from (a link cancelled, a new one begun, a navigation it stopped) is none
+  if (self.kind == 5) {
+    if (self.closed || ([e.domain isEqualToString:NSURLErrorDomain] && e.code == NSURLErrorCancelled) ||
+        ([e.domain isEqualToString:@"WebKitErrorDomain"] && e.code == 102))
+      return;
+    self.pageError = e.localizedDescription ?: @"the page could not be loaded";
+    vlog(@"view %d: browser page failed: %@", self.vid, self.pageError);
+    [self tell:1];
+    mb_host_request_frame();
+    return;
+  }
   if (self.loaded || self.closed) return;
   self.failed = YES;
   [self tell:-1];
@@ -1801,6 +1869,79 @@ static MBNative *open_site(int32_t vid, NSString *start) {
   return v;
 }
 
+// ---- a browser (kind 5): the open web, untrusted ----
+
+// What a browser's main frame does going to `u`: "go" (http, https, about:blank), "file" (the device's files: stopped
+// everywhere), "stop" (javascript:, data:, blob:, other about:), "leave" (another scheme: told to the app).
+static NSString *mb_browser_rule(NSURL *u) {
+  NSString *sc = u.scheme.lowercaseString ?: @"";
+  if (([sc isEqualToString:@"http"] || [sc isEqualToString:@"https"]) && u.host.length) return @"go";
+  if ([sc isEqualToString:@"about"]) return [u.absoluteString.lowercaseString isEqualToString:@"about:blank"] ? @"go" : @"stop";
+  if ([sc isEqualToString:@"file"]) return @"file";
+  if (!sc.length || [sc isEqualToString:@"javascript"] || [sc isEqualToString:@"data"] || [sc isEqualToString:@"blob"] ||
+      [sc isEqualToString:@"http"] || [sc isEqualToString:@"https"])
+    return @"stop";
+  return @"leave";
+}
+
+// The browsers' data (cookies, storage, cache): one store for them all in a run, kept nowhere (non-persistent), none of
+// a page's (page_store) nor a site's (each its own), nor the system browser's.
+// Whether the app may send a browser to `u` (view_open, view_site_load): an http(s) address with a host, no user or
+// password in it.
+static BOOL browser_addr_ok(NSURL *u) {
+  return u && [mb_browser_rule(u) isEqualToString:@"go"] && ![u.scheme.lowercaseString isEqualToString:@"about"] &&
+         !u.user && !u.password && u.host.length > 0;
+}
+
+static WKWebsiteDataStore *browser_store(void) {
+  static WKWebsiteDataStore *store;
+  if (!store) store = [WKWebsiteDataStore nonPersistentDataStore];
+  return store;
+}
+
+static NSArray<NSString *> *browser_watched(void) { return @[ @"title", @"URL", @"canGoBack", @"canGoForward", @"loading" ]; }
+
+static MBNative *open_browser(int32_t vid, NSString *url) {
+  NSURL *u = [NSURL URLWithString:url];
+  if (!browser_addr_ok(u)) {
+    vlog(@"view %d: browser refused its first address (%@)", vid, u.scheme ?: @"none");
+    return nil;
+  }
+  MBNative *v = [MBNative new];
+  // (no page_config: nothing of the app's in its page: no message handler, no script of the host's, no audio hook)
+  WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+  c.websiteDataStore = browser_store();
+  c.defaultWebpagePreferences.allowsContentJavaScript = YES;
+  c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+#if TARGET_OS_IOS
+  c.allowsInlineMediaPlayback = YES;
+#endif
+  v.scripts = [NSMutableArray new];
+  v.said = [NSMutableArray new];
+  v.touchMode = @"all";
+  v.headWaitMs = 60000;
+  v.scale = 1;
+  v.pageError = @"";
+  WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
+  wv.navigationDelegate = v;
+  wv.UIDelegate = v;
+#if TARGET_OS_OSX
+  if (@available(macOS 12.0, *)) wv.underPageBackgroundColor = NSColor.whiteColor;
+#else
+  wv.opaque = YES;
+  wv.backgroundColor = UIColor.whiteColor;
+  wv.scrollView.backgroundColor = UIColor.whiteColor;
+  wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+#endif
+  for (NSString *k in browser_watched()) [wv addObserver:v forKeyPath:k options:0 context:kBrowser];
+  v.browserWatched = YES;
+  v.web = wv;
+  v.content = wv;
+  [wv loadRequest:[NSURLRequest requestWithURL:u]];
+  vlog(@"view %d: open browser at %@://%@", vid, u.scheme, u.host);
+  return v;
+}
+
 // A stream's picture (kind 4, `sid` its stream's id: @hostapi.stream_layers): a layer whose contents are the frame the
 // app shows (its decoded IOSurface, apple_stream.m), stretched to the rect the app gives; ready at once.
 static MBNative *open_stream_view(int32_t vid, int32_t sid) {
@@ -1823,7 +1964,7 @@ static MBNative *open_stream_view(int32_t vid, int32_t sid) {
   return v;
 }
 
-static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3; }
+static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind == 5; }
 
 static void set_page_muted(WKWebView *wv, BOOL muted) {
 #if TARGET_OS_OSX
@@ -1933,12 +2074,14 @@ static void detach_views_of_window(int wid) {
 }
 
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
-  if (kind < 1 || kind > 4) return 0;
+  if (kind < 1 || kind > 5) return 0;
   if (!views) views = [NSMutableDictionary new];
-  int32_t vid = ++next_vid;
   NSString *a = mb_ns_from_string(arg);
-  MBNative *v = kind == 1 ? open_video(vid, a) : kind == 2 ? open_web(vid, a) : kind == 3 ? open_site(vid, a)
-                                                                                        : open_stream_view(vid, a.intValue);
+  MBNative *v = kind == 1 ? open_video(next_vid + 1, a) : kind == 2 ? open_web(next_vid + 1, a)
+              : kind == 3 ? open_site(next_vid + 1, a) : kind == 5 ? open_browser(next_vid + 1, a)
+                          : open_stream_view(next_vid + 1, a.intValue);
+  if (!v) return 0;
+  int32_t vid = ++next_vid;
   v.vid = vid;
   v.kind = kind;
   v.wid = -1;
@@ -2122,6 +2265,8 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   BOOL movedWin = v.placed && oldWid != wid;
   // (gone from the window it was in, its hole there gone with it)
   if (movedWin) mark_views_moved(oldWid);
+  // (the same view, its web view kept: never made again as it moves between windows)
+  if (oldWid != wid) vlog(@"view %d: to window %d from %d (web view %p)", vid, wid, oldWid, (__bridge void *)v.web);
   mark_views_moved(wid);
 #if TARGET_OS_OSX
   if (is_page(v) && movedWin) {
@@ -2243,6 +2388,11 @@ void mb_host_view_close(int32_t vid) {
     set_page_muted(v.web, YES);
     eval_page_audio(v, @"close");
     [v.web stopLoading];
+    if (v.browserWatched) {
+      for (NSString *k in browser_watched()) [v.web removeObserver:v forKeyPath:k context:kBrowser];
+      v.browserWatched = NO;
+      v.web.UIDelegate = nil;
+    }
     v.web.navigationDelegate = nil;
     [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"mbui"];
     [v.web loadHTMLString:@"" baseURL:nil];
@@ -2277,7 +2427,7 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     }
     return;
   }
-  if (v && v.kind == 3) {
+  if (v && (v.kind == 3 || v.kind == 5)) {
     switch (op) {
       case 5: if (v.web.canGoBack) [v.web goBack]; break;
       case 6: if (v.web.canGoForward) [v.web goForward]; break;
@@ -2376,6 +2526,11 @@ int32_t mb_host_view_info(int32_t vid, double *out) {
   if (v.kind == 3) {
     out[6] = v.loaded ? 1 : 0;
     return v.failed ? -1 : v.loaded ? 1 : 0;
+  }
+  // (a browser's page that failed is said by its state's error, the view still there for the next)
+  if (v.kind == 5) {
+    out[6] = v.loaded ? 1 : 0;
+    return v.loaded || v.pageError.length ? 1 : 0;
   }
   if (v.kind == 4) return 1;
   if (v.kind == 2) {
@@ -2549,6 +2704,18 @@ void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t error) {
 
 moonbit_string_t mb_host_view_site_state(int32_t vid) {
   MBNative *v = views[@(vid)];
+  if (v && v.kind == 5) {
+    NSDictionary *st = @{
+      @"path" : v.web.URL.absoluteString ?: @"",
+      @"back" : @(v.web.canGoBack),
+      @"forward" : @(v.web.canGoForward),
+      @"loading" : @(v.web.isLoading),
+      @"title" : v.web.title ?: @"",
+      @"error" : v.pageError ?: @""
+    };
+    NSData *d = [NSJSONSerialization dataWithJSONObject:st options:0 error:nil];
+    return mb_string_from_ns(d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"");
+  }
   if (!v || v.kind != 3) return mb_string_from_ns(@"");
   NSURL *u = v.web.URL;
   NSString *path = @"";
@@ -2572,6 +2739,17 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
 
 void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   MBNative *v = views[@(vid)];
+  if (v && v.kind == 5) {
+    // (an http(s) address only, as the app checked: refused here too)
+    NSURL *u = [NSURL URLWithString:mb_ns_from_string(path)];
+    if (browser_addr_ok(u)) {
+      v.pageError = @"";
+      [v.web loadRequest:[NSURLRequest requestWithURL:u]];
+    } else {
+      vlog(@"view %d: browser refused a load (%@)", vid, u.scheme ?: @"none");
+    }
+    return;
+  }
   if (!v || v.kind != 3) return;
   NSString *p = mb_ns_from_string(path);
   NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"%@://svc%@", kSiteScheme, p.length ? p : @"/"]];
@@ -2609,6 +2787,11 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   }
   if (!v || !is_page(v)) return;
   NSString *t = mb_ns_from_string(text);
+  // (a browser's page runs nothing of the app's)
+  if (what == 1 && v.kind == 5) {
+    vlog(@"view %d: browser refused a script", vid);
+    return;
+  }
   if (what == 1) {
     [v.scripts addObject:t];
     [v runScripts];

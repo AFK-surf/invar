@@ -599,6 +599,71 @@ static void run(void) {
   }
 }
 
+// A NUL-ended UTF-16 copy of `s` for the host's calls (kept: the test's strings live as long as it runs).
+static uint16_t *u16(NSString *s) {
+  NSUInteger n = s.length;
+  uint16_t *out = calloc(n + 1, sizeof(uint16_t));
+  [s getCharacters:out range:NSMakeRange(0, n)];
+  return out;
+}
+
+// A browser's view (kind 5): http(s) only, nothing of the app's in its page, its data its own, and the same web view as
+// it moves between windows.
+static void run_browser(void) {
+  CGRect fr = CGRectMake(0, 0, 800, 600);
+  // its rule for where its page may go
+  CHECK([mb_browser_rule([NSURL URLWithString:@"https://example.com/x"]) isEqualToString:@"go"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"HTTP://example.com"]) isEqualToString:@"go"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"about:blank"]) isEqualToString:@"go"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"about:config"]) isEqualToString:@"stop"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"file:///etc/passwd"]) isEqualToString:@"file"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"javascript:alert(1)"]) isEqualToString:@"stop"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"data:text/html,x"]) isEqualToString:@"stop"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"blob:https://example.com/1"]) isEqualToString:@"stop"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"https:///nohost"]) isEqualToString:@"stop"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"mailto:a@example.com"]) isEqualToString:@"leave"]);
+  CHECK([mb_browser_rule([NSURL URLWithString:@"tel:+15550100"]) isEqualToString:@"leave"]);
+  // a first address not http(s): none opened
+  for (NSString *bad in @[ @"file:///etc/passwd", @"javascript:alert(1)", @"data:text/html,x", @"about:blank", @"mailto:a@b.c",
+                           @"https://:443/", @"https://user:pass@example.com/", @"https:///x" ])
+    CHECK(mb_host_view_open(5, u16(bad)) == 0);
+  int32_t v6 = mb_host_view_open(5, u16(@"https://[::1]:8080/"));
+  CHECK(v6 > 0);
+  mb_host_view_close(v6);
+  int32_t b = mb_host_view_open(5, u16(@"https://example.invalid/"));
+  CHECK(b > 0);
+  MBNative *v = views[@(b)];
+  CHECK(v && v.kind == 5 && v.web);
+  // nothing of the app's in its page: no host script, no audio hook; its own data store, kept nowhere
+  CHECK(v.web.configuration.userContentController.userScripts.count == 0);
+  CHECK(v.audioTok.length == 0);
+  CHECK(v.web.UIDelegate == v && v.web.navigationDelegate == v);
+  CHECK(v.web.configuration.websiteDataStore == browser_store());
+  CHECK(browser_store() != page_store() && !browser_store().persistent);
+  // a script for its page refused
+  mb_host_view_tell(b, 1, u16(@"window.webkit.messageHandlers.mbui.postMessage(document.cookie)"));
+  CHECK(v.scripts.count == 0);
+  // its page's process gone: said
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK([v.pageError isEqualToString:@"the page's process ended"]);
+  // moved window 0 -> 2 -> 0: the same web view, in each window's root in turn
+  PView *w0 = mb_views_root_of(0, fr), *w2 = mb_views_root_of(2, fr);
+  WKWebView *web = v.web;
+  mb_views_use(0);
+  place(b, 10, 10);
+  CHECK(v.box.superview == w0 && v.wid == 0 && v.web == web);
+  mb_views_use(2);
+  place(b, 20, 20);
+  CHECK(v.box.superview == w2 && v.wid == 2 && v.web == web && v.content == web);
+  mb_views_use(0);
+  place(b, 30, 30);
+  CHECK(v.box.superview == w0 && v.wid == 0 && v.web == web);
+  CHECK(w2.subviews.count == 0 || ![w2.subviews containsObject:v.box]);
+  mb_host_view_close(b);
+  CHECK(v.closed && !v.browserWatched && v.web == nil);
+  mb_views_forget(2);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -607,6 +672,7 @@ int main(void) {
     dup2(null, 1);
     close(null);
     run();
+    run_browser();
     fflush(stdout);
     dup2(out, 1);
     close(out);

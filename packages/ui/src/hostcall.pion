@@ -187,6 +187,7 @@ pub struct FakeHost {
   priv site_bodies : collections::OrderedMap[(Int, Int), Bytes]
   priv site_of : collections::OrderedMap[Int, Array[String]]
   priv view_kinds : collections::OrderedMap[Int, Int]
+  priv browsers : collections::OrderedMap[Int, FakeBrowser]
   priv view_at : collections::OrderedMap[Int, (Double, Double, Double, Double, Bool)]
   priv view_touch : collections::OrderedMap[Int, (String, Double)]
   priv view_covers : collections::OrderedMap[Int, Array[Double]]
@@ -1344,6 +1345,7 @@ fn view_kind_name(kind : Int, arg : String) -> String {
     1 => if arg.starts_with("audio/") { "audio" } else { "video" }
     2 => "web"
     3 => "site"
+    5 => "browser"
     _ => "kind \{kind}"
   }
 }
@@ -1401,7 +1403,109 @@ fn h_view_site_next(id : Int) -> String {
 /// tracer and the tape as `{"site":{"view":N,"event":E}}`.
 fn site_told(id : Int, event : String) -> Unit {
   guard views_tracer.v is Some(_) || taping() else { return }
+  // (a browser's: the open web's addresses cut to where they are, browser_event_kept)
+  if view_is_browser(id) {
+    view_say(collections::ordered_map_from_array([("site", codec::Json::object(collections::ordered_map_from_array([("view", codec::Json::number(id.to_double())), ("event", browser_event_kept(event))])))]))
+    return
+  }
   view_say(({ let __mbt_pairs_1602_12 : Array[(String, codec::Json)] = [("site", codec::Json::object(({ let __mbt_pairs_1602_35 = [("view", codec::Json::number(id.to_double())), ("event", site_event_kept(event))]; collections::ordered_map_from_array(__mbt_pairs_1602_35) })))]; collections::ordered_map_from_array(__mbt_pairs_1602_12) }))
+}
+
+///|
+/// Whether view `id` is a browser's (kind 5: NativeView::browser), open now.
+fn view_is_browser(id : Int) -> Bool {
+  for v in open_views {
+    if v.id == id {
+      return v.kind == 5
+    }
+  }
+  false
+}
+
+///|
+/// What a record (a run's tape, the app's tracer) keeps of an address of the open web a browser's page was at or left
+/// by: its scheme, its host and port and its path, none of its user, password, query or fragment (what may carry who it
+/// is, a token, a code); an address of another kind (`mailto:`, `tel:`) its scheme alone. What the app is told is as it
+/// was.
+fn browser_url_kept(u : String) -> String {
+  let n = utf16::len(u)
+  let at = fn(i : Int) { utf16::code_unit_at(u, i).to_int() }
+  let mut colon = -1
+  for i in 0..<n {
+    if colon < 0 && at(i) == 0x3A {
+      colon = i
+    }
+  }
+  if colon <= 0 {
+    return "-"
+  }
+  let scheme = utf16::substr(u, start=0, end=colon)
+  if colon + 2 >= n || at(colon + 1) != 0x2F || at(colon + 2) != 0x2F {
+    return scheme + ":-"
+  }
+  let from = colon + 3
+  // (its authority up to its path, query or fragment; its user and password before an @ in it let go)
+  let mut auth_end = n
+  for i in from..<n {
+    let c = at(i)
+    if auth_end == n && (c == 0x2F || c == 0x3F || c == 0x23) {
+      auth_end = i
+    }
+  }
+  let mut host_from = from
+  for i in from..<auth_end {
+    if at(i) == 0x40 {
+      host_from = i + 1
+    }
+  }
+  let mut path_end = n
+  for i in auth_end..<n {
+    let c = at(i)
+    if path_end == n && (c == 0x3F || c == 0x23) {
+      path_end = i
+    }
+  }
+  scheme + "://" + utf16::substr(u, start=host_from, end=auth_end) + utf16::substr(u, start=auth_end, end=path_end)
+}
+
+///|
+/// What a record keeps of a browser's page's event: a link left by (`leave`) as browser_url_kept keeps it; anything else
+/// (none is expected of it) only what it is.
+fn browser_event_kept(event : String) -> codec::Json {
+  match (match codec::parse_json(event) { Ok(v) => Some(v), Err(_) => None }) {
+    Some(.Object(m)) =>
+    match m.get("leave") {
+      Option::Some(String(u)) => codec::Json::object(collections::ordered_map_from_array([("leave", codec::Json::string(browser_url_kept(u)))]))
+      _ => codec::Json::object(collections::ordered_map_from_array(collections::arr_map(m.keys(), fn(k : String) { (k, codec::Json::string("-")) })))
+    }
+    _ => codec::Json::string("-")
+  }
+}
+
+///|
+/// What a record keeps of where a browser's page is (view_site_state's JSON): its address as browser_url_kept keeps it,
+/// its title "-" (a page's title may name who is signed in, a document's name), its error the same where it holds an
+/// address; the rest as it is.
+fn browser_state_kept(j : codec::Json) -> codec::Json {
+  match j {
+    .Object(m) => {
+      let out = m.copy()
+      match m.get("path") {
+        Option::Some(String(p)) => out.set("path", codec::Json::string(browser_url_kept(p)))
+        _ => ()
+      }
+      match m.get("title") {
+        Option::Some(String(t)) if t != "" => out.set("title", codec::Json::string("-"))
+        _ => ()
+      }
+      match m.get("error") {
+        Option::Some(String(e)) if utf16::find(e, "://") is Some(_) => out.set("error", codec::Json::string("-"))
+        _ => ()
+      }
+      codec::Json::object(out)
+    }
+    _ => codec::Json::string("-")
+  }
 }
 
 ///|
@@ -1519,7 +1623,8 @@ fn query_kept(path : String) -> String {
 /// What the app tells a view's host beyond its controls (native.pion): `what` 1 a script to run in its page
 /// (NativeView::script), 2 who takes a finger on it (NativeView::touch: "all|through|pinch|vertical SLOP"), 3 a site's
 /// settings (`{"head_wait_ms":…,"backlog":…}`), 4 where what takes a press is drawn over it ("x0 y0 x1 y1 …": a
-/// finger there is the canvas's), 5 raised over the others.
+/// finger there is the canvas's), 5 raised over the others. A browser's (kind 5) is told no script (`script` sends none;
+/// its host refuses one).
 fn h_view_tell(id : Int, what : Int, text : String) -> Unit {
   hostapi::view_tell(id, what, text)
 }
@@ -1555,6 +1660,7 @@ fn h_view_site_state(id : Int) -> String {
   if st != "" && (views_tracer.v is Some(_) || taping()) && sites_told_state.get(id) != Some(st) {
     sites_told_state.set(id, st)
     let j : codec::Json = match codec::parse_json(st) { Ok(v) => v, Err(_) => codec::Json::string(st) }
+    let j = if view_is_browser(id) { browser_state_kept(j) } else { j }
     view_say(({ let __mbt_pairs_1760_14 : Array[(String, codec::Json)] = [("sitestate", codec::Json::object(({ let __mbt_pairs_1760_42 = [("view", codec::Json::number(id.to_double())), ("state", j)]; collections::ordered_map_from_array(__mbt_pairs_1760_42) })))]; collections::ordered_map_from_array(__mbt_pairs_1760_14) }))
   }
   st

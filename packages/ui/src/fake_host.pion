@@ -1502,10 +1502,55 @@ fn FakeHost::image_free(self : FakeHost, id : Int) -> Unit {
 
 ///|
 fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
+  // (a browser's first address: refused as a host refuses it, none opened)
+  if kind == 5 && !browser_url_allowed(arg) {
+    self.views.push("refused open 5 \{arg}")
+    return 0
+  }
   self.view_ids += 1
   self.views.push("open \{self.view_ids} \{kind} \{utf16::len(arg)}")
   self.view_kinds.set(self.view_ids, kind)
+  if kind == 5 {
+    self.browsers.set(self.view_ids, FakeBrowser::{ hist: [arg], at: 0, title: "", loading: false, error: "", reloads: 0 })
+  }
   self.view_ids
+}
+
+///|
+/// A fake browser's view (kind 5): the addresses of its history and where it is in it, its title, whether it loads, why
+/// its last page did not load, how many times it was loaded again.
+struct FakeBrowser {
+  hist : Array[String]
+  mut at : Int
+  mut title : String
+  mut loading : Bool
+  mut error : String
+  mut reloads : Int
+}
+
+///|
+/// A fake browser's page gone to `url`: what was ahead of it in its history let go, `url` the page now.
+fn FakeBrowser::go(self : FakeBrowser, url : String) -> Unit {
+  while self.hist.length() > self.at + 1 {
+    self.hist.pop() |> ignore
+  }
+  self.hist.push(url)
+  self.at = self.hist.length() - 1
+  self.title = ""
+  self.error = ""
+}
+
+///|
+/// How it stands, as a host says it (view_site_state's JSON).
+fn FakeBrowser::state(self : FakeBrowser) -> String {
+  codec::Json::object(collections::ordered_map_from_array([
+    ("path", codec::Json::string(self.hist[self.at])),
+    ("back", codec::Json::boolean(self.at > 0)),
+    ("forward", codec::Json::boolean(self.at + 1 < self.hist.length())),
+    ("loading", codec::Json::boolean(self.loading)),
+    ("title", codec::Json::string(self.title)),
+    ("error", codec::Json::string(self.error)),
+  ])).stringify()
 }
 
 ///|
@@ -1534,6 +1579,7 @@ fn FakeHost::view_place(self : FakeHost, id : Int, px : Double, py : Double, pw 
 ///|
 fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
   self.views.push("close \{id}")
+  self.browsers.remove(id)
   self.view_at.remove(id)
   self.scripts_waiting.remove(id)
   if self.touch_view == id {
@@ -1544,6 +1590,21 @@ fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
 ///|
 fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -> Unit {
   self.views.push("control \{id} \{op} \{value.to_string()}")
+  // (a browser's history walked as a host walks it: back, forward, loaded again)
+  match self.browsers.get(id) {
+    Some(b) =>
+    if op == 5 && b.at > 0 {
+      b.at -= 1
+      b.error = ""
+    } else if op == 6 && b.at + 1 < b.hist.length() {
+      b.at += 1
+      b.error = ""
+    } else if op == 7 {
+      b.reloads += 1
+      b.error = ""
+    }
+    Option::None => ()
+  }
 }
 
 ///|
@@ -1618,6 +1679,11 @@ fn FakeHost::view_site_next(self : FakeHost, id : Int) -> String {
 /// "settings 1 …"), a page's scripts run as a host does: once its page is there (ready and not loading, or said
 /// something since it started), in the order sent.
 fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> Unit {
+  // (a browser's page runs nothing of the app's: refused, as its host refuses it)
+  if what == 1 && self.view_kinds.get(id) == Some(5) {
+    self.views.push("refused script \{id}")
+    return
+  }
   if what == 1 {
     self.scripts_sent.push("\{id} \{utf16::len(text)} \{script_hash(text)}")
     match self.scripts_waiting.get(id) {
@@ -1718,6 +1784,11 @@ fn FakeHost::view_site_end(self : FakeHost, id : Int, req : Int, error : String)
 /// A site's page: as the run recorded the host's saying it (Tester::view_said); not said: at its start, loaded,
 /// untitled.
 fn FakeHost::view_site_state(self : FakeHost, id : Int) -> String {
+  // (a browser's, as its history stands, unless the run recorded its host's saying it)
+  match (self.site_states.get(id), self.browsers.get(id)) {
+    (Option::None, Some(b)) => return b.state()
+    _ => ()
+  }
   let st = self.site_states.get(id).unwrap_or(
     "{\"path\":\"/\",\"back\":false,\"forward\":false,\"loading\":false,\"title\":\"\"}",
   )
@@ -1752,6 +1823,16 @@ fn FakeHost::view_still(self : FakeHost, id : Int) -> Bytes {
 
 ///|
 fn FakeHost::view_site_load(self : FakeHost, id : Int, path : String) -> Unit {
+  match self.browsers.get(id) {
+    Some(b) =>
+    if browser_url_allowed(path) {
+      b.go(path)
+    } else {
+      self.views.push("refused load \{id} \{path}")
+      return
+    }
+    Option::None => ()
+  }
   self.views.push("site load \{id} \{path}")
 }
 
