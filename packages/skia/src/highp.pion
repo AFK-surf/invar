@@ -158,6 +158,7 @@ struct HighP {
 }
 
 ///|
+// test shim: delegates to `highp_start_generic_xywh`
 fn highp_start_generic(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, src : Pixmap, dst : SubPixmap, scratch : HighPScratch) -> Unit {
   highp_start_generic_xywh(stages, rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, ctx, src, dst, scratch)
 }
@@ -421,6 +422,7 @@ fn highp_blit_gather_translate_xywh(src : Pixmap, dst : SubPixmap, rx : Int, ry 
 }
 
 ///|
+// test shim: delegates to `highp_try_gather_translate_xywh`
 fn highp_try_gather_translate(stages : Array[Stage], rect : ScreenIntRect, ctx : Context, src : Pixmap, dst : SubPixmap) -> Bool {
   highp_try_gather_translate_xywh(stages, rect.x, rect.y, rect.width, rect.height, ctx, src, dst)
 }
@@ -479,6 +481,7 @@ fn highp_try_gather_translate_xywh(stages : Array[Stage], rx : Int, ry : Int, rw
 }
 
 ///|
+// test shim: delegates to `highp_start_xywh`
 fn highp_start(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, src : Pixmap, dst : SubPixmap, scratch : PipelineScratch) -> Unit {
   highp_start_xywh(stages, rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, ctx, src, dst, scratch)
 }

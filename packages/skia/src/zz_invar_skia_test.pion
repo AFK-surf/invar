@@ -1450,3 +1450,54 @@ test "skia: interleaved 100-round HighP and LowP per-blitter scratch isolation (
   }
   debug_assert(mul_mismatches_a == 0 && mul_mismatches_b == 0, "0/100 mismatches across generic LowP Multiply isolation")
 }
+
+///|
+test "skia: reused HighPScratch and LowPScratch cached pipelines match fresh scratch across differing ctx/src/dst/rect/stages" {
+  let shared_h = HighPScratch::new()
+  let shared_l = LowPScratch::new()
+  let dims : Array[(Int, Int, Int, Int, Int, Int)] = [
+    (9, 5, 30, 14, 3, 2),
+    (1, 1, 11, 7, 0, 0),
+    (13, 4, 17, 9, 5, 1),
+    (9, 5, 30, 14, 1, 3),
+  ]
+  let mut k = 0
+  for d in dims {
+    let (sw, sh, dw, dh, rx, ry) = d
+    let src = unwrap_opt(Pixmap::new(sw, sh), "s")
+    fill_pattern_pixmap(src)
+    let df = unwrap_opt(Pixmap::new(dw, dh), "df")
+    let dr = unwrap_opt(Pixmap::new(dw, dh), "dr")
+    fill_pattern_pixmap(df)
+    fill_pattern_pixmap(dr)
+    let r = unwrap_opt(ScreenIntRect::from_xywh(rx, ry, dw - rx - 1, dh - ry), "r")
+    let ctx = Context::new()
+    ctx.transform = Transform::from_translate(-1.5f - fi(k), -0.25f * fi(k))
+    ctx.current_coverage = 0.3f + 0.1f * fi(k)
+    let h_stages = if k % 2 == 0 {
+      [Stage::SeedShader, Stage::StTransform, Stage::Gather, Stage::Scale1Float, Stage::SourceOverRgba]
+    } else {
+      [Stage::SeedShader, Stage::StTransform, Stage::Gather, Stage::Store]
+    }
+    highp_start_generic(h_stages, r, aa_mask_none, mask_none, ctx, src, df.as_subpixmap(), shared_h)
+    highp_start_generic(h_stages, r, aa_mask_none, mask_none, ctx, src, dr.as_subpixmap(), HighPScratch::new())
+    assert_bytes_eq(df.data, dr.data, "highp reuse " + k.to_string())
+
+    let lf = unwrap_opt(Pixmap::new(dw, dh), "lf")
+    let lr = unwrap_opt(Pixmap::new(dw, dh), "lr")
+    fill_pattern_pixmap(lf)
+    fill_pattern_pixmap(lr)
+    let lctx = Context::new()
+    lctx.uniform_rgba = (40 + k * 45, 90 + k * 25, 200 - k * 30, 140 + k * 20)
+    lctx.current_coverage = 0.25f + 0.2f * fi(k)
+    let l_stages = if k % 2 == 0 {
+      [Stage::UniformColor, Stage::Scale1Float, Stage::LoadDestination, Stage::StMultiply, Stage::Store]
+    } else {
+      [Stage::UniformColor, Stage::LoadDestination, Stage::Lerp1Float, Stage::Store]
+    }
+    lowp_start_generic(l_stages, r, aa_mask_none, mask_none, lctx, lf.as_subpixmap(), shared_l)
+    lowp_start_generic(l_stages, r, aa_mask_none, mask_none, lctx, lr.as_subpixmap(), LowPScratch::new())
+    assert_bytes_eq(lf.data, lr.data, "lowp reuse " + k.to_string())
+    k += 1
+  }
+}

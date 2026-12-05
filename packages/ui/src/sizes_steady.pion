@@ -75,10 +75,17 @@ struct SizesSteady {
 /// them (a frame laid out again in half a period the same frame, `scale_at` when that frame began, `scale_end` when it was
 /// last seen): what holds it grown or shrunk about a point since carries what is in it by as much more as it is further
 /// from that holder's edge (Ctx::sizes_faults' carried).
+///|
+// Sentinel for absent `tree_frame_ids` entries (`NodeId.at` is a non-negative `Tree.nodes` index).
+let no_frame_id : view::NodeId = view::NodeId::{ at: -1, gen: 0 }
+
 let sizes_visit_seq : signals::Ref[Int] = signals::ref_new(0)
 
 struct SizesSeen {
-  seen : FixedArray[Array[(Double, Double, Double)]]
+  seen_t0 : FixedArray[Double]
+  seen_t1 : FixedArray[Double]
+  seen_val : FixedArray[Double]
+  seen_len : FixedArray[Int]
   turned : FixedArray[Double]
   mut text : String
   mut at : Double
@@ -87,8 +94,10 @@ struct SizesSeen {
   mut ever : Int
   mut scale_at : Double
   mut scale_end : Double
-  mut scale_prev : (Double, Double)
-  mut scale_now : (Double, Double)
+  mut scale_prev_x : Double
+  mut scale_prev_y : Double
+  mut scale_now_x : Double
+  mut scale_now_y : Double
   mut reused : Int
   mut visit_seq : Int
 }
@@ -96,7 +105,10 @@ struct SizesSeen {
 ///|
 fn SizesSeen::new(text : String) -> SizesSeen {
   SizesSeen::{
-    seen: collections::fixed_array_makei(6, fn(_) { [] }),
+    seen_t0: FixedArray::make(30, 0.0),
+    seen_t1: FixedArray::make(30, 0.0),
+    seen_val: FixedArray::make(30, 0.0),
+    seen_len: FixedArray::make(6, 0),
     turned: FixedArray::make(6, -1.0e9),
     text: text,
     at: -1.0e9,
@@ -105,8 +117,10 @@ fn SizesSeen::new(text : String) -> SizesSeen {
     ever: 0,
     scale_at: -1.0e9,
     scale_end: -1.0e9,
-    scale_prev: (1.0, 1.0),
-    scale_now: (1.0, 1.0),
+    scale_prev_x: 1.0,
+    scale_prev_y: 1.0,
+    scale_now_x: 1.0,
+    scale_now_y: 1.0,
     reused: -1,
     visit_seq: 0,
   }
@@ -512,8 +526,10 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     // the window's terms; and how big it was drawn in the frame before over how big now, across and down)
     let sx_at = Array::make(k, 1.0)
     let sy_at = Array::make(k, 1.0)
-    let drawn_pos : Array[(Double, Double)] = Array::make(k, (0.0, 0.0))
-    let scale_ratio : Array[(Double, Double)] = Array::make(k, (1.0, 1.0))
+    let drawn_pos_x : Array[Double] = Array::make(k, 0.0)
+    let drawn_pos_y : Array[Double] = Array::make(k, 0.0)
+    let scale_ratio_x : Array[Double] = Array::make(k, 1.0)
+    let scale_ratio_y : Array[Double] = Array::make(k, 1.0)
     let yb = Array::make(k, 0.0)
     let al = Array::make(k, 1.0)
     let c_top = Array::make(k, -1.0e9)
@@ -580,8 +596,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         }
         Option::None => (1.0, 0.0, 1.0, 0.0, 1.0)
       }
-      let no_fid = view::NodeId::{ at: -1, gen: 0 }
-      let fid = tree_frame_ids.get_or_default(i, no_fid)
+      let fid = tree_frame_ids.get_or_default(i, no_frame_id)
       let has_fid = fid.at >= 0
       if has_fid {
         let ts = corner_scale_at.get(i).unwrap_or(1.0)
@@ -615,7 +630,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           Some(tr) => {
             let by = tr.scroll_off_by(fid)
             // (not the one node the column holds, laid out in it: what is in that is measured with the scroll taken out)
-            let moved = by >= 0 && tree_frame_ids.get_or_default(p, no_fid).at != by
+            let moved = by >= 0 && tree_frame_ids.get_or_default(p, no_frame_id).at != by
             if moved {
               let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by))
               puts_now.set(by, at)
@@ -739,10 +754,9 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       Some(tr) => {
         let marked = tr.answered_between(sizes_steady.judged, now)
         if marked.length() > 0 {
-          let no_fid = view::NodeId::{ at: -1, gen: 0 }
           let of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
           for i in 0..<k {
-            let id = tree_frame_ids.get_or_default(i, no_fid)
+            let id = tree_frame_ids.get_or_default(i, no_frame_id)
             if id.at >= 0 && !of.contains(id.at) {
               of.set(id.at, i)
             }
@@ -788,7 +802,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           let tid = Array::make(k, -1)
           for i in order {
             let p = self.nodes[i].parent
-            let id = tree_frame_ids.get_or_default(i, no_fid)
+            let id = tree_frame_ids.get_or_default(i, no_frame_id)
             tid[i] = if id.at >= 0 { id.at } else if p >= 0 && p < k { tid[p] } else { -1 }
           }
           for i in 0..<k {
@@ -811,70 +825,79 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     let check_measure = fn(i : Int, ns : SizesSeen, m_kind : Int, m_val : Double, in_row_i : Bool, shows : Bool, holds_now : Bool) -> Unit {
       let slot = measure_slot(m_kind, in_row_i)
       ns.touched = ns.touched | (1 << slot)
-      let seen = ns.seen[slot]
-      let slen = seen.length()
-      let gap = slen > 0 && now - seen[slen - 1].1 > 2.5 * period
+      let base = slot * 5
+      let slen = ns.seen_len[slot]
+      let gap = slen > 0 && now - ns.seen_t1[base + slen - 1] > 2.5 * period
       if gap || resized || !shows || holds_now || (hand_now && by_scroll[i]) || put_now[i] {
         if shows && holds_now {
           ns.ever = ns.ever | (1 << slot)
         }
-        seen.clear()
+        ns.seen_len[slot] = 0
         ns.first_unasked[slot] = false
         return
       }
       if shaken[i] && m_kind == MEASURE_LEFT {
-        seen.clear()
+        ns.seen_len[slot] = 0
         ns.turned[slot] = -1.0e9
         ns.first_unasked[slot] = false
         return
       }
       if stuck[i] && in_row_i && m_kind == MEASURE_TOP {
-        seen.clear()
+        ns.seen_len[slot] = 0
         ns.turned[slot] = -1.0e9
         ns.first_unasked[slot] = false
         return
       }
-      if slen > 0 && now - seen[slen - 1].0 < 0.5 * period {
+      let mut flen = slen
+      if slen > 0 && now - ns.seen_t0[base + slen - 1] < 0.5 * period {
         if slen == 2 && !frame_quiet.v {
           ns.first_unasked[slot] = false
         }
-        seen[slen - 1] = (seen[slen - 1].0, now, m_val)
+        ns.seen_t1[base + slen - 1] = now
+        ns.seen_val[base + slen - 1] = m_val
       } else {
         if slen == 1 && (ns.ever & (1 << slot)) == 0 {
-          ns.first_unasked[slot] = frame_quiet.v && (m_val - seen[0].2).abs() > 0.01
+          ns.first_unasked[slot] = frame_quiet.v && (m_val - ns.seen_val[base]).abs() > 0.01
           ns.ever = ns.ever | (1 << slot)
         }
         if slen == 5 {
-          seen[0] = seen[1]
-          seen[1] = seen[2]
-          seen[2] = seen[3]
-          seen[3] = seen[4]
-          seen[4] = (now, now, m_val)
-        } else {
-          seen.push((now, now, m_val))
-          while seen.length() > 5 {
-            collections::arr_remove(seen, 0) |> ignore
+          for j in 0..<4 {
+            ns.seen_t0[base + j] = ns.seen_t0[base + j + 1]
+            ns.seen_t1[base + j] = ns.seen_t1[base + j + 1]
+            ns.seen_val[base + j] = ns.seen_val[base + j + 1]
           }
+          ns.seen_t0[base + 4] = now
+          ns.seen_t1[base + 4] = now
+          ns.seen_val[base + 4] = m_val
+        } else {
+          ns.seen_t0[base + slen] = now
+          ns.seen_t1[base + slen] = now
+          ns.seen_val[base + slen] = m_val
+          flen = slen + 1
+          ns.seen_len[slot] = flen
         }
       }
-      let flen = seen.length()
       if flen >= 3 {
         let mut steady = true
         let mut si = if flen > 4 { flen - 4 } else { 0 }
         while si < flen {
-          if seen[si].2 != m_val {
+          if ns.seen_val[base + si] != m_val {
             steady = false
             break
           }
           si = si + 1
         }
         if !steady {
+          let seen_arr : Array[(Double, Double, Double)] = Array::with_capacity(flen)
+          for j in 0..<flen {
+            seen_arr.push((ns.seen_t0[base + j], ns.seen_t1[base + j], ns.seen_val[base + j]))
+          }
           let turned = ns.turned[slot]
-          let (fault, turn) = sizes_steady_fault(seen, period, turned=turned, set_out=set_out[i], unasked=ns.first_unasked[slot], px=px_val)
+          let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=set_out[i], unasked=ns.first_unasked[slot], px=px_val)
           ns.turned[slot] = turn
           match fault {
             Some(f) => {
-              let went = seen[flen - 1].2 - seen[flen - 2].2
+              let went = ns.seen_val[base + flen - 1] - ns.seen_val[base + flen - 2]
               let said = match m_kind {
                 0 => "its height "
                 2 => "its width "
@@ -896,41 +919,61 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       let words = n.kind == kind_text || n.kind == kind_rich || n.kind == kind_editor
       let p = n.parent
       let boxed = words && n.fw <= 0.0 && p >= 0 && p < k
-      let (ident, nx, nw, ny, nh) = if boxed {
+      let mut ident = n.ident
+      let mut nx = n.x
+      let mut nw_raw = n.fw
+      let mut ny = n.y
+      let mut nh = n.fh
+      if boxed {
         let pn = self.nodes[p]
-        (pn.ident, pn.x + xb[p] - xb[i], pn.fw, (ya[p] * pn.y + yb[p] - yb[i]) / ya[i], pn.fh * ya[p] / ya[i])
-      } else {
-        (n.ident, n.x, n.fw, n.y, n.fh)
+        ident = pn.ident
+        nx = pn.x + xb[p] - xb[i]
+        nw_raw = pn.fw
+        ny = (ya[p] * pn.y + yb[p] - yb[i]) / ya[i]
+        nh = pn.fh * ya[p] / ya[i]
       }
       if count.get(ident).unwrap_or(0) != 1 || !n.draws_own() {
         continue
       }
-      let no_fid = view::NodeId::{ at: -1, gen: 0 }
-      let fid = tree_frame_ids.get_or_default(i, no_fid)
+      let fid = tree_frame_ids.get_or_default(i, no_frame_id)
       let has_fid = fid.at >= 0
       let gy = ya[i] * ny + yb[i]
       let gh = ya[i] * nh
       // (and across: where its ground starts and how wide it is drawn, the same way)
-      let (top0, bot0, ground_left, ground_w) = match self.drawn_entry(i) {
-        Option::Some(__mbt_sp_140) if (match __mbt_sp_140.ground { Some((x, y, w, h, _)) => true, _ => false }) => match __mbt_sp_140.ground { Some((x, y, w, h, _)) => (y, y + h, x, w), _ => panic("unreachable") }
-        // (a node of the window's tree: its ground as drawn, off where it is laid out (Tree::ground_drawn_of: a
-        // ground grown on a list's one way, Node's flip_in, down and across))
-        _ =>
-        if has_fid {
-          match tree {
-            Some(tr) => {
-              let gd = tr.ground_drawn_of(fid)
-              (gy + ya[i] * gd.dy, gy + gh + ya[i] * (gd.dy + gd.dh), nx + xb[i] + gd.dx, nw + gd.dw)
-            }
-            Option::None => (gy, gy + gh, nx + xb[i], nw)
+      let mut top0 = gy
+      let mut bot0 = gy + gh
+      let mut ground_left = nx + xb[i]
+      let mut ground_w = nw_raw
+      let mut got_drawn_ground = false
+      match self.drawn_entry(i) {
+        Option::Some(de) =>
+        match de.ground {
+          Some((gx, gy0, gw, gh0, _)) => {
+            top0 = gy0
+            bot0 = gy0 + gh0
+            ground_left = gx
+            ground_w = gw
+            got_drawn_ground = true
           }
-        } else {
-          (gy, gy + gh, nx + xb[i], nw)
+          None => ()
+        }
+        Option::None => ()
+      }
+      if !got_drawn_ground && has_fid {
+        match tree {
+          Some(tr) => {
+            let gd = tr.ground_drawn_of(fid)
+            top0 = gy + ya[i] * gd.dy
+            bot0 = gy + gh + ya[i] * (gd.dy + gd.dh)
+            ground_left = nx + xb[i] + gd.dx
+            ground_w = nw_raw + gd.dw
+          }
+          Option::None => ()
         }
       }
       // (words are measured where they stand, their box's; a ground where it is drawn)
       let left0 = if words { nx + xb[i] } else { ground_left }
-      let nw = if words { nw } else { ground_w }
+      let nw = if words { nw_raw } else { ground_w }
       // (none of an old view the window's tree places nowhere now: laid out nowhere, its page off to a side)
       let placed = match n.island {
         Some(id) => arr_any(old_placed, fn(p) { p.0 == id })
@@ -952,7 +995,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       left0 < self.width
       // A list band draws its ground across the rows it follows. The list's scroll correction keeps those rows in place.
       let row_top = if !words && has_fid && p >= 0 && p < k && self.nodes[p].tree_rows {
-        let holder = tree_frame_ids.get_or_default(p, no_fid)
+        let holder = tree_frame_ids.get_or_default(p, no_frame_id)
         if holder.at >= 0 && (match tree { Some(tr) => tr.ground_follows_placed(fid, holder), Option::None => false }) {
           row_at[p]
         } else {
@@ -973,7 +1016,8 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         }
       }
       ns.visit_seq = cur_visit_seq
-      drawn_pos[i] = (left0, top0)
+      drawn_pos_x[i] = left0
+      drawn_pos_y[i] = top0
       // (its block taken for another key since it was last seen: another key's, seen anew from this frame, its first)
       if ns.reused != reused_ep[i] {
         if ns.reused >= 0 {
@@ -981,10 +1025,12 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           ns.ever = 0
           ns.scale_at = -1.0e9
           ns.scale_end = -1.0e9
-          ns.scale_prev = (sx_at[i], sy_at[i])
-          ns.scale_now = (sx_at[i], sy_at[i])
+          ns.scale_prev_x = sx_at[i]
+          ns.scale_prev_y = sy_at[i]
+          ns.scale_now_x = sx_at[i]
+          ns.scale_now_y = sy_at[i]
           for s in 0..<6 {
-            ns.seen[s].clear()
+            ns.seen_len[s] = 0
             ns.turned[s] = -1.0e9
             ns.first_unasked[s] = false
           }
@@ -995,36 +1041,45 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         ns.at = now
         ns.touched = 0
         // (how big it is drawn, its frames as its samples': once a frame)
-        let scale = (sx_at[i], sy_at[i])
+        let sx_i = sx_at[i]
+        let sy_i = sy_at[i]
         let scale_gap = ns.scale_end > -1.0e8 && now - ns.scale_end > 2.5 * period
         if scale_gap || resized || !shows || holds_now || (hand_now && by_scroll[i]) || put_now[i] {
           ns.scale_at = -1.0e9
           ns.scale_end = -1.0e9
-          ns.scale_prev = scale
-          ns.scale_now = scale
+          ns.scale_prev_x = sx_i
+          ns.scale_prev_y = sy_i
+          ns.scale_now_x = sx_i
+          ns.scale_now_y = sy_i
         } else if ns.scale_at < -1.0e8 {
           ns.scale_at = now
           ns.scale_end = now
-          ns.scale_prev = scale
-          ns.scale_now = scale
+          ns.scale_prev_x = sx_i
+          ns.scale_prev_y = sy_i
+          ns.scale_now_x = sx_i
+          ns.scale_now_y = sy_i
         } else if now - ns.scale_at < 0.5 * period {
           ns.scale_end = now
-          ns.scale_now = scale
+          ns.scale_now_x = sx_i
+          ns.scale_now_y = sy_i
         } else {
           ns.scale_at = now
           ns.scale_end = now
-          ns.scale_prev = ns.scale_now
-          ns.scale_now = scale
+          ns.scale_prev_x = ns.scale_now_x
+          ns.scale_prev_y = ns.scale_now_y
+          ns.scale_now_x = sx_i
+          ns.scale_now_y = sy_i
         }
       }
-      scale_ratio[i] = (if sx_at[i] > 0.0 { ns.scale_prev.0 / sx_at[i] } else { 1.0 }, if sy_at[i] > 0.0 { ns.scale_prev.1 / sy_at[i] } else { 1.0 })
+      scale_ratio_x[i] = if sx_at[i] > 0.0 { ns.scale_prev_x / sx_at[i] } else { 1.0 }
+      scale_ratio_y[i] = if sy_at[i] > 0.0 { ns.scale_prev_y / sy_at[i] } else { 1.0 }
       // (words saying another thing: new words where they stand across)
       if words && !physical_equal(ns.text, n.text) && ns.text != n.text {
         ns.text = n.text
-        ns.seen[4].clear()
+        ns.seen_len[4] = 0
         ns.turned[4] = -1.0e9
         ns.first_unasked[4] = false
-        ns.seen[5].clear()
+        ns.seen_len[5] = 0
         ns.turned[5] = -1.0e9
         ns.first_unasked[5] = false
       }
@@ -1056,13 +1111,13 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         continue
       }
       let across = measure_across(f.2)
-      let cpos = if across { drawn_pos[f.0].0 } else { drawn_pos[f.0].1 }
+      let cpos = if across { drawn_pos_x[f.0] } else { drawn_pos_y[f.0] }
       let mut p = self.nodes[f.0].parent
       while p >= 0 {
         match placed.get((p, across)) {
           Some(w) => {
-            let ppos = if across { drawn_pos[p].0 } else { drawn_pos[p].1 }
-            let ratio = if across { scale_ratio[p].0 } else { scale_ratio[p].1 }
+            let ppos = if across { drawn_pos_x[p] } else { drawn_pos_y[p] }
+            let ratio = if across { scale_ratio_x[p] } else { scale_ratio_y[p] }
             let expected = w + (cpos - ppos) * (1.0 - ratio)
             if (expected - f.3).abs() < 0.01 {
               carried.insert(k)
@@ -1101,7 +1156,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       // (a measure not taken this frame is let go, as one never seen)
       for s in 0..<6 {
         if (ns.touched & (1 << s)) == 0 {
-          ns.seen[s].clear()
+          ns.seen_len[s] = 0
           ns.turned[s] = -1.0e9
           ns.first_unasked[s] = false
         }
