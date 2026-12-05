@@ -278,6 +278,7 @@ struct NodeInput {
   mut focus_tab : Bool
   mut tab_by_stop : Bool
   mut focused_cell : Option[signals::Signal[Bool]]
+  mut focus_within_cell : Option[signals::Signal[Bool]]
   mut row_cell : Option[signals::Signal[Bool]]
   mut grow_said : Bool
   mut size_cell : Option[signals::Signal[Option[(Double, Double)]]]
@@ -383,6 +384,7 @@ fn NodeInput::new() -> NodeInput {
     focus_tab: true,
     tab_by_stop: false,
     focused_cell: Option::None,
+    focus_within_cell: Option::None,
     row_cell: Option::None,
     grow_said: false,
     size_cell: Option::None,
@@ -705,6 +707,7 @@ fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   self.focus_tab == true &&
   self.tab_by_stop == false &&
   self.focused_cell is Option::None &&
+  self.focus_within_cell is Option::None &&
   self.row_cell is Option::None &&
   self.grow_said == false &&
   self.size_cell is Option::None &&

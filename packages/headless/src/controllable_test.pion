@@ -1,0 +1,58 @@
+// Unit tests for headless::controllable[T].
+
+import "mbt_compat"
+import "signals"
+
+fn ctrl_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+test "headless: controllable uncontrolled mode updates reactively and respects same" {
+  let seen : Array[Int] = []
+  let (get, set) = controllable(
+    None,
+    1,
+    on_change=fn(v : Int) { seen.push(v) },
+  )
+  let evals = mbt_compat::ref_new(0)
+  let doubled = signals::computed(fn(_prev : Option[Int]) -> Int {
+    evals.v = evals.v + 1
+    get() * 2
+  })
+  ctrl_assert(doubled.get() == 2, "initial uncontrolled value must be default")
+  let e0 = evals.v
+
+  // Same value write is suppressed (no on_change, no recompute).
+  set(1)
+  ctrl_assert(seen.length() == 0 && doubled.get() == 2 && evals.v == e0, "writing equal value must be a no-op")
+
+  // Distinct value updates signal and notifies on_change.
+  set(4)
+  ctrl_assert(doubled.get() == 8 && seen.length() == 1 && seen[0] == 4, "uncontrolled write must update signal and call on_change")
+  doubled.dispose()
+}
+
+test "headless: controllable controlled mode delegates to external getter and does not mutate locally" {
+  let ext = signals::signal("alpha")
+  let reqs : Array[String] = []
+  let (get, set) = controllable(
+    Some(fn() { ext.get() }),
+    "ignored",
+    on_change=fn(v : String) { reqs.push(v) },
+  )
+  ctrl_assert(get() == "alpha", "controlled getter must read external source")
+
+  // Equal write suppressed via untracked comparison.
+  set("alpha")
+  ctrl_assert(reqs.length() == 0, "controlled equal write must not emit on_change")
+
+  // Distinct write emits on_change without mutating value until parent updates ext.
+  set("beta")
+  ctrl_assert(reqs.length() == 1 && reqs[0] == "beta", "controlled write must call on_change")
+  ctrl_assert(get() == "alpha", "controlled value must remain unchanged until external source updates")
+
+  ext.set("beta")
+  ctrl_assert(get() == "beta", "controlled getter must reflect external update")
+}

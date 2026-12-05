@@ -1,0 +1,101 @@
+// Style-agnostic component-authoring primitives shared across Invar component libraries:
+// - `TaskEpoch` / `PendingTask`: settle-once, epoch-guarded async task handles that auto-cancel on control reset or unmount.
+// - `after` / `after_active`: tree-clock relative timers (`v.cause_at() + ms`) preventing accidental zero-origin scheduling.
+
+import "signals"
+import "view"
+
+/// Handle passed to an async action callback: call `resolve()` or `reject()` once.
+/// Subsequent calls, or calls after the owning `TaskEpoch` has moved on / unmounted, are ignored.
+pub struct PendingTask {
+  priv settle_fn : (Bool) -> Unit
+  priv settled_flag : signals::Ref[Bool]
+}
+
+/// Settle the task as succeeded. No-op if already settled or invalidated.
+pub fn PendingTask::resolve(self : PendingTask) -> Unit {
+  (self.settle_fn)(true)
+}
+
+/// Settle the task as failed. No-op if already settled or invalidated.
+pub fn PendingTask::reject(self : PendingTask) -> Unit {
+  (self.settle_fn)(false)
+}
+
+/// Whether this handle has already been settled via `resolve()` or `reject()`.
+pub fn PendingTask::settled(self : PendingTask) -> Bool {
+  self.settled_flag.v
+}
+
+/// Monotonic epoch counter guarding in-flight async `PendingTask`s against stale callbacks after
+/// a control resets, starts a newer operation, or unmounts.
+pub struct TaskEpoch {
+  priv rev : signals::Ref[Int]
+}
+
+/// Create a fresh epoch at revision 0.
+pub fn TaskEpoch::new() -> TaskEpoch {
+  TaskEpoch::{ rev: ref_new(0) }
+}
+
+/// Current epoch revision.
+pub fn TaskEpoch::epoch(self : TaskEpoch) -> Int {
+  self.rev.v
+}
+
+/// Advance the epoch, invalidating all previously issued `PendingTask`s.
+pub fn TaskEpoch::invalidate(self : TaskEpoch) -> Unit {
+  self.rev.v = self.rev.v + 1
+}
+
+/// Automatically invalidate this epoch when `v` unmounts (or its tree disposes).
+pub fn TaskEpoch::bind(self : TaskEpoch, v : view::View) -> Unit {
+  let _ = v.owns(fn() -> Unit { self.invalidate() })
+}
+
+/// Start a new guarded task, invalidating any previous in-flight task on this epoch.
+/// `done(true)` fires at most once on `resolve()`, `done(false)` on `reject()`, and neither fires
+/// if `invalidate()`, another `begin()`, or `bind(v)` unmount occurs first.
+pub fn TaskEpoch::begin(self : TaskEpoch, done : (Bool) -> Unit) -> PendingTask {
+  self.rev.v = self.rev.v + 1
+  let at = self.rev.v
+  let used = ref_new(false)
+  PendingTask::{
+    settled_flag: used,
+    settle_fn: fn(ok : Bool) -> Unit {
+      if !used.v && self.rev.v == at {
+        used.v = true
+        done(ok)
+      }
+    },
+  }
+}
+
+/// Schedule `f` to run `ms` milliseconds after `v`'s current tree cause moment (`v.cause_at() + max(ms, 0)`).
+/// Returns a cancel closure; automatically cancelled if `v` unmounts before firing.
+/// Always uses the tree's host-aligned clock rather than a zero-based offset.
+pub fn after(
+  v : view::View,
+  ms : Double,
+  f : () -> Unit,
+  later~ : Bool = false,
+  loc~ : String = "",
+) -> () -> Unit {
+  let delay = if ms > 0.0 { ms } else { 0.0 }
+  v.at_moment(v.cause_at() + delay, f, later=later, loc=loc)
+}
+
+/// Park- and cover-aware relative timer over `View::at_moment_active`: pauses while `v` is parked
+/// (and while covered in a navigation stack when `while_covered=true`), resuming at `max(when, now)`
+/// without burst catch-up ticks. Automatically cancelled on unmount.
+pub fn after_active(
+  v : view::View,
+  ms : Double,
+  f : () -> Unit,
+  later~ : Bool = false,
+  while_covered~ : Bool = true,
+  loc~ : String = "",
+) -> () -> Unit {
+  let delay = if ms > 0.0 { ms } else { 0.0 }
+  v.at_moment_active(v.cause_at() + delay, f, later=later, while_covered=while_covered, loc=loc)
+}

@@ -1,0 +1,232 @@
+// Unit tests for TaskEpoch/PendingTask, ui::after/after_active, and GpuPass/GpuCanvas.
+
+import "hostapi"
+import "signals"
+import "view"
+
+fn ck_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+fn ck_some[T](opt : Option[T], msg : String) -> T {
+  match opt {
+    Some(v) => v
+    None => panic(msg)
+  }
+}
+
+test "ui: TaskEpoch and PendingTask settle once and auto-invalidate on supersede or unmount" {
+  let outcomes : Array[Bool] = []
+  let ep = TaskEpoch::new()
+  let t1 = ep.begin(fn(ok) { outcomes.push(ok) })
+  ck_assert(!t1.settled(), "fresh PendingTask must not be settled")
+  t1.resolve()
+  t1.reject()
+  t1.resolve()
+  ck_assert(t1.settled() && outcomes.length() == 1 && outcomes[0], "PendingTask must settle at most once")
+
+  // Starting a newer task invalidates the previous in-flight task.
+  let t2 = ep.begin(fn(ok) { outcomes.push(ok) })
+  let t3 = ep.begin(fn(ok) { outcomes.push(ok) })
+  t2.resolve()
+  ck_assert(!t2.settled() && outcomes.length() == 1, "superseded task must be ignored")
+  t3.reject()
+  ck_assert(t3.settled() && outcomes.length() == 2 && !outcomes[1], "active task reject must fire once")
+
+  // Binding epoch to a View auto-invalidates on unmount.
+  let show = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { show.get() }, fn(v : view::View) -> Unit {
+        ep.bind(v)
+      })
+    },
+    w=200.0,
+    h=120.0,
+  )
+  t.draw()
+  let t4 = ep.begin(fn(ok) { outcomes.push(ok) })
+  show.set(false)
+  t.draw()
+  t4.resolve()
+  ck_assert(!t4.settled() && outcomes.length() == 2, "unmounting bound View must invalidate pending tasks")
+  t.dispose()
+}
+
+test "ui: after schedules relative to host tree clock and cancels on manual cancel or unmount" {
+  let fired = ref_new(0)
+  let cancelled_fired = ref_new(0)
+  let unmounted_fired = ref_new(0)
+  let show_child = signals::signal(true)
+  let host_v_ref : signals::Ref[Option[view::View]] = ref_new(None)
+  let child_v_ref : signals::Ref[Option[view::View]] = ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      host_v_ref.v = Some(root)
+      root.show(fn() { show_child.get() }, fn(c : view::View) -> Unit {
+        child_v_ref.v = Some(c)
+      })
+    },
+    w=200.0,
+    h=120.0,
+  )
+  // Advance clock first so cause_at() is non-zero (verifies relative scheduling, not 0-origin).
+  t.run_for(500.0)
+  let host_v = ck_some(host_v_ref.v, "host_v missing")
+  let child_v = ck_some(child_v_ref.v, "child_v missing")
+  let _ = after(host_v, 100.0, fn() { fired.v = fired.v + 1 })
+  let cancel = after(host_v, 100.0, fn() { cancelled_fired.v = cancelled_fired.v + 1 })
+  let _ = after_active(child_v, 100.0, fn() { unmounted_fired.v = unmounted_fired.v + 1 })
+
+  t.run_for(50.0)
+  ck_assert(fired.v == 0, "after(100ms) must not fire at +50ms")
+  cancel()
+  show_child.set(false)
+  t.run_for(100.0)
+  ck_assert(fired.v == 1, "after(100ms) must fire once by +150ms")
+  ck_assert(cancelled_fired.v == 0, "cancelled after() must not fire")
+  ck_assert(unmounted_fired.v == 0, "unmounted after_active() must not fire")
+  t.dispose()
+}
+
+test "ui: GpuPass and GpuCanvas compile lazily, cap DPI, reuse target, fallback cleanly, and drop on unmount" {
+  // 1. Without GPU shader hooks installed, GpuPass/GpuCanvas degrade gracefully without leaking.
+  hostapi::save_shader_hooks()
+  hostapi::reset_shader_hooks()
+  let show_fallback = signals::signal(true)
+  let fb_ok = ref_new(false)
+  let t_fb = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { show_fallback.get() }, fn(v : view::View) -> Unit {
+        let pass = GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+        let canvas = GpuCanvas::new(v, cap=2.0)
+        let _ = canvas.show_in(v)
+        fb_ok.v = !canvas.draw(pass, 80.0, 40.0) && !pass.ready() && !canvas.drawn()
+      })
+    },
+    w=200.0,
+    h=120.0,
+  )
+  t_fb.draw()
+  ck_assert(fb_ok.v, "GpuPass/GpuCanvas must degrade cleanly to false when GPU shader hooks are absent")
+  t_fb.dispose()
+
+  // 2. With mock GPU shader hooks, verify lazy compile, DPI cap, resize reuse, and 0-leak cleanup on unmount.
+  let compiles = ref_new(0)
+  let runs = ref_new(0)
+  let destroys_s = ref_new(0)
+  let destroys_l = ref_new(0)
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_destroy = fn(_lid : Int) -> Unit { destroys_l.v = destroys_l.v + 1 }
+  let s_before = shader_live_count()
+  let t_before = shader_target_live_count()
+  let show = signals::signal(true)
+  let pass_ref : signals::Ref[Option[GpuPass]] = ref_new(None)
+  let canvas_ref : signals::Ref[Option[GpuCanvas]] = ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { show.get() }, fn(v : view::View) -> Unit {
+        let pass = GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")
+        let canvas = GpuCanvas::new(v, cap=2.0)
+        let _ = canvas.show_in(v)
+        pass_ref.v = Some(pass)
+        canvas_ref.v = Some(canvas)
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=3.0,
+  )
+  hostapi::set_host_ext(ext)
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _msl : String, _glsl : String, _hlsl : String) -> Bool {
+      compiles.v = compiles.v + 1
+      true
+    },
+    fn(_sid : Int) -> Unit { destroys_s.v = destroys_s.v + 1 },
+    fn(_sid : Int, _lid : Int, _w : Int, _h : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool {
+      runs.v = runs.v + 1
+      true
+    },
+  )
+  t.draw()
+  let pass = ck_some(pass_ref.v, "pass missing")
+  let canvas = ck_some(canvas_ref.v, "canvas missing")
+  ck_assert(!pass.ready() && !canvas.drawn() && compiles.v == 0, "GpuPass/GpuCanvas must stay lazy before first draw")
+  let (pw, ph) = canvas.pixels(50.0, 30.0)
+  ck_assert(pw == 100 && ph == 60, "cap=2.0 on scale=3.0 must clamp 50x30 to 100x60, got \{pw}x\{ph}")
+
+  ck_assert(canvas.draw(pass, 50.0, 30.0, uniforms=[1.0]), "first draw must succeed")
+  ck_assert(pass.ready() && canvas.drawn() && compiles.v == 1 && runs.v == 1, "first draw compiles once and runs once")
+  let lid1 = ck_some(canvas.target(), "target missing after draw").layer_id()
+
+  ck_assert(canvas.draw(pass, 80.0, 40.0, uniforms=[2.0]), "second resized draw must succeed")
+  ck_assert(compiles.v == 1 && runs.v == 2, "second draw must reuse compiled shader")
+  let t2 = ck_some(canvas.target(), "target missing after resize")
+  ck_assert(t2.layer_id() == lid1 && t2.width() == 160 && t2.height() == 80, "resize must reuse target id and update pixel dimensions")
+
+  // Unmount destroys both shader and target cleanly; subsequent draw on dead owner must be a safe no-op.
+  show.set(false)
+  t.draw()
+  ck_assert(!pass.ready() && !canvas.drawn(), "unmount must tear down pass and canvas")
+  ck_assert(!canvas.draw(pass, 50.0, 30.0), "draw after owner unmount must return false without leaking")
+  ck_assert(shader_live_count() == s_before && shader_target_live_count() == t_before, "zero leaked shaders or targets after unmount")
+  ck_assert(destroys_s.v == 1 && destroys_l.v == 1, "unmount must invoke native destroy hooks once each")
+
+  t.dispose()
+  hostapi::restore_shader_hooks()
+}
+
+test "ui: GpuCanvas::fit returns None without leaking on headless host and shared GpuPass survives sibling unmount" {
+  hostapi::save_shader_hooks()
+  // 1. Direct fit() when hostapi::layer_supported() == false returns None and allocates 0 targets.
+  let root_ref : signals::Ref[Option[view::View]] = ref_new(None)
+  let t_no = Tester::tree(fn(v : view::View) { root_ref.v = Some(v) }, w=80.0, h=80.0)
+  t_no.draw()
+  hostapi::set_host_ext(hostapi::HostExt::noop())
+  hostapi::reset_shader_hooks()
+  let count_before = shader_target_live_count()
+  let c_no = GpuCanvas::new(ck_some(root_ref.v, "root missing"))
+  let got = c_no.fit(40.0, 40.0)
+  ck_assert(got is Option::None && shader_target_live_count() == count_before, "fit() without layer support must return None and allocate 0 targets")
+  t_no.dispose()
+
+  // 2. Shared GpuPass across sibling canvases A and B: unmounting A lets surviving B recompile cleanly.
+  let visible = signals::signal(true)
+  let va : signals::Ref[Option[view::View]] = ref_new(None)
+  let vb : signals::Ref[Option[view::View]] = ref_new(None)
+  let t_sh = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { visible.get() }, fn(a : view::View) { va.v = Some(a) })
+      let _ = root.box(fn(b : view::View) { vb.v = Some(b) })
+    },
+    w=80.0,
+    h=80.0,
+  )
+  t_sh.draw()
+  let compiles = ref_new(0)
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_host_ext(ext)
+  hostapi::set_shader_hooks(
+    fn(_id, _m, _g, _h) -> Bool {
+      compiles.v = compiles.v + 1
+      true
+    },
+    fn(_id) -> Unit { () },
+    fn(_sid, _lid, _w, _h, _u, _nu, _tids, _nt, _flags) -> Bool { true },
+  )
+  let pass = GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")
+  let ca = GpuCanvas::new(ck_some(va.v, "owner A"))
+  let cb = GpuCanvas::new(ck_some(vb.v, "owner B"))
+  ck_assert(ca.draw(pass, 40.0, 40.0) && cb.draw(pass, 40.0, 40.0) && compiles.v == 1, "shared pass must compile once for A and B")
+  visible.set(false)
+  t_sh.draw()
+  ck_assert(!pass.ready(), "unmounting A tears down A-bound shader")
+  ck_assert(cb.draw(pass, 40.0, 40.0) && pass.ready() && compiles.v == 2, "surviving B must recompile shared GpuPass cleanly")
+  t_sh.dispose()
+  hostapi::restore_shader_hooks()
+}
