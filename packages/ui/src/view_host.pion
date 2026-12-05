@@ -288,7 +288,9 @@ fn UnplacedGlyphs::push(
   key : Int,
   z : Double,
 ) -> Unit {
-  debug_assert(!physical_equal(self, empty_unplaced_glyphs), "must not mutate shared empty_unplaced_glyphs sentinel")
+  if physical_equal(self, empty_unplaced_glyphs) {
+    panic("must not mutate shared empty_unplaced_glyphs sentinel")
+  }
   let m = self.meta
   m.push(at)
   m.push(key)
