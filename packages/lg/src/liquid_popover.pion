@@ -535,9 +535,13 @@ fn popover_attach_pill_trigger_morph(
     }
   }
   let morph_memo = PillMorphMemo::new()
+  // Captures the exact interrupted closing rect (t_start, mx, my, cur_w, cur_h, radius) on mid-close reopen
+  // so multi-button pill groups transition continuously from the visible closing teardrop instead of snapping
+  // to the opening curve's per-button origin.
+  let reopen_blend : signals::Ref[Option[(Double, Double, Double, Double, Double, Double)]] = ui::ref_new(None)
   let eval_frame = fn(px_win : Double, py_win : Double, mw : Double, mh : Double, closing : Bool, t : Double) -> LiquidMorphFrame {
     let g = live_pill_geom()
-    morph_memo.eval(
+    let f = morph_memo.eval(
       g.pill_x,
       g.morph_pill_y,
       g.pill_w,
@@ -552,6 +556,35 @@ fn popover_attach_pill_trigger_morph(
       closing,
       t,
     )
+    if !closing {
+      match reopen_blend.v {
+        Some((t0, bx, by, bw, bh, br)) => {
+          let open_end_s = lm_open_duration_ms / 1000.0
+          let dur = dmin(0.14, dmax(0.05, open_end_s - t0))
+          let dt = dmax(0.0, t - t0)
+          if dt < dur {
+            let u = lm_smoothstep(0.0, dur, dt)
+            return LiquidMorphFrame::{
+              mx: lm_lerp(bx, f.mx, u),
+              my: lm_lerp(by, f.my, u),
+              cur_w: lm_lerp(bw, f.cur_w, u),
+              cur_h: lm_lerp(bh, f.cur_h, u),
+              radius: lm_lerp(br, f.radius, u),
+              raw_value: f.raw_value,
+              push_dy: f.push_dy,
+              platter_active: true,
+              content_opacity: f.content_opacity,
+              content_blur: f.content_blur,
+              final_dy: f.final_dy,
+              open_anchor_scale: f.open_anchor_scale,
+              blob_a_emerge: f.blob_a_emerge,
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    f
   }
   let eval_trig = fn() -> (Double, Bool, LiquidMorphFrame) {
     let t = t_way.shown(trig_pill)
@@ -798,6 +831,7 @@ fn popover_attach_pill_trigger_morph(
     if trig.morph_owner != my_owner || superseded.untracked() {
       return
     }
+    reopen_blend.v = None
     is_closing.set(true)
     if trig.pill.alive() {
       let (sp, _) = trig.fx.untracked()
@@ -853,6 +887,21 @@ fn popover_attach_pill_trigger_morph(
       let was_closing = is_closing.untracked()
       let had_leave = layer_leave_end.v > 0.0
       let t_cur = t_way.value_at(cause)
+      let interrupted_rect : Option[(Double, Double, Double, Double, Double)] = if was_closing {
+        let (px_w, py_w, sw, sh) = shell_bounds()
+        if sw > 0.0 && sh > 0.0 {
+          let f0 = eval_frame(px_w, py_w, sw, sh, true, t_cur)
+          if f0.platter_active {
+            Some((f0.mx, f0.my, f0.cur_w, f0.cur_h, f0.radius))
+          } else {
+            None
+          }
+        } else {
+          None
+        }
+      } else {
+        None
+      }
       match cancel_close_delay.v {
         Some(c) => {
           cancel_close_delay.v = None
@@ -898,6 +947,10 @@ fn popover_attach_pill_trigger_morph(
         clamp(t_cur, 0.0, open_end_s)
       } else {
         0.0
+      }
+      reopen_blend.v = match interrupted_rect {
+        Some((bx, by, bw, bh, br)) => Some((t_start, bx, by, bw, bh, br))
+        None => None
       }
       if t_start >= open_end_s - 0.001 {
         t_way.put(open_end_s)

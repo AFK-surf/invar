@@ -1819,4 +1819,142 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
   let reflow_x = sim_right(44.0)
   let fresh_x = sim_right(144.0)
   check((reflow_x - fresh_x).abs() <= 0.5, "RightStart reflowed x=\{reflow_x} must match fresh mount x=\{fresh_x}")
+
+  // 4. All four auto-flips (Above->Bottom, Below->Top, Left->Right, Right->Left) must use actual placed side
+  //    (Tree::went_over) so glass shell width expands smoothly with zero end-of-morph jump.
+  let check_flip = fn(placement : headless::Placement, is_horizontal : Bool, toward_end : Bool) -> Unit {
+    let opened = signals::signal(false)
+    let content : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = host.box(fn(slot : view::View) -> Unit {
+        let _ = slot.padding(
+          view::Live::Is(
+            if toward_end {
+              if is_horizontal { (610.0, 0.0, 0.0, 0.0) } else { (0.0, 430.0, 0.0, 0.0) }
+            } else {
+              (0.0, 0.0, 0.0, 0.0)
+            },
+          ),
+        )
+        let _ = liquid_popover_button_node(
+          slot,
+          host,
+          fn() { opened.get() },
+          fn(v : Bool) -> Unit { opened.set(v) },
+          fn() { "Go" },
+          fn(c : view::View) -> Unit {
+            content.v = Some(c)
+            let _ = c.box(fn(b : view::View) -> Unit {
+              let _ = b.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Options"))
+            })
+          },
+          width=260.0,
+          placement=placement,
+          content_label=fn() { "FlipMeasured" },
+        )
+      })
+    })
+    t.run_for(320.0)
+    opened.set(true)
+    t.run_for(160.0)
+    let panel = require_drawn(t, "FlipMeasured", view::Role::Dialog)
+    let c = match content.v { Some(v) => v; None => { check(false, "no content"); t.dispose(); return } }
+    let inner = match c.parent() { Some(v) => v; None => { check(false, "no inner"); t.dispose(); return } }
+    let tree = match ui::view_tree() { Some(v) => v; None => { check(false, "no tree"); t.dispose(); return } }
+    let shell = inner.kids()[3]
+    let expected_side = if is_horizontal {
+      if toward_end { view::Side::Left } else { view::Side::Right }
+    } else if toward_end {
+      view::Side::Top
+    } else {
+      view::Side::Bottom
+    }
+    check(tree.went_over(panel.id) == Some(expected_side), "flip fixture must place on opposite side")
+    let mut prev = -1.0
+    let mut step = 0
+    while step < 80 {
+      t.frame(ms=16.0)
+      let ds = match tree.drawn_of(shell.id()) { Some(v) => v; None => { check(false, "shell not drawn"); t.dispose(); return } }
+      let sh = tree.ground_drawn_of(shell.id())
+      let w = ds.w + sh.dw
+      if prev > 0.0 {
+        check((w - prev).abs() <= 60.0, "auto-flip shell width jump \{prev} -> \{w} at step \{step}")
+      }
+      prev = w
+      step += 1
+    }
+    check((prev - 260.0).abs() <= 2.0, "auto-flip settled shell width=\{prev}")
+    t.dispose()
+  }
+  check_flip(headless::Placement::AboveStart, false, false)
+  check_flip(headless::Placement::BelowStart, false, true)
+  check_flip(headless::Placement::LeftStart, true, false)
+  check_flip(headless::Placement::RightStart, true, true)
+
+  // 5. Horizontal multi-button pill group mid-close reopen must remain continuous in both center and size (0ms & +1ms).
+  let check_row_reopen = fn(dt_ms : Double) -> Unit {
+    let opened = signals::signal(false)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(
+        host,
+        fn(pg : view::View) -> Unit {
+          let _ = pg.box(fn(sib : view::View) -> Unit {
+            let _ = sib.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
+          })
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(b : Bool) -> Unit { opened.set(b) },
+            fn() { "RowBtn" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+              bind_pill_press(tr)
+            },
+            fn() { "RowReopen" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+              })
+            },
+            placement=headless::Placement::BelowEnd,
+            width=150.0,
+          )
+        },
+        direction=PillDirection::Horizontal,
+      )
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(480.0)
+    opened.set(false)
+    t.run_for(224.0)
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree"); t.dispose(); return } }
+    let d0 = require_drawn(t, "RowReopen", view::Role::Dialog)
+    let s0 = tree.ground_drawn_of(d0.id)
+    let w0 = d0.w + s0.dw
+    let h0 = d0.h + s0.dh
+    let cx0 = d0.x + s0.dx + w0 * 0.5
+    let cy0 = d0.y + s0.dy + h0 * 0.5
+    opened.set(true)
+    t.frame(ms=dt_ms)
+    let d1 = require_drawn(t, "RowReopen", view::Role::Dialog)
+    let s1 = tree.ground_drawn_of(d1.id)
+    let w1 = d1.w + s1.dw
+    let h1 = d1.h + s1.dh
+    let cx1 = d1.x + s1.dx + w1 * 0.5
+    let cy1 = d1.y + s1.dy + h1 * 0.5
+    check(
+      d1.alpha >= 0.9 && (cx1 - cx0).abs() <= 12.0 && (cy1 - cy0).abs() <= 12.0 &&
+        (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
+      "horizontal reopen dt=\{dt_ms}ms jumped: center=(\{cx0},\{cy0})->(\{cx1},\{cy1}), size=\{w0}x\{h0}->\{w1}x\{h1}, alpha=\{d1.alpha}",
+    )
+    t.run_for(700.0)
+    let ds = require_drawn(t, "RowReopen", view::Role::Dialog)
+    let ss = tree.ground_drawn_of(ds.id)
+    check(ds.alpha > 0.99 && ss.dw.abs() <= 0.1 && ss.dh.abs() <= 0.1, "horizontal reopened panel must settle cleanly")
+    t.dispose()
+  }
+  check_row_reopen(0.0)
+  check_row_reopen(1.0)
 }

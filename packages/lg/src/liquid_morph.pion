@@ -408,6 +408,20 @@ fn ovl_attach_liquid_morph(
     }
     let last_trig_win : signals::Ref[Option[(Double, Double, Double, Double)]] = ui::ref_new(None)
     let last_inner_win : signals::Ref[Option[(Double, Double)]] = ui::ref_new(None)
+    let last_actual_side : signals::Ref[view::Side] = ui::ref_new(side)
+    let actual_side = fn() -> view::Side {
+      match ui::view_tree() {
+        Some(tree) =>
+        match tree.went_over(layer.id()) {
+          Some(s) => {
+            last_actual_side.v = s
+            s
+          }
+          None => last_actual_side.v
+        }
+        None => last_actual_side.v
+      }
+    }
     let live_trigger_rect = fn(node : view::View, w : Double, h : Double) -> (Double, Double, Double, Double, Double) {
       let _ = p_way.shown(node)
       let (aw, ah) = live_anchor_size()
@@ -425,7 +439,7 @@ fn ovl_attach_liquid_morph(
       }
       match (last_trig_win.v, last_inner_win.v) {
         (Some((txw, tyw, tw, th)), Some((ixw, iyw))) => (txw - ixw, tyw - iyw, tw, th, th * 0.5)
-        _ => ovl_morph_trigger_rect(w, h, side, along, (aw, ah))
+        _ => ovl_morph_trigger_rect(w, h, actual_side(), along, (aw, ah))
       }
     }
     if has_face {
@@ -467,7 +481,7 @@ fn ovl_attach_liquid_morph(
         let (shape, _) = ovl_morph_shell_geom(
           rw,
           rh,
-          side,
+          actual_side(),
           along,
           live_trigger_rect(shadow_box, rw, rh),
           panel_radius,
@@ -485,7 +499,7 @@ fn ovl_attach_liquid_morph(
         } else {
           let p = p_way.shown(trigger_ghost)
           let ga = ovl_smoothstep(ovl_morph_handoff_p, 0.18, p)
-          let gap = ovl_morph_gap(side, live_anchor_size(), p)
+          let gap = ovl_morph_gap(actual_side(), live_anchor_size(), p)
           let m = ovl_morph_bridge_merge_for_gap(p, gap)
           if m > 0.01 {
             ga
@@ -509,7 +523,7 @@ fn ovl_attach_liquid_morph(
         let p = p_way.shown(trigger_ghost)
         let a = ghost_alpha()
         if a > 0.01 {
-          let gap = ovl_morph_gap(side, live_anchor_size(), p)
+          let gap = ovl_morph_gap(actual_side(), live_anchor_size(), p)
           let m = ovl_morph_bridge_merge_for_gap(p, gap)
           Some(ovl_morph_bridge_glass(merge=m, layer=morph_layer, break_gap=ovl_morph_break_gap))
         } else {
@@ -537,7 +551,7 @@ fn ovl_attach_liquid_morph(
         }
         let ga = if has_face { 1.0 } else { ovl_smoothstep(ovl_morph_handoff_p, 0.18, p) }
         if ga > 0.01 {
-          let gap = ovl_morph_gap(side, live_anchor_size(), p)
+          let gap = ovl_morph_gap(actual_side(), live_anchor_size(), p)
           let m = ovl_morph_bridge_merge_for_gap(p, gap)
           let mat_t = material_way.shown(shell)
           Some(ovl_morph_shell_glass(mat_t, gap, merge=m, layer=morph_layer, break_gap=ovl_morph_break_gap))
@@ -551,7 +565,7 @@ fn ovl_attach_liquid_morph(
         let (shape, _) = ovl_morph_shell_geom(
           rw,
           rh,
-          side,
+          actual_side(),
           along,
           live_trigger_rect(shell, rw, rh),
           panel_radius,
