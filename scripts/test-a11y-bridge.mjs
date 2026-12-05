@@ -434,10 +434,13 @@ check("editable Combobox preserves query textContent=value and lets Enter/Space 
   assert.equal(cb.textContent, "alpha");
 });
 
-check("focused host #ime textarea receives Combobox ARIA semantics and clears when focus leaves", () => {
+check("focused host #ime and #ime-pw receive Combobox ARIA, hide duplicate mirror, and restore on blur", () => {
   const ime = new FakeElement("textarea");
   ime.id = "ime";
+  const imePw = new FakeElement("input");
+  imePw.id = "ime-pw";
   doc.body.appendChild(ime);
+  doc.body.appendChild(imePw);
   ime.focus();
   const wireFocused = (focusId, nodes) => [`T${US}1${US}${focusId}`, ...nodes].join("\n") + "\n";
   send(wireFocused(41, [
@@ -460,8 +463,30 @@ check("focused host #ime textarea receives Combobox ARIA semantics and clears wh
   assert.equal(ime.getAttribute("aria-expanded"), "true");
   assert.equal(ime.getAttribute("aria-controls"), "invar-a11y-42");
   assert.equal(ime.getAttribute("aria-activedescendant"), "invar-a11y-44");
+  assert.equal(imePw.getAttribute("role"), null, "inactive #ime-pw stays clean");
+  assert.equal(elOf(41).getAttribute("aria-hidden"), "true", "duplicate mirror hidden while #ime is focused");
+  assert.equal(elOf(41).tabIndex, -1, "hidden duplicate mirror removed from Tab order");
 
-  // Focus moves to a Button: #ime clears all combobox ARIA attributes
+  // Secret field switches active host element to #ime-pw: ARIA transfers cleanly and #ime clears
+  imePw.focus();
+  imePw.dispatch("focus");
+  assert.equal(imePw.getAttribute("role"), "combobox");
+  assert.equal(imePw.getAttribute("aria-label"), "Query");
+  assert.equal(imePw.getAttribute("aria-controls"), "invar-a11y-42");
+  assert.equal(imePw.getAttribute("aria-activedescendant"), "invar-a11y-44");
+  assert.equal(ime.getAttribute("role"), null, "inactive #ime clears when #ime-pw takes focus");
+  assert.equal(ime.getAttribute("aria-label"), null);
+  assert.equal(elOf(41).getAttribute("aria-hidden"), "true");
+
+  // Blur #ime-pw: mirror element is restored and both IME elements clear
+  doc.activeElement = doc.body;
+  imePw.dispatch("blur");
+  assert.equal(imePw.getAttribute("role"), null);
+  assert.equal(imePw.getAttribute("aria-label"), null);
+  assert.equal(elOf(41).getAttribute("aria-hidden"), null, "mirror restored after IME blur");
+  assert.equal(elOf(41).tabIndex, 0, "mirror tabIndex restored after IME blur");
+
+  // Focus moves to a Button: #ime stays clean
   send(wireFocused(45, [
     node(0, "Region", { kids: [41, 45] }),
     node(41, "Combobox", { label: "Query", value: "al", flags: "e", actions: "taf" }),
@@ -469,10 +494,9 @@ check("focused host #ime textarea receives Combobox ARIA semantics and clears wh
   ]));
   assert.equal(ime.getAttribute("role"), null);
   assert.equal(ime.getAttribute("aria-label"), null);
-  assert.equal(ime.getAttribute("aria-expanded"), null);
-  assert.equal(ime.getAttribute("aria-controls"), null);
-  assert.equal(ime.getAttribute("aria-activedescendant"), null);
+  assert.equal(imePw.getAttribute("role"), null);
   doc.body.removeChild(ime);
+  doc.body.removeChild(imePw);
 });
 
 if (failures) {

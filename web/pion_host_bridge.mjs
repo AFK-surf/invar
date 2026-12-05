@@ -458,7 +458,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
         node.actions.includes("f")) &&
       !disabled;
     if (!last || last.actions !== node.actions || last.disabled !== disabled) {
-      if (focusable) el.tabIndex = 0;
+      if (focusable && el !== a11yImeHiddenEl) el.tabIndex = 0;
+      else if (el === a11yImeHiddenEl) el.tabIndex = -1;
       else el.removeAttribute("tabindex");
       semanticChanged = true;
     }
@@ -509,54 +510,112 @@ export function attachHostBridge(rt, perfHooks = {}) {
     return semanticChanged;
   }
 
+  let a11yImeHiddenEl = null;
+  const a11yImeBound = new WeakSet();
+
+  function clearImeA11yAttrs(el) {
+    if (!el) return;
+    el.removeAttribute("role");
+    el.removeAttribute("aria-label");
+    el.removeAttribute("aria-description");
+    el.removeAttribute("aria-expanded");
+    el.removeAttribute("aria-controls");
+    el.removeAttribute("aria-activedescendant");
+    el.removeAttribute("aria-disabled");
+  }
+
+  function bindImeA11yListeners(el) {
+    if (!el || a11yImeBound.has(el) || typeof el.addEventListener !== "function") return;
+    a11yImeBound.add(el);
+    const resync = () => syncA11yImeHost(lastA11yFocusId);
+    el.addEventListener("focus", resync);
+    el.addEventListener("blur", resync);
+  }
+
+  function restoreHiddenA11yMirror(el) {
+    if (!el) return;
+    el.removeAttribute("aria-hidden");
+    const nid = el.dataset && el.dataset.a11yId;
+    const node = nid ? a11yNodes.get(nid) : null;
+    if (node) {
+      const disabled = node.flags.includes("d");
+      const focusable =
+        (node.actions.includes("a") ||
+          node.actions.includes("i") ||
+          node.actions.includes("d") ||
+          node.actions.includes("f")) &&
+        !disabled;
+      if (focusable) el.tabIndex = 0;
+      else el.removeAttribute("tabindex");
+    }
+  }
+
   function syncA11yImeHost(focusId) {
     if (typeof document === "undefined" || typeof document.getElementById !== "function") return;
-    const ime = document.getElementById("ime");
-    if (!ime) return;
+    const imeTa = document.getElementById("ime");
+    const imePw = document.getElementById("ime-pw");
+    bindImeA11yListeners(imeTa);
+    bindImeA11yListeners(imePw);
+    const ae = document.activeElement;
+    const activeIme = ae && (ae === imeTa || ae === imePw) ? ae : null;
+    if (imeTa !== activeIme) clearImeA11yAttrs(imeTa);
+    if (imePw !== activeIme) clearImeA11yAttrs(imePw);
+
     const foc = focusId && focusId !== "0" ? a11yNodes.get(focusId) : null;
     const isEditable = !!(
       foc &&
       (foc.actions.includes("t") || foc.role === "TextField" || foc.role === "SearchField")
     );
-    if (!isEditable) {
-      ime.removeAttribute("role");
-      ime.removeAttribute("aria-label");
-      ime.removeAttribute("aria-description");
-      ime.removeAttribute("aria-expanded");
-      ime.removeAttribute("aria-controls");
-      ime.removeAttribute("aria-activedescendant");
-      ime.removeAttribute("aria-disabled");
+    if (!isEditable || !activeIme) {
+      clearImeA11yAttrs(activeIme);
+      if (a11yImeHiddenEl) {
+        restoreHiddenA11yMirror(a11yImeHiddenEl);
+        a11yImeHiddenEl = null;
+      }
       return;
     }
+
     const label = foc.label || foc.value || foc.description || "";
-    if (label) ime.setAttribute("aria-label", label);
-    else ime.removeAttribute("aria-label");
+    if (label) activeIme.setAttribute("aria-label", label);
+    else activeIme.removeAttribute("aria-label");
     const desc = foc.description && label !== foc.description ? foc.description : "";
-    if (desc) ime.setAttribute("aria-description", desc);
-    else ime.removeAttribute("aria-description");
-    if (foc.flags.includes("d")) ime.setAttribute("aria-disabled", "true");
-    else ime.removeAttribute("aria-disabled");
+    if (desc) activeIme.setAttribute("aria-description", desc);
+    else activeIme.removeAttribute("aria-description");
+    if (foc.flags.includes("d")) activeIme.setAttribute("aria-disabled", "true");
+    else activeIme.removeAttribute("aria-disabled");
     if (foc.role === "Combobox") {
-      ime.setAttribute("role", "combobox");
-      if (foc.flags.includes("E")) ime.setAttribute("aria-expanded", "true");
-      else if (foc.flags.includes("e")) ime.setAttribute("aria-expanded", "false");
-      else ime.removeAttribute("aria-expanded");
+      activeIme.setAttribute("role", "combobox");
+      if (foc.flags.includes("E")) activeIme.setAttribute("aria-expanded", "true");
+      else if (foc.flags.includes("e")) activeIme.setAttribute("aria-expanded", "false");
+      else activeIme.removeAttribute("aria-expanded");
       if (foc.controls && foc.controls !== "0") {
-        ime.setAttribute("aria-controls", "invar-a11y-" + foc.controls);
+        activeIme.setAttribute("aria-controls", "invar-a11y-" + foc.controls);
       } else {
-        ime.removeAttribute("aria-controls");
+        activeIme.removeAttribute("aria-controls");
       }
       if (foc.activeDescendant && foc.activeDescendant !== "0") {
-        ime.setAttribute("aria-activedescendant", "invar-a11y-" + foc.activeDescendant);
+        activeIme.setAttribute("aria-activedescendant", "invar-a11y-" + foc.activeDescendant);
       } else {
-        ime.removeAttribute("aria-activedescendant");
+        activeIme.removeAttribute("aria-activedescendant");
       }
     } else {
-      ime.removeAttribute("role");
-      ime.removeAttribute("aria-expanded");
-      ime.removeAttribute("aria-controls");
-      ime.removeAttribute("aria-activedescendant");
+      activeIme.removeAttribute("role");
+      activeIme.removeAttribute("aria-expanded");
+      activeIme.removeAttribute("aria-controls");
+      activeIme.removeAttribute("aria-activedescendant");
     }
+
+    // While the focused host IME element carries the live semantics, hide the duplicate mirror
+    // node in `#a11y` and take it out of Tab order so assistive tech sees exactly one control.
+    const wantHidden = foc.el || null;
+    if (a11yImeHiddenEl && a11yImeHiddenEl !== wantHidden) {
+      restoreHiddenA11yMirror(a11yImeHiddenEl);
+    }
+    if (wantHidden) {
+      wantHidden.setAttribute("aria-hidden", "true");
+      wantHidden.tabIndex = -1;
+    }
+    a11yImeHiddenEl = wantHidden;
   }
 
   function applyA11yTree(wire) {
@@ -720,8 +779,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
         }
       }
     }
-    syncA11yImeHost(focusId);
     lastA11yFocusId = focusId;
+    syncA11yImeHost(focusId);
   }
 
   // WebAuthn / Passkeys async request table

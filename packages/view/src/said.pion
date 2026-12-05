@@ -293,6 +293,31 @@ fn Tree::combobox_scope_bump(self : Tree, at : Int) -> Unit {
   }
 }
 
+fn Tree::combobox_scope_bump_subtree(self : Tree, root_at : Int) -> Unit {
+  if self.combobox_scope_revs.length() == 0 {
+    return
+  }
+  let stack : Array[Int] = [root_at]
+  while stack.length() > 0 {
+    match stack.pop() {
+      Some(cur) => {
+        if cur < 0 || cur >= self.nodes.length() {
+          continue
+        }
+        let n = self.nodes[cur]
+        if !n.live {
+          continue
+        }
+        self.combobox_scope_bump(cur)
+        for k in n.kids() {
+          stack.push(k)
+        }
+      }
+      Option::None => ()
+    }
+  }
+}
+
 /// Lend `cb` to descendants of `self` so enclosed editable `TextField`s reactively adopt combobox virtual focus
 /// (including fields mounted and focused before `lends_combobox_scope` is called) without waking unrelated subtrees.
 /// Returns a disposer that removes `cb` and cancels `self`'s teardown hook (zero leaked `owns` entries).

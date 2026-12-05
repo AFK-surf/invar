@@ -439,3 +439,105 @@ test "kit: mounting/unmounting scoped Selector wakes 0 of 400 unrelated ui::Fiel
   }
   t.dispose()
 }
+
+test "kit: scrolls_reused reparented row re-subscribes combobox_scope to new parent slot" {
+  let keys_arr : Array[Int] = []
+  let mut ki = 0
+  while ki < 200 {
+    keys_arr.push(ki)
+    ki = ki + 1
+  }
+  let sc = view::Scroll::new()
+  let show_sel = signals::signal(false)
+  let empty_f : Option[ui::Field] = None
+  let row_field = ui::ref_new(empty_f)
+  let empty_v : Option[view::View] = None
+  let row_view = ui::ref_new(empty_v)
+  let empty_s : Option[headless::Selector[Int]] = None
+  let ref_s = ui::ref_new(empty_s)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+    let _ = root.scrolls_reused(
+      sc,
+      fn() { keys_arr },
+      fn(row : view::View, key : () -> Int) {
+        let _ = row.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
+        let f = ui::Field::new(text="al")
+        if row_field.v is None {
+          row_field.v = Some(f)
+          row_view.v = Some(row)
+        }
+        let _ = ui::field(
+          row,
+          f,
+          label="Probe",
+          max_lines=1,
+          leaves=[ui::key_code_down, ui::key_code_up, ui::key_enter],
+        )
+        let _ = key
+      },
+      est=40.0,
+    )
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "Reused" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(sv, s) {
+          ref_s.v = Some(s)
+          match row_view.v {
+            Some(rv) => {
+              match rv.parent() {
+                Some(p_view) => s.add_scope(p_view)
+                None => ()
+              }
+            }
+            None => ()
+          }
+          sv.show(fn() { s.is_open() }, fn(p) {
+            let _ = s.listbox(p, fn(l) {
+              for k in [1, 2] {
+                let _ = s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+                  let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(28.0)))
+                })
+              }
+            })
+          })
+        },
+        filterable=true,
+      )
+    })
+  })
+  t.set_a11y(true)
+  t.frame()
+  // Scroll down so recycled row 0 moves into a new parent slot via scrolls_reused
+  let rv = match row_view.v { Some(v) => v; None => panic("missing row_view") }
+  let old_parent = match rv.parent() { Some(p) => p.id(); None => panic("missing initial parent") }
+  sc.put(2000.0)
+  t.frame()
+  sc.put(2400.0)
+  t.frame()
+  let new_parent = match rv.parent() { Some(p) => p.id(); None => panic("missing reparented parent") }
+  if new_parent == old_parent {
+    panic("expected scrolls_reused row to move to a new parent slot")
+  }
+  let rf = match row_field.v { Some(f) => f; None => panic("missing row_field") }
+  rf.focus()
+  t.frame()
+  show_sel.set(true)
+  t.frame()
+  t.key(ui::key_code_down)
+  t.frame()
+  let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
+  if !s.is_open() || s.active_key() != Some(1) {
+    panic("ArrowDown on reparented scrolls_reused field must open selector")
+  }
+  let wire = t.a11y_update()
+  let foc_line = find_wire_line_for_focus(wire)
+  if !foc_line.contains("\u{1F}Combobox\u{1F}") || !foc_line.contains("\u{1F}Probe\u{1F}") {
+    panic("reparented scrolls_reused field must upgrade to Combobox after add_scope(new_parent), got:\n" + foc_line + "\nfull:\n" + wire)
+  }
+  t.dispose()
+}

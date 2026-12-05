@@ -9716,6 +9716,7 @@ void main() {
   // as plain text. Styled as the textarea is, out of sight and out of the Tab order.
   function makePasswordInput(d, ref) {
     const el = d.createElement('input');
+    el.id = 'ime-pw';
     el.type = 'password';
     el.setAttribute('autocomplete', 'off');
     el.setAttribute('autocapitalize', 'off');
