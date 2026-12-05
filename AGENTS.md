@@ -179,7 +179,8 @@ $PIONC build --release --target wasm32 packages/lg_web
 
 # Native host compilation & symbol gates
 bash scripts/check-ios-host.sh                     # macOS: compiles all 13 iOS Metal host sources -> libinvar_host_ios.a
-bash scripts/check-android-host.sh [--static-only] # Android host gate (--static-only runs JNI/mb_*/film/hygiene in CI without NDK/SDK)
+python3 scripts/fetch-android-compile-jars.py      # download & double-SHA-256 verify locked AndroidX/Media3 compile jars (~4.8 MB)
+bash scripts/check-android-host.sh [--static-only|--ci] [--require-aars] # Android host gate (INVAR_ANDROID_JARS_DIR overrides jar cache)
 PIONC=$PIONC bash scripts/check-linux-host.sh      # Linux: compiles all 11 EGL/GLES3+GTK4 host sources + llvmpipe host test
 
 # Unified Layer-1 CPU + Layer-2 GPU + wasm32 benchmark suite
