@@ -562,7 +562,6 @@ static int frames_round(void) {
   int any_presented = 0;
   for (int k = 0; k < MB_WINS; k++) {
     if (win_slots[k].presented_this) any_presented = 1;
-    if (win_slots[k].h && !win_slots[k].presented_this) mb_render_mark_gap(k);
   }
   if (any && !any_presented && any_want_frame()) mb_render_pace_skipped();
   if (any) frames_paced();
@@ -1302,7 +1301,6 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->want_frame = 1;
       if (sizing) {
         reset_all_last_begin();
-        mb_render_mark_gap(-1);
         draw_frame();
         frames_paced();
       }
@@ -1310,13 +1308,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ENTERSIZEMOVE:
       sizing = 1;
       reset_all_last_begin();
-      mb_render_mark_gap(-1);
       SetTimer(h, 1, 16, NULL);
       return 0;
     case WM_EXITSIZEMOVE:
       sizing = 0;
       reset_all_last_begin();
-      mb_render_mark_gap(-1);
       KillTimer(h, 1);
       // (the first's place kept as it was moved or sized: not a window beside it's)
       if (h == hwnd) place_keep();
@@ -1334,7 +1330,6 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       if (ws->want_frame) {
         reset_all_last_begin();
-        mb_render_mark_gap(-1);
         draw_frame();
         frames_paced();
       } else if (mb_render_adaptive_settling(win_active)) {
@@ -1344,7 +1339,6 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (step_res < 0) {
           ws->want_frame = 1;
           reset_all_last_begin();
-          mb_render_mark_gap(-1);
           draw_frame();
           frames_paced();
         }
@@ -1745,7 +1739,6 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     }
     // (the frames stopped: the next is no later than its time for what the one before took)
     reset_all_last_begin();
-    mb_render_mark_gap(-1);
     double next_wake = wake_at;
     for (int k = 0; k < MB_WINS; k++) {
       if (win_slots[k].h && win_slots[k].paced_at >= 0.0) {
