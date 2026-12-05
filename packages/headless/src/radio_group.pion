@@ -6,7 +6,7 @@
 // source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 9796d3d7529dafa470d508e0858dea88200c76abd26ce0c201d0b530022bd0c0
+// abi-sha256: 1635d81f13ae7bf0e432991cae2b69e6cb9667f5e513a275a243f4fd690c5cd9
 
 import "mbt_compat"
 import "signals"
@@ -434,11 +434,6 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
         }
       }
     }
-    // INVAR-EXT: share one Computed Tab-stop calculation across all items of this RadioGroup.
-    let stop_sel = rove_stop_keyed_with(self.rove, v.tree, fn(prev) { self.stop_at_id(prev) })
-    let stop = fn() {
-      stop_sel.has(v.id())
-    }
     let keys = if space_only { view::focus_space } else { view::focus_enter | view::focus_space }
     v
     .presses(.By(able))
@@ -464,7 +459,11 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
       }
     })
     |> ignore
-    let bind_stop = fn() { v.tab_stop(.By(stop)) |> ignore }
+    let bind_stop = fn() {
+      // INVAR-EXT: share one rest-aware Keyed Tab-stop selector across all items of this RadioGroup.
+      let stop_sel = rove_stop_keyed_with(self.rove, v, fn(prev) { self.stop_at_id(prev) })
+      v.tab_stop(.By(fn() { stop_sel.has(v.id()) })) |> ignore
+    }
     self.stops.push((v, bind_stop))
     if !self.building.v {
       // INVAR-EXT: existing items react automatically via shared Computed (`self.rove.made`); only bind `v`.
