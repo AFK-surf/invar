@@ -106,7 +106,6 @@ int32_t pion_film_flush_snapshots(void) {
   return mbf_flush_snapshots();
 }
 
-// What a test holds film's PNG writer to (Apple: ImageIO's PNG of the same pixels, apple_render.m); -1 elsewhere.
 #ifdef _WIN32
 static wchar_t *film_wpath(const char *path, int64_t path_len) {
   if (!path || path_len <= 0 || path_len > INT_MAX) return NULL;
@@ -134,6 +133,7 @@ static char *film_cpath(const char *path, int64_t path_len) {
 }
 #endif
 
+// What a test holds film's PNG writer to (Apple: ImageIO's PNG of the same pixels, apple_render.m); -1 elsewhere.
 #ifdef __APPLE__
 #include <zlib.h>
 extern int mb_png_write_bgra_fast(const uint8_t *px, int w, int h, const char *path);
@@ -342,7 +342,7 @@ int64_t pion_film_file_size(const char *path, int64_t path_len) {
 }
 
 int64_t pion_film_read_file(const char *path, int64_t path_len, uint8_t *out, int64_t cap) {
-  if (!out || cap < 0) return -1;
+  if (cap < 0 || (uint64_t)cap > (uint64_t)SIZE_MAX || (cap > 0 && !out)) return -1;
 #ifdef _WIN32
   wchar_t *wpath = film_wpath(path, path_len);
   if (!wpath) return -1;
@@ -386,8 +386,8 @@ int32_t pion_film_remove_file(const char *path, int64_t path_len) {
 }
 
 #ifdef _WIN32
-static int film_is_sep_w(wchar_t c) {
-  return c == L'/' || c == L'\\';
+static int film_is_sep_w(wchar_t c, int verbatim) {
+  return verbatim ? (c == L'\\') : (c == L'/' || c == L'\\');
 }
 
 static int film_mkdir_one_w(const wchar_t *dir) {
@@ -404,20 +404,23 @@ int32_t pion_film_ensure_parent_dir(const char *path, int64_t path_len) {
   if (!wbuf) return 0;
   size_t wlen = wcslen(wbuf);
   size_t root_end = 0;
+  int verbatim = 0;
 
   // Identify non-creatable Windows root prefixes: \\?\UNC\server\share, \\?\X:\, \\server\share, X:\, or \.
+  // Under \\?\ / \\.\ verbatim prefixes Win32 disables '/' normalization, so only '\\' is treated as a separator.
   if (wlen >= 8 && wbuf[0] == L'\\' && wbuf[1] == L'\\' && (wbuf[2] == L'?' || wbuf[2] == L'.') &&
       wbuf[3] == L'\\' && (wbuf[4] == L'U' || wbuf[4] == L'u') && (wbuf[5] == L'N' || wbuf[5] == L'n') &&
       (wbuf[6] == L'C' || wbuf[6] == L'c') && wbuf[7] == L'\\') {
+    verbatim = 1;
     size_t i = 8;
-    while (i < wlen && !film_is_sep_w(wbuf[i])) i++;
+    while (i < wlen && wbuf[i] != L'\\') i++;
     if (i == 8 || i >= wlen) {
       free(wbuf);
       return 0;
     }
-    while (i < wlen && film_is_sep_w(wbuf[i])) i++;
+    i++; // single '\\' between server and share in verbatim UNC
     size_t share_start = i;
-    while (i < wlen && !film_is_sep_w(wbuf[i])) i++;
+    while (i < wlen && wbuf[i] != L'\\') i++;
     if (i == share_start || i >= wlen) {
       free(wbuf);
       return 0;
@@ -425,32 +428,45 @@ int32_t pion_film_ensure_parent_dir(const char *path, int64_t path_len) {
     root_end = i;
   } else if (wlen >= 6 && wbuf[0] == L'\\' && wbuf[1] == L'\\' && (wbuf[2] == L'?' || wbuf[2] == L'.') &&
              wbuf[3] == L'\\' && wbuf[5] == L':') {
-    root_end = (wlen > 6 && film_is_sep_w(wbuf[6])) ? 7 : 6;
-  } else if (wlen >= 2 && film_is_sep_w(wbuf[0]) && film_is_sep_w(wbuf[1])) {
+    verbatim = 1;
+    root_end = (wlen > 6 && wbuf[6] == L'\\') ? 7 : 6;
+  } else if (wlen >= 4 && wbuf[0] == L'\\' && wbuf[1] == L'\\' && (wbuf[2] == L'?' || wbuf[2] == L'.') &&
+             wbuf[3] == L'\\') {
+    // Other verbatim/device paths (e.g. \\?\Volume{GUID}\..., \\.\pipe\x): treat first segment as non-creatable root
+    // and never fall through to slash-normalizing UNC parsing (\\?\GLOBALROOT\... multi-segment roots not supported).
+    verbatim = 1;
+    size_t i = 4;
+    while (i < wlen && wbuf[i] != L'\\') i++;
+    if (i == 4 || i >= wlen) {
+      free(wbuf);
+      return 0;
+    }
+    root_end = i;
+  } else if (wlen >= 2 && film_is_sep_w(wbuf[0], 0) && film_is_sep_w(wbuf[1], 0)) {
     size_t i = 2;
-    while (i < wlen && !film_is_sep_w(wbuf[i])) i++;
+    while (i < wlen && !film_is_sep_w(wbuf[i], 0)) i++;
     if (i == 2 || i >= wlen) {
       free(wbuf);
       return 0;
     }
-    while (i < wlen && film_is_sep_w(wbuf[i])) i++;
+    while (i < wlen && film_is_sep_w(wbuf[i], 0)) i++;
     size_t share_start = i;
-    while (i < wlen && !film_is_sep_w(wbuf[i])) i++;
+    while (i < wlen && !film_is_sep_w(wbuf[i], 0)) i++;
     if (i == share_start || i >= wlen) {
       free(wbuf);
       return 0;
     }
     root_end = i;
   } else if (wlen >= 2 && wbuf[1] == L':') {
-    root_end = (wlen > 2 && film_is_sep_w(wbuf[2])) ? 3 : 2;
-  } else if (wlen >= 1 && film_is_sep_w(wbuf[0])) {
+    root_end = (wlen > 2 && film_is_sep_w(wbuf[2], 0)) ? 3 : 2;
+  } else if (wlen >= 1 && film_is_sep_w(wbuf[0], 0)) {
     root_end = 1;
   }
 
   // Locate parent boundary (last separator) and strip any trailing separators down to root_end.
   size_t last_sep = wlen;
   for (size_t i = wlen; i > 0; i--) {
-    if (film_is_sep_w(wbuf[i - 1])) {
+    if (film_is_sep_w(wbuf[i - 1], verbatim)) {
       last_sep = i - 1;
       break;
     }
@@ -460,7 +476,7 @@ int32_t pion_film_ensure_parent_dir(const char *path, int64_t path_len) {
     return 1;
   }
   size_t end = last_sep;
-  while (end > root_end && film_is_sep_w(wbuf[end - 1])) end--;
+  while (end > root_end && film_is_sep_w(wbuf[end - 1], verbatim)) end--;
   if (end <= root_end) {
     free(wbuf);
     return 1;
@@ -468,10 +484,10 @@ int32_t pion_film_ensure_parent_dir(const char *path, int64_t path_len) {
   wbuf[end] = L'\0';
 
   size_t i = root_end;
-  while (i < end && film_is_sep_w(wbuf[i])) i++;
+  while (i < end && film_is_sep_w(wbuf[i], verbatim)) i++;
   for (; i < end; i++) {
-    if (film_is_sep_w(wbuf[i])) {
-      if (i > 0 && !film_is_sep_w(wbuf[i - 1])) {
+    if (film_is_sep_w(wbuf[i], verbatim)) {
+      if (i > 0 && !film_is_sep_w(wbuf[i - 1], verbatim)) {
         wchar_t saved = wbuf[i];
         wbuf[i] = L'\0';
         if (!film_mkdir_one_w(wbuf)) {

@@ -132,6 +132,9 @@ int main(void) {
   int64_t got = pion_film_read_file(file_path, (int64_t)strlen(file_path), buf, (int64_t)sizeof buf);
   CHECK(got == (int64_t)(sizeof payload - 1));
   CHECK(memcmp(buf, payload, sizeof payload - 1) == 0);
+  // cap == 0 with NULL buffer returns 0; cap > 0 with NULL buffer is rejected cleanly.
+  CHECK(pion_film_read_file(file_path, (int64_t)strlen(file_path), NULL, 0) == 0);
+  CHECK(pion_film_read_file(file_path, (int64_t)strlen(file_path), NULL, 1) == -1);
 
   // Regular file as parent component must fail EEXIST stat directory check cleanly.
   CHECK(pion_film_ensure_parent_dir(conflict_path, (int64_t)strlen(conflict_path)) == 0);
@@ -247,11 +250,13 @@ int main(void) {
   CHECK(RMDIR(win_root) == 0);
 
   // 4. Extended-length \\?\X:\... Unicode path + root-only UNC \\server\share\file.bin + malformed UNC rejection.
+  CHECK(wlen >= 2 && win_tmp[1] == ':');
   if (wlen >= 2 && win_tmp[1] == ':') {
+    const char *sep = (win_tmp[wlen - 1] == '\\') ? "" : "\\";
     char ext_root[600];
     char ext_sub[600];
     char ext_file[600];
-    snprintf(ext_root, sizeof ext_root, "\\\\?\\%s\\invar_ext_%d_\xE6\xB5\x8B", win_tmp, (int)pid);
+    snprintf(ext_root, sizeof ext_root, "\\\\?\\%s%sinvar_ext_%d_\xE6\xB5\x8B", win_tmp, sep, (int)pid);
     snprintf(ext_sub, sizeof ext_sub, "%s\\\xE5\xAD\x90", ext_root);
     snprintf(ext_file, sizeof ext_file, "%s\\\xE5\x9B\xBE.bin", ext_sub);
     CHECK(pion_film_ensure_parent_dir(ext_file, (int64_t)strlen(ext_file)) == 1);
@@ -273,6 +278,7 @@ int main(void) {
     free(wext_f);
     free(wext_s);
     free(wext_r);
+    printf("win_film_bridge_test: extended-length Unicode path ok\n");
   }
   // Root-only UNC / extended-UNC paths must not attempt _wmkdir on \\server or \\server\share.
   const char *unc_root_file = "\\\\server\\share\\shot.png";
@@ -281,9 +287,11 @@ int main(void) {
   const char *bad_ext_unc_no_share = "\\\\?\\UNC\\server\\shot.png";
   CHECK(pion_film_ensure_parent_dir(unc_root_file, (int64_t)strlen(unc_root_file)) == 1);
   CHECK(pion_film_ensure_parent_dir(ext_unc_root_file, (int64_t)strlen(ext_unc_root_file)) == 1);
-  // Malformed UNC missing share name must be rejected cleanly.
+  // Malformed UNC / verbatim paths missing share or using '/' under \\?\ must be rejected cleanly.
+  const char *bad_ext_unc_slash = "\\\\?\\UNC/server/share/shot.png";
   CHECK(pion_film_ensure_parent_dir(bad_unc_no_share, (int64_t)strlen(bad_unc_no_share)) == 0);
   CHECK(pion_film_ensure_parent_dir(bad_ext_unc_no_share, (int64_t)strlen(bad_ext_unc_no_share)) == 0);
+  CHECK(pion_film_ensure_parent_dir(bad_ext_unc_slash, (int64_t)strlen(bad_ext_unc_slash)) == 0);
   // Invalid UTF-8 byte sequence must be rejected cleanly by MB_ERR_INVALID_CHARS.
   const char bad_utf8[] = {'C', ':', '\\', (char)0xFF, (char)0xFE, '\\', 'a', '.', 'b'};
   CHECK(pion_film_ensure_parent_dir(bad_utf8, (int64_t)sizeof bad_utf8) == 0);
