@@ -4,6 +4,8 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+halt = { path = "../halt" }
+headless_core = { path = "../headless_core" }
 signals = { path = "../signals" }
 view = { path = "../view" }
 mbt_compat = { path = "../mbt_compat" }

@@ -22,3 +22,4 @@ redacted = { path = "../redacted" }
 
 [dev-dependencies]
 editor = { path = "../editor" }
+headless_core = { path = "../headless_core" }

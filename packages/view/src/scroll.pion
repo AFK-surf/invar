@@ -74,6 +74,7 @@ pub struct Scroll {
   priv notch : signals::Signal[Option[Notch]]
   priv mut tall : () -> Double
   priv mut host : Option[View]
+  priv mount_gen : signals::Signal[Int]
   priv across : Bool
   priv edge : signals::Signal[Option[Edge]]
   priv tuck_at : signals::Signal[Option[Double]]
@@ -248,6 +249,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     notch: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
     tall: fn() { 0.0 },
     host: Option::None,
+    mount_gen: signals::signal(0, same=fn(a, b) { a == b }),
     edge: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
     tuck_at: signals::signal(Option::None, same=fn(a, b) { a == b }),
     tuck_owed: false,
@@ -451,6 +453,22 @@ pub fn Scroll::at(self : Scroll, tree : Tree) -> Double {
 /// moves. Not what shows past an end (iOS's rubber band, Android's stretch: Scroll::past).
 pub fn Scroll::drawn(self : Scroll, tree : Tree) -> Double {
   self.where_at(if self.goes_on() { tree.drawn_said() } else { 0.0 })
+}
+
+///|
+/// Whether this scroll moves horizontally (`Scroll::across`).
+pub fn Scroll::is_across(self : Scroll) -> Bool {
+  self.across
+}
+
+///|
+/// Reactive drawn scroll offset using this scroll's mounted host tree (`where_at(0.0)` while unmounted).
+pub fn Scroll::drawn_now(self : Scroll) -> Double {
+  let _ = self.mount_gen.get()
+  match self.host {
+    Some(v) => self.drawn(v.tree)
+    Option::None => self.where_at(0.0)
+  }
 }
 
 ///|
@@ -1147,6 +1165,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
   }
   s.host = Some(self)
+  s.mount_gen.set(s.mount_gen.untracked() + 1)
   s.peers_hosts.set(self.at, (self, s))
   // (at its foot, told only as that changes: a page's list says it by its blocks (View::scrolls_window); else by how
   // far it can go as last laid out, where it is drawn)
@@ -1655,6 +1674,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.top_cover = fn() { 0.0 }
     s.foot_at = -1
     s.host = Option::None
+    s.mount_gen.set(s.mount_gen.untracked() + 1)
     s.to_foot = fn(_) { false }
     // (no glide of it told any more: Tree::on_glides)
     (self.tree.glides_gone)(s.serial)
