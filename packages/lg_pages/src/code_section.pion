@@ -213,7 +213,7 @@ fn lib_code_section(
           .clips(view::Live::Is(true))
           .ground(view::Live::Is(code_field::CodePalette::dark().bg))
           .edge(view::Live::By(fn() {
-            if lg::is_dark() { (1.0, 0xFFFFFF1FL) } else { (1.0, 0x0000001AL) }
+            if lg::is_dark_in(card) { (1.0, 0xFFFFFF1FL) } else { (1.0, 0x0000001AL) }
           }))
           let editor_hscroll = view::Scroll::across()
           let _ = card.by_room(fn(host, room) {
@@ -296,7 +296,7 @@ fn lib_code_section(
           .clips(view::Live::Is(true))
           .ground(view::Live::Is(terminal::TermPalette::dark().bg))
           .edge(view::Live::By(fn() {
-            if lg::is_dark() { (1.0, 0xFFFFFF1FL) } else { (1.0, 0x0000001AL) }
+            if lg::is_dark_in(card) { (1.0, 0xFFFFFF1FL) } else { (1.0, 0x0000001AL) }
           }))
           let term_hscroll = view::Scroll::across()
           let _ = card.by_room(fn(host, room) {
@@ -352,7 +352,7 @@ fn lib_code_section(
             }),
             look=lg::words_at(12.0, weight=600),
           )
-          .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.78) }))
+          .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(stat_box).content, 0.78) }))
         })
       })
 
@@ -362,7 +362,7 @@ fn lib_code_section(
         .clips(view::Live::Is(true))
         .ground(view::Live::Is(0x14171FFFL))
         .edge(view::Live::By(fn() {
-          if lg::is_dark() { (1.0, 0xFFFFFF1FL) } else { (1.0, 0x0000001AL) }
+          if lg::is_dark_in(card) { (1.0, 0xFFFFFF1FL) } else { (1.0, 0x0000001AL) }
         }))
         .says(view::Live::Is(Some(view::said(view::Role::Group, label="Myers TextDiff"))))
         let diff_hscroll = view::Scroll::across()

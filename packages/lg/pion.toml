@@ -4,6 +4,7 @@ version = "0.1.0"
 
 license = "MIT AND Apache-2.0"
 [dependencies]
+color = { path = "../color" }
 icons = { path = "../icons" }
 halt = { path = "../halt" }
 hostapi = { path = "../hostapi" }

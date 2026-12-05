@@ -8,7 +8,6 @@ host = { path = "../../packages/host" }
 signals = { path = "../../packages/signals" }
 view = { path = "../../packages/view" }
 ui = { path = "../../packages/ui" }
-kit = { path = "../../packages/kit" }
 lg = { path = "../../packages/lg" }
 
 [link.macos]

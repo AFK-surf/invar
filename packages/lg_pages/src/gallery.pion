@@ -35,8 +35,7 @@ pub let gallery_pages : Array[(String, String)] = [
 ]
 
 /// The bar's glass: LiquidBottomTabs' (liquid_bottom_tabs.pion, tabs_glass), unlit.
-fn bar_glass() -> paint::Glass {
-  let d = lg::is_dark()
+fn bar_glass(d : Bool) -> paint::Glass {
   paint::Glass::liquid(
     blur=2.1,
     tint=if d { 0x20202067L } else { 0xFDFCFD67L },
@@ -64,7 +63,7 @@ fn choice[K : Eq](g : view::View, rg : headless::RadioGroup[K], key : K, label :
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
       .ground(view::Live::By(fn() {
-        let c = lg::colors()
+        let c = lg::colors_in(t)
         if it.chosen() {
           lg::alpha(c.accent, chosen_share)
         } else if it.pressed() || it.hovered() {
@@ -76,10 +75,10 @@ fn choice[K : Eq](g : view::View, rg : headless::RadioGroup[K], key : K, label :
     let _ = t.box(fn(w) {
       let _ = w
         .words(view::Live::Is(label), look=lg::words_at(14.0, weight=lg::weight_medium))
-        .ink(view::Live::By(fn() { lg::colors().content }))
+        .ink(view::Live::By(fn() { lg::colors_in(w).content }))
     })
     t.show(fn() { it.focus_shown() }, fn(ring) {
-      let _ = ring.over(view::Live::Is(true)).radius(view::Live::Is(choice_h / 2.0)).edge(view::Live::By(fn() { (2.0, lg::colors().accent) }))
+      let _ = ring.over(view::Live::Is(true)).radius(view::Live::Is(choice_h / 2.0)).edge(view::Live::By(fn() { (2.0, lg::colors_in(ring).accent) }))
     })
   })
 }
@@ -99,7 +98,7 @@ fn bar(parent : view::View, name : signals::Signal[String]) -> Unit {
         .radius(view::Live::Is(bar_h / 2.0))
         .shadow(view::Live::Is(lg::shadow_default))
         .shadow_outside(view::Live::Is(true))
-        .glass(view::Live::By(fn() { Some(bar_glass()) }))
+        .glass(view::Live::By(fn() { Some(bar_glass(lg::is_dark_in(b))) }))
       let _ = headless::radio_group(b, fn() { "Page" }, fn() { name.get() }, fn(n) { name.set(n) }, fn(g, rg) {
         let _ = g.row(view::Live::Is(true)).gap(view::Live::Is(bar_pad))
         for p in gallery_pages {
@@ -107,7 +106,7 @@ fn bar(parent : view::View, name : signals::Signal[String]) -> Unit {
         }
       }, kind=headless::GroupKind::Tab)
       let _ = b.box(fn(line) {
-        let _ = line.width(view::Live::Is(Some(1.0))).height(view::Live::Is(Some(20.0))).ground(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.12) }))
+        let _ = line.width(view::Live::Is(Some(1.0))).height(view::Live::Is(Some(20.0))).ground(view::Live::By(fn() { lg::alpha(lg::colors_in(line).content, 0.12) }))
       })
       let _ = headless::radio_group(b, fn() { "Look" }, fn() { lg::is_dark() }, fn(d) { lg::set_dark(Some(d)) }, fn(g, rg) {
         let _ = g.row(view::Live::Is(true)).gap(view::Live::Is(bar_pad))

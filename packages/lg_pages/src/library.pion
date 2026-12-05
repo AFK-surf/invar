@@ -153,7 +153,7 @@ fn lib_section_head(parent : view::View, title : String, detail : String) -> Uni
       let _ = row.box(fn(l) {
         let _ = l
         .words(view::Live::Is(title), look=words_track(11.0, 600, 0.9))
-        .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.78) }))
+        .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(l).content, 0.78) }))
       })
       if detail != "" {
         row.show(
@@ -161,14 +161,14 @@ fn lib_section_head(parent : view::View, title : String, detail : String) -> Uni
           fn(r) {
             let _ = r
             .words(view::Live::Is(detail), look=lg::words_at(11.5, weight=500, wrap=true))
-            .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.70) }))
+            .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(r).content, 0.70) }))
           },
           at_once=true,
         )
       }
     })
     let _ = hdr.box(fn(line) {
-      let _ = line.height(view::Live::Is(Some(1.0))).ground(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.12) }))
+      let _ = line.height(view::Live::Is(Some(1.0))).ground(view::Live::By(fn() { lg::alpha(lg::colors_in(line).content, 0.12) }))
     })
   })
 }
@@ -178,7 +178,7 @@ fn lib_caption(parent : view::View, text : String) -> Unit {
   let _ = parent.box(fn(w) {
     let _ = w
     .words(view::Live::Is(text), look=lg::words_at(12.0, weight=500))
-    .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.74) }))
+    .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.74) }))
   })
 }
 
@@ -201,7 +201,7 @@ fn lib_dock_catalog_orb(parent : view::View, is_open : () -> Bool, on_open : () 
     .lies_along(view::Live::Is(view::Lies::Middle))
     .shadow(view::Live::Is(lg::shadow_default))
     .shadow_outside(view::Live::Is(true))
-    .glass(view::Live::By(fn() { Some(lg::liquid_tab_bar_glass()) }))
+    .glass(view::Live::By(fn() { Some(lg::liquid_tab_bar_glass(dark=lg::is_dark_in(v))) }))
     .scale(
       view::Live::By(fn() {
         if ui::reduced_motion() {
@@ -217,7 +217,7 @@ fn lib_dock_catalog_orb(parent : view::View, is_open : () -> Bool, on_open : () 
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
       .radius(view::Live::Is(orb_r))
-      .ground(view::Live::By(fn() { lg::liquid_press_ink(solid=v.glass_solid() || ui::glass_solid()) }))
+      .ground(view::Live::By(fn() { lg::liquid_press_ink(solid=v.glass_solid() || ui::glass_solid(), dark=lg::is_dark_in(ov)) }))
       .alpha(view::Live::By(fn() { lg::clamp(press_way.shown(ov), 0.0, 1.0) }))
     })
     let _ = v.box(fn(ic) {
@@ -225,7 +225,7 @@ fn lib_dock_catalog_orb(parent : view::View, is_open : () -> Bool, on_open : () 
       .points(view::Live::Is(false))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
-      icon_search(ic, 20.0, fn() { if is_open() { lg::colors().accent } else { lg::colors().content } })
+      icon_search(ic, 20.0, fn() { if is_open() { lg::colors_in(ic).accent } else { lg::colors_in(ic).content } })
     })
     v.show(fn() { btn.focus_shown() }, fn(ring) {
       let _ = ring
@@ -233,7 +233,7 @@ fn lib_dock_catalog_orb(parent : view::View, is_open : () -> Bool, on_open : () 
       .points(view::Live::Is(false))
       .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
       .radius(view::Live::Is(orb_r + 3.0))
-      .edge(view::Live::By(fn() { (2.0, lg::colors().accent) }))
+      .edge(view::Live::By(fn() { (2.0, lg::colors_in(ring).accent) }))
     })
   })
 }
@@ -251,7 +251,7 @@ fn lib_nav_catalog_button(parent : view::View, on_open : () -> Unit) -> Unit {
     .shadow(view::Live::Is(lg::shadow_default))
     .shadow_outside(view::Live::Is(true))
     .glass(view::Live::By(fn() {
-      let dark = lg::is_dark()
+      let dark = lg::is_dark_in(v)
       Some(
         paint::Glass::liquid(
           blur=2.1,
@@ -267,14 +267,14 @@ fn lib_nav_catalog_button(parent : view::View, on_open : () -> Unit) -> Unit {
         ),
       )
     }))
-    icon_search(v, 16.0, fn() { lg::colors().content })
+    icon_search(v, 16.0, fn() { lg::colors_in(v).content })
     v.show(fn() { btn.focus_shown() }, fn(ring) {
       let _ = ring
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
       .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
       .radius(view::Live::Is(21.0))
-      .edge(view::Live::By(fn() { (2.0, lg::colors().accent) }))
+      .edge(view::Live::By(fn() { (2.0, lg::colors_in(ring).accent) }))
     })
   })
 }
@@ -292,7 +292,7 @@ fn lib_nav_menu_trigger(v : view::View, d : headless::Disclosure) -> Unit {
   .shadow_outside(view::Live::Is(true))
   .shadow(view::Live::Is(lg::shadow_default))
   .glass(view::Live::By(fn() {
-    let dark = lg::is_dark()
+    let dark = lg::is_dark_in(v)
     Some(
       paint::Glass::liquid(
         blur=2.1,
@@ -308,14 +308,14 @@ fn lib_nav_menu_trigger(v : view::View, d : headless::Disclosure) -> Unit {
       ),
     )
   }))
-  icon_sliders(v, 16.0, fn() { lg::colors().content })
+  icon_sliders(v, 16.0, fn() { lg::colors_in(v).content })
   v.show(fn() { d.focus_shown() }, fn(ring) {
     let _ = ring
     .over(view::Live::Is(true))
     .points(view::Live::Is(false))
     .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
     .radius(view::Live::Is(21.0))
-    .edge(view::Live::By(fn() { (2.0, lg::colors().accent) }))
+    .edge(view::Live::By(fn() { (2.0, lg::colors_in(ring).accent) }))
   })
 }
 
@@ -337,7 +337,7 @@ fn lib_glass_trigger(
     .radius(view::Live::Is(16.0))
     .shadow_outside(view::Live::Is(true))
     .shadow(view::Live::Is(lg::shadow_default))
-    .glass(view::Live::By(fn() { Some(lg::liquid_control_glass(tint=tint)) }))
+    .glass(view::Live::By(fn() { Some(lg::liquid_control_glass(tint=tint, dark=lg::is_dark_in(v))) }))
     match width {
       Some(w) => {
         let _ = v.width(view::Live::Is(Some(w)))
@@ -347,7 +347,7 @@ fn lib_glass_trigger(
     let _ = v.box(fn(w) {
       let _ = w
       .words(view::Live::Is(label), look=lg::words_at(15.0, weight=lg::weight_medium))
-      .ink(view::Live::By(fn() { if has_tint { lg::white } else { lg::colors().content } }))
+      .ink(view::Live::By(fn() { if has_tint { lg::white } else { lg::colors_in(w).content } }))
     })
     v.show(fn() { d.focus_shown() }, fn(ring) {
       let _ = ring
@@ -355,7 +355,7 @@ fn lib_glass_trigger(
       .points(view::Live::Is(false))
       .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
       .radius(view::Live::Is(27.0))
-      .edge(view::Live::By(fn() { (2.0, lg::colors().accent) }))
+      .edge(view::Live::By(fn() { (2.0, lg::colors_in(ring).accent) }))
     })
   }
 }
@@ -548,14 +548,14 @@ fn lib_controls_section(
           let _ = t1.row(view::Live::Is(true)).gap(view::Live::Is(10.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           let _ = lg::liquid_toggle_node(t1, fn() { toggle_a.get() }, fn(v) { toggle_a.set(v) }, fn() { "Refraction" })
           let _ = t1.box(fn(w) {
-            let _ = w.words(view::Live::Is("Refraction"), look=lg::words_at(14.0, weight=500)).ink(view::Live::By(fn() { lg::colors().content }))
+            let _ = w.words(view::Live::Is("Refraction"), look=lg::words_at(14.0, weight=500)).ink(view::Live::By(fn() { lg::colors_in(w).content }))
           })
         })
         let _ = row.box(fn(t2) {
           let _ = t2.row(view::Live::Is(true)).gap(view::Live::Is(10.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           let _ = lg::liquid_toggle_node(t2, fn() { toggle_b.get() }, fn(v) { toggle_b.set(v) }, fn() { "Specular Glint" })
           let _ = t2.box(fn(w) {
-            let _ = w.words(view::Live::Is("Specular Glint"), look=lg::words_at(14.0, weight=500)).ink(view::Live::By(fn() { lg::colors().content }))
+            let _ = w.words(view::Live::Is("Specular Glint"), look=lg::words_at(14.0, weight=500)).ink(view::Live::By(fn() { lg::colors_in(w).content }))
           })
         })
         let _ = row.box(fn(sl) {
@@ -580,7 +580,7 @@ fn lib_controls_section(
       let _ = stat.box(fn(w) {
         let _ = w
         .words(view::Live::By(fn() { last_evt.get() }), look=lg::words_at(13.0, weight=500))
-        .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.78) }))
+        .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.78) }))
       })
     })
   })
@@ -777,7 +777,7 @@ fn lib_inputs_section(
               }),
               look=lg::words_at(12.0, weight=500),
             )
-            .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.68) }))
+            .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.68) }))
           })
         })
       })
@@ -860,7 +860,7 @@ fn lib_navigation_section(
             pad_x=9.0,
             active=fn() { tb_tool.get() == 0 },
             content=fn(c) {
-              let ink = fn() { if tb_tool.get() == 0 { lg::white } else { lg::colors().content } }
+              let ink = fn() { if tb_tool.get() == 0 { lg::white } else { lg::colors_in(c).content } }
               icon_prism(c, 14.0, ink)
               let _ = c.box(fn(w) {
                 let _ = w.words(view::Live::Is("Prism"), look=lg::words_at(13.0, weight=500)).ink(view::Live::By(ink))
@@ -879,7 +879,7 @@ fn lib_navigation_section(
             pad_x=9.0,
             active=fn() { tb_tool.get() == 1 },
             content=fn(c) {
-              let ink = fn() { if tb_tool.get() == 1 { lg::white } else { lg::colors().content } }
+              let ink = fn() { if tb_tool.get() == 1 { lg::white } else { lg::colors_in(c).content } }
               icon_grid(c, 14.0, ink)
               let _ = c.box(fn(w) {
                 let _ = w.words(view::Live::Is("Grid"), look=lg::words_at(13.0, weight=500)).ink(view::Live::By(ink))
@@ -898,7 +898,7 @@ fn lib_navigation_section(
             pad_x=9.0,
             active=fn() { tb_tool.get() == 2 },
             content=fn(c) {
-              let ink = fn() { if tb_tool.get() == 2 { lg::white } else { lg::colors().content } }
+              let ink = fn() { if tb_tool.get() == 2 { lg::white } else { lg::colors_in(c).content } }
               icon_layers(c, 14.0, ink)
               let _ = c.box(fn(w) {
                 let _ = w.words(view::Live::Is("Layers"), look=lg::words_at(13.0, weight=500)).ink(view::Live::By(ink))
@@ -913,13 +913,13 @@ fn lib_navigation_section(
             flat=true,
             ghost=true,
             pad_x=8.0,
-            content=fn(c) { icon_refresh(c, 14.0, fn() { lg::colors().content }) },
+            content=fn(c) { icon_refresh(c, 14.0, fn() { lg::colors_in(c).content }) },
           )
         })
         let _ = tb_row.box(fn(w) {
           let _ = w
           .words(view::Live::By(fn() { last_nav.get() }), look=lg::words_at(12.5, weight=500))
-          .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.72) }))
+          .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.72) }))
         })
       })
       let _ = sec.box(fn(ct_col) {
@@ -937,7 +937,7 @@ fn lib_navigation_section(
               view::Live::By(fn() { if is_phone() { "Collapsible Tabs" } else { "Collapsible Tabs · drag or minimize" } }),
               look=lg::words_at(12.0, weight=500),
             )
-            .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.74) }))
+            .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.74) }))
           })
           let _ = lg::liquid_button_node(
             ct_hdr,
@@ -1054,7 +1054,7 @@ fn lib_navigation_section(
                 view::Live::Is("lg::liquid_nav_bar_node(root, fn() { \"Studio\" })\nlg::liquid_list_node(root, fn() { rows })"),
                 look=lg::words_at(12.0, weight=500, wrap=true),
               )
-              .ink(view::Live::By(fn() { lg::colors().content }))
+              .ink(view::Live::By(fn() { lg::colors_in(w).content }))
             })
           },
           subtitle=fn() { "Expand to inspect live usage" },
@@ -1088,7 +1088,7 @@ fn lib_navigation_section(
                   fn(v) { lg::set_dark(Some(v)) },
                   fn() { "Deck Theme" },
                   icon=fn(box, _ink) {
-                    let ink = fn() { if lg::is_dark() { lg::white } else { 0x1C2430D9L } }
+                    let ink = fn() { if lg::is_dark() || lg::is_dark_in(box) { lg::white } else { 0x1C2430D9L } }
                     box.pick(fn() { lg::is_dark() }, fn(inner, d) {
                       if d { icon_moon(inner, 24.0, ink) } else { icon_sun(inner, 24.0, ink) }
                     }, at_once=true)
@@ -1100,7 +1100,7 @@ fn lib_navigation_section(
                   fn(v) { grid_on.set(v) },
                   fn() { "Deck Grid" },
                   icon=fn(box, _ink) {
-                    icon_grid(box, 24.0, fn() { if grid_on.get() || lg::is_dark() { lg::white } else { 0x1C2430D9L } })
+                    icon_grid(box, 24.0, fn() { if grid_on.get() || lg::is_dark_in(box) { lg::white } else { 0x1C2430D9L } })
                   },
                 )
               })
@@ -1112,7 +1112,7 @@ fn lib_navigation_section(
                   fn(v) { boost.set(v) },
                   fn() { "Deck Glow" },
                   icon=fn(box, _ink) {
-                    icon_bolt(box, 24.0, fn() { if boost.get() || lg::is_dark() { lg::white } else { 0x1C2430D9L } })
+                    icon_bolt(box, 24.0, fn() { if boost.get() || lg::is_dark_in(box) { lg::white } else { 0x1C2430D9L } })
                   },
                 )
                 let _ = lg::liquid_control_item_node(
@@ -1121,7 +1121,7 @@ fn lib_navigation_section(
                   fn(_) { last_nav.set("Deck pulse") },
                   fn() { "Deck Pulse" },
                   icon=fn(box, _ink) {
-                    icon_play(box, 22.0, fn() { if lg::is_dark() { lg::white } else { 0x1C2430D9L } })
+                    icon_play(box, 22.0, fn() { if lg::is_dark_in(box) { lg::white } else { 0x1C2430D9L } })
                   },
                 )
               })
@@ -1163,7 +1163,7 @@ fn lib_navigation_section(
 fn right_tile_stack(parent : view::View, last_nav : signals::Signal[String]) -> Unit {
   let _ = parent.box(fn(col) {
     let _ = col.gap(view::Live::Is(lg::tile_gap))
-    let ink = fn() { if lg::is_dark() { lg::white } else { 0x1C2430E6L } }
+    let ink = fn() { if lg::is_dark_in(col) { lg::white } else { 0x1C2430E6L } }
     let _ = lg::liquid_control_tile_node(
       col,
       fn() { "Tile Play" },
@@ -1246,7 +1246,7 @@ fn lib_overlays_section(
           anchor_size=(96.0, 32.0),
           trigger_face=fn(v) {
             let _ = v.box(fn(w) {
-              let _ = w.words(view::Live::Is("Open Menu"), look=lg::words_at(13.0, weight=lg::weight_medium)).ink(view::Live::By(fn() { lg::colors().content }))
+              let _ = w.words(view::Live::Is("Open Menu"), look=lg::words_at(13.0, weight=lg::weight_medium)).ink(view::Live::By(fn() { lg::colors_in(w).content }))
             })
           },
         )
@@ -1281,7 +1281,7 @@ fn lib_overlays_section(
             let _ = c.box(fn(w) {
               let _ = w
               .words(view::Live::Is("Optical Pipeline"), look=lg::words_at(14.0, weight=600))
-              .ink(view::Live::By(fn() { lg::colors().content }))
+              .ink(view::Live::By(fn() { lg::colors_in(w).content }))
             })
             let _ = c.box(fn(w) {
               let _ = w
@@ -1289,14 +1289,14 @@ fn lib_overlays_section(
                 view::Live::Is("Single-pass SDF bevel refraction with shared backdrop capture."),
                 look=lg::words_at(13.0, wrap=true),
               )
-              .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.78) }))
+              .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.78) }))
             })
           },
           placement=headless::Placement::BelowStart,
           anchor_size=(84.0, 32.0),
           trigger_face=fn(v) {
             let _ = v.box(fn(w) {
-              let _ = w.words(view::Live::Is("Popover"), look=lg::words_at(13.0, weight=lg::weight_medium)).ink(view::Live::By(fn() { lg::colors().content }))
+              let _ = w.words(view::Live::Is("Popover"), look=lg::words_at(13.0, weight=lg::weight_medium)).ink(view::Live::By(fn() { lg::colors_in(w).content }))
             })
           },
         )
@@ -1352,7 +1352,7 @@ fn lib_overlays_section(
         let _ = row.box(fn(w) {
           let _ = w
           .words(view::Live::By(fn() { last_ovl.get() }), look=lg::words_at(12.5, weight=500))
-          .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.72) }))
+          .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.72) }))
         })
       })
     })
@@ -1448,7 +1448,7 @@ fn lib_overlays_section(
           let _ = ind.row(view::Live::Is(true)).gap(view::Live::Is(10.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           let _ = lg::liquid_toggle_node(ind, fn() { prog_indet.get() }, fn(v) { prog_indet.set(v) }, fn() { "Indeterminate" })
           let _ = ind.box(fn(w) {
-            let _ = w.words(view::Live::Is("Indeterminate"), look=lg::words_at(13.5, weight=500)).ink(view::Live::By(fn() { lg::colors().content }))
+            let _ = w.words(view::Live::Is("Indeterminate"), look=lg::words_at(13.5, weight=500)).ink(view::Live::By(fn() { lg::colors_in(w).content }))
           })
         })
       })
@@ -1763,7 +1763,7 @@ fn library_page(
     dialog_open.get()
   }
   let canvas_bg = fn() -> Int64 {
-    if lg::is_dark() { 0x090A0EFFL } else { 0xF4F1EAFFL }
+    if lg::is_dark_in(root) { 0x090A0EFFL } else { 0xF4F1EAFFL }
   }
   let dock_way = motion::NodeWay::new(1.0)
   root.reacts(
@@ -1988,11 +1988,11 @@ fn library_page(
               leading=fn(s) {
                 let _ = s.box(fn(brand) {
                   let _ = brand.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(8.0))
-                  icon_brand_mark(brand, 20.0, fn() { lg::colors().content })
+                  icon_brand_mark(brand, 20.0, fn() { lg::colors_in(brand).content })
                   brand.show(is_phone, fn(lbl) {
                     let _ = lbl
                     .words(view::Live::Is("Invar"), look=lg::words_at(16.5, weight=600))
-                    .ink(view::Live::By(fn() { lg::colors().content }))
+                    .ink(view::Live::By(fn() { lg::colors_in(lbl).content }))
                   }, at_once=true)
                 })
                 s.show(fn() { !is_narrow() }, fn(slot) {
@@ -2056,7 +2056,7 @@ fn library_page(
                   menu_label=fn() { "Studio Menu" },
                   placement=headless::Placement::BelowEnd,
                   anchor_size=(36.0, 36.0),
-                  trigger_face=fn(v) { icon_sliders(v, 16.0, fn() { lg::colors().content }) },
+                  trigger_face=fn(v) { icon_sliders(v, 16.0, fn() { lg::colors_in(v).content }) },
                 )
               },
             )
@@ -2110,7 +2110,7 @@ fn library_page(
                 let _ = foot.box(fn(w) {
                   let _ = w
                   .words(view::Live::Is("100% Pure Pion · 0 DOM"), look=lg::words_at(12.0, weight=500))
-                  .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.74) }))
+                  .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.74) }))
                 })
               })
             })
@@ -2280,7 +2280,7 @@ fn library_page(
                   let _ = foot.box(fn(w) {
                     let _ = w
                     .words(view::Live::Is("60 fps · MIT"), look=lg::words_at(12.0, weight=500))
-                    .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.74) }))
+                    .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.74) }))
                   })
                 })
               }, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
@@ -2312,7 +2312,7 @@ fn library_page(
                     view::Live::Is("Floating 10pt island glass drawer. Drag horizontally toward the edge to dismiss, or over-pull for rubber-band resistance."),
                     look=lg::words_at(13.5, wrap=true),
                   )
-                  .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.82) }))
+                  .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.82) }))
                 })
                 let _ = lg::liquid_list_node(
                   b,
@@ -2371,7 +2371,7 @@ fn library_page(
                 let _ = f.box(fn(w) {
                   let _ = w
                   .words(view::Live::Is("Drag edge or Esc"), look=lg::words_at(12.5, weight=500))
-                  .ink(view::Live::By(fn() { lg::alpha(lg::colors().content, 0.72) }))
+                  .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.72) }))
                 })
                 let _ = headless::button(f, fn() { "Done" }, fn(_e) -> Unit { drawer_open.set(false) }, fn(bv, btn) {
                   let _ = bv
@@ -2390,7 +2390,7 @@ fn library_page(
                     .points(view::Live::Is(false))
                     .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
                     .radius(view::Live::Is(19.0))
-                    .edge(view::Live::By(fn() { (2.0, lg::colors().accent) }))
+                    .edge(view::Live::By(fn() { (2.0, lg::colors_in(ring).accent) }))
                   })
                 })
               },
@@ -2413,7 +2413,7 @@ fn library_page(
                   view::Live::Is("Drag the top handle up to morph into a full-height docked reading surface, or drag down past 80pt to dismiss."),
                   look=lg::words_at(14.5, wrap=true),
                 )
-                .ink(view::Live::By(fn() { lg::colors().content }))
+                .ink(view::Live::By(fn() { lg::colors_in(w).content }))
               })
               let _ = lg::liquid_progress_bar_node(b, fn() { Some(0.82) }, label=fn() { "Metal Shader Cache" }, show_value=true)
             },
@@ -2453,7 +2453,7 @@ fn library_page(
                     .points(view::Live::Is(false))
                     .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
                     .radius(view::Live::Is(19.0))
-                    .edge(view::Live::By(fn() { (2.0, lg::colors().accent) }))
+                    .edge(view::Live::By(fn() { (2.0, lg::colors_in(ring).accent) }))
                   })
                 },
               )
