@@ -35,6 +35,13 @@ let content_clips_self : Int = 64
 let content_clips_way_shift : Int = 7
 let content_cached : Int = 1 << 9
 let draw_has_off : Int = 1 << 10
+let node_words_as_said : Int = 1 << 11
+let node_structure_box : Int = 1 << 12
+let node_structure_own : Int = 1 << 13
+let node_structure_synced : Int = 1 << 14
+let node_each_row : Int = 1 << 15
+let node_held_flags : Int = draw_has_off | node_words_as_said | node_structure_box |
+  node_structure_own | node_structure_synced | node_each_row
 let content_flags : Int = content_ready | content_draws_any | content_seen |
   content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
@@ -44,6 +51,10 @@ fn Node::draw_flag(self : Node, flag : Int) -> Bool {
 
 fn Node::set_draw_flag(self : Node, flag : Int, value : Bool) -> Unit {
   self.draw_flags = if value { self.draw_flags | flag } else { self.draw_flags & flag.lnot() }
+}
+
+fn Node::is_each_row(self : Node) -> Bool {
+  self.draw_flag(node_each_row)
 }
 
 fn Node::content_ready(self : Node) -> Bool {
@@ -452,7 +463,6 @@ struct NodeInput {
   mut bones : Int64
   // (what it says it is: View::says)
   mut said : Option[Said]
-  mut words_as_said : Bool
   mut allow_ellipsis : Bool
   mut cut_middle : Bool
   mut offset_snap : Bool
@@ -484,10 +494,6 @@ struct NodeInput {
   mut within_cell : Option[signals::Signal[Bool]]
   mut piece_cell : Option[(signals::Signal[Int], (Double, Double) -> Int)]
   mut said_cell : Option[signals::Signal[Int]]
-  mut each_row : Bool
-  mut structure_box : Bool
-  mut structure_own : Bool
-  mut structure_synced : Bool
   mut input_cell : Option[signals::Signal[Bool]]
   mut focusable : Bool
   mut cursor : Option[Cursor]
@@ -559,7 +565,6 @@ fn NodeInput::new() -> NodeInput {
     owned: true,
     bones: 0L,
     said: Option::None,
-    words_as_said: false,
     allow_ellipsis: false,
     cut_middle: false,
     offset_snap: false,
@@ -590,10 +595,6 @@ fn NodeInput::new() -> NodeInput {
     within_cell: Option::None,
     piece_cell: Option::None,
     said_cell: Option::None,
-    each_row: false,
-    structure_box: false,
-    structure_own: false,
-    structure_synced: false,
     input_cell: Option::None,
     focusable: false,
     cursor: Option::None,
@@ -882,7 +883,6 @@ fn Node::life_mut(self : Node) -> NodeLife {
 fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   self.bones == 0L &&
   self.said is Option::None &&
-  self.words_as_said == false &&
   self.allow_ellipsis == false &&
   self.cut_middle == false &&
   self.offset_snap == false &&
@@ -913,10 +913,6 @@ fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   self.within_last == false &&
   self.piece_cell is Option::None &&
   self.said_cell is Option::None &&
-  self.each_row == false &&
-  self.structure_box == false &&
-  self.structure_own == false &&
-  self.structure_synced == false &&
   self.input_cell is Option::None &&
   self.focusable == false &&
   self.cursor is Option::None &&

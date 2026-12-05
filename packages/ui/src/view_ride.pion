@@ -52,8 +52,8 @@ struct RideKept {
   pack : SegPack
   spots : Array[RideSpot]
   owners_o : Array[Int]
-  owners_cx : Array[Double]
-  owners_cy : Array[Double]
+  owners_x0 : Array[Double]
+  owners_x1 : Array[Double]
   owners_tat : Array[Int]
   owners_tgen : Array[Int]
   owners_mk : Array[Int]
@@ -61,7 +61,7 @@ struct RideKept {
   inside_x : Bool
   inside_y : Bool
   nodes : Int
-  kept : Array[Array[(Int, Double, Double)]]
+  kept : Array[KeptGlyphs]
   group : Int
   heads : Bool
   out : Int
@@ -81,7 +81,7 @@ struct RideKept {
 let empty_ride_ints : Array[Int] = []
 let empty_ride_doubles : Array[Double] = []
 let empty_ride_spots : Array[RideSpot] = []
-let empty_ride_kept : Array[Array[(Int, Double, Double)]] = []
+let empty_ride_kept : Array[KeptGlyphs] = []
 
 ///|
 /// How many scrims the old frame has as the window's tree is painted (dr.scrims: its layers' with a scrim, built before
@@ -119,7 +119,7 @@ struct ListRiding {
   mut spoiled : Bool
   mut anew : Bool
   mut nodes : Int
-  mut kept : Array[Array[(Int, Double, Double)]]
+  mut kept : Array[KeptGlyphs]
   mut pictures : Array[RideSpot]
 }
 
@@ -190,7 +190,7 @@ struct Riding {
   mut x1 : Double
   mut y1 : Double
   mut nodes : Int
-  mut kept : Array[Array[(Int, Double, Double)]]
+  mut kept : Array[KeptGlyphs]
   island : Bool
   holder : Bool
 }
@@ -649,7 +649,7 @@ fn ride_append_spots(r : Riding, more : Array[RideSpot]) -> Unit {
 }
 
 ///|
-fn ride_push_kept(r : Riding, kept : Array[(Int, Double, Double)]) -> Unit {
+fn ride_push_kept(r : Riding, kept : KeptGlyphs) -> Unit {
   if kept.is_empty() {
     return
   }
@@ -661,7 +661,7 @@ fn ride_push_kept(r : Riding, kept : Array[(Int, Double, Double)]) -> Unit {
 }
 
 ///|
-fn ride_append_kept(r : Riding, more : Array[Array[(Int, Double, Double)]]) -> Unit {
+fn ride_append_kept(r : Riding, more : Array[KeptGlyphs]) -> Unit {
   if more.is_empty() {
     return
   }
@@ -914,31 +914,35 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   )
   let owned = inst_owners_kept()
   let owners_o : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
-  let owners_cx : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
-  let owners_cy : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
+  let owners_x0 : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
+  let owners_x1 : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
   let owners_tat : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
   let owners_tgen : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
   let owners_mk : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
   if owned {
     let o = inst_owners.owner
-    let cx = inst_owners.cell_x
-    let cy = inst_owners.cell_y
+    let x0 = inst_owners.cell_x0
+    let x1 = inst_owners.cell_x1
     let tat = inst_owners.tree_at
     let tgen = inst_owners.tree_gen
     let mk = inst_owners.mark
-    let no = o.length()
-    let ncx = cx.length()
-    let ncy = cy.length()
-    let ntat = tat.length()
-    let ntgen = tgen.length()
-    let nmk = mk.length()
+    let n_own = o.length()
     for k in r.k0..<self.ninst {
-      owners_o.push(if k < no { o[k] } else { -1 })
-      owners_cx.push(if k < ncx { cx[k] } else { 0.0 })
-      owners_cy.push(if k < ncy { cy[k] } else { 1.0 })
-      owners_tat.push(if k < ntat { tat[k] } else { -1 })
-      owners_tgen.push(if k < ntgen { tgen[k] } else { 0 })
-      owners_mk.push(if k < nmk { mk[k] } else { 0 })
+      if k < n_own {
+        owners_o.push(o[k])
+        owners_x0.push(x0[k])
+        owners_x1.push(x1[k])
+        owners_tat.push(tat[k])
+        owners_tgen.push(tgen[k])
+        owners_mk.push(mk[k])
+      } else {
+        owners_o.push(-1)
+        owners_x0.push(0.0)
+        owners_x1.push(1.0)
+        owners_tat.push(-1)
+        owners_tgen.push(0)
+        owners_mk.push(0)
+      }
     }
   }
   let segs = self.segs_from(r.seg0)
@@ -974,8 +978,8 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     pack: SegPack::new(),
     spots: spots,
     owners_o: owners_o,
-    owners_cx: owners_cx,
-    owners_cy: owners_cy,
+    owners_x0: owners_x0,
+    owners_x1: owners_x1,
     owners_tat: owners_tat,
     owners_tgen: owners_tgen,
     owners_mk: owners_mk,
@@ -1227,72 +1231,37 @@ fn Ctx::ride_copy(self : Ctx, k : RideKept, i0 : Int, i1 : Int, dx : Double, dy 
     ride_put(k, i0, n, self.inst, at, dx, dy, seg_by, 0.0, 0.0, 0.0, 0.0)
   }
   if k.owned {
+    inst_owners.pad_to(at)
     let o = inst_owners.owner
-    let cx = inst_owners.cell_x
-    let cy = inst_owners.cell_y
+    let x0 = inst_owners.cell_x0
+    let x1 = inst_owners.cell_x1
     let tat = inst_owners.tree_at
     let tgen = inst_owners.tree_gen
     let mk = inst_owners.mark
-    while o.length() < at {
-      o.push(-1)
-    }
-    while mk.length() < at {
-      mk.push(0)
-    }
-    while cx.length() < at {
-      cx.push(0.0)
-    }
-    while cy.length() < at {
-      cy.push(1.0)
-    }
-    while tat.length() < at {
-      tat.push(-1)
-    }
-    while tgen.length() < at {
-      tgen.push(0)
-    }
     let ko = k.owners_o
-    let kcx = k.owners_cx
-    let kcy = k.owners_cy
+    let kx0 = k.owners_x0
+    let kx1 = k.owners_x1
     let ktat = k.owners_tat
     let ktgen = k.owners_tgen
     let kmk = k.owners_mk
-    if o.length() == at && mk.length() == at && cx.length() == at && cy.length() == at && tat.length() == at && tgen.length() == at {
+    if o.length() == at {
       for i in 0..<n {
         let s = i0 + i
         o.push(ko[s])
-        cx.push(kcx[s])
-        cy.push(kcy[s])
+        x0.push(kx0[s])
+        x1.push(kx1[s])
         tat.push(ktat[s])
         tgen.push(ktgen[s])
         mk.push(kmk[s])
       }
     } else {
-      let end = at + n
-      while o.length() < end {
-        o.push(-1)
-      }
-      while mk.length() < end {
-        mk.push(0)
-      }
-      while cx.length() < end {
-        cx.push(0.0)
-      }
-      while cy.length() < end {
-        cy.push(1.0)
-      }
-      while tat.length() < end {
-        tat.push(-1)
-      }
-      while tgen.length() < end {
-        tgen.push(0)
-      }
+      inst_owners.pad_to(at + n)
       for i in 0..<n {
         let q = at + i
         let s = i0 + i
         o[q] = ko[s]
-        cx[q] = kcx[s]
-        cy[q] = kcy[s]
+        x0[q] = kx0[s]
+        x1[q] = kx1[s]
         tat[q] = ktat[s]
         tgen[q] = ktgen[s]
         mk[q] = kmk[s]
@@ -2070,7 +2039,7 @@ fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Uni
       w
     }
   }
-  let kept : Array[(Int, Double, Double)] = []
+  let kept = KeptGlyphs::new()
   let was = glyphs_kept.v
   glyphs_kept.v = Some(kept)
   // (what it asks of the frames as it is painted: a frame, a moment, a cycle, apart from what the rest of the frame asks;
@@ -2160,7 +2129,7 @@ fn list_picture(spot : RideSpot) -> Unit {
 
 ///|
 /// The glyphs a block drawn now draws from (ViewBlock's `kept`), held for the row and the list being drawn (view_glyphs_held).
-fn ride_glyphs_kept(kept : Array[(Int, Double, Double)]) -> Unit {
+fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
   if kept.is_empty() {
     return
   }
@@ -2432,31 +2401,35 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   }
   let owned = inst_owners_kept()
   let owners_o : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
-  let owners_cx : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
-  let owners_cy : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
+  let owners_x0 : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
+  let owners_x1 : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
   let owners_tat : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
   let owners_tgen : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
   let owners_mk : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
   if owned {
     let o = inst_owners.owner
-    let cx = inst_owners.cell_x
-    let cy = inst_owners.cell_y
+    let x0 = inst_owners.cell_x0
+    let x1 = inst_owners.cell_x1
     let tat = inst_owners.tree_at
     let tgen = inst_owners.tree_gen
     let mk = inst_owners.mark
-    let no = o.length()
-    let ncx = cx.length()
-    let ncy = cy.length()
-    let ntat = tat.length()
-    let ntgen = tgen.length()
-    let nmk = mk.length()
+    let n_own = o.length()
     for k in l.k0..<self.ninst {
-      owners_o.push(if k < no { o[k] } else { -1 })
-      owners_cx.push(if k < ncx { cx[k] } else { 0.0 })
-      owners_cy.push(if k < ncy { cy[k] } else { 1.0 })
-      owners_tat.push(if k < ntat { tat[k] } else { -1 })
-      owners_tgen.push(if k < ntgen { tgen[k] } else { 0 })
-      owners_mk.push(if k < nmk { mk[k] } else { 0 })
+      if k < n_own {
+        owners_o.push(o[k])
+        owners_x0.push(x0[k])
+        owners_x1.push(x1[k])
+        owners_tat.push(tat[k])
+        owners_tgen.push(tgen[k])
+        owners_mk.push(mk[k])
+      } else {
+        owners_o.push(-1)
+        owners_x0.push(0.0)
+        owners_x1.push(1.0)
+        owners_tat.push(-1)
+        owners_tgen.push(0)
+        owners_mk.push(0)
+      }
     }
   }
   let segs = self.segs_from(l.seg0)
@@ -2491,8 +2464,8 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     pack: SegPack::new(),
     spots: empty_ride_spots,
     owners_o: owners_o,
-    owners_cx: owners_cx,
-    owners_cy: owners_cy,
+    owners_x0: owners_x0,
+    owners_x1: owners_x1,
     owners_tat: owners_tat,
     owners_tgen: owners_tgen,
     owners_mk: owners_mk,

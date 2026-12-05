@@ -251,8 +251,8 @@ let inst_owners : InstOwners = InstOwners::{
   track: false,
   painting: -1,
   owner: [],
-  cell_x: [],
-  cell_y: [],
+  cell_x0: [],
+  cell_x1: [],
   tree_at: [],
   tree_gen: [],
   tree_painting: Option::None,
@@ -3228,7 +3228,7 @@ let text_cache : TextCache = TextCache::{
 }
 
 // origin: text.pion:285:1:56:75
-let glyphs_kept : signals::Ref[Option[Array[(Int, Double, Double)]]] = signals::ref_new(None)
+let glyphs_kept : signals::Ref[Option[KeptGlyphs]] = signals::ref_new(None)
 
 // origin: text.pion:292:1:31:43
 let glyphs_lost : signals::Ref[Bool] = signals::ref_new(true)

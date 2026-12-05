@@ -1133,39 +1133,14 @@ fn trim_inst_owners_to(k : Int) -> Unit {
   if !inst_owners_kept() {
     return
   }
-  while inst_owners.owner.length() > k { inst_owners.owner.pop() |> ignore }
-  while inst_owners.cell_x.length() > k { inst_owners.cell_x.pop() |> ignore }
-  while inst_owners.cell_y.length() > k { inst_owners.cell_y.pop() |> ignore }
-  while inst_owners.tree_at.length() > k { inst_owners.tree_at.pop() |> ignore }
-  while inst_owners.tree_gen.length() > k { inst_owners.tree_gen.pop() |> ignore }
-  while inst_owners.mark.length() > k { inst_owners.mark.pop() |> ignore }
+  inst_owners.truncate(k)
 }
 
 fn push_inst_owner_node(idx : Int, nid : view::NodeId) -> Unit {
   if !inst_owners_kept() {
     return
   }
-  while inst_owners.owner.length() < idx { inst_owners.owner.push(-1) }
-  while inst_owners.cell_x.length() < idx { inst_owners.cell_x.push(0.0) }
-  while inst_owners.cell_y.length() < idx { inst_owners.cell_y.push(1.0) }
-  while inst_owners.tree_at.length() < idx { inst_owners.tree_at.push(-1) }
-  while inst_owners.tree_gen.length() < idx { inst_owners.tree_gen.push(0) }
-  while inst_owners.mark.length() < idx { inst_owners.mark.push(0) }
-  if inst_owners.owner.length() == idx {
-    inst_owners.owner.push(-1)
-    inst_owners.cell_x.push(0.0)
-    inst_owners.cell_y.push(1.0)
-    inst_owners.tree_at.push(nid.at)
-    inst_owners.tree_gen.push(nid.gen)
-    inst_owners.mark.push(0)
-  } else {
-    inst_owners.owner[idx] = -1
-    inst_owners.cell_x[idx] = 0.0
-    inst_owners.cell_y[idx] = 1.0
-    inst_owners.tree_at[idx] = nid.at
-    inst_owners.tree_gen[idx] = nid.gen
-    inst_owners.mark[idx] = 0
-  }
+  inst_owners.set_entry(idx, -1, 0.0, 1.0, nid.at, nid.gen, 0)
 }
 
 /// Close a `perspectiving` subtree frame: render `[k0 .. end)` into a retained GPU layer (`MB_LAYER_TEX`),

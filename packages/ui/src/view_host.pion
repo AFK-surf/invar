@@ -252,26 +252,66 @@ fn view_handed_comes(c : Ctx) -> Unit {
 ///|
 /// A glyph in a node's `ViewBlock` before it is set on the pixels, with its base key and zoom so its horizontal
 /// subpixel phase (glyph_sub_at) can be updated in place without rebuilding the block.
-struct UnplacedGlyph {
-  mut at : Int
-  x : Double
-  mut ox : Double
-  base : Double
-  mut oy : Double
-  own_x : Double
-  own_y : Double
-  key : Int
-  z : Double
+/// Compact 2-array flat layout of glyphs recorded before final composition (`view_made` -> `view_rephase` / `view_blit`):
+/// `meta` holds stride-2 `(at, key)` ints and `vals` holds stride-7 `(x, ox, base, oy, own_x, own_y, z)` doubles
+/// so all 7 doubles for glyph `i` share a single 56-byte cache line with zero per-glyph heap allocs or RC ops.
+struct UnplacedGlyphs {
+  meta : Array[Int]
+  vals : Array[Double]
 }
+
+fn UnplacedGlyphs::new() -> UnplacedGlyphs {
+  UnplacedGlyphs::{ meta: [], vals: [] }
+}
+
+fn UnplacedGlyphs::with_capacity(n : Int) -> UnplacedGlyphs {
+  UnplacedGlyphs::{ meta: Array::with_capacity(n * 2), vals: Array::with_capacity(n * 7) }
+}
+
+fn UnplacedGlyphs::length(self : UnplacedGlyphs) -> Int {
+  self.meta.length() / 2
+}
+
+fn UnplacedGlyphs::is_empty(self : UnplacedGlyphs) -> Bool {
+  self.meta.is_empty()
+}
+
+fn UnplacedGlyphs::push(
+  self : UnplacedGlyphs,
+  at : Int,
+  x : Double,
+  ox : Double,
+  base : Double,
+  oy : Double,
+  own_x : Double,
+  own_y : Double,
+  key : Int,
+  z : Double,
+) -> Unit {
+  let m = self.meta
+  m.push(at)
+  m.push(key)
+  let v = self.vals
+  v.push(x)
+  v.push(ox)
+  v.push(base)
+  v.push(oy)
+  v.push(own_x)
+  v.push(own_y)
+  v.push(z)
+}
+
+// kept across runs: shared immutable empty sentinel for non-text blocks
+let empty_unplaced_glyphs : UnplacedGlyphs = UnplacedGlyphs::new()
 
 ///|
 /// A node's instances as made (`inst`, where it is its own) and, made where who drew what is kept (inst_owners_kept:
-/// a Tester's), each one's glyph cell across (`cells`, inst_owners' `cell`): what goes with them wherever they are
-/// composed, the node theirs (contrast.pion, words_over.pion).
+/// a Tester's), each one's glyph cell across (`cell_x0`/`cell_x1`, inst_owners' `cell`): what goes with them wherever
+/// they are composed, the node theirs (contrast.pion, words_over.pion).
 struct ViewBlock {
   inst : FixedArray[Double]
-  cell_x : Array[Double]
-  cell_y : Array[Double]
+  cell_x0 : Array[Double]
+  cell_x1 : Array[Double]
   marks : Array[Int]
   split_strokes : Bool
   segs : Array[Double]
@@ -297,8 +337,8 @@ struct ViewBlock {
   cut : (Int, Int)
   w : Double
   h : Double
-  glyphs : Array[UnplacedGlyph]
-  mut kept : Array[(Int, Double, Double)]
+  glyphs : UnplacedGlyphs
+  mut kept : KeptGlyphs
 }
 
 ///|
@@ -4143,17 +4183,12 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
 fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Double, Double), Option[view::NodeId], Int)) {
   let held = FixedArray::make(inst_size, 0.0)
   self.inst.blit_to(held, len=inst_size, src_offset=k * inst_size)
-  let o = inst_owners.owner
-  let cx = inst_owners.cell_x
-  let cy = inst_owners.cell_y
-  let tat = inst_owners.tree_at
-  let tgen = inst_owners.tree_gen
-  let mk = inst_owners.mark
+  let n_own = inst_owners.len()
   let by = (
-    if k < o.length() { o[k] } else { -1 },
-    if k < cx.length() && k < cy.length() { (cx[k], cy[k]) } else { (0.0, 1.0) },
-    if k < tat.length() && tat[k] >= 0 { Some(view::NodeId::{ at: tat[k], gen: tgen[k] }) } else { None },
-    if k < mk.length() { mk[k] } else { 0 },
+    if k < n_own { inst_owners.owner[k] } else { -1 },
+    if k < n_own { (inst_owners.cell_x0[k], inst_owners.cell_x1[k]) } else { (0.0, 1.0) },
+    if k < n_own && inst_owners.tree_at[k] >= 0 { Some(view::NodeId::{ at: inst_owners.tree_at[k], gen: inst_owners.tree_gen[k] }) } else { None },
+    if k < n_own { inst_owners.mark[k] } else { 0 },
   )
   let n = self.ninst
   if k + 1 < n {
@@ -4179,24 +4214,7 @@ fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Doubl
       }
     }
   }
-  if k < o.length() {
-    collections::arr_remove(o, k) |> ignore
-  }
-  if k < cx.length() {
-    collections::arr_remove(cx, k) |> ignore
-  }
-  if k < cy.length() {
-    collections::arr_remove(cy, k) |> ignore
-  }
-  if k < tat.length() {
-    collections::arr_remove(tat, k) |> ignore
-  }
-  if k < tgen.length() {
-    collections::arr_remove(tgen, k) |> ignore
-  }
-  if k < mk.length() {
-    collections::arr_remove(mk, k) |> ignore
-  }
+  inst_owners.remove_at(k)
   self.ninst = n - 1
   (held, by)
 }
@@ -4211,7 +4229,7 @@ fn Ctx::view_ring_put(self : Ctx, held : FixedArray[Double], by : (Int, (Double,
   held.blit_to(self.inst, len=inst_size, dst_offset=k * inst_size)
   self.ninst = k + 1
   // (who drew it, where who drew what is kept as far as this: inst_owned's)
-  if inst_owners_kept() || inst_owners.owner.length() >= k {
+  if inst_owners_kept() || inst_owners.len() >= k {
     let (ow, cel, tre, mar) = by
     let mut tat_v = -1
     let mut tgen_v = 0
@@ -4222,30 +4240,7 @@ fn Ctx::view_ring_put(self : Ctx, held : FixedArray[Double], by : (Int, (Double,
       }
       Option::None => ()
     }
-    while inst_owners.owner.length() <= k {
-      inst_owners.owner.push(-1)
-    }
-    while inst_owners.cell_x.length() <= k {
-      inst_owners.cell_x.push(0.0)
-    }
-    while inst_owners.cell_y.length() <= k {
-      inst_owners.cell_y.push(1.0)
-    }
-    while inst_owners.tree_at.length() <= k {
-      inst_owners.tree_at.push(-1)
-    }
-    while inst_owners.tree_gen.length() <= k {
-      inst_owners.tree_gen.push(0)
-    }
-    while inst_owners.mark.length() <= k {
-      inst_owners.mark.push(0)
-    }
-    inst_owners.owner[k] = ow
-    inst_owners.cell_x[k] = cel.0
-    inst_owners.cell_y[k] = cel.1
-    inst_owners.tree_at[k] = tat_v
-    inst_owners.tree_gen[k] = tgen_v
-    inst_owners.mark[k] = mar
+    inst_owners.set_entry(k, ow, cel.0, cel.1, tat_v, tgen_v, mar)
   }
 }
 
@@ -4416,15 +4411,16 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   let mut glass_merge = 0.0
   let mut glass_break_gap = 0.0
   let mut cut = (0, 0)
-  let glyphs : Array[UnplacedGlyph] = []
+  let bones = c.bones
+  let has_text = bones == 0L && ((c.words != "" && !c.runs.is_empty()) || c.words_drawn.unwrap_or(c.words) != "")
+  let glyphs = if has_text { UnplacedGlyphs::with_capacity(16) } else { empty_unplaced_glyphs }
   // (the glyphs it draws from, told as they are drawn: kept in the atlas as long as it is composed, view_glyphs_held)
   let was_kept = glyphs_kept.v
-  let kept : Array[(Int, Double, Double)] = []
-  glyphs_kept.v = Some(kept)
+  let kept = if has_text { KeptGlyphs::with_capacity(16) } else { empty_kept_glyphs }
+  glyphs_kept.v = if has_text { Some(kept) } else { Option::None }
   // (in its bones (View::bones), what of it is drawn so: one piece of its own box (View::bone_whole), else its grounds
   // and edges in the bones' colour where theirs says something, its words, shapes and picture as their bones: ui's
   // bones.pion, as an old view's are)
-  let bones = c.bones
   let bone_whole = bones != 0L && c.bone_as == 1
   let ground_c = {
     let g = if bones != 0L { self.bone_ground(c.ground, bones) } else { c.ground }
@@ -4964,16 +4960,15 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   inst_owners.tree_painting = was_tree
   let len = (self.ninst - start) * inst_size
   let inst = inst_copy(self.inst, start * inst_size, len)
-  let cell_x : Array[Double] = []
-  let cell_y : Array[Double] = []
+  let cell_x0 : Array[Double] = []
+  let cell_x1 : Array[Double] = []
   if inst_owners_kept() {
-    let icx = inst_owners.cell_x
-    let icy = inst_owners.cell_y
-    let ncx = icx.length()
-    let ncy = icy.length()
+    let icx0 = inst_owners.cell_x0
+    let icx1 = inst_owners.cell_x1
+    let ncx = icx0.length()
     for k in start..<self.ninst {
-      cell_x.push(if k < ncx { icx[k] } else { 0.0 })
-      cell_y.push(if k < ncy { icy[k] } else { 1.0 })
+      cell_x0.push(if k < ncx { icx0[k] } else { 0.0 })
+      cell_x1.push(if k < ncx { icx1[k] } else { 1.0 })
     }
   }
   // (made whatever is kept now: the block is composed again in frames that keep who drew what)
@@ -4992,14 +4987,17 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   self.ninst = start
   self.spans_cut()
   glyphs_kept.v = was_kept
-  for gl in glyphs {
-    gl.at = gl.at - start
+  let gl_meta = glyphs.meta
+  let mut mi = 0
+  while mi < gl_meta.length() {
+    gl_meta[mi] = gl_meta[mi] - start
+    mi = mi + 2
   }
   ViewBlock::{
     split_strokes: split_strokes,
     inst: inst,
-    cell_x: cell_x,
-    cell_y: cell_y,
+    cell_x0: cell_x0,
+    cell_x1: cell_x1,
     marks: marks,
     segs: segs,
     pack: pack,
@@ -5032,16 +5030,19 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
 ///|
 /// Glyph `gl` of block `b` taken at `key` (another phase of it: view_rephase) and its slot written anew; None where it
 /// has nothing to draw now.
-fn rephased(b : ViewBlock, gl : UnplacedGlyph, key : Int, sc : Double, zoom : Double) -> Option[Glyph] {
+fn rephased(b : ViewBlock, i : Int, key : Int, sc : Double, zoom : Double) -> Option[Glyph] {
   let g = glyph(key, sc / zoom)
   if g.gw <= 0.0 {
     return Option::None
   }
-  gl.ox = g.ox / gl.z
-  gl.oy = g.oy / gl.z
-  let off = gl.at * inst_size
-  b.inst[off + 2] = g.gw / gl.z
-  b.inst[off + 3] = g.gh / gl.z
+  let gls = b.glyphs
+  let vp = i * 7
+  let z = gls.vals[vp + 6]
+  gls.vals[vp + 1] = g.ox / z
+  gls.vals[vp + 3] = g.oy / z
+  let off = gls.meta[i * 2] * inst_size
+  b.inst[off + 2] = g.gw / z
+  b.inst[off + 3] = g.gh / z
   b.inst[off + 12] = g.u
   b.inst[off + 13] = g.v
   b.inst[off + 14] = g.gw * (sc / zoom)
@@ -5154,13 +5155,16 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         }
         let gn = b.glyphs.length()
         let has_kept = b.kept.length() == gn
+        let g_meta = b.glyphs.meta
+        let g_vals = b.glyphs.vals
+        let k_key = b.kept.key
         for i in 0..<gn {
           if paint_ahead_buf.length() >= glyphs_ahead_most {
             break
           }
-          let gl = b.glyphs[i]
-          let key = glyph_sub_at(gl.key, origin_x + gl.x, raster_sc, gl.z)
-          if has_kept && key == b.kept[i].0 {
+          let vp = i * 7
+          let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], raster_sc, g_vals[vp + 6])
+          if has_kept && key == k_key[i] {
             continue
           }
           paint_ahead_push(key)
@@ -5287,12 +5291,15 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
 fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double, raster? : (Double, Double)) -> Bool {
   let (sc, zoom) = raster.unwrap_or((self.scale, words_zoom.v))
   let n = b.glyphs.length()
+  let g_meta = b.glyphs.meta
+  let g_vals = b.glyphs.vals
   if paint_phase.v == 1 && n >= paint_ahead_min_batch && paint_ahead_able() {
     let has_kept = b.kept.length() == n
+    let k_key = b.kept.key
     for i in 0..<n {
-      let gl = b.glyphs[i]
-      let key = glyph_sub_at(gl.key, origin_x + gl.x, sc, gl.z)
-      if has_kept && key == b.kept[i].0 {
+      let vp = i * 7
+      let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+      if has_kept && key == k_key[i] {
         continue
       }
       paint_ahead_push(key)
@@ -5308,15 +5315,16 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double, raster? : (Do
     // does)
     let was_kept = glyphs_kept.v
     glyphs_kept.v = None
-    let mut next : Option[Array[(Int, Double, Double)]] = Option::None
+    let k_key = b.kept.key
+    let mut next : Option[KeptGlyphs] = Option::None
     let mut ok = true
     for i in 0..<n {
-      let gl = b.glyphs[i]
-      let key = glyph_sub_at(gl.key, origin_x + gl.x, sc, gl.z)
-      if key == b.kept[i].0 {
+      let vp = i * 7
+      let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+      if key == k_key[i] {
         continue
       }
-      match rephased(b, gl, key, sc, zoom) {
+      match rephased(b, i, key, sc, zoom) {
         Some(g) => {
           let a = match next {
             Some(a) => a
@@ -5326,7 +5334,7 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double, raster? : (Do
               a
             }
           }
-          a[i] = (key, g.u, g.v)
+          a.set_at(i, key, g.u, g.v)
         }
         Option::None => {
           ok = false
@@ -5344,12 +5352,12 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double, raster? : (Do
     return ok
   }
   let was_kept = glyphs_kept.v
-  let next : Array[(Int, Double, Double)] = []
+  let next = KeptGlyphs::with_capacity(n)
   glyphs_kept.v = Some(next)
   let mut ok = true
   for i in 0..<n {
-    let gl = b.glyphs[i]
-    if rephased(b, gl, glyph_sub_at(gl.key, origin_x + gl.x, sc, gl.z), sc, zoom) is Option::None {
+    let vp = i * 7
+    if rephased(b, i, glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6]), sc, zoom) is Option::None {
       ok = false
       break
     }
@@ -5708,70 +5716,82 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       let mut has_ox = false
       let mut last_ox = 0.0
       let mut last_ox_div = 0.0
+      let g_meta = gls.meta
+      let g_vals = gls.vals
+      let mut mi = 0
+      let mut vp = 0
       if sc > 0.0 && same_x && same_y {
         for gi = 0; gi < gl_len; gi = gi + 1 {
-          let gl = gls[gi]
-          let b = at + gl.at * inst_size
-          if !has_ox || gl.ox != last_ox {
-            last_ox = gl.ox
-            last_ox_div = (gl.ox * sc).round() / sc
+          let b = at + g_meta[mi] * inst_size
+          let gl_x = g_vals[vp]
+          let gl_ox = g_vals[vp + 1]
+          let gl_base = g_vals[vp + 2]
+          let gl_oy = g_vals[vp + 3]
+          if !has_ox || gl_ox != last_ox {
+            last_ox = gl_ox
+            last_ox_div = (gl_ox * sc).round() / sc
             has_ox = true
           }
-          let col = if gl.z == 1.0 {
-            glyph_col_of(glyph_qf((x + gl.x) * sc)) / sc
+          let col = if g_vals[vp + 6] == 1.0 {
+            glyph_col_of(glyph_qf((x + gl_x) * sc)) / sc
           } else {
-            on_pixels(x + gl.x, sc)
+            on_pixels(x + gl_x, sc)
           }
-          s[b] = col + last_ox_div + gl.own_x
+          s[b] = col + last_ox_div + g_vals[vp + 4]
           let mut row_changed = false
-          if !has_base || gl.base != last_base {
-            last_base = gl.base
-            last_base_px = (row_f + gl.base * sc + 0.5 + tie_slack).floor()
+          if !has_base || gl_base != last_base {
+            last_base = gl_base
+            last_base_px = (row_f + gl_base * sc + 0.5 + tie_slack).floor()
             has_base = true
             row_changed = true
           }
-          if !has_oy || gl.oy != last_oy {
-            last_oy = gl.oy
-            last_oy_px = (gl.oy * sc + 0.5).floor()
+          if !has_oy || gl_oy != last_oy {
+            last_oy = gl_oy
+            last_oy_px = (gl_oy * sc + 0.5).floor()
             has_oy = true
             row_changed = true
           }
           if row_changed {
             last_row_y_shifted = (row_tp + last_base_px + last_oy_px) / sc
           }
-          s[b + 1] = last_row_y_shifted + gl.own_y
+          s[b + 1] = last_row_y_shifted + g_vals[vp + 5]
+          mi = mi + 2
+          vp = vp + 7
         }
       } else {
         for gi = 0; gi < gl_len; gi = gi + 1 {
           // (and moved by its own look after that, View::glyphs_by: as an old view's glyph is, after it is set on the pixels)
-          let gl = gls[gi]
-          let b = at + gl.at * inst_size
+          let b = at + g_meta[mi] * inst_size
+          let gl_x = g_vals[vp]
+          let gl_ox = g_vals[vp + 1]
+          let gl_base = g_vals[vp + 2]
+          let gl_oy = g_vals[vp + 3]
           let gx_col = if sc <= 0.0 {
-            x_src + gl.x + gl.ox
+            x_src + gl_x + gl_ox
           } else {
-            if !has_ox || gl.ox != last_ox {
-              last_ox = gl.ox
-              last_ox_div = (gl.ox * sc).round() / sc
+            if !has_ox || gl_ox != last_ox {
+              last_ox = gl_ox
+              last_ox_div = (gl_ox * sc).round() / sc
               has_ox = true
             }
-            let col = if gl.z == 1.0 {
-              glyph_col_of(glyph_qf((x_src + gl.x) * sc)) / sc
+            let col = if g_vals[vp + 6] == 1.0 {
+              glyph_col_of(glyph_qf((x_src + gl_x) * sc)) / sc
             } else {
-              on_pixels(x_src + gl.x, sc)
+              on_pixels(x_src + gl_x, sc)
             }
             col + last_ox_div
           }
-          s[b] = (if same_x { gx_col } else { x + gx_col - lx }) + gl.own_x
+          s[b] = (if same_x { gx_col } else { x + gx_col - lx }) + g_vals[vp + 4]
           let mut row_changed = false
-          if !has_base || gl.base != last_base {
-            last_base = gl.base
-            last_base_px = (row_f + gl.base * sc + 0.5 + tie_slack).floor()
+          if !has_base || gl_base != last_base {
+            last_base = gl_base
+            last_base_px = (row_f + gl_base * sc + 0.5 + tie_slack).floor()
             has_base = true
             row_changed = true
           }
-          if !has_oy || gl.oy != last_oy {
-            last_oy = gl.oy
-            last_oy_px = (gl.oy * sc + 0.5).floor()
+          if !has_oy || gl_oy != last_oy {
+            last_oy = gl_oy
+            last_oy_px = (gl_oy * sc + 0.5).floor()
             has_oy = true
             row_changed = true
           }
@@ -5779,7 +5799,9 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             let row_y = (row_tp + last_base_px + last_oy_px) / sc
             last_row_y_shifted = if same_y { row_y } else { y + row_y - ly }
           }
-          s[b + 1] = last_row_y_shifted + gl.own_y
+          s[b + 1] = last_row_y_shifted + g_vals[vp + 5]
+          mi = mi + 2
+          vp = vp + 7
         }
       }
     }
@@ -5820,44 +5842,27 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     }
     // (who drew them, the node, each glyph's cell as made: kept with them wherever they are composed)
     if n > 0 && inst_owners_kept() {
-      let o = inst_owners.owner
-      let cx = inst_owners.cell_x
-      let cy = inst_owners.cell_y
-      let tat = inst_owners.tree_at
-      let tgen = inst_owners.tree_gen
-      let mk = inst_owners.mark
       let base_k = self.ninst
       let id_at = id.at
       let id_gen = id.gen
-      let mcx = made.cell_x
-      let mcy = made.cell_y
+      let mcx0 = made.cell_x0
+      let mcx1 = made.cell_x1
       let marks = made.marks
-      let ncells = mcx.length()
+      let ncells = mcx0.length()
       let nmarks = marks.length()
-      while o.length() < base_k {
-        o.push(-1)
-      }
-      while mk.length() < base_k {
-        mk.push(0)
-      }
-      while cx.length() < base_k {
-        cx.push(0.0)
-      }
-      while cy.length() < base_k {
-        cy.push(1.0)
-      }
-      while tat.length() < base_k {
-        tat.push(-1)
-      }
-      while tgen.length() < base_k {
-        tgen.push(0)
-      }
-      if o.length() == base_k && mk.length() == base_k && cx.length() == base_k && cy.length() == base_k && tat.length() == base_k && tgen.length() == base_k {
+      inst_owners.pad_to(base_k)
+      let o = inst_owners.owner
+      let x0 = inst_owners.cell_x0
+      let x1 = inst_owners.cell_x1
+      let tat = inst_owners.tree_at
+      let tgen = inst_owners.tree_gen
+      let mk = inst_owners.mark
+      if o.length() == base_k {
         for i in 0..<n {
           let mar = if i < nmarks { marks[i] } else { 0 }
           o.push(-1)
-          cx.push(if i < ncells { mcx[i] } else { 0.0 })
-          cy.push(if i < ncells { mcy[i] } else { 1.0 })
+          x0.push(if i < ncells { mcx0[i] } else { 0.0 })
+          x1.push(if i < ncells { mcx1[i] } else { 1.0 })
           tat.push(id_at)
           tgen.push(id_gen)
           mk.push(mar)
@@ -5866,31 +5871,13 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           }
         }
       } else {
-        let end_k = base_k + n
-        while o.length() < end_k {
-          o.push(-1)
-        }
-        while mk.length() < end_k {
-          mk.push(0)
-        }
-        while cx.length() < end_k {
-          cx.push(0.0)
-        }
-        while cy.length() < end_k {
-          cy.push(1.0)
-        }
-        while tat.length() < end_k {
-          tat.push(-1)
-        }
-        while tgen.length() < end_k {
-          tgen.push(0)
-        }
+        inst_owners.pad_to(base_k + n)
         for i in 0..<n {
           let k = base_k + i
           let mar = if i < nmarks { marks[i] } else { 0 }
           o[k] = -1
-          cx[k] = if i < ncells { mcx[i] } else { 0.0 }
-          cy[k] = if i < ncells { mcy[i] } else { 1.0 }
+          x0[k] = if i < ncells { mcx0[i] } else { 0.0 }
+          x1[k] = if i < ncells { mcx1[i] } else { 1.0 }
           tat[k] = id_at
           tgen[k] = id_gen
           mk[k] = mar

@@ -33,7 +33,7 @@ struct RowDrawing {
   node_of : Array[Int]
   line_top : Array[Double]
   line_h : Array[Double]
-  glyphs : Array[(Int, Double, Double)]
+  glyphs : KeptGlyphs
   mut hits_valid : Bool
   mut hits_x : Double
   mut hits_y : Double
@@ -41,8 +41,8 @@ struct RowDrawing {
   hits_band : Array[Double]
   hits_said : Array[SaidAgain]
   owners_o : Array[Int]
-  owners_cx : Array[Double]
-  owners_cy : Array[Double]
+  owners_x0 : Array[Double]
+  owners_x1 : Array[Double]
   owners_tat : Array[Int]
   owners_tgen : Array[Int]
   owners_mk : Array[Int]
@@ -93,7 +93,7 @@ fn row_drawing_new() -> RowDrawing {
     node_of: [],
     line_top: [],
     line_h: [],
-    glyphs: [],
+    glyphs: KeptGlyphs::new(),
     hits_valid: false,
     hits_x: 0.0,
     hits_y: 0.0,
@@ -101,8 +101,8 @@ fn row_drawing_new() -> RowDrawing {
     hits_band: [],
     hits_said: [],
     owners_o: [],
-    owners_cx: [],
-    owners_cy: [],
+    owners_x0: [],
+    owners_x1: [],
     owners_tat: [],
     owners_tgen: [],
     owners_mk: [],
@@ -446,13 +446,15 @@ fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double
     }
     if d.tracks_owners {
       let owner = d.owners_o[q]
-      inst_owned(j)
-      inst_owners.owner[j] = if owner >= 0 { i + owner } else { -1 }
-      inst_owners.cell_x[j] = d.owners_cx[q]
-      inst_owners.cell_y[j] = d.owners_cy[q]
-      inst_owners.tree_at[j] = d.owners_tat[q]
-      inst_owners.tree_gen[j] = d.owners_tgen[q]
-      inst_owners.mark[j] = d.owners_mk[q]
+      inst_owners.set_entry(
+        j,
+        if owner >= 0 { i + owner } else { -1 },
+        d.owners_x0[q],
+        d.owners_x1[q],
+        d.owners_tat[q],
+        d.owners_tgen[q],
+        d.owners_mk[q],
+      )
     }
   }
   self.say_again(d.said, Moved::{
@@ -648,8 +650,8 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   paint_base.wake == wake &&
   self.row_drawing_cuts(start, if plain { row_whole_clip(d.clip, band) } else { d.clip }, d.klass, whole=plain)
   d.owners_o.clear()
-  d.owners_cx.clear()
-  d.owners_cy.clear()
+  d.owners_x0.clear()
+  d.owners_x1.clear()
   d.owners_tat.clear()
   d.owners_tgen.clear()
   d.owners_mk.clear()
@@ -661,8 +663,8 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
         break
       }
       d.owners_o.push(if owner >= 0 { owner - i } else { -1 })
-      d.owners_cx.push(inst_owners.cell_x[j])
-      d.owners_cy.push(inst_owners.cell_y[j])
+      d.owners_x0.push(inst_owners.cell_x0[j])
+      d.owners_x1.push(inst_owners.cell_x1[j])
       d.owners_tat.push(inst_owners.tree_at[j])
       d.owners_tgen.push(inst_owners.tree_gen[j])
       d.owners_mk.push(inst_owners.mark[j])

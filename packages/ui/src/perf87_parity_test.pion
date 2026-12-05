@@ -229,7 +229,7 @@ test "perf87: emit_segs whole-run SegPack caching matches uncached emission for 
 test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placement match reference bit-for-bit" {
   let n_glyphs = 40
   let inst = FixedArray::make(n_glyphs * inst_size, 0.0)
-  let glyphs : Array[UnplacedGlyph] = []
+  let glyphs = UnplacedGlyphs::new()
   for i in 0..<n_glyphs {
     let b = i * inst_size
     inst[b] = (i % 10).to_double() * 8.0
@@ -239,23 +239,23 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
     inst[b + 5] = 1.0
     inst[b + 11] = 1.0
     let row = i / 10
-    glyphs.push(UnplacedGlyph::{
-      at: i,
-      x: (i % 10).to_double() * 8.25,
-      ox: if i % 3 == 0 { 0.0 } else { 0.5 },
-      base: 14.0 + row.to_double() * 18.0,
-      oy: if i % 4 == 0 { -11.0 } else { -9.5 },
-      own_x: if i % 5 == 0 { 0.25 } else { 0.0 },
-      own_y: if i % 7 == 0 { -0.5 } else { 0.0 },
-      key: i + 1,
-      z: if i == 3 { 1.5 } else { 1.0 },
-    })
+    glyphs.push(
+      i,
+      (i % 10).to_double() * 8.25,
+      if i % 3 == 0 { 0.0 } else { 0.5 },
+      14.0 + row.to_double() * 18.0,
+      if i % 4 == 0 { -11.0 } else { -9.5 },
+      if i % 5 == 0 { 0.25 } else { 0.0 },
+      if i % 7 == 0 { -0.5 } else { 0.0 },
+      i + 1,
+      if i == 3 { 1.5 } else { 1.0 },
+    )
   }
   let blk : ViewBlock = ViewBlock::{
     split_strokes: false,
     inst: inst,
-    cell_x: [],
-    cell_y: [],
+    cell_x0: [],
+    cell_x1: [],
     marks: [],
     segs: [],
     pack: SegPack::new(),
@@ -281,7 +281,7 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
     w: 90.0,
     h: 80.0,
     glyphs: glyphs,
-    kept: [],
+    kept: KeptGlyphs::new(),
   }
   let prev_ink_r = glass_paint.ink_r
   glass_paint.ink_r = 0.0
@@ -312,10 +312,16 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
         want[b + 40 + j] = clip_stack[ck + 12 + j]
       }
     }
-    for gl in glyphs {
-      let b = gl.at * inst_size
-      want[b] = (if lx == x { on_glyph_col(x + gl.x, gl.ox, 2.0, z=gl.z) } else { x + on_glyph_col(lx + gl.x, gl.ox, 2.0, z=gl.z) - lx }) + gl.own_x
-      want[b + 1] = (if ly == y { on_glyph_row(y, gl.base, gl.oy, 2.0) } else { y + on_glyph_row(ly, gl.base, gl.oy, 2.0) - ly }) + gl.own_y
+    for gi in 0..<glyphs.length() {
+      let b = glyphs.meta[gi * 2] * inst_size
+      let vp = gi * 7
+      let gx = glyphs.vals[vp]
+      let gox = glyphs.vals[vp + 1]
+      let gbase = glyphs.vals[vp + 2]
+      let goy = glyphs.vals[vp + 3]
+      let gz = glyphs.vals[vp + 6]
+      want[b] = (if lx == x { on_glyph_col(x + gx, gox, 2.0, z=gz) } else { x + on_glyph_col(lx + gx, gox, 2.0, z=gz) - lx }) + glyphs.vals[vp + 4]
+      want[b + 1] = (if ly == y { on_glyph_row(y, gbase, goy, 2.0) } else { y + on_glyph_row(ly, gbase, goy, 2.0) - ly }) + glyphs.vals[vp + 5]
     }
     want
   }
@@ -360,7 +366,7 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
     ..blk,
     inst: band_inst,
     segs: [1.0, 2.0, 3.0, 4.0],
-    glyphs: [],
+    glyphs: UnplacedGlyphs::new(),
   }
   let c_b1 = Ctx::new()
   seg_runs.clear()

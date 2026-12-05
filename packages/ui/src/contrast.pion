@@ -28,14 +28,106 @@ struct InstOwners {
   mut track : Bool
   mut painting : Int
   owner : Array[Int]
-  cell_x : Array[Double]
-  cell_y : Array[Double]
+  cell_x0 : Array[Double]
+  cell_x1 : Array[Double]
   tree_at : Array[Int]
   tree_gen : Array[Int]
   mut tree_painting : Option[view::NodeId]
   tree_words : collections::OrderedMap[view::NodeId, String]
   mark : Array[Int]
   own_colours : collections::OrderedSet[Int]
+}
+
+fn InstOwners::len(self : InstOwners) -> Int {
+  self.owner.length()
+}
+
+fn InstOwners::clear_entries(self : InstOwners) -> Unit {
+  self.owner.clear()
+  self.cell_x0.clear()
+  self.cell_x1.clear()
+  self.tree_at.clear()
+  self.tree_gen.clear()
+  self.mark.clear()
+}
+
+fn InstOwners::pad_to(self : InstOwners, target : Int) -> Unit {
+  let o = self.owner
+  let x0 = self.cell_x0
+  let x1 = self.cell_x1
+  let tat = self.tree_at
+  let tgen = self.tree_gen
+  let mk = self.mark
+  while o.length() < target {
+    o.push(-1)
+    x0.push(0.0)
+    x1.push(1.0)
+    tat.push(-1)
+    tgen.push(0)
+    mk.push(0)
+  }
+}
+
+fn InstOwners::push_entry(
+  self : InstOwners,
+  owner : Int,
+  x0 : Double,
+  x1 : Double,
+  tree_at : Int,
+  tree_gen : Int,
+  mark : Int,
+) -> Unit {
+  self.owner.push(owner)
+  self.cell_x0.push(x0)
+  self.cell_x1.push(x1)
+  self.tree_at.push(tree_at)
+  self.tree_gen.push(tree_gen)
+  self.mark.push(mark)
+}
+
+fn InstOwners::set_entry(
+  self : InstOwners,
+  k : Int,
+  owner : Int,
+  x0 : Double,
+  x1 : Double,
+  tree_at : Int,
+  tree_gen : Int,
+  mark : Int,
+) -> Unit {
+  if self.owner.length() == k {
+    self.push_entry(owner, x0, x1, tree_at, tree_gen, mark)
+    return
+  }
+  self.pad_to(k + 1)
+  self.owner[k] = owner
+  self.cell_x0[k] = x0
+  self.cell_x1[k] = x1
+  self.tree_at[k] = tree_at
+  self.tree_gen[k] = tree_gen
+  self.mark[k] = mark
+}
+
+fn InstOwners::truncate(self : InstOwners, k : Int) -> Unit {
+  while self.owner.length() > k {
+    self.owner.pop() |> ignore
+    self.cell_x0.pop() |> ignore
+    self.cell_x1.pop() |> ignore
+    self.tree_at.pop() |> ignore
+    self.tree_gen.pop() |> ignore
+    self.mark.pop() |> ignore
+  }
+}
+
+fn InstOwners::remove_at(self : InstOwners, k : Int) -> Unit {
+  if k < self.owner.length() {
+    collections::arr_remove(self.owner, k) |> ignore
+    collections::arr_remove(self.cell_x0, k) |> ignore
+    collections::arr_remove(self.cell_x1, k) |> ignore
+    collections::arr_remove(self.tree_at, k) |> ignore
+    collections::arr_remove(self.tree_gen, k) |> ignore
+    collections::arr_remove(self.mark, k) |> ignore
+  }
 }
 
 ///|
@@ -45,12 +137,7 @@ struct InstOwners {
 /// The frame's contrast asked again from nothing: no instance's owner known, no node said in its own colours.
 fn inst_owners_clear() -> Unit {
   inst_owners.painting = -1
-  inst_owners.owner.clear()
-  inst_owners.cell_x.clear()
-  inst_owners.cell_y.clear()
-  inst_owners.tree_at.clear()
-  inst_owners.tree_gen.clear()
-  inst_owners.mark.clear()
+  inst_owners.clear_entries()
   inst_owners.tree_painting = None
   inst_owners.own_colours.clear()
   bone_insts.clear()
@@ -76,12 +163,6 @@ fn inst_owners_kept() -> Bool {
 ///|
 /// Instance `k` drawn by the node being painted.
 fn inst_owned(k : Int) -> Unit {
-  let o = inst_owners.owner
-  let cx = inst_owners.cell_x
-  let cy = inst_owners.cell_y
-  let tat = inst_owners.tree_at
-  let tgen = inst_owners.tree_gen
-  let mk = inst_owners.mark
   let mut pat = -1
   let mut pgen = 0
   match inst_owners.tree_painting {
@@ -91,39 +172,7 @@ fn inst_owned(k : Int) -> Unit {
     }
     Option::None => ()
   }
-  if o.length() == k && mk.length() == k && cx.length() == k && cy.length() == k && tat.length() == k && tgen.length() == k {
-    o.push(inst_owners.painting)
-    mk.push(0)
-    cx.push(0.0)
-    cy.push(1.0)
-    tat.push(pat)
-    tgen.push(pgen)
-    return
-  }
-  while o.length() <= k {
-    o.push(-1)
-  }
-  while mk.length() <= k {
-    mk.push(0)
-  }
-  while cx.length() <= k {
-    cx.push(0.0)
-  }
-  while cy.length() <= k {
-    cy.push(1.0)
-  }
-  while tat.length() <= k {
-    tat.push(-1)
-  }
-  while tgen.length() <= k {
-    tgen.push(0)
-  }
-  o[k] = inst_owners.painting
-  cx[k] = 0.0
-  cy[k] = 1.0
-  tat[k] = pat
-  tgen[k] = pgen
-  mk[k] = 0
+  inst_owners.set_entry(k, inst_owners.painting, 0.0, 1.0, pat, pgen, 0)
 }
 
 ///|
@@ -212,17 +261,17 @@ fn inst_tree_owner(k : Int) -> Option[view::NodeId] {
 ///|
 /// Glyph `k`'s cell across, from `x0` to `x1` where its picture is `gx` across `gw` wide (inst_owners' `cell`).
 fn inst_cell(k : Int, gx : Double, gw : Double, x0 : Double, x1 : Double) -> Unit {
-  if k < inst_owners.cell_x.length() && gw > 0.0 {
-    inst_owners.cell_x[k] = (x0 - gx) / gw
-    inst_owners.cell_y[k] = (x1 - gx) / gw
+  if k < inst_owners.cell_x0.length() && gw > 0.0 {
+    inst_owners.cell_x0[k] = (x0 - gx) / gw
+    inst_owners.cell_x1[k] = (x1 - gx) / gw
   }
 }
 
 ///|
 /// Instance `k`'s cell (inst_owners' `cell`).
 fn inst_cell_of(k : Int) -> (Double, Double) {
-  if k < inst_owners.cell_x.length() {
-    (inst_owners.cell_x[k], inst_owners.cell_y[k])
+  if k < inst_owners.cell_x0.length() {
+    (inst_owners.cell_x0[k], inst_owners.cell_x1[k])
   } else {
     (0.0, 1.0)
   }
@@ -261,12 +310,16 @@ fn inst_owners_raised(tops : Array[(Int, Int)], count : Int) -> Unit {
   let mut to = tops[0].0
   for o in collections::arr_concat(moved, raised) {
     let (ow, cel, tr, mk) = o
-    inst_owners.painting = ow
-    inst_owners.tree_painting = tr
-    inst_owned(to)
-    inst_owners.cell_x[to] = cel.0
-    inst_owners.cell_y[to] = cel.1
-    inst_owners.mark[to] = mk
+    let mut pat = -1
+    let mut pgen = 0
+    match tr {
+      Some(id) => {
+        pat = id.at
+        pgen = id.gen
+      }
+      Option::None => ()
+    }
+    inst_owners.set_entry(to, ow, cel.0, cel.1, pat, pgen, mk)
     to = to + 1
   }
   inst_owners.painting = was

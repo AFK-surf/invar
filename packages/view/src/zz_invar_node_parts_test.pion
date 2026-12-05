@@ -92,7 +92,7 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
   for id in again {
     let m = t.nodes[id.at]
     debug_assert(m.live && !m.look.owned && physical_equal(m.look, default_look), "its look shared again")
-    debug_assert(!m.input.owned, "input as new: owned \{m.input.on_press is Some(_)} \{m.input.within_cell is Some(_)} \{m.input.focusable} \{m.input.structure_box} \{m.input.structure_own} \{m.input.words_as_said} defaults=\{m.input.holds_defaults()} at=\{id.at} first=\{at}")
+    debug_assert(!m.input.owned, "input as new: owned \{m.input.on_press is Some(_)} \{m.input.within_cell is Some(_)} \{m.input.focusable} \{m.draw_flag(node_structure_box)} \{m.draw_flag(node_structure_own)} \{m.draw_flag(node_words_as_said)} defaults=\{m.input.holds_defaults()} at=\{id.at} first=\{at}")
     debug_assert(!m.motion.owned && m.look.dx == 0.0 && m.motion.drawn_off == (0.0, 0.0, 0.0, 0.0), "motion as new")
     debug_assert(m.kids().is_empty(), "holds nothing yet")
   }
@@ -262,21 +262,26 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
 }
 
 ///|
-test "draw_has_off flag tracks set_look_drawn_off and let_go_held" {
+test "draw_has_off flag tracks set_look_drawn_off and real show teardown/reuse" {
   let off_sig = signals::signal((0.0, 0.0))
-  let box_id : Array[NodeId] = []
+  let shown = signals::signal(true)
+  let box_ids : Array[NodeId] = []
   let t = Tree::new(fn(root : View) {
     let _ = root.width(Is(Some(200.0))).height(Is(Some(200.0)))
-    let b = root.box(fn(v : View) {
-      let _ = v
-      .width(Is(Some(40.0)))
-      .height(Is(Some(20.0)))
-      .ground(Is(0xFF0000FFL))
-      .drawn_off(By(fn() { off_sig.get() }), exact=true)
-    })
-    box_id.push(b.id())
+    root.show(
+      fn() { shown.get() },
+      fn(v : View) {
+        let _ = v
+        .width(Is(Some(40.0)))
+        .height(Is(Some(20.0)))
+        .ground(Is(0xFF0000FFL))
+        .drawn_off(By(fn() { off_sig.get() }), exact=true)
+        box_ids.push(v.id())
+      },
+      at_once=true,
+    )
   })
-  let id = box_id[0]
+  let id = box_ids[0]
   let _ = t.frame(200.0, 200.0, now=0.0)
   let n = t.nodes[id.at]
   debug_assert(!n.draw_flag(draw_has_off), "zero drawn_off keeps draw_has_off clear")
@@ -307,9 +312,59 @@ test "draw_has_off flag tracks set_look_drawn_off and let_go_held" {
   off_sig.set((1.0, 0.0))
   let _ = t.frame(200.0, 200.0, now=48.0)
   debug_assert(n.draw_flag(draw_has_off), "non-zero drawn_off re-sets draw_has_off")
-  n.let_go_held()
-  debug_assert(!n.draw_flag(draw_has_off), "let_go_held clears draw_has_off")
+  // Real teardown via View::show(false) -> let_go_held clears draw_has_off; remount reuses cleanly.
+  shown.set(false)
+  let _ = t.frame(200.0, 200.0, now=64.0)
+  debug_assert(!n.live && !n.draw_flag(draw_has_off), "show teardown clears draw_has_off")
+  off_sig.set((0.0, 0.0))
+  shown.set(true)
+  let _ = t.frame(200.0, 200.0, now=80.0)
+  let id2 = box_ids[1]
+  debug_assert(!t.nodes[id2.at].draw_flag(draw_has_off), "reused slot starts with draw_has_off clear")
   t.dispose()
+}
+
+///|
+test "each/show/words_as_said plain rows share no_node_input without allocating NodeInput" {
+  let keys : Array[Int] = []
+  for i in 0..<100 {
+    keys.push(i)
+  }
+  let items = signals::signal(keys)
+  let row_ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+    let _ = root.box(
+      fn(holder : View) {
+        holder.each(
+          fn() { items.get() },
+          fn(k : Int) { k },
+          fn(v : View, item : signals::Signal[Int]) {
+            let k = item.untracked()
+            let _ = v.height(Is(Some(20.0))).words(Is("Row " + k.to_string()))
+            row_ids.push(v.id())
+          },
+          at_once=true,
+        )
+      },
+      words_as_said=true,
+    )
+  })
+  let _ = t.frame(400.0, 400.0, now=0.0)
+  debug_assert(row_ids.length() == 100, "all 100 each rows mounted")
+  for id in row_ids {
+    let n = t.nodes[id.at]
+    debug_assert(
+      !n.input.owned && physical_equal(n.input, no_node_input),
+      "plain each row with words_as_said must not allocate NodeInput",
+    )
+    debug_assert(
+      n.draw_flag(node_structure_box) && n.is_each_row() && n.draw_flag(node_words_as_said),
+      "scalar flags recorded in draw_flags",
+    )
+  }
+  t.dispose()
+  debug_assert(shared_defaults_untouched(), "shared defaults untouched")
 }
 
 ///|

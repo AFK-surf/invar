@@ -35,8 +35,8 @@ fn u86_make_ride_kept(
     pack: SegPack::new(),
     spots: [],
     owners_o: [],
-    owners_cx: [],
-    owners_cy: [],
+    owners_x0: [],
+    owners_x1: [],
     owners_tat: [],
     owners_tgen: [],
     owners_mk: [],
@@ -209,8 +209,8 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
   let blk = ViewBlock::{
     split_strokes: false,
     inst: inst,
-    cell_x: [],
-    cell_y: [],
+    cell_x0: [],
+    cell_x1: [],
     marks: [],
     segs: [],
     pack: SegPack::new(),
@@ -235,8 +235,8 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
     cut: (0, 0),
     w: 100.0,
     h: 100.0,
-    glyphs: [],
-    kept: [],
+    glyphs: UnplacedGlyphs::new(),
+    kept: KeptGlyphs::new(),
   }
   let c = Ctx::new()
   let prev_ink_r = glass_paint.ink_r

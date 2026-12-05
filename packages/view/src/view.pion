@@ -1266,7 +1266,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
   }
   let n = self.nodes[at]
   if words_as_said {
-    n.input_mut().words_as_said = true
+    n.set_draw_flag(node_words_as_said, true)
   }
   match loc {
     Some(l) if self.sources => n.life_mut().source = Some(Source::{ made: l, made_for: Option::None, said: collections::ordered_map_new() })
@@ -2193,7 +2193,7 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
   let words_as_said = words_as_said.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=words_as_said || n.input.words_as_said, loc=loc)
+  let v = self.tree.made(self.at, words_as_said=words_as_said || n.draw_flag(node_words_as_said), loc=loc)
   match made_for {
     Some(l) => v.made_for(l) |> ignore
     Option::None => ()
@@ -2227,8 +2227,8 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
 /// single-child wrapper inside a Row forwards its child's row-shrink contract automatically.
 fn View::structure_box(self : View, make : (View) -> Unit, loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=n.input.words_as_said, loc=loc)
-  self.tree.nodes[v.at].input_mut().structure_box = true
+  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), loc=loc)
+  self.tree.nodes[v.at].set_draw_flag(node_structure_box, true)
   n.kids_mut().push(v.at)
   // clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
   let old_slot = self.tree.parked_slots.get(v.at)
@@ -7743,7 +7743,7 @@ pub fn View::words(self : View, words : Live[String], ink? : Int64, look? : Word
     let look = nd.look
     let t0 = tree.part_began()
     // (at its own size of words: View::words_scale's)
-    let scale = if nd.input.words_as_said { 1.0 } else { (tree.env.words_scale)() }
+    let scale = if nd.draw_flag(node_words_as_said) { 1.0 } else { (tree.env.words_scale)() }
     let prev_tabular = tree.measuring_tabular
     let prev_origin_x = tree.measuring_origin_x
     let prev_origin_known = tree.measuring_origin_known
@@ -10104,7 +10104,7 @@ pub fn View::owned_count(self : View) -> Int {
 /// box until its children are refreshed, so detach its measure and child references before releasing it.
 fn Node::let_go_held(self : Node) -> Unit {
   self.clear_content()
-  self.set_draw_flag(draw_has_off, false)
+  self.draw_flags = self.draw_flags & node_held_flags.lnot()
   if self.look.owned { self.look = default_look }
   if self.motion.owned { self.motion = no_node_motion }
   if self.input.owned { self.input = no_node_input }
@@ -10483,7 +10483,7 @@ pub fn View::lays_out_alone(self : View) -> View {
 /// structure was asked for).
 fn View::slot(self : View, loc : String) -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=n.input.words_as_said, loc=loc)
+  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), loc=loc)
   self.tree.nodes[v.at].slot = true
   self.tree.soft_min_applied(v.at)
   n.kids_mut().push(v.at)
@@ -11903,7 +11903,7 @@ fn View::each_by[T : Eq, K : collections::Hash + Eq + collections::MapKey](self 
       let said = slot.tree.said_count
       let v = slot.structure_box(fn(v) {
         // (a row by its key: what is made in it known by it, View::row_place)
-        v.tree.nodes[v.at].input_mut().each_row = true
+        v.tree.nodes[v.at].set_draw_flag(node_each_row, true)
         row(v, item)
       }, loc=loc)
       let has_content = !slot.tree.structural(v, said)
@@ -12258,7 +12258,7 @@ fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_
           }
           let v = slot.structure_box(fn(v) {
             // (a row by its object: what is made in it known by it, View::row_place)
-            v.tree.nodes[v.at].input_mut().each_row = true
+            v.tree.nodes[v.at].set_draw_flag(node_each_row, true)
             row(v, it)
           }, loc=loc)
           if way {
@@ -12571,7 +12571,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     _ => 0.0
   }
   n.coming = true
-  if n.input.structure_box {
+  if n.draw_flag(node_structure_box) {
     tree.structure_row_sync_one(v.at)
   }
   // (one way with what else comes or goes in its column at this moment and what is on its way there now)
@@ -13028,7 +13028,7 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
     return
   }
   m.coming = false
-  if m.input.structure_box {
+  if m.draw_flag(node_structure_box) {
     tree.structure_row_sync_one(v.at)
   }
   let was_uncut = m.motion.come_uncut || m.motion.come_open_top
@@ -15402,7 +15402,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
     }
     dmax(pbw, said_min)
   } else if n.flex.measure is Option::None {
-    if n.input.structure_synced {
+    if n.draw_flag(node_structure_synced) {
       let ci = self.single_flex_kid(at)
       if ci >= 0 {
         let c = self.nodes[ci]
@@ -15441,8 +15441,8 @@ fn Tree::soft_min_applied_kids(self : Tree, at : Int) -> Unit {
 /// Mark a structure callback box as directly styled/configured by caller code so it stops mirroring a child.
 fn View::mark_structure_own(self : View) -> Unit {
   guard self.live() is Some(n) else { return }
-  if n.input.structure_box && !n.input.structure_own {
-    n.input_mut().structure_own = true
+  if n.draw_flag(node_structure_box) && !n.draw_flag(node_structure_own) {
+    n.set_draw_flag(node_structure_own, true)
     self.tree.structure_row_sync_one(self.at)
   }
 }
@@ -15467,7 +15467,7 @@ fn Tree::flex_kids(self : Tree, at : Int, out : Array[Int]) -> Unit {
 /// Whether `at` is an unstyled, non-animating structure callback box wrapping a single direct flex child.
 fn Tree::is_bare_single_structure(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  if !n.live || !n.input.structure_box || n.input.structure_own || n.coming {
+  if !n.live || !n.draw_flag(node_structure_box) || n.draw_flag(node_structure_own) || n.coming {
     return false
   }
   self.single_flex_kid(at) >= 0
@@ -15478,7 +15478,7 @@ fn Tree::is_bare_single_structure(self : Tree, at : Int) -> Bool {
 /// Row; reset `x` if it is no longer eligible.
 fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
   let nx = self.nodes[x]
-  if !nx.live || !nx.input.structure_box {
+  if !nx.live || !nx.draw_flag(node_structure_box) {
     return
   }
   let xs = nx.flex.style
@@ -15486,7 +15486,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
   while holder >= 0 && (self.nodes[holder].slot || self.is_bare_single_structure(holder)) {
     holder = self.nodes[holder].parent
   }
-  let ci = if !nx.input.structure_own &&
+  let ci = if !nx.draw_flag(node_structure_own) &&
   !nx.coming &&
   holder >= 0 &&
   ((match self.nodes[holder].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })) {
@@ -15498,11 +15498,12 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
   if ci >= 0 {
     let c = self.nodes[ci]
     let cs = c.flex.style
+    let c_synced = c.draw_flag(node_structure_synced)
     let is_shorter = !c.input.cut && c.motion.shorter.length() > 0 && c.look.extra_part.runs.is_empty() && !c.look.words_look.wrap
-    if c.input.cut || is_shorter || c.input.structure_synced {
+    if c.input.cut || is_shorter || c_synced {
       synced = true
-      let shrink = if c.input.structure_synced { cs.shrink } else { 1.0 }
-      let min_w : flex::Dim = if c.input.structure_synced {
+      let shrink = if c_synced { cs.shrink } else { 1.0 }
+      let min_w : flex::Dim = if c_synced {
         cs.get_min_width()
       } else if c.input.cut {
         match c.motion.min_w_said {
@@ -15521,7 +15522,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
           ).0)
         }
       }
-      let max_w : flex::Dim = if c.input.structure_synced {
+      let max_w : flex::Dim = if c_synced {
         cs.get_max_width()
       } else {
         match c.motion.max_w_said {
@@ -15529,7 +15530,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
           _ => .Auto
         }
       }
-      let cut_least = if c.input.structure_synced {
+      let cut_least = if c_synced {
         cs.cut_least()
       } else if c.input.cut && !c.look.words_look.wrap && (c.look.words != "" || !c.look.extra_part.runs.is_empty()) {
         flex::cut_kept_ems * c.look.words_look.size * signals::untracked(fn() { self.words_scale_at(ci) })
@@ -15554,16 +15555,16 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
         xs.set_cut_least(cut_least)
         changed = true
       }
-      let was_synced = nx.input.structure_synced
-      nx.input_mut().structure_synced = true
+      let was_synced = nx.draw_flag(node_structure_synced)
+      nx.set_draw_flag(node_structure_synced, true)
       if changed || !was_synced {
         self.layout_marked_at(x)
         self.soft_min_applied(x)
       }
     }
   }
-  if !synced && nx.input.structure_synced {
-    if nx.input.owned { nx.input.structure_synced = false }
+  if !synced && nx.draw_flag(node_structure_synced) {
+    nx.set_draw_flag(node_structure_synced, false)
     xs.shrink = 0.0
     xs.set_min_width(.Auto)
     xs.set_max_width(.Auto)
@@ -15576,11 +15577,11 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
 ///|
 /// Sync `at` if it is a structure box, and any consecutive `structure_box` ancestors along `box_holder`.
 fn Tree::structure_row_sync(self : Tree, at : Int) -> Unit {
-  if self.nodes[at].input.structure_box {
+  if self.nodes[at].draw_flag(node_structure_box) {
     self.structure_row_sync_one(at)
   }
   let mut p = self.box_holder(at)
-  while p >= 0 && self.nodes[p].input.structure_box {
+  while p >= 0 && self.nodes[p].draw_flag(node_structure_box) {
     self.structure_row_sync_one(p)
     p = self.box_holder(p)
   }
@@ -20071,7 +20072,7 @@ fn __mbt_local_Tree__drawn_box_of_take_17(__mbt_cap_17_box : Array[Double], __mb
         let at = if m.look.words_center { (m.flex.width - lw) / 2.0 } else { 0.0 }
         // (the widest: how it is laid shows where it is on several lines, or on one shorter than its node by more than
         // a point)
-        let line = m.look.words_look.line * (if m.input.words_as_said { 1.0 } else { (__mbt_cap_17_self.env.words_scale)() })
+        let line = m.look.words_look.line * (if m.draw_flag(node_words_as_said) { 1.0 } else { (__mbt_cap_17_self.env.words_scale)() })
         if lw > __mbt_cap_17_widest.v.0 {
           __mbt_cap_17_widest.v = (lw, ox + at, ox + at + lw, lw < m.flex.width - 1.0 || lh > line * 1.5, m.look.words_center)
         }
