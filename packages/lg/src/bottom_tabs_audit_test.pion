@@ -38,7 +38,7 @@ test "lg_bottom_tabs_standalone_and_keyboard_focus_passes_apple_ui_light_and_dar
       assert_apple_ui(t, label="\{tag}_focused_middle")
       // Tap switches tab cleanly
       t.tap_by_name("Rules")
-      t.run_shown(600.0)
+      t.run_shown(springs_out)
       debug_assert(sel.get() == 3, "tapping Rules must select index 3")
       assert_apple_ui(t, label="\{tag}_after_tap")
       // Cross-tab drag from Rules (index 3) back to Overview (index 0)
@@ -51,7 +51,7 @@ test "lg_bottom_tabs_standalone_and_keyboard_focus_passes_apple_ui_light_and_dar
         None => abort("missing Overview tab")
       }
       t.drag(from.x + from.w / 2.0, from.y + from.h / 2.0, to.x + to.w / 2.0, to.y + to.h / 2.0)
-      t.run_shown(600.0)
+      t.run_shown(springs_out)
       debug_assert(sel.get() == 0, "dragging Rules -> Overview must select index 0, got \{sel.get()}")
       assert_apple_ui(t, label="\{tag}_after_drag")
       t.dispose()
@@ -112,11 +112,11 @@ test "lg_page_shell_with_bottom_tabs_390x844_light_and_dark_before_and_after_scr
       None => abort("missing Rules tab in PageShell")
     }
     t.tap(first.x - 4.0, first.y + first.h / 2.0)
-    t.run_shown(600.0)
+    t.run_shown(springs_out)
     debug_assert(sel.get() == 0, "tapping left 8pt capsule edge must select tab 0, got \{sel.get()}")
     debug_assert(content_hits.get() == 0, "tapping left 8pt capsule edge must not click through to content, got \{content_hits.get()}")
     t.tap(last.x + last.w + 4.0, last.y + last.h / 2.0)
-    t.run_shown(600.0)
+    t.run_shown(springs_out)
     debug_assert(sel.get() == 3, "tapping right 8pt capsule edge must select tab 3, got \{sel.get()}")
     debug_assert(content_hits.get() == 0, "tapping right 8pt capsule edge must not click through to content, got \{content_hits.get()}")
     // Drag starting inside left 8pt capsule padding across to Inspector (index 2)
@@ -125,7 +125,7 @@ test "lg_page_shell_with_bottom_tabs_390x844_light_and_dark_before_and_after_scr
       None => abort("missing Inspector tab in PageShell")
     }
     t.drag(first.x - 4.0, first.y + first.h / 2.0, mid.x + mid.w / 2.0, mid.y + mid.h / 2.0, steps=40)
-    t.run_shown(600.0)
+    t.run_shown(springs_out)
     debug_assert(sel.get() == 2, "dragging from left 8pt edge to Inspector must select index 2, got \{sel.get()}")
     debug_assert(content_hits.get() == 0, "dragging from left 8pt edge must not click through, got \{content_hits.get()}")
     assert_apple_ui(t, label="page_shell_bottom_tabs_switched_dark=\{dark}")
@@ -158,7 +158,7 @@ test "lg_collapsible_tabs_expanded_and_minimized_passes_apple_ui_light_and_dark"
     assert_apple_ui(t, label="collapsible_tabs_expanded_dark=\{dark}")
     // Tap switches tab cleanly
     t.tap_by_name("Settings")
-    t.run_shown(600.0)
+    t.run_shown(springs_out)
     debug_assert(sel.get() == 2, "tapping Settings in CollapsibleTabs must select index 2")
     assert_apple_ui(t, label="collapsible_tabs_tapped_dark=\{dark}")
     // Cross-tab drag from Settings (index 2) back to Home (index 0)
@@ -171,15 +171,15 @@ test "lg_collapsible_tabs_expanded_and_minimized_passes_apple_ui_light_and_dark"
       None => abort("missing Home tab")
     }
     t.drag(from.x + from.w / 2.0, from.y + from.h / 2.0, to.x + to.w / 2.0, to.y + to.h / 2.0)
-    t.run_shown(600.0)
+    t.run_shown(springs_out)
     debug_assert(sel.get() == 0, "dragging Settings -> Home must select index 0, got \{sel.get()}")
     assert_apple_ui(t, label="collapsible_tabs_dragged_dark=\{dark}")
     // Outer 8pt left and right capsule edge padding selects first/last tab without falling through
     t.tap(from.x + from.w + 4.0, from.y + from.h / 2.0)
-    t.run_shown(600.0)
+    t.run_shown(springs_out)
     debug_assert(sel.get() == 2, "tapping CollapsibleTabs right 8pt edge must select index 2, got \{sel.get()}")
     t.tap(to.x - 4.0, to.y + to.h / 2.0)
-    t.run_shown(600.0)
+    t.run_shown(springs_out)
     debug_assert(sel.get() == 0, "tapping CollapsibleTabs left 8pt edge must select index 0, got \{sel.get()}")
     // Keyboard focus passes audit
     t.key(ui::key_tab)

@@ -29,6 +29,7 @@ pub struct DampedDrag {
   last : signals::Ref[Option[(Double, Double)]]
   letting_go : signals::Ref[Option[() -> Unit]]
   stilling : signals::Ref[Option[() -> Unit]]
+  press_gen : signals::Signal[Int]
 }
 
 pub fn DampedDrag::new(
@@ -55,6 +56,7 @@ pub fn DampedDrag::new(
     last: ui::ref_new(None),
     letting_go: ui::ref_new(None),
     stilling: ui::ref_new(None),
+    press_gen: signals::signal(0),
   }
 }
 
@@ -110,6 +112,7 @@ pub fn DampedDrag::press(self : DampedDrag) -> Unit {
   let n = self.at()
   self.last.v = None
   self.cancel_release()
+  self.press_gen.set(self.press_gen.untracked() + 1)
   self.press_w.go(n, 1.0, motion::backdrop_press_spring)
   self.scale_x.go(n, self.held_scale, motion::backdrop_scale_x_spring)
   self.scale_y.go(n, self.held_scale, motion::backdrop_scale_y_spring)
