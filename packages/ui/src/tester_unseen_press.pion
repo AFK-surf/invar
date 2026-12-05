@@ -25,17 +25,18 @@ pub fn Tester::unseen_press_faults(self : Tester) -> Array[String] {
   let window = c.width * c.height
   // (each faded all the way out that does something pressed and takes it now, with its box in the window)
   let unseen : Array[(view::NodeId, Double, Double, Double, Double)] = []
-  tree.each_drawn_scaled(fn(content, x, y, a, s) {
-    if a <= unseen_alpha && content.w * s >= 1.0 {
-      let dh = view_content_dh(tree, content, s)
+  tree.each_drawn_scaled_box(fn(id, x, y, cw, ch, a, s, _hosted) {
+    if a <= unseen_alpha && cw * s >= 1.0 {
+      let cut = tree.grown_cut_of(id)
+      let dh = if cut > 0.0 { dmax(0.0, ch - cut) * s } else { ch * s }
       if dh >= 1.0 &&
-      tree.presses_do(content.id) &&
-      tree.takes_presses(content.id) &&
-      !tree.on_way_at(content.id.at, now) {
-        unseen.push((content.id, x, y, content.w * s, dh))
+      tree.presses_do(id) &&
+      tree.takes_presses(id) &&
+      !tree.on_way_at(id.at, now) {
+        unseen.push((id, x, y, cw * s, dh))
       }
     }
-  })
+  }, inputs_only=true)
   if unseen.is_empty() {
     return []
   }

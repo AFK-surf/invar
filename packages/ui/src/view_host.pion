@@ -3026,7 +3026,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               }
               self.island_painted(c, fn() { self.in_window_within(fn() { self.paint(i, a) }) })
             } else {
-              self.island_painted(c, fn() { self.in_window(fn() { self.paint(i, a_eff) }) })
+              let island_a = a_eff
+              self.island_painted(c, fn() { self.in_window(fn() { self.paint(i, island_a) }) })
             }
             self.island_in_list(k0)
           }
@@ -4306,12 +4307,12 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
 fn glyphs_held_drawn() -> Unit {
   guard view_app.v is Some(tree) else { return }
   let sc = glyphs_held_sc.v
-  tree.each_drawn_laid_or_past(fn(c, _x, _y, a, _s, _ux, _uy) {
-    if c.id.at == 0 || a <= 0.002 {
+  tree.each_drawn_id_hosted(fn(id, a, hosted) {
+    if id.at == 0 || a <= 0.002 {
       return false
     }
-    match ride_kept.get(c.id) {
-      Option::Some(k) if tree.drawn_rev(c.id) <= k.rev => {
+    match ride_kept.get(id) {
+      Option::Some(k) if tree.drawn_rev(id) <= k.rev => {
         for g in k.kept {
           glyphs_still(g, sc) |> ignore
         }
@@ -4319,15 +4320,15 @@ fn glyphs_held_drawn() -> Unit {
       }
       _ => ()
     }
-    if c.hosted {
+    if hosted {
       return false
     }
-    match view_blocks.get(c.id) {
+    match view_blocks.get(id) {
       Option::Some(b) => glyphs_still(b.kept, sc) |> ignore
       Option::None => ()
     }
     false
-  }, draws=fn(c) { view_blocks.contains(c.id) || ride_kept.contains(c.id) })
+  }, draws_at=fn(at, gen, _) { view_blocks.contains_at(at, gen) || ride_kept.contains_at(at, gen) })
 }
 
 ///|

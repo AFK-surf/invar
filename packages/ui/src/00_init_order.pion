@@ -2458,6 +2458,9 @@ let no_lines : Array[paint::Line] = []
 // origin: node.pion:789:1:32:39
 let no_shapes : Array[paint::Shape] = []
 
+// Shared immutable sentinel for `ui::Node.fl`; audit-only nodes (e.g. `corners.pion`) never allocate a `flex::Node` or `flex::Style`.
+let no_ui_flex : flex::Node = flex::Node::new()
+
 // origin: notify.pion:45:1:34:34
 let notices_said : NoticesSaid = NoticesSaid::{
   opened: signals::signal((0, "")),
@@ -2896,7 +2899,7 @@ let sideways_log : signals::Ref[Int] = signals::ref_new(-1)
 let sizes_steady : SizesSteady = SizesSteady::{
   held: true,
   file: "",
-  seen: collections::ordered_map_new_triple(),
+  seen: collections::ordered_map_new(),
   found: collections::ordered_set_from_array([]),
   found_across: collections::ordered_set_from_array([]),
   window: (-1.0, -1.0),

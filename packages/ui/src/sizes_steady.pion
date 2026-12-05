@@ -35,7 +35,7 @@ import "signals"
 struct SizesSteady {
   mut held : Bool
   mut file : String
-  mut seen : collections::OrderedMap[(Int, Int, Int64), SizesSeen]
+  mut seen : collections::OrderedMap[Int, SizesSeen]
   mut found : collections::OrderedSet[String]
   mut found_across : collections::OrderedSet[String]
   mut window : (Double, Double)
@@ -65,6 +65,12 @@ struct SizesSteady {
 // moved to 00_init_order.pion: MEASURE_LEFT
 
 ///|
+// Sentinel for absent `tree_frame_ids` entries (`NodeId.at` is a non-negative `Tree.nodes` index).
+let no_frame_id : view::NodeId = view::NodeId::{ at: -1, gen: 0 }
+
+let sizes_visit_seq : signals::Ref[Int] = signals::ref_new(0)
+
+///|
 /// What a node drawn was seen at in its last frames, each measure where it is (measure_slot): its samples
 /// (rows_steady_fault's) and when it last turned back (rows_turn_ms); the words it said (words are new words across
 /// where they say another thing: their place across seen anew); which slots this frame measured (`touched`, as of
@@ -75,13 +81,10 @@ struct SizesSteady {
 /// them (a frame laid out again in half a period the same frame, `scale_at` when that frame began, `scale_end` when it was
 /// last seen): what holds it grown or shrunk about a point since carries what is in it by as much more as it is further
 /// from that holder's edge (Ctx::sizes_faults' carried).
-///|
-// Sentinel for absent `tree_frame_ids` entries (`NodeId.at` is a non-negative `Tree.nodes` index).
-let no_frame_id : view::NodeId = view::NodeId::{ at: -1, gen: 0 }
-
-let sizes_visit_seq : signals::Ref[Int] = signals::ref_new(0)
-
 struct SizesSeen {
+  key_kind : Int
+  key_bg : Int64
+  mut next : Option[SizesSeen]
   seen_t0 : FixedArray[Double]
   seen_t1 : FixedArray[Double]
   seen_val : FixedArray[Double]
@@ -103,8 +106,11 @@ struct SizesSeen {
 }
 
 ///|
-fn SizesSeen::new(text : String) -> SizesSeen {
+fn SizesSeen::new(key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
   SizesSeen::{
+    key_kind: key_kind,
+    key_bg: key_bg,
+    next: Option::None,
     seen_t0: FixedArray::make(30, 0.0),
     seen_t1: FixedArray::make(30, 0.0),
     seen_val: FixedArray::make(30, 0.0),
@@ -1006,12 +1012,32 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       }
       let in_row_i = in_row[i]
       let row_left = if in_row_i { col_at[i] } else { 0.0 }
-      let key = (ident, n.kind, n.bg)
-      let ns = match sizes_steady.seen.get(key) {
-        Some(s) => s
+      let ns = match sizes_steady.seen.get(ident) {
+        Some(head) => {
+          let mut cur = head
+          let mut found : Option[SizesSeen] = Option::None
+          while true {
+            if cur.key_kind == n.kind && cur.key_bg == n.bg {
+              found = Some(cur)
+              break
+            }
+            match cur.next {
+              Some(nxt) => cur = nxt
+              Option::None => break
+            }
+          }
+          match found {
+            Some(s) => s
+            Option::None => {
+              let s = SizesSeen::new(n.kind, n.bg, n.text)
+              cur.next = Some(s)
+              s
+            }
+          }
+        }
         Option::None => {
-          let s = SizesSeen::new(n.text)
-          sizes_steady.seen.set(key, s)
+          let s = SizesSeen::new(n.kind, n.bg, n.text)
+          sizes_steady.seen.set(ident, s)
           s
         }
       }
@@ -1148,21 +1174,43 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     }
   })
   sizes_steady.judged = now
-  let gone : Array[(Int, Int, Int64)] = []
-  sizes_steady.seen.each(fn(k, ns) {
-    if ns.visit_seq != cur_visit_seq {
-      gone.push(k)
-    } else {
-      // (a measure not taken this frame is let go, as one never seen)
-      for s in 0..<6 {
-        if (ns.touched & (1 << s)) == 0 {
-          ns.seen_len[s] = 0
-          ns.turned[s] = -1.0e9
-          ns.first_unasked[s] = false
+  let gone : Array[Int] = []
+  let rehead : Array[(Int, SizesSeen)] = []
+  sizes_steady.seen.each(fn(k, head) {
+    let mut new_head : Option[SizesSeen] = Option::None
+    let mut prev : Option[SizesSeen] = Option::None
+    let mut cur_opt : Option[SizesSeen] = Some(head)
+    while cur_opt is Some(ns) {
+      let nxt = ns.next
+      if ns.visit_seq != cur_visit_seq {
+        match prev {
+          Some(p) => p.next = nxt
+          Option::None => ()
         }
+      } else {
+        // (a measure not taken this frame is let go, as one never seen)
+        for s in 0..<6 {
+          if (ns.touched & (1 << s)) == 0 {
+            ns.seen_len[s] = 0
+            ns.turned[s] = -1.0e9
+            ns.first_unasked[s] = false
+          }
+        }
+        if new_head is Option::None {
+          new_head = Some(ns)
+        }
+        prev = Some(ns)
       }
+      cur_opt = nxt
+    }
+    match new_head {
+      Option::None => gone.push(k)
+      Some(nh) => if !physical_equal(nh, head) { rehead.push((k, nh)) }
     }
   })
+  for pair in rehead {
+    sizes_steady.seen.set(pair.0, pair.1)
+  }
   for k in gone {
     sizes_steady.seen.remove(k)
   }

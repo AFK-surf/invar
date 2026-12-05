@@ -451,7 +451,7 @@ fn Ctx::inset_of(self : Ctx, v : Double, layer : Double, over : Bool, at : Bool,
 /// wherever what holds it is: Ctx::node_known).
 fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
   let n = self.nodes[i]
-  let f = n.fl
+  let f = n.fl_mut()
   let s = f.style
   // (each length said in points on whole device pixels where the host sets things on them: whole_px_layout)
   let whole = self.whole_px
@@ -926,15 +926,16 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
       cn.moved_by is Some(_) {
         up = 2
       }
+      let cfl = cn.fl_mut()
       if j < kids.length() {
         // another node in this slot (one before it holds more or fewer than it did, or the slot holds another node
         // than it did: a list's row kept as its nodes put back elsewhere, kept_nodes.pion): what it lays out changed
-        if !physical_equal(kids[j], cn.fl) {
-          kids[j] = cn.fl
+        if !physical_equal(kids[j], cfl) {
+          kids[j] = cfl
           ch = true
         }
       } else {
-        kids.push(cn.fl)
+        kids.push(cfl)
         ch = true
       }
       j = j + 1
@@ -1123,7 +1124,7 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
 /// as high as its content); returns its height.
 fn Ctx::layout(self : Ctx, i : Int, x : Double, y : Double, w : Double, h : Double) -> Double {
   self.flex_tree(i, 0) |> ignore
-  let root = self.nodes[i].fl
+  let root = self.nodes[i].fl_mut()
   // (placed on whole device pixels where the host sets things on them, as its lengths: whole_px_layout)
   flex::compute(root, width=w, height=h, round=false, reuse=true, grid=if self.whole_px { self.scale } else { 0.0 })
   // (lists lay out their rows as they are placed: computes of their own)
@@ -1145,7 +1146,7 @@ pub fn Ctx::gives_way(self : Ctx, i : Int) -> Unit {
 /// out again (@flex.measured_height). An old view laid out in the height its node is given (old's `gives`) asks its
 /// node for this.
 fn Ctx::asked_height(self : Ctx, i : Int) -> Double {
-  flex::measured_height(self.nodes[i].fl, self.nodes[i].fw)
+  flex::measured_height(self.nodes[i].fl_mut(), self.nodes[i].fw)
 }
 
 ///|

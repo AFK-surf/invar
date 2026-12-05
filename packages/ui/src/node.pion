@@ -242,7 +242,7 @@ pub struct Node {
   priv mut rl_whole : Double
   priv mut item : Int
   priv mut stick : Double
-  priv fl : flex::Node
+  priv mut fl : flex::Node
   priv mut lk_kind : Int
   priv mut lk_text : String
   priv mut lk_shorter : Array[String]
@@ -418,10 +418,10 @@ fn Node::new() -> Node {
     full_max: 0.0,
     full_cut: false,
     rich: Option::None,
-    lines: [],
+    lines: no_lines,
     said_of: "",
     said_hash: stable_hash(""),
-    shapes: [],
+    shapes: no_shapes,
     shape_bands: Option::None,
     rcut: Option::None,
     rl: Option::None,
@@ -430,7 +430,7 @@ fn Node::new() -> Node {
     rl_whole: 0.0 / 0.0,
     item: -1,
     stick: 0.0 / 0.0,
-    fl: flex::Node::new(),
+    fl: no_ui_flex,
     lk_kind: -1,
     lk_text: "",
     lk_shorter: no_words,
@@ -455,6 +455,18 @@ fn Node::new() -> Node {
     same: false,
   }
   n
+}
+
+///|
+/// Lazily allocate this `ui::Node`'s own `flex::Node` on first layout mutation; audit-only nodes share `no_ui_flex`.
+fn Node::fl_mut(self : Node) -> flex::Node {
+  if physical_equal(self.fl, no_ui_flex) {
+    let f = flex::Node::new()
+    self.fl = f
+    f
+  } else {
+    self.fl
+  }
 }
 
 ///|

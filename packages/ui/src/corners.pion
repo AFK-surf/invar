@@ -304,6 +304,7 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
     _ => return f(fn() { () })
   }
   let count = self.count
+  let prev_nodes_len = self.nodes.length()
   let reparented : Array[(Int, Int)] = []
   // (each of the tree's here: one of the last call's of the same form again, each as a new one (Node::reset_new); fresh,
   // or with the squeeze's facts, new)
@@ -335,6 +336,214 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
   } else {
     []
   }
+  let place_box = fn(
+    cur_k : Int,
+    id : view::NodeId,
+    parent : Int,
+    presses : Bool,
+    dx : Double,
+    dy : Double,
+    dw : Double,
+    dh : Double,
+    dalpha : Double,
+    s : Double,
+    dground : Int64,
+    edge_w : Double,
+    edge_c : Int64,
+    dradius : Double,
+    dcorners : Option[(Double, Double, Double, Double)],
+    dglass : Option[paint::Glass],
+    dclips : Bool,
+  ) -> Int {
+    let n = if spare {
+      match pool.pop() {
+        Some(reused) => {
+          reused.reset_new()
+          reused
+        }
+        Option::None => Node::new()
+      }
+    } else {
+      Node::new()
+    }
+    n.kind = kind_box
+    // (who it is among the frames: its tree node, sizes_steady.pion)
+    n.ident = -(id.at * 65599 + id.gen) - 1
+    n.x = dx
+    n.y = dy
+    n.fw = dw
+    n.fh = dh
+    n.bg = dground
+    // (its edge round its ground (View::edge): one with an edge shows a ground of its own though its fill be the
+    // container's, or none, as an old box's border)
+    n.border_w = edge_w
+    n.border_c = edge_c
+    n.radius = dradius
+    // (its corners each where it says them, View::corners: as round as it is laid out or drawn, as its radius)
+    match dcorners {
+      Some((tl, tr, br, bl)) => n.set_radii(FixedArray::from_array([tl, tr, br, bl]))
+      None => ()
+    }
+    if !laid && ground_drawn {
+      let gd = tree.ground_drawn_of(id)
+      if gd.reshaped() {
+        n.x = n.x + gd.dx * s
+        n.y = n.y + gd.dy * s
+        n.fw = dmax(0.0, n.fw + gd.dw * s)
+        n.fh = dmax(0.0, n.fh + gd.dh * s)
+        match gd.corners {
+          Some((tl, tr, br, bl)) => {
+            n.set_radii(FixedArray::from_array([tl * s, tr * s, br * s, bl * s]))
+            n.radius = dmax(dmax(tl, tr), dmax(br, bl)) * s
+          }
+          None => ()
+        }
+      }
+    }
+    // (linked each where it says so: tree_corners_linked)
+    match tree_links.get(id) {
+      Option::Some(links) => n.links = signals::untracked(links)
+      Option::None => ()
+    }
+    // (its ground shown under the hand or with the focus, whichever it is now: Node::lit_ground; noted only where the
+    // tree keeps sources, so asked only there)
+    if grounds_read {
+      n.ground_by_hand = (tree.ground_read(id) & (view::ground_read_hand | view::ground_read_focus)) != 0
+    }
+    n.glass = dglass
+    n.clip = dclips
+    n.opacity = dalpha
+    n.tree_scrolls = tree.scrolls_now(id)
+    n.tree_corrected = tree.scroll_corrected(id)
+    n.tree_rows = tree.holds_rows(id)
+    n.parent = parent
+    if presses {
+      n.hit = true
+      // (an id none of the frame's has: one it lights)
+      n.id = -(cur_k + 1)
+    }
+    let i = self.count
+    if i < self.nodes.length() {
+      kept.push(self.nodes[i])
+      self.nodes[i] = n
+    } else {
+      self.nodes.push(n)
+    }
+    self.count = i + 1
+    // (how big it is drawn, where not as laid out: corner_scale_at)
+    if !laid && s != 1.0 {
+      corner_scale_at.set(i, s)
+    }
+    if tree.is_scroll_held(id) {
+      tree_scroll_held_at.insert(i)
+    }
+    if !facts && !laid {
+      // (a mark hung on something small or on a corner, Ctx::corner_exempt, Ctx::hung_marks: moved off its place by an
+      // offset, or placed out of the flow in what holds it, View::over / View::beside / insets)
+      if tree.corner_facts_into(id, corner_buf) {
+        if corner_buf[view::corner_fact_apart] != 0.0 {
+          n.at_l = 0.0
+        }
+        n.tx = corner_buf[view::corner_fact_off_x]
+        n.ty = corner_buf[view::corner_fact_off_y]
+        // (its margins: one below 0 lays it over the one before on purpose, a stack of faces, which the spacing
+        // rules leave as it is, gaps.pion)
+        n.mar_l = corner_buf[view::corner_fact_mar_l]
+        n.mar_t = corner_buf[view::corner_fact_mar_t]
+        n.mar_r = corner_buf[view::corner_fact_mar_r]
+        n.mar_b = corner_buf[view::corner_fact_mar_b]
+      }
+    }
+    if !laid {
+      tree_frame_ids.set(i, id)
+    }
+    if parent >= 0 {
+      while last_child.length() <= parent {
+        last_child.push(-1)
+      }
+      let p = self.nodes[parent]
+      let prev_last = last_child[parent]
+      if prev_last >= 0 {
+        self.nodes[prev_last].next = i
+      } else {
+        p.first = i
+      }
+      last_child[parent] = i
+      p.kids = p.kids + 1
+    }
+    // (drawn another size than laid out, itself or by what holds it: a picture of a part drawn small or large, its
+    // places drawn and its words laid out, tree_drawn_scaled)
+    if !laid && s != 1.0 {
+      tree_drawn_scaled.insert(i)
+    }
+    // (said to be a picture, as an old view's box is by its semantics: Ctx::pictures)
+    if tree.says_picture(id) {
+      tree_pictures.insert(i)
+    }
+    i
+  }
+  let place_words = fn(
+    i : Int,
+    id : view::NodeId,
+    dx : Double,
+    dy : Double,
+    dwords : String,
+    dwords_look : view::WordsLook,
+    dwords_breaks : Bool,
+    dink : Int64,
+  ) -> Node {
+    let w = if spare {
+      match pool.pop() {
+        Some(reused) => {
+          reused.reset_new()
+          reused
+        }
+        Option::None => Node::new()
+      }
+    } else {
+      Node::new()
+    }
+    w.kind = kind_text
+    w.text = view_words_set(dwords, dwords_look, dwords_breaks)
+    // (set as the tree draws them (view_host's words: at its node's size of words, Tree::words_scale_of), its weight,
+    // its ink)
+    w.font_size = view_sp(tree.words_scale_of(id), dwords_look.size)
+    w.weight = dwords_look.weight
+    w.color = dink
+    w.x = dx
+    w.y = dy
+    w.parent = i
+    let wi = self.count
+    if wi < self.nodes.length() {
+      kept.push(self.nodes[wi])
+      self.nodes[wi] = w
+    } else {
+      self.nodes.push(w)
+    }
+    self.count = wi + 1
+    while last_child.length() <= i {
+      last_child.push(-1)
+    }
+    let pi = self.nodes[i]
+    let prev_last = last_child[i]
+    if prev_last >= 0 {
+      self.nodes[prev_last].next = wi
+    } else {
+      pi.first = wi
+    }
+    last_child[i] = wi
+    pi.kids = pi.kids + 1
+    w
+  }
+  let place_hosted = fn(i : Int, id : view::NodeId) -> Unit {
+    match old_boxes.get(id) {
+      Some(b) if b < count => {
+        reparented.push((b, self.nodes[b].parent))
+        self.nodes[b].parent = i
+      }
+      _ => ()
+    }
+  }
   if stream_drawn {
     let mut k = 0
     tree.each_drawn_held_box(fn(id, holder, presses, dx, dy, dw, dh, dalpha, s, dground, edge_w, edge_c, dradius, dcorners, dglass, dclips, dhosted, dwords, dwords_look, dwords_breaks, dink) {
@@ -343,161 +552,13 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       held_ids.push(id)
       scales.push(s)
       let parent = if holder >= 0 { at[holder] } else { -1 }
-      let n = if spare {
-        match pool.pop() {
-          Some(reused) => {
-            reused.reset_new()
-            reused
-          }
-          Option::None => Node::new()
-        }
-      } else {
-        Node::new()
-      }
-      n.kind = kind_box
-      n.ident = -(id.at * 65599 + id.gen) - 1
-      n.x = dx
-      n.y = dy
-      n.fw = dw
-      n.fh = dh
-      n.bg = dground
-      n.border_w = edge_w
-      n.border_c = edge_c
-      n.radius = dradius
-      match dcorners {
-        Some((tl, tr, br, bl)) => n.set_radii(FixedArray::from_array([tl, tr, br, bl]))
-        None => ()
-      }
-      if ground_drawn {
-        let gd = tree.ground_drawn_of(id)
-        if gd.reshaped() {
-          n.x = n.x + gd.dx * s
-          n.y = n.y + gd.dy * s
-          n.fw = dmax(0.0, n.fw + gd.dw * s)
-          n.fh = dmax(0.0, n.fh + gd.dh * s)
-          match gd.corners {
-            Some((tl, tr, br, bl)) => {
-              n.set_radii(FixedArray::from_array([tl * s, tr * s, br * s, bl * s]))
-              n.radius = dmax(dmax(tl, tr), dmax(br, bl)) * s
-            }
-            None => ()
-          }
-        }
-      }
-      match tree_links.get(id) {
-        Option::Some(links) => n.links = signals::untracked(links)
-        Option::None => ()
-      }
-      if grounds_read {
-        n.ground_by_hand = (tree.ground_read(id) & (view::ground_read_hand | view::ground_read_focus)) != 0
-      }
-      n.glass = dglass
-      n.clip = dclips
-      n.opacity = dalpha
-      n.tree_scrolls = tree.scrolls_now(id)
-      n.tree_corrected = tree.scroll_corrected(id)
-      n.tree_rows = tree.holds_rows(id)
-      n.parent = parent
-      if presses {
-        n.hit = true
-        n.id = -(cur_k + 1)
-      }
-      let i = self.count
-      if i < self.nodes.length() {
-        kept.push(self.nodes[i])
-        self.nodes[i] = n
-      } else {
-        self.nodes.push(n)
-      }
-      self.count = i + 1
-      if s != 1.0 {
-        corner_scale_at.set(i, s)
-      }
-      if tree.is_scroll_held(id) {
-        tree_scroll_held_at.insert(i)
-      }
-      if tree.corner_facts_into(id, corner_buf) {
-        if corner_buf[view::corner_fact_apart] != 0.0 {
-          n.at_l = 0.0
-        }
-        n.tx = corner_buf[view::corner_fact_off_x]
-        n.ty = corner_buf[view::corner_fact_off_y]
-        n.mar_l = corner_buf[view::corner_fact_mar_l]
-        n.mar_t = corner_buf[view::corner_fact_mar_t]
-        n.mar_r = corner_buf[view::corner_fact_mar_r]
-        n.mar_b = corner_buf[view::corner_fact_mar_b]
-      }
-      tree_frame_ids.set(i, id)
+      let i = place_box(cur_k, id, parent, presses, dx, dy, dw, dh, dalpha, s, dground, edge_w, edge_c, dradius, dcorners, dglass, dclips)
       at.push(i)
-      if parent >= 0 {
-        while last_child.length() <= parent {
-          last_child.push(-1)
-        }
-        let p = self.nodes[parent]
-        let prev_last = last_child[parent]
-        if prev_last >= 0 {
-          self.nodes[prev_last].next = i
-        } else {
-          p.first = i
-        }
-        last_child[parent] = i
-        p.kids = p.kids + 1
-      }
-      if s != 1.0 {
-        tree_drawn_scaled.insert(i)
-      }
-      if tree.says_picture(id) {
-        tree_pictures.insert(i)
-      }
       if dwords != "" {
-        let w = if spare {
-          match pool.pop() {
-            Some(reused) => {
-              reused.reset_new()
-              reused
-            }
-            Option::None => Node::new()
-          }
-        } else {
-          Node::new()
-        }
-        w.kind = kind_text
-        w.text = view_words_set(dwords, dwords_look, dwords_breaks)
-        w.font_size = view_sp(tree.words_scale_of(id), dwords_look.size)
-        w.weight = dwords_look.weight
-        w.color = dink
-        w.x = dx
-        w.y = dy
-        w.parent = i
-        let wi = self.count
-        if wi < self.nodes.length() {
-          kept.push(self.nodes[wi])
-          self.nodes[wi] = w
-        } else {
-          self.nodes.push(w)
-        }
-        self.count = wi + 1
-        while last_child.length() <= i {
-          last_child.push(-1)
-        }
-        let pi = self.nodes[i]
-        let prev_last = last_child[i]
-        if prev_last >= 0 {
-          self.nodes[prev_last].next = wi
-        } else {
-          pi.first = wi
-        }
-        last_child[i] = wi
-        pi.kids = pi.kids + 1
+        ignore(place_words(i, id, dx, dy, dwords, dwords_look, dwords_breaks, dink))
       }
       if dhosted {
-        match old_boxes.get(id) {
-          Some(b) if b < count => {
-            reparented.push((b, self.nodes[b].parent))
-            self.nodes[b].parent = i
-          }
-          _ => ()
-        }
+        place_hosted(i, id)
       }
     })
   } else {
@@ -553,94 +614,12 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
     held_alphas.push(d.alpha)
     held_ws.push(d.w)
     let parent = if holder >= 0 { at[holder] } else { -1 }
-    let n = if spare {
-      match pool.pop() {
-        Some(reused) => {
-          reused.reset_new()
-          reused
-        }
-        Option::None => Node::new()
-      }
-    } else {
-      Node::new()
-    }
-    n.kind = kind_box
-    // (who it is among the frames: its tree node, sizes_steady.pion)
-    n.ident = -(d.id.at * 65599 + d.id.gen) - 1
-    n.x = d.x
-    n.y = d.y
-    n.fw = d.w
-    n.fh = d.h
-    n.bg = d.ground
-    // (its edge round its ground (View::edge): one with an edge shows a ground of its own though its fill be the
-    // container's, or none, as an old box's border)
+    let s = if !laid { scales[k] } else { 1.0 }
     let (edge_w, edge_c) = d.edge
-    n.border_w = edge_w
-    n.border_c = edge_c
-    n.radius = d.radius
-    // (its corners each where it says them, View::corners: as round as it is laid out or drawn, as its radius)
-    match d.corners {
-      Some((tl, tr, br, bl)) => n.set_radii(FixedArray::from_array([tl, tr, br, bl]))
-      None => ()
-    }
-    if !laid && ground_drawn {
-      let gd = tree.ground_drawn_of(d.id)
-      if gd.reshaped() {
-        let s = scales[k]
-        n.x = n.x + gd.dx * s
-        n.y = n.y + gd.dy * s
-        n.fw = dmax(0.0, n.fw + gd.dw * s)
-        n.fh = dmax(0.0, n.fh + gd.dh * s)
-        match gd.corners {
-          Some((tl, tr, br, bl)) => {
-            n.set_radii(FixedArray::from_array([tl * s, tr * s, br * s, bl * s]))
-            n.radius = dmax(dmax(tl, tr), dmax(br, bl)) * s
-          }
-          None => ()
-        }
-      }
-    }
-    // (linked each where it says so: tree_corners_linked)
-    match tree_links.get(d.id) {
-      Option::Some(links) => n.links = signals::untracked(links)
-      Option::None => ()
-    }
-    // (its ground shown under the hand or with the focus, whichever it is now: Node::lit_ground; noted only where the
-    // tree keeps sources, so asked only there)
-    if grounds_read {
-      n.ground_by_hand = (tree.ground_read(d.id) & (view::ground_read_hand | view::ground_read_focus)) != 0
-    }
-    n.glass = d.glass
-    n.clip = d.clips
-    n.opacity = d.alpha
-    n.tree_scrolls = tree.scrolls_now(d.id)
-    n.tree_corrected = tree.scroll_corrected(d.id)
-    n.tree_rows = tree.holds_rows(d.id)
-    n.parent = parent
-    if presses {
-      n.hit = true
-      // (an id none of the frame's has: one it lights)
-      n.id = -(k + 1)
-    }
-    let i = self.count
-    if i < self.nodes.length() {
-      kept.push(self.nodes[i])
-      self.nodes[i] = n
-    } else {
-      self.nodes.push(n)
-    }
-    self.count = i + 1
-    // (how big it is drawn, where not as laid out: corner_scale_at)
-    if !laid {
-      let s = scales[k]
-      if s != 1.0 {
-        corner_scale_at.set(i, s)
-      }
-    }
-    if tree.is_scroll_held(d.id) {
-      tree_scroll_held_at.insert(i)
-    }
+    let i = place_box(k, d.id, parent, presses, d.x, d.y, d.w, d.h, d.alpha, s, d.ground, edge_w, edge_c, d.radius, d.corners, d.glass, d.clips)
+    at[k] = i
     if facts {
+      let n = self.nodes[i]
       if holder >= 0 && holder < k {
         self.tree_facts(i, n, d, true, held_ids[holder], held_alphas[holder], held_ws[holder], k, holder, laid_cache, tree)
       } else if holder >= 0 {
@@ -649,114 +628,25 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       } else {
         self.tree_facts(i, n, d, false, d.id, 0.0, 0.0, k, holder, laid_cache, tree)
       }
-    } else if !laid {
-      // (a mark hung on something small or on a corner, Ctx::corner_exempt, Ctx::hung_marks: moved off its place by an
-      // offset, or placed out of the flow in what holds it, View::over / View::beside / insets)
-      if tree.corner_facts_into(d.id, corner_buf) {
-        if corner_buf[view::corner_fact_apart] != 0.0 {
-          n.at_l = 0.0
+      if n.kind == kind_editor {
+        self.tree_field_facts(i, d, contents)
+      }
+      if holder >= 0 {
+        let hid = if holder < k { held_ids[holder] } else { held[holder].0.id }
+        if self.tree_scaled(d.id, hid, scale_by_at) {
+          tree_scaled_at.insert(i)
         }
-        n.tx = corner_buf[view::corner_fact_off_x]
-        n.ty = corner_buf[view::corner_fact_off_y]
-        // (its margins: one below 0 lays it over the one before on purpose, a stack of faces, which the spacing
-        // rules leave as it is, gaps.pion)
-        n.mar_l = corner_buf[view::corner_fact_mar_l]
-        n.mar_t = corner_buf[view::corner_fact_mar_t]
-        n.mar_r = corner_buf[view::corner_fact_mar_r]
-        n.mar_b = corner_buf[view::corner_fact_mar_b]
       }
-    }
-    if !laid {
-      tree_frame_ids.set(i, d.id)
-    }
-    at[k] = i
-    if parent >= 0 {
-      while last_child.length() <= parent {
-        last_child.push(-1)
-      }
-      let p = self.nodes[parent]
-      let prev_last = last_child[parent]
-      if prev_last >= 0 {
-        self.nodes[prev_last].next = i
-      } else {
-        p.first = i
-      }
-      last_child[parent] = i
-      p.kids = p.kids + 1
-    }
-    if facts && n.kind == kind_editor {
-      self.tree_field_facts(i, d, contents)
-    }
-    if facts && holder >= 0 {
-      let hid = if holder < k { held_ids[holder] } else { held[holder].0.id }
-      if self.tree_scaled(d.id, hid, scale_by_at) {
-        tree_scaled_at.insert(i)
-      }
-    }
-    // (drawn another size than laid out, itself or by what holds it: a picture of a part drawn small or large, its
-    // places drawn and its words laid out, tree_drawn_scaled)
-    if !laid && scales[k] != 1.0 {
-      tree_drawn_scaled.insert(i)
-    }
-    // (said to be a picture, as an old view's box is by its semantics: Ctx::pictures)
-    if tree.says_picture(d.id) {
-      tree_pictures.insert(i)
     }
     if d.words != "" {
-      let w = if spare {
-        match pool.pop() {
-          Some(reused) => {
-            reused.reset_new()
-            reused
-          }
-          Option::None => Node::new()
-        }
-      } else {
-        Node::new()
-      }
-      w.kind = kind_text
-      w.text = view_words_set(d.words, d.words_look, d.words_breaks)
-      // (set as the tree draws them (view_host's words: at its node's size of words, Tree::words_scale_of), its weight,
-      // its ink)
-      w.font_size = view_sp(tree.words_scale_of(d.id), d.words_look.size)
-      w.weight = d.words_look.weight
-      w.color = d.ink
-      w.x = d.x
-      w.y = d.y
-      w.parent = i
+      let w = place_words(i, d.id, d.x, d.y, d.words, d.words_look, d.words_breaks, d.ink)
       if facts {
         self.tree_words_facts(w, d, laid_cache[k], contents, tree)
       }
-      let wi = self.count
-      if wi < self.nodes.length() {
-        kept.push(self.nodes[wi])
-        self.nodes[wi] = w
-      } else {
-        self.nodes.push(w)
-      }
-      self.count = wi + 1
-      while last_child.length() <= i {
-        last_child.push(-1)
-      }
-      let pi = self.nodes[i]
-      let prev_last = last_child[i]
-      if prev_last >= 0 {
-        self.nodes[prev_last].next = wi
-      } else {
-        pi.first = wi
-      }
-      last_child[i] = wi
-      pi.kids = pi.kids + 1
     }
     // (an old view drawn here: its box held by this node)
     if d.hosted {
-      match old_boxes.get(d.id) {
-        Some(b) if b < count => {
-          reparented.push((b, self.nodes[b].parent))
-          self.nodes[b].parent = i
-        }
-        _ => ()
-      }
+      place_hosted(i, d.id)
     }
   }
   }
@@ -790,20 +680,24 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
     self.nodes[r.0].parent = r.1
   }
   for k, n in kept {
-    // (the tree's put there: kept for the next call, where they were the last call's again; those put past the end
-    // stay the frame's, as any made there)
+    // (the tree's put there: kept for the next call, where they were the last call's again)
     if spare {
       pool.push(self.nodes[count + k])
     }
     self.nodes[count + k] = n
   }
-  // (and those past the end, the frame's from now on, not the tree's: none of the old views' boxes made in them the
-  // next frame takes the mark of a ground under the hand, which Ctx::box does not set (an old confirm's button's words
-  // held as lit, till 2026-11-12))
-  if grounds_read {
-    for i in (count + kept.length())..<self.nodes.length() {
-      self.nodes[i].ground_by_hand = false
+  // Return nodes appended past `prev_nodes_len` straight to the spare pool and truncate `self.nodes` back to
+  // `prev_nodes_len` so pure-tree apps reuse the first batch immediately instead of allocating a second batch
+  // on the next call, and old-frame slots never see stale `ground_by_hand` bits.
+  let mut end_i = self.nodes.length()
+  while end_i > prev_nodes_len {
+    end_i = end_i - 1
+    if spare {
+      pool.push(self.nodes[end_i])
     }
+  }
+  if self.nodes.length() > prev_nodes_len {
+    self.nodes.truncate(prev_nodes_len)
   }
   self.count = count
   out

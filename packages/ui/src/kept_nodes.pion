@@ -397,8 +397,10 @@ fn row_nodes_unlinked(rn : RowNodes) -> Unit {
 /// (Ctx::flex_tree), which a node made another's since may hold in turn: rings native's counting never frees. Laid
 /// out again, it is told both again.
 fn Node::unlinked(self : Node) -> Unit {
-  self.fl.measure = Option::None
-  self.fl.children_cut(0)
+  if !physical_equal(self.fl, no_ui_flex) {
+    self.fl.measure = Option::None
+    self.fl.children_cut(0)
+  }
 }
 
 ///|

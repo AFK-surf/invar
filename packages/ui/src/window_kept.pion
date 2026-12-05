@@ -335,7 +335,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
       sizes_steady.window_put(SizesSteady::{
         held: true,
         file: "",
-        seen: collections::ordered_map_new_triple(),
+        seen: collections::ordered_map_new(),
         found: collections::ordered_set_from_array([]),
         found_across: collections::ordered_set_from_array([]),
         window: (-1.0, -1.0),
