@@ -1,0 +1,103 @@
+// End-to-end View regression tests: `View::show(..., along_row=true)` inside a nested `fits(true)` row
+// must never cause a `.drops(...)` sibling to blink out during entry or exit frames.
+
+fn far_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("fit_along_row_test: " + msg)
+  }
+}
+
+fn far_run_case(fixed_slot : Bool, label : String) -> Unit {
+  let shown = signals::signal(false)
+  let secondary_at : signals::Ref[Int] = ref_new(-1)
+  let slot_at : signals::Ref[Int] = ref_new(-1)
+  let mut now_ms = 0.0
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(bar : View) {
+        let _ = bar.row(Is(true)).width(Is(Some(390.0))).height(Is(Some(44.0))).gap(Is(8.0)).fits(Is(true))
+        let _ = bar.box(fn(pill : View) {
+          let _ = pill.row(Is(true)).pad(Is(4.0)).gap(Is(4.0)).fits(Is(true))
+          let _ = pill.box(fn(primary : View) {
+            let _ = primary.width(Is(Some(56.0))).height(Is(Some(34.0))).shrink(Is(0.0))
+          })
+          let _ = pill.box(fn(secondary : View) {
+            secondary_at.v = secondary.at
+            let _ = secondary.width(Is(Some(56.0))).height(Is(Some(34.0))).shrink(Is(0.0)).drops(Is(2))
+          })
+          pill.show(
+            fn() { shown.get() },
+            fn(slot : View) {
+              slot_at.v = slot.at
+              if fixed_slot {
+                let _ = slot.width(Is(Some(34.0))).height(Is(Some(34.0))).shrink(Is(0.0))
+              } else {
+                let _ = slot.box(fn(badge : View) {
+                  let _ = badge.width(Is(Some(34.0))).height(Is(Some(34.0))).shrink(Is(0.0))
+                })
+              }
+            },
+            along_row=true,
+          )
+        })
+        let _ = bar.box(fn(spacer : View) {
+          let _ = spacer.grow(Is(1.0))
+        })
+        let _ = bar.box(fn(end_pill : View) {
+          let _ = end_pill.width(Is(Some(100.0))).height(Is(Some(34.0))).shrink(Is(0.0))
+        })
+      })
+    },
+    time=fn() { now_ms },
+  )
+
+  // Initial rest frame (shown = false)
+  let _ = t.frame(390.0, 100.0, now=0.0)
+  far_assert(!t.nodes[secondary_at.v].flex.left_out(), "\{label}: initial secondary must be visible")
+
+  // Entry: toggle shown = true via t.event and step 30 frames at 60fps
+  now_ms = 100.0
+  t.event(100.0, fn() { shown.set(true) })
+  let mut saw_mid_entry = false
+  for i in 0..<30 {
+    now_ms = 100.0 + i.to_double() * 16.67
+    let _ = t.frame(390.0, 100.0, now=now_ms)
+    far_assert(
+      !t.nodes[secondary_at.v].flex.left_out(),
+      "\{label}: secondary must never blink out during along_row entry at t=\{now_ms}",
+    )
+    if slot_at.v >= 0 && slot_at.v < t.nodes.length() {
+      let w = t.nodes[slot_at.v].flex.width
+      if w > 0.5 && w < 33.5 {
+        saw_mid_entry = true
+      }
+    }
+  }
+  far_assert(saw_mid_entry, "\{label}: along_row entry should animate across intermediate widths")
+
+  // Exit: toggle shown = false via t.event and step 30 frames at 60fps
+  now_ms = 700.0
+  t.event(700.0, fn() { shown.set(false) })
+  let mut saw_mid_exit = false
+  for i in 0..<30 {
+    now_ms = 700.0 + i.to_double() * 16.67
+    let _ = t.frame(390.0, 100.0, now=now_ms)
+    far_assert(
+      !t.nodes[secondary_at.v].flex.left_out(),
+      "\{label}: secondary must never blink out during along_row exit at t=\{now_ms}",
+    )
+    if slot_at.v >= 0 && slot_at.v < t.nodes.length() {
+      let w = t.nodes[slot_at.v].flex.width
+      if w > 0.5 && w < 33.5 {
+        saw_mid_exit = true
+      }
+    }
+  }
+  far_assert(saw_mid_exit, "\{label}: along_row exit should animate across intermediate widths")
+  t.dispose()
+}
+
+test "view: fits row keeps droppable sibling steady across along_row show entry and exit" {
+  far_run_case(true, "fixed-slot")
+  far_run_case(false, "auto-slot")
+}

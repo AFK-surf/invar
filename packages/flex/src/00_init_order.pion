@@ -34,6 +34,8 @@ let absolute_seen : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: layout.mbt:568:1:34:46
 let performing_now : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let peeking_come : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let peek_come_k : mbt_compat::Ref[Double] = mbt_compat::ref_new(1.0)
 
 // origin: layout.mbt:603:1:29:41
 let generation : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)

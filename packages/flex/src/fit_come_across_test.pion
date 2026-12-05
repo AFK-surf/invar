@@ -1,0 +1,617 @@
+// Regression tests for `fits` (`fit_flow`, `fit_line`, `fit_least_held`) with `come_across` children:
+// - A `fits` row laid out at its own animated natural width must never spuriously drop `.drop > 0`
+//   siblings while a fixed-width or auto-width `come_across` child animates in or out.
+// - Horizontal gap scaling (`come_k` when `come_fill` is true, full gap when `come_fill` is false)
+//   must agree between `layout_flex`, `fit_flow`, `fit_item_inner_width`, and `fit_least_held`.
+
+fn fca_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("fit_come_across_test: " + msg)
+  }
+}
+
+fn fca_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.05
+}
+
+fn fca_anim_across(n : Node, from : Double, to : Double, now : Double, fill : Bool) -> Unit {
+  let c = n.style.come_mut()
+  c.come_from = from
+  c.come_to = to
+  c.come_v = 0.0
+  c.come_at = 0.0
+  c.come_now = now
+  c.come_ends = 0.0 / 0.0
+  c.come_plan = 0.0 / 0.0
+  c.come_goal = 0.0 / 0.0
+  c.come_whole = 0.0 / 0.0
+  c.come_k = 1.0
+  c.come_spec = Some((200.0, fn(u) { u }))
+  c.come_across = true
+  c.come_fill = fill
+}
+
+test "fit_come_across: nested fits pill keeps droppable sibling across fixed-width entry and exit" {
+  // Entry: badge animates 0 -> 34pt (come_fill = true) inside a fits pill inside a 390pt fits bar.
+  for now in [0.0, 20.0, 50.0, 100.0, 150.0, 190.0, 200.0] {
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.fits = true
+    bar.style.set_width(Dim::Pt(390.0))
+    bar.style.set_height(Dim::Pt(44.0))
+    bar.style.set_gap_col(Dim::Pt(8.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(4.0))
+
+    let primary = Node::new()
+    primary.style.set_width(Dim::Pt(56.0))
+    primary.style.set_height(Dim::Pt(34.0))
+    primary.style.shrink = 0.0
+    pill.add(primary)
+
+    let secondary = Node::new()
+    secondary.style.set_width(Dim::Pt(56.0))
+    secondary.style.set_height(Dim::Pt(34.0))
+    secondary.style.shrink = 0.0
+    secondary.style.drop = 2
+    pill.add(secondary)
+
+    let badge = Node::new()
+    badge.style.set_width(Dim::Pt(34.0))
+    badge.style.set_height(Dim::Pt(34.0))
+    badge.style.shrink = 0.0
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+    pill.add(badge)
+
+    let spacer = Node::new()
+    spacer.style.grow = 1.0
+
+    let end_pill = Node::new()
+    end_pill.style.set_width(Dim::Pt(100.0))
+    end_pill.style.set_height(Dim::Pt(34.0))
+    end_pill.style.shrink = 0.0
+
+    bar.add(pill)
+    bar.add(spacer)
+    bar.add(end_pill)
+    compute(bar, round=false)
+
+    fca_check(!primary.left_out(), "entry primary kept at now=" + now.to_string())
+    fca_check(!secondary.left_out(), "entry secondary must never drop at now=" + now.to_string())
+    fca_check(!badge.left_out(), "entry badge kept at now=" + now.to_string())
+    let expected_pill_w = 8.0 + 56.0 + 4.0 + 56.0 + 4.0 * badge.style.come_style.come_k + badge.width
+    fca_check(
+      fca_near(pill.width, expected_pill_w),
+      "entry pill width mismatch at now=" + now.to_string() + ": got=" + pill.width.to_string() + " exp=" + expected_pill_w.to_string(),
+    )
+  }
+
+  // Exit: badge animates 34pt -> 0pt (come_fill = true) inside the same bar.
+  for now in [0.0, 20.0, 50.0, 100.0, 150.0, 190.0, 200.0] {
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.fits = true
+    bar.style.set_width(Dim::Pt(390.0))
+    bar.style.set_height(Dim::Pt(44.0))
+    bar.style.set_gap_col(Dim::Pt(8.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(4.0))
+
+    let primary = Node::new()
+    primary.style.set_width(Dim::Pt(56.0))
+    primary.style.set_height(Dim::Pt(34.0))
+    primary.style.shrink = 0.0
+    pill.add(primary)
+
+    let secondary = Node::new()
+    secondary.style.set_width(Dim::Pt(56.0))
+    secondary.style.set_height(Dim::Pt(34.0))
+    secondary.style.shrink = 0.0
+    secondary.style.drop = 2
+    pill.add(secondary)
+
+    let badge = Node::new()
+    badge.style.set_width(Dim::Pt(34.0))
+    badge.style.set_height(Dim::Pt(34.0))
+    badge.style.shrink = 0.0
+    fca_anim_across(badge, 34.0, 0.0, now, true)
+    pill.add(badge)
+
+    let end_pill = Node::new()
+    end_pill.style.set_width(Dim::Pt(100.0))
+    end_pill.style.set_height(Dim::Pt(34.0))
+    end_pill.style.shrink = 0.0
+
+    bar.add(pill)
+    bar.add(end_pill)
+    compute(bar, round=false)
+
+    fca_check(!secondary.left_out(), "exit secondary must never drop at now=" + now.to_string())
+    let expected_pill_w = 8.0 + 56.0 + 4.0 + 56.0 + 4.0 * badge.style.come_style.come_k + badge.width
+    fca_check(
+      fca_near(pill.width, expected_pill_w),
+      "exit pill width mismatch at now=" + now.to_string() + ": got=" + pill.width.to_string() + " exp=" + expected_pill_w.to_string(),
+    )
+  }
+}
+
+test "fit_come_across: min_held fits row with auto-width come_across child stays un-clamped" {
+  for now in [0.0, 60.0, 120.0, 200.0] {
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.set_width(Dim::Pt(300.0))
+    bar.style.set_height(Dim::Pt(44.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_min_held(true)
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(6.0))
+
+    let label = Node::new()
+    label.style.set_width(Dim::Pt(60.0))
+    label.style.set_height(Dim::Pt(30.0))
+    label.style.shrink = 0.0
+    pill.add(label)
+
+    let extra = Node::new()
+    extra.style.set_width(Dim::Pt(40.0))
+    extra.style.set_height(Dim::Pt(30.0))
+    extra.style.shrink = 0.0
+    extra.style.drop = 1
+    pill.add(extra)
+
+    // Auto-width child (!known(b.w)) wrapping a 30pt inner box
+    let badge = Node::new()
+    badge.style.direction = FlexDirection::Row
+    badge.style.shrink = 0.0
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+    let badge_inner = Node::new()
+    badge_inner.style.set_width(Dim::Pt(30.0))
+    badge_inner.style.set_height(Dim::Pt(30.0))
+    badge.add(badge_inner)
+    pill.add(badge)
+
+    bar.add(pill)
+    compute(bar, round=false)
+
+    fca_check(!extra.left_out(), "min_held extra must not drop at now=" + now.to_string())
+    let expected_pill_w = 8.0 + 60.0 + 6.0 + 40.0 + 6.0 * badge.style.come_style.come_k + badge.width
+    fca_check(
+      fca_near(pill.width, expected_pill_w),
+      "min_held pill width at now=" + now.to_string() + ": got=" + pill.width.to_string() + " exp=" + expected_pill_w.to_string(),
+    )
+  }
+}
+
+test "fit_come_across: tight outer row drops droppable sibling only once animated pill actually overflows" {
+  // Budget: bar = 210, gap = 8, end_pill = 60 -> 142pt available for pill.
+  // pill without badge = 8 + 56 + 4 + 56 = 124pt (18pt spare).
+  // pill with full badge (34 + 4 gap = 38pt) = 162pt > 142pt -> secondary drops cleanly.
+  let make_bar = fn(now : Double) -> (Node, Node, Node, Node) {
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.fits = true
+    bar.style.set_width(Dim::Pt(210.0))
+    bar.style.set_height(Dim::Pt(44.0))
+    bar.style.set_gap_col(Dim::Pt(8.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(4.0))
+
+    let primary = Node::new()
+    primary.style.set_width(Dim::Pt(56.0))
+    primary.style.set_height(Dim::Pt(34.0))
+    primary.style.shrink = 0.0
+    pill.add(primary)
+
+    let secondary = Node::new()
+    secondary.style.set_width(Dim::Pt(56.0))
+    secondary.style.set_height(Dim::Pt(34.0))
+    secondary.style.shrink = 0.0
+    secondary.style.drop = 2
+    pill.add(secondary)
+
+    let badge = Node::new()
+    badge.style.set_width(Dim::Pt(34.0))
+    badge.style.set_height(Dim::Pt(34.0))
+    badge.style.shrink = 0.0
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+    pill.add(badge)
+
+    let end_pill = Node::new()
+    end_pill.style.set_width(Dim::Pt(60.0))
+    end_pill.style.set_height(Dim::Pt(34.0))
+    end_pill.style.shrink = 0.0
+
+    bar.add(pill)
+    bar.add(end_pill)
+    compute(bar, round=false)
+    (pill, primary, secondary, badge)
+  }
+
+  let (pill0, primary0, secondary0, badge0) = make_bar(0.0)
+  fca_check(!primary0.left_out() && !secondary0.left_out() && !badge0.left_out(), "tight bar keeps secondary at now=0")
+  fca_check(fca_near(pill0.width, 124.0), "tight bar pill width at now=0")
+
+  let (pill1, primary1, secondary1, badge1) = make_bar(200.0)
+  fca_check(!primary1.left_out() && secondary1.left_out() && !badge1.left_out(), "tight bar drops secondary once full badge overflows")
+  fca_check(fca_near(pill1.width, 8.0 + 56.0 + 4.0 + 34.0), "tight bar pill shrinks cleanly with no dead space")
+}
+
+test "fit_come_across: come_fill=false preserves full gap while tracking animated width" {
+  for now in [0.0, 60.0, 120.0, 200.0] {
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.set_width(Dim::Pt(300.0))
+    bar.style.set_height(Dim::Pt(44.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(6.0))
+
+    let a = Node::new()
+    a.style.set_width(Dim::Pt(50.0))
+    a.style.set_height(Dim::Pt(30.0))
+    a.style.shrink = 0.0
+    pill.add(a)
+
+    let b = Node::new()
+    b.style.set_width(Dim::Pt(50.0))
+    b.style.set_height(Dim::Pt(30.0))
+    b.style.shrink = 0.0
+    b.style.drop = 1
+    pill.add(b)
+
+    let c = Node::new()
+    c.style.set_width(Dim::Pt(40.0))
+    c.style.set_height(Dim::Pt(30.0))
+    c.style.shrink = 0.0
+    fca_anim_across(c, 12.0, 1.0, now, false)
+    pill.add(c)
+
+    bar.add(pill)
+    compute(bar, round=false)
+
+    fca_check(!b.left_out(), "come_fill=false keeps droppable sibling at now=" + now.to_string())
+    let expected_w = 8.0 + 50.0 + 6.0 + 50.0 + 6.0 + c.width
+    fca_check(
+      fca_near(pill.width, expected_w),
+      "come_fill=false pill width at now=" + now.to_string() + ": got=" + pill.width.to_string() + " exp=" + expected_w.to_string(),
+    )
+  }
+}
+
+test "fit_come_across: nested fits row animating come_across itself keeps outer droppable sibling" {
+  for now in [0.0, 50.0, 100.0, 200.0] {
+    let outer = Node::new()
+    outer.style.direction = FlexDirection::Row
+    outer.style.set_width(Dim::Pt(400.0))
+    outer.style.set_height(Dim::Pt(44.0))
+
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.fits = true
+    bar.style.set_gap_col(Dim::Pt(8.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(4.0))
+    fca_anim_across(pill, 0.0, 1.0, now, true)
+
+    let k1 = Node::new()
+    k1.style.set_width(Dim::Pt(40.0))
+    k1.style.set_height(Dim::Pt(30.0))
+    k1.style.shrink = 0.0
+    pill.add(k1)
+
+    let k2 = Node::new()
+    k2.style.set_width(Dim::Pt(40.0))
+    k2.style.set_height(Dim::Pt(30.0))
+    k2.style.shrink = 0.0
+    k2.style.drop = 1
+    pill.add(k2)
+
+    let sibling = Node::new()
+    sibling.style.set_width(Dim::Pt(60.0))
+    sibling.style.set_height(Dim::Pt(30.0))
+    sibling.style.shrink = 0.0
+    sibling.style.drop = 2
+
+    bar.add(pill)
+    bar.add(sibling)
+    outer.add(bar)
+    compute(outer, round=false)
+
+    fca_check(!sibling.left_out(), "outer sibling must not drop at now=" + now.to_string())
+    fca_check(!k2.left_out(), "inner droppable child must not drop at now=" + now.to_string())
+    let expected_bar_w = pill.width + 8.0 * pill.style.come_style.come_k + 60.0
+    fca_check(
+      fca_near(bar.width, expected_bar_w),
+      "bar width with come_across FitRow at now=" + now.to_string() + ": got=" + bar.width.to_string() + " exp=" + expected_bar_w.to_string(),
+    )
+  }
+}
+
+fn fca_row(width : Double, fits : Bool) -> Node {
+  let n = Node::new()
+  n.style.direction = FlexDirection::Row
+  n.style.fits = fits
+  if width >= 0.0 {
+    n.style.set_width(Dim::Pt(width))
+  }
+  n.style.set_height(Dim::Pt(32.0))
+  n
+}
+
+fn fca_kid(n : Node, w : Double, drop : Int) -> Node {
+  let k = Node::new()
+  k.style.shrink = 0.0
+  k.style.drop = drop
+  k.style.set_width(Dim::Pt(w))
+  k.style.set_height(Dim::Pt(32.0))
+  n.add(k)
+  k
+}
+
+test "fit_come_across: speculative fits measurement does not lock percentage basis transition" {
+  let bar = fca_row(200.0, true)
+  let pill = fca_row(-1.0, true)
+  pill.style.set_basis(Dim::Pt(100.0))
+  let badge = Node::new()
+  badge.style.shrink = 1.0
+  badge.style.set_basis(Dim::Pct(50.0))
+  fca_anim_across(badge, 0.0, 1.0, 0.0, true)
+  pill.add(badge)
+  bar.add(pill)
+
+  let mut widths = ""
+  for now in [0.0, 100.0, 200.0] {
+    bar.dirty = true
+    pill.dirty = true
+    badge.dirty = true
+    badge.style.come_mut().come_now = now
+    compute(bar, round=false, reuse=true)
+    widths = widths + "/" + badge.width.to_string()
+  }
+  fca_check(widths == "/0/25/50", "percentage basis widths must animate 0/25/50, got " + widths)
+}
+
+test "fit_come_across: one_of transition schedules duration from selected candidate" {
+  let bar = fca_row(67.0, true)
+  let pick = fca_row(-1.0, true)
+  pick.style.one_of = true
+  let first = fca_kid(pick, 100.0, 1)
+  let second = fca_kid(pick, 30.0, 0)
+  fca_anim_across(pick, 0.0, 1.0, 100.0, true)
+  pick.style.come_mut().come_spec = Option::None
+  bar.add(pick)
+  let sibling = fca_kid(bar, 30.0, 0)
+  compute(bar, round=false)
+
+  let c = pick.style.come_style
+  fca_check(first.left_out() && !second.left_out(), "one_of selects 30pt candidate")
+  fca_check(
+    fca_near(c.come_ends, move_ms(30.0)) && fca_near(c.come_plan, 30.0) && fca_near(c.come_whole, 30.0),
+    "one_of must schedule move_ms(30), got ends=" + c.come_ends.to_string() + " plan=" + c.come_plan.to_string() + " whole=" + c.come_whole.to_string() + " sib_x=" + sibling.left.to_string(),
+  )
+}
+
+test "fit_come_across: shrinking replacement (come_fill=false) drops overflowing sibling" {
+  let bar = fca_row(94.0, true)
+  let badge = fca_kid(bar, 40.0, 0)
+  badge.style.set_margin_left(Dim::Pt(2.0))
+  badge.style.set_margin_right(Dim::Pt(3.0))
+  badge.style.set_min_width(Dim::Pt(35.0))
+  badge.style.set_max_width(Dim::Pt(75.0))
+  fca_anim_across(badge, 80.0, 1.0, 100.0, false)
+  let other = fca_kid(bar, 35.0, 1)
+  compute(bar, round=false)
+  fca_check(fca_near(badge.width, 60.0), "shrinking midpoint width should be 60, got " + badge.width.to_string())
+  fca_check(other.left_out(), "other (35pt) must drop when shrinking badge+margins (65pt) exceeds 94pt")
+}
+
+test "fit_come_across: narrower max_width clip with margins respects exact drop threshold" {
+  for budget in [49.0, 50.0] {
+    let bar = fca_row(budget, true)
+    let badge = fca_kid(bar, 40.0, 0)
+    badge.style.set_min_width(Dim::Pt(30.0))
+    badge.style.set_max_width(Dim::Pt(12.0))
+    badge.style.set_margin_left(Dim::Pt(1.0))
+    badge.style.set_margin_right(Dim::Pt(2.0))
+    fca_anim_across(badge, 0.0, 1.0, 100.0, true)
+    let other = fca_kid(bar, 35.0, 1)
+    compute(bar, round=false)
+    fca_check(
+      fca_near(badge.width, 12.0) && other.left_out() == (budget < 50.0),
+      "threshold budget=" + budget.to_string() + " w=" + badge.width.to_string() + " out=" + other.left_out().to_string(),
+    )
+  }
+}
+
+test "fit_come_across: fit_least_held and part_least track animated width and gap scaling" {
+  // Case A: fixed-width come_across child (40pt at now=0 -> 0pt) inside min_held fits pill.
+  // With extra(10, drop=1), true pill width is 8+50+8+10=76pt; un-animated fit_least_held would clamp to 106pt.
+  let bar_a = fca_row(200.0, false)
+  let pill_a = fca_row(-1.0, true)
+  pill_a.style.set_min_held(true)
+  pill_a.style.set_padding(Dim::Pt(4.0))
+  pill_a.style.set_gap_col(Dim::Pt(8.0))
+  let _ = fca_kid(pill_a, 50.0, 0)
+  let extra_a = fca_kid(pill_a, 10.0, 1)
+  let badge_a = fca_kid(pill_a, 40.0, 0)
+  fca_anim_across(badge_a, 0.0, 1.0, 0.0, true)
+  bar_a.add(pill_a)
+  compute(bar_a, round=false)
+  fca_check(!extra_a.left_out(), "case A extra kept")
+  fca_check(fca_near(pill_a.width, 76.0), "case A pill width must not clamp to un-animated min_held, got " + pill_a.width.to_string())
+
+  // Case B: auto-width come_across child (0pt at now=0) with gap=12 and no droppable child.
+  // True pill width is 8+50=58pt; unscaled fit_least_held gap would clamp to 70pt.
+  let bar_b = fca_row(200.0, false)
+  let pill_b = fca_row(-1.0, true)
+  pill_b.style.set_min_held(true)
+  pill_b.style.set_padding(Dim::Pt(4.0))
+  pill_b.style.set_gap_col(Dim::Pt(12.0))
+  let _ = fca_kid(pill_b, 50.0, 0)
+  let badge_b = Node::new()
+  badge_b.style.direction = FlexDirection::Row
+  badge_b.style.shrink = 0.0
+  fca_anim_across(badge_b, 0.0, 1.0, 0.0, true)
+  let _ = fca_kid(badge_b, 30.0, 0)
+  pill_b.add(badge_b)
+  bar_b.add(pill_b)
+  compute(bar_b, round=false)
+  fca_check(fca_near(pill_b.width, 58.0), "case B pill width must scale gap in fit_least_held, got " + pill_b.width.to_string())
+}
+
+test "fit_come_across: kept_of tracks animated width and gap scaling across exact threshold" {
+  for auto_badge in [false, true] {
+    for budget in [92.0, 93.0] {
+      let bar = fca_row(budget, true)
+      bar.style.set_gap_col(Dim::Pt(8.0))
+
+      let left = Node::new()
+      left.style.direction = FlexDirection::Row
+      left.style.shrink = 1.0
+      left.style.set_gap_col(Dim::Pt(10.0))
+
+      let word = Node::new()
+      word.style.shrink = 1.0
+      word.style.set_cut_least(30.0)
+      word.measure = Some(fn(_, _, _, _) { (60.0, 20.0) })
+      left.add(word)
+
+      let badge = Node::new()
+      badge.style.direction = FlexDirection::Row
+      badge.style.shrink = 0.0
+      if auto_badge {
+        let _ = fca_kid(badge, 30.0, 0)
+      } else {
+        badge.style.set_width(Dim::Pt(40.0))
+        badge.style.set_height(Dim::Pt(20.0))
+      }
+      fca_anim_across(badge, 0.0, 1.0, 0.0, true)
+      left.add(badge)
+
+      bar.add(left)
+      let other = fca_kid(bar, 55.0, 1)
+      compute(bar, round=false)
+      // At now=0, badge takes 0pt + 0pt gap -> kept_of(left) = 30pt -> 30 + 8 + 55 = 93pt.
+      fca_check(
+        other.left_out() == (budget < 93.0),
+        "kept_of auto=" + auto_badge.to_string() + " budget=" + budget.to_string() + " out=" + other.left_out().to_string(),
+      )
+    }
+  }
+}
+
+test "fit_come_across: fit_line drops inside min_held fits pill at exact animated threshold" {
+  // pill: pad=4 (8), primary(50), gap(4), secondary(40, drop=1), scaled gap(4*0.5=2), badge(30 at now=100 -> 15)
+  // Full animated pill = 119pt; with bar gap(8) + end(30) = 157pt.
+  // Dropped pill = 8 + 50 + 2 + 15 = 75pt -> end.left = 75 + 8 = 83pt.
+  for budget in [156.0, 158.0] {
+    let bar = fca_row(budget, false)
+    bar.style.set_gap_col(Dim::Pt(8.0))
+
+    let pill = fca_row(-1.0, true)
+    pill.style.set_min_held(true)
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(4.0))
+    let _ = fca_kid(pill, 50.0, 0)
+    let secondary = fca_kid(pill, 40.0, 1)
+    let badge = fca_kid(pill, 30.0, 0)
+    fca_anim_across(badge, 0.0, 1.0, 100.0, true)
+    bar.add(pill)
+
+    let end = fca_kid(bar, 30.0, 0)
+    compute(bar, round=false)
+
+    if budget < 157.0 {
+      fca_check(secondary.left_out(), "fit_line drops secondary at budget=156")
+      fca_check(fca_near(pill.width, 75.0) && fca_near(end.left, 83.0), "fit_line dropped pill/end pos: " + pill.width.to_string() + "/" + end.left.to_string())
+    } else {
+      fca_check(!secondary.left_out(), "fit_line keeps secondary at budget=158")
+      fca_check(fca_near(pill.width, 119.0) && fca_near(end.left, 127.0), "fit_line kept pill/end pos: " + pill.width.to_string() + "/" + end.left.to_string())
+    }
+  }
+}
+
+test "fit_come_across: animated fits row in fit_line is not double-scaled" {
+  let bar = fca_row(80.0, false)
+  let pill = fca_row(-1.0, true)
+  let _ = fca_kid(pill, 100.0, 0)
+  fca_anim_across(pill, 0.0, 1.0, 100.0, true)
+  bar.add(pill)
+  let tail = fca_kid(bar, 50.0, 0)
+  tail.style.shrink = 1.0
+  compute(bar, round=false)
+  fca_check(
+    fca_near(pill.width, 50.0) && fca_near(tail.width, 30.0) && fca_near(tail.left, 50.0),
+    "fit_line double-scale: pill=" + pill.width.to_string() + " tail=" + tail.width.to_string() + " tail_x=" + tail.left.to_string(),
+  )
+}
+
+test "fit_come_across: speculative auto-width peek never locks descendant animation" {
+  let bar = fca_row(200.0, true)
+  let slot = Node::new()
+  slot.style.direction = FlexDirection::Row
+  slot.style.shrink = 1.0
+  let badge = Node::new()
+  badge.style.aspect = 2.0
+  badge.style.shrink = 1.0
+  fca_anim_across(slot, 0.0, 1.0, 0.0, true)
+  fca_anim_across(badge, 0.0, 1.0, 0.0, true)
+  slot.add(badge)
+  bar.add(slot)
+  let _ = fca_kid(bar, 20.0, 1)
+
+  let mut path = ""
+  for now in [0.0, 100.0, 200.0] {
+    bar.dirty = true
+    slot.dirty = true
+    badge.dirty = true
+    slot.style.come_mut().come_now = now
+    badge.style.come_mut().come_now = now
+    compute(bar, round=false, reuse=true)
+    path = path + "/" + badge.width.to_string()
+  }
+  fca_check(path == "/0/32/64", "descendant aspect animation must stay 0/32/64, got " + path + " ends=" + badge.style.come_style.come_ends.to_string())
+}
+
+test "fit_come_across: read-only come_peek preserves reversal turn cache" {
+  let n = Node::new()
+  fca_anim_across(n, 10.0, 1.0, 20.0, true)
+  n.style.come_mut().come_spec = Option::None
+  n.style.come_mut().come_v = -0.5
+  let _ = come_peek(n.style, 50.0)
+  fca_check(n.style.come_style.come_turn is Option::None, "come_peek must not seed come_turn")
+}
+
+test "fit_come_across: fits row with explicit animated basis drops overflowing sibling" {
+  let bar = fca_row(60.0, true)
+  let pill = fca_row(-1.0, true)
+  pill.style.set_basis(Dim::Pt(100.0))
+  let _ = fca_kid(pill, 20.0, 0)
+  fca_anim_across(pill, 0.0, 1.0, 100.0, true)
+  bar.add(pill)
+  let tail = fca_kid(bar, 20.0, 1)
+  compute(bar, round=false)
+  fca_check(tail.left_out(), "explicit animated basis (50pt) + tail (20pt) must drop tail in 60pt bar")
+}

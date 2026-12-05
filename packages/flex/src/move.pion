@@ -402,6 +402,20 @@ fn come_style_turn(s : Style, plan : Double, along? : ComeWith) -> Option[ComeTu
 }
 
 ///|
+/// Pure read-only counterpart of `come_style_turn`: never writes `s.come_turn`.
+fn come_style_turn_peek(s : Style, plan : Double, along? : ComeWith) -> Option[ComeTurn] {
+  let v = s.come_style.come_v
+  if v == 0.0 || come_toward(s.come_style.come_from, v, plan) {
+    return Option::None
+  }
+  let far = plan - s.come_style.come_from
+  match s.come_style.come_turn {
+    Some(tr) if tr.curtain is Option::None && tr.v == v && tr.far == far && come_turn_along(tr, along) => Some(tr)
+    _ => Some(come_turned(v, far, along))
+  }
+}
+
+///|
 /// What a way turned back keeps of its turn (come_turned, worked out of its speed and how far it goes, which its cause
 /// says once): worked out the first time the way is asked where it is and read again each frame after, not worked out
 /// again (a way is data computed at its cause). Held by what holds the way
@@ -947,6 +961,95 @@ fn come_height(s : Style, natural : Double) -> Double {
     come.come_to
   }
   tall
+}
+
+///|
+/// Pure read-only counterpart of `come_height(s, natural)` at `s.come_style.come_now`:
+/// returns `(tall, come_k)` with the exact same math without mutating `s` (never locking
+/// `come_ends`, `come_plan`, `come_whole`, or `come_k` during speculative `fits` measurement).
+fn come_peek(s : Style, natural : Double) -> (Double, Double) {
+  let come = s.come_style
+  match s.come_curtain() {
+    Some((run, idx)) => {
+      let h_nat = if come.come_now == run.at && run.from_total == 0.0 && run.goal_total > 0.0 && natural > 0.0 {
+        natural
+      } else if idx >= 0 && idx < run.wholes.length() {
+        run.wholes[idx]
+      } else {
+        natural
+      }
+      let dur = run.ends - run.at
+      let t = time_gone(come.come_now, run.at)
+      if dur <= 0.0 || t >= time_gone(dur, 0.0) {
+        let k = fmax(fmin(come.come_to, 1.0), 0.0)
+        return (if come.come_to >= 1.0 { 0.0 / 0.0 } else { 0.0 }, k)
+      }
+      let tall = run.slot_height_on(idx, t)
+      let k = if h_nat > 0.0 { fmax(fmin(tall / h_nat, 1.0), 0.0) } else { come.come_to }
+      return (tall, k)
+    }
+    Option::None => ()
+  }
+  let goal = come.come_to * natural
+  let ends = if known(come.come_ends) {
+    come.come_ends
+  } else if come.come_v == 0.0 && (goal - come.come_from).abs() < 1.0e-9 {
+    come.come_at
+  } else {
+    come.come_at + (match (come.come_spec, come.come_group) {
+      (Some((ms, _)), g) if !(g is Some(g) && g.set) => ms
+      _ =>
+      match come_style_turn_peek(s, goal) {
+        Some(tr) => tr.t1 + tr.dur
+        Option::None => come_way_ms(come.come_from, come.come_v, goal)
+      }
+    })
+  }
+  let dur = ends - come.come_at
+  let t = time_gone(come.come_now, come.come_at)
+  if dur <= 0.0 || t >= time_gone(dur, 0.0) {
+    let k = fmax(fmin(come.come_to, 1.0), 0.0)
+    return (if come.come_to >= 1.0 { 0.0 / 0.0 } else { goal }, k)
+  }
+  let tall = come_tall_on_peek(s, goal, t)
+  let k = if natural > 0.0 {
+    fmax(fmin(tall / natural, 1.0), 0.0)
+  } else if come.come_to <= 0.0 && come.come_from > 0.0 {
+    fmax(fmin(tall / come.come_from, 1.0), 0.0)
+  } else {
+    come.come_to
+  }
+  (tall, k)
+}
+
+///|
+/// Pure read-only counterpart of `come_tall_on`: never writes `s.come_turn`.
+fn come_tall_on_peek(s : Style, goal : Double, t : Double) -> Double {
+  match s.come_curtain() {
+    Some((run, idx)) => return run.slot_height_on(idx, t)
+    Option::None => ()
+  }
+  let said = match (s.come_style.come_group, s.come_style.come_spec) {
+    (Some(g), _) if g.set => g.spec is Some(_)
+    (_, Some(_)) => true
+    _ => false
+  }
+  let (tall, _) = match (s.come_style.come_group, s.come_style.come_spec) {
+    (Some(g), _) if g.set => come_group_way(g, s, goal, t)
+    (_, Some(spec)) => come_spec_way(s, spec, goal, t)
+    _ => come_way_by(s.come_style.come_from, s.come_style.come_v, goal, plan_of(s, goal), t, turn?=come_style_turn_peek(s, plan_of(s, goal)))
+  }
+  let tall = fmax(tall, 0.0)
+  let g = s.come_style.come_grid
+  if g <= 0.0 || !known(goal) {
+    tall
+  } else if goal < s.come_style.come_from {
+    fmax((tall * g + 0.000001).floor() / g, goal)
+  } else if said {
+    fmin((tall * g - 0.000001).ceil() / g, (goal * g - 0.000001).ceil() / g)
+  } else {
+    fmin((tall * g - 0.000001).ceil() / g, goal)
+  }
 }
 
 ///|
