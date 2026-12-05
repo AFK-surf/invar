@@ -5020,7 +5020,7 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
 // Exact spatial dependency box of every instance before `start` whose pixels (directly, or transitively through an
 // earlier glass capture or adaptive ink sample) reach into `m`'s grab rectangle.
 static const int *active_donor_of(void);
-static void under_dep_rect(const float *f, int32_t start, int32_t count, const Grab *m, float dep[4]) {
+static int under_dep_rect(const float *f, int32_t start, int32_t count, const Grab *m, float dep[4]) {
   float sc = (float)cur_scale;
   dep[0] = (float)m->px0 / sc;
   dep[1] = (float)(m->top - (m->pb0 + m->h)) / sc;
@@ -5029,19 +5029,18 @@ static void under_dep_rect(const float *f, int32_t start, int32_t count, const G
   const int *donor_of = active_donor_of();
   float seen_tids[32];
   int seen_n = 0;
+  int converged = 0;
   for (int pass = 0; pass < 4; pass++) {
     int grew = 0;
-    int32_t run = 0;
-    for (int32_t i = 0; i < start; i++) {
+    for (int32_t i = start - 1; i >= 0; i--) {
       const float *bi = f + (size_t)i * MB_INST;
       float tid = bi[20];
-      if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
       int k = (int)(bi[5] + 0.5f);
       if (k == 8) {
         int32_t cn = (int32_t)(bi[12] + 0.5f);
         if (cn < 0) cn = 0;
         if (i + 1 + cn > start) cn = start - i - 1;
-        if (reaches(f, i, run, dep)) {
+        if (reaches(f, i, i, dep)) {
           for (int32_t j = i + 1; j <= i + cn; j++) {
             const float *bj = f + (size_t)j * MB_INST;
             int kj = (int)(bj[5] + 0.5f);
@@ -5062,13 +5061,15 @@ static void under_dep_rect(const float *f, int32_t start, int32_t count, const G
             if (ey1 > dep[3]) { dep[3] = ey1; grew = 1; }
           }
         }
-        i += cn;
-        run = i + 1;
         continue;
       }
       int is_glass = tid < 0.0f;
       int is_ad = k == 7 || ((k == 10 || k == 11) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
+      int32_t run = i;
+      if (is_glass) {
+        while (run > 0 && f[(size_t)(run - 1) * MB_INST + 20] == tid) run--;
+      }
       if (!reaches(f, i, run, dep)) continue;
       if (is_glass) {
         int already = 0;
@@ -5076,7 +5077,8 @@ static void under_dep_rect(const float *f, int32_t start, int32_t count, const G
           if (seen_tids[s] == tid) { already = 1; break; }
         }
         if (already) continue;
-        if (seen_n < 32) seen_tids[seen_n++] = tid;
+        if (seen_n >= 32) return 0;
+        seen_tids[seen_n++] = tid;
         int32_t first_i = run;
         for (int32_t j = 0; j < run; j++) {
           if (f[(size_t)j * MB_INST + 20] == tid) { first_i = j; break; }
@@ -5119,8 +5121,9 @@ static void under_dep_rect(const float *f, int32_t start, int32_t count, const G
         if (ey1 > dep[3]) { dep[3] = ey1; grew = 1; }
       }
     }
-    if (!grew) break;
+    if (!grew) { converged = 1; break; }
   }
+  return converged;
 }
 
 #define MB_SEG_BITS_WORDS 64
@@ -5152,7 +5155,7 @@ static void under_mark_shape_segs(const float *bi, int32_t seg_insts, uint64_t s
 // 0 when a stream or a native view's picture is among them.
 static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m) {
   float dep[4];
-  under_dep_rect(f, start, count, m, dep);
+  if (!under_dep_rect(f, start, count, m, dep)) return 0;
   int32_t seg_insts = count > pieces ? (count - pieces) : 0;
   uint64_t seg_bits[MB_SEG_BITS_WORDS];
   int seg_bits_init = 0, seg_overflow = 0;
@@ -5274,7 +5277,7 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
   }
   if (cand_n == 0) return NULL;
   float dep[4];
-  under_dep_rect(f, start, count, m, dep);
+  if (!under_dep_rect(f, start, count, m, dep)) return NULL;
   int32_t seg_insts = count > pieces ? (count - pieces) : 0;
   uint64_t seg_bits[MB_SEG_BITS_WORDS];
   int seg_bits_init = 0, seg_overflow = 0;

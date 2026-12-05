@@ -4769,6 +4769,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const ix = frameIndex(count);
     const box = frameBoxes(ix), kind = ix.kind, wide = ix.wide;
     const seenTids = [];
+    let converged = false;
     for (let pass = 0; pass < 4; pass++) {
       let grew = false;
       for (let w = ix.wideN - 1; w >= 0; w--) {
@@ -4779,7 +4780,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const tid = f32[bi + 20];
         if (tid < 0) {
           if (seenTids.indexOf(tid) >= 0) continue;
-          if (seenTids.length < 32) seenTids.push(tid);
+          if (seenTids.length >= 32) return false;
+          seenTids.push(tid);
           const ext = captureExt(ix, tid, count, sc, donorOf);
           if (ext) {
             if (ext[0] < dep[0]) { dep[0] = ext[0]; grew = true; }
@@ -4824,8 +4826,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (ey1 > dep[3]) { dep[3] = ey1; grew = true; }
         }
       }
-      if (!grew) break;
+      if (!grew) { converged = true; break; }
     }
+    if (!converged) return false;
     if (underIdx.length < start) underIdx = new Int32Array(Math.max(start, underIdx.length * 2));
     const rowsAll = count - pieces;
     let inBlur = 0, blurHit = false;

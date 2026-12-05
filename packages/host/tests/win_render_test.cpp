@@ -1864,10 +1864,34 @@ static int run_warp_smoke(void) {
     if (!render_rgba(bare_a, 4, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
     int px_bare = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
 
+    // Safety: 6-step overlapping progressive glass chain must invalidate all 6 layers (backward scan + fail-closed)
+    double chain_a[7 * INST_SIZE];
+    memset(chain_a, 0, sizeof chain_a);
+    double *cc = chain_a;
+    cc[0] = 100.0; cc[1] = 0.0; cc[2] = 1.0; cc[3] = 80.0; cc[5] = 0.0;
+    cc[8] = 1.0; cc[11] = 1.0; cc[16] = 100.0; cc[18] = 101.0; cc[19] = Hp;
+    for (int j = 0; j < 6; j++) {
+      double *g = chain_a + (j + 1) * INST_SIZE;
+      double x = 100.0 + (double)j;
+      g[0] = x; g[1] = 0.0; g[2] = 2.0; g[3] = 60.0; g[5] = 5.0;
+      g[6] = 1.0; g[7] = 3.0; g[8] = g[9] = g[10] = 1.0; g[11] = 0.0; g[15] = 1.0;
+      g[16] = x; g[18] = x + 2.0; g[19] = Hp; g[20] = -1.0 - (double)j;
+      g[22] = -1.0; g[54] = 60.0; g[55] = 30.0;
+    }
+    invar_win_glass_forget();
+    if (!render_rgba(chain_a, 7, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    cc[8] = 0.0; cc[10] = 1.0;
+    int bc0 = invar_win_glass_blurs();
+    if (!render_rgba(chain_a, 7, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_chain = invar_win_glass_blurs() - bc0;
+    invar_win_glass_forget();
+    if (!render_rgba(chain_a, 7, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int px_chain = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
+
     v15_ok = v15_ok && (d_cold == 2) && (d_scroll == 1) && (d_cold2 == 2) && px_same && (d_unc == 2) && (d_rnd == 2) &&
-             (d_lens == 1) && px_lens && (d_bare == 2) && px_bare;
-    printf("  [%s] V15-CrossPane-Glass-Isolation: cold=%d(==2) scroll=%d(==1) cold2=%d(==2) pxSame=%d unc=%d(==2) rnd=%d(==2) lens=%d/%d bare=%d/%d\n",
-           v15_ok ? "PASS" : "FAIL", d_cold, d_scroll, d_cold2, px_same, d_unc, d_rnd, d_lens, px_lens, d_bare, px_bare);
+             (d_lens == 1) && px_lens && (d_bare == 2) && px_bare && (d_chain == 6) && px_chain;
+    printf("  [%s] V15-CrossPane-Glass-Isolation: cold=%d(==2) scroll=%d(==1) cold2=%d(==2) pxSame=%d unc=%d(==2) rnd=%d(==2) lens=%d/%d bare=%d/%d chain=%d/%d\n",
+           v15_ok ? "PASS" : "FAIL", d_cold, d_scroll, d_cold2, px_same, d_unc, d_rnd, d_lens, px_lens, d_bare, px_bare, d_chain, px_chain);
     ok &= v15_ok;
   }
   return ok;

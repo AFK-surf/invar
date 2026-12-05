@@ -374,4 +374,30 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     presentDamaged(h3.H, makeBare(false));
     assert.equal(captureBlits(h3.gl, W * 2, Hh * 2), 2, 'bare-text-widened upstream glass propagates to downstream glass');
   }
+
+  // 6-step overlapping progressive glass chain must invalidate all 6 layers (backward scan + fail-closed)
+  {
+    function makeChain(red) {
+      const f = { buf: new Float64Array(7 * INST), n: 7 };
+      const c = inst(100, 0, 1, 100, 0);
+      c[8] = red ? 1 : 0; c[9] = 0; c[10] = red ? 0 : 1;
+      c[16] = 100; c[17] = 0; c[18] = 101; c[19] = Hh;
+      f.buf.set(c, 0);
+      for (let j = 0; j < 6; j++) {
+        const x = 100 + j;
+        const g = inst(x, 0, 2, 90, 5, -1 - j);
+        g[6] = 1; g[7] = 3; g[8] = g[9] = g[10] = 1; g[11] = 0; g[15] = 1;
+        g[16] = x; g[17] = 0; g[18] = x + 2; g[19] = Hh;
+        g[22] = -1; g[54] = 90; g[55] = 45;
+        f.buf.set(g, (j + 1) * INST);
+      }
+      return f;
+    }
+    const h4 = makeHost({ w: W, h: Hh });
+    presentDamaged(h4.H, makeChain(true));
+    h4.gl.reset();
+    h4.gl.recording(true);
+    presentDamaged(h4.H, makeChain(false));
+    assert.equal(captureBlits(h4.gl, W * 2, Hh * 2), 6, '6-glass overlapping chain invalidates all 6 layers');
+  }
 });

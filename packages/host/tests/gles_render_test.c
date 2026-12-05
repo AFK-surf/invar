@@ -2874,10 +2874,40 @@ int main(void) {
           free(warm); free(cold);
         }
 
+        // Safety F: 6-step overlapping progressive glass chain must invalidate all 6 layers (backward scan + fail-closed)
+        {
+          cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+          double a[7 * MB_INST];
+          double *c = a;
+          rect_at(c, 100, 0, 1, 100, 0, 1, 0, 0, 0, cur_w, cur_h);
+          c[16] = 100.0; c[18] = 101.0;
+          for (int j = 0; j < 6; j++) {
+            double *g = a + (j + 1) * MB_INST;
+            double x = 100.0 + (double)j;
+            rect_at(g, x, 0, 2, 90, 5, 1, 1, 1, -1.0 - (double)j, cur_w, cur_h);
+            g[6] = 1.0; g[7] = 3.0; g[11] = 0.0; g[15] = 1.0;
+            g[16] = x; g[18] = x + 2.0; g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
+          }
+          glass_forget(); canvas_lost();
+          gl_present(a, 7, 1.0, 1.0, 1.0);
+          c[8] = 0.0; c[10] = 1.0;
+          int bc0 = blurs_made;
+          gl_present(a, 7, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc0 == 6);
+          unsigned char *warm = pixels_of_fb(test_fb);
+          glass_forget(); canvas_lost();
+          int bc1 = blurs_made;
+          gl_present(a, 7, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc1 == 6);
+          unsigned char *cold = pixels_of_fb(test_fb);
+          CHECK(memcmp(warm, cold, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(warm); free(cold);
+        }
+
         cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {
-          printf("gles_render: cross_pane_glass_isolation ok (scales=1x/2x/2.75x + unclipped/rounded/subpixel/lens/bare-text safety)\n");
+          printf("gles_render: cross_pane_glass_isolation ok (scales=1x/2x/2.75x + unclipped/rounded/subpixel/lens/bare-text/chain safety)\n");
         }
       }
     }

@@ -861,9 +861,45 @@ int main(void) {
         free(warm); free(cold);
       }
 
+      // Safety E: 6-step overlapping progressive glass chain must invalidate all 6 layers (backward scan + fail-closed)
+      {
+        mb_render_set_size(400, 200, 2);
+        double a[7 * MB_INST];
+        double *c = a;
+        rect_at(c, 100, 0, 1, 100, 0, 1, 0, 0, 0);
+        c[16] = 100.0; c[18] = 101.0;
+        for (int j = 0; j < 6; j++) {
+          double *g = a + (j + 1) * MB_INST;
+          double x = 100.0 + (double)j;
+          rect_at(g, x, 0, 2, 90, 5, 1, 1, 1, -1.0 - (double)j);
+          g[6] = 1.0; g[7] = 3.0; g[11] = 0.0; g[15] = 1.0;
+          g[16] = x; g[18] = x + 2.0; g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
+        }
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 7, 1, 1, 1); present_drain();
+        c[8] = 0.0; c[10] = 1.0;
+        int bc0 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 7, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc0 == 6);
+        int pw1 = 0, ph1 = 0;
+        uint8_t *warm = read_texture(canvas, &pw1, &ph1);
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        int bc1 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 7, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc1 == 6);
+        int pw2 = 0, ph2 = 0;
+        uint8_t *cold = read_texture(canvas, &pw2, &ph2);
+        CHECK(warm && cold && pw1 == pw2 && ph1 == ph2 &&
+              memcmp(warm, cold, (size_t)pw1 * (size_t)ph1 * 4u) == 0);
+        free(warm); free(cold);
+      }
+
       mb_render_set_size(400, 300, 2);
       if (failed == f0) {
-        printf("apple_render_veil_test: cross_pane_glass_isolation ok (1x/2x + unclipped/rounded/lens/bare-text safety)\n");
+        printf("apple_render_veil_test: cross_pane_glass_isolation ok (1x/2x + unclipped/rounded/lens/bare-text/chain safety)\n");
       }
     }
   }
