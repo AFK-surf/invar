@@ -337,7 +337,6 @@ test "liquid_segmented_node: 0ms A -> B -> A rapid double tap leaves zero orphan
   set_dark(None)
 }
 
-
 ///|
 test "liquid_segmented_node: 4 rapid reversed taps 16ms apart settle idle within ui::move_most_ms" {
   let sel = signals::signal(0)
@@ -457,6 +456,127 @@ test "damped_drag: tap_switch applies launch jelly impulse and idles within move
   t.assert_idle()
   // Already-at-target tap_switch must land synchronously with zero orphan wake.
   t.by_hand(fn() { dd.tap_switch(host, 2.0, 1.0) })
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: finger drag to end segment settles smoothly without clamp dead-stop (issue #563 case 1)" {
+  let sel = signals::signal(1)
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=140.0, dark=false, platform=1, pointing=.Finger, native=.Finger)
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(page : view::View) {
+      let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((12.0, 24.0, 12.0, 24.0)))
+      let _ = liquid_segmented_node(
+        page,
+        fn() { ["Off", "Idle", "Review"] },
+        fn() { sel.get() },
+        fn(i : Int) { sel.set(i) },
+        width=366.0,
+        height=34.0,
+        pad=2.0,
+        gap=0.0,
+        glass_track=false,
+        said="Archiving",
+      )
+    })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let r_idle = t.get(.Tab, label="Idle").rect
+  let r_rev = t.get(.Tab, label="Review").rect
+  let r_off = t.get(.Tab, label="Off").rect
+  // Finger drag from middle (1) to right end segment (2), stepped via `t.frame()` so default CI
+  // (`Tester::judges_motion` without `MBUI_TEST_MOTION=judge`) enforces every landing frame.
+  let start_x = r_idle.0 + r_idle.2 / 2.0
+  let target_x = r_rev.0 + r_rev.2 / 2.0
+  let y = r_rev.1 + r_rev.3 / 2.0
+  t.touch(0, start_x, y)
+  t.frame()
+  t.touch(1, target_x, y)
+  t.frame()
+  t.touch(2, target_x, y)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 2, "finger drag to right end must select 2")
+  seg_must(t.drawn_glass().length() == 0, "settled finger drag to right end must have 0 glass")
+  t.assert_idle()
+  // Drag across 2 hops to left end segment (0)
+  let off_x = r_off.0 + r_off.2 / 2.0
+  t.touch(0, target_x, y)
+  t.frame()
+  t.touch(1, off_x, y)
+  t.frame()
+  t.touch(2, off_x, y)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 0, "finger drag to left end must select 0")
+  seg_must(t.drawn_glass().length() == 0, "settled finger drag to left end must have 0 glass")
+  t.assert_idle()
+  // Drag into interior segment (1) retains tactile_bounce smoothly and settles idle
+  t.touch(0, off_x, y)
+  t.frame()
+  t.touch(1, start_x, y)
+  t.frame()
+  t.touch(2, start_x, y)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 1, "finger drag to interior segment must select 1")
+  seg_must(t.drawn_glass().length() == 0, "settled finger drag to interior segment must have 0 glass")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: rapid reversed 4-segment tap bursts keep monotonic width without V-cusp dip (issue #563 case 2)" {
+  let sel = signals::signal(1)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["10", "20", "30", "60"] },
+      fn() { sel.get() },
+      fn(i : Int) { sel.set(i) },
+      width=304.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      glass_track=false,
+      said="Minutes",
+    )
+  })
+  // Burst 1: rapid 1-frame 1-hop reversals (20 -> 30 -> 20 -> 30 -> 20 -> 30), stepped via `t.frame()`
+  // so default CI judges every frame without requiring `MBUI_TEST_MOTION=judge`.
+  for label in ["30", "20", "30", "20", "30"] {
+    let (rx, ry, rw, rh) = t.get(.Tab, label=label).rect
+    t.tap(rx + rw / 2.0, ry + rh / 2.0)
+    t.frame()
+  }
+  for _ in 0..<24 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 2, "burst 1 must settle on 30")
+  seg_must(t.drawn_glass().length() == 0, "burst 1 settled must have 0 glass")
+  t.assert_idle()
+  // Burst 2: 0ms coalesced multi-hop burst (30 -> 60 -> 10 -> 60)
+  for label in ["60", "10", "60"] {
+    let (rx, ry, rw, rh) = t.get(.Tab, label=label).rect
+    t.tap(rx + rw / 2.0, ry + rh / 2.0)
+  }
+  for _ in 0..<24 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 3, "burst 2 must settle on 60")
+  seg_must(t.drawn_glass().length() == 0, "burst 2 settled must have 0 glass")
   t.assert_idle()
   set_dark(None)
 }

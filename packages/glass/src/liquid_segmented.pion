@@ -600,10 +600,12 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
                 dd.press()
               }
             }
+            let at_end = nearest == 0 || nearest.to_double() >= last
+            let preview_spec = if at_end { motion::snappy_damped } else { motion::tactile_bounce }
             if no_lens() {
-              dd.slide_to(leaned, spec=motion::tactile_bounce)
+              dd.slide_to(leaned, spec=preview_spec)
             } else {
-              dd.update_value(leaned, spec=motion::tactile_bounce)
+              dd.update_value(leaned, spec=preview_spec)
             }
             Some(nearest)
           }
@@ -620,7 +622,8 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
         }
         let was_previewing = finger_previewing.v
         clear_press_state()
-        let commit_spec = if was_previewing { motion::tactile_bounce } else { motion::snappy_damped }
+        let at_end = sel == 0 || sel.to_double() >= last_fn()
+        let commit_spec = if was_previewing && !at_end { motion::tactile_bounce } else { motion::snappy_damped }
         drag_commit(sel, Some(commit_spec))
       }
       host
