@@ -586,6 +586,7 @@ test "content cache: scalar plain leaf check leaves admission untouched and reje
     node(fn(v) { v.ring(Is((2.0, 1.0, 0x2266AAFFL))) |> ignore })
     node(fn(v) { v.focus_ring(Is(Some((2.0, 1.0, 0x2266AAFFL)))) |> ignore })
     node(fn(v) { v.clips(Is(true)) |> ignore })
+    node(fn(v) { v.clip_out(Is(Some((1.0, 1.0, 8.0, 8.0, 2.0)))) |> ignore })
     node(fn(v) { v.image(Is(Some(("tile", "", 32)))) |> ignore })
     node(fn(v) { v.glass(Is(Some(paint::Glass::frosted(blur=4.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL)))) |> ignore })
     node(fn(v) { v.words_runs(Is([words_run("prefetch")])) |> ignore })
@@ -602,6 +603,50 @@ test "content cache: scalar plain leaf check leaves admission untouched and reje
   for i in 1..<ids.length() {
     let id = ids[i]
     debug_assert(t.nodes[id.at].content is Some(_), "special content reaches the paint visitor")
+  }
+  t.dispose()
+}
+
+
+test "paint order: scalar queries match node IDs before and after rebuilding order" {
+  let held : Array[View] = []
+  let t = parts_tree(fn(root) {
+    root.box(fn(holder) {
+      held.push(holder)
+      holder.box(fn(leaf) {
+        held.push(leaf.words(Is("held")))
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(sibling) {
+      held.push(sibling.words(Is("sibling")))
+    }) |> ignore
+  })
+  let root = t.root()
+  let gone = root.box(fn(leaf) { leaf.words(Is("gone")) |> ignore })
+  let dead = gone.id()
+  root.drop(gone)
+  let reused = root.box(fn(leaf) { leaf.words(Is("reused")) |> ignore }).id()
+  debug_assert(reused.at == dead.at && reused.gen != dead.gen, "test reuses the dead slot")
+  let leaf = held[1].id()
+  let ids = [
+    root.id(), held[0].id(), leaf, held[2].id(), reused, dead,
+    NodeId::{ at: leaf.at, gen: leaf.gen + 1 },
+    NodeId::{ at: -1, gen: 0 },
+    NodeId::{ at: t.nodes.length(), gen: 0 },
+  ]
+  for due in [true, false] {
+    if !due {
+      let _ = t.frame(400.0, 300.0, now=16.0)
+      t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+    }
+    debug_assert(t.order_due == due, "test both the fallback and the paint-order interval")
+    for inner in ids {
+      debug_assert(t.drawn_rev_at(inner.at, inner.gen) == t.drawn_rev(inner), "drawn revision")
+      for outer in ids {
+        debug_assert(t.holds_in_order_at(outer.at, outer.gen, inner.at, inner.gen) ==
+          t.holds_in_order(outer, inner), "order containment")
+      }
+    }
   }
   t.dispose()
 }

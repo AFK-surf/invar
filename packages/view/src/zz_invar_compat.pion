@@ -1638,6 +1638,32 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
 }
 
 ///|
+///|
+/// The draw revision of the live node at this slot and generation, or -1.
+pub fn Tree::drawn_rev_at(self : Tree, at : Int, gen : Int) -> Int {
+  guard at >= 0 && at < self.nodes.length() else { return -1 }
+  let n = self.nodes[at]
+  if n.live && n.gen == gen { n.drawn_rev } else { -1 }
+}
+
+///|
+/// Whether the outer node contains the inner node in paint order, or is that node.
+pub fn Tree::holds_in_order_at(self : Tree, outer_at : Int, outer_gen : Int, inner_at : Int, inner_gen : Int) -> Bool {
+  guard outer_at >= 0 && outer_at < self.nodes.length() &&
+  inner_at >= 0 && inner_at < self.nodes.length() else { return false }
+  let outer = self.nodes[outer_at]
+  let inner = self.nodes[inner_at]
+  guard outer.live && outer.gen == outer_gen && inner.live && inner.gen == inner_gen else { return false }
+  if !self.order_due && outer_at < self.order_of.length() && inner_at < self.order_of.length() {
+    let o = self.order_of[outer_at]
+    let i = self.order_of[inner_at]
+    if o >= 0 && i >= 0 {
+      return i >= o && i < self.order_end[o]
+    }
+  }
+  self.holds(NodeId::{ at: outer_at, gen: outer_gen }, NodeId::{ at: inner_at, gen: inner_gen })
+}
+
 // INVAR-EXT: inspect an unmaterialized leaf before the host considers a rectangular cull.
 /// Whether this committed leaf has no special content needing an offscreen paint visit.
 /// Callers still check paint-order flags, host overlays and paint scopes.
@@ -1647,7 +1673,8 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
   }
   let n = self.nodes[at]
   if !n.live || n.gen != gen || !n.content_ready() || n.draw_flag(content_cached | content_focused | content_clips_self) ||
-  !n.kids().is_empty() || n.hosted || n.look.clips {
+  !n.kids().is_empty() || n.hosted || n.look.clips ||
+  (!clip_outs.is_empty() && self.paint_map_has(at, paint_map_clip_out)) {
     return false
   }
   // Cached content includes bone and flight overrides. The paint order may also
