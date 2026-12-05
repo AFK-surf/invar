@@ -8,8 +8,24 @@
 #include <string.h>
 #include <sys/stat.h>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <direct.h>
+#include <wchar.h>
 #define RMDIR _rmdir
+static wchar_t *test_wpath(const char *utf8) {
+  int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
+  if (n <= 0) return NULL;
+  wchar_t *w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+  if (!w) return NULL;
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, w, n) != n) {
+    free(w);
+    return NULL;
+  }
+  return w;
+}
 #else
 #include <unistd.h>
 #define RMDIR rmdir
@@ -116,6 +132,9 @@ int main(void) {
   int64_t got = pion_film_read_file(file_path, (int64_t)strlen(file_path), buf, (int64_t)sizeof buf);
   CHECK(got == (int64_t)(sizeof payload - 1));
   CHECK(memcmp(buf, payload, sizeof payload - 1) == 0);
+  // cap == 0 with NULL buffer returns 0; cap > 0 with NULL buffer is rejected cleanly.
+  CHECK(pion_film_read_file(file_path, (int64_t)strlen(file_path), NULL, 0) == 0);
+  CHECK(pion_film_read_file(file_path, (int64_t)strlen(file_path), NULL, 1) == -1);
 
   // Regular file as parent component must fail EEXIST stat directory check cleanly.
   CHECK(pion_film_ensure_parent_dir(conflict_path, (int64_t)strlen(conflict_path)) == 0);
@@ -127,6 +146,68 @@ int main(void) {
   CHECK(RMDIR(dir_b) == 0);
   CHECK(RMDIR(dir_a) == 0);
   CHECK(RMDIR(root_dir) == 0);
+
+  // Embedded NUL bytes and non-positive lengths must be rejected safely across all helpers.
+  const char nul_path[] = {'a', '\0', 'b'};
+  CHECK(pion_film_file_size(nul_path, 3) == -1);
+  CHECK(pion_film_read_file(nul_path, 3, buf, (int64_t)sizeof buf) == -1);
+  CHECK(pion_film_remove_file(nul_path, 3) == 0);
+  CHECK(pion_film_ensure_parent_dir(nul_path, 3) == 0);
+  CHECK(pion_film_file_size("", 0) == -1);
+  CHECK(pion_film_read_file(file_path, (int64_t)strlen(file_path), buf, -1) == -1);
+
+  // Non-ASCII UTF-8 nested directory & file roundtrip (exercises wide-char _wfopen/_wmkdir/_wstat64/_wremove on Windows).
+  char u8_root[512];
+  char u8_sub[512];
+  char u8_file[512];
+  snprintf(u8_root, sizeof u8_root, "%s/invar_film_u8_%d_\xE6\xB5\x8B\xE8\xAF\x95", tmp, (int)pid);
+  snprintf(u8_sub, sizeof u8_sub, "%s/\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E_\xCE\xB1\xCE\xB2", u8_root);
+  snprintf(u8_file, sizeof u8_file, "%s/\xE5\x9B\xBE_\xCE\xBB.bin", u8_sub);
+  CHECK(pion_film_ensure_parent_dir(u8_file, (int64_t)strlen(u8_file)) == 1);
+  CHECK(pion_film_ensure_parent_dir(u8_file, (int64_t)strlen(u8_file)) == 1);
+#ifdef _WIN32
+  {
+    wchar_t *wu8 = test_wpath(u8_file);
+    wchar_t *wu8_sub = test_wpath(u8_sub);
+    wchar_t *wu8_root = test_wpath(u8_root);
+    CHECK(wu8 != NULL && wu8_sub != NULL && wu8_root != NULL);
+    struct _stat64 wst;
+    CHECK(wu8_sub && _wstat64(wu8_sub, &wst) == 0 && (wst.st_mode & _S_IFDIR) != 0);
+    FILE *uf = wu8 ? _wfopen(wu8, L"wb") : NULL;
+    CHECK(uf != NULL);
+    if (uf) {
+      CHECK(fwrite(payload, 1, sizeof payload - 1, uf) == sizeof payload - 1);
+      fclose(uf);
+    }
+    CHECK(pion_film_file_size(u8_file, (int64_t)strlen(u8_file)) == (int64_t)(sizeof payload - 1));
+    memset(buf, 0, sizeof buf);
+    CHECK(pion_film_read_file(u8_file, (int64_t)strlen(u8_file), buf, (int64_t)sizeof buf) == (int64_t)(sizeof payload - 1));
+    CHECK(memcmp(buf, payload, sizeof payload - 1) == 0);
+    CHECK(pion_film_remove_file(u8_file, (int64_t)strlen(u8_file)) == 1);
+    CHECK(pion_film_file_size(u8_file, (int64_t)strlen(u8_file)) == -1);
+    CHECK(wu8_sub && _wrmdir(wu8_sub) == 0);
+    CHECK(wu8_root && _wrmdir(wu8_root) == 0);
+    free(wu8);
+    free(wu8_sub);
+    free(wu8_root);
+  }
+#else
+  {
+    FILE *uf = fopen(u8_file, "wb");
+    CHECK(uf != NULL);
+    if (uf) {
+      CHECK(fwrite(payload, 1, sizeof payload - 1, uf) == sizeof payload - 1);
+      fclose(uf);
+    }
+    CHECK(pion_film_file_size(u8_file, (int64_t)strlen(u8_file)) == (int64_t)(sizeof payload - 1));
+    memset(buf, 0, sizeof buf);
+    CHECK(pion_film_read_file(u8_file, (int64_t)strlen(u8_file), buf, (int64_t)sizeof buf) == (int64_t)(sizeof payload - 1));
+    CHECK(memcmp(buf, payload, sizeof payload - 1) == 0);
+    CHECK(pion_film_remove_file(u8_file, (int64_t)strlen(u8_file)) == 1);
+    CHECK(RMDIR(u8_sub) == 0);
+    CHECK(RMDIR(u8_root) == 0);
+  }
+#endif
 
 #ifdef _WIN32
   // 3. Windows backslash-only multi-level path (two brand-new nested dirs under an uncreated root)
@@ -167,6 +248,54 @@ int main(void) {
   CHECK(RMDIR(win_dir_d) == 0);
   CHECK(RMDIR(win_dir_c) == 0);
   CHECK(RMDIR(win_root) == 0);
+
+  // 4. Extended-length \\?\X:\... Unicode path + root-only UNC \\server\share\file.bin + malformed UNC rejection.
+  CHECK(wlen >= 2 && win_tmp[1] == ':');
+  if (wlen >= 2 && win_tmp[1] == ':') {
+    const char *sep = (win_tmp[wlen - 1] == '\\') ? "" : "\\";
+    char ext_root[600];
+    char ext_sub[600];
+    char ext_file[600];
+    snprintf(ext_root, sizeof ext_root, "\\\\?\\%s%sinvar_ext_%d_\xE6\xB5\x8B", win_tmp, sep, (int)pid);
+    snprintf(ext_sub, sizeof ext_sub, "%s\\\xE5\xAD\x90", ext_root);
+    snprintf(ext_file, sizeof ext_file, "%s\\\xE5\x9B\xBE.bin", ext_sub);
+    CHECK(pion_film_ensure_parent_dir(ext_file, (int64_t)strlen(ext_file)) == 1);
+    CHECK(pion_film_ensure_parent_dir(ext_file, (int64_t)strlen(ext_file)) == 1);
+    wchar_t *wext_f = test_wpath(ext_file);
+    wchar_t *wext_s = test_wpath(ext_sub);
+    wchar_t *wext_r = test_wpath(ext_root);
+    CHECK(wext_f != NULL && wext_s != NULL && wext_r != NULL);
+    FILE *ef = wext_f ? _wfopen(wext_f, L"wb") : NULL;
+    CHECK(ef != NULL);
+    if (ef) {
+      CHECK(fwrite(payload, 1, sizeof payload - 1, ef) == sizeof payload - 1);
+      fclose(ef);
+    }
+    CHECK(pion_film_file_size(ext_file, (int64_t)strlen(ext_file)) == (int64_t)(sizeof payload - 1));
+    CHECK(pion_film_remove_file(ext_file, (int64_t)strlen(ext_file)) == 1);
+    CHECK(wext_s && _wrmdir(wext_s) == 0);
+    CHECK(wext_r && _wrmdir(wext_r) == 0);
+    free(wext_f);
+    free(wext_s);
+    free(wext_r);
+    printf("win_film_bridge_test: extended-length Unicode path ok\n");
+  }
+  // Root-only UNC / extended-UNC paths must not attempt _wmkdir on \\server or \\server\share.
+  const char *unc_root_file = "\\\\server\\share\\shot.png";
+  const char *ext_unc_root_file = "\\\\?\\UNC\\server\\share\\shot.png";
+  const char *bad_unc_no_share = "\\\\server\\shot.png";
+  const char *bad_ext_unc_no_share = "\\\\?\\UNC\\server\\shot.png";
+  CHECK(pion_film_ensure_parent_dir(unc_root_file, (int64_t)strlen(unc_root_file)) == 1);
+  CHECK(pion_film_ensure_parent_dir(ext_unc_root_file, (int64_t)strlen(ext_unc_root_file)) == 1);
+  // Malformed UNC / verbatim paths missing share or using '/' under \\?\ must be rejected cleanly.
+  const char *bad_ext_unc_slash = "\\\\?\\UNC/server/share/shot.png";
+  CHECK(pion_film_ensure_parent_dir(bad_unc_no_share, (int64_t)strlen(bad_unc_no_share)) == 0);
+  CHECK(pion_film_ensure_parent_dir(bad_ext_unc_no_share, (int64_t)strlen(bad_ext_unc_no_share)) == 0);
+  CHECK(pion_film_ensure_parent_dir(bad_ext_unc_slash, (int64_t)strlen(bad_ext_unc_slash)) == 0);
+  // Invalid UTF-8 byte sequence must be rejected cleanly by MB_ERR_INVALID_CHARS.
+  const char bad_utf8[] = {'C', ':', '\\', (char)0xFF, (char)0xFE, '\\', 'a', '.', 'b'};
+  CHECK(pion_film_ensure_parent_dir(bad_utf8, (int64_t)sizeof bad_utf8) == 0);
+  CHECK(pion_film_file_size(bad_utf8, (int64_t)sizeof bad_utf8) == -1);
 #endif
 
   if (failed) return 1;

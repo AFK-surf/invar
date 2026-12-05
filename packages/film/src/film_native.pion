@@ -160,13 +160,13 @@ pub fn say(s : String) -> Unit {
 
 pub fn read_file_bytes(path : String) -> Option[Bytes] {
   let sz = c_film_file_size(str_data_ptr(path), path.length().to_int64())
-  if sz <= 0L {
+  if sz <= 0L || sz > 2147483647L {
     return None
   }
   let n = sz.to_int()
   let buf = Array::make(n, 0 as Byte)
-  let got = c_film_read_file(str_data_ptr(path), path.length().to_int64(), array_data_ptr(buf), sz)
-  if got <= 0L {
+  let got = c_film_read_file(str_data_ptr(path), path.length().to_int64(), array_data_ptr(buf), n.to_int64())
+  if got <= 0L || got > n.to_int64() {
     return None
   }
   Some(bytes_from_ptr(array_data_ptr(buf), got.to_int()))
