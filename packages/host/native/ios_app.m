@@ -946,10 +946,12 @@ static MBController *the_controller;
 // classes changed (an iPhone Duo opened or closed, the app put beside another): said to the app; the hinge moved: said
 - (void)viewDidLoad {
   [super viewDidLoad];
-  [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class, UITraitDisplayScale.class ]
-                     withHandler:^(id<UITraitEnvironment> env, UITraitCollection *was) { [the_view requestFrame]; }];
-  [self registerForTraitChanges:@[ UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class ]
-                     withHandler:^(id<UITraitEnvironment> env, UITraitCollection *was) { [(MBController *)env saySizeClasses]; }];
+  if (@available(iOS 17.0, *)) {
+    [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class, UITraitDisplayScale.class ]
+                       withHandler:^(id<UITraitEnvironment> env, UITraitCollection *was) { [the_view requestFrame]; }];
+    [self registerForTraitChanges:@[ UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class ]
+                       withHandler:^(id<UITraitEnvironment> env, UITraitCollection *was) { [(MBController *)env saySizeClasses]; }];
+  }
   self.hinge = -1;
 #ifdef __IPHONE_27_1
   if (@available(iOS 27.1, *)) {
@@ -968,6 +970,19 @@ static MBController *the_controller;
   }
 #endif
 }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+- (void)traitCollectionDidChange:(UITraitCollection *)was {
+  [super traitCollectionDidChange:was];
+  if (@available(iOS 17.0, *)) return;
+  UITraitCollection *now = self.traitCollection;
+  if (!was || now.userInterfaceStyle != was.userInterfaceStyle || now.displayScale != was.displayScale)
+    [the_view requestFrame];
+  if (self.isViewLoaded &&
+      (!was || now.horizontalSizeClass != was.horizontalSizeClass || now.verticalSizeClass != was.verticalSizeClass))
+    [self saySizeClasses];
+}
+#pragma clang diagnostic pop
 // The window's size classes as its traits have them, said to the app as they change (src/hostapi/system.mbt
 // `size_class`): what its layout is chosen by (regular both ways on an opened iPhone Duo, compact in width upright on a
 // phone or beside another app). iOS splits a window's width in two where Android splits it in three: regular is said
@@ -1052,7 +1067,7 @@ static MBController *the_controller;
     // the home indicator and what is at a side (an iPhone Duo's outer screen has its status bar down its side, iOS
     // 27.1; a phone on its side its cutout): all said to the app (viewSafeAreaInsetsDidChange), which keeps clear of them.
     // The keyboard's guide reaches the screen's foot (not the safe area's) while it is down, its mark with it.
-    root.keyboardLayoutGuide.usesBottomSafeArea = NO;
+    if (@available(iOS 17.0, *)) root.keyboardLayoutGuide.usesBottomSafeArea = NO;
     self.kbMark = [UIView new];
     self.kbMark.translatesAutoresizingMaskIntoConstraints = NO;
     // (shown, though nothing to see: a hidden view's moves may not be animated)
@@ -2810,7 +2825,11 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   if ([r isEqualToString:@"Slider"] || a11y_has(n.actions, 'i') || a11y_has(n.actions, 'd')) t |= UIAccessibilityTraitAdjustable;
   // (one checked or not: a toggle, on as it is checked)
   if (a11y_has(n.flags, 'c')) {
-    t |= UIAccessibilityTraitToggleButton;
+    if (@available(iOS 17.0, *)) {
+      t |= UIAccessibilityTraitToggleButton;
+    } else {
+      t |= UIAccessibilityTraitButton;
+    }
     if (a11y_has(n.flags, 'C')) t |= UIAccessibilityTraitSelected;
   }
   if (a11y_has(n.flags, 's') || a11y_has(n.flags, 'P')) t |= UIAccessibilityTraitSelected;
@@ -2851,13 +2870,13 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
     if ([a11y_nodes[k].role isEqualToString:@"Row"]) [out addObject:k];
   return out;
 }
-- (NSInteger)accessibilityRowCount {
-  return (NSInteger)[self a11y_rows].count;
+- (NSUInteger)accessibilityRowCount {
+  return [self a11y_rows].count;
 }
-- (NSInteger)accessibilityColumnCount {
+- (NSUInteger)accessibilityColumnCount {
   NSUInteger most = 0;
   for (NSNumber *r in [self a11y_rows]) most = MAX(most, a11y_shown_kids(r.intValue).count);
-  return (NSInteger)most;
+  return most;
 }
 - (id<UIAccessibilityContainerDataTableCell>)accessibilityDataTableCellElementForRow:(NSUInteger)row
                                                                               column:(NSUInteger)column {

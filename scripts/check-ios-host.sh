@@ -45,6 +45,8 @@ COMMON_FLAGS=(
   -arch "$ARCH"
   "$MIN_FLAG"
   -O2
+  -Wunguarded-availability-new
+  -Werror=unguarded-availability-new
   -Ipackages/host/compat
   -Ipackages/host/native
 )
