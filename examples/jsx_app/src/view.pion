@@ -1,9 +1,8 @@
 // Render-thread view built 100% with Pion-JSX + Leading-Dot `.Enum` + `packages/lg` + `ui::Worker`.
 // Demonstrates Apple's Two-Layer Architecture:
 // - Floating Liquid Glass chrome (`<lg::NavBar>` with `<lg::BarPillGroup>` & prominent `<lg::Button>`)
-// - Clean solid Content Layer (`lg::surface().canvas`, `<lg::SurfaceCard>`, `<lg::CodeBlock>`).
+// - Clean solid Content Layer (`lg::surface_in(root).canvas`, `<lg::SurfaceCard>`, `<lg::CodeBlock>`).
 
-import "kit"
 import "lg"
 import "signals"
 import "ui"
@@ -43,7 +42,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
     }
   })
 
-  let _ = root.ground(view::Live::By(fn() { lg::surface().canvas }))
+  let _ = root.ground(view::Live::By(fn() { lg::surface_in(root).canvas }))
 
   <ui::Col in={root} fill pad={16.0} gap={12.0}>
     <lg::NavBar
@@ -57,8 +56,8 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
     />
     <lg::SurfaceCard radius={16.0} pad={16.0} gap={12.0} label="Worker Console">
       <ui::Row align={.Middle} gap={8.0} rigid>
-        <kit::IconView kind={.Refresh} size={16.0} color=>{lg::surface().accent} />
-        <ui::Text size={15.0} weight={600} color=>{lg::surface().ink} text={status} />
+        <lg::Icon kind={.Refresh} size={16.0} color=>{lg::surface_in(root).accent} />
+        <ui::Text size={15.0} weight={600} color=>{lg::surface_in(root).ink} text={status} />
         <ui::Spacer />
         <lg::Badge label=>{"Done: \{done_count.get()}"} tone={.Accent} dot />
       </ui::Row>

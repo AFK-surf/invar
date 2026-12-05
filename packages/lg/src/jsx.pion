@@ -1071,6 +1071,7 @@ pub fn ComposerBar(
 
 /// 34. Tree-scoped light/dark theme provider (bridges anchored Portals automatically).
 /// When both `dark` and `dark_by` are provided, `dark_by` takes precedence; omitting both resets to global `set_dark()`.
+/// `dark_by` should depend only on low-frequency theme signals (its broadcast context memo exempts subtree wakeups from `fanout_limit`).
 pub fn Theme(
   parent : view::View,
   dark? : Bool,

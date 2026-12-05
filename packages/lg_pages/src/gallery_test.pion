@@ -3,6 +3,7 @@
 // Ported from upstream libs/liquid-glass/src/pages/gallery_wbtest.pion (see NOTICE).
 
 import "lg"
+import "signals"
 import "ui"
 import "view"
 
@@ -450,4 +451,56 @@ test "lg_pages_wallpaper_shader_is_portable" {
   if errs.length() > 0 {
     panic("wallpaper_shader_src failed portable lint: \{errs[0]}")
   }
+}
+
+test "lg_pages_respects_tree_scoped_dark_ctx_without_mutating_global" {
+  lg::set_dark(Some(false))
+  let dark_override = signals::signal(Some(true))
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = lg::theme_node(
+        root,
+        fn(themed : view::View) -> Unit {
+          let _ = themed.fill()
+          gallery(themed, "overview", chrome=true)
+        },
+        dark_by=fn() { dark_override.get() },
+      )
+    },
+    w=1120.0,
+    h=720.0,
+    theme=lg::ui_theme,
+    platform=0,
+    dark=false,
+  )
+  t.run_shown(settled)
+  debug_assert(!lg::is_dark(), "global lg::is_dark() must remain light")
+  // Verify Optical Parameters inspector panel glass matches dark palette inside the dark subtree.
+  match t.drawn_by_name("Optical Parameters", role=view::Role::Group) {
+    Some(insp) => {
+      match insp.glass {
+        Some(g) => {
+          let dark_tint = inspector_glass(true).tint
+          let light_tint = inspector_glass(false).tint
+          debug_assert(dark_tint != light_tint, "dark and light inspector glass tints must differ")
+          debug_assert(g.tint == dark_tint, "Optical Parameters glass tint must follow tree-scoped dark_ctx")
+        }
+        None => debug_assert(false, "Optical Parameters must draw glass")
+      }
+    }
+    None => debug_assert(false, "Optical Parameters must exist")
+  }
+  // Flip scoped dark_by back to Light without touching global lg::set_dark().
+  dark_override.set(Some(false))
+  t.run_shown(settled)
+  match t.drawn_by_name("Optical Parameters", role=view::Role::Group) {
+    Some(insp) => {
+      match insp.glass {
+        Some(g) => debug_assert(g.tint == inspector_glass(false).tint, "Optical Parameters glass tint must update to light")
+        None => debug_assert(false, "Optical Parameters must draw glass")
+      }
+    }
+    None => debug_assert(false, "Optical Parameters must exist after flip")
+  }
+  t.dispose()
 }

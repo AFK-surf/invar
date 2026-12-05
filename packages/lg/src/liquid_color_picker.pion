@@ -3,6 +3,7 @@
 // Zero internal Glass::liquid and zero custom shaders so it composes safely inside
 // liquid_popover_node and liquid_panel_node across all GPU backends.
 
+import "color"
 import "headless"
 import "paint"
 import "signals"
@@ -11,87 +12,25 @@ import "view"
 
 // ---------------------------------------------------------------------------
 // Color conversion & formatting utilities (RGBA8888: 0xRRGGBBAAL)
+// Delegated to Layer-0 `packages/color` SSOT.
 // ---------------------------------------------------------------------------
 
 /// Convert an RGBA8888 color (`0xRRGGBBAAL`) to `(h, s, v, a)` with `h ∈ [0, 360)` and `s, v, a ∈ [0, 1]`.
 pub fn rgba_to_hsva(c : Int64) -> (Double, Double, Double, Double) {
-  let r = ((c >> 24) & 0xFFL).to_double() / 255.0
-  let g = ((c >> 16) & 0xFFL).to_double() / 255.0
-  let b = ((c >> 8) & 0xFFL).to_double() / 255.0
-  let a = (c & 0xFFL).to_double() / 255.0
-  let max_c = dmax(r, dmax(g, b))
-  let min_c = dmin(r, dmin(g, b))
-  let delta = max_c - min_c
-  let v = max_c
-  let s = if max_c <= 0.0 { 0.0 } else { delta / max_c }
-  let mut h = if delta <= 0.0 {
-    0.0
-  } else if max_c == r {
-    60.0 * ((g - b) / delta)
-  } else if max_c == g {
-    60.0 * ((b - r) / delta + 2.0)
-  } else {
-    60.0 * ((r - g) / delta + 4.0)
-  }
-  if h < 0.0 {
-    h = h + 360.0
-  }
-  if h >= 360.0 {
-    h = h - 360.0
-  }
-  (h, s, v, a)
+  let hsv = color::srgba_to_hsva(color::unpack_rgba8(c))
+  (hsv.h, hsv.s, hsv.v, hsv.alpha)
 }
 
 /// Convert HSVA (`h` in degrees, `s, v, a ∈ [0, 1]`) to RGBA8888 (`0xRRGGBBAAL`).
 pub fn hsva_to_rgba(h : Double, s : Double, v : Double, a : Double) -> Int64 {
-  let mut hh = h - (h / 360.0).floor() * 360.0
-  if hh < 0.0 {
-    hh = hh + 360.0
-  }
-  if hh >= 360.0 {
-    hh = 0.0
-  }
-  let ss = clamp(s, 0.0, 1.0)
-  let vv = clamp(v, 0.0, 1.0)
-  let aa = clamp(a, 0.0, 1.0)
-  let c = vv * ss
-  let sector = hh / 60.0
-  let x = c * (1.0 - (sector - 2.0 * (sector / 2.0).floor() - 1.0).abs())
-  let m = vv - c
-  let (r1, g1, b1) = if hh < 60.0 {
-    (c, x, 0.0)
-  } else if hh < 120.0 {
-    (x, c, 0.0)
-  } else if hh < 180.0 {
-    (0.0, c, x)
-  } else if hh < 240.0 {
-    (0.0, x, c)
-  } else if hh < 300.0 {
-    (x, 0.0, c)
-  } else {
-    (c, 0.0, x)
-  }
-  let ch = fn(u : Double) -> Int64 { (clamp(u, 0.0, 1.0) * 255.0).round().to_int64() }
-  (ch(r1 + m) << 24) | (ch(g1 + m) << 16) | (ch(b1 + m) << 8) | ch(aa)
+  color::pack_rgba8(color::hsva_to_srgba(color::Hsva::new(h, s, v, alpha=a)))
 }
 
 fn cp_is_space(cu : Int) -> Bool {
   cu == 32 || cu == 9 || cu == 10 || cu == 13
 }
 
-fn cp_hex_nibble(cu : Int) -> Int {
-  if cu >= 48 && cu <= 57 {
-    cu - 48
-  } else if cu >= 65 && cu <= 70 {
-    cu - 65 + 10
-  } else if cu >= 97 && cu <= 102 {
-    cu - 97 + 10
-  } else {
-    -1
-  }
-}
-
-fn cp_trimmed_hex_digits(raw : String) -> Option[Array[Int]] {
+fn cp_trimmed_hex_len(raw : String) -> Int {
   let n = raw.length()
   let mut lo = 0
   while lo < n && cp_is_space(raw.code_unit_at(lo)) {
@@ -104,73 +43,37 @@ fn cp_trimmed_hex_digits(raw : String) -> Option[Array[Int]] {
   if lo < hi && raw.code_unit_at(lo) == 35 {
     lo += 1
   }
-  let count = hi - lo
-  if count != 3 && count != 6 && count != 8 {
-    return None
-  }
-  let digits : Array[Int] = []
-  let mut i = lo
-  while i < hi {
-    let d = cp_hex_nibble(raw.code_unit_at(i))
-    if d < 0 {
-      return None
-    }
-    digits.push(d)
-    i += 1
-  }
-  Some(digits)
+  hi - lo
 }
 
 /// Parse a hex color string (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, optional `#`, trimmed, case-insensitive)
 /// into RGBA8888 (`0xRRGGBBAAL`). 3- and 6-digit inputs use `fallback_alpha` (clamped to `0..255`).
 pub fn parse_hex_color(raw : String, fallback_alpha~ : Int = 255) -> Option[Int64] {
-  let digits = match cp_trimmed_hex_digits(raw) {
-    Some(ds) => ds
+  let len = cp_trimmed_hex_len(raw)
+  if len != 3 && len != 6 && len != 8 {
+    return None
+  }
+  let parsed = match color::parse_hex(raw) {
+    Some(rgba) => rgba
     None => { return None }
   }
-  let fa = if fallback_alpha < 0 {
-    0
-  } else if fallback_alpha > 255 {
-    255
+  if len == 8 {
+    Some(parsed)
   } else {
-    fallback_alpha
+    let fa = if fallback_alpha < 0 {
+      0
+    } else if fallback_alpha > 255 {
+      255
+    } else {
+      fallback_alpha
+    }
+    Some((parsed & 0xFFFFFF00L) | fa.to_int64())
   }
-  let len = digits.length()
-  if len == 3 {
-    let r = ((digits[0] << 4) | digits[0]).to_int64()
-    let g = ((digits[1] << 4) | digits[1]).to_int64()
-    let b = ((digits[2] << 4) | digits[2]).to_int64()
-    Some((r << 24) | (g << 16) | (b << 8) | fa.to_int64())
-  } else if len == 6 {
-    let r = ((digits[0] << 4) | digits[1]).to_int64()
-    let g = ((digits[2] << 4) | digits[3]).to_int64()
-    let b = ((digits[4] << 4) | digits[5]).to_int64()
-    Some((r << 24) | (g << 16) | (b << 8) | fa.to_int64())
-  } else {
-    let r = ((digits[0] << 4) | digits[1]).to_int64()
-    let g = ((digits[2] << 4) | digits[3]).to_int64()
-    let b = ((digits[4] << 4) | digits[5]).to_int64()
-    let a = ((digits[6] << 4) | digits[7]).to_int64()
-    Some((r << 24) | (g << 16) | (b << 8) | a)
-  }
-}
-
-fn cp_hex_char(v : Int) -> String {
-  let table : Array[String] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
-  let idx = if v < 0 { 0 } else if v > 15 { 15 } else { v }
-  table[idx]
-}
-
-fn cp_hex_byte(b : Int) -> String {
-  cp_hex_char((b >> 4) & 0xF) + cp_hex_char(b & 0xF)
 }
 
 /// Format an RGBA8888 color as uppercase `"#RRGGBB"`.
 pub fn format_hex_color(c : Int64) -> String {
-  let r = ((c >> 24) & 0xFFL).to_int()
-  let g = ((c >> 16) & 0xFFL).to_int()
-  let b = ((c >> 8) & 0xFFL).to_int()
-  "#" + cp_hex_byte(r) + cp_hex_byte(g) + cp_hex_byte(b)
+  color::to_hex(c, include_alpha=false)
 }
 
 /// Format an RGBA8888 color's alpha channel as a rounded integer percentage string (`"0"`..`"100"`).
@@ -727,15 +630,13 @@ pub fn liquid_color_picker_node(
               })
             },
             edited=fn(s : String) -> Unit {
-              match cp_trimmed_hex_digits(s) {
-                Some(ds) if ds.length() == 6 || ds.length() == 8 => {
-                  let cur_a = (clamp(signals::untracked(fn() { alpha_sig.get() }), 0.0, 1.0) * 255.0).round().to_int()
-                  match parse_hex_color(s, fallback_alpha=cur_a) {
-                    Some(parsed) => apply_hex_color(parsed, false)
-                    None => ()
-                  }
+              let len = cp_trimmed_hex_len(s)
+              if len == 6 || len == 8 {
+                let cur_a = (clamp(signals::untracked(fn() { alpha_sig.get() }), 0.0, 1.0) * 255.0).round().to_int()
+                match parse_hex_color(s, fallback_alpha=cur_a) {
+                  Some(parsed) => apply_hex_color(parsed, false)
+                  None => ()
                 }
-                _ => ()
               }
             },
             submitted=fn(s : String) -> Unit {

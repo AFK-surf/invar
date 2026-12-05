@@ -44,6 +44,7 @@ pub fn provide_dark(parent : view::View, dark : Option[Bool]) -> Unit {
 }
 
 /// Scope a reactive light or dark appearance to `parent` and its descendants (including anchored Portals).
+/// `dark_by` should depend only on low-frequency theme signals (its broadcast context memo exempts subtree wakeups from `fanout_limit`).
 pub fn provide_dark_by(parent : view::View, dark : () -> Option[Bool]) -> Unit {
   dark_ctx_ref.provide_by(parent, dark)
 }
