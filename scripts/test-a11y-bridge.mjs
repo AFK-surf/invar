@@ -100,9 +100,14 @@ const { bridge } = attachHostBridge(rt);
 const send = (wire) => bridge.mb_web_a11y_tree(wire, wire.length);
 
 const US = "\x1f";
-// N id role flags x y w h label value desc low at high actions widget kids
-const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", value = "", description = "", actions = "", kids = [] } = {}) =>
-  ["N", id, role, flags, x, y, w, h, label, value, description, "", "", "", actions, id, kids.join(",")].join(US);
+// N id role flags x y w h label value desc low at high actions widget kids [controls activeDescendant]
+const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", value = "", description = "", actions = "", kids = [], controls = "", activeDescendant = "" } = {}) => {
+  const parts = ["N", id, role, flags, x, y, w, h, label, value, description, "", "", "", actions, id, kids.join(",")];
+  if (controls || activeDescendant) {
+    parts.push(String(controls || ""), String(activeDescendant || ""));
+  }
+  return parts.join(US);
+};
 const tree = (full, nodes) => [`T${US}${full ? 1 : 0}${US}0`, ...nodes].join("\n") + "\n";
 
 const root = () => doc.getElementById("a11y");
@@ -343,6 +348,43 @@ check("Link activates on Enter only (not Space), and non-empty labels expose ari
   const nent = nestedLink.dispatch("keydown", { key: "Enter" });
   assert.equal(nent.defaultPrevented, true, "Enter on nested Link activates Link");
   assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["activate", 11]]);
+});
+
+check("Combobox virtual focus exposes aria-controls and aria-activedescendant resolving to real element ids", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [20, 21] }),
+    node(20, "Combobox", { label: "Item", flags: "eE", actions: "af", controls: 21, activeDescendant: 22 }),
+    node(21, "Listbox", { label: "Item", kids: [22, 23] }),
+    node(22, "Option", { label: "Item 1", actions: "a" }),
+    node(23, "Option", { label: "Item 2", actions: "a" }),
+  ]));
+  const cb = elOf(20);
+  const lb = elOf(21);
+  const o1 = elOf(22);
+  const o2 = elOf(23);
+  assert.equal(lb.id, "invar-a11y-21");
+  assert.equal(o1.id, "invar-a11y-22");
+  assert.equal(o2.id, "invar-a11y-23");
+  assert.equal(cb.getAttribute("aria-controls"), "invar-a11y-21");
+  assert.equal(cb.getAttribute("aria-activedescendant"), "invar-a11y-22");
+  assert.equal(doc.getElementById(cb.getAttribute("aria-controls")), lb);
+  assert.equal(doc.getElementById(cb.getAttribute("aria-activedescendant")), o1);
+
+  // Move active descendant to Option 2
+  send(tree(false, [
+    node(20, "Combobox", { label: "Item", flags: "eE", actions: "af", controls: 21, activeDescendant: 23 }),
+  ]));
+  assert.equal(cb.getAttribute("aria-controls"), "invar-a11y-21");
+  assert.equal(cb.getAttribute("aria-activedescendant"), "invar-a11y-23");
+  assert.equal(doc.getElementById(cb.getAttribute("aria-activedescendant")), o2);
+
+  // Collapse and remove listbox: both attributes clear cleanly
+  send(tree(false, [
+    node(0, "Region", { kids: [20] }),
+    node(20, "Combobox", { label: "Item", flags: "e", actions: "af" }),
+  ]));
+  assert.equal(cb.getAttribute("aria-controls"), null);
+  assert.equal(cb.getAttribute("aria-activedescendant"), null);
 });
 
 if (failures) {

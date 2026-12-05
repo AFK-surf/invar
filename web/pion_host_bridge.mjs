@@ -248,6 +248,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (el && el.parentNode) el.parentNode.removeChild(el);
       el = document.createElement(spec.tag);
       if (spec.tag === "button") el.type = "button";
+      el.id = "invar-a11y-" + node.id;
       el.dataset.a11yId = node.id;
       const nid = node.id;
       // An activatable mirror element handles its own activation and stops the
@@ -383,6 +384,21 @@ export function attachHostBridge(rt, perfHooks = {}) {
       semanticChanged = true;
     }
 
+    if (!last || last.controls !== node.controls) {
+      if (node.controls && node.controls !== "0") el.setAttribute("aria-controls", "invar-a11y-" + node.controls);
+      else el.removeAttribute("aria-controls");
+      semanticChanged = true;
+    }
+
+    if (!last || last.activeDescendant !== node.activeDescendant) {
+      if (node.activeDescendant && node.activeDescendant !== "0") {
+        el.setAttribute("aria-activedescendant", "invar-a11y-" + node.activeDescendant);
+      } else {
+        el.removeAttribute("aria-activedescendant");
+      }
+      semanticChanged = true;
+    }
+
     if (!last || last.value !== node.value) {
       if (node.value) el.setAttribute("aria-valuetext", node.value);
       else el.removeAttribute("aria-valuetext");
@@ -443,6 +459,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
       rangeAt: node.rangeAt,
       rangeHigh: node.rangeHigh,
       flags,
+      controls: node.controls,
+      activeDescendant: node.activeDescendant,
       actions: node.actions,
       disabled,
       x: last ? last.x : node.x,
@@ -500,6 +518,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
           actions: parts[14] || "",
           widget: Number(parts[15]) || 0,
           kids,
+          controls: parts.length > 17 ? (parts[17] || "") : "",
+          activeDescendant: parts.length > 18 ? (parts[18] || "") : "",
         });
       }
     }

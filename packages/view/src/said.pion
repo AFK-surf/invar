@@ -159,9 +159,9 @@ pub fn Role::to_string(self : Role) -> String {
 
 ///|
 /// Whether one of this role that says no label of its own is called by what it holds (Tree::words_within): all but
-/// structural containers (`Table`, `List`), which are named by their author alone (ARIA name-from-author).
+/// author-named roles (`Table`, `List`, `Meter`), which are named by their author alone (ARIA name-from-author).
 pub fn Role::named_by_held(self : Role) -> Bool {
-  self != Role::Table && self != Role::List
+  self != Role::Table && self != Role::List && self != Role::Meter
 }
 
 ///|
@@ -242,20 +242,22 @@ pub struct Said {
   pub selected : Option[Bool]
   pub pressed : Option[Bool]
   pub actions : Array[Action]
+  pub controls : Option[NodeId]
+  pub active_descendant : Option[NodeId]
 }
 pub fn Said::__mbt_debug_repr(self : Said) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Said", [("role", ((self.role).__mbt_debug_repr())), ("label", mbt_compat::mbt_debug_string(self.label)), ("description", mbt_compat::mbt_debug_string(self.description)), ("value", mbt_compat::mbt_debug_string(self.value)), ("range", match (self.range) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_double(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("check", match (self.check) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("expanded", match (self.expanded) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("selected", match (self.selected) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("pressed", match (self.pressed) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("actions", { let __mbt_dr_a_0 = self.actions; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) })])
+  mbt_compat::mbt_debug_struct("Said", [("role", ((self.role).__mbt_debug_repr())), ("label", mbt_compat::mbt_debug_string(self.label)), ("description", mbt_compat::mbt_debug_string(self.description)), ("value", mbt_compat::mbt_debug_string(self.value)), ("range", match (self.range) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_double(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("check", match (self.check) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("expanded", match (self.expanded) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("selected", match (self.selected) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("pressed", match (self.pressed) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("actions", { let __mbt_dr_a_0 = self.actions; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("controls", match (self.controls) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("active_descendant", match (self.active_descendant) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })])
 }
 
 ///|
 /// A node of `role`, what else it says as given.
-pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action]) -> Said {
+pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId) -> Said {
   let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
   let description = match description { Some(__mbt_v) => __mbt_v, None => "" }
   let value = match value { Some(__mbt_v) => __mbt_v, None => "" }
   let actions = match actions { Some(__mbt_v) => __mbt_v, None => [] }
 
-  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions }
+  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant }
 }
 
 ///|

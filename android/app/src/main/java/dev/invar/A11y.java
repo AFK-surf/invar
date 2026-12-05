@@ -37,8 +37,53 @@ final class A11y extends AccessibilityNodeProvider {
         String role = "", flags = "", label = "", value = "", description = "", actions = "";
         float x, y, w, h;
         boolean range;
-        float low, at, high;
+        double low, at, high;
         final List<Integer> kids = new ArrayList<>();
+    }
+
+    /**
+     * Converts a 64-bit double accessibility range into a finite, distinguishable float triple `{min, current, max}`
+     * for Android `AccessibilityNodeInfo.RangeInfo`. Preserves raw floats when finite and well-resolved, and falls back
+     * to an overflow-safe normalized `[0f, 1f]` range when raw float conversion overflows or collapses distinct values.
+     */
+    static float[] normalizedRange(double lo, double at, double hi) {
+        if (!Double.isFinite(lo) || !Double.isFinite(hi)) {
+            return new float[] { 0.0f, 0.0f, 1.0f };
+        }
+        double clampedLo = Math.min(lo, hi);
+        double clampedHi = Math.max(lo, hi);
+        double clampedAt = Double.isNaN(at) ? clampedLo : Math.max(clampedLo, Math.min(clampedHi, at));
+        float fLo = (float) clampedLo;
+        float fAt = (float) clampedAt;
+        float fHi = (float) clampedHi;
+        double span = clampedHi - clampedLo;
+        boolean rawOk = Float.isFinite(fLo) && Float.isFinite(fAt) && Float.isFinite(fHi);
+        if (rawOk && clampedHi > clampedLo) {
+            float maxAbs = Math.max(Math.abs(fLo), Math.abs(fHi));
+            boolean precisionCollapsed = fHi <= fLo ||
+                    (Double.isFinite(span) && span > 0.0 && Math.ulp(maxAbs) >= span / 1000.0) ||
+                    (clampedAt > clampedLo && fAt <= fLo) ||
+                    (clampedAt < clampedHi && fAt >= fHi);
+            if (precisionCollapsed) {
+                rawOk = false;
+            }
+        }
+        if (rawOk) {
+            return new float[] { fLo, fAt, fHi };
+        }
+        double ratio;
+        if (clampedHi <= clampedLo) {
+            ratio = 0.0;
+        } else if (Double.isInfinite(span)) {
+            double halfSpan = clampedHi * 0.5 - clampedLo * 0.5;
+            ratio = halfSpan > 0.0 && Double.isFinite(halfSpan)
+                    ? (clampedAt * 0.5 - clampedLo * 0.5) / halfSpan
+                    : 0.0;
+        } else {
+            ratio = (clampedAt - clampedLo) / span;
+        }
+        double r = Double.isNaN(ratio) ? 0.0 : Math.max(0.0, Math.min(1.0, ratio));
+        return new float[] { 0.0f, (float) r, 1.0f };
     }
 
     private final MBView view;
@@ -182,9 +227,9 @@ final class A11y extends AccessibilityNodeProvider {
                 n.description = unescape(f[10]);
                 if (!f[12].isEmpty()) {
                     n.range = true;
-                    n.low = Float.parseFloat(f[11]);
-                    n.at = Float.parseFloat(f[12]);
-                    n.high = Float.parseFloat(f[13]);
+                    n.low = Double.parseDouble(f[11]);
+                    n.at = Double.parseDouble(f[12]);
+                    n.high = Double.parseDouble(f[13]);
                 }
                 n.actions = f[14];
                 n.widget = Integer.parseInt(f[15]);
@@ -393,7 +438,11 @@ final class A11y extends AccessibilityNodeProvider {
         info.setSelected(has(n.flags, 's'));
         info.setEnabled(!has(n.flags, 'd'));
         info.setFocused(inputFocus == id);
-        if (n.range) info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, n.low, n.high, n.at));
+        if (n.range) {
+            float[] r = normalizedRange(n.low, n.at, n.high);
+            info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(
+                    AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, r[0], r[2], r[1]));
+        }
         boolean click = has(n.actions, 'a');
         info.setClickable(click);
         if (click || has(n.actions, 'f') || n.role.equals("TextField")) info.setFocusable(true);

@@ -1,0 +1,130 @@
+// Host-integrated regression tests for `headless::Selector` + `ui::Field` + `ui::Tester` a11y wire:
+// verifies sibling `ui::Field` in `add_scope` (both inside and outside `Selector::node`) opens/navigates/commits
+// via real host key dispatch, and that `Combobox` emits live `controls` & `active_descendant` wire ids.
+
+import "headless"
+import "ui"
+import "view"
+
+test "kit: Selector sibling ui::Field in add_scope opens and commits via real host key dispatch" {
+  let field_in = ui::Field::new(text="al")
+  let empty : Option[headless::Selector[Int]] = None
+  let ref_s = ui::ref_new(empty)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = headless::selector(
+      root,
+      fn() { "Items" },
+      fn() { [1, 2] },
+      fn() { [1, 2] },
+      fn(k) { "Item \{k}" },
+      fn(sv, s) {
+        ref_s.v = Some(s)
+        let _ = s.trigger(sv, fn(v, _) {
+          let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
+        })
+        let _ = sv.box(fn(group) {
+          s.add_scope(group)
+          let _ = ui::field(
+            group,
+            field_in,
+            label="Query",
+            max_lines=1,
+            leaves=[ui::key_code_down, ui::key_code_up, ui::key_enter],
+          )
+        })
+        sv.show(fn() { s.is_open() }, fn(p) {
+          let _ = s.listbox(p, fn(l) {
+            for k in [1, 2] {
+              let _ = s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+                let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(28.0)))
+              })
+            }
+          })
+        })
+      },
+      filterable=true,
+    )
+  })
+  let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
+  t.set_a11y(true)
+  field_in.focus()
+  t.frame()
+  if !s.owns_focus() {
+    panic("field_in must be in selector focus scope")
+  }
+  t.key(ui::key_code_down)
+  t.frame()
+  if !s.is_open() || s.active_key() != Some(1) {
+    panic("ArrowDown on scoped sibling ui::Field must open selector and land on 1")
+  }
+  let wire_open1 = t.a11y_update()
+  t.key(ui::key_code_down)
+  t.frame()
+  if s.active_key() != Some(2) {
+    panic("second ArrowDown must advance active_key to 2")
+  }
+  let wire_open2 = t.a11y_update()
+  if !wire_open1.contains("Combobox") || !wire_open1.contains("Listbox") || !wire_open2.contains("Combobox") {
+    panic("a11y wire must carry Combobox and Listbox updates")
+  }
+  // Confirm active_descendant wire id changes between active=1 and active=2
+  if wire_open1 == wire_open2 {
+    panic("Combobox wire line must update when active_descendant moves from option 1 to option 2")
+  }
+  t.key(ui::key_enter)
+  t.frame()
+  if s.is_open() || s.selected_keys() != [2] {
+    panic("Enter on scoped sibling ui::Field must commit option 2 and close")
+  }
+  t.dispose()
+}
+
+test "kit: Selector external sibling ui::Field outside selector node works via add_scope" {
+  let field_ext = ui::Field::new(text="b")
+  let empty : Option[headless::Selector[Int]] = None
+  let ref_s = ui::ref_new(empty)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = headless::selector(
+      root,
+      fn() { "External" },
+      fn() { [1, 2] },
+      fn() { [1, 2] },
+      fn(k) { "Item \{k}" },
+      fn(sv, s) {
+        ref_s.v = Some(s)
+        let _ = s.trigger(sv, fn(v, _) {
+          let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
+        })
+      },
+      filterable=true,
+    )
+    let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
+    let _ = root.box(fn(ext_group) {
+      s.add_scope(ext_group)
+      let _ = ui::field(
+        ext_group,
+        field_ext,
+        label="External Query",
+        max_lines=1,
+        leaves=[ui::key_code_down, ui::key_enter],
+      )
+    })
+  })
+  let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
+  field_ext.focus()
+  t.frame()
+  if !s.owns_focus() {
+    panic("external field must be in selector focus scope")
+  }
+  t.key(ui::key_code_down)
+  t.frame()
+  if !s.is_open() || s.active_key() != Some(1) {
+    panic("ArrowDown on external add_scope ui::Field must open selector")
+  }
+  t.key(ui::key_enter)
+  t.frame()
+  if s.is_open() || s.selected_keys() != [1] {
+    panic("Enter on external add_scope ui::Field must commit and close")
+  }
+  t.dispose()
+}

@@ -38,6 +38,7 @@ pub struct Form {
   priv node : view::View
   priv off : () -> Bool
   priv fields : Array[FormFieldEntry]
+  priv error_msgs : Map[String, String]
   priv errors : Map[String, signals::Signal[String]]
   priv errors_rev : signals::Signal[Int]
   priv validate_form : Option[(Map[String, String]) -> Map[String, String]]
@@ -47,15 +48,67 @@ pub struct Form {
   priv in_submit : mbt_compat::Ref[Bool]
 }
 
+fn Form::prune_unused_error_signals(self : Form) -> Unit {
+  let ks = self.errors.keys()
+  for k in ks {
+    match self.errors.get(k) {
+      Some(sig) if !sig.watched() && !self.error_msgs.contains(k) => self.errors.remove(k)
+      _ => ()
+    }
+  }
+}
+
 fn Form::error_signal(self : Form, name : String) -> signals::Signal[String] {
   match self.errors.get(name) {
     Some(sig) => sig
     Option::None => {
-      let sig = signals::signal("")
+      if self.errors.length() >= 64 {
+        self.prune_unused_error_signals()
+      }
+      let cur = match self.error_msgs.get(name) {
+        Some(m) => m
+        Option::None => ""
+      }
+      let sig = signals::signal(cur)
       self.errors[name] = sig
       sig
     }
   }
+}
+
+fn Form::is_active_registration(self : Form, reg_id : Int) -> Bool {
+  reg_id > 0 && view::array_any(self.fields, fn(e : FormFieldEntry) -> Bool { e.reg_id == reg_id })
+}
+
+fn Form::write_error_msg(self : Form, name : String, msg : String) -> Bool {
+  let prev = match self.error_msgs.get(name) {
+    Some(m) => m
+    Option::None => ""
+  }
+  if prev == msg {
+    if msg == "" {
+      match self.errors.get(name) {
+        Some(sig) if !sig.watched() => self.errors.remove(name)
+        _ => ()
+      }
+    }
+    return false
+  }
+  if msg == "" {
+    self.error_msgs.remove(name)
+  } else {
+    self.error_msgs[name] = msg
+  }
+  match self.errors.get(name) {
+    Some(sig) =>
+      if msg == "" && !sig.watched() {
+        self.errors.remove(name)
+      } else {
+        sig.set(msg)
+      }
+    Option::None => ()
+  }
+  true
 }
 
 pub fn Form::node(self : Form) -> view::View {
@@ -96,7 +149,6 @@ pub fn Form::register_field(
   self.next_reg.v = reg_id
   view::array_retain(self.fields, fn(e : FormFieldEntry) -> Bool { e.name != name })
   self.fields.push(FormFieldEntry::{ reg_id, name, get_value, validate })
-  let _ = self.error_signal(name)
   match owner {
     Some(v) => {
       let _ = v.owns(fn() {
@@ -130,16 +182,13 @@ pub fn Form::has_field(self : Form, name : String) -> Bool {
 /// Unregister field `name` and clear its stored error.
 pub fn Form::unregister_field(self : Form, name : String) -> Unit {
   view::array_retain(self.fields, fn(e : FormFieldEntry) -> Bool { e.name != name })
-  match self.errors.get(name) {
-    Some(sig) =>
-      if sig.untracked() != "" {
-        signals::batch(fn() {
-          sig.set("")
-          self.errors_rev.set(self.errors_rev.untracked() + 1)
-        })
-      }
-    Option::None => ()
-  }
+  let mut changed = false
+  signals::batch(fn() {
+    changed = self.write_error_msg(name, "")
+    if changed {
+      self.errors_rev.set(self.errors_rev.untracked() + 1)
+    }
+  })
 }
 
 /// Collect a current `name -> value` snapshot across all registered fields (safe against re-entrant mutation).
@@ -165,73 +214,46 @@ pub fn Form::is_invalid(self : Form, name : String) -> Bool {
 /// Reactive boolean indicating whether any field currently has a non-empty error.
 pub fn Form::has_errors(self : Form) -> Bool {
   let _ = self.errors_rev.get()
-  for k in self.errors.keys() {
-    match self.errors.get(k) {
-      Some(sig) if sig.untracked() != "" => return true
-      _ => ()
-    }
-  }
-  false
+  self.error_msgs.length() > 0
 }
 
 /// Reactive snapshot map of all currently non-empty field errors.
 pub fn Form::errors_map(self : Form) -> Map[String, String] {
   let _ = self.errors_rev.get()
-  let out : Map[String, String] = Map::new()
-  for k in self.errors.keys() {
-    match self.errors.get(k) {
-      Some(sig) => {
-        let msg = sig.untracked()
-        if msg != "" {
-          out[k] = msg
-        }
-      }
-      Option::None => ()
-    }
-  }
-  out
+  form_map_copy(self.error_msgs)
 }
 
 /// Explicitly set an error for `name`.
 pub fn Form::set_error(self : Form, name : String, msg : String) -> Unit {
-  let sig = self.error_signal(name)
-  if sig.untracked() != msg {
-    signals::batch(fn() {
-      sig.set(msg)
+  signals::batch(fn() {
+    if self.write_error_msg(name, msg) {
       self.errors_rev.set(self.errors_rev.untracked() + 1)
-    })
-  }
+    }
+  })
 }
 
 /// Replace all errors from a `name -> message` map in a single reactive batch (routing cross-field or server errors).
 pub fn Form::set_errors(self : Form, errs : Map[String, String]) -> Unit {
   let mut changed = false
   signals::batch(fn() {
-    for k in self.errors.keys() {
-      match self.errors.get(k) {
-        Some(sig) => {
-          let next = match errs.get(k) {
-            Some(msg) => msg
-            Option::None => ""
-          }
-          if sig.untracked() != next {
-            sig.set(next)
-            changed = true
-          }
-        }
-        Option::None => ()
+    let cur_keys = self.error_msgs.keys()
+    for k in cur_keys {
+      let next = match errs.get(k) {
+        Some(msg) => msg
+        Option::None => ""
+      }
+      if self.write_error_msg(k, next) {
+        changed = true
       }
     }
-    for k in errs.keys() {
+    let next_keys = errs.keys()
+    for k in next_keys {
       match errs.get(k) {
-        Some(msg) => {
-          let sig = self.error_signal(k)
-          if sig.untracked() != msg {
-            sig.set(msg)
+        Some(msg) if msg != "" =>
+          if self.write_error_msg(k, msg) {
             changed = true
           }
-        }
-        Option::None => ()
+        _ => ()
       }
     }
     if changed {
@@ -244,23 +266,20 @@ pub fn Form::set_errors(self : Form, errs : Map[String, String]) -> Unit {
 pub fn Form::clear_errors(self : Form) -> Unit {
   let mut changed = false
   signals::batch(fn() {
-    for k in self.errors.keys() {
-      match self.errors.get(k) {
-        Some(sig) =>
-          if sig.untracked() != "" {
-            sig.set("")
-            changed = true
-          }
-        Option::None => ()
+    let cur_keys = self.error_msgs.keys()
+    for k in cur_keys {
+      if self.write_error_msg(k, "") {
+        changed = true
       }
     }
     if changed {
       self.errors_rev.set(self.errors_rev.untracked() + 1)
     }
   })
+  self.prune_unused_error_signals()
 }
 
-/// Validate a single registered field synchronously, updating its error signal.
+/// Validate a single registered field synchronously, updating its error signal only if that registration is still active.
 pub fn Form::validate_field(self : Form, name : String) -> Bool {
   let snap = self.fields.copy()
   for f in snap {
@@ -268,11 +287,15 @@ pub fn Form::validate_field(self : Form, name : String) -> Bool {
       let cur_v = signals::untracked(f.get_value)
       match (f.validate)(cur_v) {
         Some(msg) if msg != "" => {
-          self.set_error(name, msg)
+          if self.is_active_registration(f.reg_id) {
+            self.set_error(name, msg)
+          }
           return false
         }
         _ => {
-          self.set_error(name, "")
+          if self.is_active_registration(f.reg_id) {
+            self.set_error(name, "")
+          }
           return true
         }
       }
@@ -281,27 +304,26 @@ pub fn Form::validate_field(self : Form, name : String) -> Bool {
   true
 }
 
-/// Validate all fields + optional form-level cross-field validator. Returns `true` iff valid.
-pub fn Form::validate(self : Form) -> Bool {
-  let vals = signals::untracked(fn() -> Map[String, String] { self.values() })
-  self.validate_values(vals)
-}
-
-/// Validate one sampled snapshot `vals` against per-field and optional form-level validators.
-fn Form::validate_values(self : Form, vals : Map[String, String]) -> Bool {
+/// Sample registered fields once and validate every sampled value against its paired validator + optional form-level validator.
+fn Form::validate_snapshot(self : Form) -> (Bool, Map[String, String]) {
+  let snap = self.fields.copy()
+  let sampled : Array[(FormFieldEntry, String)] = []
+  let vals : Map[String, String] = Map::new()
+  for f in snap {
+    let cur_v = signals::untracked(f.get_value)
+    sampled.push((f, cur_v))
+    vals[f.name] = cur_v
+  }
   let next_errs : Map[String, String] = Map::new()
   let mut ok = true
-  let snap = self.fields.copy()
-  for f in snap {
-    let cur_v = match vals.get(f.name) {
-      Some(v) => v
-      Option::None => ""
-    }
+  for pair in sampled {
+    let (f, cur_v) = pair
     match (f.validate)(cur_v) {
       Some(msg) if msg != "" => {
-        next_errs[f.name] = msg
         ok = false
-        ()
+        if self.is_active_registration(f.reg_id) {
+          next_errs[f.name] = msg
+        }
       }
       _ => ()
     }
@@ -312,9 +334,11 @@ fn Form::validate_values(self : Form, vals : Map[String, String]) -> Bool {
       for k in cross.keys() {
         match cross.get(k) {
           Some(msg) if msg != "" => {
-            next_errs[k] = msg
             ok = false
-            ()
+            let was_sampled = view::array_any(sampled, fn(p : (FormFieldEntry, String)) -> Bool { p.0.name == k })
+            if !was_sampled || self.has_field(k) {
+              next_errs[k] = msg
+            }
           }
           _ => ()
         }
@@ -323,19 +347,23 @@ fn Form::validate_values(self : Form, vals : Map[String, String]) -> Bool {
     Option::None => ()
   }
   self.set_errors(next_errs)
-  ok
+  (ok, vals)
+}
+
+/// Validate all fields + optional form-level cross-field validator. Returns `true` iff valid.
+pub fn Form::validate(self : Form) -> Bool {
+  self.validate_snapshot().0
 }
 
 /// Validate and invoke `on_submit(values)` if valid and not disabled. Returns `true` if submitted.
-/// Field values are sampled once so the exact validated snapshot is handed to `on_submit`.
+/// Field values and their paired validators are sampled once from the same registration snapshot.
 /// Re-entrant submits from validators or `on_submit` are ignored and return `false`.
 pub fn Form::submit(self : Form) -> Bool {
   if self.in_submit.v || signals::untracked(self.off) {
     return false
   }
   self.in_submit.v = true
-  let vals = signals::untracked(fn() -> Map[String, String] { self.values() })
-  let ok = self.validate_values(vals)
+  let (ok, vals) = self.validate_snapshot()
   if ok {
     (self.on_submit)(form_map_copy(vals))
   }
@@ -445,6 +473,7 @@ pub fn form(
       node: v,
       off: eff_off,
       fields: [],
+      error_msgs: Map::new(),
       errors: Map::new(),
       errors_rev: signals::signal(0),
       validate_form,
@@ -454,9 +483,11 @@ pub fn form(
       in_submit: mbt_compat::ref_new(false),
     }
     look(v, f)
-    let _ = v.says(view::Live::By(fn() -> Option[view::Said] {
-      Some(view::said(view::Role::Form, label=label()))
-    }))
+    let _ = v
+      .presses(view::Live::By(fn() -> Bool { !eff_off() }))
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        Some(view::said(view::Role::Form, label=label()))
+      }))
   }
   if in_node {
     setup(parent)

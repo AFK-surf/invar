@@ -4050,7 +4050,7 @@ int32_t mb_host_keyboard(void) { return 1; }
 // "A11YCHECK press" pressed through them.
 
 @interface MBA11yNode : NSObject
-@property(nonatomic) int nid, parent, widget;
+@property(nonatomic) int nid, parent, widget, controls, activeDescendant;
 @property(nonatomic, copy) NSString *role, *flags, *label, *value, *help, *actions;
 @property(nonatomic) NSRect rel;
 @property(nonatomic) BOOL range;
@@ -4227,6 +4227,17 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 }
 - (id)accessibilityMaxValue {
   return self.node.range ? @(self.node.high) : nil;
+}
+- (NSString *)accessibilityValueDescription {
+  MBA11yNode *n = self.node;
+  if (!n || !n.range || !n.value.length) return nil;
+  return n.value;
+}
+- (NSArray *)accessibilityLinkedUIElements {
+  MBA11yNode *n = self.node;
+  if (!n || !n.controls) return nil;
+  id target = a11y_element(n.controls);
+  return target ? @[target] : nil;
 }
 - (NSString *)accessibilityHelp {
   NSString *h = self.node.help;
@@ -4439,6 +4450,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     n.kids = [NSMutableArray array];
     if (f[16].length)
       for (NSString *k in [f[16] componentsSeparatedByString:@","]) [n.kids addObject:@(k.intValue)];
+    n.controls = f.count > 17 ? f[17].intValue : 0;
+    n.activeDescendant = f.count > 18 ? f[18].intValue : 0;
     MBA11yNode *o = a11y_nodes[@(n.nid)];
     if (o) {
       n.parent = o.parent;
@@ -4446,7 +4459,9 @@ void mb_host_a11y_tree(moonbit_string_t s) {
         if (![n.kids containsObject:k]) [let_go addObject:k];
       if (![o.kids isEqualToArray:n.kids]) shape = YES;
       if (![o.label isEqualToString:n.label]) [titled addObject:n];
-      if (![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] || o.at != n.at) [valued addObject:n];
+      if (![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] || o.at != n.at ||
+          o.controls != n.controls || o.activeDescendant != n.activeDescendant)
+        [valued addObject:n];
     } else {
       shape = YES;
     }

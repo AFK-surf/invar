@@ -47,32 +47,38 @@ pub fn Meter::value(self : Meter) -> Double {
   meter_clamp((self.val_)(), self.min_, self.max_)
 }
 
-/// Normalized fraction in `[0.0, 1.0]` (overflow-safe for large finite spans).
-pub fn Meter::ratio(self : Meter) -> Double {
-  let v = self.value()
-  let span = self.max_ - self.min_
+fn meter_ratio_of(v : Double, lo : Double, hi : Double) -> Double {
+  let span = hi - lo
   if span <= 0.0 || span.is_nan() {
     0.0
   } else if span.is_inf() {
-    let half_span = self.max_ * 0.5 - self.min_ * 0.5
+    let half_span = hi * 0.5 - lo * 0.5
     if half_span <= 0.0 || !meter_is_finite(half_span) {
       0.0
     } else {
-      meter_clamp((v * 0.5 - self.min_ * 0.5) / half_span, 0.0, 1.0)
+      meter_clamp((v * 0.5 - lo * 0.5) / half_span, 0.0, 1.0)
     }
   } else {
-    meter_clamp((v - self.min_) / span, 0.0, 1.0)
+    meter_clamp((v - lo) / span, 0.0, 1.0)
   }
+}
+
+fn meter_value_text_of(v : Double, lo : Double, hi : Double, text_ : Option[(Double, Double) -> String]) -> String {
+  let r = meter_ratio_of(v, lo, hi)
+  match text_ {
+    Some(f) => f(v, r)
+    Option::None => "\{(r * 100.0).round().to_int()}%"
+  }
+}
+
+/// Normalized fraction in `[0.0, 1.0]` (overflow-safe for large finite spans).
+pub fn Meter::ratio(self : Meter) -> Double {
+  meter_ratio_of(self.value(), self.min_, self.max_)
 }
 
 /// Semantic value text (defaults to rounded integer percent like `"75%"`).
 pub fn Meter::value_text(self : Meter) -> String {
-  let v = self.value()
-  let r = self.ratio()
-  match self.text_ {
-    Some(f) => f(v, r)
-    Option::None => "\{(r * 100.0).round().to_int()}%"
-  }
+  meter_value_text_of(self.value(), self.min_, self.max_, self.text_)
 }
 
 /// Mount a headless `Meter` (`Role::Meter`) in `parent`.
@@ -96,11 +102,13 @@ pub fn meter(
     let m = Meter::{ node: v, min_: lo, max_: hi, val_: value, text_: value_text }
     look(v, m)
     let _ = v.says(view::Live::By(fn() -> Option[view::Said] {
+      let cur = m.value()
+      let vt = meter_value_text_of(cur, lo, hi, value_text)
       Some(view::said(
         view::Role::Meter,
         label=label(),
-        value=m.value_text(),
-        range=(lo, m.value(), hi),
+        value=vt,
+        range=(lo, cur, hi),
       ))
     }))
   }

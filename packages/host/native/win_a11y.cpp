@@ -59,7 +59,7 @@ namespace {
 
 // A node as the app told it (a11y.mbt's line: where it is from where its holder is), what holds it
 struct Node {
-  int id = 0, parent = 0, widget = 0;
+  int id = 0, parent = 0, widget = 0, controls = 0, active_descendant = 0;
   std::wstring role, flags, label, value, description, actions;
   double x = 0, y = 0, w = 0, h = 0;
   bool range = false;
@@ -264,7 +264,8 @@ class Item : public IRawElementProviderSimple,
       case UIA_ExpandCollapsePatternId: return n->has(L'e');
       case UIA_SelectionItemPatternId:
         return n->role == L"Tab" || n->role == L"Option" || n->role == L"Radio" || n->role == L"MenuItemRadio";
-      case UIA_ValuePatternId: return n->role == L"TextField" || n->role == L"Combobox";
+      case UIA_ValuePatternId:
+        return n->role == L"TextField" || n->role == L"Combobox" || (n->role == L"Meter" && !n->value.empty());
       case UIA_RangeValuePatternId: return n->range;
       default: return false;
     }
@@ -308,6 +309,22 @@ class Item : public IRawElementProviderSimple,
       case UIA_IsContentElementPropertyId: put_bool(v, true); break;
       case UIA_IsOffscreenPropertyId: put_bool(v, n->w <= 0 || n->h <= 0); break;
       case UIA_IsDialogPropertyId: put_bool(v, n->role == L"Dialog" || n->role == L"AlertDialog"); break;
+      case UIA_ControllerForPropertyId:
+        if (n->controls > 0 && node_of(n->controls)) {
+          IRawElementProviderFragment *frag = fragment_of(n->controls);
+          if (frag) {
+            SAFEARRAY *arr = SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
+            if (arr) {
+              LONG idx = 0;
+              IUnknown *unk = frag;
+              SafeArrayPutElement(arr, &idx, unk);
+              v->vt = VT_UNKNOWN | VT_ARRAY;
+              v->parray = arr;
+            }
+            frag->Release();
+          }
+        }
+        break;
       case UIA_LiveSettingPropertyId:
         if (n->role == L"Status") put_i4(v, Polite);
         else if (n->role == L"Alert") put_i4(v, Assertive);
@@ -445,8 +462,16 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE SetValue(double v) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
-    if (v > n->at && n->can(L'i')) ask(n, "increment");
-    else if (v < n->at && n->can(L'd')) ask(n, "decrement");
+    if (n->has(L'd')) return UIA_E_ELEMENTNOTENABLED;
+    if (!(n->can(L'i') || n->can(L'd'))) return UIA_E_INVALIDOPERATION;
+    if (v < n->low || v > n->high) return E_INVALIDARG;
+    if (v > n->at) {
+      if (!n->can(L'i')) return UIA_E_INVALIDOPERATION;
+      ask(n, "increment");
+    } else if (v < n->at) {
+      if (!n->can(L'd')) return UIA_E_INVALIDOPERATION;
+      ask(n, "decrement");
+    }
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_Value(double *v) override {
@@ -800,6 +825,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       d.kids.push_back((int)number(f[16].substr(k, c - k)));
       k = c + 1;
     }
+    if (f.size() > 17 && !f[17].empty()) d.controls = (int)number(f[17]);
+    if (f.size() > 18 && !f[18].empty()) d.active_descendant = (int)number(f[18]);
     told.push_back(d);
   }
   if (!head) return;

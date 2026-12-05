@@ -123,3 +123,99 @@ test "ui: legacy semantics_old List preserves children and ListItem avoids dupli
   }
   t2.dispose()
 }
+
+test "ui: unnamed Role::Meter does not inherit child numeric text as its accessible label" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(mt : view::View) -> Unit {
+        let _ = mt.says(view::Live::Is(Some(view::said(view::Role::Meter, value="75%", range=(0.0, 75.0, 100.0)))))
+        let _ = mt.words(view::Live::Is("75%"), look=view::words_plain)
+      })
+    },
+    w=240.0,
+    h=120.0,
+  )
+  t.frame(ms=16.0)
+  let mut saw = false
+  for s in t.semantics() {
+    if s.role == view::Role::Meter {
+      if s.label != "" {
+        panic("unnamed Role::Meter must keep empty label (nameFrom: author), got: " + s.label)
+      }
+      if s.value != "75%" {
+        panic("Role::Meter must preserve value text, got: " + s.value)
+      }
+      saw = true
+    }
+  }
+  if !saw {
+    panic("expected unnamed Role::Meter in semantics")
+  }
+  t.dispose()
+}
+
+test "ui: a11y wire encodes controls and active_descendant, tracks changes, and clears dangling targets" {
+  let show_popup = signals::signal(true)
+  let active_idx = signals::signal(0)
+  let lb_id : signals::Signal[Option[view::NodeId]] = signals::signal(Option::None)
+  let opt1_id : signals::Signal[Option[view::NodeId]] = signals::signal(Option::None)
+  let opt2_id : signals::Signal[Option[view::NodeId]] = signals::signal(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(cb : view::View) -> Unit {
+        let _ = cb.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(30.0)))
+        let _ = cb.says(view::Live::By(fn() -> Option[view::Said] {
+          let act = if active_idx.get() == 0 { opt1_id.get() } else { opt2_id.get() }
+          Some(view::said(
+            view::Role::Combobox,
+            label="Fruit",
+            expanded=show_popup.get(),
+            controls?=lb_id.get(),
+            active_descendant?=act,
+          ))
+        }))
+      })
+      root.show(fn() { show_popup.get() }, fn(p : view::View) -> Unit {
+        let _ = p.box(fn(lb : view::View) -> Unit {
+          lb_id.set(Some(lb.id()))
+          let _ = lb.says(view::Live::Is(Some(view::said(view::Role::Listbox, label="Fruit"))))
+          let _ = lb.box(fn(o1 : view::View) -> Unit {
+            opt1_id.set(Some(o1.id()))
+            let _ = o1.says(view::Live::Is(Some(view::said(view::Role::Option, label="Apple"))))
+          })
+          let _ = lb.box(fn(o2 : view::View) -> Unit {
+            opt2_id.set(Some(o2.id()))
+            let _ = o2.says(view::Live::Is(Some(view::said(view::Role::Option, label="Banana"))))
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.set_a11y(true)
+  t.frame(ms=16.0)
+  let wire1 = t.a11y_update()
+  let lb_wire = match lb_id.untracked() { Some(id) => a11y_tree_num(id); Option::None => panic("missing lb") }
+  let o1_wire = match opt1_id.untracked() { Some(id) => a11y_tree_num(id); Option::None => panic("missing o1") }
+  let o2_wire = match opt2_id.untracked() { Some(id) => a11y_tree_num(id); Option::None => panic("missing o2") }
+  if !wire1.contains("\u{1F}\{lb_wire}\u{1F}\{o1_wire}\n") {
+    panic("wire1 must encode controls=\{lb_wire} and active_descendant=\{o1_wire}, got:\n" + wire1)
+  }
+
+  active_idx.set(1)
+  t.frame(ms=16.0)
+  let wire2 = t.a11y_update()
+  if !wire2.contains("\u{1F}\{lb_wire}\u{1F}\{o2_wire}\n") {
+    panic("wire2 must update active_descendant to \{o2_wire}, got:\n" + wire2)
+  }
+
+  // Unmount popup WITHOUT clearing lb_id/opt2_id signals: incremental pass must clear dangling ids automatically
+  show_popup.set(false)
+  t.frame(ms=16.0)
+  let wire3 = t.a11y_update()
+  if wire3.contains("\u{1F}\{lb_wire}") || wire3.contains("\u{1F}\{o2_wire}") {
+    panic("wire3 must auto-clear unmounted controls/active_descendant, got:\n" + wire3)
+  }
+  t.dispose()
+}
