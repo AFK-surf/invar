@@ -85,6 +85,8 @@ final class Device {
             case KeyEvent.KEYCODE_PAGE_DOWN: code = 16; break;
             case KeyEvent.KEYCODE_ESCAPE: code = 17; break;
             case KeyEvent.KEYCODE_TAB: code = 18; break;
+            case KeyEvent.KEYCODE_F10: code = 51; break;
+            case KeyEvent.KEYCODE_MENU: code = 54; break;
             case KeyEvent.KEYCODE_SPACE: code = 1032; break;
             default: code = 0;
         }

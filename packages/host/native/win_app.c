@@ -832,6 +832,7 @@ static void key_down(WPARAM vk) {
   switch (vk) {
     case VK_ESCAPE: code = 17; break;
     case VK_TAB: code = 18; break;
+    case VK_APPS: if (ws->marked_len == 0) code = 54; break;
     case VK_BACK: code = 1; break;
     case VK_DELETE: code = 2; break;
     case VK_LEFT: code = 3; break;
@@ -845,7 +846,7 @@ static void key_down(WPARAM vk) {
     case VK_PRIOR: code = ws->ime_active ? 0 : 15; break;
     case VK_NEXT: code = ws->ime_active ? 0 : 16; break;
   }
-  if (!code && vk >= VK_F1 && vk <= VK_F12) code = 100 + (int)(vk - VK_F1);
+  if (!code && vk >= VK_F1 && vk <= VK_F12) code = 42 + (int)(vk - VK_F1);
   if (code) {
     win_emit_key(code, mods);
     ws->cur_down_vk = prev_vk;
@@ -1457,6 +1458,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == VK_RIGHT) {
         win_held_record((uint16_t)wp, 40);
         mb_cb.key(40, 0);
+        return 0;
+      }
+      // Shift+F10 arrives as WM_SYSKEYDOWN on Win32; dispatch canonical key_code_f10 (51) and suppress system menu bar.
+      if (wp == VK_F10 && mods_now() == 1 && ws->marked_len == 0) {
+        win_held_record((uint16_t)wp, 51);
+        mb_cb.key(51, 1);
         return 0;
       }
       break;

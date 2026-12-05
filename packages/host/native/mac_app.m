@@ -1370,6 +1370,14 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
     mac_send_key(18, mods);
     return;
   }
+  if (e.keyCode == 110 && mods == 0 && self.markedLen == 0) {
+    mac_send_key(54, 0);
+    return;
+  }
+  if (e.keyCode == 109 && mods == 1 && self.markedLen == 0) {
+    mac_send_key(51, 1);
+    return;
+  }
   if (self.imeActive) {
     // ⌥ with an arrow and an empty field: the app's (the chat before or after)
     if (arrow && (m & NSEventModifierFlagOption) && self.mirror.length == 0 && self.markedLen == 0) {

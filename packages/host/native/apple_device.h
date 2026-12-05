@@ -62,6 +62,7 @@ static int ios_named_key_code(UIKeyboardHIDUsage keyCode) {
     case UIKeyboardHIDUsageKeyboardF10: return 51;
     case UIKeyboardHIDUsageKeyboardF11: return 52;
     case UIKeyboardHIDUsageKeyboardF12: return 53;
+    case UIKeyboardHIDUsageKeyboardApplication: return 54;
     case UIKeyboardHIDUsageKeyboardSpacebar: return 1032;
     default: return 0;
   }
@@ -140,6 +141,7 @@ static int mac_named_key_code(unsigned short keyCode) {
     case 109: return 51;          // F10
     case 103: return 52;          // F11
     case 111: return 53;          // F12
+    case 110: return 54;          // ContextMenu (kVK_ContextualMenu)
     case 49: return 1032;         // Space
     default: return 0;
   }

@@ -8015,6 +8015,56 @@ pub fn Tree::menu_at(self : Tree, x : Double, y : Double, at : Double) -> Bool {
 }
 
 ///|
+/// The keyboard asking for a context menu on node `id` at `at` (ContextMenu / Shift+F10): walks from `id` outward to
+/// the first node that asks for one (View::on_menu), stopping at an old-view host, a modal boundary, or the root (never
+/// firing on a dead, disabled, leaving, or modal-obscured node). Anchors the Menu at `id`'s laid-out center in window
+/// coordinates (falling back to the handling node's box if `id` has zero size) and converts into the handler's local
+/// coordinates, as one event at `at`; returns true when a handler ran.
+pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double) -> Bool {
+  let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
+  if self.cause_at < 0.0 {
+    self.bring_to(t)
+  }
+  let asked = mbt_compat::ref_new(false)
+  self.event(t, fn() {
+    self.laid_now(via=8) |> ignore
+    if !self.alive_id(id) || self.pressless_at(id.at) {
+      return
+    }
+    let mut i = id.at
+    while i >= 0 {
+      let n = self.nodes[i]
+      if !self.pressless_at(i) {
+        match n.input.on_menu {
+          Some(f) => {
+            asked.v = true
+            let anchor = if self.nodes[id.at].flex.width > 0.0 && self.nodes[id.at].flex.height > 0.0 {
+              id.at
+            } else {
+              i
+            }
+            let (ax, ay, as_) = self.placed(anchor)
+            let wx = ax + self.nodes[anchor].flex.width * 0.5 * as_
+            let wy = ay + self.nodes[anchor].flex.height * 0.5 * as_
+            let (nx, ny, ns) = self.placed(i)
+            let lx = if ns > 0.0 { (wx - nx) / ns } else { 0.0 }
+            let ly = if ns > 0.0 { (wy - ny) / ns } else { 0.0 }
+            f(Menu::{ x: lx, y: ly, wx: wx, wy: wy, at: t })
+            break
+          }
+          Option::None => ()
+        }
+      }
+      if n.hosted || n.input.modal {
+        break
+      }
+      i = n.parent
+    }
+  })
+  asked.v
+}
+
+///|
 /// Hand a secondary press on this view to what is now at its place, once the event that closed it is committed. It
 /// goes no further while this view still takes presses; another modal layer remains in the way as usual.
 pub fn View::menu_behind(self : View, m : Menu) -> Unit {

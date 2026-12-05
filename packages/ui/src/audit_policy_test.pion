@@ -26,6 +26,8 @@ test "headless_core key codes and modifiers match ui constants 1:1" {
   ap_assert(headless_core::key_page_down == key_code_page_down, "key_page_down")
   ap_assert(headless_core::key_escape == key_escape, "key_escape")
   ap_assert(headless_core::key_tab == key_tab, "key_tab")
+  ap_assert(headless_core::key_f10 == key_code_f10, "key_f10")
+  ap_assert(headless_core::key_context_menu == key_code_context_menu, "key_context_menu")
   ap_assert(headless_core::key_space == key_space, "key_space")
   ap_assert(headless_core::mod_shift == mod_shift_key, "mod_shift")
   ap_assert(headless_core::mod_ctrl == mod_ctrl, "mod_ctrl")

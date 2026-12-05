@@ -677,4 +677,45 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   }
 }
 
-console.log("test-host-ime: OK (10 cases)");
+// 11. ContextMenu (54) and Shift+F10 (51, mods=1) dispatch in both window and IME field,
+//     while plain F10 stays with the browser outside key-catcher mode and IME contextmenu is prevented.
+{
+  H.keyCatch(false);
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+  keys.length = 0;
+
+  // Window (no IME): ContextMenu and Shift+F10 reach app; plain F10 stays with browser.
+  let eCtx = win.dispatch("keydown", { key: "ContextMenu", code: "ContextMenu" });
+  assert.equal(eCtx.defaultPrevented, true, "window ContextMenu defaultPrevented");
+  let eSf10 = win.dispatch("keydown", { key: "F10", code: "F10", shiftKey: true });
+  assert.equal(eSf10.defaultPrevented, true, "window Shift+F10 defaultPrevented");
+  let eF10 = win.dispatch("keydown", { key: "F10", code: "F10" });
+  assert.equal(eF10.defaultPrevented, false, "plain F10 stays with browser when not catching");
+  assert.deepEqual(keys, [[54, 0], [51, 1]], `window context-menu keys: ${JSON.stringify(keys)}`);
+
+  // IME field active: ContextMenu, Shift+F10, and contextmenu event prevention.
+  H.setIme(true, 10, 20, 100, 24, "hello", 5, 5);
+  keys.length = 0;
+  let eImeCtx = ta.dispatch("keydown", { key: "ContextMenu", code: "ContextMenu" });
+  assert.equal(eImeCtx.defaultPrevented, true, "IME ContextMenu defaultPrevented");
+  let eImeSf10 = ta.dispatch("keydown", { key: "F10", code: "F10", shiftKey: true });
+  assert.equal(eImeSf10.defaultPrevented, true, "IME Shift+F10 defaultPrevented");
+  let eImeF10 = ta.dispatch("keydown", { key: "F10", code: "F10" });
+  assert.equal(eImeF10.defaultPrevented, false, "IME plain F10 stays with browser when not catching");
+  assert.deepEqual(keys, [[54, 0], [51, 1]], `IME context-menu keys: ${JSON.stringify(keys)}`);
+  let eNativeCtx = ta.dispatch("contextmenu", {});
+  assert.equal(eNativeCtx.defaultPrevented, true, "IME textarea suppresses native browser contextmenu");
+
+  // Key catcher mode: both ContextMenu and plain F10 reach catcher.
+  H.keyCatch(true);
+  keys.length = 0;
+  let eCatchCtx = ta.dispatch("keydown", { key: "ContextMenu", code: "ContextMenu" });
+  let eCatchF10 = ta.dispatch("keydown", { key: "F10", code: "F10" });
+  assert.equal(eCatchCtx.defaultPrevented, true, "catcher ContextMenu defaultPrevented");
+  assert.equal(eCatchF10.defaultPrevented, true, "catcher plain F10 defaultPrevented");
+  assert.deepEqual(keys, [[54, 0], [51, 0]], `catcher keys: ${JSON.stringify(keys)}`);
+  H.keyCatch(false);
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+}
+
+console.log("test-host-ime: OK (11 cases)");

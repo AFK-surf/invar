@@ -550,6 +550,9 @@ pub let key_code_f11 : Int = 52
 // origin: desktop.pion:163:5:30:30
 pub let key_code_f12 : Int = 53
 
+// origin: desktop.pion:172:5:37:37
+pub let key_code_context_menu : Int = 54
+
 // origin: desktop.pion:174:5:31:31
 pub let mod_shift_key : Int = 1
 

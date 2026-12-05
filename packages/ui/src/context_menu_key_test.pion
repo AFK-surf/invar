@@ -1,0 +1,150 @@
+// Cross-platform keyboard context-menu tests (`key_code_context_menu` / `Shift+F10` -> `Tree::menu_for` / `View::on_menu`).
+
+import "signals"
+import "view"
+
+fn cmk_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("context_menu_key_test: " + msg)
+  }
+}
+
+fn cmk_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.5
+}
+
+test "context_menu_key: ContextMenu and Shift+F10 invoke on_menu on focused node and ancestor with exact anchor coords" {
+  let events : Array[(Double, Double, Double, Double)] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(.Is(Some(320.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
+      let _ = root.box(fn(row : view::View) {
+        let _ = row
+          .width(.Is(Some(200.0)))
+          .height(.Is(Some(80.0)))
+          .pad(.Is(10.0))
+          .on_menu(fn(m : view::Menu) { events.push((m.x, m.y, m.wx, m.wy)) })
+        let _ = row.box(fn(btn : view::View) {
+          let _ = btn.width(.Is(Some(60.0))).height(.Is(Some(30.0))).focusable(.Is(true), keys=0)
+        })
+      })
+    },
+    w=320.0,
+    h=200.0,
+  )
+  t.frame()
+  // Focus `btn` via Tab: row is at (20, 20, 200x80), btn is at (30, 30, 60x30) -> center (60, 45) window, (40, 25) row-local.
+  t.key(key_tab)
+  t.key(key_code_context_menu)
+  cmk_assert(events.length() == 1, "ContextMenu opens ancestor on_menu, got \{events.length()}")
+  let (lx0, ly0, wx0, wy0) = events[0]
+  cmk_assert(cmk_near(wx0, 60.0) && cmk_near(wy0, 45.0), "window center expected (60,45), got (\{wx0},\{wy0})")
+  cmk_assert(cmk_near(lx0, 40.0) && cmk_near(ly0, 25.0), "local center expected (40,25), got (\{lx0},\{ly0})")
+
+  // Shift+F10 triggers the exact same handler.
+  t.key(key_code_f10, mods=mod_shift_key)
+  cmk_assert(events.length() == 2, "Shift+F10 opens ancestor on_menu, got \{events.length()}")
+
+  // Plain F10, Ctrl+Shift+F10, and Ctrl+ContextMenu must NOT open context menu.
+  t.key(key_code_f10)
+  t.key(key_code_f10, mods=mod_shift_key | mod_ctrl)
+  t.key(key_code_context_menu, mods=mod_ctrl)
+  cmk_assert(events.length() == 2, "non-matching modifiers must not open menu, got \{events.length()}")
+  t.dispose()
+}
+
+test "context_menu_key: modal isolation and explicit on_key/keymap precedence" {
+  let log : Array[String] = []
+  let show_modal = signals::signal(false)
+  let override_key = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(.Is(Some(300.0))).height(.Is(Some(200.0)))
+      let _ = root.box(fn(bg : view::View) {
+        let _ = bg.width(.Is(Some(200.0))).height(.Is(Some(80.0))).on_menu(fn(_m) { log.push("bg-menu") })
+        let _ = bg.box(fn(btn : view::View) {
+          let _ = btn
+            .width(.Is(Some(80.0)))
+            .height(.Is(Some(32.0)))
+            .focusable(.Is(true), keys=0)
+            .on_key(fn(k : view::Key) -> Bool {
+              if override_key.get() && (k.code == key_code_context_menu || (k.code == key_code_f10 && k.mods == mod_shift_key)) {
+                log.push("on-key:\{k.code}")
+                true
+              } else {
+                false
+              }
+            })
+        })
+      })
+      let _ = root.show(fn() { show_modal.get() }, fn(host : view::View) {
+        let _ = host.stacked(.Is(10)).modal(.Is(true)).width(.Is(Some(200.0))).height(.Is(Some(100.0)))
+        let _ = host.box(fn(inner_btn : view::View) {
+          let _ = inner_btn.width(.Is(Some(60.0))).height(.Is(Some(30.0))).focusable(.Is(true), keys=0)
+        })
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.frame()
+  t.key(key_tab)
+
+  // Explicit on_key takes precedence over default on_menu when it consumes the key.
+  override_key.set(true)
+  t.key(key_code_context_menu)
+  t.key(key_code_f10, mods=mod_shift_key)
+  cmk_assert(log.length() == 2 && log[0] == "on-key:54" && log[1] == "on-key:51", "explicit on_key wins")
+
+  override_key.set(false)
+  log.clear()
+  // Open modal over bg without moving focus yet: buried focused bg button must NOT open bg-menu.
+  show_modal.set(true)
+  t.frame()
+  t.key(key_code_context_menu)
+  t.key(key_code_f10, mods=mod_shift_key)
+  cmk_assert(log.is_empty(), "modal-obscured focus must not open background menu, got \{log.length()}")
+
+  // Move focus inside modal: inner_btn has no on_menu and must not leak past modal boundary to bg-menu.
+  t.key(key_tab)
+  t.key(key_code_context_menu)
+  cmk_assert(log.is_empty(), "modal boundary must block walking to background on_menu, got \{log.length()}")
+  t.dispose()
+}
+
+test "context_menu_key: focused Field opens field context menu outside IME composition and suppresses while composing" {
+  let ed = Field::new(text="hello world")
+  let hits = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(.Is(Some(300.0))).height(.Is(Some(120.0)))
+      on_field_menu(root, fn(_id, _x, _y, _can) { hits.v = hits.v + 1 })
+      let _ = field(root, ed).width(.Is(Some(200.0))).height(.Is(Some(36.0)))
+    },
+    w=300.0,
+    h=120.0,
+  )
+  t.frame()
+  ed.focus()
+  t.frame()
+
+  t.key(key_code_context_menu)
+  cmk_assert(hits.v == 1, "ContextMenu opens focused Field menu, got \{hits.v}")
+  t.key(key_code_f10, mods=mod_shift_key)
+  cmk_assert(hits.v == 2, "Shift+F10 opens focused Field menu, got \{hits.v}")
+
+  // Active IME composition must suppress keyboard context menu.
+  ed.st.marked = "ni"
+  t.key(key_code_context_menu)
+  t.key(key_code_f10, mods=mod_shift_key)
+  cmk_assert(hits.v == 2, "IME composition must suppress keyboard context menu, got \{hits.v}")
+  ed.st.marked = ""
+  t.dispose()
+}
+
+test "context_menu_key: named_key exposes ContextMenu for key catchers" {
+  match named_key(key_code_context_menu) {
+    Some((k, c)) => cmk_assert(k == "ContextMenu" && c == "ContextMenu", "expected ContextMenu, got \{k}/\{c}")
+    Option::None => cmk_assert(false, "named_key(54) must return Some(ContextMenu)")
+  }
+}

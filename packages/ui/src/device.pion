@@ -737,6 +737,7 @@ fn named_key(code : Int) -> Option[(String, String)] {
     51 => Some(("F10", "F10"))
     52 => Some(("F11", "F11"))
     53 => Some(("F12", "F12"))
+    54 => Some(("ContextMenu", "ContextMenu"))
     1032 => Some((" ", "Space"))
     _ => Option::None
   }

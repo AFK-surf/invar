@@ -17,6 +17,8 @@ pub let key_page_up : Int = 15
 pub let key_page_down : Int = 16
 pub let key_escape : Int = 17
 pub let key_tab : Int = 18
+pub let key_f10 : Int = 51
+pub let key_context_menu : Int = 54
 
 /// A printable key: `key_char_base` + its lowercase code point.
 pub let key_char_base : Int = 1000

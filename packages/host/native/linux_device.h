@@ -36,6 +36,7 @@ static int named_key(guint keyval) {
     case GDK_KEY_F10: return 51;
     case GDK_KEY_F11: return 52;
     case GDK_KEY_F12: return 53;
+    case GDK_KEY_Menu: return 54;
     default: return 0;
   }
 }
