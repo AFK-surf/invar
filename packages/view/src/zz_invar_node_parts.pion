@@ -78,6 +78,15 @@ fn Node::content_ring(self : Node) -> (Double, Double, Int64) {
 }
 
 fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content {
+  let ext = n.look.extra_part
+  let ring = if n.draw_flag(content_focused) {
+    match ext.focus_ring {
+      Some(r) => r
+      None => ext.ring
+    }
+  } else {
+    ext.ring
+  }
   Content::{
     id: n.draw_id,
     w: n.lw,
@@ -86,14 +95,14 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     ink: n.look.ink,
     words: n.look.words,
     words_drawn: n.look.words_drawn,
-    rects: n.look.extra_part.rects,
-    shapes: n.look.extra_part.shapes,
-    lines: n.look.extra_part.lines,
-    tint: n.look.extra_part.tint,
+    rects: ext.rects,
+    shapes: ext.shapes,
+    lines: ext.lines,
+    tint: ext.tint,
     radius: n.look.radius,
-    corners: n.look.extra_part.corners,
+    corners: ext.corners,
     edge: n.look.edge,
-    ring: n.content_ring(),
+    ring: ring,
     image: n.look.image_part.image,
     image_for: n.look.image_part.image_for,
     image_cover: n.look.image_part.image_cover,

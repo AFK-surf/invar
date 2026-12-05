@@ -248,13 +248,12 @@ pub fn Tester::lit_all_faults(self : Tester) -> Array[String] {
 fn apply_ground_drawn_to_nodes(
   nodes : Array[Node],
   at : Array[Int],
-  held : Array[(view::Drawn, Int, Bool)],
+  held_ids : Array[view::NodeId],
   scales : Array[Double],
   tree : view::Tree,
 ) -> Unit {
-  for k, h in held {
-    let d = h.0
-    let gd = tree.ground_drawn_of(d.id)
+  for k, id in held_ids {
+    let gd = tree.ground_drawn_of(id)
     if gd.reshaped() {
       let n = nodes[at[k]]
       let s = scales[k]
@@ -320,6 +319,188 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
   // as the tree keeps it while none of it changed, read only)
   // (how big each is drawn, where not as laid out: worked out by the walk, not again for each one, Tree::drawn_scale)
   let mut scales : Array[Double] = []
+  let stream_drawn = !laid && !facts && !tree_drawn_held_cache.v.0
+  let avail_existing = self.nodes.length() - count
+  let grounds_read = hostapi::keeps_sources()
+  let corner_buf : FixedArray[Double] = FixedArray::make(view::corner_fact_len, 0.0)
+  let kept : Array[Node] = if stream_drawn {
+    Array::with_capacity(if avail_existing > 0 { avail_existing } else { 0 })
+  } else {
+    []
+  }
+  let at : Array[Int] = []
+  let held_ids : Array[view::NodeId] = []
+  let last_child : Array[Int] = if stream_drawn {
+    Array::make(count + 64, -1)
+  } else {
+    []
+  }
+  if stream_drawn {
+    let mut k = 0
+    tree.each_drawn_held_box(fn(id, holder, presses, dx, dy, dw, dh, dalpha, s, dground, edge_w, edge_c, dradius, dcorners, dglass, dclips, dhosted, dwords, dwords_look, dwords_breaks, dink) {
+      let cur_k = k
+      k = cur_k + 1
+      held_ids.push(id)
+      scales.push(s)
+      let parent = if holder >= 0 { at[holder] } else { -1 }
+      let n = if spare {
+        match pool.pop() {
+          Some(reused) => {
+            reused.reset_new()
+            reused
+          }
+          Option::None => Node::new()
+        }
+      } else {
+        Node::new()
+      }
+      n.kind = kind_box
+      n.ident = -(id.at * 65599 + id.gen) - 1
+      n.x = dx
+      n.y = dy
+      n.fw = dw
+      n.fh = dh
+      n.bg = dground
+      n.border_w = edge_w
+      n.border_c = edge_c
+      n.radius = dradius
+      match dcorners {
+        Some((tl, tr, br, bl)) => n.set_radii(FixedArray::from_array([tl, tr, br, bl]))
+        None => ()
+      }
+      if ground_drawn {
+        let gd = tree.ground_drawn_of(id)
+        if gd.reshaped() {
+          n.x = n.x + gd.dx * s
+          n.y = n.y + gd.dy * s
+          n.fw = dmax(0.0, n.fw + gd.dw * s)
+          n.fh = dmax(0.0, n.fh + gd.dh * s)
+          match gd.corners {
+            Some((tl, tr, br, bl)) => {
+              n.set_radii(FixedArray::from_array([tl * s, tr * s, br * s, bl * s]))
+              n.radius = dmax(dmax(tl, tr), dmax(br, bl)) * s
+            }
+            None => ()
+          }
+        }
+      }
+      match tree_links.get(id) {
+        Option::Some(links) => n.links = signals::untracked(links)
+        Option::None => ()
+      }
+      if grounds_read {
+        n.ground_by_hand = (tree.ground_read(id) & (view::ground_read_hand | view::ground_read_focus)) != 0
+      }
+      n.glass = dglass
+      n.clip = dclips
+      n.opacity = dalpha
+      n.tree_scrolls = tree.scrolls_now(id)
+      n.tree_corrected = tree.scroll_corrected(id)
+      n.tree_rows = tree.holds_rows(id)
+      n.parent = parent
+      if presses {
+        n.hit = true
+        n.id = -(cur_k + 1)
+      }
+      let i = self.count
+      if i < self.nodes.length() {
+        kept.push(self.nodes[i])
+        self.nodes[i] = n
+      } else {
+        self.nodes.push(n)
+      }
+      self.count = i + 1
+      if s != 1.0 {
+        corner_scale_at.set(i, s)
+      }
+      if tree.is_scroll_held(id) {
+        tree_scroll_held_at.insert(i)
+      }
+      if tree.corner_facts_into(id, corner_buf) {
+        if corner_buf[view::corner_fact_apart] != 0.0 {
+          n.at_l = 0.0
+        }
+        n.tx = corner_buf[view::corner_fact_off_x]
+        n.ty = corner_buf[view::corner_fact_off_y]
+        n.mar_l = corner_buf[view::corner_fact_mar_l]
+        n.mar_t = corner_buf[view::corner_fact_mar_t]
+        n.mar_r = corner_buf[view::corner_fact_mar_r]
+        n.mar_b = corner_buf[view::corner_fact_mar_b]
+      }
+      tree_frame_ids.set(i, id)
+      at.push(i)
+      if parent >= 0 {
+        while last_child.length() <= parent {
+          last_child.push(-1)
+        }
+        let p = self.nodes[parent]
+        let prev_last = last_child[parent]
+        if prev_last >= 0 {
+          self.nodes[prev_last].next = i
+        } else {
+          p.first = i
+        }
+        last_child[parent] = i
+        p.kids = p.kids + 1
+      }
+      if s != 1.0 {
+        tree_drawn_scaled.insert(i)
+      }
+      if tree.says_picture(id) {
+        tree_pictures.insert(i)
+      }
+      if dwords != "" {
+        let w = if spare {
+          match pool.pop() {
+            Some(reused) => {
+              reused.reset_new()
+              reused
+            }
+            Option::None => Node::new()
+          }
+        } else {
+          Node::new()
+        }
+        w.kind = kind_text
+        w.text = view_words_set(dwords, dwords_look, dwords_breaks)
+        w.font_size = view_sp(tree.words_scale_of(id), dwords_look.size)
+        w.weight = dwords_look.weight
+        w.color = dink
+        w.x = dx
+        w.y = dy
+        w.parent = i
+        let wi = self.count
+        if wi < self.nodes.length() {
+          kept.push(self.nodes[wi])
+          self.nodes[wi] = w
+        } else {
+          self.nodes.push(w)
+        }
+        self.count = wi + 1
+        while last_child.length() <= i {
+          last_child.push(-1)
+        }
+        let pi = self.nodes[i]
+        let prev_last = last_child[i]
+        if prev_last >= 0 {
+          self.nodes[prev_last].next = wi
+        } else {
+          pi.first = wi
+        }
+        last_child[i] = wi
+        pi.kids = pi.kids + 1
+      }
+      if dhosted {
+        match old_boxes.get(id) {
+          Some(b) if b < count => {
+            reparented.push((b, self.nodes[b].parent))
+            self.nodes[b].parent = i
+          }
+          _ => ()
+        }
+      }
+    })
+  } else {
   let held = if laid && fresh {
     tree.laid_held_hosted_fresh()
   } else if laid {
@@ -337,14 +518,6 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       h
     }
   }
-  let avail_existing = self.nodes.length() - count
-  let kept_cap = if avail_existing > 0 {
-    let want = held.length()
-    if want < avail_existing { want } else { avail_existing }
-  } else {
-    0
-  }
-  let kept : Array[Node] = Array::with_capacity(kept_cap)
   // (what each draws as it is drawn, and how big: what the squeeze reads of its words, View::shorter's and its scale)
   let contents : Array[Option[(view::Content, Double)]] = []
   let scale_by_at : Array[Double] = []
@@ -366,13 +539,14 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
     tree_nodes_from.v = count
   }
   // (each drawn one's node here, and the last of what it holds so far: what follows it among them)
-  let at : Array[Int] = Array::make(held.length(), -1)
-  let held_ids : Array[view::NodeId] = Array::with_capacity(held.length())
+  for _ in 0..<held.length() {
+    at.push(-1)
+  }
   let held_alphas : Array[Double] = Array::with_capacity(held.length())
   let held_ws : Array[Double] = Array::with_capacity(held.length())
-  let last_child : Array[Int] = Array::make(count + held.length() * 2 + 4, -1)
-  let grounds_read = hostapi::keeps_sources()
-  let corner_buf : FixedArray[Double] = FixedArray::make(view::corner_fact_len, 0.0)
+  for _ in 0..<(count + held.length() * 2 + 4) {
+    last_child.push(-1)
+  }
   for k in 0..<held.length() {
     let (d, holder, presses) = held[k]
     held_ids.push(d.id)
@@ -585,12 +759,13 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       }
     }
   }
+  }
   // (what the old views hold where it is drawn, as big, as the window draws it: Ctx::with_old_drawn; laid out, where
   // their nodes are laid out, as the tree's: each old view's carried back from where it is drawn, Ctx::moved_carries)
   tree_nodes_scope.v = (true, laid, facts, ground_drawn, count)
   let promote_gd = fn() {
     if !laid && !tree_nodes_scope.v.3 {
-      apply_ground_drawn_to_nodes(self.nodes, at, held, scales, tree)
+      apply_ground_drawn_to_nodes(self.nodes, at, held_ids, scales, tree)
       tree_nodes_scope.v = (true, laid, facts, true, count)
     }
   }

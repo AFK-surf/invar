@@ -65,6 +65,7 @@ struct LowP {
 }
 
 ///|
+// test shim: delegates to `lowp_start_generic_xywh`
 fn lowp_start_generic(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, dst : SubPixmap, scratch : LowPScratch) -> Unit {
   lowp_start_generic_xywh(stages, rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, ctx, dst, scratch)
 }
@@ -128,6 +129,7 @@ fn lowp_start_generic_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, 
 }
 
 ///|
+// test shim: delegates to `lowp_try_gradient_xywh`
 fn lowp_try_gradient(stages : Array[Stage], rect : ScreenIntRect, ctx : Context, dst : SubPixmap) -> Bool {
   lowp_try_gradient_xywh(stages, rect.x, rect.y, rect.width, rect.height, ctx, dst)
 }
@@ -425,6 +427,7 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
 }
 
 ///|
+// test shim: delegates to `lowp_start_xywh`
 fn lowp_start(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, dst : SubPixmap, scratch : PipelineScratch) -> Unit {
   lowp_start_xywh(stages, rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, ctx, dst, scratch)
 }
