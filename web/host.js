@@ -7325,6 +7325,9 @@ void main() {
     tell(OUTSIDE_VIEW, id, state);
   };
   H.viewOpen = (kind, arg) => {
+    // (a browser's view of the open web, kind 5: none here. An <iframe> of another site is refused by most of them
+    // (X-Frame-Options, CSP frame-ancestors) and tells the app nothing of where it is, its title or its history (another
+    // origin's): no view, so the app knows it cannot show one (NativeView::here false) rather than showing a blank frame)
     if (kind !== 1 && kind !== 2 && !(kind === 3 && H.siteFrame)) return 0;
     const id = ++nextView;
     // (in the window in place: its own document's, under its canvas)

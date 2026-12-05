@@ -108,8 +108,10 @@ static struct {
   WK_FNS(WK_FIELD)
 } wk;
 static void (*wk_set_is_muted)(void *, gboolean);
+static const char *(*wk_request_method)(void *);  // webkit_uri_request_get_http_method (2.12): where it is there
 static int wk_state;  // 0 not looked for, 1 here, -1 not
 static void *session;  // the views' network session (ephemeral)
+static void *browser_session;  // the browsers' (kind 5): ephemeral too, none of the pages' and sites'
 
 static void on_scheme(void *request, gpointer data);
 
@@ -148,6 +150,7 @@ static int wk_here(void) {
   }
   WK_FNS(WK_LOAD)
   *(void **)&wk_set_is_muted = dlsym(h, "webkit_web_view_set_is_muted");
+  *(void **)&wk_request_method = dlsym(h, "webkit_uri_request_get_http_method");
   void *ctx = wk.webkit_web_context_get_default();
   wk.webkit_web_context_register_uri_scheme(ctx, SITE, on_scheme, NULL, NULL);
   void *sec = wk.webkit_web_context_get_security_manager(ctx);
@@ -353,7 +356,8 @@ typedef struct View {
   int stood_state, stood_told;
   char *html;  // a page's
   int html_len;
-  char *start;  // a site's first path
+  char *start;  // a site's first path; a browser's first address
+  char *error;  // a browser's (kind 5): why its last page did not load (NULL none)
   GtkWidget *web;  // WebKitWebView
   Box *box;
   // a site's: what it said (JSON, oldest first), its requests waiting on the app
@@ -484,7 +488,7 @@ static double band(double p0, double p1, double v0, double v1, double was) {
 // part is moved only as what is seen leaves it, and shows the page there once the page has scrolled (a frame after).
 static void scroll_band(View *v) {
   if (!v->web || !v->there || (v->band_x == 0 && v->band_y == 0)) return;
-  double s = mb_app_scale() > 0 ? mb_app_scale() : 1, z = v->kind == 3 && v->zoom > 0 ? v->zoom : 1;
+  double s = mb_app_scale() > 0 ? mb_app_scale() : 1, z = (v->kind == 3 || v->kind == 5) && v->zoom > 0 ? v->zoom : 1;
   char js[96];
   g_snprintf(js, sizeof js, "window.scrollTo(%.1f,%.1f)", v->band_x / s / z, v->band_y / s / z);
   wk.webkit_web_view_evaluate_javascript(v->web, js, -1, NULL, NULL, NULL, NULL, NULL);
@@ -727,6 +731,77 @@ static void leave(View *v, const char *u) {
   say(v, e);
 }
 
+// Whether the authority `a` (`n` bytes: what is between an address's // and its path, query or fragment) is a host and
+// maybe a port: a host not empty (a name, an IPv4 address or an IPv6 one in brackets), a port all digits; a user or
+// password before an @ in it taken only where `user_ok`.
+static int authority_ok(const char *a, size_t n, int user_ok) {
+  const char *at = memchr(a, '@', n);
+  if (at) {
+    if (!user_ok) return 0;
+    const char *last = at;
+    for (const char *p = at; p && p < a + n; p = memchr(p + 1, '@', (size_t)(a + n - p - 1))) last = p;
+    n -= (size_t)(last + 1 - a);
+    a = last + 1;
+  }
+  if (!n) return 0;
+  size_t host_end = n;
+  if (a[0] == '[') {
+    const char *close = memchr(a, ']', n);
+    if (!close || close < a + 2) return 0;
+    host_end = (size_t)(close + 1 - a);
+    if (host_end < n && a[host_end] != ':') return 0;
+  } else {
+    // (its port after its host's first colon: a name or an IPv4 address has none in it)
+    for (size_t i = 0; i < n && host_end == n; i++)
+      if (a[i] == ':') host_end = i;
+    if (host_end == 0) return 0;
+    for (size_t i = 0; i < host_end; i++)
+      if (a[i] == '[' || a[i] == ']') return 0;
+  }
+  for (size_t i = host_end + 1; i < n; i++)
+    if (!g_ascii_isdigit(a[i])) return 0;
+  return 1;
+}
+
+// What a browser's (kind 5) page does going to `u`: 'g' go (an http(s) address with a host, about:blank, a frame's
+// about:srcdoc), 'f' the device's files (stopped everywhere), 's' stopped (javascript:, data:, blob:, other about:,
+// anything malformed), 'l' another scheme, told to the app as a link left by, not followed. `user_ok`: whether an
+// address with a user or password in it may go (the page's own links: yes; the app's: no).
+static char browser_rule_of(const char *u, int user_ok) {
+  if (!u || !*u) return 's';
+  const char *colon = strchr(u, ':');
+  if (!colon || colon == u) return 's';
+  size_t n = (size_t)(colon - u);
+  for (size_t i = 0; i < n; i++)
+    if (!g_ascii_isalnum(u[i]) && u[i] != '+' && u[i] != '-' && u[i] != '.') return 's';
+  if ((n == 4 && !g_ascii_strncasecmp(u, "http", 4)) || (n == 5 && !g_ascii_strncasecmp(u, "https", 5))) {
+    if (strncmp(colon, "://", 3) || strpbrk(u, " \\\t\r\n")) return 's';
+    const char *h = colon + 3;
+    size_t an = strcspn(h, "/?#");
+    return authority_ok(h, an, user_ok) ? 'g' : 's';
+  }
+  if (n == 5 && !g_ascii_strncasecmp(u, "about", 5))
+    return !g_ascii_strcasecmp(u, "about:blank") || !g_ascii_strcasecmp(u, "about:srcdoc") ? 'g' : 's';
+  if (n == 4 && !g_ascii_strncasecmp(u, "file", 4)) return 'f';
+  if ((n == 10 && !g_ascii_strncasecmp(u, "javascript", 10)) || (n == 4 && !g_ascii_strncasecmp(u, "data", 4)) ||
+      (n == 4 && !g_ascii_strncasecmp(u, "blob", 4)))
+    return 's';
+  return 'l';
+}
+
+static char browser_rule(const char *u) { return browser_rule_of(u, 1); }
+
+// whether `u` is one a browser may be sent to by the app (view_open, view_site_load): http(s) only, no user in it
+static int browser_addr_ok(const char *u) {
+  return u && browser_rule_of(u, 0) == 'g' && g_ascii_strncasecmp(u, "about:", 6);
+}
+
+static void set_error(View *v, const char *why) {
+  g_free(v->error);
+  v->error = why && *why ? g_strdup(why) : NULL;
+  mb_host_request_frame();
+}
+
 // whether a site's page may be at `u`: its own scheme's, or about:
 static int site_own(const char *u) {
   char *path = path_of(u);
@@ -742,6 +817,42 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
   void *action = wk.webkit_navigation_policy_decision_get_navigation_action(decision);
   const char *u = wk.webkit_uri_request_get_uri(wk.webkit_navigation_action_get_request(action));
   if (!u) u = "";
+  if (v->kind == 5) {
+    // a browser: http(s) followed; a new window (target=_blank, window.open) none, its address in this view instead;
+    // the device's files never; another scheme the person set off told to the app (leave), not followed; the rest
+    // (a frame's data:, blob:, about:srcdoc) its page's own (WebKitGTK does not say whose: the page's own goes to only
+    // an http(s) address all the same, stopped as it starts otherwise: on_load)
+    // (decided before anything of it loads: what is not an http(s) address, about:blank or a frame's about:srcdoc is
+    // never let go on, the page's or a frame's alike: WebKitGTK does not say which, so none of them is)
+    char rule = browser_rule(u);
+    int nav = wk.webkit_navigation_action_get_navigation_type(action);
+    int person = nav == WK_NAV_LINK || nav == WK_NAV_FORM || nav == WK_NAV_FORM_AGAIN;
+    if (type == WK_POLICY_NEW_WINDOW) {
+      const char *method =
+          wk_request_method ? wk_request_method(wk.webkit_navigation_action_get_request(action)) : NULL;
+      if (rule == 'g' && (!method || g_ascii_strcasecmp(method, "GET"))) {
+        // (a form sent to a new window, or one whose method this WebKitGTK does not say: its data not handed over
+        // here, so not sent again as a GET; said)
+        set_error(v, "a form sent to a new window was not followed (its data would have been lost)");
+        vlog("view %d: browser new window %s not followed", v->vid, method);
+      } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6)) {
+        set_error(v, NULL);
+        wk.webkit_web_view_load_uri(v->web, u);
+      } else if (rule == 'l') {
+        leave(v, u);
+      }
+      wk.webkit_policy_decision_ignore(decision);
+      return TRUE;
+    }
+    if (rule == 'g') {
+      wk.webkit_policy_decision_use(decision);
+      return TRUE;
+    }
+    if (rule == 'l' && person) leave(v, u);
+    else vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
+    wk.webkit_policy_decision_ignore(decision);
+    return TRUE;
+  }
   if (v->kind == 2) {
     // only the page given (about:blank, and its frames' about:srcdoc): no link followed, nothing else loaded
     int ok = type == WK_POLICY_NAVIGATION && !g_ascii_strncasecmp(u, "about:", 6);
@@ -823,6 +934,13 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
       wk.webkit_web_view_stop_loading(v->web);
       return;
     }
+    // (a browser's page itself going anywhere but an http(s) address: stopped, the page it was stays)
+    if (v->kind == 5 && u && browser_rule(u) != 'g') {
+      if (browser_rule(u) == 'l') leave(v, u);
+      vlog("view %d: browser page going to a refused address: stopped", v->vid);
+      wk.webkit_web_view_stop_loading(v->web);
+      return;
+    }
     v->loading = 1;
     v->there = 0;
     v->load_broke = 0;
@@ -832,13 +950,15 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
   v->loading = 0;
   // (one that failed said so: load-failed, before this)
   if (v->load_broke) return;
+  // (a browser's page that loaded: whatever failed before is past)
+  if (v->kind == 5) set_error(v, NULL);
   v->there = 1;
   if (v->muted && v->web) {
     eval_page_audio(v, "suspend");
   }
   run_scripts(v);
   scroll_band(v);
-  if (v->kind == 3) tell(v, 1);
+  if (v->kind == 3 || v->kind == 5) tell(v, 1);
   if (v->loaded) return;
   v->loaded = 1;
   vlog("view %d: %s loaded", v->vid, v->kind == 3 ? "site page" : "page");
@@ -854,9 +974,28 @@ static gboolean on_load_failed(GtkWidget *web, int event, const char *uri, GErro
   if ((e->domain == wk.webkit_network_error_quark() && e->code == WK_NETWORK_ERROR_CANCELLED) ||
       (e->domain == wk.webkit_policy_error_quark() && e->code == WK_POLICY_ERROR_INTERRUPTED))
     return FALSE;
+  // a browser's: said (offline, a certificate refused, a host not found), kept until it next goes somewhere, the view
+  // kept for the next; no error page of WebKit's (its load would start as a page of its own and its error be lost):
+  // the app shows why. Its address not logged (the open web's: a query may carry a token).
+  if (v->kind == 5) {
+    vlog("view %d: browser page could not be loaded: %s", v->vid, e->message);
+    v->loading = 0;
+    set_error(v, e->message && *e->message ? e->message : "the page could not be loaded");
+    tell(v, 1);
+    return TRUE;
+  }
   vlog("view %d: %s could not be loaded: %s", v->vid, uri ? uri : "its page", e->message);
   fail(v, "the page could not be loaded");
   return FALSE;
+}
+
+// a browser's page's process ended (a crash, its memory taken): said, not a blank page
+static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
+  (void)web;
+  View *v = find(GPOINTER_TO_INT(data));
+  if (!v) return;
+  vlog("view %d: its page's process ended (%d)", v->vid, reason);
+  if (v->kind == 5) set_error(v, "the page's process ended");
 }
 
 static void on_changed(GObject *o, GParamSpec *p, gpointer data) {
@@ -880,23 +1019,28 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
 
 static void make_web(View *v) {
   void *ucm = wk.webkit_user_content_manager_new();
-  void *host_script = wk.webkit_user_script_new(
-      "window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};", WK_TOP_FRAME,
-      WK_AT_DOCUMENT_START, NULL, NULL);
-  wk.webkit_user_content_manager_add_script(ucm, host_script);
-  wk.webkit_user_script_unref(host_script);
-  char *uuid = g_uuid_string_random();
-  g_strlcpy(v->audio_tok, uuid, sizeof v->audio_tok);
-  g_free(uuid);
-  char *audio_js = g_strdup_printf("%s('%s');", MB_WEB_AUDIO_HOOK_JS, v->audio_tok);
-  void *audio_script = wk.webkit_user_script_new(audio_js, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
-  g_free(audio_js);
-  wk.webkit_user_content_manager_add_script(ucm, audio_script);
-  wk.webkit_user_script_unref(audio_script);
-  wk.webkit_user_content_manager_register_script_message_handler(ucm, "mbui", NULL);
+  // (a browser's page: nothing of the app's in it: no script of the host's, no message handler, no audio hook)
+  if (v->kind != 5) {
+    void *host_script = wk.webkit_user_script_new(
+        "window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};", WK_TOP_FRAME,
+        WK_AT_DOCUMENT_START, NULL, NULL);
+    wk.webkit_user_content_manager_add_script(ucm, host_script);
+    wk.webkit_user_script_unref(host_script);
+    char *uuid = g_uuid_string_random();
+    g_strlcpy(v->audio_tok, uuid, sizeof v->audio_tok);
+    g_free(uuid);
+    char *audio_js = g_strdup_printf("%s('%s');", MB_WEB_AUDIO_HOOK_JS, v->audio_tok);
+    void *audio_script = wk.webkit_user_script_new(audio_js, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
+    g_free(audio_js);
+    wk.webkit_user_content_manager_add_script(ucm, audio_script);
+    wk.webkit_user_script_unref(audio_script);
+    wk.webkit_user_content_manager_register_script_message_handler(ucm, "mbui", NULL);
+    g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
+  }
   gpointer id = GINT_TO_POINTER(v->vid);
-  g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), id);
-  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", session, "user-content-manager", ucm, NULL);
+  if (v->kind == 5 && !browser_session) browser_session = wk.webkit_network_session_new_ephemeral();
+  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session : session,
+                        "user-content-manager", ucm, NULL);
   g_object_unref(ucm);
   wk.webkit_settings_set_enable_developer_extras(wk.webkit_web_view_get_settings(v->web), FALSE);
   GdkRGBA white = {1, 1, 1, 1};
@@ -906,6 +1050,10 @@ static void make_web(View *v) {
   g_signal_connect(v->web, "load-failed", G_CALLBACK(on_load_failed), id);
   g_signal_connect(v->web, "notify::title", G_CALLBACK(on_changed), id);
   g_signal_connect(v->web, "notify::uri", G_CALLBACK(on_changed), id);
+  if (v->kind == 5) {
+    g_signal_connect(v->web, "notify::estimated-load-progress", G_CALLBACK(on_changed), id);
+    g_signal_connect(v->web, "web-process-terminated", G_CALLBACK(on_web_gone), id);
+  }
   v->box = g_object_new(box_get_type(), NULL);
   v->box->child = v->web;
   gtk_widget_set_parent(v->web, GTK_WIDGET(v->box));
@@ -922,6 +1070,8 @@ static void make_web(View *v) {
     char *url = g_strconcat(SITE_ROOT, v->start, NULL);
     wk.webkit_web_view_load_uri(v->web, url);
     g_free(url);
+  } else if (v->kind == 5) {
+    wk.webkit_web_view_load_uri(v->web, v->start);
   } else {
     wk.webkit_web_view_load_html(v->web, v->html, NULL);
   }
@@ -933,8 +1083,14 @@ static void make_web(View *v) {
 
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 1) return player_open(arg);
-  if (kind != 2 && kind != 3) return 0;
+  if (kind != 2 && kind != 3 && kind != 5) return 0;
   if (!mb_app_under() || !wk_here()) return 0;
+  char *first = kind == 5 ? utf8(arg) : NULL;
+  if (kind == 5 && !browser_addr_ok(first)) {
+    vlog("view: browser refused its first address");
+    g_free(first);
+    return 0;
+  }
   View *v = g_new0(View, 1);
   v->vid = ++next_vid;
   v->kind = kind;
@@ -948,6 +1104,9 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->html = utf8(arg);
     v->html_len = v->html ? (int)strlen(v->html) : 0;
     vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
+  } else if (kind == 5) {
+    v->start = first;
+    vlog("view %d: open browser", v->vid);
   } else {
     v->start = utf8(arg);
     if (!v->start || !*v->start) g_free(v->start), v->start = g_strdup("/");
@@ -1030,6 +1189,7 @@ void mb_host_view_close(int32_t vid) {
   g_clear_pointer(&v->still, g_bytes_unref);
   g_free(v->html);
   g_free(v->start);
+  g_free(v->error);
   vlog("view %d: closed", vid);
   g_free(v);
 }
@@ -1041,18 +1201,20 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     return;
   }
   View *v = find(vid);
-  if (v && (v->kind == 2 || v->kind == 3) && op == 21) {
+  if (v && (v->kind == 2 || v->kind == 3 || v->kind == 5) && op == 21) {
     grab_page(v);
     return;
   }
-  if (v && (v->kind == 2 || v->kind == 3) && op == 23) {
+  if (v && (v->kind == 2 || v->kind == 3 || v->kind == 5) && op == 23) {
     if (v->still_state == 1) {
       v->grab_gen++;
       v->still_state = 0;
     }
     return;
   }
-  if (!v || v->kind != 3 || !v->web) return;
+  if (!v || (v->kind != 3 && v->kind != 5) || !v->web) return;
+  // (a browser asked to go somewhere: what failed before is past)
+  if (v->kind == 5 && op >= 5 && op <= 7) set_error(v, NULL);
   switch (op) {
     case 5: if (wk.webkit_web_view_can_go_back(v->web)) wk.webkit_web_view_go_back(v->web); break;
     case 6: if (wk.webkit_web_view_can_go_forward(v->web)) wk.webkit_web_view_go_forward(v->web); break;
@@ -1078,6 +1240,8 @@ int32_t mb_host_view_info(int32_t vid, double *out) {
   if (!v) return -1;
   if (v->kind == 2) out[5] = v->html_len;
   out[6] = v->loaded;
+  // (a browser's page that failed is said by its state's error, the view still there for the next)
+  if (v->kind == 5) return v->loaded || v->error ? 1 : 0;
   return v->failed ? -1 : v->loaded ? 1 : 0;
 }
 
@@ -1149,6 +1313,11 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     for (View *o = views; o; o = o->next) g_string_append_printf(line, " %d", o->vid);
     vlog("%s", line->str);
     g_string_free(line, TRUE);
+    return;
+  }
+  // (a browser's page runs nothing of the app's)
+  if (what == 1 && v->kind == 5) {
+    vlog("view %d: browser refused a script", vid);
     return;
   }
   char *t = utf8(text);
@@ -1273,6 +1442,22 @@ void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t error) {
 
 moonbit_string_t mb_host_view_site_state(int32_t vid) {
   View *v = find(vid);
+  if (v && v->kind == 5) {
+    const char *uri = v->web ? wk.webkit_web_view_get_uri(v->web) : NULL;
+    const char *title = v->web ? wk.webkit_web_view_get_title(v->web) : NULL;
+    int back = v->web && wk.webkit_web_view_can_go_back(v->web), fwd = v->web && wk.webkit_web_view_can_go_forward(v->web);
+    GString *e = g_string_new("{\"path\":");
+    jquote(e, uri && *uri ? uri : v->start);
+    g_string_append_printf(e, ",\"back\":%s,\"forward\":%s,\"loading\":%s,\"title\":", back ? "true" : "false",
+                           fwd ? "true" : "false", v->loading ? "true" : "false");
+    jquote(e, title ? title : "");
+    g_string_append(e, ",\"error\":");
+    jquote(e, v->error ? v->error : "");
+    g_string_append_c(e, '}');
+    moonbit_string_t out = mstr(e->str);
+    g_string_free(e, TRUE);
+    return out;
+  }
   if (!v || v->kind != 3) return moonbit_make_string_raw(0);
   char *path = NULL;
   const char *title = NULL;
@@ -1301,6 +1486,14 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
 
 void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   View *v = find(vid);
+  if (v && v->kind == 5 && v->web) {
+    // (an http(s) address only, as the app checked: refused here too)
+    char *u = utf8(path);
+    if (browser_addr_ok(u)) set_error(v, NULL), wk.webkit_web_view_load_uri(v->web, u);
+    else vlog("view %d: browser refused a load", vid);
+    g_free(u);
+    return;
+  }
   if (!v || v->kind != 3 || !v->web) return;
   char *p = utf8(path);
   char *url = g_strconcat(SITE_ROOT, p && *p ? p : "/", NULL);

@@ -53,6 +53,7 @@ pub struct NativeView {
   priv mut told_shown : Bool
   priv mut wid : Int
   priv mut told_wid : Int
+  priv mut wanted_by : Int
   priv mut closed : Bool
   priv mut frames_asked : Bool
   priv mut frame_times : Option[Array[Double]]
@@ -66,6 +67,8 @@ pub struct NativeView {
   priv mut can_forward : Bool
   priv mut loading : Bool
   priv mut title : String
+  priv mut error : String
+  priv mut refused : String
   priv mut scale : Double
   priv mut told_zoom : Double
   priv mut told_page_scale : Double
@@ -201,7 +204,9 @@ pub fn SiteReply::when_gone(self : SiteReply, f : () -> Unit) -> Unit {
 // moved to 00_init_order.pion: read_out
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String) -> NativeView {
+  // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
+  let refused = match refused { Some(v) => v, None => "" }
   let serve = match serve { Some(v) => v, None => Option::None }
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let said = match said { Some(v) => v, None => Option::None }
@@ -209,7 +214,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
   let too_slow = match too_slow { Some(v) => v, None => "" }
 
   let v = NativeView::{
-    id: h_view_open(kind, arg),
+    id: if refused != "" { 0 } else { h_view_open(kind, arg) },
     kind: kind,
     said: said,
     no_answer: no_answer,
@@ -225,11 +230,13 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     serve: serve,
     leave: leave,
     replies: collections::ordered_map_new(),
-    path: if kind == 3 { arg } else { "" },
+    path: if kind == 3 || kind == 5 { arg } else { "" },
     can_back: false,
     can_forward: false,
-    loading: kind == 3,
+    loading: (kind == 3 || kind == 5) && refused == "",
     title: "",
+    error: "",
+    refused: refused,
     scale: 1.0,
     told_zoom: 1.0,
     told_page_scale: 1.0,
@@ -243,6 +250,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     told_shown: false,
     wid: window_now.now,
     told_wid: window_now.now,
+    wanted_by: -1,
     closed: false,
     frames_asked: false,
     frame_times: Option::None,
@@ -251,6 +259,11 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
   }
   if v.id == 0 {
     v.state.set(-1)
+    // (a browser's address allowed here, but no view of the host's: none on this host, or the host refused it)
+    if kind == 5 && v.refused == "" {
+      v.refused = "no browser view on this host"
+    }
+    v.loading = false
   } else {
     open_views.push(v)
     // (how it stands as it opens; from now on, as its host says it changes)
@@ -311,10 +324,119 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 }
 
 ///|
+/// A web browser's view of the open web (kind 5): the page at `url`, which must be an `http:` or `https:` address
+/// (`browser_url_allowed`), shown as the system's own web view shows it, untrusted. Nothing of the app's is in its page:
+/// no page host bridge (`post`), no `said`, and `script` runs nothing in it (a no-op, the host refusing it too). Its
+/// main frame goes only to `http:` / `https:` addresses: one elsewhere (`mailto:`, `tel:`, an app's own scheme) is not
+/// followed but told to `leave`, and `file:`, `javascript:`, `data:` and `blob:` ones are stopped (`about:blank` aside).
+/// A new window its page asks for (`target="_blank"`, `window.open`) opens in this view, as a link followed. Its
+/// cookies, storage and cache are its host's for browsers alone, kept from no run to the next (not a page's, not a
+/// site's, not the system's browser's; Android's WebView, which has one store for an app, keeps a browser's with its
+/// sites'). Where it is, its title, whether it loads and can go back or forward: `page_at`; why its last page did not
+/// load (offline, a certificate, refused): `page_error`. Driven as a site is: `go_back`, `go_forward`, `reload`, `load`
+/// (`load` of an address not allowed changes nothing but `page_error`). Kept whole as it moves between the windows of
+/// a run (the same web view: its page, history and scroll as they were). A host with no such view (the browser's, whose
+/// frames most sites refuse; Windows without WebView2; Linux without WebKitGTK 6.0) opens none: `here` is false. An
+/// address not allowed opens none either: `here` false, `page_error` says why.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit) -> NativeView {
+  let leave = match leave { Some(v) => v, None => fn(_) { } }
+  let refused = if browser_url_allowed(url) { "" } else { browser_refused(url) }
+  NativeView::make(5, url, Option::None, leave=leave, refused=refused)
+}
+
+///|
+/// Whether a browser's view (`NativeView::browser`) may go to `url`: an absolute `http:` or `https:` address (its scheme
+/// in any case) with a host, nothing in it a space, a control character or a backslash. All else is refused, the host
+/// never asked.
+pub fn browser_url_allowed(url : String) -> Bool {
+  let n = utf16::len(url)
+  let lower = utf16::to_lower(url)
+  let from = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { return false }
+  // (its authority: up to its path, its query or its fragment)
+  let mut to = n
+  for i in 0..<n {
+    let c = utf16::code_unit_at(url, i).to_int()
+    if c <= 0x20 || c == 0x7F || c == 0x5C {
+      return false
+    }
+    if i >= from && to == n && (c == 0x2F || c == 0x3F || c == 0x23) {
+      to = i
+    }
+  }
+  browser_authority_ok(url, from, to)
+}
+
+///|
+/// Whether `url`'s authority, its code units `from` to `to`, is a host and maybe a port: no user or password in it (an
+/// `@`), a host not empty (a name, an IPv4 address or an IPv6 one in brackets), a port all digits.
+fn browser_authority_ok(url : String, from : Int, to : Int) -> Bool {
+  let at = fn(i : Int) { utf16::code_unit_at(url, i).to_int() }
+  for i in from..<to {
+    if at(i) == 0x40 {
+      return false
+    }
+  }
+  if from >= to {
+    return false
+  }
+  // (its port: after the host's last colon, an IPv6 host's after its bracket)
+  let mut host_end = to
+  if at(from) == 0x5B {
+    let mut close = -1
+    for i in (from + 1)..<to {
+      if at(i) == 0x5D && close < 0 {
+        close = i
+      }
+    }
+    if close < from + 2 {
+      return false
+    }
+    host_end = close + 1
+    if host_end < to && at(host_end) != 0x3A {
+      return false
+    }
+  } else {
+    // (its port after its host's first colon: a host of a name or an IPv4 address has none in it)
+    for i in from..<to {
+      if at(i) == 0x3A && host_end == to {
+        host_end = i
+      }
+    }
+    if host_end == from {
+      return false
+    }
+    for i in from..<host_end {
+      if at(i) == 0x5B || at(i) == 0x5D {
+        return false
+      }
+    }
+  }
+  if host_end < to {
+    for i in (host_end + 1)..<to {
+      let c = at(i)
+      if c < 0x30 || c > 0x39 {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// Why a browser's view refuses `url` (`page_error`).
+fn browser_refused(url : String) -> String {
+  "blocked: not an http(s) address: " + url
+}
+
+///|
 /// A script run in a page's (or a site's) page: in the page that is there once it has loaded, or once it has said
 /// something to the app since it started (a script sent while a page loads waits for it), in the order sent. On a
 /// run's tape as `VIEWSCRIPT view length hash`, so that a run replayed that sends another parts there.
 pub fn NativeView::script(self : NativeView, js : String) -> Unit {
+  // (a browser's page is the open web's: nothing of the app's runs in it)
+  if self.kind == 5 {
+    return
+  }
   if self.id != 0 && !self.closed {
     if taping() {
       tape_line("VIEWSCRIPT \{self.id} \{utf16::len(js)} \{script_hash(js)}")
@@ -368,6 +490,7 @@ pub fn NativeView::touch(self : NativeView, mode : Touch) -> Unit {
 /// A site's page back a step in its own history.
 pub fn NativeView::go_back(self : NativeView) -> Unit {
   if self.id != 0 && !self.closed {
+    self.navigates()
     h_view_control(self.id, 5, 0.0)
   }
 }
@@ -375,6 +498,7 @@ pub fn NativeView::go_back(self : NativeView) -> Unit {
 ///|
 pub fn NativeView::go_forward(self : NativeView) -> Unit {
   if self.id != 0 && !self.closed {
+    self.navigates()
     h_view_control(self.id, 6, 0.0)
   }
 }
@@ -382,14 +506,32 @@ pub fn NativeView::go_forward(self : NativeView) -> Unit {
 ///|
 pub fn NativeView::reload(self : NativeView) -> Unit {
   if self.id != 0 && !self.closed {
+    self.navigates()
     h_view_control(self.id, 7, 0.0)
   }
 }
 
 ///|
-/// A site's page at `path` of its host.
+/// A browser asked to go somewhere it may (back, forward, again, an allowed address): an address refused before is let
+/// go of (`page_error` the host's from now on).
+fn NativeView::navigates(self : NativeView) -> Unit {
+  if self.kind == 5 && self.refused != "" {
+    self.refused = ""
+    self.page_told.set(self.page_told.untracked() + 1)
+  }
+}
+
+///|
+/// A site's page at `path` of its host; a browser's at `path`, an address (`browser_url_allowed`; one not allowed loads
+/// nothing, `page_error` says why).
 pub fn NativeView::load(self : NativeView, path : String) -> Unit {
+  if self.kind == 5 && self.id != 0 && !self.closed && !browser_url_allowed(path) {
+    self.refused = browser_refused(path)
+    self.page_told.set(self.page_told.untracked() + 1)
+    return
+  }
   if self.id != 0 && !self.closed {
+    self.navigates()
     self.path = path
     self.page_told.set(self.page_told.untracked() + 1)
     h_view_site_load(self.id, path)
@@ -413,6 +555,24 @@ pub fn NativeView::set_scale(self : NativeView, k : Double) -> Unit {
 pub fn NativeView::page_at(self : NativeView) -> (String, Bool, Bool, Bool, String) {
   self.page_told.get() |> ignore
   (self.path, self.can_back, self.can_forward, self.loading, self.title)
+}
+
+///|
+/// Why a browser's last page did not load ("" none): the host's words (offline, a certificate refused, a page that
+/// refused it), or an address it was not let go to (`browser_url_allowed`). Followed as `page_at` is.
+pub fn NativeView::page_error(self : NativeView) -> String {
+  self.page_told.get() |> ignore
+  if self.refused != "" {
+    self.refused
+  } else {
+    self.error
+  }
+}
+
+///|
+/// Whether what its host says is read as each frame begins (its page's: a site's, a page that says things, a browser).
+fn NativeView::hears(self : NativeView) -> Bool {
+  self.kind == 5 || self.serve is Some(_) || self.said is Some(_)
 }
 
 ///|
@@ -783,9 +943,12 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
   if v.closed || v.id == 0 {
     return false
   }
-  // (a view a window beside the first draws is that window's while it is open: another window's frame, the first's
-  // as what showed it there goes, takes it not back, nor hides it there: drawn by none of its paint)
-  if v.wid != window_now.now && v.wid > 0 && windows_beside.contains(v.wid) {
+  // (a view a window beside the first shows is that window's while it shows it there: another window's frame, the
+  // first's as what showed it there goes, takes it not back, nor hides it there: drawn by none of its paint. Once that
+  // window no longer shows it (told hidden there: its node gone, put by) the window drawing it now takes it, the same
+  // view moved, not opened again: a page torn off into a window of its own put back while that window stays open)
+  if v.wid != window_now.now && v.wid > 0 && windows_beside.contains(v.wid) && v.told_shown {
+    v.wanted_by = window_now.now
     return false
   }
   let (x, y, w, h) = match content {
@@ -955,7 +1118,7 @@ fn sites_arrive() -> Unit {
   // (all a frame takes told as one: a page's dozens of heights set once, not laid out a time each)
   signals::start_batch()
   for v in open_views.copy() {
-    if !v.closed && (v.serve is Some(_) || v.said is Some(_)) {
+    if !v.closed && v.hears() {
       v.take_site()
     }
   }
@@ -986,7 +1149,7 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
     if z != v.told_zoom && v.touch != Touch::All {
       h_view_tell(v.id, 2, "\{touch_name(v.touch)} \{(touch_slop() * z).to_string()}")
     }
-    if (v.kind == 2 || v.kind == 3) && v.told_page_scale != v.scale * z {
+    if (v.kind == 2 || v.kind == 3 || v.kind == 5) && v.told_page_scale != v.scale * z {
       v.told_page_scale = v.scale * z
       h_view_control(v.id, 8, v.told_page_scale)
     }
@@ -1019,8 +1182,18 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
         h_log("VIEWTOLD \{v.id}" + px.to_string())
       }
       h_view_place(v.id, v.at[0], v.at[1], v.at[2], v.at[3], v.at[4], v.at[5], v.at[6], v.at[7], v.at[8], v.at[9], v.at[10], v.at[11], shown)
+      // (hidden here while another window's frame wanted it: that window's tree told to draw its natives again and
+      // a frame asked of the host's windows, so that window takes it now, not at its next input)
+      if !shown && v.wanted_by >= 0 {
+        let by = v.wanted_by
+        v.wanted_by = -1
+        if by != window_now.now && (by == 0 || windows_beside.contains(by)) {
+          as_window(by, fn() { tree_natives_rev.v = tree_natives_rev.v + 1 })
+          hostapi::request_frame()
+        }
+      }
     }
-    if v.serve is Some(_) || v.said is Some(_) {
+    if v.hears() {
       v.take_site()
     }
     v.take_reads()
@@ -1306,6 +1479,8 @@ fn NativeView::take_site(self : NativeView) -> Unit {
       }
     }
     match e {
+      // (a browser's page says nothing to the app: none of it heard)
+      .Object(m) if v.kind == 5 && m.contains("said") => continue
       .Object(m) if m.get("said") is Option::Some(String(words)) => {
         heard = true
         match v.said {
@@ -1414,7 +1589,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => {
         let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
-        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed)
+        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed, v.error)
         match m.get("path") {
           Option::Some(String(p)) if p != "" => v.path = p
           _ => ()
@@ -1428,7 +1603,17 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           Option::Some(String(t)) => v.title = t
           _ => ()
         }
-        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed) {
+        // (a browser's: why its last page did not load, as its host says it; an address refused here (`refused`) is
+        // the app's own, kept apart till it asks to go elsewhere)
+        match m.get("error") {
+          Option::Some(String(e)) if v.kind == 5 => v.error = e
+          _ => ()
+        }
+        if v.kind == 5 && v.refused != "" && was.0 != v.path {
+          v.refused = ""
+          v.page_told.set(v.page_told.untracked() + 1)
+        }
+        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed, v.error) {
           g().read_changed("view \{v.id}'s page (where it is, its title, whether it loads)")
           v.page_told.set(v.page_told.untracked() + 1)
         }

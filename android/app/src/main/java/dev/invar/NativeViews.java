@@ -716,18 +716,23 @@ public final class NativeViews {
     }
 
     static int open(int kind, String arg) {
-        if (kind < 1 || kind > 4) return 0;
+        if (kind < 1 || kind > 5) return 0;
+        // a browser's first address: http(s) only, as the app checked (refused here too)
+        if (kind == 5 && !Browser.addressOk(arg)) {
+            Host.log("view: browser refused its first address");
+            return 0;
+        }
         int id = next.incrementAndGet();
         // a stream's picture on a layer of its own under the canvas (kind 4, `arg` the stream's id): StreamLayer's
         if (kind == 4) return StreamLayer.open(id, arg) ? id : 0;
-        NView v = kind == 1 ? new Video(id, arg) : kind == 2 ? new Page(id, arg) : new Site(id, arg);
+        NView v = kind == 1 ? new Video(id, arg) : kind == 2 ? new Page(id, arg) : kind == 5 ? new Browser(id, arg) : new Site(id, arg);
         // (its picture's SurfaceTexture made here, before the view is: attached to the GL context as it is first latched)
         v.picture = new Picture(id);
         v.picture.make();
         views.put(id, v);
-        Host.log("view " + id + ": open " + (kind == 1 ? "video " + arg : kind == 2 ? "page of " + arg.length() + " characters" : "site at " + arg));
+        Host.log("view " + id + ": open " + (kind == 1 ? "video " + arg : kind == 2 ? "page of " + arg.length() + " characters" : kind == 5 ? "browser" : "site at " + arg));
         Host.main.post(() -> {
-            if (kind == 3 && cookiesClearing) {
+            if ((kind == 3 || kind == 5) && cookiesClearing) {
                 afterCookies.add(() -> make(v, kind));
                 return;
             }
@@ -1315,7 +1320,9 @@ public final class NativeViews {
                 if (v.clip != null && v.clip.getParent() != null) v.clip.bringToFront();
             });
         } else if (what == 1) {
-            v.script(text);
+            // (a browser's page runs nothing of the app's)
+            if (v instanceof Browser) Host.log("view " + id + ": browser refused a script");
+            else v.script(text);
         } else if (what == 2) {
             String[] p = text.split(" ");
             float slop;
@@ -1479,11 +1486,32 @@ public final class NativeViews {
 
     static String siteState(int id) {
         NView v = views.get(id);
+        if (v instanceof Browser) return ((Browser) v).state();
         return v instanceof Site ? ((Site) v).state() : null;
     }
 
     static void siteLoad(int id, String path) {
         NView v = views.get(id);
+        if (v instanceof Browser) {
+            Browser b = (Browser) v;
+            // (an http(s) address only, as the app checked: refused here too)
+            if (!Browser.addressOk(path)) {
+                Host.log("view " + id + ": browser refused a load");
+                return;
+            }
+            Host.main.post(() -> {
+                if (b.closed) return;
+                b.error = "";
+                // (its WebView not made yet (made once the window has had the focus): the latest address kept for it)
+                if (b.web == null) {
+                    b.pending = path;
+                    b.url = path;
+                    return;
+                }
+                b.web.loadUrl(path);
+            });
+            return;
+        }
         if (v instanceof Site) Host.main.post(() -> {
             Site s = (Site) v;
             if (!s.closed && s.web != null) s.web.loadUrl("https://" + Site.HOST + path);
@@ -3088,6 +3116,252 @@ public final class NativeViews {
                 q.body.add(END);
             }
             reqs.clear();
+            if (web != null) {
+                clip.removeView(web);
+                web.destroy();
+            }
+            web = null;
+        }
+    }
+
+    // ---- a browser: the open web, untrusted ----
+
+    /**
+     * A browser's view of the open web (kind 5: ui's NativeView::browser): a WebView at an http(s) address, nothing of the
+     * app's in its page (no bridge, no script of the app's, no request answered by it). Its page goes only to http(s)
+     * addresses: the device's files, javascript:, data: and blob: stopped, another scheme (mailto:, tel:, intent:, an
+     * app's) said to the app (`leave`), not followed. A new window it asks for opens in it (multiple windows off: the
+     * WebView loads target=_blank and window.open's address itself, through the same rule). Why its last page did not
+     * load (offline, a certificate, a refused address) is said in its state (`error`), not a blank page. Its cookies and
+     * storage are the app's WebView's (one store for an app: shared with its sites', not the system browser's).
+     */
+    static final class Browser extends NView {
+        final String start;
+        /** (main thread) An address the app asked for before its WebView was made: loaded in place of `start`. */
+        String pending;
+        volatile String url, title = "", error = "";
+        volatile boolean back, forward, loading = true;
+        float scale = 1;
+
+        Browser(int id, String url) {
+            super(id, 5);
+            this.start = url;
+            this.url = url;
+        }
+
+        /** What its page does going to `u`: "go", "file", "stop" or "leave". */
+        static String rule(Uri u) {
+            String sc = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.ROOT);
+            if (("http".equals(sc) || "https".equals(sc)) && u.getHost() != null && !u.getHost().isEmpty()) return "go";
+            if ("about".equals(sc)) return "about:blank".equalsIgnoreCase(u.toString()) ? "go" : "stop";
+            if ("file".equals(sc)) return "file";
+            if (sc.isEmpty() || "javascript".equals(sc) || "data".equals(sc) || "blob".equals(sc) || "content".equals(sc)
+                    || "http".equals(sc) || "https".equals(sc)) return "stop";
+            return "leave";
+        }
+
+        /** Whether the app may send it to `u` (open, load): an http(s) address with a host, no space or backslash in it. */
+        static boolean addressOk(String u) {
+            if (u == null || u.isEmpty()) return false;
+            for (int i = 0; i < u.length(); i++) {
+                char c = u.charAt(i);
+                if (c <= 0x20 || c == 0x7f || c == '\\') return false;
+            }
+            String l = u.toLowerCase(java.util.Locale.ROOT);
+            if (!l.startsWith("http://") && !l.startsWith("https://")) return false;
+            Uri p = Uri.parse(u);
+            // (a host not empty, no user or password in it, a port all digits)
+            String auth = p.getEncodedAuthority();
+            if (auth == null || auth.isEmpty() || auth.indexOf('@') >= 0) return false;
+            String host = p.getHost();
+            if (host == null || host.isEmpty() || host.equals("[]")) return false;
+            // (its port after its host's first colon, a bracketed IPv6 host's after its bracket: a name or an IPv4
+            // address has no colon in it)
+            int close = auth.startsWith("[") ? auth.indexOf(']') : -1;
+            if (auth.startsWith("[") && close < 2) return false;
+            int colon = auth.indexOf(':', close + 1);
+            if (close >= 0 && close + 1 < auth.length() && colon != close + 1) return false;
+            if (colon >= 0) {
+                for (int i = colon + 1; i < auth.length(); i++) if (!Character.isDigit(auth.charAt(i))) return false;
+            }
+            return "go".equals(rule(p));
+        }
+
+        String state() {
+            try {
+                return new org.json.JSONObject().put("path", url).put("back", back).put("forward", forward)
+                        .put("loading", loading).put("title", title).put("error", error).toString();
+            } catch (org.json.JSONException e) {
+                return null;
+            }
+        }
+
+        /** Where the page is now, its history, whether it loads: on the main thread. */
+        void moved(WebView w, Boolean busy) {
+            String u = w.getUrl();
+            if (u != null) url = u;
+            back = w.canGoBack();
+            forward = w.canGoForward();
+            if (busy != null) loading = busy;
+            String t = w.getTitle();
+            title = t == null ? "" : t;
+            Host.requestFrame();
+        }
+
+        void failed(String why) {
+            error = why == null || why.isEmpty() ? "the page could not be loaded" : why;
+            loading = false;
+            Host.log("view " + id + ": browser page failed: " + error);
+            if (state == 0) {
+                state = 1;
+                stood();
+            }
+            tell(1);
+            Host.requestFrame();
+        }
+
+        @SuppressLint("SetJavaScriptEnabled")
+        @Override
+        void make(Context c) {
+            web = new WebView(c);
+            web.setBackgroundColor(Color.WHITE);
+            WebSettings st = web.getSettings();
+            st.setJavaScriptEnabled(true);
+            st.setDomStorageEnabled(true);
+            st.setAllowFileAccess(false);
+            st.setAllowContentAccess(false);
+            st.setSupportMultipleWindows(false);
+            st.setJavaScriptCanOpenWindowsAutomatically(false);
+            st.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            if (android.os.Build.VERSION.SDK_INT >= 26) st.setSafeBrowsingEnabled(true);
+            // (all of its page drawn, as a page's: its picture is moved by the canvas)
+            st.setOffscreenPreRaster(true);
+            web.setWebChromeClient(new android.webkit.WebChromeClient() {
+                @Override
+                public void onReceivedTitle(WebView view, String t) {
+                    moved(view, null);
+                }
+            });
+            web.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    String r = rule(request.getUrl());
+                    // a frame in its page loads what its page has it load, but none of the device's files
+                    if (!request.isForMainFrame()) return "file".equals(r);
+                    if ("go".equals(r)) return false;
+                    if ("leave".equals(r)) {
+                        try {
+                            say(new org.json.JSONObject().put("leave", request.getUrl().toString()).toString());
+                        } catch (org.json.JSONException ignored) {
+                        }
+                    } else {
+                        Host.log("view " + id + ": browser navigation to a " + r + " address stopped");
+                    }
+                    return true;
+                }
+
+                @Override
+                public void doUpdateVisitedHistory(WebView view, String u, boolean isReload) {
+                    moved(view, null);
+                }
+
+                @Override
+                public void onPageStarted(WebView view, String u, android.graphics.Bitmap favicon) {
+                    pageStarted();
+                    error = "";
+                    moved(view, true);
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String u) {
+                    pageLoaded();
+                    if (state == 0) {
+                        state = 1;
+                        framed = 1;
+                        Host.log("view " + id + ": browser page loaded");
+                    }
+                    stood();
+                    pageReady(view);
+                    moved(view, false);
+                }
+
+                @Override
+                public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError e) {
+                    if (request.isForMainFrame()) {
+                        failed(String.valueOf(e.getDescription()));
+                        moved(view, false);
+                    }
+                }
+
+                @Override
+                public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler h, android.net.http.SslError e) {
+                    h.cancel();
+                    failed("the site's certificate was refused");
+                }
+
+                @Override
+                public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                    // (its page's process gone: said, not a blank page; this WebView is done for, the app closes it)
+                    failed("the page's process ended");
+                    if (web == view) {
+                        clip.removeView(view);
+                        web = null;
+                    }
+                    view.destroy();
+                    return true;
+                }
+            });
+            clip.addView(web, new FrameLayout.LayoutParams(0, 0));
+            web.loadUrl(pending != null ? pending : start);
+            pending = null;
+        }
+
+        @Override
+        void moved() {
+            if (web == null) return;
+            FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) web.getLayoutParams();
+            int w = Math.round(at[2] / scale), h = Math.round(at[3] / scale);
+            if (p.leftMargin != 0 || p.topMargin != 0 || p.width != w || p.height != h) {
+                p.leftMargin = 0;
+                p.topMargin = 0;
+                p.width = w;
+                p.height = h;
+                web.setLayoutParams(p);
+            }
+            web.setPivotX(0);
+            web.setPivotY(0);
+            web.setScaleX(scale);
+            web.setScaleY(scale);
+        }
+
+        @Override
+        void control(int op, double value) {
+            if (op == 21) {
+                grabPage();
+                return;
+            }
+            if (op == 23) {
+                cancelGrab();
+                return;
+            }
+            if (web == null) return;
+            switch (op) {
+                case 5: if (web.canGoBack()) web.goBack(); break;
+                case 6: if (web.canGoForward()) web.goForward(); break;
+                case 7: error = ""; web.reload(); break;
+                case 8:
+                    if (value > 0) {
+                        scale = (float) value;
+                        moved();
+                    }
+                    break;
+                default: break;
+            }
+        }
+
+        @Override
+        void destroy() {
+            grab.close();
             if (web != null) {
                 clip.removeView(web);
                 web.destroy();

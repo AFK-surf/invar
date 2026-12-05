@@ -1,0 +1,400 @@
+import "hostapi"
+import "codec"
+import "collections"
+import "utf16"
+import "signals"
+import "view"
+
+// NativeView::browser (kind 5): the open web's pages in the system's web view, untrusted. Its addresses are http(s)
+// only (fail-closed), nothing of the app's reaches its page (no bridge, no script), where it is is told as a site's is,
+// and it is the same web view as it moves between the windows of a run.
+
+///|
+fn count_lines(t : Tester, prefix : String) -> Int {
+  let mut n = 0
+  for l in t.views() {
+    if l.starts_with(prefix) {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+fn last_line(t : Tester, prefix : String) -> String {
+  let mut out = ""
+  for l in t.views() {
+    if l.starts_with(prefix) {
+      out = l
+    }
+  }
+  out
+}
+
+test "browser: only http(s) addresses with a host are allowed (fail-closed)" {
+  for ok in [
+    "https://example.com", "http://example.com/a?b=c#d", "HTTPS://Example.COM/", "https://127.0.0.1:8443/x", "http://[::1]/",
+    "https://[::1]:8080/", "https://example.com:/", "https://example.com?q", "https://example.com#f",
+  ] {
+    debug_assert(browser_url_allowed(ok), "allowed: \{ok}")
+  }
+  for bad in [
+    "", "example.com", "//example.com", "file:///etc/passwd", "FILE:///etc/passwd", "javascript:alert(1)",
+    "JavaScript:alert(1)", "data:text/html,<b>x</b>", "blob:https://example.com/0f1e", "about:blank", "mailto:a@b.c",
+    "intent://scan/#Intent;scheme=zxing;end", "ftp://example.com/", "https://", "https:///path", "https://?q",
+    "https://#f", " https://example.com", "https://example.com /x", "https://exa\tmple.com", "https:\\\\example.com",
+    "https://example.com\\@evil.com", "http:example.com", "https:/example.com", "https://:443/", "https://:443",
+    "https://user:pass@example.com/", "https://@example.com/", "https://example.com@evil.com/", "https://[]/",
+    "https://[::1/", "https://a]b/", "https://ex[ample.com/", "https://example.com:80x/", "https://example.com:-1/",
+    "https://[::1]x/", "https://::443/", "https://a:b:443/", "https://example.com:443:1/",
+  ] {
+    debug_assert(!browser_url_allowed(bad), "refused: \{bad}")
+  }
+}
+
+test "browser: a first address not http(s) opens nothing and says why" {
+  let views : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for u in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "blob:https://e.com/1"] {
+      let v = NativeView::browser(u)
+      views.push(v)
+      let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
+    }
+  })
+  t.frame()
+  for v in views {
+    debug_assert(!v.here(), "refused: no view")
+    debug_assert(v.state() == -1, "refused: failed")
+    debug_assert(v.page_error().starts_with("blocked: not an http(s) address: "), "refused: why, got \{v.page_error()}")
+  }
+  // (the host never asked: no open, no place, no load)
+  debug_assert(count_lines(t, "open ") == 0 && count_lines(t, "refused open") == 0, "host never asked: \{t.views().join(" | ")}")
+  debug_assert(t.holes().length() == 0, "no hole drawn for a view not opened")
+  t.dispose()
+}
+
+test "browser: a host with no browser view opens none and says so" {
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(_root : view::View) { })
+  let h = hostapi::host()
+  let orig = h.view_open
+  h.view_open = fn(kind : Int, arg : String) -> Int { if kind == 5 { 0 } else { orig(kind, arg) } }
+  bv.v = Some(NativeView::browser("https://example.com/"))
+  h.view_open = orig
+  let v = collections::opt_unwrap(bv.v)
+  debug_assert(!v.here() && v.state() == -1, "no view here")
+  debug_assert(v.page_error() == "no browser view on this host", "says why: \{v.page_error()}")
+  debug_assert(!v.page_at().3, "not loading")
+  t.dispose()
+}
+
+test "browser: no script and no bridge reach its page" {
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/")
+    bv.v = Some(v)
+    let _ = native(root, v).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+  })
+  let v = collections::opt_unwrap(bv.v)
+  debug_assert(v.here(), "opened")
+  debug_assert(t.views().contains("open \{v.id()} 5 20"), "opened as kind 5 with its address: \{t.views().join(" | ")}")
+  v.script("window.mbuiHost && mbuiHost.post(document.cookie)")
+  v.script("alert(1)")
+  t.frame()
+  debug_assert(t.view_scripts(v.id()).length() == 0, "no script run in a browser's page")
+  debug_assert(count_lines(t, "script ") == 0, "no script told to its host")
+  debug_assert(count_lines(t, "refused script") == 0, "not even asked of its host (refused before)")
+  // a host that somehow said its page said something: not heard (there is no `said` to hear it), nothing served
+  t.view_says(v.id(), "pretend bridge message")
+  t.site_says("{\"req\":1,\"method\":\"GET\",\"path\":\"/x\",\"headers\":[],\"page\":true}")
+  t.frame()
+  debug_assert(t.fake.site_of.get(v.id()).unwrap_or([]).length() == 0, "the injected events were taken (and dropped)")
+  debug_assert(t.view_scripts(v.id()).length() == 0 && count_lines(t, "script ") == 0, "still nothing run")
+  debug_assert(count_lines(t, "site head") == 0 && count_lines(t, "site end") == 0, "no request answered")
+  // and the fake host refuses a script told to it directly, as a host does
+  hostapi_view_tell_direct(v.id(), "alert(2)")
+  debug_assert(count_lines(t, "refused script \{v.id()}") == 1, "host refuses scripts for kind 5")
+  debug_assert(t.view_scripts(v.id()).length() == 0, "still none run")
+  t.dispose()
+}
+
+///|
+fn hostapi_view_tell_direct(id : Int, js : String) -> Unit {
+  h_view_tell(id, 1, js)
+}
+
+test "browser: url, title, loading, back/forward/reload and errors are told; bad addresses stay out" {
+  let left : Array[String] = []
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let shown_title = signals::signal("")
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://a.example/", leave=fn(u) { left.push(u) })
+    bv.v = Some(v)
+    let _ = native(root, v).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+  })
+  let v = collections::opt_unwrap(bv.v)
+  let id = v.id()
+  t.frame()
+  let (p0, b0, f0, _, _) = v.page_at()
+  debug_assert(p0 == "https://a.example/" && !b0 && !f0, "at its first address: \{at_str(v)}")
+  // title and loading as its host says them, followed by what reads them
+  let watcher = signals::effect(fn() { shown_title.set(v.page_at().4) })
+  t.browser_page(id, title="A", loading=true)
+  t.frame()
+  debug_assert(v.page_at().3 && v.page_at().4 == "A" && shown_title.get() == "A", "title + loading told: \{at_str(v)}")
+  t.browser_page(id, loading=false)
+  t.frame()
+  debug_assert(!v.page_at().3, "loaded")
+  // load: an allowed address goes, a refused one changes nothing but the error (never asked of the host)
+  v.load("https://b.example/x")
+  t.frame()
+  let (p1, b1, f1, _, _) = v.page_at()
+  debug_assert(p1 == "https://b.example/x" && b1 && !f1, "loaded b: \{at_str(v)}")
+  for bad in ["javascript:alert(document.cookie)", "file:///etc/hosts", "data:text/html,x", "blob:https://b.example/1"] {
+    v.load(bad)
+    t.frame()
+    debug_assert(v.page_at().0 == "https://b.example/x", "refused load kept the page: \{bad}")
+    debug_assert(v.page_error().starts_with("blocked: "), "refused load says why: \{bad} -> \{v.page_error()}")
+    debug_assert(!t.views().contains("site load \{id} \{bad}") && count_lines(t, "refused load") == 0, "never asked of the host: \{bad}")
+  }
+  // an address refused here is the app's own error: the host's (none) back once it goes on
+  v.reload()
+  t.frame()
+  debug_assert(v.page_error() == "", "reload after a refused load: no stale error, got \{v.page_error()}")
+  v.load("file:///etc/hosts")
+  t.frame()
+  debug_assert(v.page_error().starts_with("blocked: "), "refused again")
+  // back / forward / reload
+  v.go_back()
+  t.frame()
+  let (p2, b2, f2, _, _) = v.page_at()
+  debug_assert(p2 == "https://a.example/" && !b2 && f2, "back to a: \{at_str(v)}")
+  debug_assert(v.page_error() == "", "an error refused before is let go once the page goes elsewhere")
+  v.go_forward()
+  t.frame()
+  let (p3, b3, f3, _, _) = v.page_at()
+  debug_assert(p3 == "https://b.example/x" && b3 && !f3, "forward to b: \{at_str(v)}")
+  v.reload()
+  t.frame()
+  debug_assert(t.browser_reloads(id) == 2, "reloaded twice (once after the refused load)")
+  debug_assert(t.views().contains("control \{id} 5 0") && t.views().contains("control \{id} 6 0") && t.views().contains("control \{id} 7 0"), "back, forward, reload are view_control 5, 6, 7")
+  // its page's own navigations: http(s) followed (a new window too, in this view), file/javascript/data/blob stopped,
+  // another scheme told to `leave`
+  t.browser_follows(id, "https://c.example/")
+  t.browser_follows(id, "https://d.example/popup", new_window=true)
+  t.frame()
+  debug_assert(v.page_at().0 == "https://d.example/popup", "new window opened in the view: \{at_str(v)}")
+  debug_assert(t.views().contains("browser \{id} go https://d.example/popup new window"), "a new window's address followed in this view")
+  debug_assert(count_lines(t, "open ") == 1, "no second view opened for it")
+  for stopped in ["file:///etc/passwd", "javascript:void(0)", "data:text/html,x", "blob:https://d.example/2"] {
+    t.browser_follows(id, stopped)
+  }
+  t.frame()
+  debug_assert(v.page_at().0 == "https://d.example/popup", "stopped navigations leave the page as it was")
+  debug_assert(left.length() == 0, "nothing stopped is told as a link left by")
+  t.browser_follows(id, "about:blank")
+  t.frame()
+  debug_assert(v.page_at().0 == "about:blank", "about:blank followed as a host follows it")
+  v.go_back()
+  t.frame()
+  t.browser_follows(id, "mailto:someone@example.com")
+  t.browser_follows(id, "tel:+15550100")
+  t.frame()
+  debug_assert(left == ["mailto:someone@example.com", "tel:+15550100"], "other schemes told to leave: \{left.join(",")}")
+  debug_assert(v.page_at().0 == "https://d.example/popup", "not followed")
+  // a load that failed is told, not a blank page
+  t.browser_fails(id, "net::ERR_CERT_AUTHORITY_INVALID")
+  t.frame()
+  debug_assert(v.page_error() == "net::ERR_CERT_AUTHORITY_INVALID", "error told: \{v.page_error()}")
+  v.reload()
+  t.frame()
+  debug_assert(v.page_error() == "", "error cleared as it loads again")
+  watcher()
+  t.dispose()
+}
+
+test "browser: the same web view moves window 0 -> 1 -> 0, never opened again" {
+  let in_main = signals::signal(true)
+  let in_beside = signals::signal(false)
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let v = NativeView::browser("https://example.com/")
+      bv.v = Some(v)
+      root.show(fn() { in_main.get() }, fn(b : view::View) {
+        let _ = native(b, v, kept=true).width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+      })
+    },
+    w=800.0,
+    h=600.0,
+    windows_beside=true,
+  )
+  let v = collections::opt_unwrap(bv.v)
+  let id = v.id()
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.show(fn() { in_beside.get() }, fn(b : view::View) {
+        let _ = native(b, v, kept=true).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(150.0)))
+      })
+    }
+  })
+  t.frame()
+  debug_assert(last_line(t, "place \{id} ").starts_with("place \{id} 0 0 300 200") && !last_line(t, "place \{id} ").contains("hidden"), "shown in window 0: \{last_line(t, "place \{id} ")}")
+  v.load("https://example.com/second")
+  t.frame()
+  // to window 1: torn off (window 0 lets it go, the window beside shows it)
+  let w1 = window_open_here("browser-beside")
+  in_main.set(false)
+  in_beside.set(true)
+  t.frame()
+  t.frame()
+  let at1 = last_line(t, "place \{id} ")
+  debug_assert(at1.ends_with(" window \{w1}") && !at1.contains("hidden"), "shown in window \{w1}: \{at1} / \{t.views().join(" | ")}")
+  debug_assert(v.page_at().0 == "https://example.com/second" && v.page_at().1, "its page and history went with it: \{at_str(v)}")
+  // events still routed to it while it is in window 1
+  t.browser_page(id, title="In window 1")
+  t.frame()
+  debug_assert(v.page_at().4 == "In window 1", "state told while in window 1")
+  // back to window 0 with the window beside still open (re-docked): it hides it, window 0 takes it
+  in_beside.set(false)
+  in_main.set(true)
+  for _ in 0..<4 {
+    t.frame(ms=400.0)
+  }
+  let at0 = last_line(t, "place \{id} ")
+  debug_assert(!at0.contains(" window ") && !at0.contains("hidden"), "shown in window 0 again: \{at0} / \{t.views().join(" | ")}")
+  // torn off again, then the window beside closed: back in window 0 once more
+  in_main.set(false)
+  in_beside.set(true)
+  for _ in 0..<4 {
+    t.frame(ms=400.0)
+  }
+  let at1b = last_line(t, "place \{id} ")
+  debug_assert(at1b.ends_with(" window \{w1}") && !at1b.contains("hidden"), "shown in window \{w1} again: \{at1b}")
+  in_main.set(true)
+  window_close_here(w1)
+  for _ in 0..<4 {
+    t.frame(ms=400.0)
+  }
+  let at0b = last_line(t, "place \{id} ")
+  debug_assert(!at0b.contains(" window ") && !at0b.contains("hidden"), "shown in window 0 after its window closed: \{at0b} / \{t.views().join(" | ")}")
+  // one web view all along: opened once, never closed, never loaded again
+  debug_assert(count_lines(t, "open ") == 1, "opened once: \{t.views().join(" | ")}")
+  debug_assert(count_lines(t, "close \{id}") == 0, "never closed")
+  debug_assert(t.browser_reloads(id) == 0 && count_lines(t, "site load \{id} ") == 1, "never loaded again")
+  debug_assert(v.page_at().0 == "https://example.com/second" && v.page_at().1, "history kept: \{at_str(v)}")
+  t.browser_follows(id, "mailto:x@example.com")
+  t.frame()
+  debug_assert(!v.closed, "still open")
+  t.dispose()
+}
+
+///|
+fn at_str(v : NativeView) -> String {
+  let (p, b, f, l, t) = v.page_at()
+  "\{p} back=\{b} forward=\{f} loading=\{l} title=\{t}"
+}
+
+test "browser: a tape and the views' tracer keep no credentials, query, fragment or title of its pages" {
+  let traced : Array[String] = []
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let left : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/start", leave=fn(u) { left.push(u) })
+    bv.v = Some(v)
+    let _ = native(root, v).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+  })
+  let v = collections::opt_unwrap(bv.v)
+  let id = v.id()
+  t.start_tape()
+  trace_views(fn(m) { traced.push(codec::Json::object(m).stringify()) })
+  t.browser_follows(id, "https://alice:hunter2@example.com/cb?token=fake-secret-token#frag-secret")
+  t.browser_page(id, title="Alice's private inbox")
+  t.frame()
+  t.browser_follows(id, "mailto:alice@example.com?subject=token-in-mail")
+  t.browser_follows(id, "demo://return/private-path-marker?code=fake-oauth-code")
+  t.frame()
+  // the app is told as it was
+  debug_assert(v.page_at().0 == "https://alice:hunter2@example.com/cb?token=fake-secret-token#frag-secret", "the app's own state as it is: \{at_str(v)}")
+  debug_assert(v.page_at().4 == "Alice's private inbox", "title as it is")
+  debug_assert(left == ["mailto:alice@example.com?subject=token-in-mail", "demo://return/private-path-marker?code=fake-oauth-code"], "leave as it is")
+  t.browser_follows(id, "https://example.com/share/private-share-marker")
+  t.frame()
+  debug_assert(v.page_at().0 == "https://example.com/share/private-share-marker", "the app's own address as it is")
+  let taped = t.tape()
+  let all = taped + "\n" + traced.join("\n")
+  debug_assert(traced.length() > 0 && utf16::find(taped, "VIEWSAID") is Some(_), "something was recorded: \{all}")
+  for secret in [
+    "hunter2", "alice:", "fake-secret-token", "token=", "frag-secret", "#", "private inbox", "token-in-mail", "alice@example.com",
+    "/cb", "private-share-marker", "/share", "private-path-marker", "fake-oauth-code", "demo://",
+  ] {
+    debug_assert(utf16::find(all, secret) is None, "recorded no \{secret}: \{all}")
+  }
+  debug_assert(utf16::find(all, "\"https://example.com\"") is Some(_), "its origin kept: \{all}")
+  debug_assert(utf16::find(all, "mailto:-") is Some(_) && utf16::find(all, "demo:-") is Some(_), "a link left by kept as its scheme: \{all}")
+  views_tracer.v = None
+  tape.v = None
+  t.dispose()
+}
+
+test "browser: re-docked into window 0 while the window beside stays open, window 0 is asked to draw" {
+  let in_main = signals::signal(true)
+  let in_beside = signals::signal(false)
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let v = NativeView::browser("https://example.com/")
+      bv.v = Some(v)
+      root.show(fn() { in_main.get() }, fn(b : view::View) {
+        let _ = native(b, v, kept=true).width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+      }, at_once=true)
+    },
+    w=800.0,
+    h=600.0,
+    windows_beside=true,
+  )
+  let v = collections::opt_unwrap(bv.v)
+  let id = v.id()
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.show(fn() { in_beside.get() }, fn(b : view::View) {
+        let _ = native(b, v, kept=true).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(150.0)))
+      }, at_once=true)
+    }
+  })
+  t.frame()
+  let w1 = window_open_here("browser-beside")
+  in_main.set(false)
+  in_beside.set(true)
+  t.frame()
+  t.frame()
+  debug_assert(last_line(t, "place \{id} ").ends_with(" window \{w1}"), "in window 1: \{t.views().join(" | ")}")
+  // window 0 wants it back while window 1 still shows it: refused, it waits
+  in_main.set(true)
+  t.frame()
+  debug_assert(last_line(t, "place \{id} ").ends_with(" window \{w1}"), "still window 1's while it shows it")
+  let rev0 = ref_new(0)
+  as_window(0, fn() { rev0.v = tree_natives_rev.v })
+  let h = hostapi::host()
+  let orig = h.request_frame
+  let asked = ref_new(0)
+  h.request_frame = fn() {
+    asked.v = asked.v + 1
+    orig()
+  }
+  // window 1 alone lets it go (its own frame, window 0 not drawn): window 0's tree told and a frame asked
+  in_beside.set(false)
+  debug_assert(window_frame(w1, 480.0, 720.0, 1.0, t.fake.time + 16.0), "window 1 drawn")
+  h.request_frame = orig
+  debug_assert(last_line(t, "place \{id} ").contains("hidden"), "hidden by window 1: \{last_line(t, "place \{id} ")}")
+  let rev0_after = ref_new(0)
+  as_window(0, fn() { rev0_after.v = tree_natives_rev.v })
+  debug_assert(rev0_after.v > rev0.v, "window 0's natives told to draw again: \{rev0.v} -> \{rev0_after.v}")
+  debug_assert(asked.v >= 1, "a frame asked of the host's windows")
+  t.frame()
+  let at0 = last_line(t, "place \{id} ")
+  debug_assert(!at0.contains(" window ") && !at0.contains("hidden"), "taken by window 0: \{at0}")
+  debug_assert(count_lines(t, "open ") == 1 && count_lines(t, "close \{id}") == 0, "the same view")
+  window_close_here(w1)
+  t.dispose()
+}

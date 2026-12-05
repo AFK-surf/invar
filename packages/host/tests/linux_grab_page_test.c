@@ -221,7 +221,84 @@ static void test_player_cancel_op23(void) {
   g_free(p);
 }
 
+static GQuark fake_network_quark(void) { return g_quark_from_static_string("fake-network"); }
+static GQuark fake_policy_quark(void) { return g_quark_from_static_string("fake-policy"); }
+static const char *fake_get_uri(void *web) {
+  (void)web;
+  return "https://example.com/";
+}
+static void fake_web_noop(void *web) { (void)web; }
+
+// A browser's (kind 5) rule for where its page may go, the app's addresses (http(s) only), and no script of the app's
+// run in its page.
+static void test_browser(void) {
+  assert(browser_rule("https://example.com/x") == 'g');
+  assert(browser_rule("HTTP://example.com") == 'g');
+  assert(browser_rule("about:blank") == 'g');
+  assert(browser_rule("about:config") == 's');
+  assert(browser_rule("file:///etc/passwd") == 'f');
+  assert(browser_rule("FILE:///etc/passwd") == 'f');
+  assert(browser_rule("javascript:alert(1)") == 's');
+  assert(browser_rule("data:text/html,x") == 's');
+  assert(browser_rule("blob:https://example.com/1") == 's');
+  assert(browser_rule("https:///nohost") == 's');
+  assert(browser_rule("https:example.com") == 's');
+  assert(browser_rule("https://exa mple.com") == 's');
+  assert(browser_rule("https://example.com\\@evil.com") == 's');
+  assert(browser_rule("mailto:a@example.com") == 'l');
+  assert(browser_rule("intent://scan/#Intent;end") == 'l');
+  assert(browser_rule("") == 's' && browser_rule(NULL) == 's' && browser_rule(":x") == 's');
+  assert(browser_addr_ok("https://example.com/"));
+  assert(!browser_addr_ok("about:blank") && !browser_addr_ok("file:///x") && !browser_addr_ok("javascript:1"));
+  // a host, not empty; an IPv6 one in brackets; a port all digits; no user in the app's own addresses
+  assert(browser_rule("https://:443/") == 's' && browser_rule("https://:443") == 's' && browser_rule("https://[]/") == 's');
+  assert(browser_rule("https://[::1/") == 's' && browser_rule("https://a]b/") == 's' && browser_rule("https://a.com:8x/") == 's');
+  assert(browser_rule("https://[::1]:8080/") == 'g' && browser_rule("https://example.com:/") == 'g');
+  assert(browser_rule("https://::443/") == 's' && browser_rule("https://a:b:443/") == 's');
+  assert(!browser_addr_ok("https://::443/") && browser_addr_ok("https://example.com:/"));
+  assert(browser_rule("about:srcdoc") == 'g');
+  assert(browser_rule("https://u:p@example.com/") == 'g' && !browser_addr_ok("https://u:p@example.com/"));
+  assert(!browser_addr_ok("https://@example.com/") && !browser_addr_ok("https://:443/"));
+  assert(browser_addr_ok("https://[::1]:8080/") && browser_addr_ok("http://127.0.0.1:8443/x?y#z"));
+
+  GObject *fake_obj = g_object_new(G_TYPE_OBJECT, NULL);
+  View *v = make_fake_view(8500, 5, (GtkWidget *)fake_obj);
+  // a script for its page refused (never queued, never run)
+  mb_host_view_tell(8500, 1, NULL);
+  assert(v->scripts->len == 0);
+  // a load that failed is said by its error, the view ready for the next
+  double out[10];
+  assert(mb_host_view_info(8500, out) == 0);
+  set_error(v, "the site could not be reached");
+  assert(mb_host_view_info(8500, out) == 1 && v->error && !strcmp(v->error, "the site could not be reached"));
+  set_error(v, NULL);
+  assert(v->error == NULL);
+  // a load that failed: no error page of WebKit's (TRUE), its error kept as another load starts, gone once a page loads
+  wk.webkit_network_error_quark = fake_network_quark;
+  wk.webkit_policy_error_quark = fake_policy_quark;
+  wk.webkit_web_view_get_uri = fake_get_uri;
+  GError *refused = g_error_new_literal(g_quark_from_static_string("test-net"), 7, "Connection refused");
+  assert(on_load_failed(NULL, 0, "https://example.com/?token=x", refused, GINT_TO_POINTER(8500)) == TRUE);
+  assert(v->error && !strcmp(v->error, "Connection refused") && !v->loading);
+  on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8500));
+  assert(v->error && !strcmp(v->error, "Connection refused"));
+  on_load(NULL, WK_LOAD_FINISHED, GINT_TO_POINTER(8500));
+  assert(v->error == NULL);
+  g_error_free(refused);
+  // the app asking it to go again: what failed is past
+  set_error(v, "x");
+  wk.webkit_web_view_reload = fake_web_noop;
+  mb_host_view_control(8500, 7, 0);
+  assert(v->error == NULL);
+  views = v->next;
+  g_ptr_array_unref(v->scripts);
+  g_array_unref(v->covers);
+  g_free(v);
+  g_object_unref(fake_obj);
+}
+
 int main(void) {
+  test_browser();
   test_page_and_site_grabs();
   test_player_cancel_op23();
   printf("linux_grab_page_test: ok\n");

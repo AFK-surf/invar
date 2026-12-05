@@ -35,6 +35,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <wctype.h>
 #include <algorithm>
 #include <deque>
 #include <map>
@@ -225,7 +227,8 @@ struct View {
   bool is_visible = true, suspended = false, suspending = false, muted = false;
   bool loaded = false, failed = false, closed = false, told = false, loading = true;
   std::string html;    // a page's
-  std::wstring start;  // a site's first path
+  std::wstring start;  // a site's first path; a browser's first address
+  std::wstring error;  // a browser's (kind 5): why its last page did not load (empty: none)
   int html_len = 0;
   ComPtr<ICoreWebView2CompositionController> comp;
   ComPtr<ICoreWebView2Controller> ctl;
@@ -373,6 +376,89 @@ static void stood(View *v) {
   mb_host_request_frame();
 }
 
+// Whether it is a web view: a page's, a site's or a browser's (kinds 2, 3, 5).
+static bool is_web(const View *v) { return v && (v->kind == 2 || v->kind == 3 || v->kind == 5); }
+
+// What a browser's (kind 5) page does going to `u`: 'g' go (an http(s) address with a host, about:blank), 'f' the
+// device's files, 's' stopped (javascript:, data:, blob:, other about:), 'l' another scheme, told to the app as a link
+// left by, not followed.
+static char browser_rule(const std::wstring &u) {
+  size_t colon = u.find(L':');
+  if (colon == std::wstring::npos || colon == 0) return 's';
+  for (size_t i = 0; i < colon; i++) {
+    wchar_t c = u[i];
+    if (!iswalnum(c) && c != L'+' && c != L'-' && c != L'.') return 's';
+  }
+  std::wstring sc = u.substr(0, colon);
+  for (auto &c : sc) c = (wchar_t)towlower(c);
+  if (sc == L"http" || sc == L"https") {
+    if (u.compare(colon, 3, L"://") != 0) return 's';
+    size_t h = colon + 3;
+    if (u.find_first_of(L" \\\t\r\n") != std::wstring::npos) return 's';
+    // its authority: a host not empty (an IPv6 one in brackets), a port all digits; a user before an @ let be here
+    size_t end = u.find_first_of(L"/?#", h);
+    std::wstring a = u.substr(h, end == std::wstring::npos ? std::wstring::npos : end - h);
+    size_t at = a.rfind(L'@');
+    if (at != std::wstring::npos) a = a.substr(at + 1);
+    if (a.empty()) return 's';
+    size_t host_end = a.size();
+    if (a[0] == L'[') {
+      size_t close = a.find(L']');
+      if (close == std::wstring::npos || close < 2) return 's';
+      host_end = close + 1;
+      if (host_end < a.size() && a[host_end] != L':') return 's';
+    } else {
+      // (its port after its host's first colon: a name or an IPv4 address has none in it)
+      size_t c = a.find(L':');
+      if (c != std::wstring::npos) host_end = c;
+      if (host_end == 0 || a.find_first_of(L"[]") < host_end) return 's';
+    }
+    for (size_t i = host_end + 1; i < a.size(); i++)
+      if (!iswdigit(a[i])) return 's';
+    return 'g';
+  }
+  if (sc == L"about") return _wcsicmp(u.c_str(), L"about:blank") == 0 ? 'g' : 's';
+  if (sc == L"file") return 'f';
+  if (sc == L"javascript" || sc == L"data" || sc == L"blob") return 's';
+  return 'l';
+}
+
+// whether the app may send a browser to `u` (view_open, view_site_load): http(s) only, no user in it
+static bool browser_addr_ok(const std::wstring &u) {
+  if (browser_rule(u) != 'g' || _wcsnicmp(u.c_str(), L"about:", 6) == 0) return false;
+  size_t h = u.find(L"://") + 3, end = u.find_first_of(L"/?#", h);
+  std::wstring auth = u.substr(h, end == std::wstring::npos ? std::wstring::npos : end - h);
+  return auth.find(L'@') == std::wstring::npos;
+}
+
+// A tag of this program's own (FNV-1a of its path, hex): its WebView2 data folder and its browsers' profile kept apart
+// from another app's of the same user.
+// Empty where the program's path cannot be had: a browser then opens none (make_web), never one in a profile shared
+// with another app's.
+static std::wstring app_tag(void) {
+  static std::wstring tag;
+  if (!tag.empty()) return tag;
+  // (its whole path, however long: the buffer doubled while the path fills it)
+  std::wstring path(MAX_PATH, L'\0');
+  DWORD n = 0;
+  for (;;) {
+    n = GetModuleFileNameW(NULL, &path[0], (DWORD)path.size());
+    if (n == 0) return std::wstring();
+    if (n < path.size()) break;
+    if (path.size() >= 32768) return std::wstring();
+    path.resize(path.size() * 2);
+  }
+  uint32_t h = 2166136261u;
+  for (DWORD i = 0; i < n; i++) {
+    h ^= (uint32_t)towlower(path[i]);
+    h *= 16777619u;
+  }
+  wchar_t buf[16];
+  swprintf(buf, 16, L"%08x", h);
+  tag = buf;
+  return tag;
+}
+
 static void tell(View *v, int state) {
   if (v->told && state > 0) return;
   v->told = state > 0;
@@ -381,6 +467,12 @@ static void tell(View *v, int state) {
 }
 
 static void fail(View *v, const char *why, HRESULT hr) {
+  // (a browser's: why, said in its state, its load over: not a page left loading)
+  if (v->kind == 5 && !v->closed) {
+    if (v->error.empty()) v->error.assign(why, why + strlen(why));
+    v->loading = false;
+    mb_host_request_frame();
+  }
   if ((v->kind != 1 && v->loaded) || v->closed || v->failed) return;
   v->failed = true;
   vlog("view %d: failed: %s (0x%08lx)", v->vid, why, (unsigned long)hr);
@@ -785,7 +877,20 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
   CoTaskMemFree(uri);
   bool about = _wcsnicmp(u.c_str(), L"about:", 6) == 0;
   bool ok;
-  if (v->kind == 3) {
+  if (v->kind == 5) {
+    // a browser's page (NavigationStarting is its main frame's): http(s) followed; the device's files, javascript:,
+    // data:, blob: stopped; another scheme said to the app as a link left by, not followed
+    char rule = browser_rule(u);
+    ok = rule == 'g';
+    if (rule == 'l') {
+      std::wstring e = L"{\"leave\":";
+      jstr(e, u.c_str());
+      e += L'}';
+      v->said.push_back(e);
+    }
+    if (!ok) vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
+    else v->error.clear();
+  } else if (v->kind == 3) {
     ok = about || !path_of(u.c_str(), kSite).empty();
     bool quiet = _wcsnicmp(u.c_str(), L"data:", 5) == 0 || _wcsnicmp(u.c_str(), L"blob:", 5) == 0 ||
                  _wcsnicmp(u.c_str(), L"javascript:", 11) == 0;
@@ -828,6 +933,34 @@ static void tell_drawn(View *v) {
                         NULL);
 }
 
+// A WebView2 navigation's failure in words (a browser's page_error).
+static std::wstring web_error_words(COREWEBVIEW2_WEB_ERROR_STATUS st) {
+  switch (st) {
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT:
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED:
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS:
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED:
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID:
+      return L"the site's certificate was refused";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE:
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT:
+    case COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED:
+      return L"the site could not be reached";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED:
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED:
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET:
+      return L"the connection was lost (offline?)";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT:
+      return L"the site took too long to answer";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE:
+      return L"the site's answer was not understood";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED:
+      return L"the site's redirect failed";
+    default:
+      return L"the page could not be loaded (" + std::to_wstring((int)st) + L")";
+  }
+}
+
 static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   BOOL ok = FALSE;
   a->get_IsSuccess(&ok);
@@ -846,9 +979,10 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
       eval_page_audio(v, L"suspend");
     }
     run_scripts(v);
-    if (v->kind == 3) {
+    if (v->kind == 3 || v->kind == 5) {
       tell(v, 1);
     }
+    if (v->kind == 5) v->error.clear();
     if (v->loaded) {
       apply_visibility(v);
       return;
@@ -863,6 +997,14 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   }
   // one it went from (a link cancelled, a new one begun) is not a failure
   if (st == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) return;
+  // a browser's: said (offline, a certificate refused, a host not found), the view kept for the next
+  if (v->kind == 5) {
+    v->error = web_error_words(st);
+    vlog("view %d: browser page failed: %s", v->vid, utf8(v->error.c_str()).c_str());
+    tell(v, 1);
+    apply_visibility(v);
+    return;
+  }
   fail(v, "the page could not be loaded", (HRESULT)st);
 }
 
@@ -897,8 +1039,8 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     s->put_IsStatusBarEnabled(FALSE);
     s->put_IsZoomControlEnabled(FALSE);
     s->put_AreHostObjectsAllowed(FALSE);
-    // the page's way to the app (mbuiHost.post), its own messages, nothing else of the app's
-    s->put_IsWebMessageEnabled(TRUE);
+    // the page's way to the app (mbuiHost.post), its own messages, nothing else of the app's; a browser's page none
+    s->put_IsWebMessageEnabled(v->kind == 5 ? FALSE : TRUE);
   }
   int vid = v->vid;
   EventRegistrationToken tok;
@@ -910,7 +1052,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             View *view = find(vid);
             COREWEBVIEW2_KEY_EVENT_KIND kind;
             UINT key = 0;
-            if (!view || view->closed || (view->kind != 2 && view->kind != 3) ||
+            if (!view || view->closed || !is_web(view) ||
                 FAILED(a->get_KeyEventKind(&kind)) || FAILED(a->get_VirtualKey(&key)) ||
                 (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN))
               return S_OK;
@@ -925,20 +1067,23 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  v->audio_tok = new_audio_token();
-  static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
-  std::wstring init_js = L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
-  init_js.append(kAudioHook, kAudioHook + sizeof(kAudioHook) - 1);
-  init_js += L"('";
-  init_js += v->audio_tok;
-  init_js += L"');";
-  v->web->AddScriptToExecuteOnDocumentCreated(init_js.c_str(), NULL);
+  // (a browser's page: nothing of the app's in it: no script of the host's, no bridge, no audio hook)
+  if (v->kind != 5) {
+    v->audio_tok = new_audio_token();
+    static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
+    std::wstring init_js = L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
+    init_js.append(kAudioHook, kAudioHook + sizeof(kAudioHook) - 1);
+    init_js += L"('";
+    init_js += v->audio_tok;
+    init_js += L"');";
+    v->web->AddScriptToExecuteOnDocumentCreated(init_js.c_str(), NULL);
+  }
   v->web->add_WebMessageReceived(
       Callback<ICoreWebView2WebMessageReceivedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
             View *v = find(vid);
             LPWSTR text = NULL;
-            bool got = v && !v->closed && SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
+            bool got = v && !v->closed && v->kind != 5 && SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
             if (got && v->kind == 2 && wcscmp(text, kDrawn) == 0) {
               vlog("view %d: page drawn", v->vid);
               tell(v, 1);
@@ -960,13 +1105,16 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  std::wstring filter = std::wstring(v->kind == 3 ? kSite : kPage) + L"/*";
-  v->web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+  // (a browser's requests are the web's: none of them the app's to answer)
+  if (v->kind != 5) {
+    std::wstring filter = std::wstring(v->kind == 3 ? kSite : kPage) + L"/*";
+    v->web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+  }
   v->web->add_WebResourceRequested(
       Callback<ICoreWebView2WebResourceRequestedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
             View *v = find(vid);
-            if (v) on_request(v, a);
+            if (v && v->kind != 5) on_request(v, a);
             return S_OK;
           }).Get(),
       &tok);
@@ -986,7 +1134,13 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  // a new window asked for (target=_blank, window.open): none opens; a site's is said as a link left by
+  // a new window asked for (target=_blank, window.open): none opens; a site's is said as a link left by; a browser's
+  // goes there in this view, as a link followed (its address through the same rule: on_nav_start). WebView2 (SDK
+  // 1.0.4258.31, WebView2.h) says nothing of such a request but its address: ICoreWebView2NewWindowRequestedEventArgs
+  // has get_Uri, put_/get_NewWindow, put_/get_Handled, get_IsUserInitiated, GetDeferral and get_WindowFeatures, its
+  // ...Args2 get_Name, its ...Args3 get_OriginalSourceFrameInfo: no method, no body. A form sent to a new window is
+  // therefore loaded here by its address (a GET); refusing every new window instead would break each plain
+  // target=_blank link.
   v->web->add_NewWindowRequested(
       Callback<ICoreWebView2NewWindowRequestedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *a) -> HRESULT {
@@ -994,7 +1148,19 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             View *v = find(vid);
             LPWSTR uri = NULL;
             a->get_Uri(&uri);
-            if (v && v->kind == 3 && uri) {
+            if (v && v->kind == 5 && uri && v->web) {
+              char rule = browser_rule(uri);
+              if (rule == 'g') {
+                resume_view(v);
+                v->web->Navigate(uri);
+              } else if (rule == 'l') {
+                std::wstring e = L"{\"leave\":";
+                jstr(e, uri);
+                e += L'}';
+                v->said.push_back(e);
+                mb_host_request_frame();
+              }
+            } else if (v && v->kind == 3 && uri) {
               std::wstring e = L"{\"leave\":";
               jstr(e, uri);
               e += L'}';
@@ -1032,6 +1198,23 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               if (SUCCEEDED(a2->get_ProcessDescription(&d)) && d) desc = utf8(d);
               CoTaskMemFree(d);
             }
+            // (a browser's page's process gone: said, not a blank page)
+            // (a browser's: its page's process gone or hung, said, a reload brings it back; the browser's own process
+            // gone, the web view done for: said as a failure, the app closes it and opens another)
+            View *bv = find(vid);
+            if (bv && bv->kind == 5 && !bv->closed) {
+              if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ||
+                  kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
+                bv->error = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ? L"the page's process ended"
+                                                                                          : L"the page stopped answering";
+                bv->loading = false;
+                mb_host_request_frame();
+              } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+                bv->error = L"the browser's process ended: close the view and open it again";
+                bv->loaded = false;
+                fail(bv, "the browser's process ended", E_FAIL);
+              }
+            }
             if (!desc.empty())
               vlog("view %d: WebView2 process failed (kind=%d, reason=%d, exit=%d, desc=%s)", vid, (int)kind, reason,
                    exit_code, desc.c_str());
@@ -1052,8 +1235,9 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     apply_visibility(v);
     mb_render_commit();
   }
-  std::wstring url = v->kind == 3 ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
-                                  : std::wstring(kPage) + L"/";
+  std::wstring url = v->kind == 5   ? v->start
+                    : v->kind == 3 ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
+                                   : std::wstring(kPage) + L"/";
   HRESULT hr = v->web->Navigate(url.c_str());
   if (FAILED(hr)) fail(v, "its page could not be asked for", hr);
   vlog("view %d: web view made", vid);
@@ -1085,6 +1269,23 @@ static void make_web(View *v) {
   // what it loads from the CDNs loaded once
   ComPtr<ICoreWebView2Environment10> e10;
   ComPtr<ICoreWebView2ControllerOptions> opts;
+  if (v->kind == 5) {
+    // a browser's: InPrivate, in a profile of its own (this app's, none of the sites'), or none at all: never the
+    // environment's own persistent profile
+    std::wstring profile = L"invar-browser-" + app_tag();
+    if (app_tag().empty()) {
+      fail(v, "this program's path could not be had: no browser profile of its own, no browser", E_FAIL);
+      return;
+    }
+    if (FAILED(hr = env.As(&e10)) || FAILED(hr = e10->CreateCoreWebView2ControllerOptions(&opts)) ||
+        FAILED(hr = opts->put_IsInPrivateModeEnabled(TRUE)) || FAILED(hr = opts->put_ProfileName(profile.c_str()))) {
+      fail(v, "this WebView2 runtime cannot keep a browser's data apart: no browser", hr);
+      return;
+    }
+    hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), done.Get());
+    if (FAILED(hr)) fail(v, "its web view could not be asked for", hr);
+    return;
+  }
   if (v->kind != 2 && SUCCEEDED(env.As(&e10)) && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opts))) {
     opts->put_IsInPrivateModeEnabled(TRUE);
     hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), done.Get());
@@ -1104,7 +1305,9 @@ static void make_env(void) {
   env_state = 1;
   wchar_t dir[MAX_PATH + 32];
   DWORD n = GetTempPathW(MAX_PATH, dir);
-  wcscpy_s(dir + n, 32, L"mbui-webview2");
+  // (this app's own: another app's run by the same user keeps its WebView2 data apart)
+  std::wstring folder = app_tag().empty() ? std::wstring(L"mbui-webview2") : L"mbui-webview2-" + app_tag();
+  wcscpy_s(dir + n, 32, folder.c_str());
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
       runtime_dir(), dir, NULL,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -1113,13 +1316,13 @@ static void make_env(void) {
               env_state = -1;
               vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)r);
               for (auto &kv : views)
-                if (kv.second->kind == 2 || kv.second->kind == 3) fail(kv.second, "no WebView2 environment", r);
+                if (is_web(kv.second)) fail(kv.second, "no WebView2 environment", r);
               return S_OK;
             }
             env = e;
             env_state = 2;
             for (auto &kv : views)
-              if ((kv.second->kind == 2 || kv.second->kind == 3) && !kv.second->comp && !kv.second->failed)
+              if (is_web(kv.second) && !kv.second->comp && !kv.second->failed)
                 make_web(kv.second);
             return S_OK;
           }).Get());
@@ -1127,7 +1330,7 @@ static void make_env(void) {
     env_state = -1;
     vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)hr);
     for (auto &kv : views)
-      if (kv.second->kind == 2 || kv.second->kind == 3) fail(kv.second, "no WebView2 environment", hr);
+      if (is_web(kv.second)) fail(kv.second, "no WebView2 environment", hr);
   }
 }
 
@@ -1197,7 +1400,11 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->player->cache->start_probe();
     return v->vid;
   }
-  if (kind != 2 && kind != 3) return 0;
+  if (kind != 2 && kind != 3 && kind != 5) return 0;
+  if (kind == 5 && !browser_addr_ok(wstr(arg))) {
+    vlog("view: browser refused its first address");
+    return 0;
+  }
   if (!mb_render_dcomp() || !runtime_here()) return 0;
   View *v = new View;
   v->vid = ++next_vid;
@@ -1209,6 +1416,9 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->html = utf8(h.c_str(), (int)h.size());
     v->html_len = (int)v->html.size();
     vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
+  } else if (kind == 5) {
+    v->start = wstr(arg);
+    vlog("view %d: open browser", v->vid);
   } else {
     v->start = wstr(arg);
     if (v->start.empty()) v->start = L"/";
@@ -1328,11 +1538,11 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     win_player_control(v, op, value);
     return;
   }
-  if (v && (v->kind == 2 || v->kind == 3) && op == 21) {
+  if (is_web(v) && op == 21) {
     grab_page(v);
     return;
   }
-  if (v && (v->kind == 2 || v->kind == 3) && op == 23) {
+  if (is_web(v) && op == 23) {
     if (v->still_state == 1) {
       v->grab_gen++;
       v->still_state = 0;
@@ -1340,7 +1550,7 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     }
     return;
   }
-  if (!v || (v->kind != 2 && v->kind != 3)) return;
+  if (!is_web(v)) return;
   if (op == 8) {
     // laid out at its rect over the scale, drawn at the scale
     if (value > 0) {
@@ -1349,7 +1559,7 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     }
     return;
   }
-  if (v->kind != 3 || !v->web) return;
+  if ((v->kind != 3 && v->kind != 5) || !v->web) return;
   BOOL can = FALSE;
   switch (op) {
     case 5: resume_view(v); if (SUCCEEDED(v->web->get_CanGoBack(&can)) && can) v->web->GoBack(); break;
@@ -1379,6 +1589,8 @@ extern "C" int32_t mb_host_view_info(int32_t vid, double *out) {
   }
   if (v->kind == 2) out[5] = v->html_len;
   out[6] = v->loaded ? 1 : 0;
+  // (a browser's page that failed is said by its state's error, the view still there for the next)
+  if (v->kind == 5 && !v->failed) return v->loaded || !v->error.empty() ? 1 : 0;
   return v->failed ? -1 : v->loaded ? 1 : 0;
 }
 
@@ -1433,6 +1645,11 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     return;
   }
   if (!v || v->kind < 2) return;
+  // (a browser's page runs nothing of the app's)
+  if (what == 1 && v->kind == 5) {
+    vlog("view %d: browser refused a script", vid);
+    return;
+  }
   std::wstring t = wstr(text);
   if (what == 1) {
     v->scripts.push_back(t);
@@ -1515,13 +1732,13 @@ extern "C" void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t
 
 extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
   View *v = find(vid);
-  if (!v || v->kind != 3) return moonbit_make_string_raw(0);
+  if (!v || (v->kind != 3 && v->kind != 5)) return moonbit_make_string_raw(0);
   std::wstring path = v->start, title;
   BOOL back = FALSE, fwd = FALSE;
   if (v->web) {
     LPWSTR uri = NULL, t = NULL;
     if (SUCCEEDED(v->web->get_Source(&uri)) && uri && *uri) {
-      std::wstring p = path_of(uri, kSite);
+      std::wstring p = v->kind == 5 ? std::wstring() : path_of(uri, kSite);
       path = p.empty() ? std::wstring(uri) : p;
     }
     if (SUCCEEDED(v->web->get_DocumentTitle(&t)) && t) title = t;
@@ -1540,12 +1757,35 @@ extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
   e += v->loading ? L"true" : L"false";
   e += L",\"title\":";
   jstr(e, title.c_str());
+  if (v->kind == 5) {
+    e += L",\"error\":";
+    jstr(e, v->error.c_str());
+  }
   e += L'}';
   return mstr(e);
 }
 
 extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   View *v = find(vid);
+  if (v && v->kind == 5) {
+    // (a browser that failed (no web view made, its browser's process gone) stays so, its error kept, till it is
+    // closed: nothing would load in it)
+    if (v->failed) return;
+    // (an http(s) address only, as the app checked: refused here too)
+    std::wstring u = wstr(path);
+    if (!browser_addr_ok(u)) {
+      vlog("view %d: browser refused a load", vid);
+      return;
+    }
+    v->error.clear();
+    if (!v->web) {
+      v->start = u;
+      return;
+    }
+    resume_view(v);
+    v->web->Navigate(u.c_str());
+    return;
+  }
   if (!v || v->kind != 3) return;
   std::wstring p = wstr(path);
   if (p.empty()) p = L"/";

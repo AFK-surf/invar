@@ -1,0 +1,102 @@
+import "codec"
+import "collections"
+import "utf16"
+
+// A browser's view under a Tester (native.pion: NativeView::browser): its fake host keeps its history (FakeBrowser) and
+// says where it is as a host does (view_site_state); what its page does of its own (a link followed, a new window asked
+// for, a title set, a load failed) is the test's to say, and goes through the fake host's rule for a browser's main
+// frame as a host's does: an http(s) address followed, `file:`, `javascript:`, `data:` and `blob:` stopped, any other
+// scheme not followed but told to the app as a link left by (`{"leave":…}`).
+
+///|
+/// What the fake host does with a browser's main frame going to `url` (a link, a form, a script, a new window): "go",
+/// "stop" or "leave".
+fn fake_browser_rule(url : String) -> String {
+  let lower = utf16::to_lower(url)
+  // (http(s) with a host, as a host's web view has it: a page may go to an address with a user in it, which the app's
+  // own `load` may not)
+  for sc in ["https://", "http://"] {
+    if lower.starts_with(sc) {
+      let rest = utf16::substr(url, start=utf16::len(sc), end=utf16::len(url))
+      let c = if utf16::len(rest) > 0 { utf16::code_unit_at(rest, 0).to_int() } else { 0x2F }
+      return if c == 0x2F || c == 0x3F || c == 0x23 { "stop" } else { "go" }
+    }
+  }
+  if lower == "about:blank" {
+    return "go"
+  }
+  for sc in ["file:", "javascript:", "data:", "blob:", "about:", "http:", "https:"] {
+    if lower.starts_with(sc) {
+      return "stop"
+    }
+  }
+  // (a scheme of its own: letters, digits, + - . before its colon; anything else, nothing to leave by)
+  let n = utf16::len(url)
+  for i in 0..<n {
+    let c = utf16::code_unit_at(url, i).to_int()
+    if c == 0x3A {
+      return if i > 0 { "leave" } else { "stop" }
+    }
+    let ok = (c >= 0x61 && c <= 0x7A) || (c >= 0x41 && c <= 0x5A) || (c >= 0x30 && c <= 0x39) || c == 0x2B || c == 0x2D || c == 0x2E
+    if !ok {
+      return "stop"
+    }
+  }
+  "stop"
+}
+
+///|
+/// Browser view `id`'s page goes to `url` of its own (a link followed, a form sent, a script's `location`; a new window
+/// it asks for with `new_window`, `target="_blank"` or `window.open`, which opens in the view): followed, stopped or told
+/// to the app as its host's rule has it (each noted in Tester::views: "browser ID go|stop|leave URL").
+pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window? : Bool) -> Unit {
+  let new_window = new_window.unwrap_or(false)
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  let rule = fake_browser_rule(url)
+  f.views.push("browser \{id} \{rule} \{url}" + (if new_window { " new window" } else { "" }))
+  if rule == "go" {
+    b.go(url)
+  } else if rule == "leave" {
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("leave", codec::Json::string(url))])).stringify())
+  }
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// Browser view `id`'s page as its host says it is: titled `title`, loading or not.
+pub fn Tester::browser_page(self : Tester, id : Int, title? : String, loading? : Bool) -> Unit {
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  match title {
+    Some(t) => b.title = t
+    Option::None => ()
+  }
+  match loading {
+    Some(l) => b.loading = l
+    Option::None => ()
+  }
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// Browser view `id`'s page did not load, its host says why (offline, a certificate refused, …).
+pub fn Tester::browser_fails(self : Tester, id : Int, error : String) -> Unit {
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  b.loading = false
+  b.error = error
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// How many times browser view `id` was loaded again (NativeView::reload), as its fake host counts them.
+pub fn Tester::browser_reloads(self : Tester, id : Int) -> Int {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.reloads
+    Option::None => 0
+  }
+}

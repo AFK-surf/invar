@@ -2028,8 +2028,11 @@ pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
 /// A native view of `kind`: 1 a video (and audio) player, its bytes read through the app (`view_read_next`), `arg`
 /// its MIME type ("video/mp4"); 2 a web page of `arg`'s HTML, its scripts on, nothing of the device's files or the
 /// app's reachable, its links not followed; 3 a site served by the app: a web view at `arg` (a path) of a host of its
-/// own, each of whose requests the app answers (`view_site_next`). Hidden until placed. 0 when this host has no such
-/// view.
+/// own, each of whose requests the app answers (`view_site_next`); 5 a browser of the open web at `arg` (an http(s)
+/// address; any other refused: 0), nothing of the app's in its page, where it is said as a site's is (`view_site_state`,
+/// with `error`: why its last page did not load), driven as a site's (`view_control` 5, 6, 7; `view_site_load` an
+/// address), a link it may not follow said as `{"leave":…}` (`view_site_next`). Hidden until placed. 0 when this host has
+/// no such view.
 pub fn view_open(kind : Int, arg : String) -> Int {
   (current.v.view_open)(kind, arg)
 }
