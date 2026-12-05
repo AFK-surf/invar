@@ -1,0 +1,260 @@
+// Unit tests for ExclusiveAction / ExclusiveHandle and exclusive_button (exclusive.pion).
+
+import "signals"
+import "view"
+
+fn ex_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn ex_tree(make : (view::View) -> Unit) -> view::Tree {
+  view::Tree::new(
+    make,
+    measure=view::words_measure,
+    measure_runs=view::runs_measure,
+    measure_runs_least=view::runs_least_measure,
+  )
+}
+
+fn ex_said(tree : view::Tree, id : view::NodeId) -> Option[view::Said] {
+  for sn in tree.said_order() {
+    if sn.id == id {
+      return sn.said
+    }
+  }
+  None
+}
+
+test "exclusive 01 five rapid runs call body once; finish frees the next" {
+  let ex = ExclusiveAction::new()
+  let calls = signals::ref_new(0)
+  let held : signals::Ref[Option[ExclusiveHandle]] = signals::ref_new(None)
+  let body = fn(h : ExclusiveHandle) {
+    calls.v = calls.v + 1
+    held.v = Some(h)
+  }
+  ex_assert(!ex.busy(), "free at first")
+  ex_assert(ex.run(body), "first run taken")
+  for _ in 0..<4 {
+    ex_assert(!ex.run(body), "repeat while in flight refused")
+  }
+  ex_assert(calls.v == 1, "body called once for five runs")
+  ex_assert(ex.busy(), "busy while in flight")
+  let h = match held.v { Some(h) => h; None => panic("missing handle") }
+  ex_assert(!h.finished(), "handle not finished while in flight")
+  h.finish()
+  ex_assert(h.finished(), "handle finished")
+  ex_assert(!ex.busy(), "free after finish")
+  ex_assert(ex.run(body), "next run taken after finish")
+  ex_assert(calls.v == 2, "body called again after finish")
+  ex_assert(ex.busy(), "busy again")
+}
+
+test "exclusive 02 finish is idempotent and never frees a later run" {
+  let ex = ExclusiveAction::new()
+  let held : signals::Ref[Array[ExclusiveHandle]] = signals::ref_new([])
+  let body = fn(h : ExclusiveHandle) { held.v.push(h) }
+  ex_assert(ex.run(body), "run 1")
+  let h1 = held.v[0]
+  h1.finish()
+  h1.finish()
+  ex_assert(!ex.busy(), "free after run 1")
+  ex_assert(ex.run(body), "run 2")
+  let h2 = held.v[1]
+  h1.finish()
+  h1.finish()
+  ex_assert(ex.busy(), "a finished handle's repeat finish leaves run 2 busy")
+  ex_assert(!h2.finished(), "run 2 still in flight")
+  h2.finish()
+  ex_assert(!ex.busy(), "run 2 frees itself")
+}
+
+test "exclusive 03 body finishing synchronously leaves it free at once" {
+  let ex = ExclusiveAction::new()
+  let calls = signals::ref_new(0)
+  let seen_busy = signals::ref_new(false)
+  let body = fn(h : ExclusiveHandle) {
+    calls.v = calls.v + 1
+    seen_busy.v = ex.busy()
+    // (re-entrant: a run inside a run in flight is refused)
+    ex_assert(!ex.run(fn(_h) { calls.v = calls.v + 100 }), "re-entrant run refused")
+    h.finish()
+  }
+  ex_assert(ex.run(body), "sync run 1")
+  ex_assert(seen_busy.v, "busy inside body")
+  ex_assert(!ex.busy(), "free as run returns")
+  ex_assert(ex.run(body), "sync run 2 at once")
+  ex_assert(ex.run(body), "sync run 3 at once")
+  ex_assert(calls.v == 3, "three sync runs, no re-entrant body")
+}
+
+test "exclusive 04 reset and unmount make a late finish harmless" {
+  let ex = ExclusiveAction::new()
+  let held : signals::Ref[Array[ExclusiveHandle]] = signals::ref_new([])
+  let body = fn(h : ExclusiveHandle) { held.v.push(h) }
+  ex_assert(ex.run(body), "run 1")
+  let g1 = ex.generation()
+  ex.reset()
+  ex_assert(!ex.busy(), "reset frees")
+  ex_assert(ex.generation() > g1, "reset moves the generation")
+  ex_assert(held.v[0].finished(), "reset handle reads finished")
+  ex_assert(ex.run(body), "run 2 after reset")
+  held.v[0].finish()
+  ex_assert(ex.busy(), "stale finish after reset leaves run 2 busy")
+  ex.reset()
+  ex.reset()
+  ex_assert(!ex.busy(), "reset twice is harmless")
+
+  // unmount through bind(v)
+  let shown = signals::signal(true)
+  let ex2 = ExclusiveAction::new()
+  let tree = ex_tree(fn(root : view::View) {
+    root.show(fn() -> Bool { shown.get() }, fn(s : view::View) {
+      let _ = s.box(fn(b : view::View) { ex2.bind(b) })
+    })
+  })
+  let _ = tree.frame(200.0, 100.0, now=0.0)
+  let late : signals::Ref[Option[ExclusiveHandle]] = signals::ref_new(None)
+  ex_assert(ex2.run(fn(h) { late.v = Some(h) }), "run on bound action")
+  ex_assert(ex2.busy(), "bound action busy")
+  shown.set(false)
+  let _ = tree.frame(200.0, 100.0, now=16.0)
+  ex_assert(!ex2.busy(), "unmount frees the bound action")
+  let h_late = match late.v { Some(h) => h; None => panic("missing late handle") }
+  ex_assert(h_late.finished(), "unmounted run reads finished")
+  ex_assert(ex2.run(fn(_h) { () }), "a new run after unmount")
+  h_late.finish()
+  ex_assert(ex2.busy(), "late finish of the unmounted run leaves the new run busy")
+  tree.dispose()
+}
+
+test "exclusive 05 exclusive_button: taps, Enter, Space and Activate run once while in flight" {
+  let ex = ExclusiveAction::new()
+  let calls = signals::ref_new(0)
+  let looks = signals::ref_new(0)
+  let busy_drawn = signals::ref_new(false)
+  let held : signals::Ref[Option[ExclusiveHandle]] = signals::ref_new(None)
+  let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let look_btn : signals::Ref[Option[Button]] = signals::ref_new(None)
+  let shown = signals::signal(true)
+  let tree = ex_tree(fn(root : view::View) {
+    root.show(fn() -> Bool { shown.get() }, fn(s : view::View) {
+      btn_ref.v = Some(
+        exclusive_button(
+          s,
+          fn() -> String { "Send" },
+          ex,
+          fn(_n : view::View, h : ExclusiveHandle) {
+            calls.v = calls.v + 1
+            held.v = Some(h)
+          },
+          fn(v : view::View, b : Button) {
+            let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0)))
+            look_btn.v = Some(b)
+            // (the look's binding of busy: dimmed while in flight, worked out again only as busy changes)
+            let _ = v.alpha(view::Live::By(fn() {
+              looks.v = looks.v + 1
+              busy_drawn.v = ex.busy()
+              if busy_drawn.v { 0.5 } else { 1.0 }
+            }))
+          },
+        ),
+      )
+    })
+  })
+  let _ = tree.frame(200.0, 100.0, now=0.0)
+  let btn = match btn_ref.v { Some(v) => v; None => panic("missing button") }
+  let looks0 = looks.v
+  ex_assert(!busy_drawn.v, "look draws idle")
+  ex_assert(tree.focus_keys_of(btn.id()) == view::focus_enter + view::focus_space, "Enter and Space press it")
+
+  // 1. five rapid taps
+  ex_assert(btn.press(), "first tap taken")
+  for _ in 0..<4 {
+    ex_assert(!btn.press(), "tap while in flight refused by the tree")
+  }
+  ex_assert(calls.v == 1, "five taps ran once")
+  let _ = tree.frame(200.0, 100.0, now=16.0)
+  ex_assert(busy_drawn.v, "look draws busy")
+  ex_assert(looks.v == looks0 + 1, "busy binding worked out once for the change")
+  let lb = match look_btn.v { Some(b) => b; None => panic("missing look button") }
+  ex_assert(lb.disabled(), "disabled while in flight")
+  ex_assert(lb.state(busy=ex.busy()).busy && lb.state(busy=ex.busy()).disabled, "ControlState busy and disabled")
+  match ex_said(tree, btn.id()) {
+    Some(s) => ex_assert(s.label == "Send", "label said while busy")
+    None => ()
+  }
+  // keyboard and screen reader while in flight
+  let _ = tree.focus_to(Some(btn.id()), visible=true)
+  ex_assert(!tree.press_focused_at(btn.id(), 32.0), "Enter while in flight refused")
+  ex_assert(!tree.activate_at(btn.id(), 33.0), "Activate while in flight refused")
+  ex_assert(calls.v == 1, "still one run")
+  let _ = tree.frame(200.0, 100.0, now=48.0)
+  ex_assert(looks.v == looks0 + 1, "no binding work without a busy change")
+
+  // 2. finish: free, look idle, the next press runs
+  let h1 = match held.v { Some(h) => h; None => panic("missing handle") }
+  h1.finish()
+  let _ = tree.frame(200.0, 100.0, now=64.0)
+  ex_assert(!ex.busy() && !busy_drawn.v, "look draws idle after finish")
+  ex_assert(looks.v == looks0 + 2, "busy binding worked out once more")
+  ex_assert(tree.focus_to(Some(btn.id()), visible=true), "focus back on the button")
+  ex_assert(tree.press_focused_at(btn.id(), 80.0), "Enter (or Space) taken once free")
+  ex_assert(calls.v == 2, "keyboard press ran")
+  ex_assert(!btn.press(), "tap while the keyboard's run is in flight refused")
+  ex_assert(!tree.press_focused_at(btn.id(), 81.0), "Space repeat while in flight refused")
+  ex_assert(calls.v == 2, "still two runs")
+  h1.finish()
+  ex_assert(ex.busy(), "first run's late finish leaves the second busy")
+  let h2 = match held.v { Some(h) => h; None => panic("missing handle 2") }
+  h2.finish()
+  let _ = tree.frame(200.0, 100.0, now=96.0)
+  ex_assert(tree.activate_at(btn.id(), 112.0), "Activate taken once free")
+  ex_assert(calls.v == 3, "Activate ran")
+
+  // 3. unmount while in flight: reset, the late finish harmless
+  let h3 = match held.v { Some(h) => h; None => panic("missing handle 3") }
+  ex_assert(ex.busy(), "busy before unmount")
+  shown.set(false)
+  let _ = tree.frame(200.0, 100.0, now=128.0)
+  // (its node is let go once its leave has run its course: a frame past it)
+  let _ = tree.frame(200.0, 100.0, now=1000.0)
+  ex_assert(!btn.alive(), "button let go")
+  ex_assert(!ex.busy(), "unmount frees the action")
+  ex_assert(h3.finished(), "unmounted run reads finished")
+  ex_assert(ex.run(fn(_h) { () }), "a run elsewhere after unmount")
+  h3.finish()
+  ex_assert(ex.busy(), "late finish of the unmounted run is harmless")
+  tree.dispose()
+}
+
+test "exclusive 06 plain button with run: the press is taken, the body is not" {
+  let ex = ExclusiveAction::new()
+  let calls = signals::ref_new(0)
+  let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let tree = ex_tree(fn(root : view::View) {
+    btn_ref.v = Some(
+      button(
+        root,
+        fn() -> String { "Pay" },
+        fn(_n : view::View) { ex.run(fn(_h) { calls.v = calls.v + 1 }) |> ignore },
+        fn(v : view::View, _b : Button) {
+          let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0)))
+        },
+      ),
+    )
+  })
+  let _ = tree.frame(200.0, 100.0, now=0.0)
+  let btn = match btn_ref.v { Some(v) => v; None => panic("missing button") }
+  ex_assert(tree.focus_to(Some(btn.id()), visible=true), "focus on it")
+  for i in 0..<5 {
+    ex_assert(tree.press_focused_at(btn.id(), 16.0 * (i + 1).to_double()), "Enter taken, focus kept")
+  }
+  ex_assert(calls.v == 1, "five Enters ran once")
+  ex.reset()
+  ex_assert(tree.press_focused_at(btn.id(), 200.0), "Enter after reset")
+  ex_assert(calls.v == 2, "ran after reset")
+  tree.dispose()
+}

@@ -1,0 +1,128 @@
+import "signals"
+import "view"
+
+// The exclusive action: one run of something at a time, the repeats that come while it is in flight dropped. A form's
+// submit, a payment, a delete's confirm, a message's send: what a second press must not do again while the first is on
+// its way (a double click, a held Enter's repeats, a screen reader's Activate beside a tap). The complement of
+// `ui::TaskEpoch`, where the later run cancels the earlier (a search as it is typed): here the earlier holds and the
+// later are ignored, neither queued nor run inside it.
+//
+// `run` takes the action while it is free and hands its body a handle (`ExclusiveHandle`) that lets it go: `finish`,
+// once, however often it is called. `reset` lets it go from outside and moves it on a generation, so a handle of a run
+// before cannot let go of a run after it (a late `finish` of an abandoned request); `bind` resets it as a node is let
+// go (an unmounted form's request answered late). `busy` is followed where a binding reads it: what a look draws of a
+// run in flight (a spinner, a dimmed label).
+
+///|
+/// One run of an `ExclusiveAction`, handed to its body: `finish` lets the action go, at most once, and only while the
+/// action is still on this run's generation (never one a `reset` or an unmount moved it past).
+pub struct ExclusiveHandle {
+  priv owner : ExclusiveAction
+  priv at : Int
+  priv done : signals::Ref[Bool]
+}
+
+///|
+/// What is run at most once at a time: busy from `run` until its handle's `finish`, a `reset`, or the unmount of a
+/// node it is bound to.
+pub struct ExclusiveAction {
+  priv running : signals::Signal[Bool]
+  priv rev : signals::Ref[Int]
+}
+
+///|
+/// A free action, at generation 0.
+pub fn ExclusiveAction::new() -> ExclusiveAction {
+  ExclusiveAction::{ running: signals::signal(false), rev: signals::ref_new(0) }
+}
+
+///|
+/// Whether a run is in flight now, followed where a binding reads it (a look's spinner, `disabled() || busy()`).
+pub fn ExclusiveAction::busy(self : ExclusiveAction) -> Bool {
+  self.running.get()
+}
+
+///|
+/// The generation it is on: moved on by each `run` and each `reset`.
+pub fn ExclusiveAction::generation(self : ExclusiveAction) -> Int {
+  self.rev.v
+}
+
+///|
+/// Run `body` if no run is in flight: busy from then, `body` called at once with this run's handle, and `true`. While
+/// a run is in flight, `body` is not called and `false` is returned (nothing queued). A `body` that calls its handle's
+/// `finish` before it returns leaves the action free as `run` returns; one that keeps the handle (an answer to wait
+/// for) keeps it busy until then. Read untracked: a binding that calls it follows nothing of it.
+pub fn ExclusiveAction::run(self : ExclusiveAction, body : (ExclusiveHandle) -> Unit) -> Bool {
+  if self.running.untracked() {
+    return false
+  }
+  self.rev.v = self.rev.v + 1
+  let handle = ExclusiveHandle::{ owner: self, at: self.rev.v, done: signals::ref_new(false) }
+  self.running.set(true)
+  body(handle)
+  true
+}
+
+///|
+/// Let it go whatever is in flight, and move it on a generation: every handle given before lets go of nothing then.
+pub fn ExclusiveAction::reset(self : ExclusiveAction) -> Unit {
+  self.rev.v = self.rev.v + 1
+  if self.running.untracked() {
+    self.running.set(false)
+  }
+}
+
+///|
+/// Reset it as `v` is let go (unmounted, or its tree disposed): a run in flight then lets go of nothing when it ends.
+pub fn ExclusiveAction::bind(self : ExclusiveAction, v : view::View) -> Unit {
+  v.owns(fn() { self.reset() }) |> ignore
+}
+
+///|
+/// Let the action go: the first call alone, and only while the action is still on this run's generation (a `reset`
+/// or an unmount since, and it lets go of nothing: a later run stays busy).
+pub fn ExclusiveHandle::finish(self : ExclusiveHandle) -> Unit {
+  if self.done.v {
+    return
+  }
+  self.done.v = true
+  if self.owner.rev.v == self.at && self.owner.running.untracked() {
+    self.owner.running.set(false)
+  }
+}
+
+///|
+/// Whether this run is over: its `finish` called, or the action reset or unmounted since it began.
+pub fn ExclusiveHandle::finished(self : ExclusiveHandle) -> Bool {
+  self.done.v || self.owner.rev.v != self.at
+}
+
+///|
+/// A `button` (button.pion) whose press runs `action` (`ExclusiveAction::run`): `press` given the button's node and
+/// the run's handle, called only while no run of `action` is in flight, the action busy until that handle's `finish`.
+/// While busy the button is disabled (`disabled() || action.busy()`: headless.pion, State), so a tap, a click, Enter,
+/// Space and a screen reader's Activate are all refused by the tree, read out disabled, its look reading
+/// `action.busy()` (`Button::state(busy=...)`) for what it draws. `action` is bound to the button's node: as it is let
+/// go, a run in flight is reset (`ExclusiveAction::bind`). The rest as `button`'s.
+pub fn exclusive_button(parent : view::View, label : () -> String, action : ExclusiveAction, press : (view::View, ExclusiveHandle) -> Unit, look : (view::View, Button) -> Unit, disabled? : () -> Bool, default_on? : () -> Bool, hold? : Hold, focusable? : Bool, value? : () -> String, range? : () -> Option[(Double, Double, Double)], label_is? : String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
+  let off = disabled.unwrap_or(fn() { false })
+  let v = button(
+    parent,
+    label,
+    fn(node : view::View) { action.run(fn(h : ExclusiveHandle) { press(node, h) }) |> ignore },
+    look,
+    disabled=fn() { off() || action.busy() },
+    default_on?=default_on,
+    hold?=hold,
+    focusable?=focusable,
+    value?=value,
+    range?=range,
+    label_is?=label_is,
+    in_node?=in_node,
+    made_for?=made_for,
+    loc=loc,
+  )
+  action.bind(v)
+  v
+}
