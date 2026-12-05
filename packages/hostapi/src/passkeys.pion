@@ -65,9 +65,9 @@ pub fn PasskeyRun::done(self : PasskeyRun) -> Option[PasskeyDone] {
   }
   // (from the host: its code, the credential, the authenticator data, the signature, the user handle (hex), and why
   // it failed, then the client data it made where it made its own, each ended by a unit separator)
-  let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(s.split("\u{1f}"), fn(p) { mbt_compat::str_to_owned(p) }))
+  let parts = mbt_compat::arr_map(s.split("\u{1f}"), fn(p) { p })
   let part = fn(i : Int) { mbt_compat::arr_get(parts, i).unwrap_or("") }
-  let code = match mbt_compat::str_try_parse_int(({ let __mbt_sl_6 = part(0); mbt_compat::utf16_slice(__mbt_sl_6, 0, mbt_compat::utf16_len(__mbt_sl_6)) })) { Ok(__mbt_ok_3) => __mbt_ok_3, Err(_) => -1 }
+  let code = match mbt_compat::str_try_parse_int(({ let __mbt_sl_6 = part(0); mbt_compat::utf16_slice(__mbt_sl_6, 0, mbt_compat::utf16_len(__mbt_sl_6)) })) { Ok(v) => v, Err(_) => -1 }
   Some(PasskeyDone::{
     code: code,
     credential: b64url_of_hex(part(1)),
@@ -141,7 +141,7 @@ pub fn hex_of_b64url(s : String) -> String {
   let bits = StringBuilder()
   let mut acc = 0
   let mut held = 0
-  { let __mbt_s_143 = s; let __mbt_sn_143 = mbt_compat::str_byte_len(__mbt_s_143); let mut __mbt_sp_143 = 0; while __mbt_sp_143 < __mbt_sn_143 { let (__mbt_ch_143, __mbt_spn_143) = mbt_compat::str_cursor_step(__mbt_s_143, __mbt_sp_143); __mbt_sp_143 = __mbt_spn_143; let c = __mbt_ch_143;
+  { let __mbt_s_143 = s; let __mbt_sn_143 = __mbt_s_143.length(); let mut __mbt_sp_143 = 0; while __mbt_sp_143 < __mbt_sn_143 { let (__mbt_ch_143, __mbt_spn_143) = mbt_compat::str_cursor_step(__mbt_s_143, __mbt_sp_143); __mbt_sp_143 = __mbt_spn_143; let c = __mbt_ch_143;
     if c == '=' {
       continue
     }

@@ -254,7 +254,7 @@ fn GlyphPainter::outline_glyph(self : GlyphPainter, glyph : Int) -> Option[skia:
         }
       }
       let s = sb.to_string()
-      self.path = if mbt_compat::utf16_len(s) > 0 { mbt_compat::str_to_owned(mbt_compat::str_exact_view(s, end=mbt_compat::utf16_len(s) - 1)) } else { s }
+      self.path = if mbt_compat::utf16_len(s) > 0 { mbt_compat::str_exact_view(s, end=mbt_compat::utf16_len(s) - 1) } else { s }
       if min_x <= max_x && min_y <= max_y {
         bounds = skia::Rect::from_ltrb(min_x, min_y, max_x, max_y)
       }

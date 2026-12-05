@@ -40,7 +40,7 @@ import "view"
 
 ///|
 fn is_blank_text(s : String) -> Bool {
-  { let __mbt_s_43 = s; let __mbt_sn_43 = mbt_compat::str_byte_len(__mbt_s_43); let mut __mbt_sp_43 = 0; while __mbt_sp_43 < __mbt_sn_43 { let (__mbt_ch_43, __mbt_spn_43) = mbt_compat::str_cursor_step(__mbt_s_43, __mbt_sp_43); __mbt_sp_43 = __mbt_spn_43; let ch = __mbt_ch_43;
+  { let __mbt_s_43 = s; let __mbt_sn_43 = __mbt_s_43.length(); let mut __mbt_sp_43 = 0; while __mbt_sp_43 < __mbt_sn_43 { let (__mbt_ch_43, __mbt_spn_43) = mbt_compat::str_cursor_step(__mbt_s_43, __mbt_sp_43); __mbt_sp_43 = __mbt_spn_43; let ch = __mbt_ch_43;
     if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
       return false
     }
@@ -163,7 +163,7 @@ pub fn Tester::unnamed_press_faults(self : Tester) -> Array[String] {
 /// Non-virtualized `View::scrolls` containers whose descendant `View::each` renders more than `limit` live items.
 /// Virtualized lists (`View::scrolls_window`, `View::scrolls_reused`, `View::list_reused`) are excluded.
 pub fn Tester::scroll_each_faults(self : Tester, limit? : Int) -> Array[String] {
-  let limit = match limit { Some(__mbt_v) => __mbt_v, None => 50 }
+  let limit = limit.unwrap_or(50)
 
   self.reads_own()
   match view_tree() {

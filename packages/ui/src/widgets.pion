@@ -11,8 +11,8 @@ fn shade(c : Int64, f : Double) -> Int64 {
 ///|
 /// A button, in the theme's accent unless `bg`; `on_press`: what pressing it does, as it is let go (Ctx::on_press).
 pub fn Ctx::button(self : Ctx, label : String, key? : String, bg? : Int64, color? : Int64, w? : Size, on_press? : () -> Unit) -> Unit {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => "" }
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Auto }
+  let key = match key { Some(v) => v, None => "" }
+  let w = match w { Some(v) => v, None => Size::Auto }
 
   let bg = bg.unwrap_or(self.theme.accent)
   let color = color.unwrap_or(self.theme.on_accent)
@@ -38,7 +38,7 @@ pub fn Ctx::button(self : Ctx, label : String, key? : String, bg? : Int64, color
 /// Tabs with an indicator that slides between them on a spring, `selected` the one picked; `on_pick`: what choosing one
 /// does, given its index, as it is pressed (Ctx::on_press).
 pub fn Ctx::segmented(self : Ctx, key : String, labels : Array[String], selected : Int, item_w? : Double, on_pick~ : (Int) -> Unit) -> Unit {
-  let item_w = match item_w { Some(__mbt_v) => __mbt_v, None => 76.0 }
+  let item_w = item_w.unwrap_or(76.0)
 
   let sel = selected
   let base = self.id(key)

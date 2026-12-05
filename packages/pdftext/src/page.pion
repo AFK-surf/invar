@@ -425,7 +425,7 @@ fn top_down(runs : Array[Run], out : Array[Run]) -> Unit {
       a.x0.compare(b.x0)
     }
   })
-  mbt_compat::arr_append(out, sorted)
+  out.extend(sorted)
 }
 
 ///|
@@ -603,7 +603,7 @@ fn Reader::run(self : Reader, data : Bytes, res : Obj, start : Gs, depth : Int) 
       "cm" =>
       if n >= 6 {
         let m = Mat::{ a: num_at(args, n - 6), b: num_at(args, n - 5), c: num_at(args, n - 4), d: num_at(args, n - 3), e: num_at(args, n - 2), f: num_at(args, n - 1) }
-        gs = { let __mbt_su_b_1 = gs; Gs::{ ctm: m.then(gs.ctm), font: __mbt_su_b_1.font, size: __mbt_su_b_1.size, char_space: __mbt_su_b_1.char_space, word_space: __mbt_su_b_1.word_space, horizontal: __mbt_su_b_1.horizontal, leading: __mbt_su_b_1.leading, rise: __mbt_su_b_1.rise } }
+        gs = Gs::{ ..gs, ctm: m.then(gs.ctm) }
       }
       "BT" => {
         tm = identity
@@ -611,16 +611,16 @@ fn Reader::run(self : Reader, data : Bytes, res : Obj, start : Gs, depth : Int) 
       }
       "Tf" =>
       if n >= 2 && args[n - 2] is .Name(f) {
-        gs = { let __mbt_su_b_2 = gs; Gs::{ ctm: __mbt_su_b_2.ctm, font: self.font_named(res, f), size: num_at(args, n - 1), char_space: __mbt_su_b_2.char_space, word_space: __mbt_su_b_2.word_space, horizontal: __mbt_su_b_2.horizontal, leading: __mbt_su_b_2.leading, rise: __mbt_su_b_2.rise } }
+        gs = Gs::{ ..gs, font: self.font_named(res, f), size: num_at(args, n - 1) }
       }
-      "Tc" => gs = { let __mbt_su_b_3 = gs; Gs::{ ctm: __mbt_su_b_3.ctm, font: __mbt_su_b_3.font, size: __mbt_su_b_3.size, char_space: num_at(args, n - 1), word_space: __mbt_su_b_3.word_space, horizontal: __mbt_su_b_3.horizontal, leading: __mbt_su_b_3.leading, rise: __mbt_su_b_3.rise } }
-      "Tw" => gs = { let __mbt_su_b_4 = gs; Gs::{ ctm: __mbt_su_b_4.ctm, font: __mbt_su_b_4.font, size: __mbt_su_b_4.size, char_space: __mbt_su_b_4.char_space, word_space: num_at(args, n - 1), horizontal: __mbt_su_b_4.horizontal, leading: __mbt_su_b_4.leading, rise: __mbt_su_b_4.rise } }
-      "Tz" => gs = { let __mbt_su_b_5 = gs; Gs::{ ctm: __mbt_su_b_5.ctm, font: __mbt_su_b_5.font, size: __mbt_su_b_5.size, char_space: __mbt_su_b_5.char_space, word_space: __mbt_su_b_5.word_space, horizontal: num_at(args, n - 1) / 100.0, leading: __mbt_su_b_5.leading, rise: __mbt_su_b_5.rise } }
-      "TL" => gs = { let __mbt_su_b_6 = gs; Gs::{ ctm: __mbt_su_b_6.ctm, font: __mbt_su_b_6.font, size: __mbt_su_b_6.size, char_space: __mbt_su_b_6.char_space, word_space: __mbt_su_b_6.word_space, horizontal: __mbt_su_b_6.horizontal, leading: num_at(args, n - 1), rise: __mbt_su_b_6.rise } }
-      "Ts" => gs = { let __mbt_su_b_7 = gs; Gs::{ ctm: __mbt_su_b_7.ctm, font: __mbt_su_b_7.font, size: __mbt_su_b_7.size, char_space: __mbt_su_b_7.char_space, word_space: __mbt_su_b_7.word_space, horizontal: __mbt_su_b_7.horizontal, leading: __mbt_su_b_7.leading, rise: num_at(args, n - 1) } }
+      "Tc" => gs = Gs::{ ..gs, char_space: num_at(args, n - 1) }
+      "Tw" => gs = Gs::{ ..gs, word_space: num_at(args, n - 1) }
+      "Tz" => gs = Gs::{ ..gs, horizontal: num_at(args, n - 1) / 100.0 }
+      "TL" => gs = Gs::{ ..gs, leading: num_at(args, n - 1) }
+      "Ts" => gs = Gs::{ ..gs, rise: num_at(args, n - 1) }
       "Td" => next_line(num_at(args, n - 2), num_at(args, n - 1))
       "TD" => {
-        gs = { let __mbt_su_b_8 = gs; Gs::{ ctm: __mbt_su_b_8.ctm, font: __mbt_su_b_8.font, size: __mbt_su_b_8.size, char_space: __mbt_su_b_8.char_space, word_space: __mbt_su_b_8.word_space, horizontal: __mbt_su_b_8.horizontal, leading: -num_at(args, n - 1), rise: __mbt_su_b_8.rise } }
+        gs = Gs::{ ..gs, leading: -num_at(args, n - 1) }
         next_line(num_at(args, n - 2), num_at(args, n - 1))
       }
       "Tm" =>
@@ -704,7 +704,7 @@ fn Reader::form(self : Reader, res : Obj, name : String, gs : Gs, depth : Int) -
     r if (match r { .Dict(_) => true, _ => false }) => r
     _ => res
   }
-  self.run(data, own, { let __mbt_su_b_12 = gs; Gs::{ ctm: m.then(gs.ctm), font: __mbt_su_b_12.font, size: __mbt_su_b_12.size, char_space: __mbt_su_b_12.char_space, word_space: __mbt_su_b_12.word_space, horizontal: __mbt_su_b_12.horizontal, leading: __mbt_su_b_12.leading, rise: __mbt_su_b_12.rise } }, depth + 1)
+  self.run(data, own, Gs::{ ..gs, ctm: m.then(gs.ctm) }, depth + 1)
 }
 
 ///|
@@ -822,7 +822,7 @@ pub fn PageText::words(self : PageText, a : Int, b : Int) -> String {
   let mut last : Option[Char] = Option::None
   let say = fn(s : String) {
     out.write_string(s)
-    { let __mbt_s_831 = s; let __mbt_sn_831 = mbt_compat::str_byte_len(__mbt_s_831); let mut __mbt_sp_831 = 0; while __mbt_sp_831 < __mbt_sn_831 { let (__mbt_ch_831, __mbt_spn_831) = mbt_compat::str_cursor_step(__mbt_s_831, __mbt_sp_831); __mbt_sp_831 = __mbt_spn_831; let c = __mbt_ch_831;
+    { let __mbt_s_831 = s; let __mbt_sn_831 = __mbt_s_831.length(); let mut __mbt_sp_831 = 0; while __mbt_sp_831 < __mbt_sn_831 { let (__mbt_ch_831, __mbt_spn_831) = mbt_compat::str_cursor_step(__mbt_s_831, __mbt_sp_831); __mbt_sp_831 = __mbt_spn_831; let c = __mbt_ch_831;
       last = Some(c)
     } }
   }
@@ -855,7 +855,7 @@ pub fn PageText::words(self : PageText, a : Int, b : Int) -> String {
     }
     say(c.text)
   }
-  mbt_compat::str_to_owned(out.to_string().trim(chars=" \n\t\r"))
+  out.to_string().trim(chars=" \n\t\r")
 }
 
 ///|

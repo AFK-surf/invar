@@ -35,9 +35,9 @@ pub struct Reorder[K] {
 /// Create a new `Reorder[K]` controller for a list whose current item order is returned by `keys`. Committing a move
 /// calls `on_commit(key, from_index, to_index)`. Pointer drags wait until movement reaches `slop` along `axis`.
 pub fn Reorder::new[K : Eq](keys : () -> Array[K], on_commit : (K, Int, Int) -> Unit, axis? : GroupAxis, slop? : Double, disabled? : () -> Bool) -> Reorder[K] {
-  let axis = match axis { Some(__mbt_v) => __mbt_v, None => GroupAxis::Vertical }
-  let slop = match slop { Some(__mbt_v) => __mbt_v, None => 4.0 }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let axis = match axis { Some(v) => v, None => GroupAxis::Vertical }
+  let slop = slop.unwrap_or(4.0)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   Reorder::{
     keys: keys,
@@ -169,8 +169,8 @@ pub fn Reorder::cancel[K](self : Reorder[K]) -> Unit {
 /// Edge auto-scroll speed (points per ms) for `pointer_pos` inside a viewport spanning `[start, end]` along the list
 /// axis, delegating to `edge_scroll_speed`. Returns `0.0` when no reorder is active.
 pub fn Reorder::scroll_speed[K](self : Reorder[K], pointer_pos : Double, start : Double, end : Double, zone? : Double, max_speed? : Double) -> Double {
-  let zone = match zone { Some(__mbt_v) => __mbt_v, None => 40.0 }
-  let max_speed = match max_speed { Some(__mbt_v) => __mbt_v, None => 0.6 }
+  let zone = zone.unwrap_or(40.0)
+  let max_speed = max_speed.unwrap_or(0.6)
 
   match self.draft.get() {
     Some(_) => edge_scroll_speed(pointer_pos, start, end, zone=zone, max_speed=max_speed)
@@ -185,8 +185,8 @@ pub fn Reorder::scroll_speed[K](self : Reorder[K], pointer_pos : Double, start :
 /// - `Space` or `Enter` commits (`on_commit`) and exits grabbed state;
 /// - `Escape` cancels without committing.
 pub fn Reorder::item[K : Eq](self : Reorder[K], v : view::View, key : K, rtl? : Bool, disabled? : () -> Bool) -> Unit {
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let rtl = rtl.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let able = fn() { !((self.off)() || disabled()) }
   v.focusable(.By(able), keys=0) |> ignore
@@ -304,7 +304,7 @@ pub struct Transfer[C, K] {
 /// Create a new `Transfer[C, K]` controller over containers returned by `containers`, each container's items returned by
 /// `items_of`. Committing a move calls `on_transfer(key, from_container, from_index, to_container, to_index)`.
 pub fn Transfer::new[C : Eq, K : Eq](containers : () -> Array[C], items_of : (C) -> Array[K], on_transfer : (K, C, Int, C, Int) -> Unit, disabled? : () -> Bool) -> Transfer[C, K] {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   Transfer::{ containers: containers, items_of: items_of, on_transfer: on_transfer, off: disabled, draft: signals::signal(Option::None) }
 }
@@ -446,8 +446,8 @@ pub fn Transfer::cancel[C, K](self : Transfer[C, K]) -> Unit {
 /// - `Space` or `Enter` commits (`on_transfer`) and exits grabbed state;
 /// - `Escape` cancels without committing.
 pub fn Transfer::item[C : Eq, K : Eq](self : Transfer[C, K], v : view::View, container : C, key : K, rtl? : Bool, disabled? : () -> Bool) -> Unit {
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let rtl = rtl.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let able = fn() { !((self.off)() || disabled()) }
   v.focusable(.By(able), keys=0) |> ignore

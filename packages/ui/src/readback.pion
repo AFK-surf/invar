@@ -138,7 +138,7 @@ fn Ctx::cut_after_layout(self : Ctx) -> Unit {
 /// changes, not for what is built by it every frame (that reads Ctx::laid_rect). Asked every frame it may be wanted: a
 /// frame that does not ask it lets it go.
 pub fn Ctx::shown_across(self : Ctx, id : Int, but? : String) -> Option[(Double, Double)] {
-  let but = match but { Some(__mbt_v) => __mbt_v, None => "" }
+  let but = match but { Some(v) => v, None => "" }
 
   if building.v {
     self.shown_watch.set(id, (self.frame_no, but))

@@ -146,7 +146,7 @@ fn SliceIds::shown_of(self : SliceIds, kid : Int) -> signals::Signal[Array[View]
 /// as it is taken for that one's), none as it is let go. A key in one slice lends nothing (View::list_item_pointed is
 /// then the block's own), so the many blocks of keys drawn whole bind nothing more. The block.
 fn SliceIds::lent_to(self : SliceIds, v : View, at : PlaceAt, sid : () -> Int, taken? : Bool) -> View {
-  let taken = match taken { Some(__mbt_v) => __mbt_v, None => false }
+  let taken = taken.unwrap_or(false)
 
   guard self.count_of(self.kid_of(signals::untracked(sid))) > 1 else { return v }
   let of_now = fn() { self.kid_of(sid()) }

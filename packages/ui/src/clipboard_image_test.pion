@@ -177,7 +177,7 @@ test "clipboard_set_image preserves alpha for translucent SVG, rejects unrasteri
   ])
   clip_test_check(clipboard_set_image(jpg), "JPEG passthrough returns true")
   clip_test_check(got.length() == 2, "JPEG wrote to clipboard")
-  clip_test_check(mbt_compat::bytes_eq(got[1], jpg), "JPEG bytes unchanged")
+  clip_test_check((got[1] == jpg), "JPEG bytes unchanged")
   // Ctx::copy_image also rasterizes SVG via VecStraight (exercising translucent straight alpha).
   set_vector_pictures(fn(_, _) {
     Some((

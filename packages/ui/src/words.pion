@@ -50,10 +50,10 @@ struct WordsMark {
 /// `b` of them is drawn selected, `color` behind it (none while `a` >= `b`): a ground a line, its corners `round` at
 /// the passage's two ends alone, square where it runs on from one line to the next.
 pub fn Ctx::words(self : Ctx, i : Int, key : String, a? : Int, b? : Int, color? : Int64, round? : Double) -> Unit {
-  let a = match a { Some(__mbt_v) => __mbt_v, None => 0 }
-  let b = match b { Some(__mbt_v) => __mbt_v, None => 0 }
-  let color = match color { Some(__mbt_v) => __mbt_v, None => 0L }
-  let round = match round { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let a = a.unwrap_or(0)
+  let b = b.unwrap_or(0)
+  let color = color.unwrap_or(0L)
+  let round = round.unwrap_or(0.0)
 
   if i >= 0 && i < self.count {
     self.nodes[i].words = Some(WordsMark::{ node: i, key: key, a: a, b: b, color: color, round: round })
@@ -244,7 +244,7 @@ pub fn Words::slice(self : Words, a : Int, b : Int) -> String {
   let n = mbt_compat::utf16_len(self.text)
   let a = imax(0, imin(a, n))
   let b = imax(a, imin(b, n))
-  mbt_compat::str_to_owned(mbt_compat::str_clamped_view(self.text, start=a, end=b))
+  mbt_compat::str_clamped_view(self.text, start=a, end=b)
 }
 
 ///|
@@ -415,7 +415,7 @@ pub fn word_at(text : String, off : Int) -> (Int, Int) {
   let i = imax(0, imin(off, n - 1))
   let (s, e) = h_word_at(text, i)
   if s >= 0 && e > s && s <= i && i < e {
-    let w = mbt_compat::str_to_owned(mbt_compat::str_clamped_view(text, start=s, end=e))
+    let w = mbt_compat::str_clamped_view(text, start=s, end=e)
     if mbt_compat::utf16_len(mbt_compat::str_trim(w, chars=" \t\n")) > 0 {
       return (s, e)
     }

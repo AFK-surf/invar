@@ -61,7 +61,7 @@ pub fn Menubar::close[K](self : Menubar[K]) -> Unit {
 ///|
 /// Ask keyboard focus onto the menubar's current Tab stop, shown where `visible`. Returns whether a trigger took focus.
 pub fn Menubar::focus_stop[K](self : Menubar[K], visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   self.rove.focus_stop(visible=visible)
 }
@@ -115,9 +115,9 @@ pub fn MenubarTrigger::pressed(self : MenubarTrigger) -> Bool {
 /// by `active` / `set_active`. `look` receives its node and `Menubar[K]` once as it is made.
 
 pub fn menubar[K : Eq](parent : view::View, label : () -> String, active : () -> Option[K], set_active : (Option[K]) -> Unit, look : (view::View, Menubar[K]) -> Unit, rtl? : Bool, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let rtl = rtl.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let rove = RovingFocus::new(axis=GroupAxis::Horizontal, roving=true, wraps=true, rtl=rtl)
   let setup = fn(v : view::View) {
@@ -193,8 +193,8 @@ pub fn menubar[K : Eq](parent : view::View, label : () -> String, active : () ->
 /// when hovered while another menu in the menubar is open. Its node.
 
 pub fn Menubar::trigger[K : Eq](self : Menubar[K], parent : view::View, key : K, label : () -> String, look : (view::View, MenubarTrigger) -> Unit, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     let off = fn() { (self.off)() || disabled() }

@@ -38,7 +38,7 @@ struct TextTable {
 ///|
 fn text_recording() -> Bool {
   if text_rec.v < 0 {
-    { let __mbt_r = text_rec; __mbt_r.v = (if hostapi::env("MBUI_TEXT_RECORD") == "1" { 1 } else { 0 }) }
+    text_rec.v = (if hostapi::env("MBUI_TEXT_RECORD") == "1" { 1 } else { 0 })
   }
   text_rec.v == 1
 }
@@ -143,12 +143,12 @@ fn text_table_of(lines : String) -> TextTable {
     answers: host_answers_of(lines),
   }
   for v in lines.split("\n") {
-    let line = mbt_compat::str_to_owned(v)
+    let line = v
     let start = match mbt_compat::str_find(line, "TEXTREC ") {
       Some(i) => i + 8
-      None => if mbt_compat::str_has_prefix(line, "{") { 0 } else { continue }
+      None => if line.starts_with("{") { 0 } else { continue }
     }
-    let j = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=start))) { Ok(__mbt_ok_30) => __mbt_ok_30, Err(_) => continue }
+    let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=start)) { Ok(v) => v, Err(_) => continue }
     guard j is .Object(m) else { continue }
     match (m.get("m"), m.get("s"), m.get("k"), m.get("g")) {
       (Some(_), _, _, _) =>

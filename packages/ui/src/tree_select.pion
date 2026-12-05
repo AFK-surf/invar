@@ -38,7 +38,7 @@ import "view"
 /// go. By default (`apart=false`), inherits an enclosing `words_picked` scope if one exists; pass `apart=true` to start
 /// an independent selection scope inside an existing one.
 pub fn words_picked(v : view::View, apart? : Bool) -> Unit {
-  let apart = match apart { Some(__mbt_v) => __mbt_v, None => false }
+  let apart = apart.unwrap_or(false)
 
   let existing = if !apart { v.lent(words_picks) } else { None }
   let scope_id = mbt_compat::opt_unwrap_or_else(existing, fn() { v.id() })
@@ -201,7 +201,7 @@ pub fn words_select_all(
   has_text? : () -> Bool,
   read_on? : ReadOn,
 ) -> Unit {
-  let has_text = match has_text { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let has_text = match has_text { Some(v) => v, None => fn() { true } }
   let scope_id = mbt_compat::opt_unwrap_or_else(v.lent(words_picks), fn() { v.id() })
   let owner = v.id()
   v.lends(select_all_docs, owner) |> ignore
@@ -567,7 +567,7 @@ fn tree_select_all_can() -> Bool {
 /// (picked_all_in), and what is copied of it all of it (words_select_all's `all`, asked once now). `finger`: picked by a
 /// finger, its handles and the system's text menu over it. Whether it was picked (none where it has nothing to pick).
 fn tree_select_all(scope_ : view::NodeId, finger? : Bool) -> Bool {
-  let finger = match finger { Some(__mbt_v) => __mbt_v, None => false }
+  let finger = finger.unwrap_or(false)
   select_all_failed.v.set(Option::None)
   guard view_app.v is Some(tree) &&
     select_all_scopes.get(scope_) is Some(d) &&
@@ -608,7 +608,7 @@ fn tree_select_all(scope_ : view::NodeId, finger? : Bool) -> Bool {
 /// the part of it seen (what holds it cutting it: Tree::seen_bounds), laid out in its own terms as it draws them
 /// (view_runs_laid), as big as it is drawn; none with a finger's pointing.
 fn tree_sels(finger? : Bool) -> Array[SelTarget] {
-  let finger = match finger { Some(__mbt_v) => __mbt_v, None => false }
+  let finger = finger.unwrap_or(false)
 
   tree_sels_made.v = tree_sels_made.v + 1
   let out : Array[SelTarget] = []
@@ -729,7 +729,7 @@ fn sels_shown() -> Array[SelTarget] {
 ///|
 /// The paragraph of the window's tree that can be picked under (x, y), the topmost (tree_sels), if one is.
 fn tree_sel_at(x : Double, y : Double, finger? : Bool) -> Option[SelTarget] {
-  let finger = match finger { Some(__mbt_v) => __mbt_v, None => false }
+  let finger = finger.unwrap_or(false)
 
   let sels = tree_sels(finger=finger)
   let mut k = sels.length() - 1
@@ -803,7 +803,7 @@ fn tree_shift_picks(tree : view::Tree, x : Double, y : Double, mods : Int) -> Bo
 /// there picks), found by where each is drawn and cut alone, none laid out for it: what the pointer's shape is over
 /// (view_over_words), worked out as often as the pointer moves.
 fn tree_words_under(x : Double, y : Double, laid? : Bool) -> Bool {
-  let laid = match laid { Some(__mbt_v) => __mbt_v, None => true }
+  let laid = laid.unwrap_or(true)
 
   guard pointing() is Pointing::Mouse && view_app.v is Some(tree) else { return false }
   if laid {
@@ -875,7 +875,7 @@ fn tree_edge_from_node(id : view::NodeId) -> Unit {
         let scroll = v.scroll_holding()
         let across = v.scroll_holding(across=true)
         if scroll is Some(_) || across is Some(_) {
-          { let __mbt_r = tree_edge; __mbt_r.v = (Some(TreeEdge::{ scroll: scroll, speed: 0.0, across: across, speed_across: 0.0 })) }
+          tree_edge.v = (Some(TreeEdge::{ scroll: scroll, speed: 0.0, across: across, speed_across: 0.0 }))
         }
       }
       Option::None => ()

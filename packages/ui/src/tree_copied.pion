@@ -107,10 +107,10 @@ fn picked_html() -> String {
 ///|
 /// `s` as HTML's text: its marks escaped, its line ends (where `breaks`) as breaks.
 fn html_text(s : String, breaks? : Bool) -> String {
-  let breaks = match breaks { Some(__mbt_v) => __mbt_v, None => true }
+  let breaks = breaks.unwrap_or(true)
 
   let sb = StringBuilder()
-  { let __mbt_s_83 = s; let __mbt_sn_83 = mbt_compat::str_byte_len(__mbt_s_83); let mut __mbt_sp_83 = 0; while __mbt_sp_83 < __mbt_sn_83 { let (__mbt_ch_83, __mbt_spn_83) = mbt_compat::str_cursor_step(__mbt_s_83, __mbt_sp_83); __mbt_sp_83 = __mbt_spn_83; let c = __mbt_ch_83;
+  { let __mbt_s_83 = s; let __mbt_sn_83 = __mbt_s_83.length(); let mut __mbt_sp_83 = 0; while __mbt_sp_83 < __mbt_sn_83 { let (__mbt_ch_83, __mbt_spn_83) = mbt_compat::str_cursor_step(__mbt_s_83, __mbt_sp_83); __mbt_sp_83 = __mbt_spn_83; let c = __mbt_ch_83;
     match c {
       '&' => sb.write_string("&amp;")
       '<' => sb.write_string("&lt;")
@@ -134,7 +134,7 @@ fn copied_pieces(p : CopiedPart) -> (String, Bool) {
     total = total + mbt_compat::utf16_len(r.text)
   }
   if p.runs.is_empty() || total != mbt_compat::utf16_len(p.text) {
-    return (html_text(mbt_compat::str_to_owned(mbt_compat::str_clamped_view(p.text, start=p.a, end=p.b))), false)
+    return (html_text(mbt_compat::str_clamped_view(p.text, start=p.a, end=p.b)), false)
   }
   let sb = StringBuilder()
   let mut styled = false
@@ -144,7 +144,7 @@ fn copied_pieces(p : CopiedPart) -> (String, Bool) {
     let from = if p.a > off { p.a } else { off }
     let upto = if p.b < off + len { p.b } else { off + len }
     if from < upto {
-      let words = html_text(mbt_compat::str_to_owned(mbt_compat::str_clamped_view(r.text, start=from - off, end=upto - off)))
+      let words = html_text(mbt_compat::str_clamped_view(r.text, start=from - off, end=upto - off))
       let opens = StringBuilder()
       let closes : Array[String] = []
       if r.link != "" {
@@ -278,7 +278,7 @@ fn copied_html(parts : Array[CopiedPart]) -> String {
           out.write_string("<pre><code>")
           code = Some(id)
         }
-        out.write_string(html_text(mbt_compat::str_to_owned(mbt_compat::str_clamped_view(p.text, start=p.a, end=p.b)), breaks=false))
+        out.write_string(html_text(mbt_compat::str_clamped_view(p.text, start=p.a, end=p.b), breaks=false))
       }
       Some(WordsShape::Quote(id)) => {
         close_lists(0)

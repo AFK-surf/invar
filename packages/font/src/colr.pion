@@ -234,16 +234,16 @@ fn Face::paint_transform(self : Face, p : Int) -> Option[(Matrix, Int)] {
     let r = (angle * 180.0 * rads_per_deg).to_double()
     let sin_v = Float::from_double(dmath::sin(r))
     let cos_v = Float::from_double(dmath::cos(r))
-    let mut m = { let __mbt_su_b_29 = ident; let __mbt_su_f_30 : Float = cos_v; let __mbt_su_f_31 : Float = -sin_v; let __mbt_su_f_32 : Float = sin_v; let __mbt_su_f_33 : Float = cos_v; Matrix::{ ..__mbt_su_b_29, xx: __mbt_su_f_30, xy: __mbt_su_f_31, yx: __mbt_su_f_32, yy: __mbt_su_f_33 } }
+    let mut m = Matrix::{ ..ident, xx: cos_v, xy: -sin_v, yx: sin_v, yy: cos_v }
     match center {
-      Some((cx, cy)) => m = { let __mbt_su_b_34 = m; Matrix::{ xx: __mbt_su_b_34.xx, yx: __mbt_su_b_34.yx, xy: __mbt_su_b_34.xy, yy: __mbt_su_b_34.yy, dx: sin_v * cy + (1.0 - cos_v) * cx, dy: -sin_v * cx + (1.0 - cos_v) * cy } }
+      Some((cx, cy)) => m = Matrix::{ ..m, dx: sin_v * cy + (1.0 - cos_v) * cx, dy: -sin_v * cx + (1.0 - cos_v) * cy }
       Option::None => ()
     }
     m
   }
   let scale = fn(sx : Float, sy : Float, center : Option[(Float, Float)]) {
     match center {
-      Some((cx, cy)) => { let __mbt_su_b_35 = ident; Matrix::{ xx: sx, yx: __mbt_su_b_35.yx, xy: __mbt_su_b_35.xy, yy: sy, dx: cx - sx * cx, dy: cy - sy * cy } }
+      Some((cx, cy)) => Matrix::{ ..ident, xx: sx, yy: sy, dx: cx - sx * cx, dy: cy - sy * cy }
       Option::None => Matrix::{ ..ident, xx: sx, yy: sy }
     }
   }
@@ -251,8 +251,8 @@ fn Face::paint_transform(self : Face, p : Int) -> Option[(Matrix, Int)] {
     let tan_x = Float::from_double(dmath::tan((ax * 180.0 * rads_per_deg).to_double()))
     let tan_y = Float::from_double(dmath::tan((ay * 180.0 * rads_per_deg).to_double()))
     match center {
-      Some((cx, cy)) => { let __mbt_su_b_36 = ident; let __mbt_su_f_37 : Float = -tan_x; let __mbt_su_f_38 : Float = tan_y; let __mbt_su_f_39 : Float = tan_x * cy; let __mbt_su_f_40 : Float = -tan_y * cx; Matrix::{ ..__mbt_su_b_36, xy: __mbt_su_f_37, yx: __mbt_su_f_38, dx: __mbt_su_f_39, dy: __mbt_su_f_40 } }
-      Option::None => { let __mbt_su_b_41 = ident; let __mbt_su_f_42 : Float = -tan_x; let __mbt_su_f_43 : Float = tan_y; Matrix::{ ..__mbt_su_b_41, xy: __mbt_su_f_42, yx: __mbt_su_f_43 } }
+      Some((cx, cy)) => Matrix::{ ..ident, xy: -tan_x, yx: tan_y, dx: tan_x * cy, dy: -tan_y * cx }
+      Option::None => Matrix::{ ..ident, xy: -tan_x, yx: tan_y }
     }
   }
   let c = fn(at : Int) { Some((fi(i16(b, at)), fi(i16(b, at + 2)))) }
@@ -261,7 +261,7 @@ fn Face::paint_transform(self : Face, p : Int) -> Option[(Matrix, Int)] {
       let a = p + u24(b, p + 4)
       Matrix::{ xx: fixed(b, a), yx: fixed(b, a + 4), xy: fixed(b, a + 8), yy: fixed(b, a + 12), dx: fixed(b, a + 16), dy: fixed(b, a + 20) }
     }
-    14 | 15 => { let __mbt_su_b_44 = ident; Matrix::{ xx: __mbt_su_b_44.xx, yx: __mbt_su_b_44.yx, xy: __mbt_su_b_44.xy, yy: __mbt_su_b_44.yy, dx: fi(i16(b, p + 4)), dy: fi(i16(b, p + 6)) } }
+    14 | 15 => Matrix::{ ..ident, dx: fi(i16(b, p + 4)), dy: fi(i16(b, p + 6)) }
     16 | 17 => scale(f2dot14(b, p + 4), f2dot14(b, p + 6), None)
     18 | 19 => scale(f2dot14(b, p + 4), f2dot14(b, p + 6), c(p + 8))
     20 | 21 => scale(f2dot14(b, p + 4), f2dot14(b, p + 4), None)
@@ -327,7 +327,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         return Some(Option::None)
       }
       if range == 0.0 {
-        stops.push({ let __mbt_su_b_45 = last; ColorStop::{ offset: last.offset + 1.0, palette_index: __mbt_su_b_45.palette_index, alpha: __mbt_su_b_45.alpha } })
+        stops.push(ColorStop::{ ..last, offset: last.offset + 1.0 })
         range = 1.0
       }
       let stops = if range != 1.0 || first.offset != 0.0 {
@@ -338,7 +338,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         x0 = x0 + dx * first.offset
         y0 = y0 + dy * first.offset
         let scale : Float = 1.0 / range
-        mbt_compat::arr_map(stops, fn(s) { { let __mbt_su_b_46 = s; ColorStop::{ offset: (s.offset - first.offset) * scale, palette_index: __mbt_su_b_46.palette_index, alpha: __mbt_su_b_46.alpha } } })
+        mbt_compat::arr_map(stops, fn(s) { ColorStop::{ ..s, offset: (s.offset - first.offset) * scale } })
       } else {
         stops
       }
@@ -362,7 +362,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         return Some(Option::None)
       }
       if range == 0.0 {
-        stops.push({ let __mbt_su_b_47 = last; ColorStop::{ offset: last.offset + 1.0, palette_index: __mbt_su_b_47.palette_index, alpha: __mbt_su_b_47.alpha } })
+        stops.push(ColorStop::{ ..last, offset: last.offset + 1.0 })
         range = 1.0
       }
       let stops = if range != 1.0 || first.offset != 0.0 {
@@ -376,7 +376,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         y0 = y0 + dy * first.offset
         r1 = r0 + dr * last.offset
         r0 = r0 + dr * first.offset
-        mbt_compat::arr_map(stops, fn(s) { { let __mbt_su_b_48 = s; ColorStop::{ offset: (s.offset - first.offset) * scale, palette_index: __mbt_su_b_48.palette_index, alpha: __mbt_su_b_48.alpha } } })
+        mbt_compat::arr_map(stops, fn(s) { ColorStop::{ ..s, offset: (s.offset - first.offset) * scale } })
       } else {
         stops
       }
@@ -401,19 +401,19 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         return Some(Option::None)
       }
       if range == 0.0 {
-        stops.push({ let __mbt_su_b_49 = last; ColorStop::{ offset: last.offset + 1.0, palette_index: __mbt_su_b_49.palette_index, alpha: __mbt_su_b_49.alpha } })
+        stops.push(ColorStop::{ ..last, offset: last.offset + 1.0 })
         range = 1.0
       }
       let scale : Float = 1.0 / range
-      let mut stops = mbt_compat::arr_map(stops, fn(st) { { let __mbt_su_b_50 = st; ColorStop::{ offset: (st.offset - first.offset) * scale, palette_index: __mbt_su_b_50.palette_index, alpha: __mbt_su_b_50.alpha } } })
+      let mut stops = mbt_compat::arr_map(stops, fn(st) { ColorStop::{ ..st, offset: (st.offset - first.offset) * scale } })
       s = 360.0 - s
       e = 360.0 - e
       if s >= e {
         let t = s
         s = e
         e = t
-        mbt_compat::arr_rev_in_place(stops)
-        stops = mbt_compat::arr_map(stops, fn(st) { { let __mbt_su_b_51 = st; ColorStop::{ offset: 1.0 - st.offset, palette_index: __mbt_su_b_51.palette_index, alpha: __mbt_su_b_51.alpha } } })
+        stops.reverse()
+        stops = mbt_compat::arr_map(stops, fn(st) { ColorStop::{ ..st, offset: 1.0 - st.offset } })
       }
       if s == e && ext != 0 {
         return Some(Option::None)

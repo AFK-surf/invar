@@ -149,24 +149,24 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// it is now, followed (in place of `placeholder`). `label`: what a screen reader calls it (none: its
 /// placeholder). The node made.
 pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, secret? : Bool, words? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String) -> view::View {
-  let placeholder = match placeholder { Some(__mbt_v) => __mbt_v, None => "" }
-  let font_size = match font_size { Some(__mbt_v) => __mbt_v, None => 15.0 }
-  let line = match line { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let min_lines = match min_lines { Some(__mbt_v) => __mbt_v, None => 1 }
-  let max_lines = match max_lines { Some(__mbt_v) => __mbt_v, None => 5 }
-  let color = match color { Some(__mbt_v) => __mbt_v, None => 0x1D1D1FFFL }
-  let placeholder_color = match placeholder_color { Some(__mbt_v) => __mbt_v, None => 0x8E8E93FFL }
-  let caret_color = match caret_color { Some(__mbt_v) => __mbt_v, None => 0x0A84FFFFL }
-  let command_sends = match command_sends { Some(__mbt_v) => __mbt_v, None => false }
-  let shorter = match shorter { Some(__mbt_v) => __mbt_v, None => no_words }
-  let trim = match trim { Some(__mbt_v) => __mbt_v, None => false }
-  let leaves = match leaves { Some(__mbt_v) => __mbt_v, None => [] }
-  let ime_action = match ime_action { Some(__mbt_v) => __mbt_v, None => 0 }
-  let paste_limit = match paste_limit { Some(__mbt_v) => __mbt_v, None => 0 }
-  let secret = match secret { Some(__mbt_v) => __mbt_v, None => false }
-  let words = match words { Some(__mbt_v) => __mbt_v, None => false }
-  let pasted = match pasted { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
+  let placeholder = match placeholder { Some(v) => v, None => "" }
+  let font_size = font_size.unwrap_or(15.0)
+  let line = line.unwrap_or(0.0)
+  let min_lines = min_lines.unwrap_or(1)
+  let max_lines = max_lines.unwrap_or(5)
+  let color = match color { Some(v) => v, None => 0x1D1D1FFFL }
+  let placeholder_color = match placeholder_color { Some(v) => v, None => 0x8E8E93FFL }
+  let caret_color = match caret_color { Some(v) => v, None => 0x0A84FFFFL }
+  let command_sends = command_sends.unwrap_or(false)
+  let shorter = match shorter { Some(v) => v, None => no_words }
+  let trim = trim.unwrap_or(false)
+  let leaves = match leaves { Some(v) => v, None => [] }
+  let ime_action = ime_action.unwrap_or(0)
+  let paste_limit = paste_limit.unwrap_or(0)
+  let secret = secret.unwrap_or(false)
+  let words = words.unwrap_or(false)
+  let pasted = match pasted { Some(v) => v, None => fn(_) { } }
+  let label = match label { Some(v) => v, None => "" }
 
   // (its size and its colours as said once, or followed as they change (`size_by`; `colors_by`: its words', its
   // placeholder's, its caret's): words written over a picture, as big as the picture is drawn, in the colour picked)
@@ -606,7 +606,7 @@ fn tree_fields_asked_told() -> Unit {
     }
   }
   tree_fields_asked.clear()
-  mbt_compat::arr_append(tree_fields_asked, kept)
+  tree_fields_asked.extend(kept)
   match give {
     Some(id) => {
       g().focus_moved(tree_said_id(id))
@@ -738,7 +738,7 @@ fn tree_field_pressing(id : view::NodeId) -> view::NodeId {
 /// menu, the pointer an I-beam over it. Adds no node: `v`, made a ground (View::as_ground), takes no press from what
 /// it holds nor counts as a button of its own.
 pub fn field_backdrop(v : view::View, field : Field, enabled? : () -> Bool) -> Unit {
-  let enabled = match enabled { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let enabled = match enabled { Some(v) => v, None => fn() { true } }
 
   v
   .presses(.By(enabled))
@@ -754,7 +754,7 @@ pub fn field_backdrop(v : view::View, field : Field, enabled? : () -> Bool) -> U
 /// primary press on it the field's (tree_field_target_of) while `enabled`: where `v` takes presses, a tap there the
 /// field's tap, a long press the field's .
 pub fn field_menu_on(v : view::View, field : Field, enabled? : () -> Bool) -> Unit {
-  let enabled = match enabled { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let enabled = match enabled { Some(v) => v, None => fn() { true } }
 
   let id = v.id()
   in_tree_window(v.tree, fn() { tree_field_menu_areas.set(id, (field, enabled)) })

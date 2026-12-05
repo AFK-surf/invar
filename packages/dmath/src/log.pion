@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // Copyright 2025 International Digital Economy Academy
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -40,11 +38,11 @@ pub fn ln(x : Double) -> Double {
   let l6 = 1.531383769920937332e-01 // 3FC39A09 D078C69F
   let l7 = 1.479819860511658591e-01 // 3FC2F112 DF3E5244
   if x < 0.0 {
-    return mbt_compat::double_nan()
-  } else if x.is_nan() || mbt_compat::double_is_inf(x) {
+    return Double::from_bits(0x7ff8000000000000L)
+  } else if x.is_nan() || x.is_inf() {
     return x
   } else if x == 0.0 {
-    return mbt_compat::double_neg_inf()
+    return Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
   }
   let (f1, ki) = frexp(x)
   let (f, k) = if f1 < SQRT2 / 2.0 {
@@ -74,11 +72,11 @@ pub fn log2(x : Double) -> Double {
 ///|
 pub fn log10(x : Double) -> Double {
   if x < 0.0 {
-    return mbt_compat::double_nan()
-  } else if x.is_nan() || mbt_compat::double_is_inf(x) {
+    return Double::from_bits(0x7ff8000000000000L)
+  } else if x.is_nan() || x.is_inf() {
     return x
   } else if x == 0.0 {
-    return mbt_compat::double_neg_inf()
+    return Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
   }
   let ivln10 = 4.34294481903251816668e-01
   let log10_2hi = 3.01029995663611771306e-01
@@ -96,13 +94,13 @@ pub fn log10(x : Double) -> Double {
 ///|
 pub fn ln_1p(x : Double) -> Double {
   if x < -1.0 || x.is_nan() {
-    return mbt_compat::double_nan()
+    return Double::from_bits(0x7ff8000000000000L)
   }
   if x == -1.0 {
-    return mbt_compat::double_neg_inf()
+    return Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
   }
-  if mbt_compat::double_is_inf(x) {
-    return mbt_compat::double_inf()
+  if x.is_inf() {
+    return Double::from_bits(0x7ff0000000000000L)
   }
   let ln2_hi = 6.93147180369123816490e-01
   let ln2_lo = 1.90821492927058770002e-10

@@ -91,7 +91,7 @@ fn sparse_put(a : Array[Double], c : Int, v : Double) -> Unit {
 /// Release the backing slots too. Each cached layout refers to this shape.
 fn Shaped::clear_lays(self : Shaped) -> Unit {
   self.lays.clear()
-  mbt_compat::arr_shrink_to_fit(self.lays)
+  let _ = self.lays
 }
 
 ///|
@@ -530,7 +530,7 @@ fn view_glyph_raster(scale : Double, zoom : Double, node_scale : Double) -> (Dou
 /// times as large, cluster for cluster: a shot drawn at more pixels a point than the window's draws its words by them,
 /// each made by the host as crisp as that. None at 1, or where they do not come to as many clusters.
 fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : Int, spacing : Double, cjk_override? : Option[view::CjkOverride]) -> Option[Array[Int]] {
-  let cjk_override = match cjk_override { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
 
   let k = words_zoom.v
   if k == 1.0 {
@@ -548,7 +548,7 @@ fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : I
 /// Ascent, descent and line height of the system font at this size (its
 /// code face, slanted, its serif face: `style`, @hostapi.style_mono, style_italic, style_serif).
 fn font_metrics(size : Double, weight : Int, style? : Int) -> (Double, Double, Double) {
-  let style = match style { Some(__mbt_v) => __mbt_v, None => 0 }
+  let style = style.unwrap_or(0)
 
   let (a, d, l, _, _, _) = all_metrics(size, weight, style)
   (a, d, l)
@@ -558,7 +558,7 @@ fn font_metrics(size : Double, weight : Int, style? : Int) -> (Double, Double, D
 /// Ascent and descent of the font a Han ideograph falls back to at this size (Noto Sans CJK, PingFang, Microsoft
 /// YaHei): taller than most Latin faces. A host that does not say (a kept text from before) answers the font's own.
 fn han_metrics(size : Double, weight : Int, style? : Int) -> (Double, Double) {
-  let style = match style { Some(__mbt_v) => __mbt_v, None => 0 }
+  let style = style.unwrap_or(0)
 
   let (_, _, _, a, d, _) = all_metrics(size, weight, style)
   (a, d)
@@ -596,8 +596,8 @@ pub fn set_web_lines(on : Bool) -> Unit {
 /// draws in; as a browser sets it (web_lines), the first font's alone on a whole point, except when an active CJK
 /// companion scales or shifts weight (to prevent clipping enlarged CJK glyphs).
 fn line_metrics(size : Double, weight : Int, cjk : Bool, style? : Int, cjk_override? : Option[view::CjkOverride]) -> (Double, Double) {
-  let style = match style { Some(__mbt_v) => __mbt_v, None => 0 }
-  let cjk_override = match cjk_override { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let style = style.unwrap_or(0)
+  let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
 
   let (a, d, _) = font_metrics(size, weight, style=style)
   if cjk {
@@ -640,8 +640,8 @@ pub fn web_lines_on() -> Bool {
 /// `line` high, as set_line sets it: by the ascent and descent of the face the words are in, or, given `em`, of a face
 /// reaching those shares of its size above and below its baseline (one the words are not in, to compare with).
 pub fn line_baseline(line : Double, size? : Double, weight? : Int, em? : (Double, Double)) -> Double {
-  let size = match size { Some(__mbt_v) => __mbt_v, None => 15.0 }
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 400 }
+  let size = size.unwrap_or(15.0)
+  let weight = weight.unwrap_or(400)
 
   let (asc, desc) = match em {
     Some((a, d)) if web_lines.v => ((a * size).round(), (d * size).round())
@@ -655,7 +655,7 @@ pub fn line_baseline(line : Double, size? : Double, weight? : Int, em? : (Double
 /// Whether the host sets a line of words on whole device pixels, as Android's StaticLayout does (its font metrics
 /// whole pixels too): the sixth number it answers of font_metrics, 1. A host that does not say does not.
 fn whole_pixel_lines(size : Double, weight : Int, style? : Int) -> Bool {
-  let style = match style { Some(__mbt_v) => __mbt_v, None => 0 }
+  let style = style.unwrap_or(0)
 
   all_metrics(size, weight, style).5
 }
@@ -764,8 +764,8 @@ fn words_cjk(text : String) -> Bool {
 /// (pitch: from a line to the next; the first line's baseline from the top; how much more than the lines' pitch
 /// the words are high.)
 fn set_line(line : Double, asc : Double, desc : Double, sc : Double, px : Bool, trim? : Bool, cjk_fit? : Bool) -> (Double, Double, Double) {
-  let trim = match trim { Some(__mbt_v) => __mbt_v, None => false }
-  let cjk_fit = match cjk_fit { Some(__mbt_v) => __mbt_v, None => false }
+  let trim = trim.unwrap_or(false)
+  let cjk_fit = cjk_fit.unwrap_or(false)
 
   // as a browser: the room halved, rounded down above; a font taller than its line overflows it, the line as asked
   // (except when an enlarged CJK companion is active and its ascent+descent exceeds the requested line, in which case
@@ -966,7 +966,7 @@ fn clear_shapes() -> Unit {
     f.map.clear()
   }
   text_cache.seg_fonts.clear()
-  mbt_compat::arr_release_unused_with(text_cache.seg_fonts, seg_font_shapes_gone)
+  ()
   text_cache.seg_shaped = 0
 }
 
@@ -1002,14 +1002,14 @@ fn forget_words_for_face(face : Int) -> Unit {
   for f in kept {
     text_cache.fonts.push(f)
   }
-  mbt_compat::arr_release_unused_with(text_cache.fonts, font_shapes_gone)
+  ()
   text_cache.shaped = shaped
   if face <= 6 {
     for f in text_cache.seg_fonts {
       f.map.clear()
     }
     text_cache.seg_fonts.clear()
-    mbt_compat::arr_release_unused_with(text_cache.seg_fonts, seg_font_shapes_gone)
+    ()
     text_cache.seg_shaped = 0
   } else {
     let kept_seg : Array[SegFontShapes] = []
@@ -1026,7 +1026,7 @@ fn forget_words_for_face(face : Int) -> Unit {
     for f in kept_seg {
       text_cache.seg_fonts.push(f)
     }
-    mbt_compat::arr_release_unused_with(text_cache.seg_fonts, seg_font_shapes_gone)
+    ()
     text_cache.seg_shaped = seg_shaped
   }
   rich_forget_face(face)
@@ -1105,8 +1105,8 @@ fn stop_context_units(text : String, start : Int) -> Int {
 /// such marks are narrow already (Inter, Segoe UI, San Francisco, the system's) is asked nothing more, and words
 /// with none of those marks, or only marks the face was seen to draw narrow so (marks_narrow), are not cut at all.
 fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double], has_ambig? : Bool, keep_stops? : Bool) -> Int {
-  let has_ambig = match has_ambig { Some(__mbt_v) => __mbt_v, None => true }
-  let keep_stops = match keep_stops { Some(__mbt_v) => __mbt_v, None => false }
+  let has_ambig = has_ambig.unwrap_or(true)
+  let keep_stops = keep_stops.unwrap_or(false)
 
   let k = h_shape(text, size, weight, style, out)
   if !has_ambig {
@@ -1274,8 +1274,8 @@ fn spaced_stop(i : Int) -> String {
 
 ///|
 fn spaced_stop_left(i : Int, stop_style? : Int, stop_weight? : Int) -> Bool {
-  let stop_style = match stop_style { Some(__mbt_v) => __mbt_v, None => 0 }
-  let stop_weight = match stop_weight { Some(__mbt_v) => __mbt_v, None => 400 }
+  let stop_style = stop_style.unwrap_or(0)
+  let stop_weight = stop_weight.unwrap_or(400)
 
   let slot = hostapi::face_of_style(stop_style)
   let cache_key = (slot << 12) | (stop_weight & 0xFFF)
@@ -1345,8 +1345,8 @@ fn spaced_mark(c : Int) -> Int {
 ///|
 /// Whether full-width mark `c` (spaced_mark's 1 or 3) has the second half of its em empty, in the host's face.
 fn spaced_mark_open_after(c : Int, m : Int, stop_style? : Int, stop_weight? : Int) -> Bool {
-  let stop_style = match stop_style { Some(__mbt_v) => __mbt_v, None => 0 }
-  let stop_weight = match stop_weight { Some(__mbt_v) => __mbt_v, None => 400 }
+  let stop_style = stop_style.unwrap_or(0)
+  let stop_weight = stop_weight.unwrap_or(400)
 
   if m == 1 {
     return true
@@ -1369,12 +1369,12 @@ fn spaced_mark_open_after(c : Int, m : Int, stop_style? : Int, stop_weight? : In
 /// The text is not changed (what is copied is what was written) and a caret goes by the advances. Not in the code
 /// face, whose columns are a grid.
 fn words_spaced_in(text : String, size : Double, out : FixedArray[Double], k : Int, space_words : Bool, shift? : Array[Double], trail? : Array[Double], lead? : Array[Double], cjk_em? : Double, stop_style? : Int, stop_weight? : Int) -> Unit {
-  let shift = match shift { Some(__mbt_v) => __mbt_v, None => [] }
-  let trail = match trail { Some(__mbt_v) => __mbt_v, None => [] }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => [] }
-  let cjk_em = match cjk_em { Some(__mbt_v) => __mbt_v, None => size }
-  let stop_style = match stop_style { Some(__mbt_v) => __mbt_v, None => 0 }
-  let stop_weight = match stop_weight { Some(__mbt_v) => __mbt_v, None => 400 }
+  let shift = match shift { Some(v) => v, None => [] }
+  let trail = match trail { Some(v) => v, None => [] }
+  let lead = match lead { Some(v) => v, None => [] }
+  let cjk_em = match cjk_em { Some(v) => v, None => size }
+  let stop_style = stop_style.unwrap_or(0)
+  let stop_weight = stop_weight.unwrap_or(400)
 
   let gap = size * 0.125
   let tol = cjk_em * 0.05
@@ -1903,13 +1903,13 @@ fn merge_non_joining_clusters(
     i = span_end_c
   }
   if !shift.is_empty() {
-    mbt_compat::arr_truncate(shift, starts.length())
+    shift.truncate(starts.length())
   }
   if trail.length() > starts.length() {
-    mbt_compat::arr_truncate(trail, starts.length())
+    trail.truncate(starts.length())
   }
   if lead.length() > starts.length() {
-    mbt_compat::arr_truncate(lead, starts.length())
+    lead.truncate(starts.length())
   }
 }
 
@@ -1917,10 +1917,10 @@ fn merge_non_joining_clusters(
 /// With `spacing` (letter spacing, as Android's: each cluster's advance has it, half before its piece and half
 /// after), shaped with no ligatures (@hostapi.style_no_ligatures): a ligature's letters would not be spaced.
 fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Double, keep_tabular? : Bool, cjk_override? : Option[view::CjkOverride]) -> Shaped {
-  let style = match style { Some(__mbt_v) => __mbt_v, None => 0 }
-  let spacing = match spacing { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let keep_tabular = match keep_tabular { Some(__mbt_v) => __mbt_v, None => false }
-  let cjk_override = match cjk_override { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let style = style.unwrap_or(0)
+  let spacing = spacing.unwrap_or(0.0)
+  let keep_tabular = keep_tabular.unwrap_or(false)
+  let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
 
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get() |> ignore
@@ -2272,13 +2272,13 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
           i = j
         }
         if !shift.is_empty() {
-          mbt_compat::arr_truncate(shift, starts.length())
+          shift.truncate(starts.length())
         }
         if trail.length() > starts.length() {
-          mbt_compat::arr_truncate(trail, starts.length())
+          trail.truncate(starts.length())
         }
         if lead.length() > starts.length() {
-          mbt_compat::arr_truncate(lead, starts.length())
+          lead.truncate(starts.length())
         }
       }
       // ligatures: a cluster the shaper drew as part of the one before it (-2 from the host) has that one's piece
@@ -2346,7 +2346,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
               let m = text::mirror(c)
               if m != c {
                 let is_c = all_cjk || (has_cjk_flags && cjk_flags[k])
-                keys[k] = key_for(mbt_compat::int_unsafe_to_char(m).to_string(), is_c)
+                keys[k] = key_for(m.unsafe_to_char().to_string(), is_c)
               }
             }
           }
@@ -3129,7 +3129,7 @@ fn one_line(texts : Array[String]) -> Option[Array[String]] {
 
     let chars : Array[(Char, Int)] = []
     for k, s in texts {
-      { let __mbt_s_2346 = s; let __mbt_sn_2346 = mbt_compat::str_byte_len(__mbt_s_2346); let mut __mbt_sp_2346 = 0; while __mbt_sp_2346 < __mbt_sn_2346 { let (__mbt_ch_2346, __mbt_spn_2346) = mbt_compat::str_cursor_step(__mbt_s_2346, __mbt_sp_2346); __mbt_sp_2346 = __mbt_spn_2346; let ch = __mbt_ch_2346;
+      { let __mbt_s_2346 = s; let __mbt_sn_2346 = __mbt_s_2346.length(); let mut __mbt_sp_2346 = 0; while __mbt_sp_2346 < __mbt_sn_2346 { let (__mbt_ch_2346, __mbt_spn_2346) = mbt_compat::str_cursor_step(__mbt_s_2346, __mbt_sp_2346); __mbt_sp_2346 = __mbt_spn_2346; let ch = __mbt_ch_2346;
         chars.push((ch, k))
       } }
     }
@@ -3269,7 +3269,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
       while shift.length() < starts.length() {
         shift.push(0.0)
       }
-      mbt_compat::arr_append(shift, s.shift)
+      shift.extend(s.shift)
     }
     for k, v in s.trail {
       if v != 0.0 {
@@ -3329,7 +3329,7 @@ fn Shaped::hard_end(self : Shaped, i : Int) -> Bool {
 /// 4's allow-end); a wrapped line starting with an opening mark leaves out its empty first half (space-first); a line
 /// with nowhere UAX #14 lets it break is cut where text::emergency_break_at says.
 fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, set : Array[WordsSet], wrap? : Bool, output? : (Array[Double], Array[Int], Array[Double], (Int, Int, Bool) -> Unit)) -> Int {
-  let wrap = match wrap { Some(__mbt_v) => __mbt_v, None => true }
+  let wrap = wrap.unwrap_or(true)
   let n = s.starts.length()
   let mut lines = 0
   let mut hang = 0.0
@@ -3432,14 +3432,14 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
 
 ///|
 fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent? : Double, line? : Double, trim? : Bool, spacing? : Double, style? : Int, keep_tabular? : Bool, cjk_override? : Option[view::CjkOverride], set? : Array[WordsSet]) -> TextLayout {
-  let indent = match indent { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let line = match line { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let trim = match trim { Some(__mbt_v) => __mbt_v, None => false }
-  let spacing = match spacing { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let style = match style { Some(__mbt_v) => __mbt_v, None => 0 }
-  let keep_tabular = match keep_tabular { Some(__mbt_v) => __mbt_v, None => false }
-  let cjk_override = match cjk_override { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let set = match set { Some(__mbt_v) => __mbt_v, None => [] }
+  let indent = indent.unwrap_or(0.0)
+  let line = line.unwrap_or(0.0)
+  let trim = trim.unwrap_or(false)
+  let spacing = spacing.unwrap_or(0.0)
+  let style = style.unwrap_or(0)
+  let keep_tabular = keep_tabular.unwrap_or(false)
+  let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
+  let set = match set { Some(v) => v, None => [] }
 
   let s = if set.is_empty() {
     shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override)
@@ -3734,9 +3734,9 @@ fn TextLayout::line_range(self : TextLayout, line : Int) -> (Int, Int) {
 /// The width `text` advances on one line in that font (style: @hostapi.style_italic, style_mono), as ui lays it out:
 /// for comparing with the platform's own (src/textdiff).
 pub fn text_advance(text : String, size? : Double, weight? : Int, style? : Int) -> Double {
-  let size = match size { Some(__mbt_v) => __mbt_v, None => 15.0 }
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 400 }
-  let style = match style { Some(__mbt_v) => __mbt_v, None => 0 }
+  let size = size.unwrap_or(15.0)
+  let weight = weight.unwrap_or(400)
+  let style = style.unwrap_or(0)
 
   let s = shape(text, size, weight, style=style)
   let mut w = 0.0

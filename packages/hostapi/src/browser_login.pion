@@ -72,8 +72,8 @@ pub struct BrowserLogin {
 /// language; on Android with `app=<the app's package>` added, for its way back to the app) where one is given, else
 /// shown the host's own page saying it can be closed.
 pub fn browser_login(path? : String, done? : String) -> Option[BrowserLogin] {
-  let path = match path { Some(__mbt_v) => __mbt_v, None => "/callback" }
-  let done = match done { Some(__mbt_v) => __mbt_v, None => "" }
+  let path = match path { Some(v) => v, None => "/callback" }
+  let done = match done { Some(v) => v, None => "" }
 
   let id = bl_start(path, done)
   if id == 0 {

@@ -58,7 +58,7 @@ fn leave_held_progress(p : View, at : Double) -> Double {
   let ends = st.come_ends()
   guard ends == ends else { return 0.0 }
   let t = p.drawn_while(fn(now) { now < ends })
-  let at = if t == mbt_compat::double_inf() { ends } else { t }
+  let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
   let from = st.come_from()
   let goal = st.come_goal()
   guard goal == goal else { return 0.0 }
@@ -103,7 +103,7 @@ fn show_held_share(v : View, going : Bool, at : Double) -> Double {
     let ends = st.come_ends()
     if whole == whole && whole >= 0.5 && ends == ends {
       let t = v.drawn_while(fn(now) { now < ends })
-      let at = if t == mbt_compat::double_inf() { ends } else { t }
+      let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
       let x = flex::come_tall_at(st, whole, at) / whole
       return if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
     }
@@ -386,7 +386,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           leaving_faders.push((old.fader, row, was_x, was_y, at))
           if in_list {
             // (drawn going as its place goes from its size, let go once that way is over at the longest)
-            { let __mbt_r = old.way_at; __mbt_r.v = (at) }
+            old.way_at.v = (at)
             old.held.set(2)
             held_scaled(old.fader, p, old.held, from, progress_of(old.way_at))
             p.leave(old.fader, dmax(leave, flex::move_most_ms))
@@ -423,7 +423,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         }
         let now = fader(p, k, waits)
         if in_list {
-          { let __mbt_r = now.way_at; __mbt_r.v = (if unseen && last_way_at > -1.0 / 0.0 { last_way_at } else { at }) }
+          now.way_at.v = (if unseen && last_way_at > -1.0 / 0.0 { last_way_at } else { at })
           now.held.set(1)
           held_scaled(now.fader, p, now.held, from, progress_of(now.way_at))
           // (held by the way this change set out on alone: once that is over (the longest a way goes, as what went is

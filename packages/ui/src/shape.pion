@@ -13,8 +13,8 @@ import "paint"
 /// A box `w` by `h` that draws `shapes` over its ground, one after another (in its own coordinates, from its top left);
 /// `name`: what it is (an icon's ".../icon/<name>/...": what a scripted run's `icon:<name>` finds, as an image's source).
 pub fn Ctx::shapes(self : Ctx, shapes : Array[paint::Shape], w~ : Size, h~ : Size, name? : String, by_ink? : Bool) -> Int {
-  let name = match name { Some(__mbt_v) => __mbt_v, None => "" }
-  let by_ink = match by_ink { Some(__mbt_v) => __mbt_v, None => false }
+  let name = match name { Some(v) => v, None => "" }
+  let by_ink = by_ink.unwrap_or(false)
 
   let i = self.alloc_part(kind_box, true, false)
   let n = self.nodes[i]
@@ -165,7 +165,7 @@ fn shape_bands(shapes : Array[paint::Shape], split_strokes~ : Bool = false) -> S
   for s in shapes {
     let f = if s.fill != 0L { shape_band_of(s.outlines, true, 0.0, s.even_odd) } else { [] }
     for b in f {
-      mbt_compat::arr_append(segs, b.pieces)
+      segs.extend(b.pieces)
     }
     fills.push(f)
     let st = if s.stroke != 0L && s.width > 0.0 {
@@ -174,7 +174,7 @@ fn shape_bands(shapes : Array[paint::Shape], split_strokes~ : Bool = false) -> S
       []
     }
     for b in st {
-      mbt_compat::arr_append(segs, b.pieces)
+      segs.extend(b.pieces)
     }
     strokes.push(st)
   }
@@ -243,7 +243,7 @@ fn shape_bands_center(bands : ShapeBands) -> Option[(Double, Double)] {
 /// Bands of a shape put at (`ox`, `oy`), `hw` half its stroke's width (0: a fill), in `color`: their pieces after the
 /// frame's, an instance each.
 fn Ctx::emit_bands(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeBand], hw : Double, color : Int64, alpha : Double, ink_center? : Option[(Double, Double)]) -> Unit {
-  let ink_center = match ink_center { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let ink_center = match ink_center { Some(v) => v, None => Option::None }
 
   let mark_ink = glass_paint.ink_r > 0.0 || glass_paint.ink_line
   let center = if mark_ink {
@@ -275,7 +275,7 @@ fn Ctx::emit_bands(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeBand
 /// Emit bands referencing pre-concatenated `ShapeBands.segs` starting at piece index `seg_off`, returning the next
 /// piece index (avoids appending to `self.segs` and slicing back out when building a `ViewBlock`).
 fn Ctx::emit_bands_at(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeBand], hw : Double, color : Int64, alpha : Double, seg_off : Int, ink_center? : Option[(Double, Double)]) -> Int {
-  let ink_center = match ink_center { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let ink_center = match ink_center { Some(v) => v, None => Option::None }
   let mark_ink = glass_paint.ink_r > 0.0 || glass_paint.ink_line
   let center = if mark_ink {
     match ink_center {

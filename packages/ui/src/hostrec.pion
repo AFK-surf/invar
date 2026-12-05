@@ -72,12 +72,12 @@ fn rec_image_ready(id : Int, out : FixedArray[Double]) -> Unit {
 fn host_answers_of(lines : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
   let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for v in lines.split("\n") {
-    let line = mbt_compat::str_to_owned(v)
+    let line = v
     let start = match mbt_compat::str_find(line, "TEXTREC ") {
       Some(i) => i + 8
-      None => if mbt_compat::str_has_prefix(line, "{") { 0 } else { continue }
+      None => if line.starts_with("{") { 0 } else { continue }
     }
-    let j = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=start))) { Ok(__mbt_ok_20) => __mbt_ok_20, Err(_) => continue }
+    let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=start)) { Ok(v) => v, Err(_) => continue }
     guard j is .Object(m) else { continue }
     for kind in ["ib", "is", "pn", "ps", "pi", "wa"] {
       match (m.get(kind), m.get("r")) {

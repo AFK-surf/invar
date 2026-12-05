@@ -161,7 +161,7 @@ pub fn Room::tall(self : Room, v : View) -> Double {
 fn Room::measure(self : Room, w : Double) -> Unit {
   let live = mbt_compat::arr_filter(self.measured, fn(m) { m.0.alive() })
   self.measured.clear()
-  mbt_compat::arr_append(self.measured, live)
+  self.measured.extend(live)
   let mut i = 0
   let marks = self.tree.room_marks
   // (one asked as those read are made is measured as it is asked: those after it too)
@@ -308,7 +308,7 @@ fn Tree::room_bindings_run(self : Tree) -> Unit {
   }
   if self.draining == 0 {
     self.bindings_due.clear()
-    mbt_compat::arr_append(self.bindings_due, rest)
+    self.bindings_due.extend(rest)
   }
   self.boxes_flushed()
 }

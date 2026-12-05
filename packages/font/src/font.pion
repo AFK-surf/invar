@@ -61,7 +61,7 @@ fn u32(b : Bytes, i : Int) -> Int {
 fn tag_at(b : Bytes, i : Int) -> String {
   let sb = StringBuilder()
   for k in 0..<4 {
-    sb.write_char(mbt_compat::int_unsafe_to_char(u8(b, i + k)))
+    sb.write_char(u8(b, i + k).unsafe_to_char())
   }
   sb.to_string()
 }
@@ -384,7 +384,7 @@ pub struct Metrics {
 
 ///|
 pub fn Face::metrics(self : Face, coords? : Array[Int]) -> Metrics {
-  let coords = match coords { Some(__mbt_v) => __mbt_v, None => [] }
+  let coords = match coords { Some(v) => v, None => [] }
 
   let b = self.data
   let fi = fn(v : Int) -> Float { Float::from_int(v) }
@@ -569,10 +569,10 @@ pub fn Face::names(self : Face) -> Array[NameRecord] {
         let u = u16(b, off + i)
         if u >= 0xD800 && u < 0xDC00 && i + 3 < len {
           let lo = u16(b, off + i + 2)
-          sb.write_char(mbt_compat::int_unsafe_to_char(0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)))
+          sb.write_char((0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)).unsafe_to_char())
           i += 4
         } else {
-          sb.write_char(mbt_compat::int_unsafe_to_char(u))
+          sb.write_char(u.unsafe_to_char())
           i += 2
         }
       }
@@ -580,7 +580,7 @@ pub fn Face::names(self : Face) -> Array[NameRecord] {
     } else if platform == 1 && encoding == 0 {
       let sb = StringBuilder()
       for i in 0..<len {
-        sb.write_char(mbt_compat::int_unsafe_to_char(mac_roman(u8(b, off + i))))
+        sb.write_char(mac_roman(u8(b, off + i)).unsafe_to_char())
       }
       Some(sb.to_string())
     } else {
@@ -678,7 +678,7 @@ pub fn Face::glyph_bbox(self : Face, glyph : Int) -> Option[(Int, Int, Int, Int)
 ///|
 /// A glyph's outline in font units, None where it has none (an empty glyph has an empty one).
 pub fn Face::outline(self : Face, glyph : Int, coords? : Array[Int]) -> Option[Array[PathCmd]] {
-  let coords = match coords { Some(__mbt_v) => __mbt_v, None => [] }
+  let coords = match coords { Some(v) => v, None => [] }
 
   if self.tables.contains("glyf") {
     let pts = GlyfPoints::new()

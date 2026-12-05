@@ -68,11 +68,11 @@ fn progress_percent(v : Double, min : Double, max : Double) -> String {
 /// it was asked for), as the button's is. The node.
 
 pub fn progress(parent : view::View, value : () -> Option[Double], look : (view::View, Progress) -> Unit, min? : Double, max? : Double, value_text? : (Double) -> String, label? : () -> String, finishing? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let min = match min { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let max = match max { Some(__mbt_v) => __mbt_v, None => 100.0 }
-  let label = match label { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let finishing = match finishing { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let min = min.unwrap_or(0.0)
+  let max = max.unwrap_or(100.0)
+  let label = match label { Some(v) => v, None => fn() { "" } }
+  let finishing = match finishing { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let p : Progress = Progress::{ now: value, min: min, max: max, ending: finishing }
   let text_of = match value_text {

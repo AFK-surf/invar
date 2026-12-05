@@ -17,7 +17,7 @@ import "view"
 /// ASCII A..Z folded to a..z for case-insensitive typeahead matching.
 fn typeahead_small(s : String) -> String {
   let b = StringBuilder()
-  { let __mbt_s_18 = s; let __mbt_sn_18 = mbt_compat::str_byte_len(__mbt_s_18); let mut __mbt_sp_18 = 0; while __mbt_sp_18 < __mbt_sn_18 { let (__mbt_ch_18, __mbt_spn_18) = mbt_compat::str_cursor_step(__mbt_s_18, __mbt_sp_18); __mbt_sp_18 = __mbt_spn_18; let c = __mbt_ch_18;
+  { let __mbt_s_18 = s; let __mbt_sn_18 = __mbt_s_18.length(); let mut __mbt_sp_18 = 0; while __mbt_sp_18 < __mbt_sn_18 { let (__mbt_ch_18, __mbt_spn_18) = mbt_compat::str_cursor_step(__mbt_s_18, __mbt_sp_18); __mbt_sp_18 = __mbt_spn_18; let c = __mbt_ch_18;
     if c >= 'A' && c <= 'Z' {
       b.write_char((c.to_int() + 32).unsafe_to_char())
     } else {
@@ -43,7 +43,7 @@ pub struct Typeahead {
 ///|
 /// A new typeahead matcher whose buffer resets when consecutive keys are more than `window_ms` apart.
 pub fn Typeahead::new(window_ms? : Double) -> Typeahead {
-  let window_ms = match window_ms { Some(__mbt_v) => __mbt_v, None => 500.0 }
+  let window_ms = window_ms.unwrap_or(500.0)
 
   Typeahead::{ window_ms: window_ms, typed: mbt_compat::ref_new(("", 0.0)) }
 }
@@ -81,7 +81,7 @@ pub fn Typeahead::match_next(self : Typeahead, c : Char, at : Double, live : Arr
   }
   for d in 0..<n {
     let i = mbt_compat::mod_checked_i32((start + d), n)
-    if mbt_compat::str_has_prefix(typeahead_small(text_of(i)), find) {
+    if typeahead_small(text_of(i)).starts_with(find) {
       live[i].ask_focus(visible=true) |> ignore
       return true
     }

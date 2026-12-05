@@ -12,9 +12,9 @@ import "view"
 /// `interval_ms` on the tree timeline (`View::at_moment`). Stops immediately when released, disabled, no longer taking
 /// input, unmounted, or when the returned stop function is called.
 pub fn repeat_hold(v : view::View, step : () -> Unit, delay_ms? : Double, interval_ms? : Double, disabled? : () -> Bool) -> () -> Unit {
-  let delay_ms = match delay_ms { Some(__mbt_v) => __mbt_v, None => 400.0 }
-  let interval_ms = match interval_ms { Some(__mbt_v) => __mbt_v, None => 70.0 }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let delay_ms = delay_ms.unwrap_or(400.0)
+  let interval_ms = interval_ms.unwrap_or(70.0)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   // use reactive Signal for `stopped` so `v.reacts` satisfies INVAR_E008 reactive audit.
   let stopped = signals::signal(false)

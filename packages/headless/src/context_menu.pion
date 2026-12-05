@@ -20,8 +20,8 @@ import "view"
 /// made, the area its look already is).
 
 pub fn context_menu(parent : view::View, on_open : (view::Menu) -> Unit, look : (view::View) -> Unit, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     look(v)

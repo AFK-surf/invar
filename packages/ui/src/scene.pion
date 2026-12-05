@@ -300,8 +300,8 @@ fn push_clip_r(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, 
     clip_say_window(false)
     return
   }
-  let outer_kept = match outer_kept { Some(__mbt_v) => __mbt_v, None => false }
-  let outer_whole = match outer_whole { Some(__mbt_v) => __mbt_v, None => false }
+  let outer_kept = outer_kept.unwrap_or(false)
+  let outer_whole = outer_whole.unwrap_or(false)
 
   let has_outer = clip_has_outer(k)
   // (an outer apart from the clip it is in, where that is laid out (clip_apart): not measured against it, kept unless
@@ -830,7 +830,7 @@ fn on_glyph_row(top : Double, base : Double, oy : Double, sc : Double) -> Double
 /// it was drawn at): `x` set on the whole pixel column its quarter-pixel phase is drawn from (glyph_col_of, as
 /// `glyph_sub` chose the phase), then `ox` in whole pixels; a zoomed glyph, drawn at no phase, on the nearest pixel.
 fn on_glyph_col(x : Double, ox : Double, sc : Double, z? : Double) -> Double {
-  let z = match z { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let z = z.unwrap_or(1.0)
 
   if sc <= 0.0 {
     return x + ox
@@ -843,7 +843,7 @@ fn on_glyph_col(x : Double, ox : Double, sc : Double, z? : Double) -> Double {
 /// Where a glyph's picture goes across, `x` as painted and its own offset `ox`: on the pixels where it is laid out
 /// (glyph_origin_x, glyphs_carried).
 fn glyph_x(x : Double, ox : Double, sc : Double, z? : Double) -> Double {
-  let z = match z { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let z = z.unwrap_or(1.0)
 
   let m = glyphs_carried[0] - glyph_origin_x.v
   on_glyph_col(x - m, ox, sc, z=z) + m
@@ -1288,8 +1288,8 @@ let empty_bool_fixed : FixedArray[Bool] = FixedArray::make(0, false)
 
 ///|
 fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in? : Double, spans? : Array[(Int, Int, Int64)], font? : (Double, Int, Int, Double), unplaced? : Array[UnplacedGlyph]) -> Unit {
-  let center_in = match center_in { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let spans = match spans { Some(__mbt_v) => __mbt_v, None => empty_text_spans }
+  let center_in = center_in.unwrap_or(-1.0)
+  let spans = match spans { Some(v) => v, None => empty_text_spans }
 
   let s = tl.shaped
   let n = s.starts.length()
@@ -1469,7 +1469,7 @@ fn span_color(spans : Array[(Int, Int, Int64)], off : Int, color : Int64) -> Int
 /// What node `n` holds, painted in turn (what goes over its siblings after them); but what `but` says is painted
 /// apart (the old frame's root, the one old view the window's: its layers, over the window's tree: view_paint).
 fn Ctx::paint_held(self : Ctx, n : Node, alpha : Double, but? : (Int) -> Bool) -> Unit {
-  let but = match but { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
+  let but = match but { Some(v) => v, None => fn(_) { false } }
 
   // (an old view's list that scrolled this frame: all of it where it shows drawn anew, told to what works out what a
   // host draws again, h_present)

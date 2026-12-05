@@ -62,7 +62,7 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
   let raw = self.words_over_now()
   let out : Array[String] = []
   for f in raw {
-    if mbt_compat::str_has_prefix(f, "words_over:") {
+    if f.starts_with("words_over:") {
       out.push(f)
     } else {
       out.push("words_over: " + f)

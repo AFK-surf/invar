@@ -56,7 +56,7 @@ fn ascii85(data : Bytes) -> Bytes {
 fn push85(out : Array[Byte], group : FixedArray[Int], count : Int) -> Unit {
   let mut v = 0UL
   for k in 0..<5 {
-    v = v * 85UL + mbt_compat::int_to_uint64(group[k])
+    v = v * 85UL + group[k].to_int64().reinterpret_as_uint64()
   }
   for k in 0..<count {
     out.push(((v >> (24 - 8 * k)) & 255UL).to_int().to_byte())

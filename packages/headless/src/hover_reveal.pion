@@ -39,8 +39,8 @@ pub fn HoverReveal::shown(self : HoverReveal) -> Bool {
 /// does (its caller's: a finger's pointing, a narrow screen). The focus is left to each node: Tab comes to it shown or
 /// not, and it shows as the focus is shown on it.
 pub fn hover_reveal(host : view::View, action : view::View, also? : Array[view::View], always? : () -> Bool) -> HoverReveal {
-  let also = match also { Some(__mbt_v) => __mbt_v, None => [] }
-  let always = match always { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let also = match also { Some(v) => v, None => [] }
+  let always = match always { Some(v) => v, None => fn() { false } }
 
   let targets = ({ let __mbt_sp_1 = []; __mbt_sp_1.push(action); for __mbt_spe_2 in also { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1 })
   let shown = fn() {

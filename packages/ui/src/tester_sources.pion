@@ -108,7 +108,7 @@ fn Ctx::old_source_said(self : Ctx, i : Int) -> String {
 fn words_short(w : String) -> String {
   let sb = StringBuilder()
   let mut count = 0
-  { let __mbt_s_107 = w; let __mbt_sn_107 = mbt_compat::str_byte_len(__mbt_s_107); let mut __mbt_sp_107 = 0; while __mbt_sp_107 < __mbt_sn_107 { let (__mbt_ch_107, __mbt_spn_107) = mbt_compat::str_cursor_step(__mbt_s_107, __mbt_sp_107); __mbt_sp_107 = __mbt_spn_107; let ch = __mbt_ch_107;
+  { let __mbt_s_107 = w; let __mbt_sn_107 = __mbt_s_107.length(); let mut __mbt_sp_107 = 0; while __mbt_sp_107 < __mbt_sn_107 { let (__mbt_ch_107, __mbt_spn_107) = mbt_compat::str_cursor_step(__mbt_s_107, __mbt_sp_107); __mbt_sp_107 = __mbt_spn_107; let ch = __mbt_ch_107;
     if count == 24 {
       sb.write_string("…")
       break
@@ -123,7 +123,7 @@ fn words_short(w : String) -> String {
 /// Node `id` of the window's tree's places as a fault naming it says them after what it says of it (source_said): ",
 /// made at …" (` (made at …)` where `paren`), "" where they are not kept.
 fn tree_source_said(id : view::NodeId, paren? : Bool) -> String {
-  let paren = match paren { Some(__mbt_v) => __mbt_v, None => false }
+  let paren = paren.unwrap_or(false)
 
   let s = source_said(id)
   if s == "" {

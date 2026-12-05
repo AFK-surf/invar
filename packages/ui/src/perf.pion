@@ -234,7 +234,7 @@ fn Tester::wanted_next(self : Tester) -> Double {
   } else if c.wake_at > 0.0 {
     c.wake_at
   } else {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   }
 }
 
@@ -323,8 +323,8 @@ fn bench_frame_ends() -> Unit {
 /// as a device's (the Tester's words-over check, words_over.pion, finds nothing in them; Tester::text_runs none). Until
 /// the script ends or `max` of the display's frames went by. What the Tester logged.
 pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, each~ : (Tester, Bool) -> Unit, around? : (Int, Bool) -> Unit) -> Array[String] {
-  let fps = match fps { Some(__mbt_v) => __mbt_v, None => 120.0 }
-  let max = match max { Some(__mbt_v) => __mbt_v, None => 20000 }
+  let fps = fps.unwrap_or(120.0)
+  let max = max.unwrap_or(20000)
 
   self.fake.logs.clear()
   // (who drew each instance not kept, as a device keeps it not: the Tester's words-over check's, each instance's owner
@@ -407,7 +407,7 @@ pub fn Tester::bench_whole(self : Tester, on : Bool) -> Unit {
 /// what the app's scripts/appbench.sh reads of a phone.
 fn perf_log(c : Ctx, t : Double, tree : Double, work : Double, present : Double) -> Unit {
   if perf_frames_on.v < 0 {
-    { let __mbt_r = perf_frames_on; __mbt_r.v = (if hostapi::env("MBUI_PROBE_FRAMES") == "1" { 1 } else { 0 }) }
+    perf_frames_on.v = (if hostapi::env("MBUI_PROBE_FRAMES") == "1" { 1 } else { 0 })
   }
   if perf_frames_on.v == 0 {
     return

@@ -43,9 +43,9 @@ struct TreeStream {
 /// stream in one node: given to another while one draws it, a fault. The box made.
 
 pub fn stream(parent : view::View, s : Stream, fit? : Fit, closes? : Bool, layer? : () -> Bool, loc~ : String = "") -> view::View {
-  let fit = match fit { Some(__mbt_v) => __mbt_v, None => Fit::FitFill }
-  let closes = match closes { Some(__mbt_v) => __mbt_v, None => true }
-  let layer = match layer { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let fit = match fit { Some(v) => v, None => Fit::FitFill }
+  let closes = closes.unwrap_or(true)
+  let layer = match layer { Some(v) => v, None => fn() { false } }
 
   parent.box(made_for=loc, fn(b) {
     let id = b.id()

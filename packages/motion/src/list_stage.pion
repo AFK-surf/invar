@@ -119,8 +119,8 @@ pub struct ListStage {
 /// Create an empty `ListStage` with a bounded tail inspection window and a pure key predicate `is_rekey`
 /// used on initial/non-staged ingests without invoking `inspect`.
 pub fn ListStage::new(tail_window? : Int, is_rekey? : (String) -> Bool) -> ListStage {
-  let tail_window = match tail_window { Some(__mbt_v) => __mbt_v, None => 64 }
-  let is_rekey = match is_rekey { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
+  let tail_window = tail_window.unwrap_or(64)
+  let is_rekey = match is_rekey { Some(v) => v, None => fn(_) { false } }
 
   let win = if tail_window > 0 { tail_window } else { 64 }
   ListStage::{
@@ -616,7 +616,7 @@ pub struct StageOriginTracker {
 ///|
 /// Create a new `StageOriginTracker` with an anchor predicate `is_anchor`.
 pub fn StageOriginTracker::new(is_anchor? : (String) -> Bool) -> StageOriginTracker {
-  let is_anchor = match is_anchor { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
+  let is_anchor = match is_anchor { Some(v) => v, None => fn(_) { true } }
 
   StageOriginTracker::{ is_anchor: is_anchor, judged: Option::None, last_origin: .Initial, had: [], settled: false }
 }

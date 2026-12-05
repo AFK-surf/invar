@@ -65,12 +65,12 @@ fn kept_array[T](a : Array[T], fresh : () -> Array[T]) -> WindowKept {
       let held = a.copy()
       fn() {
         a.clear()
-        mbt_compat::arr_append(a, held)
+        a.extend(held)
       }
     },
     fresh: fn() {
       a.clear()
-      mbt_compat::arr_append(a, fresh())
+      a.extend(fresh())
     },
   }
 }

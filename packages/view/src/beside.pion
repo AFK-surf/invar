@@ -55,15 +55,15 @@ pub fn Along::__mbt_debug_repr(self : Along) -> mbt_compat::MbtDebugRepr {
 /// placed so, its anchor clear of it: moved along its side till `padding` clear of it, where that keeps it in the
 /// window, else past it across (below it, a box at the window's top). Its top left, and the side it went on.
 pub fn place_beside(anchor : (Double, Double, Double, Double), w : Double, h : Double, vw : Double, vh : Double, side? : Side, along? : Along, offset? : Double, along_offset? : Double, padding? : Double, flip? : Bool, on? : Side, lock_side? : Bool, rtl? : Bool, clear? : (Double, Double, Double, Double), away? : (Double, Double, Double, Double)) -> (Double, Double, Side) {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => Side::Bottom }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => Along::Middle }
-  let offset = match offset { Some(__mbt_v) => __mbt_v, None => 4.0 }
-  let along_offset = match along_offset { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let padding = match padding { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let flip = match flip { Some(__mbt_v) => __mbt_v, None => true }
-  let lock_side = match lock_side { Some(__mbt_v) => __mbt_v, None => false }
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let clear = match clear { Some(__mbt_v) => __mbt_v, None => (0.0, 0.0, 0.0, 0.0) }
+  let side = match side { Some(v) => v, None => Side::Bottom }
+  let along = match along { Some(v) => v, None => Along::Middle }
+  let offset = offset.unwrap_or(4.0)
+  let along_offset = along_offset.unwrap_or(0.0)
+  let padding = padding.unwrap_or(8.0)
+  let flip = flip.unwrap_or(true)
+  let lock_side = lock_side.unwrap_or(false)
+  let rtl = rtl.unwrap_or(false)
+  let clear = match clear { Some(v) => v, None => (0.0, 0.0, 0.0, 0.0) }
 
   let (ax, ay, aw, ah) = anchor
   let (top, right, foot, left) = clear
@@ -241,16 +241,16 @@ pub fn BesideWidth::__mbt_debug_repr(self : BesideWidth) -> mbt_compat::MbtDebug
 /// layer over all of the window holds, is never left over what is round what scrolls its words; leaving, where it last
 /// went, as ever, unless it was out of sight then.
 pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, flip? : Bool, while_seen? : Bool) -> View {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => Side::Bottom }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => Along::Middle }
-  let offset = match offset { Some(__mbt_v) => __mbt_v, None => 4.0 }
-  let padding = match padding { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let at_pointer = match at_pointer { Some(__mbt_v) => __mbt_v, None => false }
-  let width = match width { Some(__mbt_v) => __mbt_v, None => BesideWidth::Own }
-  let along_offset = match along_offset { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let holds_side = match holds_side { Some(__mbt_v) => __mbt_v, None => false }
-  let flip = match flip { Some(__mbt_v) => __mbt_v, None => true }
-  let while_seen = match while_seen { Some(__mbt_v) => __mbt_v, None => false }
+  let side = match side { Some(v) => v, None => Side::Bottom }
+  let along = match along { Some(v) => v, None => Along::Middle }
+  let offset = offset.unwrap_or(4.0)
+  let padding = padding.unwrap_or(8.0)
+  let at_pointer = at_pointer.unwrap_or(false)
+  let width = match width { Some(v) => v, None => BesideWidth::Own }
+  let along_offset = along_offset.unwrap_or(0.0)
+  let holds_side = holds_side.unwrap_or(false)
+  let flip = flip.unwrap_or(true)
+  let while_seen = while_seen.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
   n.set_beside_piece(piece)
@@ -331,14 +331,14 @@ pub fn View::beside_slide(self : View, slide : () -> Option[(Double, Double, Dou
 /// (`View::beside` with the same placement parameters).
 
 pub fn View::float_beside(self : View, anchor : Option[View], side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, loc~ : String = "") -> View {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => Side::Bottom }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => Along::Middle }
-  let offset = match offset { Some(__mbt_v) => __mbt_v, None => 4.0 }
-  let padding = match padding { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let at_pointer = match at_pointer { Some(__mbt_v) => __mbt_v, None => false }
-  let width = match width { Some(__mbt_v) => __mbt_v, None => BesideWidth::Own }
-  let along_offset = match along_offset { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let holds_side = match holds_side { Some(__mbt_v) => __mbt_v, None => false }
+  let side = match side { Some(v) => v, None => Side::Bottom }
+  let along = match along { Some(v) => v, None => Along::Middle }
+  let offset = offset.unwrap_or(4.0)
+  let padding = padding.unwrap_or(8.0)
+  let at_pointer = at_pointer.unwrap_or(false)
+  let width = match width { Some(v) => v, None => BesideWidth::Own }
+  let along_offset = along_offset.unwrap_or(0.0)
+  let holds_side = holds_side.unwrap_or(false)
 
   self.over(Live::Is(true), loc=loc) |> ignore
   match anchor {
@@ -358,14 +358,14 @@ pub fn View::float_beside(self : View, anchor : Option[View], side? : Side, alon
 /// (@motion's moves_for, by the same that says its anchor): where it is placed is only ever beside its anchor now.
 
 pub fn View::beside_by(self : View, anchor : Live[NodeId], side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, loc~ : String = "") -> View {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => Side::Bottom }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => Along::Middle }
-  let offset = match offset { Some(__mbt_v) => __mbt_v, None => 4.0 }
-  let padding = match padding { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let at_pointer = match at_pointer { Some(__mbt_v) => __mbt_v, None => false }
-  let width = match width { Some(__mbt_v) => __mbt_v, None => BesideWidth::Own }
-  let along_offset = match along_offset { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let holds_side = match holds_side { Some(__mbt_v) => __mbt_v, None => false }
+  let side = match side { Some(v) => v, None => Side::Bottom }
+  let along = match along { Some(v) => v, None => Along::Middle }
+  let offset = offset.unwrap_or(4.0)
+  let padding = padding.unwrap_or(8.0)
+  let at_pointer = at_pointer.unwrap_or(false)
+  let width = match width { Some(v) => v, None => BesideWidth::Own }
+  let along_offset = along_offset.unwrap_or(0.0)
+  let holds_side = holds_side.unwrap_or(false)
 
   self.bind(loc=loc, .BesideOf, anchor, .Place, fn(a) {
     self.beside(a, side=side, along=along, offset=offset, padding=padding, at_pointer=at_pointer, width=width, piece?=piece, along_offset=along_offset, holds_side=holds_side, host?=host)
@@ -522,7 +522,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
     }
   }
   self.besides_at.clear()
-  mbt_compat::arr_append(self.besides_at, live)
+  self.besides_at.extend(live)
   // (1 being placed, 2 placed beside its anchor, 3 refused: where it is laid out)
   let state : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
   let set_unplaced = fn(at : Int, unplaced : Bool) -> Unit {
@@ -636,7 +636,7 @@ fn Tree::beside_narrowed(self : Tree, at : Int, own : Bool) -> Unit {
 /// Where node `at` is drawn in the window as the tree is placed now and how big (Tree::projected), none where it is no
 /// live node.
 fn Tree::window_place(self : Tree, at : Int, for_beside? : Bool) -> Option[(Double, Double, Double)] {
-  let for_beside = match for_beside { Some(__mbt_v) => __mbt_v, None => false }
+  let for_beside = for_beside.unwrap_or(false)
 
   if at < 0 || at >= self.nodes.length() || !self.nodes[at].live {
     return Option::None
@@ -781,8 +781,8 @@ pub fn View::drawn_scale(self : View) -> Double {
 /// A finger or a button went down in the window at `at`, wherever it lands (the host's, before it goes to
 /// what takes it): one change at that moment, told to what follows the window's presses (View::window_downs).
 pub fn Tree::went_down(self : Tree, at : Double, x? : Double, y? : Double) -> Unit {
-  let x = match x { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let y = match y { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let x = x.unwrap_or(-1.0)
+  let y = y.unwrap_or(-1.0)
 
   self.event(at, fn() {
     let (count, _, _) = self.pressed_anywhere.untracked()
@@ -798,7 +798,7 @@ pub fn Tree::went_down(self : Tree, at : Double, x? : Double, y? : Double) -> Un
 /// down while it was down), not one finger let go alone.
 // called_off said to View::window_called_off (zz_invar_list_lift.pion)
 pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool) -> Unit {
-  let called_off = match called_off { Some(__mbt_v) => __mbt_v, None => false }
+  let called_off = called_off.unwrap_or(false)
   self.event(at, fn() {
     let_go_called_off.v = called_off
     self.held_anywhere.set(false)
@@ -969,7 +969,7 @@ pub fn Tree::drawn_name(self : Tree, id : NodeId) -> String {
 /// same: what is kept is what each change laid it out at, never what a frame happened to see.
 
 pub fn View::keeps_width[T : Eq](self : View, by : () -> T, most? : () -> Double, loc~ : String = "") -> View {
-  let most = match most { Some(__mbt_v) => __mbt_v, None => fn() { mbt_compat::double_inf() } }
+  let most = match most { Some(v) => v, None => fn() { Double::from_bits(0x7ff0000000000000L) } }
 
   let widest : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
   self.min_width(loc=loc, Live::By(fn() {

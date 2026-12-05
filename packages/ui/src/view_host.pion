@@ -397,10 +397,10 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
   focus_told_tree(g())
   // (the old frame: the old views in the tree, where they are placed; or what is built around them, which puts them
   // where it says: old_views_here)
-  { let __mbt_r = g_view; __mbt_r.v = (match around {
+  g_view.v = (match around {
     Some(f) => f
     Option::None => old_frame
-  }) }
+  })
   old_around.v = around is Some(_)
 }
 
@@ -850,7 +850,7 @@ fn view_forget() -> Unit {
 /// size of words `scale` its node's are at (View::words_scale's: the system's, as an old view's are, Ctx::sp, but where
 /// it says its words are as said), the look's size and line said at 1.
 fn view_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   view_words_measure_set(words, look, false, width, scale, tabular=tabular)
 }
@@ -859,7 +859,7 @@ fn view_words_measure(words : String, look : view::WordsLook, width : Double, sc
 /// Words of a node made once that keep their line breaks (View::words_breaks) measured as they are drawn: the tree's
 /// `measure_kept`.
 fn view_words_measure_kept(words : String, look : view::WordsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   view_words_measure_set(words, look, true, width, scale, tabular=tabular)
 }
@@ -867,7 +867,7 @@ fn view_words_measure_kept(words : String, look : view::WordsLook, width : Doubl
 ///|
 /// Words of a node made once measured as they are drawn (view_words_measure), their line breaks kept where `kept`.
 fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   let tl = layout_words(view_words_set(words, look, kept), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=tabular, look=look), max_lines=look.max_lines)
   // (where their first line is, for what lines them up by it: view_baseline.pion)
@@ -886,7 +886,7 @@ fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, w
 /// `mono` by View::words_runs of one piece in the code face, its pieces set as runs_plain says. Nothing of a node read:
 /// a value of its arguments alone.
 pub fn glyph_cells(words : String, look : view::WordsLook, scale : Double, mono? : Bool) -> Array[(Double, Double)] {
-  let mono = match mono { Some(__mbt_v) => __mbt_v, None => false }
+  let mono = mono.unwrap_or(false)
 
   let cells : Array[(Double, Double)] = []
   if mono {
@@ -934,9 +934,9 @@ pub fn words_ahead_able() -> Bool {
 /// window origin `origin_x` without creating View nodes or touching the tree's first-measure baseline.
 /// Returns the laid-out width (or 0.0 when empty or disabled).
 pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, scale : Double, width? : Double, kept? : Bool, tabular? : Option[Bool]) -> Double {
-  let width = match width { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => false }
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let width = width.unwrap_or(-1.0)
+  let kept = kept.unwrap_or(false)
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   if words == "" || !words_ahead_able() {
     return 0.0
@@ -979,7 +979,7 @@ pub fn words_ahead_flush() -> Unit {
 /// an old view's are laid out (said_in: the first that fits whole, else the last cut with an ellipsis), at `scale`
 /// (view_words_measure's).
 fn view_shorter_measure(words : String, shorter : Array[String], look : view::WordsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> Double {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   let lay = fn(s : String, keep_tabular : Bool) {
     layout_text(s, view_sp(scale, look.size), look.weight, 1.0e9, false, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=tabular), keep_tabular=keep_tabular)
@@ -994,7 +994,7 @@ fn view_shorter_measure(words : String, shorter : Array[String], look : view::Wo
 /// theme says so (View::words_tabular, Theme::tabular), as an old view's words are where they say nothing of it
 /// (Ctx::text).
 fn view_words_style(tabular? : Option[Bool], look? : view::WordsLook) -> Int {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
   let (tab_eff, frac) = match look {
     Some(k) => {
       let t = match tabular {
@@ -1024,7 +1024,7 @@ fn view_words_style(tabular? : Option[Bool], look? : view::WordsLook) -> Int {
 /// in the face chosen for a person's words where they are those (faces_style, as Ctx::rich's `words`); their line
 /// breaks kept where `kept` (View::words_breaks).
 fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular? : Option[Bool]) -> Rich {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   // (on one line where they do not wrap: what breaks them run on with a space across all of them at once, a break and
   // what blanks follow it perhaps in two of them, as Ctx::rich's; each as weighty and inked as it was; on their lines
@@ -1085,8 +1085,8 @@ fn runs_past(r : Rich, lay : RichLayout) -> Bool {
 /// whether they were); on one line wider than it, cut to it, ending in an ellipsis, as its plain words are (and whether
 /// they were), at `scale` (view_rich's), its breaks kept where `kept`.
 fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, w : Double, scale : Double, kept? : Bool, tabular? : Option[Bool]) -> (Rich, RichLayout, Bool) {
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => false }
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let kept = kept.unwrap_or(false)
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   let r = view_rich(runs, look, set, scale, kept, tabular=tabular)
   let lay = layout_rich(r, if r.wrap { w } else { 1.0e9 })
@@ -1106,7 +1106,7 @@ fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::R
 ///|
 /// A node's words in pieces measured as they are drawn (view_rich), in `width` (< 0: as wide as they are), at `scale`.
 fn view_runs_measure(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   view_runs_measure_set(runs, look, set, false, width, scale, tabular=tabular)
 }
@@ -1115,7 +1115,7 @@ fn view_runs_measure(runs : Array[text::Run], look : view::WordsLook, set : view
 /// A node's words in pieces that keep their line breaks (View::words_breaks) measured as they are drawn: the tree's
 /// `measure_runs_kept`.
 fn view_runs_measure_kept(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   view_runs_measure_set(runs, look, set, true, width, scale, tabular=tabular)
 }
@@ -1123,7 +1123,7 @@ fn view_runs_measure_kept(runs : Array[text::Run], look : view::WordsLook, set :
 ///|
 /// A node's words in pieces measured as they are drawn (view_runs_measure), their line breaks kept where `kept`.
 fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, kept : Bool, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   let r = view_rich(runs, look, set, scale, kept, tabular=tabular)
   let w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
@@ -1140,7 +1140,7 @@ fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : 
 /// How narrow a node's words in pieces may wrap, measured as they are drawn (view_runs_measure): the tree's
 /// `measure_runs_least`.
 fn view_runs_least(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, tabular? : Option[Bool]) -> Double {
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
 
   // (on one line where they do not wrap: as wide as that line)
   if !look.wrap {
@@ -1268,7 +1268,7 @@ fn view_arrived() -> Unit {
 /// Brought outside a paint (`told`), what it changed of what is drawn or found told the paint (view_due): nothing of it,
 /// nothing told, what set it going said no more. In a paint, what it brings is the paint's already.
 fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
-  let told = match told { Some(__mbt_v) => __mbt_v, None => true }
+  let told = told.unwrap_or(true)
 
   let (w, h) = view_window.v
   let drawn = signals::untracked(fn() {
@@ -1377,12 +1377,12 @@ fn old_place(tree : view::Tree) -> Unit {
     old_placed_off.put(c.id, (ux - ox, uy - oy))
   }
   // (and nothing else of the tree's to see or press: the old frame, its overlays with it, is all that is drawn)
-  { let __mbt_r = old_whole; __mbt_r.v = (old_placed.length() == 1 &&
+  old_whole.v = (old_placed.length() == 1 &&
     (match old_placed[0] {
       (id, x, y, iw, ih, a, _, _, _) => x == 0.0 && y == 0.0 && iw == w && ih == h && a == 1.0 && tree.drawn_scale(id) == 1.0 && tree.alone(id)
     }) &&
     // (one as tall as what it holds measured in a box of its own, whatever it fills: old_natural_after_layout)
-    !arr_any(old_islands, fn(o) { o.id == old_placed[0].0 && o.natural is Some(_) })) }
+    !arr_any(old_islands, fn(o) { o.id == old_placed[0].0 && o.natural is Some(_) }))
   // (told where any is placed otherwise than it was)
   let mut same = was.length() == old_placed.length()
   for i, p in was {
@@ -1585,7 +1585,7 @@ fn old_frame(c : Ctx) -> Unit {
               Some((most, _)) => most
               None => w
             }
-            { let __mbt_r = o.room; __mbt_r.v = ((room_w, room_h)) }
+            o.room.v = ((room_w, room_h))
             // (how big its node is placed, for its build to give way to (old_given): told as it changes, built again)
             if o.gives && o.given.untracked() != Some((w, h)) {
               o.given.set(Some((w, h)))
@@ -4360,8 +4360,8 @@ fn optical_shift_y(text : String, size : Double, ascent : Double, line_h : Doubl
 /// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
 /// `tree` says its node's are at (Tree::words_scale_of), as they were measured.
 fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool, split_strokes~ : Bool, glyph_raster~ : (Double, Double)) -> ViewBlock {
-  let edge_after = match edge_after { Some(__mbt_v) => __mbt_v, None => false }
-  let edge_dashed = match edge_dashed { Some(__mbt_v) => __mbt_v, None => false }
+  let edge_after = edge_after.unwrap_or(false)
+  let edge_dashed = edge_dashed.unwrap_or(false)
 
   view_paint_work.made = view_paint_work.made + 1
   // (asked only of what has words)
@@ -5353,8 +5353,8 @@ fn clip_tier(ck : Int) -> Int {
 /// A content's instances (`block`, where it is its own) into the frame, composed where the scene draws it: moved to
 /// (x, y), as opaque as `a` (each instance: as the old view fades what it paints), cut by the clip painted in now.
 fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y : Double, a : Double, lx : Double, ly : Double, ground? : view::GroundShape, adaptive_ink? : Bool) -> Unit {
-  let ground = match ground { Some(__mbt_v) => __mbt_v, None => view::ground_as_laid }
-  let adaptive_ink = match adaptive_ink { Some(__mbt_v) => __mbt_v, None => false }
+  let ground = match ground { Some(v) => v, None => view::ground_as_laid }
+  let adaptive_ink = adaptive_ink.unwrap_or(false)
 
   let block = made.inst
   let n = mbt_compat::div_checked_i32(block.length(), inst_size)
@@ -6057,7 +6057,7 @@ fn Ctx::typing_allowed(self : Ctx) -> Int {
 /// there passed: old_wheel_there). True where it was the tree's
 /// so (taken or not: none of what is under it, of other old views', asked).
 fn view_wheel(x : Double, y : Double, dx : Double, dy : Double, mods : Int, old? : (view::NodeId) -> Bool) -> Bool {
-  let old = match old { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
+  let old = match old { Some(v) => v, None => fn(_) { false } }
 
   let tree = match view_app.v {
     Some(t) => t
@@ -6417,8 +6417,8 @@ fn view_old_moved(x : Double, y : Double) -> Unit {
 /// view is to see none of it. `brings` false: a move of a system's batch of a finger's samples after its first, taken
 /// as the first found things, nothing laid out for it (touches.pion).
 pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : Int, brings? : Bool) -> Bool {
-  let mods = match mods { Some(__mbt_v) => __mbt_v, None => 0 }
-  let brings = match brings { Some(__mbt_v) => __mbt_v, None => true }
+  let mods = mods.unwrap_or(0)
+  let brings = brings.unwrap_or(true)
 
   if kind == 7 {
     if view_held.v is Option::None {
@@ -6555,7 +6555,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     view_down2.v = None
     view_down_extra.clear()
     view_down_slot0.v = !(over || button == 2)
-    { let __mbt_r = view_down; __mbt_r.v = (if over || button == 2 {
+    view_down.v = (if over || button == 2 {
       None
     } else {
       // (on an old view: the one the press goes on to, where that has something of its own there; one bare there
@@ -6569,7 +6569,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         _ => None
       }
       Some((x, y, tree.claimers_at(x, y, from?=from, there=fn(id) { old_wheel_there(id, x, y) }), [(at, x, y)]))
-    }) }
+    })
   } else if kind == 2 || kind == 3 || kind == 18 {
     view_down.v = None
     view_down_slot0.v = false
@@ -6781,7 +6781,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
           if button != 2 {
             view_press_unfocused(g())
           }
-          { let __mbt_r = view_held; __mbt_r.v = (Some(if button == 2 { Nowhere } else { ViewHeld::Node(id) })) }
+          view_held.v = (Some(if button == 2 { Nowhere } else { ViewHeld::Node(id) }))
           // (the hold its, called off as any is: the window behind, the node taking no press, a second finger)
           if button != 2 {
             let prev_down = view_pointer_down.v
@@ -6874,7 +6874,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
             view_press_unfocused(g())
           }
           view_held.v = Some(Nowhere)
-          { let __mbt_r = view_nothing_down; __mbt_r.v = (if button != 2 { Some((x, y)) } else { None }) }
+          view_nothing_down.v = (if button != 2 { Some((x, y)) } else { None })
           true
         }
       }
@@ -7127,7 +7127,7 @@ fn view_frame_end(c : Ctx, tree_clock~ : Bool, tree_cycle~ : Bool) -> Unit {
     if c.wake_at <= 0.0 || at < c.wake_at {
       c.wake_at = at
       let by = tree.wake_by()
-      { let __mbt_r = wake_at_loc; __mbt_r.v = (if by != "" { "tree: " + by } else { "tree" }) }
+      wake_at_loc.v = (if by != "" { "tree: " + by } else { "tree" })
     }
     None => ()
   }
@@ -7167,10 +7167,10 @@ fn view_frame_end(c : Ctx, tree_clock~ : Bool, tree_cycle~ : Bool) -> Unit {
 /// one line at once, its ground going down to it on its own way: whole, its corners round, not cut flat at its top).
 
 pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? : Bool, gives? : Bool, fits? : (Double, signals::Signal[Option[Double]]), unlaid? : () -> Double, reshaped? : (Double, Double) -> Unit, over? : Bool, loc~ : String = "") -> view::View {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let natural = match natural { Some(__mbt_v) => __mbt_v, None => false }
-  let gives = match gives { Some(__mbt_v) => __mbt_v, None => false }
-  let over = match over { Some(__mbt_v) => __mbt_v, None => false }
+  let key = match key { Some(v) => v, None => fn() { "" } }
+  let natural = natural.unwrap_or(false)
+  let gives = gives.unwrap_or(false)
+  let over = over.unwrap_or(false)
 
   v.hosted(make=fn(n) {
     // (as tall as what it holds at the width it is given, as the old frame last laid that out: old_natural_after_layout)
@@ -7312,7 +7312,7 @@ fn owned_by(owner : Option[signals::ReactiveNode], f : () -> Unit) -> Unit {
 ///|
 /// An input went to the old view whose part is `part` (-1: to all of them, or to what is not one's).
 fn view_input_went(part : Int) -> Unit {
-  { let __mbt_r = view_input_to; __mbt_r.v = (if view_input_to.v == -3 || view_input_to.v == part { part } else { -1 }) }
+  view_input_to.v = (if view_input_to.v == -3 || view_input_to.v == part { part } else { -1 })
 }
 
 ///|
@@ -7332,7 +7332,7 @@ fn view_input_taken() -> Int {
 /// view's (what it put over all of it at its root: its overlays, a modal's ground among them), as a press finds one, and
 /// nothing of the window's tree over that layer in the window's stack of layers takes it there first (old_layer_takes).
 fn old_root_hit(c : Ctx, x : Double, y : Double, pressed? : Bool) -> Bool {
-  let pressed = match pressed { Some(__mbt_v) => __mbt_v, None => true }
+  let pressed = pressed.unwrap_or(true)
 
   let k = if pressed {
     // (on the window's tree's top row, the old views' targets under it passed over: what of its root reaches from
@@ -7383,7 +7383,7 @@ fn old_layer_takes(stack : Int, x : Double, y : Double) -> Bool {
 /// nothing there passes it on); -1 (all of them) where none is found, or what is found is none's (what the old frame
 /// put over all of it at its root).
 fn old_part_hit(c : Ctx, x : Double, y : Double, pressed? : Bool) -> Int {
-  let pressed = match pressed { Some(__mbt_v) => __mbt_v, None => false }
+  let pressed = pressed.unwrap_or(false)
 
   // (going down: the target a press there is the old frame's (what only points passed over, a small one reached as
   // the press does: Ctx's pointer going down); else what is pointed at)
@@ -7529,8 +7529,8 @@ fn old_part_of(id : view::NodeId) -> Int {
 /// An event from outside handled by `f` at its own moment (the host's event time, taken once): the window's tree
 /// settled to it first, `f` run as one change with it as its cause's moment; an event in one, at that one's (Tree::event).
 fn view_event(f : () -> Unit, what? : String, input? : Bool) -> Unit {
-  let what = match what { Some(__mbt_v) => __mbt_v, None => "event" }
-  let input = match input { Some(__mbt_v) => __mbt_v, None => false }
+  let what = match what { Some(v) => v, None => "event" }
+  let input = input.unwrap_or(false)
 
   view_event_said(fn() { }, f, what=what, input=input)
 }
@@ -7544,9 +7544,9 @@ fn view_event(f : () -> Unit, what? : String, input? : Bool) -> Unit {
 /// One event (view_event's) whose own facts (`said`: what the host says it came by) are so as of its moment, told
 /// before it is taken (Tree::event_said).
 fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : Bool, more? : Bool) -> Unit {
-  let what = match what { Some(__mbt_v) => __mbt_v, None => "event" }
-  let input = match input { Some(__mbt_v) => __mbt_v, None => false }
-  let more = match more { Some(__mbt_v) => __mbt_v, None => false }
+  let what = match what { Some(v) => v, None => "event" }
+  let input = input.unwrap_or(false)
+  let more = more.unwrap_or(false)
 
   let recording = event_depth.v == 0 && hostapi::perf_recording()
   // (the outermost event between frames, into the window thread's journal: journal.pion; one in a frame is the frame's)
@@ -7766,17 +7766,17 @@ fn island_clips(f : () -> Unit) -> Unit {
   clip_apart.push(false)
   f()
   clip_stack.clear()
-  mbt_compat::arr_append(clip_stack, stack)
+  clip_stack.extend(stack)
   clip_window.clear()
-  mbt_compat::arr_append(clip_window, window)
+  clip_window.extend(window)
   clip_apart.clear()
-  mbt_compat::arr_append(clip_apart, apart)
+  clip_apart.extend(apart)
   clip_out_stack.clear()
-  mbt_compat::arr_append(clip_out_stack, out_stack)
+  clip_out_stack.extend(out_stack)
   clip_out_depths.clear()
-  mbt_compat::arr_append(clip_out_depths, out_depths)
+  clip_out_depths.extend(out_depths)
   clip_out_suspend.clear()
-  mbt_compat::arr_append(clip_out_suspend, out_suspend)
+  clip_out_suspend.extend(out_suspend)
 }
 
 ///|
@@ -7784,20 +7784,20 @@ fn island_clips(f : () -> Unit) -> Unit {
 fn old_hits_framed(c : Ctx) -> Unit {
   // (each old view's place among the targets given out now: found with them)
   old_hits.clear()
-  mbt_compat::arr_append(old_hits, next_old_hits)
+  old_hits.extend(next_old_hits)
   next_old_hits.clear()
   layer_hits.clear()
-  mbt_compat::arr_append(layer_hits, next_layer_hits)
+  layer_hits.extend(next_layer_hits)
   next_layer_hits.clear()
   // (copied whole, not a number at a time through an iterator: every target's, every frame)
   old_hits_rects.clear()
-  mbt_compat::arr_append(old_hits_rects, c.hit_rects)
+  old_hits_rects.extend(c.hit_rects)
   old_hits_clips.clear()
-  mbt_compat::arr_append(old_hits_clips, c.hit_clips)
+  old_hits_clips.extend(c.hit_clips)
   old_scrolls_rects.clear()
-  mbt_compat::arr_append(old_scrolls_rects, c.scroll_rects)
+  old_scrolls_rects.extend(c.scroll_rects)
   old_bars.clear()
-  mbt_compat::arr_append(old_bars, c.bars)
+  old_bars.extend(c.bars)
   old_hits_place(c, view_app.v)
 }
 
@@ -8076,7 +8076,7 @@ fn view_modals_told() -> Unit {
 /// As what may take input changes (view_modals_told), the window leaves the front (app_state_taken), the window's tree
 /// is made anew (set_view_app): one place, whatever let them go. (A run let go of holds nothing of them: view_forget.)
 fn view_captures_off(at : Double, gone : (Option[view::NodeId]) -> Bool, back_gone? : (Option[view::NodeId]) -> Bool) -> Unit {
-  let back_gone = match back_gone { Some(__mbt_v) => __mbt_v, None => gone }
+  let back_gone = match back_gone { Some(v) => v, None => gone }
 
   let c = g()
   let mut said = false
@@ -8288,7 +8288,7 @@ fn view_through(to : view::Target, x : Double, y : Double, down_at : Double, why
       // (a long press already, as the tree found it: what it is on held long as the next build sees it, its press no
       // click when let go, whatever frames come between; handed to what of the old views it went down on, as this press)
       if c.held_through() {
-        { let __mbt_r = view_handed; __mbt_r.v = (Some(Handed::{
+        view_handed.v = (Some(Handed::{
           owner: owner,
           down: downs_made.v,
           x: c.press_x,
@@ -8296,7 +8296,7 @@ fn view_through(to : view::Target, x : Double, y : Double, down_at : Double, why
           build: c.held_build,
           frame: -1,
           taken: false,
-        })) }
+        }))
       }
     }
     _ => ()
@@ -8586,7 +8586,7 @@ fn focus_press_node(tree : view::Tree, focus : Int, code : Int, mods : Int) -> O
 /// `on_key` handler is also treated conservatively as blocking since `on_key` cannot be probed without side effects.
 /// Does not evaluate keymap action precedence among competing bindings on other nodes.
 pub fn key_reaches_node(v : view::View, code : Int, mods : Int, in_field? : Bool) -> Bool {
-  let in_field = match in_field { Some(__mbt_v) => __mbt_v, None => false }
+  let in_field = in_field.unwrap_or(false)
 
   if !app_focused() || !v.takes_input() {
     return false
@@ -8684,7 +8684,7 @@ pub fn view_keys_for(action : String) -> Array[Array[view::Stroke]] {
 /// where nothing does. `brought`: the tree brought to back's moment first (an event's; else where it is, as a change to it is
 /// committed or a frame is painted).
 fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
-  let brought = match brought { Some(__mbt_v) => __mbt_v, None => true }
+  let brought = brought.unwrap_or(true)
 
   let old : Option[BackHeld] = match self.back {
     Some(f) => {
@@ -8774,7 +8774,7 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
 /// Ctx::back_taker finds it, nothing more: asked as each frame is painted (back_told_host), where it is and what its
 /// steps do are not worked out for it.
 fn Ctx::back_open(self : Ctx, brought? : Bool) -> Bool {
-  let brought = match brought { Some(__mbt_v) => __mbt_v, None => true }
+  let brought = brought.unwrap_or(true)
 
   // (what an old view said takes it: its owner, the old view it was said in, none at the old frame's root)
   let old = match self.back {
@@ -8812,7 +8812,7 @@ fn Ctx::back_open(self : Ctx, brought? : Bool) -> Bool {
 /// What takes forward now (a trackpad left-swipe gesture's start): the topmost node of the window's tree that takes
 /// forward and may take input (Tree::forward_taker). None where nothing does.
 fn Ctx::forward_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
-  let brought = match brought { Some(__mbt_v) => __mbt_v, None => true }
+  let brought = brought.unwrap_or(true)
 
   guard view_app.v is Some(tree) else { return Option::None }
   if brought {
@@ -8849,7 +8849,7 @@ fn Ctx::forward_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
 ///|
 /// Whether what takes forward now may take input (Tree::forward_taker).
 fn Ctx::forward_open(_self : Ctx, brought? : Bool) -> Bool {
-  let brought = match brought { Some(__mbt_v) => __mbt_v, None => true }
+  let brought = brought.unwrap_or(true)
 
   guard view_app.v is Some(tree) else { return false }
   if brought {
@@ -9016,23 +9016,23 @@ fn shape_extent(s : paint::Shape) -> (Double, Double) {
 /// is gone from the window (7) or the hand is a finger. Said before the event is taken; what it points at is told once
 /// the tree has things as of the event (view_point_tell).
 fn view_point_said(kind : Int, x : Double, y : Double) -> Unit {
-  { let __mbt_r = view_point; __mbt_r.v = (if kind == 7 || pointing() is Pointing::Finger {
+  view_point.v = (if kind == 7 || pointing() is Pointing::Finger {
     None
   } else if kind <= 3 {
     Some((x, y))
   } else {
     view_point.v
-  }) }
+  })
 }
 
 ///|
 fn view_pointed_laid(tree : view::Tree, laid~ : Bool) -> Unit {
   // (over words of the tree's picked with the pointer, a press held nowhere: the pointer's shape over them,
   // view_cursor_tell)
-  { let __mbt_r = view_over_words; __mbt_r.v = (match (view_point.v, view_held.v) {
+  view_over_words.v = (match (view_point.v, view_held.v) {
     (Some((x, y)), None) => tree_words_under(x, y, laid=laid)
     _ => false
-  }) }
+  })
   view_point_tell(tree)
 }
 
@@ -9040,7 +9040,7 @@ fn view_pointed_laid(tree : view::Tree, laid~ : Bool) -> Unit {
 /// What a pointer's event left the pointer over, told as the event is taken: the tree brought to its moment (the moment
 /// of the event being taken: no other).
 fn view_pointed(bring? : Bool) -> Unit {
-  let bring = match bring { Some(__mbt_v) => __mbt_v, None => true }
+  let bring = bring.unwrap_or(true)
 
   match view_app.v {
     Some(tree) => {
@@ -9134,7 +9134,7 @@ fn view_target_pointed(t : view::Target, x : Double, y : Double) -> Unit {
     }
     .Nothing => {
       view_old_pointed(if old_whole.v { Some((x, y)) } else { Option::None })
-      { let __mbt_r = view_shape_of; __mbt_r.v = (if old_whole.v { OfOld } else { OfGround }) }
+      view_shape_of.v = (if old_whole.v { OfOld } else { OfGround })
     }
   }
 }
@@ -9339,7 +9339,7 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
       }
       Option::None => s.rect
     }
-    out.push({ let __mbt_su_b_186 = s; let __mbt_su_f_187 : Int = up; let __mbt_su_f_188 : Int = d; let __mbt_su_f_189 : Bool = s.hidden || hidden; let __mbt_su_f_190 : Bool = off; let __mbt_su_f_191 : Array[view::Action] = if off { [] } else { s.actions }; let __mbt_su_f_192 : (Double, Double, Double, Double) = rect; SemNode::{ ..__mbt_su_b_186, parent: __mbt_su_f_187, depth: __mbt_su_f_188, hidden: __mbt_su_f_189, disabled: __mbt_su_f_190, actions: __mbt_su_f_191, rect: __mbt_su_f_192 } })
+    out.push(SemNode::{ ..s, parent: up, depth: d, hidden: s.hidden || hidden, disabled: off, actions: if off { [] } else { s.actions }, rect: rect })
     moved[k] = out.length() - 1
   }
   // (those let go read out no more: their ids nobody's)
@@ -9942,7 +9942,7 @@ fn focus_node_of(id : Int) -> Option[view::NodeId] {
 /// `active` holds (a sheet sinking away: the focus is already back on the field under it, its input method raised once
 /// the sheet has gone).
 pub fn holds_ime_leaving(layer : view::View, active? : () -> Bool) -> Unit {
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let active = match active { Some(v) => v, None => fn() { true } }
 
   guard layer.alive() else { return }
   let id = layer.id()
@@ -10321,7 +10321,7 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   let back = if waits { None } else { mbt_compat::opt_filter(back, fn(b) { back_takes_input(t, b) }) }
   let left = mbt_compat::arr_filter(layer_focus_open, fn(l) { !gone.contains(l.layer) })
   layer_focus_open.clear()
-  mbt_compat::arr_append(layer_focus_open, left)
+  layer_focus_open.extend(left)
   match back {
     Some(b) =>
     if b != 0 {
@@ -10601,7 +10601,7 @@ fn yields_published(c : Ctx) -> Unit {
   if thumbs_yielded.is_empty() && yields_seen.v.is_empty() {
     return
   }
-  let islands = mbt_compat::arr_to_array(mbt_compat::arr_filter_map(thumbs_yielded.values(), fn(e) { e.1 }))
+  let islands = mbt_compat::arr_filter_map(thumbs_yielded.values(), fn(e) { e.1 })
   let now = []
   for k, id in c.hit_ids {
     guard mbt_compat::arr_iter(c.bars).any(fn(b) { b.thumb == id }) else { continue }

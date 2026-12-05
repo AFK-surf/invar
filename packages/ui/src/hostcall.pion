@@ -625,13 +625,13 @@ fn h_present(buf : FixedArray[Double], count : Int, track_step~ : Bool = true) -
   if parts.is_empty() {
     hostapi::render_dirty(0.0, 0.0, 0.0, 0.0)
   }
-  { let __mbt_r = presented_share; __mbt_r.v = (if area < 0.0 {
+  presented_share.v = (if area < 0.0 {
     1.0
   } else if c.window_w > 0.0 && c.window_h > 0.0 {
     area / (c.window_w * c.window_h)
   } else {
     0.0
-  }) }
+  })
   // (what of it cannot be seen left out: drawn the same, to the byte, with less to draw; where only its lists' headers
   // moved, those alone asked again)
   let occluded = if heads_moved {
@@ -947,7 +947,7 @@ fn outside_start(kind : Int, id : Int, what : String) -> Unit {
 
 ///|
 fn outside_end(kind : Int, id : Int, wake? : Bool) -> Unit {
-  let wake = match wake { Some(__mbt_v) => __mbt_v, None => true }
+  let wake = wake.unwrap_or(true)
 
   let k = outside_key(kind, id)
   match outside_tickets.get(k) {
@@ -1340,7 +1340,7 @@ fn h_image_free(id : Int) -> Unit {
 /// A native view's kind by name (native.pion): video (audio, its type audio/…), web (a page), site.
 fn view_kind_name(kind : Int, arg : String) -> String {
   match kind {
-    1 => if mbt_compat::str_has_prefix(arg, "audio/") { "audio" } else { "video" }
+    1 => if arg.starts_with("audio/") { "audio" } else { "video" }
     2 => "web"
     3 => "site"
     _ => "kind \{kind}"
@@ -1408,7 +1408,7 @@ fn site_told(id : Int, event : String) -> Unit {
 /// tests): a credential's header (Authorization, Cookie, Set-Cookie, one whose name says token, key, secret, auth or
 /// session) and such a field of the path's query, each kept as "-", what a Tester's host then gives in its place.
 fn site_event_kept(event : String) -> mbt_compat::MbtJson {
-  match (match mbt_compat::mbt_json_parse(event) { Ok(__mbt_ok_16) => Some(__mbt_ok_16), Err(_) => None }) {
+  match (match mbt_compat::mbt_json_parse(event) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Object(m)) => {
       let out = m.copy()
       match m.get("headers") {
@@ -1441,7 +1441,7 @@ fn site_body_kept(b : Bytes) -> Bytes {
   let bytes_of = fn(t : String) -> Bytes {
     mbt_compat::bytes_makei(mbt_compat::utf16_len(t), fn(i) { mbt_compat::utf16_code_unit_at(t, i).to_int().to_byte() })
   }
-  match (match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_17) => Some(__mbt_ok_17), Err(_) => None }) {
+  match (match mbt_compat::mbt_json_parse(s) { Ok(v) => Some(v), Err(_) => None }) {
     Some(j) if (match j { .Object(_) => true, _ => false }) => {
       let kept = json_kept(j)
       if kept == j {
@@ -1499,13 +1499,13 @@ fn query_kept(path : String) -> String {
     None => path
     Some(q) => {
       let fields = mbt_compat::arr_map(mbt_compat::str_unsafe_substring(path, start=q + 1, end=mbt_compat::utf16_len(path)).split("&"), fn(f) {
-        let f = mbt_compat::str_to_owned(f)
+        let f = f
         match mbt_compat::str_find(f, "=") {
           Some(i) if secret_name(mbt_compat::str_unsafe_substring(f, start=0, end=i)) => mbt_compat::str_unsafe_substring(f, start=0, end=i) + "=-"
           _ => f
         }
       })
-      mbt_compat::str_unsafe_substring(path, start=0, end=q) + "?" + mbt_compat::arr_to_array(fields).join("&")
+      mbt_compat::str_unsafe_substring(path, start=0, end=q) + "?" + fields.join("&")
     }
   }
 }
@@ -1553,7 +1553,7 @@ fn h_view_site_state(id : Int) -> String {
   let st = hostapi::view_site_state(id)
   if st != "" && (views_tracer.v is Some(_) || taping()) && sites_told_state.get(id) != Some(st) {
     sites_told_state.set(id, st)
-    let j : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(st) { Ok(__mbt_ok_18) => __mbt_ok_18, Err(_) => mbt_compat::MbtJson::string(st) }
+    let j : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(st) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::string(st) }
     view_say(({ let __mbt_pairs_1760_14 : Array[(String, mbt_compat::MbtJson)] = [("sitestate", mbt_compat::MbtJson::object(({ let __mbt_pairs_1760_42 = [("view", mbt_compat::MbtJson::number(id.to_double())), ("state", j)]; mbt_compat::ordered_map_from_array(__mbt_pairs_1760_42) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1760_14) }))
   }
   st

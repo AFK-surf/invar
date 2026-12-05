@@ -215,8 +215,8 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
 
 ///|
 fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
-  let rows_list = match rows_list { Some(__mbt_v) => __mbt_v, None => false }
+  let across = across.unwrap_or(false)
+  let rows_list = rows_list.unwrap_or(false)
 
   Scroll::{
     across: across,
@@ -714,7 +714,7 @@ pub fn Scroll::put(self : Scroll, to : Double) -> Unit {
 /// round it (Tree::input_bounds), wherever it is scrolled to. Taken out of sight by the hand, the hand brings it back
 /// up no further than where `v` ends till it pulls on from there anew (Scroll::top_now).
 pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -> Bool) -> Unit {
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let kept = match kept { Some(v) => v, None => fn() { true } }
 
   guard self.host is Some(host) && v.alive() else { return }
   // (what of it lies under what covers its top is out of sight: found by no finger nor pointer, Tree::tucked_bound)
@@ -808,7 +808,7 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
 /// told otherwise, till it is moved: the hand, the wheel, a fling set out from there where it is then, Scroll::stopped),
 /// what it was on by itself stopped (Scroll::put's).
 fn Scroll::to_foot(self : Scroll) -> Unit {
-  self.put(mbt_compat::double_inf())
+  self.put(Double::from_bits(0x7ff0000000000000L))
 }
 
 ///|
@@ -828,7 +828,7 @@ pub fn Scroll::holds_here(self : Scroll) -> Unit {
 ///|
 /// Whether it is at its foot however far that comes to be (Scroll::to_foot), not moved off it since.
 fn Scroll::at_foot(self : Scroll) -> Bool {
-  self.x.untracked() == mbt_compat::double_inf()
+  self.x.untracked() == Double::from_bits(0x7ff0000000000000L)
 }
 
 ///|
@@ -842,7 +842,7 @@ pub fn Scroll::at_foot_now(self : Scroll) -> Bool {
     Some(f) => f()
     // (scrolling in nothing yet: where it is put)
     // (scrolling in nothing yet: where it is put)
-    Option::None => self.x.get() == mbt_compat::double_inf()
+    Option::None => self.x.get() == Double::from_bits(0x7ff0000000000000L)
   }
 }
 
@@ -1080,7 +1080,7 @@ fn Scroll::edge_planned(self : Scroll, v : View, e : Edge, x0 : Double, t : Doub
 /// What scrolls it or holds it nearest, up and down (`across` false) or across (Scroll::across): the column or the row
 /// a hand held past its edge brings on (Scroll::edge_toward); none where nothing round it does.
 pub fn View::scroll_holding(self : View, across? : Bool) -> Option[Scroll] {
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
+  let across = across.unwrap_or(false)
 
   // (a node let go of: nothing, whatever is in its place now)
   guard self.alive() else { return Option::None }
@@ -1100,7 +1100,7 @@ pub fn View::scroll_holding(self : View, across? : Bool) -> Option[Scroll] {
 /// omitted, and fills its parent (`fill=true`) by default without overflowing flex containers.
 
 pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll, fill? : Bool, bar? : ScrollBar, loc~ : String = "") -> View {
-  let fill = match fill { Some(__mbt_v) => __mbt_v, None => true }
+  let fill = fill.unwrap_or(true)
 
   let s = match scroll {
     Some(s) => s
@@ -1133,9 +1133,9 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
 /// on any of them shows it (Scroll's `peers_scrolled`). `for_in`: what holds the field whose choices it scrolls, its
 /// keyboard kept as a finger scrolls them (View::claims' `for_in`).
 pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool) -> View {
-  let bar_in = match bar_in { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let top_covered = match top_covered { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let fill = match fill { Some(__mbt_v) => __mbt_v, None => false }
+  let bar_in = bar_in.unwrap_or(0.0)
+  let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
+  let fill = fill.unwrap_or(false)
 
   guard self.live() is Some(_) else { return self }
   // record sibling count before View::scrolls for Tree::scroll_faults
@@ -1173,7 +1173,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (scoped: read once outside any reader, it lets go of what it read again, as a page's list's does)
     let at_foot = signals::computed_scoped(fn(_) {
       let most = s.most_now()
-      s.x.get() == mbt_compat::double_inf() || s.drawn(self.tree) >= most - 0.5
+      s.x.get() == Double::from_bits(0x7ff0000000000000L) || s.drawn(self.tree) >= most - 0.5
     }, same=fn(a, b) { a == b }, loc="scroll.mbt:1231:19")
     s.at_foot_said = Some(fn() { at_foot.get() })
   }
@@ -1394,7 +1394,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           let tall_given = if hm is .Exactly {
             Some((Some(h), h))
           } else if performing {
-            Some((None, if hm is .AtMost { h } else { mbt_compat::double_inf() }))
+            Some((None, if hm is .AtMost { h } else { Double::from_bits(0x7ff0000000000000L) }))
           } else {
             None
           }
@@ -1433,7 +1433,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
               // compute pass a parent's perform pre-measure can re-measure with a tighter inner_h, which must not
               // overwrite the outer hugs container's real cap `most`, while still updating `was` for the current width)
               let gen = flex::computes()
-              let most = if m is .AtMost { most } else { mbt_compat::double_inf() }
+              let most = if m is .AtMost { most } else { Double::from_bits(0x7ff0000000000000L) }
               let most = match sized_by.v {
                 Some((g, _, prev_most)) if g == gen && prev_most > most => prev_most
                 _ => most

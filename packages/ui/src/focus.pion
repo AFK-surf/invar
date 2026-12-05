@@ -72,9 +72,9 @@ pub struct Group {
 /// field takes it. `keys`: which of Enter (press_enter) and Space (press_space) press it, and whether the arrows are
 /// its own (own_arrows).
 pub fn Ctx::focusable(self : Ctx, id : Int, node? : Int, keys? : Int, on_press? : Bool) -> Unit {
-  let node = match node { Some(__mbt_v) => __mbt_v, None => -1 }
-  let keys = match keys { Some(__mbt_v) => __mbt_v, None => 3 }
-  let on_press = match on_press { Some(__mbt_v) => __mbt_v, None => false }
+  let node = node.unwrap_or(-1)
+  let keys = keys.unwrap_or(3)
+  let on_press = on_press.unwrap_or(false)
 
   if id == 0 {
     return
@@ -122,9 +122,9 @@ fn Ctx::focusables_found(self : Ctx) -> Unit {
 /// that move along it, round from the last to the first unless not `wrap`. `current`: the item that holds the stop
 /// while none of them has been focused (a radio group's checked one; 0: the first).
 pub fn Ctx::roving(self : Ctx, key : String, orientation? : Orientation, wrap? : Bool, current? : Int, body : () -> Unit) -> Unit {
-  let orientation = match orientation { Some(__mbt_v) => __mbt_v, None => Orientation::Both }
-  let wrap = match wrap { Some(__mbt_v) => __mbt_v, None => true }
-  let current = match current { Some(__mbt_v) => __mbt_v, None => 0 }
+  let orientation = match orientation { Some(v) => v, None => Orientation::Both }
+  let wrap = wrap.unwrap_or(true)
+  let current = current.unwrap_or(0)
 
   let id = self.id(key)
   let gr = match self.groups.get(id) {
@@ -179,7 +179,7 @@ pub fn Ctx::focus_shown(self : Ctx, id : Int) -> Bool {
 /// The focus given to `id` (a field, a button, what a dialog opens on); `visible`: shown as though the keyboard moved
 /// it.
 pub fn Ctx::focus_on(self : Ctx, id : Int, visible? : Bool) -> Unit {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => false }
+  let visible = visible.unwrap_or(false)
 
   if visible {
     self.focus_visible = true
@@ -367,7 +367,7 @@ fn Ctx::tab(self : Ctx, back : Bool) -> Unit {
 /// The focus moved to `id` by the keyboard: it shows, brought into view where it scrolls (Ctx::show); its group (if
 /// any) has it as its current item.
 fn Ctx::move_focus(self : Ctx, id : Int, roved? : Bool) -> Unit {
-  let roved = match roved { Some(__mbt_v) => __mbt_v, None => false }
+  let roved = roved.unwrap_or(false)
 
   self.focus_moved(id, visible=true)
   self.show(id)
@@ -635,7 +635,7 @@ fn Ctx::focus_keeps(self : Ctx, code : Int, mods : Int) -> Bool {
 /// focus_to: one focus, read on either side); a node's no longer able to take it (let go, another tree's, leaving,
 /// taking no press, under a modal layer), the focus to none.
 fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> Unit {
-  let returned = match returned { Some(__mbt_v) => __mbt_v, None => false }
+  let returned = returned.unwrap_or(false)
 
   let was = self.focus
   pending_focus_field.v = Option::None

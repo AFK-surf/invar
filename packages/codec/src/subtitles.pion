@@ -18,7 +18,7 @@ pub fn parse_subtitles(name : String, bytes : Bytes) -> Array[Cue] {
   let text = mbt_compat::utf8_decode_lossy(mbt_compat::bytes_slice(bytes, 0, bytes.length()), ignore_bom=true)
   let text = text.replace("\r\n", "\n").replace("\r", "\n")
   let ext = match mbt_compat::str_rev_find(name, ".") {
-    Option::Some(i) => mbt_compat::str_to_lower(mbt_compat::str_to_owned(mbt_compat::str_exact_view(name, start=i + 1)))
+    Option::Some(i) => mbt_compat::str_to_lower(mbt_compat::str_exact_view(name, start=i + 1))
     Option::None => ""
   }
   match ext {
@@ -31,22 +31,22 @@ pub fn parse_subtitles(name : String, bytes : Bytes) -> Array[Cue] {
 /// SubRip and WebVTT: blocks apart by blank lines, each with a `from --> to` line and its words under it.
 pub fn parse_timed(text : String) -> Array[Cue] {
   let out : Array[Cue] = []
-  let lines = mbt_compat::arr_to_array(mbt_compat::arr_map(text.split("\n"), fn(l) { mbt_compat::str_to_owned(l) }))
+  let lines = mbt_compat::arr_map(text.split("\n"), fn(l) { l })
   let mut i = 0
   while i < lines.length() {
     let line = lines[i]
     match mbt_compat::str_find(line, "-->") {
       Some(at) => {
-        let a = mbt_compat::str_to_owned(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, end=at)).trim())
+        let a = mbt_compat::str_exact_view(line, end=at).trim()
         // WebVTT's settings after the time (align:start …)
-        let rest = mbt_compat::str_to_owned(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=at + 3)).trim())
+        let rest = mbt_compat::str_exact_view(line, start=at + 3).trim()
         let b = match mbt_compat::str_find(rest, " ") {
-          Some(k) => mbt_compat::str_to_owned(mbt_compat::str_exact_view(rest, end=k))
+          Some(k) => mbt_compat::str_exact_view(rest, end=k)
           None => rest
         }
         i += 1
         let words : Array[String] = []
-        while i < lines.length() && mbt_compat::str_to_owned(lines[i].trim()) != "" {
+        while i < lines.length() && lines[i].trim() != "" {
           words.push(strip_tags(lines[i]))
           i += 1
         }
@@ -70,23 +70,23 @@ pub fn parse_ass(text : String) -> Array[Cue] {
   let mut events = false
   let mut fields : Array[String] = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
   for raw in text.split("\n") {
-    let line = mbt_compat::str_to_owned(mbt_compat::str_to_owned(raw).trim())
-    if mbt_compat::str_has_prefix(line, "[") {
+    let line = raw.trim()
+    if line.starts_with("[") {
       events = mbt_compat::str_to_lower(line) == "[events]"
       continue
     }
     if !events {
       continue
     }
-    if mbt_compat::str_has_prefix(mbt_compat::str_to_lower(line), "format:") {
-      fields = mbt_compat::arr_to_array(mbt_compat::arr_map(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=7)).split(","), fn(f) { mbt_compat::str_to_lower(mbt_compat::str_to_owned(mbt_compat::str_to_owned(f).trim())) }))
+    if mbt_compat::str_to_lower(line).starts_with("format:") {
+      fields = mbt_compat::arr_map(mbt_compat::str_exact_view(line, start=7).split(","), fn(f) { mbt_compat::str_to_lower(f.trim()) })
 
       continue
     }
-    if !mbt_compat::str_has_prefix(mbt_compat::str_to_lower(line), "dialogue:") {
+    if !mbt_compat::str_to_lower(line).starts_with("dialogue:") {
       continue
     }
-    let body = mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=9))
+    let body = mbt_compat::str_exact_view(line, start=9)
     let n = fields.length()
     // the first n - 1 fields, then the text whole
     let parts : Array[String] = []
@@ -94,7 +94,7 @@ pub fn parse_ass(text : String) -> Array[Cue] {
     let chars = mbt_compat::str_scalars(body)
     for k, ch in chars {
       if ch == ',' && parts.length() < n - 1 {
-        parts.push(mbt_compat::str_to_owned(mbt_compat::str_from_char_array(mbt_compat::array_slice_clamp(chars, from, k)).trim()))
+        parts.push(mbt_compat::str_from_char_array(mbt_compat::array_slice_clamp(chars, from, k)).trim())
         from = k + 1
       }
     }
@@ -147,7 +147,7 @@ fn ass_words(s : String) -> String {
     sb.write_char(ch)
     i += 1
   }
-  mbt_compat::str_to_owned(sb.to_string().trim())
+  sb.to_string().trim()
 }
 
 ///|
@@ -182,26 +182,26 @@ fn strip_tags(s : String) -> String {
 ///|
 /// `hh:mm:ss,mmm`, `mm:ss.mmm`, `h:mm:ss.cc` (ASS's hundredths) in ms; None when it is none of them.
 pub fn subtitle_time(s : String) -> Option[Double] {
-  let s = mbt_compat::str_to_owned(s.trim()).replace(",", ".")
+  let s = s.trim().replace(",", ".")
   if s == "" {
     return Option::None
   }
   let (whole, frac) = match mbt_compat::str_find(s, ".") {
-    Some(k) => (mbt_compat::str_to_owned(mbt_compat::str_exact_view(s, end=k)), mbt_compat::str_to_owned(mbt_compat::str_exact_view(s, start=k + 1)))
+    Some(k) => (mbt_compat::str_exact_view(s, end=k), mbt_compat::str_exact_view(s, start=k + 1))
     None => (s, "")
   }
-  let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(whole.split(":"), fn(p) { mbt_compat::str_to_owned(p) }))
+  let parts = mbt_compat::arr_map(whole.split(":"), fn(p) { p })
   if parts.length() < 2 || parts.length() > 3 {
     return Option::None
   }
   let mut secs = 0.0
   for p in parts {
-    let n = match mbt_compat::str_try_parse_int(mbt_compat::utf16_slice(p, 0, mbt_compat::utf16_len(p))) { Ok(__mbt_ok_71) => __mbt_ok_71, Err(_) => return Option::None }
+    let n = match mbt_compat::str_try_parse_int(mbt_compat::utf16_slice(p, 0, mbt_compat::utf16_len(p))) { Ok(v) => v, Err(_) => return Option::None }
     secs = secs * 60.0 + n.to_double()
   }
   let mut ms = secs * 1000.0
   if frac != "" {
-    let n = match mbt_compat::str_try_parse_int(mbt_compat::utf16_slice(frac, 0, mbt_compat::utf16_len(frac))) { Ok(__mbt_ok_72) => __mbt_ok_72, Err(_) => return Option::None }
+    let n = match mbt_compat::str_try_parse_int(mbt_compat::utf16_slice(frac, 0, mbt_compat::utf16_len(frac))) { Ok(v) => v, Err(_) => return Option::None }
     let mut scale = 1.0
     for _ in 0..<mbt_compat::utf16_len(frac) {
       scale *= 10.0

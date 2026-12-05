@@ -28,10 +28,10 @@ pub enum Spec {
 /// default spring()'s own, critically damped at StiffnessMedium (1500), at
 /// rest within 0.01.
 pub fn spring(ratio? : Double, stiffness? : Double, threshold? : Double, delay? : Double) -> Spec {
-  let ratio = match ratio { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let stiffness = match stiffness { Some(__mbt_v) => __mbt_v, None => 1500.0 }
-  let threshold = match threshold { Some(__mbt_v) => __mbt_v, None => 0.01 }
-  let delay = match delay { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let ratio = ratio.unwrap_or(1.0)
+  let stiffness = stiffness.unwrap_or(1500.0)
+  let threshold = threshold.unwrap_or(0.01)
+  let delay = delay.unwrap_or(0.0)
 
   Spec::Spring(ratio, stiffness, threshold, delay)
 }
@@ -61,7 +61,7 @@ pub fn spring(ratio? : Double, stiffness? : Double, threshold? : Double, delay? 
 /// Compose's tween(durationMillis, delayMillis, easing), its curve said:
 /// what the motion is (@ui.Ease: one curve for each).
 pub fn tween(ms : Double, ease~ : ui::Ease, delay? : Double) -> Spec {
-  let delay = match delay { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let delay = delay.unwrap_or(0.0)
 
   Spec::Tween(ms, ease, delay)
 }
@@ -73,9 +73,9 @@ pub fn tween(ms : Double, ease~ : ui::Ease, delay? : Double) -> Spec {
 /// is (a progress from 0 to 1 over a way 300 points long: 300); `over`: how far it goes, said for it (what moves
 /// together, the furthest of them: Spec::over).
 pub fn moved(points? : Double, over? : Double, delay? : Double) -> Spec {
-  let points = match points { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let over = match over { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let delay = match delay { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let points = points.unwrap_or(1.0)
+  let over = over.unwrap_or(-1.0)
+  let delay = delay.unwrap_or(0.0)
 
   Spec::Moved(points, over, delay)
 }
@@ -175,9 +175,9 @@ fn moved_turn_scale(per : Double, over : Double, from : Double, to : Double, v :
 /// bounce, as Motion (the web's motion library) makes it: stiffness
 /// (2π / 1.2·duration)², damping ratio clamp(1 − bounce, .05, 1).
 pub fn motion_spring(visual : Double, bounce? : Double, threshold? : Double, delay? : Double) -> Spec {
-  let bounce = match bounce { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let threshold = match threshold { Some(__mbt_v) => __mbt_v, None => 0.01 }
-  let delay = match delay { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let bounce = bounce.unwrap_or(0.0)
+  let threshold = threshold.unwrap_or(0.01)
+  let delay = delay.unwrap_or(0.0)
 
   let w = 2.0 * pi / (1.2 * visual)
   Spec::Spring(dclamp(1.0 - bounce, 0.05, 1.0), w * w, threshold, delay)

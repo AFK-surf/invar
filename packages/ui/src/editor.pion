@@ -834,25 +834,25 @@ pub fn enter_sends_by(max_lines : Int, ime_action : Int) -> Bool {
 /// what the app puts in it: Field::set); `on_edit`: what the person's edit of its words or its selection does (the
 /// pointer's too: its caret put, words picked), given the edit (FieldEdit), likewise.
 pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, secret? : Bool, words? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit) -> EditorResult {
-  let placeholder = match placeholder { Some(__mbt_v) => __mbt_v, None => "" }
-  let shorter = match shorter { Some(__mbt_v) => __mbt_v, None => no_words }
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let font_size = match font_size { Some(__mbt_v) => __mbt_v, None => 15.0 }
-  let min_lines = match min_lines { Some(__mbt_v) => __mbt_v, None => 1 }
-  let max_lines = match max_lines { Some(__mbt_v) => __mbt_v, None => 5 }
-  let plain = match plain { Some(__mbt_v) => __mbt_v, None => false }
-  let line = match line { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let trim = match trim { Some(__mbt_v) => __mbt_v, None => false }
-  let color = match color { Some(__mbt_v) => __mbt_v, None => 0x1D1D1FFFL }
-  let placeholder_color = match placeholder_color { Some(__mbt_v) => __mbt_v, None => 0x8E8E93FFL }
-  let caret_color = match caret_color { Some(__mbt_v) => __mbt_v, None => 0x0A84FFFFL }
-  let command_sends = match command_sends { Some(__mbt_v) => __mbt_v, None => false }
-  let leaves = match leaves { Some(__mbt_v) => __mbt_v, None => [] }
-  let ime_action = match ime_action { Some(__mbt_v) => __mbt_v, None => 0 }
-  let paste_limit = match paste_limit { Some(__mbt_v) => __mbt_v, None => 0 }
-  let secret = match secret { Some(__mbt_v) => __mbt_v, None => false }
-  let words = match words { Some(__mbt_v) => __mbt_v, None => false }
-  let files = match files { Some(__mbt_v) => __mbt_v, None => false }
+  let placeholder = match placeholder { Some(v) => v, None => "" }
+  let shorter = match shorter { Some(v) => v, None => no_words }
+  let w = match w { Some(v) => v, None => Size::Fill(1.0) }
+  let font_size = font_size.unwrap_or(15.0)
+  let min_lines = min_lines.unwrap_or(1)
+  let max_lines = max_lines.unwrap_or(5)
+  let plain = plain.unwrap_or(false)
+  let line = line.unwrap_or(0.0)
+  let trim = trim.unwrap_or(false)
+  let color = match color { Some(v) => v, None => 0x1D1D1FFFL }
+  let placeholder_color = match placeholder_color { Some(v) => v, None => 0x8E8E93FFL }
+  let caret_color = match caret_color { Some(v) => v, None => 0x0A84FFFFL }
+  let command_sends = command_sends.unwrap_or(false)
+  let leaves = match leaves { Some(v) => v, None => [] }
+  let ime_action = ime_action.unwrap_or(0)
+  let paste_limit = paste_limit.unwrap_or(0)
+  let secret = secret.unwrap_or(false)
+  let words = words.unwrap_or(false)
+  let files = files.unwrap_or(false)
 
   let id = self.id(key)
   // (what the hand does to it, read so: the keys and words typed (into a field of an old view: hand_typed), a press on it, the pointer while a press on it drags
@@ -1133,7 +1133,7 @@ fn Ctx::editor_sizing(self : Ctx, font_size : Double, line : Double, max_lines :
 /// How tall an editor's words `shown` are laid out `w` wide inside it (font_size, weight, wrap, line, trim as its
 /// node's): its measure as a leaf of the layout (layout.pion's leaf_size), and FieldLaid::size's.
 fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, set? : Array[WordsSet]) -> (Double, Double) {
-  let set = match set { Some(__mbt_v) => __mbt_v, None => [] }
+  let set = match set { Some(v) => v, None => [] }
 
   let tl = layout_text(shown, font_size, weight, w, wrap, line=line, trim=trim, set=set)
   (tl.w, tl.h)
@@ -1191,11 +1191,11 @@ pub struct FieldLaid {
 /// What `field` shows, followed (Field::composed_said), as a plain Ctx::editor of it set so lays it out: for a node of
 /// the window's tree holding the old view it is built in, measured by it (View::measured, FieldLaid::size).
 pub fn Field::laid(self : Field, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> FieldLaid {
-  let font_size = match font_size { Some(__mbt_v) => __mbt_v, None => 15.0 }
-  let line = match line { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let min_lines = match min_lines { Some(__mbt_v) => __mbt_v, None => 1 }
-  let max_lines = match max_lines { Some(__mbt_v) => __mbt_v, None => 5 }
-  let trim = match trim { Some(__mbt_v) => __mbt_v, None => false }
+  let font_size = font_size.unwrap_or(15.0)
+  let line = line.unwrap_or(0.0)
+  let min_lines = min_lines.unwrap_or(1)
+  let max_lines = max_lines.unwrap_or(5)
+  let trim = trim.unwrap_or(false)
 
   // (its line, where none is said, the theme's of the tree that holds it, followed: as its editor's is, built in it)
   let text_line = if line > 0.0 { 0.0 } else { tree_theme().text_line }
@@ -1563,8 +1563,8 @@ fn Ctx::paint_editor(self : Ctx, n : Node, alpha : Double) -> Unit {
 /// is found as it is drawn, in its own clip: its scroll bar where it has one), at `alpha`: wherever it is held, as it is
 /// placed.
 fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha : Double, bar_targets? : Bool, bar_pointed? : (BarAt) -> Bool) -> Unit {
-  let bar_targets = match bar_targets { Some(__mbt_v) => __mbt_v, None => true }
-  let bar_pointed = match bar_pointed { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
+  let bar_targets = bar_targets.unwrap_or(true)
+  let bar_pointed = match bar_pointed { Some(v) => v, None => fn(_) { false } }
 
   let st = match self.editors.get(fb.id) {
     Some(s) => s
@@ -1905,9 +1905,9 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
     Option::Some(st) => if st.catch_close { 2 } else { 1 }
     Option::None => 0
   }
-  let was_mode = if mbt_compat::str_has_prefix(self.ime_sig, "catch2 ") {
+  let was_mode = if self.ime_sig.starts_with("catch2 ") {
     2
-  } else if mbt_compat::str_has_prefix(self.ime_sig, "catch ") {
+  } else if self.ime_sig.starts_with("catch ") {
     1
   } else {
     0
@@ -2186,7 +2186,7 @@ pub struct Field {
 ///|
 /// A field holding `text`, the caret at its end.
 pub fn Field::new(text? : String) -> Field {
-  let text = match text { Some(__mbt_v) => __mbt_v, None => "" }
+  let text = match text { Some(v) => v, None => "" }
 
   let st = EditorState::fresh(text, 0.0)
   // (its caret blinks from when its editor is first built, not from the app's start)
@@ -2247,7 +2247,7 @@ pub fn Ctx::editor_field(self : Ctx, key : String) -> Field {
 /// Follow shared text while this editor has no local edit. The first value preserves text typed before it arrived;
 /// changing `generation` replaces local edits too (for an explicit reset).
 pub fn Field::follow(self : Field, text : String, generation? : Int) -> Unit {
-  let generation = match generation { Some(__mbt_v) => __mbt_v, None => 0 }
+  let generation = generation.unwrap_or(0)
 
   let st = self.st
   let reset = st.source_text is Some(_) && st.source_generation != generation
@@ -2681,7 +2681,7 @@ fn EditorState::widen_by_pointer(self : EditorState, x : Double, y : Double, t :
 /// A finger sliding on from a long press's word, or a mouse dragged on from a double click's (a triple click's: `by`
 /// Paragraphs): the selection widened by them to where it is (Compose's word granularity), from the one first picked.
 fn EditorState::widen_to(self : EditorState, x : Double, y : Double, by? : PickBy) -> Unit {
-  let by = match by { Some(__mbt_v) => __mbt_v, None => PickBy::Words }
+  let by = match by { Some(v) => v, None => PickBy::Words }
 
   let tl = match self.tl {
     Some(t) => t
@@ -2793,7 +2793,7 @@ pub fn Ctx::field_can(self : Ctx, id : Int) -> Int {
 /// `paste` put in for what is picked (text_menu_paste: as ⌘V puts the clipboard's in); the focus its again (an edit
 /// menu's choice, the menu having had it).
 pub fn Ctx::field_edit(self : Ctx, id : Int, what : Int, paste? : String) -> Unit {
-  let paste = match paste { Some(__mbt_v) => __mbt_v, None => "" }
+  let paste = match paste { Some(v) => v, None => "" }
 
   match self.editors.get(id) {
     Some(st) => {

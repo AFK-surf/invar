@@ -28,9 +28,9 @@ pub struct ShakeWay {
 ///|
 /// A shake not set off, swinging `amplitude` points at most, over `duration_ms`, `cycles` times there and back.
 pub fn ShakeWay::new(amplitude? : Double, duration_ms? : Double, cycles? : Double) -> ShakeWay {
-  let amplitude = match amplitude { Some(__mbt_v) => __mbt_v, None => 4.0 }
-  let duration_ms = match duration_ms { Some(__mbt_v) => __mbt_v, None => 280.0 }
-  let cycles = match cycles { Some(__mbt_v) => __mbt_v, None => 3.0 }
+  let amplitude = amplitude.unwrap_or(4.0)
+  let duration_ms = duration_ms.unwrap_or(280.0)
+  let cycles = cycles.unwrap_or(3.0)
 
   ShakeWay::{ amplitude: amplitude, duration_ms: duration_ms, cycles: cycles, started_at: signals::signal(Option::None), ended: signals::signal(0) }
 }
@@ -48,7 +48,7 @@ pub fn ShakeWay::shake(self : ShakeWay, at~ : Double, loc~ : String = "") -> Uni
 /// or with motion reduced (`reduced_motion`, the system's by default), never. Followed as it is set off: what reads
 /// this in a binding is told as it is shaken again.
 pub fn ShakeWay::active_at(self : ShakeWay, now : Double, reduced_motion? : Bool) -> Bool {
-  let reduced_motion = match reduced_motion { Some(__mbt_v) => __mbt_v, None => ui::reduced_motion() }
+  let reduced_motion = match reduced_motion { Some(v) => v, None => ui::reduced_motion() }
 
   guard !reduced_motion && self.started_at.get() is Some(start) else { return false }
   now >= start && now < start + self.duration_ms
@@ -57,11 +57,11 @@ pub fn ShakeWay::active_at(self : ShakeWay, now : Double, reduced_motion? : Bool
 ///|
 /// How far across it is drawn at `now` (points, the first swing to the right): 0 where it does not go (active_at).
 pub fn ShakeWay::offset_at(self : ShakeWay, now : Double, reduced_motion? : Bool) -> Double {
-  let reduced_motion = match reduced_motion { Some(__mbt_v) => __mbt_v, None => ui::reduced_motion() }
+  let reduced_motion = match reduced_motion { Some(v) => v, None => ui::reduced_motion() }
 
   guard self.active_at(now, reduced_motion=reduced_motion) && self.started_at.get() is Some(start) else { return 0.0 }
   let p = (now - start) / self.duration_ms
-  self.amplitude * (1.0 - p) * dmath::sin(p * self.cycles * 2.0 * mbt_compat::double_pi())
+  self.amplitude * (1.0 - p) * dmath::sin(p * self.cycles * 2.0 * Double::from_bits(0x400921fb54442d18L))
 }
 
 ///|

@@ -356,7 +356,7 @@ test "GIF fast LZW + MBRAWPRE frame encoding, 4096 full table clear, clipped rec
     t.dispose()
     return
   }
-  debug_assert(is_raw_premul(stored0) && mbt_compat::bytes_eq(stored0, expected0), "frame 0 stored as exact MBRAWPRE")
+  debug_assert(is_raw_premul(stored0) && (stored0 == expected0), "frame 0 stored as exact MBRAWPRE")
   m.make(5)
   guard raw_premul_of(w, h, decoded.frames[5]) is Some(expected5) else {
     debug_assert(false, "expected raw_premul_of frame 5")
@@ -368,7 +368,7 @@ test "GIF fast LZW + MBRAWPRE frame encoding, 4096 full table clear, clipped rec
     t.dispose()
     return
   }
-  debug_assert(is_raw_premul(stored5) && mbt_compat::bytes_eq(stored5, expected5), "frame 5 stored as exact MBRAWPRE")
+  debug_assert(is_raw_premul(stored5) && (stored5 == expected5), "frame 5 stored as exact MBRAWPRE")
   t.dispose()
 
   // Prefix truncation & deterministic byte mutations on smaller rich GIF must never panic and keep premul invariant

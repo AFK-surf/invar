@@ -46,14 +46,14 @@ pub struct Trans {
 /// fade has its own. `ground_first`: a panel's, its ground's fade in the first half of its own and its words' in the
 /// second.
 pub fn trans(fade? : Double, scale? : Double, ox? : Double, oy? : Double, dx? : Double, dy? : Double, spec? : Spec, fade_spec? : Spec, ground_first? : Bool) -> Trans {
-  let fade = match fade { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let ox = match ox { Some(__mbt_v) => __mbt_v, None => 0.5 }
-  let oy = match oy { Some(__mbt_v) => __mbt_v, None => 0.5 }
-  let dx = match dx { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let dy = match dy { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let spec = match spec { Some(__mbt_v) => __mbt_v, None => tween(300.0, ease=.Out) }
-  let ground_first = match ground_first { Some(__mbt_v) => __mbt_v, None => false }
+  let fade = fade.unwrap_or(1.0)
+  let scale = scale.unwrap_or(1.0)
+  let ox = ox.unwrap_or(0.5)
+  let oy = oy.unwrap_or(0.5)
+  let dx = dx.unwrap_or(0.0)
+  let dy = dy.unwrap_or(0.0)
+  let spec = match spec { Some(v) => v, None => tween(300.0, ease=.Out) }
+  let ground_first = ground_first.unwrap_or(false)
 
   Trans::{
     fade: fade,
@@ -274,9 +274,9 @@ fn Rec::new() -> Rec {
     g_carry: false,
     g_carried_y: 0.0,
     g_set_v: 0.0,
-    g_set_at: mbt_compat::double_neg_inf(),
+    g_set_at: Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()),
     p_set_v: (0.0, 0.0),
-    p_set_at: mbt_compat::double_neg_inf(),
+    p_set_at: Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()),
     was_g_carried_y: 0.0,
     was_g_carry: false,
     on: 0,
@@ -390,7 +390,7 @@ fn motion_key(key : String) -> Int {
 /// Whether each frame's motion is logged (MBUI_MOTION_LOG=1: `MOTION <ms> <key> …`, scripts/motionplot.py).
 fn logging() -> Bool {
   if motion_log.v < 0 {
-    { let __mbt_r = motion_log; __mbt_r.v = (if ui::env("MBUI_MOTION_LOG") == "1" { 1 } else { 0 }) }
+    motion_log.v = (if ui::env("MBUI_MOTION_LOG") == "1" { 1 } else { 0 })
   }
   motion_log.v == 1
 }
@@ -444,7 +444,7 @@ fn moving_of(c : ui::Ctx, i : Int) -> Moving {
     reshape: false,
     carry: false,
     foot: false,
-    at: mbt_compat::double_neg_inf(),
+    at: Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()),
     placed: Option::None,
   }
   mo.at[i] = mo.entries.length()
@@ -504,12 +504,12 @@ fn entry_of(c : ui::Ctx, i : Int) -> Option[Moving] {
 /// cut back for another of its list moving over it (makes_room), drawn whole on its way (a composer's ＋ and send, its
 /// field going up past them as it opens: what is over them there is the field's own room, not words).
 pub fn layout(c : ui::Ctx, i : Int, key : String, spec? : Spec, by? : String, enter? : Trans, exit? : Trans, drive? : Double, screen? : Bool, cut? : Bool, whole? : Bool) -> Unit {
-  let spec = match spec { Some(__mbt_v) => __mbt_v, None => move_damped }
-  let by = match by { Some(__mbt_v) => __mbt_v, None => "" }
-  let drive = match drive { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let screen = match screen { Some(__mbt_v) => __mbt_v, None => false }
-  let cut = match cut { Some(__mbt_v) => __mbt_v, None => true }
-  let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
+  let spec = match spec { Some(v) => v, None => move_damped }
+  let by = match by { Some(v) => v, None => "" }
+  let drive = drive.unwrap_or(-1.0)
+  let screen = screen.unwrap_or(false)
+  let cut = cut.unwrap_or(true)
+  let whole = whole.unwrap_or(false)
 
   let e = moving_of(c, i)
   e.name = key
@@ -536,7 +536,7 @@ pub fn layout(c : ui::Ctx, i : Int, key : String, spec? : Spec, by? : String, en
 /// leaves by `exit`, a copy of it). `by`: what it would move for, kept each frame, so a layout motion it is given in a
 /// later frame knows whether that changed (layout's `by`).
 pub fn keyed(c : ui::Ctx, i : Int, key : String, exit? : Trans, by? : String) -> Unit {
-  let by = match by { Some(__mbt_v) => __mbt_v, None => "" }
+  let by = match by { Some(v) => v, None => "" }
 
   let e = moving_of(c, i)
   e.name = key
@@ -554,7 +554,7 @@ pub fn keyed(c : ui::Ctx, i : Int, key : String, exit? : Trans, by? : String) ->
 /// before): what is new as the app says (a message said while the chat shows). `at_once`: it is there at once this
 /// frame (what a page opened with), known as built for the frames after, as a frame kept unbuilt knows it.
 pub fn entering(c : ui::Ctx, i : Int, key : String, enter : Trans, at_once? : Bool) -> Unit {
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
+  let at_once = at_once.unwrap_or(false)
 
   let e = moving_of(c, i)
   e.name = key
@@ -582,8 +582,8 @@ pub fn entering(c : ui::Ctx, i : Int, key : String, enter : Trans, at_once? : Bo
 /// change that cause makes (words sent letting go of it at their declared moment): it and what moves with it set out
 /// from then, as far on as the time since says, not from the frame that lays it out; one not come yet is not.
 pub fn reshape(c : ui::Ctx, i : Int, key : String, by~ : String, spec~ : Spec, carry? : Bool, foot? : Bool, at? : Double) -> Unit {
-  let carry = match carry { Some(__mbt_v) => __mbt_v, None => false }
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => false }
+  let carry = carry.unwrap_or(false)
+  let foot = foot.unwrap_or(false)
 
   let e = moving_of(c, i)
   e.name = key
@@ -608,8 +608,8 @@ pub fn reshape(c : ui::Ctx, i : Int, key : String, by~ : String, spec~ : Spec, c
 /// to their bubble), drawn as what flies is (@ui.Stratum's Flying). Only drawn so: it is where it is laid out for
 /// anything else.
 pub fn fly(c : ui::Ctx, i : Int, x : Double, y : Double, scale? : Double, px~ : Double, py~ : Double, ps? : Double) -> Unit {
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let ps = match ps { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let scale = scale.unwrap_or(1.0)
+  let ps = ps.unwrap_or(1.0)
 
   let e = moving_of(c, i)
   if e.name == "" {
@@ -645,7 +645,7 @@ pub fn flying_placed(c : ui::Ctx, i : Int) -> Unit {
 /// The keyed nodes in node `i` take their places from its top left, or with `bottom` from its bottom left (what
 /// stands on a bottom edge: the composer's parts), so that it moving (a keyboard coming up) moves none of them.
 pub fn scope_(c : ui::Ctx, i : Int, bottom? : Bool) -> Unit {
-  let bottom = match bottom { Some(__mbt_v) => __mbt_v, None => false }
+  let bottom = bottom.unwrap_or(false)
 
   let e = moving_of(c, i)
   e.scope_ = if bottom { 2 } else { 1 }
@@ -1000,7 +1000,7 @@ fn list_seen(c : ui::Ctx, id : Int) -> Unit {
 /// `liftable`: which keys can go ahead of others so (not a day's heading). Its answer is the list's id (for lifted, from its
 /// rows).
 pub fn list_keys(c : ui::Ctx, list : String, keys : Array[String], liftable? : (String) -> Bool) -> Int {
-  let liftable = match liftable { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
+  let liftable = match liftable { Some(v) => v, None => fn(_) { true } }
 
   install()
   let id = c.id(list)
@@ -1184,7 +1184,7 @@ pub fn list_keys(c : ui::Ctx, list : String, keys : Array[String], liftable? : (
 /// Row `key` of list `list` leaves without a copy (it went out of sight already: swiped away) when it leaves; `off`
 /// false: with one again (its archiving refused, it came back).
 pub fn list_unghost(c : ui::Ctx, list : Int, key : String, off? : Bool) -> Unit {
-  let off = match off { Some(__mbt_v) => __mbt_v, None => true }
+  let off = off.unwrap_or(true)
 
   ignore(c)
   match mbt_compat::ordered_map_get_mapkey(mo.lists, list) {
@@ -1254,8 +1254,8 @@ pub fn lifted(c : ui::Ctx, list : Int, key : String) -> Double {
 /// opened by what it is asked for the first time). While it goes it is only drawn: build it under `leaving`.
 /// `start_at`: when what changed it happened (the frames' clock), its motion from then rather than from this frame.
 pub fn presence(c : ui::Ctx, key : String, shown : Bool, enter? : Trans, exit? : Trans, initial? : Bool, start_at? : Double) -> Option[ui::Look] {
-  let enter = match enter { Some(__mbt_v) => __mbt_v, None => trans(fade=0.0) }
-  let initial = match initial { Some(__mbt_v) => __mbt_v, None => false }
+  let enter = match enter { Some(v) => v, None => trans(fade=0.0) }
+  let initial = initial.unwrap_or(false)
 
   let out = match exit {
     Some(t) => t
@@ -1307,8 +1307,8 @@ pub struct Showing {
 /// has gone.
 
 pub fn presence_by(c : ui::Ctx, key : String, shown : Bool, enter? : Trans, exit? : Trans, initial? : Bool, start_at? : Double, loc~ : String = "") -> Option[Showing] {
-  let enter = match enter { Some(__mbt_v) => __mbt_v, None => trans(fade=0.0) }
-  let initial = match initial { Some(__mbt_v) => __mbt_v, None => false }
+  let enter = match enter { Some(v) => v, None => trans(fade=0.0) }
+  let initial = initial.unwrap_or(false)
 
   let out = match exit {
     Some(t) => t
@@ -1347,7 +1347,7 @@ pub fn presence_by(c : ui::Ctx, key : String, shown : Bool, enter? : Trans, exit
 ///|
 /// Node `i` drawn as it shows on its way in or out (`then`: what is made of that look, as it is painted).
 pub fn Showing::look_on(self : Showing, c : ui::Ctx, i : Int, then? : (ui::Look) -> ui::Look) -> Unit {
-  let then = match then { Some(__mbt_v) => __mbt_v, None => fn(l) { l } }
+  let then = match then { Some(v) => v, None => fn(l) { l } }
 
   c.look_by(i, fn() { then(self.way.at(self.fade.get(c), self.grow.get(c))) })
 }
@@ -1411,10 +1411,10 @@ fn reveal_kept(c : ui::Ctx, k : Int) -> Unit {
 /// height is the one it was last laid out with (none the first frame, when it is nothing tall). The one helper here
 /// that lays out: a height the app animates (what is in it is tapped where it is laid out, as anything).
 pub fn reveal(c : ui::Ctx, key : String, share : Double, from_top? : Bool, clip? : Bool, middle? : Bool, align? : ui::Align, body : () -> Unit) -> Unit {
-  let from_top = match from_top { Some(__mbt_v) => __mbt_v, None => true }
-  let clip = match clip { Some(__mbt_v) => __mbt_v, None => false }
-  let middle = match middle { Some(__mbt_v) => __mbt_v, None => false }
-  let align = match align { Some(__mbt_v) => __mbt_v, None => .AStretch }
+  let from_top = from_top.unwrap_or(true)
+  let clip = clip.unwrap_or(false)
+  let middle = middle.unwrap_or(false)
+  let align = match align { Some(v) => v, None => .AStretch }
 
   let k = motion_key("reveal\u{1}" + key)
   reveal_kept(c, k)
@@ -2195,7 +2195,7 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
         r.g_set_at = c.moment()
         r.gp.snap(c, 0.0)
         // (its cause's moment said by what changes it, come by now: from then, it and what moves with it)
-        let said_at = e.at > mbt_compat::double_neg_inf() && e.at <= c.moment()
+        let said_at = e.at > Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()) && e.at <= c.moment()
         if said_at && group != "" {
           cause_at.set(group, e.at)
         }
@@ -2381,7 +2381,7 @@ fn dead_let_go() -> Unit {
     }
   }
   mo.dead.clear()
-  mbt_compat::arr_append(mo.dead, keep)
+  mo.dead.extend(keep)
 }
 
 ///|

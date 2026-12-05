@@ -48,7 +48,7 @@ pub fn came_from_outside() -> Unit {
 /// its core only between what the app runs: given in the getter, what it tells ran what reads that computed, which read
 /// it again half made .
 pub fn answered_from_outside(answer : () -> Unit, told? : Bool) -> Unit {
-  let told = match told { Some(__mbt_v) => __mbt_v, None => true }
+  let told = told.unwrap_or(true)
 
   signals::after_computing(fn() {
     if told {
@@ -118,10 +118,10 @@ fn parts_forget() -> Unit {
 /// field that takes the keys).
 
 pub fn Ctx::kept_part(self : Ctx, id : Int, key : String, body : () -> Unit, read_out? : Bool, own? : Bool, rows_stay? : Bool, typed_stays? : Bool, loc~ : String = "") -> Unit {
-  let read_out = match read_out { Some(__mbt_v) => __mbt_v, None => false }
-  let own = match own { Some(__mbt_v) => __mbt_v, None => false }
-  let rows_stay = match rows_stay { Some(__mbt_v) => __mbt_v, None => false }
-  let typed_stays = match typed_stays { Some(__mbt_v) => __mbt_v, None => false }
+  let read_out = read_out.unwrap_or(false)
+  let own = own.unwrap_or(false)
+  let rows_stay = rows_stay.unwrap_or(false)
+  let typed_stays = typed_stays.unwrap_or(false)
 
   // kept as its nodes, under a watch of its own (kept_nodes.pion); `own`: built from its key and what it reads alone,
   // nothing handed it as what builds it was built, so kept whatever else the frame built anew (the
@@ -182,9 +182,9 @@ fn part_live() -> Unit {
 /// What is built now changes at `t` (`later`: what is shown does not wait for it): built again in the first frame at
 /// or past it, kept or not; one past already, the next frame's.
 fn part_wake(now : Double, t : Double, later : Bool, asks? : Bool) -> Unit {
-  let asks = match asks { Some(__mbt_v) => __mbt_v, None => true }
+  let asks = asks.unwrap_or(true)
 
-  if !part_building() || t == mbt_compat::double_inf() {
+  if !part_building() || t == Double::from_bits(0x7ff0000000000000L) {
     return
   }
   if t <= now {
@@ -243,7 +243,7 @@ pub fn Ctx::shows_motion(self : Ctx, who : Mover, going : Bool) -> Unit {
 /// again in the first frame at or past it (painted again, where it is read as it is painted: frame_watch.pion), kept as
 /// it was drawn or not.
 pub fn Ctx::shows_until(self : Ctx, t : Double) -> Unit {
-  if t > self.clock && t < mbt_compat::double_inf() {
+  if t > self.clock && t < Double::from_bits(0x7ff0000000000000L) {
     self.wake_at_time(t, later=true)
   } else {
     part_wake(self.clock, t, true)

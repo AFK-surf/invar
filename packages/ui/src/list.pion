@@ -227,7 +227,7 @@ fn Ctx::list_shown(self : Ctx, id : Int) -> Bool {
 /// List `id` (`st`) moved by the app (Ctx::list_scroll_to, list_to_end, a row come at the end it follows): scrolled,
 /// where it showed.
 fn Ctx::app_scrolled(self : Ctx, id : Int, st : ListState, put? : Bool) -> Unit {
-  let put = match put { Some(__mbt_v) => __mbt_v, None => true }
+  let put = put.unwrap_or(true)
 
   // (put elsewhere at once: what it shows moves for no row's cause, rows_steady.pion; held at its end as rows come,
   // what is in view stays where its rows have it)
@@ -247,8 +247,8 @@ fn ListState::rest_at(self : ListState, now : Double, frame : Int) -> Double {
   if self.built != frame {
     return -1.0
   }
-  if (self.glide && self.glide_t0 == mbt_compat::double_inf()) || self.edge_v != 0.0 {
-    return mbt_compat::double_inf()
+  if (self.glide && self.glide_t0 == Double::from_bits(0x7ff0000000000000L)) || self.edge_v != 0.0 {
+    return Double::from_bits(0x7ff0000000000000L)
   }
   // (its own motions, and its bar's after them: a finger's list has none, its rest theirs)
   let mut t = self.bar.rest(now, self.shown_until())
@@ -276,8 +276,8 @@ fn ListState::as_moving(self : ListState) -> Moving {
 ///|
 /// When the list is at rest by itself (ListInfo's `rest`).
 fn ListState::own_rest(self : ListState) -> Double {
-  if self.held || (self.glide && self.glide_t0 == mbt_compat::double_inf()) || self.edge_v != 0.0 {
-    return mbt_compat::double_inf()
+  if self.held || (self.glide && self.glide_t0 == Double::from_bits(0x7ff0000000000000L)) || self.edge_v != 0.0 {
+    return Double::from_bits(0x7ff0000000000000L)
   }
   let mut t = -1.0
   if self.fling != 0 && self.vel != 0.0 {
@@ -308,7 +308,7 @@ fn ListState::shown_until(self : ListState) -> Double {
     t = dmax(t, self.back_rest())
   }
   if self.glide && self.glide_shows {
-    t = dmax(t, if self.glide_t0 == mbt_compat::double_inf() { mbt_compat::double_inf() } else { self.glide_rest })
+    t = dmax(t, if self.glide_t0 == Double::from_bits(0x7ff0000000000000L) { Double::from_bits(0x7ff0000000000000L) } else { self.glide_rest })
   }
   t
 }
@@ -408,15 +408,15 @@ fn Ctx::list_key(self : Ctx, id : Int, code : Int) -> Bool {
 /// row is kept out from under it while the keyboard is up (Ctx::list_holds_field).
 
 pub fn Ctx::list(self : Ctx, key : String, count : Int, est : Double, row : (Int) -> Unit, w? : Size, h? : Size, stick_end? : Bool, bg? : Int64, glide_on_growth? : Bool, rows_read? : Bool, sized? : RowCauses, from_end? : Bool, clear_top? : Double, clear_foot? : Double, loc~ : String = "") -> Int {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let stick_end = match stick_end { Some(__mbt_v) => __mbt_v, None => false }
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => 0L }
-  let glide_on_growth = match glide_on_growth { Some(__mbt_v) => __mbt_v, None => false }
-  let rows_read = match rows_read { Some(__mbt_v) => __mbt_v, None => false }
-  let from_end = match from_end { Some(__mbt_v) => __mbt_v, None => false }
-  let clear_top = match clear_top { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let clear_foot = match clear_foot { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let w = match w { Some(v) => v, None => Size::Fill(1.0) }
+  let h = match h { Some(v) => v, None => Size::Fill(1.0) }
+  let stick_end = stick_end.unwrap_or(false)
+  let bg = bg.unwrap_or(0L)
+  let glide_on_growth = glide_on_growth.unwrap_or(false)
+  let rows_read = rows_read.unwrap_or(false)
+  let from_end = from_end.unwrap_or(false)
+  let clear_top = clear_top.unwrap_or(0.0)
+  let clear_foot = clear_foot.unwrap_or(0.0)
 
   let id = self.id(key)
   let st = match self.lists.get(id) {
@@ -985,7 +985,7 @@ fn Ctx::place_list(self : Ctx, li : Int, ix : Double, iy : Double, iw : Double, 
     // its end moved since its last step (a row came or grew under it, the row it follows came nearer): it sets out
     // again from where it is, so it neither jumps the difference at its rest nor stands still till its way catches up
     let moved = st.glide_meant >= 0.0 && (left - st.glide_meant).abs() > 0.5
-    if st.glide_t0 == mbt_compat::double_inf() || moved {
+    if st.glide_t0 == Double::from_bits(0x7ff0000000000000L) || moved {
       // it sets out at its first layout: its way said once (what is left of it e^(-t/list_glide_ms), at its end once
       // under a pixel)
       st.glide_t0 = self.clock
@@ -1121,7 +1121,7 @@ fn Ctx::list_finds_field(self : Ctx, st : ListState, order : Array[Int], iy : Do
 fn Ctx::rows_on_grid(self : Ctx) -> Bool {
   ignore(self)
   if rows_on_pixels_said.v < 0 {
-    { let __mbt_r = rows_on_pixels_said; __mbt_r.v = (if hostapi::rows_on_pixels() { 1 } else { 0 }) }
+    rows_on_pixels_said.v = (if hostapi::rows_on_pixels() { 1 } else { 0 })
   }
   rows_on_pixels_said.v == 1
 }
@@ -1269,7 +1269,7 @@ fn Ctx::stick_in(self : Ctx, li : Int, rows : Array[Int], top : Double) -> Unit 
 /// view's, or below it when negative), the end kept in view. A glide to its
 /// end, and a row followed, end there: the row is where it goes.
 pub fn Ctx::list_scroll_to(self : Ctx, key : String, item : Int, offset? : Double) -> Unit {
-  let offset = match offset { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let offset = offset.unwrap_or(0.0)
 
   let id = self.id(key)
   match self.lists.get(id) {
@@ -1292,7 +1292,7 @@ pub fn Ctx::list_scroll_to(self : Ctx, key : String, item : Int, offset? : Doubl
 /// Back to list `key`'s end: gliding there (what is left of the way e^(-t/list_glide_ms) of it, as the app's lists
 /// follow their newest; far from it, more than list_glide_rows rows, at once), or at once.
 pub fn Ctx::list_to_end(self : Ctx, key : String, glide? : Bool) -> Unit {
-  let glide = match glide { Some(__mbt_v) => __mbt_v, None => true }
+  let glide = glide.unwrap_or(true)
 
   self.list_to_end_of(self.id(key), glide)
 }
@@ -1321,7 +1321,7 @@ fn Ctx::list_to_end_of(self : Ctx, id : Int, glide : Bool) -> Unit {
 /// Follow.kt: a message arriving while the list is at its end is read from its start). -1: none. Let go by the
 /// reader's scroll, or a glide asked to the end (list_to_end).
 pub fn Ctx::list_follow_from(self : Ctx, key : String, item : Int, margin? : Double) -> Unit {
-  let margin = match margin { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let margin = margin.unwrap_or(0.0)
 
   match self.lists.get(self.id(key)) {
     Some(st) => {
@@ -1356,7 +1356,7 @@ fn Ctx::glide_to_end(self : Ctx, id : Int, st : ListState) -> Unit {
     st.bar.wake(self.clock, st.shown_until())
   }
   st.glide = true
-  st.glide_t0 = mbt_compat::double_inf()
+  st.glide_t0 = Double::from_bits(0x7ff0000000000000L)
   st.glide_rest = -1.0
   st.glide_meant = -1.0
   self.moving(st.ease_mover, st.as_moving(), what="a list gliding to its end")
@@ -1366,7 +1366,7 @@ fn Ctx::glide_to_end(self : Ctx, id : Int, st : ListState) -> Unit {
 /// Where a glide to the end is at this frame: what is left of it as a function of the time since it set out, the
 /// list moved by what it is further than that; at its end from its rest on.
 fn Ctx::step_glide(self : Ctx, st : ListState) -> Unit {
-  if !st.glide || st.glide_t0 == mbt_compat::double_inf() {
+  if !st.glide || st.glide_t0 == Double::from_bits(0x7ff0000000000000L) {
     return
   }
   if self.clock >= st.glide_rest {
@@ -1499,7 +1499,7 @@ pub fn ListReader::place(self : ListReader) -> Option[(Int, Double, Double)] {
 ///|
 /// The list sent to its end, following it again (Ctx::list_to_end's).
 pub fn ListReader::to_end(self : ListReader, glide? : Bool) -> Unit {
-  let glide = match glide { Some(__mbt_v) => __mbt_v, None => true }
+  let glide = glide.unwrap_or(true)
 
   self.ctx.list_to_end_of(self.id, glide)
 }
@@ -1527,8 +1527,8 @@ fn Ctx::list_info_of(self : Ctx, id : Int) -> Option[ListInfo] {
       rest: st.own_rest(),
       glide_rest: if !st.glide {
         -1.0
-      } else if st.glide_t0 == mbt_compat::double_inf() {
-        mbt_compat::double_inf()
+      } else if st.glide_t0 == Double::from_bits(0x7ff0000000000000L) {
+        Double::from_bits(0x7ff0000000000000L)
       } else {
         st.glide_rest
       },

@@ -363,7 +363,7 @@ pub fn words_into(v : view::View, field : Field) -> view::View {
 /// they are only where this machine is a station): where it does not, they are what holds it's, or its words
 /// (words_into: their paths, a line each), as were this not said. `v`.
 pub fn paths_into(v : view::View, field : Field, take : (Array[DroppedPath]) -> Unit, takes? : () -> Bool) -> view::View {
-  let takes = match takes { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let takes = match takes { Some(v) => v, None => fn() { true } }
 
   tree_drops_of(v).paths = Some((field, take, takes))
   v
@@ -377,7 +377,7 @@ pub fn paths_into(v : view::View, field : Field, take : (Array[DroppedPath]) -> 
 /// innermost of what takes them first; an old view's box, Ctx::files_into. Only while `takes` says so, asked as they
 /// are let go. `v`.
 pub fn files_into(v : view::View, field : Field, take : (Array[hostapi::Picked]) -> Unit, takes? : () -> Bool) -> view::View {
-  let takes = match takes { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let takes = match takes { Some(v) => v, None => fn() { true } }
 
   tree_drops_of(v).picked = Some((field, take, takes))
   v
@@ -622,7 +622,7 @@ fn files_take_at(x : Double, y : Double) -> Option[(Pick) -> Unit] {
 /// Files from outside held over the window at (x, y), as a host says while they are dragged (None: taken away); over
 /// window `wid` of the run where it says one beside the first.
 pub fn Tester::hold_files(self : Tester, at : Option[(Double, Double)], wid? : Int) -> Unit {
-  let wid = match wid { Some(__mbt_v) => __mbt_v, None => 0 }
+  let wid = wid.unwrap_or(0)
 
   let on = if wid != 0 { ",\"wid\":\{wid}" } else { "" }
   match at {
@@ -639,8 +639,8 @@ pub fn Tester::hold_files(self : Tester, at : Option[(Double, Double)], wid? : I
 /// (Ctx::on_files), what they hold told by the host's event after the message, at its moment (FakeHost::due), as a
 /// pick's is.
 pub fn Tester::drop_files(self : Tester, x : Double, y : Double, files : Array[(String, Bytes)], paths? : Array[String], wid? : Int) -> Unit {
-  let paths = match paths { Some(__mbt_v) => __mbt_v, None => [] }
-  let wid = match wid { Some(__mbt_v) => __mbt_v, None => 0 }
+  let paths = match paths { Some(v) => v, None => [] }
+  let wid = wid.unwrap_or(0)
 
   self.picks(files)
   self.fake.pick_asks.push(FakePick::{ kind: .Files, said: false, taken: false })
@@ -659,7 +659,7 @@ pub fn Tester::drop_files(self : Tester, x : Double, y : Double, files : Array[(
     m.set("paths", mbt_compat::MbtJson::array(
       mbt_compat::arr_mapi(paths, fn(i, p) {
         let (name, bytes) = if i < files.length() { files[i] } else { ("", "".to_bytes()) }
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::string(p)), ("dir", mbt_compat::MbtJson::boolean(mbt_compat::str_has_suffix(name, "/"))), ("size", mbt_compat::MbtJson::number(bytes.length().to_double()))])
+        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::string(p)), ("dir", mbt_compat::MbtJson::boolean(name.ends_with("/"))), ("size", mbt_compat::MbtJson::number(bytes.length().to_double()))])
         mbt_compat::MbtJson::object(o)
       }),
     ))
@@ -671,7 +671,7 @@ pub fn Tester::drop_files(self : Tester, x : Double, y : Double, files : Array[(
 /// Words from outside (another app's text) let go on the window at (`x`, `y`), as a host says (on window `wid` of the
 /// run where it says one beside the first); taken by the frame that takes the message.
 pub fn Tester::drop_words(self : Tester, x : Double, y : Double, words : String, wid? : Int) -> Unit {
-  let wid = match wid { Some(__mbt_v) => __mbt_v, None => 0 }
+  let wid = wid.unwrap_or(0)
 
   let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("type", mbt_compat::MbtJson::string("words")), ("x", mbt_compat::MbtJson::number(x)), ("y", mbt_compat::MbtJson::number(y)), ("text", mbt_compat::MbtJson::string(words))])
   if wid != 0 {

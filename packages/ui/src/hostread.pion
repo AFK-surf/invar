@@ -103,7 +103,7 @@ fn pointing_said_by_host(by : Int) -> Unit {
   if by < 0 {
     return
   }
-  { let __mbt_r = host_pointing; __mbt_r.v = (Some(if by == 1 { Finger } else { Mouse })) }
+  host_pointing.v = (Some(if by == 1 { Finger } else { Mouse }))
   // (told now, as the event it came with is taken: what reads the hand of the moment (pointing) follows it from this
   // event on, not from the next frame's)
   let now = signals::untracked(fn() { pointing() })
@@ -203,10 +203,10 @@ pub fn font_scale() -> Double {
 /// between sizes of words as it runs, or a run made at one size whatever the system's. Told at once, as the system's
 /// is as it changes (words_size_said): what read font_scale is built again and the window's words measured again.
 pub fn set_font_scale(scale : Option[Double]) -> Unit {
-  { let __mbt_r = said_font_scale; __mbt_r.v = (match scale {
+  said_font_scale.v = (match scale {
     Some(s) if s > 0.0 => Some(s)
     _ => None
-  }) }
+  })
   words_size_said.arrive()
 }
 

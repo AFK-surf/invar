@@ -77,7 +77,7 @@ fn FakeHost::drive(self : FakeHost, kind : Int, text : String) -> Bool {
   if kind != 8 {
     return false
   }
-  let wh = mbt_compat::arr_to_array(mbt_compat::arr_map(text.split("x"), fn(v) { number(mbt_compat::str_to_owned(v)) }))
+  let wh = mbt_compat::arr_map(text.split("x"), fn(v) { number(v) })
   if wh.length() < 2 {
     return false
   }
@@ -99,10 +99,10 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
   }
   let x = number(mbt_compat::utf16_slice(text, 0, i))
   let y = number(y_said)
-  let paths = mbt_compat::arr_to_array(mbt_compat::arr_map(mbt_compat::arr_filter(rest.split("|"), fn(p) { p != "" }), fn(p) { mbt_compat::str_to_owned(p) }))
+  let paths = mbt_compat::arr_map(mbt_compat::arr_filter(rest.split("|"), fn(p) { p != "" }), fn(p) { p })
   if f.picks.is_empty() {
     for p in paths {
-      let dir = mbt_compat::str_has_suffix(p, "/")
+      let dir = p.ends_with("/")
       let base = if dir { mbt_compat::utf16_slice(p, 0, mbt_compat::utf16_len(p) - 1) } else { p }
       let name = match mbt_compat::str_rev_find(base, "/") {
         Option::Some(i) => ({ let __mbt_sl_26 = base; mbt_compat::utf16_slice(__mbt_sl_26, i + 1, mbt_compat::utf16_len(__mbt_sl_26)) })
@@ -125,7 +125,7 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
           Some(p) => p.size
           Option::None => 0.0
         }
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::string(p)), ("dir", mbt_compat::MbtJson::boolean(mbt_compat::str_has_suffix(p, "/"))), ("size", mbt_compat::MbtJson::number(size))])
+        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::string(p)), ("dir", mbt_compat::MbtJson::boolean(p.ends_with("/"))), ("size", mbt_compat::MbtJson::number(size))])
         mbt_compat::MbtJson::object(o)
       }),
     ))
@@ -1054,14 +1054,14 @@ fn FakeHost::image_load(self : FakeHost, src : String, max_px : Int) -> Int {
           let (w, h) = match sized {
             Some(sz) => sz
             Option::None =>
-            if mbt_compat::str_has_prefix(src, "async:") {
+            if src.starts_with("async:") {
               (max_px, max_px)
             } else {
               (0, 0)
             }
           }
           let nid = fake_image(self, w, h, max_px)
-          if mbt_compat::str_has_prefix(src, "async:") {
+          if src.starts_with("async:") {
             match self.images.get(nid) {
               Some(im) => im.state = 1
               Option::None => ()
@@ -1311,7 +1311,7 @@ fn FakeHost::image_load_bytes(self : FakeHost, data : Bytes, max_px : Int) -> In
     }
   }
   // (said to take a while: done that long after it is asked for, Tester::decode_bytes_after)
-  match mbt_compat::arr_search_by(fake_decode_bytes_after.v, fn(d) { mbt_compat::bytes_eq(d.0, data) }) {
+  match mbt_compat::arr_search_by(fake_decode_bytes_after.v, fn(d) { (d.0 == data) }) {
     Some(i) => self.decode_due.set(id, self.time + fake_decode_bytes_after.v[i].1)
     None =>
     if looks_like_svg(data) {
@@ -1604,7 +1604,7 @@ fn FakeHost::view_site_next(self : FakeHost, id : Int) -> String {
     _ => if self.site.length() > 0 { mbt_compat::arr_remove(self.site, 0) } else { "" }
   }
   // (a page that said something is there: what was sent to it runs)
-  if mbt_compat::str_has_prefix(e, "{\"said\"") {
+  if e.starts_with("{\"said\"") {
     self.page_there.set(id, true)
     fake_scripts_flush(self, id)
   }
@@ -1624,8 +1624,8 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
     }
     fake_scripts_flush(self, id)
   } else if what == 2 {
-    let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(text.split(" "), fn(p) { mbt_compat::str_to_owned(p) }))
-    let slop = match (match mbt_compat::mbt_json_parse(mbt_compat::arr_get(parts, 1).unwrap_or("0")) { Ok(__mbt_ok_9) => Some(__mbt_ok_9), Err(_) => None }) {
+    let parts = mbt_compat::arr_map(text.split(" "), fn(p) { p })
+    let slop = match (match mbt_compat::mbt_json_parse(mbt_compat::arr_get(parts, 1).unwrap_or("0")) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Number(n, _)) => n
       _ => 0.0
     }
@@ -1634,7 +1634,7 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
   } else if what == 4 {
     let rects : Array[Double] = []
     for p in text.split(" ") {
-      match (match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(p)) { Ok(__mbt_ok_10) => Some(__mbt_ok_10), Err(_) => None }) {
+      match (match mbt_compat::mbt_json_parse(p) { Ok(v) => Some(v), Err(_) => None }) {
         Some(.Number(n, _)) => rects.push(n)
         _ => ()
       }
@@ -1659,7 +1659,7 @@ fn fake_page_there(f : FakeHost, id : Int) -> Bool {
   }
   let loading = match f.site_states.get(id) {
     Some(st) =>
-    match (match mbt_compat::mbt_json_parse(st) { Ok(__mbt_ok_11) => Some(__mbt_ok_11), Err(_) => None }) {
+    match (match mbt_compat::mbt_json_parse(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => m.get("loading") is Option::Some(.True)
       _ => false
     }
@@ -2061,7 +2061,7 @@ fn FakeHost::window_open_id(self : FakeHost, what : String) -> Int {
   guard self.windows_in_process else { return 0 }
   self.window_ids = self.window_ids + 1
   let wid = self.window_ids
-  let parsed = match mbt_compat::mbt_json_parse(what) { Ok(__mbt_ok_12) => __mbt_ok_12, Err(_) => mbt_compat::MbtJson::null() }
+  let parsed = match mbt_compat::mbt_json_parse(what) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::null() }
   let said : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = match parsed {
     .Object(m) => m
     _ => mbt_compat::ordered_map_new()
@@ -2452,7 +2452,7 @@ fn FakeHost::pw_able(_ : FakeHost) -> Bool {
 ///|
 fn FakeHost::pw_run(_ : FakeHost, args : String) -> Int {
   guard fake_op.v is Some(_) else { return 0 }
-  let given = mbt_compat::arr_to_array(mbt_compat::arr_map(args.split("\u{1f}"), fn(a) { mbt_compat::str_to_owned(a) }))
+  let given = mbt_compat::arr_map(args.split("\u{1f}"), fn(a) { a })
   // (each argument ended by the separator: the last piece is none)
   ignore(given.pop())
   fake_op_runs.push(given)
@@ -2541,7 +2541,7 @@ fn FakeHost::wa_able(_ : FakeHost) -> Bool {
 ///|
 fn FakeHost::wa_get(_ : FakeHost, ask : String) -> Int {
   guard fake_passkey.v is Some(_) else { return 0 }
-  let p = mbt_compat::arr_to_array(mbt_compat::arr_map(ask.split("\u{1f}"), fn(a) { mbt_compat::str_to_owned(a) }))
+  let p = mbt_compat::arr_map(ask.split("\u{1f}"), fn(a) { a })
   fake_passkey_asks.push((mbt_compat::arr_get(p, 0).unwrap_or(""), mbt_compat::arr_get(p, 1).unwrap_or(""), mbt_compat::arr_get(p, 2).unwrap_or(""), mbt_compat::arr_get(p, 3).unwrap_or("")))
   fake_passkey_asks.length()
 }
@@ -2728,7 +2728,7 @@ fn FakeHost::open_notice(self : FakeHost, index : Int) -> Unit {
 fn FakeHost::nt_show(self : FakeHost, channel : String, tag : String, title : String, body : String, opens : String) -> Unit {
   let kept = mbt_compat::arr_filter(self.notices, fn(n) { tag == "" || n.tag != tag })
   self.notices.clear()
-  mbt_compat::arr_append(self.notices, kept)
+  self.notices.extend(kept)
   self.notices.push(Notice::{ channel: channel, tag: tag, title: title, body: body, opens: opens })
 }
 
@@ -2736,7 +2736,7 @@ fn FakeHost::nt_show(self : FakeHost, channel : String, tag : String, title : St
 fn FakeHost::nt_cancel(self : FakeHost, tag : String) -> Unit {
   let kept = mbt_compat::arr_filter(self.notices, fn(n) { n.tag != tag })
   self.notices.clear()
-  mbt_compat::arr_append(self.notices, kept)
+  self.notices.extend(kept)
 }
 
 ///|
@@ -3050,7 +3050,7 @@ fn FakeHost::post_next(_ : FakeHost) -> Option[(String, String, Bytes)] {
 ///|
 /// A call asked (its id, from 1: its place).
 fn FakeHost::ncall_call(self : FakeHost, name : String, params : String) -> Int {
-  let params = match mbt_compat::mbt_json_parse(params) { Ok(__mbt_ok_13) => __mbt_ok_13, Err(_) => mbt_compat::MbtJson::string(params) }
+  let params = match mbt_compat::mbt_json_parse(params) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::string(params) }
   let ask : FakeNative = FakeNative::{ name: name, params: params, answer: Option::None, said: false }
   let mut held = -1
   for i, h in self.dev.native_held {
@@ -3276,7 +3276,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
 /// The number `s`'s digits say.
 fn digits_of(s : String) -> Int {
   let mut n = 0
-  { let __mbt_s_3071 = s; let __mbt_sn_3071 = mbt_compat::str_byte_len(__mbt_s_3071); let mut __mbt_sp_3071 = 0; while __mbt_sp_3071 < __mbt_sn_3071 { let (__mbt_ch_3071, __mbt_spn_3071) = mbt_compat::str_cursor_step(__mbt_s_3071, __mbt_sp_3071); __mbt_sp_3071 = __mbt_spn_3071; let ch = __mbt_ch_3071;
+  { let __mbt_s_3071 = s; let __mbt_sn_3071 = __mbt_s_3071.length(); let mut __mbt_sp_3071 = 0; while __mbt_sp_3071 < __mbt_sn_3071 { let (__mbt_ch_3071, __mbt_spn_3071) = mbt_compat::str_cursor_step(__mbt_s_3071, __mbt_sp_3071); __mbt_sp_3071 = __mbt_spn_3071; let ch = __mbt_ch_3071;
     n = n * 10 + (ch.to_int() - 48)
   } }
   n
@@ -3440,7 +3440,7 @@ fn fake_due_next(now : Double) -> Double {
       return d.0
     }
   }
-  mbt_compat::double_inf()
+  Double::from_bits(0x7ff0000000000000L)
 }
 
 ///|

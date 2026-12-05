@@ -12,7 +12,7 @@ pub fn parse_csv(s : String, sep : Char, limit : Int) -> Array[Array[String]] {
   let mut empty = true
   let mut quoted = false
   let chars : Array[Char] = []
-  { let __mbt_s_12 = s; let __mbt_sn_12 = mbt_compat::str_byte_len(__mbt_s_12); let mut __mbt_sp_12 = 0; while __mbt_sp_12 < __mbt_sn_12 { let (__mbt_ch_12, __mbt_spn_12) = mbt_compat::str_cursor_step(__mbt_s_12, __mbt_sp_12); __mbt_sp_12 = __mbt_spn_12; let ch = __mbt_ch_12;
+  { let __mbt_s_12 = s; let __mbt_sn_12 = __mbt_s_12.length(); let mut __mbt_sp_12 = 0; while __mbt_sp_12 < __mbt_sn_12 { let (__mbt_ch_12, __mbt_spn_12) = mbt_compat::str_cursor_step(__mbt_s_12, __mbt_sp_12); __mbt_sp_12 = __mbt_spn_12; let ch = __mbt_ch_12;
     chars.push(ch)
   } }
   let mut i = 0

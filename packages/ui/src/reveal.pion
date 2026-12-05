@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // A change of theme shown spreading from where it was asked (Telegram's): the window as it was drawn (reveal_from:
 // its last frame's instances, kept as they were painted) drawn again under; the window as it is now comes over it in a
 // circle growing from that point till it covers it all (reveal_ms, easing out). Asked by what changes the theme (a

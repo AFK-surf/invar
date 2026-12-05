@@ -65,12 +65,12 @@ pub fn Spacing::__mbt_debug_repr(self : Spacing) -> mbt_compat::MbtDebugRepr {
 /// Construct a `WordsLook` from its size with defaults (`weight=400`, `line=0.0` for the font's own line height,
 /// `wrap=true`, `tracking=letters_own`, `balance=false`, `max_lines=0`).
 pub fn WordsLook::of(size : Double, weight? : Int, line? : Double, wrap? : Bool, tracking? : Spacing, balance? : Bool, max_lines? : Int, tabular~ : Option[Bool] = None, diagonal_fractions~ : Bool = false) -> WordsLook {
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 400 }
-  let line = match line { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let wrap = match wrap { Some(__mbt_v) => __mbt_v, None => true }
-  let tracking = match tracking { Some(__mbt_v) => __mbt_v, None => letters_own }
-  let balance = match balance { Some(__mbt_v) => __mbt_v, None => false }
-  let max_lines = match max_lines { Some(__mbt_v) => __mbt_v, None => 0 }
+  let weight = weight.unwrap_or(400)
+  let line = line.unwrap_or(0.0)
+  let wrap = wrap.unwrap_or(true)
+  let tracking = match tracking { Some(v) => v, None => letters_own }
+  let balance = balance.unwrap_or(false)
+  let max_lines = max_lines.unwrap_or(0)
 
   WordsLook::{ size: size, weight: weight, line: line, wrap: wrap, tracking: tracking, balance: balance, max_lines: max_lines, tabular: tabular, diagonal_fractions: diagonal_fractions }
 }
@@ -426,8 +426,8 @@ pub fn View::words_centered_now(self : View) -> Bool {
 /// A piece of words, `text`, in `weight` (0: the words' own) and `ink` (0: the node's), the rest as the words are set
 /// (a run of text's: View::words_runs).
 pub fn words_run(text : String, weight? : Int, ink? : Int64) -> text::Run {
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 0 }
-  let ink = match ink { Some(__mbt_v) => __mbt_v, None => 0L }
+  let weight = weight.unwrap_or(0)
+  let ink = ink.unwrap_or(0L)
 
   text::span(text, weight=weight, color=ink)
 }
@@ -439,7 +439,7 @@ pub fn runs_least_measure(runs : Array[text::Run], _look : WordsLook, _set : Run
   let mut widest = 0
   let mut word = 0
   for r in runs {
-    { let __mbt_s_417 = r.text; let __mbt_sn_417 = mbt_compat::str_byte_len(__mbt_s_417); let mut __mbt_sp_417 = 0; while __mbt_sp_417 < __mbt_sn_417 { let (__mbt_ch_417, __mbt_spn_417) = mbt_compat::str_cursor_step(__mbt_s_417, __mbt_sp_417); __mbt_sp_417 = __mbt_spn_417; let ch = __mbt_ch_417;
+    { let __mbt_s_417 = r.text; let __mbt_sn_417 = __mbt_s_417.length(); let mut __mbt_sp_417 = 0; while __mbt_sp_417 < __mbt_sn_417 { let (__mbt_ch_417, __mbt_spn_417) = mbt_compat::str_cursor_step(__mbt_s_417, __mbt_sp_417); __mbt_sp_417 = __mbt_spn_417; let ch = __mbt_ch_417;
       if ch == ' ' || ch == '\n' {
         word = 0
       } else {
@@ -570,7 +570,7 @@ pub fn Tree::words_edge_of(self : Tree, id : NodeId) -> (Double, Int64) {
 /// the width what holds it gives it where that is less (CSS's `max-width: min(100%, w)`). Layout's.
 
 pub fn View::max_width(self : View, w : Live[Option[Double]], within? : Bool, loc~ : String = "") -> View {
-  let within = match within { Some(__mbt_v) => __mbt_v, None => false }
+  let within = within.unwrap_or(false)
 
   if self.live() is Some(n) {
     n.set_max_w_within(within)
@@ -924,7 +924,7 @@ pub fn View::gap(self : View, g : Live[Double], loc~ : String = "") -> View {
 /// not by where it is drawn.
 
 pub fn View::wraps(self : View, lines : Live[Option[Double]], reverse? : Bool, loc~ : String = "") -> View {
-  let reverse = match reverse { Some(__mbt_v) => __mbt_v, None => false }
+  let reverse = reverse.unwrap_or(false)
 
   self.bind(loc=loc, .Wraps, lines, .Layout, fn(lines) {
     let n = self.tree.nodes[self.at]
@@ -950,7 +950,7 @@ pub fn View::wraps(self : View, lines : Live[Option[Double]], reverse? : Bool, l
 /// width what holds it gives it where that is less (CSS's `min-width: min(100%, w)`). Layout's.
 
 pub fn View::min_width(self : View, w : Live[Option[Double]], within? : Bool, loc~ : String = "") -> View {
-  let within = match within { Some(__mbt_v) => __mbt_v, None => false }
+  let within = within.unwrap_or(false)
 
   if self.live() is Some(n) {
     n.set_min_w_within(within)

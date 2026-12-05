@@ -172,9 +172,9 @@ pub fn toaster_rest(key : String) -> Option[Double] {
 /// (toaster_due, toaster_rest). The region's node.
 
 pub fn toaster[T : Eq](parent : view::View, toasts : () -> Array[T], id : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, region : (view::View) -> Unit, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, key? : String, label? : String, leave? : Double, made_for? : String, loc~ : String = "") -> view::View {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => "toast" }
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "通知" }
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let key = match key { Some(v) => v, None => "toast" }
+  let label = match label { Some(v) => v, None => "通知" }
+  let leave = leave.unwrap_or(0.0)
 
   // (how many hold the time of all of them: the pointer over one, the focus in one)
   let held = signals::signal(0)

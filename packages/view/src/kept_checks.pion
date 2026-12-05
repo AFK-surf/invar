@@ -134,11 +134,11 @@ fn Tree::order_kept_said(self : Tree) -> Option[String] {
   let whole_gens = self.order_gen.copy()
   // (the kept put back, as it was)
   self.order.clear()
-  mbt_compat::arr_append(self.order, order)
+  self.order.extend(order)
   self.order_holder.clear()
-  mbt_compat::arr_append(self.order_holder, holder)
+  self.order_holder.extend(holder)
   self.order_end.clear()
-  mbt_compat::arr_append(self.order_end, end)
+  self.order_end.extend(end)
   for i in 0..<of.length() {
     self.order_of[i] = of[i]
     self.tops[i] = tops[i]

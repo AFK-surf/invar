@@ -64,8 +64,8 @@ pub struct Drag {
 /// with the finger from there; one that moves past the slop before is not its (what else is under it takes it, or
 /// nothing moves), and a press let go sooner is its tap. A mouse drags it as any.
 pub fn Ctx::drag_on(self : Ctx, id : Int, axis? : DragAxis, hold? : Bool) -> Unit {
-  let axis = match axis { Some(__mbt_v) => __mbt_v, None => DragAxis::Vertical }
-  let hold = match hold { Some(__mbt_v) => __mbt_v, None => false }
+  let axis = match axis { Some(v) => v, None => DragAxis::Vertical }
+  let hold = hold.unwrap_or(false)
 
   match drags.get(id) {
     Some(d) if d.axis.same(axis) && d.hold == hold => ()
@@ -98,10 +98,10 @@ pub fn Ctx::drag_on(self : Ctx, id : Int, axis? : DragAxis, hold? : Bool) -> Uni
 /// what it holds; what the finger does with it is `drag_of(id)`'s. Its id is a hit target as well, so a tap on it is
 /// `clicked`.
 pub fn Ctx::drag_area(self : Ctx, id : Int, axis? : DragAxis, w? : Size, h? : Size, ty? : Double, body : () -> Unit) -> Int {
-  let axis = match axis { Some(__mbt_v) => __mbt_v, None => DragAxis::Vertical }
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Auto }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => Size::Auto }
-  let ty = match ty { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let axis = match axis { Some(v) => v, None => DragAxis::Vertical }
+  let w = match w { Some(v) => v, None => Size::Auto }
+  let h = match h { Some(v) => v, None => Size::Auto }
+  let ty = ty.unwrap_or(0.0)
 
   self.drag_on(id, axis=axis)
   self.box(w=w, h=h, ty=ty, id=id, body)

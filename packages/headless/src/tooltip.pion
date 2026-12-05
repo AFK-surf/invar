@@ -59,8 +59,8 @@ pub struct TooltipGroup[K] {
 /// to show (none: none); a tip opening `open_delay_ms` after the pointer came to rest on its trigger, at once within
 /// `warmup_ms` of one closing.
 pub fn TooltipGroup::new[K](shown : () -> Option[K], show : (Option[K]) -> Unit, open_delay_ms? : Double, warmup_ms? : Double) -> TooltipGroup[K] {
-  let open_delay_ms = match open_delay_ms { Some(__mbt_v) => __mbt_v, None => 400.0 }
-  let warmup_ms = match warmup_ms { Some(__mbt_v) => __mbt_v, None => 300.0 }
+  let open_delay_ms = open_delay_ms.unwrap_or(400.0)
+  let warmup_ms = warmup_ms.unwrap_or(300.0)
 
   TooltipGroup::{ shown: shown, show: show, open_delay_ms: open_delay_ms, warmup_ms: warmup_ms, closed_at: mbt_compat::ref_new(Option::None), last: mbt_compat::ref_new(Option::None), glided: mbt_compat::ref_new(Option::None), gen: mbt_compat::ref_new(0) }
 }
@@ -106,10 +106,10 @@ pub fn TooltipGroup::glided_from[K](self : TooltipGroup[K]) -> Option[(view::Nod
 /// trigger's, it came from that one (`glided_from`); else from nowhere.
 fn TooltipGroup::open[K](self : TooltipGroup[K], node : view::View, key : K, now : Double, warm : Bool) -> Unit {
   let id = node.id()
-  { let __mbt_r = self.glided; __mbt_r.v = (match self.last.v {
+  self.glided.v = (match self.last.v {
     Some(from) if warm && from != id => Some((from, now))
     _ => Option::None
-  }) }
+  })
   self.last.v = Some(id)
   (self.show)(Some(key))
 }
@@ -147,12 +147,12 @@ fn TooltipGroup::close[K : Eq](self : TooltipGroup[K], key : K, now : Double) ->
 /// then.
 // per-trigger `open_delay_ms?` and custom `hovered?` predicate for kit tip_node.
 pub fn TooltipGroup::trigger[K : Eq](self : TooltipGroup[K], node : view::View, key : K, disabled? : () -> Bool, within? : Bool, repeats? : Bool, says? : () -> String, touch_hold? : Bool, open_delay_ms? : Double, hovered? : () -> Bool) -> Unit {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let within = match within { Some(__mbt_v) => __mbt_v, None => false }
-  let repeats = match repeats { Some(__mbt_v) => __mbt_v, None => false }
-  let says = match says { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let touch_hold = match touch_hold { Some(__mbt_v) => __mbt_v, None => false }
-  let delay = match open_delay_ms { Some(__mbt_v) => __mbt_v, None => self.open_delay_ms }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let within = within.unwrap_or(false)
+  let repeats = repeats.unwrap_or(false)
+  let says = match says { Some(v) => v, None => fn() { "" } }
+  let touch_hold = touch_hold.unwrap_or(false)
+  let delay = match open_delay_ms { Some(v) => v, None => self.open_delay_ms }
   if within {
     node.points(view::Live::Is(true)) |> ignore
   }

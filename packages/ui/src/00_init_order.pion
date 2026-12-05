@@ -2108,7 +2108,7 @@ let message_handlers : mbt_compat::OrderedMap[String, (String, Option[Bytes]) ->
 // origin-probes: mbt_div_probe=524:48,524:82,528:34,528:68,590:69,590:103;mbt_val_probe=524:68,524:102,528:54,528:88,590:89,590:123
 let __mbt_init_drop_mbt_1 : Unit = {
   on_message("mbui.drop", fn(json, _) {
-    let v = match mbt_compat::mbt_json_parse(json) { Ok(__mbt_ok_6) => __mbt_ok_6, Err(_) => mbt_compat::MbtJson::null() }
+    let v = match mbt_compat::mbt_json_parse(json) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::null() }
     let num = fn(key : String) {
       match v {
         .Object(m) =>

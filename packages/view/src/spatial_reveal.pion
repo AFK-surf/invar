@@ -40,13 +40,13 @@ pub struct SpatialReveal {
 /// measured again for it, its words drawn as kept, and asking for frames only while what shows of it comes in.
 
 pub fn View::spatial_reveal(self : View, start_at : Live[Double], line_ms? : Double, screen_most_ms? : Double, line_points? : Double, glyph_ms? : Double, jitter_ms? : Double, rise_px? : Double, salt? : Live[Int], span? : () -> Option[(Double, Double)], loc~ : String = "") -> View {
-  let line_ms = match line_ms { Some(__mbt_v) => __mbt_v, None => 120.0 }
-  let screen_most_ms = match screen_most_ms { Some(__mbt_v) => __mbt_v, None => 500.0 }
-  let line_points = match line_points { Some(__mbt_v) => __mbt_v, None => 22.0 }
-  let glyph_ms = match glyph_ms { Some(__mbt_v) => __mbt_v, None => 220.0 }
-  let jitter_ms = match jitter_ms { Some(__mbt_v) => __mbt_v, None => 50.0 }
-  let rise_px = match rise_px { Some(__mbt_v) => __mbt_v, None => 6.0 }
-  let salt = match salt { Some(__mbt_v) => __mbt_v, None => Live::Is(7) }
+  let line_ms = line_ms.unwrap_or(120.0)
+  let screen_most_ms = screen_most_ms.unwrap_or(500.0)
+  let line_points = line_points.unwrap_or(22.0)
+  let glyph_ms = glyph_ms.unwrap_or(220.0)
+  let jitter_ms = jitter_ms.unwrap_or(50.0)
+  let rise_px = rise_px.unwrap_or(6.0)
+  let salt = match salt { Some(v) => v, None => Live::Is(7) }
 
   guard self.live() is Some(_) else { return self }
   let tree = self.tree

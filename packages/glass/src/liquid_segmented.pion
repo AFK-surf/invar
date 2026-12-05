@@ -38,9 +38,9 @@ pub struct SegThumbLook {
 ///|
 /// Default configuration for `liquid_segmented_thumb_look`.
 pub fn SegThumbLook::default(glass_track? : Bool, jelly? : (view::View) -> (Double, Double), active? : () -> Bool, solid? : () -> Int64, track_h? : () -> Double, overhang_x? : Double, overhang_y? : Double) -> SegThumbLook {
-  let glass_track = match glass_track { Some(__mbt_v) => __mbt_v, None => false }
-  let overhang_x = match overhang_x { Some(__mbt_v) => __mbt_v, None => 18.0 }
-  let overhang_y = match overhang_y { Some(__mbt_v) => __mbt_v, None => 16.0 }
+  let glass_track = glass_track.unwrap_or(false)
+  let overhang_x = overhang_x.unwrap_or(18.0)
+  let overhang_y = overhang_y.unwrap_or(16.0)
 
   SegThumbLook::{ glass_track: glass_track, jelly: jelly, active: active, solid: solid, track_h: track_h, overhang_x: overhang_x, overhang_y: overhang_y }
 }
@@ -69,7 +69,7 @@ fn seg_soft_cap_grow_x(base_grow_x : Double, vel_extra : Double, cap : Double) -
 }
 
 pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> Option[(Double, Double, Double, Double)], pressed : (view::View) -> Double, look? : SegThumbLook, loc~ : String = "") -> () -> Unit {
-  let look = match look { Some(__mbt_v) => __mbt_v, None => SegThumbLook::default() }
+  let look = match look { Some(v) => v, None => SegThumbLook::default() }
 
   let no_lens = fn(v : view::View) { v.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid }
   let lens_of = fn(v : view::View) {
@@ -218,14 +218,14 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
 /// Set `glass_track=false` when embedded inside a glass popover or content layer to guarantee zero glass-on-glass at rest.
 
 pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], selected : () -> Int, on_select : (Int) -> Unit, width? : Double, height? : Double, drag? : DampedDrag, glass_track? : Bool, pad? : Double, gap? : Double, widths? : () -> Array[Double], height_by? : () -> Double, text_size? : () -> Double, kind? : headless::GroupKind, said? : String, shown? : () -> Bool, in_node? : Bool, render_item? : (view::View, Int, () -> Bool) -> Unit, loc~ : String = "") -> view::View {
-  let height = match height { Some(__mbt_v) => __mbt_v, None => 32.0 }
-  let glass_track = match glass_track { Some(__mbt_v) => __mbt_v, None => true }
-  let pad = match pad { Some(__mbt_v) => __mbt_v, None => ctrl_seg_pad }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let kind = match kind { Some(__mbt_v) => __mbt_v, None => .Tab }
-  let said = match said { Some(__mbt_v) => __mbt_v, None => "Segmented Control" }
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let height = height.unwrap_or(32.0)
+  let glass_track = glass_track.unwrap_or(true)
+  let pad = match pad { Some(v) => v, None => ctrl_seg_pad }
+  let gap = gap.unwrap_or(0.0)
+  let kind = match kind { Some(v) => v, None => .Tab }
+  let said = match said { Some(v) => v, None => "Segmented Control" }
+  let shown = match shown { Some(v) => v, None => fn() { true } }
+  let in_node = in_node.unwrap_or(false)
 
   let total_h = match height_by {
     Some(f) => f

@@ -6,13 +6,13 @@ import "mbt_compat"
 ///|
 test "a short text, in deflate's fixed codes" {
   let out = mbt_compat::opt_unwrap(gunzip(codec::from_base64("H4sIAAAAAAAC/8tIzcnJ11HIQKKsFAz8FQxzPAFXvYeJGwAAAA==")))
-  { let __mbt_aa_1 = out; let __mbt_aa_2 = "hello, hello, hello: 0O 1lI".to_bytes(); if !(mbt_compat::bytes_eq(__mbt_aa_1, __mbt_aa_2)) { panic("assert_eq failed at zip_test.mbt:6") } }
-  { let __mbt_aa_3 = crc32(out); let __mbt_aa_4 = 2307374423U; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at zip_test.mbt:7") } }
+  { let __mbt_aa_1 = out; let __mbt_aa_2 = "hello, hello, hello: 0O 1lI".to_bytes(); if !((__mbt_aa_1 == __mbt_aa_2)) { panic("assert_eq failed at zip_test.mbt:6") } }
+  if !(crc32(out) == 2307374423U) { panic("assert_eq failed at zip_test.mbt:7") }
 }
 
 ///|
 test "nothing gzipped" {
-  { let __mbt_aa_5 = mbt_compat::opt_unwrap(gunzip(codec::from_base64("H4sIAAAAAAAC/wMAAAAAAAAAAAA="))).length(); let __mbt_aa_6 = 0; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at zip_test.mbt:12") } }
+  if !(mbt_compat::opt_unwrap(gunzip(codec::from_base64("H4sIAAAAAAAC/wMAAAAAAAAAAAA="))).length() == 0) { panic("assert_eq failed at zip_test.mbt:12") }
 }
 
 ///|
@@ -68,14 +68,14 @@ test "a longer text, in a block's own codes: as long and with the hash Python's 
     #|wSECkCowJkSsAsAKkCMHd/qQln846AD0w596pOveX4fy/yp07bNwAA
   ))
   let out = mbt_compat::opt_unwrap(gunzip(gz))
-  { let __mbt_aa_7 = out.length(); let __mbt_aa_8 = 14299; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at zip_test.mbt:70") } }
-  { let __mbt_aa_9 = sha256(out); let __mbt_aa_10 = "d3d71d0bccdde270e0eaebdd8659a8703392f402ad634cad6a726d5c4d1acca9"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at zip_test.mbt:71") } }
+  if !(out.length() == 14299) { panic("assert_eq failed at zip_test.mbt:70") }
+  if !(sha256(out) == "d3d71d0bccdde270e0eaebdd8659a8703392f402ad634cad6a726d5c4d1acca9") { panic("assert_eq failed at zip_test.mbt:71") }
   // damaged: a byte of it changed, or cut short
   let bad = mbt_compat::bytes_to_array(gz)
   bad[1000] = (bad[1000].to_int() ^ 0x55).to_byte()
-  { let __mbt_aa_11 = gunzip(mbt_compat::bytes_from_array(mbt_compat::array_slice_clamp(bad, 0, bad.length()))) is None; mbt_compat::assert_true(__mbt_aa_11, "zip_test.mbt:75") }
-  { let __mbt_aa_12 = gunzip(mbt_compat::bytes_slice(gz, 0, gz.length() - 100)) is None; mbt_compat::assert_true(__mbt_aa_12, "zip_test.mbt:76") }
-  { let __mbt_aa_13 = gunzip("not gzip at all, not at all".to_bytes()) is None; mbt_compat::assert_true(__mbt_aa_13, "zip_test.mbt:77") }
+  if !(gunzip(mbt_compat::bytes_from_array(mbt_compat::array_slice_clamp(bad, 0, bad.length()))) is None) { panic("assertion failed at zip_test.mbt:75: expected true") }
+  if !(gunzip(mbt_compat::bytes_slice(gz, 0, gz.length() - 100)) is None) { panic("assertion failed at zip_test.mbt:76: expected true") }
+  if !(gunzip("not gzip at all, not at all".to_bytes()) is None) { panic("assertion failed at zip_test.mbt:77: expected true") }
 }
 
 ///|
@@ -97,14 +97,14 @@ test "stored blocks: two, the first as long as one can be" {
   le(crc32(data).reinterpret_as_int(), 4)
   le(data.length(), 4)
   let out = mbt_compat::opt_unwrap(gunzip(mbt_compat::bytes_from_array(gz)))
-  { let __mbt_aa_14 = sha256(out); let __mbt_aa_15 = "3c43d02a5c493c6c534dda8983b3da6d13cf36f155491e4d6553c0a88f5b817d"; if !(__mbt_aa_14 == __mbt_aa_15) { panic("assert_eq failed at zip_test.mbt:99") } }
+  if !(sha256(out) == "3c43d02a5c493c6c534dda8983b3da6d13cf36f155491e4d6553c0a88f5b817d") { panic("assert_eq failed at zip_test.mbt:99") }
 }
 
 ///|
 test "sha256: the standard's examples" {
-  { let __mbt_aa_16 = sha256("".to_bytes()); let __mbt_aa_17 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"; if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at zip_test.mbt:104") } }
-  { let __mbt_aa_18 = sha256("abc".to_bytes()); let __mbt_aa_19 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; if !(__mbt_aa_18 == __mbt_aa_19) { panic("assert_eq failed at zip_test.mbt:105") } }
-  { let __mbt_aa_20 = sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_bytes()); let __mbt_aa_21 = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at zip_test.mbt:106") } }
+  if !(sha256("".to_bytes()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") { panic("assert_eq failed at zip_test.mbt:104") }
+  if !(sha256("abc".to_bytes()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") { panic("assert_eq failed at zip_test.mbt:105") }
+  if !(sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_bytes()) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1") { panic("assert_eq failed at zip_test.mbt:106") }
 }
 
 ///|
@@ -113,6 +113,6 @@ test "sha256: block-boundary lengths and multi-block payloads match independent 
   let cases : Array[(Int, String)] = [(0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), (1, "4a64a107f0cb32536e5bce6c98c393db21cca7f4ea187ba8c4dca8b51d4ea80a"), (55, "59aaae80b8e7958f5757b4ac9274f1fd57ec0dc7aa8349319102316781b92006"), (56, "dca902d31487ffab357ce36cc5abc6947fbb69127ec04c468ba5687268c4bf7c"), (63, "b8e655e9e7ad413b96f0a371eb1d6db71dcca27f4eee35892517cbe4bfaa6f9a"), (64, "e5146be62accc56709594cb45c651b361df94f622cbb09b91ea3ca7a2060bd53"), (65, "4b6c6774f0cbcd776a90e187b9494e04ca880c0afe3ea1c5cad51c8bbcb41f74"), (119, "3244509f8746f6fb511ca8a72a292a4d7d12e456cce283c03f169dbbcb0d512e"), (120, "c5236e50172da3b69c903dcd3b3bb8ce855182f79364d1b59ed36367aa25e468"), (128, "ed045c7c319e0c9286e1dea21c80bfd4a08eca43e02e13ee8a7a2c8b4b2baec9"), (1024, "575383deff0775797e1ff4c82da069141937c843a81cbe50959a96bcfa88140e"), (4097, "6b828a41dabc57049f86a8a1b0ceac3e4112258b236a527395c8116c99424ffd")]
   for c in cases {
     let data = mbt_compat::bytes_makei(c.0, fn(i) { ((i * 131 + 17) & 0xFF).to_byte() })
-    { let __mbt_aa_22 = sha256(data); let __mbt_aa_23 = c.1; if !(__mbt_aa_22 == __mbt_aa_23) { panic("assert_eq failed at zip_test.mbt:131") } }
+    if !(sha256(data) == c.1) { panic("assert_eq failed at zip_test.mbt:131") }
   }
 }

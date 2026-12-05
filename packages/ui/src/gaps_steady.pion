@@ -91,7 +91,7 @@ fn gaps_steady_begin(loc : String, held : Bool) -> Unit {
 fn gaps_said(s : String) -> String {
   let one = s.replace("\n", " ")
   if mbt_compat::utf16_len(one) > 24 {
-    mbt_compat::str_to_owned(mbt_compat::str_clamped_view(one, end=24)) + "…"
+    mbt_compat::str_clamped_view(one, end=24) + "…"
   } else {
     one
   }

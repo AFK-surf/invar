@@ -93,8 +93,8 @@ test "drawn_parted fast-path preserves exact equality, NaN, epsilon, and length-
   let b = FixedArray::make(inst_size * 2, 0.0)
   a[3] = 42.5
   b[3] = 42.5
-  a[7] = mbt_compat::double_nan()
-  b[7] = mbt_compat::double_nan()
+  a[7] = Double::from_bits(0x7ff8000000000000L)
+  b[7] = Double::from_bits(0x7ff8000000000000L)
   a[inst_size + 2] = 100.0
   b[inst_size + 2] = 100.0 + 1.0e-11
   debug_assert(drawn_parted(a, 2, b, 2) == (-1, -1), "equal, NaN==NaN, and within-eps must match")

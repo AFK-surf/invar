@@ -38,7 +38,7 @@ pub fn system_bars() -> SystemBars {
 /// A message on the system's channel, as it comes: the bars, the size classes and the fold it says kept.
 fn system_took(json : String) -> Unit {
   if json.contains("\"memory_warning\"") {
-    match (match mbt_compat::mbt_json_parse(json) { Ok(__mbt_ok) => Some(__mbt_ok), Err(_) => None }) {
+    match (match mbt_compat::mbt_json_parse(json) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) =>
         match m.get("memory_warning") {
           Some(.True) => g().trim_images_pressure()

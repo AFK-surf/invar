@@ -23,7 +23,7 @@ pub fn ScrollEdgeSide::__mbt_debug_repr(self : ScrollEdgeSide) -> mbt_compat::Mb
 /// Decorates an existing scroll-edge fill node `fill` in place (zero wrapper nodes, one binding) with
 /// `liquid_scroll_edge_glass(bg=bg())` while `active()` is true, and `None` when inactive (zero hidden glass).
 pub fn liquid_scroll_edge_fill_decorate(fill : view::View, bg : () -> Int64, active? : () -> Bool) -> view::View {
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let active = match active { Some(v) => v, None => fn() { true } }
 
   fill.glass(.By(fn() {
     if active() {
@@ -43,10 +43,10 @@ pub fn liquid_scroll_edge_fill_decorate(fill : view::View, bg : () -> Int64, act
 /// behind floating top/bottom bars without affecting hover.
 
 pub fn liquid_scroll_edge_node(parent : view::View, base_h : (view::View) -> Double, fade_h : (view::View) -> Double, side? : ScrollEdgeSide, bg? : () -> Int64, bg_by? : (view::View) -> Int64, from_top? : Bool, shield? : Bool, pure? : Bool, loc~ : String = "") -> view::View {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => ScrollEdgeSide::Top }
-  let from_top = match from_top { Some(__mbt_v) => __mbt_v, None => false }
-  let shield = match shield { Some(__mbt_v) => __mbt_v, None => true }
-  let pure = match pure { Some(__mbt_v) => __mbt_v, None => false }
+  let side = match side { Some(v) => v, None => ScrollEdgeSide::Top }
+  let from_top = from_top.unwrap_or(false)
+  let shield = shield.unwrap_or(true)
+  let pure = pure.unwrap_or(false)
 
   let build_scrim = fn(scrim : view::View) {
     scrim

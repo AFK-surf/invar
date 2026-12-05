@@ -138,7 +138,7 @@ fn complex_class(t : Int) -> Bool {
 /// The levels of `s`, a paragraph at each paragraph separator (B). `dir`: 0 left to right, 1 right to left, -1 each
 /// paragraph's own first strong character's (P2, P3).
 pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
-  let dir = match dir { Some(__mbt_v) => __mbt_v, None => -1 }
+  let dir = dir.unwrap_or(-1)
 
   let n = mbt_compat::utf16_len(s)
   let cps = []

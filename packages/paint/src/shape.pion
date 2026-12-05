@@ -26,10 +26,10 @@ pub fn Shape::__mbt_debug_repr(self : Shape) -> mbt_compat::MbtDebugRepr {
 ///|
 /// A shape (see `Shape`).
 pub fn shape_of(outlines : Array[(Array[Double], Bool)], fill? : Int64, even_odd? : Bool, stroke? : Int64, width? : Double) -> Shape {
-  let fill = match fill { Some(__mbt_v) => __mbt_v, None => 0L }
-  let even_odd = match even_odd { Some(__mbt_v) => __mbt_v, None => false }
-  let stroke = match stroke { Some(__mbt_v) => __mbt_v, None => 0L }
-  let width = match width { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let fill = fill.unwrap_or(0L)
+  let even_odd = even_odd.unwrap_or(false)
+  let stroke = stroke.unwrap_or(0L)
+  let width = width.unwrap_or(0.0)
 
   Shape::{ outlines: outlines, fill: fill, even_odd: even_odd, stroke: stroke, width: width }
 }
@@ -58,7 +58,7 @@ pub fn vector_shapes(v : pixels::Vector, w : Double, scale : Double, tint? : Int
 /// widths, a gap two, spread to come round evenly), each a run of points along the frame clockwise from its top's
 /// start, from its top left: what a stroke `line` wide draws with its middle on the frame.
 pub fn dashed_outlines(w : Double, h : Double, r : Double, line : Double) -> Array[(Array[Double], Bool)] {
-  let pi = mbt_compat::double_pi()
+  let pi = Double::from_bits(0x400921fb54442d18L)
   let r = dclamp(r, 0.0, dmin(w, h) / 2.0)
   let straight_w = w - 2.0 * r
   let straight_h = h - 2.0 * r
@@ -128,7 +128,7 @@ pub fn dashed_outlines(w : Double, h : Double, r : Double, line : Double) -> Arr
 /// higher up the disc it meets. Hardly held (0.01 or less), or the knob's disc reaching back to the track's start:
 /// the disc alone (what is drawn with the track under it). Its curves cut as fine as an arc's (arc_sag).
 pub fn meniscus_outline(x0 : Double, cy : Double, track_h : Double, cx : Double, r : Double, tension : Double) -> Array[(Array[Double], Bool)] {
-  let pi = mbt_compat::double_pi()
+  let pi = Double::from_bits(0x400921fb54442d18L)
   let flat = fn(pts : Array[(Double, Double)], out : Array[Double]) {
     for p in pts {
       out.push(p.0)
@@ -176,7 +176,7 @@ pub fn meniscus_outline(x0 : Double, cy : Double, track_h : Double, cx : Double,
   flat(neck(top, py, -dmath::cos(phi)), out)
   flat(arc(cx, cy, r, from=pi + phi, sweep=2.0 * pi - 2.0 * phi), out)
   let under = neck(foot, cy + r * dmath::sin(phi), dmath::cos(phi))
-  mbt_compat::arr_rev_in_place(under)
+  under.reverse()
   flat(under, out)
   [(out, true)]
 }

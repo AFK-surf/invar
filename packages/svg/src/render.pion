@@ -436,7 +436,7 @@ fn premul_target_size(w : Float, h : Float, long_side : Int) -> Option[(Int, Int
 ///|
 /// Parses an SVG (or gzipped `.svgz`) document into a reusable `SvgDoc`. None where the bytes are not a valid SVG.
 pub fn SvgDoc::parse(data : Bytes, opt? : Options) -> Option[SvgDoc] {
-  let opt = match opt { Some(__mbt_v) => __mbt_v, None => Options::default() }
+  let opt = match opt { Some(v) => v, None => Options::default() }
 
   let data = if data.length() >= 2 && data[0] == 31.to_byte() && data[1] == 139.to_byte() {
     match zip::gunzip(data) {
@@ -446,7 +446,7 @@ pub fn SvgDoc::parse(data : Bytes, opt? : Options) -> Option[SvgDoc] {
   } else {
     data
   }
-  let text = match mbt_compat::utf8_decode_strict(data) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => return Option::None }
+  let text = match mbt_compat::utf8_decode_strict(data) { Ok(v) => v, Err(_) => return Option::None }
   match tree_from_str(text, opt) {
     Some(tree) => Some(SvgDoc::{ tree: tree, })
     Option::None => Option::None
@@ -485,7 +485,7 @@ pub fn SvgDoc::rasterize(self : SvgDoc, long_side : Int) -> Option[(Int, Int, Fi
 /// An SVG document's bytes drawn with its longer side `long_side` pixels: (width, height, premultiplied RGBA). None
 /// where they are not one, or it says no size.
 pub fn rasterize_premul(data : Bytes, long_side : Int, opt? : Options) -> Option[(Int, Int, FixedArray[Byte])] {
-  let opt = match opt { Some(__mbt_v) => __mbt_v, None => Options::default() }
+  let opt = match opt { Some(v) => v, None => Options::default() }
 
   match SvgDoc::parse(data, opt=opt) {
     Some(doc) => doc.rasterize_premul(long_side)
@@ -497,7 +497,7 @@ pub fn rasterize_premul(data : Bytes, long_side : Int, opt? : Options) -> Option
 /// An SVG document's bytes drawn with its longer side `long_side` pixels: (width, height, straight RGBA). None where
 /// they are not one, or it says no size.
 pub fn rasterize(data : Bytes, long_side : Int, opt? : Options) -> Option[(Int, Int, FixedArray[Byte])] {
-  let opt = match opt { Some(__mbt_v) => __mbt_v, None => Options::default() }
+  let opt = match opt { Some(v) => v, None => Options::default() }
 
   match SvgDoc::parse(data, opt=opt) {
     Some(doc) => doc.rasterize(long_side)

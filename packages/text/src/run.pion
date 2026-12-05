@@ -71,24 +71,24 @@ pub fn InlineDrawing::__mbt_debug_repr(self : InlineDrawing) -> mbt_compat::MbtD
 
 ///|
 pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : Bool, code? : Bool, mono? : Bool, serif? : Bool, face? : Option[Int], scale? : Double, color? : Int64, bg? : Int64, ground? : Option[Ground], strike? : Bool, underline? : Bool, link? : String, drawing? : Option[InlineDrawing], tabular? : Option[Bool], diagonal_fractions? : Bool) -> Run {
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 0 }
-  let bold = match bold { Some(__mbt_v) => __mbt_v, None => false }
-  let italic = match italic { Some(__mbt_v) => __mbt_v, None => false }
-  let emph = match emph { Some(__mbt_v) => __mbt_v, None => false }
-  let code = match code { Some(__mbt_v) => __mbt_v, None => false }
-  let mono = match mono { Some(__mbt_v) => __mbt_v, None => false }
-  let serif = match serif { Some(__mbt_v) => __mbt_v, None => false }
-  let face = match face { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let color = match color { Some(__mbt_v) => __mbt_v, None => 0L }
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => 0L }
-  let ground = match ground { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let strike = match strike { Some(__mbt_v) => __mbt_v, None => false }
-  let underline = match underline { Some(__mbt_v) => __mbt_v, None => false }
-  let link = match link { Some(__mbt_v) => __mbt_v, None => "" }
-  let drawing = match drawing { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let tabular = match tabular { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let diagonal_fractions = match diagonal_fractions { Some(__mbt_v) => __mbt_v, None => false }
+  let weight = weight.unwrap_or(0)
+  let bold = bold.unwrap_or(false)
+  let italic = italic.unwrap_or(false)
+  let emph = emph.unwrap_or(false)
+  let code = code.unwrap_or(false)
+  let mono = mono.unwrap_or(false)
+  let serif = serif.unwrap_or(false)
+  let face = match face { Some(v) => v, None => Option::None }
+  let scale = scale.unwrap_or(1.0)
+  let color = color.unwrap_or(0L)
+  let bg = bg.unwrap_or(0L)
+  let ground = match ground { Some(v) => v, None => Option::None }
+  let strike = strike.unwrap_or(false)
+  let underline = underline.unwrap_or(false)
+  let link = match link { Some(v) => v, None => "" }
+  let drawing = match drawing { Some(v) => v, None => Option::None }
+  let tabular = match tabular { Some(v) => v, None => Option::None }
+  let diagonal_fractions = diagonal_fractions.unwrap_or(false)
 
   Run::{
     text: text,

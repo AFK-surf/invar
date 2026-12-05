@@ -286,7 +286,7 @@ fn Tester::pattern_focus_node(self : Tester, pattern : AriaPattern, s : SemNode,
 ///|
 /// Send a key and immediately enforce the focus invariant on the resulting semantics tree.
 fn Tester::pattern_press_key(self : Tester, pattern : AriaPattern, code : Int, step : String, faults : Array[String], mods? : Int) -> (Array[SemNode], Option[SemNode]) {
-  let mods = match mods { Some(__mbt_v) => __mbt_v, None => 0 }
+  let mods = mods.unwrap_or(0)
 
   self.key(code, mods=mods)
   let tree = self.pattern_semantics()
@@ -1218,7 +1218,7 @@ fn Tester::check_toolbar(self : Tester, tree : Array[SemNode], from : Int, until
 /// Check the WAI-ARIA APG contract for `pattern` (optionally scoped to `within`, and with `rtl=true` swapping
 /// horizontal arrow direction). Returns every collected fault; an empty array means the pattern passed.
 pub fn Tester::check_pattern(self : Tester, pattern : AriaPattern, within? : SemNode, rtl? : Bool) -> Array[String] {
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
+  let rtl = rtl.unwrap_or(false)
 
   let faults : Array[String] = []
   let tree = self.pattern_semantics()
@@ -1251,8 +1251,8 @@ pub fn Tester::check_pattern(self : Tester, pattern : AriaPattern, within? : Sem
 ///|
 /// Assert the WAI-ARIA APG contract for `pattern`, failing with all collected faults if any rule is violated.
 pub fn Tester::assert_pattern(self : Tester, pattern : AriaPattern, within? : SemNode, rtl? : Bool, label? : String) -> Unit {
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
+  let rtl = rtl.unwrap_or(false)
+  let label = match label { Some(v) => v, None => "" }
 
   let faults = self.check_pattern(pattern, within?=within, rtl=rtl)
   if !faults.is_empty() {

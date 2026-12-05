@@ -12,10 +12,10 @@ import "view"
 /// and zero shadow when inactive), `shadow_outside(Is(true))`, `MBUI_GLASS=solid` hairline fallback,
 /// and optional `radius` / `clips`. Returns `v` for chaining.
 pub fn liquid_panel_surface_decorate(v : view::View, radius? : Double, solid? : () -> Int64, merge? : () -> Double, active? : () -> Bool, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), clips? : Bool) -> view::View {
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_overlay_solid_edge }
-  let clips = match clips { Some(__mbt_v) => __mbt_v, None => true }
+  let active = match active { Some(v) => v, None => fn() { true } }
+  let shadow = match shadow { Some(v) => v, None => fn() { shadow_default } }
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_overlay_solid_edge }
+  let clips = clips.unwrap_or(true)
 
   match radius {
     Some(r) => v.radius(.Is(r), loc="ui/src/glass/liquid_surface_decorators.mbt:22:16-22:31") |> ignore
@@ -68,11 +68,11 @@ pub fn liquid_panel_surface_decorate(v : view::View, radius? : Double, solid? : 
 /// `liquid_panel_surface_decorate`. Suitable for floating panels, menus, candidate lists, and find bars.
 
 pub fn liquid_panel_shell_node(parent : view::View, body : (view::View) -> Unit, radius? : Double, solid? : () -> Int64, merge? : () -> Double, active? : () -> Bool, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), clips? : Bool, loc~ : String = "") -> view::View {
-  let radius = match radius { Some(__mbt_v) => __mbt_v, None => ovl_popover_radius }
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_overlay_solid_edge }
-  let clips = match clips { Some(__mbt_v) => __mbt_v, None => true }
+  let radius = match radius { Some(v) => v, None => ovl_popover_radius }
+  let active = match active { Some(v) => v, None => fn() { true } }
+  let shadow = match shadow { Some(v) => v, None => fn() { shadow_default } }
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_overlay_solid_edge }
+  let clips = clips.unwrap_or(true)
 
   parent.box(made_for=loc, fn(v) {
     liquid_panel_surface_decorate(v, radius=radius, solid?=solid, merge?=merge, active=active, shadow=shadow, solid_edge=solid_edge, clips=clips) |> ignore
@@ -97,14 +97,14 @@ fn popover_fade_ink(c : Int64, share : Double) -> Int64 {
 ///    `content_lens` blur/refraction, `ground_drawn` animated silhouette, `alpha` gating (zero hidden glass when
 ///    inactive), and smooth shadow ramp. Returns `p` for chaining.
 pub fn liquid_popover_surface_decorate(p : view::View, radius? : Double, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), clips? : Bool, alpha? : () -> Double, scale? : () -> Double, scale_about? : view::Pivot, max_shift? : Double, morph? : () -> Option[(Double, Bool, Double, Double, LiquidMorphFrame)], layer? : Int, break_gap? : Double, close_break_gap? : Double) -> view::View {
-  let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_overlay_solid_edge }
-  let clips = match clips { Some(__mbt_v) => __mbt_v, None => true }
-  let scale_about = match scale_about { Some(__mbt_v) => __mbt_v, None => .FromBeside }
-  let max_shift = match max_shift { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let layer = match layer { Some(__mbt_v) => __mbt_v, None => 0 }
-  let break_gap = match break_gap { Some(__mbt_v) => __mbt_v, None => 32.0 }
-  let close_break_gap = match close_break_gap { Some(__mbt_v) => __mbt_v, None => 48.0 }
+  let shadow = match shadow { Some(v) => v, None => fn() { shadow_default } }
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_overlay_solid_edge }
+  let clips = clips.unwrap_or(true)
+  let scale_about = match scale_about { Some(v) => v, None => .FromBeside }
+  let max_shift = max_shift.unwrap_or(0.0)
+  let layer = layer.unwrap_or(0)
+  let break_gap = break_gap.unwrap_or(32.0)
+  let close_break_gap = close_break_gap.unwrap_or(48.0)
 
   let resolve_solid = fn() -> Int64 {
     match solid {
@@ -250,10 +250,10 @@ pub fn liquid_popover_surface_decorate(p : view::View, radius? : Double, solid? 
 /// `MBUI_GLASS=solid` hairline fallback, and single-layer liquid glass (`liquid_capsule_glass` by default, or
 /// `liquid_panel_glass` when `panel=true`). Returns `v` for chaining.
 pub fn liquid_tooltip_surface_decorate(v : view::View, radius? : Double, active? : () -> Bool, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), panel? : Bool) -> view::View {
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_overlay_solid_edge }
-  let panel = match panel { Some(__mbt_v) => __mbt_v, None => false }
+  let active = match active { Some(v) => v, None => fn() { true } }
+  let shadow = match shadow { Some(v) => v, None => fn() { shadow_default } }
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_overlay_solid_edge }
+  let panel = panel.unwrap_or(false)
 
   match radius {
     Some(r) => v.radius(.Is(r), loc="ui/src/glass/liquid_surface_decorators.mbt:306:16-306:31") |> ignore
@@ -297,10 +297,10 @@ pub fn liquid_tooltip_surface_decorate(v : view::View, radius? : Double, active?
 /// `liquid_drawer_glass`, `active` gating (zero hidden glass when inactive), `shadow_outside(Is(true))`,
 /// `MBUI_GLASS=solid` hairline fallback, and optional `radius` / `clips`. Returns `v` for chaining.
 pub fn liquid_drawer_surface_decorate(v : view::View, radius? : Double, active? : () -> Bool, strength? : () -> Double, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), clips? : Bool) -> view::View {
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_overlay_solid_edge }
-  let clips = match clips { Some(__mbt_v) => __mbt_v, None => true }
+  let active = match active { Some(v) => v, None => fn() { true } }
+  let shadow = match shadow { Some(v) => v, None => fn() { shadow_default } }
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_overlay_solid_edge }
+  let clips = clips.unwrap_or(true)
 
   match radius {
     Some(r) => v.radius(.Is(r), loc="ui/src/glass/liquid_surface_decorators.mbt:363:16-363:31") |> ignore
@@ -355,10 +355,10 @@ pub fn liquid_drawer_surface_decorate(v : view::View, radius? : Double, active? 
 /// dynamic `solid` fallback (e.g. scrim-composited solid under `MBUI_GLASS=solid`), `shadow_outside(Is(true))`,
 /// `MBUI_GLASS=solid` hairline fallback, and optional `radius`. Returns `g` for chaining.
 pub fn liquid_sheet_surface_decorate(g : view::View, radius? : Double, active? : () -> Bool, solid_panel? : () -> Bool, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64)) -> view::View {
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let solid_panel = match solid_panel { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_overlay_solid_edge }
+  let active = match active { Some(v) => v, None => fn() { true } }
+  let solid_panel = match solid_panel { Some(v) => v, None => fn() { false } }
+  let shadow = match shadow { Some(v) => v, None => fn() { shadow_default } }
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_overlay_solid_edge }
 
   match radius {
     Some(r) => g.radius(.Is(r), loc="ui/src/glass/liquid_surface_decorators.mbt:430:16-430:31") |> ignore
@@ -398,9 +398,9 @@ pub fn liquid_sheet_surface_decorate(g : view::View, radius? : Double, active? :
 /// dialogs take the unified 50% recipe as it is), `shadow_outside(Is(true))`, `MBUI_GLASS=solid` 1pt hairline
 /// fallback, and optional `radius` / `clips`. Returns `shell` for chaining.
 pub fn liquid_dialog_surface_decorate(shell : view::View, radius? : Double, solid? : () -> Int64, tint_light? : Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), clips? : Bool) -> view::View {
-  let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_overlay_solid_edge }
-  let clips = match clips { Some(__mbt_v) => __mbt_v, None => true }
+  let shadow = match shadow { Some(v) => v, None => fn() { shadow_default } }
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_overlay_solid_edge }
+  let clips = clips.unwrap_or(true)
 
   match radius {
     Some(r) => shell.radius(.Is(r), loc="ui/src/glass/liquid_surface_decorators.mbt:482:16-482:35") |> ignore
@@ -431,9 +431,9 @@ pub fn liquid_dialog_surface_decorate(shell : view::View, radius? : Double, soli
 /// `liquid_toast_glass`, `active` gating (zero hidden glass when inactive), `shadow_outside(Is(true))`,
 /// `MBUI_GLASS=solid` hairline fallback, and optional `radius`. Returns `v` for chaining.
 pub fn liquid_toast_surface_decorate(v : view::View, radius? : Double, active? : () -> Bool, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64)) -> view::View {
-  let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_overlay_solid_edge }
+  let active = match active { Some(v) => v, None => fn() { true } }
+  let shadow = match shadow { Some(v) => v, None => fn() { shadow_default } }
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_overlay_solid_edge }
 
   match radius {
     Some(r) => v.radius(.Is(r), loc="ui/src/glass/liquid_surface_decorators.mbt:520:16-520:31") |> ignore
@@ -473,8 +473,8 @@ pub fn liquid_toast_surface_decorate(v : view::View, radius? : Double, active? :
 /// `spot` and capillary `merge` (it reads whatever clocks it needs, in its own order). With `share_when_unmerged`,
 /// glass that does not merge is drawn `sharing()` (one backdrop with its neighbours). Returns `v` for chaining.
 pub fn liquid_tab_bar_surface_decorate(v : view::View, glass_spec : () -> (Option[(Double, Double)], Double), share_when_unmerged? : Bool, solid_edge? : () -> (Double, Int64)) -> view::View {
-  let share_when_unmerged = match share_when_unmerged { Some(__mbt_v) => __mbt_v, None => false }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_solid_edge }
+  let share_when_unmerged = share_when_unmerged.unwrap_or(false)
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_solid_edge }
 
   v
   .glass(.By(fn() {
@@ -510,8 +510,8 @@ pub fn liquid_tab_lens_surface_decorate(v : view::View, press : () -> Double, so
 /// (`liquid_tab_bar_menu_glass`'s share): the press `spot`, the capillary `merge`, the menu's share, read once per
 /// evaluation inside the binding.
 pub fn liquid_tab_bar_menu_surface_decorate(v : view::View, glass_spec : () -> (Option[(Double, Double)], Double, Double), share_when_unmerged? : Bool, solid_edge? : () -> (Double, Int64)) -> view::View {
-  let share_when_unmerged = match share_when_unmerged { Some(__mbt_v) => __mbt_v, None => false }
-  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_solid_edge }
+  let share_when_unmerged = share_when_unmerged.unwrap_or(false)
+  let solid_edge = match solid_edge { Some(v) => v, None => liquid_solid_edge }
 
   v
   .glass(.By(fn() {

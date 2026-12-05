@@ -14,7 +14,7 @@ pub struct ShapeFont {
 
 ///|
 pub fn ShapeFont::new(face : font::Face, coords? : Array[Int]) -> ShapeFont {
-  let coords = match coords { Some(__mbt_v) => __mbt_v, None => [] }
+  let coords = match coords { Some(v) => v, None => [] }
 
   ShapeFont::{ face: face, ot: OtData::new(face, coords), plans: [] }
 }

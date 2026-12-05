@@ -246,9 +246,9 @@ pub fn RangeThumbState::focus_shown(self : RangeThumbState) -> Bool {
 /// Mount the two thumbs inside `look` using `RangeSlider::thumb`.
 
 pub fn range_slider(parent : view::View, label : () -> String, values : () -> (Double, Double), min~ : Double, max~ : Double, step~ : Double, on_change : (Double, Double) -> Unit, look : (view::View, RangeSlider) -> Unit, min_gap? : Double, rtl? : Bool, disabled? : () -> Bool, value_text? : (Double) -> String, made_for? : String, loc~ : String = "") -> view::View {
-  let min_gap = match min_gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let min_gap = min_gap.unwrap_or(0.0)
+  let rtl = rtl.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let lo_bound = if min <= max { min } else { max }
   let hi_bound = if min <= max { max } else { min }

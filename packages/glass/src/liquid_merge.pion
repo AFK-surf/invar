@@ -58,8 +58,8 @@ fn merge_smoothstep(lo : Double, hi : Double, x : Double) -> Double {
 
 ///|
 fn merge_glass(merge : Double, rim? : Double, spot? : Option[(Double, Double)]) -> paint::Glass {
-  let rim = match rim { Some(__mbt_v) => __mbt_v, None => 0.6 }
-  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let rim = rim.unwrap_or(0.6)
+  let spot = match spot { Some(v) => v, None => Option::None }
 
   let d = is_dark()
   paint::Glass::liquid(blur=2.1, tint=if d { 0x20202067L } else { 0xFDFCFD67L }, solid=if d { 0x1E1F24FFL } else { 0xFAFAFAFFL }, saturation=1.0, rim=rim, bezel=20.0, refraction=28.0, chroma=0.0, merge=merge, adaptive=false, spot=spot)
@@ -94,13 +94,13 @@ pub struct LiquidMerge {
 ///|
 /// Creates a `LiquidMerge` controller, starting either merged (`separated=false`) or separated.
 pub fn LiquidMerge::new(separated? : Bool, merge_max? : Double, break_gap? : Double, merged_gap? : Double, separated_gap? : Double, max_gap? : Double, auto_separate? : Bool) -> LiquidMerge {
-  let separated = match separated { Some(__mbt_v) => __mbt_v, None => false }
-  let merge_max = match merge_max { Some(__mbt_v) => __mbt_v, None => merge_k_max }
-  let break_gap = match break_gap { Some(__mbt_v) => __mbt_v, None => merge_break_gap }
-  let merged_gap = match merged_gap { Some(__mbt_v) => __mbt_v, None => merge_merged_gap }
-  let separated_gap = match separated_gap { Some(__mbt_v) => __mbt_v, None => merge_separated_gap }
-  let max_gap = match max_gap { Some(__mbt_v) => __mbt_v, None => merge_max_gap }
-  let auto_separate = match auto_separate { Some(__mbt_v) => __mbt_v, None => true }
+  let separated = separated.unwrap_or(false)
+  let merge_max = match merge_max { Some(v) => v, None => merge_k_max }
+  let break_gap = match break_gap { Some(v) => v, None => merge_break_gap }
+  let merged_gap = match merged_gap { Some(v) => v, None => merge_merged_gap }
+  let separated_gap = match separated_gap { Some(v) => v, None => merge_separated_gap }
+  let max_gap = match max_gap { Some(v) => v, None => merge_max_gap }
+  let auto_separate = auto_separate.unwrap_or(true)
 
   let start_x = (if separated { separated_gap } else { merged_gap }) + merge_contact_gap
   LiquidMerge::{
@@ -404,14 +404,14 @@ fn LiquidMerge::on_drag(self : LiquidMerge, d : view::Drag) -> Unit {
 /// strictly adjacent glass boxes so `merge > 0` enters one `sd_group` and `merge == 0` uses single-capture `.sharing()`.
 
 pub fn liquid_merge_node(parent : view::View, controller? : LiquidMerge, main_w? : Double, main_h? : Double, sat_size? : Double, arena_w? : Double, arena_h? : Double, arena? : () -> (Double, Double), main_label? : () -> String, sat_label? : () -> String, label? : () -> String, loc~ : String = "") -> view::View {
-  let main_w = match main_w { Some(__mbt_v) => __mbt_v, None => merge_main_w }
-  let main_h = match main_h { Some(__mbt_v) => __mbt_v, None => merge_main_h }
-  let sat_size = match sat_size { Some(__mbt_v) => __mbt_v, None => merge_sat_size }
-  let arena_w = match arena_w { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let arena_h = match arena_h { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let main_label = match main_label { Some(__mbt_v) => __mbt_v, None => fn() { "Capsule" } }
-  let sat_label = match sat_label { Some(__mbt_v) => __mbt_v, None => fn() { "+" } }
-  let label = match label { Some(__mbt_v) => __mbt_v, None => fn() { "Liquid Merge" } }
+  let main_w = match main_w { Some(v) => v, None => merge_main_w }
+  let main_h = match main_h { Some(v) => v, None => merge_main_h }
+  let sat_size = match sat_size { Some(v) => v, None => merge_sat_size }
+  let arena_w = arena_w.unwrap_or(0.0)
+  let arena_h = arena_h.unwrap_or(0.0)
+  let main_label = match main_label { Some(v) => v, None => fn() { "Capsule" } }
+  let sat_label = match sat_label { Some(v) => v, None => fn() { "+" } }
+  let label = match label { Some(v) => v, None => fn() { "Liquid Merge" } }
 
   let ctrl = match controller {
     Some(c) => c

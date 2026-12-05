@@ -28,11 +28,11 @@ fn toggle_glass(p : Double) -> paint::Glass {
 /// `turn` is told what it turns to. Read out a switch named `label`, on or off. The node.
 
 pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled? : () -> Bool, width? : Double, height? : Double, track_color? : () -> Int64, on_color? : () -> Int64, finger_only_lens? : Bool, controlled? : Bool, drag? : DampedDrag, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let width = match width { Some(__mbt_v) => __mbt_v, None => toggle_w }
-  let height = match height { Some(__mbt_v) => __mbt_v, None => toggle_h }
-  let finger_only_lens = match finger_only_lens { Some(__mbt_v) => __mbt_v, None => false }
-  let controlled = match controlled { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let width = match width { Some(v) => v, None => toggle_w }
+  let height = match height { Some(v) => v, None => toggle_h }
+  let finger_only_lens = finger_only_lens.unwrap_or(false)
+  let controlled = controlled.unwrap_or(false)
 
   let pad = toggle_pad
   let th = dmax(4.0, height - 2.0 * pad)

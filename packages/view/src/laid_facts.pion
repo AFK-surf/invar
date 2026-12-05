@@ -1,5 +1,4 @@
 import "flex"
-import "mbt_compat"
 
 // How a node of the window's tree is said to be laid out, read for a Tester's checks of room run short (ui's
 // squeeze.mbt, which puts the tree's nodes among an old view's: Ctx::with_tree_nodes), as Tree::allows_ellipsis is.
@@ -49,7 +48,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
   let st = n.flex.style
   let max_w = match n.motion.max_w_said {
     Some(Some(w)) => w
-    _ => mbt_compat::double_inf()
+    _ => Double::from_bits(0x7ff0000000000000L)
   }
   let apart = if st.position != flex::PositionType::Absolute {
     0
@@ -78,7 +77,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
     keeps: st.min_held(),
     min_w: match n.motion.min_w_said {
       Some(Some(w)) => w
-      _ => mbt_compat::double_nan()
+      _ => Double::from_bits(0x7ff8000000000000L)
     },
     min_within: n.motion.min_w_within,
     max_w: max_w,

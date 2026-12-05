@@ -146,7 +146,7 @@ fn dct_table() -> FixedArray[Double] {
 /// `rgba` (`w` × `h`, rows from the top; what is not opaque taken as it is, over black) as a JPEG of `quality` (1 to
 /// 100).
 pub fn jpeg(w : Int, h : Int, rgba : FixedArray[Byte], quality? : Int) -> Bytes {
-  let quality = match quality { Some(__mbt_v) => __mbt_v, None => 90 }
+  let quality = quality.unwrap_or(90)
 
   let o : Array[Byte] = []
   let byte = fn(v : Int) { o.push((v & 0xFF).to_byte()) }

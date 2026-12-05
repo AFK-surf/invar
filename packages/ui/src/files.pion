@@ -21,7 +21,7 @@ pub struct Pick {
 /// None when this host cannot. `on_got`: given what was picked once (empty: called off), in the event that takes the
 /// answer, outside any tracking, to write state where no node waits on `Pick::files`.
 pub fn pick(kind : hostapi::PickKind, hold? : Bool, on_got? : (Array[hostapi::Picked]) -> Unit) -> Option[Pick] {
-  let hold = match hold { Some(__mbt_v) => __mbt_v, None => false }
+  let hold = hold.unwrap_or(false)
 
   match hostapi::pick(kind, hold=hold) {
     Some(h) => Some(Pick::waits([h], "a pick", on_got?=on_got))
@@ -135,7 +135,7 @@ pub struct Keep {
 /// A file named `name` (`mime`, "" when unknown) to keep on the device, its bytes to come (@hostapi.keep_begin): None
 /// when this host keeps none.
 pub fn keep_begin(name : String, mime : String, way? : hostapi::KeepWay) -> Option[Keep] {
-  let way = match way { Some(__mbt_v) => __mbt_v, None => .Downloads }
+  let way = match way { Some(v) => v, None => .Downloads }
 
   match hostapi::keep_begin(name, mime, way=way) {
     Some(k) => Some(Keep::{ host: k })
@@ -170,7 +170,7 @@ pub fn Keep::end(self : Keep) -> Unit {
 ///|
 /// `data`, all here, kept as a file named `name` (@hostapi.keep): None when this host keeps none.
 pub fn keep(name : String, mime : String, data : Bytes, way? : hostapi::KeepWay) -> Option[Keep] {
-  let way = match way { Some(__mbt_v) => __mbt_v, None => .Downloads }
+  let way = match way { Some(v) => v, None => .Downloads }
 
   match keep_begin(name, mime, way=way) {
     Some(k) => {
@@ -243,8 +243,8 @@ struct FakeGalleryRead {
 /// Set the photos the app can read. `limited` restricts access to the chosen photos.
 /// `changed` sends the same library change event as the host.
 pub fn Tester::gallery(self : Tester, photos : Array[hostapi::GalleryPhoto], limited? : Bool, changed? : Bool) -> Unit {
-  let limited = match limited { Some(__mbt_v) => __mbt_v, None => false }
-  let changed = match changed { Some(__mbt_v) => __mbt_v, None => false }
+  let limited = limited.unwrap_or(false)
+  let changed = changed.unwrap_or(false)
 
   self.fake.gallery = Some(photos.copy())
   self.fake.gallery_limited = limited

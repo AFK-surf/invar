@@ -90,7 +90,7 @@ pub fn keep_awake(on : Bool) -> Unit {
 ///|
 /// Words put on the clipboard, `label` what the system shows of where they came from (a screen's title).
 pub fn clipboard_set(text : String, label? : String) -> Unit {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
 
   hostapi::clip_set_text(text, label)
 }
@@ -98,7 +98,7 @@ pub fn clipboard_set(text : String, label? : String) -> Unit {
 ///|
 /// A picture (PNG's bytes) put on the clipboard (@hostapi.clip_set_png), in place of what it held.
 pub fn clipboard_set_png(png : Bytes, label? : String) -> Unit {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
 
   hostapi::clip_set_png(png, label)
 }
@@ -287,7 +287,7 @@ fn clip_said(c : Clipboard) -> Unit {
 /// A CLIPSAID line's clipboard (None: not one).
 fn clip_of_line(line : String) -> Option[Clipboard] {
   guard mbt_compat::str_find(line, "CLIPSAID ") is Some(i) else { return Option::None }
-  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=i + 9))) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => return Option::None }
+  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=i + 9)) { Ok(v) => v, Err(_) => return Option::None }
   guard j is .Object(m) else { return Option::None }
   let str = fn(k : String) -> String {
     match m.get(k) {
@@ -340,7 +340,7 @@ pub fn Tester::clipboard_gives(self : Tester, text : String) -> Unit {
 ///|
 /// The same, the clipboard holding a picture (`png`, as the host gives it: PNG's bytes), and `text` beside it.
 pub fn Tester::clipboard_gives_png(self : Tester, png : Bytes, text? : String) -> Unit {
-  let text = match text { Some(__mbt_v) => __mbt_v, None => "" }
+  let text = match text { Some(v) => v, None => "" }
 
   fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::Png(png), files: [] })
 }
@@ -349,7 +349,7 @@ pub fn Tester::clipboard_gives_png(self : Tester, png : Bytes, text? : String) -
 /// The same, the clipboard holding files (their names and bytes, as Finder copies them), and `text` beside them (what
 /// Finder puts there too: their names).
 pub fn Tester::clipboard_gives_files(self : Tester, files : Array[(String, Bytes)], text? : String) -> Unit {
-  let text = match text { Some(__mbt_v) => __mbt_v, None => "" }
+  let text = match text { Some(v) => v, None => "" }
 
   fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::NoPicture, files: files })
 }
@@ -408,8 +408,8 @@ pub fn Tester::key_catching(self : Tester) -> Bool {
 /// The field as Android's input method left it (its edits made on the host's copy of the words): words `s`, the
 /// selection from `a` to `b`, the composing region from `ca` to `cb` (-1: none); the frames it causes drawn.
 pub fn Tester::ime_state(self : Tester, s : String, a : Int, b : Int, ca? : Int, cb? : Int) -> Unit {
-  let ca = match ca { Some(__mbt_v) => __mbt_v, None => -1 }
-  let cb = match cb { Some(__mbt_v) => __mbt_v, None => -1 }
+  let ca = ca.unwrap_or(-1)
+  let cb = cb.unwrap_or(-1)
 
   on_text(text_composing, "", ca, cb)
   on_text(text_state, s, a, b)
@@ -796,7 +796,7 @@ fn Catcher::type_words(self : Catcher, s : String) -> Unit {
       self.tap("Enter", "Enter", 0)
     }
     first = false
-    let l = mbt_compat::str_to_owned(line)
+    let l = line
     if l != "" {
       self.put(KeyIn::Text(l))
     }

@@ -142,7 +142,7 @@ fn Ctx::nodes_keep_in(self : Ctx, st : ListState) -> Bool {
 /// What is built now said something of itself that a package keeps outside ui's frame, by what is built (the motion
 /// package's entries, by node): a list's row being built is built every frame (kept_nodes.pion's head).
 pub fn built_aside(why? : String) -> Unit {
-  let why = match why { Some(__mbt_v) => __mbt_v, None => "" }
+  let why = match why { Some(v) => v, None => "" }
 
   nodes_run.aside = nodes_run.aside + 1
   aside_why.v = why
@@ -1079,7 +1079,7 @@ fn Ctx::nodes_said_again(self : Ctx, rn : RowNodes) -> Unit {
 /// over them (Ctx::floats_over), said again with its nodes, so what scrolls under it keeps clear of it kept or not.
 
 pub fn Ctx::kept_as_nodes(self : Ctx, id : Int, key : String, body : () -> Unit, read_out? : Bool, loc~ : String = "") -> Unit {
-  let read_out = match read_out { Some(__mbt_v) => __mbt_v, None => false }
+  let read_out = read_out.unwrap_or(false)
 
   self.part_nodes(id, key, body, read_out, made_at=loc)
 }
@@ -1092,11 +1092,11 @@ pub fn Ctx::kept_as_nodes(self : Ctx, id : Int, key : String, body : () -> Unit,
 /// its box in the flow of the one being built, as wide as that and as tall as what it holds (an old view as tall as what
 /// it holds: view_host.pion's old `natural`), not filling it over what else it holds.
 fn Ctx::part_nodes(self : Ctx, id : Int, key : String, body : () -> Unit, read_out : Bool, own? : Bool, rows_stay? : Bool, typed_stays? : Bool, named? : String, made_at? : String, flows? : Bool) -> Unit {
-  let own = match own { Some(__mbt_v) => __mbt_v, None => false }
-  let rows_stay = match rows_stay { Some(__mbt_v) => __mbt_v, None => false }
-  let typed_stays = match typed_stays { Some(__mbt_v) => __mbt_v, None => false }
-  let named = match named { Some(__mbt_v) => __mbt_v, None => "" }
-  let flows = match flows { Some(__mbt_v) => __mbt_v, None => false }
+  let own = own.unwrap_or(false)
+  let rows_stay = rows_stay.unwrap_or(false)
+  let typed_stays = typed_stays.unwrap_or(false)
+  let named = match named { Some(v) => v, None => "" }
+  let flows = flows.unwrap_or(false)
 
   let build = fn() {
     let inner = fn() {

@@ -31,7 +31,7 @@ import "signals"
 ///|
 fn Ctx::list_fast_reads(self : Ctx) -> Unit {
   list_fast_info_reads.clear()
-  mbt_compat::arr_append(list_fast_info_reads, self.info_reads)
+  list_fast_info_reads.extend(self.info_reads)
   list_fast_place_reads.clear()
   self.place_reads.each(fn(id, read) { list_fast_place_reads.set(id, read) })
 }
@@ -254,7 +254,7 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
   // (its rows kept as they are, moved: what the frame kept, Tester::rows_kept)
   let parts = mbt_compat::arr_filter(nodes_run.kept_at, fn(k) { k.1 < 0 })
   nodes_run.kept_at.clear()
-  mbt_compat::arr_append(nodes_run.kept_at, parts)
+  nodes_run.kept_at.extend(parts)
   r = list.first
   while r >= 0 {
     let next = self.nodes[r].next

@@ -1,5 +1,4 @@
 import "dmath"
-import "mbt_compat"
 
 // SVG path data (an SVG's `d`, an Android vector drawable's pathData) flattened to the outlines a shape is drawn
 // with (@ui.Shape, fill_cover and stroke_cover here): M L H V C S Q T A Z, absolute and relative, curves cut finer the

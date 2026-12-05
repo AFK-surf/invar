@@ -1,5 +1,4 @@
 import "halt"
-import "mbt_compat"
 
 // tiny-skia's scan conversion (src/blitter.rs, src/alpha_runs.rs, src/scan/mod.rs, path.rs, path_aa.rs; after
 // Skia's SkScan_Path.cpp, SkScan_AntiPath.cpp, SkAlphaRuns.cpp): a path's edges walked down the scanlines, spans
@@ -369,7 +368,7 @@ fn fill_path_impl(path : Path, fill_rule : FillRule, clip_rect : ScreenIntRect, 
     e.next = i + 2
   }
   let edges : Array[Edge] = [sentinel_edge(-1, 1, -2147483648, -2147483648)]
-  mbt_compat::arr_append(edges, sorted)
+  edges.extend(sorted)
   edges.push(sentinel_edge(edges.length() - 1, -1, 0, 2147483647))
   let mut start_y = start_y << shift_edges_up
   let mut stop_y = stop_y << shift_edges_up

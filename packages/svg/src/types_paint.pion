@@ -23,7 +23,7 @@ enum SPaint {
 
 ///|
 fn parse_paint(text : String) -> Option[SPaint] {
-  let text = mbt_compat::str_to_owned(mbt_compat::str_trim(text, chars=" \t\n\r"))
+  let text = mbt_compat::str_trim(text, chars=" \t\n\r")
   match text {
     "none" => Some(.PaintNone)
     "inherit" => Some(.PaintInherit)

@@ -531,7 +531,7 @@ pub fn Ctx::theme(self : Ctx) -> Theme {
 /// or dark, not every frame. It is the old view's (`Ctx`, built each frame): a window's tree made once says its theme
 /// as it is made, followed as it changes (run_tree's and Tester::tree's `theme`, set_tree_theme).
 pub fn Ctx::set_theme(self : Ctx, t : Theme, narrow? : Theme, narrow_below? : Double) -> Unit {
-  let narrow_below = match narrow_below { Some(__mbt_v) => __mbt_v, None => 700.0 }
+  let narrow_below = narrow_below.unwrap_or(700.0)
 
   self.theme_wide = t
   self.theme_narrow = narrow
@@ -874,7 +874,7 @@ pub fn blend(a : Int64, b : Int64, t : Double) -> Int64 {
 /// The colour of OKLCH lightness `l` (0 … 1), chroma `c` and hue `h` (degrees), at `alpha` (0 … 1, 1 by default), as
 /// 0xRRGGBBAA: at that lightness and hue, as saturated as sRGB has it up to `c` (less by 0.005 at a time till it does).
 pub fn oklch(l : Double, c : Double, h : Double, alpha? : Double) -> Int64 {
-  let alpha = match alpha { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let alpha = alpha.unwrap_or(1.0)
 
   let rad = h * 3.141592653589793 / 180.0
   let mut c = c

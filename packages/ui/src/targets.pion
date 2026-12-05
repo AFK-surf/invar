@@ -333,18 +333,18 @@ fn Ctx::targets_key(self : Ctx, tree : view::Tree) -> (Int, Int, Int, Array[Int]
 /// of the old views as painted, before they were placed where the tree has them (old_hits_framed), what scrolls, the
 /// bars; each old view's place among them as it was.
 fn Ctx::targets_again(self : Ctx) -> Unit {
-  mbt_compat::arr_append(next_old_hits, old_hits)
-  mbt_compat::arr_append(next_layer_hits, layer_hits)
-  mbt_compat::arr_append(self.next_hit_ids, self.hit_ids)
-  mbt_compat::arr_append(self.next_hit_marks, self.hit_marks)
-  mbt_compat::arr_append(self.next_hit_ends, self.hit_ends)
-  mbt_compat::arr_append(self.next_hit_rects, old_hits_rects)
-  mbt_compat::arr_append(self.next_hit_clips, old_hits_clips)
+  next_old_hits.extend(old_hits)
+  next_layer_hits.extend(layer_hits)
+  self.next_hit_ids.extend(self.hit_ids)
+  self.next_hit_marks.extend(self.hit_marks)
+  self.next_hit_ends.extend(self.hit_ends)
+  self.next_hit_rects.extend(old_hits_rects)
+  self.next_hit_clips.extend(old_hits_clips)
   self.points.each(fn(k, v) { self.next_points.set(k, v) })
   self.passes.each(fn(k, v) { self.next_passes.set(k, v) })
-  mbt_compat::arr_append(self.next_scroll_ids, self.scroll_ids)
-  mbt_compat::arr_append(self.next_scroll_rects, old_scrolls_rects)
-  mbt_compat::arr_append(self.next_bars, old_bars)
+  self.next_scroll_ids.extend(self.scroll_ids)
+  self.next_scroll_rects.extend(old_scrolls_rects)
+  self.next_bars.extend(old_bars)
 }
 
 ///|

@@ -154,9 +154,9 @@ fn term_u32(b : Bytes, at : Int) -> Int {
 
 ///|
 fn term_rgb(b : Bytes, at : Int) -> Int64 {
-  ((mbt_compat::byte_to_int64(b[at]) & 0xffL) << 24) |
-  ((mbt_compat::byte_to_int64(b[at + 1]) & 0xffL) << 16) |
-  ((mbt_compat::byte_to_int64(b[at + 2]) & 0xffL) << 8) |
+  (((b[at].to_int() & 0xFF).to_int64() & 0xffL) << 24) |
+  (((b[at + 1].to_int() & 0xFF).to_int64() & 0xffL) << 16) |
+  (((b[at + 2].to_int() & 0xFF).to_int64() & 0xffL) << 8) |
   0xffL
 }
 
@@ -825,11 +825,11 @@ fn tree_terminal_gone(id : view::NodeId) -> Unit {
 /// Dedicated monospace grid node for a `@hostapi.Terminal`.
 
 pub fn terminal_grid(parent : view::View, term : () -> Option[hostapi::Terminal], rev : () -> Int, size : () -> Double, line_h : () -> Double, pad : () -> (Double, Double), focused : () -> Bool, composing : () -> String, default_fg? : Int64, default_bg? : Int64, cursor_color? : Int64, selection_bg? : Int64, on_cursor? : (Double, Double, Double) -> Unit, loc~ : String = "") -> view::View {
-  let default_fg = match default_fg { Some(__mbt_v) => __mbt_v, None => 0xD8D9DBFFL }
-  let default_bg = match default_bg { Some(__mbt_v) => __mbt_v, None => 0x16171AFFL }
-  let cursor_color = match cursor_color { Some(__mbt_v) => __mbt_v, None => 0xE68A3EFFL }
-  let selection_bg = match selection_bg { Some(__mbt_v) => __mbt_v, None => 0x3B82F666L }
-  let on_cursor = match on_cursor { Some(__mbt_v) => __mbt_v, None => fn(_, _, _) { () } }
+  let default_fg = match default_fg { Some(v) => v, None => 0xD8D9DBFFL }
+  let default_bg = match default_bg { Some(v) => v, None => 0x16171AFFL }
+  let cursor_color = match cursor_color { Some(v) => v, None => 0xE68A3EFFL }
+  let selection_bg = match selection_bg { Some(v) => v, None => 0x3B82F666L }
+  let on_cursor = match on_cursor { Some(v) => v, None => fn(_, _, _) { () } }
 
   parent.box(made_for=loc, fn(b) {
     let id = b.id()

@@ -44,13 +44,13 @@ pub struct SwipeActions {
 /// `velocity_threshold`: horizontal release velocity (points/second) that triggers a flick open/close (default `400.0`).
 /// `slop`: movement (points) before locking onto the horizontal or vertical axis (default `6.0`).
 pub fn SwipeActions::new(left_width? : Double, right_width? : Double, threshold? : Double, velocity_threshold? : Double, slop? : Double, disabled? : () -> Bool, on_open? : (Option[SwipeSide]) -> Unit) -> SwipeActions {
-  let left_width = match left_width { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let right_width = match right_width { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let threshold = match threshold { Some(__mbt_v) => __mbt_v, None => 0.4 }
-  let velocity_threshold = match velocity_threshold { Some(__mbt_v) => __mbt_v, None => 400.0 }
-  let slop = match slop { Some(__mbt_v) => __mbt_v, None => 6.0 }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let on_open = match on_open { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
+  let left_width = left_width.unwrap_or(0.0)
+  let right_width = right_width.unwrap_or(0.0)
+  let threshold = threshold.unwrap_or(0.4)
+  let velocity_threshold = velocity_threshold.unwrap_or(400.0)
+  let slop = slop.unwrap_or(6.0)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let on_open = match on_open { Some(v) => v, None => fn(_) { } }
 
   SwipeActions::{
     left_width: if left_width > 0.0 { left_width } else { 0.0 },

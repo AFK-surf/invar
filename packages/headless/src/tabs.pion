@@ -27,10 +27,10 @@ pub struct Tabs[K] {
 /// or Enter choosing; `axis` which arrow keys go along its list; `rtl`: flip horizontal arrow keys (`←`/`→`);
 /// `disabled` while none of its tabs takes a press.
 pub fn Tabs::new[K](chosen : () -> K, choose : (K) -> Unit, manual? : Bool, axis? : GroupAxis, rtl? : Bool, disabled? : () -> Bool) -> Tabs[K] {
-  let manual = match manual { Some(__mbt_v) => __mbt_v, None => false }
-  let axis = match axis { Some(__mbt_v) => __mbt_v, None => GroupAxis::Horizontal }
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let manual = manual.unwrap_or(false)
+  let axis = match axis { Some(v) => v, None => GroupAxis::Horizontal }
+  let rtl = rtl.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   Tabs::{ chosen: chosen, choose: choose, manual: manual, axis: axis, rtl: rtl, off: disabled }
 }
@@ -68,7 +68,7 @@ pub fn TabPanel::selected(self : TabPanel) -> Bool {
 /// or once and kept (`keep_mounted`), hidden and taking no input while another is. Its node.
 
 pub fn Tabs::panel[K : Eq](self : Tabs[K], parent : view::View, key : K, label : () -> String, look : (view::View, TabPanel) -> Unit, content : (view::View) -> Unit, keep_mounted? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let keep_mounted = match keep_mounted { Some(__mbt_v) => __mbt_v, None => false }
+  let keep_mounted = keep_mounted.unwrap_or(false)
 
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     let on = fn() { (self.chosen)() == key }

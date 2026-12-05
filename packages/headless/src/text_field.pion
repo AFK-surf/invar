@@ -38,12 +38,12 @@ pub struct TextField {
 /// A text field called `label`, described by `description`, its `error` said while `invalid`; `required`, `disabled`
 /// and `read_only` as its caller says.
 pub fn TextField::new(label : () -> String, description? : () -> String, error? : () -> String, invalid? : () -> Bool, required? : () -> Bool, disabled? : () -> Bool, read_only? : () -> Bool) -> TextField {
-  let description = match description { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let error = match error { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let invalid = match invalid { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let required = match required { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let read_only = match read_only { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let description = match description { Some(v) => v, None => fn() { "" } }
+  let error = match error { Some(v) => v, None => fn() { "" } }
+  let invalid = match invalid { Some(v) => v, None => fn() { false } }
+  let required = match required { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let read_only = match read_only { Some(v) => v, None => fn() { false } }
 
   TextField::{
     label_: label,
@@ -152,8 +152,8 @@ pub fn TextField::control_node(self : TextField, node : view::View) -> Unit {
 /// laid out, and the words written in it (its keys, its caret). Its node.
 
 pub fn TextField::control(self : TextField, parent : view::View, look : (view::View, TextField) -> Unit, value? : () -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let value = match value { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let value = match value { Some(v) => v, None => fn() { "" } }
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     self.control_node(v)

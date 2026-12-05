@@ -127,7 +127,7 @@ fn settings_at_frame(w : Double, h : Double, scale : Double) -> Unit {
 /// One ENV line set again on the fake host (Tester::replay_frames).
 fn replay_env(f : FakeHost, line : String) -> Unit {
   guard mbt_compat::str_find(line, "ENV ") is Some(i) else { return }
-  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=i + 4))) { Ok(__mbt_ok_7) => __mbt_ok_7, Err(_) => return }
+  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=i + 4)) { Ok(v) => v, Err(_) => return }
   guard j is .Object(m) else { return }
   let on = fn(k : String, was : Bool) -> Bool {
     match m.get(k) {
@@ -176,7 +176,7 @@ fn replay_env(f : FakeHost, line : String) -> Unit {
 /// `run`), so the frames replayed are the run's, one for one.
 fn env_before_frames(f : FakeHost, run : String) -> Unit {
   for v in run.split("\n") {
-    let line = mbt_compat::str_to_owned(v)
+    let line = v
     if mbt_compat::str_find(line, "DRAWHASH ") is Some(_) {
       return
     }
@@ -184,7 +184,7 @@ fn env_before_frames(f : FakeHost, run : String) -> Unit {
       replay_env(f, line)
     }
     match mbt_compat::str_find(line, "VIEWSAID ") {
-      Some(i) => ignore(fake_view_said(f, mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=i + 9))))
+      Some(i) => ignore(fake_view_said(f, mbt_compat::str_exact_view(line, start=i + 9)))
       None => ()
     }
     // what came from outside before it (the system's bars round an edge-to-edge window): the first frame takes it
@@ -208,7 +208,7 @@ pub fn Tester::set_reduce_motion(self : Tester, on : Bool) -> Unit {
 /// that is not one. What the system is and how it is pointed at (`platform`, `pointing`) are the Tester's own from
 /// when it is made (Tester::new's: settings_of), and change in no run.
 pub fn Tester::settings_said(self : Tester, line : String) -> Bool {
-  let j = match mbt_compat::mbt_json_parse(line) { Ok(__mbt_ok_8) => __mbt_ok_8, Err(_) => return false }
+  let j = match mbt_compat::mbt_json_parse(line) { Ok(v) => v, Err(_) => return false }
   guard j is .Object(o) && o.get("settings") is Option::Some(.Object(m)) else { return false }
   let num = fn(k : String) -> Option[Double] {
     match m.get(k) {

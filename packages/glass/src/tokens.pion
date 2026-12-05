@@ -145,9 +145,9 @@ pub fn seg_lens_shadow(_press : Double) -> (Double, Double, Int64) {
 ///|
 /// Words `size` high at `weight`, on one line unless `wrap` (at most `lines` of them where `lines` > 0).
 pub fn words_at(size : Double, weight? : Int, wrap? : Bool, lines? : Int) -> view::WordsLook {
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 400 }
-  let wrap = match wrap { Some(__mbt_v) => __mbt_v, None => false }
-  let lines = match lines { Some(__mbt_v) => __mbt_v, None => 0 }
+  let weight = weight.unwrap_or(400)
+  let wrap = wrap.unwrap_or(false)
+  let lines = lines.unwrap_or(0)
 
   view::WordsLook::{
     size: size,

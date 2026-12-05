@@ -47,7 +47,7 @@ fn code_digit(ch : Char) -> Option[Char] {
 fn code_digits(typed : String, length : Int) -> String {
   let b = StringBuilder()
   let mut n = 0
-  { let __mbt_s_44 = typed; let __mbt_sn_44 = mbt_compat::str_byte_len(__mbt_s_44); let mut __mbt_sp_44 = 0; while __mbt_sp_44 < __mbt_sn_44 { let (__mbt_ch_44, __mbt_spn_44) = mbt_compat::str_cursor_step(__mbt_s_44, __mbt_sp_44); __mbt_sp_44 = __mbt_spn_44; let ch = __mbt_ch_44;
+  { let __mbt_s_44 = typed; let __mbt_sn_44 = __mbt_s_44.length(); let mut __mbt_sp_44 = 0; while __mbt_sp_44 < __mbt_sn_44 { let (__mbt_ch_44, __mbt_spn_44) = mbt_compat::str_cursor_step(__mbt_s_44, __mbt_sp_44); __mbt_sp_44 = __mbt_spn_44; let ch = __mbt_ch_44;
     if code_digit(ch) is Some(d) && n < length {
       b.write_char(d)
       n = n + 1
@@ -64,22 +64,22 @@ fn code_digits(typed : String, length : Int) -> String {
 /// the boxes in its middle).
 
 pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> Unit, label? : String, length? : Int, groups? : Array[Int], wrong? : () -> Bool, enabled? : () -> Bool, autofocus? : Bool, box_w? : Double, box_h? : Double, min_scale? : Double, radius? : Double, gap? : Double, group_gap? : Double, font_size? : Double, weight? : Int, mono? : Bool, inks? : () -> CodeInks, loc~ : String = "") -> view::View {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let length = match length { Some(__mbt_v) => __mbt_v, None => 6 }
-  let groups = match groups { Some(__mbt_v) => __mbt_v, None => [3, 3] }
-  let wrong = match wrong { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let enabled = match enabled { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let autofocus = match autofocus { Some(__mbt_v) => __mbt_v, None => true }
-  let box_w = match box_w { Some(__mbt_v) => __mbt_v, None => 42.0 }
-  let box_h = match box_h { Some(__mbt_v) => __mbt_v, None => 52.0 }
-  let min_scale = match min_scale { Some(__mbt_v) => __mbt_v, None => 0.8 }
-  let radius = match radius { Some(__mbt_v) => __mbt_v, None => 12.0 }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let group_gap = match group_gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let font_size = match font_size { Some(__mbt_v) => __mbt_v, None => 24.0 }
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 600 }
-  let mono = match mono { Some(__mbt_v) => __mbt_v, None => true }
-  let inks = match inks { Some(__mbt_v) => __mbt_v, None => fn() { code_inks } }
+  let label = match label { Some(v) => v, None => "" }
+  let length = length.unwrap_or(6)
+  let groups = match groups { Some(v) => v, None => [3, 3] }
+  let wrong = match wrong { Some(v) => v, None => fn() { false } }
+  let enabled = match enabled { Some(v) => v, None => fn() { true } }
+  let autofocus = autofocus.unwrap_or(true)
+  let box_w = box_w.unwrap_or(42.0)
+  let box_h = box_h.unwrap_or(52.0)
+  let min_scale = min_scale.unwrap_or(0.8)
+  let radius = radius.unwrap_or(12.0)
+  let gap = gap.unwrap_or(8.0)
+  let group_gap = group_gap.unwrap_or(8.0)
+  let font_size = font_size.unwrap_or(24.0)
+  let weight = weight.unwrap_or(600)
+  let mono = mono.unwrap_or(true)
+  let inks = match inks { Some(v) => v, None => fn() { code_inks } }
 
   // (the groups as runs of boxes, [from, to); what they leave out one more)
   let rows : Array[(Int, Int)] = []

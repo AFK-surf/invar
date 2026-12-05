@@ -105,11 +105,11 @@ pub fn slider_snap(x : Double, min : Double, max : Double, step : Double) -> Dou
 /// given its node and what it reads of it. The node.
 
 pub fn slider(parent : view::View, label : () -> String, value : () -> Double, min~ : Double, max~ : Double, step~ : Double, change : (Double) -> Unit, look : (view::View, Slider) -> Unit, thumb_room? : Double, disabled? : () -> Bool, value_text? : (Double) -> String, drag? : (view::Drag) -> Unit, vertical? : Bool, rtl? : Bool, on_commit? : (Double) -> Unit, focus_on_press? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let thumb_room = match thumb_room { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let vertical = match vertical { Some(__mbt_v) => __mbt_v, None => false }
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let focus_on_press = match focus_on_press { Some(__mbt_v) => __mbt_v, None => true }
+  let thumb_room = thumb_room.unwrap_or(0.0)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let vertical = vertical.unwrap_or(false)
+  let rtl = rtl.unwrap_or(false)
+  let focus_on_press = focus_on_press.unwrap_or(true)
 
   let step_by = if step > 0.0 { step } else { (max - min) / 100.0 }
   let whole = step >= 1.0 && step == step.round() && min == min.round()

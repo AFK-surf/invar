@@ -4,5 +4,5 @@ version = "0.1.0"
 
 license = "MIT AND Apache-2.0 AND SunPro AND BSD-2-Clause"
 
-[dependencies]
+[dev-dependencies]
 mbt_compat = { path = "../mbt_compat" }

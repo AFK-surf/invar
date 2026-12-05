@@ -247,10 +247,10 @@ fn agent_confirm_of(tree : view::Tree, id : view::NodeId) -> Option[String] {
 ///|
 fn agent_ascii_lower(s : String) -> String {
   let sb = StringBuilder()
-  { let __mbt_s_251 = s; let __mbt_sn_251 = mbt_compat::str_byte_len(__mbt_s_251); let mut __mbt_sp_251 = 0; while __mbt_sp_251 < __mbt_sn_251 { let (__mbt_ch_251, __mbt_spn_251) = mbt_compat::str_cursor_step(__mbt_s_251, __mbt_sp_251); __mbt_sp_251 = __mbt_spn_251; let ch = __mbt_ch_251;
+  { let __mbt_s_251 = s; let __mbt_sn_251 = __mbt_s_251.length(); let mut __mbt_sp_251 = 0; while __mbt_sp_251 < __mbt_sn_251 { let (__mbt_ch_251, __mbt_spn_251) = mbt_compat::str_cursor_step(__mbt_s_251, __mbt_sp_251); __mbt_sp_251 = __mbt_spn_251; let ch = __mbt_ch_251;
     let code = ch.to_int()
     if code >= 65 && code <= 90 {
-      sb.write_char(mbt_compat::int_unsafe_to_char(code + 32))
+      sb.write_char((code + 32).unsafe_to_char())
     } else {
       sb.write_char(ch)
     }
@@ -385,8 +385,8 @@ fn agent_find_within(entries : Array[AgentEntry], within : String) -> Array[view
 /// Query visible controls in `tree` by case-insensitive `text` (matching label, description, or non-redacted value),
 /// optional `role`, and optional ancestor `within` (`ref_id` or label).
 pub fn agent_query(tree : view::Tree, text? : String, role? : view::Role, within? : String) -> Array[AgentEntry] {
-  let text = match text { Some(__mbt_v) => __mbt_v, None => "" }
-  let within = match within { Some(__mbt_v) => __mbt_v, None => "" }
+  let text = match text { Some(v) => v, None => "" }
+  let within = match within { Some(v) => v, None => "" }
 
   let entries = agent_snapshot(tree)
   let scopes : Option[Array[view::NodeId]] = if within == "" {
@@ -583,8 +583,8 @@ pub fn Tester::agent_snapshot(self : Tester) -> Array[AgentEntry] {
 ///|
 /// Convenience `Tester` wrapper for `agent_query`.
 pub fn Tester::agent_query(self : Tester, text? : String, role? : view::Role, within? : String) -> Array[AgentEntry] {
-  let text = match text { Some(__mbt_v) => __mbt_v, None => "" }
-  let within = match within { Some(__mbt_v) => __mbt_v, None => "" }
+  let text = match text { Some(v) => v, None => "" }
+  let within = match within { Some(v) => v, None => "" }
 
   self.reads_own()
   match view_tree() {

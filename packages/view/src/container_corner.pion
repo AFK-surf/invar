@@ -32,7 +32,7 @@ pub fn View::container_corner(self : View) -> Option[ContainerCorner] {
 /// It a rounded container `radius` round, what it holds starting `inset` in from its edges (its own padding): lent to
 /// what it holds, made now or later, each read as it is now.
 pub fn View::corner_scope(self : View, radius : () -> Double, inset? : () -> Double) -> View {
-  let inset = match inset { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
+  let inset = match inset { Some(v) => v, None => fn() { 0.0 } }
 
   self.lends(container_corner_lent, ContainerCorner::{ radius: radius, inset: inset })
 }
@@ -52,8 +52,8 @@ pub fn View::corner_inset(self : View, by : () -> Double) -> View {
 /// margin): the container's less all those insets, as it changes. `fallback` where none is lent, the container is
 /// square, or what is worked out is none or under `min_radius`.
 pub fn View::concentric_radius(self : View, fallback : () -> Double, extra_inset? : () -> Double, min_radius? : Double) -> Live[Double] {
-  let extra_inset = match extra_inset { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let min_radius = match min_radius { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let extra_inset = match extra_inset { Some(v) => v, None => fn() { 0.0 } }
+  let min_radius = min_radius.unwrap_or(0.0)
 
   let at = self.container_corner()
   Live::By(fn() { concentric_or(at, fallback, extra_inset(), min_radius) })

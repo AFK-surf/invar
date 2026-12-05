@@ -111,7 +111,7 @@ fn collect_enabled_subtree[K : Eq](nodes : Array[TreeCheckNode[K]], key : K, vis
 /// In `Cascade` mode, parent states aggregate upward from enabled descendant leaves (all checked -> `Checked`,
 /// some checked -> `Indeterminate`, none checked -> `Unchecked`; disabled leaves are skipped).
 pub fn tree_checked_states[K : Eq](nodes : Array[TreeCheckNode[K]], checked : Array[K], strategy? : TreeCheckStrategy) -> Array[(K, TreeCheckState)] {
-  let strategy = match strategy { Some(__mbt_v) => __mbt_v, None => TreeCheckStrategy::Cascade }
+  let strategy = match strategy { Some(v) => v, None => TreeCheckStrategy::Cascade }
 
   let out : Array[(K, TreeCheckState)] = []
   for n in nodes {
@@ -163,7 +163,7 @@ pub fn tree_checked_states[K : Eq](nodes : Array[TreeCheckNode[K]], checked : Ar
 /// In `Cascade` mode, toggling a branch node checks all its enabled descendant leaves (unless all are already checked,
 /// in which case all enabled descendants are unchecked).
 pub fn toggle_tree_check[K : Eq](nodes : Array[TreeCheckNode[K]], checked : Array[K], key : K, strategy? : TreeCheckStrategy) -> Array[K] {
-  let strategy = match strategy { Some(__mbt_v) => __mbt_v, None => TreeCheckStrategy::Cascade }
+  let strategy = match strategy { Some(v) => v, None => TreeCheckStrategy::Cascade }
 
   let target = find_check_node(nodes, key)
   if target is Some(n) && n.disabled {
@@ -262,7 +262,7 @@ pub fn Tree::multiple[K](self : Tree[K]) -> Bool {
 ///|
 /// Ask keyboard focus onto the tree's current Tab stop, shown where `visible`. Returns whether an item took focus.
 pub fn Tree::focus_stop[K](self : Tree[K], visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   self.rove.focus_stop(visible=visible)
 }
@@ -270,7 +270,7 @@ pub fn Tree::focus_stop[K](self : Tree[K], visible? : Bool) -> Bool {
 ///|
 /// Ask keyboard focus onto the visible enabled item matching `key`, shown where `visible`.
 pub fn Tree::focus_key[K : Eq](self : Tree[K], key : K, visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   for let mut i = 0; i < self.entries.length(); i = i + 1 {
     let e = self.entries[i]
@@ -449,11 +449,11 @@ fn tree_check_to_said(state : Option[TreeCheckState]) -> Option[view::Check] {
 /// typeahead, `Enter`/`Space` activate) and parent-first focus recovery when collapsing unmounts a focused descendant.
 
 pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K) -> Bool, pick : (K) -> Unit, is_expanded : (K) -> Bool, set_expanded : (K, Bool) -> Unit, look : (view::View, Tree[K]) -> Unit, rtl? : Bool, multiple? : Bool, on_select_many? : (Array[K]) -> Unit, typeahead_ms? : Double, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let multiple = match multiple { Some(__mbt_v) => __mbt_v, None => false }
-  let typeahead_ms = match typeahead_ms { Some(__mbt_v) => __mbt_v, None => 500.0 }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let rtl = rtl.unwrap_or(false)
+  let multiple = multiple.unwrap_or(false)
+  let typeahead_ms = typeahead_ms.unwrap_or(500.0)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let tr : Tree[K] = Tree::{
     is_selected: is_selected,
@@ -597,10 +597,10 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
 /// optional tri-state `check`, optional typeahead `text`, and `disabled`. Its node.
 
 pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : () -> String, look : (view::View, TreeItem) -> Unit, parent_key? : K, has_children? : () -> Bool, level? : Int, check? : () -> Option[TreeCheckState], text? : () -> String, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let has_children = match has_children { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let level = match level { Some(__mbt_v) => __mbt_v, None => 1 }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let has_children = match has_children { Some(v) => v, None => fn() { false } }
+  let level = level.unwrap_or(1)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     let off = fn() { (self.off)() || disabled() }

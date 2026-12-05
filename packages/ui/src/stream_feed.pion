@@ -171,7 +171,7 @@ fn Feed::stop(self : Feed) -> Unit {
   for f in self.waiting {
     times.push(f.0)
   }
-  mbt_compat::arr_append(times, self.inside)
+  times.extend(self.inside)
   for o in self.held {
     times.push(o.1)
   }

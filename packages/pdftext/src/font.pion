@@ -224,7 +224,7 @@ fn base_char(base : Int, c : Int) -> Int {
 fn glyph_text(name : String) -> String {
   // (`a.alt`: its base's)
   let base = match mbt_compat::str_find(name, ".") {
-    Some(i) if i > 0 => mbt_compat::str_to_owned(mbt_compat::str_exact_view(name, end=i))
+    Some(i) if i > 0 => mbt_compat::str_exact_view(name, end=i)
     _ => name
   }
   if mbt_compat::utf16_len(base) == 1 {
@@ -235,9 +235,9 @@ fn glyph_text(name : String) -> String {
       return g.1.unsafe_to_char().to_string()
     }
   }
-  let hex_from = if mbt_compat::str_has_prefix(base, "uni") && mbt_compat::utf16_len(base) >= 7 {
+  let hex_from = if base.starts_with("uni") && mbt_compat::utf16_len(base) >= 7 {
     3
-  } else if mbt_compat::str_has_prefix(base, "u") && mbt_compat::utf16_len(base) >= 5 && mbt_compat::utf16_len(base) <= 7 {
+  } else if base.starts_with("u") && mbt_compat::utf16_len(base) >= 5 && mbt_compat::utf16_len(base) <= 7 {
     1
   } else {
     -1
@@ -285,7 +285,7 @@ fn Objects::font(self : Objects, d : mbt_compat::OrderedMap[String, Obj]) -> Fon
     match self.of(d.get("Encoding")) {
       .Name(n) => {
         code_is_utf16 = n.contains("UCS2") || n.contains("UTF16")
-        if !mbt_compat::str_has_prefix(n, "Identity") && !code_is_utf16 {
+        if !n.starts_with("Identity") && !code_is_utf16 {
           // (a legacy double-byte encoding: ASCII one byte, the rest two)
           spaces.push((1, 0, 0x7F))
         }
@@ -529,7 +529,7 @@ fn Font::text_of(self : Font, code : Int) -> String {
 /// What a glyph says as it is copied: radicals as their ideographs, a ligature as its letters.
 fn plain_text(s : String) -> String {
   let mut plain = true
-  { let __mbt_s_538 = s; let __mbt_sn_538 = mbt_compat::str_byte_len(__mbt_s_538); let mut __mbt_sp_538 = 0; while __mbt_sp_538 < __mbt_sn_538 { let (__mbt_ch_538, __mbt_spn_538) = mbt_compat::str_cursor_step(__mbt_s_538, __mbt_sp_538); __mbt_sp_538 = __mbt_spn_538; let c = __mbt_ch_538;
+  { let __mbt_s_538 = s; let __mbt_sn_538 = __mbt_s_538.length(); let mut __mbt_sp_538 = 0; while __mbt_sp_538 < __mbt_sn_538 { let (__mbt_ch_538, __mbt_spn_538) = mbt_compat::str_cursor_step(__mbt_s_538, __mbt_sp_538); __mbt_sp_538 = __mbt_spn_538; let c = __mbt_ch_538;
     let v = c.to_int()
     if (v >= 0x2E80 && v <= 0x2FD5) || (v >= 0xFB00 && v <= 0xFB06) {
       plain = false
@@ -540,7 +540,7 @@ fn plain_text(s : String) -> String {
     return s
   }
   let out = StringBuilder()
-  { let __mbt_s_549 = s; let __mbt_sn_549 = mbt_compat::str_byte_len(__mbt_s_549); let mut __mbt_sp_549 = 0; while __mbt_sp_549 < __mbt_sn_549 { let (__mbt_ch_549, __mbt_spn_549) = mbt_compat::str_cursor_step(__mbt_s_549, __mbt_sp_549); __mbt_sp_549 = __mbt_spn_549; let c = __mbt_ch_549;
+  { let __mbt_s_549 = s; let __mbt_sn_549 = __mbt_s_549.length(); let mut __mbt_sp_549 = 0; while __mbt_sp_549 < __mbt_sn_549 { let (__mbt_ch_549, __mbt_spn_549) = mbt_compat::str_cursor_step(__mbt_s_549, __mbt_sp_549); __mbt_sp_549 = __mbt_spn_549; let c = __mbt_ch_549;
     let v = c.to_int()
     if v >= 0x2F00 && v <= 0x2FD5 {
       out.write_char(mbt_compat::utf16_code_unit_at(kangxi, v - 0x2F00).to_int().unsafe_to_char())

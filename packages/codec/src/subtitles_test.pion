@@ -6,11 +6,11 @@ import "mbt_compat"
 test "SubRip: its times, its lines, its tags gone" {
   let srt = "1\n00:00:01,500 --> 00:00:03,000\n<i>第一句</i>\n第二行\n\n2\n00:01:02,000 --> 00:01:04,250\n{\\an8}上面 &amp; 下面\n"
   let cues = parse_timed(srt)
-  { let __mbt_aa_73 = cues.length(); let __mbt_aa_74 = 2; if !(__mbt_aa_73 == __mbt_aa_74) { panic("assert_eq failed at subtitles_test.mbt:7") } }
+  if !(cues.length() == 2) { panic("assert_eq failed at subtitles_test.mbt:7") }
   { let __mbt_aa_75 = (cues[0].from, cues[0].to, cues[0].text); let __mbt_aa_76 = (1500.0, 3000.0, "第一句\n第二行"); if !({ let __eq_l_7 : (Double, Double, String) = __mbt_aa_75; let __eq_r_7 : (Double, Double, String) = __mbt_aa_76; ((__eq_l_7).0 == (__eq_r_7).0) && ((__eq_l_7).1 == (__eq_r_7).1) && ((__eq_l_7).2 == (__eq_r_7).2) }) { panic("assert_eq failed at subtitles_test.mbt:8") } }
   { let __mbt_aa_77 = (cues[1].from, cues[1].to, cues[1].text); let __mbt_aa_78 = (62000.0, 64250.0, "上面 & 下面"); if !({ let __eq_l_8 : (Double, Double, String) = __mbt_aa_77; let __eq_r_8 : (Double, Double, String) = __mbt_aa_78; ((__eq_l_8).0 == (__eq_r_8).0) && ((__eq_l_8).1 == (__eq_r_8).1) && ((__eq_l_8).2 == (__eq_r_8).2) }) { panic("assert_eq failed at subtitles_test.mbt:9") } }
-  { let __mbt_aa_79 = cues_at(cues, 2000.0); let __mbt_aa_80 = "第一句\n第二行"; if !(__mbt_aa_79 == __mbt_aa_80) { panic("assert_eq failed at subtitles_test.mbt:10") } }
-  { let __mbt_aa_81 = cues_at(cues, 4000.0); let __mbt_aa_82 = ""; if !(__mbt_aa_81 == __mbt_aa_82) { panic("assert_eq failed at subtitles_test.mbt:11") } }
+  if !(cues_at(cues, 2000.0) == "第一句\n第二行") { panic("assert_eq failed at subtitles_test.mbt:10") }
+  if !(cues_at(cues, 4000.0) == "") { panic("assert_eq failed at subtitles_test.mbt:11") }
 }
 
 ///|

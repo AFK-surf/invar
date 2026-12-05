@@ -46,8 +46,8 @@ struct CycleLook {
 /// (Tester::cycles): what never ends while shown.
 
 pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> Look, resident? : Bool, held? : Bool, loc~ : String = "") -> Unit {
-  let resident = match resident { Some(__mbt_v) => __mbt_v, None => false }
-  let held = match held { Some(__mbt_v) => __mbt_v, None => false }
+  let resident = resident.unwrap_or(false)
+  let held = held.unwrap_or(false)
 
   if period <= 0.0 || i < 0 {
     return
@@ -100,7 +100,7 @@ fn cycle_tag_of(a : FixedArray[Double], b : Int) -> Int {
 fn CycleLook::at(self : CycleLook, now : Double) -> (Double, Double) {
   // (a frame measured for contrast: each loop at its start: contrast.pion)
   if inst_owners.on || (self.held && reduced_motion()) {
-    return (0.0, mbt_compat::double_inf())
+    return (0.0, Double::from_bits(0x7ff0000000000000L))
   }
   if self.resident {
     let step = (now / cycle_step_ms).floor()
@@ -151,7 +151,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
         if next < 0.0 {
           self.cycling = true
           looks_own.cycling = true
-        } else if next < mbt_compat::double_inf() && app_visible() {
+        } else if next < Double::from_bits(0x7ff0000000000000L) && app_visible() {
           // (a step nobody can see waits: the window shown again asks a frame, which draws the step it is at)
           self.wake_at_time(next, later=true)
         }

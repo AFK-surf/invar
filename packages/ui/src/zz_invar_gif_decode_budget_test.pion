@@ -8,7 +8,7 @@ import "view"
 ///|
 fn gif_test_assert_opt_bytes_eq(got : Option[Bytes], want : Bytes, label : String) -> Unit {
   match got {
-    Some(b) => debug_assert(mbt_compat::bytes_eq(b, want), "\{label}: bytes mismatch")
+    Some(b) => debug_assert((b == want), "\{label}: bytes mismatch")
     Option::None => debug_assert(false, "\{label}: expected Some(bytes), got None")
   }
 }
@@ -1147,10 +1147,7 @@ test "GifCycle::make_budgeted matches gif_test_frames_ref byte-for-byte across a
           debug_assert(seq.frames.length() == b.frames.length(), "trunc \{l}: seq frame count mismatch")
           for k in 0..<b.frames.length() {
             debug_assert(
-              mbt_compat::bytes_eq(
-                gif_test_frame_encoded(seq.w, seq.h, seq.frames[k]),
-                gif_test_frame_encoded(b.w, b.h, b.frames[k]),
-              ),
+              (gif_test_frame_encoded(seq.w, seq.h, seq.frames[k]) == gif_test_frame_encoded(b.w, b.h, b.frames[k])),
               "trunc \{l}: sequential frame \{k} pixel mismatch",
             )
           }
@@ -1224,10 +1221,7 @@ test "mutated and rich LZW GIFs match independent gif_test_frames_ref pixel-for-
     // Verify `gif_frames` matches independent reference pixel-for-pixel across every frame
     for k in 0..<ref_frames.frames.length() {
       debug_assert(
-        mbt_compat::bytes_eq(
-          gif_test_frame_encoded(seq.w, seq.h, seq.frames[k]),
-          gif_test_frame_encoded(ref_frames.w, ref_frames.h, ref_frames.frames[k]),
-        ),
+        (gif_test_frame_encoded(seq.w, seq.h, seq.frames[k]) == gif_test_frame_encoded(ref_frames.w, ref_frames.h, ref_frames.frames[k])),
         "\{key}: gif_frames frame \{k} mismatch vs independent ref",
       )
     }

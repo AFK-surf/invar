@@ -1,6 +1,5 @@
 // Perf-85 parity tests for Lent O(1) teardown, paint_map_bits, View::drawn_until, and Tree::clock_to compaction.
 
-import "mbt_compat"
 import "signals"
 
 fn v85_check(cond : Bool, msg : String) -> Unit {
@@ -116,7 +115,7 @@ test "perf85: View::drawn_until matches drawn_while and clock_to compacts drawn_
   v85_check(v1.drawn_until(100.0) == v1.drawn_while(fn(x) { x < 100.0 }), "drawn_until 100 parity")
   v85_check(v1.drawn_until(50.0) == v1.drawn_while(fn(x) { x < 50.0 }), "drawn_until 50 parity")
   v85_check(v1.drawn_until(200.0) == 100.0, "drawn_until active returns clock")
-  v85_check(v1.drawn_until(100.0) == mbt_compat::double_inf(), "drawn_until past returns +inf")
+  v85_check(v1.drawn_until(100.0) == Double::from_bits(0x7ff0000000000000L), "drawn_until past returns +inf")
   // Watch drawn_past on v1 and v2, then drop v1 and verify in-place compaction preserves v2 and prunes v1.
   let seen_v2 : Array[Bool] = []
   let stop1 = signals::effect(fn() { ignore(v1.drawn_past(150.0)) })

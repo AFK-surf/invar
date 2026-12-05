@@ -105,8 +105,8 @@ fn RowSizing::at(self : RowSizing, t : Double, to : Double, k : Double) -> (Doub
 /// What a row coming or going where it is holds, its room `p` open (0 to 1): as big as it is open, faded in from
 /// row_gone_at on.
 pub fn row_held_look(p : Double, ox? : Double, oy? : Double) -> Look {
-  let ox = match ox { Some(__mbt_v) => __mbt_v, None => 0.5 }
-  let oy = match oy { Some(__mbt_v) => __mbt_v, None => 0.5 }
+  let ox = ox.unwrap_or(0.5)
+  let oy = oy.unwrap_or(0.5)
 
   let (alpha, scale) = view::row_held_at(p)
   look(alpha=alpha, scale=scale, ox=ox, oy=oy)
@@ -119,7 +119,7 @@ pub fn row_held_look(p : Double, ox? : Double, oy? : Double) -> Look {
 /// ): a bubble to its side, a card under a post where it is. `top`: about the top of what it draws, not its middle
 /// down (what comes into a room opening below what was there, growing down into it with it as it opens).
 pub fn Ctx::held_look(self : Ctx, i : Int, p : Double, top? : Bool) -> Look {
-  let top = match top { Some(__mbt_v) => __mbt_v, None => false }
+  let top = top.unwrap_or(false)
 
   if p >= 1.0 {
     return still_look
@@ -254,11 +254,11 @@ fn ListState::row_sized(self : ListState, k : Int, natural : Double, now : Doubl
     ((cause is Comes(_) && r.cause is RowSize::Comes(_)) || (cause is Changed(_) && r.cause is RowSize::Changed(_))) {
       // The row's own start was just moved into the future, before that change set out.
       let (h, _) = r.at(now, base(r), r.k)
-      Some((h - base(r), base(r), mbt_compat::double_inf(), mbt_compat::double_inf(), 0.0))
+      Some((h - base(r), base(r), Double::from_bits(0x7ff0000000000000L), Double::from_bits(0x7ff0000000000000L), 0.0))
     } else if r.start > now {
       match r.before {
         Some(previous) => Some(previous)
-        Option::None => Some((r.a, base(r), mbt_compat::double_inf(), mbt_compat::double_inf(), 0.0))
+        Option::None => Some((r.a, base(r), Double::from_bits(0x7ff0000000000000L), Double::from_bits(0x7ff0000000000000L), 0.0))
       }
     } else {
       Some((r.a, base(r), r.start, r.end, r.k))
@@ -398,7 +398,7 @@ fn Ctx::room_held_in(self : Ctx, r : Int) -> Array[Int] {
 /// Row `k` laid out `h` tall, what it holds `lead_off` down from where its lead puts it (row_lead_off): so tall and its
 /// lead so, by its key, for a change of it from there (a list whose rows' heights move).
 fn ListState::row_shown(self : ListState, k : Int, h : Double, lead_off? : Double) -> Unit {
-  let lead_off = match lead_off { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let lead_off = lead_off.unwrap_or(0.0)
 
   match self.causes {
     Some(c) if k < c.keys.length() => {
@@ -614,11 +614,11 @@ pub fn ListRows::new[T]() -> ListRows[T] {
 /// row as it was till then. `comes`: whether a row new to the list comes now (false: it was there before, only brought now, as
 /// what was caught up on), there at once.
 pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], items : Array[T], version : (T) -> String, watched? : Bool, ms? : (String) -> Option[Double], from? : (String) -> Option[Double], comes? : (T) -> Bool, moves? : (T) -> Bool) -> (Array[T], Array[String]) {
-  let watched = match watched { Some(__mbt_v) => __mbt_v, None => true }
-  let ms = match ms { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let from = match from { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let comes = match comes { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
-  let moves = match moves { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
+  let watched = watched.unwrap_or(true)
+  let ms = match ms { Some(v) => v, None => fn(_) { Option::None } }
+  let from = match from { Some(v) => v, None => fn(_) { Option::None } }
+  let comes = match comes { Some(v) => v, None => fn(_) { true } }
+  let moves = match moves { Some(v) => v, None => fn(_) { false } }
 
   let now = c.moment()
   // (its list not shown the frame before, its page come back to, its pane slid to: shown as it is, nothing coming)
@@ -999,7 +999,7 @@ fn Ctx::row_look(self : Ctx, i : Int, shown : Double, h : Double) -> Look {
 /// (nothing in it tapped). A row coming (ListRows::enter) played back. By how far it is open as the list lays it out,
 /// read as it is painted, its row not built again for it. Nothing for a row not going.
 pub fn ListRows::leave[T](self : ListRows[T], c : Ctx, i : Int, key : String, lead? : Double) -> Unit {
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let lead = lead.unwrap_or(0.0)
 
   match self.went(key) {
     Some(_) => {
@@ -1033,8 +1033,8 @@ pub fn ListRows::leave[T](self : ListRows[T], c : Ctx, i : Int, key : String, le
 /// Nothing once it is open, nor for a row there already. Not `grown`: what it holds as it is (it comes in a way of its
 /// own: words a glyph at a time), only cut by its room.
 pub fn ListRows::enter[T](self : ListRows[T], c : Ctx, i : Int, key : String, lead? : Double, grown? : Bool) -> Unit {
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let grown = match grown { Some(__mbt_v) => __mbt_v, None => true }
+  let lead = lead.unwrap_or(0.0)
+  let grown = grown.unwrap_or(true)
 
   self.causes.by_room.insert(key)
   self.causes.leads.set(key, lead)

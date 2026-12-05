@@ -112,16 +112,16 @@ fn Nav::flat_entries[P](self : Nav[P]) -> Array[Int] {
 /// put in the place of (Nav::replace_kept) put on the shelf once none keeps it shown in place, its nodes put by at rest
 /// and taken in again as it is put back; the shelf emptied, each on it left for good, as this node is let go.
 pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, over_ready : (P) -> Bool, most : Double, bg? : () -> Int64, edge? : Double, takes_back? : () -> Bool, stacks? : () -> Bool, page_key? : (P) -> String, page_for? : (view::View, Int) -> (view::View) -> (Ctx, P) -> Unit, head? : (view::View, Int, Bool) -> Unit, gone? : (Int) -> Unit, made? : (P) -> Option[(String, (view::View, () -> P, Option[P], () -> Int, Int) -> Unit)], keeps_made? : Bool, shown? : (Array[Int]) -> Unit, keeps_left? : (P) -> Option[(String, String)], transition? : NavTransition) -> view::View {
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => fn() { 0L } }
-  let edge = match edge { Some(__mbt_v) => __mbt_v, None => 20.0 }
-  let takes_back = match takes_back { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let stacks = match stacks { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let page_key = match page_key { Some(__mbt_v) => __mbt_v, None => fn(_) { "" } }
-  let gone = match gone { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let made = match made { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let keeps_made = match keeps_made { Some(__mbt_v) => __mbt_v, None => false }
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let transition = match transition { Some(__mbt_v) => __mbt_v, None => NavTransition::flat() }
+  let bg = match bg { Some(v) => v, None => fn() { 0L } }
+  let edge = edge.unwrap_or(20.0)
+  let takes_back = match takes_back { Some(v) => v, None => fn() { true } }
+  let stacks = match stacks { Some(v) => v, None => fn() { true } }
+  let page_key = match page_key { Some(v) => v, None => fn(_) { "" } }
+  let gone = match gone { Some(v) => v, None => fn(_) { } }
+  let made = match made { Some(v) => v, None => fn(_) { Option::None } }
+  let keeps_made = keeps_made.unwrap_or(false)
+  let shown = match shown { Some(v) => v, None => fn(_) { } }
+  let transition = match transition { Some(v) => v, None => NavTransition::flat() }
 
   // (what shows pushed over the page in place, where what is pushed over is so here)
   let stacked = fn() { stacks() && nav.stacked() }

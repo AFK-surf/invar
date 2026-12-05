@@ -38,9 +38,9 @@ pub fn glyph_noise(index : Int, salt : Int) -> Double {
 /// Per-glyph arrival look at elapsed time `ms` given reading-order bias `turn`:
 /// fades in and rises gently with deterministic per-glyph timing and height variation.
 pub fn glyph_in(ms : Double, turn : Double, index : Int, salt : Int, jitter_ms? : Double, glyph_ms? : Double, rise_px? : Double) -> view::GlyphLook {
-  let jitter_ms = match jitter_ms { Some(__mbt_v) => __mbt_v, None => glyph_jitter_ms }
-  let glyph_ms = match glyph_ms { Some(__mbt_v) => __mbt_v, None => glyph_reveal_ms }
-  let rise_px = match rise_px { Some(__mbt_v) => __mbt_v, None => glyph_rise_px }
+  let jitter_ms = match jitter_ms { Some(v) => v, None => glyph_jitter_ms }
+  let glyph_ms = match glyph_ms { Some(v) => v, None => glyph_reveal_ms }
+  let rise_px = match rise_px { Some(v) => v, None => glyph_rise_px }
 
   let still : view::GlyphLook = view::GlyphLook::{ alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0 }
   let (j0, j1) = (glyph_noise(index, salt), glyph_noise(index, salt + 7919))
@@ -72,9 +72,9 @@ pub fn glyph_in(ms : Double, turn : Double, index : Int, salt : Int, jitter_ms? 
 /// Non-overlapping per-glyph transition: outgoing glyphs fade out in the first half (`p in [0, 0.5]`) before incoming
 /// glyphs rise and fade in during the second half (`p in [0.5, 1.0]`).
 pub fn glyph_change(ms : Double, turn : Double, index : Int, salt : Int, incoming : Bool, line_ms? : Double, glyph_ms? : Double, rise_px? : Double) -> view::GlyphLook {
-  let line_ms = match line_ms { Some(__mbt_v) => __mbt_v, None => glyph_line_ms }
-  let glyph_ms = match glyph_ms { Some(__mbt_v) => __mbt_v, None => glyph_reveal_ms }
-  let rise_px = match rise_px { Some(__mbt_v) => __mbt_v, None => glyph_rise_px }
+  let line_ms = match line_ms { Some(v) => v, None => glyph_line_ms }
+  let glyph_ms = match glyph_ms { Some(v) => v, None => glyph_reveal_ms }
+  let rise_px = match rise_px { Some(v) => v, None => glyph_rise_px }
 
   let start = turn * 0.25 + line_ms * glyph_noise(index, salt) * 0.75
   let duration = glyph_ms * (0.8 + 0.4 * glyph_noise(index, salt + 7919))
@@ -127,7 +127,7 @@ pub fn TextMorph::cells_width(cells : Array[(Double, Double)]) -> Double {
 /// Construct a `TextMorph` from old/new glyph cell arrays, visible slot count `places`, deterministic `salt`,
 /// and optional mid-flight continuation state (`from` width and per-glyph `set_out` `(dx, sx)`).
 pub fn TextMorph::new(was_cells : Array[(Double, Double)], now_cells : Array[(Double, Double)], places : Int, salt : Int, from? : Double, set_out? : Array[(Double, Double)]) -> TextMorph {
-  let set_out = match set_out { Some(__mbt_v) => __mbt_v, None => [] }
+  let set_out = match set_out { Some(v) => v, None => [] }
 
   TextMorph::{
     was_cells: was_cells,
@@ -185,8 +185,8 @@ pub fn TextMorph::place(self : TextMorph, k : Double, index : Int, incoming : Bo
 /// Combined glyph appearance at `reveal` (`0..1`) and width progress `k` (`0..1`): non-overlapping fade/rise from
 /// `glyph_change` composed with cell-aligned `(dx, sx)` from `TextMorph::place`.
 pub fn TextMorph::look(self : TextMorph, reveal : Double, k : Double, at : view::GlyphAt, incoming : Bool, in_ms? : Double, line_ms? : Double) -> view::GlyphLook {
-  let in_ms = match in_ms { Some(__mbt_v) => __mbt_v, None => glyph_change_in_ms }
-  let line_ms = match line_ms { Some(__mbt_v) => __mbt_v, None => glyph_line_ms }
+  let in_ms = match in_ms { Some(v) => v, None => glyph_change_in_ms }
+  let line_ms = match line_ms { Some(v) => v, None => glyph_line_ms }
 
   let intervals = if self.places > 1 { self.places - 1 } else { 1 }
   let along = dmin(at.index.to_double() / intervals.to_double(), 1.0)

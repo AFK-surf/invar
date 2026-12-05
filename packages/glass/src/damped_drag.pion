@@ -62,8 +62,8 @@ pub struct DampedDrag {
 /// At `initial` along `lo` … `hi`, resting within `threshold`, drawn `rest_scale` times as large at rest and
 /// `held_scale` held.
 pub fn DampedDrag::new(initial : Double, lo~ : Double, hi~ : Double, threshold? : Double, rest_scale? : Double, held_scale~ : Double) -> DampedDrag {
-  let threshold = match threshold { Some(__mbt_v) => __mbt_v, None => 0.001 }
-  let rest_scale = match rest_scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let threshold = threshold.unwrap_or(0.001)
+  let rest_scale = rest_scale.unwrap_or(1.0)
 
   let v = clamp(initial, lo, hi)
   DampedDrag::{
@@ -383,8 +383,8 @@ fn DampedDrag::cancel_still(self : DampedDrag) -> Unit {
 /// (or of the remaining trip when `relative_trip=true`) of where it goes, at once where it is already. Early-exits
 /// with 0 timers when no lens is raised.
 pub fn DampedDrag::release(self : DampedDrag, within_frac? : Double, relative_trip? : Bool) -> Unit {
-  let within_frac = match within_frac { Some(__mbt_v) => __mbt_v, None => 0.025 }
-  let relative_trip = match relative_trip { Some(__mbt_v) => __mbt_v, None => false }
+  let within_frac = within_frac.unwrap_or(0.025)
+  let relative_trip = relative_trip.unwrap_or(false)
 
   let n = self.at()
   self.cancel_release()
@@ -487,8 +487,8 @@ fn DampedDrag::still_at_rest(self : DampedDrag, n : view::View) -> Unit {
 ///|
 /// Settle smoothly to `v`, easing velocity to 0 and releasing any held lens without raising it.
 pub fn DampedDrag::settle_to(self : DampedDrag, v : Double, spec? : motion::Spec, within_frac? : Double, relative_trip? : Bool) -> Unit {
-  let within_frac = match within_frac { Some(__mbt_v) => __mbt_v, None => 0.025 }
-  let relative_trip = match relative_trip { Some(__mbt_v) => __mbt_v, None => false }
+  let within_frac = within_frac.unwrap_or(0.025)
+  let relative_trip = relative_trip.unwrap_or(false)
 
   let n = self.at()
   self.cancel_still()
@@ -507,8 +507,8 @@ pub fn DampedDrag::settle_to(self : DampedDrag, v : Double, spec? : motion::Spec
 /// Sent to `v` as by a hand that pressed it there and let go (animateToValue): held, its value sent there, its speed
 /// eased to nothing, let go.
 pub fn DampedDrag::animate_to(self : DampedDrag, v : Double, within_frac? : Double, relative_trip? : Bool) -> Unit {
-  let within_frac = match within_frac { Some(__mbt_v) => __mbt_v, None => 0.025 }
-  let relative_trip = match relative_trip { Some(__mbt_v) => __mbt_v, None => false }
+  let within_frac = within_frac.unwrap_or(0.025)
+  let relative_trip = relative_trip.unwrap_or(false)
 
   self.press()
   self.settle_to(v, within_frac=within_frac, relative_trip=relative_trip)
@@ -540,8 +540,8 @@ pub fn DampedDrag::slide_to(self : DampedDrag, v : Double, spec? : motion::Spec)
 ///|
 /// Gesture cancelled: slide smoothly back to `v`, ease velocity to 0, and release any held lens.
 pub fn DampedDrag::cancel_to(self : DampedDrag, v : Double, spec? : motion::Spec, within_frac? : Double, relative_trip? : Bool) -> Unit {
-  let within_frac = match within_frac { Some(__mbt_v) => __mbt_v, None => 0.025 }
-  let relative_trip = match relative_trip { Some(__mbt_v) => __mbt_v, None => false }
+  let within_frac = within_frac.unwrap_or(0.025)
+  let relative_trip = relative_trip.unwrap_or(false)
 
   self.settle_to(v, spec?=spec, within_frac=within_frac, relative_trip=relative_trip)
 }

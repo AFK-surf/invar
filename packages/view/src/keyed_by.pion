@@ -15,7 +15,7 @@ import "signals"
 /// first is the one kept. Followed while the node lives, as a node's reaction is (View::reacts: at rest with it, read
 /// anew as it wakes), let go with it.
 pub fn View::keyed_by[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, V : Eq](self : View, items : () -> Array[V], key_of : (V) -> K, same? : (V, V) -> Bool) -> signals::KeyedList[K, V] {
-  let same = match same { Some(__mbt_v) => __mbt_v, None => signals::same_value }
+  let same = match same { Some(v) => v, None => signals::same_value }
 
   let list : signals::KeyedList[K, V] = signals::keyed_list(same=same)
   self.reacts(items, fn(all) {

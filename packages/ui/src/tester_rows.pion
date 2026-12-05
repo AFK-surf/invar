@@ -70,14 +70,14 @@ fn Ctx::rows_check_begin(self : Ctx, kept0 : Int) -> Bool {
       })
     }
   }, None => break } } }
-  { let __mbt_r = rows_checking; __mbt_r.v = (Some(RowsCheck::{
+  rows_checking.v = (Some(RowsCheck::{
     lines: self.frame_said_lines(),
     order: self.tree_order(),
     rows: rows,
     whole: Option::None,
     at: -1,
     tells: self.tells.copy(),
-  })) }
+  }))
   nodes_run.fresh = true
   nodes_run.whole = true
   // (one pass of the frame, as a host builds it: not counted, FramePerf's `passes`)
@@ -105,7 +105,7 @@ fn Ctx::rows_check_end(self : Ctx) -> Bool {
       if at < 0 {
         rows_checking.v = None
         self.tells.clear()
-        mbt_compat::arr_append(self.tells, was.tells)
+        self.tells.extend(was.tells)
         return false
       }
       was.whole = Some(now)
@@ -120,13 +120,13 @@ fn Ctx::rows_check_end(self : Ctx) -> Bool {
       // Tester's build alone)
       rows_checking.v = None
       self.tells.clear()
-      mbt_compat::arr_append(self.tells, was.tells)
+      self.tells.extend(was.tells)
       why = "built keeping none, it wrote what it read as it was built (\{wrote}), which the pass keeping rows did not: what a row or part kept does as it is built (a one time, a send) done by the Tester's build alone, never by a device's, from what changed unread (no signal it follows)"
     }
     Some(whole) => {
       rows_checking.v = None
       self.tells.clear()
-      mbt_compat::arr_append(self.tells, was.tells)
+      self.tells.extend(was.tells)
       // (built again keeping none, it built otherwise again: what it built changed as it was built, from what it
       // read that no signal says, kept rows or not; the next frame builds it so, unless the first two part in a row
       // kept: that one built otherwise than it was kept, from what changed unread, kept or not)
@@ -301,7 +301,7 @@ fn Ctx::frame_said_lines(self : Ctx) -> Array[String] {
     l.said_take(self, 0).said_show(sb)
   }
   for l in sb.to_string().split("\n") {
-    out.push(mbt_compat::str_to_owned(l))
+    out.push(l)
   }
   let sems = mbt_compat::arr_map(self.sems, fn(s) { (pos(s.node), "\{s.id} \{s.label} \{s.value} \{s.hidden}") })
   mbt_compat::arr_sort_by(sems, fn(a, b) { mbt_compat::int_compare(a.0, b.0) })

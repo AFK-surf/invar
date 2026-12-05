@@ -196,14 +196,14 @@ fn Combobox::step[K : Eq](self : Combobox[K], step : ComboStep, wraps : Bool, on
 /// `parent` itself where `in_node` (the box that holds its field). Its node.
 
 pub fn combobox[K : Eq](parent : view::View, label : () -> String, keys : () -> Array[K], active : () -> Option[K], activate : (Option[K]) -> Unit, choose : (K) -> Unit, look : (view::View, Combobox[K]) -> Unit, chosen? : () -> Option[K], open? : () -> Bool, key_disabled? : (K) -> Bool, disabled? : () -> Bool, on_close? : () -> Unit, wraps? : Bool, field? : Bool, moved? : (K) -> Unit, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let chosen = match chosen { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let open = match open { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let key_disabled = match key_disabled { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let wraps = match wraps { Some(__mbt_v) => __mbt_v, None => true }
-  let field = match field { Some(__mbt_v) => __mbt_v, None => true }
-  let moved = match moved { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let chosen = match chosen { Some(v) => v, None => fn() { Option::None } }
+  let open = match open { Some(v) => v, None => fn() { true } }
+  let key_disabled = match key_disabled { Some(v) => v, None => fn(_) { false } }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let wraps = wraps.unwrap_or(true)
+  let field = field.unwrap_or(true)
+  let moved = match moved { Some(v) => v, None => fn(_) { } }
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     let now = fn() { active_of(keys(), active(), key_disabled) }
@@ -280,7 +280,7 @@ pub fn combobox[K : Eq](parent : view::View, label : () -> String, keys : () -> 
 /// once as it is made. Its node.
 
 pub fn Combobox::listbox[K](self : Combobox[K], parent : view::View, look : (view::View) -> Unit, label? : () -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     look(v)
@@ -352,7 +352,7 @@ pub fn ComboOption::press(self : ComboOption) -> Unit {
 /// it is made active and chosen. `look` is given its node and its `ComboOption` once as it is made. Its node.
 
 pub fn Combobox::option[K : Eq](self : Combobox[K], parent : view::View, key : () -> K, label : () -> String, look : (view::View, ComboOption) -> Unit, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     let off = fn() { (self.off)() || (self.key_off)(key()) }

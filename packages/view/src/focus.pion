@@ -35,8 +35,8 @@ pub fn FocusAt::__mbt_debug_repr(self : FocusAt) -> mbt_compat::MbtDebugRepr {
 /// from it). `tab`: whether Tab stops on it (false: it takes the focus as it is given it, a layer's own ground as it
 /// opens, Tab passing it by).
 pub fn View::focusable(self : View, on : Live[Bool], keys? : Int, tab? : Bool) -> View {
-  let keys = match keys { Some(__mbt_v) => __mbt_v, None => focus_enter | focus_space }
-  let tab = match tab { Some(__mbt_v) => __mbt_v, None => true }
+  let keys = match keys { Some(v) => v, None => focus_enter | focus_space }
+  let tab = tab.unwrap_or(true)
 
   // (whether it takes the focus is the logic's, as whether it takes presses is (View::presses): said at the moment it
   // changes, as the change saying it is committed, the focus on it let go of then; said anew, what was said before let
@@ -210,7 +210,7 @@ pub fn Tree::focus_order(self : Tree) -> Array[FocusAt] {
 /// that event set and has not committed yet is not seen. The one that had it and the one that has it told, nothing
 /// else. Whether `id` has it now.
 pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => false }
+  let visible = visible.unwrap_or(false)
 
   let ok = match id {
     Some(i) =>
@@ -281,7 +281,7 @@ pub fn Tree::on_focus_asked(self : Tree, f : (NodeId, Bool) -> Unit) -> Unit {
 /// says: what hosts the tree moves its own focus there (Tree::on_focus_asked), the tree told back; where nothing
 /// hosts it, the tree's alone (Tree::focus_to). Whether it has it then.
 pub fn View::ask_focus(self : View, visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => false }
+  let visible = visible.unwrap_or(false)
 
   match self.tree.on_focus_asked {
     Some(f) => {
@@ -412,7 +412,7 @@ fn Tree::row_focus_holds(self : Tree, list : NodeId) -> Option[Int] {
 /// before it is drawn. `room`: down a column, how tall it is and how much of that what lies over its top and its foot
 /// covers, as it is now: what it keeps the focus in sight in as that changes (Tree::holds_now).
 pub fn View::shows(self : View, f : (Double, Double) -> Double, across? : Bool, room? : () -> (Double, Double, Double)) -> View {
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
+  let across = across.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
   n.input_mut().shows = Some(f)

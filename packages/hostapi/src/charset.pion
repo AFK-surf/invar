@@ -24,7 +24,7 @@ pub fn decode_charset(data : Bytes, charset : String) -> Option[String] {
 /// characters where the host knows no GB18030. The encoding as "UTF-8", "UTF-8 BOM", "UTF-16LE", "UTF-16BE",
 /// "GB18030" or "UTF-8 (lossy)".
 pub fn decode_text(b : Bytes, truncated? : Bool) -> (String, String) {
-  let truncated = match truncated { Some(__mbt_v) => __mbt_v, None => false }
+  let truncated = truncated.unwrap_or(false)
 
   let n = b.length()
   if n == 0 {
@@ -33,7 +33,7 @@ pub fn decode_text(b : Bytes, truncated? : Bool) -> (String, String) {
   let at = fn(i : Int) -> Int { b[i].to_int() }
   if n >= 3 && at(0) == 0xEF && at(1) == 0xBB && at(2) == 0xBF {
     let v = mbt_compat::bytes_clamped_view(b, start=3, end=codec::utf8_end(b, 3, n, truncated))
-    return (match mbt_compat::utf8_decode_strict(v) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => mbt_compat::utf8_decode_lossy(v) }, "UTF-8 BOM")
+    return (match mbt_compat::utf8_decode_strict(v) { Ok(v) => v, Err(_) => mbt_compat::utf8_decode_lossy(v) }, "UTF-8 BOM")
   }
   if n >= 2 && at(0) == 0xFF && at(1) == 0xFE {
     return (codec::utf16_text(b, 2, true), "UTF-16LE")
@@ -42,13 +42,13 @@ pub fn decode_text(b : Bytes, truncated? : Bool) -> (String, String) {
     return (codec::utf16_text(b, 2, false), "UTF-16BE")
   }
   let whole = mbt_compat::bytes_clamped_view(b, start=0, end=codec::utf8_end(b, 0, n, truncated))
-  let strict : Option[String] = match mbt_compat::utf8_decode_strict(whole) { Ok(__mbt_ok_1) => Some(__mbt_ok_1), Err(_) => Option::None }
+  let strict : Option[String] = match mbt_compat::utf8_decode_strict(whole) { Ok(v) => Some(v), Err(_) => Option::None }
   if strict is Some(s) {
     return (s, "UTF-8")
   }
   if !truncated {
     let cut = mbt_compat::bytes_clamped_view(b, start=0, end=codec::utf8_end(b, 0, n, true))
-    let cut_strict : Option[String] = match mbt_compat::utf8_decode_strict(cut) { Ok(__mbt_ok_2) => Some(__mbt_ok_2), Err(_) => Option::None }
+    let cut_strict : Option[String] = match mbt_compat::utf8_decode_strict(cut) { Ok(v) => Some(v), Err(_) => Option::None }
     if cut_strict is Some(s) {
       return (s, "UTF-8")
     }
@@ -59,8 +59,8 @@ pub fn decode_text(b : Bytes, truncated? : Bool) -> (String, String) {
     Some(s) => {
       let mut text = s
       if truncated {
-        while mbt_compat::str_has_suffix(text, "\u{FFFD}") {
-          text = mbt_compat::str_to_owned(mbt_compat::str_exact_view(text, end=mbt_compat::utf16_len(text) - 1))
+        while text.ends_with("\u{FFFD}") {
+          text = mbt_compat::str_exact_view(text, end=mbt_compat::utf16_len(text) - 1)
         }
       }
       (text, "GB18030")

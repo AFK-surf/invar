@@ -93,11 +93,11 @@ pub fn GalleryRead::photos(self : GalleryRead) -> Option[Array[GalleryPhoto]] {
       gallery_dims_clear()
       let out = []
       for line in rows.split("\n") {
-        let f = mbt_compat::arr_to_array(line.split("\t"))
+        let f = line.split("\t")
         if f.length() < 5 {
           continue
         }
-        let src = mbt_compat::str_to_owned(f[1])
+        let src = f[1]
         if f.length() >= 8 {
           let w = ga_int(f[6]).to_int()
           let h = ga_int(f[7]).to_int()
@@ -131,7 +131,7 @@ fn ga_int(s : String) -> Int64 {
   let mut neg = false
   let mut any = false
   let mut first = true
-  { let __mbt_s_115 = s; let __mbt_sn_115 = mbt_compat::str_byte_len(__mbt_s_115); let mut __mbt_sp_115 = 0; while __mbt_sp_115 < __mbt_sn_115 { let (__mbt_ch_115, __mbt_spn_115) = mbt_compat::str_cursor_step(__mbt_s_115, __mbt_sp_115); __mbt_sp_115 = __mbt_spn_115; let ch = __mbt_ch_115;
+  { let __mbt_s_115 = s; let __mbt_sn_115 = __mbt_s_115.length(); let mut __mbt_sp_115 = 0; while __mbt_sp_115 < __mbt_sn_115 { let (__mbt_ch_115, __mbt_spn_115) = mbt_compat::str_cursor_step(__mbt_s_115, __mbt_sp_115); __mbt_sp_115 = __mbt_spn_115; let ch = __mbt_ch_115;
     if first && ch == '-' {
       neg = true
     } else if ch >= '0' && ch <= '9' {

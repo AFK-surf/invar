@@ -81,25 +81,25 @@ pub struct SliderLook {
 ///|
 /// Construct a `SliderLook` with iOS 27 LiquidSlider defaults.
 pub fn SliderLook::new(track_h? : Double, track_held_grow? : Double, track_inset? : Double, travel_inset? : Option[Double], thumb_w? : Double, thumb_h? : Double, flush? : Bool, track_color? : () -> Int64, fill_color? : Option[() -> Int64], track_image? : Option[() -> Option[(String, String, Int)]], buffered? : Option[() -> Double], buffered_color? : Option[() -> Int64], thumb_color? : Option[() -> Int64], thumb_edge? : Option[() -> (Double, Int64)], focus_shown? : Option[() -> Bool], focus_color? : Option[() -> Int64], lens_enabled? : Bool, held_mark? : Option[(view::View) -> Unit], disabled? : () -> Bool) -> SliderLook {
-  let track_h = match track_h { Some(__mbt_v) => __mbt_v, None => slider_track_h }
-  let track_held_grow = match track_held_grow { Some(__mbt_v) => __mbt_v, None => slider_track_held_grow }
-  let track_inset = match track_inset { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let travel_inset = match travel_inset { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let thumb_w = match thumb_w { Some(__mbt_v) => __mbt_v, None => slider_thumb_w }
-  let thumb_h = match thumb_h { Some(__mbt_v) => __mbt_v, None => slider_thumb_h }
-  let flush = match flush { Some(__mbt_v) => __mbt_v, None => false }
-  let track_color = match track_color { Some(__mbt_v) => __mbt_v, None => fn() { colors().track } }
-  let fill_color = match fill_color { Some(__mbt_v) => __mbt_v, None => Some(fn() { colors().accent }) }
-  let track_image = match track_image { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let buffered = match buffered { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let buffered_color = match buffered_color { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let thumb_color = match thumb_color { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let thumb_edge = match thumb_edge { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let focus_shown = match focus_shown { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let focus_color = match focus_color { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let lens_enabled = match lens_enabled { Some(__mbt_v) => __mbt_v, None => true }
-  let held_mark = match held_mark { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let track_h = match track_h { Some(v) => v, None => slider_track_h }
+  let track_held_grow = match track_held_grow { Some(v) => v, None => slider_track_held_grow }
+  let track_inset = track_inset.unwrap_or(0.0)
+  let travel_inset = match travel_inset { Some(v) => v, None => Option::None }
+  let thumb_w = match thumb_w { Some(v) => v, None => slider_thumb_w }
+  let thumb_h = match thumb_h { Some(v) => v, None => slider_thumb_h }
+  let flush = flush.unwrap_or(false)
+  let track_color = match track_color { Some(v) => v, None => fn() { colors().track } }
+  let fill_color = match fill_color { Some(v) => v, None => Some(fn() { colors().accent }) }
+  let track_image = match track_image { Some(v) => v, None => Option::None }
+  let buffered = match buffered { Some(v) => v, None => Option::None }
+  let buffered_color = match buffered_color { Some(v) => v, None => Option::None }
+  let thumb_color = match thumb_color { Some(v) => v, None => Option::None }
+  let thumb_edge = match thumb_edge { Some(v) => v, None => Option::None }
+  let focus_shown = match focus_shown { Some(v) => v, None => Option::None }
+  let focus_color = match focus_color { Some(v) => v, None => Option::None }
+  let lens_enabled = lens_enabled.unwrap_or(true)
+  let held_mark = match held_mark { Some(v) => v, None => Option::None }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   SliderLook::{
     track_h: track_h,
@@ -448,18 +448,18 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
 /// `thumb_label` at each stop). The node.
 
 pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (Double) -> Unit, label : () -> String, least? : Double, most? : Double, step? : Double, threshold? : Double, disabled? : () -> Bool, track_h? : Double, track_held_grow? : Double, thumb_w_px? : Double, thumb_h_px? : Double, track_color? : () -> Int64, fill_color? : () -> Int64, stops? : Int, thumb_label? : (Double) -> String, stop_labels? : () -> Array[String], value_text? : (Double) -> String, flush? : Bool, value_bubble? : Option[(Double) -> String], drag? : DampedDrag, on_commit? : (Double) -> Unit, loc~ : String = "") -> view::View {
-  let least = match least { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let most = match most { Some(__mbt_v) => __mbt_v, None => 100.0 }
-  let step = match step { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let threshold = match threshold { Some(__mbt_v) => __mbt_v, None => 0.01 }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let track_h = match track_h { Some(__mbt_v) => __mbt_v, None => slider_track_h }
-  let track_held_grow = match track_held_grow { Some(__mbt_v) => __mbt_v, None => slider_track_held_grow }
-  let thumb_w_px = match thumb_w_px { Some(__mbt_v) => __mbt_v, None => slider_thumb_w }
-  let thumb_h_px = match thumb_h_px { Some(__mbt_v) => __mbt_v, None => slider_thumb_h }
-  let stops = match stops { Some(__mbt_v) => __mbt_v, None => 0 }
-  let flush = match flush { Some(__mbt_v) => __mbt_v, None => false }
-  let value_bubble = match value_bubble { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let least = least.unwrap_or(0.0)
+  let most = most.unwrap_or(100.0)
+  let step = step.unwrap_or(0.0)
+  let threshold = threshold.unwrap_or(0.01)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let track_h = match track_h { Some(v) => v, None => slider_track_h }
+  let track_held_grow = match track_held_grow { Some(v) => v, None => slider_track_held_grow }
+  let thumb_w_px = match thumb_w_px { Some(v) => v, None => slider_thumb_w }
+  let thumb_h_px = match thumb_h_px { Some(v) => v, None => slider_thumb_h }
+  let stops = stops.unwrap_or(0)
+  let flush = flush.unwrap_or(false)
+  let value_bubble = match value_bubble { Some(v) => v, None => Option::None }
 
   let dd = match drag {
     Some(d) => d

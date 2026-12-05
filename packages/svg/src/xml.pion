@@ -175,7 +175,7 @@ fn XParser::name(self : XParser) -> String {
   while !self.at_end() && is_name_char(self.cur()) {
     self.pos += 1
   }
-  mbt_compat::str_to_owned(mbt_compat::str_exact_view(self.s, start=start, end=self.pos))
+  mbt_compat::str_exact_view(self.s, start=start, end=self.pos)
 }
 
 ///|
@@ -183,7 +183,7 @@ fn XParser::until(self : XParser, t : String) -> Option[String] {
   let start = self.pos
   while !self.at_end() {
     if self.starts(t) {
-      let r = mbt_compat::str_to_owned(mbt_compat::str_exact_view(self.s, start=start, end=self.pos))
+      let r = mbt_compat::str_exact_view(self.s, start=start, end=self.pos)
       self.pos += mbt_compat::utf16_len(t)
       return Some(r)
     }
@@ -273,7 +273,7 @@ fn XParser::content(self : XParser, top : Bool) -> Unit {
             ns: "",
             name: target,
             attrs: [],
-            text: mbt_compat::str_to_owned(mbt_compat::str_trim(v, chars=" \t\r\n")),
+            text: mbt_compat::str_trim(v, chars=" \t\r\n"),
             parent: self.parent,
             children: [],
             scope_: [],
@@ -347,12 +347,12 @@ fn XParser::element(self : XParser) -> Unit {
     if self.at_end() {
       return self.fail()
     }
-    let value = self.normalize_attribute(mbt_compat::str_to_owned(mbt_compat::str_exact_view(self.s, start=start, end=self.pos)))
+    let value = self.normalize_attribute(mbt_compat::str_exact_view(self.s, start=start, end=self.pos))
     self.pos += 1
     if an == "xmlns" {
       scope_.push(("", value))
-    } else if mbt_compat::str_has_prefix(an, "xmlns:") {
-      scope_.push((mbt_compat::str_to_owned(mbt_compat::str_exact_view(an, start=6)), value))
+    } else if an.starts_with("xmlns:") {
+      scope_.push((mbt_compat::str_exact_view(an, start=6), value))
     } else {
       raw.push((an, value))
     }
@@ -420,7 +420,7 @@ fn XParser::element(self : XParser) -> Unit {
 ///|
 fn split_qname(q : String) -> (String, String) {
   match mbt_compat::str_find(q, ":") {
-    Some(i) => (mbt_compat::str_to_owned(mbt_compat::str_exact_view(q, end=i)), mbt_compat::str_to_owned(mbt_compat::str_exact_view(q, start=i + 1)))
+    Some(i) => (mbt_compat::str_exact_view(q, end=i), mbt_compat::str_exact_view(q, start=i + 1))
     None => ("", q)
   }
 }
@@ -457,13 +457,13 @@ fn XParser::reference(self : XParser) -> Option[XRef] {
       }
       self.pos += 1
     }
-    let digits = mbt_compat::str_to_owned(mbt_compat::str_exact_view(self.s, start=start, end=self.pos))
+    let digits = mbt_compat::str_exact_view(self.s, start=start, end=self.pos)
     if digits == "" || self.cur() != ';'.to_int() {
       return Option::None
     }
     self.pos += 1
     let mut n = 0
-    { let __mbt_s_464 = digits; let __mbt_sn_464 = mbt_compat::str_byte_len(__mbt_s_464); let mut __mbt_sp_464 = 0; while __mbt_sp_464 < __mbt_sn_464 { let (__mbt_ch_464, __mbt_spn_464) = mbt_compat::str_cursor_step(__mbt_s_464, __mbt_sp_464); __mbt_sp_464 = __mbt_spn_464; let c = __mbt_ch_464;
+    { let __mbt_s_464 = digits; let __mbt_sn_464 = __mbt_s_464.length(); let mut __mbt_sp_464 = 0; while __mbt_sp_464 < __mbt_sn_464 { let (__mbt_ch_464, __mbt_spn_464) = mbt_compat::str_cursor_step(__mbt_s_464, __mbt_sp_464); __mbt_sp_464 = __mbt_spn_464; let c = __mbt_ch_464;
       let v = c.to_int()
       let d = if v <= '9'.to_int() {
         v - '0'.to_int()
@@ -501,7 +501,7 @@ fn XParser::reference(self : XParser) -> Option[XRef] {
 ///|
 fn char_string(c : Int) -> String {
   let sb = StringBuilder()
-  sb.write_char(mbt_compat::int_unsafe_to_char(c))
+  sb.write_char(c.unsafe_to_char())
   sb.to_string()
 }
 
@@ -547,7 +547,7 @@ fn XParser::text(self : XParser) -> Unit {
       while !self.at_end() && self.cur() != '<'.to_int() && self.cur() != '&'.to_int() {
         self.pos += 1
       }
-      buf.write_string(mbt_compat::str_to_owned(mbt_compat::str_exact_view(self.s, start=start, end=self.pos)))
+      buf.write_string(mbt_compat::str_exact_view(self.s, start=start, end=self.pos))
     }
   }
   flush()
@@ -602,7 +602,7 @@ fn XParser::normalize_attr_into(self : XParser, raw : String, out : StringBuilde
       if c == '\n'.to_int() || c == '\r'.to_int() || c == '\t'.to_int() {
         out.write_char(' ')
       } else {
-        out.write_char(mbt_compat::int_unsafe_to_char(c))
+        out.write_char(c.unsafe_to_char())
       }
     }
   }
@@ -661,7 +661,7 @@ fn XParser::internal_subset(self : XParser) -> Unit {
         while !self.at_end() && self.cur() != q {
           self.pos += 1
         }
-        let value = mbt_compat::str_to_owned(mbt_compat::str_exact_view(self.s, start=start, end=self.pos))
+        let value = mbt_compat::str_exact_view(self.s, start=start, end=self.pos)
         self.pos += 1
         if !parameter && !mbt_compat::ordered_map_contains_mapkey(self.entities, name) {
           self.entities.set(name, value)

@@ -210,14 +210,14 @@ fn drawn_hash() -> Int64 {
     }
     // a stream's picture: its frame's size and time (stream.pion)
     if c.inst[k * inst_size + 5] == 4.0 {
-      { let __mbt_s_209 = stream_drawn(c.inst[k * inst_size + 20].to_int()); let __mbt_sn_209 = mbt_compat::str_byte_len(__mbt_s_209); let mut __mbt_sp_209 = 0; while __mbt_sp_209 < __mbt_sn_209 { let (__mbt_ch_209, __mbt_spn_209) = mbt_compat::str_cursor_step(__mbt_s_209, __mbt_sp_209); __mbt_sp_209 = __mbt_spn_209; let ch = __mbt_ch_209;
+      { let __mbt_s_209 = stream_drawn(c.inst[k * inst_size + 20].to_int()); let __mbt_sn_209 = __mbt_s_209.length(); let mut __mbt_sp_209 = 0; while __mbt_sp_209 < __mbt_sn_209 { let (__mbt_ch_209, __mbt_spn_209) = mbt_compat::str_cursor_step(__mbt_s_209, __mbt_sp_209); __mbt_sp_209 = __mbt_spn_209; let ch = __mbt_ch_209;
         h = hash_mix(h, ch.to_int().to_int64())
       } }
     }
   }
   let sb = StringBuilder()
   dump_node(sb, 0, 0)
-  { let __mbt_s_216 = sb.to_string(); let __mbt_sn_216 = mbt_compat::str_byte_len(__mbt_s_216); let mut __mbt_sp_216 = 0; while __mbt_sp_216 < __mbt_sn_216 { let (__mbt_ch_216, __mbt_spn_216) = mbt_compat::str_cursor_step(__mbt_s_216, __mbt_sp_216); __mbt_sp_216 = __mbt_spn_216; let ch = __mbt_ch_216;
+  { let __mbt_s_216 = sb.to_string(); let __mbt_sn_216 = __mbt_s_216.length(); let mut __mbt_sp_216 = 0; while __mbt_sp_216 < __mbt_sn_216 { let (__mbt_ch_216, __mbt_spn_216) = mbt_compat::str_cursor_step(__mbt_s_216, __mbt_sp_216); __mbt_sp_216 = __mbt_spn_216; let ch = __mbt_ch_216;
     h = hash_mix(h, ch.to_int().to_int64())
   } }
   h
@@ -243,7 +243,7 @@ fn log_drawn(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     // MBUI_DRAW_DUMP=N: frame N drawn as text (drawn_text), a line each
     if draw_logging() && hostapi::env("MBUI_DRAW_DUMP") == draw_frames.v.to_string() {
       for line in drawn_text().split("\n") {
-        hostapi::log("DRAWDUMP " + mbt_compat::str_to_owned(line))
+        hostapi::log("DRAWDUMP " + line)
       }
     }
   }
@@ -262,7 +262,7 @@ pub fn Tester::frame_late(self : Tester, ms : Double) -> Unit {
 ///|
 /// `n` frames, `ms` apart: each one's hash (`frame_hash`) as it was drawn.
 pub fn Tester::frames(self : Tester, n : Int, ms? : Double) -> Array[Int64] {
-  let ms = match ms { Some(__mbt_v) => __mbt_v, None => 16.0 }
+  let ms = ms.unwrap_or(16.0)
 
   let out : Array[Int64] = []
   for _ in 0..<n {
@@ -278,9 +278,9 @@ fn run_first_frame(run : String) -> Option[Double] {
   for line in run.split("\n") {
     match mbt_compat::str_find(line, "DRAWHASH ") {
       Some(i) => {
-        let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(mbt_compat::str_exact_view(line, start=i + 9).split(" "), fn(p) { mbt_compat::str_to_owned(p) }))
+        let parts = mbt_compat::arr_map(mbt_compat::str_exact_view(line, start=i + 9).split(" "), fn(p) { p })
         if parts.length() >= 2 {
-          match (match mbt_compat::mbt_json_parse(parts[1]) { Ok(__mbt_ok_14) => Some(__mbt_ok_14), Err(_) => None }) {
+          match (match mbt_compat::mbt_json_parse(parts[1]) { Ok(v) => Some(v), Err(_) => None }) {
             Some(.Number(d, _)) => return Some(d)
             _ => ()
           }
@@ -309,13 +309,13 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
   let scripts : Array[String] = []
   let sent_before = self.fake.scripts_sent.length()
   let num = fn(s : String) -> Option[Double] {
-    match (match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_15) => Some(__mbt_ok_15), Err(_) => None }) {
+    match (match mbt_compat::mbt_json_parse(s) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Number(d, _)) => Some(d)
       _ => Option::None
     }
   }
   for v in log.split("\n") {
-    let line = mbt_compat::str_to_owned(v)
+    let line = v
     // what the host gave between two frames, handed on at its place (inputrec.pion)
     if mbt_compat::str_find(line, "ENV ") is Some(_) {
       replay_env(self.fake, line)
@@ -328,7 +328,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     }
     match mbt_compat::str_find(line, "VIEWSCRIPT ") {
       Some(i) => {
-        scripts.push(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=i + 11)))
+        scripts.push(mbt_compat::str_exact_view(line, start=i + 11))
         continue
       }
       None => ()
@@ -338,7 +338,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     match mbt_compat::str_find(line, "VIEWSAID ") {
       Some(i) => {
         if framed {
-          self.view_said(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=i + 9))) |> ignore
+          self.view_said(mbt_compat::str_exact_view(line, start=i + 9)) |> ignore
         }
         continue
       }
@@ -373,7 +373,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     // h_frame_late): the next drawn
     match mbt_compat::str_find(line, "LATE ") {
       Some(i) =>
-      match num(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=i + 5))) {
+      match num(mbt_compat::str_exact_view(line, start=i + 5)) {
         Some(late) => {
           self.fake.late = late
           self.fake.late_after = self.fake.time
@@ -386,7 +386,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     }
     guard mbt_compat::str_find(line, "DRAWHASH ") is Some(i) else { continue }
     framed = true
-    let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(mbt_compat::str_exact_view(line, start=i + 9).split(" "), fn(p) { mbt_compat::str_to_owned(p) }))
+    let parts = mbt_compat::arr_map(mbt_compat::str_exact_view(line, start=i + 9).split(" "), fn(p) { p })
     guard parts.length() >= 6 else { continue }
     guard (num(parts[0]), num(parts[1]), num(parts[2]), num(parts[3]), num(parts[4]))
     is (Some(n), Some(t), Some(w), Some(h), Some(scale)) else {

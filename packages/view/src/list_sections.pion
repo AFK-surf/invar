@@ -151,7 +151,7 @@ fn SectionSolved::empty(top_edge : Double, bottom_edge : Double) -> SectionSolve
     bot_push_idx: -1,
     bot_push_by: 0.0,
     active_bottom: 0.0,
-    next_top: mbt_compat::double_inf(),
+    next_top: Double::from_bits(0x7ff0000000000000L),
   }
 }
 
@@ -245,7 +245,7 @@ fn solve_sections(geoms : Array[SectionGeom], tail_end : Double, x : Double, vh 
   // Top pass: S_j = sum of up to (top_cap - 1) preceding section heights; u_G = tail_end;
   // u_j = min(max(p_j, L + S_j), u_{j+1} - r_j).
   let top_sums : Array[Double] = Array::make(g, 0.0)
-  let top_floors : Array[Double] = Array::make(g, mbt_compat::double_neg_inf())
+  let top_floors : Array[Double] = Array::make(g, Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()))
   let u : Array[Double] = Array::make(g, 0.0)
   if top_cap >= 1 {
     let kt = top_cap - 1
@@ -276,7 +276,7 @@ fn solve_sections(geoms : Array[SectionGeom], tail_end : Double, x : Double, vh 
   }
   // Bottom pass: T_j = sum of up to (bot_cap - 1) following section heights;
   // w_{-1} = -inf; w_j = max(min(p_j, B - T_j - r_j), w_{j-1} + r_{j-1}).
-  let bot_ceils : Array[Double] = Array::make(g, mbt_compat::double_inf())
+  let bot_ceils : Array[Double] = Array::make(g, Double::from_bits(0x7ff0000000000000L))
   let w : Array[Double] = Array::make(g, 0.0)
   if bot_cap >= 1 {
     let kb = bot_cap - 1
@@ -293,7 +293,7 @@ fn solve_sections(geoms : Array[SectionGeom], tail_end : Double, x : Double, vh 
         j = j - 1
       }
     }
-    let mut w_prev = mbt_compat::double_neg_inf()
+    let mut w_prev = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
     for j in 0..<g {
       bot_ceils[j] = dmax(b_edge - bot_sums[j] - rs[j], w_prev)
       let want = dmin(ps[j], b_edge - bot_sums[j] - rs[j])
@@ -532,7 +532,7 @@ fn solve_sections(geoms : Array[SectionGeom], tail_end : Double, x : Double, vh 
   let next_top = if active_idx >= 0 && active_idx + 1 < g {
     ps[active_idx + 1] - x
   } else {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   }
   SectionSolved::{
     keys: keys,
@@ -581,11 +581,11 @@ fn solve_sections(geoms : Array[SectionGeom], tail_end : Double, x : Double, vh 
 /// - `air`: optional top air offset for `ListPlace::bring_section`.
 /// - `chrome`: optional list-owned overlay presenter receiving live `SectionChrome[K]` without layout readback.
 pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail? : (K) -> Bool, top_edge? : () -> Double, bottom_edge? : () -> Double, rows? : () -> (Int, Int), air? : (K) -> Double, chrome? : (View, () -> SectionChrome[K]) -> Unit) -> Unit {
-  let tail = match tail { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let top_edge = match top_edge { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let bottom_edge = match bottom_edge { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let rows = match rows { Some(__mbt_v) => __mbt_v, None => fn() { (1, 0) } }
-  let air = match air { Some(__mbt_v) => __mbt_v, None => fn(_) { 0.0 } }
+  let tail = match tail { Some(v) => v, None => fn(_) { false } }
+  let top_edge = match top_edge { Some(v) => v, None => fn() { 0.0 } }
+  let bottom_edge = match bottom_edge { Some(v) => v, None => fn() { 0.0 } }
+  let rows = match rows { Some(v) => v, None => fn() { (1, 0) } }
+  let air = match air { Some(v) => v, None => fn(_) { 0.0 } }
 
   let ids = self.ids
   let sl = self.slices
@@ -633,7 +633,7 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
 /// Jump or glide to section heading `key` so it lands at its exact stacked top slot `L + S_j`
 /// (`offset = air_j - S_j + scroll.top_covered() - section_top_edge`), accepting scroll-end clamping cleanly.
 pub fn ListPlace::bring_section[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ListPlace[K], key : K, glide? : Bool) -> Unit {
-  let glide = match glide { Some(__mbt_v) => __mbt_v, None => true }
+  let glide = glide.unwrap_or(true)
 
   (self.at.bring_section)(self.slices.sid(self.ids.id(key), 0), glide)
 }

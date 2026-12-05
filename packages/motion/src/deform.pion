@@ -13,8 +13,8 @@ import "view"
 /// side. Still, nothing to bend or none of it: exactly as it is laid out (ground_as_laid), so a ground at rest is
 /// drawn as it always was.
 pub fn velocity_capsule(w : Double, h : Double, vx : Double, vy : Double, gain? : Double, most? : Double) -> view::GroundShape {
-  let gain = match gain { Some(__mbt_v) => __mbt_v, None => 0.00035 }
-  let most = match most { Some(__mbt_v) => __mbt_v, None => 0.28 }
+  let gain = gain.unwrap_or(0.00035)
+  let most = most.unwrap_or(0.28)
 
   if (vx == 0.0 && vy == 0.0) || w <= 0.0 || h <= 0.0 || most <= 0.0 || gain <= 0.0 {
     return view::ground_as_laid
@@ -49,7 +49,7 @@ pub fn SpringFollow2D::new() -> SpringFollow2D {
 /// When appearing from rest (`held.target() == 0.0` and `held.value_at(v.cause_at()) <= 0.001`), snaps `(ax, ay)`
 /// immediately to `(x, y)` instead of flying in from the origin or previous position.
 pub fn SpringFollow2D::chase(self : SpringFollow2D, v : view::View, x : Double, y : Double, spec? : Spec) -> Unit {
-  let spec = match spec { Some(__mbt_v) => __mbt_v, None => tactile_bounce }
+  let spec = match spec { Some(v) => v, None => tactile_bounce }
 
   if self.held.target() == 0.0 && self.held.value_at(v.cause_at()) <= 0.001 {
     self.ax.put(x)
@@ -64,7 +64,7 @@ pub fn SpringFollow2D::chase(self : SpringFollow2D, v : view::View, x : Double, 
 ///|
 /// Release engagement (`held -> 0.0`) on `spec` (default `tactile_bounce`).
 pub fn SpringFollow2D::release(self : SpringFollow2D, v : view::View, spec? : Spec) -> Unit {
-  let spec = match spec { Some(__mbt_v) => __mbt_v, None => tactile_bounce }
+  let spec = match spec { Some(v) => v, None => tactile_bounce }
 
   self.held.go(v, 0.0, spec)
 }

@@ -150,7 +150,7 @@ fn Tree::through_takes(self : Tree, th : Through, x : Double, y : Double) -> Boo
 /// one's. `moved`: handed for a move past the slop before the cover's hold (Handed's Moved), what was found taking it
 /// where the finger went down; else held long (Held). Whether it was handed.
 fn Tree::hand_through(self : Tree, id : NodeId, x : Double, y : Double, moved? : Bool) -> Bool {
-  let moved = match moved { Some(__mbt_v) => __mbt_v, None => false }
+  let moved = moved.unwrap_or(false)
 
   guard self.through is Some(th) && th.cover == id else { return false }
   self.through = Option::None
@@ -196,7 +196,7 @@ fn Tree::handed_takes(self : Tree, th : Through, why : Handed, x : Double, y : D
 /// to where it is, as one change of `now` (the move that handed it on its own). `found`: what it goes to found taking it
 /// where it is already (a hold handed in, Tree::hold_found: on it or in its room round it), not asked again here.
 fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double, now : Double, found? : Bool) -> Unit {
-  let found = match found { Some(__mbt_v) => __mbt_v, None => false }
+  let found = found.unwrap_or(false)
 
   self.laid_now(via=13) |> ignore
   guard self.held is Option::None && (found || self.handed_takes(th, why, x, y)) else { return }

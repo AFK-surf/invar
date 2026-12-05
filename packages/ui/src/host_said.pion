@@ -22,7 +22,7 @@ struct HostSaid[T] {
 
 ///|
 fn host_said[T : Eq](first : T, ask : () -> T, told? : () -> Unit) -> HostSaid[T] {
-  let told = match told { Some(__mbt_v) => __mbt_v, None => fn() { () } }
+  let told = match told { Some(v) => v, None => fn() { () } }
 
   HostSaid::{ said: signals::signal(first, same=fn(a, b) { a == b }), ask: ask, told: told }
 }
@@ -197,7 +197,7 @@ fn frame_settings_arrive(w : Double, h : Double, scale : Double) -> Unit {
 /// The window's frame built and laid out (frame_body) in the window and on the pixels it is drawn on as it began, read
 /// so: built again as the window's size or its pixels change.
 fn frame_body_drawn(c : Ctx, t : Double, tell? : Bool) -> Double {
-  let tell = match tell { Some(__mbt_v) => __mbt_v, None => true }
+  let tell = tell.unwrap_or(true)
 
   let (w, h) = window_size.v.get()
   let (scale, _) = pixel_grid.v.get()

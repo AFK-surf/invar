@@ -102,12 +102,12 @@ fn Stream::consume_string(self : Stream, t : String) -> Bool {
 
 ///|
 fn Stream::slice_back(self : Stream, start : Int) -> String {
-  mbt_compat::str_to_owned(mbt_compat::str_exact_view(self.text, start=start, end=self.pos))
+  mbt_compat::str_exact_view(self.text, start=start, end=self.pos)
 }
 
 ///|
 fn Stream::slice_tail(self : Stream) -> String {
-  mbt_compat::str_to_owned(mbt_compat::str_exact_view(self.text, start=self.pos))
+  mbt_compat::str_exact_view(self.text, start=self.pos)
 }
 
 ///|
@@ -267,7 +267,7 @@ fn parse_f64(s : String) -> Option[Double] {
   if s == "" || s == "+" || s == "-" || s == "." || s == "+." || s == "-." {
     return Option::None
   }
-  match mbt_compat::str_try_parse_double(s) { Ok(__mbt_ok_3) => Some(__mbt_ok_3), Err(_) => Option::None }
+  match mbt_compat::str_try_parse_double(s) { Ok(v) => Some(v), Err(_) => Option::None }
 }
 
 ///|
@@ -621,7 +621,7 @@ fn Stream::parse_func_iri(self : Stream) -> Option[String] {
     return Option::None
   }
   let link = match quote {
-    Some(q) => mbt_compat::str_to_owned(mbt_compat::str_trim_end(self.consume_bytes(fn(c) { c != q }), chars=" \t\n\r"))
+    Some(q) => mbt_compat::str_trim_end(self.consume_bytes(fn(c) { c != q }), chars=" \t\n\r")
     Option::None => self.consume_bytes(fn(c) { c != 0x20 && c != 0x29 })
   }
   if link == "" || link.contains("'") || link.contains("\"") {

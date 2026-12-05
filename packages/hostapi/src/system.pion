@@ -165,7 +165,7 @@ pub fn Hinge::to_string(self : Hinge) -> String {
 /// fold, shown, the installer, the network, the menu bar (what is not well formed left out).
 pub fn system_said(json : String) -> Array[SystemSaid] {
   let out : Array[SystemSaid] = []
-  let v = match mbt_compat::mbt_json_parse(json) { Ok(__mbt_ok_7) => __mbt_ok_7, Err(_) => return out }
+  let v = match mbt_compat::mbt_json_parse(json) { Ok(v) => v, Err(_) => return out }
   guard v is .Object(m) else { return out }
   let number = fn(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], k : String) {
     match o.get(k) {

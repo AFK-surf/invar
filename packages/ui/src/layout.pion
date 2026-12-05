@@ -89,9 +89,9 @@ fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
 /// drawn, their bones): wrapped where `wrap`, cut after their `max_lines`th line where they come to more (lines_cut),
 /// else broken by balanced where `balance` says, else as layout_text breaks them.
 fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, trim? : Bool, spacing~ : Double, style~ : Int, max_lines? : Int, keep_tabular? : Bool) -> TextLayout {
-  let trim = match trim { Some(__mbt_v) => __mbt_v, None => false }
-  let max_lines = match max_lines { Some(__mbt_v) => __mbt_v, None => 0 }
-  let keep_tabular = match keep_tabular { Some(__mbt_v) => __mbt_v, None => false }
+  let trim = trim.unwrap_or(false)
+  let max_lines = max_lines.unwrap_or(0)
+  let keep_tabular = keep_tabular.unwrap_or(false)
 
   let laid = fn(w : Double) { layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular) }
   let tl = laid(w)
@@ -124,7 +124,7 @@ fn Node::words_style(self : Node) -> Int {
 ///|
 /// Its words said as `s` (one of its `shorter` ways), on one line.
 fn Node::worded(self : Node, s : String, keep_tabular? : Bool) -> TextLayout {
-  let keep_tabular = match keep_tabular { Some(__mbt_v) => __mbt_v, None => false }
+  let keep_tabular = keep_tabular.unwrap_or(false)
 
   layout_text(s, self.font_size, self.weight, 1.0e9, false, line=self.line_h, trim=self.line_trim, spacing=self.spacing, style=self.words_style(), keep_tabular=keep_tabular)
 }
@@ -182,7 +182,7 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
       return if keep_tabular { lay("…", true) } else { dots }
     }
     let cut = if end < shaped.starts.length() { shaped.starts[end] } else { shaped.len }
-    lay(mbt_compat::str_to_owned(mbt_compat::str_exact_view(s, end=cut)) + "…", keep_tabular)
+    lay(mbt_compat::str_exact_view(s, end=cut) + "…", keep_tabular)
   }
   let mut out = cut_at(end)
   // (what it ends in set wider before the dots than before what followed it (a full-width mark a half em closer
@@ -232,7 +232,7 @@ fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (Stri
   let keep_tabular = has_digit(text)
   let cut_at = fn(end : Int) {
     let cut = if end < count { s.starts[end] } else { s.len }
-    lay(mbt_compat::str_to_owned(mbt_compat::str_exact_view(text, end=cut)) + "…", w, true, keep_tabular)
+    lay(mbt_compat::str_exact_view(text, end=cut) + "…", w, true, keep_tabular)
   }
   let mut out = cut_at(end)
   // (its last line wider with the dots than it was measured (a full-width mark set closer before what followed it
@@ -363,7 +363,7 @@ pub fn Ctx::fitting_width(self : Ctx, content : Double, lengths : Array[Double])
 /// length to pixels, StaticLayout each line; whole_pixel_lines, as the host says of its fonts).
 fn whole_px_layout() -> Bool {
   if lines_on_pixels_said.v < 0 {
-    { let __mbt_r = lines_on_pixels_said; __mbt_r.v = (if hostapi::lines_on_pixels() { 1 } else { 0 }) }
+    lines_on_pixels_said.v = (if hostapi::lines_on_pixels() { 1 } else { 0 })
   }
   lines_on_pixels_said.v == 1
 }

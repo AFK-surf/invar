@@ -6,7 +6,7 @@ import "mbt_compat"
 ///|
 /// Sample `probe(self, elapsed_ms)` from `t = 0.0` (current drawn state) to `ms` every `step` ms using `run_for`.
 pub fn Tester::sample_frames[T](self : Tester, ms : Double, step? : Double, probe : (Tester, Double) -> T) -> Array[(Double, T)] {
-  let step = match step { Some(__mbt_v) => __mbt_v, None => 16.0 }
+  let step = step.unwrap_or(16.0)
 
   let dt_step = if step > 0.0 { step } else { 16.0 }
   let out : Array[(Double, T)] = [(0.0, probe(self, 0.0))]
@@ -26,8 +26,8 @@ pub fn Tester::sample_frames[T](self : Tester, ms : Double, step? : Double, prob
 /// - at least `min_mid_frames` samples lie strictly inside the intermediate band `(0.05, 0.95)`
 /// - start is near `from` and end reaches near `to`.
 pub fn check_smooth_fade(samples : Array[(Double, Double)], from~ : Double, to~ : Double, max_step? : Double, min_mid_frames? : Int) -> Result[Unit, String] {
-  let max_step = match max_step { Some(__mbt_v) => __mbt_v, None => 0.45 }
-  let min_mid_frames = match min_mid_frames { Some(__mbt_v) => __mbt_v, None => 2 }
+  let max_step = max_step.unwrap_or(0.45)
+  let min_mid_frames = min_mid_frames.unwrap_or(2)
 
   if samples.length() < 2 {
     return Err("smooth_fade: need at least 2 samples, got \{samples.length()}")
@@ -66,8 +66,8 @@ pub fn check_smooth_fade(samples : Array[(Double, Double)], from~ : Double, to~ 
 /// Check that a sampled coordinate/value begins moving within `delay_ms + start_window_ms` by at least `min_delta`
 /// relative to its baseline at/before `delay_ms`. Catches dead-stall delays like `up_late` or excess carry delays.
 pub fn check_no_stall(samples : Array[(Double, Double)], delay_ms~ : Double, start_window_ms? : Double, min_delta? : Double) -> Result[Unit, String] {
-  let start_window_ms = match start_window_ms { Some(__mbt_v) => __mbt_v, None => 40.0 }
-  let min_delta = match min_delta { Some(__mbt_v) => __mbt_v, None => 1.5 }
+  let start_window_ms = start_window_ms.unwrap_or(40.0)
+  let min_delta = min_delta.unwrap_or(1.5)
 
   if samples.length() < 2 {
     return Err("no_stall: need at least 2 samples, got \{samples.length()}")
@@ -109,8 +109,8 @@ pub fn check_no_stall(samples : Array[(Double, Double)], delay_ms~ : Double, sta
 /// Check that a sampled rectangle `(x, y, w, h)` starts continuously from `start_rect` on frame 0 (no top-cut or
 /// height collapse > `max_frame0_jump`) and moves without mid-flight jumps > `max_step_jump`.
 pub fn check_rect_continuity(samples : Array[(Double, (Double, Double, Double, Double))], start_rect~ : (Double, Double, Double, Double), max_frame0_jump? : Double, max_step_jump? : Double) -> Result[Unit, String] {
-  let max_frame0_jump = match max_frame0_jump { Some(__mbt_v) => __mbt_v, None => 2.5 }
-  let max_step_jump = match max_step_jump { Some(__mbt_v) => __mbt_v, None => 60.0 }
+  let max_frame0_jump = max_frame0_jump.unwrap_or(2.5)
+  let max_step_jump = max_step_jump.unwrap_or(60.0)
 
   if samples.is_empty() {
     return Err("rect_continuity: empty samples")

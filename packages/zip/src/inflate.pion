@@ -289,8 +289,8 @@ fn codes(b : Bits, out : Out, lencode : Huff, distcode : Huff) -> Bool {
 /// The bytes `data` deflated (raw: no zlib or gzip head) from `start`, made whole; `size`: how many they are said to
 /// be, a hint. None where it is damaged or ends early.
 pub fn inflate(data : Bytes, start? : Int, size? : Int) -> Option[Bytes] {
-  let start = match start { Some(__mbt_v) => __mbt_v, None => 0 }
-  let size = match size { Some(__mbt_v) => __mbt_v, None => 0 }
+  let start = start.unwrap_or(0)
+  let size = size.unwrap_or(0)
 
   mbt_compat::opt_map(inflate_at(data, start, size), fn(r) { r.0 })
 }
@@ -298,7 +298,7 @@ pub fn inflate(data : Bytes, start? : Int, size? : Int) -> Option[Bytes] {
 ///|
 /// As inflate, for bytes from elsewhere: None too where they would come to more than `most` bytes.
 pub fn inflate_most(data : Bytes, most : Int, start? : Int) -> Option[Bytes] {
-  let start = match start { Some(__mbt_v) => __mbt_v, None => 0 }
+  let start = start.unwrap_or(0)
 
   mbt_compat::opt_map(inflate_at(data, start, 0, most=most), fn(r) { r.0 })
 }
@@ -306,7 +306,7 @@ pub fn inflate_most(data : Bytes, most : Int, start? : Int) -> Option[Bytes] {
 ///|
 /// As inflate, and where the deflated bytes ended (the first byte after them).
 fn inflate_at(data : Bytes, start : Int, size : Int, most? : Int) -> Option[(Bytes, Int)] {
-  let most = match most { Some(__mbt_v) => __mbt_v, None => 0 }
+  let most = most.unwrap_or(0)
 
   let b : Bits = Bits::{ data: data, at: start, buf: 0, n: 0, over: 0 }
   let out : Out = Out::{ buf: FixedArray::make(if size > 0 { size } else { 1024 }, 0.to_byte()), len: 0, most: most }
@@ -419,7 +419,7 @@ fn le32(data : Bytes, at : Int) -> Int {
 pub fn crc32(data : Bytes) -> UInt {
   let mut c = 0xFFFFFFFFU
   for i in 0..<data.length() {
-    c = crc_table[((c ^ mbt_compat::byte_to_uint(data[i])) & 0xFFU).reinterpret_as_int()] ^ (c >> 8)
+    c = crc_table[((c ^ data[i].to_int().reinterpret_as_uint()) & 0xFFU).reinterpret_as_int()] ^ (c >> 8)
   }
   c ^ 0xFFFFFFFFU
 }

@@ -192,7 +192,7 @@ fn drawer_step_higher(snaps : Array[Double], cur_val : Double) -> Option[Int] {
 /// (Top/Bottom) or `d.w` (Left/Right). `slop`: when `> 0.0`, uses `View::gesture(slop, ...)` so taps on inner buttons
 /// are not swallowed.
 pub fn Drawer::handle(self : Drawer, v : view::View, extent? : Double, extent_by? : () -> Double, slop? : Double) -> Unit {
-  let slop = match slop { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let slop = slop.unwrap_or(0.0)
 
   let start_wx = mbt_compat::ref_new(0.0)
   let start_wy = mbt_compat::ref_new(0.0)
@@ -357,20 +357,20 @@ pub fn Drawer::handle(self : Drawer, v : view::View, extent? : Double, extent_by
 
 // `description?` for accessible dialog subtitle and `held_back_goes_on?` for modal back-gesture passthrough.
 pub fn drawer(parent : view::View, label : () -> String, open : () -> Bool, on_close : () -> Unit, look : (view::View, Drawer) -> Unit, edge? : DrawerEdge, description? : () -> String, modal? : Bool, snap_points? : Array[Double], active_snap? : () -> Int, on_snap? : (Int) -> Unit, close_on_escape? : Bool, close_on_outside? : Bool, dismiss_threshold? : Double, velocity_threshold? : Double, overpull_max? : Double, on_release? : (Double, Double, Bool) -> Unit, can_drag? : () -> Bool, return_focus? : view::View, held_back_goes_on? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let edge = match edge { Some(__mbt_v) => __mbt_v, None => DrawerEdge::Bottom }
-  let description = match description { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let modal = match modal { Some(__mbt_v) => __mbt_v, None => true }
-  let snap_points = match snap_points { Some(__mbt_v) => __mbt_v, None => [1.0] }
-  let active_snap = match active_snap { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
-  let on_snap = match on_snap { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let close_on_escape = match close_on_escape { Some(__mbt_v) => __mbt_v, None => true }
-  let close_on_outside = match close_on_outside { Some(__mbt_v) => __mbt_v, None => true }
-  let dismiss_threshold = match dismiss_threshold { Some(__mbt_v) => __mbt_v, None => 0.35 }
-  let velocity_threshold = match velocity_threshold { Some(__mbt_v) => __mbt_v, None => 500.0 }
-  let overpull_max = match overpull_max { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let on_release = match on_release { Some(__mbt_v) => __mbt_v, None => fn(_, _, _) { } }
-  let can_drag = match can_drag { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let held_back_goes_on = match held_back_goes_on { Some(__mbt_v) => __mbt_v, None => false }
+  let edge = match edge { Some(v) => v, None => DrawerEdge::Bottom }
+  let description = match description { Some(v) => v, None => fn() { "" } }
+  let modal = modal.unwrap_or(true)
+  let snap_points = match snap_points { Some(v) => v, None => [1.0] }
+  let active_snap = match active_snap { Some(v) => v, None => fn() { 0 } }
+  let on_snap = match on_snap { Some(v) => v, None => fn(_) { } }
+  let close_on_escape = close_on_escape.unwrap_or(true)
+  let close_on_outside = close_on_outside.unwrap_or(true)
+  let dismiss_threshold = dismiss_threshold.unwrap_or(0.35)
+  let velocity_threshold = velocity_threshold.unwrap_or(500.0)
+  let overpull_max = overpull_max.unwrap_or(0.0)
+  let on_release = match on_release { Some(v) => v, None => fn(_, _, _) { } }
+  let can_drag = match can_drag { Some(v) => v, None => fn() { true } }
+  let held_back_goes_on = held_back_goes_on.unwrap_or(false)
 
   let snaps = if snap_points.is_empty() { [1.0] } else { snap_points.copy() }
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {

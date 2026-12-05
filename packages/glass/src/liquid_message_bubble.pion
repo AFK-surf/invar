@@ -37,8 +37,8 @@ pub fn BubbleGroup::__mbt_debug_repr(self : BubbleGroup) -> mbt_compat::MbtDebug
 /// Matching native `ChatKit.framework`, all four corners remain symmetric `18pt` Apple G² smooth curves;
 /// consecutive message grouping is expressed via `tail` (only `Solo` / `Last` carry a tail) and tight vertical spacing.
 pub fn liquid_message_bubble_corners(outgoing~ : Bool, tail? : Bool, group? : BubbleGroup) -> (Double, Double, Double, Double) {
-  let tail = match tail { Some(__mbt_v) => __mbt_v, None => true }
-  let group = match group { Some(__mbt_v) => __mbt_v, None => BubbleGroup::Solo }
+  let tail = tail.unwrap_or(true)
+  let group = match group { Some(v) => v, None => BubbleGroup::Solo }
 
   let _ = (outgoing, tail, group)
   (bubble_radius, bubble_radius, bubble_radius, bubble_radius)
@@ -51,13 +51,13 @@ pub fn liquid_message_bubble_corners(outgoing~ : Bool, tail? : Bool, group? : Bu
 ///   `#0091FF` dark; if caller passes a custom translucent `accent` (alpha < 0xFF), its alpha is preserved directly.
 /// - `outgoing=false`: adaptive neutral liquid glass (`.regular` by default, or `.clear` when `clear_style=true`).
 pub fn liquid_message_bubble_glass(outgoing~ : Bool, accent? : Int64, tail? : Bool, clear_style? : Bool, spot? : Option[(Double, Double)], solid? : Int64, sharing? : Bool, adaptive? : Option[Bool]) -> paint::Glass {
-  let accent = match accent { Some(__mbt_v) => __mbt_v, None => clear }
-  let tail = match tail { Some(__mbt_v) => __mbt_v, None => true }
-  let clear_style = match clear_style { Some(__mbt_v) => __mbt_v, None => false }
-  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
-  let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => false }
-  let adaptive = match adaptive { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let accent = match accent { Some(v) => v, None => clear }
+  let tail = tail.unwrap_or(true)
+  let clear_style = clear_style.unwrap_or(false)
+  let spot = match spot { Some(v) => v, None => Option::None }
+  let solid = match solid { Some(v) => v, None => clear }
+  let sharing = sharing.unwrap_or(false)
+  let adaptive = match adaptive { Some(v) => v, None => Option::None }
 
   let d = is_dark()
   if outgoing {
@@ -100,8 +100,8 @@ pub fn liquid_message_bubble_glass(outgoing~ : Bool, accent? : Int64, tail? : Bo
 /// glass material (Glass::ground), no liquid glass, frost or refraction, so its words read the same over anything.
 /// The colour is neutral_bubble_ground's, in the hue of the theme the window's tree is drawn in now (read as it changes).
 pub fn neutral_bubble_glass(outgoing~ : Bool, tail? : Bool, solid? : Int64) -> paint::Glass {
-  let tail = match tail { Some(__mbt_v) => __mbt_v, None => true }
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
+  let tail = tail.unwrap_or(true)
+  let solid = match solid { Some(v) => v, None => clear }
 
   let sol = if solid != clear { solid } else { neutral_bubble_ground_now() }
   paint::Glass::ground(solid=sol, tail=if tail { if outgoing { 1 } else { -1 } } else { 0 })
@@ -152,11 +152,11 @@ pub fn neutral_bubble_ground(dark~ : Bool, bg~ : Int64, surface~ : Int64) -> Int
 /// and `MBUI_GLASS=solid` degradation. Never nest inside another `Glass::liquid` surface.
 
 pub fn liquid_message_bubble_node(parent : view::View, body : (view::View) -> Unit, outgoing~ : Bool, tail? : Bool, group? : BubbleGroup, accent? : Int64, interactive? : Bool, label? : String, on_press? : () -> Unit, loc~ : String = "") -> view::View {
-  let tail = match tail { Some(__mbt_v) => __mbt_v, None => true }
-  let group = match group { Some(__mbt_v) => __mbt_v, None => BubbleGroup::Solo }
-  let accent = match accent { Some(__mbt_v) => __mbt_v, None => clear }
-  let interactive = match interactive { Some(__mbt_v) => __mbt_v, None => true }
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
+  let tail = tail.unwrap_or(true)
+  let group = match group { Some(v) => v, None => BubbleGroup::Solo }
+  let accent = match accent { Some(v) => v, None => clear }
+  let interactive = interactive.unwrap_or(true)
+  let label = match label { Some(v) => v, None => "" }
 
   let cs = liquid_message_bubble_corners(outgoing=outgoing, tail=tail, group=group)
   parent.box(made_for=loc, fn(b) {
@@ -222,7 +222,7 @@ pub fn liquid_message_bubble_node(parent : view::View, body : (view::View) -> Un
 /// When `max_w` is provided, binds `max_width` and its ground together in a single reactive binding.
 /// Returns `v` for chaining.
 pub fn neutral_bubble_decorate(v : view::View, outgoing~ : Bool, tail : () -> Bool, strength? : () -> Double, max_w? : () -> Option[Double]) -> view::View {
-  let strength = match strength { Some(__mbt_v) => __mbt_v, None => fn() { 1.0 } }
+  let strength = match strength { Some(v) => v, None => fn() { 1.0 } }
 
   let glass_now = fn() {
     let gl = neutral_bubble_glass(outgoing=outgoing, tail=tail())

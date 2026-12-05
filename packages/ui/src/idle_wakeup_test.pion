@@ -58,7 +58,7 @@ test "quiet_cycles silences both wait and resident cycles under a visible peekin
   let tree = mbt_compat::opt_unwrap(view_tree())
   assert_idle_wakeup(!tree.cycle_read(), "quiet_cycles must silence cycle_read on peeking subtree")
   assert_idle_wakeup(!tree.resident_read(), "quiet_cycles must silence resident_read on peeking subtree")
-  assert_idle_wakeup(t.wanted_after() == mbt_compat::double_inf(), "quiet_cycles must ask host for no frames")
+  assert_idle_wakeup(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "quiet_cycles must ask host for no frames")
   // Unmount the extra static quiet_cycles node; main panel is still quiet.
   show_quiet_panel.set(false)
   t.draw()
@@ -75,7 +75,7 @@ test "quiet_cycles silences both wait and resident cycles under a visible peekin
   t.draw()
   assert_idle_wakeup(!tree.cycle_read(), "re-enabling quiet_cycles must silence cycle_read")
   assert_idle_wakeup(!tree.resident_read(), "re-enabling quiet_cycles must silence resident_read")
-  assert_idle_wakeup(t.wanted_after() == mbt_compat::double_inf(), "re-enabling quiet_cycles must ask for no frames")
+  assert_idle_wakeup(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "re-enabling quiet_cycles must ask for no frames")
   t.dispose()
 }
 

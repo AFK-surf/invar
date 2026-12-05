@@ -80,7 +80,7 @@ pub fn pipe(fs : Array[(Double) -> Double]) -> (Double) -> Double {
 /// input's range unless `clamp` is false; each piece eased by `ease` (or by its own of `eases`); `mixer` instead of
 /// mixing numbers (from, to → progress → value).
 pub fn interpolate(input : Array[Double], output : Array[Double], clamp? : Bool, ease? : (Double) -> Double, eases? : Array[(Double) -> Double], mixer? : (Double, Double) -> (Double) -> Double) -> (Double) -> Double {
-  let clamp = match clamp { Some(__mbt_v) => __mbt_v, None => true }
+  let clamp = clamp.unwrap_or(true)
 
   let n = input.length()
   if n == output.length() {

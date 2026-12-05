@@ -9,8 +9,8 @@ test "section stacking paint clips: section_slot intersects ancestor clips durin
   let scroll_r = view::Scroll::list()
   let place_l : view::ListPlace[String] = view::ListPlace::new()
   let place_r : view::ListPlace[String] = view::ListPlace::new()
-  place_l.set_sections(fn(k : String) -> Bool { mbt_compat::str_has_prefix(k, "h/") }, top_edge=fn() -> Double { 48.0 }, bottom_edge=fn() -> Double { 24.0 }, rows=fn() -> (Int, Int) { (2, 1) })
-  place_r.set_sections(fn(k : String) -> Bool { mbt_compat::str_has_prefix(k, "h/") }, top_edge=fn() -> Double { 48.0 }, bottom_edge=fn() -> Double { 24.0 }, rows=fn() -> (Int, Int) { (2, 1) })
+  place_l.set_sections(fn(k : String) -> Bool { k.starts_with("h/") }, top_edge=fn() -> Double { 48.0 }, bottom_edge=fn() -> Double { 24.0 }, rows=fn() -> (Int, Int) { (2, 1) })
+  place_r.set_sections(fn(k : String) -> Bool { k.starts_with("h/") }, top_edge=fn() -> Double { 48.0 }, bottom_edge=fn() -> Double { 24.0 }, rows=fn() -> (Int, Int) { (2, 1) })
   let head_ground : Int64 = 0xDDEEF5FFL
   let build_lane = fn(lane : view::View, s : view::Scroll, p : view::ListPlace[String], idx : Double) -> Unit {
     let _ = lane
@@ -24,9 +24,9 @@ test "section stacking paint clips: section_slot intersects ancestor clips durin
       fn() { keys },
       fn(b : view::View, k : String) {
         let _ = b.box(fn(l : view::View) {
-          let row_h = if mbt_compat::str_has_prefix(k, "h/") { 36.0 } else { 40.0 }
+          let row_h = if k.starts_with("h/") { 36.0 } else { 40.0 }
           let _ = l.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(row_h))).words(view::Live::Is(k))
-          if mbt_compat::str_has_prefix(k, "h/") {
+          if k.starts_with("h/") {
             let _ = l.sticky_section().ground(view::Live::Is(head_ground))
           }
         })

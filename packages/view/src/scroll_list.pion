@@ -138,7 +138,7 @@ fn Scroll::drawn_by(self : Scroll, tree : Tree, at : Int) -> (Double) -> Double 
 /// falls: the last moment it is drawn elsewhere found back from ease_end, then to the µs). On no pixels (a tree none
 /// said), ease_end.
 fn Scroll::ease_drawn_end(self : Scroll, x0 : Double, total : Double, v0 : Double, tau? : Double, most? : Double) -> Double {
-  let tau = match tau { Some(__mbt_v) => __mbt_v, None => wheel_ease_ms }
+  let tau = match tau { Some(v) => v, None => wheel_ease_ms }
 
   let bound = ease_end(total, v0, tau=tau)
   guard self.host is Some(v) && v.alive() && bound > 0.0 else { return bound }
@@ -231,7 +231,7 @@ fn ListWay::length(self : ListWay, v0 : Double) -> Double {
 fn ListWay::reaches(self : ListWay, v0 : Double, need : Double, len : Double) -> Double {
   if self.feel == ListFeel::Android {
     if self.gone(v0, len) < need {
-      return mbt_compat::double_inf()
+      return Double::from_bits(0x7ff0000000000000L)
     }
     let mut lo = 0.0
     let mut hi = len
@@ -255,11 +255,11 @@ fn ListWay::reaches(self : ListWay, v0 : Double, need : Double, len : Double) ->
     let k = if self.feel == ListFeel::Ios { ios_decel } else { coast_decel }
     let arg = 1.0 + need * dmath::ln(k) / v0.abs()
     if arg <= 0.0 {
-      return mbt_compat::double_inf()
+      return Double::from_bits(0x7ff0000000000000L)
     }
     let t = dmath::ln(arg) / dmath::ln(k)
     if t > len {
-      mbt_compat::double_inf()
+      Double::from_bits(0x7ff0000000000000L)
     } else {
       t
     }
@@ -483,7 +483,7 @@ fn list_planned(t : Double, x0 : Double, speed : Double, way : ListWay, same : D
   let len = way.length(speed)
   let sign = if speed < 0.0 { -1.0 } else { 1.0 }
   let hit_t = way.reaches(speed, (bound - x0).abs() + way.eats, len)
-  let f : Fling = if hit_t < mbt_compat::double_inf() {
+  let f : Fling = if hit_t < Double::from_bits(0x7ff0000000000000L) {
     let end_t = t + hit_t
     let edge = if speed > 0.0 { -1 } else { 1 }
     let hit = match way.feel {
@@ -533,7 +533,7 @@ fn Scroll::fling_grew(self : Scroll, f : Fling, w : ListWay, t : Double, d : Dou
   } else if w.at({ let __mbt_su_b_37 : Fling = f; Fling::{ x0: f.x0 + d, v0: __mbt_su_b_37.v0, t0: __mbt_su_b_37.t0, end_t: __mbt_su_b_37.end_t, end_x: __mbt_su_b_37.end_x, till: __mbt_su_b_37.till, way: __mbt_su_b_37.way } }, t) < self.most() {
     self.most()
   } else {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   }
   let density = w.px / dmax(w.h, 1.0)
   match list_planned(f.t0, f.x0 + d, f.v0, w, w.same, density, bound) {
@@ -701,7 +701,7 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
 /// at this very moment), meets it where it is now, worked out again from where it set out (rows below measured anew,
 /// come or gone; what grew above, Scroll::grew_above), at rest then.
 fn Scroll::foot_moved(self : Scroll, v : View, t : Double, most : Double, laid? : Bool) -> Unit {
-  let laid = match laid { Some(__mbt_v) => __mbt_v, None => false }
+  let laid = laid.unwrap_or(false)
 
   let (f, w) = match (match self.fling.untracked() { Option::Some(f) => match f.way { Some(w) => if (f.v0 > 0.0) { if (t <= f.end_t) { if ((laid || f.till != most)) { Option::Some((f, w)) } else { Option::None } } else { Option::None } } else { Option::None }, _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_39) => __mbt_gv_39, Option::None => {
     return

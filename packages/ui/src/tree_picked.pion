@@ -78,7 +78,7 @@ pub fn WordsPicked::__mbt_debug_repr(self : WordsPicked) -> mbt_compat::MbtDebug
 /// to a select all over a finger's pick in them (the system's text menu's): it takes all the words said of what is
 /// picked, not all the page's . `v`.
 pub fn picked_of(v : view::View, of : String, whole? : Bool) -> view::View {
-  let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
+  let whole = whole.unwrap_or(false)
 
   v.lends(picked_wholes, whole).lends(picked_ofs, of)
 }
@@ -292,7 +292,7 @@ fn picked_now_worked() -> Option[WordsPicked] {
     first_in: first_in,
     ends_at_start: spot_cmp(from, to) > 0,
     first_at: spans[0].1.a,
-    first_before: mbt_compat::str_to_owned(mbt_compat::str_clamped_view(spans[0].1.text, end=spans[0].1.a)),
+    first_before: mbt_compat::str_clamped_view(spans[0].1.text, end=spans[0].1.a),
     last_at: spans[spans.length() - 1].1.b,
     finger: picked.finger,
     made: picked.made,

@@ -103,8 +103,8 @@ struct ShotTree {
 /// the shot's pixels a point), painted apart (Ctx::tree_shot_paint), let go as it is told. Taken again under the same
 /// `key` while it is, it begins again (the one before let go untold).
 pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done : (Option[Bytes]) -> Unit, scale? : Double, dpi? : Double) -> Unit {
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let dpi = match dpi { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let scale = scale.unwrap_or(0.0)
+  let dpi = dpi.unwrap_or(0.0)
 
   let c = g()
   let id = shot_id(key)
@@ -232,8 +232,8 @@ fn Ctx::shots_let_go(self : Ctx) -> Unit {
 /// screen of one pixel a point as from one of three); the window's where not said. Taken again while it is being
 /// taken, it begins again (only the later told).
 pub fn Ctx::take_shot(self : Ctx, key : String, done : (Option[Bytes]) -> Unit, scale? : Double, dpi? : Double) -> Unit {
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let dpi = match dpi { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let scale = scale.unwrap_or(0.0)
+  let dpi = dpi.unwrap_or(0.0)
 
   match self.shots.get(shot_id(key)) {
     Option::Some(__mbt_sp_137) if (match __mbt_sp_137.tree { Some(st) => true, _ => false }) => match __mbt_sp_137.tree { Some(st) => st.tree.dispose(), _ => panic("unreachable") }
@@ -337,12 +337,12 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   self.inst = inst
   self.ninst = ninst
   ride_spans.clear()
-  mbt_compat::arr_append(ride_spans, spans)
+  ride_spans.extend(spans)
   self.segs_cut(0)
   self.segs_append_fixed(segs, segs_n)
-  mbt_compat::arr_append(seg_runs, runs)
+  seg_runs.extend(runs)
   dr.tops.clear()
-  mbt_compat::arr_append(dr.tops, tops)
+  dr.tops.extend(tops)
 }
 
 ///|

@@ -53,7 +53,7 @@ fn mark_of(id : Int) -> signals::Signal[Double] {
   match marks_at.get(id) {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(mbt_compat::double_neg_inf(), same=fn(a, b) { a == b })
+      let s = signals::signal(Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), same=fn(a, b) { a == b })
       marks_at.set(id, s)
       s
     }
@@ -74,10 +74,10 @@ fn mark_of(id : Int) -> signals::Signal[Double] {
 /// go, and the next that does begins it again, nothing of the one before it kept.
 
 pub fn Ctx::held(self : Ctx, key : String, on : Bool, ms : Double, keep? : Bool, later? : Bool, since? : Double, owned? : Bool, loc~ : String = "") -> Bool {
-  let keep = match keep { Some(__mbt_v) => __mbt_v, None => false }
-  let later = match later { Some(__mbt_v) => __mbt_v, None => false }
-  let since = match since { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let owned = match owned { Some(__mbt_v) => __mbt_v, None => false }
+  let keep = keep.unwrap_or(false)
+  let later = later.unwrap_or(false)
+  let since = since.unwrap_or(-1.0)
+  let owned = owned.unwrap_or(false)
 
   let id = self.id("\u{2}after/" + key)
   let w = match helds.get(id) {
@@ -276,7 +276,7 @@ struct Due {
 /// runs in the scope it was said in (Ctx::on_press's in_said_scope). The View's own: View::at_moment.
 
 pub fn Ctx::at_moment(self : Ctx, key : String, when : Double, f : () -> Unit, later? : Bool, loc~ : String = "") -> Unit {
-  let later = match later { Some(__mbt_v) => __mbt_v, None => false }
+  let later = later.unwrap_or(false)
 
   dues.set(self.id("\u{2}due/" + key), Due::{ at: when, f: self.in_said_scope(f), later: later, loc: loc })
   self.wake_at_time(when, later=later, loc=loc)

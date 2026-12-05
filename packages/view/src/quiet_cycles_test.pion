@@ -1,7 +1,6 @@
 // Package-internal regression tests for `View::quiet_cycles` and `View::cycle_resident(wake_from?)`
 // side-table accounting, slot recycling, multi-tree `phys_id` isolation, and `Tree::dispose` cleanup.
 
-import "mbt_compat"
 import "signals"
 
 fn assert_qc(cond : Bool, msg : String) -> Unit {

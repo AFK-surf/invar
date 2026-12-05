@@ -50,12 +50,12 @@ pub struct PressFeel {
 /// what it has due let go then.
 
 pub fn press_feel(v : view::View, live? : () -> Bool, sink_px? : Double, sink_most? : Double, hover_ms? : Double, hovers? : Bool, scale_node? : Bool, size? : (Double, Double), loc~ : String = "") -> PressFeel {
-  let live = match live { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let sink_px = match sink_px { Some(__mbt_v) => __mbt_v, None => 1.5 }
-  let sink_most = match sink_most { Some(__mbt_v) => __mbt_v, None => 0.038 }
-  let hover_ms = match hover_ms { Some(__mbt_v) => __mbt_v, None => 140.0 }
-  let hovers = match hovers { Some(__mbt_v) => __mbt_v, None => true }
-  let scale_node = match scale_node { Some(__mbt_v) => __mbt_v, None => true }
+  let live = match live { Some(v) => v, None => fn() { true } }
+  let sink_px = sink_px.unwrap_or(1.5)
+  let sink_most = sink_most.unwrap_or(0.038)
+  let hover_ms = hover_ms.unwrap_or(140.0)
+  let hovers = hovers.unwrap_or(true)
+  let scale_node = scale_node.unwrap_or(true)
 
   // (a pointer over it (never a finger, which points at nothing: View::pointed) or the keyboard's focus shown on it)
   let on = fn() { live() && (v.focus_shown() || v.pointed()) }
@@ -160,7 +160,7 @@ pub fn PressFeel::scale_on(self : PressFeel, n : view::View) -> Double {
   self.press.ended.get() |> ignore
   self.press.way.said()
   let t = n.drawn_while(fn(at) { self.press.way.goes_at(at) })
-  let p = if t == mbt_compat::double_inf() {
+  let p = if t == Double::from_bits(0x7ff0000000000000L) {
     self.press.way.target()
   } else {
     self.press.way.value_at(t)
@@ -194,8 +194,8 @@ pub struct HoldWay {
 /// reduced, at once); once full, none at once. Its node's: what is due let go with it.
 
 pub fn hold_way(v : view::View, hold_ms : Double, on_complete : () -> Unit, live? : () -> Bool, recoil_ms? : Double, loc~ : String = "") -> HoldWay {
-  let live = match live { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let recoil_ms = match recoil_ms { Some(__mbt_v) => __mbt_v, None => 160.0 }
+  let live = match live { Some(v) => v, None => fn() { true } }
+  let recoil_ms = recoil_ms.unwrap_or(160.0)
 
   ignore(loc)
   let hw : HoldWay = HoldWay::{
@@ -284,7 +284,7 @@ pub fn HoldWay::progress_on(self : HoldWay, n : view::View) -> Double {
   self.said.get() |> ignore
   if self.on {
     let t = n.drawn_while(fn(at) { at < self.full_at })
-    if t == mbt_compat::double_inf() {
+    if t == Double::from_bits(0x7ff0000000000000L) {
       1.0
     } else {
       self.progress_at(t)

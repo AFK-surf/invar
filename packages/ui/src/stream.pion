@@ -114,9 +114,9 @@ fn streams_reset() -> Unit {
 /// comes once it is painted): what the app places by the frame shown (a part of a screen over the whole) placed in
 /// that same frame, so a frame is never drawn where the one before it was.
 pub fn Stream::new(shown~ : (Double) -> Unit, broken~ : () -> Unit, layer? : Bool, quiet? : Option[(Double) -> Bool], latched? : Option[(Double) -> Unit]) -> Stream {
-  let layer = match layer { Some(__mbt_v) => __mbt_v, None => false }
-  let quiet = match quiet { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let latched = match latched { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let layer = layer.unwrap_or(false)
+  let quiet = match quiet { Some(v) => v, None => Option::None }
+  let latched = match latched { Some(v) => v, None => Option::None }
 
   let s = Stream::{
     id: 0,
@@ -228,7 +228,7 @@ fn Stream::feed_host(self : Stream, f : Feed) -> Unit {
 /// go all the same, never shown; where the host does not take it at all (@hostapi.stream_frame_shown) it is let go
 /// here, undecoded.
 pub fn Stream::frame(self : Stream, data : Bytes, key : Bool, ts : Double, show? : Bool) -> Unit {
-  let show = match show { Some(__mbt_v) => __mbt_v, None => true }
+  let show = show.unwrap_or(true)
 
   if self.closed {
     return
@@ -272,7 +272,7 @@ pub fn Stream::frame(self : Stream, data : Bytes, key : Bool, ts : Double, show?
 /// (@hostapi.stream_flush: Windows' alone has), the frames in it come out as ever; nor is a decoder driven from here
 /// (stream_feed.pion) emptied.
 pub fn Stream::flush(self : Stream, drain? : Bool) -> Unit {
-  let drain = match drain { Some(__mbt_v) => __mbt_v, None => false }
+  let drain = drain.unwrap_or(false)
 
   if self.closed {
     return
@@ -533,7 +533,7 @@ fn Stream::take_direct(self : Stream, w : Array[String]) -> Unit {
 /// shows (shown on its layer and said shown at once), one let go (said), its decoder broken. False for one that
 /// changes what the app draws (the first frame, another size): taken as the frame is built, as before.
 fn Stream::take_quietly(self : Stream, e : String) -> Bool {
-  let w = mbt_compat::arr_to_array(mbt_compat::arr_map(e.split(" "), fn(x) { mbt_compat::str_to_owned(x) }))
+  let w = mbt_compat::arr_map(e.split(" "), fn(x) { x })
   match w {
     __mbt_ap_146 if (__mbt_ap_146).length() >= 4 && (match (__mbt_ap_146[0], __mbt_ap_146[1], __mbt_ap_146[2], __mbt_ap_146[3]) { ("f", t, pw, ph) => true, _ => false }) => match (__mbt_ap_146[0], __mbt_ap_146[1], __mbt_ap_146[2], __mbt_ap_146[3]) { ("f", t, pw, ph) => {
       let wait_us = stream_wait_us(w, 4)
@@ -610,7 +610,7 @@ fn Stream::hand_over(self : Stream, ts : Double) -> Unit {
 /// for the next frame's start (streams_frame_start): that frame is owed now (Ctx::owe_next). `wake` false (a frame not to
 /// be shown): no frame asked for it, as a host asks none for such a frame.
 fn Stream::let_go(self : Stream, ts : Double, wake? : Bool) -> Unit {
-  let wake = match wake { Some(__mbt_v) => __mbt_v, None => true }
+  let wake = wake.unwrap_or(true)
 
   self.own.push("d \{mbt_compat::double_to_string(ts)}")
   if wake {
@@ -632,7 +632,7 @@ fn Stream::owe(self : Stream) -> Unit {
 ///|
 /// The frames up to `ts` are no longer the host's (`wake` false: nothing shown changes for it, no frame asked).
 fn Stream::settled_to(self : Stream, ts : Double, wake? : Bool) -> Unit {
-  let wake = match wake { Some(__mbt_v) => __mbt_v, None => true }
+  let wake = wake.unwrap_or(true)
 
   let left = []
   for o in self.out {
@@ -643,13 +643,13 @@ fn Stream::settled_to(self : Stream, ts : Double, wake? : Bool) -> Unit {
     }
   }
   self.out.clear()
-  mbt_compat::arr_append(self.out, left)
+  self.out.extend(left)
 }
 
 ///|
 /// A number of an event's.
 fn stream_num(s : String) -> Option[Double] {
-  match (match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_28) => Some(__mbt_ok_28), Err(_) => None }) {
+  match (match mbt_compat::mbt_json_parse(s) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Number(d, _)) => Some(d)
     _ => Option::None
   }
@@ -749,7 +749,7 @@ fn streams_frame_start() -> Unit {
     let latch : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(None)
     let broke : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
     let take = fn(e : String) {
-      let w = mbt_compat::arr_to_array(mbt_compat::arr_map(e.split(" "), fn(x) { mbt_compat::str_to_owned(x) }))
+      let w = mbt_compat::arr_map(e.split(" "), fn(x) { x })
       match w {
         __mbt_ap_150 if (__mbt_ap_150).length() >= 4 && (match (__mbt_ap_150[0], __mbt_ap_150[1], __mbt_ap_150[2], __mbt_ap_150[3]) { ("f", t, pw, ph) => true, _ => false }) => match (__mbt_ap_150[0], __mbt_ap_150[1], __mbt_ap_150[2], __mbt_ap_150[3]) { ("f", t, pw, ph) => {
           let wait_us = stream_wait_us(w, 4)
@@ -797,10 +797,10 @@ fn streams_frame_start() -> Unit {
       }
     }
     for e in events {
-      match (mbt_compat::str_has_prefix(e, "c "), s.feed) {
+      match (e.starts_with("c "), s.feed) {
         (true, Some(f)) => {
           // the host's decoder or surface said something: what the feed makes of it taken now, in its place
-          f.event(({ let __mbt_sl_154 = mbt_compat::arr_to_array(mbt_compat::arr_map(e.split(" "), fn(x) { mbt_compat::str_to_owned(x) })); mbt_compat::array_slice_clamp(__mbt_sl_154, 1, __mbt_sl_154.length()) }))
+          f.event(({ let __mbt_sl_154 = mbt_compat::arr_map(e.split(" "), fn(x) { x }); mbt_compat::array_slice_clamp(__mbt_sl_154, 1, __mbt_sl_154.length()) }))
           let said = f.said.copy()
           f.said.clear()
           for x in said {
@@ -855,12 +855,12 @@ fn streams_after_paint() -> Unit {
 /// shown there, under the canvas, once an H.264 frame of it shows (JPEG's are drawn here; stretched to its rect: `fit` FitFill; whole, not faded:
 /// what is painted over it draws over it, a glass over it frosts the canvas alone); else drawn by the app.
 pub fn Ctx::stream(self : Ctx, s : Stream, w? : Size, h? : Size, fit? : Fit, radius? : Double, at? : Option[(Double, Double, Double, Double)], layer? : Bool) -> Int {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let fit = match fit { Some(__mbt_v) => __mbt_v, None => Fit::FitFill }
-  let radius = match radius { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let at = match at { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let layer = match layer { Some(__mbt_v) => __mbt_v, None => true }
+  let w = match w { Some(v) => v, None => Size::Fill(1.0) }
+  let h = match h { Some(v) => v, None => Size::Fill(1.0) }
+  let fit = match fit { Some(v) => v, None => Fit::FitFill }
+  let radius = radius.unwrap_or(0.0)
+  let at = match at { Some(v) => v, None => Option::None }
+  let layer = layer.unwrap_or(true)
 
   match s.view {
     Some(v) if layer && s.h264 && fit is Fit::FitFill && radius == 0.0 && !s.closed && s.at is Some(_) =>

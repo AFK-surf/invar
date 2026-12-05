@@ -163,14 +163,14 @@ pub struct WindowSpec {
 
 ///|
 pub fn WindowSpec::new(what? : String, role? : String, title? : String, w? : Double, h? : Double, min_w? : Double, min_h? : Double, inset? : Option[Bool]) -> WindowSpec {
-  let what = match what { Some(__mbt_v) => __mbt_v, None => "" }
-  let role = match role { Some(__mbt_v) => __mbt_v, None => "" }
-  let title = match title { Some(__mbt_v) => __mbt_v, None => "" }
-  let w = match w { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let min_w = match min_w { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let min_h = match min_h { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let inset = match inset { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let what = match what { Some(v) => v, None => "" }
+  let role = match role { Some(v) => v, None => "" }
+  let title = match title { Some(v) => v, None => "" }
+  let w = w.unwrap_or(0.0)
+  let h = h.unwrap_or(0.0)
+  let min_w = min_w.unwrap_or(0.0)
+  let min_h = min_h.unwrap_or(0.0)
+  let inset = match inset { Some(v) => v, None => Option::None }
 
   WindowSpec::{ role: role, title: title, w: w, h: h, min_w: min_w, min_h: min_h, inset: inset, what: what }
 }
@@ -323,8 +323,8 @@ fn window_put_in(wid : Int) -> Bool {
     // (the runtime's own first, then what the packages over it said)
     let theirs = windows_kept.copy()
     windows_kept.clear()
-    mbt_compat::arr_append(windows_kept, own)
-    mbt_compat::arr_append(windows_kept, theirs)
+    windows_kept.extend(own)
+    windows_kept.extend(theirs)
   }
   glyph_moves_seen.v = glyph_moves.v
   window_slots.set(from, mbt_compat::arr_map(windows_kept, fn(k) { (k.take)() }))

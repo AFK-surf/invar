@@ -29,7 +29,7 @@ let shader_target_ids : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordere
 let shader_target_windows : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 
 fn is_shader_target_src(src : String) -> Bool {
-  mbt_compat::str_has_prefix(src, shader_target_src_prefix)
+  src.starts_with(shader_target_src_prefix)
 }
 
 fn shader_target_base_key(src : String) -> String {

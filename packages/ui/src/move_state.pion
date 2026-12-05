@@ -177,7 +177,7 @@ fn MoveRun::at(self : MoveRun, now : Double, frame : Int) -> Double {
 /// is. Its clock waits as long as its first frame is late to the screen (nav_late_most at most).
 
 pub fn Ctx::move_state(self : Ctx, moves : Array[(String, Array[String])], duration? : Double, ease? : Ease, loc~ : String = "") -> Unit {
-  let ease = match ease { Some(__mbt_v) => __mbt_v, None => Ease::Move }
+  let ease = match ease { Some(v) => v, None => Ease::Move }
 
   if self.still() {
     return
@@ -195,7 +195,7 @@ pub fn Ctx::move_state(self : Ctx, moves : Array[(String, Array[String])], durat
       }
     }
     for p in props {
-      if mbt_compat::str_has_prefix(p, "--") {
+      if p.starts_with("--") {
         if !vars.contains(p) {
           vars.push(p)
         }

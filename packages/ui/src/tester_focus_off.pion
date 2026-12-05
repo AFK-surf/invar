@@ -98,7 +98,7 @@ fn focus_off_begun() -> Unit {
 /// made, and where the node was made where it is the window's tree's (Tree::source_of). `judged`: how the moment it is
 /// judged at was come to (where it stops, or where it is with nothing on its way), said after where it is.
 pub fn Tester::focus_off_said(self : Tester, judged? : String) -> Option[String] {
-  let judged = match judged { Some(__mbt_v) => __mbt_v, None => "" }
+  let judged = match judged { Some(v) => v, None => "" }
 
   self.reads_own()
   let c = g()

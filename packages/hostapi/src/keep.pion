@@ -71,7 +71,7 @@ pub struct Keep {
 /// A file named `name` (`mime`, "" when unknown) to keep on the device, its bytes to come: None when this host keeps
 /// none.
 pub fn keep_begin(name : String, mime : String, way? : KeepWay) -> Option[Keep] {
-  let way = match way { Some(__mbt_v) => __mbt_v, None => KeepWay::Downloads }
+  let way = match way { Some(v) => v, None => KeepWay::Downloads }
 
   let id = kp_begin(name, mime, match way {
     KeepWay::Downloads => 1
@@ -117,7 +117,7 @@ pub fn Keep::end(self : Keep) -> Unit {
 ///|
 /// `data`, all here, kept as a file named `name`: None when this host keeps none.
 pub fn keep(name : String, mime : String, data : Bytes, way? : KeepWay) -> Option[Keep] {
-  let way = match way { Some(__mbt_v) => __mbt_v, None => KeepWay::Downloads }
+  let way = match way { Some(v) => v, None => KeepWay::Downloads }
 
   match keep_begin(name, mime, way=way) {
     Some(k) => {

@@ -749,8 +749,8 @@ fn resolve_clusters_positions(text : ParsedText, chunk : TextChunk, offset : Int
           clusters[i].has_relative_shift = true
         }
       }
-      let mut left : Float = Float::from_double(mbt_compat::double_inf())
-      let mut right : Float = Float::from_double(mbt_compat::double_neg_inf())
+      let mut left : Float = Float::from_double(Double::from_bits(0x7ff0000000000000L))
+      let mut right : Float = Float::from_double(Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()))
       let mut advance : Float = 0.0
       for i, c in clusters {
         let start = advance + shifts[i].0
@@ -1241,7 +1241,7 @@ fn svg_glyph(face : font::Face, glyph : Int) -> Option[Node] {
   } else {
     data
   }
-  let text = match mbt_compat::utf8_decode_strict(data) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => return Option::None }
+  let text = match mbt_compat::utf8_decode_strict(data) { Ok(v) => v, Err(_) => return Option::None }
   guard tree_from_str(text, Options::default()) is Some(tree) else { return Option::None }
   if start == end {
     Some(.NGroup(tree.root))

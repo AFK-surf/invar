@@ -115,7 +115,7 @@ pub fn Tester::end_run(self : Tester, restore : hostapi::Host) -> Unit {
 /// the packages over it: on_reset) emptied; then checked (leaked_state), so that what is added later and not
 /// forgotten here fails the next Tester at once rather than a test somewhere else.
 fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
-  let keep_glyph_atlas = match keep_glyph_atlas { Some(__mbt_v) => __mbt_v, None => false }
+  let keep_glyph_atlas = keep_glyph_atlas.unwrap_or(false)
   // (the fake host's pointer and controllers of the run before: fake_host.pion)
   fake_pointer_reset()
   // (the run before's windows beside its first let go of, its first window's state in place: window_slots.pion)
@@ -394,28 +394,28 @@ fn leaked_state() -> Array[String] {
 /// `loc`: where it is made, said where a check of its frames fails (frame_watch.pion, words_over.pion).
 
 pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, tree? : (view::View) -> Unit, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, loc~ : String = "") -> Tester {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => 844.0 }
-  let dark = match dark { Some(__mbt_v) => __mbt_v, None => false }
-  let window_inset = match window_inset { Some(__mbt_v) => __mbt_v, None => false }
-  let env = match env { Some(__mbt_v) => __mbt_v, None => [] }
-  let app_version = match app_version { Some(__mbt_v) => __mbt_v, None => 0 }
-  let images = match images { Some(__mbt_v) => __mbt_v, None => [] }
-  let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 2.0 }
-  let time = match time { Some(__mbt_v) => __mbt_v, None => 1000.0 }
-  let stable = match stable { Some(__mbt_v) => __mbt_v, None => false }
-  let finish = match finish { Some(__mbt_v) => __mbt_v, None => true }
-  let h264 = match h264 { Some(__mbt_v) => __mbt_v, None => false }
-  let copy_shown = match copy_shown { Some(__mbt_v) => __mbt_v, None => false }
-  let corners_held = match corners_held { Some(__mbt_v) => __mbt_v, None => true }
-  let presses_held = match presses_held { Some(__mbt_v) => __mbt_v, None => true }
-  let window_corner = match window_corner { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let words_over_held = match words_over_held { Some(__mbt_v) => __mbt_v, None => true }
-  let nav_able = match nav_able { Some(__mbt_v) => __mbt_v, None => false }
-  let keeps_sources = match keeps_sources { Some(__mbt_v) => __mbt_v, None => true }
-  let windows_beside = match windows_beside { Some(__mbt_v) => __mbt_v, None => false }
-  let transitions_only = match transitions_only { Some(__mbt_v) => __mbt_v, None => false }
+  let w = w.unwrap_or(390.0)
+  let h = h.unwrap_or(844.0)
+  let dark = dark.unwrap_or(false)
+  let window_inset = window_inset.unwrap_or(false)
+  let env = match env { Some(v) => v, None => [] }
+  let app_version = app_version.unwrap_or(0)
+  let images = match images { Some(v) => v, None => [] }
+  let platform = platform.unwrap_or(0)
+  let scale = scale.unwrap_or(2.0)
+  let time = time.unwrap_or(1000.0)
+  let stable = stable.unwrap_or(false)
+  let finish = finish.unwrap_or(true)
+  let h264 = h264.unwrap_or(false)
+  let copy_shown = copy_shown.unwrap_or(false)
+  let corners_held = corners_held.unwrap_or(true)
+  let presses_held = presses_held.unwrap_or(true)
+  let window_corner = window_corner.unwrap_or(0.0)
+  let words_over_held = words_over_held.unwrap_or(true)
+  let nav_able = nav_able.unwrap_or(false)
+  let keeps_sources = keeps_sources.unwrap_or(true)
+  let windows_beside = windows_beside.unwrap_or(false)
+  let transitions_only = transitions_only.unwrap_or(false)
 
   let (around, made) : (Option[(Ctx) -> Unit], (view::View) -> Unit) = match tree {
     Some(make) => {
@@ -439,34 +439,34 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
 /// nodes drawn in `theme` (set_tree_theme) from the first of them made: the rest as Tester::new's.
 
 pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark? : Bool, window_inset? : Bool, env? : Array[(String, String)], app_version? : Int, images? : Array[(String, Int, Int)], platform? : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale? : Double, time? : Double, stable? : Bool, finish? : Bool, run? : String, h264? : Bool, copy_shown? : Bool, live? : Live, corners_held? : Bool, presses_held? : Bool, window_corner? : Double, window_corners? : FixedArray[Double], words_over_held? : Bool, nav_able? : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources? : Bool, windows_beside? : Bool, theme? : () -> Theme, transitions_only? : Bool, fanout_limit? : Int, unseen_press_held? : Bool, untracked_read_held? : Bool, unnamed_press_held? : Bool, scroll_each_limit? : Int, effect_in_view_held? : Bool, keep_glyph_atlas? : Bool, loc~ : String = "") -> Tester {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => 390.0 }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => 844.0 }
-  let dark = match dark { Some(__mbt_v) => __mbt_v, None => false }
-  let window_inset = match window_inset { Some(__mbt_v) => __mbt_v, None => false }
-  let env = match env { Some(__mbt_v) => __mbt_v, None => [] }
-  let app_version = match app_version { Some(__mbt_v) => __mbt_v, None => 0 }
-  let images = match images { Some(__mbt_v) => __mbt_v, None => [] }
-  let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 2.0 }
-  let time = match time { Some(__mbt_v) => __mbt_v, None => 1000.0 }
-  let stable = match stable { Some(__mbt_v) => __mbt_v, None => false }
-  let finish = match finish { Some(__mbt_v) => __mbt_v, None => true }
-  let h264 = match h264 { Some(__mbt_v) => __mbt_v, None => false }
-  let copy_shown = match copy_shown { Some(__mbt_v) => __mbt_v, None => false }
-  let corners_held = match corners_held { Some(__mbt_v) => __mbt_v, None => true }
-  let presses_held = match presses_held { Some(__mbt_v) => __mbt_v, None => true }
-  let window_corner = match window_corner { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let words_over_held = match words_over_held { Some(__mbt_v) => __mbt_v, None => true }
-  let nav_able = match nav_able { Some(__mbt_v) => __mbt_v, None => false }
-  let keeps_sources = match keeps_sources { Some(__mbt_v) => __mbt_v, None => true }
-  let windows_beside = match windows_beside { Some(__mbt_v) => __mbt_v, None => false }
-  let transitions_only = match transitions_only { Some(__mbt_v) => __mbt_v, None => true }
-  let fanout_limit = match fanout_limit { Some(__mbt_v) => __mbt_v, None => 64 }
-  let unseen_press_held = match unseen_press_held { Some(__mbt_v) => __mbt_v, None => true }
-  let untracked_read_held = match untracked_read_held { Some(__mbt_v) => __mbt_v, None => true }
-  let unnamed_press_held = match unnamed_press_held { Some(__mbt_v) => __mbt_v, None => true }
-  let scroll_each_limit = match scroll_each_limit { Some(__mbt_v) => __mbt_v, None => 50 }
-  let effect_in_view_held = match effect_in_view_held { Some(__mbt_v) => __mbt_v, None => true }
+  let w = w.unwrap_or(390.0)
+  let h = h.unwrap_or(844.0)
+  let dark = dark.unwrap_or(false)
+  let window_inset = window_inset.unwrap_or(false)
+  let env = match env { Some(v) => v, None => [] }
+  let app_version = app_version.unwrap_or(0)
+  let images = match images { Some(v) => v, None => [] }
+  let platform = platform.unwrap_or(0)
+  let scale = scale.unwrap_or(2.0)
+  let time = time.unwrap_or(1000.0)
+  let stable = stable.unwrap_or(false)
+  let finish = finish.unwrap_or(true)
+  let h264 = h264.unwrap_or(false)
+  let copy_shown = copy_shown.unwrap_or(false)
+  let corners_held = corners_held.unwrap_or(true)
+  let presses_held = presses_held.unwrap_or(true)
+  let window_corner = window_corner.unwrap_or(0.0)
+  let words_over_held = words_over_held.unwrap_or(true)
+  let nav_able = nav_able.unwrap_or(false)
+  let keeps_sources = keeps_sources.unwrap_or(true)
+  let windows_beside = windows_beside.unwrap_or(false)
+  let transitions_only = transitions_only.unwrap_or(true)
+  let fanout_limit = fanout_limit.unwrap_or(64)
+  let unseen_press_held = unseen_press_held.unwrap_or(true)
+  let untracked_read_held = untracked_read_held.unwrap_or(true)
+  let unnamed_press_held = unnamed_press_held.unwrap_or(true)
+  let scroll_each_limit = scroll_each_limit.unwrap_or(50)
+  let effect_in_view_held = effect_in_view_held.unwrap_or(true)
 
   let made = if transitions_only {
     fn(root : view::View) {
@@ -743,7 +743,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   // (each pass of a frame's build that kept rows built again keeping none and compared: tester_rows.pion)
   pass_look.v = Some(rows_pass_looked)
   // (each frame's corners worked out with what is kept worked out anew as well and the two compared: tester_corners.pion)
-  { let __mbt_r = corners_look; __mbt_r.v = (if test_corners_looked() { Some(corners_looked) } else { None }) }
+  corners_look.v = (if test_corners_looked() { Some(corners_looked) } else { None })
   wait_look.v = Some(wait_looked)
   // (each frame painted alone or of its looks alone built whole after it and the two compared: tester_looks.pion)
   frame_look.v = Some(looks_looked)
@@ -825,7 +825,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   tester_rested.clear()
   tester_ways_rested.v = -1.0
   frames_at_one.v = (-1.0, 0)
-  let t = Tester::{ fake: f, w: w, h: h, frames: 0, seed: seed, origin: time, period: frame_period_default, times: [], between: between, on_way: false, shown: false, motion: test_motion_judged(loc.to_string()), host_frames: false, inputs_next: mbt_compat::double_inf(), each: Option::None, before: before }
+  let t = Tester::{ fake: f, w: w, h: h, frames: 0, seed: seed, origin: time, period: frame_period_default, times: [], between: between, on_way: false, shown: false, motion: test_motion_judged(loc.to_string()), host_frames: false, inputs_next: Double::from_bits(0x7ff0000000000000L), each: Option::None, before: before }
   if fanout_limit > 0 {
     t.set_fanout_limit(fanout_limit)
     fanout_hold.v = true
@@ -899,7 +899,7 @@ pub fn Tester::failed_images_drawn(self : Tester) -> Array[Int] {
 /// What the app asked the host for is done, now (the host's event): `kind` 1 an image decoded (`ok` false: it could
 /// not be), 2 a native view ready (or failed). Seen from the next frame on. Nothing if it is not pending.
 pub fn Tester::finish(self : Tester, kind : Int, id : Int, ok? : Bool) -> Unit {
-  let ok = match ok { Some(__mbt_v) => __mbt_v, None => true }
+  let ok = ok.unwrap_or(true)
 
   let effective_ok = ok && !(kind == 1 && self.fake.fail_images.contains(id))
   let state = if effective_ok { 1 } else { -1 }
@@ -1057,7 +1057,7 @@ pub fn motion_counted(files : Array[String]) -> Unit {
 /// drawn as the host draws it (parts kept, the scene's layers copied), nothing else taken as changed. A test that
 /// changed what is no signal (a made-up core's state, a page opened by hand) says so first (Tester::stepped).
 pub fn Tester::frame(self : Tester, ms? : Double) -> Unit {
-  let ms = match ms { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let ms = ms.unwrap_or(0.0)
 
   paint_watch_of().touch()
   self.clock_frame(ms=ms)
@@ -1075,7 +1075,7 @@ pub fn Tester::stepped(self : Tester) -> Unit {
 ///|
 /// The display's next frame (Tester::frame), nothing said changed: what the time alone does.
 fn Tester::clock_frame(self : Tester, ms? : Double) -> Unit {
-  let ms = match ms { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let ms = ms.unwrap_or(0.0)
 
   let next = self.tick_after(self.fake.time)
   let want = self.fake.time + ms
@@ -1192,7 +1192,7 @@ fn Tester::tick_after(self : Tester, t : Double) -> Double {
   match mbt_compat::arr_search_by(self.times, fn(f) { f > t }) {
     Some(i) => self.times[i]
     None => {
-      if t == mbt_compat::double_inf() {
+      if t == Double::from_bits(0x7ff0000000000000L) {
         return t
       }
       // (counted on the frames' times as they are summed, not by dividing a moment back into periods: on a clock of days,
@@ -1233,7 +1233,7 @@ fn Tester::tick_at(self : Tester, t : Double) -> Double {
   match mbt_compat::arr_search_by(self.times, fn(f) { f >= t }) {
     Some(i) => self.times[i]
     None => {
-      if t == mbt_compat::double_inf() {
+      if t == Double::from_bits(0x7ff0000000000000L) {
         return t
       }
       // (counted on the frames' times, as tick_after)
@@ -1366,14 +1366,14 @@ pub fn Tester::frame_at(self : Tester, at : Double) -> Unit {
 fn Tester::frame_at_said(self : Tester, at : Double) -> Option[String] {
   let w = self.wanted_next()
   let (was, n) = frames_at_one.v
-  let n = if at == was && w > at && w < mbt_compat::double_inf() { n + 1 } else { 1 }
+  let n = if at == was && w > at && w < Double::from_bits(0x7ff0000000000000L) { n + 1 } else { 1 }
   frames_at_one.v = (at, n)
   if n < frames_at_one_most {
     return Option::None
   }
   Some("Tester::frame_at: \{n} frames one after another at \{mbt_compat::double_to_string(at)}, the clock moved on by none: the app asks for its next " +
     "at \{mbt_compat::double_to_string(w)} (\{self.wanted_why()})" +
-    (if w > at && w < mbt_compat::double_inf() { ", the display's frame for it \{mbt_compat::double_to_string(self.display_frame(w))}" } else { "" }),)
+    (if w > at && w < Double::from_bits(0x7ff0000000000000L) { ", the display's frame for it \{mbt_compat::double_to_string(self.display_frame(w))}" } else { "" }),)
 }
 
 ///|
@@ -1603,7 +1603,7 @@ pub fn Tester::tap(self : Tester, x : Double, y : Double) -> Unit {
 /// A finger or mouse drag from one point to another in `steps` moves, one
 /// frame apart, then released.
 pub fn Tester::drag(self : Tester, x0 : Double, y0 : Double, x1 : Double, y1 : Double, steps? : Int) -> Unit {
-  let steps = match steps { Some(__mbt_v) => __mbt_v, None => 10 }
+  let steps = steps.unwrap_or(10)
 
   finger(0, x0, y0)
   for i in 1..=steps {
@@ -1660,7 +1660,7 @@ pub fn Tester::compose(self : Tester, s : String) -> Unit {
 
 ///|
 pub fn Tester::key(self : Tester, code : Int, mods? : Int) -> Unit {
-  let mods = match mods { Some(__mbt_v) => __mbt_v, None => 0 }
+  let mods = mods.unwrap_or(0)
 
   posted_tell()
   let was = g().focus
@@ -1805,7 +1805,7 @@ pub fn Tester::text_menu_own(self : Tester) -> Array[String] {
   if self.fake.text_menu_own == "" {
     []
   } else {
-    mbt_compat::arr_to_array(mbt_compat::arr_map(self.fake.text_menu_own.split("\n"), fn(s) { mbt_compat::str_to_owned(s) }))
+    mbt_compat::arr_map(self.fake.text_menu_own.split("\n"), fn(s) { s })
   }
 }
 
@@ -2661,7 +2661,7 @@ pub fn Tester::back_raw(self : Tester, kind : Int, x : Double, at : Double) -> U
 /// edge to `x`, in `steps` moves a frame apart; then gone back (`commit`)
 /// or called off. Not settled: the page is where it was let go.
 pub fn Tester::back_gesture(self : Tester, x : Double, commit : Bool, steps? : Int) -> Unit {
-  let steps = match steps { Some(__mbt_v) => __mbt_v, None => 10 }
+  let steps = steps.unwrap_or(10)
 
   on_back(0, 0.0, 0.0, 0)
   for i in 1..=steps {
@@ -2774,7 +2774,7 @@ pub fn Tester::window_shows(self : Tester) -> Int {
 /// A finger down at (x, y) and moved to (x1, y1) in `steps` moves, a frame
 /// apart, not let go (a page followed: see where it is).
 pub fn Tester::hold_drag(self : Tester, x0 : Double, y0 : Double, x1 : Double, y1 : Double, steps? : Int) -> Unit {
-  let steps = match steps { Some(__mbt_v) => __mbt_v, None => 10 }
+  let steps = steps.unwrap_or(10)
 
   finger(0, x0, y0)
   for i in 1..=steps {
@@ -3495,7 +3495,7 @@ pub fn Tester::drawn_image_rounds(self : Tester) -> Array[((Double, Double, Doub
 /// The host says the app is shown or not, in front or not (as a window's or an activity's changes are told); `awake`:
 /// it goes on while not shown (a desktop's app put away: @ui.app_awake).
 pub fn Tester::app_state(self : Tester, visible : Bool, focused : Bool, awake? : Bool) -> Unit {
-  let awake = match awake { Some(__mbt_v) => __mbt_v, None => false }
+  let awake = awake.unwrap_or(false)
 
   on_app_state((if visible { 1 } else { 0 }) | (if focused { 2 } else { 0 }) | (if awake { 4 } else { 0 }))
   self.draw()
@@ -3543,8 +3543,8 @@ pub fn Tester::cjk_face_marks(self : Tester) -> Unit {
 /// closer (Core Text's since iOS 26 and macOS 27: ui sets only the marks); `none` for nobody's (MBUI_AUTOSPACE=off,
 /// and a Tester's own until it says: its fake's widths as they are).
 pub fn Tester::words_spaced_here(self : Tester, by_host? : Bool, none? : Bool) -> Unit {
-  let by_host = match by_host { Some(__mbt_v) => __mbt_v, None => false }
-  let none = match none { Some(__mbt_v) => __mbt_v, None => false }
+  let by_host = by_host.unwrap_or(false)
+  let none = none.unwrap_or(false)
 
   self.fake.words_spaced = if none {
     hostapi::words_spaced_none
@@ -3754,7 +3754,7 @@ fn Tester::node_named(self : Tester, what : String) -> Int {
     }
   }
   if found < 0 {
-    let exact = if mbt_compat::str_has_prefix(what, "=") && mbt_compat::utf16_len(what) > 1 {
+    let exact = if what.starts_with("=") && mbt_compat::utf16_len(what) > 1 {
       Some(mbt_compat::str_unsafe_substring(what, start=1, end=mbt_compat::utf16_len(what)))
     } else {
       None
@@ -3854,7 +3854,7 @@ pub fn Tester::leave(self : Tester) -> Unit {
 /// A wheel at (x, y) as the host sends it: `phase` 0 a trackpad's (or a host that does not say), 4 a mouse wheel's
 /// notch (eased in over the next frames). One frame drawn, not settled.
 pub fn Tester::wheel_phase(self : Tester, x : Double, y : Double, dy : Double, phase : Int, dx? : Double) -> Unit {
-  let dx = match dx { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let dx = dx.unwrap_or(0.0)
 
   finger_wheel(x, y, dx, dy, phase)
   self.drawn_now()
@@ -4055,7 +4055,7 @@ pub fn Tester::press_lands_at(self : Tester, x : Double, y : Double) -> String {
 ///|
 /// Tab (Shift+Tab when `back`): the focus to the next stop (focus.pion).
 pub fn Tester::tab(self : Tester, back? : Bool) -> Unit {
-  let back = match back { Some(__mbt_v) => __mbt_v, None => false }
+  let back = back.unwrap_or(false)
 
   self.key(key_tab, mods=if back { mod_shift_key } else { 0 })
 }
@@ -4180,8 +4180,8 @@ fn Tester::found(self : Tester, f : Find) -> Array[SemNode] {
 /// `has` in their names, in the state each of `checked`, `selected`, `expanded`, `disabled` says where it is given, in
 /// what `within` holds where it is (Find).
 pub fn Tester::all(self : Tester, role : view::Role, label? : String, has? : String, checked? : view::Check, selected? : Bool, expanded? : Bool, disabled? : Bool, within? : SemNode) -> Array[SemNode] {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let has = match has { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
+  let has = match has { Some(v) => v, None => "" }
 
   self.reads_own()
   self.found(Find::{ role: role, label: label, has: has, checked: checked, selected: selected, expanded: expanded, disabled: disabled, within: within })
@@ -4191,8 +4191,8 @@ pub fn Tester::all(self : Tester, role : view::Role, label? : String, has? : Str
 /// Non-halting version of `Tester::get`: returns `Ok(node)` when there is exactly one matching node,
 /// or `Err(message)` when there is none or more than one.
 pub fn Tester::try_get(self : Tester, role : view::Role, label? : String, has? : String, checked? : view::Check, selected? : Bool, expanded? : Bool, disabled? : Bool, within? : SemNode) -> Result[SemNode, String] {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let has = match has { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
+  let has = match has { Some(v) => v, None => "" }
 
   self.reads_own()
   let f : Find = Find::{ role: role, label: label, has: has, checked: checked, selected: selected, expanded: expanded, disabled: disabled, within: within }
@@ -4210,8 +4210,8 @@ pub fn Tester::try_get(self : Tester, role : view::Role, label? : String, has? :
 /// The node of `role` named `label` (Testing Library's getByRole with its name, Compose's onNode; the rest of what
 /// Tester::all takes too): the one not hidden; the test fails when there is none, or more than one.
 pub fn Tester::get(self : Tester, role : view::Role, label? : String, has? : String, checked? : view::Check, selected? : Bool, expanded? : Bool, disabled? : Bool, within? : SemNode) -> SemNode {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let has = match has { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
+  let has = match has { Some(v) => v, None => "" }
 
   match self.try_get(role, label=label, has=has, checked?=checked, selected?=selected, expanded?=expanded, disabled?=disabled, within?=within) {
     Ok(s) => s
@@ -4222,8 +4222,8 @@ pub fn Tester::get(self : Tester, role : view::Role, label? : String, has? : Str
 ///|
 /// The node of `role` named `label` (and the rest of what Tester::all takes), if there is one not hidden (the first).
 pub fn Tester::query(self : Tester, role : view::Role, label? : String, has? : String, checked? : view::Check, selected? : Bool, expanded? : Bool, disabled? : Bool, within? : SemNode) -> Option[SemNode] {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let has = match has { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
+  let has = match has { Some(v) => v, None => "" }
 
   self.reads_own()
   let found = self.found(Find::{ role: role, label: label, has: has, checked: checked, selected: selected, expanded: expanded, disabled: disabled, within: within })
@@ -4237,8 +4237,8 @@ pub fn Tester::query(self : Tester, role : view::Role, label? : String, has? : S
 ///|
 /// Non-halting version of `Tester::click`: taps the matching node or returns `Err(message)`.
 pub fn Tester::try_click(self : Tester, role : view::Role, label? : String, has? : String, checked? : view::Check, selected? : Bool, expanded? : Bool, disabled? : Bool, within? : SemNode) -> Result[Unit, String] {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let has = match has { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
+  let has = match has { Some(v) => v, None => "" }
 
   match self.try_get(role, label=label, has=has, checked?=checked, selected?=selected, expanded?=expanded, disabled?=disabled, within?=within) {
     Ok(s) => {
@@ -4253,8 +4253,8 @@ pub fn Tester::try_click(self : Tester, role : view::Role, label? : String, has?
 ///|
 /// A tap on the middle of the node of `role` named `label` (Tester::get, what it takes), settled.
 pub fn Tester::click(self : Tester, role : view::Role, label? : String, has? : String, checked? : view::Check, selected? : Bool, expanded? : Bool, disabled? : Bool, within? : SemNode) -> Unit {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let has = match has { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
+  let has = match has { Some(v) => v, None => "" }
 
   match self.try_click(role, label=label, has=has, checked?=checked, selected?=selected, expanded?=expanded, disabled?=disabled, within?=within) {
     Ok(_) => ()
@@ -4265,8 +4265,8 @@ pub fn Tester::click(self : Tester, role : view::Role, label? : String, has? : S
 ///|
 /// Non-halting version of `Tester::act`: asks `action` of the matching node or returns `Err(message)`.
 pub fn Tester::try_act(self : Tester, role : view::Role, action : view::Action, label? : String, has? : String, within? : SemNode) -> Result[Unit, String] {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let has = match has { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
+  let has = match has { Some(v) => v, None => "" }
 
   match self.try_get(role, label=label, has=has, within?=within) {
     Ok(s) => {
@@ -4284,8 +4284,8 @@ pub fn Tester::try_act(self : Tester, role : view::Role, action : view::Action, 
 ///|
 /// `action` asked of the node of `role` named `label` (Tester::get, what it takes) as a screen reader asks it, settled.
 pub fn Tester::act(self : Tester, role : view::Role, action : view::Action, label? : String, has? : String, within? : SemNode) -> Unit {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let has = match has { Some(__mbt_v) => __mbt_v, None => "" }
+  let label = match label { Some(v) => v, None => "" }
+  let has = match has { Some(v) => v, None => "" }
 
   match self.try_act(role, action, label=label, has=has, within?=within) {
     Ok(_) => ()

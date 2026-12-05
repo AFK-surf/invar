@@ -266,7 +266,7 @@ fn tell_step(line : String, moment : StepMoment) -> Unit {
 ///|
 /// What the host posted of the runner (done_watch.h: {"done": X, "said": WORDS}) kept in `done`, by X.
 fn runner_said(done : mbt_compat::OrderedMap[String, String], j : String) -> Unit {
-  match (match mbt_compat::mbt_json_parse(j) { Ok(__mbt_ok_4) => Some(__mbt_ok_4), Err(_) => None }) {
+  match (match mbt_compat::mbt_json_parse(j) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Object(o)) =>
     match (o.get("done"), o.get("said")) {
       (Some(String(x)), Some(String(said))) => {
@@ -287,13 +287,13 @@ fn runner_said(done : mbt_compat::OrderedMap[String, String], j : String) -> Uni
 
 ///|
 fn drive_start(script : String, dir : String, done_dir? : String) -> Unit {
-  let done_dir = match done_dir { Some(__mbt_v) => __mbt_v, None => "" }
+  let done_dir = match done_dir { Some(v) => v, None => "" }
 
   drive_frame_hook.v = Some(drive_frame)
   drive_acting.v = false
   // (the answers heard counted from the run's start, as the waits ended are)
   heard_answers.clear()
-  let steps = mbt_compat::arr_to_array(mbt_compat::arr_map(script.split("\n"), fn(l) { mbt_compat::str_to_owned(mbt_compat::str_trim(l, chars=" \t\r")) }))
+  let steps = mbt_compat::arr_map(script.split("\n"), fn(l) { mbt_compat::str_trim(l, chars=" \t\r") })
   // what the runner has done, as the host posts it (done_watch.h: {"done": X, "said": WORDS}), the frame its post
   // wakes taking it
   let runner_done : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
@@ -301,7 +301,7 @@ fn drive_start(script : String, dir : String, done_dir? : String) -> Unit {
   if watching {
     on_message("runner", fn(j, _) { runner_said(runner_done, j) })
   }
-  { let __mbt_r = driver; __mbt_r.v = (Some(Driver::{
+  driver.v = (Some(Driver::{
     steps: steps,
     at: 0,
     since: -1.0,
@@ -345,7 +345,7 @@ fn drive_start(script : String, dir : String, done_dir? : String) -> Unit {
     said_taken: 0,
     wheel_follow: Option::None,
     typed: "",
-  })) }
+  }))
   let watched = if watching { " (the runner's directory \{done_dir} watched)" } else { "" }
   h_log("DRIVE start: \{steps.length()} lines" + watched)
 }
@@ -387,11 +387,11 @@ fn tree_on_screen_hits(c : Ctx, what : String) -> Array[(Double, Double, view::N
     let label = tree.said_label(d.id)
     // (its words as they are drawn: on one line where they do not wrap, as an old view's text is found: view_words_set)
     let words = view_words_found(d)
-    let by_words = !mbt_compat::str_has_prefix(what, "icon:") && words != "" &&
-    (if mbt_compat::str_has_prefix(what, "=") { words == mbt_compat::str_unsafe_substring(what, start=1, end=mbt_compat::utf16_len(what)) } else { words.contains(what) })
-    let hit = if mbt_compat::str_has_prefix(what, "icon:") {
+    let by_words = !what.starts_with("icon:") && words != "" &&
+    (if what.starts_with("=") { words == mbt_compat::str_unsafe_substring(what, start=1, end=mbt_compat::utf16_len(what)) } else { words.contains(what) })
+    let hit = if what.starts_with("icon:") {
       tree.drawn_name(d.id).contains("/icon/" + mbt_compat::str_unsafe_substring(what, start=5, end=mbt_compat::utf16_len(what)) + "/")
-    } else if mbt_compat::str_has_prefix(what, "img:") {
+    } else if what.starts_with("img:") {
       // a picture by its source, or shapes by what they are called (View::drawn_as: a glyph's "…/glyph/NAME"), its
       // name containing what follows: on_screen_nodes' `img:` of an old view's image and drawable, the same rule
       let name = mbt_compat::str_unsafe_substring(what, start=4, end=mbt_compat::utf16_len(what))
@@ -399,20 +399,20 @@ fn tree_on_screen_hits(c : Ctx, what : String) -> Array[(Double, Double, view::N
         Some((src, _, _)) => src.contains(name)
         None => d.shapes.length() > 0 && tree.drawn_name(d.id).contains(name)
       }
-    } else if mbt_compat::str_has_prefix(what, "switch:") {
+    } else if what.starts_with("switch:") {
       // a switch by what it turns (its label, whole), as on_screen_nodes finds an old view's: the switch alone
       let label = mbt_compat::str_unsafe_substring(what, start=7, end=mbt_compat::utf16_len(what))
       match tree.said_of(d.id) {
         Some(said) => said.role is Switch && said.label == label
         Option::None => false
       }
-    } else if mbt_compat::str_has_prefix(what, "field:") && mbt_compat::utf16_len(what) > 6 {
+    } else if what.starts_with("field:") && mbt_compat::utf16_len(what) > 6 {
       // a field by the words in it, not its placeholder, as on_screen_nodes finds an old view's
       match tree_fields.get(d.id) {
         Some(tf) => tf.st.shown().contains(mbt_compat::str_unsafe_substring(what, start=6, end=mbt_compat::utf16_len(what)))
         Option::None => false
       }
-    } else if mbt_compat::str_has_prefix(what, "=") && mbt_compat::utf16_len(what) > 1 {
+    } else if what.starts_with("=") && mbt_compat::utf16_len(what) > 1 {
       let exact = mbt_compat::str_unsafe_substring(what, start=1, end=mbt_compat::utf16_len(what))
       words == exact || (label != "" && label == exact)
     } else if step_kind_of(what) {
@@ -457,7 +457,7 @@ fn tree_words_box(tree : view::Tree, id : view::NodeId, what : String) -> Option
       return
     }
     let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
-    let (from, to) = if mbt_compat::str_has_prefix(what, "=") {
+    let (from, to) = if what.starts_with("=") {
       (0, mbt_compat::utf16_len(lay.text))
     } else {
       match mbt_compat::str_find(lay.text, what) {
@@ -551,7 +551,7 @@ fn tree_reach_own_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Doubl
   let x1 = dmin(dmin(box.2, sx1), c.width)
   let y1 = dmin(dmin(box.3, sy1), c.height)
   let mut best : Option[(Double, Double)] = Option::None
-  let mut best_d = mbt_compat::double_inf()
+  let mut best_d = Double::from_bits(0x7ff0000000000000L)
   let mut py = y0 + reach_step / 2.0
   while py < y1 {
     let mut px = x0 + reach_step / 2.0
@@ -626,7 +626,7 @@ fn tree_reach_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y
   let x1 = dmin(dmin(box.2, sx1), c.width)
   let y1 = dmin(dmin(box.3, sy1), c.height)
   let mut best : Option[(Double, Double)] = Option::None
-  let mut best_d = mbt_compat::double_inf()
+  let mut best_d = Double::from_bits(0x7ff0000000000000L)
   let mut py = y0 + reach_step / 2.0
   while py < y1 {
     let mut px = x0 + reach_step / 2.0
@@ -673,7 +673,7 @@ fn reach_point(c : Ctx, i : Int, x : Double, y : Double, box : (Double, Double, 
     up += 1
   }
   let mut best : Option[(Double, Double)] = Option::None
-  let mut best_d = mbt_compat::double_inf()
+  let mut best_d = Double::from_bits(0x7ff0000000000000L)
   let mut py = y0 + reach_step / 2.0
   while py < y1 {
     let mut px = x0 + reach_step / 2.0
@@ -755,7 +755,7 @@ fn on_screen_nodes(c : Ctx, what : String) -> Array[(Double, Double, Int, (Doubl
   let found = []
   // a switch by what it turns (its label in the semantics tree, whole): the switch alone takes the press, not the
   // words beside it (sf's switch rows)
-  if mbt_compat::str_has_prefix(what, "switch:") {
+  if what.starts_with("switch:") {
     let label = mbt_compat::str_unsafe_substring(what, start=7, end=mbt_compat::utf16_len(what))
     for sem in c.sems {
       if sem.role is view::Role::Switch && sem.label == label && !sem.hidden && sem.node >= 0 && sem.node < c.count {
@@ -769,21 +769,21 @@ fn on_screen_nodes(c : Ctx, what : String) -> Array[(Double, Double, Int, (Doubl
     }
     return found
   }
-  let icon = if mbt_compat::str_has_prefix(what, "icon:") {
+  let icon = if what.starts_with("icon:") {
     Some("/icon/" + mbt_compat::str_unsafe_substring(what, start=5, end=mbt_compat::utf16_len(what)) + "/")
-  } else if mbt_compat::str_has_prefix(what, "img:") {
+  } else if what.starts_with("img:") {
     // an image by its source (a chat's file: its key ends with the file's name), or a drawable by its name (the window's
     // tree's the same: tree_on_screen's `img:`)
     Some(mbt_compat::str_unsafe_substring(what, start=4, end=mbt_compat::utf16_len(what)))
   } else {
     None
   }
-  let field = if mbt_compat::str_has_prefix(what, "field:") && mbt_compat::utf16_len(what) > 6 {
+  let field = if what.starts_with("field:") && mbt_compat::utf16_len(what) > 6 {
     Some(mbt_compat::str_unsafe_substring(what, start=6, end=mbt_compat::utf16_len(what)))
   } else {
     None
   }
-  let exact = if mbt_compat::str_has_prefix(what, "=") && mbt_compat::utf16_len(what) > 1 {
+  let exact = if what.starts_with("=") && mbt_compat::utf16_len(what) > 1 {
     Some(mbt_compat::str_unsafe_substring(what, start=1, end=mbt_compat::utf16_len(what)))
   } else {
     None
@@ -953,7 +953,7 @@ fn number(s : String) -> Double {
   let mut v = 0.0
   let mut neg = false
   let mut scale = 0.0
-  { let __mbt_s_886 = s; let __mbt_sn_886 = mbt_compat::str_byte_len(__mbt_s_886); let mut __mbt_sp_886 = 0; while __mbt_sp_886 < __mbt_sn_886 { let (__mbt_ch_886, __mbt_spn_886) = mbt_compat::str_cursor_step(__mbt_s_886, __mbt_sp_886); __mbt_sp_886 = __mbt_spn_886; let ch = __mbt_ch_886;
+  { let __mbt_s_886 = s; let __mbt_sn_886 = __mbt_s_886.length(); let mut __mbt_sp_886 = 0; while __mbt_sp_886 < __mbt_sn_886 { let (__mbt_ch_886, __mbt_spn_886) = mbt_compat::str_cursor_step(__mbt_s_886, __mbt_sp_886); __mbt_sp_886 = __mbt_spn_886; let ch = __mbt_ch_886;
     if ch == '-' {
       neg = true
     } else if ch == '.' {
@@ -1038,7 +1038,7 @@ fn drive_frame(c : Ctx) -> Unit {
   // (on the frames that come after it, none asked for of its own: what the wheel set moving draws them)
   wheel_followed(d)
   let now = h_now()
-  let mut at = mbt_compat::double_inf()
+  let mut at = Double::from_bits(0x7ff0000000000000L)
   let soon = fn(t : Double) { if t < at { at = t } }
   if d.release_at >= 0.0 {
     soon(d.release_at)
@@ -1048,7 +1048,7 @@ fn drive_frame(c : Ctx) -> Unit {
   }
   if d.since >= 0.0 && d.at < d.steps.length() {
     let line = d.steps[d.at]
-    if mbt_compat::str_has_prefix(line, "wait ") {
+    if line.starts_with("wait ") {
       // (a pause ends at its own time, never timed out: one longer than the timeout woke at no moment past it)
       soon(d.since + number(mbt_compat::str_unsafe_substring(line, start=5, end=mbt_compat::utf16_len(line))))
     } else {
@@ -1059,7 +1059,7 @@ fn drive_frame(c : Ctx) -> Unit {
       soon(now)
     }
   }
-  if at < mbt_compat::double_inf() {
+  if at < Double::from_bits(0x7ff0000000000000L) {
     c.wake_at_time(dmax(at, now), later=true)
   }
 }
@@ -1073,7 +1073,7 @@ fn drive_frame(c : Ctx) -> Unit {
 fn tree_words_near(x : Double, y : Double) -> Option[(view::NodeId, String, Double)] {
   guard view_app.v is Some(tree) else { return Option::None }
   let mut best : Option[(view::NodeId, String, Double)] = Option::None
-  let mut far = mbt_compat::double_inf()
+  let mut far = Double::from_bits(0x7ff0000000000000L)
   for d in tree.drawn() {
     let words = view_words_found(d)
     if words == "" || d.bones != 0L || d.w <= 0.0 || d.h <= 0.0 {
@@ -1246,8 +1246,8 @@ fn drive_steps(c : Ctx) -> Unit {
     }
     let waited = now - d.since
     // (`now STEP`: STEP)
-    let line = if mbt_compat::str_has_prefix(line, "now ") {
-      mbt_compat::str_to_owned(mbt_compat::str_trim(mbt_compat::str_unsafe_substring(line, start=4, end=mbt_compat::utf16_len(line)), chars=" "))
+    let line = if line.starts_with("now ") {
+      mbt_compat::str_trim(mbt_compat::str_unsafe_substring(line, start=4, end=mbt_compat::utf16_len(line)), chars=" ")
     } else {
       line
     }
@@ -1282,7 +1282,7 @@ fn drive_steps(c : Ctx) -> Unit {
     }
     match cmd {
       "" => next()
-      _ if mbt_compat::str_has_prefix(cmd, "#") => next()
+      _ if cmd.starts_with("#") => next()
       "wait" =>
       if waited >= number(arg) {
         next()
@@ -1294,7 +1294,7 @@ fn drive_steps(c : Ctx) -> Unit {
         next()
       }
       "samples" => {
-        let words = mbt_compat::arr_to_array(mbt_compat::arr_map(arg.split(" "), fn(v) { mbt_compat::str_to_owned(v) }))
+        let words = mbt_compat::arr_map(arg.split(" "), fn(v) { v })
         let n = number(words[0]).to_int()
         d.gsamples = if n < 1 { 1 } else { n }
         d.gapart = words.length() > 1 && words[1] == "apart"
@@ -1443,15 +1443,15 @@ fn drive_steps(c : Ctx) -> Unit {
         }
         match d.runner_done.get(arg) {
           Some(said) =>
-          match mbt_compat::str_to_owned(mbt_compat::str_trim(said, chars=" \n\r\t")) {
+          match mbt_compat::str_trim(said, chars=" \n\r\t") {
             "" | "ok" if cmd == "done" => {
               h_log("DRIVE ok \{line} (\{waited.to_int()} ms)")
               next()
             }
             // (what the runner found, typed: the code another device shows, as a person reads it off and types it)
             // (what the runner found, typed: the code another device shows, as a person reads it off and types it)
-            words if cmd == "typedone" && mbt_compat::str_has_prefix(words, "ok ") => {
-              let typed = mbt_compat::str_to_owned(mbt_compat::str_exact_view(words, start=3))
+            words if cmd == "typedone" && words.starts_with("ok ") => {
+              let typed = mbt_compat::str_exact_view(words, start=3)
               if h_drive(0, typed) {
                 if c.editors.contains(c.focus) {
                   d.typed = typed
@@ -1462,7 +1462,7 @@ fn drive_steps(c : Ctx) -> Unit {
               acted()
               return
             }
-            why if cmd == "done" && mbt_compat::str_has_prefix(why, "ok ") => {
+            why if cmd == "done" && why.starts_with("ok ") => {
               h_log("DRIVE ok \{line} (\{waited.to_int()} ms)")
               next()
             }
@@ -1513,7 +1513,7 @@ fn drive_steps(c : Ctx) -> Unit {
         return
       }
       "tapxy" => {
-        let xy = mbt_compat::arr_to_array(mbt_compat::arr_map(arg.split(" "), fn(v) { number(mbt_compat::str_to_owned(v)) }))
+        let xy = mbt_compat::arr_map(arg.split(" "), fn(v) { number(v) })
         let x = if xy[0] < 0.0 { c.width + xy[0] } else { xy[0] }
         let y = if xy[1] < 0.0 { c.height + xy[1] } else { xy[1] }
         press(x, y, true)
@@ -1543,14 +1543,14 @@ fn drive_steps(c : Ctx) -> Unit {
       }
       "holdon" => {
         // `holdon MS DX DY MOVE TEXT`: held still on TEXT MS, then dragged DX DY over MOVE ms (a long press slid on)
-        let words = mbt_compat::arr_to_array(mbt_compat::arr_map(arg.split(" "), fn(v) { mbt_compat::str_to_owned(v) }))
+        let words = mbt_compat::arr_map(arg.split(" "), fn(v) { v })
         if words.length() < 5 {
           drive_fail(c, d, "holdon MS DX DY MOVE TEXT")
           return
         }
         let what = mbt_compat::array_slice_clamp(words, 4, words.length()).join(" ")
         // (`@X,Y`: there, words in a field being none of what is on screen to find)
-        let at = if mbt_compat::str_has_prefix(what, "@") { point_said(what) } else { reachable(c, what) }
+        let at = if what.starts_with("@") { point_said(what) } else { reachable(c, what) }
         if at.length() == 0 {
           if waited > d.timeout {
             drive_fail(c, d, not_reachable(c, what, d.timeout))
@@ -1572,7 +1572,7 @@ fn drive_steps(c : Ctx) -> Unit {
         return
       }
       "drag" | "dragon" => {
-        let words = mbt_compat::arr_to_array(mbt_compat::arr_map(arg.split(" "), fn(v) { mbt_compat::str_to_owned(v) }))
+        let words = mbt_compat::arr_map(arg.split(" "), fn(v) { v })
         let (x, y, rest) = if cmd == "drag" {
           if words.length() < 4 {
             drive_fail(c, d, "drag X Y DX DY [MS]")
@@ -1614,7 +1614,7 @@ fn drive_steps(c : Ctx) -> Unit {
         return
       }
       "swipe" => {
-        let words = mbt_compat::arr_to_array(mbt_compat::arr_map(arg.split(" "), fn(v) { mbt_compat::str_to_owned(v) }))
+        let words = mbt_compat::arr_map(arg.split(" "), fn(v) { v })
         d.sdx = number(words[0])
         d.sms = if words.length() > 1 { dmax(number(words[1]), 16.0) } else { 300.0 }
         d.sdone = 0.0
@@ -1624,7 +1624,7 @@ fn drive_steps(c : Ctx) -> Unit {
         return
       }
       "backswipe" => {
-        let words = mbt_compat::arr_to_array(mbt_compat::arr_map(arg.split(" "), fn(v) { mbt_compat::str_to_owned(v) }))
+        let words = mbt_compat::arr_map(arg.split(" "), fn(v) { v })
         d.bdx = number(words[0])
         d.bms = 300.0
         d.bedge = 0
@@ -1718,12 +1718,12 @@ fn drive_steps(c : Ctx) -> Unit {
       "wheel" => {
         // (DY, then what is held with it: cmd, ctrl, alt, shift joined by +, as a key's are said)
         let (dy, held) = match mbt_compat::str_find(arg, " ") {
-          Some(i) => (mbt_compat::str_to_owned(mbt_compat::str_exact_view(arg, end=i)), mbt_compat::str_to_owned(mbt_compat::str_exact_view(arg, start=i + 1)))
+          Some(i) => (mbt_compat::str_exact_view(arg, end=i), mbt_compat::str_exact_view(arg, start=i + 1))
           None => (arg, "")
         }
         let mut mods = 0
         for m in held.split("+") {
-          match mbt_compat::str_to_owned(m) {
+          match m {
             "cmd" => mods = mods | wheel_mod_cmd
             "ctrl" => mods = mods | wheel_mod_ctrl
             "alt" | "option" => mods = mods | wheel_mod_alt
@@ -1745,7 +1745,7 @@ fn drive_steps(c : Ctx) -> Unit {
         return
       }
       "move" => {
-        let xy = mbt_compat::arr_to_array(mbt_compat::arr_map(arg.split(" "), fn(v) { number(mbt_compat::str_to_owned(v)) }))
+        let xy = mbt_compat::arr_map(arg.split(" "), fn(v) { number(v) })
         if xy.length() < 2 {
           drive_fail(c, d, "move X Y")
           return
@@ -1803,7 +1803,7 @@ fn drive_steps(c : Ctx) -> Unit {
         // (where a wheel or a key goes: what is under the words, whatever lies over them)
         let at = if what == "" {
           [(c.width / 2.0, c.height / 2.0)]
-        } else if mbt_compat::str_has_prefix(what, "@") {
+        } else if what.starts_with("@") {
           point_said(what)
         } else {
           on_screen(c, what)
@@ -1862,7 +1862,7 @@ fn drive_steps(c : Ctx) -> Unit {
       }
       "trackpad" => {
         // (the keyboard's trackpad: begun at the window's top left, its finger moved to DX DY from there, let go)
-        let words = mbt_compat::arr_to_array(mbt_compat::arr_map(arg.split(" "), fn(v) { mbt_compat::str_to_owned(v) }))
+        let words = mbt_compat::arr_map(arg.split(" "), fn(v) { v })
         let u = text_float_unit
         match words {
           __mbt_ap_13 if (__mbt_ap_13).length() == 1 && (match __mbt_ap_13[0] { "begin" => true, _ => false }) => match __mbt_ap_13[0] { "begin" => on_text(text_float_begin, "", 0, 0), _ => panic("unreachable") }
@@ -1877,7 +1877,7 @@ fn drive_steps(c : Ctx) -> Unit {
         return
       }
       "resize" => {
-        let wh = mbt_compat::arr_to_array(mbt_compat::arr_map(arg.split(" "), fn(v) { number(mbt_compat::str_to_owned(v)) }))
+        let wh = mbt_compat::arr_map(arg.split(" "), fn(v) { number(v) })
         if wh.length() < 2 {
           drive_fail(c, d, "resize W H")
           return
@@ -2003,7 +2003,7 @@ fn drive_steps(c : Ctx) -> Unit {
 /// Runs `script` (as MBUI_DRIVE would) over the tester's view, a frame at each of the display's frames, until it ends
 /// (or `max` frames), `each` told after each: what it logged.
 pub fn Tester::drive(self : Tester, script : String, max? : Int, each? : (Tester) -> Unit) -> Array[String] {
-  let max = match max { Some(__mbt_v) => __mbt_v, None => 3000 }
+  let max = max.unwrap_or(3000)
 
   self.drive_while(script, max=max, each=fn(t) {
     if each is Some(f) {
@@ -2055,7 +2055,7 @@ fn modifiers_named(names : String) -> Option[Int] {
   if names == "" { return Option::None }
   let mut mods = 0
   for name in names.split("+") {
-    match modifier_named(mbt_compat::str_to_owned(name)) {
+    match modifier_named(name) {
       Some(bit) => mods = mods | bit
       Option::None => return Option::None
     }
@@ -2066,7 +2066,7 @@ fn modifiers_named(names : String) -> Option[Int] {
 ///|
 /// A key as a script names it (drive's `key`): its code and modifiers.
 fn key_named(name : String) -> Option[(Int, Int)] {
-  let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(name.split("+"), fn(v) { mbt_compat::str_to_owned(v) }))
+  let parts = mbt_compat::arr_map(name.split("+"), fn(v) { v })
   let mut mods = 0
   for i in 0..<(parts.length() - 1) {
     match modifier_named(parts[i]) {
@@ -2094,7 +2094,7 @@ fn key_named(name : String) -> Option[(Int, Int)] {
     "selectall" => key_select_all
     s if mbt_compat::utf16_len(s) == 1 => {
       let mut code = -1
-      { let __mbt_s_2028 = s; let __mbt_sn_2028 = mbt_compat::str_byte_len(__mbt_s_2028); let mut __mbt_sp_2028 = 0; while __mbt_sp_2028 < __mbt_sn_2028 { let (__mbt_ch_2028, __mbt_spn_2028) = mbt_compat::str_cursor_step(__mbt_s_2028, __mbt_sp_2028); __mbt_sp_2028 = __mbt_spn_2028; let ch = __mbt_ch_2028;
+      { let __mbt_s_2028 = s; let __mbt_sn_2028 = __mbt_s_2028.length(); let mut __mbt_sp_2028 = 0; while __mbt_sp_2028 < __mbt_sn_2028 { let (__mbt_ch_2028, __mbt_spn_2028) = mbt_compat::str_cursor_step(__mbt_s_2028, __mbt_sp_2028); __mbt_sp_2028 = __mbt_spn_2028; let ch = __mbt_ch_2028;
         code = key_of_char(ch)
       } }
       code
@@ -2118,7 +2118,7 @@ fn Driver::count_answers(self : Driver) -> Unit {
     return
   }
   for w in come {
-    if mbt_compat::str_has_prefix(w, "core: ") {
+    if w.starts_with("core: ") {
       let rest = mbt_compat::str_unsafe_substring(w, start=6, end=mbt_compat::utf16_len(w))
       let name = match mbt_compat::str_find(rest, " (call ") {
         Some(i) => mbt_compat::str_unsafe_substring(rest, start=0, end=i)
@@ -2137,21 +2137,21 @@ fn outside_named(cmd : String, arg : String, what : String) -> Bool {
   match cmd {
     // "core: NAME (call N)", a subscription's "core: KEY"
     // "core: NAME (call N)", a subscription's "core: KEY"
-    "answered" => mbt_compat::str_has_prefix(what, "core: " + arg + " (call ") || what == "core: " + arg
+    "answered" => what.starts_with("core: " + arg + " (call ") || what == "core: " + arg
     // "image N SRC", "image N (B bytes) SRC" (bytes handed over for SRC), "image N (PDF D, page P)"
     // "image N SRC", "image N (B bytes) SRC" (bytes handed over for SRC), "image N (PDF D, page P)"
     "decoded" =>
-    mbt_compat::str_has_prefix(what, "image ") &&
-    (mbt_compat::str_has_suffix(what, arg) || what.contains(" " + arg) || (arg == "PDF" && what.contains("(PDF ")))
+    what.starts_with("image ") &&
+    (what.ends_with(arg) || what.contains(" " + arg) || (arg == "PDF" && what.contains("(PDF ")))
     _ =>
     if arg == "pdf" {
-      mbt_compat::str_has_prefix(what, "image ") && what.contains("(PDF ")
-    } else if mbt_compat::str_has_prefix(arg, "#") {
-      mbt_compat::str_has_prefix(what, "view " + mbt_compat::str_unsafe_substring(arg, start=1, end=mbt_compat::utf16_len(arg)) + " (")
+      what.starts_with("image ") && what.contains("(PDF ")
+    } else if arg.starts_with("#") {
+      what.starts_with("view " + mbt_compat::str_unsafe_substring(arg, start=1, end=mbt_compat::utf16_len(arg)) + " (")
     } else if mbt_compat::utf16_len(arg) > 0 && mbt_compat::str_iter(arg).all(fn(ch) { ch >= '0' && ch <= '9' }) {
-      mbt_compat::str_has_prefix(what, "view ") && what.contains("(kind " + arg + ",")
+      what.starts_with("view ") && what.contains("(kind " + arg + ",")
     } else {
-      mbt_compat::str_has_prefix(what, "view ") && mbt_compat::str_has_suffix(what, ", " + arg + ")")
+      what.starts_with("view ") && what.ends_with(", " + arg + ")")
     }
   }
 }
@@ -2267,14 +2267,14 @@ fn first_words(c : Ctx, i : Int) -> String {
 /// conversation is kept already (the app's MBUI_CORE_TRACE, a scripted run's): nothing waits on it, nothing reads more.
 pub fn drive_heard(line : String) -> Unit {
   heard_on.v = true
-  let out = mbt_compat::str_has_prefix(line, "{\"out\":")
+  let out = line.starts_with("{\"out\":")
   if out && !line.contains("\"call\":") {
     return
   }
   if !out && !(line.contains("\"ok\":") || line.contains("\"error\":")) {
     return
   }
-  guard (match mbt_compat::mbt_json_parse(line) { Ok(__mbt_ok_5) => Some(__mbt_ok_5), Err(_) => None }) is Some(.Object(o)) else { return }
+  guard (match mbt_compat::mbt_json_parse(line) { Ok(v) => Some(v), Err(_) => None }) is Some(.Object(o)) else { return }
   match (o.get("out"), o.get("in")) {
     (Some(.Object(m)), _) =>
     match (m.get("id"), m.get("call")) {

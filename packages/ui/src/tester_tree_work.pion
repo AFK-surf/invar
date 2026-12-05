@@ -64,13 +64,13 @@ fn tree_frames_reset() -> Unit {
 pub fn Tester::tree_frames_from_now(self : Tester) -> Unit {
   ignore(self)
   tree_frames_kept.clear()
-  { let __mbt_r = tree_frames_was; __mbt_r.v = (match view_app.v {
+  tree_frames_was.v = (match view_app.v {
     Some(tree) => {
       let w = tree.work()
       Some((w.made, w.let_go, w.laid, w.measured, w.bindings_run))
     }
     Option::None => Some((0, 0, 0, 0, 0))
-  }) }
+  })
 }
 
 ///|

@@ -24,7 +24,7 @@ pub fn Line::__mbt_debug_repr(self : Line) -> mbt_compat::MbtDebugRepr {
 ///|
 /// A line (see `Line`): whole unless `upto` says how much of it.
 pub fn line(points : Array[(Double, Double)], width~ : Double, color~ : Int64, upto? : Double) -> Line {
-  let upto = match upto { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let upto = upto.unwrap_or(1.0)
 
   Line::{ points: points, width: width, color: color, upto: upto }
 }
@@ -40,7 +40,7 @@ pub fn line(points : Array[(Double, Double)], width~ : Double, color~ : Int64, u
 /// `arc_sag` of the circle.
 pub fn arc(cx : Double, cy : Double, r : Double, from~ : Double, sweep~ : Double) -> Array[(Double, Double)] {
   let step = (8.0 * arc_sag / dmax(r, arc_sag)).sqrt()
-  let n = mbt_compat::math_ceil(sweep.abs() / step).to_int()
+  let n = (sweep.abs() / step).ceil().to_int()
   let n = if n < 1 { 1 } else { n }
   let out = []
   for k in 0..=n {
@@ -106,7 +106,7 @@ pub fn subline(points : Array[(Double, Double)], from~ : Double, upto~ : Double,
 /// pull along it), points about every 2.5 along what bends, none along what is straight but its ends. Pulled less than
 /// 0.05 (or no height): its two ends alone, straight.
 pub fn tension_line(h : Double, x_rest : Double, pull_x : Double, pull_y : Double, spread? : Double) -> Array[(Double, Double)] {
-  let spread = match spread { Some(__mbt_v) => __mbt_v, None => 72.0 }
+  let spread = spread.unwrap_or(72.0)
 
   if pull_x.abs() < 0.05 || h <= 0.0 {
     return [(x_rest, 0.0), (x_rest, h)]
@@ -116,7 +116,7 @@ pub fn tension_line(h : Double, x_rest : Double, pull_x : Double, pull_y : Doubl
   let y0 = dclamp(pull_y, margin, h - margin)
   let a = dmax(0.0, y0 - spread)
   let b = dmin(h, y0 + spread)
-  let pi = mbt_compat::double_pi()
+  let pi = Double::from_bits(0x400921fb54442d18L)
   let x_at = fn(y : Double) -> Double {
     let k = if y <= y0 { (y - a) / (y0 - a) } else { (b - y) / (b - y0) }
     x_rest + pull_x * 0.5 * (1.0 - dmath::cos(pi * dclamp(k, 0.0, 1.0)))

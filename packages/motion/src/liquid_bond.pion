@@ -85,13 +85,13 @@ pub struct LiquidBond {
 /// Creates a `LiquidBond` starting either `merged` (default `false`) or separated.
 /// When `break_gap < 0.0`, it defaults to `merge_max * 0.45`.
 pub fn LiquidBond::new(merged? : Bool, merge_max? : Double, break_gap? : Double, contact_gap? : Double, merge_spec? : Spec, split_spec? : Spec, recoil_spec? : Spec) -> LiquidBond {
-  let merged = match merged { Some(__mbt_v) => __mbt_v, None => false }
-  let merge_max = match merge_max { Some(__mbt_v) => __mbt_v, None => 24.0 }
-  let break_gap = match break_gap { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let contact_gap = match contact_gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let merge_spec = match merge_spec { Some(__mbt_v) => __mbt_v, None => liquid_merge_spring }
-  let split_spec = match split_spec { Some(__mbt_v) => __mbt_v, None => liquid_split_spring }
-  let recoil_spec = match recoil_spec { Some(__mbt_v) => __mbt_v, None => liquid_recoil_spring }
+  let merged = merged.unwrap_or(false)
+  let merge_max = merge_max.unwrap_or(24.0)
+  let break_gap = break_gap.unwrap_or(-1.0)
+  let contact_gap = contact_gap.unwrap_or(0.0)
+  let merge_spec = match merge_spec { Some(v) => v, None => liquid_merge_spring }
+  let split_spec = match split_spec { Some(v) => v, None => liquid_split_spring }
+  let recoil_spec = match recoil_spec { Some(v) => v, None => liquid_recoil_spring }
 
   let brk = if break_gap < 0.0 { merge_max * 0.45 } else { break_gap }
   LiquidBond::{

@@ -69,7 +69,7 @@ fn table_part(parent : view::View, role : view::Role, label : Option[() -> Strin
 /// Its node.
 
 pub fn table(parent : view::View, look : (view::View, Table) -> Unit, label? : () -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let in_node = in_node.unwrap_or(false)
 
   table_part(parent, .Table, label, in_node, made_for, loc, fn(v) { look(v, Table::{ node: v }) })
 }
@@ -79,7 +79,7 @@ pub fn table(parent : view::View, look : (view::View, Table) -> Unit, label? : (
 /// given one. `look` is given its node and the `TableRow` its cells are made by, once as it is made. Its node.
 
 pub fn Table::row(self : Table, parent : view::View, look : (view::View, TableRow) -> Unit, label? : () -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let in_node = in_node.unwrap_or(false)
 
   ignore(self)
   table_part(parent, .Row, label, in_node, made_for, loc, fn(v) { look(v, TableRow::{ node: v }) })
@@ -106,7 +106,7 @@ pub fn TableSortDir::__mbt_debug_repr(self : TableSortDir) -> mbt_compat::MbtDeb
 /// node.
 
 pub fn TableRow::header(self : TableRow, parent : view::View, look : (view::View) -> Unit, label? : () -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let in_node = in_node.unwrap_or(false)
 
   ignore(self)
   table_part(parent, .ColumnHeader, label, in_node, made_for, loc, look)
@@ -118,13 +118,13 @@ pub fn TableRow::header(self : TableRow, parent : view::View, look : (view::View
 /// made; this headless layer draws and lays out nothing and knows no theme.
 
 pub fn TableRow::sort_header(self : TableRow, parent : view::View, label : () -> String, sort : () -> Option[TableSortDir], look : (view::View) -> Unit, sort_label? : (TableSortDir) -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let sort_label = match sort_label { Some(__mbt_v) => __mbt_v, None => fn(d) {
+  let sort_label = match sort_label { Some(v) => v, None => fn(d) {
     match d {
       TableSortDir::Asc => "ascending"
       TableSortDir::Desc => "descending"
     }
   } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let in_node = in_node.unwrap_or(false)
 
   ignore(self)
   let full_label = fn() {
@@ -145,7 +145,7 @@ pub fn TableRow::sort_header(self : TableRow, parent : view::View, label : () ->
 /// the words it holds). `look` is given its node once as it is made. Its node.
 
 pub fn TableRow::cell(self : TableRow, parent : view::View, look : (view::View) -> Unit, label? : () -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let in_node = in_node.unwrap_or(false)
 
   ignore(self)
   table_part(parent, .Cell, label, in_node, made_for, loc, look)

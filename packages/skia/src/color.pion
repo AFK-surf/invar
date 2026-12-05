@@ -253,8 +253,8 @@ fn approx_powf(x : Float, y : Float) -> Float {
     return x
   }
   let bits = x.reinterpret_as_uint()
-  let e = mbt_compat::float_from_uint(bits) * (1.0 / 8388608.0)
-  let m = mbt_compat::float_reinterpret_from_uint((bits & 0x007fffffU) | 0x3f000000U)
+  let e = Float::from_double(bits.to_double()) * (1.0 / 8388608.0)
+  let m = Float::from_bits(((bits & 0x007fffffU) | 0x3f000000U).reinterpret_as_int())
   let log2_x = e - 124.225514990 - 1.498030302 * m - 1.725879990 / (0.3520887068 + m)
   let x = log2_x * y
   let f = x - x.floor()
@@ -262,10 +262,10 @@ fn approx_powf(x : Float, y : Float) -> Float {
   a = a - f * 1.490129070
   a = a + 27.728023300 / (4.84252568 - f)
   a = a * 8388608.0
-  let inf_bits = mbt_compat::float_from_uint(0x7f800000U)
+  let inf_bits = Float::from_double((0x7f800000U).to_double())
   if a < inf_bits {
     if a > 0.0 {
-      mbt_compat::float_reinterpret_from_uint(f2u32(fround(a)))
+      Float::from_bits(f2u32(fround(a)).reinterpret_as_int())
     } else {
       0.0
     }

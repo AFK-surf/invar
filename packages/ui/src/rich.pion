@@ -93,7 +93,7 @@ fn rich_shift_at(lay : RichLayout, y : Double, center_in : Double) -> Double {
 /// paint_run_grounds tells them: what a press on one of them presses, its words' own place on their line, not the
 /// line's room past them.
 fn rich_link_pieces(r : Rich, lay : RichLayout, ox0 : Double, oy : Double, center_in? : Double) -> Array[(Int, Double, Double, Double, Double)] {
-  let center_in = match center_in { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let center_in = center_in.unwrap_or(-1.0)
 
   let out = []
   for k, run in r.runs {
@@ -318,7 +318,7 @@ fn rich_pill_rises(r : Rich, run_size : Array[Double]) -> Array[Double] {
 /// nothing and as wide as nothing, so every offset of the words stays where it was; the capsule's end room on the last
 /// cluster left. None where it fits, or nothing of it can be cut.
 fn rich_pill_cut(r : Rich, p : RichPrep, k : Int, k_end : Int, max_w : Double, least? : Bool) -> Option[Array[(Int, Double, Double, Int)]] {
-  let least = match least { Some(__mbt_v) => __mbt_v, None => false }
+  let least = least.unwrap_or(false)
   let c0 = p.run_c0[k]
   let c1 = p.run_c1[k_end]
   let mut w = 0.0
@@ -469,7 +469,7 @@ fn torn_outline(w : Double, h : Double, corner : Double, from : Bool, on : Bool)
   let arc = fn(cx : Double, cy : Double, a0 : Double) {
     let steps = 6
     for i in 0..=steps {
-      let a = a0 + mbt_compat::double_pi() / 2.0 * i.to_double() / steps.to_double()
+      let a = a0 + Double::from_bits(0x400921fb54442d18L) / 2.0 * i.to_double() / steps.to_double()
       out.push(cx + corner * dmath::cos(a))
       out.push(cy + corner * dmath::sin(a))
     }
@@ -479,7 +479,7 @@ fn torn_outline(w : Double, h : Double, corner : Double, from : Bool, on : Bool)
     out.push(0.0)
     out.push(0.0)
   } else {
-    arc(corner, corner, mbt_compat::double_pi())
+    arc(corner, corner, Double::from_bits(0x400921fb54442d18L))
   }
   if on {
     out.push(w)
@@ -493,7 +493,7 @@ fn torn_outline(w : Double, h : Double, corner : Double, from : Bool, on : Bool)
       out.push(y + p)
     }
   } else {
-    arc(w - corner, corner, -mbt_compat::double_pi() / 2.0)
+    arc(w - corner, corner, -Double::from_bits(0x400921fb54442d18L) / 2.0)
     arc(w - corner, h - corner, 0.0)
   }
   // the bottom, right to left, then the start up
@@ -509,7 +509,7 @@ fn torn_outline(w : Double, h : Double, corner : Double, from : Bool, on : Bool)
       out.push(y - p)
     }
   } else {
-    arc(corner, h - corner, mbt_compat::double_pi() / 2.0)
+    arc(corner, h - corner, Double::from_bits(0x400921fb54442d18L) / 2.0)
   }
   out
 }
@@ -950,7 +950,7 @@ fn rich_spaced_run(r : Rich, run : text::Run, style : Int) -> Bool {
 /// character of the next prose run as context when it continues the same line.
 fn rich_stop_context(r : Rich, k : Int) -> String {
   let text = r.runs[k].text
-  if mbt_compat::str_has_suffix(text, "\u{3002}") {
+  if text.ends_with("\u{3002}") {
     for i in (k + 1)..<r.runs.length() {
       let next = r.runs[i]
       if next.drawing is Some(_) {
@@ -1043,8 +1043,8 @@ fn cjk_ov_eq(a : Option[view::CjkOverride], b : Option[view::CjkOverride]) -> Bo
 /// (`one`: a paragraph of one run of words made as rich_prep_one makes it; false only in a test, which holds the two the
 /// same)
 fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
-  let one = match one { Some(__mbt_v) => __mbt_v, None => true }
-  let batch = match batch { Some(__mbt_v) => __mbt_v, None => true }
+  let one = one.unwrap_or(true)
+  let batch = batch.unwrap_or(true)
 
   let sc = g().scale
   let (_, _, own0) = font_metrics(r.size, r.weight)
@@ -2196,20 +2196,20 @@ fn RichLayout::pieces(self : RichLayout, k : Int) -> Array[(Int, Int, Int)] {
 /// `tabular`: digits all one width (as Ctx::text's; where unsaid, the theme's for the app's own words, none for what
 /// people wrote or a face shown in itself).
 pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : TextStyle, size? : Double, weight? : Int, color? : Int64, line? : Double, line_em? : Double, trim? : Bool, wrap? : Bool, w? : Size, link_color? : Int64, pressed_bg? : Int64, code_color? : Int64, code_bg? : Int64, code_scale? : Double, tracking? : Double, max_lines? : Int, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : Option[(String, String, Int) -> Unit], words? : Bool, face? : Int, tabular? : Bool, breaks? : Bool, allow_ellipsis? : Bool) -> Int {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => "" }
-  let trim = match trim { Some(__mbt_v) => __mbt_v, None => false }
-  let link_color = match link_color { Some(__mbt_v) => __mbt_v, None => 0x0A84FFFFL }
-  let pressed_bg = match pressed_bg { Some(__mbt_v) => __mbt_v, None => 0x0A84FF29L }
-  let code_color = match code_color { Some(__mbt_v) => __mbt_v, None => 0L }
-  let code_bg = match code_bg { Some(__mbt_v) => __mbt_v, None => 0x7676801FL }
-  let code_scale = match code_scale { Some(__mbt_v) => __mbt_v, None => 0.9 }
-  let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let on_link_hold = match on_link_hold { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let on_link_shown = match on_link_shown { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let words = match words { Some(__mbt_v) => __mbt_v, None => false }
-  let face = match face { Some(__mbt_v) => __mbt_v, None => 0 }
-  let breaks = match breaks { Some(__mbt_v) => __mbt_v, None => false }
-  let allow_ellipsis = match allow_ellipsis { Some(__mbt_v) => __mbt_v, None => false }
+  let key = match key { Some(v) => v, None => "" }
+  let trim = trim.unwrap_or(false)
+  let link_color = match link_color { Some(v) => v, None => 0x0A84FFFFL }
+  let pressed_bg = match pressed_bg { Some(v) => v, None => 0x0A84FF29L }
+  let code_color = code_color.unwrap_or(0L)
+  let code_bg = match code_bg { Some(v) => v, None => 0x7676801FL }
+  let code_scale = code_scale.unwrap_or(0.9)
+  let on_link = match on_link { Some(v) => v, None => fn(_) { } }
+  let on_link_hold = match on_link_hold { Some(v) => v, None => Option::None }
+  let on_link_shown = match on_link_shown { Some(v) => v, None => Option::None }
+  let words = words.unwrap_or(false)
+  let face = face.unwrap_or(0)
+  let breaks = breaks.unwrap_or(false)
+  let allow_ellipsis = allow_ellipsis.unwrap_or(false)
 
   // its style (style.pion) under what is said here, as Ctx::text's
   let st = self.text_patch(style)
@@ -2470,7 +2470,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
       } else if off + n <= cut {
         runs.push(run)
       } else if off < cut {
-        runs.push({ let __mbt_su_b_117 : text::Run = run; text::Run::{ text: mbt_compat::str_to_owned(mbt_compat::str_clamped_view(run.text, end=cut - off)), weight: __mbt_su_b_117.weight, italic: __mbt_su_b_117.italic, emph: __mbt_su_b_117.emph, code: __mbt_su_b_117.code, mono: __mbt_su_b_117.mono, serif: __mbt_su_b_117.serif, face: __mbt_su_b_117.face, scale: __mbt_su_b_117.scale, color: __mbt_su_b_117.color, bg: __mbt_su_b_117.bg, ground: __mbt_su_b_117.ground, strike: __mbt_su_b_117.strike, underline: __mbt_su_b_117.underline, link: __mbt_su_b_117.link, drawing: __mbt_su_b_117.drawing, tabular: __mbt_su_b_117.tabular, diagonal_fractions: __mbt_su_b_117.diagonal_fractions } })
+        runs.push({ let __mbt_su_b_117 : text::Run = run; text::Run::{ text: mbt_compat::str_clamped_view(run.text, end=cut - off), weight: __mbt_su_b_117.weight, italic: __mbt_su_b_117.italic, emph: __mbt_su_b_117.emph, code: __mbt_su_b_117.code, mono: __mbt_su_b_117.mono, serif: __mbt_su_b_117.serif, face: __mbt_su_b_117.face, scale: __mbt_su_b_117.scale, color: __mbt_su_b_117.color, bg: __mbt_su_b_117.bg, ground: __mbt_su_b_117.ground, strike: __mbt_su_b_117.strike, underline: __mbt_su_b_117.underline, link: __mbt_su_b_117.link, drawing: __mbt_su_b_117.drawing, tabular: __mbt_su_b_117.tabular, diagonal_fractions: __mbt_su_b_117.diagonal_fractions } })
       }
       off = off + n
     }
@@ -2627,7 +2627,7 @@ fn rich_line_x(lay : RichLayout, l : Int, ox : Double, center_in : Double) -> Do
 /// run `k` is held, its pressed ground), under its words; each piece of a link's line told `piece` (its run, where it
 /// is drawn: x0, y0, x1, y1), as drawn. A ground carried on to the next line, or from the last, torn there.
 fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, alpha : Double, pressed : (Int) -> Bool, piece : (Int, Double, Double, Double, Double) -> Unit, center_in? : Double) -> Unit {
-  let center_in = match center_in { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let center_in = center_in.unwrap_or(-1.0)
 
   let mut k = 0
   while k < r.runs.length() {
@@ -2768,7 +2768,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
 /// The lines through or under a paragraph's runs laid out in `lay` at (ox, oy) (strike, underline), in their inks
 /// (`colors`), over its words: a code run's room either side, a label's after it, not under them.
 fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, center_in? : Double) -> Unit {
-  let center_in = match center_in { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let center_in = center_in.unwrap_or(-1.0)
 
   let sc = self.scale
   // (a capsule's runs raised as their glyphs are: rich_pill_rises)
@@ -2845,7 +2845,7 @@ fn link_piece(c : Ctx, id : Int, x : Double, y : Double) -> (Double, Double, Dou
 /// each told to `unplaced` where it is before that (instance, x, the line's baseline, the glyph's own offset down), for
 /// what places it again elsewhere (a node's words, view_blit), as emit_text tells its own.
 fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced? : Array[UnplacedGlyph], center_in? : Double) -> Unit {
-  let center_in = match center_in { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let center_in = center_in.unwrap_or(-1.0)
 
   let sc = self.scale
   let zoom = words_zoom.v

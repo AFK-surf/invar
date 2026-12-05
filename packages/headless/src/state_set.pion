@@ -29,8 +29,8 @@ pub fn ControlState::__mbt_debug_repr(self : ControlState) -> mbt_compat::MbtDeb
 ///|
 /// The button's states now; `selected` and `busy` as its look says (a button knows neither).
 pub fn Button::state(self : Button, selected? : Bool, busy? : Bool) -> ControlState {
-  let selected = match selected { Some(__mbt_v) => __mbt_v, None => false }
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => false }
+  let selected = selected.unwrap_or(false)
+  let busy = busy.unwrap_or(false)
 
   ControlState::{
     hovered: self.hovered(),
@@ -47,7 +47,7 @@ pub fn Button::state(self : Button, selected? : Bool, busy? : Bool) -> ControlSt
 ///|
 /// The toggle's states now: selected while it is on (or mixed); `busy` as its look says.
 pub fn Toggle::state(self : Toggle, busy? : Bool) -> ControlState {
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => false }
+  let busy = busy.unwrap_or(false)
 
   ControlState::{
     hovered: self.hovered(),
@@ -64,7 +64,7 @@ pub fn Toggle::state(self : Toggle, busy? : Bool) -> ControlState {
 ///|
 /// The choice's states now: selected while it is the one chosen; `busy` as its look says.
 pub fn Choice::state(self : Choice, busy? : Bool) -> ControlState {
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => false }
+  let busy = busy.unwrap_or(false)
 
   ControlState::{
     hovered: self.hovered(),
@@ -81,7 +81,7 @@ pub fn Choice::state(self : Choice, busy? : Bool) -> ControlState {
 ///|
 /// The disclosure's states now: open while what it opens is; `busy` as its look says.
 pub fn Disclosure::state(self : Disclosure, busy? : Bool) -> ControlState {
-  let busy = match busy { Some(__mbt_v) => __mbt_v, None => false }
+  let busy = busy.unwrap_or(false)
 
   ControlState::{
     hovered: self.hovered(),

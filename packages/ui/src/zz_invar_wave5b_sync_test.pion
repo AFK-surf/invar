@@ -41,7 +41,7 @@ fn w5b_edges_core_text() -> (Tester, () -> Unit) {
   // Core Text shapes a final 。 half an em narrower than the same glyph in the line.
   host.shape = fn(text, size, weight, style, out) {
     let n = shape_clusters(text, size, weight, style, out)
-    if n > 0 && mbt_compat::str_has_suffix(text, "\u{3002}") {
+    if n > 0 && text.ends_with("\u{3002}") {
       out[(n - 1) * 4 + 2] = out[(n - 1) * 4 + 2] - size * 0.5
     }
     n

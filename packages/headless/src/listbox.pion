@@ -60,7 +60,7 @@ pub fn Listbox::multiple[K](self : Listbox[K]) -> Bool {
 /// The focus asked onto the option Tab stops on (the last that had it, else the first selected, else the first
 /// enabled), shown where `visible`. Whether one took it.
 pub fn Listbox::focus_stop[K](self : Listbox[K], visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   self.options.focus_stop(visible=visible)
 }
@@ -167,11 +167,11 @@ fn Listbox::selection_inputs[K](self : Listbox[K]) -> (Array[view::NodeId], Arra
 /// as it is made: all that is drawn of it and how it is laid out. Its node.
 
 pub fn listbox[K](parent : view::View, label : () -> String, is_selected : (K) -> Bool, pick : (K) -> Unit, look : (view::View, Listbox[K]) -> Unit, multiple? : Bool, on_select_many? : (Array[K]) -> Unit, shift_held? : () -> Bool, wraps? : Bool, typeahead_ms? : Double, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let multiple = match multiple { Some(__mbt_v) => __mbt_v, None => false }
-  let shift_held = match shift_held { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let wraps = match wraps { Some(__mbt_v) => __mbt_v, None => false }
-  let typeahead_ms = match typeahead_ms { Some(__mbt_v) => __mbt_v, None => 500.0 }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let multiple = multiple.unwrap_or(false)
+  let shift_held = match shift_held { Some(v) => v, None => fn() { false } }
+  let wraps = wraps.unwrap_or(false)
+  let typeahead_ms = typeahead_ms.unwrap_or(500.0)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let lb : Listbox[K] = Listbox::{
     is_selected: is_selected,
@@ -245,8 +245,8 @@ pub fn listbox[K](parent : view::View, label : () -> String, is_selected : (K) -
 /// takes no press and no focus. `look` is given its node and its `ListOption` once as it is made. Its node.
 
 pub fn Listbox::option[K](self : Listbox[K], parent : view::View, key : K, label : () -> String, look : (view::View, ListOption) -> Unit, text? : () -> String, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     let off = fn() { (self.off)() || disabled() }

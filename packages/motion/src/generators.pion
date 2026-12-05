@@ -49,7 +49,7 @@ pub fn Generator::calculated_duration(self : Generator) -> Option[Double] {
 /// Its velocity (per second) at `t` ms: its own where it has one (a spring's, analytic), else over the 5 ms before
 /// (Motion's calcGeneratorVelocity); before it starts, `initial`.
 pub fn Generator::velocity(self : Generator, t : Double, initial? : Double) -> Double {
-  let initial = match initial { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let initial = initial.unwrap_or(0.0)
 
   if t <= 0.0 {
     return initial
@@ -195,10 +195,10 @@ pub fn find_spring(duration : Double, bounce : Double) -> (Double, Double, Doubl
 ///|
 /// Usable physics: finite, and positive (or, for damping, 0 or more).
 fn valid_physics(v : Option[Double], can_be_zero? : Bool) -> Bool {
-  let can_be_zero = match can_be_zero { Some(__mbt_v) => __mbt_v, None => false }
+  let can_be_zero = can_be_zero.unwrap_or(false)
 
   match v {
-    Some(x) => (if can_be_zero { x >= 0.0 } else { x > 0.0 }) && x < mbt_compat::double_inf()
+    Some(x) => (if can_be_zero { x >= 0.0 } else { x > 0.0 }) && x < Double::from_bits(0x7ff0000000000000L)
     Option::None => false
   }
 }
@@ -339,7 +339,7 @@ pub fn spring_generator(from : Double, to : Double, stiffness? : Double, damping
     let damped = undamped * (ratio * ratio - 1.0).sqrt()
     let slow = decay - damped
     let fast = decay + damped
-    let limit = if o.time_defined { mbt_compat::double_inf() } else { 300.0 / damped }
+    let limit = if o.time_defined { Double::from_bits(0x7ff0000000000000L) } else { 300.0 / damped }
     let decay_at = fn(rate : Double, t : Double) {
       dmath::exp(if t > limit { -rate * limit - decay * (t - limit) } else { -rate * t })
     }
@@ -388,8 +388,8 @@ pub fn spring_generator(from : Double, to : Double, stiffness? : Double, damping
 ///|
 /// Motion's spring(visualDuration, bounce) shorthand: from 0 to 1.
 pub fn spring_visual(visual_duration? : Double, bounce? : Double) -> Generator {
-  let visual_duration = match visual_duration { Some(__mbt_v) => __mbt_v, None => 0.3 }
-  let bounce = match bounce { Some(__mbt_v) => __mbt_v, None => 0.3 }
+  let visual_duration = visual_duration.unwrap_or(0.3)
+  let bounce = bounce.unwrap_or(0.3)
 
   spring_generator(0.0, 1.0, visual_duration=visual_duration, bounce=bounce)
 }
@@ -409,12 +409,12 @@ struct InertiaNow {
 /// e^(−t/time_constant), the target `modify_target`'s of where it would end; done within `rest_delta`. Past `min` or
 /// `max` a spring (`bounce_stiffness`, `bounce_damping`) takes it to the nearer of them, from its speed there.
 pub fn inertia_generator(from : Double, velocity? : Double, power? : Double, time_constant? : Double, bounce_damping? : Double, bounce_stiffness? : Double, modify_target? : (Double) -> Double, min? : Double, max? : Double, rest_delta? : Double, rest_speed? : Double) -> Generator {
-  let velocity = match velocity { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let power = match power { Some(__mbt_v) => __mbt_v, None => 0.8 }
-  let time_constant = match time_constant { Some(__mbt_v) => __mbt_v, None => 325.0 }
-  let bounce_damping = match bounce_damping { Some(__mbt_v) => __mbt_v, None => 10.0 }
-  let bounce_stiffness = match bounce_stiffness { Some(__mbt_v) => __mbt_v, None => 500.0 }
-  let rest_delta = match rest_delta { Some(__mbt_v) => __mbt_v, None => 0.5 }
+  let velocity = velocity.unwrap_or(0.0)
+  let power = power.unwrap_or(0.8)
+  let time_constant = time_constant.unwrap_or(325.0)
+  let bounce_damping = bounce_damping.unwrap_or(10.0)
+  let bounce_stiffness = bounce_stiffness.unwrap_or(500.0)
+  let rest_delta = rest_delta.unwrap_or(0.5)
 
   let state : InertiaNow = InertiaNow::{ done: false, value: from, reached: Option::None, spring: Option::None }
   let out_of_bounds = fn(v : Double) {
@@ -519,7 +519,7 @@ pub fn default_easing(count : Int, easing? : (Double) -> Double) -> Array[(Doubl
 /// Through `values` over `duration` ms (Motion's keyframes generator): at `times` (offsets 0 … 1, by default even;
 /// used when there is one for each value), each piece eased by `ease` (by default easeInOut) or by its own of `eases`.
 pub fn keyframes_generator(values : Array[Double], duration? : Double, times? : Array[Double], ease? : (Double) -> Double, eases? : Array[(Double) -> Double]) -> Generator {
-  let duration = match duration { Some(__mbt_v) => __mbt_v, None => 300.0 }
+  let duration = duration.unwrap_or(300.0)
 
   let easing = ease.unwrap_or(ease_in_out)
   let plain_times = match times {
@@ -567,8 +567,8 @@ pub fn keyframes_generator(values : Array[Double], duration? : Double, times? : 
 /// How long it runs (ms), stepped by `time_step` until done (Motion's calcGeneratorDuration): infinity past
 /// `max_duration`. Its values on the way pushed into `keyframes`.
 pub fn calc_generator_duration(g : Generator, time_step? : Double, max_duration? : Double, keyframes? : Array[Double]) -> Double {
-  let time_step = match time_step { Some(__mbt_v) => __mbt_v, None => 50.0 }
-  let max_duration = match max_duration { Some(__mbt_v) => __mbt_v, None => max_generator_duration }
+  let time_step = time_step.unwrap_or(50.0)
+  let max_duration = match max_duration { Some(v) => v, None => max_generator_duration }
 
   let mut duration = 0.0
   let mut state = g.next(duration)
@@ -585,7 +585,7 @@ pub fn calc_generator_duration(g : Generator, time_step? : Double, max_duration?
     }
   }
   if duration >= max_duration {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   } else {
     duration
   }
@@ -608,8 +608,8 @@ pub fn pregenerate_keyframes(g : Generator) -> (Array[Double], Double) {
 /// `make(from, to, velocity)` gives it; `velocity` (in the value's own units, going from `from` to `to`) scaled to the
 /// easing's range.
 pub fn generator_easing(make : (Double, Double, Double) -> Generator, from : Double, to : Double, velocity? : Double, scale? : Double) -> ((Double) -> Double, Double) {
-  let velocity = match velocity { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 100.0 }
+  let velocity = velocity.unwrap_or(0.0)
+  let scale = scale.unwrap_or(100.0)
 
   let delta = to - from
   let v = if velocity != 0.0 && delta != 0.0 { velocity * scale / delta } else { velocity }
@@ -621,7 +621,7 @@ pub fn generator_easing(make : (Double, Double, Double) -> Generator, from : Dou
 ///|
 /// A number as JavaScript writes it (whole ones without a point, −0 as 0).
 fn js_number(x : Double) -> String {
-  if x == mbt_compat::math_floor(x) && x.abs() < 1.0e15 {
+  if x == x.floor() && x.abs() < 1.0e15 {
     x.to_int64().to_string()
   } else {
     mbt_compat::double_to_string(x)
@@ -631,13 +631,13 @@ fn js_number(x : Double) -> String {
 ///|
 /// JavaScript's Math.round: halves up.
 fn js_round(x : Double) -> Double {
-  mbt_compat::math_floor(x + 0.5)
+  (x + 0.5).floor()
 }
 
 ///|
 /// CSS's linear() of an easing over `duration` ms, a point every `resolution` ms (Motion's generateLinearEasing).
 pub fn linear_easing(easing : (Double) -> Double, duration : Double, resolution? : Double) -> String {
-  let resolution = match resolution { Some(__mbt_v) => __mbt_v, None => 10.0 }
+  let resolution = resolution.unwrap_or(10.0)
 
   let n = dmax(js_round(duration / resolution), 2.0).to_int()
   let points = mbt_compat::arr_makei(n, fn(i) { js_number(js_round(easing(i.to_double() / (n - 1).to_double()) * 10000.0) / 10000.0) })

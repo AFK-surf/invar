@@ -3,7 +3,6 @@
 // via real host key dispatch, and that `Combobox` emits live `controls` & `active_descendant` wire ids.
 
 import "headless"
-import "mbt_compat"
 import "signals"
 import "ui"
 import "view"
@@ -12,7 +11,7 @@ fn find_wire_line_for_focus(wire : String) -> String {
   let mut focus_id = ""
   for raw in wire.split("\n") {
     let line = raw.to_string()
-    if mbt_compat::str_has_prefix(line, "T\u{1F}") {
+    if line.starts_with("T\u{1F}") {
       let mut idx = 0
       for part in line.split("\u{1F}") {
         if idx == 2 {
@@ -21,7 +20,7 @@ fn find_wire_line_for_focus(wire : String) -> String {
         }
         idx = idx + 1
       }
-    } else if focus_id != "" && mbt_compat::str_has_prefix(line, "N\u{1F}\{focus_id}\u{1F}") {
+    } else if focus_id != "" && line.starts_with("N\u{1F}\{focus_id}\u{1F}") {
       return line
     }
   }

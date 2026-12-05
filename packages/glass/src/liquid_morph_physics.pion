@@ -56,7 +56,7 @@ pub fn lm_step_response(t : Double, omega0 : Double, zeta : Double) -> Double {
 /// Primary open spring (`omega0 = 26.0 rad/s, zeta = 1.0`, critically damped: monotonic with zero overshoot,
 /// smooth zero-velocity settle, ~95% at ~183ms and 99.98% at 420ms, avoiding `sizes_steady` clamp dead-stops).
 pub fn lm_open_progress(t : Double, start? : Double) -> Double {
-  let start = match start { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let start = start.unwrap_or(0.0)
 
   start + (1.0 - start) * lm_step_response(t, 26.0, 1.0)
 }
@@ -64,7 +64,7 @@ pub fn lm_open_progress(t : Double, start? : Double) -> Double {
 ///|
 /// Primary close platter contraction spring (`omega0 = 15.0 rad/s, zeta = 0.88`, gentle early contraction).
 pub fn lm_close_progress(t : Double, start? : Double) -> Double {
-  let start = match start { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let start = start.unwrap_or(1.0)
 
   start * (1.0 - lm_step_response(t, 15.0, 0.88))
 }
@@ -247,9 +247,9 @@ pub fn lm_close_drift(t : Double, menu_h : Double) -> Double {
 /// width contracts slightly slower than height (`w_scale = pow(close_glass_scale, 0.92)`) so mid-close stays a plump
 /// droplet hugging the top bar rather than a thin vertical strip.
 pub fn lm_closing_teardrop_geometry(raw_value : Double, trig_cx : Double, trig_cy : Double, tw : Double, th : Double, menu_w : Double, menu_h : Double, target_r : Double, push_dy : Double, t : Double, align_x : Double, push_dx? : Double, align_y? : Double, horizontal_side? : Bool) -> (Double, Double, Double, Double, Double) {
-  let push_dx = match push_dx { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let align_y = match align_y { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let horizontal_side = match horizontal_side { Some(__mbt_v) => __mbt_v, None => false }
+  let push_dx = push_dx.unwrap_or(0.0)
+  let align_y = align_y.unwrap_or(0.0)
+  let horizontal_side = horizontal_side.unwrap_or(false)
 
   let u = clamp(raw_value, 0.0, 1.0)
   let min_side = if tw < th { tw } else { th }
@@ -379,10 +379,10 @@ pub struct LiquidMorphFrame {
 ///|
 /// Evaluates the full per-frame `LiquidMorphFrame` for an in-place pill-anchored popover morph.
 pub fn lm_eval_pill_morph(pill_x : Double, pill_y : Double, pill_w : Double, pill_h : Double, tx_win : Double, px_win : Double, py_win : Double, menu_w : Double, menu_h : Double, target_r : Double, align_x : Double, closing : Bool, t : Double, vertical? : Bool, ty_win? : Double, align_y? : Double, horizontal_side? : Bool, close_start? : Double) -> LiquidMorphFrame {
-  let vertical = match vertical { Some(__mbt_v) => __mbt_v, None => false }
-  let align_y = match align_y { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let horizontal_side = match horizontal_side { Some(__mbt_v) => __mbt_v, None => false }
-  let close_start = match close_start { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let vertical = vertical.unwrap_or(false)
+  let align_y = align_y.unwrap_or(0.0)
+  let horizontal_side = horizontal_side.unwrap_or(false)
+  let close_start = close_start.unwrap_or(1.0)
 
   let trig_cx = pill_x + pill_w * 0.5 - px_win
   let trig_cy = pill_y + pill_h * 0.5 - py_win

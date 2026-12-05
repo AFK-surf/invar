@@ -258,7 +258,7 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : 
     let rich = view_rich(c.runs, k, c.runs_look, scale, c.words_breaks, tabular=c.words_tabular)
     let whole = layout_rich(rich, 1.0e9)
     w.rich = Some(rich)
-    w.rl_whole = if k.wrap { mbt_compat::double_nan() } else { whole.w }
+    w.rl_whole = if k.wrap { Double::from_bits(0x7ff8000000000000L) } else { whole.w }
     if runs_over(rich, whole, c.w) {
       let cut = cut_rich(Rich::{ ..rich, max_lines: 1 }, whole, c.w)
       w.rcut = Some(cut)
@@ -302,7 +302,7 @@ fn Ctx::tree_scaled(self : Ctx, id : view::NodeId, holder : view::NodeId, scale_
 /// What the squeeze's rules say of the window tree's nodes (see the file's head), each with where it was made; with
 /// `beside` alone, what Ctx::beside_said says of them (words broken or cut short for what shares their row).
 fn Ctx::tree_squeeze_said(self : Ctx, beside? : Bool) -> Array[String] {
-  let beside = match beside { Some(__mbt_v) => __mbt_v, None => false }
+  let beside = beside.unwrap_or(false)
 
   self.with_tree_nodes(facts=true, fn() {
     let from = tree_nodes_from.v

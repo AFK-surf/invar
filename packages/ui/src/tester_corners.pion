@@ -67,7 +67,7 @@ fn Ctx::corners_put_back(self : Ctx, taken : CornersTaken) -> Unit {
     n.parent = taken.parent[i]
   }
   self.inner_faults.clear()
-  mbt_compat::arr_append(self.inner_faults, taken.faults)
+  self.inner_faults.extend(taken.faults)
 }
 
 ///|
@@ -134,5 +134,5 @@ fn corners_looked(c : Ctx) -> Unit {
 /// (ui/src/film's bench and its pictures).
 pub fn Tester::corners_look(self : Tester, on : Bool) -> Unit {
   ignore(self)
-  { let __mbt_r = corners_look; __mbt_r.v = (if on { Some(corners_looked) } else { None }) }
+  corners_look.v = (if on { Some(corners_looked) } else { None })
 }
