@@ -332,9 +332,13 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
   view_captures_off(view_moment(), fn(_) { true })
   let holding = view_held.v is Some(_)
   let back_off = g().back_off
-  let had_app = window_zero_tree.v is Some(_) || replacing_app.v
-  if !view_forget_inner(had_app) {
+  let had_tree = window_zero_tree.v is Some(_)
+  let during_frame = frame_running.v
+  if !view_forget_inner(had_tree || replacing_app.v) {
     return
+  }
+  if had_tree {
+    tree_trim_after_dispose(during_frame)
   }
   let my_epoch = ui_ctx_epoch.v
   if holding {
@@ -711,6 +715,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   tree_terminals.clear()
   tree_draw_fallback.v = false
   tree_draw_clear()
+  tree_trim_reset()
   term_glyph_cache.clear()
   term_glyph_cache_gen.v = -1
   term_metrics_cache.clear()
@@ -833,8 +838,10 @@ fn view_forget() -> Unit {
     }
     None => ()
   }
-  if view_forget_inner(true) {
-    runtime_trim()
+  let had_tree = window_zero_tree.v is Some(_)
+  let during_frame = frame_running.v
+  if view_forget_inner(true) && had_tree {
+    tree_trim_after_dispose(during_frame)
   }
 }
 

@@ -11,6 +11,20 @@ pub fn runtime_trim() -> Unit {
   mbt_compat::runtime_trim()
 }
 
+fn tree_trim_reset() -> Unit {
+  tree_trim_removed.v = 0
+  tree_trim_due.v = -1.0
+}
+
+fn tree_trim_after_dispose(during_frame : Bool) -> Unit {
+  // A window teardown can restore another window's frame state.
+  if during_frame || frame_running.v {
+    tree_trim_removed.v += tree_trim_threshold
+  } else {
+    runtime_trim()
+  }
+}
+
 fn tree_trim_after_frame(now : Double, quiet~ : Bool) -> Double {
   let removed = tree_trim_removed.v
   tree_trim_removed.v = 0
