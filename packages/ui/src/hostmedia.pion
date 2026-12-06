@@ -460,3 +460,19 @@ pub fn Tester::marks_answer(self : Tester, n : Int) -> Unit {
   ignore(self)
   on_outside(outside_marks, n, 1)
 }
+
+///|
+/// PDFs opened from now on stay in `PdfState::Loading` (`pdf_pages == -2`) until answered via `Tester::pdf_answer`.
+pub fn Tester::pdfs_by_hand(self : Tester) -> Unit {
+  self.fake.pdfs_by_hand = true
+}
+
+///|
+/// Deliver the host's async `outside_pdf` completion event for `doc` (`ok = true` ready, `false` failed).
+pub fn Tester::pdf_answer(self : Tester, doc : Int, ok : Bool) -> Unit {
+  self.fake.pdfs_pending.remove(doc)
+  if !ok {
+    self.fake.pdfs.remove(doc)
+  }
+  on_outside(outside_pdf, doc, if ok { 1 } else { -1 })
+}

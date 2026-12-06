@@ -1,0 +1,47 @@
+// Deterministic unit tests for async Pdf::open lifecycle (outside_pdf = 23).
+
+fn pdf_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+test "ui: async Pdf::open transitions Loading -> Ready, Loading -> Failed, close while pending, and late event" {
+  let t = Tester::new(fn(_) { () }, w=400.0, h=600.0)
+  t.pdfs_by_hand()
+
+  // 1. Loading -> Ready
+  let p1 = Pdf::open("%PDF-1.4 ready".to_bytes())
+  pdf_assert(!p1.unsupported(), "async host doc must not be unsupported")
+  pdf_assert(p1.state() == PdfState::Loading, "async open starts Loading")
+  pdf_assert(p1.pages == 0 && p1.sizes.length() == 0, "Loading must not expose -2 pages")
+  pdf_assert(outside_tickets.contains(outside_key(outside_pdf, p1.doc_id())), "pending open holds outside_pdf ticket")
+
+  t.pdf_answer(p1.doc_id(), true)
+  pdf_assert(p1.state() == PdfState::Ready, "outside_pdf(1) transitions to Ready")
+  pdf_assert(p1.pages == 3 && p1.sizes.length() == 3, "Ready populates pages and sizes")
+  pdf_assert(!outside_tickets.contains(outside_key(outside_pdf, p1.doc_id())), "Ready settles outside_pdf ticket")
+  p1.close()
+
+  // 2. Loading -> Failed
+  let p2 = Pdf::open("%PDF-1.4 bad".to_bytes())
+  pdf_assert(p2.state() == PdfState::Loading, "second async open starts Loading")
+  t.pdf_answer(p2.doc_id(), false)
+  pdf_assert(p2.state() == PdfState::Failed, "outside_pdf(-1) transitions to Failed")
+  pdf_assert(p2.pages == -1 && p2.sizes.length() == 0, "Failed sets pages = -1")
+  pdf_assert(!outside_tickets.contains(outside_key(outside_pdf, p2.doc_id())), "Failed settles outside_pdf ticket")
+  p2.close()
+
+  // 3. Close while pending + 4. Late event after close
+  let p3 = Pdf::open("%PDF-1.4 cancel".to_bytes())
+  let doc3 = p3.doc_id()
+  pdf_assert(outside_tickets.contains(outside_key(outside_pdf, doc3)), "p3 holds pending ticket")
+  p3.close()
+  pdf_assert(!outside_tickets.contains(outside_key(outside_pdf, doc3)), "close while pending must settle outside_pdf ticket")
+  pdf_assert(!pending_pdfs.contains(doc3), "close while pending must remove from pending_pdfs")
+
+  // Late outside_pdf after close must be a clean no-op
+  t.pdf_answer(doc3, true)
+  pdf_assert(p3.state() == PdfState::Loading, "late event after close must not mutate closed Pdf")
+  pdf_assert(!outside_tickets.contains(outside_key(outside_pdf, doc3)), "late event must not create ticket")
+}

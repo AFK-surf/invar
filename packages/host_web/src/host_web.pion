@@ -390,6 +390,11 @@ extern "C" fn mb_web_image_load_bytes(data : Ptr, data_len : Int64, max_px : Int
 extern "C" fn mb_web_image_info(id : Int, out : Ptr) -> Int = "mb_web_image_info"
 extern "C" fn mb_web_image_free(id : Int) -> Unit = "mb_web_image_free"
 extern "C" fn mb_web_image_pixels(id : Int, out : Ptr, out_len : Int) -> Int = "mb_web_image_pixels"
+extern "C" fn mb_web_pdf_open(data : Ptr, data_len : Int64) -> Int = "mb_web_pdf_open"
+extern "C" fn mb_web_pdf_pages(doc : Int) -> Int = "mb_web_pdf_pages"
+extern "C" fn mb_web_pdf_page_size(doc : Int, page : Int, out : Ptr) -> Unit = "mb_web_pdf_page_size"
+extern "C" fn mb_web_pdf_page_load(doc : Int, page : Int, max_px : Int) -> Int = "mb_web_pdf_page_load"
+extern "C" fn mb_web_pdf_close(doc : Int) -> Unit = "mb_web_pdf_close"
 extern "C" fn mb_web_open_url(url : Ptr, url_len : Int64) -> Int = "mb_web_open_url"
 extern "C" fn mb_web_gpu_ms() -> Double = "mb_web_gpu_ms"
 extern "C" fn mb_web_mem_bytes() -> Double = "mb_web_mem_bytes"
@@ -879,6 +884,17 @@ pub fn web_host() -> hostapi::Host {
   h.image_pixels = fn(id : Int, out : FixedArray[Byte]) -> Bool {
     mb_web_image_pixels(id, array_data_ptr(out), out.length()) != 0
   }
+  h.pdf_open = fn(data : Bytes) -> Int {
+    mb_web_pdf_open(bytes_data_ptr(data), data.length().to_int64())
+  }
+  h.pdf_pages = fn(doc : Int) -> Int { mb_web_pdf_pages(doc) }
+  h.pdf_page_size = fn(doc : Int, page : Int, out : FixedArray[Double]) -> Unit {
+    mb_web_pdf_page_size(doc, page, array_data_ptr(out))
+  }
+  h.pdf_page_load = fn(doc : Int, page : Int, max_px : Int) -> Int {
+    mb_web_pdf_page_load(doc, page, max_px)
+  }
+  h.pdf_close = fn(doc : Int) -> Unit { mb_web_pdf_close(doc) }
   h.open_url = fn(url : String) -> Bool {
     mb_web_open_url(str_data_ptr(url), url.length().to_int64()) != 0
   }

@@ -1997,11 +1997,22 @@ fn NativeView::take_site(self : NativeView) -> Unit {
 // ── PDFs ───────────────────────────────────────────────────────────────
 
 ///|
-/// A PDF the host draws (host_native.pion pdf_*).
+/// Loading state of an opened PDF (`Pdf::state`). Synchronous hosts start in `Ready` or `Failed`;
+/// asynchronous hosts (such as Web) start in `Loading` and transition once `outside_pdf` arrives.
+#derive(Eq)
+pub enum PdfState {
+  Loading
+  Ready
+  Failed
+}
+
+///|
+/// A PDF the host draws (host_native.pion / host_web.pion pdf_*).
 pub struct Pdf {
   priv doc : Int
-  pages : Int
-  sizes : Array[(Double, Double)]
+  pub mut pages : Int
+  pub mut sizes : Array[(Double, Double)]
+  priv state_sig : signals::Signal[PdfState]
 }
 
 ///|
@@ -2009,16 +2020,75 @@ pub struct Pdf {
 // moved to 00_init_order.pion: pdf_out
 
 ///|
-/// The PDF in `data`, opened.
+/// The PDF in `data`, opened. Asynchronous hosts return `pdf_pages(doc) == -2` while opening;
+/// `Pdf` keeps `pages = 0` and `sizes = []` until `outside_pdf` completes so callers never see `-2`.
 pub fn Pdf::open(data : Bytes) -> Pdf {
   let doc = h_pdf_open(data)
-  let pages = if doc == 0 { -1 } else { h_pdf_pages(doc) }
+  if doc == 0 {
+    return Pdf::{ doc: 0, pages: -1, sizes: [], state_sig: signals::signal(PdfState::Failed) }
+  }
+  let raw_pages = h_pdf_pages(doc)
+  if raw_pages == -2 {
+    let pdf = Pdf::{ doc: doc, pages: 0, sizes: [], state_sig: signals::signal(PdfState::Loading) }
+    pending_pdfs.set(doc, pdf)
+    outside_start(outside_pdf, doc, "pdf \{doc}")
+    return pdf
+  }
+  if raw_pages < 0 {
+    return Pdf::{ doc: doc, pages: -1, sizes: [], state_sig: signals::signal(PdfState::Failed) }
+  }
   let sizes = []
-  for p in 0..<pages {
+  for p in 0..<raw_pages {
     h_pdf_page_size(doc, p, pdf_out)
     sizes.push((pdf_out[0], pdf_out[1]))
   }
-  Pdf::{ doc: doc, pages: pages, sizes: sizes }
+  Pdf::{ doc: doc, pages: raw_pages, sizes: sizes, state_sig: signals::signal(PdfState::Ready) }
+}
+
+///|
+/// Reactive open state of this PDF (`Loading`, `Ready`, or `Failed`).
+pub fn Pdf::state(self : Pdf) -> PdfState {
+  self.state_sig.get()
+}
+
+///|
+/// True when the current platform/host does not support opening PDFs (`doc == 0`).
+pub fn Pdf::unsupported(self : Pdf) -> Bool {
+  self.doc == 0
+}
+
+///|
+/// Host document handle (0 when unsupported). Useful for deterministic async open tests.
+pub fn Pdf::doc_id(self : Pdf) -> Int {
+  self.doc
+}
+
+///|
+/// Host event (`outside_pdf`): settles an asynchronously opened PDF.
+fn pdf_opened(doc : Int, state : Int) -> Unit {
+  match pending_pdfs.get(doc) {
+    Some(pdf) => {
+      pending_pdfs.remove(doc)
+      outside_end(outside_pdf, doc)
+      if state == 1 {
+        let n = h_pdf_pages(doc)
+        if n >= 0 {
+          pdf.sizes.clear()
+          for p in 0..<n {
+            h_pdf_page_size(doc, p, pdf_out)
+            pdf.sizes.push((pdf_out[0], pdf_out[1]))
+          }
+          pdf.pages = n
+          pdf.state_sig.set(PdfState::Ready)
+          return
+        }
+      }
+      pdf.pages = -1
+      pdf.sizes.clear()
+      pdf.state_sig.set(PdfState::Failed)
+    }
+    Option::None => outside_end(outside_pdf, doc)
+  }
 }
 
 ///|
@@ -2028,10 +2098,14 @@ pub fn Pdf::page_src(self : Pdf, page : Int) -> String {
 }
 
 ///|
-/// Let go: its pages' images are dropped too.
+/// Let go: its pages' images and any pending async open ticket are dropped too.
 pub fn Pdf::close(self : Pdf) -> Unit {
   if self.doc == 0 {
     return
+  }
+  if pending_pdfs.contains(self.doc) {
+    pending_pdfs.remove(self.doc)
+    outside_end(outside_pdf, self.doc)
   }
   let prefix = "pdf:\{self.doc}/"
   let gone = []

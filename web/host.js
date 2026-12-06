@@ -441,6 +441,7 @@
   const OUTSIDE_MIC = 20; // Live microphone state or amplitude update, id = state, state = seq.
   const OUTSIDE_TILT = 21; // Device orientation / tilt state or angle update, id = state, state = seq.
   const OUTSIDE_GPU_RESET = 22; // Offscreen GPU surfaces/contexts reset (e.g. WebGL contextRestored).
+  const OUTSIDE_PDF = 23; // Async PDF document open settled (id = doc, state = 1 ready / -1 failed).
   let outside = null, awaiting = 0, why = '';
   const told = new Set();
   H.setOutside = (f) => { outside = f; return true; };
@@ -8269,6 +8270,209 @@ void main() {
     slotsForget(id);
   };
 
+  // ---- PDFs (hostapi pdf_*, pluggable via H.pdfProvider) ----
+  // Invar itself ships no PDF worker or wire protocol: apps attach `H.pdfProvider` with
+  // `{ open(bytes) -> Promise<{ handle?, pages, sizes }>, render(handle, page, maxPx) -> Promise<{ w, h, ow?, oh?, rgba }>, close(handle) }`.
+  // When unset, `H.pdfOpen` returns 0 synchronously.
+  const PDF_MAX_PX = 4096;
+  const pdfs = new Map();
+  let nextPdf = 0;
+  H.pdfProvider = null;
+
+  function pumpPdfQueue(p) {
+    if (p.active || p.closed) return;
+    let job = null;
+    while (p.queue.length > 0) {
+      const cand = p.queue.pop(); // LIFO: prioritize the latest scrolled-into-view page
+      const im = images.get(cand.id);
+      if (im && im.gen === cand.gen) {
+        job = cand;
+        break;
+      }
+    }
+    if (!job) return;
+    p.active = true;
+    const g0 = mainGl();
+    const devMax = g0 ? glMaxTex(g0) : PDF_MAX_PX;
+    const reqPx = job.maxPx > 0 ? job.maxPx : 1024;
+    const effMax = Math.max(1, Math.min(reqPx, devMax, PDF_MAX_PX));
+    Promise.resolve()
+      .then(() => p.provider.render(p.handle, job.page, effMax))
+      .then(
+        (res) => {
+          const im = images.get(job.id);
+          if (!im || im.gen !== job.gen) return;
+          if (p.closed || !res || !(res.w > 0) || !(res.h > 0) || !res.rgba || res.rgba.byteLength < res.w * res.h * 4) {
+            im.state = -1;
+            tell(OUTSIDE_IMAGE, job.id, -1);
+            H.requestFrame();
+            return;
+          }
+          const g = mainGl();
+          if (!g || (g.isContextLost && g.isContextLost())) {
+            im.state = 0;
+            im.lostRecoverable = true;
+            return;
+          }
+          glDrainError(g);
+          const tex = g.createTexture();
+          if (!tex) {
+            if (g.isContextLost && g.isContextLost()) {
+              im.state = 0;
+              im.lostRecoverable = true;
+              return;
+            }
+            im.state = -1;
+            tell(OUTSIDE_IMAGE, job.id, -1);
+            H.requestFrame();
+            return;
+          }
+          const px = res.rgba instanceof Uint8Array
+            ? res.rgba
+            : new Uint8Array(res.rgba.buffer, res.rgba.byteOffset, res.rgba.byteLength);
+          g.bindTexture(g.TEXTURE_2D, tex);
+          g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+          g.pixelStorei(g.UNPACK_ALIGNMENT, 4);
+          g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, res.w, res.h, 0, g.RGBA, g.UNSIGNED_BYTE, px);
+          g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR);
+          g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
+          g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
+          g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
+          g.generateMipmap(g.TEXTURE_2D);
+          if (g.isContextLost && g.isContextLost()) {
+            g.deleteTexture(tex);
+            im.state = 0;
+            im.lostRecoverable = true;
+            return;
+          }
+          if (glHasError(g)) {
+            g.deleteTexture(tex);
+            im.state = -1;
+            tell(OUTSIDE_IMAGE, job.id, -1);
+            H.requestFrame();
+            return;
+          }
+          const ow = Math.round(res.ow > 0 ? res.ow : (p.sizes[job.page * 2] || res.w));
+          const oh = Math.round(res.oh > 0 ? res.oh : (p.sizes[job.page * 2 + 1] || res.h));
+          Object.assign(im, {
+            state: 1,
+            tex,
+            w: res.w,
+            h: res.h,
+            ow,
+            oh,
+            mips: mipCount(res.w, res.h),
+            lostRecoverable: false,
+          });
+          tell(OUTSIDE_IMAGE, job.id, 1);
+          H.requestFrame();
+        },
+        () => {
+          const im = images.get(job.id);
+          if (!im || im.gen !== job.gen) return;
+          im.state = -1;
+          tell(OUTSIDE_IMAGE, job.id, -1);
+          H.requestFrame();
+        }
+      )
+      .finally(() => {
+        p.active = false;
+        pumpPdfQueue(p);
+      });
+  }
+
+  function enqueuePdfPage(id, im) {
+    const p = pdfs.get(im.pdf.doc);
+    if (!p || p.closed || p.state !== 1 || im.pdf.page < 0 || im.pdf.page >= p.pages) {
+      im.state = -1;
+      tell(OUTSIDE_IMAGE, id, -1);
+      H.requestFrame();
+      return;
+    }
+    p.queue.push({ id, gen: im.gen, page: im.pdf.page, maxPx: im.maxPx });
+    pumpPdfQueue(p);
+  }
+
+  H.pdfOpen = (bytes) => {
+    const provider = H.pdfProvider;
+    if (!provider || typeof provider.open !== 'function' || !bytes) return 0;
+    const doc = ++nextPdf;
+    const entry = { state: 0, provider, handle: null, pages: -2, sizes: null, closed: false, queue: [], active: false };
+    pdfs.set(doc, entry);
+    Promise.resolve()
+      .then(() => provider.open(bytes))
+      .then(
+        (res) => {
+          if (entry.closed) {
+            if (res && res.handle !== undefined && typeof provider.close === 'function') {
+              try { provider.close(res.handle); } catch {}
+            }
+            return;
+          }
+          if (!res || !Number.isInteger(res.pages) || res.pages < 0 || !res.sizes || res.sizes.length < res.pages * 2) {
+            entry.state = -1;
+            entry.pages = -1;
+            tell(OUTSIDE_PDF, doc, -1);
+            H.requestFrame();
+            return;
+          }
+          entry.handle = res.handle !== undefined ? res.handle : doc;
+          entry.pages = res.pages;
+          entry.sizes = res.sizes;
+          entry.state = 1;
+          tell(OUTSIDE_PDF, doc, 1);
+          H.requestFrame();
+        },
+        () => {
+          if (entry.closed) return;
+          entry.state = -1;
+          entry.pages = -1;
+          tell(OUTSIDE_PDF, doc, -1);
+          H.requestFrame();
+        }
+      );
+    return doc;
+  };
+  H.pdfPages = (doc) => {
+    const p = pdfs.get(doc);
+    if (!p || p.closed) return -1;
+    if (p.state === 0) return -2;
+    return p.state === 1 ? p.pages : -1;
+  };
+  H.pdfPageSize = (doc, page, out) => {
+    out[0] = 0;
+    out[1] = 0;
+    const p = pdfs.get(doc);
+    if (!p || p.closed || p.state !== 1 || page < 0 || page >= p.pages) return;
+    out[0] = p.sizes[page * 2] || 0;
+    out[1] = p.sizes[page * 2 + 1] || 0;
+  };
+  H.pdfPageLoad = (doc, page, maxPx) => {
+    const id = ++nextImage;
+    const im = { state: 0, gen: 1, pdf: { doc, page }, maxPx, lostRecoverable: false };
+    images.set(id, im);
+    enqueuePdfPage(id, im);
+    return id;
+  };
+  H.pdfClose = (doc) => {
+    const p = pdfs.get(doc);
+    if (!p) return;
+    p.closed = true;
+    const dropped = p.queue.splice(0);
+    for (const job of dropped) {
+      const im = images.get(job.id);
+      if (im && im.gen === job.gen) {
+        im.state = -1;
+        tell(OUTSIDE_IMAGE, job.id, -1);
+      }
+    }
+    pdfs.delete(doc);
+    told.delete(OUTSIDE_PDF + ':' + doc);
+    if (p.handle !== null && p.provider && typeof p.provider.close === 'function') {
+      try { p.provider.close(p.handle); } catch {}
+    }
+  };
+
   // ---- streams (src/hostapi/stream.mbt) ----
   // A picture decoded frame by frame: H.264 by WebCodecs' VideoDecoder where the browser has one (AVCC as it is, the
   // avcC its description), JPEG by createImageBitmap. Each frame decoded is kept until the app shows it ("f TS W H",
@@ -10517,11 +10721,15 @@ void main() {
     textChanged();
     for (const s of streams.values()) { s.tex = null; uploadStream(s); }
     for (const [id, im] of images) {
-      if (im.state !== 1 && !im.lostRecoverable && !(im.state === 0 && (im.bytes || im.blob))) continue;
+      if (im.state !== 1 && !im.lostRecoverable && !(im.state === 0 && (im.bytes || im.blob || im.pdf))) continue;
       im.gen = (im.gen || 0) + 1;
       Object.assign(im, { state: 0, tex: null, lostRecoverable: false });
       told.delete(OUTSIDE_IMAGE + ':' + id);
-      decodeImage(id, im.bytes || im.blob, im.maxPx);
+      if (im.pdf) {
+        enqueuePdfPage(id, im);
+      } else {
+        decodeImage(id, im.bytes || im.blob, im.maxPx);
+      }
     }
     contextLoser = null;
     contextAnew = true;

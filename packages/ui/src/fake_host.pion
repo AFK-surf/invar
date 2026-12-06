@@ -1960,11 +1960,17 @@ fn FakeHost::pdf_open(self : FakeHost, data : Bytes) -> Int {
   self.views.push("pdf \{data.length()}")
   let doc = 7 + self.pdfs.length()
   self.pdfs.set(doc, (bytes_name(data), data.length()))
+  if self.pdfs_by_hand {
+    self.pdfs_pending.set(doc, true)
+  }
   doc
 }
 
 ///|
 fn FakeHost::pdf_pages(self : FakeHost, doc : Int) -> Int {
+  if self.pdfs_pending.contains(doc) {
+    return -2
+  }
   match self.pdfs.get(doc) {
     // as the host counted them, when kept with the text; else the fake's 3
     // as the host counted them, when kept with the text; else the fake's 3
@@ -2010,6 +2016,8 @@ fn FakeHost::pdf_page_load(self : FakeHost, doc : Int, page : Int, max_px : Int)
 ///|
 fn FakeHost::pdf_close(self : FakeHost, doc : Int) -> Unit {
   self.views.push("pdf close \{doc}")
+  self.pdfs_pending.remove(doc)
+  self.pdfs.remove(doc)
 }
 
 ///|
@@ -3325,7 +3333,8 @@ fn FakeHost::ncall_result(self : FakeHost, id : Int) -> String {
 fn FakeHost::answers_by_frame(self : FakeHost, kind : Int) -> Bool {
   kind != outside_pick &&
   kind != outside_native &&
-  !(kind == outside_marks && self.marks_by_hand)
+  !(kind == outside_marks && self.marks_by_hand) &&
+  !(kind == outside_pdf && self.pdfs_by_hand)
 }
 
 ///|

@@ -2331,6 +2331,7 @@ let covers_most : Int = 32
 
 // origin: native.pion:1534:1:36:36
 let pdf_out : FixedArray[Double] = FixedArray::make(2, 0.0)
+let pending_pdfs : collections::OrderedMap[Int, Pdf] = collections::ordered_map_new()
 
 // origin: native.pion:1614:1:68:87
 let picture_at : collections::OrderedMap[Int, (Double, Double, Double, Double, Int)] = collections::ordered_map_new()
@@ -4008,3 +4009,6 @@ let gpu_surface_epoch_sig : signals::Signal[Int] = signals::signal(0, same=fn(a,
 
 // origin: hostcall.pion: outside-event kind (22) posted on GPU context/surface reset (e.g. WebGL contextRestored)
 let outside_gpu_reset : Int = 22
+
+// origin: hostcall.pion: outside-event kind (23) posted when an async PDF open finishes (id = doc, state = 1 ready / -1 failed)
+let outside_pdf : Int = 23
