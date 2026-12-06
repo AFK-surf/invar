@@ -421,7 +421,9 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       // it lost in either frame before (the lesser of the two, a frame further back where there is one: where its slowing
       // set in falls between frames as it likes); slowing at one rate to rest, whatever frame its rest falls on, none
       // (design invariant, 2026-11-11: what stops dead is a step in how fast it slows, not where its rest
-      // falls among the frames; what it does after, turning back or not, no part of it))
+      // falls among the frames; what it does after, turning back or not, no part of it — except when a geometry-driving
+      // C1 spring explicitly opted into `marks_turn=true` reversed direction inside `(s0.1, s3.1]`, where Newtonian
+      // acceleration necessarily steps discontinuously across the reversal while `went` spikes/clamps/snaps still fail))
       if !sliver_end && !(reversed > s0.1 && reversed <= s3.1) && v0.abs() > least && v1.abs() > least && v0 * v1 > 0.0 && v2.abs() < 0.2 * v1.abs() {
         let toward = if v1 > 0.0 { 1.0 } else { -1.0 }
         // (each loss of speed over the time between the middles of the two frames it is between, in two frames' time: a

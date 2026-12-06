@@ -582,7 +582,7 @@ test "liquid_segmented_node: rapid reversed 4-segment tap bursts keep monotonic 
 }
 
 ///|
-test "damped_drag: jelly C-infinity envelope and critically damped speed settle without zero-crossing (issue #568)" {
+test "damped_drag: critically damped speed_spring preserves full jelly stretch and settles monotonically without zero-crossing rebound (issue #568)" {
   let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.18)
   let mut host_opt : Option[view::View] = Option::None
   let t = glass_test_case(false, false, fn(page : view::View) {
@@ -597,19 +597,7 @@ test "damped_drag: jelly C-infinity envelope and critically damped speed settle 
   let (r0x, r0y) = dd.jelly(host, 10.0)
   seg_must(r0x == 1.0 && r0y == 1.0, "jelly at rest must be exact (1.0, 1.0)")
 
-  // 2. Symmetry, smooth zero-slope bowl near 0 (no V-cusp), and smooth asymptotic ceiling (< 0.2)
-  seg_must(jelly_stretch(0.0, 0.75) == 0.0, "jelly_stretch(0) must be exact 0.0")
-  seg_must((jelly_stretch(0.35, 0.75) - jelly_stretch(-0.35, 0.75)).abs() < 1.0e-12, "jelly_stretch must be symmetric")
-  // Near 0: quadratic bowl has much smaller value than linear |x|*0.75 (proves zero slope at x == 0)
-  let tiny = jelly_stretch(0.005, 0.75)
-  seg_must(tiny > 0.0 && tiny < 0.005 * 0.75 * 0.15, "jelly_stretch near 0 must have zero-slope bowl, got \{tiny}")
-  // High speed: strictly increasing past old clamp knee (x=0.27) and asymptotic below 0.2
-  let k_mid = jelly_stretch(0.30, 0.75)
-  let k_hi = jelly_stretch(0.80, 0.75)
-  let k_huge = jelly_stretch(5.0, 0.75)
-  seg_must(k_mid > 0.12 && k_mid < k_hi && k_hi < k_huge && k_huge <= 0.2, "jelly_stretch must rise smoothly toward 0.2 cap without hard clamp plateau")
-
-  // 3. Critically damped speed settle after fast drag must decay monotonically to 0 without crossing negative
+  // 2. Fast drag preserves full jelly stretch and settle_to decays monotonically to 0 without crossing negative
   t.by_hand(fn() {
     dd.press()
     dd.update_value(0.2)
@@ -620,7 +608,9 @@ test "damped_drag: jelly C-infinity envelope and critically damped speed settle 
   t.by_hand(fn() { dd.update_value(1.0) })
   t.run_for(16.0)
   let peak_v = dd.velocity(host)
+  let (peak_jx, peak_jy) = dd.jelly(host, 10.0)
   seg_must(peak_v > 1.5, "fast rightward drag must build positive speed, got \{peak_v}")
+  seg_must(peak_jx > dd.scale_x.shown(host) * 1.15 && peak_jy < dd.scale_y.shown(host), "active drag must preserve full jelly stretch, got jx=\{peak_jx} jy=\{peak_jy}")
   t.by_hand(fn() { dd.settle_to(1.0) })
   let mut min_v = 1.0e9
   for _ in 0..<28 {

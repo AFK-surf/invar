@@ -1,0 +1,50 @@
+import "collections"
+import "signals"
+
+// Motion-judge diagnostic hook (consumed by ui's `sizes_steady.pion` during Tester verification).
+// Records opt-in C1 velocity-preserving spring reversal timestamps (`NodeWay::go(..., marks_turn=true)`)
+// on geometry-driving host nodes so a legitimate spring turnaround apex is not misclassified as an
+// unprompted dead-stop (`stop_jerk`), while keeping all `went` spike, `put()` snap, velocity-impulse,
+// and clamp-cliff checks untouched.
+
+///|
+/// Whether this node's tree currently has reduced motion enabled (untracked read of `tree.motion_reduced`).
+pub fn View::is_motion_reduced(self : View) -> Bool {
+  signals::untracked(self.tree.motion_reduced)
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): record a C1 velocity-preserving spring reversal on this
+/// node at `at_ms` (ms, the one clock). Only called when a geometry-driving spring opts in via
+/// `NodeWay::go(..., marks_turn=true)`.
+pub fn View::note_way_reversed(self : View, at_ms : Double) -> Unit {
+  guard self.live() is Some(_) else { return }
+  let tree = self.tree
+  let at = self.at
+  match collections::ordered_map_get_mapkey(tree.way_reversed_said, at) {
+    Some(prev) =>
+    if at_ms > prev {
+      tree.way_reversed_said.set(at, at_ms)
+    }
+    Option::None => {
+      self.owns(fn() { tree.way_reversed_said.remove(at) }) |> ignore
+      tree.way_reversed_said.set(at, at_ms)
+    }
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether any live node in the tree recorded a C1 reversal.
+pub fn Tree::has_way_reversed(self : Tree) -> Bool {
+  !self.way_reversed_said.is_empty()
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): latest opt-in C1 spring reversal timestamp on node `at` (-1.0 if none).
+pub fn Tree::way_reversed_at(self : Tree, at : Int) -> Double {
+  if self.way_reversed_said.is_empty() {
+    return -1.0
+  }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return -1.0 }
+  collections::ordered_map_get_mapkey(self.way_reversed_said, at).unwrap_or(-1.0)
+}

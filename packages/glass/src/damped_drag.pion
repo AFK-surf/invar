@@ -1,4 +1,3 @@
-import "dmath"
 import "halt"
 import "motion"
 import "signals"
@@ -22,10 +21,11 @@ fn value_spring(threshold : Double) -> motion::Spec {
 }
 
 ///|
-/// The speed's spring (velocityAnimationSpec): critically damped so velocity decays monotonically
-/// to 0 without underdamped zero-crossing bounce pulses in `jelly`.
+/// The speed's spring: critically damped (same stiffness=300.0 as DampedDragAnimation.kt velocityAnimationSpec,
+/// ratio=1.0 instead of 0.5) so `speed` decays monotonically to 0 without an underdamped zero-crossing
+/// rebound in `|speed|` (`jelly`) during drag settle (#568).
 fn speed_spring(threshold : Double) -> motion::Spec {
-  motion::spring(ratio=1.0, stiffness=300.0, threshold=threshold * 10.0) // det-ok(motion-spring): critically damped DampedDragAnimation.kt velocityAnimationSpec (#568)
+  motion::spring(ratio=1.0, stiffness=300.0, threshold=threshold * 10.0) // det-ok(motion-spring): critically damped velocityAnimationSpec to prevent |speed| zero-crossing rebound (#568)
 }
 
 ///|
@@ -333,35 +333,14 @@ pub fn DampedDrag::velocity(self : DampedDrag, n : view::View) -> Double {
   self.speed.shown(n)
 }
 
-/// Overflow-safe tanh for non-negative `a`.
-fn jelly_tanh_pos(a : Double) -> Double {
-  if a <= 0.0 {
-    0.0
-  } else if a >= 20.0 {
-    1.0
-  } else {
-    let e = dmath::exp(-2.0 * a)
-    (1.0 - e) / (1.0 + e)
-  }
-}
-
-/// C-infinity symmetric stretch envelope: exact 0 with zero slope at x == 0
-/// (eliminating the |speed| zero-crossing V-cusp) and smooth asymptotic ceiling at 0.2
-/// (eliminating the hard clamp cliff) while preserving drag stretch feel.
-fn jelly_stretch(x : Double, gain : Double) -> Double {
-  let a = x.abs()
-  let s = a * jelly_tanh_pos(a / 0.06)
-  0.2 * jelly_tanh_pos(gain * s / 0.2)
-}
-
 ///|
 /// How large its glass is drawn across and down as `n` is drawn, squeezed symmetrically by how fast it goes
-/// regardless of direction via a C-infinity envelope (zero slope at speed == 0, smooth 0.2 asymptotic cap):
-/// across `scaleX / (1 - jelly_stretch(speed / per, 0.75))`, down `scaleY * (1 - jelly_stretch(speed / per, 0.25))`.
+/// regardless of direction: `v = |speed / per|`, across `scaleX / (1 - clamp(v × 0.75, 0, 0.2))`, down
+/// `scaleY × (1 - clamp(v × 0.25, 0, 0.2))`.
 pub fn DampedDrag::jelly(self : DampedDrag, n : view::View, per : Double) -> (Double, Double) {
-  let x = if per != 0.0 { self.speed.shown(n) / per } else { 0.0 }
-  let sx = self.scale_x.shown(n) / (1.0 - jelly_stretch(x, 0.75))
-  let sy = self.scale_y.shown(n) * (1.0 - jelly_stretch(x, 0.25))
+  let v = (self.speed.shown(n) / per).abs()
+  let sx = self.scale_x.shown(n) / (1.0 - clamp(v * 0.75, 0.0, 0.2))
+  let sy = self.scale_y.shown(n) * (1.0 - clamp(v * 0.25, 0.0, 0.2))
   (sx, sy)
 }
 
@@ -508,7 +487,7 @@ pub fn DampedDrag::update_value(self : DampedDrag, v : Double, spec? : motion::S
     Some(s) => s
     Option::None => value_spring(self.threshold)
   }
-  self.value.go(n, to, sp, loc="ui/src/glass/damped_drag.mbt:449:3-449:27")
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.mbt:449:3-449:27")
   self.still_at_rest(n)
 }
 
@@ -540,7 +519,7 @@ pub fn DampedDrag::settle_to(self : DampedDrag, v : Double, spec? : motion::Spec
     Some(s) => s
     Option::None => value_spring(self.threshold)
   }
-  self.value.go(n, to, sp, loc="ui/src/glass/damped_drag.mbt:485:3-485:27")
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.mbt:485:3-485:27")
   self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.mbt:486:3-486:54")
   self.release(within_frac=within_frac, relative_trip=relative_trip, press_cutoff=press_cutoff)
 }
@@ -598,7 +577,7 @@ pub fn DampedDrag::slide_to(self : DampedDrag, v : Double, spec? : motion::Spec)
     Some(s) => s
     Option::None => value_spring(self.threshold)
   }
-  self.value.go(n, to, sp, loc="ui/src/glass/damped_drag.mbt:518:3-518:27")
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.mbt:518:3-518:27")
   self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.mbt:519:3-519:54")
   if had_release && (to - prev_target).abs() > 0.0 {
     let (wf, rel, pc) = self.last_release.v
