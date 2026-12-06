@@ -41,9 +41,9 @@ let node_structure_own : Int = 1 << 13
 let node_structure_synced : Int = 1 << 14
 let node_each_row : Int = 1 << 15
 let node_held_flags : Int = draw_has_off | node_words_as_said | node_structure_box |
-  node_structure_own | node_structure_synced | node_each_row
+node_structure_own | node_structure_synced | node_each_row
 let content_flags : Int = content_ready | content_draws_any | content_seen |
-  content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
+content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
 fn Node::draw_flag(self : Node, flag : Int) -> Bool {
   (self.draw_flags & flag) != 0
@@ -737,7 +737,8 @@ struct NodeMotion {
   mut flight_mark : Bool
   mut flights_within : Bool
   mut lift : Option[Lift]
-  // composable morph_overlay channels
+  // Composable transient `morph_overlay` channels (for temporary morph/recoil motion only;
+  // excluded from `Tree::projected(..., for_beside=true)` so transient recoil does not shift `View::beside` anchors).
   mut overlay_alpha : Double
   mut overlay_dx : Double
   mut overlay_dy : Double
