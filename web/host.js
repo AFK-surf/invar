@@ -3036,11 +3036,53 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     o = s / wsum;
   }`;
 
+  const AD_PEAK_FS = `#version 300 es
+  precision highp float;
+  precision highp int;
+  uniform highp sampler2D u_bd;
+  uniform vec4 u_map;
+  uniform vec4 u_uvc;
+  uniform vec4 u_box;
+  out vec4 o;
+  float mb_ink_luma(vec3 c) { return dot(c * c, vec3(0.2126, 0.7152, 0.0722)); }
+  void main() {
+    int lx = int(gl_FragCoord.x);
+    vec2 c = u_box.xy, h = u_box.zw;
+    float peak = 0.0;
+    if (u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {
+      float rx = max(h.x - 4.0, 0.0);
+      float ry = max(h.y - 4.0, 0.0);
+      int nx = rx > 0.0 ? int(clamp(ceil(rx / 8.0), 1.0, 64.0)) : 0;
+      int ny = ry > 0.0 ? int(clamp(ceil(ry / 8.0), 1.0, 8.0)) : 0;
+      float sx = nx > 0 ? rx / float(nx) : 0.0;
+      float sy = ny > 0 ? ry / float(ny) : 0.0;
+      for (int iy = 0; iy <= 16; iy++) {
+        if (iy > ny * 2) break;
+        float py = c.y + float(iy - ny) * sy;
+        for (int ix = lx; ix <= 128; ix += 32) {
+          if (ix > nx * 2) break;
+          float px = c.x + float(ix - nx) * sx;
+          vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
+          if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
+            float y = mb_ink_luma(clamp(texture(u_bd, guv).rgb, 0.0, 1.0));
+            if (y > peak) {
+              peak = y;
+              if (peak >= 0.08) break;
+            }
+          }
+        }
+        if (peak >= 0.08) break;
+      }
+    }
+    o = vec4(clamp(peak, 0.0, 1.0), 0.0, 0.0, 1.0);
+  }`;
+
   const AD_FS = `#version 300 es
   precision highp float;
   precision highp int;
   uniform highp sampler2D u_bd;
   uniform highp sampler2D u_prev;
+  uniform highp sampler2D u_peak;
   uniform vec4 u_map;
   uniform vec4 u_uvc;
   uniform vec4 u_box;
@@ -3121,28 +3163,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (is_dark > 0.5) {
       outBgL = max(bgL, mx1);
       if (outBgL < 0.08 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {
-        float rx = max(h.x - 4.0, 0.0);
-        float ry = max(h.y - 4.0, 0.0);
-        int nx = rx > 0.0 ? int(clamp(ceil(rx / 8.0), 1.0, 64.0)) : 0;
-        int ny = ry > 0.0 ? int(clamp(ceil(ry / 8.0), 1.0, 8.0)) : 0;
-        float sx = nx > 0 ? rx / float(nx) : 0.0;
-        float sy = ny > 0 ? ry / float(ny) : 0.0;
-        for (int iy = 0; iy <= 16; iy++) {
-          if (iy > ny * 2) break;
-          float py = c.y + float(iy - ny) * sy;
-          for (int ix = 0; ix <= 128; ix++) {
-            if (ix > nx * 2) break;
-            float px = c.x + float(ix - nx) * sx;
-            vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
-            if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
-              float y = mb_ink_luma(clamp(texture(u_bd, guv).rgb, 0.0, 1.0));
-              if (y > outBgL) {
-                outBgL = y;
-                if (outBgL >= 0.08) break;
-              }
-            }
+        for (int lx = 0; lx < 32; lx++) {
+          float y = texelFetch(u_peak, ivec2(lx, sid), 0).r;
+          if (y > outBgL) {
+            outBgL = y;
+            if (outBgL >= 0.08) break;
           }
-          if (outBgL >= 0.08) break;
         }
       }
     }
@@ -3344,7 +3370,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!p) return false;
     adProg = p;
     ADU = {};
-    for (const n of ['u_bd', 'u_prev', 'u_map', 'u_uvc', 'u_box', 'u_param']) ADU[n] = gl.getUniformLocation(p, n);
+    for (const n of ['u_bd', 'u_prev', 'u_peak', 'u_map', 'u_uvc', 'u_box', 'u_param']) ADU[n] = gl.getUniformLocation(p, n);
+    return true;
+  }
+  function ensureAdPeakProg() {
+    if (adPeakProg) return true;
+    const p = finishLink(startLink(ensurePvs(), AD_PEAK_FS, 'ad_peak'));
+    if (!p) return false;
+    adPeakProg = p;
+    ADPU = {};
+    for (const n of ['u_bd', 'u_map', 'u_uvc', 'u_box']) ADPU[n] = gl.getUniformLocation(p, n);
     return true;
   }
 
@@ -3499,12 +3534,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     urVp = urScale = urTop = null;
     post = null;
     adProg = null;
+    adPeakProg = null;
     pvs = null;
     prog = null;
     progCur = null;
     U = {};
     PU = {};
     ADU = {};
+    ADPU = {};
     vs = compileRaw(gl.VERTEX_SHADER, VS);
     vsAd = compileRaw(gl.VERTEX_SHADER, VS_AD);
     // (the programs nearly every frame draws with, started now and linked while the program starts; none waited for
@@ -3635,14 +3672,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return { t, fb, w: Math.max(1, w), h: Math.max(1, h), format };
   }
   const GLASS_IDLE = 180;
-  const AD_MAX = 16, AD_SETTLE_SEC = 0.42, AD_MATCH_DIST = 64.0;
+  const AD_MAX = 16, AD_PEAK_W = 32, AD_SETTLE_SEC = 0.42, AD_MATCH_DIST = 64.0;
   function makeAdSlots() {
     const arr = [];
     for (let i = 0; i < AD_MAX; i++) arr.push({ active: false, cx: 0, cy: 0, hx: 0, hy: 0, isDark: 0, isInverting: 0, through: 0, tintA: 0, lastBd: null, settleLeft: 0, updatedSerial: 0, seenSerial: 0 });
     return arr;
   }
-  let adProg = null, ADU = {};
-  let adTex = [null, null], adFb = [null, null], adCur = 0;
+  let adProg = null, ADU = {}, adPeakProg = null, ADPU = {};
+  let adTex = [null, null], adFb = [null, null], adPeakTex = null, adPeakFb = null, adCur = 0;
   let adSlots = makeAdSlots(), adLastTime = 0, adFrameSerial = 0, adSettling = false, adRaf = 0;
   let adCurDt = 0, adMode = 1;
   // ---- bare adaptive words' state over time (packages/ui glass.pion bare_text_who): a slot each, its texel in veil.tex
@@ -3821,6 +3858,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     adCur = 0;
   }
+  function ensureAdPeakTex() {
+    if (adPeakTex) return;
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, AD_PEAK_W, AD_MAX);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    adPeakTex = t; adPeakFb = fb;
+  }
   function adFillUniforms() {
     if (adMode < 0) { gadN = 0; return; }
     let maxA = 0;
@@ -3984,8 +4035,33 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!pend.length || !bdTex || !ensureAdProg()) return;
     ensureAdTex();
     const cur = adCur, nxt = 1 - cur;
+    const hasDark = pend.some((p) => p.isDark > 0);
     gl.disable(gl.BLEND);
     gl.disable(gl.SCISSOR_TEST);
+    let peakOk = false;
+    if (hasDark && ensureAdPeakProg()) {
+      ensureAdPeakTex();
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, standTex);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, adPeakFb);
+      gl.viewport(0, 0, AD_PEAK_W, AD_MAX);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.useProgram(adPeakProg);
+      progNow = adPeakProg;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, bdTex);
+      gl.uniform1i(ADPU.u_bd, 0);
+      gl.uniform4fv(ADPU.u_map, gmap);
+      gl.uniform4fv(ADPU.u_uvc, guvc);
+      for (const p of pend) {
+        if (p.isDark <= 0) continue;
+        gl.scissor(0, p.sid, AD_PEAK_W, 1);
+        gl.uniform4f(ADPU.u_box, p.cx, p.cy, p.hx, p.hy);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      gl.disable(gl.SCISSOR_TEST);
+      peakOk = true;
+    }
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, adFb[cur]);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, adFb[nxt]);
     gl.blitFramebuffer(0, 0, AD_MAX, 1, 0, 0, AD_MAX, 1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
@@ -3993,12 +4069,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.viewport(0, 0, AD_MAX, 1);
     gl.enable(gl.SCISSOR_TEST);
     gl.useProgram(adProg);
+    progNow = adProg;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, bdTex);
     gl.uniform1i(ADU.u_bd, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, adTex[cur]);
     gl.uniform1i(ADU.u_prev, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, (peakOk && adPeakTex) ? adPeakTex : standTex);
+    gl.uniform1i(ADU.u_peak, 2);
     gl.uniform4fv(ADU.u_map, gmap);
     gl.uniform4fv(ADU.u_uvc, guvc);
     for (const p of pend) {
@@ -4007,6 +4087,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.uniform4f(ADU.u_param, p.isDark > 0 ? (p.isDark + p.tintA) : -p.tintA, p.isNew + (p.through ? 2.0 : 0.0) + (p.isInverting ? 4.0 : 0.0), dt, p.sid);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, standTex);
+    gl.activeTexture(gl.TEXTURE0);
     adCur = nxt;
   }
   function adNextDt() {
@@ -4085,7 +4168,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const s = glassSlots[i];
       s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.lastFrame = 0;
     }
-    adTex = [null, null]; adFb = [null, null]; adCur = 0;
+    adTex = [null, null]; adFb = [null, null]; adPeakTex = null; adPeakFb = null; adCur = 0;
     veil.tex = [null, null]; veil.fb = [null, null]; veil.cur = 0;
     lastKept = false;
     glassForget();
@@ -4110,6 +4193,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (veil.fb[i]) gl.deleteFramebuffer(veil.fb[i]);
         if (veil.tex[i]) gl.deleteTexture(veil.tex[i]);
       }
+      if (adPeakFb) gl.deleteFramebuffer(adPeakFb);
+      if (adPeakTex) gl.deleteTexture(adPeakTex);
     }
     glassLost();
   }
@@ -5669,6 +5754,22 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       f32[b + 53] <= 0 && f32[b + 55] <= 0 && f32[b + 57] <= 0 && f32[b + 59] <= 0;
   }
 
+  function isRedundantClearRect(i, cw, ch, cr, cg, cb) {
+    if (!(cw > 0 && ch > 0)) return false;
+    const b = i * INST;
+    return Math.round(f32[b + 5]) === 0 && f32[b + 2] > 0 && f32[b + 3] > 0 && f32[b + 4] <= 0 && f32[b + 6] <= 0 &&
+      f32[b + 20] === 0 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] === 0 &&
+      f32[b + 24] <= 0 && f32[b + 25] <= 0 && f32[b + 26] <= 0 && f32[b + 27] <= 0 &&
+      f32[b + 32] === 0 &&
+      f32[b + 36] <= 0 && f32[b + 37] <= 0 && f32[b + 38] <= 0 && f32[b + 39] <= 0 &&
+      f32[b + 44] === 0 && f32[b + 45] === 0 && f32[b + 46] === 0 && f32[b + 47] === 0 &&
+      f32[b + 53] <= 0 && f32[b + 55] <= 0 && f32[b + 57] <= 0 && f32[b + 59] <= 0 &&
+      f32[b] <= 0 && f32[b + 1] <= 0 && f32[b] + f32[b + 2] >= cw && f32[b + 1] + f32[b + 3] >= ch &&
+      f32[b + 16] <= 0 && f32[b + 17] <= 0 && f32[b + 18] >= cw && f32[b + 19] >= ch &&
+      Math.abs(f32[b + 11] - 1) <= 1e-6 &&
+      Math.abs(f32[b + 8] - cr) <= 1e-6 && Math.abs(f32[b + 9] - cg) <= 1e-6 && Math.abs(f32[b + 10] - cb) <= 1e-6;
+  }
+
   function drawBanded(start, end, count) {
     const W = rtW(), Hh = rtH(), sc = rtScale();
     const toX0 = cutOn ? cut[0] : 0;
@@ -6719,6 +6820,10 @@ void main() {
     // one capture of glass (negative); WebGL has no base instance, so the attributes start at the run instead
     // (and per run of holes, kind 9: written transparent with no blending, where a native view shows)
     let start = 0, bound = 0, shows = false, levelsSized = false;
+    if (clearA >= 1 && sc > 0) {
+      const cw = tw / sc, ch = th / sc;
+      while (start < pieces && isRedundantClearRect(start, cw, ch, r, g, b)) start++;
+    }
     const bstack = [];
     let bover = 0;
     const frameGlassClock = glassSlotsClock;
@@ -11160,10 +11265,10 @@ void main() {
   const rolesKept = new Map();
   function winSave(s) {
     Object.assign(s, {
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU, ADPU,
       extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
+      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
       segsTex, segsRows, segsHad, segsHadN, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -11171,10 +11276,10 @@ void main() {
   }
   function winLoad(s) {
     ({
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU, ADPU,
       extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
+      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
       segsTex, segsRows, segsHad, segsHadN, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -11393,6 +11498,8 @@ void main() {
         }
         for (const fb of s.adFb || []) if (fb) sg.deleteFramebuffer(fb);
         for (const t of s.adTex || []) if (t) sg.deleteTexture(t);
+        if (s.adPeakFb) sg.deleteFramebuffer(s.adPeakFb);
+        if (s.adPeakTex) sg.deleteTexture(s.adPeakTex);
         if (s.cv) { sg.deleteTexture(s.cv.t); sg.deleteFramebuffer(s.cv.fb); }
         if (s.instBuf) sg.deleteBuffer(s.instBuf);
         if (s.vao) sg.deleteVertexArray(s.vao);
@@ -11407,6 +11514,7 @@ void main() {
         if (s.progRect) sg.deleteProgram(s.progRect);
         if (s.post) sg.deleteProgram(s.post);
         if (s.adProg) sg.deleteProgram(s.adProg);
+        if (s.adPeakProg) sg.deleteProgram(s.adPeakProg);
         if (s.veil) {
           dropPending(s.veil.pending, sg);
           if (s.veil.prog) sg.deleteProgram(s.veil.prog);
@@ -11425,7 +11533,7 @@ void main() {
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
       progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
-      adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
+      adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST), cv: null, cvOk: false, target: null,
     });
@@ -11550,7 +11658,7 @@ void main() {
       U: {}, PU: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
-      adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
+      adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cvOk: false, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, missing: false, drewMissing: false, cutOn: false, segsTex: null,

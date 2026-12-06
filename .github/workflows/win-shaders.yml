@@ -211,7 +211,7 @@ jobs:
           echo "Baked shader count (definitions+table): $KEY_COUNT"
           TABLE_COUNT=$(grep -c 'ULL, sizeof baked_shader_' build_win_shaders/win_shaders_baked.h)
           echo "Baked shader table entries: $TABLE_COUNT"
-          test "$TABLE_COUNT" -eq 23
+          test "$TABLE_COUNT" -eq 24
           diff -u --strip-trailing-cr packages/host/native/win_shaders_baked.h build_win_shaders/win_shaders_baked.h
           CSO_COUNT=$(find build_win_shaders/empty_verify -name '*.cso' | wc -l)
           echo "Pass 2 runtime .cso count: $CSO_COUNT"
