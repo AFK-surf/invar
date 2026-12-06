@@ -1,0 +1,110 @@
+// Worker / EventQueue event handlers run untracked: a bare `.get()` in `apply` neither subscribes
+// nor reports `on_untracked_read`, while bare reads as a box is made stay [STRICT_READ_UNTRACKED] faults.
+
+import "signals"
+import "view"
+
+enum UtEv {
+  Bump(Int)
+}
+
+test "worker untracked: EventQueue::drain and Worker::drain apply events untracked" {
+  let total = signals::signal(0)
+  let step = signals::signal(5)
+  // Untracked-read reports are counted only while an event handler runs.
+  let mut in_apply = false
+  let mut hits = 0
+  let apply = fn(ev : UtEv) -> Unit {
+    in_apply = true
+    match ev {
+      UtEv::Bump(n) => total.set(total.get() + n * step.get())
+    }
+    in_apply = false
+  }
+  signals::set_on_untracked_read(Some(fn(_n : signals::ReactiveNode) -> Unit {
+    if in_apply {
+      hits += 1
+    }
+  }))
+
+  let q : EventQueue[UtEv] = EventQueue::new()
+  q.emit(UtEv::Bump(1))
+  q.emit(UtEv::Bump(2))
+  debug_assert(q.drain(apply) == 2, "drained two events")
+  debug_assert(total.untracked() == 15, "events applied: \{total.untracked()}")
+  debug_assert(hits == 0, "EventQueue::drain apply reported untracked reads: \{hits}")
+
+  let worker : Worker[Int, UtEv] = Worker::inline(fn(cmd : Int, emit : (UtEv) -> Unit) -> Unit {
+    emit(UtEv::Bump(cmd))
+  })
+  debug_assert(worker.send(3), "inline send")
+  debug_assert(worker.drain(apply) == 1, "worker drained one event")
+  debug_assert(total.untracked() == 30, "worker event applied: \{total.untracked()}")
+  debug_assert(hits == 0, "Worker::drain apply reported untracked reads: \{hits}")
+
+  // Reads in apply do not subscribe an enclosing effect either.
+  let mut runs = 0
+  let stop = signals::effect(fn() {
+    runs += 1
+    q.emit(UtEv::Bump(0))
+    q.drain(apply)
+  })
+  step.set(7)
+  debug_assert(runs == 1, "apply reads did not subscribe the enclosing effect: \{runs}")
+  stop()
+  signals::set_on_untracked_read(None)
+  worker.close()
+}
+
+test "worker untracked: Worker::bind drains untracked each frame while box making stays strict" {
+  let total = signals::signal(0)
+  let step = signals::signal(2)
+  let made_read = signals::signal(9)
+  let mut in_apply = false
+  let mut hits = 0
+  let worker : Worker[Int, UtEv] = Worker::inline(fn(cmd : Int, emit : (UtEv) -> Unit) -> Unit {
+    emit(UtEv::Bump(cmd))
+  })
+  // The strict fault is told here instead of stopping the test run.
+  let prev_stop = view::faults_stop.v
+  let prev_told = view::fault_told.v
+  let told : Array[String] = []
+  view::faults_stop.v = false
+  view::fault_told.v = Some(fn(msg : String) { told.push(msg) })
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      worker.bind(fn(ev : UtEv) -> Unit {
+        in_apply = true
+        match ev {
+          UtEv::Bump(n) => total.set(total.get() + n * step.get())
+        }
+        in_apply = false
+      })
+      // A bare read as a box is made is still a creation-snapshot fault (place outside a test file).
+      root.box(loc="sample_widget.pion:10:1", fn(b : view::View) -> Unit {
+        made_read.get()
+        b.words(view::Live::By(fn() { "total=\{total.get()}" }), look=view::words_plain)
+      })
+    },
+    untracked_read_held=false,
+  )
+  signals::set_on_untracked_read(Some(fn(_n : signals::ReactiveNode) -> Unit {
+    if in_apply {
+      hits += 1
+    }
+  }))
+  debug_assert(worker.send(4), "inline send")
+  t.frame(ms=16.0)
+  debug_assert(total.untracked() == 8, "bound worker applied the event: \{total.untracked()}")
+  debug_assert(t.find("total=8").is_some(), "view follows the drained value")
+  debug_assert(hits == 0, "Worker::bind apply reported untracked reads: \{hits}")
+  let faults = t.untracked_read_faults()
+  debug_assert(faults.length() == 1, "bare read in box make is still a fault: \{faults.length()}")
+  debug_assert(faults[0].contains("STRICT_READ_UNTRACKED"), "fault names the strict gate: \{faults[0]}")
+  debug_assert(told.length() == 1, "the strict fault was told once: \{told.length()}")
+  view::faults_stop.v = prev_stop
+  view::fault_told.v = prev_told
+  signals::set_on_untracked_read(None)
+  worker.close()
+  t.dispose()
+}

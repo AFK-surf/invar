@@ -63,26 +63,31 @@ fn apply_drained_items[Ev](
   items : Array[(causal::CauseId, Ev)],
   apply : (Ev) -> Unit,
 ) -> Unit {
+  // Event handlers, not builds: run untracked so a bare `.get()` in `apply` neither subscribes whatever
+  // drains (an effect, a frame hook) nor reports `on_untracked_read` ([STRICT_READ_UNTRACKED] stays on box making).
   signals::batch(fn() -> Unit {
-    let mut i = 0
-    let n = items.length()
-    while i < n {
-      let item = items[i]
-      let cid = item.0
-      if cid.is_none() {
-        apply(item.1)
-      } else {
-        ui_causal_ring_inst.with_cause(cid, fn() -> Unit {
+    signals::untracked(fn() -> Unit {
+      let mut i = 0
+      let n = items.length()
+      while i < n {
+        let item = items[i]
+        let cid = item.0
+        if cid.is_none() {
           apply(item.1)
-        })
+        } else {
+          ui_causal_ring_inst.with_cause(cid, fn() -> Unit {
+            apply(item.1)
+          })
+        }
+        i += 1
       }
-      i += 1
-    }
+    })
   })
 }
 
 /// Drain all queued events on the render thread and apply them inside a single `signals::batch`
 /// after releasing the lock, restoring each event's `CauseId` when `ui::causal_ring()` is enabled.
+/// `apply` runs untracked: read signals with a plain `.get()` there.
 pub fn EventQueue::drain[Ev](self : EventQueue[Ev], apply : (Ev) -> Unit) -> Int {
   let items = self.take_all()
   let n = items.length()
@@ -218,7 +223,8 @@ pub fn Worker::send[Cmd, Ev](self : Worker[Cmd, Ev], cmd : Cmd) -> Bool {
   }
 }
 
-/// Drain queued worker events and apply each to render-thread signals in one `signals::batch`.
+/// Drain queued worker events and apply each to render-thread signals in one `signals::batch`
+/// (untracked, as `EventQueue::drain`).
 pub fn Worker::drain[Cmd, Ev](self : Worker[Cmd, Ev], apply : (Ev) -> Unit) -> Int {
   self.events.drain(apply)
 }

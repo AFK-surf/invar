@@ -163,9 +163,12 @@ fn run_before_frame_hooks() -> Unit {
     return
   }
   let snap = before_frame_hooks.copy()
-  for entry in snap {
-    (entry.1)()
-  }
+  // Frame hooks are event handlers, not builds: their reads never subscribe or report `on_untracked_read`.
+  signals::untracked(fn() -> Unit {
+    for entry in snap {
+      (entry.1)()
+    }
+  })
 }
 
 // --- Over-scrim floor stack ---

@@ -1,0 +1,24 @@
+// `Signal::toggle`.
+
+test "toggle flips a Bool signal, notifies subscribers and coalesces in batch" {
+  let on = signal(false)
+  let mut hits = 0
+  set_on_untracked_read(Some(fn(_n : ReactiveNode) -> Unit { hits += 1 }))
+  let seen : Array[Bool] = []
+  let stop = effect(fn() { seen.push(on.get()) })
+  on.toggle()
+  debug_assert(on.untracked() && seen.length() == 2 && seen[1], "toggle notifies: \{seen.length()}")
+  on.toggle(loc="toggle_test.pion:toggle")
+  debug_assert(!on.untracked() && seen.length() == 3 && !seen[2], "toggle back")
+  batch(fn() {
+    on.toggle()
+    debug_assert(on.untracked(), "toggle inside batch sees its own write")
+    on.toggle()
+    on.toggle()
+  })
+  debug_assert(on.untracked() && seen[seen.length() - 1], "batched toggles settle to true")
+  debug_assert(seen.length() == 4, "three toggles in one batch notify once: \{seen.length()}")
+  debug_assert(hits == 0, "toggle reads untracked: \{hits}")
+  set_on_untracked_read(None)
+  stop()
+}
