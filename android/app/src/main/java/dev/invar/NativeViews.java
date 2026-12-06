@@ -722,30 +722,15 @@ public final class NativeViews {
         String[] zones = new String[0];
         if (kind == 5 && arg != null && arg.indexOf('\n') >= 0) {
             int nl = arg.indexOf('\n');
-            // (read whole or refused: one JSON object and nothing after it, `partition` a string with no control
-            // character in it, `leave_zones` an array of strings; anything else opens none, never a default in its place)
-            try {
-                org.json.JSONTokener t = new org.json.JSONTokener(arg.substring(nl + 1));
-                Object v = t.nextValue();
-                if (!(v instanceof org.json.JSONObject) || t.nextClean() != 0) throw new org.json.JSONException("not one object");
-                org.json.JSONObject o = (org.json.JSONObject) v;
-                Object p = o.opt("partition"), zl = o.opt("leave_zones");
-                if (p != null && !(p instanceof String)) throw new org.json.JSONException("partition");
-                if (zl != null && !(zl instanceof org.json.JSONArray)) throw new org.json.JSONException("leave_zones");
-                partition = p == null ? "" : (String) p;
-                if (!Browser.partitionOk(partition)) throw new org.json.JSONException("partition");
-                java.util.ArrayList<String> kept = new java.util.ArrayList<>();
-                org.json.JSONArray zs = (org.json.JSONArray) zl;
-                for (int i = 0; zs != null && i < zs.length(); i++) {
-                    Object z = zs.get(i);
-                    if (!(z instanceof String)) throw new org.json.JSONException("leave_zones");
-                    if (!((String) z).isEmpty()) kept.add((String) z);
-                }
-                zones = kept.toArray(new String[0]);
-            } catch (org.json.JSONException e) {
+            // (read whole or refused, strict RFC 8259 JSON as the other hosts read it: BrowserSettings; anything else
+            // opens none, never a default in its place)
+            BrowserSettings bs = BrowserSettings.parse(arg.substring(nl + 1));
+            if (bs == null) {
                 Host.log("view: browser refused its settings");
                 return 0;
             }
+            partition = bs.partition;
+            zones = bs.zones;
             arg = arg.substring(0, nl);
         }
         // a browser's first address: http(s) only, as the app checked (refused here too)

@@ -81,6 +81,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/TextFaces.java \
     android/app/src/main/java/dev/invar/UrlOpener.java \
     android/app/src/main/java/dev/invar/UrlParts.java \
+    android/app/src/main/java/dev/invar/BrowserSettings.java \
     android/app/src/main/java/dev/invar/UrlLaunchQueue.java \
     android/app/src/main/java/dev/invar/UpdatesQueue.java \
     android/app/src/main/java/dev/invar/NoticesQueue.java \

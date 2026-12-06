@@ -1310,11 +1310,13 @@ static int32_t player_failure(NSError *error) {
   return rule;
 }
 
-// Whether a person's gesture set off the navigation `a`, as WebKit says it of `a` itself: a link activated; NO wherever
-// it says nothing of one (a form sent, which a script's form.submit() is too; a script's own navigation, a server's
-// redirect, a reload, the app's load): WebKit has no public word for either, so none is guessed nor taken over.
+// Whether a person's gesture set off the navigation `a`: never said (NO). WKWebView's public API gives no word of a
+// person's input: its navigation types (a link activated, a form sent) are a script's a.click() and form.submit() as
+// much as a person's, so none is guessed (fail-closed). Windows (WebView2's IsUserInitiated) and Android
+// (WebResourceRequest.hasGesture) say a person's gesture; Apple and Linux say none.
 - (BOOL)gestureOf:(WKNavigationAction *)a {
-  return a.navigationType == WKNavigationTypeLinkActivated;
+  (void)a;
+  return NO;
 }
 
 // A link of a browser's left by (not followed): said to the app with whether a person's gesture set it off; its

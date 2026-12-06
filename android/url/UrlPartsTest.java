@@ -49,6 +49,26 @@ public final class UrlPartsTest {
         expect("partition NUL", UrlParts.partitionOk("a\u0000b"), false);
         expect("partition DEL", UrlParts.partitionOk("a\u007fb"), false);
         expect("partition LF", UrlParts.partitionOk("a\nb"), false);
+        // ends in a number: a standard IPv4 address or none
+        for (String bad : new String[] {"0x7f000001", "0x7f.0.0.1", "foo.0x1", "foo.0x", "foo.123", "1.2.3.4.5", "1.2.3.0x4"})
+            expect("ends in a number " + bad, UrlParts.hostCanon(bad), null);
+        expect("hex-looking name", UrlParts.hostCanon("foo.0xg"), "foo.0xg");
+        expect("name ending in letters", UrlParts.hostCanon("a1.b2"), "a1.b2");
+        // a browser's settings: strict RFC 8259, read whole
+        BrowserSettings ok = BrowserSettings.parse("{\"partition\":\"alice@example.com\",\"leave_zones\":[\"app.example\",\"\",\"b.example\"],\"x\":[1,-2.5e3,true,null,{}]}");
+        expect("settings read", ok != null && ok.partition.equals("alice@example.com") && ok.zones.length == 2, true);
+        expect("empty object", BrowserSettings.parse(" {} ") != null && BrowserSettings.parse("{}").partition.isEmpty(), true);
+        expect("escapes", BrowserSettings.parse("{\"partition\":\"a\\/b\\\\c\\\"d\\u00e9\"}").partition, "a/b\\c\"d\u00e9");
+        for (String bad : new String[] {
+                "", "not json", "{'partition':'alice'}", "{partition:\"alice\"}", "{\"partition\":\"alice\"} // c",
+                "/* c */ {}", "{\"partition\":\"alice\"} x", "{\"partition\":\"alice\"}{}", "[\"alice\"]", "\"alice\"",
+                "{\"partition\":1}", "{\"partition\":null}", "{\"partition\":[\"a\"]}", "{\"leave_zones\":\"app.example\"}",
+                "{\"leave_zones\":[\"a.example\",2]}", "{\"leave_zones\":[null]}", "{\"partition\":\"a\\u0000b\"}",
+                "{\"partition\":\"a\\u007fb\"}", "{\"partition\":\"a\\nb\"}", "{\"partition\":\"a\tb\"}",
+                "{\"partition\":\"a\\qb\"}", "{\"partition\":\"a\\xb\"}", "{\"partition\":\"a\\'b\"}", "{\"partition\":\"a\\u12\"}",
+                "{\"partition\":\"alice\"", "{\"partition\":\"alice\",}", "{\"x\":[1,]}", "{\"x\":01}", "{\"x\":+1}", "{\"x\":.5}",
+                "{\"x\":NaN}", "{\"x\":True}", "{\"partition\":\"a\u0000b\"}"})
+            expect("settings refused: " + bad, BrowserSettings.parse(bad), null);
         if (failures > 0) {
             System.err.println("UrlPartsTest: " + failures + " failed");
             System.exit(1);

@@ -719,17 +719,18 @@ static void run_browser_partitions(void) {
   // its zones: a main frame going into one (a link, a script, a redirect) left by, not loaded; another followed
   CHECK(!decide_nav(vb, @"https://login.app.example/cb?code=1", WKNavigationTypeLinkActivated));
   NSDictionary *e = last_said(vb);
-  CHECK([e[@"leave"] isEqualToString:@"https://login.app.example/cb?code=1"] && [e[@"gesture"] boolValue]);
+  // (no gesture said, a link activated included: WebKit gives no word of a person's input, a script's a.click() alike)
+  CHECK([e[@"leave"] isEqualToString:@"https://login.app.example/cb?code=1"] && e[@"gesture"] && ![e[@"gesture"] boolValue]);
   CHECK(!decide_nav(vb, @"https://app.example/", WKNavigationTypeOther));
   e = last_said(vb);
   CHECK(e[@"leave"] && ![e[@"gesture"] boolValue]);
   CHECK(decide_nav(vb, @"https://other.example/", WKNavigationTypeOther));
   CHECK(last_said(vb) == nil);
-  // a script's own going to another scheme: no gesture; a person's link: one
+  // another scheme left by: no gesture, a link activated or not
   CHECK(!decide_nav(vb, @"myapp://open", WKNavigationTypeOther));
   CHECK(![last_said(vb)[@"gesture"] boolValue]);
   CHECK(!decide_nav(vb, @"myapp://open", WKNavigationTypeLinkActivated));
-  CHECK([last_said(vb)[@"gesture"] boolValue]);
+  CHECK(![last_said(vb)[@"gesture"] boolValue]);
   // a form sent is no gesture WebKit vouches for (a script's form.submit() is one too)
   CHECK(!decide_nav(vb, @"https://app.example/form", WKNavigationTypeFormSubmitted));
   CHECK(![last_said(vb)[@"gesture"] boolValue]);

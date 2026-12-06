@@ -67,6 +67,12 @@ int main(void) {
   CHECK(mb_host_canon("xn--bcher-kva.example", 21, h, sizeof h) && !mb_host_canon("b\303\274cher.example", 15, h, sizeof h));
   CHECK(mb_host_canon("10.0.0.1", 8, h, sizeof h) && !mb_host_canon("010.0.0.1", 9, h, sizeof h));
   CHECK(!mb_host_canon("1.2.3", 5, h, sizeof h) && !mb_host_canon("1.2.3.256", 9, h, sizeof h) && !mb_host_canon("0.0.1", 5, h, sizeof h));
+  // ends in a number (WHATWG URL): a standard IPv4 address or none
+  const char *num[] = {"0x7f000001", "0x7f.0.0.1", "foo.0x1", "foo.0x", "foo.123", "1.2.3.4.5", "1.2.3.0x4", NULL};
+  for (int i = 0; num[i]; i++) CHECK(!mb_host_canon(num[i], strlen(num[i]), h, sizeof h));
+  CHECK(mb_host_canon("foo.0xg", 7, h, sizeof h) && mb_host_canon("a1.b2", 5, h, sizeof h));
+  const char *hexz[] = {"0x7f000001", "0x7f.0.0.1"};
+  CHECK(!mb_url_in_zones("http://127.0.0.1/", hexz, 2));
   char c6[64];
   CHECK(mb_ip6_canon("::ffff:1.2.3.4", 14, c6, sizeof c6) && !strcmp(c6, "0:0:0:0:0:ffff:102:304"));
   CHECK(mb_ip6_canon("0:0::1", 6, c6, sizeof c6) && !strcmp(c6, "0:0:0:0:0:0:0:1"));

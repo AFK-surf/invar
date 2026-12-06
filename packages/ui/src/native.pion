@@ -331,13 +331,17 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// main frame goes only to `http:` / `https:` addresses: one elsewhere (`mailto:`, `tel:`, an app's own scheme) is not
 /// followed but told to `leave`, and `file:`, `javascript:`, `data:` and `blob:` ones are stopped (`about:blank` aside).
 /// `leave_gesture` is told the same links with whether a person's click, tap or key set each off, as the system's web
-/// view says it of that navigation itself (`false` wherever it does not say so: its page's script, a redirect, the
+/// view says it of that navigation itself: Windows' (WebView2's `IsUserInitiated`), Android's
+/// (`WebResourceRequest.hasGesture`) and, for a new window alone, Linux's (WebKitGTK's `is_user_gesture`); `false`
+/// wherever it does not say so (Apple's web view gives no word of a person's input that a script cannot make: always
+/// `false` there; Linux's for its main frame's own navigations, stopped as they load; a redirect but Windows' own; the
 /// app's own `load`; nothing is taken over from a navigation before), both told where both are given. One of
 /// `leave_zones` (ASCII host names such as `app.example`, matched in any case, a final dot let go: the name itself or
 /// any name under it; an international name as its punycode, `xn--…`, the only way a browser says it; a standard IP
 /// address, as a zone or as the host, only itself, an IPv6 one in any of its forms; none hard-wired) is not loaded in
 /// the view either: its main frame going there by a link, a script, a new window or a server's redirect is stopped
-/// and told to `leave` as any other. Where the system's web view asks before the request
+/// and told to `leave` as any other. A zone that is none (`browser_zone`: "") is left out, and one given only such
+/// zones opens all the same, with none to leave by. Where the system's web view asks before the request
 /// goes (Apple's, Windows', Android's for its page's own navigations, a new window everywhere) it never goes out; where
 /// it says only that the main frame's load began or was redirected (Linux, whose WebKitGTK does not say which frame a
 /// navigation is for, so a frame's own is never taken for its page's; Android for the app's `load` and a form's POST)
@@ -536,8 +540,9 @@ pub fn browser_ip6(s : String) -> String {
 /// A host name (a zone of `leave_zones`, or an address's host) as hosts compare them: lower case, the brackets of an
 /// IPv6 address and any final dot let go, an IPv6 address in `browser_ip6`'s form; "" where it is no host name: only
 /// ASCII letters, digits, `-`, `.` and `_` in one (an international name as its punycode, `xn--…`, as a browser says
-/// it), and one of digits and dots alone only a standard IPv4 address (four numbers 0-255, no leading zero).
-/// url_parts.h's mb_host_canon.
+/// it), and one that ends in a number (WHATWG URL: its last label all decimal digits, or `0x` and hex digits) only a
+/// standard IPv4 address (four decimal numbers 0-255, no leading zero: `010.0.0.1`, `1.2.3`, `0x7f000001`,
+/// `0x7f.0.0.1` and `foo.0x1` are none). url_parts.h's mb_host_canon.
 pub fn browser_zone(zone : String) -> String {
   let mut z = utf16::to_lower(zone)
   let mut n = utf16::len(z)
@@ -562,9 +567,31 @@ pub fn browser_zone(zone : String) -> String {
       return ""
     }
   }
-  if browser_host_is_ip(z) {
-    // (digits and dots: a standard IPv4 address or none)
-    let parts = z.split(".")
+  // (ends in a number: its last label all digits, or 0x and hex digits (0x alone too))
+  let labels = z.split(".")
+  let last = labels[labels.length() - 1]
+  let ln = utf16::len(last)
+  let mut number = ln > 0
+  if ln >= 2 && utf16::code_unit_at(last, 0).to_int() == 0x30 && utf16::code_unit_at(last, 1).to_int() == 0x78 {
+    for k in 2..<ln {
+      if browser_hex(utf16::code_unit_at(last, k).to_int()) < 0 {
+        number = false
+      }
+    }
+  } else {
+    for k in 0..<ln {
+      let c = utf16::code_unit_at(last, k).to_int()
+      if c < 0x30 || c > 0x39 {
+        number = false
+      }
+    }
+  }
+  if number {
+    // (a standard IPv4 address or none: four decimal numbers 0-255, no leading zero)
+    if !browser_host_is_ip(z) {
+      return ""
+    }
+    let parts = labels
     if parts.length() != 4 {
       return ""
     }

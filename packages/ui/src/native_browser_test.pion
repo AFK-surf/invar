@@ -535,6 +535,11 @@ test "browser: IPv6 in any form is one host; an IP zone matches only itself" {
   debug_assert(!browser_in_zones("http://[::2]/", ["[::1]"]), "another IPv6")
   debug_assert(browser_in_zones("http://10.0.0.2/", ["10.0.0.2"]) && !browser_in_zones("http://a.10.0.0.2/", ["10.0.0.2"]), "an IP zone: itself, no name under it")
   debug_assert(browser_zone("0.0.1") == "" && browser_zone("010.0.0.1") == "" && browser_zone("1.2.3.256") == "", "only standard IPv4 zones")
+  for num in ["0x7f000001", "0x7f.0.0.1", "foo.0x1", "foo.0x", "foo.123", "1.2.3.4.5", "1.2.3.0x4"] {
+    debug_assert(browser_zone(num) == "", "ends in a number, no standard IPv4: \{num}")
+  }
+  debug_assert(browser_zone("foo.0xg") == "foo.0xg" && browser_zone("a1.b2") == "a1.b2", "names that end in no number")
+  debug_assert(!browser_in_zones("http://127.0.0.1/", ["0x7f000001", "0x7f.0.0.1"]), "hex IPv4 zones are none")
   debug_assert(browser_zone("b\u{fc}cher.example") == "" && browser_zone("XN--BCHER-KVA.example") == "xn--bcher-kva.example", "only ASCII names (punycode)")
   debug_assert(browser_in_zones("http://a.b.example/", ["b.example."]), "a name zone with a final dot")
 }
