@@ -2089,16 +2089,21 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
   opened.set(true)
   t.run_for(460.0)
   opened.set(false)
-  // Guard against `placed_window_now()` self-offset feedback oscillation (`0 -> 90 -> 45 -> 67.5...`)
-  // on the opening 6 frames of an asymmetric pill close.
+  let (_, _, rest_pw, _) = pill.placed_window_now()
+  // Guard against `placed_window_now()` self-offset feedback oscillation and verify iOS 27.0
+  // symmetric center-aligned close unfold (`dx + (rest_pw + dw) * 0.5 == rest_pw * 0.5`)
+  // with strictly monotonic non-increasing `dx` on the opening 6 frames of close.
+  let mut prev_early_dx = 1.0e9
   let mut open_step = 0
   while open_step < 6 {
     t.frame(ms=16.6666667)
-    let early_dx = tree.ground_drawn_of(pill.id()).dx
+    let sh_early = tree.ground_drawn_of(pill.id())
+    let center_err = (sh_early.dx + (rest_pw + sh_early.dw) * 0.5 - rest_pw * 0.5).abs()
     debug_assert(
-      early_dx.abs() <= 0.5,
-      "asymmetric pill close early frames must not oscillate dx (step=\{open_step}, dx=\{early_dx})",
+      center_err <= 0.5 && sh_early.dx <= prev_early_dx + 0.05,
+      "asymmetric pill close early frames must stay centered and monotonic (step=\{open_step}, dx=\{sh_early.dx}, prev=\{prev_early_dx}, center_err=\{center_err})",
     )
+    prev_early_dx = sh_early.dx
     open_step += 1
   }
   t.run_for(110.0)
@@ -2106,26 +2111,39 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
   t.frame(ms=8.3333333)
   t.frame(ms=8.3333333)
   let mut prev_dx = tree.ground_drawn_of(pill.id()).dx
+  let mut prev_delta = 0.0
+  let mut has_prev_delta = false
   let mut max_pos_jump = 0.0
-  let mut max_abs_step = 0.0
+  let mut max_accel_step = 0.0
   // Sample at 120fps across t ≈ 227..352ms spanning platter_active: true -> false (~262ms).
   let mut step = 0
   while step < 15 {
     t.frame(ms=8.3333333)
-    let dx = tree.ground_drawn_of(pill.id()).dx
+    let sh = tree.ground_drawn_of(pill.id())
+    let dx = sh.dx
+    let center_err = (dx + (rest_pw + sh.dw) * 0.5 - rest_pw * 0.5).abs()
+    debug_assert(
+      center_err <= 0.5,
+      "asymmetric pill close handoff must remain symmetrically centered (step=\{step}, center_err=\{center_err})",
+    )
     let delta = dx - prev_dx
     if delta > max_pos_jump {
       max_pos_jump = delta
     }
-    if delta.abs() > max_abs_step {
-      max_abs_step = delta.abs()
+    if has_prev_delta {
+      let accel = (delta - prev_delta).abs()
+      if accel > max_accel_step {
+        max_accel_step = accel
+      }
     }
+    prev_delta = delta
+    has_prev_delta = true
     prev_dx = dx
     step += 1
   }
   debug_assert(
-    max_pos_jump <= 0.15 && max_abs_step <= 2.5,
-    "asymmetric pill close handoff must not teleport right across platter_active flip (max_pos_jump=\{max_pos_jump}, max_abs_step=\{max_abs_step})",
+    max_pos_jump <= 0.15 && max_accel_step <= 1.2,
+    "asymmetric pill close handoff must stay C1 smooth without teleport across platter_active flip (max_pos_jump=\{max_pos_jump}, max_accel_step=\{max_accel_step})",
   )
   t.run_for(400.0)
   let rest_sh = tree.ground_drawn_of(pill.id())

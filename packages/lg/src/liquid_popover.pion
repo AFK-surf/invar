@@ -696,7 +696,7 @@ fn popover_attach_pill_trigger_morph(
             let r = clamp(lm_lerp(rb.br, f.radius, s) + rb.vr0 * h10, 0.0, dmin(cur_w, cur_h) * 0.5)
             let tau = dmax(0.0, t - rb.t0)
             let reopen_anchor = if rb.anchor_scale0 > 0.001 {
-              rb.anchor_scale0 * (1.0 - lm_smoothstep(0.0, 0.14, tau))
+              rb.anchor_scale0 * (1.0 - lm_smoothstep(0.0, 0.045, tau))
             } else {
               0.0
             }
@@ -853,47 +853,58 @@ fn popover_attach_pill_trigger_morph(
       }
       let (t, closing, _) = eval_trig()
       let g = live_pill_geom()
-      let open_wp = fn() -> Double {
+      let open_wp_and_centered = fn() -> (Double, Bool) {
         let base = lm_open_trigger_width(dmin(t, lm_open_duration_ms / 1000.0))
         match reopen_blend.get() {
           Some(rb) =>
           match reopen_decay_basis(t, rb) {
-            Some((s, h10)) => clamp(lm_lerp(rb.trig_wp0, base, s) + rb.trig_wp_v0 * h10, 0.0, 1.05)
-            None => base
+            Some((s, h10)) =>
+            if rb.blend_panel {
+              // C1 critically-damped retraction (`omega = 52`, matching native open speed) preserving
+              // exact `(trig_wp0, trig_wp_v0)` and staying centered at `pill_w * 0.5` (where close was)
+              // so mid-close reopen has zero horizontal `cx` jump and zero lingering wide cap.
+              let tau = dmax(0.0, t - rb.t0)
+              let w = 52.0
+              let e = dmath::exp(-w * tau)
+              let wp = clamp((rb.trig_wp0 + (rb.trig_wp_v0 + w * rb.trig_wp0) * tau) * e, 0.0, 1.05)
+              (wp, true)
+            } else {
+              (clamp(lm_lerp(rb.trig_wp0, base, s) + rb.trig_wp_v0 * h10, 0.0, 1.05), true)
+            }
+            None => (base, false)
           }
-          None => base
+          None => (base, false)
         }
       }
       match trig_direction {
         Horizontal =>
         if !closing {
-          let wp = open_wp()
+          let (wp, keep_center) = open_wp_and_centered()
           let cw = lm_lerp(g.core, g.pill_w, wp)
-          let cx = lm_lerp(g.tx_mid, g.pill_w * 0.5, clamp(wp, 0.0, 1.0))
+          let cx = if keep_center { g.pill_w * 0.5 } else { lm_lerp(g.tx_mid, g.pill_w * 0.5, clamp(wp, 0.0, 1.0)) }
           let r = dmin(cw, g.pill_h_eff) * 0.5
           view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
         } else {
-          // Single continuous close trajectory across the `platter_active` handoff: `lm_delayed_close_width(t)`
-          // already blends smoothly into `lm_close_trigger_width(t)` by 280ms and `clamp(wp, 0.0, 1.0)` reaches 1.0
-          // at ~315ms, avoiding a 1-frame horizontal teleport on asymmetric multi-button pills when `platter_active`
-          // turns false around ~262ms.
+          // Single continuous close trajectory centered on the pill (`g.pill_w * 0.5`), matching native
+          // iOS 27.0 grouped-pill symmetric unfold and `lm_eval_pill_morph` (`trig_cx = pill_w * 0.5`)
+          // while eliminating the 1-frame horizontal teleport across `platter_active` handoff.
           let wp = lm_delayed_close_width(t)
           let cw = lm_lerp(g.core, g.pill_w, wp)
-          let cx = lm_lerp(g.tx_mid, g.pill_w * 0.5, clamp(wp, 0.0, 1.0))
+          let cx = g.pill_w * 0.5
           let r = dmin(cw, g.pill_h_eff) * 0.5
           view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
         }
         Vertical =>
         if !closing {
-          let wp = open_wp()
+          let (wp, keep_center) = open_wp_and_centered()
           let ch = lm_lerp(g.core, g.pill_h_eff, wp)
-          let cy = lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, clamp(wp, 0.0, 1.0))
+          let cy = if keep_center { g.pill_h_eff * 0.5 } else { lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, clamp(wp, 0.0, 1.0)) }
           let r = dmin(g.pill_w, ch) * 0.5
           view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
         } else {
           let wp = lm_delayed_close_width(t)
           let ch = lm_lerp(g.core, g.pill_h_eff, wp)
-          let cy = lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, clamp(wp, 0.0, 1.0))
+          let cy = g.pill_h_eff * 0.5
           let r = dmin(g.pill_w, ch) * 0.5
           view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
         }

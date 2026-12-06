@@ -98,10 +98,13 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   debug_assert(r_large <= 26.01, "large panel close corner radius soft-capped")
   let (_, my_up, _, _, _) = lm_closing_teardrop_geometry(0.6, 100.0, 220.0, 40.0, 36.0, 190.0, 265.0, 20.0, 0.0, 0.08, 0.0)
   debug_assert(my_up == my_up, "upward close teardrop valid without NaN")
-  // 10. Monotonic horizontal convergence without stall and horizontal_side branch
+  // 10. Monotonic horizontal convergence without stall, centered chin convergence near u->0, and horizontal_side branch
   let (mx_hi, _, mw_hi, _, _) = lm_closing_teardrop_geometry(0.8, 150.0, 18.0, 74.0, 36.0, 190.0, 265.0, 20.0, 0.0, 0.04, -1.0)
   let (mx_lo, _, mw_lo, _, _) = lm_closing_teardrop_geometry(0.3, 150.0, 18.0, 74.0, 36.0, 190.0, 265.0, 20.0, 0.0, 0.16, -1.0)
   debug_assert(mx_lo >= mx_hi && mw_lo <= mw_hi, "close converges monotonically toward trigger")
+  let (mx_near, _, mw_near, _, _) = lm_closing_teardrop_geometry(0.10, 175.0, 18.0, 110.0, 40.0, 210.0, 140.0, 20.0, 0.0, 0.22, 1.0)
+  let cx_near = mx_near + mw_near * 0.5
+  debug_assert((cx_near - 175.0).abs() <= 8.0, "closing droplet must converge centered on trig_cx near u=0.10 (cx=\{cx_near})")
   let (hmx, hmy, hmw, hmh, hr) = lm_closing_teardrop_geometry(
     0.5,
     18.0,
