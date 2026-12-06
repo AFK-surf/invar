@@ -1,0 +1,516 @@
+// Regression tests for Wave 2 tap-lift liquid glass physics, C1 launch jelly, symmetric drag stretch,
+// smooth selection/chip/badge/input micro-motion, and reduced_motion 1-frame settle across packages/lg.
+
+import "signals"
+import "ui"
+import "view"
+
+fn lg_max_droplet_width(t : ui::Tester, expected_slot7 : Double) -> Double {
+  let mut best = 0.0
+  for inst in t.drawn_instances() {
+    if inst.length() > 14 && inst[5] == 6.0 && (inst[7] - expected_slot7).abs() < 0.01 {
+      if inst[2] > best {
+        best = inst[2]
+      }
+    }
+  }
+  best
+}
+
+fn lg_box_fill_red(t : ui::Tester, r : view::Drawn, side : Double) -> Double {
+  let mut found = -1.0
+  for inst in t.drawn_instances() {
+    if inst.length() > 15 &&
+      inst[5] == 0.0 &&
+      (inst[2] - side).abs() < 4.5 &&
+      (inst[3] - side).abs() < 4.5 &&
+      inst[0] >= r.x - 4.0 &&
+      inst[0] <= r.x + side + 6.0 &&
+      inst[1] >= r.y - 4.0 &&
+      inst[1] <= r.y + r.h + 4.0 &&
+      inst[11] > 0.5 {
+      found = inst[8]
+      break
+    }
+  }
+  found
+}
+
+fn lg_assert_120fps_lens_smooth(t : ui::Tester, expected_slot7 : Double, label : String) -> Unit {
+  let active : Array[Double] = []
+  let mut i = 0
+  while i < 36 {
+    t.run_for(8.3333333333)
+    let w = lg_max_droplet_width(t, expected_slot7)
+    if w > 0.0 {
+      active.push(w)
+    }
+    i += 1
+  }
+  debug_assert(active.length() >= 10, "\{label}: expected >= 10 active 120fps lens frames")
+  let mut max_d1 = 0.0
+  let mut max_d2 = 0.0
+  let mut max_d2_post = 0.0
+  let mut max_k = 0
+  let mut k = 1
+  while k < active.length() {
+    let d1 = (active[k] - active[k - 1]).abs()
+    if d1 > max_d1 {
+      max_d1 = d1
+    }
+    if k + 1 < active.length() {
+      let d2 = ((active[k + 1] - active[k]) - (active[k] - active[k - 1])).abs()
+      if d2 > max_d2 {
+        max_d2 = d2
+        max_k = k
+      }
+      if k >= 3 && d2 > max_d2_post {
+        max_d2_post = d2
+      }
+    }
+    k += 1
+  }
+  debug_assert(max_d1 < 6.0, "\{label}: 120fps lens width must have no C0 step jump (< 6.0pt/frame), got max_d1=\{max_d1}")
+  debug_assert(
+    max_d2 < 3.5,
+    "\{label}: 120fps lens width trajectory must have bounded second difference (< 3.5pt), got max_d2=\{max_d2} at k=\{max_k}/\{active.length()}",
+  )
+  debug_assert(
+    max_d2_post < 2.0 && max_d2_post < active[0] * 0.04,
+    "\{label}: 120fps post-launch lens width trajectory must have tight second difference (< 2.0pt and < 4% of pill width), got max_d2_post=\{max_d2_post}, base_w=\{active[0]}",
+  )
+}
+
+test "lg_toggle_mouse_tap_lifts_lens_jelly_and_respects_finger_only_lens" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // 1. Default mouse tap lifts clear droplet_role=2 lens (-32.0) with horizontal launch jelly and settles within move_most_ms.
+  let on = signals::signal(false)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_toggle_node(p, fn() { on.get() }, fn(v : Bool) -> Unit { on.set(v) }, fn() { "Haptics" })
+  })
+  let d = require_drawn(t, "Haptics", view::Role::Switch)
+  let cx = d.x + d.w / 2.0
+  let cy = d.y + d.h / 2.0
+  debug_assert(t.drawn_glass().length() == 0, "resting lg toggle must emit 0 glass")
+
+  t.tap(cx, cy)
+  debug_assert(on.get(), "mouse tap must toggle lg switch on")
+  let mut saw_lens = false
+  let mut peak_w = 0.0
+  let mut i = 0
+  while i < 12 {
+    t.run_for(16.6666666667)
+    let w = lg_max_droplet_width(t, -32.0)
+    if w > 0.0 {
+      saw_lens = true
+      if w > peak_w {
+        peak_w = w
+      }
+    }
+    i += 1
+  }
+  debug_assert(saw_lens, "desktop mouse tap on lg toggle must lift clear glass lens")
+  debug_assert(peak_w > thumb_w * thumb_held_scale + 1.0, "desktop mouse tap on lg toggle must launch horizontal jelly stretch")
+  t.run_for(ui::move_most_ms - 200.0)
+  debug_assert(t.drawn_glass().length() == 0, "lg toggle mouse tap must return to 0 glass within move_most_ms")
+  t.assert_idle()
+  assert_apple_ui(t, label="lg_toggle_mouse_tap_settled")
+
+  // 2. Rapid 4x reverse taps settle cleanly within move_most_ms.
+  let mut rep = 0
+  while rep < 4 {
+    t.tap(cx, cy)
+    t.run_for(16.0)
+    rep += 1
+  }
+  t.run_for(ui::move_most_ms)
+  debug_assert(on.get(), "4 rapid reverse taps return toggle to on")
+  debug_assert(t.drawn_glass().length() == 0, "rapid reverse taps settle to 0 glass")
+  t.assert_idle()
+
+  // 3. Leftward drag stretches width symmetrically (never narrows below held scale).
+  let dd_sym = DampedDrag::new(1.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let on_sym = signals::signal(true)
+  let t_sym = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_toggle_node(p, fn() { on_sym.get() }, fn(v : Bool) -> Unit { on_sym.set(v) }, fn() { "SymToggle" }, drag=dd_sym)
+  })
+  let node_sym = match dd_sym.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "drag attached"); t_sym.dispose(); t.dispose(); return }
+  }
+  let ds = require_drawn(t_sym, "SymToggle", view::Role::Switch)
+  let x_start = ds.x + ds.w - 10.0
+  t_sym.press_at(x_start, ds.y + ds.h / 2.0)
+  t_sym.run_for(300.0)
+  t_sym.move_to(x_start - 7.0, ds.y + ds.h / 2.0)
+  t_sym.run_for(16.0)
+  t_sym.move_to(x_start - 15.0, ds.y + ds.h / 2.0)
+  t_sym.run_for(16.0)
+  let vel_left = dd_sym.velocity(node_sym)
+  let (jsx, jsy) = dd_sym.jelly(node_sym, 50.0)
+  let base_sx = dd_sym.scale_x.shown(node_sym)
+  let base_sy = dd_sym.scale_y.shown(node_sym)
+  debug_assert(vel_left < -0.5, "leftward drag must produce negative velocity")
+  debug_assert(jsx > base_sx, "leftward drag must stretch width symmetrically (> scale_x)")
+  debug_assert(jsy < base_sy, "leftward drag must compress height symmetrically (< scale_y)")
+  t_sym.release(x_start - 15.0, ds.y + ds.h / 2.0)
+  t_sym.run_for(ui::move_most_ms)
+  t_sym.dispose()
+  t.dispose()
+
+  // 4. finger_only_lens=true suppresses mouse tap lens while still toggling.
+  let on2 = signals::signal(false)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_toggle_node(p, fn() { on2.get() }, fn(v : Bool) -> Unit { on2.set(v) }, fn() { "Touch Only" }, finger_only_lens=true)
+  })
+  let d2 = require_drawn(t2, "Touch Only", view::Role::Switch)
+  t2.tap(d2.x + d2.w / 2.0, d2.y + d2.h / 2.0)
+  debug_assert(on2.get(), "finger_only_lens=true mouse tap still toggles")
+  let mut k = 0
+  while k < 10 {
+    t2.run_for(20.0)
+    debug_assert(t2.drawn_glass().length() == 0, "finger_only_lens=true mouse tap must emit 0 glass")
+    k += 1
+  }
+  t2.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_slider_mouse_track_tap_lifts_lens_soft_cap_jelly_and_symmetric_drag" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  let level = signals::signal(15.0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(slot : view::View) -> Unit {
+      let _ = slot.width(view::Live::Is(Some(260.0)))
+      let _ = liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Output" })
+    })
+  })
+  let r = require_drawn(t, "Output", view::Role::Slider)
+  let cy = r.y + r.h / 2.0
+  debug_assert(t.drawn_glass().length() == 0, "resting lg slider must emit 0 glass")
+
+  t.tap(r.x + r.w * 0.85, cy)
+  debug_assert(level.get() > 75.0, "desktop mouse track tap must update slider value")
+  let mut saw_lens = false
+  let mut peak_w = 0.0
+  let mut i = 0
+  while i < 12 {
+    t.run_for(16.6666666667)
+    let w = lg_max_droplet_width(t, -16.0)
+    if w > 0.0 {
+      saw_lens = true
+      if w > peak_w {
+        peak_w = w
+      }
+    }
+    i += 1
+  }
+  debug_assert(saw_lens, "desktop mouse track tap on lg slider must lift clear droplet_role=1 lens")
+  debug_assert(peak_w > 58.5, "lg slider track tap launch jelly must stretch past 58pt via soft cap")
+  t.run_for(ui::move_most_ms - 200.0)
+  debug_assert(t.drawn_glass().length() == 0, "lg slider track tap must settle back to 0 glass within move_most_ms")
+  t.assert_idle()
+  assert_apple_ui(t, label="lg_slider_mouse_tap_settled")
+
+  // Mid-flight reverse track tap settles cleanly within move_most_ms
+  t.tap(r.x + r.w * 0.15, cy)
+  t.run_for(66.6666666667)
+  t.tap(r.x + r.w * 0.88, cy)
+  t.run_for(ui::move_most_ms)
+  debug_assert(level.get() > 78.0, "mid-flight reverse slider tap lands near 88%")
+  debug_assert(t.drawn_glass().length() == 0, "rapid reverse slider taps settle to 0 glass")
+  t.assert_idle()
+
+  // Reduced motion track tap emits 0 glass and settles in 1 frame
+  ui::set_reduced_motion(Some(true))
+  t.tap(r.x + r.w * 0.75, cy)
+  t.frame()
+  debug_assert(t.drawn_glass().length() == 0, "reduced_motion slider track tap emits 0 glass")
+  t.assert_idle()
+  ui::set_reduced_motion(Some(false))
+  t.dispose()
+
+  // finger_only_lens=true suppresses mouse track tap lens while still updating value
+  let level2 = signals::signal(15.0)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(slot : view::View) -> Unit {
+      let _ = slot.width(view::Live::Is(Some(260.0)))
+      let _ = liquid_slider_node(
+        slot,
+        fn() { level2.get() },
+        fn(v : Double) -> Unit { level2.set(v) },
+        fn() { "Touch Slider" },
+        finger_only_lens=true,
+      )
+    })
+  })
+  let r2 = require_drawn(t2, "Touch Slider", view::Role::Slider)
+  t2.tap(r2.x + r2.w * 0.85, r2.y + r2.h / 2.0)
+  debug_assert(level2.get() > 75.0, "finger_only_lens=true mouse track tap still updates slider value")
+  let mut k = 0
+  while k < 10 {
+    t2.run_for(20.0)
+    debug_assert(t2.drawn_glass().length() == 0, "finger_only_lens=true mouse track tap must emit 0 glass")
+    k += 1
+  }
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  t2.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_segmented_tap_launch_jelly_and_rapid_reverse_taps" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  let sel = signals::signal(0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_segmented_node(p, fn() { ["Day", "Week", "Month"] }, fn() { sel.get() }, fn(i : Int) -> Unit { sel.set(i) }, width=270.0)
+  })
+  let r0 = require_drawn(t, "Day", view::Role::Tab)
+  let r2 = require_drawn(t, "Month", view::Role::Tab)
+  t.tap(r2.x + r2.w / 2.0, r2.y + r2.h / 2.0)
+  debug_assert(sel.get() == 2, "segmented tap selects Month")
+  let mut saw_lens = false
+  let mut i = 0
+  while i < 12 {
+    t.run_for(16.6666666667)
+    if lg_max_droplet_width(t, -48.0) > 0.0 {
+      saw_lens = true
+    }
+    i += 1
+  }
+  debug_assert(saw_lens, "lg segmented tap must lift clear droplet_role=3 lens mid-flight")
+  t.run_for(ui::move_most_ms - 200.0)
+  t.assert_idle()
+
+  // Rapid reverse taps settle within move_most_ms with 0 lens left
+  t.tap(r0.x + r0.w / 2.0, r0.y + r0.h / 2.0)
+  t.run_for(16.0)
+  t.tap(r2.x + r2.w / 2.0, r2.y + r2.h / 2.0)
+  t.run_for(16.0)
+  t.tap(r0.x + r0.w / 2.0, r0.y + r0.h / 2.0)
+  t.run_for(ui::move_most_ms)
+  debug_assert(sel.get() == 0, "rapid reverse segmented taps land on Day")
+  debug_assert(lg_max_droplet_width(t, -48.0) == 0.0, "rapid reverse segmented taps settle lens to 0")
+  t.assert_idle()
+  t.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_selection_chip_badge_and_input_clear_smooth_motion_and_reduced_motion" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // 1. Count badge smooth width resize + C1 scale pop on increment + 1-frame reduced_motion settle
+  let cnt = signals::signal(9)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(row : view::View) -> Unit {
+      let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+      let _ = liquid_count_badge_node(row, fn() { cnt.get() }, tone=LiquidTone::Danger)
+      let _ = row.box(fn(w : view::View) -> Unit {
+        let _ = w.words(view::Live::Is("Inbox"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+      })
+    })
+  })
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+  cnt.set(120)
+  mt_assert_active(t, "lg_count_badge_increment")
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+  assert_apple_ui(t, label="lg_count_badge_99_plus")
+
+  ui::set_reduced_motion(Some(true))
+  cnt.set(150)
+  t.frame()
+  t.assert_idle()
+  ui::set_reduced_motion(Some(false))
+  t.dispose()
+
+  // 2. Removable chip smooth selection transition + reduced_motion 1-frame settle
+  let chip_sel = signals::signal(false)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_chip_node(
+      p,
+      fn() { "Active" },
+      fn() -> Unit { chip_sel.set(!chip_sel.get()) },
+      selected=fn() { chip_sel.get() },
+      on_remove=fn() -> Unit { () },
+      flat=true,
+    )
+  })
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  let cr = require_drawn(t2, "Active", view::Role::Button)
+  t2.tap(cr.x + cr.w / 2.0, cr.y + cr.h / 2.0)
+  debug_assert(chip_sel.get(), "removable chip tap toggles selected")
+  mt_assert_active(t2, "lg_removable_chip_select")
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  assert_apple_ui(t2, label="lg_removable_chip_selected")
+
+  ui::set_reduced_motion(Some(true))
+  t2.tap(cr.x + cr.w / 2.0, cr.y + cr.h / 2.0)
+  t2.frame()
+  t2.assert_idle()
+  ui::set_reduced_motion(Some(false))
+  t2.dispose()
+
+  // 3. Text field clear button along_row reveal & collapse + reduced_motion
+  let field = ui::Field::new()
+  let t3 = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(slot : view::View) -> Unit {
+      let _ = slot.width(view::Live::Is(Some(280.0)))
+      let _ = liquid_text_field_node(slot, field, label=fn() { "Filter" }, clearable=true)
+    })
+  })
+  t3.run_for(ui::move_most_ms)
+  t3.assert_idle()
+  t3.by_hand(fn() { field.set("hello") })
+  mt_assert_active(t3, "lg_text_field_clear_show")
+  t3.run_for(ui::move_most_ms)
+  t3.assert_idle()
+  assert_apple_ui(t3, label="lg_text_field_with_clear")
+
+  t3.by_hand(fn() { field.set("") })
+  t3.frame(ms=16.0)
+  t3.run_for(ui::move_most_ms)
+  t3.assert_idle()
+
+  ui::set_reduced_motion(Some(true))
+  t3.by_hand(fn() { field.set("fast") })
+  t3.frame()
+  t3.assert_idle()
+  t3.by_hand(fn() { field.set("") })
+  t3.frame()
+  t3.assert_idle()
+  ui::set_reduced_motion(None)
+  t3.dispose()
+  set_dark(None)
+}
+
+test "lg_checkbox_and_radio_mid_flight_color_interpolation" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // 1. Checkbox fill color interpolates smoothly mid-flight (no 1-frame hard cut).
+  let cb_on = signals::signal(false)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_checkbox_node(p, fn() { cb_on.get() }, fn(v : Bool) -> Unit { cb_on.set(v) }, fn() { "Sync" })
+  })
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+  let d = require_drawn(t, "Sync", view::Role::Checkbox)
+  let r_off = lg_box_fill_red(t, d, ctrl_check_size)
+  debug_assert(r_off > 0.90, "unchecked light checkbox starts near white")
+  t.tap(d.x + ctrl_check_size / 2.0, d.y + d.h / 2.0)
+  debug_assert(cb_on.get(), "checkbox tap checks it")
+  t.run_for(40.0)
+  let r_mid = lg_box_fill_red(t, d, ctrl_check_size)
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+  let r_on = lg_box_fill_red(t, d, ctrl_check_size)
+  debug_assert(r_on >= 0.0 && r_on < 0.20, "checked checkbox settles to accent blue")
+  debug_assert(
+    r_mid > r_on + 0.08 && r_mid < r_off - 0.08,
+    "checkbox mid-flight fill color must be strictly intermediate (r_off=\{r_off}, r_mid=\{r_mid}, r_on=\{r_on})",
+  )
+  ui::set_reduced_motion(Some(true))
+  t.tap(d.x + ctrl_check_size / 2.0, d.y + d.h / 2.0)
+  t.frame()
+  t.assert_idle()
+  ui::set_reduced_motion(Some(false))
+  t.dispose()
+
+  // 2. Radio button fill color interpolates smoothly mid-flight on selection change.
+  let chosen = signals::signal(0)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_radio_group_node(p, fn() { ["Auto", "Manual"] }, fn() { chosen.get() }, fn(i : Int) -> Unit { chosen.set(i) })
+  })
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  let r_man = require_drawn(t2, "Manual", view::Role::Radio)
+  let radio_off = lg_box_fill_red(t2, r_man, ctrl_radio_size)
+  debug_assert(radio_off > 0.90, "unselected light radio starts near white")
+  t2.tap(r_man.x + ctrl_radio_size / 2.0, r_man.y + r_man.h / 2.0)
+  debug_assert(chosen.get() == 1, "radio tap selects Manual")
+  t2.run_for(40.0)
+  let radio_mid = lg_box_fill_red(t2, r_man, ctrl_radio_size)
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  let radio_on = lg_box_fill_red(t2, r_man, ctrl_radio_size)
+  debug_assert(radio_on >= 0.0 && radio_on < 0.20, "selected radio settles to accent blue")
+  debug_assert(
+    radio_mid > radio_on + 0.08 && radio_mid < radio_off - 0.08,
+    "radio mid-flight fill color must be strictly intermediate (off=\{radio_off}, mid=\{radio_mid}, on=\{radio_on})",
+  )
+  ui::set_reduced_motion(Some(true))
+  let r_auto = require_drawn(t2, "Auto", view::Role::Radio)
+  t2.tap(r_auto.x + ctrl_radio_size / 2.0, r_auto.y + r_auto.h / 2.0)
+  t2.frame()
+  t2.assert_idle()
+  t2.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_tap_lens_120fps_width_trajectory_c1_smooth" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // Toggle 120fps trajectory
+  let on = signals::signal(false)
+  let t1 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_toggle_node(p, fn() { on.get() }, fn(v : Bool) -> Unit { on.set(v) }, fn() { "SmoothToggle" })
+  })
+  let d1 = require_drawn(t1, "SmoothToggle", view::Role::Switch)
+  t1.tap(d1.x + d1.w / 2.0, d1.y + d1.h / 2.0)
+  lg_assert_120fps_lens_smooth(t1, -32.0, "lg_toggle")
+  t1.run_for(ui::move_most_ms)
+  t1.assert_idle()
+  t1.dispose()
+
+  // Slider 120fps trajectory
+  let level = signals::signal(15.0)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(slot : view::View) -> Unit {
+      let _ = slot.width(view::Live::Is(Some(260.0)))
+      let _ = liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "SmoothSlider" })
+    })
+  })
+  let d2 = require_drawn(t2, "SmoothSlider", view::Role::Slider)
+  t2.tap(d2.x + d2.w * 0.85, d2.y + d2.h / 2.0)
+  lg_assert_120fps_lens_smooth(t2, -16.0, "lg_slider")
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  t2.dispose()
+
+  // Segmented 120fps trajectory
+  let sel = signals::signal(0)
+  let t3 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_segmented_node(p, fn() { ["Day", "Week", "Month"] }, fn() { sel.get() }, fn(i : Int) -> Unit { sel.set(i) }, width=270.0)
+  })
+  let d3 = require_drawn(t3, "Month", view::Role::Tab)
+  t3.tap(d3.x + d3.w / 2.0, d3.y + d3.h / 2.0)
+  lg_assert_120fps_lens_smooth(t3, -48.0, "lg_segmented")
+  t3.run_for(ui::move_most_ms)
+  t3.assert_idle()
+  t3.dispose()
+
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}

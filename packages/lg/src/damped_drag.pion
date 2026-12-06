@@ -11,7 +11,27 @@ fn value_spring(threshold : Double) -> motion::Spec {
 }
 
 fn speed_spring(threshold : Double) -> motion::Spec {
-  motion::spring(ratio=0.5, stiffness=300.0, threshold=threshold * 10.0)
+  motion::spring(ratio=1.0, stiffness=300.0, threshold=threshold * 10.0)
+}
+
+let lg_lens_alpha_floor : Double = 0.05
+
+fn lg_lift_curve(p : Double) -> Double {
+  lm_smoothstep(lg_lens_alpha_floor, 1.0, p)
+}
+
+fn lg_soft_cap_grow_x(base_grow_x : Double, vel_extra : Double, cap : Double) -> Double {
+  let base = dmin(base_grow_x, cap)
+  if vel_extra > 0.0 {
+    let room = dmax(0.0, cap - base)
+    if room > 0.0 {
+      base + room * vel_extra / (room + vel_extra)
+    } else {
+      base
+    }
+  } else {
+    dmin(base_grow_x + vel_extra, cap)
+  }
 }
 
 pub struct DampedDrag {
@@ -97,14 +117,22 @@ pub fn DampedDrag::pressed(self : DampedDrag, n : view::View) -> Double {
   self.press_w.shown(n)
 }
 
+pub fn DampedDrag::pressing(self : DampedDrag) -> Bool {
+  self.press_w.target() > 0.001
+}
+
+pub fn DampedDrag::pressed_now(self : DampedDrag) -> Double {
+  self.press_w.value_at(self.at().cause_at())
+}
+
 pub fn DampedDrag::velocity(self : DampedDrag, n : view::View) -> Double {
   self.speed_w.shown(n)
 }
 
 pub fn DampedDrag::jelly(self : DampedDrag, n : view::View, per : Double) -> (Double, Double) {
-  let v = self.speed_w.shown(n) / per
-  let sx = self.scale_x.shown(n) / (1.0 - clamp(v * 0.75, -0.2, 0.2))
-  let sy = self.scale_y.shown(n) * (1.0 - clamp(v * 0.25, -0.2, 0.2))
+  let v = (self.speed_w.shown(n) / per).abs()
+  let sx = self.scale_x.shown(n) / (1.0 - clamp(v * 0.75, 0.0, 0.2))
+  let sy = self.scale_y.shown(n) * (1.0 - clamp(v * 0.25, 0.0, 0.2))
   (sx, sy)
 }
 
@@ -112,7 +140,9 @@ pub fn DampedDrag::press(self : DampedDrag) -> Unit {
   let n = self.at()
   self.last.v = None
   self.cancel_release()
+  self.cancel_still()
   self.press_gen.set(self.press_gen.untracked() + 1)
+  self.speed_w.go(n, 0.0, speed_spring(self.threshold))
   self.press_w.go(n, 1.0, motion::backdrop_press_spring)
   self.scale_x.go(n, self.held_scale, motion::backdrop_scale_x_spring)
   self.scale_y.go(n, self.held_scale, motion::backdrop_scale_y_spring)
@@ -128,18 +158,112 @@ fn DampedDrag::cancel_release(self : DampedDrag) -> Unit {
   }
 }
 
-pub fn DampedDrag::release(self : DampedDrag) -> Unit {
+fn DampedDrag::cancel_still(self : DampedDrag) -> Unit {
+  match self.stilling.v {
+    Some(f) => {
+      self.stilling.v = None
+      f()
+    }
+    None => ()
+  }
+}
+
+pub fn DampedDrag::drop_lens(self : DampedDrag) -> Unit {
+  self.cancel_release()
+  self.cancel_still()
+  self.press_w.put(0.0)
+  self.scale_x.put(self.rest_scale)
+  self.scale_y.put(self.rest_scale)
+  self.speed_w.put(0.0)
+}
+
+pub fn DampedDrag::launch_jelly(self : DampedDrag, velocity : Double) -> Unit {
+  if velocity != 0.0 {
+    self.speed_w.go(self.at(), 0.0, speed_spring(self.threshold), velocity=velocity)
+  }
+}
+
+/// Tap-driven switch for segmented controls: settles toward `v` and injects a span-scaled
+/// C1-safe launch jelly impulse when lifting from rest (`!was_already_lifted`).
+pub fn DampedDrag::tap_switch(
+  self : DampedDrag,
+  v : Double,
+  hops : Double,
+  was_already_lifted~ : Bool = false,
+  within_frac~ : Double = 0.08,
+  press_cutoff~ : Double = lg_lens_alpha_floor,
+) -> Unit {
+  self.settle_to(v, within_frac=within_frac, relative_trip=true, press_cutoff=press_cutoff)
+  if !was_already_lifted && self.pressing() && hops != 0.0 {
+    let dir = if hops > 0.0 { 1.0 } else { -1.0 }
+    let mag = clamp(hops.abs(), 1.0, 2.0)
+    self.launch_jelly(dir * (38.0 + 18.0 * (mag - 1.0)))
+  }
+}
+
+pub fn DampedDrag::release(
+  self : DampedDrag,
+  within_frac~ : Double = 0.025,
+  relative_trip~ : Bool = false,
+  press_cutoff~ : Double = 0.0,
+) -> Unit {
   let n = self.at()
   self.cancel_release()
   let now = n.cause_at()
-  let within = (self.hi - self.lo) * 0.025
+  if !self.pressing() && self.press_w.value_at(now) <= 0.001 {
+    return
+  }
   let aim = self.value_w.target()
-  let near = fn(t : Double) -> Bool { (self.value_w.value_at(t) - aim).abs() < within }
   let down = fn() -> Unit {
     self.press_w.go(n, 0.0, motion::backdrop_press_spring)
     self.scale_x.go(n, self.rest_scale, motion::backdrop_scale_x_spring)
     self.scale_y.go(n, self.rest_scale, motion::backdrop_scale_y_spring)
+    let down_at = n.cause_at()
+    let press_end = self.press_w.end()
+    let still_at = if press_cutoff > 0.0 && press_end > down_at {
+      let mut ts = press_end
+      while ts > down_at && self.press_w.value_at(ts - 1.0) <= press_cutoff {
+        ts -= 1.0
+      }
+      ts
+    } else {
+      press_end
+    }
+    if still_at <= down_at {
+      if press_cutoff > 0.0 {
+        self.press_w.put(0.0)
+      }
+      self.scale_x.put(self.rest_scale)
+      self.scale_y.put(self.rest_scale)
+      self.speed_w.put(0.0)
+    } else {
+      self.cancel_still()
+      self.stilling.v = Some(
+        n.at_moment(still_at, fn() -> Unit {
+          self.stilling.v = None
+          if !self.pressing() {
+            if press_cutoff > 0.0 {
+              self.press_w.put(0.0)
+            }
+            self.scale_x.put(self.rest_scale)
+            self.scale_y.put(self.rest_scale)
+            self.speed_w.put(0.0)
+          }
+        }),
+      )
+    }
   }
+  let within = if relative_trip {
+    let dist = (aim - self.value_w.value_at(now)).abs()
+    if dist <= self.threshold {
+      down()
+      return
+    }
+    dist * within_frac
+  } else {
+    (self.hi - self.lo) * within_frac
+  }
+  let near = fn(t : Double) -> Bool { (self.value_w.value_at(t) - aim).abs() < within }
   if near(now) || !self.value_w.goes_at(now) {
     down()
     return
@@ -171,15 +295,12 @@ pub fn DampedDrag::update_value(self : DampedDrag, v : Double) -> Unit {
     None => ()
   }
   self.last.v = Some((to, now))
-  self.value_w.go(n, to, value_spring(self.threshold))
+  self.value_w.go(n, to, value_spring(self.threshold), marks_turn=true)
   self.still_at_rest(n)
 }
 
 fn DampedDrag::still_at_rest(self : DampedDrag, n : view::View) -> Unit {
-  match self.stilling.v {
-    Some(f) => f()
-    None => ()
-  }
+  self.cancel_still()
   let end = self.value_w.end()
   self.stilling.v = Some(
     n.at_moment(end, fn() -> Unit {
@@ -190,18 +311,38 @@ fn DampedDrag::still_at_rest(self : DampedDrag, n : view::View) -> Unit {
   )
 }
 
-pub fn DampedDrag::animate_to(self : DampedDrag, v : Double) -> Unit {
+pub fn DampedDrag::settle_to(
+  self : DampedDrag,
+  v : Double,
+  within_frac~ : Double = 0.025,
+  relative_trip~ : Bool = false,
+  press_cutoff~ : Double = 0.0,
+) -> Unit {
   let n = self.at()
-  self.press()
+  self.cancel_still()
+  self.last.v = None
   let to = clamp(v, self.lo, self.hi)
-  self.value_w.go(n, to, value_spring(self.threshold))
+  self.value_w.go(n, to, value_spring(self.threshold), marks_turn=true)
   self.speed_w.go(n, 0.0, speed_spring(self.threshold))
-  self.release()
+  self.release(within_frac=within_frac, relative_trip=relative_trip, press_cutoff=press_cutoff)
+}
+
+pub fn DampedDrag::animate_to(
+  self : DampedDrag,
+  v : Double,
+  within_frac~ : Double = 0.025,
+  relative_trip~ : Bool = false,
+  press_cutoff~ : Double = 0.0,
+) -> Unit {
+  self.press()
+  self.settle_to(v, within_frac=within_frac, relative_trip=relative_trip, press_cutoff=press_cutoff)
 }
 
 pub fn DampedDrag::slide_to(self : DampedDrag, v : Double) -> Unit {
   let n = self.at()
+  self.cancel_still()
+  self.last.v = None
   let to = clamp(v, self.lo, self.hi)
-  self.value_w.go(n, to, value_spring(self.threshold))
+  self.value_w.go(n, to, value_spring(self.threshold), marks_turn=true)
   self.speed_w.go(n, 0.0, speed_spring(self.threshold))
 }

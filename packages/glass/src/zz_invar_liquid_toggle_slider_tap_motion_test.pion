@@ -1,0 +1,152 @@
+// Regression tests for tap-flight clear liquid glass lens, C1 launch jelly stretch,
+// smoothstep crossfade, and press_cutoff settling on `liquid_toggle_node` and `liquid_slider_node`.
+
+import "signals"
+import "ui"
+import "view"
+
+fn max_droplet_width(t : ui::Tester, expected_slot7 : Double) -> Double {
+  let mut best = 0.0
+  for inst in t.drawn_instances() {
+    if inst.length() > 14 && inst[5] == 6.0 && (inst[7] - expected_slot7).abs() < 0.01 {
+      if inst[2] > best {
+        best = inst[2]
+      }
+    }
+  }
+  best
+}
+
+test "liquid_toggle_node: tap launches clear glass lens + jelly stretch and settles within move_most_ms (mouse & finger, rapid reverse)" {
+  for dark in [false, true] {
+    for is_finger in [false, true] {
+      let on = signals::signal(false)
+      let pointing = if is_finger { ui::Pointing::Finger } else { ui::Pointing::Mouse }
+      let t = ui::Tester::new(fn(_c) { }, w=260.0, h=140.0, dark=dark, platform=if is_finger { 1 } else { 0 }, pointing=pointing, native=pointing)
+      set_dark(Some(dark))
+      ui::set_glass_solid(None)
+      ui::set_view_app(fn(root : view::View) {
+        let _ = root.box(fn(page : view::View) {
+          let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+          let _ = liquid_toggle_node(page, fn() { on.get() }, fn(v : Bool) { on.set(v) }, fn() { "Sync" })
+        })
+      })
+      t.draw()
+      check_eq_i(t.drawn_glass().length(), 0, "resting toggle must draw 0 glass")
+
+      let r = t.get(view::Role::Switch, label="Sync").rect
+      let cx = r.0 + r.2 / 2.0
+      let cy = r.1 + r.3 / 2.0
+
+      // 1. Single tap: lifts clear droplet_role=2 lens (-32.0) with horizontal launch jelly stretch (> held rest width)
+      t.tap(cx, cy)
+      check_eq_b(on.untracked(), true, "tap must toggle on")
+      let mut saw_lens = false
+      let mut peak_w = 0.0
+      let mut step = 0
+      while step < 12 {
+        t.run_for(16.6666666667)
+        let w = max_droplet_width(t, -32.0)
+        if w > 0.0 {
+          saw_lens = true
+          if w > peak_w {
+            peak_w = w
+          }
+        }
+        step = step + 1
+      }
+      check_eq_b(saw_lens, true, "toggle tap must lift clear droplet_role=2 lens")
+      // Resting held width at p=1 is thumb_w * thumb_held_scale = 37 * 1.6 = 59.2pt;
+      // tap launch jelly stretches past base_w during mid-flight (even while p < 1).
+      check(peak_w > thumb_w * thumb_held_scale + 1.0, "toggle tap launch jelly must stretch lens past base held width")
+
+      // Must settle strictly within ui::move_most_ms (200ms already stepped above).
+      t.run_for(ui::move_most_ms - 200.0)
+      check_eq_i(t.drawn_glass().length(), 0, "toggle tap must settle back to 0 glass within move_most_ms")
+      t.assert_idle()
+      check_eq_i(t.audit().length(), 0, "toggle settled audit must be clean")
+
+      // 2. Four rapid reverse taps (16ms apart): stays C1 continuous, zero relayout, settles within move_most_ms.
+      t.tree_frames_from_now()
+      let mut rep = 0
+      while rep < 4 {
+        t.tap(cx, cy)
+        t.run_for(16.0)
+        rep = rep + 1
+      }
+      t.run_for(ui::move_most_ms)
+      check_eq_b(on.untracked(), true, "4 rapid reverse taps return to true")
+      check_eq_i(t.drawn_glass().length(), 0, "rapid reverse toggle taps must settle to 0 glass within move_most_ms")
+      t.assert_idle()
+      for f in t.tree_frames() {
+        check_eq_i(f.laid, 0, "rapid reverse toggle taps must cause 0 relayout")
+      }
+      t.dispose()
+    }
+  }
+  set_dark(None)
+}
+
+test "liquid_slider_node: track tap lifts clear glass lens with uncapped soft-cap jelly stretch and settles within move_most_ms" {
+  for dark in [false, true] {
+    let level = signals::signal(15.0)
+    let t = ui::Tester::new(fn(_c) { }, w=340.0, h=140.0, dark=dark, platform=0, pointing=.Mouse, native=.Mouse)
+    set_dark(Some(dark))
+    ui::set_glass_solid(None)
+    ui::set_view_app(fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+        let _ = page.box(fn(slot : view::View) {
+          let _ = slot.width(view::Live::Is(Some(260.0)))
+          let _ = liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) { level.set(v) }, fn() { "Level" })
+        })
+      })
+    })
+    t.draw()
+    check_eq_i(t.drawn_glass().length(), 0, "resting slider must draw 0 glass")
+
+    let r = t.get(view::Role::Slider, label="Level").rect
+    let cy = r.1 + r.3 / 2.0
+
+    // 1. Track tap from 15% to 85%: lifts droplet_role=1 lens (-16.0) AND stretches past 58.0pt via C1 soft cap.
+    t.tap(r.0 + r.2 * 0.85, cy)
+    check(level.untracked() > 75.0, "track tap at 85% must update slider value")
+    let mut saw_lens = false
+    let mut peak_w = 0.0
+    let mut step = 0
+    while step < 12 {
+      t.run_for(16.6666666667)
+      let w = max_droplet_width(t, -16.0)
+      if w > 0.0 {
+        saw_lens = true
+        if w > peak_w {
+          peak_w = w
+        }
+      }
+      step = step + 1
+    }
+    check_eq_b(saw_lens, true, "slider track tap must lift clear droplet_role=1 lens")
+    check(peak_w > 58.5, "slider track tap launch jelly must stretch past 58pt base held width without dead-clamping")
+
+    // Must settle strictly within ui::move_most_ms.
+    t.run_for(ui::move_most_ms - 200.0)
+    check_eq_i(t.drawn_glass().length(), 0, "slider track tap must settle back to 0 glass within move_most_ms")
+    t.assert_idle()
+    check_eq_i(t.audit().length(), 0, "slider settled audit must be clean")
+
+    // 2. Mid-flight reverse track tap: zero relayout and clean settle within move_most_ms.
+    t.tree_frames_from_now()
+    t.tap(r.0 + r.2 * 0.15, cy)
+    t.run_for(66.6666666667)
+    t.tap(r.0 + r.2 * 0.90, cy)
+    t.run_for(ui::move_most_ms)
+    check(level.untracked() > 80.0, "mid-flight reverse track tap lands near 90%")
+    check_eq_i(t.drawn_glass().length(), 0, "rapid reverse slider taps must settle to 0 glass")
+    t.assert_idle()
+    for f in t.tree_frames() {
+      check_eq_i(f.laid, 0, "rapid reverse slider taps must cause 0 relayout")
+    }
+    t.dispose()
+  }
+  set_dark(None)
+}

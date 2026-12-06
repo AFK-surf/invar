@@ -92,6 +92,7 @@ pub fn liquid_segmented_node(
   }
   let current = ui::ref_new(signals::untracked(selected))
   let lifted = ui::ref_new(false)
+  let lifted_before_press = ui::ref_new(false)
   let pressed_idx = ui::ref_new(signals::untracked(selected))
   let strip_origin_x = fref(0.0)
   headless::radio_group(
@@ -236,15 +237,19 @@ pub fn liquid_segmented_node(
           let (rx, rw) = rect_at(dd.value(n))
           let th_tot = total_h()
           let ih = inner_h()
-          let (sx, sy) = if no_lens() { (1.0, 1.0) } else { dd.jelly(n, 10.0) }
-          let tw = dmax(0.0, rw + dmin(rw * (sx - 1.0), ctrl_seg_max_grow_x))
-          let th = ih * sy
-          let r = th / 2.0
+          let p = clamp(lens(n), 0.0, 1.0)
+          let k = 0.25 * lg_lift_curve(p)
+          let (pw, ph) = if k > 0.0 {
+            (rw + 20.0 * k, lerp(ih, th_tot + 13.0, k))
+          } else {
+            (rw, ih)
+          }
+          let r = ph / 2.0
           view::GroundShape::{
-            dx: rx + (rw - tw) / 2.0,
-            dy: (th_tot - th) / 2.0,
-            dw: tw,
-            dh: th - ih,
+            dx: rx + (rw - pw) / 2.0,
+            dy: (th_tot - ph) / 2.0,
+            dw: pw,
+            dh: ph - ih,
             corners: Some((r, r, r, r)),
           }
         }
@@ -266,7 +271,7 @@ pub fn liquid_segmented_node(
             .height(view::Live::By(fn() { Some(inner_h()) }))
             .radius(view::Live::By(fn() { inner_h() / 2.0 }))
             .ground(view::Live::By(fn() { ctrl_seg_thumb_idle(is_dark_in(pill)) }))
-            .alpha(view::Live::By(fn() { clamp(1.0 - clamp(lens(pill), 0.0, 1.0) * 1.6, 0.0, 1.0) }))
+            .alpha(view::Live::By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(pill), 0.0, 1.0)) }))
             .ground_drawn(view::Live::By(fn() { thumb_shape(pill) }))
           })
         })
@@ -279,14 +284,19 @@ pub fn liquid_segmented_node(
           let to = clamp(dd.target().round(), 0.0, last)
           let i = to.to_int()
           current.v = i
-          dd.update_value(to)
-          if lifted.v {
-            dd.release()
+          if no_lens() {
+            dd.drop_lens()
+            dd.slide_to(to)
+          } else if lifted.v {
+            dd.settle_to(to, within_frac=0.18, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+          } else {
+            dd.slide_to(to)
           }
           if i != signals::untracked(selected) {
             on_select(i)
           }
           lifted.v = false
+          lifted_before_press.v = false
           holding.set(false)
         }
         let on_drag = fn(d : view::Drag) -> Unit {
@@ -419,6 +429,7 @@ pub fn liquid_segmented_node(
                         let (ix0, _, _) = geom_of(idx)
                         strip_origin_x.v = d.wx - (ix0 + d.x)
                         pressed_idx.v = idx
+                        lifted_before_press.v = dd.pressing() || dd.pressed_now() > lg_lens_alpha_floor
                         if !no_lens() {
                           lifted.v = true
                           holding.set(true)
@@ -430,15 +441,22 @@ pub fn liquid_segmented_node(
                       },
                       tap=fn(_d : view::Drag) -> Unit {
                         dd.set_hi(last_fn())
+                        let prev = signals::untracked(selected)
                         let i = pressed_idx.v
+                        let was_already_lifted = lifted_before_press.v
                         current.v = i
-                        dd.slide_to(i.to_double())
-                        if lifted.v {
-                          dd.release()
-                          lifted.v = false
-                          holding.set(false)
+                        if no_lens() {
+                          dd.drop_lens()
+                          dd.slide_to(i.to_double())
+                        } else if lifted.v {
+                          dd.tap_switch(i.to_double(), (i - prev).to_double(), was_already_lifted=was_already_lifted)
+                        } else {
+                          dd.slide_to(i.to_double())
                         }
-                        if i != signals::untracked(selected) {
+                        lifted.v = false
+                        lifted_before_press.v = false
+                        holding.set(false)
+                        if i != prev {
                           on_select(i)
                         }
                       },
@@ -463,17 +481,23 @@ pub fn liquid_segmented_node(
           )
         })
         let lens_shape = fn(n : view::View) -> view::GroundShape {
+          let p = clamp(lens(n), 0.0, 1.0)
+          if p <= lg_lens_alpha_floor {
+            return view::ground_as_laid
+          }
           let (rx, rw) = rect_at(dd.value(n))
           let th_tot = total_h()
           let ih = inner_h()
-          let p = clamp(lens(n), 0.0, 1.0)
-          let v = if no_lens() { 0.0 } else { dd.velocity(n) / 10.0 }
-          let stretch_x = 1.0 / (1.0 - clamp(v * 0.75, -0.2, 0.2))
-          let stretch_y = 1.0 - clamp(v * 0.25, -0.2, 0.2)
-          let base_lw = rw + lerp(0.0, 20.0, p)
-          let base_lh = lerp(ih, th_tot + 13.0, p)
-          let tw = dmax(0.0, rw + dmin(base_lw * stretch_x - rw, ctrl_seg_max_grow_x))
-          let th = base_lh * stretch_y
+          let lp = lg_lift_curve(p)
+          let vel_scale = lm_smoothstep(0.0, 0.25, lp)
+          let v = if no_lens() { 0.0 } else { (dd.velocity(n) / 10.0).abs() * vel_scale }
+          let stretch_x = 1.0 / (1.0 - clamp(v * 0.75, 0.0, 0.2))
+          let stretch_y = 1.0 - clamp(v * 0.25, 0.0, 0.2)
+          let base_grow_x = lerp(0.0, 20.0, lp)
+          let grow_x = lg_soft_cap_grow_x(base_grow_x, rw * (stretch_x - 1.0), ctrl_seg_max_grow_x)
+          let base_lh = lerp(ih, th_tot + 13.0, lp)
+          let tw = dmax(0.0, rw + grow_x)
+          let th = dmax(0.0, base_lh * stretch_y)
           let r = th / 2.0
           view::GroundShape::{
             dx: rx + (rw - tw) / 2.0,
@@ -486,7 +510,7 @@ pub fn liquid_segmented_node(
         // Lazy-mount the clear refraction loupe AFTER `row` on first press so dragging magnifies and
         // refracts segment labels underneath (iOS 26/27 optical Z-order) while keeping 0 glass at rest.
         let lens_mounted : signals::Signal[Bool] = signals::signal(false)
-        inner.reacts(fn() { !no_lens() && (holding.get() || dd.pressed(inner) > 0.001) }, fn(active : Bool) -> Unit {
+        inner.reacts(fn() { !no_lens() && (holding.get() || dd.pressed(inner) > lg_lens_alpha_floor) }, fn(active : Bool) -> Unit {
           if active && !lens_mounted.untracked() {
             lens_mounted.set(true)
           }
@@ -502,11 +526,14 @@ pub fn liquid_segmented_node(
             .width(view::Live::Is(Some(0.0)))
             .height(view::Live::By(fn() { Some(inner_h()) }))
             .radius(view::Live::By(fn() { inner_h() / 2.0 }))
-            .shadow(view::Live::By(fn() { lg_seg_lens_shadow(full()) }))
+            .shadow(view::Live::By(fn() {
+              let p = full()
+              if p > lg_lens_alpha_floor { lg_seg_lens_shadow(lg_lift_curve(p)) } else { shadow_none }
+            }))
             .shadow_outside(view::Live::Is(true))
             .glass(view::Live::By(fn() {
               let p = full()
-              if p > 0.001 {
+              if p > lg_lens_alpha_floor {
                 Some(
                   lg_clear_lens_glass(
                     p,
@@ -524,7 +551,7 @@ pub fn liquid_segmented_node(
                 None
               }
             }))
-            .alpha(view::Live::By(full))
+            .alpha(view::Live::By(fn() { lm_smoothstep(lg_lens_alpha_floor, 0.65, full()) }))
             .ground_drawn(view::Live::By(fn() { lens_shape(gl) }))
           },
           at_once=true,

@@ -50,7 +50,6 @@ pub fn liquid_checkbox_node(
       .gap(view::Live::By(fn() { if label() != "" { ctrl_check_gap } else { 0.0 } }))
       .alpha(view::Live::By(fn() { if cb.disabled() { ctrl_disabled_alpha } else { 1.0 } }))
     let _ = row.box(fn(bx : view::View) -> Unit {
-      let filled = fn() -> Bool { cb.on() || cb.mixed() }
       let _ = bx
         .width(view::Live::Is(Some(ctrl_check_size)))
         .height(view::Live::Is(Some(ctrl_check_size)))
@@ -58,12 +57,18 @@ pub fn liquid_checkbox_node(
         .radius(view::Live::Is(ctrl_check_radius))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        .ground(view::Live::By(fn() { ctrl_check_bg(filled(), tint, is_dark_in(bx)) }))
+        .ground(view::Live::By(fn() {
+          let d = is_dark_in(bx)
+          let t = clamp(check_way.shown(bx), 0.0, 1.0)
+          lerp_color(ctrl_check_bg(false, tint, d), ctrl_check_bg(true, tint, d), t)
+        }))
         .edge(view::Live::By(fn() {
-          if filled() {
+          let t = clamp(check_way.shown(bx), 0.0, 1.0)
+          let w = ctrl_hairline_w * (1.0 - t)
+          if w <= 0.01 {
             (0.0, clear)
           } else {
-            (ctrl_hairline_w, ctrl_check_border_ink(is_dark_in(bx)))
+            (w, alpha(ctrl_check_border_ink(is_dark_in(bx)), 1.0 - t))
           }
         }))
         .scale(view::Live::By(fn() { 1.0 - 0.10 * clamp(press_way.shown(bx), 0.0, 1.0) }))
@@ -181,12 +186,18 @@ pub fn liquid_radio_group_node(
                   .radius(view::Live::Is(r))
                   .lines_up(view::Live::Is(Some(view::Along::Middle)))
                   .lies_along(view::Live::Is(view::Lies::Middle))
-                  .ground(view::Live::By(fn() { ctrl_check_bg(it.chosen(), tint, is_dark_in(circle)) }))
+                  .ground(view::Live::By(fn() {
+                    let d = is_dark_in(circle)
+                    let t = clamp(dot_way.shown(circle), 0.0, 1.0)
+                    lerp_color(ctrl_check_bg(false, tint, d), ctrl_check_bg(true, tint, d), t)
+                  }))
                   .edge(view::Live::By(fn() {
-                    if it.chosen() {
+                    let t = clamp(dot_way.shown(circle), 0.0, 1.0)
+                    let w = ctrl_hairline_w * (1.0 - t)
+                    if w <= 0.01 {
                       (0.0, clear)
                     } else {
-                      (ctrl_hairline_w, ctrl_check_border_ink(is_dark_in(circle)))
+                      (w, alpha(ctrl_check_border_ink(is_dark_in(circle)), 1.0 - t))
                     }
                   }))
                   .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_way.shown(circle), 0.0, 1.0) }))
@@ -432,33 +443,32 @@ pub fn liquid_chip_node(
       clear
     }
   }
-  let eff_flat_fill = fn(d : Bool) -> Int64 {
-    if selected() {
-      if tint != clear { tint } else { ctrl_flat_selected_fill(d) }
-    } else {
-      ctrl_flat_fill(d)
-    }
+  let eff_flat_fill_at = fn(d : Bool, t : Double) -> Int64 {
+    let sel_fill = if tint != clear { tint } else { ctrl_flat_selected_fill(d) }
+    lerp_color(ctrl_flat_fill(d), sel_fill, clamp(t, 0.0, 1.0))
   }
-  let eff_flat_edge = fn(d : Bool) -> (Double, Int64) {
-    if selected() {
-      if d { (0.5, 0xFFFFFF1FL) } else { (0.0, clear) }
-    } else {
-      ctrl_flat_edge(d)
-    }
+  let eff_flat_edge_at = fn(d : Bool, t : Double) -> (Double, Int64) {
+    let f = clamp(t, 0.0, 1.0)
+    let (w0, c0) = ctrl_flat_edge(d)
+    let (w1, c1) = if d { (0.5, 0xFFFFFF1FL) } else { (0.0, clear) }
+    let w = lerp(w0, w1, f)
+    if w <= 0.01 { (0.0, clear) } else { (w, lerp_color(c0, c1, f)) }
   }
-  let fg_ink = fn(v : view::View) -> Int64 { if selected() { white } else { colors_in(v).content } }
-  let draw_body = fn(c : view::View) -> Unit {
+  let fg_ink_at = fn(v : view::View, t : Double) -> Int64 {
+    lerp_color(colors_in(v).content, white, clamp(t, 0.0, 1.0))
+  }
+  let draw_body = fn(c : view::View, sel_t : (view::View) -> Double) -> Unit {
     match lead {
       Some(draw_lead) => {
         let _ = c.box(fn(l : view::View) -> Unit {
           let _ = l.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
-          draw_lead(l, fn() { fg_ink(l) })
+          draw_lead(l, fn() { fg_ink_at(l, sel_t(l)) })
         })
       }
       None => ()
     }
     let _ = c.box(fn(w : view::View) -> Unit {
-      let _ = w.words(view::Live::By(label), look=words_at(ctrl_type_chip, weight=weight_medium)).ink(view::Live::By(fn() { fg_ink(w) }))
+      let _ = w.words(view::Live::By(label), look=words_at(ctrl_type_chip, weight=weight_medium)).ink(view::Live::By(fn() { fg_ink_at(w, sel_t(w)) }))
     })
   }
   match on_remove {
@@ -504,8 +514,8 @@ pub fn liquid_chip_node(
           // Content Layer / glass overlay (`is_flat`): solid Apple control; floating: Liquid Glass.
           if is_flat {
             let _ = face
-              .ground(view::Live::By(fn() { eff_flat_fill(is_dark_in(face)) }))
-              .edge(view::Live::By(fn() { eff_flat_edge(is_dark_in(face)) }))
+              .ground(view::Live::By(fn() { eff_flat_fill_at(is_dark_in(face), sel_way.shown(face)) }))
+              .edge(view::Live::By(fn() { eff_flat_edge_at(is_dark_in(face), sel_way.shown(face)) }))
           } else {
             lg_apply_glass_surface(face, fn() {
               let d = is_dark_in(face)
@@ -530,7 +540,7 @@ pub fn liquid_chip_node(
                 }
               }))
           })
-          draw_body(face)
+          draw_body(face, fn(v : view::View) -> Double { sel_way.shown(v) })
           lg_focus_ring(face, is_focus, ctrl_chip_r)
         })
       }
@@ -548,6 +558,10 @@ pub fn liquid_chip_node(
       let inner_r = ctrl_chip_r - ctrl_chip_pad_rm
       let rm_hit_out_y = (ctrl_hit_least - ctrl_chip_rm_size) / 2.0
       parent.box(loc=loc, fn(cap : view::View) -> Unit {
+        let sel_way = motion::NodeWay::new(if signals::untracked(selected) { 1.0 } else { 0.0 })
+        cap.reacts(at_start=false, selected, fn(on : Bool) -> Unit {
+          sel_way.go(cap, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
+        })
         let _ = cap
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -559,8 +573,8 @@ pub fn liquid_chip_node(
           .alpha(view::Live::By(fn() { if disabled() { ctrl_disabled_alpha } else { 1.0 } }))
         if is_flat {
           let _ = cap
-            .ground(view::Live::By(fn() { eff_flat_fill(is_dark_in(cap)) }))
-            .edge(view::Live::By(fn() { eff_flat_edge(is_dark_in(cap)) }))
+            .ground(view::Live::By(fn() { eff_flat_fill_at(is_dark_in(cap), sel_way.shown(cap)) }))
+            .edge(view::Live::By(fn() { eff_flat_edge_at(is_dark_in(cap), sel_way.shown(cap)) }))
         } else {
           lg_apply_glass_surface(cap, fn() {
             let d = is_dark_in(cap)
@@ -604,7 +618,7 @@ pub fn liquid_chip_node(
                   }
                 }))
             })
-            draw_body(face)
+            draw_body(face, fn(v : view::View) -> Double { sel_way.shown(v) })
             face.show(is_focus, fn(ring : view::View) -> Unit {
               let _ = ring
                 .over(view::Live::Is(true))
@@ -668,7 +682,7 @@ pub fn liquid_chip_node(
                 .width(view::Live::Is(Some(ctrl_clear_icon_size)))
                 .height(view::Live::Is(Some(ctrl_clear_icon_size)))
                 .shrink(view::Live::Is(0.0))
-                .shapes(view::Live::By(fn() { ctrl_close_shapes(ctrl_clear_icon_size, fg_ink(ic)) }))
+                .shapes(view::Live::By(fn() { ctrl_close_shapes(ctrl_clear_icon_size, fg_ink_at(ic, sel_way.shown(ic))) }))
             })
             circle.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
               let _ = ring
@@ -737,6 +751,15 @@ pub fn liquid_count_badge_node(
     host.show(
       fn() { count() > 0 },
       fn(b : view::View) -> Unit {
+        let prev_c = signals::ref_new(signals::untracked(count))
+        let pop_way = motion::NodeWay::new(0.0)
+        b.reacts(at_start=false, count, fn(c : Int) -> Unit {
+          let was = prev_c.v
+          prev_c.v = c
+          if c > 0 && c > was {
+            pop_way.go(b, 0.0, motion::tactile_bounce, velocity=3.0)
+          }
+        })
         let _ = b
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -748,6 +771,8 @@ pub fn liquid_count_badge_node(
           .radius(view::Live::Is(ctrl_count_r))
           .ground(view::Live::By(fn() { ctrl_count_palette(tone, is_dark_in(b)).1 }))
           .edge(view::Live::By(fn() { (ctrl_badge_edge_w, ctrl_badge_edge_ink(is_dark_in(b))) }))
+          .scale(view::Live::By(fn() { 1.0 + clamp(pop_way.shown(b), -0.04, 0.14) }))
+          .resizes(across=true)
           .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=shown_text())) }))
         let _ = b.box(fn(w : view::View) -> Unit {
           let _ = w

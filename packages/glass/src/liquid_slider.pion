@@ -284,15 +284,19 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
         let cur_tw = eff_tw()
         let (tw, th) = if look.lens_enabled {
           let p = lens(n)
-          let v = if !glass_on() { 0.0 } else { (vel_of(n) / 10.0).abs() }
+          let lp = lm_smoothstep(seg_lens_alpha_floor, 1.0, p)
+          let vel_scale = lm_smoothstep(0.0, 0.25, lp)
+          let v = if !glass_on() { 0.0 } else { (vel_of(n) / 10.0).abs() * vel_scale }
           // (stretched along its way and flattened as fast as it goes, whichever way: never taller than held, so never
-          // past the room kept for it; the catalog's signed squeeze made it taller going left)
+          // past the room kept for it; C1 asymptotic soft cap keeps horizontal jelly active at full lift without C0 cliffs)
           let vel_sx = 1.0 / (1.0 - clamp(v * 0.75, 0.0, 0.2))
           let vel_sy = 1.0 - clamp(v * 0.25, 0.0, 0.2)
-          let final_w = dmin(cur_tw * lerp(1.0, 58.0 / 38.0, p) * vel_sx, cur_tw + 20.0)
+          let base_grow_x = dmin(cur_tw * (58.0 / 38.0 - 1.0), 20.0) * lp
+          let vel_extra_x = (cur_tw + base_grow_x) * (vel_sx - 1.0)
+          let final_w = cur_tw + seg_soft_cap_grow_x(base_grow_x, vel_extra_x, 28.0)
           (
             final_w,
-            look.thumb_h * lerp(1.0, slider_thumb_held_scale, p) * vel_sy,
+            look.thumb_h * lerp(1.0, slider_thumb_held_scale, lp) * vel_sy,
           )
         } else {
           let p = clamp(pressed(n), 0.0, 1.0)
@@ -300,7 +304,9 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
           let vel_sx = 1.0 / (1.0 - clamp(v * 0.4, 0.0, 0.12))
           let vel_sy = 1.0 - clamp(v * 0.15, 0.0, 0.12)
           let s = lerp(1.0, 1.2, p)
-          (dmin(cur_tw * s * vel_sx, cur_tw + 20.0), look.thumb_h * s * vel_sy)
+          let base_grow_x = dmin(cur_tw * (s - 1.0), 20.0)
+          let vel_extra_x = (cur_tw + base_grow_x) * (vel_sx - 1.0)
+          (cur_tw + seg_soft_cap_grow_x(base_grow_x, vel_extra_x, 24.0), look.thumb_h * s * vel_sy)
         }
         let x = thumb_x(cur_tw, progress(n))
         let r = th / 2.0
@@ -317,7 +323,7 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
       .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.mbt:339:7-341:37")
       .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.mbt:339:7-342:38")
       .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.mbt:339:7-343:38")
-      .shadow(.By(fn() { thumb_lift_shadow(lens(thumb)) }), loc="ui/src/glass/liquid_slider.mbt:339:7-344:59")
+      .shadow(.By(fn() { thumb_lift_shadow(lm_smoothstep(seg_lens_alpha_floor, 1.0, lens(thumb))) }), loc="ui/src/glass/liquid_slider.mbt:339:7-344:59")
       .shadow_outside(.Is(true), loc="ui/src/glass/liquid_slider.mbt:339:7-345:32")
       .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_slider.mbt:339:7-346:53")
       |> ignore
@@ -341,7 +347,7 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
         }), loc="ui/src/glass/liquid_slider.mbt:349:9-365:12")
         .alpha(.By(fn() {
           if look.lens_enabled {
-            clamp(1.0 - lens(solid) * 1.8, 0.0, 1.0)
+            1.0 - lm_smoothstep(0.15, 0.75, lens(solid))
           } else {
             1.0
           }
@@ -357,7 +363,7 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
           Some(f) => f
           Option::None => fn() { false }
         }
-        thumb.reacts(fn() { glass_on() && (is_pressing() || pressed(thumb) > 0.001) }, fn(active) {
+        thumb.reacts(fn() { glass_on() && (is_pressing() || pressed(thumb) > seg_lens_alpha_floor) }, fn(active) {
           if active && !lens_mounted.untracked() {
             lens_mounted.set(true)
           }
@@ -371,13 +377,13 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
           .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.mbt:390:11-395:42")
           .glass(.By(fn() {
             let p = lens(gl)
-            if p > 0.001 {
+            if p > seg_lens_alpha_floor {
               Some(slider_glass(p))
             } else {
               Option::None
             }
           }), loc="ui/src/glass/liquid_slider.mbt:390:11-403:14")
-          .alpha(.By(fn() { lens(gl) }), loc="ui/src/glass/liquid_slider.mbt:390:11-404:40")
+          .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, lens(gl)) }), loc="ui/src/glass/liquid_slider.mbt:390:11-404:40")
           .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_slider.mbt:390:11-405:54")
           |> ignore
         }, loc="ui/src/glass/liquid_slider.mbt:389:9-407:11")
@@ -437,6 +443,20 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
     }
   })
   |> ignore
+}
+
+///|
+/// Launch a span-proportional C1-safe horizontal jelly impulse for slider track taps from rest.
+fn launch_slider_track_jelly(dd : DampedDrag, prev_target : Double, to : Double, span : Double) -> Unit {
+  if span <= 0.0 || ui::reduced_motion() {
+    return
+  }
+  let delta_frac = (to - prev_target) / span
+  if delta_frac.abs() > 0.05 {
+    let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
+    let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
+    dd.launch_jelly(dir * 48.0 * mag)
+  }
 }
 
 ///|
@@ -562,7 +582,7 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
       dd.drop_lens()
       dd.slide_to(v)
     } else {
-      dd.settle_to(v)
+      dd.settle_to(v, within_frac=0.08, relative_trip=true, press_cutoff=seg_lens_alpha_floor)
     }
   }
   let hand = fn(d : view::Drag) {
@@ -597,8 +617,10 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
         let cur_tw = thumb_w_at(d.w, signals::untracked(value))
         let half = dmin(if eff_flush { cur_tw / 2.0 } else { cur_tw / 4.0 }, d.w / 2.0)
         travel_px.v = dmax(1.0, d.w - 2.0 * half)
-        let tx = slider_thumb_x_for(d.w, cur_tw, (dd.target() - least) / span, eff_flush)
+        let prev_target = dd.target()
+        let tx = slider_thumb_x_for(d.w, cur_tw, (prev_target - least) / span, eff_flush)
         let hit_thumb = d.x >= tx && d.x <= tx + cur_tw
+        let was_lifted = dd.pressing() || dd.pressed_now() > seg_lens_alpha_floor
         on_thumb.v = true
         did_drag.v = false
         from_x.v = d.wx
@@ -621,6 +643,9 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
               dd.slide_to(leaned)
             } else {
               dd.update_value(leaned)
+              if !was_lifted {
+                launch_slider_track_jelly(dd, prev_target, leaned, span)
+              }
             }
             change(value_of_stop(nearest))
           }
@@ -632,6 +657,9 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
             dd.slide_to(to)
           } else {
             dd.update_value(to)
+            if !was_lifted {
+              launch_slider_track_jelly(dd, prev_target, to, span)
+            }
           }
           change(to)
         } else {
