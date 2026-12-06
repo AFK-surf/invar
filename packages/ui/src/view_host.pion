@@ -2657,6 +2657,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if row || holder {
         match self.ride_kept_for(tree, c, x, y, a, s, ux, uy) {
           Some(k) => {
+            if c.hosted {
+              match list_riding.v {
+                Some(l) => l.spoiled = true
+                Option::None => ()
+              }
+            }
             self.ride_again(k, x - k.x, y - k.y)
             view_paint_work.copied = view_paint_work.copied + k.nodes
             // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
@@ -4320,10 +4326,6 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
       _ => ()
     }
   }
-  // (a row kept drawing one of them made again with it: Ctx::ride_kept_for)
-  if stale.length() > 0 {
-    ride_glyphs_gone.v = ride_glyphs_gone.v + 1
-  }
   for id in stale {
     view_blocks.remove(id)
   }
@@ -4333,6 +4335,10 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
       Option::Some(k) if !arr_all(k.kept, fn(g) { glyphs_there(g, sc) }) => rows.push(id)
       _ => ()
     }
+  }
+  // (a row kept drawing one of them made again with it: Ctx::ride_kept_for)
+  if stale.length() > 0 || rows.length() > 0 {
+    ride_glyphs_gone.v = ride_glyphs_gone.v + 1
   }
   for id in rows {
     ride_kept.remove(id)
@@ -4357,9 +4363,9 @@ fn glyphs_held_drawn() -> Unit {
       return false
     }
     match ride_kept.get(id) {
-      Option::Some(k) if tree.drawn_rev(id) <= k.rev => {
+      Option::Some(k) if !k.anew && tree.drawn_rev(id) <= k.rev => {
         for g in k.kept {
-          glyphs_still(g, sc) |> ignore
+          glyphs_mark_drawn(g, sc)
         }
         return true
       }
@@ -4369,7 +4375,7 @@ fn glyphs_held_drawn() -> Unit {
       return false
     }
     match view_blocks.get(id) {
-      Option::Some(b) => glyphs_still(b.kept, sc) |> ignore
+      Option::Some(b) => glyphs_mark_drawn(b.kept, sc)
       Option::None => ()
     }
     false
