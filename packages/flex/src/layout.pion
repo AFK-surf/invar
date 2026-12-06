@@ -193,22 +193,26 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   let kinds = s.dim_kinds
   let extra = s.extra_dims
   let default_edges = physical_equal(extra, no_extra_dims)
-  // Common point padding with no cold geometry. Ignore the basis, gap
-  // and inset fields: they do not affect the resolved border box.
-  if (kinds & BOX_DIM_MASK) == BOX_DIM_DEFAULT && default_edges {
+  // Common BorderBox nodes with Auto/Pt width & height, Pt padding, and no cold geometry
+  // (`extra_dims == no_extra_dims`, default Pt zero borders/margins, Auto min/max).
+  if (kinds & BOX_SIMPLE_MASK) == BOX_SIMPLE_DEFAULT && default_edges {
     let pad_l = or_else(s.padding_left_v, 0.0)
     let pad_t = or_else(s.padding_top_v, 0.0)
     let pad_r = or_else(s.padding_right_v, 0.0)
     let pad_b = or_else(s.padding_bottom_v, 0.0)
-    let min_h = if s.gone_empty() { 0.0 } else { pad_t + pad_b + 0.0 }
-    // Adjacent siblings often have identical box geometry even when
-    // their styles and subtrees are distinct.
-    if o.point_padding_only &&
-      o.pad_l.to_bits() == pad_l.to_bits() &&
-      o.pad_t.to_bits() == pad_t.to_bits() &&
-      o.pad_r.to_bits() == pad_r.to_bits() &&
-      o.pad_b.to_bits() == pad_b.to_bits() &&
-      o.min_h.to_bits() == min_h.to_bits() {
+    let min_h = if (kinds & STYLE_GONE_EMPTY) != 0L { 0.0 } else { pad_t + pad_b + 0.0 }
+    let w = if (kinds & (1L << (2 * DIM_WIDTH))) != 0L { s.width_v + 0.0 } else { undef }
+    let h = if (kinds & (1L << (2 * DIM_HEIGHT))) != 0L { s.height_v + 0.0 } else { undef }
+    if o.point_padding_only {
+      // Cold fields (bor_*, mar_*, max_w, max_h, of_cb_w, of_cb_h) are already at defaults.
+      o.pad_l = pad_l
+      o.pad_t = pad_t
+      o.pad_r = pad_r
+      o.pad_b = pad_b
+      o.w = w
+      o.h = h
+      o.min_w = pad_l + pad_r + 0.0
+      o.min_h = min_h
       return
     }
     o.pad_l = pad_l
@@ -223,8 +227,8 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
     o.mar_t = 0.0
     o.mar_r = 0.0
     o.mar_b = 0.0
-    o.w = undef
-    o.h = undef
+    o.w = w
+    o.h = h
     o.min_w = pad_l + pad_r + 0.0
     o.min_h = min_h
     o.max_w = undef
@@ -1578,11 +1582,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       { f[i + CROSS] = pre[p + 1] }
       { f[i + MAIN_POS] = pre[p + 2] }
       { f[i + CROSS_POS] = pre[p + 3] }
-      { pool.flags[k] = if cs.position == PositionType::Relative &&
-        !(kind_at(cs.dim_kinds, DIM_INSET_LEFT) == LEN_AUTO &&
-          kind_at(cs.dim_kinds, DIM_INSET_RIGHT) == LEN_AUTO &&
-          kind_at(cs.dim_kinds, DIM_INSET_TOP) == LEN_AUTO &&
-          kind_at(cs.dim_kinds, DIM_INSET_BOTTOM) == LEN_AUTO) {
+      { pool.flags[k] = if cs.position == PositionType::Relative && (cs.dim_kinds & INSET_KIND_MASK) != 0L {
           INSET
         } else {
           0
@@ -1625,34 +1625,38 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       }
       // use this depth's item scratch for each sibling.
       box_fill(cb, cs, cb_w, cb_h)
+      let c_kinds = cs.dim_kinds
       let al = item_align(s, cs)
       let margin_main = if row { cb.mar_l + cb.mar_r } else { cb.mar_t + cb.mar_b }
       let margin_cross = if row { cb.mar_t + cb.mar_b } else { cb.mar_l + cb.mar_r }
       let cross_style = if row { cb.h } else { cb.w }
-      let auto_cross_margin = if row {
-        kind_at(cs.dim_kinds, DIM_MARGIN_TOP) == LEN_AUTO || kind_at(cs.dim_kinds, DIM_MARGIN_BOTTOM) == LEN_AUTO
-      } else {
-        kind_at(cs.dim_kinds, DIM_MARGIN_LEFT) == LEN_AUTO || kind_at(cs.dim_kinds, DIM_MARGIN_RIGHT) == LEN_AUTO
+      let mut auto_cross_margin = false
+      let mut fl = 0
+      if (c_kinds & MARGIN_KIND_MASK) != MARGIN_KIND_PT_ALL {
+        auto_cross_margin = if row {
+          kind_at(c_kinds, DIM_MARGIN_TOP) == LEN_AUTO || kind_at(c_kinds, DIM_MARGIN_BOTTOM) == LEN_AUTO
+        } else {
+          kind_at(c_kinds, DIM_MARGIN_LEFT) == LEN_AUTO || kind_at(c_kinds, DIM_MARGIN_RIGHT) == LEN_AUTO
+        }
+        if kind_at(c_kinds, DIM_MARGIN_LEFT) == LEN_AUTO {
+          fl = fl | AUTO_L
+        }
+        if kind_at(c_kinds, DIM_MARGIN_TOP) == LEN_AUTO {
+          fl = fl | AUTO_T
+        }
+        if kind_at(c_kinds, DIM_MARGIN_RIGHT) == LEN_AUTO {
+          fl = fl | AUTO_R
+        }
+        if kind_at(c_kinds, DIM_MARGIN_BOTTOM) == LEN_AUTO {
+          fl = fl | AUTO_B
+        }
+        if fl != 0 {
+          any_auto = true
+        }
       }
       let k = pool.add(j, al)
       let i = k * ITEM
       let stretch = al == Align::Stretch && !known(cross_style) && !auto_cross_margin
-      let mut fl = 0
-      if kind_at(cs.dim_kinds, DIM_MARGIN_LEFT) == LEN_AUTO {
-        fl = fl | AUTO_L
-      }
-      if kind_at(cs.dim_kinds, DIM_MARGIN_TOP) == LEN_AUTO {
-        fl = fl | AUTO_T
-      }
-      if kind_at(cs.dim_kinds, DIM_MARGIN_RIGHT) == LEN_AUTO {
-        fl = fl | AUTO_R
-      }
-      if kind_at(cs.dim_kinds, DIM_MARGIN_BOTTOM) == LEN_AUTO {
-        fl = fl | AUTO_B
-      }
-      if fl != 0 {
-        any_auto = true
-      }
       if stretch {
         fl = fl | STRETCH
         any_stretch = true
@@ -1660,11 +1664,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           fl = fl | PAST_MAX
         }
       }
-      if cs.position == PositionType::Relative &&
-      !(kind_at(cs.dim_kinds, DIM_INSET_LEFT) == LEN_AUTO &&
-        kind_at(cs.dim_kinds, DIM_INSET_RIGHT) == LEN_AUTO &&
-        kind_at(cs.dim_kinds, DIM_INSET_TOP) == LEN_AUTO &&
-        kind_at(cs.dim_kinds, DIM_INSET_BOTTOM) == LEN_AUTO) {
+      if cs.position == PositionType::Relative && (c_kinds & INSET_KIND_MASK) != 0L {
         fl = fl | INSET
       }
       { pool.flags[k] = fl }
@@ -1676,17 +1676,29 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         cross_by_height = true
         col_by_height = true
       }
-      if !row && (kind_at(cs.dim_kinds, DIM_BASIS) >= LEN_PCT || cs.grow > 0.0) {
+      if !row && ((c_kinds & 2L) != 0L || cs.grow > 0.0) {
         col_by_height = true
       }
       if !row && (cb.mar_t < 0.0 || cb.mar_b < 0.0) {
         any_neg_col_margin = true
       }
+      // Track whether `cb` is guaranteed untouched by any user callback (`row_item_min` / `least_held`) below.
+      let mut cb_fresh = true
       // (along a row, with what it holds where it is never narrower than that: row_item_min)
-      let min_main = if row { row_item_min(c, cb, cb_w, cb_h) } else { cb.min_h }
+      let min_main = if row {
+        if (c_kinds & STYLE_MIN_HELD) != 0L {
+          cb_fresh = false
+          row_item_min(c, cb, cb_w, cb_h)
+        } else {
+          cb.min_w
+        }
+      } else {
+        cb.min_h
+      }
       // (in a row that wraps by its items' least, one that gives way never less than what it holds at their least:
       // Style's wrap_least)
       let min_main = if row && s.wrap != FlexWrap::NoWrap && s.wrap_least() && cs.shrink != 0.0 {
+        cb_fresh = false
         let least = least_held(c, cb_w, cb_h)
         if known(min_main) {
           fmax(min_main, least)
@@ -1705,7 +1717,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // four of their size, fit_soft_held; -1.0 defers soft_min_of until last_resort sees overflow)
         if cs.soft_min >= 0.0 {
           cs.soft_min
-        } else if cs.min_held() || cs.soft_min < 0.0 {
+        } else if (cs.dim_kinds & STYLE_MIN_HELD) != 0L || cs.soft_min < 0.0 {
           -1.0
         } else {
           undef
@@ -1746,9 +1758,17 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // with nothing in it still 200)
       let grows_in_unknown = cs.grow > 0.0 && !known(inner_main)
       let mut declared = undef
-      let mut basis = if known(fixed_main) { fixed_main } else { basis_said(cs, cb, row, inner_main) }
-      if grows_in_unknown && kind_at(cs.dim_kinds, DIM_BASIS) != LEN_AUTO {
-        let basis_style = resolve_of(kind_at(cs.dim_kinds, DIM_BASIS), cs.extra_dims.basis_v, inner_main)
+      // Re-read `cs.dim_kinds` directly: `row_item_min` / `least_held` above may invoke user callbacks that mutate `cs`.
+      let basis_k = (cs.dim_kinds & 3L).to_int()
+      let mut basis = if known(fixed_main) {
+        fixed_main
+      } else if basis_k == LEN_AUTO {
+        if row { cb.w } else { cb.h }
+      } else {
+        basis_said(cs, cb, row, inner_main)
+      }
+      if grows_in_unknown && basis_k != LEN_AUTO {
+        let basis_style = resolve_of(basis_k, cs.extra_dims.basis_v, inner_main)
         if known(basis_style) {
           declared = basis
           basis = undef
@@ -1764,13 +1784,76 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         if !known(kc) && stretch && known(inner_cross) && s.wrap == FlexWrap::NoWrap {
           kc = fmax(inner_cross - margin_cross, 0.0)
         }
-        let cw = if row {
-          size_node(c, undef, kc, if known(held_main) { held_main - margin_main } else { undef }, if known(avail_cross) { avail_cross - margin_cross } else { undef }, cb_w, cb_h, false)
+        let avail_m = if known(held_main) { held_main - margin_main } else { undef }
+        let avail_c = if known(avail_cross) { avail_cross - margin_cross } else { undef }
+        if cb_fresh &&
+        !reusing.v &&
+        c.cache_used == 0 &&
+        c.children.length() == 0 &&
+        c.measure is None &&
+        !c.room &&
+        !known(cs.come_style.come_now) &&
+        cs.come_style.come_k == 1.0 &&
+        !cs.stretch_past_max &&
+        !(cs.aspect > 0.0) {
+          // Empty leaf with no measure or aspect ratio: compute exact size_with_box result from `cb`
+          // and populate the same 8-slot `c.cache` entry as `size_node` so a subsequent `reuse=true`
+          // compute observes identical cache state.
+          counters[0] = counters[0] + 1
+          let kw = if row { undef } else { kc }
+          let kh = if row { kc } else { undef }
+          let aw = if row { avail_m } else { avail_c }
+          let ah = if row { avail_c } else { avail_m }
+          let mut w = if known(kw) { kw } else { cb.w }
+          let mut h = if known(kh) { kh } else { cb.h }
+          if !known(w) && known(cb.min_w) && cb.min_w == cb.max_w {
+            w = cb.min_w
+          }
+          if !known(h) && known(cb.min_h) && cb.min_h == cb.max_h {
+            h = cb.min_h
+          }
+          if known(w) {
+            w = clamp_size(w, soft_floor(cs, cb.min_w), cb.max_w)
+          }
+          if known(h) {
+            h = clamp_size(h, cb.min_h, cb.max_h)
+          }
+          let ipbw = cb.pbw()
+          let ipbh = cb.pbh()
+          let cw = if known(w) {
+            fmax(w - ipbw, 0.0) + ipbw
+          } else {
+            clamp_size(ipbw, cb.min_w, cb.max_w) - ipbw + ipbw
+          }
+          let ch = if known(h) {
+            fmax(h - ipbh, 0.0) + ipbh
+          } else {
+            clamp_size(ipbh, cb.min_h, cb.max_h) - ipbh + ipbh
+          }
+          let mut cache = c.cache
+          if cache.length() < 8 {
+            cache = FixedArray::make(8, 0.0)
+            c.cache = cache
+          }
+          cache[0] = kw
+          cache[1] = kh
+          cache[2] = aw
+          cache[3] = ah
+          cache[4] = cb_w
+          cache[5] = cb_h
+          cache[6] = cw
+          cache[7] = ch
+          c.cache_used = 8
+          basis = if row { cw } else { ch }
         } else {
-          size_node(c, kc, undef, if known(avail_cross) { avail_cross - margin_cross } else { undef }, if known(held_main) { held_main - margin_main } else { undef }, cb_w, cb_h, false)
+          let cw = if row {
+            size_node(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
+          } else {
+            size_node(c, kc, undef, avail_c, avail_m, cb_w, cb_h, false)
+          }
+          let ch = out_h.v
+          basis = if row { cw } else { ch }
         }
-        let ch = out_h.v
-        basis = if row { cw } else { ch }
         if known(declared) {
           basis = fmax(basis, declared)
         } else if row && cs.fits && is_row(cs.direction) && (!cs.one_of || one_of_has_drop(c)) {
@@ -1782,7 +1865,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       { f[i + PB_MAIN] = pb_main }
       // (a box that takes no room holding nothing, what it holds coming from none or going to none: as much of its
       // padding as that is there, measured so above (Style's gone_empty), none of it its least)
-      if gone_kids && !row && cs.gone_empty() && !known(cs.come_style.come_now) && cs.come_style.come_k < 1.0 {
+      if gone_kids && !row && (cs.dim_kinds & STYLE_GONE_EMPTY) != 0L && !known(cs.come_style.come_now) && cs.come_style.come_k < 1.0 {
         { f[i + MIN_MAIN] = undef }
         { f[i + PB_MAIN] = 0.0 }
         // (its margins top and foot as much as that too)
@@ -2357,14 +2440,24 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // to (its box the one set up above, its caches already started in
         // this compute, nothing kept for a compute that reuses), without
         // the calls
-        let ib = pool.item
-        box_fill(ib, n.style, cb_w, cb_h)
-        let w = clamp_size(iw, soft_floor(n.style, ib.min_w), ib.max_w)
-        let h = clamp_size(ih, ib.min_h, ib.max_h)
-        let ipbw = ib.pbw()
-        let ipbh = ib.pbh()
-        let rw = fmax(w - ipbw, 0.0) + ipbw
-        let rh = fmax(h - ipbh, 0.0) + ipbh
+        let ns = n.style
+        let (rw, rh) = if (ns.dim_kinds & BOX_SIMPLE_MASK) == BOX_SIMPLE_DEFAULT &&
+        physical_equal(ns.extra_dims, no_extra_dims) &&
+        ns.padding_left_v == 0.0 &&
+        ns.padding_top_v == 0.0 &&
+        ns.padding_right_v == 0.0 &&
+        ns.padding_bottom_v == 0.0 &&
+        !(ns.soft_min >= 0.0) {
+          (fmax(iw, 0.0), fmax(ih, 0.0))
+        } else {
+          let ib = pool.item
+          box_fill(ib, ns, cb_w, cb_h)
+          let w = clamp_size(iw, soft_floor(ns, ib.min_w), ib.max_w)
+          let h = clamp_size(ih, ib.min_h, ib.max_h)
+          let ipbw = ib.pbw()
+          let ipbh = ib.pbh()
+          (fmax(w - ipbw, 0.0) + ipbw, fmax(h - ipbh, 0.0) + ipbh)
+        }
         counters[0] = counters[0] + 1
         n.p_ok = true
         n.p_kw = iw

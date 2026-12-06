@@ -268,9 +268,17 @@ let STYLE_GONE_EMPTY : Int64 = 1L << 53
 let STYLE_STRUCTURAL : Int64 = 1L << 54
 let STYLE_BOX_SIZING : Int64 = 1L << 55
 
-// Two-bit dimensions from width through border-bottom.
-let BOX_DIM_MASK : Int64 = (1L << (2 * (DIM_BORDER_BOTTOM + 1))) - (1L << (2 * DIM_WIDTH))
-let BOX_DIM_DEFAULT : Int64 = DIM_KINDS_DEFAULT & BOX_DIM_MASK
+// Two-bit dimensions from min-width through border-bottom, plus high bits of
+// width and height (clear iff Auto or Pt), plus STYLE_BOX_SIZING (clear iff BorderBox).
+let BOX_SIMPLE_MASK : Int64 =
+  ((1L << (2 * (DIM_BORDER_BOTTOM + 1))) - (1L << (2 * DIM_MIN_WIDTH))) |
+  (2L << (2 * DIM_WIDTH)) |
+  (2L << (2 * DIM_HEIGHT)) |
+  STYLE_BOX_SIZING
+let BOX_SIMPLE_DEFAULT : Int64 = DIM_KINDS_DEFAULT & BOX_SIMPLE_MASK
+let MARGIN_KIND_MASK : Int64 = 0xFFL << (2 * DIM_MARGIN_LEFT)
+let MARGIN_KIND_PT_ALL : Int64 = 0x55L << (2 * DIM_MARGIN_LEFT)
+let INSET_KIND_MASK : Int64 = 0xFFL << (2 * DIM_INSET_LEFT)
 
 // Shared defaults for rarely set dimensions and sizing options. Never written.
 let no_extra_dims : ExtraDims = ExtraDims::new()
