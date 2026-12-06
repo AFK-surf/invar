@@ -1550,6 +1550,25 @@ test "skia: SIMD RGBA8 lowp & Pixmap::fill parity across widths, offsets, alpha 
   lowp_start_xywh([Stage::UniformColor, Stage::SourceOverRgba], 0, 0, 0, 3, aa_mask_none, mask_none, ctx0, guard_pm.as_subpixmap(), scratch)
   lowp_start_xywh([Stage::UniformColor, Stage::Store], 0, 0, 3, 0, aa_mask_none, mask_none, ctx0, guard_pm.as_subpixmap(), scratch)
   assert_bytes_eq(guard_pm.data, guard_ref.data, "empty rect no-op")
+  // True Pixmap::subpixmap (non-zero offset, real_width > width) parity across all 3 SIMD lowp paths.
+  let sub_rect = unwrap_opt(IntRect::from_xywh(3, 2, 13, 5), "sub_rect")
+  for col in [(17, 130, 240, 255), (240, 80, 60, 128), (250, 220, 190, 10)] {
+    for stages in stage_sets {
+      let pf = unwrap_opt(Pixmap::new(23, 11), "sub_pf")
+      let pr = unwrap_opt(Pixmap::new(23, 11), "sub_pr")
+      fill_pattern_pixmap(pf)
+      fill_pattern_pixmap(pr)
+      let sp_f = unwrap_opt(pf.subpixmap(sub_rect), "sp_f")
+      let sp_r = unwrap_opt(pr.subpixmap(sub_rect), "sp_r")
+      let ctx = Context::new()
+      ctx.uniform_rgba = col
+      ctx.current_coverage = 0.63f
+      let inner = unwrap_opt(ScreenIntRect::from_xywh(1, 1, 11, 3), "inner")
+      lowp_start_xywh(stages, inner.x, inner.y, inner.width, inner.height, aa_mask_none, mask_none, ctx, sp_f, scratch)
+      lowp_start_generic(stages, inner, aa_mask_none, mask_none, ctx, sp_r, gen_scratch)
+      assert_bytes_eq(pf.data, pr.data, "true subpixmap SIMD lowp parity")
+    }
+  }
   // Pixmap::fill parity across odd pixel counts.
   let fill_pm = unwrap_opt(Pixmap::new(7, 5), "fill_pm")
   let fill_col = Color::from_rgba8(210, 95, 40, 180)

@@ -671,6 +671,8 @@ fn LowP::run(self : LowP, stages : Array[Stage]) -> Unit {
 }
 
 ///|
+/// Packs RGBA8 channels into little-endian `UInt` (`R | (G << 8) | (B << 16) | (A << 24)`).
+/// Precondition: callers supply `r, g, b, a` already clamped to `[0, 255]`.
 fn lowp_pack_rgba(r : Int, g : Int, b : Int, a : Int) -> UInt {
   ((r & 0xFF) | ((g & 0xFF) << 8) | ((b & 0xFF) << 16) | ((a & 0xFF) << 24)).reinterpret_as_uint()
 }

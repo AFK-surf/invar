@@ -407,6 +407,13 @@ test "flex 26: move_ms, move_at, move_path, come_way, and FlipWay" {
   }
   debug_assert((pk - max_sampled).abs() < 0.005, "peak_left must match sampled maximum of left(t)")
 
+  // with_v and peak_left_for are monotone in v > 0 and agree with FlipWay::peak_left.
+  let half_fw = rev_fw.with_v(rev_fw.v * 0.5)
+  let pk_half = half_fw.peak_left()
+  debug_assert(near_f(pk_half, rev_fw.peak_left_for(rev_fw.v * 0.5)), "peak_left_for must match with_v().peak_left()")
+  debug_assert(pk_half > 1.0 && pk_half < pk, "halving turn-back v must strictly reduce peak_left while staying > 1.0")
+  debug_assert(near_f(rev_fw.peak_left_for(0.0), 1.0) && near_f(rev_fw.peak_left_for(-0.2), 1.0), "peak_left_for non-positive v must be 1.0")
+
   // from_rest() clamps left(t) strictly to [0, 1], and said/toward ways report peak_left == 1.0.
   let calm = rev_fw.from_rest()
   debug_assert(near_f(calm.peak_left(), 1.0), "from_rest must report peak_left == 1.0")

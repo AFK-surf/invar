@@ -629,6 +629,15 @@ pub struct ListBand[K] {
 /// on any of them; View::list_item_span: the stretch down the window they take together). `keep_first_slice`: a key
 /// whose first slice is kept while any of its later ones has a slot, laid where it rests taking no room, what it holds
 /// held at a top (View::sticky) pushed up by the foot of the key's last slice, not its own.
+///|
+/// Drawn `(top, bottom)` of a list row given laid `(ay, ah)`, FLIP `(dy, dh)`, and whether it grows open from 0.
+fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_grow : Bool) -> (Double, Double) {
+  let drawn_h = if is_grow && dh > 0.0 { dmax(0.0, ah - dh) } else { ah }
+  let drawn_top = ay + dy
+  (drawn_top, drawn_top + drawn_h)
+}
+
+///|
 pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool) -> View {
   let est = est.unwrap_or(80.0)
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
@@ -5281,17 +5290,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   Some(it) => fw.drawn(it, t_flip).0
                   Option::None => (0.0, 0.0, 0.0, 0.0)
                 }
-                let drawn_h = if dh > 0.0 && collections::ordered_map_contains_mapkey(flip_new, k) && !collections::ordered_map_contains_mapkey(flip_whole, k) {
-                  dmax(0.0, all.h(i) - dh)
-                } else {
-                  all.h(i)
-                }
-                let drawn_top = all.top(i) + dy
+                let is_grow = collections::ordered_map_contains_mapkey(flip_new, k) && !collections::ordered_map_contains_mapkey(flip_whole, k)
+                let (drawn_top, drawn_bot) = flip_row_drawn_span(all.top(i), all.h(i), dy, dh, is_grow)
                 if drawn_top < prev_bot - 0.5 {
                   conflict = true
                   break
                 }
-                prev_bot = drawn_top + drawn_h
+                prev_bot = dmax(prev_bot, drawn_bot)
               }
               i = i + 1
             }
@@ -6726,33 +6731,46 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               None => flex::FlipWay::new(at, list)
             }
             // When a new FLIP reverses the previous motion (`way.v > 0`), `come_way` turns back past
-            // `k = 1.0` (`k_peak > 1.0`). Because `top_i(k) - bot_{i-1}(k)` is concave over `[1.0, k_peak]`
+            // `k = 1.0` to `k_peak > 1.0`. Because `top_i(k) - bot_{i-1}(k)` is concave across `[1.0, k_peak]`
             // (growing rows clamp at height 0), checking `k = k_peak` catches any turn-back overshoot that
-            // would push a row over its predecessor (e.g. a row inserted above a row still sliding upward).
+            // would push a row over its predecessor. When full `way.v` would overlap, binary-search `[0, way.v]`
+            // to preserve the maximum safe turn-back velocity (multi-frame reversal) without overlap.
             let k_peak = way.peak_left()
             if k_peak > 1.0 {
-              let mut prev_bot = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
-              for k in order {
-                match collections::ordered_map_get_mapkey(after, k) {
-                  Some((_, ay, _, ah)) => {
-                    let (off_y, off_h) = match collections::ordered_map_get_mapkey(items, k) {
-                      Some(it) => (it.off.1, it.off.3)
-                      Option::None => (0.0, 0.0)
+              let overlaps_at = fn(k_val : Double, tol : Double) -> Bool {
+                let mut prev_bot = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+                for k in order {
+                  match collections::ordered_map_get_mapkey(after, k) {
+                    Some((_, ay, _, ah)) => {
+                      let (off_y, off_h) = match collections::ordered_map_get_mapkey(items, k) {
+                        Some(it) => (it.off.1, it.off.3)
+                        Option::None => (0.0, 0.0)
+                      }
+                      let is_whole = Option::Some(k) == next_whole || collections::ordered_map_contains_mapkey(was_whole, k)
+                      let is_grow = !is_whole && (collections::ordered_map_contains_mapkey(fresh, k) || (collections::ordered_map_contains_mapkey(flip_new, k) && off_h > 0.5))
+                      let (drawn_top, drawn_bot) = flip_row_drawn_span(ay, ah, off_y * k_val, off_h * k_val, is_grow)
+                      if drawn_top < prev_bot - tol {
+                        return true
+                      }
+                      prev_bot = dmax(prev_bot, drawn_bot)
                     }
-                    let is_whole = Option::Some(k) == next_whole || collections::ordered_map_contains_mapkey(was_whole, k)
-                    let is_grow = !is_whole && (collections::ordered_map_contains_mapkey(fresh, k) || (collections::ordered_map_contains_mapkey(flip_new, k) && off_h > 0.5))
-                    let dy = off_y * k_peak
-                    let dh = off_h * k_peak
-                    let drawn_h = if is_grow && dh > 0.0 { dmax(0.0, ah - dh) } else { ah }
-                    let drawn_top = ay + dy
-                    if drawn_top < prev_bot - 0.5 {
-                      way = way.from_rest()
-                      break
-                    }
-                    prev_bot = dmax(prev_bot, drawn_top + drawn_h)
+                    Option::None => ()
                   }
-                  Option::None => ()
                 }
+                false
+              }
+              if overlaps_at(k_peak, 0.5) {
+                let mut lo = 0.0
+                let mut hi = way.v
+                for _ in 0..<12 {
+                  let mid = 0.5 * (lo + hi)
+                  if overlaps_at(way.peak_left_for(mid), 0.25) {
+                    hi = mid
+                  } else {
+                    lo = mid
+                  }
+                }
+                way = way.with_v(lo)
               }
             }
             flip_whole.clear()
