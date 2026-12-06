@@ -138,6 +138,7 @@ pub fn liquid_capsule_decorate(
     let fx_sig : signals::Signal[(Option[(Double, Double)], Int)] = signals::signal_by((None, 0), same=pill_fx_eq)
     let morph_glass : signals::Ref[Option[() -> Option[paint::Glass]]] = ui::ref_new(None)
     let morph_shadow : signals::Ref[Option[() -> (Double, Double, Int64)]] = ui::ref_new(None)
+    let morph_lens : signals::Ref[Option[() -> paint::ContentLens]] = ui::ref_new(None)
     let press_way = motion::NodeWay::new(0.0)
     let children : Array[view::View] = []
     let trig_h = match min_height {
@@ -150,6 +151,7 @@ pub fn liquid_capsule_decorate(
       press_way,
       morph_glass,
       morph_shadow,
+      morph_lens,
       morph_owner: 0,
       morph_cancel: None,
       children,
@@ -248,6 +250,25 @@ pub fn liquid_capsule_decorate(
       }),
     )
     .shadow_outside(view::Live::Is(true))
+  }
+  match trig_opt {
+    Some(trig) => {
+      let _ = v.content_lens(
+        // invar-audit-allow: E008 (morph_lens Ref on trig_opt is invalidated via trig.fx.get())
+        view::Live::By(fn() {
+          let (_, ly) = trig.fx.get()
+          if ly != 0 {
+            match trig.morph_lens.v {
+              Some(ml) => ml()
+              None => paint::ContentLens::none()
+            }
+          } else {
+            paint::ContentLens::none()
+          }
+        }),
+      )
+    }
+    None => ()
   }
   if clips {
     let _ = v.clips(view::Live::Is(true))

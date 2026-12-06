@@ -76,6 +76,7 @@ pub struct PillTriggerScope {
   pub press_way : motion::NodeWay
   pub morph_glass : signals::Ref[Option[() -> Option[paint::Glass]]]
   pub morph_shadow : signals::Ref[Option[() -> (Double, Double, Int64)]]
+  pub morph_lens : signals::Ref[Option[() -> paint::ContentLens]]
   pub mut morph_owner : Int
   pub mut morph_cancel : Option[() -> Unit]
   pub children : Array[view::View]
@@ -228,6 +229,7 @@ pub fn liquid_pill_group_node(
     let fx_sig : signals::Signal[(Option[(Double, Double)], Int)] = signals::signal_by((None, 0), same=pill_fx_eq)
     let morph_glass : signals::Ref[Option[() -> Option[paint::Glass]]] = ui::ref_new(None)
     let morph_shadow : signals::Ref[Option[() -> (Double, Double, Int64)]] = ui::ref_new(None)
+    let morph_lens : signals::Ref[Option[() -> paint::ContentLens]] = ui::ref_new(None)
     let children : Array[view::View] = []
     let press_way = motion::NodeWay::new(0.0)
     let pscope = PillPressScope::{ pill: g, fx: fx_sig, press_way, count: 0 }
@@ -295,6 +297,7 @@ pub fn liquid_pill_group_node(
       press_way,
       morph_glass,
       morph_shadow,
+      morph_lens,
       morph_owner: 0,
       morph_cancel: None,
       children,
@@ -360,6 +363,18 @@ pub fn liquid_pill_group_node(
       }
     }))
     .shadow_outside(view::Live::Is(true))
+    // invar-audit-allow: E008 (morph_lens Ref is invalidated via fx_sig.get())
+    .content_lens(view::Live::By(fn() {
+      let (_, ly) = fx_sig.get()
+      if ly != 0 {
+        match morph_lens.v {
+          Some(f) => f()
+          None => paint::ContentLens::none()
+        }
+      } else {
+        paint::ContentLens::none()
+      }
+    }))
     .clips(view::Live::Is(true))
     .lends(pill_press_lent, pscope)
     .lends(liquid_pill_trigger_lent, trig_scope)

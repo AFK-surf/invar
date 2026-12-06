@@ -2087,46 +2087,61 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
   let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
 
   opened.set(true)
-  t.run_for(460.0)
+  // Verify early open (+33ms) activates blurred GPU content_lens on the trigger pill.
+  t.frame(ms=16.6666667)
+  t.frame(ms=16.6666667)
+  let open33_lens = tree.content_lens_of(pill.id())
+  debug_assert(open33_lens.blur > 1.0 && open33_lens.alpha > 0.4, "open +33ms must blur trigger content inside lens (blur=\{open33_lens.blur}, alpha=\{open33_lens.alpha})")
+  t.run_for(430.0)
+  let open_rest_lens = tree.content_lens_of(pill.id())
+  debug_assert(open_rest_lens.blur <= 0.05, "settled open popover must turn off trigger lens")
   opened.set(false)
   let (_, _, rest_pw, _) = pill.placed_window_now()
   // Guard against `placed_window_now()` self-offset feedback oscillation and verify iOS 27.0
-  // symmetric center-aligned close unfold (`dx + (rest_pw + dw) * 0.5 == rest_pw * 0.5`)
-  // with strictly monotonic non-increasing `dx` on the opening 6 frames of close.
+  // clicked-button asymmetric close unfold (`LeftBtn` stays anchored near left edge `dx` while
+  // capsule stretches smoothly rightward, strictly monotonic without oscillation).
   let mut prev_early_dx = 1.0e9
   let mut open_step = 0
   while open_step < 6 {
     t.frame(ms=16.6666667)
     let sh_early = tree.ground_drawn_of(pill.id())
-    let center_err = (sh_early.dx + (rest_pw + sh_early.dw) * 0.5 - rest_pw * 0.5).abs()
+    let cur_w = rest_pw + sh_early.dw
     debug_assert(
-      center_err <= 0.5 && sh_early.dx <= prev_early_dx + 0.05,
-      "asymmetric pill close early frames must stay centered and monotonic (step=\{open_step}, dx=\{sh_early.dx}, prev=\{prev_early_dx}, center_err=\{center_err})",
+      sh_early.dx >= -0.5 && sh_early.dx <= 6.0 && cur_w < rest_pw && sh_early.dx <= prev_early_dx + 0.05,
+      "asymmetric pill close early frames must stay anchored at clicked left button without oscillation (step=\{open_step}, dx=\{sh_early.dx}, prev=\{prev_early_dx}, w=\{cur_w})",
     )
     prev_early_dx = sh_early.dx
     open_step += 1
   }
-  t.run_for(110.0)
+  t.run_for(50.0)
+  // At close ~+150ms, blurred trigger icons must already be visible inside the morphing droplet lens.
+  let close150_lens = tree.content_lens_of(pill.id())
+  debug_assert(close150_lens.blur > 2.0 && close150_lens.alpha > 0.25, "close +150ms must show blurred trigger content via content_lens (blur=\{close150_lens.blur}, alpha=\{close150_lens.alpha})")
+  t.run_for(60.0)
   // Step two 120fps warmup frames before sampling across the platter_active flip.
   t.frame(ms=8.3333333)
   t.frame(ms=8.3333333)
   let mut prev_dx = tree.ground_drawn_of(pill.id()).dx
+  let mut prev_right = prev_dx + rest_pw + tree.ground_drawn_of(pill.id()).dw
   let mut prev_delta = 0.0
+  let mut prev_r_delta = 0.0
   let mut has_prev_delta = false
   let mut max_pos_jump = 0.0
   let mut max_accel_step = 0.0
+  let mut max_right_accel = 0.0
   // Sample at 120fps across t ≈ 227..352ms spanning platter_active: true -> false (~262ms).
   let mut step = 0
   while step < 15 {
     t.frame(ms=8.3333333)
     let sh = tree.ground_drawn_of(pill.id())
     let dx = sh.dx
-    let center_err = (dx + (rest_pw + sh.dw) * 0.5 - rest_pw * 0.5).abs()
+    let right = dx + rest_pw + sh.dw
     debug_assert(
-      center_err <= 0.5,
-      "asymmetric pill close handoff must remain symmetrically centered (step=\{step}, center_err=\{center_err})",
+      dx >= -1.0 && dx <= 4.0,
+      "asymmetric pill close handoff must remain anchored at clicked left button (step=\{step}, dx=\{dx})",
     )
     let delta = dx - prev_dx
+    let r_delta = right - prev_right
     if delta > max_pos_jump {
       max_pos_jump = delta
     }
@@ -2135,19 +2150,26 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
       if accel > max_accel_step {
         max_accel_step = accel
       }
+      let r_accel = (r_delta - prev_r_delta).abs()
+      if r_accel > max_right_accel {
+        max_right_accel = r_accel
+      }
     }
     prev_delta = delta
+    prev_r_delta = r_delta
     has_prev_delta = true
     prev_dx = dx
+    prev_right = right
     step += 1
   }
   debug_assert(
-    max_pos_jump <= 0.15 && max_accel_step <= 1.2,
-    "asymmetric pill close handoff must stay C1 smooth without teleport across platter_active flip (max_pos_jump=\{max_pos_jump}, max_accel_step=\{max_accel_step})",
+    max_pos_jump <= 0.15 && max_accel_step <= 1.2 && max_right_accel <= 1.8,
+    "asymmetric pill close handoff must stay C1 smooth without teleport across platter_active flip (max_pos_jump=\{max_pos_jump}, max_accel_step=\{max_accel_step}, max_right_accel=\{max_right_accel})",
   )
   t.run_for(400.0)
   let rest_sh = tree.ground_drawn_of(pill.id())
-  debug_assert(rest_sh.dx.abs() <= 0.05 && rest_sh.dw.abs() <= 0.05, "pill must settle cleanly at rest")
+  let rest_lens = tree.content_lens_of(pill.id())
+  debug_assert(rest_sh.dx.abs() <= 0.05 && rest_sh.dw.abs() <= 0.05 && rest_lens.blur <= 0.05, "pill must settle cleanly at rest with zero lens")
   t.dispose()
 }
 

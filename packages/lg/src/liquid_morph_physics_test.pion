@@ -48,8 +48,16 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   // 6. Close trigger width: crosses 1.0 around 320ms, horizontal splash ~1.016 at 400ms
   let w_400 = lm_close_trigger_width(0.40)
   debug_assert(w_400 > 1.010 && w_400 < 1.025, "horizontal splash ~1.016 at 400ms")
-  let diff_handoff = (lm_delayed_close_width(0.283) - lm_close_trigger_width(0.283)).abs()
+  let diff_handoff = (lm_delayed_close_width(0.400) - lm_close_trigger_width(0.400)).abs()
   debug_assert(diff_handoff < 1.0e-6, "delayed close width C0 at handoff")
+  // Wide pill open at +33ms stays a horizontal stadium oval (`w > h`) matching iOS 27.0.
+  let fw33 = lm_eval_pill_morph(16.0, 8.0, 128.0, 44.0, 80.0, 16.0, 8.0, 250.0, 160.0, 30.0, -1.0, false, 0.033)
+  debug_assert(fw33.cur_w > fw33.cur_h * 1.4, "wide pill open +33ms must be horizontal oval (w=\{fw33.cur_w}, h=\{fw33.cur_h})")
+  // 3-button shared pill close (`+` clicked on left) pulls droplet toward clicked button rather than pill right edge.
+  let fg217 = lm_eval_pill_morph(242.0, 8.0, 144.0, 44.0, 264.0, 142.0, 8.0, 250.0, 160.0, 30.0, 1.0, true, 0.217)
+  let fg217_cx_win = 142.0 + fg217.mx + fg217.cur_w * 0.5
+  let pill_center_win = 242.0 + 72.0
+  debug_assert(fg217_cx_win < pill_center_win - 12.0, "3-button close droplet must pull toward clicked left button (cx=\{fg217_cx_win}, pill_cx=\{pill_center_win})")
 
   // 7. Three-anchor liquid_menu_morph_glass optical recipe invariants (light & dark)
   let g0 = liquid_menu_morph_glass(0.0, dark=false)
