@@ -108,3 +108,78 @@ test "worker untracked: Worker::bind drains untracked each frame while box makin
   worker.close()
   t.dispose()
 }
+
+test "worker untracked: on_before_frame hooks read untracked" {
+  let sig = signals::signal(3)
+  let mut in_hook = false
+  let mut hits = 0
+  let mut seen = 0
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(_b : view::View) -> Unit { })
+  })
+  signals::set_on_untracked_read(Some(fn(_n : signals::ReactiveNode) -> Unit {
+    if in_hook {
+      hits += 1
+    }
+  }))
+  let id = on_before_frame(fn() {
+    in_hook = true
+    seen = sig.get()
+    in_hook = false
+  })
+  t.frame(ms=16.0)
+  debug_assert(seen == 3, "hook ran and read the signal: \{seen}")
+  debug_assert(hits == 0, "on_before_frame hook reported untracked reads: \{hits}")
+  remove_before_frame(id)
+  signals::set_on_untracked_read(None)
+  t.dispose()
+}
+
+test "worker untracked: boxes made by a frame hook's write stay strict" {
+  // The same `show` opened two ways: by a plain write (baseline) and by a write in a bound worker's frame hook.
+  // The hook's untracked scope must close before its writes are flushed: the box it opens is made exactly as
+  // the baseline's is (same untracked depth, same strict-read faults).
+  let open_plain = signals::signal(false)
+  let open_hook = signals::signal(false)
+  let bad = signals::signal(1)
+  let worker : Worker[Bool, Bool] = Worker::inline(fn(cmd : Bool, emit : (Bool) -> Unit) -> Unit { emit(cmd) })
+  let prev_stop = view::faults_stop.v
+  let prev_told = view::fault_told.v
+  let told : Array[String] = []
+  view::faults_stop.v = false
+  view::fault_told.v = Some(fn(msg : String) { told.push(msg) })
+  let plain_depths : Array[Int] = []
+  let hook_depths : Array[Int] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      worker.bind(fn(on : Bool) -> Unit { open_hook.set(on) })
+      root.show(fn() { open_plain.get() }, fn(slot : view::View) {
+        slot.box(loc="sample_widget.pion:20:1", fn(_b : view::View) -> Unit {
+          plain_depths.push(signals::untracked_depth())
+          bad.get()
+        })
+      })
+      root.show(fn() { open_hook.get() }, fn(slot : view::View) {
+        slot.box(loc="sample_widget.pion:30:1", fn(_b : view::View) -> Unit {
+          hook_depths.push(signals::untracked_depth())
+          bad.get()
+        })
+      })
+    },
+    untracked_read_held=false,
+  )
+  open_plain.set(true)
+  t.frame(ms=16.0)
+  let plain_faults = t.untracked_read_faults().length()
+  debug_assert(plain_depths.length() == 1, "baseline box made once: \{plain_depths.length()}")
+  debug_assert(worker.send(true), "inline send")
+  t.frame(ms=16.0)
+  debug_assert(hook_depths.length() == 1, "hook-opened box made once: \{hook_depths.length()}")
+  debug_assert(hook_depths[0] == plain_depths[0], "hook adds no untracked depth: \{hook_depths[0]} vs \{plain_depths[0]}")
+  let hook_faults = t.untracked_read_faults().length() - plain_faults
+  debug_assert(hook_faults == plain_faults, "same strict faults as the baseline: \{hook_faults} vs \{plain_faults}")
+  view::faults_stop.v = prev_stop
+  view::fault_told.v = prev_told
+  worker.close()
+  t.dispose()
+}
