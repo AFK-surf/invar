@@ -1,0 +1,167 @@
+import "signals"
+import "ui"
+import "view"
+
+test "Handoff::select: glides smoothly across selection switches, rapid reversals, empty selection, reduced_motion, and disposal" {
+  ui::set_reduced_motion(Some(false))
+  let sel = signals::signal(0)
+  let show_tab0 = signals::signal(true)
+  let pill_ids : Array[view::NodeId] = []
+  let hand = Handoff::new()
+
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.row(view::Live::Is(true)).pad(view::Live::Is(12.0)).gap(view::Live::Is(16.0))
+    for i in 0..<3 {
+      let idx = i
+      let make_tab = fn(host : view::View) {
+        let _ = host.box(fn(pill : view::View) {
+          let _ = pill.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0))).ground(view::Live::By(fn() { if sel.get() == idx { 0x3B82F6FFL } else { 0L } }))
+          let _ = hand.select(pill, fn() { sel.get() == idx })
+          if idx == pill_ids.length() {
+            pill_ids.push(pill.id())
+          }
+        })
+      }
+      if idx == 0 {
+        root.show(fn() { show_tab0.get() }, make_tab)
+      } else {
+        make_tab(root)
+      }
+    }
+  }, w=360.0, h=80.0)
+
+  // Initial mount must start still with zero spurious animation.
+  t.assert_idle()
+  debug_assert(pill_ids.length() == 3, "expected 3 pill nodes")
+  let tree = match ui::view_tree() {
+    Some(tr) => tr
+    Option::None => panic("missing view_tree")
+  }
+
+  // 1. Forward switch 0 -> 2: must glide smoothly (non-zero ground_drawn dx at +16ms, NOT 1-frame snap).
+  sel.set(2)
+  t.frame(ms=16.0)
+  let gd_mid = tree.ground_drawn_of(pill_ids[2])
+  debug_assert(gd_mid.dx < -10.0, "expected tab 2 pill to still be gliding from tab 0 at +16ms, got dx=\{gd_mid.dx}")
+  match t.idle_said() {
+    Some(reason) => debug_assert(reason.contains("a motion said is not at rest"), "expected active motion at +16ms, got: " + reason)
+    Option::None => panic("Handoff::select forward switch snapped in 1 frame instead of animating")
+  }
+  for _ in 0..<24 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+  let gd_rest = tree.ground_drawn_of(pill_ids[2])
+  debug_assert(gd_rest.dx.abs() < 0.01, "expected tab 2 pill at rest after settle, got dx=\{gd_rest.dx}")
+
+  // 2. Reverse switch 2 -> 0 (opposite watcher registration order): must also glide smoothly.
+  sel.set(0)
+  t.frame(ms=16.0)
+  let gd_rev = tree.ground_drawn_of(pill_ids[0])
+  debug_assert(gd_rev.dx > 10.0, "expected tab 0 pill to glide back from tab 2 at +16ms, got dx=\{gd_rev.dx}")
+  match t.idle_said() {
+    Some(reason) => debug_assert(reason.contains("a motion said is not at rest"), "expected active motion on reverse switch, got: " + reason)
+    Option::None => panic("Handoff::select reverse switch snapped in 1 frame")
+  }
+
+  // 3. Mid-flight rapid reversal 0 -> 1 -> 2 at +32ms intervals: no snap, continuous motion, clean settle.
+  t.frame(ms=16.0)
+  sel.set(1)
+  t.frame(ms=16.0)
+  let gd_hop1 = tree.ground_drawn_of(pill_ids[1])
+  debug_assert(gd_hop1.dx.abs() > 1.0 && !gd_hop1.dx.is_nan(), "mid-flight hop to tab 1 must inherit live position, got dx=\{gd_hop1.dx}")
+  t.frame(ms=16.0)
+  sel.set(2)
+  t.frame(ms=16.0)
+  let gd_hop2 = tree.ground_drawn_of(pill_ids[2])
+  debug_assert(gd_hop2.dx < -1.0 && !gd_hop2.dx.is_nan(), "mid-flight hop to tab 2 must inherit live position, got dx=\{gd_hop2.dx}")
+  for _ in 0..<24 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+
+  // 4. Clearing selection (-1) and waiting past move_most_ms: selecting another item must start still (no ghost glide).
+  sel.set(-1)
+  t.run_for(ui::move_most_ms + 200.0)
+  t.assert_idle()
+  sel.set(0)
+  t.frame(ms=16.0)
+  let gd_after_empty = tree.ground_drawn_of(pill_ids[0])
+  debug_assert(gd_after_empty.dx.abs() < 0.01, "selecting after empty selection must not glide from invisible prior item, got dx=\{gd_after_empty.dx}")
+  t.assert_idle()
+
+  // 5. Reduced motion settles in 1 frame with zero lingering motion.
+  ui::set_reduced_motion(Some(true))
+  sel.set(2)
+  t.frame()
+  t.assert_idle()
+  debug_assert(tree.ground_drawn_of(pill_ids[2]).dx.abs() < 0.01, "reduced_motion switch must land at rest in 1 frame")
+  sel.set(0)
+  t.frame()
+  t.assert_idle()
+  ui::set_reduced_motion(Some(false))
+
+  // 6. Disposing the currently active tab cleanly clears Handoff::last so selecting another tab starts still.
+  show_tab0.set(false)
+  t.frame()
+  sel.set(1)
+  t.frame(ms=16.0)
+  let gd_after_dispose = tree.ground_drawn_of(pill_ids[1])
+  debug_assert(gd_after_dispose.dx.abs() < 0.01, "selecting after active tab disposal must start still, got dx=\{gd_after_dispose.dx}")
+  t.assert_idle()
+
+  ui::set_reduced_motion(None)
+  t.dispose()
+}
+
+test "Handoff::select: within=0.0 allows same-timestamp handoff in both forward and reverse watcher orders" {
+  ui::set_reduced_motion(Some(false))
+  let sel = signals::signal(0)
+  let pill_ids : Array[view::NodeId] = []
+  let hand = Handoff::new(within=0.0)
+
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.row(view::Live::Is(true)).pad(view::Live::Is(12.0)).gap(view::Live::Is(16.0))
+    for i in 0..<3 {
+      let idx = i
+      let _ = root.box(fn(pill : view::View) {
+        let _ = pill.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0))).ground(view::Live::By(fn() { if sel.get() == idx { 0x3B82F6FFL } else { 0L } }))
+        let _ = hand.select(pill, fn() { sel.get() == idx })
+        pill_ids.push(pill.id())
+      })
+    }
+  }, w=360.0, h=80.0)
+
+  t.assert_idle()
+  let tree = match ui::view_tree() {
+    Some(tr) => tr
+    Option::None => panic("missing view_tree")
+  }
+
+  // Forward (0 -> 2, outgoing watcher runs before incoming watcher): must glide under within=0.0.
+  sel.set(2)
+  t.frame(ms=16.0)
+  let gd_fwd = tree.ground_drawn_of(pill_ids[2])
+  debug_assert(gd_fwd.dx < -10.0, "within=0.0 forward switch must hand off smoothly, got dx=\{gd_fwd.dx}")
+  for _ in 0..<24 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+
+  // Reverse (2 -> 0, incoming watcher runs before outgoing watcher): must glide under within=0.0.
+  sel.set(0)
+  t.frame(ms=16.0)
+  let gd_rev = tree.ground_drawn_of(pill_ids[0])
+  debug_assert(gd_rev.dx > 10.0, "within=0.0 reverse switch must hand off smoothly, got dx=\{gd_rev.dx}")
+  for _ in 0..<24 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+
+  ui::set_reduced_motion(None)
+  t.dispose()
+}
