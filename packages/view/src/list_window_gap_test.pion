@@ -1,0 +1,576 @@
+import "signals"
+import "collections"
+
+// Comprehensive contract tests for native `gap` / `gap_by` on `View::scrolls_window`, `View::scrolls_reused`,
+// and `View::list_reused`: exact inter-item spacing, zero leading/trailing gap, `head`/`foot`/`end_room`,
+// scrolled top/bottom spacers, reactive `gap_by`, `from_end`, `bands`, sticky sections, `comes`/`goes`, and `sight_now`.
+
+fn lwg_row_key(words : String) -> Int {
+  guard words.length() > 4 && words.code_unit_at(0) == 'g'.to_int() && words.code_unit_at(1) == 'r'.to_int() && words.code_unit_at(2) == 'o'.to_int() && words.code_unit_at(3) == 'w'.to_int() else {
+    return -1
+  }
+  let mut k = 0
+  for i in 4..<words.length() {
+    let c = words.code_unit_at(i)
+    guard c >= '0'.to_int() && c <= '9'.to_int() else { return -1 }
+    k = k * 10 + (c - '0'.to_int())
+  }
+  k
+}
+
+fn lwg_rows(tree : Tree) -> Array[(Int, Double, Double)] {
+  let out : Array[(Int, Double, Double)] = []
+  for d in tree.drawn() {
+    let k = lwg_row_key(d.words)
+    if k >= 0 && d.h > 0.001 {
+      out.push((k, d.y, d.h))
+    }
+  }
+  for i in 1..<out.length() {
+    let mut j = i
+    while j > 0 && out[j - 1].1 > out[j].1 {
+      let t = out[j - 1]
+      out[j - 1] = out[j]
+      out[j] = t
+      j = j - 1
+    }
+  }
+  out
+}
+
+fn lwg_assert_close(got : Double, want : Double, msg : String) -> Unit {
+  debug_assert((got - want).abs() <= 0.05, "\{msg}: got=\{got}, want=\{want}")
+}
+
+test "scrolls_window gap: exact spacing between items, zero leading/trailing gap, and non-positive/NaN clamp" {
+  let keys = signals::signal([0, 1, 2, 3, 4])
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.height(Is(Some(40.0)))
+            b.words(Is("grow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=40.0,
+        gap=8.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0)
+  let rows = lwg_rows(t)
+  debug_assert(rows.length() == 5, "all 5 items rendered (in viewport + slop), got \{rows.length()}")
+  for i in 0..<5 {
+    lwg_assert_close(rows[i].1, (i * 48).to_double(), "row \{i} top")
+    lwg_assert_close(rows[i].2, 40.0, "row \{i} height")
+  }
+  // Total content = 5*40 + 4*8 = 232 (NO trailing 8pt gap!); most = 232 - 200 = 32.
+  lwg_assert_close(sc.most(), 32.0, "scroll.most with 5 items and 8pt gap")
+
+  // Single item: 0 gap, total = 40, most = 0.
+  keys.set([0])
+  t.frame(300.0, 200.0, now=16.0)
+  let r1 = lwg_rows(t)
+  debug_assert(r1.length() == 1, "single item rendered")
+  lwg_assert_close(r1[0].1, 0.0, "single item top=0")
+  lwg_assert_close(sc.most(), 0.0, "single item most=0")
+  t.dispose()
+
+  // Non-positive, NaN, and Inf gap values clamp safely to 0.0.
+  for bad in [-6.0, 0.0 / 0.0, 1.0 / 0.0] {
+    let sc_bad = Scroll::list()
+    let tb = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+        p.scrolls_window(
+          sc_bad,
+          fn() { [0, 1, 2] },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(40.0)))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=40.0,
+          gap=bad,
+          at_once=true,
+        ) |> ignore
+      }) |> ignore
+    })
+    tb.frame(300.0, 200.0, now=0.0)
+    let rb = lwg_rows(tb)
+    debug_assert(rb.length() == 3, "bad gap renders 3 rows")
+    lwg_assert_close(rb[1].1 - (rb[0].1 + rb[0].2), 0.0, "bad gap clamps to 0")
+    tb.dispose()
+  }
+}
+
+test "scrolls_window gap: head, end_room, scrolled middle top/bottom spacers, and foot alignment" {
+  let ks : Array[Int] = []
+  for i in 0..<40 {
+    ks.push(i)
+  }
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.height(Is(Some(30.0)))
+            b.words(Is("grow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=30.0,
+        gap=6.0,
+        slop=0.0,
+        head=fn(h : View) {
+          h.height(Is(Some(50.0)))
+          h.words(Is("HEAD")) |> ignore
+        },
+        end_room=fn() { 14.0 },
+        place=place,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0)
+  // Top: head 0..50, row 0 at 50..80 (ZERO gap between head and row 0!), row 1 at 86..116.
+  let top_rows = lwg_rows(t)
+  debug_assert(top_rows.length() >= 4 && top_rows[0].0 == 0, "starts with row 0")
+  lwg_assert_close(top_rows[0].1, 50.0, "row 0 flush under 50pt head")
+  lwg_assert_close(top_rows[1].1, 86.0, "row 1 = 50 + 30 + 6")
+
+  // Expected total = head(50) + 40*30 + 39*6 + end_room(14) = 1498 -> most = 1298.
+  lwg_assert_close(sc.most(), 1298.0, "scroll.most with head + 40 items + gap=6 + end_room=14")
+
+  // Scroll into the middle (x=600 -> both top_spacer and bottom_spacer active).
+  sc.put(600.0)
+  t.frame(300.0, 200.0, now=16.0)
+  t.frame(300.0, 200.0, now=32.0)
+  let mid_rows = lwg_rows(t)
+  debug_assert(mid_rows.length() >= 5 && mid_rows[0].0 > 5, "middle window starts well past row 0")
+  for idx in 0..<mid_rows.length() {
+    let (k, y, h) = mid_rows[idx]
+    let want_y = 50.0 + (k * 36).to_double() - 600.0
+    lwg_assert_close(y, want_y, "middle row \{k} exact y")
+    lwg_assert_close(h, 30.0, "middle row \{k} height")
+    if idx > 0 {
+      lwg_assert_close(y - (mid_rows[idx - 1].1 + mid_rows[idx - 1].2), 6.0, "middle gap after row \{mid_rows[idx - 1].0}")
+    }
+  }
+
+  // Scroll to bottom: last item #39 bottom sits at vh - end_room = 186.0 (ZERO trailing gap!).
+  place.to_end()
+  t.frame(300.0, 200.0, now=48.0)
+  t.frame(300.0, 200.0, now=64.0)
+  let bot_rows = lwg_rows(t)
+  let last = bot_rows[bot_rows.length() - 1]
+  debug_assert(last.0 == 39, "last rendered row is #39, got \{last.0}")
+  lwg_assert_close(last.1 + last.2, 186.0, "last row ends flush above end_room (186)")
+  t.dispose()
+}
+
+test "scrolls_reused and list_reused gap: variable heights, recycling, and sight_now inside gap" {
+  let ks : Array[Int] = []
+  for i in 0..<50 {
+    ks.push(i)
+  }
+  let row_h = fn(k : Int) -> Double { 24.0 + ((k % 5) * 10).to_double() }
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(180.0)))
+      p.list_reused(
+        fn() { ks },
+        fn(slot : View, k : () -> Int) {
+          slot.box(fn(b : View) {
+            b.height(By(fn() { Some(row_h(k())) }))
+            b.words(By(fn() { "grow\{k()}" })) |> ignore
+          }) |> ignore
+        },
+        scroll=sc,
+        est=40.0,
+        gap=6.0,
+        at_once=true,
+        place=place,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 180.0, now=0.0)
+  let check_gaps = fn(tag : String) {
+    let rs = lwg_rows(t)
+    debug_assert(rs.length() >= 3, "\{tag}: at least 3 rows rendered")
+    for idx in 1..<rs.length() {
+      debug_assert(rs[idx].0 == rs[idx - 1].0 + 1, "\{tag}: contiguous keys")
+      lwg_assert_close(rs[idx].1 - (rs[idx - 1].1 + rs[idx - 1].2), 6.0, "\{tag}: gap between \{rs[idx - 1].0} and \{rs[idx].0}")
+    }
+  }
+  check_gaps("reused top")
+  sc.put(500.0)
+  t.frame(300.0, 180.0, now=16.0)
+  t.frame(300.0, 180.0, now=32.0)
+  check_gaps("reused middle")
+  sc.put(0.0)
+  t.frame(300.0, 180.0, now=48.0)
+  t.frame(300.0, 180.0, now=64.0)
+  check_gaps("reused back to top")
+  t.dispose()
+
+  // Verify `ListPlace::sight_now` when viewport bottom falls strictly inside a gap:
+  // items 0..3 each 40pt, gap=10pt -> item 0: 0..40, gap: 40..50, item 1: 50..90.
+  // With vh=45pt at scroll=0, only item 0 is visible; `sight.last` MUST be 0 (not 1).
+  let sc2 = Scroll::list()
+  let place2 : ListPlace[Int] = ListPlace::new()
+  let t2 = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(45.0)))
+      p.scrolls_reused(
+        sc2,
+        fn() { [0, 1, 2, 3] },
+        fn(slot : View, k : () -> Int) {
+          slot.box(fn(b : View) {
+            b.height(Is(Some(40.0)))
+            b.words(By(fn() { "grow\{k()}" })) |> ignore
+          }) |> ignore
+        },
+        est=40.0,
+        gap=10.0,
+        at_once=true,
+        place=place2,
+      ) |> ignore
+    }) |> ignore
+  })
+  t2.frame(300.0, 45.0, now=0.0)
+  match place2.sight_now() {
+    Some(sg) => {
+      debug_assert(sg.first == 0, "sight.first=0, got \{sg.first}")
+      debug_assert(sg.last == 0, "sight.last=0 when viewport bottom=45 lies inside gap 40..50, got \{sg.last}")
+      debug_assert(sg.whole == Some(0), "sight.whole=Some(0)")
+    }
+    None => debug_assert(false, "sight_now must be Some")
+  }
+  t2.dispose()
+}
+
+test "scrolls_window gap_by: reactive updates at top and mid-scroll including 0pt round-trip" {
+  let ks : Array[Int] = []
+  for i in 0..<25 {
+    ks.push(i)
+  }
+  let gap_sig = signals::signal(6.0)
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(180.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.height(Is(Some(30.0)))
+            b.words(Is("grow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=30.0,
+        gap_by=fn() { gap_sig.get() },
+        slop=0.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 180.0, now=0.0)
+  // Scroll down so top_spacer & bottom_spacer are active.
+  sc.put(320.0)
+  t.frame(300.0, 180.0, now=16.0)
+  t.frame(300.0, 180.0, now=32.0)
+
+  let mut now = 48.0
+  for want_g in [6.0, 14.0, 0.0, 8.0] {
+    gap_sig.set(want_g)
+    t.frame(300.0, 180.0, now=now)
+    now = now + 16.0
+    t.frame(300.0, 180.0, now=now)
+    now = now + 16.0
+    let rs = lwg_rows(t)
+    debug_assert(rs.length() >= 4, "gap_by=\{want_g}: at least 4 rows visible")
+    for idx in 1..<rs.length() {
+      lwg_assert_close(rs[idx].1 - (rs[idx - 1].1 + rs[idx - 1].2), want_g, "gap_by=\{want_g} between \{rs[idx - 1].0} and \{rs[idx].0}")
+    }
+    let want_most = 25.0 * 30.0 + 24.0 * want_g - 180.0
+    lwg_assert_close(sc.most(), want_most, "gap_by=\{want_g} scroll.most")
+  }
+  t.dispose()
+}
+
+test "scrolls_window gap: from_end short list with and without head keeps last row flush at foot" {
+  for with_head in [false, true] {
+    let sc = Scroll::list()
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(300.0)))
+        if with_head {
+          p.scrolls_window(
+            sc,
+            fn() { [0, 1, 2] },
+            fn(slot : View, k : Int) {
+              slot.box(fn(b : View) {
+                b.height(Is(Some(30.0)))
+                b.words(Is("grow\{k}")) |> ignore
+              }) |> ignore
+            },
+            est=30.0,
+            gap=8.0,
+            from_end=true,
+            head=fn(h : View) {
+              h.height(Is(Some(40.0)))
+              h.words(Is("HEAD")) |> ignore
+            },
+            at_once=true,
+          ) |> ignore
+        } else {
+          p.scrolls_window(
+            sc,
+            fn() { [0, 1, 2] },
+            fn(slot : View, k : Int) {
+              slot.box(fn(b : View) {
+                b.height(Is(Some(30.0)))
+                b.words(Is("grow\{k}")) |> ignore
+              }) |> ignore
+            },
+            est=30.0,
+            gap=8.0,
+            from_end=true,
+            at_once=true,
+          ) |> ignore
+        }
+      }) |> ignore
+    })
+    t.frame(300.0, 300.0, now=0.0)
+    let rs = lwg_rows(t)
+    debug_assert(rs.length() == 3, "from_end(head=\{with_head}): 3 rows")
+    lwg_assert_close(rs[2].1 + rs[2].2, 300.0, "from_end(head=\{with_head}): last row bottom flush at 300")
+    lwg_assert_close(rs[1].1, 232.0, "from_end(head=\{with_head}): row 1 top=232")
+    lwg_assert_close(rs[0].1, 194.0, "from_end(head=\{with_head}): row 0 top=194")
+    t.dispose()
+  }
+}
+
+test "scrolls_window gap: bands and sticky sections align with exact inter-item gap" {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let band_node : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(220.0)))
+      p.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            if k == 0 || k == 5 {
+              b.sticky_section() |> ignore
+            }
+            b.height(Is(Some(36.0)))
+            b.words(Is("grow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=36.0,
+        gap=8.0,
+        place=place,
+        bands=(fn() { [ListBand::{ from: 1, upto: 3, top: 0.0, foot: 0.0 }] }, fn(v : View, _b) {
+          band_node.v = Some(v)
+          v.ground(Is(0xFF112233L)) |> ignore
+        }),
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  place.set_sections(
+    fn(k) { k == 0 || k == 5 },
+    rows=fn() { (1, 0) },
+  )
+  t.frame(300.0, 220.0, now=0.0)
+  // Items 0..9: top(i) = i * 44, h = 36.
+  // Band 1..3: top = top(1) = 44, foot = top(3) + 36 = 132 + 36 = 168 (height = 124, zero trailing overhang!).
+  match band_node.v {
+    Some(bv) => {
+      let (_, by, _, bh) = bv.placed_window_now()
+      let gs = t.ground_drawn_of(bv.id())
+      lwg_assert_close(by + gs.dy, 44.0, "band top == row 1 top (44)")
+      lwg_assert_close(by + gs.dy + bh + gs.dh, 168.0, "band foot == row 3 foot (168)")
+    }
+    None => debug_assert(false, "band node must be mounted")
+  }
+  // Scroll down to x=90: section 0 pins at y=0 (Active), while body rows scrolling underneath keep exact 8pt spacing.
+  sc.put(90.0)
+  t.frame(300.0, 220.0, now=16.0)
+  t.frame(300.0, 220.0, now=32.0)
+  debug_assert(place.section_state(0) == SectionState::Active, "section 0 must be Active when scrolled to x=90")
+  let rs = lwg_rows(t)
+  let mut sec0_y = -999.0
+  for r in rs {
+    if r.0 == 0 {
+      sec0_y = r.1
+    }
+  }
+  lwg_assert_close(sec0_y, 0.0, "pinned section 0 at y=0")
+  // Verify body rows 2..6 (filtering out pinned section 0) keep exact 8pt spacing.
+  let body = collections::arr_filter(rs, fn(r) { r.0 != 0 })
+  let mut checked = 0
+  for idx in 1..<body.length() {
+    if body[idx - 1].0 >= 2 && body[idx].0 == body[idx - 1].0 + 1 {
+      lwg_assert_close(body[idx].1 - (body[idx - 1].1 + body[idx - 1].2), 8.0, "section body gap between \{body[idx - 1].0} and \{body[idx].0}")
+      checked = checked + 1
+    }
+  }
+  debug_assert(checked >= 3, "checked at least 3 body gaps under sticky section")
+  t.dispose()
+}
+
+test "scrolls_window gap: comes/goes smoothly animates gap when deleting row 0 or inserting middle row" {
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal([0, 1, 2, 3, 4])
+  let sc = Scroll::list()
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(300.0)))
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(40.0)))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=40.0,
+          gap=10.0,
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  t.frame(300.0, 300.0, now=0.0)
+  let r0 = lwg_rows(t)
+  lwg_assert_close(r0[1].1, 50.0, "initial row 1 at 50")
+
+  // 1. Delete row 0 in a transition: row 1 must move smoothly from 50 -> 0 with NO >6pt 1-frame jump.
+  transition(fn() { keys.set([1, 2, 3, 4]) })
+  let mut prev_y1 = 50.0
+  let mut max_step = 0.0
+  let dt = 1000.0 / 120.0
+  for _ in 0..<80 {
+    clock.v = clock.v + dt
+    t.frame(300.0, 300.0, now=clock.v)
+    let rs = lwg_rows(t)
+    for r in rs {
+      if r.0 == 1 {
+        let step = (r.1 - prev_y1).abs()
+        if step > max_step {
+          max_step = step
+        }
+        debug_assert(r.1 <= prev_y1 + 0.5, "row 1 moves monotonically up: \{prev_y1} -> \{r.1}")
+        prev_y1 = r.1
+      }
+    }
+  }
+  debug_assert(max_step < 6.0, "deleting row 0 with gap=10 must not jump on frame 1 (max_step=\{max_step})")
+  clock.v = clock.v + 2000.0
+  t.frame(300.0, 300.0, now=clock.v)
+  let r_after_del = lwg_rows(t)
+  lwg_assert_close(r_after_del[0].1, 0.0, "row 1 settled at 0")
+  lwg_assert_close(r_after_del[1].1, 50.0, "row 2 settled at 50")
+
+  // 2. Insert row 99 between row 1 and row 2: row 2 must move smoothly from 50 -> 100 with NO >6pt 1-frame jump.
+  transition(fn() { keys.set([1, 99, 2, 3, 4]) })
+  let mut prev_y2 = 50.0
+  let mut max_step2 = 0.0
+  for _ in 0..<80 {
+    clock.v = clock.v + dt
+    t.frame(300.0, 300.0, now=clock.v)
+    let rs = lwg_rows(t)
+    for r in rs {
+      if r.0 == 2 {
+        let step = (r.1 - prev_y2).abs()
+        if step > max_step2 {
+          max_step2 = step
+        }
+        debug_assert(r.1 >= prev_y2 - 0.5, "row 2 moves monotonically down: \{prev_y2} -> \{r.1}")
+        prev_y2 = r.1
+      }
+    }
+  }
+  debug_assert(max_step2 < 6.0, "inserting middle row with gap=10 must not jump on frame 1 (max_step=\{max_step2})")
+  clock.v = clock.v + 2000.0
+  t.frame(300.0, 300.0, now=clock.v)
+  let r_end = lwg_rows(t)
+  debug_assert(r_end.length() == 5, "5 rows at rest")
+  for idx in 1..<r_end.length() {
+    lwg_assert_close(r_end[idx].1 - (r_end[idx - 1].1 + r_end[idx - 1].2), 10.0, "rest gap after insert")
+  }
+  t.dispose()
+}
+
+test "scrolls_window gap: 3x Retina rows_grid fractional gap stays drift-free across top/bottom spacers" {
+  let ks : Array[Int] = []
+  for i in 0..<40 {
+    ks.push(i)
+  }
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.height(Is(Some(30.2)))
+            b.words(Is("grow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=30.2,
+        gap=6.2,
+        slop=0.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.set_pixel_grid(3.0)
+  t.set_rows_grid(3.0)
+  t.frame(300.0, 200.0, now=0.0)
+  let want_h = rows_slot_on(30.2, 3.0)
+  let want_g = rows_slot_on(6.2, 3.0)
+  let stride = want_h + want_g
+  // Scroll deep into the list (both top_spacer and bottom_spacer active on 3x grid).
+  sc.put(900.0)
+  t.frame(300.0, 200.0, now=16.0)
+  t.frame(300.0, 200.0, now=32.0)
+  let rs = lwg_rows(t)
+  debug_assert(rs.length() >= 4 && rs[0].0 >= 20, "deep middle rows rendered on 3x grid")
+  for idx in 0..<rs.length() {
+    let (k, y, _) = rs[idx]
+    let want_y = ((k.to_double() * stride) * 3.0 + 0.5).floor() / 3.0 - 900.0
+    lwg_assert_close(y, want_y, "3x grid row \{k} y drift check")
+    if idx > 0 {
+      lwg_assert_close(y - rs[idx - 1].1, stride, "3x grid pitch (snapped row + snapped gap) after row \{rs[idx - 1].0}")
+    }
+  }
+  t.dispose()
+}

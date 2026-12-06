@@ -653,3 +653,66 @@ test "rows_steady: mid-FLIP insert above upward-sliding rows scales turn-back ve
     t.dispose()
   }
 }
+
+test "motion judge: scrolls_window native gap stays steady across comes/goes and FLIP at 60fps and 120fps" {
+  for flips in [false, true] {
+    for dt in [1000.0 / 120.0, 1000.0 / 60.0] {
+      let keys = signals::signal([0, 1, 2, 3, 4, 5])
+      let sc = view::Scroll::list()
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.transitions_only()
+          root.box(fn(p : view::View) {
+            p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(360.0)))
+            p.scrolls_window(
+              sc,
+              fn() { keys.get() },
+              fn(slot : view::View, k : Int) {
+                slot.box(fn(b : view::View) {
+                  b.height(view::Live::Is(Some(40.0)))
+                  b.words(view::Live::Is("card\{k}")) |> ignore
+                }) |> ignore
+              },
+              est=40.0,
+              gap=8.0,
+              flips=flips,
+              at_once=false,
+            ) |> ignore
+          }) |> ignore
+        },
+        w=320.0,
+        h=360.0,
+      )
+      t.frame(ms=dt)
+      let frames = if dt < 10.0 { 90 } else { 45 }
+      // 1. Delete item 0 -> remaining items slide up smoothly with 0 rows_steady/sizes_steady faults.
+      view::transition(fn() { keys.set([1, 2, 3, 4, 5]) })
+      for _ in 0..<frames {
+        t.frame(ms=dt)
+      }
+      // 2. Insert item 99 in the middle -> rows below slide down smoothly.
+      view::transition(fn() { keys.set([1, 2, 99, 3, 4, 5]) })
+      for _ in 0..<frames {
+        t.frame(ms=dt)
+      }
+      // 3. Verify exact 8pt gap at rest and zero trailing gap.
+      let mut y1 = -1.0
+      let mut y2 = -1.0
+      let mut y99 = -1.0
+      for d in t.drawn() {
+        if d.words == "card1" {
+          y1 = d.y
+        } else if d.words == "card2" {
+          y2 = d.y
+        } else if d.words == "card99" {
+          y99 = d.y
+        }
+      }
+      debug_assert((y1 - 0.0).abs() <= 0.5, "card1 at y=0 (flips=\{flips}, dt=\{dt}, got \{y1})")
+      debug_assert((y2 - 48.0).abs() <= 0.5, "card2 at y=48 (flips=\{flips}, dt=\{dt}, got \{y2})")
+      debug_assert((y99 - 96.0).abs() <= 0.5, "card99 at y=96 (flips=\{flips}, dt=\{dt}, got \{y99})")
+      t.assert_idle()
+      t.dispose()
+    }
+  }
+}

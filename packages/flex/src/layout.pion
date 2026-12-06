@@ -1576,6 +1576,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     // (an item on its way along this row: Style's come_across, its gap below)
     let mut comes_across = false
     let mut any_come = false
+    let mut any_no_gap = false
     // (room for all of them first: the pool's arrays hoisted once, avoiding per-item RC loads)
     pool.reserve(flow.length())
     let f = pool.f
@@ -1607,6 +1608,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // use this depth's item scratch for each sibling.
       box_fill(cb, cs, cb_w, cb_h)
       let c_kinds = cs.dim_kinds
+      if (c_kinds & STYLE_NO_GAP) != 0L {
+        any_no_gap = true
+      }
       let al = if cs.align_self == Align::Auto { s_align } else { cs.align_self }
       let alc = if cs.align_self == Align::Auto { s_align_code } else { align_code(al) }
       let margin_main = if row { cb.mar_l + cb.mar_r } else { cb.mar_t + cb.mar_b }
@@ -1948,6 +1952,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
       }
     }
+    if any_no_gap && gap_main != 0.0 {
+      comes = true
+    }
     // (the pool's own, as long as its items: read and written only where one comes or goes)
     let gap_before = pool.gap_before
     if comes {
@@ -1963,6 +1970,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let mut sum = 0.0
     // (without wrapping, all are on one line)
     if wrap {
+      let mut line_seen_gap = false
       for k in 0..<count {
         // (each at its flex basis; or, by its items' least, at the least it comes to: Style's wrap_least)
         let size = if row && s.wrap_least() && f[k * ITEM + SHRINK] != 0.0 {
@@ -1971,14 +1979,20 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           f[k * ITEM + HYP]
         }
         let outer = size + f[k * ITEM + MARGIN_MAIN]
+        let item_no_gap = any_no_gap && (flow[at[k]].style.dim_kinds & STYLE_NO_GAP) != 0L
+        let step_gap = if !item_no_gap && line_seen_gap { gap_main } else { 0.0 }
         if k > start &&
         known(line_limit) &&
-        sum + gap_main + outer > line_limit + 0.0001 {
+        sum + step_gap + outer > line_limit + 0.0001 {
           pool.line(start, k)
           start = k
           sum = outer
+          line_seen_gap = !item_no_gap
         } else {
-          sum = if k == start { outer } else { sum + gap_main + outer }
+          sum = if k == start { outer } else { sum + step_gap + outer }
+          if !item_no_gap {
+            line_seen_gap = true
+          }
         }
       }
     }
@@ -1997,8 +2011,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         let mut all = 0.0
         for k in ln.start..<ln.end {
           let cs = flow[at[k]].style
+          if any_no_gap && (cs.dim_kinds & STYLE_NO_GAP) != 0L {
+            { gap_before[k] = 0.0 }
+            continue
+          }
           let here = if cs.come_style.come_k < 1.0 && known(cs.come_style.come_now) && !cs.come_style.come_fill { 1.0 } else { cs.come_style.come_k }
-          let g = if k == ln.start {
+          let g = if seen <= 0.0 {
             0.0
           } else if rows_g > 0.0 {
             rows_room(gap_main * fmin(here, seen), rows_g)

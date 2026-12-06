@@ -178,7 +178,10 @@ fn sight_counted[K](all : Places[K], s : Scroll, t : Double, foot : Double, room
   // down it that edge is)
   let under = x + s.top_covered()
   let i = collections::int_min(all.first_past(under), n - 1)
-  let j = collections::int_max((collections::int_min(all.first_past(below - 1.0e-6), n - 1)), i)
+  let mut j = collections::int_max((collections::int_min(all.first_past(below - 1.0e-6), n - 1)), i)
+  if j > i && all.top(j) >= below - 1.0e-6 {
+    j = j - 1
+  }
   // (wholly in what shows: its foot no lower than the foot's top, its top no higher than the edge under what covers its
   // top)
   // (and drawn whole: before the first from the first in sight on still on its way in)

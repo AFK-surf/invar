@@ -1,0 +1,128 @@
+// Tests for `Style::no_gap` / `STYLE_NO_GAP` in flex columns and wrapped rows (virtualized list zero-gap header/spacers).
+
+test "no_gap: column skips gap before and after no_gap children while keeping exact gap between regular items" {
+  let root = Node::new()
+  root.style.direction = FlexDirection::Column
+  root.style.set_width(Dim::Pt(200.0))
+  root.style.set_gap_row(Dim::Pt(10.0))
+
+  let head = Node::new()
+  head.style.set_height(Dim::Pt(30.0))
+  head.style.set_no_gap(true)
+
+  let top_spacer = Node::new()
+  top_spacer.style.set_height(Dim::Pt(0.0))
+  top_spacer.style.set_no_gap(true)
+
+  let item0 = Node::new()
+  item0.style.set_height(Dim::Pt(40.0))
+
+  let item1 = Node::new()
+  item1.style.set_height(Dim::Pt(40.0))
+
+  let bot_spacer = Node::new()
+  bot_spacer.style.set_height(Dim::Pt(0.0))
+  bot_spacer.style.set_no_gap(true)
+
+  root.add(head)
+  root.add(top_spacer)
+  root.add(item0)
+  root.add(item1)
+  root.add(bot_spacer)
+
+  compute(root, round=false)
+  debug_assert(head.top == 0.0 && head.height == 30.0, "head at 0..30")
+  debug_assert(top_spacer.top == 30.0 && top_spacer.height == 0.0, "top_spacer flush under head")
+  debug_assert(item0.top == 30.0 && item0.height == 40.0, "item0 flush after no_gap head/spacer (0 gap)")
+  debug_assert(item1.top == 80.0 && item1.height == 40.0, "item1 has exact 10pt gap after item0")
+  debug_assert(bot_spacer.top == 120.0 && bot_spacer.height == 0.0, "bot_spacer flush after item1 (0 trailing gap)")
+  debug_assert(root.height == 120.0, "container height excludes no_gap spacers: expected 120, got \{root.height}")
+}
+
+test "no_gap: active spacer participates in come_k gap scaling on both top and bottom boundaries" {
+  // 1. Active top_spacer (no_gap=false) before a half-arrived slot (come_k=0.5, come_fill=true)
+  let col1 = Node::new()
+  col1.style.direction = FlexDirection::Column
+  col1.style.set_width(Dim::Pt(100.0))
+  col1.style.set_gap_row(Dim::Pt(10.0))
+
+  let top_sp = Node::new()
+  top_sp.style.set_height(Dim::Pt(40.0))
+
+  let slot1 = Node::new()
+  slot1.style.set_height(Dim::Pt(20.0))
+  slot1.style.come_mut().come_k = 0.5
+
+  let slot2 = Node::new()
+  slot2.style.set_height(Dim::Pt(40.0))
+
+  let bot_sp = Node::new()
+  bot_sp.style.set_height(Dim::Pt(0.0))
+  bot_sp.style.set_no_gap(true)
+
+  col1.add(top_sp)
+  col1.add(slot1)
+  col1.add(slot2)
+  col1.add(bot_sp)
+  compute(col1, round=false)
+  debug_assert(top_sp.top == 0.0 && top_sp.height == 40.0, "top_sp 0..40")
+  debug_assert(slot1.top == 45.0 && slot1.height == 20.0, "slot1 gap scaled to 10*0.5=5 -> top=45, got \{slot1.top}")
+  debug_assert(slot2.top == 75.0 && slot2.height == 40.0, "slot2 full 10pt gap after slot1 -> top=75, got \{slot2.top}")
+  debug_assert(col1.height == 115.0, "col1 height=115, got \{col1.height}")
+
+  // 2. Empty top_spacer (no_gap=true) + sole coming slot0 (come_k=0.5) + active bottom_spacer (no_gap=false)
+  let col2 = Node::new()
+  col2.style.direction = FlexDirection::Column
+  col2.style.set_width(Dim::Pt(100.0))
+  col2.style.set_gap_row(Dim::Pt(10.0))
+
+  let top_empty = Node::new()
+  top_empty.style.set_height(Dim::Pt(0.0))
+  top_empty.style.set_no_gap(true)
+
+  let slot0 = Node::new()
+  slot0.style.set_height(Dim::Pt(20.0))
+  slot0.style.come_mut().come_k = 0.5
+
+  let bot_active = Node::new()
+  bot_active.style.set_height(Dim::Pt(90.0))
+
+  col2.add(top_empty)
+  col2.add(slot0)
+  col2.add(bot_active)
+  compute(col2, round=false)
+  debug_assert(slot0.top == 0.0 && slot0.height == 20.0, "slot0 starts at 0 after no_gap top_empty")
+  debug_assert(bot_active.top == 25.0 && bot_active.height == 90.0, "bot_active gap scaled to 10*0.5=5 -> top=25, got \{bot_active.top}")
+  debug_assert(col2.height == 115.0, "col2 height=115, got \{col2.height}")
+}
+
+test "no_gap: wrapping row ignores gap around no_gap items" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.wrap = FlexWrap::Wrap
+  row.style.set_width(Dim::Pt(100.0))
+  row.style.set_gap_col(Dim::Pt(10.0))
+
+  let lead = Node::new()
+  lead.style.set_width(Dim::Pt(20.0))
+  lead.style.set_height(Dim::Pt(10.0))
+  lead.style.set_no_gap(true)
+
+  let a = Node::new()
+  a.style.set_width(Dim::Pt(35.0))
+  a.style.set_height(Dim::Pt(10.0))
+
+  let b = Node::new()
+  b.style.set_width(Dim::Pt(35.0))
+  b.style.set_height(Dim::Pt(10.0))
+
+  // Total on one line without gap after lead: 20 + 35 + 10 + 35 = 100 (fits on 1 line!).
+  // If lead wrongly added a 10pt gap, b would wrap to line 2.
+  row.add(lead)
+  row.add(a)
+  row.add(b)
+  compute(row, round=false)
+  debug_assert(lead.left == 0.0 && lead.top == 0.0, "lead at 0,0")
+  debug_assert(a.left == 20.0 && a.top == 0.0, "a flush after no_gap lead at left=20, got \{a.left}")
+  debug_assert(b.left == 65.0 && b.top == 0.0, "b on same line with 10pt gap after a at left=65, got (\{b.left}, \{b.top})")
+}

@@ -541,6 +541,18 @@ pub fn Style::set_structural(self : Style, on : Bool) -> Unit {
 }
 
 ///|
+/// Whether this item sits outside its container's main-axis `gap` (no gap is placed before or after it; used by
+/// virtualized lists for zero-gap header and empty spacer slots).
+pub fn Style::no_gap(self : Style) -> Bool {
+  self.flag(STYLE_NO_GAP)
+}
+
+///|
+pub fn Style::set_no_gap(self : Style, on : Bool) -> Unit {
+  self.set_flag(STYLE_NO_GAP, on)
+}
+
+///|
 pub fn Style::cut_least(self : Style) -> Double {
   self.extra_dims.cut_least
 }

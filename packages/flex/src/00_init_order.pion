@@ -205,6 +205,7 @@ let STYLE_WRAP_LEAST : Int64 = 1L << 52
 let STYLE_GONE_EMPTY : Int64 = 1L << 53
 let STYLE_STRUCTURAL : Int64 = 1L << 54
 let STYLE_BOX_SIZING : Int64 = 1L << 55
+let STYLE_NO_GAP : Int64 = 1L << 56
 
 // Two-bit dimensions from min-width through border-bottom, plus high bits of
 // width and height (clear iff Auto or Pt), plus STYLE_BOX_SIZING (clear iff BorderBox).
