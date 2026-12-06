@@ -327,7 +327,7 @@ fn ride_let_go(id : view::NodeId) -> Unit {
 fn ride_let_go_all() -> Unit {
   ride_walked.v = RideWalks::new()
   ride_unkept.clear()
-  { let iter_v = collections::ordered_map_iter_lazy(ride_groups); while true { match (iter_v.next)() { Some((g, _)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(ride_groups); while true { match (iter_1.next)() { Some((g, _)) => {
     ride_groups_gone.push(g)
   }, None => break } } }
   ride_groups.clear()

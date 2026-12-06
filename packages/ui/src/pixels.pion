@@ -91,7 +91,7 @@ fn pixels_counted(k : PixelsKept, sign : Int) -> Unit {
 fn pixels_trim(kept : String, used : Int) -> Unit {
   guard pixels_bytes.v > pixels_budget.v || pixels_failed.v > pixels_failed_most else { return }
   let all : Array[(String, PixelsKept)] = []
-  { let iter_v = collections::ordered_map_iter_lazy(pixels_read); while true { match (iter_v.next)() { Some((key, k)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(pixels_read); while true { match (iter_1.next)() { Some((key, k)) => {
     if key != kept && k.used < used {
       all.push((key, k))
     }

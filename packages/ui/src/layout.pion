@@ -284,7 +284,7 @@ fn Node::one_line_w(self : Node) -> Double {
 /// How wide words on one line are at least, shown whole: the shortest way they are said (Ctx::text `shorter`).
 fn Node::one_line_least_w(self : Node) -> Double {
   match self.shorter {
-    arr_v => if arr_v.length() >= 1 { let arr_len = arr_v.length(); let elem = arr_v[arr_len - 1]; match (match elem { last => if (self.kind == kind_text) { Option::Some(self.worded(last).w) } else { Option::None }, _ => Option::None }) { Option::Some(found_v) => found_v, Option::None => match arr_v { _ => self.one_line_w() } } } else { match arr_v { _ => self.one_line_w() } }
+    arr_1 => if arr_1.length() >= 1 { let arr_len = arr_1.length(); let elem = arr_1[arr_len - 1]; match (match elem { last => if (self.kind == kind_text) { Option::Some(self.worded(last).w) } else { Option::None }, _ => Option::None }) { Option::Some(found_1) => found_1, Option::None => match arr_1 { _ => self.one_line_w() } } } else { match arr_1 { _ => self.one_line_w() } }
   }
 }
 

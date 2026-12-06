@@ -873,7 +873,7 @@ pub fn Scroll::glides_to_foot(self : Scroll) -> Bool {
 /// Scrolled by the hand at `t` (the wheel, a finger, a fling, a part brought into sight): what is told so told (its
 /// bar), and what hosts the tree that it moved (Scroll::offset_said).
 fn Scroll::scrolled_at(self : Scroll, t : Double) -> Unit {
-  { let iter_v = collections::ordered_map_iter_lazy(self.peers_scrolled); while true { match (iter_v.next)() { Some((_, f)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(self.peers_scrolled); while true { match (iter_1.next)() { Some((_, f)) => {
     f(t)
   }, None => break } } }
   self.offset_said()

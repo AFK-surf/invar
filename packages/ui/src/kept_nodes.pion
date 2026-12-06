@@ -532,7 +532,7 @@ fn Ctx::told_said(self : Ctx) -> String {
   if item < 0 {
     match kept_nodes.get((list, item)) {
       Some(rn) if rn.named != "" => "the island \"\{rn.named}\""
-      Option::Some(payload_v) if (match payload_v.made_at { Some(at) => true, _ => false }) => match payload_v.made_at { Some(at) => "the part kept at \{at}", _ => panic("unreachable") }
+      Option::Some(payload_1) if (match payload_1.made_at { Some(at) => true, _ => false }) => match payload_1.made_at { Some(at) => "the part kept at \{at}", _ => panic("unreachable") }
       _ => ""
     }
   } else {

@@ -1083,7 +1083,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           tree_off.push(s.id)
         }
         match s.said {
-          Some(payload_v) if (match payload_v.role { .Image => true, _ => false }) => tree_pictured.push(s.id)
+          Some(payload_1) if (match payload_1.role { .Image => true, _ => false }) => tree_pictured.push(s.id)
           _ => ()
         }
       }

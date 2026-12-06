@@ -703,7 +703,7 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
 fn Scroll::foot_moved(self : Scroll, v : View, t : Double, most : Double, laid? : Bool) -> Unit {
   let laid = laid.unwrap_or(false)
 
-  let (f, w) = match (match self.fling.untracked() { Option::Some(f) => match f.way { Some(w) => if (f.v0 > 0.0) { if (t <= f.end_t) { if ((laid || f.till != most)) { Option::Some((f, w)) } else { Option::None } } else { Option::None } } else { Option::None }, _ => Option::None }, _ => Option::None }) { Option::Some(guarded_v) => guarded_v, Option::None => {
+  let (f, w) = match (match self.fling.untracked() { Option::Some(f) => match f.way { Some(w) => if (f.v0 > 0.0) { if (t <= f.end_t) { if ((laid || f.till != most)) { Option::Some((f, w)) } else { Option::None } } else { Option::None } } else { Option::None }, _ => Option::None }, _ => Option::None }) { Option::Some(guarded_1) => guarded_1, Option::None => {
     return
   } }
   let density = w.px / dmax(w.h, 1.0)

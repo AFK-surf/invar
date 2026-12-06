@@ -223,7 +223,7 @@ pub fn system_said(json : String) -> Array[SystemSaid] {
   match m.get("nav") {
     Option::Some(String(id)) => {
       match m.get("at") {
-        matched => match matched { Option::Some(codec::Json::Array(arr_v)) => if arr_v.length() == 4 { let elem_1 = arr_v[0]; let elem_2 = arr_v[1]; let elem_3 = arr_v[2]; let elem_4 = arr_v[3]; match (elem_1, elem_2, elem_3, elem_4) { (codec::Json::Number(x_bound, _), codec::Json::Number(y_bound, _), codec::Json::Number(w_bound, _), codec::Json::Number(h_bound, _)) => { let x = x_bound; let y = y_bound; let w = w_bound; let h = h_bound; {
+        matched => match matched { Option::Some(codec::Json::Array(arr_1)) => if arr_1.length() == 4 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; let elem_3 = arr_1[2]; let elem_4 = arr_1[3]; match (elem_1, elem_2, elem_3, elem_4) { (codec::Json::Number(x_bound, _), codec::Json::Number(y_bound, _), codec::Json::Number(w_bound, _), codec::Json::Number(h_bound, _)) => { let x = x_bound; let y = y_bound; let w = w_bound; let h = h_bound; {
           nav_tapped_at[0] = x
           nav_tapped_at[1] = y
           nav_tapped_at[2] = w

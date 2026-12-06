@@ -56,7 +56,7 @@ fn Tree::pointer_observations(self : Tree) -> PointerStill {
   }
   let bars = []
   let bar_at = if self.bar_cols.is_empty() { None } else { self.bar_near_at() }
-  for entry_v in self.bar_cols { let (at, gen) = entry_v;
+  for entry_1 in self.bar_cols { let (at, gen) = entry_1;
     if at < 0 || at >= self.nodes.length() {
       continue
     }

@@ -382,7 +382,7 @@ fn Ctx::insts_replay(self : Ctx, insts : FixedArray[Float], floats : Int, segs :
 /// Every part and row kept built anew from the next build: what they show changed by what they do not read (the
 /// screen's corners as the host first says them).
 pub fn Ctx::forget_parts(self : Ctx) -> Unit {
-  { let iter_v = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_v.next)() { Some((_, rn)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_1.next)() { Some((_, rn)) => {
     rn.watch.touch()
   }, None => break } } }
   ignore(self)

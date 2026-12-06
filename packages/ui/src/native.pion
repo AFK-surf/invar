@@ -271,7 +271,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     v.stood()
     // a site's host told how long a request waits for its head and how much of an answer may wait to be read
     if kind == 3 {
-      h_view_tell(v.id, 3, codec::Json::object(({ let pairs_v = [("head_wait_ms", codec::Json::number(site_head_wait_ms)), ("backlog", codec::Json::number(site_backlog_max.to_double()))]; collections::ordered_map_from_array(pairs_v) })).stringify())
+      h_view_tell(v.id, 3, codec::Json::object(({ let pairs_1 = [("head_wait_ms", codec::Json::number(site_head_wait_ms)), ("backlog", codec::Json::number(site_backlog_max.to_double()))]; collections::ordered_map_from_array(pairs_1) })).stringify())
     }
   }
   v
@@ -1326,7 +1326,7 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
     Option::None => (nx, ny, nw, nh)
   }
   // seen within the node and the clip it is painted in, as that shows (not a recording's band: clip_shown)
-  let (part_v, _) = clip_shown(); let (cx0, cy0, cx1, cy1) = part_v
+  let (part_1, _) = clip_shown(); let (cx0, cy0, cx1, cy1) = part_1
   let x0 = dmax(nx, cx0)
   let y0 = dmax(ny, cy0)
   let x1 = dmin(nx + nw, cx1)
@@ -1916,7 +1916,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         Option::Some(Array(hs)) =>
         { for h in hs {
           match h {
-            matched_v => match matched_v { codec::Json::Array(arr_v) => if arr_v.length() == 2 { let elem_1 = arr_v[0]; let elem_2 = arr_v[1]; match (elem_1, elem_2) { (.String(k_bound), .String(x_bound)) => { let k = k_bound; let x = x_bound; headers.push((k, x)) }, _ => match matched_v { _ => () } } } else { match matched_v { _ => () } }, _ => match matched_v { _ => () } }
+            matched_1 => match matched_1 { codec::Json::Array(arr_1) => if arr_1.length() == 2 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; match (elem_1, elem_2) { (.String(k_bound), .String(x_bound)) => { let k = k_bound; let x = x_bound; headers.push((k, x)) }, _ => match matched_1 { _ => () } } } else { match matched_1 { _ => () } }, _ => match matched_1 { _ => () } }
           }
         } }
         _ => ()
@@ -2146,7 +2146,7 @@ fn digits(s : String) -> Option[Int] {
     return Option::None
   }
   let mut n = 0
-  { let text_v = s; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     let d = ch.to_int() - '0'.to_int()
     if d < 0 || d > 9 {
       return Option::None

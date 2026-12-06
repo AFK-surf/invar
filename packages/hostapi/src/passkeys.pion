@@ -65,7 +65,7 @@ pub fn PasskeyRun::done(self : PasskeyRun) -> Option[PasskeyDone] {
   // it failed, then the client data it made where it made its own, each ended by a unit separator)
   let parts = collections::arr_map(s.split("\u{1f}"), fn(p) { p })
   let part = fn(i : Int) { collections::arr_get(parts, i).unwrap_or("") }
-  let code = match utf16::parse_int(({ let src_v = part(0); utf16::slice(src_v, 0, utf16::len(src_v)) })) { Ok(v) => v, Err(_) => -1 }
+  let code = match utf16::parse_int(({ let src_1 = part(0); utf16::slice(src_1, 0, utf16::len(src_1)) })) { Ok(v) => v, Err(_) => -1 }
   Some(PasskeyDone::{
     code: code,
     credential: b64url_of_hex(part(1)),
@@ -139,7 +139,7 @@ pub fn hex_of_b64url(s : String) -> String {
   let bits = StringBuilder()
   let mut acc = 0
   let mut held = 0
-  { let text_v = s; let text_len = text_v.length(); let mut pos_v = 0; while pos_v < text_len { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let c = cp_v;
+  { let text_1 = s; let text_len = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let c = cp_1;
     if c == '=' {
       continue
     }

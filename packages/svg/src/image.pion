@@ -351,7 +351,7 @@ fn percent_decode(s : String) -> Bytes {
 /// WHATWG's forgiving-base64 decode.
 fn forgiving_base64(b : Bytes) -> Option[Bytes] {
   let vals : Array[Int] = []
-  { let buf_v = b; let mut byte_next = 0; while byte_next < buf_v.length() { let byte_at = byte_next; byte_next = byte_next + 1; let byte = buf_v[byte_at];
+  { let buf_1 = b; let mut byte_next = 0; while byte_next < buf_1.length() { let byte_at = byte_next; byte_next = byte_next + 1; let byte = buf_1[byte_at];
     let c = byte.to_int()
     if c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D {
       continue

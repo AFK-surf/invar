@@ -414,7 +414,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
       out.push((
         n.to_int(),
         "VIEWSCRIPT " + scripts.join(", "),
-        "VIEWSCRIPT " + ({ let src_v = ours; collections::arr_iter(collections::array_slice_clamp(src_v, sent_before, src_v.length())) }).collect().join(", "),
+        "VIEWSCRIPT " + ({ let src_1 = ours; collections::arr_iter(collections::array_slice_clamp(src_1, sent_before, src_1.length())) }).collect().join(", "),
       ))
     }
   }

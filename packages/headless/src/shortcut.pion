@@ -59,7 +59,7 @@ fn key_cap(code : Int, apple : Bool) -> String {
     18 => if apple { "⇥" } else { "Tab" }
     1032 => "Space"
     c =>
-    match ({ let cp_v = (c - 1000); if cp_v >= 0 && cp_v <= 0x10FFFF && !(cp_v >= 0xD800 && cp_v <= 0xDFFF) { Option::Some(cp_v.unsafe_to_char()) } else { Option::None } }) {
+    match ({ let cp_1 = (c - 1000); if cp_1 >= 0 && cp_1 <= 0x10FFFF && !(cp_1 >= 0xD800 && cp_1 <= 0xDFFF) { Option::Some(cp_1.unsafe_to_char()) } else { Option::None } }) {
       // (a letter said as its capital, as a keycap shows it)
       // (a letter said as its capital, as a keycap shows it)
       Some(ch) if ch >= 'a' && ch <= 'z' => (ch.to_int() - 32).unsafe_to_char().to_string()

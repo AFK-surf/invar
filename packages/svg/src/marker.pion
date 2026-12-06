@@ -141,7 +141,7 @@ fn resolve_marker(doc : SDoc, shape : Int, path : skia::Path, marker : Int, kind
     let (sx, sy) = view_box_ts.get_scale()
     ts = ts.pre_scale(sx * stroke_scale, sy * stroke_scale)
     ts = ts.pre_translate(-r.x(), -r.y())
-    let g = { let base_v : Group = Group::empty(); Group::{ id: base_v.id, transform: ts, abs_transform: parent.abs_transform.pre_concat(ts), opacity: base_v.opacity, blend_mode: base_v.blend_mode, isolate: base_v.isolate, clip_path: clip_path, is_context_element: base_v.is_context_element, mask: base_v.mask, filters: base_v.filters, children: base_v.children, fixed_bbox: base_v.fixed_bbox, fixed_abs_bbox: base_v.fixed_abs_bbox } }
+    let g = { let base_1 : Group = Group::empty(); Group::{ id: base_1.id, transform: ts, abs_transform: parent.abs_transform.pre_concat(ts), opacity: base_1.opacity, blend_mode: base_1.blend_mode, isolate: base_1.isolate, clip_path: clip_path, is_context_element: base_1.is_context_element, mask: base_1.mask, filters: base_1.filters, children: base_1.children, fixed_bbox: base_1.fixed_bbox, fixed_abs_bbox: base_1.fixed_abs_bbox } }
     let markers = state.parent_markers.copy()
     markers.push(marker)
     convert_children(doc, marker, State::{ ..state, parent_markers: markers }, cache, g)

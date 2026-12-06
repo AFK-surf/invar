@@ -54,7 +54,7 @@ fn Ctx::rows_check_begin(self : Ctx, kept0 : Int) -> Bool {
     return false
   }
   let rows = []
-  { let iter_v = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_v.next)() { Some((key, rn)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_1.next)() { Some((key, rn)) => {
     if rn.in_pool {
       rows.push(KeptRow::{
         list: key.0,

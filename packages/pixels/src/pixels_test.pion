@@ -291,7 +291,7 @@ fn png_ref_before(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
   let chunk = fn(kind : String, body : Array[Byte]) {
     u32(out, body.length())
     let start = out.length()
-    { let text = kind; let text_len = text.length(); let mut pos_v = 0; while pos_v < text_len { let (cp_v, next_pos) = utf16::cursor_step(text, pos_v); pos_v = next_pos; let ch = cp_v;
+    { let text = kind; let text_len = text.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text, pos_1); pos_1 = next_pos; let ch = cp_1;
       out.push(ch.to_int().to_byte())
     } }
     out.extend(body)

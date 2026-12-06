@@ -3205,7 +3205,7 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     Option::None => {
       atlas_ran_short(key, w, h)
-      glyph_kept(key, { let base_v : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_v.gw, gh: base_v.gh, ox: base_v.ox, oy: base_v.oy, color: base_v.color, plot: base_v.plot, in_colour: base_v.in_colour, sc: base_v.sc } })
+      glyph_kept(key, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
       no_glyph
     }
   }
@@ -3269,7 +3269,7 @@ fn one_line(texts : Array[String]) -> Option[Array[String]] {
 
     let chars : Array[(Char, Int)] = []
     for k, s in texts {
-      { let text_v = s; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
+      { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
         chars.push((ch, k))
       } }
     }

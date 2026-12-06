@@ -740,7 +740,7 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   self.double_clicked = []
   self.press_chain = []
   self.lists.clear()
-  { let iter_v = collections::ordered_map_iter_lazy(self.editors); while true { match (iter_v.next)() { Some((id, st)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(self.editors); while true { match (iter_1.next)() { Some((id, st)) => {
     editor_gone(st, id)
   }, None => break } } }
   self.editors.clear()

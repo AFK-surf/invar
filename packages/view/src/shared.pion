@@ -1187,7 +1187,7 @@ fn Tree::stays_scroll_slot(self : Tree, scroll_at : Int) -> (Int, Int) {
     if hides > 0.5 {
       // (what the page builds in it is in its one fill, View::scrolls_window's `foot`)
       let fill = match self.nodes[sc.foot_at].kids() {
-        arr_v => if arr_v.length() == 1 { let elem = arr_v[0]; match (match elem { k => if (self.nodes[k].live) { Option::Some(k) } else { Option::None }, _ => Option::None }) { Option::Some(found_v) => found_v, Option::None => match arr_v { _ => sc.foot_at } } } else { match arr_v { _ => sc.foot_at } }
+        arr_1 => if arr_1.length() == 1 { let elem = arr_1[0]; match (match elem { k => if (self.nodes[k].live) { Option::Some(k) } else { Option::None }, _ => Option::None }) { Option::Some(found_1) => found_1, Option::None => match arr_1 { _ => sc.foot_at } } } else { match arr_1 { _ => sc.foot_at } }
       }
       let kids = self.nodes[fill].kids()
       if kids.length() >= 2 {
@@ -1676,7 +1676,7 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
   } else {
     ink
   }
-  { let base_v_v = c; let field_val_1 : Double = if particle_active { n.lw } else if s > 0.0 { w / s } else { c.w }; let field_val_2 : Double = if particle_active { n.lh } else if s > 0.0 { h / s } else { c.h }; let field_val_3 : Int64 = ground; let field_val_4 : (Double, Int64) = edge; let field_val_5 : Option[(Double, Double, Double, Double)] = Some((a / s, b / s, cc / s, d / s)); let field_val_6 : Double = a / s; let field_val_7 : Int64 = ink; let field_val_8 : Bool = match l.stays {
+  { let base_1 = c; let field_val_1 : Double = if particle_active { n.lw } else if s > 0.0 { w / s } else { c.w }; let field_val_2 : Double = if particle_active { n.lh } else if s > 0.0 { h / s } else { c.h }; let field_val_3 : Int64 = ground; let field_val_4 : (Double, Int64) = edge; let field_val_5 : Option[(Double, Double, Double, Double)] = Some((a / s, b / s, cc / s, d / s)); let field_val_6 : Double = a / s; let field_val_7 : Int64 = ink; let field_val_8 : Bool = match l.stays {
     Some(e) => e.cover
     Option::None => c.image_cover
   }; let field_val_9 : Option[(Double, Double)] = match l.stays {
@@ -1685,7 +1685,7 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
   }; let field_val_10 : Bool = match l.stays {
     Some(e) => e.contain
     Option::None => c.image_contain
-  }; Content::{ ..base_v_v, w: field_val_1, h: field_val_2, ground: field_val_3, edge: field_val_4, corners: field_val_5, radius: field_val_6, ink: field_val_7, image_cover: field_val_8, image_cover_at: field_val_9, image_contain: field_val_10 } }
+  }; Content::{ ..base_1, w: field_val_1, h: field_val_2, ground: field_val_3, edge: field_val_4, corners: field_val_5, radius: field_val_6, ink: field_val_7, image_cover: field_val_8, image_cover_at: field_val_9, image_contain: field_val_10 } }
 }
 
 ///|

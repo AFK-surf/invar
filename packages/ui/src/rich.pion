@@ -1272,13 +1272,13 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         run_c1.push(starts.length())
         sb.write_string(run.text)
         off = off + utf16::len(run.text)
-        drawings.push(Some(({ let lit_v : text::InlineDrawing = {
+        drawings.push(Some(({ let lit_1 : text::InlineDrawing = {
           width: d.width * size,
           height: d.height * size,
           baseline: d.baseline * size,
           paths: collections::arr_map(d.paths, fn(path) { collections::arr_map(path, fn(p) { (collections::arr_map(p.0, fn(v) { v * size }), p.1) }) }),
           words: collections::arr_map(d.words, fn(w) { (w.0, w.1 * size, w.2 * size, w.3 * size) }),
-        }; lit_v })))
+        }; lit_1 })))
         spaced_before = None
         k = k + 1
         continue

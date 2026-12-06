@@ -229,7 +229,7 @@ pub fn RovingFocus::focus_last(self : RovingFocus, visible? : Bool) -> Bool {
   let visible = visible.unwrap_or(true)
 
   match self.live() {
-    arr_3 => if arr_3.length() >= 1 { let arr_len = arr_3.length(); let elem = arr_3[arr_len - 1]; match (match elem { last => Option::Some(last.ask_focus(visible=visible)), _ => Option::None }) { Option::Some(found_v) => found_v, Option::None => match arr_3 { arr_4 if arr_4.length() == 0 => false
+    arr_3 => if arr_3.length() >= 1 { let arr_len = arr_3.length(); let elem = arr_3[arr_len - 1]; match (match elem { last => Option::Some(last.ask_focus(visible=visible)), _ => Option::None }) { Option::Some(found_1) => found_1, Option::None => match arr_3 { arr_4 if arr_4.length() == 0 => false
       _ => panic("unreachable") } } } else { match arr_3 { arr_4 if arr_4.length() == 0 => false
       _ => panic("unreachable") } }
     _ => panic("unreachable")

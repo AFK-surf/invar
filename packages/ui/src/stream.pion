@@ -802,7 +802,7 @@ fn streams_frame_start() -> Unit {
       match (e.starts_with("c "), s.feed) {
         (true, Some(f)) => {
           // the host's decoder or surface said something: what the feed makes of it taken now, in its place
-          f.event(({ let src_v = collections::arr_map(e.split(" "), fn(x) { x }); collections::array_slice_clamp(src_v, 1, src_v.length()) }))
+          f.event(({ let src_1 = collections::arr_map(e.split(" "), fn(x) { x }); collections::array_slice_clamp(src_1, 1, src_1.length()) }))
           let said = f.said.copy()
           f.said.clear()
           for x in said {

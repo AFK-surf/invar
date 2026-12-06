@@ -521,7 +521,7 @@ fn Tree::stroke_now(
   if pending_only && under.length() == 0 {
     return false
   }
-  let keys = ({ let acc_v = []; for item_v in under { acc_v.push(item_v) }; acc_v.push(s); acc_v })
+  let keys = ({ let acc_1 = []; for item_1 in under { acc_1.push(item_1) }; acc_1.push(s); acc_1 })
   let single_scoped = scoped_only && under.length() == 0
   let single_focus = focus_only && under.length() == 0
   let nodes = self.action_nodes(from, focus_only=single_focus)

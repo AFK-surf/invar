@@ -2115,7 +2115,7 @@ fn Tree::structure_done(self : Tree, f : () -> Unit) -> Unit {
 ///|
 /// What it did so far.
 pub fn Tree::work(self : Tree) -> Work {
-  { let base_v_v : Work = self.work; Work::{ besides: base_v_v.besides, made: base_v_v.made, let_go: base_v_v.let_go, bound: base_v_v.bound, same: base_v_v.same, computes: base_v_v.computes, laid: base_v_v.laid, visited: base_v_v.visited, measured: base_v_v.measured, instances: base_v_v.instances, composed: base_v_v.composed, changes: base_v_v.changes, orders: base_v_v.orders, boxes_walked: base_v_v.boxes_walked, structure: base_v_v.structure, pulled: base_v_v.pulled, drawn_boxes: base_v_v.drawn_boxes, settles: base_v_v.settles, found_walked: base_v_v.found_walked, near_kept: base_v_v.near_kept, inputs_walked: base_v_v.inputs_walked, order_copied: base_v_v.order_copied, passes: base_v_v.passes, again: self.work.again.copy(), bindings_run: base_v_v.bindings_run } }
+  { let base_1 : Work = self.work; Work::{ besides: base_1.besides, made: base_1.made, let_go: base_1.let_go, bound: base_1.bound, same: base_1.same, computes: base_1.computes, laid: base_1.laid, visited: base_1.visited, measured: base_1.measured, instances: base_1.instances, composed: base_1.composed, changes: base_1.changes, orders: base_1.orders, boxes_walked: base_1.boxes_walked, structure: base_1.structure, pulled: base_1.pulled, drawn_boxes: base_1.drawn_boxes, settles: base_1.settles, found_walked: base_1.found_walked, near_kept: base_1.near_kept, inputs_walked: base_1.inputs_walked, order_copied: base_1.order_copied, passes: base_1.passes, again: self.work.again.copy(), bindings_run: base_1.bindings_run } }
 }
 
 ///|
@@ -6414,8 +6414,8 @@ pub fn Tree::cut_soft_of(self : Tree, id : NodeId) -> Option[(Double, Double, Do
   let h = self.nodes[id.at].flex.height
   // (the top and foot of what it holds, as laid out in it)
   let (top, foot) = (signals::ref_new(0.0), signals::ref_new(h))
-  let foot_cap = foot; let self_cap_3 = self; let top_cap_v = top; ()
-  tree_cut_soft_of_reach(foot_cap, self_cap_3, top_cap_v, id.at, 0.0)
+  let foot_cap = foot; let self_cap_3 = self; let top_cap_1 = top; ()
+  tree_cut_soft_of_reach(foot_cap, self_cap_3, top_cap_1, id.at, 0.0)
   Some((-top.v, foot.v - h, h))
 }
 
@@ -15117,7 +15117,7 @@ fn Tree::sizes_told(self : Tree) -> Bool {
   // next time all is laid out, not forgotten)
   let n = self.sized.length()
   signals::end_batch()
-  let asked = ({ let src_v = self.sized; collections::array_slice_clamp(src_v, n, src_v.length()) })
+  let asked = ({ let src_1 = self.sized; collections::array_slice_clamp(src_1, n, src_1.length()) })
   self.sized.clear()
   self.sized.extend(keep)
   self.sized.extend(asked)
@@ -20689,18 +20689,18 @@ fn tree_drawn_box_of_take(box_cap : Array[Double], end_laid_cap : signals::Ref[B
   }
 }
 
-fn tree_cut_soft_of_reach(foot_cap : signals::Ref[Double], self_cap_3 : Tree, top_cap_v : signals::Ref[Double], i : Int, oy : Double) -> Unit {
+fn tree_cut_soft_of_reach(foot_cap : signals::Ref[Double], self_cap_3 : Tree, top_cap_1 : signals::Ref[Double], i : Int, oy : Double) -> Unit {
   for k in self_cap_3.nodes[i].kids() {
     let c = self_cap_3.nodes[k]
     if !c.live {
       continue
     }
     if c.slot {
-      tree_cut_soft_of_reach(foot_cap, self_cap_3, top_cap_v, k, oy)
+      tree_cut_soft_of_reach(foot_cap, self_cap_3, top_cap_1, k, oy)
     } else {
       let y = oy + c.flex.top
-      if y < top_cap_v.v {
-        top_cap_v.v = y
+      if y < top_cap_1.v {
+        top_cap_1.v = y
       }
       if y + c.flex.height > foot_cap.v {
         foot_cap.v = y + c.flex.height

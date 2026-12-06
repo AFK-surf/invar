@@ -554,7 +554,7 @@ fn Objects::scan(b : Bytes) -> Option[Objects] {
     if catalog >= 0 {
       o.root = .Link(catalog)
     } else {
-      { let map_v = o.read; let mut slot_next = 0; while slot_next < map_v.slot_len() { let slot = slot_next; slot_next = slot_next + 1; if map_v.slot_live(slot) { let id = map_v.slot_key(slot); let v = map_v.slot_val(slot);
+      { let map_1 = o.read; let mut slot_next = 0; while slot_next < map_1.slot_len() { let slot = slot_next; slot_next = slot_next + 1; if map_1.slot_live(slot) { let id = map_1.slot_key(slot); let v = map_1.slot_val(slot);
         if v is .Dict(d) && d.get("Type") is Option::Some(Name("Catalog")) {
           o.root = .Link(id)
         }

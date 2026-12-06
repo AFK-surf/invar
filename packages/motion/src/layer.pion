@@ -843,7 +843,7 @@ pub fn measured_drawn_state(c : ui::Ctx, key : String) -> Option[ui::DrawnState]
               if q.3 < 1.0e8 { q.3 + dy } else { q.3 },
             )
           }
-          Some({ let base_v : ui::DrawnState = d; ui::DrawnState::{ rect: mv(d.rect), grown: mv(d.grown), clip: cut(d.clip), alpha: base_v.alpha, soft: base_v.soft } })
+          Some({ let base_1 : ui::DrawnState = d; ui::DrawnState::{ rect: mv(d.rect), grown: mv(d.grown), clip: cut(d.clip), alpha: base_1.alpha, soft: base_1.soft } })
         }
         _ => Some(d)
       }

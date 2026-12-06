@@ -14,7 +14,7 @@ import "utf16"
 /// `data`'s FNV-1a (64 bits): the same for the same bytes in every run and on every target.
 pub fn stable_hash_bytes(data : Bytes) -> Int64 {
   let mut h = fnv_offset
-  { let buf_v = data; let mut byte_next = 0; while byte_next < buf_v.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_v[byte_at];
+  { let buf_1 = data; let mut byte_next = 0; while byte_next < buf_1.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_1[byte_at];
     h = (h ^ (b.to_int() & 0xFF).to_int64()) * fnv_prime
   } }
   h
@@ -25,7 +25,7 @@ pub fn stable_hash_bytes(data : Bytes) -> Int64 {
 pub fn stable_hash(s : String) -> Int64 {
   // (the bytes folded in as they come, no closure: what names a node is hashed for each node on every frame)
   let mut h = fnv_offset
-  { let text_v = s; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     let c = ch.to_int()
     if c < 0x80 {
       h = (h ^ c.to_int64()) * fnv_prime

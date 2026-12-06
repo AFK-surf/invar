@@ -31,7 +31,7 @@ fn PngOut::u32(self : PngOut, v : UInt) -> Unit {
 fn PngOut::chunk(self : PngOut, kind : String, data : Array[Byte]) -> Unit {
   self.u32(data.length().reinterpret_as_uint())
   let start = self.buf.length()
-  { let text = kind; let text_len = text.length(); let mut pos_v = 0; while pos_v < text_len { let (cp_v, next_pos) = utf16::cursor_step(text, pos_v); pos_v = next_pos; let ch = cp_v;
+  { let text = kind; let text_len = text.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text, pos_1); pos_1 = next_pos; let ch = cp_1;
     self.byte(ch.to_int())
   } }
   for b in data {

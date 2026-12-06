@@ -288,7 +288,7 @@ fn Style::resolve(self : Style, narrow : Bool, dark : Bool, selected : Bool, hov
 fn Patch::lit_by(self : Patch, o : Patch) -> Patch {
   let p = self.then(o)
   match (self.bg, o.bg) {
-    (Some(under), Some(top)) if under != Color::Clear => { let base_v : Patch = p; Patch::{ row: base_v.row, w: base_v.w, h: base_v.h, min_w: base_v.min_w, max_w: base_v.max_w, min_h: base_v.min_h, max_h: base_v.max_h, p: base_v.p, px: base_v.px, py: base_v.py, pl: base_v.pl, pr: base_v.pr, pt: base_v.pt, pb: base_v.pb, m: base_v.m, mx: base_v.mx, my: base_v.my, ml: base_v.ml, mr: base_v.mr, mt: base_v.mt, mb: base_v.mb, gap: base_v.gap, align: base_v.align, justify: base_v.justify, bg: Some(Color::Over(under, top)), radius: base_v.radius, border: base_v.border, border_color: base_v.border_color, dashed: base_v.dashed, shadow: base_v.shadow, clip: base_v.clip, opacity: base_v.opacity } }
+    (Some(under), Some(top)) if under != Color::Clear => { let base_1 : Patch = p; Patch::{ row: base_1.row, w: base_1.w, h: base_1.h, min_w: base_1.min_w, max_w: base_1.max_w, min_h: base_1.min_h, max_h: base_1.max_h, p: base_1.p, px: base_1.px, py: base_1.py, pl: base_1.pl, pr: base_1.pr, pt: base_1.pt, pb: base_1.pb, m: base_1.m, mx: base_1.mx, my: base_1.my, ml: base_1.ml, mr: base_1.mr, mt: base_1.mt, mb: base_1.mb, gap: base_1.gap, align: base_1.align, justify: base_1.justify, bg: Some(Color::Over(under, top)), radius: base_1.radius, border: base_1.border, border_color: base_1.border_color, dashed: base_1.dashed, shadow: base_1.shadow, clip: base_1.clip, opacity: base_1.opacity } }
     _ => p
   }
 }

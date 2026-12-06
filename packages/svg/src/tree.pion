@@ -218,7 +218,7 @@ fn Group::empty() -> Group {
 ///|
 /// A copy whose children are copies (Group::clone).
 fn Group::deep_copy(self : Group) -> Group {
-  { let base_v : Group = self; Group::{ id: base_v.id, transform: base_v.transform, abs_transform: base_v.abs_transform, opacity: base_v.opacity, blend_mode: base_v.blend_mode, isolate: base_v.isolate, clip_path: base_v.clip_path, is_context_element: base_v.is_context_element, mask: base_v.mask, filters: base_v.filters, children: collections::arr_map(self.children, fn(n) { n.deep_copy() }), fixed_bbox: base_v.fixed_bbox, fixed_abs_bbox: base_v.fixed_abs_bbox } }
+  { let base_1 : Group = self; Group::{ id: base_1.id, transform: base_1.transform, abs_transform: base_1.abs_transform, opacity: base_1.opacity, blend_mode: base_1.blend_mode, isolate: base_1.isolate, clip_path: base_1.clip_path, is_context_element: base_1.is_context_element, mask: base_1.mask, filters: base_1.filters, children: collections::arr_map(self.children, fn(n) { n.deep_copy() }), fixed_bbox: base_1.fixed_bbox, fixed_abs_bbox: base_1.fixed_abs_bbox } }
 }
 
 ///|

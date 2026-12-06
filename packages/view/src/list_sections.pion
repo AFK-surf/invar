@@ -740,7 +740,7 @@ fn SectionWindowHost::indices_now(self : SectionWindowHost, all : Places[Int]) -
 ///|
 fn SectionWindowHost::solve_now(self : SectionWindowHost, all : Places[Int], x : Double, vh : Double) -> SectionSolved {
   guard self.place_at.sections is Some(sec) else { return SectionSolved::empty(0.0, 0.0) }
-  let (te, be, part_v) = signals::untracked(fn() { ((sec.top_edge)(), (sec.bottom_edge)(), (sec.rows)()) }); let (tc, bc) = part_v
+  let (te, be, part_1) = signals::untracked(fn() { ((sec.top_edge)(), (sec.bottom_edge)(), (sec.rows)()) }); let (tc, bc) = part_1
   let off = self.sec_off(all, vh)
   let lrev = self.laid_rev.v
   let srev = self.place_at.sections_rev + self.sec_config_rev.v

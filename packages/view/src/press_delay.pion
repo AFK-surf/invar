@@ -198,7 +198,7 @@ fn Tree::press_shown_drop(self : Tree, at : Int, gen : Int) -> Unit {
 /// Update all live `press_shown` cells when `Tree::lit_all` toggles for Tester look measurements.
 fn Tree::press_shown_lit_all(self : Tree, on : Bool) -> Unit {
   guard self.press_delay_opt() is Some(st) else { return }
-  { let iter_v = collections::ordered_map_iter_lazy(st.cells); while true { match (iter_v.next)() { Some((at, entry)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(st.cells); while true { match (iter_1.next)() { Some((at, entry)) => {
     let (gen, s) = entry
     let id : NodeId = NodeId::{ at: at, gen: gen }
     if self.alive_id(id) {

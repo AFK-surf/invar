@@ -36,7 +36,7 @@ fn convert_use(doc : SDoc, node : Int, state : State, cache : Cache, parent : Gr
     } else {
       vb.height()
     }
-    use_state = { let base_v : State = use_state; State::{ parent_clip_path: base_v.parent_clip_path, parent_markers: base_v.parent_markers, context_element: base_v.context_element, context_path: base_v.context_path, view_box: skia::NonZeroRect::from_xywh(vb.x(), vb.y(), width, height).unwrap_or(vb), use_size: base_v.use_size, opt: base_v.opt } }
+    use_state = { let base_1 : State = use_state; State::{ parent_clip_path: base_1.parent_clip_path, parent_markers: base_1.parent_markers, context_element: base_1.context_element, context_path: base_1.context_path, view_box: skia::NonZeroRect::from_xywh(vb.x(), vb.y(), width, height).unwrap_or(vb), use_size: base_1.use_size, opt: base_1.opt } }
     match viewbox_transform(doc, node, child, use_state) {
       Some(ts) => new_ts = new_ts.pre_concat(ts)
       Option::None => ()

@@ -88,7 +88,7 @@ fn A11yMirror::new() -> A11yMirror {
 fn A11yMirror::apply(self : A11yMirror, full : Bool, focus : Int, told : Array[A11yNode]) -> Array[Int] {
   let gone : Array[Int] = []
   if full {
-    { let iter_v = collections::ordered_map_iter_lazy(self.nodes); while true { match (iter_v.next)() { Some((k, _)) => {
+    { let iter_1 = collections::ordered_map_iter_lazy(self.nodes); while true { match (iter_1.next)() { Some((k, _)) => {
       gone.push(k)
     }, None => break } } }
     self.nodes.clear()
@@ -1083,7 +1083,7 @@ fn a11y_real(s : String) -> Double {
     }
   }
   if i < chars.length() && (chars[i] == 'e' || chars[i] == 'E') {
-    let e = a11y_int(utf16::replace_first(utf16::from_chars(({ let src_v = chars; collections::array_slice_clamp(src_v, i + 1, src_v.length()) })), old="+", new=""))
+    let e = a11y_int(utf16::replace_first(utf16::from_chars(({ let src_1 = chars; collections::array_slice_clamp(src_1, i + 1, src_1.length()) })), old="+", new=""))
     for _ in 0..<(if e < 0 { -e } else { e }) {
       v = if e < 0 { v / 10.0 } else { v * 10.0 }
     }

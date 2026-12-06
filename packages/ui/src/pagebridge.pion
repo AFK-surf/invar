@@ -29,7 +29,7 @@ fn fake_site_push(f : FakeHost, id : Int, event : String) -> Unit {
 /// View `id`'s page says `text` to the app (its scripts' the page host bridge `post(text)`): `said` hears it as the next frame
 /// begins, after what was said before it.
 pub fn Tester::view_says(self : Tester, id : Int, text : String) -> Unit {
-  fake_site_push(self.fake, id, codec::Json::object(({ let pairs_v = [("said", codec::Json::string(text))]; collections::ordered_map_from_array(pairs_v) })).stringify())
+  fake_site_push(self.fake, id, codec::Json::object(({ let pairs_1 = [("said", codec::Json::string(text))]; collections::ordered_map_from_array(pairs_1) })).stringify())
   g().wants_frame = true
 }
 
@@ -60,7 +60,7 @@ pub fn Tester::view_scripts(self : Tester, id : Int) -> Array[String] {
 /// (Tester::in_window), as each window of a host's has its own.
 fn fake_view_under(f : FakeHost, x : Double, y : Double) -> (Int, String, Double) {
   let mut out = (0, "", 0.0)
-  { let iter_v = collections::ordered_map_iter_lazy(f.view_at); while true { match (iter_v.next)() { Some((id, at)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(f.view_at); while true { match (iter_1.next)() { Some((id, at)) => {
     let (x0, y0, x1, y1, shown) = at
     let kind = f.view_kinds.get(id).unwrap_or(0)
     if shown &&

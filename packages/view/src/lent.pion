@@ -136,14 +136,14 @@ pub fn View::shown_across(self : View, but? : View) -> Option[(Double, Double)] 
   let foot = top + h0
   let lo = signals::ref_new(1.0e9)
   let hi = signals::ref_new(-1.0e9)
-  let but_cap = but; let foot_cap = foot; let hi_cap_v = hi; let left_cap = left; let lo_cap = lo; let right_cap = right; let self_cap = self; let top_cap_v = top; ()
+  let but_cap = but; let foot_cap = foot; let hi_cap_1 = hi; let left_cap = left; let lo_cap = lo; let right_cap = right; let self_cap = self; let top_cap_1 = top; ()
 
   // (it laid out nowhere, or what holds it: nothing of it shows)
   if !self.tree.held_from_root(self.at) || self.tree.out_at(self.at) {
     return Option::None
   }
   for k in self.tree.nodes[self.at].kids() {
-    view_shown_across_walk(but_cap, foot_cap, hi_cap_v, left_cap, lo_cap, right_cap, self_cap, top_cap_v, k)
+    view_shown_across_walk(but_cap, foot_cap, hi_cap_1, left_cap, lo_cap, right_cap, self_cap, top_cap_1, k)
   }
   if hi.v < lo.v {
     Option::None
@@ -211,7 +211,7 @@ pub fn Scroll::shown_by(self : Scroll) -> Option[View] {
 pub fn View::shown_nowhere(self : View) -> Bool {
   !self.alive() || !self.tree.held_from_root(self.at) || self.tree.out_at(self.at)
 }
-fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_v : signals::Ref[Double], left_cap : Double, lo_cap : signals::Ref[Double], right_cap : Double, self_cap : View, top_cap_v : Double, at : Int) -> Unit {
+fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_1 : signals::Ref[Double], left_cap : Double, lo_cap : signals::Ref[Double], right_cap : Double, self_cap : View, top_cap_1 : Double, at : Int) -> Unit {
   let v = self_cap.tree.handle(at)
   let n = self_cap.tree.nodes[at]
   if !n.live || n.out || n.look.alpha <= 0.0 {
@@ -222,7 +222,7 @@ fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_v : 
     _ => ()
   }
   for k in n.kids() {
-    view_shown_across_walk(but_cap, foot_cap, hi_cap_v, left_cap, lo_cap, right_cap, self_cap, top_cap_v, k)
+    view_shown_across_walk(but_cap, foot_cap, hi_cap_1, left_cap, lo_cap, right_cap, self_cap, top_cap_1, k)
   }
   let shows = n.look.words != "" ||
   n.look.extra_part.runs.length() > 0 ||
@@ -233,13 +233,13 @@ fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_v : 
   n.look.extra_part.picture is Some(_)
   guard shows else { return }
   let (x, y, w, h) = v.rect()
-  if w <= 0.0 || h <= 0.0 || y + h <= top_cap_v || y >= foot_cap || x + w <= left_cap || x >= right_cap {
+  if w <= 0.0 || h <= 0.0 || y + h <= top_cap_1 || y >= foot_cap || x + w <= left_cap || x >= right_cap {
     return
   }
   if x < lo_cap.v {
     lo_cap.v = x
   }
-  if x + w > hi_cap_v.v {
-    hi_cap_v.v = x + w
+  if x + w > hi_cap_1.v {
+    hi_cap_1.v = x + w
   }
 }

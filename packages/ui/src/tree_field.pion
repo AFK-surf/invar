@@ -1451,7 +1451,7 @@ fn tree_fields_pasting(now : Double) -> Unit {
         guard tree_said_ids.get(pid) is Some(id) && tree_fields.get(id) is Some(tf) else { return }
         match (tf.files, got.files, got.picture) {
           (Some(told), fs, _) if fs.length() >= 1 => told(fs)
-          (Some(told), arr_v, Png(png)) if arr_v.length() == 0 => told([(pasted_picture_name, png)])
+          (Some(told), arr_1, Png(png)) if arr_1.length() == 0 => told([(pasted_picture_name, png)])
           _ =>
           if got.text != "" {
             tf.st.ime_let_go_owed()

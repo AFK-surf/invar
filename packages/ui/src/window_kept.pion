@@ -33,7 +33,7 @@ fn kept_map[K : Eq, V](m : collections::OrderedMap[K, V]) -> WindowKept {
       let held = m.copy()
       fn() {
         m.clear()
-        { let iter_v = collections::ordered_map_iter_lazy(held); while true { match (iter_v.next)() { Some((k, v)) => {
+        { let iter_1 = collections::ordered_map_iter_lazy(held); while true { match (iter_1.next)() { Some((k, v)) => {
           m.set(k, v)
         }, None => break } } }
       }
@@ -113,7 +113,7 @@ fn kept_struct(take : () -> (() -> Unit), fresh : () -> Unit) -> WindowKept {
 /// What the window's runtime keeps of each window (the file's head says which), said once as the first window other
 /// than the first is made (in parts: one function holding all of it is more than a Wasm engine compiles).
 fn window_kept_ui() -> Array[WindowKept] {
-  ({ let acc_v : Array[WindowKept] = []; for item_1 in window_kept_tester() { acc_v.push(item_1) }; for item_2 in window_kept_ui_0() { acc_v.push(item_2) }; for item_3 in window_kept_ui_1() { acc_v.push(item_3) }; for item_4 in window_kept_ui_2() { acc_v.push(item_4) }; for item_5 in window_kept_ui_3() { acc_v.push(item_5) }; for item_6 in window_kept_ui_4() { acc_v.push(item_6) }; for item_7 in window_kept_ui_5() { acc_v.push(item_7) }; for item_8 in window_kept_ui_6() { acc_v.push(item_8) }; for item_9 in window_kept_ui_7() { acc_v.push(item_9) }; for item_10 in window_kept_ui_8() { acc_v.push(item_10) }; for item_11 in window_kept_ui_9() { acc_v.push(item_11) }; for item_12 in window_kept_ui_10() { acc_v.push(item_12) }; for item_13 in window_kept_ui_11() { acc_v.push(item_13) }; acc_v })
+  ({ let acc_1 : Array[WindowKept] = []; for item_1 in window_kept_tester() { acc_1.push(item_1) }; for item_2 in window_kept_ui_0() { acc_1.push(item_2) }; for item_3 in window_kept_ui_1() { acc_1.push(item_3) }; for item_4 in window_kept_ui_2() { acc_1.push(item_4) }; for item_5 in window_kept_ui_3() { acc_1.push(item_5) }; for item_6 in window_kept_ui_4() { acc_1.push(item_6) }; for item_7 in window_kept_ui_5() { acc_1.push(item_7) }; for item_8 in window_kept_ui_6() { acc_1.push(item_8) }; for item_9 in window_kept_ui_7() { acc_1.push(item_9) }; for item_10 in window_kept_ui_8() { acc_1.push(item_10) }; for item_11 in window_kept_ui_9() { acc_1.push(item_11) }; for item_12 in window_kept_ui_10() { acc_1.push(item_12) }; for item_13 in window_kept_ui_11() { acc_1.push(item_13) }; acc_1 })
 }
 
 ///|

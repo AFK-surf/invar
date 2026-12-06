@@ -443,7 +443,7 @@ fn fake_put_char(t : FakeTerminal, ch : Char) -> Unit {
       if row[t.cx + 1].width == 2 && t.cx + 2 < row.length() {
         row[t.cx + 2] = fake_blank_cell
       }
-      row[t.cx + 1] = { let base_v : FakeCell = fake_blank_cell; FakeCell::{ ch: base_v.ch, width: 0, sflags: t.sflags & 4096, fg: base_v.fg, bg: t.bg, ul: base_v.ul } }
+      row[t.cx + 1] = { let base_1 : FakeCell = fake_blank_cell; FakeCell::{ ch: base_1.ch, width: 0, sflags: t.sflags & 4096, fg: base_1.fg, bg: t.bg, ul: base_1.ul } }
     }
   }
   fake_mark_row_dirty(t, abs_y)
@@ -1140,7 +1140,7 @@ fn FakeHost::tm_frame(_ : FakeHost, id : Int, flags : Int) -> Bytes {
             fake_push_u8(out, cell.ul.1)
             fake_push_u8(out, cell.ul.2)
           }
-          { let buf_v = utf8; let mut byte_next = 0; while byte_next < buf_v.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_v[byte_at];
+          { let buf_1 = utf8; let mut byte_next = 0; while byte_next < buf_1.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_1[byte_at];
             out.push(b)
           } }
           cell_count += 1

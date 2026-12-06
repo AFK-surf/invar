@@ -969,7 +969,7 @@ fn tsv_cell_escape(s : String) -> String {
   }
   let sb = StringBuilder()
   sb.write_char('"')
-  { let text_v = s; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let c = cp_v;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let c = cp_1;
     if c == '"' {
       sb.write_string("\"\"")
     } else {
@@ -1484,7 +1484,7 @@ fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
   let known : collections::OrderedMap[SelKey, SelSpan] = collections::ordered_map_new()
   picked.spans.each(fn(k, s) {
     if !drawn.contains(k) {
-      known.set(k, { let base_v : SelSpan = s; SelSpan::{ a: base_v.a, b: base_v.b, text: base_v.text, at: refresh_at(k, s.at, s.row_depth), row_depth: base_v.row_depth, of: base_v.of, shape: base_v.shape, runs: base_v.runs } })
+      known.set(k, { let base_1 : SelSpan = s; SelSpan::{ a: base_1.a, b: base_1.b, text: base_1.text, at: refresh_at(k, s.at, s.row_depth), row_depth: base_1.row_depth, of: base_1.of, shape: base_1.shape, runs: base_1.runs } })
     }
   })
   drawn.each(fn(k, d) { known.set(k, d) })

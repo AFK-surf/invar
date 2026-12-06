@@ -110,6 +110,6 @@ fn kept_answer(kind : String, head : codec::Json) -> Option[codec::Json] {
 /// A kept picture's four sizes (w, h, ow, oh).
 fn kept_sizes(r : Option[codec::Json]) -> Option[(Double, Double, Double, Double)] {
   match r {
-    matched_v => match matched_v { Option::Some(codec::Json::Array(arr_v)) => if arr_v.length() >= 4 { let elem_1 = arr_v[0]; let elem_2 = arr_v[1]; let elem_3 = arr_v[2]; let elem_4 = arr_v[3]; match (elem_1, elem_2, elem_3, elem_4) { (codec::Json::Number(w_bound, _), codec::Json::Number(h_bound, _), codec::Json::Number(ow_bound, _), codec::Json::Number(oh_bound, _)) => { let w = w_bound; let h = h_bound; let ow = ow_bound; let oh = oh_bound; Some((w, h, ow, oh)) }, _ => match matched_v { _ => Option::None } } } else { match matched_v { _ => Option::None } }, _ => match matched_v { _ => Option::None } }
+    matched_1 => match matched_1 { Option::Some(codec::Json::Array(arr_1)) => if arr_1.length() >= 4 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; let elem_3 = arr_1[2]; let elem_4 = arr_1[3]; match (elem_1, elem_2, elem_3, elem_4) { (codec::Json::Number(w_bound, _), codec::Json::Number(h_bound, _), codec::Json::Number(ow_bound, _), codec::Json::Number(oh_bound, _)) => { let w = w_bound; let h = h_bound; let ow = ow_bound; let oh = oh_bound; Some((w, h, ow, oh)) }, _ => match matched_1 { _ => Option::None } } } else { match matched_1 { _ => Option::None } }, _ => match matched_1 { _ => Option::None } }
   }
 }

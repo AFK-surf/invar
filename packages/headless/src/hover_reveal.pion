@@ -42,7 +42,7 @@ pub fn hover_reveal(host : view::View, action : view::View, also? : Array[view::
   let also = match also { Some(v) => v, None => [] }
   let always = match always { Some(v) => v, None => fn() { false } }
 
-  let targets = ({ let acc_v = []; acc_v.push(action); for item_v_v in also { acc_v.push(item_v_v) }; acc_v })
+  let targets = ({ let acc_1 = []; acc_1.push(action); for item_1 in also { acc_1.push(item_1) }; acc_1 })
   let shown = fn() {
     if always() ||
     host.pointed() ||

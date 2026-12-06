@@ -24,7 +24,7 @@ fn Tree::way_set(self : Tree, at : Int, kind : String, t : Double) -> Unit {
   let (made, part) = self.source_of(NodeId::{ at: at, gen: self.nodes[at].gen })
   // (none read for long: the oldest half let go of, so what is kept stays small)
   if self.ways_set.length() >= 4096 {
-    let keep = ({ let src_v = self.ways_set; collections::array_slice_clamp(src_v, 2048, src_v.length()) })
+    let keep = ({ let src_1 = self.ways_set; collections::array_slice_clamp(src_1, 2048, src_1.length()) })
     self.ways_set.clear()
     collections::arr_push_iter(self.ways_set, collections::arr_iter(keep))
   }

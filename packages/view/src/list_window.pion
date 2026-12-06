@@ -1956,7 +1956,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       match came_at_foot {
         Some((c, e, j, false)) => {
           // (the keys come after L, in their order, and those that stay under them)
-          one_move_key.v = Some((was[j], collections::array_slice_clamp(ks, c, e), ({ let src_v = ks; collections::array_slice_clamp(src_v, e, src_v.length()) }), self.tree.cause_now()))
+          one_move_key.v = Some((was[j], collections::array_slice_clamp(ks, c, e), ({ let src_1 = ks; collections::array_slice_clamp(src_1, e, src_1.length()) }), self.tree.cause_now()))
           one_move_builds.v = self.tree.old_builds_begun
           one_move_free.v = false
           one_move_e0.v = Option::None

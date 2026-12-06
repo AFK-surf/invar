@@ -410,7 +410,7 @@ fn FieldBox::hint_kept(self : FieldBox) -> Option[(Int, Double)] {
     return Option::None
   }
   let shortest = match self.shorter {
-    arr_1 => if arr_1.length() >= 1 { let arr_len = arr_1.length(); let elem = arr_1[arr_len - 1]; match (match elem { last => Option::Some(last), _ => Option::None }) { Option::Some(found_v) => found_v, Option::None => match arr_1 { arr_2 if arr_2.length() == 0 => self.hint
+    arr_1 => if arr_1.length() >= 1 { let arr_len = arr_1.length(); let elem = arr_1[arr_len - 1]; match (match elem { last => Option::Some(last), _ => Option::None }) { Option::Some(found_1) => found_1, Option::None => match arr_1 { arr_2 if arr_2.length() == 0 => self.hint
       _ => panic("unreachable") } } } else { match arr_1 { arr_2 if arr_2.length() == 0 => self.hint
       _ => panic("unreachable") } }
     _ => panic("unreachable")
@@ -431,7 +431,7 @@ fn Node::squeeze_wrap_w(self : Node) -> Double {
   let mut word = StringBuilder()
   let mut in_word = false
   // (a word ends where a line may: a space, a zero-width space, a CJK character)
-  { let text_v = self.text + " "; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
+  { let text_1 = self.text + " "; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\u{200B}' || ch.to_int() >= 0x2E80 {
       if in_word {
         widest = dmax(widest, text_advance(word.to_string(), size=self.font_size, weight=self.weight))

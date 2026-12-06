@@ -108,7 +108,7 @@ pub fn Pick::files(self : Pick) -> Option[Array[Picked]] {
         let info = pk_info(self.id, i).split("\t")
         let bytes = pk_bytes(self.id, i)
         match info {
-          arr_v if (arr_v).length() == 3 && (match (arr_v[0], arr_v[1], arr_v[2]) { (held, size, src) => true, _ => false }) => match (arr_v[0], arr_v[1], arr_v[2]) { (held, size, src) => out.push(Picked::{
+          arr_1 if (arr_1).length() == 3 && (match (arr_1[0], arr_1[1], arr_1[2]) { (held, size, src) => true, _ => false }) => match (arr_1[0], arr_1[1], arr_1[2]) { (held, size, src) => out.push(Picked::{
             name: pk_name(self.id, i),
             bytes: bytes,
             held: ga_int(held).to_int(),

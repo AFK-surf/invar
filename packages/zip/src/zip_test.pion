@@ -6,7 +6,7 @@ import "codec"
 ///|
 test "a short text, in deflate's fixed codes" {
   let out = collections::opt_unwrap(gunzip(codec::from_base64("H4sIAAAAAAAC/8tIzcnJ11HIQKKsFAz8FQxzPAFXvYeJGwAAAA==")))
-  { let actual = out; let expected_v = "hello, hello, hello: 0O 1lI".to_bytes(); if !((actual == expected_v)) { panic("assert_eq failed at zip_test.pion:9") } }
+  { let actual_1 = out; let expected_1 = "hello, hello, hello: 0O 1lI".to_bytes(); if !((actual_1 == expected_1)) { panic("assert_eq failed at zip_test.pion:9") } }
   if !(crc32(out) == 2307374423U) { panic("assert_eq failed at zip_test.pion:10") }
 }
 

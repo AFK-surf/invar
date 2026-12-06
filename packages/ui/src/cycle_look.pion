@@ -140,7 +140,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     return
   }
   let looks : collections::OrderedMap[Int, Look] = collections::ordered_map_new()
-  { let iter_v = collections::ordered_map_iter_lazy(boxes); while true { match (iter_v.next)() { Some((tag, _)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(boxes); while true { match (iter_1.next)() { Some((tag, _)) => {
     match cycle_frame.get(tag) {
       Some(cy) => {
         let (f, next) = cy.at(self.clock)

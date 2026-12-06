@@ -311,7 +311,7 @@ fn FakeHost::kp_begin(self : FakeHost, name : String, mime : String, way : Int) 
 fn FakeHost::kp_append(self : FakeHost, id : Int, data : Bytes) -> Int {
   match collections::arr_get(self.keeps, id - 1) {
     Some(k) if k.finished < 0 && !k.ended => {
-      { let buf_v = data; let mut byte_next = 0; while byte_next < buf_v.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_v[byte_at];
+      { let buf_1 = data; let mut byte_next = 0; while byte_next < buf_1.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_1[byte_at];
         k.data.push(b)
       } }
       1
@@ -3501,7 +3501,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
 /// The number `s`'s digits say.
 fn digits_of(s : String) -> Int {
   let mut n = 0
-  { let text_v = s; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     n = n * 10 + (ch.to_int() - 48)
   } }
   n

@@ -1540,7 +1540,7 @@ fn site_event_kept(event : String) -> codec::Json {
         out.set("headers", codec::Json::array(
           collections::arr_map(hs, fn(h) {
             match h {
-              matched_v => match matched_v { codec::Json::Array(arr_v) => if arr_v.length() == 2 { let elem_1 = arr_v[0]; let elem_2 = arr_v[1]; match (elem_1, elem_2) { (.String(k_bound), .String(_)) => if ({ let k = k_bound; secret_name(k) }) { { let k = k_bound; codec::Json::array([codec::Json::string(k), codec::Json::string("-")]) } } else { match matched_v { _ => h } }, _ => match matched_v { _ => h } } } else { match matched_v { _ => h } }, _ => match matched_v { _ => h } }
+              matched_1 => match matched_1 { codec::Json::Array(arr_1) => if arr_1.length() == 2 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; match (elem_1, elem_2) { (.String(k_bound), .String(_)) => if ({ let k = k_bound; secret_name(k) }) { { let k = k_bound; codec::Json::array([codec::Json::string(k), codec::Json::string("-")]) } } else { match matched_1 { _ => h } }, _ => match matched_1 { _ => h } } } else { match matched_1 { _ => h } }, _ => match matched_1 { _ => h } }
             }
           }),
         ))

@@ -159,7 +159,7 @@ fn tree_text_runs() -> Array[TextRun] {
         for k in 0..<mine.length() {
           let r = mine[k]
           let dx = rich_shift_at(lay, (r.top + r.bottom) / 2.0, c.w)
-          mine[k] = { let base_v : TextRun = r; TextRun::{ text: base_v.text, x0: r.x0 + dx, x1: r.x1 + dx, base: base_v.base, top: base_v.top, bottom: base_v.bottom } }
+          mine[k] = { let base_1 : TextRun = r; TextRun::{ text: base_1.text, x0: r.x0 + dx, x1: r.x1 + dx, base: base_1.base, top: base_1.top, bottom: base_1.bottom } }
         }
       }
     } else {
