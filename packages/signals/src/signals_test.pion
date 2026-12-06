@@ -1267,7 +1267,7 @@ test "thin-generic Watch::read and Computed::get state matrix (nested active_sub
 
   // 1. Without reactive context: nested Watch::read preserves prev_sub == -1 and prev_sub >= 0.
   reactive_context_hooks.clear()
-  cached_ctx_pair.clear()
+  reset_reactive_context_cache()
   let s1 = signal(10)
   let s2 = signal(20)
   let w1_hits = ref_new(0)
@@ -1410,7 +1410,7 @@ test "thin-generic Watch::read and Computed::get state matrix (nested active_sub
   for h in saved_hooks {
     reactive_context_hooks.push(h)
   }
-  cached_ctx_pair.clear()
+  reset_reactive_context_cache()
   check(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks after thin-generic matrix")
 }
 
@@ -1481,4 +1481,224 @@ test "signals: broadcast hub exempts fanout_limit without masking non-broadcast 
   hub.dispose()
   solo_hub.dispose()
   debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks after broadcast fanout test")
+}
+
+fn ctx_take(label : String) -> () -> (() -> Unit) {
+  match capture_reactive_context() {
+    Some(c) => c
+    None => {
+      panic(label + ": expected a combined reactive context")
+      fn() -> (() -> Unit) { reactive_context_noop_leave }
+    }
+  }
+}
+
+/// Registers `n` hooks with stable `enter`/`leave` closures and checks capture reuse
+/// plus enter order and LIFO leave order for every mix of noop and real leaves.
+fn ctx_hooks_lifo_matrix(n : Int) -> Unit {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic("n=\{n}: " + msg)
+    }
+  }
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+
+  let log : Array[String] = []
+  let active : Array[Bool] = []
+  let leaves : Array[() -> Unit] = []
+  let enters : Array[() -> (() -> Unit)] = []
+  let mut i = 0
+  while i < n {
+    let idx = i
+    active.push(false)
+    leaves.push(fn() -> Unit { log.push("leave:\{idx}") })
+    enters.push(fn() -> (() -> Unit) {
+      log.push("enter:\{idx}")
+      if active[idx] {
+        leaves[idx]
+      } else {
+        reactive_context_noop_leave
+      }
+    })
+    register_reactive_context(fn() { enters[idx] })
+    i += 1
+  }
+
+  // Capturing with unchanged `enter` closures reuses one combined closure.
+  let c1 = ctx_take("first capture")
+  let c2 = ctx_take("second capture")
+  check(physical_equal(c1, c2), "capture must reuse the cached combined closure")
+
+  let mut mask = 0
+  while mask < (1 << n) {
+    let mut live = 0
+    let mut only = -1
+    let mut b = 0
+    while b < n {
+      let on = ((mask >> b) & 1) == 1
+      active[b] = on
+      if on {
+        live += 1
+        only = b
+      }
+      b += 1
+    }
+    log.clear()
+    let leave = c1()
+    check(log.length() == n, "mask=\{mask}: every enter runs once")
+    let mut e = 0
+    while e < n {
+      check(log[e] == "enter:\{e}", "mask=\{mask}: enter order")
+      e += 1
+    }
+    if live == 0 {
+      check(physical_equal(leave, reactive_context_noop_leave), "mask=\{mask}: all-noop returns the shared noop leave")
+    }
+    if live == 1 {
+      check(physical_equal(leave, leaves[only]), "mask=\{mask}: a single real leave is returned as-is")
+    }
+    leave()
+    let expected : Array[String] = []
+    let mut r = n - 1
+    while r >= 0 {
+      if active[r] {
+        expected.push("leave:\{r}")
+      }
+      r -= 1
+    }
+    check(log.length() == n + expected.length(), "mask=\{mask}: leave count")
+    let mut k = 0
+    while k < expected.length() {
+      check(log[n + k] == expected[k], "mask=\{mask}: LIFO leave order at \{k}")
+      k += 1
+    }
+    mask += 1
+  }
+
+  // A changed `enter` in the middle drops the cache; the next capture hits again.
+  enters[1] = fn() -> (() -> Unit) {
+    log.push("enter:1b")
+    reactive_context_noop_leave
+  }
+  let c3 = ctx_take("capture after change")
+  check(!physical_equal(c1, c3), "changed enter must build a new combined closure")
+  check(physical_equal(c3, ctx_take("capture after change again")), "new combined closure is cached")
+  let mut z = 0
+  while z < n {
+    active[z] = true
+    z += 1
+  }
+  log.clear()
+  let leave3 = c3()
+  leave3()
+  check(log.length() == 2 * n - 1 && log[1] == "enter:1b" && log[n] == "leave:\{n - 1}" && log[2 * n - 2] == "leave:0", "changed enter runs in place")
+
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
+}
+
+test "reactive context: 3 hooks reuse one closure and leave in LIFO order" {
+  ctx_hooks_lifo_matrix(3)
+}
+
+test "reactive context: 4 and 5 hooks reuse one closure and leave in LIFO order" {
+  ctx_hooks_lifo_matrix(4)
+  ctx_hooks_lifo_matrix(5)
+}
+
+test "reactive context: 3 hooks still drive effect enter/leave" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let depth = ref_new(0)
+  let log : Array[String] = []
+  let mut i = 0
+  while i < 3 {
+    let idx = i
+    register_reactive_context(fn() {
+      fn() {
+        depth.v = depth.v + 1
+        log.push("in:\{idx}")
+        fn() {
+          log.push("out:\{idx}")
+          depth.v = depth.v - 1
+        }
+      }
+    })
+    i += 1
+  }
+  let s = signal(1)
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(s.get() * 10 + depth.v) })
+  s.set(2)
+  stop()
+  // The first run happens in the creating context; re-runs enter every captured context.
+  check(seen.length() == 2 && seen[0] == 10 && seen[1] == 23, "effect re-run runs inside all three contexts")
+  check(depth.v == 0, "every context is left")
+  check(
+    log.length() == 6 && log[0] == "in:0" && log[2] == "in:2" && log[3] == "out:2" && log[4] == "out:1" && log[5] == "out:0",
+    "LIFO leave around effect re-run",
+  )
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
+}
+
+test "reactive context: 4 hooks survive a hook registering another hook mid-capture" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let log : Array[String] = []
+  let arm = ref_new(false)
+  let mut i = 0
+  while i < 4 {
+    let idx = i
+    let leave = fn() -> Unit { log.push("leave:\{idx}") }
+    let enter = fn() -> (() -> Unit) {
+      log.push("enter:\{idx}")
+      leave
+    }
+    register_reactive_context(fn() {
+      if idx == 2 && arm.v {
+        arm.v = false
+        register_reactive_context(fn() { fn() { reactive_context_noop_leave } })
+      }
+      enter
+    })
+    i += 1
+  }
+  let first = ctx_take("first capture")
+  arm.v = true
+  let again = ctx_take("capture with re-entrant registration")
+  check(!arm.v && reactive_context_hooks.length() == 5, "hook registered mid-capture")
+  log.clear()
+  let leave = again()
+  leave()
+  check(
+    log.length() == 8 && log[0] == "enter:0" && log[3] == "enter:3" && log[4] == "leave:3" && log[7] == "leave:0",
+    "combined closure still runs the four captured enters in LIFO order",
+  )
+  check(!physical_equal(first, ctx_take("capture with five hooks")), "five hooks build a new closure")
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
 }
