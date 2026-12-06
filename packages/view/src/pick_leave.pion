@@ -302,9 +302,9 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           n.flex.style.display = flex::Display::Flex
           tree.layout_marked_at(p.at)
         }
-        // (in what is laid out nowhere (a page under the one on top): what showed gone and what shows now there at once,
-        // at rest, no way and nothing fading (Tree::nowhere_at), as it is to be when it is shown again)
-        if tree.nowhere_at(slot.at) {
+        // (in what is laid out nowhere, or when motion is reduced: what showed gone and what shows now there at once,
+        // at rest, no way and nothing fading (Tree::nowhere_at / Tree::reduces_motion))
+        if tree.nowhere_at(slot.at) || signals::untracked(tree.motion_reduced) {
           // (and what an earlier change, made while it showed, still had on its way: gone, at rest, now)
           for e in leaving_faders {
             if e.0.live() is Some(_) {
@@ -312,6 +312,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
             }
           }
           leaving_faders.clear()
+          gone_by.v = -1.0 / 0.0
           if p.live() is Some(m) && m.coming {
             (m.motion.come_off)()
             // (its way over now, not at the end it had: come_done waits for that end otherwise)
