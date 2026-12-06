@@ -354,8 +354,9 @@ fn ovl_attach_liquid_morph(
   let (_, _, pw0, ph0) = handoff.trigger.placed_now()
   let init_anchor = if pw0 > 0.0 && ph0 > 0.0 { (pw0, ph0) } else { handoff.anchor_size }
   handoff.live_anchor.v = init_anchor
+  // (asked once as it is made so its size is told from the first layout on; what reads it follows it)
   if handoff.trigger.alive() {
-    let _ = handoff.trigger.laid_size_told()
+    let _ = signals::untracked(fn() { handoff.trigger.laid_size_told() })
   }
   let live_anchor_size = fn() -> (Double, Double) {
     handoff.anchor_size_now()

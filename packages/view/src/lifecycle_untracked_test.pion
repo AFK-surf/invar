@@ -1,0 +1,304 @@
+// Lifecycle callbacks the tree says (`View::on_rest`, its `wake`, `View::when_active`, `View::on_reused`) run
+// untracked inside a batch: a bare `.get()` there subscribes nothing around them and reports no untracked read, and
+// a write there is flushed only after the untracked scope closes (what it wakes runs at untracked depth 0).
+
+import "collections"
+import "signals"
+
+///|
+/// Counts untracked-read reports while `on` is set.
+struct HookReads {
+  mut on : Bool
+  mut hits : Int
+}
+
+fn hook_reads() -> HookReads {
+  let r : HookReads = HookReads::{ on: false, hits: 0 }
+  signals::set_on_untracked_read(Some(fn(_n : signals::ReactiveNode) -> Unit {
+    if r.on {
+      r.hits += 1
+    }
+  }))
+  r
+}
+
+test "lifecycle untracked: on_rest and wake read untracked and flush writes at depth 0" {
+  let read = signals::signal(1)
+  let out = signals::signal(0)
+  let go = signals::signal(0)
+  let r = hook_reads()
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let log : Array[String] = []
+  let tree = Tree::new(fn(root : View) {
+    held.v = Some(root.box(fn(b : View) {
+      let _ = b.on_rest(
+        fn() {
+          r.on = true
+          log.push("rest \{read.get()}")
+          out.set(out.untracked() + 1)
+          r.on = false
+        },
+        wake=fn() {
+          r.on = true
+          log.push("wake \{read.get()}")
+          out.set(out.untracked() + 1)
+          r.on = false
+        },
+      )
+    }))
+  })
+  let _ = tree.frame(300.0, 200.0, now=0.0)
+  // What a hook's write wakes runs once its untracked scope has closed.
+  let depths : Array[Int] = []
+  let stop_out = signals::effect(fn() {
+    let _ = out.get()
+    depths.push(signals::untracked_depth())
+  })
+  // The hooks are said from inside an effect: their reads must not subscribe it.
+  let mut runs = 0
+  let wake : signals::Ref[Option[() -> Unit]] = signals::ref_new(None)
+  let stop = signals::effect(fn() {
+    runs += 1
+    match go.get() {
+      1 => match held.v {
+        Some(b) => wake.v = Some(b.rests())
+        None => ()
+      }
+      2 => match wake.v {
+        Some(w) => {
+          wake.v = None
+          w()
+        }
+        None => ()
+      }
+      _ => ()
+    }
+  })
+  go.set(1)
+  go.set(2)
+  debug_assert(join_strings(log, ",") == "rest 1,wake 1", "hooks ran: \{join_strings(log, ",")}")
+  debug_assert(runs == 3, "effect ran for its own reads only: \{runs}")
+  read.set(5)
+  debug_assert(runs == 3, "a hook's read subscribed the effect that said it: \{runs}")
+  debug_assert(r.hits == 0, "hook reads reported untracked reads: \{r.hits}")
+  debug_assert(depths.length() == 3, "each hook write flushed: \{depths.length()}")
+  for d in depths {
+    debug_assert(d == 0, "a hook's write flushed inside its untracked scope: depth \{d}")
+  }
+  stop()
+  stop_out()
+  signals::set_on_untracked_read(None)
+  tree.dispose()
+}
+
+test "lifecycle untracked: on_rest said as the node is let go reads untracked" {
+  let read = signals::signal(1)
+  let r = hook_reads()
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let slot : signals::Ref[Option[View]] = signals::ref_new(None)
+  let out = signals::signal(0)
+  let mut rested = 0
+  let tree = Tree::new(fn(root : View) {
+    slot.v = Some(root.box(fn(s : View) {
+      held.v = Some(s.box(fn(b : View) {
+        let _ = b.on_rest(fn() {
+          r.on = true
+          rested += read.get()
+          out.set(out.untracked() + 1)
+          r.on = false
+        })
+      }))
+    }))
+  })
+  let _ = tree.frame(300.0, 200.0, now=0.0)
+  let depths : Array[Int] = []
+  let stop_out = signals::effect(fn() {
+    let _ = out.get()
+    depths.push(signals::untracked_depth())
+  })
+  let mut runs = 0
+  let go = signals::signal(false)
+  let stop = signals::effect(fn() {
+    runs += 1
+    if go.get() {
+      match (slot.v, held.v) {
+        (Some(s), Some(h)) => s.drop(h)
+        _ => ()
+      }
+    }
+  })
+  go.set(true)
+  debug_assert(rested == 1, "on_rest ran as the node was let go: \{rested}")
+  read.set(2)
+  debug_assert(runs == 2, "the let-go hook's read subscribed the effect: \{runs}")
+  debug_assert(r.hits == 0, "let-go hook reads reported untracked reads: \{r.hits}")
+  debug_assert(depths.length() == 2, "the let-go hook's write flushed: \{depths.length()}")
+  debug_assert(depths[1] == 0, "the let-go hook's write flushed inside its untracked scope: depth \{depths[1]}")
+  stop()
+  stop_out()
+  signals::set_on_untracked_read(None)
+  tree.dispose()
+}
+
+test "lifecycle untracked: when_active enter as the box is made reads untracked" {
+  let read = signals::signal(3)
+  let out = signals::signal(0)
+  let r = hook_reads()
+  let mut seen = 0
+  let host : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) { host.v = Some(root) })
+  let _ = tree.frame(300.0, 200.0, now=0.0)
+  let depths : Array[Int] = []
+  let stop_out = signals::effect(fn() {
+    let _ = out.get()
+    depths.push(signals::untracked_depth())
+  })
+  let enter = fn() -> () -> Unit {
+    r.on = true
+    seen = read.get()
+    out.set(out.untracked() + 1)
+    r.on = false
+    fn() { }
+  }
+  // Made outside any batch: the enter's write flushes as it is made.
+  match host.v {
+    Some(h) => {
+      let _ = h.box(fn(b : View) { let _ = b.when_active(enter) })
+    }
+    None => ()
+  }
+  debug_assert(seen == 3, "enter ran as the box was made: \{seen}")
+  debug_assert(r.hits == 0, "enter reads reported untracked reads: \{r.hits}")
+  debug_assert(depths.length() == 2, "the enter's write flushed: \{depths.length()}")
+  debug_assert(depths[1] == 0, "the enter's write flushed inside its untracked scope: depth \{depths[1]}")
+  // Made from inside an effect: the enter's read must not subscribe it.
+  let mut runs = 0
+  let go = signals::signal(false)
+  let stop = signals::effect(fn() {
+    runs += 1
+    if go.get() {
+      match host.v {
+        Some(h) => {
+          let _ = h.box(fn(b : View) { let _ = b.when_active(enter) })
+        }
+        None => ()
+      }
+    }
+  })
+  go.set(true)
+  debug_assert(seen == 3 && runs == 2, "second enter ran: runs \{runs}")
+  read.set(4)
+  debug_assert(runs == 2, "the enter's read subscribed the effect that made the box: \{runs}")
+  stop()
+  stop_out()
+  signals::set_on_untracked_read(None)
+  tree.dispose()
+}
+
+test "lifecycle untracked: hooks said as a leaving show branch is let go flush at depth 0" {
+  let open = signals::signal(true)
+  let read = signals::signal(1)
+  let out = signals::signal(0)
+  let r = hook_reads()
+  let log : Array[String] = []
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { open.get() }, fn(slot : View) {
+      let _ = slot.box(fn(b : View) {
+        let _ = b.on_rest(fn() {
+          r.on = true
+          log.push("rest \{read.get()}")
+          out.set(out.untracked() + 1)
+          r.on = false
+        })
+        let _ = b.when_active(fn() {
+          fn() {
+            r.on = true
+            log.push("leave \{read.get()}")
+            out.set(out.untracked() + 1)
+            r.on = false
+          }
+        })
+      })
+    }, leave=200.0)
+  })
+  let _ = tree.frame(300.0, 200.0, now=0.0)
+  let depths : Array[Int] = []
+  let stop_out = signals::effect(fn() {
+    let _ = out.get()
+    depths.push(signals::untracked_depth())
+  })
+  open.set(false)
+  let _ = tree.frame(300.0, 200.0, now=16.0)
+  let _ = tree.frame(300.0, 200.0, now=600.0)
+  debug_assert(log.length() >= 1, "hooks ran as the branch was let go: \{join_strings(log, ",")}")
+  debug_assert(r.hits == 0, "hook reads reported untracked reads: \{r.hits}")
+  debug_assert(depths.length() >= 2, "the hooks' writes flushed: \{depths.length()}")
+  for i, d in depths {
+    debug_assert(d == 0, "write \{i} flushed inside an untracked scope: depth \{d}")
+  }
+  stop_out()
+  signals::set_on_untracked_read(None)
+  tree.dispose()
+}
+
+test "lifecycle untracked: on_reused reads untracked and flushes writes at depth 0" {
+  let keys = signals::signal([0, 1, 2, 3])
+  let read = signals::signal(1)
+  let out = signals::signal(0)
+  let r = hook_reads()
+  let slot_nodes : Array[Int] = []
+  let mut told = 0
+  let s = Scroll::new()
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(list : View) {
+      let _ = list
+        .height(Live::Is(Some(120.0)))
+        .scrolls_window(
+          s,
+          fn() { keys.get() },
+          fn(_, _) { () },
+          est=40.0,
+          reused=fn(_) { Some(0) },
+          make_reused=fn(row : View, _k : () -> Int) {
+            slot_nodes.push(row.at)
+            let _ = row.height(Live::Is(Some(40.0)))
+            row.on_reused(fn() {
+              r.on = true
+              told += read.get()
+              out.set(out.untracked() + 1)
+              r.on = false
+            })
+          },
+        )
+    })
+  })
+  let _ = tree.frame(300.0, 160.0, now=0.0)
+  debug_assert(slot_nodes.length() > 0, "reused slots mounted")
+  let depths : Array[Int] = []
+  let stop_out = signals::effect(fn() {
+    let _ = out.get()
+    depths.push(signals::untracked_depth())
+  })
+  let mut runs = 0
+  let go = signals::signal(false)
+  let stop = signals::effect(fn() {
+    runs += 1
+    if go.get() {
+      match collections::ordered_map_get_mapkey(tree.reused_slots, slot_nodes[0]) {
+        Some(rs) => rs.told_reused(tree)
+        None => ()
+      }
+    }
+  })
+  go.set(true)
+  debug_assert(told == 1, "on_reused ran: \{told}")
+  read.set(2)
+  debug_assert(runs == 2, "on_reused's read subscribed the effect that said it: \{runs}")
+  debug_assert(r.hits == 0, "on_reused reads reported untracked reads: \{r.hits}")
+  debug_assert(depths.length() == 2, "the write flushed: \{depths.length()}")
+  debug_assert(depths[1] == 0, "on_reused's write flushed inside its untracked scope: depth \{depths[1]}")
+  stop()
+  stop_out()
+  signals::set_on_untracked_read(None)
+  tree.dispose()
+}

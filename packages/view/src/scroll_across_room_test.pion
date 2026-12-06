@@ -1,0 +1,49 @@
+// A sideways scroller (Scroll::across) gives way along a row beside others as a column's scroller gives way down a
+// column: narrower than what it holds, its siblings kept in the window, what it holds reached by scrolling.
+
+import "signals"
+
+///|
+/// A 300pt-wide row: a 40pt box, a sideways scroller holding 10 chips of 100pt, a 40pt box.
+fn across_row_tree(fill : Bool) -> (Tree, Scroll, signals::Ref[Option[View]], signals::Ref[Option[View]]) {
+  let s = Scroll::across()
+  let vp : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tail : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(row : View) {
+      let _ = row.row(true).height(Some(44.0)).rigid()
+      let _ = row.box(fn(b : View) { let _ = b.width(Some(40.0)).rigid() })
+      vp.v = Some(row.box(fn(v : View) {
+        let _ = v.scrolls(s, fn(body : View) {
+          let _ = body.row(true)
+          let mut i = 0
+          while i < 10 {
+            let _ = body.box(fn(chip : View) { let _ = chip.width(Some(100.0)).height(Some(36.0)).rigid() })
+            i += 1
+          }
+        }, fill=fill)
+      }))
+      tail.v = Some(row.box(fn(b : View) { let _ = b.width(Some(40.0)).rigid() }))
+    })
+  })
+  let _ = tree.frame(300.0, 200.0, now=0.0)
+  (tree, s, vp, tail)
+}
+
+test "scroll across: a sideways scroller in a row gives way to its siblings" {
+  for fill in [false, true] {
+    let (tree, s, vp, tail) = across_row_tree(fill)
+    match (vp.v, tail.v) {
+      (Some(v), Some(t)) => {
+        let (_, _, w, _) = v.rect()
+        let (tx, _, tw, _) = t.rect()
+        debug_assert(w > 219.0 && w < 221.0, "fill=\{fill}: scroller takes the row's room left: \{w}")
+        debug_assert(tx + tw <= 300.5, "fill=\{fill}: its sibling stays in the row: \{tx + tw}")
+        debug_assert(s.most() > 700.0, "fill=\{fill}: what it holds is reached by scrolling: \{s.most()}")
+      }
+      _ => debug_assert(false, "nodes made")
+    }
+    debug_assert(tree.scroll_faults().length() == 0, "fill=\{fill}: no scroll faults")
+    tree.dispose()
+  }
+}

@@ -1,0 +1,158 @@
+// What `show` / `pick` make follows nothing their condition's watch follows, yet a bare `.get()` as a box is made
+// in it is still a [STRICT_READ_UNTRACKED] fault: building a branch adds no untracked depth.
+
+import "signals"
+import "view"
+
+///|
+/// Faults are told here instead of stopping the run; `undo` puts the run's own handling back.
+fn told_faults() -> (Array[String], () -> Unit) {
+  let prev_stop = view::faults_stop.v
+  let prev_told = view::fault_told.v
+  let told : Array[String] = []
+  view::faults_stop.v = false
+  view::fault_told.v = Some(fn(msg : String) { told.push(msg) })
+  (told, fn() {
+    view::faults_stop.v = prev_stop
+    view::fault_told.v = prev_told
+  })
+}
+
+test "structure strict read: a bare read in a show branch's box is a fault" {
+  let open = signals::signal(false)
+  let bad = signals::signal(1)
+  let (told, undo) = told_faults()
+  let mut made = 0
+  let depths : Array[Int] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { open.get() }, fn(slot : view::View) {
+        made += 1
+        slot.box(loc="sample_widget.pion:40:1", fn(_b : view::View) -> Unit {
+          depths.push(signals::untracked_depth())
+          bad.get() |> ignore
+        })
+        |> ignore
+      })
+    },
+    untracked_read_held=false,
+  )
+  open.set(true)
+  t.frame(ms=16.0)
+  debug_assert(made == 1, "branch made once: \{made}")
+  debug_assert(depths == [0], "branch box made at untracked depth 0: \{depths.length()}")
+  let faults = t.untracked_read_faults()
+  debug_assert(faults.length() == 1, "bare read in a show branch's box is a fault: \{faults.length()}")
+  debug_assert(faults[0].contains("STRICT_READ_UNTRACKED"), "fault names the strict gate: \{faults[0]}")
+  debug_assert(faults[0].contains("sample_widget.pion:40"), "fault names the box: \{faults[0]}")
+  debug_assert(told.length() == 1, "the strict fault was told once: \{told.length()}")
+  // The branch's read subscribed neither the show's condition nor anything around it.
+  bad.set(2)
+  t.frame(ms=16.0)
+  debug_assert(made == 1, "the branch's read made the show rebuild: \{made}")
+  undo()
+  t.dispose()
+}
+
+test "structure strict read: a bare read in a show branch made at start is a fault" {
+  let bad = signals::signal(1)
+  let (told, undo) = told_faults()
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { true }, fn(slot : view::View) {
+        slot.box(loc="sample_widget.pion:50:1", fn(_b : view::View) -> Unit { bad.get() |> ignore }) |> ignore
+      })
+    },
+    untracked_read_held=false,
+  )
+  t.frame(ms=16.0)
+  let faults = t.untracked_read_faults()
+  debug_assert(faults.length() == 1, "bare read in a branch made at start is a fault: \{faults.length()}")
+  debug_assert(told.length() == 1, "told once: \{told.length()}")
+  undo()
+  t.dispose()
+}
+
+test "structure strict read: a bare read in a pick branch's box is a fault" {
+  let which = signals::signal(0)
+  let bad = signals::signal(1)
+  let (told, undo) = told_faults()
+  let made : Array[Int] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.pick(fn() { which.get() }, fn(slot : view::View, k : Int) {
+        made.push(k)
+        if k == 1 {
+          slot.box(loc="sample_widget.pion:60:1", fn(_b : view::View) -> Unit { bad.get() |> ignore }) |> ignore
+        }
+      })
+    },
+    untracked_read_held=false,
+  )
+  t.frame(ms=16.0)
+  debug_assert(t.untracked_read_faults().length() == 0, "branch 0 reads nothing")
+  which.set(1)
+  t.frame(ms=16.0)
+  let faults = t.untracked_read_faults()
+  debug_assert(faults.length() == 1, "bare read in a pick branch's box is a fault: \{faults.length()}")
+  debug_assert(faults[0].contains("sample_widget.pion:60"), "fault names the box: \{faults[0]}")
+  debug_assert(told.length() == 1, "told once: \{told.length()}")
+  bad.set(2)
+  t.frame(ms=16.0)
+  debug_assert(made == [0, 1], "the branch's read made the pick rebuild: \{made.length()}")
+  undo()
+  t.dispose()
+}
+
+test "structure strict read: tracked and snapshot reads in a branch are no fault" {
+  let open = signals::signal(false)
+  let n = signals::signal(1)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.show(fn() { open.get() }, fn(slot : view::View) {
+      slot.box(loc="sample_widget.pion:70:1", fn(b : view::View) -> Unit {
+        let first = n.untracked()
+        b.words(view::Live::By(fn() { "n=\{n.get()} first=\{first}" }), look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+  })
+  open.set(true)
+  t.frame(ms=16.0)
+  debug_assert(t.find("n=1 first=1").is_some(), "branch shown")
+  n.set(2)
+  t.frame(ms=16.0)
+  debug_assert(t.find("n=2 first=1").is_some(), "tracked read follows")
+  debug_assert(t.untracked_read_faults().length() == 0, "no fault")
+  t.dispose()
+}
+
+test "structure strict read: a bare read in an each row's box is a fault" {
+  let items = signals::signal([1])
+  let bad = signals::signal(1)
+  let (told, undo) = told_faults()
+  let made : Array[Int] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.each(fn() { items.get() }, fn(i : Int) { i }, fn(row : view::View, item : signals::Signal[Int]) {
+        made.push(item.untracked())
+        if item.untracked() == 2 {
+          row.box(loc="sample_widget.pion:80:1", fn(_b : view::View) -> Unit { bad.get() |> ignore }) |> ignore
+        }
+      })
+    },
+    untracked_read_held=false,
+  )
+  t.frame(ms=16.0)
+  debug_assert(t.untracked_read_faults().length() == 0, "row 1 reads nothing")
+  items.set([1, 2])
+  t.frame(ms=16.0)
+  let faults = t.untracked_read_faults()
+  debug_assert(faults.length() == 1, "bare read in an each row's box is a fault: \{faults.length()}")
+  debug_assert(faults[0].contains("sample_widget.pion:80"), "fault names the box: \{faults[0]}")
+  debug_assert(told.length() == 1, "told once: \{told.length()}")
+  bad.set(2)
+  t.frame(ms=16.0)
+  debug_assert(made.length() == 2, "the row's read made the each rebuild: \{made.length()}")
+  undo()
+  t.dispose()
+}

@@ -2107,7 +2107,11 @@ fn Tree::part_ended(self : Tree, what : String, t0 : Double) -> Unit {
 fn Tree::structure_done(self : Tree, f : () -> Unit) -> Unit {
   let t0 = if self.structuring == 0 { self.part_began() } else { -1.0 }
   self.structuring += 1
-  signals::untracked(f)
+  // (what it makes follows nothing the watch that told it follows, yet a bare read as a box is made in it is still
+  // told: [STRICT_READ_UNTRACKED] stays on for the boxes of `show`/`pick`/`each`, so no untracked depth is added)
+  let was_sub = signals::push_untracked()
+  f()
+  signals::pop_untracked(was_sub)
   self.structuring -= 1
   self.part_ended("tree structures", t0)
 }
@@ -9485,7 +9489,7 @@ fn Tree::tell_life(self : Tree, at : Int, notice : LifeNotice) -> Unit {
     let callbacks = if leaving { n.life.leavings } else { n.life.backs }
     if !callbacks.is_empty() {
       let fs = callbacks.copy()
-      signals::untracked(fn() {
+      lifecycle_said(fn() {
         for f in fs {
           (f.1)()
         }
@@ -9906,6 +9910,15 @@ fn Tree::rest_scope_dispose(self : Tree, at : Int, gen : Int) -> Unit {
 }
 
 ///|
+/// A lifecycle callback said by the tree (`View::on_rest`, its `wake`, `View::when_active`, `View::on_reused`,
+/// `View::on_leaving`/`on_back`): its
+/// reads follow nothing and report no creation snapshot, as an event handler's; its writes are flushed only once its
+/// untracked scope has closed, so what they open is made at the untracked depth a plain write gives it.
+fn lifecycle_said(f : () -> Unit) -> Unit {
+  signals::batch(fn() { signals::untracked(f) })
+}
+
+///|
 /// Register a rest/wake hook on `self` and return an unregistration closure for short-lived hooks (such as
 /// `View::at_moment(while_active=true)`). Returns `(initially_asleep, hook, unregister)`.
 fn View::on_rest_hook(self : View, f : () -> Unit, wake : () -> Unit, while_covered : Bool) -> Option[(Bool, NodeRestHook, () -> Unit)] {
@@ -9947,7 +9960,7 @@ fn View::on_rest_hook(self : View, f : () -> Unit, wake : () -> Unit, while_cove
             if !h.disposed {
               h.disposed = true
               h.active = false
-              (h.rest)()
+              lifecycle_said(h.rest)
             }
             i = i - 1
           }
@@ -10024,6 +10037,7 @@ fn View::register_nested_pool(self : View, on_outer_deep : () -> () -> Unit) -> 
 /// Registering on an already-sleeping node does not retroactively invoke `f`; a subsequent wake still invokes `wake`.
 /// For strict 1:1 paired acquire/release resources (never double-leaving on disposal of an already-resting node), use `View::when_active`.
 /// `while_covered` defaults to `false`: only deep sleep rests the hook; pass `true` to also rest while covered in a stack.
+/// Both run untracked inside a batch: a bare `.get()` there subscribes nothing and is no creation-snapshot fault.
 pub fn View::on_rest(self : View, f : () -> Unit, wake? : () -> Unit, while_covered? : Bool) -> View {
   let wake = match wake { Some(v) => v, None => fn() { } }
   let while_covered = while_covered.unwrap_or(false)
@@ -10100,6 +10114,7 @@ pub fn View::cover_child_while(self : View, target : View, covered : () -> Bool)
 /// and registration while already asleep).
 /// `while_covered` defaults to `false`: data/resource subscriptions stay warm while briefly covered in a stack and
 /// release only on deep park; pass `while_covered=true` for visibility-sensitive resources (screens, media, timers).
+/// `enter` and `leave` run untracked inside a batch, as `View::on_rest`'s hooks do.
 pub fn View::when_active(self : View, enter : () -> () -> Unit, while_covered? : Bool) -> View {
   let while_covered = while_covered.unwrap_or(false)
 
@@ -10145,7 +10160,7 @@ pub fn View::when_active(self : View, enter : () -> () -> Unit, while_covered? :
     Some((initially_asleep, hook, _)) => {
       hook_ref.v = Some(hook)
       if !initially_asleep {
-        run_enter()
+        lifecycle_said(run_enter)
       }
     }
     Option::None => ()
@@ -11141,7 +11156,7 @@ fn Tree::rest_subtree_dfs(self : Tree, book : RestBook, at : Int, is_root : Bool
             let h = list[idx]
             if !h.disposed && h.active && hook_should_rest(h, has_covered, has_deep) {
               h.active = false
-              (h.rest)()
+              lifecycle_said(h.rest)
               if book.epoch != epoch {
                 guard at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == node_gen else { return }
                 let (c, d) = self.effective_sleep(at)
@@ -11230,7 +11245,7 @@ fn Tree::rest_end(self : Tree, at : Int, node_gen : Int, my_gen : Int, drop_hold
                     }
                     if !hook_should_rest(h, hc, hd) {
                       h.active = true
-                      (h.wake)()
+                      lifecycle_said(h.wake)
                       if !(nat < self.nodes.length() && self.nodes[nat].live && self.nodes[nat].gen == ngen) {
                         break
                       }
@@ -11329,7 +11344,7 @@ fn Tree::wake_subtree_preorder(self : Tree, book : RestBook, at : Int, parent_co
             }
             if !hook_should_rest(h, has_covered, has_deep) {
               h.active = true
-              (h.wake)()
+              lifecycle_said(h.wake)
               guard at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == node_gen else { return }
               if book.epoch != epoch {
                 let (c, d) = self.effective_sleep(at)
@@ -14413,7 +14428,11 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
         let n = self.nodes[id.at]
         if n.left_at >= 0.0 {
           if n.parent >= 0 {
+            // (batched as the other timeline work is: what its going's hooks write is flushed once the untracked scope
+            // has closed, so what that opens is made at the depth a plain write gives it)
+            signals::start_batch()
             signals::untracked(fn() { self.handle(n.parent).drop(View::{ tree: self, at: id.at, gen: id.gen }) })
+            signals::end_batch()
           }
         } else {
           if n.motion.owned { n.motion.back_at = -1.0 }
