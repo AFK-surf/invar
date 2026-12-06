@@ -2368,3 +2368,170 @@ test "lg_pill_popover_reopen_timing_sweep_smooth_without_endpoint_stop" {
     }
   }
 }
+
+test "lg_pill_popover_mid_close_reopen_body_position_continuous_1ms" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // Regression for Opus R4 P1-1: mid-close reopen at 130/200/250ms while trigger pill has active
+  // recoil (`morph_overlay` offset/scale) must never shift `v.beside(op)` or cause a 1-frame 5-10pt
+  // jump in panel content `Body` coordinates.
+  for close_wait_ms in [130.0, 200.0, 250.0] {
+    let opened = signals::signal(false)
+    let body_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      let _ = p.box(fn(host : view::View) -> Unit {
+        let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(v : Bool) -> Unit { opened.set(v) },
+            fn() { "VelTrig" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              bind_pill_press(tr)
+              let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+            },
+            fn() { "VelPanel" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+                body_ref.v = Some(w)
+              })
+            },
+            width=180.0,
+          )
+        })
+      })
+    })
+    t.run_shown(springs_out)
+    opened.set(true)
+    t.run_for(460.0)
+    let body = match body_ref.v { Some(v) => v; None => { debug_assert(false, "missing Body"); t.dispose(); return } }
+    let body_xy = fn() -> Option[(Double, Double)] {
+      for item in t.drawn() {
+        if item.id == body.id() {
+          return Some((item.x, item.y))
+        }
+      }
+      None
+    }
+    opened.set(false)
+    t.run_for(close_wait_ms)
+    t.frame(ms=1.0)
+    let pre = match body_xy() { Some(p) => p; None => { debug_assert(false, "Body missing before reopen"); t.dispose(); return } }
+    opened.set(true)
+    let mut prev_x = pre.0
+    let mut prev_y = pre.1
+    let mut step = 0
+    while step < 8 {
+      t.frame(ms=1.0)
+      match body_xy() {
+        Some((cx, cy)) => {
+          let dx = (cx - prev_x).abs()
+          let dy = (cy - prev_y).abs()
+          debug_assert(
+            dx <= 1.5 && dy <= 1.5,
+            "Body jumped on 1ms reopen step=\{step} at close_wait_ms=\{close_wait_ms}: prev=(\{prev_x}, \{prev_y}) cur=(\{cx}, \{cy})",
+          )
+          prev_x = cx
+          prev_y = cy
+        }
+        None => debug_assert(false, "Body disappeared on reopen step=\{step}")
+      }
+      step += 1
+    }
+    t.dispose()
+  }
+}
+
+test "lg_pill_popover_post_unmount_reopen_retracts_wide_trigger_toward_button" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // Regression for Opus R4 P1-2: reopening an asymmetric 400pt wide pill in the `blend_panel=false`
+  // post-unmount recoil window (320ms / 420ms after close) must retract the trigger pill at native
+  // `omega=52` speed toward the tapped left button without hitting a `wp=1.0` splash-wall jump.
+  let measure_cutoff = fn(close_wait_ms : Option[Double]) -> (Double, Double) {
+    let opened = signals::signal(false)
+    let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      let _ = p.box(fn(host : view::View) -> Unit {
+        let _ = host.width(view::Live::Is(Some(520.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(v : Bool) -> Unit { opened.set(v) },
+            fn() { "LeftBtn" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              bind_pill_press(tr)
+              let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
+            },
+            fn() { "WidePanel" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+              })
+            },
+            width=180.0,
+          )
+          let _ = pg.box(fn(sp : view::View) -> Unit {
+            let _ = sp.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(34.0)))
+          })
+        })
+        pill_ref.v = Some(g)
+      })
+    })
+    t.run_shown(springs_out)
+    let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return (0.0, 0.0) } }
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return (0.0, 0.0) } }
+    let (_, _, rest_pw, _) = pill.placed_window_now()
+    match close_wait_ms {
+      Some(wait_ms) => {
+        opened.set(true)
+        t.run_for(460.0)
+        opened.set(false)
+        t.run_for(wait_ms)
+      }
+      None => ()
+    }
+    opened.set(true)
+    let mut last_vis_w = rest_pw
+    let mut last_vis_cx = rest_pw * 0.5
+    let mut step = 0
+    while step < 12 {
+      t.frame(ms=4.0)
+      let a = p0_drawn_alpha(t, pill)
+      let sh = tree.ground_drawn_of(pill.id())
+      let cw = rest_pw + sh.dw
+      let cx = sh.dx + cw * 0.5
+      if a > 0.5 {
+        last_vis_w = cw
+        last_vis_cx = cx
+      } else {
+        break
+      }
+      step += 1
+    }
+    t.dispose()
+    (last_vis_w, last_vis_cx)
+  }
+
+  let (norm_w, norm_cx) = measure_cutoff(None)
+  for wait_ms in [320.0, 420.0] {
+    let (re_w, re_cx) = measure_cutoff(Some(wait_ms))
+    debug_assert(
+      re_w <= norm_w + 20.0,
+      "post-unmount reopen at \{wait_ms}ms must retract trigger width like normal open (re_w=\{re_w}, norm_w=\{norm_w})",
+    )
+    debug_assert(
+      (re_cx - norm_cx).abs() <= 15.0,
+      "post-unmount reopen at \{wait_ms}ms must contract toward tapped left button (re_cx=\{re_cx}, norm_cx=\{norm_cx})",
+    )
+  }
+}

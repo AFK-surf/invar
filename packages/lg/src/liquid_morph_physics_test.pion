@@ -12,11 +12,13 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   debug_assert(open_210 >= open_180 && open_210 <= 1.0, "open spring monotonic without overshoot")
   let open_end = lm_open_progress(0.42)
   debug_assert(open_end > 0.999 && open_end <= 1.0, "open spring settled by 420ms")
-  // Open mid-phase aspect ratio stays balanced on 190x265 menu (w^0.72 vs h^0.84) and corner radius is capped
+  // Open mid-phase aspect ratio stays balanced on 190x265 menu (w^0.72 vs h^0.84) and rounds organically into droplet
   let f67 = lm_eval_pill_morph(300.0, 35.0, 74.0, 36.0, 358.0, 184.0, 35.0, 190.0, 265.0, 20.0, 1.0, false, 0.067)
   let aspect67 = f67.cur_w / f67.cur_h
   debug_assert(aspect67 >= 0.70 && aspect67 <= 1.15, "open mid bubble balanced at 67ms")
-  debug_assert(f67.radius <= 26.01, "open corner radius capped at target_r + 6pt (no giant white circle)")
+  debug_assert(f67.radius > 20.0 && f67.radius <= dmin(f67.cur_w, f67.cur_h) * 0.5 + 1.0e-6, "open corner radius stays organic oval <= shortest_half")
+  let f240 = lm_eval_pill_morph(300.0, 35.0, 74.0, 36.0, 358.0, 184.0, 35.0, 190.0, 265.0, 20.0, 1.0, false, 0.24)
+  debug_assert((f240.radius - 20.0).abs() <= 0.05, "open corner radius relaxes to target_r by 240ms")
   debug_assert(lm_open_size_progress(0.5, lm_scale_delta(36.0, 36.0, 190.0, 265.0)) > 0.65, "large menu open size progress > 0.65")
 
   // 2. Close spring (omega0=15, zeta=0.88): platter active > 0.045 at 200ms, hands off by ~320ms
@@ -55,13 +57,13 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   let g1 = liquid_menu_morph_glass(1.0, dark=false)
   debug_assert((g0.tint & 0xFFL) == 0x67L, "light stage 0.0 alpha must be 0x67")
   debug_assert((g0.blur - 1.2).abs() < 1.0e-9 && g0.chroma.abs() < 1.0e-9, "stage 0.0 blur=1.2 chroma=0.0")
-  debug_assert((g5.tint & 0xFFL) == 0x74L, "light stage 0.5 alpha must be 0x74")
-  debug_assert((g5.blur - 6.0).abs() < 1.0e-9 && (g5.refraction - 18.0).abs() < 1.0e-9 && g5.chroma.abs() < 1.0e-9, "stage 0.5 blur=6.0 refr=18 chroma=0.0")
+  debug_assert((g5.tint & 0xFFL) == 0x44L, "light stage 0.5 clear liquid droplet alpha must be 0x44")
+  debug_assert((g5.blur - 2.4).abs() < 1.0e-9 && (g5.bezel - 22.0).abs() < 1.0e-9 && (g5.refraction - 24.0).abs() < 1.0e-9 && g5.chroma.abs() < 1.0e-9, "stage 0.5 blur=2.4 bezel=22 refr=24 chroma=0.0")
   debug_assert((g1.tint & 0xFFL) == 0x80L, "light stage 1.0 alpha must be 0x80")
   debug_assert((g1.blur - 14.0).abs() < 1.0e-9 && (g1.bezel - 20.0).abs() < 1.0e-9 && (g1.refraction - 16.0).abs() < 1.0e-9 && g1.chroma.abs() < 1.0e-9, "stage 1.0 must match liquid_panel_glass")
   let gd5 = liquid_menu_morph_glass(0.5, dark=true)
   let gd1 = liquid_menu_morph_glass(1.0, dark=true)
-  debug_assert((gd5.tint & 0xFFL) == 0x74L, "dark stage 0.5 alpha must be 0x74")
+  debug_assert((gd5.tint & 0xFFL) == 0x44L, "dark stage 0.5 clear droplet alpha must be 0x44")
   debug_assert((gd1.tint & 0xFFL) == 0x80L, "dark stage 1.0 alpha must be 0x80")
 
   // 8. No NaN and close hugs top bar (my <= pill_h + 18pt) across 0..600ms sampling
@@ -90,12 +92,14 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
     let em = lm_close_blob_a_emergence(mx, my, mw, mh, r, 150.0, 18.0, raw_c)
     debug_assert(em == 0.0 || (em >= 0.45 && em <= 1.0), "blob A emergence valid range")
     let bl = lm_close_blend(raw_c)
-    debug_assert(bl >= 0.0 && bl <= 14.0, "close blend in [0, 14]")
+    debug_assert(bl >= 0.0 && bl <= 20.0, "close blend in [0, 20]")
     i += 1
   }
-  // 9. Soft-capped close corner radius for large panels & upward close drift clamping
-  let r_large = lm_close_corner_radius(180.0, 240.0, 190.0, 265.0, 20.0, 0.5)
-  debug_assert(r_large <= 26.01, "large panel close corner radius soft-capped")
+  // 9. Organic droplet close corner radius monotonically rounds toward shortest_half & upward close drift valid
+  let r_large_mid = lm_close_corner_radius(180.0, 240.0, 190.0, 265.0, 20.0, 0.5)
+  let r_large_end = lm_close_corner_radius(90.0, 120.0, 190.0, 265.0, 20.0, 0.0)
+  debug_assert(r_large_mid > 20.0 && r_large_mid <= 90.0, "large panel mid-close corner radius rounds organically")
+  debug_assert((r_large_end - 45.0).abs() < 1.0e-6, "fully contracted droplet corner radius reaches shortest_half")
   let (_, my_up, _, _, _) = lm_closing_teardrop_geometry(0.6, 100.0, 220.0, 40.0, 36.0, 190.0, 265.0, 20.0, 0.0, 0.08, 0.0)
   debug_assert(my_up == my_up, "upward close teardrop valid without NaN")
   // 10. Monotonic horizontal convergence without stall, centered chin convergence near u->0, and horizontal_side branch

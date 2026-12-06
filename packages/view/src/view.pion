@@ -18264,9 +18264,19 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
       ox = doff.0
       oy = doff.1
     }
-    let ms = if for_beside && !m.look.extra_part.scale_for_beside { 1.0 } else { m.ls }
-    x = x + s * (m.lx + sx + ox + (1.0 - ms) * m.lpx)
-    y = y + s * (m.ly + sy + oy + (1.0 - ms) * m.lpy)
+    let ms = if for_beside && !m.look.extra_part.scale_for_beside {
+      1.0
+    } else if for_beside && m.motion.overlay_scale != 1.0 {
+      m.scaled_at(m.lw, m.lh, m.lpx, m.lpy, with_overlay=false)
+    } else {
+      m.ls
+    }
+    // Transient `morph_overlay` recoil/squash offsets on an anchor or its pill must not drag `View::beside`
+    // overlays off their resting layout origin (matches `Tree::beside_laid` / `scale(moves_besides=false)`).
+    let ovx = if for_beside { m.motion.overlay_dx } else { 0.0 }
+    let ovy = if for_beside { m.motion.overlay_dy } else { 0.0 }
+    x = x + s * (m.lx - ovx + sx + ox + (1.0 - ms) * m.lpx)
+    y = y + s * (m.ly - ovy + sy + oy + (1.0 - ms) * m.lpy)
     a = a * m.la * (if k < top - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
     s = s * ms
     // (on a flight's way: where the flight has it, shared.mbt)

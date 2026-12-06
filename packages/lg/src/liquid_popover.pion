@@ -204,8 +204,10 @@ pub fn liquid_popover_surface_decorate(
                   }
                 }
               } else {
-                let stage = 0.5 * lm_smoothstep(0.0, 0.12, f.raw_value) +
-                0.5 * lm_smoothstep(0.35, 0.95, f.raw_value)
+                // Keep clear refractive liquid droplet optics (`stage ≈ 0.5`) across the entire
+                // round/vertical droplet phase (`u in [0.10, 0.55]`), ramping to frosted panel above `0.55`.
+                let stage = 0.5 * lm_smoothstep(0.0, 0.10, f.raw_value) +
+                0.5 * lm_smoothstep(0.50, 0.96, f.raw_value)
                 if f.blob_a_emerge > 0.001 {
                   Some(
                     liquid_menu_morph_glass(
@@ -256,13 +258,9 @@ pub fn liquid_popover_surface_decorate(
               } else if p.glass_solid() || ui::glass_solid() || ui::reduced_motion() {
                 resolve_shadow()
               } else {
-                let ga = lm_smoothstep(0.25, 0.78, clamp(f.raw_value, 0.0, 1.0))
-                if ga <= 0.001 {
-                  shadow_none
-                } else {
-                  let (s, dy, ink) = resolve_shadow()
-                  (s, dy, popover_fade_ink(ink, ga))
-                }
+                let ga = 0.28 + 0.72 * lm_smoothstep(0.05, 0.75, clamp(f.raw_value, 0.0, 1.0))
+                let (s, dy, ink) = resolve_shadow()
+                (s, dy, popover_fade_ink(ink, ga))
               }
             }
             None => resolve_shadow()
@@ -853,12 +851,12 @@ fn popover_attach_pill_trigger_morph(
       }
       let (t, closing, _) = eval_trig()
       let g = live_pill_geom()
-      let open_wp_and_centered = fn() -> (Double, Bool) {
+      let open_wp_and_center_blend = fn() -> (Double, Double) {
         let base = lm_open_trigger_width(dmin(t, lm_open_duration_ms / 1000.0))
         match reopen_blend.get() {
           Some(rb) =>
           match reopen_decay_basis(t, rb) {
-            Some((s, h10)) =>
+            Some(_) =>
             if rb.blend_panel {
               // C1 critically-damped retraction (`omega = 52`, matching native open speed) preserving
               // exact `(trig_wp0, trig_wp_v0)` and staying centered at `pill_w * 0.5` (where close was)
@@ -867,21 +865,39 @@ fn popover_attach_pill_trigger_morph(
               let w = 52.0
               let e = dmath::exp(-w * tau)
               let wp = clamp((rb.trig_wp0 + (rb.trig_wp_v0 + w * rb.trig_wp0) * tau) * e, 0.0, 1.05)
-              (wp, true)
+              (wp, 1.0)
             } else {
-              (clamp(lm_lerp(rb.trig_wp0, base, s) + rb.trig_wp_v0 * h10, 0.0, 1.05), true)
+              // Post-platter / post-unmount reopen (`blend_panel=false`): decay `(trig_wp0, trig_wp_v0)`
+              // onto native `base(t)` at full `omega = 52` open speed while contracting toward the tapped
+              // button `tx_mid`. Keep `center_t - wp` C1-continuous from `(1 - trig_wp0, -trig_wp_v0)`
+              // at `omega = 20` so `cx(0) = pill_w/2`, `cx'(0) = 0`, and there is no `wp = 1.0` splash wall.
+              let tau = dmax(0.0, t - rb.t0)
+              let w = 52.0
+              let e = dmath::exp(-w * tau)
+              let t0_eval = dmin(rb.t0, lm_open_duration_ms / 1000.0)
+              let base0 = lm_open_trigger_width(t0_eval)
+              let base_v0 = -w * w * t0_eval * dmath::exp(-w * t0_eval)
+              let err0 = rb.trig_wp0 - base0
+              let err_v0 = rb.trig_wp_v0 - base_v0
+              let wp = clamp(base + (err0 + (err_v0 + w * err0) * tau) * e, 0.0, 1.05)
+              let w_c = 20.0
+              let e_c = dmath::exp(-w_c * tau)
+              let d0 = 1.0 - rb.trig_wp0
+              let dv0 = -rb.trig_wp_v0
+              let center_diff = (d0 + (dv0 + w_c * d0) * tau) * e_c
+              (wp, clamp(wp + center_diff, 0.0, 1.05))
             }
-            None => (base, false)
+            None => (base, clamp(base, 0.0, 1.0))
           }
-          None => (base, false)
+          None => (base, clamp(base, 0.0, 1.0))
         }
       }
       match trig_direction {
         Horizontal =>
         if !closing {
-          let (wp, keep_center) = open_wp_and_centered()
+          let (wp, center_t) = open_wp_and_center_blend()
           let cw = lm_lerp(g.core, g.pill_w, wp)
-          let cx = if keep_center { g.pill_w * 0.5 } else { lm_lerp(g.tx_mid, g.pill_w * 0.5, clamp(wp, 0.0, 1.0)) }
+          let cx = lm_lerp(g.tx_mid, g.pill_w * 0.5, center_t)
           let r = dmin(cw, g.pill_h_eff) * 0.5
           view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
         } else {
@@ -896,9 +912,9 @@ fn popover_attach_pill_trigger_morph(
         }
         Vertical =>
         if !closing {
-          let (wp, keep_center) = open_wp_and_centered()
+          let (wp, center_t) = open_wp_and_center_blend()
           let ch = lm_lerp(g.core, g.pill_h_eff, wp)
-          let cy = if keep_center { g.pill_h_eff * 0.5 } else { lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, clamp(wp, 0.0, 1.0)) }
+          let cy = lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, center_t)
           let r = dmin(g.pill_w, ch) * 0.5
           view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
         } else {
@@ -953,7 +969,7 @@ fn popover_attach_pill_trigger_morph(
         }
         let t = t_way.shown(child)
         if is_closing.get() {
-          if t < 0.19 { 0.0 } else { lm_smoothstep(0.19, 0.275, t) }
+          if t < 0.180 { 0.0 } else { lm_smoothstep(0.180, 0.235, t) }
         } else {
           1.0 - lm_smoothstep(0.0, 0.032, t)
         }
@@ -979,7 +995,7 @@ fn popover_attach_pill_trigger_morph(
           } else {
             let w_prog = clamp(lm_delayed_close_width(t), 0.0, 1.0)
             let blob_a_w = lm_lerp(g.core, g.pill_w, w_prog)
-            (-child_cx_off * (1.0 - clamp(blob_a_w / g.pill_w, 0.5, 1.0)), 0.0)
+            (-child_cx_off * (1.0 - clamp(blob_a_w / g.pill_w, 0.86, 1.0)), 0.0)
           }
           Vertical =>
           if !is_closing.get() {
@@ -988,7 +1004,7 @@ fn popover_attach_pill_trigger_morph(
           } else {
             let h_prog = clamp(lm_delayed_close_width(t), 0.0, 1.0)
             let blob_a_h = lm_lerp(g.core, g.pill_h_eff, h_prog)
-            (0.0, -child_cy_off * (1.0 - clamp(blob_a_h / g.pill_h_eff, 0.5, 1.0)))
+            (0.0, -child_cy_off * (1.0 - clamp(blob_a_h / g.pill_h_eff, 0.86, 1.0)))
           }
         }
       }),
@@ -1148,7 +1164,7 @@ fn popover_attach_pill_trigger_morph(
       }
       let t_start = if was_closing {
         let raw_close = clamp(lm_close_progress(t_cur), 0.0, 1.0)
-        if raw_close <= 0.001 {
+        if !lm_close_platter_active(raw_close) || raw_close <= 0.001 {
           0.0
         } else if raw_close >= lm_open_progress(open_end_s) {
           open_end_s

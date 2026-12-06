@@ -676,10 +676,11 @@ fn Pivot::drawn(self : Pivot) -> Bool {
 /// and out keeps its ease without standing still at the cap. Its swing in (0.97 to 1 and back to 0.97) is its widest
 /// from its first frame, so all of the way in and out is narrowed alike; one going smaller from 1 with no way in has
 /// its widest grow as it goes, held at the cap from `most / far` on. Grown inside a list's block (`flip_in`): as it says.
-fn Node::scaled_at(self : Node, w : Double, h : Double, px : Double, py : Double) -> Double {
+fn Node::scaled_at(self : Node, w : Double, h : Double, px : Double, py : Double, with_overlay~ : Bool = true) -> Double {
   let (_, _, fo, _) = self.motion.flip_in
   // compose morph_overlay scale
-  let s = self.look.scale * self.motion.overlay_scale * fo
+  let ov_s = if with_overlay { self.motion.overlay_scale } else { 1.0 }
+  let s = self.look.scale * ov_s * fo
   let most = self.look.extra_part.scale_shift
   if most > 0.0 && fo == 1.0 && s != 1.0 {
     let far = dmax(dmax(px, w - px), dmax(py, h - py))

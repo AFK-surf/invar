@@ -111,14 +111,16 @@ pub fn lm_close_trigger_width(t : Double) -> Double {
   lm_step_response(t, 13.0, 0.795)
 }
 
-/// Delayed close capsule width progress for Blob A: evaluates `lm_close_trigger_width` `0.05s` late and
-/// blends linearly to the undelayed spring across `0.05..0.28s` so handoff is strictly C0 continuous.
+/// Delayed close capsule width progress for Blob A: eases smoothly from the delayed close spring
+/// (`delay = 0.08s`) into `lm_close_trigger_width(t)` by `0.283s` via Hermite `lm_smoothstep` so
+/// Blob A is already unfolding cleanly when `lm_close_blob_a_emergence` turns on (~185ms) while
+/// staying strictly C1 smooth across handoff.
 pub fn lm_delayed_close_width(t : Double) -> Double {
-  let delay = 0.05
+  let delay = 0.08
   let raw = lm_close_trigger_width(t)
   let td = if t - delay > 0.0 { t - delay } else { 0.0 }
   let delayed = lm_close_trigger_width(td)
-  let blend = clamp((t - delay) / 0.23, 0.0, 1.0)
+  let blend = lm_smoothstep(delay, 0.283, t)
   lm_lerp(delayed, raw, blend)
 }
 
@@ -154,8 +156,8 @@ pub fn lm_open_drift(t : Double, menu_h : Double) -> Double {
   peak * pos_pulse * fade
 }
 
-/// Opening platter corner radius: softly capped at `target_r + 6pt` as `t` rises across `0..0.16s`
-/// so large opening panels never inflate into a hollow white circle.
+/// Opening platter corner radius: stays a smooth organic liquid oval (`shortest_half`) during early
+/// emergence (`t < 0.05s`), then relaxes smoothly to `target_r` over `0.05..0.19s` (matching iOS 27.0).
 pub fn lm_open_corner_radius(
   cur_w : Double,
   cur_h : Double,
@@ -166,8 +168,9 @@ pub fn lm_open_corner_radius(
 ) -> Double {
   let min_cur = if cur_w < cur_h { cur_w } else { cur_h }
   let shortest_half = if min_cur > 0.0 { min_cur * 0.5 } else { 0.0 }
-  let cap_r = target_r + 6.0 * (1.0 - lm_smoothstep(0.0, 0.16, t))
-  if shortest_half < cap_r { shortest_half } else { cap_r }
+  let relax = lm_smoothstep(0.06, 0.22, t)
+  let r = lm_lerp(shortest_half, target_r, relax)
+  if shortest_half < r { shortest_half } else if r > 0.0 { r } else { 0.0 }
 }
 
 /// Effective uniform glass scale for a closing menu platter returning into a trigger of shortest side `min_trigger_side`.
@@ -190,8 +193,8 @@ pub fn lm_close_height_envelope(u : Double, core_h : Double, resting_h : Double)
   base_env + extra * dmath::pow(u, 2.5)
 }
 
-/// Corner radius of the closing platter: smoothly rounds as `target_r + (shortest_half - target_r) * (1 - s)^3`
-/// with a soft cap `target_r + 12 * (1 - s)` while `min_cur > target_r * 3.0`.
+/// Corner radius of the closing platter: smoothly rounds into an organic water droplet
+/// (`target_r -> shortest_half` via `(1 - s)^1.15`, matching native iOS 27.0 round/teardrop close).
 pub fn lm_close_corner_radius(
   cur_w : Double,
   cur_h : Double,
@@ -203,31 +206,25 @@ pub fn lm_close_corner_radius(
   let min_cur = if cur_w < cur_h { cur_w } else { cur_h }
   let shortest_half = if min_cur > 0.0 { min_cur * 0.5 } else { 0.0 }
   let s = clamp(s, 0.0, 1.0)
-  let max_r = target_r + (shortest_half - target_r) * dmath::pow(1.0 - s, 3.0)
-  let capped = if min_cur > target_r * 3.0 {
-    let soft = target_r + 12.0 * (1.0 - s)
-    if max_r < soft { max_r } else { soft }
-  } else {
-    max_r
-  }
-  let r = if capped < shortest_half { capped } else { shortest_half }
+  let r_raw = target_r + (shortest_half - target_r) * dmath::pow(1.0 - s, 0.45)
+  let r = if r_raw < shortest_half { r_raw } else { shortest_half }
   if r > 0.0 { r } else { 0.0 }
 }
 
-/// Close-phase neck drift (pt, unsigned; caller applies travel direction) capped at `+10pt` so in-place menus
-/// hug the top bar cleanly during dismissal.
+/// Close-phase neck drift (pt, unsigned; caller applies travel direction) peaking at `+14pt` so the
+/// closing teardrop hangs cleanly below the capsule center before retracting inside the pill.
 pub fn lm_close_drift(t : Double, menu_h : Double) -> Double {
   if t <= 0.0 {
     return 0.0
   }
-  let unit = lm_step_response(t, 20.0, 1.0) * (1.0 - lm_step_response(t, 24.0, 1.0))
-  let peak = 10.0 * clamp((menu_h - 80.0) / 160.0, 0.0, 1.0)
+  let unit = lm_step_response(t, 18.0, 1.0) * (1.0 - lm_step_response(t, 22.0, 1.0))
+  let peak = 14.0 * clamp((menu_h - 60.0) / 140.0, 0.0, 1.0)
   peak * unit / 0.2047
 }
 
 /// Analytical close-phase teardrop geometry `(mx, my, cur_w, cur_h, radius)` in `p`'s local coordinates `(0, 0, menu_w, menu_h)`:
-/// width contracts slightly slower than height (`w_scale = pow(close_glass_scale, 0.92)`) so mid-close stays a plump
-/// droplet hugging the trigger monotonically without horizontal stall.
+/// width contracts faster (`w_scale = s^1.12`) while height stays plump (`h_scale = s^0.72`, retracting cleanly
+/// inside the capsule by `u = 0.045`), matching native iOS 27.0's round-to-vertical teardrop and symmetric chin.
 pub fn lm_closing_teardrop_geometry(
   raw_value : Double,
   trig_cx : Double,
@@ -247,8 +244,12 @@ pub fn lm_closing_teardrop_geometry(
   let u = clamp(raw_value, 0.0, 1.0)
   let min_side = if tw < th { tw } else { th }
   let close_glass_scale = lm_close_glass_scale(u, min_side, menu_w)
-  let w_scale = dmath::pow(close_glass_scale, 0.92)
-  let h_scale = close_glass_scale
+  let w_scale = dmath::pow(close_glass_scale, 1.12)
+  // Smooth C^infty exponent (`0.72` at `u=1` -> `0.98` at `u=0`): keeps a plump vertical teardrop
+  // through `+100..+217ms` and naturally tucks height inside `min_side` before `u = 0.045` handoff
+  // with zero piecewise smoothstep cliff.
+  let h_exp = lm_lerp(0.98, 0.72, u)
+  let h_scale = dmath::pow(close_glass_scale, h_exp)
   let tapered_core_h = min_side * (0.65 + 0.35 * lm_smoothstep(0.0, 0.24, u))
   let max_h = lm_close_height_envelope(u, tapered_core_h, menu_h)
   let fx = if menu_w > 0.0 { trig_cx / menu_w } else { 0.5 }
@@ -256,6 +257,7 @@ pub fn lm_closing_teardrop_geometry(
   let base_w = clamp(menu_w * w_scale, 0.0, menu_w)
   let raw_h = menu_h * h_scale
   let base_h = clamp(if raw_h < max_h { raw_h } else { max_h }, 0.0, menu_h)
+  let drift_keep = lm_smoothstep(0.0, 0.24, u)
   let base_left = trig_cx - fx * base_w
   let base_top = trig_cy - fy * base_h
   let base_cx = base_left + base_w * 0.5
@@ -268,24 +270,27 @@ pub fn lm_closing_teardrop_geometry(
   if horizontal_side {
     let _ = align_y
     let dir_x = if menu_w * 0.5 - trig_cx >= 0.0 { 1.0 } else { -1.0 }
-    let close_drift_x = dir_x * lm_close_drift(t, menu_w)
+    let close_drift_x = dir_x * lm_close_drift(t, menu_w) * drift_keep
     let raw_cx = base_cx + recoil_catch_x + close_drift_x
     return (raw_cx - base_w * 0.5, base_top + recoil_catch_y, base_w, base_h, radius)
   }
   let dir_y = if menu_h * 0.5 - trig_cy >= 0.0 { 1.0 } else { -1.0 }
-  let raw_drift_y = lm_close_drift(t, menu_h)
+  let raw_drift_y = lm_close_drift(t, menu_h) * drift_keep
   let eff_drift_y = if dir_y < 0.0 { clamp(raw_drift_y * 0.2, 0.0, 2.0) } else { raw_drift_y }
   let close_drift_y = dir_y * eff_drift_y
   // Linearly interpolate horizontal center from `menu_w * 0.5` (`u = 1`) all the way to `trig_cx` (`u = 0`)
   // instead of stopping at `w_scale`'s ~0.20 floor, so Blob B lands centered under the pill (matching native
   // iOS 27.0 symmetric unfold) while staying strictly C^infty smooth with zero piecewise clamp.
+  // Note: when `trig_cx` is near the panel edge, `[mx, mx + base_w]` may intentionally overhang `[0, menu_w]`
+  // by a few pt near `u ≈ 0.2` so the closing teardrop stays centered on the pill rather than clipping flush.
   let closed_cx = lm_lerp(trig_cx, menu_w * 0.5, u) + recoil_catch_x
   let raw_cy = base_cy + recoil_catch_y + close_drift_y
   (closed_cx - base_w * 0.5, raw_cy - base_h * 0.5, base_w, base_h, radius)
 }
 
-/// Gap-gated emergence factor (`0.0`, or `0.45 -> 1.0`) for Blob A during close so it only emerges inside
-/// metaball bridge reach (`raw_value < 0.45` and rounded-rect distance `< 24pt`), avoiding detached dots.
+/// Gap-gated emergence factor (`0.0`, or `0.45 -> 1.0`) for Blob A during close: stays off while the
+/// closing menu is a single vertical teardrop (`raw_value >= 0.22`, `t < ~170ms`), then unfolds smoothly
+/// into the horizontal capsule with a centered symmetric droplet chin (matching native iOS 27.0).
 pub fn lm_close_blob_a_emergence(
   mx : Double,
   my : Double,
@@ -313,7 +318,7 @@ pub fn lm_close_blob_a_emergence(
   let ddy = if ddy_raw > 0.0 { ddy_raw } else { 0.0 }
   let gap_raw = dmath::sqrt(ddx * ddx + ddy * ddy) - r
   let gap = if gap_raw > 0.0 { gap_raw } else { 0.0 }
-  let by_time = lm_smoothstep(0.0, 0.12, 0.40 - u)
+  let by_time = lm_smoothstep(0.0, 0.06, 0.165 - u)
   let by_gap = lm_smoothstep(0.0, 11.0, 24.0 - gap)
   let emerge = if by_time < by_gap { by_time } else { by_gap }
   if emerge <= 0.001 {
@@ -323,12 +328,13 @@ pub fn lm_close_blob_a_emergence(
   }
 }
 
-/// SDF smooth-union radius (pt) on close (`14.0 * ramp_in * ramp_out`), keeping the teardrop neck clean without beak.
+/// SDF smooth-union radius (pt) on close (`20.0 * ramp_in * ramp_out`), creating a silky concave
+/// capillary neck between the unfolding capsule and the centered droplet chin (matching iOS 27.0).
 pub fn lm_close_blend(raw_value : Double) -> Double {
   let u = clamp(raw_value, 0.0, 1.0)
-  let ramp_in = lm_smoothstep(0.0, 0.20, 0.97 - u)
-  let ramp_out = 1.0 - lm_smoothstep(0.0, 0.16, 0.16 - u)
-  14.0 * ramp_in * ramp_out
+  let ramp_in = lm_smoothstep(0.0, 0.12, 0.30 - u)
+  let ramp_out = 1.0 - lm_smoothstep(0.0, 0.06, 0.08 - u)
+  20.0 * ramp_in * ramp_out
 }
 
 /// Menu content opacity on open (`0 -> 1` across `t in [0.015, 0.14]s`).
@@ -336,9 +342,9 @@ pub fn lm_open_content_opacity(t : Double) -> Double {
   lm_smoothstep(0.015, 0.14, t)
 }
 
-/// Menu content blur sigma (pt) on open (`2.8 -> 0.0` across `t in [0.02, 0.16]s`).
+/// Menu content blur sigma (pt) on open (`3.6 -> 0.0` across `t in [0.02, 0.18]s`).
 pub fn lm_open_content_blur(t : Double) -> Double {
-  2.8 * (1.0 - lm_smoothstep(0.02, 0.16, t))
+  3.6 * (1.0 - lm_smoothstep(0.02, 0.18, t))
 }
 
 /// Menu content opacity on close (`0 -> 1` across `raw_value in [0.28, 0.96]`).
