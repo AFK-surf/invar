@@ -226,7 +226,9 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
         fn() { open_dr.set(false) },
         fn() { "Inspector" },
         fn(b : view::View) {
-          let _ = b.words(view::Live::Is("Inspector details"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+          let _ = b.box(fn(t : view::View) {
+            let _ = t.words(view::Live::Is("Inspector details"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
         },
       )
     }, w=800.0, h=640.0)
@@ -244,7 +246,9 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
         fn() { open_sh.set(false) },
         fn() { "Filter Rules" },
         fn(b : view::View) {
-          let _ = b.words(view::Live::Is("Sheet details"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+          let _ = b.box(fn(t : view::View) {
+            let _ = t.words(view::Live::Is("Sheet details"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
         },
       )
     }, w=420.0, h=700.0)
@@ -420,5 +424,101 @@ test "lg_bottom_tabs_compact_height_default_face_stays_inside_capsule" {
     panic("fallback dot size must scale monotonically up to 16pt: 44=\{dot44} 50=\{dot50} 55=\{dot55} tabs_h=\{dot60}")
   }
   let _ = check_tabs(["Home", "Search", "Sliders", "Settings"], tabs_h, None, "default_tabs_h_icons")
+  set_dark(None)
+}
+
+test "lg_liquid_popover_default_passes_corner_clearance_and_cramped_override_is_caught" {
+  set_dark(Some(false))
+  // 1. Default liquid_popover_node (radius=16, pad=12) passes assert_apple_ui including corner_clearance_faults.
+  let open_ok = signals::signal(true)
+  let t_ok = ui::Tester::tree(fn(root : view::View) {
+    let _ = root
+    .fill()
+    .ground(view::Live::By(fn() { surface().canvas }))
+    .padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+    let _ = liquid_popover_node(
+      root,
+      root,
+      fn() { open_ok.get() },
+      fn(v) { open_ok.set(v) },
+      fn() { "Display" },
+      fn(b : view::View, _d : headless::Disclosure) {
+        let _ = b.width(view::Live::Is(Some(88.0))).height(view::Live::Is(Some(36.0)))
+        let _ = b.box(fn(lbl : view::View) {
+          let _ = lbl.words(view::Live::Is("Display"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+        })
+      },
+      fn() { "Display Options" },
+      fn(body : view::View) {
+        let _ = body.gap(view::Live::Is(6.0))
+        let _ = body.box(fn(hdr : view::View) {
+          let _ = hdr.words(view::Live::Is("Group by"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
+        })
+        let _ = body.box(fn(row1 : view::View) {
+          let _ = row1.height(view::Live::Is(Some(32.0)))
+          let _ = row1.box(fn(w : view::View) {
+            let _ = w.words(view::Live::Is("Status"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
+        })
+        let _ = body.box(fn(row2 : view::View) {
+          let _ = row2.height(view::Live::Is(Some(32.0)))
+          let _ = row2.box(fn(w : view::View) {
+            let _ = w.words(view::Live::Is("Priority"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
+        })
+      },
+    )
+  }, w=420.0, h=360.0)
+  t_ok.run_shown(400.0)
+  assert_apple_ui(t_ok, label="liquid_popover_default")
+  t_ok.dispose()
+
+  // 2. Cramped override (radius=24, pad=6) on a real multi-row popover crowds the top-left label into the 24pt corner arc and is caught.
+  let open_bad = signals::signal(true)
+  let t_bad = ui::Tester::tree(fn(root : view::View) {
+    let _ = root
+    .fill()
+    .ground(view::Live::By(fn() { surface().canvas }))
+    .padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+    let _ = liquid_popover_node(
+      root,
+      root,
+      fn() { open_bad.get() },
+      fn(v) { open_bad.set(v) },
+      fn() { "Display" },
+      fn(b : view::View, _d : headless::Disclosure) {
+        let _ = b.width(view::Live::Is(Some(88.0))).height(view::Live::Is(Some(36.0)))
+        let _ = b.box(fn(lbl : view::View) {
+          let _ = lbl.words(view::Live::Is("Display"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+        })
+      },
+      fn() { "Display Options" },
+      fn(body : view::View) {
+        let _ = body.gap(view::Live::Is(6.0))
+        let _ = body.box(fn(hdr : view::View) {
+          let _ = hdr.words(view::Live::Is("Group by"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
+        })
+        let _ = body.box(fn(row1 : view::View) {
+          let _ = row1.height(view::Live::Is(Some(32.0)))
+          let _ = row1.box(fn(w : view::View) {
+            let _ = w.words(view::Live::Is("Status"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
+        })
+        let _ = body.box(fn(row2 : view::View) {
+          let _ = row2.height(view::Live::Is(Some(32.0)))
+          let _ = row2.box(fn(w : view::View) {
+            let _ = w.words(view::Live::Is("Priority"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
+        })
+      },
+      radius=24.0,
+      pad=6.0,
+    )
+  }, w=420.0, h=360.0)
+  t_bad.run_shown(400.0)
+  let faults = t_bad.corner_clearance_faults()
+  debug_assert(faults.length() > 0, "cramped liquid_popover_node(radius=24, pad=6) must trigger corner_clearance_faults")
+  debug_assert(faults[0].starts_with("corner_clearance:"), "expected corner_clearance: prefix")
+  t_bad.dispose()
   set_dark(None)
 }
