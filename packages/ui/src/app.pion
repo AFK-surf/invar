@@ -318,7 +318,57 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // what the window's tree shaped as it was laid out handed to the host to draw ahead now, while the old views are
   // built and the frame painted, not after all of it (text.pion glyphs_ahead: when the work is done, not what is drawn)
   glyphs_ahead()
-  let t0 = frame_drawn(c, w, h, scale, t)
+  let mut t0 = frame_drawn(c, w, h, scale, t)
+  match image_wait_hook.v {
+    Some(make_wait_batch) if has_unsettled_pending_images() => {
+      let wait_batch = make_wait_batch()
+      let mut settled_rounds = 0
+      while settled_rounds < 4 && has_unsettled_pending_images() {
+        let any_ready = signals::ref_new(false)
+        frame_running.v = false
+        in_frame.v = false
+        frame_moment.v = -1.0
+        frame_built.v = false
+        wait_batch(fn() -> Bool {
+          if poll_pending_images(t) {
+            any_ready.v = true
+          }
+          !has_unsettled_pending_images()
+        })
+        mark_pending_images_settled()
+        frame_running.v = true
+        in_frame.v = true
+        frame_moment.v = t
+        if any_ready.v {
+          let prev_wants = c.wants_frame
+          let prev_motion_read = c.motion_read
+          let prev_cycling = c.cycling
+          let prev_read_back_moved = c.read_back_moved
+          let prev_repaint = image_settle_repaint.v
+          image_settle_repaint.v = true
+          t0 = frame_redraw_settled(c, w, h, scale, t)
+          image_settle_repaint.v = prev_repaint
+          if prev_wants {
+            c.wants_frame = true
+          }
+          if prev_motion_read {
+            c.motion_read = true
+          }
+          if prev_cycling {
+            c.cycling = true
+          }
+          if prev_read_back_moved {
+            c.read_back_moved = true
+          }
+          settled_rounds += 1
+        } else {
+          frame_built.v = true
+          break
+        }
+      }
+    }
+    _ => ()
+  }
   in_frame.v = false
   // inputs came before this frame: one more, for what they changed late in it (inputrec.pion `took_input`), built where
   // what is built took them (inputs_taken), else as what it read changed (frame_watch.pion)
@@ -593,12 +643,14 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   // (what was laid out on other pixels laid out again, a node's and a row's kept as laid out: layout.pion, kept_nodes.pion)
   c.whole_px = whole_px_layout()
   c.clock = t
-  c.dt = if c.last_now < 0.0 { 16.67 } else { dclamp(t - c.last_now, 0.0, 100.0) }
-  c.last_now = t
-  c.frame_no = c.frame_no + 1
-  c.gif_pixels_spent = 0
-  c.hand_moved = c.px != c.hand_was.0 || c.py != c.hand_was.1
-  c.hand_was = (c.px, c.py)
+  if !image_settle_repaint.v {
+    c.dt = if c.last_now < 0.0 { 16.67 } else { dclamp(t - c.last_now, 0.0, 100.0) }
+    c.last_now = t
+    c.frame_no = c.frame_no + 1
+    c.gif_pixels_spent = 0
+    c.hand_moved = c.px != c.hand_was.0 || c.py != c.hand_was.1
+    c.hand_was = (c.px, c.py)
+  }
   // (no wake but a look's asked yet: frame_watch.pion)
   looks_frame_start()
   c.wants_frame = false
@@ -608,7 +660,9 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   c.frame_by = Option::None
   c.wake_by = Option::None
   // what was said to be done at a moment by now, done before anything is built (Ctx::at_moment)
-  c.dues_frame_start()
+  if !image_settle_repaint.v {
+    c.dues_frame_start()
+  }
   c.page_in_hand = false
   c.cycling = false
   c.cycles.clear()
@@ -619,42 +673,44 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   if !looks_ref_pass.v {
     text_frame()
   }
-  if bench.mode > 0 && c.bench_list != 0 && bench.frames >= 30 {
+  if !image_settle_repaint.v && bench.mode > 0 && c.bench_list != 0 && bench.frames >= 30 {
     c.scroll_list(c.bench_list, bench.speed)
   }
   // (what the frame does, for whoever measures it: perf.pion; the rows it keeps and builds, kept_nodes.pion)
   perf_frame_start()
   rows_frame_start()
   let t0 = work_now()
-  // what was posted from outside since the last frame (a core's answers), all of it, handed to its handlers in the
-  // order it came, before anything reads it, outside the frame's reading (messages.pion)
-  take_messages()
-  // (the probe's: how long the messages took, slow_probe)
-  probe_msgs_ms.v = work_now() - t0
-  // the runtime's fibers run up to this frame's time, outside the frame's reading (fx.pion): the view reads what they
-  // left
-  fx_frame_start(c)
-  // the parts kept (kept_part.pion): another run's forgotten, what the runtime did since the last frame an event from outside
-  parts_frame_start(c)
-  // what came from outside and of the hand, taken: read, so that the next frame is built again as more comes
-  // (frame_watch.pion)
-  frame_inputs_read()
-  // ⌘V's words for a field of the window's tree come with this frame (a Tester's answers by the frame: this one's from
-  // here, ClipboardRead::got), taken before the tree is brought for its paint: what it is laid out and drawn by
-  // (tree_field.pion; a host's, at its answer's own moment: on_outside_now)
-  tree_fields_pasting(c.clock)
-  // what is said to move, handed this frame's time, before the view reads where it is (motion_data.pion)
-  c.movers_sample()
-  // what the boxes moved by a move_state were shown as in the last frame: where a move set out now starts (move_state.pion)
-  c.moves_frame_start()
-  desk_frame_start()
-  // the keys and presses since the last frame that move the focus, press what has it, dismiss a layer (focus.pion,
-  // overlay.pion), before the view builds
-  c.focus_frame_start()
-  // the press as this frame sees it (press.pion): every build of it the same; followed by what reads it, not by this
-  signals::untracked(fn() { c.press() |> ignore })
-  // each stream's events since the last frame (a frame decoded, let go, a decoder broken), the frame it shows from now
-  streams_frame_start()
+  if !image_settle_repaint.v {
+    // what was posted from outside since the last frame (a core's answers), all of it, handed to its handlers in the
+    // order it came, before anything reads it, outside the frame's reading (messages.pion)
+    take_messages()
+    // (the probe's: how long the messages took, slow_probe)
+    probe_msgs_ms.v = work_now() - t0
+    // the runtime's fibers run up to this frame's time, outside the frame's reading (fx.pion): the view reads what they
+    // left
+    fx_frame_start(c)
+    // the parts kept (kept_part.pion): another run's forgotten, what the runtime did since the last frame an event from outside
+    parts_frame_start(c)
+    // what came from outside and of the hand, taken: read, so that the next frame is built again as more comes
+    // (frame_watch.pion)
+    frame_inputs_read()
+    // ⌘V's words for a field of the window's tree come with this frame (a Tester's answers by the frame: this one's from
+    // here, ClipboardRead::got), taken before the tree is brought for its paint: what it is laid out and drawn by
+    // (tree_field.pion; a host's, at its answer's own moment: on_outside_now)
+    tree_fields_pasting(c.clock)
+    // what is said to move, handed this frame's time, before the view reads where it is (motion_data.pion)
+    c.movers_sample()
+    // what the boxes moved by a move_state were shown as in the last frame: where a move set out now starts (move_state.pion)
+    c.moves_frame_start()
+    desk_frame_start()
+    // the keys and presses since the last frame that move the focus, press what has it, dismiss a layer (focus.pion,
+    // overlay.pion), before the view builds
+    c.focus_frame_start()
+    // the press as this frame sees it (press.pion): every build of it the same; followed by what reads it, not by this
+    signals::untracked(fn() { c.press() |> ignore })
+    // each stream's events since the last frame (a frame decoded, let go, a decoder broken), the frame it shows from now
+    streams_frame_start()
+  }
   // built and laid out; built again, at once, while what the view read in it changed as it was built or laid out
   // (Ctx::read_changed: the focus given, a layer dismissed, a list scrolled, words laid out elsewhere): what is drawn
   // is what the view builds from the state as it is, never a frame of it as it was (frame_passes_most at most)

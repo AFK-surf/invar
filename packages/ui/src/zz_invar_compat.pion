@@ -238,6 +238,68 @@ pub fn images_pending() -> Bool {
   false
 }
 
+/// Optional batch wait hook factory invoked once per logical frame inside `on_frame` (after draw issues all
+/// image requests concurrently, before present, `after_frame`/`after_drawn_frame`, and `drive_frame_hook`).
+/// The returned waiter shares one monotonic deadline across every image-settle round of that logical frame,
+/// polling `poll_done()` until `true` or the shared deadline expires.
+pub fn set_image_wait_hook(hook : Option[() -> ((() -> Bool) -> Unit)]) -> Unit {
+  image_wait_hook.v = hook
+}
+
+fn has_unsettled_pending_images() -> Bool {
+  let it = collections::ordered_map_iter_lazy(image_cache)
+  while true {
+    match (it.next)() {
+      Some((_, list)) => {
+        for e in list {
+          if e.state == 0 && !image_wait_settled.contains(e.id) {
+            return true
+          }
+        }
+      }
+      None => break
+    }
+  }
+  false
+}
+
+fn poll_pending_images(now : Double) -> Bool {
+  let mut polled_ready = false
+  let it = collections::ordered_map_iter_lazy(image_cache)
+  while true {
+    match (it.next)() {
+      Some((src, list)) => {
+        for e in list {
+          if e.state == 0 {
+            image_done(src, e, now)
+            if e.state != 0 {
+              polled_ready = true
+            }
+          }
+        }
+      }
+      None => break
+    }
+  }
+  polled_ready
+}
+
+fn mark_pending_images_settled() -> Unit {
+  let it = collections::ordered_map_iter_lazy(image_cache)
+  while true {
+    match (it.next)() {
+      Some((_, list)) => {
+        for e in list {
+          if e.state == 0 {
+            image_wait_settled[e.id] = true
+          }
+        }
+      }
+      None => break
+    }
+  }
+}
+
 pub fn images_reset() -> Unit {
   let it = collections::ordered_map_iter_lazy(image_cache)
   while true {
@@ -252,6 +314,7 @@ pub fn images_reset() -> Unit {
   }
   image_cache.clear()
   image_by_id.clear()
+  image_wait_settled.clear()
   image_bytes.v = 0.0
   image_data.clear()
   image_svg_keys.clear()
@@ -645,7 +708,15 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
     view_blocks.clear()
     paint_watch_of().touch()
   }
+  let prev_drive_hook = drive_frame_hook.v
+  let prev_repaint = image_settle_repaint.v
+  drive_frame_hook.v = None
+  if is_same {
+    image_settle_repaint.v = true
+  }
   on_frame(w, h, scale, now)
+  image_settle_repaint.v = prev_repaint
+  drive_frame_hook.v = prev_drive_hook
   let sc = view_scene_last()
   if !is_same {
     g().focus = prev_focus
