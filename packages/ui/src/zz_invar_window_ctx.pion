@@ -8,7 +8,7 @@ import "signals"
 import "view"
 
 struct InvarUiCtxSnap {
-  logical : Option[(Int, Int)]
+  logical : Option[(Int, Int, Int)]
   window_size : signals::Signal[(Double, Double)]
   narrow_below : signals::Signal[Double]
   narrow_enabled : signals::Signal[Bool]
@@ -36,7 +36,7 @@ let tree_narrow_enabled_sig : signals::Ref[signals::Signal[Bool]] = signals::ref
 )
 
 let invar_window_ctx_registered : signals::Ref[Bool] = signals::ref_new(false)
-let logical_window_now : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
+let logical_window_now : signals::Ref[Option[(Int, Int, Int)]] = signals::ref_new(None)
 let disposing_window_instance : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
 let disposing_primary_epoch : signals::Ref[Option[Int]] = signals::ref_new(None)
 let disposing_primary_prev_live0 : signals::Ref[Bool] = signals::ref_new(false)
@@ -58,7 +58,125 @@ let ui_ctx_depth : signals::Ref[Int] = signals::ref_new(0)
 let ui_ctx_native_base : signals::Ref[Option[InvarUiCtxSnap]] = signals::ref_new(None)
 let ui_ctx_epoch : signals::Ref[Int] = signals::ref_new(0)
 let ui_ctx_slots_rev : signals::Ref[Int] = signals::ref_new(0)
-let ui_ctx_enter_cache : signals::Ref[Option[(Int, Int, Int, Int, () -> (() -> Unit))]] = signals::ref_new(None)
+let window_slot_seq : signals::Ref[Int] = signals::ref_new(0)
+let window_instance_cleanups : Map[Int, Map[Int, () -> Unit]] = Map::new()
+let ui_ctx_enter_cache : signals::Ref[Option[(Int, Int, Int, Int, Int, () -> (() -> Unit))]] = signals::ref_new(None)
+
+fn primary_inst_key(epoch : Int) -> Int {
+  -(epoch + 1)
+}
+
+fn current_window_inst_id() -> Int {
+  if window_now.now == 0 {
+    match disposing_primary_epoch.v {
+      Some(ep) => primary_inst_key(ep)
+      None => primary_inst_key(ui_ctx_epoch.v)
+    }
+  } else {
+    window_active_gen.v
+  }
+}
+
+fn window_inst_is_live_or_closing(inst_id : Int) -> Bool {
+  if inst_id < 0 {
+    let ep = -inst_id - 1
+    if ep == ui_ctx_epoch.v {
+      return true
+    }
+    match disposing_primary_epoch.v {
+      Some(dep) if dep == ep => return true
+      _ => ()
+    }
+    for bep in primary_building_epochs {
+      if bep == ep {
+        return true
+      }
+    }
+    return false
+  }
+  if inst_id == 0 {
+    return false
+  }
+  for k in window_live_gen.keys() {
+    match window_live_gen.get(k) {
+      Some(g) if g == inst_id => return true
+      _ => ()
+    }
+  }
+  for k in window_closing_gen.keys() {
+    match window_closing_gen.get(k) {
+      Some(g) if g == inst_id => return true
+      _ => ()
+    }
+  }
+  for k in window_opening_closed.keys() {
+    match window_opening_closed.get(k) {
+      Some(arr) => {
+        for entry in arr {
+          if entry.0 == inst_id {
+            return true
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  match disposing_window_instance.v {
+    Some((_, g)) if g == inst_id => return true
+    _ => ()
+  }
+  false
+}
+
+fn register_window_instance_cleanup(inst_id : Int, slot_id : Int, cb : () -> Unit) -> Unit {
+  match window_instance_cleanups.get(inst_id) {
+    Some(m) => m[slot_id] = cb
+    None => {
+      let m : Map[Int, () -> Unit] = Map::new()
+      m[slot_id] = cb
+      window_instance_cleanups[inst_id] = m
+    }
+  }
+}
+
+fn unregister_window_instance_cleanup(inst_id : Int, slot_id : Int) -> Unit {
+  match window_instance_cleanups.get(inst_id) {
+    Some(m) => {
+      m.remove(slot_id)
+      if m.length() == 0 {
+        window_instance_cleanups.remove(inst_id)
+      }
+    }
+    None => ()
+  }
+}
+
+fn evict_window_instance(inst_id : Int) -> Unit {
+  match window_instance_cleanups.get(inst_id) {
+    Some(m) => {
+      window_instance_cleanups.remove(inst_id)
+      for k in m.keys() {
+        match m.get(k) {
+          Some(cb) => cb()
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn evict_dead_window_instances() -> Unit {
+  let dead : Array[Int] = []
+  for inst_id in window_instance_cleanups.keys() {
+    if !window_inst_is_live_or_closing(inst_id) {
+      dead.push(inst_id)
+    }
+  }
+  for inst_id in dead {
+    evict_window_instance(inst_id)
+  }
+}
 
 fn bump_ui_ctx_slots_rev() -> Unit {
   ui_ctx_slots_rev.v = ui_ctx_slots_rev.v + 1
@@ -211,14 +329,14 @@ fn register_invar_window_reactive_ctx() -> Unit {
     signals::signal(false, same=fn(a, b) { a == b })
   })
   signals::register_reactive_context(fn() -> (() -> (() -> Unit)) {
-    let (owner_wid, owner_gen) = match logical_window_now.v {
-      Some(pair) => pair
-      None => (window_now.now, window_active_gen.v)
+    let (owner_wid, owner_gen, owner_inst) = match logical_window_now.v {
+      Some(triple) => triple
+      None => (window_now.now, window_active_gen.v, current_window_inst_id())
     }
     let cap_epoch = ui_ctx_epoch.v
     let cap_slots_rev = ui_ctx_slots_rev.v
     match ui_ctx_enter_cache.v {
-      Some((cw, cg, ce, cr, cached_enter)) if cw == owner_wid && cg == owner_gen && ce == cap_epoch && cr == cap_slots_rev => {
+      Some((cw, cg, ci, ce, cr, cached_enter)) if cw == owner_wid && cg == owner_gen && ci == owner_inst && ce == cap_epoch && cr == cap_slots_rev => {
         return cached_enter
       }
       _ => ()
@@ -244,6 +362,7 @@ fn register_invar_window_reactive_ctx() -> Unit {
       disposing_primary_epoch.v is None &&
       owner_wid == window_now.now &&
       owner_gen == window_active_gen.v &&
+      owner_inst == current_window_inst_id() &&
       cap_epoch == ui_ctx_epoch.v &&
       cap_slots_rev == ui_ctx_slots_rev.v {
         return signals::reactive_context_noop_leave
@@ -254,7 +373,7 @@ fn register_invar_window_reactive_ctx() -> Unit {
         ui_ctx_native_base.v = Some(prev)
       }
       ui_ctx_depth.v = ui_ctx_depth.v + 1
-      logical_window_now.v = Some((owner_wid, owner_gen))
+      logical_window_now.v = Some((owner_wid, owner_gen, owner_inst))
       let keep_detached_primary = match disposing_primary_epoch.v {
         Some(dep) => owner_wid == 0 && owner_gen == 0 && cap_epoch == dep && window_host_detached.v && window_now.now == 0
         None => false
@@ -292,7 +411,7 @@ fn register_invar_window_reactive_ctx() -> Unit {
         }
       }
     }
-    ui_ctx_enter_cache.v = Some((owner_wid, owner_gen, cap_epoch, cap_slots_rev, enter_fn))
+    ui_ctx_enter_cache.v = Some((owner_wid, owner_gen, owner_inst, cap_epoch, cap_slots_rev, enter_fn))
     enter_fn
   })
 }
@@ -437,6 +556,9 @@ fn build_secondary_tree_here(
       window_state_closed(wid)
       window_slots.remove(wid)
     }
+    if open_gen > 0 {
+      evict_window_instance(open_gen)
+    }
     if !closed_during_open.v {
       hostapi::window_close_id(wid)
     }
@@ -466,9 +588,17 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
       }
     }
   }
+  let target_inst = if wid == 0 {
+    match disposing_primary_epoch.v {
+      Some(ep) => primary_inst_key(ep)
+      None => primary_inst_key(ui_ctx_epoch.v)
+    }
+  } else {
+    target_gen
+  }
   let same_instance = prev == wid && prev_gen == target_gen
   let logical_matches = match logical_window_now.v {
-    Some((w, g)) => w == wid && g == target_gen
+    Some((w, g, inst)) => w == wid && g == target_gen && inst == target_inst
     None => true
   }
   if same_instance && logical_matches && host_said_detached.v == window_host_detached.v {
@@ -478,7 +608,7 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
   let prev_host_det = window_host_detached.v
   let prev_host_said_det = host_said_detached.v
   let (effective_wid, effective_gen) = match logical_window_now.v {
-    Some(pair) => pair
+    Some((ew, eg, _)) => (ew, eg)
     None => (prev, prev_gen)
   }
   let suspended_depth = ui_ctx_depth.v
@@ -690,6 +820,10 @@ fn dispose_detached_tree(
       disposing_window_detached.remove(gen)
       disposing_window_slots.remove(gen)
     }
+    match primary_epoch {
+      Some(ep) => evict_window_instance(primary_inst_key(ep))
+      None => if gen > 0 { evict_window_instance(gen) }
+    }
     if ui_ctx_epoch.v == fallback_epoch {
       match suspended_overlay {
         Some(overlay) => {
@@ -745,6 +879,10 @@ fn dispose_detached_tree(
   if gen > 0 {
     disposing_window_detached.remove(gen)
     disposing_window_slots.remove(gen)
+  }
+  match primary_epoch {
+    Some(ep) => evict_window_instance(primary_inst_key(ep))
+    None => if gen > 0 { evict_window_instance(gen) }
   }
   if ui_ctx_epoch.v == fallback_epoch {
     window_switching.v = true
@@ -877,7 +1015,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   }
   let mut caller_gen : Option[Int] = None
   match logical_window_now.v {
-    Some((cw, cg)) => if cw == wid && cg > 0 { caller_gen = Some(cg) }
+    Some((cw, cg, _)) => if cw == wid && cg > 0 { caller_gen = Some(cg) }
     None => ()
   }
   if caller_gen.is_none() {
@@ -991,6 +1129,9 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   }
   if ui_ctx_epoch.v == close_epoch && window_live_gen.get(wid).is_none() {
     window_slots.remove(wid)
+  }
+  if live_gen > 0 && !window_is_building(wid, live_gen) {
+    evict_window_instance(live_gen)
   }
   snapshot_clear_window(wid)
   perspective_clear_window(wid)
@@ -1129,6 +1270,7 @@ fn windows_reset_checked() -> Bool {
   window_now.now = 0
   window_active_gen.v = 0
   ui_ctx_epoch.v = ui_ctx_epoch.v + 1
+  evict_dead_window_instances()
   ui_ctx_enter_cache.v = None
   let my_epoch = ui_ctx_epoch.v
   logical_window_now.v = None
@@ -1201,6 +1343,126 @@ pub fn window_frame(wid : Int, w : Double, h : Double, scale : Double, now : Dou
     on_frame(w, h, scale, now)
   })
   ran
+}
+
+/// Logical owning window ID for the currently evaluating reactive closure (captured at closure
+/// creation, so a shared-signal tick in Window 0 re-evaluating Window 1's closure still returns 1),
+/// falling back to `current_window_id()` outside reactive evaluation.
+pub fn reactive_window_id() -> Int {
+  match logical_window_now.v {
+    Some((wid, _, _)) => wid
+    None => window_now.now
+  }
+}
+
+fn reactive_window_inst_id() -> Int {
+  match logical_window_now.v {
+    Some((_, _, inst_id)) => inst_id
+    None => current_window_inst_id()
+  }
+}
+
+/// Reactive-safe per-window state slot backed by a per-window-instance `signals::Signal[T]`.
+/// Intended for module-level / app-scoped per-window state (replacing `window_kept_ref`); for
+/// state scoped to a single window tree or component, allocate and capture a plain `signals::signal(...)`
+/// inside the builder instead (or call `WindowSlot::dispose` / `root.owns(fn() { slot.dispose() })` when
+/// creating a temporary `WindowSlot` dynamically so its cleanup registration is freed immediately).
+/// Unlike `window_kept_ref` (which only swaps a global `Ref` on `as_window` frame/event switches and
+/// therefore bleeds across windows when a shared signal triggers another window's reactive closure),
+/// `WindowSlot[T]` is keyed by a unique monotonic window instance identity captured by the reactive
+/// context, notifies ONLY the owning window's subscribers on `set`/`update`, keeps its entry intact
+/// during `owns`/`on_cleanup` teardown, immediately evicts the entry when that window instance closes
+/// or resets, and ignores stale reads/writes from already-closed window instances without touching
+/// newer windows (even when the host recycles numeric window IDs).
+pub struct WindowSlot[T] {
+  priv id : Int
+  priv entries : Map[Int, signals::Signal[T]]
+  priv fresh : () -> T
+  priv same : (T, T) -> Bool
+}
+
+pub fn WindowSlot::new[T](fresh : () -> T, same? : (T, T) -> Bool) -> WindowSlot[T] {
+  window_slot_seq.v = window_slot_seq.v + 1
+  let cmp = match same {
+    Some(f) => f
+    None => fn(_a : T, _b : T) -> Bool { false }
+  }
+  WindowSlot::{
+    id: window_slot_seq.v,
+    entries: Map::new(),
+    fresh,
+    same: cmp,
+  }
+}
+
+fn WindowSlot::live_signal[T](self : WindowSlot[T]) -> Option[signals::Signal[T]] {
+  let inst_id = reactive_window_inst_id()
+  if !window_inst_is_live_or_closing(inst_id) {
+    return None
+  }
+  match self.entries.get(inst_id) {
+    Some(sig) => Some(sig)
+    None => {
+      let init = signals::untracked(self.fresh)
+      let sig = signals::signal_by(init, same=self.same)
+      self.entries[inst_id] = sig
+      let entries_ref = self.entries
+      register_window_instance_cleanup(inst_id, self.id, fn() -> Unit {
+        entries_ref.remove(inst_id)
+      })
+      Some(sig)
+    }
+  }
+}
+
+/// Immediately release all stored per-window entries and unregister this slot from window-close
+/// cleanup tables. Call this (e.g. via `root.owns(fn() { slot.dispose() })`) when creating a
+/// short-lived `WindowSlot` inside a long-lived window.
+pub fn WindowSlot::dispose[T](self : WindowSlot[T]) -> Unit {
+  let ids = self.entries.keys()
+  for inst_id in ids {
+    unregister_window_instance_cleanup(inst_id, self.id)
+  }
+  self.entries.clear()
+}
+
+/// Reactively read (or lazily initialize via `fresh`) the value belonging to the current logical window
+/// instance. Safe inside reactive closures (`Live::By`, `show`, `pick`, `computed`, `effect`) even when
+/// a shared signal write from another window triggers re-evaluation. Reads from an already-closed window
+/// instance return a detached `fresh()` value without mutating live windows or retaining closed state.
+pub fn WindowSlot::get[T](self : WindowSlot[T]) -> T {
+  match self.live_signal() {
+    Some(sig) => sig.get()
+    None => signals::untracked(self.fresh)
+  }
+}
+
+/// Read the current logical window instance's value without subscribing to reactive updates.
+pub fn WindowSlot::untracked[T](self : WindowSlot[T]) -> T {
+  match self.live_signal() {
+    Some(sig) => sig.untracked()
+    None => signals::untracked(self.fresh)
+  }
+}
+
+/// Replace the value belonging to the current logical window instance and notify only its reactive
+/// subscribers (call from event/setup code, not inside reactive read closures). No-op if the logical
+/// window instance is already closed.
+pub fn WindowSlot::set[T](self : WindowSlot[T], value : T) -> Unit {
+  match self.live_signal() {
+    Some(sig) => sig.set(value)
+    None => ()
+  }
+}
+
+/// Update the value belonging to the current logical window instance via `f` and notify only its
+/// reactive subscribers (call from event/setup code, not inside reactive read closures). No-op if the
+/// logical window instance is already closed.
+pub fn WindowSlot::update[T](self : WindowSlot[T], f : (T) -> T) -> Unit {
+  match self.live_signal() {
+    Some(sig) => sig.update(f)
+    None => ()
+  }
 }
 
 pub fn window_kept_sref[T](r : signals::Ref[T], fresh : () -> T) -> Unit {
