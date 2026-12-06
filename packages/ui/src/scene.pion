@@ -458,6 +458,33 @@ fn clip_out_apply_inst(
 }
 
 ///|
+/// Whether the clip of 12 numbers at `b` in `at` cuts away all the clip at `a` does: `a`'s rect within `b`'s, and each
+/// of `a`'s rounded corners `b`'s own there (the same point, radius and smoothness; sd_clip takes each corner apart).
+/// Then within `a`'s rect every point past `a`'s curves is past `b`'s, and `b` may stand for `a` as an outer.
+fn clip_curves_of(at : Array[Double], a : Int, b : Int) -> Bool {
+  if at[a] < at[b] - clip_cut_tie ||
+  at[a + 1] < at[b + 1] - clip_cut_tie ||
+  at[a + 2] > at[b + 2] + clip_cut_tie ||
+  at[a + 3] > at[b + 3] + clip_cut_tie {
+    return false
+  }
+  for j in 0..<4 {
+    if at[a + 4 + j] <= 0.0 {
+      continue
+    }
+    let xi = if j == 0 || j == 3 { 0 } else { 2 }
+    let yi = if j < 2 { 1 } else { 3 }
+    if (at[a + xi] - at[b + xi]).abs() >= clip_cut_tie ||
+    (at[a + yi] - at[b + yi]).abs() >= clip_cut_tie ||
+    at[a + 4 + j] != at[b + 4 + j] ||
+    at[a + 8 + j] != at[b + 8 + j] {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// Whether the level at `k` has an outer clip (its radii not all 0).
 fn clip_has_outer(k : Int) -> Bool {
   let s = clip_stack
@@ -474,7 +501,9 @@ fn clip_has_outer(k : Int) -> Bool {
 fn clip_cutting(c0 : Int, c1 : Int, at : Array[Double], x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double)) -> Option[Int] {
   let d0 = clip_cut_depth(at, c0, x0, y0, x1, y1, r, sm)
   let d1 = if c1 >= 0 { clip_cut_depth(at, c1, x0, y0, x1, y1, r, sm) } else { clip_cut_least }
-  if d1 > d0 && d1 > clip_cut_least {
+  // (as deep, `c1` where it cuts away all `c0` does (clip_curves_of): `c0` a circle cut to the window's side, `c1` that
+  // circle whole; otherwise `c0`, whose own curves `c1` would lose)
+  if d1 > clip_cut_least && (d1 > d0 || (d1 >= d0 - clip_cut_tie && clip_curves_of(at, c0, c1))) {
     Some(c1)
   } else if d0 > clip_cut_least {
     Some(c0)
@@ -486,6 +515,11 @@ fn clip_cutting(c0 : Int, c1 : Int, at : Array[Double], x0 : Double, y0 : Double
 ///|
 /// How far past a curve a cut is one (a hundredth of a point: under a twentieth of a pixel at any scale).
 // moved to 00_init_order.pion: clip_cut_least
+
+///|
+/// How near two cuts' depths, or two clips' edges, are to be one: the same curve worked out two ways (clip_cutting,
+/// clip_curves_of).
+// moved to 00_init_order.pion: clip_cut_tie
 
 ///|
 /// The points a corner's curve is taken at (clip_cut_depth): its quarter in eight steps, each angle's cosine and sine.

@@ -1460,7 +1460,8 @@ fn inst_outer_chosen(a : FixedArray[Float], b : Int, here : Int) -> Unit {
   if beyond && !apart {
     let k1 = here + 12
     let d1 = clip_cut_depth(clip_stack, k1, x0, y0, x1, y1, r, sm)
-    if d1 > most {
+    // (as deep as `here`, chosen, where it cuts all `here` does: clip_cutting's rule)
+    if d1 > clip_cut_least && (d1 > most || (from == here && d1 >= most - clip_cut_tie && clip_curves_of(clip_stack, here, k1))) {
       most = d1
       from = k1
     }
