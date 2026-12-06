@@ -533,7 +533,9 @@ test "browser: IPv6 in any form is one host; an IP zone matches only itself" {
   }
   debug_assert(browser_in_zones("http://[0:0::1]:8080/", ["[::1]"]) && browser_in_zones("http://[::1]/", ["0:0:0:0:0:0:0:1"]), "IPv6 forms equal")
   debug_assert(!browser_in_zones("http://[::2]/", ["[::1]"]), "another IPv6")
-  debug_assert(browser_in_zones("http://0.0.1/", ["0.0.1"]) && !browser_in_zones("http://a.0.0.1/", ["0.0.1"]), "an IP zone: itself, no name under it")
+  debug_assert(browser_in_zones("http://10.0.0.2/", ["10.0.0.2"]) && !browser_in_zones("http://a.10.0.0.2/", ["10.0.0.2"]), "an IP zone: itself, no name under it")
+  debug_assert(browser_zone("0.0.1") == "" && browser_zone("010.0.0.1") == "" && browser_zone("1.2.3.256") == "", "only standard IPv4 zones")
+  debug_assert(browser_zone("b\u{fc}cher.example") == "" && browser_zone("XN--BCHER-KVA.example") == "xn--bcher-kva.example", "only ASCII names (punycode)")
   debug_assert(browser_in_zones("http://a.b.example/", ["b.example."]), "a name zone with a final dot")
 }
 

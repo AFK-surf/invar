@@ -666,8 +666,9 @@ static void run_browser_partitions(void) {
   // an IPv6 address in any of its forms, an IP zone only itself (never a name ending in it)
   CHECK(mb_url_in_zones("http://[0:0::1]/", zs, 4) && mb_url_in_zones("http://[0:0:0:0:0:0:0:1]:8080/", zs, 4));
   CHECK(mb_url_in_zones("http://[::2]/", zs, 4) == 0);
-  const char *ipz[] = {"0.0.1", "[0:0::1]", "::ffff:10.0.0.1"};
-  CHECK(mb_url_in_zones("http://a.0.0.1/", ipz, 3) == 0 && mb_url_in_zones("http://0.0.1/", ipz, 3));
+  const char *ipz[] = {"10.0.0.2", "[0:0::1]", "::ffff:10.0.0.1", "0.0.1", "b\303\274cher.example"};
+  CHECK(mb_url_in_zones("http://a.10.0.0.2/", ipz, 5) == 0 && mb_url_in_zones("http://10.0.0.2/", ipz, 5));
+  CHECK(mb_url_in_zones("http://0.0.1/", ipz, 5) == 0 && mb_url_in_zones("https://xn--bcher-kva.example/", ipz, 5) == 0);
   CHECK(mb_url_in_zones("http://[::1]/", ipz, 3) && mb_url_in_zones("http://[::FFFF:a00:1]/", ipz, 3));
   char c6[64];
   CHECK(mb_ip6_canon("::1", 3, c6, sizeof c6) && !strcmp(c6, "0:0:0:0:0:0:0:1"));
@@ -729,6 +730,11 @@ static void run_browser_partitions(void) {
   CHECK(![last_said(vb)[@"gesture"] boolValue]);
   CHECK(!decide_nav(vb, @"myapp://open", WKNavigationTypeLinkActivated));
   CHECK([last_said(vb)[@"gesture"] boolValue]);
+  // a form sent is no gesture WebKit vouches for (a script's form.submit() is one too)
+  CHECK(!decide_nav(vb, @"https://app.example/form", WKNavigationTypeFormSubmitted));
+  CHECK(![last_said(vb)[@"gesture"] boolValue]);
+  CHECK(!decide_nav(vb, @"https://app.example/form", WKNavigationTypeFormResubmitted));
+  CHECK(![last_said(vb)[@"gesture"] boolValue]);
   // a redirect (WebKit's Other) is no person's gesture, even right after a person's link: none taken over
   CHECK(decide_nav(vb, @"https://other.example/start", WKNavigationTypeLinkActivated));
   CHECK(!decide_nav(vb, @"https://app.example/after-302", WKNavigationTypeOther));

@@ -1310,12 +1310,11 @@ static int32_t player_failure(NSError *error) {
   return rule;
 }
 
-// Whether a person's gesture set off the navigation `a`, as WebKit says it of `a` itself (a link clicked or tapped, a
-// form sent); NO wherever it does not (a script's own, a server's redirect, a reload, the app's load): WebKit has no
-// public word for a redirect, so none is taken over from a navigation before.
+// Whether a person's gesture set off the navigation `a`, as WebKit says it of `a` itself: a link activated; NO wherever
+// it says nothing of one (a form sent, which a script's form.submit() is too; a script's own navigation, a server's
+// redirect, a reload, the app's load): WebKit has no public word for either, so none is guessed nor taken over.
 - (BOOL)gestureOf:(WKNavigationAction *)a {
-  WKNavigationType t = a.navigationType;
-  return t == WKNavigationTypeLinkActivated || t == WKNavigationTypeFormSubmitted || t == WKNavigationTypeFormResubmitted;
+  return a.navigationType == WKNavigationTypeLinkActivated;
 }
 
 // A link of a browser's left by (not followed): said to the app with whether a person's gesture set it off; its

@@ -333,10 +333,11 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// `leave_gesture` is told the same links with whether a person's click, tap or key set each off, as the system's web
 /// view says it of that navigation itself (`false` wherever it does not say so: its page's script, a redirect, the
 /// app's own `load`; nothing is taken over from a navigation before), both told where both are given. One of
-/// `leave_zones` (host names such as `app.example`, matched in any case, a final dot let go: the name itself or any
-/// name under it; an IP address, as a zone or as the host, only itself, an IPv6 one in any of its forms; none
-/// hard-wired) is not loaded in the view either: its main frame going there by a link, a script, a new window or a
-/// server's redirect is stopped and told to `leave` as any other. Where the system's web view asks before the request
+/// `leave_zones` (ASCII host names such as `app.example`, matched in any case, a final dot let go: the name itself or
+/// any name under it; an international name as its punycode, `xn--…`, the only way a browser says it; a standard IP
+/// address, as a zone or as the host, only itself, an IPv6 one in any of its forms; none hard-wired) is not loaded in
+/// the view either: its main frame going there by a link, a script, a new window or a server's redirect is stopped
+/// and told to `leave` as any other. Where the system's web view asks before the request
 /// goes (Apple's, Windows', Android's for its page's own navigations, a new window everywhere) it never goes out; where
 /// it says only that the main frame's load began or was redirected (Linux, whose WebKitGTK does not say which frame a
 /// navigation is for, so a frame's own is never taken for its page's; Android for the app's `load` and a form's POST)
@@ -533,8 +534,10 @@ pub fn browser_ip6(s : String) -> String {
 
 ///|
 /// A host name (a zone of `leave_zones`, or an address's host) as hosts compare them: lower case, the brackets of an
-/// IPv6 address and any final dot let go, an IPv6 address in `browser_ip6`'s form; "" where it is no host name (empty,
-/// or a character no host name has: a space, `/`, `@`, `:` outside an IPv6 address, …). url_parts.h's mb_host_canon.
+/// IPv6 address and any final dot let go, an IPv6 address in `browser_ip6`'s form; "" where it is no host name: only
+/// ASCII letters, digits, `-`, `.` and `_` in one (an international name as its punycode, `xn--…`, as a browser says
+/// it), and one of digits and dots alone only a standard IPv4 address (four numbers 0-255, no leading zero).
+/// url_parts.h's mb_host_canon.
 pub fn browser_zone(zone : String) -> String {
   let mut z = utf16::to_lower(zone)
   let mut n = utf16::len(z)
@@ -554,9 +557,29 @@ pub fn browser_zone(zone : String) -> String {
   }
   for i in 0..<n {
     let c = utf16::code_unit_at(z, i).to_int()
-    let ok = (c >= 0x61 && c <= 0x7A) || (c >= 0x30 && c <= 0x39) || c == 0x2D || c == 0x2E || c == 0x5F || c >= 0x80
+    let ok = (c >= 0x61 && c <= 0x7A) || (c >= 0x30 && c <= 0x39) || c == 0x2D || c == 0x2E || c == 0x5F
     if !ok {
       return ""
+    }
+  }
+  if browser_host_is_ip(z) {
+    // (digits and dots: a standard IPv4 address or none)
+    let parts = z.split(".")
+    if parts.length() != 4 {
+      return ""
+    }
+    for p in parts {
+      let pn = utf16::len(p)
+      if pn == 0 || pn > 3 || (pn > 1 && utf16::code_unit_at(p, 0).to_int() == 0x30) {
+        return ""
+      }
+      let mut v = 0
+      for k in 0..<pn {
+        v = v * 10 + (utf16::code_unit_at(p, k).to_int() - 0x30)
+      }
+      if v > 255 {
+        return ""
+      }
     }
   }
   z

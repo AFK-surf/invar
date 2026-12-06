@@ -374,13 +374,10 @@ typedef struct View {
   int html_len;
   char *start;  // a site's first path; a browser's first address
   char *error;  // a browser's (kind 5): why its last page did not load (NULL none)
-  // a browser's partition (its network session's: browser_session_of) and the zones it leaves by (leave_zones); the
-  // address of the last navigation into one of them a person's gesture set off (WebKitGTK's word for it), let go
-  // of as the main frame's next load starts: the main frame's going there then is left by with that gesture
+  // a browser's partition (its network session's: browser_session_of) and the zones it leaves by (leave_zones)
   char *partition;
   char **zones;
   size_t n_zones;
-  char *zone_gesture_uri;
   GtkWidget *web;  // WebKitWebView
   Box *box;
   // a site's: what it said (JSON, oldest first), its requests waiting on the app
@@ -873,12 +870,8 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
     // (one into its zones: a new window's, which would go to this view's main frame, left by here, its request never
     // sent; any other let through here, as WebKitGTK does not say whether it is the page's or a frame's (a frame's own
     // is no top-level navigation, never to be left by), and stopped as its main frame's load starts or is redirected
-    // there (on_load), its request maybe sent already; a person's gesture for it kept for that)
+    // there (on_load), its request maybe sent already, with no gesture: that load is none WebKitGTK says one of)
     if (type == WK_POLICY_NEW_WINDOW && rule == 'g' && in_zones(v, u)) rule = 'l';
-    else if (type == WK_POLICY_NAVIGATION && rule == 'g' && in_zones(v, u)) {
-      g_free(v->zone_gesture_uri);
-      v->zone_gesture_uri = gesture ? g_strdup(u) : NULL;
-    }
     if (type == WK_POLICY_NEW_WINDOW) {
       const char *method =
           wk_request_method ? wk_request_method(wk.webkit_navigation_action_get_request(action)) : NULL;
@@ -988,13 +981,9 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
     }
     // (a browser's page itself going anywhere but an http(s) address: stopped, the page it was stays; one into its
     // zones, by a script or a redirect, too: left by)
-    int gesture = 0;
-    if (v->kind == 5) {
-      gesture = u && v->zone_gesture_uri && !strcmp(u, v->zone_gesture_uri);
-      g_clear_pointer(&v->zone_gesture_uri, g_free);
-    }
     if (v->kind == 5 && u && (browser_rule(u) != 'g' || in_zones(v, u))) {
-      if (browser_rule(u) == 'l' || browser_rule(u) == 'g') leave_by(v, u, gesture);
+      // (no gesture: WebKitGTK says none of a load, and a policy's is not paired with it, the frame it was for unknown)
+      if (browser_rule(u) == 'l' || browser_rule(u) == 'g') leave_by(v, u, 0);
       vlog("view %d: browser page going to a refused address: stopped", v->vid);
       wk.webkit_web_view_stop_loading(v->web);
       return;
@@ -1196,6 +1185,13 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 1) return player_open(arg);
   if (kind != 2 && kind != 3 && kind != 5) return 0;
   if (!mb_app_under() || !wk_here()) return 0;
+  // (a NUL anywhere in a browser's arg: refused, as its C string would end there and its settings be cut short)
+  if (kind == 5)
+    for (int32_t i = 0; i < Moonbit_array_length(arg); i++)
+      if (!arg[i]) {
+        vlog("view: browser refused its settings");
+        return 0;
+      }
   View *v = g_new0(View, 1);
   char *first = kind == 5 ? browser_arg(v, utf8(arg)) : NULL;
   if (kind == 5 && !browser_addr_ok(first)) {
@@ -1304,7 +1300,6 @@ void mb_host_view_close(int32_t vid) {
   g_free(v->start);
   g_free(v->error);
   mb_browser_settings_free(v->partition, v->zones, v->n_zones);
-  g_free(v->zone_gesture_uri);
   vlog("view %d: closed", vid);
   g_free(v);
 }

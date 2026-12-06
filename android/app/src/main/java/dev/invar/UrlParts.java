@@ -77,7 +77,9 @@ final class UrlParts {
     /**
      * A host name (a URL's host, a zone as the app gave it) as hosts are compared (url_parts.h's mb_host_canon, ui's
      * browser_zone): lower case, the brackets of an IPv6 address and any final dot let go, an IPv6 address in ip6Canon's
-     * form; null where it is no host name (only letters, digits, - . _ and characters past ASCII in one).
+     * form; null where it is no host name: only ASCII letters, digits, - . and _ in one (an international name as its
+     * punycode, as a browser says it), and one of digits and dots alone only a standard IPv4 address (four numbers 0-255,
+     * no leading zero).
      */
     static String hostCanon(String h) {
         if (h == null) return null;
@@ -88,7 +90,14 @@ final class UrlParts {
         if (z.indexOf(':') >= 0) return ip6Canon(z);
         for (int i = 0; i < z.length(); i++) {
             char c = z.charAt(i);
-            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c >= 0x80)) return null;
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_')) return null;
+        }
+        if (hostIsIp(z)) {
+            String[] parts = z.split("\\.", -1);
+            if (parts.length != 4) return null;
+            for (String p : parts) {
+                if (p.isEmpty() || p.length() > 3 || (p.length() > 1 && p.charAt(0) == '0') || Integer.parseInt(p) > 255) return null;
+            }
         }
         return z;
     }

@@ -3177,6 +3177,8 @@ public final class NativeViews {
         final String[] zones;
         /** (main thread) Its WebView profile's name (null: the app's WebView's own). */
         String profile;
+        /** How many times its partition had been dropped as it was opened (dropGens): one dropped since makes none. */
+        final int boundGen;
         /** (main thread) An address the app asked for before its WebView was made: loaded in place of `start`. */
         String pending;
         volatile String url, title = "", error = "";
@@ -3189,6 +3191,7 @@ public final class NativeViews {
             this.url = url;
             this.partition = partition == null ? "" : partition;
             this.zones = zones == null ? new String[0] : zones;
+            this.boundGen = dropGens.getOrDefault(this.partition, 0);
         }
 
         /** Whether `p` may name a partition: UrlParts.partitionOk's. */
@@ -3292,6 +3295,13 @@ public final class NativeViews {
         void make(Context c) {
             // (its own profile, before anything else of its WebView is asked: none where there is no such thing, and then
             // a partition of its own opens no page)
+            // (its partition dropped since it was opened, while it waited to be made (the window's first focus, the
+            // cookies of a run cleared): made in none, neither the old data's nor the new's)
+            if (dropGens.getOrDefault(partition, 0) != boundGen) {
+                Host.log("view " + id + ": browser refused: its partition was dropped before it opened");
+                failed("its partition was dropped before it opened");
+                return;
+            }
             boolean apart = Profiles.here();
             if (!apart && partition.isEmpty()) defaultOpened = true;
             if (!apart && !partition.isEmpty()) {
@@ -3302,7 +3312,9 @@ public final class NativeViews {
             web = new WebView(c);
             if (apart) {
                 profile = Profiles.use(web, partition);
-                if (profile == null && !partition.isEmpty()) {
+                // (profiles here but this one not set: none opened, the default partition's neither, never the app's
+                // own WebView store in its place)
+                if (profile == null) {
                     web.destroy();
                     web = null;
                     failed("this system's WebView cannot keep the browser's data apart from the app's other web views");
@@ -3561,6 +3573,9 @@ public final class NativeViews {
     /** (main thread) Whether a browser of the default partition was opened in the app's own WebView store (no profiles). */
     static boolean defaultOpened;
 
+    /** How many times each partition was dropped (any thread): a browser opened before a drop is made in none after it. */
+    static final java.util.concurrent.ConcurrentHashMap<String, Integer> dropGens = new java.util.concurrent.ConcurrentHashMap<>();
+
     /**
      * The browsers' data of `partition` let go of (android_host.c's mb_host_browser_drop_partition, the app's thread):
      * on the main thread, its profile's cleared and a new one made for the next browser of it; its browsers open have
@@ -3571,6 +3586,8 @@ public final class NativeViews {
     static void dropPartition(String partition) {
         String p = partition == null ? "" : partition;
         if (!Browser.partitionOk(p)) return;
+        // (at once, on the app's thread: a browser of it opened before and waiting to be made is made in none)
+        dropGens.merge(p, 1, Integer::sum);
         Host.log("views: browser partition dropped (" + p.length() + " characters)");
         Host.main.post(() -> {
             for (NView v : views.values()) {

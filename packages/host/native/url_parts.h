@@ -107,8 +107,9 @@ static inline int mb_host_is_ip(const char *h) {
 
 // The host name `h` (`n` bytes: a URL's host or a zone as the app gave it) in `out` (`cap` bytes with its NUL) as
 // they are compared: lower case, the brackets of an IPv6 address and any final dot let go, an IPv6 address in
-// mb_ip6_canon's form; its length, 0 where it is no host name (empty, or a character no host has in it: only
-// letters, digits, - . _ and bytes of UTF-8 past ASCII).
+// mb_ip6_canon's form; its length, 0 where it is no host name: only ASCII letters, digits, - . and _ in one (an
+// international name as its punycode, as a browser says it), and one of digits and dots alone only a standard IPv4
+// address (four numbers 0-255, no leading zero: "010.1" and "1.2.3" are none).
 static inline size_t mb_host_canon(const char *h, size_t n, char *out, size_t cap) {
   if (!h || cap == 0) return 0;
   out[0] = 0;
@@ -119,11 +120,24 @@ static inline size_t mb_host_canon(const char *h, size_t n, char *out, size_t ca
   if (n + 1 > cap) return 0;
   for (size_t i = 0; i < n; i++) {
     char c = mb_url_lower(h[i]);
-    unsigned char u = (unsigned char)c;
-    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || u >= 0x80)) return 0;
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_')) return 0;
     out[i] = c;
   }
   out[n] = 0;
+  if (mb_host_is_ip(out)) {
+    // (digits and dots: a standard IPv4 address or none)
+    int parts = 0;
+    for (size_t k = 0; k <= n;) {
+      size_t d = k;
+      unsigned val = 0;
+      while (d < n && out[d] != '.' && d - k < 4) val = val * 10 + (unsigned)(out[d] - '0'), d++;
+      if (d == k || d - k > 3 || val > 255 || (d - k > 1 && out[k] == '0') || ++parts > 4) return 0;
+      if (d == n) break;
+      if (out[d] != '.') return 0;
+      k = d + 1;
+    }
+    if (parts != 4) return 0;
+  }
   return n;
 }
 

@@ -27,9 +27,14 @@ public final class UrlPartsTest {
         for (String miss : new String[] {"https://notapp.example/", "https://app.example.evil.example/", "https://evil.example/app.example",
                 "https://app.example@evil.example/", "http://110.0.0.1/", "mailto:a@app.example", "myapp://app.example/", "http://[::2]/", ""})
             expect("in no zone " + miss, UrlParts.inZones(miss, zs), false);
-        String[] ipz = {"0.0.1", "[0:0::1]"};
-        expect("IP zone no suffix", UrlParts.inZones("http://a.0.0.1/", ipz), false);
-        expect("IP zone itself", UrlParts.inZones("http://0.0.1/", ipz), true);
+        String[] ipz = {"10.0.0.2", "[0:0::1]", "0.0.1", "b\u00fccher.example"};
+        expect("IP zone no suffix", UrlParts.inZones("http://a.10.0.0.2/", ipz), false);
+        expect("IP zone itself", UrlParts.inZones("http://10.0.0.2/", ipz), true);
+        expect("non-standard IPv4 zone none", UrlParts.inZones("http://0.0.1/", ipz), false);
+        expect("non-ASCII zone none", UrlParts.inZones("https://xn--bcher-kva.example/", ipz), false);
+        expect("punycode kept", UrlParts.hostCanon("XN--BCHER-KVA.example"), "xn--bcher-kva.example");
+        expect("leading zero IPv4", UrlParts.hostCanon("010.0.0.1"), null);
+        expect("3-part IPv4", UrlParts.hostCanon("1.2.3"), null);
         expect("IPv6 zone any form", UrlParts.inZones("http://[::1]/", ipz), true);
         // what a log says
         expect("said https", UrlParts.said("https://u:p@Example.com:8443/p?code=secret#f"), "https://example.com:8443");

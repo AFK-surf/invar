@@ -40,23 +40,33 @@ int main(void) {
       "{\"partition\":1}", "{\"partition\":null}", "{\"partition\":[\"a\"]}", "{\"leave_zones\":\"app.example\"}",
       "{\"leave_zones\":[\"a.example\",2]}", "{\"leave_zones\":[null]}", "{\"partition\":\"a\\u0000b\"}",
       "{\"partition\":\"a\\u001fb\"}", "{\"partition\":\"a\\u007Fb\"}", "{\"partition\":\"a\\nb\"}",
-      "{\"partition\":\"a\tb\"}", "{\"partition\":\"alice\"", NULL};
+      "{\"partition\":\"a\tb\"}", "{\"partition\":\"alice\"", "{\"partition\":\"a\\qb\"}",
+      "{\"partition\":\"a\\xb\"}", "{\"partition\":\"a\\'b\"}", "{\"partition\":\"a\\u12\"}", NULL};
   for (int i = 0; bad[i]; i++) {
     int ok = reads(bad[i]);
     if (ok) fprintf(stderr, "read, should be refused: %s\n", bad[i]);
     CHECK(!ok);
   }
   CHECK(!reads(NULL));
+  // an embedded NUL ends the C string the host is given: what is past it never read as settings
+  const char with_nul[] = "{\"partition\":\"a\0b\"}";
+  CHECK(!reads(with_nul));
+  CHECK(reads("{\"partition\":\"a\\/b\\\\c\\\"d\"}"));
   // zones: names and names under them; IPv6 in any form; an IP zone only itself
-  const char *zs[] = {"App.Example.", "[::1]", "10.0.0.1", "", "bad zone", "0.0.1"};
+  const char *zs[] = {"App.Example.", "[::1]", "10.0.0.1", "", "bad zone", "b\303\274cher.example"};
   const char *hit[] = {"https://app.example/", "HTTPS://APP.EXAMPLE./cb?code=1", "https://login.app.example:8443/x",
                        "https://user:pw@app.example/", "http://[::1]:8080/", "http://[0:0::1]/", "http://10.0.0.1/",
-                       "http://0.0.1/", NULL};
+                       NULL};
   const char *miss[] = {"https://notapp.example/", "https://app.example.evil.example/", "https://evil.example/app.example",
-                        "https://app.example@evil.example/", "http://110.0.0.1/", "http://a.0.0.1/", "mailto:a@app.example",
+                        "https://app.example@evil.example/", "http://110.0.0.1/", "http://a.10.0.0.1/", "https://b\303\274cher.example/", "mailto:a@app.example",
                         "myapp://app.example/", "http://[::2]/", "", NULL};
   for (int i = 0; hit[i]; i++) CHECK(mb_url_in_zones(hit[i], zs, 6));
   for (int i = 0; miss[i]; i++) CHECK(!mb_url_in_zones(miss[i], zs, 6));
+  // only ASCII names and standard IP addresses as zones (an international name as its punycode)
+  char h[64];
+  CHECK(mb_host_canon("xn--bcher-kva.example", 21, h, sizeof h) && !mb_host_canon("b\303\274cher.example", 15, h, sizeof h));
+  CHECK(mb_host_canon("10.0.0.1", 8, h, sizeof h) && !mb_host_canon("010.0.0.1", 9, h, sizeof h));
+  CHECK(!mb_host_canon("1.2.3", 5, h, sizeof h) && !mb_host_canon("1.2.3.256", 9, h, sizeof h) && !mb_host_canon("0.0.1", 5, h, sizeof h));
   char c6[64];
   CHECK(mb_ip6_canon("::ffff:1.2.3.4", 14, c6, sizeof c6) && !strcmp(c6, "0:0:0:0:0:ffff:102:304"));
   CHECK(mb_ip6_canon("0:0::1", 6, c6, sizeof c6) && !strcmp(c6, "0:0:0:0:0:0:0:1"));
