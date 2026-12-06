@@ -1,0 +1,256 @@
+// Of two clips that may be the outer of a clip pushed in them and that cut it as deep, the outer only where it cuts
+// away all the clip it is in does (clip_curves_of), else the clip it is in: a circle cut to the window's side gives way
+// to the circle whole; a circle in a box rounded at one corner, a clip rounded at its own corner in a box rounded at
+// the others, and one whose own curve crosses the box's, are each kept over the box they are in. In clip_cutting,
+// transform_insts and clip_into alike.
+
+fn cot_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("clip_outer_tie_test: " + msg)
+  }
+}
+
+///|
+/// The window, a circle about (89, 149) 111.0 round reaching past its left side, a scroll's square clip in it (its
+/// left corners square, its right the circle's), a card's rounded clip in that: the levels' places in `clip_stack`.
+fn cot_push() -> (Int, Int, Int, Int) {
+  push_clip(0.0, 0.0, 390.0, 844.0)
+  let win = clip_top()
+  push_circle_clip(89.0, 149.0, 111.0)
+  let circle = clip_top()
+  push_box_clip(0.0, 0.0, 390.0, 844.0, 0.0, 0.0, 0.0, 0.0)
+  let scroll = clip_top()
+  push_box_clip(12.0, 58.0, 366.0, 367.0, 24.0, 24.0, 24.0, 24.0)
+  let card = clip_top()
+  (win, circle, scroll, card)
+}
+
+fn cot_pop() -> Unit {
+  for _ in 0..<4 {
+    pop_clip()
+  }
+}
+
+///|
+/// An instance cut by the clip numbers `c` (a level's 24: rect, corners, smoothness, outer).
+fn cot_inst(c : (Int) -> Double) -> FixedArray[Float] {
+  let a : FixedArray[Float] = FixedArray::make(inst_size, 0.0f)
+  a[0] = 33.0f
+  a[1] = 246.5f
+  a[2] = 15.0f
+  a[3] = 15.0f
+  for j in 0..<4 {
+    a[16 + j] = c(j).to_float()
+  }
+  for j in 0..<8 {
+    a[24 + j] = c(4 + j).to_float()
+  }
+  for j in 0..<12 {
+    a[40 + j] = c(12 + j).to_float()
+  }
+  a
+}
+
+test "a card's clip in a circle cut by the window's side keeps the circle as its outer" {
+  let (_, circle, scroll, card) = cot_push()
+  // (the scroll's clip: the circle cut to the window, its left corners square, its outer the circle whole)
+  cot_check(clip_stack[scroll] == 0.0 && clip_stack[scroll + 4] == 0.0 && clip_stack[scroll + 7] == 0.0, "scroll's left corners square")
+  cot_check(clip_stack[scroll + 12] == clip_stack[circle], "scroll's outer is the circle")
+  // (the card's: its outer the circle, not the scroll's clip whose curves on the right are the circle's too)
+  for j in 0..<12 {
+    cot_check(clip_stack[card + 12 + j] == clip_stack[circle + j], "card's outer number \{j} is the circle's")
+  }
+  // (a point by the card's left foot, in the scroll's square corner, past the circle: not drawn; the circle's middle is)
+  let a = cot_inst(fn(j) { clip_stack[card + j] })
+  cot_check(!in_inst_clip(a, 0, 40.0, 254.0), "past the circle's curve on the cut side")
+  cot_check(in_inst_clip(a, 0, 89.0, 149.0), "inside the circle")
+  cot_pop()
+}
+
+test "an instance moved into such a clip takes the circle as its outer (transform_insts)" {
+  let (_, circle, scroll, card) = cot_push()
+  // (its clip the card's, no outer of its own yet: chosen where it is drawn, at the scroll's level)
+  let a = cot_inst(fn(j) { if j >= 12 { 0.0 } else { clip_stack[card + j] } })
+  inst_outer_chosen(a, 0, scroll)
+  for j in 0..<12 {
+    cot_check(a[40 + j].to_double() == clip_stack[circle + j].to_float().to_double(), "outer number \{j} is the circle's")
+  }
+  cot_check(!in_inst_clip(a, 0, 40.0, 254.0), "past the circle's curve on the cut side")
+  cot_pop()
+}
+
+test "a row's clip cut into such a clip takes the circle as its outer (clip_into)" {
+  let (_, circle, scroll, card) = cot_push()
+  let c : FixedArray[Double] = FixedArray::make(24, 0.0)
+  for j in 0..<12 {
+    c[j] = clip_stack[card + j]
+  }
+  clip_into(scroll, c)
+  for j in 0..<12 {
+    cot_check(c[12 + j] == clip_stack[circle + j], "outer number \{j} is the circle's")
+  }
+  cot_pop()
+}
+
+///|
+/// The other way round: a box rounded 100 at its top left corner alone, a circle filling it (its outer that box), a
+/// square clip inside the circle: the levels' places in `clip_stack`. The circle and the box cut the square as deep
+/// at its top left corner; the circle cuts it at its other three corners too.
+fn cot_push_round_box() -> (Int, Int, Int, Int) {
+  push_clip(0.0, 0.0, 400.0, 400.0)
+  let win = clip_top()
+  push_box_clip(0.0, 0.0, 200.0, 200.0, 100.0, 0.0, 0.0, 0.0)
+  let box = clip_top()
+  push_circle_clip(100.0, 100.0, 100.0)
+  let circle = clip_top()
+  push_box_clip(5.0, 5.0, 190.0, 190.0, 0.0, 0.0, 0.0, 0.0)
+  let square = clip_top()
+  (win, box, circle, square)
+}
+
+test "a square clip in a circle in a box rounded at one corner keeps the circle as its outer" {
+  let (_, box, circle, square) = cot_push_round_box()
+  cot_check(clip_stack[circle + 12] == clip_stack[box], "the circle's outer is the box")
+  for j in 0..<12 {
+    cot_check(clip_stack[square + 12 + j] == clip_stack[circle + j], "square's outer number \{j} is the circle's")
+  }
+  let a = cot_inst(fn(j) { clip_stack[square + j] })
+  cot_check(!in_inst_clip(a, 0, 190.0, 10.0), "past the circle's curve, inside the box")
+  cot_check(in_inst_clip(a, 0, 100.0, 100.0), "inside the circle")
+  cot_pop()
+}
+
+test "an instance moved into the circle in a box rounded at one corner takes the circle as its outer (transform_insts)" {
+  let (_, _, circle, square) = cot_push_round_box()
+  let a = cot_inst(fn(j) { if j >= 12 { 0.0 } else { clip_stack[square + j] } })
+  inst_outer_chosen(a, 0, circle)
+  for j in 0..<12 {
+    cot_check(a[40 + j].to_double() == clip_stack[circle + j].to_float().to_double(), "outer number \{j} is the circle's")
+  }
+  cot_check(!in_inst_clip(a, 0, 190.0, 10.0), "past the circle's curve, inside the box")
+  cot_check(in_inst_clip(a, 0, 100.0, 100.0), "inside the circle")
+  cot_pop()
+}
+
+test "a row's clip cut into the circle in a box rounded at one corner takes the circle as its outer (clip_into)" {
+  let (_, _, circle, square) = cot_push_round_box()
+  let c : FixedArray[Double] = FixedArray::make(24, 0.0)
+  for j in 0..<12 {
+    c[j] = clip_stack[square + j]
+  }
+  clip_into(circle, c)
+  for j in 0..<12 {
+    cot_check(c[12 + j] == clip_stack[circle + j], "outer number \{j} is the circle's")
+  }
+  cot_pop()
+}
+
+///|
+/// Neither way round: a box rounded 100 at all but its top left corner, a clip in it from 5 in on its left, rounded 40
+/// at its own top left (its right corners the box's, its bottom left square), a square clip in that: the levels'
+/// places in `clip_stack`. The box cuts the square as deep as the clip in it does at the right, deeper at the bottom
+/// left, not at all at the top left, where that clip's own corner cuts.
+fn cot_push_two_corners() -> (Int, Int, Int, Int) {
+  push_clip(0.0, 0.0, 400.0, 400.0)
+  let win = clip_top()
+  push_box_clip(0.0, 0.0, 200.0, 200.0, 0.0, 100.0, 100.0, 100.0)
+  let box = clip_top()
+  push_box_clip(5.0, 0.0, 195.0, 200.0, 40.0, 0.0, 0.0, 0.0)
+  let middle = clip_top()
+  push_box_clip(10.0, 5.0, 185.0, 190.0, 0.0, 0.0, 0.0, 0.0)
+  let square = clip_top()
+  (win, box, middle, square)
+}
+
+test "a square clip in a clip rounded at its own top left keeps that clip as its outer, not the clip it is in" {
+  let (_, box, middle, square) = cot_push_two_corners()
+  cot_check(clip_stack[middle + 4] == 40.0 && clip_stack[middle + 5] == 100.0, "the middle clip's corners")
+  cot_check(clip_stack[middle + 12] == clip_stack[box], "the middle clip's outer is the box")
+  for j in 0..<12 {
+    cot_check(clip_stack[square + 12 + j] == clip_stack[middle + j], "square's outer number \{j} is the middle clip's")
+  }
+  let a = cot_inst(fn(j) { clip_stack[square + j] })
+  cot_check(!in_inst_clip(a, 0, 11.0, 6.0), "past the middle clip's own top left curve")
+  cot_check(in_inst_clip(a, 0, 100.0, 100.0), "inside both")
+  cot_pop()
+}
+
+test "an instance moved into a clip rounded at its own top left keeps that clip as its outer (transform_insts)" {
+  let (_, _, middle, square) = cot_push_two_corners()
+  let a = cot_inst(fn(j) { if j >= 12 { 0.0 } else { clip_stack[square + j] } })
+  inst_outer_chosen(a, 0, middle)
+  for j in 0..<12 {
+    cot_check(a[40 + j].to_double() == clip_stack[middle + j].to_float().to_double(), "outer number \{j} is the middle clip's")
+  }
+  cot_check(!in_inst_clip(a, 0, 11.0, 6.0), "past the middle clip's own top left curve")
+  cot_check(in_inst_clip(a, 0, 100.0, 100.0), "inside both")
+  cot_pop()
+}
+
+test "a row's clip cut into a clip rounded at its own top left keeps that clip as its outer (clip_into)" {
+  let (_, _, middle, square) = cot_push_two_corners()
+  let c : FixedArray[Double] = FixedArray::make(24, 0.0)
+  for j in 0..<12 {
+    c[j] = clip_stack[square + j]
+  }
+  clip_into(middle, c)
+  for j in 0..<12 {
+    cot_check(c[12 + j] == clip_stack[middle + j], "outer number \{j} is the middle clip's")
+  }
+  cot_pop()
+}
+
+///|
+/// Curves that cross: a box rounded 66 at its top left and 100 at its top right, a clip in it from 15 in on its left,
+/// rounded 40 at its own top left (its top right the box's), a square clip in that: the levels' places in
+/// `clip_stack`. At the top right both cut as deep; at the top left the box's curve cuts the square a little deeper
+/// than the clip's own, but the two curves cross, and points past the clip's lie within the box's.
+fn cot_push_crossing() -> (Int, Int, Int, Int) {
+  push_clip(0.0, 0.0, 400.0, 400.0)
+  let win = clip_top()
+  push_box_clip(0.0, 0.0, 200.0, 200.0, 66.0, 100.0, 0.0, 0.0)
+  let box = clip_top()
+  push_box_clip(15.0, 0.0, 185.0, 200.0, 40.0, 0.0, 0.0, 0.0)
+  let middle = clip_top()
+  push_box_clip(16.0, 2.0, 179.0, 193.0, 0.0, 0.0, 0.0, 0.0)
+  let square = clip_top()
+  (win, box, middle, square)
+}
+
+test "a square clip in a clip whose own curve crosses the box's keeps that clip as its outer" {
+  let (_, box, middle, square) = cot_push_crossing()
+  cot_check(clip_stack[middle + 4] == 40.0 && clip_stack[middle + 5] == 100.0, "the middle clip's corners")
+  cot_check(clip_stack[middle + 12] == clip_stack[box], "the middle clip's outer is the box")
+  for j in 0..<12 {
+    cot_check(clip_stack[square + 12 + j] == clip_stack[middle + j], "square's outer number \{j} is the middle clip's")
+  }
+  let a = cot_inst(fn(j) { clip_stack[square + j] })
+  cot_check(!in_inst_clip(a, 0, 18.0, 20.0), "past the middle clip's own top left curve")
+  cot_check(in_inst_clip(a, 0, 100.0, 100.0), "inside both")
+  cot_pop()
+}
+
+test "an instance moved into a clip whose own curve crosses the box's keeps that clip as its outer (transform_insts)" {
+  let (_, _, middle, square) = cot_push_crossing()
+  let a = cot_inst(fn(j) { if j >= 12 { 0.0 } else { clip_stack[square + j] } })
+  inst_outer_chosen(a, 0, middle)
+  for j in 0..<12 {
+    cot_check(a[40 + j].to_double() == clip_stack[middle + j].to_float().to_double(), "outer number \{j} is the middle clip's")
+  }
+  cot_check(!in_inst_clip(a, 0, 18.0, 20.0), "past the middle clip's own top left curve")
+  cot_check(in_inst_clip(a, 0, 100.0, 100.0), "inside both")
+  cot_pop()
+}
+
+test "a row's clip cut into a clip whose own curve crosses the box's keeps that clip as its outer (clip_into)" {
+  let (_, _, middle, square) = cot_push_crossing()
+  let c : FixedArray[Double] = FixedArray::make(24, 0.0)
+  for j in 0..<12 {
+    c[j] = clip_stack[square + j]
+  }
+  clip_into(middle, c)
+  for j in 0..<12 {
+    cot_check(c[12 + j] == clip_stack[middle + j], "outer number \{j} is the middle clip's")
+  }
+  cot_pop()
+}

@@ -1963,6 +1963,8 @@ let clip_hair : Double = 0.5
 
 let clip_cut_least : Double = 0.01
 
+let clip_cut_tie : Double = 1.0e-6
+
 let clip_arc_steps : Int = 8
 
 let clip_arc_cos : FixedArray[Double] = collections::fixed_array_makei(clip_arc_steps + 1, fn(i) {
