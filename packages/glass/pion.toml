@@ -13,3 +13,6 @@ halt = { path = "../halt" }
 paint = { path = "../paint" }
 headless = { path = "../headless" }
 dmath = { path = "../dmath" }
+
+[render_thread]
+enabled = true

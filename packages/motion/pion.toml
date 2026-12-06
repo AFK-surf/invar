@@ -12,3 +12,6 @@ dmath = { path = "../dmath" }
 signals = { path = "../signals" }
 view = { path = "../view" }
 ui = { path = "../ui" }
+
+[render_thread]
+enabled = true

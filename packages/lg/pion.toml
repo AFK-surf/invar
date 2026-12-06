@@ -17,3 +17,6 @@ headless_core = { path = "../headless_core" }
 headless = { path = "../headless" }
 ui = { path = "../ui" }
 motion = { path = "../motion" }
+
+[render_thread]
+enabled = true

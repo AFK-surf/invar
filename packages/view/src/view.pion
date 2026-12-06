@@ -8008,8 +8008,7 @@ pub fn View::left_out(self : View) -> Bool {
 /// `content` gives it (run with nothing followed): measured again only as `content` comes out otherwise, as the room
 /// offered changes, or as all words are measured anew (Tree::words_again). Laid out by what holds it as words are.
 
-// No `into` on this generic `Live[K]`: pionc does not resolve `#into` onto a generic target yet; add it once it does.
-pub fn View::measured[K : Eq](self : View, content : Live[K], size : (K, Option[Double]) -> (Double, Double), loc~ : String = "") -> View {
+pub fn View::measured[K : Eq](self : View, into content : Live[K], size : (K, Option[Double]) -> (Double, Double), loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
   let tree = self.tree
   let k : signals::Ref[Option[K]] = signals::ref_new(Option::None)

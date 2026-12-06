@@ -13,3 +13,6 @@ paint = { path = "../paint" }
 pixels = { path = "../pixels" }
 signals = { path = "../signals" }
 text = { path = "../text" }
+
+[render_thread]
+enabled = true

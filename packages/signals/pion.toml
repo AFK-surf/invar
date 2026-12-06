@@ -6,3 +6,6 @@ license = "MIT"
 [dependencies]
 collections = { path = "../collections" }
 halt = { path = "../halt" }
+
+[render_thread]
+enabled = true
