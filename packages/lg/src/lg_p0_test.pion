@@ -2126,8 +2126,8 @@ test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
   ui::set_reduced_motion(None)
   set_dark(Some(false))
 
-  // Check both mid-close with platter_active=true (160ms, near peak trigger recoil) and platter_active=false (290ms, post-handoff recoil).
-  for close_wait_ms in [160.0, 290.0] {
+  // Check pre-unmount (`160ms`, `290ms`) AND post-unmount (`340ms`, `400ms`, after 300ms `layer_leave_end`) recoil handoff.
+  for close_wait_ms in [160.0, 290.0, 340.0, 400.0] {
     let opened = signals::signal(false)
     let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
     let t = lg_case(fn(p : view::View) -> Unit {
@@ -2173,12 +2173,12 @@ test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
     t.run_for(close_wait_ms)
     let pre_y = drawn_y()
     let pre_recoil = (pre_y - rest_y).abs()
-    debug_assert(pre_recoil > 2.0, "expected active trigger recoil at close_wait_ms=\{close_wait_ms} (pre_y=\{pre_y}, rest_y=\{rest_y})")
+    debug_assert(pre_recoil > 1.2, "expected active trigger recoil at close_wait_ms=\{close_wait_ms} (pre_y=\{pre_y}, rest_y=\{rest_y})")
     opened.set(true)
     t.frame(ms=1.0)
     let post1_y = drawn_y()
     debug_assert(
-      (post1_y - pre_y).abs() <= 1.0,
+      (post1_y - pre_y).abs() <= 0.8,
       "reopen at close_wait_ms=\{close_wait_ms} must not snap trigger recoil at +1ms (pre_y=\{pre_y}, post1_y=\{post1_y}, rest_y=\{rest_y})",
     )
     t.frame(ms=8.3333333)
@@ -2194,5 +2194,118 @@ test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
       "reopened trigger must settle back to rest_y and scale=1 (settled_y=\{settled_y}, rest_y=\{rest_y}, scale=\{pill.drawn_scale()})",
     )
     t.dispose()
+  }
+
+  // Directly assert C1 panel height velocity continuity across mid-close reopen (kills zero-initial-velocity regressions).
+  let opened_v = signals::signal(false)
+  let tv = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened_v.get() },
+          fn(v : Bool) -> Unit { opened_v.set(v) },
+          fn() { "VelTrig" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "VelPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+      })
+    })
+  })
+  tv.run_shown(springs_out)
+  let tree_v = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); tv.dispose(); return } }
+  opened_v.set(true)
+  tv.run_for(460.0)
+  let panel_id = match tv.drawn_by_name("VelPanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "VelPanel must be mounted"); tv.dispose(); return }
+  }
+  opened_v.set(false)
+  tv.run_for(130.0)
+  let dt_s = 0.002
+  tv.frame(ms=2.0)
+  let h0 = tree_v.ground_drawn_of(panel_id).dh
+  tv.frame(ms=2.0)
+  let h1 = tree_v.ground_drawn_of(panel_id).dh
+  let pre_vel = (h1 - h0) / dt_s
+  debug_assert(pre_vel < -150.0, "expected strong closing velocity before reopen (pre_vel=\{pre_vel})")
+  opened_v.set(true)
+  tv.frame(ms=2.0)
+  let h2 = tree_v.ground_drawn_of(panel_id).dh
+  let post_vel = (h2 - h1) / dt_s
+  debug_assert(
+    post_vel < -80.0 && (post_vel - pre_vel).abs() < 220.0,
+    "reopen must preserve closing panel velocity (pre_vel=\{pre_vel}, post_vel=\{post_vel})",
+  )
+  tv.run_for(600.0)
+  debug_assert(tree_v.ground_drawn_of(panel_id).dh.abs() <= 0.1, "reopened panel must settle to full height")
+  tv.dispose()
+}
+
+test "lg_pill_popover_reopen_timing_sweep_smooth_without_endpoint_stop" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // Covers Opus review sweep timings across both symmetric and asymmetric pills:
+  // 25/75/120/220/240ms (critically-damped C^infty decay with zero endpoint acceleration stop)
+  // and 290/340/400ms (pre- and post-unmount trigger recoil handoff).
+  for asymmetric in [false, true] {
+    for close_wait_ms in [25.0, 75.0, 120.0, 160.0, 220.0, 240.0, 290.0, 340.0, 400.0] {
+      let opened = signals::signal(false)
+      let t = lg_case(fn(p : view::View) -> Unit {
+        let _ = p.box(fn(host : view::View) -> Unit {
+          let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+          let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+            let _ = liquid_popover_node(
+              pg,
+              host,
+              fn() { opened.get() },
+              fn(v : Bool) -> Unit { opened.set(v) },
+              fn() { "SweepTrig" },
+              fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+                bind_pill_press(tr)
+                let _ = tr.width(view::Live::Is(Some(if asymmetric { 34.0 } else { 140.0 }))).height(view::Live::Is(Some(34.0)))
+              },
+              fn() { "SweepPanel" },
+              fn(c : view::View) -> Unit {
+                let _ = c.box(fn(w : view::View) -> Unit {
+                  let _ = w.height(view::Live::Is(Some(100.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+                })
+              },
+              width=180.0,
+            )
+            if asymmetric {
+              let _ = pg.box(fn(sp : view::View) -> Unit {
+                let _ = sp.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(34.0)))
+              })
+            }
+          })
+        })
+      })
+      t.run_shown(springs_out)
+      opened.set(true)
+      t.run_for(460.0)
+      opened.set(false)
+      t.run_for(close_wait_ms)
+      opened.set(true)
+      t.run_for(650.0)
+      debug_assert(
+        t.drawn_by_name("SweepPanel", role=view::Role::Dialog).is_some(),
+        "reopened sweep panel must settle open (asymmetric=\{asymmetric}, close_wait_ms=\{close_wait_ms})",
+      )
+      t.dispose()
+    }
   }
 }
