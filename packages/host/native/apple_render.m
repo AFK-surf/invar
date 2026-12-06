@@ -341,8 +341,9 @@ static size_t atlas_puts_n, atlas_puts_cap, atlas_puts_head;
 static uint64_t atlas_seq;
 static _Atomic uint64_t atlas_overwrite_seq;
 // each atlas's occupied texels per page: lazy 1-bit bitmap per 512x512 plot (32 KiB per touched plot),
-// guarded by present_mu
+// guarded by present_mu; atlas_reset_drain forces the first upload after mb_render_atlas_reset() to drain inflight GPU work once
 static uint64_t **atlas_occ[2][MB_ATLAS_PAGES_MOST];
+static int atlas_reset_drain;
 // glass (packages/ui/src/glass.pion): the passes that blur what is under it (into the copy, 8 bits a channel, and into the rest,
 // half floats), the copies they work in (level j is 1/2^j of the largest capture yet, the glass and the blur's margin
 // round it, not of the target: a composer's strip, not the window; tmp for a Gaussian's first half), the GPU's time of
@@ -2734,6 +2735,18 @@ static int atlas_occ_mark(int color, int x, int y, int w, int h) {
   return overlap;
 }
 
+// Called when apple_text.m bumps the atlas generation and restarts glyph placement from (0, 0) on the existing
+// MTLTexture: clear occupied-texel tracking so fresh post-reset appends stay fast, bump atlas_overwrite_seq so cached
+// frames/partial redraws refresh, and arm a single inflight GPU drain on the first post-reset upload.
+void mb_render_atlas_reset(void) {
+  os_unfair_lock_lock(&present_mu);
+  atlas_occ_drop_from(0, 0);
+  atlas_occ_drop_from(1, 0);
+  atlas_reset_drain = 1;
+  atomic_fetch_add_explicit(&atlas_overwrite_seq, 1, memory_order_relaxed);
+  os_unfair_lock_unlock(&present_mu);
+}
+
 // A glyph's pixels for an atlas, kept to be put in before the next frame drawn (atlas_puts, above).
 void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
   if (w <= 0 || h <= 0) return;
@@ -2754,6 +2767,10 @@ void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
     }
   }
   int ow = atlas_occ_mark(color, x, y, w, h);
+  if (atlas_reset_drain) {
+    ow = 1;
+    atlas_reset_drain = 0;
+  }
   if (ow) atomic_fetch_add_explicit(&atlas_overwrite_seq, 1, memory_order_relaxed);
   atlas_puts[atlas_puts_n++] = (AtlasPut){++atlas_seq, color, x, y, w, h, copy, 0, NULL, ow};
   os_unfair_lock_unlock(&present_mu);
@@ -2795,6 +2812,9 @@ static void atlas_pages_put(int color, id<MTLTexture> t) {
 // `held_permits`: how many permits of `inflight` the caller already holds (0 or 1). Before any upload that overwrites
 // previously occupied atlas texels, wait for the remaining in-flight GPU command buffers to finish sampling the old
 // texels and invalidate cached glass slots.
+// Threading invariant: only serial `present_q` or the main thread after `present_drain()` may acquire `inflight`
+// permits or call `atlas_flush`, so no two CPU threads can hold permits simultaneously and draining `3 - held_permits`
+// is deadlock-free. Never call `atlas_flush` or wait on `inflight` from another thread.
 static void atlas_flush(uint64_t upto, int held_permits) {
   int drained = 0;
   for (;;) {
