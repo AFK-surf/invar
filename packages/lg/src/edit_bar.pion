@@ -121,7 +121,7 @@ pub fn lg_edit_bar(
               }
             }),
           )
-          lg_focus_ring(btn, fn() { b.focus_shown() }, inner_r)
+          lg_focus_ring(btn, fn() { b.focus_shown() })
           let _ = btn.box(fn(lbl : view::View) {
             let _ = lbl
             .words(view::Live::Is(item.label), ink=0L, look=look)

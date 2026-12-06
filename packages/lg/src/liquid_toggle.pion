@@ -162,6 +162,7 @@ pub fn liquid_toggle_node(
       .width(view::Live::Is(Some(width)))
       .height(view::Live::Is(Some(height)))
       .shrink(view::Live::Is(0.0))
+      .radius(view::Live::Is(height / 2.0))
       let _ = visual.box(fn(track : view::View) -> Unit {
         let _ = track
         .over(view::Live::Is(true))
@@ -259,7 +260,7 @@ pub fn liquid_toggle_node(
           at_once=true,
         )
       })
-      lg_focus_ring(visual, fn() { sw.focus_shown() }, height / 2.0)
+      lg_focus_ring(visual, fn() { sw.focus_shown() })
     })
   })
 }

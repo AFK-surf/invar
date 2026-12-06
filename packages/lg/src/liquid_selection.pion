@@ -104,7 +104,7 @@ pub fn liquid_checkbox_node(
         },
         at_once=true,
       )
-      lg_focus_ring(bx, fn() { cb.focus_shown() }, ctrl_check_radius)
+      lg_focus_ring(bx, fn() { cb.focus_shown() })
     })
     row.show(
       fn() { label() != "" },
@@ -226,7 +226,7 @@ pub fn liquid_radio_group_node(
                   },
                   at_once=true,
                 )
-                lg_focus_ring(circle, fn() { it.focus_shown() }, r)
+                lg_focus_ring(circle, fn() { it.focus_shown() })
               })
               let _ = row.box(fn(w : view::View) -> Unit {
                 let _ = w
@@ -381,13 +381,7 @@ pub fn liquid_stepper_node(
                   }
                 }))
             })
-            face.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
-              let _ = ring
-                .over(view::Live::Is(true))
-                .points(view::Live::Is(false))
-                .radius(view::Live::Is(r_inner))
-                .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
-            })
+            lg_inset_focus_ring(face, fn() { btn.focus_shown() }, stroke=ctrl_focus_w)
           })
         })
       }
@@ -541,7 +535,7 @@ pub fn liquid_chip_node(
               }))
           })
           draw_body(face, fn(v : view::View) -> Double { sel_way.shown(v) })
-          lg_focus_ring(face, is_focus, ctrl_chip_r)
+          lg_focus_ring(face, is_focus)
         })
       }
       if toggleable {
@@ -619,13 +613,7 @@ pub fn liquid_chip_node(
                 }))
             })
             draw_body(face, fn(v : view::View) -> Double { sel_way.shown(v) })
-            face.show(is_focus, fn(ring : view::View) -> Unit {
-              let _ = ring
-                .over(view::Live::Is(true))
-                .points(view::Live::Is(false))
-                .radius(view::Live::Is(inner_r))
-                .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
-            })
+            lg_inset_focus_ring(face, is_focus, stroke=ctrl_focus_w)
           })
         }
         if toggleable {
@@ -684,13 +672,7 @@ pub fn liquid_chip_node(
                 .shrink(view::Live::Is(0.0))
                 .shapes(view::Live::By(fn() { ctrl_close_shapes(ctrl_clear_icon_size, fg_ink_at(ic, sel_way.shown(ic))) }))
             })
-            circle.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
-              let _ = ring
-                .over(view::Live::Is(true))
-                .points(view::Live::Is(false))
-                .radius(view::Live::Is(inner_r))
-                .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
-            })
+            lg_inset_focus_ring(circle, fn() { btn.focus_shown() }, stroke=ctrl_focus_w)
           })
         })
       })

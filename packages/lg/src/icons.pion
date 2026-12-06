@@ -221,7 +221,7 @@ pub fn liquid_back_button_node(
           }),
           about=view::Pivot::At(0.5, 0.5),
         )
-        lg_focus_ring(island, fn() { btn.focus_shown() }, r)
+        lg_focus_ring(island, fn() { btn.focus_shown() })
         let _ = island.box(fn(ov : view::View) -> Unit {
           let _ = ov
           .over(view::Live::Is(true))

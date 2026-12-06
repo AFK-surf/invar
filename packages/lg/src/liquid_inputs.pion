@@ -57,13 +57,7 @@ fn ctrl_clear_button(
         .shrink(view::Live::Is(0.0))
         .shapes(view::Live::By(fn() { ctrl_close_shapes(ctrl_clear_icon_size, ctrl_clear_ink(is_dark_in(ic))) }))
       })
-      b.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
-        let _ = ring
-        .over(view::Live::Is(true))
-        .points(view::Live::Is(false))
-        .radius(view::Live::Is(ctrl_clear_size / 2.0))
-        .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
-      })
+      lg_inset_focus_ring(b, fn() { btn.focus_shown() }, stroke=ctrl_focus_w)
     },
   )
 }
@@ -96,14 +90,6 @@ pub fn liquid_text_field_node(
   let is_flat = is_flat_in(parent, flat)
   let tf = headless::TextField::new(label, description=description, error=error, invalid=invalid, disabled=disabled, read_only=read_only)
   let prev_text = ui::ref_new(signals::untracked(fn() { field.text() }))
-  let ring_radius = match radius {
-    Some(r) => r
-    None =>
-    match height_by {
-      Some(f) => signals::untracked(f) / 2.0
-      None => ctrl_input_r
-    }
-  }
   parent.box(loc=loc, fn(col : view::View) -> Unit {
     let _ = col.gap(view::Live::Is(ctrl_field_gap))
     col.reacts(at_start=false, fn() { field.text() }, fn(s : String) -> Unit {
@@ -161,7 +147,6 @@ pub fn liquid_text_field_node(
       lg_focus_ring(
         cap,
         fn() { tf.invalid() || tf.focused() },
-        ring_radius,
         color=fn() {
           let d = is_dark_in(cap)
           if tf.invalid() { ctrl_danger_ink(d) } else { colors_for(d).accent }
@@ -301,10 +286,6 @@ pub fn liquid_search_bar_node(
   loc~ : String = "",
 ) -> view::View {
   let tf = headless::TextField::new(label, disabled=disabled)
-  let ring_radius = match height_by {
-    Some(f) => signals::untracked(f) / 2.0
-    None => ctrl_input_r
-  }
   parent.box(loc=loc, fn(row : view::View) -> Unit {
     let _ = row.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(ctrl_search_trailing_gap))
     let _ = row.box(fn(cap : view::View) -> Unit {
@@ -359,7 +340,7 @@ pub fn liquid_search_bar_node(
       } else {
         let _ = cap.edge(view::Live::By(fn() { if cap.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(cap)) } else { (0.0, clear) } }))
         lg_apply_glass_surface(cap, fn() { lg_capsule_glass(is_dark_in(cap)) })
-        lg_focus_ring(cap, fn() { tf.focused() }, ring_radius)
+        lg_focus_ring(cap, fn() { tf.focused() })
       }
       match leading {
         Some(draw_lead) => {

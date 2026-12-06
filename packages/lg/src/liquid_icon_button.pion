@@ -542,7 +542,7 @@ pub fn liquid_icon_button_node(
           if eff_tint(d) != clear { white } else { colors_for(d).content }
         })
       })
-      lg_focus_ring(pill, fn() { btn.focus_shown() }, r)
+      lg_focus_ring(pill, fn() { btn.focus_shown() })
     })
   })
 }
@@ -710,13 +710,7 @@ pub fn liquid_button_group_node(
             let a = init_actions[idx]
             (a.icon)(b, fn() { if item_active() { white } else { colors_in(b).content } })
           }
-          b.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
-            let _ = ring
-            .over(view::Live::Is(true))
-            .points(view::Live::Is(false))
-            .radius(view::Live::Is(r_inner))
-            .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
-          })
+          lg_inset_focus_ring(b, fn() { btn.focus_shown() }, stroke=ctrl_focus_w)
         })
       },
       at_once=true,

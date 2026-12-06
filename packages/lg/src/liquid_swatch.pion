@@ -165,7 +165,7 @@ pub fn liquid_swatch_grid_node(
                 },
                 at_once=true,
               )
-              lg_focus_ring(cell, fn() { it.focus_shown() }, r + 1.0)
+              lg_focus_ring(cell, fn() { it.focus_shown() })
             },
           )
         },

@@ -287,7 +287,7 @@ pub fn liquid_drawer_node(
                           let with_h = if h_v > 0.001 { over(base, alpha(ovl_row_hover(d), h_v)) } else { base }
                           if p_v > 0.001 { over(with_h, alpha(ovl_row_press(d), p_v)) } else { with_h }
                         }))
-                        lg_focus_ring(pill, fn() { btn.focus_shown() }, ovl_close_btn_size / 2.0)
+                        lg_focus_ring(pill, fn() { btn.focus_shown() })
                         let _ = pill.box(fn(ic : view::View) -> Unit {
                           let _ = ic
                           .width(view::Live::Is(Some(ovl_close_icon_size)))

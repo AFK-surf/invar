@@ -313,25 +313,47 @@ pub fn lg_glass_lift_surface(
   v
 }
 
-/// Concentric outset keyboard focus ring (`outset = 3pt`, `stroke = 2pt`).
+/// Concentric outset keyboard focus ring (`outset = 3pt`, `stroke = 2pt`, `gap = 1pt`)
+/// backed by native `View::ring` (zero child node mount, zero flex relayout on Tab,
+/// and drawn outside `parent`'s own clip). Reads corner radius from `parent`'s `.radius(...)`.
 fn lg_focus_ring(
   parent : view::View,
   shown : () -> Bool,
-  radius : Double,
   color? : () -> Int64,
 ) -> Unit {
-  parent.show(shown, fn(ring : view::View) -> Unit {
-    let _ = ring
-    .over(view::Live::Is(true))
-    .points(view::Live::Is(false))
-    .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
-    .radius(view::Live::Is(radius + 3.0))
-    .edge(view::Live::By(fn() {
+  let _ = parent.ring(view::Live::By(fn() {
+    if shown() {
       let c = match color {
         Some(f) => f()
-        None => colors_in(ring).accent
+        None => colors_in(parent).accent
       }
-      (2.0, c)
-    }))
-  })
+      (2.0, 1.0, c)
+    } else {
+      (0.0, 0.0, clear)
+    }
+  }))
+}
+
+/// Flush inset keyboard focus ring (`stroke = 2pt` default, `gap = 0pt`) backed by
+/// native `View::ring_inset(true)` + `View::ring` (zero child node mount, zero flex relayout on Tab).
+/// Reads corner radius from `parent`'s `.radius(...)`.
+fn lg_inset_focus_ring(
+  parent : view::View,
+  shown : () -> Bool,
+  stroke~ : Double = 2.0,
+  color? : () -> Int64,
+) -> Unit {
+  let _ = parent
+  .ring_inset(view::Live::Is(true))
+  .ring(view::Live::By(fn() {
+    if shown() {
+      let c = match color {
+        Some(f) => f()
+        None => colors_in(parent).accent
+      }
+      (stroke, 0.0, c)
+    } else {
+      (0.0, 0.0, clear)
+    }
+  }))
 }

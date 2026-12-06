@@ -2132,7 +2132,7 @@ pub fn liquid_popover_button_node(
     if is_circle {
       let _ = t.width(view::Live::Is(Some(height)))
     }
-    lg_focus_ring(t, fn() { disc.focus_shown() }, r)
+    lg_focus_ring(t, fn() { disc.focus_shown() })
     draw_face(t)
   }
   if flat {
