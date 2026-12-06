@@ -243,6 +243,81 @@ int main(void) {
       CHECK(mb_render_atlas_pages_held(0) == 1);
     }
 
+    // 6. mb_render_present upgrades partial dirty rects to whole redraw when atlas_overwrite_seq advances,
+    // even when instances changed (so same_as_shown is already false).
+    {
+      float inst_alt[MB_INST];
+      glyph_at(inst_alt, 40.0f, 20.0f, 16.0f, 16.0f, 0.0f, 0.0f, 16.0f, 16.0f, 1.0f, 1.0f, 1.0f);
+      mb_render_present(inst, 1, 0.0, 0.0, 0.0);
+      present_drain();
+      mb_atlas_upload(0, 0, 0, 16, 16, px_a);  // overlapping -> bumps atlas_overwrite_seq
+      dispatch_semaphore_t hold_q = dispatch_semaphore_create(0);
+      dispatch_semaphore_t in_q = dispatch_semaphore_create(0);
+      dispatch_async(present_q, ^{
+        dispatch_semaphore_signal(in_q);
+        dispatch_semaphore_wait(hold_q, DISPATCH_TIME_FOREVER);
+      });
+      dispatch_semaphore_wait(in_q, DISPATCH_TIME_FOREVER);
+      mb_host_render_dirty(0.0, 0.0, 4.0, 4.0);
+      mb_render_present(inst_alt, 1, 0.0, 0.0, 0.0);
+      os_unfair_lock_lock(&present_mu);
+      int whole_set = (rw->pending && rw->pending->parts.told == 1 && rw->pending->parts.whole == 1);
+      os_unfair_lock_unlock(&present_mu);
+      dispatch_semaphore_signal(hold_q);
+      present_drain();
+      CHECK(whole_set == 1);
+    }
+
+    // 7. mb_render_atlas_reset clears occupied-texel tracking so post-reset disjoint appends stay non-blocking,
+    // while bumping atlas_overwrite_seq and draining inflight GPU work exactly once on the first post-reset upload.
+    {
+      mb_atlas_upload(0, 128, 0, 16, 16, px_a);
+      mb_atlas_upload(0, 160, 0, 16, 16, px_b);
+      mb_render_present(inst, 1, 0.0, 0.0, 0.0);
+      present_drain();
+      CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+
+      uint64_t ow_pre = atomic_load(&atlas_overwrite_seq);
+      mb_render_atlas_reset();
+      CHECK(atomic_load(&atlas_overwrite_seq) == ow_pre + 1);
+      CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 0);
+
+      // Hold 1 simulated in-flight GPU permit: first post-reset upload MUST drain it (ow=1).
+      dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+      mb_atlas_upload(0, 128, 0, 16, 16, px_a);
+      CHECK(atomic_load(&atlas_overwrite_seq) == ow_pre + 2);
+      {
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        uint64_t upto = atlas_seq;
+        dispatch_async(present_q, ^{
+          atlas_flush(upto, 0);
+          dispatch_semaphore_signal(done);
+        });
+        long blocked = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC));
+        CHECK(blocked != 0);
+        dispatch_semaphore_signal(inflight);
+        long unblocked = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        CHECK(unblocked == 0);
+      }
+
+      // Second post-reset upload at previously occupied (160, 0) is now fresh in the reset occupancy map:
+      // must NOT bump atlas_overwrite_seq or block on an in-flight GPU permit.
+      dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+      mb_atlas_upload(0, 160, 0, 16, 16, px_b);
+      CHECK(atomic_load(&atlas_overwrite_seq) == ow_pre + 2);
+      {
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        uint64_t upto = atlas_seq;
+        dispatch_async(present_q, ^{
+          atlas_flush(upto, 0);
+          dispatch_semaphore_signal(done);
+        });
+        long non_blocking = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        CHECK(non_blocking == 0);
+      }
+      dispatch_semaphore_signal(inflight);
+    }
+
     if (failed) {
       fprintf(stderr, "apple_render_atlas_test: %d failed\n", failed);
       return 1;

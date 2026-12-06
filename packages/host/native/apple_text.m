@@ -1586,10 +1586,17 @@ static void keys_sweep(void) {
 // (apple_render.m) how many times an atlas's pages failed to be made: each a generation of its own
 int32_t mb_render_atlas_lost_bumps(void);
 
+static int32_t last_atlas_generation;
+
 int32_t mb_host_atlas_generation(void) {
   keys_sweep();
   mb_text_flush_ahead();
-  return generation + mb_render_atlas_lost_bumps();
+  int32_t g = generation + mb_render_atlas_lost_bumps();
+  if (g != last_atlas_generation) {
+    last_atlas_generation = g;
+    mb_render_atlas_reset();
+  }
+  return g;
 }
 
 // Glyph `k` asked to be drawn ahead at the phases of `want`, those of `first` before the rest (none of it asked before:

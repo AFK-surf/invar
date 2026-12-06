@@ -29,7 +29,10 @@ void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
   (void)color, (void)x, (void)y, (void)w, (void)h, (void)px;
 }
 void mb_host_request_frame(void) {}
-int32_t mb_render_atlas_lost_bumps(void) { return 0; }
+static int32_t fake_atlas_lost_bumps;
+static int atlas_reset_calls;
+int32_t mb_render_atlas_lost_bumps(void) { return fake_atlas_lost_bumps; }
+void mb_render_atlas_reset(void) { atlas_reset_calls++; }
 int mb_render_snapshot(const char *path) {
   (void)path;
   return 0;
@@ -863,6 +866,30 @@ static void stalled(int sig) {
   _exit(2);
 }
 
+static void atlas_reset_on_generation_change(void) {
+  int32_t g0 = mb_host_atlas_generation();
+  int c0 = atlas_reset_calls;
+  // Repeated call without generation change must not trigger another reset.
+  CHECK(mb_host_atlas_generation() == g0, "generation unchanged on steady read");
+  CHECK(atlas_reset_calls == c0, "steady mb_host_atlas_generation must not reset atlas");
+  // Scale change bumps generation and resets atlas occupancy once.
+  double prev_scale = text_scale;
+  mb_text_set_scale(prev_scale + 1.0);
+  int32_t g1 = mb_host_atlas_generation();
+  CHECK(g1 == g0 + 1, "mb_text_set_scale must advance generation");
+  CHECK(atlas_reset_calls == c0 + 1, "mb_text_set_scale must trigger mb_render_atlas_reset once");
+  CHECK(mb_host_atlas_generation() == g1 && atlas_reset_calls == c0 + 1, "second read after scale change must not reset again");
+  // Lost-pages bump also advances generation and resets atlas occupancy once.
+  fake_atlas_lost_bumps++;
+  int32_t g2 = mb_host_atlas_generation();
+  CHECK(g2 == g1 + 1, "atlas_lost bump must advance generation");
+  CHECK(atlas_reset_calls == c0 + 2, "atlas_lost bump must trigger mb_render_atlas_reset once");
+  // Restore scale for clean exit.
+  mb_text_set_scale(prev_scale);
+  mb_host_atlas_generation();
+  printf("atlas_reset_on_generation_change: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -879,6 +906,7 @@ int main(void) {
     face_slots();
     fractions();
     ascii_nominal();
+    atlas_reset_on_generation_change();
   }
   if (failed) return 1;
   printf("apple_text_test: ok\n");

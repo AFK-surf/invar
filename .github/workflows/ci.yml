@@ -200,7 +200,7 @@ jobs:
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
-          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh', '!packages/host/native/linux*', '!packages/host/native/gles_*', '!packages/host/native/win*', '!packages/host/native/android*', '!packages/host/native/android/**', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/gles_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -915,7 +915,7 @@ jobs:
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h') }}
-          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh', '!packages/host/native/apple*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win*', '!packages/host/native/android*', '!packages/host/native/android/**', '!packages/host/tests/apple_*', '!packages/host/tests/ios_*', '!packages/host/tests/mac_*', '!packages/host/tests/win_*') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/apple_*', '!packages/host/tests/ios_*', '!packages/host/tests/mac_*', '!packages/host/tests/win_*') }}
           MESA_SHADER_HASH: ${{ hashFiles('packages/host/native/gles_render.h', 'packages/host/native/linux_render.c', 'packages/host/tests/gles_render_test.c') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
@@ -971,8 +971,9 @@ jobs:
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
           # Key Mesa llvmpipe disk cache strictly by CPU microarchitecture & ISA flags:
-          # llvmpipe caches host-ISA LLVM JIT machine code, so restoring across AVX-512 vs non-AVX-512 runners causes SIGILL.
-          CPU_FP=$(awk '
+          # Mesa's lp_screen.c update_cache_blake3_cpu hashes only a 5-dword util_cpu_caps subset, omitting host
+          # LLVM ISA extensions (e.g. gfni, vaes, avx512_vnni/bf16/fp16, bmi2), so restoring across runner SKUs causes SIGILL.
+          CPU_INFO_NORM=$(awk '
             /^$/ { exit }
             /^(vendor_id|cpu family|model|stepping|model name)[ \t]*:/ { print }
             /^flags[ \t]*:/ {
@@ -980,8 +981,12 @@ jobs:
               n = split($0, a, /[ \t]+/)
               for (i = 1; i <= n; i++) if (a[i] != "") print "flag:" a[i]
             }
-          ' /proc/cpuinfo | LC_ALL=C sort -u | sha256sum | cut -c1-12)
-          CPU_FP="${CPU_FP:-unknown}"
+          ' /proc/cpuinfo 2>/dev/null | LC_ALL=C sort -u)
+          if [ -n "$CPU_INFO_NORM" ]; then
+            CPU_FP=$(printf '%s\n' "$CPU_INFO_NORM" | sha256sum | cut -c1-12)
+          else
+            CPU_FP="unknown"
+          fi
           MESA_PREFIX="mesa-shader-v2-${{ steps.job-meta.outputs.os_fp }}-${CPU_FP}"
           echo "Mesa llvmpipe CPU fingerprint: ${CPU_FP}"
           echo "mesa_shader_prefix=${MESA_PREFIX}" >> "$GITHUB_OUTPUT"

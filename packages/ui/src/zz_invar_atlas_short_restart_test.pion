@@ -653,6 +653,161 @@ test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
 }
 
 test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
+  // True mid-frame eviction: Frame 1 caches row in ride_kept; Frame 2 starts with glyphs_lost == false
+  // so view_glyphs_held is a no-op, then an earlier sibling's paint hook simulates a mid-frame eviction
+  // (removing a heading glyph and setting glyphs_lost.v = true without bumping ride_glyphs_gone.v)
+  // before Scroll::list reaches row. ride_kept_for must reject the stale entry on the same frame and
+  // re-rasterize row's glyphs rather than replaying stale atlas UVs.
+  let heading_words = signals::signal("")
+  let list_sibling = signals::signal("v0")
+  let evict_target : signals::Ref[Option[Int]] = signals::ref_new(None)
+  let gone_at_evict : signals::Ref[Int] = signals::ref_new(-1)
+  let row_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(sidebar : view::View) {
+        // Paint-time callback (`morph_overlay`) runs inside `view_paint` AFTER `view_glyphs_held` has
+        // already returned and BEFORE `view_paint` reaches `main_pane` / `Scroll::list`.
+        let _ = sidebar
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(0xFF333333L))
+          .morph_overlay(
+            ground_drawn_fn=fn(_px : Double, _py : Double, _w : Double, _h : Double) -> view::GroundShape {
+              match evict_target.v {
+                Some(key) => {
+                  evict_target.v = None
+                  gone_at_evict.v = ride_glyphs_gone.v
+                  text_cache.glyphs.remove(key)
+                  glyphs_lost.v = true
+                }
+                None => ()
+              }
+              view::ground_as_laid
+            },
+          )
+      })
+      let _ = root.box(fn(main_pane : view::View) {
+        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
+          let r = s.box(fn(c : view::View) {
+            let h = c.box(fn(hb : view::View) {
+              let _ = hb.words(view::Live::By(fn() { heading_words.get() }), look=view::words_plain)
+            })
+            heading_id.v = Some(h.id())
+          })
+          row_id.v = Some(r.id())
+          let _ = s.box(fn(sib : view::View) {
+            let _ = sib.words(view::Live::By(fn() { list_sibling.get() }), look=view::words_plain)
+          })
+        })
+      })
+    },
+    w=800.0,
+    h=600.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.set_groups(true)
+  t.glyph_box(40.0, 40.0)
+  heading_words.set(atlas_run(0x6800, 4))
+  t.frame()
+  let rid = match row_id.v {
+    Some(id) => id
+    None => panic("missing row_id")
+  }
+  debug_assert(ride_kept.get(rid) is Option::Some(_), "row must be cached in ride_kept")
+  let evicted_key = match heading_id.v {
+    Some(hid) =>
+      match view_blocks.get(hid) {
+        Option::Some(b) => b.kept.key[0]
+        Option::None => panic("missing heading ViewBlock")
+      }
+    None => panic("missing heading_id")
+  }
+  debug_assert(!glyphs_lost.v, "Frame 2 must start with glyphs_lost == false so view_glyphs_held does not pre-evict")
+  // Arm mid-frame eviction in the earlier sibling and mutate list_sibling so Scroll::list rebuilds
+  // and calls ride_kept_for on `row` during the same view_paint pass.
+  evict_target.v = Some(evicted_key)
+  let gone_before = ride_glyphs_gone.v
+  let r_before = ride_drawn.v
+  list_sibling.set("v1")
+  t.frame()
+  debug_assert(evict_target.v is None, "mid-frame eviction hook must have executed during Frame 2 paint")
+  debug_assert(
+    gone_at_evict.v == gone_before && ride_glyphs_gone.v == gone_before,
+    "ride_glyphs_gone must not bump during Frame 2 (eviction happens mid-frame after view_glyphs_held)",
+  )
+  debug_assert(
+    ride_drawn.v == r_before,
+    "row must NOT replay stale ride_kept after mid-frame eviction (ride_drawn delta=\{ride_drawn.v - r_before})",
+  )
+  debug_assert(
+    text_cache.glyphs.get(evicted_key) is Some(_),
+    "mid-frame evicted heading glyph \{evicted_key} must be re-rasterized on the same frame",
+  )
+  t.dispose()
+}
+
+test "glyphs_held_drawn uses glyphs_mark_drawn end-to-end when an earlier glyph in block is missing" {
+  let fill_words = signals::signal("a")
+  let heading_words = signals::signal("")
+  let box_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(sidebar : view::View) {
+        let _ = sidebar
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+      })
+      let b = root.box(fn(v : view::View) {
+        let _ = v.words(view::Live::By(fn() { heading_words.get() }), look=view::words_plain)
+      })
+      box_id.v = Some(b.id())
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.glyph_box(120.0, 120.0)
+  heading_words.set(atlas_run(0x6C00, 4))
+  t.frame()
+  let (missing_key, live_key, live_u, live_v) = match box_id.v {
+    Some(id) =>
+      match view_blocks.get(id) {
+        Option::Some(b) => {
+          let mk = b.kept.key[0]
+          let lk = b.kept.key[3]
+          match text_cache.glyphs.get(lk) {
+            Some(g) => (mk, lk, g.u, g.v)
+            None => panic("missing live glyph 3")
+          }
+        }
+        Option::None => panic("missing heading ViewBlock")
+      }
+    None => panic("missing box_id")
+  }
+  // Remove only glyph 0 without setting glyphs_lost.v so Frame 2 enters before_full -> glyphs_held_drawn()
+  // with b.kept[0] missing and b.kept[3] still live. glyphs_still would early-return on index 0 and leave
+  // glyph 3 unprotected; glyphs_mark_drawn must keep glyph 3 pinned at (live_u, live_v).
+  text_cache.glyphs.remove(missing_key)
+  fill_words.set(atlas_run(0x6D00, 62))
+  t.frame()
+  let still_pinned = match text_cache.glyphs.get(live_key) {
+    Some(g) => g.u == live_u && g.v == live_v
+    None => false
+  }
+  debug_assert(
+    still_pinned,
+    "glyphs_held_drawn must pin later live glyphs via glyphs_mark_drawn even when glyph 0 is missing",
+  )
+  t.dispose()
+}
+
+test "view_glyphs_held bumps ride_glyphs_gone when only ride_kept rows lose glyphs" {
   let heading_words = signals::signal("")
   let row_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
@@ -678,16 +833,153 @@ test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
   t.check_looks(false)
   t.set_groups(true)
   t.glyph_box(40.0, 40.0)
-  heading_words.set(atlas_run(0x6800, 4))
+  heading_words.set(atlas_run(0x7000, 4))
   t.frame()
   let rid = match row_id.v {
     Some(id) => id
     None => panic("missing row_id")
   }
-  let k0 = match ride_kept.get(rid) {
-    Option::Some(k) => k
-    Option::None => panic("row must be cached in ride_kept")
+  let hid = match heading_id.v {
+    Some(id) => id
+    None => panic("missing heading_id")
   }
+  let evicted_key = match view_blocks.get(hid) {
+    Option::Some(b) => b.kept.key[0]
+    Option::None => panic("missing heading ViewBlock")
+  }
+  // Drop view_blocks entry so stale.length() == 0, while ride_kept still holds the evicted glyph.
+  view_blocks.remove(hid)
+  text_cache.glyphs.remove(evicted_key)
+  glyphs_lost.v = true
+  let gone_before = ride_glyphs_gone.v
+  view_glyphs_held(view::Tree::new(fn(_ : view::View) {}), 2.0)
+  debug_assert(
+    ride_kept.get(rid) is Option::None,
+    "stale ride_kept row must be removed by view_glyphs_held",
+  )
+  debug_assert(
+    ride_glyphs_gone.v == gone_before + 1,
+    "view_glyphs_held must bump ride_glyphs_gone when rows.length() > 0 even if stale.length() == 0",
+  )
+  t.dispose()
+}
+
+test "replaying a hosted island via ride_again spoils enclosing list_riding" {
+  let list_sibling = signals::signal("v0")
+  let list_held_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(main_pane : view::View) {
+        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
+          list_held_id.v = Some(s.id())
+          // Direct hosted island child of Scroll::list (ridings_rows == 0) so `island_rides(c)` caches it in `ride_kept`
+          // and subsequent frames hit `c.hosted` + `ride_again` directly under `list_riding.v`.
+          let _ = old(s, fn(ctx : Ctx) {
+            ctx.text("island") |> ignore
+          })
+            .width(view::Live::Is(Some(200.0)))
+            .height(view::Live::Is(Some(40.0)))
+          let _ = s.box(fn(sib : view::View) {
+            let _ = sib.words(view::Live::By(fn() { list_sibling.get() }), look=view::words_plain)
+          })
+        })
+      })
+    },
+    w=800.0,
+    h=600.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.set_groups(true)
+  // Paint enough unchanged frames for the hosted island to enter `ride_kept`.
+  list_sibling.set("v0")
+  t.frame()
+  list_sibling.set("v1")
+  t.frame()
+  list_sibling.set("v2")
+  t.frame()
+  list_sibling.set("v3")
+  t.frame()
+  // Final frame: sibling changes so Scroll::list rebuilds while the hosted island replays via ride_again.
+  // Because the hosted island is present inside the list, list_riding must be spoiled so the list
+  // is not cached in ride_kept.
+  let r0 = ride_drawn.v
+  list_sibling.set("v4")
+  t.frame()
+  let r1 = ride_drawn.v
+  debug_assert(r1 - r0 >= 1, "hosted island must replay via ride_again during list rebuild")
+  let lid = match list_held_id.v {
+    Some(id) => id
+    None => panic("missing list_held_id")
+  }
+  debug_assert(
+    ride_kept.get(lid) is Option::None,
+    "Scroll::list containing a replayed hosted island must be spoiled and not stored in ride_kept",
+  )
+  t.dispose()
+}
+
+test "mid-frame glyph eviction invalidates list_kept_for on the same frame" {
+  // True mid-frame eviction for Scroll::list (`list_kept_for`): Frame 1 caches the whole list in
+  // `ride_kept`; Frame 2 starts with `glyphs_lost == false`, then an earlier sibling's paint-time
+  // `morph_overlay` hook removes a heading glyph and sets `glyphs_lost.v = true` without bumping
+  // `ride_glyphs_gone.v`. `list_kept_for` must reject the stale list entry on the same frame and
+  // re-rasterize the evicted glyph instead of replaying the list's cached header.
+  let heading_words = signals::signal("")
+  let evict_target : signals::Ref[Option[Int]] = signals::ref_new(None)
+  let gone_at_evict : signals::Ref[Int] = signals::ref_new(-1)
+  let list_held_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(sidebar : view::View) {
+        let _ = sidebar
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(0xFF333333L))
+          .morph_overlay(
+            ground_drawn_fn=fn(_px : Double, _py : Double, _w : Double, _h : Double) -> view::GroundShape {
+              match evict_target.v {
+                Some(key) => {
+                  evict_target.v = None
+                  gone_at_evict.v = ride_glyphs_gone.v
+                  text_cache.glyphs.remove(key)
+                  glyphs_lost.v = true
+                }
+                None => ()
+              }
+              view::ground_as_laid
+            },
+          )
+      })
+      let _ = root.box(fn(main_pane : view::View) {
+        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
+          list_held_id.v = Some(s.id())
+          let _ = s.box(fn(c : view::View) {
+            let h = c.box(fn(hb : view::View) {
+              let _ = hb.words(view::Live::By(fn() { heading_words.get() }), look=view::words_plain)
+            })
+            heading_id.v = Some(h.id())
+          })
+        })
+      })
+    },
+    w=800.0,
+    h=600.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.set_groups(true)
+  t.glyph_box(40.0, 40.0)
+  heading_words.set(atlas_run(0x7400, 4))
+  t.frame()
+  let lid = match list_held_id.v {
+    Some(id) => id
+    None => panic("missing list_held_id")
+  }
+  debug_assert(ride_kept.get(lid) is Option::Some(_), "Scroll::list must be cached in ride_kept")
   let evicted_key = match heading_id.v {
     Some(hid) =>
       match view_blocks.get(hid) {
@@ -696,20 +988,90 @@ test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
       }
     None => panic("missing heading_id")
   }
-  // Simulate a mid-frame eviction after view_glyphs_held ran: remove one glyph and set glyphs_lost.v = true
-  // without bumping ride_glyphs_gone.v.
-  text_cache.glyphs.remove(evicted_key)
-  glyphs_lost.v = true
-  let r_before = ride_drawn.v
-  // Verify ride_kept_for rejects k0 directly when glyphs_lost.v is true.
-  let kept_ok = arr_all(k0.kept, fn(g) { glyphs_still(g, 2.0) })
-  debug_assert(!kept_ok, "arr_all(k.kept, glyphs_still) must detect the mid-frame evicted glyph")
-  // Also verify via full frame: after painting, the evicted glyph must be re-placed in text_cache.glyphs
-  // rather than skipped via stale ride_kept.
+  debug_assert(!glyphs_lost.v, "Frame 2 must start with glyphs_lost == false")
+  evict_target.v = Some(evicted_key)
+  let gone_before = ride_glyphs_gone.v
   t.frame()
+  debug_assert(evict_target.v is None, "mid-frame eviction hook must have executed during Frame 2 paint")
+  debug_assert(
+    gone_at_evict.v == gone_before && ride_glyphs_gone.v == gone_before,
+    "ride_glyphs_gone must not bump during Frame 2",
+  )
   debug_assert(
     text_cache.glyphs.get(evicted_key) is Some(_),
-    "evicted glyph must be re-rasterized when glyphs_lost.v was set (ride_drawn delta=\{ride_drawn.v - r_before})",
+    "mid-frame evicted glyph \{evicted_key} must be re-rasterized rather than skipped by stale list_kept_for",
+  )
+  t.dispose()
+}
+
+test "glyphs_held_drawn uses glyphs_mark_drawn for ride_kept rows when an earlier glyph is missing" {
+  let fill_words = signals::signal("a")
+  let heading_words = signals::signal("")
+  let row_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(sidebar : view::View) {
+        let _ = sidebar
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(main_pane : view::View) {
+        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
+          let r = s.box(fn(c : view::View) {
+            let h = c.box(fn(hb : view::View) {
+              let _ = hb.words(view::Live::By(fn() { heading_words.get() }), look=view::words_plain)
+            })
+            heading_id.v = Some(h.id())
+          })
+          row_id.v = Some(r.id())
+        })
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.set_groups(true)
+  t.glyph_box(120.0, 120.0)
+  heading_words.set(atlas_run(0x7600, 4))
+  t.frame()
+  let rid = match row_id.v {
+    Some(id) => id
+    None => panic("missing row_id")
+  }
+  debug_assert(ride_kept.get(rid) is Option::Some(_), "row must be cached in ride_kept")
+  let (missing_key, live_key, live_u, live_v) = match heading_id.v {
+    Some(hid) =>
+      match view_blocks.get(hid) {
+        Option::Some(b) => {
+          let mk = b.kept.key[0]
+          let lk = b.kept.key[3]
+          match text_cache.glyphs.get(lk) {
+            Some(g) => (mk, lk, g.u, g.v)
+            None => panic("missing live glyph 3")
+          }
+        }
+        Option::None => panic("missing heading ViewBlock")
+      }
+    None => panic("missing heading_id")
+  }
+  // Remove glyph 0 without setting glyphs_lost.v so Frame 2 enters before_full -> glyphs_held_drawn()
+  // through the `ride_kept` early-return branch (`for g in k.kept { glyphs_mark_drawn(g, sc) }`).
+  // With `glyphs_still`, index 0 missing would early-return and leave glyph 3 unprotected from eviction.
+  text_cache.glyphs.remove(missing_key)
+  fill_words.set(atlas_run(0x7700, 62))
+  t.frame()
+  let still_pinned = match text_cache.glyphs.get(live_key) {
+    Some(g) => g.u == live_u && g.v == live_v
+    None => false
+  }
+  debug_assert(
+    still_pinned,
+    "glyphs_held_drawn must pin later live glyphs in ride_kept via glyphs_mark_drawn even when glyph 0 is missing",
   )
   t.dispose()
 }
