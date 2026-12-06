@@ -910,14 +910,9 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
   // out: laid out whole at the height it comes to, measured so, and moved so its bottom is the node's bottom (its top
   // cut there as it grows, the room over it empty as it closes)
   if s.come_style.come_foot && perform && known(kh) {
-    s.come_mut().come_foot = false
-    let now = s.come_style.come_now
-    s.come_mut().come_now = undef
-    size_uncached(node, kw, undef, aw, ah, cb_w, cb_h, false) |> ignore
+    size_uncached_raw(node, s, kw, undef, aw, ah, cb_w, cb_h, false) |> ignore
     let natural = out_h.v
-    let w = size_uncached(node, kw, natural, aw, ah, cb_w, cb_h, perform)
-    s.come_mut().come_now = now
-    s.come_mut().come_foot = true
+    let w = size_uncached_raw(node, s, kw, natural, aw, ah, cb_w, cb_h, perform)
     come_keep_foot(node, kh - natural)
     out_h.v = kh
     return w
@@ -927,27 +922,21 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
   // row's item at its basis), what it holds laid out whole all the same
   if known(s.come_style.come_now) && s.come_style.come_across {
     if !known(kw) {
-      let now = s.come_style.come_now
-      s.come_mut().come_now = undef
-      let natural = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, false)
-      s.come_mut().come_now = now
+      let natural = size_uncached_raw(node, s, kw, kh, aw, ah, cb_w, cb_h, false)
       let wide = come_height(s, natural)
       if known(wide) {
-        size_uncached(node, natural, kh, aw, ah, cb_w, cb_h, perform) |> ignore
+        size_uncached_raw(node, s, natural, kh, aw, ah, cb_w, cb_h, perform) |> ignore
         return wide
       }
     } else if perform && s.come_style.come_k < 1.0 && s.come_style.come_whole > kw {
-      size_uncached(node, s.come_style.come_whole, kh, aw, ah, cb_w, cb_h, perform) |> ignore
+      size_uncached_raw(node, s, s.come_style.come_whole, kh, aw, ah, cb_w, cb_h, perform) |> ignore
       return kw
     }
   } else if known(s.come_style.come_now) && !known(kh) {
     // an item coming or going: as tall as its way has got of what it comes to (as its style says, or what it holds comes
     // to), what it holds laid out whole from its top in that (Style's come_*); not where what lays it out gives it its
     // height
-    let now = s.come_style.come_now
-    s.come_mut().come_now = undef
-    size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, false) |> ignore
-    s.come_mut().come_now = now
+    size_uncached_raw(node, s, kw, kh, aw, ah, cb_w, cb_h, false) |> ignore
     let natural = out_h.v
     let tall = come_height(s, natural)
     if known(tall) {
@@ -957,7 +946,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       // node told its room (View::by_room) measured in a room offered comes to what it holds there, and laid out again
       // at that width it is told another room and lays it out otherwise, a table's rows beside each other at 760 and
       // 586 wide stacked, frame after frame: tiled process rows and switch sweeps)
-      let w = size_uncached(node, kw, natural, aw, ah, cb_w, cb_h, perform)
+      let w = size_uncached_raw(node, s, kw, natural, aw, ah, cb_w, cb_h, perform)
       if perform {
         come_keep_foot(node, tall - natural)
       }
@@ -975,14 +964,10 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     let fw = if known(kw) {
       kw
     } else {
-      let now = s.come_style.come_now
-      s.come_mut().come_now = undef
-      let w = size_uncached(node, kw, undef, aw, ah, cb_w, cb_h, false)
-      s.come_mut().come_now = now
-      w
+      size_uncached_raw(node, s, kw, undef, aw, ah, cb_w, cb_h, false)
     }
     if natural > kh {
-      let w = size_uncached(node, fw, natural, aw, ah, cb_w, cb_h, perform)
+      let w = size_uncached_raw(node, s, fw, natural, aw, ah, cb_w, cb_h, perform)
       out_h.v = kh
       return w
     }
@@ -991,6 +976,12 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     // again below, layout_flex)
     s.come_mut().come_k = 1.0
   }
+  size_uncached_raw(node, s, kw, kh, aw, ah, cb_w, cb_h, perform)
+}
+
+///|
+/// Core uncached sizing without re-entering `node`'s own `come_*` wrappers.
+fn size_uncached_raw(node : Node, s : Style, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, perform : Bool) -> Double {
   // The box remains live across layout_flex and measure callbacks.
   // A nested size call takes the next slot, even before a flex pool is entered.
   let d = box_depth.v
