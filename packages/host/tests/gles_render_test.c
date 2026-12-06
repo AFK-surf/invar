@@ -206,12 +206,14 @@ static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const G
 
 static int track_scratch_clears;
 static GLuint scratch_clear_ignore_fb;
+static GLuint scratch_clear_ignore_fb2;
 static int fb_scratch_clears_scissored;
 static int fb_scratch_clears_unscissored;
 static int fb_scratch_clear_max_w;
 static int fb_scratch_clear_max_h;
 static void checked_clear(GLbitfield mask) {
-  if (track_scratch_clears && current_draw_fb != 0 && current_draw_fb != scratch_clear_ignore_fb) {
+  if (track_scratch_clears && current_draw_fb != 0 &&
+      current_draw_fb != scratch_clear_ignore_fb && current_draw_fb != scratch_clear_ignore_fb2) {
     if (glIsEnabled(GL_SCISSOR_TEST)) {
       GLint box[4] = {0, 0, 0, 0};
       epoxy_glGetIntegerv(GL_SCISSOR_BOX, box);
@@ -3645,27 +3647,34 @@ int main(void) {
           CHECK(slots_total_bytes() <= MB_GLASS_CACHE_MAX_BYTES);
           CHECK(fb_invalidates_while_scissored == 0);
 
-          // 4) Oversized scratch pyramid + small glass capture: partial post_pass_ex clears MUST be scissored
-          //    to the small pass write rectangle (never expanding TBDR renderArea to the 512x512 backing FBO).
+          // 4) Oversized scratch pyramid + small glass capture: after warming 3 slots for tid=-20 (so frame 4
+          //    reuses an existing slot texture with zero level_tex init clears), every partial post_pass_ex clear
+          //    into the oversized 512x512 scratch pyramid MUST be scissored to the small pass write rectangle.
           {
-            fb_scratch_clears_scissored = 0;
-            fb_scratch_clears_unscissored = 0;
-            fb_scratch_clear_max_w = 0;
-            fb_scratch_clear_max_h = 0;
-            scratch_clear_ignore_fb = target_fb;
-            track_scratch_clears = 1;
-            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.35, 0.36, 0.38, 0, cur_w, cur_h);
-            rect_at(sc + 1 * MB_INST, 20, 20, 60, 22, 6, 0.9, 0.9, 0.9, -20, cur_w, cur_h);
-            sc[1 * MB_INST + 4] = 11.0f;
-            sc[1 * MB_INST + 6] = 1.0f;
-            sc[1 * MB_INST + 7] = 6.0f;
-            sc[1 * MB_INST + 11] = 0.4f;
-            sc[1 * MB_INST + 15] = 1.0f;
-            sc[1 * MB_INST + 16] = 20.0f; sc[1 * MB_INST + 17] = 20.0f;
-            sc[1 * MB_INST + 18] = 80.0f; sc[1 * MB_INST + 19] = 42.0f;
-            sc[1 * MB_INST + 21] = 6.0f;
-            canvas_ok = 0;
-            gl_present(sc, 2, 0.35, 0.36, 0.38);
+            for (int k = 0; k < 4; k++) {
+              if (k == 3) {
+                fb_scratch_clears_scissored = 0;
+                fb_scratch_clears_unscissored = 0;
+                fb_scratch_clear_max_w = 0;
+                fb_scratch_clear_max_h = 0;
+                scratch_clear_ignore_fb = target_fb;
+                scratch_clear_ignore_fb2 = canvas_fb;
+                track_scratch_clears = 1;
+              }
+              double bg = 0.30 + 0.05 * (double)k;
+              rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, bg, 0.36, 0.38, 0, cur_w, cur_h);
+              rect_at(sc + 1 * MB_INST, 20, 20, 60, 22, 6, 0.9, 0.9, 0.9, -20, cur_w, cur_h);
+              sc[1 * MB_INST + 4] = 11.0f;
+              sc[1 * MB_INST + 6] = 1.0f;
+              sc[1 * MB_INST + 7] = 6.0f;
+              sc[1 * MB_INST + 11] = 0.4f;
+              sc[1 * MB_INST + 15] = 1.0f;
+              sc[1 * MB_INST + 16] = 20.0f; sc[1 * MB_INST + 17] = 20.0f;
+              sc[1 * MB_INST + 18] = 80.0f; sc[1 * MB_INST + 19] = 42.0f;
+              sc[1 * MB_INST + 21] = 6.0f;
+              canvas_ok = 0;
+              gl_present(sc, 2, bg, 0.36, 0.38);
+            }
             track_scratch_clears = 0;
             CHECK(fb_scratch_clears_scissored > 0);
             CHECK(fb_scratch_clears_unscissored == 0);
