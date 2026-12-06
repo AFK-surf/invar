@@ -1734,6 +1734,18 @@ def _get_cached_file_lines(file_lines_cache, file_path):
     return lines
 
 
+def _byte_col_to_char_idx(line_str, byte_col):
+    """Convert a 1-based UTF-8 byte column (as emitted by `pionc query analyze`) into a
+    0-based Python character index on `line_str`."""
+    target = max(0, int(byte_col or 1) - 1)
+    b = 0
+    for idx, ch in enumerate(line_str):
+        if b >= target:
+            return idx
+        b += len(ch.encode("utf-8"))
+    return len(line_str)
+
+
 def _extract_closure_body_with_start_pos(lines, start_line, start_col):
     if not lines or start_line <= 0 or start_line > len(lines):
         return ("", start_line, 1)
@@ -1741,7 +1753,7 @@ def _extract_closure_body_with_start_pos(lines, start_line, start_col):
     chunk_lines = lines[start_line - 1 : min(len(lines), start_line - 1 + 250)]
     if not chunk_lines:
         return ("", start_line, 1)
-    col0 = max(0, int(start_col or 1) - 1)
+    col0 = _byte_col_to_char_idx(chunk_lines[0], start_col)
     text = chunk_lines[0][col0:] + "".join(chunk_lines[1:])
     # Find opening '{' of closure body
     open_idx = text.find("{")
@@ -1981,7 +1993,7 @@ def _walk_scoped_aliases(cleaned, scope_stack, on_call, out_aliases=None, next_i
             lhs = m.group(1)
             scope_stack[-1][lhs] = fresh(lhs)
         else:
-            on_call(m.group(1), m.group(3), scope_stack, m.start(2))
+            on_call(m.group(1), m.group(3), scope_stack, m.start(1), m.start(2))
     if out_aliases is not None:
         for layer in scope_stack:
             out_aliases.update(layer)
@@ -2003,7 +2015,7 @@ def _analyze_effect_signal_identity(file_lines_cache, fpath, line, col, captures
     read_roots = set()
     write_roots = set()
 
-    def on_call(recv, meth, scope_stack, _pos=0):
+    def on_call(recv, meth, scope_stack, _recv_start=0, _dot_pos=0):
         ident = _lookup_binding(recv, scope_stack)
         if ident not in captured_identities:
             return
@@ -2039,9 +2051,12 @@ def _analyze_effect_module_signal_self_write(file_lines_cache, fpath, line, col,
         is_write = tgt in REACTIVE_SIGNAL_WRITES
         if not is_read and not is_write:
             continue
-        site = (int(c.get("line", 0) or 0), int(c.get("col", 0) or 0))
-        if site[0] <= 0 or site[1] <= 0:
+        cln = int(c.get("line", 0) or 0)
+        ccol = int(c.get("col", 0) or 0)
+        if cln <= 0 or cln > len(lines) or ccol <= 0:
             continue
+        char_col = _byte_col_to_char_idx(lines[cln - 1], ccol) + 1
+        site = (cln, char_col)
         if is_read:
             typed_read_sites.add(site)
         if is_write:
@@ -2055,7 +2070,10 @@ def _analyze_effect_module_signal_self_write(file_lines_cache, fpath, line, col,
     read_roots = set()
     write_roots = set()
 
-    def on_call(recv, _meth, scope_stack, dot_pos):
+    def on_call(recv, _meth, scope_stack, recv_start, dot_pos):
+        before = cleaned[:recv_start].rstrip()
+        if before.endswith(".") or before.endswith("::"):
+            return
         nl_count = cleaned.count("\n", 0, dot_pos)
         call_line = body_start_line + nl_count
         if nl_count == 0:

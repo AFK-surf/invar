@@ -858,6 +858,17 @@ pub fn bad_module_window_slot_nested_shadow() -> () -> Unit {
 }
 '
 
+add_glass_error_case "pos_e009_module_window_slot_utf8_prefix" "INVAR_E009_EFFECT_SELF_WRITE:ui::WindowSlot::set" '
+import "signals"
+import "ui"
+
+let mod_slot_utf8 : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+
+pub fn bad_module_window_slot_utf8() -> () -> Unit {
+  signals::effect(fn() -> Unit { let _ = "窗口"; mod_slot_utf8.set(mod_slot_utf8.get() + 1) })
+}
+'
+
 add_glass_error_case "pos_e009_window_slot_helper_read" "INVAR_E009_EFFECT_SELF_WRITE:ui::WindowSlot::set" '
 import "signals"
 import "ui"
@@ -880,6 +891,9 @@ import "ui"
 let mod_src_slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
 let mod_dst_slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
 let mod_counts_map : Map[Int, Int] = Map::new()
+struct SlotModel { slot : ui::WindowSlot[Int] }
+let mod_left_model : SlotModel = SlotModel::{ slot: mod_src_slot }
+let mod_right_model : SlotModel = SlotModel::{ slot: mod_dst_slot }
 
 pub fn ok_two_module_slots() -> () -> Unit {
   signals::effect(fn() -> Unit {
@@ -895,6 +909,12 @@ pub fn ok_two_module_slots() -> () -> Unit {
 pub fn ok_mixed_same_line() -> () -> Unit {
   signals::effect(fn() -> Unit {
     { let x = mod_src_slot; let _ = x.get() }; { let x = mod_dst_slot; x.set(10) }; { let x = mod_counts_map; let _ = x.get(0); x.set(0, 10) }
+  })
+}
+
+pub fn ok_peer_fields() -> () -> Unit {
+  signals::effect(fn() -> Unit {
+    mod_right_model.slot.set(mod_left_model.slot.get())
   })
 }
 '
