@@ -1,0 +1,193 @@
+// End-to-end 3x GPU offscreen pixel test for `view::GlyphLook` per-glyph rotation (`turn`) and color (`color`).
+// Verifies on real Metal (macOS) and EGL/GLES3 (Linux llvmpipe) that:
+// 1. A tall vertical glyph (`I`) rotated by pi/2 renders horizontally (ink bbox width > height) in its explicit color.
+// 2. Per-glyph color & rotation work simultaneously on a single `View::words` node without duplicating nodes.
+
+import "halt"
+import "host"
+import "hostapi"
+import "ui"
+import "view"
+
+fn glf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_invar_glyph_look_film_test: " + msg, loc="zz_invar_glyph_look_film_test.pion")
+  }
+}
+
+fn glf_load_rgba(path : String) -> (Int, Int, FixedArray[Byte]) {
+  host::install()
+  let img_id = hostapi::image_load(path, 4096)
+  glf_check(img_id > 0, "image_load must succeed for " + path)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 200 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  glf_check(st == 1, "decoded PNG must reach ready state for " + path)
+  let pw = info[0].to_int()
+  let ph = info[1].to_int()
+  let px = FixedArray::make(pw * ph * 4, 0 as Byte)
+  glf_check(hostapi::image_pixels(img_id, px), "image_pixels must succeed for " + path)
+  (pw, ph, px)
+}
+
+test "glyph_look_3x_gpu_rotation_and_per_glyph_color" {
+  if !is_supported() {
+    return
+  }
+  let env_path = ui::env("INVAR_GLYPH_LOOK_SHOT")
+  let png_path = if env_path != "" {
+    env_path
+  } else {
+    "/tmp/invar_glyph_look_3x_" + hostapi::now().to_int().to_string() + ".png"
+  }
+  let palette : Array[Int64] = [
+    0xFF3B30FFL,
+    0xFF9500FFL,
+    0x34C759FFL,
+    0x007AFFFFL,
+    0xAF52DEFFL,
+  ]
+  let w_pt = 420.0
+  let h_pt = 220.0
+  let sc = 3.0
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      let _ = root.as_col().size(w_pt, h_pt).bg(0xFFFFFFFFL).pad_all(20.0).gap(view::Live::Is(14.0))
+      // Row 1: Single tall 'I' upright (left) vs rotated 90 deg + red (right), proving real GPU rotation & color.
+      let _ = root.box(fn(row : view::View) -> Unit {
+        let _ = row.as_row().size(380.0, 96.0).gap(view::Live::Is(20.0))
+        let _ = row.box(fn(box_a : view::View) -> Unit {
+          let _ = box_a.size(180.0, 96.0).bg(0xF8FAFCFFL).r(10.0)
+          let _ = box_a.box(fn(t : view::View) -> Unit {
+            let _ = t
+            .over_xy(74.0, 18.0)
+            .words(view::Live::Is("I"), look=view::WordsLook::of(52.0, weight=700))
+            .ink(view::Live::Is(0x111827FFL))
+          })
+        })
+        let _ = row.box(fn(box_b : view::View) -> Unit {
+          let _ = box_b.size(180.0, 96.0).bg(0xF8FAFCFFL).r(10.0)
+          let _ = box_b.box(fn(t : view::View) -> Unit {
+            let _ = t
+            .over_xy(74.0, 18.0)
+            .words(view::Live::Is("I"), look=view::WordsLook::of(52.0, weight=700))
+            .ink(view::Live::Is(0x111827FFL))
+            .glyphs_by(view::Live::Is(0), fn(_, _at) {
+              view::GlyphLook::of(turn=1.5707963267948966, color=0xFF3B30FFL)
+            })
+          })
+        })
+      })
+      // Row 2: WaveText-style rainbow kinetic word on a single node (per-glyph dy, turn, color).
+      let _ = root.box(fn(wave : view::View) -> Unit {
+        let _ = wave.size(380.0, 70.0).bg(0xF8FAFCFFL).r(10.0).pad_all(14.0)
+        let _ = wave.box(fn(t : view::View) -> Unit {
+          let _ = t
+          .words(view::Live::Is("Invar Wave"), look=view::WordsLook::of(30.0, weight=700))
+          .ink(view::Live::Is(0x111827FFL))
+          .glyphs_by(view::Live::Is(0), fn(_, at) {
+            let idx = at.index
+            let phase = idx.to_double() * 0.7
+            let dy = -6.0 * phase.sin()
+            let turn = 0.24 * phase.cos()
+            let col = palette[idx % palette.length()]
+            view::GlyphLook::of(dy=dy, turn=turn, color=col)
+          })
+        })
+      })
+    },
+    path=png_path,
+    w=w_pt,
+    h=h_pt,
+    scale=sc,
+  )
+  glf_check(ok, "film::picture must succeed")
+  let (pw, ph, px) = glf_load_rgba(png_path)
+  glf_check(pw == 1260 && ph == 660, "expected 1260x660 3x PNG, got \{pw}x\{ph}")
+
+  // Measure upright dark 'I' ink bbox in box_a ([20..200] x [20..116] pt -> [60..600] x [60..348] px).
+  let mut a_min_x = pw
+  let mut a_max_x = -1
+  let mut a_min_y = ph
+  let mut a_max_y = -1
+  let mut y = 66
+  while y < 342 {
+    let mut x = 66
+    while x < 594 {
+      let o = (y * pw + x) * 4
+      let r = px[o].to_int()
+      let g = px[o + 1].to_int()
+      let b = px[o + 2].to_int()
+      if r < 100 && g < 100 && b < 100 {
+        if x < a_min_x { a_min_x = x }
+        if x > a_max_x { a_max_x = x }
+        if y < a_min_y { a_min_y = y }
+        if y > a_max_y { a_max_y = y }
+      }
+      x += 1
+    }
+    y += 1
+  }
+  let a_w = a_max_x - a_min_x + 1
+  let a_h = a_max_y - a_min_y + 1
+  glf_check(a_max_x > a_min_x && a_h * 2 > a_w * 3, "upright 'I' must be taller than wide, got \{a_w}x\{a_h}")
+
+  // Measure 90-degree rotated red 'I' ink bbox in box_b ([220..400] x [20..116] pt -> [660..1200] x [60..348] px).
+  let mut b_min_x = pw
+  let mut b_max_x = -1
+  let mut b_min_y = ph
+  let mut b_max_y = -1
+  let mut red_px = 0
+  let mut ry = 66
+  while ry < 342 {
+    let mut rx = 666
+    while rx < 1194 {
+      let o = (ry * pw + rx) * 4
+      let r = px[o].to_int()
+      let g = px[o + 1].to_int()
+      let b = px[o + 2].to_int()
+      if r > 200 && g < 110 && b < 110 {
+        red_px += 1
+        if rx < b_min_x { b_min_x = rx }
+        if rx > b_max_x { b_max_x = rx }
+        if ry < b_min_y { b_min_y = ry }
+        if ry > b_max_y { b_max_y = ry }
+      }
+      rx += 1
+    }
+    ry += 1
+  }
+  let b_w = b_max_x - b_min_x + 1
+  let b_h = b_max_y - b_min_y + 1
+  glf_check(red_px > 400, "rotated red 'I' must draw red ink pixels, got \{red_px}")
+  glf_check(b_w * 2 > b_h * 3, "90-degree rotated 'I' must be wider than tall, got \{b_w}x\{b_h}")
+
+  // Verify Row 2 rainbow wave contains distinct red, green, and blue ink pixels in one node.
+  let mut wave_red = 0
+  let mut wave_green = 0
+  let mut wave_blue = 0
+  let mut wy = 396
+  while wy < 594 {
+    let mut wx = 66
+    while wx < 1194 {
+      let o = (wy * pw + wx) * 4
+      let r = px[o].to_int()
+      let g = px[o + 1].to_int()
+      let b = px[o + 2].to_int()
+      if r > 210 && g < 100 && b < 100 { wave_red += 1 }
+      if g > 170 && r < 100 && b < 130 { wave_green += 1 }
+      if b > 210 && r < 80 && g < 160 { wave_blue += 1 }
+      wx += 1
+    }
+    wy += 1
+  }
+  glf_check(
+    wave_red > 150 && wave_green > 150 && wave_blue > 150,
+    "single-node rainbow wave must render red/green/blue glyphs (r=\{wave_red}, g=\{wave_green}, b=\{wave_blue})",
+  )
+}

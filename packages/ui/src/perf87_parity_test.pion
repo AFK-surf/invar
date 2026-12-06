@@ -286,6 +286,7 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
     w: 90.0,
     h: 80.0,
     glyphs: glyphs,
+    glyph_color_locked: [],
     kept: KeptGlyphs::new(),
   }
   let prev_ink_r = glass_paint.ink_r

@@ -1144,8 +1144,10 @@ pub fn Tree::takes_points(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
-/// How a glyph is drawn over how it is laid out: its opacity, offsets and uniform scale about its ink's middle. `sx`
-/// scales horizontally about its advance's middle. One type for an old view's glyphs (ui's Ctx::glyphs_by, @ui.GlyphLook)
+/// How a glyph is drawn over how it is laid out: its opacity, offsets, uniform scale about its ink's middle,
+/// horizontal scale `sx` about its advance's middle, clockwise rotation `turn` (radians) about its ink's middle,
+/// and optional per-glyph ink override `color` (`0xRRGGBBAAL`; `None` keeps the node/run ink; color emoji keep
+/// their native colors while still obeying `alpha`). One type for an old view's glyphs (ui's Ctx::glyphs_by)
 /// and a node's (View::glyphs_by).
 
 #derive(Eq)
@@ -1155,6 +1157,28 @@ pub struct GlyphLook {
   pub dy : Double
   pub scale : Double
   pub sx : Double
+  pub turn : Double
+  pub color : Option[Int64]
+}
+
+///|
+/// A glyph drawn as laid out, with no offset, scale, rotation, or ink override.
+pub fn GlyphLook::still() -> GlyphLook {
+  GlyphLook::{ alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0, turn: 0.0, color: None }
+}
+
+///|
+/// Constructs a `GlyphLook` with optional overrides (defaults to `GlyphLook::still()`).
+pub fn GlyphLook::of(
+  alpha~ : Double = 1.0,
+  dx~ : Double = 0.0,
+  dy~ : Double = 0.0,
+  scale~ : Double = 1.0,
+  sx~ : Double = 1.0,
+  turn~ : Double = 0.0,
+  color? : Int64,
+) -> GlyphLook {
+  GlyphLook::{ alpha, dx, dy, scale, sx, turn, color }
 }
 ///|
 /// A glyph as it is painted, for its own look (View::glyphs_by; an old view's Ctx::glyphs_by):

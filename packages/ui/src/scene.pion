@@ -1404,6 +1404,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     let set_x = gx
     let set_y = gy
     let mut ga = alpha
+    let mut g_turn = 0.0
+    let mut g_color : Option[Int64] = None
     match own {
       Some(l) => {
         let ink_x = gx + gw * (1.0 - l.scale) / 2.0
@@ -1414,6 +1416,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
         gw = gw * l.scale * l.sx
         gh = gh * l.scale
         ga = alpha * l.alpha
+        g_turn = l.turn
+        g_color = l.color
       }
       Option::None => ()
     }
@@ -1437,9 +1441,11 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     // (its halo's, where its words have one: halo.pion)
     halo_told(self.ninst, key)
     glyph_pushing.v = true
+    let has_custom_color = !g.color && g_color is Some(_)
+    let glyph_kind = if g.color { 3.0 } else if has_custom_color { 1.0 } else if adaptive { 7.0 } else { 1.0 }
     let mut line_dx = 0.0
     let mut line_dy = 0.0
-    if mark_line && !g.color {
+    if mark_line && !g.color && !has_custom_color {
       let gcx = gx + gw * 0.5
       let gcy = gy + gh * 0.5
       if has_word_cx[c] {
@@ -1447,14 +1453,39 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       }
       line_dy = top + tl.line_h * 0.5 - gcy
     }
-    self.push_inst(gx, gy, gw, gh, 0.0, if g.color { 3.0 } else if adaptive { 7.0 } else { 1.0 }, line_dx, line_dy, if g.color {
+    let glyph_col = if g.color {
       0xFFFFFFFFL
-    } else if spans.is_empty() {
-      color
     } else {
-      span_color(spans, s.starts[c], color)
-    }, ga, g.u, g.v, // (its pixels in the atlas: as many as the host made)
+      match g_color {
+        Some(oc) => oc
+        Option::None =>
+        if spans.is_empty() {
+          color
+        } else {
+          span_color(spans, s.starts[c], color)
+        }
+      }
+    }
+    let saved_ink = ink_now.v
+    if has_custom_color {
+      ink_now.v = None
+    }
+    self.push_inst(gx, gy, gw, gh, 0.0, glyph_kind, line_dx, line_dy, glyph_col, ga, g.u, g.v, // (its pixels in the atlas: as many as the host made)
     g.gw * (sc / zoom), g.gh * (sc / zoom))
+    if has_custom_color {
+      ink_now.v = saved_ink
+      match glyph_color_locks.v {
+        Some(locks) => locks.push(self.ninst - 1)
+        Option::None => ()
+      }
+    }
+    if g_turn != 0.0 && g_turn == g_turn && g_turn.abs() < 1.0e9 {
+      let bi = (self.ninst - 1) * inst_size
+      self.inst[bi + 32] = g_turn.to_float()
+      self.inst[bi + 33] = (gx + gw * 0.5).to_float()
+      self.inst[bi + 34] = (gy + gh * 0.5).to_float()
+      self.inst[bi + 35] = 1.0f
+    }
     glyph_pushing.v = false
     if inst_owners_kept() {
       let x0 = ox + dx + tl.xs[c] + s.pad

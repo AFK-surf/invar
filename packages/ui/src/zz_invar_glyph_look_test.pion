@@ -1,0 +1,202 @@
+// Regression tests for `view::GlyphLook` per-glyph rotation (`turn`) and per-glyph color (`color`)
+// across plain text, rich runs, `view_blit` subpixel snapping, `View::scale`/`View::turn` composition,
+// adaptive glass ink locking, and NaN/Inf rotation guards.
+
+fn gl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_invar_glyph_look_test: " + msg, loc="zz_invar_glyph_look_test.pion")
+  }
+}
+
+fn gl_collect_glyphs(scene : Scene) -> Array[(Int, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double)] {
+  let out : Array[(Int, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double)] = []
+  let mut i = 0
+  while i < scene.ninst {
+    let b = i * inst_size
+    let kind = scene.inst[b + 5].to_double()
+    if kind == 1.0 || kind == 3.0 || kind == 7.0 {
+      out.push((
+        kind.to_int(),
+        scene.inst[b + 0].to_double(),
+        scene.inst[b + 1].to_double(),
+        scene.inst[b + 2].to_double(),
+        scene.inst[b + 3].to_double(),
+        scene.inst[b + 8].to_double(),
+        scene.inst[b + 9].to_double(),
+        scene.inst[b + 10].to_double(),
+        scene.inst[b + 11].to_double(),
+        scene.inst[b + 32].to_double(),
+        scene.inst[b + 33].to_double(),
+        scene.inst[b + 34].to_double(),
+        scene.inst[b + 35].to_double(),
+      ))
+    }
+    i += 1
+  }
+  out
+}
+
+test "GlyphLook: plain text per-glyph turn, color, alpha, and NaN guard" {
+  let base_col = 0x112233FFL
+  let red_col = 0xFF3B30FFL
+  let blue_half = 0x007AFF80L
+  let nan = 0.0 / 0.0
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      let _ = root.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .words(view::Live::Is("ABCD"), look=view::WordsLook::of(24.0))
+        .ink(view::Live::Is(base_col))
+        .glyphs_by(view::Live::Is(0), fn(_, at) {
+          if at.index == 0 {
+            view::GlyphLook::still()
+          } else if at.index == 1 {
+            view::GlyphLook::of(turn=0.35, color=red_col)
+          } else if at.index == 2 {
+            view::GlyphLook::of(turn=-0.5, color=blue_half, alpha=0.5)
+          } else {
+            view::GlyphLook::of(turn=nan)
+          }
+        })
+      })
+    },
+    w=320.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t.frame()
+  let gs = gl_collect_glyphs(t.scene())
+  gl_check(gs.length() == 4, "expected 4 glyphs for ABCD, got \{gs.length()}")
+
+  // Glyph 0 ('A'): unrotated, base ink
+  let (k0, _, _, _, _, r0, g0, b0, a0, rot0, _, _, _) = gs[0]
+  gl_check(k0 == 1 && rot0 == 0.0, "glyph 0 must be unrotated kind 1")
+  gl_check((r0 - 17.0 / 255.0).abs() < 0.01 && (g0 - 34.0 / 255.0).abs() < 0.01 && (b0 - 51.0 / 255.0).abs() < 0.01 && (a0 - 1.0).abs() < 0.01, "glyph 0 must keep base ink")
+
+  // Glyph 1 ('B'): turn=0.35 about glyph ink center, screen clip=1, red ink
+  let (k1, x1, y1, w1, h1, r1, g1, b1, a1, rot1, cx1, cy1, sc1) = gs[1]
+  gl_check(k1 == 1, "glyph 1 must be kind 1")
+  gl_check((rot1 - 0.35).abs() < 1.0e-4, "glyph 1 turn expected 0.35, got \{rot1}")
+  gl_check((cx1 - (x1 + w1 * 0.5)).abs() < 0.02 && (cy1 - (y1 + h1 * 0.5)).abs() < 0.02, "glyph 1 pivot must match ink center")
+  gl_check((sc1 - 1.0).abs() < 0.01, "glyph 1 must use screen-space clip (rot.w == 1)")
+  gl_check((r1 - 1.0).abs() < 0.01 && (g1 - 59.0 / 255.0).abs() < 0.01 && (b1 - 48.0 / 255.0).abs() < 0.01 && (a1 - 1.0).abs() < 0.01, "glyph 1 must use red color override")
+
+  // Glyph 2 ('C'): turn=-0.5, semi-transparent color multiplied by alpha=0.5
+  let (_, _, _, _, _, r2, g2, b2, a2, rot2, _, _, _) = gs[2]
+  gl_check((rot2 + 0.5).abs() < 1.0e-4, "glyph 2 turn expected -0.5, got \{rot2}")
+  gl_check(r2.abs() < 0.01 && (g2 - 122.0 / 255.0).abs() < 0.01 && (b2 - 1.0).abs() < 0.01, "glyph 2 RGB must match blue")
+  gl_check((a2 - (128.0 / 255.0 * 0.5)).abs() < 0.02, "glyph 2 alpha must combine color alpha * gl.alpha, got \{a2}")
+
+  // Glyph 3 ('D'): NaN turn guarded to 0.0
+  let (_, _, _, _, _, _, _, _, _, rot3, _, _, _) = gs[3]
+  gl_check(rot3 == 0.0, "NaN turn must be ignored (got \{rot3})")
+  t.dispose()
+}
+
+test "GlyphLook: rich runs, view_blit subpixel snap, View::scale and View::turn composition" {
+  let off_sig = signals::signal((0.0, 0.0))
+  let sc_sig = signals::signal(1.0)
+  let node_turn_sig = signals::signal(0.0)
+  let run0_col = 0x222222FFL
+  let run1_col = 0x00AA55FFL
+  let ov_col = 0xFF9500FFL
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.padding(view::Live::Is((30.0, 30.0, 30.0, 30.0)))
+      let _ = root.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .offset(view::Live::By(fn() { off_sig.get() }))
+        .scale(view::Live::By(fn() { sc_sig.get() }))
+        .turn(view::Live::By(fn() { node_turn_sig.get() }))
+        .words_runs(
+          view::Live::Is([
+            text::Run::{ ..text::plain("Hi"), color: run0_col },
+            text::Run::{ ..text::plain("Go"), color: run1_col },
+          ]),
+          look=view::WordsLook::of(22.0),
+        )
+        .glyphs_by(view::Live::Is(0), fn(_, at) {
+          if at.index == 1 {
+            view::GlyphLook::of(turn=0.25, color=ov_col)
+          } else {
+            view::GlyphLook::still()
+          }
+        })
+      })
+    },
+    w=320.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.frame()
+  // Move by fractional offset so `view_blit` reuses the cached ViewBlock and subpixel-snaps glyphs.
+  off_sig.set((7.3, 4.7))
+  t.frame()
+  let gs1 = gl_collect_glyphs(t.scene())
+  gl_check(gs1.length() == 4, "expected 4 rich glyphs, got \{gs1.length()}")
+  let (_, x1, y1, w1, h1, r1, g1, b1, _, rot1, cx1, cy1, _) = gs1[1]
+  gl_check((rot1 - 0.25).abs() < 1.0e-4, "rich glyph 1 turn expected 0.25, got \{rot1}")
+  gl_check((cx1 - (x1 + w1 * 0.5)).abs() < 0.02 && (cy1 - (y1 + h1 * 0.5)).abs() < 0.02, "view_blit snapped pivot must stay at glyph center")
+  gl_check((r1 - 1.0).abs() < 0.01 && (g1 - 149.0 / 255.0).abs() < 0.01 && b1.abs() < 0.01, "rich glyph 1 must use orange override")
+  // Glyph 2 ('G') keeps run 1 green ink.
+  let (_, _, _, _, _, r2, g2, b2, _, rot2, _, _, _) = gs1[2]
+  gl_check(rot2 == 0.0 && r2.abs() < 0.01 && (g2 - 170.0 / 255.0).abs() < 0.01 && (b2 - 85.0 / 255.0).abs() < 0.01, "rich glyph 2 must retain run 1 green ink")
+
+  // Scale the node: rotated glyph pivot must remain centered on the scaled glyph.
+  sc_sig.set(1.5)
+  t.frame()
+  let gs2 = gl_collect_glyphs(t.scene())
+  let (_, sx1, sy1, sw1, sh1, _, _, _, _, srot1, scx1, scy1, _) = gs2[1]
+  gl_check((srot1 - 0.25).abs() < 1.0e-4, "scaled glyph 1 turn preserved")
+  gl_check((scx1 - (sx1 + sw1 * 0.5)).abs() < 0.03 && (scy1 - (sy1 + sh1 * 0.5)).abs() < 0.03, "scaled glyph 1 pivot stays centered")
+
+  // Compose node-level View::turn(0.4) with per-glyph turn(0.25) -> 0.65.
+  node_turn_sig.set(0.4)
+  t.frame()
+  let gs3 = gl_collect_glyphs(t.scene())
+  let (_, _, _, _, _, _, _, _, _, crot0, _, _, _) = gs3[0]
+  let (_, _, _, _, _, _, _, _, _, crot1, _, _, _) = gs3[1]
+  gl_check((crot0 - 0.4).abs() < 1.0e-4, "unrotated glyph under View::turn(0.4) gets 0.4, got \{crot0}")
+  gl_check((crot1 - 0.65).abs() < 1.0e-4, "rotated glyph under View::turn(0.4) composes to 0.65, got \{crot1}")
+  t.dispose()
+}
+
+test "GlyphLook: explicit color is preserved on adaptive glass while None stays adaptive" {
+  let accent = 0xFF2D55FFL
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      let _ = root.box(fn(glass_box : view::View) -> Unit {
+        let _ = glass_box
+        .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+        .radius(view::Live::Is(16.0))
+        .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
+        let _ = glass_box.box(fn(w : view::View) -> Unit {
+          let _ = w
+          .words(view::Live::Is("AB"), look=view::WordsLook::of(20.0))
+          .ink(view::Live::Is(0x000000FFL))
+          .glyphs_by(view::Live::Is(0), fn(_, at) {
+            if at.index == 1 {
+              view::GlyphLook::of(color=accent)
+            } else {
+              view::GlyphLook::still()
+            }
+          })
+        })
+      })
+    },
+    w=260.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t.frame()
+  let gs = gl_collect_glyphs(t.scene())
+  gl_check(gs.length() == 2, "expected 2 glyphs on adaptive glass, got \{gs.length()}")
+  let (k0, _, _, _, _, _, _, _, _, _, _, _, _) = gs[0]
+  let (k1, _, _, _, _, r1, g1, b1, _, _, _, _, _) = gs[1]
+  gl_check(k0 == 7, "glyph 0 without color override must use adaptive kind 7, got \{k0}")
+  gl_check(k1 == 1, "glyph 1 with explicit color override must stay kind 1, got \{k1}")
+  gl_check((r1 - 1.0).abs() < 0.01 && (g1 - 45.0 / 255.0).abs() < 0.01 && (b1 - 85.0 / 255.0).abs() < 0.01, "glyph 1 must keep exact accent RGB on adaptive glass")
+  t.dispose()
+}

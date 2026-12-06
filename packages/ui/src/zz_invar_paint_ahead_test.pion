@@ -227,7 +227,7 @@ test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, a
           .words_centered(view::Live::Is(true))
           .glyphs_by(view::Live::Is(0), fn(_, at) {
             seen_indices.push(at.index)
-            view::GlyphLook::{ alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0 }
+            view::GlyphLook::still()
           })
           .words(view::Live::Is(cb_sample), look=look_cb)
       })
