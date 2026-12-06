@@ -2,7 +2,7 @@ import "codec"
 import "collections"
 import "halt"
 
-// Invar-specific host extensions kept cleanly outside mbt2pion-generated `host.pion`.
+// Invar-specific host extensions kept apart from the core host API in `host.pion`.
 // Covers cross-thread native wake-up, per-window back-gesture enablement, retained GPU
 // offscreen layers, and desktop window close/center/hide hooks.
 

@@ -1,4 +1,4 @@
-// The device beyond the window on Linux (src/hostapi/device.mbt): a key catcher's keys, the clipboard read (words, a
+// The device beyond the window on Linux (packages/hostapi/src/device.pion): a key catcher's keys, the clipboard read (words, a
 // picture as a PNG, files a file manager copied: GTK's clipboard, read as the system hands them over) and written. No
 // soft keyboard's height (0), no haptics, the display not kept on yet. Included by linux_app.c before its keys (its
 // area, ime_active, marked_len, mods_of, schedule above).
@@ -7,7 +7,7 @@
 
 void mb_host_key_catch(int32_t on) { ws->key_catching = on != 0; }
 
-// The framework's code of a named key (src/ui/desktop.mbt), 0 for another.
+// The framework's code of a named key (packages/ui/src/desktop.pion), 0 for another.
 static int named_key(guint keyval) {
   switch (keyval) {
     case GDK_KEY_BackSpace: return 1;
@@ -279,7 +279,7 @@ void mb_host_keep_awake(int32_t on) { (void)on; }
 void mb_host_haptic(int32_t kind) { (void)kind; }
 void mb_host_ime_action(int32_t kind) { (void)kind; }
 
-// An app's own native calls (src/hostapi/native.mbt): none on this host yet.
+// An app's own native calls (packages/hostapi/src/native.pion): none on this host yet.
 int32_t mb_host_native_call(moonbit_string_t name, moonbit_string_t params) {
   (void)name, (void)params;
   return 0;

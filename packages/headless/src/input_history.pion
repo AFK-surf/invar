@@ -24,7 +24,7 @@ pub fn InputHistory::new(max_entries? : Int) -> InputHistory {
 
 ///|
 fn ih_is_blank(s : String) -> Bool {
-  { let __mbt_s_22 = s; let __mbt_sn_22 = __mbt_s_22.length(); let mut __mbt_sp_22 = 0; while __mbt_sp_22 < __mbt_sn_22 { let (__mbt_ch_22, __mbt_spn_22) = utf16::cursor_step(__mbt_s_22, __mbt_sp_22); __mbt_sp_22 = __mbt_spn_22; let c = __mbt_ch_22;
+  { let text_1 = s; let text_len = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let c = cp_1;
     if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\u{3000}' {
       return false
     }

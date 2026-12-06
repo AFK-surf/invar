@@ -1,5 +1,5 @@
 // Occlusion culling for frame instances before host rendering.
-// Ported from libs/mbui/src/damage/occlude.mbt.
+// Ported from packages/damage/src/occlude.pion.
 
 /// How many covers are kept at once.
 let cover_most : Int = 16

@@ -10,7 +10,7 @@ typedef void (*mb_wheel_fn)(double, double, double, double, int32_t);
 typedef void (*mb_key_fn)(int32_t, int32_t);
 typedef void (*mb_text_fn)(int32_t, moonbit_string_t, int32_t, int32_t);
 typedef void (*mb_outside_fn)(int32_t, int32_t, int32_t);
-// the kinds of what the host does for the app, named as src/ui/hostcall.mbt's outside_* (this host has no gallery,
+// the kinds of what the host does for the app, named as packages/ui/src/hostcall.pion's outside_* (this host has no gallery,
 // marks or update of its own yet)
 enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_PICK = 3, MB_OUTSIDE_GRAB = 6, MB_OUTSIDE_UPDATE = 7,
        MB_OUTSIDE_STREAM = 8, MB_OUTSIDE_CLIP = 9, MB_OUTSIDE_POSTED = 11,
@@ -68,7 +68,7 @@ void mb_images_wait_decoded(double ms);
 void mb_images_tell(mb_outside_fn f);
 // a new context: the textures of the old one gone, made again from the pictures kept
 void mb_images_lost(void);
-// streams (src/hostapi/stream.mbt): an instance's image MB_STREAM_TEX + its id is its picture now
+// streams (packages/hostapi/src/stream.pion): an instance's image MB_STREAM_TEX + its id is its picture now
 #define MB_STREAM_TEX 4194304
 #define MB_VIEW_TEX 8388608
 #define MB_LAYER_TEX 12582912

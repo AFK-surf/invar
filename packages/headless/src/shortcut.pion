@@ -59,7 +59,7 @@ fn key_cap(code : Int, apple : Bool) -> String {
     18 => if apple { "⇥" } else { "Tab" }
     1032 => "Space"
     c =>
-    match ({ let __mbt_ch = (c - 1000); if __mbt_ch >= 0 && __mbt_ch <= 0x10FFFF && !(__mbt_ch >= 0xD800 && __mbt_ch <= 0xDFFF) { Option::Some(__mbt_ch.unsafe_to_char()) } else { Option::None } }) {
+    match ({ let cp_1 = (c - 1000); if cp_1 >= 0 && cp_1 <= 0x10FFFF && !(cp_1 >= 0xD800 && cp_1 <= 0xDFFF) { Option::Some(cp_1.unsafe_to_char()) } else { Option::None } }) {
       // (a letter said as its capital, as a keycap shows it)
       // (a letter said as its capital, as a keycap shows it)
       Some(ch) if ch >= 'a' && ch <= 'z' => (ch.to_int() - 32).unsafe_to_char().to_string()
@@ -99,7 +99,7 @@ pub fn format_stroke(stroke : view::Stroke, apple~ : Bool) -> String {
     return caps.join("+")
   }
   let key = caps[caps.length() - 1]
-  let mods = ({ let __mbt_ja = collections::array_slice_clamp(caps, 0, caps.length() - 1); let __mbt_js = StringBuilder(); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string("") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.to_string() })
+  let mods = ({ let join_parts = collections::array_slice_clamp(caps, 0, caps.length() - 1); let join_buf = StringBuilder(); let mut join_i = 0; while join_i < join_parts.length() { if join_i > 0 { join_buf.write_string("") }; join_buf.write_string(join_parts[join_i]); join_i = join_i + 1 }; join_buf.to_string() })
   // (a key of a word's name, Space, kept apart from the glyphs before it)
   if mods != "" && utf16::len(key) > 1 {
     mods + " " + key

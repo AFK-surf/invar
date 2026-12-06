@@ -266,7 +266,7 @@ fn clip_said(c : Clipboard) -> Unit {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("text", codec::Json::string(c.text)), ("picture", codec::Json::string(kind)), ("png", codec::Json::string(png))])
   if c.files.length() > 0 {
     m.set("files", codec::Json::array(
-      collections::arr_map(c.files, fn(f) { codec::Json::object(({ let __mbt_pairs_250_40 = [("name", codec::Json::string(f.0)), ("bytes", codec::Json::string(codec::hex(f.1)))]; collections::ordered_map_from_array(__mbt_pairs_250_40) })) }),
+      collections::arr_map(c.files, fn(f) { codec::Json::object(({ let pairs_1 = [("name", codec::Json::string(f.0)), ("bytes", codec::Json::string(codec::hex(f.1)))]; collections::ordered_map_from_array(pairs_1) })) }),
     ))
   }
   tape_line("CLIPSAID " + codec::Json::object(m).stringify())

@@ -261,7 +261,7 @@ fn sp_gpos_pair_kern(g1 : Int, g2 : Int, dx_adv : Int) -> Array[Int] {
 }
 
 test "canonical decompositions and UCD properties" {
-  // Upstream unicode_test.mbt vectors
+  // Upstream unicode_test.pion vectors
   match decompose(0x212B) {
     Some((a, b)) => debug_assert(a == 0xC5 && b == 0, "ANGSTROM SIGN -> Å")
     None => debug_assert(false, "expected 0x212B decompose")

@@ -362,7 +362,7 @@ id<MTLTexture> mb_image_texture(int iid) {
 }
 
 // ---------------------------------------------------------------------------
-// PDFs (host_native.mbt's pdf_*): Core Graphics' CGPDF, a page drawn on white
+// PDFs (host_native.pion's pdf_*): Core Graphics' CGPDF, a page drawn on white
 // off the main thread into an image of the table above (image_info,
 // image_free and the renderer's textures take it as any other).
 

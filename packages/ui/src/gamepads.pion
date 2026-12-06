@@ -46,7 +46,7 @@ pub fn gamepads_follow(v : view::View, on : () -> Bool, then : (Int, Option[host
       Option::None => ()
     }
   }
-  let __mbt_cap_5_running = running; let __mbt_cap_5_then = then; let __mbt_cap_5_ticking = ticking; let __mbt_cap_5_told = told; let __mbt_cap_5_v = v; ()
+  let running_cap = running; let then_cap = then; let ticking_cap = ticking; let told_cap = told; let v_cap = v; ()
   let sync = fn() {
     let want = active.v && signals::untracked(on)
     if want == running.v {
@@ -56,7 +56,7 @@ pub fn gamepads_follow(v : view::View, on : () -> Bool, then : (Int, Option[host
     stop_tick()
     told.clear()
     if want {
-      __mbt_local_gamepads_follow_look_5(__mbt_cap_5_running, __mbt_cap_5_then, __mbt_cap_5_ticking, __mbt_cap_5_told, __mbt_cap_5_v, v.cause_at())
+      gamepads_follow_look(running_cap, then_cap, ticking_cap, told_cap, v_cap, v.cause_at())
     }
   }
 
@@ -71,25 +71,25 @@ pub fn gamepads_follow(v : view::View, on : () -> Bool, then : (Int, Option[host
   |> ignore
   v.reacts(on, fn(_) { sync() })
 }
-fn __mbt_local_gamepads_follow_look_5(__mbt_cap_5_running : signals::Ref[Bool], __mbt_cap_5_then : (Int, Option[hostapi::Gamepad]) -> Unit, __mbt_cap_5_ticking : signals::Ref[Option[() -> Unit]], __mbt_cap_5_told : collections::OrderedMap[Int, (hostapi::Gamepad, Double)], __mbt_cap_5_v : view::View, at : Double) -> Unit {
-  __mbt_cap_5_ticking.v = None
-  if !__mbt_cap_5_running.v || !__mbt_cap_5_v.alive() {
+fn gamepads_follow_look(running_cap : signals::Ref[Bool], then_cap : (Int, Option[hostapi::Gamepad]) -> Unit, ticking_cap : signals::Ref[Option[() -> Unit]], told_cap : collections::OrderedMap[Int, (hostapi::Gamepad, Double)], v_cap : view::View, at : Double) -> Unit {
+  ticking_cap.v = None
+  if !running_cap.v || !v_cap.alive() {
     return
   }
-  let now = if at > __mbt_cap_5_v.cause_at() { at } else { __mbt_cap_5_v.cause_at() }
+  let now = if at > v_cap.cause_at() { at } else { v_cap.cause_at() }
   let pads = hostapi::gamepads()
   for p in pads {
-    if gamepad_due(p, __mbt_cap_5_told.get(p.index), now) {
-      __mbt_cap_5_told.set(p.index, (p, now))
-      __mbt_cap_5_then(p.index, Some(p))
+    if gamepad_due(p, told_cap.get(p.index), now) {
+      told_cap.set(p.index, (p, now))
+      then_cap(p.index, Some(p))
     }
   }
-  for i in collections::ordered_map_keys_iter(__mbt_cap_5_told).to_array() {
+  for i in collections::ordered_map_keys_iter(told_cap).to_array() {
     if !arr_any(pads, fn(p) { p.index == i }) {
-      __mbt_cap_5_told.remove(i)
-      __mbt_cap_5_then(i, Option::None)
+      told_cap.remove(i)
+      then_cap(i, Option::None)
     }
   }
   let next = now + (if pads.is_empty() { gamepads_looked_ms } else { gamepad_ms })
-  __mbt_cap_5_ticking.v = Some(__mbt_cap_5_v.at_moment_active(next, fn() { __mbt_local_gamepads_follow_look_5(__mbt_cap_5_running, __mbt_cap_5_then, __mbt_cap_5_ticking, __mbt_cap_5_told, __mbt_cap_5_v, next) }, later=true, while_covered=true))
+  ticking_cap.v = Some(v_cap.at_moment_active(next, fn() { gamepads_follow_look(running_cap, then_cap, ticking_cap, told_cap, v_cap, next) }, later=true, while_covered=true))
 }

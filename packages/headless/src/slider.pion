@@ -6,7 +6,7 @@ import "view"
 // reserved for the knob's ends), by ←/↓ and →/↑ (a step), Page Down and Page Up (ten steps) or Home/End while it
 // has the keyboard's focus, and by a screen
 // reader's step (View::on_step), each telling `change` the new stepped value when it differs from what `value` says
-// then. Controlled (headless.mbt, State): `value` is its caller's; nothing of the value is kept here.
+// then. Controlled (headless.pion, State): `value` is its caller's; nothing of the value is kept here.
 
 ///|
 /// A slider as its look reads it: each a reading, followed where a binding reads it.
@@ -206,7 +206,7 @@ pub fn slider(parent : view::View, label : () -> String, value : () -> Double, m
         return false
       }
       let cur = value()
-      // 3 Left, 4 Right, 5 Up, 6 Down, 8 Home, 9 End, 15 Page Up, 16 Page Down (ui/desktop.mbt key_code_*): a page ten
+      // 3 Left, 4 Right, 5 Up, 6 Down, 8 Home, 9 End, 15 Page Up, 16 Page Down (packages/ui/src/desktop.pion key_code_*): a page ten
       // steps, as kit's slider and Radix's; horizontal rtl flips Left/Right
       let flip_h = !vertical && rtl
       let dec_h = if flip_h { 4 } else { 3 }

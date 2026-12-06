@@ -262,7 +262,7 @@ pub enum Direction {
 /// By its name, as a shaping plan's key says it (ShapeFont::plan): what `derive(Show)` wrote.
 pub fn Direction::to_string(self : Direction) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string(
       match self {
         LeftToRight => "LeftToRight"
@@ -272,7 +272,7 @@ pub fn Direction::to_string(self : Direction) -> String {
       },
     )
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

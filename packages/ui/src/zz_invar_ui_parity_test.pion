@@ -298,6 +298,6 @@ test "contrast_faults steps outside_events only once (for post-capture restore) 
   debug_assert(delta_outside == 1, "contrast_faults must call test_stepped() once (on restore), got delta=\{delta_outside}")
   outside_counted()
   let last_loc = signals::last_set_at()
-  debug_assert(last_loc.contains("src/ui/frame_watch.mbt"), "outside_counted must record frame_watch.mbt loc, got '\{last_loc}'")
+  debug_assert(last_loc.contains("src/ui/frame_watch.pion"), "outside_counted must record frame_watch.pion loc, got '\{last_loc}'")
   t.dispose()
 }

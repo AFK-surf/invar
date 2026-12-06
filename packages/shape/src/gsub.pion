@@ -1,5 +1,5 @@
 // GSUB's subtables: single, multiple, alternate and ligature substitution, the
-// contexts (context.mbt) and reverse chaining.
+// contexts (context.pion) and reverse chaining.
 
 ///|
 fn apply_gsub_subtable(ctx : ApplyContext, kind : Int, s : Int, index : Int) -> Bool {

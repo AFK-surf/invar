@@ -4,7 +4,7 @@ import "view"
 // its least and its most and its words (`value_text`), or with no number while how far is not known (`value` None:
 // indeterminate). It takes no press and no focus. `finishing`: the work done, the look running the bar to its end (a
 // page loaded): read out and read as whole from then, however far `value` said, so the look's last run and what a
-// screen reader hears agree. Controlled (headless.mbt, State): `value` and `finishing` are its caller's; nothing of it is
+// screen reader hears agree. Controlled (headless.pion, State): `value` and `finishing` are its caller's; nothing of it is
 // kept here.
 
 ///|

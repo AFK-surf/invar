@@ -25,7 +25,7 @@ pub enum BackStep {
 /// As tests write a back gesture's step: what `derive(Show)` wrote.
 pub fn BackStep::to_string(self : BackStep) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     match self {
       BackStep::Began(x, y) => logger.write_string("Began(\{x.to_string()}, \{y.to_string()})")
       BackStep::Moved(x, y) => logger.write_string("Moved(\{x.to_string()}, \{y.to_string()})")
@@ -34,7 +34,7 @@ pub fn BackStep::to_string(self : BackStep) -> String {
       BackStep::Back => logger.write_string("Back")
     }
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

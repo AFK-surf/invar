@@ -39,7 +39,7 @@ __asm__(".linker_option \"-framework\", \"GameController\"");
 
 mb_callbacks mb_cb;
 
-// Back (host_native.mbt `set_back`): a mouse's back button, while the app takes it (⌘[ is the app's key: its keymap's
+// Back (host_native.pion `set_back`): a mouse's back button, while the app takes it (⌘[ is the app's key: its keymap's
 // nav.back, as Ctrl+[ elsewhere).
 typedef void (*mb_back_fn)(int32_t, double, double, int32_t);
 static mb_back_fn back_cb;
@@ -546,7 +546,7 @@ static BOOL in_app_frame;          // the app's frame is being built (what it as
 static BOOL script_wants;          // the script goes on (its next step)
 static int awaiting;               // what the app awaits from the host, as its last frame said
 static char awaited_what[2048];    // what it awaits, as its last frame said
-static mb_outside_fn outside_cb;   // who is told as that is done (host_native.mbt's set_outside)
+static mb_outside_fn outside_cb;   // who is told as that is done (host_native.pion's set_outside)
 static void pump_soon(void);
 static void script_next(void);
 static int settled_run(void);
@@ -594,14 +594,14 @@ void mb_host_set_window_zoom(double zoom) {
 
 void mb_host_set_window_key(int32_t (*f)(int32_t, int32_t)) { window_key = f; }
 
-// the device beyond the window (device.mbt): a key catcher's keys, the clipboard, awake, haptics
+// the device beyond the window (device.pion): a key catcher's keys, the clipboard, awake, haptics
 #include "apple_device.h"
 // input to the screen measured (a drive's `latency`, scripts/latency.sh)
 #include "mac_latency.h"
 
 static int32_t drop_pick(NSArray<NSURL *> *urls);
 
-// Files dragged in from outside (Finder) and let go on the window (ui/drop.mbt): where they are held, posted on
+// Files dragged in from outside (Finder) and let go on the window (packages/ui/src/drop.pion): where they are held, posted on
 // `mbui.drop` as they move ({"type":"over","x","y"}, {"type":"left"}), then let go, with where each is and the pick
 // their reading is, read once the app takes them as files ({"type":"drop","x","y","pick","paths":[{"path","dir",
 // "size"}]}: a field, or a chat as this station's files, takes them by their paths, unread). Words dragged in (another
@@ -2305,7 +2305,7 @@ void mb_host_set_cursor(int32_t kind) {
 // ⌘Q (the menu bar's 退出) quits. A program run bare
 // (not an app's bundle: a developer's run, a script's, a test's) ends as its window closes, as before, and so does a
 // window of the app's own (@hostapi.window_open: the program run again, beside this one). Said to the app
-// on the system's channel (hostapi's system.mbt): `shown` with how long it was away as the window comes back, and as
+// on the system's channel (hostapi's system.pion): `shown` with how long it was away as the window comes back, and as
 // the Mac wakes from sleep (a clock that counts the sleep, as iOS's and Android's); `network` as the default network
 // becomes another one (Network's path monitor, as iOS's); `menu` as one of the app's items in the menu bar is chosen.
 
@@ -2624,7 +2624,7 @@ static int window_state_bits(NSWindow *w) {
   return 1 | (MB_APP_IS_ACTIVE() && w.isKeyWindow ? 2 : 0);
 }
 
-// The windows of this run (host_native.mbt's `windows`): 0 whether they open in it (yes, but in a window that is a
+// The windows of this run (host_native.pion's `windows`): 0 whether they open in it (yes, but in a window that is a
 // run of its own, MBUI_WINDOW, a run that measures input to the screen or one recorded frame by frame), 1 one opened, 2 one to the front, 3 one
 // closed by the app, 4 the window in place now, 5 a window's title set to `what` (`wid` -1: the window in place's).
 // 2 with `wid` 0 brings the first back (put away or hidden: bring_back). 6 a frame of the window in place, 7 whether
@@ -3861,7 +3861,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
 // (settled_run, not settle: asked before the window runs too, by what the app starts first, as own_clock is)
 double mb_host_now(void) { return settled_run() ? settle_clock : mb_now_ms(); }
 
-// The time of day (host_native.mbt's wall_ms): a settled run's from a fixed day (@ui.tester_wall's), on with its
+// The time of day (host_native.pion's wall_ms): a settled run's from a fixed day (@ui.tester_wall's), on with its
 // clock, so what it shows of it is the same each run.
 double mb_host_wall_ms(void) {
   return settled_run() ? 1790000000000.0 + settle_clock : [[NSDate date] timeIntervalSince1970] * 1000.0;
@@ -4239,7 +4239,7 @@ static int settled_run(void) {
   return known;
 }
 
-// Whether the run is on its own clock (host_native.mbt's own_clock): a settled run's, asked before the window runs too.
+// Whether the run is on its own clock (host_native.pion's own_clock): a settled run's, asked before the window runs too.
 int32_t mb_host_own_clock(void) { return settled_run(); }
 
 int32_t mb_host_reduce_motion(void) {
@@ -4330,7 +4330,7 @@ int32_t mb_host_native_pointing(void) { return 2; }
 // Whether a keyboard is at hand (@hostapi.keyboard): a Mac's, always.
 int32_t mb_host_keyboard(void) { return 1; }
 // ---- the app's widgets for VoiceOver ----
-// As Android's A11y.java and Windows' win_a11y.cpp give them: an element of each node the app told (a11y.mbt's
+// As Android's A11y.java and Windows' win_a11y.cpp give them: an element of each node the app told (a11y.pion's
 // updates, @hostapi.a11y_tree: what changed, kept by its number; one whose node is gone is no element), under the
 // view (those of no use of their own, flags v, left out: what they hold their holder's); its role by the node's, its
 // label, value, help, state and frame on the screen. What is asked of it (press, a step up or down, words put in a
@@ -4376,7 +4376,7 @@ static BOOL a11y_has(NSString *letters, unichar c) {
   return [letters rangeOfString:[NSString stringWithCharacters:&c length:1]].location != NSNotFound;
 }
 
-// where node `n` is in the view: its holders' places and its own, each from where its holder is (a11y.mbt's head)
+// where node `n` is in the view: its holders' places and its own, each from where its holder is (a11y.pion's head)
 static NSRect a11y_rect(MBA11yNode *n) {
   NSRect r = n.rel;
   for (MBA11yNode *p = a11y_nodes[@(n.parent)]; p && p.nid; p = a11y_nodes[@(p.parent)])
@@ -4723,7 +4723,7 @@ static NSString *a11y_unescape(NSString *s) {
   return out;
 }
 
-// What the widgets are now (@hostapi.a11y_tree): an update of them (a11y.mbt's head: the nodes that changed, each
+// What the widgets are now (@hostapi.a11y_tree): an update of them (a11y.pion's head: the nodes that changed, each
 // whole, and the focus), kept; one in nothing that holds it gone with what it holds; what reads them told what changed
 void mb_host_a11y_tree(moonbit_string_t s) {
   NSString *all = mb_ns_from_string(s);
@@ -4878,7 +4878,7 @@ moonbit_bytes_t mb_host_shared_in_file(int32_t i) {
   return out;
 }
 
-// A package for the system's installer (@hostapi.install_package): none here, said on the system channel (system.mbt).
+// A package for the system's installer (@hostapi.install_package): none here, said on the system channel (system.pion).
 void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
   NSDictionary *said = @{@"install" : @{@"name" : mb_ns_from_string(name), @"error" : @"unsupported"}};
   NSData *json = [NSJSONSerialization dataWithJSONObject:said options:0 error:NULL];
@@ -6103,7 +6103,7 @@ void mb_host_set_dark(int32_t dark) {
   set_ground();
 }
 
-// ---- notifications (notify.mbt) ----
+// ---- notifications (notify.pion) ----
 // The system's (UNUserNotificationCenter) when the app is a bundle (an app's .app bundle): one request per
 // tag (a newer one with the same tag replaces it), what it opens in its userInfo, a tap bringing the app to the front
 // with that (the center's delegate, set before the app runs: a tap that launched it comes too); shown while the app is
@@ -6350,7 +6350,7 @@ static int32_t notice_drive(int tap, NSString *words) {
   return 1;
 }
 
-// A scripted run's input (src/ui/drive.mbt), sent as the system sends it: the input method's calls on the view
+// A scripted run's input (packages/ui/src/drive.pion), sent as the system sends it: the input method's calls on the view
 // (insertText, setMarkedText, insertNewline:, deleteBackward:), Cmd+V as a key event through keyDown (the
 // pasteboard read there), the window's picture saved.
 int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
@@ -6439,7 +6439,7 @@ double mb_host_mem_bytes(void) {
   return (double)info.phys_footprint;
 }
 
-// ---- files picked (pick.mbt): the open panel ----
+// ---- files picked (pick.pion): the open panel ----
 // MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no panel (scripted runs: the screen is
 // often locked where they run).
 
@@ -6471,10 +6471,10 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls) {
   });
 }
 
-// Files let go on the window (ui/drop.mbt): read as a pick's, a folder's files by their way down from where it was
+// Files let go on the window (packages/ui/src/drop.pion): read as a pick's, a folder's files by their way down from where it was
 // dropped ("照片/2026/a.jpg"), each folder itself named with a "/" at its end and no bytes (so an empty one is made
 // too); Finder's .DS_Store left out.
-// A drop's files: read once the app first asks how its pick goes (mb_host_pick_state: ui/drop.mbt take_drop, as a
+// A drop's files: read once the app first asks how its pick goes (mb_host_pick_state: packages/ui/src/drop.pion take_drop, as a
 // view takes them as files); taken as their paths, or by nothing, never (mb_host_pick_end).
 static void drop_pick_read(int32_t pid, NSArray<NSURL *> *urls);
 
@@ -6558,7 +6558,7 @@ int32_t mb_host_pick_start(int32_t kind) {
   return pid;
 }
 
-// The gallery (gallery.mbt): none on this host; no photo of it picked.
+// The gallery (gallery.pion): none on this host; no photo of it picked.
 int32_t mb_host_gallery_access(void) { return -1; }
 void mb_host_gallery_ask(void) {}
 int32_t mb_host_gallery_answers(void) { return 0; }
@@ -6587,7 +6587,7 @@ moonbit_string_t mb_host_pick_name(int32_t pid, int32_t i) {
   return mb_string_from_ns(i >= 0 && i < (int32_t)names.count ? names[i] : @"");
 }
 
-// every file read whole here (none held: pick.mbt's Picked.held)
+// every file read whole here (none held: pick.pion's Picked.held)
 moonbit_string_t mb_host_pick_info(int32_t pid, int32_t i) { return moonbit_make_string_raw(0); }
 
 moonbit_bytes_t mb_host_pick_bytes(int32_t pid, int32_t i) {

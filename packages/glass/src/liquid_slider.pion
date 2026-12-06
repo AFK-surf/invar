@@ -140,7 +140,7 @@ pub fn liquid_slider_look(parent : view::View, progress : (view::View) -> Double
 
 fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Double, pressed : (view::View) -> Double, look : SliderLook, velocity? : (view::View) -> Double, thumb_w_dyn? : (view::View, () -> Double) -> Double, pressing? : () -> Bool, between_fill_and_thumb? : (view::View, (Double) -> Double) -> Unit, in_thumb? : (view::View, () -> Double, (Double, Double) -> Double) -> Unit, after_thumb? : (view::View, () -> Double, (Double, Double) -> Double) -> Unit, loc~ : String = "") -> Unit {
   parent.by_room(loc=loc, fn(inner, room) {
-    inner.alpha(.By(fn() { if (look.disabled)() { 0.5 } else { 1.0 } }), loc="ui/src/glass/liquid_slider.mbt:167:5-167:72") |> ignore
+    inner.alpha(.By(fn() { if (look.disabled)() { 0.5 } else { 1.0 } }), loc="ui/src/glass/liquid_slider.pion:143:5-143:126") |> ignore
     let w = fn() { room.width() }
     let glass_on = fn() { look.lens_enabled && !inner.glass_solid() && ui::glass_material() == ui::GlassMaterial::Liquid }
     let lens = fn(n : view::View) -> Double { if glass_on() { clamp(pressed(n), 0.0, 1.0) } else { 0.0 } }
@@ -189,12 +189,12 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
     // 1. Track (with optional track_image, e.g. hue rainbow strip)
     inner.box(fn(track) {
       track
-      .over(.Is(true), loc="ui/src/glass/liquid_slider.mbt:215:7-216:22")
-      .width(.By(fn() { Some(along()) }), loc="ui/src/glass/liquid_slider.mbt:215:7-217:41")
-      .height(.Is(Some(look.track_h)), loc="ui/src/glass/liquid_slider.mbt:215:7-218:38")
-      .offset(.Is((ends, (look.thumb_h - look.track_h) / 2.0)), loc="ui/src/glass/liquid_slider.mbt:215:7-219:63")
-      .radius(.Is(look.track_h / 2.0), loc="ui/src/glass/liquid_slider.mbt:215:7-220:38")
-      .ground(.By(look.track_color), loc="ui/src/glass/liquid_slider.mbt:215:7-221:36")
+      .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:192:7-192:75")
+      .width(.By(fn() { Some(along()) }), loc="ui/src/glass/liquid_slider.pion:193:7-193:94")
+      .height(.Is(Some(look.track_h)), loc="ui/src/glass/liquid_slider.pion:194:7-194:91")
+      .offset(.Is((ends, (look.thumb_h - look.track_h) / 2.0)), loc="ui/src/glass/liquid_slider.pion:195:7-195:117")
+      .radius(.Is(look.track_h / 2.0), loc="ui/src/glass/liquid_slider.pion:196:7-196:91")
+      .ground(.By(look.track_color), loc="ui/src/glass/liquid_slider.pion:197:7-197:89")
       .ground_drawn(.By(fn() {
         let dh = look.track_held_grow * dmax(0.0, pressed(track))
         if dh.abs() < 0.001 {
@@ -203,13 +203,13 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
           let rr = (look.track_h + dh) / 2.0
           view::GroundShape::{ dx: 0.0, dy: -dh / 2.0, dw: 0.0, dh: dh, corners: Some((rr, rr, rr, rr)) }
         }
-      }), loc="ui/src/glass/liquid_slider.mbt:215:7-230:10")
+      }), loc="ui/src/glass/liquid_slider.pion:198:7-206:62")
       |> ignore
       match look.track_image {
-        Some(img_fn) => track.clips(.Is(true), loc="ui/src/glass/liquid_slider.mbt:233:25-233:46").image(.By(img_fn), loc="ui/src/glass/liquid_slider.mbt:233:25-233:64") |> ignore
+        Some(img_fn) => track.clips(.Is(true), loc="ui/src/glass/liquid_slider.pion:209:25-209:101").image(.By(img_fn), loc="ui/src/glass/liquid_slider.pion:209:25-209:174") |> ignore
         Option::None => ()
       }
-    }, loc="ui/src/glass/liquid_slider.mbt:214:5-236:7")
+    }, loc="ui/src/glass/liquid_slider.pion:190:5-212:59")
     |> ignore
     // 2. Optional buffered segment (between track and active fill)
     match look.buffered {
@@ -217,31 +217,31 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
       inner.box(fn(buf) {
         let buf_shown = fn() { span_at(buf_fn()) }
         buf
-        .over(.Is(true), loc="ui/src/glass/liquid_slider.mbt:243:11-244:26")
+        .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:220:9-220:77")
         .points(.Is(false))
-        .width(.By(fn() { Some(along()) }), loc="ui/src/glass/liquid_slider.mbt:243:11-246:45")
-        .height(.Is(Some(look.track_h)), loc="ui/src/glass/liquid_slider.mbt:243:11-247:42")
-        .offset(.Is((ends, (look.thumb_h - look.track_h) / 2.0)), loc="ui/src/glass/liquid_slider.mbt:243:11-248:67")
-        .alpha(.By(fn() { if buf_shown() < 0.5 { 0.0 } else { 1.0 } }), loc="ui/src/glass/liquid_slider.mbt:243:11-249:73")
-        .radius(.Is(look.track_h / 2.0), loc="ui/src/glass/liquid_slider.mbt:243:11-250:42")
+        .width(.By(fn() { Some(along()) }), loc="ui/src/glass/liquid_slider.pion:222:9-222:96")
+        .height(.Is(Some(look.track_h)), loc="ui/src/glass/liquid_slider.pion:223:9-223:93")
+        .offset(.Is((ends, (look.thumb_h - look.track_h) / 2.0)), loc="ui/src/glass/liquid_slider.pion:224:9-224:119")
+        .alpha(.By(fn() { if buf_shown() < 0.5 { 0.0 } else { 1.0 } }), loc="ui/src/glass/liquid_slider.pion:225:9-225:125")
+        .radius(.Is(look.track_h / 2.0), loc="ui/src/glass/liquid_slider.pion:226:9-226:93")
         .ground(.By(fn() {
           match look.buffered_color {
             Some(f) => f()
             Option::None => (look.track_color)()
           }
-        }), loc="ui/src/glass/liquid_slider.mbt:243:11-256:14")
+        }), loc="ui/src/glass/liquid_slider.pion:227:9-232:64")
         .ground_drawn(.By(fn() {
           let shown = buf_shown()
           let dh = look.track_held_grow * dmax(0.0, pressed(buf))
           if dh.abs() < 0.001 {
-            { let __mbt_su_b_3 : view::GroundShape = view::ground_as_laid; view::GroundShape::{ dx: __mbt_su_b_3.dx, dy: __mbt_su_b_3.dy, dw: shown - along(), dh: __mbt_su_b_3.dh, corners: __mbt_su_b_3.corners } }
+            { let base_1 : view::GroundShape = view::ground_as_laid; view::GroundShape::{ dx: base_1.dx, dy: base_1.dy, dw: shown - along(), dh: base_1.dh, corners: base_1.corners } }
           } else {
             let rr = (look.track_h + dh) / 2.0
             view::GroundShape::{ dx: 0.0, dy: -dh / 2.0, dw: shown - along(), dh: dh, corners: Some((rr, rr, rr, rr)) }
           }
-        }), loc="ui/src/glass/liquid_slider.mbt:243:11-266:14")
+        }), loc="ui/src/glass/liquid_slider.pion:233:9-242:64")
         |> ignore
-      }, loc="ui/src/glass/liquid_slider.mbt:241:9-268:11")
+      }, loc="ui/src/glass/liquid_slider.pion:217:7-244:61")
       |> ignore
       Option::None => ()
     }
@@ -251,25 +251,25 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
         let filled = fn(n : view::View) { span_at(progress(n)) }
         inner.box(fn(fill) {
           fill
-          .over(view::Live::Is(true), loc="ui/src/glass/liquid_slider.mbt:277:11-278:26")
-          .width(view::Live::By(fn() { Some(along()) }), loc="ui/src/glass/liquid_slider.mbt:277:11-279:45")
-          .height(view::Live::Is(Some(look.track_h)), loc="ui/src/glass/liquid_slider.mbt:277:11-280:42")
-          .offset(view::Live::Is((ends, (look.thumb_h - look.track_h) / 2.0)), loc="ui/src/glass/liquid_slider.mbt:277:11-281:67")
-          .alpha(view::Live::By(fn() { if filled(fill) < 0.5 { 0.0 } else { 1.0 } }), loc="ui/src/glass/liquid_slider.mbt:277:11-282:74")
-          .radius(view::Live::Is(look.track_h / 2.0), loc="ui/src/glass/liquid_slider.mbt:277:11-283:42")
-          .ground(view::Live::By(fc), loc="ui/src/glass/liquid_slider.mbt:277:11-284:26")
+          .over(view::Live::Is(true), loc="ui/src/glass/liquid_slider.pion:254:11-254:91")
+          .width(view::Live::By(fn() { Some(along()) }), loc="ui/src/glass/liquid_slider.pion:255:11-255:111")
+          .height(view::Live::Is(Some(look.track_h)), loc="ui/src/glass/liquid_slider.pion:256:11-256:108")
+          .offset(view::Live::Is((ends, (look.thumb_h - look.track_h) / 2.0)), loc="ui/src/glass/liquid_slider.pion:257:11-257:133")
+          .alpha(view::Live::By(fn() { if filled(fill) < 0.5 { 0.0 } else { 1.0 } }), loc="ui/src/glass/liquid_slider.pion:258:11-258:140")
+          .radius(view::Live::Is(look.track_h / 2.0), loc="ui/src/glass/liquid_slider.pion:259:11-259:108")
+          .ground(view::Live::By(fc), loc="ui/src/glass/liquid_slider.pion:260:11-260:91")
           .ground_drawn(view::Live::By(fn() {
             let shown = filled(fill)
             let dh = look.track_held_grow * dmax(0.0, pressed(fill))
             if dh.abs() < 0.001 {
-              { let __mbt_su_b_4 : view::GroundShape = view::ground_as_laid; view::GroundShape::{ dx: __mbt_su_b_4.dx, dy: __mbt_su_b_4.dy, dw: shown - along(), dh: __mbt_su_b_4.dh, corners: __mbt_su_b_4.corners } }
+              { let base_2 : view::GroundShape = view::ground_as_laid; view::GroundShape::{ dx: base_2.dx, dy: base_2.dy, dw: shown - along(), dh: base_2.dh, corners: base_2.corners } }
             } else {
               let rr = (look.track_h + dh) / 2.0
               view::GroundShape::{ dx: 0.0, dy: -dh / 2.0, dw: shown - along(), dh: dh, corners: Some((rr, rr, rr, rr)) }
             }
-          }), loc="ui/src/glass/liquid_slider.mbt:277:11-294:14")
+          }), loc="ui/src/glass/liquid_slider.pion:261:11-270:67")
           |> ignore
-        }, loc="ui/src/glass/liquid_slider.mbt:276:9-296:11")
+        }, loc="ui/src/glass/liquid_slider.pion:252:9-272:63")
         |> ignore
       }
       Option::None => ()
@@ -319,42 +319,42 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
         }
       }
       thumb
-      .over(.Is(true), loc="ui/src/glass/liquid_slider.mbt:339:7-340:22")
-      .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.mbt:339:7-341:37")
-      .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.mbt:339:7-342:38")
-      .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.mbt:339:7-343:38")
-      .shadow(.By(fn() { thumb_lift_shadow(lm_smoothstep(seg_lens_alpha_floor, 1.0, lens(thumb))) }), loc="ui/src/glass/liquid_slider.mbt:339:7-344:59")
-      .shadow_outside(.Is(true), loc="ui/src/glass/liquid_slider.mbt:339:7-345:32")
-      .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_slider.mbt:339:7-346:53")
+      .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:322:7-322:75")
+      .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.pion:323:7-323:90")
+      .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.pion:324:7-324:91")
+      .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.pion:325:7-325:91")
+      .shadow(.By(fn() { thumb_lift_shadow(lm_smoothstep(seg_lens_alpha_floor, 1.0, lens(thumb))) }), loc="ui/src/glass/liquid_slider.pion:326:7-326:155")
+      .shadow_outside(.Is(true), loc="ui/src/glass/liquid_slider.pion:327:7-327:85")
+      .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_slider.pion:328:7-328:107")
       |> ignore
       thumb.box(fn(solid) {
         solid
-        .over(.Is(true), loc="ui/src/glass/liquid_slider.mbt:349:9-350:24")
-        .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.mbt:349:9-351:39")
-        .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.mbt:349:9-352:40")
-        .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.mbt:349:9-353:40")
+        .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:332:9-332:77")
+        .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.pion:333:9-333:92")
+        .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.pion:334:9-334:93")
+        .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.pion:335:9-335:93")
         .ground(.By(fn() {
           match look.thumb_color {
             Some(f) => f()
             Option::None => white
           }
-        }), loc="ui/src/glass/liquid_slider.mbt:349:9-359:12")
+        }), loc="ui/src/glass/liquid_slider.pion:336:9-341:64")
         .edge(.By(fn() {
           match look.thumb_edge {
             Some(f) => f()
             Option::None => (0.5, if is_dark() { 0xFFFFFF18L } else { 0x00000014L })
           }
-        }), loc="ui/src/glass/liquid_slider.mbt:349:9-365:12")
+        }), loc="ui/src/glass/liquid_slider.pion:342:9-347:64")
         .alpha(.By(fn() {
           if look.lens_enabled {
             1.0 - lm_smoothstep(0.15, 0.75, lens(solid))
           } else {
             1.0
           }
-        }), loc="ui/src/glass/liquid_slider.mbt:349:9-372:12")
-        .ground_drawn(.By(fn() { thumb_shape(solid) }), loc="ui/src/glass/liquid_slider.mbt:349:9-373:55")
+        }), loc="ui/src/glass/liquid_slider.pion:348:9-354:64")
+        .ground_drawn(.By(fn() { thumb_shape(solid) }), loc="ui/src/glass/liquid_slider.pion:355:9-355:109")
         |> ignore
-      }, loc="ui/src/glass/liquid_slider.mbt:348:7-375:9")
+      }, loc="ui/src/glass/liquid_slider.pion:330:7-357:61")
       |> ignore
       if look.lens_enabled {
         // Lazy-mount the refraction loupe on first press (0 hidden glass & 0 extra nodes at rest; laid == 0 on release).
@@ -370,11 +370,11 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
         })
         thumb.show(fn() { lens_mounted.get() }, at_once=true, fn(gl) {
           gl
-          .over(.Is(true), loc="ui/src/glass/liquid_slider.mbt:390:11-391:26")
+          .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:373:11-373:80")
           .points(.Is(false))
-          .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.mbt:390:11-393:41")
-          .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.mbt:390:11-394:42")
-          .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.mbt:390:11-395:42")
+          .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.pion:375:11-375:95")
+          .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.pion:376:11-376:96")
+          .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.pion:377:11-377:96")
           .glass(.By(fn() {
             let p = lens(gl)
             if p > seg_lens_alpha_floor {
@@ -382,30 +382,30 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
             } else {
               Option::None
             }
-          }), loc="ui/src/glass/liquid_slider.mbt:390:11-403:14")
-          .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, lens(gl)) }), loc="ui/src/glass/liquid_slider.mbt:390:11-404:40")
-          .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_slider.mbt:390:11-405:54")
+          }), loc="ui/src/glass/liquid_slider.pion:378:11-385:67")
+          .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, lens(gl)) }), loc="ui/src/glass/liquid_slider.pion:386:11-386:138")
+          .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_slider.pion:387:11-387:109")
           |> ignore
-        }, loc="ui/src/glass/liquid_slider.mbt:389:9-407:11")
+        }, loc="ui/src/glass/liquid_slider.pion:371:9-389:63")
         match look.held_mark {
           Some(draw_mark) =>
           thumb.show(fn() { lens_mounted.get() }, at_once=true, fn(m) {
             m
-            .over(view::Live::Is(true), loc="ui/src/glass/liquid_slider.mbt:411:15-412:30")
+            .over(view::Live::Is(true), loc="ui/src/glass/liquid_slider.pion:394:13-394:93")
             .points(view::Live::Is(false))
-            .width(view::Live::By(fn() { Some(eff_tw()) }), loc="ui/src/glass/liquid_slider.mbt:411:15-414:50")
-            .height(view::Live::Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.mbt:411:15-415:46")
-            .row(view::Live::Is(true), loc="ui/src/glass/liquid_slider.mbt:411:15-416:29")
-            .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_slider.mbt:411:15-417:42")
-            .lies_along(view::Live::Is(view::Lies::Middle), loc="ui/src/glass/liquid_slider.mbt:411:15-418:38")
+            .width(view::Live::By(fn() { Some(eff_tw()) }), loc="ui/src/glass/liquid_slider.pion:396:13-396:114")
+            .height(view::Live::Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.pion:397:13-397:110")
+            .row(view::Live::Is(true), loc="ui/src/glass/liquid_slider.pion:398:13-398:92")
+            .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_slider.pion:399:13-399:119")
+            .lies_along(view::Live::Is(view::Lies::Middle), loc="ui/src/glass/liquid_slider.pion:400:13-400:114")
             .shift(view::Live::By(fn() {
               let cur_tw = eff_tw()
               (if cur_tw > 0.0 { thumb_x(cur_tw, progress(m)) / cur_tw } else { 0.0 }, 0.0)
-            }), loc="ui/src/glass/liquid_slider.mbt:411:15-422:18")
-            .alpha(view::Live::By(fn() { clamp(lens(m), 0.0, 1.0) }), loc="ui/src/glass/liquid_slider.mbt:411:15-423:60")
+            }), loc="ui/src/glass/liquid_slider.pion:401:13-404:69")
+            .alpha(view::Live::By(fn() { clamp(lens(m), 0.0, 1.0) }), loc="ui/src/glass/liquid_slider.pion:405:13-405:124")
             |> ignore
             draw_mark(m)
-          }, loc="ui/src/glass/liquid_slider.mbt:410:13-426:15")
+          }, loc="ui/src/glass/liquid_slider.pion:392:11-408:66")
           Option::None => ()
         }
       }
@@ -413,7 +413,7 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
         Some(f) => f(thumb, eff_tw, thumb_x)
         Option::None => ()
       }
-    }, loc="ui/src/glass/liquid_slider.mbt:306:5-434:7")
+    }, loc="ui/src/glass/liquid_slider.pion:282:5-416:59")
     |> ignore
     match after_thumb {
       Some(f) => f(inner, eff_tw, thumb_x)
@@ -424,21 +424,21 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
       Some(shown_fn) =>
       inner.show(shown_fn, fn(ring) {
         ring
-        .over(.Is(true), loc="ui/src/glass/liquid_slider.mbt:444:11-445:26")
+        .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:427:9-427:77")
         .points(.Is(false))
-        .width(.By(fn() { Some(eff_tw() + 6.0) }), loc="ui/src/glass/liquid_slider.mbt:444:11-447:52")
-        .height(.Is(Some(look.thumb_h + 6.0)), loc="ui/src/glass/liquid_slider.mbt:444:11-448:48")
-        .radius(.Is(look.thumb_h / 2.0 + 3.0), loc="ui/src/glass/liquid_slider.mbt:444:11-449:48")
-        .offset(.By(fn() { (thumb_x(eff_tw(), progress(ring)) - 3.0, -3.0) }), loc="ui/src/glass/liquid_slider.mbt:444:11-450:80")
+        .width(.By(fn() { Some(eff_tw() + 6.0) }), loc="ui/src/glass/liquid_slider.pion:429:9-429:104")
+        .height(.Is(Some(look.thumb_h + 6.0)), loc="ui/src/glass/liquid_slider.pion:430:9-430:100")
+        .radius(.Is(look.thumb_h / 2.0 + 3.0), loc="ui/src/glass/liquid_slider.pion:431:9-431:100")
+        .offset(.By(fn() { (thumb_x(eff_tw(), progress(ring)) - 3.0, -3.0) }), loc="ui/src/glass/liquid_slider.pion:432:9-432:132")
         .edge(.By(fn() {
           let col = match look.focus_color {
             Some(f) => f()
             Option::None => colors().accent
           }
           (2.0, col)
-        }), loc="ui/src/glass/liquid_slider.mbt:444:11-457:14")
+        }), loc="ui/src/glass/liquid_slider.pion:433:9-439:64")
         |> ignore
-      }, loc="ui/src/glass/liquid_slider.mbt:443:9-459:11")
+      }, loc="ui/src/glass/liquid_slider.pion:425:7-441:61")
       Option::None => ()
     }
   })
@@ -718,7 +718,7 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
   }
   headless::slider(made_for=loc, parent, label, value, min=least, max=most, step=eff_step, change, thumb_room=if eff_flush { thumb_w_px } else { thumb_w_px / 2.0 }, disabled=disabled, value_text?=value_text, drag=hand, on_commit?=on_commit, fn(s, sl) {
     dd.attach(s)
-    s.height(.Is(Some(thumb_h_px)), loc="ui/src/glass/liquid_slider.mbt:747:7-747:37") |> ignore
+    s.height(.Is(Some(thumb_h_px)), loc="ui/src/glass/liquid_slider.pion:721:5-721:88") |> ignore
     // (moved by what is not this hand's drag: its value followed smoothly without velocity injection)
     s.reacts(at_start=false, value, fn(v) {
       if !on_thumb.v && dd.target() != v {
@@ -749,15 +749,15 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
           let frac = i.to_double() / (stops - 1).to_double()
           inner.box(fn(dot) {
             dot
-            .over(.Is(true), loc="ui/src/glass/liquid_slider.mbt:800:17-801:32")
+            .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:752:13-752:82")
             .points(.Is(false))
-            .width(.Is(Some(dot_side)), loc="ui/src/glass/liquid_slider.mbt:800:17-803:43")
-            .height(.Is(Some(dot_side)), loc="ui/src/glass/liquid_slider.mbt:800:17-804:44")
-            .radius(.Is(dot_side / 2.0), loc="ui/src/glass/liquid_slider.mbt:800:17-805:44")
-            .offset(.By(fn() { (middle_at(frac) - dot_side / 2.0, (thumb_h_px - dot_side) / 2.0) }), loc="ui/src/glass/liquid_slider.mbt:800:17-806:104")
-            .ground(.By(fn() { if is_dark() { 0xFFFFFF55L } else { 0x00000038L } }), loc="ui/src/glass/liquid_slider.mbt:800:17-807:88")
+            .width(.Is(Some(dot_side)), loc="ui/src/glass/liquid_slider.pion:754:13-754:93")
+            .height(.Is(Some(dot_side)), loc="ui/src/glass/liquid_slider.pion:755:13-755:94")
+            .radius(.Is(dot_side / 2.0), loc="ui/src/glass/liquid_slider.pion:756:13-756:94")
+            .offset(.By(fn() { (middle_at(frac) - dot_side / 2.0, (thumb_h_px - dot_side) / 2.0) }), loc="ui/src/glass/liquid_slider.pion:757:13-757:155")
+            .ground(.By(fn() { if is_dark() { 0xFFFFFF55L } else { 0x00000038L } }), loc="ui/src/glass/liquid_slider.pion:758:13-758:139")
             |> ignore
-          }, loc="ui/src/glass/liquid_slider.mbt:799:15-809:17")
+          }, loc="ui/src/glass/liquid_slider.pion:750:11-760:66")
           |> ignore
         }
       }
@@ -766,22 +766,22 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
         Some(lbl_fn) =>
         thumb.box(fn(lbl) {
           lbl
-          .over(.Is(true), loc="ui/src/glass/liquid_slider.mbt:818:17-819:32")
+          .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:769:11-769:80")
           .points(.Is(false))
-          .width(.By(fn() { Some(eff_tw()) }), loc="ui/src/glass/liquid_slider.mbt:818:17-821:52")
-          .height(.Is(Some(thumb_h_px)), loc="ui/src/glass/liquid_slider.mbt:818:17-822:46")
-          .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_slider.mbt:818:17-823:44")
-          .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_slider.mbt:818:17-824:40")
-          .offset(.By(fn() { (thumb_x(eff_tw(), dd.progress(lbl)), 0.0) }), loc="ui/src/glass/liquid_slider.mbt:818:17-825:81")
+          .width(.By(fn() { Some(eff_tw()) }), loc="ui/src/glass/liquid_slider.pion:771:11-771:101")
+          .height(.Is(Some(thumb_h_px)), loc="ui/src/glass/liquid_slider.pion:772:11-772:94")
+          .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_slider.pion:773:11-773:106")
+          .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_slider.pion:774:11-774:101")
+          .offset(.By(fn() { (thumb_x(eff_tw(), dd.progress(lbl)), 0.0) }), loc="ui/src/glass/liquid_slider.pion:775:11-775:130")
           |> ignore
           lbl.box(fn(wt) {
             wt
-            .words(.By(fn() { lbl_fn(live_val()) }), look=words_at(ctrl_type_label, weight=weight_medium), loc="ui/src/glass/liquid_slider.mbt:828:19-829:112")
-            .ink(.By(fn() { colors().content }), loc="ui/src/glass/liquid_slider.mbt:828:19-830:54")
+            .words(.By(fn() { lbl_fn(live_val()) }), look=words_at(ctrl_type_label, weight=weight_medium), loc="ui/src/glass/liquid_slider.pion:779:13-779:161")
+            .ink(.By(fn() { colors().content }), loc="ui/src/glass/liquid_slider.pion:780:13-780:103")
             |> ignore
-          }, loc="ui/src/glass/liquid_slider.mbt:827:17-832:19")
+          }, loc="ui/src/glass/liquid_slider.pion:777:11-782:66")
           |> ignore
-        }, loc="ui/src/glass/liquid_slider.mbt:817:15-834:17")
+        }, loc="ui/src/glass/liquid_slider.pion:767:9-784:63")
         |> ignore
         Option::None => ()
       }
@@ -791,32 +791,32 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
         Some(fmt_fn) =>
         inner.show(fn() { dd.pressing() || dd.pressed(inner) > 0.001 }, at_once=true, fn(bub) {
           bub
-          .over(.Is(true), loc="ui/src/glass/liquid_slider.mbt:844:17-845:32")
+          .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:794:11-794:80")
           .points(.Is(false))
-          .row(.Is(true), loc="ui/src/glass/liquid_slider.mbt:844:17-847:31")
-          .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_slider.mbt:844:17-848:44")
-          .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_slider.mbt:844:17-849:40")
-          .padding(.Is((8.0, 3.0, 8.0, 3.0)), loc="ui/src/glass/liquid_slider.mbt:844:17-850:51")
-          .radius(.Is(11.0), loc="ui/src/glass/liquid_slider.mbt:844:17-851:34")
-          .ground(.By(fn() { colors().content }), loc="ui/src/glass/liquid_slider.mbt:844:17-852:55")
-          .alpha(.By(fn() { clamp(dd.pressed(bub), 0.0, 1.0) }), loc="ui/src/glass/liquid_slider.mbt:844:17-853:70")
-          .scale(.By(fn() { lerp(0.92, 1.0, clamp(dd.pressed(bub), 0.0, 1.0)) }), about=.At(0.5, 1.0), loc="ui/src/glass/liquid_slider.mbt:844:17-854:107")
+          .row(.Is(true), loc="ui/src/glass/liquid_slider.pion:796:11-796:79")
+          .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_slider.pion:797:11-797:106")
+          .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_slider.pion:798:11-798:101")
+          .padding(.Is((8.0, 3.0, 8.0, 3.0)), loc="ui/src/glass/liquid_slider.pion:799:11-799:99")
+          .radius(.Is(11.0), loc="ui/src/glass/liquid_slider.pion:800:11-800:82")
+          .ground(.By(fn() { colors().content }), loc="ui/src/glass/liquid_slider.pion:801:11-801:104")
+          .alpha(.By(fn() { clamp(dd.pressed(bub), 0.0, 1.0) }), loc="ui/src/glass/liquid_slider.pion:802:11-802:119")
+          .scale(.By(fn() { lerp(0.92, 1.0, clamp(dd.pressed(bub), 0.0, 1.0)) }), about=.At(0.5, 1.0), loc="ui/src/glass/liquid_slider.pion:803:11-803:157")
           .moved_by(fn(bw, bh, _at) {
             let cur_tw = eff_tw()
             let tx = thumb_x(cur_tw, dd.progress(bub))
             (tx + cur_tw / 2.0 - bw / 2.0, -bh - 10.0)
-          }, fn(_bw, _bh) { dd.value.end() }, loc="ui/src/glass/liquid_slider.mbt:844:17-862:18")
+          }, fn(_bw, _bh) { dd.value.end() }, loc="ui/src/glass/liquid_slider.pion:804:11-808:99")
           |> ignore
           bub.box(fn(wt) {
             wt
-            .words(.By(fn() { fmt_fn(live_val()) }), look=words_at(ctrl_type_caption, weight=weight_medium), loc="ui/src/glass/liquid_slider.mbt:865:19-866:114")
-            .ink(.By(fn() { if is_dark() { black } else { white } }), loc="ui/src/glass/liquid_slider.mbt:865:19-867:75")
+            .words(.By(fn() { fmt_fn(live_val()) }), look=words_at(ctrl_type_caption, weight=weight_medium), loc="ui/src/glass/liquid_slider.pion:812:13-812:163")
+            .ink(.By(fn() { if is_dark() { black } else { white } }), loc="ui/src/glass/liquid_slider.pion:813:13-813:124")
             |> ignore
-          }, loc="ui/src/glass/liquid_slider.mbt:864:17-869:19")
+          }, loc="ui/src/glass/liquid_slider.pion:810:11-815:66")
           |> ignore
-        }, loc="ui/src/glass/liquid_slider.mbt:843:15-871:17")
+        }, loc="ui/src/glass/liquid_slider.pion:792:9-817:63")
         Option::None => ()
       }
     }, loc=loc)
-  }, loc="ui/src/glass/liquid_slider.mbt:731:3-878:4")
+  }, loc="ui/src/glass/liquid_slider.pion:719:3-821:57")
 }

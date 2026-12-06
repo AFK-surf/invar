@@ -1,5 +1,5 @@
 // terminal.pion's calls on a native host (term.h).
-// Ported 1:1 from libs/mbui/src/host/terminal_native.mbt.
+// Ported 1:1 from packages/host/src/terminal_native.pion.
 
 extern "C" fn c_tm_open(cols : Int, rows : Int) -> Int = "mb_host_term_open"
 extern "C" fn c_tm_write(id : Int, data : Ptr, data_len : Int64) -> Unit = "pion_host_term_write"

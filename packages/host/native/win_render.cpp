@@ -114,7 +114,7 @@ static IDXGIFactory2 *dxgi_factory;
 static ID3D11RasterizerState *raster, *raster_cut;
 // the swap chain is a flip model's (its Present1 takes the part that changed)
 static int flip_chain;
-// glass (src/ui/glass.mbt): its passes, their constants, the copies they work in (level j 1/2^j of the largest
+// glass (packages/ui/src/glass.pion): its passes, their constants, the copies they work in (level j 1/2^j of the largest
 // capture yet, the glass and the blur's margin round it, not of the target: a composer's strip, not the window; [4] a
 // Gaussian's first half), the glass's own constants, the blurred copy in view
 static ID3D11VertexShader *pvs;
@@ -281,7 +281,7 @@ extern "C" void mb_render_set_clear(int wid, int on) {
   if (wid >= 0 && wid < MB_WINS) render_wins[wid].clear = on ? 1 : 0;
 }
 
-// the numbers of an instance (src/ui/scene.mbt)
+// the numbers of an instance (packages/ui/src/scene.pion)
 #define MB_INST 60
 #include "glass_damage.h"
 
@@ -296,13 +296,13 @@ static const char *shader_src =
     "#endif\n"
     "// (inv_atlas: 1 over a page's side, atlas_side; a glyph on page p is p * atlas_side down past its place in it)\n"
     "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float atlas_side; float _pad2; };\n"
-    "// glass (src/ui/glass.mbt): where a point is in the blurred copy under it (uv = p * gmap.xy + gmap.zw, kept in guvc),\n"
+    "// glass (packages/ui/src/glass.pion): where a point is in the blurred copy under it (uv = p * gmap.xy + gmap.zw, kept in guvc),\n"
     "// a liquid group's bounds, shapes, corners (x of each), how many\n"
     "cbuffer G : register(b1) { float4 gmap; float4 guvc; float4 ggb; float4 gshape[8]; float4 grad[8]; float4 gmisc; float4 gad_box[16]; float4 gad_meta; };\n"
     "Texture2DArray atlas : register(t0);\n"
     "Texture2D img : register(t1);\n"
     "Texture2D bd : register(t2);\n"
-    "// the pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), 15 fours each\n"
+    "// the pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), 15 fours each\n"
     "Buffer<float4> segs : register(t3);\n"
     "Texture2D ad_tex : register(t5);\n"
     "// the state of bare adaptive words over time (fveil), a texel a slot: -(slot + 1) in their p.z; the pass easing it\n"
@@ -575,7 +575,7 @@ static const char *shader_src =
     "  if (merged_liquid) pos = lerp(ggb.xy, ggb.zw, corner);\n"
     "  // the pieces of shapes (kind 12): nothing drawn\n"
     "  if (kind == 12) pos = float2(0.0, 0.0);\n"
-    "  // turned (scene.mbt 32-35): drawn turned about its point, everything of how in its own place (o.p), its clip\n"
+    "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (o.p), its clip\n"
     "  // there too or (35: one from outside what turned) where it is drawn (o.cp)\n"
     "  float2 at = pos;\n"
     "  float4 vrot = float4(0.0, 0.0, 0.0, 0.0);\n"
@@ -727,7 +727,7 @@ static const char *shader_src =
     "  float2 hs = r.zw * 0.5;\n"
     "  return mb_sd_box(p - r.xy - hs, hs, mb_corner_of(p - r.xy - hs, rad), 1e9);\n"
     "}\n"
-    "// a notch cut into the top edge (scene.mbt 21-23): a circle about the top's middle (pad.y below it, pad.z its radius),\n"
+    "// a notch cut into the top edge (scene.pion 21-23): a circle about the top's middle (pad.y below it, pad.z its radius),\n"
     "// met by the edge through fillets (pad.w): the rounded intersection with what is outside the circle\n"
     "float notch_cut(float d, float2 p, float4 r, float4 pad) {\n"
     "  if (pad.z <= 0.0) return d;\n"
@@ -1011,7 +1011,7 @@ static const char *shader_src =
     "  }\n"
     "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(I.prm.y + 0.5));\n"
     "  bool prog_glass = (kind == 5 && I.pd.z < -0.5);\n"
-    "  // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)\n"
+    "  // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)\n"
     "  float fade_r = 1.0;\n"
     "  if (kind != 17) {\n"
     "    float4 rmp = saturate(I.ramp);\n"
@@ -1025,7 +1025,7 @@ static const char *shader_src =
     "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float rr = min(mb_corner_of(p - I.rect.xy - hh, I.rr), min(hh.x, hh.y)); float2 q = abs(p - I.rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; return (float4(0.0, 0.0, 0.0, 0.0)) * cover; }\n"
     "  float4 col = I.color;\n"
     "  if (kind == 11) {\n"
-    "    // a band of a shape (src/ui/shape.mbt): c2.y of its pieces from c2.x; prm.x half its stroke's width (0: a fill,\n"
+    "    // a band of a shape (packages/ui/src/shape.pion): c2.y of its pieces from c2.x; prm.x half its stroke's width (0: a fill,\n"
     "    // c2.z 1 by the even-odd rule)\n"
     "    int first = int(I.c2.x + 0.5), n = int(I.c2.y + 0.5);\n"
     "    float a;\n"
@@ -3260,7 +3260,7 @@ static bool make_pipeline(void) {
   HRESULT hr_ps = dev->CreatePixelShader(pcode->GetBufferPointer(), pcode->GetBufferSize(), NULL, &ps);
   HRESULT hr_pf = dev->CreatePixelShader(fcode->GetBufferPointer(), fcode->GetBufferSize(), NULL, &ps_flat);
   fcode->Release();
-  // the instance's fifteen float4s (scene.mbt): rect, p, color, c2, clip, pad, the clip's corners' radii, how smooth,
+  // the instance's fifteen float4s (scene.pion): rect, p, color, c2, clip, pad, the clip's corners' radii, how smooth,
   // how it is turned, a box's corners' radii, the outer clip's rect, corners' radii and how smooth, how it fades down
   // and across
   D3D11_INPUT_ELEMENT_DESC el[15];
@@ -4515,7 +4515,7 @@ static void win_layers_release(void) {
   }
 }
 
-// The pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), for the pixel
+// The pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), for the pixel
 // shader to read (segs, t3): as they are, 15 fours an instance.
 static ID3D11Buffer *segs_buf;
 static ID3D11ShaderResourceView *segs_srv;
@@ -4700,7 +4700,7 @@ struct Grab {
   GrabStreamHole stream_holes[MB_GRAB_STREAMS];
 };
 
-// what the run [start, end) of glass sees (frosted glass of the same capture further on, glass.mbt shares_capture,
+// what the run [start, end) of glass sees (frosted glass of the same capture further on, glass.pion shares_capture,
 // too): into m, from a target pw × ph; 0 when none of it shows. Nothing drawn.
 static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t end, int32_t count, int pw, int ph,
                                const int *donor_of) {
@@ -5890,7 +5890,7 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
 }
 
 // what the run [start, end) of glass sees, from target (pw × ph) into gsrv and gu, frosted glass of the same capture
-// further on (glass.mbt shares_capture) too; 0 when none of it shows. `own_target`: target is the frame's (not a blur
+// further on (glass.pion shares_capture) too; 0 when none of it shows. `own_target`: target is the frame's (not a blur
 // layer's), so its blur may be kept in a slot and shown again (`pieces`: where the frame's shapes' pieces start, `bg`
 // and `clear` its ground).
 static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *f, int32_t start, int32_t end,
@@ -6593,7 +6593,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         if ((donor_of ? donor_of[end] : 0) != run_donor) break;
         end++;
       }
-      // (a hole's image is its view's, src/hostapi/host.mbt view_tex_base + its id: the view is under the canvas here)
+      // (a hole's image is its view's, packages/hostapi/src/host.pion view_tex_base + its id: the view is under the canvas here)
       ID3D11ShaderResourceView *t = hole ? stand_srv
                                     : tid > MB_LAYER_TEX ? mb_layer_srv(tid - MB_LAYER_TEX)
                                     : tid > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(tid - MB_STREAM_TEX)
@@ -7687,7 +7687,7 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg) {
   return 1;
 }
 
-// Instances never presented (a shot's, mbui/src/ui/shot.mbt) drawn as a frame is, but `scale` pixels a point into a
+// Instances never presented (a shot's, packages/ui/src/shot.pion) drawn as a frame is, but `scale` pixels a point into a
 // picture of their own w × h (their 0, 0 its top left), on the ground r, g, b, and its pixels into `out` as
 // mb_render_drawn_pixels gives the frame's; the size frames are drawn at put back after, and the vertex buffer given
 // back the frame's (a snapshot draws it again). 1 when read.

@@ -1,5 +1,5 @@
 // Outlines drawn on the CPU (a picture made to hand on: an app's icon, a pointer, a mark): how much of each pixel a
-// filled shape or a stroke covers, 0 to 1, the same in every host; then painted in a colour (vector.mbt).
+// filled shape or a stroke covers, 0 to 1, the same in every host; then painted in a colour (vector.pion).
 
 ///|
 /// How much of each pixel of `cover` (`pw` × `ph`, rows from the top) the outlines `subs` (each its points x y …, in

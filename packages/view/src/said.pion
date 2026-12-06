@@ -3,7 +3,7 @@ import "collections"
 import "signals"
 
 // What a node is to whoever cannot see it (a screen reader) and to tests that find it as it would: its role, its
-// state, what can be done to it (ARIA's terms; ui's semantics.mbt the old views', View::says the window's tree's).
+// state, what can be done to it (ARIA's terms; ui's semantics.pion the old views', View::says the window's tree's).
 
 ///|
 /// What a widget is (ARIA's roles, those the components use).
@@ -58,7 +58,7 @@ pub enum Role {
 /// By its name, as tests and the said tree's text write a node's role: what `derive(Show)` wrote.
 pub fn Role::to_string(self : Role) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string(match self {
       Role::Text => "Text"
       Role::Group => "Group"
@@ -105,7 +105,7 @@ pub fn Role::to_string(self : Role) -> String {
       Role::Meter => "Meter"
     })
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 
@@ -129,14 +129,14 @@ pub enum Check {
 /// By its name, as tests and the said tree's text write a checkbox's state: what `derive(Show)` wrote.
 pub fn Check::to_string(self : Check) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string(match self {
       Check::Off => "Off"
       Check::On => "On"
       Check::Mixed => "Mixed"
     })
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 
@@ -377,7 +377,7 @@ pub fn Tree::said_of(self : Tree, id : NodeId) -> Option[Said] {
 ///|
 /// Whether node `id` says it is a picture (View::says: Role Image; no live node, not).
 pub fn Tree::says_picture(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && (match self.nodes[id.at].input.said { Option::Some(__mbt_sp_24) if ((match __mbt_sp_24.role { Role::Image => true, _ => false })) => true, _ => false })
+  self.alive_id(id) && (match self.nodes[id.at].input.said { Option::Some(payload) if ((match payload.role { Role::Image => true, _ => false })) => true, _ => false })
 }
 
 ///|
@@ -512,7 +512,7 @@ fn Tree::said_entry_at(self : Tree, at : Int) -> Bool {
 
 ///|
 /// What is read out of the window's tree as it changed since the last pass, for what tells a screen reader of it as it
-/// changes (ui's a11y.mbt): the nodes read out (Tree::said_order's, and what each column scrolls) that changed, or are
+/// changes (ui's a11y.pion): the nodes read out (Tree::said_order's, and what each column scrolls) that changed, or are
 /// in what changed, gone through again, each with where it is drawn and whether it takes presses; what each is called
 /// and what it holds worked out again only where its words or what it holds changed, it is new to what is told
 /// (`known` says not), or what names it or what it holds is an old view's (`hosted` its name: those each pass); what
@@ -531,7 +531,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   let sticks_any = !self.stickies.is_empty() || !self.section_stickies.is_empty()
   if sticks_any || !self.said_sticky_dy.is_empty() {
     let cur_dy : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
-    { let __mbt_mit_435 = collections::ordered_map_iter_lazy(self.stickies); while true { match (__mbt_mit_435.next)() { Some((at, e)) => {
+    { let iter_1 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_1.next)() { Some((at, e)) => {
       if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == e.0 {
         let (_, py, _, _) = self.projected(at)
         let mut sh = self.nodes[at].parent
@@ -545,7 +545,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
         cur_dy.set(at, py - hy)
       }
     }, None => break } } }
-    { let __mbt_mit_449 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (__mbt_mit_449.next)() { Some((at, g)) => {
+    { let iter_2 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_2.next)() { Some((at, g)) => {
       if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == g {
         let dy = self.section_sticky_dy(at)
         if dy != 0.0 || collections::ordered_map_contains_mapkey(self.said_sticky_dy, at) {
@@ -554,20 +554,20 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       }
     }, None => break } } }
     if !whole {
-      { let __mbt_mit_458 = collections::ordered_map_iter_lazy(cur_dy); while true { match (__mbt_mit_458.next)() { Some((at, dy)) => {
+      { let iter_3 = collections::ordered_map_iter_lazy(cur_dy); while true { match (iter_3.next)() { Some((at, dy)) => {
         let prev = collections::ordered_map_get_mapkey(self.said_sticky_dy, at)
         if prev != Some(dy) {
           self.said_marked(at, words=false)
         }
       }, None => break } } }
-      { let __mbt_mit_464 = collections::ordered_map_iter_lazy(self.said_sticky_dy); while true { match (__mbt_mit_464.next)() { Some((at, _)) => {
+      { let iter_4 = collections::ordered_map_iter_lazy(self.said_sticky_dy); while true { match (iter_4.next)() { Some((at, _)) => {
         if !collections::ordered_map_contains_mapkey(cur_dy, at) && at >= 0 && at < self.nodes.length() && self.nodes[at].live {
           self.said_marked(at, words=false)
         }
       }, None => break } } }
     }
     self.said_sticky_dy.clear()
-    { let __mbt_mit_471 = collections::ordered_map_iter_lazy(cur_dy); while true { match (__mbt_mit_471.next)() { Some((at, dy)) => {
+    { let iter_5 = collections::ordered_map_iter_lazy(cur_dy); while true { match (iter_5.next)() { Some((at, dy)) => {
       self.said_sticky_dy.set(at, dy)
     }, None => break } } }
   }
@@ -590,7 +590,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   self.said_modal = sig
   let kept_off = fn(at : Int) { !self.allows_at(at) || self.stack_at(at) <= under }
   let read = fn(at : Int) { self.said_entry_at(at) && !kept_off(at) }
-  let __mbt_cap_13_read = read; let __mbt_cap_13_self = self; ()
+  let read_cap_1 = read; let self_cap_1 = self; ()
 
   let visited : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   // (one read out: what it says, what it is called and what it holds where `words`, `kids`)
@@ -615,7 +615,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let held = if kids {
       let out = []
       for k in self.kids_in_order(at) {
-        __mbt_local_Tree__said_pass_gather_one_13(__mbt_cap_13_read, __mbt_cap_13_self, k, out, crossed)
+        tree_said_pass_gather_one(read_cap_1, self_cap_1, k, out, crossed)
       }
       Some(out)
     } else {
@@ -648,9 +648,9 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       parent: parent,
     })
   }
-  let __mbt_cap_14_entry = entry; let __mbt_cap_14_known = known; let __mbt_cap_14_read = read; let __mbt_cap_14_seen = seen; let __mbt_cap_14_self = self; let __mbt_cap_14_sticks_any = sticks_any; ()
+  let entry_cap = entry; let known_cap = known; let read_cap_2 = read; let seen_cap = seen; let self_cap_2 = self; let sticks_any_cap = sticks_any; ()
 
-  __mbt_local_Tree__said_pass_walk_14(__mbt_cap_14_entry, __mbt_cap_14_known, __mbt_cap_14_read, __mbt_cap_14_seen, __mbt_cap_14_self, __mbt_cap_14_sticks_any, 0, None, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, whole, false)
+  tree_said_pass_walk(entry_cap, known_cap, read_cap_2, seen_cap, self_cap_2, sticks_any_cap, 0, None, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, whole, false)
   // (what was not gone through: where what names it or what it holds is an old view's, and what moves as a column
   // scrolls, as it is now; those no more read out let be)
   let shown = fn(at : Int, gen : Int) {
@@ -678,7 +678,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     Option::None
   }
   let again_now = self.said_again.to_array() |> collections::ordered_map_from_array
-  { let __mbt_mit_580 = collections::ordered_map_iter_lazy(again_now); while true { match (__mbt_mit_580.next)() { Some((at, gen)) => {
+  { let iter_6 = collections::ordered_map_iter_lazy(again_now); while true { match (iter_6.next)() { Some((at, gen)) => {
     if collections::ordered_map_contains_mapkey(visited, at) {
       continue
     }
@@ -690,7 +690,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     entry(at, parent_of(at), x, y, s, true, true)
   }, None => break } } }
   let helds_now = self.said_helds.to_array() |> collections::ordered_map_from_array
-  { let __mbt_mit_592 = collections::ordered_map_iter_lazy(helds_now); while true { match (__mbt_mit_592.next)() { Some((at, gen)) => {
+  { let iter_7 = collections::ordered_map_iter_lazy(helds_now); while true { match (iter_7.next)() { Some((at, gen)) => {
     if collections::ordered_map_contains_mapkey(visited, at) {
       continue
     }
@@ -706,12 +706,12 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let out : Array[(Int, Array[SaidKid])] = []
     let crossed = signals::ref_new(false)
     // (whether it holds any node that says what it is or hosts an old view, hidden or not: Tree::said_order's)
-    let __mbt_cap_15_self = self; ()
+    let self_cap_3 = self; ()
 
     for k in self.root_layers() {
       let one = []
-      __mbt_local_Tree__said_pass_gather_one_13(__mbt_cap_13_read, __mbt_cap_13_self, k, one, crossed)
-      if one.length() > 0 || __mbt_local_Tree__said_pass_says_any_15(__mbt_cap_15_self, k) {
+      tree_said_pass_gather_one(read_cap_1, self_cap_1, k, one, crossed)
+      if one.length() > 0 || tree_said_pass_says_any(self_cap_3, k) {
         out.push((self.stack_at(k), one))
       }
     }
@@ -929,8 +929,8 @@ fn words_within_walk_fast(
   }
 }
 
-fn __mbt_local_Tree__said_pass_gather_one_13(__mbt_cap_13_read : (Int) -> Bool, __mbt_cap_13_self : Tree, k : Int, out : Array[SaidKid], crossed : signals::Ref[Bool]) -> Unit {
-  let kn = __mbt_cap_13_self.nodes[k]
+fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : Int, out : Array[SaidKid], crossed : signals::Ref[Bool]) -> Unit {
+  let kn = self_cap_1.nodes[k]
   if !kn.live || kn.out || kn.input.said_hidden || kn.left_at >= 0.0 || kn.input.bones != 0L {
     return
   }
@@ -938,26 +938,26 @@ fn __mbt_local_Tree__said_pass_gather_one_13(__mbt_cap_13_read : (Int) -> Bool, 
   if kn.hosted {
     out.push(SaidKid::Hosts(id))
     crossed.v = true
-  } else if __mbt_cap_13_read(k) {
+  } else if read_cap_1(k) {
     out.push(SaidKid::Entry(id))
     return
   }
-  for c in __mbt_cap_13_self.kids_in_order(k) {
-    __mbt_local_Tree__said_pass_gather_one_13(__mbt_cap_13_read, __mbt_cap_13_self, c, out, crossed)
+  for c in self_cap_1.kids_in_order(k) {
+    tree_said_pass_gather_one(read_cap_1, self_cap_1, c, out, crossed)
   }
 }
 
-fn __mbt_local_Tree__said_pass_walk_14(__mbt_cap_14_entry : (Int, Option[NodeId], Double, Double, Double, Bool, Bool) -> Unit, __mbt_cap_14_known : (NodeId) -> Bool, __mbt_cap_14_read : (Int) -> Bool, __mbt_cap_14_seen : Int, __mbt_cap_14_self : Tree, __mbt_cap_14_sticks_any : Bool, at : Int, parent : Option[NodeId], px : Double, py : Double, ps : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, all : Bool, forced : Bool) -> Unit {
-  let n = __mbt_cap_14_self.nodes[at]
+fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double, Bool, Bool) -> Unit, known_cap : (NodeId) -> Bool, read_cap_2 : (Int) -> Bool, seen_cap : Int, self_cap_2 : Tree, sticks_any_cap : Bool, at : Int, parent : Option[NodeId], px : Double, py : Double, ps : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, all : Bool, forced : Bool) -> Unit {
+  let n = self_cap_2.nodes[at]
   if !n.live || n.out || n.input.said_hidden || n.left_at >= 0.0 || n.input.bones != 0L {
     return
   }
   // (nothing of it changed, nor what holds it: as the pass before found it)
-  if !all && !forced && n.said_rev <= __mbt_cap_14_seen {
+  if !all && !forced && n.said_rev <= seen_cap {
     return
   }
   // (it itself changed: what it holds read out again, where it is drawn, whether it takes presses)
-  let forced = forced || n.own_rev > __mbt_cap_14_seen
+  let forced = forced || n.own_rev > seen_cap
   // (where it is drawn: Tree::projected's, from the window down, unified with sticky / section-sticky offsets)
   let ry : collections::Cell[Double] = collections::Cell::{ v: room_y }
   let rs : collections::Cell[Double] = collections::Cell::{ v: room_s }
@@ -965,23 +965,23 @@ fn __mbt_local_Tree__said_pass_walk_14(__mbt_cap_14_entry : (Int, Option[NodeId]
   let (x, y, s, next_hy, next_hs, next_hlh) = if n.slot {
     (px, py, ps, held_y, held_s, held_lh)
   } else {
-    if __mbt_cap_14_sticks_any {
+    if sticks_any_cap {
       if n.scroll_off is Some(_) {
         ry.v = py
         rs.v = ps
         ex.v = 0.0
       }
-      match collections::ordered_map_get_mapkey(__mbt_cap_14_self.sticky_extra, at) {
+      match collections::ordered_map_get_mapkey(self_cap_2.sticky_extra, at) {
         Some((g, e)) if g == n.gen => ex.v = e
         _ => ()
       }
     }
-    let (sx, sy) = __mbt_cap_14_self.scroll_off_now(n)
+    let (sx, sy) = self_cap_2.scroll_off_now(n)
     let nx = px + ps * (n.lx + sx + (1.0 - n.ls) * n.lpx)
     let ny : collections::Cell[Double] = collections::Cell::{ v: py + ps * (n.ly + sy + (1.0 - n.ls) * n.lpy) }
     let ns = ps * n.ls
-    if __mbt_cap_14_sticks_any && at != 0 {
-      let dy = __mbt_cap_14_self.sticky_offset_for(at, n, ny.v, ns, ry.v, rs.v, held_y, held_s, held_lh, ex.v)
+    if sticks_any_cap && at != 0 {
+      let dy = self_cap_2.sticky_offset_for(at, n, ny.v, ns, ry.v, rs.v, held_y, held_s, held_lh, ex.v)
       if dy != 0.0 {
         ny.v = ny.v + dy
       }
@@ -990,31 +990,31 @@ fn __mbt_local_Tree__said_pass_walk_14(__mbt_cap_14_entry : (Int, Option[NodeId]
   }
   let up : collections::Cell[Option[NodeId]] = collections::Cell::{ v: parent }
   let all : collections::Cell[Bool] = collections::Cell::{ v: all }
-  if __mbt_cap_14_read(at) {
+  if read_cap_2(at) {
     let id = NodeId::{ at: at, gen: n.gen }
     // (new to what is told: all of it)
-    let fresh = all.v || !__mbt_cap_14_known(id)
+    let fresh = all.v || !known_cap(id)
     all.v = fresh
-    let again = collections::ordered_map_get_mapkey(__mbt_cap_14_self.said_again, at) == Some(n.gen)
-    __mbt_cap_14_entry(at, parent, x, y, s, fresh || n.words_rev > __mbt_cap_14_seen || again, fresh || n.kids_rev > __mbt_cap_14_seen || again)
+    let again = collections::ordered_map_get_mapkey(self_cap_2.said_again, at) == Some(n.gen)
+    entry_cap(at, parent, x, y, s, fresh || n.words_rev > seen_cap || again, fresh || n.kids_rev > seen_cap || again)
     up.v = Some(id)
   }
-  for k in __mbt_cap_14_self.kids_in_order(at) {
-    __mbt_local_Tree__said_pass_walk_14(__mbt_cap_14_entry, __mbt_cap_14_known, __mbt_cap_14_read, __mbt_cap_14_seen, __mbt_cap_14_self, __mbt_cap_14_sticks_any, k, up.v, x, y, s, ry.v, rs.v, next_hy, next_hs, next_hlh, ex.v, all.v, forced)
+  for k in self_cap_2.kids_in_order(at) {
+    tree_said_pass_walk(entry_cap, known_cap, read_cap_2, seen_cap, self_cap_2, sticks_any_cap, k, up.v, x, y, s, ry.v, rs.v, next_hy, next_hs, next_hlh, ex.v, all.v, forced)
   }
 }
 
-fn __mbt_local_Tree__said_pass_says_any_15(__mbt_cap_15_self : Tree, k : Int) -> Bool {
-  let n = __mbt_cap_15_self.nodes[k]
+fn tree_said_pass_says_any(self_cap_3 : Tree, k : Int) -> Bool {
+  let n = self_cap_3.nodes[k]
   if !n.live || n.out {
     return false
   }
   if n.input.said is Some(_) || n.hosted {
     return true
   }
-  let kids = __mbt_cap_15_self.kids_in_order(k)
+  let kids = self_cap_3.kids_in_order(k)
   for let mut i = 0; i < kids.length(); i = i + 1 {
-    if __mbt_local_Tree__said_pass_says_any_15(__mbt_cap_15_self, kids[i]) {
+    if tree_said_pass_says_any(self_cap_3, kids[i]) {
       return true
     }
   }

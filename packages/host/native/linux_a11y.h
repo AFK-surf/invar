@@ -1,5 +1,5 @@
 // The app's widgets for the system's accessibility (Orca, and whatever reads the screen through AT-SPI), as the Mac's
-// mac_app.m gives them to VoiceOver: an accessible object of each node the app told (src/ui/a11y.mbt's updates,
+// mac_app.m gives them to VoiceOver: an accessible object of each node the app told (packages/ui/src/a11y.pion's updates,
 // @hostapi.a11y_tree: what changed, kept by its number; those of no use of their own, flags v, none: what they hold
 // their holder's), each a GtkAccessible of its own (GTK 4.10's interface for one that is no widget) under the canvas:
 // its parent, its first child and its next sibling as the nodes say, its bounds from its holder's, its role by the
@@ -67,7 +67,7 @@ static int a11y_shown_holder(A11yNode *n) {
   return p ? p->nid : 0;
 }
 
-// where node `n` is in the canvas: its holders' places and its own, each from where its holder is (a11y.mbt's head)
+// where node `n` is in the canvas: its holders' places and its own, each from where its holder is (a11y.pion's head)
 static void a11y_place(A11yNode *n, double *x, double *y) {
   *x = n->x, *y = n->y;
   for (A11yNode *p = a11y_node(n->parent); p && p->nid; p = a11y_node(p->parent)) *x += p->x, *y += p->y;
@@ -415,7 +415,7 @@ static gchar *a11y_unescape(const char *s) {
   return g_string_free(out, FALSE);
 }
 
-// What the widgets are now (@hostapi.a11y_tree): an update of them (a11y.mbt's head: the nodes that changed, each whole,
+// What the widgets are now (@hostapi.a11y_tree): an update of them (a11y.pion's head: the nodes that changed, each whole,
 // and the focus), kept; one in nothing that holds it gone with what it holds; each told set on its accessible
 void mb_host_a11y_tree(moonbit_string_t s) {
   // (a window beside the first's: not the first's widgets, kept for none)

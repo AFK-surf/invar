@@ -13,7 +13,7 @@ pub fn parse_csv(s : String, sep : Char, limit : Int) -> Array[Array[String]] {
   let mut empty = true
   let mut quoted = false
   let chars : Array[Char] = []
-  { let __mbt_s_12 = s; let __mbt_sn_12 = __mbt_s_12.length(); let mut __mbt_sp_12 = 0; while __mbt_sp_12 < __mbt_sn_12 { let (__mbt_ch_12, __mbt_spn_12) = utf16::cursor_step(__mbt_s_12, __mbt_sp_12); __mbt_sp_12 = __mbt_spn_12; let ch = __mbt_ch_12;
+  { let text_1 = s; let text_len = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     chars.push(ch)
   } }
   let mut i = 0
@@ -79,7 +79,7 @@ fn pretty_at(v : Json, depth : Int) -> String {
         return "{}"
       }
       let parts = []
-      { let __mbt_m_78 = m; let mut __mbt_i_78 = 0; while __mbt_i_78 < __mbt_m_78.slot_len() { let __mbt_slot_78 = __mbt_i_78; __mbt_i_78 = __mbt_i_78 + 1; if __mbt_m_78.slot_live(__mbt_slot_78) { let k = __mbt_m_78.slot_key(__mbt_slot_78); let x = __mbt_m_78.slot_val(__mbt_slot_78);
+      { let map = m; let mut slot_next = 0; while slot_next < map.slot_len() { let slot = slot_next; slot_next = slot_next + 1; if map.slot_live(slot) { let k = map.slot_key(slot); let x = map.slot_val(slot);
         parts.push(pad(depth + 1) + Json::string(k).stringify() + ": " + pretty_at(x, depth + 1))
       } } }
       "{\n" + parts.join(",\n") + "\n" + pad(depth) + "}"

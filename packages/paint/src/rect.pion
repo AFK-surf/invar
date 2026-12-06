@@ -1,5 +1,5 @@
 // Rounded rectangles as data: what a node of the window's tree (View::rects) draws directly as kind 0 instances
-// (ui's scene.mbt kind 0) without path banding.
+// (ui's scene.pion kind 0) without path banding.
 
 ///|
 /// A rounded rectangle at (`x`, `y`) `w` by `h` (from the top left of the box it is drawn in), filled in `color`

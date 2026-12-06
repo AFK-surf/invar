@@ -9,7 +9,7 @@ import "utf16"
 pub fn encode_uri_component(s : String) -> String {
   let sb = StringBuilder()
   let bytes = utf16::encode_utf8(s)
-  { let __mbt_b_9 = bytes; let mut __mbt_bi_9 = 0; while __mbt_bi_9 < __mbt_b_9.length() { let __mbt_bk_9 = __mbt_bi_9; __mbt_bi_9 = __mbt_bi_9 + 1; let b = __mbt_b_9[__mbt_bk_9];
+  { let buf = bytes; let mut byte_next = 0; while byte_next < buf.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf[byte_at];
     let x = b.to_int()
     let ch = x.unsafe_to_char()
     if (x >= 0x30 && x <= 0x39) ||

@@ -8,7 +8,7 @@ import "view"
 // caller's (ui's field, made by its look in the combobox's node or in a part of it): the component writes in it, reads
 // it and focuses it never.
 //
-// Which option the keys are on (`active`): the caller's to keep, as the filter is (headless.mbt, State: what decides
+// Which option the keys are on (`active`): the caller's to keep, as the filter is (headless.pion, State: what decides
 // what is read out and what Enter does), told by `activate`. What is active now is the one `active` says while it is
 // among the keys shown (`keys`, the same the look's list is made of) and enabled, else the first enabled one shown: a
 // filter that takes the active option away, or disables it, moves it to the first that is left, with nothing told.

@@ -4,7 +4,7 @@ pub trait MapKey {
   key_eq(self : Self, other : Self) -> Bool
 }
 
-/// xxHash32 `Hasher` (seed=0 default, bit-for-bit identical to wasm-gc `core/builtin/hasher.mbt`).
+/// xxHash32 `Hasher` (seed=0 default, bit-for-bit identical to wasm-gc MoonBit core `Hasher`).
 pub struct Hasher {
   mut acc : UInt
 }

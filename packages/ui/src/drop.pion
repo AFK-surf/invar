@@ -116,7 +116,7 @@ fn tree_words_at(c : Ctx, x : Double, y : Double, words : String) -> TreeDropped
     }
     Some((None, Some(at))) =>
     match tree_drops_on(at, fn(d) { d.words is Some(_) }) {
-      Option::Some(__mbt_sp_16) if (match __mbt_sp_16.words { Some(f) => true, _ => false }) => match __mbt_sp_16.words { Some(f) => {
+      Option::Some(payload_1) if (match payload_1.words { Some(f) => true, _ => false }) => match payload_1.words { Some(f) => {
         tree_words_into(c, f.st, words)
         .Took
       }, _ => panic("unreachable") }
@@ -145,7 +145,7 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
       let on_field = fn(f : Field) { match on { Some(st) => physical_equal(st, f.st); None => true } }
       if !paths.is_empty() {
         match tree_drops_on(at, fn(d) { d.paths is Some((f, _, takes)) && on_field(f) && takes() }) {
-          Option::Some(__mbt_sp_17) if (match __mbt_sp_17.paths { Some((_, take, _)) => true, _ => false }) => match __mbt_sp_17.paths { Some((_, take, _)) => {
+          Option::Some(payload_2) if (match payload_2.paths { Some((_, take, _)) => true, _ => false }) => match payload_2.paths { Some((_, take, _)) => {
             take(paths)
             forget_drop(pick)
             return .Took
@@ -163,7 +163,7 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
         }
       }
       match picked_drop {
-        Option::Some(__mbt_sp_18) if (match __mbt_sp_18.picked { Some((_, take, _)) => true, _ => false }) => match __mbt_sp_18.picked { Some((_, take, _)) => {
+        Option::Some(payload_3) if (match payload_3.picked { Some((_, take, _)) => true, _ => false }) => match payload_3.picked { Some((_, take, _)) => {
           let wid_at = current_window_id()
           let expected_tree = view_app.v
           let safe_take = fn(fs : Array[hostapi::Picked]) -> Unit {
@@ -186,7 +186,7 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
       }
       if on is None {
         match tree_drops_on(at, fn(d) { d.files is Some(_) }) {
-          Option::Some(__mbt_sp_19) if (match __mbt_sp_19.files { Some(f) => true, _ => false }) => match __mbt_sp_19.files { Some(f) => match (f.take)(x, y) {
+          Option::Some(payload_4) if (match payload_4.files { Some(f) => true, _ => false }) => match payload_4.files { Some(f) => match (f.take)(x, y) {
             Some(take) => {
               take(Pick::waits([hostapi::dropped_pick(pick)], "files dropped"))
               return .Took
@@ -206,7 +206,7 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
         }
         None =>
         match tree_drops_on(at, fn(d) { d.words is Some(_) }) {
-          Option::Some(__mbt_sp_20) if (match __mbt_sp_20.words { Some(f) => true, _ => false }) => match __mbt_sp_20.words { Some(f) => {
+          Option::Some(payload_5) if (match payload_5.words { Some(f) => true, _ => false }) => match payload_5.words { Some(f) => {
             tree_words_into(c, f.st, paths_words(paths))
             forget_drop(pick)
             .Took
@@ -408,7 +408,7 @@ fn tree_files_at(x : Double, y : Double) -> (Option[FilesOn], Bool) {
   match tree_drop_at(x, y) {
     Some((_, Some(at))) =>
     match tree_drops_on(at, fn(d) { d.files is Some(_) }) {
-      Option::Some(__mbt_sp_21) if (match __mbt_sp_21.files { Some(f) => true, _ => false }) => match __mbt_sp_21.files { Some(f) => (Some(f), true), _ => panic("unreachable") }
+      Option::Some(payload_6) if (match payload_6.files { Some(f) => true, _ => false }) => match payload_6.files { Some(f) => (Some(f), true), _ => panic("unreachable") }
       _ => (Option::None, true)
     }
     Some((_, None)) => (Option::None, true)
@@ -518,7 +518,7 @@ fn forget_drop(id : Int) -> Unit {
 }
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_drop_mbt_1
+// moved to 00_init_order.pion: init_drop
 
 ///|
 /// What takes files from outside over a box (Ctx::on_files): told where they are held over it, asked as they are let

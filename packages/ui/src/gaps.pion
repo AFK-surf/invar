@@ -568,7 +568,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       q = a.parent
     }
   }
-  { let __mbt_mit_574 = collections::ordered_map_iter_lazy(held); while true { match (__mbt_mit_574.next)() { Some(entry) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(held); while true { match (iter_1.next)() { Some(entry) => {
     let (gi, kids) = entry
     let gb = self.nodes[gi]
     if !whole[gi] {
@@ -916,7 +916,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       Option::None => groups.set(on, [k])
     }
   }
-  { let __mbt_mit_922 = collections::ordered_map_iter_lazy(groups); while true { match (__mbt_mit_922.next)() { Some(entry) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(groups); while true { match (iter_2.next)() { Some(entry) => {
     let (on, all) = entry
     // (what one of them holds is laid by it, not beside it: only the outermost)
     let within = fn(i : Int, o : Int) {
@@ -1059,7 +1059,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
       }
       most
     }
-    { let __mbt_mit_1065 = collections::ordered_map_iter_lazy(rows); while true { match (__mbt_mit_1065.next)() { Some(entry) => {
+    { let iter_3 = collections::ordered_map_iter_lazy(rows); while true { match (iter_3.next)() { Some(entry) => {
       let (q, list) = entry
       let a = self.nodes[q]
       let seam_over = piece_by(q, true) is Some(_)
@@ -1108,7 +1108,7 @@ fn Ctx::gap_rules(self : Ctx) -> Array[String] {
     // 8. what else stands in a box with such rows (a section's heading and words, a control under them) stands as far
     // in as the rows' words: the rows' grounds are the rows shown under the hand, their words where the box's words
     // stand
-    { let __mbt_mit_1114 = collections::ordered_map_iter_lazy(rows); while true { match (__mbt_mit_1114.next)() { Some(entry) => {
+    { let iter_4 = collections::ordered_map_iter_lazy(rows); while true { match (iter_4.next)() { Some(entry) => {
       let (q, list) = entry
       let a = self.nodes[q]
       // A page or a pane can have rows too, but its other content follows the page's own layout, not the rows'. This
@@ -1458,7 +1458,7 @@ fn Ctx::gap_steps(self : Ctx, whole : Array[Bool], layer : Array[Int], out : Arr
         }
       }
     }
-    { let __mbt_mit_1464 = collections::ordered_map_iter_lazy(kinds); while true { match (__mbt_mit_1464.next)() { Some(entry) => {
+    { let iter_5 = collections::ordered_map_iter_lazy(kinds); while true { match (iter_5.next)() { Some(entry) => {
       let (_, list) = entry
       if list.length() < 2 {
         continue

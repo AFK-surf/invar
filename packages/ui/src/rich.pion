@@ -579,7 +579,7 @@ fn rich_kept_of(r : Rich) -> RichKept {
         rich_kept_thin()
       }
       // (its runs as they are now: what it was given may be changed in place after)
-      let k = RichKept::{ r: { let __mbt_su_b_113 : Rich = r; Rich::{ runs: r.runs.copy(), size: __mbt_su_b_113.size, weight: __mbt_su_b_113.weight, color: __mbt_su_b_113.color, line: __mbt_su_b_113.line, trim: __mbt_su_b_113.trim, wrap: __mbt_su_b_113.wrap, link_color: __mbt_su_b_113.link_color, pressed_bg: __mbt_su_b_113.pressed_bg, code_color: __mbt_su_b_113.code_color, code_bg: __mbt_su_b_113.code_bg, code_scale: __mbt_su_b_113.code_scale, spacing: __mbt_su_b_113.spacing, base: __mbt_su_b_113.base, select: __mbt_su_b_113.select, max_lines: __mbt_su_b_113.max_lines, faces: __mbt_su_b_113.faces, shaped_in: __mbt_su_b_113.shaped_in, cjk_override: __mbt_su_b_113.cjk_override, code_cjk_override: __mbt_su_b_113.code_cjk_override } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
+      let k = RichKept::{ r: { let base_1 : Rich = r; Rich::{ runs: r.runs.copy(), size: base_1.size, weight: base_1.weight, color: base_1.color, line: base_1.line, trim: base_1.trim, wrap: base_1.wrap, link_color: base_1.link_color, pressed_bg: base_1.pressed_bg, code_color: base_1.code_color, code_bg: base_1.code_bg, code_scale: base_1.code_scale, spacing: base_1.spacing, base: base_1.base, select: base_1.select, max_lines: base_1.max_lines, faces: base_1.faces, shaped_in: base_1.shaped_in, cjk_override: base_1.cjk_override, code_cjk_override: base_1.code_cjk_override } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
       rich_kept.set(key, k)
       k
     }
@@ -863,7 +863,7 @@ fn rich_kept_thin() -> Unit {
   text_cache.rich_thinned = now
   let mut oldest = now
   let mut newest = -1
-  { let __mbt_mit_539 = collections::ordered_map_iter_lazy(rich_kept); while true { match (__mbt_mit_539.next)() { Some((_, k)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(rich_kept); while true { match (iter_1.next)() { Some((_, k)) => {
     if k.used < now {
       oldest = imin(oldest, k.used)
       newest = imax(newest, k.used)
@@ -874,7 +874,7 @@ fn rich_kept_thin() -> Unit {
   }
   let cut = oldest + (newest - oldest) / 2
   let gone : Array[Int64] = []
-  { let __mbt_mit_540 = collections::ordered_map_iter_lazy(rich_kept); while true { match (__mbt_mit_540.next)() { Some((key, k)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(rich_kept); while true { match (iter_2.next)() { Some((key, k)) => {
     if k.used <= cut {
       gone.push(key)
     }
@@ -889,7 +889,7 @@ fn rich_kept_thin() -> Unit {
 /// override), leaving unrelated primary UI paragraphs intact.
 fn rich_forget_face(face : Int) -> Unit {
   let gone : Array[Int64] = []
-  { let __mbt_mit_557 = collections::ordered_map_iter_lazy(rich_kept); while true { match (__mbt_mit_557.next)() { Some((key, k)) => {
+  { let iter_3 = collections::ordered_map_iter_lazy(rich_kept); while true { match (iter_3.next)() { Some((key, k)) => {
     let r = k.r
     let mut hit = hostapi::face_of_style(r.faces) == face
     if !hit {
@@ -1272,13 +1272,13 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         run_c1.push(starts.length())
         sb.write_string(run.text)
         off = off + utf16::len(run.text)
-        drawings.push(Some(({ let __mbt_asc_114 : text::InlineDrawing = {
+        drawings.push(Some(({ let lit_1 : text::InlineDrawing = {
           width: d.width * size,
           height: d.height * size,
           baseline: d.baseline * size,
           paths: collections::arr_map(d.paths, fn(path) { collections::arr_map(path, fn(p) { (collections::arr_map(p.0, fn(v) { v * size }), p.1) }) }),
           words: collections::arr_map(d.words, fn(w) { (w.0, w.1 * size, w.2 * size, w.3 * size) }),
-        }; __mbt_asc_114 })))
+        }; lit_1 })))
         spaced_before = None
         k = k + 1
         continue
@@ -1944,7 +1944,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
       y = y + asc + desc
     }
   }
-  { let __mbt_su_b_115 : RichLayout = lay; RichLayout::{ text: __mbt_su_b_115.text, run_start: __mbt_su_b_115.run_start, run_c0: __mbt_su_b_115.run_c0, run_c1: __mbt_su_b_115.run_c1, run_size: __mbt_su_b_115.run_size, run_a: __mbt_su_b_115.run_a, run_d: __mbt_su_b_115.run_d, run_lasc: __mbt_su_b_115.run_lasc, run_ldesc: __mbt_su_b_115.run_ldesc, run_extra: __mbt_su_b_115.run_extra, drawings: __mbt_su_b_115.drawings, run_trails: __mbt_su_b_115.run_trails, starts: __mbt_su_b_115.starts, lens: __mbt_su_b_115.lens, adv: adv_laid, pre: pre_laid, keys: __mbt_su_b_115.keys, cu: __mbt_su_b_115.cu, brk: brk, run_of: __mbt_su_b_115.run_of, xs: __mbt_su_b_115.xs, line_of: __mbt_su_b_115.line_of, line_start: __mbt_su_b_115.line_start, line_end: __mbt_su_b_115.line_end, line_w: __mbt_su_b_115.line_w, line_y: __mbt_su_b_115.line_y, line_h: __mbt_su_b_115.line_h, line_base: __mbt_su_b_115.line_base, lv: __mbt_su_b_115.lv, len: __mbt_su_b_115.len, w: w_max, h: y + last_extra } }
+  { let base_2 : RichLayout = lay; RichLayout::{ text: base_2.text, run_start: base_2.run_start, run_c0: base_2.run_c0, run_c1: base_2.run_c1, run_size: base_2.run_size, run_a: base_2.run_a, run_d: base_2.run_d, run_lasc: base_2.run_lasc, run_ldesc: base_2.run_ldesc, run_extra: base_2.run_extra, drawings: base_2.drawings, run_trails: base_2.run_trails, starts: base_2.starts, lens: base_2.lens, adv: adv_laid, pre: pre_laid, keys: base_2.keys, cu: base_2.cu, brk: brk, run_of: base_2.run_of, xs: base_2.xs, line_of: base_2.line_of, line_start: base_2.line_start, line_end: base_2.line_end, line_w: base_2.line_w, line_y: base_2.line_y, line_h: base_2.line_h, line_base: base_2.line_base, lv: base_2.lv, len: base_2.len, w: w_max, h: y + last_extra } }
 }
 
 ///|
@@ -2235,7 +2235,7 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     runs
   } else {
     match one_line(collections::arr_map(runs, fn(r) { r.text })) {
-      Some(texts) => collections::arr_mapi(runs, fn(k, r) { { let __mbt_su_b_116 : text::Run = r; text::Run::{ text: texts[k], weight: __mbt_su_b_116.weight, italic: __mbt_su_b_116.italic, emph: __mbt_su_b_116.emph, code: __mbt_su_b_116.code, mono: __mbt_su_b_116.mono, serif: __mbt_su_b_116.serif, face: __mbt_su_b_116.face, scale: __mbt_su_b_116.scale, color: __mbt_su_b_116.color, bg: __mbt_su_b_116.bg, ground: __mbt_su_b_116.ground, strike: __mbt_su_b_116.strike, underline: __mbt_su_b_116.underline, link: __mbt_su_b_116.link, drawing: __mbt_su_b_116.drawing, tabular: __mbt_su_b_116.tabular, diagonal_fractions: __mbt_su_b_116.diagonal_fractions } } })
+      Some(texts) => collections::arr_mapi(runs, fn(k, r) { { let base_3 : text::Run = r; text::Run::{ text: texts[k], weight: base_3.weight, italic: base_3.italic, emph: base_3.emph, code: base_3.code, mono: base_3.mono, serif: base_3.serif, face: base_3.face, scale: base_3.scale, color: base_3.color, bg: base_3.bg, ground: base_3.ground, strike: base_3.strike, underline: base_3.underline, link: base_3.link, drawing: base_3.drawing, tabular: base_3.tabular, diagonal_fractions: base_3.diagonal_fractions } } })
       Option::None => runs
     }
   }
@@ -2471,7 +2471,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
       } else if off + n <= cut {
         runs.push(run)
       } else if off < cut {
-        runs.push({ let __mbt_su_b_117 : text::Run = run; text::Run::{ text: utf16::clamped_view(run.text, end=cut - off), weight: __mbt_su_b_117.weight, italic: __mbt_su_b_117.italic, emph: __mbt_su_b_117.emph, code: __mbt_su_b_117.code, mono: __mbt_su_b_117.mono, serif: __mbt_su_b_117.serif, face: __mbt_su_b_117.face, scale: __mbt_su_b_117.scale, color: __mbt_su_b_117.color, bg: __mbt_su_b_117.bg, ground: __mbt_su_b_117.ground, strike: __mbt_su_b_117.strike, underline: __mbt_su_b_117.underline, link: __mbt_su_b_117.link, drawing: __mbt_su_b_117.drawing, tabular: __mbt_su_b_117.tabular, diagonal_fractions: __mbt_su_b_117.diagonal_fractions } })
+        runs.push({ let base_4 : text::Run = run; text::Run::{ text: utf16::clamped_view(run.text, end=cut - off), weight: base_4.weight, italic: base_4.italic, emph: base_4.emph, code: base_4.code, mono: base_4.mono, serif: base_4.serif, face: base_4.face, scale: base_4.scale, color: base_4.color, bg: base_4.bg, ground: base_4.ground, strike: base_4.strike, underline: base_4.underline, link: base_4.link, drawing: base_4.drawing, tabular: base_4.tabular, diagonal_fractions: base_4.diagonal_fractions } })
       }
       off = off + n
     }

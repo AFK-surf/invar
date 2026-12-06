@@ -436,7 +436,7 @@ fn dl_number(w : String) -> Option[Double] {
   if w == "" {
     return Option::None
   }
-  { let __mbt_s_433 = w; let __mbt_sn_433 = __mbt_s_433.length(); let mut __mbt_sp_433 = 0; while __mbt_sp_433 < __mbt_sn_433 { let (__mbt_ch_433, __mbt_spn_433) = utf16::cursor_step(__mbt_s_433, __mbt_sp_433); __mbt_sp_433 = __mbt_spn_433; let ch = __mbt_ch_433;
+  { let text_1 = w; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     if !((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E') {
       return Option::None
     }

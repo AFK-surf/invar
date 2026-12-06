@@ -92,7 +92,7 @@ fn named_image_state(name : String) -> (Int, Array[String]) {
   if image_cache.contains(name) {
     named.push(name)
   } else {
-    { let __mbt_mit_91 = collections::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_91.next)() { Some((src, _)) => {
+    { let iter_1 = collections::ordered_map_iter_lazy(image_cache); while true { match (iter_1.next)() { Some((src, _)) => {
       if src.starts_with(name) || src.ends_with(name) {
         named.push(src)
       }
@@ -363,7 +363,7 @@ fn vector_parsed_lookup(src : String, data : Bytes) -> Option[(Int) -> Option[(I
   // Reuse parsed SVG documents across distinct `mem:` keys holding identical bytes (e.g. Chat tile -> Viewer).
   // Cache has at most `vector_parsed_max_entries` (4) entries and is cleared on `redraw_vector_pictures()`.
   let mut hit : Option[(Int) -> Option[(Int, Int, FixedArray[Byte])]] = Option::None
-  { let __mbt_mit_vpl = collections::ordered_map_iter_lazy(vector_parsed_cache); while true { match (__mbt_mit_vpl.next)() { Some((k, v)) => {
+  { let iter_vpl = collections::ordered_map_iter_lazy(vector_parsed_cache); while true { match (iter_vpl.next)() { Some((k, v)) => {
     let (cached_bytes, draw) = v
     if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && (cached_bytes == data)) {
       vector_parsed_touch(k)
@@ -532,7 +532,7 @@ fn host_bytes(src : String, data : Bytes, px : Int) -> Bytes {
 pub fn redraw_vector_pictures() -> Unit {
   vector_parsed_clear()
   signals::start_batch()
-  { let __mbt_mit_482 = collections::ordered_map_iter_lazy(image_data); while true { match (__mbt_mit_482.next)() { Some((src, d)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(image_data); while true { match (iter_2.next)() { Some((src, d)) => {
     guard looks_like_svg(d) else { continue }
     pixels_forget(src)
     match image_cache.get(src) {
@@ -925,7 +925,7 @@ fn Ctx::trim_images_to(self : Ctx, budget : Double) -> Unit {
     return
   }
   let all : Array[(String, ImageEntry)] = []
-  { let __mbt_mit_734 = collections::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_734.next)() { Some((src, list)) => {
+  { let iter_3 = collections::ordered_map_iter_lazy(image_cache); while true { match (iter_3.next)() { Some((src, list)) => {
     for e in list {
       if e.used < self.frame_no && e.state != 0 {
         all.push((src, e))
@@ -1491,7 +1491,7 @@ fn ImageSaid::watched(self : ImageSaid) -> Bool {
   if self.size.watched() || self.decodes.watched() || self.bytes.watched() {
     return true
   }
-  { let __mbt_mit_1079 = collections::ordered_map_iter_lazy(self.sizes); while true { match (__mbt_mit_1079.next)() { Some((_, s)) => {
+  { let iter_4 = collections::ordered_map_iter_lazy(self.sizes); while true { match (iter_4.next)() { Some((_, s)) => {
     if s.watched() {
       return true
     }
@@ -1549,7 +1549,7 @@ fn decode_state(src : String, want : Int) -> signals::Signal[DecodeState] {
 /// The states of `src`'s decodes to the sizes followed, told as its cache now has them (one done or failed, as the host
 /// says; or let go to be drawn again).
 fn sizes_told(src : String, said : ImageSaid) -> Unit {
-  { let __mbt_mit_1138 = collections::ordered_map_iter_lazy(said.sizes); while true { match (__mbt_mit_1138.next)() { Some((want, s)) => {
+  { let iter_5 = collections::ordered_map_iter_lazy(said.sizes); while true { match (iter_5.next)() { Some((want, s)) => {
     s.set(decode_state_now(src, want))
   }, None => break } } }
 }
@@ -1568,7 +1568,7 @@ fn image_forget(src : String) -> Unit {
 /// What is said of the pictures no longer kept and followed by nothing (one read of a picture never decoded, say).
 fn images_said_trim() -> Unit {
   let gone = []
-  { let __mbt_mit_1157 = collections::ordered_map_iter_lazy(images_said); while true { match (__mbt_mit_1157.next)() { Some((src, s)) => {
+  { let iter_6 = collections::ordered_map_iter_lazy(images_said); while true { match (iter_6.next)() { Some((src, s)) => {
     if !s.watched() && !image_cache.contains(src) {
       gone.push(src)
     }

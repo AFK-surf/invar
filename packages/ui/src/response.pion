@@ -38,7 +38,7 @@ pub fn Response::none() -> Response {
 ///|
 /// The same, `changed` when `yes`.
 pub fn Response::changed_to(self : Response, yes : Bool) -> Response {
-  { let __mbt_su_b_111 : Response = self; Response::{ id: __mbt_su_b_111.id, clicked: __mbt_su_b_111.clicked, long_pressed: __mbt_su_b_111.long_pressed, right_clicked: __mbt_su_b_111.right_clicked, hovered: __mbt_su_b_111.hovered, pressed: __mbt_su_b_111.pressed, focused: __mbt_su_b_111.focused, focus_shown: __mbt_su_b_111.focus_shown, gained_focus: __mbt_su_b_111.gained_focus, changed: self.changed || yes } }
+  { let base_1 : Response = self; Response::{ id: base_1.id, clicked: base_1.clicked, long_pressed: base_1.long_pressed, right_clicked: base_1.right_clicked, hovered: base_1.hovered, pressed: base_1.pressed, focused: base_1.focused, focus_shown: base_1.focus_shown, gained_focus: base_1.gained_focus, changed: self.changed || yes } }
 }
 
 ///|
@@ -87,7 +87,7 @@ pub fn Ctx::interact(self : Ctx, id : Int, node? : Int, focusable? : Bool, disab
     return Response::none()
   }
   if disabled {
-    return { let __mbt_su_b_112 : Response = Response::none(); Response::{ id: id, clicked: __mbt_su_b_112.clicked, long_pressed: __mbt_su_b_112.long_pressed, right_clicked: __mbt_su_b_112.right_clicked, hovered: self.lit(id), pressed: __mbt_su_b_112.pressed, focused: __mbt_su_b_112.focused, focus_shown: __mbt_su_b_112.focus_shown, gained_focus: __mbt_su_b_112.gained_focus, changed: __mbt_su_b_112.changed } }
+    return { let base_2 : Response = Response::none(); Response::{ id: id, clicked: base_2.clicked, long_pressed: base_2.long_pressed, right_clicked: base_2.right_clicked, hovered: self.lit(id), pressed: base_2.pressed, focused: base_2.focused, focus_shown: base_2.focus_shown, gained_focus: base_2.gained_focus, changed: base_2.changed } }
   }
   if focusable {
     self.focusable(id, node=node, keys=keys, on_press=focus_on_press)

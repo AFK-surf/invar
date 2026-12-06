@@ -1,5 +1,5 @@
 // Platform reference text drawing for differential text testing (apple_text.m).
-// Ported 1:1 from libs/mbui/src/host/textref_native.mbt.
+// Ported 1:1 from packages/host/src/textref_native.pion.
 
 extern "C" fn c_ref_begin(w : Double, h : Double, scale : Double, bg : Int) -> Unit = "mb_host_ref_begin"
 extern "C" fn c_ref_text(

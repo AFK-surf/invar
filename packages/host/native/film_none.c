@@ -1,4 +1,4 @@
-// mbui's film (src/film) on a host that has none (Android, Windows, iOS): every C call film_native.mbt declares
+// mbui's film (src/film) on a host that has none (Android, Windows, iOS): every C call film_native.pion declares
 // that is film's alone (mbf_*), answered as a host without film answers, so any program that takes mbui's film in
 // links on every host and its film says at once that there is none (mbf_supported 0: film.run returns false, saying
 // so). Apple's own are src/host/apple_film.m, Linux's src/host/linux_film.c; a call film gains is written in all

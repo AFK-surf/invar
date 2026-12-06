@@ -164,7 +164,7 @@ fn stage_prev_non_held(ks : Array[String], k : String, held : collections::Order
 
 ///|
 fn stage_has_linger_owner(held : collections::OrderedMap[String, StageHoldPlan], lk : String) -> Bool {
-  { let __mbt_mit_182 = collections::ordered_map_iter_lazy(held); while true { match (__mbt_mit_182.next)() { Some((_, p)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(held); while true { match (iter_1.next)() { Some((_, p)) => {
     if p.linger_key == Some(lk) {
       return true
     }
@@ -183,7 +183,7 @@ fn ListStage::project_visible(self : ListStage, raw_keys : Array[String]) -> Arr
         out.push(k)
       }
     }
-    { let __mbt_mit_201 = collections::ordered_map_iter_lazy(self.lingering); while true { match (__mbt_mit_201.next)() { Some((lk, prev_opt)) => {
+    { let iter_2 = collections::ordered_map_iter_lazy(self.lingering); while true { match (iter_2.next)() { Some((lk, prev_opt)) => {
       if out.contains(lk) {
         continue
       }
@@ -283,7 +283,7 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
       self.held.remove(k)
       dropped_held.push(k)
       match plan_opt {
-        Option::Some(__mbt_sp_6) if (match __mbt_sp_6.linger_key { Some(lk) => true, _ => false }) => match __mbt_sp_6.linger_key { Some(lk) => if !stage_has_linger_owner(self.held, lk) && collections::ordered_map_contains_mapkey(self.lingering, lk) {
+        Option::Some(payload) if (match payload.linger_key { Some(lk) => true, _ => false }) => match payload.linger_key { Some(lk) => if !stage_has_linger_owner(self.held, lk) && collections::ordered_map_contains_mapkey(self.lingering, lk) {
           self.lingering.remove(lk)
           dropped_lingers.push(lk)
         }, _ => panic("unreachable") }
@@ -338,7 +338,7 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
         }
         .DeferUntilBarriers => {
           let mut until = self.barrier_until
-          { let __mbt_mit_356 = collections::ordered_map_iter_lazy(self.held); while true { match (__mbt_mit_356.next)() { Some((_, p)) => {
+          { let iter_3 = collections::ordered_map_iter_lazy(self.held); while true { match (iter_3.next)() { Some((_, p)) => {
             if p.release_at > until {
               until = p.release_at
             }
@@ -363,7 +363,7 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
 /// extends past `now`.
 pub fn ListStage::tick(self : ListStage, now : Double) -> StageReleaseResult {
   let due : Array[String] = []
-  { let __mbt_mit_381 = collections::ordered_map_iter_lazy(self.held); while true { match (__mbt_mit_381.next)() { Some((k, p)) => {
+  { let iter_4 = collections::ordered_map_iter_lazy(self.held); while true { match (iter_4.next)() { Some((k, p)) => {
     if p.release_at <= now {
       due.push(k)
     }
@@ -467,7 +467,7 @@ pub fn ListStage::is_bridged(self : ListStage, k : String) -> Bool {
 /// Earliest `release_at` among currently held items, or `None` when none are held.
 pub fn ListStage::next_due_at(self : ListStage) -> Option[Double] {
   let mut best : Option[Double] = Option::None
-  { let __mbt_mit_485 = collections::ordered_map_iter_lazy(self.held); while true { match (__mbt_mit_485.next)() { Some((_, p)) => {
+  { let iter_5 = collections::ordered_map_iter_lazy(self.held); while true { match (iter_5.next)() { Some((_, p)) => {
     match best {
       Some(b) => if p.release_at < b { best = Some(p.release_at) }
       Option::None => best = Some(p.release_at)

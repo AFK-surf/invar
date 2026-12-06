@@ -287,7 +287,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // (under a page's list, its way not said at once: held by its place's way, waiting for nothing: the file's head)
         // (or in a block of one said `flips`, held by that list's way: Tree::flip_gone_of)
         // (where only a transition moves it, told outside one: what showed gone at once, what it shows now seen whole
-        // at once, no way, transition.mbt)
+        // at once, no way, transition.pion)
         let quiet = !tree.transition_gate(p.at)
         let in_list = !at_once &&
         !quiet &&

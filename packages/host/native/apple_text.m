@@ -1,7 +1,7 @@
 // Text with Core Text: shaping into grapheme clusters with their advances,
 // and rasterizing each cluster as it is asked for (drawn ahead, off the
 // frames' thread, where it was shaped a frame before), put where MoonBit says
-// (hostapi's atlas.mbt) in an atlas: the words' (their cover, a byte a texel)
+// (hostapi's atlas.pion) in an atlas: the words' (their cover, a byte a texel)
 // or colour glyphs' (RGBA).
 #import "apple.h"
 #import <CoreGraphics/CoreGraphics.h>
@@ -23,7 +23,7 @@ typedef struct {
   // another, set half a width closer)
   double dx;
   // (the frames' thread's) the quarter-pixel phases of it drawn here or asked to be drawn ahead (bit `sub`: glyph
-  // keys' bits 26..27, text.mbt glyph_col_sub), so each is asked of the queue once
+  // keys' bits 26..27, text.pion glyph_col_sub), so each is asked of the queue once
   uint8_t subs_queued;
   // (the frames' thread's) 1 while this glyph is queued in fg_pending awaiting end-of-frame batch prewarm
   uint8_t fg_queued;
@@ -70,14 +70,14 @@ static CTFontRef serif_font(double size, int weight) {
   return mb_platform_font(size, weight, 0);
 }
 
-// The faces given (mb_host_face_add, style.mbt): each a list of font files, by the weight each is for (0: one variable
+// The faces given (mb_host_face_add, style.pion): each a list of font files, by the weight each is for (0: one variable
 // file for every weight), its descriptors read once.
 #define MB_FACES 32
 static NSMutableArray<NSNumber *> *face_weights[MB_FACES];
 static NSMutableArray *face_descs[MB_FACES];  // CTFontDescriptorRef, as id
 static bool face_no_lig[MB_FACES];
 
-// The face a style is set in (style.mbt): the one it names; else code's for the code face, what people wrote's for
+// The face a style is set in (style.pion): the one it names; else code's for the code face, what people wrote's for
 // theirs, the app's own words' for the rest (not the serif face's); 0: none given, the system's.
 static int face_id(int style) {
   int f = (style >> 8) & 31;
@@ -88,7 +88,7 @@ static int face_id(int style) {
   return face_descs[1].count ? 1 : 0;
 }
 
-// Digits all one width (style.mbt style_tabular), as UIFont's monospacedDigitSystemFont: OpenType's 'tnum', which a
+// Digits all one width (style.pion style_tabular), as UIFont's monospacedDigitSystemFont: OpenType's 'tnum', which a
 // face loaded from its file (Inter) takes and the system's too; the AAT selector beside it, as the system's face was
 // set before (scripts/apple_text_test.m holds both faces' digits one width).
 static NSArray *tabular_figures(void) {
@@ -113,7 +113,7 @@ static NSArray *diagonal_fractions(void) {
   ];
 }
 
-// A CJK face's marks narrow among Latin letters (style.mbt style_proportional): its pwid, kern said with it (DirectWrite
+// A CJK face's marks narrow among Latin letters (style.pion style_proportional): its pwid, kern said with it (DirectWrite
 // sets what has pwid unkerned otherwise; said here too, to be sure of it).
 static NSArray *proportional_widths(void) {
   return @[
@@ -430,7 +430,7 @@ static CTFontRef font_for(double size, int weight, int style) {
     if (!base) {
       base = (style & 4) && !(style & 2) ? serif_font(size, weight) : mb_platform_font(size, weight, (style & 2) != 0);
       if (style & (32 | 64 | 128)) {
-        // digits all one width (style.mbt style_tabular); marks narrow (style_proportional); fractions diagonal
+        // digits all one width (style.pion style_tabular); marks narrow (style_proportional); fractions diagonal
         // (style_diagonal_fractions)
         NSMutableArray *fs = [NSMutableArray new];
         if (style & 32) [fs addObjectsFromArray:tabular_figures()];
@@ -1242,7 +1242,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   return k;
 }
 
-// The key of a piece of text drawn whole (a word of a joining script, a ligature): host_native.mbt's text_key.
+// The key of a piece of text drawn whole (a word of a joining script, a ligature): host_native.pion's text_key.
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style) {
   @autoreleasepool {
     return intern(mb_ns_from_string(text), size, weight, style);
@@ -1261,7 +1261,7 @@ int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_
 // The side of the words' atlas, or of colour glyphs' (apple.h).
 int32_t mb_host_atlas_size(int32_t colour) { return colour ? MB_ATLAS_COLOR_SIDE : MB_ATLAS_SIDE; }
 
-// A glyph key's horizontal quarter-pixel phase (bits 26..27: text.mbt glyph_col_sub), in device pixels: how far right
+// A glyph key's horizontal quarter-pixel phase (bits 26..27: text.pion glyph_col_sub), in device pixels: how far right
 // of the whole pixel column its quad is put on a glyph at it is drawn (win_text.cpp's, the same).
 #define SUB_COUNT 4
 #define SUB_ALL 0x0F
@@ -1399,7 +1399,7 @@ static int held_key = -1;
 static MBDrawn *held;
 
 // The glyph of `full_key` from its picture (drawn at text_scale): its box (in its cluster's entry), and the picture
-// held for mb_host_glyph_put (where it goes in its atlas is MoonBit's: hostapi's atlas.mbt). Its left is the bitmap's,
+// held for mb_host_glyph_put (where it goes in its atlas is MoonBit's: hostapi's atlas.pion). Its left is the bitmap's,
 // a whole pixel: where the shaper set it and its phase are in the picture (draw_cluster).
 static void place(int full_key, MBDrawn *d) {
   glyph_entry *e = &entries[key_base(full_key)];
@@ -1418,7 +1418,7 @@ static void place(int full_key, MBDrawn *d) {
   e->color = d.color;
 }
 
-// ---- drawing ahead: the glyphs a frame shaped and did not draw (text.mbt glyphs_ahead), and the remaining subpixel
+// ---- drawing ahead: the glyphs a frame shaped and did not draw (text.pion glyphs_ahead), and the remaining subpixel
 // phases of glyphs first rasterized on the frames' thread (deferred until frame end via mb_text_flush_ahead so cold
 // foreground bursts pay zero per-glyph GCD overhead and avoid mid-frame CoreText lock contention while still warming
 // the remaining phases during the inter-frame idle window for horizontal motion), drawn on queues of their own; each
@@ -1549,8 +1549,8 @@ static void ahead_forget(void) {
 
 // The glyphs' keys and what each is of forgotten (the faces changed, or more than KEYS_MOST of them: each a cluster of a
 // size, weight and style ever shaped, a run left open on changing text growing them without end), the generation moved
-// on. Only where MoonBit reads the generation (text.mbt text_arrive, as a frame starts: what it shaped is dropped as it
-// sees it moved; faces.mbt words_forgotten, what it shaped dropped just before), never where it may still draw by a key
+// on. Only where MoonBit reads the generation (text.pion text_arrive, as a frame starts: what it shaped is dropped as it
+// sees it moved; faces.pion words_forgotten, what it shaped dropped just before), never where it may still draw by a key
 // made before (a face given in a frame); a key past the table draws nothing (mb_host_glyph).
 #define KEYS_MOST 65536
 static void keys_sweep(void) {
@@ -1842,7 +1842,7 @@ void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   held_key = -1;
 }
 
-// A glyph's picture given back, pixels made by MoonBit put in the atlas (words' halo, src/ui/halo.mbt): none here
+// A glyph's picture given back, pixels made by MoonBit put in the atlas (words' halo, packages/ui/src/halo.pion): none here
 // yet, so no halo is drawn (win_text.cpp's are).
 int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
   (void)key;
@@ -1860,7 +1860,7 @@ int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_by
 }
 
 // ---------------------------------------------------------------------------
-// The platform's own drawing of a line (textref_native.mbt, for src/textdiff): Core Text's CTLineDraw into a bitmap
+// The platform's own drawing of a line (textref_native.pion, for src/textdiff): Core Text's CTLineDraw into a bitmap
 // context, the same fonts as above and the same rasterizer settings (no font smoothing), so what differs from
 // mbui's picture is where and how mbui puts each cluster.
 

@@ -271,7 +271,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     v.stood()
     // a site's host told how long a request waits for its head and how much of an answer may wait to be read
     if kind == 3 {
-      h_view_tell(v.id, 3, codec::Json::object(({ let __mbt_pairs_278_22 = [("head_wait_ms", codec::Json::number(site_head_wait_ms)), ("backlog", codec::Json::number(site_backlog_max.to_double()))]; collections::ordered_map_from_array(__mbt_pairs_278_22) })).stringify())
+      h_view_tell(v.id, 3, codec::Json::object(({ let pairs_1 = [("head_wait_ms", codec::Json::number(site_head_wait_ms)), ("backlog", codec::Json::number(site_backlog_max.to_double()))]; collections::ordered_map_from_array(pairs_1) })).stringify())
     }
   }
   v
@@ -1326,7 +1326,7 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
     Option::None => (nx, ny, nw, nh)
   }
   // seen within the node and the clip it is painted in, as that shows (not a recording's band: clip_shown)
-  let (__mbt_tup_104, _) = clip_shown(); let (cx0, cy0, cx1, cy1) = __mbt_tup_104
+  let (part_1, _) = clip_shown(); let (cx0, cy0, cx1, cy1) = part_1
   let x0 = dmax(nx, cx0)
   let y0 = dmax(ny, cy0)
   let x1 = dmin(nx + nw, cx1)
@@ -1916,7 +1916,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         Option::Some(Array(hs)) =>
         { for h in hs {
           match h {
-            __mbt_mc_108 => match __mbt_mc_108 { codec::Json::Array(__mbt_ap_107) => if __mbt_ap_107.length() == 2 { let __mbt_el_109 = __mbt_ap_107[0]; let __mbt_el_110 = __mbt_ap_107[1]; match (__mbt_el_109, __mbt_el_110) { (.String(__mbt_pb_k_105), .String(__mbt_pb_x_106)) => { let k = __mbt_pb_k_105; let x = __mbt_pb_x_106; headers.push((k, x)) }, _ => match __mbt_mc_108 { _ => () } } } else { match __mbt_mc_108 { _ => () } }, _ => match __mbt_mc_108 { _ => () } }
+            matched_1 => match matched_1 { codec::Json::Array(arr_1) => if arr_1.length() == 2 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; match (elem_1, elem_2) { (.String(k_bound), .String(x_bound)) => { let k = k_bound; let x = x_bound; headers.push((k, x)) }, _ => match matched_1 { _ => () } } } else { match matched_1 { _ => () } }, _ => match matched_1 { _ => () } }
           }
         } }
         _ => ()
@@ -1946,7 +1946,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
   }
   // ended replies kept no longer
   let done = []
-  { let __mbt_mit_1405 = collections::ordered_map_iter_lazy(v.replies); while true { match (__mbt_mit_1405.next)() { Some((k, r)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(v.replies); while true { match (iter_1.next)() { Some((k, r)) => {
     if r.ended {
       done.push(k)
     }
@@ -2109,7 +2109,7 @@ pub fn Pdf::close(self : Pdf) -> Unit {
   }
   let prefix = "pdf:\{self.doc}/"
   let gone = []
-  { let __mbt_mit_1485 = collections::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_1485.next)() { Some((src, list)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(image_cache); while true { match (iter_2.next)() { Some((src, list)) => {
     if src.starts_with(prefix) {
       for e in list {
         h_image_free(e.id)
@@ -2146,7 +2146,7 @@ fn digits(s : String) -> Option[Int] {
     return Option::None
   }
   let mut n = 0
-  { let __mbt_s_1522 = s; let __mbt_sn_1522 = __mbt_s_1522.length(); let mut __mbt_sp_1522 = 0; while __mbt_sp_1522 < __mbt_sn_1522 { let (__mbt_ch_1522, __mbt_spn_1522) = utf16::cursor_step(__mbt_s_1522, __mbt_sp_1522); __mbt_sp_1522 = __mbt_spn_1522; let ch = __mbt_ch_1522;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     let d = ch.to_int() - '0'.to_int()
     if d < 0 || d > 9 {
       return Option::None

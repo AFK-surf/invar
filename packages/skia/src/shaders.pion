@@ -272,10 +272,10 @@ fn Shader::push_stages(self : Shader, cs : ColorSpace, p : RasterPipelineBuilder
 pub fn Shader::transformed(self : Shader, ts : Transform) -> Shader {
   match self {
     Shader::SolidColor(_) => self
-    Shader::LinearGradient(g) => Shader::LinearGradient(LinearGradient::{ base: { let __mbt_su_b_17 : Gradient = g.base; Gradient::{ stops: __mbt_su_b_17.stops, tile_mode: __mbt_su_b_17.tile_mode, transform: g.base.transform.post_concat(ts), points_to_unit: __mbt_su_b_17.points_to_unit, colors_are_opaque: __mbt_su_b_17.colors_are_opaque, has_uniform_stops: __mbt_su_b_17.has_uniform_stops } } })
-    Shader::RadialGradient(g) => Shader::RadialGradient({ let __mbt_su_b_18 : RadialGradient = g; RadialGradient::{ base: { let __mbt_su_b_19 : Gradient = g.base; Gradient::{ stops: __mbt_su_b_19.stops, tile_mode: __mbt_su_b_19.tile_mode, transform: g.base.transform.post_concat(ts), points_to_unit: __mbt_su_b_19.points_to_unit, colors_are_opaque: __mbt_su_b_19.colors_are_opaque, has_uniform_stops: __mbt_su_b_19.has_uniform_stops } }, kind: __mbt_su_b_18.kind } })
-    Shader::SweepGradient(g) => Shader::SweepGradient({ let __mbt_su_b_20 : SweepGradient = g; SweepGradient::{ base: { let __mbt_su_b_21 : Gradient = g.base; Gradient::{ stops: __mbt_su_b_21.stops, tile_mode: __mbt_su_b_21.tile_mode, transform: g.base.transform.post_concat(ts), points_to_unit: __mbt_su_b_21.points_to_unit, colors_are_opaque: __mbt_su_b_21.colors_are_opaque, has_uniform_stops: __mbt_su_b_21.has_uniform_stops } }, t0: __mbt_su_b_20.t0, t1: __mbt_su_b_20.t1 } })
-    Shader::PatternShader(pt) => Shader::PatternShader({ let __mbt_su_b_22 : Pattern = pt; Pattern::{ pixmap: __mbt_su_b_22.pixmap, quality: __mbt_su_b_22.quality, spread_mode: __mbt_su_b_22.spread_mode, opacity: __mbt_su_b_22.opacity, transform: pt.transform.post_concat(ts) } })
+    Shader::LinearGradient(g) => Shader::LinearGradient(LinearGradient::{ base: { let base_1 : Gradient = g.base; Gradient::{ stops: base_1.stops, tile_mode: base_1.tile_mode, transform: g.base.transform.post_concat(ts), points_to_unit: base_1.points_to_unit, colors_are_opaque: base_1.colors_are_opaque, has_uniform_stops: base_1.has_uniform_stops } } })
+    Shader::RadialGradient(g) => Shader::RadialGradient({ let base_2 : RadialGradient = g; RadialGradient::{ base: { let base_3 : Gradient = g.base; Gradient::{ stops: base_3.stops, tile_mode: base_3.tile_mode, transform: g.base.transform.post_concat(ts), points_to_unit: base_3.points_to_unit, colors_are_opaque: base_3.colors_are_opaque, has_uniform_stops: base_3.has_uniform_stops } }, kind: base_2.kind } })
+    Shader::SweepGradient(g) => Shader::SweepGradient({ let base_4 : SweepGradient = g; SweepGradient::{ base: { let base_5 : Gradient = g.base; Gradient::{ stops: base_5.stops, tile_mode: base_5.tile_mode, transform: g.base.transform.post_concat(ts), points_to_unit: base_5.points_to_unit, colors_are_opaque: base_5.colors_are_opaque, has_uniform_stops: base_5.has_uniform_stops } }, t0: base_4.t0, t1: base_4.t1 } })
+    Shader::PatternShader(pt) => Shader::PatternShader({ let base_6 : Pattern = pt; Pattern::{ pixmap: base_6.pixmap, quality: base_6.quality, spread_mode: base_6.spread_mode, opacity: base_6.opacity, transform: pt.transform.post_concat(ts) } })
   }
 }
 
@@ -285,21 +285,21 @@ pub fn Shader::with_opacity(self : Shader, opacity : Float) -> Shader {
   match self {
     Shader::SolidColor(c) => Shader::SolidColor(c.with_opacity(opacity))
     Shader::LinearGradient(g) => {
-      let b = { let __mbt_su_b_23 : Gradient = g.base; Gradient::{ stops: g.base.stops.copy(), tile_mode: __mbt_su_b_23.tile_mode, transform: __mbt_su_b_23.transform, points_to_unit: __mbt_su_b_23.points_to_unit, colors_are_opaque: __mbt_su_b_23.colors_are_opaque, has_uniform_stops: __mbt_su_b_23.has_uniform_stops } }
+      let b = { let base_7 : Gradient = g.base; Gradient::{ stops: g.base.stops.copy(), tile_mode: base_7.tile_mode, transform: base_7.transform, points_to_unit: base_7.points_to_unit, colors_are_opaque: base_7.colors_are_opaque, has_uniform_stops: base_7.has_uniform_stops } }
       b.apply_opacity(opacity)
       Shader::LinearGradient(LinearGradient::{ base: b })
     }
     Shader::RadialGradient(g) => {
-      let b = { let __mbt_su_b_24 : Gradient = g.base; Gradient::{ stops: g.base.stops.copy(), tile_mode: __mbt_su_b_24.tile_mode, transform: __mbt_su_b_24.transform, points_to_unit: __mbt_su_b_24.points_to_unit, colors_are_opaque: __mbt_su_b_24.colors_are_opaque, has_uniform_stops: __mbt_su_b_24.has_uniform_stops } }
+      let b = { let base_8 : Gradient = g.base; Gradient::{ stops: g.base.stops.copy(), tile_mode: base_8.tile_mode, transform: base_8.transform, points_to_unit: base_8.points_to_unit, colors_are_opaque: base_8.colors_are_opaque, has_uniform_stops: base_8.has_uniform_stops } }
       b.apply_opacity(opacity)
       Shader::RadialGradient(RadialGradient::{ ..g, base: b })
     }
     Shader::SweepGradient(g) => {
-      let b = { let __mbt_su_b_25 : Gradient = g.base; Gradient::{ stops: g.base.stops.copy(), tile_mode: __mbt_su_b_25.tile_mode, transform: __mbt_su_b_25.transform, points_to_unit: __mbt_su_b_25.points_to_unit, colors_are_opaque: __mbt_su_b_25.colors_are_opaque, has_uniform_stops: __mbt_su_b_25.has_uniform_stops } }
+      let b = { let base_9 : Gradient = g.base; Gradient::{ stops: g.base.stops.copy(), tile_mode: base_9.tile_mode, transform: base_9.transform, points_to_unit: base_9.points_to_unit, colors_are_opaque: base_9.colors_are_opaque, has_uniform_stops: base_9.has_uniform_stops } }
       b.apply_opacity(opacity)
       Shader::SweepGradient(SweepGradient::{ ..g, base: b })
     }
-    Shader::PatternShader(pt) => Shader::PatternShader({ let __mbt_su_b_26 : Pattern = pt; Pattern::{ pixmap: __mbt_su_b_26.pixmap, quality: __mbt_su_b_26.quality, spread_mode: __mbt_su_b_26.spread_mode, opacity: pt.opacity * bound(opacity, 0.0, 1.0), transform: __mbt_su_b_26.transform } })
+    Shader::PatternShader(pt) => Shader::PatternShader({ let base_10 : Pattern = pt; Pattern::{ pixmap: base_10.pixmap, quality: base_10.quality, spread_mode: base_10.spread_mode, opacity: pt.opacity * bound(opacity, 0.0, 1.0), transform: base_10.transform } })
   }
 }
 

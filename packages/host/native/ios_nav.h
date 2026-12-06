@@ -1,11 +1,11 @@
-// The system's own bars for the app's places and actions (@hostapi.nav_bar, src/hostapi/nav.mbt): where the system
+// The system's own bars for the app's places and actions (@hostapi.nav_bar, packages/hostapi/src/nav.pion): where the system
 // lays out an app's tabs in every pose of its screens (an iPhone Duo's, iOS 27.1: down the trailing edge on its side
 // and on its outer screen, across the top and foot upright), the app's tabs, its actions and its menus handed to it,
 // laid out and drawn by it in its own glass. Included by ios_app.m, whose statics it uses (the_view, the_controller,
 // say_system); all of it apart from the app's own frame, which every other iPhone keeps. What came after iOS 18 is
 // under its SDK's macro as well as @available: the app is built with iOS 18's SDK too (CI's Xcode 16).
 
-// ---- the system's own bars (@hostapi.nav_bar: src/hostapi/nav.mbt) ----
+// ---- the system's own bars (@hostapi.nav_bar: packages/hostapi/src/nav.pion) ----
 // The app's view in a UITabBarController's chosen tab, each tab a UINavigationController over a slot the app's
 // controller moves into as its tab is chosen: the places the app hands over its tabs, its actions the navigation bar's
 // items, laid out by the system as its own apps' are (down the trailing edge on an iPhone Duo's outer screen and its
@@ -1857,7 +1857,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 // No room the app keeps at the trailing edge for its own (the system's tab bar is in the safe area it says).
 static CGFloat nav_right(void) { return 0; }
 
-// The places as the app has them (nav.mbt NavBar's JSON): 1 where the system's tab bar shows them (an iPhone, iOS 26
+// The places as the app has them (nav.pion NavBar's JSON): 1 where the system's tab bar shows them (an iPhone, iOS 26
 // on), 0 where the app draws its own.
 static BOOL had_hinge;
 

@@ -1,14 +1,14 @@
 // The groups of instances the host keeps (@hostapi.group_set): a list's row kept as it was drawn, which the app then
-// says among a frame's instances by a header alone (kind 13, mbui/src/ui/scene.mbt), moved, instead of writing every
+// says among a frame's instances by a header alone (kind 13, packages/ui/src/scene.pion), moved, instead of writing every
 // instance of it again each frame. Each host's renderer draws the headers out here as it takes a frame (mb_groups_floats),
-// as mbui/src/ui/view_ride.mbt's ride_put writes them, straight into the floats it draws from, compacting out cullable
+// as packages/ui/src/view_ride.pion's ride_put writes them, straight into the floats it draws from, compacting out cullable
 // off-clip geometry (kinds 0/1/2/3/10/11 outside active lens children and preserving kind 12 payloads) and returning the
 // compacted instance count (`<= count`) that every downstream pass, comparator (`same_as_shown`), and redraw must use.
 //
 // A header's numbers: 0, 1 how far its group's instances are moved; 5 13; 12 the group; 13 the first of its instances,
 // 14 how many (the header and the room after it the frame gives them, unwritten), 15 how far on its shapes' pieces
 // (a band's 12, kind 11) are among the frame's; 16-19 a clip they are all cut to (x0, y0, x1, y1; all 0: none), a list's
-// column's whole (mbui/src/ui/view_ride.mbt's ListRiding). Each of the group's instances moved: its rect (0, 1) always;
+// column's whole (packages/ui/src/view_ride.pion's ListRiding). Each of the group's instances moved: its rect (0, 1) always;
 // its clip (16-19), its outer (40-43) and its turn's point (33, 34) as its `moves` bits say; then cut to the header's
 // clip: its own where that is square (no corner's radius, 24-27) or it has no outer, a corner the cut moves square;
 // else its outer. A group may hold headers of others (a list's rows kept, in the list's group kept whole), each in one

@@ -1,6 +1,6 @@
 import "signals"
 
-// What is let go on the window from outside (files, words: ui's drop.mbt) is the node's drawn where it is let go, and
+// What is let go on the window from outside (files, words: ui's drop.pion) is the node's drawn where it is let go, and
 // what holds it's, not what a press there would reach: a page's words take no press, and a drop on them is the page's
 // all the same (a list's items; a row dragged across panes on wide layouts). Under what covers it (a modal layer,
 // a page or panel drawn over it), the one drawn there decides; one under a modal layer it is not in takes none, nor

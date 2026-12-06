@@ -1489,7 +1489,7 @@ fn Ctx::words_cut(self : Ctx, i : Int) -> Option[String] {
   }
   let sb = StringBuilder()
   let mut count = 0
-  { let __mbt_s_1285 = w; let __mbt_sn_1285 = __mbt_s_1285.length(); let mut __mbt_sp_1285 = 0; while __mbt_sp_1285 < __mbt_sn_1285 { let (__mbt_ch_1285, __mbt_spn_1285) = utf16::cursor_step(__mbt_s_1285, __mbt_sp_1285); __mbt_sp_1285 = __mbt_spn_1285; let ch = __mbt_ch_1285;
+  { let text_1 = w; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     if count == 24 {
       sb.write_string("…")
       break
@@ -1575,7 +1575,7 @@ fn Ctx::scroll_still(self : Ctx, q : Int, st : Sideways) -> Bool {
 /// The nodes said to be pictures (Role Image) this frame, the old views' and the tree's (in_picture).
 fn Ctx::pictures(self : Ctx) -> collections::OrderedSet[Int] {
   let out : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
-  { let __mbt_sit_1373 = (tree_pictures).iter(); while true { match (__mbt_sit_1373.next)() { Some(i) => {
+  { let set_iter = (tree_pictures).iter(); while true { match (set_iter.next)() { Some(i) => {
     out.insert(i)
   }, None => break } } }
   for s in self.sems {
@@ -2432,9 +2432,9 @@ fn Ctx::lies_in_bare(self : Ctx, i : Int, p : Int) -> Bool {
 /// it there (Ctx::moved_carries, as the frame is laid out: Ctx::moved_now); put back after.
 fn Ctx::with_old_laid[T](self : Ctx, count : Int, f : () -> T) -> T {
   let shift = fn(i : Int, dx : Double, dy : Double) {
-    let __mbt_cap_4_dx = dx; let __mbt_cap_4_dy = dy; let __mbt_cap_4_self = self; ()
+    let dx_cap = dx; let dy_cap = dy; let self_cap = self; ()
 
-    __mbt_local_Ctx__with_old_laid_go_4(__mbt_cap_4_dx, __mbt_cap_4_dy, __mbt_cap_4_self, i)
+    ctx_with_old_laid_go(dx_cap, dy_cap, self_cap, i)
   }
 
   let carried = collections::arr_map(collections::arr_filter(old_boxes
@@ -2586,13 +2586,13 @@ fn Ctx::scrolled_at_ends(self : Ctx, i : Int, p : Int) -> (Bool, Bool) {
   }
   (first_built && first >= s.y - 0.5, last_built && last <= s.y + s.fh + 0.5)
 }
-fn __mbt_local_Ctx__with_old_laid_go_4(__mbt_cap_4_dx : Double, __mbt_cap_4_dy : Double, __mbt_cap_4_self : Ctx, k : Int) -> Unit {
-  let n = __mbt_cap_4_self.nodes[k]
-  n.x = n.x + __mbt_cap_4_dx
-  n.y = n.y + __mbt_cap_4_dy
+fn ctx_with_old_laid_go(dx_cap : Double, dy_cap : Double, self_cap : Ctx, k : Int) -> Unit {
+  let n = self_cap.nodes[k]
+  n.x = n.x + dx_cap
+  n.y = n.y + dy_cap
   let ch : collections::Cell[Int] = collections::Cell::{ v: n.first }
   while ch.v >= 0 {
-    __mbt_local_Ctx__with_old_laid_go_4(__mbt_cap_4_dx, __mbt_cap_4_dy, __mbt_cap_4_self, ch.v)
-    ch.v = __mbt_cap_4_self.nodes[ch.v].next
+    ctx_with_old_laid_go(dx_cap, dy_cap, self_cap, ch.v)
+    ch.v = self_cap.nodes[ch.v].next
   }
 }

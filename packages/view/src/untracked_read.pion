@@ -34,7 +34,7 @@ struct UntrackedReadLog {
 ///|
 /// The remaining places in each source file allowed to read a creation snapshot implicitly. These counts only fall.
 pub fn untracked_read_known(bars : Array[(String, Int)]) -> Unit {
-  for __mbt_for_66 in bars { let (file, count) = __mbt_for_66;
+  for entry_1 in bars { let (file, count) = entry_1;
     if count > 0 {
       untracked_read_bars.set(file, count)
     } else {
@@ -269,7 +269,7 @@ pub fn Tree::scroll_each_faults(self : Tree, limit? : Int) -> Array[String] {
     return []
   }
   let out : Array[String] = []
-  { let __mbt_mit_218 = collections::ordered_map_iter_lazy(self.scrolls_at); while true { match (__mbt_mit_218.next)() { Some((scroll_at, s)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(self.scrolls_at); while true { match (iter_1.next)() { Some((scroll_at, s)) => {
     if scroll_at < 0 || scroll_at >= self.nodes.length() || !self.nodes[scroll_at].live {
       continue
     }

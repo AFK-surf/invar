@@ -147,7 +147,7 @@ pub fn Tree::list_to_end(self : Tree, list : NodeId) -> Unit {
 }
 
 ///|
-/// A page's list of the window's tree (View::scrolls_window) as ui's rows_steady.mbt judges its rows on the frame just
+/// A page's list of the window's tree (View::scrolls_window) as ui's rows_steady.pion judges its rows on the frame just
 /// drawn: its negative list id (its node's index) and that node's making (a list made anew where one was let go of is
 /// another list, never the one before's: the pool hands its index on), where it was made, whether it is free of the hand / gliding / putting / an answer's
 /// first settle, when a way in it last set out, whether a row in it is leaving, and each row drawn in it

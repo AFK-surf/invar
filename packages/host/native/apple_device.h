@@ -1,4 +1,4 @@
-// The device beyond the window on macOS and iOS (src/hostapi/device.mbt): a key catcher's keys, the soft keyboard's
+// The device beyond the window on macOS and iOS (packages/hostapi/src/device.pion): a key catcher's keys, the soft keyboard's
 // height, the clipboard read and written (pictures as PNG), the screen kept awake, haptics. Included by mac_app.m and
 // ios_app.m before their view's implementation (their mb_cb and the_view declared above it); everything here runs on
 // the main thread, MoonBit's.
@@ -20,7 +20,7 @@ void mb_host_key_catch(int32_t on) { key_catching = on != 0; }
 void mb_host_key_catch(int32_t on) { if (the_view) the_view.keyCatching = on; }
 #endif
 
-// The framework's modifiers (src/ui/desktop.mbt: Shift 1, Ctrl 2, Alt 4, ⌘ 8) and a key's code for the catcher, by
+// The framework's modifiers (packages/ui/src/desktop.pion: Shift 1, Ctrl 2, Alt 4, ⌘ 8) and a key's code for the catcher, by
 // the keyboard's own (HID usage on iOS, the virtual key code on macOS: kVK_*): the named keys; a character with
 // Ctrl, Alt or ⌘ held as its key (1000 + it, lower case). 0: not the catcher's as a key (text, through the input
 // method).
@@ -382,7 +382,7 @@ void mb_host_keep_awake(int32_t on) {
 #endif
 }
 
-// device.mbt's haptic_*: long press, context click, a handle moved, confirm, reject, a key tapped.
+// device.pion's haptic_*: long press, context click, a handle moved, confirm, reject, a key tapped.
 // the input method's action for the field about to type (hostapi ime_action: 0 none, 1 search, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed): iOS's keyboard and return key
 // (ios_app.m returnKeyType), the keyboard told again as it changes; nothing on a Mac
 static int32_t ime_action_kind;
@@ -423,7 +423,7 @@ void mb_host_haptic(int32_t kind) {
 #endif
 }
 
-// An app's own native calls (src/hostapi/native.mbt): none on this host yet.
+// An app's own native calls (packages/hostapi/src/native.pion): none on this host yet.
 int32_t mb_host_native_call(moonbit_string_t name, moonbit_string_t params) { return 0; }
 int32_t mb_host_native_state(int32_t id) { return -1; }
 moonbit_string_t mb_host_native_result(int32_t id) { return moonbit_make_string_raw(0); }
@@ -432,7 +432,7 @@ void mb_host_native_end(int32_t id) {}
 // ---- the device slowed for its heat (@hostapi.thermal_throttled) ----
 
 // NSProcessInfo's thermal state serious or critical (the system slowing the CPU and GPU, Apple's own apps dropping
-// effects): glass drawn solid till it cools (src/ui/glass.mbt: its blur's copies and passes let go, apple_render.m then
+// effects): glass drawn solid till it cools (packages/ui/src/glass.pion: its blur's copies and passes let go, apple_render.m then
 // drawing a frame straight into its drawable). Low Power Mode is not taken as it: a person's choice of battery, not the
 // device's heat, and macOS and iOS both say this one. Kept as the system tells it (its notification, on whatever thread
 // it posts from), a frame asked as it changes; read once as the first frame asks.

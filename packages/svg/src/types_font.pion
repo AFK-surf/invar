@@ -19,7 +19,7 @@ pub enum FontFamily {
 /// As a font's key says it (SFont::key): what `derive(Show)` wrote, a name as its text.
 pub fn FontFamily::to_string(self : FontFamily) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     match self {
       FontFamily::FSerif => logger.write_string("FSerif")
       FontFamily::FSansSerif => logger.write_string("FSansSerif")
@@ -33,7 +33,7 @@ pub fn FontFamily::to_string(self : FontFamily) -> String {
       }
     }
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

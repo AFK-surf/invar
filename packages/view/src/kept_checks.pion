@@ -2,7 +2,7 @@ import "flex"
 import "collections"
 
 // What the tree keeps rather than works out whole each time, held to what working it out whole gives after each frame a
-// Tester draws (ui's tester.mbt), each at the moment it is for: the drawing order (made again from what holds a change,
+// Tester draws (ui's tester.pion), each at the moment it is for: the drawing order (made again from what holds a change,
 // Tree::order_again) and the boxes each node lays out (put in one at a time where it can, View::box_appended; else all
 // again, Tree::boxes_put), what was drawn, as the frame is presented (kept_at_present: what a scripted step after it
 // changes is the next frame's to lay out); whether each node that asks takes input (told from what changed,
@@ -26,15 +26,15 @@ import "collections"
 //   Tree::order_marked_in what held it.
 // - View::each and each_of putting rows in their order (each_place): Tree::marked_up of the slot, and each row made
 //   Tree::order_put_in where it goes (box_put_in), else View::boxes_again.
-// - A shared node's flight and landing (shared.mbt: Tree::paired takes the old copy out of what held it, the held
+// - A shared node's flight and landing (shared.pion: Tree::paired takes the old copy out of what held it, the held
 //   one parked or let go; Tree::lifted_order): the order made whole while any flight is (Tree::order_again, `flights`).
 // - Let go (View::drop, View::let_go): Tree::order_taken_out the node, but not one held by a node being let go (Tree's
 //   `letting`), whose run goes with that one's. One a scope lets go as it stops while what holds that scope's node is
 //   being let go, held elsewhere (a tip in a layer over the window, View::lives_with), is held by none of those and is
-//   taken out by itself (order_let_go_owned_wbtest.mbt; #5620's CI, tool_node and relay_panel).
+//   taken out by itself (its order-let-go-owned test; #5620's CI, tool_node and relay_panel).
 // - What takes input, as the root's children (the window's layers) come, go or move: Tree::boxes_put tells all of it
 //   (Tree::modals_told within the root), and a modal layer let go tells all of it as its being said off does
-//   (modal_let_go_wbtest.mbt; tool_node's "a modal layer coming over it").
+//   (its modal-let-go test; tool_node's "a modal layer coming over it").
 // - An old view's host makes no node of the tree (ui's view_host draws its Ctx inside the node View::box made).
 
 ///|
@@ -50,7 +50,7 @@ pub fn Tree::kept_said(self : Tree) -> Option[String] {
 
 ///|
 /// What is drawn, as kept against what working it out whole gives: the drawing order and each node's boxes. Asked as a
-/// frame is presented (ui's tester.mbt, kept_at_present): what that frame drew by. Still due as two frames in a row are
+/// frame is presented (ui's tester.pion, kept_at_present): what that frame drew by. Still due as two frames in a row are
 /// presented is a fault of its own.
 pub fn Tree::kept_drawn_said(self : Tree) -> Option[String] {
   let w = self.work
@@ -83,7 +83,7 @@ pub fn Tree::kept_drawn_said(self : Tree) -> Option[String] {
 
 ///|
 /// Whether each node that asks takes input, as told against what working it out whole gives. Asked as a frame's own
-/// work is done (ui's tester.mbt, at the Tester's frame end): what the next input meets, the old frame's modal layer
+/// work is done (ui's tester.pion, at the Tester's frame end): what the next input meets, the old frame's modal layer
 /// told the tree as its frame closes (ui's view_frame_end, Tree::hold_under), after the frame was presented. Still due
 /// as two frames in a row end so is a fault of its own.
 pub fn Tree::kept_inputs_said(self : Tree) -> Option[String] {

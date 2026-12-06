@@ -182,7 +182,7 @@ pub fn built_again(f : (Int) -> Unit) -> Unit {
 fn Ctx::rows_detach(self : Ctx) -> Unit {
   nodes_run.building = None
   nodes_run.pass = nodes_run.pass + 1
-  { let __mbt_mit_184 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_184.next)() { Some((_, rn)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_1.next)() { Some((_, rn)) => {
     if !rn.in_pool {
       continue
     }
@@ -351,7 +351,7 @@ fn rows_nodes_end(c : Ctx) -> Unit {
     return
   }
   let gone = []
-  { let __mbt_mit_353 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_353.next)() { Some((key, rn)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_2.next)() { Some((key, rn)) => {
     if rn.shown != c.frame_no {
       gone.push(key)
     }
@@ -406,7 +406,7 @@ fn Node::unlinked(self : Node) -> Unit {
 ///|
 /// Put back as a run begins (reset_globals): no row kept, what they read let go.
 fn nodes_forget() -> Unit {
-  { let __mbt_mit_406 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_406.next)() { Some((_, rn)) => {
+  { let iter_3 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_3.next)() { Some((_, rn)) => {
     rn.watch.stop()
     row_drawing_forget(rn)
     row_nodes_unlinked(rn)
@@ -532,7 +532,7 @@ fn Ctx::told_said(self : Ctx) -> String {
   if item < 0 {
     match kept_nodes.get((list, item)) {
       Some(rn) if rn.named != "" => "the island \"\{rn.named}\""
-      Option::Some(__mbt_sp_96) if (match __mbt_sp_96.made_at { Some(at) => true, _ => false }) => match __mbt_sp_96.made_at { Some(at) => "the part kept at \{at}", _ => panic("unreachable") }
+      Option::Some(payload_1) if (match payload_1.made_at { Some(at) => true, _ => false }) => match payload_1.made_at { Some(at) => "the part kept at \{at}", _ => panic("unreachable") }
       _ => ""
     }
   } else {
@@ -859,7 +859,7 @@ fn Ctx::nodes_end(self : Ctx, rn : RowNodes, r : Int, b : NodesBegun, part~ : Bo
       match at {
         BackList::Said(e, under) => {
           let mine = e.node >= r && e.node < r + rn.n
-          over.push(({ let __mbt_su_b_97 : BackEntry = e; BackEntry::{ f: __mbt_su_b_97.f, node: if mine { e.node - r } else { e.node }, edge: __mbt_su_b_97.edge, island: __mbt_su_b_97.island, layer: __mbt_su_b_97.layer, stack: __mbt_su_b_97.stack, stack_in: __mbt_su_b_97.stack_in, within: __mbt_su_b_97.within } }, mine))
+          over.push(({ let base_1 : BackEntry = e; BackEntry::{ f: base_1.f, node: if mine { e.node - r } else { e.node }, edge: base_1.edge, island: base_1.island, layer: base_1.layer, stack: base_1.stack, stack_in: base_1.stack_in, within: base_1.within } }, mine))
           at = under
         }
         .Unsaid => {
@@ -868,7 +868,7 @@ fn Ctx::nodes_end(self : Ctx, rn : RowNodes, r : Int, b : NodesBegun, part~ : Bo
         }
       }
     }
-    Some({ let __mbt_su_b_98 : BackSaid = self.back_said(); BackSaid::{ f: __mbt_su_b_98.f, node: if own { node - r } else { node }, own: own, edge: __mbt_su_b_98.edge, island: __mbt_su_b_98.island, chain: __mbt_su_b_98.chain, over: over } })
+    Some({ let base_2 : BackSaid = self.back_said(); BackSaid::{ f: base_2.f, node: if own { node - r } else { node }, own: own, edge: base_2.edge, island: base_2.island, chain: base_2.chain, over: over } })
   }
   rn.info.clear()
   for j in b.info..<self.info_reads.length() {
@@ -1047,7 +1047,7 @@ fn Ctx::nodes_said_again(self : Ctx, rn : RowNodes) -> Unit {
       // (what it said, over what is said now: its own nodes where they are now)
       for k = b.over.length() - 1; k >= 0; k = k - 1 {
         let (e, mine) = b.over[k]
-        self.back_chain_next = BackList::Said({ let __mbt_su_b_99 : BackEntry = e; BackEntry::{ f: __mbt_su_b_99.f, node: if mine { rn.base + e.node } else { e.node }, edge: __mbt_su_b_99.edge, island: __mbt_su_b_99.island, layer: __mbt_su_b_99.layer, stack: __mbt_su_b_99.stack, stack_in: __mbt_su_b_99.stack_in, within: __mbt_su_b_99.within } }, self.back_chain_next)
+        self.back_chain_next = BackList::Said({ let base_3 : BackEntry = e; BackEntry::{ f: base_3.f, node: if mine { rn.base + e.node } else { e.node }, edge: base_3.edge, island: base_3.island, layer: base_3.layer, stack: base_3.stack, stack_in: base_3.stack_in, within: base_3.within } }, self.back_chain_next)
       }
     }
     Option::None => ()
@@ -1286,14 +1286,14 @@ pub fn Tester::rows_read_built(self : Tester) -> Int {
 /// how many (a test's, a bench's).
 pub fn rows_unkept() -> Array[(String, Int)] {
   let by : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-  { let __mbt_mit_1287 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (__mbt_mit_1287.next)() { Some((_, rn)) => {
+  { let iter_4 = collections::ordered_map_iter_lazy(kept_nodes); while true { match (iter_4.next)() { Some((_, rn)) => {
     if !rn.ok && rn.why != "" {
       let why = if rn.item < 0 { "a part: " + rn.why } else { rn.why }
       by.set(why, by.get(why).unwrap_or(0) + 1)
     }
   }, None => break } } }
   let out = []
-  { let __mbt_mit_1294 = collections::ordered_map_iter_lazy(by); while true { match (__mbt_mit_1294.next)() { Some((k, v)) => {
+  { let iter_5 = collections::ordered_map_iter_lazy(by); while true { match (iter_5.next)() { Some((k, v)) => {
     out.push((k, v))
   }, None => break } } }
   out

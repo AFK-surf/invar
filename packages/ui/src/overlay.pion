@@ -33,7 +33,7 @@ pub enum Dismiss {
 /// By its name, as what a layer is told it was dismissed by is written (tests compare it): what `derive(Show)` wrote.
 pub fn Dismiss::to_string(self : Dismiss) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string(
       match self {
         Dismiss::Escape => "Escape"
@@ -42,7 +42,7 @@ pub fn Dismiss::to_string(self : Dismiss) -> String {
       },
     )
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

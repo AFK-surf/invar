@@ -1174,7 +1174,7 @@ fn TreeBuilder::resolve_tref_text(self : TreeBuilder, href : String) -> Option[S
 fn trim_text(text : String, preserve : Bool) -> String {
   let sb = StringBuilder()
   let mut prev = 0x30
-  { let __mbt_s_1180 = text; let __mbt_sn_1180 = __mbt_s_1180.length(); let mut __mbt_sp_1180 = 0; while __mbt_sp_1180 < __mbt_sn_1180 { let (__mbt_ch_1180, __mbt_spn_1180) = utf16::cursor_step(__mbt_s_1180, __mbt_sp_1180); __mbt_sp_1180 = __mbt_spn_1180; let ch = __mbt_ch_1180;
+  { let text_1 = text; let text_len = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     let mut c = ch.to_int()
     if c == 0x0D || c == 0x0A || c == 0x09 {
       c = 0x20

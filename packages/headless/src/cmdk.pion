@@ -6,8 +6,8 @@ import "utf16"
 // well what was written matches each choice (its own copy of command-score, superhuman's, MIT: `command_score`), which
 // choices a search shows, in what order, under which group's heading and with which rule between groups
 // (`cmdk_filter`), and where the keys move the one the keys are on (`cmdk_first`, `cmdk_keep`, `cmdk_move`). Numbers and
-// keys alone: nothing here makes a node or says anything of one (headless.mbt). A palette is a combobox
-// (combobox.mbt) whose `keys` are the items of `cmdk_filter`'s rows and whose `active` its caller keeps by `cmdk_keep`
+// keys alone: nothing here makes a node or says anything of one (headless.pion). A palette is a combobox
+// (combobox.pion) whose `keys` are the items of `cmdk_filter`'s rows and whose `active` its caller keeps by `cmdk_keep`
 // as what is written changes; its look draws the headings and the rules.
 //
 // Where this differs from cmdk, on purpose:

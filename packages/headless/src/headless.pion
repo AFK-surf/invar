@@ -19,7 +19,7 @@
 //                              the pointer's shape, what moves and how (a way set off by a state it reads here), and
 //                              what the control holds besides (a spinner, a tip).
 //
-// The rule a control is divided by. The button (button.mbt) is its reference sample: a control of one
+// The rule a control is divided by. The button (button.pion) is its reference sample: a control of one
 // node, pressed one way. What it answers, and what it leaves open, is said here; a later component that finds the rule
 // wanting changes it here, with its reason.
 //
@@ -37,7 +37,7 @@
 //   - what every node has whatever it is is the framework's: used, never written again here. What a component needs of
 //     the tree and is not there is added to src/view (View::press, for a press asked by what is no hand), never gone
 //     around here: of invar this package's own files import the tree alone and its signals, the signals for
-//     what a component keeps that its look follows (how far a finger draws a toast: toaster.mbt);
+//     what a component keeps that its look follows (how far a finger draws a toast: toaster.pion);
 //   - what one app alone wants of a control stays in that app's look, over the component: never a parameter here.
 //
 // State. Who keeps it: the caller. A component is controlled: what decides what the control takes or says (the
@@ -65,16 +65,16 @@
 // icon button's debt above). So it is a convention: of a component's node a look says what is drawn and laid out, and
 // none of these; only on_drag said on it is held by a check (detlint's `headless-on-drag`).
 //
-// A control of several parts (radio_group.mbt: a group of radio buttons or a bar's tabs, its items fixed or made by
+// A control of several parts (radio_group.pion: a group of radio buttons or a bar's tabs, its items fixed or made by
 // `each`): the component makes the group's node, hands it and the group (`RadioGroup[K]`) to its look once, and each
 // `RadioGroup::item` makes that item's node, hands it and what is read of it (`RadioItem`) to the item's look once,
 // and says the item's own words after its look has run, keeping the roving Tab stop and the arrow keys across the
 // living enabled items.
 //
-// A part of several parts that takes no press of its own (table.mbt: a table, its rows, its cells) is the same, and
+// A part of several parts that takes no press of its own (table.pion: a table, its rows, its cells) is the same, and
 // each part may be the node a structure made for it (`in_node`: a row of `View::each`), said to be what it is and no
 // node more, so a look already laid out by rows and cells takes it without a box more.
 //
 // A component is tested under a look of the tests' own, found by role and name, each window made by the tests'
-// `window` (window_test.mbt), which holds of every node in it that nothing said from this package's own files is drawn
+// `window` (its window test), which holds of every node in it that nothing said from this package's own files is drawn
 // or laid out by.

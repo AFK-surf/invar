@@ -1,7 +1,7 @@
 // Text on Linux: Pango shapes it into clusters with their advances (HarfBuzz, the fonts fontconfig finds: Han, kana and
 // CJK punctuation in the simplified Chinese faces first, the language being zh-cn; Noto Color Emoji's colour glyphs),
 // and cairo draws each cluster, as it is first asked for, into a picture the atlas takes (MoonBit says where: hostapi's
-// atlas.mbt). Unhinted, positions not rounded to pixels, plain coverage: as Core Text and DirectWrite draw them for the
+// atlas.pion). Unhinted, positions not rounded to pixels, plain coverage: as Core Text and DirectWrite draw them for the
 // other hosts. The words' face is the system's (GTK's gtk-font-name, told by linux_app.c), else fontconfig's
 // sans-serif.
 #include <cairo.h>
@@ -29,7 +29,7 @@ typedef struct {
   int off, len;  // the cluster's text in pool
   double size;
   int weight;
-  int style;  // 1 italic, 2 the code face, … (style.mbt)
+  int style;  // 1 italic, 2 the code face, … (style.pion)
   int fg;     // per-slot face generation (for preview slots >= MB_FACE_TRY)
   double w, h, ox, oy;
   int color;
@@ -126,7 +126,7 @@ static void utf8_free(utf8_text *t) {
   free(t->at);
 }
 
-// ---- faces given (mb_host_face_add, style.mbt): fontconfig's application fonts, by the family their files make ----
+// ---- faces given (mb_host_face_add, style.pion): fontconfig's application fonts, by the family their files make ----
 
 #define MB_FACES 32
 static struct {
@@ -456,7 +456,7 @@ static PangoFontDescription *desc_for(double size, int weight, int style) {
 }
 
 // style & 8: no ligatures (words with letter spacing, each cluster spaced on its own); style & 32: digits all one
-// width (style.mbt style_tabular); style & 64: a CJK face's marks narrow among Latin letters (style_proportional);
+// width (style.pion style_tabular); style & 64: a CJK face's marks narrow among Latin letters (style_proportional);
 // style & 128: fractions set diagonally (hostapi style_diagonal_fractions)
 static PangoLayout *make_layout(const char *s, int n, double size, int weight, int style) {
   PangoLayout *l = pango_layout_new(ctx);
@@ -637,7 +637,7 @@ int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_
   return k;
 }
 
-// The key of a piece of text drawn whole (a word of a joining script): host_native.mbt's text_key.
+// The key of a piece of text drawn whole (a word of a joining script): host_native.pion's text_key.
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style) {
   init();
   return intern((const uint16_t *)text, Moonbit_array_length(text), size, weight, style);
@@ -645,8 +645,8 @@ int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int
 
 // The glyphs' keys and what each is of forgotten (the faces changed, or more than KEYS_MOST of them: each a cluster of a
 // size, weight and style ever shaped, a run left open on changing text growing them without end), the generation moved
-// on. Only where MoonBit reads the generation (text.mbt text_arrive, as a frame starts: what it shaped is dropped as it
-// sees it moved; faces.mbt words_forgotten, what it shaped dropped just before), never where it may still draw by a key
+// on. Only where MoonBit reads the generation (text.pion text_arrive, as a frame starts: what it shaped is dropped as it
+// sees it moved; faces.pion words_forgotten, what it shaped dropped just before), never where it may still draw by a key
 // made before (a face given in a frame); a key past the table draws nothing (mb_host_glyph).
 #define KEYS_MOST 65536
 static void keys_sweep(void) {
@@ -690,7 +690,7 @@ void mb_text_set_scale(double scale) {
 
 // ---- a cluster drawn: in white, a pixel round its ink, its picture held for mb_host_glyph_put ----
 
-// A glyph key's horizontal quarter-pixel phase (bits 26..27: text.mbt glyph_col_sub), in pixels: how far right of the
+// A glyph key's horizontal quarter-pixel phase (bits 26..27: text.pion glyph_col_sub), in pixels: how far right of the
 // whole pixel column its quad is put on a glyph at it is drawn (win_text.cpp's, the same).
 static double sub_dx(int sub) {
   switch (sub) {
@@ -822,7 +822,7 @@ void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   held_key = -1;
 }
 
-// A glyph's picture given back, pixels made by MoonBit put in the atlas (words' halo, src/ui/halo.mbt): none here
+// A glyph's picture given back, pixels made by MoonBit put in the atlas (words' halo, packages/ui/src/halo.pion): none here
 // yet, so no halo is drawn (win_text.cpp's are).
 int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
   (void)key;
@@ -840,7 +840,7 @@ int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_by
 }
 
 // ---------------------------------------------------------------------------
-// The platform's own drawing of a line (textref_native.mbt, for src/textdiff): Pango's layout with its default features
+// The platform's own drawing of a line (textref_native.pion, for src/textdiff): Pango's layout with its default features
 // and the fonts above, drawn by cairo with the settings above, at the places mbui draws the same words.
 
 static cairo_surface_t *ref_surf;

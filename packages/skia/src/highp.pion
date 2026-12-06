@@ -1376,12 +1376,12 @@ fn ulp_sub(v : Float) -> Float {
 
 ///|
 fn bicubic_near(t : Float) -> Float {
-  t * (t * (({ let __mbt_asc_3 : Float = -21.0 / 18.0; __mbt_asc_3 }) * t + ({ let __mbt_asc_4 : Float = 27.0 / 18.0; __mbt_asc_4 })) + ({ let __mbt_asc_5 : Float = 9.0 / 18.0; __mbt_asc_5 })) + ({ let __mbt_asc_6 : Float = 1.0 / 18.0; __mbt_asc_6 })
+  t * (t * (({ let lit_1 : Float = -21.0 / 18.0; lit_1 }) * t + ({ let lit_2 : Float = 27.0 / 18.0; lit_2 })) + ({ let lit_3 : Float = 9.0 / 18.0; lit_3 })) + ({ let lit_4 : Float = 1.0 / 18.0; lit_4 })
 }
 
 ///|
 fn bicubic_far(t : Float) -> Float {
-  t * t * (({ let __mbt_asc_7 : Float = 7.0 / 18.0; __mbt_asc_7 }) * t + ({ let __mbt_asc_8 : Float = -6.0 / 18.0; __mbt_asc_8 }))
+  t * t * (({ let lit_5 : Float = 7.0 / 18.0; lit_5 }) * t + ({ let lit_6 : Float = -6.0 / 18.0; lit_6 }))
 }
 
 ///|

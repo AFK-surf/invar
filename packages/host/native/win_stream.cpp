@@ -1,4 +1,4 @@
-// Streams on Windows (src/hostapi/stream.mbt, @ui's Stream): a stream's work on the thread pool, one piece after another
+// Streams on Windows (packages/hostapi/src/stream.pion, @ui's Stream): a stream's work on the thread pool, one piece after another
 // in the order it came: JPEG frames decoded by WIC; H.264 (and H.265, where Windows has its decoder and the GPU decodes
 // it) by the system's decoder (Media Foundation's: its config an avcC or an hvcC, its access units in AVCC, each made
 // Annex B for it, a key frame after its parameter sets), low latency (a frame out as it goes in). AV1 (where Windows has

@@ -740,7 +740,7 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   self.double_clicked = []
   self.press_chain = []
   self.lists.clear()
-  { let __mbt_mit_711 = collections::ordered_map_iter_lazy(self.editors); while true { match (__mbt_mit_711.next)() { Some((id, st)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(self.editors); while true { match (iter_1.next)() { Some((id, st)) => {
     editor_gone(st, id)
   }, None => break } } }
   self.editors.clear()
@@ -1170,10 +1170,10 @@ pub fn Ctx::box(self : Ctx, style? : Style, selected? : Bool, disabled? : Bool, 
   // (a ground it has in any of its states, whichever it is in now: the corner rule holds it as one with a ground)
   n.state_ground = match style {
     Some(s) =>
-    (match s.hovered { Option::Some(__mbt_sp_7) if ((match __mbt_sp_7.bg { Some(_) => true, _ => false })) => true, _ => false }) ||
-    (match s.pressed { Option::Some(__mbt_sp_8) if ((match __mbt_sp_8.bg { Some(_) => true, _ => false })) => true, _ => false }) ||
-    (match s.selected { Option::Some(__mbt_sp_9) if ((match __mbt_sp_9.bg { Some(_) => true, _ => false })) => true, _ => false }) ||
-    (match s.focused { Option::Some(__mbt_sp_10) if ((match __mbt_sp_10.bg { Some(_) => true, _ => false })) => true, _ => false })
+    (match s.hovered { Option::Some(payload_1) if ((match payload_1.bg { Some(_) => true, _ => false })) => true, _ => false }) ||
+    (match s.pressed { Option::Some(payload_2) if ((match payload_2.bg { Some(_) => true, _ => false })) => true, _ => false }) ||
+    (match s.selected { Option::Some(payload_3) if ((match payload_3.bg { Some(_) => true, _ => false })) => true, _ => false }) ||
+    (match s.focused { Option::Some(payload_4) if ((match payload_4.bg { Some(_) => true, _ => false })) => true, _ => false })
     Option::None => false
   }
   let th = self.theme

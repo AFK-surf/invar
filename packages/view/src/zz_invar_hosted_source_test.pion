@@ -14,7 +14,7 @@ test "hosted node records non-empty source when tree keeps sources" {
   debug_assert(hosted_ids.length() == 1, "expected 1 hosted node")
   let (made, _) = tree.source_of(hosted_ids[0])
   debug_assert(made != "", "View::hosted must record a non-empty made source when tree.sources is true")
-  debug_assert(made == "ui/src/view/view.mbt:18449", "View::hosted source should match upstream callsite, got: " + made)
+  debug_assert(made == "ui/src/view/view.pion:18429", "View::hosted source should match its callsite, got: " + made)
 }
 
 test "hosted node keeps empty source when tree disables sources" {

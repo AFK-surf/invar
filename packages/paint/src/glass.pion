@@ -1,4 +1,4 @@
-// Glass, as it is said (what is drawn of it, its capture and its run, is the host's: ui's glass.mbt).
+// Glass, as it is said (what is drawn of it, its capture and its run, is the host's: ui's glass.pion).
 
 ///|
 /// How a glass box looks. `blur` is CSS blur()'s deviation, in logical px;
@@ -157,7 +157,7 @@ pub fn Glass::at_strength(self : Glass, t : Double) -> Glass {
   if t >= 0.9999 {
     return self
   }
-  { let __mbt_su_b_1 = self; let __mbt_su_f_2 : Double = self.blur * t; let __mbt_su_f_3 : Double = self.refraction * t; let __mbt_su_f_4 : Double = self.rim * t; let __mbt_su_f_5 : Double = self.chroma * t; let __mbt_su_f_6 : Double = self.rim_edge * t; let __mbt_su_f_7 : Double = self.rim_lit * t; let __mbt_su_f_8 : Double = self.rim_back * t; let __mbt_su_f_9 : Double = 1.0 + (self.saturation - 1.0) * t; let __mbt_su_f_10 : Double = 1.0 + (self.zoom - 1.0) * t; let __mbt_su_f_11 : Double = self.strength * t; Glass::{ ..__mbt_su_b_1, blur: __mbt_su_f_2, refraction: __mbt_su_f_3, rim: __mbt_su_f_4, chroma: __mbt_su_f_5, rim_edge: __mbt_su_f_6, rim_lit: __mbt_su_f_7, rim_back: __mbt_su_f_8, saturation: __mbt_su_f_9, zoom: __mbt_su_f_10, strength: __mbt_su_f_11 } }
+  { let base_1 = self; let field_val_1 : Double = self.blur * t; let field_val_2 : Double = self.refraction * t; let field_val_3 : Double = self.rim * t; let field_val_4 : Double = self.chroma * t; let field_val_5 : Double = self.rim_edge * t; let field_val_6 : Double = self.rim_lit * t; let field_val_7 : Double = self.rim_back * t; let field_val_8 : Double = 1.0 + (self.saturation - 1.0) * t; let field_val_9 : Double = 1.0 + (self.zoom - 1.0) * t; let field_val_10 : Double = self.strength * t; Glass::{ ..base_1, blur: field_val_1, refraction: field_val_2, rim: field_val_3, chroma: field_val_4, rim_edge: field_val_5, rim_lit: field_val_6, rim_back: field_val_7, saturation: field_val_8, zoom: field_val_9, strength: field_val_10 } }
 }
 
 ///|

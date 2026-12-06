@@ -133,7 +133,7 @@ pub fn Tree::reveal_in(self : Tree, id : NodeId, now : Double) -> Bool {
   if self.reveals.is_empty() {
     return false
   }
-  { let __mbt_mit_128 = collections::ordered_map_iter_lazy(self.reveals); while true { match (__mbt_mit_128.next)() { Some((at, e)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(self.reveals); while true { match (iter_1.next)() { Some((at, e)) => {
     let (gen, r) = e
     if now >= r.end_at {
       continue

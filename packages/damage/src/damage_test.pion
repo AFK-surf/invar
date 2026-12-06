@@ -1,5 +1,5 @@
 // Unit tests for damage tracking and occlusion culling.
-// Ported from libs/mbui/src/damage/damage_test.mbt and occlude_test.mbt.
+// Damage and occlusion tests.
 
 fn mk_frame(rects : Array[(Double, Double, Double, Double, Int)]) -> FixedArray[Float] {
   let a = make_floats(rects.length() * 60, f0)

@@ -18,14 +18,14 @@ fn Blitter::blit_h(self : Blitter, x : Int, y : Int, width : Int) -> Unit {
   match self {
     .Super(b) => b.blit_h(x, y, width)
     .Raster(b) => b.blit_h(x, y, width)
-    .RectClip(_) => halt::saying("RectClipBlitter: blit_h", loc="scan.mbt:19:20")
+    .RectClip(_) => halt::saying("RectClipBlitter: blit_h", loc="scan.pion:21:21")
   }
 }
 
 ///|
 fn Blitter::blit_anti_h(self : Blitter, x : Int, y : Int, alpha : FixedArray[Int], runs : FixedArray[Int]) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_anti_h", loc="scan.mbt:26:17")
+    .Super(_) => halt::saying("SuperBlitter: blit_anti_h", loc="scan.pion:28:18")
     .Raster(b) => b.blit_anti_h(x, y, alpha, runs)
     .RectClip(b) => b.blit_anti_h(x, y, alpha, runs)
   }
@@ -34,7 +34,7 @@ fn Blitter::blit_anti_h(self : Blitter, x : Int, y : Int, alpha : FixedArray[Int
 ///|
 fn Blitter::blit_v(self : Blitter, x : Int, y : Int, height : Int, alpha : Int) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_v", loc="scan.mbt:35:17")
+    .Super(_) => halt::saying("SuperBlitter: blit_v", loc="scan.pion:37:18")
     .Raster(b) => b.blit_v(x, y, height, alpha)
     .RectClip(b) => b.blit_v(x, y, height, alpha)
   }
@@ -43,7 +43,7 @@ fn Blitter::blit_v(self : Blitter, x : Int, y : Int, height : Int, alpha : Int) 
 ///|
 fn Blitter::blit_anti_h2(self : Blitter, x : Int, y : Int, alpha0 : Int, alpha1 : Int) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_anti_h2", loc="scan.mbt:44:17")
+    .Super(_) => halt::saying("SuperBlitter: blit_anti_h2", loc="scan.pion:46:18")
     .Raster(b) => b.blit_anti_h2(x, y, alpha0, alpha1)
     .RectClip(b) => b.blit_anti_h2(x, y, alpha0, alpha1)
   }
@@ -52,7 +52,7 @@ fn Blitter::blit_anti_h2(self : Blitter, x : Int, y : Int, alpha0 : Int, alpha1 
 ///|
 fn Blitter::blit_anti_v2(self : Blitter, x : Int, y : Int, alpha0 : Int, alpha1 : Int) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_anti_v2", loc="scan.mbt:53:17")
+    .Super(_) => halt::saying("SuperBlitter: blit_anti_v2", loc="scan.pion:55:18")
     .Raster(b) => b.blit_anti_v2(x, y, alpha0, alpha1)
     .RectClip(b) => b.blit_anti_v2(x, y, alpha0, alpha1)
   }
@@ -61,9 +61,9 @@ fn Blitter::blit_anti_v2(self : Blitter, x : Int, y : Int, alpha0 : Int, alpha1 
 ///|
 fn Blitter::blit_rect(self : Blitter, rect : ScreenIntRect) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_rect", loc="scan.mbt:62:17")
+    .Super(_) => halt::saying("SuperBlitter: blit_rect", loc="scan.pion:64:18")
     .Raster(b) => b.blit_rect(rect)
-    .RectClip(_) => halt::saying("RectClipBlitter: blit_rect", loc="scan.mbt:64:20")
+    .RectClip(_) => halt::saying("RectClipBlitter: blit_rect", loc="scan.pion:66:21")
   }
 }
 

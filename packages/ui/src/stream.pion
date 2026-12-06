@@ -537,7 +537,7 @@ fn Stream::take_direct(self : Stream, w : Array[String]) -> Unit {
 fn Stream::take_quietly(self : Stream, e : String) -> Bool {
   let w = collections::arr_map(e.split(" "), fn(x) { x })
   match w {
-    __mbt_ap_146 if (__mbt_ap_146).length() >= 4 && (match (__mbt_ap_146[0], __mbt_ap_146[1], __mbt_ap_146[2], __mbt_ap_146[3]) { ("f", t, pw, ph) => true, _ => false }) => match (__mbt_ap_146[0], __mbt_ap_146[1], __mbt_ap_146[2], __mbt_ap_146[3]) { ("f", t, pw, ph) => {
+    arr_1 if (arr_1).length() >= 4 && (match (arr_1[0], arr_1[1], arr_1[2], arr_1[3]) { ("f", t, pw, ph) => true, _ => false }) => match (arr_1[0], arr_1[1], arr_1[2], arr_1[3]) { ("f", t, pw, ph) => {
       let wait_us = stream_wait_us(w, 4)
       match (stream_num(t), stream_num(pw), stream_num(ph)) {
         (Some(ts), _, _) if self.unhide(ts) => {
@@ -568,7 +568,7 @@ fn Stream::take_quietly(self : Stream, e : String) -> Bool {
         _ => false
       }
     }, _ => panic("unreachable") }
-    __mbt_ap_147 if (__mbt_ap_147).length() >= 2 && (match (__mbt_ap_147[0], __mbt_ap_147[1]) { ("d", t) => true, _ => false }) => match (__mbt_ap_147[0], __mbt_ap_147[1]) { ("d", t) => {
+    arr_2 if (arr_2).length() >= 2 && (match (arr_2[0], arr_2[1]) { ("d", t) => true, _ => false }) => match (arr_2[0], arr_2[1]) { ("d", t) => {
       let wait_us = stream_wait_us(w, 2)
       match stream_num(t) {
         Some(ts) => {
@@ -580,12 +580,12 @@ fn Stream::take_quietly(self : Stream, e : String) -> Bool {
         Option::None => false
       }
     }, _ => panic("unreachable") }
-    __mbt_ap_148 if (__mbt_ap_148).length() >= 1 && (match __mbt_ap_148[0] { "b" => true, _ => false }) => match __mbt_ap_148[0] { "b" => {
+    arr_3 if (arr_3).length() >= 1 && (match arr_3[0] { "b" => true, _ => false }) => match arr_3[0] { "b" => {
       self.need_key = true
       (self.broken)()
       true
     }, _ => panic("unreachable") }
-    __mbt_ap_149 if (__mbt_ap_149).length() >= 2 && (match (__mbt_ap_149[0], __mbt_ap_149[1]) { ("D", t) => true, _ => false }) => match (__mbt_ap_149[0], __mbt_ap_149[1]) { ("D", t) => match (stream_num(t), self.quiet) {
+    arr_4 if (arr_4).length() >= 2 && (match (arr_4[0], arr_4[1]) { ("D", t) => true, _ => false }) => match (arr_4[0], arr_4[1]) { ("D", t) => match (stream_num(t), self.quiet) {
       (Some(ts), Some(f)) if ts >= 0.0 && !f(ts) => false
       (Some(_), _) => {
         self.take_direct(w)
@@ -753,7 +753,7 @@ fn streams_frame_start() -> Unit {
     let take = fn(e : String) {
       let w = collections::arr_map(e.split(" "), fn(x) { x })
       match w {
-        __mbt_ap_150 if (__mbt_ap_150).length() >= 4 && (match (__mbt_ap_150[0], __mbt_ap_150[1], __mbt_ap_150[2], __mbt_ap_150[3]) { ("f", t, pw, ph) => true, _ => false }) => match (__mbt_ap_150[0], __mbt_ap_150[1], __mbt_ap_150[2], __mbt_ap_150[3]) { ("f", t, pw, ph) => {
+        arr_5 if (arr_5).length() >= 4 && (match (arr_5[0], arr_5[1], arr_5[2], arr_5[3]) { ("f", t, pw, ph) => true, _ => false }) => match (arr_5[0], arr_5[1], arr_5[2], arr_5[3]) { ("f", t, pw, ph) => {
           let wait_us = stream_wait_us(w, 4)
           match (stream_num(t), stream_num(pw), stream_num(ph)) {
             // (one not to be shown, said decoded: let go, never latched)
@@ -776,7 +776,7 @@ fn streams_frame_start() -> Unit {
             _ => ()
           }
         }, _ => panic("unreachable") }
-        __mbt_ap_151 if (__mbt_ap_151).length() >= 2 && (match (__mbt_ap_151[0], __mbt_ap_151[1]) { ("d", t) => true, _ => false }) => match (__mbt_ap_151[0], __mbt_ap_151[1]) { ("d", t) => {
+        arr_6 if (arr_6).length() >= 2 && (match (arr_6[0], arr_6[1]) { ("d", t) => true, _ => false }) => match (arr_6[0], arr_6[1]) { ("d", t) => {
           let wait_us = stream_wait_us(w, 2)
           match stream_num(t) {
             Some(ts) => {
@@ -787,14 +787,14 @@ fn streams_frame_start() -> Unit {
             Option::None => ()
           }
         }, _ => panic("unreachable") }
-        __mbt_ap_152 if (__mbt_ap_152).length() >= 1 && (match __mbt_ap_152[0] { "b" => true, _ => false }) => match __mbt_ap_152[0] { "b" => {
+        arr_7 if (arr_7).length() >= 1 && (match arr_7[0] { "b" => true, _ => false }) => match arr_7[0] { "b" => {
           s.need_key = true
           if !broke.v {
             broke.v = true
             (s.broken)()
           }
         }, _ => panic("unreachable") }
-        __mbt_ap_153 if (__mbt_ap_153).length() >= 1 && (match __mbt_ap_153[0] { "D" => true, _ => false }) => match __mbt_ap_153[0] { "D" => s.take_direct(w), _ => panic("unreachable") }
+        arr_8 if (arr_8).length() >= 1 && (match arr_8[0] { "D" => true, _ => false }) => match arr_8[0] { "D" => s.take_direct(w), _ => panic("unreachable") }
         _ => ()
       }
     }
@@ -802,7 +802,7 @@ fn streams_frame_start() -> Unit {
       match (e.starts_with("c "), s.feed) {
         (true, Some(f)) => {
           // the host's decoder or surface said something: what the feed makes of it taken now, in its place
-          f.event(({ let __mbt_sl_154 = collections::arr_map(e.split(" "), fn(x) { x }); collections::array_slice_clamp(__mbt_sl_154, 1, __mbt_sl_154.length()) }))
+          f.event(({ let src_1 = collections::arr_map(e.split(" "), fn(x) { x }); collections::array_slice_clamp(src_1, 1, src_1.length()) }))
           let said = f.said.copy()
           f.said.clear()
           for x in said {
@@ -1009,7 +1009,7 @@ fn h_stream_close(id : Int) -> Unit {
 fn h_stream_next(id : Int) -> String {
   let e = hostapi::stream_next(id)
   if e != "" && (views_tracer.v is Some(_) || taping()) {
-    view_say(({ let __mbt_pairs_1008_14 : Array[(String, codec::Json)] = [("stream", codec::Json::object(({ let __mbt_pairs_1008_39 = [("id", codec::Json::number(id.to_double())), ("e", codec::Json::string(e))]; collections::ordered_map_from_array(__mbt_pairs_1008_39) })))]; collections::ordered_map_from_array(__mbt_pairs_1008_14) }))
+    view_say(({ let pairs_1 : Array[(String, codec::Json)] = [("stream", codec::Json::object(({ let pairs_2 = [("id", codec::Json::number(id.to_double())), ("e", codec::Json::string(e))]; collections::ordered_map_from_array(pairs_2) })))]; collections::ordered_map_from_array(pairs_1) }))
   }
   e
 }

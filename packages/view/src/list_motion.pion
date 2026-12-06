@@ -3,7 +3,7 @@ import "dmath"
 // How a page's list moves as each platform's own lists do, as data ("Motion is data"): Android's
 // fling (Compose's FlingCalculator over AndroidFlingSpline), its stretch at the ends (EdgeEffect's intensity, HWUI's
 // mapping, its spring back), iOS's deceleration and rubber band, the desktop's coast; each a function of what it set out
-// from and the time alone. One for both of what draws lists: an old view's (ui's scroll.mbt, Ctx::list) and a column of
+// from and the time alone. One for both of what draws lists: an old view's (ui's scroll.pion, Ctx::list) and a column of
 // the window's tree scrolling as a page's list does (Scroll::list).
 
 ///|
@@ -162,7 +162,7 @@ pub fn unrubber(y : Double, d : Double) -> Double {
 // moved to 00_init_order.pion: coast_decel
 
 ///|
-/// An overscroll springing back (scroll.mbt): from `x0` (Android: the view's heights; iOS: points) at `v0` outward
+/// An overscroll springing back (scroll.pion): from `x0` (Android: the view's heights; iOS: points) at `v0` outward
 /// (Android: pixels per second; iOS: points per ms), set out at `t0` (-1: at its next frame). Android's may meet the
 /// stretch's limit (1) on its way out (`clamp_at`: from there it springs from 1, still) and, once close, go straight in
 /// at 200 pixels a second (`lin_at`, from `lin_x`); at rest (gone) at `rest`. +inf: not that.

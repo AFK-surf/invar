@@ -1,7 +1,7 @@
 import "dmath"
 
 // Lines (Compose's drawPath with a round-capped Stroke), as data: what an old view's box (Ctx::lines) and a node of the
-// window's tree (View::lines) draw, each piece of one an instance the renderers draw as it is (ui's scene.mbt kind 10).
+// window's tree (View::lines) draw, each piece of one an instance the renderers draw as it is (ui's scene.pion kind 10).
 
 ///|
 /// A line through `points` (from the top left of the box it is drawn in), `width` wide, its ends and joins round, in

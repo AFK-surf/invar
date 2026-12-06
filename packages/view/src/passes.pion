@@ -4,7 +4,7 @@
 // node whose layout was first marked for it and the node whose binding was first due in it, each said where it was
 // made, and the moment it laid out as of. For a Tester to hold each cause to a few passes, by its moment (each event
 // taken whole; outside them each moment: a frame's, each come due on the timeline, the changes told at one moment
-// together) and say where one ran more (ui's tester_passes.mbt): a change committed piece by piece, each piece laying
+// together) and say where one ran more (ui's tester_passes.pion): a change committed piece by piece, each piece laying
 // the tree out again (#6525: a frame's 28 answers each settled as a change of its own at one moment, 56 passes), is
 // found by every test that does it, with no count of its own written, whatever rate its frames come at.
 

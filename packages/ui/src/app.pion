@@ -1119,7 +1119,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
 fn after_build_part_name(key : String) -> String {
   let out = StringBuilder()
   let mut len = 0
-  { let __mbt_s_903 = key; let __mbt_sn_903 = __mbt_s_903.length(); let mut __mbt_sp_903 = 0; while __mbt_sp_903 < __mbt_sn_903 { let (__mbt_ch_903, __mbt_spn_903) = utf16::cursor_step(__mbt_s_903, __mbt_sp_903); __mbt_sp_903 = __mbt_spn_903; let ch = __mbt_ch_903;
+  { let text_1 = key; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     if ch == '/' || len >= 32 {
       break
     }
@@ -1447,7 +1447,7 @@ fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, 
 /// from a menu put in: Field::set, its caret with it) no one's edit.
 fn pointed_edits(f : () -> Unit) -> Unit {
   let had : Array[(EditorState, String, Int, Int)] = []
-  { let __mbt_mit_1235 = collections::ordered_map_iter_lazy(g().editors); while true { match (__mbt_mit_1235.next)() { Some((_, st)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(g().editors); while true { match (iter_1.next)() { Some((_, st)) => {
     // (one Field's held by two ids, its old editor's and its node's: once)
     if !collections::arr_iter(had).any(fn(e) { physical_equal(e.0, st) }) {
       had.push((st, st.text, st.anchor, st.caret))
@@ -3597,7 +3597,7 @@ fn probe_said(c : Ctx, t : Double, recording : Bool) -> Unit {
   if probe_channels.length() > 0 {
     say("messages (bytes/count, by channel):" + probe_top(probe_channels, 6, "B", sep=" | "))
   }
-  { let __mbt_mit_3315 = collections::ordered_map_iter_lazy(probe_also); while true { match (__mbt_mit_3315.next)() { Some((name, f)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(probe_also); while true { match (iter_2.next)() { Some((name, f)) => {
     let line = signals::untracked(fn() { f(span) })
     if line != "" {
       say(name + ": " + line)

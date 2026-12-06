@@ -1,4 +1,4 @@
-// This device's passkeys for the Windows host (host_native.mbt `wa_*`, hostapi/passkeys.mbt): Windows' WebAuthn API
+// This device's passkeys for the Windows host (host_native.pion `wa_*`, packages/hostapi/src/passkeys.pion): Windows' WebAuthn API
 // (webauthn.dll, Windows 10 1903 and later), asked to sign the client data the app gives for a relying party as a
 // browser asks it. Windows asks the person itself (Windows Hello, a phone, a security key, or a passkey provider such
 // as 1Password) in its own window over the app's; the ask runs on a thread of its own, its answer kept until the app
@@ -206,7 +206,7 @@ static int nibble(WCHAR c) {
 }
 
 /// `ask`: the relying party, the client data, the verification and the credential ids (hex, joined by commas), each
-/// ended by a unit separator (U+001F), as hostapi/passkeys.mbt gives them.
+/// ended by a unit separator (U+001F), as packages/hostapi/src/passkeys.pion gives them.
 int32_t mb_host_passkeys_get(moonbit_string_t ask_) {
   if (!able()) return 0;
   const WCHAR *s = (const WCHAR *)ask_;

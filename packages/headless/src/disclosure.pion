@@ -3,7 +3,7 @@ import "view"
 // The disclosure: a button that opens or closes something (a collapsible section, a menu, a picker), read out a button
 // called by its label and expanded while what it opens is open (`open`). Pressed as the button is (a tap or a click on
 // it, Enter or Space while it has the keyboard's focus, a screen reader's Activate: all of them its on_press), taking
-// a press and the focus only while it is not disabled. Controlled (headless.mbt, State): `open` is its caller's;
+// a press and the focus only while it is not disabled. Controlled (headless.pion, State): `open` is its caller's;
 // `press` is given the disclosure's node (where what it opens goes beside it) once a press, never while disabled.
 
 ///|

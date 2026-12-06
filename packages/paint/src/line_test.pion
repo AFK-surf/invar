@@ -34,7 +34,7 @@ test "a line's piece between two shares of its length: cut where they fall along
   let past = subline(tick, from=-1.0, upto=2.0, width=2.0, color=0xFFFFFFFFL)
   let none = subline(tick, from=0.6, upto=0.6, width=2.0, color=0xFFFFFFFFL)
   let flat = subline([(1.0, 1.0), (1.0, 1.0)], from=0.0, upto=1.0, width=2.0, color=0xFFFFFFFFL)
-  { let __mbt_aa_30 = (
+  { let actual_1 = (
     whole.points == tick && whole.upto == 1.0,
     first.points.length() == 2 && near(first.points[1].0, 3.0) && near(first.points[1].1, 4.0),
     middle.points.length() == 3 && middle.points[1] == (6.0, 8.0) && near(middle.points[2].0, 9.0) && near(middle.points[2].1, 4.0),
@@ -42,7 +42,7 @@ test "a line's piece between two shares of its length: cut where they fall along
     past.points == tick,
     none.points.length(),
     flat.points.length(),
-  ); let __mbt_aa_31 = (true, true, true, true, true, 0, 0); if !(__mbt_aa_30 == __mbt_aa_31) { panic("assert_eq failed at line_test.mbt:35") } }
+  ); let actual_2 = (true, true, true, true, true, 0, 0); if !(actual_1 == actual_2) { panic("assert_eq failed at line_test.pion:45") } }
 }
 
 ///|
@@ -55,8 +55,8 @@ test "a string pulled aside: straight and two points at rest; its ends kept, its
   // (the slope between neighbours, as it changes, never jumps more than its curve bends: smooth to the eye)
   let mut steps_ok = true
   for i in 2..<p.length() {
-    let s0 = (p[i - 1].0 - p[i - 2].0) / __mbt_bbtest_dmax(p[i - 1].1 - p[i - 2].1, 1.0e-9)
-    let s1 = (p[i].0 - p[i - 1].0) / __mbt_bbtest_dmax(p[i].1 - p[i - 1].1, 1.0e-9)
+    let s0 = (p[i - 1].0 - p[i - 2].0) / dmax_1(p[i - 1].1 - p[i - 2].1, 1.0e-9)
+    let s1 = (p[i].0 - p[i - 1].0) / dmax_1(p[i].1 - p[i - 1].1, 1.0e-9)
     if (s1 - s0).abs() > 0.05 {
       steps_ok = false
     }
@@ -64,12 +64,12 @@ test "a string pulled aside: straight and two points at rest; its ends kept, its
   let ends_ok = p[0] == (3.0, 0.0) && p[p.length() - 1] == (3.0, 200.0)
   let down = collections::arr_iter(p).zip(collections::arr_iter(p).drop(1)).all(fn(pq) { pq.1 .1 > pq.0 .1 })
   let near_end = tension_line(100.0, 0.0, -4.0, 0.0)
-  { let __mbt_aa_32 = (rest, flat, near(most, 6.0), at_pull.length() == 1 && near(at_pull[0].0, 9.0), steps_ok, ends_ok, down,
-    near_end[0] == (0.0, 0.0) && collections::arr_iter(near_end).all(fn(q) { q.0 <= 0.0 && q.0 >= -4.0 })); let __mbt_aa_33 = ([(3.0, 0.0), (3.0, 200.0)], [(3.0, 0.0), (3.0, 0.0)], true, true, true, true, true, true); if !(__mbt_aa_32 == __mbt_aa_33) { panic("assert_eq failed at line_test.mbt:68") } }
+  { let actual_3 = (rest, flat, near(most, 6.0), at_pull.length() == 1 && near(at_pull[0].0, 9.0), steps_ok, ends_ok, down,
+    near_end[0] == (0.0, 0.0) && collections::arr_iter(near_end).all(fn(q) { q.0 <= 0.0 && q.0 >= -4.0 })); let actual_4 = ([(3.0, 0.0), (3.0, 200.0)], [(3.0, 0.0), (3.0, 0.0)], true, true, true, true, true, true); if !(actual_3 == actual_4) { panic("assert_eq failed at line_test.pion:68") } }
 }
 
 ///|
-fn __mbt_bbtest_dmax(a : Double, b : Double) -> Double {
+fn dmax_1(a : Double, b : Double) -> Double {
   if a > b {
     a
   } else {
@@ -116,7 +116,7 @@ test "a knob and its track as one drop: the disc alone when hardly held; held, o
     }
     x
   }
-  { let __mbt_aa_34 = (
+  { let actual_5 = (
     disc.length(),
     disc[0].1,
     about(lo(xs(disc)), 51.0) && about(hi(xs(disc)), 69.0),
@@ -126,5 +126,5 @@ test "a knob and its track as one drop: the disc alone when hardly held; held, o
     about(lo(ys(drop)), 1.0) && about(hi(ys(drop)), 19.0),
     within,
     neck_start(drop) < neck_start(soft),
-  ); let __mbt_aa_35 = (1, true, true, true, true, true, true, true, true); if !(__mbt_aa_34 == __mbt_aa_35) { panic("assert_eq failed at line_test.mbt:123") } }
+  ); let actual_6 = (1, true, true, true, true, true, true, true, true); if !(actual_5 == actual_6) { panic("assert_eq failed at line_test.pion:129") } }
 }

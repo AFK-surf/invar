@@ -85,7 +85,7 @@ fn fake_ansi_rgb(code : Int) -> (Int, Int, Int) {
     13 => (0xd2, 0xa8, 0xff)
     14 => (0x76, 0xe3, 0xea)
     15 => (0xff, 0xff, 0xff)
-    __mbt_rp_45 if (__mbt_rp_45 >= 16 && __mbt_rp_45 <= 231) => {
+    ranged_1 if (ranged_1 >= 16 && ranged_1 <= 231) => {
       let idx = code - 16
       let r = idx / 36
       let g = idx / 6 % 6
@@ -93,7 +93,7 @@ fn fake_ansi_rgb(code : Int) -> (Int, Int, Int) {
       let lv = fn(v : Int) { if v == 0 { 0 } else { 55 + v * 40 } }
       (lv(r), lv(g), lv(b))
     }
-    __mbt_rp_46 if (__mbt_rp_46 >= 232 && __mbt_rp_46 <= 255) => {
+    ranged_2 if (ranged_2 >= 232 && ranged_2 <= 255) => {
       let g = 8 + (code - 232) * 10
       (g, g, g)
     }
@@ -147,7 +147,7 @@ fn fake_mark_row_dirty(t : FakeTerminal, abs_y : Int) -> Unit {
 ///|
 fn fake_parse_int(s : String) -> Int {
   let mut v = 0
-  { let __mbt_s_148 = s; let __mbt_sn_148 = __mbt_s_148.length(); let mut __mbt_sp_148 = 0; while __mbt_sp_148 < __mbt_sn_148 { let (__mbt_ch_148, __mbt_spn_148) = utf16::cursor_step(__mbt_s_148, __mbt_sp_148); __mbt_sp_148 = __mbt_spn_148; let c = __mbt_ch_148;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos_1) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos_1; let c = cp_1;
     if c >= '0' && c <= '9' {
       v = v * 10 + (c.to_int() - '0'.to_int())
     }
@@ -158,7 +158,7 @@ fn fake_parse_int(s : String) -> Int {
 ///|
 fn fake_parse_int_str(s : String) -> Int {
   let mut v = 0
-  { let __mbt_s_159 = s; let __mbt_sn_159 = __mbt_s_159.length(); let mut __mbt_sp_159 = 0; while __mbt_sp_159 < __mbt_sn_159 { let (__mbt_ch_159, __mbt_spn_159) = utf16::cursor_step(__mbt_s_159, __mbt_sp_159); __mbt_sp_159 = __mbt_spn_159; let c = __mbt_ch_159;
+  { let text_2 = s; let text_len_2 = text_2.length(); let mut pos_2 = 0; while pos_2 < text_len_2 { let (cp_2, next_pos_2) = utf16::cursor_step(text_2, pos_2); pos_2 = next_pos_2; let c = cp_2;
     if c >= '0' && c <= '9' {
       v = v * 10 + (c.to_int() - '0'.to_int())
     }
@@ -320,22 +320,22 @@ fn fake_apply_sgr(t : FakeTerminal, params : String) -> Unit {
       29 => t.sflags = t.sflags & (64).lnot()
       53 => t.sflags = t.sflags | 128
       55 => t.sflags = t.sflags & (128).lnot()
-      __mbt_rp_47 if (__mbt_rp_47 >= 30 && __mbt_rp_47 <= 37) => {
+      ranged_3 if (ranged_3 >= 30 && ranged_3 <= 37) => {
         t.fg = fake_ansi_rgb(n - 30)
         t.sflags = t.sflags | 2048
       }
       39 => t.sflags = t.sflags & (2048).lnot()
-      __mbt_rp_48 if (__mbt_rp_48 >= 40 && __mbt_rp_48 <= 47) => {
+      ranged_4 if (ranged_4 >= 40 && ranged_4 <= 47) => {
         t.bg = fake_ansi_rgb(n - 40)
         t.sflags = t.sflags | 4096
       }
       49 => t.sflags = t.sflags & (4096).lnot()
       59 => t.sflags = t.sflags & (8192).lnot()
-      __mbt_rp_49 if (__mbt_rp_49 >= 90 && __mbt_rp_49 <= 97) => {
+      ranged_5 if (ranged_5 >= 90 && ranged_5 <= 97) => {
         t.fg = fake_ansi_rgb(n - 90 + 8)
         t.sflags = t.sflags | 2048
       }
-      __mbt_rp_50 if (__mbt_rp_50 >= 100 && __mbt_rp_50 <= 107) => {
+      ranged_6 if (ranged_6 >= 100 && ranged_6 <= 107) => {
         t.bg = fake_ansi_rgb(n - 100 + 8)
         t.sflags = t.sflags | 4096
       }
@@ -443,7 +443,7 @@ fn fake_put_char(t : FakeTerminal, ch : Char) -> Unit {
       if row[t.cx + 1].width == 2 && t.cx + 2 < row.length() {
         row[t.cx + 2] = fake_blank_cell
       }
-      row[t.cx + 1] = { let __mbt_su_b_51 : FakeCell = fake_blank_cell; FakeCell::{ ch: __mbt_su_b_51.ch, width: 0, sflags: t.sflags & 4096, fg: __mbt_su_b_51.fg, bg: t.bg, ul: __mbt_su_b_51.ul } }
+      row[t.cx + 1] = { let base_1 : FakeCell = fake_blank_cell; FakeCell::{ ch: base_1.ch, width: 0, sflags: t.sflags & 4096, fg: base_1.fg, bg: t.bg, ul: base_1.ul } }
     }
   }
   fake_mark_row_dirty(t, abs_y)
@@ -482,7 +482,7 @@ fn fake_modes_bits(t : FakeTerminal) -> Int {
 
 ///|
 fn fake_norm_sel(sel : ((Int, Int), (Int, Int))) -> ((Int, Int), (Int, Int)) {
-  let (__mbt_tup_52, __mbt_tup_53) = sel; let (x0, y0) = __mbt_tup_52; let (x1, y1) = __mbt_tup_53
+  let (part_1, part_2) = sel; let (x0, y0) = part_1; let (x1, y1) = part_2
   if y0 < y1 || (y0 == y1 && x0 <= x1) {
     ((x0, y0), (x1, y1))
   } else {
@@ -942,7 +942,7 @@ fn FakeHost::tm_text(_ : FakeHost, id : Int, sel_only : Int) -> String {
   let g = fake_active_grid(t)
   if sel_only != 0 {
     guard t.sel is Some(raw_sel) else { return "" }
-    let (__mbt_tup_54, __mbt_tup_55) = fake_norm_sel(raw_sel); let (x0, y0) = __mbt_tup_54; let (x1, y1) = __mbt_tup_55
+    let (part_3, part_4) = fake_norm_sel(raw_sel); let (x0, y0) = part_3; let (x1, y1) = part_4
     let out = StringBuilder()
     for y in y0..=y1 {
       if y < 0 || y >= g.length() {
@@ -1140,7 +1140,7 @@ fn FakeHost::tm_frame(_ : FakeHost, id : Int, flags : Int) -> Bytes {
             fake_push_u8(out, cell.ul.1)
             fake_push_u8(out, cell.ul.2)
           }
-          { let __mbt_b_1141 = utf8; let mut __mbt_bi_1141 = 0; while __mbt_bi_1141 < __mbt_b_1141.length() { let __mbt_bk_1141 = __mbt_bi_1141; __mbt_bi_1141 = __mbt_bi_1141 + 1; let b = __mbt_b_1141[__mbt_bk_1141];
+          { let buf_1 = utf8; let mut byte_next = 0; while byte_next < buf_1.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_1[byte_at];
             out.push(b)
           } }
           cell_count += 1

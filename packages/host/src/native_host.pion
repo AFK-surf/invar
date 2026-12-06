@@ -1,5 +1,5 @@
 // Native platform host wired into `hostapi::Host`.
-// Ported 1:1 from libs/mbui/src/host/native_host.mbt.
+// Ported 1:1 from packages/host/src/native_host.pion.
 
 import "hostapi"
 

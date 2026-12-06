@@ -141,7 +141,7 @@ pub fn Tester::probe_at(self : Tester, x : Double, y : Double) -> String {
     }
   }
   let gone : Array[String] = []
-  { let __mbt_mit_134 = collections::ordered_map_iter_lazy(counted); while true { match (__mbt_mit_134.next)() { Some((l, n)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(counted); while true { match (iter_1.next)() { Some((l, n)) => {
     for _ in 0..<n {
       gone.push("-" + l)
     }

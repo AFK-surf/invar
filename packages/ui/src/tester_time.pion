@@ -183,7 +183,7 @@ fn tester_rests_seen() -> Unit {
   // (one said to be at rest later that moves no more, cut short (put at its end, motion reduced): at rest by this
   // frame, not at the end it said)
   let cut = []
-  { let __mbt_mit_181 = collections::ordered_map_iter_lazy(tester_rested); while true { match (__mbt_mit_181.next)() { Some((what, r)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(tester_rested); while true { match (iter_1.next)() { Some((what, r)) => {
     if r > c.clock && !now.contains(what) {
       cut.push(what)
     }
@@ -232,7 +232,7 @@ pub fn rest_of(name : String) -> Double {
   }
   // (and those so named already at rest: their ends as they said them, the latest, where none moves now)
   if last < 0.0 {
-    { let __mbt_mit_230 = collections::ordered_map_iter_lazy(tester_rested); while true { match (__mbt_mit_230.next)() { Some((what, r)) => {
+    { let iter_2 = collections::ordered_map_iter_lazy(tester_rested); while true { match (iter_2.next)() { Some((what, r)) => {
       if what.contains(name) && r > last {
         last = r
       }
@@ -520,7 +520,7 @@ fn Tester::next_due(self : Tester) -> Double {
     }
   }
   // (and a decode said to take a while, at its moment: Tester::decode_after)
-  { let __mbt_mit_516 = collections::ordered_map_iter_lazy(self.fake.decode_due); while true { match (__mbt_mit_516.next)() { Some((id, at)) => {
+  { let iter_3 = collections::ordered_map_iter_lazy(self.fake.decode_due); while true { match (iter_3.next)() { Some((id, at)) => {
     if at > now && at < due && self.fake.images.get(id) is Option::Some(im) && im.state == 0 {
       due = at
     }

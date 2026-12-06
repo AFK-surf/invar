@@ -920,7 +920,7 @@ pub fn Tree::lift_cut_corners(self : Tree, id : NodeId) -> Option[(Double, Doubl
 /// in the same change; View::flies_in: made in it, setting out from a place within it) is drawn within it as it goes, as
 /// what holds it cuts it, never over what is round it: a board, its cards going from one column to another, never over
 /// the board's bar or the window's edge round it. What flies in from outside it, or out of it, is drawn as any flight is
-/// (the head of shared.mbt).
+/// (the head of shared.pion).
 
 pub fn View::flights_within(self : View, loc~ : String = "") -> View {
   ignore(loc)
@@ -1187,7 +1187,7 @@ fn Tree::stays_scroll_slot(self : Tree, scroll_at : Int) -> (Int, Int) {
     if hides > 0.5 {
       // (what the page builds in it is in its one fill, View::scrolls_window's `foot`)
       let fill = match self.nodes[sc.foot_at].kids() {
-        __mbt_ap_41 => if __mbt_ap_41.length() == 1 { let __mbt_el_43 = __mbt_ap_41[0]; match (match __mbt_el_43 { k => if (self.nodes[k].live) { Option::Some(k) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_42) => __mbt_apr_42, Option::None => match __mbt_ap_41 { _ => sc.foot_at } } } else { match __mbt_ap_41 { _ => sc.foot_at } }
+        arr_1 => if arr_1.length() == 1 { let elem = arr_1[0]; match (match elem { k => if (self.nodes[k].live) { Option::Some(k) } else { Option::None }, _ => Option::None }) { Option::Some(found_1) => found_1, Option::None => match arr_1 { _ => sc.foot_at } } } else { match arr_1 { _ => sc.foot_at } }
       }
       let kids = self.nodes[fill].kids()
       if kids.length() >= 2 {
@@ -1287,7 +1287,7 @@ fn Tree::shared_in(self : Tree, at : Int, out : Array[Int]) -> Unit {
   // (one that moves: one that stays never flies out as it goes, View::shared; one said View::shared whose id is none
   // now, its id may be said by what lets it go, Tree::departed)
   if !n.motion.share_stays &&
-  (n.motion.share is Some(_) || (n.motion.share_flight is Some(_) && (match self.shared_how_of(at) { Option::Some(__mbt_sp_44) if ((match __mbt_sp_44.refresh { Some(_) => true, _ => false })) => true, _ => false }))) {
+  (n.motion.share is Some(_) || (n.motion.share_flight is Some(_) && (match self.shared_how_of(at) { Option::Some(payload_1) if ((match payload_1.refresh { Some(_) => true, _ => false })) => true, _ => false }))) {
     out.push(at)
     return
   }
@@ -1343,7 +1343,7 @@ fn Tree::lift_rect(self : Tree, l : Lift) -> (Double, Double, Double, Double) {
     Option::None => ()
   }
   // (a picture or tile opening in both width and height with a lagged rise (`up_late`): opened proportionally on `ky`,
-  // as sfbase/flight.mbt's kind 4 does, never stretched wide before its height rises; a container's box as wide as its
+  // as a flight's kind 4 does, never stretched wide before its height rises; a container's box as wide as its
   // way across has it, what it holds never stretched)
   let kw = if !l.box && l.stays is Option::None && l.late > 0.0 && l.d.2.abs() > 1.0 && l.d.3.abs() > 1.0 { ky } else { k }
   match l.fixed {
@@ -1560,7 +1560,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
 fn Tree::seen_corners(self : Tree, at : Int, scale? : Double) -> (Double, Double, Double, Double) {
   let scale = scale.unwrap_or(-1.0)
 
-  let (__mbt_tup_45, b, br) = self.resting_in_clip(at); let (x, y, rs) = __mbt_tup_45
+  let (part_1, b, br) = self.resting_in_clip(at); let (x, y, rs) = part_1
   let n = self.nodes[at]
   let (w, h) = (n.lw * rs, n.lh * rs)
   let (x1, y1) = (x + w, y + h)
@@ -1676,16 +1676,16 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
   } else {
     ink
   }
-  { let __mbt_su_b_46 = c; let __mbt_su_f_47 : Double = if particle_active { n.lw } else if s > 0.0 { w / s } else { c.w }; let __mbt_su_f_48 : Double = if particle_active { n.lh } else if s > 0.0 { h / s } else { c.h }; let __mbt_su_f_49 : Int64 = ground; let __mbt_su_f_50 : (Double, Int64) = edge; let __mbt_su_f_51 : Option[(Double, Double, Double, Double)] = Some((a / s, b / s, cc / s, d / s)); let __mbt_su_f_52 : Double = a / s; let __mbt_su_f_53 : Int64 = ink; let __mbt_su_f_54 : Bool = match l.stays {
+  { let base_1 = c; let field_val_1 : Double = if particle_active { n.lw } else if s > 0.0 { w / s } else { c.w }; let field_val_2 : Double = if particle_active { n.lh } else if s > 0.0 { h / s } else { c.h }; let field_val_3 : Int64 = ground; let field_val_4 : (Double, Int64) = edge; let field_val_5 : Option[(Double, Double, Double, Double)] = Some((a / s, b / s, cc / s, d / s)); let field_val_6 : Double = a / s; let field_val_7 : Int64 = ink; let field_val_8 : Bool = match l.stays {
     Some(e) => e.cover
     Option::None => c.image_cover
-  }; let __mbt_su_f_55 : Option[(Double, Double)] = match l.stays {
+  }; let field_val_9 : Option[(Double, Double)] = match l.stays {
     Some(e) => e.cover_at
     Option::None => c.image_cover_at
-  }; let __mbt_su_f_56 : Bool = match l.stays {
+  }; let field_val_10 : Bool = match l.stays {
     Some(e) => e.contain
     Option::None => c.image_contain
-  }; Content::{ ..__mbt_su_b_46, w: __mbt_su_f_47, h: __mbt_su_f_48, ground: __mbt_su_f_49, edge: __mbt_su_f_50, corners: __mbt_su_f_51, radius: __mbt_su_f_52, ink: __mbt_su_f_53, image_cover: __mbt_su_f_54, image_cover_at: __mbt_su_f_55, image_contain: __mbt_su_f_56 } }
+  }; Content::{ ..base_1, w: field_val_1, h: field_val_2, ground: field_val_3, edge: field_val_4, corners: field_val_5, radius: field_val_6, ink: field_val_7, image_cover: field_val_8, image_cover_at: field_val_9, image_contain: field_val_10 } }
 }
 
 ///|
@@ -1743,12 +1743,12 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
     let n = self.nodes[at]
     // (its id as said now, where it is said By: what it is let go of as)
     match self.shared_how_of(at) {
-      Option::Some(__mbt_sp_57) if (match __mbt_sp_57.refresh { Some(r) => true, _ => false }) => match __mbt_sp_57.refresh { Some(r) => r(), _ => panic("unreachable") }
+      Option::Some(payload_2) if (match payload_2.refresh { Some(r) => true, _ => false }) => match payload_2.refresh { Some(r) => r(), _ => panic("unreachable") }
       _ => ()
     }
     guard n.motion.share is Some(id) else { continue }
     // (told once a change: one leaving with what holds it as that leaves too (a row of a show said to pop out of the
-    // flow with it, pop_leave.mbt) is one departure, not two)
+    // flow with it, pop_leave.pion) is one departure, not two)
     // (told already, as much a departure kept for as one told now)
     guard !collections::arr_iter(self.departures).any(fn(d) { d.node.at == at && d.node.gen == n.gen }) else {
       any = true
@@ -1911,7 +1911,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
         // (a container waits for its other end till the pass that takes its change is over: View::shared's `container`)
         // (a container waits for its other end till the pass that takes its change is over: View::shared's `container`)
         Option::None =>
-        match self.shared_how_of(gone[0].node.at) { Option::Some(__mbt_sp_58) => if (__mbt_sp_58.container == true) { {
+        match self.shared_how_of(gone[0].node.at) { Option::Some(payload_3) => if (payload_3.container == true) { {
           waits.push(gone[0])
         } } else { () }, _ => () }
       }
@@ -1943,7 +1943,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   }
   // (a container made again by the structure that let it go, in its place: the same box, there at once, nothing flies)
   let pairs = collections::arr_filter(pairs, fn(p) {
-    !((match self.shared_how_of(p.1.at) { Option::Some(__mbt_sp_59) if (__mbt_sp_59.container == true) => true, _ => false }) && self.made_again_in_place(p.0, p.1.at))
+    !((match self.shared_how_of(p.1.at) { Option::Some(payload_4) if (payload_4.container == true) => true, _ => false }) && self.made_again_in_place(p.0, p.1.at))
   })
   // (each key a pair or one flying in comes in carried before any of them sets out: Tree::incoming_carry)
   for p in pairs {
@@ -2514,7 +2514,7 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
   }
   // (a pair set out with them, led by such a lead (View::shared's): on its way as said anew, landing with it)
   for l in leads {
-    let (fl, start, lf, __mbt_tup_60) = l; let (ms, along) = __mbt_tup_60
+    let (fl, start, lf, part_2) = l; let (ms, along) = part_2
     for f in self.flights.copy() {
       guard !physical_equal(f, lf) && f.ghost is Some(_) && f.start == start && self.alive_id(f.node) else {
         continue
@@ -3305,7 +3305,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
   guard !resized.is_empty() && !self.list_feet.is_empty() else { return }
   // (the list's feet: those whose held column holds the slot)
   let feet : Array[Int] = []
-  { let __mbt_mit_3280 = collections::ordered_map_iter_lazy(self.list_feet); while true { match (__mbt_mit_3280.next)() { Some((foot, held)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(self.list_feet); while true { match (iter_1.next)() { Some((foot, held)) => {
     let mut p = slot
     while p >= 0 && p != held {
       p = self.nodes[p].parent
@@ -3315,7 +3315,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
     }
   }, None => break } } }
   guard feet.length() > 0 else { return }
-  { let __mbt_mit_3290 = collections::ordered_map_iter_lazy(resized.copy()); while true { match (__mbt_mit_3290.next)() { Some((at, t)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(resized.copy()); while true { match (iter_2.next)() { Some((at, t)) => {
     guard t == cause && self.nodes[at].live && self.nodes[at].coming else { continue }
     let st = self.nodes[at].flex.style
     guard st.come_at() == t else { continue }

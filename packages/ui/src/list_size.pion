@@ -129,8 +129,8 @@ pub fn Ctx::held_look(self : Ctx, i : Int, p : Double, top? : Bool) -> Look {
   let y0 : collections::Cell[Double] = collections::Cell::{ v: 1.0e18 }
   let x1 : collections::Cell[Double] = collections::Cell::{ v: -1.0e18 }
   let y1 : collections::Cell[Double] = collections::Cell::{ v: -1.0e18 }
-  let __mbt_cap_6_self = self; let __mbt_cap_6_x0 = x0; let __mbt_cap_6_x1 = x1; let __mbt_cap_6_y0 = y0; let __mbt_cap_6_y1 = y1; ()
-  __mbt_local_Ctx__held_look_take_6(__mbt_cap_6_self, __mbt_cap_6_x0, __mbt_cap_6_x1, __mbt_cap_6_y0, __mbt_cap_6_y1, i)
+  let self_cap_1 = self; let x0_cap = x0; let x1_cap = x1; let y0_cap = y0; let y1_cap = y1; ()
+  ctx_held_look_take(self_cap_1, x0_cap, x1_cap, y0_cap, y1_cap, i)
   if x1.v < x0.v || n.fw <= 0.0 || n.fh <= 0.0 {
     return row_held_look(p, oy=if top { 0.0 } else { 0.5 })
   }
@@ -382,8 +382,8 @@ fn Ctx::rows_soft_after_layout(self : Ctx) -> Unit {
 /// down each way), or all it holds where nothing in it is so (what is drawn on nothing of its own).
 fn Ctx::room_held_in(self : Ctx, r : Int) -> Array[Int] {
   let out : Array[Int] = []
-  let __mbt_cap_7_out = out; let __mbt_cap_7_self = self; ()
-  __mbt_local_Ctx__room_held_in_find_7(__mbt_cap_7_out, __mbt_cap_7_self, r)
+  let out_cap = out; let self_cap_2 = self; ()
+  ctx_room_held_in_find(out_cap, self_cap_2, r)
   if out.is_empty() {
     let ch : collections::Cell[Int] = collections::Cell::{ v: self.nodes[r].first }
     while ch.v >= 0 {
@@ -1100,29 +1100,29 @@ pub fn Ctx::row_way(self : Ctx) -> Option[(Double, Double)] {
     _ => Option::None
   }
 }
-fn __mbt_local_Ctx__held_look_take_6(__mbt_cap_6_self : Ctx, __mbt_cap_6_x0 : collections::Cell[Double], __mbt_cap_6_x1 : collections::Cell[Double], __mbt_cap_6_y0 : collections::Cell[Double], __mbt_cap_6_y1 : collections::Cell[Double], j : Int) -> Unit {
-  let m = __mbt_cap_6_self.nodes[j]
+fn ctx_held_look_take(self_cap_1 : Ctx, x0_cap : collections::Cell[Double], x1_cap : collections::Cell[Double], y0_cap : collections::Cell[Double], y1_cap : collections::Cell[Double], j : Int) -> Unit {
+  let m = self_cap_1.nodes[j]
   if m.fw > 0.0 && m.fh > 0.0 && (m.kind != kind_box || m.grounded()) {
-    __mbt_cap_6_x0.v = dmin(__mbt_cap_6_x0.v, m.x)
-    __mbt_cap_6_y0.v = dmin(__mbt_cap_6_y0.v, m.y)
-    __mbt_cap_6_x1.v = dmax(__mbt_cap_6_x1.v, m.x + m.fw)
-    __mbt_cap_6_y1.v = dmax(__mbt_cap_6_y1.v, m.y + m.fh)
+    x0_cap.v = dmin(x0_cap.v, m.x)
+    y0_cap.v = dmin(y0_cap.v, m.y)
+    x1_cap.v = dmax(x1_cap.v, m.x + m.fw)
+    y1_cap.v = dmax(y1_cap.v, m.y + m.fh)
   }
   let ch : collections::Cell[Int] = collections::Cell::{ v: m.first }
   while ch.v >= 0 {
-    __mbt_local_Ctx__held_look_take_6(__mbt_cap_6_self, __mbt_cap_6_x0, __mbt_cap_6_x1, __mbt_cap_6_y0, __mbt_cap_6_y1, ch.v)
-    ch.v = __mbt_cap_6_self.nodes[ch.v].next
+    ctx_held_look_take(self_cap_1, x0_cap, x1_cap, y0_cap, y1_cap, ch.v)
+    ch.v = self_cap_1.nodes[ch.v].next
   }
 }
 
-fn __mbt_local_Ctx__room_held_in_find_7(__mbt_cap_7_out : Array[Int], __mbt_cap_7_self : Ctx, n : Int) -> Unit {
-  if __mbt_cap_7_self.nodes[n].room_held {
-    __mbt_cap_7_out.push(n)
+fn ctx_room_held_in_find(out_cap : Array[Int], self_cap_2 : Ctx, n : Int) -> Unit {
+  if self_cap_2.nodes[n].room_held {
+    out_cap.push(n)
     return
   }
-  let ch : collections::Cell[Int] = collections::Cell::{ v: __mbt_cap_7_self.nodes[n].first }
+  let ch : collections::Cell[Int] = collections::Cell::{ v: self_cap_2.nodes[n].first }
   while ch.v >= 0 {
-    __mbt_local_Ctx__room_held_in_find_7(__mbt_cap_7_out, __mbt_cap_7_self, ch.v)
-    ch.v = __mbt_cap_7_self.nodes[ch.v].next
+    ctx_room_held_in_find(out_cap, self_cap_2, ch.v)
+    ch.v = self_cap_2.nodes[ch.v].next
   }
 }

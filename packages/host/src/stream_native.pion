@@ -1,5 +1,5 @@
 // Streams (stream.pion) on a native host (apple_stream.m).
-// Ported 1:1 from libs/mbui/src/host/stream_native.mbt.
+// Ported 1:1 from packages/host/src/stream_native.pion.
 
 extern "C" fn c_st_open() -> Int = "mb_host_stream_open"
 extern "C" fn c_st_h264(id : Int, avcc : Ptr, avcc_len : Int64, w : Int, h : Int) -> Unit = "pion_host_stream_h264"

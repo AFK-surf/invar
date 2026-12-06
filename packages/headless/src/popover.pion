@@ -3,7 +3,7 @@ import "view"
 
 // The popover and the hover card: what floats beside what opened it, open while its caller says so.
 //
-// A popover (`Popover`): opened and closed by its trigger, a disclosure (disclosure.mbt: a button read out expanded while
+// A popover (`Popover`): opened and closed by its trigger, a disclosure (disclosure.pion: a button read out expanded while
 // it is open, pressed by the pointer, Enter or Space, a screen reader's Activate); its content (`Popover::content`) read
 // out a `Dialog` called by its label (not modal: what is beside it stays the hand's). As it opens the focus goes to the
 // first of what the content holds that takes it (its own ground where none does), and as it goes back to the trigger
@@ -20,7 +20,7 @@ import "view"
 // does. Every wait is a moment of the one clock (View::at_moment), called off by what supersedes it: nothing is
 // counted by frames.
 //
-// Controlled (headless.mbt, State): whether either is open is its caller's (`open`), told what it is to be (`set_open`).
+// Controlled (headless.pion, State): whether either is open is its caller's (`open`), told what it is to be (`set_open`).
 
 ///|
 /// A popover's trigger and content, made once by its caller and handed to each (`Popover::trigger`, `Popover::content`).
@@ -65,7 +65,7 @@ pub fn Popover::opener(self : Popover) -> Option[view::View] {
 }
 
 ///|
-/// Its trigger in `parent`: a disclosure called `label` (disclosure.mbt), expanded while it is open, a press opening it
+/// Its trigger in `parent`: a disclosure called `label` (disclosure.pion), expanded while it is open, a press opening it
 /// where it is closed and closing it where it is open; `disabled` while it opens nothing. `look` as the disclosure's.
 /// The node.
 

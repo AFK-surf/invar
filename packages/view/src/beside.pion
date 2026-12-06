@@ -18,7 +18,7 @@ pub enum Side {
 }
 ///|
 /// Where along the side it lines up with the anchor: their starts (the left, right to left the right), their middles,
-/// their ends. (Where what a node holds lies along its own way, spread between its ends too, is Lies: words.mbt.)
+/// their ends. (Where what a node holds lies along its own way, spread between its ends too, is Lies: words.pion.)
 
 #derive(Eq)
 pub enum Along {
@@ -533,10 +533,10 @@ fn Tree::besides_placed(self : Tree) -> Unit {
     }
   }
 
-  let __mbt_cap_1_refused = refused; let __mbt_cap_1_self = self; let __mbt_cap_1_set_unplaced = set_unplaced; let __mbt_cap_1_state = state; ()
+  let refused_cap = refused; let self_cap = self; let set_unplaced_cap = set_unplaced; let state_cap = state; ()
 
   for at in self.besides_at {
-    __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused, __mbt_cap_1_self, __mbt_cap_1_set_unplaced, __mbt_cap_1_state, at) |> ignore
+    tree_besides_placed_place_one(refused_cap, self_cap, set_unplaced_cap, state_cap, at) |> ignore
   }
 }
 
@@ -971,15 +971,15 @@ pub fn View::keeps_width[T : Eq](self : View, by : () -> T, most? : () -> Double
   })
   self
 }
-fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> Unit, __mbt_cap_1_self : Tree, __mbt_cap_1_set_unplaced : (Int, Bool) -> Unit, __mbt_cap_1_state : collections::OrderedMap[Int, Int], at : Int) -> Bool {
-  match collections::ordered_map_get_mapkey(__mbt_cap_1_state, at) {
+fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, set_unplaced_cap : (Int, Bool) -> Unit, state_cap : collections::OrderedMap[Int, Int], at : Int) -> Bool {
+  match collections::ordered_map_get_mapkey(state_cap, at) {
     Some(1) => return false
     Some(2) => return true
     Some(_) => return false
     Option::None => ()
   }
-  __mbt_cap_1_state.set(at, 1)
-  let n = __mbt_cap_1_self.nodes[at]
+  state_cap.set(at, 1)
+  let n = self_cap.nodes[at]
   // (where it was last beside its anchor, kept: placed again by what changed of its own (its fading, its size), it
   // stays there, never where it is laid out; never placed beside it yet: kept out of sight rather than drawn at
   // (0, 0) in its holder where its anchor is drawn but gives no place beside it yet (`hides`: no piece of it, not
@@ -989,19 +989,19 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   // out nowhere, never where it last went; leaving, where it last went as ever, unless it was out of sight already)
   let while_seen = n.input.beside is Some(b) && b.while_seen
   let unseen = fn() {
-    if __mbt_cap_1_self.held_from_root(at) {
-      __mbt_cap_1_set_unplaced(at, true)
+    if self_cap.held_from_root(at) {
+      set_unplaced_cap(at, true)
     }
-    __mbt_cap_1_state.set(at, 2)
+    state_cap.set(at, 2)
     true
   }
   let stay = fn(hides : Bool) {
-    if while_seen && (n.input.beside_unplaced || !__mbt_cap_1_self.leaving_at(at)) {
+    if while_seen && (n.input.beside_unplaced || !self_cap.leaving_at(at)) {
       return unseen()
     }
     match n.input.beside_last {
       Some((lx, ly, px, py)) => {
-        __mbt_cap_1_set_unplaced(at, false)
+        set_unplaced_cap(at, false)
         // (as big as about the point it last went from: its max_shift kept there, View::scale)
         let ls = n.scaled_at(n.lw, n.lh, px, py)
         if n.motion.placed_overlay_dx != 0.0 || n.motion.placed_overlay_dy != 0.0 {
@@ -1013,22 +1013,22 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
           n.lpx = px
           n.lpy = py
           n.ls = ls
-          __mbt_cap_1_self.work.composed = __mbt_cap_1_self.work.composed + 1
-          __mbt_cap_1_self.composed.push(NodeId::{ at: at, gen: n.gen })
-          __mbt_cap_1_self.places_rev = __mbt_cap_1_self.places_rev + 1
-          __mbt_cap_1_self.touched(at, words=false)
-          __mbt_cap_1_self.hits_bump()
+          self_cap.work.composed = self_cap.work.composed + 1
+          self_cap.composed.push(NodeId::{ at: at, gen: n.gen })
+          self_cap.places_rev = self_cap.places_rev + 1
+          self_cap.touched(at, words=false)
+          self_cap.hits_bump()
         }
       }
-      Option::None => if hides && __mbt_cap_1_self.held_from_root(at) { __mbt_cap_1_set_unplaced(at, true) }
+      Option::None => if hides && self_cap.held_from_root(at) { set_unplaced_cap(at, true) }
     }
-    __mbt_cap_1_state.set(at, 2)
+    state_cap.set(at, 2)
     true
   }
-  guard n.input.beside is Some(b) && __mbt_cap_1_self.alive_id(b.anchor) else {
+  guard n.input.beside is Some(b) && self_cap.alive_id(b.anchor) else {
     // (beside nothing now, its anchor gone: on no side of it, where it last was beside it)
     if n.motion.went is Some(_) {
-      __mbt_cap_1_self.sizes_due = true
+      self_cap.sizes_due = true
     }
     if n.motion.owned { n.motion.went = Option::None }
     return stay(false)
@@ -1036,24 +1036,24 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   // (leaving, or its anchor drawn nowhere (left out of its row, leaving): where it last was beside it, following
   // nothing on its way out)
   // (put by at rest, or its anchor so (View::park): in no scene, nothing of it worked out or placed)
-  if !__mbt_cap_1_self.held_from_root(at) ||
-  !__mbt_cap_1_self.held_from_root(b.anchor.at) ||
-  __mbt_cap_1_self.leaving_at(at) ||
-  __mbt_cap_1_self.out_at(b.anchor.at) ||
-  __mbt_cap_1_self.leaving_at(b.anchor.at) {
+  if !self_cap.held_from_root(at) ||
+  !self_cap.held_from_root(b.anchor.at) ||
+  self_cap.leaving_at(at) ||
+  self_cap.out_at(b.anchor.at) ||
+  self_cap.leaving_at(b.anchor.at) {
     return stay(false)
   }
   // (beside itself or what it holds: refused)
   let i : collections::Cell[Int] = collections::Cell::{ v: b.anchor.at }
   while i.v >= 0 {
     if i.v == at {
-      __mbt_cap_1_refused(at)
+      refused_cap(at)
       return false
     }
-    i.v = __mbt_cap_1_self.nodes[i.v].parent
+    i.v = self_cap.nodes[i.v].parent
   }
   let host_at : Option[Int] = match b.host {
-    Some(h) if __mbt_cap_1_self.alive_id(h) && h.at != at && __mbt_cap_1_self.held_from_root(h.at) && !__mbt_cap_1_self.out_at(h.at) && !__mbt_cap_1_self.leaving_at(h.at) => {
+    Some(h) if self_cap.alive_id(h) && h.at != at && self_cap.held_from_root(h.at) && !self_cap.out_at(h.at) && !self_cap.leaving_at(h.at) => {
       let k : collections::Cell[Int] = collections::Cell::{ v: h.at }
       let in_at : collections::Cell[Bool] = collections::Cell::{ v: false }
       while k.v >= 0 {
@@ -1061,7 +1061,7 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
           in_at.v = true
           break
         }
-        k.v = __mbt_cap_1_self.nodes[k.v].parent
+        k.v = self_cap.nodes[k.v].parent
       }
       if in_at.v { Option::None } else { Some(h.at) }
     }
@@ -1077,26 +1077,26 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   for start in starts {
     let i : collections::Cell[Int] = collections::Cell::{ v: start }
     while i.v >= 0 {
-      if __mbt_cap_1_self.nodes[i.v].input.beside is Some(_) && !__mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused, __mbt_cap_1_self, __mbt_cap_1_set_unplaced, __mbt_cap_1_state, i.v) {
-        __mbt_cap_1_refused(at)
+      if self_cap.nodes[i.v].input.beside is Some(_) && !tree_besides_placed_place_one(refused_cap, self_cap, set_unplaced_cap, state_cap, i.v) {
+        refused_cap(at)
         return false
       }
-      i.v = __mbt_cap_1_self.nodes[i.v].parent
+      i.v = self_cap.nodes[i.v].parent
     }
   }
-  __mbt_cap_1_self.work.besides = __mbt_cap_1_self.work.besides + 1
+  self_cap.work.besides = self_cap.work.besides + 1
   // (as wide as its anchor is laid out, where it says so: laid out so alone, here, before it is placed by its size)
   if b.width == BesideWidth::Anchor {
-    __mbt_cap_1_self.beside_widened(at, __mbt_cap_1_self.nodes[b.anchor.at].lw)
+    self_cap.beside_widened(at, self_cap.nodes[b.anchor.at].lw)
   }
   // (where its anchor is drawn and how big, where what holds it is: in the window's terms as the scene is composed,
   // Tree::projected; scales marked `moves_besides=false` (transient press feedback on the anchor or its pill) are
   // skipped so popovers never drift their laid-out origin while a clicked trigger springs back)
-  guard __mbt_cap_1_self.window_place(b.anchor.at, for_beside=true) is Some((ax, ay, ascale)) else {
+  guard self_cap.window_place(b.anchor.at, for_beside=true) is Some((ax, ay, ascale)) else {
     return stay(true)
   }
-  let a = __mbt_cap_1_self.nodes[b.anchor.at]
-  let (hx, hy, hs) = match __mbt_cap_1_self.window_place(n.parent) {
+  let a = self_cap.nodes[b.anchor.at]
+  let (hx, hy, hs) = match self_cap.window_place(n.parent) {
     Some(p) => p
     Option::None => (0.0, 0.0, 1.0)
   }
@@ -1114,15 +1114,15 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   // (said to go beside it only while that is seen: none of it within what the column or row that holds it shows,
   // less what covers its top or is pinned over its foot, nor within the window, laid out nowhere till it is again)
   if b.while_seen {
-    let (sx0, sy0, sx1, sy1) = __mbt_cap_1_self.stays_bounds(b.anchor.at)
+    let (sx0, sy0, sx1, sy1) = self_cap.stays_bounds(b.anchor.at)
     let (x0, y0) = (dmax(sx0, 0.0), dmax(sy0, 0.0))
-    let (x1, y1) = (dmin(sx1, __mbt_cap_1_self.last_w), dmin(sy1, __mbt_cap_1_self.last_h))
+    let (x1, y1) = (dmin(sx1, self_cap.last_w), dmin(sy1, self_cap.last_h))
     // (a piece no wide, a pick's end: seen where it lies on or between the edges across, its line in sight down)
     if ax + aw < x0 || ax > x1 || ay + ah <= y0 || ay >= y1 {
       return unseen()
     }
   }
-  let (px, py) = __mbt_cap_1_self.pointer_xy
+  let (px, py) = self_cap.pointer_xy
   // (the pointer gone off it: by the point of it the pointer was last at, as the anchor is now, never jumping to all of
   // it; never on it (shown by the keyboard's focus), beside all of it)
   let rect = if b.at_pointer && px >= ax && py >= ay && px < ax + aw && py < ay + ah {
@@ -1136,9 +1136,9 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   }
   let rect = match (b.side, host_at) {
     (Left, Some(hat)) | (Right, Some(hat)) =>
-    match __mbt_cap_1_self.window_place(hat, for_beside=true) {
+    match self_cap.window_place(hat, for_beside=true) {
       Some((host_x, _, host_scale)) => {
-        let hw = __mbt_cap_1_self.nodes[hat].lw * host_scale
+        let hw = self_cap.nodes[hat].lw * host_scale
         let left_x = if rect.0 < host_x { rect.0 } else { host_x }
         let right_x = dmax(rect.0 + rect.2, host_x + hw)
         (left_x, rect.1, right_x - left_x, rect.3)
@@ -1149,15 +1149,15 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   }
   // (holding the side it is on: kept there while it has the room there, or unconditionally while locked)
   let on = if b.holds_side || b.lock_side { n.motion.went } else { None }
-  let (ct, cr, cb, cl) = __mbt_cap_1_self.clear.untracked()
+  let (ct, cr, cb, cl) = self_cap.clear.untracked()
   // merge scroll-column stays_clear (top nav cover / bottom pinned foot) when while_seen=true
   let beside_clear = if b.while_seen {
-    match __mbt_cap_1_self.stays_clear(b.anchor.at) {
+    match self_cap.stays_clear(b.anchor.at) {
       Some((top_clear, foot_clear)) =>
       (
         dmax(ct, dmax(top_clear, 0.0)),
         cr,
-        dmax(cb, dmax(__mbt_cap_1_self.last_h - foot_clear, 0.0)),
+        dmax(cb, dmax(self_cap.last_h - foot_clear, 0.0)),
         cl,
       )
       Option::None => (ct, cr, cb, cl)
@@ -1165,13 +1165,13 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   } else {
     (ct, cr, cb, cl)
   }
-  let (x, y, went) = place_beside(rect, n.lw * hs, n.lh * hs, __mbt_cap_1_self.last_w, __mbt_cap_1_self.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=beside_clear, away?=__mbt_cap_1_self.away)
+  let (x, y, went) = place_beside(rect, n.lw * hs, n.lh * hs, self_cap.last_w, self_cap.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=beside_clear, away?=self_cap.away)
   let (x, y) = match n.input.beside_slide {
     Some(f) =>
     match signals::untracked(f) {
       Some((x_from, y_from, w_to, h_to, sp)) if sp < 0.999 =>
       if w_to > 0.0 && h_to > 0.0 {
-        let (x_to, y_to, _) = place_beside(rect, w_to * hs, h_to * hs, __mbt_cap_1_self.last_w, __mbt_cap_1_self.last_h, side=b.side, on=went, lock_side=true, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=beside_clear, away?=__mbt_cap_1_self.away)
+        let (x_to, y_to, _) = place_beside(rect, w_to * hs, h_to * hs, self_cap.last_w, self_cap.last_h, side=b.side, on=went, lock_side=true, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=beside_clear, away?=self_cap.away)
         (x_from + (x_to - x_from) * sp, y_from + (y_to - y_from) * sp)
       } else {
         (x_from, y_from)
@@ -1182,15 +1182,15 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   }
   // (where it grows from, where it is drawn bigger or smaller about the side it went on: View::scale's FromBeside)
   if n.motion.went != Some(went) {
-    __mbt_cap_1_self.sizes_due = true
+    self_cap.sizes_due = true
   }
   n.motion_mut().went = Some(went)
-  let (px, py) = __mbt_cap_1_self.pivot_of(at, n.lw, n.lh)
+  let (px, py) = self_cap.pivot_of(at, n.lw, n.lh)
   // (as big about the side it went on, its max_shift kept from there: Tree::place had the side it went on last)
   let ls = n.scaled_at(n.lw, n.lh, px, py)
   let (lx, ly) = ((x - hx) / hs, (y - hy) / hs)
   n.input_mut().beside_last = Some((lx, ly, px, py))
-  __mbt_cap_1_set_unplaced(at, false)
+  set_unplaced_cap(at, false)
   if n.motion.placed_overlay_dx != 0.0 || n.motion.placed_overlay_dy != 0.0 {
     n.set_placed_overlay(0.0, 0.0)
   }
@@ -1200,12 +1200,12 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
     n.lpx = px
     n.lpy = py
     n.ls = ls
-    __mbt_cap_1_self.work.composed = __mbt_cap_1_self.work.composed + 1
-    __mbt_cap_1_self.composed.push(NodeId::{ at: at, gen: n.gen })
-    __mbt_cap_1_self.places_rev = __mbt_cap_1_self.places_rev + 1
-    __mbt_cap_1_self.touched(at, words=false)
-    __mbt_cap_1_self.hits_bump()
+    self_cap.work.composed = self_cap.work.composed + 1
+    self_cap.composed.push(NodeId::{ at: at, gen: n.gen })
+    self_cap.places_rev = self_cap.places_rev + 1
+    self_cap.touched(at, words=false)
+    self_cap.hits_bump()
   }
-  __mbt_cap_1_state.set(at, 2)
+  state_cap.set(at, 2)
   true
 }

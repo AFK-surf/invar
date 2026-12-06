@@ -12,7 +12,7 @@
 #include <stdatomic.h>
 #include <zlib.h>
 
-// the numbers of an instance (src/ui/scene.mbt)
+// the numbers of an instance (packages/ui/src/scene.pion)
 #define MB_INST 60
 #include "glass_damage.h"
 
@@ -335,7 +335,7 @@ static void atlas_ops_kick(void);
 static AtlasPut *atlas_puts;
 static size_t atlas_puts_n, atlas_puts_cap, atlas_puts_head;
 static uint64_t atlas_seq;
-// glass (src/ui/glass.mbt): the passes that blur what is under it (into the copy, 8 bits a channel, and into the rest,
+// glass (packages/ui/src/glass.pion): the passes that blur what is under it (into the copy, 8 bits a channel, and into the rest,
 // half floats), the copies they work in (level j is 1/2^j of the largest capture yet, the glass and the blur's margin
 // round it, not of the target: a composer's strip, not the window; tmp for a Gaussian's first half), the GPU's time of
 // the last frame done
@@ -357,7 +357,7 @@ static NSString *shader_src = @
 "using namespace metal;\n"
 "// the kind of what this pipeline draws, fixed (kind_pipe); -1 any, as the instance says\n"
 "constant int one_kind [[function_constant(0)]];\n"
-"// scene.mbt's 60 numbers: clip, rc and rs the rounded rect it is cut to (its rect x0 y0 x1 y1, its corners' radii,\n"
+"// scene.pion's 60 numbers: clip, rc and rs the rounded rect it is cut to (its rect x0 y0 x1 y1, its corners' radii,\n"
 "// how smooth they are); rot how it is turned (radians, about rot.yz; its clip where it is drawn when rot.w is 1); rr\n"
 "// a box's corners' radii (top left, top right, bottom right, bottom left); oclip, orc, ors the rounded clip outside\n"
 "// its own that its own cuts through, as clip, rc, rs (none where orc is 0); fade where it fades out towards a cut\n"
@@ -632,7 +632,7 @@ static NSString *shader_src = @
 "  if (merged_liquid) pos = mix(g.gb.xy, g.gb.zw, corner);\n"
 "  // the pieces of shapes (kind 12): nothing drawn\n"
 "  if (kind == 12) pos = float2(0.0, 0.0);\n"
-"  // turned (scene.mbt 32-35): drawn turned about its point; fragment recovers exact p/cp from in.pos.xy\n"
+"  // turned (scene.pion 32-35): drawn turned about its point; fragment recovers exact p/cp from in.pos.xy\n"
 "  float2 at = pos;\n"
 "  float2 rot_cs = float2(1.0, 0.0);\n"
 "  float pw = 1.0;\n"
@@ -688,7 +688,7 @@ MB_CORNER_SL
 "  float2 hs = r.zw * 0.5;\n"
 "  return mb_sd_box(p - r.xy - hs, hs, mb_corner_of(p - r.xy - hs, rad), 1e9);\n"
 "}\n"
-"// a notch cut into the top edge (scene.mbt 21-23): a circle about the top's middle (pad.y below it, pad.z its radius),\n"
+"// a notch cut into the top edge (scene.pion 21-23): a circle about the top's middle (pad.y below it, pad.z its radius),\n"
 "// met by the edge through fillets (pad.w): the rounded intersection with what is outside the circle\n"
 "static float notch_cut(float d, float2 p, float4 r, float4 pad) {\n"
 "  if (pad.z <= 0.0) return d;\n"
@@ -1018,7 +1018,7 @@ MB_CORNER_SL
 "    if (cover <= 0.0) discard_fragment();\n"
 "  }\n"
 "  bool prog_glass = (kind == 5 && I.pad.z < -0.5);\n"
-"  // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)\n"
+"  // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)\n"
 "  float fade_r = 1.0;\n"
 "  if (kind != 17) {\n"
 "    if (I.fade.y > 0.0) fade_r *= clamp((cp.y - I.fade.x) / I.fade.y, 0.0, 1.0);\n"
@@ -1994,7 +1994,7 @@ MB_CORNER_SL
 "    return (float4(col.rgb, 1.0) * col.a * clamp(0.5 - d * u.scale, 0.0, 1.0)) * cover;\n"
 "  }\n"
 "  if (kind == 11) {\n"
-"    // a band of a shape (src/ui/shape.mbt): c2.y of its pieces from c2.x, among those after every instance drawn\n"
+"    // a band of a shape (packages/ui/src/shape.pion): c2.y of its pieces from c2.x, among those after every instance drawn\n"
 "    // (kind 12, from instance u.pad on); p.x half its stroke's width (0: a fill, c2.z 1 by the even-odd rule)\n"
 "    const device float4* sg = (const device float4*)inst;\n"
 "    int first = int(I.c2.x + 0.5), n = int(I.c2.y + 0.5), base = int(u.pad + 0.5);\n"
@@ -3008,7 +3008,7 @@ typedef struct {
 } Grab;
 
 // The capture the run [start, end) of glass makes, of a target tw × th pixels; 0 when none of it shows.
-// Frosted glass of the same capture further on (glass.mbt shares_capture) is under it too.
+// Frosted glass of the same capture further on (glass.pion shares_capture) is under it too.
 static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t end, int32_t count, int tw, int th,
                                const int *donor_of) {
   memset(m, 0, sizeof *m);
@@ -4843,7 +4843,7 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
   s->valid = 1;
 }
 
-// where the pieces of the frame's shapes start (src/ui/shape.mbt: the instances of kind 12 after every one drawn)
+// where the pieces of the frame's shapes start (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn)
 static int32_t seg_base;
 
 // Partial redraw: a window's frame is drawn into a canvas of its own, kept across frames, and
@@ -5900,7 +5900,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
     }
     id<MTLRenderPipelineState> kp = simple ? rect_pipe : (own ? kind_pipe(p, kind) : p);
     [enc setRenderPipelineState:(hole ? hpipe : kp)];
-    // (a hole's image is its view's, src/hostapi/host.mbt view_tex_base + its id: the view is under the canvas here)
+    // (a hole's image is its view's, packages/hostapi/src/host.pion view_tex_base + its id: the view is under the canvas here)
     id<MTLTexture> t = hole ? nil : tex_of(tid);
     // (a stream with no frame of its own yet, or lost: nothing, not the atlas)
     if (!hole && tid > MB_STREAM_TEX && !t) {
@@ -6101,7 +6101,7 @@ static void check_part(id<MTLCommandBuffer> cb, int parts, MBRenderWin *win) {
   free(whole);
 }
 
-// MBUI_PROBE=1 (src/ui/app.mbt's probe): where a present's time goes, said every 240 of them: waiting for a buffer of
+// MBUI_PROBE=1 (packages/ui/src/app.pion's probe): where a present's time goes, said every 240 of them: waiting for a buffer of
 // the ring (the GPU three frames behind), the instances into it, waiting for a drawable (the display's), and the
 // drawing encoded and committed (ms, on average), on the queue that presents (present_q) or the main thread. On the
 // log, and into the performance record while it is kept (ios_app.m's mb_perf_note, any thread: none on a Mac, these
@@ -6770,7 +6770,7 @@ uint8_t *mb_render_read_step(int *pw, int *ph) {
 }
 
 // The frame presented last drawn again (read_last), and its pixels in the rectangle x, y, w × h (from its top left)
-// into `out` as RGBA, premultiplied, rows from the top (host_native.mbt drawn_pixels): 1 when read, 0 where the
+// into `out` as RGBA, premultiplied, rows from the top (host_native.pion drawn_pixels): 1 when read, 0 where the
 // rectangle is not all in the frame or none was presented.
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out) {
   if (!dev || !last_inst || w <= 0 || h <= 0 || x < 0 || y < 0) return 0;
@@ -6797,7 +6797,7 @@ int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonb
   return 1;
 }
 
-// Instances never presented (a shot's, mbui/src/ui/shot.mbt) drawn as a frame is, but `scale` pixels a point into a
+// Instances never presented (a shot's, packages/ui/src/shot.pion) drawn as a frame is, but `scale` pixels a point into a
 // picture of their own w × h (their 0, 0 its top left), on the ground r, g, b, and its pixels into `out` as
 // mb_render_drawn_pixels gives the frame's (the last frame kept as it was, the size frames are drawn at put back):
 // 1 when read.

@@ -1,6 +1,6 @@
-// Files from outside the app on Windows, as mac_app.m has them: picked through the system's own dialog (pick.mbt:
+// Files from outside the app on Windows, as mac_app.m has them: picked through the system's own dialog (pick.pion:
 // IFileOpenDialog over the window, on a thread of its own, so the window goes on drawing behind it), and let go on the
-// window from outside (ui/drop.mbt: the window an OLE drop target, Explorer's files as it holds them over it), each
+// window from outside (packages/ui/src/drop.pion: the window an OLE drop target, Explorer's files as it holds them over it), each
 // read whole on a thread of its own and told as it is done, between frames (MB_OUTSIDE_PICK: WM_MB_PICKED, never left
 // for a frame to take as it begins). A file over 1 GB, or one
 // that cannot be read, is left out (over the attachment size limit). Folders let go come with their files,
@@ -305,7 +305,7 @@ moonbit_string_t mb_host_pick_name(int32_t pid, int32_t i) {
   return out;
 }
 
-// every file read whole here (none held: pick.mbt's Picked.held)
+// every file read whole here (none held: pick.pion's Picked.held)
 moonbit_string_t mb_host_pick_info(int32_t pid, int32_t i) {
   (void)pid, (void)i;
   return moonbit_make_string_raw(0);

@@ -6,11 +6,11 @@ import "view"
 // says it is a button called by its label; that it takes a press and the focus only while it is not disabled, the
 // focus on it let go of at the cause that disables it and Tab passing it by, read out disabled then; that its press is
 // done once a press, however it came, and never while it is disabled; and what its look reads of it. Its look's:
-// everything else, a state only the eye is told among it (at work: headless.mbt, State).
+// everything else, a state only the eye is told among it (at work: headless.pion, State).
 //
-// The app's buttons that say more than a name are not this one's: on or off is a toggle's (toggle.mbt: a checkbox, a
-// switch, a toggle button), expanded what opens something's (disclosure.mbt: a disclosure, a menu's button), selected
-// an option's of a choice (choice.mbt). Each is a component of its own, not a parameter here.
+// The app's buttons that say more than a name are not this one's: on or off is a toggle's (toggle.pion: a checkbox, a
+// switch, a toggle button), expanded what opens something's (disclosure.pion: a disclosure, a menu's button), selected
+// an option's of a choice (choice.pion). Each is a component of its own, not a parameter here.
 
 ///|
 /// A finger's long press beside a control's press, and what a press's look hears of the pointer (`down`, `tapped`):
@@ -144,7 +144,7 @@ pub fn Button::press(self : Button) -> Unit {
 /// given its node and what it reads of it: all that is drawn of it, and how
 /// it is laid out. Its node is made at `loc`, the line that says it; where that is a library's part with a look (a
 /// part of a part), `made_for` is where that part was asked for, its own `loc~` handed on, so what is found in the
-/// button is traced to the look's line and to the line that asked for it (source.mbt). `label_is`: its name never
+/// button is traced to the look's line and to the line that asked for it (source.pion). `label_is`: its name never
 /// changes (`label` is it), so where nothing else it says can change (no `disabled`, `value` nor `range`) what it says,
 /// that it takes a press and the focus are said once (`Is`), no binding of its own made for them. `in_node`: the button
 /// is `parent` itself, no box of its own (a row a structure made: a list's, a pick's). The node.
@@ -160,7 +160,7 @@ pub fn button(parent : view::View, label : () -> String, press : (view::View) ->
       attach_hold(v, h)
     }
     // (its own words of the node, said after its look: what the look said of these four as it ran does not stand;
-    // headless.mbt says what that does and does not hold. The keyboard's focus while it can be pressed, Enter and Space
+    // headless.pion says what that does and does not hold. The keyboard's focus while it can be pressed, Enter and Space
     // pressing it)
     match (label_is, disabled, value, range) {
       // (a name said once and nothing that disables it: all of it said once)

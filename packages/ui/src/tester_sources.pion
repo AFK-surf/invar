@@ -88,7 +88,7 @@ fn Ctx::old_source_said(self : Ctx, i : Int) -> String {
   }
   // (each old view's box, the node hosting it)
   let hosts : collections::OrderedMap[Int, view::NodeId] = collections::ordered_map_new()
-  { let __mbt_mit_86 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_86.next)() { Some((id, at)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(old_boxes); while true { match (iter_1.next)() { Some((id, at)) => {
     hosts.set(at, id)
   }, None => break } } }
   let mut b = i
@@ -109,7 +109,7 @@ fn Ctx::old_source_said(self : Ctx, i : Int) -> String {
 fn words_short(w : String) -> String {
   let sb = StringBuilder()
   let mut count = 0
-  { let __mbt_s_107 = w; let __mbt_sn_107 = __mbt_s_107.length(); let mut __mbt_sp_107 = 0; while __mbt_sp_107 < __mbt_sn_107 { let (__mbt_ch_107, __mbt_spn_107) = utf16::cursor_step(__mbt_s_107, __mbt_sp_107); __mbt_sp_107 = __mbt_spn_107; let ch = __mbt_ch_107;
+  { let text_1 = w; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     if count == 24 {
       sb.write_string("…")
       break

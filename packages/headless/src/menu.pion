@@ -5,7 +5,7 @@ import "view"
 // it is a `Menu` called by its label; each item made by `Menu::item` a `MenuItem` (an action), by `Menu::check_item`
 // a `MenuItemCheckbox` (checked `On` or `Off` as its caller says) and by `Menu::radio_item` a `MenuItemRadio` (one of
 // several, checked as its caller says), each called by its own label. An item may be the node a structure made for it
-// (`in_node`: a row of `View::each`), said to be what it is and no node more, as a table's row is (table.mbt).
+// (`in_node`: a row of `View::each`), said to be what it is and no node more, as a table's row is (table.pion).
 //
 // Focus and keys (WAI-ARIA's menu). An item takes the keyboard's focus while it is enabled, as it is asked for it, Tab
 // passing it by: the keys go among the items, Tab out of the menu. While the focus is in the menu, or nowhere (a menu a
@@ -13,7 +13,7 @@ import "view"
 // the last), around its ends unless `wraps` is false, and Home and End to the first and the last, each moving the
 // focus shown there; disabled items are passed by. Pressing an item (the pointer, Enter or Space while it has the
 // focus, a screen reader's Activate) does what it does (`act`), never while it is disabled. Escape, and `close_key`
-// (the arrow toward the side a submenu opened from: the caller's, its look given the same, headless.mbt) while the
+// (the arrow toward the side a submenu opened from: the caller's, its look given the same, headless.pion) while the
 // focus is in it, tell `on_close`: the caller closes what holds the menu and gives the focus back to what opened it.
 // Where it opens, the caller asks the focus onto its first item by the keys (`Menu::focus_first`), or leaves it where
 // it is for the pointer: on the menu itself where it `takes_focus` (nothing lit, the keys its, ↓ the first and ↑ the
@@ -24,9 +24,9 @@ import "view"
 // Letters typed (typeahead, unless `typeahead` is false) while the keys are the menu's, as its arrows are, go to the next
 // enabled item whose label begins with what was typed: what was typed within `typeahead_ms` of the letter before it
 // together (at each key's own moment: the same at any rate of frames), the same letter again going on to the next
-// that begins with it, as a list box's do (listbox.mbt).
+// that begins with it, as a list box's do (listbox.pion).
 //
-// An item may open a submenu (`Menu::sub_trigger`, submenu.mbt), read out expanded while it is open.
+// An item may open a submenu (`Menu::sub_trigger`, submenu.pion), read out expanded while it is open.
 //
 // What its look reads of an item: disabled, hovered (the pointer over it), pressed, focused (the keys on it, however
 // they came), focus shown (they came by the keys), checked (a check's or a radio's), open (a submenu's trigger's).

@@ -1,32 +1,32 @@
 import "collections"
 import "utf16"
 
-// Subtitles (subtitles.mbt): SubRip, WebVTT and ASS as their files have them.
+// Subtitles (subtitles.pion): SubRip, WebVTT and ASS as their files have them.
 
 ///|
 test "SubRip: its times, its lines, its tags gone" {
   let srt = "1\n00:00:01,500 --> 00:00:03,000\n<i>第一句</i>\n第二行\n\n2\n00:01:02,000 --> 00:01:04,250\n{\\an8}上面 &amp; 下面\n"
   let cues = parse_timed(srt)
-  if !(cues.length() == 2) { panic("assert_eq failed at subtitles_test.mbt:7") }
-  { let __mbt_aa_75 = (cues[0].from, cues[0].to, cues[0].text); let __mbt_aa_76 = (1500.0, 3000.0, "第一句\n第二行"); if !({ let __eq_l_7 : (Double, Double, String) = __mbt_aa_75; let __eq_r_7 : (Double, Double, String) = __mbt_aa_76; ((__eq_l_7).0 == (__eq_r_7).0) && ((__eq_l_7).1 == (__eq_r_7).1) && ((__eq_l_7).2 == (__eq_r_7).2) }) { panic("assert_eq failed at subtitles_test.mbt:8") } }
-  { let __mbt_aa_77 = (cues[1].from, cues[1].to, cues[1].text); let __mbt_aa_78 = (62000.0, 64250.0, "上面 & 下面"); if !({ let __eq_l_8 : (Double, Double, String) = __mbt_aa_77; let __eq_r_8 : (Double, Double, String) = __mbt_aa_78; ((__eq_l_8).0 == (__eq_r_8).0) && ((__eq_l_8).1 == (__eq_r_8).1) && ((__eq_l_8).2 == (__eq_r_8).2) }) { panic("assert_eq failed at subtitles_test.mbt:9") } }
-  if !(cues_at(cues, 2000.0) == "第一句\n第二行") { panic("assert_eq failed at subtitles_test.mbt:10") }
-  if !(cues_at(cues, 4000.0) == "") { panic("assert_eq failed at subtitles_test.mbt:11") }
+  if !(cues.length() == 2) { panic("assert_eq failed at subtitles_test.pion:10") }
+  { let actual_1 = (cues[0].from, cues[0].to, cues[0].text); let expected_1 = (1500.0, 3000.0, "第一句\n第二行"); if !({ let eq_lhs_1 : (Double, Double, String) = actual_1; let eq_rhs_1 : (Double, Double, String) = expected_1; ((eq_lhs_1).0 == (eq_rhs_1).0) && ((eq_lhs_1).1 == (eq_rhs_1).1) && ((eq_lhs_1).2 == (eq_rhs_1).2) }) { panic("assert_eq failed at subtitles_test.pion:11") } }
+  { let actual_2 = (cues[1].from, cues[1].to, cues[1].text); let expected_2 = (62000.0, 64250.0, "上面 & 下面"); if !({ let eq_lhs_2 : (Double, Double, String) = actual_2; let eq_rhs_2 : (Double, Double, String) = expected_2; ((eq_lhs_2).0 == (eq_rhs_2).0) && ((eq_lhs_2).1 == (eq_rhs_2).1) && ((eq_lhs_2).2 == (eq_rhs_2).2) }) { panic("assert_eq failed at subtitles_test.pion:12") } }
+  if !(cues_at(cues, 2000.0) == "第一句\n第二行") { panic("assert_eq failed at subtitles_test.pion:13") }
+  if !(cues_at(cues, 4000.0) == "") { panic("assert_eq failed at subtitles_test.pion:14") }
 }
 
 ///|
 test "WebVTT: its header and notes passed over, minutes without hours, settings after the time" {
   let vtt = "WEBVTT\n\nNOTE 说明\n\n00:01.000 --> 00:02.500 align:start\n<c.yellow>一</c>\n\n01:00:00.000 --> 01:00:01.000\n二\n"
   let cues = parse_subtitles("a.vtt", utf16::encode_utf8(vtt))
-  { let __mbt_aa_83 = collections::arr_map(cues, fn(q) { (q.from, q.to, q.text) }); let __mbt_aa_84 = [(1000.0, 2500.0, "一"), (3600000.0, 3601000.0, "二")]; if !({ let __eq_l_17 : Array[(Double, Double, String)] = __mbt_aa_83; let __eq_r_17 : Array[(Double, Double, String)] = __mbt_aa_84; { let mut __aeq = __eq_l_17.length() == __eq_r_17.length(); if __aeq { let mut __ai = 0; while __ai < __eq_l_17.length() { if !(((__eq_l_17[__ai]).0 == (__eq_r_17[__ai]).0) && ((__eq_l_17[__ai]).1 == (__eq_r_17[__ai]).1) && ((__eq_l_17[__ai]).2 == (__eq_r_17[__ai]).2)) { __aeq = false; break }; __ai = __ai + 1 } }; __aeq } }) { panic("assert_eq failed at subtitles_test.mbt:18") } }
+  { let actual_3 = collections::arr_map(cues, fn(q) { (q.from, q.to, q.text) }); let expected_3 = [(1000.0, 2500.0, "一"), (3600000.0, 3601000.0, "二")]; if !({ let eq_lhs_3 : Array[(Double, Double, String)] = actual_3; let eq_rhs_3 : Array[(Double, Double, String)] = expected_3; { let mut all_eq_1 = eq_lhs_3.length() == eq_rhs_3.length(); if all_eq_1 { let mut row_1 = 0; while row_1 < eq_lhs_3.length() { if !(((eq_lhs_3[row_1]).0 == (eq_rhs_3[row_1]).0) && ((eq_lhs_3[row_1]).1 == (eq_rhs_3[row_1]).1) && ((eq_lhs_3[row_1]).2 == (eq_rhs_3[row_1]).2)) { all_eq_1 = false; break }; row_1 = row_1 + 1 } }; all_eq_1 } }) { panic("assert_eq failed at subtitles_test.pion:21") } }
 }
 
 ///|
 test "ASS: its dialogue by the Format line, commas in the words kept, overrides gone, \\N a new line" {
   let ass = "[Script Info]\nTitle: x\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:03.00,0:00:05.50,Default,,0,0,0,,{\\b1}你好，世界, 再见\\N第二行\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,先说\n"
   let cues = parse_subtitles("a.ass", utf16::encode_utf8(ass))
-  { let __mbt_aa_85 = collections::arr_map(cues, fn(q) { (q.from, q.to, q.text) }); let __mbt_aa_86 = [(1000.0, 2000.0, "先说"), (3000.0, 5500.0, "你好，世界, 再见\n第二行")]; if !({ let __eq_l_24 : Array[(Double, Double, String)] = __mbt_aa_85; let __eq_r_24 : Array[(Double, Double, String)] = __mbt_aa_86; { let mut __aeq_1 = __eq_l_24.length() == __eq_r_24.length(); if __aeq_1 { let mut __ai_1 = 0; while __ai_1 < __eq_l_24.length() { if !(((__eq_l_24[__ai_1]).0 == (__eq_r_24[__ai_1]).0) && ((__eq_l_24[__ai_1]).1 == (__eq_r_24[__ai_1]).1) && ((__eq_l_24[__ai_1]).2 == (__eq_r_24[__ai_1]).2)) { __aeq_1 = false; break }; __ai_1 = __ai_1 + 1 } }; __aeq_1 } }) { panic("assert_eq failed at subtitles_test.mbt:25") } }
-  { let __mbt_aa_87 = subtitle_time("0:00:03.25"); let __mbt_aa_88 = Some(3250.0); if !({ let __eq_l_25 : Option[Double] = __mbt_aa_87; let __eq_r_25 : Option[Double] = __mbt_aa_88; match (__eq_l_25, __eq_r_25) { (Some(__oa), Some(__ob)) => __oa == __ob, (None, None) => true, _ => false } }) { panic("assert_eq failed at subtitles_test.mbt:26") } }
-  { let __mbt_aa_89 = subtitle_time("12:34"); let __mbt_aa_90 = Some(754000.0); if !({ let __eq_l_26 : Option[Double] = __mbt_aa_89; let __eq_r_26 : Option[Double] = __mbt_aa_90; match (__eq_l_26, __eq_r_26) { (Some(__oa_1), Some(__ob_1)) => __oa_1 == __ob_1, (None, None) => true, _ => false } }) { panic("assert_eq failed at subtitles_test.mbt:27") } }
-  { let __mbt_aa_91 = subtitle_time("x"); if !({ let __eq_l_27 : Option[Double] = __mbt_aa_91; let __eq_r_27 : Option[Double] = None; match (__eq_l_27, __eq_r_27) { (Some(__oa_2), Some(__ob_2)) => __oa_2 == __ob_2, (None, None) => true, _ => false } }) { panic("assert_eq failed at subtitles_test.mbt:28") } }
+  { let actual_4 = collections::arr_map(cues, fn(q) { (q.from, q.to, q.text) }); let expected_4 = [(1000.0, 2000.0, "先说"), (3000.0, 5500.0, "你好，世界, 再见\n第二行")]; if !({ let eq_lhs_4 : Array[(Double, Double, String)] = actual_4; let eq_rhs_4 : Array[(Double, Double, String)] = expected_4; { let mut all_eq_2 = eq_lhs_4.length() == eq_rhs_4.length(); if all_eq_2 { let mut row_2 = 0; while row_2 < eq_lhs_4.length() { if !(((eq_lhs_4[row_2]).0 == (eq_rhs_4[row_2]).0) && ((eq_lhs_4[row_2]).1 == (eq_rhs_4[row_2]).1) && ((eq_lhs_4[row_2]).2 == (eq_rhs_4[row_2]).2)) { all_eq_2 = false; break }; row_2 = row_2 + 1 } }; all_eq_2 } }) { panic("assert_eq failed at subtitles_test.pion:28") } }
+  { let actual_5 = subtitle_time("0:00:03.25"); let expected_5 = Some(3250.0); if !({ let eq_lhs_5 : Option[Double] = actual_5; let eq_rhs_5 : Option[Double] = expected_5; match (eq_lhs_5, eq_rhs_5) { (Some(some_lhs_1), Some(some_rhs_1)) => some_lhs_1 == some_rhs_1, (None, None) => true, _ => false } }) { panic("assert_eq failed at subtitles_test.pion:29") } }
+  { let actual_6 = subtitle_time("12:34"); let expected_6 = Some(754000.0); if !({ let eq_lhs_6 : Option[Double] = actual_6; let eq_rhs_6 : Option[Double] = expected_6; match (eq_lhs_6, eq_rhs_6) { (Some(some_lhs_2), Some(some_rhs_2)) => some_lhs_2 == some_rhs_2, (None, None) => true, _ => false } }) { panic("assert_eq failed at subtitles_test.pion:30") } }
+  { let actual_7 = subtitle_time("x"); if !({ let eq_lhs_7 : Option[Double] = actual_7; let eq_rhs_7 : Option[Double] = None; match (eq_lhs_7, eq_rhs_7) { (Some(some_lhs_3), Some(some_rhs_3)) => some_lhs_3 == some_rhs_3, (None, None) => true, _ => false } }) { panic("assert_eq failed at subtitles_test.pion:31") } }
 }

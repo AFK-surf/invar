@@ -130,9 +130,9 @@ fn FakeHost::drive(self : FakeHost, kind : Int, text : String) -> Bool {
 /// place.
 fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
   guard utf16::find(text, " ") is Some(i) else { return false }
-  let after_x = ({ let __mbt_sl_24 = text; utf16::slice(__mbt_sl_24, i + 1, utf16::len(__mbt_sl_24)) })
+  let after_x = ({ let src_1 = text; utf16::slice(src_1, i + 1, utf16::len(src_1)) })
   let (y_said, rest) = match utf16::find(after_x, " ") {
-    Some(k) => (utf16::slice(after_x, 0, k), ({ let __mbt_sl_25 = after_x; utf16::slice(__mbt_sl_25, k + 1, utf16::len(__mbt_sl_25)) }))
+    Some(k) => (utf16::slice(after_x, 0, k), ({ let src_2 = after_x; utf16::slice(src_2, k + 1, utf16::len(src_2)) }))
     None => (after_x, "")
   }
   let x = number(utf16::slice(text, 0, i))
@@ -143,7 +143,7 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
       let dir = p.ends_with("/")
       let base = if dir { utf16::slice(p, 0, utf16::len(p) - 1) } else { p }
       let name = match utf16::rev_find(base, "/") {
-        Option::Some(i) => ({ let __mbt_sl_26 = base; utf16::slice(__mbt_sl_26, i + 1, utf16::len(__mbt_sl_26)) })
+        Option::Some(i) => ({ let src_3 = base; utf16::slice(src_3, i + 1, utf16::len(src_3)) })
         Option::None => base
       }
       let bytes = if dir { "".to_bytes() } else { "file".to_bytes() }
@@ -311,7 +311,7 @@ fn FakeHost::kp_begin(self : FakeHost, name : String, mime : String, way : Int) 
 fn FakeHost::kp_append(self : FakeHost, id : Int, data : Bytes) -> Int {
   match collections::arr_get(self.keeps, id - 1) {
     Some(k) if k.finished < 0 && !k.ended => {
-      { let __mbt_b_269 = data; let mut __mbt_bi_269 = 0; while __mbt_bi_269 < __mbt_b_269.length() { let __mbt_bk_269 = __mbt_bi_269; __mbt_bi_269 = __mbt_bi_269 + 1; let b = __mbt_b_269[__mbt_bk_269];
+      { let buf_1 = data; let mut byte_next = 0; while byte_next < buf_1.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_1[byte_at];
         k.data.push(b)
       } }
       1
@@ -1019,7 +1019,7 @@ fn FakeHost::word_at(self : FakeHost, text : String, off : Int) -> (Int, Int) {
     Some(_) => {
       let head : codec::Json = codec::Json::Array([codec::Json::string(text), codec::Json::number(off.to_double())])
       match kept_answer("wa", head) {
-        __mbt_mc_30 => match __mbt_mc_30 { Option::Some(codec::Json::Array(__mbt_ap_29)) => if __mbt_ap_29.length() >= 2 { let __mbt_el_31 = __mbt_ap_29[0]; let __mbt_el_32 = __mbt_ap_29[1]; match (__mbt_el_31, __mbt_el_32) { (codec::Json::Number(__mbt_pb_s_27, _), codec::Json::Number(__mbt_pb_e_28, _)) => { let s = __mbt_pb_s_27; let e = __mbt_pb_e_28; (s.to_int(), e.to_int()) }, _ => match __mbt_mc_30 { _ => (-1, -1) } } } else { match __mbt_mc_30 { _ => (-1, -1) } }, _ => match __mbt_mc_30 { _ => (-1, -1) } }
+        matched_1 => match matched_1 { Option::Some(codec::Json::Array(arr_1)) => if arr_1.length() >= 2 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; match (elem_1, elem_2) { (codec::Json::Number(s_bound, _), codec::Json::Number(e_bound, _)) => { let s = s_bound; let e = e_bound; (s.to_int(), e.to_int()) }, _ => match matched_1 { _ => (-1, -1) } } } else { match matched_1 { _ => (-1, -1) } }, _ => match matched_1 { _ => (-1, -1) } }
       }
     }
     Option::None => (-1, -1)
@@ -1992,10 +1992,10 @@ fn FakeHost::pdf_page_size(self : FakeHost, doc : Int, page : Int, out : FixedAr
   match self.pdfs.get(doc) {
     Some(named) if text_table.v is Some(_) =>
     match kept_answer("ps", pdf_head(named, [page])) {
-      __mbt_mc_36 => match __mbt_mc_36 { Option::Some(codec::Json::Array(__mbt_ap_35)) => if __mbt_ap_35.length() >= 2 { let __mbt_el_37 = __mbt_ap_35[0]; let __mbt_el_38 = __mbt_ap_35[1]; match (__mbt_el_37, __mbt_el_38) { (codec::Json::Number(__mbt_pb_w_33, _), codec::Json::Number(__mbt_pb_h_34, _)) => { let w = __mbt_pb_w_33; let h = __mbt_pb_h_34; {
+      matched_2 => match matched_2 { Option::Some(codec::Json::Array(arr_2)) => if arr_2.length() >= 2 { let elem_3 = arr_2[0]; let elem_4 = arr_2[1]; match (elem_3, elem_4) { (codec::Json::Number(w_bound, _), codec::Json::Number(h_bound, _)) => { let w = w_bound; let h = h_bound; {
         out[0] = w
         out[1] = h
-      } }, _ => match __mbt_mc_36 { _ => () } } } else { match __mbt_mc_36 { _ => () } }, _ => match __mbt_mc_36 { _ => () } }
+      } }, _ => match matched_2 { _ => () } } } else { match matched_2 { _ => () } }, _ => match matched_2 { _ => () } }
     }
     _ => ()
   }
@@ -2249,7 +2249,7 @@ fn FakeHost::windows_in_process(self : FakeHost) -> Bool {
 // moved to 00_init_order.pion: fake_window_roles
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_fake_host_mbt_1
+// moved to 00_init_order.pion: init_fake_host
 
 ///|
 /// Another window of the run, its size the one a test said for it (Tester::set_window_beside_size), else what it was
@@ -2894,9 +2894,9 @@ fn FakeHost::cl_text(self : FakeHost, id : Int) -> String {
 ///|
 fn FakeHost::cl_picture(self : FakeHost, id : Int) -> Int {
   match self.clip_given(id) {
-    Option::Some(__mbt_sp_39) if (match __mbt_sp_39.picture { ClipPicture::Png(_) => true, _ => false }) => hostapi::clip_png
-    Option::Some(__mbt_sp_40) if (match __mbt_sp_40.picture { ClipPicture::TooLarge => true, _ => false }) => hostapi::clip_too_large
-    Option::Some(__mbt_sp_41) if (match __mbt_sp_41.picture { ClipPicture::Unreadable => true, _ => false }) => hostapi::clip_unreadable
+    Option::Some(payload_1) if (match payload_1.picture { ClipPicture::Png(_) => true, _ => false }) => hostapi::clip_png
+    Option::Some(payload_2) if (match payload_2.picture { ClipPicture::TooLarge => true, _ => false }) => hostapi::clip_too_large
+    Option::Some(payload_3) if (match payload_3.picture { ClipPicture::Unreadable => true, _ => false }) => hostapi::clip_unreadable
     _ => hostapi::clip_none
   }
 }
@@ -2904,7 +2904,7 @@ fn FakeHost::cl_picture(self : FakeHost, id : Int) -> Int {
 ///|
 fn FakeHost::cl_png(self : FakeHost, id : Int) -> Bytes {
   match self.clip_given(id) {
-    Option::Some(__mbt_sp_42) if (match __mbt_sp_42.picture { ClipPicture::Png(b) => true, _ => false }) => match __mbt_sp_42.picture { ClipPicture::Png(b) => b, _ => panic("unreachable") }
+    Option::Some(payload_4) if (match payload_4.picture { ClipPicture::Png(b) => true, _ => false }) => match payload_4.picture { ClipPicture::Png(b) => b, _ => panic("unreachable") }
     _ => collections::bytes_make(0, 0.to_byte())
   }
 }
@@ -3456,7 +3456,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
       match utf16::find(arg, " ") {
         Some(i) => {
           let name = utf16::slice(arg, 0, i)
-          self.app_said.set(name, ({ let __mbt_sl_43 = arg; utf16::slice(__mbt_sl_43, i + 1, utf16::len(__mbt_sl_43)) }))
+          self.app_said.set(name, ({ let src_4 = arg; utf16::slice(src_4, i + 1, utf16::len(src_4)) }))
           fake_post(self, name, "{}", Option::None)
           ""
         }
@@ -3481,7 +3481,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
           Option::Some(i) => {
             // (NAME:SIZE so many bytes; NAME:WxH a picture so many pixels across and down, as a picker gives a
             // photo: its bytes a PNG's)
-            let said = ({ let __mbt_sl_44 = part; utf16::slice(__mbt_sl_44, i + 1, utf16::len(__mbt_sl_44)) })
+            let said = ({ let src_5 = part; utf16::slice(src_5, i + 1, utf16::len(src_5)) })
             let bytes = match utf16::find(said, "x") {
               Some(k) => { let slen = utf16::len(said); picked_picture(digits_of(utf16::substr(said, start=0, end=k)), digits_of(utf16::substr(said, start=k + 1, end=slen))) }
               None => collections::bytes_make(digits_of(said), 120.to_byte())
@@ -3501,7 +3501,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
 /// The number `s`'s digits say.
 fn digits_of(s : String) -> Int {
   let mut n = 0
-  { let __mbt_s_3071 = s; let __mbt_sn_3071 = __mbt_s_3071.length(); let mut __mbt_sp_3071 = 0; while __mbt_sp_3071 < __mbt_sn_3071 { let (__mbt_ch_3071, __mbt_spn_3071) = utf16::cursor_step(__mbt_s_3071, __mbt_sp_3071); __mbt_sp_3071 = __mbt_spn_3071; let ch = __mbt_ch_3071;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     n = n * 10 + (ch.to_int() - 48)
   } }
   n

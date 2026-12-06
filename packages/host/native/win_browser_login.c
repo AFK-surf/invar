@@ -1,4 +1,4 @@
-// A sign-in in the browser that comes back to this machine, for the Windows host (host_native.mbt `browser_login`), on
+// A sign-in in the browser that comes back to this machine, for the Windows host (host_native.pion `browser_login`), on
 // the loopback listener of win_listen.c: apple_browser_login.m's way. Listen on 127.0.0.1 at a port the system picks,
 // let the app make its login page with http://127.0.0.1:<port><path> as where to come back, open it in the browser,
 // take the one GET that comes back to <path> under that host name, answer it, stop listening. Nothing here knows whose

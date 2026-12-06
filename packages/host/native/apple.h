@@ -63,7 +63,7 @@ int mb_render_snapshot(const char *path);
 // bands above and under the app's view (points) filled with `ground` (0xRRGGBB) in what snapshots write: a phone's
 // system bars round a scripted run's window (mac_app.m MBUI_SAFE)
 void mb_render_set_bands(double top, double bottom, uint32_t ground);
-// The glyphs' atlases, square, what goes where in them MoonBit's (hostapi's atlas.mbt): the words' (a byte a texel, how
+// The glyphs' atlases, square, what goes where in them MoonBit's (hostapi's atlas.pion): the words' (a byte a texel, how
 // much of it the glyph covers: drawn in the text's colour; as many bytes as one RGBA atlas half as wide) and colour
 // glyphs' (RGBA: an emoji's own). A colour glyph's place across is MB_ATLAS_COLOR_U past its place in its atlas (what
 // MoonBit says of it, @hostapi.colour_atlas_u): the shader takes the atlas by it.
@@ -75,7 +75,7 @@ void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px);
 // images (apple_image.m): the texture of a decoded image, nil if not ready
 id<MTLTexture> mb_image_texture(int iid);
 // streams (apple_stream.m): what stream sid is drawn with now, nil before a frame shows; an instance's image
-// MB_STREAM_TEX + sid is it (src/hostapi/stream.mbt)
+// MB_STREAM_TEX + sid is it (packages/hostapi/src/stream.pion)
 #define MB_STREAM_TEX 4194304
 id<MTLTexture> mb_stream_texture(int sid);
 // the frame stream sid shows, whole, read back as top-down BGRA sRGB on a background queue for an app's own native code
@@ -127,7 +127,7 @@ NSString *mb_ns_from_string(moonbit_string_t s);
 // shared helpers (per platform)
 double mb_now_ms(void);
 
-// What the host did for the app is done (host_native.mbt's set_outside; its kinds named as src/ui/hostcall.mbt's
+// What the host did for the app is done (host_native.pion's set_outside; its kinds named as packages/ui/src/hostcall.pion's
 // outside_*): an image or a PDF's page decoded (id: the image), a native view ready (a page loaded and its picture
 // taken, a video's first frame), what the pickers gave, marks drawn, a video's frame grabbed (id: its view); state 1
 // done, -1 failed, 0 (a view) waiting on the app now (bytes a player reads, a site's answer): the host's work for it
@@ -199,7 +199,7 @@ void mb_views_draw_under(CGContextRef ctx, double scale);
 // gone to or from it) since this was last asked for that window: the frame presented now shows its hole there, so it
 // is presented in the same Core Animation transaction (apple_render.m)
 int mb_views_take_moved(void);
-// the image of a native view's hole (kind 9: this + the view's id; src/hostapi/host.mbt view_tex_base)
+// the image of a native view's hole (kind 9: this + the view's id; packages/hostapi/src/host.pion view_tex_base)
 #define MB_VIEW_TEX 8388608
 // The frosts of glass over native views (apple_render.m glass_through), as the frame of the window in place
 // (mb_views_use) is presented: n of them, each MB_FROST_N numbers (what of it shows x0 y0 x1 y1, its rect x y w h, its

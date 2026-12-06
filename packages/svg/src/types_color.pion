@@ -122,7 +122,7 @@ fn Stream::parse_color(self : Stream) -> Option[SColor] {
     return Option::None
   }
   let mut color = SColor::black()
-  let ok = fn(v : Option[Double]) -> Result[Double, MbtFailure] { Ok({
+  let ok = fn(v : Option[Double]) -> Result[Double, ParseFailure] { Ok({
     match v {
       Some(x) => x
       Option::None => return Err(.Failure(""))
@@ -149,12 +149,12 @@ fn Stream::parse_color(self : Stream) -> Option[SColor] {
     return Some(color)
   }
   let name = utf16::to_lower(self.consume_ascii_ident())
-  { let mut __mbt_tval_1 = None; let __mbt_try_0 = fn() -> MbtTryOutcome[Option[SColor], MbtFailure] { __mbt_tval_1 = Some({ if name == "rgb" || name == "rgba" {
+  { let mut try_val_1 = None; let try_body_1 = fn() -> TryOutcome[Option[SColor], ParseFailure] { try_val_1 = Some({ if name == "rgb" || name == "rgba" {
     if !self.consume_byte(0x28) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
     let mut is_percent = false
-    let value = (match ok(self.parse_number()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) })
+    let value = (match ok(self.parse_number()) { Ok(v) => v, Err(err) => return .TryErr(err) })
     if self.starts_with("%") {
       self.pos += 1
       is_percent = true
@@ -163,13 +163,13 @@ fn Stream::parse_color(self : Stream) -> Option[SColor] {
     self.parse_list_separator()
     if is_percent {
       let r = d2u8(dround(value / 100.0 * 255.0))
-      let g = d2u8(dround((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }) * 255.0))
-      let b = d2u8(dround((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }) * 255.0))
+      let g = d2u8(dround((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .TryErr(err) }) * 255.0))
+      let b = d2u8(dround((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .TryErr(err) }) * 255.0))
       color = SColor::{ ..color, red: r, green: g, blue: b }
     } else {
       let r = d2u8(dround(value))
-      let g = d2u8(dround((match ok(self.parse_list_number()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) })))
-      let b = d2u8(dround((match ok(self.parse_list_number()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) })))
+      let g = d2u8(dround((match ok(self.parse_list_number()) { Ok(v) => v, Err(err) => return .TryErr(err) })))
+      let b = d2u8(dround((match ok(self.parse_list_number()) { Ok(v) => v, Err(err) => return .TryErr(err) })))
       color = SColor::{ ..color, red: r, green: g, blue: b }
     }
     self.skip_spaces()
@@ -178,22 +178,22 @@ fn Stream::parse_color(self : Stream) -> Option[SColor] {
         self.pos += 1
         self.skip_spaces()
       }
-      color = { let __mbt_su_b_22 : SColor = color; SColor::{ red: __mbt_su_b_22.red, green: __mbt_su_b_22.green, blue: __mbt_su_b_22.blue, alpha: d2u8(dround((match ok(self.parse_list_number()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }) * 255.0)) } }
+      color = { let base_1 : SColor = color; SColor::{ red: base_1.red, green: base_1.green, blue: base_1.blue, alpha: d2u8(dround((match ok(self.parse_list_number()) { Ok(v) => v, Err(err) => return .TryErr(err) }) * 255.0)) } }
     }
     self.skip_spaces()
     if !self.consume_byte(0x29) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
   } else if name == "hsl" || name == "hsla" {
     if !self.consume_byte(0x28) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
-    let mut hue = (match ok(self.parse_angle_degrees()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) })
+    let mut hue = (match ok(self.parse_angle_degrees()) { Ok(v) => v, Err(err) => return .TryErr(err) })
     self.skip_spaces()
     self.parse_list_separator()
     hue = (hue % 360.0 + 360.0) % 360.0
-    let sat = dclamp((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }), 0.0, 1.0)
-    let light = dclamp((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }), 0.0, 1.0)
+    let sat = dclamp((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .TryErr(err) }), 0.0, 1.0)
+    let light = dclamp((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .TryErr(err) }), 0.0, 1.0)
     color = hsl_to_rgb(Float::from_double(hue) / 60.0, Float::from_double(sat), Float::from_double(light))
     self.skip_spaces()
     if !self.starts_with(")") {
@@ -201,43 +201,43 @@ fn Stream::parse_color(self : Stream) -> Option[SColor] {
         self.pos += 1
         self.skip_spaces()
       }
-      color = { let __mbt_su_b_23 : SColor = color; SColor::{ red: __mbt_su_b_23.red, green: __mbt_su_b_23.green, blue: __mbt_su_b_23.blue, alpha: d2u8(dround((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }) * 255.0)) } }
+      color = { let base_2 : SColor = color; SColor::{ red: base_2.red, green: base_2.green, blue: base_2.blue, alpha: d2u8(dround((match ok(self.parse_list_number_or_percent()) { Ok(v) => v, Err(err) => return .TryErr(err) }) * 255.0)) } }
     }
     self.skip_spaces()
     if !self.consume_byte(0x29) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
   } else if name == "hwb" {
     if !self.consume_byte(0x28) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
-    let mut hue = (match ok(self.parse_angle_degrees()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) })
+    let mut hue = (match ok(self.parse_angle_degrees()) { Ok(v) => v, Err(err) => return .TryErr(err) })
     hue = (hue % 360.0 + 360.0) % 360.0
-    let white = dclamp((match ok(self.parse_hwb_component()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }), 0.0, 1.0)
-    let black = dclamp((match ok(self.parse_hwb_component()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }), 0.0, 1.0)
+    let white = dclamp((match ok(self.parse_hwb_component()) { Ok(v) => v, Err(err) => return .TryErr(err) }), 0.0, 1.0)
+    let black = dclamp((match ok(self.parse_hwb_component()) { Ok(v) => v, Err(err) => return .TryErr(err) }), 0.0, 1.0)
     color = hwb_to_rgb(Float::from_double(hue) / 60.0, Float::from_double(white), Float::from_double(black))
     self.skip_spaces()
     if self.is_curr(0x2F) {
       self.pos += 1
-      color = { let __mbt_su_b_24 : SColor = color; SColor::{ red: __mbt_su_b_24.red, green: __mbt_su_b_24.green, blue: __mbt_su_b_24.blue, alpha: d2u8(dround((match ok(self.parse_number_or_percent()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }) * 255.0)) } }
+      color = { let base_3 : SColor = color; SColor::{ red: base_3.red, green: base_3.green, blue: base_3.blue, alpha: d2u8(dround((match ok(self.parse_number_or_percent()) { Ok(v) => v, Err(err) => return .TryErr(err) }) * 255.0)) } }
     }
     self.skip_spaces()
     if !self.consume_byte(0x29) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
   } else if name == "oklab" || name == "oklch" {
     // CSS Color 4: oklab(L a b [/ alpha]) and oklch(L C H [/ alpha]), `none` as zero.
     if !self.consume_byte(0x28) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
-    let lv = dclamp((match ok(self.parse_ok_unit_or_none()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }), 0.0, 1.0)
+    let lv = dclamp((match ok(self.parse_ok_unit_or_none()) { Ok(v) => v, Err(err) => return .TryErr(err) }), 0.0, 1.0)
     let (a, b) = if name == "oklab" {
-      let av = (match ok(self.parse_ok_ab_or_none()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) })
-      let bv = (match ok(self.parse_ok_ab_or_none()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) })
+      let av = (match ok(self.parse_ok_ab_or_none()) { Ok(v) => v, Err(err) => return .TryErr(err) })
+      let bv = (match ok(self.parse_ok_ab_or_none()) { Ok(v) => v, Err(err) => return .TryErr(err) })
       (av, bv)
     } else {
-      let cv = (match ok(self.parse_ok_ab_or_none()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) })
-      let rad = to_radians_d((match ok(self.parse_ok_hue_or_none()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }))
+      let cv = (match ok(self.parse_ok_ab_or_none()) { Ok(v) => v, Err(err) => return .TryErr(err) })
+      let rad = to_radians_d((match ok(self.parse_ok_hue_or_none()) { Ok(v) => v, Err(err) => return .TryErr(err) }))
       let c = if cv < 0.0 { 0.0 } else { cv }
       (c * dmath::cos(rad), c * dmath::sin(rad))
     }
@@ -245,20 +245,20 @@ fn Stream::parse_color(self : Stream) -> Option[SColor] {
     self.skip_spaces()
     if self.is_curr(0x2F) {
       self.pos += 1
-      alpha = dclamp((match ok(self.parse_ok_unit_or_none()) { Ok(v) => v, Err(err) => return .MbtTryErr(err) }), 0.0, 1.0)
+      alpha = dclamp((match ok(self.parse_ok_unit_or_none()) { Ok(v) => v, Err(err) => return .TryErr(err) }), 0.0, 1.0)
     }
     self.skip_spaces()
     if !self.consume_byte(0x29) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
     color = oklab_to_srgb(lv, a, b, alpha)
   } else {
     match named_color(name) {
       Some((r, g, b, a)) => color = SColor::{ red: r, green: g, blue: b, alpha: a }
-      Option::None => return .MbtTryRet(Option::None)
+      Option::None => return .TryRet(Option::None)
     }
   }
-  }); .MbtTryOk }; match __mbt_try_0() { .MbtTryOk => match __mbt_tval_1 { Some(__mbt_tv_2) => __mbt_tv_2; None => panic("unreachable") }; .MbtTryRet(__mbt_tr_3) => return __mbt_tr_3; .MbtTryErr(_) => return Option::None } }
+  }); .TryOk }; match try_body_1() { .TryOk => match try_val_1 { Some(try_ok_1) => try_ok_1; None => panic("unreachable") }; .TryRet(try_ret_1) => return try_ret_1; .TryErr(_) => return Option::None } }
   Some(color)
 }
 
@@ -463,14 +463,14 @@ fn to_radians_d(deg : Double) -> Double {
 fn parse_transform_str(text : String) -> Option[DTransform] {
   let s = Stream::new(text)
   let mut ts = DTransform::identity()
-  let num = fn() -> Result[Double, MbtFailure] { Ok({
+  let num = fn() -> Result[Double, ParseFailure] { Ok({
     match s.parse_list_number() {
       Some(n) => n
       Option::None => return Err(.Failure(""))
     }
 
   }) }
-  { let mut __mbt_tval_45 = None; let __mbt_try_44 = fn() -> MbtTryOutcome[Option[DTransform], MbtFailure] { __mbt_tval_45 = Some({ while true {
+  { let mut try_val_2 = None; let try_body_2 = fn() -> TryOutcome[Option[DTransform], ParseFailure] { try_val_2 = Some({ while true {
     s.skip_spaces()
     if s.at_end() {
       break
@@ -478,33 +478,33 @@ fn parse_transform_str(text : String) -> Option[DTransform] {
     let name = s.consume_ascii_ident()
     s.skip_spaces()
     if !s.consume_byte(0x28) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
     let parts : Array[DTransform] = []
     match name {
       "matrix" => {
-        let a = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
-        let b = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
-        let c = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
-        let d = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
-        let e = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
-        let f = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
+        let a = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
+        let b = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
+        let c = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
+        let d = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
+        let e = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
+        let f = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
         parts.push(DTransform::{ a: a, b: b, c: c, d: d, e: e, f: f })
       }
       "translate" => {
-        let x = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
+        let x = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
         s.skip_spaces()
-        let y = if s.is_curr(0x29) { 0.0 } else { (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) }) }
+        let y = if s.is_curr(0x29) { 0.0 } else { (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) }) }
         parts.push(DTransform::{ a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y })
       }
       "scale" => {
-        let x = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
+        let x = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
         s.skip_spaces()
-        let y = if s.is_curr(0x29) { x } else { (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) }) }
+        let y = if s.is_curr(0x29) { x } else { (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) }) }
         parts.push(DTransform::{ a: x, b: 0.0, c: 0.0, d: y, e: 0.0, f: 0.0 })
       }
       "rotate" => {
-        let a = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
+        let a = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
         s.skip_spaces()
         let rot = fn(angle : Double) -> DTransform {
           let v = to_radians_d(angle)
@@ -513,8 +513,8 @@ fn parse_transform_str(text : String) -> Option[DTransform] {
           DTransform::{ a: ca, b: sb, c: -sb, d: ca, e: 0.0, f: 0.0 }
         }
         if !s.is_curr(0x29) {
-          let cx = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
-          let cy = (match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })
+          let cx = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
+          let cy = (match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })
           parts.push(DTransform::{ a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: cx, f: cy })
           parts.push(rot(a))
           parts.push(DTransform::{ a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: -cx, f: -cy })
@@ -523,18 +523,18 @@ fn parse_transform_str(text : String) -> Option[DTransform] {
         }
       }
       "skewX" => {
-        let c = dmath::tan(to_radians_d((match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })))
+        let c = dmath::tan(to_radians_d((match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })))
         parts.push(DTransform::{ a: 1.0, b: 0.0, c: c, d: 1.0, e: 0.0, f: 0.0 })
       }
       "skewY" => {
-        let b = dmath::tan(to_radians_d((match num() { Ok(v) => v, Err(err) => return MbtTryOutcome::MbtTryErr(err) })))
+        let b = dmath::tan(to_radians_d((match num() { Ok(v) => v, Err(err) => return TryOutcome::TryErr(err) })))
         parts.push(DTransform::{ a: 1.0, b: b, c: 0.0, d: 1.0, e: 0.0, f: 0.0 })
       }
-      _ => return MbtTryOutcome::MbtTryRet(Option::None)
+      _ => return TryOutcome::TryRet(Option::None)
     }
     s.skip_spaces()
     if !s.consume_byte(0x29) {
-      return .MbtTryRet(Option::None)
+      return .TryRet(Option::None)
     }
     s.skip_spaces()
     if s.is_curr(0x2C) {
@@ -544,6 +544,6 @@ fn parse_transform_str(text : String) -> Option[DTransform] {
       ts = dmultiply(ts, p)
     }
   }
-  }); .MbtTryOk }; match __mbt_try_44() { .MbtTryOk => match __mbt_tval_45 { Some(__mbt_tv_46) => __mbt_tv_46; None => panic("unreachable") }; .MbtTryRet(__mbt_tr_47) => return __mbt_tr_47; .MbtTryErr(_) => return Option::None } }
+  }); .TryOk }; match try_body_2() { .TryOk => match try_val_2 { Some(try_ok_2) => try_ok_2; None => panic("unreachable") }; .TryRet(try_ret_2) => return try_ret_2; .TryErr(_) => return Option::None } }
   Some(ts)
 }

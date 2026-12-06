@@ -31,7 +31,7 @@ pub enum Cursor {
 /// By its name, as a Tester's export writes the pointer's shape: what `derive(Show)` wrote.
 pub fn Cursor::to_string(self : Cursor) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string(match self {
       Cursor::Arrow => "Arrow"
       Cursor::Hand => "Hand"
@@ -46,7 +46,7 @@ pub fn Cursor::to_string(self : Cursor) -> String {
       Cursor::ResizeNESW => "ResizeNESW"
     })
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 
@@ -71,7 +71,7 @@ pub fn Cursor::code(self : Cursor) -> Int {
 ///|
 /// The pointer's shape over it, as it changes (None: what it is shown by without being told, Tree::cursor_of): a still
 /// pointer over it shows it anew at that change (Tree::on_cursor), no frame asked for it. Said at `loc` (kept where the
-/// tree keeps that, as a property bound by View::bind is: source.mbt).
+/// tree keeps that, as a property bound by View::bind is: source.pion).
 
 pub fn View::cursor(self : View, shape : Live[Option[Cursor]], loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
@@ -137,7 +137,7 @@ pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
 ///|
 /// Whether what is pressed shows the hand as the pointer is over it (true, as it starts), or the arrow: a button, a row,
 /// a link in words, of the window's tree and of the old views hosted in it (ui's Ctx::show_cursor, its links'
-/// nodes: tree_links.mbt). An app says false once for the whole window where its platform's own apps keep the arrow
+/// nodes: tree_links.pion). An app says false once for the whole window where its platform's own apps keep the arrow
 /// over what they press (Windows' native apps do; the web's and macOS' links show the hand), so none of it shows a
 /// hand; a shape a node or an old view says itself (View::cursor, ui's Ctx::cursor) is still its own. Told anew at
 /// once to a still pointer over the tree (Tree::on_cursor); an old view's at the pointer's next move.
@@ -161,7 +161,7 @@ pub fn Tree::pressed_shape(self : Tree) -> Cursor {
 ///|
 /// It a ground, no control, for as long as it lives: what a press on it does is the ground's (a message's words a hold
 /// picks in and the links in them, ui's runs_links; the room round a panel's rows), so it has no room of its own to be
-/// pressed in and cuts none from what is beside it (Tree::press_boxes, ui's rooms.mbt), whatever the pointer's shape
+/// pressed in and cuts none from what is beside it (Tree::press_boxes, ui's rooms.pion), whatever the pointer's shape
 /// over it (View::cursor: that is how it looks, not what it is).
 pub fn View::as_ground(self : View) -> View {
   guard self.live() is Some(n) else { return self }

@@ -15,7 +15,7 @@ import "signals"
 // window), how far it can go worked out as it is laid out, in that layout (what it holds measured there: its fill, a
 // page's list's blocks made and measured first). Where it is, a function of the time while
 // flung, is the column's own (Scroll), let go with the node. One made as a page's list (Scroll::list) moves as an old
-// view's list does on the platform it is on instead (scroll_list.mbt). One made to scroll across (Scroll::across) is a
+// view's list does on the platform it is on instead (scroll_list.pion). One made to scroll across (Scroll::across) is a
 // row that scrolls sideways the same way (an old view's Ctx::sideways): along its width, the wheel and a hold across,
 // its bar along its foot, what holds it asked what goes up or down.
 
@@ -163,7 +163,7 @@ pub fn Scroll::serial(self : Scroll) -> Int {
 }
 
 ///|
-/// A column's scroll, at its top: as a page's list on the platform it is on (scroll_list.mbt), with platform inertia,
+/// A column's scroll, at its top: as a page's list on the platform it is on (scroll_list.pion), with platform inertia,
 /// overscroll/rubber-band feel, and `grew_above` support, without registering a top-level `rows_list` pixel grid so
 /// nested scrolls work safely.
 pub fn Scroll::new() -> Scroll {
@@ -184,7 +184,7 @@ pub fn Scroll::across() -> Scroll {
 }
 
 ///|
-/// A column's scroll, at its top: as a page's list on the platform it is on (scroll_list.mbt).
+/// A column's scroll, at its top: as a page's list on the platform it is on (scroll_list.pion).
 pub fn Scroll::list() -> Scroll {
   Scroll::made(true, rows_list=true)
 }
@@ -319,7 +319,7 @@ fn Scroll::rest_now(self : Scroll) -> Option[Double] {
   match self.fling.get() {
     Some(f) =>
     match f.way {
-      Option::Some(__mbt_sp_25) if (match __mbt_sp_25.hit { Option::Some(__mbt_sp_26) => (match __mbt_sp_26.back { Some(p) => true, _ => false }), _ => false }) => match __mbt_sp_25.hit { Option::Some(__mbt_sp_26) => match __mbt_sp_26.back { Some(p) => Some(p.rest), _ => panic("unreachable") }, _ => panic("unreachable") }
+      Option::Some(payload_1) if (match payload_1.hit { Option::Some(payload_2) => (match payload_2.back { Some(p) => true, _ => false }), _ => false }) => match payload_1.hit { Option::Some(payload_2) => match payload_2.back { Some(p) => Some(p.rest), _ => panic("unreachable") }, _ => panic("unreachable") }
       _ => Some(f.end_t)
     }
     // (a page's list's notches easing in and what shows past an end going back, each its own: at rest as the later is)
@@ -327,7 +327,7 @@ fn Scroll::rest_now(self : Scroll) -> Option[Double] {
     Option::None => {
       let eased = collections::opt_map(self.notch.get(), fn(n) { n.t0 + n.end })
       let back = match self.past.get() {
-        Option::Some(__mbt_sp_27) if (match __mbt_sp_27.back { Some(p) => true, _ => false }) => match __mbt_sp_27.back { Some(p) => Some(p.rest), _ => panic("unreachable") }
+        Option::Some(payload_3) if (match payload_3.back { Some(p) => true, _ => false }) => match payload_3.back { Some(p) => Some(p.rest), _ => panic("unreachable") }
         _ => None
       }
       match (eased, back) {
@@ -508,7 +508,7 @@ pub fn Scroll::grew_above(self : Scroll, d : Double) -> Unit {
         _ => ()
       }
       match self.notch.get() {
-        Some(n) => self.notch.set(Some({ let __mbt_su_b_28 : Notch = n; Notch::{ x0: n.x0 + d, total: __mbt_su_b_28.total, v0: __mbt_su_b_28.v0, t0: __mbt_su_b_28.t0, tau: __mbt_su_b_28.tau, end: __mbt_su_b_28.end } }))
+        Some(n) => self.notch.set(Some({ let base_1 : Notch = n; Notch::{ x0: n.x0 + d, total: base_1.total, v0: base_1.v0, t0: base_1.t0, tau: base_1.tau, end: base_1.end } }))
         Option::None => ()
       }
       self.offset_said()
@@ -521,7 +521,7 @@ pub fn Scroll::grew_above(self : Scroll, d : Double) -> Unit {
           self.list_settles(v, t)
           // (a fling down toward its foot: its foot where all of it is laid out as this change leaves it, worked out
           // then, however far it can go came out, the same or not)
-          match self.fling.get() { Option::Some(__mbt_sp_29) => if ((match __mbt_sp_29.way { Some(_) => true, _ => false })) { { let v0 = __mbt_sp_29.v0; if (v0 > 0.0) { {
+          match self.fling.get() { Option::Some(payload_4) => if ((match payload_4.way { Some(_) => true, _ => false })) { { let v0 = payload_4.v0; if (v0 > 0.0) { {
             v.tree.once_laid_out(fn() {
               // (still scrolling in it, as it was: not let go meanwhile, nor said to scroll in another)
               match self.host {
@@ -535,7 +535,7 @@ pub fn Scroll::grew_above(self : Scroll, d : Double) -> Unit {
         Option::None => ()
       }
     })
-  } else { halt::saying("Scroll::grew_above: a page's list's (Scroll::list) alone", loc="scroll.mbt:537:29") }
+  } else { halt::saying("Scroll::grew_above: a page's list's (Scroll::list) alone", loc="scroll.pion:538:12") }
 }
 
 ///|
@@ -873,7 +873,7 @@ pub fn Scroll::glides_to_foot(self : Scroll) -> Bool {
 /// Scrolled by the hand at `t` (the wheel, a finger, a fling, a part brought into sight): what is told so told (its
 /// bar), and what hosts the tree that it moved (Scroll::offset_said).
 fn Scroll::scrolled_at(self : Scroll, t : Double) -> Unit {
-  { let __mbt_mit_864 = collections::ordered_map_iter_lazy(self.peers_scrolled); while true { match (__mbt_mit_864.next)() { Some((_, f)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(self.peers_scrolled); while true { match (iter_1.next)() { Some((_, f)) => {
     f(t)
   }, None => break } } }
   self.offset_said()
@@ -1125,7 +1125,7 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
 /// gives way to nothing where what holds it is short of room (View::shrink, View::min_height). A hold that began on
 /// what it holds is its own once it has moved `slop` (the window's points) up or down (View::claims; none: 8, a page's
 /// list's its platform's, list_slop). `bar`: its bar
-/// along its right, as that says (scroll_bar.mbt; none: none). Scrolling across (Scroll::across): a row, what it holds
+/// along its right, as that says (scroll_bar.pion; none: none). Scrolling across (Scroll::across): a row, what it holds
 /// laid out as wide as it is, given way to nothing across where what holds it is narrower; a hold its own once it moves
 /// across past the slop; its bar along its foot, `bar_in` in from either end (under what it is for, where what it holds
 /// reaches past that: Ctx::sideways's), over what it holds' foot, no room kept for it (
@@ -1152,7 +1152,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   self.mark_structure_own()
   // (where it says when it has it: drawn, and its room kept, only then)
   let bar = match (bar, bar_here) {
-    (Some(b), Some(here)) => Some({ let __mbt_su_b_30 : ScrollBar = b; ScrollBar::{ drawn: fn() { here() && (b.drawn)() }, ink: __mbt_su_b_30.ink, ink_held: __mbt_su_b_30.ink_held, ease: __mbt_su_b_30.ease, size: __mbt_su_b_30.size, inset: __mbt_su_b_30.inset, least: __mbt_su_b_30.least, near: __mbt_su_b_30.near, grab: __mbt_su_b_30.grab, hold_ms: __mbt_su_b_30.hold_ms, fade_ms: __mbt_su_b_30.fade_ms } })
+    (Some(b), Some(here)) => Some({ let base_2 : ScrollBar = b; ScrollBar::{ drawn: fn() { here() && (b.drawn)() }, ink: base_2.ink, ink_held: base_2.ink_held, ease: base_2.ease, size: base_2.size, inset: base_2.inset, least: base_2.least, near: base_2.near, grab: base_2.grab, hold_ms: base_2.hold_ms, fade_ms: base_2.fade_ms } })
     _ => bar
   }
   let bar_room = match bar_here {
@@ -1180,17 +1180,17 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     let at_foot = signals::computed_scoped(fn(_) {
       let most = s.most_now()
       s.x.get() == Double::from_bits(0x7ff0000000000000L) || s.drawn(self.tree) >= most - 0.5
-    }, same=fn(a, b) { a == b }, loc="scroll.mbt:1231:19")
+    }, same=fn(a, b) { a == b }, loc="scroll.pion:1180:19")
     s.at_foot_said = Some(fn() { at_foot.get() })
   }
-  // (its keys, down a column: Home, End, the pages, the lines, as an old view's list's: scroll_keys.mbt)
+  // (its keys, down a column: Home, End, the pages, the lines, as an old view's list's: scroll_keys.pion)
   if !s.across {
     self.scroll_keys(s)
   }
   // (found by what it holds: View::scroll_holding)
   self.tree.scrolls_at.set(self.at, s)
   // (in a page's list's block taken for other keys: how far it is scrolled the key's, kept and put back by the list,
-  // reused_state.mbt)
+  // reused_state.pion)
   self.tree.reused_scroll(self, s)
   let across = s.across
   // (how tall it is, as it is asked: what shows past its ends is in its heights; across, how wide)
@@ -1263,7 +1263,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
   }
   // (a press in what it holds, down a column that is no page's list (a page's list holds its own: View::scrolls_window),
-  // press_stays.mbt: what lies over what was pressed (each node before it or before what holds it, down a column), how
+  // press_stays.pion: what lies over what was pressed (each node before it or before what holds it, down a column), how
   // tall that was then and where it was scrolled to; none once the hand moves it or all the press set off has ended.
   // Where it was put for that last, and the room kept under what it holds for it: as much as that asks while it is
   // held, then no more than still shows of it)
@@ -1427,7 +1427,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
                 (s.fill)(Option::None, Option::None, true)
                 rounds = rounds + 1
                 if rounds > 8 {
-                  halt::saying("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on", loc="scroll.mbt:1478:19")
+                  halt::saying("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on", loc="scroll.pion:1430:19")
                 }
               }
             } else {
@@ -1509,7 +1509,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       }))
       |> ignore
     }
-    // (down a column: room under what it holds for what was pressed in it (press_stays.mbt) and for a tucked header
+    // (down a column: room under what it holds for what was pressed in it (press_stays.pion) and for a tucked header
     // on short lists (`tuck_room`), less `tucked_h` so adaptive containers (`AtMost`/`Undefined`) size to the visible
     // content without the tucked header)
     if !across && s.whole is Option::None {
@@ -2098,7 +2098,7 @@ pub fn Scroll::keys_changed(self : Scroll) -> Unit {
 ///|
 /// The logic's moment the keys of the page's list column `at` scrolls last changed by data (Scroll::keys_changed): what
 /// its bar's thumb, moved by its offset alone, does in the frame that takes it is the change's (the Tester's judges:
-/// ui's sizes_steady.mbt, as Tree::scroll_put_at); -1e9 where they never did, or it scrolls nothing.
+/// ui's sizes_steady.pion, as Tree::scroll_put_at); -1e9 where they never did, or it scrolls nothing.
 pub fn Tree::scroll_keys_at(self : Tree, at : Int) -> Double {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return -1.0e9 }
   match collections::ordered_map_get_mapkey(self.scrolls_at, at) {

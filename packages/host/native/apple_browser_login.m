@@ -1,4 +1,4 @@
-// A sign-in in the browser that comes back to this machine, for the macOS and iOS hosts (host_native.mbt
+// A sign-in in the browser that comes back to this machine, for the macOS and iOS hosts (host_native.pion
 // `browser_login`), on the loopback listener of apple_listen.m.
 //
 // The way command-line tools sign in (OAuth's loopback redirect, RFC 8252 §7.3): listen on 127.0.0.1 at a port the

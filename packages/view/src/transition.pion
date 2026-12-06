@@ -7,7 +7,7 @@ import "signals"
 // comes or goes there then makes its way in or closes it, what is declared to resize goes its way, what moves for a
 // cause moves (@motion.moves_for), as anywhere else. Outside one, what it makes or lets go is there or gone at once and
 // marked as an answer's change is (Tree::answer_mark), so what judges how things move takes it as such. What is not so
-// said goes as it always has: an answer's change at once (answering.mbt), any other's on its way.
+// said goes as it always has: an answer's change at once (answering.pion), any other's on its way.
 //
 // A transition told inside a change being committed (a handler run by Tree::event, a watch run by a flush, an outer
 // batch) is held till that change is told whole, as an answer told there is (answer_held): what that flush runs is
@@ -204,7 +204,7 @@ fn Tree::transition_gate(self : Tree, at : Int) -> Bool {
 }
 
 ///|
-/// Whether what changes in node `at` now makes its way: not as an answer is told (answering.mbt), and where it is said
+/// Whether what changes in node `at` now makes its way: not as an answer is told (answering.pion), and where it is said
 /// to move only for a cause, only within a transition told now.
 pub fn Tree::allows_transition(self : Tree, at : Int) -> Bool {
   if answered.v || self.answer_holds(at) || answering_now() {

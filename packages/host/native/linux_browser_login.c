@@ -1,4 +1,4 @@
-// A sign-in in the browser that comes back to this machine, for the Linux host (host_native.mbt `browser_login`), on
+// A sign-in in the browser that comes back to this machine, for the Linux host (host_native.pion `browser_login`), on
 // the loopback listener of linux_listen.c: win_browser_login.c's way, its Linux twin. Listen on 127.0.0.1 at a port the
 // system picks, let the app make its login page with http://127.0.0.1:<port><path> as where to come back, open it in
 // the browser, take the one GET that comes back to <path> under that host name, answer it, stop listening. Nothing here
@@ -288,19 +288,19 @@ void mb_host_browser_login_end(int32_t id) {
   free(l);
 }
 
-// This device's password manager (host_native.mbt `pw_*`): none here (apple_passwords.m, win_passwords.c).
+// This device's password manager (host_native.pion `pw_*`): none here (apple_passwords.m, win_passwords.c).
 int32_t mb_host_passwords_able(void) { return 0; }
 int32_t mb_host_passwords_run(moonbit_string_t args) { (void)args; return 0; }
 moonbit_string_t mb_host_passwords_out(int32_t id) { (void)id; return moonbit_make_string_raw(0); }
 void mb_host_passwords_end(int32_t id) { (void)id; }
 
-// The system's autofill (host_native.mbt `af_*`): none here (android_host.c).
+// The system's autofill (host_native.pion `af_*`): none here (android_host.c).
 int32_t mb_host_autofill_able(void) { return 0; }
 int32_t mb_host_autofill_ask(moonbit_string_t host) { (void)host; return 0; }
 moonbit_string_t mb_host_autofill_take(void) { return moonbit_make_string_raw(0); }
 void mb_host_autofill_end(void) {}
 
-// This device's passkeys (host_native.mbt `wa_*`): none here (win_passkeys.c).
+// This device's passkeys (host_native.pion `wa_*`): none here (win_passkeys.c).
 int32_t mb_host_passkeys_able(void) { return 0; }
 int32_t mb_host_passkeys_get(moonbit_string_t ask) { (void)ask; return 0; }
 moonbit_string_t mb_host_passkeys_out(int32_t id) { (void)id; return moonbit_make_string_raw(0); }

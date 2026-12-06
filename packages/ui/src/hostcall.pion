@@ -1010,10 +1010,10 @@ fn answers_by_the_frame() -> Unit {
     return
   }
   let kinds : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  { let __mbt_mit_998 = collections::ordered_map_iter_lazy(outside_tickets); while true { match (__mbt_mit_998.next)() { Some((k, _)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(outside_tickets); while true { match (iter_1.next)() { Some((k, _)) => {
     kinds.set((k >> 32).to_int(), true)
   }, None => break } } }
-  { let __mbt_mit_1001 = collections::ordered_map_iter_lazy(kinds); while true { match (__mbt_mit_1001.next)() { Some((kind, _)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(kinds); while true { match (iter_2.next)() { Some((kind, _)) => {
     if kind < answers_told.length() &&
     kind != outside_update &&
     hostapi::answers_by_frame(kind) {
@@ -1055,7 +1055,7 @@ fn outside_let_go(kind : Int, id : Int) -> Unit {
 
 ///|
 /// What @hostapi waits on (its op's runs, its autofill's ask) waited on here: taken as the host's word comes.
-// moved to 00_init_order.pion: __mbt_init_hostcall_mbt_1
+// moved to 00_init_order.pion: init_hostcall
 
 ///|
 /// The host's event: its answer of `kind` for `id` came, taken now by who waits on it (outside_takes), into what reads
@@ -1080,7 +1080,7 @@ fn takers_by_the_frame() -> Unit {
     return
   }
   let ks = []
-  { let __mbt_mit_1067 = collections::ordered_map_iter_lazy(outside_takers); while true { match (__mbt_mit_1067.next)() { Some((k, _)) => {
+  { let iter_3 = collections::ordered_map_iter_lazy(outside_takers); while true { match (iter_3.next)() { Some((k, _)) => {
     ks.push(k)
   }, None => break } } }
   for k in ks {
@@ -1426,7 +1426,7 @@ fn site_told(id : Int, event : String) -> Unit {
     view_say(collections::ordered_map_from_array([("site", codec::Json::object(collections::ordered_map_from_array([("view", codec::Json::number(id.to_double())), ("event", browser_event_kept(event))])))]))
     return
   }
-  view_say(({ let __mbt_pairs_1602_12 : Array[(String, codec::Json)] = [("site", codec::Json::object(({ let __mbt_pairs_1602_35 = [("view", codec::Json::number(id.to_double())), ("event", site_event_kept(event))]; collections::ordered_map_from_array(__mbt_pairs_1602_35) })))]; collections::ordered_map_from_array(__mbt_pairs_1602_12) }))
+  view_say(({ let pairs_1 : Array[(String, codec::Json)] = [("site", codec::Json::object(({ let pairs_2 = [("view", codec::Json::number(id.to_double())), ("event", site_event_kept(event))]; collections::ordered_map_from_array(pairs_2) })))]; collections::ordered_map_from_array(pairs_1) }))
 }
 
 ///|
@@ -1540,7 +1540,7 @@ fn site_event_kept(event : String) -> codec::Json {
         out.set("headers", codec::Json::array(
           collections::arr_map(hs, fn(h) {
             match h {
-              __mbt_mc_82 => match __mbt_mc_82 { codec::Json::Array(__mbt_ap_81) => if __mbt_ap_81.length() == 2 { let __mbt_el_83 = __mbt_ap_81[0]; let __mbt_el_84 = __mbt_ap_81[1]; match (__mbt_el_83, __mbt_el_84) { (.String(__mbt_pb_k_80), .String(_)) => if ({ let k = __mbt_pb_k_80; secret_name(k) }) { { let k = __mbt_pb_k_80; codec::Json::array([codec::Json::string(k), codec::Json::string("-")]) } } else { match __mbt_mc_82 { _ => h } }, _ => match __mbt_mc_82 { _ => h } } } else { match __mbt_mc_82 { _ => h } }, _ => match __mbt_mc_82 { _ => h } }
+              matched_1 => match matched_1 { codec::Json::Array(arr_1) => if arr_1.length() == 2 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; match (elem_1, elem_2) { (.String(k_bound), .String(_)) => if ({ let k = k_bound; secret_name(k) }) { { let k = k_bound; codec::Json::array([codec::Json::string(k), codec::Json::string("-")]) } } else { match matched_1 { _ => h } }, _ => match matched_1 { _ => h } } } else { match matched_1 { _ => h } }, _ => match matched_1 { _ => h } }
             }
           }),
         ))
@@ -1597,7 +1597,7 @@ fn json_kept(j : codec::Json) -> codec::Json {
   match j {
     .Object(m) => {
       let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let __mbt_mit_1441 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_1441.next)() { Some((k, v)) => {
+      { let iter_4 = collections::ordered_map_iter_lazy(m); while true { match (iter_4.next)() { Some((k, v)) => {
         out.set(k, if secret_name(k) { codec::Json::string("-") } else { json_kept(v) })
       }, None => break } } }
       codec::Json::object(out)
@@ -1652,7 +1652,7 @@ fn h_view_tell(id : Int, what : Int, text : String) -> Unit {
 fn h_view_site_body(id : Int, req : Int) -> Bytes {
   let b = hostapi::view_site_body(id, req)
   if views_tracer.v is Some(_) || taping() {
-    view_say(({ let __mbt_pairs_1730_14 : Array[(String, codec::Json)] = [("sitebody", codec::Json::object(({ let __mbt_pairs_1731_32 = [("view", codec::Json::number(id.to_double())), ("req", codec::Json::number(req.to_double()))]; collections::ordered_map_from_array(__mbt_pairs_1731_32) }))), ("b", codec::Json::string(codec::hex(site_body_kept(b))))]; collections::ordered_map_from_array(__mbt_pairs_1730_14) }))
+    view_say(({ let pairs_3 : Array[(String, codec::Json)] = [("sitebody", codec::Json::object(({ let pairs_4 = [("view", codec::Json::number(id.to_double())), ("req", codec::Json::number(req.to_double()))]; collections::ordered_map_from_array(pairs_4) }))), ("b", codec::Json::string(codec::hex(site_body_kept(b))))]; collections::ordered_map_from_array(pairs_3) }))
   }
   b
 }
@@ -1680,7 +1680,7 @@ fn h_view_site_state(id : Int) -> String {
     sites_told_state.set(id, st)
     let j : codec::Json = match codec::parse_json(st) { Ok(v) => v, Err(_) => codec::Json::string(st) }
     let j = if view_is_browser(id) { browser_state_kept(j) } else { j }
-    view_say(({ let __mbt_pairs_1760_14 : Array[(String, codec::Json)] = [("sitestate", codec::Json::object(({ let __mbt_pairs_1760_42 = [("view", codec::Json::number(id.to_double())), ("state", j)]; collections::ordered_map_from_array(__mbt_pairs_1760_42) })))]; collections::ordered_map_from_array(__mbt_pairs_1760_14) }))
+    view_say(({ let pairs_5 : Array[(String, codec::Json)] = [("sitestate", codec::Json::object(({ let pairs_6 = [("view", codec::Json::number(id.to_double())), ("state", j)]; collections::ordered_map_from_array(pairs_6) })))]; collections::ordered_map_from_array(pairs_5) }))
   }
   st
 }
@@ -1699,7 +1699,7 @@ fn h_view_text(id : Int, what : Int) -> Option[String] {
 fn h_view_still(id : Int) -> Bytes {
   let b = hostapi::view_still(id)
   if views_tracer.v is Some(_) || taping() {
-    view_say(({ let __mbt_pairs_1779_14 : Array[(String, codec::Json)] = [("still", codec::Json::object(({ let __mbt_pairs_1779_38 = [("view", codec::Json::number(id.to_double()))]; collections::ordered_map_from_array(__mbt_pairs_1779_38) }))), ("b", codec::Json::string(codec::hex(b)))]; collections::ordered_map_from_array(__mbt_pairs_1779_14) }))
+    view_say(({ let pairs_7 : Array[(String, codec::Json)] = [("still", codec::Json::object(({ let pairs_8 = [("view", codec::Json::number(id.to_double()))]; collections::ordered_map_from_array(pairs_8) }))), ("b", codec::Json::string(codec::hex(b)))]; collections::ordered_map_from_array(pairs_7) }))
   }
   b
 }
@@ -1732,7 +1732,7 @@ fn view_told(id : Int, what : Int, text : String) -> Unit {
     return
   }
   views_told_text.set((id, what), text)
-  view_say(({ let __mbt_pairs_1812_12 : Array[(String, codec::Json)] = [("view", codec::Json::object(({ let __mbt_pairs_1813_26 = [("view", codec::Json::number(id.to_double())), ("what", codec::Json::number(what.to_double())), ("text", codec::Json::string(text))]; collections::ordered_map_from_array(__mbt_pairs_1813_26) })))]; collections::ordered_map_from_array(__mbt_pairs_1812_12) }))
+  view_say(({ let pairs_9 : Array[(String, codec::Json)] = [("view", codec::Json::object(({ let pairs_10 = [("view", codec::Json::number(id.to_double())), ("what", codec::Json::number(what.to_double())), ("text", codec::Json::string(text))]; collections::ordered_map_from_array(pairs_10) })))]; collections::ordered_map_from_array(pairs_9) }))
 }
 
 ///|
@@ -1748,7 +1748,7 @@ fn view_info_told(id : Int, state : Int, out : FixedArray[Double]) -> Unit {
     return
   }
   views_told_info.set(id, key)
-  view_say(({ let __mbt_pairs_1834_12 : Array[(String, codec::Json)] = [("info", codec::Json::object(({ let __mbt_pairs_1835_26 = [("view", codec::Json::number(id.to_double())), ("state", codec::Json::number(state.to_double())), ("at", at)]; collections::ordered_map_from_array(__mbt_pairs_1835_26) })))]; collections::ordered_map_from_array(__mbt_pairs_1834_12) }))
+  view_say(({ let pairs_11 : Array[(String, codec::Json)] = [("info", codec::Json::object(({ let pairs_12 = [("view", codec::Json::number(id.to_double())), ("state", codec::Json::number(state.to_double())), ("at", at)]; collections::ordered_map_from_array(pairs_12) })))]; collections::ordered_map_from_array(pairs_11) }))
 }
 
 ///|
@@ -1793,7 +1793,7 @@ fn view_read_told(id : Int, req : Int, out : FixedArray[Double]) -> Unit {
   } else {
     read.set("gone", codec::Json::number((-req).to_double()))
   }
-  t(({ let __mbt_pairs_1885_5 : Array[(String, codec::Json)] = [("read", codec::Json::object(read))]; collections::ordered_map_from_array(__mbt_pairs_1885_5) }))
+  t(({ let pairs_13 : Array[(String, codec::Json)] = [("read", codec::Json::object(read))]; collections::ordered_map_from_array(pairs_13) }))
 }
 
 ///|

@@ -141,7 +141,7 @@ fn resolve_marker(doc : SDoc, shape : Int, path : skia::Path, marker : Int, kind
     let (sx, sy) = view_box_ts.get_scale()
     ts = ts.pre_scale(sx * stroke_scale, sy * stroke_scale)
     ts = ts.pre_translate(-r.x(), -r.y())
-    let g = { let __mbt_su_b_5 : Group = Group::empty(); Group::{ id: __mbt_su_b_5.id, transform: ts, abs_transform: parent.abs_transform.pre_concat(ts), opacity: __mbt_su_b_5.opacity, blend_mode: __mbt_su_b_5.blend_mode, isolate: __mbt_su_b_5.isolate, clip_path: clip_path, is_context_element: __mbt_su_b_5.is_context_element, mask: __mbt_su_b_5.mask, filters: __mbt_su_b_5.filters, children: __mbt_su_b_5.children, fixed_bbox: __mbt_su_b_5.fixed_bbox, fixed_abs_bbox: __mbt_su_b_5.fixed_abs_bbox } }
+    let g = { let base_1 : Group = Group::empty(); Group::{ id: base_1.id, transform: ts, abs_transform: parent.abs_transform.pre_concat(ts), opacity: base_1.opacity, blend_mode: base_1.blend_mode, isolate: base_1.isolate, clip_path: clip_path, is_context_element: base_1.is_context_element, mask: base_1.mask, filters: base_1.filters, children: base_1.children, fixed_bbox: base_1.fixed_bbox, fixed_abs_bbox: base_1.fixed_abs_bbox } }
     let markers = state.parent_markers.copy()
     markers.push(marker)
     convert_children(doc, marker, State::{ ..state, parent_markers: markers }, cache, g)

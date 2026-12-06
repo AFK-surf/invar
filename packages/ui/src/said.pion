@@ -341,7 +341,7 @@ fn mouse_drags_len(c : Ctx) -> Int {
 ///|
 fn mouse_drags_take(c : Ctx, from : Int) -> BoolsTaken {
   ignore(c)
-  BoolsTaken::{ all: ({ let __mbt_sl_119 = desk.next_mouse_drags; collections::array_slice_clamp(__mbt_sl_119, from, __mbt_sl_119.length()) }) }
+  BoolsTaken::{ all: ({ let src_1 = desk.next_mouse_drags; collections::array_slice_clamp(src_1, from, src_1.length()) }) }
 }
 
 ///|
@@ -378,7 +378,7 @@ fn tells_len(c : Ctx) -> Int {
 
 ///|
 fn tells_take(c : Ctx, from : Int) -> TellsTaken {
-  TellsTaken::{ all: ({ let __mbt_sl_120 = c.tells; collections::array_slice_clamp(__mbt_sl_120, from, __mbt_sl_120.length()) }) }
+  TellsTaken::{ all: ({ let src_2 = c.tells; collections::array_slice_clamp(src_2, from, src_2.length()) }) }
 }
 
 ///|
@@ -630,12 +630,12 @@ fn bars_cut(c : Ctx, len : Int) -> Unit {
 ///|
 fn BarsTaken::said_again(self : BarsTaken, c : Ctx, m : Moved) -> Unit {
   for b in self.bars {
-    let b = { let __mbt_su_b_121 : BarAt = b; BarAt::{ id: __mbt_su_b_121.id, foot: __mbt_su_b_121.foot, x0: b.x0 + m.dx, y0: b.y0 + m.dy, x1: b.x1 + m.dx, y1: b.y1 + m.dy, top_in: __mbt_su_b_121.top_in, foot_in: __mbt_su_b_121.foot_in, tx: b.tx + m.dx, ty: b.ty + m.dy, tw: __mbt_su_b_121.tw, th: __mbt_su_b_121.th, ratio: __mbt_su_b_121.ratio, thumb: __mbt_su_b_121.thumb } }
+    let b = { let base_1 : BarAt = b; BarAt::{ id: base_1.id, foot: base_1.foot, x0: b.x0 + m.dx, y0: b.y0 + m.dy, x1: b.x1 + m.dx, y1: b.y1 + m.dy, top_in: base_1.top_in, foot_in: base_1.foot_in, tx: b.tx + m.dx, ty: b.ty + m.dy, tw: base_1.tw, th: base_1.th, ratio: base_1.ratio, thumb: base_1.thumb } }
     let b = if m.cut < 0 {
       b
     } else {
       let k = m.cut
-      { let __mbt_su_b_122 : BarAt = b; BarAt::{ id: __mbt_su_b_122.id, foot: __mbt_su_b_122.foot, x0: dmax(b.x0, clip_stack[k]), y0: dmax(b.y0, clip_stack[k + 1]), x1: dmin(b.x1, clip_stack[k + 2]), y1: dmin(b.y1, clip_stack[k + 3]), top_in: __mbt_su_b_122.top_in, foot_in: __mbt_su_b_122.foot_in, tx: __mbt_su_b_122.tx, ty: __mbt_su_b_122.ty, tw: __mbt_su_b_122.tw, th: __mbt_su_b_122.th, ratio: __mbt_su_b_122.ratio, thumb: __mbt_su_b_122.thumb } }
+      { let base_2 : BarAt = b; BarAt::{ id: base_2.id, foot: base_2.foot, x0: dmax(b.x0, clip_stack[k]), y0: dmax(b.y0, clip_stack[k + 1]), x1: dmin(b.x1, clip_stack[k + 2]), y1: dmin(b.y1, clip_stack[k + 3]), top_in: base_2.top_in, foot_in: base_2.foot_in, tx: base_2.tx, ty: base_2.ty, tw: base_2.tw, th: base_2.th, ratio: base_2.ratio, thumb: base_2.thumb } }
     }
     if !m.shows(b.x0, b.y0, b.x1, b.y1) {
       continue
@@ -677,7 +677,7 @@ fn runs_cut(c : Ctx, len : Int) -> Unit {
 fn RunsTaken::said_again(self : RunsTaken, c : Ctx, m : Moved) -> Unit {
   ignore(c)
   for t in self.runs {
-    let t = { let __mbt_su_b_123 : TextRun = t; TextRun::{ text: __mbt_su_b_123.text, x0: t.x0 + m.dx, x1: t.x1 + m.dx, base: t.base + m.dy, top: t.top + m.dy, bottom: t.bottom + m.dy } }
+    let t = { let base_3 : TextRun = t; TextRun::{ text: base_3.text, x0: t.x0 + m.dx, x1: t.x1 + m.dx, base: t.base + m.dy, top: t.top + m.dy, bottom: t.bottom + m.dy } }
     // (as keep_text_runs keeps those inside the clip alone)
     if m.cut >= 0 && (t.top > clip_stack[m.cut + 3] || t.bottom < clip_stack[m.cut + 1]) {
       continue

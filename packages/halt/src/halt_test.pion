@@ -8,9 +8,9 @@ fn here(loc~ : String = "") -> String {
 
 ///|
 test "a halt says its words and the line that said them" {
-  let at = here(loc="halt_test.mbt:11:12")
+  let at = here(loc="halt_test.pion:11:12")
   let words = said("flow: nothing in the run holds 「x」 to drop", at)
-  if !(words.starts_with("flow: nothing in the run holds 「x」 to drop\n  at ")) { panic("assertion failed at halt_test.mbt:13: expected true") }
-  if !(words.contains("halt_test.mbt:")) { panic("assertion failed at halt_test.mbt:14: expected true") }
-  if !(words.ends_with(at.to_string())) { panic("assertion failed at halt_test.mbt:15: expected true") }
+  if !(words.starts_with("flow: nothing in the run holds 「x」 to drop\n  at ")) { panic("assertion failed at halt_test.pion:13: expected true") }
+  if !(words.contains("halt_test.pion:")) { panic("assertion failed at halt_test.pion:14: expected true") }
+  if !(words.ends_with(at.to_string())) { panic("assertion failed at halt_test.pion:15: expected true") }
 }

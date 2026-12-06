@@ -1,5 +1,5 @@
 // The app's widgets for Windows' UI Automation (Narrator, NVDA, voice access, whatever reads the screen through it), as
-// Android's A11y.java gives them to TalkBack: a provider for each node the app told (src/ui/a11y.mbt's updates,
+// Android's A11y.java gives them to TalkBack: a provider for each node the app told (packages/ui/src/a11y.pion's updates,
 // @hostapi.a11y_tree: what changed, kept by the node's number; one whose node is gone answers that it is no more; those
 // of no use of their own, flags v, none: what they hold their holder's), under the window's own (the fragment root, which WM_GETOBJECT hands out: mb_a11y_object). Each says its control
 // type by the node's role, its name, its state and its rectangle on the screen, and the patterns its node can take:
@@ -57,7 +57,7 @@ extern "C" void mb_post(const char *channel, const char *json, size_t len, const
 
 namespace {
 
-// A node as the app told it (a11y.mbt's line: where it is from where its holder is), what holds it
+// A node as the app told it (a11y.pion's line: where it is from where its holder is), what holds it
 struct Node {
   int id = 0, parent = 0, widget = 0, controls = 0, active_descendant = 0;
   std::wstring role, flags, label, value, description, actions;
@@ -802,7 +802,7 @@ extern "C" {
 // (the run's first window's: a window beside it makes no tree for them, its widgets not read out yet, as on the Mac)
 int32_t mb_host_a11y_on(void) { return asked && mb_app_wid() == 0 && MB_A11Y_CLIENTS_LISTENING() ? 1 : 0; }
 
-// What the widgets are now (@hostapi.a11y_tree: an update of them, a11y.mbt's head: the nodes that changed, each whole,
+// What the widgets are now (@hostapi.a11y_tree: an update of them, a11y.pion's head: the nodes that changed, each whole,
 // and the focus): kept, one in nothing that holds it gone with what it holds, the readers told what changed
 void mb_host_a11y_tree(moonbit_string_t s) {
   // (a window beside the first's: not the first's widgets, kept for none)

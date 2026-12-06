@@ -1,11 +1,11 @@
-enum MbtFailure {
+enum ParseFailure {
   Failure(String)
 }
 
-enum MbtTryOutcome[R, E] {
-  MbtTryOk
-  MbtTryRet(R)
-  MbtTryErr(E)
+enum TryOutcome[R, E] {
+  TryOk
+  TryRet(R)
+  TryErr(E)
 }
 
 // svgtypes colors.rs: the CSS colour keywords.

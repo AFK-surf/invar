@@ -104,7 +104,7 @@ struct OldIsland {
 ///|
 /// No old view's box kept (old_boxes, old_box_of), the room by index kept.
 fn old_boxes_clear() -> Unit {
-  { let __mbt_mit_106 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_106.next)() { Some((id, _)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(old_boxes); while true { match (iter_1.next)() { Some((id, _)) => {
     old_box_of.remove(id)
   }, None => break } } }
   old_boxes.clear()
@@ -579,7 +579,7 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
         Option::None => Mover::new()
       }
       tree_glide_movers.set(column, (who, ends))
-      g().moving(who, ({ let __mbt_asc_169 : TreeGlide = TreeGlide::{ ends: ends, }; __mbt_asc_169 }).as_moving(), what="a list's fling, the tree's")
+      g().moving(who, ({ let lit_1 : TreeGlide = TreeGlide::{ ends: ends, }; lit_1 }).as_moving(), what="a list's fling, the tree's")
     },
     fn(column) { tree_glide_movers.remove(column) },
   )
@@ -1086,7 +1086,7 @@ fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLo
     runs
   } else {
     match one_line(collections::arr_map(runs, fn(r) { r.text })) {
-      Some(texts) => collections::arr_mapi(runs, fn(k, r) { { let __mbt_su_b_170 : text::Run = r; text::Run::{ text: texts[k], weight: __mbt_su_b_170.weight, italic: __mbt_su_b_170.italic, emph: __mbt_su_b_170.emph, code: __mbt_su_b_170.code, mono: __mbt_su_b_170.mono, serif: __mbt_su_b_170.serif, face: __mbt_su_b_170.face, scale: __mbt_su_b_170.scale, color: __mbt_su_b_170.color, bg: __mbt_su_b_170.bg, ground: __mbt_su_b_170.ground, strike: __mbt_su_b_170.strike, underline: __mbt_su_b_170.underline, link: __mbt_su_b_170.link, drawing: __mbt_su_b_170.drawing, tabular: __mbt_su_b_170.tabular, diagonal_fractions: __mbt_su_b_170.diagonal_fractions } } })
+      Some(texts) => collections::arr_mapi(runs, fn(k, r) { { let base_1 : text::Run = r; text::Run::{ text: texts[k], weight: base_1.weight, italic: base_1.italic, emph: base_1.emph, code: base_1.code, mono: base_1.mono, serif: base_1.serif, face: base_1.face, scale: base_1.scale, color: base_1.color, bg: base_1.bg, ground: base_1.ground, strike: base_1.strike, underline: base_1.underline, link: base_1.link, drawing: base_1.drawing, tabular: base_1.tabular, diagonal_fractions: base_1.diagonal_fractions } } })
       Option::None => runs
     }
   }
@@ -3297,7 +3297,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // nothing drawn (a culled node): nothing to fade, no ancestor walk (drawn_clear_of) asked per scope
     if (rare_open.v & rm_fading) != 0 && self.ninst > k0 {
       for f in fading {
-        let (by, __mbt_tup_171, __mbt_tup_172) = f; let (x0, y0, x1, y1) = __mbt_tup_171; let (start, top, end, foot) = __mbt_tup_172
+        let (by, part_1, part_2) = f; let (x0, y0, x1, y1) = part_1; let (start, top, end, foot) = part_2
         // (what is drawn clear of it, none of its fading: View::drawn_clear_of)
         if tree.drawn_clear_of(c.id, by) {
           continue
@@ -4220,7 +4220,7 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
       apply_corners(self.ninst - 1, gout)
       count += 1
     }
-    // INVAR-EXT: preserve negative-gap inset rings (ring/focus_ring (w, -g, c)) when ring_inset is false,
+    // preserve negative-gap inset rings (ring/focus_ring (w, -g, c)) when ring_inset is false,
     // and guard against negative width/height instances when extreme negative gap exceeds half the node size.
     let out = (rgap + rw) * s
     let ow = c.w * s + 2.0 * out
@@ -4266,7 +4266,7 @@ fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Float], (Int, (Double
     for i in 0..<r.spots.length() {
       let sp = r.spots[i]
       if sp.at > k {
-        r.spots[i] = { let __mbt_su_b_173 : RideSpot = sp; RideSpot::{ at: sp.at - 1, end: sp.end - 1, c: __mbt_su_b_173.c, x: __mbt_su_b_173.x, y: __mbt_su_b_173.y, ux: __mbt_su_b_173.ux, uy: __mbt_su_b_173.uy, s: __mbt_su_b_173.s, a: __mbt_su_b_173.a, clip: __mbt_su_b_173.clip, apart: __mbt_su_b_173.apart, window: __mbt_su_b_173.window } }
+        r.spots[i] = { let base_2 : RideSpot = sp; RideSpot::{ at: sp.at - 1, end: sp.end - 1, c: base_2.c, x: base_2.x, y: base_2.y, ux: base_2.ux, uy: base_2.uy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window } }
       }
     }
   }
@@ -5960,7 +5960,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     }
     // (its own ground drawn off where it is laid out, bigger and as round as it says (View::ground_drawn): before its
     // glass's capture is told where it is)
-    let __mbt_ds_175 = ground; let gx = __mbt_ds_175.dx; let gy = __mbt_ds_175.dy; let gw = __mbt_ds_175.dw; let gh = __mbt_ds_175.dh; let corners = __mbt_ds_175.corners
+    let rec_val = ground; let gx = rec_val.dx; let gy = rec_val.dy; let gw = rec_val.dw; let gh = rec_val.dh; let corners = rec_val.corners
     if gx != 0.0 || gy != 0.0 || gw != 0.0 || gh != 0.0 {
       let gxf = gx.to_float()
       let gyf = gy.to_float()
@@ -6166,7 +6166,7 @@ fn Ctx::focus_allowed(self : Ctx) -> Int {
   let keeps = match self.dev.catchers.get(self.focus) {
     // (a node's own: kept from input as a node of the tree is, by the modal layers over it)
     // (a node's own: kept from input as a node of the tree is, by the modal layers over it)
-    Option::Some(__mbt_sp_176) if (match __mbt_sp_176.node { Option::Some(n) => true, _ => false }) => match __mbt_sp_176.node { Option::Some(n) => tree.allows_as_its_own(n) && tree.keys_own(n), _ => panic("unreachable") }
+    Option::Some(payload_1) if (match payload_1.node { Option::Some(n) => true, _ => false }) => match payload_1.node { Option::Some(n) => tree.allows_as_its_own(n) && tree.keys_own(n), _ => panic("unreachable") }
     _ =>
     match tree_said_ids.get(self.focus) {
       // (a node of the tree's: kept from input by the modal layers over it too, as an old view is, when one leaves
@@ -6202,16 +6202,16 @@ fn Ctx::old_focus_island(self : Ctx, id : Int) -> Option[view::NodeId] {
     return Option::None
   }
   match self.dev.catchers.get(id) {
-    Option::Some(__mbt_sp_177) if (match __mbt_sp_177.node { Option::Some(n) => true, _ => false }) => match __mbt_sp_177.node { Option::Some(n) => return Some(n), _ => panic("unreachable") }
-    Option::Some(__mbt_sp_178) if (match __mbt_sp_178.island { Option::Some(i) => true, _ => false }) => match __mbt_sp_178.island { Option::Some(i) => return Some(i), _ => panic("unreachable") }
+    Option::Some(payload_2) if (match payload_2.node { Option::Some(n) => true, _ => false }) => match payload_2.node { Option::Some(n) => return Some(n), _ => panic("unreachable") }
+    Option::Some(payload_3) if (match payload_3.island { Option::Some(i) => true, _ => false }) => match payload_3.island { Option::Some(i) => return Some(i), _ => panic("unreachable") }
     _ => ()
   }
   match collections::arr_iter(self.focusables).find_first(fn(f) { f.id == id }) {
-    Some(__mbt_sp_179) if (match __mbt_sp_179.island { Some(i) => true, _ => false }) => match __mbt_sp_179.island { Some(i) => return Some(i), _ => panic("unreachable") }
+    Some(payload_4) if (match payload_4.island { Some(i) => true, _ => false }) => match payload_4.island { Some(i) => return Some(i), _ => panic("unreachable") }
     _ => ()
   }
   match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == id }) {
-    Some(__mbt_sp_180) if (match __mbt_sp_180.island { Some(i) => true, _ => false }) => match __mbt_sp_180.island { Some(i) => return Some(i), _ => panic("unreachable") }
+    Some(payload_5) if (match payload_5.island { Some(i) => true, _ => false }) => match payload_5.island { Some(i) => return Some(i), _ => panic("unreachable") }
     _ => ()
   }
   match self.island_of_id(id) {
@@ -6352,7 +6352,7 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool 
   }
   let extras : Array[(Int, Double, Double)] = []
   if scrolls {
-    { let __mbt_mit_4221 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (__mbt_mit_4221.next)() { Some((slot, entry)) => {
+    { let iter_2 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (iter_2.next)() { Some((slot, entry)) => {
       let (ex0, ey0, evs) = entry
       let (fx, fy) = match collections::arr_last(evs) {
         Some((_, ex, ey)) => (ex, ey)
@@ -6422,7 +6422,7 @@ fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -
   guard tree.claimer_of(chain, x - x2, y - y2) is Some(id) else { return false }
   let slot0_down = view_down_slot0.v
   let extras : Array[(Int, Double, Double)] = []
-  { let __mbt_mit_4291 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (__mbt_mit_4291.next)() { Some((slot, entry)) => {
+  { let iter_3 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (iter_3.next)() { Some((slot, entry)) => {
     let (ex0, ey0, evs) = entry
     let (fx, fy) = match collections::arr_last(evs) {
       Some((_, ex, ey)) => (ex, ey)
@@ -6488,7 +6488,7 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
     Option::None => None
   }
   let other_extras : Array[(Int, Double, Double)] = []
-  { let __mbt_mit_4357 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (__mbt_mit_4357.next)() { Some((s, entry)) => {
+  { let iter_4 = collections::ordered_map_iter_lazy(view_down_extra); while true { match (iter_4.next)() { Some((s, entry)) => {
     if s == slot {
       continue
     }
@@ -7557,7 +7557,7 @@ fn old_under_top_row(c : Ctx, x : Double, y : Double) -> collections::OrderedMap
   guard signals::untracked(fn() { tree.target_at(x, y) }) is .TopRow(_) else { return c.passes }
   guard !old_hits.is_empty() else { return c.passes }
   let passes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  { let __mbt_mit_5389 = collections::ordered_map_iter_lazy(c.passes); while true { match (__mbt_mit_5389.next)() { Some((id, on)) => {
+  { let iter_5 = collections::ordered_map_iter_lazy(c.passes); while true { match (iter_5.next)() { Some((id, on)) => {
     passes.set(id, on)
   }, None => break } } }
   for h in old_hits {
@@ -7878,7 +7878,7 @@ pub fn old_views_look(c : Ctx, look : Look) -> Bool {
   if old_whole.v || old_boxes.is_empty() {
     return false
   }
-  { let __mbt_mit_5712 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_5712.next)() { Some((_, i)) => {
+  { let iter_6 = collections::ordered_map_iter_lazy(old_boxes); while true { match (iter_6.next)() { Some((_, i)) => {
     c.look(i, look)
   }, None => break } } }
   true
@@ -8077,9 +8077,9 @@ fn old_hits_place(c : Ctx, tree : Option[view::Tree]) -> Unit {
       }
       let b = old_bars[k]
       c.bars[k] = if !on {
-        { let __mbt_su_b_181 : BarAt = b; BarAt::{ id: __mbt_su_b_181.id, foot: __mbt_su_b_181.foot, x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9, top_in: __mbt_su_b_181.top_in, foot_in: __mbt_su_b_181.foot_in, tx: __mbt_su_b_181.tx, ty: __mbt_su_b_181.ty, tw: __mbt_su_b_181.tw, th: __mbt_su_b_181.th, ratio: __mbt_su_b_181.ratio, thumb: __mbt_su_b_181.thumb } }
+        { let base_3 : BarAt = b; BarAt::{ id: base_3.id, foot: base_3.foot, x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9, top_in: base_3.top_in, foot_in: base_3.foot_in, tx: base_3.tx, ty: base_3.ty, tw: base_3.tw, th: base_3.th, ratio: base_3.ratio, thumb: base_3.thumb } }
       } else {
-        { let __mbt_su_b_182 : BarAt = b; BarAt::{ id: __mbt_su_b_182.id, foot: __mbt_su_b_182.foot, x0: at_x(b.x0), y0: at_y(b.y0), x1: at_x(b.x1), y1: at_y(b.y1), top_in: b.top_in * s, foot_in: b.foot_in * s, tx: at_x(b.tx), ty: at_y(b.ty), tw: b.tw * s, th: b.th * s, ratio: b.ratio / s, thumb: __mbt_su_b_182.thumb } }
+        { let base_4 : BarAt = b; BarAt::{ id: base_4.id, foot: base_4.foot, x0: at_x(b.x0), y0: at_y(b.y0), x1: at_x(b.x1), y1: at_y(b.y1), top_in: b.top_in * s, foot_in: b.foot_in * s, tx: at_x(b.tx), ty: at_y(b.ty), tw: b.tw * s, th: b.th * s, ratio: b.ratio / s, thumb: base_4.thumb } }
       }
     }
   }
@@ -8098,7 +8098,7 @@ fn Ctx::with_old_drawn[T](self : Ctx, f : () -> T) -> T {
   }
   let count = self.count
   let moved_back : Array[(Int, Double, Double, Double, Double, Double, Option[FixedArray[Double]], Double, Double, Double, Double)] = []
-  { let __mbt_mit_5927 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_5927.next)() { Some((id, b)) => {
+  { let iter_7 = collections::ordered_map_iter_lazy(old_boxes); while true { match (iter_7.next)() { Some((id, b)) => {
     if b >= count {
       continue
     }
@@ -8424,8 +8424,8 @@ fn old_press_owner(c : Ctx, x : Double, y : Double, chosen : view::NodeId) -> Op
     Option::None => ()
   }
   match claim_chain(c, x, y) {
-    __mbt_ap_183 if __mbt_ap_183.length() >= 1 && (match __mbt_ap_183[0] { id => true, _ => false }) => match __mbt_ap_183[0] { id => c.island_of_id(id), _ => panic("unreachable") }
-    __mbt_ap_184 if __mbt_ap_184.length() == 0 => Some(chosen)
+    arr_1 if arr_1.length() >= 1 && (match arr_1[0] { id => true, _ => false }) => match arr_1[0] { id => c.island_of_id(id), _ => panic("unreachable") }
+    arr_2 if arr_2.length() == 0 => Some(chosen)
     _ => panic("unreachable")
   }
 }
@@ -8444,7 +8444,7 @@ fn old_taker_at(tree : view::Tree, island : view::NodeId, x : Double, y : Double
     return if old_hit_owner(k) == Some(island) { Some(c.hit_ids[k] * 2) } else { Option::None }
   }
   match c.sel_at(x, y) {
-    Option::Some(__mbt_sp_185) if (match (__mbt_sp_185.island, __mbt_sp_185.base) { (Some(i), SelKey::Para(base)) => (i == island), _ => false }) => match (__mbt_sp_185.island, __mbt_sp_185.base) { (Some(i), SelKey::Para(base)) => Some(base * 2 + 1), _ => panic("unreachable") }
+    Option::Some(payload_6) if (match (payload_6.island, payload_6.base) { (Some(i), SelKey::Para(base)) => (i == island), _ => false }) => match (payload_6.island, payload_6.base) { (Some(i), SelKey::Para(base)) => Some(base * 2 + 1), _ => panic("unreachable") }
     _ => Option::None
   }
 }
@@ -9653,7 +9653,7 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
 fn Ctx::said_owner(self : Ctx, i : Int) -> Int {
   let mut j = i
   while j >= 0 {
-    { let __mbt_mit_7333 = collections::ordered_map_iter_lazy(old_boxes); while true { match (__mbt_mit_7333.next)() { Some((id, b)) => {
+    { let iter_8 = collections::ordered_map_iter_lazy(old_boxes); while true { match (iter_8.next)() { Some((id, b)) => {
       if b == j {
         return id.at
       }
@@ -10195,7 +10195,7 @@ fn Ctx::ime_held_by_sheet(self : Ctx, focus : Int) -> Bool {
   }
   match view_app.v {
     Some(tree) =>
-    { { let __mbt_mit_7859 = collections::ordered_map_iter_lazy(leaving_ime_nodes); while true { match (__mbt_mit_7859.next)() { Some((id, entry)) => {
+    { { let iter_9 = collections::ordered_map_iter_lazy(leaving_ime_nodes); while true { match (iter_9.next)() { Some((id, entry)) => {
       let (v, active) = entry
       if v.alive() && signals::untracked(fn() { v.leaving() && active() }) {
         let v_stack = signals::untracked(fn() { tree.stack_of(id) })
@@ -10345,10 +10345,10 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
                 Some(nd) => Some(nd)
                 Option::None =>
                 match collections::arr_iter(self.focusables).find_first(fn(f) { f.id == cur }) {
-                  Some(__mbt_sp_193) if (match __mbt_sp_193.island { Some(isl) => true, _ => false }) => match __mbt_sp_193.island { Some(isl) => Some(isl), _ => panic("unreachable") }
+                  Some(payload_7) if (match payload_7.island { Some(isl) => true, _ => false }) => match payload_7.island { Some(isl) => Some(isl), _ => panic("unreachable") }
                   _ =>
                   match collections::arr_iter(self.last_focusables).find_first(fn(f) { f.id == cur }) {
-                    Some(__mbt_sp_194) if (match __mbt_sp_194.island { Some(isl) => true, _ => false }) => match __mbt_sp_194.island { Some(isl) => Some(isl), _ => panic("unreachable") }
+                    Some(payload_8) if (match payload_8.island { Some(isl) => true, _ => false }) => match payload_8.island { Some(isl) => Some(isl), _ => panic("unreachable") }
                     _ => None
                   }
                 }
@@ -10880,7 +10880,7 @@ fn Ctx::node_stack(self : Ctx, i : Int) -> Int {
 /// none said.
 fn Ctx::back_stack(self : Ctx) -> Int {
   match self.back_chain {
-    BackList::Said(__mbt_sp_195, _) if (match __mbt_sp_195.stack_in { Some(id) => true, _ => false }) => match __mbt_sp_195.stack_in { Some(id) => match view_app.v {
+    BackList::Said(payload_9, _) if (match payload_9.stack_in { Some(id) => true, _ => false }) => match payload_9.stack_in { Some(id) => match view_app.v {
       Some(tree) => tree.stack_of(id)
       Option::None => -1
     }, _ => panic("unreachable") }
@@ -11104,7 +11104,7 @@ fn tree_layer_focused(c : Ctx, t : view::Tree, layer : view::NodeId) -> Bool {
     Some(n) => n == layer || t.holds(layer, n)
     Option::None =>
     match collections::arr_iter(c.focusables).find_first(fn(f) { f.id == c.focus }) {
-      Some(__mbt_sp_196) if (match __mbt_sp_196.island { Some(isl) => true, _ => false }) => match __mbt_sp_196.island { Some(isl) => t.holds(layer, isl), _ => panic("unreachable") }
+      Some(payload_10) if (match payload_10.island { Some(isl) => true, _ => false }) => match payload_10.island { Some(isl) => t.holds(layer, isl), _ => panic("unreachable") }
       _ => false
     }
   }
@@ -11178,7 +11178,7 @@ fn view_moves(key : String, what : String, rest : (Double) -> Double) -> Unit {
       m
     }
   }
-  g().moving_as(who, ({ let __mbt_asc_197 : TreeMoves = TreeMoves::{ rest: rest, }; __mbt_asc_197 }).as_moving(), what)
+  g().moving_as(who, ({ let lit_2 : TreeMoves = TreeMoves::{ rest: rest, }; lit_2 }).as_moving(), what)
 }
 
 ///|

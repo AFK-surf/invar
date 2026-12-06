@@ -1,5 +1,5 @@
 // device.pion's calls on a native host (apple_device.h).
-// Ported 1:1 from libs/mbui/src/host/device_native.mbt.
+// Ported 1:1 from packages/host/src/device_native.pion.
 
 extern "C" fn c_cl_read() -> Int = "mb_host_clip_read"
 extern "C" fn c_cl_state(id : Int) -> Int = "mb_host_clip_state"

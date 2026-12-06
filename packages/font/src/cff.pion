@@ -146,20 +146,20 @@ fn Face::cff_font(self : Face) -> Option[CffFont] {
         let (s, e) = (fds.starts[i], fds.starts[i + 1])
         let d = cff_dict(b, s, e)
         match d.get(18) {
-          __mbt_mc_4 => match __mbt_mc_4 { Option::Some(__mbt_ap_3) => if __mbt_ap_3.length() >= 2 { let __mbt_el_5 = __mbt_ap_3[0]; let __mbt_el_6 = __mbt_ap_3[1]; match (__mbt_el_5, __mbt_el_6) { (__mbt_pb_size_1, __mbt_pb_off_2) => { let size = __mbt_pb_size_1; let off = __mbt_pb_off_2; privates.push((t + off, t + off + size)) }, _ => match __mbt_mc_4 { _ => privates.push((0, 0)) } } } else { match __mbt_mc_4 { _ => privates.push((0, 0)) } }, _ => match __mbt_mc_4 { _ => privates.push((0, 0)) } }
+          matched_1 => match matched_1 { Option::Some(arr_1) => if arr_1.length() >= 2 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; match (elem_1, elem_2) { (size_bound_1, off_bound_1) => { let size = size_bound_1; let off = off_bound_1; privates.push((t + off, t + off + size)) }, _ => match matched_1 { _ => privates.push((0, 0)) } } } else { match matched_1 { _ => privates.push((0, 0)) } }, _ => match matched_1 { _ => privates.push((0, 0)) } }
         }
       }
     }
     _ =>
     match top.get(18) {
-      __mbt_mc_10 => match __mbt_mc_10 { Option::Some(__mbt_ap_9) => if __mbt_ap_9.length() >= 2 { let __mbt_el_11 = __mbt_ap_9[0]; let __mbt_el_12 = __mbt_ap_9[1]; match (__mbt_el_11, __mbt_el_12) { (__mbt_pb_size_7, __mbt_pb_off_8) => { let size = __mbt_pb_size_7; let off = __mbt_pb_off_8; privates.push((t + off, t + off + size)) }, _ => match __mbt_mc_10 { _ => privates.push((0, 0)) } } } else { match __mbt_mc_10 { _ => privates.push((0, 0)) } }, _ => match __mbt_mc_10 { _ => privates.push((0, 0)) } }
+      matched_2 => match matched_2 { Option::Some(arr_2) => if arr_2.length() >= 2 { let elem_3 = arr_2[0]; let elem_4 = arr_2[1]; match (elem_3, elem_4) { (size_bound_2, off_bound_2) => { let size = size_bound_2; let off = off_bound_2; privates.push((t + off, t + off + size)) }, _ => match matched_2 { _ => privates.push((0, 0)) } } } else { match matched_2 { _ => privates.push((0, 0)) } }, _ => match matched_2 { _ => privates.push((0, 0)) } }
     }
   }
   let fd_select = match top.get(1237) {
-    __mbt_mc_15 => match __mbt_mc_15 { Option::Some(__mbt_ap_14) => if __mbt_ap_14.length() >= 1 { let __mbt_el_16 = __mbt_ap_14[0]; match __mbt_el_16 { __mbt_pb_o_13 => { let o = __mbt_pb_o_13; t + o }, _ => match __mbt_mc_15 { _ => 0 } } } else { match __mbt_mc_15 { _ => 0 } }, _ => match __mbt_mc_15 { _ => 0 } }
+    matched_3 => match matched_3 { Option::Some(arr_3) => if arr_3.length() >= 1 { let elem_5 = arr_3[0]; match elem_5 { o_bound_1 => { let o = o_bound_1; t + o }, _ => match matched_3 { _ => 0 } } } else { match matched_3 { _ => 0 } }, _ => match matched_3 { _ => 0 } }
   }
   let var_store = match top.get(24) {
-    __mbt_mc_19 => match __mbt_mc_19 { Option::Some(__mbt_ap_18) => if __mbt_ap_18.length() >= 1 { let __mbt_el_20 = __mbt_ap_18[0]; match __mbt_el_20 { __mbt_pb_o_17 => if ({ let o = __mbt_pb_o_17; cff2 }) { { let o = __mbt_pb_o_17; t + o + 2 } } else { match __mbt_mc_19 { _ => 0 } }, _ => match __mbt_mc_19 { _ => 0 } } } else { match __mbt_mc_19 { _ => 0 } }, _ => match __mbt_mc_19 { _ => 0 } }
+    matched_4 => match matched_4 { Option::Some(arr_4) => if arr_4.length() >= 1 { let elem_6 = arr_4[0]; match elem_6 { o_bound_2 => if ({ let o = o_bound_2; cff2 }) { { let o = o_bound_2; t + o + 2 } } else { match matched_4 { _ => 0 } }, _ => match matched_4 { _ => 0 } } } else { match matched_4 { _ => 0 } }, _ => match matched_4 { _ => 0 } }
   }
   Some(CffFont::{ b: b, cff2: cff2, charstrings: charstrings, global_subrs: global_subrs, privates: privates, fd_select: fd_select, var_store: var_store })
 }
@@ -829,7 +829,7 @@ fn Face::cff_glyph_outline(self : Face, glyph : Int, coords : Array[Int]) -> Opt
   let (ps, pe) = if fd < font.privates.length() { font.privates[fd] } else { (0, 0) }
   let private = cff_dict(b, ps, pe)
   let subrs = match private.get(19) {
-    __mbt_mc_23 => match __mbt_mc_23 { Option::Some(__mbt_ap_22) => if __mbt_ap_22.length() >= 1 { let __mbt_el_24 = __mbt_ap_22[0]; match __mbt_el_24 { __mbt_pb_o_21 => { let o = __mbt_pb_o_21; cff_index(b, ps + o, font.cff2) }, _ => match __mbt_mc_23 { _ => CffIndex::{ count: 0, starts: [], end: 0 } } } } else { match __mbt_mc_23 { _ => CffIndex::{ count: 0, starts: [], end: 0 } } }, _ => match __mbt_mc_23 { _ => CffIndex::{ count: 0, starts: [], end: 0 } } }
+    matched_5 => match matched_5 { Option::Some(arr_5) => if arr_5.length() >= 1 { let elem_7 = arr_5[0]; match elem_7 { o_bound_3 => { let o = o_bound_3; cff_index(b, ps + o, font.cff2) }, _ => match matched_5 { _ => CffIndex::{ count: 0, starts: [], end: 0 } } } } else { match matched_5 { _ => CffIndex::{ count: 0, starts: [], end: 0 } } }, _ => match matched_5 { _ => CffIndex::{ count: 0, starts: [], end: 0 } } }
   }
   let ev : CffEval = CffEval::{
     font: font,
@@ -850,7 +850,7 @@ fn Face::cff_glyph_outline(self : Face, glyph : Int, coords : Array[Int]) -> Opt
   }
   if font.cff2 {
     let vs = match private.get(22) {
-      __mbt_mc_27 => match __mbt_mc_27 { Option::Some(__mbt_ap_26) => if __mbt_ap_26.length() >= 1 { let __mbt_el_28 = __mbt_ap_26[0]; match __mbt_el_28 { __mbt_pb_i_25 => { let i = __mbt_pb_i_25; i }, _ => match __mbt_mc_27 { _ => 0 } } } else { match __mbt_mc_27 { _ => 0 } }, _ => match __mbt_mc_27 { _ => 0 } }
+      matched_6 => match matched_6 { Option::Some(arr_6) => if arr_6.length() >= 1 { let elem_8 = arr_6[0]; match elem_8 { i_bound => { let i = i_bound; i }, _ => match matched_6 { _ => 0 } } } else { match matched_6 { _ => 0 } }, _ => match matched_6 { _ => 0 } }
     }
     ev.set_vsindex(vs)
   }

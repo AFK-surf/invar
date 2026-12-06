@@ -73,7 +73,7 @@ pub fn window_kept(take : () -> (() -> Unit), fresh : () -> Unit) -> Unit {
   }
   let k = WindowKept::{ take: take, fresh: fresh }
   windows_kept.push(k)
-  { let __mbt_mit_71 = collections::ordered_map_iter_lazy(window_slots); while true { match (__mbt_mit_71.next)() { Some((_, slot)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(window_slots); while true { match (iter_1.next)() { Some((_, slot)) => {
     slot.push(fresh)
   }, None => break } } }
 }
@@ -275,7 +275,7 @@ fn in_tree_window(tree : view::Tree, f : () -> Unit) -> Unit {
     Some(0)
   } else {
     let mut found = None
-    { let __mbt_mit_264 = collections::ordered_map_iter_lazy(window_trees); while true { match (__mbt_mit_264.next)() { Some((wid, t)) => {
+    { let iter_2 = collections::ordered_map_iter_lazy(window_trees); while true { match (iter_2.next)() { Some((wid, t)) => {
       if physical_equal(t, tree) {
         found = Some(wid)
       }

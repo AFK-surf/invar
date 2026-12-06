@@ -1,4 +1,4 @@
-// Native views over the canvas (host_native.mbt's view_*) on Linux: web pages in WebKitGTK 6.0, the system's own,
+// Native views over the canvas (host_native.pion's view_*) on Linux: web pages in WebKitGTK 6.0, the system's own,
 // loaded as the first view opens (libwebkitgtk-6.0.so.4: nothing of it linked, so the app starts where it is not
 // installed; there view_open answers 0 and the app says it cannot show it, as Windows does without WebView2's
 // runtime). Each is a widget under the canvas: the window's GtkOverlay has the views' GtkFixed for its child and the
@@ -417,7 +417,7 @@ static View *of_web(void *web) {
 // (kind 1: the video players, GStreamer's)
 #include "linux_player.h"
 
-// Its state for the app (host_native.mbt's set_outside, kind 2): 1 ready (a page loaded), -1 failed, 0 waiting on the
+// Its state for the app (host_native.pion's set_outside, kind 2): 1 ready (a page loaded), -1 failed, 0 waiting on the
 // app now (a site's request): told between frames (mb_views_tell).
 static void outside(View *v, int state) {
   g_queue_push_tail(&told, GINT_TO_POINTER(v->vid));
@@ -613,7 +613,7 @@ static void respond(void *request, int status, const char *type, const void *dat
 static Req *req_of(View *v, int rid, int unlink);
 static void req_free(Req *q);
 
-// {"slow": rid}, {"gone": rid}: the app's to answer (native.mbt: its words, or the request let go)
+// {"slow": rid}, {"gone": rid}: the app's to answer (native.pion: its words, or the request let go)
 static void say_req(View *v, const char *what, int rid) {
   GString *e = g_string_new(NULL);
   g_string_printf(e, "{\"%s\":%d}", what, rid);
@@ -1402,7 +1402,7 @@ moonbit_bytes_t mb_host_view_still(int32_t vid) {
   return out;
 }
 
-// What the app tells a view beyond its controls (host_native.mbt view_tell): a script for its page, who takes the
+// What the app tells a view beyond its controls (host_native.pion view_tell): a script for its page, who takes the
 // mouse on it ("through": the canvas, "vertical": the canvas its wheel's upright scroll), where the app draws what
 // takes a press over it (WebKit waits on a request as long as the app takes: no head wait here).
 void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
@@ -1674,7 +1674,7 @@ void mb_views_set_window_visible(int wid, int visible) {
   }
 }
 
-// What the app awaits of the views, told as it came (f: host_native.mbt's set_outside; NULL: dropped).
+// What the app awaits of the views, told as it came (f: host_native.pion's set_outside; NULL: dropped).
 void mb_views_tell(mb_outside_fn f) {
   // (each view looked at: what happened since, a frame asked for by it, may have changed how it stands; a page's
   // told here, a player's as player_stood looked at it)

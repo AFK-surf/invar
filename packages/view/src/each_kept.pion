@@ -7,7 +7,7 @@ import "signals"
 // again (View::take_in, its item set, woken in pre-order, put in its order by each_place) as its key is among the items
 // again: the same nodes, as they were left. Let go (via retire_parked during events/ways, else let_go) as its key is no
 // more kept, and with the each. Nothing else of it is its own: no way in or out (it is there already, or out of sight
-// at once). By default, View::at_moment entries still come due while resting (at_rest_today_wbtest.mbt); pass
+// at once). By default, View::at_moment entries still come due while resting (its at-rest-today test); pass
 // `while_active=true` (or use View::while_active_every) for park-aware timers that unschedule on rest and wake at most
 // once. Nested EachKept pools propagate outer deep sleep onto still-covered (`holding=true`) entries and restore their
 // covered state on outer wake.

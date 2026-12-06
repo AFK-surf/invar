@@ -1,5 +1,5 @@
 // native.pion's calls on a native host (apple_device.h).
-// Ported 1:1 from libs/mbui/src/host/native_native.mbt.
+// Ported 1:1 from packages/host/src/native_native.pion.
 
 extern "C" fn c_ncall_call(name : Ptr, name_len : Int64, params : Ptr, params_len : Int64) -> Int = "pion_host_native_call"
 extern "C" fn c_ncall_state(id : Int) -> Int = "mb_host_native_state"

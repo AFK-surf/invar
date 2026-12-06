@@ -5,12 +5,12 @@ import "view"
 // as long as a long press: both the framework's own (View::on_menu, Tree::menu_at; ui's tree_finger_menu: its long
 // press's time, the slop within which it stays still, a finger that scrolls or moves first asking none, the press it
 // calls off and the haptic), used here and never counted again. `on_open` is told where (`@view.Menu`: in the area's
-// terms, in the window's, and the moment), and its caller opens its menu there (a `menu` beside the point, menu.mbt).
+// terms, in the window's, and the moment), and its caller opens its menu there (a `menu` beside the point, menu.pion).
 // Disabled, it opens nothing (a finger's long press on it is taken all the same, felt and its press called off: the
 // framework has no word yet for a node that asks for no menu now).
 //
 // The keyboard: no key asks for it yet. The hosts send no Shift+F10 nor the ContextMenu key (view's key codes, ui's
-// desktop.mbt), so a caller gives the keys another way to the same menu (a button in the row, an action of its keymap)
+// desktop.pion), so a caller gives the keys another way to the same menu (a button in the row, an action of its keymap)
 // until they do.
 
 ///|

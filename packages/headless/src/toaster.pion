@@ -138,7 +138,7 @@ struct ToasterTimes {
 pub fn toaster_due(key : String) -> Option[Double] {
   guard collections::ordered_map_get_mapkey(toasters, key) is Some(t) else { return Option::None }
   let mut due = -1.0
-  { let __mbt_mit_137 = collections::ordered_map_iter_lazy(t.rows); while true { match (__mbt_mit_137.next)() { Some((_, r)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(t.rows); while true { match (iter_1.next)() { Some((_, r)) => {
     let d = (r.0)()
     if d >= 0.0 && (due < 0.0 || d < due) {
       due = d
@@ -153,7 +153,7 @@ pub fn toaster_due(key : String) -> Option[Double] {
 pub fn toaster_rest(key : String) -> Option[Double] {
   guard collections::ordered_map_get_mapkey(toasters, key) is Some(t) else { return Option::None }
   let mut rest = -1.0
-  { let __mbt_mit_152 = collections::ordered_map_iter_lazy(t.rows); while true { match (__mbt_mit_152.next)() { Some((_, r)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(t.rows); while true { match (iter_2.next)() { Some((_, r)) => {
     let e = (r.1)()
     if e > rest {
       rest = e

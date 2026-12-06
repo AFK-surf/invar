@@ -503,7 +503,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
           }
         })
       },
-      loc="src/ui/nav_flat_view.mbt:311:5@ui",
+      loc="src/ui/nav_flat_view.pion:311:5@ui",
     )
   })
 }

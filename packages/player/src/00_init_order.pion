@@ -1,23 +1,16 @@
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
-// origin: media.mbt:138:5:34:34
 pub let media_rest_ms : Double = 2500.0
 
-// origin: media.mbt:141:5:34:34
 pub let media_note_ms : Double = 800.0
 
-// origin: media.mbt:144:5:34:34
 pub let media_wake_ms : Double = 120.0
 
-// origin: media.mbt:147:5:35:35
 pub let media_sleep_ms : Double = 320.0
 
-// origin: media.mbt:151:5:41:41
 pub let media_decode_wait_ms : Double = 20000.0
 
-// origin: media.mbt:155:5:39:39
 pub let media_grab_wait_ms : Double = 10000.0
 
-// origin: media.mbt:532:1:37:37
 let media_start_slack_ms : Double = 100.0

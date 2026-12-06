@@ -74,7 +74,7 @@ fn Anim::way(self : Anim, c : ui::Ctx) -> AnimWay {
 
 ///|
 /// While a layout's motions are worked out (laid_once): each Anim told and where it went before, told once it is done
-/// where it goes came out otherwise. Each build of a frame lays it out again from where the frame began (layer.mbt's
+/// where it goes came out otherwise. Each build of a frame lays it out again from where the frame began (layer.pion's
 /// was_*), its motions told again as they were: the same way told again is no change.
 // kept across runs: set and let go within one layout's motions
 // moved to 00_init_order.pion: laid_ways
@@ -149,7 +149,7 @@ fn Anim::step(self : Anim, c : ui::Ctx) -> Unit {
     self.finish()
     return
   }
-  // (going: what reads it reads the clock, built again each frame: frame_watch.mbt)
+  // (going: what reads it reads the clock, built again each frame: frame_watch.pion)
   // (read for its mover: the performance record names it, not this place)
   let ms = c.now_of(self.id) - self.start
   match (self.gen, self.spec) {
@@ -253,7 +253,7 @@ pub fn Anim::ends(self : Anim) -> Double {
 ///|
 /// Whether the end it declared as it was told (`ends()`) has come, on the frames' clock: what waits for a motion (what
 /// is shown after it, a press it holds back, state let go once it is over) waits till then, from its cause, not for it
-/// to be seen still (sf/motion.mbt: no logic reads whether a motion runs). Never told: it has; with motion reduced, as
+/// to be seen still (packages/ui/src/motion.pion: no logic reads whether a motion runs). Never told: it has; with motion reduced, as
 /// it was told. `c`: the old view that reads it, at its moment.
 pub fn Anim::over(self : Anim, c : ui::Ctx) -> Bool {
   let over = self.start < 0.0 || c.moment() >= self.ends()
@@ -319,7 +319,7 @@ pub fn Anim::animate(self : Anim, c : ui::Ctx, target : Double, spec : Spec, vel
       // 4066.666666666667 for 4066.6666666666665, from now)
       if at > c.moment() + ui::same_moment_ms {
         let s = "Anim::animate: start_at \{at.to_string()} is later than now (\{c.moment().to_string()}), told at \{loc}"
-        halt::saying(s, loc="anim.mbt:336:9")
+        halt::saying(s, loc="anim.pion:322:9")
       }
       if at > c.moment() {
         c.moment()

@@ -119,7 +119,7 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
 
 ///|
 /// What writes a subscription's first value tells it so (@signals.first_told), from the start.
-// moved to 00_init_order.pion: __mbt_init_answering_mbt_1
+// moved to 00_init_order.pion: init_answering
 
 ///|
 /// Whether an answer is being told now (`answering`, or a structure's change it told being done): for what keys a

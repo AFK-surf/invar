@@ -2,7 +2,7 @@ import "collections"
 import "signals"
 
 // What the parts of a page's list's block keep of the key it shows (View::scrolls_window's `reused`): a reused block is
-// a new block to everything but the allocator (answering.mbt), so what its parts keep of their own (how far a row in
+// a new block to everything but the allocator (answering.pion), so what its parts keep of their own (how far a row in
 // it is scrolled across, a switch of its own, a moment it waits for) is its key's, never the block's. The framework's,
 // not each part's (complexity stays in the framework, app code only declares appearance): a row or column
 // that scrolls in it (View::scrolls, but one scrolled beside others as one: Scroll::beside) and a switch it keeps by
@@ -19,7 +19,6 @@ import "signals"
 /// What a block of a page's list taken for another key holds of what its parts keep (View::scrolls_window's
 /// `reused`), by the node of each part, let go with it; and what was kept of its key now, by a part's path.
 // (`kept_keys`: its tests alone read it)
-// mbt-attr: #warnings("-unused_field")
 
 struct ReusedSlot {
   scrolls : collections::OrderedMap[Int, (View, Scroll)]
@@ -234,7 +233,7 @@ fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
 /// How many times the block of a page's list taken for other keys that node `at` is in, nearest it (itself, or what
 /// holds it), was taken for another key (View::scrolls_window's `reused`): none where it is in none, or is let go of.
 /// What is drawn of it with another count shows another key: judged anew, never as one thing stepping (ui's
-/// sizes_steady.mbt).
+/// sizes_steady.pion).
 // zero-map-lookup O(1) hit path reading cached epoch directly from PerfAux
 pub fn Tree::reused_epoch_of(self : Tree, at : Int) -> Option[Int] {
   guard self.reused_slots.length() > 0 && at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return Option::None }
@@ -280,7 +279,7 @@ fn ReusedSlot::taken(self : ReusedSlot, tree : Tree, root : Int) -> (collections
   let xs : collections::OrderedMap[String, Double] = collections::ordered_map_new()
   let bools : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for e in self.scrolls.to_array() {
-    let (at, __mbt_tup_18) = e; let (v, s) = __mbt_tup_18
+    let (at, part_1) = e; let (v, s) = part_1
     guard v.alive() else { continue }
     let x = s.rebind_take()
     if x > 0.5 {
@@ -288,7 +287,7 @@ fn ReusedSlot::taken(self : ReusedSlot, tree : Tree, root : Int) -> (collections
     }
   }
   for e in self.bools.to_array() {
-    let (at, __mbt_tup_19) = e; let (v, sigs) = __mbt_tup_19
+    let (at, part_2) = e; let (v, sigs) = part_2
     guard v.alive() else { continue }
     let path = tree.reused_path(root, at)
     for i, sb in sigs {
@@ -305,7 +304,7 @@ fn ReusedSlot::taken(self : ReusedSlot, tree : Tree, root : Int) -> (collections
 /// Stops live scrolls in this block without overwriting `ReusedKept`.
 fn ReusedSlot::stop_scrolls(self : ReusedSlot) -> Unit {
   for e in self.scrolls.to_array() {
-    let (_, __mbt_tup_20) = e; let (v, s) = __mbt_tup_20
+    let (_, part_3) = e; let (v, s) = part_3
     guard v.alive() else { continue }
     s.rebind_take() |> ignore
   }
@@ -318,7 +317,7 @@ fn ReusedSlot::told_reused(self : ReusedSlot, tree : Tree) -> Unit {
   self.epoch = self.epoch + 1
   tree.reused_root_invalidate()
   for e in self.on_reused.to_array() {
-    let (_, __mbt_tup_21) = e; let (v, fs) = __mbt_tup_21
+    let (_, part_4) = e; let (v, fs) = part_4
     guard v.alive() else { continue }
     for f in fs.copy() {
       f()
@@ -331,7 +330,7 @@ fn ReusedSlot::told_reused(self : ReusedSlot, tree : Tree) -> Unit {
 /// block (node `root`) as it is now.
 fn ReusedSlot::put_bools(self : ReusedSlot, tree : Tree, root : Int) -> Unit {
   for e in self.bools.to_array() {
-    let (at, __mbt_tup_22) = e; let (v, sigs) = __mbt_tup_22
+    let (at, part_5) = e; let (v, sigs) = part_5
     guard v.alive() else { continue }
     let path = tree.reused_path(root, at)
     for i, sb in sigs {
@@ -345,7 +344,7 @@ fn ReusedSlot::put_bools(self : ReusedSlot, tree : Tree, root : Int) -> Unit {
 /// its start), at once, no scroll of the hand's.
 fn ReusedSlot::put_scrolls(self : ReusedSlot, tree : Tree, root : Int) -> Unit {
   for e in self.scrolls.to_array() {
-    let (at, __mbt_tup_23) = e; let (v, s) = __mbt_tup_23
+    let (at, part_6) = e; let (v, s) = part_6
     guard v.alive() else { continue }
     s.rebind_put((self.kept_x)(tree.reused_path(root, at)).unwrap_or(0.0))
   }

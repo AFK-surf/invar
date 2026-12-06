@@ -33,7 +33,7 @@ fn kept_map[K : Eq, V](m : collections::OrderedMap[K, V]) -> WindowKept {
       let held = m.copy()
       fn() {
         m.clear()
-        { let __mbt_mit_30 = collections::ordered_map_iter_lazy(held); while true { match (__mbt_mit_30.next)() { Some((k, v)) => {
+        { let iter_1 = collections::ordered_map_iter_lazy(held); while true { match (iter_1.next)() { Some((k, v)) => {
           m.set(k, v)
         }, None => break } } }
       }
@@ -113,7 +113,7 @@ fn kept_struct(take : () -> (() -> Unit), fresh : () -> Unit) -> WindowKept {
 /// What the window's runtime keeps of each window (the file's head says which), said once as the first window other
 /// than the first is made (in parts: one function holding all of it is more than a Wasm engine compiles).
 fn window_kept_ui() -> Array[WindowKept] {
-  ({ let __mbt_sp_202 : Array[WindowKept] = []; for __mbt_spe_203 in window_kept_tester() { __mbt_sp_202.push(__mbt_spe_203) }; for __mbt_spe_204 in window_kept_ui_0() { __mbt_sp_202.push(__mbt_spe_204) }; for __mbt_spe_205 in window_kept_ui_1() { __mbt_sp_202.push(__mbt_spe_205) }; for __mbt_spe_206 in window_kept_ui_2() { __mbt_sp_202.push(__mbt_spe_206) }; for __mbt_spe_207 in window_kept_ui_3() { __mbt_sp_202.push(__mbt_spe_207) }; for __mbt_spe_208 in window_kept_ui_4() { __mbt_sp_202.push(__mbt_spe_208) }; for __mbt_spe_209 in window_kept_ui_5() { __mbt_sp_202.push(__mbt_spe_209) }; for __mbt_spe_210 in window_kept_ui_6() { __mbt_sp_202.push(__mbt_spe_210) }; for __mbt_spe_211 in window_kept_ui_7() { __mbt_sp_202.push(__mbt_spe_211) }; for __mbt_spe_212 in window_kept_ui_8() { __mbt_sp_202.push(__mbt_spe_212) }; for __mbt_spe_213 in window_kept_ui_9() { __mbt_sp_202.push(__mbt_spe_213) }; for __mbt_spe_214 in window_kept_ui_10() { __mbt_sp_202.push(__mbt_spe_214) }; for __mbt_spe_215 in window_kept_ui_11() { __mbt_sp_202.push(__mbt_spe_215) }; __mbt_sp_202 })
+  ({ let acc_1 : Array[WindowKept] = []; for item_1 in window_kept_tester() { acc_1.push(item_1) }; for item_2 in window_kept_ui_0() { acc_1.push(item_2) }; for item_3 in window_kept_ui_1() { acc_1.push(item_3) }; for item_4 in window_kept_ui_2() { acc_1.push(item_4) }; for item_5 in window_kept_ui_3() { acc_1.push(item_5) }; for item_6 in window_kept_ui_4() { acc_1.push(item_6) }; for item_7 in window_kept_ui_5() { acc_1.push(item_7) }; for item_8 in window_kept_ui_6() { acc_1.push(item_8) }; for item_9 in window_kept_ui_7() { acc_1.push(item_9) }; for item_10 in window_kept_ui_8() { acc_1.push(item_10) }; for item_11 in window_kept_ui_9() { acc_1.push(item_11) }; for item_12 in window_kept_ui_10() { acc_1.push(item_12) }; for item_13 in window_kept_ui_11() { acc_1.push(item_13) }; acc_1 })
 }
 
 ///|

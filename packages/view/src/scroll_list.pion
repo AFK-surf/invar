@@ -2,11 +2,11 @@ import "dmath"
 import "collections"
 import "signals"
 
-// A column that scrolls as a page's list does (Scroll::list): as an old view's list (ui's Ctx::list, its scroll.mbt)
+// A column that scrolls as a page's list does (Scroll::list): as an old view's list (ui's Ctx::list, its scroll.pion)
 // moves on the platform it is on, which what hosts the tree says (Tree::lists_feel): Android's spline fling and its
 // stretch at the ends, iOS's deceleration and rubber band, the desktop's coast stopping at its ends. Each is said once
 // at its cause (the hand let go: where the fling meets its end and what goes back from there worked out then), and is a
-// function of the time from there (list_motion.mbt, one with the old view's list's): where it is, how far it shows past
+// function of the time from there (list_motion.pion, one with the old view's list's): where it is, how far it shows past
 // an end, when all of it is at rest.
 
 ///|
@@ -63,7 +63,7 @@ fn Past::shows(self : Past, t : Double) -> Double {
 
 ///|
 /// A page's list's wheel's notches easing in: from `x0`, `total` of them to come, set out at `v0` (points a ms) at `t0`
-/// (list_motion.mbt's ease_come; as an old view's list's, ui's Ctx::ease_list).
+/// (list_motion.pion's ease_come; as an old view's list's, ui's Ctx::ease_list).
 struct Notch {
   x0 : Double
   total : Double
@@ -352,12 +352,12 @@ pub fn Scroll::past(self : Scroll, tree : Tree) -> Double {
 fn Scroll::past_held(self : Scroll, t : Double) -> Unit {
   let flung = self.fling.untracked()
   let was = self.past.untracked()
-  if flung is Option::None && (match was { Option::None => true, Option::Some(__mbt_sp_32) if ((match __mbt_sp_32.back { Option::None => true, _ => false })) => true, _ => false }) {
+  if flung is Option::None && (match was { Option::None => true, Option::Some(payload_1) if ((match payload_1.back { Option::None => true, _ => false })) => true, _ => false }) {
     return
   }
   let now = signals::untracked(fn() { self.past_at(t) })
   let (h, px) = match (flung, was) {
-    (Some(__mbt_sp_33), _) if (match __mbt_sp_33.way { Some(w) => true, _ => false }) => match __mbt_sp_33.way { Some(w) => (w.h, w.px), _ => panic("unreachable") }
+    (Some(payload_2), _) if (match payload_2.way { Some(w) => true, _ => false }) => match payload_2.way { Some(w) => (w.h, w.px), _ => panic("unreachable") }
     (_, Some(p)) => (p.h, p.px)
     _ => (dmax((self.tall)(), 1.0), dmax((self.tall)(), 1.0))
   }
@@ -435,7 +435,7 @@ fn Scroll::let_go(self : Scroll, v : View, t : Double) -> Unit {
             return
           }
           if away {
-            way = { let __mbt_su_b_34 : ListWay = way; ListWay::{ feel: __mbt_su_b_34.feel, dist: __mbt_su_b_34.dist, dur: __mbt_su_b_34.dur, eats: p.over * h / 4.0, over: p.over, edge: p.edge, h: __mbt_su_b_34.h, px: __mbt_su_b_34.px, hit: __mbt_su_b_34.hit, same: __mbt_su_b_34.same } }
+            way = { let base_1 : ListWay = way; ListWay::{ feel: base_1.feel, dist: base_1.dist, dur: base_1.dur, eats: p.over * h / 4.0, over: p.over, edge: p.edge, h: base_1.h, px: base_1.px, hit: base_1.hit, same: base_1.same } }
           } else {
             same = p.over
           }
@@ -444,7 +444,7 @@ fn Scroll::let_go(self : Scroll, v : View, t : Double) -> Unit {
       }
       if speed.abs() * 1000.0 * density > 1.0 {
         let (dist, dur) = spline_fling(speed * 1000.0 * density, density)
-        self.list_fling(v, t, x0, speed, { let __mbt_su_b_35 : ListWay = way; ListWay::{ feel: __mbt_su_b_35.feel, dist: dist / density, dur: dur, eats: __mbt_su_b_35.eats, over: __mbt_su_b_35.over, edge: __mbt_su_b_35.edge, h: __mbt_su_b_35.h, px: __mbt_su_b_35.px, hit: __mbt_su_b_35.hit, same: __mbt_su_b_35.same } }, same, density)
+        self.list_fling(v, t, x0, speed, { let base_2 : ListWay = way; ListWay::{ feel: base_2.feel, dist: dist / density, dur: dur, eats: base_2.eats, over: base_2.over, edge: base_2.edge, h: base_2.h, px: base_2.px, hit: base_2.hit, same: base_2.same } }, same, density)
       } else if past is Some(p) {
         self.past_back(v, p, 0.0, t)
       }
@@ -453,7 +453,7 @@ fn Scroll::let_go(self : Scroll, v : View, t : Double) -> Unit {
     match past {
       Some(p) if p.over > 0.0 =>
       // (outward is away from what it holds; from where it shows)
-      self.past_back(v, { let __mbt_su_b_36 : Past = p; Past::{ feel: __mbt_su_b_36.feel, edge: __mbt_su_b_36.edge, over: rubber(p.over, p.h), back: __mbt_su_b_36.back, h: __mbt_su_b_36.h, px: __mbt_su_b_36.px } }, if p.edge > 0 { -speed } else { speed }, t)
+      self.past_back(v, { let base_3 : Past = p; Past::{ feel: base_3.feel, edge: base_3.edge, over: rubber(p.over, p.h), back: base_3.back, h: base_3.h, px: base_3.px } }, if p.edge > 0 { -speed } else { speed }, t)
       _ => if speed.abs() >= 0.02 { self.list_fling(v, t, x0, speed, way, 0.0, density) }
     }
     ListFeel::Desktop => if speed.abs() >= 0.02 { self.list_fling(v, t, x0, speed, way, 0.0, density) }
@@ -530,7 +530,7 @@ fn Scroll::fling_grew(self : Scroll, f : Fling, w : ListWay, t : Double, d : Dou
   // before what grew; then none yet, its foot where the layout puts it worked out then, Scroll::foot_moved)
   let bound = if f.v0 < 0.0 {
     signals::untracked(fn() { self.top_now() })
-  } else if w.at({ let __mbt_su_b_37 : Fling = f; Fling::{ x0: f.x0 + d, v0: __mbt_su_b_37.v0, t0: __mbt_su_b_37.t0, end_t: __mbt_su_b_37.end_t, end_x: __mbt_su_b_37.end_x, till: __mbt_su_b_37.till, way: __mbt_su_b_37.way } }, t) < self.most() {
+  } else if w.at({ let base_4 : Fling = f; Fling::{ x0: f.x0 + d, v0: base_4.v0, t0: base_4.t0, end_t: base_4.end_t, end_x: base_4.end_x, till: base_4.till, way: base_4.way } }, t) < self.most() {
     self.most()
   } else {
     Double::from_bits(0x7ff0000000000000L)
@@ -571,7 +571,7 @@ fn Scroll::wheel_stops(self : Scroll, v : View, t : Double) -> Unit {
   match f.way {
     // (met its end by now: at rest there, what it brought going on back, at rest as it said)
     // (met its end by now: at rest there, what it brought going on back, at rest as it said)
-    Option::Some(__mbt_sp_38) if (match __mbt_sp_38.hit { Some(p) => (t >= f.end_t), _ => false }) => match __mbt_sp_38.hit { Some(p) => {
+    Option::Some(payload_3) if (match payload_3.hit { Some(p) => (t >= f.end_t), _ => false }) => match payload_3.hit { Some(p) => {
       self.fling.set(Option::None)
       self.x.set(dclamp(f.end_x, signals::untracked(fn() { self.top_now() }), self.most()))
       self.past.set(Some(p))
@@ -703,7 +703,7 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
 fn Scroll::foot_moved(self : Scroll, v : View, t : Double, most : Double, laid? : Bool) -> Unit {
   let laid = laid.unwrap_or(false)
 
-  let (f, w) = match (match self.fling.untracked() { Option::Some(f) => match f.way { Some(w) => if (f.v0 > 0.0) { if (t <= f.end_t) { if ((laid || f.till != most)) { Option::Some((f, w)) } else { Option::None } } else { Option::None } } else { Option::None }, _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_39) => __mbt_gv_39, Option::None => {
+  let (f, w) = match (match self.fling.untracked() { Option::Some(f) => match f.way { Some(w) => if (f.v0 > 0.0) { if (t <= f.end_t) { if ((laid || f.till != most)) { Option::Some((f, w)) } else { Option::None } } else { Option::None } } else { Option::None }, _ => Option::None }, _ => Option::None }) { Option::Some(guarded_1) => guarded_1, Option::None => {
     return
   } }
   let density = w.px / dmax(w.h, 1.0)
@@ -744,5 +744,5 @@ fn met_now(f : Fling, w : ListWay, t : Double, bound : Double, density : Double)
       Some(Past::{ feel: feel, edge: edge, over: w.same, back: Some(p), h: w.h, px: w.px })
     }
   }
-  { let __mbt_su_b_40 : Fling = f; Fling::{ x0: __mbt_su_b_40.x0, v0: __mbt_su_b_40.v0, t0: __mbt_su_b_40.t0, end_t: t, end_x: bound, till: bound, way: Some(ListWay::{ ..w, hit, }) } }
+  { let base_5 : Fling = f; Fling::{ x0: base_5.x0, v0: base_5.v0, t0: base_5.t0, end_t: t, end_x: bound, till: bound, way: Some(ListWay::{ ..w, hit, }) } }
 }

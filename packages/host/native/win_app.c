@@ -43,7 +43,7 @@
 
 mb_callbacks mb_cb;
 
-// Back (host_native.mbt `set_back`): a mouse's back button and Alt+Left, while the app takes it.
+// Back (host_native.pion `set_back`): a mouse's back button and Alt+Left, while the app takes it.
 typedef void (*mb_back_fn)(int32_t, double, double, int32_t);
 static mb_back_fn back_cb;
 static int go_back(void);
@@ -94,7 +94,7 @@ typedef struct WinSlot {
   // the pointer's shape (@hostapi.set_cursor), whether its leaving is asked to be told (TrackMouseEvent), whether the
   // right button is down
   int cursor_kind, tracking_leave, right_down;
-  // INVAR-EXT: an inset window's maximize button where the app says (window_snap, in logical points) hit as the title bar's
+  // an inset window's maximize button where the app says (window_snap, in logical points) hit as the title bar's
   // own, so Windows 11's Snap Layouts open from it (converted to client pixels on demand at the live DPI); how the
   // pointer stands on it (0 off, 1 on, 2 pressing it, its press held: snap_held), the non-client area's leaving asked
   // to be told
@@ -128,7 +128,7 @@ typedef struct WinSlot {
   // app's handling of the press is over (WM_MB_DRAG: Windows' move is a loop of its own, which draws frames as it goes)
   DWORD drag_time;
   POINT drag_at;
-  // INVAR-EXT: per-window back navigation enabled state
+  // per-window back navigation enabled state
   int back_on;
   // when this window's previous continuous app frame began (-1: none)
   double last_begin;
@@ -152,7 +152,7 @@ typedef struct WinSlot {
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0}};
 static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
-// INVAR-EXT: per-window back navigation
+// per-window back navigation
 static int go_back(void) {
   if (!back_cb || !ws || !ws->back_on) return 0;
   back_cb(2, 0, 1, 0);
@@ -227,7 +227,7 @@ static void win_put_back(int wid) {
 }
 // the window being made (CreateWindowExW: its first messages, before its HWND is known), -1 none; the windows' class
 static int win_making = -1;
-// INVAR-EXT: guard focus callbacks before renderer is ready
+// guard focus callbacks before renderer is ready
 static int render_ready;
 static WCHAR win_class[300];
 static int32_t (*window_key)(int32_t, int32_t);
@@ -350,7 +350,7 @@ static void told_between(int kind, int id) {
   int was = ws->want_frame;
   ws->want_frame = 0;
   outside_cb(kind, id, 0);
-  // INVAR-EXT: re-arm frame if posted events remain pending
+  // re-arm frame if posted events remain pending
   if (kind == MB_OUTSIDE_POSTED && mb_post_pending()) {
     ws->want_frame = 1;
     outside_asked = 1;
@@ -453,7 +453,7 @@ static void draw_frame(void) {
 // its first frame is (win_open: held).
 static int window_held, window_shown, window_to_show;
 static int win0_reveal;
-// INVAR-EXT: window center, hide, and close-interception hooks
+// window center, hide, and close-interception hooks
 static int window_center_pending = 0;
 typedef int32_t (*mb_window_close_fn)(void);
 static mb_window_close_fn window_close_cb = NULL;
@@ -478,7 +478,7 @@ void mb_app_window_keep_cloaked(int wid, int on) {
   if (wid >= 0 && wid < MB_WINS) win_slots[wid].keep_cloaked = on != 0;
 }
 
-// INVAR-EXT: window center, hide, show-from-hidden, and close callback
+// window center, hide, show-from-hidden, and close callback
 static void center_hwnd(HWND h) {
   if (!h) return;
   HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
@@ -657,7 +657,7 @@ static void ime_sync(void) {
   ws->ime_associated = want;
 }
 
-// the kind of field taking the keys (@hostapi.ime_action_*), said just before set_ime (editor.mbt)
+// the kind of field taking the keys (@hostapi.ime_action_*), said just before set_ime (editor.pion)
 void mb_host_ime_action(int32_t kind) {
   ws->ime_action = kind;
   ime_sync();
@@ -761,7 +761,7 @@ static void paste(void) {
 
 // files from outside: the system's dialog, let go on the window
 #include "win_files.h"
-// the device beyond the window (device.mbt): a key catcher's keys, the clipboard, awake
+// the device beyond the window (device.pion): a key catcher's keys, the clipboard, awake
 // (a key catcher's windows: each of the run's, its own field and composition: win_keys.h)
 static int keys_typing(HWND h) {
   int k = win_of(h);
@@ -1067,7 +1067,7 @@ int32_t mb_host_gamepads(double *out) {
 
 // A touch screen's fingers (WM_POINTER*), each by its pointer id, handed on as they come (pointer kinds 10 down, 11
 // moved, 12 up, 13 called off: cancelled, the capture taken; the id where a button goes), what they come to the app's
-// to work out (touches.mbt: two of them its, the first let go the second the first, one called off all of it); not a
+// to work out (touches.pion: two of them its, the first let go the second the first, one called off all of it); not a
 // mouse the system makes of them (its press and hold a right click, its drag a selection). A finger that goes down on
 // a web view with none down is left to the system, its mouse the page's (mb_views_input).
 // (the fingers down that a window takes, the first of them, where it is and whether it moves the window: WinSlot's)
@@ -1194,7 +1194,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   return r;
 }
 
-// INVAR-EXT: live DPI conversion for snap maximize button rect
+// live DPI conversion for snap maximize button rect
 static int snap_rect_px(HWND h, RECT *out) {
   if (ws->snap_pt[2] <= 0 || ws->snap_pt[3] <= 0) return 0;
   double s = h ? win_scale(h) : ws->scale;
@@ -1794,7 +1794,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   ImmAssociateContextEx(hwnd, NULL, 0);  // no input method until an editor has focus
   // (where it was last left, an app's: win_life.h place_put_back)
   int show = place_put_back();
-  // INVAR-EXT: apply deferred window centering and hidden startup state
+  // apply deferred window centering and hidden startup state
   if (window_center_pending) {
     window_center_pending = 0;
     center_hwnd(hwnd);
@@ -1860,7 +1860,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     }
     // (each window's that wants one, then the display waited for: win_render.cpp mb_render_pace)
     if (frames_round()) continue;
-    // INVAR-EXT: drain pending posted callbacks before sleeping
+    // drain pending posted callbacks before sleeping
     if (mb_post_pending()) {
       told_between(MB_OUTSIDE_POSTED, 0);
       if (any_want_frame()) continue;
@@ -1912,7 +1912,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
 
 double mb_host_now(void) { return mb_now_ms(); }
 
-// The time of day (host_native.mbt's wall_ms): FILETIME's 100 ns since 1601, from 1970 in ms.
+// The time of day (host_native.pion's wall_ms): FILETIME's 100 ns since 1601, from 1970 in ms.
 double mb_host_wall_ms(void) {
   FILETIME ft;
   GetSystemTimeAsFileTime(&ft);
@@ -1945,7 +1945,7 @@ void mb_host_request_frame(void) {
 
 void mb_app_wake(void) { PostMessageW(hwnd, WM_APP, 0, 0); }
 
-// INVAR-EXT: immediate wake entry point for ui::wake_now()
+// immediate wake entry point for ui::wake_now()
 void mb_host_wake_now(void) { mb_app_wake(); }
 
 // A message posted from outside the frames (post.h), on whatever thread: the app told on the window's thread
@@ -2197,7 +2197,7 @@ static int win_open(moonbit_string_t what) {
   return wid;
 }
 
-// The windows of this run (host_native.mbt's `windows`): 0 whether they open in it (yes, but in a window that is a run
+// The windows of this run (host_native.pion's `windows`): 0 whether they open in it (yes, but in a window that is a run
 // of its own, MBUI_WINDOW), 1 one opened, 2 one to the front, 3 one closed by the app, 4 the window in place now, 5 a
 // window's title set to `what` (`wid` -1: the window in place's). 2 with `wid` 0 brings the first back (put away or
 // hidden: bring_back).
@@ -2640,13 +2640,13 @@ int32_t mb_host_open_url(moonbit_string_t s) {
   return ok;
 }
 
-// The word around an offset (@hostapi.word_at): none from the host here yet (the app's own rule, words.mbt).
+// The word around an offset (@hostapi.word_at): none from the host here yet (the app's own rule, words.pion).
 double mb_host_word_at(moonbit_string_t text, int32_t off) {
   (void)text; (void)off;
   return -1;
 }
 
-// Whether the run is on its own clock (host_native.mbt's own_clock): no run here is yet.
+// Whether the run is on its own clock (host_native.pion's own_clock): no run here is yet.
 int32_t mb_host_own_clock(void) { return 0; }
 
 int32_t mb_host_reduce_motion(void) {
@@ -2656,7 +2656,7 @@ int32_t mb_host_reduce_motion(void) {
   return on ? 0 : 1;
 }
 
-// What the host did for the app is done (host_native.mbt's set_outside): kind 1 an image decoded (win_image.cpp), 2 a
+// What the host did for the app is done (host_native.pion's set_outside): kind 1 an image decoded (win_image.cpp), 2 a
 // native view ready, failed, or waiting on the app (win_views.cpp); told as each frame begins: on this thread, between
 // frames (a PDF's page drawn among the images).
 int32_t mb_host_set_outside(mb_outside_fn f) {
@@ -2664,7 +2664,7 @@ int32_t mb_host_set_outside(mb_outside_fn f) {
   return 1;
 }
 // How many of the app's asks are not answered yet, and what they are, as the frame just built left it
-// (host_native.mbt's frame_awaiting): nothing here waits on it yet.
+// (host_native.pion's frame_awaiting): nothing here waits on it yet.
 void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what) {
   (void)awaiting;
   (void)what;
@@ -2681,7 +2681,7 @@ void mb_host_exit(int32_t code) {
 }
 
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
-// INVAR-EXT: per-window back navigation toggle
+// per-window back navigation toggle
 void mb_host_back_enabled(int32_t on) { if (ws) ws->back_on = on ? 1 : 0; }
 void mb_host_back_enabled_for(int32_t wid, int32_t on) {
   if (wid >= 0 && wid < MB_WINS && (wid == 0 || win_slots[wid].h)) {
@@ -2743,7 +2743,7 @@ moonbit_string_t mb_host_shared_in(void) { return moonbit_make_string_raw(0); }
 moonbit_bytes_t mb_host_shared_in_file(int32_t i) { (void)i; return moonbit_make_bytes(0, 0); }
 
 // Updates (@hostapi.app_version, update_fetch, update_apply, update_state): win_update.h.
-// A package for the system's installer (@hostapi.install_package): none here, said on the system channel (system.mbt):
+// A package for the system's installer (@hostapi.install_package): none here, said on the system channel (system.pion):
 // its name as UTF-8, escaped for JSON.
 void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
   (void)data;
@@ -2789,9 +2789,9 @@ moonbit_bytes_t mb_host_perf_read(void) { return moonbit_make_bytes(0, 0); }
 // Whether the record's folder can be opened here (go 0), or opened (go 1) (@hostapi.perf_open).
 int32_t mb_host_perf_open(int32_t go) { return go ? logs_open() : logs_perf_state() >= 0; }
 
-// Notifications (notify.mbt): the system's toasts, win_notify.cpp.
+// Notifications (notify.pion): the system's toasts, win_notify.cpp.
 
-// Scripted runs' input given to the host (src/ui/drive.mbt): the window's picture saved (4), a notification tapped (6)
+// Scripted runs' input given to the host (packages/ui/src/drive.pion): the window's picture saved (4), a notification tapped (6)
 // or looked for (7) by its words (win_notify.cpp), the window resized to "<w>x<h>" points (8), the runner's directory
 // watched (9); the rest is sent to the app itself.
 int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
@@ -3189,11 +3189,11 @@ double mb_host_mem_bytes(void) {
 }
 
 
-// A sign-in in the browser that comes back here (host_native.mbt `browser_login`): win_browser_login.c.
+// A sign-in in the browser that comes back here (host_native.pion `browser_login`): win_browser_login.c.
 
-// Files picked (pick.mbt) and let go on the window (drop.mbt): win_files.h.
+// Files picked (pick.pion) and let go on the window (drop.pion): win_files.h.
 
-// The gallery (gallery.mbt): none on this host; no photo of it picked.
+// The gallery (gallery.pion): none on this host; no photo of it picked.
 int32_t mb_host_gallery_access(void) { return -1; }
 void mb_host_gallery_ask(void) {}
 int32_t mb_host_gallery_answers(void) { return 0; }
@@ -3203,12 +3203,12 @@ moonbit_string_t mb_host_gallery_read_rows(int32_t id) { (void)id; return moonbi
 void mb_host_gallery_read_end(int32_t id) { (void)id; }
 int32_t mb_host_pick_photo(moonbit_string_t src) { (void)src; return 0; }
 
-// Native views over the canvas: win_views.cpp. PDFs (host_native.mbt): win_image.cpp, Windows.Data.Pdf's. (Saving a
-// file: at the end, with keep.mbt's.)
-int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data);  // below, with keep.mbt's
+// Native views over the canvas: win_views.cpp. PDFs (host_native.pion): win_image.cpp, Windows.Data.Pdf's. (Saving a
+// file: at the end, with keep.pion's.)
+int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data);  // below, with keep.pion's
 
 // ---------------------------------------------------------------------------
-// Files kept (keep.mbt) and saved (save_file): into the Downloads known folder (MBUI_DOWNLOADS_DIR instead, for
+// Files kept (keep.pion) and saved (save_file): into the Downloads known folder (MBUI_DOWNLOADS_DIR instead, for
 // scripted runs), either way (no save dialog yet); a name taken gets " (2)", " (3)"… before its extension. Written at
 // once, so each keep is answered as it starts.
 #include <shlobj.h>
@@ -3400,7 +3400,7 @@ void mb_host_keep_end(int32_t id) {
   if (k) k->state = -1;
 }
 
-// Text in a legacy encoding (charset.mbt): Windows' code pages by IANA's names (those a reader meets), decoded by
+// Text in a legacy encoding (charset.pion): Windows' code pages by IANA's names (those a reader meets), decoded by
 // MultiByteToWideChar (a byte with no mapping: U+FFFD).
 #include <wctype.h>
 static UINT cs_page(moonbit_string_t charset) {
@@ -3434,7 +3434,7 @@ moonbit_string_t mb_host_charset_decode(moonbit_bytes_t data, moonbit_string_t c
   return s;
 }
 
-// Marks drawn onto an image (marks.mbt): none on this host yet.
+// Marks drawn onto an image (marks.pion): none on this host yet.
 int32_t mb_host_marks_start(moonbit_bytes_t image, moonbit_string_t marks) { (void)image; (void)marks; return 0; }
 int32_t mb_host_marks_state(int32_t id) { (void)id; return -1; }
 moonbit_bytes_t mb_host_marks_png(int32_t id) { (void)id; return moonbit_make_bytes(0, 0); }

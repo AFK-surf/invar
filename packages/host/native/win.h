@@ -6,7 +6,7 @@
 #ifndef MB_NO_MOONBIT_H
 #include "moonbit.h"
 #else
-// INVAR-EXT: standalone compilation without MoonBit runtime header
+// standalone compilation without MoonBit runtime header
 typedef const uint16_t *moonbit_string_t;
 typedef uint8_t *moonbit_bytes_t;
 #endif
@@ -21,7 +21,7 @@ typedef void (*mb_wheel_fn)(double, double, double, double, int32_t);
 typedef void (*mb_key_fn)(int32_t, int32_t);
 typedef void (*mb_text_fn)(int32_t, moonbit_string_t, int32_t, int32_t);
 typedef void (*mb_outside_fn)(int32_t, int32_t, int32_t);
-// the kinds of what the host does for the app, named as src/ui/hostcall.mbt's outside_* (this host has no gallery,
+// the kinds of what the host does for the app, named as packages/ui/src/hostcall.pion's outside_* (this host has no gallery,
 // marks or update of its own yet)
 enum {
   MB_OUTSIDE_IMAGE = 1,
@@ -97,7 +97,7 @@ int mb_frame_beats(void);
 // renders the last presented frame again into a texture and writes a PNG
 int mb_render_snapshot(const wchar_t *path);
 // renders the last presented frame again and reads the rectangle x, y, w × h of its pixels (from its top left) into
-// `out`: RGBA, premultiplied, rows from the top (host_native.mbt drawn_pixels); 1 when read
+// `out`: RGBA, premultiplied, rows from the top (host_native.pion drawn_pixels); 1 when read
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out);
 // draws instances never presented (a shot's) as a frame is, but `scale` pixels a point into a picture of their own
 // w × h, and reads its pixels as mb_render_drawn_pixels does the frame's; 1 when read
@@ -106,7 +106,7 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
 // what the screen shows of the window's client area, as a PNG
 int mb_screen_snapshot(void *hwnd, const wchar_t *path);
 void mb_atlas_upload(int x, int y, int w, int h, const void *rgba);
-// INVAR-EXT: multi-page glyph atlas bounds check and device-lost notification
+// multi-page glyph atlas bounds check and device-lost notification
 // whether x, y, w × h lies in one page of the atlas (y: page * mb_atlas_size + where on it)
 int mb_atlas_fits(int x, int y, int w, int h);
 // what the atlas held is gone: its generation moves on (win_text.cpp)
@@ -143,10 +143,10 @@ HGLOBAL mb_dib_of_png(const void *png, size_t n);
 // when at least one is made (win_image.cpp)
 int mb_clipboard_image_prepare(const void *data, size_t n, HGLOBAL *out_png, HGLOBAL *out_dib);
 // streams (win_stream.cpp): what stream id is drawn with now (ID3D11ShaderResourceView *), NULL before a frame shows;
-// an instance's image MB_STREAM_TEX + id is it (src/hostapi/stream.mbt)
+// an instance's image MB_STREAM_TEX + id is it (packages/hostapi/src/stream.pion)
 #define MB_STREAM_TEX 4194304
 #define MB_VIEW_TEX 8388608
-// INVAR-EXT: offscreen retained layer textures
+// offscreen retained layer textures
 #define MB_LAYER_TEX 12582912
 int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count);
@@ -171,14 +171,14 @@ uint64_t mb_stream_frame_seq(int id);
 typedef void (*mb_stream_grabbed_fn)(void *arg, const unsigned char *rows, int w, int h, int pitch, double ts);
 int mb_stream_grab(int id, mb_stream_grabbed_fn done, void *arg);
 // the images decoded (or failed) since the last call, each told once to f(1, id, state) on the calling thread (the
-// UI thread, between frames: host_native.mbt's set_outside); freed ones are not told
+// UI thread, between frames: host_native.pion's set_outside); freed ones are not told
 void mb_images_tell(mb_outside_fn f);
 
 // app (win_app.c): asks for a frame from any thread
 void mb_app_wake(void);
 // append one UTF-8 line to the app's log file (win_logs.h: log-*.log)
 void mb_win_log_utf8(const char *text, size_t n);
-// what the host did for the app (`kind`, as hostcall.mbt's outside_*, for `id`) done on another thread: the app told
+// what the host did for the app (`kind`, as hostcall.pion's outside_*, for `id`) done on another thread: the app told
 // on the window's thread, between frames (win_app.c's WM_MB_TOLD)
 void mb_app_told(int kind, int id);
 // stream id, shown by its system video layer, said something (win_stream.cpp), from any thread: the app told between
@@ -238,7 +238,7 @@ int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp);
 int mb_a11y_object(void *hwnd, uintptr_t wp, intptr_t lp, intptr_t *r);
 void *mb_views_cursor(double x, double y);  // HCURSOR of the page under (x, y), or NULL
 void mb_views_rescale(void);
-// what the app awaits of them told as it came, each to f(2, id, state) (host_native.mbt's set_outside; NULL: dropped),
+// what the app awaits of them told as it came, each to f(2, id, state) (host_native.pion's set_outside; NULL: dropped),
 // on the UI thread between frames
 void mb_views_tell(mb_outside_fn f);
 int mb_views_busy(void);       // one still opening, or its picture being taken

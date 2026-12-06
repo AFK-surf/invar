@@ -3,7 +3,7 @@ import "utf16"
 
 // Bidirectional text, UAX #9: each character's embedding level (P2–P3, X1–X10, W1–W7, N0–N2, I1–I2), a line's
 // levels with L1, the visual order of a line's pieces (L2) and the mirrored characters (L4). Explicit embeddings,
-// overrides and isolates are followed; BidiCharacterTest.txt's cases pass (bidi_conformance_test.mbt, a sample).
+// overrides and isolates are followed; BidiCharacterTest.txt's cases pass (a sample of them in this package's tests).
 
 ///|
 // moved to 00_init_order.pion: bidi_table

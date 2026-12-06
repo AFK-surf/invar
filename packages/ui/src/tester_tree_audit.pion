@@ -41,7 +41,7 @@ import "view"
 
 ///|
 fn is_blank_text(s : String) -> Bool {
-  { let __mbt_s_43 = s; let __mbt_sn_43 = __mbt_s_43.length(); let mut __mbt_sp_43 = 0; while __mbt_sp_43 < __mbt_sn_43 { let (__mbt_ch_43, __mbt_spn_43) = utf16::cursor_step(__mbt_s_43, __mbt_sp_43); __mbt_sp_43 = __mbt_spn_43; let ch = __mbt_ch_43;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
       return false
     }

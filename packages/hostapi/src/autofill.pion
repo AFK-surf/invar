@@ -26,7 +26,7 @@ pub fn autofill_ask(host : String) -> Bool {
 
 ///|
 /// The kind the host's word that the person picked a login is told by (set_outside, id 1: one ask at a time; ui's
-/// hostcall.mbt `outside_autofill`, the hosts' OUTSIDE_AUTOFILL).
+/// hostcall.pion `outside_autofill`, the hosts' OUTSIDE_AUTOFILL).
 // moved to 00_init_order.pion: autofill_told
 
 ///|

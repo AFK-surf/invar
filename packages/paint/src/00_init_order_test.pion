@@ -1,5 +1,4 @@
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
-// origin: corner_test.mbt:5:1:33:26
 let ranges : CornerFit = CornerFit::{ least: 6.0, most: 34.0, near: 4.0, far: 16.0 }

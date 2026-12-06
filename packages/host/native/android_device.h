@@ -1,4 +1,4 @@
-// The device beyond the window on Android (src/hostapi/device.mbt): dev.invar.Device does it, these call it. Included at
+// The device beyond the window on Android (packages/hostapi/src/device.pion): dev.invar.Device does it, these call it. Included at
 // the end of android_host.c (its env_, jstr, jbytes, mstr); device_init runs in its JNI_OnLoad.
 
 static jclass device_cls;
@@ -138,7 +138,7 @@ void mb_host_ime_let_go(void) {
   (*env)->CallStaticVoidMethod(env, host_cls, m_ime_let_go);
 }
 
-// ---- an app's own native calls (src/hostapi/native.mbt): dev.invar.Natives answers them ----
+// ---- an app's own native calls (packages/hostapi/src/native.pion): dev.invar.Natives answers them ----
 
 int32_t mb_host_native_call(moonbit_string_t name, moonbit_string_t params) {
   JNIEnv *env = env_();

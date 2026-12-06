@@ -130,7 +130,7 @@ fn Tree::grows_read_in_binding(self : Tree) -> Unit {
     Option::None => "?"
   }
   let said = "GROWSNOW grows_now read in a binding: \{made}"
-  halt::saying(said, loc="ui/src/view/grows_now.mbt:133:3")
+  halt::saying(said, loc="ui/src/view/grows_now.pion:133:3")
 }
 
 ///|

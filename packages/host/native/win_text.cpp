@@ -243,7 +243,7 @@ static void init(void) {
   main_target.wic = wic;
 }
 
-// The faces given (mb_host_face_add, style.mbt): each its files, made into a collection of their own (DirectWrite's
+// The faces given (mb_host_face_add, style.pion): each its files, made into a collection of their own (DirectWrite's
 // font set from the files: a variable file's named weights in it), and the family the files make.
 #define MB_FACES 32
 static struct {
@@ -674,11 +674,11 @@ static IDWriteTextFormat *format_for(double size, int weight, int style) {
 }
 
 // style & 8: no ligatures (words with letter spacing, each cluster spaced on its own): liga and clig off; style & 32:
-// digits all one width (style.mbt style_tabular): tnum; style & 64: a CJK face's marks narrow among Latin letters
-// (style.mbt style_proportional): pwid; the app's words and what people wrote (faces 1 and 2) with the web's
+// digits all one width (style.pion style_tabular): tnum; style & 64: a CJK face's marks narrow among Latin letters
+// (style.pion style_proportional): pwid; the app's words and what people wrote (faces 1 and 2) with the web's
 // alternates, as the Apple hosts set them (apple_text.m face_font: cv11 and ss01, Inter's single-storey a and its open
 // digits; a face without them is as it is); k & 16: per-face ligatures disabled (calt, liga, clig off).
-// INVAR-EXT: bit 5 (k & 32) enables diagonal fractions (style & 128)
+// bit 5 (k & 32) enables diagonal fractions (style & 128)
 static IDWriteTypography *typographies[64];
 
 // the typography of a style's features (NULL: none, the font's own)
@@ -714,7 +714,7 @@ static IDWriteTypography *typography_for(int style) {
       t->AddFontFeature({(DWRITE_FONT_FEATURE_TAG)DWRITE_MAKE_OPENTYPE_TAG('s', 's', '0', '1'), 1});
       t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_KERNING, 1});
     }
-    // INVAR-EXT: diagonal fractions (style & 128)
+    // diagonal fractions (style & 128)
     if (k & 32) t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_FRACTIONS, 1});
     typographies[k] = t;
   }
@@ -1801,7 +1801,7 @@ extern "C" int32_t mb_host_shape(moonbit_string_t text, double size, int32_t wei
   return k;
 }
 
-// The key of a piece of text drawn whole (a word of a joining script): host_native.mbt's text_key.
+// The key of a piece of text drawn whole (a word of a joining script): host_native.pion's text_key.
 extern "C" int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style) {
   init();
   return intern((const WCHAR *)text, Moonbit_array_length(text), size, weight, style);
@@ -1809,8 +1809,8 @@ extern "C" int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t 
 
 // The glyphs' keys and what each is of forgotten (the faces changed, or more than KEYS_MOST of them: each a cluster of a
 // size, weight and style ever shaped, a run left open on changing text growing them without end), the generation moved
-// on. Only where MoonBit reads the generation (text.mbt text_arrive, as a frame starts: what it shaped is dropped as it
-// sees it moved; faces.mbt words_forgotten, what it shaped dropped just before), never where it may still draw by a key
+// on. Only where MoonBit reads the generation (text.pion text_arrive, as a frame starts: what it shaped is dropped as it
+// sees it moved; faces.pion words_forgotten, what it shaped dropped just before), never where it may still draw by a key
 // made before (a face given in a frame); a key past the table draws nothing (mb_host_glyph). What the threads drawing
 // ahead hold is their own (Ahead: its text copied), let go of by ahead_forget.
 #define KEYS_MOST 65536
@@ -1861,7 +1861,7 @@ static void reset_atlas(void) {
   generation++;
 }
 
-// INVAR-EXT: what the atlas held is gone (win_render.cpp: its device made anew): every glyph drawn again.
+// what the atlas held is gone (win_render.cpp: its device made anew): every glyph drawn again.
 extern "C" void mb_atlas_lost(void) { reset_atlas(); }
 
 // What was measured and drawn before a face changed: its formats made again, its glyphs drawn again.
@@ -2309,7 +2309,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   d->color = color == 2;
 }
 
-// ---- drawing ahead: the glyphs a frame shaped (text.mbt glyphs_ahead) and the remaining subpixel phases of any
+// ---- drawing ahead: the glyphs a frame shaped (text.pion glyphs_ahead) and the remaining subpixel phases of any
 // glyph first drawn on the main thread, drawn by threads of their own a phase at a time: each glyph's first at the
 // phase its key says (where its line put it), every glyph's before the rest of any; the frames' thread waits only for
 // the phase it asks for while a thread draws it, and draws one no thread has begun ----
@@ -2317,7 +2317,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
 #define SUB_COUNT 4
 #define SUB_ALL 0x0F
 
-// Horizontal quarter-pixel shift (in device pixels) encoded in bits 26..27 of a glyph key (text.mbt glyph_col_sub: a
+// Horizontal quarter-pixel shift (in device pixels) encoded in bits 26..27 of a glyph key (text.pion glyph_col_sub: a
 // half pixel is one phase, on the column to its right, never split between two):
 // 0 -> 0.0, 1 -> +0.25, 2 -> -0.50, 3 -> -0.25.
 static double sub_dx(int sub) {
@@ -2331,7 +2331,7 @@ static double sub_dx(int sub) {
 
 // One glyph cluster asked to be drawn ahead: what it is drawn from (set before a thread has it, not changed after);
 // under ahead_lock, by phase (bit `sub`), those asked and not begun (`want_mask`), those of them drawn before any other
-// phase of any glyph (`first_mask`: the phase its line put it at, text.mbt laid_ahead), those a thread draws now
+// phase of any glyph (`first_mask`: the phase its line put it at, text.pion laid_ahead), those a thread draws now
 // (`drawing_mask`), those drawn and not taken (`have_mask`, their pictures in `drawn`); whether the frames' thread let
 // go of it (`dropped`: what is still drawn of it then is let go); and how many hold it (`refs`: the frames' thread
 // while it keeps it, each place in a queue, each thread drawing it), freed by the last of them.
@@ -3045,7 +3045,7 @@ extern "C" void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
 }
 
 // The picture of the glyph drawn last, as mb_host_glyph_put would put it, copied out (RGBA, a mask's colour its
-// cover): what words' halo is blurred from (src/ui/halo.mbt). 1 when given.
+// cover): what words' halo is blurred from (packages/ui/src/halo.pion). 1 when given.
 extern "C" int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
   if (key != held_key || !held_px) return 0;
   size_t n = (size_t)held_w * held_h * 4;
@@ -3056,7 +3056,7 @@ extern "C" int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
 
 // Pixels made by MoonBit (a halo, RGBA) put in the atlas, their top left at x, y, as a glyph's are. 1 when put.
 extern "C" int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {
-  // INVAR-EXT: multi-page atlas bounds check
+  // multi-page atlas bounds check
   if (!mb_atlas_fits(x, y, w, h)) return 0;
   if ((size_t)Moonbit_array_length(px) < (size_t)w * h * 4) return 0;
   mb_atlas_upload(x, y, w, h, px);
@@ -3064,7 +3064,7 @@ extern "C" int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h,
 }
 
 // ---------------------------------------------------------------------------
-// The platform's own drawing of a line (textref_native.mbt, for src/textdiff): DirectWrite's text layout with its
+// The platform's own drawing of a line (textref_native.pion, for src/textdiff): DirectWrite's text layout with its
 // default features (ligatures as any app has them) and the fonts above, drawn by Direct2D into a WIC bitmap with the
 // rasterizer settings above, at the places mbui draws the same words.
 

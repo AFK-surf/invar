@@ -22,10 +22,10 @@ test "a JPEG of an 8 by 8 grey: no change from 0 in any component, its blocks en
   let j = jpeg(8, 8, px)
   let a = collections::bytes_to_array(j)
   // SOI ... EOI
-  if !((a[0], a[1]) == (255.to_byte(), 216.to_byte())) { panic("assert_eq failed at pixels_test.mbt:21") }
-  if !((a[a.length() - 2], a[a.length() - 1]) == (255.to_byte(), 217.to_byte())) { panic("assert_eq failed at pixels_test.mbt:22") }
+  if !((a[0], a[1]) == (255.to_byte(), 216.to_byte())) { panic("assert_eq failed at pixels_test.pion:25") }
+  if !((a[a.length() - 2], a[a.length() - 1]) == (255.to_byte(), 217.to_byte())) { panic("assert_eq failed at pixels_test.pion:26") }
   // Y: DC 0 ("00"), EOB ("1010"); Cb and Cr: DC 0 ("00"), EOB ("00"); then ones to the byte: 0010 1000 0000 0011
-  if !(scan_data(j) == ([40.to_byte(), 3.to_byte()])) { panic("assert_eq failed at pixels_test.mbt:24") }
+  if !(scan_data(j) == ([40.to_byte(), 3.to_byte()])) { panic("assert_eq failed at pixels_test.pion:28") }
 }
 
 ///|
@@ -37,9 +37,9 @@ test "a JPEG's frame: its size, three components each whole" {
     at = at + 1
   }
   // its height and width, three components
-  if !(((a[at + 5].to_int() << 8) | a[at + 6].to_int(), (a[at + 7].to_int() << 8) | a[at + 8].to_int()) == (9, 20)) { panic("assert_eq failed at pixels_test.mbt:36") }
-  if !(a[at + 9].to_int() == 3) { panic("assert_eq failed at pixels_test.mbt:37") }
-  if !(([a[at + 11], a[at + 14], a[at + 17]]) == ([17.to_byte(), 17.to_byte(), 17.to_byte()])) { panic("assert_eq failed at pixels_test.mbt:38") }
+  if !(((a[at + 5].to_int() << 8) | a[at + 6].to_int(), (a[at + 7].to_int() << 8) | a[at + 8].to_int()) == (9, 20)) { panic("assert_eq failed at pixels_test.pion:40") }
+  if !(a[at + 9].to_int() == 3) { panic("assert_eq failed at pixels_test.pion:41") }
+  if !(([a[at + 11], a[at + 14], a[at + 17]]) == ([17.to_byte(), 17.to_byte(), 17.to_byte()])) { panic("assert_eq failed at pixels_test.pion:42") }
 }
 
 ///|
@@ -50,8 +50,8 @@ test "a JPEG at quality 90: its tables libjpeg's (Annex K's scaled by 20%)" {
     at = at + 1
   }
   // the luminance table's first (16 → 3) and the chrominance one's first (17 → 3)
-  if !(a[at + 5].to_int() == 3) { panic("assert_eq failed at pixels_test.mbt:49") }
-  if !(a[at + 5 + 65].to_int() == 3) { panic("assert_eq failed at pixels_test.mbt:50") }
+  if !(a[at + 5].to_int() == 3) { panic("assert_eq failed at pixels_test.pion:53") }
+  if !(a[at + 5 + 65].to_int() == 3) { panic("assert_eq failed at pixels_test.pion:54") }
 }
 
 ///|
@@ -64,11 +64,11 @@ test "a picture drawn into a rect: over what is there, as large as the rect, smo
   src[3] = 255.to_byte()
   c.draw(2, 2, src, (0, 0, 2, 2), (0.0, 0.0, 2.0, 2.0))
   let px = c.pixels()
-  if !(([px[0], px[1], px[2], px[3]]) == ([255.to_byte(), 0.to_byte(), 0.to_byte(), 255.to_byte()])) { panic("assert_eq failed at pixels_test.mbt:63") }
+  if !(([px[0], px[1], px[2], px[3]]) == ([255.to_byte(), 0.to_byte(), 0.to_byte(), 255.to_byte()])) { panic("assert_eq failed at pixels_test.pion:67") }
   // the clear pixel beside it: the blue under it
-  if !(([px[4], px[5], px[6], px[7]]) == ([0.to_byte(), 0.to_byte(), 255.to_byte(), 255.to_byte()])) { panic("assert_eq failed at pixels_test.mbt:65") }
+  if !(([px[4], px[5], px[6], px[7]]) == ([0.to_byte(), 0.to_byte(), 255.to_byte(), 255.to_byte()])) { panic("assert_eq failed at pixels_test.pion:69") }
   // past the rect: as it was
-  if !(([px[8], px[9], px[10], px[11]]) == ([0.to_byte(), 0.to_byte(), 255.to_byte(), 255.to_byte()])) { panic("assert_eq failed at pixels_test.mbt:67") }
+  if !(([px[8], px[9], px[10], px[11]]) == ([0.to_byte(), 0.to_byte(), 255.to_byte(), 255.to_byte()])) { panic("assert_eq failed at pixels_test.pion:71") }
   // a red pixel made four across: red through, half way between at its edge with the blue's own
   let d = Canvas::new(8, 1)
   d.fill(0x000000FFL)
@@ -79,9 +79,9 @@ test "a picture drawn into a rect: over what is there, as large as the rect, smo
   one[7] = 255.to_byte()
   d.draw(2, 1, one, (0, 0, 2, 1), (0.0, 0.0, 8.0, 1.0))
   let q = d.pixels()
-  if !(q[0] == (255.to_byte())) { panic("assert_eq failed at pixels_test.mbt:78") }
-  if !(q[7 * 4 + 2] == (255.to_byte())) { panic("assert_eq failed at pixels_test.mbt:79") }
-  if !(q[4 * 4].to_int() > 0 && q[4 * 4].to_int() < 255) { panic("assertion failed at pixels_test.mbt:80: expected true") }
+  if !(q[0] == (255.to_byte())) { panic("assert_eq failed at pixels_test.pion:82") }
+  if !(q[7 * 4 + 2] == (255.to_byte())) { panic("assert_eq failed at pixels_test.pion:83") }
+  if !(q[4 * 4].to_int() > 0 && q[4 * 4].to_int() < 255) { panic("assertion failed at pixels_test.pion:84: expected true") }
 }
 
 ///|
@@ -95,8 +95,8 @@ test "a picture made smaller: each pixel the mean of what it covers" {
   }
   let c = Canvas::new(2, 1)
   c.draw(4, 1, src, (0, 0, 4, 1), (0.0, 0.0, 2.0, 1.0))
-  if !(c.pixels()[0] == (128.to_byte())) { panic("assert_eq failed at pixels_test.mbt:94") }
-  if !(c.pixels()[4] == (128.to_byte())) { panic("assert_eq failed at pixels_test.mbt:95") }
+  if !(c.pixels()[0] == (128.to_byte())) { panic("assert_eq failed at pixels_test.pion:98") }
+  if !(c.pixels()[4] == (128.to_byte())) { panic("assert_eq failed at pixels_test.pion:99") }
 }
 
 ///|
@@ -107,11 +107,11 @@ test "what of a picture is drawn, and the colour of its edge" {
       px[(y * 10 + x) * 4 + 3] = 255.to_byte()
     }
   }
-  if !(drawn_box(10, 10, px) == (2, 3, 8, 6)) { panic("assert_eq failed at pixels_test.mbt:106") }
-  if !(drawn_box(10, 10, FixedArray::make(400, 0.to_byte())) == (0, 0, 10, 10)) { panic("assert_eq failed at pixels_test.mbt:107") }
+  if !(drawn_box(10, 10, px) == (2, 3, 8, 6)) { panic("assert_eq failed at pixels_test.pion:110") }
+  if !(drawn_box(10, 10, FixedArray::make(400, 0.to_byte())) == (0, 0, 10, 10)) { panic("assert_eq failed at pixels_test.pion:111") }
   let c = Canvas::new(40, 40)
   c.fill(0x336699FFL)
-  if !(edge_colour(40, 40, c.pixels()) == "#336699") { panic("assert_eq failed at pixels_test.mbt:110") }
+  if !(edge_colour(40, 40, c.pixels()) == "#336699") { panic("assert_eq failed at pixels_test.pion:114") }
 }
 
 ///|
@@ -135,10 +135,10 @@ test "a ThumbHash drawn back as the reference does, and its proportions" {
         "pixels_test decoded pixels mismatch",
       )
       // thumbHashToApproximateAspectRatio: 5 / 7
-      if !(thumbhash_ratio(hash) == Some(5.0 / 7.0)) { panic("assert_eq failed at pixels_test.mbt:132") }
-      { let __mbt_aa_43 = thumbhash("\x01\x02".to_bytes()); if !(__mbt_aa_43 == None) { panic("assert_eq failed at pixels_test.mbt:133") } }
+      if !(thumbhash_ratio(hash) == Some(5.0 / 7.0)) { panic("assert_eq failed at pixels_test.pion:138") }
+      { let actual_1 = thumbhash("\x01\x02".to_bytes()); if !(actual_1 == None) { panic("assert_eq failed at pixels_test.pion:139") } }
     }
-    _ => { { let __mbt_aa_38 = "no picture"; panic("abort: fail at " + "pixels_test.mbt:118" + ": " + __mbt_aa_38) } }
+    _ => { { let actual_2 = "no picture"; panic("abort: fail at " + "pixels_test.pion:141" + ": " + actual_2) } }
   }
 }
 
@@ -172,11 +172,11 @@ fn exif_note(orientation : Int, le : Bool) -> Array[Byte] {
 test "a JPEG's size as it is shown: its frame's, turned a quarter where its EXIF says" {
   let a = collections::bytes_to_array(jpeg(20, 9, FixedArray::make(20 * 9 * 4, 255.to_byte())))
   let noted = fn(note : Array[Byte]) { collections::bytes_from_array(collections::arr_concat(collections::arr_concat(collections::array_slice_clamp(a, 0, 2), note), collections::array_slice_clamp(a, 2, a.length()))) }
-  if !(image_size(collections::bytes_from_array(a)) == Some((20, 9))) { panic("assert_eq failed at pixels_test.mbt:166") }
-  if !(image_size(noted(exif_note(6, true))) == Some((9, 20))) { panic("assert_eq failed at pixels_test.mbt:167") }
-  if !(image_size(noted(exif_note(8, false))) == Some((9, 20))) { panic("assert_eq failed at pixels_test.mbt:168") }
-  if !(image_size(noted(exif_note(3, true))) == Some((20, 9))) { panic("assert_eq failed at pixels_test.mbt:169") }
-  if !(image_size(noted(exif_note(1, false))) == Some((20, 9))) { panic("assert_eq failed at pixels_test.mbt:170") }
+  if !(image_size(collections::bytes_from_array(a)) == Some((20, 9))) { panic("assert_eq failed at pixels_test.pion:175") }
+  if !(image_size(noted(exif_note(6, true))) == Some((9, 20))) { panic("assert_eq failed at pixels_test.pion:176") }
+  if !(image_size(noted(exif_note(8, false))) == Some((9, 20))) { panic("assert_eq failed at pixels_test.pion:177") }
+  if !(image_size(noted(exif_note(3, true))) == Some((20, 9))) { panic("assert_eq failed at pixels_test.pion:178") }
+  if !(image_size(noted(exif_note(1, false))) == Some((20, 9))) { panic("assert_eq failed at pixels_test.pion:179") }
 }
 
 ///|
@@ -234,11 +234,11 @@ fn heic_sample(brand : String, w : Int, h : Int, rot? : Int, thumb? : (Int, Int)
 
 ///|
 test "a HEIC or AVIF picture's size as it is shown: its primary item's ispe, turned a quarter where its irot says" {
-  if !(image_size(heic_sample("heic", 4032, 3024)) == Some((4032, 3024))) { panic("assert_eq failed at pixels_test.mbt:224") }
-  if !(image_size(heic_sample("heic", 4032, 3024, rot=1)) == Some((3024, 4032))) { panic("assert_eq failed at pixels_test.mbt:225") }
-  if !(image_size(heic_sample("heic", 4032, 3024, rot=2)) == Some((4032, 3024))) { panic("assert_eq failed at pixels_test.mbt:226") }
-  if !(image_size(heic_sample("heic", 4032, 3024, rot=3, thumb=(512, 384))) == Some((3024, 4032))) { panic("assert_eq failed at pixels_test.mbt:227") }
-  if !(image_size(heic_sample("avif", 1920, 1080)) == Some((1920, 1080))) { panic("assert_eq failed at pixels_test.mbt:228") }
+  if !(image_size(heic_sample("heic", 4032, 3024)) == Some((4032, 3024))) { panic("assert_eq failed at pixels_test.pion:237") }
+  if !(image_size(heic_sample("heic", 4032, 3024, rot=1)) == Some((3024, 4032))) { panic("assert_eq failed at pixels_test.pion:238") }
+  if !(image_size(heic_sample("heic", 4032, 3024, rot=2)) == Some((4032, 3024))) { panic("assert_eq failed at pixels_test.pion:239") }
+  if !(image_size(heic_sample("heic", 4032, 3024, rot=3, thumb=(512, 384))) == Some((3024, 4032))) { panic("assert_eq failed at pixels_test.pion:240") }
+  if !(image_size(heic_sample("avif", 1920, 1080)) == Some((1920, 1080))) { panic("assert_eq failed at pixels_test.pion:241") }
 }
 
 ///|
@@ -260,20 +260,20 @@ test "a 4-bit indexed PNG with PLTE and tRNS decodes back to its size and RGBA p
       }
     }
     let png = png_indexed(w, h, palette, alphas, indices)
-    if !(image_size(png) == Some((w, h))) { panic("assert_eq failed at pixels_test.mbt:250") }
+    if !(image_size(png) == Some((w, h))) { panic("assert_eq failed at pixels_test.pion:263") }
     match decode_png(png) {
       Some((dw, dh, rgba)) => {
 
-        if !((dw, dh) == (w, h)) { panic("assert_eq failed at pixels_test.mbt:252") }
+        if !((dw, dh) == (w, h)) { panic("assert_eq failed at pixels_test.pion:267") }
         for i in 0..<(w * h) {
           let idx = indices[i].to_int()
-          if !(rgba[i * 4] == palette[idx * 3]) { panic("assert_eq failed at pixels_test.mbt:255") }
-          if !(rgba[i * 4 + 1] == palette[idx * 3 + 1]) { panic("assert_eq failed at pixels_test.mbt:256") }
-          if !(rgba[i * 4 + 2] == palette[idx * 3 + 2]) { panic("assert_eq failed at pixels_test.mbt:257") }
-          if !(rgba[i * 4 + 3] == alphas[idx]) { panic("assert_eq failed at pixels_test.mbt:258") }
+          if !(rgba[i * 4] == palette[idx * 3]) { panic("assert_eq failed at pixels_test.pion:270") }
+          if !(rgba[i * 4 + 1] == palette[idx * 3 + 1]) { panic("assert_eq failed at pixels_test.pion:271") }
+          if !(rgba[i * 4 + 2] == palette[idx * 3 + 2]) { panic("assert_eq failed at pixels_test.pion:272") }
+          if !(rgba[i * 4 + 3] == alphas[idx]) { panic("assert_eq failed at pixels_test.pion:273") }
         }
       }
-      _ => { { let __mbt_aa_66 = "decode_png failed"; panic("abort: fail at " + "pixels_test.mbt:251" + ": " + __mbt_aa_66) } }
+      _ => { { let actual_3 = "decode_png failed"; panic("abort: fail at " + "pixels_test.pion:276" + ": " + actual_3) } }
     }
   }
 }
@@ -291,7 +291,7 @@ fn png_ref_before(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
   let chunk = fn(kind : String, body : Array[Byte]) {
     u32(out, body.length())
     let start = out.length()
-    { let __mbt_s_286 = kind; let __mbt_sn_286 = __mbt_s_286.length(); let mut __mbt_sp_286 = 0; while __mbt_sp_286 < __mbt_sn_286 { let (__mbt_ch_286, __mbt_spn_286) = utf16::cursor_step(__mbt_s_286, __mbt_sp_286); __mbt_sp_286 = __mbt_spn_286; let ch = __mbt_ch_286;
+    { let text = kind; let text_len = text.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text, pos_1); pos_1 = next_pos; let ch = cp_1;
       out.push(ch.to_int().to_byte())
     } }
     out.extend(body)
@@ -360,12 +360,12 @@ test "pixels.png matches reference byte-for-byte on 0x0, 1x1, 5552-byte Adler bo
       seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
       rgba[i] = ((seed >> 16) & 0xFF).to_byte()
     }
-    if !((png(w, h, rgba) == png_ref_before(w, h, rgba))) { panic("assertion failed at pixels_test.mbt:345: " + ("random \{w}x\{h}")) }
+    if !((png(w, h, rgba) == png_ref_before(w, h, rgba))) { panic("assertion failed at pixels_test.pion:363: " + ("random \{w}x\{h}")) }
   }
   // All-0xFF at Adler-32 5552-byte boundary and multi-deflate-block boundary
   for size in [(1388, 2), (300, 300)] {
     let (w, h) = size
     let full = FixedArray::make(w * h * 4, 255.to_byte())
-    if !((png(w, h, full) == png_ref_before(w, h, full))) { panic("assertion failed at pixels_test.mbt:351: " + ("0xFF \{w}x\{h}")) }
+    if !((png(w, h, full) == png_ref_before(w, h, full))) { panic("assertion failed at pixels_test.pion:369: " + ("0xFF \{w}x\{h}")) }
   }
 }

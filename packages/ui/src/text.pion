@@ -657,7 +657,7 @@ pub fn set_web_lines(on : Bool) -> Unit {
       k.shaped.clear_lays()
     }
     for f in text_cache.fonts {
-      { let __mbt_mit_360 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_360.next)() { Some((_, s)) => {
+      { let iter_1 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_1.next)() { Some((_, s)) => {
         s.clear_lays()
       }, None => break } } }
     }
@@ -943,7 +943,7 @@ fn seg_shapes_thin() -> Unit {
   let mut oldest = now
   let mut newest = -1
   for f in text_cache.seg_fonts {
-    { let __mbt_mit_646 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_646.next)() { Some((_, s)) => {
+    { let iter_2 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_2.next)() { Some((_, s)) => {
       if s.used < now {
         oldest = imin(oldest, s.used)
         newest = imax(newest, s.used)
@@ -957,7 +957,7 @@ fn seg_shapes_thin() -> Unit {
   let mut kept = 0
   for f in text_cache.seg_fonts {
     let gone : Array[String] = []
-    { let __mbt_mit_658 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_658.next)() { Some((t, s)) => {
+    { let iter_3 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_3.next)() { Some((t, s)) => {
       if s.used <= cut {
         gone.push(t)
       }
@@ -985,7 +985,7 @@ fn shapes_thin() -> Unit {
   let mut oldest = now
   let mut newest = -1
   for f in text_cache.fonts {
-    { let __mbt_mit_687 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_687.next)() { Some((_, s)) => {
+    { let iter_4 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_4.next)() { Some((_, s)) => {
       if s.used < now {
         oldest = imin(oldest, s.used)
         newest = imax(newest, s.used)
@@ -999,7 +999,7 @@ fn shapes_thin() -> Unit {
   let mut kept = 0
   for f in text_cache.fonts {
     let gone : Array[String] = []
-    { let __mbt_mit_699 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_699.next)() { Some((t, s)) => {
+    { let iter_5 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_5.next)() { Some((t, s)) => {
       if s.used <= cut {
         s.clear_lays()
         gone.push(t)
@@ -1031,7 +1031,7 @@ fn clear_shapes() -> Unit {
   for f in text_cache.fonts {
     // a shape and its last layout refer to each other (reference counts
     // never free a cycle): let go of the layout first
-    { let __mbt_mit_729 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_729.next)() { Some((_, s)) => {
+    { let iter_6 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_6.next)() { Some((_, s)) => {
       s.clear_lays()
     }, None => break } } }
     f.map.clear()
@@ -1064,7 +1064,7 @@ fn forget_words_for_face(face : Int) -> Unit {
   let mut shaped = 0
   for f in text_cache.fonts {
     if hostapi::face_of_style(f.style) == face || f.cjk_slot == face {
-      { let __mbt_mit_760 = collections::ordered_map_iter_lazy(f.map); while true { match (__mbt_mit_760.next)() { Some((_, s)) => {
+      { let iter_7 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_7.next)() { Some((_, s)) => {
         s.clear_lays()
       }, None => break } } }
       f.map.clear()
@@ -1106,7 +1106,7 @@ fn forget_words_for_face(face : Int) -> Unit {
   }
   rich_forget_face(face)
   let gone_metrics : Array[Int64] = []
-  { let __mbt_mit_802 = collections::ordered_map_iter_lazy(text_cache.metrics); while true { match (__mbt_mit_802.next)() { Some((k, _)) => {
+  { let iter_8 = collections::ordered_map_iter_lazy(text_cache.metrics); while true { match (iter_8.next)() { Some((k, _)) => {
     if hostapi::face_of_style((k & 8191L).to_int()) == face {
       gone_metrics.push(k)
     }
@@ -1115,7 +1115,7 @@ fn forget_words_for_face(face : Int) -> Unit {
     text_cache.metrics.remove(k)
   }
   let gone_marks : Array[Int] = []
-  { let __mbt_mit_811 = collections::ordered_map_iter_lazy(marks_narrow); while true { match (__mbt_mit_811.next)() { Some((k, _)) => {
+  { let iter_9 = collections::ordered_map_iter_lazy(marks_narrow); while true { match (iter_9.next)() { Some((k, _)) => {
     if hostapi::face_of_style(k >> 12) == face {
       gone_marks.push(k)
     }
@@ -1124,7 +1124,7 @@ fn forget_words_for_face(face : Int) -> Unit {
     marks_narrow.remove(k)
   }
   let gone_stops : Array[Int] = []
-  { let __mbt_mit_820 = collections::ordered_map_iter_lazy(spaced_stops_left); while true { match (__mbt_mit_820.next)() { Some((k, _)) => {
+  { let iter_10 = collections::ordered_map_iter_lazy(spaced_stops_left); while true { match (iter_10.next)() { Some((k, _)) => {
     if (k >> 12) == face {
       gone_stops.push(k)
     }
@@ -3205,7 +3205,7 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     Option::None => {
       atlas_ran_short(key, w, h)
-      glyph_kept(key, { let __mbt_su_b_161 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: __mbt_su_b_161.gw, gh: __mbt_su_b_161.gh, ox: __mbt_su_b_161.ox, oy: __mbt_su_b_161.oy, color: __mbt_su_b_161.color, plot: __mbt_su_b_161.plot, in_colour: __mbt_su_b_161.in_colour, sc: __mbt_su_b_161.sc } })
+      glyph_kept(key, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
       no_glyph
     }
   }
@@ -3269,7 +3269,7 @@ fn one_line(texts : Array[String]) -> Option[Array[String]] {
 
     let chars : Array[(Char, Int)] = []
     for k, s in texts {
-      { let __mbt_s_2346 = s; let __mbt_sn_2346 = __mbt_s_2346.length(); let mut __mbt_sp_2346 = 0; while __mbt_sp_2346 < __mbt_sn_2346 { let (__mbt_ch_2346, __mbt_spn_2346) = utf16::cursor_step(__mbt_s_2346, __mbt_sp_2346); __mbt_sp_2346 = __mbt_spn_2346; let ch = __mbt_ch_2346;
+      { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
         chars.push((ch, k))
       } }
     }

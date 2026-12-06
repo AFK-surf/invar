@@ -5,11 +5,11 @@ import "view"
 // as the pointer goes on to its neighbour (a toolbar's icon buttons, one after another: Radix's Tooltip and its
 // Provider's `skipDelayDuration`, WAI-ARIA's tooltip pattern). Of a group of triggers (`TooltipGroup[K]`) one tip
 // shows at a time: the one its caller keeps (`shown`) and is told to change (`show`), as a combobox's active option
-// is (headless.mbt, State); the group keeps only when one last closed and what is waited for.
+// is (headless.pion, State); the group keeps only when one last closed and what is waited for.
 //
 // When it opens. A trigger (any node: a button's, a toggle's, a status mark's) is told as the pointer comes over it
 // (View::pointed: a mouse's, never a finger's, so a tap or a long press on a phone shows no tip: what a finger holds
-// up is the control's own `Hold`, button.mbt). Its tip opens `open_delay_ms` after that moment (View::at_moment),
+// up is the control's own `Hold`, button.pion). Its tip opens `open_delay_ms` after that moment (View::at_moment),
 // unless the group is warm: another trigger's tip shows now, or one closed no more than `warmup_ms` before: then at
 // once. The keyboard's focus coming to it so that it shows (View::focus_shown: by Tab, not by a press) opens it at
 // once.

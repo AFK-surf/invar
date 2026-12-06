@@ -1,4 +1,4 @@
-// Native Windows video and audio player (host_native.mbt's view_*, kind 1): Microsoft Media Foundation
+// Native Windows video and audio player (host_native.pion's view_*, kind 1): Microsoft Media Foundation
 // (IMFMediaEngine in frame-server mode + IMFSourceReader for off-player frame grabs + native MP4/MOV sample-table
 // parser for frame timestamps), with zero WebView2 dependency.
 //

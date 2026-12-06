@@ -3,7 +3,7 @@ import "dmath"
 // Motion's easing functions (motion-utils src/easing, motion.dev, MIT), as functions of progress 0 → 1: cubic_bezier
 // (Motion's own solver: Newton's steps kept in a bisection bracket, so not quantised; exactly 0 and 1 at the ends),
 // the named curves, steps, and the modifiers that mirror and reverse a curve. Ported from Motion: Copyright (c) 2024
-// Motion B.V., MIT licence. (Ease, in spec.mbt, is Compose's way of playing the CSS curves, for invar's own
+// Motion B.V., MIT licence. (Ease, in spec.pion, is Compose's way of playing the CSS curves, for invar's own
 // motions; these are Motion's.)
 
 ///|

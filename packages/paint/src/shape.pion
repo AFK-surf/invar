@@ -3,7 +3,7 @@ import "pixels"
 
 // What is drawn, as data (no Ctx, no tree of nodes, no host): shapes (outlines filled and stroked) and glass (a box
 // whose ground is what is drawn under it). The old views (ui) and the window's tree (view) say what they draw in these;
-// the host makes the frame's scene of them. How a shape is drawn (its bands, its pieces) is ui's shape.mbt.
+// the host makes the frame's scene of them. How a shape is drawn (its bands, its pieces) is ui's shape.pion.
 
 ///|
 /// A shape: its outlines (each its points x0 y0 x1 y1 …, from the top left of the box it is drawn in, and whether it

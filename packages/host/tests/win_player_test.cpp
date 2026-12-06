@@ -10,7 +10,7 @@
 // 3. IMFMediaEngine loads packages/host/tests/fixtures/playcheck.mp4 from WinByteStream without WebView2, reports ready (1000 ms, 64x48),
 //    plays to ended (even without an audio device or hardware GPU), and IMFSourceReader grab_frame(500 ms) produces a
 //    valid PNG whose decoded center pixel is red (R > 200, G < 60, B < 60).
-// 4. Empty media (total == 0, as in viewcheck.mbt) fails cleanly with player_failure == -4.
+// 4. Empty media (total == 0, as the view check feeds it) fails cleanly with player_failure == -4.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
@@ -451,7 +451,7 @@ int main(void) {
     delete v;
   }
 
-  // Test 3: Empty media (viewcheck.mbt pattern: b"", total=-1, more=0) fails cleanly with player_failure == -4
+  // Test 3: Empty media (view check pattern: b"", total=-1, more=0) fails cleanly with player_failure == -4
   {
     View *v = new View;
     v->vid = 2;

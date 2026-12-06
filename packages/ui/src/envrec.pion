@@ -122,7 +122,7 @@ fn settings_at_frame(w : Double, h : Double, scale : Double) -> Unit {
     return
   }
   settings_kept.v = said
-  line(({ let __mbt_pairs_138_8 : Array[(String, codec::Json)] = [("settings", codec::Json::object(m))]; collections::ordered_map_from_array(__mbt_pairs_138_8) }))
+  line(({ let pairs_1 : Array[(String, codec::Json)] = [("settings", codec::Json::object(m))]; collections::ordered_map_from_array(pairs_1) }))
 }
 
 ///|

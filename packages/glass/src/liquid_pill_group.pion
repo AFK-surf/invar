@@ -94,8 +94,8 @@ pub fn bind_pill_press_by(child : view::View, down : () -> Bool) -> Unit {
       scope_.count = if scope_.count > 0 { scope_.count - 1 } else { 0 }
       if scope_.count == 0 {
         let (_, ly) = scope_.fx.get()
-        scope_.fx.set((None, ly), loc="ui/src/glass/liquid_pill_group.mbt:90:9-90:33")
-        scope_.press_way.go(scope_.pill, 0.0, motion::backdrop_press_spring, loc="ui/src/glass/liquid_pill_group.mbt:91:9-91:75")
+        scope_.fx.set((None, ly), loc="ui/src/glass/liquid_pill_group.pion:97:9-97:88")
+        scope_.press_way.go(scope_.pill, 0.0, motion::backdrop_press_spring, loc="ui/src/glass/liquid_pill_group.pion:98:9-98:132")
       }
     }
   }
@@ -109,9 +109,9 @@ pub fn bind_pill_press_by(child : view::View, down : () -> Bool) -> Unit {
         let (gx, gy, _, _) = scope_.pill.placed_window_now()
         let (cx, cy, cw, ch) = child.placed_window_now()
         let (_, ly) = scope_.fx.get()
-        scope_.fx.set((Some((cx - gx + cw / 2.0, cy - gy + ch / 2.0)), ly), loc="ui/src/glass/liquid_pill_group.mbt:105:9-105:75")
+        scope_.fx.set((Some((cx - gx + cw / 2.0, cy - gy + ch / 2.0)), ly), loc="ui/src/glass/liquid_pill_group.pion:112:9-112:133")
       }
-      scope_.press_way.go(scope_.pill, 1.0, motion::backdrop_press_spring, loc="ui/src/glass/liquid_pill_group.mbt:107:7-107:73")
+      scope_.press_way.go(scope_.pill, 1.0, motion::backdrop_press_spring, loc="ui/src/glass/liquid_pill_group.pion:114:7-114:132")
     } else {
       release()
     }
@@ -255,15 +255,15 @@ pub fn liquid_pill_group_node(parent : view::View, body : (view::View) -> Unit, 
       }
     }
     match direction {
-      PillDirection::Horizontal => g.row(.Is(true), loc="ui/src/glass/liquid_pill_group.mbt:273:21-273:36").height(.Is(Some(height)), loc="ui/src/glass/liquid_pill_group.mbt:273:21-273:61") |> ignore
-      PillDirection::Vertical => g.width(.Is(Some(height)), loc="ui/src/glass/liquid_pill_group.mbt:274:19-274:44") |> ignore
+      PillDirection::Horizontal => g.row(.Is(true), loc="ui/src/glass/liquid_pill_group.pion:258:36-258:110").height(.Is(Some(height)), loc="ui/src/glass/liquid_pill_group.pion:258:36-258:194") |> ignore
+      PillDirection::Vertical => g.width(.Is(Some(height)), loc="ui/src/glass/liquid_pill_group.pion:259:34-259:118") |> ignore
     }
     g
-    .radius(.Is(r), loc="ui/src/glass/liquid_pill_group.mbt:276:5-277:19")
-    .padding(.Is((pad, py, pad, py)), loc="ui/src/glass/liquid_pill_group.mbt:276:5-278:37")
-    .gap(.Is(gap), loc="ui/src/glass/liquid_pill_group.mbt:276:5-279:18")
-    .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_pill_group.mbt:276:5-280:32")
-    .shrink(.Is(0.0), loc="ui/src/glass/liquid_pill_group.mbt:276:5-281:21")
+    .radius(.Is(r), loc="ui/src/glass/liquid_pill_group.pion:262:5-262:76")
+    .padding(.Is((pad, py, pad, py)), loc="ui/src/glass/liquid_pill_group.pion:263:5-263:94")
+    .gap(.Is(gap), loc="ui/src/glass/liquid_pill_group.pion:264:5-264:75")
+    .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_pill_group.pion:265:5-265:103")
+    .shrink(.Is(0.0), loc="ui/src/glass/liquid_pill_group.pion:266:5-266:78")
     .glass(.By(fn() {
       let (sp, ly) = fx_sig.get()
       if ly != 0 {
@@ -274,8 +274,8 @@ pub fn liquid_pill_group_node(parent : view::View, body : (view::View) -> Unit, 
       } else {
         Some(make_glass(sp, ly))
       }
-    }), loc="ui/src/glass/liquid_pill_group.mbt:276:5-292:8")
-    .scale(.By(fn() { 1.0 + 0.05 * press_way.shown(g) }), about=.At(0.5, 0.5), moves_besides=false, loc="ui/src/glass/liquid_pill_group.mbt:276:5-293:98")
+    }), loc="ui/src/glass/liquid_pill_group.pion:267:5-277:64")
+    .scale(.By(fn() { 1.0 + 0.05 * press_way.shown(g) }), about=.At(0.5, 0.5), moves_besides=false, loc="ui/src/glass/liquid_pill_group.pion:278:5-278:157")
     .edge(.By(fn() {
       if g.glass_solid() {
         match solid_edge {
@@ -285,7 +285,7 @@ pub fn liquid_pill_group_node(parent : view::View, body : (view::View) -> Unit, 
       } else {
         (0.0, clear)
       }
-    }), loc="ui/src/glass/liquid_pill_group.mbt:276:5-303:8")
+    }), loc="ui/src/glass/liquid_pill_group.pion:279:5-288:64")
     .shadow(.By(fn() {
       let ly = fx_sig.get().1
       if ly != 0 {
@@ -296,12 +296,12 @@ pub fn liquid_pill_group_node(parent : view::View, body : (view::View) -> Unit, 
       } else {
         rest_shadow()
       }
-    }), loc="ui/src/glass/liquid_pill_group.mbt:276:5-314:8")
-    .shadow_outside(.Is(true), loc="ui/src/glass/liquid_pill_group.mbt:276:5-315:30")
-    .clips(.Is(true), loc="ui/src/glass/liquid_pill_group.mbt:276:5-316:21")
+    }), loc="ui/src/glass/liquid_pill_group.pion:289:5-299:64")
+    .shadow_outside(.Is(true), loc="ui/src/glass/liquid_pill_group.pion:300:5-300:87")
+    .clips(.Is(true), loc="ui/src/glass/liquid_pill_group.pion:301:5-301:78")
     .lends(pill_press_lent, scope_)
     .lends(liquid_pill_trigger_lent, trig_scope)
     |> ignore
     body(g)
-  }, loc="ui/src/glass/liquid_pill_group.mbt:161:3-321:5")
+  }, loc="ui/src/glass/liquid_pill_group.pion:160:3-306:61")
 }

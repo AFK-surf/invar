@@ -62,7 +62,7 @@ pub fn arr_filter[T](xs : Array[T], f : (T) -> Bool) -> Array[T] {
   out
 }
 
-/// `xs.retain(f)` (in-place filter matching `core/builtin/array.mbt:2086`).
+/// `xs.retain(f)` (in-place filter matching MoonBit core `Array::retain`).
 /// Zero-copy fast path; panics fail-closed if an indirect alias mutates `xs.length()` during `f`.
 pub fn arr_retain[T](xs : Array[T], f : (T) -> Bool) -> Unit {
   let n = xs.length()
@@ -91,7 +91,7 @@ pub fn arr_retain[T](xs : Array[T], f : (T) -> Bool) -> Unit {
   }
 }
 
-/// `xs.filter_map(f)` (matching `core/builtin/array.mbt:2868`).
+/// `xs.filter_map(f)` (matching MoonBit core `Array::filter_map`).
 /// Zero-copy fast path; panics fail-closed if an indirect alias mutates `xs.length()` during `f`.
 pub fn arr_filter_map[T, U](xs : Array[T], f : (T) -> Option[U]) -> Array[U] {
   let out : Array[U] = []

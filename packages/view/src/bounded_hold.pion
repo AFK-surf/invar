@@ -167,7 +167,7 @@ pub fn HoldGate::acknowledge(self : HoldGate) -> Unit {
 ///|
 fn HoldRun::new(node : View, most : Double, check : () -> Bool, still : () -> Bool, give_up : () -> Unit, go : () -> Unit, loc : String) -> HoldRun {
   if !(most >= 0.0 && most < Double::from_bits(0x7ff0000000000000L)) {
-    halt::saying("HoldGate requires a finite, non-negative most at " + source_place(loc), loc="ui/src/view/bounded_hold.mbt:173:5")
+    halt::saying("HoldGate requires a finite, non-negative most at " + source_place(loc), loc="ui/src/view/bounded_hold.pion:170:5")
   }
   HoldRun::{
     node: node, most: most, check: check, still: still, give_up: give_up, go: go, loc: loc,
@@ -309,7 +309,7 @@ fn HoldGate::start(self : HoldGate, run : HoldRun) -> Unit {
   let t0 = node.cause_at()
   let deadline = t0 + run.most
   if !(deadline < Double::from_bits(0x7ff0000000000000L)) {
-    halt::saying("HoldGate deadline is out of range at " + source_place(run.loc), loc="ui/src/view/bounded_hold.mbt:325:5")
+    halt::saying("HoldGate deadline is out of range at " + source_place(run.loc), loc="ui/src/view/bounded_hold.pion:312:5")
   }
   if deadline <= t0 {
     self.finish(run, .Ready)

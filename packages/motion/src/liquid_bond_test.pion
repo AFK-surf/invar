@@ -1,5 +1,5 @@
 // Tests for LiquidBond capillary liquid bridge hysteresis, cross-time solver, and 2D surface gap functions.
-// Ported 1:1 from libs/mbui/src/motion/liquid_bond_test.mbt.
+// Ported 1:1 from packages/motion/src/liquid_bond_test.pion.
 
 import "ui"
 

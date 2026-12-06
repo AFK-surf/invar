@@ -190,10 +190,10 @@ pub fn View::focus_shown(self : View) -> Bool {
 /// modal layer over them says not, Tree::allows; not leaving, not said to take no press; in use, View::in_use).
 pub fn Tree::focus_order(self : Tree) -> Array[FocusAt] {
   let out : Array[FocusAt] = []
-  let __mbt_cap_3_out = out; let __mbt_cap_3_self = self; ()
+  let out_cap = out; let self_cap = self; ()
 
   if self.nodes.length() > 0 {
-    __mbt_local_Tree__focus_order_walk_3(__mbt_cap_3_out, __mbt_cap_3_self, 0)
+    tree_focus_order_walk(out_cap, self_cap, 0)
   }
   out
 }
@@ -320,7 +320,7 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool) -> Unit {
   // (told as one change: batch before keys_end so an effect observing keys_ended() cannot re-enter focus_to
   // before the outer focus / focus_within / focus_shown updates finish and overwrite the redirected focus)
   signals::start_batch()
-  // (a sequence of keys under way ends as the focus moves: keymap.mbt)
+  // (a sequence of keys under way ends as the focus moves: keymap.pion)
   if was != id {
     self.keys_end(KeysEnd::FocusMoved)
   }
@@ -868,15 +868,15 @@ pub fn Tree::keys_own(self : Tree, id : NodeId) -> Bool {
 pub fn Tree::focus_park(self : Tree, id : NodeId, visible : Bool) -> Unit {
   self.focus_parked = Some((id, visible))
 }
-fn __mbt_local_Tree__focus_order_walk_3(__mbt_cap_3_out : Array[FocusAt], __mbt_cap_3_self : Tree, at : Int) -> Unit {
-  let n = __mbt_cap_3_self.nodes[at]
+fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int) -> Unit {
+  let n = self_cap.nodes[at]
   if !n.live {
     return
   }
-  if (n.hosted || (n.input.focusable && n.input.focus_tab)) && __mbt_cap_3_self.keys_at(at) {
-    __mbt_cap_3_out.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen }, hosted: n.hosted, keys: n.input.focus_keys })
+  if (n.hosted || (n.input.focusable && n.input.focus_tab)) && self_cap.keys_at(at) {
+    out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen }, hosted: n.hosted, keys: n.input.focus_keys })
   }
-  for k in __mbt_cap_3_self.kids_in_order(at) {
-    __mbt_local_Tree__focus_order_walk_3(__mbt_cap_3_out, __mbt_cap_3_self, k)
+  for k in self_cap.kids_in_order(at) {
+    tree_focus_order_walk(out_cap, self_cap, k)
   }
 }

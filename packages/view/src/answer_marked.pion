@@ -2,9 +2,9 @@ import "flex"
 import "collections"
 import "signals"
 
-// What an answer changed at once (answering.mbt), marked where it changed: a structure's part made or let go as an
+// What an answer changed at once (answering.pion), marked where it changed: a structure's part made or let go as an
 // answer told it (View::comes, at once), a property set again by a binding whose read an answer wrote (Tree::queued's
-// `answered`). What judges how what moves goes from frame to frame (ui's sizes_steady.mbt) reads them for the frame
+// `answered`). What judges how what moves goes from frame to frame (ui's sizes_steady.pion) reads them for the frame
 // that shows them: a step there, in the column of what was marked, while nothing in that column was on its way, is the
 // answer's change done at once, as it must be done, with no jolt. A step in
 // a column with a way going is said as ever.
@@ -30,8 +30,8 @@ fn Tree::answer_mark(self : Tree, at : Int) -> Unit {
 
 ///|
 /// The nodes an answer changed at once at a moment from `from` to `to` (Tree::answer_mark), each once, still in the
-/// tree, none let go of: for a judge of the frame that reads them beside the one that takes them (ui's rows_steady.mbt
-/// reads them, its sizes_steady.mbt then takes them with Tree::answered_between: taken by the first, the second found
+/// tree, none let go of: for a judge of the frame that reads them beside the one that takes them (ui's rows_steady.pion
+/// reads them, its sizes_steady.pion then takes them with Tree::answered_between: taken by the first, the second found
 /// none and an answer's first value done at once was said a jolt).
 pub fn Tree::answered_in(self : Tree, from : Double, to : Double) -> Array[Int] {
   let out : Array[Int] = []
@@ -71,7 +71,7 @@ pub fn Tree::answered_between(self : Tree, from : Double, to : Double) -> Array[
 ///|
 /// The nodes an answer changed at once at a moment from `from` to `to`, each once, still in the tree, as
 /// Tree::answered_between finds them but none let go of: for a judge that reads them on a frame before the one that
-/// takes them (ui's rows_steady.mbt, whose page's lists are judged on the frame ahead of sizes_steady.mbt, which takes
+/// takes them (ui's rows_steady.pion, whose page's lists are judged on the frame ahead of sizes_steady.pion, which takes
 /// them: read so there, they were gone for it, and each answer's step at once was said a jolt).
 pub fn Tree::answered_seen(self : Tree, from : Double, to : Double) -> Array[Int] {
   self.answered_in(from, to)

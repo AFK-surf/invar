@@ -1046,7 +1046,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   self.flat_from(0)
   let a = self.inst
   let pictures = self.pictures()
-  { let __mbt_sit_821 = (inst_owners.own_colours).iter(); while true { match (__mbt_sit_821.next)() { Some(n) => {
+  { let set_iter = (inst_owners.own_colours).iter(); while true { match (set_iter.next)() { Some(n) => {
     pictures.insert(n)
   }, None => break } } }
   let disabled : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
@@ -1083,7 +1083,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           tree_off.push(s.id)
         }
         match s.said {
-          Some(__mbt_sp_6) if (match __mbt_sp_6.role { .Image => true, _ => false }) => tree_pictured.push(s.id)
+          Some(payload_1) if (match payload_1.role { .Image => true, _ => false }) => tree_pictured.push(s.id)
           _ => ()
         }
       }

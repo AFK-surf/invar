@@ -50,11 +50,11 @@ fn png_rgb(png : Bytes) -> (Int, Int, Array[Int]) {
     s2 = (s2 + s1) % 65521
   }
   if be32(z, z.length() - 4) != ((s2 << 16) | s1) {
-    halt::saying("its Adler-32 is not what was deflated", loc="png_rows_wbtest.mbt:49:5")
+    halt::saying("its Adler-32 is not what was deflated", loc="png_rows_wbtest_test.pion:53:5")
   }
   let n = w * 3
   if raw.length() != h * (n + 1) {
-    halt::saying("not as many rows as its height", loc="png_rows_wbtest.mbt:53:5")
+    halt::saying("not as many rows as its height", loc="png_rows_wbtest_test.pion:57:5")
   }
   let out : Array[Int] = Array::make(w * h * 3, 0)
   for y in 0..<h {
@@ -113,8 +113,8 @@ test "a PNG of noise, written a few rows at a time over many blocks, is its pixe
   }
   let (png, want) = written(211, 197, 7, fn(x, y) { noise[y * 211 + x] & 0xFFFFFF })
   let (w, h, got) = png_rgb(png)
-  if !((w, h) == (211, 197)) { panic("assert_eq failed at png_rows_wbtest.mbt:112") }
-  if !(got == want) { panic("assertion failed at png_rows_wbtest.mbt:113: expected true") }
+  if !((w, h) == (211, 197)) { panic("assert_eq failed at png_rows_wbtest_test.pion:116") }
+  if !(got == want) { panic("assertion failed at png_rows_wbtest_test.pion:117: expected true") }
 }
 
 ///|
@@ -129,19 +129,19 @@ test "a PNG of what a screen shows (its ground, a few lines of marks on it) is a
   }
   let (png, want) = written(360, 2000, 501, pixel)
   let (_, _, got) = png_rgb(png)
-  if !(got == want) { panic("assertion failed at png_rows_wbtest.mbt:128: expected true") }
+  if !(got == want) { panic("assertion failed at png_rows_wbtest_test.pion:132: expected true") }
   // (360 × 2000 × 3 is 2 160 000 bytes)
-  if !(png.length() < 40000) { panic("assertion failed at png_rows_wbtest.mbt:130: " + ("\{png.length()} bytes")) }
+  if !(png.length() < 40000) { panic("assertion failed at png_rows_wbtest_test.pion:134: " + ("\{png.length()} bytes")) }
 }
 
 ///|
 test "a PNG of one colour, one row, and of rows given past its height" {
   let (one, want) = written(5, 1, 1, fn(_, _) { 0x112233 })
-  if !(png_rgb(one).2 == want) { panic("assertion failed at png_rows_wbtest.mbt:136: expected true") }
+  if !(png_rgb(one).2 == want) { panic("assertion failed at png_rows_wbtest_test.pion:140: expected true") }
   let p = PngRows::new(2, 2)
   p.add(FixedArray::make(2 * 3 * 4, 64.to_byte()), 3)
-  if !(p.rows() == 2) { panic("assert_eq failed at png_rows_wbtest.mbt:139") }
-  if !(png_rgb(p.end()).2 == Array::make(12, 0x40)) { panic("assertion failed at png_rows_wbtest.mbt:140: expected true") }
+  if !(p.rows() == 2) { panic("assert_eq failed at png_rows_wbtest_test.pion:143") }
+  if !(png_rgb(p.end()).2 == Array::make(12, 0x40)) { panic("assertion failed at png_rows_wbtest_test.pion:144: expected true") }
 }
 
 ///|
@@ -156,12 +156,12 @@ test "Huffman lengths: none longer than said, the code whole (Kraft's sum one)" 
     let mut kraft = 0
     for i in 0..<30 {
       if f[i] > 0 {
-        if !(l[i] >= 1 && l[i] <= most) { panic("assertion failed at png_rows_wbtest.mbt:155: expected true") }
+        if !(l[i] >= 1 && l[i] <= most) { panic("assertion failed at png_rows_wbtest_test.pion:159: expected true") }
         kraft = kraft + (1 << (most - l[i]))
       } else {
-        if !(l[i] == 0) { panic("assert_eq failed at png_rows_wbtest.mbt:158") }
+        if !(l[i] == 0) { panic("assert_eq failed at png_rows_wbtest_test.pion:162") }
       }
     }
-    if !(kraft == (1 << most)) { panic("assert_eq failed at png_rows_wbtest.mbt:161") }
+    if !(kraft == (1 << most)) { panic("assert_eq failed at png_rows_wbtest_test.pion:165") }
   }
 }

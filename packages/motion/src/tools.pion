@@ -313,7 +313,7 @@ pub fn flash_way_keyed(v : view::View, key : () -> String, target : () -> (Strin
   let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let key_was = signals::ref_new(signals::untracked(key))
   v.reacts(fn() { (target(), key()) }, fn(g) {
-    let (__mbt_tup_7, now) = g; let (k, at) = __mbt_tup_7
+    let (part_1, now) = g; let (k, at) = part_1
     if now != key_was.v {
       key_was.v = now
       (due.v)()

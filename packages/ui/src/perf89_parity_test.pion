@@ -308,7 +308,7 @@ test "perf89: zero-alloc clamp_inst_clip_at, transform_insts_clip, and turn_inst
     a[b2 + 17] = outer.1.to_float()
     a[b2 + 18] = outer.2.to_float()
     a[b2 + 19] = outer.3.to_float()
-    // Instance 3: shrunk line segment (kind 10, INVAR-EXT AA margin).
+    // Instance 3: shrunk line segment (kind 10, AA margin).
     let b3 = 3 * inst_size
     a[b3 + 0] = 20.0
     a[b3 + 1] = 30.0

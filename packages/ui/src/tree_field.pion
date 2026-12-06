@@ -322,7 +322,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         st.looked = Option::None
         let (shown, spans) = st.look_shown()
         // (and how its stretches are set, Field::sets: bold words are wider, so measured again as that changes)
-        ({ let __mbt_su_b_163 : FieldLaid = laid; FieldLaid::{ words: if secret { st.shown() } else { shown }, font_size: __mbt_su_b_163.font_size, line: __mbt_su_b_163.line, text_line: __mbt_su_b_163.text_line, min_lines: __mbt_su_b_163.min_lines, max_lines: __mbt_su_b_163.max_lines, trim: __mbt_su_b_163.trim } }, spans, st.sets_shown())
+        ({ let base_1 : FieldLaid = laid; FieldLaid::{ words: if secret { st.shown() } else { shown }, font_size: base_1.font_size, line: base_1.line, text_line: base_1.text_line, min_lines: base_1.min_lines, max_lines: base_1.max_lines, trim: base_1.trim } }, spans, st.sets_shown())
       }),
       fn(k, w) { k.0.size_set(w, k.2) },
     )
@@ -1244,7 +1244,7 @@ fn bar_drawn_at(b : BarAt, laid : (Double, Double), x : Double, y : Double, s : 
   let ax = fn(v : Double) { x + (v - lx) * s }
   let ay = fn(v : Double) { y + (v - ly) * s }
   let (c0, c1, c2, c3) = outer
-  { let __mbt_su_b_164 : BarAt = b; BarAt::{ id: __mbt_su_b_164.id, foot: __mbt_su_b_164.foot, x0: dmax(ax(b.x0), c0), y0: dmax(ay(b.y0), c1), x1: dmin(ax(b.x1), c2), y1: dmin(ay(b.y1), c3), top_in: b.top_in * s, foot_in: b.foot_in * s, tx: ax(b.tx), ty: ay(b.ty), tw: b.tw * s, th: b.th * s, ratio: if s > 0.0 { b.ratio / s } else { b.ratio }, thumb: __mbt_su_b_164.thumb } }
+  { let base_2 : BarAt = b; BarAt::{ id: base_2.id, foot: base_2.foot, x0: dmax(ax(b.x0), c0), y0: dmax(ay(b.y0), c1), x1: dmin(ax(b.x1), c2), y1: dmin(ay(b.y1), c3), top_in: b.top_in * s, foot_in: b.foot_in * s, tx: ax(b.tx), ty: ay(b.ty), tw: b.tw * s, th: b.th * s, ratio: if s > 0.0 { b.ratio / s } else { b.ratio }, thumb: base_2.thumb } }
 }
 
 ///|
@@ -1451,7 +1451,7 @@ fn tree_fields_pasting(now : Double) -> Unit {
         guard tree_said_ids.get(pid) is Some(id) && tree_fields.get(id) is Some(tf) else { return }
         match (tf.files, got.files, got.picture) {
           (Some(told), fs, _) if fs.length() >= 1 => told(fs)
-          (Some(told), __mbt_ap_165, Png(png)) if __mbt_ap_165.length() == 0 => told([(pasted_picture_name, png)])
+          (Some(told), arr_1, Png(png)) if arr_1.length() == 0 => told([(pasted_picture_name, png)])
           _ =>
           if got.text != "" {
             tf.st.ime_let_go_owed()
@@ -1469,7 +1469,7 @@ fn tree_fields_pasting(now : Double) -> Unit {
   check_here()
   let cur_wid = current_window_id()
   let wids : Array[Int] = []
-  { let __mbt_mit_ws = collections::ordered_map_iter_lazy(windows_beside); while true { match (__mbt_mit_ws.next)() { Some((wid, _)) => {
+  { let iter_ws = collections::ordered_map_iter_lazy(windows_beside); while true { match (iter_ws.next)() { Some((wid, _)) => {
     if wid != cur_wid { wids.push(wid) }
   }, None => break } } }
   for wid in wids {

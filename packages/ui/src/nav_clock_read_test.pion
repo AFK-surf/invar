@@ -15,14 +15,14 @@ test "nav_view s.each carries source loc so drawn_at matches clock_read bar" {
   let mut saw_nav_view = false
   let mut saw_empty = false
   for r in reads {
-    if r.starts_with("drawn_at ui/src/ui/nav_view.mbt:253 ") {
+    if r.starts_with("drawn_at ui/src/ui/nav_view.pion:253 ") {
       saw_nav_view = true
     }
     if r.starts_with("drawn_at  for ") {
       saw_empty = true
     }
   }
-  debug_assert(saw_nav_view, "expected nav_view s.each loc to record drawn_at ui/src/ui/nav_view.mbt:253")
+  debug_assert(saw_nav_view, "expected nav_view s.each loc to record drawn_at ui/src/ui/nav_view.pion:253")
   debug_assert(!saw_empty, "unexpected empty source location in clock_reads_in_bindings")
   t.dispose()
 }
@@ -46,23 +46,23 @@ test "nav_flat_view s.each carries source loc so drawn_at matches clock_read bar
   let mut saw_nav_flat = false
   let mut saw_empty = false
   for r in reads {
-    if r.starts_with("drawn_at ui/src/ui/nav_flat_view.mbt:311 ") {
+    if r.starts_with("drawn_at ui/src/ui/nav_flat_view.pion:311 ") {
       saw_nav_flat = true
     }
     if r.starts_with("drawn_at  for ") {
       saw_empty = true
     }
   }
-  debug_assert(saw_nav_flat, "expected nav_flat_view s.each loc to record drawn_at ui/src/ui/nav_flat_view.mbt:311")
+  debug_assert(saw_nav_flat, "expected nav_flat_view s.each loc to record drawn_at ui/src/ui/nav_flat_view.pion:311")
   debug_assert(!saw_empty, "unexpected empty source location in clock_reads_in_bindings")
   t.dispose()
 }
 
 test "view::Check implements collections::Show for some_text and list_text" {
-  debug_assert(some_text(Some(view::Check::Off)) == "Some(Off)", "Off MbtShow")
-  debug_assert(some_text(Some(view::Check::On)) == "Some(On)", "On MbtShow")
-  debug_assert(some_text(Some(view::Check::Mixed)) == "Some(Mixed)", "Mixed MbtShow")
+  debug_assert(some_text(Some(view::Check::Off)) == "Some(Off)", "Off Show")
+  debug_assert(some_text(Some(view::Check::On)) == "Some(On)", "On Show")
+  debug_assert(some_text(Some(view::Check::Mixed)) == "Some(Mixed)", "Mixed Show")
   let empty : Option[view::Check] = None
-  debug_assert(some_text(empty) == "None", "None MbtShow")
+  debug_assert(some_text(empty) == "None", "None Show")
   debug_assert(list_text([view::Check::Off, view::Check::On, view::Check::Mixed]) == "[Off, On, Mixed]", "list_text Check")
 }

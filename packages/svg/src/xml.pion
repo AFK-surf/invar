@@ -465,7 +465,7 @@ fn XParser::reference(self : XParser) -> Option[XRef] {
     }
     self.pos += 1
     let mut n = 0
-    { let __mbt_s_464 = digits; let __mbt_sn_464 = __mbt_s_464.length(); let mut __mbt_sp_464 = 0; while __mbt_sp_464 < __mbt_sn_464 { let (__mbt_ch_464, __mbt_spn_464) = utf16::cursor_step(__mbt_s_464, __mbt_sp_464); __mbt_sp_464 = __mbt_spn_464; let c = __mbt_ch_464;
+    { let text_1 = digits; let text_len = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let c = cp_1;
       let v = c.to_int()
       let d = if v <= '9'.to_int() {
         v - '0'.to_int()

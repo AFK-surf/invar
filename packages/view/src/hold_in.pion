@@ -102,7 +102,7 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
   let mut best : Option[(NodeId, Double, Double)] = Option::None
   let mut best_d = 1.0e18
   for k in near {
-    let (o, id, __mbt_tup_3, ms, slop) = k; let (x0, y0, x1, y1) = __mbt_tup_3
+    let (o, id, part_1, ms, slop) = k; let (x0, y0, x1, y1) = part_1
     // (drawn over what the finger is on, and within it)
     if o <= taker.v || x0 < cut.0 || y0 < cut.1 || x1 > cut.2 || y1 > cut.3 {
       continue

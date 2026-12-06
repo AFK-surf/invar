@@ -1,7 +1,7 @@
 import "collections"
 import "utf16"
 
-// A PDF's objects, read from its bytes for the words on its pages (page.mbt). The file comes from elsewhere: every read
+// A PDF's objects, read from its bytes for the words on its pages (page.pion). The file comes from elsewhere: every read
 // is bounded, what is damaged reads as nothing, and nothing here aborts. Objects are found by walking the file, so a
 // damaged cross-reference table costs nothing and a later update of an object wins as it does in a reader.
 
@@ -554,7 +554,7 @@ fn Objects::scan(b : Bytes) -> Option[Objects] {
     if catalog >= 0 {
       o.root = .Link(catalog)
     } else {
-      { let __mbt_m_557 = o.read; let mut __mbt_i_557 = 0; while __mbt_i_557 < __mbt_m_557.slot_len() { let __mbt_slot_557 = __mbt_i_557; __mbt_i_557 = __mbt_i_557 + 1; if __mbt_m_557.slot_live(__mbt_slot_557) { let id = __mbt_m_557.slot_key(__mbt_slot_557); let v = __mbt_m_557.slot_val(__mbt_slot_557);
+      { let map_1 = o.read; let mut slot_next = 0; while slot_next < map_1.slot_len() { let slot = slot_next; slot_next = slot_next + 1; if map_1.slot_live(slot) { let id = map_1.slot_key(slot); let v = map_1.slot_val(slot);
         if v is .Dict(d) && d.get("Type") is Option::Some(Name("Catalog")) {
           o.root = .Link(id)
         }

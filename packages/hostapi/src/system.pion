@@ -5,7 +5,7 @@ import "collections"
 // What the system says of the app between frames, posted on the channel `system_channel` (mbui's queue: post.h), for
 // the app's handler (`@ui.on_message(@hostapi.system_channel, …)`, set before the first frame: what comes with no handler
 // is left), each a JSON object. Posted, it is on a run's tape as any message is (MSG lines: a Tester given the tape
-// hands it to the app again at its frame, src/ui/messages.mbt):
+// hands it to the app again at its frame, packages/ui/src/messages.pion):
 //
 // - `{"shown": {"away": ms}}`: the app is on screen again after `ms` off it (Android: the activity started again after
 //   it stopped, the process's own count of how long: SystemClock.elapsedRealtime, deep sleep counted). Not as it
@@ -55,7 +55,7 @@ import "collections"
 // - `{"menu": action, "wid": wid}`: one of the app's items in the menu bar chosen (@hostapi.menu_setup: an item's
 //   `action`), `wid` the window of the run in front (the key window) as it was chosen, -1 where none was (the app
 //   behind, a tray's menu): system_menu_window.
-// - `{"nav": id}`: a tab or an item of the system's own bars chosen (nav.mbt: iOS's tab bar and navigation bar).
+// - `{"nav": id}`: a tab or an item of the system's own bars chosen (nav.pion: iOS's tab bar and navigation bar).
 // - `{"nav_action": {"x": …, "y": …, "w": …, "h": …}}`: where the system's bars put the app's action of its own (iOS
 //   27's prominent tab: an iPhone Duo's round one at the column's foot) in the app's view, in points (`w` 0: none
 //   shown); said as it moves.
@@ -117,7 +117,7 @@ pub enum Hinge {
 /// By its name, as a page and tests write the hinge: what `derive(Show)` wrote.
 pub fn Hinge::to_string(self : Hinge) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string(match self {
       Hinge::NoHinge => "NoHinge"
       Hinge::Closed => "Closed"
@@ -125,7 +125,7 @@ pub fn Hinge::to_string(self : Hinge) -> String {
       Hinge::Open => "Open"
     })
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 
@@ -223,12 +223,12 @@ pub fn system_said(json : String) -> Array[SystemSaid] {
   match m.get("nav") {
     Option::Some(String(id)) => {
       match m.get("at") {
-        __mbt_mc_15 => match __mbt_mc_15 { Option::Some(codec::Json::Array(__mbt_ap_14)) => if __mbt_ap_14.length() == 4 { let __mbt_el_16 = __mbt_ap_14[0]; let __mbt_el_17 = __mbt_ap_14[1]; let __mbt_el_18 = __mbt_ap_14[2]; let __mbt_el_19 = __mbt_ap_14[3]; match (__mbt_el_16, __mbt_el_17, __mbt_el_18, __mbt_el_19) { (codec::Json::Number(__mbt_pb_x_10, _), codec::Json::Number(__mbt_pb_y_11, _), codec::Json::Number(__mbt_pb_w_12, _), codec::Json::Number(__mbt_pb_h_13, _)) => { let x = __mbt_pb_x_10; let y = __mbt_pb_y_11; let w = __mbt_pb_w_12; let h = __mbt_pb_h_13; {
+        matched => match matched { Option::Some(codec::Json::Array(arr_1)) => if arr_1.length() == 4 { let elem_1 = arr_1[0]; let elem_2 = arr_1[1]; let elem_3 = arr_1[2]; let elem_4 = arr_1[3]; match (elem_1, elem_2, elem_3, elem_4) { (codec::Json::Number(x_bound, _), codec::Json::Number(y_bound, _), codec::Json::Number(w_bound, _), codec::Json::Number(h_bound, _)) => { let x = x_bound; let y = y_bound; let w = w_bound; let h = h_bound; {
           nav_tapped_at[0] = x
           nav_tapped_at[1] = y
           nav_tapped_at[2] = w
           nav_tapped_at[3] = h
-        } }, _ => match __mbt_mc_15 { _ => () } } } else { match __mbt_mc_15 { _ => () } }, _ => match __mbt_mc_15 { _ => () } }
+        } }, _ => match matched { _ => () } } } else { match matched { _ => () } }, _ => match matched { _ => () } }
       }
       out.push(SystemSaid::NavTapped(id))
     }

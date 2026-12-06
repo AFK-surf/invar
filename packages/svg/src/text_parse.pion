@@ -199,7 +199,7 @@ fn count_chars(doc : SDoc, node : Int) -> Int {
 ///|
 fn char_count(s : String) -> Int {
   let mut n = 0
-  { let __mbt_s_195 = s; let __mbt_sn_195 = __mbt_s_195.length(); let mut __mbt_sp_195 = 0; while __mbt_sp_195 < __mbt_sn_195 { let (__mbt_ch_195, __mbt_spn_195) = utf16::cursor_step(__mbt_s_195, __mbt_sp_195); __mbt_sp_195 = __mbt_spn_195; let _ = __mbt_ch_195;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos_1) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos_1; let _ = cp_1;
     n += 1
   } }
   n
@@ -294,7 +294,7 @@ fn collect_chunks_impl(doc : SDoc, parent : Int, pos : Array[CharPos], state : S
       length_adjust_glyphs: doc.find_attr(parent, "lengthAdjust") == Some("spacingAndGlyphs"),
     }
     let mut is_new_span = true
-    { let __mbt_s_290 = text; let __mbt_sn_290 = __mbt_s_290.length(); let mut __mbt_sp_290 = 0; while __mbt_sp_290 < __mbt_sn_290 { let (__mbt_ch_290, __mbt_spn_290) = utf16::cursor_step(__mbt_s_290, __mbt_sp_290); __mbt_sp_290 = __mbt_spn_290; let c = __mbt_ch_290;
+    { let text_2 = text; let text_len_2 = text_2.length(); let mut pos_2 = 0; while pos_2 < text_len_2 { let (cp_2, next_pos_2) = utf16::cursor_step(text_2, pos_2); pos_2 = next_pos_2; let c = cp_2;
       let p = pos[st.chars_count]
       let is_new_chunk = p.x is Some(_) || p.y is Some(_) || st.split_chunk || st.chunks.is_empty()
       st.split_chunk = false
@@ -314,7 +314,7 @@ fn collect_chunks_impl(doc : SDoc, parent : Int, pos : Array[CharPos], state : S
         st.chunks.push(chunk)
       } else if is_new_span {
         let chunk = st.chunks[st.chunks.length() - 1]
-        chunk.spans.push({ let __mbt_su_b_20 : TextSpan = span; TextSpan::{ start: chunk.byte_len, end: chunk.byte_len + char_len, fill: __mbt_su_b_20.fill, stroke: __mbt_su_b_20.stroke, paint_order: __mbt_su_b_20.paint_order, font: __mbt_su_b_20.font, font_size: __mbt_su_b_20.font_size, small_caps: __mbt_su_b_20.small_caps, apply_kerning: __mbt_su_b_20.apply_kerning, optical_auto: __mbt_su_b_20.optical_auto, underline: __mbt_su_b_20.underline, overline: __mbt_su_b_20.overline, line_through: __mbt_su_b_20.line_through, visible: __mbt_su_b_20.visible, dominant_baseline: __mbt_su_b_20.dominant_baseline, alignment_baseline: __mbt_su_b_20.alignment_baseline, baseline_shift: __mbt_su_b_20.baseline_shift, letter_spacing: __mbt_su_b_20.letter_spacing, word_spacing: __mbt_su_b_20.word_spacing, text_length: __mbt_su_b_20.text_length, length_adjust_glyphs: __mbt_su_b_20.length_adjust_glyphs } })
+        chunk.spans.push({ let base_1 : TextSpan = span; TextSpan::{ start: chunk.byte_len, end: chunk.byte_len + char_len, fill: base_1.fill, stroke: base_1.stroke, paint_order: base_1.paint_order, font: base_1.font, font_size: base_1.font_size, small_caps: base_1.small_caps, apply_kerning: base_1.apply_kerning, optical_auto: base_1.optical_auto, underline: base_1.underline, overline: base_1.overline, line_through: base_1.line_through, visible: base_1.visible, dominant_baseline: base_1.dominant_baseline, alignment_baseline: base_1.alignment_baseline, baseline_shift: base_1.baseline_shift, letter_spacing: base_1.letter_spacing, word_spacing: base_1.word_spacing, text_length: base_1.text_length, length_adjust_glyphs: base_1.length_adjust_glyphs } })
         chunk.push(c)
       } else {
         let chunk = st.chunks[st.chunks.length() - 1]

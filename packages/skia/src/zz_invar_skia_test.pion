@@ -18,8 +18,8 @@ fn path_seg_eq(a : PathSegment, b : PathSegment) -> Bool {
 }
 
 // Comprehensive unit tests for packages/skia:
-// - All upstream geom_wbtest.mbt tests (scalars, rects, transforms, cubic evaluation/curvature)
-// - All upstream path_wbtest.mbt tests (stroker, dasher, regression cases)
+// - All upstream `geom_wbtest` tests (scalars, rects, transforms, cubic evaluation/curvature)
+// - All upstream `path_wbtest` tests (stroker, dasher, regression cases)
 // - Rasterization, clipping, scanline/hairline, shaders/gradients, blend modes, masks & Pixmap pixel assertions.
 
 fn bits(u : UInt) -> Float {
@@ -33,7 +33,7 @@ fn int_rect_from_xywh64(x : Int, y : Int, width : Int64, height : Int64) -> Opti
   IntRect::from_xywh(x, y, width.to_int(), height.to_int())
 }
 
-// ── geom_wbtest.mbt ──────────────────────────────────────────────────
+// ── geom_wbtest ──────────────────────────────────────────────────────
 
 test "skia: bound" {
   let nan = 0.0f / 0.0f
@@ -171,7 +171,7 @@ test "skia: find cubic max curvature 1" {
   debug_assert(n == 3 && t_values[0] == 0.0f && t_values[1] == 0.5f && t_values[2] == 1.0f, "cubic max curvature")
 }
 
-// ── path_wbtest.mbt ──────────────────────────────────────────────────
+// ── path_wbtest ──────────────────────────────────────────────────────
 
 test "skia: stroke auto close" {
   let pb = PathBuilder::new()
