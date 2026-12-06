@@ -50,49 +50,62 @@ pub fn Damage::occlude(
   let mut last = -1
   let walk = LayerWalk::{ depth: 0, lens_end: 0, floor: 0, crossed: false }
   let mut k = 0
-  while k < count && kind_at(inst, k) != 12 {
+  let mut o = 0
+  while k < count {
+    let kv = inst[o + 5]
+    let kind = (kv + f_half).to_int()
+    if kind == 12 {
+      break
+    }
     unit_at[units] = k
     hidden[units] = false
-    let o = k * inst_size
-    let kind = kind_at(inst, k)
     let open = walk.depth > 0 || k < walk.lens_end
-    walk.crossed = false
-    walk.floor = walk.depth
-    if kind == 13 {
-      for j in 0..<3 {
-        head_said[units * 3 + j] = inst[o + 12 + j]
-      }
-      let _ = self.layers_walk(walk, group_at(inst, k), k, count - k, 0)
-    } else if kind == 8 {
-      // (a content lens with what it draws through it: its 12 says how many after it)
-      let end = k + 1 + dmax(inst[o + 12].to_double(), 0.0).to_int()
-      let mut c = k + 1
-      while c < end && c < count {
-        let ck = kind_at(inst, c)
-        if ck == 13 {
-          c += self.layers_walk(walk, group_at(inst, c), c, count - c, 0)
-        } else {
-          walk.met(ck, c, if ck == 8 { dmax(inst[c * inst_size + 12].to_double(), 0.0).to_int() } else { 0 })
-          c += 1
-        }
-      }
-    } else {
-      walk.met(kind, k, 0)
-    }
-    if !open && kind == 0 && inst[o + 11] == Float::from_double(1.0) && inst[o + 2].to_double() * inst[o + 3].to_double() >= least {
-      last = units
-    }
     let at = units
     units += 1
-    k += if kind == 13 {
-      dmax(inst[o + 14].to_double(), 1.0).to_int()
-    } else if kind == 8 {
-      1 + dmax(inst[o + 12].to_double(), 0.0).to_int()
+    if kind < 8 || (kind != 8 && kind != 13 && kind != 14 && kind != 15) {
+      if !open && kind == 0 && inst[o + 11] == f1 && inst[o + 2].to_double() * inst[o + 3].to_double() >= least {
+        last = at
+      }
+      k += 1
+      o += inst_size
+      layered_at[at] = open
     } else {
-      1
+      walk.crossed = false
+      walk.floor = walk.depth
+      if kind == 13 {
+        let ho = at * 3
+        head_said[ho] = inst[o + 12]
+        head_said[ho + 1] = inst[o + 13]
+        head_said[ho + 2] = inst[o + 14]
+        let _ = self.layers_walk(walk, group_at(inst, k), k, count - k, 0)
+        let step = dmax(inst[o + 14].to_double(), 1.0).to_int()
+        k += step
+        o += step * inst_size
+      } else if kind == 8 {
+        // (a content lens with what it draws through it: its 12 says how many after it)
+        let more = dmax(inst[o + 12].to_double(), 0.0).to_int()
+        let end = k + 1 + more
+        let mut c = k + 1
+        while c < end && c < count {
+          let ck = kind_at(inst, c)
+          if ck == 13 {
+            c += self.layers_walk(walk, group_at(inst, c), c, count - c, 0)
+          } else {
+            walk.met(ck, c, if ck == 8 { dmax(inst[c * inst_size + 12].to_double(), 0.0).to_int() } else { 0 })
+            c += 1
+          }
+        }
+        let step = 1 + more
+        k += step
+        o += step * inst_size
+      } else {
+        walk.met(kind, k, 0)
+        k += 1
+        o += inst_size
+      }
+      // (in a layer open over it, or with one it opens for what is after it or closes: drawn whatever covers it)
+      layered_at[at] = open || walk.crossed || walk.depth != walk.floor || walk.lens_end > k
     }
-    // (in a layer open over it, or with one it opens for what is after it or closes: drawn whatever covers it)
-    layered_at[at] = open || walk.crossed || walk.depth != walk.floor || walk.lens_end > k
   }
   let pieces = if k < count { k } else { count }
   self.occ_units = units
@@ -104,15 +117,17 @@ pub fn Damage::occlude(
   self.occ_last = last
   let mut covers = 0
   let mut hid = 0
-  let all = occ_all
-  all.clear()
+  let mut all_x0 = 1.0e18
+  let mut all_y0 = 1.0e18
+  let mut all_x1 = -1.0e18
+  let mut all_y1 = -1.0e18
   let r = occ_r
   r.clear()
   let mut u = last
   while u >= 0 {
     let k = unit_at[u]
     let o = k * inst_size
-    let kind = kind_at(inst, k)
+    let kind = (inst[o + 5] + f_half).to_int()
     if kind == 14 || kind == 15 {
       u -= 1
       continue
@@ -120,46 +135,57 @@ pub fn Damage::occlude(
     let layered = layered_at[u]
     self.cover_unit = u
     // (one in a layer is blurred past its own reach: never left out of it)
-    if covers > 0 &&
-    !layered &&
-    (
-      kind == 13 ||
-      (inst[o].to_double() >= all.x0 &&
-        inst[o + 1].to_double() >= all.y0 &&
-        inst[o].to_double() + inst[o + 2].to_double() <= all.x1 &&
-        inst[o + 1].to_double() + inst[o + 3].to_double() <= all.y1)
-    ) &&
-    self.hideable(inst, k, kind) {
-      r.clear()
-      self.reach_of(inst, k, r)
-      r.x0 = dmax(r.x0, 0.0)
-      r.y0 = dmax(r.y0, 0.0)
-      r.x1 = dmin(r.x1, w)
-      r.y1 = dmin(r.y1, h)
-      if !r.empty() && self.covered(covers, r) {
-        hidden[u] = true
-        hid += 1
-        u -= 1
-        continue
+    if covers > 0 && !layered {
+      let in_bounds = if kind == 13 {
+        true
+      } else {
+        let ix = inst[o].to_double()
+        let iy = inst[o + 1].to_double()
+        ix >= all_x0 && iy >= all_y0 && ix + inst[o + 2].to_double() <= all_x1 && iy + inst[o + 3].to_double() <= all_y1
+      }
+      if in_bounds && (kind == 0 || kind == 1 || self.hideable(inst, k, kind)) {
+        r.clear()
+        self.reach_of(inst, k, r)
+        r.x0 = dmax(r.x0, 0.0)
+        r.y0 = dmax(r.y0, 0.0)
+        r.x1 = dmin(r.x1, w)
+        r.y1 = dmin(r.y1, h)
+        if !r.empty() && self.covered(covers, r) {
+          hidden[u] = true
+          hid += 1
+          u -= 1
+          continue
+        }
       }
     }
-    if is_glass(kind) ||
-    (kind == 13 && self.reads_under(inst[o + 12].to_int(), 0)) ||
-    (kind == 8 && self.lens_reads_under(inst, k, pieces)) {
+    if kind == 0 {
+      if !layered && inst[o + 11] == f1 && !(inst[o + 2].to_double() * inst[o + 3].to_double() < least) {
+        let was = self.cover_log.length()
+        covers = self.cover_add(inst, k, w, h, covers)
+        if self.cover_log.length() != was {
+          let all = occ_all
+          all.clear()
+          for j in 0..<covers {
+            let c = j * 4
+            all.add(self.covers[c], self.covers[c + 1], self.covers[c + 2], self.covers[c + 3])
+          }
+          all_x0 = all.x0
+          all_y0 = all.y0
+          all_x1 = all.x1
+          all_y1 = all.y1
+        }
+      }
+    } else if kind >= 5 &&
+    (is_glass(kind) ||
+      (kind == 13 && self.reads_under(inst[o + 12].to_int(), 0)) ||
+      (kind == 8 && self.lens_reads_under(inst, k, pieces))) {
       if covers > 0 {
         covers = 0
-        all.clear()
+        all_x0 = 1.0e18
+        all_y0 = 1.0e18
+        all_x1 = -1.0e18
+        all_y1 = -1.0e18
         self.cover_logged_clear()
-      }
-    } else if kind == 0 && !layered {
-      let was = self.cover_log.length()
-      covers = self.cover_add(inst, k, w, h, covers)
-      if self.cover_log.length() != was {
-        all.clear()
-        for j in 0..<covers {
-          let c = j * 4
-          all.add(self.covers[c], self.covers[c + 1], self.covers[c + 2], self.covers[c + 3])
-        }
       }
     }
     u -= 1
@@ -399,7 +425,6 @@ fn Damage::covered(self : Damage, n : Int, r : Rect) -> Bool {
 
 fn Damage::cover_add(self : Damage, a : FixedArray[Float], k : Int, w : Double, h : Double, n : Int) -> Int {
   let o = k * inst_size
-  let f1 = Float::from_double(1.0)
   let solid = a[o + 11] == f1 &&
   a[o + 7] == f0 &&
   a[o + 32] == f0 &&

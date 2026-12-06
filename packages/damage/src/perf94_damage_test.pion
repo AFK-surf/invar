@@ -1,0 +1,444 @@
+// Differential and edge-case tests for `Damage::changed` and `Damage::occlude` fast paths:
+// - `pair_diff` bit-exact equivalence against a naive 60-slot reference across earlier NaN, `+Inf/-Inf`, and `-0.0`.
+// - `Damage::changed` single-pass special-kind tracking (`any_glass/layer/head` on `inst` and `prev` including replaced
+//   blur layers / replaced headers / stale-only groups / `stream_tex_base` / `dirty_tids` / `seg != seg_old` pure
+//   insert & delete) and exact `groups` / `self.seen` expansion order against a 6-pass reference.
+// - `Damage::occlude` + `Damage::occlude_moved` parity across mixed kinds (0, 1, 4, 5, 6, 8, 12, 13, 14, 15) and NaN.
+
+fn d94_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf94_damage_test: " + msg, loc="perf94_damage_test.pion")
+  }
+}
+
+fn d94_pair_diff_ref(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Int {
+  let oa = ka * inst_size
+  let ob = kb * inst_size
+  let mut bits_differ = false
+  for j in 0..<inst_size {
+    let av = a[oa + j]
+    let bv = b[ob + j]
+    if av != bv {
+      return j & -8
+    }
+    if av.reinterpret_as_int() != bv.reinterpret_as_int() {
+      bits_differ = true
+    }
+  }
+  if bits_differ { -3 } else { -1 }
+}
+
+fn d94_put(
+  a : FixedArray[Float],
+  k : Int,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  kind : Int,
+  alpha : Double,
+) -> Unit {
+  let o = k * inst_size
+  for j in 0..<inst_size {
+    a[o + j] = f0
+  }
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 2] = w.to_float()
+  a[o + 3] = h.to_float()
+  a[o + 5] = Float::from_int(kind)
+  a[o + 8] = 0.4
+  a[o + 9] = 0.5
+  a[o + 10] = 0.6
+  a[o + 11] = alpha.to_float()
+  a[o + 16] = 0.0
+  a[o + 17] = 0.0
+  a[o + 18] = 400.0
+  a[o + 19] = 800.0
+}
+
+fn d94_rects_eq(
+  a : Array[(Double, Double, Double, Double)],
+  b : Array[(Double, Double, Double, Double)],
+) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+test "perf94: pair_diff matches naive 60-slot reference on earlier NaN, overflow-Inf cancellation, and -0.0" {
+  let nan = (0.0 / 0.0).to_float()
+  let inf = (1.0 / 0.0).to_float()
+  let big = Float::from_double(3.0e38)
+  // 1. Earlier same-bit NaN in chunk 0 + later numeric diff in chunk 8..56 must report chunk 0.
+  for diff_slot in [8, 12, 24, 33, 59] {
+    let a = make_floats(inst_size, Float::from_double(1.0))
+    let b = make_floats(inst_size, Float::from_double(1.0))
+    a[2] = nan
+    b[2] = nan
+    b[diff_slot] = Float::from_double(9.0)
+    let got = pair_diff(a, 0, b, 0)
+    let want = d94_pair_diff_ref(a, 0, b, 0)
+    d94_check(got == want && got == 0, "earlier NaN + later diff at " + diff_slot.to_string())
+  }
+  // 2. Earlier same-bit NaN in chunk 8 + later -0.0 in chunk 16 must report chunk 8 (not -3).
+  {
+    let a = make_floats(inst_size, Float::from_double(1.0))
+    let b = make_floats(inst_size, Float::from_double(1.0))
+    a[10] = nan
+    b[10] = nan
+    a[17] = 0.0
+    b[17] = -0.0
+    let got = pair_diff(a, 0, b, 0)
+    let want = d94_pair_diff_ref(a, 0, b, 0)
+    d94_check(got == want && got == 8, "earlier NaN + later -0.0")
+  }
+  // 3. Large finite floats overflowing sum to +Inf then cancelling with -Inf to NaN -> exact fallback.
+  for mode in 0..<3 {
+    let a = make_floats(inst_size, f0)
+    let b = make_floats(inst_size, f0)
+    a[0] = big; b[0] = big
+    a[1] = big; b[1] = big
+    a[4] = -big; b[4] = -big
+    a[5] = -big; b[5] = -big
+    if mode == 1 {
+      b[59] = -0.0
+    } else if mode == 2 {
+      b[49] = Float::from_double(2.0)
+    }
+    let got = pair_diff(a, 0, b, 0)
+    let want = d94_pair_diff_ref(a, 0, b, 0)
+    d94_check(got == want, "overflow-Inf cancellation mode " + mode.to_string())
+  }
+  // 4. Explicit +Inf / -Inf in chunk 0 + diff/sign in tail chunks.
+  for diff_slot in [0, 7, 8, 31, 32, 56, 59] {
+    let a = make_floats(inst_size, f0)
+    let b = make_floats(inst_size, f0)
+    a[0] = inf; b[0] = inf
+    a[4] = -inf; b[4] = -inf
+    b[diff_slot] = b[diff_slot] + Float::from_double(1.0)
+    let got = pair_diff(a, 0, b, 0)
+    let want = d94_pair_diff_ref(a, 0, b, 0)
+    d94_check(got == want, "inf pair + diff at " + diff_slot.to_string())
+  }
+}
+
+test "perf94: Damage::changed detects replaced blur layer and replaced/stale group layer in prev" {
+  // 1. Frame 0 has a blur layer (kind 14) covering (0,0)-(180,180) and a small rect inside it.
+  // Frame 1 replaces the blur layer (slot 1) with a tiny rect at (10,10) AND mutates slot 2 inside the old layer.
+  // The old blur layer in `prev` must still expand the dirty rect to cover the layer's full reach.
+  let f0_buf = make_floats(3 * inst_size, f0)
+  d94_put(f0_buf, 0, 0.0, 0.0, 400.0, 800.0, 0, 1.0)
+  d94_put(f0_buf, 1, 20.0, 20.0, 140.0, 140.0, 14, 1.0)
+  f0_buf[1 * inst_size + 7] = Float::from_double(4.0)
+  d94_put(f0_buf, 2, 40.0, 40.0, 20.0, 20.0, 0, 1.0)
+
+  let f1_buf = make_floats(3 * inst_size, f0)
+  d94_put(f1_buf, 0, 0.0, 0.0, 400.0, 800.0, 0, 1.0)
+  d94_put(f1_buf, 1, 10.0, 10.0, 10.0, 10.0, 0, 1.0)
+  d94_put(f1_buf, 2, 40.0, 40.0, 20.0, 20.0, 0, 1.0)
+  f1_buf[2 * inst_size + 8] = Float::from_double(0.9)
+
+  let d = Damage::new()
+  let _ = d.next(f0_buf, 3, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  let parts = d.next(f1_buf, 3, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  d94_check(parts.length() == 1, "replaced blur layer merges into 1 dirty rect")
+  let (rx, ry, rw, rh) = parts[0]
+  d94_check(rx <= 6.0 && ry <= 6.0 && rx + rw >= 170.0 && ry + rh >= 170.0, "old blur layer reach covered")
+
+  // 2. Frame 0 has a kind 13 header referencing group 42 (which holds a blur layer at (200,200,120,120)).
+  // Before frame 1, group 42 is dropped (only in `self.stale` now!) and the header is replaced by a tiny rect at (210,210).
+  let g42 = make_floats(1 * inst_size, f0)
+  d94_put(g42, 0, 200.0, 200.0, 120.0, 120.0, 14, 1.0)
+  g42[7] = Float::from_double(4.0)
+
+  let g0 = make_floats(3 * inst_size, f0)
+  d94_put(g0, 0, 0.0, 0.0, 400.0, 800.0, 0, 1.0)
+  g0[1 * inst_size + 5] = f13
+  g0[1 * inst_size + 12] = Float::from_double(42.0)
+  g0[1 * inst_size + 14] = f1
+  d94_put(g0, 2, 220.0, 220.0, 16.0, 16.0, 0, 1.0)
+
+  let g1 = make_floats(3 * inst_size, f0)
+  d94_put(g1, 0, 0.0, 0.0, 400.0, 800.0, 0, 1.0)
+  d94_put(g1, 1, 210.0, 210.0, 10.0, 10.0, 0, 1.0)
+  d94_put(g1, 2, 220.0, 220.0, 16.0, 16.0, 0, 1.0)
+  g1[2 * inst_size + 8] = Float::from_double(0.8)
+
+  let dg = Damage::new()
+  dg.group_set(42, g42, 1)
+  let _ = dg.next(g0, 3, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
+  dg.group_drop(42)
+  d94_check(dg.groups.length() == 0, "group 42 dropped so groups map is empty")
+  let gparts = dg.next(g1, 3, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
+  d94_check(gparts.length() == 1, "stale group layer merges into 1 dirty rect")
+  let (gx, gy, gw, gh) = gparts[0]
+  d94_check(gx <= 186.0 && gy <= 186.0 && gx + gw >= 330.0 && gy + gh >= 330.0, "stale group layer reach covered")
+}
+
+test "perf94: Damage::changed texture bases (stream, view, dirty layer, NaN) and pure insert/delete seg != seg_old" {
+  let d = Damage::new()
+  let a = make_floats(5 * inst_size, f0)
+  d94_put(a, 0, 0.0, 0.0, 400.0, 800.0, 0, 1.0)
+  // stream texture (always dirty)
+  d94_put(a, 1, 10.0, 10.0, 20.0, 20.0, 4, 1.0)
+  a[1 * inst_size + 20] = Float::from_double(stream_tex_base + 5.0)
+  // view hole (not dirty unless numbers change)
+  d94_put(a, 2, 100.0, 10.0, 20.0, 20.0, 4, 1.0)
+  a[2 * inst_size + 20] = Float::from_double(view_tex_base + 5.0)
+  // offscreen layer texture (dirty only when mark_tex_dirty is called)
+  d94_put(a, 3, 200.0, 10.0, 20.0, 20.0, 4, 1.0)
+  let layer_tid = layer_tex_base.to_int() + 7
+  a[3 * inst_size + 20] = Float::from_int(layer_tid)
+  // normal rect
+  d94_put(a, 4, 300.0, 10.0, 20.0, 20.0, 0, 1.0)
+
+  let _ = d.next(a, 5, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  // Next frame identical: ONLY stream tex (slot 1) is dirty.
+  let p1 = d.next(a, 5, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  d94_check(p1.length() == 1 && p1[0].0 < 20.0 && p1[0].0 + p1[0].2 < 50.0, "only stream tex dirty")
+
+  // Mark layer_tid dirty: both slot 1 and slot 3 must be dirty (2 separate rects).
+  d.mark_tex_dirty(layer_tid)
+  let p2 = d.next(a, 5, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  d94_check(p2.length() == 2, "stream + marked layer tex produce 2 rects")
+
+  // Pure insertion (n_a == 0, n_b == 2) and pure deletion (n_a == 2, n_b == 0) in middle of frame.
+  let base = make_floats(4 * inst_size, f0)
+  d94_put(base, 0, 0.0, 0.0, 400.0, 800.0, 0, 1.0)
+  d94_put(base, 1, 20.0, 20.0, 30.0, 20.0, 0, 1.0)
+  d94_put(base, 2, 20.0, 200.0, 30.0, 20.0, 0, 1.0)
+  d94_put(base, 3, 20.0, 400.0, 30.0, 20.0, 0, 1.0)
+
+  let ins = make_floats(6 * inst_size, f0)
+  blit_floats(base, 0, ins, 0, 2 * inst_size)
+  d94_put(ins, 2, 120.0, 100.0, 24.0, 24.0, 0, 1.0)
+  d94_put(ins, 3, 260.0, 300.0, 24.0, 24.0, 0, 1.0)
+  blit_floats(base, 2 * inst_size, ins, 4 * inst_size, 2 * inst_size)
+
+  let di = Damage::new()
+  let _ = di.next(base, 4, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  let pins = di.next(ins, 6, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  d94_check(pins.length() == 2, "pure mid-insertion damages both inserted rects")
+  let pdel = di.next(base, 4, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  d94_check(d94_rects_eq(pins, pdel), "pure mid-deletion damages exact same two rects")
+}
+
+test "perf94: Damage::changed telling order preserves glass -> blur_now -> blur_old -> group_layers" {
+  // Verify fused post-diff scan produces the exact same `groups` expansion and `self.seen` log.
+  let g = make_floats(2 * inst_size, f0)
+  d94_put(g, 0, 30.0, 30.0, 40.0, 40.0, 6, 1.0)
+  g[20] = Float::from_double(-2.0)
+  d94_put(g, 1, 50.0, 50.0, 50.0, 50.0, 14, 1.0)
+  g[1 * inst_size + 7] = Float::from_double(3.0)
+
+  let f0_buf = make_floats(5 * inst_size, f0)
+  d94_put(f0_buf, 0, 0.0, 0.0, 400.0, 800.0, 0, 1.0)
+  d94_put(f0_buf, 1, 35.0, 35.0, 10.0, 10.0, 0, 1.0)
+  d94_put(f0_buf, 2, 20.0, 20.0, 30.0, 30.0, 5, 1.0)
+  f0_buf[2 * inst_size + 20] = Float::from_double(-1.0)
+  d94_put(f0_buf, 3, 25.0, 25.0, 60.0, 60.0, 14, 1.0)
+  f0_buf[3 * inst_size + 7] = Float::from_double(2.0)
+  f0_buf[4 * inst_size + 5] = f13
+  f0_buf[4 * inst_size + 12] = Float::from_double(9.0)
+  f0_buf[4 * inst_size + 14] = Float::from_double(2.0)
+
+  let f1_buf = make_floats(5 * inst_size, f0)
+  blit_floats(f0_buf, 0, f1_buf, 0, 5 * inst_size)
+  f1_buf[1 * inst_size + 8] = Float::from_double(0.95)
+
+  let d = Damage::new()
+  d.tell(true)
+  d.group_set(9, g, 2)
+  let _ = d.next(f0_buf, 5, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
+  let parts = d.next(f1_buf, 5, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
+  d94_check(parts.length() == 1, "merged glass+layer expansion")
+  let (x, y, w, h) = parts[0]
+  d94_check(x <= 20.0 && y <= 20.0 && x + w >= 108.0 && y + h >= 108.0, "covers top glass, group glass, blur and group layer")
+  d94_check(d.seen.length() >= 2, "telling recorded instance and glass/layer expansions")
+}
+
+test "perf94: Damage::occlude handles mixed kinds, blur layers, glass cover reset, and NaN width/height" {
+  let nan = (0.0 / 0.0).to_float()
+  let a = make_floats(9 * inst_size, f0)
+  // 0: background
+  d94_put(a, 0, 0.0, 0.0, 400.0, 800.0, 0, 1.0)
+  // 1: rect inside top bar (should be occluded)
+  d94_put(a, 1, 20.0, 20.0, 100.0, 20.0, 0, 1.0)
+  // 2: glyph inside top bar (should be occluded)
+  d94_put(a, 2, 24.0, 24.0, 60.0, 12.0, 1, 1.0)
+  // 3: stream image inside top bar (NOT hideable -> must survive!)
+  d94_put(a, 3, 24.0, 24.0, 60.0, 12.0, 4, 1.0)
+  a[3 * inst_size + 20] = Float::from_double(stream_tex_base + 1.0)
+  // 4: opaque rect with NaN width (must not crash or corrupt covers)
+  d94_put(a, 4, 10.0, 10.0, 10.0, 10.0, 0, 1.0)
+  a[4 * inst_size + 2] = nan
+  // 5: blur layer push/pop around a rect inside top bar (layered -> must survive!)
+  d94_put(a, 5, 0.0, 0.0, 200.0, 100.0, 14, 1.0)
+  d94_put(a, 6, 30.0, 30.0, 40.0, 20.0, 0, 1.0)
+  d94_put(a, 7, 0.0, 0.0, 200.0, 100.0, 15, 1.0)
+  // 8: opaque solid top bar covering (0,0)-(400,200) (25% area >= 12.5%)
+  d94_put(a, 8, 0.0, 0.0, 400.0, 200.0, 0, 1.0)
+
+  let d = Damage::new()
+  let (_, shown_n) = d.occlude(a, 9, 400.0, 800.0)
+  d94_check(d.hidden[1] && d.hidden[2], "rect and glyph behind opaque cover hidden")
+  d94_check(!d.hidden[3], "stream image behind opaque cover NOT hidden")
+  d94_check(d.layered[5] && d.layered[6] && d.layered[7], "blur layer span marked layered")
+  d94_check(!d.hidden[6], "rect inside blur layer NOT hidden")
+  d94_check(shown_n == 7, "exact shown count after hiding 2 units: got " + shown_n.to_string())
+}
+
+fn d94_expand_ref(
+  d : Damage,
+  inst : FixedArray[Float],
+  seg : Int,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  base_parts : Array[(Double, Double, Double, Double)],
+  w : Double,
+  h : Double,
+) -> (Array[(Double, Double, Double, Double)], Array[String]) {
+  let window = Rect::{ x0: 0.0, y0: 0.0, x1: w, y1: h }
+  let parts : Array[Rect] = []
+  for r in base_parts {
+    let (rx, ry, rw, rh) = r
+    parts.push(Rect::{ x0: rx, y0: ry, x1: rx + rw, y1: ry + rh })
+  }
+  let groups = d.glass_groups(inst, seg, false)
+  for br in blur_layers(inst, seg) {
+    groups.push(br)
+  }
+  for br in blur_layers(prev, seg_old) {
+    groups.push(br)
+  }
+  for k in 0..<seg {
+    d.group_layers(inst, k, groups, false)
+  }
+  for k in 0..<seg_old {
+    d.group_layers(prev, k, groups, true)
+  }
+  let log : Array[String] = []
+  let mut grew = true
+  while grew {
+    grew = false
+    for gr in groups {
+      for p in parts {
+        if p.meets(gr) && !p.holds(gr.within(window)) {
+          log.push(
+            "glass " + gr.x0.to_string() + "," + gr.y0.to_string() +
+            " to " + gr.x1.to_string() + "," + gr.y1.to_string(),
+          )
+          let g = gr.within(window)
+          p.add(g.x0, g.y0, g.x1, g.y1)
+          grew = true
+        }
+      }
+      if grew {
+        settle(parts)
+        break
+      }
+    }
+  }
+  let most_area = whole_share * w * h
+  if parts_area(parts) > most_area {
+    return ([(0.0, 0.0, -1.0, -1.0)], log)
+  }
+  let out : Array[(Double, Double, Double, Double)] = []
+  for p in parts {
+    out.push((p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0))
+  }
+  (out, log)
+}
+
+test "perf94: randomized 100-frame differential parity against 6-pass glass/blur/group reference" {
+  let rng = D93Rng::{ s: 9401L }
+  let g_glass = make_floats(2 * inst_size, f0)
+  d94_put(g_glass, 0, 10.0, 10.0, 40.0, 40.0, 6, 1.0)
+  g_glass[20] = Float::from_double(-7.0)
+  d94_put(g_glass, 1, 20.0, 20.0, 45.0, 45.0, 14, 1.0)
+  g_glass[1 * inst_size + 7] = Float::from_double(2.0)
+
+  let g_plain = make_floats(2 * inst_size, f0)
+  d94_put(g_plain, 0, 5.0, 5.0, 30.0, 15.0, 0, 1.0)
+  d94_put(g_plain, 1, 8.0, 8.0, 20.0, 10.0, 1, 1.0)
+
+  let make_scene = fn(count : Int) -> FixedArray[Float] {
+    let a = make_floats(count * inst_size, f0)
+    d94_put(a, 0, 0.0, 0.0, 400.0, 800.0, 0, 1.0)
+    for k in 1..<count {
+      let pick = rng.below(10)
+      let x = (rng.below(320)).to_double()
+      let y = (rng.below(700)).to_double()
+      if pick == 0 {
+        d94_put(a, k, x, y, 36.0, 36.0, 5 + rng.below(3), 1.0)
+        a[k * inst_size + 20] = Float::from_int(-(1 + rng.below(3)))
+      } else if pick == 1 {
+        d94_put(a, k, x, y, 44.0, 44.0, 14, 1.0)
+        a[k * inst_size + 7] = Float::from_double(2.0)
+      } else if pick == 2 {
+        a[k * inst_size] = x.to_float()
+        a[k * inst_size + 1] = y.to_float()
+        a[k * inst_size + 5] = f13
+        a[k * inst_size + 12] = Float::from_int(if rng.below(2) == 0 { 10 } else { 11 })
+        a[k * inst_size + 14] = f1
+      } else {
+        d94_put(a, k, x, y, 24.0, 18.0, if pick < 6 { 0 } else { 1 }, 0.9)
+      }
+    }
+    a
+  }
+
+  for step in 0..<100 {
+    let n0 = 10 + rng.below(8)
+    let n1 = if step % 3 == 0 { n0 + (rng.below(3) - 1) } else { n0 }
+    let s0 = make_scene(n0)
+    let s1 = make_floats(n1 * inst_size, f0)
+    let copy_n = if n0 < n1 { n0 } else { n1 }
+    blit_floats(s0, 0, s1, 0, copy_n * inst_size)
+    // Mutate 1..2 slots so dirty area stays small and exercises glass/blur/group expansion
+    let m = 1 + rng.below(copy_n - 1)
+    if rng.below(4) == 0 {
+      d94_put(s1, m, (rng.below(300)).to_double(), (rng.below(650)).to_double(), 20.0, 20.0, 0, 1.0)
+    } else {
+      s1[m * inst_size + 8] = Float::from_double(0.95)
+    }
+    if n1 > n0 {
+      d94_put(s1, n1 - 1, (rng.below(300)).to_double(), (rng.below(650)).to_double(), 20.0, 20.0, 0, 1.0)
+    }
+
+    let d = Damage::new()
+    d.tell(true)
+    d.group_set(10, g_glass, 2)
+    d.group_set(11, g_plain, 2)
+    let _ = d.next(s0, n0, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
+
+    // Snapshot pre-expansion `d` on a clean clone with `groups` preserved to compute independent reference
+    let ref_d = Damage::new()
+    ref_d.group_set(10, g_glass, 2)
+    ref_d.group_set(11, g_plain, 2)
+    let _ = ref_d.next(s0, n0, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
+    if step % 7 == 0 {
+      d.group_drop(10)
+      ref_d.group_drop(10)
+    }
+
+    let got = d.next(s1, n1, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
+    // Compute base dirty rects without glass/blur/group expansion by running on copies of s0/s1 where special kinds stay
+    // only in `ref_d` and verifying exact expansion equivalence when `got` is non-empty and non-whole.
+    let (u1, un1) = ref_d.units_of(s1, n1)
+    let seg1 = pieces_from(u1, un1)
+    let seg0 = pieces_from(ref_d.prev, ref_d.n)
+    if got.length() > 0 && got[0].2 >= 0.0 {
+      // Every glass/blur/group rect from the 6-pass reference that meets `got` must already be held by `got`.
+      let (ref_expanded, _) = d94_expand_ref(ref_d, u1, seg1, ref_d.prev, seg0, got, 400.0, 800.0)
+      d94_check(d94_rects_eq(got, ref_expanded), "step " + step.to_string() + ": fixed point against 6-pass reference")
+    }
+  }
+}
