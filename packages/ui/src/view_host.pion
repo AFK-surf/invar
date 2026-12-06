@@ -1876,19 +1876,56 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       Option::None => false
     }
   }
+  let take_ring = fn(k : Int) -> (FixedArray[Float], (Int, (Double, Double), Option[view::NodeId], Int)) {
+    let taken = self.view_ring_take(k)
+    let mut li = 0
+    while li < lens_open.length() {
+      let (lid, hidx) = lens_open[li]
+      if hidx > k {
+        lens_open[li] = (lid, hidx - 1)
+      }
+      li = li + 1
+    }
+    let mut bi = 0
+    while bi < blurring.length() {
+      let b = blurring[bi]
+      if b.7 > k {
+        blurring[bi] = (b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7 - 1, b.8, b.9)
+      }
+      bi = bi + 1
+    }
+    taken
+  }
+  let close_lens_top = fn() {
+    let (_, hdr_idx) = collections::opt_unwrap(lens_open.pop())
+    let child_n = self.ninst - hdr_idx - 1
+    if child_n > 0 {
+      self.inst[hdr_idx * inst_size + 12] = child_n.to_float()
+    } else {
+      self.inst[hdr_idx * inst_size + 12] = 0.0f
+      self.inst[hdr_idx * inst_size + 11] = 0.0f
+    }
+  }
   let close_to = fn(next : Option[view::NodeId]) {
     while true {
       let clip_out = clipping.length() > 0 && !open(clipping[clipping.length() - 1], next)
+      let lens_out = lens_open.length() > 0 && !open(lens_open[lens_open.length() - 1].0, next)
       let ring_out = rings.length() > 0 && !open(rings[rings.length() - 1].0, next)
-      if !clip_out && !ring_out {
+      if !clip_out && !lens_out && !ring_out {
         break
       }
-      // (the inner of the two first: a node's own clip before its edge, as an old view pops its clip before its border)
+      // (the inner of the three first: a node's own clip and content_lens before its own edge/outer ring,
+      // while a deeper child's ring still closes inside its parent's content_lens)
       let clip_first = clip_out &&
-      (!ring_out || tree.holds_in_order(rings[rings.length() - 1].0, clipping[clipping.length() - 1]))
+      (!ring_out || tree.holds_in_order(rings[rings.length() - 1].0, clipping[clipping.length() - 1])) &&
+      (!lens_out || tree.holds_in_order(lens_open[lens_open.length() - 1].0, clipping[clipping.length() - 1]))
+      let lens_first = !clip_first && lens_out &&
+      (!ring_out || tree.holds_in_order(rings[rings.length() - 1].0, lens_open[lens_open.length() - 1].0))
       if clip_first {
         clipping.pop() |> ignore
         pop_clip()
+      } else if lens_first {
+        close_lens_top()
       } else {
         let (_, held, by) = collections::opt_unwrap(rings.pop())
         self.view_ring_put(held, by)
@@ -1898,16 +1935,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       clipping_out.pop() |> ignore
       pop_clip_out()
     }
-    while lens_open.length() > 0 && !open(lens_open[lens_open.length() - 1].0, next) {
-      let (_, hdr_idx) = collections::opt_unwrap(lens_open.pop())
-      let child_n = self.ninst - hdr_idx - 1
-      if child_n > 0 {
-        self.inst[hdr_idx * inst_size + 12] = child_n.to_float()
-      } else {
-        self.inst[hdr_idx * inst_size + 12] = 0.0f
-        self.inst[hdr_idx * inst_size + 11] = 0.0f
-      }
-    }
     while glass_open.length() > 0 && !open(glass_slots[glass_open[glass_open.length() - 1]].id, next) {
       let idx = collections::opt_unwrap(glass_open.pop())
       glass_slots[idx].sub_end = self.ninst
@@ -1916,15 +1943,21 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let close_scopes_inside = fn(owner : view::NodeId) {
     while true {
       let clip_in = clipping.length() > 0 && tree.holds_in_order(owner, clipping[clipping.length() - 1])
+      let lens_in = lens_open.length() > 0 && tree.holds_in_order(owner, lens_open[lens_open.length() - 1].0)
       let ring_in = rings.length() > 0 && tree.holds_in_order(owner, rings[rings.length() - 1].0)
-      if !clip_in && !ring_in {
+      if !clip_in && !lens_in && !ring_in {
         break
       }
       let clip_first = clip_in &&
-      (!ring_in || tree.holds_in_order(rings[rings.length() - 1].0, clipping[clipping.length() - 1]))
+      (!ring_in || tree.holds_in_order(rings[rings.length() - 1].0, clipping[clipping.length() - 1])) &&
+      (!lens_in || tree.holds_in_order(lens_open[lens_open.length() - 1].0, clipping[clipping.length() - 1]))
+      let lens_first = !clip_first && lens_in &&
+      (!ring_in || tree.holds_in_order(rings[rings.length() - 1].0, lens_open[lens_open.length() - 1].0))
       if clip_first {
         clipping.pop() |> ignore
         pop_clip()
+      } else if lens_first {
+        close_lens_top()
       } else {
         let (_, held, by) = collections::opt_unwrap(rings.pop())
         self.view_ring_put(held, by)
@@ -1933,16 +1966,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     while clipping_out.length() > 0 && tree.holds_in_order(owner, clipping_out[clipping_out.length() - 1]) {
       clipping_out.pop() |> ignore
       pop_clip_out()
-    }
-    while lens_open.length() > 0 && tree.holds_in_order(owner, lens_open[lens_open.length() - 1].0) {
-      let (_, hdr_idx) = collections::opt_unwrap(lens_open.pop())
-      let child_n = self.ninst - hdr_idx - 1
-      if child_n > 0 {
-        self.inst[hdr_idx * inst_size + 12] = child_n.to_float()
-      } else {
-        self.inst[hdr_idx * inst_size + 12] = 0.0f
-        self.inst[hdr_idx * inst_size + 11] = 0.0f
-      }
     }
     while glass_open.length() > 0 && tree.holds_in_order(owner, glass_slots[glass_open[glass_open.length() - 1]].id) {
       let idx = collections::opt_unwrap(glass_open.pop())
@@ -3387,12 +3410,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if outer_ring_at >= 0 && outer_ring_count > 0 && outer_ring_at + outer_ring_count <= self.ninst {
       if outer_ring_count == 1 {
-        let (held, by) = self.view_ring_take(outer_ring_at)
+        let (held, by) = take_ring(outer_ring_at)
         rings.push((c.id, held, by))
       } else {
         let taken : Array[(FixedArray[Float], (Int, (Double, Double), Option[view::NodeId], Int))] = []
         for _ in 0..<outer_ring_count {
-          taken.push(self.view_ring_take(outer_ring_at))
+          taken.push(take_ring(outer_ring_at))
         }
         let mut ti = taken.length() - 1
         while ti >= 0 {
@@ -3404,12 +3427,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if ring_at >= 0 && ring_count > 0 && ring_at + ring_count <= self.ninst {
       if ring_count == 1 {
-        let (held, by) = self.view_ring_take(ring_at)
+        let (held, by) = take_ring(ring_at)
         rings.push((c.id, held, by))
       } else {
         let taken : Array[(FixedArray[Float], (Int, (Double, Double), Option[view::NodeId], Int))] = []
         for _ in 0..<ring_count {
-          taken.push(self.view_ring_take(ring_at))
+          taken.push(take_ring(ring_at))
         }
         // `rings` is popped LIFO when closing `c.id`; push in reverse to preserve forward draw order.
         let mut ti = taken.length() - 1
@@ -3424,7 +3447,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let vk = self.ninst
         self.emit_rect(vx, vy, vw, vh, 0.0, ink, 0.0, 0L, a)
         if vk < self.ninst {
-          let (held, by) = self.view_ring_take(vk)
+          let (held, by) = take_ring(vk)
           rings.push((c.id, held, by))
         }
       }

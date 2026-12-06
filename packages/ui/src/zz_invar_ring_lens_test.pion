@@ -1,0 +1,106 @@
+// Regression tests for `view_ring_take` + `lens_open` index synchronization and closing order:
+// 1. A node with BOTH active `content_lens` and `View::ring` (with `ring_gap_color`) + `View::edge`
+//    must keep its `kind == 8` header index synchronized (never corrupting the first child's `[12]`
+//    or leaving `child_n == 0`), and close its own `content_lens` before emitting its own rings.
+// 2. A child node's `View::ring` inside a parent's active `content_lens` must still close inside
+//    the parent's `content_lens` (counted in the parent's `kind == 8` `child_n`).
+
+fn rl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_invar_ring_lens_test: " + msg, loc="zz_invar_ring_lens_test.pion")
+  }
+}
+
+test "view_ring_take keeps lens_open hdr_idx aligned when same node has content_lens + ring + edge" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      let _ = root.box(fn(card : view::View) -> Unit {
+        let _ = card
+        .width(view::Live::Is(Some(140.0)))
+        .height(view::Live::Is(Some(80.0)))
+        .radius(view::Live::Is(16.0))
+        .ground(view::Live::Is(0xFFFFFFFFL))
+        .edge(view::Live::Is((1.0, 0xCCCCCCFFL)))
+        .ring(view::Live::Is((2.0, 1.0, 0x007AFFFFL)))
+        .ring_gap_color(view::Live::Is(0xFFFFFFFFL))
+        .content_lens(view::Live::Is(paint::ContentLens::{ blur: 2.0, refraction: 6.0, bezel: 12.0, alpha: 1.0 }))
+        let _ = card.box(fn(ch : view::View) -> Unit {
+          let _ = ch
+          .width(view::Live::Is(Some(60.0)))
+          .height(view::Live::Is(Some(30.0)))
+          .ground(view::Live::Is(0xFF3B30FFL))
+        })
+      })
+    },
+    w=260.0,
+    h=160.0,
+    scale=2.0,
+  )
+  t.frame()
+  let sc = t.scene()
+  let mut lens_idx = -1
+  let mut lens_child_n = -1.0
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * inst_size
+    if sc.inst[b + 5].to_double() == 8.0 {
+      lens_idx = i
+      lens_child_n = sc.inst[b + 12].to_double()
+      break
+    }
+    i += 1
+  }
+  rl_check(lens_idx >= 0, "expected kind == 8 content_lens header instance")
+  // Child `ch` has 1 instance (its red ground, drawn inside card's lens).
+  // Card's own edge (1) + gap band (1) + outer focus ring (1) = 3 instances MUST appear AFTER card's lens closes.
+  rl_check((lens_child_n - 1.0).abs() < 0.01, "expected lens child_n == 1 (child ground only), got \{lens_child_n}")
+  // Verify the child ground right after the lens header was NOT corrupted (still kind == 0, red RGB, border_r == 0).
+  let cb = (lens_idx + 1) * inst_size
+  rl_check(sc.inst[cb + 5].to_double() == 0.0, "first child after lens header must remain kind == 0")
+  rl_check((sc.inst[cb + 8].to_double() - 1.0).abs() < 0.01 && sc.inst[cb + 12].to_double().abs() < 0.01, "child ground border_r ([12]) must not be overwritten by lens_open close")
+  // Verify card's own 3 rings (edge + gap + outer ring) follow after the lens range.
+  let after_lens = sc.ninst - (lens_idx + 1 + lens_child_n.to_int())
+  rl_check(after_lens == 3, "expected 3 deferred card ring instances after lens range, got \{after_lens}")
+  t.dispose()
+}
+
+test "parent content_lens still encloses descendant child View::ring" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      let _ = root.box(fn(card : view::View) -> Unit {
+        let _ = card
+        .width(view::Live::Is(Some(140.0)))
+        .height(view::Live::Is(Some(80.0)))
+        .radius(view::Live::Is(16.0))
+        .content_lens(view::Live::Is(paint::ContentLens::{ blur: 2.0, refraction: 6.0, bezel: 12.0, alpha: 1.0 }))
+        let _ = card.box(fn(ch : view::View) -> Unit {
+          let _ = ch
+          .width(view::Live::Is(Some(60.0)))
+          .height(view::Live::Is(Some(30.0)))
+          .radius(view::Live::Is(8.0))
+          .ground(view::Live::Is(0x34C759FFL))
+          .ring(view::Live::Is((2.0, 1.0, 0x007AFFFFL)))
+        })
+      })
+    },
+    w=260.0,
+    h=160.0,
+    scale=2.0,
+  )
+  t.frame()
+  let sc = t.scene()
+  let mut lens_child_n = -1.0
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * inst_size
+    if sc.inst[b + 5].to_double() == 8.0 {
+      lens_child_n = sc.inst[b + 12].to_double()
+      break
+    }
+    i += 1
+  }
+  rl_check((lens_child_n - 2.0).abs() < 0.01, "parent lens must enclose child ground + child outer ring (child_n == 2), got \{lens_child_n}")
+  t.dispose()
+}
