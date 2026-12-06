@@ -1,6 +1,7 @@
 // Unit tests for `Live[T]` `#into` converters, `Live::eval`, `Live::to_getter`,
 // and reactive `Tree` updates across all 7 input forms.
 
+import "paint"
 import "signals"
 
 fn accept_live[T](into v : Live[T]) -> Live[T] {
@@ -170,23 +171,23 @@ test "live_into: View::width takes Double, Some, None, signals, closures and exp
     k += 1
   }
   let tree = Tree::new(fn(root : View) {
-    let _ = root.as_col()
-    let _ = root.box(fn(v : View) { keep_id(v.width(120.0).height(10.0), ids[0]) })
-    let _ = root.box(fn(v : View) { keep_id(v.width(Some(120.0)).height(10.0), ids[1]) })
-    let _ = root.box(fn(v : View) { keep_id(v.width(None).height(10.0), ids[2]) })
-    let _ = root.box(fn(v : View) { keep_id(v.width(w_sig).height(10.0), ids[3]) })
-    let _ = root.box(fn(v : View) { keep_id(v.width(w_read).height(10.0), ids[4]) })
-    let _ = root.box(fn(v : View) { keep_id(v.width(w_comp).height(10.0), ids[5]) })
-    let _ = root.box(fn(v : View) { keep_id(v.width(w_opt_sig).height(10.0), ids[6]) })
-    let _ = root.box(fn(v : View) { keep_id(v.width(fn() { Some(w_sig.get() * 2.0) }).height(10.0), ids[7]) })
-    let _ = root.box(fn(v : View) {
+    root.as_col()
+    root.box(fn(v : View) { keep_id(v.width(120.0).height(10.0), ids[0]) })
+    root.box(fn(v : View) { keep_id(v.width(Some(120.0)).height(10.0), ids[1]) })
+    root.box(fn(v : View) { keep_id(v.width(None).height(10.0), ids[2]) })
+    root.box(fn(v : View) { keep_id(v.width(w_sig).height(10.0), ids[3]) })
+    root.box(fn(v : View) { keep_id(v.width(w_read).height(10.0), ids[4]) })
+    root.box(fn(v : View) { keep_id(v.width(w_comp).height(10.0), ids[5]) })
+    root.box(fn(v : View) { keep_id(v.width(w_opt_sig).height(10.0), ids[6]) })
+    root.box(fn(v : View) { keep_id(v.width(fn() { Some(w_sig.get() * 2.0) }).height(10.0), ids[7]) })
+    root.box(fn(v : View) {
       keep_id(v.width(fn() { if w_sig.get() > 100.0 { Some(w_sig.get() + 5.0) } else { None } }).height(10.0), ids[8])
     })
-    let _ = root.box(fn(v : View) { keep_id(v.width(Live::Is(Some(120.0))).height(10.0), ids[9]) })
-    let _ = root.box(fn(v : View) { keep_id(v.width(.Is(None)).height(10.0), ids[10]) })
-    let _ = root.box(fn(v : View) { keep_id(v.width(Live::By(fn() { Some(w_sig.get()) })).height(10.0), ids[11]) })
+    root.box(fn(v : View) { keep_id(v.width(Live::Is(Some(120.0))).height(10.0), ids[9]) })
+    root.box(fn(v : View) { keep_id(v.width(.Is(None)).height(10.0), ids[10]) })
+    root.box(fn(v : View) { keep_id(v.width(Live::By(fn() { Some(w_sig.get()) })).height(10.0), ids[11]) })
   })
-  let _ = tree.frame(300.0, 400.0, now=0.0)
+  tree.frame(300.0, 400.0, now=0.0)
   debug_assert(near(drawn_w(tree, ids[0]), 120.0), "width(Double)")
   debug_assert(near(drawn_w(tree, ids[1]), 120.0), "width(Some)")
   debug_assert(near(drawn_w(tree, ids[2]), 300.0), "width(None) stretches across the column")
@@ -202,7 +203,7 @@ test "live_into: View::width takes Double, Some, None, signals, closures and exp
 
   w_sig.set(70.0)
   w_opt_sig.set(None)
-  let _ = tree.frame(300.0, 400.0, now=16.0)
+  tree.frame(300.0, 400.0, now=16.0)
   debug_assert(near(drawn_w(tree, ids[0]), 120.0), "static Double unchanged")
   debug_assert(near(drawn_w(tree, ids[3]), 70.0), "Signal[Double] reacts")
   debug_assert(near(drawn_w(tree, ids[4]), 70.0), "ReadSignal[Double] reacts")
@@ -220,9 +221,9 @@ test "live_into: View chain methods take bare values, signals and closures for n
   let id : signals::Ref[Option[NodeId]] = ref_new(None)
   let id_b : signals::Ref[Option[NodeId]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.as_col().gap(4.0).padding((1.0, 2.0, 3.0, 4.0))
+    root.as_col().gap(4.0).padding((1.0, 2.0, 3.0, 4.0))
     let a = root.box(fn(v : View) {
-      let _ = v
+      v
       .width(50.0)
       .height(20.0)
       .ground(0x11223344L)
@@ -234,11 +235,11 @@ test "live_into: View chain methods take bare values, signals and closures for n
     })
     id.v = Some(a.id())
     let b = root.box(fn(v : View) {
-      let _ = v.row(true).grow(1.0).shrink(0.0).ground(bg).words("hi")
+      v.row(true).grow(1.0).shrink(0.0).ground(bg).words("hi")
     })
     id_b.v = Some(b.id())
     // Every other `Live[Option[T]]` Tier 1 converter resolves without `Live::Is(Some(...))`.
-    let _ = root.box(fn(v : View) {
+    root.box(fn(v : View) {
       v
       .lines_up(Along::Middle)
       .words_tabular(true)
@@ -252,7 +253,7 @@ test "live_into: View chain methods take bare values, signals and closures for n
       .words(fn() { "w" })
     })
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   let aid = id_of(id)
   let bid = id_of(id_b)
   match tree.drawn_of(aid) {
@@ -272,10 +273,85 @@ test "live_into: View chain methods take bare values, signals and closures for n
   }
   bg.set(0x99AABBCCL)
   alpha_on.set(false)
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
   match tree.drawn_of(bid) {
     Some(d) => debug_assert(d.ground == 0x99AABBCCL, "ground reacts to Signal[Int64]")
     None => debug_assert(false, "b drawn after update")
   }
+  tree.dispose()
+}
+
+test "live_into: Option converters for Said, Glass, image, DerivedSignal and Optimistic" {
+  let base = signals::signal(40.0)
+  let drv = signals::derived_signal(fn(_prev : Option[Double]) -> Double { base.get() + 1.0 })
+  let opt = signals::optimistic(fn() -> Double { base.get() + 2.0 })
+  let glass = paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let id_d : signals::Ref[Option[NodeId]] = ref_new(None)
+  let id_o : signals::Ref[Option[NodeId]] = ref_new(None)
+  let id_s : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col()
+    root.box(fn(v : View) { keep_id(v.width(drv).height(10.0), id_d) })
+    root.box(fn(v : View) { keep_id(v.width(opt).height(10.0), id_o) })
+    root.box(fn(v : View) {
+      keep_id(
+        v
+        .width(30.0)
+        .height(30.0)
+        .says(said(Role::Button, label="Go"))
+        .glass(glass)
+        .image(("icon", "", 0)),
+        id_s,
+      )
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  debug_assert(near(drawn_w(tree, id_d), 41.0), "width(DerivedSignal[Double])")
+  debug_assert(near(drawn_w(tree, id_o), 42.0), "width(Optimistic[Double])")
+  let sid = id_of(id_s)
+  match tree.said_of(sid) {
+    Some(s) => debug_assert(s.role == Role::Button && s.label == "Go", "says(Said)")
+    None => debug_assert(false, "says(Said) must be said")
+  }
+  match tree.drawn_of(sid) {
+    Some(d) => {
+      debug_assert(d.glass is Some(_), "glass(paint::Glass)")
+      debug_assert(d.image == Some(("icon", "", 0)), "image((String, String, Int))")
+    }
+    None => debug_assert(false, "said box drawn")
+  }
+  base.set(50.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  debug_assert(near(drawn_w(tree, id_d), 51.0), "DerivedSignal reacts")
+  debug_assert(near(drawn_w(tree, id_o), 52.0), "Optimistic reacts")
+  let undo = opt.set_value(10.0)
+  tree.frame(300.0, 200.0, now=32.0)
+  debug_assert(near(drawn_w(tree, id_o), 10.0), "Optimistic pending edit reaches width")
+  undo()
+  tree.dispose()
+}
+
+test "live_into: optional into params, None closures and Leading-Dot inside closures" {
+  let on = signals::signal(true)
+  let id_n : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.as_col()
+    root.box(fn(v : View) {
+      keep_id(v.width(fn() { if on.get() { Some(60.0) } else { None } }).height(10.0), id_n)
+    })
+    root.box(fn(v : View) { v.width(fn() { None }).height(10.0) })
+    root.box(fn(v : View) {
+      v.lines_up(fn() { Some(.Middle) }).lies_along(fn() { .Middle }).height(10.0)
+    })
+    root.box(fn(v : View) {
+      v.height(10.0).spatial_reveal(0.0, salt=7)
+      v.morph_overlay(alpha=0.5, offset=(1.0, 2.0), scale=fn() { 1.0 })
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  debug_assert(near(drawn_w(tree, id_n), 60.0), "closure Some branch")
+  on.set(false)
+  tree.frame(300.0, 200.0, now=16.0)
+  debug_assert(near(drawn_w(tree, id_n), 300.0), "closure None branch")
   tree.dispose()
 }

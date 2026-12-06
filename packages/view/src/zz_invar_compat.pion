@@ -1,6 +1,7 @@
 // Invar downstream compatibility bridge and pure-method extensions for `packages/view`.
 
 import "collections"
+import "paint"
 import "signals"
 
 // ── Reactive tree room context & disposal depth ─────────────────────────────
@@ -342,6 +343,16 @@ pub fn Live::of_some_double_computed(c : signals::Computed[Double]) -> Live[Opti
 }
 
 #into
+pub fn Live::of_some_double_derived(d : signals::DerivedSignal[Double]) -> Live[Option[Double]] {
+  Live::By(fn() -> Option[Double] { Some(d.get()) })
+}
+
+#into
+pub fn Live::of_some_double_optimistic(o : signals::Optimistic[Double]) -> Live[Option[Double]] {
+  Live::By(fn() -> Option[Double] { Some(o.get()) })
+}
+
+#into
 pub fn Live::of_some_bool(v : Bool) -> Live[Option[Bool]] {
   Live::Is(Some(v))
 }
@@ -373,6 +384,21 @@ pub fn Live::of_some_corners(v : (Double, Double, Double, Double)) -> Live[Optio
 
 #into
 pub fn Live::of_some_ring(v : (Double, Double, Int64)) -> Live[Option[(Double, Double, Int64)]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_said(v : Said) -> Live[Option[Said]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_glass(v : paint::Glass) -> Live[Option[paint::Glass]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_image(v : (String, String, Int)) -> Live[Option[(String, String, Int)]] {
   Live::Is(Some(v))
 }
 
