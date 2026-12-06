@@ -623,6 +623,7 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   }
   damage_known.clear()
   presented_ms.v = h_now() - t0
+  presented_parts.v = parts.length()
   if presented.telling() && presented.why() == 5 {
     h_log("DAMAGE whole, the part more than half: \{presented.told()}")
   }

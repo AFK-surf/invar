@@ -636,6 +636,15 @@ pub fn Scene::ensure_inst_len(self : Scene, need : Int) -> Unit {
   }
 }
 
+fn last_scene_perf(n : Int) -> ScenePerf {
+  let c = g()
+  let layout_ms = perf_tree.ms + c.t_layout
+  let paint_ms = c.t_paint
+  let present_ms = c.t_present
+  let frame_ms = perf_tree.ms + c.t_build + c.t_layout + c.t_paint + c.t_present
+  ScenePerf::{ frame_ms, layout_ms, paint_ms, present_ms, instances: n, dirty_rects: presented_parts.v }
+}
+
 pub fn view_scene_last() -> Scene {
   let c = g()
   let n = c.ninst
@@ -643,7 +652,7 @@ pub fn view_scene_last() -> Scene {
   if n > 0 {
     c.inst.blit_to(snap, len=n * inst_size)
   }
-  Scene::{ inst: snap, ninst: n, width: c.width, height: c.height, scale: c.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: ScenePerf::zero(n) }
+  Scene::{ inst: snap, ninst: n, width: c.width, height: c.height, scale: c.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: last_scene_perf(n) }
 }
 
 let standalone_encode : signals::Ref[Bool] = signals::ref_new(false)
@@ -738,7 +747,7 @@ pub fn Tester::scene(self : Tester) -> Scene {
   if ninst > 0 {
     inst.blit_to(snap, len=ninst * inst_size)
   }
-  Scene::{ inst: snap, ninst, width: self.w, height: self.h, scale: self.fake.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: ScenePerf::zero(ninst) }
+  Scene::{ inst: snap, ninst, width: self.w, height: self.h, scale: self.fake.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: last_scene_perf(ninst) }
 }
 
 pub fn Tester::frame_requested(self : Tester) -> Bool {
