@@ -402,7 +402,7 @@ fn composer_flat_icon_btn(
           let with_h = if h > 0.001 { alpha(ovl_row_hover(d), h) } else { clear }
           if p > 0.001 { over(with_h, alpha(ovl_row_press(d), p)) } else { with_h }
         }))
-        lg_focus_ring(circle, fn() { btn.focus_shown() }, 16.0)
+        lg_focus_ring(circle, fn() { btn.focus_shown() })
         let _ = icon_node(circle, kind, size=17.0, ink=fn() { surface_in(circle).ink_secondary })
       })
     },
@@ -555,7 +555,7 @@ pub fn composer_bar_node(
               0x00000012L
             }
           }))
-          lg_focus_ring(circle, fn() { btn.focus_shown() }, 17.0)
+          lg_focus_ring(circle, fn() { btn.focus_shown() })
           let _ = icon_node(
             circle,
             IconKind::ArrowUp,

@@ -145,7 +145,7 @@ fn dialog_button(
       let _ = pill.box(fn(w : view::View) -> Unit {
         let _ = w.words(view::Live::By(label), look=words_at(15.0, weight=weight_medium)).ink(view::Live::By(ink))
       })
-      lg_focus_ring(pill, fn() { btn.focus_shown() }, btn_r)
+      lg_focus_ring(pill, fn() { btn.focus_shown() })
     })
   })
 }

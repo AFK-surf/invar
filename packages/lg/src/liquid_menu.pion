@@ -210,7 +210,7 @@ pub fn liquid_menu_node(
                       fn() { item.pressed() },
                       disabled=fn() { item.disabled() },
                     )
-                    lg_focus_ring(r, fn() { item.focus_shown() }, ovl_menu_item_radius)
+                    lg_focus_ring(r, fn() { item.focus_shown() })
                     r.show(has_lead, fn(col : view::View) -> Unit {
                       let _ = col
                       .width(view::Live::Is(Some(ovl_menu_check_w)))
@@ -264,7 +264,7 @@ pub fn liquid_menu_node(
                       fn() { item.pressed() },
                       disabled=fn() { item.disabled() },
                     )
-                    lg_focus_ring(r, fn() { item.focus_shown() }, ovl_menu_item_radius)
+                    lg_focus_ring(r, fn() { item.focus_shown() })
                     let _ = r.box(fn(col : view::View) -> Unit {
                       let _ = col
                       .width(view::Live::Is(Some(ovl_menu_check_w)))
@@ -446,7 +446,7 @@ pub fn liquid_menu_panel_node(
                   fn() { item.pressed() },
                   disabled=fn() { item.disabled() },
                 )
-                lg_focus_ring(r, fn() { item.focus_shown() }, ovl_menu_item_radius)
+                lg_focus_ring(r, fn() { item.focus_shown() })
                 r.show(
                   has_lead,
                   fn(col : view::View) -> Unit {
@@ -511,7 +511,7 @@ pub fn liquid_menu_panel_node(
                   fn() { item.pressed() },
                   disabled=fn() { item.disabled() },
                 )
-                lg_focus_ring(r, fn() { item.focus_shown() }, ovl_menu_item_radius)
+                lg_focus_ring(r, fn() { item.focus_shown() })
                 let _ = r.box(fn(col : view::View) -> Unit {
                   let _ = col
                   .width(view::Live::Is(Some(ovl_menu_check_w)))
@@ -717,7 +717,7 @@ pub fn liquid_menu_button_node(
     if is_circle {
       let _ = t.width(view::Live::Is(Some(height)))
     }
-    lg_focus_ring(t, fn() { disc.focus_shown() }, r)
+    lg_focus_ring(t, fn() { disc.focus_shown() })
     draw_face(t)
   }
   if flat {
@@ -877,7 +877,7 @@ pub fn liquid_select_node(
         } else {
           lg_apply_glass_surface(pill, fn() { lg_capsule_glass(is_dark_in(pill)) })
         }
-        lg_focus_ring(pill, fn() { disc.focus_shown() }, ovl_select_radius)
+        lg_focus_ring(pill, fn() { disc.focus_shown() })
         draw_select_face(pill)
       })
     },
@@ -962,7 +962,7 @@ pub fn liquid_select_node(
                     selected=fn() { item.checked() },
                     disabled=fn() { item.disabled() },
                   )
-                  lg_focus_ring(r, fn() { item.focus_shown() }, ovl_menu_item_radius)
+                  lg_focus_ring(r, fn() { item.focus_shown() })
                   let _ = r.box(fn(col : view::View) -> Unit {
                     let _ = col
                     .width(view::Live::Is(Some(ovl_menu_check_w)))

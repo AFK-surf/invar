@@ -146,6 +146,6 @@ pub fn liquid_control_item_node(
       Some(draw) => draw(c, fn() { white })
       None => flight_icon(c, tile_inner * 0.8, fn() { white })
     }
-    lg_focus_ring(c, fn() { sw.focus_shown() }, tile_inner / 2.0, color=fn() { white })
+    lg_focus_ring(c, fn() { sw.focus_shown() }, color=fn() { white })
   })
 }

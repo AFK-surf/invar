@@ -157,7 +157,7 @@ pub fn liquid_toast_node(
                 if p_v > 0.001 { over(with_h, alpha(ovl_row_press(d), p_v)) } else { with_h }
               }),
             )
-            lg_focus_ring(b, fn() { btn.focus_shown() }, ovl_toast_action_h / 2.0)
+            lg_focus_ring(b, fn() { btn.focus_shown() })
             let _ = b.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(action_label), look=words_at(ovl_type_sub, weight=weight_medium))
@@ -183,7 +183,7 @@ pub fn liquid_toast_node(
             .lies_along(view::Live::Is(view::Lies::Middle))
             .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) }))
             ovl_attach_row_ground(b, fn() { btn.hovered() }, fn() { btn.pressed() })
-            lg_focus_ring(b, fn() { btn.focus_shown() }, ovl_toast_close_size / 2.0)
+            lg_focus_ring(b, fn() { btn.focus_shown() })
             let _ = b.box(fn(ic : view::View) -> Unit {
               let _ = ic
               .width(view::Live::Is(Some(ovl_close_icon_size)))
@@ -715,7 +715,7 @@ pub fn liquid_list_node(
                 selected=fn() { item_sig.get().row.active },
                 disabled=fn() { btn.disabled() },
               )
-              lg_focus_ring(r, fn() { btn.focus_shown() }, ovl_list_row_radius)
+              lg_focus_ring(r, fn() { btn.focus_shown() })
               ovl_list_row_inner(r, item_sig)
             },
           )
@@ -795,7 +795,7 @@ pub fn liquid_disclosure_node(
           fn() { d.pressed() },
           disabled=fn() { d.disabled() },
         )
-        lg_focus_ring(hdr, fn() { d.focus_shown() }, ovl_disc_hdr_radius)
+        lg_focus_ring(hdr, fn() { d.focus_shown() })
         let _ = hdr.box(fn(col : view::View) -> Unit {
           let _ = col.grow(view::Live::Is(1.0)).gap(view::Live::Is(ovl_text_gap))
           let _ = col.box(fn(w : view::View) -> Unit {

@@ -100,14 +100,7 @@ fn sheet_header_icon_btn(
         let with_h = if h_v > 0.001 { over(base, alpha(ovl_row_hover(d), h_v)) } else { base }
         if p_v > 0.001 { over(with_h, alpha(ovl_row_press(d), p_v)) } else { with_h }
       }))
-      pill.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
-        let _ = ring
-        .over(view::Live::Is(true))
-        .points(view::Live::Is(false))
-        .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
-        .radius(view::Live::By(fn() { pill_size() / 2.0 + 3.0 }))
-        .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
-      })
+      lg_focus_ring(pill, fn() { btn.focus_shown() })
       let _ = pill.box(fn(ic : view::View) -> Unit {
         let ic_size = fn() -> Double { if compact() { ovl_sheet_compact_icon_size } else { ovl_close_icon_size } }
         let _ = ic
@@ -503,7 +496,7 @@ pub fn liquid_sheet_node(
                         .lines_up(view::Live::Is(Some(view::Along::Middle)))
                         .lies_along(view::Live::By(fn() { if is_compact() { view::Lies::Start } else { view::Lies::Middle } }))
                         .padding(view::Live::By(fn() { if is_compact() { (0.0, 6.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }))
-                        lg_focus_ring(gb, fn() { btn.focus_shown() }, 12.0)
+                        lg_focus_ring(gb, fn() { btn.focus_shown() })
                         let _ = gb.box(fn(grab : view::View) -> Unit {
                           let _ = grab
                           .width(view::Live::By(fn() { Some(grab_w()) }))
@@ -734,7 +727,7 @@ pub fn liquid_action_sheet_node(
                         fn() { btn.pressed() },
                         disabled=fn() { btn.disabled() },
                       )
-                      lg_focus_ring(b, fn() { btn.focus_shown() }, ovl_action_item_radius)
+                      lg_focus_ring(b, fn() { btn.focus_shown() })
                       let _ = b.box(fn(w : view::View) -> Unit {
                         let _ = w
                         .words(view::Live::Is(lbl), look=words_at(ovl_type_heading, weight=weight_medium))
@@ -759,7 +752,7 @@ pub fn liquid_action_sheet_node(
                 .padding(view::Live::Is((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0)))
                 .radius(view::Live::Is(ovl_action_radius))
                 lg_apply_glass_surface(cancel_v, fn() { lg_sheet_glass(is_dark_in(cancel_v)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(cancel_v)) })
-                lg_focus_ring(cancel_v, fn() { btn.focus_shown() }, ovl_action_radius)
+                lg_focus_ring(cancel_v, fn() { btn.focus_shown() })
                 let _ = cancel_v.box(fn(w : view::View) -> Unit {
                   let _ = w
                   .words(view::Live::By(cancel_label), look=words_at(ovl_type_heading, weight=ovl_weight_semibold))

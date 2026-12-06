@@ -326,7 +326,7 @@ pub fn surface_code_block_node(
               let with_h = if h > 0.001 { alpha(s.row_hover, h) } else { clear }
               if p > 0.001 { over(with_h, alpha(s.row_selected, p)) } else { with_h }
             }))
-            lg_focus_ring(pill, fn() { btn.focus_shown() }, copy_r)
+            lg_focus_ring(pill, fn() { btn.focus_shown() })
             let _ = pill.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(

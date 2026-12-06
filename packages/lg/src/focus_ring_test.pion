@@ -1,0 +1,217 @@
+// Regression tests for native `View::ring` / `View::ring_inset` backed `lg_focus_ring` and `lg_inset_focus_ring`:
+// 1. Tabbing across outset and inset `lg` controls triggers 0 flex relayout (`tree_laid == 0`) and mounts 0 child nodes.
+// 2. An outset `lg_focus_ring` on a `clips(true)` parent emits outside the parent's own clip.
+// 3. `liquid_text_field_node` with a reactive `height_by` updates its focus ring corner radius dynamically.
+// 4. `lg_inset_focus_ring` stays strictly flush within the control's bounds.
+
+import "halt"
+
+fn fr_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("focus_ring_test: " + msg, loc="focus_ring_test.pion")
+  }
+}
+
+/// Finds an emitted ring instance (`kind == 0`, transparent fill, `bw > 0`, matching `color_rgba`) in `scene`.
+fn fr_find_ring(
+  scene : ui::Scene,
+  color_rgba : Int64,
+) -> Option[(Double, Double, Double, Double, Double, Double, Double, Double, Double, Double)] {
+  let er = ((color_rgba >> 24) & 0xFFL).to_double() / 255.0
+  let eg = ((color_rgba >> 16) & 0xFFL).to_double() / 255.0
+  let eb = ((color_rgba >> 8) & 0xFFL).to_double() / 255.0
+  let ea = (color_rgba & 0xFFL).to_double() / 255.0
+  let mut i = 0
+  while i < scene.ninst {
+    let b = i * 60
+    let kind = scene.inst[b + 5].to_double()
+    let bw = scene.inst[b + 6].to_double()
+    let fill_a = scene.inst[b + 11].to_double()
+    let br = scene.inst[b + 12].to_double()
+    let bg = scene.inst[b + 13].to_double()
+    let bb = scene.inst[b + 14].to_double()
+    let ba = scene.inst[b + 15].to_double()
+    if kind == 0.0 &&
+    bw > 0.5 &&
+    fill_a < 0.001 &&
+    (br - er).abs() < 0.02 &&
+    (bg - eg).abs() < 0.02 &&
+    (bb - eb).abs() < 0.02 &&
+    (ba - ea).abs() < 0.02 {
+      return Some((
+        scene.inst[b + 0].to_double(),
+        scene.inst[b + 1].to_double(),
+        scene.inst[b + 2].to_double(),
+        scene.inst[b + 3].to_double(),
+        scene.inst[b + 4].to_double(),
+        bw,
+        scene.inst[b + 16].to_double(),
+        scene.inst[b + 17].to_double(),
+        scene.inst[b + 18].to_double(),
+        scene.inst[b + 19].to_double(),
+      ))
+    }
+    i += 1
+  }
+  None
+}
+
+test "lg_focus_ring: zero relayout and zero child node mounts across Tab focus" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  let tog = signals::signal(true)
+  let chk = signals::signal(true)
+  let step_v = signals::signal(5)
+  let pick_c = signals::signal(0x3478F6FFL)
+  let sw_sel = signals::signal(0)
+  let exp = signals::signal(false)
+  let field = ui::Field::new(text="hello")
+  let search_field = ui::Field::new()
+  let swatches = [
+    LiquidSwatch::new(0x007AFFFFL, "Blue"),
+    LiquidSwatch::new(0xFF3B30FFL, "Red"),
+  ]
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = page.gap(view::Live::Is(12.0))
+      let _ = liquid_button_node(page, fn() { "Primary" }, fn() { () })
+      let _ = liquid_toggle_node(page, fn() { tog.get() }, fn(v : Bool) { tog.set(v) }, fn() { "Sync" })
+      let _ = liquid_checkbox_node(page, fn() { chk.get() }, fn(v : Bool) { chk.set(v) }, fn() { "Auto" })
+      let _ = liquid_text_field_node(page, field, clearable=true, label=fn() { "Title" })
+      let _ = liquid_stepper_node(page, fn() { step_v.get() }, fn(v : Int) { step_v.set(v) }, label=fn() { "Qty" })
+      let _ = liquid_chip_node(page, fn() { "Tag" }, fn() { () }, on_remove=fn() { () })
+      let _ = liquid_swatch_grid_node(page, fn() { swatches }, fn() { sw_sel.get() }, fn(i : Int) { sw_sel.set(i) })
+      let _ = liquid_search_morph_node(page, search_field, fn() { exp.get() }, fn(v : Bool) { exp.set(v) })
+      let _ = liquid_color_picker_node(page, fn() { pick_c.get() }, fn(c : Int64) { pick_c.set(c) })
+    },
+    w=420.0,
+    h=920.0,
+  )
+  t.run_shown(springs_out)
+  let base_boxes = t.boxes().length()
+  let mut step = 0
+  while step < 12 {
+    t.key(ui::key_tab)
+    t.frame()
+    let perf = t.frame_perf()
+    fr_check(
+      perf.tree_laid == 0,
+      "Tab step \{step} must trigger 0 flex relayouts, got tree_laid=\{perf.tree_laid}",
+    )
+    let cur_boxes = t.boxes().length()
+    fr_check(
+      cur_boxes == base_boxes,
+      "Tab step \{step} must not mount/unmount child ring nodes (\{base_boxes} vs \{cur_boxes})",
+    )
+    t.assert_focus_visible(label="lg_focus_ring_tab_\{step}")
+    step += 1
+  }
+  assert_apple_ui(t, label="lg_focus_ring_focused_audit")
+  t.dispose()
+  set_dark(None)
+}
+
+test "lg_focus_ring: outset ring escapes clips(true) parent and tracks reactive height_by radius" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  let focused = signals::signal(false)
+  let h_sig = signals::signal(36.0)
+  let field = ui::Field::new(text="abc")
+  let custom_col = 0xE63946FFL
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = page.gap(view::Live::Is(20.0))
+      let _ = page.box(fn(clipped : view::View) -> Unit {
+        let _ = clipped
+        .width(view::Live::Is(Some(100.0)))
+        .height(view::Live::Is(Some(36.0)))
+        .radius(view::Live::Is(12.0))
+        .clips(view::Live::Is(true))
+        .ground(view::Live::Is(0xE5E5EAFFL))
+        lg_focus_ring(clipped, fn() { focused.get() }, color=fn() { custom_col })
+      })
+      let _ = liquid_text_field_node(
+        page,
+        field,
+        height_by=fn() { h_sig.get() },
+        label=fn() { "Dynamic" },
+      )
+    },
+    w=360.0,
+    h=260.0,
+  )
+  t.run_shown(springs_out)
+  // 1. Clipped parent ring emits outside parent's own clip with exact outset geometry (106x42, r=15, bw=2).
+  fr_check(fr_find_ring(t.scene(), custom_col) is None, "unfocused clipped node must not emit ring")
+  focused.set(true)
+  t.frame()
+  match fr_find_ring(t.scene(), custom_col) {
+    Some((rx, ry, rw, rh, rr, rbw, cx0, cy0, cx1, cy1)) => {
+      fr_check((rw - 106.0).abs() < 0.1 && (rh - 42.0).abs() < 0.1, "expected 106x42 outset ring, got \{rw}x\{rh}")
+      fr_check((rr - 15.0).abs() < 0.1, "expected 15pt concentric radius, got \{rr}")
+      fr_check((rbw - 2.0).abs() < 0.1, "expected 2pt stroke, got \{rbw}")
+      fr_check(
+        cx0 <= rx + 0.01 && cy0 <= ry + 0.01 && cx1 >= rx + rw - 0.01 && cy1 >= ry + rh - 0.01,
+        "outset ring must not be clipped by parent's own clips(true) box",
+      )
+    }
+    None => fr_check(false, "expected outset ring instance on clipped parent")
+  }
+  focused.set(false)
+  t.frame()
+
+  // 2. Reactive `height_by` on `liquid_text_field_node` updates ring corner radius live (18+3=21 -> 26+3=29).
+  let accent = colors_for(false).accent
+  field.focus()
+  t.frame()
+  match fr_find_ring(t.scene(), accent) {
+    Some((_, _, _, rh, rr, _, _, _, _, _)) => {
+      fr_check((rh - 42.0).abs() < 0.1 && (rr - 21.0).abs() < 0.1, "initial 36pt field ring expected h=42 r=21, got h=\{rh} r=\{rr}")
+    }
+    None => fr_check(false, "expected accent focus ring on focused text field")
+  }
+  h_sig.set(52.0)
+  t.frame()
+  match fr_find_ring(t.scene(), accent) {
+    Some((_, _, _, rh, rr, _, _, _, _, _)) => {
+      fr_check((rh - 58.0).abs() < 0.1 && (rr - 29.0).abs() < 0.1, "resized 52pt field ring expected h=58 r=29, got h=\{rh} r=\{rr}")
+    }
+    None => fr_check(false, "expected accent focus ring after height_by resize")
+  }
+  t.dispose()
+  set_dark(None)
+}
+
+test "lg_inset_focus_ring: stepper inset ring stays flush within face bounds" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  let v = signals::signal(3)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_stepper_node(page, fn() { v.get() }, fn(nv : Int) { v.set(nv) }, label=fn() { "Volume" })
+    },
+    w=260.0,
+    h=120.0,
+  )
+  t.run_shown(springs_out)
+  t.key(ui::key_tab)
+  t.frame()
+  let perf = t.frame_perf()
+  fr_check(perf.tree_laid == 0, "stepper Tab focus must trigger 0 flex relayouts")
+  let accent = colors_for(false).accent
+  match fr_find_ring(t.scene(), accent) {
+    Some((_, _, rw, rh, rr, rbw, _, _, _, _)) => {
+      let inner_h = ctrl_stepper_h - 4.0
+      let r_inner = inner_h / 2.0
+      fr_check(
+        (rw - ctrl_stepper_btn_w).abs() < 0.1 && (rh - inner_h).abs() < 0.1,
+        "inset stepper ring must match face bounds \{ctrl_stepper_btn_w}x\{inner_h}, got \{rw}x\{rh}",
+      )
+      fr_check((rr - r_inner).abs() < 0.1, "inset stepper ring radius expected \{r_inner}, got \{rr}")
+      fr_check((rbw - ctrl_focus_w).abs() < 0.1, "inset stepper ring stroke expected \{ctrl_focus_w}, got \{rbw}")
+    }
+    None => fr_check(false, "expected inset accent ring on focused stepper button")
+  }
+  t.dispose()
+  set_dark(None)
+}

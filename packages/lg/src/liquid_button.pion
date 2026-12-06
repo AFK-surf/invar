@@ -231,7 +231,7 @@ pub fn liquid_button_node(
         }))
         .edge(view::Live::By(fn() { if pill.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(pill)) } else { (0.0, clear) } }))
       }
-      lg_focus_ring(pill, fn() { btn.focus_shown() }, r)
+      lg_focus_ring(pill, fn() { btn.focus_shown() })
       if interactive {
         let _ = pill.box(fn(ov : view::View) -> Unit {
           let _ = ov

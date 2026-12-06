@@ -261,6 +261,7 @@ pub fn liquid_color_picker_node(
       .width(view::Live::Is(Some(width)))
       .height(view::Live::Is(Some(canvas_height)))
       .shrink(view::Live::Is(0.0))
+      .radius(view::Live::Is(10.0))
 
       let _ = sv_wrap.box(fn(sv_grad : view::View) -> Unit {
         let _ = sv_grad
@@ -366,7 +367,7 @@ pub fn liquid_color_picker_node(
             false
           }
         })
-        lg_focus_ring(sv_wrap, fn() { hit.focus_shown() }, 10.0)
+        lg_focus_ring(sv_wrap, fn() { hit.focus_shown() })
       })
     })
 
@@ -389,6 +390,7 @@ pub fn liquid_color_picker_node(
         .width(view::Live::Is(Some(width)))
         .height(view::Live::Is(Some(20.0)))
         .shrink(view::Live::Is(0.0))
+        .radius(view::Live::Is(10.0))
         .lies_along(view::Live::Is(view::Lies::Middle))
 
         let seg_w = width / 6.0
@@ -447,7 +449,7 @@ pub fn liquid_color_picker_node(
           .shadow_outside(view::Live::Is(true))
           .offset(view::Live::By(fn() { (clamp((hue_sig.get() / 360.0) * (width - 16.0), 0.0, width - 16.0), 2.0) }))
         })
-        lg_focus_ring(hue_row, fn() { sl.focus_shown() }, 10.0)
+        lg_focus_ring(hue_row, fn() { sl.focus_shown() })
       },
     )
 
@@ -471,6 +473,7 @@ pub fn liquid_color_picker_node(
           .width(view::Live::Is(Some(width)))
           .height(view::Live::Is(Some(20.0)))
           .shrink(view::Live::Is(0.0))
+          .radius(view::Live::Is(10.0))
           .lies_along(view::Live::Is(view::Lies::Middle))
 
           let _ = alpha_row.box(fn(track : view::View) -> Unit {
@@ -546,7 +549,7 @@ pub fn liquid_color_picker_node(
               .edge(view::Live::Is((2.0, 0xFFFFFFFFL)))
             })
           })
-          lg_focus_ring(alpha_row, fn() { sl.focus_shown() }, 10.0)
+          lg_focus_ring(alpha_row, fn() { sl.focus_shown() })
         },
       )
     }

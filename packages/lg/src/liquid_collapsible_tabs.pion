@@ -481,13 +481,7 @@ pub fn liquid_collapsible_tabs_node(
                   })
                 }
               })
-              b.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
-                let _ = ring
-                .over(view::Live::Is(true))
-                .points(view::Live::Is(false))
-                .radius(view::Live::Is(ctab_r))
-                .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
-              })
+              lg_inset_focus_ring(b, fn() { btn.focus_shown() })
             },
           )
         },
@@ -528,13 +522,7 @@ pub fn liquid_collapsible_tabs_node(
                 })
               }
             }
-            b.show(fn() { btn.focus_shown() }, fn(ring : view::View) -> Unit {
-              let _ = ring
-              .over(view::Live::Is(true))
-              .points(view::Live::Is(false))
-              .radius(view::Live::Is(ctab_r))
-              .edge(view::Live::By(fn() { (2.0, colors_in(ring).accent) }))
-            })
+            lg_inset_focus_ring(b, fn() { btn.focus_shown() })
           },
         )
       })

@@ -157,20 +157,20 @@ test "w4_i2_liquid_toolbar_roving_focus" {
     fn(page : view::View) -> Unit {
       let _ = liquid_toolbar_with_node(page, fn(bar : view::View, tb : headless::Toolbar) -> Unit {
         let b1 = headless::button(bar, fn() { "Bold" }, fn(_n) { chosen.v = "bold" }, fn(b : view::View, btn : headless::Button) -> Unit {
-          let _ = b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          lg_focus_ring(b, fn() { btn.focus_shown() }, 15.0)
+          let _ = b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).radius(view::Live::Is(15.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          lg_focus_ring(b, fn() { btn.focus_shown() })
           let _ = b.box(fn(w) { let _ = w.words(view::Live::Is("Bold"), look=words_at(13.0)).ink(view::Live::By(fn() { colors().content })) })
         })
         let _ = tb.item(b1, fn(_v : view::View) -> Unit { }, in_node=true)
         let b2 = headless::button(bar, fn() { "Italic" }, fn(_n) { chosen.v = "italic" }, fn(b : view::View, btn : headless::Button) -> Unit {
-          let _ = b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          lg_focus_ring(b, fn() { btn.focus_shown() }, 15.0)
+          let _ = b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).radius(view::Live::Is(15.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          lg_focus_ring(b, fn() { btn.focus_shown() })
           let _ = b.box(fn(w) { let _ = w.words(view::Live::Is("Italic"), look=words_at(13.0)).ink(view::Live::By(fn() { colors().content })) })
         })
         let _ = tb.item(b2, fn(_v : view::View) -> Unit { }, in_node=true)
         let b3 = headless::button(bar, fn() { "Underline" }, fn(_n) { chosen.v = "underline" }, fn(b : view::View, btn : headless::Button) -> Unit {
-          let _ = b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          lg_focus_ring(b, fn() { btn.focus_shown() }, 15.0)
+          let _ = b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).radius(view::Live::Is(15.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          lg_focus_ring(b, fn() { btn.focus_shown() })
           let _ = b.box(fn(w) { let _ = w.words(view::Live::Is("Underline"), look=words_at(13.0)).ink(view::Live::By(fn() { colors().content })) })
         })
         let _ = tb.item(b3, fn(_v : view::View) -> Unit { }, in_node=true)

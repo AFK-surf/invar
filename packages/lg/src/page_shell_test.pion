@@ -826,7 +826,7 @@ fn ps_button_rows_page(
           fn() { name },
           fn(_e) -> Unit { () },
           fn(b : view::View, btn : headless::Button) -> Unit {
-            lg_focus_ring(b, fn() { btn.focus_shown() }, 12.0)
+            lg_focus_ring(b, fn() { btn.focus_shown() })
             let _ = b
             .height(view::Live::Is(Some(44.0)))
             .shrink(view::Live::Is(0.0))
@@ -1324,7 +1324,8 @@ test "popover open over page text passes assert_apple_ui (glass shell covers wha
               fn(v : Bool) -> Unit { open.set(v) },
               fn() { "Launch" },
               fn(trig : view::View, d : headless::Disclosure) -> Unit {
-                lg_focus_ring(trig, fn() { d.focus_shown() }, 18.0)
+                let _ = trig.radius(view::Live::Is(18.0))
+                lg_focus_ring(trig, fn() { d.focus_shown() })
                 let _ = liquid_button_node(trig, fn() { "Launch" }, fn() { open.set(!open.untracked()) }, prominent=true, height=36.0)
               },
               fn() { "Before launch" },
