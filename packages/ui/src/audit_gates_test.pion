@@ -53,6 +53,148 @@ test "gate 1: corner_faults passes concentric ladder and catches oversized inner
   t_bad.dispose()
 }
 
+test "gate 1b: corner_clearance_faults catches cramped large-radius popover text and passes concentric padded popovers" {
+  // Negative: R=24pt rounded popover with only 6pt padding -> top-left title crowds the corner arc (~1.2pt < 4pt).
+  let t_cramped = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(pop : view::View) {
+      let _ = pop
+      .width(view::Live::Is(Some(240.0)))
+      .pad(view::Live::Is(6.0))
+      .gap(view::Live::Is(8.0))
+      .radius(view::Live::Is(24.0))
+      .clips(view::Live::Is(true))
+      .ground(view::Live::Is(rgba(250, 250, 252, 255)))
+      let _ = pop.box(fn(hdr : view::View) {
+        let _ = hdr
+        .padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
+        .words(view::Live::Is("Group by"), look=view::WordsLook::of(13.0))
+        .ink(view::Live::Is(rgba(30, 30, 36, 255)))
+      })
+      let _ = pop.box(fn(row : view::View) {
+        let _ = row.height(view::Live::Is(Some(32.0)))
+        .radius(view::Live::Is(16.0))
+        .ground(view::Live::Is(rgba(235, 235, 240, 255)))
+      })
+    })
+  })
+  let bad_fs = t_cramped.corner_clearance_faults()
+  debug_assert(bad_fs.length() > 0, "cramped R=24pt pad=6pt popover must trigger corner_clearance_faults")
+  debug_assert(bad_fs[0].starts_with("corner_clearance:"), "fault must carry corner_clearance: prefix")
+  let disabled = t_cramped.audit_with(AuditPolicy::{ ..AuditPolicy::default(), corner_clearance: false, corner: false })
+  debug_assert(disabled.is_empty(), "disabling corner_clearance suppresses the gate")
+  t_cramped.dispose()
+
+  // Positive 1: R=16pt popover with 12pt padding -> radial clearance ~10.3pt >= 4pt.
+  let t_clean = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(pop : view::View) {
+      let _ = pop
+      .width(view::Live::Is(Some(240.0)))
+      .pad(view::Live::Is(12.0))
+      .gap(view::Live::Is(8.0))
+      .radius(view::Live::Is(16.0))
+      .clips(view::Live::Is(true))
+      .ground(view::Live::Is(rgba(250, 250, 252, 255)))
+      let _ = pop.box(fn(hdr : view::View) {
+        let _ = hdr
+        .words(view::Live::Is("Group by"), look=view::WordsLook::of(13.0))
+        .ink(view::Live::Is(rgba(30, 30, 36, 255)))
+      })
+      let _ = pop.box(fn(row : view::View) {
+        let _ = row.height(view::Live::Is(Some(32.0)))
+        .radius(view::Live::Is(8.0))
+        .ground(view::Live::Is(rgba(235, 235, 240, 255)))
+      })
+    })
+  })
+  t_clean.assert_corner_clearance(label="clean-r16-pad12")
+  t_clean.dispose()
+
+  // Positive 2: flex-grown body box with pad=16pt and child text node (drawer pattern)
+  // uses actual drawn glyph bounds rather than the empty bottom of the body box.
+  let t_drawer = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(pan : view::View) {
+      let _ = pan
+      .width(view::Live::Is(Some(300.0)))
+      .height(view::Live::Is(Some(360.0)))
+      .radius(view::Live::Is(27.0))
+      .clips(view::Live::Is(true))
+      .ground(view::Live::Is(rgba(250, 250, 252, 255)))
+      let _ = pan.box(fn(b : view::View) {
+        let _ = b.grow(view::Live::Is(1.0)).pad(view::Live::Is(16.0))
+        let _ = b.box(fn(lbl : view::View) {
+          let _ = lbl
+          .words(view::Live::Is("Inspector details"), look=view::WordsLook::of(14.0))
+          .ink(view::Live::Is(rgba(30, 30, 36, 255)))
+        })
+      })
+    })
+  })
+  t_drawer.assert_corner_clearance(label="drawer-padded-text-node")
+  t_drawer.dispose()
+
+  // Positive 3: flush-clipped header fill (dx=0, dy=0) inside clips=true card is intentionally masked.
+  let t_flush = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(card : view::View) {
+      let _ = card
+      .width(view::Live::Is(Some(220.0)))
+      .height(view::Live::Is(Some(140.0)))
+      .radius(view::Live::Is(20.0))
+      .clips(view::Live::Is(true))
+      .ground(view::Live::Is(rgba(250, 250, 252, 255)))
+      let _ = card.box(fn(banner : view::View) {
+        let _ = banner
+        .height(view::Live::Is(Some(36.0)))
+        .ground(view::Live::Is(rgba(220, 230, 245, 255)))
+      })
+    })
+  })
+  t_flush.assert_corner_clearance(label="flush-clipped-banner")
+  t_flush.dispose()
+
+  // Negative 2: inset sharp-cornered box (r=0, pad=6pt) inside R=24pt card crowds all 4 corner arcs.
+  let t_sharp = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(card : view::View) {
+      let _ = card
+      .width(view::Live::Is(Some(220.0)))
+      .height(view::Live::Is(Some(120.0)))
+      .pad(view::Live::Is(6.0))
+      .radius(view::Live::Is(24.0))
+      .clips(view::Live::Is(true))
+      .ground(view::Live::Is(rgba(250, 250, 252, 255)))
+      let _ = card.box(fn(inner : view::View) {
+        let _ = inner
+        .grow(view::Live::Is(1.0))
+        .ground(view::Live::Is(rgba(210, 214, 224, 255)))
+      })
+    })
+  })
+  debug_assert(t_sharp.corner_clearance_faults().length() > 0, "inset sharp box inside R=24pt pad=6pt must fail corner_clearance")
+  t_sharp.dispose()
+
+  // Positive 4: text inside a scrollable rounded viewport glides past the corner clip without false positives.
+  let sc = view::Scroll::new()
+  let t_scroll = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(card : view::View) {
+      let _ = card
+      .width(view::Live::Is(Some(220.0)))
+      .height(view::Live::Is(Some(120.0)))
+      .radius(view::Live::Is(24.0))
+      .clips(view::Live::Is(true))
+      .ground(view::Live::Is(rgba(250, 250, 252, 255)))
+      let _ = card.scrolls(sc, fn(c : view::View) {
+        let _ = c.box(fn(row : view::View) {
+          let _ = row
+          .height(view::Live::Is(Some(240.0)))
+          .words(view::Live::Is("Scrolled line"), look=view::WordsLook::of(13.0))
+          .ink(view::Live::Is(rgba(30, 30, 36, 255)))
+        })
+      })
+    })
+  })
+  t_scroll.assert_corner_clearance(label="scrolled-rounded-viewport")
+  t_scroll.dispose()
+}
+
 // A 320x260 sheet (outer r=27) holding one 30pt-tall full capsule (r=15), placed by the sheet's
 // padding (left, top, right, bottom).
 fn capsule_in_sheet(pad : (Double, Double, Double, Double)) -> Tester {

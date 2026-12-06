@@ -20,9 +20,9 @@ fn gate_label(tree : view::Tree, d : view::Drawn) -> String {
 fn gate_label_id(tree : view::Tree, id : view::NodeId) -> String {
   match tree.said_of(id) {
     Some(s) =>
-      if s.label.length() > 0 {
-        return "\"\{s.label}\""
-      }
+    if s.label.length() > 0 {
+      return "\"\{s.label}\""
+    }
     None => ()
   }
   let sl = tree.said_label(id)
@@ -50,6 +50,265 @@ fn assert_fault_list(kind : String, faults : Array[String], label : String) -> U
 /// Assert zero concentric-corner faults.
 pub fn Tester::assert_corners(self : Tester, label~ : String = "") -> Unit {
   assert_fault_list("corner_faults", self.corner_faults(), label)
+}
+
+fn drawn_corner_radii(d : view::Drawn, w : Double, h : Double) -> (Double, Double, Double, Double) {
+  let cap = dmax(0.0, dmin(w, h) / 2.0)
+  match d.corners {
+    Some((tl, tr, br, bl)) => (
+      dclamp(tl, 0.0, cap),
+      dclamp(tr, 0.0, cap),
+      dclamp(br, 0.0, cap),
+      dclamp(bl, 0.0, cap),
+    )
+    None => {
+      let r = dclamp(d.radius, 0.0, cap)
+      (r, r, r, r)
+    }
+  }
+}
+
+/// Check that visible text and inset sharp-cornered children inside rounded containers
+/// (`radius >= min_radius`) maintain at least `min_clearance` pt Euclidean radial clearance
+/// from the container's quarter-circle corner arcs (`r - hypot(r - dx, r - dy) >= min_clearance`).
+/// Catches large-radius glass popovers/cards with insufficient inner padding where corner labels
+/// or square children crowd or clip the curved outer bezel.
+pub fn Tester::corner_clearance_faults(
+  self : Tester,
+  min_clearance~ : Double = 4.0,
+  min_radius~ : Double = 14.0,
+) -> Array[String] {
+  self.reads_own()
+  let min_c = if min_clearance.is_nan() || min_clearance < 0.0 { 0.0 } else { min_clearance }
+  let min_r = if min_radius.is_nan() || min_radius < 0.0 { 0.0 } else { min_radius }
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => return []
+  }
+  let held = tree.drawn_held()
+  let n = held.length()
+  // Map each tree node to the tight bounding box of its actually drawn glyph instances
+  // (`kind == 1` grayscale or `kind == 7` color/subpixel), so flex-stretched boxes with
+  // `.padding(...)` and `.words(...)` on the same node are judged by where glyphs actually
+  // render rather than their empty outer border box.
+  let c = g()
+  let glyph_bounds : Map[Int, (Double, Double, Double, Double)] = Map::new()
+  let mut gi = 0
+  while gi < c.ninst {
+    let base = gi * inst_size
+    let kind = c.inst[base + 5]
+    if (kind == 1.0 || kind == 7.0) && c.inst[base + 2] > 0.0 && c.inst[base + 3] > 0.0 {
+      match inst_tree_owner(gi) {
+        Some(nid) => {
+          let gx0 = c.inst[base]
+          let gy0 = c.inst[base + 1]
+          let gx1 = gx0 + c.inst[base + 2]
+          let gy1 = gy0 + c.inst[base + 3]
+          match glyph_bounds.get(nid.at) {
+            Some((ox0, oy0, ox1, oy1)) =>
+            glyph_bounds.set(nid.at, (dmin(ox0, gx0), dmin(oy0, gy0), dmax(ox1, gx1), dmax(oy1, gy1)))
+            None => glyph_bounds.set(nid.at, (gx0, gy0, gx1, gy1))
+          }
+        }
+        None => ()
+      }
+    }
+    gi += 1
+  }
+  // Index earlier-painted rounded backdrop siblings (e.g. `.over(true)` glass shells in
+  // liquid-morph popovers/menus) by their parent index so content painted above a sibling
+  // backdrop inside the same host container is checked against that backdrop's corner arcs.
+  let backdrops_by_parent : Map[Int, Array[Int]] = Map::new()
+  let mut bi = 0
+  while bi < n {
+    let par = held[bi].1
+    if par >= 0 {
+      let s = held[bi].0
+      let s_painted = s.ground != 0L || s.glass is Some(_) || s.edge.0 > 0.0
+      if s_painted && s.alpha > 0.02 && s.words.length() == 0 && s.runs.length() == 0 && s.w > 1.0 && s.h > 1.0 {
+        let sgd = tree.ground_drawn_of(s.id)
+        let sw = s.w + sgd.dw
+        let sh = s.h + sgd.dh
+        if sw > 1.0 && sh > 1.0 {
+          let scap = dmax(0.0, dmin(sw, sh) / 2.0)
+          let (sr0, sr1, sr2, sr3) = match sgd.corners {
+            Some((tl, tr, br, bl)) => (
+              dclamp(tl, 0.0, scap),
+              dclamp(tr, 0.0, scap),
+              dclamp(br, 0.0, scap),
+              dclamp(bl, 0.0, scap),
+            )
+            None => drawn_corner_radii(s, sw, sh)
+          }
+          if sr0 >= min_r || sr1 >= min_r || sr2 >= min_r || sr3 >= min_r {
+            match backdrops_by_parent.get(par) {
+              Some(arr) => arr.push(bi)
+              None => backdrops_by_parent.set(par, [bi])
+            }
+          }
+        }
+      }
+    }
+    bi += 1
+  }
+  let faults : Array[String] = []
+  let cnames = ["top-left", "top-right", "bottom-right", "bottom-left"]
+  let check_surface = fn(
+    a : view::Drawn,
+    host_clips : Bool,
+    b : view::Drawn,
+    is_text : Bool,
+    bx : Double,
+    by : Double,
+    bw : Double,
+    bh : Double,
+    b_radii : Array[Double],
+    require_enclose : Bool,
+  ) -> Unit {
+    let gd = tree.ground_drawn_of(a.id)
+    let ax = a.x + gd.dx
+    let ay = a.y + gd.dy
+    let aw = a.w + gd.dw
+    let ah = a.h + gd.dh
+    if aw <= 1.0 || ah <= 1.0 {
+      return
+    }
+    if require_enclose &&
+    (bx < ax - 0.5 || by < ay - 0.5 || bx + bw > ax + aw + 0.5 || by + bh > ay + ah + 0.5) {
+      return
+    }
+    let cap = dmax(0.0, dmin(aw, ah) / 2.0)
+    let (ar0, ar1, ar2, ar3) = match gd.corners {
+      Some((tl, tr, br, bl)) => (
+        dclamp(tl, 0.0, cap),
+        dclamp(tr, 0.0, cap),
+        dclamp(br, 0.0, cap),
+        dclamp(bl, 0.0, cap),
+      )
+      None => drawn_corner_radii(a, aw, ah)
+    }
+    let a_radii = [ar0, ar1, ar2, ar3]
+    let gaps = [
+      (bx - ax, by - ay),
+      ((ax + aw) - (bx + bw), by - ay),
+      ((ax + aw) - (bx + bw), (ay + ah) - (by + bh)),
+      (bx - ax, (ay + ah) - (by + bh)),
+    ]
+    let mut k = 0
+    while k < 4 {
+      let rk = a_radii[k]
+      if rk >= min_r {
+        let (dx, dy) = gaps[k]
+        if dx >= -0.5 && dy >= -0.5 && dx < rk && dy < rk {
+          let check_it = if is_text {
+            true
+          } else {
+            // Rounded inner shapes are checked by concentric `corner_faults`;
+            // flush fills inside clipping containers are intentionally masked by the clip.
+            let flush_clipped = (host_clips || a.clips || a.clips_self) && (dx <= 0.5 || dy <= 0.5)
+            b_radii[k] < 4.0 && !flush_clipped
+          }
+          if check_it {
+            let ox = rk - dx
+            let oy = rk - dy
+            let dist = (ox * ox + oy * oy).sqrt()
+            let clearance = rk - dist
+            if clearance + 0.05 < min_c {
+              faults.push(
+                "corner_clearance: \{gate_label(tree, b)} in \{cnames[k]} of \{gate_label(tree, a)} (radius=\{round_tenth(rk)}pt): inset (\{round_tenth(dx)}, \{round_tenth(dy)})pt leaves only \{round_tenth(clearance)}pt to corner arc (min \{round_tenth(min_c)}pt)",
+              )
+            }
+          }
+        }
+      }
+      k += 1
+    }
+  }
+  let mut i = 0
+  while i < n {
+    let b = held[i].0
+    let is_text = b.words.length() > 0 || b.runs.length() > 0
+    let has_box = !is_text && (b.ground != 0L || b.edge.0 > 0.0 || b.image is Some(_))
+    if (is_text || has_box) && b.alpha > 0.02 && b.bones == 0L && b.w > 0.5 && b.h > 0.5 {
+      let (bx, by, bw, bh) = if is_text {
+        match glyph_bounds.get(b.id.at) {
+          Some((gx0, gy0, gx1, gy1)) => (gx0, gy0, gx1 - gx0, gy1 - gy0)
+          None =>
+          if c.ninst > 0 {
+            // Scene was encoded but this text node emitted zero visible glyphs (whitespace or clipped out).
+            (0.0, 0.0, 0.0, 0.0)
+          } else {
+            (b.x, b.y, b.w, b.h)
+          }
+        }
+      } else {
+        (b.x, b.y, b.w, b.h)
+      }
+      if bw <= 0.5 || bh <= 0.5 {
+        i += 1
+        continue
+      }
+      let (br0, br1, br2, br3) = drawn_corner_radii(b, bw, bh)
+      let b_radii = [br0, br1, br2, br3]
+      let mut child_idx = i
+      let mut p = held[i].1
+      let mut crossed_scroll = tree.is_scroll_held(b.id)
+      while p >= 0 && p < n {
+        let a = held[p].0
+        if tree.is_scroller(a.id) {
+          // Content inside a scroll viewport naturally glides past the viewport's rounded clip.
+          break
+        }
+        if crossed_scroll {
+          child_idx = p
+          p = held[p].1
+          continue
+        }
+        let a_boundary = a.ground != 0L || a.glass is Some(_) || a.edge.0 > 0.0 || a.clips || a.clips_self
+        if a_boundary && a.alpha > 0.02 && a.w > 1.0 && a.h > 1.0 {
+          check_surface(a, a.clips || a.clips_self, b, is_text, bx, by, bw, bh, b_radii, false)
+        }
+        match backdrops_by_parent.get(p) {
+          Some(sibs) => {
+            let host_clips = a.clips || a.clips_self
+            let mut si = 0
+            while si < sibs.length() {
+              let s_idx = sibs[si]
+              if s_idx < child_idx {
+                check_surface(held[s_idx].0, host_clips, b, is_text, bx, by, bw, bh, b_radii, true)
+              }
+              si += 1
+            }
+          }
+          None => ()
+        }
+        if a_boundary && a.alpha > 0.02 && (a.clips || a.clips_self) {
+          break
+        }
+        if tree.is_scroll_held(a.id) {
+          crossed_scroll = true
+        }
+        child_idx = p
+        p = held[p].1
+      }
+    }
+    i += 1
+  }
+  faults
+}
+
+/// Assert zero rounded-corner clearance faults (`corner_clearance_faults`).
+pub fn Tester::assert_corner_clearance(
+  self : Tester,
+  min_clearance~ : Double = 4.0,
+  min_radius~ : Double = 14.0,
+  label~ : String = "",
+) -> Unit {
+  assert_fault_list(
+    "corner_clearance_faults",
+    self.corner_clearance_faults(min_clearance=min_clearance, min_radius=min_radius),
+    label,
+  )
 }
 
 /// Assert zero contrast faults.
@@ -200,7 +459,7 @@ pub fn Tester::motion_steady_faults(
       let dy0 = y0 - yp
       let dy1 = y1 - y0
       if (dx0 * dx1 < -4.0 && dx0.abs() > 2.0 && dx1.abs() > 2.0) ||
-        (dy0 * dy1 < -4.0 && dy0.abs() > 2.0 && dy1.abs() > 2.0) {
+      (dy0 * dy1 < -4.0 && dy0.abs() > 2.0 && dy1.abs() > 2.0) {
         faults.push("motion reversal oscillation at frame \{i}")
       }
     }
@@ -428,6 +687,9 @@ pub struct AuditPolicy {
   pub tree_room : Bool
   pub scroll : Bool
   pub corner : Bool
+  pub corner_clearance : Bool
+  pub corner_min_clearance : Double
+  pub corner_min_radius : Double
   pub unseen_press : Bool
   pub focus_visible : Bool
   pub words_over : Bool
@@ -452,6 +714,9 @@ pub fn AuditPolicy::default() -> AuditPolicy {
     tree_room: true,
     scroll: true,
     corner: true,
+    corner_clearance: true,
+    corner_min_clearance: 4.0,
+    corner_min_radius: 14.0,
     unseen_press: true,
     focus_visible: true,
     words_over: true,
@@ -496,6 +761,17 @@ pub fn AuditPolicy::with_shadow_clip(
   AuditPolicy::{ ..self, shadow_clip: true, shadow_sigma: s, shadow_include_viewport: include_viewport }
 }
 
+/// Return a copy of `self` with rounded-corner clearance gate enabled and configured to `(min_clearance, min_radius)`.
+pub fn AuditPolicy::with_corner_clearance(
+  self : AuditPolicy,
+  min_clearance~ : Double = 4.0,
+  min_radius~ : Double = 14.0,
+) -> AuditPolicy {
+  let c = if min_clearance.is_nan() || min_clearance < 0.0 { 0.0 } else { min_clearance }
+  let r = if min_radius.is_nan() || min_radius < 0.0 { 0.0 } else { min_radius }
+  AuditPolicy::{ ..self, corner_clearance: true, corner_min_clearance: c, corner_min_radius: r }
+}
+
 /// Return a copy of `self` with an additional domain-specific fault checker appended (pure, non-mutating).
 pub fn AuditPolicy::with_check(
   self : AuditPolicy,
@@ -518,6 +794,9 @@ pub fn Tester::audit_with(self : Tester, policy : AuditPolicy) -> Array[String] 
   if policy.tree_room { push_all(self.tree_room_faults()) }
   if policy.scroll { push_all(self.scroll_faults()) }
   if policy.corner { push_all(self.corner_faults()) }
+  if policy.corner_clearance {
+    push_all(self.corner_clearance_faults(min_clearance=policy.corner_min_clearance, min_radius=policy.corner_min_radius))
+  }
   if policy.unseen_press { push_all(self.unseen_press_faults()) }
   if policy.focus_visible { push_all(self.focus_visible_faults()) }
   if policy.words_over { push_all(self.words_over_faults()) }

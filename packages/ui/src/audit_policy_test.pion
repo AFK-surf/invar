@@ -60,6 +60,10 @@ test "AuditPolicy composes default, strict, custom shadow_clip, and library-leve
   let p_sh = base.with_shadow_clip(sigma=nan, include_viewport=true)
   ap_assert(p_sh.shadow_clip && p_sh.shadow_sigma == 0.0 && p_sh.shadow_include_viewport, "with_shadow_clip clamps NaN sigma")
 
+  // with_corner_clearance guards negative/NaN thresholds cleanly
+  let p_cc = base.with_corner_clearance(min_clearance=nan, min_radius=-5.0)
+  ap_assert(p_cc.corner_clearance && p_cc.corner_min_clearance == 0.0 && p_cc.corner_min_radius == 0.0, "with_corner_clearance clamps NaN/negative thresholds")
+
   // Built-in switches are openly composable via struct update syntax
   let p_contrast = AuditPolicy::{ ..AuditPolicy::default(), contrast: true, room: false }
   ap_assert(p_contrast.contrast && !p_contrast.room, "built-in AuditPolicy flags are configurable")
@@ -69,18 +73,18 @@ test "AuditPolicy composes default, strict, custom shadow_clip, and library-leve
   let t2 = Tester::tree(
     fn(root : view::View) {
       let _ = root
-        .width(.Is(Some(200.0)))
-        .height(.Is(Some(100.0)))
-        .box(fn(btn : view::View) {
-          let _ = btn
-            .width(.Is(Some(40.0)))
-            .height(.Is(Some(40.0)))
-            .ground(.Is(rgba(30, 30, 30, 255)))
-            .alpha(.Is(0.0))
-            .takes_unseen(.Is(true))
-            .says(.Is(Some(view::said(.Button, label="Hidden"))))
-            .on_press(fn() { () })
-        })
+      .width(.Is(Some(200.0)))
+      .height(.Is(Some(100.0)))
+      .box(fn(btn : view::View) {
+        let _ = btn
+        .width(.Is(Some(40.0)))
+        .height(.Is(Some(40.0)))
+        .ground(.Is(rgba(30, 30, 30, 255)))
+        .alpha(.Is(0.0))
+        .takes_unseen(.Is(true))
+        .says(.Is(Some(view::said(.Button, label="Hidden"))))
+        .on_press(fn() { () })
+      })
     },
     w=200.0,
     h=100.0,
@@ -101,11 +105,11 @@ test "AuditPolicy composes default, strict, custom shadow_clip, and library-leve
     fn(root : view::View) {
       let _ = root.width(.Is(Some(120.0))).height(.Is(Some(40.0))).box(fn(g : view::View) {
         let _ = g
-          .width(.Is(Some(100.0)))
-          .height(.Is(Some(32.0)))
-          .ground(.Is(rgba(40, 40, 40, 255)))
-          .says(.Is(Some(view::said(.Group, label="Card"))))
-          .on_press(fn() { () })
+        .width(.Is(Some(100.0)))
+        .height(.Is(Some(32.0)))
+        .ground(.Is(rgba(40, 40, 40, 255)))
+        .says(.Is(Some(view::said(.Group, label="Card"))))
+        .on_press(fn() { () })
         target_ref.v = Some(g)
       })
     },
