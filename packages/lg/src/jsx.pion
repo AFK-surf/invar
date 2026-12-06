@@ -900,6 +900,8 @@ pub fn CodeBlock(
   on_copy? : () -> Unit,
   max_height? : Double,
   radius~ : Double = r_row,
+  trim_trailing_newline~ : Bool = true,
+  tab_size~ : Int = 4,
   loc~ : String = "",
 ) -> view::View {
   let code_f = live_getter(code, code_by)
@@ -912,6 +914,8 @@ pub fn CodeBlock(
     on_copy?=on_copy,
     max_height?=max_height,
     radius=radius,
+    trim_trailing_newline=trim_trailing_newline,
+    tab_size=tab_size,
     loc=loc,
   )
 }
