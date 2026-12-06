@@ -199,7 +199,7 @@ fn lm_menu_content_lens(w : Double, h : Double, target_r : Double, f : LiquidMor
 ///    binds `liquid_panel_glass(solid=...)`, `shadow`, `shadow_outside(Is(true))`, solid hairline
 ///    fallback, and optional `alpha` / `scale`.
 /// 2. iOS 27.0 liquid-bridge morph mode (when `morph` is `Some(eval)` and `!p.glass_solid()`):
-///    encapsulates three-anchor `liquid_menu_morph_glass` optical interpolation, capillary `merge`/`layer`/`break_gap`,
+///    encapsulates three-anchor `liquid_popover_droplet_glass` optical interpolation, capillary `merge`/`layer`/`break_gap`,
 ///    `content_lens` blur/refraction (`kind == 8`, zero at rest), `ground_drawn` animated silhouette, `alpha` gating,
 ///    and smooth shadow ramp. Returns `p` for chaining.
 pub fn liquid_popover_surface_decorate(
@@ -295,7 +295,7 @@ pub fn liquid_popover_surface_decorate(
                   let stage = 0.5 + 0.5 * lm_smoothstep(0.09, 0.26, t)
                   if f.open_anchor_scale > 0.15 {
                     Some(
-                      liquid_menu_morph_glass(
+                      liquid_popover_droplet_glass(
                         stage,
                         solid=s,
                         dark=d,
@@ -305,7 +305,7 @@ pub fn liquid_popover_surface_decorate(
                       ),
                     )
                   } else {
-                    Some(liquid_menu_morph_glass(stage, solid=s, dark=d))
+                    Some(liquid_popover_droplet_glass(stage, solid=s, dark=d))
                   }
                 }
               } else {
@@ -319,7 +319,7 @@ pub fn liquid_popover_surface_decorate(
                     24.0 * lm_smoothstep(lm_close_blob_a_gate_s + 0.005, 0.24, t) * (1.0 - lm_smoothstep(0.0, 0.035, 0.055 - f.raw_value)),
                   )
                   Some(
-                    liquid_menu_morph_glass(
+                    liquid_popover_droplet_glass(
                       stage,
                       solid=s,
                       dark=d,
@@ -329,7 +329,7 @@ pub fn liquid_popover_surface_decorate(
                     ),
                   )
                 } else {
-                  Some(liquid_menu_morph_glass(stage, solid=s, dark=d))
+                  Some(liquid_popover_droplet_glass(stage, solid=s, dark=d))
                 }
               }
             }
@@ -1035,7 +1035,7 @@ fn popover_attach_pill_trigger_morph(
         None
       } else {
         let stage = 0.5 * lm_smoothstep(0.0, 0.06, t)
-        Some(liquid_menu_morph_glass(stage, dark=is_dark_in(trig_pill), layer=pill_layer, break_gap=32.0))
+        Some(liquid_popover_droplet_glass(stage, dark=is_dark_in(trig_pill), layer=pill_layer, break_gap=32.0))
       }
     } else if f.platter_active {
       if !close_glass_ready(t, f) {
@@ -1047,7 +1047,7 @@ fn popover_attach_pill_trigger_morph(
         // without popping the rim, then ramp `break_gap` smoothly to `24.0` as the capsule unfolds.
         let neck_p = dmax(lm_smoothstep(0.0, 0.35, f.blob_a_emerge), lm_smoothstep(lm_close_blob_a_gate_s + 0.005, 0.24, t))
         let bg = dmax(0.025, 24.0 * neck_p)
-        Some(liquid_menu_morph_glass(stage, dark=is_dark_in(trig_pill), layer=pill_layer, break_gap=bg))
+        Some(liquid_popover_droplet_glass(stage, dark=is_dark_in(trig_pill), layer=pill_layer, break_gap=bg))
       }
     } else {
       Some(rest_glass())

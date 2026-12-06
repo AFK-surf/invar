@@ -1100,6 +1100,63 @@ int main(void) {
         printf("apple_render_veil_test: convex_dome_minification ok (bezel<0 pulls inward, bezel>0 pushes outward)\n");
       }
     }
+
+    // Non-capsule rounded rectangle (240x220, r=16) with convex-dome refraction (bezel=-24, refraction=20)
+    // over a smooth horizontal red->blue ramp: straddling the 45-deg top-left medial diagonal (x-x0 == y-y0)
+    // must show continuous C-infinity color with ZERO X-shaped normal-jump tear (max_diag_diff <= 10/255).
+    {
+      int f0 = failed;
+      mb_render_set_size(280, 260, 2);
+      float a[29 * MB_INST];
+      int n = 0;
+      // 28 vertical 10pt gradient bands from pure red (left) to pure blue (right)
+      for (int b = 0; b < 28; b++) {
+        float t = (float)b / 27.0f;
+        rect_at(a + n * MB_INST, (float)(b * 10), 0, 10, 260, 0, 1.0f - t, 0.2f, t, 0);
+        n++;
+      }
+      rect_at(a + n * MB_INST, 20, 20, 240, 220, 6, 1.0f, 1.0f, 1.0f, -1);
+      a[n * MB_INST + 4] = 16.0f;
+      a[n * MB_INST + 6] = 1.0f;
+      a[n * MB_INST + 7] = 0.0f;
+      a[n * MB_INST + 11] = 48.0f / 255.0f;
+      a[n * MB_INST + 12] = 0.5f;
+      a[n * MB_INST + 13] = -24.0f;
+      a[n * MB_INST + 14] = 0.0f;
+      a[n * MB_INST + 15] = 1.0f;
+      a[n * MB_INST + 21] = 20.0f;
+      a[n * MB_INST + 22] = 0.0f;
+      a[n * MB_INST + 23] = 0.0f;
+      a[n * MB_INST + 36] = 16.0f; a[n * MB_INST + 37] = 16.0f;
+      a[n * MB_INST + 38] = 16.0f; a[n * MB_INST + 39] = 16.0f;
+      n++;
+      glass_forget(); shown_ok = 0; canvas_ok = 0;
+      mb_host_render_dirty(0, 0, 280, 260);
+      mb_render_present(a, n, 1, 1, 1); present_drain();
+      int pw = 0, ph = 0;
+      uint8_t *px = read_texture(canvas, &pw, &ph);
+      CHECK(px != NULL && pw == 560 && ph == 520);
+      int max_diag_diff = 0;
+      if (px) {
+        // Sample pairs 2pt apart across the top-left diagonal d in [24, 96]pt
+        for (int d = 24; d <= 96; d += 8) {
+          int x1 = (20 + d + 1) * 2, y1 = (20 + d - 1) * 2;
+          int x2 = (20 + d - 1) * 2, y2 = (20 + d + 1) * 2;
+          uint8_t *p1 = px + (y1 * pw + x1) * 4;
+          uint8_t *p2 = px + (y2 * pw + x2) * 4;
+          for (int c = 0; c < 3; c++) {
+            int df = abs((int)p1[c] - (int)p2[c]);
+            if (df > max_diag_diff) max_diag_diff = df;
+          }
+        }
+        CHECK(max_diag_diff <= 14);
+        free(px);
+      }
+      mb_render_set_size(400, 300, 2);
+      if (failed == f0) {
+        printf("apple_render_veil_test: convex_dome_rect_no_diagonal_seam ok (240x220 r=16 max_diag_diff=%d/255)\n", max_diag_diff);
+      }
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;

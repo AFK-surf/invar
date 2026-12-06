@@ -1684,6 +1684,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       #endif
       #endif
       float inward = max(-d, 0.0);
+      // Negative bezel opts into whole-aperture C-infinity radial convex-dome minification;
+      // abs(v_c2.y) intentionally keeps |bezel| as the interior fog/bevel-shadow width.
       bool convexDome = (v_c2.y < 0.0);
       float rawBevel = abs(v_c2.y);
       float rawAmount = max(v_pad.y, 0.0);
@@ -1700,9 +1702,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       float shortening = 0.0;
       vec2 disp = vec2(0.0, 0.0);
       #if MB_HAS_DROPLET
-      bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0) || is_drop || convexDome;
+      bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0) || is_drop;
       #else
-      bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0) || convexDome;
+      bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0);
       #endif
       if (need_grad) {
         float e = 0.5;
@@ -1730,13 +1732,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float gradLen = length(grad);
         surfaceNormal = gradLen > 0.0001 ? grad / gradLen : vec2(0.0, 0.0);
         shortening = sqrt(clamp(gradLen, 0.0, 1.0));
-        if (convexDome && rawAmount > 0.0) {
-          float domeR = max(halfMinor, 1.0);
-          float rFrac = 1.0 - clamp(inward / domeR, 0.0, 1.0);
-          float domeCurve = 0.35 * rFrac + 0.65 * rFrac * rFrac;
-          float domeMag = min(rawAmount, domeR * 0.70) * domeCurve * shortening;
-          disp = surfaceNormal * domeMag;
-        } else if (inward < bevel && bevel > 0.001 && amount > 0.0) {
+        if (!convexDome && inward < bevel && bevel > 0.001 && amount > 0.0) {
           float bevelX = 1.0 - clamp(inward / bevel, 0.0, 1.0);
           // iOS 27.0 Glass::clear() inverted-refraction caustic spans ~73% of 14pt bevel (2.20x rawAmount).
           float clearVeilR = smoothstep(0.005, 0.102, col.a) * (1.0 - smoothstep(0.001, 0.008, abs(v_p.w))) * (1.0 - regMix);
@@ -1747,6 +1743,28 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           float mag = mix(clearMag, regMag, regMix);
           disp = surfaceNormal * (-mag);
         }
+      }
+      if (convexDome && rawAmount > 0.0) {
+        #if ONE_KIND == 13
+        vec2 domeLo = v_rect.xy;
+        vec2 domeHi = v_rect.xy + v_rect.zw;
+        #elif ONE_KIND == 6
+        vec2 domeLo = u_gb.xy;
+        vec2 domeHi = u_gb.zw;
+        #else
+        vec2 domeLo = (k <= 0.0) ? v_rect.xy : u_gb.xy;
+        vec2 domeHi = (k <= 0.0) ? (v_rect.xy + v_rect.zw) : u_gb.zw;
+        #endif
+        vec2 domeHalf = max((domeHi - domeLo) * 0.5, vec2(1.0, 1.0));
+        vec2 domeC = (domeLo + domeHi) * 0.5;
+        vec2 domeOff = p - domeC;
+        float domeLen = length(domeOff);
+        float rFrac = clamp(length(domeOff / domeHalf), 0.0, 1.0);
+        vec2 domeDir = domeLen > 0.0001 ? (domeOff / domeLen) : vec2(0.0, 0.0);
+        float domeR = min(domeHalf.x, domeHalf.y);
+        float domeCurve = 0.35 * rFrac + 0.65 * rFrac * rFrac;
+        float domeMag = min(rawAmount, domeR * 0.70) * domeCurve;
+        disp = domeDir * domeMag;
       }
       int dropRole = (v_p.w <= -8.0) ? int(floor((-v_p.w + 4.0) / 16.0)) : 0;
       float rawZoomDelta = (v_p.w <= -8.0) ? ((-v_p.w) - float(dropRole) * 16.0) : ((v_p.w < 0.0) ? (-v_p.w) : 0.0);

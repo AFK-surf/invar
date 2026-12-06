@@ -9,14 +9,74 @@ import "paint"
 import "signals"
 import "view"
 
-/// Three-anchor iOS 27.0 menu morph optical interpolation:
+/// Three-anchor iOS 27.0 menu morph optical interpolation (`0x67 -> 0x74 -> 0x80` tint alpha,
+/// `1.2 -> 6.0 -> 14.0` blur, `14 -> 18 -> 20` bezel, `20 -> 18 -> 16` refraction, `0.60 -> 0.68 -> 0.60` rim,
+/// `chroma=0`, matching `packages/glass/src/tokens_overlays.pion`) for shared `LiquidMenu`/`Select` overlays.
+pub fn liquid_menu_morph_glass(
+  stage : Double,
+  solid~ : Int64 = clear,
+  dark? : Bool,
+  merge~ : Double = 0.0,
+  layer~ : Int = 0,
+  break_gap~ : Double = 0.0,
+) -> paint::Glass {
+  let s = clamp(stage, 0.0, 1.0)
+  let d = match dark {
+    Some(v) => v
+    None => is_dark()
+  }
+  let base_rgb = if d { 0x20202000L } else { 0xFDFCFD00L }
+  let (a_f, blur, bezel, refraction, rim) = if s <= 0.5 {
+    let u = s * 2.0
+    (
+      103.0 + (116.0 - 103.0) * u,
+      1.2 + (6.0 - 1.2) * u,
+      14.0 + (18.0 - 14.0) * u,
+      20.0 + (18.0 - 20.0) * u,
+      0.60 + (0.68 - 0.60) * u,
+    )
+  } else {
+    let u = (s - 0.5) * 2.0
+    (
+      116.0 + (128.0 - 116.0) * u,
+      6.0 + (14.0 - 6.0) * u,
+      18.0 + (20.0 - 18.0) * u,
+      18.0 + (16.0 - 18.0) * u,
+      0.68 + (0.60 - 0.68) * u,
+    )
+  }
+  let a = a_f.round().to_int64() & 0xFFL
+  let resolved_solid = if solid != clear {
+    solid
+  } else if d {
+    0x1C1C1EFFL
+  } else {
+    0xF7F7FAFFL
+  }
+  paint::Glass::liquid(
+    blur=blur,
+    tint=base_rgb | a,
+    solid=resolved_solid,
+    saturation=1.0,
+    rim=rim,
+    bezel=bezel,
+    refraction=refraction,
+    chroma=0.0,
+    merge=merge,
+    adaptive=false,
+    layer=layer,
+    break_gap=break_gap,
+  )
+}
+
+/// Three-anchor iOS 27.0 pill-popover droplet optical interpolation:
 /// - `stage = 0.0` (resting bar pill): `0x67` tint alpha, `blur = 1.2`, `bezel = 14`, `refraction = 20`, `rim = 0.60`
 /// - `stage = 0.5` (crystal-clear convex-dome liquid droplet mid-morph): `0x30` tint alpha (`~18.8%`, `regMix ≈ 0.38`),
-///   `blur = 0.9`, `bezel = -24` (whole-aperture convex minifying dome pulling backdrop edges inward along `+surfaceNormal`),
+///   `blur = 0.9`, `bezel = -24` (whole-aperture C-infinity radial convex minifying dome pulling backdrop edges inward),
 ///   `refraction = 20`, `rim = 0.85`; crosses `refraction = 0.0` continuously at `stage = 0.10` and `stage = 0.85` so the
 ///   sign flip between edge-bevel (`bezel > 0`) and convex-dome (`bezel < 0`) is strictly C0-continuous.
 /// - `stage = 1.0` (settled menu panel): matches `liquid_panel_glass` (`0x80`, `blur = 14.0`, `20/16`, `rim = 0.60`).
-pub fn liquid_menu_morph_glass(
+pub fn liquid_popover_droplet_glass(
   stage : Double,
   solid~ : Int64 = clear,
   dark? : Bool,
