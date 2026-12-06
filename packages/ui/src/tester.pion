@@ -163,6 +163,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   app_on_said.set(true)
   driver.v = None
   image_wait_hook.v = None
+  image_wait_settled.clear()
   track_x.reset()
   track_y.reset()
   wheel_back.v = wheel_back_fresh()
@@ -1448,7 +1449,41 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   tester_rests_seen()
   // Gallery reads complete on the next frame, including frames that reuse the view.
   self.fake.gallery_frame += 1
-  on_frame(self.w, self.h, self.fake.scale, if shown > at { shown } else { at })
+  let shown_at = if shown > at { shown } else { at }
+  match image_wait_hook.v {
+    Some(wait_batch) => {
+      let mut tail = on_frame_begin(self.w, self.h, self.fake.scale, shown_at)
+      let mut settled_rounds = 0
+      while settled_rounds < 4 && has_unsettled_pending_images() {
+        let any_ready = signals::ref_new(false)
+        frame_running.v = false
+        in_frame.v = false
+        frame_moment.v = -1.0
+        frame_built.v = false
+        wait_batch(fn() -> Bool {
+          if poll_pending_images(shown_at) {
+            any_ready.v = true
+          }
+          !has_unsettled_pending_images()
+        })
+        mark_pending_images_settled()
+        if any_ready.v {
+          journal_frame_ended(tail.t4, c4=tail.c4)
+          view_blocks.clear()
+          paint_watch_of().touch()
+          tail = on_frame_begin(self.w, self.h, self.fake.scale, shown_at)
+          settled_rounds += 1
+        } else {
+          frame_running.v = true
+          in_frame.v = true
+          frame_moment.v = shown_at
+          break
+        }
+      }
+      on_frame_end(tail)
+    }
+    None => on_frame(self.w, self.h, self.fake.scale, shown_at)
+  }
   self.unasked_after(unasked, at)
   // (a bench's measured frame ends here: what follows is the Tester's own checks of it, which a device runs not)
   bench_frame_ends()

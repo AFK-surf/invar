@@ -238,10 +238,66 @@ pub fn images_pending() -> Bool {
   false
 }
 
-/// Optional synchronous wait hook invoked per newly requested image in `image_get` while its native decode is still
-/// pending (used by offscreen `packages/film` captures to pump the host decode loop without re-entering `on_frame`).
-pub fn set_image_wait_hook(hook : Option[() -> Unit]) -> Unit {
+/// Optional batch wait hook invoked at the end of a Tester frame's paint pass (before `drive_frame_hook`) when one
+/// or more newly requested images are still pending. All images in the same frame issue their load requests in
+/// parallel first, then share one wait budget; the hook polls `poll_done()` until it returns `true` or the shared
+/// deadline expires.
+pub fn set_image_wait_hook(hook : Option[(() -> Bool) -> Unit]) -> Unit {
   image_wait_hook.v = hook
+}
+
+fn has_unsettled_pending_images() -> Bool {
+  let it = collections::ordered_map_iter_lazy(image_cache)
+  while true {
+    match (it.next)() {
+      Some((_, list)) => {
+        for e in list {
+          if e.state == 0 && !image_wait_settled.contains(e.id) {
+            return true
+          }
+        }
+      }
+      None => break
+    }
+  }
+  false
+}
+
+fn poll_pending_images(now : Double) -> Bool {
+  let mut polled_ready = false
+  let it = collections::ordered_map_iter_lazy(image_cache)
+  while true {
+    match (it.next)() {
+      Some((src, list)) => {
+        for e in list {
+          if e.state == 0 {
+            image_done(src, e, now)
+            if e.state != 0 {
+              polled_ready = true
+            }
+          }
+        }
+      }
+      None => break
+    }
+  }
+  polled_ready
+}
+
+fn mark_pending_images_settled() -> Unit {
+  let it = collections::ordered_map_iter_lazy(image_cache)
+  while true {
+    match (it.next)() {
+      Some((_, list)) => {
+        for e in list {
+          if e.state == 0 {
+            image_wait_settled[e.id] = true
+          }
+        }
+      }
+      None => break
+    }
+  }
 }
 
 pub fn images_reset() -> Unit {
@@ -258,6 +314,7 @@ pub fn images_reset() -> Unit {
   }
   image_cache.clear()
   image_by_id.clear()
+  image_wait_settled.clear()
   image_bytes.v = 0.0
   image_data.clear()
   image_svg_keys.clear()

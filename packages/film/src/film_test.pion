@@ -3326,3 +3326,112 @@ test "film_mp4_async_decode_preserves_tap_timing_and_timeout_independence" {
   let red2 = pxs[(20 * 100 + 20) * 4].to_int()
   film_check(red2 >= 220, "second valid image must still decode and draw red after first image timed out, got \{red2}")
 }
+
+test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
+  // Regression for R2 serial per-image wait:
+  // 1) All 6 images mounted in the same frame must issue `image_load_bytes` concurrently BEFORE
+  //    the shared wait loop polls any of them a second time.
+  // 2) Six stalled images in the same frame must share ONE 2s monotonic wall-clock deadline
+  //    (never 6x serial timeout).
+  let c_red = pixels::Canvas::new(32, 32)
+  c_red.fill(ui::rgba(240, 32, 32, 255))
+  let red_png = pixels::png(32, 32, c_red.pixels())
+
+  let loads = ui::ref_new(0)
+  let loads_seen_on_wait_poll = ui::ref_new(-1)
+  let info_calls : Map[Int, Int] = Map::new()
+  let pic_fast = "/tmp/invar_film_batch_fast_\{process_id()}.png"
+
+  let ok_fast = picture(
+    fn(root : view::View) -> Unit {
+      let h = hostapi::host()
+      let load = h.image_load_bytes
+      let info = h.image_info
+      h.image_load_bytes = fn(d : Bytes, px : Int) -> Int {
+        loads.v = loads.v + 1
+        load(d, px)
+      }
+      h.image_info = fn(id : Int, out : FixedArray[Double]) -> Int {
+        let n = info_calls.get(id).unwrap_or(0) + 1
+        info_calls[id] = n
+        if n == 3 && loads_seen_on_wait_poll.v < 0 {
+          loads_seen_on_wait_poll.v = loads.v
+        }
+        if n <= 8 {
+          return 0
+        }
+        info(id, out)
+      }
+      hostapi::set_host(h)
+      let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+      for i = 0; i < 6; i = i + 1 {
+        let key = "mem:film-batch-fast-\{i}"
+        ui::add_image(key, red_png)
+        let x = i.to_double() * 20.0
+        let _ = root.box(fn(v : view::View) -> Unit {
+          let _ = v
+            .over_xy(x, 2.0)
+            .width(view::Live::Is(Some(16.0)))
+            .height(view::Live::Is(Some(16.0)))
+            .image(view::Live::Is(Some((key, "", 64))))
+            .image_fades(view::Live::Is(false))
+        })
+      }
+    },
+    path=pic_fast,
+    w=120.0,
+    h=20.0,
+    scale=1.0,
+  )
+  film_check(ok_fast, "picture() with 6 simultaneous delayed images must succeed")
+  film_check(loads.v == 6, "expected 6 image_load_bytes calls, got \{loads.v}")
+  film_check(
+    loads_seen_on_wait_poll.v == 6,
+    "all 6 images must issue load requests before wait-loop poll #2 (got \{loads_seen_on_wait_poll.v})",
+  )
+  let px_fast = decode_png_rgba(pic_fast, 120, 20)
+  let _ = remove_file(pic_fast)
+  for i = 0; i < 6; i = i + 1 {
+    let x = i * 20 + 8
+    let off = (10 * 120 + x) * 4
+    let r = px_fast[off].to_int()
+    film_check(r >= 220, "batch image \{i} must decode and draw red, got \{r}")
+  }
+
+  // Six permanently stalled images in the same frame share ONE 2s monotonic wall-clock deadline:
+  let pic_slow = "/tmp/invar_film_batch_slow_\{process_id()}.png"
+  let native_now = host::native_host().now
+  let t0 = native_now()
+  let ok_slow = picture(
+    fn(root : view::View) -> Unit {
+      let h = hostapi::host()
+      h.image_info = fn(_id : Int, _out : FixedArray[Double]) -> Int { 0 }
+      hostapi::set_host(h)
+      let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+      for i = 0; i < 6; i = i + 1 {
+        let key = "mem:film-batch-slow-\{i}"
+        ui::add_image(key, red_png)
+        let x = i.to_double() * 20.0
+        let _ = root.box(fn(v : view::View) -> Unit {
+          let _ = v
+            .over_xy(x, 2.0)
+            .width(view::Live::Is(Some(16.0)))
+            .height(view::Live::Is(Some(16.0)))
+            .image(view::Live::Is(Some((key, "", 64))))
+            .image_fades(view::Live::Is(false))
+        })
+      }
+    },
+    path=pic_slow,
+    w=120.0,
+    h=20.0,
+    scale=1.0,
+  )
+  let elapsed_ms = native_now() - t0
+  let _ = remove_file(pic_slow)
+  film_check(ok_slow, "picture() with 6 stalled images must still finish cleanly")
+  film_check(
+    elapsed_ms < 5000.0,
+    "6 stalled images must share one ~2s deadline rather than 6x serial wait, took \{elapsed_ms}ms",
+  )
+}

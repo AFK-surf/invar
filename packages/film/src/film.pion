@@ -148,11 +148,26 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   cur.group_set = native.group_set
   cur.group_drop = native.group_drop
   hostapi::set_host(cur)
-  // Pictures an earlier tree asked for are let go: this tree's are loaded anew by the native host, and offscreen
-  // captures synchronously wait for each newly requested native decode in place (`set_image_wait_hook`) so `ready_at`
-  // lands on the exact virtual frame without re-entering `on_frame` or `drive_frame_hook`.
+  // Pictures an earlier tree asked for are let go: this tree's are loaded anew by the native host.
+  // Offscreen captures settle all newly requested images of a frame together under one shared monotonic
+  // deadline (`set_image_wait_hook`), after paint issues all requests concurrently and before `drive_frame_hook`.
   ui::images_reset()
-  ui::set_image_wait_hook(Some(fn() { host::pump_main_loop(10.0) }))
+  let native_now = native.now
+  ui::set_image_wait_hook(Some(fn(poll_done : () -> Bool) -> Unit {
+    let deadline = native_now() + 2000.0
+    let mut tries = 0
+    while tries < 200 {
+      if poll_done() {
+        return
+      }
+      if native_now() >= deadline {
+        return
+      }
+      host::pump_main_loop(10.0)
+      tries += 1
+    }
+    let _ = poll_done()
+  }))
 }
 
 // The glyph atlas the last picture or film left (its tree disposed keeping it), what its native host's atlas generation
