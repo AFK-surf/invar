@@ -3028,6 +3028,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let rest_flip : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let flip_setting_out : signals::Ref[Bool] = signals::ref_new(false)
+  let flip_pending_at : signals::Ref[Double] = signals::ref_new(-1.0)
+  let flip_pending_qhf_conflict : signals::Ref[Bool] = signals::ref_new(false)
   // (what is asked of it at a cause: done as the column is laid out again, or at once where it glides there)
   match place {
     Some(p) => {
@@ -5301,7 +5303,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
           }
           if conflict {
-            (rest_flip.v)()
+            if flip_pending_at.v >= 0.0 {
+              // A FLIP `set_out` is already pending for this moment (e.g. `flip_inner_tell` or key change):
+              // do not wipe `flip_way` / `flip_in_amts` prematurely before `set_out` runs; defer to `set_out`
+              // so animated rebuilds preserve `flip_in` continuity while `QuietDelta` downgrades to reset.
+              flip_pending_qhf_conflict.v = true
+            } else {
+              (rest_flip.v)()
+            }
           }
         }
         _ => ()
@@ -5780,6 +5789,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   rest_flip.v = fn() {
     flip_takes.v = []
+    flip_pending_qhf_conflict.v = false
     if flip_way.untracked() is Some(_) {
       (flip_end_off.v)()
       flip_items.clear()
@@ -5918,7 +5928,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // (the change at its foot let a key go from its end not said to leave its room (`leaves_room`): what is over it
     // comes down into that room on the list's way, not held where it was)
     let gave_back : signals::Ref[Bool] = signals::ref_new(false)
-    let pending_at : signals::Ref[Double] = signals::ref_new(-1.0)
     let pending_was : signals::Ref[Array[Int]] = signals::ref_new([])
     let pending_ks : signals::Ref[Array[Int]] = signals::ref_new([])
     let pending_inner : signals::Ref[Bool] = signals::ref_new(false)
@@ -5930,7 +5939,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let change = fn(ks : Array[Int], was : Array[Int], inner : Bool) -> Unit {
       guard was.length() > 0 else { return }
       let at = self.tree.cause_now()
-      let base_was = if pending_at.v == at { pending_was.v } else { was }
+      let base_was = if flip_pending_at.v == at { pending_was.v } else { was }
       // (what a block holds or its foot changing inside it (`inner`) was judged where it changed (View::comes, View::resizes):
       // the list sets out what that told it as it comes)
       let quiet = !inner && (!self.tree.transition_gate(self.at) || answering_now() || self.tree.answer_holds(self.at))
@@ -5986,7 +5995,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         steady_left.v = flip_steady_left(base_was, ks)
         return
       }
-      if pending_at.v == at {
+      if flip_pending_at.v == at {
         if !inner {
           pending_ks.v = ks
         }
@@ -5996,7 +6005,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         pending_builds.v = self.tree.old_builds_begun
         return
       }
-      pending_at.v = at
+      flip_pending_at.v = at
+      flip_pending_qhf_conflict.v = false
       pending_was.v = was
       pending_ks.v = ks
       pending_inner.v = inner
@@ -6096,6 +6106,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           let snap_was : signals::Ref[Array[Int]] = signals::ref_new(pending_was.v)
           let snap_ks : signals::Ref[Array[Int]] = signals::ref_new(pending_ks.v)
           let snap_inner : signals::Ref[Bool] = signals::ref_new(pending_inner.v)
+          let qhf_conflict_once : signals::Ref[Bool] = signals::ref_new(false)
           let set_out = fn(fix : Bool) -> Unit {
             if !fix {
               snap_was.v = pending_was.v
@@ -6104,7 +6115,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               quiet_once.v = pending_quiet.v
               fade_settled_once.v = pending_fade_settled.v
               pending_fade_settled.v = false
-              pending_at.v = -1.0
+              flip_pending_at.v = -1.0
+              qhf_conflict_once.v = flip_pending_qhf_conflict.v
+              flip_pending_qhf_conflict.v = false
               steady_left.v = flip_steady_left(snap_was.v, snap_ks.v)
             }
             let was = snap_was.v
@@ -6145,7 +6158,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // QuietReset skips synchronous laid_now() unless foot_room deduction or fade_settled handoff needs it)
             if quiet_once.v {
               let active_ends = collections::opt_map_or(flip_way.untracked(), -1.0, fn(w) { w.ends() })
-              let quiet_kind = classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, before_showing, was, ks)
+              let quiet_kind = if qhf_conflict_once.v {
+                FlipQuietKind::QuietReset
+              } else {
+                classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, before_showing, was, ks)
+              }
               match (quiet_kind, flip_way.untracked()) {
                 (QuietDelta, Some(_)) => {
                   if !fix && foot_room.untracked() > 0.0 && flip_takes.v.length() > 0 {
@@ -6261,7 +6278,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               }
               if down > 0.001 {
                 foot_room.set(foot_room.untracked() + down, loc="ui/src/view/list_window.mbt:6218:15")
+                flip_setting_out.v = true
                 self.tree.laid_now() |> ignore
+                flip_setting_out.v = false
                 { let __mbt_mit_5985 = collections::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_5985.next)() { Some((k, v)) => {
                   if v.alive() {
                     after.set(k, v.laid_window_now())

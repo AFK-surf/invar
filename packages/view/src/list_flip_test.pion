@@ -177,3 +177,237 @@ test "classify_flip_quiet: deleted boundary visible row unmounted from showing s
     "deleting strictly offscreen row must keep QuietDelta",
   )
 }
+
+test "list_flip: pending inner FLIP height growth during intermediate layout does not wipe flip_way" {
+  // Reproduces a chat list where a new message (`k=5`) enters above a stationary trailing status row (`k=3`)
+  // and then expands via an inner `resizes()` transition (`k=5`: 90 -> 240) mid-FLIP while an intermediate
+  // layout (`s.fill`) measures `k=5` before double-`after_flush` `set_out(false)` executes.
+  let clock = ref_new(0.0)
+  let keys = signals::signal_by([0, 1, 2, 3], same=fn(a, b) { array_is_int(a, b) })
+  let card_open = signals::signal(false)
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      let _ = root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        let _ = p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              if k == 5 {
+                let _ = b.box(fn(msg : View) {
+                  let _ = msg.height(Is(Some(90.0))).words(Is("row-5"))
+                })
+                let _ = b.show(
+                  fn() { card_open.get() },
+                  fn(card : View) {
+                    let _ = card.height(Is(Some(150.0))).words(Is("card-opt"))
+                    let _ = b.comes(card, 0.0, 1.0)
+                  },
+                )
+              } else if k == 3 {
+                let _ = b.height(Is(Some(40.0))).words(Is("row-3"))
+              } else {
+                let _ = b.height(Is(Some(80.0))).words(Is("row-\{k}"))
+              }
+            })
+          },
+          est=80.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let step_680 = fn(target : Double) -> Unit {
+    while clock.v + 16.6666667 < target - 0.001 {
+      clock.v = clock.v + 16.6666667
+      let _ = tree.frame(390.0, 680.0, now=clock.v)
+    }
+    if target > clock.v {
+      clock.v = target
+      let _ = tree.frame(390.0, 680.0, now=clock.v)
+    }
+  }
+  let _ = tree.frame(390.0, 680.0, now=0.0)
+  step_680(60.0)
+
+  // Step 1: Insert rows 4 and 5 before stationary trailing row 3 inside a transition, starting an active FLIP
+  // where rows 0,1,2,4,5 carry positive `dy` while row 3 at the foot stays at `dy = 0`.
+  clock.v = 60.0
+  tree.event(60.0, fn() { transition(fn() { keys.set([0, 1, 2, 4, 5, 3]) }) })
+  step_680(100.0)
+
+  // Step 2: Mid-FLIP, expand row 5 (90 -> 240) via an animated inner transition and force an intermediate
+  // layout (`laid_now()`) while `flip_pending_at` is active before `set_out(false)` runs.
+  let y4_before = {
+    let mut y = -1.0
+    for d in tree.drawn() {
+      if d.words == "row-4" {
+        y = d.y
+      }
+    }
+    y
+  }
+  clock.v = 100.0
+  tree.event(100.0, fn() {
+    transition(fn() {
+      card_open.set(true)
+    })
+    signals::after_flush(fn() {
+      let _ = tree.laid_now()
+    })
+  })
+
+  // One frame later, row-4 must glide smoothly from `y4_before` (not jump > 60pt in 1 frame from a wiped FLIP)
+  // and no two drawn rows may overlap across the entire transition to rest.
+  clock.v = 116.6666667
+  let _ = tree.frame(390.0, 680.0, now=clock.v)
+  let y4_mid = {
+    let mut y = -1.0
+    for d in tree.drawn() {
+      if d.words == "row-4" {
+        y = d.y
+      }
+    }
+    y
+  }
+  debug_assert(
+    (y4_mid - y4_before).abs() < 60.0,
+    "pending inner FLIP must not be wiped by intermediate s.fill (y4_before=\{y4_before}, y4_mid=\{y4_mid})",
+  )
+
+  while clock.v < 900.0 {
+    clock.v = clock.v + 16.6666667
+    let _ = tree.frame(390.0, 680.0, now=clock.v)
+    let ys : Array[(String, Double, Double)] = []
+    for d in tree.drawn() {
+      if d.words.length() > 4 && d.words[0] == 114 && d.words[1] == 111 && d.words[2] == 119 {
+        ys.push((d.words, d.y, d.h))
+      }
+    }
+    let mut i = 1
+    while i < ys.length() {
+      let prev = ys[i - 1]
+      let cur = ys[i]
+      debug_assert(
+        cur.1 >= prev.1 + prev.2 - 0.75,
+        "rows must not overlap at t=\{clock.v}: \{prev.0} [\{prev.1}..\{prev.1 + prev.2}] vs \{cur.0} [\{cur.1}..\{cur.1 + cur.2}]",
+      )
+      i += 1
+    }
+  }
+  let h_card = flip_drawn_h(tree, "card-opt")
+  debug_assert((h_card - 150.0).abs() <= 0.5, "card-opt must settle at 150.0 (got \{h_card})")
+  tree.dispose()
+}
+
+test "list_flip: quiet offscreen edit paired with visible height conflict downgrades QuietDelta to QuietReset" {
+  let clock = ref_new(0.0)
+  let init_keys : Array[Int] = []
+  for i in 0..<30 {
+    init_keys.push(i)
+  }
+  let keys = signals::signal_by(init_keys, same=fn(a, b) { array_is_int(a, b) })
+  let grow_row = signals::signal(false)
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      let _ = root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        let _ = p.width(Is(Some(390.0))).height(Is(Some(320.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              if k == 100 {
+                let _ = b.height(By(fn() { Some(if grow_row.get() { 180.0 } else { 40.0 }) }))
+              } else {
+                let _ = b.height(Is(Some(40.0)))
+              }
+              let _ = b.words(Is("qrow-\{k}"))
+            })
+          },
+          est=40.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let step_320 = fn(target : Double) -> Unit {
+    while clock.v + 16.6666667 < target - 0.001 {
+      clock.v = clock.v + 16.6666667
+      let _ = tree.frame(390.0, 320.0, now=clock.v)
+    }
+    if target > clock.v {
+      clock.v = target
+      let _ = tree.frame(390.0, 320.0, now=clock.v)
+    }
+  }
+  let _ = tree.frame(390.0, 320.0, now=0.0)
+  step_320(60.0)
+
+  // Start an active FLIP by inserting row 100 right before the stationary tail row 29.
+  let with_100 : Array[Int] = []
+  for i in 0..<29 {
+    with_100.push(i)
+  }
+  with_100.push(100)
+  with_100.push(29)
+  clock.v = 60.0
+  tree.event(60.0, fn() { transition(fn() { keys.set(with_100) }) })
+  step_320(100.0)
+
+  // Quietly (no transition): delete strictly offscreen row 0 (normally `QuietDelta`) AND grow visible row 28
+  // from 40 -> 180 with an intermediate `laid_now()`. `set_out` must downgrade `QuietDelta` -> `QuietReset`
+  // so no visible rows overlap.
+  let without_0 : Array[Int] = []
+  for i in 1..<with_100.length() {
+    without_0.push(with_100[i])
+  }
+  clock.v = 100.0
+  tree.event(100.0, fn() {
+    keys.set(without_0)
+    grow_row.set(true)
+    signals::after_flush(fn() {
+      let _ = tree.laid_now()
+    })
+  })
+
+  clock.v = 116.6666667
+  let _ = tree.frame(390.0, 320.0, now=clock.v)
+  let h100 = flip_drawn_h(tree, "qrow-100")
+  debug_assert(
+    (h100 - 180.0).abs() <= 0.5,
+    "QuietDelta downgrade must reset stale flip_way so qrow-100 draws at 180.0 immediately (got \{h100})",
+  )
+  while clock.v < 600.0 {
+    clock.v = clock.v + 16.6666667
+    let _ = tree.frame(390.0, 320.0, now=clock.v)
+    let ys : Array[(String, Double, Double)] = []
+    for d in tree.drawn() {
+      if d.words.length() > 5 && d.words[0] == 113 && d.words[1] == 114 {
+        ys.push((d.words, d.y, d.h))
+      }
+    }
+    let mut i = 1
+    while i < ys.length() {
+      let prev = ys[i - 1]
+      let cur = ys[i]
+      debug_assert(
+        cur.1 >= prev.1 + prev.2 - 0.75,
+        "QuietDelta downgrade must prevent overlap at t=\{clock.v}: \{prev.0} [\{prev.1}..\{prev.1 + prev.2}] vs \{cur.0} [\{cur.1}..\{cur.1 + cur.2}]",
+      )
+      i += 1
+    }
+  }
+  tree.dispose()
+}
