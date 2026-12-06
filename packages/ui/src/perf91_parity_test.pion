@@ -300,35 +300,71 @@ test "perf91: ride_put axis-masked and outer/rounded-clip paths match reference 
   u91_check(cases == 14 * 4 * 4 * 4, "expected 896 ride_put cases, got " + cases.to_string())
 }
 
-test "arch-i2: next_ride_group_id wraps inside exact f32 integer range [1, 2^24-1] and skips live/gone IDs" {
+test "arch-i2: next_ride_group_id reserves IDs cross-window until host group_drop and fails open on exhaustion" {
   let saved_made = ride_groups_made.v
-  let saved_live = ride_groups.copy()
-  let saved_gone = ride_groups_gone.copy()
-  ride_groups.clear()
-  ride_groups_gone.clear()
-  let dummy = perf91_make_kept(1, [0], FixedArray::make(clip_n, 0.0), false, 0.0, false)
-  // Mark ID 1 live and ID 2 pending-gone, then allocate from 2^24 - 1 (16_777_215).
-  ride_groups.set(1, dummy)
-  ride_groups_gone.push(2)
-  ride_groups_made.v = 16_777_214
-  let id_max = next_ride_group_id()
-  let id_wrap = next_ride_group_id()
-  u91_check(id_max == 16_777_215, "expected 2^24 - 1 before wrap, got " + id_max.to_string())
-  u91_check(id_max.to_float().to_double().to_int() == id_max, "2^24 - 1 must round-trip exact in f32")
-  u91_check(id_wrap == 3, "expected wrap skipping live=1 and gone=2 to yield 3, got " + id_wrap.to_string())
-  u91_check(id_wrap.to_float().to_double().to_int() == id_wrap, "wrapped ID must round-trip exact in f32")
+  let saved_res = ride_groups_reserved.copy()
+  ride_groups_reserved.clear()
+
+  // Window A allocates ID 1 (kept active) and ID 2 (let go, still pending in ride_groups_gone until ride_groups_told).
+  let id_a1 : signals::Ref[Int] = signals::ref_new(0)
+  in_window(9101, fn() -> Unit {
+    ride_groups_made.v = 0
+    let g1 = next_ride_group_id()
+    let g2 = next_ride_group_id()
+    let dummy = perf91_make_kept(1, [0], FixedArray::make(clip_n, 0.0), false, 0.0, false)
+    ride_groups.set(g1, dummy)
+    ride_groups_gone.push(g2)
+    u91_check(g1 == 1 && g2 == 2, "window A allocated 1 and 2")
+    id_a1.v = g1
+  })
+  u91_check(id_a1.v == 1, "id_a1 == 1")
+
+  // Window B wraps from 2^24 - 1 (16_777_215): must NOT collide with window A's active ID 1 or pending-drop ID 2.
+  in_window(9102, fn() -> Unit {
+    ride_groups_made.v = 16_777_214
+    let id_max = next_ride_group_id()
+    let id_wrap = next_ride_group_id()
+    u91_check(id_max == 16_777_215, "expected 2^24 - 1 before wrap, got " + id_max.to_string())
+    u91_check(id_max.to_float().to_double().to_int() == id_max, "2^24 - 1 must round-trip exact in f32")
+    u91_check(id_wrap == 3, "window B must skip window A active=1 and pending-gone=2, got " + id_wrap.to_string())
+    u91_check(id_wrap.to_float().to_double().to_int() == id_wrap, "wrapped ID must round-trip exact in f32")
+    // Once window A actually flushes group_drop(2), ID 2 becomes reusable; ID 1 stays reserved.
+    ride_groups_gone.push(id_max)
+    ride_groups_gone.push(id_wrap)
+    ride_groups_told()
+  })
+
+  in_window(9101, fn() -> Unit {
+    ride_groups_told()
+    u91_check(ride_groups_reserved.contains(1), "window A active ID 1 stays reserved")
+    u91_check(!ride_groups_reserved.contains(2), "window A flushed ID 2 released after group_drop")
+  })
+
+  in_window(9102, fn() -> Unit {
+    ride_groups_made.v = 0
+    let reused = next_ride_group_id()
+    u91_check(reused == 2, "window B may reuse ID 2 only after window A flushed group_drop, got " + reused.to_string())
+    // Exhaustion check with cap=2 when both 1 and 2 are reserved: must return -1 (fail-open), never overwrite 1.
+    let exhausted = next_ride_group_id_capped(2)
+    u91_check(exhausted == -1, "exhausted allocator must return -1, got " + exhausted.to_string())
+    ride_groups_gone.push(reused)
+    ride_groups_told()
+  })
+
+  in_window(9101, fn() -> Unit {
+    ride_groups.remove(1)
+    ride_groups_gone.push(1)
+    ride_groups_told()
+  })
+
   // Restore global state cleanly.
-  ride_groups.clear()
-  let it = collections::ordered_map_iter_lazy(saved_live)
+  ride_groups_reserved.clear()
+  let it = collections::ordered_map_iter_lazy(saved_res)
   while true {
     match (it.next)() {
-      Some((k, v)) => ride_groups.set(k, v)
+      Some((k, v)) => ride_groups_reserved.set(k, v)
       None => break
     }
-  }
-  ride_groups_gone.clear()
-  for g in saved_gone {
-    ride_groups_gone.push(g)
   }
   ride_groups_made.v = saved_made
 }

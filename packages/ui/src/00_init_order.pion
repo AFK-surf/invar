@@ -3870,6 +3870,10 @@ let ride_groups_made : signals::Ref[Int] = signals::ref_new(0)
 // origin: view_ride.pion:275:1:37:37
 let ride_groups_gone : Array[Int] = []
 
+// Process-wide reservation table mirroring the host's shared `groups.h` table across all windows.
+// Kept outside `window_kept` so window B never reuses an ID still active or pending-drop in window A.
+let ride_groups_reserved : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+
 // origin: view_ride.pion:281:1:31:31
 let ride_spans : Array[Int] = []
 
