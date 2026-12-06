@@ -1103,7 +1103,7 @@ int main(void) {
 
     // Non-capsule rounded rectangle (240x220, r=16) with convex-dome refraction (bezel=-24, refraction=20)
     // over a smooth horizontal red->blue ramp: straddling the 45-deg top-left medial diagonal (x-x0 == y-y0)
-    // must show continuous C-infinity color with ZERO X-shaped normal-jump tear (max_diag_diff <= 10/255).
+    // must show continuous medial-spine color with ZERO X-shaped normal-jump tear (max_diag_diff <= 14/255).
     {
       int f0 = failed;
       mb_render_set_size(280, 260, 2);
@@ -1155,6 +1155,90 @@ int main(void) {
       mb_render_set_size(400, 300, 2);
       if (failed == f0) {
         printf("apple_render_veil_test: convex_dome_rect_no_diagonal_seam ok (240x220 r=16 max_diag_diff=%d/255)\n", max_diag_diff);
+      }
+    }
+
+    // Wide capsule (186x44, r=22) with medial-spine convex-dome refraction (bezel=-24, refraction=16):
+    // 1) A horizontal color boundary across the vertical midline (x=120 +/- 2pt and [90..150]pt) must stay
+    //    straight with < 1pt V-kink (<= 2px @ 2x) — catches pure-radial center V-creases.
+    // 2) A vertical color boundary on the straight midsection (x=96pt, y in [36..64]pt) must stay straight
+    //    with < 1pt horizontal bow (<= 2px @ 2x) — catches pure-radial barrel distortion.
+    {
+      int f0 = failed;
+      mb_render_set_size(240, 100, 2);
+      int max_h_kink_px = 0, max_v_bow_px = 0;
+      for (int pass = 0; pass < 2; pass++) {
+        float a[3 * MB_INST];
+        if (pass == 0) {
+          // Horizontal red/blue boundary at y=36pt (14pt above capsule horizontal spine y=50pt)
+          rect_at(a + 0 * MB_INST, 0, 0, 240, 36, 0, 1.0f, 0.0f, 0.0f, 0);
+          rect_at(a + 1 * MB_INST, 0, 36, 240, 64, 0, 0.0f, 0.0f, 1.0f, 0);
+        } else {
+          // Vertical red/blue boundary at x=96pt (24pt left of center on the straight midsection)
+          rect_at(a + 0 * MB_INST, 0, 0, 96, 100, 0, 1.0f, 0.0f, 0.0f, 0);
+          rect_at(a + 1 * MB_INST, 96, 0, 144, 100, 0, 0.0f, 0.0f, 1.0f, 0);
+        }
+        rect_at(a + 2 * MB_INST, 27, 28, 186, 44, 6, 1.0f, 1.0f, 1.0f, -1);
+        a[2 * MB_INST + 4] = 22.0f;
+        a[2 * MB_INST + 6] = 1.0f;
+        a[2 * MB_INST + 7] = 0.0f;
+        a[2 * MB_INST + 11] = 48.0f / 255.0f;
+        a[2 * MB_INST + 12] = 0.5f;
+        a[2 * MB_INST + 13] = -24.0f;
+        a[2 * MB_INST + 14] = 0.0f;
+        a[2 * MB_INST + 15] = 1.0f;
+        a[2 * MB_INST + 21] = 16.0f;
+        a[2 * MB_INST + 22] = 0.0f;
+        a[2 * MB_INST + 23] = 0.0f;
+        a[2 * MB_INST + 36] = 22.0f; a[2 * MB_INST + 37] = 22.0f;
+        a[2 * MB_INST + 38] = 22.0f; a[2 * MB_INST + 39] = 22.0f;
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        mb_host_render_dirty(0, 0, 240, 100);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        int pw = 0, ph = 0;
+        uint8_t *px = read_texture(canvas, &pw, &ph);
+        CHECK(px != NULL && pw == 480 && ph == 200);
+        if (px) {
+          if (pass == 0) {
+            int min_y = 9999, max_y = -1;
+            int xs[5] = { 90, 118, 120, 122, 150 };
+            for (int i = 0; i < 5; i++) {
+              int xpx = xs[i] * 2;
+              int edge_y = -1;
+              for (int ypx = 60; ypx <= 130; ypx++) {
+                uint8_t *p = px + (ypx * pw + xpx) * 4;
+                if (p[0] > p[2]) { edge_y = ypx; break; }
+              }
+              CHECK(edge_y >= 60);
+              if (edge_y < min_y) min_y = edge_y;
+              if (edge_y > max_y) max_y = edge_y;
+            }
+            max_h_kink_px = max_y - min_y;
+            CHECK(max_h_kink_px <= 2);
+          } else {
+            int min_x = 9999, max_x = -1;
+            int ys[5] = { 36, 43, 50, 57, 64 };
+            for (int i = 0; i < 5; i++) {
+              int ypx = ys[i] * 2;
+              int edge_x = -1;
+              for (int xpx = 140; xpx <= 240; xpx++) {
+                uint8_t *p = px + (ypx * pw + xpx) * 4;
+                if (p[0] > p[2]) { edge_x = xpx; break; }
+              }
+              CHECK(edge_x >= 140);
+              if (edge_x < min_x) min_x = edge_x;
+              if (edge_x > max_x) max_x = edge_x;
+            }
+            max_v_bow_px = max_x - min_x;
+            CHECK(max_v_bow_px <= 2);
+          }
+          free(px);
+        }
+      }
+      mb_render_set_size(400, 300, 2);
+      if (failed == f0) {
+        printf("apple_render_veil_test: convex_dome_wide_capsule_no_kink ok (186x44 h_kink=%dpx v_bow=%dpx @2x)\n",
+               max_h_kink_px, max_v_bow_px);
       }
     }
   }

@@ -1684,7 +1684,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       #endif
       #endif
       float inward = max(-d, 0.0);
-      // Negative bezel opts into whole-aperture C-infinity radial convex-dome minification;
+      // Negative bezel opts into whole-aperture medial-spine convex-dome minification;
       // abs(v_c2.y) intentionally keeps |bezel| as the interior fog/bevel-shadow width.
       bool convexDome = (v_c2.y < 0.0);
       float rawBevel = abs(v_c2.y);
@@ -1745,26 +1745,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
       }
       if (convexDome && rawAmount > 0.0) {
-        #if ONE_KIND == 13
-        vec2 domeLo = v_rect.xy;
-        vec2 domeHi = v_rect.xy + v_rect.zw;
-        #elif ONE_KIND == 6
-        vec2 domeLo = u_gb.xy;
-        vec2 domeHi = u_gb.zw;
-        #else
-        vec2 domeLo = (k <= 0.0) ? v_rect.xy : u_gb.xy;
-        vec2 domeHi = (k <= 0.0) ? (v_rect.xy + v_rect.zw) : u_gb.zw;
-        #endif
-        vec2 domeHalf = max((domeHi - domeLo) * 0.5, vec2(1.0, 1.0));
-        vec2 domeC = (domeLo + domeHi) * 0.5;
-        vec2 domeOff = p - domeC;
-        float domeLen = length(domeOff);
-        float rFrac = clamp(length(domeOff / domeHalf), 0.0, 1.0);
-        vec2 domeDir = domeLen > 0.0001 ? (domeOff / domeLen) : vec2(0.0, 0.0);
-        float domeR = min(domeHalf.x, domeHalf.y);
-        float domeCurve = 0.35 * rFrac + 0.65 * rFrac * rFrac;
-        float domeMag = min(rawAmount, domeR * 0.70) * domeCurve;
-        disp = domeDir * domeMag;
+        float domeR = max(halfMinor, 1.0);
+        float sl = length(extSpineVec);
+        float rFrac = clamp(sl / domeR, 0.0, 1.0);
+        vec2 domeDir = sl > 0.0001 ? (extSpineVec / sl) : vec2(0.0, 0.0);
+        disp = domeDir * min(rawAmount, domeR * 0.70) * (0.35 * rFrac + 0.65 * rFrac * rFrac);
       }
       int dropRole = (v_p.w <= -8.0) ? int(floor((-v_p.w + 4.0) / 16.0)) : 0;
       float rawZoomDelta = (v_p.w <= -8.0) ? ((-v_p.w) - float(dropRole) * 16.0) : ((v_p.w < 0.0) ? (-v_p.w) : 0.0);
