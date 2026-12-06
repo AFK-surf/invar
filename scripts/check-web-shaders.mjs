@@ -223,25 +223,10 @@ function buildHtmlPage(programs) {
     if (passed === programs.length) {
       const INST = 60;
       const W = 16, H = 16;
-      const byName = new Map(programs.map((p) => [p.name, p]));
       const linkProg = (name) => {
         const cached = compiledProgs.get(name);
-        if (cached) return cached;
-        const item = byName.get(name);
-        const vs = gl.createShader(gl.VERTEX_SHADER);
-        gl.shaderSource(vs, item.vs);
-        gl.compileShader(vs);
-        const fs = gl.createShader(gl.FRAGMENT_SHADER);
-        gl.shaderSource(fs, item.fs);
-        gl.compileShader(fs);
-        const p = gl.createProgram();
-        gl.attachShader(p, vs);
-        gl.attachShader(p, fs);
-        gl.linkProgram(p);
-        gl.deleteShader(vs);
-        gl.deleteShader(fs);
-        compiledProgs.set(name, p);
-        return p;
+        if (!cached) throw new Error('Missing precompiled WebGL2 program: ' + name);
+        return cached;
       };
       const makeTex1x1 = (rgba) => {
         const t = gl.createTexture();
@@ -1363,21 +1348,8 @@ function buildHtmlPage(programs) {
         const inkItem = programs.find((p) => p.name === 'FS(ONE_KIND=10)');
         const mkProg = (item) => {
           const cached = compiledProgs.get(item.name);
-          if (cached) return cached;
-          const vsS = gl.createShader(gl.VERTEX_SHADER);
-          gl.shaderSource(vsS, item.vs);
-          gl.compileShader(vsS);
-          const fsS = gl.createShader(gl.FRAGMENT_SHADER);
-          gl.shaderSource(fsS, item.fs);
-          gl.compileShader(fsS);
-          const p = gl.createProgram();
-          gl.attachShader(p, vsS);
-          gl.attachShader(p, fsS);
-          gl.linkProgram(p);
-          gl.deleteShader(vsS);
-          gl.deleteShader(fsS);
-          compiledProgs.set(item.name, p);
-          return p;
+          if (!cached) throw new Error('Missing precompiled WebGL2 program: ' + item.name);
+          return cached;
         };
         const adP = mkProg(adItem);
         const inkP = mkProg(inkItem);

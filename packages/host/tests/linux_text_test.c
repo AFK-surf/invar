@@ -190,8 +190,11 @@ static void local_fonts(void) {
     check(len >= 2 && info[0] == '[' && info[len - 1] == ']', "local font info not a JSON array: %.60s", info);
     check(len == 2 || strstr(info, "\"name\":") != NULL, "local font info without names: %.60s", info);
     check(len == 2 || strstr(info, "\"cjk\":") != NULL, "local font info without cjk: %.60s", info);
-    // (the wake for a frame goes through the main loop: run it once)
-    for (int i = 0; i < 100 && !frames_asked; i++) g_main_context_iteration(NULL, FALSE);
+    // (the worker publishes local_font_info_cache before calling g_idle_add(local_font_info_wake, NULL), so under load
+    // the wake may arrive briefly after info becomes non-empty: pump the main loop with a short bounded sleep)
+    for (int i = 0; i < 200 && !frames_asked; i++) {
+      if (!g_main_context_iteration(NULL, FALSE)) g_usleep(5 * 1000);
+    }
     check(frames_asked > 0, "local font info came without a frame asked for");
     printf("local_fonts: %s (%zu bytes of metadata, first call %.2f ms)\n", failures == before ? "ok" : "FAILED", len, ms);
     g_free(info);
