@@ -163,8 +163,11 @@ fn run_before_frame_hooks() -> Unit {
     return
   }
   let snap = before_frame_hooks.copy()
+  // Frame hooks are event handlers, not builds: their reads never subscribe or report `on_untracked_read`.
+  // Each runs untracked inside its own batch (as Tree::event_said): what its writes rebuild is flushed once the
+  // untracked scope has closed, so boxes made then stay under the strict read check.
   for entry in snap {
-    (entry.1)()
+    signals::batch(fn() -> Unit { signals::untracked(entry.1) })
   }
 }
 

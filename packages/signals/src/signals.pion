@@ -1806,6 +1806,11 @@ pub fn Computed::untracked[T](self : Computed[T]) -> T {
   v
 }
 
+/// Flip a `Signal[Bool]` from its current untracked value (`s.set(!s.untracked(), loc~)`).
+pub fn Signal::toggle(self : Signal[Bool], loc~ : String = "") -> Unit {
+  self.set(!self.untracked(), loc=loc)
+}
+
 fn release_unwatched_resource(node_id : Int) -> Unit {
   if node_id >= 0 && g.nodes[node_id].alive && g.nodes[node_id].holds && g.nodes[node_id].subs < 0 {
     unwatched_node(node_id)
