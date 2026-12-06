@@ -200,7 +200,7 @@ jobs:
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
-          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh', '!packages/host/native/linux*', '!packages/host/native/gles_*', '!packages/host/native/win*', '!packages/host/native/android*', '!packages/host/native/android/**', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -912,8 +912,8 @@ jobs:
         id: pion-env
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
-          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
-          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh', '!packages/host/native/apple*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win*', '!packages/host/native/android*', '!packages/host/native/android/**', '!packages/host/tests/apple_*', '!packages/host/tests/ios_*', '!packages/host/tests/mac_*', '!packages/host/tests/win_*') }}
           MESA_SHADER_HASH: ${{ hashFiles('packages/host/native/gles_render.h', 'packages/host/native/linux_render.c', 'packages/host/tests/gles_render_test.c') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
@@ -968,7 +968,20 @@ jobs:
           CAS_PREFIX="pion-cas-v6-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
-          MESA_PREFIX="mesa-shader-v1-${{ steps.job-meta.outputs.os_fp }}"
+          # Key Mesa llvmpipe disk cache strictly by CPU microarchitecture & ISA flags:
+          # llvmpipe caches host-ISA LLVM JIT machine code, so restoring across AVX-512 vs non-AVX-512 runners causes SIGILL.
+          CPU_FP=$(awk '
+            /^$/ { exit }
+            /^(vendor_id|cpu family|model|stepping|model name)[ \t]*:/ { print }
+            /^flags[ \t]*:/ {
+              sub(/^flags[ \t]*:[ \t]*/, "")
+              n = split($0, a, /[ \t]+/)
+              for (i = 1; i <= n; i++) if (a[i] != "") print "flag:" a[i]
+            }
+          ' /proc/cpuinfo | LC_ALL=C sort -u | sha256sum | cut -c1-12)
+          CPU_FP="${CPU_FP:-unknown}"
+          MESA_PREFIX="mesa-shader-v2-${{ steps.job-meta.outputs.os_fp }}-${CPU_FP}"
+          echo "Mesa llvmpipe CPU fingerprint: ${CPU_FP}"
           echo "mesa_shader_prefix=${MESA_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "mesa_shader_base=${MESA_PREFIX}-${MESA_SHADER_HASH}" >> "$GITHUB_OUTPUT"
 
@@ -1390,20 +1403,21 @@ jobs:
 
       - name: Check if Mesa shader cache grew
         id: mesa-cache-after
-        if: ${{ !cancelled() }}
+        if: ${{ (success() || cancelled()) && steps.pion-env.outputs.mesa_shader_base != '' }}
         run: |
+          find "$MESA_SHADER_CACHE_DIR" -name '*.tmp' -delete 2>/dev/null || true
           BEFORE="${{ steps.mesa-cache-before.outputs.bytes }}"
           AFTER=$(du -sb "$MESA_SHADER_CACHE_DIR" 2>/dev/null | awk '{print $1}')
           AFTER="${AFTER:-0}"
           if [ "$AFTER" -gt "${BEFORE:-0}" ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
-            echo "Mesa shader cache grew (${BEFORE:-0} -> ${AFTER} bytes); saving self-healed snapshot."
+            echo "Mesa shader cache grew (${BEFORE:-0} -> ${AFTER} bytes); saving snapshot."
           else
             echo "save=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save Mesa shader cache
-        if: ${{ !cancelled() && steps.mesa-cache-after.outputs.save == 'true' }}
+        if: ${{ (success() || cancelled()) && steps.mesa-cache-after.outputs.save == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/mesa-shader-cache
