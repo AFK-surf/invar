@@ -156,7 +156,7 @@ fn HandPart::drawn_at(self : HandPart, at : Double) -> Option[((Double, Double, 
 /// any): what comes now comes at once.
 pub fn HandPart::other_near(self : HandPart, at : Double) -> Bool {
   match self.group.last {
-    Some(l) => l.id != self.id && (l.went == Double::from_bits(0x7ff0000000000000L) || at < l.went + self.group.within)
+    Some(l) => l.id != self.id && (l.went == Double::from_bits(0x7ff0000000000000L) || at <= l.went + self.group.within)
     Option::None => false
   }
 }
@@ -286,13 +286,16 @@ pub fn Handoff::select(
 ) -> HandPart {
   let spec = spec.unwrap_or(hand_spring)
   let tag = tag.unwrap_or(0)
+  let pos_inf = Double::from_bits(0x7ff0000000000000L)
   let showing = signals::ref_new(false)
+  let left_at = signals::ref_new(pos_inf)
   let part_ref : signals::Ref[Option[HandPart]] = signals::ref_new(Option::None)
   let part = self.part(
-    fn(_at) { if showing.v { 1.0 } else { 0.0 } },
+    fn(at) { if showing.v && at <= left_at.v { 1.0 } else { 0.0 } },
     tag=tag,
     gave=fn() {
       showing.v = false
+      left_at.v = pos_inf
       match part_ref.v {
         Some(p) => p.still()
         Option::None => ()
@@ -306,14 +309,17 @@ pub fn Handoff::select(
     let at = v.cause_at()
     if on {
       showing.v = true
+      left_at.v = pos_inf
       let _ = part.came(at, spec, takes=!first.v)
     } else if showing.v {
+      left_at.v = at
       part.left(at)
     }
     first.v = false
   })
   v.owns(fn() {
     showing.v = false
+    left_at.v = pos_inf
     part.gone()
     part_ref.v = Option::None
   })
