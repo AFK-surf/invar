@@ -425,6 +425,18 @@ pub fn picture(
   }
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
   t.set_frame_period(1000.0 / fps.to_double())
+  let settle_timed_out = ui::ref_new(false)
+  let settle_if_pending = fn() -> Unit {
+    if !settle_timed_out.v && ui::images_pending() {
+      let _ = settle_images(t, w, h, scale)
+      if ui::images_pending() {
+        settle_timed_out.v = true
+      }
+    }
+  }
+  if prepare != "" || script != "" || at > 0.0 || corners_held || words_over_held {
+    settle_if_pending()
+  }
   let mut ok_drive = true
   if prepare != "" {
     let logs = t.drive(prepare, max=max)
@@ -432,6 +444,8 @@ pub fn picture(
       log_drive_failures(logs)
       say("picture: preparation did not pass")
       ok_drive = false
+    } else if script != "" || at > 0.0 || corners_held || words_over_held {
+      settle_if_pending()
     }
   }
   if ok_drive && script != "" {
@@ -636,6 +650,13 @@ pub fn film(
   }
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
   t.set_frame_period(1000.0 / fps.to_double())
+  let settle_timed_out = ui::ref_new(false)
+  if ui::images_pending() {
+    let _ = settle_images(t, w, h, scale)
+    if ui::images_pending() {
+      settle_timed_out.v = true
+    }
+  }
   if prepare != "" {
     let setup = t.drive(prepare, max=max)
     if !drive_passed(setup) {
@@ -659,7 +680,15 @@ pub fn film(
   let last_light_angle = ui::ref_new(0.0)
   let draw_frame = fn(t : ui::Tester) -> Bool {
     let (r, g, b) = clear_rgb_from_theme(dark)
-    let scene = t.scene()
+    let scene = if !settle_timed_out.v && ui::images_pending() {
+      let sc = settle_images(t, w, h, scale)
+      if ui::images_pending() {
+        settle_timed_out.v = true
+      }
+      sc
+    } else {
+      t.scene()
+    }
     let (inst, count) = prepare_metal_instances(scene)
     let prev_h = hostapi::host()
     hostapi::set_host(offscreen_native_host(prev_h))

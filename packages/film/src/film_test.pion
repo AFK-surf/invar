@@ -2985,3 +2985,186 @@ test "gpu: ui_svg::SvgIcon and ui_svg::Svg render 3x currentColor and multicolor
 
   t.dispose()
 }
+
+test "film_mp4_settles_async_images_initial_and_mid_script" {
+  // Regression for MP4 recording and scripted pictures missing `settle_images`:
+  // 1) Initial-tree PNG and mid-script dynamically mounted PNG must decode before `film_draw`.
+  // 2) Initial PNG must settle before `prepare` so default `image_fades(true)` completes during `prepare`.
+  // 3) `picture()` must settle both initial and post-`prepare` images before `script` advances fade-in.
+  let c_red = pixels::Canvas::new(32, 32)
+  c_red.fill(ui::rgba(240, 32, 32, 255))
+  let red_png = pixels::png(32, 32, c_red.pixels())
+
+  let c_blue = pixels::Canvas::new(32, 32)
+  c_blue.fill(ui::rgba(32, 80, 240, 255))
+  let blue_png = pixels::png(32, 32, c_blue.pixels())
+
+  let c_green = pixels::Canvas::new(32, 32)
+  c_green.fill(ui::rgba(32, 220, 48, 255))
+  let green_png = pixels::png(32, 32, c_green.pixels())
+
+  let show_second = signals::signal(false)
+  let mp4_path = "/tmp/invar_film_async_img_\{process_id()}.mp4"
+  let snap_path = "/tmp/invar_film_async_img_snap_\{process_id()}.png"
+
+  let ok_mov = film(
+    fn(root : view::View) -> Unit {
+      ui::add_image("mem:film-mp4-red", red_png)
+      ui::add_image("mem:film-mp4-blue", blue_png)
+      let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+      // Left image (x=10..50, y=10..50): present from frame 0
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b
+          .over_xy(10.0, 10.0)
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .image(view::Live::Is(Some(("mem:film-mp4-red", "", 256))))
+          .image_fades(view::Live::Is(false))
+      })
+      // Right image (x=70..110, y=10..50): mounted mid-script when ShowSecond is tapped
+      let _ = root.show(fn() { show_second.get() }, fn(host : view::View) -> Unit {
+        let _ = host.box(fn(b : view::View) -> Unit {
+          let _ = b
+            .over_xy(70.0, 10.0)
+            .width(view::Live::Is(Some(40.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .image(view::Live::Is(Some(("mem:film-mp4-blue", "", 256))))
+            .image_fades(view::Live::Is(false))
+        })
+      })
+      // Button at bottom (x=10..110, y=56..76) to mount the second image mid-script
+      let _ = root.box(fn(btn : view::View) -> Unit {
+        let _ = btn
+          .over_xy(10.0, 56.0)
+          .width(view::Live::Is(Some(100.0)))
+          .height(view::Live::Is(Some(20.0)))
+          .words(view::Live::Is("ShowSecond"))
+          .on_press(fn() -> Unit { show_second.set(true) })
+      })
+    },
+    out=mp4_path,
+    w=120.0,
+    h=80.0,
+    scale=1.0,
+    fps=60,
+    script="wait 34\ntap ShowSecond\nwait 34",
+  )
+  film_check(ok_mov, "film() with async PNG images must succeed")
+  film_check(show_second.untracked(), "ShowSecond tap must have fired mid-script")
+
+  // Capture the exact GPU framebuffer rendered by film_draw (without calling snapshot_tester/settle_images!)
+  let prev_h = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_h))
+  let ok_snap = save_snapshot(snap_path, transparent=false)
+  hostapi::set_host(prev_h)
+  let _ = remove_file(mp4_path)
+  film_check(ok_snap, "save_snapshot after film() must succeed")
+
+  let px = decode_png_rgba(snap_path, 120, 80)
+  let _ = remove_file(snap_path)
+
+  // Center of left red image: (30, 30)
+  let r_off = (30 * 120 + 30) * 4
+  film_check(
+    px[r_off].to_int() >= 220 && px[r_off + 1].to_int() <= 50 && px[r_off + 2].to_int() <= 50,
+    "initial PNG image must decode and draw red in film() MP4, got (\{px[r_off].to_int()},\{px[r_off + 1].to_int()},\{px[r_off + 2].to_int()})",
+  )
+  // Center of right blue image: (90, 30)
+  let b_off = (30 * 120 + 90) * 4
+  film_check(
+    px[b_off].to_int() <= 50 && px[b_off + 1].to_int() <= 100 && px[b_off + 2].to_int() >= 220,
+    "mid-script PNG image must decode and draw blue in film() MP4, got (\{px[b_off].to_int()},\{px[b_off + 1].to_int()},\{px[b_off + 2].to_int()})",
+  )
+
+  // Verify initial image settles BEFORE `prepare` runs so default `image_fades(true)` completes during `prepare`:
+  let mp4_prep = "/tmp/invar_film_async_prep_\{process_id()}.mp4"
+  let snap_prep = "/tmp/invar_film_async_prep_snap_\{process_id()}.png"
+  let ok_prep = film(
+    fn(root : view::View) -> Unit {
+      ui::add_image("mem:film-mp4-red-fade", red_png)
+      let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255))).box(fn(b : view::View) -> Unit {
+        let _ = b
+          .over_xy(10.0, 10.0)
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .image(view::Live::Is(Some(("mem:film-mp4-red-fade", "", 256))))
+      })
+    },
+    out=mp4_prep,
+    w=80.0,
+    h=60.0,
+    scale=1.0,
+    fps=60,
+    prepare="wait 300",
+    script="wait 17",
+  )
+  film_check(ok_prep, "film() with prepare and default image_fades(true) must succeed")
+  let prev_h2 = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_h2))
+  let ok_snap2 = save_snapshot(snap_prep, transparent=false)
+  hostapi::set_host(prev_h2)
+  let _ = remove_file(mp4_prep)
+  film_check(ok_snap2, "save_snapshot after prepare film() must succeed")
+  let px2 = decode_png_rgba(snap_prep, 80, 60)
+  let _ = remove_file(snap_prep)
+  let r2_off = (30 * 80 + 30) * 4
+  film_check(
+    px2[r2_off].to_int() >= 220 && px2[r2_off + 1].to_int() <= 50 && px2[r2_off + 2].to_int() <= 50,
+    "default image_fades(true) must finish fading in during prepare (got \{px2[r2_off].to_int()},\{px2[r2_off + 1].to_int()},\{px2[r2_off + 2].to_int()})",
+  )
+
+  // Verify `picture()` settles both initial and post-`prepare` images before `script` advances fade-in:
+  let show_pic_second = signals::signal(false)
+  let pic_path = "/tmp/invar_film_pic_prep_fade_\{process_id()}.png"
+  let ok_pic = picture(
+    fn(root : view::View) -> Unit {
+      ui::add_image("mem:film-pic-red-fade", red_png)
+      ui::add_image("mem:film-pic-green-fade", green_png)
+      let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b
+          .over_xy(10.0, 10.0)
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .image(view::Live::Is(Some(("mem:film-pic-red-fade", "", 256))))
+      })
+      let _ = root.show(fn() { show_pic_second.get() }, fn(host : view::View) -> Unit {
+        let _ = host.box(fn(b : view::View) -> Unit {
+          let _ = b
+            .over_xy(70.0, 10.0)
+            .width(view::Live::Is(Some(40.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .image(view::Live::Is(Some(("mem:film-pic-green-fade", "", 256))))
+        })
+      })
+      let _ = root.box(fn(btn : view::View) -> Unit {
+        let _ = btn
+          .over_xy(10.0, 56.0)
+          .width(view::Live::Is(Some(100.0)))
+          .height(view::Live::Is(Some(20.0)))
+          .words(view::Live::Is("ShowGreen"))
+          .on_press(fn() -> Unit { show_pic_second.set(true) })
+      })
+    },
+    path=pic_path,
+    w=120.0,
+    h=80.0,
+    scale=1.0,
+    fps=60,
+    prepare="tap ShowGreen",
+    script="wait 300",
+  )
+  film_check(ok_pic, "picture() with prepare+script and default image_fades(true) must succeed")
+  let px3 = decode_png_rgba(pic_path, 120, 80)
+  let _ = remove_file(pic_path)
+  let r3_off = (30 * 120 + 30) * 4
+  let g3_off = (30 * 120 + 90) * 4
+  film_check(
+    px3[r3_off].to_int() >= 220 && px3[r3_off + 1].to_int() <= 50 && px3[r3_off + 2].to_int() <= 50,
+    "picture() initial PNG with default image_fades(true) must fade in, got (\{px3[r3_off].to_int()},\{px3[r3_off + 1].to_int()},\{px3[r3_off + 2].to_int()})",
+  )
+  film_check(
+    px3[g3_off].to_int() <= 50 && px3[g3_off + 1].to_int() >= 200 && px3[g3_off + 2].to_int() <= 60,
+    "picture() post-prepare PNG with default image_fades(true) must fade in during script, got (\{px3[g3_off].to_int()},\{px3[g3_off + 1].to_int()},\{px3[g3_off + 2].to_int()})",
+  )
+}
