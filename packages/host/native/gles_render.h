@@ -3591,16 +3591,28 @@ static void ensure_lens_levels(int w, int h) {
 }
 
 static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy,
-                         int scissored) {
+                         int scissored, int preserve_dst) {
   glBindFramebuffer(GL_FRAMEBUFFER, dst->fb);
 #ifdef GL_ES_VERSION_3_0
-  // Only discard the whole color attachment when the pass overwrites the entire texture without scissor clipping:
-  // even when shaders clamp samples to the written region, whole-attachment invalidation before a scissored or
-  // partial-viewport write can trigger mobile TBDR driver tile-compression (UBWC/AFBC) corruption bugs, and also
-  // discards preceding glClear in blur_layers.
-  if (!scissored && w >= dst->w && h >= dst->h) {
-    const GLenum att = GL_COLOR_ATTACHMENT0;
-    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+  if (!preserve_dst) {
+    // Only discard the whole color attachment when the pass overwrites the entire texture without scissor clipping:
+    // whole-attachment invalidation before a partial-viewport or scissored write can trigger mobile TBDR
+    // tile-compression (UBWC/AFBC) corruption bugs (#598). For partial or scissored writes into reusable oversized
+    // scratch/slot FBOs, restrict glClear to the pass's exact write rectangle (either the caller's active scissor
+    // or (0, 0, w, h)) so TBDR GPUs get hardware LOAD_OP_CLEAR on interior tiles without expanding renderArea to the
+    // oversized backing texture.
+    if (!scissored && w >= dst->w && h >= dst->h) {
+      const GLenum att = GL_COLOR_ATTACHMENT0;
+      glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+    } else {
+      if (!scissored) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, w, h);
+      }
+      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+      glClear(GL_COLOR_BUFFER_BIT);
+      if (!scissored) glDisable(GL_SCISSOR_TEST);
+    }
   }
 #endif
   glViewport(0, 0, w, h);
@@ -3613,7 +3625,7 @@ static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, i
 }
 
 static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy) {
-  post_pass_ex(src, sw, sh, dst, w, h, mode, sg, dx, dy, 0);
+  post_pass_ex(src, sw, sh, dst, w, h, mode, sg, dx, dy, 0, 0);
 }
 
 // The post program's other units (u_lv1..3) let go of the levels: a level still bound to an active sampler while a
@@ -4181,7 +4193,7 @@ static int blur_into(const Grab *m, level *out) {
       glEnable(GL_SCISSOR_TEST);
       glScissor(m->vis_x, m->vis_y, m->vis_w, m->vis_h);
     }
-    post_pass_ex(&lv[0], w, h, out, w, h, 4, 0, 0, 0, use_scissor);
+    post_pass_ex(&lv[0], w, h, out, w, h, 4, 0, 0, 0, use_scissor, 0);
     if (use_scissor) glDisable(GL_SCISSOR_TEST);
     unbind_post_extra();
     return 1;
@@ -4243,6 +4255,7 @@ typedef struct {
   Grab grab;
   double key[9];
   int valid;
+  int tid;
   unsigned used;
   uint64_t gen;
 } glass_slot;
@@ -4271,6 +4284,7 @@ static void slot_drop_tex(glass_slot *s) {
     s->bw = s->bh = 0;
     s->bf = 0;
   }
+  s->tid = 0;
 }
 
 static void slots_drop_textures(void) {
@@ -5908,7 +5922,7 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
 // Picks and prepares the cache slot least lately shown (reusing a compact 128-px-aligned texture when sized cleanly;
 // GLES3 uses 128px buckets rather than Metal/D3D11's 64px to avoid mid-spring FBO reallocations on Android GPUs)
 // and blurs `m` directly into that slot's framebuffer (zero extra post-blur blit or level swap churn).
-static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int *blur_ok) {
+static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *blur_ok) {
   ensure_levels(m->w, m->h);
   level *L = grab_blurred(m);
   int lw[4], lh[4];
@@ -5926,12 +5940,14 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int *blur_ok) 
   size_t b_area = (size_t)bw * (size_t)bh;
   GLenum fmt = L->format;
   int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
+  int t_same = -1, t_same_any = -1, same_tid_cnt = 0;
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
-    if ((donor_slot_mask | lookahead_slot_mask) & (1u << i)) continue;
     glass_slot *s = &slots[i];
+    int has_bt = s->bt != 0;
+    if (tid != 0 && s->valid && has_bt && s->tid == tid) same_tid_cnt++;
+    if ((donor_slot_mask | lookahead_slot_mask) & (1u << i)) continue;
     if (fallback < 0 || s->used < slots[fallback].used) fallback = i;
     if (s->used > frame_clock) continue;
-    int has_bt = s->bt != 0;
     int reuse_tex = has_bt && s->bf == fmt && s->bw >= gw && s->bh >= gh &&
                     (size_t)s->bw * (size_t)s->bh <= 2 * b_area;
     if (!s->valid) {
@@ -5942,15 +5958,29 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int *blur_ok) 
       } else {
         if (t3 < 0) t3 = i;
       }
-    } else if (reuse_tex) {
-      if (t2 < 0 || s->used < slots[t2].used) t2 = i;
+    } else {
+      if (reuse_tex) {
+        if (t2 < 0 || s->used < slots[t2].used) t2 = i;
+        if (tid != 0 && s->tid == tid && (t_same < 0 || s->used < slots[t_same].used)) t_same = i;
+      }
+      if (tid != 0 && s->tid == tid && (t_same_any < 0 || s->used < slots[t_same_any].used)) t_same_any = i;
     }
     if (t4 < 0 || s->used < slots[t4].used) t4 = i;
   }
+  // Keep at most 3 cached textures per capture-order tid: preserves A->B->C->A tab/page cache hits while eliminating
+  // per-frame glTexStorage2D/FBO allocation storms during continuous scroll or slide animations.
   // When allocating a fresh texture for an empty slot (t1) would exceed the byte budget and trigger immediate
   // eviction, reuse the LRU matching texture (t2) instead of thrashing glTexStorage2D/glDeleteTextures every frame.
   int over_budget = slots_total_bytes() + glass_tex_bytes(bw, bh) > MB_GLASS_CACHE_MAX_BYTES;
-  int idx = t0 >= 0 ? t0 : (over_budget && t2 >= 0) ? t2 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
+  int idx = t0 >= 0 ? t0
+          : (same_tid_cnt >= 3 && t_same >= 0) ? t_same
+          : (over_budget && t2 >= 0) ? t2
+          : (same_tid_cnt >= 3 && t_same_any >= 0) ? t_same_any
+          : t1 >= 0 ? t1
+          : t2 >= 0 ? t2
+          : t3 >= 0 ? t3
+          : t4 >= 0 ? t4
+          : fallback;
   if (idx < 0) {
     // (unreachable under the MB_GLASS_SLOTS - MB_MAX_DONORS - 1 lookahead pin cap: a guard, a donor's slot kept)
     for (int i = 0; i < MB_GLASS_SLOTS; i++) {
@@ -5972,6 +6002,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int *blur_ok) 
     s->bh = nl.h;
     s->bf = nl.format;
   }
+  s->tid = tid;
   level out = {s->bt, s->bfb, s->bw, s->bh, s->bf};
   int ok = blur_into(m, &out);
   if (blur_ok) *blur_ok = ok;
@@ -6218,6 +6249,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
     if (!s) {
       uint64_t min_gen = (g_idx >= 0 && groups[g_idx].pre_missed) ? pre_slots_gen : 0ull;
       s = slot_match_under(f, start, count, pieces, &m, key, min_gen);
+      if (s && tid != 0) s->tid = tid;
       if (!s) {
         reblurred = 1;
         switched = 1;
@@ -6231,7 +6263,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         uint32_t prev_pre_mask = lookahead_slot_mask;
         lookahead_slot_mask |= pre_pins;
         int blur_ok = 0;
-        s = slot_blur(&m, frame_clock, &blur_ok);
+        s = slot_blur(&m, frame_clock, tid, &blur_ok);
         if (!blur_ok) encode_missing = 1;
         int known = blur_ok && !encode_missing ? under_take(f, start, count, pieces, &m) : 0;
         // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
@@ -6304,11 +6336,12 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             }
             uint64_t mg = gg->pre_missed ? pre_slots_gen : 0ull;
             glass_slot *sj = slot_match_under(f, gg->start, count, pieces, &gg->gm, key, mg);
+            if (sj && gg->tid != 0) sj->tid = gg->tid;
             int sj_rebl = 0;
             if (!sj) {
               sj_rebl = 1;
               int blur_okj = 0;
-              sj = slot_blur(&gg->gm, frame_clock, &blur_okj);
+              sj = slot_blur(&gg->gm, frame_clock, gg->tid, &blur_okj);
               if (!blur_okj) encode_missing = 1;
               int knownj = blur_okj && !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm) : 0;
               if (knownj && !encode_missing) slot_keep(sj, &gg->gm, key);
@@ -7621,6 +7654,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           gl_glass_group *gg = &groups[gi];
           if (gg->skind != 6 || !gg->in_any_rect) continue;
           glass_slot *sl = slot_match_under(fbuf, gg->start, count, pieces, &gg->gm, key, 0ull);
+          if (sl && gg->tid != 0) sl->tid = gg->tid;
           if (sl && sl->bt) {
             if (pre_hits_n < MB_GLASS_GROUPS_MAX) {
               gl_pre_hit *ph = &pre_hits[pre_hits_n++];
@@ -7876,17 +7910,17 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             glBindFramebuffer(GL_FRAMEBUFFER, bl_py[j].fb);
             glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
             glClear(GL_COLOR_BUFFER_BIT);
-            post_pass(&bl_py[j - 1], lw[j - 1], lh[j - 1], &bl_py[j], lw[j], lh[j], 1, 0, 0, 0);
+            post_pass_ex(&bl_py[j - 1], lw[j - 1], lh[j - 1], &bl_py[j], lw[j], lh[j], 1, 0, 0, 0, 0, 1);
           }
           if (sg > 0.3f) {
             glBindFramebuffer(GL_FRAMEBUFFER, bl_py[4].fb);
             glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
             glClear(GL_COLOR_BUFFER_BIT);
-            post_pass(&bl_py[k], lw[k], lh[k], &bl_py[4], lw[k], lh[k], 2, sg, 1, 0);
+            post_pass_ex(&bl_py[k], lw[k], lh[k], &bl_py[4], lw[k], lh[k], 2, sg, 1, 0, 0, 1);
             glBindFramebuffer(GL_FRAMEBUFFER, bl_py[k].fb);
             glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
             glClear(GL_COLOR_BUFFER_BIT);
-            post_pass(&bl_py[4], lw[k], lh[k], &bl_py[k], lw[k], lh[k], 2, sg, 0, 1);
+            post_pass_ex(&bl_py[4], lw[k], lh[k], &bl_py[k], lw[k], lh[k], 2, sg, 0, 1, 0, 1);
           }
           target_fb = L.prev_fb;
           cut_on = L.prev_cut_on;

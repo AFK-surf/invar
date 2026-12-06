@@ -204,6 +204,29 @@ static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const G
   epoxy_glInvalidateFramebuffer(target, numAttachments, attachments);
 }
 
+static int track_scratch_clears;
+static GLuint scratch_clear_ignore_fb;
+static GLuint scratch_clear_ignore_fb2;
+static int fb_scratch_clears_scissored;
+static int fb_scratch_clears_unscissored;
+static int fb_scratch_clear_max_w;
+static int fb_scratch_clear_max_h;
+static void checked_clear(GLbitfield mask) {
+  if (track_scratch_clears && current_draw_fb != 0 &&
+      current_draw_fb != scratch_clear_ignore_fb && current_draw_fb != scratch_clear_ignore_fb2) {
+    if (glIsEnabled(GL_SCISSOR_TEST)) {
+      GLint box[4] = {0, 0, 0, 0};
+      epoxy_glGetIntegerv(GL_SCISSOR_BOX, box);
+      fb_scratch_clears_scissored++;
+      if (box[2] > fb_scratch_clear_max_w) fb_scratch_clear_max_w = box[2];
+      if (box[3] > fb_scratch_clear_max_h) fb_scratch_clear_max_h = box[3];
+    } else {
+      fb_scratch_clears_unscissored++;
+    }
+  }
+  epoxy_glClear(mask);
+}
+
 #undef glBufferData
 #define glBufferData checked_buffer_data
 #undef glBindFramebuffer
@@ -228,6 +251,8 @@ static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const G
 #define glUniform4fv checked_uniform4fv
 #undef glInvalidateFramebuffer
 #define glInvalidateFramebuffer checked_invalidate_fb
+#undef glClear
+#define glClear checked_clear
 
 // (fences made: the adaptive state's read back, ad_rb_finish, the only one gles_render.h makes)
 static int fences_made;
@@ -3533,9 +3558,11 @@ int main(void) {
           glDeleteTextures(1, &tmp_tex);
         }
 
-        // (b) Glass-slot byte-budget steady-state reuse: once progressive slots fill MB_GLASS_CACHE_MAX_BYTES (4 MiB
-        //     in this test harness), continuous horizontal swipe (changing pane_x every frame) must reuse LRU matching
-        //     t2 textures with zero per-frame glTexStorage2D allocations (no t1-over-t2 alloc/evict thrash).
+        // (b) Same-tid 3-slot cap + A->B->C->A hit preservation + multi-tid byte-budget steady-state reuse:
+        //     1) Continuous swipe on one glass group (tid=-1) caps at 3 cached textures (3 MiB < 4 MiB cap) with zero
+        //        glTexStorage2D allocations from step 3 onwards, while preserving A->B->C->A cache hits.
+        //     2) Multi-tid captures filling MB_GLASS_CACHE_MAX_BYTES (4 MiB) reuse LRU matching t2 textures with zero
+        //        per-frame glTexStorage2D allocations.
         {
           glass_free();
           cur_w = 256.0; cur_h = 256.0; cur_scale = 2.0;
@@ -3549,12 +3576,12 @@ int main(void) {
           glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tmp_tex, 0);
           target_fb = tmp_fb;
 
-          // Each progressive capture is ~500x500 -> 512x512x4B = 1 MiB; 4 frames fill the 4 MiB cap while empty
-          // t1 slots remain. Verify the next 6 swipe frames allocate 0 new RGB10_A2 textures.
+          // 1) Single-tid continuous swipe: each progressive capture is ~500x500 -> 512x512x4B = 1 MiB.
+          //    After 3 frames, tid=-1 holds 3 slots (3 MiB) and the next 7 swipe frames allocate 0 new textures.
           float sc[2 * MB_INST];
           for (int step = 0; step < 10; step++) {
-            if (step == 4) {
-              CHECK(slots_total_bytes() == MB_GLASS_CACHE_MAX_BYTES);
+            if (step == 3) {
+              CHECK(slots_total_bytes() == (size_t)3 * 1024 * 1024);
               sim_rgb10a2_2d_calls = 0;
             }
             float px = 2.0f + (float)step * 1.0f;
@@ -3572,8 +3599,87 @@ int main(void) {
             gl_present(sc, 2, 0.08, 0.08, 0.09);
           }
           CHECK(sim_rgb10a2_2d_calls == 0);
+          CHECK(slots_total_bytes() == (size_t)3 * 1024 * 1024);
+
+          // 2) A->B->C->A cache-hit check on the same tid=-1: steps 7, 8, 9 are all kept,
+          //    so returning to step 7 must hit cache with 0 blurs_made.
+          {
+            int b_before = blurs_made;
+            float px = 2.0f + 7.0f * 1.0f;
+            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.1 + 0.01 * (7 % 5), 0.12, 0.16, 0, cur_w, cur_h);
+            rect_at(sc + 1 * MB_INST, px, 0, cur_w - px, 250, 5, 0.08, 0.08, 0.09, -1, cur_w, cur_h);
+            sc[1 * MB_INST + 6] = 1.0f;
+            sc[1 * MB_INST + 7] = 10.0f;
+            sc[1 * MB_INST + 11] = 0.94f;
+            sc[1 * MB_INST + 15] = 1.0f;
+            sc[1 * MB_INST + 16] = px; sc[1 * MB_INST + 17] = 0.0f;
+            sc[1 * MB_INST + 18] = (float)cur_w; sc[1 * MB_INST + 19] = 250.0f;
+            sc[1 * MB_INST + 22] = -1.0f;
+            sc[1 * MB_INST + 54] = 250.0f; sc[1 * MB_INST + 55] = 120.0f;
+            canvas_ok = 0;
+            gl_present(sc, 2, 0.08, 0.08, 0.09);
+            CHECK(blurs_made == b_before);
+          }
+
+          // 3) Multi-tid budget cap reuse: distinct tids (-2..-9) fill the 4 MiB cap (4 x 1 MiB) and
+          //    subsequent distinct tids reuse LRU matching t2 textures with 0 new RGB10_A2 allocations.
+          for (int step = 0; step < 8; step++) {
+            if (step == 1) {
+              CHECK(slots_total_bytes() == MB_GLASS_CACHE_MAX_BYTES);
+              sim_rgb10a2_2d_calls = 0;
+            }
+            int tid_v = -(2 + step);
+            float px = 2.0f + (float)step * 1.0f;
+            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.2 + 0.01 * (step % 5), 0.14, 0.18, 0, cur_w, cur_h);
+            rect_at(sc + 1 * MB_INST, px, 0, cur_w - px, 250, 5, 0.08, 0.08, 0.09, tid_v, cur_w, cur_h);
+            sc[1 * MB_INST + 6] = 1.0f;
+            sc[1 * MB_INST + 7] = 10.0f;
+            sc[1 * MB_INST + 11] = 0.94f;
+            sc[1 * MB_INST + 15] = 1.0f;
+            sc[1 * MB_INST + 16] = px; sc[1 * MB_INST + 17] = 0.0f;
+            sc[1 * MB_INST + 18] = (float)cur_w; sc[1 * MB_INST + 19] = 250.0f;
+            sc[1 * MB_INST + 22] = -1.0f;
+            sc[1 * MB_INST + 54] = 250.0f; sc[1 * MB_INST + 55] = 120.0f;
+            canvas_ok = 0;
+            gl_present(sc, 2, 0.08, 0.08, 0.09);
+          }
+          CHECK(sim_rgb10a2_2d_calls == 0);
           CHECK(slots_total_bytes() <= MB_GLASS_CACHE_MAX_BYTES);
           CHECK(fb_invalidates_while_scissored == 0);
+
+          // 4) Oversized scratch pyramid + small glass capture: after warming 3 slots for tid=-20 (so frame 4
+          //    reuses an existing slot texture with zero level_tex init clears), every partial post_pass_ex clear
+          //    into the oversized 512x512 scratch pyramid MUST be scissored to the small pass write rectangle.
+          {
+            for (int k = 0; k < 4; k++) {
+              if (k == 3) {
+                fb_scratch_clears_scissored = 0;
+                fb_scratch_clears_unscissored = 0;
+                fb_scratch_clear_max_w = 0;
+                fb_scratch_clear_max_h = 0;
+                scratch_clear_ignore_fb = target_fb;
+                scratch_clear_ignore_fb2 = canvas_fb;
+                track_scratch_clears = 1;
+              }
+              double bg = 0.30 + 0.05 * (double)k;
+              rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, bg, 0.36, 0.38, 0, cur_w, cur_h);
+              rect_at(sc + 1 * MB_INST, 20, 20, 60, 22, 6, 0.9, 0.9, 0.9, -20, cur_w, cur_h);
+              sc[1 * MB_INST + 4] = 11.0f;
+              sc[1 * MB_INST + 6] = 1.0f;
+              sc[1 * MB_INST + 7] = 6.0f;
+              sc[1 * MB_INST + 11] = 0.4f;
+              sc[1 * MB_INST + 15] = 1.0f;
+              sc[1 * MB_INST + 16] = 20.0f; sc[1 * MB_INST + 17] = 20.0f;
+              sc[1 * MB_INST + 18] = 80.0f; sc[1 * MB_INST + 19] = 42.0f;
+              sc[1 * MB_INST + 21] = 6.0f;
+              canvas_ok = 0;
+              gl_present(sc, 2, bg, 0.36, 0.38);
+            }
+            track_scratch_clears = 0;
+            CHECK(fb_scratch_clears_scissored > 0);
+            CHECK(fb_scratch_clears_unscissored == 0);
+            CHECK(fb_scratch_clear_max_w < 512 && fb_scratch_clear_max_h < 512);
+          }
 
           glass_free();
           glDeleteFramebuffers(1, &tmp_fb);
