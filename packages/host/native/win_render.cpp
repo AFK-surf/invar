@@ -5906,15 +5906,16 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
   double key[7] = {(double)pw, (double)ph, vscale, (double)bg[0], (double)bg[1], (double)bg[2], (double)clear};
   int known = own_target && under_take(f, start, count, pieces, &m, pw, ph);
   int slot = known ? slot_same(&m, key) : -1;
+  int tid = (int)f[start * MB_INST + 20];
   int reblurred = slot < 0;
   if (slot >= 0) {
+    if (tid != 0) gslots[slot].tid = tid;
     slot_show(&m, slot);
   } else {
     level *L = blur_grab(target, &m, pw, ph);
     if (!L) return 0;
     // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
     // to be shown again as theirs; nor one that cannot be known again, shown from its level as it is)
-    int tid = (int)f[start * MB_INST + 20];
     slot = known && !encode_missing ? slot_fill(&m, L, tid) : -1;
     if (slot >= 0) {
       slot_keep(slot, &m, key);

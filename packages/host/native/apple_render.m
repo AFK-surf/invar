@@ -5274,6 +5274,8 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
       if (known_j && !encode_missing) slot_keep(sj, &gg->gm, key);
       slots[sj].used = ++slots_clock;
       lookahead_made++;
+    } else if (gg->tid != 0) {
+      slots[sj].tid = gg->tid;
     }
     between |= 1u << sj;
     MBLookaheadHit *lh = &la_hits[(*la_hits_n)++];
@@ -5816,6 +5818,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
         double eff_ad_dt = (cur_target == target) ? ad_dt : -1.0;
         if (slot >= 0) {
           // what it sees is what a slot holds: shown on in this pass unless an adaptive slot needs a settle step
+          if (tid != 0) slots[slot].tid = tid;
           kept_ok = 1;
           slot_show(&m, slot);
           ad_n_upd = ad_collect_and_match(at_win, f, start, end, count, &m, 0, slots[slot].gen, eff_ad_dt, ad_serial,

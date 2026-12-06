@@ -3596,19 +3596,22 @@ static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, i
 #ifdef GL_ES_VERSION_3_0
   if (!preserve_dst) {
     // Only discard the whole color attachment when the pass overwrites the entire texture without scissor clipping:
-    // even when shaders clamp samples to the written region, whole-attachment invalidation before a scissored or
-    // partial-viewport write can trigger mobile TBDR driver tile-compression (UBWC/AFBC) corruption bugs. For partial
-    // or scissored writes into reusable scratch/slot FBOs, an un-scissored full-attachment glClear uses hardware
-    // LOAD_OP_CLEAR (avoiding DRAM tile unresolve on Adreno/Mali TBDR) while keeping every tile's UBWC/AFBC metadata
-    // well-defined.
+    // whole-attachment invalidation before a partial-viewport or scissored write can trigger mobile TBDR
+    // tile-compression (UBWC/AFBC) corruption bugs (#598). For partial or scissored writes into reusable oversized
+    // scratch/slot FBOs, restrict glClear to the pass's exact write rectangle (either the caller's active scissor
+    // or (0, 0, w, h)) so TBDR GPUs get hardware LOAD_OP_CLEAR on interior tiles without expanding renderArea to the
+    // oversized backing texture.
     if (!scissored && w >= dst->w && h >= dst->h) {
       const GLenum att = GL_COLOR_ATTACHMENT0;
       glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
     } else {
-      if (scissored) glDisable(GL_SCISSOR_TEST);
+      if (!scissored) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, w, h);
+      }
       glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
       glClear(GL_COLOR_BUFFER_BIT);
-      if (scissored) glEnable(GL_SCISSOR_TEST);
+      if (!scissored) glDisable(GL_SCISSOR_TEST);
     }
   }
 #endif
@@ -4108,10 +4111,6 @@ static int blur_into(const Grab *m, level *out) {
   if (w >= blit_dst->w && h >= blit_dst->h) {
     const GLenum att = GL_COLOR_ATTACHMENT0;
     glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
-  } else {
-    // GL_SCISSOR_TEST is already disabled above; full-attachment fast clear avoids TBDR DRAM unresolve before partial blit.
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
   }
 #endif
   glBlitFramebuffer(m->px0, m->pb0, m->px0 + w, m->pb0 + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -5968,7 +5967,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *
     }
     if (t4 < 0 || s->used < slots[t4].used) t4 = i;
   }
-  // Keep at most 3 cached textures per glass group (tid): preserves A->B->C->A tab/page cache hits while eliminating
+  // Keep at most 3 cached textures per capture-order tid: preserves A->B->C->A tab/page cache hits while eliminating
   // per-frame glTexStorage2D/FBO allocation storms during continuous scroll or slide animations.
   // When allocating a fresh texture for an empty slot (t1) would exceed the byte budget and trigger immediate
   // eviction, reuse the LRU matching texture (t2) instead of thrashing glTexStorage2D/glDeleteTextures every frame.
@@ -6250,6 +6249,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
     if (!s) {
       uint64_t min_gen = (g_idx >= 0 && groups[g_idx].pre_missed) ? pre_slots_gen : 0ull;
       s = slot_match_under(f, start, count, pieces, &m, key, min_gen);
+      if (s && tid != 0) s->tid = tid;
       if (!s) {
         reblurred = 1;
         switched = 1;
@@ -6336,6 +6336,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             }
             uint64_t mg = gg->pre_missed ? pre_slots_gen : 0ull;
             glass_slot *sj = slot_match_under(f, gg->start, count, pieces, &gg->gm, key, mg);
+            if (sj && gg->tid != 0) sj->tid = gg->tid;
             int sj_rebl = 0;
             if (!sj) {
               sj_rebl = 1;
@@ -7653,6 +7654,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           gl_glass_group *gg = &groups[gi];
           if (gg->skind != 6 || !gg->in_any_rect) continue;
           glass_slot *sl = slot_match_under(fbuf, gg->start, count, pieces, &gg->gm, key, 0ull);
+          if (sl && gg->tid != 0) sl->tid = gg->tid;
           if (sl && sl->bt) {
             if (pre_hits_n < MB_GLASS_GROUPS_MAX) {
               gl_pre_hit *ph = &pre_hits[pre_hits_n++];

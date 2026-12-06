@@ -204,6 +204,27 @@ static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const G
   epoxy_glInvalidateFramebuffer(target, numAttachments, attachments);
 }
 
+static int track_scratch_clears;
+static GLuint scratch_clear_ignore_fb;
+static int fb_scratch_clears_scissored;
+static int fb_scratch_clears_unscissored;
+static int fb_scratch_clear_max_w;
+static int fb_scratch_clear_max_h;
+static void checked_clear(GLbitfield mask) {
+  if (track_scratch_clears && current_draw_fb != 0 && current_draw_fb != scratch_clear_ignore_fb) {
+    if (glIsEnabled(GL_SCISSOR_TEST)) {
+      GLint box[4] = {0, 0, 0, 0};
+      epoxy_glGetIntegerv(GL_SCISSOR_BOX, box);
+      fb_scratch_clears_scissored++;
+      if (box[2] > fb_scratch_clear_max_w) fb_scratch_clear_max_w = box[2];
+      if (box[3] > fb_scratch_clear_max_h) fb_scratch_clear_max_h = box[3];
+    } else {
+      fb_scratch_clears_unscissored++;
+    }
+  }
+  epoxy_glClear(mask);
+}
+
 #undef glBufferData
 #define glBufferData checked_buffer_data
 #undef glBindFramebuffer
@@ -228,6 +249,8 @@ static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const G
 #define glUniform4fv checked_uniform4fv
 #undef glInvalidateFramebuffer
 #define glInvalidateFramebuffer checked_invalidate_fb
+#undef glClear
+#define glClear checked_clear
 
 // (fences made: the adaptive state's read back, ad_rb_finish, the only one gles_render.h makes)
 static int fences_made;
@@ -3621,6 +3644,33 @@ int main(void) {
           CHECK(sim_rgb10a2_2d_calls == 0);
           CHECK(slots_total_bytes() <= MB_GLASS_CACHE_MAX_BYTES);
           CHECK(fb_invalidates_while_scissored == 0);
+
+          // 4) Oversized scratch pyramid + small glass capture: partial post_pass_ex clears MUST be scissored
+          //    to the small pass write rectangle (never expanding TBDR renderArea to the 512x512 backing FBO).
+          {
+            fb_scratch_clears_scissored = 0;
+            fb_scratch_clears_unscissored = 0;
+            fb_scratch_clear_max_w = 0;
+            fb_scratch_clear_max_h = 0;
+            scratch_clear_ignore_fb = target_fb;
+            track_scratch_clears = 1;
+            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.35, 0.36, 0.38, 0, cur_w, cur_h);
+            rect_at(sc + 1 * MB_INST, 20, 20, 60, 22, 6, 0.9, 0.9, 0.9, -20, cur_w, cur_h);
+            sc[1 * MB_INST + 4] = 11.0f;
+            sc[1 * MB_INST + 6] = 1.0f;
+            sc[1 * MB_INST + 7] = 6.0f;
+            sc[1 * MB_INST + 11] = 0.4f;
+            sc[1 * MB_INST + 15] = 1.0f;
+            sc[1 * MB_INST + 16] = 20.0f; sc[1 * MB_INST + 17] = 20.0f;
+            sc[1 * MB_INST + 18] = 80.0f; sc[1 * MB_INST + 19] = 42.0f;
+            sc[1 * MB_INST + 21] = 6.0f;
+            canvas_ok = 0;
+            gl_present(sc, 2, 0.35, 0.36, 0.38);
+            track_scratch_clears = 0;
+            CHECK(fb_scratch_clears_scissored > 0);
+            CHECK(fb_scratch_clears_unscissored == 0);
+            CHECK(fb_scratch_clear_max_w < 512 && fb_scratch_clear_max_h < 512);
+          }
 
           glass_free();
           glDeleteFramebuffers(1, &tmp_fb);
