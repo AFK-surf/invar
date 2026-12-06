@@ -1501,3 +1501,64 @@ test "skia: reused HighPScratch and LowPScratch cached pipelines match fresh scr
     k += 1
   }
 }
+
+test "skia: SIMD RGBA8 lowp & Pixmap::fill parity across widths, offsets, alpha edges, and wrap" {
+  let scratch = PipelineScratch::new()
+  let gen_scratch = LowPScratch::new()
+  let colors : Array[(Int, Int, Int, Int)] = [
+    (0, 0, 0, 0),
+    (255, 255, 255, 255),
+    (17, 130, 240, 255),
+    (240, 80, 60, 128),
+    (1, 2, 3, 1),
+    (250, 245, 240, 254),
+    // Out-of-gamut (channel > alpha) exercises modulo-256 wrap parity `(s + D(d*(255-a))) & 0xFF`.
+    (250, 220, 190, 10),
+  ]
+  let stage_sets : Array[Array[Stage]] = [
+    [Stage::UniformColor, Stage::Store],
+    [Stage::UniformColor, Stage::SourceOverRgba],
+    [Stage::UniformColor, Stage::Scale1Float, Stage::LoadDestination, Stage::StSourceOver, Stage::Store],
+  ]
+  for rw in [1, 2, 3, 4, 5, 7, 15, 16, 17, 23] {
+    for rx in [0, 1, 3] {
+      let dw = rx + rw + 2
+      let dh = 5
+      for col in colors {
+        for stages in stage_sets {
+          let pf = unwrap_opt(Pixmap::new(dw, dh), "pf")
+          let pr = unwrap_opt(Pixmap::new(dw, dh), "pr")
+          fill_pattern_pixmap(pf)
+          fill_pattern_pixmap(pr)
+          let ctx = Context::new()
+          ctx.uniform_rgba = col
+          ctx.current_coverage = 0.63f
+          let r = unwrap_opt(ScreenIntRect::from_xywh(rx, 1, rw, 3), "r")
+          lowp_start_xywh(stages, r.x, r.y, r.width, r.height, aa_mask_none, mask_none, ctx, pf.as_subpixmap(), scratch)
+          lowp_start_generic(stages, r, aa_mask_none, mask_none, ctx, pr.as_subpixmap(), gen_scratch)
+          assert_bytes_eq(pf.data, pr.data, "simd lowp rw=" + rw.to_string() + " rx=" + rx.to_string())
+        }
+      }
+    }
+  }
+  // Empty-rect guard must be a no-op without OOB.
+  let guard_pm = unwrap_opt(Pixmap::new(4, 4), "guard")
+  fill_pattern_pixmap(guard_pm)
+  let guard_ref = guard_pm.copy()
+  let ctx0 = Context::new()
+  ctx0.uniform_rgba = (10, 20, 30, 128)
+  lowp_start_xywh([Stage::UniformColor, Stage::SourceOverRgba], 0, 0, 0, 3, aa_mask_none, mask_none, ctx0, guard_pm.as_subpixmap(), scratch)
+  lowp_start_xywh([Stage::UniformColor, Stage::Store], 0, 0, 3, 0, aa_mask_none, mask_none, ctx0, guard_pm.as_subpixmap(), scratch)
+  assert_bytes_eq(guard_pm.data, guard_ref.data, "empty rect no-op")
+  // Pixmap::fill parity across odd pixel counts.
+  let fill_pm = unwrap_opt(Pixmap::new(7, 5), "fill_pm")
+  let fill_col = Color::from_rgba8(210, 95, 40, 180)
+  fill_pm.fill(fill_col)
+  let exp = fill_col.premultiply().to_color_u8()
+  for y in 0..<5 {
+    for x in 0..<7 {
+      let px = unwrap_opt(fill_pm.pixel(x, y), "px")
+      debug_assert(px.r == exp.r && px.g == exp.g && px.b == exp.b && px.a == exp.a, "Pixmap::fill pixel mismatch")
+    }
+  }
+}

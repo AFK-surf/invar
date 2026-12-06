@@ -44,11 +44,9 @@ pub fn Pixmap::size(self : Pixmap) -> IntSize {
 pub fn Pixmap::fill(self : Pixmap, color : Color) -> Unit {
   let c = color.premultiply().to_color_u8()
   let n = self.width * self.height
-  for i in 0..<n {
-    self.data[i * 4] = c.r.to_byte()
-    self.data[i * 4 + 1] = c.g.to_byte()
-    self.data[i * 4 + 2] = c.b.to_byte()
-    self.data[i * 4 + 3] = c.a.to_byte()
+  if n > 0 {
+    let rgba = ((c.r & 0xFF) | ((c.g & 0xFF) << 8) | ((c.b & 0xFF) << 16) | ((c.a & 0xFF) << 24)).reinterpret_as_uint()
+    simd_fill_rgba8(self.data, 0, n, rgba)
   }
 }
 
