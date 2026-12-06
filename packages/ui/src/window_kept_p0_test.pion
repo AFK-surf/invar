@@ -2651,3 +2651,53 @@ test "WindowSlot superseded primary builder cleanup retains old value and extern
   debug_assert(cur_after == 44, "replacement primary keeps 44, got " + cur_after.to_string())
   debug_assert(slot.entries.length() == 0, "all slot entries cleared on dispose")
 }
+
+test "WindowSlot cancelled secondary builder retains value during owns cleanup and evicts afterward" {
+  // 1. Self-closing secondary builder (`window_close_here(w)` inside builder)
+  let slot : WindowSlot[Int] = WindowSlot::new(fn() { -1 })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
+  let saw_self = signals::ref_new(-2)
+  set_window_tree(fn(w : Int, _ : String) -> (view::View) -> Unit { fn(root : view::View) {
+    slot.set(41)
+    let _ = root.owns(fn() { saw_self.v = slot.untracked() })
+    window_close_here(w)
+  } })
+  let res_self = open_and_mount_window("cancel-self")
+  debug_assert(res_self == 0, "self-closing secondary builder cancelled")
+  let survivors_self = slot.entries.length()
+  debug_assert(
+    saw_self.v == 41 && survivors_self == 0,
+    "self-close owns expected 41 (got " + saw_self.v.to_string() + "), survivors=" + survivors_self.to_string(),
+  )
+
+  // 2. Secondary builder calling `set_view_app(...)` mid-build
+  let saw_replace = signals::ref_new(-2)
+  set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(root : view::View) {
+    slot.set(41)
+    let _ = root.owns(fn() { saw_replace.v = slot.untracked() })
+    set_view_app(fn(_ : view::View) { slot.set(23) })
+  } })
+  let res_replace = open_and_mount_window("cancel-replace")
+  debug_assert(res_replace == 0, "app-replacing secondary builder cancelled")
+  let survivor_val = slot.untracked()
+  let survivor_cnt = slot.entries.length()
+  t.dispose()
+  debug_assert(
+    saw_replace.v == 41 && survivor_val == 23 && survivor_cnt == 1,
+    "replace owns expected 41 (got " + saw_replace.v.to_string() + "), replacement=" + survivor_val.to_string() + ", cnt=" + survivor_cnt.to_string(),
+  )
+}
+
+test "WindowSlot::dispose releases cleanup registration immediately within a long-lived window" {
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
+  let k = reactive_window_inst_id()
+  let before = match window_instance_cleanups.get(k) { Some(m) => m.length(); None => 0 }
+  for i in 0..100 {
+    let slot : WindowSlot[Int] = WindowSlot::new(fn() { -1 })
+    slot.set(i)
+    slot.dispose()
+  }
+  let after = match window_instance_cleanups.get(k) { Some(m) => m.length(); None => 0 }
+  t.dispose()
+  debug_assert(before == after, "disposed slots must not pin cleanup callbacks: delta=" + (after - before).to_string())
+}

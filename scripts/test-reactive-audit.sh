@@ -834,10 +834,16 @@ import "ui"
 
 let mod_src_slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
 let mod_dst_slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+let mod_counts_map : Map[Int, Int] = Map::new()
 
 pub fn ok_two_module_slots() -> () -> Unit {
   signals::effect(fn() -> Unit {
-    mod_dst_slot.set(mod_src_slot.get() + 1)
+    let n = mod_src_slot.get()
+    let last = match mod_counts_map.get(1) { Some(v) => v; None => -1 }
+    if n != last {
+      mod_counts_map.set(1, n)
+      mod_dst_slot.set(n + 1)
+    }
   })
 }
 '

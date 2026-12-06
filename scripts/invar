@@ -2004,34 +2004,51 @@ def _analyze_effect_signal_identity(file_lines_cache, fpath, line, col, captures
     return ("unknown", [])
 
 
-def _analyze_effect_module_signal_self_write(file_lines_cache, fpath, line, col, captures):
-    """Detect direct read+write on the same non-captured (e.g. module-level) signal/WindowSlot identifier."""
+def _extract_receiver_ident_at_call(lines, call_line, call_col):
+    """Given a compiler-resolved method call `(line, col)` pointing at `.method(`, extract the
+    bare receiver identifier immediately before `.` (returns None for chained `a.b.method(`)."""
+    if not lines or call_line <= 0 or call_line > len(lines) or call_col <= 1:
+        return None
+    prefix = lines[call_line - 1][: call_col - 1].rstrip()
+    m = re.search(r"([A-Za-z_]\w*)$", prefix)
+    if not m:
+        return None
+    before = prefix[: m.start()].rstrip()
+    if before.endswith(".") or before.endswith("::"):
+        return None
+    return m.group(1)
+
+
+def _analyze_effect_module_signal_self_write(file_lines_cache, fpath, line, col, captures, direct_calls):
+    """Detect direct read+write on the same non-captured (module-level) signal/WindowSlot identifier,
+    using compiler-resolved call targets so non-signal containers (e.g. Map::get/set) never false-positive."""
     lines = _get_cached_file_lines(file_lines_cache, fpath)
-    body = _extract_closure_body(lines, line, col)
-    if not body:
+    if not lines or not direct_calls:
         return []
-    cleaned = _strip_pion_comments_and_strings(body)
     cap_names = {c.get("name", "") for c in captures if c.get("name")}
-    outer_env, next_id = _collect_signal_aliases(lines, line)
-    captured_identities = {_lookup_binding(c, [outer_env]) for c in cap_names}
-    read_roots = set()
-    write_roots = set()
-
-    def on_call(recv, meth, scope_stack):
-        ident = _lookup_binding(recv, scope_stack)
-        if ident in captured_identities:
-            return
-        # Only track identifiers resolved outside local inner lets (level 0 = module/outer scope).
+    outer_env, _ = _collect_signal_aliases(lines, line)
+    body = _extract_closure_body(lines, line, col)
+    cleaned_body = _strip_pion_comments_and_strings(body) if body else ""
+    local_lets = set(re.findall(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\b", cleaned_body))
+    read_names = set()
+    write_names = set()
+    for c in direct_calls:
+        tgt = c.get("target", "")
+        is_read = tgt in REACTIVE_SIGNAL_READS
+        is_write = tgt in REACTIVE_SIGNAL_WRITES
+        if not is_read and not is_write:
+            continue
+        recv = _extract_receiver_ident_at_call(lines, int(c.get("line", 0) or 0), int(c.get("col", 0) or 0))
+        if not recv or recv in cap_names or recv in local_lets:
+            continue
+        ident = _lookup_binding(recv, [outer_env])
         if ident[0] != 0:
-            return
-        if meth in _EFFECT_READ_METHODS:
-            read_roots.add(ident)
-        elif meth in _EFFECT_WRITE_METHODS:
-            write_roots.add(ident)
-
-    _walk_scoped_aliases(cleaned, [outer_env], on_call, None, next_id)
-    shared_idents = read_roots & write_roots
-    return sorted({name for (_, name) in shared_idents})
+            continue
+        if is_read:
+            read_names.add(ident[1])
+        if is_write:
+            write_names.add(ident[1])
+    return sorted(read_names & write_names)
 
 
 def _has_inline_allow(file_lines_cache, file_path, line, code):
@@ -2398,7 +2415,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
                                 emitted_e009 = True
                     if not emitted_e009:
                         mod_shared = _analyze_effect_module_signal_self_write(
-                            file_lines_cache, fpath, line, col, captures
+                            file_lines_cache, fpath, line, col, captures, cl.get("calls", [])
                         )
                         if mod_shared:
                             cap_names = ", ".join(mod_shared)

@@ -58,7 +58,8 @@ let ui_ctx_depth : signals::Ref[Int] = signals::ref_new(0)
 let ui_ctx_native_base : signals::Ref[Option[InvarUiCtxSnap]] = signals::ref_new(None)
 let ui_ctx_epoch : signals::Ref[Int] = signals::ref_new(0)
 let ui_ctx_slots_rev : signals::Ref[Int] = signals::ref_new(0)
-let window_instance_cleanups : Map[Int, Array[() -> Unit]] = Map::new()
+let window_slot_seq : signals::Ref[Int] = signals::ref_new(0)
+let window_instance_cleanups : Map[Int, Map[Int, () -> Unit]] = Map::new()
 let ui_ctx_enter_cache : signals::Ref[Option[(Int, Int, Int, Int, Int, () -> (() -> Unit))]] = signals::ref_new(None)
 
 fn primary_inst_key(epoch : Int) -> Int {
@@ -108,6 +109,18 @@ fn window_inst_is_live_or_closing(inst_id : Int) -> Bool {
       _ => ()
     }
   }
+  for k in window_opening_closed.keys() {
+    match window_opening_closed.get(k) {
+      Some(arr) => {
+        for entry in arr {
+          if entry.0 == inst_id {
+            return true
+          }
+        }
+      }
+      None => ()
+    }
+  }
   match disposing_window_instance.v {
     Some((_, g)) if g == inst_id => return true
     _ => ()
@@ -115,19 +128,38 @@ fn window_inst_is_live_or_closing(inst_id : Int) -> Bool {
   false
 }
 
-fn register_window_instance_cleanup(inst_id : Int, cb : () -> Unit) -> Unit {
+fn register_window_instance_cleanup(inst_id : Int, slot_id : Int, cb : () -> Unit) -> Unit {
   match window_instance_cleanups.get(inst_id) {
-    Some(arr) => arr.push(cb)
-    None => window_instance_cleanups[inst_id] = [cb]
+    Some(m) => m[slot_id] = cb
+    None => {
+      let m : Map[Int, () -> Unit] = Map::new()
+      m[slot_id] = cb
+      window_instance_cleanups[inst_id] = m
+    }
+  }
+}
+
+fn unregister_window_instance_cleanup(inst_id : Int, slot_id : Int) -> Unit {
+  match window_instance_cleanups.get(inst_id) {
+    Some(m) => {
+      m.remove(slot_id)
+      if m.length() == 0 {
+        window_instance_cleanups.remove(inst_id)
+      }
+    }
+    None => ()
   }
 }
 
 fn evict_window_instance(inst_id : Int) -> Unit {
   match window_instance_cleanups.get(inst_id) {
-    Some(cbs) => {
+    Some(m) => {
       window_instance_cleanups.remove(inst_id)
-      for cb in cbs {
-        cb()
+      for k in m.keys() {
+        match m.get(k) {
+          Some(cb) => cb()
+          None => ()
+        }
       }
     }
     None => ()
@@ -520,10 +552,12 @@ fn build_secondary_tree_here(
     if ui_ctx_epoch.v == open_epoch && window_gen_is(wid, open_gen) {
       dispose_secondary_window_runtime()
       window_live_gen.remove(wid)
-      evict_window_instance(open_gen)
       windows_beside.remove(wid)
       window_state_closed(wid)
       window_slots.remove(wid)
+    }
+    if open_gen > 0 {
+      evict_window_instance(open_gen)
     }
     if !closed_during_open.v {
       hostapi::window_close_id(wid)
@@ -1096,7 +1130,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   if ui_ctx_epoch.v == close_epoch && window_live_gen.get(wid).is_none() {
     window_slots.remove(wid)
   }
-  if live_gen > 0 {
+  if live_gen > 0 && !window_is_building(wid, live_gen) {
     evict_window_instance(live_gen)
   }
   snapshot_clear_window(wid)
@@ -1329,6 +1363,10 @@ fn reactive_window_inst_id() -> Int {
 }
 
 /// Reactive-safe per-window state slot backed by a per-window-instance `signals::Signal[T]`.
+/// Intended for module-level / app-scoped per-window state (replacing `window_kept_ref`); for
+/// state scoped to a single window tree or component, allocate and capture a plain `signals::signal(...)`
+/// inside the builder instead (or call `WindowSlot::dispose` / `root.owns(fn() { slot.dispose() })` when
+/// creating a temporary `WindowSlot` dynamically so its cleanup registration is freed immediately).
 /// Unlike `window_kept_ref` (which only swaps a global `Ref` on `as_window` frame/event switches and
 /// therefore bleeds across windows when a shared signal triggers another window's reactive closure),
 /// `WindowSlot[T]` is keyed by a unique monotonic window instance identity captured by the reactive
@@ -1337,17 +1375,20 @@ fn reactive_window_inst_id() -> Int {
 /// or resets, and ignores stale reads/writes from already-closed window instances without touching
 /// newer windows (even when the host recycles numeric window IDs).
 pub struct WindowSlot[T] {
+  priv id : Int
   priv entries : Map[Int, signals::Signal[T]]
   priv fresh : () -> T
   priv same : (T, T) -> Bool
 }
 
 pub fn WindowSlot::new[T](fresh : () -> T, same? : (T, T) -> Bool) -> WindowSlot[T] {
+  window_slot_seq.v = window_slot_seq.v + 1
   let cmp = match same {
     Some(f) => f
     None => fn(_a : T, _b : T) -> Bool { false }
   }
   WindowSlot::{
+    id: window_slot_seq.v,
     entries: Map::new(),
     fresh,
     same: cmp,
@@ -1366,12 +1407,23 @@ fn WindowSlot::live_signal[T](self : WindowSlot[T]) -> Option[signals::Signal[T]
       let sig = signals::signal_by(init, same=self.same)
       self.entries[inst_id] = sig
       let entries_ref = self.entries
-      register_window_instance_cleanup(inst_id, fn() -> Unit {
+      register_window_instance_cleanup(inst_id, self.id, fn() -> Unit {
         entries_ref.remove(inst_id)
       })
       Some(sig)
     }
   }
+}
+
+/// Immediately release all stored per-window entries and unregister this slot from window-close
+/// cleanup tables. Call this (e.g. via `root.owns(fn() { slot.dispose() })`) when creating a
+/// short-lived `WindowSlot` inside a long-lived window.
+pub fn WindowSlot::dispose[T](self : WindowSlot[T]) -> Unit {
+  let ids = self.entries.keys()
+  for inst_id in ids {
+    unregister_window_instance_cleanup(inst_id, self.id)
+  }
+  self.entries.clear()
 }
 
 /// Reactively read (or lazily initialize via `fresh`) the value belonging to the current logical window
