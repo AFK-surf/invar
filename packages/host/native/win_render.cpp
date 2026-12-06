@@ -172,6 +172,7 @@ struct RenderWin {
   IDCompositionTarget *dtarget;
   IDCompositionVisual *droot, *dunder, *dcanvas;
   int fb_w, fb_h;
+  int chain_w, chain_h;
   double vw, vh, vscale;
   ID3D11Buffer *win_vbuf;
   size_t win_vbuf_cap;
@@ -239,6 +240,16 @@ static struct RenderWinsMade {
 static inline HWND render_win_hwnd(const RenderWin *w) { return w->target_hwnd; }
 static inline int render_win_pictures_missing(const RenderWin *w) { return w->pictures_missing; }
 static inline int render_win_composed(const RenderWin *w) { return w->dtarget != NULL; }
+static inline int chain_overallocated(const RenderWin *w) {
+  return w->chain_w > 0 && w->chain_h > 0 && (w->chain_w != w->fb_w || w->chain_h != w->fb_h);
+}
+static int sizing_now;
+static int resizing_win = -1;
+static uint32_t resize_buffers_total;
+static double last_present_ms_val;
+static inline int rw_is_resizing(const RenderWin *w) {
+  return resizing_win >= 0 && resizing_win < MB_WINS && w == &render_wins[resizing_win];
+}
 static inline void render_win_invalidate_layer(RenderWin *w) {
   w->shown_ok = 0;
   w->canvas_ok = 0;
@@ -252,6 +263,8 @@ static inline void render_win_invalidate_layer(RenderWin *w) {
 #define dcanvas (rw->dcanvas)
 #define fb_w (rw->fb_w)
 #define fb_h (rw->fb_h)
+#define chain_w (rw->chain_w)
+#define chain_h (rw->chain_h)
 #define vw (rw->vw)
 #define vh (rw->vh)
 #define vscale (rw->vscale)
@@ -2877,6 +2890,8 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   if (SUCCEEDED(hr)) {
     fb_w = (int)sd.Width;
     fb_h = (int)sd.Height;
+    chain_w = (int)sd.Width;
+    chain_h = (int)sd.Height;
     return 1;
   }
   fprintf(stderr, "no DirectComposition (0x%08lx): the window's own swap chain, no native views\n", (unsigned long)hr);
@@ -3469,17 +3484,60 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
   vw = w;
   vh = h;
   vscale = scale;
-  if (!chain || (pw == fb_w && ph == fb_h && rtv)) return;
-  if (rtv) rtv->Release();
-  rtv = NULL;
-  ctx->OMSetRenderTargets(0, NULL, NULL);
-  ensure_canvas(0, 0);
-  blur_layers_release();
-  chain->ResizeBuffers(0, (UINT)pw, (UINT)ph, DXGI_FORMAT_UNKNOWN, 0);
-  ID3D11Texture2D *back = NULL;
-  if (SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) {
-    dev->CreateRenderTargetView(back, NULL, &rtv);
-    back->Release();
+  int win_resizing = rw_is_resizing(rw);
+  int exact_ok = (pw == fb_w && ph == fb_h && rtv != NULL &&
+                  (win_resizing || (chain_w == pw && chain_h == ph)));
+  if (!chain || exact_ok) return;
+  int can_bucket = (dcomp && dcanvas && win_resizing);
+  // During interactive live resize on DirectComposition, keep a 256px-bucketed grow-only swap chain.
+  // Because the composition swap chain uses DXGI_ALPHA_MODE_PREMULTIPLIED, encode_rects clears the
+  // over-allocated buffer to transparent {0,0,0,0} and draws the opaque ground inside the [0..pw, 0..ph]
+  // viewport: visible bounds and pixels stay 100% atomic with Present(0, 0) without a separate DComp
+  // SetClip/Commit channel, and per-pixel WM_SIZE steps avoid synchronous DXGI ResizeBuffers stalls.
+  // Reconcile back to exact (pw, ph) when WM_EXITSIZEMOVE clears resizing_win.
+  if (can_bucket && rtv && pw <= chain_w && ph <= chain_h) {
+    ensure_canvas(0, 0);
+    fb_w = pw;
+    fb_h = ph;
+    rw->shown_ok = 0;
+    rw->swap_needs_full = 1;
+    return;
+  }
+  int target_w = pw, target_h = ph;
+  if (can_bucket) {
+    target_w = pw > chain_w ? ((pw + 255) & ~255) : (chain_w > 0 ? chain_w : pw);
+    target_h = ph > chain_h ? ((ph + 255) & ~255) : (chain_h > 0 ? chain_h : ph);
+    if (target_w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) target_w = pw;
+    if (target_h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) target_h = ph;
+  }
+  if (!rtv || target_w != chain_w || target_h != chain_h) {
+    if (rtv) rtv->Release();
+    rtv = NULL;
+    ctx->OMSetRenderTargets(0, NULL, NULL);
+    ensure_canvas(0, 0);
+    if (!can_bucket) blur_layers_release();
+    resize_buffers_total++;
+    HRESULT hr = chain->ResizeBuffers(0, (UINT)target_w, (UINT)target_h, DXGI_FORMAT_UNKNOWN, 0);
+    if (FAILED(hr) && (target_w != pw || target_h != ph)) {
+      target_w = pw;
+      target_h = ph;
+      resize_buffers_total++;
+      hr = chain->ResizeBuffers(0, (UINT)pw, (UINT)ph, DXGI_FORMAT_UNKNOWN, 0);
+    }
+    if (SUCCEEDED(hr)) {
+      ID3D11Texture2D *back = NULL;
+      if (SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) {
+        dev->CreateRenderTargetView(back, NULL, &rtv);
+        back->Release();
+      }
+      chain_w = target_w;
+      chain_h = target_h;
+    } else {
+      chain_w = 0;
+      chain_h = 0;
+    }
+  } else {
+    ensure_canvas(0, 0);
   }
   fb_w = pw;
   fb_h = ph;
@@ -4408,18 +4466,29 @@ static void blur_layers_release(void) {
 
 static int ensure_blur_layer(int depth, int tw, int th) {
   if (!dev || depth < 0 || depth >= MB_BLUR_LAYERS || tw <= 0 || th <= 0) return 0;
-  if (bl_w != tw || bl_h != th) {
+  int win_resizing = rw_is_resizing(rw);
+  int need_realloc = win_resizing ? (bl_w < tw || bl_h < th) : (bl_w != tw || bl_h != th);
+  if (need_realloc) {
     for (int j = 0; j < MB_BLUR_LAYERS; j++) {
       if (bl_lv[j].srv) bl_lv[j].srv->Release();
       if (bl_lv[j].rt) bl_lv[j].rt->Release();
       if (bl_lv[j].t) bl_lv[j].t->Release();
       bl_lv[j] = level{};
     }
-    bl_w = tw;
-    bl_h = th;
+    if (win_resizing) {
+      int nw = tw > bl_w ? ((tw + 255) & ~255) : bl_w;
+      int nh = th > bl_h ? ((th + 255) & ~255) : bl_h;
+      if (nw > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) nw = tw;
+      if (nh > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) nh = th;
+      bl_w = nw;
+      bl_h = nh;
+    } else {
+      bl_w = tw;
+      bl_h = th;
+    }
   }
   if (!bl_lv[depth].t) {
-    bl_lv[depth] = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, tw, th);
+    bl_lv[depth] = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, bl_w, bl_h);
     if (!bl_lv[depth].t || !bl_lv[depth].rt || !bl_lv[depth].srv) {
       bl_lv[depth] = level{};
       return 0;
@@ -4537,7 +4606,7 @@ void mb_render_trim(void) {
     ensure_canvas(0, 0);
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
-    if (chain && (fb_w > 16 || fb_h > 16)) {
+    if (chain && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
       if (rtv) rtv->Release(), rtv = NULL;
       chain->ResizeBuffers(0, 16, 16, DXGI_FORMAT_UNKNOWN, 0);
       ID3D11Texture2D *back_tex = NULL;
@@ -4547,6 +4616,8 @@ void mb_render_trim(void) {
       }
       fb_w = 16;
       fb_h = 16;
+      chain_w = 16;
+      chain_h = 16;
       if (rtv && ctx) {
         float clear[4] = {0, 0, 0, 0};
         ctx->ClearRenderTargetView(rtv, clear);
@@ -5904,7 +5975,9 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
   if (cut_on && (m.px0 + m.w <= cut.left || cut.right <= m.px0 || m.py0 + m.h <= cut.top || cut.bottom <= m.py0))
     return 0;
   double key[7] = {(double)pw, (double)ph, vscale, (double)bg[0], (double)bg[1], (double)bg[2], (double)clear};
-  int known = own_target && under_take(f, start, count, pieces, &m, pw, ph);
+  // During interactive live resize of this window, (pw, ph) changes every frame so glass cache slots never hit;
+  // skip under_take CPU scans and slot_fill CreateTexture2D/eviction churn until resize settles.
+  int known = !rw_is_resizing(rw) && own_target && under_take(f, start, count, pieces, &m, pw, ph);
   int slot = known ? slot_same(&m, key) : -1;
   int tid = (int)f[start * MB_INST + 20];
   int reblurred = slot < 0;
@@ -6121,14 +6194,30 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
   }
   const int *donor_of = active_donor_of();
   ctx->OMSetRenderTargets(1, &target, NULL);
+  int overalloc_rtv = (!is_partial && rw != NULL && target == rtv && chain_overallocated(rw));
   if (!is_partial) {
     cut_on = 0;
-    ctx->ClearRenderTargetView(target, clear);
-    if (count <= 0) return;
+    if (overalloc_rtv) {
+      static const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+      ctx->ClearRenderTargetView(target, zero);
+    } else {
+      ctx->ClearRenderTargetView(target, clear);
+    }
+    if (count <= 0 && (!overalloc_rtv || clear_win)) return;
   }
   struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; } u = {
     {(float)vw, (float)vh}, (float)vscale, 1.0f / (float)mb_atlas_size, {0, 0}, {(float)mb_atlas_size, 0}};
   ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
+  if (count <= 0) {
+    // over-allocated opaque swap chain with empty instance list: fill [0..pw, 0..ph] with ground, leave margin transparent
+    memset(&gu, 0, sizeof gu);
+    gsrv = NULL;
+    main_state(target, pw, ph);
+    ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+    ctx->DrawInstanced(6, 1, 0, 0);
+    ctx->OMSetBlendState(blend, NULL, 0xffffffff);
+    return;
+  }
   segs_upload(f, count);
   // (logical points to the target's pixels, as the vertex shader maps them: u.vp over pw × ph)
   float sx = vw > 0.0 ? (float)pw / (float)vw : (float)vscale;
@@ -6152,7 +6241,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     ad_fill_gu(rw);
     gsrv = NULL;
     main_state(target, pw, ph);
-    if (is_partial) {
+    if (is_partial || (overalloc_rtv && !clear_win)) {
       ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
       ctx->DrawInstanced(6, 1, 0, (UINT)count);
       ctx->OMSetBlendState(blend, NULL, 0xffffffff);
@@ -6897,6 +6986,16 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   ID3D11RenderTargetView *target = rtv;
   int *kept = &off_ok;
   if (chain) {
+    // During live resize of this window (or while over-allocated), render directly into the swap chain
+    // backbuffer: avoids allocating a transient full-screen canvas texture and a redundant full-screen CopyResource.
+    if ((rw_is_resizing(rw) && !canvas_ok) || chain_overallocated(rw)) {
+      dirty_told = dirty_whole = dirty_n = 0;
+      encode(rtv, fb_w, fb_h, count, last_bg, last_inst);
+      pictures_missing = encode_missing;
+      gpu_q_end(qslot);
+      if (parts_out) *parts_out = -1;
+      return 1;
+    }
     ensure_canvas(fb_w, fb_h);
     if (!canvas_rtv) {
       dirty_told = dirty_whole = dirty_n = 0;
@@ -6974,9 +7073,17 @@ int mb_frame_beats(void) {
 // what the frames presented since the last mb_render_pace owe the compositor's beat: 0 nothing, 1 the wait, 2 a window
 // occluded (a hidden or minimized window does not wait for vsync: paced as if it did)
 static int pace_owed;
-static int sizing_now;
 
 void mb_render_set_sizing(int on) { sizing_now = on != 0; }
+
+void mb_render_set_resizing(int wid) {
+  int next = (wid >= 0 && wid < MB_WINS) ? wid : -1;
+  if (resizing_win >= 0 && next < 0) blur_layers_release();
+  resizing_win = next;
+}
+
+uint32_t mb_render_resize_buffers_count(void) { return resize_buffers_total; }
+double mb_render_last_present_ms(void) { return last_present_ms_val; }
 
 int mb_render_composed(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
@@ -7255,6 +7362,13 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     }
     extra_damage = 1;
   }
+  LARGE_INTEGER pres_t0 = {}, pres_freq = {};
+  int measure_pres = rw_is_resizing(rw);
+  if (measure_pres) {
+    last_present_ms_val = 0.0;
+    QueryPerformanceCounter(&pres_t0);
+    QueryPerformanceFrequency(&pres_freq);
+  }
   int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, preconverted, preconverted_count);
   int streams = 0, has_images = 0;
   if (drawn) {
@@ -7289,7 +7403,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // mb_render_pace_resize performs a single DwmFlush without double-vsync lag.
   HRESULT hr;
   UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
-  if (flip_chain && n >= 0 && !rw->swap_needs_full) {
+  if (flip_chain && n >= 0 && !rw->swap_needs_full && !chain_overallocated(rw)) {
     RECT dr[MB_PARTS];
     for (int i = 0; i < n; i++) dr[i] = {parts[i].left, parts[i].top, parts[i].right, parts[i].bottom};
     if (n == 0) dr[n++] = {0, 0, 1, 1};
@@ -7302,6 +7416,11 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   }
   commit_presented();
   rw->commit_owed = 0;
+  if (measure_pres && pres_freq.QuadPart > 0) {
+    LARGE_INTEGER pres_t1;
+    QueryPerformanceCounter(&pres_t1);
+    last_present_ms_val = (double)(pres_t1.QuadPart - pres_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart;
+  }
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
     rw->shown_ok = 1;
@@ -7382,13 +7501,14 @@ int mb_render_adaptive_step(int wid) {
   rw->ad_frame_serial++;
   // (its slots seen in this frame too, as last_inst holds them: none let go)
   veil_assign(rw, last_inst, last_count, rw->ad_frame_serial);
-  ensure_canvas(fb_w, fb_h);
-  ID3D11RenderTargetView *target = canvas_rtv ? canvas_rtv : rtv;
+  int direct_rtv = (rw_is_resizing(rw) && !canvas_ok) || chain_overallocated(rw);
+  if (!direct_rtv) ensure_canvas(fb_w, fb_h);
+  ID3D11RenderTargetView *target = (!direct_rtv && canvas_rtv) ? canvas_rtv : rtv;
   D3D11_RECT parts[MB_PARTS];
-  int np = canvas_rtv ? take_parts(fb_w, fb_h, canvas_ok, parts) : -1;
+  int np = (!direct_rtv && canvas_rtv) ? take_parts(fb_w, fb_h, canvas_ok, parts) : -1;
   if (np != 0) encode_rects(target, fb_w, fb_h, last_count, last_bg, last_inst, np < 0 ? NULL : parts, np);
   donor_plan_ready = 0;
-  if (canvas_rtv) {
+  if (!direct_rtv && canvas_rtv) {
     canvas_ok = 1;
     ID3D11Resource *back_res = NULL;
     rtv->GetResource(&back_res);
@@ -7398,7 +7518,7 @@ int mb_render_adaptive_step(int wid) {
   ad_finalize_frame(rw, np < 0, rw->ad_frame_serial);
   HRESULT hr;
   UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
-  if (flip_chain && np >= 0 && !rw->swap_needs_full) {
+  if (flip_chain && np >= 0 && !rw->swap_needs_full && !chain_overallocated(rw)) {
     RECT dr[MB_PARTS];
     for (int i = 0; i < np; i++) dr[i] = {parts[i].left, parts[i].top, parts[i].right, parts[i].bottom};
     if (np == 0) dr[np++] = {0, 0, 1, 1};
@@ -7435,7 +7555,7 @@ int mb_render_adaptive_step(int wid) {
   // for the next alone. Waiting them all after the work, a frame whose work took 4.2 to 8.3 ms at 240 Hz (a fast drag
   // of ScreenReplay's playhead over a 4K picture) came every 12.5 ms instead of 8.3, half its frames so, 92 to 97 a
   // second in an uneven step; counted from the last, 118 to 120 a second, 8.3 ms apart (2026-11-15).
-static void render_pace_beats(int max_beats) {
+static void render_pace_beats(int max_beats, int allow_skip_when_late) {
   int owed = pace_owed;
   pace_owed = 0;
   if (!owed) return;
@@ -7443,6 +7563,18 @@ static void render_pace_beats(int max_beats) {
   else if (dcomp) {
     static LARGE_INTEGER last_beat;
     int beats = max_beats > 0 ? max_beats : 1;
+    if (allow_skip_when_late && last_beat.QuadPart > 0) {
+      LARGE_INTEGER now;
+      QueryPerformanceCounter(&now);
+      DWM_TIMING_INFO ti = {};
+      ti.cbSize = sizeof ti;
+      if (now.QuadPart > last_beat.QuadPart &&
+          SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod > 0 &&
+          (ULONGLONG)(now.QuadPart - last_beat.QuadPart) >= ti.qpcRefreshPeriod) {
+        last_beat = now;
+        return;
+      }
+    }
     if (FAILED(DwmFlush())) {
       Sleep(1);
     } else if (beats > 1) {
@@ -7461,11 +7593,19 @@ static void render_pace_beats(int max_beats) {
   }
 }
 
-void mb_render_pace(void) { render_pace_beats(mb_frame_beats()); }
+void mb_render_pace(void) { render_pace_beats(mb_frame_beats(), 0); }
 
-// Single-beat compositor sync for interactive live resize: flushes DWM once while keeping `last_beat` current
-// so the committed resize tracks the monitor's full refresh rate without multi-beat throttling.
-void mb_render_pace_resize(void) { render_pace_beats(1); }
+// Single-beat compositor sync for interactive live resize: keeps VBlank-aligned DwmFlush by default
+// (matching #612's zero-jitter alignment); set MBUI_RESIZE_PACE=skip to opt into skipping an extra
+// vblank wait when a frame already exceeded one refresh period (for A/B testing).
+void mb_render_pace_resize(void) {
+  static int mode = -1;
+  if (mode < 0) {
+    const wchar_t *v = mb_win_env(L"MBUI_RESIZE_PACE");
+    mode = (v && _wcsicmp(v, L"skip") == 0) ? 1 : 0;
+  }
+  render_pace_beats(1, mode);
+}
 
 // Without a window (mbui-render, src/render): WARP's device whatever the machine has (the same rasterizer on every
 // Windows: what the references are of), a texture the size a window's swap chain would be as
