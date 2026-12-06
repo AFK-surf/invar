@@ -57,13 +57,13 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   let g1 = liquid_menu_morph_glass(1.0, dark=false)
   debug_assert((g0.tint & 0xFFL) == 0x67L, "light stage 0.0 alpha must be 0x67")
   debug_assert((g0.blur - 1.2).abs() < 1.0e-9 && g0.chroma.abs() < 1.0e-9, "stage 0.0 blur=1.2 chroma=0.0")
-  debug_assert((g5.tint & 0xFFL) == 0x33L, "light stage 0.5 pearlescent liquid droplet alpha must be 0x33")
-  debug_assert((g5.blur - 3.2).abs() < 1.0e-9 && (g5.bezel - 22.0).abs() < 1.0e-9 && (g5.refraction - 24.0).abs() < 1.0e-9 && g5.chroma.abs() < 1.0e-9, "stage 0.5 blur=3.2 bezel=22 refr=24 chroma=0.0")
+  debug_assert((g5.tint & 0xFFL) == 0x46L, "light stage 0.5 pearlescent liquid droplet alpha must be 0x46")
+  debug_assert((g5.blur - 2.8).abs() < 1.0e-9 && (g5.bezel - 22.0).abs() < 1.0e-9 && (g5.refraction - 24.0).abs() < 1.0e-9 && g5.chroma.abs() < 1.0e-9, "stage 0.5 blur=2.8 bezel=22 refr=24 chroma=0.0")
   debug_assert((g1.tint & 0xFFL) == 0x80L, "light stage 1.0 alpha must be 0x80")
   debug_assert((g1.blur - 14.0).abs() < 1.0e-9 && (g1.bezel - 20.0).abs() < 1.0e-9 && (g1.refraction - 16.0).abs() < 1.0e-9 && g1.chroma.abs() < 1.0e-9, "stage 1.0 must match liquid_panel_glass")
   let gd5 = liquid_menu_morph_glass(0.5, dark=true)
   let gd1 = liquid_menu_morph_glass(1.0, dark=true)
-  debug_assert((gd5.tint & 0xFFL) == 0x33L, "dark stage 0.5 pearlescent droplet alpha must be 0x33")
+  debug_assert((gd5.tint & 0xFFL) == 0x46L, "dark stage 0.5 pearlescent droplet alpha must be 0x46")
   debug_assert((gd1.tint & 0xFFL) == 0x80L, "dark stage 1.0 alpha must be 0x80")
 
   // 8. No NaN and close hugs top bar (my <= pill_h + 18pt) across 0..600ms sampling

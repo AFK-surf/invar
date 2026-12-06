@@ -112,11 +112,11 @@ pub fn lm_close_trigger_width(t : Double) -> Double {
 }
 
 /// Delayed close capsule width progress for Blob A: eases smoothly from the delayed close spring
-/// (`delay = 0.08s`) into `lm_close_trigger_width(t)` by `0.283s` via Hermite `lm_smoothstep` so
-/// Blob A is already unfolding cleanly when `lm_close_blob_a_emergence` turns on (~185ms) while
-/// staying strictly C1 smooth across handoff.
+/// (`delay = 0.088s`) into `lm_close_trigger_width(t)` by `0.283s` via Hermite `lm_smoothstep` so
+/// Blob A stays inside Blob B through `+173ms`, unfolds cleanly through `+217..283ms`, and stays
+/// strictly C1 smooth across handoff (`max_accel_step <= 1.2`).
 pub fn lm_delayed_close_width(t : Double) -> Double {
-  let delay = 0.08
+  let delay = 0.088
   let raw = lm_close_trigger_width(t)
   let td = if t - delay > 0.0 { t - delay } else { 0.0 }
   let delayed = lm_close_trigger_width(td)
@@ -245,12 +245,12 @@ pub fn lm_closing_teardrop_geometry(
   let min_side = if tw < th { tw } else { th }
   let close_glass_scale = lm_close_glass_scale(u, min_side, menu_w)
   // Smooth C^infty exponents fitted to native iOS 27.0 3x 60fps traces:
-  // - `+100ms`: large round crystal oval (~156x128pt)
-  // - `+167ms`: plump vertical teardrop (H > W, ~85x90pt)
-  // - `+217ms`: deep symmetric capillary chin (~45x61pt, hanging ~22pt below recoiled capsule)
+  // - `+100ms`: large round crystal oval (~179x131pt)
+  // - `+167ms`: plump symmetric round/oval dome (~112x92pt)
+  // - `+217ms`: plump round symmetric capillary belly chin (~67x63pt, matching iOS 27's 67pt belly)
   // - `+267ms`: smoothly tucked inside `min_side` with zero smoothstep cliff.
-  let w_exp = lm_lerp(1.22, 0.56, u)
-  let h_exp = lm_lerp(0.70, 0.12, u)
+  let w_exp = lm_lerp(0.96, 0.44, u)
+  let h_exp = lm_lerp(0.70, 0.16, u)
   let w_scale = dmath::pow(close_glass_scale, w_exp)
   let h_scale = dmath::pow(close_glass_scale, h_exp)
   let tapered_core_h = min_side * (0.65 + 0.35 * lm_smoothstep(0.0, 0.24, u))
@@ -292,10 +292,11 @@ pub fn lm_closing_teardrop_geometry(
 }
 
 /// Continuous gap-gated emergence factor (`0.0 -> 1.0`, zero step jump) for Blob A during close:
-/// stays `0.0` while the closing menu is a single oval droplet (`raw_value >= 0.31`, `t <= ~145ms`),
-/// then ramps smoothly `0.0 -> 1.0` across `raw_value in [0.31, 0.20]` (`~145..175ms`) AFTER
-/// `lm_close_blend` is already active (`raw_value < 0.38`) and while Blob A is still narrow inside
-/// Blob B, so Blob A fuses seamlessly with the teardrop and widens organically out its top sides.
+/// stays `0.0` while the closing menu is a single symmetric round droplet (`raw_value >= 0.215`,
+/// through `+167ms`), then ramps smoothly `0.0 -> 1.0` across `raw_value in [0.215, 0.125]`
+/// (`~173..208ms`) AFTER `lm_close_blend` is already active (`raw_value < 0.28`) and while Blob A
+/// (`~73..98pt`) is still strictly narrower than Blob B (`~102..82pt`), eliminating both the `+167ms`
+/// premature flat top bar and any 1-frame wide-capsule pop.
 pub fn lm_close_blob_a_emergence(
   mx : Double,
   my : Double,
@@ -323,7 +324,7 @@ pub fn lm_close_blob_a_emergence(
   let ddy = if ddy_raw > 0.0 { ddy_raw } else { 0.0 }
   let gap_raw = dmath::sqrt(ddx * ddx + ddy * ddy) - r
   let gap = if gap_raw > 0.0 { gap_raw } else { 0.0 }
-  let by_time = lm_smoothstep(0.0, 0.11, 0.31 - u)
+  let by_time = lm_smoothstep(0.0, 0.09, 0.215 - u)
   let by_gap = lm_smoothstep(0.0, 11.0, 24.0 - gap)
   if by_time < by_gap { by_time } else { by_gap }
 }
@@ -332,7 +333,7 @@ pub fn lm_close_blob_a_emergence(
 /// capillary neck between the unfolding capsule and the centered droplet chin (matching iOS 27.0).
 pub fn lm_close_blend(raw_value : Double) -> Double {
   let u = clamp(raw_value, 0.0, 1.0)
-  let ramp_in = lm_smoothstep(0.0, 0.10, 0.38 - u)
+  let ramp_in = lm_smoothstep(0.0, 0.09, 0.28 - u)
   let ramp_out = 1.0 - lm_smoothstep(0.0, 0.06, 0.08 - u)
   24.0 * ramp_in * ramp_out
 }
@@ -347,14 +348,15 @@ pub fn lm_open_content_blur(t : Double) -> Double {
   6.0 * (1.0 - lm_smoothstep(0.06, 0.21, t))
 }
 
-/// Menu content opacity on close (`0 -> 1` across `raw_value in [0.50, 0.96]`, clearing before +100ms droplet).
+/// Menu content opacity on close (`0 -> 1` across `raw_value in [0.28, 0.92]`, keeping soft blurred menu
+/// ghost visible inside the `+100ms` droplet just like native iOS 27.0).
 pub fn lm_close_content_opacity(raw_value : Double) -> Double {
-  lm_smoothstep(0.50, 0.96, clamp(raw_value, 0.0, 1.0))
+  lm_smoothstep(0.28, 0.92, clamp(raw_value, 0.0, 1.0))
 }
 
-/// Menu content blur sigma (pt) on close (`5.5 * (1 - u)` clamped to `[0, 3.2]`).
+/// Menu content blur sigma (pt) on close (`8.0 * (1 - u)` clamped to `[0, 6.5]`).
 pub fn lm_close_content_blur(raw_value : Double) -> Double {
-  clamp(5.5 * (1.0 - clamp(raw_value, 0.0, 1.0)), 0.0, 3.2)
+  clamp(8.0 * (1.0 - clamp(raw_value, 0.0, 1.0)), 0.0, 6.5)
 }
 
 /// Shared per-frame analytical morph state evaluated by `lm_eval_pill_morph` in the popover shell's
@@ -400,8 +402,8 @@ pub fn lm_eval_pill_morph(
     let raw = lm_open_progress(t)
     let u = clamp(raw, 0.0, 1.0)
     let core = if pill_w < pill_h { pill_w } else { pill_h }
-    let w_prog = dmath::pow(u, 0.72)
-    let h_prog = dmath::pow(u, 0.84)
+    let w_prog = dmath::pow(u, 1.15)
+    let h_prog = dmath::pow(u, 1.00)
     let cur_w = clamp(lm_lerp(core, menu_w, w_prog), core, menu_w)
     let cur_h = clamp(lm_lerp(core, menu_h, h_prog), core, menu_h)
     let pill_l = pill_x - px_win
