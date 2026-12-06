@@ -181,12 +181,12 @@ fn lm_menu_content_lens(w : Double, h : Double, target_r : Double, f : LiquidMor
   let size_k = lm_smoothstep(0.0, 0.25, 1.0 - size_ratio)
   let blur_k = clamp(f.content_blur / 5.0, 0.0, 1.0)
   let morph_k = dmax(dmax(lm_smoothstep(0.0, 0.85, r_excess), size_k), blur_k)
-  let refr = 22.0 * morph_k
+  let refr = 7.0 * morph_k
   if f.content_blur > 0.05 || refr > 0.05 {
     paint::ContentLens::{
       blur: dmax(f.content_blur, 0.06),
       refraction: refr,
-      bezel: 36.0,
+      bezel: 14.0,
       alpha: f.content_opacity,
     }
   } else {
@@ -292,14 +292,14 @@ pub fn liquid_popover_surface_decorate(
                 if f.raw_value <= 0.001 {
                   None
                 } else {
-                  let stage = 0.5 + 0.5 * lm_smoothstep(0.15, 0.28, t)
+                  let stage = 0.5 + 0.5 * lm_smoothstep(0.09, 0.26, t)
                   if f.open_anchor_scale > 0.15 {
                     Some(
                       liquid_menu_morph_glass(
                         stage,
                         solid=s,
                         dark=d,
-                        merge=5.0 * f.open_anchor_scale,
+                        merge=12.0 * f.open_anchor_scale,
                         layer=layer,
                         break_gap=break_gap,
                       ),
@@ -1073,17 +1073,17 @@ fn popover_attach_pill_trigger_morph(
       return paint::ContentLens::none()
     }
     let refr = if !closing {
-      11.0 * clamp(b / 1.4, 0.0, 1.0)
+      3.5 * clamp(b / 1.0, 0.0, 1.0)
     } else {
       let (_, _, wp) = eval_close_trig(t, f)
       // Suppress inner-circle refraction while Blob A is submerged inside Blob B (`wp <= 0.28`),
       // then wrap emerging icons around the unfolding capsule caps through `wp -> 0.99` even after blur clears.
       let emerge_k = lm_smoothstep(0.28, 0.50, wp)
       let tail_k = lm_smoothstep(0.01, 0.22, 1.0 - wp)
-      11.0 * emerge_k * dmax(clamp(b / 1.8, 0.0, 1.0), tail_k)
+      4.5 * emerge_k * dmax(clamp(b / 1.8, 0.0, 1.0), tail_k)
     }
     if b > 0.05 || refr > 0.05 {
-      paint::ContentLens::{ blur: dmax(b, 0.06), refraction: refr, bezel: 16.0, alpha: a }
+      paint::ContentLens::{ blur: dmax(b, 0.06), refraction: refr, bezel: 12.0, alpha: a }
     } else {
       paint::ContentLens::none()
     }

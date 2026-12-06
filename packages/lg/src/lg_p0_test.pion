@@ -3049,17 +3049,17 @@ test "lg_popover_morph_foreground_content_lens_refraction_open_close_and_zero_at
   let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
   let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
 
-  // 1. Open +33ms: trigger pill has active foreground spherical lens refraction (not zero)
+  // 1. Open +33ms: trigger pill has bounded non-folding foreground rim refraction (`<= 5pt` on `12pt` bezel)
   opened.set(true)
   t.frame(ms=16.6666667)
   t.frame(ms=16.6666667)
   let trig33 = tree.content_lens_of(pill.id())
   debug_assert(
-    trig33.refraction > 6.0 && trig33.bezel >= 14.0 && trig33.blur > 1.0,
-    "open +33ms trigger must apply spherical lens refraction (refr=\{trig33.refraction}, bezel=\{trig33.bezel}, blur=\{trig33.blur})",
+    trig33.refraction > 1.0 && trig33.refraction <= 5.0 && trig33.bezel <= 14.0 && trig33.blur > 0.8,
+    "open +33ms trigger must apply bounded foreground rim refraction (refr=\{trig33.refraction}, bezel=\{trig33.bezel}, blur=\{trig33.blur})",
   )
 
-  // 2. Open +217ms: menu panel keeps strong corner lens refraction even as text sharpens
+  // 2. Open +217ms: menu panel keeps narrow `14pt` outer-bezel wrap (`<= 8pt` refraction) and soft optical bloom
   t.run_for(183.3333333)
   let panel_id = match t.drawn_by_name("LensPanel", role=view::Role::Dialog) {
     Some(d) => d.id
@@ -3067,8 +3067,8 @@ test "lg_popover_morph_foreground_content_lens_refraction_open_close_and_zero_at
   }
   let menu217 = tree.content_lens_of(panel_id)
   debug_assert(
-    menu217.refraction > 10.0 && menu217.bezel >= 30.0 && menu217.blur >= 0.06,
-    "open +217ms menu must keep visible foreground lens refraction (refr=\{menu217.refraction}, bezel=\{menu217.bezel}, blur=\{menu217.blur})",
+    menu217.refraction > 1.0 && menu217.refraction <= 8.0 && menu217.bezel <= 16.0 && menu217.blur >= 0.4,
+    "open +217ms menu must keep bounded outer-bezel refraction and soft bloom (refr=\{menu217.refraction}, bezel=\{menu217.bezel}, blur=\{menu217.blur})",
   )
 
   // 3. Settled open (+430ms total): both menu and trigger return ContentLens::none() (zero GPU overhead at rest)
@@ -3080,14 +3080,14 @@ test "lg_popover_morph_foreground_content_lens_refraction_open_close_and_zero_at
     "settled open popover must disable both menu and trigger content_lens (menu=\{menu_rest.blur}/\{menu_rest.refraction}, trig=\{trig_rest.blur}/\{trig_rest.refraction})",
   )
 
-  // 4. Close +50ms: menu immediately ramps foreground lens refraction; +167ms submerged trigger suppresses fake inner rim;
-  //    +233ms unfolding trigger wraps emerging content around capsule rim; +450ms returns ContentLens::none().
+  // 4. Close +50ms: menu applies bounded bezel refraction; +167ms submerged trigger suppresses inner-circle rim;
+  //    +233ms unfolding trigger wraps emerging content cleanly; +450ms returns ContentLens::none().
   opened.set(false)
   t.run_for(50.0)
   let menu_c50 = tree.content_lens_of(panel_id)
   debug_assert(
-    menu_c50.refraction > 5.0 && menu_c50.bezel >= 30.0,
-    "close +50ms menu must refract into closing droplet (refr=\{menu_c50.refraction}, bezel=\{menu_c50.bezel})",
+    menu_c50.refraction > 1.0 && menu_c50.refraction <= 8.0 && menu_c50.bezel <= 16.0,
+    "close +50ms menu must refract gently into closing droplet (refr=\{menu_c50.refraction}, bezel=\{menu_c50.bezel})",
   )
   t.run_for(117.0)
   let trig_c167 = tree.content_lens_of(pill.id())
@@ -3098,7 +3098,7 @@ test "lg_popover_morph_foreground_content_lens_refraction_open_close_and_zero_at
   t.run_for(66.0)
   let trig_c233 = tree.content_lens_of(pill.id())
   debug_assert(
-    trig_c233.refraction > 6.0 && trig_c233.bezel >= 14.0,
+    trig_c233.refraction > 1.5 && trig_c233.refraction <= 5.0 && trig_c233.bezel <= 14.0,
     "close +233ms unfolding trigger must refract emerging icons along capsule rim (refr=\{trig_c233.refraction}, bezel=\{trig_c233.bezel})",
   )
   t.run_for(300.0)
@@ -3107,5 +3107,36 @@ test "lg_popover_morph_foreground_content_lens_refraction_open_close_and_zero_at
     trig_end.blur == 0.0 && trig_end.refraction == 0.0,
     "settled closed trigger must return ContentLens::none() (blur=\{trig_end.blur}, refr=\{trig_end.refraction})",
   )
+
+  // 5. Multi-FPS zero-at-rest check (120fps & 24fps): open + close settle cleanly with ContentLens::none().
+  for step_ms in [8.3333333, 41.6666667] {
+    opened.set(true)
+    let mut elapsed = 0.0
+    while elapsed < 450.0 {
+      t.frame(ms=step_ms)
+      elapsed += step_ms
+    }
+    let pid2 = match t.drawn_by_name("LensPanel", role=view::Role::Dialog) {
+      Some(d) => d.id
+      None => { debug_assert(false, "LensPanel visible at step=\{step_ms}"); t.dispose(); return }
+    }
+    let mr2 = tree.content_lens_of(pid2)
+    let tr2 = tree.content_lens_of(pill.id())
+    debug_assert(
+      mr2.blur == 0.0 && mr2.refraction == 0.0 && tr2.blur == 0.0 && tr2.refraction == 0.0,
+      "settled open must disable content_lens at step=\{step_ms}",
+    )
+    opened.set(false)
+    elapsed = 0.0
+    while elapsed < 650.0 {
+      t.frame(ms=step_ms)
+      elapsed += step_ms
+    }
+    let te2 = tree.content_lens_of(pill.id())
+    debug_assert(
+      te2.blur == 0.0 && te2.refraction == 0.0,
+      "settled closed must disable content_lens at step=\{step_ms}",
+    )
+  }
   t.dispose()
 }

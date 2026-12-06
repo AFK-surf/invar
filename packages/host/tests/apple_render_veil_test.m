@@ -1050,6 +1050,56 @@ int main(void) {
       }
       mb_render_set_size(400, 300, 2);
     }
+
+    // Whole-aperture convex-dome liquid refraction (kind == 6, bezel < 0 -> disp = +surfaceNormal * domeMag):
+    // A circular droplet centered at (80, 80, r=40) straddling a blue/red vertical boundary at x=110 must pull
+    // red INWARD to x=105 (left of x=110), whereas standard positive bezel (+24) pushes blue OUTWARD to x=114.
+    {
+      int f0 = failed;
+      mb_render_set_size(160, 160, 2);
+      float a[3 * MB_INST];
+      for (int mode = 0; mode < 2; mode++) {
+        rect_at(a + 0 * MB_INST, 0, 0, 110, 160, 0, 0.0f, 0.2f, 1.0f, 0);
+        rect_at(a + 1 * MB_INST, 110, 0, 50, 160, 0, 1.0f, 0.1f, 0.1f, 0);
+        rect_at(a + 2 * MB_INST, 40, 40, 80, 80, 6, 1.0f, 1.0f, 1.0f, -1);
+        a[2 * MB_INST + 4] = 40.0f;       // radius
+        a[2 * MB_INST + 6] = 1.0f;        // saturation
+        a[2 * MB_INST + 7] = 0.0f;        // blur = 0 for sharp refraction verification
+        a[2 * MB_INST + 11] = 48.0f / 255.0f; // tint alpha = 0x30
+        a[2 * MB_INST + 12] = 0.5f;       // rim
+        a[2 * MB_INST + 13] = (mode == 0) ? -24.0f : 24.0f; // bezel (<0 convex dome, >0 standard edge bevel)
+        a[2 * MB_INST + 14] = 0.0f;       // spot
+        a[2 * MB_INST + 15] = 1.0f;       // alpha
+        a[2 * MB_INST + 21] = 20.0f;      // refraction
+        a[2 * MB_INST + 22] = 0.0f;       // chroma
+        a[2 * MB_INST + 23] = 0.0f;       // merge (single droplet)
+        a[2 * MB_INST + 36] = 40.0f; a[2 * MB_INST + 37] = 40.0f;
+        a[2 * MB_INST + 38] = 40.0f; a[2 * MB_INST + 39] = 40.0f;
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        mb_host_render_dirty(0, 0, 160, 160);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        int pw = 0, ph = 0;
+        uint8_t *px = read_texture(canvas, &pw, &ph);
+        CHECK(px != NULL && pw == 320 && ph == 320);
+        if (px) {
+          // BGRA8Unorm at y=80pt (160px): x=105pt (210px, left of x=110) and x=114pt (228px, right of x=110)
+          uint8_t *p_left = px + (160 * pw + 210) * 4;
+          uint8_t *p_right = px + (160 * pw + 228) * 4;
+          if (mode == 0) {
+            // Convex dome pulls exterior red INWARD across x=110 to x=105pt
+            CHECK((int)p_left[2] > (int)p_left[0] + 50);
+          } else {
+            // Standard positive bezel samples inward, pulling blue OUTWARD across x=110 to x=114pt
+            CHECK((int)p_right[0] > (int)p_right[2] + 50);
+          }
+          free(px);
+        }
+      }
+      mb_render_set_size(400, 300, 2);
+      if (failed == f0) {
+        printf("apple_render_veil_test: convex_dome_minification ok (bezel<0 pulls inward, bezel>0 pushes outward)\n");
+      }
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;

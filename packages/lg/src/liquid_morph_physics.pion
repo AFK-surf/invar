@@ -170,8 +170,8 @@ pub fn lm_open_drift(t : Double, menu_h : Double) -> Double {
 }
 
 /// Opening platter corner radius: holds a full stadium oval (`shortest_half`) through early
-/// emergence (`t <= 0.15s`), then relaxes smoothly to `target_r` over `0.15..0.29s` (matching iOS 27.0's
-/// curved oval lens silhouette through `+217..+267ms`).
+/// emergence (`t <= 0.19s`), then relaxes smoothly to `target_r` over `0.19..0.33s` (matching iOS 27.0's
+/// full-stadium oval silhouette at `+200..+233ms` and smooth settle by `+330ms`).
 pub fn lm_open_corner_radius(
   cur_w : Double,
   cur_h : Double,
@@ -182,7 +182,7 @@ pub fn lm_open_corner_radius(
 ) -> Double {
   let min_cur = if cur_w < cur_h { cur_w } else { cur_h }
   let shortest_half = if min_cur > 0.0 { min_cur * 0.5 } else { 0.0 }
-  let relax = lm_smoothstep(0.16, 0.30, t)
+  let relax = lm_smoothstep(0.19, 0.33, t)
   let r = lm_lerp(shortest_half, target_r, relax)
   if shortest_half < r { shortest_half } else if r > 0.0 { r } else { 0.0 }
 }
@@ -347,17 +347,19 @@ pub fn lm_close_blend(raw_value : Double) -> Double {
   24.0 * ramp_in * ramp_out
 }
 
-/// Menu content opacity on open (`0 -> 1` across `t in [0.047, 0.095]s`: starts strictly after
-/// `lm_open_trig_lens` fades trigger text to `0` at `0.046s` so trigger and menu text never overlap at any FPS,
-/// while reaching `~0.38` under heavy Gaussian blur by `+67ms` so soft menu-row bands are visible like iOS 27.0).
+/// Menu content opacity on open (`0 -> 1` across `t in [0.047, 0.165]s` with concave `sqrt` curve:
+/// starts strictly after `lm_open_trig_lens` fades trigger text to `0` at `0.046s` so trigger and menu text
+/// never overlap at any FPS, reaches `~0.37` at `+67ms` for soft blurred menu-row bands, and stays gently
+/// translucent `~0.86` at `+117ms` before reaching `1.0` at `+165ms`, matching native iOS 27.0).
 pub fn lm_open_content_opacity(t : Double) -> Double {
-  lm_smoothstep(0.047, 0.095, t)
+  let u = clamp((t - 0.047) / 0.118, 0.0, 1.0)
+  lm_smoothstep(0.0, 1.0, u.sqrt())
 }
 
-/// Menu content blur sigma (pt) on open (`6.5 -> 0.0` across `t in [0.065, 0.235]s`, preserving soft optical
-/// bands at `+67/+117ms` while reaching crisp text by `+217ms` as the curved corner lens relaxes like iOS 27.0).
+/// Menu content blur sigma (pt) on open (`6.5 -> 0.0` across `t in [0.065, 0.260]s`, preserving soft optical
+/// bloom at `+217ms` matching iOS 27.0 as the curved stadium bezel relaxes).
 pub fn lm_open_content_blur(t : Double) -> Double {
-  6.5 * (1.0 - lm_smoothstep(0.065, 0.235, t))
+  6.5 * (1.0 - lm_smoothstep(0.065, 0.260, t))
 }
 
 /// Trigger-pill content lens `(alpha, blur_sigma_pt)` during close: icons remain heavily blurred
@@ -374,7 +376,7 @@ pub fn lm_close_trig_lens(t : Double) -> (Double, Double) {
 /// begins at `0.047s` (guaranteeing zero `words_over` at every frame rate).
 pub fn lm_open_trig_lens(t : Double) -> (Double, Double) {
   let a = 1.0 - lm_smoothstep(0.024, 0.046, t)
-  let b = 1.6 * lm_smoothstep(0.004, 0.036, t)
+  let b = 1.15 * lm_smoothstep(0.004, 0.036, t)
   (a, b)
 }
 
