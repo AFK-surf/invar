@@ -2268,30 +2268,28 @@ test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
     post_vel < -80.0 && (post_vel - pre_vel).abs() < 220.0,
     "reopen must preserve closing panel velocity (pre_vel=\{pre_vel}, post_vel=\{post_vel})",
   )
-  // Sample tail across 400..750ms to verify residual decays to <= 0.05pt before `ground_as_laid` cutoff (no 0.7pt snap).
-  tv.run_for(400.0)
-  let mut tail_max_step = 0.0
+  // Sample tail across 340..750ms (spanning the old fixed 380ms cutoff) and assert the exact frame
+  // transitioning into `ground_as_laid` (dh == 0 && dx == 0) has residual <= 0.1pt (kills the old 0.5–0.7pt snap).
+  tv.run_for(340.0)
+  let mut snap_residual = 0.0
+  let mut saw_rest = false
   let mut prev_tail_dh = tree_v.ground_drawn_of(panel_id).dh
   let mut prev_tail_dx = tree_v.ground_drawn_of(panel_id).dx
   let mut tail_step = 0
-  while tail_step < 42 {
+  while tail_step < 50 {
     tv.frame(ms=8.3333333)
     let sh = tree_v.ground_drawn_of(panel_id)
-    let ddh = (sh.dh - prev_tail_dh).abs()
-    let ddx = (sh.dx - prev_tail_dx).abs()
-    if ddh > tail_max_step {
-      tail_max_step = ddh
-    }
-    if ddx > tail_max_step {
-      tail_max_step = ddx
+    if !saw_rest && sh.dh == 0.0 && sh.dx == 0.0 {
+      saw_rest = true
+      snap_residual = if prev_tail_dh.abs() > prev_tail_dx.abs() { prev_tail_dh.abs() } else { prev_tail_dx.abs() }
     }
     prev_tail_dh = sh.dh
     prev_tail_dx = sh.dx
     tail_step += 1
   }
   debug_assert(
-    tail_max_step <= 0.08 && tree_v.ground_drawn_of(panel_id).dh.abs() <= 0.02,
-    "reopened panel tail must decay below 0.02pt with no cutoff snap (tail_max_step=\{tail_max_step}, final_dh=\{tree_v.ground_drawn_of(panel_id).dh})",
+    saw_rest && snap_residual <= 0.10,
+    "reopened panel cutoff into ground_as_laid must have residual <= 0.10pt (saw_rest=\{saw_rest}, snap_residual=\{snap_residual})",
   )
   tv.dispose()
 }

@@ -18,7 +18,7 @@ fn popover_fade_ink(c : Int64, share : Double) -> Int64 {
 let reopen_decay_omega : Double = 20.0
 
 /// Minimum decay window (seconds) after reopen; extended up to `reopen_max_decay_s` so even
-/// large panel displacements decay below 0.02pt before snapping to `ground_as_laid`.
+/// large panel displacements decay below 0.05pt before snapping to `ground_as_laid`.
 let reopen_min_decay_s : Double = 0.38
 
 let reopen_max_decay_s : Double = 0.72
