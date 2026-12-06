@@ -73,21 +73,21 @@ pub fn Grid::pixels(self : Grid) -> (Int, Int) {
 fn Grid::view(self : Grid) -> (view::View) -> Unit {
   fn(root : view::View) -> Unit {
     let look = view::WordsLook::{ ..view::words_plain, size: self.size, line: self.line(), wrap: false, max_lines: 1 }
-    let _ = root.box(fn(grid : view::View) -> Unit {
-      let _ = grid
-        .padding(view::Live::Is((pad, pad, pad, pad)))
-        .ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+    root.box(fn(grid : view::View) -> Unit {
+      grid
+        .padding((pad, pad, pad, pad))
+        .ground(ui::rgba(255, 255, 255, 255))
       for r in 0..<self.rows {
-        let _ = grid.box(fn(row : view::View) -> Unit {
-          let _ = row.row(view::Live::Is(true))
+        grid.box(fn(row : view::View) -> Unit {
+          row.row(true)
           for c in 0..<self.cols {
             let ch = (self.first + r * self.cols + c).unsafe_to_char().to_string()
-            let _ = row.box(fn(cell : view::View) -> Unit {
-              let _ = cell
-                .width(view::Live::Is(Some(self.size)))
-                .height(view::Live::Is(Some(self.line())))
-                .words(view::Live::Is(ch), look=look)
-                .ink(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+            row.box(fn(cell : view::View) -> Unit {
+              cell
+                .width(self.size)
+                .height(self.line())
+                .words(ch, look=look)
+                .ink(ui::rgba(0, 0, 0, 255))
             })
           }
         })

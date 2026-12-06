@@ -3585,7 +3585,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
     subtitle_by=>{ status.get() }
     trailing={fn(tr : view::View) -> Unit {
       <lg::BarPillGroup in={tr} height={36.0} label="Toolbar">
-        <lg::Button flat ghost height={32.0} pad_x={8.5} label="Refresh" on_press=>{ let _ = worker.send(Cmd::Refresh) }>
+        <lg::Button flat ghost height={32.0} pad_x={8.5} label="Refresh" on_press=>{ worker.send(Cmd::Refresh) }>
           <lg::Icon kind={.Refresh} size={15.0} />
         </lg::Button>
         <lg::Button flat ghost height={32.0} pad_x={8.5} label="Settings" on_press=>{ () }>
@@ -3603,7 +3603,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
         </ui::Row>
         <ui::Text text_by=>{ "Refreshes: \{count.get()}" } size={13.5} color_by=>{ lg::surface().ink_secondary } />
         <ui::Row gap={8.0} align={.Middle}>
-          <lg::Button label="Refresh Now" prominent on_press=>{ let _ = worker.send(Cmd::Refresh) } />
+          <lg::Button label="Refresh Now" prominent on_press=>{ worker.send(Cmd::Refresh) } />
         </ui::Row>
       </lg::SurfaceCard>
     </ui::Col>
@@ -3654,7 +3654,7 @@ test "jsx app builds cleanly with zero nested glass and zero scroll faults" {
   )
   t.frame()
   lg::assert_apple_ui(t, label="jsx_app_initial")
-  let _ = worker.send(Cmd::Refresh)
+  worker.send(Cmd::Refresh)
   t.frame()
   lg::assert_apple_ui(t, label="jsx_app_refreshed")
   t.dispose()
@@ -3691,18 +3691,18 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
       Ev::Pong(msg) => status.set(msg)
     }
   })
-  let _ = root.pad_all(16.0).gap_px(12.0)
-  let _ = ui::scroll_box(root, fn(body : view::View) -> Unit {
-    let _ = lg::liquid_panel_node(
+  root.pad_all(16.0).gap_px(12.0)
+  ui::scroll_box(root, fn(body : view::View) -> Unit {
+    lg::liquid_panel_node(
       body,
       fn(p : view::View) -> Unit {
-        let _ = p.box(fn(w : view::View) -> Unit {
-          let _ = w.words(view::Live::By(fn() { status.get() }), look=lg::words_at(15.0))
+        p.box(fn(w : view::View) -> Unit {
+          w.words(status, look=lg::words_at(15.0))
         })
-        let _ = lg::liquid_button_node(
+        lg::liquid_button_node(
           p,
           fn() { "Ping Worker" },
-          fn() { let _ = worker.send(Cmd::Ping) },
+          fn() { worker.send(Cmd::Ping) },
           flat=true,
         )
       },
@@ -3802,7 +3802,7 @@ fn main() -> Unit {
   ui::run(
     "Invar Web App",
     fn(root : view::View) {
-      let _ = root.transitions_only()
+      root.transitions_only()
       build_web_view(root)
     },
     theme=lg::ui_theme,

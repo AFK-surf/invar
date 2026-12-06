@@ -16,7 +16,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
       Ev::JobDone(seq, summary) => {
         completed.set(seq)
         status.set(summary)
-        let next = log_entries.untracked().copy()
+        let next = log_entries.get().copy()
         next.push(summary)
         log_entries.set(next)
       }
@@ -78,7 +78,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
         actions,
         fn() { "Run Job" },
         fn() {
-          let next_seq = completed.untracked() + 1
+          let next_seq = completed.get() + 1
           worker.send(Cmd::RunJob(next_seq))
         },
         flat=true,
