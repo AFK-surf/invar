@@ -120,9 +120,9 @@ pub fn glass_symbol_shapes(name : String, size : Double, ink : Int64) -> Array[p
 pub fn glass_symbol_node(parent : view::View, name : String, size : Double, ink : () -> Int64, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(v) {
     v
-    .width(.Is(Some(size)), loc="ui/src/glass/symbols.pion:289:5-290:27")
-    .height(.Is(Some(size)), loc="ui/src/glass/symbols.pion:289:5-291:28")
-    .shapes(.By(fn() { glass_symbol_shapes(name, size, ink()) }), loc="ui/src/glass/symbols.pion:289:5-292:65")
+    .width(.Is(Some(size)), loc="ui/src/glass/symbols.pion:123:5-123:74")
+    .height(.Is(Some(size)), loc="ui/src/glass/symbols.pion:124:5-124:75")
+    .shapes(.By(fn() { glass_symbol_shapes(name, size, ink()) }), loc="ui/src/glass/symbols.pion:125:5-125:112")
     |> ignore
-  }, loc="ui/src/glass/symbols.pion:288:3-294:5")
+  }, loc="ui/src/glass/symbols.pion:121:3-127:50")
 }

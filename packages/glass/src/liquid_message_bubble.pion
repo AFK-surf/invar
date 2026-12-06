@@ -204,7 +204,7 @@ pub fn liquid_message_bubble_node(parent : view::View, body : (view::View) -> Un
       |> ignore
     }
     body(b)
-  }, loc="ui/src/glass/liquid_message_bubble.pion:200:3-269:5")
+  }, loc="ui/src/glass/liquid_message_bubble.pion:153:3-207:64")
 }
 
 ///|
@@ -223,10 +223,10 @@ pub fn neutral_bubble_decorate(v : view::View, outgoing~ : Bool, tail : () -> Bo
   match max_w {
     Some(mw) =>
     v
-    .radius(.Is(bubble_radius), loc="ui/src/glass/liquid_message_bubble.pion:291:7-292:33")
+    .radius(.Is(bubble_radius), loc="ui/src/glass/liquid_message_bubble.pion:226:5-226:92")
     .sets_together(fn() { (mw(), glass_now()) }, fn(p) {
-      v.max_width(.Is(p.0), loc="ui/src/glass/liquid_message_bubble.pion:294:9-294:29").glass(.Is(p.1), loc="ui/src/glass/liquid_message_bubble.pion:294:9-294:44") |> ignore
+      v.max_width(.Is(p.0), loc="ui/src/glass/liquid_message_bubble.pion:228:7-228:88").glass(.Is(p.1), loc="ui/src/glass/liquid_message_bubble.pion:228:7-228:164") |> ignore
     })
-    Option::None => v.radius(.Is(bubble_radius), loc="ui/src/glass/liquid_message_bubble.pion:296:13-296:40").glass(.By(glass_now), loc="ui/src/glass/liquid_message_bubble.pion:296:13-296:61")
+    Option::None => v.radius(.Is(bubble_radius), loc="ui/src/glass/liquid_message_bubble.pion:230:21-230:110").glass(.By(glass_now), loc="ui/src/glass/liquid_message_bubble.pion:230:21-230:193")
   }
 }

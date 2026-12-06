@@ -2174,7 +2174,12 @@ _MBT_COMPAT_TOML_RE = re.compile(r'^\s*(?:mbt_compat\s*=|name\s*=\s*["\']mbt_com
 _MBT_IDENT_RE = re.compile(r"(?<![A-Za-z0-9_])__mbt_[A-Za-z0-9_]*")
 _MBT_ORIGIN_RE = re.compile(r"//+\s*origin:\s*[A-Za-z0-9_./-]+\.(?:mbt(?![A-Za-z0-9_])|pion:\d+:\d+:\d+:\d+)")
 _INVAR_EXT_RE = re.compile(r"INVAR-EXT")
-_M2P_RESIDUE_SOURCE_EXTS = (".pion", ".c", ".h", ".m", ".mm", ".cpp", ".java", ".kt", ".js", ".mjs")
+_MBT_FILE_REF_RE = re.compile(r"\.mbt(?![A-Za-z0-9_])")
+_MBT2PION_RE = re.compile(r"mbt2pion")
+_M2P_RESIDUE_SOURCE_EXTS = (
+    ".pion", ".c", ".h", ".m", ".mm", ".cpp", ".cc", ".hpp", ".sl", ".metal", ".glsl", ".hlsl",
+    ".java", ".kt", ".swift", ".js", ".mjs", ".ts", ".sh", ".py",
+)
 
 
 def _run_m2p_artifact_audit(target_dir, add_diag):
@@ -2192,8 +2197,9 @@ def _run_m2p_artifact_audit(target_dir, add_diag):
         add_diag("INVAR_E011_FORBIDDEN_M2P_ARTIFACT", "error", rel, line, msg, fixit)
 
     def _scan_m2p_residue(fp, rel, is_pion):
-        # Machine-translation residue in hand-maintained sources: `__mbt_*` temporaries, `// origin: x.mbt:...`
-        # provenance and transpiler line-span comments (.pion), and `INVAR-EXT` patch markers (any source file).
+        # Machine-translation residue in hand-maintained sources: `__mbt_*` temporaries and `// origin:` transpiler
+        # provenance / line-span comments (.pion); `.mbt` file references, `mbt2pion` mentions and `INVAR-EXT`
+        # patch markers (any source file).
         try:
             with open(fp, "r", encoding="utf-8-sig", errors="ignore") as fh:
                 lines = fh.readlines()
@@ -2213,6 +2219,20 @@ def _run_m2p_artifact_audit(target_dir, add_diag):
                     idx,
                     "Legacy `// origin: <file>.mbt` / transpiler line-span provenance comment is forbidden.",
                     "Delete the provenance comment; git history keeps where code came from.",
+                )
+            if _MBT_FILE_REF_RE.search(ln) and not (is_pion and _MBT_ORIGIN_RE.search(ln)):
+                _flag_m2p(
+                    rel,
+                    idx,
+                    "Legacy `.mbt` source reference is forbidden: name the `.pion` file (or the concept) it now lives in.",
+                    "Point the reference at the current `.pion` file, or reword it without the old file name.",
+                )
+            if _MBT2PION_RE.search(ln) and not (is_pion and idx <= 10 and _M2P_HEADER_RE.match(ln)):
+                _flag_m2p(
+                    rel,
+                    idx,
+                    "Legacy `mbt2pion` mention is forbidden: Invar packages are hand-maintained native Pion.",
+                    "Describe the current native Pion code instead of the retired transpiler.",
                 )
             if _INVAR_EXT_RE.search(ln):
                 _flag_m2p(

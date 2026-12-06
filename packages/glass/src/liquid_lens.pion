@@ -36,12 +36,12 @@ pub fn liquid_lens_overlay_node(parent : view::View, lens : () -> Double, height
     l.made_for(loc) |> ignore
     let full = fn() { clamp(lens(), 0.0, 1.0) }
     l
-    .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:39:5-40:20")
+    .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:39:5-39:69")
     .points(.Is(false))
-    .offset(.Is((0.0, 0.0)), loc="ui/src/glass/liquid_lens.pion:39:5-42:28")
-    .width(.By(fn() { Some(width()) }), loc="ui/src/glass/liquid_lens.pion:39:5-43:39")
-    .height(.By(fn() { Some(height()) }), loc="ui/src/glass/liquid_lens.pion:39:5-44:41")
-    .radius(.Is(radius), loc="ui/src/glass/liquid_lens.pion:39:5-45:24")
+    .offset(.Is((0.0, 0.0)), loc="ui/src/glass/liquid_lens.pion:41:5-41:77")
+    .width(.By(fn() { Some(width()) }), loc="ui/src/glass/liquid_lens.pion:42:5-42:88")
+    .height(.By(fn() { Some(height()) }), loc="ui/src/glass/liquid_lens.pion:43:5-43:90")
+    .radius(.Is(radius), loc="ui/src/glass/liquid_lens.pion:44:5-44:73")
     .glass(.By(fn() {
       let p = full()
       if p > 0.001 && !l.glass_solid() && ui::glass_material() == ui::GlassMaterial::Liquid {
@@ -57,7 +57,7 @@ pub fn liquid_lens_overlay_node(parent : view::View, lens : () -> Double, height
       } else {
         Option::None
       }
-    }), loc="ui/src/glass/liquid_lens.pion:39:5-61:8")
+    }), loc="ui/src/glass/liquid_lens.pion:45:5-60:55")
     .shadow(.By(fn() {
       let p = full()
       if p > 0.001 && !l.glass_solid() && ui::glass_material() == ui::GlassMaterial::Liquid {
@@ -71,9 +71,9 @@ pub fn liquid_lens_overlay_node(parent : view::View, lens : () -> Double, height
       } else {
         shadow_none
       }
-    }), loc="ui/src/glass/liquid_lens.pion:39:5-75:8")
-    .shadow_outside(.Is(true), loc="ui/src/glass/liquid_lens.pion:39:5-76:30")
-    .alpha(.By(full), loc="ui/src/glass/liquid_lens.pion:39:5-77:21")
+    }), loc="ui/src/glass/liquid_lens.pion:61:5-74:55")
+    .shadow_outside(.Is(true), loc="ui/src/glass/liquid_lens.pion:75:5-75:79")
+    .alpha(.By(full), loc="ui/src/glass/liquid_lens.pion:76:5-76:70")
     .ground_drawn(.By(fn() {
       match ground_drawn {
         Some(f) => f(l)
@@ -116,9 +116,9 @@ pub fn liquid_lens_overlay_node(parent : view::View, lens : () -> Double, height
           Option::None => view::ground_as_laid
         }
       }
-    }), loc="ui/src/glass/liquid_lens.pion:39:5-120:8")
+    }), loc="ui/src/glass/liquid_lens.pion:77:5-119:56")
     |> ignore
-  }, loc="ui/src/glass/liquid_lens.pion:36:3-122:5")
+  }, loc="ui/src/glass/liquid_lens.pion:35:3-121:53")
 }
 
 ///|
@@ -144,7 +144,7 @@ pub fn liquid_loupe_node(root : view::View, active : () -> Bool, target : () -> 
   let follow = motion::SpringFollow2D::new()
   root.box(made_for=loc, fn(l) {
     l
-    .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:151:5-152:20")
+    .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:147:5-147:71")
     .over_all(.Is(true))
     .points(.Is(false))
     .presses(.Is(false))
@@ -186,51 +186,51 @@ pub fn liquid_loupe_node(root : view::View, active : () -> Bool, target : () -> 
         follow.capsule_shape(n, width, height, tx, ty)
       }
       at
-      .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:199:9-200:24")
+      .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:189:7-189:73")
       .offset(.By(fn() {
         let (tx, ty) = laid()
         (tx - width / 2.0, ty - height / 2.0)
-      }), loc="ui/src/glass/liquid_lens.pion:199:9-204:12")
-      .width(.Is(Some(width)), loc="ui/src/glass/liquid_lens.pion:199:9-205:32")
-      .height(.Is(Some(height)), loc="ui/src/glass/liquid_lens.pion:199:9-206:34")
-      .radius(.Is(height / 2.0), loc="ui/src/glass/liquid_lens.pion:199:9-207:34")
-      .ground(.By(bg), loc="ui/src/glass/liquid_lens.pion:199:9-208:24")
-      .ground_drawn(.By(fn() { drawn(at) }), loc="ui/src/glass/liquid_lens.pion:199:9-209:46")
+      }), loc="ui/src/glass/liquid_lens.pion:190:7-193:60")
+      .width(.Is(Some(width)), loc="ui/src/glass/liquid_lens.pion:194:7-194:81")
+      .height(.Is(Some(height)), loc="ui/src/glass/liquid_lens.pion:195:7-195:83")
+      .radius(.Is(height / 2.0), loc="ui/src/glass/liquid_lens.pion:196:7-196:83")
+      .ground(.By(bg), loc="ui/src/glass/liquid_lens.pion:197:7-197:73")
+      .ground_drawn(.By(fn() { drawn(at) }), loc="ui/src/glass/liquid_lens.pion:198:7-198:95")
       .magnifies(.By(fn() {
         match read.get() {
           Some(p) => Some((p.0, p.1, zoom))
           Option::None => Option::None
         }
-      }), loc="ui/src/glass/liquid_lens.pion:199:9-215:12")
-      .alpha(.By(fn() { dmin(1.0, follow.held_shown(at)) }), loc="ui/src/glass/liquid_lens.pion:199:9-216:62")
+      }), loc="ui/src/glass/liquid_lens.pion:199:7-204:60")
+      .alpha(.By(fn() { dmin(1.0, follow.held_shown(at)) }), loc="ui/src/glass/liquid_lens.pion:205:7-205:111")
       .scale(.By(fn() {
         let h = follow.held_shown(at)
         // Pop in from 0.78 -> 1.0 (matching iOS 27 UITextLoupeSession appear scale) when resting at 1.0;
         // callers passing grow > 1.0 retain the legacy 1.0 -> grow stretch.
         let s0 = if grow > 1.0 { 1.0 } else { 0.78 }
         s0 + (grow - s0) * h
-      }), loc="ui/src/glass/liquid_lens.pion:199:9-223:12")
+      }), loc="ui/src/glass/liquid_lens.pion:206:7-212:60")
       |> ignore
       at.box(fn(sheen) {
         sheen
-        .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:226:11-227:26")
-        .radius(.Is(height / 2.0), loc="ui/src/glass/liquid_lens.pion:226:11-228:36")
-        .ground_drawn(.By(fn() { drawn(sheen) }), loc="ui/src/glass/liquid_lens.pion:226:11-229:51")
+        .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:216:9-216:76")
+        .radius(.Is(height / 2.0), loc="ui/src/glass/liquid_lens.pion:217:9-217:86")
+        .ground_drawn(.By(fn() { drawn(sheen) }), loc="ui/src/glass/liquid_lens.pion:218:9-218:101")
         .ground(.By(fn() {
           if sheen.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid || follow.held_shown(sheen) <= 0.001 {
             clear
           } else {
             0xFFFFFF14L
           }
-        }), loc="ui/src/glass/liquid_lens.pion:226:11-236:14")
+        }), loc="ui/src/glass/liquid_lens.pion:219:9-225:63")
         |> ignore
-      }, loc="ui/src/glass/liquid_lens.pion:225:9-238:11")
+      }, loc="ui/src/glass/liquid_lens.pion:214:7-227:59")
       |> ignore
       at.box(fn(lens) {
         lens
-        .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:241:11-242:26")
-        .radius(.Is(height / 2.0), loc="ui/src/glass/liquid_lens.pion:241:11-243:36")
-        .ground_drawn(.By(fn() { drawn(lens) }), loc="ui/src/glass/liquid_lens.pion:241:11-244:50")
+        .over(.Is(true), loc="ui/src/glass/liquid_lens.pion:231:9-231:76")
+        .radius(.Is(height / 2.0), loc="ui/src/glass/liquid_lens.pion:232:9-232:86")
+        .ground_drawn(.By(fn() { drawn(lens) }), loc="ui/src/glass/liquid_lens.pion:233:9-233:100")
         .glass(.By(fn() {
           let full = dmin(1.0, follow.held_shown(lens))
           if lens.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid || full <= 0.001 {
@@ -238,14 +238,14 @@ pub fn liquid_loupe_node(root : view::View, active : () -> Bool, target : () -> 
           } else {
             Some(liquid_loupe_glass(full, solid=solid()))
           }
-        }), loc="ui/src/glass/liquid_lens.pion:241:11-252:14")
+        }), loc="ui/src/glass/liquid_lens.pion:234:9-241:63")
         .edge(.By(fn() {
           if (lens.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid) && follow.held_shown(lens) > 0.001 {
             liquid_solid_edge()
           } else {
             (0.0, clear)
           }
-        }), loc="ui/src/glass/liquid_lens.pion:241:11-259:14")
+        }), loc="ui/src/glass/liquid_lens.pion:242:9-248:63")
         .shadow(.By(fn() {
           let full = dmin(1.0, follow.held_shown(lens))
           if full > 0.001 && (shadow_blur > 0.0 || shadow_y > 0.0) {
@@ -255,12 +255,12 @@ pub fn liquid_loupe_node(root : view::View, active : () -> Bool, target : () -> 
           } else {
             shadow_none
           }
-        }), loc="ui/src/glass/liquid_lens.pion:241:11-269:14")
-        .shadow_outside(.Is(true), loc="ui/src/glass/liquid_lens.pion:241:11-270:36")
+        }), loc="ui/src/glass/liquid_lens.pion:249:9-258:63")
+        .shadow_outside(.Is(true), loc="ui/src/glass/liquid_lens.pion:259:9-259:86")
         |> ignore
-      }, loc="ui/src/glass/liquid_lens.pion:240:9-272:11")
+      }, loc="ui/src/glass/liquid_lens.pion:229:7-261:59")
       |> ignore
-    }, loc="ui/src/glass/liquid_lens.pion:184:5-275:6")
-  }, loc="ui/src/glass/liquid_lens.pion:150:3-276:5")
+    }, loc="ui/src/glass/liquid_lens.pion:176:5-263:56")
+  }, loc="ui/src/glass/liquid_lens.pion:145:3-264:54")
   |> ignore
 }

@@ -267,9 +267,9 @@ pub fn DampedDrag::drop_lens(self : DampedDrag) -> Unit {
   // also cancel any pending post-press tail snap on immediate lens drop.
   self.cancel_still()
   self.clear_gest_owner()
-  self.press.put(0.0, loc="ui/src/glass/damped_drag.pion:265:3-265:22")
-  self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:266:3-266:36")
-  self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:267:3-267:36")
+  self.press.put(0.0, loc="ui/src/glass/damped_drag.pion:270:3-270:72")
+  self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:271:3-271:86")
+  self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:272:3-272:86")
 }
 
 ///|
@@ -286,7 +286,7 @@ pub fn DampedDrag::set_bounds(self : DampedDrag, lo~ : Double, hi~ : Double) -> 
 fn DampedDrag::at(self : DampedDrag) -> view::View {
   match self.node.v {
     Some(n) => n
-    Option::None => halt::saying("glass: a DampedDrag moved before it was attached to its node", loc="ui/src/glass/damped_drag.pion:284:13-284:89")
+    Option::None => halt::saying("glass: a DampedDrag moved before it was attached to its node", loc="ui/src/glass/damped_drag.pion:289:21-289:148")
   }
 }
 
@@ -365,10 +365,10 @@ pub fn DampedDrag::press(self : DampedDrag) -> Unit {
   self.cancel_release()
   self.cancel_still()
   self.last.v = Option::None
-  self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:348:3-348:54")
-  self.press.go(n, 1.0, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.pion:349:3-349:55")
-  self.scale_x.go(n, self.held_scale, motion::backdrop_scale_x_spring, loc="ui/src/glass/damped_drag.pion:350:3-350:71")
-  self.scale_y.go(n, self.held_scale, motion::backdrop_scale_y_spring, loc="ui/src/glass/damped_drag.pion:351:3-351:71")
+  self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:368:3-368:104")
+  self.press.go(n, 1.0, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.pion:369:3-369:105")
+  self.scale_x.go(n, self.held_scale, motion::backdrop_scale_x_spring, loc="ui/src/glass/damped_drag.pion:370:3-370:121")
+  self.scale_y.go(n, self.held_scale, motion::backdrop_scale_y_spring, loc="ui/src/glass/damped_drag.pion:371:3-371:121")
 }
 
 ///|
@@ -413,9 +413,9 @@ pub fn DampedDrag::release(self : DampedDrag, within_frac? : Double, relative_tr
   let aim = self.value.target()
   let down = fn() {
     self.clear_gest_owner()
-    self.press.go(n, 0.0, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.pion:396:5-396:57")
-    self.scale_x.go(n, self.rest_scale, motion::backdrop_scale_x_spring, loc="ui/src/glass/damped_drag.pion:397:5-397:73")
-    self.scale_y.go(n, self.rest_scale, motion::backdrop_scale_y_spring, loc="ui/src/glass/damped_drag.pion:398:5-398:73")
+    self.press.go(n, 0.0, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.pion:416:5-416:107")
+    self.scale_x.go(n, self.rest_scale, motion::backdrop_scale_x_spring, loc="ui/src/glass/damped_drag.pion:417:5-417:123")
+    self.scale_y.go(n, self.rest_scale, motion::backdrop_scale_y_spring, loc="ui/src/glass/damped_drag.pion:418:5-418:123")
     // preserve exact backdrop_scale_x/y_spring bounce while visible, then snap hidden tails once press settles
     // (or drops permanently below `press_cutoff`, e.g. segmented lens 0.05 smoothstep alpha floor).
     let down_at = n.cause_at()
@@ -431,11 +431,11 @@ pub fn DampedDrag::release(self : DampedDrag, within_frac? : Double, relative_tr
     }
     if still_at <= down_at {
       if press_cutoff > 0.0 {
-        self.press.put(0.0, loc="ui/src/glass/damped_drag.pion:396:5-396:57")
+        self.press.put(0.0, loc="ui/src/glass/damped_drag.pion:434:9-434:78")
       }
-      self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:397:5-397:73")
-      self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:398:5-398:73")
-      self.speed.put(0.0, loc="ui/src/glass/damped_drag.pion:463:7-463:58")
+      self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:436:7-436:90")
+      self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:437:7-437:90")
+      self.speed.put(0.0, loc="ui/src/glass/damped_drag.pion:438:7-438:76")
     } else {
       self.cancel_still()
       self.stilling_scheduled += 1
@@ -443,13 +443,13 @@ pub fn DampedDrag::release(self : DampedDrag, within_frac? : Double, relative_tr
         self.stilling.v = Option::None
         if !self.pressing() {
           if press_cutoff > 0.0 {
-            self.press.put(0.0, loc="ui/src/glass/damped_drag.pion:396:5-396:57")
+            self.press.put(0.0, loc="ui/src/glass/damped_drag.pion:446:13-446:82")
           }
-          self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:397:5-397:73")
-          self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:398:5-398:73")
-          self.speed.put(0.0, loc="ui/src/glass/damped_drag.pion:463:7-463:58")
+          self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:448:11-448:94")
+          self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:449:11-449:94")
+          self.speed.put(0.0, loc="ui/src/glass/damped_drag.pion:450:11-450:80")
         }
-      }, loc="ui/src/glass/damped_drag.pion:460:5-464:7"))
+      }, loc="ui/src/glass/damped_drag.pion:442:30-452:58"))
     }
   }
   let within = if relative_trip {
@@ -477,7 +477,7 @@ pub fn DampedDrag::release(self : DampedDrag, within_frac? : Double, relative_tr
   let stop = n.at_moment(t, fn() {
     self.letting_go.v = Option::None
     down()
-  }, loc="ui/src/glass/damped_drag.pion:422:14-425:5")
+  }, loc="ui/src/glass/damped_drag.pion:477:14-480:55")
   self.letting_go.v = Some(stop)
 }
 
@@ -492,7 +492,7 @@ pub fn DampedDrag::update_value(self : DampedDrag, v : Double, spec? : motion::S
   match self.last.v {
     Some((was, at)) if now > at && span > 0.0 => {
       let fast = (to - was) / ((now - at) / 1000.0) / span
-      self.speed.go(n, fast, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:440:7-440:59")
+      self.speed.go(n, fast, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:495:7-495:109")
     }
     _ => ()
   }
@@ -501,7 +501,7 @@ pub fn DampedDrag::update_value(self : DampedDrag, v : Double, spec? : motion::S
     Some(s) => s
     Option::None => value_spring(self.threshold)
   }
-  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.pion:449:3-449:27")
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.pion:504:3-504:94")
   self.still_at_rest(n)
 }
 
@@ -514,8 +514,8 @@ fn DampedDrag::still_at_rest(self : DampedDrag, n : view::View) -> Unit {
   self.stilling.v = Some(n.at_moment(end, fn() {
     self.stilling.v = Option::None
     self.last.v = Option::None
-    self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:463:7-463:58")
-  }, loc="ui/src/glass/damped_drag.pion:460:5-464:7"),)
+    self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:517:5-517:106")
+  }, loc="ui/src/glass/damped_drag.pion:514:26-518:54"),)
 }
 
 ///|
@@ -533,8 +533,8 @@ pub fn DampedDrag::settle_to(self : DampedDrag, v : Double, spec? : motion::Spec
     Some(s) => s
     Option::None => value_spring(self.threshold)
   }
-  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.pion:485:3-485:27")
-  self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:486:3-486:54")
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.pion:536:3-536:94")
+  self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:537:3-537:104")
   self.release(within_frac=within_frac, relative_trip=relative_trip, press_cutoff=press_cutoff)
 }
 
@@ -560,7 +560,7 @@ pub fn DampedDrag::tap_switch(self : DampedDrag, owner : view::View, v : Double,
   if !was_lifted && self.pressing() && hops != 0.0 {
     let dir = if hops > 0.0 { 1.0 } else { -1.0 }
     let mag = clamp(hops.abs(), 1.0, 2.0)
-    self.speed.go(owner, 0.0, speed_spring(self.threshold), velocity=dir * (38.0 + 18.0 * (mag - 1.0)), loc="ui/src/glass/damped_drag.pion:486:3-486:54")
+    self.speed.go(owner, 0.0, speed_spring(self.threshold), velocity=dir * (38.0 + 18.0 * (mag - 1.0)), loc="ui/src/glass/damped_drag.pion:563:5-563:154")
   }
 }
 
@@ -591,8 +591,8 @@ pub fn DampedDrag::slide_to(self : DampedDrag, v : Double, spec? : motion::Spec)
     Some(s) => s
     Option::None => value_spring(self.threshold)
   }
-  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.pion:518:3-518:27")
-  self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:519:3-519:54")
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.pion:594:3-594:94")
+  self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:595:3-595:104")
   if had_release && (to - prev_target).abs() > 0.0 {
     let (wf, rel, pc) = self.last_release.v
     self.release(within_frac=wf, relative_trip=rel, press_cutoff=pc)

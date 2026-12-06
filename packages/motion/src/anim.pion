@@ -319,7 +319,7 @@ pub fn Anim::animate(self : Anim, c : ui::Ctx, target : Double, spec : Spec, vel
       // 4066.666666666667 for 4066.6666666666665, from now)
       if at > c.moment() + ui::same_moment_ms {
         let s = "Anim::animate: start_at \{at.to_string()} is later than now (\{c.moment().to_string()}), told at \{loc}"
-        halt::saying(s, loc="anim.pion:336:9")
+        halt::saying(s, loc="anim.pion:322:9")
       }
       if at > c.moment() {
         c.moment()

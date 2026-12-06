@@ -138,7 +138,7 @@ test "a ThumbHash drawn back as the reference does, and its proportions" {
       if !(thumbhash_ratio(hash) == Some(5.0 / 7.0)) { panic("assert_eq failed at pixels_test.pion:138") }
       { let actual_1 = thumbhash("\x01\x02".to_bytes()); if !(actual_1 == None) { panic("assert_eq failed at pixels_test.pion:139") } }
     }
-    _ => { { let actual_2 = "no picture"; panic("abort: fail at " + "pixels_test.pion:118" + ": " + actual_2) } }
+    _ => { { let actual_2 = "no picture"; panic("abort: fail at " + "pixels_test.pion:141" + ": " + actual_2) } }
   }
 }
 
@@ -273,7 +273,7 @@ test "a 4-bit indexed PNG with PLTE and tRNS decodes back to its size and RGBA p
           if !(rgba[i * 4 + 3] == alphas[idx]) { panic("assert_eq failed at pixels_test.pion:273") }
         }
       }
-      _ => { { let actual_3 = "decode_png failed"; panic("abort: fail at " + "pixels_test.pion:251" + ": " + actual_3) } }
+      _ => { { let actual_3 = "decode_png failed"; panic("abort: fail at " + "pixels_test.pion:276" + ": " + actual_3) } }
     }
   }
 }

@@ -314,7 +314,7 @@ fn Ctx::bar_hand(self : Ctx, id : Int) -> (Bool, Bool) {
 /// said to be stays (a fling, a glide: what moves with the bar).
 fn Ctx::bar_moved(self : Ctx, id : Int) -> Unit {
   match (bars_hand.get(id), self.bar_owner(id)) {
-    (Some(s), Some((b, _, _))) => s.set((b.near, b.held), loc="ui/src/ui/scroll_bar.pion:332:36")
+    (Some(s), Some((b, _, _))) => s.set((b.near, b.held), loc="ui/src/ui/scroll_bar.pion:317:35")
     _ => ()
   }
   let again = fn(who : Mover, m : Moving, what : String) {

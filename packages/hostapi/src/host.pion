@@ -370,7 +370,7 @@ pub fn Host::noop() -> Host {
     app_tell: fn(_, _) { () },
     set_site_name: fn(_) { () },
     mods_held: fn() { 0 },
-    run: fn(_, _, _, _, _, _) { halt::saying("mbui: no host: an app's main imports mbui/host", loc="host.pion:369:33") },
+    run: fn(_, _, _, _, _, _) { halt::saying("mbui: no host: an app's main imports mbui/host", loc="host.pion:373:33") },
     now: fn() { 0.0 },
     wall_ms: fn() { 0.0 },
     clock_at_wall: Option::None,

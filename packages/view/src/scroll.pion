@@ -535,7 +535,7 @@ pub fn Scroll::grew_above(self : Scroll, d : Double) -> Unit {
         Option::None => ()
       }
     })
-  } else { halt::saying("Scroll::grew_above: a page's list's (Scroll::list) alone", loc="scroll.pion:537:29") }
+  } else { halt::saying("Scroll::grew_above: a page's list's (Scroll::list) alone", loc="scroll.pion:538:12") }
 }
 
 ///|
@@ -1180,7 +1180,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     let at_foot = signals::computed_scoped(fn(_) {
       let most = s.most_now()
       s.x.get() == Double::from_bits(0x7ff0000000000000L) || s.drawn(self.tree) >= most - 0.5
-    }, same=fn(a, b) { a == b }, loc="scroll.pion:1231:19")
+    }, same=fn(a, b) { a == b }, loc="scroll.pion:1180:19")
     s.at_foot_said = Some(fn() { at_foot.get() })
   }
   // (its keys, down a column: Home, End, the pages, the lines, as an old view's list's: scroll_keys.pion)
@@ -1427,7 +1427,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
                 (s.fill)(Option::None, Option::None, true)
                 rounds = rounds + 1
                 if rounds > 8 {
-                  halt::saying("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on", loc="scroll.pion:1478:19")
+                  halt::saying("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on", loc="scroll.pion:1430:19")
                 }
               }
             } else {

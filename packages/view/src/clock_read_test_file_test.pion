@@ -1,0 +1,20 @@
+///|
+test "clock_read test_file: tests by name, whatever the extension" {
+  debug_assert(test_file("ui/src/ui/nav_view_test.pion"), "a _test.pion file is a test's")
+  debug_assert(test_file("src/controls/accordion_node_wbtest.pion"), "a _wbtest.pion file is a test's")
+  // An app's places may still name older source files: the extension does not decide.
+  let old_ext = "m" + "bt"
+  debug_assert(test_file("src/controls/accordion_node_wbtest." + old_ext), "a _wbtest file of another extension is a test's")
+  debug_assert(test_file("src/ui/clock_in_binding_test." + old_ext), "a _test file of another extension is a test's")
+  debug_assert(test_file("dir.v2/nav_test"), "no extension: the name alone")
+  debug_assert(!test_file("ui/src/ui/nav_view.pion"), "a source file is not a test's")
+  debug_assert(!test_file("src/test_helper.pion"), "test_ leading the name is not a test's")
+  debug_assert(!test_file("src/latest.pion"), "a name merely ending in test is not a test's")
+  debug_assert(!test_file("src/x_test.d/view.pion"), "a test's directory does not make its files tests")
+}
+
+///|
+test "clock_read_fault: drawn_at in an older-extension test file is not counted" {
+  let place = "src/controls/accordion_node_wbtest." + "m" + "bt:11"
+  debug_assert(clock_read_fault("drawn_at", place, []) == Option::None, "test file places are never faults")
+}

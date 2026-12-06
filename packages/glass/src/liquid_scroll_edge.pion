@@ -23,7 +23,7 @@ pub fn liquid_scroll_edge_fill_decorate(fill : view::View, bg : () -> Int64, act
     } else {
       Option::None
     }
-  }), loc="ui/src/glass/liquid_scroll_edge.pion:19:3-27:4")
+  }), loc="ui/src/glass/liquid_scroll_edge.pion:20:3-26:60")
 }
 
 ///|
@@ -42,21 +42,21 @@ pub fn liquid_scroll_edge_node(parent : view::View, base_h : (view::View) -> Dou
 
   let build_scrim = fn(scrim : view::View) {
     scrim
-    .width_share(.Is(1.0), loc="ui/src/glass/liquid_scroll_edge.pion:51:5-52:26")
-    .height(.By(fn() { Some(base_h(scrim)) }), loc="ui/src/glass/liquid_scroll_edge.pion:51:5-53:46")
+    .width_share(.Is(1.0), loc="ui/src/glass/liquid_scroll_edge.pion:45:5-45:82")
+    .height(.By(fn() { Some(base_h(scrim)) }), loc="ui/src/glass/liquid_scroll_edge.pion:46:5-46:102")
     .fades(.By(fn() {
       match side {
         ScrollEdgeSide::Top => (0.0, 0.0, 0.0, fade_h(scrim))
         ScrollEdgeSide::Bottom => (0.0, fade_h(scrim), 0.0, 0.0)
       }
-    }), loc="ui/src/glass/liquid_scroll_edge.pion:51:5-61:6")
+    }), loc="ui/src/glass/liquid_scroll_edge.pion:47:5-52:62")
     |> ignore
     scrim.box(fn(fill) {
       // Register fill in inputs_in via pointed() while keeping points=false when shield=true so Tree::target_at
       // visits fill and applies Node::covers to block click-through onto scrolled content without affecting hover.
       fill
-      .width_share(.Is(1.0), loc="ui/src/glass/liquid_scroll_edge.pion:66:7-67:28")
-      .height_share(.Is(1.0), loc="ui/src/glass/liquid_scroll_edge.pion:66:7-68:29")
+      .width_share(.Is(1.0), loc="ui/src/glass/liquid_scroll_edge.pion:58:7-58:84")
+      .height_share(.Is(1.0), loc="ui/src/glass/liquid_scroll_edge.pion:59:7-59:85")
       .glass(.By(fn() {
         if base_h(fill) > 0.0 {
           let color = match bg_by {
@@ -71,25 +71,25 @@ pub fn liquid_scroll_edge_node(parent : view::View, base_h : (view::View) -> Dou
         } else {
           Option::None
         }
-      }), loc="ui/src/glass/liquid_scroll_edge.pion:66:7-85:8")
+      }), loc="ui/src/glass/liquid_scroll_edge.pion:60:7-74:64")
       .points(.Is(false))
       |> ignore
       if shield {
         signals::untracked(fn() { fill.pointed() }) |> ignore
       }
-    }, loc="ui/src/glass/liquid_scroll_edge.pion:63:5-91:7")
+    }, loc="ui/src/glass/liquid_scroll_edge.pion:54:5-80:61")
     |> ignore
   }
   match side {
     ScrollEdgeSide::Top =>
     parent.box(made_for=loc, fn(scrim) {
-      scrim.over(.Is(true), from_top=from_top, loc="ui/src/glass/liquid_scroll_edge.pion:97:9-97:40") |> ignore
+      scrim.over(.Is(true), from_top=from_top, loc="ui/src/glass/liquid_scroll_edge.pion:86:7-86:102") |> ignore
       build_scrim(scrim)
-    }, loc="ui/src/glass/liquid_scroll_edge.pion:96:7-99:9")
+    }, loc="ui/src/glass/liquid_scroll_edge.pion:85:5-88:61")
     ScrollEdgeSide::Bottom =>
     parent.box(made_for=loc, fn(wrap) {
-      wrap.over(.Is(true), loc="ui/src/glass/liquid_scroll_edge.pion:102:9-102:28").points(.Is(false)).lies_along(.Is(.End), loc="ui/src/glass/liquid_scroll_edge.pion:102:9-102:66") |> ignore
-      wrap.box(build_scrim, loc="ui/src/glass/liquid_scroll_edge.pion:103:9-103:30") |> ignore
-    }, loc="ui/src/glass/liquid_scroll_edge.pion:101:7-104:9")
+      wrap.over(.Is(true), loc="ui/src/glass/liquid_scroll_edge.pion:91:7-91:84").points(.Is(false)).lies_along(.Is(.End), loc="ui/src/glass/liquid_scroll_edge.pion:91:7-91:182") |> ignore
+      wrap.box(build_scrim, loc="ui/src/glass/liquid_scroll_edge.pion:92:7-92:85") |> ignore
+    }, loc="ui/src/glass/liquid_scroll_edge.pion:90:5-93:63")
   }
 }

@@ -205,7 +205,7 @@ pub fn ripple(c : ui::Ctx, id : Int, corner : Double, ink? : Int64, out_x? : Dou
   let sink_key = "\u{2}sink/\{id}"
   // (how far it is sunk read as it is drawn: told as it is built, @motion.told)
   if c.own_ground(holder) && (on || collections::ordered_map_contains_mapkey(anims, c.id(sink_key))) {
-    let sunk = told(c, sink_key, if on { 1.0 } else { 0.0 }, spec=sink_spring, loc="ripple.pion:212:16")
+    let sunk = told(c, sink_key, if on { 1.0 } else { 0.0 }, spec=sink_spring, loc="ripple.pion:208:16")
     match c.laid_size(id) {
       Some((bw, bh)) if bw > 0.0 && bh > 0.0 => {
         let most = dmin(press_sink_most, press_sink / dmax(bw, bh))

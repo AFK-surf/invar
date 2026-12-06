@@ -58,7 +58,7 @@ pub fn InteractiveHighlight::attach(self : InteractiveHighlight, n : view::View)
 fn InteractiveHighlight::at(self : InteractiveHighlight) -> view::View {
   match self.node.v {
     Some(n) => n
-    Option::None => halt::saying("glass: an InteractiveHighlight pressed before it was attached to its node", loc="ui/src/glass/interactive_highlight.pion:53:13-53:102")
+    Option::None => halt::saying("glass: an InteractiveHighlight pressed before it was attached to its node", loc="ui/src/glass/interactive_highlight.pion:61:21-61:170")
   }
 }
 
@@ -68,26 +68,26 @@ pub fn InteractiveHighlight::down(self : InteractiveHighlight, x : Double, y : D
   let n = self.at()
   self.start.set((x, y))
   self.size.set((w, h))
-  self.dx.put(0.0, loc="ui/src/glass/interactive_highlight.pion:69:3-69:19")
-  self.dy.put(0.0, loc="ui/src/glass/interactive_highlight.pion:70:3-70:19")
-  self.press.go(n, 1.0, press_spring(0.001), loc="ui/src/glass/interactive_highlight.pion:71:3-71:45")
+  self.dx.put(0.0, loc="ui/src/glass/interactive_highlight.pion:71:3-71:77")
+  self.dy.put(0.0, loc="ui/src/glass/interactive_highlight.pion:72:3-72:77")
+  self.press.go(n, 1.0, press_spring(0.001), loc="ui/src/glass/interactive_highlight.pion:73:3-73:103")
 }
 
 ///|
 /// The finger moved to (`x`, `y`) of the glass (positionAnimation.snapTo): its way there at once.
 pub fn InteractiveHighlight::moved(self : InteractiveHighlight, x : Double, y : Double) -> Unit {
   let (sx, sy) = self.start.untracked()
-  self.dx.put(x - sx, loc="ui/src/glass/interactive_highlight.pion:78:3-78:22")
-  self.dy.put(y - sy, loc="ui/src/glass/interactive_highlight.pion:79:3-79:22")
+  self.dx.put(x - sx, loc="ui/src/glass/interactive_highlight.pion:80:3-80:80")
+  self.dy.put(y - sy, loc="ui/src/glass/interactive_highlight.pion:81:3-81:80")
 }
 
 ///|
 /// The finger let go or called off (onDragEnd, onDragCancel): its press goes down, its way back to where it went down.
 pub fn InteractiveHighlight::up(self : InteractiveHighlight) -> Unit {
   let n = self.at()
-  self.press.go(n, 0.0, press_spring(0.001), loc="ui/src/glass/interactive_highlight.pion:86:3-86:45")
-  self.dx.go(n, 0.0, highlight_spring(0.5), loc="ui/src/glass/interactive_highlight.pion:87:3-87:44")
-  self.dy.go(n, 0.0, highlight_spring(0.5), loc="ui/src/glass/interactive_highlight.pion:88:3-88:44")
+  self.press.go(n, 0.0, press_spring(0.001), loc="ui/src/glass/interactive_highlight.pion:88:3-88:103")
+  self.dx.go(n, 0.0, highlight_spring(0.5), loc="ui/src/glass/interactive_highlight.pion:89:3-89:102")
+  self.dy.go(n, 0.0, highlight_spring(0.5), loc="ui/src/glass/interactive_highlight.pion:90:3-90:102")
 }
 
 ///|

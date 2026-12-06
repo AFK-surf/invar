@@ -131,7 +131,7 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
       Option::None => measured(k.0, k.1)
       _ => panic("unreachable")
     }
-  }, loc="ui/src/view/tracks.pion:88:17")
+  }, loc="ui/src/view/tracks.pion:86:17")
   let widths = signals::computed(fn(_) {
     let (e, r) = (extents.get(), room())
     match kept {

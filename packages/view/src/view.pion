@@ -8798,7 +8798,7 @@ fn Tree::takes_rects(self : Tree, n : Node, w : Double, h : Double, at : Double)
   let u = match unit.v {
     Some(u) => u
     Option::None => {
-      let u = signals::computed(fn(_) { f(w, h, at) }, loc="ui/src/view/view.pion:9474:15")
+      let u = signals::computed(fn(_) { f(w, h, at) }, loc="ui/src/view/view.pion:8801:15")
       n.input_mut().takes_units.push((u, w, h, at))
       u
     }
@@ -8822,7 +8822,7 @@ pub fn View::takes(self : View, areas : (Double, Double, Double) -> Array[(Doubl
 pub fn View::hosted_takes(self : View, f : (Double, Double, Double) -> Bool) -> View {
   // (a node of the tree's own says where it takes one as rects, View::takes: what a host under it is told the same)
   if self.live() is Some(n) && !n.hosted {
-    halt::saying("hosted_takes of a node hosting nothing: View::takes", loc="ui/src/view/view.pion:9501:5")
+    halt::saying("hosted_takes of a node hosting nothing: View::takes", loc="ui/src/view/view.pion:8825:5")
   }
   self.takes_so(Takes::AsHosted(f))
 }
@@ -9223,7 +9223,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
   let hold_ms = match (hold, through) {
     (Some((ms, _)), None) | (None, Some(ms)) => Some(ms)
     (None, None) => None
-    _ => halt::saying("a gesture's hold told or handed through, not both", loc="ui/src/view/view.pion:9908:10")
+    _ => halt::saying("a gesture's hold told or handed through, not both", loc="ui/src/view/view.pion:9226:10")
   }
   // (where the finger is, within the slop: where a hold handed through is handed)
   let last = signals::ref_new((0.0, 0.0))
@@ -18434,7 +18434,7 @@ pub fn View::hosted(self : View, make? : (View) -> Unit) -> View {
     tree.said_marked(v.at, kids=true)
     tree.hosting = v.at
     make(v)
-  }, loc="ui/src/view/view.pion:18449:3")
+  }, loc="ui/src/view/view.pion:18429:3")
 }
 
 ///|
