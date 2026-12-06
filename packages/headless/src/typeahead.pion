@@ -19,7 +19,7 @@ import "view"
 /// ASCII A..Z folded to a..z for case-insensitive typeahead matching.
 fn typeahead_small(s : String) -> String {
   let b = StringBuilder()
-  { let __mbt_s_18 = s; let __mbt_sn_18 = __mbt_s_18.length(); let mut __mbt_sp_18 = 0; while __mbt_sp_18 < __mbt_sn_18 { let (__mbt_ch_18, __mbt_spn_18) = utf16::cursor_step(__mbt_s_18, __mbt_sp_18); __mbt_sp_18 = __mbt_spn_18; let c = __mbt_ch_18;
+  { let text_v = s; let text_len = text_v.length(); let mut pos_v = 0; while pos_v < text_len { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let c = cp_v;
     if c >= 'A' && c <= 'Z' {
       b.write_char((c.to_int() + 32).unsafe_to_char())
     } else {

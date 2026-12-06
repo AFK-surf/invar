@@ -23,11 +23,11 @@ pub fn repeat_hold(v : view::View, step : () -> Unit, delay_ms? : Double, interv
     cancel.v = fn() { }
   }
   let delay = if delay_ms < 0.0 { 0.0 } else { delay_ms }
-  let __mbt_cap_1_cancel = cancel; let __mbt_cap_1_disabled = disabled; let __mbt_cap_1_interval_ms = interval_ms; let __mbt_cap_1_step = step; let __mbt_cap_1_stopped = stopped; let __mbt_cap_1_v = v; ()
+  let cancel_cap = cancel; let disabled_cap = disabled; let interval_ms_cap = interval_ms; let step_cap = step; let stopped_cap = stopped; let v_cap = v; ()
   v.reacts(fn() { !stopped.get() && v.pressed() && v.takes_input() && !disabled() }, fn(holding) {
     clear_timer()
     if holding && interval_ms > 0.0 {
-      __mbt_local_repeat_hold_schedule_1(__mbt_cap_1_cancel, __mbt_cap_1_disabled, __mbt_cap_1_interval_ms, __mbt_cap_1_step, __mbt_cap_1_stopped, __mbt_cap_1_v, v.cause_at() + delay)
+      repeat_hold_schedule(cancel_cap, disabled_cap, interval_ms_cap, step_cap, stopped_cap, v_cap, v.cause_at() + delay)
     }
   })
   let stop = fn() {
@@ -39,24 +39,24 @@ pub fn repeat_hold(v : view::View, step : () -> Unit, delay_ms? : Double, interv
   v.owns(stop) |> ignore
   stop
 }
-fn __mbt_local_repeat_hold_schedule_1(__mbt_cap_1_cancel : signals::Ref[() -> Unit], __mbt_cap_1_disabled : () -> Bool, __mbt_cap_1_interval_ms : Double, __mbt_cap_1_step : () -> Unit, __mbt_cap_1_stopped : signals::Signal[Bool], __mbt_cap_1_v : view::View, target_at : Double) -> Unit {
-  if __mbt_cap_1_stopped.untracked() || __mbt_cap_1_interval_ms <= 0.0 {
+fn repeat_hold_schedule(cancel_cap : signals::Ref[() -> Unit], disabled_cap : () -> Bool, interval_ms_cap : Double, step_cap : () -> Unit, stopped_cap : signals::Signal[Bool], v_cap : view::View, target_at : Double) -> Unit {
+  if stopped_cap.untracked() || interval_ms_cap <= 0.0 {
     return
   }
-  __mbt_cap_1_cancel.v = __mbt_cap_1_v.at_moment(target_at, fn() {
-    __mbt_cap_1_cancel.v = fn() { }
-    let still = !__mbt_cap_1_stopped.untracked() &&
-    __mbt_cap_1_v.alive() &&
-    signals::untracked(fn() { __mbt_cap_1_v.pressed() && __mbt_cap_1_v.takes_input() && !__mbt_cap_1_disabled() })
+  cancel_cap.v = v_cap.at_moment(target_at, fn() {
+    cancel_cap.v = fn() { }
+    let still = !stopped_cap.untracked() &&
+    v_cap.alive() &&
+    signals::untracked(fn() { v_cap.pressed() && v_cap.takes_input() && !disabled_cap() })
     if !still {
       return
     }
-    __mbt_cap_1_step()
-    let keep = !__mbt_cap_1_stopped.untracked() &&
-    __mbt_cap_1_v.alive() &&
-    signals::untracked(fn() { __mbt_cap_1_v.pressed() && __mbt_cap_1_v.takes_input() && !__mbt_cap_1_disabled() })
+    step_cap()
+    let keep = !stopped_cap.untracked() &&
+    v_cap.alive() &&
+    signals::untracked(fn() { v_cap.pressed() && v_cap.takes_input() && !disabled_cap() })
     if keep {
-      __mbt_local_repeat_hold_schedule_1(__mbt_cap_1_cancel, __mbt_cap_1_disabled, __mbt_cap_1_interval_ms, __mbt_cap_1_step, __mbt_cap_1_stopped, __mbt_cap_1_v, target_at + __mbt_cap_1_interval_ms)
+      repeat_hold_schedule(cancel_cap, disabled_cap, interval_ms_cap, step_cap, stopped_cap, v_cap, target_at + interval_ms_cap)
     }
   })
 }

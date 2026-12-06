@@ -5,8 +5,8 @@ import "ui"
 // Compose's numbers: curves (CSS's cubic-beziers, as Compose's CubicBezierEasing plays them), and how something
 // animates (Compose's AnimationSpec): springs by damping ratio and stiffness in closed form (SpringSimulation), with
 // Compose's own reckoning of how long they take (SpringEstimation), tweens of whole milliseconds on a curve. Equal,
-// frame for frame, to what Compose's animation-core prints (scripts/compose_ref.sh, motion_test.mbt). Motion's own
-// transitions are a Spec too (Motion: transition.mbt).
+// frame for frame, to what Compose's animation-core prints (scripts/compose_ref.sh, motion_test.pion). Motion's own
+// transitions are a Spec too (Motion: transition.pion).
 
 ///|
 /// How something animates (Compose's AnimationSpec): a spring by damping

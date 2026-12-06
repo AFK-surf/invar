@@ -1,6 +1,6 @@
 // Crisp geometric vector icons for Invar Liquid Glass Studio, built solely on `paint::shape_of`, `paint::arc`,
 // and `view::View::shapes` in a 24×24 logical coordinate system scaled by `size / 24.0`.
-// Ported from upstream libs/liquid-glass/src/pages/icons.mbt (see NOTICE).
+// Ported from upstream `libs/liquid-glass/src/pages/icons` (see NOTICE).
 
 import "lg"
 import "paint"

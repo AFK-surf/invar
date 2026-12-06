@@ -57,7 +57,7 @@ pub fn ScrubberLook::new(heights? : (Double, Double, Double), track_color? : () 
 
 pub fn fluid_scrubber_look(parent : view::View, progress : (view::View) -> Double, swell : (view::View) -> Double, look : ScrubberLook, loc~ : String = "") -> Unit {
   parent.by_room(loc=loc, fn(inner, room) {
-    inner.alpha(.By(fn() { if (look.disabled)() { 0.5 } else { 1.0 } }), loc="ui/src/glass/fluid_scrubber.mbt:64:5-64:72") |> ignore
+    inner.alpha(.By(fn() { if (look.disabled)() { 0.5 } else { 1.0 } }), loc="ui/src/glass/fluid_scrubber.pion:64:5-64:72") |> ignore
     let w = fn() { room.width() }
     let bh = fn() { room.height().unwrap_or(look.active_h) }
     let track_h_at = fn(n : view::View) -> Double {
@@ -71,18 +71,18 @@ pub fn fluid_scrubber_look(parent : view::View, progress : (view::View) -> Doubl
     // 1. Base capsule track (clips children to its live `ground_drawn` capsule SDF)
     inner.box(fn(track) {
       track
-      .over(.Is(true), loc="ui/src/glass/fluid_scrubber.mbt:77:7-78:22")
+      .over(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:77:7-78:22")
       .points(.Is(false))
-      .clips(.Is(true), loc="ui/src/glass/fluid_scrubber.mbt:77:7-80:23")
-      .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.mbt:77:7-81:37")
-      .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.mbt:77:7-82:39")
-      .ground(.By(look.track_color), loc="ui/src/glass/fluid_scrubber.mbt:77:7-83:36")
+      .clips(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:77:7-80:23")
+      .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.pion:77:7-81:37")
+      .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.pion:77:7-82:39")
+      .ground(.By(look.track_color), loc="ui/src/glass/fluid_scrubber.pion:77:7-83:36")
       .ground_drawn(.By(fn() {
         let h = track_h_at(track)
         let box_h = bh()
         let cr = h / 2.0
         view::GroundShape::{ dx: 0.0, dy: (box_h - h) / 2.0, dw: 0.0, dh: h - box_h, corners: Some((cr, cr, cr, cr)) }
-      }), loc="ui/src/glass/fluid_scrubber.mbt:77:7-89:10")
+      }), loc="ui/src/glass/fluid_scrubber.pion:77:7-89:10")
       |> ignore
       // 2. Optional full-width buffered segment (0% hidden, 100%+ clamped to w(), clipped by track capsule)
       match look.buffered {
@@ -90,24 +90,24 @@ pub fn fluid_scrubber_look(parent : view::View, progress : (view::View) -> Doubl
         track.box(fn(buf) {
           let buf_w = fn() { w() * clamp(buf_fn(), 0.0, 1.0) }
           buf
-          .over(.Is(true), loc="ui/src/glass/fluid_scrubber.mbt:96:13-97:28")
+          .over(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:96:13-97:28")
           .points(.Is(false))
-          .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.mbt:96:13-99:43")
-          .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.mbt:96:13-100:45")
-          .alpha(.By(fn() { if buf_w() <= 0.0 { 0.0 } else { 1.0 } }), loc="ui/src/glass/fluid_scrubber.mbt:96:13-101:72")
+          .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.pion:96:13-99:43")
+          .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.pion:96:13-100:45")
+          .alpha(.By(fn() { if buf_w() <= 0.0 { 0.0 } else { 1.0 } }), loc="ui/src/glass/fluid_scrubber.pion:96:13-101:72")
           .ground(.By(fn() {
             match look.buffered_color {
               Some(f) => f()
               Option::None => (look.track_color)()
             }
-          }), loc="ui/src/glass/fluid_scrubber.mbt:96:13-107:16")
+          }), loc="ui/src/glass/fluid_scrubber.pion:96:13-107:16")
           .ground_drawn(.By(fn() {
             let h = track_h_at(buf)
             let box_h = bh()
             view::GroundShape::{ dx: 0.0, dy: (box_h - h) / 2.0, dw: buf_w() - w(), dh: h - box_h, corners: Some((0.0, 0.0, 0.0, 0.0)) }
-          }), loc="ui/src/glass/fluid_scrubber.mbt:96:13-112:16")
+          }), loc="ui/src/glass/fluid_scrubber.pion:96:13-112:16")
           |> ignore
-        }, loc="ui/src/glass/fluid_scrubber.mbt:94:11-114:13")
+        }, loc="ui/src/glass/fluid_scrubber.pion:94:11-114:13")
         |> ignore
         Option::None => ()
       }
@@ -115,51 +115,51 @@ pub fn fluid_scrubber_look(parent : view::View, progress : (view::View) -> Doubl
       track.box(fn(fill) {
         let fill_w = fn(n : view::View) { w() * clamp(progress(n), 0.0, 1.0) }
         fill
-        .over(.Is(true), loc="ui/src/glass/fluid_scrubber.mbt:121:9-122:24")
+        .over(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:121:9-122:24")
         .points(.Is(false))
-        .adaptive_ink(.Is(true), loc="ui/src/glass/fluid_scrubber.mbt:121:9-124:32")
-        .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.mbt:121:9-125:39")
-        .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.mbt:121:9-126:41")
-        .alpha(.By(fn() { if fill_w(fill) <= 0.0 { 0.0 } else { 1.0 } }), loc="ui/src/glass/fluid_scrubber.mbt:121:9-127:73")
-        .ground(.By(look.fill_color), loc="ui/src/glass/fluid_scrubber.mbt:121:9-128:37")
+        .adaptive_ink(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:121:9-124:32")
+        .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.pion:121:9-125:39")
+        .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.pion:121:9-126:41")
+        .alpha(.By(fn() { if fill_w(fill) <= 0.0 { 0.0 } else { 1.0 } }), loc="ui/src/glass/fluid_scrubber.pion:121:9-127:73")
+        .ground(.By(look.fill_color), loc="ui/src/glass/fluid_scrubber.pion:121:9-128:37")
         .ground_drawn(.By(fn() {
           let h = track_h_at(fill)
           let box_h = bh()
           view::GroundShape::{ dx: 0.0, dy: (box_h - h) / 2.0, dw: fill_w(fill) - w(), dh: h - box_h, corners: Some((0.0, 0.0, 0.0, 0.0)) }
-        }), loc="ui/src/glass/fluid_scrubber.mbt:121:9-133:12")
+        }), loc="ui/src/glass/fluid_scrubber.pion:121:9-133:12")
         |> ignore
-      }, loc="ui/src/glass/fluid_scrubber.mbt:119:7-135:9")
+      }, loc="ui/src/glass/fluid_scrubber.pion:119:7-135:9")
       |> ignore
-    }, loc="ui/src/glass/fluid_scrubber.mbt:76:5-137:7")
+    }, loc="ui/src/glass/fluid_scrubber.pion:76:5-137:7")
     |> ignore
     // 4. Optional keyboard focus ring (sibling of track so 2pt outset pill is never clipped by track)
     match look.focus_shown {
       Some(shown_fn) =>
       inner.show(shown_fn, fn(ring) {
         ring
-        .over(.Is(true), loc="ui/src/glass/fluid_scrubber.mbt:143:11-144:26")
+        .over(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:143:11-144:26")
         .points(.Is(false))
-        .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.mbt:143:11-146:41")
-        .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.mbt:143:11-147:43")
+        .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.pion:143:11-146:41")
+        .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.pion:143:11-147:43")
         .edge(.By(fn() {
           let col = match look.focus_color {
             Some(f) => f()
             Option::None => colors().accent
           }
           (2.0, col)
-        }), loc="ui/src/glass/fluid_scrubber.mbt:143:11-154:14")
+        }), loc="ui/src/glass/fluid_scrubber.pion:143:11-154:14")
         .ground_drawn(.By(fn() {
           let h = track_h_at(ring) + 4.0
           let box_h = bh()
           let cr = h / 2.0
           view::GroundShape::{ dx: -2.0, dy: (box_h - h) / 2.0, dw: 4.0, dh: h - box_h, corners: Some((cr, cr, cr, cr)) }
-        }), loc="ui/src/glass/fluid_scrubber.mbt:143:11-160:14")
+        }), loc="ui/src/glass/fluid_scrubber.pion:143:11-160:14")
         |> ignore
-      }, loc="ui/src/glass/fluid_scrubber.mbt:142:9-162:11")
+      }, loc="ui/src/glass/fluid_scrubber.pion:142:9-162:11")
       Option::None => ()
     }
   })
-  .fills_across(.Is(true), loc="ui/src/glass/fluid_scrubber.mbt:63:3-166:26")
-  .grow(.Is(1.0), loc="ui/src/glass/fluid_scrubber.mbt:63:3-167:17")
+  .fills_across(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:63:3-166:26")
+  .grow(.Is(1.0), loc="ui/src/glass/fluid_scrubber.pion:63:3-167:17")
   |> ignore
 }

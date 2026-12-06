@@ -2,7 +2,7 @@ import "view"
 
 // The toggle group: a row (or a column) of toggle buttons, each on or off (a text's bold, italic and underline: `Multiple`)
 // or at most one on at a time (its alignment: `Single`). The group is read out a `Group` called by its label; each item
-// (`ToggleGroup::item`) is a toggle button (toggle.mbt, `ToggleKind::Button`: read out a button pressed while it is on,
+// (`ToggleGroup::item`) is a toggle button (toggle.pion, `ToggleKind::Button`: read out a button pressed while it is on,
 // pressed by the pointer, Enter or Space, a screen reader's Activate), telling its caller what it is to be.
 //
 // Which are on is its caller's (`is_on`), told the key of an item and what it is to be (`turn`): `Single`, where an
@@ -75,7 +75,7 @@ pub fn toggle_group[K](parent : view::View, label : () -> String, is_on : (K) ->
 }
 
 ///|
-/// An item of `key` in `parent` (the group's node or a part of it), called `label`: a toggle button (toggle.mbt), on
+/// An item of `key` in `parent` (the group's node or a part of it), called `label`: a toggle button (toggle.pion), on
 /// while `is_on` says so of its key, pressed `turn` told the other; `disabled` while it alone takes no press and no
 /// focus. `look` as the toggle's. Its node.
 

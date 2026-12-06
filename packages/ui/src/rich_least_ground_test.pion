@@ -14,7 +14,7 @@ fn rlg_check(cond : Bool, msg : String) -> Unit {
 test "a chip on a ground of its own is as narrow as its whole line, its words broken nowhere within it" {
   let _ = Tester::new(fn(_c : Ctx) { () }, w=300.0, h=300.0)
   let ground = Some(text::Ground::{ room: 0.4, height: 1.4, corner: 0.3, after: 0.2 })
-  let path = "libs/ui/src/controls/table_node.mbt:152"
+  let path = "libs/ui/src/controls/table_node.pion:152"
   let chip = [text::span(path, mono=true, scale=0.88, bg=0x0000000FL, ground=ground)]
   let least = view_runs_least(chip, view::words_plain, view::runs_plain, 1.0)
   let line = view_runs_measure(chip, view::words_plain, view::runs_plain, -1.0, 1.0).0

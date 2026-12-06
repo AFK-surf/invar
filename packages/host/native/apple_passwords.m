@@ -1,4 +1,4 @@
-// This device's password manager for the macOS host (host_native.mbt `pw_*`, hostapi/passwords.mbt): 1Password's
+// This device's password manager for the macOS host (host_native.pion `pw_*`, packages/hostapi/src/passwords.pion): 1Password's
 // command-line tool `op`, run without a window with the arguments the app gives (never through a shell), its output
 // kept until the app takes it. `op` signed in through 1Password's desktop app asks the person itself (Touch ID, in its
 // own window). Found where Homebrew and 1Password's installer put it, else on PATH. None on iOS.
@@ -41,7 +41,7 @@ static NSString *op_path(void) {
 int32_t mb_host_passwords_able(void) { return 1; }
 
 /// Run `id` ended (or never started): the app told on the main thread, between frames (MB_OUTSIDE_OP), which takes what
-/// it said into what reads it (hostapi/passwords.mbt), never left for a frame to look for.
+/// it said into what reads it (packages/hostapi/src/passwords.pion), never left for a frame to look for.
 static void op_told(int id) {
   dispatch_async(dispatch_get_main_queue(), ^{
     mb_host_outside(MB_OUTSIDE_OP, id, 1);
@@ -142,7 +142,7 @@ void mb_host_passwords_end(int32_t id) {
 
 #endif
 
-// This device's passkeys for the macOS and iOS hosts (host_native.mbt `wa_*`, hostapi/passkeys.mbt):
+// This device's passkeys for the macOS and iOS hosts (host_native.pion `wa_*`, packages/hostapi/src/passkeys.pion):
 // AuthenticationServices as a browser asks it (ASAuthorizationWebBrowserPublicKeyCredentialManager, a platform
 // passkey's or a security key's assertion for any relying party with the client data given), which Apple lets only an
 // app entitled com.apple.developer.web-browser.public-key-credential do: without it there are none here. The OS asks
@@ -285,7 +285,7 @@ int32_t mb_host_passkeys_able(void) {
 
 /// `ask`: the relying party, the client data (JSON: its challenge and origin are what the OS makes its own of), the
 /// verification and the credential ids (hex, joined by commas), each ended by a unit separator, as
-/// hostapi/passkeys.mbt gives them.
+/// packages/hostapi/src/passkeys.pion gives them.
 API_AVAILABLE(macos(14.0), ios(17.4)) static int32_t passkeys_get(NSString *ask) {
   if (!passkeys_entitled()) return 0;
   NSArray<NSString *> *parts = [ask componentsSeparatedByString:@"\x1f"];
@@ -392,7 +392,7 @@ void mb_host_passkeys_end(int32_t id) {
   }
 }
 
-// The system's autofill (host_native.mbt `af_*`): none on macOS or iOS (android_host.c).
+// The system's autofill (host_native.pion `af_*`): none on macOS or iOS (android_host.c).
 int32_t mb_host_autofill_able(void) { return 0; }
 int32_t mb_host_autofill_ask(moonbit_string_t host) { (void)host; return 0; }
 moonbit_string_t mb_host_autofill_take(void) { return mb_string_from_ns(@""); }

@@ -4,153 +4,103 @@ import "dmath"
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
-// origin: layout.mbt:6:1:22:22
-// origin-probes: mbt_div_probe=6:26
 let undef : Double = 0.0 / 0.0
 
-// origin: layout.mbt:12:5:33:33
 pub let cut_kept_ems : Double = 4.0
 
-// origin: layout.mbt:315:1:27:39
 let out_h : collections::Cell[Double] = collections::cell(0.0)
 
-// origin: layout.mbt:319:1:27:39
 let out_b : collections::Cell[Double] = collections::cell(0.0)
 
-// origin: layout.mbt:323:1:27:39
 let reusing : collections::Cell[Bool] = collections::cell(false)
 
-// origin: layout.mbt:328:1:31:43
 let pre_enabled : collections::Cell[Bool] = collections::cell(true)
 
-// origin: layout.mbt:334:1:28:40
 let spill_gen : collections::Cell[Int] = collections::cell(0)
 
-// origin: layout.mbt:345:1:34:46
 let placing_grid : collections::Cell[Double] = collections::cell(0.0)
 
-// origin: layout.mbt:419:1:33:45
 let absolute_seen : collections::Cell[Bool] = collections::cell(false)
 
-// origin: layout.mbt:568:1:34:46
 let performing_now : collections::Cell[Bool] = collections::cell(false)
 
-// origin: layout.mbt:603:1:29:41
 let generation : collections::Cell[Int] = collections::cell(0)
 let layout_ticket : collections::Cell[Int] = collections::cell(0)
 
-// origin: layout.mbt:608:5:38:38
 pub let counters : FixedArray[Int] = FixedArray::make(3, 0)
 
-// origin: layout.mbt:1015:1:20:18
 let ITEM : Int = 27
 
-// origin: layout.mbt:1018:1:21:19
 let BASIS : Int = 0
 
-// origin: layout.mbt:1022:1:19:17
 let HYP : Int = 1
 
-// origin: layout.mbt:1025:1:20:18
 let MAIN : Int = 2
 
-// origin: layout.mbt:1028:1:21:19
 let CROSS : Int = 3
 
-// origin: layout.mbt:1031:1:22:20
 let TARGET : Int = 4
 
-// origin: layout.mbt:1034:1:24:22
 let MAIN_POS : Int = 5
 
-// origin: layout.mbt:1037:1:25:23
 let CROSS_POS : Int = 6
 
-// origin: layout.mbt:1040:1:24:22
 let MIN_MAIN : Int = 7
 
-// origin: layout.mbt:1044:1:24:22
 let SOFT_MIN : Int = 25
 
-// origin: layout.mbt:1049:1:24:22
 let DECLARED : Int = 26
 
-// origin: layout.mbt:1052:1:24:22
 let MAX_MAIN : Int = 8
 
-// origin: layout.mbt:1055:1:25:23
 let MIN_CROSS : Int = 9
 
-// origin: layout.mbt:1058:1:25:23
 let MAX_CROSS : Int = 10
 
-// origin: layout.mbt:1061:1:27:25
 let MARGIN_MAIN : Int = 11
 
-// origin: layout.mbt:1064:1:28:26
 let MARGIN_CROSS : Int = 12
 
-// origin: layout.mbt:1067:1:22:20
 let ASCENT : Int = 13
 
-// origin: layout.mbt:1071:1:23:21
 let CLAMPED : Int = 14
 
-// origin: layout.mbt:1076:1:22:20
 let FACTOR : Int = 15
 
-// origin: layout.mbt:1079:1:23:21
 let LO_MAIN : Int = 16
 
-// origin: layout.mbt:1083:1:27:25
 let CROSS_STYLE : Int = 17
 
-// origin: layout.mbt:1088:1:20:18
 let GROW : Int = 18
 
-// origin: layout.mbt:1091:1:22:20
 let SHRINK : Int = 19
 
-// origin: layout.mbt:1094:1:23:21
 let PB_MAIN : Int = 20
 
-// origin: layout.mbt:1099:1:30:28
 let MAR_MAIN_START : Int = 21
 
-// origin: layout.mbt:1102:1:28:26
 let MAR_MAIN_END : Int = 22
 
-// origin: layout.mbt:1105:1:31:29
 let MAR_CROSS_START : Int = 23
 
-// origin: layout.mbt:1108:1:29:27
 let MAR_CROSS_END : Int = 24
 
-// origin: layout.mbt:1112:1:22:20
 let AUTO_L : Int = 1
 
-// origin: layout.mbt:1115:1:22:20
 let AUTO_T : Int = 2
 
-// origin: layout.mbt:1118:1:22:20
 let AUTO_R : Int = 4
 
-// origin: layout.mbt:1121:1:22:20
 let AUTO_B : Int = 8
 
-// origin: layout.mbt:1125:1:22:20
 let FROZEN : Int = 16
 
-// origin: layout.mbt:1129:1:23:21
 let STRETCH : Int = 32
 
-// origin: layout.mbt:1133:1:21:19
 let INSET : Int = 64
 
-// origin: layout.mbt:1139:1:20:18
 let FITS : Int = 128
 
-// origin: layout.mbt:1143:1:24:22
 let PAST_MAX : Int = 256
 
 // Packed item alignment in `Pool::flags` (bits 12..14), avoiding an RC-managed `Array[Align]`.
@@ -164,75 +114,52 @@ let ALIGN_FIRST_LINE_CENTER : Int = 4
 // IEEE-754 bit pattern of -0.0 (used for bit-exact zero-offset checks in `round_layout_at`).
 let NEG_ZERO_BITS : Int64 = (-0.0).to_bits()
 
-// origin: layout.mbt:1176:1:27:27
 let pools : Array[Pool] = []
 
-// origin: layout.mbt:1179:1:24:36
 let depth : collections::Cell[Int] = collections::cell(0)
 
 // Boxes held by size computations across recursion and measure callbacks.
 let size_boxes : Array[Box] = []
 let box_depth : collections::Cell[Int] = collections::cell(0)
 
-// origin: layout.mbt:3700:1:37:49
 let first_told_base : collections::Cell[Double] = collections::cell(undef)
 
-// origin: layout.mbt:3703:1:36:48
 let first_told_mid : collections::Cell[Double] = collections::cell(undef)
 
-// origin: layout.mbt:3729:1:30:42
 let first_asked : collections::Cell[Int] = collections::cell(0)
 
-// origin: layout.mbt:3732:1:31:43
 let first_out : collections::Cell[Double] = collections::cell(undef)
 
-// origin: move.mbt:9:5:27:27
 pub let move_k : Double = 7.4
 
-// origin: move.mbt:12:1:27:27
 let move_k_exp : Double = dmath::exp(-move_k)
 
-// origin: move.mbt:15:5:29:29
 pub let move_end : Double = 1.0 - (1.0 + move_k) * move_k_exp
 
-// origin: move.mbt:19:5:41:41
 pub let move_whole_frames_ms : Double = 50.0
 
-// origin: move.mbt:24:5:34:34
 pub let move_least_ms : Double = 200.0
 
-// origin: move.mbt:27:5:33:33
 pub let move_most_ms : Double = 500.0
 
-// origin: move.mbt:110:5:37:37
 pub let turn_judged_from : Double = 0.05
 
-// origin: move.mbt:237:1:32:32
-// origin-probes: mbt_div_probe=237:66
 let move_start_gain : Double = 1.0 + (1.0 + move_k) * move_k_exp / move_end
 
-// origin: move.mbt:242:1:30:30
 let come_turn_rounds : Int = 12
 
-// origin: move.mbt:253:1:34:34
 let come_back_k_halvings : Int = 64
 
-// origin: move.mbt:249:1:28:28
 let come_back_k : Double = come_back_k_of(move_k)
 
-// origin: style.mbt:94:5:28:26
 pub let LEN_AUTO : Int = 0
 
-// origin: style.mbt:97:5:26:24
 pub let LEN_PT : Int = 1
 
-// origin: style.mbt:100:5:27:25
 pub let LEN_PCT : Int = 2
 
-// origin: style.mbt:103:5:30:28
 pub let LEN_WITHIN : Int = 3
 
-// origin: style.mbt:1202:1:30:30
 let no_pre : Array[Double] = []
 
 // What a node keeps of its sizes when it keeps none (Node's `cache`, never written: size_node gives one
@@ -308,5 +235,4 @@ let no_fit_main : Array[Double] = []
 // (as no_fit_main, for fit_flow's flags)
 let no_fit_keep : Array[Bool] = []
 
-// origin: style.mbt:1273:1:28:28
 let children_gone : Node = Node::new()

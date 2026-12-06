@@ -27,7 +27,7 @@ pub fn css(text : String) -> Style {
 /// What css(text) reads, or what it says of the text where it cannot (the words css stops with: the two are one reading,
 /// css stopping on what this says).
 pub fn css_read(text : String) -> Result[Style, String] {
-  match css_parse(text) { Ok(st) => Ok(st), Err(__mbt_err_30) => match __mbt_err_30 { CssError(said) => Err(said) } }
+  match css_parse(text) { Ok(st) => Ok(st), Err(err_val) => match err_val { CssError(said) => Err(said) } }
 }
 
 ///|
@@ -113,7 +113,7 @@ fn Css::name(self : Css) -> Result[String, CssError] { Ok({
   let a = self.i
   while self.i < utf16::len(self.s) {
     match self.peek() {
-      __mbt_rp_156 if (__mbt_rp_156 >= 'a' && __mbt_rp_156 <= 'z') || (__mbt_rp_156 >= 'A' && __mbt_rp_156 <= 'Z') || (__mbt_rp_156 >= '0' && __mbt_rp_156 <= '9') || (__mbt_rp_156 == '_') => self.i += 1
+      ranged_1 if (ranged_1 >= 'a' && ranged_1 <= 'z') || (ranged_1 >= 'A' && ranged_1 <= 'Z') || (ranged_1 >= '0' && ranged_1 <= '9') || (ranged_1 == '_') => self.i += 1
       _ => break
     }
   }
@@ -182,7 +182,7 @@ fn Css::num(self : Css) -> Result[Double, CssError] { Ok({
   while self.i < utf16::len(self.s) {
     let c = self.peek()
     match c {
-      __mbt_rp_157 if (__mbt_rp_157 >= '0' && __mbt_rp_157 <= '9') => {
+      ranged_2 if (ranged_2 >= '0' && ranged_2 <= '9') => {
         m = m * 10L + (c.to_int() - 48).to_int64()
         if m > most {
           self.fail("a number with more digits than read exactly")?
@@ -253,9 +253,9 @@ fn Css::int64(self : Css) -> Result[Int64, CssError] { Ok({
   while self.i < utf16::len(self.s) {
     let c = self.peek()
     let d = match c {
-      __mbt_rp_158 if (__mbt_rp_158 >= '0' && __mbt_rp_158 <= '9') => c.to_int() - 48
-      __mbt_rp_159 if ((__mbt_rp_159 >= 'a' && __mbt_rp_159 <= 'f')) && (hex) => c.to_int() - 87
-      __mbt_rp_160 if ((__mbt_rp_160 >= 'A' && __mbt_rp_160 <= 'F')) && (hex) => c.to_int() - 55
+      ranged_3 if (ranged_3 >= '0' && ranged_3 <= '9') => c.to_int() - 48
+      ranged_4 if ((ranged_4 >= 'a' && ranged_4 <= 'f')) && (hex) => c.to_int() - 87
+      ranged_5 if ((ranged_5 >= 'A' && ranged_5 <= 'F')) && (hex) => c.to_int() - 55
       '_' => {
         self.i += 1
         continue

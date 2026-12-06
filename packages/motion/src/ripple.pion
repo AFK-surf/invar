@@ -11,7 +11,7 @@ import "ui"
 // progress, its edge soft from half that radius to half again (softCircle, blur 1: drawn here as the disc blurred, its
 // middle where the edge's is). Its sparkles (white specks in the growing ring, on the clock's noise) are not drawn.
 // While a finger is on it, the box it ripples sinks a little (drawn smaller about its middle, by a few points however
-// large it is: press_sink), and springs back as it lifts (sf/motion.mbt kind 7, a control answering: pressed): a box
+// large it is: press_sink), and springs back as it lifts (packages/ui/src/motion.pion kind 7, a control answering: pressed): a box
 // that stands on a ground of its own (a button, a card: Ctx::own_ground), not a row lying in a list or a card, whose
 // press is its ground lit (a row sunk in its card is drawn in from the card's edges, as if pressed out of it).
 // Pressed by a pointer (keyboard and mouse: @ui.pointing), no disc: a pointer's press needs no telling where it landed,
@@ -33,7 +33,7 @@ struct Ripple {
 }
 
 ///|
-/// The ripples going, by the id of what was pressed (put back by layer.mbt's reset: a test that ended with one going
+/// The ripples going, by the id of what was pressed (put back by layer.pion's reset: a test that ended with one going
 /// left it to the next Tester's box of the same id, its Anim not at rest).
 // moved to 00_init_order.pion: ripples
 
@@ -61,7 +61,7 @@ struct PointerPress {
 }
 
 ///|
-/// The pointers' presses going, by the id of what was pressed (put back by layer.mbt's reset, as `ripples`).
+/// The pointers' presses going, by the id of what was pressed (put back by layer.pion's reset, as `ripples`).
 // moved to 00_init_order.pion: pointer_presses
 
 ///|
@@ -189,7 +189,7 @@ pub fn ripple(c : ui::Ctx, id : Int, corner : Double, ink? : Int64, out_x? : Dou
       r.leaving = true
       r.progress.animate(c, 1.0, tween(ripple_exit_ms, ease=.Leave), start_at=out_at)
     } else if r.lifted && !r.leaving {
-      // (what holds it built again at that moment, as it changes then: kept_part.mbt)
+      // (what holds it built again at that moment, as it changes then: kept_part.pion)
       c.shows_until(out_at)
     }
   }
@@ -205,7 +205,7 @@ pub fn ripple(c : ui::Ctx, id : Int, corner : Double, ink? : Int64, out_x? : Dou
   let sink_key = "\u{2}sink/\{id}"
   // (how far it is sunk read as it is drawn: told as it is built, @motion.told)
   if c.own_ground(holder) && (on || collections::ordered_map_contains_mapkey(anims, c.id(sink_key))) {
-    let sunk = told(c, sink_key, if on { 1.0 } else { 0.0 }, spec=sink_spring, loc="ripple.mbt:212:16")
+    let sunk = told(c, sink_key, if on { 1.0 } else { 0.0 }, spec=sink_spring, loc="ripple.pion:212:16")
     match c.laid_size(id) {
       Some((bw, bh)) if bw > 0.0 && bh > 0.0 => {
         let most = dmin(press_sink_most, press_sink / dmax(bw, bh))
@@ -296,7 +296,7 @@ fn pointer_press(c : ui::Ctx, id : Int, holder : Int, corner : Double, ink : Int
     p.leaving = true
     p.k.animate(c, 0.0, tween(pointer_exit_ms, ease=.Out), start_at=out_at)
   } else if p.lifted && !p.leaving {
-    // (what holds it built again at that moment, as it changes then: kept_part.mbt)
+    // (what holds it built again at that moment, as it changes then: kept_part.pion)
     c.shows_until(out_at)
   }
   // gone by its way out's declared end (built again then: Anim::over)

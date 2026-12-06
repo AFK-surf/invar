@@ -10,7 +10,7 @@ import "view"
 // Each part made at its caller's place (`loc~`; `made_for`, where a library's part over it was asked for) in the node
 // it is given, or that node itself where it is said to be one already (`in_node`: a row or a cell a structure makes,
 // View::each's, the part what it made, no node more), handed to its look once and then said to be what it is: said
-// after the look has run, so it stands whatever the look said (headless.mbt).
+// after the look has run, so it stands whatever the look said (headless.pion).
 
 ///|
 /// A table as its look reads it, to make its rows by (`Table::row`).

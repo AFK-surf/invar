@@ -72,7 +72,7 @@ void mb_host_app_calls(mb_app_said_fn said, mb_app_tell_fn tell) {
   mb_app_tell_to = tell;
 }
 
-// (name and arg borrowed: host_native.mbt's #borrow; what `said` gives is the caller's)
+// (name and arg borrowed: host_native.pion's #borrow; what `said` gives is the caller's)
 moonbit_string_t mb_host_app_said(moonbit_string_t name) {
   return mb_app_said_to ? mb_app_said_to(name) : moonbit_make_string(0, 0);
 }

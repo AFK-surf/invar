@@ -1,4 +1,4 @@
-// Bones (a skeleton): what is waited on, drawn as it will be (ui's bones.mbt, an old view's Ctx::bones, the one way
+// Bones (a skeleton): what is waited on, drawn as it will be (ui's bones.pion, an old view's Ctx::bones, the one way
 // both are drawn). A node said to be in its bones (View::bones) and all it holds are drawn so by what draws the tree:
 // their words a bar on each of their lines, their pictures, icons and drawings a shape where they are, their grounds
 // and edges as they are but one that says something by its colour (bone_ground); one said to be one piece

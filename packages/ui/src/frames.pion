@@ -212,14 +212,14 @@ fn drawn_hash() -> Int64 {
     }
     // a stream's picture: its frame's size and time (stream.pion)
     if c.inst[k * inst_size + 5] == 4.0f {
-      { let __mbt_s_209 = stream_drawn(c.inst[k * inst_size + 20].to_int()); let __mbt_sn_209 = __mbt_s_209.length(); let mut __mbt_sp_209 = 0; while __mbt_sp_209 < __mbt_sn_209 { let (__mbt_ch_209, __mbt_spn_209) = utf16::cursor_step(__mbt_s_209, __mbt_sp_209); __mbt_sp_209 = __mbt_spn_209; let ch = __mbt_ch_209;
+      { let text_1 = stream_drawn(c.inst[k * inst_size + 20].to_int()); let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos_1) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos_1; let ch = cp_1;
         h = hash_mix(h, ch.to_int().to_int64())
       } }
     }
   }
   let sb = StringBuilder()
   dump_node(sb, 0, 0)
-  { let __mbt_s_216 = sb.to_string(); let __mbt_sn_216 = __mbt_s_216.length(); let mut __mbt_sp_216 = 0; while __mbt_sp_216 < __mbt_sn_216 { let (__mbt_ch_216, __mbt_spn_216) = utf16::cursor_step(__mbt_s_216, __mbt_sp_216); __mbt_sp_216 = __mbt_spn_216; let ch = __mbt_ch_216;
+  { let text_2 = sb.to_string(); let text_len_2 = text_2.length(); let mut pos_2 = 0; while pos_2 < text_len_2 { let (cp_2, next_pos_2) = utf16::cursor_step(text_2, pos_2); pos_2 = next_pos_2; let ch = cp_2;
     h = hash_mix(h, ch.to_int().to_int64())
   } }
   h
@@ -414,7 +414,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
       out.push((
         n.to_int(),
         "VIEWSCRIPT " + scripts.join(", "),
-        "VIEWSCRIPT " + ({ let __mbt_sl_57 = ours; collections::arr_iter(collections::array_slice_clamp(__mbt_sl_57, sent_before, __mbt_sl_57.length())) }).collect().join(", "),
+        "VIEWSCRIPT " + ({ let src_v = ours; collections::arr_iter(collections::array_slice_clamp(src_v, sent_before, src_v.length())) }).collect().join(", "),
       ))
     }
   }

@@ -1,4 +1,4 @@
-// A video (and audio) player on Linux (host_native.mbt's view_*, kind 1): GStreamer's playbin, the system's own, loaded
+// A video (and audio) player on Linux (host_native.pion's view_*, kind 1): GStreamer's playbin, the system's own, loaded
 // as the first one opens (libgstreamer-1.0.so.0: nothing of it linked, so the app starts where it is not installed;
 // there view_open answers 0 and the app says it cannot play it). Its bytes come only through the app, as Apple's and
 // Android's do: its source is an appsrc in seekable mode, a stream of the file's bytes from where it is (as HTTP's is),
@@ -213,7 +213,7 @@ static int on_preroll(void *sink, gpointer data) {
   return take_sample(data, sample);
 }
 
-// Its state for the app (host_native.mbt's set_outside, kind 2): 1 ready (its first frame decoded), -1 failed, told
+// Its state for the app (host_native.pion's set_outside, kind 2): 1 ready (its first frame decoded), -1 failed, told
 // between frames (mb_views_tell), as a page's is.
 static void player_tell(Player *p, int state) {
   p->state = state;
@@ -698,7 +698,7 @@ static GQueue stoods;        // the players whose standing changed, for the app 
 static guint stood_ticking;  // the tick that looks at the players playing, while one is (players_tick)
 
 // How it stands (player_info) looked at: the app told where it changed, between frames (mb_views_tell: kind 13,
-// src/ui/hostcall.mbt's outside_stood), and reads what was looked at then (mb_host_view_info), not each frame. Looked
+// packages/ui/src/hostcall.pion's outside_stood), and reads what was looked at then (mb_host_view_info), not each frame. Looked
 // at as anything happens (its bus's word, a frame of its picture, a read answered: mb_app_wake's frame), and each frame
 // of the display while it plays (players_tick).
 static void player_stood(Player *p) {

@@ -8,7 +8,7 @@ import "codec"
 ///|
 /// UTF-8 bytes from base64 (standard or URL-safe; padding and anything else skipped: @codec.from_base64), as text.
 pub fn from_base64(s : String) -> String {
-  utf16::decode_utf8_lossy(({ let __mbt_sl_1 = codec::from_base64(s); collections::bytes_slice(__mbt_sl_1, 0, __mbt_sl_1.length()) }))
+  utf16::decode_utf8_lossy(({ let src_v = codec::from_base64(s); collections::bytes_slice(src_v, 0, src_v.length()) }))
 }
 
 ///|

@@ -5,7 +5,7 @@ import "view"
 
 // What moves for one cause in the window's tree (Motion's `layout` and `reshape`, FLIP set off by what moved them,
 // made once), as an old view's layout and reshape with the same `by` move, worked out by the same functions
-// (reshape_way.mbt): at the moment what they move for changes, each from where the tree drew it then (on a way it
+// (reshape_way.pion): at the moment what they move for changes, each from where the tree drew it then (on a way it
 // was on, where that has it) to where that change lays it out, on ways as long as the furthest of them goes (a Move
 // over that far: one cause, one length). A shape's ground goes from the shape it showed to the one it is laid out
 // in, its corners with it, what it holds laid out as it ends at once; a part goes from where it was drawn to its
@@ -335,7 +335,7 @@ fn held_in(v : view::View, of : view::View) -> Bool {
 ///|
 /// What it moves for changed: at that moment, each shape from the shape it was drawn in and each part from where it
 /// was drawn (on its way, where that has it) to where the change lays it out, as an old view's layout and reshape
-/// set off in the frame their cause changed (layer.mbt's layout_entry, by the same functions), on ways as long as the
+/// set off in the frame their cause changed (layer.pion's layout_entry, by the same functions), on ways as long as the
 /// furthest goes. What was never drawn has nowhere to go from: where it is laid out (carried on a shape going with what
 /// it holds, if it is in one).
 fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {

@@ -1046,7 +1046,7 @@ pub enum MotionJudged {
 /// what CI's runs counted): only counted there, every other file judged. Said by a test package as it starts
 /// (`fn init`); only shrinks: a file mended to none leaves the list.
 /// Note: Pion has no compiler `#callsite(autofill(loc))` intrinsic; callers relying on `motion_counted` must pass
-/// `loc="file:line:col"` to `Tester::new`/`Tester::tree` (`mbt2pion` injects this automatically for transpiled suites).
+/// `loc="file:line:col"` to `Tester::new`/`Tester::tree` explicitly.
 /// Omitting `loc` leaves it `""`, which fails closed to `MotionJudged::Judge`.
 pub fn motion_counted(files : Array[String]) -> Unit {
   if motion_runs() {
@@ -1741,16 +1741,16 @@ pub fn Tester::find_last(self : Tester, s : String) -> Option[(Double, Double)] 
   let c = g()
   let found : signals::Ref[Option[(Double, Double)]] = signals::ref_new(None)
   let over : Array[Int] = []
-  let __mbt_cap_9_c = c; let __mbt_cap_9_found = found; let __mbt_cap_9_over = over; let __mbt_cap_9_s = s; ()
+  let c_cap = c; let found_cap = found; let over_cap = over; let s_cap = s; ()
   for i in 0..<c.count {
     if c.nodes[i].parent < 0 {
-      __mbt_local_Tester__find_last_walk_9(__mbt_cap_9_c, __mbt_cap_9_found, __mbt_cap_9_over, __mbt_cap_9_s, i, false)
+      tester_find_last_walk(c_cap, found_cap, over_cap, s_cap, i, false)
     }
   }
   // (one over everything may hold another: painted after it)
   let mut j = 0
   while j < over.length() {
-    __mbt_local_Tester__find_last_walk_9(__mbt_cap_9_c, __mbt_cap_9_found, __mbt_cap_9_over, __mbt_cap_9_s, over[j], true)
+    tester_find_last_walk(c_cap, found_cap, over_cap, s_cap, over[j], true)
     j += 1
   }
   match view_tree() {
@@ -4502,19 +4502,19 @@ pub fn Tester::bones_drawn(self : Tester) -> Int {
   }
   n
 }
-fn __mbt_local_Tester__find_last_walk_9(__mbt_cap_9_c : Ctx, __mbt_cap_9_found : signals::Ref[Option[(Double, Double)]], __mbt_cap_9_over : Array[Int], __mbt_cap_9_s : String, i : Int, overlay : Bool) -> Unit {
-  if !overlay && __mbt_cap_9_c.drawn_entry(i) is Some(e) && e.z == z_flying {
-    __mbt_cap_9_over.push(i)
+fn tester_find_last_walk(c_cap : Ctx, found_cap : signals::Ref[Option[(Double, Double)]], over_cap : Array[Int], s_cap : String, i : Int, overlay : Bool) -> Unit {
+  if !overlay && c_cap.drawn_entry(i) is Some(e) && e.z == z_flying {
+    over_cap.push(i)
     return
   }
-  let n = __mbt_cap_9_c.nodes[i]
+  let n = c_cap.nodes[i]
   if n.bones == 0L && (n.kind == kind_text || n.kind == kind_editor || n.kind == kind_rich) &&
-  n.text.contains(__mbt_cap_9_s) {
-    __mbt_cap_9_found.v = Some((n.x + n.fw / 2.0, n.y + n.fh / 2.0))
+  n.text.contains(s_cap) {
+    found_cap.v = Some((n.x + n.fw / 2.0, n.y + n.fh / 2.0))
   }
   let k : collections::Cell[Int] = collections::Cell::{ v: n.first }
   while k.v >= 0 {
-    __mbt_local_Tester__find_last_walk_9(__mbt_cap_9_c, __mbt_cap_9_found, __mbt_cap_9_over, __mbt_cap_9_s, k.v, false)
-    k.v = __mbt_cap_9_c.nodes[k.v].next
+    tester_find_last_walk(c_cap, found_cap, over_cap, s_cap, k.v, false)
+    k.v = c_cap.nodes[k.v].next
   }
 }

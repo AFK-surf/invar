@@ -2,7 +2,7 @@ import "collections"
 
 // What shakes across, said by what shakes it (View::shakes_while, motion's ShakeWay::shakes): a node drawn off where it
 // is laid out there and back along its row while a way goes, turning back again and again on purpose (a control
-// refusing a press). A Tester's steadiness judges (ui's sizes_steady.mbt) take where its left edge is drawn, and that
+// refusing a press). A Tester's steadiness judges (ui's sizes_steady.pion) take where its left edge is drawn, and that
 // of what it holds, as that way's while it goes, for that alone: its top, its width and its height are judged as ever,
 // and once the way is over its left edge is too, from its first frame at rest. Said by the node it moves; nothing else
 // of it is taken so.

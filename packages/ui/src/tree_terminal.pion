@@ -388,13 +388,13 @@ fn Ctx::paint_term_box_or_block(self : Ctx, cp : Int, x : Double, y : Double, w 
   if cp >= 0x2580 {
     match cp {
       0x2580 => { self.emit_rect(x, y, w, h * 0.5, 0.0, color, 0.0, 0L, alpha); return true }
-      __mbt_rp_166 if (__mbt_rp_166 >= 0x2581 && __mbt_rp_166 <= 0x2588) => {
+      ranged_1 if (ranged_1 >= 0x2581 && ranged_1 <= 0x2588) => {
         let frac = (cp - 0x2580).to_double() / 8.0
         let bh = h * frac
         self.emit_rect(x, y + h - bh, w, bh, 0.0, color, 0.0, 0L, alpha)
         return true
       }
-      __mbt_rp_167 if (__mbt_rp_167 >= 0x2589 && __mbt_rp_167 <= 0x258f) => {
+      ranged_2 if (ranged_2 >= 0x2589 && ranged_2 <= 0x258f) => {
         let frac = (8 - (cp - 0x2588)).to_double() / 8.0
         self.emit_rect(x, y, w * frac, h, 0.0, color, 0.0, 0L, alpha)
         return true
@@ -405,7 +405,7 @@ fn Ctx::paint_term_box_or_block(self : Ctx, cp : Int, x : Double, y : Double, w 
       0x2593 => { self.emit_rect(x, y, w, h, 0.0, color, 0.0, 0L, alpha * 0.75); return true }
       0x2594 => { self.emit_rect(x, y, w, h / 8.0, 0.0, color, 0.0, 0L, alpha); return true }
       0x2595 => { self.emit_rect(x + w * 7.0 / 8.0, y, w / 8.0, h, 0.0, color, 0.0, 0L, alpha); return true }
-      __mbt_rp_168 if (__mbt_rp_168 >= 0x2596 && __mbt_rp_168 <= 0x259f) => {
+      ranged_3 if (ranged_3 >= 0x2596 && ranged_3 <= 0x259f) => {
         // Quadrant blocks (bits: UL=1, UR=2, LL=4, LR=8)
         let mask = match cp {
           0x2596 => 4

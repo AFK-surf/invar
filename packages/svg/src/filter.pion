@@ -1388,7 +1388,7 @@ fn lighting(diffuse : Bool, surface_scale : Float, constant : Float, exponent : 
       .DistantLight(_, _) => ()
       .PointLight(lx, ly, lz) | .SpotLight(lx, ly, lz, _, _, _, _, _) => {
         let nz = fi(alpha(x, y)) / 255.0 * surface_scale
-        let v = ({ let __mbt_asc_3 : V3 = V3::{ x: lx, y: ly, z: lz }; __mbt_asc_3 }).sub(V3::{ x: fi(x), y: fi(y), z: nz })
+        let v = ({ let lit_1 : V3 = V3::{ x: lx, y: ly, z: lz }; lit_1 }).sub(V3::{ x: fi(x), y: fi(y), z: nz })
         light_vector = v.normalized()
       }
     }
@@ -1509,7 +1509,7 @@ fn light_color(light : LightSource, color : Rgb, lv : V3) -> Rgb {
     .DistantLight(_, _) | .PointLight(_, _, _) => color
     .SpotLight(x, y, z, px, py, pz, e, cone) => {
       let origin : V3 = V3::{ x: x, y: y, z: z }
-      let dir = ({ let __mbt_asc_4 : V3 = V3::{ x: px, y: py, z: pz }; __mbt_asc_4 }).sub(origin).normalized()
+      let dir = ({ let lit_2 : V3 = V3::{ x: px, y: py, z: pz }; lit_2 }).sub(origin).normalized()
       let minus_l_dot_s = -lv.dot(dir)
       if minus_l_dot_s <= 0.0 {
         return rgb_black

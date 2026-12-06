@@ -325,8 +325,8 @@ static void img_texs_hold(int id) {
   img_tex_cap = cap;
 }
 
-// a stream's texture (Streams.java; its instances' image is MB_STREAM_TEX + its id: src/hostapi/stream.mbt), and a
-// native view's picture (NativeViews.Picture; MB_VIEW_TEX + its id: src/hostapi/host.mbt view_tex_base), below
+// a stream's texture (Streams.java; its instances' image is MB_STREAM_TEX + its id: packages/hostapi/src/stream.pion), and a
+// native view's picture (NativeViews.Picture; MB_VIEW_TEX + its id: packages/hostapi/src/host.pion view_tex_base), below
 #define MB_STREAM_TEX 4194304
 #define MB_VIEW_TEX 8388608
 static GLuint stream_tex(int id);
@@ -890,7 +890,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_pointer(JNIEnv *env, jclass c, jint
   event_time = -1;
 }
 
-// A touch screen's finger (kinds 10-14, touches.mbt), by its pointer id (where a press's button goes), at its time.
+// A touch screen's finger (kinds 10-14, touches.pion), by its pointer id (where a press's button goes), at its time.
 JNIEXPORT void JNICALL Java_dev_invar_Native_touch(JNIEnv *env, jclass c, jint kind, jint id, jfloat x, jfloat y,
                                                  jdouble t) {
   event_time = t;
@@ -926,7 +926,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_appState(JNIEnv *env, jclass c, jin
 }
 
 // What the system says between frames (MainActivity: the app back on screen after a while, the device's network
-// changed, a link it was opened with), posted on its channel for the app's handler (src/hostapi/system.mbt): the JSON's
+// changed, a link it was opened with), posted on its channel for the app's handler (packages/hostapi/src/system.pion): the JSON's
 // UTF-8 as Java made it (Native.post), the channel's name ASCII.
 JNIEXPORT void JNICALL Java_dev_invar_Native_postBytes(JNIEnv *env, jclass c, jstring channel, jbyteArray json) {
   if (!channel || !json) return;
@@ -967,7 +967,7 @@ double mb_host_now(void) {
   return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
 }
 
-// The time of day (host_native.mbt's wall_ms): a run to a declared moment's (own_clock) from a fixed day
+// The time of day (host_native.pion's wall_ms): a run to a declared moment's (own_clock) from a fixed day
 // (@ui.tester_wall's), on with its frames' clock.
 double mb_host_wall_ms(void) {
   if (own_clock) return 1790000000000.0 + frame_now;
@@ -1201,7 +1201,7 @@ void mb_host_update_apply(moonbit_string_t said) {
 }
 
 // A package handed to the system's installer (Updates.installPackage, @hostapi.install_package); what comes of it is
-// posted on the system channel (system.mbt `install`).
+// posted on the system channel (system.pion `install`).
 void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
   JNIEnv *env = env_();
   jstring n = jstr(env, name);
@@ -1262,7 +1262,7 @@ int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int
   return k;
 }
 
-// A face's file (style.mbt; MBText.faceAdd): false when Android could not make a typeface of it.
+// A face's file (style.pion; MBText.faceAdd): false when Android could not make a typeface of it.
 int32_t mb_host_face_add(int32_t face, moonbit_string_t path, int32_t weight) {
   JNIEnv *env = env_();
   jstring s = jstr(env, path);
@@ -1301,7 +1301,7 @@ void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   (*env)->CallStaticVoidMethod(env, text_cls, m_glyph_put, key, x, y);
 }
 
-// A glyph's picture given back, pixels made by MoonBit put in the atlas (words' halo, src/ui/halo.mbt): none here
+// A glyph's picture given back, pixels made by MoonBit put in the atlas (words' halo, packages/ui/src/halo.pion): none here
 // yet (MBText keeps its pictures), so no halo is drawn (win_text.cpp's are).
 int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
   (void)key;
@@ -1321,7 +1321,7 @@ int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_by
 // The side of the words' atlas, or of colour glyphs' (active GL_TEXTURE_2D_ARRAY side chosen by gl_setup).
 int32_t mb_host_atlas_size(int32_t colour) { return gl_atlas_side_for(colour); }
 
-// The glyphs shaped and not drawn yet (text.mbt glyphs_ahead): MBText draws them on a thread of its own, for glyph to
+// The glyphs shaped and not drawn yet (text.pion glyphs_ahead): MBText draws them on a thread of its own, for glyph to
 // find drawn.
 void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
   JNIEnv *env = env_();
@@ -1340,7 +1340,7 @@ int32_t mb_host_atlas_generation(void) {
   return (*env)->CallStaticIntMethod(env, text_cls, m_generation) + atlas_lost_bumps;
 }
 
-// The platform's own text drawing beside mbui's (textref_native.mbt, src/textdiff): MBText's StaticLayout into a
+// The platform's own text drawing beside mbui's (textref_native.pion, src/textdiff): MBText's StaticLayout into a
 // bitmap, and the window's picture read back after the next frame.
 void mb_host_ref_begin(double w, double h, double scale, int32_t bg) {
   JNIEnv *env = env_();
@@ -1430,7 +1430,7 @@ void mb_host_clipboard_secret_off(void) {
 }
 
 // The last lines the program said that a crash's report says again (wasm_shell.c report_depth): its PERF lines and its
-// HANG lines (src/ui/journal.mbt), each kept as it is said, the oldest let go
+// HANG lines (packages/ui/src/journal.pion), each kept as it is said, the oldest let go
 #define MB_RECENT 12
 static char mb_recent[MB_RECENT][240];
 static int mb_recent_at, mb_recent_n;
@@ -1464,7 +1464,7 @@ void mb_host_log(moonbit_string_t s) {
   (*env)->DeleteLocalRef(env, j);
 }
 
-// Whether the run is on its own clock (host_native.mbt's own_clock): a run to a declared moment's (Native.ownClock).
+// Whether the run is on its own clock (host_native.pion's own_clock): a run to a declared moment's (Native.ownClock).
 int32_t mb_host_own_clock(void) { return own_clock; }
 
 int32_t mb_host_reduce_motion(void) {
@@ -1472,14 +1472,14 @@ int32_t mb_host_reduce_motion(void) {
   return (*env)->CallStaticIntMethod(env, host_cls, m_reduce_motion);
 }
 
-// What the host did for the app is done (host_native.mbt's set_outside): kind 1 an image or a PDF's page decoded and
+// What the host did for the app is done (host_native.pion's set_outside): kind 1 an image or a PDF's page decoded and
 // uploaded (Native.imageDone, below), 2 a native view ready (NativeViews.NView.tell: a page loaded and drawn, a
 // video's first frame shown, a sound that can play) or failed (state -1), or (a view, state 0: NView.askApp) waiting on
 // the app now, a player's read or a site's request: the host's work for it stops until the app answers. Told on the
 // GL thread, MoonBit's, between frames (each comes as a queued event, which GLSurfaceView runs before the next
 // onDrawFrame); ready or failed once per item, a ready one told again as a new context has it uploaded anew. Also
 // (Native.tell) what the pickers gave, the gallery read, marks drawn, a video's frame grabbed, an update's progress: the
-// kinds named as src/ui/hostcall.mbt's outside_* and Native.java's OUTSIDE_*.
+// kinds named as packages/ui/src/hostcall.pion's outside_* and Native.java's OUTSIDE_*.
 int32_t mb_host_set_outside(void (*f)(int32_t, int32_t, int32_t)) {
   outside_cb = f;
   return 1;
@@ -1499,7 +1499,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_posted(JNIEnv *env, jclass c) {
 }
 
 // How many of the app's asks are not answered yet, and what they are, as the frame just built left it
-// (host_native.mbt's frame_awaiting): a run to a declared moment keeps its clock still while any is (MBView's
+// (host_native.pion's frame_awaiting): a run to a declared moment keeps its clock still while any is (MBView's
 // shotFrame, Native.awaiting).
 static int awaiting_n;
 // (in a run to a declared moment, what it awaits said on the log as it changes: a picture whose clock stands still is
@@ -1539,7 +1539,7 @@ void mb_host_back_enabled_for(int32_t wid, int32_t on) {
   if (wid == 0) mb_host_back_enabled(on);
 }
 
-// A scripted run's input (src/ui/drive.mbt), as the system sends it (Host.drive: the view's InputConnection, a
+// A scripted run's input (packages/ui/src/drive.pion), as the system sends it (Host.drive: the view's InputConnection, a
 // KEYCODE_PASTE); 0 for what it has no path for (the window's picture: adb's screencap takes it).
 int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
   // the directory the run's runner says what it has done in, watched (done_watch.h)
@@ -1601,7 +1601,7 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_latencyTimes(JNIEnv *env, jclass c,
 
 // MainActivity sets the intent's `env` extras as the process's environment before the app starts. A release build
 // takes no intent's on a phone (MainActivity.testHooks): the frame probe's switches (MBUI_PROBE, MBUI_PROBE_DAMAGE:
-// app.mbt's slow_probe, on the log) are read from a debug property besides, `debug.mbui.probe` and the like, which only
+// app.pion's slow_probe, on the log) are read from a debug property besides, `debug.mbui.probe` and the like, which only
 // adb sets (`adb shell setprop debug.mbui.probe 1`, the app started anew): how fast a phone draws, asked of that phone.
 moonbit_string_t mb_host_env(moonbit_string_t name) {
   int n = Moonbit_array_length(name);
@@ -1874,7 +1874,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_imageTold(JNIEnv *env, jclass c, ji
   if (outside_cb) outside_cb(MB_OUTSIDE_IMAGE, id, ok ? 1 : -1);
 }
 
-// A sign-in in the browser that comes back here (host_native.mbt `browser_login`): dev.invar.BrowserLogin, a loopback
+// A sign-in in the browser that comes back here (host_native.pion `browser_login`): dev.invar.BrowserLogin, a loopback
 // listener (dev.invar.Loopback) and a Custom Tab, the app brought back in front once the browser has come back.
 int32_t mb_host_browser_login_start(moonbit_string_t path, moonbit_string_t done) {
   JNIEnv *env = env_();
@@ -1963,7 +1963,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_webAuthBack(JNIEnv *env, jclass c, 
 }
 
 // ---------------------------------------------------------------------------
-// Files picked (pick.mbt): dev.invar.Picks opens the system's pickers and reads what comes back.
+// Files picked (pick.pion): dev.invar.Picks opens the system's pickers and reads what comes back.
 
 int32_t mb_host_pick_start(int32_t kind) {
   JNIEnv *env = env_();
@@ -2013,7 +2013,7 @@ void mb_host_pick_end(int32_t id) {
 }
 
 // ---------------------------------------------------------------------------
-// Native views in the canvas (host_native.mbt `view_*`): dev.invar.NativeViews keeps them in a layer under the GL
+// Native views in the canvas (host_native.pion `view_*`): dev.invar.NativeViews keeps them in a layer under the GL
 // surface, a video player (Media3's ExoPlayer, its bytes read through the app) or a WebView, each drawing into a
 // picture of its own (NativeViews.Picture), which the frame draws where the app paints the view (kind 9, its image
 // MB_VIEW_TEX + its id: present). Called on the app's thread; NativeViews moves to the main thread what must run there,
@@ -2196,7 +2196,7 @@ void mb_host_view_site_load(int32_t id, moonbit_string_t path) {
   (*env)->DeleteLocalRef(env, p);
 }
 
-// What the app tells a view beyond its controls (host_native.mbt view_tell: a script, who takes a finger, a site's
+// What the app tells a view beyond its controls (host_native.pion view_tell: a script, who takes a finger, a site's
 // settings): NativeViews.tell.
 void mb_host_view_tell(int32_t id, int32_t what, moonbit_string_t text) {
   JNIEnv *env = env_();
@@ -2212,7 +2212,7 @@ void mb_host_view_read_answer(int32_t id, int32_t req, moonbit_bytes_t data, dou
   (*env)->DeleteLocalRef(env, b);
 }
 
-// Text in a legacy encoding (charset.mbt): java.nio's Charset (Host.charsetDecode).
+// Text in a legacy encoding (charset.pion): java.nio's Charset (Host.charsetDecode).
 
 int32_t mb_host_charset_known(moonbit_string_t charset) {
   JNIEnv *env = env_();
@@ -2234,7 +2234,7 @@ moonbit_string_t mb_host_charset_decode(moonbit_bytes_t data, moonbit_string_t c
   return out;
 }
 
-// A video's frames' times and a frame grabbed (native.mbt `frames`, `grabbed`): NativeViews.Video.
+// A video's frames' times and a frame grabbed (native.pion `frames`, `grabbed`): NativeViews.Video.
 
 moonbit_string_t mb_host_view_text(int32_t id, int32_t what) {
   JNIEnv *env = env_();
@@ -2271,7 +2271,7 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
   return ok ? 1 : 0;
 }
 
-// Marks drawn onto an image (marks.mbt): dev.invar.Marks.
+// Marks drawn onto an image (marks.pion): dev.invar.Marks.
 
 int32_t mb_host_marks_start(moonbit_bytes_t image, moonbit_string_t marks) {
   JNIEnv *env = env_();
@@ -2298,7 +2298,7 @@ moonbit_bytes_t mb_host_marks_png(int32_t id) {
   return out;
 }
 
-// The gallery (gallery.mbt): dev.invar.Gallery; a photo of it picked by its address (Picks.photo).
+// The gallery (gallery.pion): dev.invar.Gallery; a photo of it picked by its address (Picks.photo).
 
 int32_t mb_host_gallery_access(void) {
   JNIEnv *env = env_();
@@ -2346,7 +2346,7 @@ int32_t mb_host_pick_photo(moonbit_string_t src) {
   return id;
 }
 
-// Files kept on the device (keep.mbt): dev.invar.Keeps, MediaStore's Downloads or the documents UI's CreateDocument.
+// Files kept on the device (keep.pion): dev.invar.Keeps, MediaStore's Downloads or the documents UI's CreateDocument.
 
 int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
   JNIEnv *env = env_();
@@ -2388,7 +2388,7 @@ void mb_host_keep_end(int32_t id) {
   (*env)->CallStaticVoidMethod(env, keeps_cls, m_kp_end, id);
 }
 
-// Notifications (notify.mbt): dev.invar.Notices over the system's NotificationManager; the tap comes back to
+// Notifications (notify.pion): dev.invar.Notices over the system's NotificationManager; the tap comes back to
 // MainActivity, which keeps what it opens until the app asks (Notices.text 0).
 
 void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit_string_t title, moonbit_string_t body,
@@ -2431,7 +2431,7 @@ moonbit_string_t mb_host_notice_text(int32_t what) {
   return out;
 }
 
-// PDFs (host_native.mbt `pdf_*`): dev.invar.Pdfs over the system's PdfRenderer; a page drawn is an image of the table
+// PDFs (host_native.pion `pdf_*`): dev.invar.Pdfs over the system's PdfRenderer; a page drawn is an image of the table
 // above, uploaded as a decoded image is (Images.upload).
 
 int32_t mb_host_pdf_open(moonbit_bytes_t data) {
@@ -2495,7 +2495,7 @@ int32_t mb_host_window_snap_state(void) { return 0; }
 int32_t mb_host_window_opens(void) { return 0; }
 int32_t mb_host_window_open(moonbit_string_t what) { (void)what; return 0; }
 int32_t mb_host_window_front(moonbit_string_t what) { (void)what; return 0; }
-// The windows of this run (@hostapi.windows_in_process and the rest: host_native.mbt's `windows`): none but its own
+// The windows of this run (@hostapi.windows_in_process and the rest: host_native.pion's `windows`): none but its own
 // here.
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   (void)op, (void)wid, (void)what;
@@ -2522,7 +2522,7 @@ void mb_host_pointer_delta(double *out) { out[0] = 0; out[1] = 0; }
 int32_t mb_host_gamepads(double *out) { (void)out; return 0; }
 
 // ---------------------------------------------------------------------------
-// Streams (src/hostapi/stream.mbt): dev.invar.Streams decodes (MediaCodec, BitmapFactory) and draws each frame the app
+// Streams (packages/hostapi/src/stream.pion): dev.invar.Streams decodes (MediaCodec, BitmapFactory) and draws each frame the app
 // shows into a texture of its own on the GL thread (what the app asks of a stream done there, in its order among the
 // frames: Streams.java), told here (Streams.texture) for the renderer to draw the stream's instances with. What MediaCodec takes of H.264 is made by avc.h, the conversion the hosts share.
 
@@ -2677,7 +2677,7 @@ void mb_host_stream_close(int32_t id) {
 }
 
 // (its H.264 decoder driven by the framework: what MediaCodec and the SurfaceTexture say goes up as events, what to do
-// comes down here; @ui's stream_feed.mbt)
+// comes down here; @ui's stream_feed.pion)
 int32_t mb_host_stream_feeds(void) { return 1; }
 
 void mb_host_stream_codec(int32_t id, moonbit_string_t cmd, moonbit_bytes_t data) {
@@ -2696,7 +2696,7 @@ int32_t mb_host_h264_here(void) {
   return !streams_threw(env) && here ? 1 : 0;
 }
 
-// The device beyond the window (device.mbt): a key catcher, the soft keyboard, the clipboard, awake, haptics.
+// The device beyond the window (device.pion): a key catcher, the soft keyboard, the clipboard, awake, haptics.
 #include "android_device.h"
 
 // Whether a switch of a run's says no (MBUI_<NAME>=0, or the debug property adb sets, `debug.mbui.<name>` 0: a phone's
@@ -2961,7 +2961,7 @@ void mb_host_stream_direct(int32_t sid, double route, double after, int32_t what
   pthread_mutex_unlock(&routes_lock);
 }
 
-// The system's autofill (host_native.mbt `af_*`, hostapi/autofill.mbt): dev.invar.Autofills puts a login form of the
+// The system's autofill (host_native.pion `af_*`, packages/hostapi/src/autofill.pion): dev.invar.Autofills puts a login form of the
 // site asked for before the autofill service, and keeps the login the person picks there until it is taken.
 int32_t mb_host_autofill_able(void) {
   JNIEnv *env = env_();
@@ -2989,13 +2989,13 @@ void mb_host_autofill_end(void) {
   (*env)->CallStaticVoidMethod(env, autofills_cls, m_af_end);
 }
 
-// This device's password manager (host_native.mbt `pw_*`): none here (apple_passwords.m, win_passwords.c).
+// This device's password manager (host_native.pion `pw_*`): none here (apple_passwords.m, win_passwords.c).
 int32_t mb_host_passwords_able(void) { return 0; }
 int32_t mb_host_passwords_run(moonbit_string_t args) { (void)args; return 0; }
 moonbit_string_t mb_host_passwords_out(int32_t id) { (void)id; return moonbit_make_string_raw(0); }
 void mb_host_passwords_end(int32_t id) { (void)id; }
 
-// This device's passkeys (host_native.mbt `wa_*`, hostapi/passkeys.mbt): dev.invar.Passkeys asks Android 14+'s
+// This device's passkeys (host_native.pion `wa_*`, packages/hostapi/src/passkeys.pion): dev.invar.Passkeys asks Android 14+'s
 // CredentialManager when a third-party passkey provider is enabled.
 int32_t mb_host_passkeys_able(void) {
   JNIEnv *env = env_();

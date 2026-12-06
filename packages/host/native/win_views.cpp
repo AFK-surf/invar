@@ -1,4 +1,4 @@
-// Native views over the canvas (host_native.mbt's view_*) on Windows: web pages (kind 2) and sites (kind 3) in
+// Native views over the canvas (host_native.pion's view_*) on Windows: web pages (kind 2) and sites (kind 3) in
 // WebView2, the system's own Edge runtime (nothing of Chromium shipped; the SDK's loader is linked in statically).
 // Each is hosted as visuals of the DirectComposition tree under the canvas's swap chain (win_render.cpp): the app
 // paints a hole (kind 9: transparent, unblended) where one shows and what it paints after the hole draws over it, as
@@ -362,7 +362,7 @@ static void sync_audio_mute(View *v, bool mute) {
   }
 }
 
-// Its state for the app (host_native.mbt's set_outside, kind 2): 1 ready (a page loaded), -1 failed, 0 waiting on the
+// Its state for the app (host_native.pion's set_outside, kind 2): 1 ready (a page loaded), -1 failed, 0 waiting on the
 // app now (a site's request): told between frames (mb_views_tell).
 static void outside(View *v, int state) {
   told.push_back({v->vid, state});
@@ -373,7 +373,7 @@ static void outside(View *v, int state) {
 extern "C" int32_t mb_host_view_info(int32_t vid, double *out);
 
 // How it stands (mb_host_view_info) may have changed: the app told where it did, between frames (mb_views_tell: kind 13,
-// src/ui/hostcall.mbt's outside_stood), which reads it then, not each frame. Asked as anything changes (what its
+// packages/ui/src/hostcall.pion's outside_stood), which reads it then, not each frame. Asked as anything changes (what its
 // player's page says, its bytes, a page loaded): told only where something did.
 static void stood(View *v) {
   if (v->closed) return;
@@ -1762,7 +1762,7 @@ extern "C" moonbit_bytes_t mb_host_view_still(int32_t vid) {
   return out;
 }
 
-// What the app tells a view beyond its controls (host_native.mbt view_tell): a script for its page, who takes the
+// What the app tells a view beyond its controls (host_native.pion view_tell): a script for its page, who takes the
 // mouse on it ("through": the canvas, "vertical": the canvas its wheel's upright scroll), a site's settings (WebView2
 // waits on a request's deferral as long as the app takes: no head wait here).
 extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
@@ -2040,7 +2040,7 @@ extern "C" void mb_views_rescale(void) {
   }
 }
 
-// What the app awaits of the views, told as it came (f: host_native.mbt's set_outside; NULL: dropped).
+// What the app awaits of the views, told as it came (f: host_native.pion's set_outside; NULL: dropped).
 extern "C" void mb_views_tell(mb_outside_fn f) {
   while (!told.empty()) {
     std::pair<int, int> t = told.front();

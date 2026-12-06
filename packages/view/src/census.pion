@@ -1,6 +1,6 @@
 import "flex"
 
-// What values the window's tree's nodes are set to, by kind, for what counts them with the old frame's (ui's census.mbt:
+// What values the window's tree's nodes are set to, by kind, for what counts them with the old frame's (ui's census.pion:
 // how many sizes of words, paddings, corners and colours a screen uses): as each is set, not as it is drawn.
 
 ///|
@@ -33,14 +33,14 @@ pub fn Tree::styled(self : Tree) -> Array[Styled] {
       _ => 0.0
     }
   }
-  let __mbt_cap_2_out = out; let __mbt_cap_2_pt = pt; let __mbt_cap_2_self = self; ()
+  let out_cap = out; let pt_cap = pt; let self_cap = self; ()
   if self.nodes.length() > 0 {
-    __mbt_local_Tree__styled_walk_2(__mbt_cap_2_out, __mbt_cap_2_pt, __mbt_cap_2_self, 0)
+    tree_styled_walk(out_cap, pt_cap, self_cap, 0)
   }
   out
 }
-fn __mbt_local_Tree__styled_walk_2(__mbt_cap_2_out : Array[Styled], __mbt_cap_2_pt : (flex::Dim) -> Double, __mbt_cap_2_self : Tree, at : Int) -> Unit {
-  let n = __mbt_cap_2_self.nodes[at]
+fn tree_styled_walk(out_cap : Array[Styled], pt_cap : (flex::Dim) -> Double, self_cap : Tree, at : Int) -> Unit {
+  let n = self_cap.nodes[at]
   if !n.live {
     return
   }
@@ -67,24 +67,24 @@ fn __mbt_local_Tree__styled_walk_2(__mbt_cap_2_out : Array[Styled], __mbt_cap_2_
     }
   }
   let st = n.flex.style
-  __mbt_cap_2_out.push(Styled::{
+  out_cap.push(Styled::{
     words: words,
     size: if words { l.words_look.size } else { 0.0 },
     line: if words { l.words_look.line } else { 0.0 },
     tracking: l.words_look.tracking,
-    words_scale: if words { __mbt_cap_2_self.words_scale_at(at) } else { 1.0 },
+    words_scale: if words { self_cap.words_scale_at(at) } else { 1.0 },
     weights: weights,
     inks: inks,
     spaces: if n.slot {
       []
     } else {
-      [__mbt_cap_2_pt(st.get_padding_left()), __mbt_cap_2_pt(st.get_padding_top()), __mbt_cap_2_pt(st.get_padding_right()), __mbt_cap_2_pt(st.get_padding_bottom()), __mbt_cap_2_pt(st.get_gap_row())]
+      [pt_cap(st.get_padding_left()), pt_cap(st.get_padding_top()), pt_cap(st.get_padding_right()), pt_cap(st.get_padding_bottom()), pt_cap(st.get_gap_row())]
     },
     radius: l.radius,
     ground: l.ground,
     edge: if l.edge.0 > 0.0 { l.edge.1 } else { 0L },
   })
   for kid in n.kids() {
-    __mbt_local_Tree__styled_walk_2(__mbt_cap_2_out, __mbt_cap_2_pt, __mbt_cap_2_self, kid)
+    tree_styled_walk(out_cap, pt_cap, self_cap, kid)
   }
 }

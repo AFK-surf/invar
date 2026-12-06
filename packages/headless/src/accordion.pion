@@ -1,7 +1,7 @@
 import "view"
 
 // The accordion: a stack of sections, each a header that opens or closes its panel. Each header (`Accordion::trigger`) is
-// a disclosure (disclosure.mbt): a button called by its label, read out expanded while its section is open, pressed by
+// a disclosure (disclosure.pion): a button called by its label, read out expanded while its section is open, pressed by
 // the pointer, Enter or Space, a screen reader's Activate, taking a press and the focus only while enabled (the whole
 // accordion's `disabled` or its own). Each panel (`Accordion::panel`) is read out a `Region` called by its label.
 //
@@ -87,7 +87,7 @@ pub fn accordion[K](parent : view::View, is_open : (K) -> Bool, on_toggle : (K) 
 }
 
 ///|
-/// The header of the section of `key` in `parent`, called `label`: a disclosure (disclosure.mbt), expanded while its
+/// The header of the section of `key` in `parent`, called `label`: a disclosure (disclosure.pion), expanded while its
 /// section is open; `disabled` while this header alone takes no press and no focus. `look` as the disclosure's. Its node.
 
 pub fn Accordion::trigger[K](self : Accordion[K], parent : view::View, key : K, label : () -> String, look : (view::View, Disclosure) -> Unit, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {

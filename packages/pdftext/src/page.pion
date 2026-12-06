@@ -638,7 +638,7 @@ fn Reader::run(self : Reader, data : Bytes, res : Obj, start : Gs, depth : Int) 
         }
       }
       "\"" => {
-        gs = { let __mbt_su_b_9 = gs; let __mbt_su_f_10 : Double = num_at(args, n - 3); let __mbt_su_f_11 : Double = num_at(args, n - 2); Gs::{ ..__mbt_su_b_9, word_space: __mbt_su_f_10, char_space: __mbt_su_f_11 } }
+        gs = { let base_v = gs; let field_val_1 : Double = num_at(args, n - 3); let field_val_2 : Double = num_at(args, n - 2); Gs::{ ..base_v, word_space: field_val_1, char_space: field_val_2 } }
         next_line(0.0, -gs.leading)
         if n >= 1 && args[n - 1] is .Str(s) {
           tm = self.show(s, gs, tm)
@@ -823,7 +823,7 @@ pub fn PageText::words(self : PageText, a : Int, b : Int) -> String {
   let mut last : Option[Char] = Option::None
   let say = fn(s : String) {
     out.write_string(s)
-    { let __mbt_s_831 = s; let __mbt_sn_831 = __mbt_s_831.length(); let mut __mbt_sp_831 = 0; while __mbt_sp_831 < __mbt_sn_831 { let (__mbt_ch_831, __mbt_spn_831) = utf16::cursor_step(__mbt_s_831, __mbt_sp_831); __mbt_sp_831 = __mbt_spn_831; let c = __mbt_ch_831;
+    { let text_v = s; let text_len = text_v.length(); let mut pos = 0; while pos < text_len { let (cp, next_pos) = utf16::cursor_step(text_v, pos); pos = next_pos; let c = cp;
       last = Some(c)
     } }
   }

@@ -1,5 +1,5 @@
 // Release-enforced IEEE-754 bit-exact tests for `dmath::round_half_up`
-// (matching MoonBit `Double::round` / `core/builtin/double_round_nonjs.mbt` / JS `Math.round`).
+// (matching MoonBit `Double::round` (non-JS backends) / JS `Math.round`).
 
 fn dr_assert(ok : Bool, msg : String) -> Unit {
   if !ok {

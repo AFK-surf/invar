@@ -2,7 +2,7 @@ import "flex"
 import "collections"
 
 // FLIP quiet-change classification and HoldRoomFade helpers for `View::scrolls_window`.
-// Pure `Int`-keyed helpers extracted from `list_window.mbt` to avoid generic monomorphization bloat.
+// Pure `Int`-keyed helpers extracted from `list_window.pion` to avoid generic monomorphization bloat.
 
 ///|
 /// How a quiet key change (outside any `transition`) interacts with an active FLIP way:
@@ -100,7 +100,7 @@ fn flip_tail_added(base_was : Array[Int], ks : Array[Int]) -> Array[Int] {
   while kept > 0 && !collections::ordered_map_contains_mapkey(was_set, ks[kept - 1]) {
     kept = kept - 1
   }
-  ({ let __mbt_sl_6 = ks; collections::array_slice_clamp(__mbt_sl_6, kept, __mbt_sl_6.length()) })
+  ({ let src_1 = ks; collections::array_slice_clamp(src_1, kept, src_1.length()) })
 }
 
 ///|
@@ -117,7 +117,7 @@ fn flip_tail_removed(was : Array[Int], ks : Array[Int]) -> Array[Int] {
   let at_end = if kept_step > 0 {
     let l = ks[kept_step - 1]
     let i = collections::arr_search(was, l).unwrap_or(was.length() - 1)
-    ({ let __mbt_sl_7 = was; collections::array_slice_clamp(__mbt_sl_7, i + 1, __mbt_sl_7.length()) })
+    ({ let src_2 = was; collections::array_slice_clamp(src_2, i + 1, src_2.length()) })
   } else {
     was
   }

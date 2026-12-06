@@ -170,6 +170,66 @@ with tempfile.TemporaryDirectory() as td:
 print("OK: m2p artifact audit forbids legacy mbt2pion sidecars, headers, and mbt_compat")
 PY
 
+  # 3b2. Verify _run_m2p_artifact_audit rejects machine-translation residue in packages/ sources
+  #     (`__mbt_*` identifiers, `// origin: *.mbt` / transpiler line-span provenance, `INVAR-EXT` markers)
+  #     while keeping clean code, third-party provenance and non-package trees untouched.
+  python3 -B - "$INVAR" <<'PY'
+import json, os, subprocess, sys, tempfile
+
+invar_cli = sys.argv[1]
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+def audit(ws):
+    r = subprocess.run([sys.executable, invar_cli, "audit", "--json", "--no-reactive", ws], capture_output=True, text=True)
+    d = json.loads(r.stdout)
+    return r, d, [x for x in d["diagnostics"] if x["code"] == "INVAR_E011_FORBIDDEN_M2P_ARTIFACT"]
+
+with tempfile.TemporaryDirectory() as td:
+    ws = os.path.join(td, "ws")
+    write(os.path.join(ws, "pion.toml"), '[workspace]\nmembers = ["packages/pkg_ok", "packages/pkg_res"]\n')
+    write(os.path.join(ws, "packages", "pkg_ok", "pion.toml"), '[package]\nname = "pkg_ok"\nversion = "0.1.0"\n')
+    # Negative controls: descriptive names that merely contain `__mbt_`/`mbt`, third-party provenance, prose `origin:`.
+    write(os.path.join(ws, "packages", "pkg_ok", "src", "lib.pion"),
+          "// origin: FreeBSD /usr/src/lib/msun/src/e_logf.c\n"
+          "// origin: tree_select.pion:select_all_docs\n"
+          "pub fn ok(mbtn : Int) -> Int { let my__mbt_x = mbtn; my__mbt_x }\n")
+    write(os.path.join(ws, "packages", "pkg_ok", "native", "ok.c"), "// MBText keeps its pictures\nint ok(void) { return 1; }\n")
+    # Outside packages/: not this gate's scope.
+    write(os.path.join(ws, "examples", "ex", "src", "main.pion"), "// INVAR-EXT: kept\npub fn main() -> Unit { let __mbt_x = 1; () }\n")
+    write(os.path.join(ws, "packages", "pkg_res", "pion.toml"), '[package]\nname = "pkg_res"\nversion = "0.1.0"\n')
+    write(os.path.join(ws, "packages", "pkg_res", "src", "lib.pion"),
+          "// origin: foo.mbt:1:1:2:2\n"
+          "pub fn a(x : Int) -> Int { let __mbt_su_b_1 = x; __mbt_su_b_1 }\n"
+          "// origin: foo.pion:12:1:30:4\n"
+          "/// INVAR-EXT: kept marker\n"
+          "pub fn b() -> Int { 2 }\n")
+    write(os.path.join(ws, "packages", "pkg_res", "native", "res.c"), "// INVAR-EXT: native marker\nint res(void) { int __mbt_c = 0; return __mbt_c; }\n")
+
+    r, d, e011 = audit(ws)
+    got = sorted((x["file"], x["line"]) for x in e011)
+    want = [
+        ("packages/pkg_res/native/res.c", 1),
+        ("packages/pkg_res/src/lib.pion", 1),
+        ("packages/pkg_res/src/lib.pion", 2),
+        ("packages/pkg_res/src/lib.pion", 3),
+        ("packages/pkg_res/src/lib.pion", 4),
+    ]
+    assert r.returncode != 0 and got == want, f"unexpected INVAR_E011 residue diagnostics rc={r.returncode}: {e011}"
+    assert d["m2p_artifact_audit"] == {"ran": True, "packages_checked": 2, "violations": 5}, f"unexpected report: {d['m2p_artifact_audit']}"
+
+    # Positive: once the residue is cleaned the same workspace passes.
+    write(os.path.join(ws, "packages", "pkg_res", "src", "lib.pion"),
+          "pub fn a(x : Int) -> Int { let base = x; base }\n/// kept marker\npub fn b() -> Int { 2 }\n")
+    write(os.path.join(ws, "packages", "pkg_res", "native", "res.c"), "// native marker\nint res(void) { int __mbt_c = 0; return __mbt_c; }\n")
+    r, d, e011 = audit(ws)
+    assert e011 == [] and d["m2p_artifact_audit"]["violations"] == 0, f"clean workspace flagged: {e011}"
+print("OK: m2p artifact audit forbids __mbt_ identifiers, .mbt origin comments and INVAR-EXT markers in packages/")
+PY
+
   # 3c. Verify INVAR_E012_TEST_ONLY_DEPENDENCY & INVAR_E013_UNUSED_DEPENDENCY audit guards
   python3 -B - "$INVAR" <<'PY'
 import json, os, subprocess, sys, tempfile

@@ -3,7 +3,7 @@ import "collections"
 
 // Motion's transitions for animate and Anim (Motion's `transition` and its `type`): spring (by physics, or by duration
 // or visual duration and bounce), tween (two keyframes eased), keyframes (through values at times), inertia (a decay
-// from the value's velocity, caught at min or max) — each a generator of Motion's (generators.mbt) made from where the
+// from the value's velocity, caught at min or max) — each a generator of Motion's (generators.pion) made from where the
 // value is, where it goes and how fast it moves. Beside them Compose's springs and tweens (Spec's Spring and Tween,
 // invar's own motions); both are damped harmonic oscillators, mapped onto each other here. Motion's API is
 // ported from Motion (motion.dev): Copyright (c) 2024 Motion B.V., MIT licence.
@@ -51,10 +51,10 @@ fn said_num(nums : Array[Double], v : Option[Double]) -> Unit {
 ///|
 pub fn Transition::to_string(self : Transition) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string("Transition(\{self.kind}, delay \{self.delay.to_string()})")
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

@@ -494,7 +494,7 @@ int32_t mb_host_image_pixels(int32_t id, moonbit_bytes_t out) {
   return ok;
 }
 
-// ---- PDFs (host_native.mbt pdf_*): poppler's (its GLib face, libpoppler-glib.so.8, loaded as the first is opened:
+// ---- PDFs (host_native.pion pdf_*): poppler's (its GLib face, libpoppler-glib.so.8, loaded as the first is opened:
 // nothing of it linked, so the app starts where it is not installed; there pdf_open answers 0 and the app says it
 // cannot show the PDF). A page drawn on white with cairo into an image, at most max_px on its longer side and turned
 // as the page says (its /Rotate), on the pool's threads; one page of a document at a time (poppler draws none of a

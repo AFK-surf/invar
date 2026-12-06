@@ -284,7 +284,7 @@ pub fn Media::status(self : Media) -> MediaStatus {
       self.view_told.get() |> ignore
       let s = media_status(self.view)
       if self.decode_failed && self.view is Some(n) && n.state() == 2 {
-        { let __mbt_su_b_1 : MediaStatus = s; MediaStatus::{ state: -4, duration: __mbt_su_b_1.duration, position: __mbt_su_b_1.position, buffered: __mbt_su_b_1.buffered, playing: __mbt_su_b_1.playing, buffering: __mbt_su_b_1.buffering, ended: __mbt_su_b_1.ended, width: __mbt_su_b_1.width, height: __mbt_su_b_1.height } }
+        { let base : MediaStatus = s; MediaStatus::{ state: -4, duration: base.duration, position: base.position, buffered: base.buffered, playing: base.playing, buffering: base.buffering, ended: base.ended, width: base.width, height: base.height } }
       } else {
         s
       }

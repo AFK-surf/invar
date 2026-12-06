@@ -42,10 +42,10 @@ pub struct Look {
 /// As a frame's said lines write a drawn node's look (tester_rows.pion): what `derive(Show)` wrote.
 pub fn Look::to_string(self : Look) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string("{alpha: \{self.alpha.to_string()}, dx: \{self.dx.to_string()}, dy: \{self.dy.to_string()}, sx: \{self.sx.to_string()}, sy: \{self.sy.to_string()}, ox: \{self.ox.to_string()}, oy: \{self.oy.to_string()}, rot: \{self.rot.to_string()}, circle: \{self.circle.to_string()}, words: \{self.words.to_string()}}")
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

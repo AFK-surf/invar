@@ -67,7 +67,7 @@ fn Ctx::list_hand_follow(self : Ctx, id : Int, st : ListState, at : Double) -> U
 
 ///|
 fn list_hand_forget() -> Unit {
-  { let __mbt_mit_72 = collections::ordered_map_iter_lazy(list_hand_watches); while true { match (__mbt_mit_72.next)() { Some((_, w)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(list_hand_watches); while true { match (iter_1.next)() { Some((_, w)) => {
     w.stop()
   }, None => break } } }
   list_hand_watches.clear()
@@ -81,7 +81,7 @@ fn list_hand_forget() -> Unit {
 ///|
 fn Ctx::list_hand_end(self : Ctx) -> Unit {
   let gone : Array[Int] = []
-  { let __mbt_mit_86 = collections::ordered_map_iter_lazy(list_hand_watches); while true { match (__mbt_mit_86.next)() { Some((id, _)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(list_hand_watches); while true { match (iter_2.next)() { Some((id, _)) => {
     match self.lists.get(id) {
       Some(st) if st.laid == self.frame_no => ()
       _ => gone.push(id)
@@ -124,7 +124,7 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
     return blocked
   }
   let mut id = 0
-  { let __mbt_mit_129 = collections::ordered_map_iter_lazy(list_hand_dirty); while true { match (__mbt_mit_129.next)() { Some((k, _)) => {
+  { let iter_3 = collections::ordered_map_iter_lazy(list_hand_dirty); while true { match (iter_3.next)() { Some((k, _)) => {
     id = k
   }, None => break } } }
   let st = match self.lists.get(id) {
@@ -194,7 +194,7 @@ fn Ctx::list_hand_move(self : Ctx, at : Double) -> String {
   }
   if !stops.is_empty() {
     let said : Array[String] = []
-    { let __mbt_mit_199 = collections::ordered_map_iter_lazy(stops); while true { match (__mbt_mit_199.next)() { Some((k, _)) => {
+    { let iter_4 = collections::ordered_map_iter_lazy(stops); while true { match (iter_4.next)() { Some((k, _)) => {
       said.push(k)
     }, None => break } } }
     return said.join(",")

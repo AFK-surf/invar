@@ -409,7 +409,7 @@ pub fn Pixmap::fill_rect(self : Pixmap, rect : Rect, paint : Paint, transform : 
 pub fn Pixmap::fill_path(self : Pixmap, path : Path, paint : Paint, fill_rule : FillRule, transform : Transform, mask : Option[Mask]) -> Unit {
   if !transform.is_identity() {
     match path.transform(transform) {
-      Some(p) => self.fill_path(p, { let __mbt_su_b_9 : Paint = paint; Paint::{ shader: paint.shader.transformed(transform), blend_mode: __mbt_su_b_9.blend_mode, anti_alias: __mbt_su_b_9.anti_alias, colorspace: __mbt_su_b_9.colorspace, force_hq_pipeline: __mbt_su_b_9.force_hq_pipeline } }, fill_rule, Transform::identity(), mask)
+      Some(p) => self.fill_path(p, { let base_1 : Paint = paint; Paint::{ shader: paint.shader.transformed(transform), blend_mode: base_1.blend_mode, anti_alias: base_1.anti_alias, colorspace: base_1.colorspace, force_hq_pipeline: base_1.force_hq_pipeline } }, fill_rule, Transform::identity(), mask)
       Option::None => ()
     }
     return
@@ -431,7 +431,7 @@ pub fn Pixmap::fill_path(self : Pixmap, path : Path, paint : Paint, fill_rule : 
           Some(v) => v
           Option::None => return
         }
-        paint = { let __mbt_su_b_10 : Paint = paint; Paint::{ shader: paint.shader.transformed(ts), blend_mode: __mbt_su_b_10.blend_mode, anti_alias: __mbt_su_b_10.anti_alias, colorspace: __mbt_su_b_10.colorspace, force_hq_pipeline: __mbt_su_b_10.force_hq_pipeline } }
+        paint = { let base_2 : Paint = paint; Paint::{ shader: paint.shader.transformed(ts), blend_mode: base_2.blend_mode, anti_alias: base_2.anti_alias, colorspace: base_2.colorspace, force_hq_pipeline: base_2.force_hq_pipeline } }
         let clip_rect = tile.size().to_screen_int_rect(0, 0)
         match self.subpixmap(tile.to_int_rect()) {
           Some(sub) => {
@@ -456,7 +456,7 @@ pub fn Pixmap::fill_path(self : Pixmap, path : Path, paint : Paint, fill_rule : 
           Some(v) => v
           Option::None => return
         }
-        paint = { let __mbt_su_b_11 : Paint = paint; Paint::{ shader: paint.shader.transformed(ts), blend_mode: __mbt_su_b_11.blend_mode, anti_alias: __mbt_su_b_11.anti_alias, colorspace: __mbt_su_b_11.colorspace, force_hq_pipeline: __mbt_su_b_11.force_hq_pipeline } }
+        paint = { let base_3 : Paint = paint; Paint::{ shader: paint.shader.transformed(ts), blend_mode: base_3.blend_mode, anti_alias: base_3.anti_alias, colorspace: base_3.colorspace, force_hq_pipeline: base_3.force_hq_pipeline } }
       }
     }
     Option::None => {
@@ -500,13 +500,13 @@ pub fn Pixmap::stroke_path(self : Pixmap, path : Path, paint : Paint, stroke : S
       } else if paint.blend_mode.should_pre_scale_coverage() {
         let scale = f2i(coverage * 256.0)
         let new_alpha = (255 * scale) >> 8
-        paint = { let __mbt_su_b_12 : Paint = paint; Paint::{ shader: paint.shader.with_opacity(fi(new_alpha) / 255.0), blend_mode: __mbt_su_b_12.blend_mode, anti_alias: __mbt_su_b_12.anti_alias, colorspace: __mbt_su_b_12.colorspace, force_hq_pipeline: __mbt_su_b_12.force_hq_pipeline } }
+        paint = { let base_4 : Paint = paint; Paint::{ shader: paint.shader.with_opacity(fi(new_alpha) / 255.0), blend_mode: base_4.blend_mode, anti_alias: base_4.anti_alias, colorspace: base_4.colorspace, force_hq_pipeline: base_4.force_hq_pipeline } }
       }
       match draw_tiles(self.width, self.height) {
         Some(tiles) => {
           let mut path = path
           if !transform.is_identity() {
-            paint = { let __mbt_su_b_13 : Paint = paint; Paint::{ shader: paint.shader.transformed(transform), blend_mode: __mbt_su_b_13.blend_mode, anti_alias: __mbt_su_b_13.anti_alias, colorspace: __mbt_su_b_13.colorspace, force_hq_pipeline: __mbt_su_b_13.force_hq_pipeline } }
+            paint = { let base_5 : Paint = paint; Paint::{ shader: paint.shader.transformed(transform), blend_mode: base_5.blend_mode, anti_alias: base_5.anti_alias, colorspace: base_5.colorspace, force_hq_pipeline: base_5.force_hq_pipeline } }
             path = match path.transform(transform) {
               Some(v) => v
               Option::None => return
@@ -518,7 +518,7 @@ pub fn Pixmap::stroke_path(self : Pixmap, path : Path, paint : Paint, stroke : S
               Some(v) => v
               Option::None => return
             }
-            paint = { let __mbt_su_b_14 : Paint = paint; Paint::{ shader: paint.shader.transformed(ts), blend_mode: __mbt_su_b_14.blend_mode, anti_alias: __mbt_su_b_14.anti_alias, colorspace: __mbt_su_b_14.colorspace, force_hq_pipeline: __mbt_su_b_14.force_hq_pipeline } }
+            paint = { let base_6 : Paint = paint; Paint::{ shader: paint.shader.transformed(ts), blend_mode: base_6.blend_mode, anti_alias: base_6.anti_alias, colorspace: base_6.colorspace, force_hq_pipeline: base_6.force_hq_pipeline } }
             match self.subpixmap(tile.to_int_rect()) {
               Some(sub) => {
                 let submask = match mask {
@@ -534,7 +534,7 @@ pub fn Pixmap::stroke_path(self : Pixmap, path : Path, paint : Paint, stroke : S
               Some(v) => v
               Option::None => return
             }
-            paint = { let __mbt_su_b_15 : Paint = paint; Paint::{ shader: paint.shader.transformed(ts), blend_mode: __mbt_su_b_15.blend_mode, anti_alias: __mbt_su_b_15.anti_alias, colorspace: __mbt_su_b_15.colorspace, force_hq_pipeline: __mbt_su_b_15.force_hq_pipeline } }
+            paint = { let base_7 : Paint = paint; Paint::{ shader: paint.shader.transformed(ts), blend_mode: base_7.blend_mode, anti_alias: base_7.anti_alias, colorspace: base_7.colorspace, force_hq_pipeline: base_7.force_hq_pipeline } }
           }
         }
         Option::None => {
@@ -543,7 +543,7 @@ pub fn Pixmap::stroke_path(self : Pixmap, path : Path, paint : Paint, stroke : S
             Option::None => None
           }
           if !transform.is_identity() {
-            paint = { let __mbt_su_b_16 : Paint = paint; Paint::{ shader: paint.shader.transformed(transform), blend_mode: __mbt_su_b_16.blend_mode, anti_alias: __mbt_su_b_16.anti_alias, colorspace: __mbt_su_b_16.colorspace, force_hq_pipeline: __mbt_su_b_16.force_hq_pipeline } }
+            paint = { let base_8 : Paint = paint; Paint::{ shader: paint.shader.transformed(transform), blend_mode: base_8.blend_mode, anti_alias: base_8.anti_alias, colorspace: base_8.colorspace, force_hq_pipeline: base_8.force_hq_pipeline } }
             match path.transform(transform) {
               Some(p) => stroke_hairline_into(p, paint, stroke.line_cap, mctx, self.as_subpixmap())
               Option::None => ()

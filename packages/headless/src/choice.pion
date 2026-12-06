@@ -4,7 +4,7 @@ import "view"
 // called by its label and selected while `chosen` says so. Pressed as the button is (a tap or a click on it, Enter or
 // Space while it has the keyboard's focus, a screen reader's Activate: all of them its on_press), taking a press (and
 // the focus unless `focusable` is false, as for an offer list whose input field keeps the keyboard) only while it is
-// not disabled. Controlled (headless.mbt, State): `chosen` is its caller's; `choose` is given the node once a press,
+// not disabled. Controlled (headless.pion, State): `chosen` is its caller's; `choose` is given the node once a press,
 // never while disabled.
 
 ///|

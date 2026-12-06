@@ -48,7 +48,7 @@ fn code_digit(ch : Char) -> Option[Char] {
 fn code_digits(typed : String, length : Int) -> String {
   let b = StringBuilder()
   let mut n = 0
-  { let __mbt_s_44 = typed; let __mbt_sn_44 = __mbt_s_44.length(); let mut __mbt_sp_44 = 0; while __mbt_sp_44 < __mbt_sn_44 { let (__mbt_ch_44, __mbt_spn_44) = utf16::cursor_step(__mbt_s_44, __mbt_sp_44); __mbt_sp_44 = __mbt_spn_44; let ch = __mbt_ch_44;
+  { let text_v = typed; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
     if code_digit(ch) is Some(d) && n < length {
       b.write_char(d)
       n = n + 1
@@ -179,7 +179,7 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
                 .words_runs(view::Live::By(fn() { [text::span(utf16::scalars(shown())[i].to_string(), mono=mono)] }))
                 .words_look(
                   view::Live::By(fn() {
-                    { let __mbt_su_b_5 : view::WordsLook = view::words_plain; view::WordsLook::{ size: font_size * scale(), weight: weight, line: font_size * scale(), wrap: false, tracking: __mbt_su_b_5.tracking, balance: __mbt_su_b_5.balance, max_lines: __mbt_su_b_5.max_lines, tabular: __mbt_su_b_5.tabular, diagonal_fractions: __mbt_su_b_5.diagonal_fractions } }
+                    { let base_v : view::WordsLook = view::words_plain; view::WordsLook::{ size: font_size * scale(), weight: weight, line: font_size * scale(), wrap: false, tracking: base_v.tracking, balance: base_v.balance, max_lines: base_v.max_lines, tabular: base_v.tabular, diagonal_fractions: base_v.diagonal_fractions } }
                   }),
                 )
                 .ink(view::Live::By(fn() { if enabled() { inks().digits } else { inks().off } }))

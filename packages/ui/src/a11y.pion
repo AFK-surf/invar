@@ -88,7 +88,7 @@ fn A11yMirror::new() -> A11yMirror {
 fn A11yMirror::apply(self : A11yMirror, full : Bool, focus : Int, told : Array[A11yNode]) -> Array[Int] {
   let gone : Array[Int] = []
   if full {
-    { let __mbt_mit_83 = collections::ordered_map_iter_lazy(self.nodes); while true { match (__mbt_mit_83.next)() { Some((k, _)) => {
+    { let iter_v = collections::ordered_map_iter_lazy(self.nodes); while true { match (iter_v.next)() { Some((k, _)) => {
       gone.push(k)
     }, None => break } } }
     self.nodes.clear()
@@ -130,10 +130,10 @@ fn A11yMirror::apply(self : A11yMirror, full : Bool, focus : Int, told : Array[A
       self.holder.set(k, n.id)
     }
   }
-  let __mbt_cap_1_gone = gone; let __mbt_cap_1_held = held; let __mbt_cap_1_self = self; ()
+  let gone_cap = gone; let held_cap = held; let self_cap_1 = self; ()
 
   for k in let_go {
-    __mbt_local_A11yMirror__apply_drop_1(__mbt_cap_1_gone, __mbt_cap_1_held, __mbt_cap_1_self, k)
+    a11y_mirror_apply_drop(gone_cap, held_cap, self_cap_1, k)
   }
   gone
 }
@@ -145,9 +145,9 @@ fn A11yMirror::apply(self : A11yMirror, full : Bool, focus : Int, told : Array[A
 /// and its size, its label, value, description, range and actions).
 fn A11yMirror::lines(self : A11yMirror) -> String {
   let sb : StringBuilder = StringBuilder()
-  let __mbt_cap_2_sb = sb; let __mbt_cap_2_self = self; ()
+  let sb_cap_1 = sb; let self_cap_2 = self; ()
 
-  __mbt_local_A11yMirror__lines_put_2(__mbt_cap_2_sb, __mbt_cap_2_self, 0, 0, 0.0, 0.0)
+  a11y_mirror_lines_put(sb_cap_1, self_cap_2, 0, 0, 0.0, 0.0)
   sb.to_string()
 }
 
@@ -525,7 +525,7 @@ fn a11y_clean(s : String) -> String {
     return s
   }
   let sb = StringBuilder()
-  { let __mbt_s_476 = s; let __mbt_sn_476 = __mbt_s_476.length(); let mut __mbt_sp_476 = 0; while __mbt_sp_476 < __mbt_sn_476 { let (__mbt_ch_476, __mbt_spn_476) = utf16::cursor_step(__mbt_s_476, __mbt_sp_476); __mbt_sp_476 = __mbt_spn_476; let ch = __mbt_ch_476;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos_1) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos_1; let ch = cp_1;
     sb.write_char(if ch == '\n' || ch == '\u{1F}' { ' ' } else { ch })
   } }
   sb.to_string()
@@ -541,7 +541,7 @@ fn a11y_length(v : Double) -> String {
 /// FNV-1a over the words' code units (a number of their own from frame to frame, not the runtime's hash).
 fn a11y_hash(s : String) -> Int {
   let mut h = 0x811C9DC5U
-  { let __mbt_s_492 = s; let __mbt_sn_492 = __mbt_s_492.length(); let mut __mbt_sp_492 = 0; while __mbt_sp_492 < __mbt_sn_492 { let (__mbt_ch_492, __mbt_spn_492) = utf16::cursor_step(__mbt_s_492, __mbt_sp_492); __mbt_sp_492 = __mbt_spn_492; let ch = __mbt_ch_492;
+  { let text_2 = s; let text_len_2 = text_2.length(); let mut pos_2 = 0; while pos_2 < text_len_2 { let (cp_2, next_pos_2) = utf16::cursor_step(text_2, pos_2); pos_2 = next_pos_2; let ch = cp_2;
     h = (h ^ ch.to_int().reinterpret_as_uint()) * 0x01000193U
   } }
   h.reinterpret_as_int()
@@ -883,7 +883,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       emitted.set(o.id, true)
     }
     let stale_refs : Array[Int] = []
-    { let __mbt_mit_ref = collections::ordered_map_iter_lazy(told.refs); while true { match (__mbt_mit_ref.next)() { Some((k, _)) => {
+    { let iter_ref = collections::ordered_map_iter_lazy(told.refs); while true { match (iter_ref.next)() { Some((k, _)) => {
       if emitted.contains(k) {
         continue
       }
@@ -1083,7 +1083,7 @@ fn a11y_real(s : String) -> Double {
     }
   }
   if i < chars.length() && (chars[i] == 'e' || chars[i] == 'E') {
-    let e = a11y_int(utf16::replace_first(utf16::from_chars(({ let __mbt_sl_1 = chars; collections::array_slice_clamp(__mbt_sl_1, i + 1, __mbt_sl_1.length()) })), old="+", new=""))
+    let e = a11y_int(utf16::replace_first(utf16::from_chars(({ let src_v = chars; collections::array_slice_clamp(src_v, i + 1, src_v.length()) })), old="+", new=""))
     for _ in 0..<(if e < 0 { -e } else { e }) {
       v = if e < 0 { v / 10.0 } else { v * 10.0 }
     }
@@ -1148,36 +1148,36 @@ pub fn Tester::a11y_dump(self : Tester) -> String {
 /// What a host has, as Tester::a11y_dump says it.
 fn A11yMirror::dump(self : A11yMirror) -> String {
   let sb : StringBuilder = StringBuilder()
-  let __mbt_cap_3_sb = sb; let __mbt_cap_3_self = self; ()
+  let sb_cap_2 = sb; let self_cap_3 = self; ()
 
-  __mbt_local_A11yMirror__dump_put_3(__mbt_cap_3_sb, __mbt_cap_3_self, 0, 0)
+  a11y_mirror_dump_put(sb_cap_2, self_cap_3, 0, 0)
   sb.to_string()
 }
-fn __mbt_local_A11yMirror__apply_drop_1(__mbt_cap_1_gone : Array[Int], __mbt_cap_1_held : collections::OrderedMap[Int, Bool], __mbt_cap_1_self : A11yMirror, k : Int) -> Unit {
-  if __mbt_cap_1_held.contains(k) {
+fn a11y_mirror_apply_drop(gone_cap : Array[Int], held_cap : collections::OrderedMap[Int, Bool], self_cap_1 : A11yMirror, k : Int) -> Unit {
+  if held_cap.contains(k) {
     return
   }
-  match __mbt_cap_1_self.nodes.get(k) {
+  match self_cap_1.nodes.get(k) {
     Some(n) => {
-      __mbt_cap_1_self.nodes.remove(k)
-      __mbt_cap_1_self.holder.remove(k)
-      __mbt_cap_1_gone.push(k)
+      self_cap_1.nodes.remove(k)
+      self_cap_1.holder.remove(k)
+      gone_cap.push(k)
       for c in n.kids {
-        __mbt_local_A11yMirror__apply_drop_1(__mbt_cap_1_gone, __mbt_cap_1_held, __mbt_cap_1_self, c)
+        a11y_mirror_apply_drop(gone_cap, held_cap, self_cap_1, c)
       }
     }
     Option::None => ()
   }
 }
 
-fn __mbt_local_A11yMirror__lines_put_2(__mbt_cap_2_sb : StringBuilder, __mbt_cap_2_self : A11yMirror, k : Int, holder : Int, px : Double, py : Double) -> Unit {
-  guard __mbt_cap_2_self.nodes.get(k) is Some(n) else { return }
+fn a11y_mirror_lines_put(sb_cap_1 : StringBuilder, self_cap_2 : A11yMirror, k : Int, holder : Int, px : Double, py : Double) -> Unit {
+  guard self_cap_2.nodes.get(k) is Some(n) else { return }
   let x = px + n.x
   let y = py + n.y
   let own = !n.flags.contains("v")
   if own && k != 0 {
     let (lo, at, hi) = a11y_range(n.range)
-    let flags = if __mbt_cap_2_self.focus == k { a11y_focused_flags(n.flags) } else { n.flags }
+    let flags = if self_cap_2.focus == k { a11y_focused_flags(n.flags) } else { n.flags }
     let fields = [
       k.to_string(),
       holder.to_string(),
@@ -1200,58 +1200,58 @@ fn __mbt_local_A11yMirror__lines_put_2(__mbt_cap_2_sb : StringBuilder, __mbt_cap
       fields.push(if n.controls > 0 { n.controls.to_string() } else { "" })
       fields.push(if n.active_descendant > 0 { n.active_descendant.to_string() } else { "" })
     }
-    __mbt_cap_2_sb.write_string(fields.join(a11y_sep))
-    __mbt_cap_2_sb.write_char('\n')
+    sb_cap_1.write_string(fields.join(a11y_sep))
+    sb_cap_1.write_char('\n')
   }
   let next = if own && k != 0 { k } else { holder }
   for c in n.kids {
-    __mbt_local_A11yMirror__lines_put_2(__mbt_cap_2_sb, __mbt_cap_2_self, c, next, x, y)
+    a11y_mirror_lines_put(sb_cap_1, self_cap_2, c, next, x, y)
   }
 }
 
-fn __mbt_local_A11yMirror__dump_put_3(__mbt_cap_3_sb : StringBuilder, __mbt_cap_3_self : A11yMirror, k : Int, depth : Int) -> Unit {
-  guard __mbt_cap_3_self.nodes.get(k) is Some(n) else { return }
+fn a11y_mirror_dump_put(sb_cap_2 : StringBuilder, self_cap_3 : A11yMirror, k : Int, depth : Int) -> Unit {
+  guard self_cap_3.nodes.get(k) is Some(n) else { return }
   let own = k != 0 && !n.flags.contains("v")
   if own {
     for _ in 0..<depth {
-      __mbt_cap_3_sb.write_string("  ")
+      sb_cap_2.write_string("  ")
     }
-    __mbt_cap_3_sb.write_string(n.role)
+    sb_cap_2.write_string(n.role)
     if n.label != "" {
-      __mbt_cap_3_sb.write_string(" \{utf16::escape(n.label)}")
+      sb_cap_2.write_string(" \{utf16::escape(n.label)}")
     }
     if n.value != "" {
-      __mbt_cap_3_sb.write_string(" value=\{utf16::escape(n.value)}")
+      sb_cap_2.write_string(" value=\{utf16::escape(n.value)}")
     }
     let f = n.flags
     if f.contains("c") {
-      __mbt_cap_3_sb.write_string(if f.contains("C") { " checked" } else if f.contains("M") { " mixed" } else { " unchecked" })
+      sb_cap_2.write_string(if f.contains("C") { " checked" } else if f.contains("M") { " mixed" } else { " unchecked" })
     }
     if f.contains("p") {
-      __mbt_cap_3_sb.write_string(if f.contains("P") { " pressed" } else { " not-pressed" })
+      sb_cap_2.write_string(if f.contains("P") { " pressed" } else { " not-pressed" })
     }
     if f.contains("e") {
-      __mbt_cap_3_sb.write_string(if f.contains("E") { " expanded" } else { " collapsed" })
+      sb_cap_2.write_string(if f.contains("E") { " expanded" } else { " collapsed" })
     }
     if f.contains("s") {
-      __mbt_cap_3_sb.write_string(" selected")
+      sb_cap_2.write_string(" selected")
     }
     match n.range {
-      Some((lo, v, hi)) => __mbt_cap_3_sb.write_string(" range=\{lo.to_string()}..\{hi.to_string()}@\{v.to_string()}")
+      Some((lo, v, hi)) => sb_cap_2.write_string(" range=\{lo.to_string()}..\{hi.to_string()}@\{v.to_string()}")
       Option::None => ()
     }
     if f.contains("d") {
-      __mbt_cap_3_sb.write_string(" disabled")
+      sb_cap_2.write_string(" disabled")
     }
     if f.contains("m") {
-      __mbt_cap_3_sb.write_string(" modal")
+      sb_cap_2.write_string(" modal")
     }
-    if __mbt_cap_3_self.focus == k {
-      __mbt_cap_3_sb.write_string(" focused")
+    if self_cap_3.focus == k {
+      sb_cap_2.write_string(" focused")
     }
-    __mbt_cap_3_sb.write_char('\n')
+    sb_cap_2.write_char('\n')
   }
   for c in n.kids {
-    __mbt_local_A11yMirror__dump_put_3(__mbt_cap_3_sb, __mbt_cap_3_self, c, if own { depth + 1 } else { depth })
+    a11y_mirror_dump_put(sb_cap_2, self_cap_3, c, if own { depth + 1 } else { depth })
   }
 }

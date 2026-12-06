@@ -25,7 +25,7 @@
 
 mb_callbacks mb_cb;
 
-// Back (host_native.mbt `set_back`): a mouse's back button and Alt+Left, while the app takes it.
+// Back (host_native.pion `set_back`): a mouse's back button and Alt+Left, while the app takes it.
 typedef void (*mb_back_fn)(int32_t, double, double, int32_t);
 static mb_back_fn back_cb;
 static int go_back(void);
@@ -680,7 +680,7 @@ static int mods_of(GdkModifierType m) {
 }
 int32_t mb_host_mods_held(void);
 
-// the device beyond the window (device.mbt): a key catcher's keys, the clipboard read
+// the device beyond the window (device.pion): a key catcher's keys, the clipboard read
 #include "linux_device.h"
 
 // ---- keys ----
@@ -871,7 +871,7 @@ static void scroll(GdkEvent *ev, double x, double y) {
 
 // The touches, each by its sequence (the same from its begin to its end), given an id of its own while it lasts (its
 // whole pointer kept, never cut to an int): handed on as they come (pointer kinds 10 begun, 11 moved, 12 ended, 13
-// called off, the id where a button goes), what they come to the app's to work out (touches.mbt: two of them its, the
+// called off, the id where a button goes), what they come to the app's to work out (touches.pion: two of them its, the
 // first let go the second the first, one called off all of it).
 //
 // Its time not said: GDK gives an event's (gdk_event_get_time) as ms on the display server's clock, 32 bits, wrapping,
@@ -1665,7 +1665,7 @@ static int win_open(moonbit_string_t what) {
   return wid;
 }
 
-// The windows of this run (host_native.mbt's `windows`): 0 whether they open in it (yes, but in a window that is a run
+// The windows of this run (host_native.pion's `windows`): 0 whether they open in it (yes, but in a window that is a run
 // of its own, MBUI_WINDOW), 1 one opened, 2 one to the front, 3 one closed by the app, 4 the window in place now, 5 a
 // window's title set to `what` (`wid` -1: the window in place's). 2 with `wid` 0 brings the first back (put away or
 // hidden: bring_back).
@@ -1975,13 +1975,13 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
   (void)channel, (void)title, (void)body;
 }
 
-// The word around an offset (@hostapi.word_at): none from the host here (the app's own rule, words.mbt).
+// The word around an offset (@hostapi.word_at): none from the host here (the app's own rule, words.pion).
 double mb_host_word_at(moonbit_string_t text, int32_t off) {
   (void)text, (void)off;
   return -1;
 }
 
-// Whether the run is on its own clock (host_native.mbt's own_clock): no run here is yet.
+// Whether the run is on its own clock (host_native.pion's own_clock): no run here is yet.
 int32_t mb_host_own_clock(void) { return 0; }
 
 // the system's animations off (GNOME's "Reduce animation" sets GTK's gtk-enable-animations)
@@ -1992,14 +1992,14 @@ int32_t mb_host_reduce_motion(void) {
   return on ? 0 : 1;
 }
 
-// What the host did for the app is done (host_native.mbt's set_outside): an image decoded (linux_image.c), the
+// What the host did for the app is done (host_native.pion's set_outside): an image decoded (linux_image.c), the
 // clipboard read (linux_device.h); told as each frame begins, on this thread.
 int32_t mb_host_set_outside(mb_outside_fn f) {
   outside_cb = f;
   return 1;
 }
 
-// How many of the app's asks are not answered yet (host_native.mbt's frame_awaiting): nothing here waits on it yet.
+// How many of the app's asks are not answered yet (host_native.pion's frame_awaiting): nothing here waits on it yet.
 void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what) { (void)awaiting, (void)what; }
 
 int32_t mb_host_bench_mode(void) {
@@ -2063,7 +2063,7 @@ moonbit_bytes_t mb_host_shared_in_file(int32_t i) {
   return moonbit_make_bytes(0, 0);
 }
 
-// A package for the system's installer (@hostapi.install_package): none here, said on the system channel (system.mbt):
+// A package for the system's installer (@hostapi.install_package): none here, said on the system channel (system.pion):
 // its name, escaped for JSON.
 void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
   (void)data;
@@ -2214,7 +2214,7 @@ static gboolean context_again(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
-// Scripted runs' input given to the host (src/ui/drive.mbt): the window's picture saved (4), a notification clicked
+// Scripted runs' input given to the host (packages/ui/src/drive.pion): the window's picture saved (4), a notification clicked
 // (6) or looked for (7) by its words (linux_life.h), the window resized to "<w>x<h>" points (8), the runner's directory
 // watched (9), the canvas's context made anew (10), and whether it has been since (11), files let go on the window
 // (13: drop_drive); the rest is sent to the app itself.
@@ -2461,7 +2461,7 @@ double mb_host_mem_bytes(void) {
   return n == 2 ? (double)resident * sysconf(_SC_PAGESIZE) : 0;
 }
 
-// Files picked (pick.mbt): GTK's file dialog (the desktop portal's chooser where there is one), more than one; pictures
+// Files picked (pick.pion): GTK's file dialog (the desktop portal's chooser where there is one), more than one; pictures
 // for the photo picker, anything for the file picker, no camera. Each read whole as the dialog answers (no file held
 // by the host yet), told then on the main loop, between frames (picks_wake: never left for a frame to take as it
 // begins). MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files, no dialog (scripted runs; host_contract.sh
@@ -2605,7 +2605,7 @@ void mb_host_pick_end(int32_t id) {
 
 // ---- let go on the window ----
 
-// Files dragged in from outside (a file manager) and let go on the window (ui/drop.mbt), as macOS's MBView takes them:
+// Files dragged in from outside (a file manager) and let go on the window (packages/ui/src/drop.pion), as macOS's MBView takes them:
 // where they are held, posted on `mbui.drop` as they move ({"type":"over","x","y"}, {"type":"left"}), then let go, with
 // where each is and the pick their reading is, read once the app takes them as files ({"type":"drop","x","y","pick",
 // "paths":[{"path","dir","size"}]}: a field, or a chat as this station's files, takes them by their paths, unread).
@@ -2828,7 +2828,7 @@ static int drop_drive(const char *text) {
   return 1;
 }
 
-// The gallery (gallery.mbt): none on this host; no photo of it picked.
+// The gallery (gallery.pion): none on this host; no photo of it picked.
 int32_t mb_host_gallery_access(void) { return -1; }
 void mb_host_gallery_ask(void) {}
 int32_t mb_host_gallery_answers(void) { return 0; }
@@ -2847,7 +2847,7 @@ int32_t mb_host_pick_photo(moonbit_string_t src) {
   return 0;
 }
 
-// Marks drawn onto an image (marks.mbt): none on this host yet.
+// Marks drawn onto an image (marks.pion): none on this host yet.
 int32_t mb_host_marks_start(moonbit_bytes_t image, moonbit_string_t marks) {
   (void)image, (void)marks;
   return 0;
@@ -2861,7 +2861,7 @@ moonbit_bytes_t mb_host_marks_png(int32_t id) {
   return moonbit_make_bytes(0, 0);
 }
 
-// Text in a legacy encoding (charset.mbt): iconv's, by IANA's names (a byte with no mapping: U+FFFD).
+// Text in a legacy encoding (charset.pion): iconv's, by IANA's names (a byte with no mapping: U+FFFD).
 int32_t mb_host_charset_known(moonbit_string_t charset) {
   char *c = utf8(charset);
   GIConv cd = g_iconv_open("UTF-8", c);
@@ -2883,7 +2883,7 @@ moonbit_string_t mb_host_charset_decode(moonbit_bytes_t data, moonbit_string_t c
 }
 
 // ---------------------------------------------------------------------------
-// Files kept (keep.mbt) and saved (save_file): into the user's Downloads folder (XDG's; MBUI_DOWNLOADS_DIR instead,
+// Files kept (keep.pion) and saved (save_file): into the user's Downloads folder (XDG's; MBUI_DOWNLOADS_DIR instead,
 // for scripted runs), either way (no save dialog yet); a name taken gets " (2)", " (3)"… before its extension.
 
 static char *keep_dir(void) {

@@ -101,7 +101,7 @@ pub fn Ctx::code_field(self : Ctx, key : String, length? : Int, groups? : Array[
   } else {
     let b = StringBuilder()
     let mut n = 0
-    { let __mbt_s_101 = typed; let __mbt_sn_101 = __mbt_s_101.length(); let mut __mbt_sp_101 = 0; while __mbt_sp_101 < __mbt_sn_101 { let (__mbt_ch_101, __mbt_spn_101) = utf16::cursor_step(__mbt_s_101, __mbt_sp_101); __mbt_sp_101 = __mbt_spn_101; let ch = __mbt_ch_101;
+    { let text_v = typed; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
       if code_digit(ch) is Some(d) && n < length {
         b.write_char(d)
         n = n + 1

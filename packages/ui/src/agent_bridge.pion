@@ -34,7 +34,7 @@ fn agent_bridge_reset() -> Unit {
 }
 
 ///|
-// moved to 00_init_order.pion: __mbt_init_agent_bridge_mbt_1
+// moved to 00_init_order.pion: init_agent_bridge
 
 ///|
 /// Mark `v` (and its subtree) as requiring explicit human confirmation with `reason` before any agent action runs.
@@ -162,7 +162,7 @@ pub enum AgentActError {
 ///|
 pub fn AgentActError::to_string(self : AgentActError) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     match self {
       AgentActError::NotFound(t) => logger.write_string("NotFound(\{t})")
       AgentActError::Ambiguous(refs) => logger.write_string("Ambiguous([" + refs.join(", ") + "])")
@@ -171,17 +171,17 @@ pub fn AgentActError::to_string(self : AgentActError) -> String {
       AgentActError::UnsupportedAction(detail) => logger.write_string("UnsupportedAction(\{detail})")
     }
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 
 ///|
 pub fn AgentEntry::to_string(self : AgentEntry) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string("AgentEntry(\{self.ref_id}, \{(self.role).to_string()}, label=\{self.label})")
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 
@@ -198,7 +198,7 @@ fn agent_is_hidden(tree : view::Tree, id : view::NodeId) -> Bool {
   if agent_hiddens.contains(id) {
     return true
   }
-  { let __mbt_sit_200 = (agent_hiddens).iter(); while true { match (__mbt_sit_200.next)() { Some(h) => {
+  { let set_iter_1 = (agent_hiddens).iter(); while true { match (set_iter_1.next)() { Some(h) => {
     if tree.holds(h, id) {
       return true
     }
@@ -214,7 +214,7 @@ fn agent_is_secret(tree : view::Tree, id : view::NodeId) -> Bool {
   if agent_secrets.contains(id) {
     return true
   }
-  { let __mbt_sit_216 = (agent_secrets).iter(); while true { match (__mbt_sit_216.next)() { Some(s) => {
+  { let set_iter_2 = (agent_secrets).iter(); while true { match (set_iter_2.next)() { Some(s) => {
     if tree.holds(s, id) {
       return true
     }
@@ -232,7 +232,7 @@ fn agent_confirm_of(tree : view::Tree, id : view::NodeId) -> Option[String] {
     Option::None => ()
   }
   let mut best : Option[(view::NodeId, String)] = Option::None
-  { let __mbt_mit_234 = collections::ordered_map_iter_lazy(agent_confirms); while true { match (__mbt_mit_234.next)() { Some((cid, reason)) => {
+  { let iter_v = collections::ordered_map_iter_lazy(agent_confirms); while true { match (iter_v.next)() { Some((cid, reason)) => {
     if tree.holds(cid, id) {
       match best {
         Option::None => best = Some((cid, reason))
@@ -249,7 +249,7 @@ fn agent_confirm_of(tree : view::Tree, id : view::NodeId) -> Option[String] {
 ///|
 fn agent_ascii_lower(s : String) -> String {
   let sb = StringBuilder()
-  { let __mbt_s_251 = s; let __mbt_sn_251 = __mbt_s_251.length(); let mut __mbt_sp_251 = 0; while __mbt_sp_251 < __mbt_sn_251 { let (__mbt_ch_251, __mbt_spn_251) = utf16::cursor_step(__mbt_s_251, __mbt_sp_251); __mbt_sp_251 = __mbt_spn_251; let ch = __mbt_ch_251;
+  { let text_v = s; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
     let code = ch.to_int()
     if code >= 65 && code <= 90 {
       sb.write_char((code + 32).unsafe_to_char())
@@ -331,8 +331,8 @@ pub fn agent_snapshot(tree : view::Tree) -> Array[AgentEntry] {
       }
     }
     let source = match tree.sources_of(sn.id) {
-      __mbt_ap_2 if __mbt_ap_2.length() >= 1 && (match __mbt_ap_2[0] { first => true, _ => false }) => match __mbt_ap_2[0] { first => if first.made_for != "" { first.made_for } else { first.made }, _ => panic("unreachable") }
-      __mbt_ap_3 if __mbt_ap_3.length() == 0 => ""
+      arr_1 if arr_1.length() >= 1 && (match arr_1[0] { first => true, _ => false }) => match arr_1[0] { first => if first.made_for != "" { first.made_for } else { first.made }, _ => panic("unreachable") }
+      arr_2 if arr_2.length() == 0 => ""
       _ => panic("unreachable")
     }
     out.push(AgentEntry::{
@@ -640,7 +640,7 @@ pub fn agent_snapshot_json(entries : Array[AgentEntry]) -> String {
     }
     let range_json = match e.range {
       Some((lo, cur, hi)) =>
-      codec::Json::object(({ let __mbt_pairs_673_22 = [("min", codec::Json::number(lo)), ("value", codec::Json::number(cur)), ("max", codec::Json::number(hi))]; collections::ordered_map_from_array(__mbt_pairs_673_22) }))
+      codec::Json::object(({ let pairs_v = [("min", codec::Json::number(lo)), ("value", codec::Json::number(cur)), ("max", codec::Json::number(hi))]; collections::ordered_map_from_array(pairs_v) }))
       Option::None => codec::Json::null()
     }
     let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("ref_id", codec::Json::string(e.ref_id)), ("role", codec::Json::string((e.role).to_string())), ("label", codec::Json::string(e.label)), ("description", codec::Json::string(e.description)), ("value", codec::Json::string(e.value)), ("redacted", codec::Json::boolean(e.redacted)), ("check", check_json), ("expanded", agent_opt_bool_json(e.expanded)), ("selected", agent_opt_bool_json(e.selected)), ("pressed", agent_opt_bool_json(e.pressed)), ("disabled", codec::Json::boolean(e.disabled)), ("range", range_json), ("confirm", agent_opt_string_json(e.confirm)), ("actions", codec::Json::array(collections::arr_map(e.actions, codec::Json::string))), ("source", codec::Json::string(e.source))])

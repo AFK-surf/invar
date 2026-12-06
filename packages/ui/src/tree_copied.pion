@@ -111,7 +111,7 @@ fn html_text(s : String, breaks? : Bool) -> String {
   let breaks = breaks.unwrap_or(true)
 
   let sb = StringBuilder()
-  { let __mbt_s_83 = s; let __mbt_sn_83 = __mbt_s_83.length(); let mut __mbt_sp_83 = 0; while __mbt_sp_83 < __mbt_sn_83 { let (__mbt_ch_83, __mbt_spn_83) = utf16::cursor_step(__mbt_s_83, __mbt_sp_83); __mbt_sp_83 = __mbt_spn_83; let c = __mbt_ch_83;
+  { let text_v = s; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let c = cp_v;
     match c {
       '&' => sb.write_string("&amp;")
       '<' => sb.write_string("&lt;")

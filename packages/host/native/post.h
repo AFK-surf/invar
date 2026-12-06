@@ -1,5 +1,5 @@
 // What comes from outside the frames as a message (a core's answer, from the core's own thread), kept by the framework
-// for the window's next frame (src/ui/messages.mbt). Included once by each host's own file
+// for the window's next frame (packages/ui/src/messages.pion). Included once by each host's own file
 // (mac_app.m, ios_app.m, android_host.c, win_app.c, linux_app.c), which defines `mb_post_wake`: a frame asked for, from
 // any thread.
 //
@@ -7,7 +7,7 @@
 //                                              the host (one frame), the rest wait for it
 //   mb_post_drop(channel)                      what is posted on `channel` and not handed on yet, gone (a core
 //                                              stopped: its last words are not the next one's)
-//   mb_host_post_take / _next / _json / _bytes the frame's: all that is posted taken as it begins (host_native.mbt
+//   mb_host_post_take / _next / _json / _bytes the frame's: all that is posted taken as it begins (host_native.pion
 //                                              post_take), then handed on one at a time
 //   mb_post_pending()                          whether something is posted that no frame has taken (a run to its
 //                                              rest is not at it while one is)

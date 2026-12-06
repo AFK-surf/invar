@@ -740,7 +740,7 @@ fn SectionWindowHost::indices_now(self : SectionWindowHost, all : Places[Int]) -
 ///|
 fn SectionWindowHost::solve_now(self : SectionWindowHost, all : Places[Int], x : Double, vh : Double) -> SectionSolved {
   guard self.place_at.sections is Some(sec) else { return SectionSolved::empty(0.0, 0.0) }
-  let (te, be, __mbt_tup_8) = signals::untracked(fn() { ((sec.top_edge)(), (sec.bottom_edge)(), (sec.rows)()) }); let (tc, bc) = __mbt_tup_8
+  let (te, be, part_v) = signals::untracked(fn() { ((sec.top_edge)(), (sec.bottom_edge)(), (sec.rows)()) }); let (tc, bc) = part_v
   let off = self.sec_off(all, vh)
   let lrev = self.laid_rev.v
   let srev = self.place_at.sections_rev + self.sec_config_rev.v
@@ -846,7 +846,7 @@ fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_vie
     Option::None => false
   }
   if stacking {
-    { let __mbt_mit_850 = collections::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_850.next)() { Some((k, sv)) => {
+    { let iter_1 = collections::ordered_map_iter_lazy(slot_views); while true { match (iter_1.next)() { Some((k, sv)) => {
       if sv.alive() && collections::ordered_map_contains_mapkey(self.sec_head_set, k) {
         tree.section_slots.set(sv.at, (sv.gen, hat, k))
         tree.paint_map_set(sv.at, paint_map_section_slot)
@@ -865,7 +865,7 @@ fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_vie
       }
     }, None => break } } }
   } else {
-    { let __mbt_mit_865 = collections::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_865.next)() { Some((_, sv)) => {
+    { let iter_2 = collections::ordered_map_iter_lazy(slot_views); while true { match (iter_2.next)() { Some((_, sv)) => {
       if sv.alive() {
         match collections::ordered_map_get_mapkey(tree.section_slots, sv.at) {
           Some((g, h, _)) if g == sv.gen && h == hat => {
@@ -1045,7 +1045,7 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
     Option::None => ()
   }
   match self.place_at.sections {
-    Option::Some(__mbt_sp_9) if (match __mbt_sp_9.chrome { Some(make_chrome) => true, _ => false }) => match __mbt_sp_9.chrome { Some(make_chrome) => {
+    Option::Some(payload) if (match payload.chrome { Some(make_chrome) => true, _ => false }) => match payload.chrome { Some(make_chrome) => {
       let ch = self.list.box(fn(host) {
         let hs = tree.nodes[host.at].flex.style
         hs.position = flex::PositionType::Absolute

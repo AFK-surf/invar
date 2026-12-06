@@ -1,4 +1,4 @@
-// Notifications on Windows (src/hostapi/notify.mbt), as mac_app.m has them: the system's toasts (ToastNotificationManager,
+// Notifications on Windows (packages/hostapi/src/notify.pion), as mac_app.m has them: the system's toasts (ToastNotificationManager,
 // WinRT through its ABI and WRL, nothing packaged) where the program is an app (its identity, MBUI_APP_ID: win_life.h),
 // one per tag (a newer one with the same tag takes its place in the system's list too), tapped it brings the app to
 // the front with what it was shown with (its Activated, on a thread of the system's: what it opens kept for the app's

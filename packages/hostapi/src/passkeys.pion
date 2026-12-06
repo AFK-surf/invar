@@ -65,7 +65,7 @@ pub fn PasskeyRun::done(self : PasskeyRun) -> Option[PasskeyDone] {
   // it failed, then the client data it made where it made its own, each ended by a unit separator)
   let parts = collections::arr_map(s.split("\u{1f}"), fn(p) { p })
   let part = fn(i : Int) { collections::arr_get(parts, i).unwrap_or("") }
-  let code = match utf16::parse_int(({ let __mbt_sl_6 = part(0); utf16::slice(__mbt_sl_6, 0, utf16::len(__mbt_sl_6)) })) { Ok(v) => v, Err(_) => -1 }
+  let code = match utf16::parse_int(({ let src_v = part(0); utf16::slice(src_v, 0, utf16::len(src_v)) })) { Ok(v) => v, Err(_) => -1 }
   Some(PasskeyDone::{
     code: code,
     credential: b64url_of_hex(part(1)),
@@ -139,7 +139,7 @@ pub fn hex_of_b64url(s : String) -> String {
   let bits = StringBuilder()
   let mut acc = 0
   let mut held = 0
-  { let __mbt_s_143 = s; let __mbt_sn_143 = __mbt_s_143.length(); let mut __mbt_sp_143 = 0; while __mbt_sp_143 < __mbt_sn_143 { let (__mbt_ch_143, __mbt_spn_143) = utf16::cursor_step(__mbt_s_143, __mbt_sp_143); __mbt_sp_143 = __mbt_spn_143; let c = __mbt_ch_143;
+  { let text_v = s; let text_len = text_v.length(); let mut pos_v = 0; while pos_v < text_len { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let c = cp_v;
     if c == '=' {
       continue
     }

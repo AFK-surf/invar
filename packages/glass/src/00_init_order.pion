@@ -4,73 +4,50 @@ import "view"
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
-// origin: liquid_merge.mbt:17:5:33:33
 pub let merge_main_w : Double = 180.0
 
-// origin: liquid_merge.mbt:20:5:33:33
 pub let merge_main_h : Double = 56.0
 
-// origin: liquid_merge.mbt:23:5:35:35
 pub let merge_sat_size : Double = 56.0
 
-// origin: liquid_merge.mbt:26:5:37:37
 pub let merge_merged_gap : Double = -8.0
 
-// origin: liquid_merge.mbt:29:5:40:40
 pub let merge_separated_gap : Double = 48.0
 
-// origin: liquid_merge.mbt:32:5:34:34
 pub let merge_max_gap : Double = 72.0
 
-// origin: liquid_merge.mbt:35:5:32:32
 pub let merge_k_max : Double = 34.0
 
-// origin: liquid_merge.mbt:38:5:36:36
 pub let merge_break_gap : Double = 9.5
 
-// origin: liquid_merge.mbt:42:5:38:38
 pub let merge_contact_gap : Double = 1.5
 
-// origin: liquid_message_bubble.mbt:19:5:34:34
 pub let bubble_radius : Double = 18.0
 
-// origin: liquid_message_bubble.mbt:146:1:34:34
 let neutral_bubble_day : Int64 = 0xEAE8E4FFL
 
-// origin: liquid_message_bubble.mbt:149:1:36:36
 let neutral_bubble_night : Int64 = 0x292A2EFFL
 
-// origin: liquid_morph_physics.mbt:9:5:40:40
 pub let lm_open_duration_ms : Double = 420.0
 
-// origin: liquid_morph_physics.mbt:14:5:41:41
 pub let lm_close_duration_ms : Double = 610.0
 
-// origin: liquid_pill_group.mbt:24:1:52:52
 let pill_press_lent : view::Lent[PillPressScope] = view::Lent::new()
 
-// origin: liquid_pill_group.mbt:48:5:67:67
 pub let liquid_pill_trigger_lent : view::Lent[PillTriggerScope] = view::Lent::new()
 
-// origin: liquid_segmented.mbt:9:1:36:36
 let ctrl_seg_max_grow_x : Double = 24.0
 
-// origin: liquid_segmented.mbt:13:5:37:37
 pub let ctrl_seg_hold_ms : Double = 200.0
 
-// origin: liquid_segmented.mbt:17:1:35:35
 let ctrl_seg_drag_lean : Double = 0.25
 
-// origin: liquid_slider.mbt:56:1:34:34
 let slider_stops_lean : Double = 0.25
 
-// origin: liquid_slider.mbt:60:1:39:39
 let slider_track_held_grow : Double = 0.0
 
-// origin: tokens.mbt:8:1:42:49
 let dark_said : signals::Signal[Option[Bool]] = signals::signal(Option::None)
 
-// origin: tokens.mbt:46:5:26:26
 pub let light : Colors = Colors::{
   accent: 0x0088FFFFL,
   toggle_on: 0x34C759FFL,
@@ -81,7 +58,6 @@ pub let light : Colors = Colors::{
   paper: 0xFFFFFFE6L,
 }
 
-// origin: tokens.mbt:58:5:25:25
 pub let dark : Colors = Colors::{
   accent: 0x0091FFFFL,
   toggle_on: 0x30D158FFL,
@@ -92,88 +68,59 @@ pub let dark : Colors = Colors::{
   paper: 0x121212E6L,
 }
 
-// origin: tokens.mbt:91:5:25:25
 pub let white : Int64 = 0xFFFFFFFFL
 
-// origin: tokens.mbt:95:5:25:25
 pub let black : Int64 = 0x000000FFL
 
-// origin: tokens.mbt:99:5:25:25
 pub let clear : Int64 = 0x00000000L
 
-// origin: tokens.mbt:104:5:52:52
 pub let shadow_default : (Double, Double, Int64) = (12.0, 4.0, 0x0000001AL)
 
-// origin: tokens.mbt:108:5:50:50
-// origin-probes: mbt_div_probe=108:60
 pub let shadow_thumb : (Double, Double, Int64) = (2.0, 4.0 / 6.0, 0x0000000DL)
 
-// origin: tokens.mbt:112:5:49:49
 pub let shadow_none : (Double, Double, Int64) = (0.0, 0.0, 0x00000000L)
 
-// origin: tokens.mbt:130:5:29:29
 pub let toggle_w : Double = 63.0
 
-// origin: tokens.mbt:133:5:29:29
 pub let toggle_h : Double = 28.0
 
-// origin: tokens.mbt:136:5:28:28
 pub let thumb_w : Double = 37.0
 
-// origin: tokens.mbt:139:5:28:28
 pub let thumb_h : Double = 24.0
 
-// origin: tokens.mbt:142:5:31:31
 pub let toggle_pad : Double = 2.0
 
-// origin: tokens.mbt:145:5:37:37
 pub let thumb_held_scale : Double = 1.60
 
-// origin: tokens.mbt:149:5:35:35
 pub let slider_thumb_w : Double = 38.0
 
-// origin: tokens.mbt:152:5:35:35
 pub let slider_thumb_h : Double = 24.0
 
-// origin: tokens.mbt:155:5:44:44
-// origin-probes: mbt_div_probe=155:49
 pub let slider_thumb_held_scale : Double = 38.0 / 24.0
 
-// origin: tokens.mbt:159:5:35:35
 pub let slider_track_h : Double = 6.0
 
-// origin: tokens.mbt:179:5:30:30
 pub let type_body : Double = 16.0
 
-// origin: tokens.mbt:183:5:31:31
 pub let weight_medium : Int = 500
 
-// origin: tokens_controls.mbt:9:1:29:29
 let ctrl_seg_pad : Double = 3.0
 
-// origin: tokens_controls.mbt:12:5:40:40
 pub let ctrl_seg_held_scale : Double = 1.15
 
-// origin: tokens_controls.mbt:15:1:28:28
 let ctrl_seg_px : Double = 12.0
 
-// origin: tokens_controls.mbt:18:1:29:29
 let ctrl_focus_w : Double = 2.0
 
-// origin: tokens_controls.mbt:21:1:32:32
 let ctrl_type_label : Double = 13.0
 
-// origin: tokens_controls.mbt:24:1:34:34
 let ctrl_type_caption : Double = 12.0
 
-// origin: tokens_controls.mbt:27:1:30:30
 let ctrl_type_seg : Double = 14.0
 
-// origin: tokens_controls.mbt:463:5:40:40
 pub let tab_lens_dispersion : Double = 0.16
 
-// origin: tokens_overlays.mbt:266:1:35:35
 let ovl_popover_radius : Double = 22.0
 
-// INVAR-EXT: shared floor where segmented glass lens alpha and solid-pill lift both reach exact 0.
+// shared floor where segmented glass lens alpha and solid-pill lift both reach exact 0.
 let seg_lens_alpha_floor : Double = 0.05

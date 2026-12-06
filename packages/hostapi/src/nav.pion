@@ -5,9 +5,9 @@ import "collections"
 // The system's own controls for the app's places and actions, where the platform draws them and the app hands them
 // over instead of drawing its own: iOS's (ios_app.m: a column of buttons at the view's trailing edge in the system's
 // glass, iOS 26's UIGlassEffect, its groups merged in a UIGlassContainerEffect), laid out as the app says, upright and
-// on its side alike. What they take of the view is in the bars the system says (system.mbt `bars`: their `right`): the
+// on its side alike. What they take of the view is in the bars the system says (system.pion `bars`: their `right`): the
 // app pads for them as for the status bar. Chosen, an item comes back on the system channel as `{"nav": id}`
-// (system.mbt NavTapped). Elsewhere there are none: nav_bar answers false and the app draws its own.
+// (system.pion NavTapped). Elsewhere there are none: nav_bar answers false and the app draws its own.
 
 ///|
 /// An item: a place to go or an action (`id`), its words and its icon (`icon`: an icon's shapes as the app's icon

@@ -5,7 +5,7 @@
 //   LOG(...)                          a line of the host's log, printf's way
 //   static GLuint image_tex(int id);  the texture an instance's image (slot 20) is drawn from; 0: none (yet)
 //   static void view_parts_in(int tid, int32_t start, int32_t end);  a native view's picture's run (draw_kept below)
-//   MB_VIEW_TEX                       the first of a native view picture's image ids (src/hostapi/host.mbt)
+//   MB_VIEW_TEX                       the first of a native view picture's image ids (packages/hostapi/src/host.pion)
 //   MB_VIEWS_UNDER (optional)         the host keeps its native views under the surface (Linux's pages), not drawn in it
 //                                     (Android's; Linux's players): a view's run for which the host's
 //                                     static int view_under(int tid) is true takes the canvas away where it shows
@@ -29,13 +29,13 @@
 #include "atlas_pages.h"
 #include <stdatomic.h>
 
-// the numbers of an instance (src/ui/scene.mbt)
+// the numbers of an instance (packages/ui/src/scene.pion)
 #define MB_INST 60
 #include "glass_damage.h"
 #ifndef MB_LAYER_TEX
 #define MB_LAYER_TEX 12582912
 #endif
-// the glyphs' atlases, square, what goes where in them MoonBit's (hostapi's atlas.mbt): the words' (a byte a texel,
+// the glyphs' atlases, square, what goes where in them MoonBit's (hostapi's atlas.pion): the words' (a byte a texel,
 // how much of it the glyph covers: drawn in the text's colour; as many bytes as one RGBA atlas half as wide) and colour
 // glyphs' (RGBA: an emoji's own). A colour glyph's place across is MB_ATLAS_COLOR_U past its place in its atlas (what
 // MoonBit says of it, @hostapi.colour_atlas_u): the shader takes the atlas by it, as Apple's does.
@@ -275,7 +275,7 @@ static const char *VS =
     "flat out vec4 v_rot;\n"
     "flat out vec4 v_rect; flat out vec4 v_p; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;\n"
     "flat out vec4 v_rc; flat out vec4 v_rs; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc; flat out vec4 v_ors;\n"
-    "// how far each pixel is into its fades (scene.mbt 52-59: from its left, top, right, foot; 1 and past: whole), worked\n"
+    "// how far each pixel is into its fades (scene.pion 52-59: from its left, top, right, foot; 1 and past: whole), worked\n"
     "// out where it is drawn at its corners and taken across it as it goes straight\n"
     "out vec4 v_ramp;\n"
     "void main() {\n"
@@ -289,7 +289,7 @@ static const char *VS =
     "  if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);\n"
     "  // the pieces of shapes (kind 12): nothing drawn\n"
     "  if (kind == 12) pos = vec2(0.0);\n"
-    "  // turned (scene.mbt 32-35): drawn turned about its point, everything of how in its own place (v_pos), its clip\n"
+    "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (v_pos), its clip\n"
     "  // there too or (35: one from outside what turned) where it is drawn (v_cpos)\n"
     "  vec2 at = pos;\n"
     "  vec4 vrot = vec4(0.0);\n"
@@ -375,7 +375,7 @@ static const char *FS =
     "uniform highp sampler2DArray u_catlas;\n"
     "uniform sampler2D u_img;\n"
     "uniform int u_img_mips;\n"
-    "// glass (src/ui/glass.mbt): the blurred copy under it and where a point is in it (uv = p * u_map.xy + u_map.zw, kept\n"
+    "// glass (packages/ui/src/glass.pion): the blurred copy under it and where a point is in it (uv = p * u_map.xy + u_map.zw, kept\n"
     "// in u_uvc), a liquid group's shapes and corners, how many\n"
     "uniform highp sampler2D u_bd;\n"
     "uniform vec4 u_map;\n"
@@ -390,7 +390,7 @@ static const char *FS =
     "uniform highp sampler2D u_ad;\n"
     "uniform vec4 u_ad_box[16];\n"
     "uniform int u_ad_n;\n"
-    "// the pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), 2040 fours\n"
+    "// the pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), 2040 fours\n"
     "// (136 instances) a row\n"
     "uniform highp sampler2D u_segs;\n"
     "out vec4 o;\n"
@@ -481,7 +481,7 @@ static const char *FS =
     "  vec2 hs = r.zw * 0.5;\n"
     "  return mb_sd_box(p - r.xy - hs, hs, mb_corner_of(p - r.xy - hs, rad), 1e9);\n"
     "}\n"
-    "// a notch cut into the top edge (scene.mbt 21-23): a circle about the top's middle (pad.y below it, pad.z its radius),\n"
+    "// a notch cut into the top edge (scene.pion 21-23): a circle about the top's middle (pad.y below it, pad.z its radius),\n"
     "// met by the edge through fillets (pad.w): the rounded intersection with what is outside the circle\n"
     "float notch_cut(float d, vec2 p, vec4 r, vec4 pad) {\n"
     "  if (pad.z <= 0.0) return d;\n"
@@ -772,7 +772,7 @@ static const char *FS =
     "  vec4 col = v_color;\n"
     "#if MB_HAS(11)\n"
     "  if (kind == 11) {\n"
-    "    // a band of a shape (src/ui/shape.mbt): c2.y of its pieces from c2.x; p.x half its stroke's width (0: a fill,\n"
+    "    // a band of a shape (packages/ui/src/shape.pion): c2.y of its pieces from c2.x; p.x half its stroke's width (0: a fill,\n"
     "    // c2.z 1 by the even-odd rule)\n"
     "    int first = int(v_c2.x + 0.5), n = int(v_c2.y + 0.5);\n"
     "    float hw = v_p.x;\n"
@@ -2005,7 +2005,7 @@ static const char *FS =
     "    cover *= 1.0 - clip_cover(cp, v_oclip, -v_orc, v_ors, u_scale);\n"
     "    if (cover <= 0.0) discard;\n"
     "  }\n"
-    "  // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)\n"
+    "  // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)\n"
     "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));\n"
     "  bool prog_glass = (kind == 5 && v_pad.z < -0.5);\n"
     "  float fade_r = 1.0;\n"
@@ -2564,7 +2564,7 @@ static void set_img_mips(int mips) {
   if (prog_cur && prog_cur->img_mips >= 0) glUniform1i(prog_cur->img_mips, mips > 0 ? mips : 1);
 }
 static float *fbuf;
-// the pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), for the shader
+// the pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn), for the shader
 // to read (u_segs): a float texture of SEGS_ROW fours a row (136 instances' 15), as many rows as they take
 #define SEGS_ROW 2040
 static GLuint segs_tex;
@@ -3475,7 +3475,7 @@ static void gl_setup(void) {
 }
 
 // ---------------------------------------------------------------------------
-// Glass (src/ui/glass.mbt): when the instances reach a run of glass (slot 20 negative: the capture it shares), what
+// Glass (packages/ui/src/glass.pion): when the instances reach a run of glass (slot 20 negative: the capture it shares), what
 // is drawn so far under it (its rects with room for the blur round them) is copied out of the surface, halved down
 // to where the blur is a few texels wide (dual Kawase's downsample, at most 1/8), blurred there by a Gaussian of what
 // deviation is left, and drawn through. Level j is 1/2^j of the largest capture yet (the glass and the blur's margin
@@ -3845,7 +3845,7 @@ typedef struct {
   MBContained edge;
 } Grab;
 
-// The capture the run [start, end) of glass makes, frosted glass of the same capture further on (glass.mbt
+// The capture the run [start, end) of glass makes, frosted glass of the same capture further on (glass.pion
 // shares_capture) under it too, and the boxes the bare adaptive words after it (till the next glass) sample, but those a
 // donor's capture serves (donor_of[i] below 0: compute_donor_plan); 0 when none of it shows, or it is outside the part
 // drawn.
@@ -6546,7 +6546,7 @@ static void main_state(void) {
   glUseProgram(0);
 }
 
-// The pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn) into segs_tex.
+// The pieces of the frame's shapes (packages/ui/src/shape.pion: the instances of kind 12 after every one drawn) into segs_tex.
 
 static void segs_upload(int32_t count) {
   int32_t d = count;
@@ -7395,7 +7395,7 @@ void mb_render_trim(void) {
 }
 
 // That frame's pixels in the rectangle x, y, w × h (from the top left) into `out` as RGBA, premultiplied, rows from
-// the top (host_native.mbt drawn_pixels; on the thread MoonBit runs on, its context current): 1 when read, 0 where the
+// the top (host_native.pion drawn_pixels; on the thread MoonBit runs on, its context current): 1 when read, 0 where the
 // rectangle is not all in the frame.
 static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out) {
   if (kept_count <= 0 || fb_w <= 0 || fb_h <= 0 || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > fb_w || y + h > fb_h)
@@ -7415,7 +7415,7 @@ static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moo
   return 1;
 }
 
-// Instances never presented (a shot's, mbui/src/ui/shot.mbt) drawn as a frame is, but `scale` pixels a point into a
+// Instances never presented (a shot's, packages/ui/src/shot.pion) drawn as a frame is, but `scale` pixels a point into a
 // picture of their own w × h (their 0, 0 its top left), on the ground r, g, b, and its pixels into `out` as
 // mb_render_drawn_pixels gives the frame's: the frame kept, and the size frames are drawn at, set aside while they are
 // drawn in its place, then put back (what a native view's picture redraws is the frame as it was). 1 when read.

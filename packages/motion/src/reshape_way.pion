@@ -1,6 +1,6 @@
 // A shape changing for its cause (reshape), worked out from what it was and what it is laid out as, nothing kept:
 // where its ground sets out from, where it is drawn on its way, how far its foot moved, how far what is carried on it
-// is drawn off, how far it goes. What draws an old view's shape (layer.mbt's layout_entry) and what draws a node's
+// is drawn off, how far it goes. What draws an old view's shape (layer.pion's layout_entry) and what draws a node's
 // each keep their own state and step their own progress, and both work it out by these: one shape's way, whatever
 // draws it. A shape is (x, y, w, h) in the terms of what it is placed in (its list's content, its scope, the window).
 

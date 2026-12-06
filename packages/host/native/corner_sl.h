@@ -1,7 +1,7 @@
 // src/host/corner.sl as a C string (scripts/chk corner-sl makes it: edit corner.sl, then run it). The shaders
 // write float2; GLSL's take it with `#define float2 vec2` and `#define float4 vec4` before it.
 #define MB_CORNER_SL \
-  "// smooth.mbt's corners for the renderers; scripts/chk corner-sl makes corner_sl.h and web/host.js from it.\n" \
+  "// smooth.pion's corners for the renderers; scripts/chk corner-sl makes corner_sl.h and web/host.js from it.\n" \
   "//\n" \
   "// How smooth a corner of radius r is where room is half its box's shorter side: 0 a circle's or a capsule's end, 1\n" \
   "// superellipse(1.5) over r a quarter longer; between, as far as the room goes.\n" \
@@ -12,7 +12,7 @@
   "float mb_capsule_room(float ha, float rr) {\n" \
   "  return min((ha - rr) / (0.4 * rr), 1.0);\n" \
   "}\n" \
-  "// A capsule's end as Apple draws one (smooth.mbt capsule_ease): how much further in than the circle it lies, in r, u r\n" \
+  "// A capsule's end as Apple draws one (smooth.pion capsule_ease): how much further in than the circle it lies, in r, u r\n" \
   "// from the tip, k the share of the room the curve takes along the edge the box has (mb_capsule_room); an octic from the circle's height and\n" \
   "// first three rates of change at 1 - 0.675 k to the edge's at 1 + 0.4 k, with k^2.5 t^4 (1 - t)^4: how much it bends\n" \
   "// never jumps or turns at once.\n" \
@@ -59,7 +59,7 @@
   "  float hi = max(m.x, m.y);\n" \
   "  float t = min(m.x, m.y) / hi;\n" \
   "  if (s >= 1.0) {\n" \
-  "    // wholly smooth (nearly every corner): the two factors below as polynomials in t, no power (smooth.mbt\n" \
+  "    // wholly smooth (nearly every corner): the two factors below as polynomials in t, no power (smooth.pion\n" \
   "    // smooth_a, smooth_b: within 2e-5 of them, a hundredth of a pixel over a radius of 200)\n" \
   "    float A = 1.0000098 + t * (-0.00106380035 + t * (0.0390446602 + t * (1.21491043 + t * (-1.49650831 + t * (1.90947795 + t * (-2.77580972 + t * (2.11536546 + t * -0.591224537)))))));\n" \
   "    float B = 1.00001404 + t * (-0.00136262193 + t * (0.039570688 + t * (0.648050719 + t * (-0.725922772 + t * (0.327888394 + t * (-0.914717465 + t * (1.13728689 + t * -0.403984265)))))));\n" \
@@ -74,7 +74,7 @@
   "// How much further out than the round corner's (rr) a point is once the corner eases into one of its box's edges:\n" \
   "// along the point's coordinate that way and ha that half side, across and hc the other's (from the box's middle,\n" \
   "// positive); as far as the corner has no room across, moved along the round corner's normal\n" \
-  "// (smooth.mbt capsule_tail).\n" \
+  "// (smooth.pion capsule_tail).\n" \
   "float mb_capsule_tail(float along, float across, float ha, float hc, float rr) {\n" \
   "  float k = mb_capsule_room(ha, rr);\n" \
   "  float tight = 1.0 - mb_smoothness(rr, hc);\n" \
@@ -98,12 +98,12 @@
   "  float2 a = abs(p);\n" \
   "  return d + (1.0 - s) * (mb_capsule_tail(a.x, a.y, hs.x, hs.y, rr) + mb_capsule_tail(a.y, a.x, hs.y, hs.x, rr));\n" \
   "}\n" \
-  "// Which of a box's corners' radii r (top left, top right, bottom right, bottom left: scene.mbt 36-39) p (from its\n" \
+  "// Which of a box's corners' radii r (top left, top right, bottom right, bottom left: scene.pion 36-39) p (from its\n" \
   "// middle) is drawn by: the one of its quarter's corner.\n" \
   "float mb_corner_of(float2 p, float4 r) {\n" \
   "  return p.x < 0.0 ? (p.y < 0.0 ? r.x : r.w) : (p.y < 0.0 ? r.y : r.z);\n" \
   "}\n" \
-  "// The signed distance of p from a clip (scene.mbt 16-19 and 24-31, or its outer's 40-51): c its rect (x0 y0 x1 y1), r\n" \
+  "// The signed distance of p from a clip (scene.pion 16-19 and 24-31, or its outer's 40-51): c its rect (x0 y0 x1 y1), r\n" \
   "// its corners (top left, then clockwise; 0 square), s how smooth each is. A corner is the curve of the box whose corner\n" \
   "// it is, where that box has it (its radius as that box drew it): drawn there whatever the clip's own size, so a band a\n" \
   "// few points high sharing a frame's corner is cut by the frame's very curve, not by one flattened to its half height.\n" \
@@ -239,7 +239,7 @@
   "  }\n" \
   "  return v;\n" \
   "}\n" \
-  "// A shape (src/ui/shape.mbt, scene.mbt's kind 11): its pieces s (x0 y0 x1 y1 as shares of its band's rect r) worked\n" \
+  "// A shape (packages/ui/src/shape.pion, scene.pion's kind 11): its pieces s (x0 y0 x1 y1 as shares of its band's rect r) worked\n" \
   "// into the pixel about p, scale its pixels a point. A fill's: each piece's crossings of 4 rows across the pixel, each\n" \
   "// counted by how much of the row lies left of it (+ going down, - going up); their sums over every piece, the rows'\n" \
   "// winding numbers across the pixel, make its cover (even_odd 1: by the even-odd rule, else the nonzero one).\n" \
@@ -270,7 +270,7 @@
   "  float h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);\n" \
   "  return length(p - a - ab * h);\n" \
   "}\n" \
-  "// Which of a data instance's (kind 12) fours piece i is in: 0, 2, 3, 4, 6, 7 (shape.mbt seg_slots), six to an instance.\n" \
+  "// Which of a data instance's (kind 12) fours piece i is in: 0, 2, 3, 4, 6, 7 (shape.pion seg_slots), six to an instance.\n" \
   "int mb_seg_slot(int i) {\n" \
   "  int s = i - (i / 6) * 6;\n" \
   "  return s + (s >= 1 ? 1 : 0) + (s >= 4 ? 1 : 0);\n" \

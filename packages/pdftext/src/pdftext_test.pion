@@ -41,8 +41,8 @@ test "a page's words, each glyph where it is drawn" {
   debug_assert(p.words(0, p.glyphs.length()) == "Hello", "pdftext Hello")
   // (each 10 wide at 20 points on a page 600 wide, from 100 across)
   let e = p.glyphs[1]
-  if !((e.x0 - 110.0 / 600.0).abs() < 1.0e-6 && (e.x1 - 120.0 / 600.0).abs() < 1.0e-6) { panic("assertion failed at pdftext_test.mbt:41: expected true") }
-  if !(e.y0 < 100.0 / 800.0 && e.y1 > 100.0 / 800.0) { panic("assertion failed at pdftext_test.mbt:42: expected true") }
+  if !((e.x0 - 110.0 / 600.0).abs() < 1.0e-6 && (e.x1 - 120.0 / 600.0).abs() < 1.0e-6) { panic("assertion failed at pdftext_test.pion:44: expected true") }
+  if !(e.y0 < 100.0 / 800.0 && e.y1 > 100.0 / 800.0) { panic("assertion failed at pdftext_test.pion:45: expected true") }
   debug_assert(p.readable().to_string() == "true", "pdftext readable")
 }
 
@@ -73,7 +73,7 @@ test "two columns read one after the other" {
   let all = p.words(0, p.glyphs.length())
   let last_left = collections::opt_unwrap(utf16::find(all, "left left left left left left left 3"))
   let first_right = collections::opt_unwrap(utf16::find(all, "right right right right right ri 0"))
-  if !(last_left < first_right) { panic("assertion failed at pdftext_test.mbt:73: expected true") }
+  if !(last_left < first_right) { panic("assertion failed at pdftext_test.pion:76: expected true") }
 }
 
 ///|
@@ -81,8 +81,8 @@ test "a page turned: its glyphs where it is shown" {
   let d = collections::opt_unwrap(Doc::open(made_pdf([("/Rotate 90", "BT /F1 20 Tf 100 700 Td (A) Tj ET")])))
   let g = d.page(0).glyphs[0]
   // (turned a quarter clockwise: how far up it was is how far across it is, how far across how far down)
-  if !(g.x0 < 700.0 / 800.0 && g.x1 > 700.0 / 800.0) { panic("assertion failed at pdftext_test.mbt:81: expected true") }
-  if !((g.y0 - 100.0 / 600.0).abs() < 1.0e-6) { panic("assertion failed at pdftext_test.mbt:82: expected true") }
+  if !(g.x0 < 700.0 / 800.0 && g.x1 > 700.0 / 800.0) { panic("assertion failed at pdftext_test.pion:84: expected true") }
+  if !((g.y0 - 100.0 / 600.0).abs() < 1.0e-6) { panic("assertion failed at pdftext_test.pion:85: expected true") }
 }
 
 ///|
@@ -91,16 +91,16 @@ test "words picked say their words, a box a line" {
   let p = collections::opt_unwrap(Doc::open(made_pdf([("", c)]))).page(0)
   debug_assert(p.words(4, 10) == "two\nthr", "pdftext range words")
   debug_assert(p.rects(4, 10).length().to_string() == "2", "pdftext range rects")
-  if !(p.word_at(5) == (4, 7)) { panic("assert_eq failed at pdftext_test.mbt:91") }
+  if !(p.word_at(5) == (4, 7)) { panic("assert_eq failed at pdftext_test.pion:94") }
   let at = p.glyphs[8]
-  if !(p.nearest((at.x0 + at.x1) / 2.0, (at.y0 + at.y1) / 2.0) == Some(8)) { panic("assert_eq failed at pdftext_test.mbt:93") }
+  if !(p.nearest((at.x0 + at.x1) / 2.0, (at.y0 + at.y1) / 2.0) == Some(8)) { panic("assert_eq failed at pdftext_test.pion:96") }
 }
 
 ///|
 test "what is no PDF, or damaged, reads as nothing" {
-  if !(Doc::open("".to_bytes()) is None) { panic("assertion failed at pdftext_test.mbt:98: expected true") }
-  if !(Doc::open("not a pdf at all".to_bytes()) is None) { panic("assertion failed at pdftext_test.mbt:99: expected true") }
-  if !(Doc::open("%PDF-1.4\n1 0 obj\n<< /Type /Catalog".to_bytes()) is None) { panic("assertion failed at pdftext_test.mbt:100: expected true") }
+  if !(Doc::open("".to_bytes()) is None) { panic("assertion failed at pdftext_test.pion:101: expected true") }
+  if !(Doc::open("not a pdf at all".to_bytes()) is None) { panic("assertion failed at pdftext_test.pion:102: expected true") }
+  if !(Doc::open("%PDF-1.4\n1 0 obj\n<< /Type /Catalog".to_bytes()) is None) { panic("assertion failed at pdftext_test.pion:103: expected true") }
   let whole = made_pdf([("", "BT /F1 10 Tf 50 700 Td (Hello) Tj ET")])
   // (cut anywhere, it opens or it does not, and what it says can be asked)
   let mut k = 0
@@ -121,7 +121,7 @@ test "what is no PDF, or damaged, reads as nothing" {
 ///|
 test "an encrypted file is not read" {
   let s = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R /Encrypt 2 0 R >>\n"
-  if !(Doc::open(collections::bytes_makei(utf16::len(s), fn(i) { utf16::code_unit_at(s, i).to_int().to_byte() })) is None) { panic("assertion failed at pdftext_test.mbt:121: expected true") }
+  if !(Doc::open(collections::bytes_makei(utf16::len(s), fn(i) { utf16::code_unit_at(s, i).to_int().to_byte() })) is None) { panic("assertion failed at pdftext_test.pion:124: expected true") }
 }
 
 ///|
@@ -130,6 +130,6 @@ test "a standard font named with no widths: its own" {
   let d = collections::opt_unwrap(Doc::open(collections::bytes_makei(utf16::len(s), fn(i) { utf16::code_unit_at(s, i).to_int().to_byte() })))
   let g = d.page(0).glyphs
   // (H is 722 wide, i 222: at 100 points on a page of 1000, 0.0722 and 0.0222)
-  if !((g[0].x1 - g[0].x0 - 0.0722).abs() < 1.0e-6) { panic("assertion failed at pdftext_test.mbt:130: expected true") }
-  if !((g[1].x0 - 0.1722).abs() < 1.0e-6 && (g[1].x1 - g[1].x0 - 0.0222).abs() < 1.0e-6) { panic("assertion failed at pdftext_test.mbt:131: expected true") }
+  if !((g[0].x1 - g[0].x0 - 0.0722).abs() < 1.0e-6) { panic("assertion failed at pdftext_test.pion:133: expected true") }
+  if !((g[1].x0 - 0.1722).abs() < 1.0e-6 && (g[1].x1 - g[1].x0 - 0.0222).abs() < 1.0e-6) { panic("assertion failed at pdftext_test.pion:134: expected true") }
 }

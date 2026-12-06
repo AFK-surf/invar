@@ -1441,7 +1441,7 @@ test "film_hosted_circle_clip_respects_empty_ancestor_cut" {
 }
 
 test "film_picture_skips_fanout_limit_and_unseen_press_audits" {
-  // Offscreen screenshot/film renders match upstream libs/ui/src/film/scene.mbt:82-83 by setting
+  // Offscreen screenshot/film renders match upstream packages/ui/src/scene.pion:82-83 by setting
   // fanout_limit=0 and unseen_press_held=false so high-fanout reactive screens and hidden clickable
   // overlays render cleanly without triggering test-only frame audit panics.
   let make_scene = fn(sig : signals::Signal[Int]) -> (view::View) -> Unit {

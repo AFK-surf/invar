@@ -31,14 +31,14 @@ pub enum KeepWay {
 /// By its name, as tests write where a file was kept: what `derive(Show)` wrote.
 pub fn KeepWay::to_string(self : KeepWay) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string(match self {
       KeepWay::Downloads => "Downloads"
       KeepWay::Choose => "Choose"
       KeepWay::Photos => "Photos"
     })
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

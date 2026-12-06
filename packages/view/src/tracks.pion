@@ -122,7 +122,7 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
     match kept {
       // (the same cells another piece had measured, at the same size and shaping: what they came to)
       // (the same cells another piece had measured, at the same size and shaping: what they came to)
-      Option::Some(__mbt_sp_64) if (match __mbt_sp_64.measured { Some((was, e)) => (was == k), _ => false }) => match __mbt_sp_64.measured { Some((was, e)) => e, _ => panic("unreachable") }
+      Option::Some(payload_1) if (match payload_1.measured { Some((was, e)) => (was == k), _ => false }) => match payload_1.measured { Some((was, e)) => e, _ => panic("unreachable") }
       Some(kp) => {
         let e = measured(k.0, k.1)
         kp.measured = Some((k, e))
@@ -131,13 +131,13 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
       Option::None => measured(k.0, k.1)
       _ => panic("unreachable")
     }
-  }, loc="ui/src/view/tracks.mbt:88:17")
+  }, loc="ui/src/view/tracks.pion:88:17")
   let widths = signals::computed(fn(_) {
     let (e, r) = (extents.get(), room())
     match kept {
       // (what another piece shared out of the same measures in the same room)
       // (what another piece shared out of the same measures in the same room)
-      Option::Some(__mbt_sp_65) if (match __mbt_sp_65.shared { Some((was, at, w)) => (at == r && was == e), _ => false }) => match __mbt_sp_65.shared { Some((was, at, w)) => w, _ => panic("unreachable") }
+      Option::Some(payload_2) if (match payload_2.shared { Some((was, at, w)) => (at == r && was == e), _ => false }) => match payload_2.shared { Some((was, at, w)) => w, _ => panic("unreachable") }
       Some(kp) => {
         let w = share(e, r)
         kp.shared = Some((e, r, w))
@@ -146,7 +146,7 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
       Option::None => share(e, r)
       _ => panic("unreachable")
     }
-  }, loc="ui/src/view/tracks.mbt:135:16")
+  }, loc="ui/src/view/tracks.pion:135:16")
   Tracks::{
     widths: fn() { widths.get() },
     of: fn(rows) { signals::untracked(fn() { share(measured(rows, self.words_scale()), room()) }) },

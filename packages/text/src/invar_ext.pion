@@ -1,6 +1,6 @@
 import "utf16"
 
-// Invar-specific UTF-8 offset compatibility helpers kept cleanly outside mbt2pion-generated files.
+// Invar-specific UTF-8 offset compatibility helpers kept apart from the UTF-16 text algorithms.
 // Upstream `packages/text` functions (`graphemes`, `prev_grapheme`, `next_grapheme`,
 // `break_opportunities`, `Bidi`, `width_runs`) operate on UTF-16 code-unit offsets;
 // these helpers provide UTF-8 byte-offset wrappers for UTF-8 consumers (e.g. `editor`),

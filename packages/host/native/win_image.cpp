@@ -758,7 +758,7 @@ HGLOBAL mb_dib_of_png(const void *png, size_t n) {
 }  // extern "C"
 
 // ---------------------------------------------------------------------------
-// PDFs (host_native.mbt's pdf_*): Windows' own (Windows.Data.Pdf). A document is opened from its bytes on a thread of
+// PDFs (host_native.pion's pdf_*): Windows' own (Windows.Data.Pdf). A document is opened from its bytes on a thread of
 // its own in the multithreaded apartment, where its asynchronous calls are waited on (never the UI thread's, whose
 // apartment they would call back into), its pages' sizes read there too; a page is drawn on the pool's thread at the
 // size asked, on white, as a PNG into memory (RenderToStreamAsync), which WIC decodes into an image of the table

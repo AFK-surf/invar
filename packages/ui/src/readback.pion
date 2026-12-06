@@ -155,11 +155,11 @@ fn Ctx::shown_span(self : Ctx, i : Int, left : Double, right : Double, but : Str
   let foot = top + self.nodes[i].fh
   let lo = signals::ref_new(1.0e9)
   let hi = signals::ref_new(-1.0e9)
-  let __mbt_cap_8_but = but; let __mbt_cap_8_foot = foot; let __mbt_cap_8_hi = hi; let __mbt_cap_8_left = left; let __mbt_cap_8_lo = lo; let __mbt_cap_8_right = right; let __mbt_cap_8_self = self; let __mbt_cap_8_top = top; ()
+  let but_cap = but; let foot_cap = foot; let hi_cap = hi; let left_cap = left; let lo_cap = lo; let right_cap = right; let self_cap = self; let top_cap = top; ()
 
   let c : collections::Cell[Int] = collections::Cell::{ v: self.nodes[i].first }
   while c.v >= 0 {
-    __mbt_local_Ctx__shown_span_walk_8(__mbt_cap_8_but, __mbt_cap_8_foot, __mbt_cap_8_hi, __mbt_cap_8_left, __mbt_cap_8_lo, __mbt_cap_8_right, __mbt_cap_8_self, __mbt_cap_8_top, c.v)
+    ctx_shown_span_walk(but_cap, foot_cap, hi_cap, left_cap, lo_cap, right_cap, self_cap, top_cap, c.v)
     c.v = self.nodes[c.v].next
   }
   if hi.v < lo.v {
@@ -284,16 +284,16 @@ fn Ctx::reads_after_layout(self : Ctx) -> Unit {
     self.read_changed(m)
   }
 }
-fn __mbt_local_Ctx__shown_span_walk_8(__mbt_cap_8_but : String, __mbt_cap_8_foot : Double, __mbt_cap_8_hi : signals::Ref[Double], __mbt_cap_8_left : Double, __mbt_cap_8_lo : signals::Ref[Double], __mbt_cap_8_right : Double, __mbt_cap_8_self : Ctx, __mbt_cap_8_top : Double, k : Int) -> Unit {
-  let n = __mbt_cap_8_self.nodes[k]
-  if (__mbt_cap_8_but != "" && n.moves == __mbt_cap_8_but) || n.opacity <= 0.0 {
+fn ctx_shown_span_walk(but_cap : String, foot_cap : Double, hi_cap : signals::Ref[Double], left_cap : Double, lo_cap : signals::Ref[Double], right_cap : Double, self_cap : Ctx, top_cap : Double, k : Int) -> Unit {
+  let n = self_cap.nodes[k]
+  if (but_cap != "" && n.moves == but_cap) || n.opacity <= 0.0 {
     return
   }
   if n.first >= 0 {
     let c : collections::Cell[Int] = collections::Cell::{ v: n.first }
     while c.v >= 0 {
-      __mbt_local_Ctx__shown_span_walk_8(__mbt_cap_8_but, __mbt_cap_8_foot, __mbt_cap_8_hi, __mbt_cap_8_left, __mbt_cap_8_lo, __mbt_cap_8_right, __mbt_cap_8_self, __mbt_cap_8_top, c.v)
-      c.v = __mbt_cap_8_self.nodes[c.v].next
+      ctx_shown_span_walk(but_cap, foot_cap, hi_cap, left_cap, lo_cap, right_cap, self_cap, top_cap, c.v)
+      c.v = self_cap.nodes[c.v].next
     }
     return
   }
@@ -307,13 +307,13 @@ fn __mbt_local_Ctx__shown_span_walk_8(__mbt_cap_8_but : String, __mbt_cap_8_foot
   }
   let r = n.x + n.fw
   let b = n.y + n.fh
-  if !shows || n.fw <= 0.0 || n.fh <= 0.0 || b <= __mbt_cap_8_top || n.y >= __mbt_cap_8_foot || r <= __mbt_cap_8_left || n.x >= __mbt_cap_8_right {
+  if !shows || n.fw <= 0.0 || n.fh <= 0.0 || b <= top_cap || n.y >= foot_cap || r <= left_cap || n.x >= right_cap {
     return
   }
-  if n.x < __mbt_cap_8_lo.v {
-    __mbt_cap_8_lo.v = n.x
+  if n.x < lo_cap.v {
+    lo_cap.v = n.x
   }
-  if r > __mbt_cap_8_hi.v {
-    __mbt_cap_8_hi.v = r
+  if r > hi_cap.v {
+    hi_cap.v = r
   }
 }

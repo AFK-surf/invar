@@ -63,7 +63,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       v.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid || (finger_only_lens && !(ui::pointing() is .Finger))
     }
     let lens = fn(n : view::View) -> Double { if no_lens() { 0.0 } else { dd.pressed(n) } }
-    v.width(.Is(Some(width)), loc="ui/src/glass/liquid_toggle.mbt:74:5-74:29").height(.Is(Some(height)), loc="ui/src/glass/liquid_toggle.mbt:74:5-74:54").shrink(.Is(0.0), loc="ui/src/glass/liquid_toggle.mbt:74:5-74:70").alpha(.By(fn() { if sw.disabled() { 0.5 } else { 1.0 } }), loc="ui/src/glass/liquid_toggle.mbt:74:5-74:128") |> ignore
+    v.width(.Is(Some(width)), loc="ui/src/glass/liquid_toggle.pion:74:5-74:29").height(.Is(Some(height)), loc="ui/src/glass/liquid_toggle.pion:74:5-74:54").shrink(.Is(0.0), loc="ui/src/glass/liquid_toggle.pion:74:5-74:70").alpha(.By(fn() { if sw.disabled() { 0.5 } else { 1.0 } }), loc="ui/src/glass/liquid_toggle.pion:74:5-74:128") |> ignore
     // (turned by what is no hand: the keys, a screen reader, its caller; slides cleanly with 0 lens)
     v.reacts(at_start=false, on, fn(now) {
       let target = if now { 1.0 } else { 0.0 }
@@ -196,8 +196,8 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
     |> ignore
     v.box(fn(track) {
       track
-      .over(.Is(true), loc="ui/src/glass/liquid_toggle.mbt:200:7-201:22")
-      .radius(.Is(height / 2.0), loc="ui/src/glass/liquid_toggle.mbt:200:7-202:32")
+      .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:200:7-201:22")
+      .radius(.Is(height / 2.0), loc="ui/src/glass/liquid_toggle.pion:200:7-202:32")
       .ground(.By(fn() {
         let off_c = match track_color {
           Some(f) => f()
@@ -208,9 +208,9 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
           Option::None => colors().toggle_on
         }
         lerp_color(off_c, on_c, clamp(dd.value(track), 0.0, 1.0))
-      }), loc="ui/src/glass/liquid_toggle.mbt:200:7-213:10")
+      }), loc="ui/src/glass/liquid_toggle.pion:200:7-213:10")
       |> ignore
-    }, loc="ui/src/glass/liquid_toggle.mbt:199:5-215:7")
+    }, loc="ui/src/glass/liquid_toggle.pion:199:5-215:7")
     |> ignore
     v.box(fn(thumb) {
       let thumb_shape = fn(n : view::View) -> view::GroundShape {
@@ -233,26 +233,26 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
         }
       }
       thumb
-      .over(.Is(true), loc="ui/src/glass/liquid_toggle.mbt:235:7-236:22")
-      .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.mbt:235:7-237:27")
-      .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.mbt:235:7-238:28")
-      .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.mbt:235:7-239:28")
-      .shadow(.By(fn() { thumb_lift_shadow(toggle_lift_curve(clamp(lens(thumb), 0.0, 1.0))) }), loc="ui/src/glass/liquid_toggle.mbt:235:7-240:76")
-      .shadow_outside(.Is(true), loc="ui/src/glass/liquid_toggle.mbt:235:7-241:32")
-      .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_toggle.mbt:235:7-242:53")
+      .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:235:7-236:22")
+      .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.pion:235:7-237:27")
+      .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.pion:235:7-238:28")
+      .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.pion:235:7-239:28")
+      .shadow(.By(fn() { thumb_lift_shadow(toggle_lift_curve(clamp(lens(thumb), 0.0, 1.0))) }), loc="ui/src/glass/liquid_toggle.pion:235:7-240:76")
+      .shadow_outside(.Is(true), loc="ui/src/glass/liquid_toggle.pion:235:7-241:32")
+      .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_toggle.pion:235:7-242:53")
       |> ignore
       thumb.box(fn(solid) {
         solid
-        .over(.Is(true), loc="ui/src/glass/liquid_toggle.mbt:245:9-246:24")
-        .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.mbt:245:9-247:29")
-        .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.mbt:245:9-248:30")
-        .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.mbt:245:9-249:30")
-        .ground(.Is(white), loc="ui/src/glass/liquid_toggle.mbt:245:9-250:27")
-        .edge(.By(fn() { (0.5, if is_dark() { 0xFFFFFF18L } else { 0x00000014L }) }), loc="ui/src/glass/liquid_toggle.mbt:245:9-251:85")
-        .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(solid), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.mbt:245:9-252:87")
-        .ground_drawn(.By(fn() { thumb_shape(solid) }), loc="ui/src/glass/liquid_toggle.mbt:245:9-253:55")
+        .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:245:9-246:24")
+        .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.pion:245:9-247:29")
+        .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.pion:245:9-248:30")
+        .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.pion:245:9-249:30")
+        .ground(.Is(white), loc="ui/src/glass/liquid_toggle.pion:245:9-250:27")
+        .edge(.By(fn() { (0.5, if is_dark() { 0xFFFFFF18L } else { 0x00000014L }) }), loc="ui/src/glass/liquid_toggle.pion:245:9-251:85")
+        .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(solid), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.pion:245:9-252:87")
+        .ground_drawn(.By(fn() { thumb_shape(solid) }), loc="ui/src/glass/liquid_toggle.pion:245:9-253:55")
         |> ignore
-      }, loc="ui/src/glass/liquid_toggle.mbt:244:7-255:9")
+      }, loc="ui/src/glass/liquid_toggle.pion:244:7-255:9")
       |> ignore
       // Lazy-mount the refraction loupe on first press so idle toggles allocate 0 extra nodes and
       // 0 hidden glass instances; keep mounted after release so settling triggers 0 Flex layouts.
@@ -264,11 +264,11 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       })
       thumb.show(fn() { lens_mounted.get() }, at_once=true, fn(gl) {
         gl
-        .over(.Is(true), loc="ui/src/glass/liquid_toggle.mbt:266:9-267:24")
+        .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:266:9-267:24")
         .points(.Is(false))
-        .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.mbt:266:9-269:29")
-        .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.mbt:266:9-270:30")
-        .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.mbt:266:9-271:30")
+        .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.pion:266:9-269:29")
+        .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.pion:266:9-270:30")
+        .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.pion:266:9-271:30")
         .glass(.By(fn() {
           let p = clamp(lens(gl), 0.0, 1.0)
           if p > seg_lens_alpha_floor {
@@ -276,21 +276,21 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
           } else {
             Option::None
           }
-        }), loc="ui/src/glass/liquid_toggle.mbt:266:9-279:12")
-        .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, clamp(lens(gl), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.mbt:266:9-280:55")
-        .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_toggle.mbt:266:9-281:52")
+        }), loc="ui/src/glass/liquid_toggle.pion:266:9-279:12")
+        .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, clamp(lens(gl), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.pion:266:9-280:55")
+        .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_toggle.pion:266:9-281:52")
         |> ignore
-      }, loc="ui/src/glass/liquid_toggle.mbt:265:7-283:9")
-    }, loc="ui/src/glass/liquid_toggle.mbt:217:5-284:7")
+      }, loc="ui/src/glass/liquid_toggle.pion:265:7-283:9")
+    }, loc="ui/src/glass/liquid_toggle.pion:217:5-284:7")
     |> ignore
     // (the keyboard's focus on it: a ring round it in the accent)
     v.show(fn() { sw.focus_shown() }, fn(ring) {
       ring
-      .over(.Is(true), loc="ui/src/glass/liquid_toggle.mbt:288:7-289:22")
-      .margin(.Is((-3.0, -3.0, -3.0, -3.0)), loc="ui/src/glass/liquid_toggle.mbt:288:7-290:44")
-      .radius(.Is(height / 2.0 + 3.0), loc="ui/src/glass/liquid_toggle.mbt:288:7-291:38")
-      .edge(.By(fn() { (2.0, colors().accent) }), loc="ui/src/glass/liquid_toggle.mbt:288:7-292:49")
+      .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:288:7-289:22")
+      .margin(.Is((-3.0, -3.0, -3.0, -3.0)), loc="ui/src/glass/liquid_toggle.pion:288:7-290:44")
+      .radius(.Is(height / 2.0 + 3.0), loc="ui/src/glass/liquid_toggle.pion:288:7-291:38")
+      .edge(.By(fn() { (2.0, colors().accent) }), loc="ui/src/glass/liquid_toggle.pion:288:7-292:49")
       |> ignore
-    }, loc="ui/src/glass/liquid_toggle.mbt:287:5-294:7")
-  }, loc="ui/src/glass/liquid_toggle.mbt:68:3-295:5")
+    }, loc="ui/src/glass/liquid_toggle.pion:287:5-294:7")
+  }, loc="ui/src/glass/liquid_toggle.pion:68:3-295:5")
 }

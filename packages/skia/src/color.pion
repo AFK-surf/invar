@@ -125,13 +125,13 @@ pub fn Color::from_rgba8(r : Int, g : Int, b : Int, a : Int) -> Color {
 
 ///|
 pub fn Color::with_alpha(self : Color, a : Float) -> Color {
-  { let __mbt_su_b_1 : Color = self; Color::{ r: __mbt_su_b_1.r, g: __mbt_su_b_1.g, b: __mbt_su_b_1.b, a: norm_clamped(a) } }
+  { let base_1 : Color = self; Color::{ r: base_1.r, g: base_1.g, b: base_1.b, a: norm_clamped(a) } }
 }
 
 ///|
 /// The colour with its alpha times `opacity` (Color::apply_opacity).
 pub fn Color::with_opacity(self : Color, opacity : Float) -> Color {
-  { let __mbt_su_b_2 : Color = self; Color::{ r: __mbt_su_b_2.r, g: __mbt_su_b_2.g, b: __mbt_su_b_2.b, a: norm_clamped(self.a * bound(opacity, 0.0, 1.0)) } }
+  { let base_2 : Color = self; Color::{ r: base_2.r, g: base_2.g, b: base_2.b, a: norm_clamped(self.a * bound(opacity, 0.0, 1.0)) } }
 }
 
 ///|

@@ -7,9 +7,9 @@ import "halt"
 // JNI): it builds and runs on any machine.
 //
 // A method answers as a host with nothing for it does (nothing done, 0, false, empty, None) unless the host says
-// otherwise: mbui/host's Native says every one (its native_host.mbt), as a new method must there too.
+// otherwise: mbui/host's Native says every one (its native_host.pion), as a new method must there too.
 //
-// The methods without docs here are what this package's own wrappers ask (pick.mbt's pk_*, keep.mbt's kp_*…).
+// The methods without docs here are what this package's own wrappers ask (pick.pion's pk_*, keep.pion's kp_*…).
 
 ///|
 pub struct Host {
@@ -370,7 +370,7 @@ pub fn Host::noop() -> Host {
     app_tell: fn(_, _) { () },
     set_site_name: fn(_) { () },
     mods_held: fn() { 0 },
-    run: fn(_, _, _, _, _, _) { halt::saying("mbui: no host: an app's main imports mbui/host", loc="host.mbt:369:33") },
+    run: fn(_, _, _, _, _, _) { halt::saying("mbui: no host: an app's main imports mbui/host", loc="host.pion:369:33") },
     now: fn() { 0.0 },
     wall_ms: fn() { 0.0 },
     clock_at_wall: Option::None,
@@ -840,7 +840,7 @@ pub fn wheel_kept(kept : Bool) -> Unit {
 
 ///|
 /// How round the system draws the window's corners now, in points: the outermost corner of all, what lies in it
-/// concentric with it as with any container's (@ui's corners.mbt). 0 where they are square (filling the screen,
+/// concentric with it as with any container's (@ui's corners.pion). 0 where they are square (filling the screen,
 /// maximised, a browser's page, Windows 10) or where the system says nothing of them.
 pub fn window_corner() -> Double {
   (current.v.window_corner)()
@@ -925,7 +925,7 @@ pub fn windows_in_process() -> Bool {
 
 ///|
 /// Another window of this run, for `what`: its id (1 and up, the first window being 0), 0 where none opened. The app
-/// is asked to draw it as it draws its first (@ui's window_slots.mbt: each window its own tree, the same program).
+/// is asked to draw it as it draws its first (@ui's window_slots.pion: each window its own tree, the same program).
 pub fn window_open_id(what : String) -> Int {
   (current.v.window_open_id)(what)
 }
@@ -939,7 +939,7 @@ pub fn window_front_id(wid : Int) -> Bool {
 
 ///|
 /// Window `wid` of this run closed (never the first, 0, nor the run): what it showed let go of as the host tells it
-/// closed (an outside event, @ui's window_slots.mbt).
+/// closed (an outside event, @ui's window_slots.pion).
 pub fn window_close_id(wid : Int) -> Unit {
   (current.v.window_close_id)(wid)
 }
@@ -1159,7 +1159,7 @@ pub fn text_key(text : String, size : Double, weight : Int, style : Int) -> Int 
 }
 
 ///|
-/// words_spaced: the host's shaper spaces nothing, mbui does (ui's text.mbt `words_spaced_in`).
+/// words_spaced: the host's shaper spaces nothing, mbui does (ui's text.pion `words_spaced_in`).
 // moved to 00_init_order.pion: words_spaced_here
 
 ///|
@@ -1183,7 +1183,7 @@ pub fn words_spaced() -> Int {
 
 ///|
 /// Glyph `key` (a cluster `shape` or `text_key` gave) drawn, its picture held for `glyph_put`: in `out` 0 and 0 (where
-/// it goes in the atlas is the caller's: atlas.mbt), its picture's width and height in points (its pixels at the
+/// it goes in the atlas is the caller's: atlas.pion), its picture's width and height in points (its pixels at the
 /// host's scale; 0: nothing to draw), where its top left is from the pen on the baseline, and 1 where it is in colours
 /// of its own (an emoji), else 0. Drawn again each time it is asked for: the caller asks for what its atlas lacks.
 pub fn glyph(key : Int, out : FixedArray[Double]) -> Unit {
@@ -1207,7 +1207,7 @@ pub fn atlas_size(colour : Bool) -> Int {
 
 ///|
 /// How far across past its place in it a glyph in colour glyphs' own atlas is said, to the host (glyph_put) and in its
-/// instances (scene.mbt: its renderer takes the atlas by it).
+/// instances (scene.pion: its renderer takes the atlas by it).
 // moved to 00_init_order.pion: colour_atlas_u
 
 ///|
@@ -1227,7 +1227,7 @@ pub fn glyphs_ahead_able() -> Bool {
 ///|
 /// The picture of glyph `key` drawn by the `glyph` asked last, as `glyph_put` would put it in the atlas, its pixels into
 /// `out` (its width by its height at the host's scale, as `glyph` says them; RGBA premultiplied, rows from the top: a
-/// mask's colour as its cover): what words' halo is blurred from (mbui/ui's halo.mbt). False where the host holds none
+/// mask's colour as its cover): what words' halo is blurred from (mbui/ui's halo.pion). False where the host holds none
 /// or gives none back (no halo drawn then).
 pub fn glyph_picture(key : Int, out : FixedArray[Byte]) -> Bool {
   (current.v.glyph_picture)(key, out)
@@ -1236,13 +1236,13 @@ pub fn glyph_picture(key : Int, out : FixedArray[Byte]) -> Bool {
 ///|
 /// Pixels made by the caller (`w` by `h`, RGBA premultiplied, rows from the top) put in the words' atlas with their top
 /// left at pixel `x`, `y`, as `glyph_put` puts a glyph's (there before the next frame is drawn): a halo blurred from
-/// glyphs (mbui/ui's halo.mbt). False where the host takes none (nothing put).
+/// glyphs (mbui/ui's halo.pion). False where the host takes none (nothing put).
 pub fn atlas_put(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
   (current.v.atlas_put)(x, y, w, h, px)
 }
 
 ///|
-/// A font file (TrueType or OpenType, at `path`) made part of face `face` (style.mbt: face_ui, face_text, face_code,
+/// A font file (TrueType or OpenType, at `path`) made part of face `face` (style.pion: face_ui, face_text, face_code,
 /// or 4 to 15 for what names it), for `weight` (0: a variable file, every weight from it). False when the host could
 /// not read it as a font (the face as it was). What was shaped or drawn before is the host's to forget
 /// (atlas_generation moves on).
@@ -1311,7 +1311,7 @@ pub fn has_async_local_font_info() -> Bool {
 
 ///|
 /// Moves on as what the host drew and measured before is gone: its faces or its scale changed, its atlas lost (a new
-/// drawing surface). Never as its atlas fills: what goes where in it is the caller's (atlas.mbt).
+/// drawing surface). Never as its atlas fills: what goes where in it is the caller's (atlas.pion).
 pub fn atlas_generation() -> Int {
   (current.v.atlas_generation)()
 }
@@ -1323,7 +1323,7 @@ pub fn present(buf : FixedArray[Float], count : Int, r : Double, g : Double, b :
 
 ///|
 /// Whether the host keeps groups of instances (group_set) and draws a header of one among a frame's in its place
-/// (kind 13, ui/src/ui/scene.mbt): a row of a list kept, moved, drawn by its header alone.
+/// (kind 13, packages/ui/src/scene.pion): a row of a list kept, moved, drawn by its header alone.
 pub fn groups_here() -> Bool {
   (current.v.groups_here)()
 }
@@ -1481,7 +1481,7 @@ pub fn rows_on_pixels() -> Bool {
 }
 
 ///|
-/// Whether the window's tree keeps where in the source each node was made and its properties said (view's source.mbt):
+/// Whether the window's tree keeps where in the source each node was made and its properties said (view's source.pion):
 /// a Tester's fake host does, for what it finds to say where to change it; a device's does not, its calls only passing
 /// their places on.
 pub fn keeps_sources() -> Bool {
@@ -1640,7 +1640,7 @@ pub fn set_app_state(f : (Int) -> Unit) -> Unit {
 
 ///|
 /// Whether something reads the app's widgets out (Android: an accessibility service on, TalkBack's or another's): the
-/// app then tells the host what of its widgets changed (`a11y_tree`, @ui's a11y.mbt).
+/// app then tells the host what of its widgets changed (`a11y_tree`, @ui's a11y.pion).
 pub fn a11y_on() -> Bool {
   (current.v.a11y_on)()
 }
@@ -1655,7 +1655,7 @@ pub fn screen_reader_on() -> Bool {
 
 ///|
 /// What of the app's widgets changed, for the system's accessibility: an update of what the host keeps of them (@ui's
-/// a11y.mbt's head says it: the nodes that changed, each whole, and the focus). What is asked of one comes back on the
+/// a11y.pion's head says it: the nodes that changed, each whole, and the focus). What is asked of one comes back on the
 /// channel `a11y_channel`.
 pub fn a11y_tree(tree : String) -> Unit {
   (current.v.a11y_tree)(tree)
@@ -1909,18 +1909,18 @@ pub fn update_state() -> String {
 ///|
 /// A package (an APK a chat has) handed to the system's installer, which asks the person to confirm (Android:
 /// an Android package installer helper). What comes of it, when it is not installed, comes on @hostapi.system_channel
-/// (system.mbt `install`: the leave to install apps asked for, or why it failed: "unsupported" where there is no
+/// (system.pion `install`: the leave to install apps asked for, or why it failed: "unsupported" where there is no
 /// installer).
 pub fn install_package(name : String, data : Bytes) -> Unit {
   (current.v.install_package)(name, data)
 }
 
 ///|
-/// A scripted run's input given to the host to send as its own (src/ui/drive.mbt): `drive_insert` words committed and
+/// A scripted run's input given to the host to send as its own (packages/ui/src/drive.pion): `drive_insert` words committed and
 /// `drive_mark` composed by the input method (macOS: NSTextInputClient's insertText and setMarkedText; Android: the
 /// view's InputConnection), `drive_newline` its Enter, `drive_paste` the system's paste of the clipboard (Cmd+V,
 /// KEYCODE_PASTE), `drive_backspace`, `drive_shot` the window's picture saved at `text` (a path); 6 and 7 one of the
-/// app's notifications (notify.mbt) whose title or words hold `text`, tapped (6) or only looked for (7), false when none
+/// app's notifications (notify.pion) whose title or words hold `text`, tapped (6) or only looked for (7), false when none
 /// does; 8 the window resized to "<w>x<h>"; 9 the directory `text` watched for what the run's runner has done, each
 /// file come there posted on channel "runner" (done_watch.h: macOS, Android, Windows); 10 the canvas's GL context made
 /// anew, as one lost (Linux and the browser: the images' contract, scripts/host_contract.sh), 11 whether it has been since;
@@ -1974,7 +1974,7 @@ pub fn drawn_pixels(x : Int, y : Int, w : Int, h : Int, out : FixedArray[Byte]) 
 }
 
 ///|
-/// Instances never presented (`count` of them in `inst`, as `present` takes a frame's: a shot's, ui/src/ui/shot.mbt)
+/// Instances never presented (`count` of them in `inst`, as `present` takes a frame's: a shot's, packages/ui/src/shot.pion)
 /// drawn by the renderer as a frame is, but `scale` device pixels a point (whatever the window's) into a picture of
 /// their own `w` by `h` device pixels, their 0, 0 its top left, on its ground `r`, `g`, `b`, and its pixels into `out`
 /// as drawn_pixels gives the frame's (RGBA premultiplied, rows from the top); the frame presented stays as it was
@@ -2065,7 +2065,7 @@ pub fn view_open(kind : Int, arg : String) -> Int {
 }
 
 ///|
-/// What the image (scene.mbt's slot 20) of the instance the app paints where a native view shows (kind 9) is: this plus
+/// What the image (scene.pion's slot 20) of the instance the app paints where a native view shows (kind 9) is: this plus
 /// the view's id (exact in the renderers' 32-bit floats, above `stream_tex_base`'s). Its c2 says the part of the view's
 /// content it covers (u0 v0 du dv, shares of the content's rect). A host whose views are under its surface (macOS,
 /// iOS, Windows, the browser) leaves the canvas clear there, a hole the view shows through, and draws nothing of it; a
@@ -2194,7 +2194,7 @@ pub fn open_url(url : String) -> Bool {
 }
 
 ///|
-/// The app over another app (system.mbt `over`: Android's OverActivity, a share sheet over the app it came from) done:
+/// The app over another app (system.pion `over`: Android's OverActivity, a share sheet over the app it came from) done:
 /// it goes, back to the app it was over; `open_app`, on into the app's own window. Nothing where it never is over one.
 pub fn over_done(open_app~ : Bool) -> Unit {
   (current.v.over_done)(open_app)
@@ -2282,7 +2282,7 @@ fn bl_end(id : Int) -> Unit {
   (current.v.bl_end)(id)
 }
 
-// This device's password manager (passwords.mbt): `op`, run with the arguments given (a JSON array), how it ended.
+// This device's password manager (passwords.pion): `op`, run with the arguments given (a JSON array), how it ended.
 
 ///|
 fn pw_able() -> Bool {
@@ -2304,7 +2304,7 @@ fn pw_end(id : Int) -> Unit {
   (current.v.pw_end)(id)
 }
 
-// The system's autofill (autofill.mbt): a login of a site asked of its service, the one picked taken.
+// The system's autofill (autofill.pion): a login of a site asked of its service, the one picked taken.
 
 ///|
 fn af_able() -> Bool {
@@ -2326,7 +2326,7 @@ fn af_end() -> Unit {
   (current.v.af_end)()
 }
 
-// This device's passkeys (passkeys.mbt): a sign-in signed, how it ended.
+// This device's passkeys (passkeys.pion): a sign-in signed, how it ended.
 
 ///|
 fn wa_able() -> Bool {

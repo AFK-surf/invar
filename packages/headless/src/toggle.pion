@@ -9,7 +9,7 @@ import "view"
 // came, tells its caller what it is to be (the other of what it is then), once, and never while it is disabled; and
 // what its look reads of it. Its look's: everything else (a knob's slide, a tick, a felt tap).
 //
-// Controlled (headless.mbt, State): `on` is its caller's, read as it is pressed; `turn` is told what it is to be and
+// Controlled (headless.pion, State): `on` is its caller's, read as it is pressed; `turn` is told what it is to be and
 // writes it, `on` following. Nothing of on or off is kept here.
 
 ///|
@@ -80,7 +80,7 @@ pub fn Toggle::press(self : Toggle) -> Unit {
 /// pressed, `turn` told what it is to be (not `on()` as it is pressed); `disabled` while it cannot be pressed; `mixed`
 /// while a checkbox is neither (read out Mixed, pressed turned on, as Radix's indeterminate; a switch or a toggle
 /// button is never so, `mixed` not read); `focusable` false where another control keeps the keyboard while it is
-/// pressed (button.mbt's). `look`
+/// pressed (button.pion's). `look`
 /// is run once as it is made, given its node and what it reads of it: all that is drawn of it, and how it is laid
 /// out. Its node is made at `loc` (`made_for` where a library's part over it was asked for), as the button's is. The
 /// node.

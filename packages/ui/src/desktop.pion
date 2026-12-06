@@ -969,7 +969,7 @@ fn tsv_cell_escape(s : String) -> String {
   }
   let sb = StringBuilder()
   sb.write_char('"')
-  { let __mbt_s_1018 = s; let __mbt_sn_1018 = __mbt_s_1018.length(); let mut __mbt_sp_1018 = 0; while __mbt_sp_1018 < __mbt_sn_1018 { let (__mbt_ch_1018, __mbt_spn_1018) = utf16::cursor_step(__mbt_s_1018, __mbt_sp_1018); __mbt_sp_1018 = __mbt_spn_1018; let c = __mbt_ch_1018;
+  { let text_v = s; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let c = cp_v;
     if c == '"' {
       sb.write_string("\"\"")
     } else {
@@ -1484,7 +1484,7 @@ fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
   let known : collections::OrderedMap[SelKey, SelSpan] = collections::ordered_map_new()
   picked.spans.each(fn(k, s) {
     if !drawn.contains(k) {
-      known.set(k, { let __mbt_su_b_11 : SelSpan = s; SelSpan::{ a: __mbt_su_b_11.a, b: __mbt_su_b_11.b, text: __mbt_su_b_11.text, at: refresh_at(k, s.at, s.row_depth), row_depth: __mbt_su_b_11.row_depth, of: __mbt_su_b_11.of, shape: __mbt_su_b_11.shape, runs: __mbt_su_b_11.runs } })
+      known.set(k, { let base_v : SelSpan = s; SelSpan::{ a: base_v.a, b: base_v.b, text: base_v.text, at: refresh_at(k, s.at, s.row_depth), row_depth: base_v.row_depth, of: base_v.of, shape: base_v.shape, runs: base_v.runs } })
     }
   })
   drawn.each(fn(k, d) { known.set(k, d) })
@@ -1847,7 +1847,7 @@ pub fn Ctx::selection_made(self : Ctx) -> Int {
 pub fn Ctx::selection_in(self : Ctx, i : Int) -> Bool {
   guard !picked.dragging && picked.layer is .OldLayer(_) && i >= 0 && i < self.count else { return false }
   let mut any = false
-  { let __mbt_mit_1876 = collections::ordered_map_iter_lazy(picked.spans); while true { match (__mbt_mit_1876.next)() { Some((_, span)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(picked.spans); while true { match (iter_1.next)() { Some((_, span)) => {
     if span.a < span.b {
       any = true
       break
@@ -1869,11 +1869,11 @@ pub fn Ctx::selection_in(self : Ctx, i : Int) -> Bool {
       _ => ()
     }
   }
-  { let __mbt_mit_1898 = collections::ordered_map_iter_lazy(picked.spans); while true { match (__mbt_mit_1898.next)() { Some((key, span)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(picked.spans); while true { match (iter_2.next)() { Some((key, span)) => {
     if span.a >= span.b {
       continue
     }
-    { let __mbt_ms_12 = key; match __mbt_ms_12 {
+    { let switch_on = key; match switch_on {
       SelKey::Para(base) if own.contains(base) => ()
       _ => return false
     } }

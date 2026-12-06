@@ -16,7 +16,7 @@ pub enum FontStyle {
 /// By its name, as a font's key says it (svg's SFont::key): what `derive(Show)` wrote.
 pub fn FontStyle::to_string(self : FontStyle) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     logger.write_string(
       match self {
         FontStyle::Normal => "Normal"
@@ -25,7 +25,7 @@ pub fn FontStyle::to_string(self : FontStyle) -> String {
       },
     )
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

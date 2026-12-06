@@ -17,7 +17,7 @@
 // A program without one (a demo, a test app's scripted run) ends as its window closes, as before. So does a window of
 // the app's own (@hostapi.window_open: the program run again with MBUI_WINDOW): it runs beside the app's one run, not
 // handed to it, with no icon in the notification area and no schemes claimed, its window's class its own.
-// Said to the app on the system's channel (src/hostapi/system.mbt): `shown` with how long it was away as its window
+// Said to the app on the system's channel (packages/hostapi/src/system.pion): `shown` with how long it was away as its window
 // comes back after it was put away and as the PC wakes from sleep, `link`, `network` as its default route goes
 // another way (another interface, another address). Told by @hostapi.set_app_state: shown (visible, not minimized),
 // in front (the foreground window), and that it goes on while not shown (its frames for what comes from outside). The system's light or dark (its apps' setting, Settings > Personalization >

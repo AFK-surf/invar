@@ -3,11 +3,11 @@ import "collections"
 import "signals"
 
 // What a show or an each said to `pop_leave` lets go over a time leaves out of the flow (as Framer's popLayout, a
-// pick's fader: pick_leave.mbt): it is taken out of its column or its row in the change that lets it go, drawn where
+// pick's fader: pick_leave.pion): it is taken out of its column or its row in the change that lets it go, drawn where
 // and as big as it stood then, fading there till its time is over; what stays is laid out
 // where it rests from that change on (a row's tiles after it gliding along their way, said by what moves them: @motion's
 // moves_for), and the box round them comes to its size at once on its own way (View::resizes), so nothing jumps as it
-// is let go at its end. Told outside a transition where only one moves it (transition.mbt), or never drawn yet: gone at
+// is let go at its end. Told outside a transition where only one moves it (transition.pion), or never drawn yet: gone at
 // once.
 
 ///|

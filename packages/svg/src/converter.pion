@@ -163,7 +163,7 @@ fn convert_doc(doc : SDoc, opt : Options) -> Option[Tree] {
     opt: opt,
   }
   let cache = Cache::new(doc)
-  let root_state = { let __mbt_su_b_1 : State = state; State::{ parent_clip_path: __mbt_su_b_1.parent_clip_path, parent_markers: __mbt_su_b_1.parent_markers, context_element: __mbt_su_b_1.context_element, context_path: __mbt_su_b_1.context_path, view_box: size_to_non_zero_rect(size, 0.0, 0.0), use_size: __mbt_su_b_1.use_size, opt: __mbt_su_b_1.opt } }
+  let root_state = { let base_1 : State = state; State::{ parent_clip_path: base_1.parent_clip_path, parent_markers: base_1.parent_markers, context_element: base_1.context_element, context_path: base_1.context_path, view_box: size_to_non_zero_rect(size, 0.0, 0.0), use_size: base_1.use_size, opt: base_1.opt } }
   let svg_ts = doc.resolve_transform(svg, "transform", root_state)
   let root_ts = svg_ts.pre_concat(view_box.to_transform(tree.size))
   if root_ts.is_identity() && background is None {
@@ -213,7 +213,7 @@ fn background_path(c : SColor, area : skia::Rect) -> Option[SPath] {
   let path = skia::PathBuilder::from_rect(area)
   let a = fi(c.alpha) / 255.0
   let p = new_simple_path(path)
-  p.fill = Some({ let __mbt_su_b_2 : Fill = Fill::default(); Fill::{ paint: .PColor(Rgb::{ r: c.red, g: c.green, b: c.blue }), opacity: a, rule: __mbt_su_b_2.rule, context: __mbt_su_b_2.context } })
+  p.fill = Some({ let base_2 : Fill = Fill::default(); Fill::{ paint: .PColor(Rgb::{ r: c.red, g: c.green, b: c.blue }), opacity: a, rule: base_2.rule, context: base_2.context } })
   Some(p)
 }
 

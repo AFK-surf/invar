@@ -81,7 +81,7 @@ pub fn Tester::view_read_to(self : Tester, view : Int) -> Double {
     }
   }
   let mut most = 0.0
-  { let __mbt_mit_78 = collections::ordered_map_iter_lazy(given); while true { match (__mbt_mit_78.next)() { Some((req, n)) => {
+  { let iter_v = collections::ordered_map_iter_lazy(given); while true { match (iter_v.next)() { Some((req, n)) => {
     match self.fake.read_from.get((view, req)) {
       Option::Some(from) if from + n.to_double() > most => most = from + n.to_double()
       _ => ()
@@ -201,7 +201,7 @@ pub fn Tester::share_in(self : Tester, text : String, title? : String, files? : 
   if files.length() > 0 {
     m.set("files", codec::Json::array(
       collections::arr_map(files, fn(f) {
-        codec::Json::object(({ let __mbt_pairs_212_22 = [("name", codec::Json::string(f.0)), ("type", codec::Json::string(mime_of(f.0))), ("size", codec::Json::number(f.1.length().to_double()))]; collections::ordered_map_from_array(__mbt_pairs_212_22) }))
+        codec::Json::object(({ let pairs_v = [("name", codec::Json::string(f.0)), ("type", codec::Json::string(mime_of(f.0))), ("size", codec::Json::number(f.1.length().to_double()))]; collections::ordered_map_from_array(pairs_v) }))
       }),
     ))
   }

@@ -5,7 +5,7 @@ import "view"
 // asks to confirm, a sheet that leaves the page usable: `modal` false). Read out a `Dialog` or an `AlertDialog` called
 // by its label (and its words, `description`), while it is open.
 //
-// Controlled (headless.mbt, State): `open` is its caller's, who makes its node while it shows (View::show, its leave the
+// Controlled (headless.pion, State): `open` is its caller's, who makes its node while it shows (View::show, its leave the
 // look's way out); what would close it (Escape, the system's back, a press outside it) tells `on_close`, who writes
 // `open`. Nothing of open or closed is kept here.
 //

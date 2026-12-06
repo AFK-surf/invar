@@ -1,4 +1,4 @@
-// What a piece of the window thread's work went on, by part, for the hangs found in it (mbui's src/ui/journal.mbt): a
+// What a piece of the window thread's work went on, by part, for the hangs found in it (mbui's packages/ui/src/journal.pion): a
 // part of the app or of mbui that may take long (a message of the core's taken, a kept part or an old view built again)
 // runs under work_part, which times it on the journal's clock and tells the journal what it was where it took
 // `work_noted_ms` or more (many short ones of a kind make a piece long: a burst of the core's messages, each a few

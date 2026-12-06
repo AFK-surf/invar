@@ -3,7 +3,7 @@ import "signals"
 import "view"
 
 // The list box: a list of options to choose one (or, `multiple`, several) of, with no field to type in (a combobox's is
-// combobox.mbt's). Read out a `Listbox` called by its label; each option (`Listbox::option`) an `Option` called by its
+// combobox.pion's). Read out a `Listbox` called by its label; each option (`Listbox::option`) an `Option` called by its
 // own label, selected as its caller says.
 //
 // Which are selected is its caller's (`is_selected`), told the key of an option pressed (`pick`: the pointer, Enter or

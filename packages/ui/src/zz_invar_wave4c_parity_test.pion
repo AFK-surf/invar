@@ -68,7 +68,7 @@ test "wave4c_parity 2: key_in uses focus_allowed so Enter does not submit Field 
   t.dispose()
 }
 
-test "wave4c_parity 4: Ctx::bar_moved attributes scroll bar motion to scroll_bar.mbt" {
+test "wave4c_parity 4: Ctx::bar_moved attributes scroll bar motion to scroll_bar.pion" {
   let list_id = ref_new(-1)
   let t = Tester::new(
     fn(c : Ctx) {
@@ -81,7 +81,7 @@ test "wave4c_parity 4: Ctx::bar_moved attributes scroll bar motion to scroll_bar
     h=160.0,
     platform=0,
   )
-  // Trigger bar_moved on the list's scroll bar and verify bars_hand signal write carries scroll_bar.mbt loc.
+  // Trigger bar_moved on the list's scroll bar and verify bars_hand signal write carries scroll_bar.pion loc.
   let c = g()
   debug_assert(list_id.v >= 0, "expected list registered in c.lists")
   let bar_wake_loc = ref_new("")
@@ -98,8 +98,8 @@ test "wave4c_parity 4: Ctx::bar_moved attributes scroll bar motion to scroll_bar
   }
   w.stop()
   debug_assert(
-    bar_wake_loc.v.contains("scroll_bar.mbt"),
-    "bar_moved must attribute bars_hand signal write to scroll_bar.mbt, got: " + bar_wake_loc.v,
+    bar_wake_loc.v.contains("scroll_bar.pion"),
+    "bar_moved must attribute bars_hand signal write to scroll_bar.pion, got: " + bar_wake_loc.v,
   )
   t.dispose()
 }
@@ -242,7 +242,7 @@ test "wave4c_parity 9: answered_from_outside does not mark View::comes as answer
   t.dispose()
 }
 
-test "wave4c_parity 10a: view scroll_bar Signal::set attributes repaint to scroll_bar.mbt" {
+test "wave4c_parity 10a: view scroll_bar Signal::set attributes repaint to scroll_bar.pion" {
   let s = view::Scroll::new()
   let t = Tester::tree(
     fn(root : view::View) {
@@ -279,7 +279,7 @@ test "wave4c_parity 10a: view scroll_bar Signal::set attributes repaint to scrol
   for i = 0; i < 8; i = i + 1 {
     t.hold_move(150.0, 120.0 - 12.0 * (i + 1).to_double())
     last_why = t.painted_why()
-    if last_why.contains("scroll_bar.mbt") {
+    if last_why.contains("scroll_bar.pion") {
       saw_bar_loc = true
       break
     }
@@ -287,12 +287,12 @@ test "wave4c_parity 10a: view scroll_bar Signal::set attributes repaint to scrol
   t.release(150.0, 24.0)
   debug_assert(
     saw_bar_loc,
-    "scroll_bar repaint must attribute loc to scroll_bar.mbt, last why: " + last_why,
+    "scroll_bar repaint must attribute loc to scroll_bar.pion, last why: " + last_why,
   )
   t.dispose()
 }
 
-test "wave4c_parity 10b: view list_window Signal::set attributes repaint to list_window.mbt" {
+test "wave4c_parity 10b: view list_window Signal::set attributes repaint to list_window.pion" {
   let s = view::Scroll::new()
   let keys : Array[Int] = []
   for i = 0; i < 60; i = i + 1 {
@@ -329,7 +329,7 @@ test "wave4c_parity 10b: view list_window Signal::set attributes repaint to list
   for i = 0; i < 20; i = i + 1 {
     t.hold_move(150.0, 140.0 - 10.0 * (i + 1).to_double())
     last_why = t.painted_why()
-    if last_why.contains("list_window.mbt") {
+    if last_why.contains("list_window.pion") {
       saw_list_loc = true
       break
     }
@@ -337,7 +337,7 @@ test "wave4c_parity 10b: view list_window Signal::set attributes repaint to list
   t.release(150.0, -60.0)
   debug_assert(
     saw_list_loc,
-    "list_window repaint must attribute loc to list_window.mbt, last why: " + last_why,
+    "list_window repaint must attribute loc to list_window.pion, last why: " + last_why,
   )
   t.dispose()
 }

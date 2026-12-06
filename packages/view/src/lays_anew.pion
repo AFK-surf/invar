@@ -4,7 +4,7 @@ import "collections"
 // it is drawn at others (a chat's page on its way beside a side panel, laid out as at the narrower end all the way), laid
 // out anew at another all at once, in the frame of its cause. As the window made another size lays out anew all it
 // holds in the frame it is made so, what this node holds is laid out anew in the frame its width steps: their heights
-// and places come out as that width has them there, at once, and a Tester's steadiness judges (ui's sizes_steady.mbt)
+// and places come out as that width has them there, at once, and a Tester's steadiness judges (ui's sizes_steady.pion)
 // take that frame as that node's step alone, for what it holds alone. Said by the node whose width it is, read where
 // it is drawn; nothing else of it is taken so, and a frame it does not step in is judged as any other.
 

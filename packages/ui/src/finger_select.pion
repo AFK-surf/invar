@@ -351,7 +351,7 @@ fn Ctx::finger_select_all(self : Ctx) -> Unit {
       }
     }
     if keep {
-      new_spans.set(k, { let __mbt_su_b_56 : SelSpan = s; SelSpan::{ a: 0, b: utf16::len(s.text), text: __mbt_su_b_56.text, at: refresh_at(k, s.at, s.row_depth), row_depth: __mbt_su_b_56.row_depth, of: __mbt_su_b_56.of, shape: __mbt_su_b_56.shape, runs: __mbt_su_b_56.runs } })
+      new_spans.set(k, { let base_v : SelSpan = s; SelSpan::{ a: 0, b: utf16::len(s.text), text: base_v.text, at: refresh_at(k, s.at, s.row_depth), row_depth: base_v.row_depth, of: base_v.of, shape: base_v.shape, runs: base_v.runs } })
     }
   })
   let mut first = laid[0]

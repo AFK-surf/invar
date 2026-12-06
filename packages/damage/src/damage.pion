@@ -1,9 +1,9 @@
 // Dirty-rect tracking and frame diffing for incremental rendering.
-// Ported from libs/mbui/src/damage/damage.mbt.
+// Ported from packages/damage/src/damage.pion.
 
 import "halt"
 
-/// The numbers of an instance (src/ui/scene.mbt).
+/// The numbers of an instance (packages/ui/src/scene.pion).
 let inst_size : Int = 60
 
 /// What an instance's image (slot 20) is from here on, below `view_tex_base`: a stream's picture

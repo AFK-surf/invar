@@ -1,4 +1,4 @@
-// Native views over the canvas (host_native.mbt's view_*), for macOS and iOS:
+// Native views over the canvas (host_native.pion's view_*), for macOS and iOS:
 // a video player (AVPlayer, or WebKit for WebM on the Mac, its bytes read through the app) and a web page
 // (WKWebView). They live in a view just under the canvas's (mb_views_root);
 // the app paints a hole (kind 9: transparent, unblended) where one shows, and
@@ -711,7 +711,7 @@ static int32_t player_failure(NSError *error) {
 }
 
 // How it stands (mb_host_view_info) may have changed: the app told where it did (apple.h's mb_host_outside: kind 13,
-// src/ui/hostcall.mbt's outside_stood), which reads it then, not each frame. Asked as anything changes (its player's
+// packages/ui/src/hostcall.pion's outside_stood), which reads it then, not each frame. Asked as anything changes (its player's
 // state, its clock as it plays, a seek, its bytes, a page loaded): told only where something did.
 - (void)stood {
   if (self.closed) return;
@@ -886,7 +886,7 @@ static int32_t player_failure(NSError *error) {
 
 
 // The frame showing now (the player's picture), at most `side` pixels on its longer side, as a JPEG:
-// what a viewer closing into its thumbnail goes with (native.mbt grab_shown).
+// what a viewer closing into its thumbnail goes with (native.pion grab_shown).
 // Captures the active CGImage/CVPixelBuffer on the main thread and runs downscaling + JPEG encoding off-thread.
 - (void)grabShown:(double)side {
   int gen = ++self.grabGen;
@@ -2275,7 +2275,7 @@ static void prime_webm_grab(MBNative *v) {
 #undef min
 #undef float
 
-// How far a corner of R (s smooth) eases into the edge along a side of half `ha`, the other `hc` (smooth.mbt
+// How far a corner of R (s smooth) eases into the edge along a side of half `ha`, the other `hc` (smooth.pion
 // capsule_tail's weight; its share k of the room it needs in *k): as far as it has no room across.
 static double ease_weight(double R, double s, double ha, double hc, double *k) {
   *k = R > 0 ? mb_capsule_room(ha, R) : 0;
@@ -2288,7 +2288,7 @@ static void corner_point(CGMutablePathRef p, double x, double y) {
   else CGPathAddLineToPoint(p, NULL, x, y);
 }
 
-// One corner of mbui's (src/ui/smooth.mbt, src/host/corner.sl mb_sd_corner) on path p: |x|^n + |y|^n = R^n about its
+// One corner of mbui's (packages/paint/src/smooth.pion, src/host/corner.sl mb_sd_corner) on path p: |x|^n + |y|^n = R^n about its
 // centre (cx, cy), the quarter towards (sx, sy), from its end along x (`from_x`) or along y, as the hole's is drawn;
 // a capsule's end eased into its long edges (hx, hy the box's half sides): each point of the round corner moved in
 // across the edge as far as the ease says there, and on along the edge until the ease is done.
@@ -2624,7 +2624,7 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
   }
 }
 
-// A video's frames' times and a frame grabbed (native.mbt `frames`, `grabbed`).
+// A video's frames' times and a frame grabbed (native.pion `frames`, `grabbed`).
 moonbit_string_t mb_host_view_text(int32_t vid, int32_t what) {
   MBNative *v = views[@(vid)];
   if (v && is_page(v) && what == 2) return mb_string_from_ns([NSString stringWithFormat:@"%d", v.stillState]);
@@ -2890,7 +2890,7 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
 
 // ---- for the canvas's view and the renderer ----
 
-// What the app tells a view beyond its controls (host_native.mbt view_tell): a script for its page, who takes a
+// What the app tells a view beyond its controls (host_native.pion view_tell): a script for its page, who takes a
 // finger on it, a site's settings.
 void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   MBNative *v = views[@(vid)];
@@ -3324,11 +3324,11 @@ void mb_views_draw_under(CGContextRef ctx, double scale) {
 }
 
 // ---------------------------------------------------------------------------
-// Files saved (host_native.mbt's save_file): macOS into ~/Downloads, iOS into
+// Files saved (host_native.pion's save_file): macOS into ~/Downloads, iOS into
 // the app's Documents (MBUI_DOWNLOADS_DIR instead, for tests); a name taken
 // gets " (2)", " (3)"… before its extension.
 
-// Marks drawn onto an image (marks.mbt), as the Android host draws image marks: decoded by ImageIO,
+// Marks drawn onto an image (marks.pion), as the Android host draws image marks: decoded by ImageIO,
 // drawn in a bitmap context of its size (flipped: the marks' y down), round-capped strokes, a box's rounded corners,
 // an arrow's barbs, a hand-drawn line through its midpoints, words edged in their halo (Core Text), the numbered
 // marks' pins; PNG out. On a queue of its own; each job's state 0 drawing, 1 made, -1 failed.
@@ -3546,7 +3546,7 @@ moonbit_bytes_t mb_host_marks_png(int32_t jid) {
   return out;
 }
 
-// Text in a legacy encoding (charset.mbt): the encoding CoreFoundation names by IANA's name, its bytes decoded (a
+// Text in a legacy encoding (charset.pion): the encoding CoreFoundation names by IANA's name, its bytes decoded (a
 // byte with no mapping: U+FFFD, through a lossy conversion where the strict one refuses).
 static CFStringEncoding cs_of(moonbit_string_t charset) {
   NSString *n = mb_ns_from_string(charset);
@@ -3634,7 +3634,7 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
 }
 
 // ---------------------------------------------------------------------------
-// Files kept (keep.mbt): the bytes put into a part file of the temporary
+// Files kept (keep.pion): the bytes put into a part file of the temporary
 // directory as they come, then, finished, moved to their place. macOS:
 // Downloads, nothing asked, or a save panel over the window; iOS: the Files
 // sheet either way (UIDocumentPickerViewController exporting a copy).

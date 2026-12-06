@@ -81,7 +81,7 @@ static BOOL initial_dark(UITraitCollection *tc) {
 // initial_dark as the scene connected (MBSceneDelegate), for the controller's view (MBController loadView)
 static BOOL start_dark;
 
-// Something the system said, on the system's channel (src/hostapi/system.mbt), as JSON.
+// Something the system said, on the system's channel (packages/hostapi/src/system.pion), as JSON.
 static void say_system(NSDictionary *said) {
   NSData *json = [NSJSONSerialization dataWithJSONObject:said options:0 error:NULL];
   if (json) mb_post("system", (const char *)json.bytes, json.length, NULL, 0);
@@ -183,7 +183,7 @@ static void send_text(int kind, NSString *s, int a, int b) {
   mb_cb.text(kind, mb_string_from_ns(s ?: @""), a, b);
 }
 
-// the device beyond the window (device.mbt): a key catcher's keys, the soft keyboard, the clipboard, awake, haptics
+// the device beyond the window (device.pion): a key catcher's keys, the soft keyboard, the clipboard, awake, haptics
 #include "apple_device.h"
 
 static void run_script_step(int step);
@@ -246,7 +246,7 @@ static void link_rate(CADisplayLink *l) {
 - (CGRect)editMenuInteraction:(UIEditMenuInteraction *)i targetRectForConfiguration:(UIEditMenuConfiguration *)c {
   return self.menuRect;
 }
-// Over words picked with no field focused (the page's words a finger held: ui's finger_select.mbt), the view is not the
+// Over words picked with no field focused (the page's words a finger held: ui's finger_select.pion), the view is not the
 // first responder (that would bring the keyboard), so the system offers nothing of its own: copy and select all made
 // here, in the system's words for them, done as the field's keys are (13 copy, 12 select all).
 - (UIMenu *)editMenuInteraction:(UIEditMenuInteraction *)i
@@ -435,7 +435,7 @@ static void touches_begun(NSSet<UITouch *> *t, UIEvent *e) {
 }
 // Each finger by an id of its own from its down to its end (a UITouch is the same object all that while; its
 // coalesced samples are others): handed on as it comes (pointer kinds 10 down, 11 moved, 12 up, 13 called off, the id
-// where a button goes), what the fingers come to the app's to work out (touches.mbt: two of them its, the first let
+// where a button goes), what the fingers come to the app's to work out (touches.pion: two of them its, the first let
 // go the second the first, one called off all of it).
 static NSMapTable<UITouch *, NSNumber *> *touch_ids;
 static int touch_next = 1;
@@ -459,7 +459,7 @@ static void touch_at(int kind, UITouch *u, UITouch *at, UIView *v) {
 // fingers' ids (given as each went down: touch_id), one finger's samples in their own order (a move's coalesced into
 // it, 120 Hz digitizers); never by the order the set lists them in, which is none. Fingers going down at one moment
 // take their ids in the order of where they are (top to bottom, then left to right). A move's samples but the last of
-// them all go as 14, more of the batch after it, so what they do is laid out once, as the last is taken (touches.mbt).
+// them all go as 14, more of the batch after it, so what they do is laid out once, as the last is taken (touches.pion).
 static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
   if (kind == 10) {
     touches_begun(t, e);
@@ -707,7 +707,7 @@ static void ios_held_release_all(void) {
 }
 - (UITextRange *)characterRangeAtPoint:(CGPoint)p { return nil; }
 // The keyboard's trackpad (a long press on the space bar): where the finger has gone, the field's to move the caret by
-// (text kinds 9, 10, in 64ths of a point: the finger's way as finely as UIKit has it, device.mbt's text_float_unit;
+// (text kinds 9, 10, in 64ths of a point: the finger's way as finely as UIKit has it, device.pion's text_float_unit;
 // its words' places are the app's, not the view's, so closestPositionToPoint cannot answer it), and its let go (11:
 // the caret the field drew for it slides back to the caret).
 - (void)beginFloatingCursorAtPoint:(CGPoint)p {
@@ -861,7 +861,7 @@ static void ios_held_release_all(void) {
   if (two) [self canvasTouch:11 of:two at:[two locationInView:self.canvas] time:two.timestamp];
 }
 // `t` let go (12) or called off (13): taken, each handed on as it is; the first let go with the second down, the
-// second the first from then (as touches.mbt has it), the touch the canvas's till it is let go too
+// second the first from then (as touches.pion has it), the touch the canvas's till it is let go too
 - (void)ended:(NSSet<UITouch *> *)t kind:(int)kind {
   BOOL taken = self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged;
   if (taken && self.two && [t containsObject:self.two]) {
@@ -1004,7 +1004,7 @@ static MBController *the_controller;
     [self saySizeClasses];
 }
 #pragma clang diagnostic pop
-// The window's size classes as its traits have them, said to the app as they change (src/hostapi/system.mbt
+// The window's size classes as its traits have them, said to the app as they change (packages/hostapi/src/system.pion
 // `size_class`): what its layout is chosen by (regular both ways on an opened iPhone Duo, compact in width upright on a
 // phone or beside another app). iOS splits a window's width in two where Android splits it in three: regular is said
 // as Android's medium while the window is narrower than where Android's expanded starts (840 points: an iPad upright,
@@ -1023,7 +1023,7 @@ static MBController *the_controller;
   say([NSString stringWithFormat:@"ios: size classes %@ wide, %@ high", wide, high]);
   [the_view requestFrame];
 }
-// The hinge and where its fold divides the app's view, said to the app as they change (src/hostapi/system.mbt `fold`):
+// The hinge and where its fold divides the app's view, said to the app as they change (packages/hostapi/src/system.pion `fold`):
 // UIHingeInteraction's status and the view's active division regions (UIView reservedRegionsOfKind:, read as the view is
 // laid out and its safe area changes, as UIKit has them read), in the view's points. iOS 27.1 on, built with its SDK;
 // before, or with no hinge, nothing is said.
@@ -1115,7 +1115,7 @@ static MBController *the_controller;
     self.bottom,
   ] arrayByAddingObjectsFromArray:under_view]];
 }
-// Edge to edge, the bars said to the app as they change (src/hostapi/system.mbt `bars`): the safe area's on each side
+// Edge to edge, the bars said to the app as they change (packages/hostapi/src/system.pion `bars`): the safe area's on each side
 // (the status bar's over the view's top, or down its side on an iPhone Duo's outer screen; the home indicator's under
 // its foot; a cutout at a side).
 - (void)sayBars {
@@ -1155,7 +1155,7 @@ static MBController *the_controller;
 // Edge to edge, the soft keyboard's top where it is on the screen now: its mark's presentation (mid-motion, where the
 // system has drawn the keyboard in this frame), past the safe area's foot (which the bars' `bottom` pads). Down the
 // side (the system's vertical bar) past the window's foot itself: the cards go on under the home indicator's line to
-// it (sfdesk frame.mbt), so they end on the keyboard from its first point on, at its own pace; past the safe area's
+// it (sfdesk frame.pion), so they end on the keyboard from its first point on, at its own pace; past the safe area's
 // foot, they waited the first 34 for it and then went twice as fast (a hitch in what is at the list's end).
 // Where the system said the keyboard came to rest while its guide stayed at the foot (kb_said; -1 none): what the app
 // is then laid out above, for the guide said nothing (a phone's record, 2026-11-05: up at 358 of 678, the guide and its
@@ -1411,9 +1411,9 @@ static NSString *probe_threads(double span_ms) {
 // ── the performance record (@hostapi.perf_state) ──────────────────────────────────────────────────────────────────
 // Kept while the person has it on (Settings › 关于 › 性能记录; remembered in the app's defaults, this device's alone):
 // every 5 s a line each of the process's share of a CPU with the thermal state and memory, its busiest threads, what
-// the core's shell did of remote screens (mb_core_tap_line); the app's frames' summary as it draws (app.mbt's probe,
+// the core's shell did of remote screens (mb_core_tap_line); the app's frames' summary as it draws (app.pion's probe,
 // @hostapi.perf_line), the present's (apple_render.m); the app going to the back and coming to the front, the thermal
-// state changing, a station's screen looked at or not (screen_view.mbt). Each line led by the wall time, appended to
+// state changing, a station's screen looked at or not (the screen view). Each line led by the wall time, appended to
 // Documents/perf/perf-YYYYMMDD.log (a day's file; past 5 MB, perf-YYYYMMDD-2.log, …), the 3 newest files kept. Nothing
 // leaves the device. Off, nothing runs: no timer, no file touched.
 
@@ -1515,7 +1515,7 @@ static void perf_pick(const char *day) {
   perf_count();
 }
 
-// What was written told to the app (hostcall.mbt's outside_perf), on the main thread, the writes gathered: one told
+// What was written told to the app (hostcall.pion's outside_perf), on the main thread, the writes gathered: one told
 // for all of them written before it is delivered, the app reading how much is written then (perf_q). Its mark let go
 // before it is told, waiting on nothing: a write after that tells again.
 static atomic_int perf_telling;
@@ -2059,7 +2059,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
 
 double mb_host_now(void) { return mb_now_ms(); }
 
-// The time of day (host_native.mbt's wall_ms).
+// The time of day (host_native.pion's wall_ms).
 double mb_host_wall_ms(void) { return [[NSDate date] timeIntervalSince1970] * 1000.0; }
 
 // how far local time is ahead of UTC then, in minutes (@hostapi.utc_offset_min)
@@ -2274,7 +2274,7 @@ int32_t mb_host_open_url(moonbit_string_t s) {
   return 1;
 }
 
-// Whether the run is on its own clock (host_native.mbt's own_clock): no run here is yet.
+// Whether the run is on its own clock (host_native.pion's own_clock): no run here is yet.
 int32_t mb_host_own_clock(void) { return 0; }
 int32_t mb_host_reduce_motion(void) { return UIAccessibilityIsReduceMotionEnabled() ? 1 : 0; }
 
@@ -2284,7 +2284,7 @@ int32_t mb_host_set_outside(mb_outside_fn f) {
   outside_cb = f;
   return 1;
 }
-// How many of the app's asks are not answered yet, as the frame just built left it (host_native.mbt's
+// How many of the app's asks are not answered yet, as the frame just built left it (host_native.pion's
 // frame_awaiting): nothing here waits on it yet.
 void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what) {
   (void)awaiting;
@@ -2339,8 +2339,8 @@ double mb_host_mem_bytes(void) {
   return (double)info.phys_footprint;
 }
 
-// Back (host_native.mbt `set_back`): iOS has no system back of its own; the left edge's swipe back is the app's, a
-// page's own (src/ui/nav.mbt: from the touches, within 20 points of the edge, as UINavigationController's), so nothing
+// Back (host_native.pion `set_back`): iOS has no system back of its own; the left edge's swipe back is the app's, a
+// page's own (packages/ui/src/nav.pion: from the touches, within 20 points of the edge, as UINavigationController's), so nothing
 // is told from here. Kept for a hardware keyboard's later.
 typedef void (*mb_back_fn)(int32_t, double, double, int32_t);
 static mb_back_fn back_cb;
@@ -2674,7 +2674,7 @@ int32_t mb_host_keyboard(void) {
   return -1;
 }
 // ---- the app's widgets for VoiceOver ----
-// As the Mac's mac_app.m gives them: an element of each node the app told (a11y.mbt's updates, @hostapi.a11y_tree:
+// As the Mac's mac_app.m gives them: an element of each node the app told (a11y.pion's updates, @hostapi.a11y_tree:
 // what changed, kept by its number; one whose node is gone is no element), held by the view (UIAccessibilityContainer:
 // its accessibilityElements) or by the element of what holds it (those of no use of their own, flags v, none: what they
 // hold their holder's). One that holds others and is a group (a dialog, a menu, a list, a region...) is a container of
@@ -2710,7 +2710,7 @@ static BOOL a11y_has(NSString *letters, unichar c) {
   return [letters rangeOfString:[NSString stringWithCharacters:&c length:1]].location != NSNotFound;
 }
 
-// where node `n` is in the view: its holders' places and its own, each from where its holder is (a11y.mbt's head)
+// where node `n` is in the view: its holders' places and its own, each from where its holder is (a11y.pion's head)
 static CGRect a11y_rect(MBA11yNode *n) {
   CGRect r = n.rel;
   for (MBA11yNode *p = a11y_nodes[@(n.parent)]; p && p.nid; p = a11y_nodes[@(p.parent)])
@@ -3005,7 +3005,7 @@ static NSString *a11y_unescape(NSString *s) {
   return out;
 }
 
-// What the widgets are now (@hostapi.a11y_tree): an update of them (a11y.mbt's head: the nodes that changed, each whole,
+// What the widgets are now (@hostapi.a11y_tree): an update of them (a11y.pion's head: the nodes that changed, each whole,
 // and the focus), kept; one in nothing that holds it gone with what it holds; VoiceOver told what changed
 void mb_host_a11y_tree(moonbit_string_t s) {
   NSString *all = mb_ns_from_string(s);
@@ -3213,7 +3213,7 @@ moonbit_bytes_t mb_host_shared_in_file(int32_t i) {
 int32_t mb_host_app_version(void) {
   return (int32_t)[NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] integerValue];
 }
-// A package for the system's installer (@hostapi.install_package): none here, said on the system channel (system.mbt).
+// A package for the system's installer (@hostapi.install_package): none here, said on the system channel (system.pion).
 void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
   NSDictionary *said = @{@"install" : @{@"name" : mb_ns_from_string(name), @"error" : @"unsupported"}};
   NSData *json = [NSJSONSerialization dataWithJSONObject:said options:0 error:NULL];
@@ -3278,7 +3278,7 @@ void mb_host_set_dark(int32_t dark) {
   }
 }
 
-// Notifications (notify.mbt), as the Android host shows them: the system's (UNUserNotificationCenter), one
+// Notifications (notify.pion), as the Android host shows them: the system's (UNUserNotificationCenter), one
 // request per tag (a newer one with the same tag replaces it), what it opens in its userInfo, a tap bringing the app to
 // the front with that (the center's delegate, set as the app starts: a tap that launched it comes too); shown while the
 // app is in front as well (the app decides what to show). Each is also kept (one per tag) and said on the log (NOTICE
@@ -3517,7 +3517,7 @@ static int32_t notice_drive(int tap, NSString *words) {
   return 1;
 }
 
-// A scripted run's input (src/ui/drive.mbt), sent as the system sends it: the keyboard's calls on the view (insertText,
+// A scripted run's input (packages/ui/src/drive.pion), sent as the system sends it: the keyboard's calls on the view (insertText,
 // setMarkedText, its return key, deleteBackward), the edit menu's paste (the clipboard read there), the app's picture
 // saved, a notification kept here tapped or looked for.
 int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
@@ -3580,7 +3580,7 @@ int32_t mb_host_window_snap_state(void) { return 0; }
 int32_t mb_host_window_opens(void) { return 0; }
 int32_t mb_host_window_open(moonbit_string_t what) { (void)what; return 0; }
 int32_t mb_host_window_front(moonbit_string_t what) { (void)what; return 0; }
-// The windows of this run (@hostapi.windows_in_process and the rest: host_native.mbt's `windows`): none but its own
+// The windows of this run (@hostapi.windows_in_process and the rest: host_native.pion's `windows`): none but its own
 // here.
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   (void)op, (void)wid, (void)what;
@@ -3609,7 +3609,7 @@ int32_t mb_host_pointer_locked(void) { return 0; }
 void mb_host_pointer_delta(double *out) { out[0] = 0; out[1] = 0; }
 int32_t mb_host_gamepads(double *out) { (void)out; return 0; }
 
-// ---- files picked (pick.mbt) ----
+// ---- files picked (pick.pion) ----
 // Pictures (kind 1) from the system's photo picker (PHPickerViewController: no leave to ask for), any file (kind 2) from
 // its document picker (UIDocumentPickerViewController, copies of them), a photo taken now (kind 3: the camera's,
 // UIImagePickerController, as Android's TakePicturePreview; none on a device without one, the simulator's). Photos as
@@ -4025,7 +4025,7 @@ void mb_host_pick_end(int32_t pid) {
   [picks removeObjectForKey:@(pid)];
 }
 
-// ---- the gallery (gallery.mbt): the photo library, for ＋'s recent photos, as Android's Gallery.java ----
+// ---- the gallery (gallery.pion): the photo library, for ＋'s recent photos, as Android's Gallery.java ----
 // How much of it the app may read (Photos' leave: all of it, or the photos the person chose: Android 14's
 // READ_MEDIA_VISUAL_USER_SELECTED's), asking for it (the system's alert; with some chosen, its picker of more; turned
 // down, the app's page of the system's settings), its photos with their times read off the main thread (the view

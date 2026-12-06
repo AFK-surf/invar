@@ -19,7 +19,7 @@ import "view"
 // Disabled, the control takes no press and no focus, read out disabled; read only, it still takes both (its words can
 // be picked and read).
 //
-// Controlled (headless.mbt, State): every state is its caller's, a function followed where a binding reads it.
+// Controlled (headless.pion, State): every state is its caller's, a function followed where a binding reads it.
 
 ///|
 /// A form's text field: its label, description, error and states, as its caller says them, and its control once made.

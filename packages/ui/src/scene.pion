@@ -1142,7 +1142,7 @@ fn Ctx::corners_each(self : Ctx, k : Int, r0 : Double, r1 : Double, r2 : Double,
 fn Ctx::notch_last(self : Ctx, n : Node) -> Unit {
   // (worked out as it is painted: Ctx::notch_by)
   let (y, r, f) = match node_drawn(n) {
-    Option::Some(__mbt_sp_124) if (match __mbt_sp_124.notch_by { Some(by) => true, _ => false }) => match __mbt_sp_124.notch_by { Some(by) => by(), _ => panic("unreachable") }
+    Option::Some(payload_1) if (match payload_1.notch_by { Some(by) => true, _ => false }) => match payload_1.notch_by { Some(by) => by(), _ => panic("unreachable") }
     _ => (n.notch_y, n.notch_r, n.notch_f)
   }
   if r <= 0.0 {
@@ -1591,7 +1591,7 @@ fn Ctx::paint(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   }
   // (its glyphs each drawn by a look of its own, numbered from here: Ctx::glyphs_by)
   let glyphs_was = match self.drawn_entry(i) {
-    Option::Some(__mbt_sp_125) if (match __mbt_sp_125.glyphs_by { Some(f) => (drawing), _ => false }) => match __mbt_sp_125.glyphs_by { Some(f) => {
+    Option::Some(payload_2) if (match payload_2.glyphs_by { Some(f) => (drawing), _ => false }) => match payload_2.glyphs_by { Some(f) => {
       let was = (glyph_look.v, glyph_n.v, glyph_cut.v)
       let k = clip_top()
       glyph_look.v = Some(f)
@@ -1603,7 +1603,7 @@ fn Ctx::paint(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   }
   // (what it holds in an ink worked out as it is painted: Ctx::ink_by)
   let ink_was = match self.drawn_entry(i) {
-    Option::Some(__mbt_sp_126) if (match __mbt_sp_126.ink_by { Some(f) => (drawing), _ => false }) => match __mbt_sp_126.ink_by { Some(f) => {
+    Option::Some(payload_3) if (match payload_3.ink_by { Some(f) => (drawing), _ => false }) => match payload_3.ink_by { Some(f) => {
       let was = ink_now.v
       ink_now.v = Some(f())
       Some(was)
@@ -1785,7 +1785,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
       // (worked out as it is painted: Ctx::bg_by)
       _ =>
       match self.drawn_entry(i) {
-        Option::Some(__mbt_sp_127) if (match __mbt_sp_127.bg_by { Some(f) => true, _ => false }) => match __mbt_sp_127.bg_by { Some(f) => f(), _ => panic("unreachable") }
+        Option::Some(payload_4) if (match payload_4.bg_by { Some(f) => true, _ => false }) => match payload_4.bg_by { Some(f) => f(), _ => panic("unreachable") }
         _ => n.bg
       }
     }

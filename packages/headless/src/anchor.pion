@@ -1,6 +1,6 @@
 // Where what floats beside what opened it goes (a menu under its button, a submenu beside its item, a combobox's list
 // under its field), and how fast a list scrolls by itself as a drag is held near its edge: worked out of numbers alone,
-// for a look to place and move what it draws. Nothing here makes a node or says anything of one (headless.mbt): the
+// for a look to place and move what it draws. Nothing here makes a node or says anything of one (headless.pion): the
 // side a menu opened on, which decides the arrow key that closes a submenu, is what `AnchorPlaced::side` gives the
 // caller, who gives that to the menu (`close_key`) and its look alike.
 

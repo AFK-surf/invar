@@ -84,7 +84,7 @@ pub fn WordsLook::with_weight(self : WordsLook, weight : Int) -> WordsLook {
 ///|
 /// Derive a look with a different font size (and optionally a new line height; keeps `self.line` when omitted).
 pub fn WordsLook::with_size(self : WordsLook, size : Double, line? : Double) -> WordsLook {
-  { let __mbt_su_b_80 : WordsLook = self; WordsLook::{ size: size, weight: __mbt_su_b_80.weight, line: line.unwrap_or(self.line), wrap: __mbt_su_b_80.wrap, tracking: __mbt_su_b_80.tracking, balance: __mbt_su_b_80.balance, max_lines: __mbt_su_b_80.max_lines, tabular: __mbt_su_b_80.tabular, diagonal_fractions: __mbt_su_b_80.diagonal_fractions } }
+  { let base_v_v : WordsLook = self; WordsLook::{ size: size, weight: base_v_v.weight, line: line.unwrap_or(self.line), wrap: base_v_v.wrap, tracking: base_v_v.tracking, balance: base_v_v.balance, max_lines: base_v_v.max_lines, tabular: base_v_v.tabular, diagonal_fractions: base_v_v.diagonal_fractions } }
 }
 
 ///|
@@ -378,7 +378,7 @@ pub fn View::words_said(self : View) -> Int {
 /// How its words are set said again (words_said), told what follows it.
 fn View::words_told(self : View) -> Unit {
   match self.live() {
-    Option::Some(__mbt_sp_80) if (match __mbt_sp_80.input.said_cell { Some(c) => true, _ => false }) => match __mbt_sp_80.input.said_cell { Some(c) => c.set(c.untracked() + 1), _ => panic("unreachable") }
+    Option::Some(payload) if (match payload.input.said_cell { Some(c) => true, _ => false }) => match payload.input.said_cell { Some(c) => c.set(c.untracked() + 1), _ => panic("unreachable") }
     _ => ()
   }
 }
@@ -415,7 +415,7 @@ pub fn runs_least_measure(runs : Array[text::Run], _look : WordsLook, _set : Run
   let mut widest = 0
   let mut word = 0
   for r in runs {
-    { let __mbt_s_417 = r.text; let __mbt_sn_417 = __mbt_s_417.length(); let mut __mbt_sp_417 = 0; while __mbt_sp_417 < __mbt_sn_417 { let (__mbt_ch_417, __mbt_spn_417) = utf16::cursor_step(__mbt_s_417, __mbt_sp_417); __mbt_sp_417 = __mbt_spn_417; let ch = __mbt_ch_417;
+    { let text_v = r.text; let text_len = text_v.length(); let mut pos_v = 0; while pos_v < text_len { let (cp, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp;
       if ch == ' ' || ch == '\n' {
         word = 0
       } else {
@@ -483,7 +483,7 @@ pub fn View::shadow(self : View, cast : Live[(Double, Double, Int64)], loc~ : St
 /// offset, but brought up so that where it is densest it covers wholly (thin strokes blurred come to a fifth of a cover
 /// or less): a name over a busy ground read clearly on it without a box round it. Paint's: drawn with its words, as
 /// opaque, cut and big as they are; blurred once for the words, size and pixels they are drawn at, not each frame
-/// (ui's halo.mbt). Drawn where the host gives its glyphs' pictures back (Windows); elsewhere none, its words as ever.
+/// (ui's halo.pion). Drawn where the host gives its glyphs' pictures back (Windows); elsewhere none, its words as ever.
 /// A property of its own, not WordsLook's, as View::words_breaks is.
 
 pub fn View::words_halo(self : View, halo : Live[(Double, Int64)], loc~ : String = "") -> View {
@@ -715,7 +715,7 @@ pub fn View::cut_middle(self : View, on : Live[Bool], loc~ : String = "") -> Vie
 }
 
 ///|
-/// Whether the app said a node's words may be cut, as an old view's line says it (ui's squeeze.mbt,
+/// Whether the app said a node's words may be cut, as an old view's line says it (ui's squeeze.pion,
 /// Ctx::squeeze_cut_said): the words themselves (View::allow_ellipsis; a share of their holder's width, growing into
 /// its room or giving way along a row: View::width_share, View::grow, View::shrink above 0), or they or what holds
 /// them cut short (View::cuts) or held to a width at most (View::max_width). What holds them giving way along its row
@@ -775,7 +775,7 @@ pub fn View::shrink(self : View, s : Live[Double], loc~ : String = "") -> View {
 }
 
 ///|
-/// Cut short where what holds it has not the room across (an old view's w=Cut: ui's layout.mbt, `Cut => if in_row {
+/// Cut short where what holds it has not the room across (an old view's w=Cut: ui's layout.pion, `Cut => if in_row {
 /// shrink = 1.0 }`): in a row it gives way along the row's length; in a column it keeps its own height, never squeezed
 /// down, and is no wider than the column, no width said of it (an old view's `capped`: a most said is that where the
 /// column has the room, the column's where it has less, CSS's min(100%, 560px); Tree::capped_applied). Whether its

@@ -76,10 +76,10 @@ pub fn liquid_capsule_decorate(v : view::View, tone? : LiquidCapsuleTone, min_he
   let trigger = trigger.unwrap_or(false)
 
   if min_height is Some(h) {
-    v.min_height(.Is(Some(h)), loc="ui/src/glass/liquid_capsule.mbt:93:5-93:30") |> ignore
+    v.min_height(.Is(Some(h)), loc="ui/src/glass/liquid_capsule.pion:93:5-93:30") |> ignore
   }
   if radius is Some(r) {
-    v.radius(.Is(r), loc="ui/src/glass/liquid_capsule.mbt:96:5-96:20") |> ignore
+    v.radius(.Is(r), loc="ui/src/glass/liquid_capsule.pion:96:5-96:20") |> ignore
   }
   let is_active = fn() {
     match active {
@@ -88,7 +88,7 @@ pub fn liquid_capsule_decorate(v : view::View, tone? : LiquidCapsuleTone, min_he
     }
   }
   if with_shadow {
-    v.shadow_outside(.Is(true), loc="ui/src/glass/liquid_capsule.mbt:105:5-105:31") |> ignore
+    v.shadow_outside(.Is(true), loc="ui/src/glass/liquid_capsule.pion:105:5-105:31") |> ignore
   }
   let resolve_base_glass = fn(spot : Option[(Double, Double)]) -> paint::Glass {
     let base = match glass {
@@ -109,7 +109,7 @@ pub fn liquid_capsule_decorate(v : view::View, tone? : LiquidCapsuleTone, min_he
       Some(bf) => {
         let db = bf()
         if db > 0.0 {
-          { let __mbt_su_b_1 : paint::Glass = base; paint::Glass::{ blur: base.blur + db, tint: __mbt_su_b_1.tint, saturation: __mbt_su_b_1.saturation, solid: __mbt_su_b_1.solid, rim_edge: __mbt_su_b_1.rim_edge, rim_lit: __mbt_su_b_1.rim_lit, rim_back: __mbt_su_b_1.rim_back, liquid: __mbt_su_b_1.liquid, rim: __mbt_su_b_1.rim, bezel: __mbt_su_b_1.bezel, refraction: __mbt_su_b_1.refraction, chroma: __mbt_su_b_1.chroma, merge: __mbt_su_b_1.merge, adaptive: __mbt_su_b_1.adaptive, shares_capture: __mbt_su_b_1.shares_capture, contained: __mbt_su_b_1.contained, spot: __mbt_su_b_1.spot, zoom: __mbt_su_b_1.zoom, strength: __mbt_su_b_1.strength, progressive: __mbt_su_b_1.progressive, layer: __mbt_su_b_1.layer, break_gap: __mbt_su_b_1.break_gap, droplet_role: __mbt_su_b_1.droplet_role, tail: __mbt_su_b_1.tail, ground_only: __mbt_su_b_1.ground_only } }
+          { let base_1 : paint::Glass = base; paint::Glass::{ blur: base.blur + db, tint: base_1.tint, saturation: base_1.saturation, solid: base_1.solid, rim_edge: base_1.rim_edge, rim_lit: base_1.rim_lit, rim_back: base_1.rim_back, liquid: base_1.liquid, rim: base_1.rim, bezel: base_1.bezel, refraction: base_1.refraction, chroma: base_1.chroma, merge: base_1.merge, adaptive: base_1.adaptive, shares_capture: base_1.shares_capture, contained: base_1.contained, spot: base_1.spot, zoom: base_1.zoom, strength: base_1.strength, progressive: base_1.progressive, layer: base_1.layer, break_gap: base_1.break_gap, droplet_role: base_1.droplet_role, tail: base_1.tail, ground_only: base_1.ground_only } }
         } else {
           base
         }
@@ -201,17 +201,17 @@ pub fn liquid_capsule_decorate(v : view::View, tone? : LiquidCapsuleTone, min_he
     (Some(resolved), edge_val, resolve_shadow())
   }, fn(look) {
     let (g, e, s) = look
-    v.glass(.Is(g), loc="ui/src/glass/liquid_capsule.mbt:220:7-220:21") |> ignore
+    v.glass(.Is(g), loc="ui/src/glass/liquid_capsule.pion:220:7-220:21") |> ignore
     if with_edge {
-      v.edge(.Is(e), loc="ui/src/glass/liquid_capsule.mbt:222:9-222:22") |> ignore
+      v.edge(.Is(e), loc="ui/src/glass/liquid_capsule.pion:222:9-222:22") |> ignore
     }
     if with_shadow {
-      v.shadow(.Is(s), loc="ui/src/glass/liquid_capsule.mbt:225:9-225:24") |> ignore
+      v.shadow(.Is(s), loc="ui/src/glass/liquid_capsule.pion:225:9-225:24") |> ignore
     }
   })
   |> ignore
   if clips {
-    v.clips(.Is(true), loc="ui/src/glass/liquid_capsule.mbt:231:5-231:22") |> ignore
+    v.clips(.Is(true), loc="ui/src/glass/liquid_capsule.pion:231:5-231:22") |> ignore
   }
   v
 }
@@ -231,7 +231,7 @@ pub fn liquid_capsule_node(parent : view::View, body : (view::View) -> Unit, ton
     liquid_capsule_decorate(v, tone=tone, min_height=min_height, radius=radius, sharing=sharing, interactive=interactive, solid?=solid, tint?=tint, extra_blur?=extra_blur, active?=active, shadow?=shadow, solid_edge?=solid_edge, clips=clips)
     |> ignore
     body(v)
-  }, loc="ui/src/glass/liquid_capsule.mbt:256:3-274:5")
+  }, loc="ui/src/glass/liquid_capsule.pion:256:3-274:5")
 }
 
 ///|
@@ -255,7 +255,7 @@ pub fn liquid_press_glass_decorate(b : view::View, tone? : LiquidCapsuleTone, sh
     .scale(.By(fn() {
       let (_, _, sx, sy) = ih.stretch(b)
       (sx + sy) / 2.0
-    }), about=.At(0.5, 0.5), moves_besides=false, loc="ui/src/glass/liquid_capsule.mbt:300:5-308:6")
+    }), about=.At(0.5, 0.5), moves_besides=false, loc="ui/src/glass/liquid_capsule.pion:300:5-308:6")
     |> ignore
   }
   b
@@ -284,7 +284,7 @@ pub fn liquid_press_glass_decorate(b : view::View, tone? : LiquidCapsuleTone, sh
       Option::None => None
     }
     Some(capsule_tone_glass(tone, spot, sol, custom_tint, sharing))
-  }), loc="ui/src/glass/liquid_capsule.mbt:311:3-337:6")
+  }), loc="ui/src/glass/liquid_capsule.pion:311:3-337:6")
   .edge(.By(fn() {
     if b.glass_solid() {
       match solid_edge {
@@ -294,17 +294,17 @@ pub fn liquid_press_glass_decorate(b : view::View, tone? : LiquidCapsuleTone, sh
     } else {
       (0.0, clear)
     }
-  }), loc="ui/src/glass/liquid_capsule.mbt:311:3-347:6")
+  }), loc="ui/src/glass/liquid_capsule.pion:311:3-347:6")
   .shadow(.By(fn() {
     match shadow {
       Some(f) => f()
       Option::None => shadow_default
     }
-  }), loc="ui/src/glass/liquid_capsule.mbt:311:3-353:6")
-  .shadow_outside(.Is(true), loc="ui/src/glass/liquid_capsule.mbt:311:3-354:28")
+  }), loc="ui/src/glass/liquid_capsule.pion:311:3-353:6")
+  .shadow_outside(.Is(true), loc="ui/src/glass/liquid_capsule.pion:311:3-354:28")
   |> ignore
   if clips {
-    b.clips(.Is(true), loc="ui/src/glass/liquid_capsule.mbt:357:5-357:22") |> ignore
+    b.clips(.Is(true), loc="ui/src/glass/liquid_capsule.pion:357:5-357:22") |> ignore
   }
   ih
 }
@@ -332,7 +332,7 @@ pub fn liquid_lift_shell_decorate(v : view::View, lift : () -> Double, flat_grou
     } else {
       let base = glass()
       let resolved = match solid {
-        Some(sf) => { let __mbt_su_b_2 : paint::Glass = base; paint::Glass::{ blur: __mbt_su_b_2.blur, tint: __mbt_su_b_2.tint, saturation: __mbt_su_b_2.saturation, solid: sf(), rim_edge: __mbt_su_b_2.rim_edge, rim_lit: __mbt_su_b_2.rim_lit, rim_back: __mbt_su_b_2.rim_back, liquid: __mbt_su_b_2.liquid, rim: __mbt_su_b_2.rim, bezel: __mbt_su_b_2.bezel, refraction: __mbt_su_b_2.refraction, chroma: __mbt_su_b_2.chroma, merge: __mbt_su_b_2.merge, adaptive: __mbt_su_b_2.adaptive, shares_capture: __mbt_su_b_2.shares_capture, contained: __mbt_su_b_2.contained, spot: __mbt_su_b_2.spot, zoom: __mbt_su_b_2.zoom, strength: __mbt_su_b_2.strength, progressive: __mbt_su_b_2.progressive, layer: __mbt_su_b_2.layer, break_gap: __mbt_su_b_2.break_gap, droplet_role: __mbt_su_b_2.droplet_role, tail: __mbt_su_b_2.tail, ground_only: __mbt_su_b_2.ground_only } }
+        Some(sf) => { let base_2 : paint::Glass = base; paint::Glass::{ blur: base_2.blur, tint: base_2.tint, saturation: base_2.saturation, solid: sf(), rim_edge: base_2.rim_edge, rim_lit: base_2.rim_lit, rim_back: base_2.rim_back, liquid: base_2.liquid, rim: base_2.rim, bezel: base_2.bezel, refraction: base_2.refraction, chroma: base_2.chroma, merge: base_2.merge, adaptive: base_2.adaptive, shares_capture: base_2.shares_capture, contained: base_2.contained, spot: base_2.spot, zoom: base_2.zoom, strength: base_2.strength, progressive: base_2.progressive, layer: base_2.layer, break_gap: base_2.break_gap, droplet_role: base_2.droplet_role, tail: base_2.tail, ground_only: base_2.ground_only } }
         Option::None => base
       }
       let g = resolved.at_strength(k)

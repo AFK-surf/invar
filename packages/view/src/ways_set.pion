@@ -1,6 +1,6 @@
 import "collections"
 
-// What ways the tree set out as it was told, each where what goes was made (src/view/source.mbt's places): for a Tester
+// What ways the tree set out as it was told, each where what goes was made (packages/view/src/source.pion's places): for a Tester
 // to read what came or went with a way in a stretch it walks (a way is
 // set out only for a cause, a person's act, the core telling something new, a moment said; never for an answer first
 // come, nor a part waking). Kept only where the tree keeps sources; elsewhere nothing is kept.
@@ -24,7 +24,7 @@ fn Tree::way_set(self : Tree, at : Int, kind : String, t : Double) -> Unit {
   let (made, part) = self.source_of(NodeId::{ at: at, gen: self.nodes[at].gen })
   // (none read for long: the oldest half let go of, so what is kept stays small)
   if self.ways_set.length() >= 4096 {
-    let keep = ({ let __mbt_sl_78 = self.ways_set; collections::array_slice_clamp(__mbt_sl_78, 2048, __mbt_sl_78.length()) })
+    let keep = ({ let src_v = self.ways_set; collections::array_slice_clamp(src_v, 2048, src_v.length()) })
     self.ways_set.clear()
     collections::arr_push_iter(self.ways_set, collections::arr_iter(keep))
   }

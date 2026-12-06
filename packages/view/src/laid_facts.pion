@@ -1,7 +1,7 @@
 import "flex"
 
 // How a node of the window's tree is said to be laid out, read for a Tester's checks of room run short (ui's
-// squeeze.mbt, which puts the tree's nodes among an old view's: Ctx::with_tree_nodes), as Tree::allows_ellipsis is.
+// squeeze.pion, which puts the tree's nodes among an old view's: Ctx::with_tree_nodes), as Tree::allows_ellipsis is.
 // Only what the node already has, as it is now: nothing of it is kept, nothing laid out, drawn or found by it, and it is
 // read only where a check asks for it.
 //

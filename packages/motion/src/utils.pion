@@ -142,7 +142,7 @@ pub fn interpolate(input : Array[Double], output : Array[Double], clamp? : Bool,
     } else {
       at
     }
-  } else { halt::saying("Both input and output ranges must be the same length", loc="utils.mbt:87:37") }
+  } else { halt::saying("Both input and output ranges must be the same length", loc="utils.pion:87:37") }
 }
 
 ///|

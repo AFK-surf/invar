@@ -20,7 +20,7 @@ import "utf16"
 // - `logic_at` (Tree::logic_at, View::logic_at) fails, wherever it is read, past the bars below.
 // - `drawn_at` (Tree::drawn_at) read in a binding of a source file fails past the bars below: it follows the clock, so
 //   what it draws is never wrong, only worked out again on every frame, still or not (tracked and
-//   counted rather than failing outright). A test's own (a `_test.mbt`, `_wbtest.mbt`, or `_test.pion` file) is not
+//   counted rather than failing outright). A test's own (a `_test.pion` or `_wbtest.pion` file) is not
 //   counted: a test may read the time as it likes.
 // - `cycle` (View::cycle) is not counted: a spinner or a band of progress not known turns as long as it shows, which is
 //   no motion with an end (Tree::cycle_read), so it follows the clock all the while by what it is.
@@ -62,9 +62,8 @@ fn place_file(place : String) -> String {
 ///|
 /// Whether a file is a test's.
 fn test_file(file : String) -> Bool {
-  file.ends_with("_test.mbt") ||
-  file.ends_with("_wbtest.mbt") ||
-  file.ends_with("_test.pion")
+  file.ends_with("_test.pion") ||
+  file.ends_with("_wbtest.pion")
 }
 
 ///|
@@ -104,7 +103,7 @@ fn Tree::clock_read_in_binding(self : Tree, how : String) -> Unit {
   let bar_key = how + " " + place_file(first.made)
   let found = collections::ordered_map_get_mapkey(clock_read_places, bar_key).unwrap_or([])
   if clock_read_fault(how, first.made, found) is Some(said) {
-    halt::saying(said, loc="ui/src/view/clock_read.mbt:110:5")
+    halt::saying(said, loc="ui/src/view/clock_read.pion:110:5")
   }
   if !found.contains(first.made) {
     found.push(first.made)

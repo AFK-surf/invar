@@ -1,6 +1,6 @@
 import "utf16"
 
-// Property lookup: the generated tables (tables.mbt) are range lists packed
+// Property lookup: the generated tables (tables.pion) are range lists packed
 // into strings; they are decoded once into sorted starts and values and
 // searched with a binary search, with a direct table for Latin-1.
 

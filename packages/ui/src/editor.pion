@@ -87,7 +87,7 @@ fn EditorState::sets_shown(self : EditorState) -> Array[WordsSet] {
     return set
   }
   let at = self.caret
-  collections::arr_map(set, fn(s) { { let __mbt_su_b_22 : WordsSet = s; WordsSet::{ from: if s.from >= at { s.from + ml } else { s.from }, to: if s.to > at { s.to + ml } else { s.to }, weight: __mbt_su_b_22.weight, style: __mbt_su_b_22.style, color: __mbt_su_b_22.color, ground: __mbt_su_b_22.ground, strike: __mbt_su_b_22.strike, leads: __mbt_su_b_22.leads } } })
+  collections::arr_map(set, fn(s) { { let base_v : WordsSet = s; WordsSet::{ from: if s.from >= at { s.from + ml } else { s.from }, to: if s.to > at { s.to + ml } else { s.to }, weight: base_v.weight, style: base_v.style, color: base_v.color, ground: base_v.ground, strike: base_v.strike, leads: base_v.leads } } })
 }
 
 ///|
@@ -953,7 +953,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
             desk.pasted.set(id, fs)
             self.read_changed("files pasted")
           }
-          (__mbt_ap_23, Png(png)) if __mbt_ap_23.length() == 0 && (files) => {
+          (arr_v, Png(png)) if arr_v.length() == 0 && (files) => {
             desk.pasted.set(id, [(pasted_picture_name, png)])
             self.read_changed("a picture pasted")
           }

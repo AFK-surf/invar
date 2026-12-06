@@ -7,7 +7,7 @@ import "utf16"
 // show, pick, each, each_of, boundary; the place that called it, as MoonBit fills a `SourceLoc` in), where the part it
 // is the outside of was asked for (View::made_for: a library's part says it, so a press in a button is traced to the
 // app's line that asked for the button, not only the library's inside it), and where each of its properties was last
-// said (View::bind). A place reads `module/path:line`, `app/src/pages/chat.mbt:120`.
+// said (View::bind). A place reads `module/path:line`, `app/src/pages/chat.pion:120`.
 //
 // Kept only where the tree is made to (Tree::new's `sources`: a Tester's): elsewhere each call passes its place on and
 // nothing is kept.
@@ -25,13 +25,13 @@ struct Source {
 pub fn source_place(loc : String) -> String {
   let s = loc.to_string()
   let (path, module_name) = match utf16::rev_find(s, "@") {
-    Option::Some(i) => (utf16::slice(s, 0, i), ({ let __mbt_sl_61 = s; utf16::slice(__mbt_sl_61, i + 1, utf16::len(__mbt_sl_61)) }))
+    Option::Some(i) => (utf16::slice(s, 0, i), ({ let src_1 = s; utf16::slice(src_1, i + 1, utf16::len(src_1)) }))
     Option::None => (s, "")
   }
   // (`path:line:col-line:col`: to its first line)
   let path = match utf16::find(path, ":") {
     Some(i) =>
-    match utf16::find(({ let __mbt_sl_62 = path; utf16::slice(__mbt_sl_62, i + 1, utf16::len(__mbt_sl_62)) }), ":") {
+    match utf16::find(({ let src_2 = path; utf16::slice(src_2, i + 1, utf16::len(src_2)) }), ":") {
       Some(j) => utf16::slice(path, 0, i + 1 + j)
       None => path
     }
@@ -46,7 +46,7 @@ pub fn source_place(loc : String) -> String {
 
 ///|
 /// It is the outside of a part asked for at `loc` (a library's part says so of the node it makes and gives back, at the
-/// place its caller asked for it: its own `loc~`): what is found in it is traced to there (source.mbt).
+/// place its caller asked for it: its own `loc~`): what is found in it is traced to there (source.pion).
 pub fn View::made_for(self : View, loc : String) -> View {
   guard self.live() is Some(n) else { return self }
   match n.life.source {
@@ -211,7 +211,7 @@ pub fn Tree::looks_of(self : Tree, id : NodeId) -> Array[String] {
 }
 
 ///|
-/// What takes presses where it is drawn now, for a check of the room each has to be pressed in (ui's rooms.mbt): each
+/// What takes presses where it is drawn now, for a check of the room each has to be pressed in (ui's rooms.pion): each
 /// node drawn that does something pressed or held (View::on_press, View::on_drag; not one hosting an old view, whose
 /// own boxes are its; nor a ground (View::as_ground: a message's words a hold picks in, the links in them, ui's
 /// runs_links), no control: no room of its own, none it cuts) and takes
@@ -274,7 +274,7 @@ pub fn Tree::source_of(self : Tree, id : NodeId) -> (String, String) {
   while at >= 0 {
     let n = self.nodes[at]
     match n.life.source {
-      Option::Some(__mbt_sp_63) if (match __mbt_sp_63.made_for { Some(l) => true, _ => false }) => match __mbt_sp_63.made_for { Some(l) => return (source_place(s.made), source_place(l)), _ => panic("unreachable") }
+      Option::Some(payload) if (match payload.made_for { Some(l) => true, _ => false }) => match payload.made_for { Some(l) => return (source_place(s.made), source_place(l)), _ => panic("unreachable") }
       _ => ()
     }
     at = n.parent

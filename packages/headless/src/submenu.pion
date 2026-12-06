@@ -2,11 +2,11 @@ import "signals"
 import "view"
 
 // The submenu: an item of a menu (`Menu::sub_trigger`) that opens a menu of its own beside it (`Submenu::menu`), open
-// while its caller says so (`open`), told what it is to be (`set_open`; headless.mbt, State). The trigger is read out a
+// while its caller says so (`open`), told what it is to be (`set_open`; headless.pion, State). The trigger is read out a
 // `MenuItem` expanded while it is open; the submenu a `Menu`.
 //
 // Keys (WAI-ARIA's menu). On the trigger, `open_key` (→ by default: the side it opens on is its caller's, its look
-// given the same, headless.mbt), Enter and Space open it and give the keys to its first enabled item, shown; with it
+// given the same, headless.pion), Enter and Space open it and give the keys to its first enabled item, shown; with it
 // open already they go there. In the submenu, Escape and `close_key` (← by default) close it and give the keys back to
 // its trigger, shown. The keys leaving the trigger for another item of its menu (↓, ↑), not into the submenu, close it
 // at once.
@@ -278,7 +278,7 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
 }
 
 ///|
-/// Its menu in `parent`, read out a `Menu` (called `label` where given one): a menu (menu.mbt) whose Escape and
+/// Its menu in `parent`, read out a `Menu` (called `label` where given one): a menu (menu.pion) whose Escape and
 /// `close_key` (← by default) close it and give the keys back to its trigger. `look` as a menu's: given its node and
 /// the `Menu` its items are made by, once as it is made, all that is drawn of it and where it goes (beside its trigger:
 /// View::beside). Its caller makes it while it shows (View::show). Opened by the keys, the keys go to its first enabled

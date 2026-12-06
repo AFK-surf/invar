@@ -898,7 +898,7 @@ fn field_words(c : Ctx) -> String {
 ///|
 /// Whether a field (focused or not: a draft put back) holds `words`.
 fn fields_hold(c : Ctx, words : String) -> Bool {
-  { let __mbt_mit_829 = collections::ordered_map_iter_lazy(c.editors); while true { match (__mbt_mit_829.next)() { Some((_, st)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(c.editors); while true { match (iter_1.next)() { Some((_, st)) => {
     if st.display().contains(words) {
       return true
     }
@@ -955,7 +955,7 @@ fn number(s : String) -> Double {
   let mut v = 0.0
   let mut neg = false
   let mut scale = 0.0
-  { let __mbt_s_886 = s; let __mbt_sn_886 = __mbt_s_886.length(); let mut __mbt_sp_886 = 0; while __mbt_sp_886 < __mbt_sn_886 { let (__mbt_ch_886, __mbt_spn_886) = utf16::cursor_step(__mbt_s_886, __mbt_sp_886); __mbt_sp_886 = __mbt_spn_886; let ch = __mbt_ch_886;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos_1) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos_1; let ch = cp_1;
     if ch == '-' {
       neg = true
     } else if ch == '.' {
@@ -1867,9 +1867,9 @@ fn drive_steps(c : Ctx) -> Unit {
         let words = collections::arr_map(arg.split(" "), fn(v) { v })
         let u = text_float_unit
         match words {
-          __mbt_ap_13 if (__mbt_ap_13).length() == 1 && (match __mbt_ap_13[0] { "begin" => true, _ => false }) => match __mbt_ap_13[0] { "begin" => on_text(text_float_begin, "", 0, 0), _ => panic("unreachable") }
-          __mbt_ap_14 if (__mbt_ap_14).length() == 1 && (match __mbt_ap_14[0] { "end" => true, _ => false }) => match __mbt_ap_14[0] { "end" => on_text(text_float_end, "", 0, 0), _ => panic("unreachable") }
-          __mbt_ap_15 if (__mbt_ap_15).length() == 2 && (match (__mbt_ap_15[0], __mbt_ap_15[1]) { (dx, dy) => true, _ => false }) => match (__mbt_ap_15[0], __mbt_ap_15[1]) { (dx, dy) => on_text(text_float_move, "", (number(dx) * u).to_int(), (number(dy) * u).to_int()), _ => panic("unreachable") }
+          arr_1 if (arr_1).length() == 1 && (match arr_1[0] { "begin" => true, _ => false }) => match arr_1[0] { "begin" => on_text(text_float_begin, "", 0, 0), _ => panic("unreachable") }
+          arr_2 if (arr_2).length() == 1 && (match arr_2[0] { "end" => true, _ => false }) => match arr_2[0] { "end" => on_text(text_float_end, "", 0, 0), _ => panic("unreachable") }
+          arr_3 if (arr_3).length() == 2 && (match (arr_3[0], arr_3[1]) { (dx, dy) => true, _ => false }) => match (arr_3[0], arr_3[1]) { (dx, dy) => on_text(text_float_move, "", (number(dx) * u).to_int(), (number(dy) * u).to_int()), _ => panic("unreachable") }
           _ => {
             drive_fail(c, d, "trackpad begin | DX DY | end")
             return
@@ -2096,7 +2096,7 @@ fn key_named(name : String) -> Option[(Int, Int)] {
     "selectall" => key_select_all
     s if utf16::len(s) == 1 => {
       let mut code = -1
-      { let __mbt_s_2028 = s; let __mbt_sn_2028 = __mbt_s_2028.length(); let mut __mbt_sp_2028 = 0; while __mbt_sp_2028 < __mbt_sn_2028 { let (__mbt_ch_2028, __mbt_spn_2028) = utf16::cursor_step(__mbt_s_2028, __mbt_sp_2028); __mbt_sp_2028 = __mbt_spn_2028; let ch = __mbt_ch_2028;
+      { let text_2 = s; let text_len_2 = text_2.length(); let mut pos_2 = 0; while pos_2 < text_len_2 { let (cp_2, next_pos_2) = utf16::cursor_step(text_2, pos_2); pos_2 = next_pos_2; let ch = cp_2;
         code = key_of_char(ch)
       } }
       code
@@ -2113,7 +2113,7 @@ fn Driver::count_answers(self : Driver) -> Unit {
   let come = runtime().outside_ended_since(self.counted)
   // (the conversation heard: each answer as it came, read by the app or not; the waits' ends are of the same answers)
   if heard_on.v {
-    { let __mbt_mit_2045 = collections::ordered_map_iter_lazy(heard_answers); while true { match (__mbt_mit_2045.next)() { Some((name, n)) => {
+    { let iter_2 = collections::ordered_map_iter_lazy(heard_answers); while true { match (iter_2.next)() { Some((name, n)) => {
       self.answers.set(name, n)
     }, None => break } } }
     self.counted = self.counted + come.length()

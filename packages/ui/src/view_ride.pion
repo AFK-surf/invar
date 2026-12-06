@@ -327,7 +327,7 @@ fn ride_let_go(id : view::NodeId) -> Unit {
 fn ride_let_go_all() -> Unit {
   ride_walked.v = RideWalks::new()
   ride_unkept.clear()
-  { let __mbt_mit_299 = collections::ordered_map_iter_lazy(ride_groups); while true { match (__mbt_mit_299.next)() { Some((g, _)) => {
+  { let iter_v = collections::ordered_map_iter_lazy(ride_groups); while true { match (iter_v.next)() { Some((g, _)) => {
     ride_groups_gone.push(g)
   }, None => break } } }
   ride_groups.clear()
@@ -972,7 +972,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   let spots = if r.spots.is_empty() {
     empty_ride_spots
   } else {
-    collections::arr_map(r.spots, fn(s) { { let __mbt_su_b_198 : RideSpot = s; RideSpot::{ at: s.at - r.k0, end: s.end - r.k0, c: __mbt_su_b_198.c, x: __mbt_su_b_198.x, y: __mbt_su_b_198.y, ux: __mbt_su_b_198.ux, uy: __mbt_su_b_198.uy, s: __mbt_su_b_198.s, a: __mbt_su_b_198.a, clip: __mbt_su_b_198.clip, apart: __mbt_su_b_198.apart, window: __mbt_su_b_198.window } } })
+    collections::arr_map(r.spots, fn(s) { { let base_1 : RideSpot = s; RideSpot::{ at: s.at - r.k0, end: s.end - r.k0, c: base_1.c, x: base_1.x, y: base_1.y, ux: base_1.ux, uy: base_1.uy, s: base_1.s, a: base_1.a, clip: base_1.clip, apart: base_1.apart, window: base_1.window } } })
   }
   let kept : RideKept = RideKept::{
     rev: r.rev,
@@ -1169,7 +1169,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
     match sp.clip {
       Option::None => {
         self.view_unseen(sp.c, sp.s)
-        let drawn = { let __mbt_su_b_199 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: __mbt_su_b_199.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: __mbt_su_b_199.s, a: __mbt_su_b_199.a, clip: __mbt_su_b_199.clip, apart: __mbt_su_b_199.apart, window: __mbt_su_b_199.window } }
+        let drawn = { let base_2 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: base_2.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window } }
         match outer {
           Some(r) => ride_push_spot(r, drawn)
           None => ()
@@ -1197,7 +1197,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
         // Invariant: `rm_ride_block` excludes `rm_lifting | rm_perspectiving`, so every RideKept spot runs with `allow_snap=true`.
         self.view_picture(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a, ux=sp.ux + dx, uy=sp.uy + dy, allow_snap=true)
         if outer is Some(_) || list_riding.v is Some(_) {
-          let drawn = { let __mbt_su_b_200 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: __mbt_su_b_200.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: __mbt_su_b_200.s, a: __mbt_su_b_200.a, clip: Some(ride_clip_at(clip_top())), apart: __mbt_su_b_200.apart, window: __mbt_su_b_200.window } }
+          let drawn = { let base_3 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: base_3.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_3.s, a: base_3.a, clip: Some(ride_clip_at(clip_top())), apart: base_3.apart, window: base_3.window } }
           match outer {
             Some(r) => ride_push_spot(r, drawn)
             None => ()
@@ -2660,7 +2660,7 @@ fn list_pictures_gathered(pictures : Array[RideSpot], at : Array[Int]) -> Option
         return Option::None
       }
     }
-    out.push({ let __mbt_su_b_201 : RideSpot = sp; RideSpot::{ at: lo, end: lo + n, c: __mbt_su_b_201.c, x: __mbt_su_b_201.x, y: __mbt_su_b_201.y, ux: __mbt_su_b_201.ux, uy: __mbt_su_b_201.uy, s: __mbt_su_b_201.s, a: __mbt_su_b_201.a, clip: __mbt_su_b_201.clip, apart: __mbt_su_b_201.apart, window: __mbt_su_b_201.window } })
+    out.push({ let base_4 : RideSpot = sp; RideSpot::{ at: lo, end: lo + n, c: base_4.c, x: base_4.x, y: base_4.y, ux: base_4.ux, uy: base_4.uy, s: base_4.s, a: base_4.a, clip: base_4.clip, apart: base_4.apart, window: base_4.window } })
   }
   Some(out)
 }

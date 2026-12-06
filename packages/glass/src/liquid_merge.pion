@@ -258,10 +258,10 @@ pub fn LiquidMerge::set_separated(self : LiquidMerge, separated : Bool, at~ : Do
   self.dragging_sig.set(false)
   self.split_this_drag.v = false
   let (cur_x, cur_y) = self.pos_at(at)
-  self.x_way.put(cur_x, loc="ui/src/glass/liquid_merge.mbt:270:3-270:24")
-  self.y_way.put(cur_y, loc="ui/src/glass/liquid_merge.mbt:271:3-271:24")
-  self.recoil_x.put(0.0, loc="ui/src/glass/liquid_merge.mbt:272:3-272:25")
-  self.recoil_y.put(0.0, loc="ui/src/glass/liquid_merge.mbt:273:3-273:25")
+  self.x_way.put(cur_x, loc="ui/src/glass/liquid_merge.pion:270:3-270:24")
+  self.y_way.put(cur_y, loc="ui/src/glass/liquid_merge.pion:271:3-271:24")
+  self.recoil_x.put(0.0, loc="ui/src/glass/liquid_merge.pion:272:3-272:25")
+  self.recoil_y.put(0.0, loc="ui/src/glass/liquid_merge.pion:273:3-273:25")
   self.separated_sig.set(separated)
   let target_x = (if separated { self.separated_gap } else { self.merged_gap }) + merge_contact_gap
   self.x_way.go(target_x, motion::liquid_toggle_spring, at=at, loc=loc)
@@ -281,7 +281,7 @@ pub fn LiquidMerge::set_separated(self : LiquidMerge, separated : Bool, at~ : Do
           let stop = n.at_moment(tc, fn() {
             self.scheduled.v = Option::None
             self.bond.update(threshold, at=tc, loc=loc) |> ignore
-          }, loc="ui/src/glass/liquid_merge.mbt:296:24-299:15")
+          }, loc="ui/src/glass/liquid_merge.pion:296:24-299:15")
           self.scheduled.v = Some(stop)
         }
         Option::None => self.bond.update(threshold, at=tc, loc=loc) |> ignore
@@ -295,10 +295,10 @@ pub fn LiquidMerge::set_separated(self : LiquidMerge, separated : Bool, at~ : Do
 fn LiquidMerge::on_press(self : LiquidMerge, d : view::Drag) -> Unit {
   self.cancel_scheduled()
   let (cur_x, cur_y) = self.pos_at(d.at)
-  self.x_way.put(cur_x, loc="ui/src/glass/liquid_merge.mbt:313:3-313:24")
-  self.y_way.put(cur_y, loc="ui/src/glass/liquid_merge.mbt:314:3-314:24")
-  self.recoil_x.put(0.0, loc="ui/src/glass/liquid_merge.mbt:315:3-315:25")
-  self.recoil_y.put(0.0, loc="ui/src/glass/liquid_merge.mbt:316:3-316:25")
+  self.x_way.put(cur_x, loc="ui/src/glass/liquid_merge.pion:313:3-313:24")
+  self.y_way.put(cur_y, loc="ui/src/glass/liquid_merge.pion:314:3-314:24")
+  self.recoil_x.put(0.0, loc="ui/src/glass/liquid_merge.pion:315:3-315:25")
+  self.recoil_y.put(0.0, loc="ui/src/glass/liquid_merge.pion:316:3-316:25")
   self.dragging.v = true
   self.dragging_sig.set(true)
   self.split_this_drag.v = false
@@ -332,31 +332,31 @@ fn LiquidMerge::on_drag(self : LiquidMerge, d : view::Drag) -> Unit {
           let eff_x = clamp(raw_x - nx * pull, min_dx, max_dx)
           let eff_y = clamp(raw_y - ny * pull, min_dy, max_dy)
           let eff_gap = self.surface_gap(eff_x, eff_y)
-          match self.bond.update(eff_gap, at=d.at, loc="ui/src/glass/liquid_merge.mbt:350:17-350:51") {
+          match self.bond.update(eff_gap, at=d.at, loc="ui/src/glass/liquid_merge.pion:350:17-350:51") {
             .Split => {
               self.separated_sig.set(true)
               self.split_this_drag.v = true
-              self.x_way.put(raw_x, loc="ui/src/glass/liquid_merge.mbt:354:15-354:36")
-              self.y_way.put(raw_y, loc="ui/src/glass/liquid_merge.mbt:355:15-355:36")
-              self.recoil_x.put(eff_x - raw_x, loc="ui/src/glass/liquid_merge.mbt:356:15-356:47")
-              self.recoil_y.put(eff_y - raw_y, loc="ui/src/glass/liquid_merge.mbt:357:15-357:47")
-              self.recoil_x.go(0.0, motion::liquid_snap_back_spring, at=d.at, loc="ui/src/glass/liquid_merge.mbt:358:15-358:78")
-              self.recoil_y.go(0.0, motion::liquid_snap_back_spring, at=d.at, loc="ui/src/glass/liquid_merge.mbt:359:15-359:78")
+              self.x_way.put(raw_x, loc="ui/src/glass/liquid_merge.pion:354:15-354:36")
+              self.y_way.put(raw_y, loc="ui/src/glass/liquid_merge.pion:355:15-355:36")
+              self.recoil_x.put(eff_x - raw_x, loc="ui/src/glass/liquid_merge.pion:356:15-356:47")
+              self.recoil_y.put(eff_y - raw_y, loc="ui/src/glass/liquid_merge.pion:357:15-357:47")
+              self.recoil_x.go(0.0, motion::liquid_snap_back_spring, at=d.at, loc="ui/src/glass/liquid_merge.pion:358:15-358:78")
+              self.recoil_y.go(0.0, motion::liquid_snap_back_spring, at=d.at, loc="ui/src/glass/liquid_merge.pion:359:15-359:78")
             }
             .Fused | .Steady => {
-              self.x_way.put(eff_x, loc="ui/src/glass/liquid_merge.mbt:362:15-362:36")
-              self.y_way.put(eff_y, loc="ui/src/glass/liquid_merge.mbt:363:15-363:36")
+              self.x_way.put(eff_x, loc="ui/src/glass/liquid_merge.pion:362:15-362:36")
+              self.y_way.put(eff_y, loc="ui/src/glass/liquid_merge.pion:363:15-363:36")
             }
           }
         } else {
-          self.x_way.put(raw_x, loc="ui/src/glass/liquid_merge.mbt:367:11-367:32")
-          self.y_way.put(raw_y, loc="ui/src/glass/liquid_merge.mbt:368:11-368:32")
+          self.x_way.put(raw_x, loc="ui/src/glass/liquid_merge.pion:367:11-367:32")
+          self.y_way.put(raw_y, loc="ui/src/glass/liquid_merge.pion:368:11-368:32")
         }
       } else {
         // Separated: 1:1 2D free drag with strictly zero magnetic attraction across gap > 0.
-        self.x_way.put(raw_x, loc="ui/src/glass/liquid_merge.mbt:372:9-372:30")
-        self.y_way.put(raw_y, loc="ui/src/glass/liquid_merge.mbt:373:9-373:30")
-        match self.bond.update(raw_gap, at=d.at, loc="ui/src/glass/liquid_merge.mbt:374:15-374:49") {
+        self.x_way.put(raw_x, loc="ui/src/glass/liquid_merge.pion:372:9-372:30")
+        self.y_way.put(raw_y, loc="ui/src/glass/liquid_merge.pion:373:9-373:30")
+        match self.bond.update(raw_gap, at=d.at, loc="ui/src/glass/liquid_merge.pion:374:15-374:49") {
           .Fused => {
             self.separated_sig.set(false)
             self.split_this_drag.v = false
@@ -369,10 +369,10 @@ fn LiquidMerge::on_drag(self : LiquidMerge, d : view::Drag) -> Unit {
       self.dragging.v = false
       self.dragging_sig.set(false)
       let (cur_x, cur_y) = self.pos_at(d.at)
-      self.x_way.put(cur_x, loc="ui/src/glass/liquid_merge.mbt:387:7-387:28")
-      self.y_way.put(cur_y, loc="ui/src/glass/liquid_merge.mbt:388:7-388:28")
-      self.recoil_x.put(0.0, loc="ui/src/glass/liquid_merge.mbt:389:7-389:29")
-      self.recoil_y.put(0.0, loc="ui/src/glass/liquid_merge.mbt:390:7-390:29")
+      self.x_way.put(cur_x, loc="ui/src/glass/liquid_merge.pion:387:7-387:28")
+      self.y_way.put(cur_y, loc="ui/src/glass/liquid_merge.pion:388:7-388:28")
+      self.recoil_x.put(0.0, loc="ui/src/glass/liquid_merge.pion:389:7-389:29")
+      self.recoil_y.put(0.0, loc="ui/src/glass/liquid_merge.pion:390:7-390:29")
       let cur_gap = self.surface_gap(cur_x, cur_y)
       let (min_dx, max_dx, min_dy, max_dy) = self.bounds.v
       if self.bond.is_bonded() {
@@ -381,15 +381,15 @@ fn LiquidMerge::on_drag(self : LiquidMerge, d : view::Drag) -> Unit {
         let tx = clamp(cur_x + nx * shift, min_dx, max_dx)
         let ty = clamp(cur_y + ny * shift, min_dy, max_dy)
         let spec = if cur_gap > 0.0 { motion::liquid_snap_back_spring } else { motion::liquid_auto_fuse_spring }
-        self.x_way.go(tx, spec, at=d.at, loc="ui/src/glass/liquid_merge.mbt:399:9-399:41")
-        self.y_way.go(ty, spec, at=d.at, loc="ui/src/glass/liquid_merge.mbt:400:9-400:41")
+        self.x_way.go(tx, spec, at=d.at, loc="ui/src/glass/liquid_merge.pion:399:9-399:41")
+        self.y_way.go(ty, spec, at=d.at, loc="ui/src/glass/liquid_merge.pion:400:9-400:41")
       } else if self.auto_separate && self.split_this_drag.v && cur_gap < self.separated_gap {
         let (nx, ny) = self.surface_normal(cur_x, cur_y)
         let shift = self.separated_gap - cur_gap
         let tx = clamp(cur_x + nx * shift, min_dx, max_dx)
         let ty = clamp(cur_y + ny * shift, min_dy, max_dy)
-        self.x_way.go(tx, motion::liquid_auto_split_spring, at=d.at, loc="ui/src/glass/liquid_merge.mbt:406:9-406:69")
-        self.y_way.go(ty, motion::liquid_auto_split_spring, at=d.at, loc="ui/src/glass/liquid_merge.mbt:407:9-407:69")
+        self.x_way.go(tx, motion::liquid_auto_split_spring, at=d.at, loc="ui/src/glass/liquid_merge.pion:406:9-406:69")
+        self.y_way.go(ty, motion::liquid_auto_split_spring, at=d.at, loc="ui/src/glass/liquid_merge.pion:407:9-407:69")
       }
       // Otherwise stay where released with strictly zero magnetic attraction.
     }
@@ -468,60 +468,60 @@ pub fn liquid_merge_node(parent : view::View, controller? : LiquidMerge, main_w?
   parent.box(made_for=loc, fn(stage) {
     ctrl.attach(stage)
     stage
-    .width(.By(fn() { Some(resolve().0) }), loc="ui/src/glass/liquid_merge.mbt:494:5-495:43")
-    .height(.By(fn() { Some(resolve().1) }), loc="ui/src/glass/liquid_merge.mbt:494:5-496:44")
-    .shrink(.Is(0.0), loc="ui/src/glass/liquid_merge.mbt:494:5-497:21")
+    .width(.By(fn() { Some(resolve().0) }), loc="ui/src/glass/liquid_merge.pion:494:5-495:43")
+    .height(.By(fn() { Some(resolve().1) }), loc="ui/src/glass/liquid_merge.pion:494:5-496:44")
+    .shrink(.Is(0.0), loc="ui/src/glass/liquid_merge.pion:494:5-497:21")
     |> ignore
     // 1. Preceding shadow layer (outside-only shadows; satellite shadow fades in smoothly as gap opens)
     stage.box(fn(shadows) {
-      shadows.over(.Is(true), loc="ui/src/glass/liquid_merge.mbt:501:7-501:29") |> ignore
+      shadows.over(.Is(true), loc="ui/src/glass/liquid_merge.pion:501:7-501:29") |> ignore
       shadows.box(fn(ms) {
         ms
-        .over(.Is(true), loc="ui/src/glass/liquid_merge.mbt:503:9-504:24")
-        .width(.Is(Some(main_w)), loc="ui/src/glass/liquid_merge.mbt:503:9-505:33")
-        .height(.Is(Some(main_h)), loc="ui/src/glass/liquid_merge.mbt:503:9-506:34")
-        .offset(.By(main_off), loc="ui/src/glass/liquid_merge.mbt:503:9-507:30")
-        .radius(.Is(main_h / 2.0), loc="ui/src/glass/liquid_merge.mbt:503:9-508:34")
-        .shadow(.Is(shadow_default), loc="ui/src/glass/liquid_merge.mbt:503:9-509:36")
-        .shadow_outside(.Is(true), loc="ui/src/glass/liquid_merge.mbt:503:9-510:34")
+        .over(.Is(true), loc="ui/src/glass/liquid_merge.pion:503:9-504:24")
+        .width(.Is(Some(main_w)), loc="ui/src/glass/liquid_merge.pion:503:9-505:33")
+        .height(.Is(Some(main_h)), loc="ui/src/glass/liquid_merge.pion:503:9-506:34")
+        .offset(.By(main_off), loc="ui/src/glass/liquid_merge.pion:503:9-507:30")
+        .radius(.Is(main_h / 2.0), loc="ui/src/glass/liquid_merge.pion:503:9-508:34")
+        .shadow(.Is(shadow_default), loc="ui/src/glass/liquid_merge.pion:503:9-509:36")
+        .shadow_outside(.Is(true), loc="ui/src/glass/liquid_merge.pion:503:9-510:34")
         |> ignore
-      }, loc="ui/src/glass/liquid_merge.mbt:502:7-512:9")
+      }, loc="ui/src/glass/liquid_merge.pion:502:7-512:9")
       |> ignore
       shadows.box(fn(ss) {
         ss
-        .over(.Is(true), loc="ui/src/glass/liquid_merge.mbt:515:9-516:24")
-        .width(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.mbt:515:9-517:35")
-        .height(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.mbt:515:9-518:36")
-        .offset(.By(sat_off), loc="ui/src/glass/liquid_merge.mbt:515:9-519:29")
-        .radius(.Is(sat_size / 2.0), loc="ui/src/glass/liquid_merge.mbt:515:9-520:36")
-        .shadow(.Is(shadow_default), loc="ui/src/glass/liquid_merge.mbt:515:9-521:36")
-        .shadow_outside(.Is(true), loc="ui/src/glass/liquid_merge.mbt:515:9-522:34")
-        .alpha(.By(fn() { merge_smoothstep(0.0, brk, ctrl.gap_on(ss)) }), loc="ui/src/glass/liquid_merge.mbt:515:9-523:73")
+        .over(.Is(true), loc="ui/src/glass/liquid_merge.pion:515:9-516:24")
+        .width(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.pion:515:9-517:35")
+        .height(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.pion:515:9-518:36")
+        .offset(.By(sat_off), loc="ui/src/glass/liquid_merge.pion:515:9-519:29")
+        .radius(.Is(sat_size / 2.0), loc="ui/src/glass/liquid_merge.pion:515:9-520:36")
+        .shadow(.Is(shadow_default), loc="ui/src/glass/liquid_merge.pion:515:9-521:36")
+        .shadow_outside(.Is(true), loc="ui/src/glass/liquid_merge.pion:515:9-522:34")
+        .alpha(.By(fn() { merge_smoothstep(0.0, brk, ctrl.gap_on(ss)) }), loc="ui/src/glass/liquid_merge.pion:515:9-523:73")
         |> ignore
-        ss.moved_by(sat_move, sat_end, loc="ui/src/glass/liquid_merge.mbt:525:9-525:39") |> ignore
-      }, loc="ui/src/glass/liquid_merge.mbt:514:7-526:9")
+        ss.moved_by(sat_move, sat_end, loc="ui/src/glass/liquid_merge.pion:525:9-525:39") |> ignore
+      }, loc="ui/src/glass/liquid_merge.pion:514:7-526:9")
       |> ignore
-    }, loc="ui/src/glass/liquid_merge.mbt:500:5-528:7")
+    }, loc="ui/src/glass/liquid_merge.pion:500:5-528:7")
     |> ignore
     // 2. Strictly adjacent liquid glass boxes (no foreground children inside either box)
     stage.box(fn(mg) {
       mg
-      .over(.Is(true), loc="ui/src/glass/liquid_merge.mbt:532:7-533:22")
-      .width(.Is(Some(main_w)), loc="ui/src/glass/liquid_merge.mbt:532:7-534:31")
-      .height(.Is(Some(main_h)), loc="ui/src/glass/liquid_merge.mbt:532:7-535:32")
-      .offset(.By(main_off), loc="ui/src/glass/liquid_merge.mbt:532:7-536:28")
-      .radius(.Is(main_h / 2.0), loc="ui/src/glass/liquid_merge.mbt:532:7-537:32")
-      .glass(.By(fn() { Some(merge_glass(ctrl.merge_on(mg))) }), loc="ui/src/glass/liquid_merge.mbt:532:7-538:64")
+      .over(.Is(true), loc="ui/src/glass/liquid_merge.pion:532:7-533:22")
+      .width(.Is(Some(main_w)), loc="ui/src/glass/liquid_merge.pion:532:7-534:31")
+      .height(.Is(Some(main_h)), loc="ui/src/glass/liquid_merge.pion:532:7-535:32")
+      .offset(.By(main_off), loc="ui/src/glass/liquid_merge.pion:532:7-536:28")
+      .radius(.Is(main_h / 2.0), loc="ui/src/glass/liquid_merge.pion:532:7-537:32")
+      .glass(.By(fn() { Some(merge_glass(ctrl.merge_on(mg))) }), loc="ui/src/glass/liquid_merge.pion:532:7-538:64")
       |> ignore
-    }, loc="ui/src/glass/liquid_merge.mbt:531:5-540:7")
+    }, loc="ui/src/glass/liquid_merge.pion:531:5-540:7")
     |> ignore
     stage.box(fn(sg) {
       sg
-      .over(.Is(true), loc="ui/src/glass/liquid_merge.mbt:543:7-544:22")
-      .width(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.mbt:543:7-545:33")
-      .height(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.mbt:543:7-546:34")
-      .offset(.By(sat_off), loc="ui/src/glass/liquid_merge.mbt:543:7-547:27")
-      .radius(.Is(sat_size / 2.0), loc="ui/src/glass/liquid_merge.mbt:543:7-548:34")
+      .over(.Is(true), loc="ui/src/glass/liquid_merge.pion:543:7-544:22")
+      .width(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.pion:543:7-545:33")
+      .height(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.pion:543:7-546:34")
+      .offset(.By(sat_off), loc="ui/src/glass/liquid_merge.pion:543:7-547:27")
+      .radius(.Is(sat_size / 2.0), loc="ui/src/glass/liquid_merge.pion:543:7-548:34")
       .glass(.By(fn() {
         let rim = if ctrl.dragging_sig.get() { 0.78 } else { 0.6 }
         let m = ctrl.merge_on(sg)
@@ -530,7 +530,7 @@ pub fn liquid_merge_node(parent : view::View, controller? : LiquidMerge, main_w?
         } else {
           Some(merge_glass(0.0, rim=rim).sharing())
         }
-      }), loc="ui/src/glass/liquid_merge.mbt:543:7-557:10")
+      }), loc="ui/src/glass/liquid_merge.pion:543:7-557:10")
       .ground_drawn(.By(fn() {
         let r = clamp(ctrl.recoil_on(sg), -0.3, 0.3)
         if r.abs() < 0.001 {
@@ -539,50 +539,50 @@ pub fn liquid_merge_node(parent : view::View, controller? : LiquidMerge, main_w?
         let sx = 1.0 - r * 0.25
         let sy = 1.0 + r * 0.22
         stretched(sat_size, sat_size, 0.0, 0.0, sx, sy)
-      }), loc="ui/src/glass/liquid_merge.mbt:543:7-566:10")
+      }), loc="ui/src/glass/liquid_merge.pion:543:7-566:10")
       |> ignore
-      sg.moved_by(sat_move, sat_end, loc="ui/src/glass/liquid_merge.mbt:568:7-568:37") |> ignore
-    }, loc="ui/src/glass/liquid_merge.mbt:542:5-569:7")
+      sg.moved_by(sat_move, sat_end, loc="ui/src/glass/liquid_merge.pion:568:7-568:37") |> ignore
+    }, loc="ui/src/glass/liquid_merge.pion:542:5-569:7")
     |> ignore
     // 3. Foreground content & draggable satellite handle (drawn after both glass boxes)
     stage.box(fn(fg) {
-      fg.over(.Is(true), loc="ui/src/glass/liquid_merge.mbt:573:7-573:24") |> ignore
+      fg.over(.Is(true), loc="ui/src/glass/liquid_merge.pion:573:7-573:24") |> ignore
       fg.box(fn(ml) {
         ml
-        .over(.Is(true), loc="ui/src/glass/liquid_merge.mbt:575:9-576:24")
-        .width(.Is(Some(main_w)), loc="ui/src/glass/liquid_merge.mbt:575:9-577:33")
-        .height(.Is(Some(main_h)), loc="ui/src/glass/liquid_merge.mbt:575:9-578:34")
-        .offset(.By(main_off), loc="ui/src/glass/liquid_merge.mbt:575:9-579:30")
-        .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_merge.mbt:575:9-580:36")
-        .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_merge.mbt:575:9-581:32")
+        .over(.Is(true), loc="ui/src/glass/liquid_merge.pion:575:9-576:24")
+        .width(.Is(Some(main_w)), loc="ui/src/glass/liquid_merge.pion:575:9-577:33")
+        .height(.Is(Some(main_h)), loc="ui/src/glass/liquid_merge.pion:575:9-578:34")
+        .offset(.By(main_off), loc="ui/src/glass/liquid_merge.pion:575:9-579:30")
+        .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_merge.pion:575:9-580:36")
+        .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_merge.pion:575:9-581:32")
         |> ignore
         ml.box(fn(w) {
-          w.words(.By(main_label), look=words_at(type_body, weight=weight_medium), loc="ui/src/glass/liquid_merge.mbt:584:11-584:82").ink(.By(fn() { colors().content }), loc="ui/src/glass/liquid_merge.mbt:584:11-584:117")
+          w.words(.By(main_label), look=words_at(type_body, weight=weight_medium), loc="ui/src/glass/liquid_merge.pion:584:11-584:82").ink(.By(fn() { colors().content }), loc="ui/src/glass/liquid_merge.pion:584:11-584:117")
           |> ignore
-        }, loc="ui/src/glass/liquid_merge.mbt:583:9-586:11")
+        }, loc="ui/src/glass/liquid_merge.pion:583:9-586:11")
         |> ignore
-      }, loc="ui/src/glass/liquid_merge.mbt:574:7-588:9")
+      }, loc="ui/src/glass/liquid_merge.pion:574:7-588:9")
       |> ignore
       fg.box(fn(hit) {
         hit
-        .over(.Is(true), loc="ui/src/glass/liquid_merge.mbt:591:9-592:24")
-        .width(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.mbt:591:9-593:35")
-        .height(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.mbt:591:9-594:36")
-        .offset(.By(sat_off), loc="ui/src/glass/liquid_merge.mbt:591:9-595:29")
-        .radius(.Is(sat_size / 2.0), loc="ui/src/glass/liquid_merge.mbt:591:9-596:36")
-        .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_merge.mbt:591:9-597:36")
-        .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_merge.mbt:591:9-598:32")
-        .says(.By(fn() { Some(view::said(.Group, label=label())) }), loc="ui/src/glass/liquid_merge.mbt:591:9-599:67")
+        .over(.Is(true), loc="ui/src/glass/liquid_merge.pion:591:9-592:24")
+        .width(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.pion:591:9-593:35")
+        .height(.Is(Some(sat_size)), loc="ui/src/glass/liquid_merge.pion:591:9-594:36")
+        .offset(.By(sat_off), loc="ui/src/glass/liquid_merge.pion:591:9-595:29")
+        .radius(.Is(sat_size / 2.0), loc="ui/src/glass/liquid_merge.pion:591:9-596:36")
+        .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_merge.pion:591:9-597:36")
+        .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_merge.pion:591:9-598:32")
+        .says(.By(fn() { Some(view::said(.Group, label=label())) }), loc="ui/src/glass/liquid_merge.pion:591:9-599:67")
         .gesture(2.0, press=fn(d) { ctrl.on_press(d) }, drag=fn(d) { ctrl.on_drag(d) })
         |> ignore
-        hit.moved_by(sat_move, sat_end, loc="ui/src/glass/liquid_merge.mbt:602:9-602:40") |> ignore
+        hit.moved_by(sat_move, sat_end, loc="ui/src/glass/liquid_merge.pion:602:9-602:40") |> ignore
         hit.box(fn(w) {
-          w.words(.By(sat_label), look=words_at(22.0, weight=weight_medium), loc="ui/src/glass/liquid_merge.mbt:604:11-604:76").ink(.By(fn() { colors().content }), loc="ui/src/glass/liquid_merge.mbt:604:11-604:111") |> ignore
-        }, loc="ui/src/glass/liquid_merge.mbt:603:9-605:11")
+          w.words(.By(sat_label), look=words_at(22.0, weight=weight_medium), loc="ui/src/glass/liquid_merge.pion:604:11-604:76").ink(.By(fn() { colors().content }), loc="ui/src/glass/liquid_merge.pion:604:11-604:111") |> ignore
+        }, loc="ui/src/glass/liquid_merge.pion:603:9-605:11")
         |> ignore
-      }, loc="ui/src/glass/liquid_merge.mbt:590:7-607:9")
+      }, loc="ui/src/glass/liquid_merge.pion:590:7-607:9")
       |> ignore
-    }, loc="ui/src/glass/liquid_merge.mbt:572:5-609:7")
+    }, loc="ui/src/glass/liquid_merge.pion:572:5-609:7")
     |> ignore
-  }, loc="ui/src/glass/liquid_merge.mbt:492:3-611:5")
+  }, loc="ui/src/glass/liquid_merge.pion:492:3-611:5")
 }

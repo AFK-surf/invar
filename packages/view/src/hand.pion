@@ -2,7 +2,7 @@ import "collections"
 import "utf16"
 import "signals"
 
-// What the hand changes of the window's tree's nodes, for what measures it (ui's hand_moves.mbt: a frame built with
+// What the hand changes of the window's tree's nodes, for what measures it (ui's hand_moves.pion: a frame built with
 // every target lit, at the same moment as the one before it with none): every node read as pointed at and pressed, and
 // each node's place in what holds it, size and words, by its own identity (a node kept is the same node in the next
 // frame; one made only lit is none of the frame before's).
@@ -65,9 +65,9 @@ pub struct HandNode {
 /// The live nodes as last placed, by the hand's measure (HandNode), what holds each before it.
 pub fn Tree::hand_nodes(self : Tree) -> Array[HandNode] {
   let out : Array[HandNode] = []
-  let __mbt_cap_4_out = out; let __mbt_cap_4_self = self; ()
+  let out_cap = out; let self_cap = self; ()
   if self.nodes.length() > 0 {
-    __mbt_local_Tree__hand_nodes_walk_4(__mbt_cap_4_out, __mbt_cap_4_self, 0, "")
+    tree_hand_nodes_walk(out_cap, self_cap, 0, "")
   }
   out
 }
@@ -91,20 +91,20 @@ fn hand_weights(look : Look) -> Array[(Int, Int)] {
   }
   out
 }
-fn __mbt_local_Tree__hand_nodes_walk_4(__mbt_cap_4_out : Array[HandNode], __mbt_cap_4_self : Tree, at : Int, holder : String) -> Unit {
-  let n = __mbt_cap_4_self.nodes[at]
+fn tree_hand_nodes_walk(out_cap : Array[HandNode], self_cap : Tree, at : Int, holder : String) -> Unit {
+  let n = self_cap.nodes[at]
   if !n.live {
     return
   }
   let key = "\{at}:\{n.gen}"
   let words = n.look.words != ""
-  __mbt_cap_4_out.push(HandNode::{
+  out_cap.push(HandNode::{
     key: key,
     holder: holder,
     said: n.look.words,
     lights: n.input.pointed_cell is Some(_) ||
     n.input.pressed_cell is Some(_) ||
-    __mbt_cap_4_self.press_shown_watched(NodeId::{ at: at, gen: n.gen }) ||
+    self_cap.press_shown_watched(NodeId::{ at: at, gen: n.gen }) ||
     n.input.on_press is Some(_),
     y: n.ly,
     w: n.lw,
@@ -115,6 +115,6 @@ fn __mbt_local_Tree__hand_nodes_walk_4(__mbt_cap_4_out : Array[HandNode], __mbt_
     line: if words { n.look.words_look.line } else { 0.0 },
   })
   for kid in n.kids() {
-    __mbt_local_Tree__hand_nodes_walk_4(__mbt_cap_4_out, __mbt_cap_4_self, kid, key)
+    tree_hand_nodes_walk(out_cap, self_cap, kid, key)
   }
 }

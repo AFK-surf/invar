@@ -136,14 +136,14 @@ pub fn View::shown_across(self : View, but? : View) -> Option[(Double, Double)] 
   let foot = top + h0
   let lo = signals::ref_new(1.0e9)
   let hi = signals::ref_new(-1.0e9)
-  let __mbt_cap_5_but = but; let __mbt_cap_5_foot = foot; let __mbt_cap_5_hi = hi; let __mbt_cap_5_left = left; let __mbt_cap_5_lo = lo; let __mbt_cap_5_right = right; let __mbt_cap_5_self = self; let __mbt_cap_5_top = top; ()
+  let but_cap = but; let foot_cap = foot; let hi_cap_v = hi; let left_cap = left; let lo_cap = lo; let right_cap = right; let self_cap = self; let top_cap_v = top; ()
 
   // (it laid out nowhere, or what holds it: nothing of it shows)
   if !self.tree.held_from_root(self.at) || self.tree.out_at(self.at) {
     return Option::None
   }
   for k in self.tree.nodes[self.at].kids() {
-    __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but, __mbt_cap_5_foot, __mbt_cap_5_hi, __mbt_cap_5_left, __mbt_cap_5_lo, __mbt_cap_5_right, __mbt_cap_5_self, __mbt_cap_5_top, k)
+    view_shown_across_walk(but_cap, foot_cap, hi_cap_v, left_cap, lo_cap, right_cap, self_cap, top_cap_v, k)
   }
   if hi.v < lo.v {
     Option::None
@@ -211,18 +211,18 @@ pub fn Scroll::shown_by(self : Scroll) -> Option[View] {
 pub fn View::shown_nowhere(self : View) -> Bool {
   !self.alive() || !self.tree.held_from_root(self.at) || self.tree.out_at(self.at)
 }
-fn __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but : Option[View], __mbt_cap_5_foot : Double, __mbt_cap_5_hi : signals::Ref[Double], __mbt_cap_5_left : Double, __mbt_cap_5_lo : signals::Ref[Double], __mbt_cap_5_right : Double, __mbt_cap_5_self : View, __mbt_cap_5_top : Double, at : Int) -> Unit {
-  let v = __mbt_cap_5_self.tree.handle(at)
-  let n = __mbt_cap_5_self.tree.nodes[at]
+fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_v : signals::Ref[Double], left_cap : Double, lo_cap : signals::Ref[Double], right_cap : Double, self_cap : View, top_cap_v : Double, at : Int) -> Unit {
+  let v = self_cap.tree.handle(at)
+  let n = self_cap.tree.nodes[at]
   if !n.live || n.out || n.look.alpha <= 0.0 {
     return
   }
-  match __mbt_cap_5_but {
+  match but_cap {
     Some(b) if b.same(v) => return
     _ => ()
   }
   for k in n.kids() {
-    __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but, __mbt_cap_5_foot, __mbt_cap_5_hi, __mbt_cap_5_left, __mbt_cap_5_lo, __mbt_cap_5_right, __mbt_cap_5_self, __mbt_cap_5_top, k)
+    view_shown_across_walk(but_cap, foot_cap, hi_cap_v, left_cap, lo_cap, right_cap, self_cap, top_cap_v, k)
   }
   let shows = n.look.words != "" ||
   n.look.extra_part.runs.length() > 0 ||
@@ -233,13 +233,13 @@ fn __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but : Option[View], __mbt_c
   n.look.extra_part.picture is Some(_)
   guard shows else { return }
   let (x, y, w, h) = v.rect()
-  if w <= 0.0 || h <= 0.0 || y + h <= __mbt_cap_5_top || y >= __mbt_cap_5_foot || x + w <= __mbt_cap_5_left || x >= __mbt_cap_5_right {
+  if w <= 0.0 || h <= 0.0 || y + h <= top_cap_v || y >= foot_cap || x + w <= left_cap || x >= right_cap {
     return
   }
-  if x < __mbt_cap_5_lo.v {
-    __mbt_cap_5_lo.v = x
+  if x < lo_cap.v {
+    lo_cap.v = x
   }
-  if x + w > __mbt_cap_5_hi.v {
-    __mbt_cap_5_hi.v = x + w
+  if x + w > hi_cap_v.v {
+    hi_cap_v.v = x + w
   }
 }

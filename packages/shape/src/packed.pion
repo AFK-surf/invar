@@ -13,7 +13,7 @@ pub fn packed_int64s(s : String) -> FixedArray[Int64] {
   let out : Array[Int64] = []
   let mut acc = 0UL
   let mut shift = 0
-  { let __mbt_s_11 = s; let __mbt_sn_11 = __mbt_s_11.length(); let mut __mbt_sp_11 = 0; while __mbt_sp_11 < __mbt_sn_11 { let (__mbt_ch_11, __mbt_spn_11) = utf16::cursor_step(__mbt_s_11, __mbt_sp_11); __mbt_sp_11 = __mbt_spn_11; let c = __mbt_ch_11;
+  { let text_v = s; let text_len = text_v.length(); let mut pos_v = 0; while pos_v < text_len { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let c = cp_v;
     let d = c.to_int() - 48
     if d < 0 || d > 63 {
       continue

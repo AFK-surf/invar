@@ -521,13 +521,13 @@ fn Tree::stroke_now(
   if pending_only && under.length() == 0 {
     return false
   }
-  let keys = ({ let __mbt_sp_4 = []; for __mbt_spe_5 in under { __mbt_sp_4.push(__mbt_spe_5) }; __mbt_sp_4.push(s); __mbt_sp_4 })
+  let keys = ({ let acc_v = []; for item_v in under { acc_v.push(item_v) }; acc_v.push(s); acc_v })
   let single_scoped = scoped_only && under.length() == 0
   let single_focus = focus_only && under.length() == 0
   let nodes = self.action_nodes(from, focus_only=single_focus)
   let bindings = book.map.bindings
   // (whole: each node in turn, its later bindings first, the first that takes it; the app's, then where none of them
-  // took it a column's own keys, as an old view's list took what no action did: scroll_keys.mbt)
+  // took it a column's own keys, as an old view's list took what no action did: scroll_keys.pion)
   let passes = if single_scoped { [bindings] } else { [bindings, scroll_bindings] }
   for pass in passes {
     for i in nodes {

@@ -70,7 +70,7 @@ pub fn pick(kind : PickKind, hold? : Bool) -> Option[Pick] {
 
 ///|
 /// Files let go on the window from outside (the host's `mbui.drop` message names the pick their reading is: ui's
-/// drop.mbt), as an ask of the system's: read whole, a folder's by their way down from where it was dropped
+/// drop.pion), as an ask of the system's: read whole, a folder's by their way down from where it was dropped
 /// ("照片/2026/a.jpg"), each folder itself named with a "/" at its end and no bytes. Asked how it goes from now: a
 /// host may read them only once asked (macOS's: mac_app.m drop_pick), so a drop taken otherwise reads nothing.
 pub fn dropped_pick(id : Int) -> Pick {
@@ -86,7 +86,7 @@ pub fn forget_dropped(id : Int) -> Unit {
 }
 
 ///|
-/// A photo of the gallery (gallery.mbt's `src`) read whole, as a pick of it: None where the host has no gallery.
+/// A photo of the gallery (gallery.pion's `src`) read whole, as a pick of it: None where the host has no gallery.
 pub fn pick_photo(src : String) -> Option[Pick] {
   match pk_photo(src) {
     0 => Option::None
@@ -108,7 +108,7 @@ pub fn Pick::files(self : Pick) -> Option[Array[Picked]] {
         let info = pk_info(self.id, i).split("\t")
         let bytes = pk_bytes(self.id, i)
         match info {
-          __mbt_ap_9 if (__mbt_ap_9).length() == 3 && (match (__mbt_ap_9[0], __mbt_ap_9[1], __mbt_ap_9[2]) { (held, size, src) => true, _ => false }) => match (__mbt_ap_9[0], __mbt_ap_9[1], __mbt_ap_9[2]) { (held, size, src) => out.push(Picked::{
+          arr_v if (arr_v).length() == 3 && (match (arr_v[0], arr_v[1], arr_v[2]) { (held, size, src) => true, _ => false }) => match (arr_v[0], arr_v[1], arr_v[2]) { (held, size, src) => out.push(Picked::{
             name: pk_name(self.id, i),
             bytes: bytes,
             held: ga_int(held).to_int(),

@@ -1,5 +1,5 @@
 // Native host FFI declarations, callback trampolines, and wrappers.
-// Ported 1:1 from libs/mbui/src/host/host_native.mbt.
+// Ported 1:1 from packages/host/src/host_native.pion.
 
 // ---- Callback trampolines (Pion closures <-> C function pointers) ----
 
@@ -472,7 +472,7 @@ extern "C" fn c_set_auto_launch(enabled : Int) -> Int = "mb_host_set_auto_launch
 extern "C" fn c_hotkey_set(id : Ptr, id_len : Int64, accel : Ptr, accel_len : Int64) -> Int = "pion_host_hotkey_set"
 extern "C" fn c_hotkey_clear(id : Ptr, id_len : Int64) -> Unit = "pion_host_hotkey_clear"
 
-// ---- Native host wrapper functions (1:1 with host_native.mbt) ----
+// ---- Native host wrapper functions (1:1 with host_native.pion) ----
 
 fn set_window_zoom(zoom : Double) -> Unit { c_set_window_zoom(zoom) }
 

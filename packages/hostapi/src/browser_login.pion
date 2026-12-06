@@ -20,7 +20,7 @@ import "utf16"
 ///|
 /// Said as what the host keeps and changes with no event of its own is read (BrowserLogin::back): mbui's frames make it
 /// a read of their clock, so what reads that as it is built is built again each frame while it does (ui's
-/// frame_watch.mbt).
+/// frame_watch.pion).
 // kept across runs: set once by ui as it starts
 // moved to 00_init_order.pion: polled
 

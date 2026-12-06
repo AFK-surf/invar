@@ -1,4 +1,4 @@
-// Streams on macOS and iOS (src/hostapi/stream.mbt, @ui's Stream): a picture decoded frame by frame, drawn by the app as
+// Streams on macOS and iOS (packages/hostapi/src/stream.pion, @ui's Stream): a picture decoded frame by frame, drawn by the app as
 // an image. As the Android host decodes a remote screen, with what is shown said by
 // the app.
 //

@@ -167,7 +167,7 @@ fn halo_said(a : FixedArray[Float], glyphs : Array[(Int, Int)], x0 : Double, y0 
 fn halo_keep(key : Int, p : HaloPicture) -> Unit {
   if halos.pictures.length() >= halos_kept {
     let mut first : Option[(Int, String)] = Option::None
-    { let __mbt_mit_168 = collections::ordered_map_iter_lazy(halos.pictures); while true { match (__mbt_mit_168.next)() { Some((k, old)) => {
+    { let iter_v = collections::ordered_map_iter_lazy(halos.pictures); while true { match (iter_v.next)() { Some((k, old)) => {
       first = Some((k, old.said))
       break
     }, None => break } } }
@@ -380,7 +380,7 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     Option::None => {
       atlas_ran_short(key, p.w, p.h)
-      glyph_kept(key, { let __mbt_su_b_79 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: __mbt_su_b_79.gw, gh: __mbt_su_b_79.gh, ox: __mbt_su_b_79.ox, oy: __mbt_su_b_79.oy, color: __mbt_su_b_79.color, plot: __mbt_su_b_79.plot, in_colour: __mbt_su_b_79.in_colour, sc: __mbt_su_b_79.sc } })
+      glyph_kept(key, { let base_v : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_v.gw, gh: base_v.gh, ox: base_v.ox, oy: base_v.oy, color: base_v.color, plot: base_v.plot, in_colour: base_v.in_colour, sc: base_v.sc } })
       Option::None
     }
   }

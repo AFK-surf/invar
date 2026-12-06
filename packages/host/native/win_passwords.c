@@ -1,4 +1,4 @@
-// This device's password manager for the Windows host (host_native.mbt `pw_*`, hostapi/passwords.mbt): 1Password's
+// This device's password manager for the Windows host (host_native.pion `pw_*`, packages/hostapi/src/passwords.pion): 1Password's
 // command-line tool `op.exe`, resolved and started on a background thread without a window so the UI thread never
 // blocks on path lookup or process creation, its output kept until the app takes it: apple_passwords.m's way, the app
 // told as it ends (MB_OUTSIDE_OP, between frames: win_app.c's mb_app_told). `op` signed in through 1Password's desktop
@@ -352,7 +352,7 @@ void mb_host_passwords_end(int32_t id) {
   ReleaseSRWLockExclusive(&lock);
 }
 
-// The system's autofill (host_native.mbt `af_*`): none on Windows (android_host.c).
+// The system's autofill (host_native.pion `af_*`): none on Windows (android_host.c).
 int32_t mb_host_autofill_able(void) { return 0; }
 int32_t mb_host_autofill_ask(moonbit_string_t host) { (void)host; return 0; }
 moonbit_string_t mb_host_autofill_take(void) { return moonbit_make_string_raw(0); }

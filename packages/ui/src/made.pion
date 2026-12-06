@@ -331,7 +331,7 @@ fn Made::let_go(self : Made) -> Unit {
 ///|
 /// A run begins: nothing made is kept.
 fn made_forget() -> Unit {
-  { let __mbt_mit_284 = collections::ordered_map_iter_lazy(made_roots); while true { match (__mbt_mit_284.next)() { Some((_, m)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(made_roots); while true { match (iter_1.next)() { Some((_, m)) => {
     m.let_go()
   }, None => break } } }
   made_roots.clear()
@@ -623,7 +623,7 @@ fn old_presses_gone(i : view::NodeId) -> Unit {
   match island_lists.get((i.at, i.gen)) {
     Some(ls) => {
       island_lists.remove((i.at, i.gen))
-      { let __mbt_mit_578 = collections::ordered_map_iter_lazy(ls); while true { match (__mbt_mit_578.next)() { Some((k, _)) => {
+      { let iter_2 = collections::ordered_map_iter_lazy(ls); while true { match (iter_2.next)() { Some((k, _)) => {
         // (unless another old view built it too: one made again in its place, as it went)
         if !collections::arr_any(island_lists.values(), fn(o) { o.contains(k) }) {
           let (kind, id) = k
@@ -652,7 +652,7 @@ fn old_presses_gone(i : view::NodeId) -> Unit {
   }
   guard island_presses.get((i.at, i.gen)) is Some(m) else { return }
   island_presses.remove((i.at, i.gen))
-  { let __mbt_mit_607 = collections::ordered_map_iter_lazy(m); while true { match (__mbt_mit_607.next)() { Some((k, f)) => {
+  { let iter_3 = collections::ordered_map_iter_lazy(m); while true { match (iter_3.next)() { Some((k, f)) => {
     let (which, id) = k
     let presses = if which == 0 {
       made_presses

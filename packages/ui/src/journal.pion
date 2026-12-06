@@ -937,7 +937,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
   let waits = fn(w : Worked) { dirty < 0.0 || w.end >= dirty }
   for i in first..<to {
     match journal_ring[(i % journal_cap)] {
-      Entry::Work(__mbt_sp_95) if (match __mbt_sp_95.what { Small(k, ms) => true, _ => false }) => match __mbt_sp_95.what { Small(k, ms) => {
+      Entry::Work(payload_v) if (match payload_v.what { Small(k, ms) => true, _ => false }) => match payload_v.what { Small(k, ms) => {
         small += k
         small_ms += ms
         work += ms
@@ -1102,7 +1102,7 @@ fn journal_places(why : String) -> String {
       out.push(w)
     }
   }
-  { let __mbt_s_1136 = why; let __mbt_sn_1136 = __mbt_s_1136.length(); let mut __mbt_sp_1136 = 0; while __mbt_sp_1136 < __mbt_sn_1136 { let (__mbt_ch_1136, __mbt_spn_1136) = utf16::cursor_step(__mbt_s_1136, __mbt_sp_1136); __mbt_sp_1136 = __mbt_spn_1136; let ch = __mbt_ch_1136;
+  { let text_v = why; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == ':' || ch == '-' || ch == '@' {
       word.write_char(ch)
     } else {
@@ -1228,7 +1228,7 @@ pub fn Hang::json(self : Hang) -> codec::Json {
             has_gpu_slow = true
           }
         } else {
-          parts.push(codec::Json::object(({ let __mbt_pairs_1264_35 = [("part", codec::Json::string(n.0)), ("ms", codec::Json::number(journal_ms(n.1)))]; collections::ordered_map_from_array(__mbt_pairs_1264_35) })))
+          parts.push(codec::Json::object(({ let pairs_v = [("part", codec::Json::string(n.0)), ("ms", codec::Json::number(journal_ms(n.1)))]; collections::ordered_map_from_array(pairs_v) })))
         }
       }
       if parts.length() > 0 {

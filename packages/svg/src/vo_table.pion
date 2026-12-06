@@ -1,6 +1,6 @@
 // unicode-vo's Vertical_Orientation (UAX #50, Unicode 11): the ranges in its order, first match wins, 1 where
 // a character is upright (U); everything not listed is rotated.
-// Written as text (mbui/shape's packed.mbt), not an array literal.
+// Written as text (mbui/shape's packed.pion), not an array literal.
 
 ///|
 // moved to 00_init_order.pion: vo_ranges

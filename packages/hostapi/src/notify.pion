@@ -2,7 +2,7 @@
 //): one channel, one notification per tag (a newer one with the same tag replaces the
 // older), tapped it brings the app to the front with what it was shown with (`opens`); whether the system lets the
 // app show them, asking it to; and a push service's token and what it delivered. (A link the system opens the app with
-// comes on the system's channel: system.mbt.)
+// comes on the system's channel: system.pion.)
 //
 // Android: NotificationManager (dev.mbui.Notices: the channel made as a notification is shown, POST_NOTIFICATIONS
 // asked for from the activity, a tap a PendingIntent back to MainActivity). A push service is the app's own (its Java
@@ -13,7 +13,7 @@
 // system shows them under), else kept and said on the log as a bare Mac executable's; no asking (Windows asks no app),
 // no pushes. Linux: the desktop's, through the app's GApplication (GNotification: linux_life.h) when the program is an
 // app (MBUI_APP_ID), else kept as a bare Mac executable's; no asking, no pushes. iOS: UNUserNotificationCenter
-// (ios_app.m), pushes APNs' (the token asked for as the app starts; the system shows them). A scripted run taps one by its words everywhere (@hostapi.drive 6, src/ui/drive.mbt
+// (ios_app.m), pushes APNs' (the token asked for as the app starts; the system shows them). A scripted run taps one by its words everywhere (@hostapi.drive 6, packages/ui/src/drive.pion
 // `notice`), as on Android.
 
 ///|

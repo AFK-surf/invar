@@ -1,7 +1,7 @@
 // A pointer's velocity from its own samples, by their own times: Compose's VelocityTracker
 // (androidx.compose.ui.input.pointer.util, its default Lsq2 strategy): a quadratic fitted by least squares to the last
 // 100 ms of samples, cut at a pause of more than 40 ms, its slope at the newest sample. What the old views' lists fling
-// at (ui's scroll.mbt) and what a hold of the window's tree's is told it goes at (Drag's `vx`, `vy`). A lift as
+// at (ui's scroll.pion) and what a hold of the window's tree's is told it goes at (Drag's `vx`, `vy`). A lift as
 // Android's and Compose's take it: no sample where it says the last place again, how fast as of the last move, none
 // where the pointer stood still longer than the pause first (Tracker::up, Tracker::velocity_at). Ours, not theirs: none
 // either where its own last moves do not bear the fitted speed out (Tracker::velocity_at says how, and what it misses).

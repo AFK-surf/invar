@@ -9,27 +9,27 @@ test "a linked corner from the roots given: the window's corner changing, it fol
   let edge : CornerOf = CornerOf::Follow(CornerOf::Window, 6.0, 34.0)
   let mac : CornerRoots = CornerRoots::{ window: 16.0, fit: Some(ranges), zoom: 1.0 }
   let full : CornerRoots = CornerRoots::{ window: 0.0, fit: Some(ranges), zoom: 1.0 }
-  if !(edge.radius(mac) == concentric(16.0, 6.0)) { panic("assert_eq failed at corner_test.mbt:12") }
-  if !((edge.follows(mac), edge.inset(mac), edge.source(mac)) == (true, Some(6.0), Some(16.0))) { panic("assert_eq failed at corner_test.mbt:13") }
-  if !(edge.radius(full) == 34.0) { panic("assert_eq failed at corner_test.mbt:14") }
-  if !((edge.follows(full), edge.inset(full), edge.source(full)) == (false, None, Some(0.0))) { panic("assert_eq failed at corner_test.mbt:15") }
+  if !(edge.radius(mac) == concentric(16.0, 6.0)) { panic("assert_eq failed at corner_test.pion:12") }
+  if !((edge.follows(mac), edge.inset(mac), edge.source(mac)) == (true, Some(6.0), Some(16.0))) { panic("assert_eq failed at corner_test.pion:13") }
+  if !(edge.radius(full) == 34.0) { panic("assert_eq failed at corner_test.pion:14") }
+  if !((edge.follows(full), edge.inset(full), edge.source(full)) == (false, None, Some(0.0))) { panic("assert_eq failed at corner_test.pion:15") }
   // (one following that, 6 in again: as the chain has it under each)
   let inner : CornerOf = CornerOf::Follow(edge, 6.0, 10.0)
-  if !(inner.radius(full) == concentric(34.0, 6.0)) { panic("assert_eq failed at corner_test.mbt:18") }
+  if !(inner.radius(full) == concentric(34.0, 6.0)) { panic("assert_eq failed at corner_test.pion:18") }
   // (under a Mac's 16 the edge's is 10: 6 in that, 4, squarer than the ranges let: alone)
-  if !(inner.radius(mac) == 10.0) { panic("assert_eq failed at corner_test.mbt:20") }
+  if !(inner.radius(mac) == 10.0) { panic("assert_eq failed at corner_test.pion:20") }
   // (no ranges: any corner, any place)
   let deep : CornerOf = CornerOf::Follow(CornerOf::Window, 14.0, 34.0)
   let none : CornerRoots = CornerRoots::{ window: 16.0, fit: Option::None, zoom: 1.0 }
-  if !(deep.radius(none) == concentric(16.0, 14.0)) { panic("assert_eq failed at corner_test.mbt:24") }
+  if !(deep.radius(none) == concentric(16.0, 14.0)) { panic("assert_eq failed at corner_test.pion:24") }
 }
 
 ///|
 test "a linked window corner is judged by its visible size after content zoom" {
   let edge : CornerOf = CornerOf::Follow(CornerOf::Window, 6.0, 28.0)
   let enlarged : CornerRoots = CornerRoots::{ window: 10.0, fit: Some(ranges), zoom: 2.0 }
-  if !(edge.follows(enlarged)) { panic("assertion failed at corner_test.mbt:31: expected true") }
-  if !(edge.radius(enlarged) == concentric(10.0, 6.0)) { panic("assert_eq failed at corner_test.mbt:32") }
+  if !(edge.follows(enlarged)) { panic("assertion failed at corner_test.pion:31: expected true") }
+  if !(edge.radius(enlarged) == concentric(10.0, 6.0)) { panic("assert_eq failed at corner_test.pion:32") }
   // The same small logical corner without magnification remains below the theme's minimum.
-  if edge.follows(CornerRoots::{ ..enlarged, zoom: 1.0 }) { panic("assertion failed at corner_test.mbt:34: expected false") }
+  if edge.follows(CornerRoots::{ ..enlarged, zoom: 1.0 }) { panic("assertion failed at corner_test.pion:34: expected false") }
 }

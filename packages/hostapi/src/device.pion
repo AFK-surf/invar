@@ -4,8 +4,8 @@ import "collections"
 // What an app asks of the device beyond its window and its fields (as a mobile app's remote screen does,
 // apps/android/.../remote): the keyboard taken by a key catcher (a focus with no text of its own: what is typed is
 // the app's, keys and all), the soft keyboard's height, the clipboard read (its words, its picture as PNG) and
-// written (words or a PNG, with a label), the screen kept awake, a haptic. The backends' calls are device_native.mbt's
-// and device_js.mbt's; each host has them all (android_device.h, apple_device.h, win_device.h, web/host.js).
+// written (words or a PNG, with a label), the screen kept awake, a haptic. The backends' calls are device_native.pion's
+// and the web host's; each host has them all (android_device.h, apple_device.h, win_device.h, web/host.js).
 
 ///|
 /// A read of the clipboard under way (`clip_read`): the host reads it off the app's thread (a picture of another kind

@@ -4,43 +4,30 @@ import "collections"
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
-// origin: apply.mbt:5:1:33:31
 let MAX_NESTING_LEVEL : Int = 64
 
-// origin: apply.mbt:8:1:34:32
 let MAX_CONTEXT_LENGTH : Int = 64
 
-// origin: apply.mbt:34:1:18:16
 let NO : Int = 0
 
-// origin: apply.mbt:37:1:19:17
 let YES : Int = 1
 
-// origin: apply.mbt:40:1:21:19
 let MAYBE : Int = 2
 
-// origin: apply.mbt:43:1:21:19
 let MATCH : Int = 0
 
-// origin: apply.mbt:46:1:25:23
 let NOT_MATCH : Int = 1
 
-// origin: apply.mbt:49:1:20:18
 let SKIP : Int = 2
 
-// origin: arabic.mbt:6:1:30:28
 let SHAPER_DEFAULT : Int = 0
 
-// origin: arabic.mbt:9:1:29:27
 let SHAPER_ARABIC : Int = 1
 
-// origin: arabic.mbt:12:1:39:39
 let arabic_features : Array[String] = ["isol", "fina", "fin2", "fin3", "medi", "med2", "init"]
 
-// origin: arabic.mbt:15:1:27:25
 let ARABIC_NONE : Int = 7
 
-// origin: arabic.mbt:20:1:58:58
 let arabic_state_table : Array[Array[(Int, Int, Int)]] = [
   [(7, 7, 0), (7, 0, 2), (7, 0, 1), (7, 0, 2), (7, 0, 1), (7, 0, 6)],
   [(7, 7, 0), (7, 0, 2), (7, 0, 1), (7, 0, 2), (7, 2, 5), (7, 0, 6)],
@@ -51,12 +38,10 @@ let arabic_state_table : Array[Array[(Int, Int, Int)]] = [
   [(7, 7, 0), (7, 0, 2), (7, 0, 1), (7, 0, 2), (7, 3, 5), (7, 0, 6)],
 ]
 
-// origin: arabic.mbt:109:1:45:45
 let modifier_combining_marks : Array[Int] = [
   0x0654, 0x0655, 0x0658, 0x06DC, 0x06E3, 0x06E7, 0x06E8, 0x08CA, 0x08CB, 0x08CD, 0x08CE, 0x08CF, 0x08D3, 0x08F3,
 ]
 
-// origin: arabic_table.mbt:6:1:43:43
 let arabic_joining_u8 : FixedArray[Int] = packed_ints((
   #|0P14000608000000000000000000000000000000000:00000000000000000000000P6^8B0000000000000000000000000000000000
   #|0000000000000000000D00000000@P1`1P2`2P30`30P4`4P50000`5P6`600000P7`70000000P8000000000`800P900000`9000000P
@@ -71,205 +56,138 @@ let arabic_joining_u8 : FixedArray[Int] = packed_ints((
     #|3T7^7V3V3T2V3V3^7^7^76V3T24V2T3V2V3P3T260P2V1^7^7V3V3^7^7^7^6^7^7
 ))
 
-// origin: buffer.mbt:141:1:39:37
 let UPROPS_GENERAL_CATEGORY : Int = 0x001F
 
-// origin: buffer.mbt:144:1:32:30
 let UPROPS_IGNORABLE : Int = 0x0020
 
-// origin: buffer.mbt:147:1:29:27
 let UPROPS_HIDDEN : Int = 0x0040
 
-// origin: buffer.mbt:150:1:35:33
 let UPROPS_CONTINUATION : Int = 0x0080
 
-// origin: buffer.mbt:153:1:29:27
 let UPROPS_CF_ZWJ : Int = 0x0100
 
-// origin: buffer.mbt:156:1:30:28
 let UPROPS_CF_ZWNJ : Int = 0x0200
 
-// origin: buffer.mbt:159:1:28:26
 let UPROPS_CF_VS : Int = 0x0400
 
-// origin: buffer.mbt:164:1:33:31
 let GPROPS_BASE_GLYPH : Int = 0x02
 
-// origin: buffer.mbt:167:1:31:29
 let GPROPS_LIGATURE : Int = 0x04
 
-// origin: buffer.mbt:170:1:27:25
 let GPROPS_MARK : Int = 0x08
 
-// origin: buffer.mbt:173:1:34:32
 let GPROPS_SUBSTITUTED : Int = 0x10
 
-// origin: buffer.mbt:176:1:30:28
 let GPROPS_LIGATED : Int = 0x20
 
-// origin: buffer.mbt:179:1:33:31
 let GPROPS_MULTIPLIED : Int = 0x40
 
-// origin: buffer.mbt:182:1:31:29
 let GPROPS_PRESERVE : Int = 0x70
 
-// origin: buffer.mbt:187:1:42:40
 let SCRATCH_HAS_FRACTION_SLASH : Int = 0x01
 
-// origin: buffer.mbt:190:1:46:44
 let SCRATCH_HAS_DEFAULT_IGNORABLES : Int = 0x02
 
-// origin: buffer.mbt:193:1:42:40
 let SCRATCH_HAS_SPACE_FALLBACK : Int = 0x04
 
-// origin: buffer.mbt:196:1:43:41
 let SCRATCH_HAS_GPOS_ATTACHMENT : Int = 0x08
 
-// origin: buffer.mbt:199:1:31:29
 let SCRATCH_HAS_CGJ : Int = 0x10
 
-// origin: buffer.mbt:202:1:43:41
 let SCRATCH_HAS_BROKEN_SYLLABLE : Int = 0x20
 
-// origin: buffer.mbt:205:1:55:53
 let SCRATCH_HAS_VARIATION_SELECTOR_FALLBACK : Int = 0x40
 
-// origin: buffer.mbt:208:1:41:39
 let SCRATCH_HAS_CONTINUATIONS : Int = 0x80
 
-// origin: fallback.mbt:5:1:38:36
 let CC_ATTACHED_BELOW_LEFT : Int = 200
 
-// origin: fallback.mbt:8:1:33:31
 let CC_ATTACHED_BELOW : Int = 202
 
-// origin: fallback.mbt:11:1:33:31
 let CC_ATTACHED_ABOVE : Int = 214
 
-// origin: fallback.mbt:14:1:39:37
 let CC_ATTACHED_ABOVE_RIGHT : Int = 216
 
-// origin: fallback.mbt:17:1:29:27
 let CC_BELOW_LEFT : Int = 218
 
-// origin: fallback.mbt:20:1:24:22
 let CC_BELOW : Int = 220
 
-// origin: fallback.mbt:23:1:30:28
 let CC_BELOW_RIGHT : Int = 222
 
-// origin: fallback.mbt:26:1:29:27
 let CC_ABOVE_LEFT : Int = 228
 
-// origin: fallback.mbt:29:1:24:22
 let CC_ABOVE : Int = 230
 
-// origin: fallback.mbt:32:1:30:28
 let CC_ABOVE_RIGHT : Int = 232
 
-// origin: fallback.mbt:35:1:31:29
 let CC_DOUBLE_BELOW : Int = 233
 
-// origin: fallback.mbt:38:1:31:29
 let CC_DOUBLE_ABOVE : Int = 234
 
-// origin: gpos.mbt:5:1:27:25
 let ATTACH_MARK : Int = 1
 
-// origin: gpos.mbt:8:1:30:28
 let ATTACH_CURSIVE : Int = 2
 
-// origin: indic.mbt:6:1:28:26
 let SHAPER_INDIC : Int = 2
 
-// origin: indic.mbt:11:1:20:18
 let OT_C : Int = 1
 
-// origin: indic.mbt:14:1:20:18
 let OT_V : Int = 2
 
-// origin: indic.mbt:17:1:20:18
 let OT_N : Int = 3
 
-// origin: indic.mbt:20:1:20:18
 let OT_H : Int = 4
 
-// origin: indic.mbt:23:1:23:21
 let OT_ZWNJ : Int = 5
 
-// origin: indic.mbt:26:1:22:20
 let OT_ZWJ : Int = 6
 
-// origin: indic.mbt:29:1:20:18
 let OT_M : Int = 7
 
-// origin: indic.mbt:32:1:21:19
 let OT_SM : Int = 8
 
-// origin: indic.mbt:35:1:30:28
 let OT_PLACEHOLDER : Int = 10
 
-// origin: indic.mbt:38:1:31:29
 let OT_DOTTEDCIRCLE : Int = 11
 
-// origin: indic.mbt:41:1:21:19
 let OT_RS : Int = 12
 
-// origin: indic.mbt:44:1:23:21
 let OT_MPST : Int = 13
 
-// origin: indic.mbt:47:1:24:22
 let OT_REPHA : Int = 14
 
-// origin: indic.mbt:50:1:21:19
 let OT_RA : Int = 15
 
-// origin: indic.mbt:53:1:21:19
 let OT_CM : Int = 16
 
-// origin: indic.mbt:56:1:21:19
 let OT_CS : Int = 18
 
-// origin: indic.mbt:61:1:37:35
 let POS_RA_TO_BECOME_REPH : Int = 1
 
-// origin: indic.mbt:64:1:25:23
 let POS_PRE_M : Int = 2
 
-// origin: indic.mbt:67:1:25:23
 let POS_PRE_C : Int = 3
 
-// origin: indic.mbt:70:1:26:24
 let POS_BASE_C : Int = 4
 
-// origin: indic.mbt:73:1:30:28
 let POS_AFTER_MAIN : Int = 5
 
-// origin: indic.mbt:76:1:30:28
 let POS_BEFORE_SUB : Int = 7
 
-// origin: indic.mbt:79:1:27:25
 let POS_BELOW_C : Int = 8
 
-// origin: indic.mbt:82:1:29:27
 let POS_AFTER_SUB : Int = 9
 
-// origin: indic.mbt:85:1:31:29
 let POS_BEFORE_POST : Int = 10
 
-// origin: indic.mbt:88:1:26:24
 let POS_POST_C : Int = 11
 
-// origin: indic.mbt:91:1:30:28
 let POS_AFTER_POST : Int = 12
 
-// origin: indic.mbt:94:1:24:22
 let POS_SMVD : Int = 13
 
-// origin: indic.mbt:97:1:23:21
 let POS_END : Int = 14
 
-// origin: indic.mbt:109:1:29:29
 let consonant_flags : Int = cat_flag(OT_C) |
 cat_flag(OT_CS) |
 cat_flag(OT_RA) |
@@ -278,10 +196,8 @@ cat_flag(OT_V) |
 cat_flag(OT_PLACEHOLDER) |
 cat_flag(OT_DOTTEDCIRCLE)
 
-// origin: indic.mbt:118:1:26:26
 let joiner_flags : Int = cat_flag(OT_ZWJ) | cat_flag(OT_ZWNJ)
 
-// origin: indic.mbt:145:1:45:45
 let indic_features : Array[(String, Int)] = [
   ("nukt", F_GLOBAL | F_MANUAL_ZWNJ | F_MANUAL_ZWJ | F_PER_SYLLABLE),
   ("akhn", F_GLOBAL | F_MANUAL_ZWNJ | F_MANUAL_ZWJ | F_PER_SYLLABLE),
@@ -302,37 +218,26 @@ let indic_features : Array[(String, Int)] = [
   ("haln", F_GLOBAL | F_MANUAL_ZWNJ | F_MANUAL_ZWJ | F_PER_SYLLABLE),
 ]
 
-// origin: indic.mbt:166:1:22:20
 let F_RPHF : Int = 2
 
-// origin: indic.mbt:169:1:22:20
 let F_PREF : Int = 4
 
-// origin: indic.mbt:172:1:22:20
 let F_BLWF : Int = 5
 
-// origin: indic.mbt:175:1:22:20
 let F_ABVF : Int = 6
 
-// origin: indic.mbt:178:1:22:20
 let F_HALF : Int = 7
 
-// origin: indic.mbt:181:1:22:20
 let F_PSTF : Int = 8
 
-// origin: indic.mbt:184:1:22:20
 let F_INIT : Int = 11
 
-// origin: indic.mbt:189:1:29:27
 let REPH_IMPLICIT : Int = 0
 
-// origin: indic.mbt:192:1:29:27
 let REPH_EXPLICIT : Int = 1
 
-// origin: indic.mbt:195:1:30:28
 let REPH_LOG_REPHA : Int = 2
 
-// origin: indic.mbt:199:1:66:66
 let indic_configs : Array[(String, Bool, Int, Int, Int, Bool)] = [
   ("Deva", true, 0x094D, POS_BEFORE_POST, REPH_IMPLICIT, true),
   ("Beng", true, 0x09CD, POS_AFTER_SUB, REPH_IMPLICIT, true),
@@ -346,13 +251,11 @@ let indic_configs : Array[(String, Bool, Int, Int, Int, Bool)] = [
   ("Sinh", false, 0x0DCA, POS_AFTER_POST, REPH_EXPLICIT, true),
 ]
 
-// origin: indic_table.mbt:7:1:38:38
 let indic_values : FixedArray[Int] = packed_ints((
   #|b`6PR7RP2PQ2TQ2fP2dP2XP4XP3XP7^`2^P6^`4^P4^`3^P1VR7bR7jP6XR7ZR7\R7VP7^R7nP2lP7bQ7Ra6``3``6bc6TP2XQ3ZQ4\a1^
   #|a5`R7PP7dQ7fQ7\P7ZP7
 ))
 
-// origin: indic_table.mbt:15:1:34:34
 let indic_u8 : FixedArray[Int] = packed_ints((
   #|20T38:P60>@B00000000000000000000000000000000d;00000000000000000000P<0000P=P>000000002046000000008:<>@BDFHJ
     #|LNP1R1T1V1X1Z100\1^1`100000000000b1d1000f10000h1j1l1000000000000n1000P2000R20T2000000V200000000000X2000000
@@ -373,7 +276,6 @@ let indic_u8 : FixedArray[Int] = packed_ints((
         #|f1^20Z20f1f100880b2`2:Z2n1H4^1Z2\1
     ))
 
-    // origin: indic_table.mbt:55:1:50:50
     let indic_machine_trans_keys : FixedArray[Int] = packed_ints((
       #|>V16V18V18V1HH6V16V16V1>V18V18V1HH6V16V16V16V1>V18V18V1HH6V16V16V1>V18V18V1HH6V16V18V1>V10V14V14V16V10V18V
       #|18V1@@8@0V10V10V14V16V18V18V16V18V14V18V14V14V14V14V16V10V14V14V16V10V18V1@@8@0V10V14V16V18V18V16V18V18V14
@@ -381,12 +283,10 @@ let indic_u8 : FixedArray[Int] = packed_ints((
       #|@8@0V10V14V16V18V18V14V16V18V18V14V18V10V14V10V16V18V18V1@@8@0V14V18V18V1@@8@0L00
     ))
 
-    // origin: indic_table.mbt:65:1:50:50
     let indic_machine_char_class : FixedArray[Int] = packed_ints((
       #|02468:<>@BDFHJLNP1R1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1V100
     ))
 
-    // origin: indic_table.mbt:72:1:53:53
     let indic_machine_index_offsets : FixedArray[Int] = packed_ints((
       #|0Jl1l2l3n3P5R6T7n7n8n9P:R;T<V=X>R?R@RATAVBXCZDTETFTGVGXHZIZJTK\L`MdNfOnP1nQ1nR1PS1ZS1bT1jU1RW1VX1XY1XZ1X[1
         #|Z\1Z]1^^1^_1b`1fa1jb1nc1Pe1Xf1\g1`h1bi1jj1jk1lk1Vl1^m1fn1jo1lP2lQ2lR2nS2nT2nU2RW2RX2VY2ZZ2\[2`\2d]2f^2n_2R
@@ -394,7 +294,6 @@ let indic_u8 : FixedArray[Int] = packed_ints((
         #|3Te3Tf3Tg3Xh3Xi3`j3dk3ll3nm3nn3no3PP4ZP4bQ4fR4fS4fT4hT4RU400
     ))
 
-    // origin: indic_table.mbt:82:1:47:47
     let indic_machine_indices : FixedArray[Int] = packed_ints((
       #|20000000000024668:00008000000:668<00008000000<668:00008000000:8>668:00008000000:4668:000@8000000:DFFHJBBBB
       #|HBBBBBBJLBBBBBBBBBBBLFFHNBBBBHBBBBBBNFFHJBBBBHBBBBBBJHP1FFHJBBBBHBBBBBBJDFFHJBBBR1HBBBBBBJDFFHJBBBT1HBBBBB
@@ -436,100 +335,75 @@ let indic_u8 : FixedArray[Int] = packed_ints((
       #|T3^7^7^7^7f200
     ))
 
-    // origin: indic_table.mbt:126:1:54:54
     let indic_machine_index_defaults : FixedArray[Int] = packed_ints((
       #|0000000BBBBBBBBV1V1d1V1d1V1V1j1j1j1j1j1j1j10^2d2b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3j4j4j4j4j4j4j4j4
       #|j4j4j4j4j4j4j4j4j4j4j4j4j4j4j4j4j4j4\6\6\6\6\6\6\6\6\6\6\6\6\6d1\6\6\6\6\6\6\6^7^7`7`7`7`7`7`7`7`7`7`7`7`7
       #|`7`7`7`7`7`7`7`7`7\6b3b3b3b3b3b3b3b3V9V9V9V9V9^700
     ))
 
-    // origin: indic_table.mbt:135:1:50:50
     let indic_machine_cond_targs : FixedArray[Int] = packed_ints((
       #|n1Z2d24f2l28T3V3n1h3BT4Z4j3Fd4f4l4n1V5R1b5h5j5X5n1V1T6n1f6`1R7X7Z7h6d1d7n7n1\8n1n1P2Z3n4R5X6Z6Z5\6f7h7l5X8
       #|b8h5n1R2V2<X3\2n2T22X2`20^2b2h2j26P3:R3n1\3`3Lj4l3\4^3>b3`4P4d3Jh4f3@n3R4V4X4D^4Hb4n1P5X1T5P6^5NV6P1\5`5d5
       #|f5T1n5Z1R6n1n1^6b6\1f1j6\7`6d6`7n6^1l6P7T7V7b1^7h1b7j7l7V8P8R8j1T8n1Z8l1^8`800
     ))
 
-    // origin: indic_table.mbt:144:1:52:52
     let indic_machine_cond_actions : FixedArray[Int] = packed_ints((
       #|2040400446404000444840:::0<04>404040040@00F44:0HH04:4:40JL4004044044004440004N400404404444044004440004P1:0
       #|:440:004::0004R1T140000444440044400040V1V10000X1400000
     ))
 
-    // origin: indic_table.mbt:152:1:56:56
     let indic_machine_to_state_actions : FixedArray[Int] = packed_ints((
       #|0000000000000000000000000000000B00000000000000000000000000000000000000000000000000000000000000000000000000
       #|0000000000000000000000000000000000
     ))
 
-    // origin: indic_table.mbt:160:1:58:58
     let indic_machine_from_state_actions : FixedArray[Int] = packed_ints((
       #|0000000000000000000000000000000D00000000000000000000000000000000000000000000000000000000000000000000000000
       #|0000000000000000000000000000000000
     ))
 
-    // origin: indic_table.mbt:168:1:49:49
     let indic_machine_eof_trans : FixedArray[Int] = packed_ints((
       #|2222222DDDDDDDDX1X1f1X1f1X1X1l1l1l1l1l1l1l12`2d2d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3l4l4l4l4l4l4l4l4
       #|l4l4l4l4l4l4l4l4l4l4l4l4l4l4l4l4l4l4^6^6^6^6^6^6^6^6^6^6^6^6^6f1^6^6^6^6^6^6^6`7`7b7b7b7b7b7b7b7b7b7b7b7b7
       #|b7b7b7b7b7b7b7b7b7^6d3d3d3d3d3d3d3d3X9X9X9X9X9`700
     ))
 
-    // origin: info.mbt:207:1:27:27
     let script_common : Int = tag("Zyyy")
 
-    // origin: info.mbt:210:1:30:30
     let script_inherited : Int = tag("Zinh")
 
-    // origin: info.mbt:213:1:28:28
     let script_unknown : Int = tag("Zzzz")
 
-    // origin: ot.mbt:130:1:36:34
     let LOOKUP_RIGHT_TO_LEFT : Int = 0x0001
 
-    // origin: ot.mbt:133:1:35:33
     let LOOKUP_IGNORE_MARKS : Int = 0x0008
 
-    // origin: ot.mbt:136:1:35:33
     let LOOKUP_IGNORE_FLAGS : Int = 0x000E
 
-    // origin: ot.mbt:139:1:45:43
     let LOOKUP_USE_MARK_FILTERING_SET : Int = 0x0010
 
-    // origin: ot.mbt:142:1:48:46
     let LOOKUP_MARK_ATTACHMENT_TYPE_MASK : Int = 0xFF00
 
-    // origin: plan.mbt:25:1:24:22
     let F_GLOBAL : Int = 0x0001
 
-    // origin: plan.mbt:28:1:30:28
     let F_HAS_FALLBACK : Int = 0x0002
 
-    // origin: plan.mbt:31:1:29:27
     let F_MANUAL_ZWNJ : Int = 0x0004
 
-    // origin: plan.mbt:34:1:28:26
     let F_MANUAL_ZWJ : Int = 0x0008
 
-    // origin: plan.mbt:37:1:31:29
     let F_GLOBAL_SEARCH : Int = 0x0010
 
-    // origin: plan.mbt:40:1:24:22
     let F_RANDOM : Int = 0x0020
 
-    // origin: plan.mbt:43:1:30:28
     let F_PER_SYLLABLE : Int = 0x0040
 
-    // origin: plan.mbt:46:1:25:23
     let MAX_VALUE : Int = 255
 
-    // origin: plan.mbt:49:1:32:30
     let GLOBAL_BIT_SHIFT : Int = 31
 
-    // origin: plan.mbt:52:1:29:29
     let global_bit_mask : Int = 1 << 31
 
-    // origin: ucd_table.mbt:6:1:36:36
     let ucd_sc_map : FixedArray[Int] = packed_ints((
       #|bglU_j2`VgU]j2dWmY_j2Tf`Y^Q2lffY^Q2^Vge\R2hViU_S2RVke\T2Tgge\W2ffbY^W2TWee^W2ZWie^W2^VgU\X2bVgU\X2TWae\X2R
     #|ViU]X2RVbi][2RVgU\[2nfgU\\2lVjU\\2jfla]]2RflY^_2hffU\d2ZWfe\d2bf`Q]d2XWaU]d2nVhm]R2bf`Y^R2VWgU\S2TgbQ]S2bV
@@ -545,7 +419,6 @@ let indic_u8 : FixedArray[Int] = packed_ints((
   #|^W2bf`Y^[2nf`i]_2ZWge^c2TWbm]d2^Vje^d2\Vie\R2XWbU]c2nflU\d2VWfm]d2VVie^Z2lfj]\`2hf`e\c2
 ))
 
-// origin: ucd_table.mbt:24:1:40:40
 let ucd_dm1_p0_map : FixedArray[Int] = packed_ints((
   #|f3f4P6X;^;Z<b[1P`1R`1Va1Zh1\h1`h1bh1dh1hh1lh1nh1Pi1bj1hj1jj1lj1nj1Pk1bk1hl1jl1ll1TP@VP@`PHbPHlYJb[Jf[Jn]JZ
     #|aJl^Kh_KRhKnRLTVLhWL^\LV^LhaLdcLlRMhVMX^M``MbaMbdMjiM`QNlTNVcN\iNhZO`[OfaOhoO`PP1`QP1bSP1\TP1\YP1V^P1nbP1T
@@ -580,7 +453,6 @@ let ucd_dm1_p0_map : FixedArray[Int] = packed_ints((
 #|Y_2f[_2l\_2b__2l__2Z`_2n`_2\a_2fc_2Vd_2jh_2lh_2hi_2
 ))
 
-// origin: ucd_table.mbt:61:1:40:40
 let ucd_dm1_p2_map : FixedArray[Int] = packed_ints((
   #|TBha2Zb2fd2dS3XP4l]4hR5Vf5X^:`Z;d^;`l<`a=f`>Xn>\n>Vh@ni@RcAX]CXTDdTDh`ERoEdPH`[IneIViIhiIVlIZmIjVJVZK^ZLjX
   #|Md_Mh[NlaNR]OleOlhOVVQ1l^Q1fjQ1`PS1ZcS1XQT1\SV1TYV1RjW1`kW1XTX1T_X1V_X1baX1VcX1bTY1jQZ1\R[1dY[1Z\[1hg\1^Z]
@@ -588,7 +460,6 @@ let ucd_dm1_p2_map : FixedArray[Int] = packed_ints((
 #|]o1nbo1TmR2jnR2lbS2doU2^gV2ZdX2nmX2dQY2dPZ2\YZ2\kZ2Pc]2l\`2Z``2lPa2RYa2Tia2PPc2
 ))
 
-// origin: ucd_table.mbt:71:1:32:32
 let ucd_u8 : FixedArray[Int] = packed_ints((
   #|:<>@BDFHJLNP1R1T1V1X1Z1\1^1`1b1d1f1h1j1l1444444444444n144444444444444444444444444444444444444444P24R2T2V2X
     #|2444444444444444444444Z26666222222222222\2^2`2b2d2f2h2j2l2n2P3R3T3V3X3Z3\3^3`3b34d3f3h3000j344l3444444n34P
@@ -837,7 +708,6 @@ let ucd_u8 : FixedArray[Int] = packed_ints((
                                                             #|b<d<f<h<j<l<n<P=R=T=V=X=Z=000000000000000000000000000000
                                                         ))
 
-                                                        // origin: ucd_table.mbt:322:1:33:33
                                                         let ucd_u16 : FixedArray[Int] = packed_ints((
                                                           #|00000000000000000000000000000000P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1P1@@@@@@@@@@
                                                           #|@@@@@@@@@@@@@@@@@@@@@@P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2P2`1`1`1`1`1`1`1`1`1`1
@@ -1053,12 +923,10 @@ let ucd_u8 : FixedArray[Int] = packed_ints((
                                                     #|Za1Pj1`a1n5ha1ja1la1Pb1P6Rj1Tb1Xb1\b1R6T6^b1Tj1V6Vj1Xj1Zj1lb1X6Pc1Rc1Tc1Vc1Xc1Zc1^j100
                                                     ))
 
-                                                    // origin: ucd_table.mbt:540:1:37:37
                                                     let ucd_palette : FixedArray[Int] = packed_ints((
                                                       #|U_l6mm4c\4gS4cS4_S4om3Uh3kg3cg3oa3Wb2c8O?=5310246>@P1d8Xb2Pb3dg3lg3Vh3Pn3`S4dS4hS4d\4nm4V_l6
                                                     ))
 
-                                                    // origin: ucd_table.mbt:547:1:43:43
                                                     let ucd_dm2_u32_map : FixedArray[Int64] = packed_int64s((
                                                       #|lVaha7PVahe7nVahi7P\PPT8R\PQT8T\PRT8V\PST8P`PTT8T`PVT8\RQWT8X\PXT8TZ_YT8Z\PZT8jlP\T8PPQ_T8TPQaT8PZ_SU8PP_U
                                                       #|U8X`PXU8TP_WX8XP_SY8\P_aY8\`PQ\8``PR\8d`PW\8h`P\\8^\PW]8dP_W`8l`P\`8hP_Sa8PQ_Wa8TQ_]a8lP_aa8`\PPd8b\PQd8d\
@@ -1101,7 +969,6 @@ let ucd_u8 : FixedArray[Int] = packed_ints((
               #|XTm4
               ))
 
-              // origin: ucd_table.mbt:592:1:43:43
               let ucd_dm2_u64_map : FixedArray[Int64] = packed_int64s((
                 #|PPPPlfUPPd;PPPPPgUPPd;PPPP`gUPPd;PPPP`gUPXd;PPPPlgUPXd;PPPP`gUP`d;PPPP`gUPhd;PPPP`gUPPe;PPPPTgUPXe;PPPP`gU
                 #|PXe;PPPP`gUP`e;PPPP`gUPPf;PPPP`fUPXf;PPPP`gUPXf;PPPP`gUP`f;PPPP`gUPhf;PPPPlgUPhf;PPPP`gUPPg;PPPP`gUP`g;PPP
@@ -1151,7 +1018,6 @@ let ucd_u8 : FixedArray[Int] = packed_ints((
       #|MPPPPh]a^P_SMPPPPl]a^P_SM
     ))
 
-    // origin: ucd_table.mbt:644:1:34:34
     let emoji_u8 : FixedArray[Int] = packed_ints((
       #|2000T38:0000000000000000000000000000000000000000000000000000000\7`9000000000000000000400000000000006800:0<
       #|00000>00@000B00DFHJLNP1R1T100000V10000000X1Z100\1000000000^100000`10b1d10f1h1j1l1n122P22R2T2222V2X2Z2\2^22
@@ -1163,98 +1029,66 @@ let ucd_u8 : FixedArray[Int] = packed_ints((
       #|?000P?n?n?200P?0000000n?0h?00000n?000P<0P?h?n?0l?n?n?n?n?0P?n?n?n?n?n?^?n;n?n?n?n?n?n?n?000n?0P<n?n?
     ))
 
-    // origin: unicode.mbt:5:5:30:28
     pub let GC_CONTROL : Int = 0
 
-    // origin: unicode.mbt:8:5:29:27
     pub let GC_FORMAT : Int = 1
 
-    // origin: unicode.mbt:11:5:33:31
     pub let GC_UNASSIGNED : Int = 2
 
-    // origin: unicode.mbt:14:5:34:32
     pub let GC_PRIVATE_USE : Int = 3
 
-    // origin: unicode.mbt:17:5:32:30
     pub let GC_SURROGATE : Int = 4
 
-    // origin: unicode.mbt:20:5:39:37
     pub let GC_LOWERCASE_LETTER : Int = 5
 
-    // origin: unicode.mbt:23:5:38:36
     pub let GC_MODIFIER_LETTER : Int = 6
 
-    // origin: unicode.mbt:26:5:35:33
     pub let GC_OTHER_LETTER : Int = 7
 
-    // origin: unicode.mbt:29:5:39:37
     pub let GC_TITLECASE_LETTER : Int = 8
 
-    // origin: unicode.mbt:32:5:39:37
     pub let GC_UPPERCASE_LETTER : Int = 9
 
-    // origin: unicode.mbt:35:5:35:33
     pub let GC_SPACING_MARK : Int = 10
 
-    // origin: unicode.mbt:38:5:37:35
     pub let GC_ENCLOSING_MARK : Int = 11
 
-    // origin: unicode.mbt:41:5:39:37
     pub let GC_NON_SPACING_MARK : Int = 12
 
-    // origin: unicode.mbt:44:5:37:35
     pub let GC_DECIMAL_NUMBER : Int = 13
 
-    // origin: unicode.mbt:47:5:36:34
     pub let GC_LETTER_NUMBER : Int = 14
 
-    // origin: unicode.mbt:50:5:35:33
     pub let GC_OTHER_NUMBER : Int = 15
 
-    // origin: unicode.mbt:53:5:42:40
     pub let GC_CONNECT_PUNCTUATION : Int = 16
 
-    // origin: unicode.mbt:56:5:39:37
     pub let GC_DASH_PUNCTUATION : Int = 17
 
-    // origin: unicode.mbt:59:5:40:38
     pub let GC_CLOSE_PUNCTUATION : Int = 18
 
-    // origin: unicode.mbt:62:5:40:38
     pub let GC_FINAL_PUNCTUATION : Int = 19
 
-    // origin: unicode.mbt:65:5:42:40
     pub let GC_INITIAL_PUNCTUATION : Int = 20
 
-    // origin: unicode.mbt:68:5:40:38
     pub let GC_OTHER_PUNCTUATION : Int = 21
 
-    // origin: unicode.mbt:71:5:39:37
     pub let GC_OPEN_PUNCTUATION : Int = 22
 
-    // origin: unicode.mbt:74:5:38:36
     pub let GC_CURRENCY_SYMBOL : Int = 23
 
-    // origin: unicode.mbt:77:5:38:36
     pub let GC_MODIFIER_SYMBOL : Int = 24
 
-    // origin: unicode.mbt:80:5:34:32
     pub let GC_MATH_SYMBOL : Int = 25
 
-    // origin: unicode.mbt:83:5:35:33
     pub let GC_OTHER_SYMBOL : Int = 26
 
-    // origin: unicode.mbt:86:5:37:35
     pub let GC_LINE_SEPARATOR : Int = 27
 
-    // origin: unicode.mbt:89:5:42:40
     pub let GC_PARAGRAPH_SEPARATOR : Int = 28
 
-    // origin: unicode.mbt:92:5:38:36
     pub let GC_SPACE_SEPARATOR : Int = 29
 
-    // origin: unicode.mbt:213:1:38:38
-    // origin-probes: mbt_idx_probe=254:6
     let modified_ccc : FixedArray[Int] = {
       let t = collections::fixed_array_makei(256, fn(i) { i })
       let pairs = [
@@ -1301,7 +1135,6 @@ let ucd_u8 : FixedArray[Int] = packed_ints((
       t
     }
 
-    // origin: vowel_table.mbt:6:1:60:60
     let vowel_constraints : Array[(String, Int, Array[Int])] = [
       ("Deva", 0x905, [0x93A, 0x93B, 0x93E, 0x945, 0x946, 0x949, 0x94A, 0x94B, 0x94C, 0x94F, 0x956, 0x957]),
       ("Deva", 0x906, [0x93A, 0x945, 0x946, 0x947, 0x948]),

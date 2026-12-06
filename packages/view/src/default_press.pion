@@ -60,7 +60,7 @@ pub fn Tree::default_of(self : Tree, from : Option[NodeId]) -> Option[NodeId] {
   self.topmost_from(top, fn(n) { n.input.default_press }, found)
   let taking = collections::arr_filter(found, fn(i) { self.nodes[i].input.on_press is Some(_) && !self.pressless_at(i) })
   match taking {
-    __mbt_ap_2 if (__mbt_ap_2).length() == 1 && (match __mbt_ap_2[0] { one => true, _ => false }) => match __mbt_ap_2[0] { one => Some(NodeId::{ at: one, gen: self.nodes[one].gen }), _ => panic("unreachable") }
+    arr_v if (arr_v).length() == 1 && (match arr_v[0] { one => true, _ => false }) => match arr_v[0] { one => Some(NodeId::{ at: one, gen: self.nodes[one].gen }), _ => panic("unreachable") }
     _ => Option::None
   }
 }

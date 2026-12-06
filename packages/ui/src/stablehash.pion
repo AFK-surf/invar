@@ -14,7 +14,7 @@ import "utf16"
 /// `data`'s FNV-1a (64 bits): the same for the same bytes in every run and on every target.
 pub fn stable_hash_bytes(data : Bytes) -> Int64 {
   let mut h = fnv_offset
-  { let __mbt_b_16 = data; let mut __mbt_bi_16 = 0; while __mbt_bi_16 < __mbt_b_16.length() { let __mbt_bk_16 = __mbt_bi_16; __mbt_bi_16 = __mbt_bi_16 + 1; let b = __mbt_b_16[__mbt_bk_16];
+  { let buf_v = data; let mut byte_next = 0; while byte_next < buf_v.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_v[byte_at];
     h = (h ^ (b.to_int() & 0xFF).to_int64()) * fnv_prime
   } }
   h
@@ -25,7 +25,7 @@ pub fn stable_hash_bytes(data : Bytes) -> Int64 {
 pub fn stable_hash(s : String) -> Int64 {
   // (the bytes folded in as they come, no closure: what names a node is hashed for each node on every frame)
   let mut h = fnv_offset
-  { let __mbt_s_27 = s; let __mbt_sn_27 = __mbt_s_27.length(); let mut __mbt_sp_27 = 0; while __mbt_sp_27 < __mbt_sn_27 { let (__mbt_ch_27, __mbt_spn_27) = utf16::cursor_step(__mbt_s_27, __mbt_sp_27); __mbt_sp_27 = __mbt_spn_27; let ch = __mbt_ch_27;
+  { let text_v = s; let text_len_v = text_v.length(); let mut pos_v = 0; while pos_v < text_len_v { let (cp_v, next_pos) = utf16::cursor_step(text_v, pos_v); pos_v = next_pos; let ch = cp_v;
     let c = ch.to_int()
     if c < 0x80 {
       h = (h ^ c.to_int64()) * fnv_prime

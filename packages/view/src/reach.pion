@@ -3,14 +3,14 @@ import "signals"
 // The room a press has round what is drawn smaller than it (invar's rules 1 and 2: what
 // always shows is pressed in 44×44 at least): what a finger or the pointer at a point reaches from round it. One way
 // of working it out, here, under both views (ui imports this package): the window's tree's hit test
-// (Tree::target_at), the old view's (ui's press_reach) and the check of the room each has (ui's rooms.mbt) all ask it.
+// (Tree::target_at), the old view's (ui's press_reach) and the check of the room each has (ui's rooms.pion) all ask it.
 
 ///|
 /// The room a press has round what is drawn (x0, y0)–(x1, y1): each way it is drawn smaller than `least`, it grown to
 /// it round its middle (not drawn so, nor laid out); moved in where that passes an edge past which nothing is pressed
 /// (`edge`: the window, what cuts it) rather than cut short there; cut where it passes what holds it that takes presses
 /// (`cut`: a row's small button keeps to its row, the row's own room round it the row's). What the hit tests reach
-/// (press_reaches) and the room rules measure (ui's rooms.mbt), one.
+/// (press_reaches) and the room rules measure (ui's rooms.pion), one.
 pub fn press_room(x0 : Double, y0 : Double, x1 : Double, y1 : Double, cut : (Double, Double, Double, Double), edge : (Double, Double, Double, Double), least : Double) -> (Double, Double, Double, Double) {
   let (ax0, ax1) = room_across(x0, x1, cut.0, cut.2, edge.0, edge.2, least)
   let (ay0, ay1) = room_across(y0, y1, cut.1, cut.3, edge.1, edge.3, least)
@@ -278,7 +278,7 @@ fn Tree::near_said(self : Tree, n : Node, c : Content, cx : Double, cy : Double,
 /// layer presented over all else takes there not counted against it, View::over_all): across, on the line through its middle, from as far before its left edge to as
 /// far past its right as a press there is on it; down, so on the line through its middle across. Each way it is drawn
 /// as big as a press's room at least it is pressed only where drawn (press_small), its box. So what the room rules
-/// measure (ui's rooms.mbt) is what a press does where the tree is drawn: what is drawn over another and within it
+/// measure (ui's rooms.pion) is what a press does where the tree is drawn: what is drawn over another and within it
 /// takes the press there first, where two reach the nearer has it, what the press lands in cuts what it reaches. What
 /// the tree counts of its searches (found_walked, near_kept) is left as it was: a check's asking is none of its work.
 /// Measured on its middle lines alone, a row as crowded is said only where its middle is under its neighbour: a line

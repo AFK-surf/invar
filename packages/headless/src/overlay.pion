@@ -23,10 +23,10 @@ import "view"
 // the first of what it holds that takes it as it opens (`auto_focus`: View::focus_opens_first) or left where it is
 // (View::focus_returns), and back to `anchor` (or to what had it) as it goes (`return_focus`: View::opened_by), read out
 // a Dialog called `label` where it has one. Where it goes and what is drawn of it (a layer over all, its scrim, its
-// card) is its look's (headless.mbt): nothing of it is said here.
+// card) is its look's (headless.pion): nothing of it is said here.
 //
 // A keyboard trap without a modal layer (focus kept in, the pointer free) is not here: the tree has no such word, and
-// a component never goes around the tree (headless.mbt). Modal, the keys are kept in as the pointer is.
+// a component never goes around the tree (headless.pion). Modal, the keys are kept in as the pointer is.
 
 ///|
 /// What would close an overlay, as its `on_dismiss` is told: Escape, a press outside it, or the system's back.

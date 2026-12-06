@@ -1,4 +1,4 @@
-// The device beyond the window on Windows (src/hostapi/device.mbt): a key catcher's keys, the clipboard read (words, a
+// The device beyond the window on Windows (packages/hostapi/src/device.pion): a key catcher's keys, the clipboard read (words, a
 // picture, files: below) and written (words; a picture under the registered "PNG" format, as browsers and Office put
 // it there), the display kept on. No soft keyboard's height (0), no haptics. Included by win_app.c before its keys
 // (its hwnd, ime_active, marked_len, mods_now, outside_cb above), after win_files.h (files read whole).
@@ -316,7 +316,7 @@ void mb_host_keep_awake(int32_t on) {
 void mb_host_haptic(int32_t kind) { (void)kind; }
 // (the kind of field taking the keys, mb_host_ime_action: win_app.c, beside ime_sync)
 
-// An app's own native calls (src/hostapi/native.mbt): none on this host yet.
+// An app's own native calls (packages/hostapi/src/native.pion): none on this host yet.
 int32_t mb_host_native_call(moonbit_string_t name, moonbit_string_t params) { return 0; }
 int32_t mb_host_native_state(int32_t id) { return -1; }
 moonbit_string_t mb_host_native_result(int32_t id) { return moonbit_make_string_raw(0); }

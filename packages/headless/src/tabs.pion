@@ -1,14 +1,14 @@
 import "view"
 
 // Tabs: a tab list and the panel of each tab, one tab chosen at a time and its panel the one shown. The tab list
-// (`Tabs::list`) and its tabs (`RadioGroup::item`) are a radio group of the `Tab` kind (radio_group.mbt: a `TabList`
+// (`Tabs::list`) and its tabs (`RadioGroup::item`) are a radio group of the `Tab` kind (radio_group.pion: a `TabList`
 // of `Tab`s read out selected or not, the roving Tab stop on the chosen one, the arrow keys along `axis`, Home and End, each
 // choosing what it comes to unless `manual`, where Space or Enter chooses). Each panel (`Tabs::panel`) is read out a
 // `TabPanel` called by its label while its tab is chosen, and only then: what it holds made in it while its tab is
 // chosen and let go as another is, or, `keep_mounted`, made once and kept while another is chosen, hidden from what
 // reads the screen and taking no press and no focus then (so what it holds keeps its state, as a parked page does).
 //
-// Controlled (headless.mbt, State): which tab is chosen is its caller's (`chosen`), told the key chosen by a press or a
+// Controlled (headless.pion, State): which tab is chosen is its caller's (`chosen`), told the key chosen by a press or a
 // key (`choose`).
 
 ///|

@@ -181,7 +181,7 @@ pub enum Len {
 /// As a fault of style_node's says a length (sf's style_wrong): what `derive(Show)` wrote, a number as its text.
 pub fn Len::to_string(self : Len) -> String {
   let logger = StringBuilder()
-  let __mbt_show_run : () -> Unit = fn() -> Unit {
+  let show_run : () -> Unit = fn() -> Unit {
     match self {
       Len::Hug => logger.write_string("Hug")
       Len::Cut => logger.write_string("Cut")
@@ -229,7 +229,7 @@ pub fn Len::to_string(self : Len) -> String {
       Len::S96 => logger.write_string("S96")
     }
   }
-  __mbt_show_run()
+  show_run()
   logger.to_string()
 }
 

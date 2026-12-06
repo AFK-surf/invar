@@ -1,7 +1,7 @@
 import "collections"
 import "dmath"
 
-// A Move's way (ui's Ease::Move, motion.mbt: what is seen where it was and where it goes, going there) and how long it
+// A Move's way (ui's Ease::Move, motion.pion: what is seen where it was and where it goes, going there) and how long it
 // takes, said once here, under what lays things out: an item coming or going takes its way in its column at the height
 // it is laid out (Style's come_*), in the same layout. ui's Ease::Move and move_ms are these.
 

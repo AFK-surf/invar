@@ -855,7 +855,7 @@ fn moving_forget(key : String) -> Unit {
 /// first let go of and its decoder with them (made again from its bytes as one is wanted again: GifCycle::make).
 fn trim_gif_frames(frame_no : Int, budget? : Int) -> Unit {
   let budget = match budget { Some(v) => v, None => gif_frames_budget.v }
-  { let __mbt_mit_584 = collections::ordered_map_iter_lazy(moving_images); while true { match (__mbt_mit_584.next)() { Some((_, m)) => {
+  { let iter_1 = collections::ordered_map_iter_lazy(moving_images); while true { match (iter_1.next)() { Some((_, m)) => {
     if m.streaming {
       for k in 1..<m.keys.length() {
         if m.made[k] && m.frame_used[k] < frame_no {
@@ -870,7 +870,7 @@ fn trim_gif_frames(frame_no : Int, budget? : Int) -> Unit {
   }, None => break } } }
   guard gif_expanded_bytes.v > budget else { return }
   let all : Array[GifCycle] = []
-  { let __mbt_mit_598 = collections::ordered_map_iter_lazy(moving_images); while true { match (__mbt_mit_598.next)() { Some((_, m)) => {
+  { let iter_2 = collections::ordered_map_iter_lazy(moving_images); while true { match (iter_2.next)() { Some((_, m)) => {
     if m.last_used < frame_no {
       all.push(m)
     }

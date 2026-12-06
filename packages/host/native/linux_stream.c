@@ -1,4 +1,4 @@
-// Streams on Linux (src/hostapi/stream.mbt, @ui's Stream): JPEG frames decoded by gdk-pixbuf on a thread of a small
+// Streams on Linux (packages/hostapi/src/stream.pion, @ui's Stream): JPEG frames decoded by gdk-pixbuf on a thread of a small
 // pool, a stream's one after another in the order they came; H.264 by GStreamer (linux_gst.h: where it is, with a
 // decoder of H.264, h264_here is true), a live pipeline of the stream's own from its config (appsrc ! decodebin, the
 // system's best decoder, VA-API's where it has one, else gst-libav's, which takes a live stream on slice threads,

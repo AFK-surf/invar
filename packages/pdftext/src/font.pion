@@ -530,7 +530,7 @@ fn Font::text_of(self : Font, code : Int) -> String {
 /// What a glyph says as it is copied: radicals as their ideographs, a ligature as its letters.
 fn plain_text(s : String) -> String {
   let mut plain = true
-  { let __mbt_s_538 = s; let __mbt_sn_538 = __mbt_s_538.length(); let mut __mbt_sp_538 = 0; while __mbt_sp_538 < __mbt_sn_538 { let (__mbt_ch_538, __mbt_spn_538) = utf16::cursor_step(__mbt_s_538, __mbt_sp_538); __mbt_sp_538 = __mbt_spn_538; let c = __mbt_ch_538;
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos_1) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos_1; let c = cp_1;
     let v = c.to_int()
     if (v >= 0x2E80 && v <= 0x2FD5) || (v >= 0xFB00 && v <= 0xFB06) {
       plain = false
@@ -541,7 +541,7 @@ fn plain_text(s : String) -> String {
     return s
   }
   let out = StringBuilder()
-  { let __mbt_s_549 = s; let __mbt_sn_549 = __mbt_s_549.length(); let mut __mbt_sp_549 = 0; while __mbt_sp_549 < __mbt_sn_549 { let (__mbt_ch_549, __mbt_spn_549) = utf16::cursor_step(__mbt_s_549, __mbt_sp_549); __mbt_sp_549 = __mbt_spn_549; let c = __mbt_ch_549;
+  { let text_2 = s; let text_len_2 = text_2.length(); let mut pos_2 = 0; while pos_2 < text_len_2 { let (cp_2, next_pos_2) = utf16::cursor_step(text_2, pos_2); pos_2 = next_pos_2; let c = cp_2;
     let v = c.to_int()
     if v >= 0x2F00 && v <= 0x2FD5 {
       out.write_char(utf16::code_unit_at(kangxi, v - 0x2F00).to_int().unsafe_to_char())

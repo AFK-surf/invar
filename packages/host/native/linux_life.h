@@ -18,7 +18,7 @@
 // A program without one (a demo, a test app's scripted run) ends as its window closes, as before. So does a window of
 // the app's own (@hostapi.window_open: the program run again with MBUI_WINDOW): it runs beside the app's one run, not
 // handed to it, with no icon among the desktop's and none of its notifications.
-// Said to the app on the system's channel (src/hostapi/system.mbt): `shown` with how long it was away as its window
+// Said to the app on the system's channel (packages/hostapi/src/system.pion): `shown` with how long it was away as its window
 // comes back after it was put away and as the computer wakes from sleep (logind's PrepareForSleep), `link`, `network`
 // as the way out goes another way (another interface, another address), `menu` as an action of its icon's menu is
 // chosen.
@@ -192,7 +192,7 @@ static gboolean on_close(GtkWindow *w, gpointer data) {
   return TRUE;
 }
 
-// ---- notifications (notify.mbt) ----
+// ---- notifications (notify.pion) ----
 // The desktop's (GNotification, through the app's GApplication: GNOME Shell's own, or the freedesktop notification
 // server KDE's and the others run) when the program is an app: one per tag (sent with it as its id: a newer one
 // replaces it), clicked it brings the app to the front with what it opens (the app's `notice` action, its target the
