@@ -8108,13 +8108,13 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option
             let ah = self.nodes[anchor].flex.height * as_
             let (wx, wy) = match anchor_pt {
               Some((awx, awy)) if awx - awx == 0.0 && awy - awy == 0.0 =>
-                if aw > 0.0 && ah > 0.0 {
-                  let cx = if awx < ax { ax } else if awx > ax + aw { ax + aw } else { awx }
-                  let cy = if awy < ay { ay } else if awy > ay + ah { ay + ah } else { awy }
-                  (cx, cy)
-                } else {
-                  (awx, awy)
-                }
+              if aw > 0.0 && ah > 0.0 {
+                let cx = if awx < ax { ax } else if awx > ax + aw { ax + aw } else { awx }
+                let cy = if awy < ay { ay } else if awy > ay + ah { ay + ah } else { awy }
+                (cx, cy)
+              } else {
+                (awx, awy)
+              }
               _ => (ax + aw * 0.5, ay + ah * 0.5)
             }
             let (nx, ny, ns) = self.placed(i)
@@ -9488,7 +9488,7 @@ fn Tree::tell_life(self : Tree, at : Int, notice : LifeNotice) -> Unit {
 /// A reused ancestor coming back leaves independently leaving children alone.
 fn Tree::tell_life_child(self : Tree, at : Int, notice : LifeNotice) -> Unit {
   if notice is LifeNotice::BackReused && at >= 0 && at < self.nodes.length() &&
-    self.nodes[at].live && self.nodes[at].left_at >= 0.0 {
+  self.nodes[at].live && self.nodes[at].left_at >= 0.0 {
     return
   }
   self.tell_life(at, notice)
@@ -11035,19 +11035,19 @@ fn Tree::rest_subtree_dfs(self : Tree, book : RestBook, at : Int, is_root : Bool
   if freeze_bindings {
     match n.owner {
       Some(o) =>
-        match signals::rest_opt(o, drop_holds=drop_holds) {
-          Some(w) => {
-            node_touched = true
-            match collections::ordered_map_get_mapkey(book.signal_wakes, at) {
-              Some((g, ws)) if g == node_gen => ws.push(w)
-              _ => {
-                book.signal_wakes.set(at, (node_gen, [w]))
-                rest_bit_set(book.sig_bits, at)
-              }
+      match signals::rest_opt(o, drop_holds=drop_holds) {
+        Some(w) => {
+          node_touched = true
+          match collections::ordered_map_get_mapkey(book.signal_wakes, at) {
+            Some((g, ws)) if g == node_gen => ws.push(w)
+            _ => {
+              book.signal_wakes.set(at, (node_gen, [w]))
+              rest_bit_set(book.sig_bits, at)
             }
           }
-          Option::None => ()
         }
+        Option::None => ()
+      }
       Option::None => ()
     }
   }
@@ -18186,7 +18186,9 @@ pub fn Tree::drawn_place(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 /// composed from the window down as each_drawn_scaled composes it (a slot adds nothing of its own). The one way the
 /// window's terms and a node's are told apart: where it is drawn, where it takes a finger, where it is read out.
 /// When `for_beside=true`, transient `morph_overlay` offsets/scales (and scales with `moves_besides=false`) are excluded
-/// so `View::beside` overlays (popovers, tooltips, selection bars) stay anchored to resting layout bounds.
+/// across the ancestor chain so `View::beside` overlays (popovers, tooltips, selection bars) stay anchored to resting
+/// layout bounds. Note: for an anchor inside a virtualized list window (`rows_placed`), `overlay_dy` is subtracted
+/// linearly after `rows_placed`, which is exact whenever `rows_placed` is a pure scroll translation.
 fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> (Double, Double, Double, Double) {
   let drawn = drawn.unwrap_or(false)
   let for_beside = for_beside.unwrap_or(false)

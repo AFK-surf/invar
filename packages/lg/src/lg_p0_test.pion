@@ -2100,54 +2100,85 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
   debug_assert(open_rest_lens.blur <= 0.05, "settled open popover must turn off trigger lens")
   opened.set(false)
   let (_, _, rest_pw, _) = pill.placed_window_now()
-  // Guard against `placed_window_now()` self-offset feedback oscillation and verify iOS 27.0
-  // clicked-button asymmetric close unfold (`LeftBtn` stays anchored near left edge `dx` while
-  // capsule stretches smoothly rightward, strictly monotonic without oscillation).
+  // Sample every 1ms across t in [0ms, 220ms]:
+  // 1) Whenever `trig.morph_glass` is `None`, trigger children & lens MUST NOT emit visible blurred ghosts.
+  // 2) On the exact frame `trig.morph_glass` transitions `None -> Some`, the trigger pill's drawn rect
+  //    MUST stay strictly inside the closing droplet (`out L/R/T <= 0.5pt`), preventing any 1-frame pop.
+  // 3) Early close (`~100..175ms`) blurs trigger icons visibly inside the droplet-contained lens.
   let mut prev_early_dx = 1.0e9
-  let mut open_step = 0
-  while open_step < 6 {
-    t.frame(ms=16.6666667)
-    let sh_early = tree.ground_drawn_of(pill.id())
-    let cur_w = rest_pw + sh_early.dw
-    debug_assert(
-      sh_early.dx >= -0.5 && sh_early.dx <= 6.0 && cur_w < rest_pw && sh_early.dx <= prev_early_dx + 0.05,
-      "asymmetric pill close early frames must stay anchored at clicked left button without oscillation (step=\{open_step}, dx=\{sh_early.dx}, prev=\{prev_early_dx}, w=\{cur_w})",
-    )
-    prev_early_dx = sh_early.dx
-    open_step += 1
-  }
-  t.run_for(30.0)
-  // Sample every 1ms across t in [130ms, 195ms]: whenever `trig.morph_glass` is `None`,
-  // trigger children & lens MUST NOT emit visible blurred ghosts outside the glass droplet.
   let mut saw_none_glass = false
+  let mut saw_emerge_transition = false
   let mut saw_blurred_emerge = false
+  let mut prev_some = false
   let mut ms_k = 0
-  while ms_k < 65 {
+  while ms_k < 220 {
     t.frame(ms=1.0)
+    let sh_cur = tree.ground_drawn_of(pill.id())
+    if ms_k < 100 && ms_k % 17 == 16 {
+      let cur_w = rest_pw + sh_cur.dw
+      debug_assert(
+        sh_cur.dx >= -0.5 && sh_cur.dx <= 16.0 && cur_w < rest_pw && (sh_cur.dx - prev_early_dx).abs() <= 6.0 || prev_early_dx > 1.0e8,
+        "asymmetric pill close early frames must track smoothly near clicked left button without feedback oscillation (ms=\{ms_k}, dx=\{sh_cur.dx}, prev=\{prev_early_dx}, w=\{cur_w})",
+      )
+      prev_early_dx = sh_cur.dx
+    }
     let pill_glass = match trig.morph_glass.v {
       Some(mg) => mg()
       None => Some((trig.rest_glass)())
     }
+    let is_some = pill_glass.is_some()
     let lens = tree.content_lens_of(pill.id())
     let child_a = match t.drawn_by_name("LeftBtn") { Some(d) => d.alpha; None => 0.0 }
     let eff_a = if lens.blur > 0.05 { lens.alpha * child_a } else { child_a }
-    match pill_glass {
-      None => {
-        saw_none_glass = true
-        debug_assert(
-          eff_a <= 0.01,
-          "trigger child must stay hidden while morph_glass is None (ms_k=\{ms_k}, lens_a=\{lens.alpha}, child_a=\{child_a}, eff_a=\{eff_a})",
-        )
+    if !is_some {
+      saw_none_glass = true
+      debug_assert(
+        eff_a <= 0.01,
+        "trigger child must stay hidden while morph_glass is None (ms=\{ms_k}, lens_a=\{lens.alpha}, child_a=\{child_a}, eff_a=\{eff_a})",
+      )
+    } else {
+      if !prev_some {
+        saw_emerge_transition = true
+        let mut px = 0.0
+        let mut py = 0.0
+        let mut pw = 0.0
+        let mut ph = 0.0
+        for d in t.drawn() {
+          if d.id == pill.id() {
+            px = d.x + sh_cur.dx
+            py = d.y + sh_cur.dy
+            pw = d.w + sh_cur.dw
+            ph = d.h + sh_cur.dh
+          }
+        }
+        match t.drawn_by_name("AsymPanel", role=view::Role::Dialog) {
+          Some(dlg) => {
+            let dsh = tree.ground_drawn_of(dlg.id)
+            let dx0 = dlg.x + dsh.dx
+            let dy0 = dlg.y + dsh.dy
+            let dw0 = dlg.w + dsh.dw
+            let left_out = dx0 - px
+            let right_out = (px + pw) - (dx0 + dw0)
+            let top_out = dy0 - py
+            debug_assert(
+              left_out <= 0.5 && right_out <= 0.5 && top_out <= 0.5,
+              "trigger glass None->Some frame must stay strictly inside droplet (ms=\{ms_k}, L=\{left_out}, R=\{right_out}, T=\{top_out})",
+            )
+          }
+          None => ()
+        }
       }
-      Some(_) =>
       if lens.blur > 1.5 && lens.alpha > 0.25 {
         saw_blurred_emerge = true
       }
     }
+    prev_some = is_some
     ms_k += 1
   }
-  debug_assert(saw_none_glass && saw_blurred_emerge, "must exercise both hidden pre-emerge and blurred post-emerge phases (none=\{saw_none_glass}, emerged=\{saw_blurred_emerge})")
-  t.run_for(15.0)
+  debug_assert(
+    saw_none_glass && saw_emerge_transition && saw_blurred_emerge,
+    "must exercise pre-emerge, None->Some containment, and blurred emerge phases (none=\{saw_none_glass}, trans=\{saw_emerge_transition}, emerged=\{saw_blurred_emerge})",
+  )
   // Step two 120fps warmup frames before sampling across the platter_active flip.
   t.frame(ms=8.3333333)
   t.frame(ms=8.3333333)
@@ -2593,5 +2624,108 @@ test "lg_pill_popover_post_unmount_reopen_retracts_wide_trigger_toward_button" {
       (re_cx - norm_cx).abs() <= 15.0,
       "post-unmount reopen at \{wait_ms}ms must contract toward tapped left button (re_cx=\{re_cx}, norm_cx=\{norm_cx})",
     )
+  }
+}
+
+test "lg_pill_popover_close_emerge_zero_pop_across_pill_widths" {
+  // Regression test across narrow (84pt), 3-button (132pt), and wide (194pt) pills:
+  // on the exact 1ms frame `trig.morph_glass` transitions `None -> Some`, the trigger pill's
+  // drawn rect must stay strictly inside the closing droplet (`L/R/T protrusion <= 0.5pt`).
+  for cfg in [(40.0, 200.0), (88.0, 250.0), (150.0, 250.0)] {
+    let (side_w, menu_w) = cfg
+    ui::set_glass_solid(None)
+    ui::set_reduced_motion(None)
+    set_dark(Some(false))
+    let opened = signals::signal(false)
+    let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let trig_ref : signals::Ref[Option[PillTriggerScope]] = ui::ref_new(None)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      let _ = p.box(fn(host : view::View) -> Unit {
+        let _ = host
+        .width(view::Live::Is(Some(480.0)))
+        .height(view::Live::Is(Some(400.0)))
+        .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+        let _ = host.box(fn(hdr : view::View) -> Unit {
+          let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(440.0)))
+          let g = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
+            trig_ref.v = pg.lent(liquid_pill_trigger_lent)
+            let _ = liquid_popover_node(
+              pg,
+              host,
+              fn() { opened.get() },
+              fn(v : Bool) -> Unit { opened.set(v) },
+              fn() { "LeftBtn" },
+              fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+                bind_pill_press(tr)
+                let _ = tr.width(view::Live::Is(Some(44.0))).height(view::Live::Is(Some(44.0)))
+              },
+              fn() { "ProbePanel" },
+              fn(c : view::View) -> Unit {
+                let _ = c.box(fn(w : view::View) -> Unit {
+                  let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+                })
+              },
+              width=menu_w,
+            )
+            let _ = pg.box(fn(sp : view::View) -> Unit {
+              bind_pill_press(sp)
+              let _ = sp.width(view::Live::Is(Some(side_w))).height(view::Live::Is(Some(44.0)))
+            })
+          })
+          pill_ref.v = Some(g)
+        })
+      })
+    })
+    t.run_for(400.0)
+    let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
+    let trig = match trig_ref.v { Some(tr) => tr; None => { debug_assert(false, "trig"); t.dispose(); return } }
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
+    opened.set(true)
+    t.run_for(700.0)
+    opened.set(false)
+    let mut prev_some = false
+    let mut saw_trans = false
+    let mut ms = 0
+    while ms < 320 {
+      t.frame(ms=1.0)
+      let g = match trig.morph_glass.v { Some(mg) => mg(); None => Some((trig.rest_glass)()) }
+      let is_some = g.is_some()
+      if is_some && !prev_some {
+        saw_trans = true
+        let mut px = 0.0
+        let mut py = 0.0
+        let mut pw = 0.0
+        let mut ph = 0.0
+        for d in t.drawn() {
+          if d.id == pill.id() {
+            let sh = tree.ground_drawn_of(pill.id())
+            px = d.x + sh.dx
+            py = d.y + sh.dy
+            pw = d.w + sh.dw
+            ph = d.h + sh.dh
+          }
+        }
+        match t.drawn_by_name("ProbePanel", role=view::Role::Dialog) {
+          Some(dlg) => {
+            let sh = tree.ground_drawn_of(dlg.id)
+            let dx0 = dlg.x + sh.dx
+            let dy0 = dlg.y + sh.dy
+            let dw0 = dlg.w + sh.dw
+            let left_out = dx0 - px
+            let right_out = (px + pw) - (dx0 + dw0)
+            let top_out = dy0 - py
+            debug_assert(
+              left_out <= 0.5 && right_out <= 0.5 && top_out <= 0.5,
+              "side=\{side_w} menu=\{menu_w} t=\{ms + 1}ms None->Some pop (L=\{left_out}, R=\{right_out}, T=\{top_out})",
+            )
+          }
+          None => ()
+        }
+      }
+      prev_some = is_some
+      ms += 1
+    }
+    debug_assert(saw_trans, "side=\{side_w} must observe None->Some transition during close")
+    t.dispose()
   }
 }

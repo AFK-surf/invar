@@ -111,16 +111,17 @@ pub fn lm_close_trigger_width(t : Double) -> Double {
   lm_step_response(t, 13.0, 0.795)
 }
 
-/// Delayed close capsule width progress for Blob A: eases smoothly from the delayed close spring
-/// (`delay = 0.140s`) into `lm_close_trigger_width(t)` by `0.400s` via Hermite `lm_smoothstep` so
-/// Blob A unfolds cleanly rightward from the clicked trigger (`~106pt` at `+217ms`, `~114pt` at `+233ms`
-/// on a `144pt` pill, matching native iOS 27.0) while staying strictly C1 smooth (`max_accel_step <= 0.9`).
+/// Delayed close capsule width progress for Blob A (`0.0 -> 1.0`, strictly monotonic from the `core`
+/// circle inside the droplet out to full pill width): holds `0.0` through `delay = 0.075s` so Blob A
+/// enters the merged liquid cluster at `t = 0.085s` as a compact `core`-sized pebble strictly inside the
+/// closing droplet (`0pt` L/R protrusion for any pill width), then eases C1-smoothly into
+/// `lm_close_trigger_width(t)` by `0.390s` (`C0`-exact at `0.400s` horizontal splash).
 pub fn lm_delayed_close_width(t : Double) -> Double {
-  let delay = 0.140
+  let delay = 0.075
   let raw = lm_close_trigger_width(t)
   let td = if t - delay > 0.0 { t - delay } else { 0.0 }
   let delayed = lm_close_trigger_width(td)
-  let blend = lm_smoothstep(delay, 0.400, t)
+  let blend = lm_smoothstep(delay, 0.390, t)
   lm_lerp(delayed, raw, blend)
 }
 
@@ -278,26 +279,28 @@ pub fn lm_closing_teardrop_geometry(
     let raw_cx = base_cx + recoil_catch_x + close_drift_x
     return (raw_cx - base_w * 0.5, base_top + recoil_catch_y, base_w, base_h, radius)
   }
-  let dir_y = if menu_h * 0.5 - trig_cy >= 0.0 { 1.0 } else { -1.0 }
-  let raw_drift_y = lm_close_drift(t, menu_h) * drift_keep
-  let eff_drift_y = if dir_y < 0.0 { clamp(raw_drift_y * 0.2, 0.0, 2.0) } else { raw_drift_y }
-  let close_drift_y = dir_y * eff_drift_y
+  let above_pill = trig_cy - th * 0.5 > menu_h * 0.5
   // Linearly interpolate horizontal center from `menu_w * 0.5` (`u = 1`) all the way to `trig_cx` (`u = 0`)
   // instead of stopping at `w_scale`'s ~0.20 floor, so Blob B lands centered under the pill (matching native
   // iOS 27.0 symmetric unfold) while staying strictly C^infty smooth with zero piecewise clamp.
-  // Note: when `trig_cx` is near the panel edge, `[mx, mx + base_w]` may intentionally overhang `[0, menu_w]`
-  // by a few pt near `u ≈ 0.2` so the closing teardrop stays centered on the pill rather than clipping flush.
+  // Anchor the top edge (for menus below/overlapping the pill, even single-line menus shorter than `th`)
+  // or bottom edge (for menus placed strictly above the pill) straight to the trigger pill's edge + `push_dy`
+  // as `u: 1 -> 0` so the closing droplet's outer edge stays flush with the navbar pill (zero pop when Blob A
+  // emerges) while its trailing belly hangs organically like iOS 27.0.
   let closed_cx = lm_lerp(trig_cx, menu_w * 0.5, u) + recoil_catch_x
-  let raw_cy = base_cy + recoil_catch_y + close_drift_y
-  (closed_cx - base_w * 0.5, raw_cy - base_h * 0.5, base_w, base_h, radius)
+  let d_top = if !above_pill {
+    lm_lerp(trig_cy - th * 0.5, 0.0, u) + push_dy
+  } else {
+    lm_lerp(trig_cy + th * 0.5, menu_h, u) + push_dy - base_h
+  }
+  (closed_cx - base_w * 0.5, d_top, base_w, base_h, radius)
 }
 
 /// Continuous gap-gated emergence factor (`0.0 -> 1.0`, zero step jump) for Blob A during close:
-/// stays `0.0` while the closing menu is a single symmetric round droplet (`raw_value >= 0.215`,
-/// through `+167ms`), then ramps smoothly `0.0 -> 1.0` across `raw_value in [0.215, 0.125]`
-/// (`~173..208ms`) AFTER `lm_close_blend` is already active (`raw_value < 0.28`) and while Blob A
-/// (`~73..98pt`) is still strictly narrower than Blob B (`~102..82pt`), eliminating both the `+167ms`
-/// premature flat top bar and any 1-frame wide-capsule pop.
+/// stays `0.0` while the closing menu is a single round droplet (`raw_value >= 0.34`, through `~140ms`)
+/// so the trigger pill's `ground_drawn` remains strictly contained inside the droplet on all four sides,
+/// then ramps C1-smoothly `0.0 -> 1.0` across `raw_value in [0.34, 0.06]` (`~140..255ms`) to expand the
+/// trigger pill continuously out of the droplet to its full resting silhouette before handoff (`u = 0.036`).
 pub fn lm_close_blob_a_emergence(
   mx : Double,
   my : Double,
@@ -325,7 +328,7 @@ pub fn lm_close_blob_a_emergence(
   let ddy = if ddy_raw > 0.0 { ddy_raw } else { 0.0 }
   let gap_raw = dmath::sqrt(ddx * ddx + ddy * ddy) - r
   let gap = if gap_raw > 0.0 { gap_raw } else { 0.0 }
-  let by_time = lm_smoothstep(0.0, 0.09, 0.215 - u)
+  let by_time = lm_smoothstep(0.0, 0.28, 0.34 - u)
   let by_gap = lm_smoothstep(0.0, 11.0, 24.0 - gap)
   if by_time < by_gap { by_time } else { by_gap }
 }
@@ -344,9 +347,9 @@ pub fn lm_open_content_opacity(t : Double) -> Double {
   lm_smoothstep(0.02, 0.16, t)
 }
 
-/// Menu content blur sigma (pt) on open (`6.0 -> 0.0` across `t in [0.06, 0.21]s`, matching iOS 27.0).
+/// Menu content blur sigma (pt) on open (`6.0 -> 0.0` across `t in [0.06, 0.255]s`, preserving gentle optical bloom through `+217ms` like iOS 27.0).
 pub fn lm_open_content_blur(t : Double) -> Double {
-  6.0 * (1.0 - lm_smoothstep(0.06, 0.21, t))
+  6.0 * (1.0 - lm_smoothstep(0.06, 0.255, t))
 }
 
 /// Menu content opacity on close (`0 -> 1` across `raw_value in [0.45, 0.96]`, softening mid-close menu text
@@ -410,11 +413,11 @@ pub fn lm_eval_pill_morph(
     let raw = lm_open_progress(t)
     let u = clamp(raw, 0.0, 1.0)
     // Start width from a pill-proportional oval (`max(core, pill_w * 0.62)` clamped to `pill_w`),
-    // keeping `cur_w(t)` strictly monotonic C^infty (zero U-turn at any FPS) while reproducing
-    // iOS 27.0's `+33ms` horizontal stadium oval (`~96x56pt`) and `+117ms` rounded oval (`~192x128pt`).
+    // keeping `cur_w(t)` strictly monotonic C^infty (zero U-turn at any FPS) while height expands
+    // faster (`u^1.12` vs `u^1.40`) to reproduce iOS 27.0's `+33ms` horizontal oval and `+67ms` tall oval.
     let pill_oval_w = dmin(pill_w, dmax(core, pill_w * 0.62))
-    let w_prog = dmath::pow(u, 1.55)
-    let h_prog = dmath::pow(u, 1.50)
+    let w_prog = dmath::pow(u, 1.40)
+    let h_prog = dmath::pow(u, 1.12)
     let cur_w = clamp(lm_lerp(pill_oval_w, menu_w, w_prog), core, menu_w)
     let cur_h = clamp(lm_lerp(core, menu_h, h_prog), core, menu_h)
     let interp_cx = lm_lerp(origin_cx, menu_w * 0.5, w_prog)
@@ -452,10 +455,11 @@ pub fn lm_eval_pill_morph(
     let raw = lm_close_progress(t)
     let platter_active = lm_close_platter_active(raw)
     let push_dy = lm_recoil_offset_y(t, final_dy, max_up)
-    // Pull closing droplet center toward the clicked button (`55%` pill center + `45%` clicked button):
-    // centered identically for single/wide pills, and positioned between `+` and `search` on a 3-button
-    // pill clicked on `+` (matching native iOS 27.0's asymmetric droplet & rightward pill unfold).
-    let close_cx = lm_lerp(origin_cx, trig_cx, 0.55)
+    // Pull closing droplet center toward the pill center (`55%` of offset, capped to `+-18pt` so
+    // wide toolbar pills never drag the droplet away from the clicked button while 3-button pills
+    // still land between `+` and `search`, matching native iOS 27.0's asymmetric droplet & unfold).
+    let max_pull = dmin(32.0, menu_w * 0.14)
+    let close_cx = origin_cx + clamp(trig_cx - origin_cx, -max_pull, max_pull) * 0.55
     let (mx, my, cur_w, cur_h, radius) = lm_closing_teardrop_geometry(
       raw,
       close_cx,
