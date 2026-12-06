@@ -22,7 +22,10 @@ fn mt_must(cond : Bool, msg : String) -> Unit {
 fn mt_assert_active(t : ui::Tester, tag : String) -> Unit {
   t.frame(ms=16.0)
   match t.idle_said() {
-    Some(_) => ()
+    Some(reason) =>
+      if !reason.contains("motion") {
+        panic("motion_truth_matrix: expected active motion (not timer-only wake) at +16ms for " + tag + ", got: " + reason)
+      }
     None => panic("motion_truth_matrix: expected active motion at +16ms for " + tag)
   }
 }
@@ -124,6 +127,16 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
     mt_step_and_settle(t)
     mt_must(clicks.v == 1, "icon button tap must fire")
     assert_apple_ui(t, label="mt_icon_button")
+    // Reduced motion: hover out & tap settle in 1 frame
+    ui::set_reduced_motion(Some(true))
+    t.move_to(4.0, 4.0)
+    t.frame()
+    t.assert_idle()
+    t.tap(bx, by)
+    t.frame()
+    t.assert_idle()
+    mt_must(clicks.v == 2, "icon button reduced_motion tap must fire")
+    ui::set_reduced_motion(Some(false))
     t.dispose()
   }
 
@@ -198,6 +211,13 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
     mt_assert_active(t, "chip_press_toggle")
     mt_step_and_settle(t)
     assert_apple_ui(t, label="mt_chip")
+    // Reduced motion: toggle off settles in 1 frame
+    ui::set_reduced_motion(Some(true))
+    t.tap(bx, by)
+    mt_must(!active.get(), "chip reduced_motion tap must toggle off")
+    t.frame()
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
     t.dispose()
   }
 
@@ -255,6 +275,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
     t.dispose()
   }
 
+  ui::set_reduced_motion(None)
   set_dark(None)
 }
 
@@ -294,16 +315,16 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
     mt_must(t.drawn_by_name("Filter Popover") is Some(_), "popover must remain mounted during exit morph")
     mt_step_and_settle(t, frames=24)
     mt_must(t.drawn_by_name("Filter Popover") is None, "popover must unmount after close")
-    // Reduced motion open & close settle cleanly
+    // Reduced motion open & close both settle in 1 frame with zero leave timer
     ui::set_reduced_motion(Some(true))
     open.set(true)
     t.frame()
     t.assert_idle()
     mt_must(t.drawn_by_name("Filter Popover") is Some(_), "popover reduced_motion open must mount immediately")
     open.set(false)
-    t.run_for(ui::move_most_ms)
+    t.frame()
     t.assert_idle()
-    mt_must(t.drawn_by_name("Filter Popover") is None, "popover reduced_motion close must unmount")
+    mt_must(t.drawn_by_name("Filter Popover") is None, "popover reduced_motion close must unmount in 1 frame")
     ui::set_reduced_motion(Some(false))
     t.dispose()
   }
@@ -339,6 +360,17 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
     mt_must(t.drawn_by_name("Duplicate", role=view::Role::MenuItem) is Some(_), "menu must remain mounted during exit morph")
     mt_step_and_settle(t, frames=24)
     mt_must(t.drawn_by_name("Duplicate", role=view::Role::MenuItem) is None, "menu must unmount after close")
+    // Reduced motion open & close settle in 1 frame
+    ui::set_reduced_motion(Some(true))
+    open.set(true)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Duplicate", role=view::Role::MenuItem) is Some(_), "menu reduced_motion open must mount immediately")
+    open.set(false)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Duplicate", role=view::Role::MenuItem) is None, "menu reduced_motion close must unmount in 1 frame")
+    ui::set_reduced_motion(Some(false))
     t.dispose()
   }
 
@@ -372,9 +404,11 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
     open.set(true)
     t.frame()
     t.assert_idle()
+    mt_must(t.drawn_by_name("Confirm Reset") is Some(_), "dialog reduced_motion open must mount immediately")
     open.set(false)
-    t.run_for(ui::move_most_ms)
+    t.frame()
     t.assert_idle()
+    mt_must(t.drawn_by_name("Confirm Reset") is None, "dialog reduced_motion close must unmount in 1 frame")
     ui::set_reduced_motion(Some(false))
     t.dispose()
   }
@@ -408,6 +442,17 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
     mt_must(t.drawn_by_name("Details") is Some(_), "drawer must remain mounted during slide-out")
     mt_step_and_settle(t, frames=30)
     mt_must(t.drawn_by_name("Details") is None, "drawer must unmount after slide-out")
+    // Reduced motion open & close settle in 1 frame
+    ui::set_reduced_motion(Some(true))
+    open.set(true)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Details") is Some(_), "drawer reduced_motion open must mount immediately")
+    open.set(false)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Details") is None, "drawer reduced_motion close must unmount in 1 frame")
+    ui::set_reduced_motion(Some(false))
     t.dispose()
   }
 
@@ -440,6 +485,17 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
     mt_must(t.drawn_by_name("Options") is Some(_), "sheet must remain mounted during dismiss animation")
     mt_step_and_settle(t, frames=30)
     mt_must(t.drawn_by_name("Options") is None, "sheet must unmount after dismiss")
+    // Reduced motion open & close settle in 1 frame
+    ui::set_reduced_motion(Some(true))
+    open.set(true)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Options") is Some(_), "sheet reduced_motion open must mount immediately")
+    open.set(false)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Options") is None, "sheet reduced_motion close must unmount in 1 frame")
+    ui::set_reduced_motion(Some(false))
     t.dispose()
   }
 
@@ -455,10 +511,24 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
     open.set(true)
     mt_assert_active(t, "toast_show")
     mt_step_and_settle(t)
+    mt_must(t.drawn_by_name("Saved changes", role=view::Role::Status) is Some(_), "toast must be visible after show")
     assert_apple_ui(t, label="mt_toast_open")
     open.set(false)
     mt_assert_active(t, "toast_hide")
+    mt_must(t.drawn_by_name("Saved changes", role=view::Role::Status) is Some(_), "toast must remain mounted during exit fade")
     mt_step_and_settle(t)
+    mt_must(t.drawn_by_name("Saved changes", role=view::Role::Status) is None, "toast must unmount after hide")
+    // Reduced motion open & close settle in 1 frame
+    ui::set_reduced_motion(Some(true))
+    open.set(true)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Saved changes", role=view::Role::Status) is Some(_), "toast reduced_motion open must mount immediately")
+    open.set(false)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Saved changes", role=view::Role::Status) is None, "toast reduced_motion close must unmount in 1 frame")
+    ui::set_reduced_motion(Some(false))
     t.dispose()
   }
 
@@ -493,9 +563,22 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
     mt_must(t.drawn_by_name("Quick Search", role=view::Role::Tooltip) is Some(_), "tooltip must remain mounted during exit fade")
     mt_step_and_settle(t)
     mt_must(t.drawn_by_name("Quick Search", role=view::Role::Tooltip) is None, "tooltip must unmount on pointer leave")
+    // Reduced motion: after hover intent delay, open & pointer-leave close settle in 1 frame
+    ui::set_reduced_motion(Some(true))
+    t.move_to(bx, by)
+    t.run_for(408.0)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Quick Search", role=view::Role::Tooltip) is Some(_), "tooltip reduced_motion open must settle immediately")
+    t.move_to(4.0, 4.0)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Quick Search", role=view::Role::Tooltip) is None, "tooltip reduced_motion close must unmount in 1 frame")
+    ui::set_reduced_motion(Some(false))
     t.dispose()
   }
 
+  ui::set_reduced_motion(None)
   set_dark(None)
 }
 
@@ -618,8 +701,18 @@ test "lg_motion_truth_disclosure_segmented_and_tabs" {
     mt_assert_active(t, "collapsible_tabs_expand")
     mt_step_and_settle(t, frames=32)
     assert_apple_ui(t, label="mt_collapsible_tabs_exp")
+    // Reduced motion minimize & expand settle in 1 frame
+    ui::set_reduced_motion(Some(true))
+    min.set(true)
+    t.frame()
+    t.assert_idle()
+    min.set(false)
+    t.frame()
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
     t.dispose()
   }
 
+  ui::set_reduced_motion(None)
   set_dark(None)
 }
