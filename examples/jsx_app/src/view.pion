@@ -18,9 +18,9 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
   let log_text = signals::signal("Worker initialized.\nWaiting for jobs...")
 
   let run_job = fn() -> Unit {
-    let seq = next_seq.untracked()
+    let seq = next_seq.get()
     next_seq.set(seq + 1)
-    let batch = batch_size.untracked().round().to_int()
+    let batch = batch_size.get().round().to_int()
     worker.send(Cmd::RunJob(seq, batch))
   }
 
@@ -29,8 +29,8 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
       Ev::JobDone(seq, summary) => {
         done_count.set(seq)
         status.set(summary)
-        if auto_log.untracked() {
-          log_text.set("\{log_text.untracked()}\n[\{seq}] \{summary}")
+        if auto_log.get() {
+          log_text.set("\{log_text.get()}\n[\{seq}] \{summary}")
         }
       }
       Ev::Cleared => {
@@ -77,7 +77,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
           flat
           label="Auto Log"
           active={auto_log}
-          on_press=>{auto_log.set(!auto_log.untracked())}
+          on_press=>{auto_log.toggle()}
         />
         <ui::Spacer />
         <lg::Badge
