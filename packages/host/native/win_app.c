@@ -139,6 +139,11 @@ typedef struct WinSlot {
   int presented_this;
   int submitted_this;
   int present_retries;
+  // cached GDI solid brush matching this window's latest opaque clear color so uncovered edges during live resize
+  // never expose an uninitialized black GDI redirection surface
+  COLORREF bg_color;
+  int has_bg;
+  HBRUSH bg_brush;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0}};
@@ -162,7 +167,31 @@ static int win_has_taskbar_button(int wid, HWND h) {
 static void allow_taskbar_button_msg(HWND h) {
   if (h && taskbar_button_made) ChangeWindowMessageFilterEx(h, taskbar_button_made, MSGFLT_ALLOW, NULL);
 }
+static void win_bg_free(WinSlot *w) {
+  if (w->bg_brush) {
+    DeleteObject(w->bg_brush);
+    w->bg_brush = NULL;
+  }
+  w->has_bg = 0;
+}
+static BYTE win_bg_byte(double v) {
+  if (!(v > 0.0)) return 0;
+  if (v >= 1.0) return 255;
+  return (BYTE)lround(v * 255.0);
+}
+static void win_bg_set(WinSlot *w, double r, double g, double b) {
+  if (w->clear) return;
+  COLORREF c = RGB(win_bg_byte(r), win_bg_byte(g), win_bg_byte(b));
+  if (w->has_bg && w->bg_color == c && w->bg_brush) return;
+  HBRUSH nb = CreateSolidBrush(c);
+  if (!nb) return;
+  if (w->bg_brush) DeleteObject(w->bg_brush);
+  w->bg_brush = nb;
+  w->bg_color = c;
+  w->has_bg = 1;
+}
 static void win_slot_fresh(WinSlot *w) {
+  win_bg_free(w);
   memset(w, 0, sizeof *w);
   w->scale = 1;
   w->window_content_zoom = 1.0;
@@ -220,7 +249,8 @@ enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_A
 #define WM_MB_CAUGHT_KEY_UP WM_MB_CAUGHT_KEY_UP
 static void mb_app_picked(void);  // a pick read on its thread: the app told between frames (WM_MB_PICKED)
 static int frames_drawn;
-static int sizing;  // inside the modal move/size loop, where our loop does not run
+static int sizing;      // inside the modal move/size loop, where our loop does not run
+static int sizing_win = -1;
 
 // a reading of the performance counter in ms: the clock of mb_host_now (and of a pointer's own time, which Windows
 // gives in its counts)
@@ -1185,6 +1215,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       case WM_SIZE: PostMessageW(hwnd, WM_MB_STATE, 0, 0); break;
       case WM_DESTROY:
         if (lock_win == win_active) lock_set(0);
+        if (sizing && sizing_win == win_active) {
+          sizing = 0;
+          sizing_win = -1;
+          mb_render_set_sizing(0);
+        }
         win_closed(win_active);
         return 0;
     }
@@ -1201,6 +1236,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   switch (msg) {
+    case WM_WINDOWPOSCHANGING: {
+      WINDOWPOS *p = (WINDOWPOS *)lp;
+      if (!ws->clear && !(p->flags & SWP_NOSIZE)) p->flags |= SWP_NOCOPYBITS;
+      break;
+    }
     // An inset window: its client area the whole window but the system's frame at its sides and foot (resized there,
     // its shadow, Windows 11's corners), its title bar and top border the app's top row; maximized, without what of it
     // is past the screen's top edge, as the title bar it has not would have been
@@ -1213,7 +1253,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         LRESULT r = DefWindowProcW(h, msg, wp, lp);
         if (r != 0) return r;
         nc->rgrc[0].top = top + (IsZoomed(h) ? frame_top(h) : 0);
-        return 0;
+        return (sizing && win_active == sizing_win) ? WVR_REDRAW : 0;
       }
       break;
     // where an inset window's top row is resized (its frame's thickness at its top, not maximized) and its maximize
@@ -1273,11 +1313,19 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
       PAINTSTRUCT ps;
       BeginPaint(h, &ps);
+      if (!ws->clear && ws->bg_brush && (ps.fErase || (sizing && win_active == sizing_win)))
+        FillRect(ps.hdc, &ps.rcPaint, ws->bg_brush);
       EndPaint(h, &ps);
       ws->want_frame = 1;
       return 0;
     }
-    case WM_ERASEBKGND: return 1;
+    case WM_ERASEBKGND:
+      if (!ws->clear && ws->bg_brush) {
+        RECT rc;
+        GetClientRect(h, &rc);
+        FillRect((HDC)wp, &rc, ws->bg_brush);
+      }
+      return 1;
     case WM_APP: ws->want_frame = 1; outside_asked = 1; return 0;  // mb_app_wake
     case WM_MB_POSTED: told_between(MB_OUTSIDE_POSTED, 0); return 0;
     case WM_MB_STREAMED: told_between(MB_OUTSIDE_STREAMED, (int)wp); return 0;
@@ -1301,19 +1349,24 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (win_active >= 0) mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h));
       if (wp == SIZE_MINIMIZED) mb_render_trim();
       ws->want_frame = 1;
-      if (sizing) {
+      if (sizing && win_active == sizing_win) {
         reset_all_last_begin();
         draw_frame();
-        frames_paced();
+        mb_render_pace_resize();
+        held_shown_now();
       }
       return 0;
     case WM_ENTERSIZEMOVE:
       sizing = 1;
+      sizing_win = win_active;
+      mb_render_set_sizing(1);
       reset_all_last_begin();
       SetTimer(h, 1, 16, NULL);
       return 0;
     case WM_EXITSIZEMOVE:
       sizing = 0;
+      sizing_win = -1;
+      mb_render_set_sizing(0);
       reset_all_last_begin();
       KillTimer(h, 1);
       // (the first's place kept as it was moved or sized: not a window beside it's)
@@ -1514,7 +1567,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_IME_ENDCOMPOSITION:
       if (ws->marked_len) ime_compose(NULL, 0, 0);
       return 0;
-    case WM_DESTROY: place_keep(); update_on_quit(); exit(0);
+    case WM_DESTROY:
+      win_bg_free(&win_slots[0]);
+      place_keep();
+      update_on_quit();
+      exit(0);
   }
   return DefWindowProcW(h, msg, wp, lp);
 }
@@ -2233,6 +2290,7 @@ void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
   mb_text_flush_ahead();
   // (a frame built while the window is not shown: nothing of it on the screen)
   if (!presenting) return;
+  win_bg_set(ws, r, g, b);
   // (a window held whose frame this is: shown once the compositor has it, held_shown_now)
   int must_present = mb_win_must_present(ws->held, win_active == 0, win0_reveal, window_to_show, window_shown);
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);

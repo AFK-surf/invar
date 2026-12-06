@@ -6936,6 +6936,9 @@ int mb_frame_beats(void) {
 // what the frames presented since the last mb_render_pace owe the compositor's beat: 0 nothing, 1 the wait, 2 a window
 // occluded (a hidden or minimized window does not wait for vsync: paced as if it did)
 static int pace_owed;
+static int sizing_now;
+
+void mb_render_set_sizing(int on) { sizing_now = on != 0; }
 
 // Records whether the active RenderWin visibly presented (not occluded/failed).
 static int win_record_present_stats(HRESULT hr) {
@@ -7238,8 +7241,11 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
     return 0;
   }
   // a hidden or minimized window does not wait for vsync; pace it as if it did. A flip model's swap chain is told the
-  // parts that changed (what the compositor takes again; none: a pixel's), all of its buffer the canvas's
+  // parts that changed (what the compositor takes again; none: a pixel's), all of its buffer the canvas's. During
+  // interactive resize on DirectComposition, present with sync interval 0 so the resized buffer commits immediately and
+  // mb_render_pace_resize performs a single DwmFlush without double-vsync lag.
   HRESULT hr;
+  UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
   if (flip_chain && n >= 0 && !rw->swap_needs_full) {
     RECT dr[MB_PARTS];
     for (int i = 0; i < n; i++) dr[i] = {parts[i].left, parts[i].top, parts[i].right, parts[i].bottom};
@@ -7247,9 +7253,9 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
     DXGI_PRESENT_PARAMETERS pp = {};
     pp.DirtyRectsCount = (UINT)n;
     pp.pDirtyRects = dr;
-    hr = chain->Present1(1, 0, &pp);
+    hr = chain->Present1(sync_interval, 0, &pp);
   } else {
-    hr = chain->Present(1, 0);
+    hr = chain->Present(sync_interval, 0);
   }
   commit_presented();
   rw->commit_owed = 0;
@@ -7408,6 +7414,18 @@ void mb_render_pace(void) {
         if (FAILED(DwmFlush())) break;
     }
     QueryPerformanceCounter(&last_beat);
+  }
+}
+
+// Single-beat compositor sync for interactive live resize: flushes DWM once so the committed resize tracks the
+// monitor's full refresh rate without multi-beat throttling.
+void mb_render_pace_resize(void) {
+  int owed = pace_owed;
+  pace_owed = 0;
+  if (!owed) return;
+  if (owed == 2) Sleep(16);
+  else if (dcomp) {
+    if (FAILED(DwmFlush())) Sleep(1);
   }
 }
 
