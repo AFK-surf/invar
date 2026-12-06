@@ -1007,6 +1007,9 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
         if lx != n.lx || ly != n.ly || px != n.lpx || py != n.lpy || ls != n.ls {
           n.lx = lx
           n.ly = ly
+          if n.motion.placed_overlay_dx != 0.0 || n.motion.placed_overlay_dy != 0.0 {
+            n.set_placed_overlay(0.0, 0.0)
+          }
           n.lpx = px
           n.lpy = py
           n.ls = ls
@@ -1191,6 +1194,9 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   if lx != n.lx || ly != n.ly || px != n.lpx || py != n.lpy || ls != n.ls {
     n.lx = lx
     n.ly = ly
+    if n.motion.placed_overlay_dx != 0.0 || n.motion.placed_overlay_dy != 0.0 {
+      n.set_placed_overlay(0.0, 0.0)
+    }
     n.lpx = px
     n.lpy = py
     n.ls = ls

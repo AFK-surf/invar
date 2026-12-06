@@ -6840,6 +6840,38 @@ pub fn View::placed_window_now(self : View) -> (Double, Double, Double, Double) 
 }
 
 ///|
+/// Where it was last placed in the window excluding transient `morph_overlay` offsets (`placed_overlay_dx`/`dy`),
+/// and how big: pure O(depth) read with no layout flush or clock rewind (unlike `View::laid_window_now`).
+pub fn View::placed_window_base_now(self : View) -> (Double, Double, Double, Double) {
+  if self.transition_gate() && self.tree.moves_causes > 0 && self.tree.unsettled_at >= 0.0 && self.tree.unsettled_clean {
+    signals::start_batch()
+    self.tree.settle_unsettled_layout_now()
+    signals::end_batch_in_turn()
+  }
+  guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut i = self.at
+  while i >= 0 {
+    let m = self.tree.nodes[i]
+    if !m.slot {
+      x = x + m.lx - m.motion.placed_overlay_dx
+      y = y + m.ly - m.motion.placed_overlay_dy
+      if m.scroll_off is Some(_) {
+        let (sx, sy) = match m.motion.scroll_shown {
+          Some(o) => o
+          Option::None => self.tree.scroll_off_now(m)
+        }
+        x = x + sx
+        y = y + sy
+      }
+    }
+    i = m.parent
+  }
+  (x, y, n.lw, n.lh)
+}
+
+///|
 /// Node `id` as it was last placed against how it is laid out now, for a Tester's check that what a frame draws was
 /// placed by the layout it draws by (tester_placed.mbt): whether it was placed at all, how big it was placed, how big it
 /// is laid out. None: no such node.
@@ -15896,6 +15928,9 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   n.placed = true
   n.lx = x
   n.ly = y
+  if n.motion.overlay_dx != n.motion.placed_overlay_dx || n.motion.overlay_dy != n.motion.placed_overlay_dy {
+    n.set_placed_overlay(n.motion.overlay_dx, n.motion.overlay_dy)
+  }
   n.la = a
   n.lw = w
   n.lh = h

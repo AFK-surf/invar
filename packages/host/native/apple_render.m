@@ -5631,24 +5631,26 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
         start += 1 + child_n;
         continue;
       }
-      // For pure defocus (zero refraction, unrotated children), tight child bounds clamped to header+blur reach
-      // avoid blurring empty air on wide rows and avoid oversized clipped children inflating the offscreen buffer.
-      if (refr_pt <= 0.001f && !c_has_rot) {
-        float reach = blur_pt * 3.0f + 2.0f;
-        float hx0 = hb[0] - reach, hy0 = hb[1] - reach;
-        float hx1 = hb[0] + hb[2] + reach, hy1 = hb[1] + hb[3] + reach;
-        cx0 = fmaxf(cx0, hx0); cy0 = fmaxf(cy0, hy0);
-        cx1 = fminf(cx1, hx1); cy1 = fminf(cy1, hy1);
-        if (cx1 <= cx0 || cy1 <= cy0) {
+      float bx0_lim = hb[0] - margin, by0_lim = hb[1] - margin;
+      float bx1_lim = hb[0] + hb[2] + margin, by1_lim = hb[1] + hb[3] + margin;
+      if (!c_has_rot && hb[32] == 0.0f) {
+        float bpad = blur_pt * 3.0f + 2.0f;
+        bx0_lim = fmaxf(bx0_lim, cx0 - bpad);
+        by0_lim = fmaxf(by0_lim, cy0 - bpad);
+        bx1_lim = fminf(bx1_lim, cx1 + bpad);
+        by1_lim = fminf(by1_lim, cy1 + bpad);
+        if (bx1_lim <= bx0_lim || by1_lim <= by0_lim) {
           start += 1 + child_n;
           continue;
         }
-        x0 = cx0; y0 = cy0; x1 = cx1; y1 = cy1;
+      } else {
+        bx0_lim = x0 - margin; by0_lim = y0 - margin;
+        bx1_lim = x1 + margin; by1_lim = y1 + margin;
       }
-      float ox = floorf((x0 - margin) * sc_f) / sc_f;
-      float oy = floorf((y0 - margin) * sc_f) / sc_f;
-      int pw = (int)ceilf(((x1 + margin) - ox) * sc_f);
-      int ph = (int)ceilf(((y1 + margin) - oy) * sc_f);
+      float ox = floorf(bx0_lim * sc_f) / sc_f;
+      float oy = floorf(by0_lim * sc_f) / sc_f;
+      int pw = (int)ceilf((bx1_lim - ox) * sc_f);
+      int ph = (int)ceilf((by1_lim - oy) * sc_f);
       int max_dim_w = tw > 2048 ? tw : 2048;
       int max_dim_h = th > 2048 ? th : 2048;
       if (pw < 1) pw = 1;
@@ -5691,7 +5693,8 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       for (int j = 1; j <= 3; j++) { lw[j] = (lw[j - 1] + 1) / 2; lh[j] = (lh[j - 1] + 1) / 2; }
       float sp = blur_pt * sc_f;
       int lk = 0;
-      while (lk < 2 && sp / (float)(1 << (lk + 1)) >= 2.0f) lk++;
+      if (sp >= 2.4f) lk = 1;
+      while (lk < 3 && sp / (float)(1 << (lk + 1)) >= 2.0f) lk++;
       float sk_f = sp / (float)(1 << lk);
       float pre = lk > 0 ? 0.75f * (1.0f - powf(0.25f, (float)lk)) / 3.0f + 1.0f / 6.0f : 0.0f;
       float sg = sqrtf(fmaxf(sk_f * sk_f - pre, 0.0f));

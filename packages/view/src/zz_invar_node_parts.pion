@@ -742,6 +742,8 @@ struct NodeMotion {
   mut overlay_alpha : Double
   mut overlay_dx : Double
   mut overlay_dy : Double
+  mut placed_overlay_dx : Double
+  mut placed_overlay_dy : Double
   mut overlay_scale : Double
   mut overlay_ground_drawn : Option[GroundShape]
   mut overlay_ground_drawn_fn : Option[(Double, Double, Double, Double) -> GroundShape]
@@ -801,6 +803,8 @@ fn NodeMotion::new() -> NodeMotion {
     overlay_alpha: 1.0,
     overlay_dx: 0.0,
     overlay_dy: 0.0,
+    placed_overlay_dx: 0.0,
+    placed_overlay_dy: 0.0,
     overlay_scale: 1.0,
     overlay_ground_drawn: Option::None,
     overlay_ground_drawn_fn: Option::None,
@@ -1039,6 +1043,8 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
   self.overlay_alpha == 1.0 &&
   self.overlay_dx == 0.0 &&
   self.overlay_dy == 0.0 &&
+  self.placed_overlay_dx == 0.0 &&
+  self.placed_overlay_dy == 0.0 &&
   self.overlay_scale == 1.0 &&
   self.overlay_ground_drawn is Option::None &&
   self.overlay_ground_drawn_fn is Option::None &&
@@ -1777,6 +1783,18 @@ fn Node::set_overlay_dy(self : Node, v : Double) -> Unit {
     self.motion.overlay_dy = v
   } else if v != 0.0 {
     self.motion_mut().overlay_dy = v
+  }
+}
+
+///|
+fn Node::set_placed_overlay(self : Node, dx : Double, dy : Double) -> Unit {
+  if self.motion.owned {
+    self.motion.placed_overlay_dx = dx
+    self.motion.placed_overlay_dy = dy
+  } else if dx != 0.0 || dy != 0.0 {
+    let m = self.motion_mut()
+    m.placed_overlay_dx = dx
+    m.placed_overlay_dy = dy
   }
 }
 

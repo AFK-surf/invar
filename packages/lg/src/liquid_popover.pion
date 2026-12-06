@@ -178,11 +178,11 @@ fn lm_menu_content_lens(w : Double, h : Double, target_r : Double, f : LiquidMor
   } else {
     1.0
   }
-  let size_k = lm_smoothstep(0.0, 0.25, 1.0 - size_ratio)
+  let size_k = lm_smoothstep(0.02, 0.25, 1.0 - size_ratio)
   let blur_k = clamp(f.content_blur / 5.0, 0.0, 1.0)
   let morph_k = dmax(dmax(lm_smoothstep(0.0, 0.85, r_excess), size_k), blur_k)
   let refr = 7.0 * morph_k
-  if f.content_blur > 0.05 || refr > 0.05 {
+  if f.content_blur > 0.12 || refr > 0.15 {
     paint::ContentLens::{
       blur: dmax(f.content_blur, 0.06),
       refraction: refr,
@@ -685,13 +685,14 @@ fn popover_attach_pill_trigger_morph(
     let _ = trig_pill.laid_size_told()
   }
   let live_pill_geom = fn() -> LivePillGeom {
-    // Use `laid_window_now()` (pre-offset layout bounds) for `op` and `trig_pill` so their own
-    // `morph_overlay` offset/scale animations never feed back into `tx_win` / `tx_mid`.
+    // Use `placed_window_base_now()` (placed window bounds excluding transient `morph_overlay`
+    // offsets) so `op` / `trig_pill`'s own recoil animations never feed back into `tx_win` / `tx_mid`
+    // and without triggering `laid_window_now()`'s `measured_now()` clock-rewind pass on every frame.
     // When `trig_pill` collapses along either axis (`nw <= 0 || nh <= 0`), keep both `last_pill_bounds`
     // and `last_op_bounds` frozen together so `tx_win` stays coherent with the retained pill rect.
     let mut pill_collapsed = false
     let (pill_x, pill_y, pill_w, pill_h_eff) = if trig_pill.alive() {
-      let (nx, ny, nw_raw, nh_raw) = trig_pill.laid_window_now()
+      let (nx, ny, nw_raw, nh_raw) = trig_pill.placed_window_base_now()
       if nw_raw > 0.0 && nh_raw > 0.0 {
         last_pill_bounds.v = (nx, ny, nw_raw, nh_raw)
         (nx, ny, nw_raw, nh_raw)
@@ -704,7 +705,7 @@ fn popover_attach_pill_trigger_morph(
       last_pill_bounds.v
     }
     let (ax, ay, aw, ah) = if !pill_collapsed && op.alive() {
-      let (nx, ny, nw, nh) = op.laid_window_now()
+      let (nx, ny, nw, nh) = op.placed_window_base_now()
       if nw > 0.0 && nh > 0.0 {
         last_op_bounds.v = (nx, ny, nw, nh)
         (nx, ny, nw, nh)
@@ -760,6 +761,8 @@ fn popover_attach_pill_trigger_morph(
   // decays C^infty-smoothly via critically-damped additive error decay with zero endpoint acceleration step.
   let reopen_blend : signals::Signal[Option[ReopenBlend]] = signals::signal(None)
   let close_blend : signals::Signal[Option[CloseBlend]] = signals::signal(None)
+  let blend_gen : signals::Ref[Int] = ui::ref_new(0)
+  let close_trig_memo : signals::Ref[Option[(Double, Double, Double, Int, (Double, Double, Double))]] = ui::ref_new(None)
   let is_open_rest = fn(t : Double) -> Bool {
     match reopen_blend.untracked() {
       Some(rb) => t >= rb.t_end - 0.0005
@@ -876,7 +879,12 @@ fn popover_attach_pill_trigger_morph(
     }
   }
   let eval_close_trig = fn(t : Double, f : LiquidMorphFrame) -> (Double, Double, Double) {
-    match close_blend.untracked() {
+    let gen = blend_gen.v
+    match close_trig_memo.v {
+      Some((mt, mp, mfd, mg, res)) if mt == t && mp == f.push_dy && mfd == f.final_dy && mg == gen => return res
+      _ => ()
+    }
+    let out = match close_blend.untracked() {
       Some(cb) => {
         let t_eff = dmax(t, cb.t0)
         let base_push = f.push_dy
@@ -899,6 +907,8 @@ fn popover_attach_pill_trigger_morph(
       }
       None => (f.push_dy, lm_impact_scale(t, f.final_dy.abs()), lm_delayed_close_width(t))
     }
+    close_trig_memo.v = Some((t, f.push_dy, f.final_dy, gen, out))
+    out
   }
   let eval_open_trig = fn(t : Double, rb : ReopenBlend) -> (Double, Double, Double) {
     let base_wp = lm_open_trigger_width(dmin(t, lm_open_duration_ms / 1000.0))
@@ -1082,7 +1092,7 @@ fn popover_attach_pill_trigger_morph(
       let tail_k = lm_smoothstep(0.01, 0.22, 1.0 - wp)
       4.5 * emerge_k * dmax(clamp(b / 1.8, 0.0, 1.0), tail_k)
     }
-    if b > 0.05 || refr > 0.05 {
+    if b > 0.12 || refr > 0.15 {
       paint::ContentLens::{ blur: dmax(b, 0.06), refraction: refr, bezel: 12.0, alpha: a }
     } else {
       paint::ContentLens::none()
@@ -1252,10 +1262,10 @@ fn popover_attach_pill_trigger_morph(
   let mut bi = 0
   while bi < bound_children.length() {
     let child = bound_children[bi]
-    let last_child_bounds : signals::Ref[(Double, Double, Double, Double)] = ui::ref_new(child.laid_window_now())
+    let last_child_bounds : signals::Ref[(Double, Double, Double, Double)] = ui::ref_new(child.placed_window_base_now())
     let live_child_bounds = fn() -> (Double, Double, Double, Double) {
       if child.alive() {
-        let (nx, ny, nw, nh) = child.laid_window_now()
+        let (nx, ny, nw, nh) = child.placed_window_base_now()
         if nw > 0.0 && nh > 0.0 {
           last_child_bounds.v = (nx, ny, nw, nh)
           return (nx, ny, nw, nh)
@@ -1351,6 +1361,7 @@ fn popover_attach_pill_trigger_morph(
     if trig.morph_owner != my_owner || superseded.untracked() {
       return
     }
+    blend_gen.v += 1
     reopen_blend.set(None)
     close_blend.set(next_cb)
     cur_morph_t.v = t_c0
@@ -1486,6 +1497,7 @@ fn popover_attach_pill_trigger_morph(
       } else {
         None
       }
+      blend_gen.v += 1
       close_blend.set(None)
       match cancel_close_delay.v {
         Some(c) => {
@@ -1627,6 +1639,7 @@ fn popover_attach_pill_trigger_morph(
           }
         }
       }
+      blend_gen.v += 1
       reopen_blend.set(next_blend)
       let target_end = match next_blend {
         Some(rb) => rb.t_end
