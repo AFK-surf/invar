@@ -1192,9 +1192,89 @@ fn lsf_stream3(seed : UInt64, steps : Int) -> Unit {
 }
 
 test "list stability fuzz 3: overlapping FLIP ways and quiet changes out of sight mid-way" {
-  for seed in [31UL, 32UL, 33UL] {
+  // (2474: inserting a fresh row above a row still sliding upward from a prior FLIP delete once turned
+  // FlipWay back past k=1.0 and pushed the sliding row over the row above it)
+  for seed in [31UL, 32UL, 33UL, 2474UL] {
     lsf_stream3(seed, 40)
   }
+}
+
+test "list stability: mid-FLIP insert above upward-sliding row prevents turn-back overlap" {
+  // Reproduces the exact turn-back overshoot mechanism: deleting rows below r31 gives r34..r40 strong
+  // upward velocity while r31 rests flush against r30 (`gap0 == 0`). Inserting a fresh row between r30
+  // and r31 couples r31 to the shared FlipWay's positive turn-back velocity (`k_peak > 1.0`), which
+  // without peak_left gating launches r31 straight backward over r30.
+  let r = lsf_rig(90, lsf_say(flips=true, est=30.0), fn(_) { 30.0 })
+  r.scroll.put(900.0)
+  r.tick(2)
+  // Step 1: delete r32 and r33 (60pt) below r31 in a transition so r34..r40 slide upward at high speed
+  // while r31 remains flush against r30's bottom.
+  let ks0 = r.keys.untracked()
+  let ks1 = lsf_without(lsf_without(ks0, ks0[32]), ks0[33])
+  r.set_keys(ks1, true)
+  // Advance 10 frames (~83ms) so r34..r40 have remaining upward travel < 60pt while still moving fast upward.
+  r.tick(10)
+  // Step 2: insert a 60pt fresh row directly between r30 and flush r31 so r34..r40 reverse (off_y < 0, v < 0 -> way.v > 0).
+  r.set_keys(lsf_insert(ks1, 31, r.fresh(60.0)), true)
+  for step in 0..<40 {
+    r.tick(1)
+    r.check_order("mid-FLIP insert step=\{step}")
+  }
+  r.rest()
+  r.check_rest("mid-FLIP insert rest")
+  r.done("mid-FLIP turn-back overlap guard")
+}
+
+test "list stability: anchor update resets scrolled_from_anchor so later quiet edits preserve follow_from limit" {
+  let clock = ref_new(0.0)
+  let ks : Array[Int] = []
+  for i in 0..<60 {
+    ks.push(i)
+  }
+  let keys = signals::signal_by(ks, same=fn(a, b) { array_is_int(a, b) })
+  let scroll = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let tree = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(p : View) {
+        let _ = p.width(Is(Some(390.0))).height(Is(Some(300.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              let _ = b.height(Is(Some(50.0))).words(Is("r\{k}"))
+            })
+          },
+          est=50.0,
+          place=place,
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let _ = tree.frame(390.0, 300.0, now=0.0)
+  scroll.put(900.0)
+  clock.v = 16.0
+  let _ = tree.frame(390.0, 300.0, now=clock.v)
+  // Wheel down +120: sets scrolled_from_anchor=true, then `s.fill` updates anchor and must reset it to false.
+  let _ = tree.wheel_at(100.0, 100.0, 0.0, 120.0, 0, clock.v)
+  clock.v = 32.0
+  let _ = tree.frame(390.0, 300.0, now=clock.v)
+  // Now set a `follow_from` limit on `place` (stores `place.at.from = Some(...)`).
+  place.follow_from(Some(18))
+  // Trigger a quiet offscreen edit with NO wheel (`x == anchor_x`): `s.fill` runs.
+  // If `scrolled_from_anchor` was reset to false, `place.at.from` is preserved; under M7 (missing reset),
+  // `s.fill` misclassifies this quiet edit as a hand scroll and clears `place.at.from` to None.
+  let next_ks = lsf_insert(keys.untracked(), 2, 100)
+  tree.event(clock.v, fn() { keys.set(next_ks) })
+  clock.v = 48.0
+  let _ = tree.frame(390.0, 300.0, now=clock.v)
+  debug_assert(
+    place.at.from is Some(_),
+    "quiet offscreen edit after wheel-triggered anchor_put must not clear place.at.from",
+  )
+  tree.dispose()
 }
 
 ///|

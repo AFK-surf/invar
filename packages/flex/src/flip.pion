@@ -106,6 +106,22 @@ pub fn FlipWay::ends(self : FlipWay) -> Double {
 }
 
 ///|
+/// Peak share `left(now)` reaches during this way (`> 1.0` when `v > 0` turns back before heading to 0).
+pub fn FlipWay::peak_left(self : FlipWay) -> Double {
+  if self.far <= 0.0 || self.said is Some(_) || self.v <= 0.0 {
+    return 1.0
+  }
+  let tr = come_turned(self.v, -self.far, Option::None)
+  (self.far + tr.s) / self.far
+}
+
+///|
+/// Same way started from rest (`v = 0.0`), so `left(now)` stays strictly in `[0.0, 1.0]`.
+pub fn FlipWay::from_rest(self : FlipWay) -> FlipWay {
+  FlipWay::{ at: self.at, far: self.far, v: 0.0, said: self.said, cached: false, cache_now: 0.0, cache_k: 0.0, cache_kv: 0.0 }
+}
+
+///|
 /// Item `i`'s offset drawn `now` and how fast it goes then (points, points a ms, each of its four).
 pub fn FlipWay::drawn(self : FlipWay, i : FlipItem, now : Double) -> ((Double, Double, Double, Double), (Double, Double, Double, Double)) {
   let (k, kv) = self.left(now)

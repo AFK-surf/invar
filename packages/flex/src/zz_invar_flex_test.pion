@@ -389,6 +389,37 @@ test "flex 26: move_ms, move_at, move_path, come_way, and FlipWay" {
   let (k0, _) = fw.left(1000.0)
   let (k1, _) = fw.left(fw.ends())
   debug_assert(near_f(k0, 1.0) && near_f(k1, 0.0), "FlipWay endpoints")
+  debug_assert(near_f(fw.peak_left(), 1.0), "FlipWay from rest has peak_left == 1.0")
+
+  // Turning back (v pointing away from 0, so dot > 0 -> way.v > 0) produces peak_left > 1.0 matching left(t).
+  let rev_item = FlipItem::{ off: (0.0, -38.0, 0.0, 0.0), v: (0.0, -0.35, 0.0, 0.0) }
+  let rev_fw = FlipWay::new(1000.0, [rev_item])
+  let pk = rev_fw.peak_left()
+  debug_assert(pk > 1.05, "reversing FlipWay must report peak_left > 1.0")
+  let mut max_sampled = 0.0
+  let mut dt = 0.0
+  while dt <= 250.0 {
+    let (ks, _) = rev_fw.left(1000.0 + dt)
+    if ks > max_sampled {
+      max_sampled = ks
+    }
+    dt += 1.0
+  }
+  debug_assert((pk - max_sampled).abs() < 0.005, "peak_left must match sampled maximum of left(t)")
+
+  // from_rest() clamps left(t) strictly to [0, 1], and said/toward ways report peak_left == 1.0.
+  let calm = rev_fw.from_rest()
+  debug_assert(near_f(calm.peak_left(), 1.0), "from_rest must report peak_left == 1.0")
+  let mut dt2 = 0.0
+  while dt2 <= 250.0 {
+    let (ks, _) = calm.left(1000.0 + dt2)
+    debug_assert(ks >= -0.0001 && ks <= 1.0001, "from_rest left(t) must stay in [0, 1]")
+    dt2 += 2.0
+  }
+  let toward = FlipWay::new(1000.0, [FlipItem::{ off: (0.0, -38.0, 0.0, 0.0), v: (0.0, 0.35, 0.0, 0.0) }])
+  debug_assert(near_f(toward.peak_left(), 1.0), "toward FlipWay must report peak_left == 1.0")
+  let said_fw = FlipWay::new(1000.0, [rev_item], said=(200.0, fn(u) { u }))
+  debug_assert(near_f(said_fw.peak_left(), 1.0), "said FlipWay must report peak_left == 1.0")
 }
 
 test "flex 27: gone_empty collapses empty container" {

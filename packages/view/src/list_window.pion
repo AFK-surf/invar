@@ -6728,9 +6728,39 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               _ => None
             }
             // (on a flight's rise from where the flight sets out: the frame its change is drawn in, where that is later)
-            let way = match said {
+            let mut way = match said {
               Some((t, w)) => flex::FlipWay::new(t, list, said=w)
               None => flex::FlipWay::new(at, list)
+            }
+            // When a new FLIP reverses the previous motion (`way.v > 0`), `come_way` turns back past
+            // `k = 1.0` (`k_peak > 1.0`). Because `top_i(k) - bot_{i-1}(k)` is concave over `[1.0, k_peak]`
+            // (growing rows clamp at height 0), checking `k = k_peak` catches any turn-back overshoot that
+            // would push a row over its predecessor (e.g. a row inserted above a row still sliding upward).
+            let k_peak = way.peak_left()
+            if k_peak > 1.0 {
+              let mut prev_bot = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+              for k in order {
+                match collections::ordered_map_get_mapkey(after, k) {
+                  Some((_, ay, _, ah)) => {
+                    let (off_y, off_h) = match collections::ordered_map_get_mapkey(items, k) {
+                      Some(it) => (it.off.1, it.off.3)
+                      Option::None => (0.0, 0.0)
+                    }
+                    let is_whole = Option::Some(k) == next_whole || collections::ordered_map_contains_mapkey(was_whole, k)
+                    let is_grow = !is_whole && (collections::ordered_map_contains_mapkey(fresh, k) || (collections::ordered_map_contains_mapkey(flip_new, k) && off_h > 0.5))
+                    let dy = off_y * k_peak
+                    let dh = off_h * k_peak
+                    let drawn_h = if is_grow && dh > 0.0 { dmax(0.0, ah - dh) } else { ah }
+                    let drawn_top = ay + dy
+                    if drawn_top < prev_bot - 0.5 {
+                      way = way.from_rest()
+                      break
+                    }
+                    prev_bot = dmax(prev_bot, drawn_top + drawn_h)
+                  }
+                  Option::None => ()
+                }
+              }
             }
             flip_whole.clear()
             match next_whole {
