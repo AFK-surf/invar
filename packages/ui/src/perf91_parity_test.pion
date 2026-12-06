@@ -368,3 +368,84 @@ test "arch-i2: next_ride_group_id reserves IDs cross-window until host group_dro
   }
   ride_groups_made.v = saved_made
 }
+
+test "arch-i2: closing a secondary window drops and releases its ride_groups_reserved without disturbing primary" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let scroll_main = view::Scroll::list()
+      let _ = root.box(fn(col : view::View) -> Unit {
+        let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+        let _ = col.scrolls_window(
+          scroll_main,
+          fn() { collections::arr_makei(12, fn(k) { k }) },
+          est=48.0,
+          follows=fn() { false },
+          fn(row : view::View, _i : Int) -> Unit {
+            let _ = row.height(view::Live::Is(Some(48.0))).ground(view::Live::Is(0x448844FFL))
+          },
+        )
+      })
+    },
+    windows_beside=true,
+    platform=2,
+  )
+  t.set_groups(true)
+  t.check_looks(false)
+  let scroll_sec = view::Scroll::list()
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(col : view::View) -> Unit {
+        let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+        let _ = col.scrolls_window(
+          scroll_sec,
+          fn() { collections::arr_makei(20, fn(k) { k }) },
+          est=48.0,
+          follows=fn() { false },
+          fn(row : view::View, _i : Int) -> Unit {
+            let _ = row.height(view::Live::Is(Some(48.0))).ground(view::Live::Is(0x3366CCFFL))
+          },
+        )
+      })
+    }
+  })
+  let w = open_and_mount_window("arch-i2-sec")
+  u91_check(w > 0, "secondary window did not open")
+  t.draw()
+  t.frame()
+  let main_ids : Array[Int] = []
+  let it_m = collections::ordered_map_iter_lazy(ride_groups)
+  while true {
+    match (it_m.next)() {
+      Some((k, _)) => main_ids.push(k)
+      None => break
+    }
+  }
+  let sec_ids : Array[Int] = []
+  t.in_window(w, fn() -> Unit {
+    let it_s = collections::ordered_map_iter_lazy(ride_groups)
+    while true {
+      match (it_s.next)() {
+        Some((k, _)) => sec_ids.push(k)
+        None => break
+      }
+    }
+  })
+  u91_check(main_ids.length() > 0 && sec_ids.length() > 0, "both windows must register real ride groups")
+  window_close_here(w)
+  t.frame()
+  let mut leaked = 0
+  for k in sec_ids {
+    if ride_groups_reserved.contains(k) {
+      leaked += 1
+    }
+  }
+  u91_check(leaked == 0, "secondary window close leaked reserved IDs: " + leaked.to_string())
+  let mut kept_main = 0
+  for k in main_ids {
+    if ride_groups_reserved.contains(k) {
+      kept_main += 1
+    }
+  }
+  u91_check(kept_main == main_ids.length(), "primary window reserved IDs must remain intact after secondary close")
+  t.dispose()
+}

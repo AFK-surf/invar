@@ -638,6 +638,8 @@ fn dispose_secondary_window_runtime() -> Unit {
   list_hand_forget()
   island_watches_clear()
   frame_watches_let_go()
+  ride_let_go_all()
+  ride_groups_told()
   the_ctx.v.let_go()
 }
 
