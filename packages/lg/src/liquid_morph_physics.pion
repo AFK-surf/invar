@@ -99,11 +99,11 @@ pub fn lm_impact_scale(t : Double, travel : Double) -> Double {
   clamp(1.0 - depth * pulse, 0.92, 1.02)
 }
 
-/// Open wide-trigger width contraction (`1.0 -> 0.0`, `pill_w -> pill_h`, critically damped `omega0 = 53.0, zeta = 1.0`):
+/// Open wide-trigger width contraction (`1.0 -> 0.0`, `pill_w -> pill_h`, critically damped `omega0 = 55.0, zeta = 1.0`):
 /// contracts C1-smoothly across all pill widths and frame rates while keeping the merged Blob A + platter
-/// outer silhouette at `+33ms` compact (`~81x45pt` vs iOS 27.0's `78x44pt`).
+/// outer silhouette at `+33ms` compact (`~78x45pt` matching native iOS 27.0's `78x44pt`).
 pub fn lm_open_trigger_width(t : Double) -> Double {
-  clamp(1.0 - lm_step_response(t, 53.0, 1.0), 0.0, 1.0)
+  clamp(1.0 - lm_step_response(t, 55.0, 1.0), 0.0, 1.0)
 }
 
 /// Close wide-trigger width re-expansion (`0.0 -> 1.0`, crossing `1.0` at `~320ms`, horizontal splash `+1.016`
@@ -112,27 +112,27 @@ pub fn lm_close_trigger_width(t : Double) -> Double {
   lm_step_response(t, 13.0, 0.795)
 }
 
-/// Delay (seconds) before Blob A begins re-expanding horizontally during close (`0.100s`), aligning
+/// Delay (seconds) before Blob A begins re-expanding horizontally during close (`0.095s`), aligning
 /// multi-button and wide-pill capsule shoulder unfold with native iOS 27.0 (`+217ms` still compact,
 /// `+233ms` right icon half-exposed).
-pub let lm_close_blob_a_delay_s : Double = 0.100
+pub let lm_close_blob_a_delay_s : Double = 0.095
 
 /// Monotonic time gate (seconds) at which Blob A's glass & lens activate inside the closing droplet
-/// (`0.105s`, when `lm_delayed_close_width(0.105) ≈ 0.002` is a compact `core`-sized pebble strictly inside Blob B).
+/// (`0.105s`, when `lm_delayed_close_width(0.105) ≈ 0.008` is a compact `core`-sized pebble strictly inside Blob B).
 pub let lm_close_blob_a_gate_s : Double = 0.105
 
 /// Delayed close capsule width progress for Blob A (`0.0 -> 1.0`, strictly monotonic from the `core`
 /// circle inside the droplet out to full pill width): holds `0.0` through `lm_close_blob_a_delay_s`
 /// so Blob A enters the merged liquid cluster at `lm_close_blob_a_gate_s` as a compact `core`-sized pebble
 /// strictly inside the closing droplet (`0pt` L/R protrusion for any pill width), then eases C1-smoothly into
-/// `lm_close_trigger_width(t)` over `[0.180, 0.400]s` (avoiding early velocity surge while staying `C0`-exact
-/// at the `0.400s` horizontal splash).
+/// `lm_close_trigger_width(t)` over `[0.155, 0.330]s` (revealing the right icon at `+233ms` like iOS 27.0
+/// while staying `C0`-exact at the `0.400s` horizontal splash).
 pub fn lm_delayed_close_width(t : Double) -> Double {
   let delay = lm_close_blob_a_delay_s
   let raw = lm_close_trigger_width(t)
   let td = if t - delay > 0.0 { t - delay } else { 0.0 }
   let delayed = lm_close_trigger_width(td)
-  let blend = lm_smoothstep(0.180, 0.400, t)
+  let blend = lm_smoothstep(0.165, 0.380, t)
   lm_lerp(delayed, raw, blend)
 }
 
@@ -156,12 +156,13 @@ pub fn lm_open_size_progress(raw_value : Double, scale_delta : Double) -> Double
   }
 }
 
-/// Vertical open drift (pt, unsigned; caller applies travel direction) kept gentle (`<= 16pt`) so bubble stays near bar.
+/// Vertical open drift (pt, unsigned; caller applies travel direction) matching native iOS 27.0's downward
+/// mid-flight expansion drop (`~18..25pt` at `+67/+117ms`, settling cleanly back to `0` by `340ms`).
 pub fn lm_open_drift(t : Double, menu_h : Double) -> Double {
   if t <= 0.0 {
     return 0.0
   }
-  let peak = clamp(0.055 * menu_h, 0.0, 16.0)
+  let peak = clamp(0.185 * menu_h, 0.0, 30.0)
   let pulse = (lm_step_response(t, 24.0, 0.60) - lm_step_response(t, 20.0, 0.90)) / 0.2865
   let pos_pulse = if pulse > 0.0 { pulse } else { 0.0 }
   let fade = 1.0 - lm_smoothstep(0.18, 0.34, t)
@@ -436,16 +437,16 @@ pub fn lm_eval_pill_morph(
   if !closing {
     let raw = lm_open_progress(t)
     let u = clamp(raw, 0.0, 1.0)
-    // Start width from a compact oval (`min(pill_w, core * 1.18)` ≈ 51.9pt for 44pt pills), growing
+    // Start width from a compact oval (`min(pill_w, core * 1.10)` ≈ 48.4pt for 44pt pills), growing
     // C^infty-monotonically with a pure power width curve (`u^lerp(1.56, 1.10, portrait_mix)`, zero
-    // smoothstep inflection) and gently eased height (`u^3.10 -> u^0.84` across `u in [0.18, 0.62]`),
-    // so the merged Blob A + platter outer silhouette at `+33ms` matches iOS 27.0's compact `78x44pt`
-    // oval and expands to `~124x100pt` at `+67ms` while keeping portrait menus balanced (`aspect ≈ 0.75`).
-    let pill_oval_w = dmin(pill_w, core * 1.18)
+    // smoothstep inflection) and responsive vertical expansion (`u^3.10 -> u^0.32` across `u in [0.18, 0.58]`),
+    // matching native iOS 27.0's compact `+33ms` horizontal oval (`~78x45pt`) and full downward drop at
+    // `+67ms` (`~125pt` tall) and `+117ms` (`~144pt` tall) relative to background cards.
+    let pill_oval_w = dmin(pill_w, core * 1.10)
     let portrait_mix = if menu_w > 0.0 { lm_smoothstep(0.9, 1.1, menu_h / menu_w) } else { 0.0 }
     let w_prog = dmath::pow(u, lm_lerp(1.56, 1.10, portrait_mix))
     let h_mix = lm_smoothstep(0.18, 0.62, u)
-    let h_prog = lm_lerp(dmath::pow(u, 3.10), dmath::pow(u, 0.84), h_mix)
+    let h_prog = lm_lerp(dmath::pow(u, 3.10), dmath::pow(u, lm_lerp(0.84, 0.96, portrait_mix)), h_mix)
     let cur_w = clamp(lm_lerp(pill_oval_w, menu_w, w_prog), core, menu_w)
     let cur_h = clamp(lm_lerp(core, menu_h, h_prog), core, menu_h)
     let interp_cx = lm_lerp(origin_cx, menu_w * 0.5, w_prog)
@@ -457,8 +458,9 @@ pub fn lm_eval_pill_morph(
     let max_x_raw = menu_w - cur_w
     let max_x = if max_x_raw > 0.0 { max_x_raw } else { 0.0 }
     let mx = clamp(interp_cx - cur_w * 0.5, min_x, max_x)
-    let my_raw = interp_cy + drift_y - cur_h * 0.5
-    let my = if my_raw > 0.0 { my_raw } else { 0.0 }
+    // Keep `my` C^infty smooth (no hard `max(0.0, my_raw)` brick-wall clamp) so `Above` popovers
+    // (`final_dy < 0`, `drift_y < 0`) arc smoothly without hitting a 1-frame velocity stop at `my == 0`.
+    let my = interp_cy + drift_y - cur_h * 0.5
     let radius = lm_open_corner_radius(cur_w, cur_h, menu_w, menu_h, target_r, t)
     // Stay merged through `t ~ 0.047s` (`open_anchor_scale > 0.15`) so `+33ms` lifts blurred trigger
     // content cleanly on top of the opening oval, then unmerge cleanly before menu text enters at `0.050s`.

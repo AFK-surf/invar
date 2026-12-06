@@ -159,8 +159,8 @@ test "LiquidMorphPhysics iOS 27.0 visual calibration timetable (blur, capsule un
   let w_c233 = 44.0 + (144.0 - 44.0) * lm_delayed_close_width(0.233)
   debug_assert(w_gate <= 46.0, "close Blob A at gate must stay compact core pebble <= 46pt (got \{w_gate})")
   debug_assert(w_c167 <= 76.0, "close +167ms 3-button capsule must not show wide shoulders <= 76pt (got \{w_c167})")
-  debug_assert(w_c217 <= 106.0, "close +217ms 3-button capsule keeps right gear hidden <= 106pt (got \{w_c217})")
-  debug_assert(w_c233 >= 104.0 && w_c233 <= 122.0, "close +233ms 3-button capsule half-exposes gear (got \{w_c233})")
+  debug_assert(w_c217 <= 110.0, "close +217ms 3-button capsule keeps right gear hidden <= 110pt (got \{w_c217})")
+  debug_assert(w_c233 >= 111.0 && w_c233 <= 126.0, "close +233ms 3-button capsule half-exposes right gear (got \{w_c233})")
 
   // 3. Close droplet plump early width (+150/+167ms) + narrow V-neck chin depth (+217/+233/+250ms) on 250x151 menu & 144x44 pill.
   let fc150 = lm_eval_pill_morph(242.0, 8.0, 144.0, 44.0, 264.0, 142.0, 8.0, 250.0, 151.0, 30.0, 1.0, true, 0.150)
@@ -174,16 +174,18 @@ test "LiquidMorphPhysics iOS 27.0 visual calibration timetable (blur, capsule un
   debug_assert(fc233.cur_h >= 69.0 && fc233.cur_h <= 78.0, "close +233ms V-neck chin height (got \{fc233.cur_h})")
   debug_assert(fc250.cur_h >= 62.0 && fc250.cur_h <= 72.0, "close +250ms V-neck chin height (got \{fc250.cur_h})")
 
-  // 4. Wide-pill open timetable on 250x151 menu & 122x44 pill (locking BOTH platter and merged Blob A + platter outer union).
+  // 4. Wide-pill open timetable on 250x151 menu & 122x44 pill (locking platter size, bottom-edge position, and +33ms merged outer union).
   let fo33 = lm_eval_pill_morph(16.0, 8.0, 122.0, 44.0, 77.0, 16.0, 8.0, 250.0, 151.0, 30.0, -1.0, false, 0.033)
   let fo67 = lm_eval_pill_morph(16.0, 8.0, 122.0, 44.0, 77.0, 16.0, 8.0, 250.0, 151.0, 30.0, -1.0, false, 0.067)
+  let fo117 = lm_eval_pill_morph(16.0, 8.0, 122.0, 44.0, 77.0, 16.0, 8.0, 250.0, 151.0, 30.0, -1.0, false, 0.117)
   let trig_w33 = 44.0 + (122.0 - 44.0) * lm_open_trigger_width(0.033)
   let trig_l33 = 61.0 - trig_w33 * 0.5
   let trig_r33 = 61.0 + trig_w33 * 0.5
   let union_w33 = dmax(fo33.mx + fo33.cur_w, trig_r33) - dmin(fo33.mx, trig_l33)
-  debug_assert(union_w33 >= 70.0 && union_w33 <= 82.0 && fo33.cur_h >= 44.0 && fo33.cur_h <= 46.5, "open +33ms merged outer union must match iOS ~78x44pt (union_w=\{union_w33}, platter=\{fo33.cur_w}x\{fo33.cur_h}, trig_w=\{trig_w33})")
+  debug_assert(union_w33 >= 70.0 && union_w33 <= 80.5 && fo33.cur_h >= 44.0 && fo33.cur_h <= 47.0, "open +33ms merged outer union must match iOS ~78x44pt (union_w=\{union_w33}, platter=\{fo33.cur_w}x\{fo33.cur_h}, trig_w=\{trig_w33})")
   debug_assert(fo33.open_anchor_scale > 0.15 && fo33.content_opacity == 0.0, "open +33ms keeps blurred trigger merged and menu hidden")
-  debug_assert(fo67.cur_w >= 118.0 && fo67.cur_w <= 134.0 && fo67.cur_h >= 96.0 && fo67.cur_h <= 113.0, "open +67ms oval must match iOS ~128x107pt (got \{fo67.cur_w}x\{fo67.cur_h})")
+  debug_assert(fo67.cur_w >= 114.0 && fo67.cur_w <= 134.0 && fo67.my + fo67.cur_h >= 115.0 && fo67.my + fo67.cur_h <= 145.0, "open +67ms oval & bottom edge must match iOS ~120..135pt drop (got w=\{fo67.cur_w}, bot=\{fo67.my + fo67.cur_h})")
+  debug_assert(fo117.my + fo117.cur_h >= 143.0 && fo117.my + fo117.cur_h <= 168.0, "open +117ms bottom edge must reach near settled depth (got bot=\{fo117.my + fo117.cur_h})")
   debug_assert(fo67.content_opacity >= 0.30 && fo67.content_blur >= 5.5, "open +67ms shows blurred menu-row bands (a=\{fo67.content_opacity}, b=\{fo67.content_blur})")
 
   // 5. Strict non-overlapping open crossfade across 0..420ms at 1ms step (zero words_over at any FPS).

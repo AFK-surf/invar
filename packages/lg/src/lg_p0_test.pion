@@ -2395,6 +2395,127 @@ test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
   tv.dispose()
 }
 
+test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // 1. Double reversal (open 460ms -> close 200ms -> reopen 20ms -> close again):
+  // `start_close` must not drop an active `reopen_blend` residual and jump panel height by ~10pt in 1ms.
+  let opened_d = signals::signal(false)
+  let td = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened_d.get() },
+          fn(v : Bool) -> Unit { opened_d.set(v) },
+          fn() { "DblTrig" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "DblPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+      })
+    })
+  })
+  td.run_shown(springs_out)
+  let tree_d = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); td.dispose(); return } }
+  opened_d.set(true)
+  td.run_for(460.0)
+  let dbl_id = match td.drawn_by_name("DblPanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "DblPanel must be mounted"); td.dispose(); return }
+  }
+  opened_d.set(false)
+  td.run_for(200.0)
+  opened_d.set(true)
+  td.run_for(20.0)
+  opened_d.set(false)
+  let mut prev_dh = tree_d.ground_drawn_of(dbl_id).dh
+  let mut max_step = 0.0
+  let mut max_ms = 0
+  let mut k = 0
+  // Sweep 0..380ms at 1ms steps so we cover the entire settle delay AND the actual `start_close` transition.
+  while k < 380 {
+    td.frame(ms=1.0)
+    let next_dh = tree_d.ground_drawn_of(dbl_id).dh
+    let step = (next_dh - prev_dh).abs()
+    if step > max_step {
+      max_step = step
+      max_ms = k + 1
+    }
+    prev_dh = next_dh
+    k += 1
+  }
+  debug_assert(max_step <= 3.5, "double reversal panel dh must not snap across settle/start_close (max_step=\{max_step} at \{max_ms}ms)")
+  td.dispose()
+
+  // 2. Mid-close reopen at 100ms must preserve content opacity/blur continuity (no 1ms flash from 6% -> 43%).
+  let body_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let opened_a = signals::signal(false)
+  let ta = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened_a.get() },
+          fn(v : Bool) -> Unit { opened_a.set(v) },
+          fn() { "AlphaTrig" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "AlphaPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              body_ref.v = Some(w)
+              let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+      })
+    })
+  })
+  ta.run_shown(springs_out)
+  let tree_a = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); ta.dispose(); return } }
+  opened_a.set(true)
+  ta.run_for(460.0)
+  let alpha_id = match ta.drawn_by_name("AlphaPanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "AlphaPanel must be mounted"); ta.dispose(); return }
+  }
+  let body = match body_ref.v { Some(v) => v; None => { debug_assert(false, "body"); ta.dispose(); return } }
+  let eff_alpha = fn() -> Double {
+    let a = p0_drawn_alpha(ta, body)
+    let l = tree_a.content_lens_of(alpha_id)
+    if l.blur > 0.05 { a * l.alpha } else { a }
+  }
+  opened_a.set(false)
+  ta.run_for(100.0)
+  let before_a = eff_alpha()
+  opened_a.set(true)
+  ta.frame(ms=1.0)
+  let after_a = eff_alpha()
+  debug_assert(
+    (after_a - before_a).abs() <= 0.05,
+    "100ms reopen +1ms effective Body alpha must stay continuous (before=\{before_a}, after=\{after_a})",
+  )
+  ta.dispose()
+}
+
 test "lg_pill_popover_reopen_timing_sweep_smooth_without_endpoint_stop" {
   ui::set_glass_solid(None)
   ui::set_reduced_motion(None)

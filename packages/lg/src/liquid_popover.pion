@@ -15,12 +15,12 @@ fn popover_fade_ink(c : Int64, share : Double) -> Int64 {
 /// Critically-damped additive error decay rate (`rad/s`) for mid-close reopen handoff.
 /// Two decay frequencies are used intentionally:
 /// - `reopen_decay_omega = 20.0` governs panel rect (`mx/my/cur_w/cur_h/radius`) and trigger vertical recoil/impact scale.
-/// - `reopen_trig_width_omega = 53.0` matches `lm_open_trigger_width`'s natural frequency so trigger capsule width retracts at native open speed.
+/// - `reopen_trig_width_omega = 55.0` matches `lm_open_trigger_width`'s natural frequency so trigger capsule width retracts at native open speed.
 /// `e(tau) = (e0 + (v_err0 + omega * e0) * tau) * exp(-omega * tau)` is C^infty smooth everywhere
 /// with exact C0 (`e(0) = e0`) and C1 (`e'(0) = v_err0`) handoff and zero endpoint acceleration step.
 let reopen_decay_omega : Double = 20.0
 
-let reopen_trig_width_omega : Double = 53.0
+let reopen_trig_width_omega : Double = 55.0
 
 /// Minimum decay window (seconds) after reopen; extended up to `reopen_max_decay_s` so even
 /// large panel displacements decay below 0.05pt before snapping to `ground_as_laid`.
@@ -92,6 +92,8 @@ struct ReopenBlend {
   trig_wp0 : Double
   trig_wp_v0 : Double
   anchor_scale0 : Double
+  opacity0 : Double
+  blur0 : Double
 }
 
 fn reopen_decay_basis(t : Double, rb : ReopenBlend) -> Option[(Double, Double)] {
@@ -213,7 +215,7 @@ pub fn liquid_popover_surface_decorate(
                         stage,
                         solid=s,
                         dark=d,
-                        merge=8.0 * f.open_anchor_scale,
+                        merge=5.0 * f.open_anchor_scale,
                         layer=layer,
                         break_gap=break_gap,
                       ),
@@ -733,8 +735,8 @@ fn popover_attach_pill_trigger_morph(
               raw_value: f.raw_value,
               push_dy: f.push_dy,
               platter_active: true,
-              content_opacity: f.content_opacity,
-              content_blur: f.content_blur,
+              content_opacity: clamp(lm_lerp(rb.opacity0, f.content_opacity, s), 0.0, 1.0),
+              content_blur: dmax(0.0, lm_lerp(rb.blur0, f.content_blur, s)),
               final_dy: f.final_dy,
               open_anchor_scale: dmax(f.open_anchor_scale, reopen_anchor),
               blob_a_emerge: f.blob_a_emerge,
@@ -1174,8 +1176,16 @@ fn popover_attach_pill_trigger_morph(
     if leaving {
       let cause = v.cause_at()
       let t_open = t_way.value_at(cause)
-      let settle_delay_ms = if t_open < 0.23 {
-        dmin(180.0, (0.23 - t_open) * 1000.0)
+      let reopen_settle = match reopen_blend.untracked() {
+        Some(rb) if rb.blend_panel => {
+          v.note_way_reversed(cause)
+          dmax(0.23, rb.t0 + 0.30)
+        }
+        _ => 0.23
+      }
+      let max_delay_ms = if reopen_settle > 0.23 { 320.0 } else { 180.0 }
+      let settle_delay_ms = if t_open < reopen_settle {
+        dmin(max_delay_ms, (reopen_settle - t_open) * 1000.0)
       } else {
         0.0
       }
@@ -1303,6 +1313,8 @@ fn popover_attach_pill_trigger_morph(
             trig_wp0: cs.wp0,
             trig_wp_v0: cs.wp_v0,
             anchor_scale0: if blend_panel { f0.blob_a_emerge } else { 0.0 },
+            opacity0: f0.content_opacity,
+            blur0: f0.content_blur,
           })
         }
         None =>
@@ -1336,6 +1348,8 @@ fn popover_attach_pill_trigger_morph(
                 trig_wp0: trig_wp0,
                 trig_wp_v0: trig_wp_v0,
                 anchor_scale0: 0.0,
+                opacity0: 0.0,
+                blur0: 0.0,
               })
             }
             None => None
