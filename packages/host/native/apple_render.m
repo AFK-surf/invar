@@ -165,6 +165,8 @@ typedef struct {
   uint32_t ad_track_mask;
   int last_through_n;
   float last_through_tid[MB_THROUGH];
+  uint64_t last_atlas_seq;
+  uint64_t shown_atlas_overwrite_seq;
   id<MTLTexture> veil_tex[2];
   int veil_cur;
   MBVeilSlot veil_slots[MB_VEIL_MAX];
@@ -324,6 +326,8 @@ typedef struct {
   // (a PAGES op, px NULL: the atlas, `pages` pages from here on, `tex` made for it (CFBridgingRetain'd))
   int pages;
   void *tex;
+  // (touches a previously occupied texel or shrinks pages: drain inflight GPU work and invalidate glass slots)
+  int overwrite;
 } AtlasPut;
 // the PAGES ops kept and not yet done (under present_mu); how many pages each texture has, the most there are where
 // pages failed to be made, and how many times they did (the thread that draws: atlas_pages_put)
@@ -335,6 +339,10 @@ static void atlas_ops_kick(void);
 static AtlasPut *atlas_puts;
 static size_t atlas_puts_n, atlas_puts_cap, atlas_puts_head;
 static uint64_t atlas_seq;
+static _Atomic uint64_t atlas_overwrite_seq;
+// each atlas's occupied texels per page: lazy 1-bit bitmap per 512x512 plot (32 KiB per touched plot),
+// guarded by present_mu
+static uint64_t **atlas_occ[2][MB_ATLAS_PAGES_MOST];
 // glass (packages/ui/src/glass.pion): the passes that blur what is under it (into the copy, 8 bits a channel, and into the rest,
 // half floats), the copies they work in (level j is 1/2^j of the largest capture yet, the glass and the blur's margin
 // round it, not of the target: a composer's strip, not the window; tmp for a Gaussian's first half), the GPU's time of
@@ -2657,6 +2665,75 @@ void mb_render_set_size(double w, double h, double scale) {
   }
 }
 
+static void slots_invalidate(void);
+
+static int atlas_occ_side(int c) { return c ? MB_ATLAS_COLOR_SIDE : MB_ATLAS_SIDE; }
+
+static void atlas_occ_free_page(int c, int p) {
+  if (c < 0 || c > 1 || p < 0 || p >= MB_ATLAS_PAGES_MOST || !atlas_occ[c][p]) return;
+  int grid = (atlas_occ_side(c) + 511) >> 9;
+  int total = grid * grid;
+  for (int i = 0; i < total; i++) free(atlas_occ[c][p][i]);
+  free(atlas_occ[c][p]);
+  atlas_occ[c][p] = NULL;
+}
+
+// Pages from `from` on gone: their texels are no longer occupied on the shrunk texture.
+static void atlas_occ_drop_from(int c, int from) {
+  for (int p = from < 0 ? 0 : from; p < MB_ATLAS_PAGES_MOST; p++) atlas_occ_free_page(c, p);
+}
+
+// Marks the texels x, y, w x h of atlas `color` occupied (caller holds present_mu). Fresh appends return 0; any
+// overwrite of previously written texels (shelf/plot eviction or post-reset reuse of the same MTLTexture) returns 1.
+static int atlas_occ_mark(int color, int x, int y, int w, int h) {
+  int c = color ? 1 : 0;
+  int side = atlas_occ_side(c);
+  int grid = (side + 511) >> 9;
+  if (w <= 0 || h <= 0 || x < 0 || y < 0 || side <= 0 || grid <= 0) return 1;
+  int page = y / side;
+  int py_in = y - page * side;
+  if (page < 0 || page >= MB_ATLAS_PAGES_MOST || x + w > side || py_in + h > side) return 1;
+  if (!atlas_occ[c][page]) {
+    atlas_occ[c][page] = (uint64_t **)calloc((size_t)grid * (size_t)grid, sizeof(uint64_t *));
+    if (!atlas_occ[c][page]) return 1;
+  }
+  uint64_t **plots = atlas_occ[c][page];
+  int overlap = 0;
+  int px0 = x >> 9, px1 = (x + w - 1) >> 9;
+  int py0 = py_in >> 9, py1 = (py_in + h - 1) >> 9;
+  for (int py = py0; py <= py1; py++) {
+    int gy0 = py << 9;
+    int ly0 = py_in > gy0 ? py_in - gy0 : 0;
+    int ly1 = (py_in + h) < (gy0 + 512) ? (py_in + h - gy0) : 512;
+    for (int px = px0; px <= px1; px++) {
+      int idx = py * grid + px;
+      uint64_t *bits = plots[idx];
+      if (!bits) {
+        bits = (uint64_t *)calloc(512 * 8, sizeof(uint64_t));
+        if (!bits) return 1;
+        plots[idx] = bits;
+      }
+      int gx0 = px << 9;
+      int lx0 = x > gx0 ? x - gx0 : 0;
+      int lx1 = (x + w) < (gx0 + 512) ? (x + w - gx0) : 512;
+      int w0 = lx0 >> 6, w1 = (lx1 - 1) >> 6;
+      for (int ly = ly0; ly < ly1; ly++) {
+        uint64_t *row = bits + (size_t)ly * 8;
+        for (int wi = w0; wi <= w1; wi++) {
+          int b0 = (wi == w0) ? (lx0 & 63) : 0;
+          int b1 = (wi == w1) ? (((lx1 - 1) & 63) + 1) : 64;
+          uint64_t hi = (b1 == 64) ? ~0ULL : ((1ULL << b1) - 1ULL);
+          uint64_t lo = (b0 == 0) ? 0ULL : ((1ULL << b0) - 1ULL);
+          uint64_t mask = hi & ~lo;
+          if (row[wi] & mask) overlap = 1;
+          row[wi] |= mask;
+        }
+      }
+    }
+  }
+  return overlap;
+}
+
 // A glyph's pixels for an atlas, kept to be put in before the next frame drawn (atlas_puts, above).
 void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
   if (w <= 0 || h <= 0) return;
@@ -2676,7 +2753,9 @@ void mb_atlas_upload(int color, int x, int y, int w, int h, const void *px) {
       atlas_puts = realloc(atlas_puts, atlas_puts_cap * sizeof *atlas_puts);
     }
   }
-  atlas_puts[atlas_puts_n++] = (AtlasPut){++atlas_seq, color, x, y, w, h, copy, 0, NULL};
+  int ow = atlas_occ_mark(color, x, y, w, h);
+  if (ow) atomic_fetch_add_explicit(&atlas_overwrite_seq, 1, memory_order_relaxed);
+  atlas_puts[atlas_puts_n++] = (AtlasPut){++atlas_seq, color, x, y, w, h, copy, 0, NULL, ow};
   os_unfair_lock_unlock(&present_mu);
 }
 
@@ -2713,7 +2792,11 @@ static void atlas_pages_put(int color, id<MTLTexture> t) {
 }
 
 // The glyphs kept put into the atlases, in order, those numbered up to `upto`.
-static void atlas_flush(uint64_t upto) {
+// `held_permits`: how many permits of `inflight` the caller already holds (0 or 1). Before any upload that overwrites
+// previously occupied atlas texels, wait for the remaining in-flight GPU command buffers to finish sampling the old
+// texels and invalidate cached glass slots.
+static void atlas_flush(uint64_t upto, int held_permits) {
+  int drained = 0;
   for (;;) {
     os_unfair_lock_lock(&present_mu);
     AtlasPut p = {0};
@@ -2721,6 +2804,15 @@ static void atlas_flush(uint64_t upto) {
     if (has) p = atlas_puts[atlas_puts_head++];
     os_unfair_lock_unlock(&present_mu);
     if (!has) return;
+    if (p.overwrite && !drained) {
+      if (inflight) {
+        int need = 3 - held_permits;
+        for (int i = 0; i < need; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+        for (int i = 0; i < need; i++) dispatch_semaphore_signal(inflight);
+      }
+      slots_invalidate();
+      drained = 1;
+    }
     if (p.tex) {
       atlas_pages_put(p.color, (__bridge_transfer id<MTLTexture>)p.tex);
       os_unfair_lock_lock(&present_mu);
@@ -2761,7 +2853,6 @@ static id<MTLTexture> level_tex(MTLPixelFormat format, int w, int h) {
 
 // the last capture's blur is kept to be shown again (encode, below)
 static int kept_ok;
-static void slots_invalidate(void);
 static void glass_forget(void);
 
 static void ensure_levels(int w, int h, int cap_w, int cap_h) {
@@ -6038,6 +6129,7 @@ static id<MTLBuffer> ring_put(const float *f, int32_t count, double r, double g,
 static int same_as_shown(const float *f, int32_t count, double r, double g, double b) {
   if (atomic_load(&rw->ad_settling)) return 0;
   if (!shown_ok || shown_streams || mlayer.presentsWithTransaction || count != last_count) return 0;
+  if (rw->shown_atlas_overwrite_seq != atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed)) return 0;
   if (vw != shown_w || vh != shown_h || vscale != shown_scale || r != last_bg[0] || g != last_bg[1] || b != last_bg[2]) return 0;
   size_t n = (size_t)(count > 0 ? count : 0) * MB_INST;
   return n == 0 || (last_inst && memcmp(f, last_inst, n * sizeof(float)) == 0);
@@ -6294,7 +6386,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     fr->parts.whole = 1;
   }
   double p1 = CACurrentMediaTime();
-  atlas_flush(fr->atlas_seq);
+  atlas_flush(fr->atlas_seq, 1);
   at_w = fr->w;
   at_h = fr->h;
   at_scale = fr->scale;
@@ -6434,6 +6526,7 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   // (the last frame handed over had no drawable: not the one shown)
   if (atomic_exchange(&rw->missed, 0)) shown_ok = 0;
   if (atomic_load(&rw->gpu_failed)) shown_ok = 0;
+  uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);
   if (!opaque_changed && same_as_shown(f, count, r, g, b)) {
     // (what was said of it, nothing changed, not left for the next)
     dirty_told = dirty_whole = dirty_n = 0;
@@ -6442,6 +6535,10 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
     // (pages given back with no frame drawn after: done on the queue, so their memory goes now)
     atlas_ops_kick();
     return;
+  }
+  if (rw->shown_atlas_overwrite_seq != ow) {
+    rw->said.told = 1;
+    rw->said.whole = 1;
   }
   MBFrame *fr = [MBFrame new];
   fr->count = count;
@@ -6471,6 +6568,7 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   rw->last_through_n = through_n;
   memcpy(rw->last_through_tid, through_tid, sizeof through_tid);
   fr->atlas_seq = atlas_seq;
+  rw->last_atlas_seq = fr->atlas_seq;
   fr->lat = mb_latency_built();
   through_n = 0;
   int streams = 0;
@@ -6527,6 +6625,7 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   shown_h = vh;
   shown_scale = vscale;
   shown_streams = streams;
+  if (shown_ok) rw->shown_atlas_overwrite_seq = ow;
   mb_text_flush_ahead();
 }
 
@@ -6601,7 +6700,7 @@ int mb_render_adaptive_step(int wid) {
     fr->parts = sd;
     fr->through_n = w->last_through_n;
     memcpy(fr->through_tid, w->last_through_tid, sizeof fr->through_tid);
-    fr->atlas_seq = atlas_seq;
+    fr->atlas_seq = w->last_atlas_seq;
     fr->lat = -1;
     size_t n = (size_t)(w->count > 0 ? w->count : 0) * MB_INST * sizeof(float);
     fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
@@ -6648,7 +6747,7 @@ void mb_render_set_bands(double top, double bottom, uint32_t ground) {
 static uint8_t *read_of(const float *f, int32_t count, const double bg[3], double alpha, double sw, double sh,
                         double scale, int ad_mode, int *pw, int *ph) {
   present_drain();
-  atlas_flush(UINT64_MAX);
+  atlas_flush(UINT64_MAX, 0);
   at_w = sw;
   at_h = sh;
   at_scale = scale;
@@ -7151,7 +7250,8 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     float *f = next_room(count);
     count = mb_groups_floats(f, inst, count);
     keep_last(count, r, g, b);
-    atlas_flush(UINT64_MAX);
+    uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);
+    atlas_flush(UINT64_MAX, 1);
     at_w = vw;
     at_h = vh;
     at_scale = vscale;
@@ -7165,6 +7265,11 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     // (only the parts said to differ, as a window's canvas is drawn: the target is kept across frames too)
     MBDirty said = rw->said;
     rw->said = (MBDirty){0};
+    if (rw->shown_atlas_overwrite_seq != ow) {
+      said.told = 1;
+      said.whole = 1;
+      rw->shown_atlas_overwrite_seq = ow;
+    }
     int parts_n = draw_parts(cb, off_target, buf, count, r, g, b, off_ok, &said, ad_dt, ad_serial);
     ad_finalize_frame(rw, parts_n < 0, ad_serial);
     ad_rb_finish(cb, nil, rw, ad_serial);
@@ -7198,7 +7303,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
   if (!dev || !queue || !rpipe_off) return 0;
   @autoreleasepool {
     present_drain();
-    atlas_flush(UINT64_MAX);
+    atlas_flush(UINT64_MAX, 0);
     if (!layer_texs) layer_texs = [NSMutableDictionary new];
     NSNumber *key = @(layer_id);
     id<MTLTexture> tex = layer_texs[key];
@@ -7584,7 +7689,7 @@ static void atlas_ops_kick(void) {
   os_unfair_lock_unlock(&present_mu);
   if (owed > 0 && present_q) dispatch_async(present_q, ^{
     @autoreleasepool {
-      atlas_flush(upto);
+      atlas_flush(upto, 0);
     }
   });
 }
@@ -7599,6 +7704,7 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
   if (!dev) return 0;
   id<MTLTexture> t = atlas_texture(c, c ? MB_ATLAS_COLOR_SIDE : MB_ATLAS_SIDE, n);
   if (!t) return 0;
+  int fewer = n < atlas_pages_n[c];
   os_unfair_lock_lock(&present_mu);
   if (atlas_puts_head > 0 && atlas_puts_head == atlas_puts_n) atlas_puts_head = atlas_puts_n = 0;
   if (atlas_puts_n == atlas_puts_cap) {
@@ -7612,10 +7718,13 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
       atlas_puts = realloc(atlas_puts, atlas_puts_cap * sizeof *atlas_puts);
     }
   }
-  atlas_puts[atlas_puts_n++] = (AtlasPut){++atlas_seq, c, 0, 0, 0, 0, NULL, n, (void *)CFBridgingRetain(t)};
+  if (fewer) {
+    atlas_occ_drop_from(c, n);
+    atomic_fetch_add_explicit(&atlas_overwrite_seq, 1, memory_order_relaxed);
+  }
+  atlas_puts[atlas_puts_n++] = (AtlasPut){++atlas_seq, c, 0, 0, 0, 0, NULL, n, (void *)CFBridgingRetain(t), fewer};
   atlas_ops_owed++;
   os_unfair_lock_unlock(&present_mu);
-  int fewer = n < atlas_pages_n[c];
   atlas_pages_n[c] = n;
   if (fewer) atlas_ops_kick();
   return 1;

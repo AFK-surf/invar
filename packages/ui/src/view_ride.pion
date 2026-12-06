@@ -1124,6 +1124,7 @@ fn Ctx::ride_kept_for(self : Ctx, tree : view::Tree, c : view::Content, x : Doub
   self.scale == k.scale &&
   words_zoom.v == k.zoom &&
   ride_glyphs_gone.v == k.glyphs &&
+  (!glyphs_lost.v || arr_all(k.kept, fn(g) { glyphs_still(g, self.scale / words_zoom.v) })) &&
   inst_owners_kept() == k.owned &&
   tree.drawn_rev(c.id) <= k.rev &&
   ride_scrims() == k.scrims &&
@@ -1221,6 +1222,13 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
       ride_append_kept(r, k.kept)
     }
     None => ()
+  }
+  match list_riding.v {
+    Some(l) => {
+      l.nodes = l.nodes + k.nodes
+      list_append_kept(l, k.kept)
+    }
+    Option::None => ()
   }
 }
 
@@ -2182,6 +2190,18 @@ fn list_picture(spot : RideSpot) -> Unit {
 }
 
 ///|
+fn list_append_kept(l : ListRiding, more : Array[KeptGlyphs]) -> Unit {
+  if more.is_empty() {
+    return
+  }
+  if physical_equal(l.kept, empty_ride_kept) {
+    l.kept = more.copy()
+  } else {
+    l.kept.extend(more)
+  }
+}
+
+///|
 /// The glyphs a block drawn now draws from (ViewBlock's `kept`), held for the row and the list being drawn (view_glyphs_held).
 fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
   if kept.is_empty() {
@@ -2816,6 +2836,7 @@ fn Ctx::list_kept_for(self : Ctx, tree : view::Tree, c : view::Content, x : Doub
   self.scale * s == k.scale &&
   words_zoom.v == k.zoom &&
   ride_glyphs_gone.v == k.glyphs &&
+  (!glyphs_lost.v || arr_all(k.kept, fn(g) { glyphs_still(g, self.scale / words_zoom.v) })) &&
   inst_owners_kept() == k.owned &&
   tree.drawn_rev(c.id) <= k.rev &&
   ride_scrims() == k.scrims &&

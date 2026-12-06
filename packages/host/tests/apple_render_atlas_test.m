@@ -1,0 +1,253 @@
+// Metal renderer glyph-atlas overwrite synchronization & cache invalidation regression test:
+//   cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+//     packages/host/tests/apple_render_atlas_test.m \
+//     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+//     -o target/apple_render_atlas_test && target/apple_render_atlas_test
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#import "apple_render.m"
+#pragma clang diagnostic pop
+
+id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
+id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
+int mb_views_take_moved(void) { return 0; }
+int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
+int mb_views_count(void) { return 0; }
+void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
+void mb_text_set_scale(double scale) { (void)scale; }
+void mb_text_flush_ahead(void) {}
+
+static int failed;
+
+#define CHECK(c)                                                      \
+  do {                                                                \
+    if (!(c)) {                                                       \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      failed++;                                                       \
+    }                                                                 \
+  } while (0)
+
+static void glyph_at(float *d, float x, float y, float w, float h, float u, float v, float gw, float gh,
+                     float r, float g, float b) {
+  memset(d, 0, MB_INST * sizeof(float));
+  d[0] = x;
+  d[1] = y;
+  d[2] = w;
+  d[3] = h;
+  d[5] = 1.0f;  // mono glyph
+  d[8] = r;
+  d[9] = g;
+  d[10] = b;
+  d[11] = 1.0f;
+  d[12] = u;
+  d[13] = v;
+  d[14] = gw;
+  d[15] = gh;
+  d[16] = 0.0f;
+  d[17] = 0.0f;
+  d[18] = 200.0f;
+  d[19] = 200.0f;
+}
+
+int main(void) {
+  @autoreleasepool {
+    if (!MTLCreateSystemDefaultDevice()) {
+      printf("apple_render_atlas_test: skipped (no Metal device)\n");
+      return 0;
+    }
+
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    mb_render_init(layer);
+    mb_render_set_size(200.0, 200.0, 1.0);
+    // Keep drawable acquisition deterministic without an attached window.
+    layer.allowsNextDrawableTimeout = NO;
+
+    // 1. Fresh disjoint uploads must not bump atlas_overwrite_seq or break same_as_shown.
+    uint8_t px_a[16 * 16];
+    memset(px_a, 255, sizeof px_a);
+    mb_atlas_upload(0, 0, 0, 16, 16, px_a);
+    CHECK(atomic_load(&atlas_overwrite_seq) == 0);
+
+    float inst[MB_INST];
+    glyph_at(inst, 20.0f, 20.0f, 16.0f, 16.0f, 0.0f, 0.0f, 16.0f, 16.0f, 1.0f, 1.0f, 1.0f);
+    mb_render_present(inst, 1, 0.0, 0.0, 0.0);
+    present_drain();
+    CHECK(shown_ok == 1);
+    CHECK(rw->shown_atlas_overwrite_seq == 0);
+    CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+
+    // Disjoint append on mono atlas and fresh upload on colour atlas: no overwrite bump.
+    uint8_t px_b[16 * 16];
+    memset(px_b, 128, sizeof px_b);
+    mb_atlas_upload(0, 32, 0, 16, 16, px_b);
+    uint8_t px_c_col[16 * 16 * 4];
+    memset(px_c_col, 200, sizeof px_c_col);
+    mb_atlas_upload(1, 0, 0, 16, 16, px_c_col);
+    CHECK(atomic_load(&atlas_overwrite_seq) == 0);
+    CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+
+    // 2. Overlapping upload (evicted shelf reuse) bumps atlas_overwrite_seq, breaks same_as_shown,
+    // invalidates glass slots, and forces whole redraw in mb_render_present.
+    uint8_t px_zero[16 * 16];
+    memset(px_zero, 0, sizeof px_zero);
+    slots[0].valid = 1;
+    kept_ok = 1;
+    mb_atlas_upload(0, 8, 8, 16, 16, px_zero);
+    CHECK(atomic_load(&atlas_overwrite_seq) == 1);
+    CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 0);
+
+    // Present identical instances with only a tiny partial dirty rect outside (20,20):
+    // mb_render_present must upgrade to whole redraw and update shown_atlas_overwrite_seq.
+    mb_host_render_dirty(0.0, 0.0, 4.0, 4.0);
+    mb_render_present(inst, 1, 0.0, 0.0, 0.0);
+    present_drain();
+    CHECK(rw->shown_atlas_overwrite_seq == 1);
+    CHECK(slots[0].valid == 0);
+    CHECK(kept_ok == 0);
+    CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+
+    // End-to-end GPU pixel proof via offscreen timed canvas (draw_parts + off_ok) on window 1
+    // (leaving window 0's CAMetalLayer intact):
+    // Frame A draws white glyph at (20,20) into off_target; then overwrite (0,0,16,16) with 0s
+    // and mark only (0,0,4,4) dirty. mb_render_draw_timed must upgrade to whole redraw so (24,24)
+    // becomes black (0) instead of retaining stale white pixels from off_target.
+    mb_render_use(1);
+    CHECK(mb_render_init_offscreen(200.0, 200.0, 1.0) == 1);
+    mb_atlas_upload(0, 0, 0, 16, 16, px_a);
+    double timed_ms[2] = {0, 0};
+    mb_render_draw_timed(inst, 1, 0.0, 0.0, 0.0, timed_ms);
+    {
+      int ow_w = 0, ow_h = 0;
+      uint8_t *px1 = read_texture(off_target, &ow_w, &ow_h);
+      CHECK(px1 != NULL && ow_w == 200 && ow_h == 200);
+      if (px1) {
+        uint8_t *p = px1 + (24 * ow_w + 24) * 4;
+        CHECK(p[0] > 200 && p[1] > 200 && p[2] > 200);
+        free(px1);
+      }
+    }
+    mb_atlas_upload(0, 0, 0, 16, 16, px_zero);
+    mb_host_render_dirty(0.0, 0.0, 4.0, 4.0);
+    mb_render_draw_timed(inst, 1, 0.0, 0.0, 0.0, timed_ms);
+    {
+      int ow_w = 0, ow_h = 0;
+      uint8_t *px2 = read_texture(off_target, &ow_w, &ow_h);
+      CHECK(px2 != NULL && ow_w == 200 && ow_h == 200);
+      if (px2) {
+        uint8_t *p = px2 + (24 * ow_w + 24) * 4;
+        CHECK(p[0] == 0 && p[1] == 0 && p[2] == 0);
+        free(px2);
+      }
+    }
+    mb_render_use(0);
+
+    // Overlapping upload on colour atlas also bumps atlas_overwrite_seq.
+    uint64_t ow_before_col = atomic_load(&atlas_overwrite_seq);
+    mb_atlas_upload(1, 4, 4, 8, 8, px_c_col);
+    CHECK(atomic_load(&atlas_overwrite_seq) == ow_before_col + 1);
+    CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 0);
+    mb_render_present(inst, 1, 0.0, 0.0, 0.0);
+    present_drain();
+    CHECK(rw->shown_atlas_overwrite_seq == ow_before_col + 1);
+
+    // 3. In-flight GPU synchronization:
+    // - Non-overlapping upload must NOT block on an in-flight GPU command buffer permit.
+    // - Overlapping upload MUST wait until the held in-flight permit is released before replaceRegion.
+    dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);  // simulate 1 in-flight GPU frame
+    {
+      mb_atlas_upload(0, 64, 0, 16, 16, px_b);  // fresh disjoint rect
+      dispatch_semaphore_t done = dispatch_semaphore_create(0);
+      uint64_t upto = atlas_seq;
+      dispatch_async(present_q, ^{
+        atlas_flush(upto, 0);
+        dispatch_semaphore_signal(done);
+      });
+      long timed_out = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC));
+      CHECK(timed_out == 0);
+    }
+    {
+      slots[0].valid = 1;
+      kept_ok = 1;
+      mb_atlas_upload(0, 64, 0, 16, 16, px_a);  // overlaps the rect just uploaded above
+      dispatch_semaphore_t done = dispatch_semaphore_create(0);
+      uint64_t upto = atlas_seq;
+      dispatch_async(present_q, ^{
+        atlas_flush(upto, 0);
+        dispatch_semaphore_signal(done);
+      });
+      // While the simulated GPU frame holds its inflight permit, overwriting atlas_flush must wait.
+      long still_blocked = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC));
+      CHECK(still_blocked != 0);
+      // Release the simulated GPU frame permit -> atlas_flush finishes and invalidates glass slots.
+      dispatch_semaphore_signal(inflight);
+      long after_release = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+      CHECK(after_release == 0);
+      CHECK(slots[0].valid == 0);
+      CHECK(kept_ok == 0);
+    }
+
+    // 4. mb_render_adaptive_step must use w->last_atlas_seq, not global atlas_seq, so a settle redraw of an
+    // older window frame never prematurely flushes newer overlapping uploads queued after it.
+    mb_render_present(inst, 1, 0.0, 0.0, 0.0);
+    present_drain();
+    uint64_t win_seq = rw->last_atlas_seq;
+    mb_atlas_upload(0, 0, 0, 16, 16, px_a);  // newer overlapping put at seq = win_seq + 1
+    uint64_t newer_seq = atlas_seq;
+    CHECK(newer_seq > win_seq);
+
+    MBDirty sd = {0};
+    dirty_add(&sd, 0.0, 0.0, 40.0, 40.0);
+    sd.glass_closure = 1;
+    os_unfair_lock_lock(&present_mu);
+    rw->ad_settle_dirty = sd;
+    os_unfair_lock_unlock(&present_mu);
+    atomic_store(&rw->ad_settling, 1);
+    rw->ad_slots[0].active = 1;
+    rw->ad_slots[0].settle_left = 0.2;
+    rw->ad_slots[0].settle_serial = rw->ad_frame_serial + 100;
+
+    int stepped = mb_render_adaptive_step(0);
+    CHECK(stepped == 1);
+    present_drain();
+    os_unfair_lock_lock(&present_mu);
+    int pending_kept = (atlas_puts_head < atlas_puts_n && atlas_puts[atlas_puts_head].seq == newer_seq);
+    os_unfair_lock_unlock(&present_mu);
+    CHECK(pending_kept == 1);
+    // Clean up settling state and flush the queued upload.
+    atomic_store(&rw->ad_settling, 0);
+    rw->ad_slots[0].active = 0;
+    rw->ad_slots[0].settle_left = 0.0;
+    present_drain();
+    atlas_flush(UINT64_MAX, 0);
+
+    // 5. Atlas page grow & shrink occupancy tracking.
+    if (mb_host_atlas_pages_most(0) >= 2) {
+      uint64_t ow0 = atomic_load(&atlas_overwrite_seq);
+      CHECK(mb_host_atlas_pages(0, 2) == 1);
+      CHECK(atomic_load(&atlas_overwrite_seq) == ow0);
+      // Fresh upload to page 1 must not bump atlas_overwrite_seq.
+      mb_atlas_upload(0, 0, MB_ATLAS_SIDE, 16, 16, px_a);
+      CHECK(atomic_load(&atlas_overwrite_seq) == ow0);
+      // Shrinking back to 1 page drops page 1's occupancy and bumps atlas_overwrite_seq.
+      CHECK(mb_host_atlas_pages(0, 1) == 1);
+      CHECK(atomic_load(&atlas_overwrite_seq) == ow0 + 1);
+      CHECK(mb_render_atlas_pages_held(0) == 1);
+      // Re-growing to 2 pages gives a fresh page 1: uploading to (0, MB_ATLAS_SIDE) must not count as overwrite.
+      CHECK(mb_host_atlas_pages(0, 2) == 1);
+      mb_atlas_upload(0, 0, MB_ATLAS_SIDE, 16, 16, px_a);
+      CHECK(atomic_load(&atlas_overwrite_seq) == ow0 + 1);
+      CHECK(mb_host_atlas_pages(0, 1) == 1);
+      CHECK(mb_render_atlas_pages_held(0) == 1);
+    }
+
+    if (failed) {
+      fprintf(stderr, "apple_render_atlas_test: %d failed\n", failed);
+      return 1;
+    }
+    printf("apple_render_atlas_test: OK\n");
+    return 0;
+  }
+}
