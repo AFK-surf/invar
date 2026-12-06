@@ -43,7 +43,7 @@ test "glyph_look_3x_gpu_rotation_and_per_glyph_color" {
   let png_path = if env_path != "" {
     env_path
   } else {
-    "/tmp/invar_glyph_look_3x_" + hostapi::now().to_int().to_string() + ".png"
+    "/tmp/invar_glyph_look_3x_\{process_id()}.png"
   }
   let palette : Array[Int64] = [
     0xFF3B30FFL,
@@ -108,6 +108,9 @@ test "glyph_look_3x_gpu_rotation_and_per_glyph_color" {
   )
   glf_check(ok, "film::picture must succeed")
   let (pw, ph, px) = glf_load_rgba(png_path)
+  if env_path == "" {
+    let _ = remove_file(png_path)
+  }
   glf_check(pw == 1260 && ph == 660, "expected 1260x660 3x PNG, got \{pw}x\{ph}")
 
   // Measure upright dark 'I' ink bbox in box_a ([20..200] x [20..116] pt -> [60..600] x [60..348] px).

@@ -1145,10 +1145,11 @@ pub fn Tree::takes_points(self : Tree, id : NodeId) -> Bool {
 
 ///|
 /// How a glyph is drawn over how it is laid out: its opacity, offsets, uniform scale about its ink's middle,
-/// horizontal scale `sx` about its advance's middle, clockwise rotation `turn` (radians) about its ink's middle,
-/// and optional per-glyph ink override `color` (`0xRRGGBBAAL`; `None` keeps the node/run ink; color emoji keep
-/// their native colors while still obeying `alpha`). One type for an old view's glyphs (ui's Ctx::glyphs_by)
-/// and a node's (View::glyphs_by).
+/// horizontal scale `sx` about its advance's middle, clockwise rotation `turn` (radians) about its ink's middle
+/// (note: `View::words_halo` rasterized halos remain unrotated), and optional per-glyph ink override `color`
+/// (`0xRRGGBBAAL`; `None` keeps the node/run ink; `Some(rgba)` bypasses `Ctx::ink_by` and adaptive Liquid Glass ink
+/// while leaving rich-run decorations/underlines and color emoji untouched, still obeying `alpha`).
+/// One type for an old view's glyphs (ui's Ctx::glyphs_by) and a node's (View::glyphs_by).
 
 #derive(Eq)
 pub struct GlyphLook {
