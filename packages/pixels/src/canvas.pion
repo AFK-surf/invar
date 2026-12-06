@@ -32,11 +32,10 @@ pub fn Canvas::fill(self : Canvas, color : Int64) -> Unit {
   let a = (color & 0xFFL).to_int()
   let ch = fn(shift : Int) { (((color >> shift) & 0xFFL).to_int() * a + 127) / 255 }
   let (r, g, b) = (ch(24), ch(16), ch(8))
-  for i in 0..<(self.w * self.h) {
-    self.px[i * 4] = r.to_byte()
-    self.px[i * 4 + 1] = g.to_byte()
-    self.px[i * 4 + 2] = b.to_byte()
-    self.px[i * 4 + 3] = a.to_byte()
+  let n = self.w * self.h
+  if n > 0 {
+    let rgba = ((r & 0xFF) | ((g & 0xFF) << 8) | ((b & 0xFF) << 16) | ((a & 0xFF) << 24)).reinterpret_as_uint()
+    simd_fill_rgba8(self.px, 0, n, rgba)
   }
 }
 

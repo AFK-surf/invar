@@ -136,6 +136,9 @@ fn lowp_try_gradient(stages : Array[Stage], rect : ScreenIntRect, ctx : Context,
 
 ///|
 fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int, ctx : Context, dst : SubPixmap) -> Bool {
+  if rw <= 0 || rh <= 0 {
+    return true
+  }
   let slen = stages.length()
   let rend = rx + rw
   if slen < 3 || rend >= 8388608 {
@@ -254,53 +257,28 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
         g = div255(mul16(g, a))
         b = div255(mul16(b, a))
       }
-      let mut o = dst.offset_at(rx, y) * 4
-      let end_o = o + rw * 4
+      let o = dst.offset_at(rx, y) * 4
       if tail_mode == 0 {
-        let rb = (r & 0xFF).to_byte()
-        let gb = (g & 0xFF).to_byte()
-        let bb = (b & 0xFF).to_byte()
-        let ab = (a & 0xFF).to_byte()
-        while o < end_o {
-          data[o] = rb
-          data[o + 1] = gb
-          data[o + 2] = bb
-          data[o + 3] = ab
-          o += 4
-        }
+        simd_fill_rgba8(data, o, rw, lowp_pack_rgba(r, g, b, a))
       } else if tail_mode == 1 {
         if a == 255 {
-          let rb = (r & 0xFF).to_byte()
-          let gb = (g & 0xFF).to_byte()
-          let bb = (b & 0xFF).to_byte()
-          while o < end_o {
-            data[o] = rb
-            data[o + 1] = gb
-            data[o + 2] = bb
-            data[o + 3] = 255.to_byte()
-            o += 4
-          }
+          simd_fill_rgba8(data, o, rw, lowp_pack_rgba(r, g, b, 255))
         } else if a != 0 || r != 0 || g != 0 || b != 0 {
-          let ia = inv255(a)
-          while o < end_o {
-            data[o] = (w16(r + div255(mul16(data[o].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 1] = (w16(g + div255(mul16(data[o + 1].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 2] = (w16(b + div255(mul16(data[o + 2].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 3] = (w16(a + div255(mul16(data[o + 3].to_int(), ia))) & 0xFF).to_byte()
-            o += 4
-          }
+          simd_over_solid_rgba8(data, o, rw, lowp_pack_rgba(r, g, b, a))
         }
       } else if tail_mode == 2 {
+        let mut oi = o
+        let end_o = o + rw * 4
         let rc = mul16(r, cov)
         let gc = mul16(g, cov)
         let bc = mul16(b, cov)
         let ac = mul16(a, cov)
-        while o < end_o {
-          data[o] = (div255(w16(mul16(data[o].to_int(), icov) + rc)) & 0xFF).to_byte()
-          data[o + 1] = (div255(w16(mul16(data[o + 1].to_int(), icov) + gc)) & 0xFF).to_byte()
-          data[o + 2] = (div255(w16(mul16(data[o + 2].to_int(), icov) + bc)) & 0xFF).to_byte()
-          data[o + 3] = (div255(w16(mul16(data[o + 3].to_int(), icov) + ac)) & 0xFF).to_byte()
-          o += 4
+        while oi < end_o {
+          data[oi] = (div255(w16(mul16(data[oi].to_int(), icov) + rc)) & 0xFF).to_byte()
+          data[oi + 1] = (div255(w16(mul16(data[oi + 1].to_int(), icov) + gc)) & 0xFF).to_byte()
+          data[oi + 2] = (div255(w16(mul16(data[oi + 2].to_int(), icov) + bc)) & 0xFF).to_byte()
+          data[oi + 3] = (div255(w16(mul16(data[oi + 3].to_int(), icov) + ac)) & 0xFF).to_byte()
+          oi += 4
         }
       } else {
         let sr = div255(mul16(r, cov))
@@ -308,25 +286,9 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
         let sb = div255(mul16(b, cov))
         let sa = div255(mul16(a, cov))
         if sa == 255 {
-          let rb = (sr & 0xFF).to_byte()
-          let gb = (sg & 0xFF).to_byte()
-          let bb = (sb & 0xFF).to_byte()
-          while o < end_o {
-            data[o] = rb
-            data[o + 1] = gb
-            data[o + 2] = bb
-            data[o + 3] = 255.to_byte()
-            o += 4
-          }
+          simd_fill_rgba8(data, o, rw, lowp_pack_rgba(sr, sg, sb, 255))
         } else if sa != 0 || sr != 0 || sg != 0 || sb != 0 {
-          let ia = inv255(sa)
-          while o < end_o {
-            data[o] = (w16(sr + div255(mul16(data[o].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 1] = (w16(sg + div255(mul16(data[o + 1].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 2] = (w16(sb + div255(mul16(data[o + 2].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 3] = (w16(sa + div255(mul16(data[o + 3].to_int(), ia))) & 0xFF).to_byte()
-            o += 4
-          }
+          simd_over_solid_rgba8(data, o, rw, lowp_pack_rgba(sr, sg, sb, sa))
         }
       }
       y += 1
@@ -447,63 +409,39 @@ fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int
   if slen == 2 {
     match (stages[0], stages[1]) {
       (UniformColor, Store) => {
+        if rw <= 0 || rh <= 0 {
+          return
+        }
         let (r, g, b, a) = ctx.uniform_rgba
-        let rb = (r & 0xFF).to_byte()
-        let gb = (g & 0xFF).to_byte()
-        let bb = (b & 0xFF).to_byte()
-        let ab = (a & 0xFF).to_byte()
+        let rgba = lowp_pack_rgba(r, g, b, a)
         let mut y = ry
         while y < rbot {
-          let mut o = dst.offset_at(rx, y) * 4
-          let end_o = o + rw * 4
-          while o < end_o {
-            data[o] = rb
-            data[o + 1] = gb
-            data[o + 2] = bb
-            data[o + 3] = ab
-            o += 4
-          }
+          simd_fill_rgba8(data, dst.offset_at(rx, y) * 4, rw, rgba)
           y += 1
         }
         return
       }
       (UniformColor, SourceOverRgba) => {
+        if rw <= 0 || rh <= 0 {
+          return
+        }
         let (r, g, b, a) = ctx.uniform_rgba
         if a == 0 && r == 0 && g == 0 && b == 0 {
           return
         }
         if a == 255 {
-          let rb = (r & 0xFF).to_byte()
-          let gb = (g & 0xFF).to_byte()
-          let bb = (b & 0xFF).to_byte()
-          let ab = (255).to_byte()
+          let rgba = lowp_pack_rgba(r, g, b, 255)
           let mut y = ry
           while y < rbot {
-            let mut o = dst.offset_at(rx, y) * 4
-            let end_o = o + rw * 4
-            while o < end_o {
-              data[o] = rb
-              data[o + 1] = gb
-              data[o + 2] = bb
-              data[o + 3] = ab
-              o += 4
-            }
+            simd_fill_rgba8(data, dst.offset_at(rx, y) * 4, rw, rgba)
             y += 1
           }
           return
         }
-        let ia = inv255(a)
+        let rgba = lowp_pack_rgba(r, g, b, a)
         let mut y = ry
         while y < rbot {
-          let mut o = dst.offset_at(rx, y) * 4
-          let end_o = o + rw * 4
-          while o < end_o {
-            data[o] = (w16(r + div255(mul16(data[o].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 1] = (w16(g + div255(mul16(data[o + 1].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 2] = (w16(b + div255(mul16(data[o + 2].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 3] = (w16(a + div255(mul16(data[o + 3].to_int(), ia))) & 0xFF).to_byte()
-            o += 4
-          }
+          simd_over_solid_rgba8(data, dst.offset_at(rx, y) * 4, rw, rgba)
           y += 1
         }
         return
@@ -627,6 +565,9 @@ fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int
   } else if slen == 5 {
     match (stages[0], stages[1], stages[2], stages[3], stages[4]) {
       (UniformColor, Scale1Float, LoadDestination, StSourceOver, Store) => {
+        if rw <= 0 || rh <= 0 {
+          return
+        }
         let (r, g, b, a) = ctx.uniform_rgba
         let c = f2u16(ctx.current_coverage * 255.0 + 0.5)
         let sr = div255(mul16(r, c))
@@ -637,37 +578,18 @@ fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int
           return
         }
         if sa == 255 {
-          let rb = (sr & 0xFF).to_byte()
-          let gb = (sg & 0xFF).to_byte()
-          let bb = (sb & 0xFF).to_byte()
-          let ab = (255).to_byte()
+          let rgba = lowp_pack_rgba(sr, sg, sb, 255)
           let mut y = ry
           while y < rbot {
-            let mut o = dst.offset_at(rx, y) * 4
-            let end_o = o + rw * 4
-            while o < end_o {
-              data[o] = rb
-              data[o + 1] = gb
-              data[o + 2] = bb
-              data[o + 3] = ab
-              o += 4
-            }
+            simd_fill_rgba8(data, dst.offset_at(rx, y) * 4, rw, rgba)
             y += 1
           }
           return
         }
-        let ia = inv255(sa)
+        let rgba = lowp_pack_rgba(sr, sg, sb, sa)
         let mut y = ry
         while y < rbot {
-          let mut o = dst.offset_at(rx, y) * 4
-          let end_o = o + rw * 4
-          while o < end_o {
-            data[o] = (w16(sr + div255(mul16(data[o].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 1] = (w16(sg + div255(mul16(data[o + 1].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 2] = (w16(sb + div255(mul16(data[o + 2].to_int(), ia))) & 0xFF).to_byte()
-            data[o + 3] = (w16(sa + div255(mul16(data[o + 3].to_int(), ia))) & 0xFF).to_byte()
-            o += 4
-          }
+          simd_over_solid_rgba8(data, dst.offset_at(rx, y) * 4, rw, rgba)
           y += 1
         }
         return
@@ -746,6 +668,11 @@ fn LowP::run(self : LowP, stages : Array[Stage]) -> Unit {
       return
     }
   }
+}
+
+///|
+fn lowp_pack_rgba(r : Int, g : Int, b : Int, a : Int) -> UInt {
+  ((r & 0xFF) | ((g & 0xFF) << 8) | ((b & 0xFF) << 16) | ((a & 0xFF) << 24)).reinterpret_as_uint()
 }
 
 ///|
