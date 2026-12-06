@@ -1388,16 +1388,17 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (win_active >= 0) mb_views_window_visible(win_active, wp != 0 && !IsIconic(h));
       if (!wp) mb_render_trim();
       break;
-    case WM_SIZE:
+    case WM_SIZE: {
       if (win_active >= 0) mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h));
       if (wp == SIZE_MINIMIZED) mb_render_trim();
+      int had_want = ws->want_frame;
       ws->want_frame = 1;
       if (sizing && win_active == sizing_win) {
         RECT rc;
         GetClientRect(h, &rc);
         if (mb_render_composed(win_active) && rc.right > 0 && rc.bottom > 0 &&
             ws->sized_pw == rc.right && ws->sized_ph == rc.bottom) {
-          ws->want_frame = 0;
+          ws->want_frame = had_want;
           ws->sized_pw = 0;
           ws->sized_ph = 0;
           frames_paced_resize();
@@ -1410,6 +1411,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
       }
       return 0;
+    }
     case WM_ENTERSIZEMOVE:
       sizing = 1;
       sizing_win = win_active;

@@ -238,6 +238,7 @@ static struct RenderWinsMade {
 } render_wins_made;
 static inline HWND render_win_hwnd(const RenderWin *w) { return w->target_hwnd; }
 static inline int render_win_pictures_missing(const RenderWin *w) { return w->pictures_missing; }
+static inline int render_win_composed(const RenderWin *w) { return w->dtarget != NULL; }
 static inline void render_win_invalidate_layer(RenderWin *w) {
   w->shown_ok = 0;
   w->canvas_ok = 0;
@@ -6942,7 +6943,7 @@ void mb_render_set_sizing(int on) { sizing_now = on != 0; }
 
 int mb_render_composed(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
-  return (dcomp && render_wins[wid].dtarget) ? 1 : 0;
+  return (dcomp && render_win_composed(&render_wins[wid])) ? 1 : 0;
 }
 
 // Records whether the active RenderWin visibly presented (not occluded/failed).
