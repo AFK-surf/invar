@@ -299,3 +299,36 @@ test "perf91: ride_put axis-masked and outer/rounded-clip paths match reference 
   }
   u91_check(cases == 14 * 4 * 4 * 4, "expected 896 ride_put cases, got " + cases.to_string())
 }
+
+test "arch-i2: next_ride_group_id wraps inside exact f32 integer range [1, 2^24-1] and skips live/gone IDs" {
+  let saved_made = ride_groups_made.v
+  let saved_live = ride_groups.copy()
+  let saved_gone = ride_groups_gone.copy()
+  ride_groups.clear()
+  ride_groups_gone.clear()
+  let dummy = perf91_make_kept(1, [0], FixedArray::make(clip_n, 0.0), false, 0.0, false)
+  // Mark ID 1 live and ID 2 pending-gone, then allocate from 2^24 - 1 (16_777_215).
+  ride_groups.set(1, dummy)
+  ride_groups_gone.push(2)
+  ride_groups_made.v = 16_777_214
+  let id_max = next_ride_group_id()
+  let id_wrap = next_ride_group_id()
+  u91_check(id_max == 16_777_215, "expected 2^24 - 1 before wrap, got " + id_max.to_string())
+  u91_check(id_max.to_float().to_double().to_int() == id_max, "2^24 - 1 must round-trip exact in f32")
+  u91_check(id_wrap == 3, "expected wrap skipping live=1 and gone=2 to yield 3, got " + id_wrap.to_string())
+  u91_check(id_wrap.to_float().to_double().to_int() == id_wrap, "wrapped ID must round-trip exact in f32")
+  // Restore global state cleanly.
+  ride_groups.clear()
+  let it = collections::ordered_map_iter_lazy(saved_live)
+  while true {
+    match (it.next)() {
+      Some((k, v)) => ride_groups.set(k, v)
+      None => break
+    }
+  }
+  ride_groups_gone.clear()
+  for g in saved_gone {
+    ride_groups_gone.push(g)
+  }
+  ride_groups_made.v = saved_made
+}

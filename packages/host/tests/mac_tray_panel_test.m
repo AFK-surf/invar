@@ -202,7 +202,7 @@ void mb_render_forget(int wid) {
   render_forget_calls++;
 }
 void mb_render_set_size(double w, double h, double scale) { (void)w, (void)h, (void)scale; }
-void mb_render_present(const double *inst, int32_t count, double r, double g, double b) {
+void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
   (void)inst, (void)count, (void)r, (void)g, (void)b;
 }
 void mb_render_trim(void) {}

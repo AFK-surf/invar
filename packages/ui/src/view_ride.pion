@@ -962,8 +962,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   // (kept by the host where it keeps groups and nothing of them is worked on as the frame ends; in a list drawn whole
   // as one as well, its header in that list's group where it is drawn again: ListRiding)
   let group = if n > 0 && ridings.is_empty() && groups_on() && groupable {
-    ride_groups_made.v = ride_groups_made.v + 1
-    ride_groups_made.v
+    next_ride_group_id()
   } else {
     -1
   }
@@ -1310,6 +1309,34 @@ fn Ctx::ride_head(self : Ctx, group : Int, first : Int, n : Int, at : Int, dx : 
 ///|
 // kept across runs: never written
 // moved to 00_init_order.pion: ride_head_blank
+
+///|
+/// Allocate a non-zero host group ID strictly inside `[1, 16_777_215]` (`2^24 - 1`, exact in IEEE-754 f32),
+/// skipping any ID still live in `ride_groups` or queued in `ride_groups_gone` if a long-lived process ever wraps.
+fn next_ride_group_id() -> Int {
+  let max_f32_int = 16_777_215
+  let mut id = ride_groups_made.v
+  let mut tries = 0
+  while tries < max_f32_int {
+    id = if id >= max_f32_int || id < 0 { 1 } else { id + 1 }
+    if !ride_groups.contains(id) {
+      let mut in_gone = false
+      for g in ride_groups_gone {
+        if g == id {
+          in_gone = true
+          break
+        }
+      }
+      if !in_gone {
+        ride_groups_made.v = id
+        return id
+      }
+    }
+    tries = tries + 1
+  }
+  ride_groups_made.v = 1
+  1
+}
 
 ///|
 fn ride_sorted_lower_bound(a : Array[Int], target : Int) -> Int {
@@ -2464,10 +2491,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // (where it drew the same as the group it was kept as: the host's kept, nothing told it again)
   let group = match was {
     Some(k) => k.group
-    None => {
-      ride_groups_made.v = ride_groups_made.v + 1
-      ride_groups_made.v
-    }
+    None => next_ride_group_id()
   }
   let kept : RideKept = RideKept::{
     rev: l.rev,

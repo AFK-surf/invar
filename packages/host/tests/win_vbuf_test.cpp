@@ -137,18 +137,18 @@ static void fill_rect_instances(float *inst, int count) {
   memset(inst, 0, (size_t)count * MB_INST * sizeof(float));
   for (int i = 0; i < count; i++) {
     float *p = inst + (size_t)i * MB_INST;
-    p[0] = (double)(i % 32);
-    p[1] = (double)(i / 32);
-    p[2] = 8.0;
-    p[3] = 8.0;
-    p[8] = 0.2;
-    p[9] = 0.4;
-    p[10] = 0.8;
-    p[11] = 1.0;
-    p[16] = -1e9;
-    p[17] = -1e9;
-    p[18] = 1e9;
-    p[19] = 1e9;
+    p[0] = (float)(i % 32);
+    p[1] = (float)(i / 32);
+    p[2] = 8.0f;
+    p[3] = 8.0f;
+    p[8] = 0.2f;
+    p[9] = 0.4f;
+    p[10] = 0.8f;
+    p[11] = 1.0f;
+    p[16] = -1e9f;
+    p[17] = -1e9f;
+    p[18] = 1e9f;
+    p[19] = 1e9f;
   }
 }
 
@@ -204,20 +204,20 @@ static void test_frame_late_logic(void) {
 static void fill_p0_rect(float *p, double x, double y, double w, double h, double kind, double r, double g, double b,
                          double a, double grp) {
   memset(p, 0, MB_INST * sizeof(float));
-  p[0] = x;
-  p[1] = y;
-  p[2] = w;
-  p[3] = h;
-  p[5] = kind;
-  p[8] = r;
-  p[9] = g;
-  p[10] = b;
-  p[11] = a;
-  p[16] = -1e9;
-  p[17] = -1e9;
-  p[18] = 1e9;
-  p[19] = 1e9;
-  p[20] = grp;
+  p[0] = (float)x;
+  p[1] = (float)y;
+  p[2] = (float)w;
+  p[3] = (float)h;
+  p[5] = (float)kind;
+  p[8] = (float)r;
+  p[9] = (float)g;
+  p[10] = (float)b;
+  p[11] = (float)a;
+  p[16] = -1e9f;
+  p[17] = -1e9f;
+  p[18] = 1e9f;
+  p[19] = 1e9f;
+  p[20] = (float)grp;
 }
 
 // `off_target` (w × h) read back whole as BGRA rows; NULL on a size mismatch or failure. Freed by the caller.
@@ -323,9 +323,9 @@ static void test_partial_redraw_cull(void) {
 
   // The path's color changed; two parts drawn again: the glass panel's whole capture (a part meeting glass holds
   // it whole, @damage) and the path. The lens and the right-hand rects are outside both.
-  sc[(size_t)path_idx * MB_INST + 8] = 0.20;
-  sc[(size_t)path_idx * MB_INST + 9] = 0.90;
-  sc[(size_t)path_idx * MB_INST + 10] = 0.45;
+  sc[(size_t)path_idx * MB_INST + 8] = 0.20f;
+  sc[(size_t)path_idx * MB_INST + 9] = 0.90f;
+  sc[(size_t)path_idx * MB_INST + 10] = 0.45f;
   int segs_before = segs_upload_calls;
   mb_host_render_dirty(0.0, 0.0, 96.0, 40.0);
   mb_host_render_dirty(12.0, 84.0, 32.0, 32.0);
@@ -539,7 +539,7 @@ static void test_bare_veil_donor(void) {
   CHECK(light > 160);
   free(px);
   // the band turned light: the words' side of grey eased back to dark over the next frames
-  sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.97;
+  sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.97f;
   int dark = 255;
   for (int k = 0; k < 400 && dark >= 90; k++) {
     ad_cur_dt = 1.0 / 60.0;
@@ -677,8 +677,8 @@ static void test_stream_hole_glass_blur(void) {
   // Light liquid panel glass (blur = 14.0)
   fill_p0_rect(lh + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -501.0);
   lh[MB_INST + 4] = 26.0; lh[MB_INST + 6] = 1.0; lh[MB_INST + 7] = 14.0;
-  lh[MB_INST + 12] = 0.55; lh[MB_INST + 13] = 14.0; lh[MB_INST + 15] = 1.0;
-  lh[MB_INST + 21] = 14.0; lh[MB_INST + 22] = 0.08;
+  lh[MB_INST + 12] = 0.55f; lh[MB_INST + 13] = 14.0f; lh[MB_INST + 15] = 1.0f;
+  lh[MB_INST + 21] = 14.0f; lh[MB_INST + 22] = 0.08f;
 
   auto check_blurred_blue_stripes = [&](const uint8_t *px, const char *label) {
     int min_b = 255, max_b = 0;
@@ -725,8 +725,8 @@ static void test_stream_hole_glass_blur(void) {
   test_stream_hooks[0].seq = 3ULL;
 
   // Dark liquid panel glass (blur = 14.0)
-  lh[MB_INST + 8] = 32.0 / 255.0; lh[MB_INST + 9] = 32.0 / 255.0; lh[MB_INST + 10] = 32.0 / 255.0;
-  lh[MB_INST + 11] = 128.0 / 255.0; lh[MB_INST + 20] = -502.0;
+  lh[MB_INST + 8] = 32.0f / 255.0f; lh[MB_INST + 9] = 32.0f / 255.0f; lh[MB_INST + 10] = 32.0f / 255.0f;
+  lh[MB_INST + 11] = 128.0f / 255.0f; lh[MB_INST + 20] = -502.0f;
   uint8_t *px_dark = render_rgba_pixels_of(lh, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
   CHECK(px_dark != NULL);
   if (px_dark) {
@@ -760,8 +760,8 @@ static void test_stream_hole_glass_blur(void) {
   dual[MB_INST + 12] = 0.0; dual[MB_INST + 13] = 0.0; dual[MB_INST + 14] = 1.0; dual[MB_INST + 15] = 1.0;
   fill_p0_rect(dual + 2 * MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -504.0);
   dual[2 * MB_INST + 4] = 26.0; dual[2 * MB_INST + 6] = 1.0; dual[2 * MB_INST + 7] = 14.0;
-  dual[2 * MB_INST + 12] = 0.55; dual[2 * MB_INST + 13] = 14.0; dual[2 * MB_INST + 15] = 1.0;
-  dual[2 * MB_INST + 21] = 14.0; dual[2 * MB_INST + 22] = 0.08;
+  dual[2 * MB_INST + 12] = 0.55f; dual[2 * MB_INST + 13] = 14.0f; dual[2 * MB_INST + 15] = 1.0f;
+  dual[2 * MB_INST + 21] = 14.0f; dual[2 * MB_INST + 22] = 0.08f;
   uint8_t *px_dual = render_rgba_pixels_of(dual, 3, 0.0, 0.0, 0.0, 2.0, PW, PH);
   CHECK(px_dual != NULL);
   if (px_dual) {
@@ -780,8 +780,8 @@ static void test_stream_hole_glass_blur(void) {
   nv[12] = 0.0; nv[13] = 0.0; nv[14] = 1.0; nv[15] = 1.0;
   fill_p0_rect(nv + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -505.0);
   nv[MB_INST + 4] = 26.0; nv[MB_INST + 6] = 1.0; nv[MB_INST + 7] = 8.0;
-  nv[MB_INST + 12] = 0.55; nv[MB_INST + 13] = 14.0; nv[MB_INST + 15] = 1.0;
-  nv[MB_INST + 21] = 14.0; nv[MB_INST + 22] = 0.08;
+  nv[MB_INST + 12] = 0.55f; nv[MB_INST + 13] = 14.0f; nv[MB_INST + 15] = 1.0f;
+  nv[MB_INST + 21] = 14.0f; nv[MB_INST + 22] = 0.08f;
   uint8_t *px_nv = render_rgba_pixels_of(nv, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
   CHECK(px_nv != NULL);
   if (px_nv) {
@@ -830,8 +830,8 @@ static void test_stream_hole_glass_blur(void) {
   uv_crop[12] = 0.5; uv_crop[13] = 0.0; uv_crop[14] = 0.5; uv_crop[15] = 1.0;
   fill_p0_rect(uv_crop + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -506.0);
   uv_crop[MB_INST + 4] = 26.0; uv_crop[MB_INST + 6] = 1.0; uv_crop[MB_INST + 7] = 14.0;
-  uv_crop[MB_INST + 12] = 0.55; uv_crop[MB_INST + 13] = 14.0; uv_crop[MB_INST + 15] = 1.0;
-  uv_crop[MB_INST + 21] = 14.0; uv_crop[MB_INST + 22] = 0.08;
+  uv_crop[MB_INST + 12] = 0.55f; uv_crop[MB_INST + 13] = 14.0f; uv_crop[MB_INST + 15] = 1.0f;
+  uv_crop[MB_INST + 21] = 14.0f; uv_crop[MB_INST + 22] = 0.08f;
   uint8_t *px_uv = render_rgba_pixels_of(uv_crop, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
   CHECK(px_uv != NULL);
   if (px_uv) {
@@ -1031,7 +1031,7 @@ static int glass_scene(float *inst, double under_r, double blur, double gx, doub
   fill_p0_rect(inst + (size_t)n * MB_INST, gx, gy, gw, gh, 5, 1.0, 1.0, 1.0, 0.3, -1.0);
   inst[(size_t)n * MB_INST + 4] = 12.0;
   inst[(size_t)n * MB_INST + 6] = 1.0;   // saturation
-  inst[(size_t)n * MB_INST + 7] = blur;
+  inst[(size_t)n * MB_INST + 7] = (float)blur;
   inst[(size_t)n * MB_INST + 15] = 1.0;  // opacity
   n++;
   return n;
@@ -1728,7 +1728,7 @@ int main(void) {
     float *g = glass_scene + 2 * MB_INST;
     g[0] = 12.0; g[1] = 12.0; g[2] = 72.0; g[3] = 40.0;
     g[4] = 4.0; g[5] = 5.0; g[6] = 1.0; g[7] = 4.0;
-    g[8] = 1.0; g[9] = 1.0; g[10] = 1.0; g[11] = 0.15;
+    g[8] = 1.0f; g[9] = 1.0f; g[10] = 1.0f; g[11] = 0.15f;
     g[15] = 1.0;
     g[16] = -1e9; g[17] = -1e9; g[18] = 1e9; g[19] = 1e9;
     g[20] = -1.0;
@@ -1976,11 +1976,11 @@ int main(void) {
     memset(pages_scene, 0, sizeof pages_scene);
     for (int i = 0; i < 2; i++) {
       float *q = pages_scene + i * MB_INST;
-      q[0] = 8.0 + 56.0 * i; q[1] = 8.0; q[2] = 48.0; q[3] = 48.0;
-      q[5] = 3.0;
-      q[8] = 1.0; q[9] = 1.0; q[10] = 1.0; q[11] = 1.0;
-      q[12] = 0.0; q[13] = i == 0 ? 0.0 : (double)side; q[14] = 16.0; q[15] = 16.0;
-      q[16] = -1e9; q[17] = -1e9; q[18] = 1e9; q[19] = 1e9;
+      q[0] = 8.0f + 56.0f * (float)i; q[1] = 8.0f; q[2] = 48.0f; q[3] = 48.0f;
+      q[5] = 3.0f;
+      q[8] = 1.0f; q[9] = 1.0f; q[10] = 1.0f; q[11] = 1.0f;
+      q[12] = 0.0f; q[13] = i == 0 ? 0.0f : (float)side; q[14] = 16.0f; q[15] = 16.0f;
+      q[16] = -1e9f; q[17] = -1e9f; q[18] = 1e9f; q[19] = 1e9f;
     }
     uint8_t p0_before[4] = {}, p0[4] = {}, p1[4] = {};
     CHECK(mb_render_present_opts(pages_scene, 1, 0.0, 0.0, 0.0, 1) == 1);
@@ -2144,12 +2144,12 @@ int main(void) {
         ad_scene[1 * MB_INST + 4] = 18.0;
         ad_scene[1 * MB_INST + 6] = 1.0;
         ad_scene[1 * MB_INST + 7] = 6.0;
-        ad_scene[1 * MB_INST + 12] = 0.6;
+        ad_scene[1 * MB_INST + 12] = 0.6f;
         ad_scene[1 * MB_INST + 13] = 14.0;
         ad_scene[1 * MB_INST + 14] = -1.0;  // adaptive liquid glass
         ad_scene[1 * MB_INST + 15] = 1.0;
         ad_scene[1 * MB_INST + 21] = 14.0;
-        ad_scene[1 * MB_INST + 22] = 0.06;
+        ad_scene[1 * MB_INST + 22] = 0.06f;
 
         CHECK(mb_render_present_opts(ad_scene, 2, 0.0, 0.0, 0.0, 1) == 1);
         int ad_slot = -1;
