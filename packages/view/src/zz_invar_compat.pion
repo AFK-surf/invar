@@ -1,6 +1,7 @@
 // Invar downstream compatibility bridge and pure-method extensions for `packages/view`.
 
 import "collections"
+import "paint"
 import "signals"
 
 // ── Reactive tree room context & disposal depth ─────────────────────────────
@@ -314,6 +315,93 @@ pub fn Live::of_optimistic[T](o : signals::Optimistic[T]) -> Live[T] {
   Live::By(fn() -> T { o.get() })
 }
 
+// Tier 1 (concrete source type) single-hop converters into `Live[Option[T]]`, so
+// `v.width(120.0)` / `v.cursor(Cursor::Hand)` need no `Live::Is(Some(...))`.
+// `Some(x)`, `None`, `Signal[Option[T]]`, `() -> Option[T]` and explicit `Live`
+// values keep resolving through the generic converters above. There is deliberately no
+// `() -> Double` converter: every reactive closure must reach `Live::of_fn` / `Live::By`,
+// the callees the reactive audit (E007-E010) inspects, so write `fn() { Some(x) }`.
+
+#into
+pub fn Live::of_some_double(v : Double) -> Live[Option[Double]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_double_signal(s : signals::Signal[Double]) -> Live[Option[Double]] {
+  Live::By(fn() -> Option[Double] { Some(s.get()) })
+}
+
+#into
+pub fn Live::of_some_double_read(s : signals::ReadSignal[Double]) -> Live[Option[Double]] {
+  Live::By(fn() -> Option[Double] { Some(s.get()) })
+}
+
+#into
+pub fn Live::of_some_double_computed(c : signals::Computed[Double]) -> Live[Option[Double]] {
+  Live::By(fn() -> Option[Double] { Some(c.get()) })
+}
+
+#into
+pub fn Live::of_some_double_derived(d : signals::DerivedSignal[Double]) -> Live[Option[Double]] {
+  Live::By(fn() -> Option[Double] { Some(d.get()) })
+}
+
+#into
+pub fn Live::of_some_double_optimistic(o : signals::Optimistic[Double]) -> Live[Option[Double]] {
+  Live::By(fn() -> Option[Double] { Some(o.get()) })
+}
+
+#into
+pub fn Live::of_some_bool(v : Bool) -> Live[Option[Bool]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_along(v : Along) -> Live[Option[Along]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_cursor(v : Cursor) -> Live[Option[Cursor]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_pair(v : (Double, Double)) -> Live[Option[(Double, Double)]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_triple(v : (Double, Double, Double)) -> Live[Option[(Double, Double, Double)]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_corners(v : (Double, Double, Double, Double)) -> Live[Option[(Double, Double, Double, Double)]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_ring(v : (Double, Double, Int64)) -> Live[Option[(Double, Double, Int64)]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_said(v : Said) -> Live[Option[Said]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_glass(v : paint::Glass) -> Live[Option[paint::Glass]] {
+  Live::Is(Some(v))
+}
+
+#into
+pub fn Live::of_some_image(v : (String, String, Int)) -> Live[Option[(String, String, Int)]] {
+  Live::Is(Some(v))
+}
+
 /// Evaluate a `Live[T]` once to obtain its current value.
 pub fn Live::eval[T](self : Live[T]) -> T {
   match self {
@@ -409,7 +497,7 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
 }
 
 /// Gaussian blur standard deviation in points applied to this node and its subtree.
-pub fn View::blur(self : View, radius : Live[Double], loc~ : String = "") -> View {
+pub fn View::blur(self : View, into radius : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .Blur, radius, .Paint, fn(r) {
     self.tree.nodes[self.at].set_look_blur(if r > 0.0 { r } else { 0.0 })
   })
@@ -421,7 +509,7 @@ pub fn View::blur(self : View, radius : Live[Double], loc~ : String = "") -> Vie
 /// `1.0` (default) takes the zero-overhead fast path with no offscreen layer. Subtrees containing live
 /// backdrop-sampling `View::glass` / `View::content_lens` or exceeding the 4-layer GPU nesting budget
 /// automatically fall back to multiplicative opacity so backdrop refraction/frosting and opacity stay intact.
-pub fn View::group_alpha(self : View, alpha : Live[Double], loc~ : String = "") -> View {
+pub fn View::group_alpha(self : View, into alpha : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .GroupAlpha, alpha, .Paint, fn(a) {
     let clamped = if a <= 0.0 { 0.0 } else if a >= 1.0 { 1.0 } else { a }
     self.tree.nodes[self.at].set_look_group_alpha(clamped)
@@ -1226,10 +1314,10 @@ fn Node::recompute_morph_overlays(self : Node) -> Unit {
 /// persistent displacement that anchored overlays should follow).
 pub fn View::morph_overlay(
   self : View,
-  alpha? : Live[Double],
-  offset? : Live[(Double, Double)],
-  scale? : Live[Double],
-  ground_drawn? : Live[GroundShape],
+  into alpha? : Live[Double],
+  into offset? : Live[(Double, Double)],
+  into scale? : Live[Double],
+  into ground_drawn? : Live[GroundShape],
   ground_drawn_fn? : (Double, Double, Double, Double) -> GroundShape,
 ) -> () -> Unit {
   let node = match self.live() {
@@ -2015,7 +2103,7 @@ fn Tree::cycle_extra_clear(self : Tree) -> Unit {
 ///|
 /// Whether ambient endless cycles (`View::cycle`, `View::cycle_resident`) under this node are silenced from waking the
 /// host while it remains drawn (e.g. a peeking panel covered behind the active panel on a medium-screen tape).
-pub fn View::quiet_cycles(self : View, quiet : Live[Bool]) -> View {
+pub fn View::quiet_cycles(self : View, into quiet : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::QuietCycles.ord())
   let _ = self.tree.quiet_cycles_ensure()
@@ -2085,7 +2173,7 @@ pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> 
 ///   ancestor rounded outer clip and the cutout, the cutout takes precedence.
 pub fn View::clip_out(
   self : View,
-  cutout : Live[Option[(Double, Double, Double, Double, Double)]],
+  into cutout : Live[Option[(Double, Double, Double, Double, Double)]],
   loc~ : String = "",
 ) -> View {
   let id = self.id()

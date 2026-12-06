@@ -339,7 +339,7 @@ pub struct SaidNode {
 ///|
 /// What it says it is, as it changes (None: nothing): what is read out of it, nothing else of it done again for it.
 
-pub fn View::says(self : View, said : Live[Option[Said]], loc~ : String = "") -> View {
+pub fn View::says(self : View, into said : Live[Option[Said]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Says, said, Phase::Said, fn(s) {
     let n = self.tree.nodes[self.at]
     let was = n.input.said is Some(_)
@@ -429,7 +429,7 @@ pub fn Tree::said_order(self : Tree) -> Array[SaidNode] {
 /// It and all it holds kept from what is read out while `hidden` holds (ARIA's aria-hidden: what only decorates, what is
 /// shown and not there to be used), whatever it says; drawn and pressed as ever.
 
-pub fn View::hides(self : View, hidden : Live[Bool], loc~ : String = "") -> View {
+pub fn View::hides(self : View, into hidden : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .Hides, hidden, Phase::Said, fn(h) { self.tree.nodes[self.at].input_mut().said_hidden = h })
   self
 }

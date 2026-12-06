@@ -13,7 +13,7 @@ let inset_shadow_sets : collections::OrderedMap[NodeId, Array[paint::InsetShadow
 /// A linear gradient laid over its ground, inside its rounded outline and its edge (CSS's `linear-gradient(...)`
 /// background layer over its `background-color`; with no ground, the gradient alone fills it), as it changes (None:
 /// none): paint's. Not drawn on glass.
-pub fn View::gradient(self : View, g : Live[Option[paint::LinearGradient]], loc~ : String = "") -> View {
+pub fn View::gradient(self : View, into g : Live[Option[paint::LinearGradient]], loc~ : String = "") -> View {
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
@@ -41,7 +41,7 @@ pub fn View::gradient(self : View, g : Live[Option[paint::LinearGradient]], loc~
 /// Shadows cast inside its rounded outline (CSS's `box-shadow: inset ...`, each as paint::InsetShadow says), drawn
 /// over its ground and its gradient in the order given (the first lowest), inside its edge, under what it holds, as
 /// they change (none: empty): paint's. Not drawn on glass.
-pub fn View::inset_shadows(self : View, s : Live[Array[paint::InsetShadow]], loc~ : String = "") -> View {
+pub fn View::inset_shadows(self : View, into s : Live[Array[paint::InsetShadow]], loc~ : String = "") -> View {
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {

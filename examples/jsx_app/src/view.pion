@@ -21,7 +21,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
     let seq = next_seq.untracked()
     next_seq.set(seq + 1)
     let batch = batch_size.untracked().round().to_int()
-    let _ = worker.send(Cmd::RunJob(seq, batch))
+    worker.send(Cmd::RunJob(seq, batch))
   }
 
   worker.bind(fn(ev : Ev) -> Unit {
@@ -42,7 +42,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
     }
   })
 
-  let _ = root.ground(view::Live::By(fn() { lg::surface_in(root).canvas }))
+  root.ground(fn() { lg::surface_in(root).canvas })
 
   <ui::Col in={root} fill pad={16.0} gap={12.0}>
     <lg::NavBar
@@ -50,7 +50,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
       subtitle="Apple Two-Layer UI"
       trailing={fn(tr : view::View) -> Unit {
         <lg::BarPillGroup in={tr} height={34.0} label="Worker Actions">
-          <lg::Button label="Reset" flat ghost on_press=>{ let _ = worker.send(Cmd::Reset) } />
+          <lg::Button label="Reset" flat ghost on_press=>{ worker.send(Cmd::Reset) } />
         </lg::BarPillGroup>
       }}
     />

@@ -39,7 +39,7 @@ pub struct SpatialReveal {
 /// list's slices of one key: View::list_item_span), one reading across them all. Paint's: nothing laid out, made or
 /// measured again for it, its words drawn as kept, and asking for frames only while what shows of it comes in.
 
-pub fn View::spatial_reveal(self : View, start_at : Live[Double], line_ms? : Double, screen_most_ms? : Double, line_points? : Double, glyph_ms? : Double, jitter_ms? : Double, rise_px? : Double, salt? : Live[Int], span? : () -> Option[(Double, Double)], loc~ : String = "") -> View {
+pub fn View::spatial_reveal(self : View, into start_at : Live[Double], line_ms? : Double, screen_most_ms? : Double, line_points? : Double, glyph_ms? : Double, jitter_ms? : Double, rise_px? : Double, into salt? : Live[Int], span? : () -> Option[(Double, Double)], loc~ : String = "") -> View {
   let line_ms = line_ms.unwrap_or(120.0)
   let screen_most_ms = screen_most_ms.unwrap_or(500.0)
   let line_points = line_points.unwrap_or(22.0)

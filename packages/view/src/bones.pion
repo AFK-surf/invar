@@ -12,7 +12,7 @@
 /// Whether it is in them is the logic's, as whether it takes presses is (View::presses): said at the moment it changes,
 /// what takes input in it then let go of (a finger held on it, the focus, a back it took), what is under a still
 /// pointer found again; out of them again, it answers as before. Its colour alone changed, it is drawn again, no more.
-pub fn View::bones(self : View, color : Live[Int64]) -> View {
+pub fn View::bones(self : View, into color : Live[Int64]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::Bones.ord())
   let set = fn(k : Int64) {
@@ -56,7 +56,7 @@ pub fn View::bones(self : View, color : Live[Int64]) -> View {
 /// In its bones, drawn as one piece: its own box in its own corners (with none, round at its ends: a control's),
 /// nothing in it drawn (a picture of someone with their initial on it, a chip, a button). Out of them, nothing.
 
-pub fn View::bone_whole(self : View, whole : Live[Bool], loc~ : String = "") -> View {
+pub fn View::bone_whole(self : View, into whole : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .BoneWhole, whole, .Paint, fn(w) {
     self.tree.nodes[self.at].set_bone_whole(w)
     self.tree.bones_marked_below(self.at)

@@ -13,7 +13,7 @@
 ///|
 /// Whether it, and all it holds, are in use (false: behind what is, the keyboard's focus none of theirs; see the file's
 /// head). Said as the change saying it is committed: what it holds with the focus let go of then.
-pub fn View::in_use(self : View, on : Live[Bool]) -> View {
+pub fn View::in_use(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::InUse.ord())
   let set = fn(on : Bool) {

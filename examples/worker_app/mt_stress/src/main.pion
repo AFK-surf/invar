@@ -50,26 +50,26 @@ pub fn main(world : World) -> Int {
     while sent < rounds {
       let payload = "req-" + sent.to_string() + "-alpha-beta-gamma"
       if !worker.send(Cmd::Compute(sent, payload)) {
-        let _ = failed_send.fetch_add(1)
+        failed_send.fetch_add(1)
       }
       sent += 1
     }
 
     while received.load() < rounds {
-      let _ = worker.drain(fn(ev : Ev) -> Unit {
+      worker.drain(fn(ev : Ev) -> Unit {
         let idx = received.load()
         match ev {
           Ev::Done(id, got) => {
             let expected_payload = "req-" + idx.to_string() + "-alpha-beta-gamma"
             let expected = "job#" + idx.to_string() + ":" + expected_payload + ":ok"
             if id != idx || got != expected {
-              let _ = mismatches.fetch_add(1)
+              mismatches.fetch_add(1)
               io_println(
                 world,
                 "MISMATCH idx=" + idx.to_string() + " id=" + id.to_string() + " got=" + got + " expected=" + expected,
               )
             }
-            let _ = received.fetch_add(1)
+            received.fetch_add(1)
           }
         }
       })

@@ -12,7 +12,7 @@ import "collections"
 /// scrolls it shows in, as what scrolls it moves, never past its holder's foot (pushed up as that comes up), as that
 /// says it now; None, drawn where it is laid out (a narrow page's picture over its name). Placement's.
 
-pub fn View::sticky(self : View, top : Live[Option[Double]], loc~ : String = "") -> View {
+pub fn View::sticky(self : View, into top : Live[Option[Double]], loc~ : String = "") -> View {
   guard self.live() is Some(_) else { return self }
   let tree = self.tree
   let at = self.at

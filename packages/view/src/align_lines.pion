@@ -11,7 +11,7 @@ import "flex"
 /// of what it holds on its first line, else its foot), whatever size their words are and however many lines they wrap
 /// on; off, at their starts as `lines_up(Is(Some(Start)))` puts them. As it changes: layout's.
 
-pub fn View::lines_up_baseline(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::lines_up_baseline(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, on, .Layout, fn(on) {
     self.tree.nodes[self.at].flex.style.align_items = if on { flex::Baseline } else { flex::FlexStart }
   })
@@ -25,7 +25,7 @@ pub fn View::lines_up_baseline(self : View, on : Live[Bool], loc~ : String = "")
 /// first line; one with no words in it, its own middle. Off, in their middles as `lines_up(Is(Some(Middle)))` puts them.
 /// As it changes: layout's.
 
-pub fn View::lines_up_first_line(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::lines_up_first_line(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, on, .Layout, fn(on) {
     self.tree.nodes[self.at].flex.style.align_items = if on { flex::FirstLineCenter } else { flex::Center }
   })

@@ -30,7 +30,7 @@ pub struct FocusAt {
 /// what it holds takes it or not by its own saying (what holds a node said to take no press, View::presses, keeps it
 /// from it). `tab`: whether Tab stops on it (false: it takes the focus as it is given it, a layer's own ground as it
 /// opens, Tab passing it by).
-pub fn View::focusable(self : View, on : Live[Bool], keys? : Int, tab? : Bool) -> View {
+pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bool) -> View {
   let keys = match keys { Some(v) => v, None => focus_enter | focus_space }
   let tab = tab.unwrap_or(true)
 
@@ -769,7 +769,7 @@ fn Tree::layers_focus_told(self : Tree) -> Unit {
 /// stop of, its current one's (Radix's roving focus: Tab to the group, its arrows within it). The last said of it is
 /// what holds: said again, what was said before let go of; View::focusable said after it, its `tab` (said before it,
 /// whether that takes the focus changing leaves this alone).
-pub fn View::tab_stop(self : View, on : Live[Bool]) -> View {
+pub fn View::tab_stop(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::TabStop.ord())
   n.input_mut().tab_by_stop = true
