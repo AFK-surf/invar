@@ -504,3 +504,68 @@ test "view_blocks: offscreen clipped words_runs are culled and prewarmed via gly
   h.glyphs_ahead = orig_ahead
   t.dispose()
 }
+
+test "view_blocks: bounded recycle reuses inst/glyphs/kept buffers and preserves kept_shared across rides" {
+  let label = signals::signal("Alpha")
+  let color = signals::signal(rgba(40, 120, 220, 255))
+  let target_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(card : view::View) {
+        let _ = card.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(44.0)))
+          .ground(view::Live::By(fn() { color.get() }))
+          .words(view::Live::By(fn() { label.get() }))
+        target_id.v = Some(card.id())
+      })
+    },
+    w=240.0,
+    h=80.0,
+  )
+  let id = collections::opt_unwrap(target_id.v)
+  let b0 = collections::opt_unwrap(view_blocks.get(id))
+  let inst0 = b0.inst
+  let glyphs0 = b0.glyphs
+  let kept0 = b0.kept
+  debug_assert(inst0.length() > 0 && !glyphs0.is_empty() && !kept0.is_empty(), "initial text ViewBlock must hold inst, glyphs, and kept")
+  debug_assert(!b0.kept_shared, "plain root box without active ride must not mark kept_shared")
+
+  // Change text to same-length string -> old block evicted into spare pools and rebuilt using recycled buffers.
+  label.set("Bravo")
+  color.set(rgba(200, 90, 60, 255))
+  t.frame(ms=16.0)
+  let b1 = collections::opt_unwrap(view_blocks.get(id))
+  debug_assert(physical_equal(b1.glyphs, glyphs0), "evicted UnplacedGlyphs buffer must be reused on steady-state rebuild")
+  debug_assert(physical_equal(b1.kept, kept0), "evicted unshared KeptGlyphs buffer must be reused on steady-state rebuild")
+  if b1.inst.length() == inst0.length() {
+    debug_assert(physical_equal(b1.inst, inst0), "same-size evicted inst FixedArray must be reused on steady-state rebuild")
+  }
+  // Verify rendered scene matches uncached reference byte-for-byte after buffer reuse.
+  let cached_sc = t.scene()
+  set_view_blocks_enabled(false)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let uncached_sc = t.scene()
+  scenes_bit_exact(cached_sc, uncached_sc, "pooled-viewblock-parity")
+  set_view_blocks_enabled(true)
+
+  // Verify kept_shared blocks do NOT clear or recycle their KeptGlyphs on eviction (protects ride_kept references).
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let b2 = collections::opt_unwrap(view_blocks.get(id))
+  let shared_kept = b2.kept
+  let shared_n = shared_kept.length()
+  b2.kept_shared = true
+  label.set("Gamma")
+  t.frame(ms=16.0)
+  debug_assert(shared_kept.length() == shared_n, "kept_shared KeptGlyphs must remain intact after eviction")
+  let b3 = collections::opt_unwrap(view_blocks.get(id))
+  debug_assert(!physical_equal(b3.kept, shared_kept), "rebuild must not alias a kept_shared KeptGlyphs buffer")
+
+  // Disposing must clear all spare pools cleanly.
+  t.dispose()
+  let mut inst_spare_total = 0
+  for bucket in view_inst_spare {
+    inst_spare_total += bucket.length()
+  }
+  debug_assert(inst_spare_total == 0 && view_glyphs_spare.is_empty() && view_kept_spare.is_empty(), "view_blocks_clear_all must empty all spare pools on dispose")
+}

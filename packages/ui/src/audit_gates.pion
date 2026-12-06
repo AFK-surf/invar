@@ -73,6 +73,8 @@ fn drawn_corner_radii(d : view::Drawn, w : Double, h : Double) -> (Double, Doubl
 /// from the container's quarter-circle corner arcs (`r - hypot(r - dx, r - dy) >= min_clearance`).
 /// Catches large-radius glass popovers/cards with insufficient inner padding where corner labels
 /// or square children crowd or clip the curved outer bezel.
+/// Content inside a scroll viewport (`is_scroller`/`is_scroll_held`) is exempt because scrolled
+/// items naturally glide past the viewport's rounded clip boundary.
 pub fn Tester::corner_clearance_faults(
   self : Tester,
   min_clearance~ : Double = 4.0,
@@ -669,7 +671,7 @@ pub fn Tester::assert_shadow_clip(
   )
 }
 
-/// Combined UI craft audit aggregating room, scroll, corner, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
+/// Combined UI craft audit aggregating room, scroll, corner, corner-clearance, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
 /// Delegates directly to `self.audit_with(AuditPolicy::default())`.
 pub fn Tester::ui_craft_audit(self : Tester) -> Array[String] {
   self.audit_with(AuditPolicy::default())

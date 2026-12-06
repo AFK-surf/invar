@@ -69,6 +69,42 @@ fn ByNode::put[V](self : ByNode[V], id : view::NodeId, v : V) -> Unit {
 }
 
 ///|
+/// Store `v` for `id`, returning any previously stored value at `id.at` (same or older generation).
+fn ByNode::replace[V](self : ByNode[V], id : view::NodeId, v : V) -> Option[V] {
+  let at = id.at
+  guard at >= 0 else { return Option::None }
+  while self.gens.length() <= at {
+    self.gens.push(-1)
+    self.vals.push(Option::None)
+  }
+  let prev = if self.gens[at] < 0 {
+    self.count = self.count + 1
+    Option::None
+  } else {
+    self.vals[at]
+  }
+  self.gens[at] = id.gen
+  self.vals[at] = Some(v)
+  prev
+}
+
+///|
+fn ByNode::take_at[V](self : ByNode[V], at : Int, gen : Int) -> Option[V] {
+  if self.count == 0 {
+    return Option::None
+  }
+  if at >= 0 && at < self.gens.length() && self.gens[at] == gen {
+    let out = self.vals[at]
+    self.gens[at] = -1
+    self.vals[at] = Option::None
+    self.count = self.count - 1
+    out
+  } else {
+    Option::None
+  }
+}
+
+///|
 fn ByNode::remove_at[V](self : ByNode[V], at : Int, gen : Int) -> Unit {
   if self.count == 0 {
     return

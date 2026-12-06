@@ -116,10 +116,14 @@ pub fn Tester::unnamed_press_faults(self : Tester) -> Array[String] {
   let text_nodes : Array[view::NodeId] = []
   let has_fields_or_terms = !tree_fields.is_empty() || !tree_terminals.is_empty()
   tree.each_drawn_audit_box(fn(id, x, y, cw, ch, a, s, hosted, has_text_data) {
-    if a > unseen_alpha && (has_text_data || (has_fields_or_terms && (tree_fields.contains(id) || tree_terminals.contains(id)))) {
-      match tree.drawn_of(id) {
-        Some(d) if drawn_has_visible_text(d) => text_nodes.push(id)
-        _ => ()
+    if a > unseen_alpha {
+      if has_fields_or_terms && (tree_fields.contains(id) || tree_terminals.contains(id)) {
+        match tree.drawn_of(id) {
+          Some(d) if drawn_has_visible_text(d) => text_nodes.push(id)
+          _ => ()
+        }
+      } else if has_text_data {
+        text_nodes.push(id)
       }
     }
     // Visible nodes declaring an interactive role that take presses (even without on_press).

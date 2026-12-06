@@ -682,7 +682,11 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
   for k, n in kept {
     // (the tree's put there: kept for the next call, where they were the last call's again)
     if spare {
-      pool.push(self.nodes[count + k])
+      let ret = self.nodes[count + k]
+      if !physical_equal(ret.fl, no_ui_flex) {
+        ret.unlinked()
+      }
+      pool.push(ret)
     }
     self.nodes[count + k] = n
   }
@@ -692,8 +696,12 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
   let mut end_i = self.nodes.length()
   while end_i > prev_nodes_len {
     end_i = end_i - 1
+    let ret = self.nodes[end_i]
+    if !physical_equal(ret.fl, no_ui_flex) {
+      ret.unlinked()
+    }
     if spare {
-      pool.push(self.nodes[end_i])
+      pool.push(ret)
     }
   }
   if self.nodes.length() > prev_nodes_len {

@@ -2129,23 +2129,31 @@ fn list_picture(spot : RideSpot) -> Unit {
 
 ///|
 /// The glyphs a block drawn now draws from (ViewBlock's `kept`), held for the row and the list being drawn (view_glyphs_held).
-fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
+/// Returns `true` when `kept` was attached to an active `RideKept` or `ListRiding` (so its buffer must not be mutated/recycled).
+fn ride_glyphs_kept(kept : KeptGlyphs) -> Bool {
   if kept.is_empty() {
-    return
+    return false
   }
+  let mut attached = false
   match riding_now() {
-    Some(r) => ride_push_kept(r, kept)
+    Some(r) => {
+      ride_push_kept(r, kept)
+      attached = true
+    }
     Option::None => ()
   }
   match list_riding.v {
-    Some(l) =>
+    Some(l) => {
       if physical_equal(l.kept, empty_ride_kept) {
         l.kept = [kept]
       } else {
         l.kept.push(kept)
       }
+      attached = true
+    }
     Option::None => ()
   }
+  attached
 }
 
 ///|
