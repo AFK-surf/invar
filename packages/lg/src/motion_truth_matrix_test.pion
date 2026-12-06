@@ -1,0 +1,625 @@
+// Component Interaction Motion Truth Matrix for `packages/lg`.
+// Verifies three invariants across all interactive component families:
+//   Truth A (Live motion): triggering an interaction starts a real multi-frame animation
+//     (`t.idle_said() is Some(_)` at +16ms — neither a dead binding nor an accidental 0ms snap).
+//   Truth B (Clean settle): stepping explicit `t.frame()` landing frames (enforced by default CI
+//     `sizes_steady` / `sizes_across`) + settling ends with `t.assert_idle()` (zero leaked
+//     springs/timers) and passes `assert_apple_ui(t)`.
+//   Truth C (Reduced motion): with `ui::set_reduced_motion(Some(true))`, the same interaction
+//     settles immediately without multi-frame spring oscillation (`t.assert_idle()`).
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn mt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("motion_truth_matrix failed: " + msg)
+  }
+}
+
+fn mt_assert_active(t : ui::Tester, tag : String) -> Unit {
+  t.frame(ms=16.0)
+  match t.idle_said() {
+    Some(_) => ()
+    None => panic("motion_truth_matrix: expected active motion at +16ms for " + tag)
+  }
+}
+
+fn mt_step_and_settle(t : ui::Tester, frames~ : Int = 24) -> Unit {
+  for _ in 0..<frames {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+}
+
+fn mt_center(t : ui::Tester, label : String, role : view::Role) -> (Double, Double) {
+  let d = match t.drawn_by_name(label, role=role) {
+    Some(b) => b
+    None => panic("motion_truth_matrix: missing node '" + label + "'")
+  }
+  (d.x + d.w * 0.5, d.y + d.h * 0.5)
+}
+
+test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // 1. Button (flat hover_fade + glass press spring + reduced_motion)
+  {
+    let clicks = ui::ref_new(0)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0)).gap(view::Live::Is(12.0))
+      let _ = liquid_button_node(root, fn() { "Submit" }, fn() { clicks.v = clicks.v + 1 }, flat=true)
+      let _ = liquid_button_node(root, fn() { "GlassAction" }, fn() { clicks.v = clicks.v + 1 })
+    }, w=320.0, h=180.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Submit", view::Role::Button)
+    t.move_to(bx, by)
+    mt_assert_active(t, "flat_button_hover_in")
+    mt_step_and_settle(t)
+    t.press_at(bx, by)
+    mt_assert_active(t, "flat_button_press_down")
+    for _ in 0..<8 {
+      t.frame()
+    }
+    t.release(bx, by)
+    mt_assert_active(t, "flat_button_press_up")
+    mt_step_and_settle(t)
+    mt_must(clicks.v == 1, "flat button tap must fire on_press")
+    // Glass button press spring + InteractiveHighlight
+    let (gx, gy) = mt_center(t, "GlassAction", view::Role::Button)
+    t.press_at(gx, gy)
+    mt_assert_active(t, "glass_button_press_down")
+    for _ in 0..<8 {
+      t.frame()
+    }
+    t.release(gx, gy)
+    mt_assert_active(t, "glass_button_press_up")
+    mt_step_and_settle(t)
+    mt_must(clicks.v == 2, "glass button tap must fire on_press")
+    assert_apple_ui(t, label="mt_button")
+    // Reduced motion: press & release settle immediately
+    ui::set_reduced_motion(Some(true))
+    t.move_to(4.0, 4.0)
+    t.frame()
+    t.assert_idle()
+    t.tap(bx, by)
+    t.frame()
+    t.assert_idle()
+    mt_must(clicks.v == 3, "button reduced_motion tap must fire")
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  // 2. Icon Button (hover + press)
+  {
+    let clicks = ui::ref_new(0)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      let _ = liquid_icon_button_node(
+        root,
+        fn() { "Search" },
+        fn(v : view::View, ink : () -> Int64) { let _ = icon_node(v, IconKind::Search, size=16.0, ink=ink) },
+        fn() { clicks.v = clicks.v + 1 },
+      )
+    }, w=240.0, h=140.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Search", view::Role::Button)
+    t.move_to(bx, by)
+    mt_assert_active(t, "icon_button_hover")
+    mt_step_and_settle(t)
+    t.press_at(bx, by)
+    mt_assert_active(t, "icon_button_press_down")
+    for _ in 0..<8 {
+      t.frame()
+    }
+    t.release(bx, by)
+    mt_assert_active(t, "icon_button_press_up")
+    mt_step_and_settle(t)
+    mt_must(clicks.v == 1, "icon button tap must fire")
+    assert_apple_ui(t, label="mt_icon_button")
+    t.dispose()
+  }
+
+  // 3. Checkbox (hover + check toggle + reduced_motion)
+  {
+    let checked = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      let _ = liquid_checkbox_node(root, fn() { checked.get() }, fn(v) { checked.set(v) }, fn() { "Enable alerts" })
+    }, w=320.0, h=140.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Enable alerts", view::Role::Checkbox)
+    t.move_to(bx, by)
+    mt_assert_active(t, "checkbox_hover")
+    mt_step_and_settle(t)
+    t.tap(bx, by)
+    mt_must(checked.get(), "checkbox tap must toggle on")
+    mt_assert_active(t, "checkbox_check_on")
+    mt_step_and_settle(t)
+    assert_apple_ui(t, label="mt_checkbox_on")
+    // Reduced motion uncheck settles immediately
+    ui::set_reduced_motion(Some(true))
+    t.tap(bx, by)
+    mt_must(!checked.get(), "checkbox reduced_motion tap must toggle off")
+    t.frame()
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  // 4. Radio Group (selection spring + hover + reduced_motion)
+  {
+    let chosen = signals::signal(0)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      let _ = liquid_radio_group_node(root, fn() { ["Daily", "Weekly", "Monthly"] }, fn() { chosen.get() }, fn(i) { chosen.set(i) })
+    }, w=320.0, h=220.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Weekly", view::Role::Radio)
+    t.tap(bx, by)
+    mt_must(chosen.get() == 1, "radio tap must select Weekly")
+    mt_assert_active(t, "radio_select_weekly")
+    mt_step_and_settle(t)
+    assert_apple_ui(t, label="mt_radio")
+    ui::set_reduced_motion(Some(true))
+    let (mx, my) = mt_center(t, "Monthly", view::Role::Radio)
+    t.tap(mx, my)
+    mt_must(chosen.get() == 2, "radio reduced_motion tap must select Monthly")
+    t.frame()
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  // 5. Chip (hover + toggle press)
+  {
+    let active = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      let _ = liquid_chip_node(root, fn() { "Errors" }, fn() { active.set(!active.get()) }, selected=fn() { active.get() })
+    }, w=260.0, h=140.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Errors", view::Role::Button)
+    t.move_to(bx, by)
+    mt_assert_active(t, "chip_hover")
+    mt_step_and_settle(t)
+    t.tap(bx, by)
+    mt_must(active.get(), "chip tap must toggle selected")
+    mt_assert_active(t, "chip_press_toggle")
+    mt_step_and_settle(t)
+    assert_apple_ui(t, label="mt_chip")
+    t.dispose()
+  }
+
+  // 6. Toggle (thumb slide + lens + reduced_motion)
+  {
+    let on = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      let _ = liquid_toggle_node(root, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Airplane" })
+    }, w=260.0, h=140.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Airplane", view::Role::Switch)
+    t.tap(bx, by)
+    mt_must(on.get(), "toggle tap must switch on")
+    mt_assert_active(t, "toggle_switch_on")
+    mt_step_and_settle(t)
+    assert_apple_ui(t, label="mt_toggle_on")
+    ui::set_reduced_motion(Some(true))
+    t.tap(bx, by)
+    mt_must(!on.get(), "toggle reduced_motion tap must switch off")
+    t.frame()
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  // 7. Slider (track tap slide + reduced_motion)
+  {
+    let vol = signals::signal(20.0)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      let _ = root.box(fn(slot : view::View) {
+        let _ = slot.width(view::Live::Is(Some(220.0)))
+        let _ = liquid_slider_node(slot, fn() { vol.get() }, fn(v) { vol.set(v) }, fn() { "Volume" })
+      })
+    }, w=320.0, h=140.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let sl = match t.drawn_by_name("Volume", role=view::Role::Slider) {
+      Some(b) => b
+      None => panic("motion_truth_matrix: missing Volume slider")
+    }
+    t.tap(sl.x + sl.w * 0.85, sl.y + sl.h * 0.5)
+    mt_must(vol.get() > 60.0, "slider track tap must move value right")
+    mt_assert_active(t, "slider_track_tap")
+    mt_step_and_settle(t)
+    assert_apple_ui(t, label="mt_slider")
+    ui::set_reduced_motion(Some(true))
+    t.tap(sl.x + sl.w * 0.15, sl.y + sl.h * 0.5)
+    mt_must(vol.get() < 40.0, "slider reduced_motion tap must move value left")
+    t.frame()
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  set_dark(None)
+}
+
+test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // 1. Popover (open morph + close leave + reduced_motion)
+  {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      let _ = liquid_popover_button_node(
+        root,
+        root,
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn() { "Filters" },
+        fn(body : view::View) {
+          let _ = body.box(fn(w : view::View) {
+            let _ = w.words(view::Live::Is("Active only"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
+        },
+        content_label=fn() { "Filter Popover" },
+      )
+    }, w=420.0, h=320.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    open.set(true)
+    mt_assert_active(t, "popover_open")
+    mt_step_and_settle(t, frames=30)
+    mt_must(t.drawn_by_name("Filter Popover") is Some(_), "popover must be visible after open")
+    assert_apple_ui(t, label="mt_popover_open")
+    open.set(false)
+    mt_assert_active(t, "popover_close")
+    mt_must(t.drawn_by_name("Filter Popover") is Some(_), "popover must remain mounted during exit morph")
+    mt_step_and_settle(t, frames=24)
+    mt_must(t.drawn_by_name("Filter Popover") is None, "popover must unmount after close")
+    // Reduced motion open & close settle cleanly
+    ui::set_reduced_motion(Some(true))
+    open.set(true)
+    t.frame()
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Filter Popover") is Some(_), "popover reduced_motion open must mount immediately")
+    open.set(false)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    mt_must(t.drawn_by_name("Filter Popover") is None, "popover reduced_motion close must unmount")
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  // 2. Menu button + panel (open morph + close leave)
+  {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      let _ = liquid_menu_button_node(
+        root,
+        root,
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn() { "Actions" },
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Duplicate", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Archive", on_select=fn() { () }),
+          ]
+        },
+      )
+    }, w=420.0, h=320.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    open.set(true)
+    mt_assert_active(t, "menu_open")
+    mt_step_and_settle(t, frames=30)
+    mt_must(t.drawn_by_name("Duplicate", role=view::Role::MenuItem) is Some(_), "menu items must be visible")
+    assert_apple_ui(t, label="mt_menu_open")
+    open.set(false)
+    mt_assert_active(t, "menu_close")
+    mt_must(t.drawn_by_name("Duplicate", role=view::Role::MenuItem) is Some(_), "menu must remain mounted during exit morph")
+    mt_step_and_settle(t, frames=24)
+    mt_must(t.drawn_by_name("Duplicate", role=view::Role::MenuItem) is None, "menu must unmount after close")
+    t.dispose()
+  }
+
+  // 3. Dialog (enter + exit presence + reduced_motion)
+  {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      let _ = liquid_dialog_node(
+        root,
+        fn() { open.get() },
+        fn() { open.set(false) },
+        fn() { "Confirm Reset" },
+        fn() { "Reset all settings to defaults." },
+        on_action=fn() { open.set(false) },
+      )
+    }, w=420.0, h=460.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    open.set(true)
+    mt_assert_active(t, "dialog_open")
+    mt_step_and_settle(t)
+    mt_must(t.drawn_by_name("Confirm Reset") is Some(_), "dialog must be visible after open")
+    assert_apple_ui(t, label="mt_dialog_open", allow_large_overlay=true)
+    open.set(false)
+    mt_assert_active(t, "dialog_close")
+    mt_must(t.drawn_by_name("Confirm Reset") is Some(_), "dialog must remain mounted during exit fade")
+    mt_step_and_settle(t)
+    mt_must(t.drawn_by_name("Confirm Reset") is None, "dialog must unmount after close")
+    ui::set_reduced_motion(Some(true))
+    open.set(true)
+    t.frame()
+    t.assert_idle()
+    open.set(false)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  // 4. Drawer (slide-in + slide-out)
+  {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      let _ = liquid_drawer_node(
+        root,
+        fn() { open.get() },
+        fn() { open.set(false) },
+        fn() { "Details" },
+        fn(b : view::View) {
+          let _ = b.box(fn(w : view::View) {
+            let _ = w.words(view::Live::Is("Drawer body"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
+        },
+      )
+    }, w=760.0, h=560.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    open.set(true)
+    mt_assert_active(t, "drawer_open")
+    mt_step_and_settle(t, frames=30)
+    mt_must(t.drawn_by_name("Details") is Some(_), "drawer must be visible after slide-in")
+    assert_apple_ui(t, label="mt_drawer_open", allow_large_overlay=true)
+    open.set(false)
+    mt_assert_active(t, "drawer_close")
+    mt_must(t.drawn_by_name("Details") is Some(_), "drawer must remain mounted during slide-out")
+    mt_step_and_settle(t, frames=30)
+    mt_must(t.drawn_by_name("Details") is None, "drawer must unmount after slide-out")
+    t.dispose()
+  }
+
+  // 5. Sheet (present + dismiss)
+  {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      let _ = liquid_sheet_node(
+        root,
+        fn() { open.get() },
+        fn() { open.set(false) },
+        fn() { "Options" },
+        fn(b : view::View) {
+          let _ = b.box(fn(w : view::View) {
+            let _ = w.words(view::Live::Is("Sheet body"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
+        },
+      )
+    }, w=420.0, h=640.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    open.set(true)
+    mt_assert_active(t, "sheet_open")
+    mt_step_and_settle(t, frames=30)
+    mt_must(t.drawn_by_name("Options") is Some(_), "sheet must be visible after present")
+    assert_apple_ui(t, label="mt_sheet_open", allow_large_overlay=true)
+    open.set(false)
+    mt_assert_active(t, "sheet_close")
+    mt_must(t.drawn_by_name("Options") is Some(_), "sheet must remain mounted during dismiss animation")
+    mt_step_and_settle(t, frames=30)
+    mt_must(t.drawn_by_name("Options") is None, "sheet must unmount after dismiss")
+    t.dispose()
+  }
+
+  // 6. Toast (pop-in + pop-out)
+  {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      let _ = liquid_toast_node(root, fn() { open.get() }, fn() { "Saved changes" })
+    }, w=420.0, h=260.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    open.set(true)
+    mt_assert_active(t, "toast_show")
+    mt_step_and_settle(t)
+    assert_apple_ui(t, label="mt_toast_open")
+    open.set(false)
+    mt_assert_active(t, "toast_hide")
+    mt_step_and_settle(t)
+    t.dispose()
+  }
+
+  // 7. Tooltip (hover reveal + leave fade)
+  {
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(48.0))
+      let _ = liquid_tooltip_node(
+        root,
+        root,
+        fn() { "Quick Search" },
+        fn(wrap : view::View) {
+          let _ = liquid_button_node(wrap, fn() { "Find" }, fn() { () })
+        },
+        shortcut=fn() { "⌘F" },
+      )
+    }, w=360.0, h=220.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Find", view::Role::Button)
+    t.move_to(bx, by)
+    // `headless::window_tooltip_group` defaults `open_delay_ms = 400.0`; step across the threshold
+    // so `tip_in` (120ms) is actively running on the next frame.
+    t.run_for(392.0)
+    t.frame(ms=16.0)
+    mt_assert_active(t, "tooltip_enter")
+    mt_step_and_settle(t)
+    mt_must(t.drawn_by_name("Quick Search", role=view::Role::Tooltip) is Some(_), "tooltip must be visible after hover delay")
+    assert_apple_ui(t, label="mt_tooltip_open")
+    t.move_to(4.0, 4.0)
+    mt_assert_active(t, "tooltip_exit")
+    mt_must(t.drawn_by_name("Quick Search", role=view::Role::Tooltip) is Some(_), "tooltip must remain mounted during exit fade")
+    mt_step_and_settle(t)
+    mt_must(t.drawn_by_name("Quick Search", role=view::Role::Tooltip) is None, "tooltip must unmount on pointer leave")
+    t.dispose()
+  }
+
+  set_dark(None)
+}
+
+test "lg_motion_truth_disclosure_segmented_and_tabs" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // 1. Disclosure / collapse (expand + collapse + reduced_motion)
+  {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
+      let _ = liquid_disclosure_node(
+        root,
+        fn() { "Network" },
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn(body : view::View) {
+          let _ = body.box(fn(w : view::View) {
+            let _ = w.words(view::Live::Is("Port 8080"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+          })
+        },
+      )
+    }, w=360.0, h=240.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Network", view::Role::Button)
+    t.tap(bx, by)
+    mt_must(open.get(), "disclosure tap must expand")
+    mt_assert_active(t, "disclosure_expand")
+    mt_step_and_settle(t)
+    assert_apple_ui(t, label="mt_disclosure_open")
+    t.tap(bx, by)
+    mt_must(!open.get(), "disclosure second tap must collapse")
+    mt_assert_active(t, "disclosure_collapse")
+    mt_step_and_settle(t)
+    ui::set_reduced_motion(Some(true))
+    t.tap(bx, by)
+    mt_must(open.get(), "disclosure reduced_motion tap must expand")
+    t.frame()
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  // 2. Segmented control (tap switch + reduced_motion)
+  {
+    let sel = signals::signal(0)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
+      let _ = liquid_segmented_node(root, fn() { ["Day", "Week", "Month"] }, fn() { sel.get() }, fn(i) { sel.set(i) })
+    }, w=360.0, h=140.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Month", view::Role::Tab)
+    t.tap(bx, by)
+    mt_must(sel.get() == 2, "segmented tap must select Month")
+    mt_assert_active(t, "segmented_tap_switch")
+    mt_step_and_settle(t, frames=32)
+    assert_apple_ui(t, label="mt_segmented")
+    ui::set_reduced_motion(Some(true))
+    let (dx, dy) = mt_center(t, "Day", view::Role::Tab)
+    t.tap(dx, dy)
+    mt_must(sel.get() == 0, "segmented reduced_motion tap must select Day")
+    t.frame()
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  // 3. Bottom tabs (tap switch + reduced_motion)
+  {
+    let sel = signals::signal(0)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
+      let _ = liquid_bottom_tabs_node(root, ["Home", "Search", "Settings"], fn() { sel.get() }, fn(i) { sel.set(i) }, label="MainTabs")
+    }, w=390.0, h=180.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    let (bx, by) = mt_center(t, "Settings", view::Role::Tab)
+    t.tap(bx, by)
+    mt_must(sel.get() == 2, "bottom_tabs tap must select Settings")
+    mt_assert_active(t, "bottom_tabs_switch")
+    mt_step_and_settle(t, frames=32)
+    assert_apple_ui(t, label="mt_bottom_tabs")
+    ui::set_reduced_motion(Some(true))
+    let (hx, hy) = mt_center(t, "Home", view::Role::Tab)
+    t.tap(hx, hy)
+    mt_must(sel.get() == 0, "bottom_tabs reduced_motion tap must select Home")
+    t.frame()
+    t.assert_idle()
+    ui::set_reduced_motion(Some(false))
+    t.dispose()
+  }
+
+  // 4. Collapsible tabs (minimize + expand)
+  {
+    let sel = signals::signal(0)
+    let min = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
+      let _ = liquid_collapsible_tabs_node(
+        root,
+        ["Home", "Search", "Settings"],
+        fn() { sel.get() },
+        fn(i) { sel.set(i) },
+        fn() { min.get() },
+        fn() { min.set(false) },
+        fn() { () },
+      )
+    }, w=390.0, h=220.0)
+    t.run_for(ui::move_most_ms)
+    t.assert_idle()
+    min.set(true)
+    mt_assert_active(t, "collapsible_tabs_minimize")
+    mt_step_and_settle(t, frames=32)
+    assert_apple_ui(t, label="mt_collapsible_tabs_min")
+    min.set(false)
+    mt_assert_active(t, "collapsible_tabs_expand")
+    mt_step_and_settle(t, frames=32)
+    assert_apple_ui(t, label="mt_collapsible_tabs_exp")
+    t.dispose()
+  }
+
+  set_dark(None)
+}
