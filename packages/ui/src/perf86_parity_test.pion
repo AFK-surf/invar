@@ -240,6 +240,7 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
     w: 100.0,
     h: 100.0,
     glyphs: UnplacedGlyphs::new(),
+    glyph_color_locked: [],
     kept: KeptGlyphs::new(),
   }
   let c = Ctx::new()

@@ -2792,6 +2792,9 @@ let glyph_cut : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
 // origin: scene.pion:1191:1:33:45
 let glyph_pushing : signals::Ref[Bool] = signals::ref_new(false)
 
+// origin: view_host.pion:4727
+let glyph_color_locks : signals::Ref[Option[Array[Int]]] = signals::ref_new(None)
+
 // origin: scroll.pion:42:5:39:39
 pub let tracker_horizon_ms : Double = view::tracker_horizon_ms
 

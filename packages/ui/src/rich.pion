@@ -2959,14 +2959,14 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
     // (the uniform scale is about its ink's middle; an extra horizontal scale is about its advance's middle, so a
     // glyph stays in its place while that place changes width)
     let (set_x, set_y) = (gx, gy)
-    let (gx, gy, gw, gh, ga) = match own {
+    let (gx, gy, gw, gh, ga, g_turn, g_color) = match own {
       Some(gl) => {
         let ink_x = gx + gw * (1.0 - gl.scale) / 2.0
         let cell_x = ox + lay.xs[c] + lay.adv[c] / 2.0
         let x = if gl.sx == 1.0 { ink_x } else { cell_x + (ink_x - cell_x) * gl.sx }
-        (x + gl.dx, gy + gh * (1.0 - gl.scale) / 2.0 + gl.dy, gw * gl.scale * gl.sx, gh * gl.scale, alpha * gl.alpha)
+        (x + gl.dx, gy + gh * (1.0 - gl.scale) / 2.0 + gl.dy, gw * gl.scale * gl.sx, gh * gl.scale, alpha * gl.alpha, gl.turn, gl.color)
       }
-      Option::None => (gx, gy, gw, gh, alpha)
+      Option::None => (gx, gy, gw, gh, alpha, 0.0, Option::None)
     }
     // (where it is before it is set on the pixels, for what places it again elsewhere (view_blit), and what its own
     // look moves it by after that)
@@ -2988,7 +2988,34 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
     // (its halo's, where its words have one: halo.pion)
     halo_told(self.ninst, key)
     glyph_pushing.v = true
-    self.push_inst(gx, gy, gw, gh, 0.0, if g.color { 3.0 } else { 1.0 }, 0.0, 0.0, if g.color { 0xFFFFFFFFL } else { colors[lay.run_of[c]] }, ga, g.u, g.v, g.gw * (sc / zoom), g.gh * (sc / zoom))
+    let has_custom_color = !g.color && g_color is Some(_)
+    let glyph_col = if g.color {
+      0xFFFFFFFFL
+    } else {
+      match g_color {
+        Some(oc) => oc
+        Option::None => colors[lay.run_of[c]]
+      }
+    }
+    let saved_ink = ink_now.v
+    if has_custom_color {
+      ink_now.v = None
+    }
+    self.push_inst(gx, gy, gw, gh, 0.0, if g.color { 3.0 } else { 1.0 }, 0.0, 0.0, glyph_col, ga, g.u, g.v, g.gw * (sc / zoom), g.gh * (sc / zoom))
+    if has_custom_color {
+      ink_now.v = saved_ink
+      match glyph_color_locks.v {
+        Some(locks) => locks.push(self.ninst - 1)
+        Option::None => ()
+      }
+    }
+    if g_turn != 0.0 && g_turn == g_turn && g_turn.abs() < 1.0e9 {
+      let bi = (self.ninst - 1) * inst_size
+      self.inst[bi + 32] = g_turn.to_float()
+      self.inst[bi + 33] = (gx + gw * 0.5).to_float()
+      self.inst[bi + 34] = (gy + gh * 0.5).to_float()
+      self.inst[bi + 35] = 1.0f
+    }
     glyph_pushing.v = false
     if inst_owners_kept() {
       let (x0, x1) = lay.span_x(c, c + 1)

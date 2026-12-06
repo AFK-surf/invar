@@ -348,6 +348,7 @@ struct ViewBlock {
   w : Double
   h : Double
   glyphs : UnplacedGlyphs
+  glyph_color_locked : Array[Int]
   mut kept : KeptGlyphs
 }
 
@@ -4724,6 +4725,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   // (its glyphs each drawn by a look of its own where it says so, numbered from its first, in the terms it is drawn in:
   // View::glyphs_by, as an old view's node's are, scene.pion's paint; what that is asked under no tracking, its state
   // said by its binding alone)
+  let prev_color_locks = glyph_color_locks.v
+  let mut color_locks_buf : Array[Int] = empty_view_marks
   let glyphs_was = match tree.glyphs_of(c.id) {
     Some(f) if bones == 0L => {
       let was = (glyph_look.v, glyph_n.v, glyph_cut.v)
@@ -4731,9 +4734,15 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       glyph_look.v = Some(fn(at) { signals::untracked(fn() { f(at) }) })
       glyph_n.v = 0
       glyph_cut.v = (clip_stack[k + 1], clip_stack[k + 3])
+      let buf : Array[Int] = []
+      color_locks_buf = buf
+      glyph_color_locks.v = Some(buf)
       Some(was)
     }
-    _ => Option::None
+    _ => {
+      glyph_color_locks.v = None
+      Option::None
+    }
   }
   if bones == 0L && c.words != "" && !c.runs.is_empty() {
     // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
@@ -4891,6 +4900,15 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       glyph_cut.v = cut_at
     }
     Option::None => ()
+  }
+  glyph_color_locks.v = prev_color_locks
+  let glyph_color_locked : Array[Int] = if color_locks_buf.is_empty() {
+    empty_view_marks
+  } else {
+    for li in 0..<color_locks_buf.length() {
+      color_locks_buf[li] = color_locks_buf[li] - start
+    }
+    color_locks_buf
   }
   // (its shapes, as bands worked out once for the outlines said (kept by them, whatever colour they are drawn in), in
   // its tint where it has one; their pieces its own, counted from 0)
@@ -5133,6 +5151,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     w: c.w,
     h: c.h,
     glyphs: glyphs,
+    glyph_color_locked: glyph_color_locked,
     kept: kept,
   }
 }
@@ -5688,8 +5707,16 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       let ink_xf = glass_paint.ink_x.to_float()
       let ink_yf = glass_paint.ink_y.to_float()
       let ink_rf = ink_r.to_float()
+      let locked = made.glyph_color_locked
+      let locked_len = locked.length()
+      let mut lock_cur = 0
       let mut b = at
       for i in 0..<n {
+        let mut color_locked = false
+        if lock_cur < locked_len && locked[lock_cur] == i {
+          color_locked = true
+          lock_cur = lock_cur + 1
+        }
         { s[b] = s[b] + xf }
         { s[b + 1] = s[b + 1] + yf }
         let kind = s[b + 5]
@@ -5702,7 +5729,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           { s[b + 12] = s[b + 12] + seg_base_f }
         }
         if ink_r > 0.0 {
-          if kind == 1.0f && glass_paint.ink_bare {
+          if kind == 1.0f && !color_locked && glass_paint.ink_bare {
             // (bare: one ink for the whole text, from the box it is drawn in, bare_text_ink)
             { s[b + 5] = 7.0f }
             { s[b + 21] = (x + made.w / 2.0).to_float() }
@@ -5710,7 +5737,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             { s[b + 23] = bare_text_ink(made.w / 2.0, made.h / 2.0).to_float() }
             // (whose they are: the host's per-element state over time for 90ms ink easing)
             { s[b + 6] = bare_text_who(id).to_float() }
-          } else if kind == 1.0f {
+          } else if kind == 1.0f && !color_locked {
             { s[b + 5] = 7.0f }
             { s[b + 21] = ink_xf }
             { s[b + 22] = ink_yf }
@@ -5854,7 +5881,8 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           } else {
             on_pixels(x + gl_x, sc)
           }
-          s[b] = (col + last_ox_div + g_vals[vp + 4]).to_float()
+          let nx = (col + last_ox_div + g_vals[vp + 4]).to_float()
+          s[b] = nx
           let mut row_changed = false
           if !has_base || gl_base != last_base {
             last_base = gl_base
@@ -5871,7 +5899,12 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           if row_changed {
             last_row_y_shifted = (row_tp + last_base_px + last_oy_px) / sc
           }
-          s[b + 1] = (last_row_y_shifted + g_vals[vp + 5]).to_float()
+          let ny = (last_row_y_shifted + g_vals[vp + 5]).to_float()
+          s[b + 1] = ny
+          if s[b + 32] != 0.0f {
+            s[b + 33] = nx + s[b + 2] * 0.5f
+            s[b + 34] = ny + s[b + 3] * 0.5f
+          }
           mi = mi + 2
           vp = vp + 7
         }
@@ -5898,7 +5931,8 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             }
             col + last_ox_div
           }
-          s[b] = ((if same_x { gx_col } else { x + gx_col - lx }) + g_vals[vp + 4]).to_float()
+          let nx = ((if same_x { gx_col } else { x + gx_col - lx }) + g_vals[vp + 4]).to_float()
+          s[b] = nx
           let mut row_changed = false
           if !has_base || gl_base != last_base {
             last_base = gl_base
@@ -5916,7 +5950,12 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             let row_y = (row_tp + last_base_px + last_oy_px) / sc
             last_row_y_shifted = if same_y { row_y } else { y + row_y - ly }
           }
-          s[b + 1] = (last_row_y_shifted + g_vals[vp + 5]).to_float()
+          let ny = (last_row_y_shifted + g_vals[vp + 5]).to_float()
+          s[b + 1] = ny
+          if s[b + 32] != 0.0f {
+            s[b + 33] = nx + s[b + 2] * 0.5f
+            s[b + 34] = ny + s[b + 3] * 0.5f
+          }
           mi = mi + 2
           vp = vp + 7
         }

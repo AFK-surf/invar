@@ -42,7 +42,7 @@ pub fn glyph_in(ms : Double, turn : Double, index : Int, salt : Int, jitter_ms? 
   let glyph_ms = match glyph_ms { Some(v) => v, None => glyph_reveal_ms }
   let rise_px = match rise_px { Some(v) => v, None => glyph_rise_px }
 
-  let still : view::GlyphLook = view::GlyphLook::{ alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0 }
+  let still : view::GlyphLook = view::GlyphLook::still()
   let (j0, j1) = (glyph_noise(index, salt), glyph_noise(index, salt + 7919))
   let start = dmax(turn + (j0 - 0.5) * jitter_ms, 0.0)
   let p = if glyph_ms > 0.0 {
@@ -53,19 +53,16 @@ pub fn glyph_in(ms : Double, turn : Double, index : Int, salt : Int, jitter_ms? 
     0.0
   }
   if p <= 0.0 {
-    return view::GlyphLook::{ alpha: 0.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0 }
+    return view::GlyphLook::of(alpha=0.0)
   }
   if p >= 1.0 {
     return still
   }
   let rise = rise_px * (0.7 + 0.6 * j1)
-  view::GlyphLook::{
-    alpha: ui::Ease::Out.at(dmin(p / 0.7, 1.0)),
-    dx: 0.0,
-    dy: rise * (1.0 - ui::Ease::Out.at(p)),
-    scale: 1.0,
-    sx: 1.0,
-  }
+  view::GlyphLook::of(
+    alpha=ui::Ease::Out.at(dmin(p / 0.7, 1.0)),
+    dy=rise * (1.0 - ui::Ease::Out.at(p)),
+  )
 }
 
 ///|
@@ -88,10 +85,10 @@ pub fn glyph_change(ms : Double, turn : Double, index : Int, salt : Int, incomin
   let rise = rise_px * (0.7 + 0.6 * glyph_noise(index, salt + 15838))
   if incoming {
     let q = ui::Ease::Out.at(dmax(p * 2.0 - 1.0, 0.0))
-    view::GlyphLook::{ alpha: q, dx: 0.0, dy: rise * (1.0 - q), scale: 1.0, sx: 1.0 }
+    view::GlyphLook::of(alpha=q, dy=rise * (1.0 - q))
   } else {
     let q = ui::Ease::Leave.at(dmin(p * 2.0, 1.0))
-    view::GlyphLook::{ alpha: 1.0 - q, dx: 0.0, dy: -rise * 0.25 * q, scale: 1.0, sx: 1.0 }
+    view::GlyphLook::of(alpha=1.0 - q, dy=-rise * 0.25 * q)
   }
 }
 
