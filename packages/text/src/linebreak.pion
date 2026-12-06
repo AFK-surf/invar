@@ -1,5 +1,3 @@
-import "utf16"
-
 // Line break opportunities (UAX #14, rules LB1-LB31 with the default
 // tailoring; LB1 resolves AI, SG and XX to AL, SA to CM or AL by general
 // category, and CJ to NS). Offsets are UTF-16 code-unit offsets.
@@ -114,27 +112,29 @@ struct Units {
   cls : Array[Int]
   flags : Array[Int]
   ri_run : Array[Int]
+  u16_len : Int
 }
 
 ///|
 fn Units::make(s : String) -> Units {
-  let n = utf16::len(s)
-  let start = Array::with_capacity(n)
-  let cls = Array::with_capacity(n)
-  let flags = Array::with_capacity(n)
-  let ri_run = Array::with_capacity(n)
-  let mut i = 0
-  while i < n {
-    let u0 = utf16::code_unit_at(s, i).to_int()
-    let (c, step) = if u0 >= 0xD800 && u0 < 0xDC00 && i + 1 < n {
-      let u1 = utf16::code_unit_at(s, i + 1).to_int()
-      if u1 >= 0xDC00 && u1 < 0xE000 {
-        (0x10000 + ((u0 - 0xD800) << 10) + (u1 - 0xDC00), 2)
-      } else {
-        (u0, 1)
-      }
-    } else {
-      (u0, 1)
+  let n_bytes = s.length()
+  let cap = if n_bytes > 0 { n_bytes } else { 0 }
+  let start = Array::with_capacity(cap)
+  let cls = Array::with_capacity(cap)
+  let flags = Array::with_capacity(cap)
+  let ri_run = Array::with_capacity(cap)
+  let mut bi = 0
+  let mut u = 0
+  while bi < n_bytes {
+    let b0 = s.code_unit_at(bi)
+    let mut c = b0
+    let mut blen = 1
+    let mut ulen = 1
+    if b0 >= 0x80 {
+      let packed = utf8_decode_nonascii(s, bi, n_bytes, b0)
+      blen = packed & 7
+      c = packed >> 3
+      ulen = if blen == 4 { 2 } else { 1 }
     }
     let p = line_table.get(c)
     let k = p & 63
@@ -149,7 +149,7 @@ fn Units::make(s : String) -> Units {
       } else {
         (k, (p >> 6) | (if c == 0x25CC { u_dotted } else { 0 }))
       }
-      start.push(i)
+      start.push(u)
       cls.push(c_cls)
       flags.push(if k == ZWJ { c_flags | u_zwj_end } else { c_flags })
       ri_run.push(if c_cls != RI {
@@ -160,9 +160,10 @@ fn Units::make(s : String) -> Units {
         1
       })
     }
-    i = i + step
+    bi = bi + blen
+    u = u + ulen
   }
-  Units::{ start: start, cls: cls, flags: flags, ri_run: ri_run }
+  Units::{ start: start, cls: cls, flags: flags, ri_run: ri_run, u16_len: u }
 }
 
 ///|
@@ -416,12 +417,12 @@ fn Units::decide(self : Units, u : Int) -> Int {
 /// hard line break, and at the end of text, LB3). Offsets inside a code
 /// point or a combining sequence are 0.
 pub fn line_breaks(s : String) -> FixedArray[Int] {
-  let n = utf16::len(s)
-  let out = FixedArray::make(n + 1, 0)
-  if n == 0 {
-    return out
+  if s.length() == 0 {
+    return FixedArray::make(1, 0)
   }
   let u = Units::make(s)
+  let n = u.u16_len
+  let out = FixedArray::make(n + 1, 0)
   for k in 1..<u.cls.length() {
     out[u.start[k]] = u.decide(k)
   }
@@ -433,12 +434,17 @@ pub fn line_breaks(s : String) -> FixedArray[Int] {
 /// The line break opportunities of `s`: offsets where a line may end, each
 /// with whether it must (a hard line break, or the end of text).
 pub fn break_opportunities(s : String) -> Array[(Int, Bool)] {
-  let b = line_breaks(s)
-  let out = []
-  for i in 1..<b.length() {
-    if b[i] != 0 {
-      out.push((i, b[i] == 2))
+  if s.length() == 0 {
+    return []
+  }
+  let u = Units::make(s)
+  let out : Array[(Int, Bool)] = []
+  for k in 1..<u.cls.length() {
+    let d = u.decide(k)
+    if d != 0 {
+      out.push((u.start[k], d == 2))
     }
   }
+  out.push((u.u16_len, true))
   out
 }

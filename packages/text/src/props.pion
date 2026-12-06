@@ -39,14 +39,14 @@ fn digit(c : Int) -> Int {
 fn RangeTable::decode(data : String) -> RangeTable {
   let starts = []
   let vals = []
-  let n = utf16::len(data)
+  let n = data.length()
   let mut i = 0
   let mut start = 0
   let mut nums = 0
   let mut acc = 0
   let mut shift = 0
   while i < n {
-    let d = digit(utf16::code_unit_at(data, i).to_int())
+    let d = digit(data.code_unit_at(i))
     i = i + 1
     if d < 0 {
       continue
@@ -137,6 +137,58 @@ fn RangeTable::get(self : RangeTable, c : Int) -> Int {
 
 ///|
 // moved to 00_init_order.pion: line_table
+
+///|
+/// Decodes one non-ASCII (`b0 >= 0x80`) UTF-8 scalar at byte offset `i` in `s` (byte length `n`),
+/// matching `utf16`'s strict UTF-8 rules (overlongs, surrogates, `> U+10FFFF`, and truncated/invalid
+/// sequences yield `U+FFFD` with byte length 1).
+/// Returns `(scalar << 3) | byte_len` (fits in 24 bits of `Int`, zero allocation).
+fn utf8_decode_nonascii(s : String, i : Int, n : Int, b0 : Int) -> Int {
+  if b0 >= 0xC2 && b0 <= 0xDF {
+    if i + 2 <= n {
+      let b1 = s.code_unit_at(i + 1)
+      if b1 >= 0x80 && b1 <= 0xBF {
+        let c = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+        return (c << 3) | 2
+      }
+    }
+    return (0xFFFD << 3) | 1
+  }
+  if b0 >= 0xE0 && b0 <= 0xEF {
+    if i + 3 <= n {
+      let b1 = s.code_unit_at(i + 1)
+      let lo = if b0 == 0xE0 { 0xA0 } else { 0x80 }
+      let hi = if b0 == 0xED { 0x9F } else { 0xBF }
+      if b1 >= lo && b1 <= hi {
+        let b2 = s.code_unit_at(i + 2)
+        if b2 >= 0x80 && b2 <= 0xBF {
+          let c = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+          return (c << 3) | 3
+        }
+      }
+    }
+    return (0xFFFD << 3) | 1
+  }
+  if b0 >= 0xF0 && b0 <= 0xF4 {
+    if i + 4 <= n {
+      let b1 = s.code_unit_at(i + 1)
+      let lo = if b0 == 0xF0 { 0x90 } else { 0x80 }
+      let hi = if b0 == 0xF4 { 0x8F } else { 0xBF }
+      if b1 >= lo && b1 <= hi {
+        let b2 = s.code_unit_at(i + 2)
+        if b2 >= 0x80 && b2 <= 0xBF {
+          let b3 = s.code_unit_at(i + 3)
+          if b3 >= 0x80 && b3 <= 0xBF {
+            let c = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+            return (c << 3) | 4
+          }
+        }
+      }
+    }
+    return (0xFFFD << 3) | 1
+  }
+  (0xFFFD << 3) | 1
+}
 
 ///|
 /// The code point starting at UTF-16 offset i (a lone surrogate stands for

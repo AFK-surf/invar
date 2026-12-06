@@ -141,3 +141,137 @@ test "malformed UTF-8 parity between UTF-16 and UTF-8 helpers" {
   debug_assert(prev_grapheme_utf8("\xE4ab", 3) == 2, "prev_grapheme_utf8 after ASCII following malformed byte")
   debug_assert(prev_grapheme_utf8("a\xF0", 2) == 1, "prev_grapheme_utf8 before trailing truncated 4-byte lead")
 }
+
+fn grapheme_ref_u16(s : String) -> Array[Int] {
+  let n = utf16::len(s)
+  let out : Array[Int] = []
+  if n == 0 {
+    return out
+  }
+  let mut i = 0
+  out.push(0)
+  while i < n {
+    i = next_grapheme(s, i)
+    out.push(i)
+  }
+  out
+}
+
+fn grapheme_ref_u8(s : String) -> Array[Int] {
+  let n = s.length()
+  let out : Array[Int] = []
+  if n == 0 {
+    return out
+  }
+  let mut i = 0
+  out.push(0)
+  while i < n {
+    i = next_grapheme_utf8(s, i)
+    out.push(i)
+  }
+  out
+}
+
+test "utf8_decode_nonascii parity with utf16 on boundaries and malformed UTF-8" {
+  let samples = [
+    // Valid 2-, 3-, 4-byte boundary scalars: U+0080, U+07FF, U+0800, U+D7FF, U+E000, U+FFFF, U+10000, U+10FFFF
+    "\xC2\x80\xDF\xBF\xE0\xA0\x80\xED\x9F\xBF\xEE\x80\x80\xEF\xBF\xBF\xF0\x90\x80\x80\xF4\x8F\xBF\xBF",
+    // Overlongs (2/3/4-byte), UTF-16 surrogates (U+D800, U+DFFF), > U+10FFFF, lone continuation, invalid leads
+    "\xC0\x80\xC1\xBF\xE0\x80\x80\xE0\x9F\xBF\xED\xA0\x80\xED\xBF\xBF\xF0\x80\x80\x80\xF0\x8F\xBF\xBF\xF4\x90\x80\x80\xF5\x80\x80\x80\x80\xBF\xFE\xFF",
+    // Truncated 2-, 3-, 4-byte sequences followed by ASCII or EOF
+    "\xC2a\xE0\xA0a\xF0\x90\x80a\xC2",
+    "\xE0\xA0",
+    "\xF0\x90\x80",
+  ]
+  for s in samples {
+    let expected = utf16::utf16_units(s)
+    let got : Array[Int] = []
+    let n = s.length()
+    let mut bi = 0
+    while bi < n {
+      let b0 = s.code_unit_at(bi)
+      if b0 < 0x80 {
+        got.push(b0)
+        bi = bi + 1
+      } else {
+        let packed = utf8_decode_nonascii(s, bi, n, b0)
+        let blen = packed & 7
+        let c = packed >> 3
+        if blen == 4 {
+          got.push(0xD800 + ((c - 0x10000) >> 10))
+          got.push(0xDC00 + ((c - 0x10000) & 0x3FF))
+        } else {
+          got.push(c)
+        }
+        bi = bi + blen
+      }
+    }
+    debug_assert(ints_eq(got, expected), "utf8_decode_nonascii must match utf16_units on all valid and malformed sequences")
+  }
+}
+
+test "single-pass graphemes, break_opportunities, width_runs, and bidi parity across complex and >4KB corpora" {
+  let sb = StringBuilder::new()
+  let base_chunk =
+    "Invar 渲染引擎支持中文、English、日本語「高速レイアウト」和\xE2\x80\x9CLiquid Glass\xE2\x80\x9D！\r\n" +
+    "12345 (plain digits line)\n" +
+    "Emoji ZWJ: \xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7 \xF0\x9F\x87\xA8\xF0\x9F\x87\xB3\xF0\x9F\x87\xAF\xF0\x9F\x87\xB5 | " +
+    "Indic: \xE0\xA4\x95\xE0\xA5\x8D\xE0\xA4\xB7 | Hangul: \xE1\x84\x80\xE1\x85\xA1\xE1\x86\xA8 | " +
+    "HanExtB: \xF0\xA0\x80\x80\xE2\x80\x99s | Bidi: hello \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D 2026 (test).\n"
+  for _ in 0..<24 {
+    sb.write_string(base_chunk)
+  }
+  let big = sb.to_string()
+  debug_assert(big.length() > 4096, "corpus must exceed U16_DIRECT_MAX (4096B)")
+
+  let samples = [
+    "",
+    "a",
+    "\r\n",
+    "\xCC\x81",
+    "\xE2\x80\x8D",
+    "e\xCC\x81\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7\xF0\x9F\x87\xA8\xF0\x9F\x87\xB3\xF0\x9F\x87\xAF",
+    "\xE0\xA4\x95\xE0\xA5\x8D\n\xE0\xA4\xB7",
+    "\xF0\xA0\x80\x80\xE2\x80\x9Ctest\xE2\x80\x9D\xF0\x9F\x98\x80",
+    "\xE4ab\xF0\x9F\x98\x80\x80\xC0\x80",
+    big,
+  ]
+  for s in samples {
+    debug_assert(ints_eq(graphemes(s), grapheme_ref_u16(s)), "graphemes must match next_grapheme reference")
+    debug_assert(ints_eq(graphemes_utf8(s), grapheme_ref_u8(s)), "graphemes_utf8 must match next_grapheme_utf8 reference")
+
+    let lb = line_breaks(s)
+    let bo = break_opportunities(s)
+    let from_lb : Array[(Int, Bool)] = []
+    for i in 1..<lb.length() {
+      if lb[i] != 0 {
+        from_lb.push((i, lb[i] == 2))
+      }
+    }
+    debug_assert(bo.length() == from_lb.length(), "break_opportunities length parity with line_breaks")
+    for k in 0..<bo.length() {
+      debug_assert(bo[k].0 == from_lb[k].0 && bo[k].1 == from_lb[k].1, "break_opportunities entry parity with line_breaks")
+    }
+  }
+
+  // Multi-paragraph Bidi: pure-LTR paragraph (with digits) + RTL paragraph, under auto/LTR/forced-RTL dir.
+  let multi = "12345 ok\nhello \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D\nplain LTR 99"
+  let bd_auto = Bidi::new(multi)
+  debug_assert(bd_auto.is_mixed(), "multi-paragraph auto bidi must detect mixed")
+  debug_assert(bd_auto.paragraph_level(0) == 0, "first paragraph auto LTR")
+  debug_assert(bd_auto.levels[0] == 0 && bd_auto.levels[4] == 0, "digits in LTR paragraph resolve to level 0 via W7")
+  debug_assert(bd_auto.levels[15] == 1, "Hebrew char resolves to level 1")
+  let bd_rtl = Bidi::new("plain LTR\n123", dir=1)
+  debug_assert(bd_rtl.is_mixed(), "forced dir=1 must still resolve pure-LTR paragraphs to RTL base level 1")
+  debug_assert(bd_rtl.paragraph_level(0) == 1 && bd_rtl.paragraph_level(10) == 1, "dir=1 sets para level 1 on all paragraphs")
+  debug_assert(bd_rtl.levels[0] == 2 && bd_rtl.levels[10] == 2, "dir=1 lifts LTR/EN to level 2")
+
+  // SMP RTL (U+10800 = F0 90 A0 80, high surrogate 0xD802) triggers bidi_mixed; SMP Emoji/HanExtB do not.
+  debug_assert(bidi_mixed("\xF0\x9F\x98\x80\xF0\xA0\x80\x80").is_none(), "SMP emoji + Han Ext B skip Bidi::new")
+  debug_assert(bidi_mixed("a \xF0\x90\xA0\x80 b").is_some(), "SMP RTL U+10800 triggers bidi_mixed")
+
+  // Astral Han Extension B (U+20000 -> high surrogate 0xD840 = Cjk) makes adjacent curly quote full-width.
+  let ext_b_quote = "\xF0\xA0\x80\x80\xE2\x80\x9CHi\xE2\x80\x9D\xF0\xA0\x80\x80"
+  let ext_b_runs = width_runs(ext_b_quote)
+  debug_assert(ext_b_runs.length() == 1 && !ext_b_runs[0].2, "Han Ext B surrogate pair treated as CJK for width_runs")
+}
