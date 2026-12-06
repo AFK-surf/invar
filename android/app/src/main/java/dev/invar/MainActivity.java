@@ -109,8 +109,8 @@ public class MainActivity extends Activity {
         Shares.take(getIntent());
         FrameLayout root = new FrameLayout(this);
         // over another app (OverActivity): nothing of the app's own ground, the app draws what is over it alone; else
-        // the ground of the theme the person chose (Host.initialDark), the system's where they chose none
-        boolean dark = Host.initialDark(this, night(getResources().getConfiguration()));
+        // the ground of the theme the person chose (or explicit setDark if already set), the system's where none
+        boolean dark = Host.effectiveDark(this, night(getResources().getConfiguration()));
         root.setBackgroundColor(over() ? Color.TRANSPARENT : dark ? Host.groundDark : Host.groundLight);
         MBView view = new MBView(this);
         mbView = view;
@@ -544,7 +544,13 @@ public class MainActivity extends Activity {
             Host.requestFrame();
         }
         boolean dark = night(c);
-        if (dark != Host.systemDark) {
+        // Always sync this activity's own bars and safe-area ground when following theme pref / system dark
+        // (another live activity such as OverActivity may have already updated process-wide Host.systemDark).
+        int darkActions = ThemePrefs.configChangeActions(Host.explicitDark, Host.systemDark, dark);
+        if ((darkActions & 1) != 0) {
+            Host.applyDark(this, Host.effectiveDark(this, dark));
+        }
+        if ((darkActions & 2) != 0) {
             Host.systemDark = dark;
             Host.requestFrame();
         }
@@ -568,6 +574,8 @@ public class MainActivity extends Activity {
         Tilt.onResume();
         // the host's this activity's again (the app over another app, OverActivity, came and went meanwhile)
         Host.attachView(this, mbView);
+        // Re-apply effective dark state in case OverActivity called setDark or system dark changed while paused.
+        Host.applyDark(this, Host.effectiveDark(this, night(getResources().getConfiguration())));
         NativeViews.moveTo(layer);
         // (the streams' layers under this activity's surface, where it has one)
         StreamLayer.parentFrom(mbView);

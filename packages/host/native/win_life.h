@@ -358,10 +358,10 @@ int32_t mb_host_system_dark(void) {
 }
 
 // the title bar as the app is drawn (DWMWA_USE_IMMERSIVE_DARK_MODE: 20, 19 before Windows 10 20H1), each window's of the
-// run
+// run; follows system dark mode until the app explicitly overrides via `mb_host_set_dark`.
 static void title_dark_of(HWND h) {
-  if (!h || drawn_dark < 0) return;
-  BOOL d = drawn_dark;
+  if (!h) return;
+  BOOL d = (drawn_dark >= 0 ? drawn_dark : mb_host_system_dark()) ? TRUE : FALSE;
   if (FAILED(DwmSetWindowAttribute(h, 20, &d, sizeof d))) DwmSetWindowAttribute(h, 19, &d, sizeof d);
 }
 static void title_dark(void) {
@@ -1356,7 +1356,8 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_SETTINGCHANGE:
       if (lp && !wcscmp((const WCHAR *)lp, L"ImmersiveColorSet")) {
         read_dark();
-        ws->want_frame = 1;
+        if (drawn_dark < 0) title_dark();
+        mb_host_request_frame();
       } else if (wp == SPI_SETSCREENREADER || wp == SPI_SETHIGHCONTRAST) {
         win_sr_invalidate();
         mb_host_request_frame();

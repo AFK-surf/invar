@@ -69,13 +69,14 @@ static void read_info(void) {
 // "light", "dark" or "system" in user defaults under `invar.theme_pref`, falling back to legacy `mbui.theme_pref`
 // when unset, matching Android's ThemePrefs), else as `tc` is (the system's). Only the choice is kept, never what the
 // app last drew (mb_host_set_dark: a film's or a reader's page dark for a while).
+// Explicit app override from `mb_host_set_dark`: -1 follows theme pref / system style, 0 light, 1 dark.
+static int dark_explicit = -1;
+
 static BOOL initial_dark(UITraitCollection *tc) {
   NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
   NSString *pref =
       mb_ios_theme_pref_pick([d stringForKey:MB_THEME_PREF_KEY], [d stringForKey:MB_THEME_PREF_LEGACY_KEY]);
-  if ([pref isEqualToString:@"dark"]) return YES;
-  if ([pref isEqualToString:@"light"]) return NO;
-  return tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+  return mb_ios_effective_dark(dark_explicit, pref, tc.userInterfaceStyle == UIUserInterfaceStyleDark);
 }
 // initial_dark as the scene connected (MBSceneDelegate), for the controller's view (MBController loadView)
 static BOOL start_dark;
@@ -932,6 +933,16 @@ static MBController *the_controller;
 - (UIStatusBarStyle)preferredStatusBarStyle {
   return self.dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
 }
+- (void)applyDark:(BOOL)dark {
+  if (self.dark == dark) return;
+  self.dark = dark;
+  if (self.isViewLoaded) {
+    UIColor *bg = dark ? ground_dark : ground_light;
+    self.view.backgroundColor = bg;
+    if (self.view.window) self.view.window.backgroundColor = bg;
+  }
+  [self setNeedsStatusBarAppearanceUpdate];
+}
 // on its side while a film asks (@hostapi.set_sideways), the status bar and the home indicator out of its way then (as
 // Android's system bars: a swipe brings them for a while); else as turned on a foldable, closed or open (a foldable's cover turns with its inner panel as iOS dictates), upright on
 // an iPhone, as turned on an iPad (mb_upright), an iPhone as turned too while the app lets it (@hostapi.set_turnable)
@@ -951,7 +962,12 @@ static MBController *the_controller;
   [super viewDidLoad];
   if (@available(iOS 17.0, *)) {
     [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class, UITraitDisplayScale.class ]
-                       withHandler:^(id<UITraitEnvironment> env, UITraitCollection *was) { [the_view requestFrame]; }];
+                       withHandler:^(id<UITraitEnvironment> env, UITraitCollection *was) {
+                         MBController *c = (MBController *)env;
+                         if (dark_explicit < 0 && c.traitCollection.userInterfaceStyle != was.userInterfaceStyle)
+                           [c applyDark:initial_dark(c.traitCollection)];
+                         [the_view requestFrame];
+                       }];
     [self registerForTraitChanges:@[ UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class ]
                        withHandler:^(id<UITraitEnvironment> env, UITraitCollection *was) { [(MBController *)env saySizeClasses]; }];
   }
@@ -979,6 +995,8 @@ static MBController *the_controller;
   [super traitCollectionDidChange:was];
   if (@available(iOS 17.0, *)) return;
   UITraitCollection *now = self.traitCollection;
+  if (dark_explicit < 0 && (!was || now.userInterfaceStyle != was.userInterfaceStyle))
+    [self applyDark:initial_dark(now)];
   if (!was || now.userInterfaceStyle != was.userInterfaceStyle || now.displayScale != was.displayScale)
     [the_view requestFrame];
   if (self.isViewLoaded &&
@@ -1041,7 +1059,7 @@ static MBController *the_controller;
   UIView *root = [UIView new];
   // the chosen theme's ground (start_dark; the status bar's words to match, preferredStatusBarStyle) till the app says
   // its own (mb_host_set_dark), not the light one's under a dark app for its first frames
-  self.dark = start_dark;
+  self.dark = dark_explicit >= 0 ? (dark_explicit != 0) : start_dark;
   root.backgroundColor = self.dark ? ground_dark : ground_light;
   self.view = root;
   the_view = [[MBView alloc] initWithFrame:CGRectZero];
@@ -3247,11 +3265,17 @@ int32_t mb_host_set_turnable(int32_t on) {
 // The app drawn dark or light (@hostapi.set_dark): what shows under the status bar and the home indicator (the app's view
 // is inside the safe area) the dark page's ground or the light one's, the status bar's words over it to match.
 void mb_host_set_dark(int32_t dark) {
-  MBController *c = the_controller;
-  if (!c || c.dark == (dark != 0)) return;
-  c.dark = dark != 0;
-  c.view.backgroundColor = dark ? ground_dark : ground_light;
-  [c setNeedsStatusBarAppearanceUpdate];
+  int next = dark != 0 ? 1 : 0;
+  void (^apply)(void) = ^{
+    dark_explicit = next;
+    MBController *c = the_controller;
+    if (c) [c applyDark:next != 0];
+  };
+  if ([NSThread isMainThread]) {
+    apply();
+  } else {
+    dispatch_async(dispatch_get_main_queue(), apply);
+  }
 }
 
 // Notifications (notify.mbt), as the Android host shows them: the system's (UNUserNotificationCenter), one

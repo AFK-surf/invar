@@ -14,4 +14,14 @@ static inline NSString *mb_ios_theme_pref_pick(NSString *now, NSString *before) 
   return ([v isEqualToString:@"light"] || [v isEqualToString:@"dark"]) ? v : @"system";
 }
 
+// Effective host dark-mode state for safe-area ground and status-bar style:
+// explicit_dark >= 0 reflects an explicit `hostapi::set_dark` override (0=light, 1=dark);
+// explicit_dark < 0 follows saved theme preference ("dark"/"light") or live system style ("system").
+static inline BOOL mb_ios_effective_dark(int explicit_dark, NSString *pref, BOOL system_dark) {
+  if (explicit_dark >= 0) return explicit_dark != 0;
+  if ([pref isEqualToString:@"dark"]) return YES;
+  if ([pref isEqualToString:@"light"]) return NO;
+  return system_dark;
+}
+
 #endif
