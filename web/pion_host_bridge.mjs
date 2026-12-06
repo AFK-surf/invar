@@ -2286,6 +2286,29 @@ export function attachHostBridge(rt, perfHooks = {}) {
       new Uint8Array(mem.buffer, p, n).set(tmp);
       return 1;
     },
+    mb_web_pdf_open(dataPtr, dataLen) {
+      const H = host();
+      return H && H.pdfOpen ? (H.pdfOpen(u8Slice(dataPtr, dataLen)) | 0) : 0;
+    },
+    mb_web_pdf_pages(doc) {
+      const H = host();
+      return H && H.pdfPages ? (H.pdfPages(doc | 0) | 0) : -1;
+    },
+    mb_web_pdf_page_size(doc, page, outPtr) {
+      const H = host();
+      const out = f64View(outPtr, 2);
+      out[0] = 0;
+      out[1] = 0;
+      if (H && H.pdfPageSize) H.pdfPageSize(doc | 0, page | 0, out);
+    },
+    mb_web_pdf_page_load(doc, page, maxPx) {
+      const H = host();
+      return H && H.pdfPageLoad ? (H.pdfPageLoad(doc | 0, page | 0, maxPx | 0) | 0) : 0;
+    },
+    mb_web_pdf_close(doc) {
+      const H = host();
+      if (H && H.pdfClose) H.pdfClose(doc | 0);
+    },
     mb_web_open_url(urlPtr, urlLen) {
       const H = host();
       const url = rt.readUtf8(urlPtr, urlLen);
