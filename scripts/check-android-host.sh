@@ -80,6 +80,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/TextPieces.java \
     android/app/src/main/java/dev/invar/TextFaces.java \
     android/app/src/main/java/dev/invar/UrlOpener.java \
+    android/app/src/main/java/dev/invar/UrlParts.java \
     android/app/src/main/java/dev/invar/UrlLaunchQueue.java \
     android/app/src/main/java/dev/invar/UpdatesQueue.java \
     android/app/src/main/java/dev/invar/NoticesQueue.java \
@@ -99,6 +100,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/text/TextPiecesTest.java \
     android/text/TextFacesTest.java \
     android/url/UrlOpenerTest.java \
+    android/url/UrlPartsTest.java \
     android/url/UrlLaunchQueueTest.java \
     android/updates/UpdatesQueueTest.java \
     android/notices/NoticesQueueTest.java \
@@ -117,6 +119,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextPiecesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextFacesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlOpenerTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlPartsTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlLaunchQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdatesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.NoticesQueueTest

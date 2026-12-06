@@ -401,7 +401,7 @@ test "browser: re-docked into window 0 while the window beside stays open, windo
 
 test "browser: zones are matched as hosts match them (no user, port, path or look-alike)" {
   let zones = ["App.Example.", "[::1]", "10.0.0.1", "", "bad zone", "a/b"]
-  debug_assert(browser_zone("App.Example.") == "app.example" && browser_zone("[::1]") == "::1", "zones normalized")
+  debug_assert(browser_zone("App.Example.") == "app.example" && browser_zone("[::1]") == "0:0:0:0:0:0:0:1", "zones normalized")
   debug_assert(browser_zone("") == "" && browser_zone("bad zone") == "" && browser_zone("a/b") == "" && browser_zone("x@y") == "", "no host name: none")
   for hit in [
     "https://app.example/", "HTTPS://APP.EXAMPLE./cb?code=1", "https://login.app.example:8443/x", "http://a.b.app.example#f",
@@ -521,5 +521,54 @@ test "browser: a site's leave and a browser's without leave_gesture keep working
   t.frame()
   debug_assert(left == ["tel:+15550100"], "leave told the link alone; no zones, so http(s) followed: \{left.join(",")}")
   debug_assert(v.page_at().0 == "https://app.example/", "followed")
+  t.dispose()
+}
+
+test "browser: IPv6 in any form is one host; an IP zone matches only itself" {
+  debug_assert(browser_ip6("::1") == "0:0:0:0:0:0:0:1" && browser_ip6("0:0::1") == "0:0:0:0:0:0:0:1", "::1 forms")
+  debug_assert(browser_ip6("::ffff:1.2.3.4") == "0:0:0:0:0:ffff:102:304", "v4 tail: \{browser_ip6("::ffff:1.2.3.4")}")
+  debug_assert(browser_ip6("FE80::ABCD") == "fe80:0:0:0:0:0:0:abcd", "upper case")
+  for bad in [":::", "1:", "1:2:3:4:5:6:7:8:9", "::1.2.3.04", "g::1", "1::2::3", "fe80::1%eth0"] {
+    debug_assert(browser_ip6(bad) == "", "no IPv6: \{bad}")
+  }
+  debug_assert(browser_in_zones("http://[0:0::1]:8080/", ["[::1]"]) && browser_in_zones("http://[::1]/", ["0:0:0:0:0:0:0:1"]), "IPv6 forms equal")
+  debug_assert(!browser_in_zones("http://[::2]/", ["[::1]"]), "another IPv6")
+  debug_assert(browser_in_zones("http://0.0.1/", ["0.0.1"]) && !browser_in_zones("http://a.0.0.1/", ["0.0.1"]), "an IP zone: itself, no name under it")
+  debug_assert(browser_in_zones("http://a.b.example/", ["b.example."]), "a name zone with a final dot")
+}
+
+test "browser: a partition with a control character opens none and is never dropped" {
+  let views : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for p in ["a\u{0}b", "a\nb", "a\u{7f}b", "a\u{1f}"] {
+      let v = NativeView::browser("https://example.com/", partition=p)
+      views.push(v)
+      let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+    }
+  })
+  t.frame()
+  for v in views {
+    debug_assert(!v.here() && v.page_error() != "", "refused: \{v.page_error()}")
+  }
+  debug_assert(count_lines(t, "open ") == 0, "no host asked: \{t.views().join(" | ")}")
+  debug_assert(browser_partition_ok("alice@example.com") && !browser_partition_ok("a\u{0}") && !browser_partition_ok("\u{7f}"), "partition rule")
+  browser_drop_partition("a\u{0}b")
+  browser_drop_partition("alice")
+  debug_assert(t.browser_drops() == ["alice"], "a partition no browser may have is never dropped: \{t.browser_drops().join(",")}")
+  t.dispose()
+}
+
+test "browser: settings a host cannot keep as asked open none (fake host as the hosts read them)" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  for bad in [
+    "not json", "{\"partition\":\"alice\"} x", "{\"partition\":\"alice\"}{}", "[\"alice\"]", "{\"partition\":1}",
+    "{\"partition\":null}", "{\"leave_zones\":\"app.example\"}", "{\"leave_zones\":[\"a.example\",2]}",
+    "{\"partition\":\"a\\u0000b\"}", "{\"partition\":\"a\\u007fb\"}", "{\"partition\":\"a\\nb\"}",
+  ] {
+    debug_assert(hostapi::view_open(5, "https://example.com/\n" + bad) == 0, "refused: \{bad}")
+  }
+  let ok = hostapi::view_open(5, "https://example.com/\n{\"partition\":\"alice\",\"leave_zones\":[\"app.example\"]}")
+  debug_assert(ok > 0 && t.browser_partition(ok) == Some("alice"), "well-formed settings read")
+  hostapi::view_close(ok)
   t.dispose()
 }

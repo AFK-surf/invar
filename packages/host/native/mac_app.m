@@ -4191,9 +4191,10 @@ int32_t mb_host_open_url(moonbit_string_t s) {
     MB_MAC_OPEN_URL_ASYNC(url, ^(NSRunningApplication *app, NSError *err) {
       (void)app;
       if (err) {
+        // (the error's domain and code alone: its description may hold the whole address)
         char failed[320];
         mb_url_said(u.UTF8String, failed, sizeof failed);
-        fprintf(stdout, "open-url failed: %s: %s\n", failed, err.localizedDescription.UTF8String);
+        fprintf(stdout, "open-url failed: %s: %s %ld\n", failed, err.domain.UTF8String ?: "-", (long)err.code);
         fflush(stdout);
       }
     });

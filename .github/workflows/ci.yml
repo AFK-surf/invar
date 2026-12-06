@@ -379,7 +379,7 @@ jobs:
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
                 android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/app/src/main/java/dev/invar/TextFaces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java android/text/TextFacesTest.java \
-                android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java \
+                android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java android/app/src/main/java/dev/invar/UrlParts.java android/url/UrlPartsTest.java \
                 android/app/src/main/java/dev/invar/FrameMail.java android/mail/FrameMailTest.java \
                 android/app/src/main/java/dev/invar/UrlLaunchQueue.java android/url/UrlLaunchQueueTest.java \
                 android/app/src/main/java/dev/invar/UpdatesQueue.java android/updates/UpdatesQueueTest.java \
@@ -399,7 +399,7 @@ jobs:
               nice -n 10 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.FramePacerTest && nice -n 10 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 10 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.TextFacesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.TextFacesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest && nice -n 10 java -cp target/android_java dev.invar.UrlPartsTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.FrameMailTest && nice -n 10 java -cp target/android_java dev.invar.UrlLaunchQueueTest && nice -n 10 java -cp target/android_java dev.invar.UpdatesQueueTest && nice -n 10 java -cp target/android_java dev.invar.NoticesQueueTest && nice -n 10 java -cp target/android_java dev.invar.ThemePrefsTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest && nice -n 10 java -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest) & JPIDS+=($!)
               JFAIL=0
@@ -1057,7 +1057,7 @@ jobs:
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
                 android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/app/src/main/java/dev/invar/TextFaces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java android/text/TextFacesTest.java \
-                android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java \
+                android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java android/app/src/main/java/dev/invar/UrlParts.java android/url/UrlPartsTest.java \
                 android/app/src/main/java/dev/invar/FrameMail.java android/mail/FrameMailTest.java \
                 android/app/src/main/java/dev/invar/UrlLaunchQueue.java android/url/UrlLaunchQueueTest.java \
                 android/app/src/main/java/dev/invar/UpdatesQueue.java android/updates/UpdatesQueueTest.java \
@@ -1077,7 +1077,7 @@ jobs:
               nice -n 10 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.FramePacerTest && nice -n 10 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 10 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.TextFacesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.TextFacesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest && nice -n 10 java -cp target/android_java dev.invar.UrlPartsTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.FrameMailTest && nice -n 10 java -cp target/android_java dev.invar.UrlLaunchQueueTest && nice -n 10 java -cp target/android_java dev.invar.UpdatesQueueTest && nice -n 10 java -cp target/android_java dev.invar.NoticesQueueTest && nice -n 10 java -cp target/android_java dev.invar.ThemePrefsTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest && nice -n 10 java -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest) & JPIDS+=($!)
               JFAIL=0

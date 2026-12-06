@@ -722,14 +722,24 @@ public final class NativeViews {
         String[] zones = new String[0];
         if (kind == 5 && arg != null && arg.indexOf('\n') >= 0) {
             int nl = arg.indexOf('\n');
+            // (read whole or refused: one JSON object and nothing after it, `partition` a string with no control
+            // character in it, `leave_zones` an array of strings; anything else opens none, never a default in its place)
             try {
-                org.json.JSONObject o = new org.json.JSONObject(arg.substring(nl + 1));
-                partition = o.optString("partition", "");
-                org.json.JSONArray zs = o.optJSONArray("leave_zones");
+                org.json.JSONTokener t = new org.json.JSONTokener(arg.substring(nl + 1));
+                Object v = t.nextValue();
+                if (!(v instanceof org.json.JSONObject) || t.nextClean() != 0) throw new org.json.JSONException("not one object");
+                org.json.JSONObject o = (org.json.JSONObject) v;
+                Object p = o.opt("partition"), zl = o.opt("leave_zones");
+                if (p != null && !(p instanceof String)) throw new org.json.JSONException("partition");
+                if (zl != null && !(zl instanceof org.json.JSONArray)) throw new org.json.JSONException("leave_zones");
+                partition = p == null ? "" : (String) p;
+                if (!Browser.partitionOk(partition)) throw new org.json.JSONException("partition");
                 java.util.ArrayList<String> kept = new java.util.ArrayList<>();
+                org.json.JSONArray zs = (org.json.JSONArray) zl;
                 for (int i = 0; zs != null && i < zs.length(); i++) {
-                    String z = zs.optString(i, "");
-                    if (!z.isEmpty()) kept.add(z);
+                    Object z = zs.get(i);
+                    if (!(z instanceof String)) throw new org.json.JSONException("leave_zones");
+                    if (!((String) z).isEmpty()) kept.add((String) z);
                 }
                 zones = kept.toArray(new String[0]);
             } catch (org.json.JSONException e) {
@@ -3165,10 +3175,8 @@ public final class NativeViews {
         final String start;
         final String partition;
         final String[] zones;
-        /** (main thread) Its WebView profile's name (null: the app's WebView's own); whether a person's gesture set off the
-         * main frame's navigation under way. */
+        /** (main thread) Its WebView profile's name (null: the app's WebView's own). */
         String profile;
-        boolean navGesture;
         /** (main thread) An address the app asked for before its WebView was made: loaded in place of `start`. */
         String pending;
         volatile String url, title = "", error = "";
@@ -3181,6 +3189,11 @@ public final class NativeViews {
             this.url = url;
             this.partition = partition == null ? "" : partition;
             this.zones = zones == null ? new String[0] : zones;
+        }
+
+        /** Whether `p` may name a partition: UrlParts.partitionOk's. */
+        static boolean partitionOk(String p) {
+            return UrlParts.partitionOk(p);
         }
 
         /** What its main frame does going to `u`: rule's, but "leave" for an http(s) address in one of its zones. */
@@ -3198,60 +3211,9 @@ public final class NativeViews {
             Host.log("view " + id + ": browser left by a link" + (gesture ? " (gesture)" : ""));
         }
 
-        /**
-         * The host of the http(s) address `u` as zones are matched against it (ui's browser_url_host, url_parts.h's
-         * mb_url_host): lower case, an IPv6 address without its brackets, no user, port or final dot; null where none.
-         */
-        static String hostOf(String u) {
-            if (u == null) return null;
-            String l = u.toLowerCase(java.util.Locale.ROOT);
-            int from = l.startsWith("https://") ? 8 : l.startsWith("http://") ? 7 : -1;
-            if (from < 0) return null;
-            int to = l.length();
-            for (int i = from; i < l.length(); i++) {
-                char c = l.charAt(i);
-                if (c == '/' || c == '?' || c == '#' || c == '\\') {
-                    to = i;
-                    break;
-                }
-            }
-            int at = l.lastIndexOf('@', to - 1);
-            if (at >= from) from = at + 1;
-            if (from >= to) return null;
-            String h;
-            if (l.charAt(from) == '[') {
-                int close = l.indexOf(']', from);
-                if (close < 0 || close >= to || close == from + 1) return null;
-                h = l.substring(from + 1, close);
-            } else {
-                int colon = l.indexOf(':', from);
-                h = l.substring(from, colon >= 0 && colon < to ? colon : to);
-            }
-            while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
-            return h.isEmpty() ? null : h;
-        }
-
-        /** Whether the address `u` is in one of `zones`: a zone's host itself or a name under it; an IP address only itself. */
+        /** Whether the address `u` is in one of `zones`: UrlParts.inZones's. */
         static boolean inZones(String u, String[] zones) {
-            if (zones.length == 0) return false;
-            String h = hostOf(u);
-            if (h == null) return false;
-            boolean ip = true;
-            for (int i = 0; i < h.length(); i++) {
-                char c = h.charAt(i);
-                if (c == ':') break;
-                if (!((c >= '0' && c <= '9') || c == '.')) ip = false;
-            }
-            for (String z0 : zones) {
-                String z = z0.toLowerCase(java.util.Locale.ROOT);
-                if (z.length() >= 2 && z.startsWith("[") && z.endsWith("]")) z = z.substring(1, z.length() - 1);
-                while (z.endsWith(".")) z = z.substring(0, z.length() - 1);
-                if (z.isEmpty()) continue;
-                if (h.equals(z)) return true;
-                if (!ip && h.length() > z.length() + 1 && h.endsWith(z) && h.charAt(h.length() - z.length() - 1) == '.')
-                    return true;
-            }
-            return false;
+            return UrlParts.inZones(u, zones);
         }
 
         /** What its page does going to `u`: "go", "file", "stop" or "leave". */
@@ -3331,6 +3293,7 @@ public final class NativeViews {
             // (its own profile, before anything else of its WebView is asked: none where there is no such thing, and then
             // a partition of its own opens no page)
             boolean apart = Profiles.here();
+            if (!apart && partition.isEmpty()) defaultOpened = true;
             if (!apart && !partition.isEmpty()) {
                 Host.log("view " + id + ": browser refused: this system's WebView cannot keep a partition apart");
                 failed("this system's WebView cannot keep the browser's data apart from the app's other web views");
@@ -3370,12 +3333,10 @@ public final class NativeViews {
                     // a frame in its page loads what its page has it load, but none of the device's files
                     if (!request.isForMainFrame()) return "file".equals(rule(request.getUrl()));
                     String r = ruleOf(request.getUrl());
-                    // (a person's gesture as the WebView says it; a redirect carries on that of the navigation it redirects)
-                    boolean gesture = request.isRedirect() ? navGesture : request.hasGesture();
-                    if ("go".equals(r)) {
-                        navGesture = gesture;
-                        return false;
-                    }
+                    // (a person's gesture as the WebView says it of this request itself, a redirect's too; nothing taken
+                    // over from a navigation before)
+                    boolean gesture = request.hasGesture();
+                    if ("go".equals(r)) return false;
                     if ("leave".equals(r)) {
                         leave(request.getUrl().toString(), gesture);
                     } else {
@@ -3392,10 +3353,11 @@ public final class NativeViews {
                 @Override
                 public void onPageStarted(WebView view, String u, android.graphics.Bitmap favicon) {
                     // (its main frame going into one of its zones by a way the WebView asks nothing of: the app's own
-                    // load, a POST: stopped and left by)
+                    // load, a POST: stopped as its load starts, its request maybe sent already, and left by with no
+                    // gesture, as the WebView says none of it here)
                     if (u != null && inZones(u, zones)) {
                         view.stopLoading();
-                        leave(u, navGesture);
+                        leave(u, false);
                         return;
                     }
                     pageStarted();
@@ -3505,14 +3467,17 @@ public final class NativeViews {
 
     /**
      * The browsers' WebView profiles (AndroidX WebKit's MULTI_PROFILE, main thread): one for each partition
-     * (NativeView::browser's `partition`, "" the default), named for this run's generation of it, none of another's nor the
-     * app's own WebView's. The system keeps a profile's data on the disk: those of a run before are deleted as the first
-     * browser of this one opens (kept from no run to the next), and a partition dropped goes on under a new name, its
+     * (NativeView::browser's `partition`, "" the default), under a name of this run's own (RUN: random) and a generation
+     * never used before in it, none of another's nor the app's own WebView's. The system keeps a profile's data on the
+     * disk: those of runs before are deleted as the first browser of this one opens (kept from no run to the next; one
+     * that cannot be is never used again, its name not this run's), and a partition dropped goes on under a new name, its
      * old profile cleared and deleted once none of its browsers is open. Where the app has no AndroidX WebKit or the
      * system's WebView no such profiles: here() is false.
      */
     static final class Profiles {
         static final String PREFIX = "invar-browser-";
+        /** This run's own names: never one a run before left behind (one it could not delete included), never reused. */
+        static final String RUN = PREFIX + Long.toHexString(new java.security.SecureRandom().nextLong()) + "-";
         static Boolean here;
         static int nextGen;
         static final java.util.HashMap<String, String> names = new java.util.HashMap<>();
@@ -3544,7 +3509,7 @@ public final class NativeViews {
         static String use(WebView w, String partition) {
             String name = names.get(partition);
             if (name == null) {
-                name = PREFIX + (++nextGen);
+                name = RUN + (++nextGen);
                 names.put(partition, name);
             }
             try {
@@ -3593,21 +3558,26 @@ public final class NativeViews {
         }
     }
 
+    /** (main thread) Whether a browser of the default partition was opened in the app's own WebView store (no profiles). */
+    static boolean defaultOpened;
+
     /**
      * The browsers' data of `partition` let go of (android_host.c's mb_host_browser_drop_partition, the app's thread):
      * on the main thread, its profile's cleared and a new one made for the next browser of it; its browsers open have
-     * their caches cleared too. Where there are no profiles, a dropped default partition clears the app's WebView's
-     * cookies (its browsers', and its sites').
+     * their caches cleared too. A partition with a control character in it (none a browser may have) is ignored. Where
+     * there are no profiles, the default partition's browsers keep the app's own WebView store: dropping it clears that
+     * store's cookies (the app's sites' too) only if a browser of it was opened in this run, and nothing otherwise.
      */
     static void dropPartition(String partition) {
         String p = partition == null ? "" : partition;
+        if (!Browser.partitionOk(p)) return;
         Host.log("views: browser partition dropped (" + p.length() + " characters)");
         Host.main.post(() -> {
             for (NView v : views.values()) {
                 if (v instanceof Browser && p.equals(((Browser) v).partition) && v.web != null) v.web.clearCache(true);
             }
             if (Boolean.TRUE.equals(Profiles.here)) Profiles.drop(p);
-            else if (p.isEmpty()) CookieManager.getInstance().removeAllCookies(null);
+            else if (p.isEmpty() && defaultOpened) CookieManager.getInstance().removeAllCookies(null);
         });
     }
 

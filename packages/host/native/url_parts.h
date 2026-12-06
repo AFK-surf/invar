@@ -1,38 +1,176 @@
 // The parts of an address a host looks at without keeping the rest (C, as each host's own code reads it: Apple's,
 // Linux's, Windows'; Android's NativeViews.Browser and Host have the same in Java; ui's native.pion the same in Pion):
-// - the host of an http(s) address as a browser's leave_zones match it (mb_url_host, mb_url_in_zone: ui's
-//   browser_url_host and browser_in_zones);
-// - what a log says of an address handed to the system (mb_url_said): its scheme and host alone, never its path, query
-//   or fragment (an OAuth code, a token, a share link's key may be in any of them) nor a user or password before an @.
+// - a host name as zones and hosts are compared (mb_host_canon: lower case, no final dot, an IPv6 address in one
+//   form whichever way it was written), the host of an http(s) address (mb_url_host) and whether it is in a browser's
+//   leave_zones (mb_url_in_zones: ui's browser_url_host and browser_in_zones);
+// - what a log says of an address handed to the system (mb_url_said): its scheme and its host and port as checked
+//   here alone, never its path, query or fragment (an OAuth code, a token, a share link's key may be in any of them),
+//   a user or password before an @, nor a character no host has;
+// - whether text the app sends a host holds a control character, raw or escaped in JSON (mb_text_has_control): a
+//   browser's partition never does (a C string would end at its NUL and two partitions be one).
 #ifndef MB_URL_PARTS_H
 #define MB_URL_PARTS_H
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 static inline char mb_url_lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
 
+static inline int mb_url_hex(char c) {
+  c = mb_url_lower(c);
+  return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+// The IPv6 address `s` (`n` bytes, no brackets) in one form in `out` (`cap` bytes with its NUL): its eight groups in
+// lower case hex, none of them with a leading zero, a colon between ("::1" and "0:0::1" alike "0:0:0:0:0:0:0:1"; a
+// last IPv4 part as its two groups); its length, 0 where it is no IPv6 address (a zone index, "%…", is none here).
+static inline size_t mb_ip6_canon(const char *s, size_t n, char *out, size_t cap) {
+  unsigned g[8];
+  int ng = 0, gap = -1;
+  size_t i = 0;
+  if (n >= 2 && s[0] == ':' && s[1] == ':') gap = 0, i = 2;
+  else if (n >= 1 && s[0] == ':') return 0;
+  while (i < n) {
+    // a last IPv4 part (four decimal numbers, each 0-255, no leading zero)
+    size_t j = i;
+    while (j < n && s[j] != ':') j++;
+    if (j == n && memchr(s + i, '.', n - i)) {
+      unsigned b[4];
+      int nb = 0;
+      size_t k = i;
+      for (;;) {
+        size_t d = k;
+        unsigned val = 0;
+        while (d < n && s[d] >= '0' && s[d] <= '9' && d - k < 3) val = val * 10 + (unsigned)(s[d] - '0'), d++;
+        if (d == k || val > 255 || (d - k > 1 && s[k] == '0') || nb == 4) return 0;
+        b[nb++] = val;
+        if (d == n) break;
+        if (s[d] != '.') return 0;
+        k = d + 1;
+      }
+      if (nb != 4 || ng > 6) return 0;
+      g[ng++] = b[0] << 8 | b[1];
+      g[ng++] = b[2] << 8 | b[3];
+      i = n;
+      break;
+    }
+    if (j == i || j - i > 4 || ng >= 8) return 0;
+    unsigned val = 0;
+    for (size_t k = i; k < j; k++) {
+      int h = mb_url_hex(s[k]);
+      if (h < 0) return 0;
+      val = val << 4 | (unsigned)h;
+    }
+    g[ng++] = val;
+    if (j == n) {
+      i = n;
+      break;
+    }
+    // (past its colon: another group, or a second colon for the gap, once)
+    i = j + 1;
+    if (i < n && s[i] == ':') {
+      if (gap >= 0) return 0;
+      gap = ng;
+      i++;
+    } else if (i == n) {
+      return 0;
+    }
+  }
+  if (gap < 0 ? ng != 8 : ng > 7) return 0;
+  unsigned full[8] = {0};
+  if (gap < 0) {
+    memcpy(full, g, sizeof full);
+  } else {
+    for (int k = 0; k < gap; k++) full[k] = g[k];
+    for (int k = gap; k < ng; k++) full[8 - (ng - k)] = g[k];
+  }
+  size_t o = 0;
+  for (int k = 0; k < 8; k++) {
+    char part[8];
+    int w = snprintf(part, sizeof part, k ? ":%x" : "%x", full[k]);
+    if (w <= 0 || o + (size_t)w + 1 > cap) return 0;
+    memcpy(out + o, part, (size_t)w);
+    o += (size_t)w;
+  }
+  out[o] = 0;
+  return o;
+}
+
+// Whether the host name `h` (mb_host_canon's) is an IP address: an IPv6 one (a colon in it), or one of digits and
+// dots alone (IPv4, in any of its forms); a zone that is one, or a host that is one, matches only itself.
+static inline int mb_host_is_ip(const char *h) {
+  if (strchr(h, ':')) return 1;
+  for (const char *p = h; *p; p++)
+    if (!((*p >= '0' && *p <= '9') || *p == '.')) return 0;
+  return *h != 0;
+}
+
+// The host name `h` (`n` bytes: a URL's host or a zone as the app gave it) in `out` (`cap` bytes with its NUL) as
+// they are compared: lower case, the brackets of an IPv6 address and any final dot let go, an IPv6 address in
+// mb_ip6_canon's form; its length, 0 where it is no host name (empty, or a character no host has in it: only
+// letters, digits, - . _ and bytes of UTF-8 past ASCII).
+static inline size_t mb_host_canon(const char *h, size_t n, char *out, size_t cap) {
+  if (!h || cap == 0) return 0;
+  out[0] = 0;
+  if (n >= 2 && h[0] == '[' && h[n - 1] == ']') h++, n -= 2;
+  while (n > 0 && h[n - 1] == '.') n--;
+  if (n == 0) return 0;
+  if (memchr(h, ':', n)) return mb_ip6_canon(h, n, out, cap);
+  if (n + 1 > cap) return 0;
+  for (size_t i = 0; i < n; i++) {
+    char c = mb_url_lower(h[i]);
+    unsigned char u = (unsigned char)c;
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || u >= 0x80)) return 0;
+    out[i] = c;
+  }
+  out[n] = 0;
+  return n;
+}
+
 // The authority of `u` (between its "://" and its path, query or fragment) after any user and password (its last @):
-// its start and its length; 0 where `u` has no "://" (`mailto:`, `tel:`) or none after it.
+// its start and its length; 0 where `u` has no "://" after a scheme (`mailto:`, `tel:`) or none after it.
 static inline size_t mb_url_authority(const char *u, const char **from) {
   const char *sep = u ? strstr(u, "://") : NULL;
-  if (!sep) return 0;
+  if (!sep || sep == u) return 0;
   // (a scheme before it: letters, digits, + - . alone)
   for (const char *p = u; p < sep; p++) {
     char c = mb_url_lower(*p);
     if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) return 0;
   }
-  if (sep == u) return 0;
   const char *a = sep + 3;
   size_t n = strcspn(a, "/?#\\");
-  for (size_t i = 0; i < n; i++)
-    if (a[i] == '@') n -= i + 1, a += i + 1, i = (size_t)-1;
+  for (size_t i = n; i > 0; i--)
+    if (a[i - 1] == '@') {
+      a += i, n -= i;
+      break;
+    }
   *from = a;
   return n;
 }
 
-// The host of the http(s) address `u` in `out` (at most `cap` bytes with its NUL): lower case, an IPv6 address
-// without its brackets, no port, no final dot; its length, 0 where `u` is no http(s) address with a host (or it does
-// not fit).
+// The host and port of an authority `a` (`n` bytes): the host's start and length (an IPv6 one with its brackets) and
+// the port's (0 none); 0 where it is malformed (a bracket not closed, a port not all digits).
+static inline int mb_url_host_port(const char *a, size_t n, size_t *hn, const char **port, size_t *pn) {
+  size_t h = n;
+  if (n && a[0] == '[') {
+    const char *close = (const char *)memchr(a, ']', n);
+    if (!close) return 0;
+    h = (size_t)(close - a) + 1;
+    if (h < n && a[h] != ':') return 0;
+  } else {
+    const char *colon = (const char *)memchr(a, ':', n);
+    if (colon) h = (size_t)(colon - a);
+  }
+  *hn = h;
+  *port = h < n ? a + h + 1 : a + n;
+  *pn = h < n ? n - h - 1 : 0;
+  for (size_t i = 0; i < *pn; i++)
+    if ((*port)[i] < '0' || (*port)[i] > '9') return 0;
+  return 1;
+}
+
+// The host of the http(s) address `u` in `out` (at most `cap` bytes with its NUL), as mb_host_canon has it; its
+// length, 0 where `u` is no http(s) address with a host (or it does not fit).
 static inline size_t mb_url_host(const char *u, char *out, size_t cap) {
   if (!u || cap == 0) return 0;
   out[0] = 0;
@@ -42,64 +180,38 @@ static inline size_t mb_url_host(const char *u, char *out, size_t cap) {
   if (sl != 4 && sl != 5) return 0;
   for (size_t i = 0; i < sl; i++) s[i] = mb_url_lower(u[i]);
   if (strcmp(s, "http") && strcmp(s, "https")) return 0;
-  const char *a = NULL;
-  size_t n = mb_url_authority(u, &a);
-  if (!n) return 0;
-  size_t hs = 0, hn = n;
-  if (a[0] == '[') {
-    const char *close = (const char *)memchr(a, ']', n);
-    if (!close || close == a + 1) return 0;
-    hs = 1;
-    hn = (size_t)(close - a) - 1;
-  } else {
-    const char *colon = (const char *)memchr(a, ':', n);
-    if (colon) hn = (size_t)(colon - a);
-  }
-  while (hn > 0 && a[hs + hn - 1] == '.') hn--;
-  if (hn == 0 || hn + 1 > cap) return 0;
-  for (size_t i = 0; i < hn; i++) out[i] = mb_url_lower(a[hs + i]);
-  out[hn] = 0;
-  return hn;
+  const char *a = NULL, *port = NULL;
+  size_t n = mb_url_authority(u, &a), hn = 0, pn = 0;
+  if (!n || !mb_url_host_port(a, n, &hn, &port, &pn)) return 0;
+  return mb_host_canon(a, hn, out, cap);
 }
 
-// Whether `host` (mb_url_host's) is in `zone` (ui's browser_zone: lower case, no brackets, no final dot; matched as
-// such here too): the zone itself, or a name under it (a.app.example under app.example); an IP address only itself.
+// Whether `host` (mb_host_canon's) is in `zone` (as the app gave it, made mb_host_canon's here): the zone itself, or a
+// name under it (a.app.example under app.example); where either is an IP address, only the zone itself.
 static inline int mb_url_in_zone(const char *host, const char *zone) {
   if (!host || !zone || !*host) return 0;
   char z[256];
-  size_t zn = 0;
-  const char *zp = zone;
-  size_t zl = strlen(zone);
-  if (zl >= 2 && zone[0] == '[' && zone[zl - 1] == ']') zp = zone + 1, zl -= 2;
-  while (zl > 0 && zp[zl - 1] == '.') zl--;
-  if (zl == 0 || zl >= sizeof z) return 0;
-  for (; zn < zl; zn++) z[zn] = mb_url_lower(zp[zn]);
-  z[zn] = 0;
+  size_t zn = mb_host_canon(zone, strlen(zone), z, sizeof z);
+  if (!zn) return 0;
   size_t hn = strlen(host);
   if (hn == zn && !memcmp(host, z, zn)) return 1;
-  // (an IP address: digits and dots, or a colon in it)
-  int ip = 1;
-  for (size_t i = 0; i < hn; i++) {
-    if (host[i] == ':') break;
-    if (!((host[i] >= '0' && host[i] <= '9') || host[i] == '.')) ip = 0;
-  }
-  if (ip) return 0;
+  if (mb_host_is_ip(host) || mb_host_is_ip(z)) return 0;
   return hn > zn + 1 && host[hn - zn - 1] == '.' && !memcmp(host + hn - zn, z, zn);
 }
 
 // Whether the http(s) address `u` is in one of the `n` zones.
-static inline int mb_url_in_zones(const char *u, const char *const *zones, int n) {
-  if (n <= 0) return 0;
+static inline int mb_url_in_zones(const char *u, const char *const *zones, size_t n) {
+  if (n == 0) return 0;
   char host[256];
   if (!mb_url_host(u, host, sizeof host)) return 0;
-  for (int i = 0; i < n; i++)
+  for (size_t i = 0; i < n; i++)
     if (mb_url_in_zone(host, zones[i])) return 1;
   return 0;
 }
 
-// What a log says of the address `u` (handed to the system, a browser's login page) in `out` (`cap` bytes with its
-// NUL): "scheme://host[:port]" for one with an authority, "scheme:" for any other ("mailto:", "tel:", an app's), "-"
-// where it has no scheme; lower case scheme, nothing past its authority, no user or password.
+// What a log says of the address `u` (handed to the system) in `out` (`cap` bytes with its NUL): "scheme://host" or
+// "scheme://host:port" for one with an authority, its host as mb_host_canon has it ("scheme://-" where it is none),
+// "scheme:" for any other ("mailto:", "tel:", an app's), "-" where it has no scheme; nothing else of it.
 static inline const char *mb_url_said(const char *u, char *out, size_t cap) {
   if (!out || cap < 2) return "";
   size_t sl = 0;
@@ -109,21 +221,53 @@ static inline const char *mb_url_said(const char *u, char *out, size_t cap) {
       if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) break;
       sl++;
     }
-  if (!u || sl == 0 || u[sl] != ':' || sl + 2 > cap) {
+  if (!u || sl == 0 || u[sl] != ':' || sl + 6 > cap) {
     out[0] = '-', out[1] = 0;
     return out;
   }
   size_t o = 0;
   for (size_t i = 0; i < sl; i++) out[o++] = mb_url_lower(u[i]);
   out[o++] = ':';
-  const char *a = NULL;
-  size_t n = mb_url_authority(u, &a);
-  if (n && o + 2 + n < cap) {
-    out[o++] = '/', out[o++] = '/';
-    for (size_t i = 0; i < n; i++) out[o++] = mb_url_lower(a[i]);
+  out[o] = 0;
+  const char *a = NULL, *port = NULL;
+  size_t n = mb_url_authority(u, &a), hn = 0, pn = 0;
+  if (!n && strncmp(u + sl, "://", 3)) return out;
+  out[o++] = '/', out[o++] = '/';
+  char host[256];
+  size_t h = n && mb_url_host_port(a, n, &hn, &port, &pn) ? mb_host_canon(a, hn, host, sizeof host) : 0;
+  int v6 = h && strchr(host, ':');
+  if (!h || o + h + (v6 ? 2 : 0) + (pn ? pn + 1 : 0) + 1 > cap || pn > 5) {
+    out[o++] = '-';
+    out[o] = 0;
+    return out;
+  }
+  if (v6) out[o++] = '[';
+  memcpy(out + o, host, h), o += h;
+  if (v6) out[o++] = ']';
+  if (pn) {
+    out[o++] = ':';
+    memcpy(out + o, port, pn), o += pn;
   }
   out[o] = 0;
   return out;
+}
+
+// Whether the text `s` (UTF-8, JSON or not) holds a control character (below U+0020, or U+007F): raw, or as a JSON
+// string's escape of one (\b \f \n \r \t, \u0000-\u001f, \u007f).
+static inline int mb_text_has_control(const char *s) {
+  for (const char *p = s; p && *p; p++) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x20 || c == 0x7f) return 1;
+    if (c != '\\' || !p[1]) continue;
+    char e = p[1];
+    if (e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') return 1;
+    if (e == 'u' && p[2] == '0' && p[3] == '0' && p[4] && p[5]) {
+      int hi = mb_url_hex(p[4]), lo = mb_url_hex(p[5]);
+      if (hi == 0 || hi == 1 || (hi == 7 && lo == 15)) return 1;
+    }
+    p++;  // (an escaped character: past it, a backslash escaped not taken for another escape)
+  }
+  return 0;
 }
 
 #endif

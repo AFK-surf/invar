@@ -925,33 +925,9 @@ public final class Host {
         main.post(() -> { if (activity != null) activity.setBackEnabled(backWanted); });
     }
 
-    /**
-     * What the log says of the address `url` handed to the system (url_parts.h's mb_url_said): "scheme://host[:port]" for
-     * one with an authority, "scheme:" for any other, "-" where it has no scheme; never its path, query or fragment (an
-     * OAuth code, a token, a share link's key may be in any of them) nor a user or password before an @.
-     */
+    /** What the log says of the address `url` handed to the system: UrlParts.said's. */
     static String said(String url) {
-        if (url == null) return "-";
-        int sl = 0;
-        while (sl < url.length() && sl < 32) {
-            char c = Character.toLowerCase(url.charAt(sl));
-            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) break;
-            sl++;
-        }
-        if (sl == 0 || sl >= url.length() || url.charAt(sl) != ':') return "-";
-        String scheme = url.substring(0, sl).toLowerCase(java.util.Locale.ROOT);
-        if (!url.startsWith("://", sl)) return scheme + ":";
-        int from = sl + 3, to = url.length();
-        for (int i = from; i < url.length(); i++) {
-            char c = url.charAt(i);
-            if (c == '/' || c == '?' || c == '#' || c == '\\') {
-                to = i;
-                break;
-            }
-        }
-        int at = url.lastIndexOf('@', to - 1);
-        if (at >= from) from = at + 1;
-        return scheme + "://" + url.substring(from, to).toLowerCase(java.util.Locale.ROOT);
+        return UrlParts.said(url);
     }
 
     public static void log(String s) {

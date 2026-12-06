@@ -1545,11 +1545,15 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
     self.views.push("refused open 5 \{arg}")
     return 0
   }
+  let read = if kind == 5 { fake_browser_settings(settings) } else { Some(("", [])) }
+  guard read is Some((partition, zones)) else {
+    self.views.push("refused open 5 settings")
+    return 0
+  }
   self.view_ids += 1
   self.views.push("open \{self.view_ids} \{kind} \{utf16::len(arg)}")
   self.view_kinds.set(self.view_ids, kind)
   if kind == 5 {
-    let (partition, zones) = fake_browser_settings(settings)
     self.browsers.set(self.view_ids, FakeBrowser::{ hist: [arg], at: 0, title: "", loading: false, error: "", reloads: 0, partition: partition, zones: zones, cleared: 0 })
     if settings != "" {
       self.views.push("browser \{self.view_ids} settings \{settings}")
@@ -1583,37 +1587,40 @@ fn fake_browser_arg(arg : String) -> (String, String) {
 }
 
 ///|
-/// A browser's settings (browser_settings' JSON) as a host reads them: its partition ("" the default), its zones.
-fn fake_browser_settings(settings : String) -> (String, Array[String]) {
+/// A browser's settings (browser_settings' JSON) as a host reads them: its partition ("" the default), its zones; None
+/// where a host refuses them (not one JSON object and nothing after it, a partition not a string or with a control
+/// character in it, zones not an array of strings), opening no view.
+fn fake_browser_settings(settings : String) -> Option[(String, Array[String])] {
   let zones : Array[String] = []
-  guard settings != "" else { return ("", zones) }
-  match (match codec::parse_json(settings) { Ok(v) => Some(v), Err(_) => None }) {
-    Some(.Object(m)) => {
-      match m.get("leave_zones") {
-        Option::Some(.Array(zs)) => {
-          for z in zs {
-            match z {
-              codec::Json::String(s) => zones.push(s)
-              _ => ()
-            }
-          }
+  guard settings != "" else { return Some(("", zones)) }
+  guard (match codec::parse_json(settings) { Ok(v) => Some(v), Err(_) => None }) is Some(.Object(m)) else { return None }
+  match m.get("leave_zones") {
+    Option::Some(.Array(zs)) => {
+      for z in zs {
+        match z {
+          codec::Json::String(s) => zones.push(s)
+          _ => return None
         }
-        _ => ()
       }
-      let partition = match m.get("partition") {
-        Option::Some(codec::Json::String(p)) => p
-        _ => ""
-      }
-      (partition, zones)
     }
-    _ => ("", zones)
+    Option::None => ()
+    _ => return None
   }
+  let partition = match m.get("partition") {
+    Option::Some(codec::Json::String(p)) => p
+    Option::None => ""
+    _ => return None
+  }
+  guard browser_partition_ok(partition) else { return None }
+  Some((partition, zones))
 }
 
 ///|
 /// The browsers' data of `partition` let go of (@hostapi.browser_drop_partition): noted (Tester::browser_drops), and
 /// each browser of it open counted cleared (Tester::browser_cleared).
 fn FakeHost::browser_drop_partition(self : FakeHost, partition : String) -> Unit {
+  // (one no browser may have: a host ignores it, as it has no store of it)
+  guard browser_partition_ok(partition) else { return }
   self.browser_drops.push(partition)
   self.views.push("drop partition \{utf16::len(partition)}")
   for b in self.browsers.values() {

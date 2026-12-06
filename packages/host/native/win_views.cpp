@@ -45,6 +45,7 @@
 #include "WebView2.h"
 #include "mini_json.h"  // a browser's settings (view_open kind 5)
 #include "url_parts.h"  // a browser's zones (leave_zones)
+#include "browser_settings.h"  // a browser's settings (view_open kind 5)
 #include "web_audio_hook.h"
 #include "win.h"
 
@@ -231,11 +232,15 @@ struct View {
   std::string html;    // a page's
   std::wstring start;  // a site's first path; a browser's first address
   std::wstring error;  // a browser's (kind 5): why its last page did not load (empty: none)
-  // a browser's partition (its profile's: browser_profile) and the zones it leaves by (leave_zones); whether a
-  // person's gesture set off the main frame's navigation under way (which a server's redirect of it carries on)
+  // a browser's partition and the zones it leaves by (leave_zones); the profile it was given as it was opened and the
+  // generation of its partition then (browser_gen_of: a partition dropped before its web view is made, it is made
+  // in none); whether a person's gesture set off each main-frame navigation under way, by WebView2's NavigationId
+  // (a server's redirect of it is the same navigation)
   std::string partition;
   std::vector<std::string> zones;
-  bool nav_gesture = false;
+  std::wstring profile;
+  unsigned gen = 0;
+  std::map<UINT64, bool> nav_gestures;
   int html_len = 0;
   ComPtr<ICoreWebView2CompositionController> comp;
   ComPtr<ICoreWebView2Controller> ctl;
@@ -474,14 +479,21 @@ static std::wstring app_tag(void) {
 static std::map<std::string, unsigned> browser_gens;
 static unsigned browser_next_gen;
 
-static std::wstring browser_profile(const std::string &partition) {
-  std::wstring name = L"invar-browser-" + app_tag();
+// The generation of `partition` now (0: the default's, never dropped).
+static unsigned browser_gen_of(const std::string &partition) {
   auto it = browser_gens.find(partition);
-  if (partition.empty() && it == browser_gens.end()) return name;  // (the default's, as it always was)
-  if (it == browser_gens.end()) it = browser_gens.emplace(partition, ++browser_next_gen).first;
-  wchar_t gen[16];
-  swprintf(gen, 16, L"-%u", it->second);
-  return name + gen;
+  if (it != browser_gens.end()) return it->second;
+  if (partition.empty()) return 0;
+  return browser_gens.emplace(partition, ++browser_next_gen).first->second;
+}
+
+// The profile of `partition`'s browsers of generation `gen`.
+static std::wstring browser_profile(unsigned gen) {
+  std::wstring name = L"invar-browser-" + app_tag();
+  if (gen == 0) return name;  // (the default's, as it always was)
+  wchar_t g[16];
+  swprintf(g, 16, L"-%u", gen);
+  return name + g;
 }
 
 // Whether the http(s) address `u` is in one of browser `v`'s zones (leave_zones).
@@ -930,12 +942,23 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
     char rule = browser_rule(u);
     if (rule == 'g' && in_zones(v, u)) rule = 'l';
     BOOL user = FALSE, redirected = FALSE;
+    UINT64 nav = 0;
     a->get_IsUserInitiated(&user);
     a->get_IsRedirected(&redirected);
-    bool gesture = redirected ? v->nav_gesture : user != FALSE;
-    v->nav_gesture = gesture;
+    bool have_nav = SUCCEEDED(a->get_NavigationId(&nav));
+    // (a redirect's: that of the navigation it is part of, as it started; WebView2's word for a new one; false where
+    // neither is known)
+    bool gesture = false;
+    if (redirected) {
+      auto it = have_nav ? v->nav_gestures.find(nav) : v->nav_gestures.end();
+      gesture = it != v->nav_gestures.end() && it->second;
+    } else {
+      gesture = user != FALSE;
+      if (have_nav) v->nav_gestures[nav] = gesture;
+    }
     ok = rule == 'g';
     if (rule == 'l') leave_by(v, u.c_str(), gesture);
+    if (!ok && have_nav) v->nav_gestures.erase(nav);
     if (!ok) vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
     else v->error.clear();
   } else if (v->kind == 3) {
@@ -1010,6 +1033,8 @@ static std::wstring web_error_words(COREWEBVIEW2_WEB_ERROR_STATUS st) {
 }
 
 static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
+  UINT64 nav = 0;
+  if (SUCCEEDED(a->get_NavigationId(&nav))) v->nav_gestures.erase(nav);
   BOOL ok = FALSE;
   a->get_IsSuccess(&ok);
   COREWEBVIEW2_WEB_ERROR_STATUS st = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
@@ -1306,8 +1331,17 @@ static void make_web(View *v) {
           if (cc && SUCCEEDED(cc->QueryInterface(IID_PPV_ARGS(&c)))) c->Close();
           return S_OK;
         }
-        if (FAILED(r) || !cc) fail(v, "its web view could not be made", r);
-        else made(v, cc);
+        if (FAILED(r) || !cc) {
+          fail(v, "its web view could not be made", r);
+        } else if (v->kind == 5 && browser_gen_of(v->partition) != v->gen) {
+          // (its partition dropped while its web view was being made: made in a profile of what was dropped, so let
+          // go of, never shown; the app opens another)
+          ComPtr<ICoreWebView2Controller> c;
+          if (SUCCEEDED(cc->QueryInterface(IID_PPV_ARGS(&c)))) c->Close();
+          fail(v, "its partition was dropped before it opened", E_ABORT);
+        } else {
+          made(v, cc);
+        }
         return S_OK;
       });
   HRESULT hr;
@@ -1319,7 +1353,11 @@ static void make_web(View *v) {
   if (v->kind == 5) {
     // a browser's: InPrivate, in a profile of its own (this app's, none of the sites'), or none at all: never the
     // environment's own persistent profile
-    std::wstring profile = browser_profile(v->partition);
+    std::wstring profile = v->profile;
+    if (browser_gen_of(v->partition) != v->gen) {
+      fail(v, "its partition was dropped before it opened", E_ABORT);
+      return;
+    }
     if (app_tag().empty()) {
       fail(v, "this program's path could not be had: no browser profile of its own, no browser", E_FAIL);
       return;
@@ -1456,21 +1494,16 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (nl != std::wstring::npos) {
     std::string json = utf8(first.c_str() + nl + 1, (int)(first.size() - nl - 1));
     first.resize(nl);
-    const char *p = json.c_str();
-    jv o;
-    bool ok = jparse(&p, &o, 0) && o.kind == 'o';
-    if (ok) {
-      partition = jtext(&o, "partition");
-      const jv *zs = jget(&o, "leave_zones");
-      if (zs && zs->kind == 'a')
-        for (int i = 0; i < zs->n; i++)
-          if (zs->at[i].kind == 's' && *zs->at[i].s) zones.push_back(zs->at[i].s);
-    }
-    jv_free(&o);
-    if (!ok) {
+    char *part = NULL, **zs = NULL;
+    size_t nz = 0;
+    // (read whole or refused: browser_settings.h; a NUL in it, which would end the C string short, refused too)
+    if (json.find('\0') != std::string::npos || !mb_browser_settings(json.c_str(), &part, &zs, &nz)) {
       vlog("view: browser refused its settings");
       return 0;
     }
+    partition = part;
+    for (size_t i = 0; i < nz; i++) zones.push_back(zs[i]);
+    mb_browser_settings_free(part, zs, nz);
   }
   if (kind == 5 && !browser_addr_ok(first)) {
     vlog("view: browser refused its first address");
@@ -1491,6 +1524,9 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->start = first;
     v->partition = partition;
     v->zones = zones;
+    // (its profile and its partition's generation taken now: one dropped before its web view is made is not its)
+    v->gen = browser_gen_of(partition);
+    v->profile = browser_profile(v->gen);
     vlog("view %d: open browser", v->vid);
   } else {
     v->start = wstr(arg);
@@ -1563,6 +1599,9 @@ extern "C" void mb_host_view_close(int32_t vid) {
 
 extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
   std::wstring w = wstr(s);
+  // (one no browser may have, a control character in it: none of its data is anywhere)
+  for (wchar_t c : w)
+    if (c < 0x20 || c == 0x7f) return;
   std::string partition = utf8(w.c_str(), (int)w.size());
   // (what its browsers still open hold cleared: their cookies, storage and cache; the views themselves the app's)
   for (auto &kv : views) {
@@ -1575,7 +1614,8 @@ extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
       prof2->ClearBrowsingDataAll(
           Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>([](HRESULT) -> HRESULT { return S_OK; }).Get());
   }
-  // (a browser of it opened after: a profile name of its own, never used before)
+  // (a browser of it opened after, or opened before and not made yet: a profile name of its own, never used before;
+  // those not made yet are let go of as they are made)
   browser_gens[partition] = ++browser_next_gen;
   vlog("views: browser partition dropped (%u bytes)", (unsigned)partition.size());
 }

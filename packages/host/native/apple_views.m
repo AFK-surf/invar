@@ -562,13 +562,9 @@ void mb_views_forget(int wid) {
 // a browser's (kind 5): why its last page did not load ("" none), and whether its web view is watched (KVO)
 @property(nonatomic, copy) NSString *pageError;
 @property(nonatomic) BOOL browserWatched;
-// a browser's partition (its data store's: browser_store) and the zones it leaves by (leave_zones); whether a person's
-// gesture set off the main frame's navigation under way (navPending: allowed, not committed or failed yet), which a
-// server's redirect of it carries on (WebKit says no redirect apart from a script's navigation: one decided while it
-// is under way is taken as its redirect)
+// a browser's partition (its data store's: browser_store) and the zones it leaves by (leave_zones)
 @property(nonatomic, copy) NSString *partition;
 @property(nonatomic, copy) NSArray<NSString *> *zones;
-@property(nonatomic) BOOL navGesture, navPending;
 // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said something
 // since it started); who takes a finger on it (view_tell 2: "all", "through", "pinch", "vertical") and the slop; how
 // long a site's request waits for its head before the app is told (view_tell 3); where the app draws what takes a press
@@ -1251,12 +1247,7 @@ static int32_t player_failure(NSError *error) {
     BOOL main = a.targetFrame == nil || a.targetFrame.isMainFrame;
     NSString *rule = [self browserRule:a.request.URL];
     BOOL ok = [rule isEqualToString:@"go"] || (!main && ![rule isEqualToString:@"file"]);
-    if (main) {
-      BOOL gesture = [self gestureOf:a];
-      if ([rule isEqualToString:@"leave"]) [self leave:a.request.URL gesture:gesture];
-      self.navPending = ok;
-      self.navGesture = ok && gesture;
-    }
+    if (main && [rule isEqualToString:@"leave"]) [self leave:a.request.URL gesture:[self gestureOf:a]];
     if (!ok) vlog(@"view %d: browser navigation to %@ %@", self.vid, a.request.URL.scheme, main ? rule : @"stopped");
     decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
     return;
@@ -1308,23 +1299,23 @@ static int32_t player_failure(NSError *error) {
 - (NSString *)browserRule:(NSURL *)u {
   NSString *rule = mb_browser_rule(u);
   if (self.zones.count && [rule isEqualToString:@"go"] && u.absoluteString) {
-    const char *zs[64];
-    int n = 0;
-    for (NSString *z in self.zones)
-      if (n < 64) zs[n++] = z.UTF8String;
-    if (mb_url_in_zones(u.absoluteString.UTF8String, zs, n)) return @"leave";
+    NSUInteger n = self.zones.count;
+    const char **zs = calloc(n, sizeof *zs);
+    if (!zs) return @"stop";  // (fail-closed: not followed where its zones cannot be looked at)
+    for (NSUInteger i = 0; i < n; i++) zs[i] = self.zones[i].UTF8String ?: "";
+    BOOL in = mb_url_in_zones(u.absoluteString.UTF8String, zs, n) != 0;
+    free(zs);
+    if (in) return @"leave";
   }
   return rule;
 }
 
-// Whether a person's gesture set off the navigation `a` (a link clicked or tapped, a form sent: WebKit's types for
-// them; a script's own, a reload, the app's load: none); one decided while the main frame's navigation is under way,
-// the redirect of it (WebKit tells none apart), carries that one's on.
+// Whether a person's gesture set off the navigation `a`, as WebKit says it of `a` itself (a link clicked or tapped, a
+// form sent); NO wherever it does not (a script's own, a server's redirect, a reload, the app's load): WebKit has no
+// public word for a redirect, so none is taken over from a navigation before.
 - (BOOL)gestureOf:(WKNavigationAction *)a {
   WKNavigationType t = a.navigationType;
-  if (t == WKNavigationTypeLinkActivated || t == WKNavigationTypeFormSubmitted || t == WKNavigationTypeFormResubmitted)
-    return YES;
-  return t == WKNavigationTypeOther && self.navPending && self.navGesture;
+  return t == WKNavigationTypeLinkActivated || t == WKNavigationTypeFormSubmitted || t == WKNavigationTypeFormResubmitted;
 }
 
 // A link of a browser's left by (not followed): said to the app with whether a person's gesture set it off; its
@@ -1357,7 +1348,6 @@ static int32_t player_failure(NSError *error) {
 // A new document: scripts wait for it.
 - (void)webView:(WKWebView *)wv didCommitNavigation:(WKNavigation *)n {
   self.there = NO;
-  self.navPending = NO;
 }
 
 - (void)runScripts {
@@ -1496,7 +1486,6 @@ static NSString *new_audio_token(void) {
   [self pageFailed:e];
 }
 - (void)webView:(WKWebView *)wv didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
-  self.navPending = NO;
   [self pageFailed:e];
 }
 
@@ -1982,8 +1971,19 @@ static WKWebsiteDataStore *browser_store(NSString *partition) {
   return store;
 }
 
+// Whether `p` may name a partition: no control character in it (ui's browser_partition_ok).
+static BOOL browser_partition_ok(NSString *p) {
+  for (NSUInteger i = 0; i < p.length; i++) {
+    unichar c = [p characterAtIndex:i];
+    if (c < 0x20 || c == 0x7f) return NO;
+  }
+  return YES;
+}
+
 void mb_host_browser_drop_partition(moonbit_string_t s) {
   NSString *partition = mb_ns_from_string(s) ?: @"";
+  // (one no browser may have: none of its data is anywhere)
+  if (!browser_partition_ok(partition)) return;
   WKWebsiteDataStore *store = browser_stores[partition];
   [browser_stores removeObjectForKey:partition];
   // (what its browsers still open hold cleared too: their cookies, storage and cache; the views themselves the app's)
@@ -1996,8 +1996,9 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
 }
 
 // A browser's `arg` (@hostapi.view_open kind 5) taken apart: its address (returned), its settings past a line break
-// (ui's browser_settings: `partition`, `leave_zones`) in `partition` and `zones`; nil where the settings are not
-// JSON (opened with none: what was asked cannot be kept).
+// (ui's browser_settings: `partition`, `leave_zones`) in `partition` and `zones`; nil where they are not one JSON
+// object and nothing after it, a partition not a string or with a control character in it, or zones not an array of
+// strings (opened with none: what was asked cannot be kept, nor guessed).
 static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSString *> **zones) {
   *partition = @"";
   *zones = @[];
@@ -2006,11 +2007,15 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   NSData *d = [[arg substringFromIndex:NSMaxRange(nl)] dataUsingEncoding:NSUTF8StringEncoding];
   id o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
   if (![o isKindOfClass:NSDictionary.class]) return nil;
-  if ([o[@"partition"] isKindOfClass:NSString.class]) *partition = o[@"partition"];
+  id p = o[@"partition"], zl = o[@"leave_zones"];
+  if (p && (![p isKindOfClass:NSString.class] || !browser_partition_ok(p))) return nil;
+  if (zl && ![zl isKindOfClass:NSArray.class]) return nil;
   NSMutableArray<NSString *> *zs = [NSMutableArray new];
-  if ([o[@"leave_zones"] isKindOfClass:NSArray.class])
-    for (id z in o[@"leave_zones"])
-      if ([z isKindOfClass:NSString.class] && [z length]) [zs addObject:z];
+  for (id z in (NSArray *)zl) {
+    if (![z isKindOfClass:NSString.class]) return nil;
+    if ([z length]) [zs addObject:z];
+  }
+  if (p) *partition = p;
   *zones = zs;
   return [arg substringToIndex:nl.location];
 }

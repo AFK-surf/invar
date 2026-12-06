@@ -663,18 +663,45 @@ static void run_browser_partitions(void) {
   CHECK(mb_url_in_zones("http://110.0.0.1/", zs, 4) == 0);
   CHECK(mb_url_in_zones("https://x.upper.example/", zs, 4));
   CHECK(mb_url_in_zones("mailto:a@app.example", zs, 4) == 0);
+  // an IPv6 address in any of its forms, an IP zone only itself (never a name ending in it)
+  CHECK(mb_url_in_zones("http://[0:0::1]/", zs, 4) && mb_url_in_zones("http://[0:0:0:0:0:0:0:1]:8080/", zs, 4));
+  CHECK(mb_url_in_zones("http://[::2]/", zs, 4) == 0);
+  const char *ipz[] = {"0.0.1", "[0:0::1]", "::ffff:10.0.0.1"};
+  CHECK(mb_url_in_zones("http://a.0.0.1/", ipz, 3) == 0 && mb_url_in_zones("http://0.0.1/", ipz, 3));
+  CHECK(mb_url_in_zones("http://[::1]/", ipz, 3) && mb_url_in_zones("http://[::FFFF:a00:1]/", ipz, 3));
+  char c6[64];
+  CHECK(mb_ip6_canon("::1", 3, c6, sizeof c6) && !strcmp(c6, "0:0:0:0:0:0:0:1"));
+  CHECK(mb_ip6_canon("::ffff:1.2.3.4", 14, c6, sizeof c6) && !strcmp(c6, "0:0:0:0:0:ffff:102:304"));
+  for (NSString *bad6 in @[ @":::", @"1:", @"1:2:3:4:5:6:7:8:9", @"::1.2.3.04", @"g::1", @"1::2::3", @"fe80::1%eth0" ])
+    CHECK(mb_ip6_canon(bad6.UTF8String, strlen(bad6.UTF8String), c6, sizeof c6) == 0);
+  // what a log says of an address: its scheme, its host and port as checked, nothing else
   char said[128];
   CHECK(!strcmp(mb_url_said("https://u:p@Example.com:8443/p?code=secret#f", said, sizeof said), "https://example.com:8443"));
   CHECK(!strcmp(mb_url_said("myapp://return/path?token=secret", said, sizeof said), "myapp://return"));
   CHECK(!strcmp(mb_url_said("mailto:someone@example.com?subject=x", said, sizeof said), "mailto:"));
   CHECK(!strcmp(mb_url_said("no scheme here", said, sizeof said), "-"));
+  CHECK(!strcmp(mb_url_said("https://ex%41mple.com/x", said, sizeof said), "https://-"));
+  CHECK(!strcmp(mb_url_said("https://a.example:80x/", said, sizeof said), "https://-"));
+  CHECK(!strcmp(mb_url_said("https://[0:0::1]:8080/p?q", said, sizeof said), "https://[0:0:0:0:0:0:0:1]:8080"));
+  // control characters, raw or escaped, in what the app sends
+  CHECK(mb_text_has_control("{\"partition\":\"a\\u0000b\"}") && mb_text_has_control("{\"partition\":\"a\\u001F\"}"));
+  CHECK(mb_text_has_control("{\"partition\":\"a\\u007f\"}") && mb_text_has_control("{\"partition\":\"a\\n\"}"));
+  CHECK(!mb_text_has_control("{\"partition\":\"a\\\\u0000\"}") && !mb_text_has_control("{\"partition\":\"caf\\u00e9\"}"));
   // partitions: one store each, the same for the same; the default's none of theirs
   int32_t a1 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"alice\"}"));
   int32_t a2 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"alice\"}"));
   int32_t b1 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"bob\",\"leave_zones\":[\"app.example\"]}"));
   int32_t d = mb_host_view_open(5, u16(@"https://example.invalid/"));
   CHECK(a1 > 0 && a2 > 0 && b1 > 0 && d > 0);
-  CHECK(mb_host_view_open(5, u16(@"https://example.invalid/\nnot json")) == 0);
+  // settings a host cannot keep as asked: none opened (not one JSON object, something after it, a field of another
+  // type, a partition with a control character in it)
+  for (NSString *bad in @[
+         @"not json", @"{\"partition\":\"alice\"} x", @"{\"partition\":\"alice\"}{}", @"[\"alice\"]",
+         @"{\"partition\":1}", @"{\"partition\":null}", @"{\"leave_zones\":\"app.example\"}",
+         @"{\"leave_zones\":[\"a.example\",2]}", @"{\"partition\":\"a\\u0000b\"}", @"{\"partition\":\"a\\u007fb\"}",
+         @"{\"partition\":\"a\\nb\"}"
+       ])
+    CHECK(mb_host_view_open(5, u16([@"https://example.invalid/\n" stringByAppendingString:bad])) == 0);
   MBNative *va1 = views[@(a1)], *va2 = views[@(a2)], *vb = views[@(b1)], *vd = views[@(d)];
   WKWebsiteDataStore *alice = va1.web.configuration.websiteDataStore;
   CHECK(alice == va2.web.configuration.websiteDataStore && alice == browser_store(@"alice"));
@@ -702,15 +729,22 @@ static void run_browser_partitions(void) {
   CHECK(![last_said(vb)[@"gesture"] boolValue]);
   CHECK(!decide_nav(vb, @"myapp://open", WKNavigationTypeLinkActivated));
   CHECK([last_said(vb)[@"gesture"] boolValue]);
-  // a redirect of a person's link (decided while it is under way) carries its gesture on; once it is committed none
-  [vb webView:vb.web didCommitNavigation:nil];
+  // a redirect (WebKit's Other) is no person's gesture, even right after a person's link: none taken over
   CHECK(decide_nav(vb, @"https://other.example/start", WKNavigationTypeLinkActivated));
   CHECK(!decide_nav(vb, @"https://app.example/after-302", WKNavigationTypeOther));
-  CHECK([last_said(vb)[@"gesture"] boolValue]);
-  [vb webView:vb.web didCommitNavigation:nil];
-  CHECK(decide_nav(vb, @"https://other.example/start", WKNavigationTypeOther));
-  CHECK(!decide_nav(vb, @"https://app.example/after-302", WKNavigationTypeOther));
   CHECK(![last_said(vb)[@"gesture"] boolValue]);
+  // zones past any fixed count all kept
+  NSMutableString *many = [NSMutableString stringWithString:@"{\"leave_zones\":["];
+  for (int i = 0; i < 100; i++) [many appendFormat:@"%@\"z%d.example\"", i ? @"," : @"", i];
+  [many appendString:@"]}"];
+  int32_t mz = mb_host_view_open(5, u16([@"https://example.invalid/\n" stringByAppendingString:many]));
+  CHECK(mz > 0 && views[@(mz)].zones.count == 100);
+  CHECK(!decide_nav(views[@(mz)], @"https://a.z99.example/", WKNavigationTypeLinkActivated));
+  mb_host_view_close(mz);
+  // a partition dropped that no browser may have: ignored, the others' stores kept
+  NSUInteger stores = browser_stores.count;
+  mb_host_browser_drop_partition(u16(@"bob\n"));
+  CHECK(browser_stores.count == stores && browser_store(@"bob") == bob);
   // the default's (no zones) follows them
   CHECK(decide_nav(vd, @"https://app.example/", WKNavigationTypeLinkActivated));
   for (NSNumber *id_ in @[ @(a1), @(a2), @(a3), @(b1), @(d) ]) mb_host_view_close(id_.intValue);
