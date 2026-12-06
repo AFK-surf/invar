@@ -15,12 +15,12 @@ fn popover_fade_ink(c : Int64, share : Double) -> Int64 {
 /// Critically-damped additive error decay rate (`rad/s`) for mid-close reopen handoff.
 /// Two decay frequencies are used intentionally:
 /// - `reopen_decay_omega = 20.0` governs panel rect (`mx/my/cur_w/cur_h/radius`) and trigger vertical recoil/impact scale.
-/// - `reopen_trig_width_omega = 48.0` matches `lm_open_trigger_width`'s natural frequency so trigger capsule width retracts at native open speed.
+/// - `reopen_trig_width_omega = 53.0` matches `lm_open_trigger_width`'s natural frequency so trigger capsule width retracts at native open speed.
 /// `e(tau) = (e0 + (v_err0 + omega * e0) * tau) * exp(-omega * tau)` is C^infty smooth everywhere
 /// with exact C0 (`e(0) = e0`) and C1 (`e'(0) = v_err0`) handoff and zero endpoint acceleration step.
 let reopen_decay_omega : Double = 20.0
 
-let reopen_trig_width_omega : Double = 48.0
+let reopen_trig_width_omega : Double = 53.0
 
 /// Minimum decay window (seconds) after reopen; extended up to `reopen_max_decay_s` so even
 /// large panel displacements decay below 0.05pt before snapping to `ground_as_laid`.
@@ -213,7 +213,7 @@ pub fn liquid_popover_surface_decorate(
                         stage,
                         solid=s,
                         dark=d,
-                        merge=14.0 * f.open_anchor_scale,
+                        merge=8.0 * f.open_anchor_scale,
                         layer=layer,
                         break_gap=break_gap,
                       ),
@@ -748,7 +748,7 @@ fn popover_attach_pill_trigger_morph(
     f
   }
   // Monotonic gate for activating Blob A's glass & lens during close: turns on at `lm_close_blob_a_gate_s`
-  // (`0.110s`, when `lm_delayed_close_width` is still a compact `core`-sized pebble strictly inside the
+  // (`0.105s`, when `lm_delayed_close_width` is still a compact `core`-sized pebble strictly inside the
   // closing droplet with `0pt` L/R/T protrusion across arbitrary pill widths), and stays on continuously
   // without blinking off as the capsule unfolds out of the droplet.
   let close_glass_ready = fn(t : Double, f : LiquidMorphFrame) -> Bool {

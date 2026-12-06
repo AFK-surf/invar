@@ -99,11 +99,11 @@ pub fn lm_impact_scale(t : Double, travel : Double) -> Double {
   clamp(1.0 - depth * pulse, 0.92, 1.02)
 }
 
-/// Open wide-trigger width contraction (`1.0 -> 0.0`, `pill_w -> pill_h`, `omega0 = 48.0, zeta = 1.0`:
-/// contracts smoothly into the opening horizontal oval at `+33ms` while staying C1-smooth on
-/// ultra-wide toolbar pills at every frame rate).
+/// Open wide-trigger width contraction (`1.0 -> 0.0`, `pill_w -> pill_h`, critically damped `omega0 = 53.0, zeta = 1.0`):
+/// contracts C1-smoothly across all pill widths and frame rates while keeping the merged Blob A + platter
+/// outer silhouette at `+33ms` compact (`~81x45pt` vs iOS 27.0's `78x44pt`).
 pub fn lm_open_trigger_width(t : Double) -> Double {
-  clamp(1.0 - lm_step_response(t, 48.0, 1.0), 0.0, 1.0)
+  clamp(1.0 - lm_step_response(t, 53.0, 1.0), 0.0, 1.0)
 }
 
 /// Close wide-trigger width re-expansion (`0.0 -> 1.0`, crossing `1.0` at `~320ms`, horizontal splash `+1.016`
@@ -235,8 +235,8 @@ pub fn lm_close_drift(t : Double, menu_h : Double) -> Double {
 }
 
 /// Analytical close-phase teardrop geometry `(mx, my, cur_w, cur_h, radius)` in `p`'s local coordinates `(0, 0, menu_w, menu_h)`:
-/// width contracts faster (`w_exp = lerp(1.34, 0.58, u)`) while height stays plump (`h_exp = lerp(0.48, 0.04, u)`),
-/// reproducing native iOS 27.0's deep narrow V-neck chin (`~76/68/61pt` total height at `+217/+233/+250ms`) before handoff at `u = 0.018`.
+/// width stays plump & round in early close (`+150/+167ms` `~126/106pt`, `w_exp = lerp(1.72, 0.58, 1 - exp(-5.5*u))`)
+/// and pinches smoothly into native iOS 27.0's narrow V-neck chin at late close (`+217/+233/+250ms`, `h_exp = lerp(0.48, 0.04, u)`) before handoff at `u = 0.018`.
 pub fn lm_closing_teardrop_geometry(
   raw_value : Double,
   trig_cx : Double,
@@ -256,7 +256,7 @@ pub fn lm_closing_teardrop_geometry(
   let u = clamp(raw_value, 0.0, 1.0)
   let min_side = if tw < th { tw } else { th }
   let close_glass_scale = lm_close_glass_scale(u, min_side, menu_w)
-  let w_exp = lm_lerp(1.34, 0.58, u)
+  let w_exp = lm_lerp(1.72, 0.58, 1.0 - dmath::exp(-5.5 * u))
   let h_exp = lm_lerp(0.48, 0.04, u)
   let w_scale = dmath::pow(close_glass_scale, w_exp)
   let h_scale = dmath::pow(close_glass_scale, h_exp)
@@ -436,16 +436,16 @@ pub fn lm_eval_pill_morph(
   if !closing {
     let raw = lm_open_progress(t)
     let u = clamp(raw, 0.0, 1.0)
-    // Start width from a compact oval (`min(pill_w, core * 1.38)` ≈ 60.7pt for 44pt pills), growing
-    // C^infty-monotonically with a pure power width curve (`u^lerp(1.56, 1.12, portrait_mix)`, zero
-    // smoothstep inflection) and gently eased height (`u^2.55 -> u^0.85` across `u in [0.15, 0.62]`),
-    // matching native iOS 27.0's compact `+33ms` horizontal oval (`~78x47pt`) and plump `+67ms` oval
-    // (`~129x101pt`) while keeping portrait menus balanced (`aspect ≈ 0.75`) and C1-smooth at all FPS.
-    let pill_oval_w = dmin(pill_w, core * 1.38)
+    // Start width from a compact oval (`min(pill_w, core * 1.18)` ≈ 51.9pt for 44pt pills), growing
+    // C^infty-monotonically with a pure power width curve (`u^lerp(1.56, 1.10, portrait_mix)`, zero
+    // smoothstep inflection) and gently eased height (`u^3.10 -> u^0.84` across `u in [0.18, 0.62]`),
+    // so the merged Blob A + platter outer silhouette at `+33ms` matches iOS 27.0's compact `78x44pt`
+    // oval and expands to `~124x100pt` at `+67ms` while keeping portrait menus balanced (`aspect ≈ 0.75`).
+    let pill_oval_w = dmin(pill_w, core * 1.18)
     let portrait_mix = if menu_w > 0.0 { lm_smoothstep(0.9, 1.1, menu_h / menu_w) } else { 0.0 }
-    let w_prog = dmath::pow(u, lm_lerp(1.56, 1.12, portrait_mix))
-    let h_mix = lm_smoothstep(0.15, 0.62, u)
-    let h_prog = lm_lerp(dmath::pow(u, 2.55), dmath::pow(u, 0.85), h_mix)
+    let w_prog = dmath::pow(u, lm_lerp(1.56, 1.10, portrait_mix))
+    let h_mix = lm_smoothstep(0.18, 0.62, u)
+    let h_prog = lm_lerp(dmath::pow(u, 3.10), dmath::pow(u, 0.84), h_mix)
     let cur_w = clamp(lm_lerp(pill_oval_w, menu_w, w_prog), core, menu_w)
     let cur_h = clamp(lm_lerp(core, menu_h, h_prog), core, menu_h)
     let interp_cx = lm_lerp(origin_cx, menu_w * 0.5, w_prog)
