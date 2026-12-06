@@ -2239,7 +2239,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let whole = ridings.is_empty() &&
     list_riding.v is Option::None &&
     grouping.v is Option::None &&
-    (rare_open.v & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_perspectiving | rm_lifting)) == 0 &&
+    (rare_open.v & (rm_fading | rm_stretching | rm_unveiling | rm_raising)) == 0 &&
     !raise_holds(c.id) &&
     !unsteady(c.id) &&
     !tree.is_section_sticky_scroll(c.id) &&
@@ -2569,7 +2569,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if grouping.v is Some(gid) && gid == cid {
       grouping.v = None
       let (ox, oy) = tree.scroll_off_of(c.id, self.clock).unwrap_or((0.0, 0.0))
-      match self.list_kept_for(tree, c, x, y, a, ux, uy, s) {
+      let in_unsnapped_scope = (rare_open.v & (rm_perspectiving | rm_lifting)) != 0
+      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for(tree, c, x, y, a, ux, uy, s) }) {
         Some(k) => {
           let at = clip_top()
           let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[at + j] })
@@ -2583,6 +2584,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let c0 = clipping.length()
           let r0 = rings.length()
           self.list_ride_begin(c, tree.scroll_off_by(c.id), paint_rev, x, y, a, ux, uy, s, s * ox, s * oy, c0, r0)
+          if in_unsnapped_scope {
+            match list_riding.v {
+              Some(l) => l.spoiled = true
+              Option::None => ()
+            }
+          }
           clipping.push(c.id)
         }
       }

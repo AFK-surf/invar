@@ -655,6 +655,49 @@ test "image_vector_px: View::image_in tinted inset SVG snaps inner icon while ke
   t.dispose()
 }
 
+test "image_vector_px: same-size clipped parent (24x24 circular avatar) stays unsnapped without 0.5px gap or clip" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(avatar : view::View) -> Unit {
+        let _ = avatar.margin(.Is((10.5, 10.5, 0.0, 0.0)))
+          .width(.Is(Some(24.0)))
+          .height(.Is(Some(24.0)))
+          .radius(.Is(12.0))
+          .clips(.Is(true))
+        let _ = avatar.box(fn(ic : view::View) -> Unit {
+          let _ = ic.width(.Is(Some(24.0)))
+            .height(.Is(Some(24.0)))
+            .image(.Is(Some(("mem:avatar-svg", "", 256))))
+        })
+      })
+    },
+    w=100.0,
+    h=100.0,
+    scale=3.0,
+    loc="image_tint_test:12",
+  )
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:avatar-svg", it_make_svg_bytes("avatar"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  let k4 = it_find_kind4(t)
+  debug_assert(k4.length() == 1, "expected 1 avatar kind-4 icon")
+  let inst = t.ctx().inst
+  let bi = k4[0] * inst_size
+  let x = inst[bi].to_double()
+  let y = inst[bi + 1].to_double()
+  debug_assert((x - 10.5).abs() < 1.0e-3 && (y - 10.5).abs() < 1.0e-3, "same-size clipped avatar SVG must stay aligned at (10.5, 10.5)pt, got (\{x}, \{y})")
+
+  clear_vector_pictures()
+  t.dispose()
+}
+
 test "image_vector_px: View::scale animation (1.0 -> 0.8 -> 1.0 over 40 frames) reuses resting SVG rasterization without re-rasterizing" {
   let sc = signals::signal(1.0)
   let t = Tester::tree(

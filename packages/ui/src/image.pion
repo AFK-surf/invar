@@ -1392,10 +1392,16 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
       let rest_h = h / snap_s
       let sc = self.scale
       if (rest_w * sc - e.w).abs() < 0.05 && (rest_h * sc - e.h).abs() < 0.05 {
+        // Do not shift an icon flush-mounted inside a same-size clipped parent (e.g. a 24x24 circular/rounded
+        // avatar container), where a <=0.5px shift would open a 0.5px gap on one side and clip 0.5px on the other.
+        // Requiring clip extent <= box extent + 1px keeps scroll-viewport clips unaffected (preserving ListRiding parity).
+        let ck = clip_top()
+        let tight_x = ck >= 0 && (clip_stack[ck + 2] - clip_stack[ck]) <= w + 1.0 / sc
+        let tight_y = ck >= 0 && (clip_stack[ck + 3] - clip_stack[ck + 1]) <= h + 1.0 / sc
         let rest_x = snap_bx + (x - bx) / snap_s
         let rest_y = snap_by + (y - by) / snap_s
-        let snap_dx = snap_vector_px(rest_x, sc) - rest_x
-        let snap_dy = snap_vector_px(rest_y, sc) - rest_y
+        let snap_dx = if tight_x { 0.0 } else { snap_vector_px(rest_x, sc) - rest_x }
+        let snap_dy = if tight_y { 0.0 } else { snap_vector_px(rest_y, sc) - rest_y }
         (x + snap_dx * snap_s, y + snap_dy * snap_s)
       } else {
         (x, y)

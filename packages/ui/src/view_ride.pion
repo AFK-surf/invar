@@ -1194,6 +1194,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
         }
         clip_say_apart(sp.apart)
         clip_say_window(sp.window)
+        // Invariant: `rm_ride_block` excludes `rm_lifting | rm_perspectiving`, so every RideKept spot runs with `allow_snap=true`.
         self.view_picture(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a, ux=sp.ux + dx, uy=sp.uy + dy, allow_snap=true)
         if outer is Some(_) || list_riding.v is Some(_) {
           let drawn = { let __mbt_su_b_200 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: __mbt_su_b_200.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: __mbt_su_b_200.s, a: __mbt_su_b_200.a, clip: Some(ride_clip_at(clip_top())), apart: __mbt_su_b_200.apart, window: __mbt_su_b_200.window } }
@@ -2683,6 +2684,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
         clip_say_apart(sp.apart)
         clip_say_window(sp.window)
         let at = self.ninst
+        // Invariant: `view_paint` spoils `list_riding` inside `rm_lifting | rm_perspectiving`, so cached list spots always have `allow_snap=true`.
         self.view_picture(sp.c, sp.x, sp.y, sp.s, sp.a, ux=sp.ux, uy=sp.uy, allow_snap=true)
         let n = self.ninst - at
         pop_clip()
