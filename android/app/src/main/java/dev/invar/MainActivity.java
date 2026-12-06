@@ -544,11 +544,14 @@ public class MainActivity extends Activity {
             Host.requestFrame();
         }
         boolean dark = night(c);
-        if (dark != Host.systemDark) {
+        // Always sync this activity's own bars and safe-area ground when following theme pref / system dark
+        // (another live activity such as OverActivity may have already updated process-wide Host.systemDark).
+        int darkActions = ThemePrefs.configChangeActions(Host.explicitDark, Host.systemDark, dark);
+        if ((darkActions & 1) != 0) {
+            Host.applyDark(this, Host.effectiveDark(this, dark));
+        }
+        if ((darkActions & 2) != 0) {
             Host.systemDark = dark;
-            if (Host.explicitDark < 0) {
-                Host.applyDark(this, Host.effectiveDark(this, dark));
-            }
             Host.requestFrame();
         }
         // (configChanges has screenSize, smallestScreenSize and screenLayout: an opened or folded phone's window too)
@@ -571,6 +574,8 @@ public class MainActivity extends Activity {
         Tilt.onResume();
         // the host's this activity's again (the app over another app, OverActivity, came and went meanwhile)
         Host.attachView(this, mbView);
+        // Re-apply effective dark state in case OverActivity called setDark or system dark changed while paused.
+        Host.applyDark(this, Host.effectiveDark(this, night(getResources().getConfiguration())));
         NativeViews.moveTo(layer);
         // (the streams' layers under this activity's surface, where it has one)
         StreamLayer.parentFrom(mbView);

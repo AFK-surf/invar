@@ -1357,7 +1357,7 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       if (lp && !wcscmp((const WCHAR *)lp, L"ImmersiveColorSet")) {
         read_dark();
         if (drawn_dark < 0) title_dark();
-        ws->want_frame = 1;
+        mb_host_request_frame();
       } else if (wp == SPI_SETSCREENREADER || wp == SPI_SETHIGHCONTRAST) {
         win_sr_invalidate();
         mb_host_request_frame();

@@ -30,4 +30,18 @@ final class ThemePrefs {
         if ("light".equals(pref)) return false;
         return systemNight;
     }
+
+    /**
+     * Actions one Activity must take in {@code onConfigurationChanged} for a night-mode update:
+     * bit 0 (1) = apply dark state to this Activity's own bars &amp; safe-area ground ({@code explicitDark < 0});
+     * bit 1 (2) = update process-wide {@code Host.systemDark} and request a frame ({@code systemNight != prevSystemDark}).
+     * Decoupling bit 0 from {@code prevSystemDark} ensures a second live Activity (e.g. MainActivity + OverActivity)
+     * still syncs its own window even after the first Activity already flipped {@code Host.systemDark}.
+     */
+    static int configChangeActions(int explicitDark, boolean prevSystemDark, boolean systemNight) {
+        int actions = 0;
+        if (explicitDark < 0) actions |= 1;
+        if (systemNight != prevSystemDark) actions |= 2;
+        return actions;
+    }
 }

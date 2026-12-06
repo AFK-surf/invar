@@ -3265,10 +3265,17 @@ int32_t mb_host_set_turnable(int32_t on) {
 // The app drawn dark or light (@hostapi.set_dark): what shows under the status bar and the home indicator (the app's view
 // is inside the safe area) the dark page's ground or the light one's, the status bar's words over it to match.
 void mb_host_set_dark(int32_t dark) {
-  dark_explicit = dark != 0 ? 1 : 0;
-  MBController *c = the_controller;
-  if (!c) return;
-  [c applyDark:dark != 0];
+  int next = dark != 0 ? 1 : 0;
+  void (^apply)(void) = ^{
+    dark_explicit = next;
+    MBController *c = the_controller;
+    if (c) [c applyDark:next != 0];
+  };
+  if ([NSThread isMainThread]) {
+    apply();
+  } else {
+    dispatch_async(dispatch_get_main_queue(), apply);
+  }
 }
 
 // Notifications (notify.mbt), as the Android host shows them: the system's (UNUserNotificationCenter), one
