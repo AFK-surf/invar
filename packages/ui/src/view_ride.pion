@@ -24,6 +24,8 @@ struct RideSpot {
   c : view::Content
   x : Double
   y : Double
+  ux : Double
+  uy : Double
   s : Double
   a : Double
   clip : Option[FixedArray[Double]]
@@ -970,7 +972,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   let spots = if r.spots.is_empty() {
     empty_ride_spots
   } else {
-    collections::arr_map(r.spots, fn(s) { { let __mbt_su_b_198 : RideSpot = s; RideSpot::{ at: s.at - r.k0, end: s.end - r.k0, c: __mbt_su_b_198.c, x: __mbt_su_b_198.x, y: __mbt_su_b_198.y, s: __mbt_su_b_198.s, a: __mbt_su_b_198.a, clip: __mbt_su_b_198.clip, apart: __mbt_su_b_198.apart, window: __mbt_su_b_198.window } } })
+    collections::arr_map(r.spots, fn(s) { { let __mbt_su_b_198 : RideSpot = s; RideSpot::{ at: s.at - r.k0, end: s.end - r.k0, c: __mbt_su_b_198.c, x: __mbt_su_b_198.x, y: __mbt_su_b_198.y, ux: __mbt_su_b_198.ux, uy: __mbt_su_b_198.uy, s: __mbt_su_b_198.s, a: __mbt_su_b_198.a, clip: __mbt_su_b_198.clip, apart: __mbt_su_b_198.apart, window: __mbt_su_b_198.window } } })
   }
   let kept : RideKept = RideKept::{
     rev: r.rev,
@@ -1059,22 +1061,24 @@ fn ride_node(c : view::Content, x : Double, y : Double, s : Double, moved_not : 
 /// list drawn whole as one, one of its pictures (ListRiding's). What is no picture, or is in its bones, draws nothing
 /// here and asks for none (Ctx::view_picture, Ctx::view_unseen): none of the row's nor the list's (a list holding a
 /// node seen through or cut off wholly was drawn anew every frame for it, till 2026-11-15).
-fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool) -> Unit {
+fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true) -> Unit {
   guard c.image is Some(_) && c.bones == 0L else { return }
   let riding = riding_now()
   if riding is Option::None && list_riding.v is Option::None {
-    self.ride_draw(c, x, y, s, a, seen)
+    self.ride_draw(c, x, y, s, a, seen, ux=ux, uy=uy, allow_snap=allow_snap)
     return
   }
   let at = self.ninst
   let k = clip_top()
-  self.ride_draw(c, x, y, s, a, seen)
+  self.ride_draw(c, x, y, s, a, seen, ux=ux, uy=uy, allow_snap=allow_snap)
   let spot = RideSpot::{
     at: at,
     end: self.ninst,
     c: c,
     x: x,
     y: y,
+    ux: ux,
+    uy: uy,
     s: s,
     a: a,
     clip: if seen { Some(ride_clip_at(k)) } else { Option::None },
@@ -1090,9 +1094,9 @@ fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
 
 ///|
 /// Content `c`'s picture drawn (`seen`), or asked for where it is not seen.
-fn Ctx::ride_draw(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool) -> Unit {
+fn Ctx::ride_draw(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true) -> Unit {
   if seen {
-    self.view_picture(c, x, y, s, a)
+    self.view_picture(c, x, y, s, a, ux=ux, uy=uy, allow_snap=allow_snap)
   } else {
     self.view_unseen(c, s)
   }
@@ -1165,7 +1169,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
     match sp.clip {
       Option::None => {
         self.view_unseen(sp.c, sp.s)
-        let drawn = { let __mbt_su_b_199 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: __mbt_su_b_199.c, x: sp.x + dx, y: sp.y + dy, s: __mbt_su_b_199.s, a: __mbt_su_b_199.a, clip: __mbt_su_b_199.clip, apart: __mbt_su_b_199.apart, window: __mbt_su_b_199.window } }
+        let drawn = { let __mbt_su_b_199 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: __mbt_su_b_199.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: __mbt_su_b_199.s, a: __mbt_su_b_199.a, clip: __mbt_su_b_199.clip, apart: __mbt_su_b_199.apart, window: __mbt_su_b_199.window } }
         match outer {
           Some(r) => ride_push_spot(r, drawn)
           None => ()
@@ -1190,9 +1194,10 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
         }
         clip_say_apart(sp.apart)
         clip_say_window(sp.window)
-        self.view_picture(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a)
+        // Invariant: `rm_ride_block` excludes `rm_lifting | rm_perspectiving`, so every RideKept spot runs with `allow_snap=true`.
+        self.view_picture(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a, ux=sp.ux + dx, uy=sp.uy + dy, allow_snap=true)
         if outer is Some(_) || list_riding.v is Some(_) {
-          let drawn = { let __mbt_su_b_200 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: __mbt_su_b_200.c, x: sp.x + dx, y: sp.y + dy, s: __mbt_su_b_200.s, a: __mbt_su_b_200.a, clip: Some(ride_clip_at(clip_top())), apart: __mbt_su_b_200.apart, window: __mbt_su_b_200.window } }
+          let drawn = { let __mbt_su_b_200 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: __mbt_su_b_200.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: __mbt_su_b_200.s, a: __mbt_su_b_200.a, clip: Some(ride_clip_at(clip_top())), apart: __mbt_su_b_200.apart, window: __mbt_su_b_200.window } }
           match outer {
             Some(r) => ride_push_spot(r, drawn)
             None => ()
@@ -2655,7 +2660,7 @@ fn list_pictures_gathered(pictures : Array[RideSpot], at : Array[Int]) -> Option
         return Option::None
       }
     }
-    out.push({ let __mbt_su_b_201 : RideSpot = sp; RideSpot::{ at: lo, end: lo + n, c: __mbt_su_b_201.c, x: __mbt_su_b_201.x, y: __mbt_su_b_201.y, s: __mbt_su_b_201.s, a: __mbt_su_b_201.a, clip: __mbt_su_b_201.clip, apart: __mbt_su_b_201.apart, window: __mbt_su_b_201.window } })
+    out.push({ let __mbt_su_b_201 : RideSpot = sp; RideSpot::{ at: lo, end: lo + n, c: __mbt_su_b_201.c, x: __mbt_su_b_201.x, y: __mbt_su_b_201.y, ux: __mbt_su_b_201.ux, uy: __mbt_su_b_201.uy, s: __mbt_su_b_201.s, a: __mbt_su_b_201.a, clip: __mbt_su_b_201.clip, apart: __mbt_su_b_201.apart, window: __mbt_su_b_201.window } })
   }
   Some(out)
 }
@@ -2679,7 +2684,8 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
         clip_say_apart(sp.apart)
         clip_say_window(sp.window)
         let at = self.ninst
-        self.view_picture(sp.c, sp.x, sp.y, sp.s, sp.a)
+        // Invariant: `view_paint` spoils `list_riding` inside `rm_lifting | rm_perspectiving`, so cached list spots always have `allow_snap=true`.
+        self.view_picture(sp.c, sp.x, sp.y, sp.s, sp.a, ux=sp.ux, uy=sp.uy, allow_snap=true)
         let n = self.ninst - at
         pop_clip()
         if n != sp.end - sp.at {

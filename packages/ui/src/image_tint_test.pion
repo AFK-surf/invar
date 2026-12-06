@@ -218,15 +218,481 @@ test "image_vector_px: small SVGs cache distinct exact physical pixels, snap 1:1
   debug_assert(saw_48, "16pt@3x SVG must rasterize at exact 48px (not reuse 72px)")
   debug_assert(saw_512, "110pt@3x (330px > 256) large SVG must stay on power-of-two 512px bucket")
 
-  // Verify exact layout coordinate preservation (no unconditional device-pixel snapping jitter during motion)
-  // and O(1) image_svg_keys cache cleanup on forget_image.
+  // Verify exact 1:1 device-pixel snapping for static small SVGs (`<= 256px`), continuous layout preservation
+  // for large power-of-two SVGs (`> 256px`), and O(1) image_svg_keys cache cleanup on forget_image.
   let k4 = it_find_kind4(t)
   debug_assert(k4.length() == 3, "expected 3 kind-4 SVG instances, got \{k4.length()}")
-  let x_24 = t.ctx().inst[k4[0] * inst_size]
-  debug_assert(it_near(x_24, 10.5), "vector icon x must preserve continuous layout coordinate 10.5pt, got \{x_24}")
+  let inst = t.ctx().inst
+  let x_24 = inst[k4[0] * inst_size].to_double()
+  let x_16 = inst[k4[1] * inst_size].to_double()
+  let x_big = inst[k4[2] * inst_size].to_double()
+  debug_assert((x_24 * 3.0 - 32.0).abs() < 1.0e-3, "24pt@3x static icon at 10.5pt (31.5px) must snap to 32px, got \{x_24 * 3.0}")
+  debug_assert((x_16 * 3.0 - 104.0).abs() < 1.0e-3, "16pt@3x static icon at 34.5pt (103.5px) must snap to 104px, got \{x_16 * 3.0}")
+  debug_assert((x_big - 50.5).abs() < 1.0e-3, "110pt@3x large SVG (512px bucket) must preserve continuous 50.5pt, got \{x_big}")
   debug_assert(image_svg_keys.contains("mem:shared-svg"), "image_svg_keys must cache SVG membership")
   forget_image("mem:shared-svg")
   debug_assert(!image_svg_keys.contains("mem:shared-svg"), "forget_image must clear image_svg_keys entry")
+
+  clear_vector_pictures()
+  t.dispose()
+}
+
+test "image_vector_px: 4-column fractional flex slots across 375/390/393/402pt at 2x and 3x snap all 32 icons to integer pixels" {
+  let widths = [375.0, 390.0, 393.0, 402.0]
+  let scales = [2.0, 3.0]
+  for sc in scales {
+    for ww in widths {
+      let t = Tester::tree(
+        fn(root : view::View) -> Unit {
+          let _ = root.padding(.Is((16.0, 16.0, 16.0, 16.0)))
+          let _ = root.box(fn(bar : view::View) -> Unit {
+            let _ = bar.row(.Is(true)).width(.Is(Some(ww - 32.0))).height(.Is(Some(62.0))).padding(.Is((8.0, 0.0, 8.0, 0.0)))
+            for _ in 0..<4 {
+              let _ = bar.box(fn(col : view::View) -> Unit {
+                let _ = col.grow(.Is(1.0)).height(.Is(Some(62.0))).lies_along(.Is(view::Lies::Middle)).lines_up(.Is(Some(view::Along::Middle)))
+                let _ = col.box(fn(ic : view::View) -> Unit {
+                  let _ = ic.width(.Is(Some(24.0)))
+                    .height(.Is(Some(24.0)))
+                    .image_contains(.Is(true))
+                    .image(.Is(Some(("mem:tab-svg", "", 256))))
+                    .tint(.Is(rgba(255, 255, 255, 255)))
+                })
+              })
+            }
+          })
+        },
+        w=ww,
+        h=120.0,
+        scale=sc,
+        loc="image_tint_test:5",
+      )
+      set_vector_pictures_parsed(fn(_data : Bytes) {
+        Some(fn(px : Int) {
+          Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+        })
+      })
+      add_image("mem:tab-svg", it_make_svg_bytes("tab-svg"))
+      t.frame(ms=16.0)
+      t.finish_all()
+      t.frame(ms=16.0)
+      let k4 = it_find_kind4(t)
+      debug_assert(k4.length() == 4, "expected 4 tab icons at w=\{ww} sc=\{sc}, got \{k4.length()}")
+      let inst = t.ctx().inst
+      for idx in k4 {
+        let b = idx * inst_size
+        let px_x = inst[b].to_double() * sc
+        let px_y = inst[b + 1].to_double() * sc
+        let ex = (px_x - px_x.round()).abs()
+        let ey = (px_y - px_y.round()).abs()
+        debug_assert(ex < 1.0e-3 && ey < 1.0e-3, "tab icon at w=\{ww} sc=\{sc} must land on integer pixels, got (\{px_x}, \{px_y})")
+      }
+      clear_vector_pictures()
+      t.dispose()
+    }
+  }
+}
+
+test "image_vector_px: View::drawn_off(exact=true) glides subpixel-smoothly without staircase jitter and lands snapped at rest" {
+  let ox_sig = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(r : view::View) -> Unit {
+        let _ = r.row(.Is(true))
+        let _ = r.box(fn(sp : view::View) -> Unit {
+          let _ = sp.width(.Is(Some(10.5))).height(.Is(Some(1.0)))
+        })
+        let _ = r.box(fn(ic : view::View) -> Unit {
+          let _ = ic.width(.Is(Some(24.0)))
+            .height(.Is(Some(24.0)))
+            .drawn_off(.By(fn() { (ox_sig.get(), 0.0) }), exact=true)
+            .image(.Is(Some(("mem:exact-off-svg", "", 256))))
+            .tint(.Is(rgba(255, 255, 255, 255)))
+        })
+      })
+    },
+    w=200.0,
+    h=100.0,
+    scale=3.0,
+    loc="image_tint_test:6",
+  )
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:exact-off-svg", it_make_svg_bytes("exact-off"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  let k4_0 = it_find_kind4(t)
+  debug_assert(k4_0.length() == 1, "expected 1 icon at rest")
+  let mut prev_x = t.ctx().inst[k4_0[0] * inst_size].to_double()
+  debug_assert((prev_x * 3.0 - 32.0).abs() < 1.0e-3, "resting icon at 10.5pt@3x must snap to 32px, got \{prev_x * 3.0}")
+
+  // Move by 0.03pt (0.09px) per frame across 24 steps: every step must advance smoothly by ~0.03pt (zero 0.333pt snap jumps).
+  for step in 1..<25 {
+    ox_sig.set(step.to_double() * 0.03)
+    t.frame(ms=16.0)
+    let k4 = it_find_kind4(t)
+    let cur_x = t.ctx().inst[k4[0] * inst_size].to_double()
+    let dx = cur_x - prev_x
+    debug_assert((dx - 0.03).abs() < 5.0e-4, "exact drawn_off step \{step} must advance smoothly by 0.03pt without staircase jump, got dx=\{dx}")
+    prev_x = cur_x
+  }
+  // Return to rest (ox == 0.0): must land back on exact integer pixel 32px immediately with zero delayed pop.
+  ox_sig.set(0.0)
+  t.frame(ms=16.0)
+  let k4_end = it_find_kind4(t)
+  let end_x = t.ctx().inst[k4_end[0] * inst_size].to_double()
+  debug_assert((end_x * 3.0 - 32.0).abs() < 1.0e-3, "settled icon must land back on exact 32px, got \{end_x * 3.0}")
+
+  clear_vector_pictures()
+  t.dispose()
+}
+
+test "image_vector_px: View::scale animation is C0-continuous at s == 1.0 with zero snap pop" {
+  let sc_sig = signals::signal(1.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(r : view::View) -> Unit {
+        let _ = r.row(.Is(true))
+        let _ = r.box(fn(sp : view::View) -> Unit {
+          let _ = sp.width(.Is(Some(10.5))).height(.Is(Some(1.0)))
+        })
+        let _ = r.box(fn(ic : view::View) -> Unit {
+          let _ = ic.width(.Is(Some(24.0)))
+            .height(.Is(Some(24.0)))
+            .scale(.By(fn() { sc_sig.get() }))
+            .image(.Is(Some(("mem:scale-c0-svg", "", 256))))
+            .tint(.Is(rgba(255, 255, 255, 255)))
+        })
+      })
+    },
+    w=200.0,
+    h=100.0,
+    scale=3.0,
+    loc="image_tint_test:7",
+  )
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:scale-c0-svg", it_make_svg_bytes("scale-c0"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  let x_rest = t.ctx().inst[it_find_kind4(t)[0] * inst_size].to_double()
+  debug_assert((x_rest * 3.0 - 32.0).abs() < 1.0e-3, "rest s=1.0 must snap to 32px, got \{x_rest * 3.0}")
+  // Step just above 1.0 (s = 1.002): must move smoothly by only ~0.024pt (no 0.167pt snap pop).
+  sc_sig.set(1.002)
+  t.frame(ms=16.0)
+  let x_near = t.ctx().inst[it_find_kind4(t)[0] * inst_size].to_double()
+  debug_assert((x_near - x_rest).abs() < 0.03, "scale s=1.002 must stay C0-continuous with s=1.0 (no snap pop), got diff=\{(x_near - x_rest).abs()}")
+  sc_sig.set(1.16)
+  t.frame(ms=16.0)
+  sc_sig.set(1.0)
+  t.frame(ms=16.0)
+  let x_back = t.ctx().inst[it_find_kind4(t)[0] * inst_size].to_double()
+  debug_assert((x_back * 3.0 - 32.0).abs() < 1.0e-3, "returning to s=1.0 must snap back to 32px, got \{x_back * 3.0}")
+
+  clear_vector_pictures()
+  t.dispose()
+}
+
+test "image_vector_px: non-square FitContain snaps odd-pixel centering while raster and ground/edge nodes stay untouched" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(col : view::View) -> Unit {
+        // 1) Non-square 24x17 vector SVG (72x51px @3x) inside 24x24 FitContain at y=10.0 -> 13.5pt (40.5px) snaps to 41px.
+        let _ = col.box(fn(ns : view::View) -> Unit {
+          let _ = ns.margin(.Is((10.5, 10.0, 0.0, 0.0)))
+            .width(.Is(Some(24.0)))
+            .height(.Is(Some(24.0)))
+            .image_contains(.Is(true))
+            .image(.Is(Some(("mem:nonsq-svg", "", 256))))
+        })
+        // 2) Raster (non-SVG) image at x=10.5pt@3x -> untouched at 10.5pt.
+        let _ = col.box(fn(ras : view::View) -> Unit {
+          let _ = ras.margin(.Is((10.5, 4.0, 0.0, 0.0)))
+            .width(.Is(Some(24.0)))
+            .height(.Is(Some(24.0)))
+            .image(.Is(Some(("mem:raster-24", "", 256))))
+        })
+        // 3) SVG node with its own ground at x=10.5pt@3x -> untouched at 10.5pt (zero colored rim leak).
+        let _ = col.box(fn(gr : view::View) -> Unit {
+          let _ = gr.margin(.Is((10.5, 4.0, 0.0, 0.0)))
+            .width(.Is(Some(24.0)))
+            .height(.Is(Some(24.0)))
+            .ground(.Is(rgba(255, 0, 0, 255)))
+            .image(.Is(Some(("mem:ground-svg", "", 256))))
+        })
+        // 4) SVG node with its own edge border at x=10.5pt@3x -> untouched at 10.5pt.
+        let _ = col.box(fn(ed : view::View) -> Unit {
+          let _ = ed.margin(.Is((10.5, 4.0, 0.0, 0.0)))
+            .width(.Is(Some(24.0)))
+            .height(.Is(Some(24.0)))
+            .edge(.Is((1.0, rgba(0, 0, 0, 255))))
+            .image(.Is(Some(("mem:edge-svg", "", 256))))
+        })
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=3.0,
+    loc="image_tint_test:8",
+  )
+  set_vector_pictures_parsed(fn(data : Bytes) {
+    let s = data.to_string()
+    let is_nonsq = s.contains("nonsq")
+    Some(fn(px : Int) {
+      let h = if is_nonsq { (px * 17 + 12) / 24 } else { px }
+      Some((px, h, FixedArray::make(px * h * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:nonsq-svg", it_make_svg_bytes("nonsq"))
+  add_image("mem:ground-svg", it_make_svg_bytes("ground"))
+  add_image("mem:edge-svg", it_make_svg_bytes("edge"))
+  // Non-SVG raw premul 72x72 raster image (does not start with `<svg`).
+  match raw_premul_of(72, 72, FixedArray::make(72 * 72 * 4, 0xFF.to_byte())) {
+    Some(b) => add_image("mem:raster-24", b)
+    Option::None => abort("raw_premul_of failed")
+  }
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  let k4 = it_find_kind4(t)
+  debug_assert(k4.length() == 4, "expected 4 kind-4 instances, got \{k4.length()}")
+  let inst = t.ctx().inst
+  // 1) Non-square FitContain: x=10.5->32px, y=13.5->41px.
+  let ns_x = inst[k4[0] * inst_size].to_double() * 3.0
+  let ns_y = inst[k4[0] * inst_size + 1].to_double() * 3.0
+  debug_assert((ns_x - 32.0).abs() < 1.0e-3 && (ns_y - 41.0).abs() < 1.0e-3, "nonsq FitContain must snap to (32, 41)px, got (\{ns_x}, \{ns_y})")
+  // 2) Raster image untouched at 10.5pt.
+  let ras_x = inst[k4[1] * inst_size].to_double()
+  debug_assert((ras_x - 10.5).abs() < 1.0e-3, "raster image must stay unsnapped at 10.5pt, got \{ras_x}")
+  // 3) Grounded SVG untouched at 10.5pt.
+  let gr_x = inst[k4[2] * inst_size].to_double()
+  debug_assert((gr_x - 10.5).abs() < 1.0e-3, "SVG node with ground must stay unsnapped at 10.5pt, got \{gr_x}")
+  // 4) Bordered SVG untouched at 10.5pt.
+  let ed_x = inst[k4[3] * inst_size].to_double()
+  debug_assert((ed_x - 10.5).abs() < 1.0e-3, "SVG node with edge must stay unsnapped at 10.5pt, got \{ed_x}")
+
+  clear_vector_pictures()
+  t.dispose()
+}
+
+test "image_vector_px: scrolled RideKept/ListRiding rows preserve integer pixel snap and check_looks parity" {
+  let sc = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(v : view::View) -> Unit {
+        let _ = v.fill().scrolls(sc, fn(list : view::View) -> Unit {
+          for _ in 0..<20 {
+            let _ = list.box(fn(row : view::View) -> Unit {
+              let _ = row.row(.Is(true)).height(.Is(Some(40.5))).padding(.Is((10.5, 8.25, 10.5, 8.25)))
+              let _ = row.box(fn(ic : view::View) -> Unit {
+                let _ = ic.width(.Is(Some(24.0)))
+                  .height(.Is(Some(24.0)))
+                  .image(.Is(Some(("mem:scroll-row-svg", "", 256))))
+                  .tint(.Is(rgba(255, 255, 255, 255)))
+              })
+            })
+          }
+        })
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=3.0,
+    loc="image_tint_test:9",
+  )
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:scroll-row-svg", it_make_svg_bytes("scroll-row"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  // Scroll several steps (both fractional and integer wheel deltas): check_looks verifies RideKept/ListRiding parity.
+  let deltas = [-37.3, -51.7, 22.1, -90.5]
+  for dy in deltas {
+    t.wheel(100.0, 100.0, dy)
+    t.run_shown(300.0)
+    let k4 = it_find_kind4(t)
+    debug_assert(k4.length() > 0, "expected visible scrolled SVG icons")
+    let inst = t.ctx().inst
+    for idx in k4 {
+      let b = idx * inst_size
+      let px_x = inst[b].to_double() * 3.0
+      let px_y = inst[b + 1].to_double() * 3.0
+      debug_assert(
+        (px_x - px_x.round()).abs() < 1.0e-3 && (px_y - px_y.round()).abs() < 1.0e-3,
+        "scrolled icon must stay on exact integer pixels, got (\{px_x}, \{px_y})",
+      )
+    }
+  }
+  clear_vector_pictures()
+  t.dispose()
+}
+
+test "image_vector_px: View::shared flight suspends snapping mid-flight and snaps cleanly on landing" {
+  let linear = view::Flight::{
+    way: fn(_far : Double) -> (Double, (Double) -> Double) {
+      (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+    },
+  }
+  let moved = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { !moved.get() }, fn(v : view::View) -> Unit {
+        let _ = v.over(.Is(true))
+          .offset(.Is((10.5, 10.0)))
+          .width(.Is(Some(24.0)))
+          .height(.Is(Some(24.0)))
+          .shared(.Is("fly-icon"), linear)
+          .image(.Is(Some(("mem:fly-svg", "", 256))))
+          .tint(.Is(rgba(255, 255, 255, 255)))
+      })
+      root.show(fn() { moved.get() }, fn(v : view::View) -> Unit {
+        let _ = v.over(.Is(true))
+          .offset(.Is((90.5, 10.0)))
+          .width(.Is(Some(24.0)))
+          .height(.Is(Some(24.0)))
+          .shared(.Is("fly-icon"), linear)
+          .image(.Is(Some(("mem:fly-svg", "", 256))))
+          .tint(.Is(rgba(255, 255, 255, 255)))
+      })
+    },
+    w=200.0,
+    h=100.0,
+    scale=3.0,
+    loc="image_tint_test:10",
+  )
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:fly-svg", it_make_svg_bytes("fly"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  // At rest before flight: 10.5pt@3x (31.5px) snaps to 32px.
+  let x0 = t.ctx().inst[it_find_kind4(t)[0] * inst_size].to_double()
+  debug_assert((x0 * 3.0 - 32.0).abs() < 1.0e-3, "pre-flight rest must snap to 32px, got \{x0 * 3.0}")
+  // Start 200ms linear flight from 10.5pt -> 90.5pt (0.4pt/ms = 1.2px/ms @3x).
+  // Advance in 2ms steps (0.8pt = 2.4px/step): unsnapped flight advances smoothly by ~0.8pt every frame
+  // (if snapped to integer pixels, steps would alternate 0.667pt / 1.000pt).
+  moved.set(true)
+  t.frame(ms=16.0)
+  let mut prev_fly_x = t.ctx().inst[it_find_kind4(t)[0] * inst_size].to_double()
+  let mut saw_fractional_px = false
+  for _ in 0..<5 {
+    t.frame(ms=2.0)
+    let cur_x = t.ctx().inst[it_find_kind4(t)[0] * inst_size].to_double()
+    let step_dx = cur_x - prev_fly_x
+    debug_assert((step_dx - 0.8).abs() < 0.02, "mid-flight 2ms step must advance smoothly by 0.8pt (2.4px) without pixel staircase, got dx=\{step_dx}")
+    let px_f = cur_x * 3.0
+    if (px_f - px_f.round()).abs() > 0.1 {
+      saw_fractional_px = true
+    }
+    prev_fly_x = cur_x
+  }
+  debug_assert(saw_fractional_px, "mid-flight frames must carry true subpixel positions")
+  // After flight lands at 90.5pt (271.5px): must snap immediately to 272px.
+  t.run_shown(300.0)
+  let x_end = t.ctx().inst[it_find_kind4(t)[0] * inst_size].to_double()
+  debug_assert((x_end * 3.0 - 272.0).abs() < 1.0e-3, "post-flight rest at 90.5pt@3x must snap to 272px, got \{x_end * 3.0}")
+
+  clear_vector_pictures()
+  t.dispose()
+}
+
+test "image_vector_px: View::image_in tinted inset SVG snaps inner icon while keeping outer matte aligned" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b.margin(.Is((10.5, 10.5, 0.0, 0.0)))
+          .width(.Is(Some(40.0)))
+          .height(.Is(Some(40.0)))
+          .radius(.Is(8.0))
+          .image(.Is(Some(("mem:inset-tint", "", 256))))
+          .image_in(.Is(Some(((8.0, 8.0, 24.0, 24.0), rgba(30, 40, 50, 255)))))
+          .tint(.Is(rgba(200, 100, 50, 255)))
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=3.0,
+    loc="image_tint_test:11",
+  )
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:inset-tint", it_make_svg_bytes("inset-tint"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  let k4 = it_find_kind4(t)
+  debug_assert(k4.length() == 1, "expected 1 inset tinted kind-4 icon")
+  let inst = t.ctx().inst
+  let bi = k4[0] * inst_size
+  // Inner icon laid out at (18.5, 18.5)pt = (55.5, 55.5)px @3x -> snaps to (56, 56)px.
+  let px_x = inst[bi].to_double() * 3.0
+  let px_y = inst[bi + 1].to_double() * 3.0
+  debug_assert((px_x - 56.0).abs() < 1.0e-3 && (px_y - 56.0).abs() < 1.0e-3, "inset tinted SVG must snap to (56, 56)px, got (\{px_x}, \{px_y})")
+
+  clear_vector_pictures()
+  t.dispose()
+}
+
+test "image_vector_px: same-size clipped parent (24x24 circular avatar) stays unsnapped without 0.5px gap or clip" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(avatar : view::View) -> Unit {
+        let _ = avatar.margin(.Is((10.5, 10.5, 0.0, 0.0)))
+          .width(.Is(Some(24.0)))
+          .height(.Is(Some(24.0)))
+          .radius(.Is(12.0))
+          .clips(.Is(true))
+        let _ = avatar.box(fn(ic : view::View) -> Unit {
+          let _ = ic.width(.Is(Some(24.0)))
+            .height(.Is(Some(24.0)))
+            .image(.Is(Some(("mem:avatar-svg", "", 256))))
+        })
+      })
+    },
+    w=100.0,
+    h=100.0,
+    scale=3.0,
+    loc="image_tint_test:12",
+  )
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) {
+      Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+    })
+  })
+  add_image("mem:avatar-svg", it_make_svg_bytes("avatar"))
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  let k4 = it_find_kind4(t)
+  debug_assert(k4.length() == 1, "expected 1 avatar kind-4 icon")
+  let inst = t.ctx().inst
+  let bi = k4[0] * inst_size
+  let x = inst[bi].to_double()
+  let y = inst[bi + 1].to_double()
+  debug_assert((x - 10.5).abs() < 1.0e-3 && (y - 10.5).abs() < 1.0e-3, "same-size clipped avatar SVG must stay aligned at (10.5, 10.5)pt, got (\{x}, \{y})")
 
   clear_vector_pictures()
   t.dispose()

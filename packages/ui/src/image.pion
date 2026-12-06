@@ -1271,11 +1271,22 @@ fn moving_fades(src : String) -> Bool {
 // moved to 00_init_order.pion: image_fade_ms
 
 ///|
+/// Snaps `v` (logical points) to the nearest whole physical device pixel (`sc` pixels/point) using half-up
+/// rounding with `tie_slack` (matching `on_glyph_row`), so any whole-pixel translation `k / sc` (including
+/// across 0 or IEEE-754 `.5` tie boundaries) is strictly translation-invariant.
+fn snap_vector_px(v : Double, sc : Double) -> Double {
+  (v * sc + 0.5 + tie_slack).floor() / sc
+}
+
+///|
 /// Draws the image from `src` in the box (x, y, w, h), loading it at the
 /// size of the box; `ground` under it until it is in (decoded, faded in), never under it once it is: its edge's
 /// pixels, partly covered by it, would show that through as a rim round it. A `matte` is instead composited into the
 /// same image before its edge is cut. `frame`, when given, is the box in which a picture and matte are drawn.
-fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Double, bh : Double, fit : Fit, radius : Double, alpha : Double, fade? : Bool, max_px? : Int, ground? : Int64, matte? : Bool, frame? : Option[(Double, Double, Double, Double)], decode_size? : Option[(Double, Double)], cached_only? : Bool, tint? : Int64) -> Unit {
+/// `snap_origin`, when given as `Some((ux, uy, proj_s))`, snaps resting 1:1 small vector icons (`<= 256px`)
+/// onto the physical pixel grid via their unscaled laid-out origin `(ux, uy)` and carries any smooth
+/// `drawn_off(..., exact=true)` / `scale` delta continuously without ±0.5px motion jitter or settle pops.
+fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Double, bh : Double, fit : Fit, radius : Double, alpha : Double, fade? : Bool, max_px? : Int, ground? : Int64, matte? : Bool, frame? : Option[(Double, Double, Double, Double)], decode_size? : Option[(Double, Double)], cached_only? : Bool, tint? : Int64, snap_origin? : Option[(Double, Double, Double)]) -> Unit {
   let fade = fade.unwrap_or(true)
   let max_px = max_px.unwrap_or(8192)
   let ground = ground.unwrap_or(0L)
@@ -1284,6 +1295,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   let decode_size = match decode_size { Some(v) => v, None => Option::None }
   let cached_only = cached_only.unwrap_or(false)
   let tint = tint.unwrap_or(0L)
+  let snap_origin = match snap_origin { Some(v) => v, None => Option::None }
 
   let (gx, gy, gw, gh) = frame.unwrap_or((bx, by, bw, bh))
   let grounded = (ground & 0xFFL) != 0L && gw > 0.0 && gh > 0.0
@@ -1362,6 +1374,40 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   }
   if w <= 0.0 || h <= 0.0 {
     return
+  }
+  let (x, y) = match snap_origin {
+    Some((snap_bx, snap_by, snap_s)) if !matte &&
+      snap_s > 0.0 &&
+      self.scale > 0.0 &&
+      u0 == 0.0 &&
+      v0 == 0.0 &&
+      du == 1.0 &&
+      dv == 1.0 &&
+      e.w > 0.0 &&
+      e.h > 0.0 &&
+      e.w <= 256.0 &&
+      e.h <= 256.0 &&
+      is_vector_image(src) => {
+      let rest_w = w / snap_s
+      let rest_h = h / snap_s
+      let sc = self.scale
+      if (rest_w * sc - e.w).abs() < 0.05 && (rest_h * sc - e.h).abs() < 0.05 {
+        // Do not shift an icon flush-mounted inside a same-size clipped parent (e.g. a 24x24 circular/rounded
+        // avatar container), where a <=0.5px shift would open a 0.5px gap on one side and clip 0.5px on the other.
+        // Requiring clip extent <= box extent + 1px keeps scroll-viewport clips unaffected (preserving ListRiding parity).
+        let ck = clip_top()
+        let tight_x = ck >= 0 && (clip_stack[ck + 2] - clip_stack[ck]) <= w + 1.0 / sc
+        let tight_y = ck >= 0 && (clip_stack[ck + 3] - clip_stack[ck + 1]) <= h + 1.0 / sc
+        let rest_x = snap_bx + (x - bx) / snap_s
+        let rest_y = snap_by + (y - by) / snap_s
+        let snap_dx = if tight_x { 0.0 } else { snap_vector_px(rest_x, sc) - rest_x }
+        let snap_dy = if tight_y { 0.0 } else { snap_vector_px(rest_y, sc) - rest_y }
+        (x + snap_dx * snap_s, y + snap_dy * snap_s)
+      } else {
+        (x, y)
+      }
+    }
+    _ => (x, y)
   }
   if matte {
     // Draw the whole frame once. UVs outside the fitted picture say where its matte shows; the shader composites the

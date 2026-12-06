@@ -1980,10 +1980,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let rm_nav_scope = 256
   let rm_blurring = 512
   let rm_perspectiving = 1024
-  // block ride caching while a blur or 3D perspective scope is open so cached rows never capture unbalanced markers/layers.
-  let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving
+  let rm_lifting = 2048
+  // block ride caching while a blur, 3D perspective, or active shared-flight lift scope is open so cached rows
+  // never capture unbalanced markers/layers or mix flight-unsnapped and rest-snapped vector icon positions.
+  let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving | rm_lifting
   let rm_cull_block = rm_stretching | rm_particling | rm_perspectiving
   let rare_open : signals::Ref[Int] = signals::ref_new(0)
+  let lifting_flights : Array[view::NodeId] = []
   let tree_phys_id = tree.phys_id()
   let has_perspectives = dr.mode != mode_hits && perspective_has_tree(tree_phys_id)
   let tree_has_perspective_strips = perspective_strips_has_tree(tree_phys_id)
@@ -2523,6 +2526,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           rare_open.v = rare_open.v & rm_nav_scope.lnot()
         }
       }
+      if (ro & rm_lifting) != 0 {
+        while lifting_flights.length() > 0 && !tree.holds_in_order(lifting_flights[lifting_flights.length() - 1], c.id) {
+          lifting_flights.pop() |> ignore
+        }
+        if lifting_flights.is_empty() {
+          rare_open.v = rare_open.v & rm_lifting.lnot()
+        }
+      }
     }
     if has_raised {
       lift_to(Some(c.id))
@@ -2558,7 +2569,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if grouping.v is Some(gid) && gid == cid {
       grouping.v = None
       let (ox, oy) = tree.scroll_off_of(c.id, self.clock).unwrap_or((0.0, 0.0))
-      match self.list_kept_for(tree, c, x, y, a, ux, uy, s) {
+      let in_unsnapped_scope = (rare_open.v & (rm_perspectiving | rm_lifting)) != 0
+      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for(tree, c, x, y, a, ux, uy, s) }) {
         Some(k) => {
           let at = clip_top()
           let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[at + j] })
@@ -2572,6 +2584,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let c0 = clipping.length()
           let r0 = rings.length()
           self.list_ride_begin(c, tree.scroll_off_by(c.id), paint_rev, x, y, a, ux, uy, s, s * ox, s * oy, c0, r0)
+          if in_unsnapped_scope {
+            match list_riding.v {
+              Some(l) => l.spoiled = true
+              Option::None => ()
+            }
+          }
           clipping.push(c.id)
         }
       }
@@ -2608,6 +2626,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
         None => ()
       }
+    }
+    if (pflags & view::PAINT_LIFT) != 0 && !(has_particles && tree.lift_particle_of(c.id) is Some(_)) {
+      ride_spoil()
+      match list_riding.v {
+        Some(l) => l.spoiled = true
+        Option::None => ()
+      }
+      lifting_flights.push(c.id)
+      rare_open.v = rare_open.v | rm_lifting
     }
     if (rare_open.v & rm_ride_block) == 0 &&
     lens_open.is_empty() &&
@@ -3101,7 +3128,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           a_eff = 1.0
         }
       }
-      let r_at = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn)
+      let r_at = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0)
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, c.id, x, y, c.w * s, c.h * s, a_eff)
       }
@@ -3681,7 +3708,7 @@ fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Doubl
 /// (`ux`, `uy`), as opaque as `a`, turned as far as `turn`, its ground drawn as `ground_drawn` says: its block made or
 /// kept and composed into the frame, its picture and its field over it. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape) -> Int64 {
+fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true) -> Int64 {
   let cid = c.id
   let cat = cid.at
   let cgen = cid.gen
@@ -3796,7 +3823,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   match c.image {
     // (in its bones its block's bone stands for it: none asked for, View::bones)
     // (in its bones its block's bone stands for it: none asked for, View::bones)
-    Some(_) if c.bones == 0L => self.ride_spot(c, x, y, s, a, true)
+    Some(_) if c.bones == 0L => self.ride_spot(c, x, y, s, a, true, ux=ux, uy=uy, allow_snap=allow_snap)
     _ => ()
   }
   // (a field of its own (ui's field): its words, what is picked or composed, its caret, each frame where it is drawn and
@@ -3907,7 +3934,7 @@ fn view_image_fit(c : view::Content) -> Fit {
 /// Content `c`'s picture, each frame where it is drawn (at (x, y), `s` times as big, as opaque as `a`) and as big, over what
 /// its block draws: its decode the one for that size, asked for as an old view's is, its own kept as one shown this
 /// frame, View::image; not in its block, whose instances are kept as they were made.
-fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double) -> Unit {
+fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true) -> Unit {
   guard c.image is Some((src, stand_in, most)) else { return }
   // (its instances the node's, as what its block makes are: view_made's)
   let (was, was_tree) = (inst_owners.painting, inst_owners.tree_painting)
@@ -3979,7 +4006,12 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
           }
         }
         push_clip_r(x, y, x + w, y + h, frame_r, (0.0, 0.0, 0.0, 0.0))
-        self.draw_image(shown, x + ix * s, y + iy * s, iw * s, ih * s, fit, 0.0, a, fade=false, max_px=most, decode_size=decode_size, tint=c.tint)
+        let inset_snap = if allow_snap && c.edge.0 <= 0.0 && c.glass is Option::None && ix > 0.0 && iy > 0.0 && ix + iw < c.w && iy + ih < c.h {
+          Some((ux + ix, uy + iy, s))
+        } else {
+          Option::None
+        }
+        self.draw_image(shown, x + ix * s, y + iy * s, iw * s, ih * s, fit, 0.0, a, fade=false, max_px=most, decode_size=decode_size, tint=c.tint, snap_origin=inset_snap)
         pop_clip()
       } else {
         let before = self.ninst
@@ -4003,7 +4035,12 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
       let (dw, dh) = decode_size.unwrap_or((w, h))
       let (frame, is_fallback) = self.moving_key_pick(shown, dw, dh, fit, max_px=most)
       let fade = c.image_fade && moving_fades(shown)
-      self.draw_image(frame, x, y, w, h, fit, c.radius * s, a, fade=fade, max_px=most, decode_size=decode_size, cached_only=is_fallback, tint=c.tint)
+      let snap = if allow_snap && c.ground == 0L && c.edge.0 <= 0.0 && c.glass is Option::None {
+        Some((ux, uy, s))
+      } else {
+        Option::None
+      }
+      self.draw_image(frame, x, y, w, h, fit, c.radius * s, a, fade=fade, max_px=most, decode_size=decode_size, cached_only=is_fallback, tint=c.tint, snap_origin=snap)
     }
   }
   inst_owners.painting = was
@@ -4231,7 +4268,7 @@ fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Float], (Int, (Double
     for i in 0..<r.spots.length() {
       let sp = r.spots[i]
       if sp.at > k {
-        r.spots[i] = { let __mbt_su_b_173 : RideSpot = sp; RideSpot::{ at: sp.at - 1, end: sp.end - 1, c: __mbt_su_b_173.c, x: __mbt_su_b_173.x, y: __mbt_su_b_173.y, s: __mbt_su_b_173.s, a: __mbt_su_b_173.a, clip: __mbt_su_b_173.clip, apart: __mbt_su_b_173.apart, window: __mbt_su_b_173.window } }
+        r.spots[i] = { let __mbt_su_b_173 : RideSpot = sp; RideSpot::{ at: sp.at - 1, end: sp.end - 1, c: __mbt_su_b_173.c, x: __mbt_su_b_173.x, y: __mbt_su_b_173.y, ux: __mbt_su_b_173.ux, uy: __mbt_su_b_173.uy, s: __mbt_su_b_173.s, a: __mbt_su_b_173.a, clip: __mbt_su_b_173.clip, apart: __mbt_su_b_173.apart, window: __mbt_su_b_173.window } }
       }
     }
   }
