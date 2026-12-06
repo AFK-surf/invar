@@ -238,8 +238,8 @@ pub fn liquid_segmented_node(
           let th_tot = total_h()
           let ih = inner_h()
           let p = clamp(lens(n), 0.0, 1.0)
-          let (pw, ph) = if p > lg_lens_alpha_floor {
-            let k = 0.25 * (p - lg_lens_alpha_floor) / (1.0 - lg_lens_alpha_floor)
+          let k = 0.25 * lg_lift_curve(p)
+          let (pw, ph) = if k > 0.0 {
             (rw + 20.0 * k, lerp(ih, th_tot + 13.0, k))
           } else {
             (rw, ih)
@@ -449,13 +449,7 @@ pub fn liquid_segmented_node(
                           dd.drop_lens()
                           dd.slide_to(i.to_double())
                         } else if lifted.v {
-                          dd.settle_to(i.to_double(), within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
-                          if !was_already_lifted && i != prev && dd.pressing() {
-                            let hops = (i - prev).to_double()
-                            let dir = if hops > 0.0 { 1.0 } else { -1.0 }
-                            let mag = clamp(hops.abs(), 1.0, 2.0)
-                            dd.launch_jelly(dir * (38.0 + 18.0 * (mag - 1.0)))
-                          }
+                          dd.tap_switch(i.to_double(), (i - prev).to_double(), was_already_lifted=was_already_lifted)
                         } else {
                           dd.slide_to(i.to_double())
                         }

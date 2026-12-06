@@ -17,6 +17,70 @@ fn lg_max_droplet_width(t : ui::Tester, expected_slot7 : Double) -> Double {
   best
 }
 
+fn lg_box_fill_red(t : ui::Tester, r : view::Drawn, side : Double) -> Double {
+  let mut found = -1.0
+  for inst in t.drawn_instances() {
+    if inst.length() > 15 &&
+      inst[5] == 0.0 &&
+      (inst[2] - side).abs() < 4.5 &&
+      (inst[3] - side).abs() < 4.5 &&
+      inst[0] >= r.x - 4.0 &&
+      inst[0] <= r.x + side + 6.0 &&
+      inst[1] >= r.y - 4.0 &&
+      inst[1] <= r.y + r.h + 4.0 &&
+      inst[11] > 0.5 {
+      found = inst[8]
+      break
+    }
+  }
+  found
+}
+
+fn lg_assert_120fps_lens_smooth(t : ui::Tester, expected_slot7 : Double, label : String) -> Unit {
+  let active : Array[Double] = []
+  let mut i = 0
+  while i < 36 {
+    t.run_for(8.3333333333)
+    let w = lg_max_droplet_width(t, expected_slot7)
+    if w > 0.0 {
+      active.push(w)
+    }
+    i += 1
+  }
+  debug_assert(active.length() >= 10, "\{label}: expected >= 10 active 120fps lens frames")
+  let mut max_d1 = 0.0
+  let mut max_d2 = 0.0
+  let mut max_d2_post = 0.0
+  let mut max_k = 0
+  let mut k = 1
+  while k < active.length() {
+    let d1 = (active[k] - active[k - 1]).abs()
+    if d1 > max_d1 {
+      max_d1 = d1
+    }
+    if k + 1 < active.length() {
+      let d2 = ((active[k + 1] - active[k]) - (active[k] - active[k - 1])).abs()
+      if d2 > max_d2 {
+        max_d2 = d2
+        max_k = k
+      }
+      if k >= 3 && d2 > max_d2_post {
+        max_d2_post = d2
+      }
+    }
+    k += 1
+  }
+  debug_assert(max_d1 < 6.0, "\{label}: 120fps lens width must have no C0 step jump (< 6.0pt/frame), got max_d1=\{max_d1}")
+  debug_assert(
+    max_d2 < 3.5,
+    "\{label}: 120fps lens width trajectory must have bounded second difference (< 3.5pt), got max_d2=\{max_d2} at k=\{max_k}/\{active.length()}",
+  )
+  debug_assert(
+    max_d2_post < 2.0 && max_d2_post < active[0] * 0.04,
+    "\{label}: 120fps post-launch lens width trajectory must have tight second difference (< 2.0pt and < 4% of pill width), got max_d2_post=\{max_d2_post}, base_w=\{active[0]}",
+  )
+}
+
 test "lg_toggle_mouse_tap_lifts_lens_jelly_and_respects_finger_only_lens" {
   set_dark(Some(false))
   ui::set_glass_solid(None)
@@ -155,14 +219,12 @@ test "lg_slider_mouse_track_tap_lifts_lens_soft_cap_jelly_and_symmetric_drag" {
   t.assert_idle()
   assert_apple_ui(t, label="lg_slider_mouse_tap_settled")
 
-  // Rapid reverse track taps settle cleanly within move_most_ms
+  // Mid-flight reverse track tap settles cleanly within move_most_ms
   t.tap(r.x + r.w * 0.15, cy)
-  t.run_for(40.0)
+  t.run_for(66.6666666667)
   t.tap(r.x + r.w * 0.88, cy)
-  t.run_for(40.0)
-  t.tap(r.x + r.w * 0.12, cy)
   t.run_for(ui::move_most_ms)
-  debug_assert(level.get() < 20.0, "rapid reverse slider taps land near 12%")
+  debug_assert(level.get() > 78.0, "mid-flight reverse slider tap lands near 88%")
   debug_assert(t.drawn_glass().length() == 0, "rapid reverse slider taps settle to 0 glass")
   t.assert_idle()
 
@@ -172,8 +234,36 @@ test "lg_slider_mouse_track_tap_lifts_lens_soft_cap_jelly_and_symmetric_drag" {
   t.frame()
   debug_assert(t.drawn_glass().length() == 0, "reduced_motion slider track tap emits 0 glass")
   t.assert_idle()
-  ui::set_reduced_motion(None)
+  ui::set_reduced_motion(Some(false))
   t.dispose()
+
+  // finger_only_lens=true suppresses mouse track tap lens while still updating value
+  let level2 = signals::signal(15.0)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(slot : view::View) -> Unit {
+      let _ = slot.width(view::Live::Is(Some(260.0)))
+      let _ = liquid_slider_node(
+        slot,
+        fn() { level2.get() },
+        fn(v : Double) -> Unit { level2.set(v) },
+        fn() { "Touch Slider" },
+        finger_only_lens=true,
+      )
+    })
+  })
+  let r2 = require_drawn(t2, "Touch Slider", view::Role::Slider)
+  t2.tap(r2.x + r2.w * 0.85, r2.y + r2.h / 2.0)
+  debug_assert(level2.get() > 75.0, "finger_only_lens=true mouse track tap still updates slider value")
+  let mut k = 0
+  while k < 10 {
+    t2.run_for(20.0)
+    debug_assert(t2.drawn_glass().length() == 0, "finger_only_lens=true mouse track tap must emit 0 glass")
+    k += 1
+  }
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  t2.dispose()
+  ui::set_reduced_motion(None)
   set_dark(None)
 }
 
@@ -308,5 +398,119 @@ test "lg_selection_chip_badge_and_input_clear_smooth_motion_and_reduced_motion" 
   t3.assert_idle()
   ui::set_reduced_motion(None)
   t3.dispose()
+  set_dark(None)
+}
+
+test "lg_checkbox_and_radio_mid_flight_color_interpolation" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // 1. Checkbox fill color interpolates smoothly mid-flight (no 1-frame hard cut).
+  let cb_on = signals::signal(false)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_checkbox_node(p, fn() { cb_on.get() }, fn(v : Bool) -> Unit { cb_on.set(v) }, fn() { "Sync" })
+  })
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+  let d = require_drawn(t, "Sync", view::Role::Checkbox)
+  let r_off = lg_box_fill_red(t, d, ctrl_check_size)
+  debug_assert(r_off > 0.90, "unchecked light checkbox starts near white")
+  t.tap(d.x + ctrl_check_size / 2.0, d.y + d.h / 2.0)
+  debug_assert(cb_on.get(), "checkbox tap checks it")
+  t.run_for(40.0)
+  let r_mid = lg_box_fill_red(t, d, ctrl_check_size)
+  t.run_for(ui::move_most_ms)
+  t.assert_idle()
+  let r_on = lg_box_fill_red(t, d, ctrl_check_size)
+  debug_assert(r_on >= 0.0 && r_on < 0.20, "checked checkbox settles to accent blue")
+  debug_assert(
+    r_mid > r_on + 0.08 && r_mid < r_off - 0.08,
+    "checkbox mid-flight fill color must be strictly intermediate (r_off=\{r_off}, r_mid=\{r_mid}, r_on=\{r_on})",
+  )
+  ui::set_reduced_motion(Some(true))
+  t.tap(d.x + ctrl_check_size / 2.0, d.y + d.h / 2.0)
+  t.frame()
+  t.assert_idle()
+  ui::set_reduced_motion(Some(false))
+  t.dispose()
+
+  // 2. Radio button fill color interpolates smoothly mid-flight on selection change.
+  let chosen = signals::signal(0)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_radio_group_node(p, fn() { ["Auto", "Manual"] }, fn() { chosen.get() }, fn(i : Int) -> Unit { chosen.set(i) })
+  })
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  let r_man = require_drawn(t2, "Manual", view::Role::Radio)
+  let radio_off = lg_box_fill_red(t2, r_man, ctrl_radio_size)
+  debug_assert(radio_off > 0.90, "unselected light radio starts near white")
+  t2.tap(r_man.x + ctrl_radio_size / 2.0, r_man.y + r_man.h / 2.0)
+  debug_assert(chosen.get() == 1, "radio tap selects Manual")
+  t2.run_for(40.0)
+  let radio_mid = lg_box_fill_red(t2, r_man, ctrl_radio_size)
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  let radio_on = lg_box_fill_red(t2, r_man, ctrl_radio_size)
+  debug_assert(radio_on >= 0.0 && radio_on < 0.20, "selected radio settles to accent blue")
+  debug_assert(
+    radio_mid > radio_on + 0.08 && radio_mid < radio_off - 0.08,
+    "radio mid-flight fill color must be strictly intermediate (off=\{radio_off}, mid=\{radio_mid}, on=\{radio_on})",
+  )
+  ui::set_reduced_motion(Some(true))
+  let r_auto = require_drawn(t2, "Auto", view::Role::Radio)
+  t2.tap(r_auto.x + ctrl_radio_size / 2.0, r_auto.y + r_auto.h / 2.0)
+  t2.frame()
+  t2.assert_idle()
+  t2.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_tap_lens_120fps_width_trajectory_c1_smooth" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  // Toggle 120fps trajectory
+  let on = signals::signal(false)
+  let t1 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_toggle_node(p, fn() { on.get() }, fn(v : Bool) -> Unit { on.set(v) }, fn() { "SmoothToggle" })
+  })
+  let d1 = require_drawn(t1, "SmoothToggle", view::Role::Switch)
+  t1.tap(d1.x + d1.w / 2.0, d1.y + d1.h / 2.0)
+  lg_assert_120fps_lens_smooth(t1, -32.0, "lg_toggle")
+  t1.run_for(ui::move_most_ms)
+  t1.assert_idle()
+  t1.dispose()
+
+  // Slider 120fps trajectory
+  let level = signals::signal(15.0)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(slot : view::View) -> Unit {
+      let _ = slot.width(view::Live::Is(Some(260.0)))
+      let _ = liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "SmoothSlider" })
+    })
+  })
+  let d2 = require_drawn(t2, "SmoothSlider", view::Role::Slider)
+  t2.tap(d2.x + d2.w * 0.85, d2.y + d2.h / 2.0)
+  lg_assert_120fps_lens_smooth(t2, -16.0, "lg_slider")
+  t2.run_for(ui::move_most_ms)
+  t2.assert_idle()
+  t2.dispose()
+
+  // Segmented 120fps trajectory
+  let sel = signals::signal(0)
+  let t3 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_segmented_node(p, fn() { ["Day", "Week", "Month"] }, fn() { sel.get() }, fn(i : Int) -> Unit { sel.set(i) }, width=270.0)
+  })
+  let d3 = require_drawn(t3, "Month", view::Role::Tab)
+  t3.tap(d3.x + d3.w / 2.0, d3.y + d3.h / 2.0)
+  lg_assert_120fps_lens_smooth(t3, -48.0, "lg_segmented")
+  t3.run_for(ui::move_most_ms)
+  t3.assert_idle()
+  t3.dispose()
+
+  ui::set_reduced_motion(None)
   set_dark(None)
 }

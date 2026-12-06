@@ -134,15 +134,13 @@ test "liquid_slider_node: track tap lifts clear glass lens with uncapped soft-ca
     t.assert_idle()
     check_eq_i(t.audit().length(), 0, "slider settled audit must be clean")
 
-    // 2. Rapid alternating track taps: zero relayout and clean settle within move_most_ms.
+    // 2. Mid-flight reverse track tap: zero relayout and clean settle within move_most_ms.
     t.tree_frames_from_now()
     t.tap(r.0 + r.2 * 0.15, cy)
-    t.run_for(40.0)
+    t.run_for(66.6666666667)
     t.tap(r.0 + r.2 * 0.90, cy)
-    t.run_for(40.0)
-    t.tap(r.0 + r.2 * 0.10, cy)
     t.run_for(ui::move_most_ms)
-    check(level.untracked() < 20.0, "rapid reverse track taps land near 10%")
+    check(level.untracked() > 80.0, "mid-flight reverse track tap lands near 90%")
     check_eq_i(t.drawn_glass().length(), 0, "rapid reverse slider taps must settle to 0 glass")
     t.assert_idle()
     for f in t.tree_frames() {

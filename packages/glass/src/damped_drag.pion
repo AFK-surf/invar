@@ -338,7 +338,7 @@ pub fn DampedDrag::pressed_now(self : DampedDrag) -> Double {
 /// Callers should gate this on `!was_lifted && self.pressing()` so mid-flight re-taps preserve C1 velocity.
 pub fn DampedDrag::launch_jelly(self : DampedDrag, velocity : Double) -> Unit {
   if velocity != 0.0 {
-    self.speed.go(self.at(), 0.0, speed_spring(self.threshold), velocity=velocity, loc="ui/src/glass/damped_drag.mbt:486:3-486:54")
+    self.speed.go(self.at(), 0.0, speed_spring(self.threshold), velocity=velocity, loc="packages/glass/src/damped_drag.pion:launch_jelly")
   }
 }
 

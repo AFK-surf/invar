@@ -446,6 +446,20 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
 }
 
 ///|
+/// Launch a span-proportional C1-safe horizontal jelly impulse for slider track taps from rest.
+fn launch_slider_track_jelly(dd : DampedDrag, prev_target : Double, to : Double, span : Double) -> Unit {
+  if span <= 0.0 || ui::reduced_motion() {
+    return
+  }
+  let delta_frac = (to - prev_target) / span
+  if delta_frac.abs() > 0.05 {
+    let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
+    let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
+    dd.launch_jelly(dir * 48.0 * mag)
+  }
+}
+
+///|
 /// A controlled LiquidSlider in `parent`, at `value` along `least` … `most`; moved (its thumb dragged, its track
 /// tapped, a key, a screen reader's step), `change` is told the new value and release always settles back to the
 /// authoritative `value()` (async callers should expose their optimistic value through `value()`, as `stops_node`
@@ -629,13 +643,8 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
               dd.slide_to(leaned)
             } else {
               dd.update_value(leaned)
-              if !was_lifted && !ui::reduced_motion() && span > 0.0 {
-                let delta_frac = (leaned - prev_target) / span
-                if delta_frac.abs() > 0.05 {
-                  let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
-                  let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
-                  dd.launch_jelly(dir * 48.0 * mag)
-                }
+              if !was_lifted {
+                launch_slider_track_jelly(dd, prev_target, leaned, span)
               }
             }
             change(value_of_stop(nearest))
@@ -648,13 +657,8 @@ pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (D
             dd.slide_to(to)
           } else {
             dd.update_value(to)
-            if !was_lifted && !ui::reduced_motion() && span > 0.0 {
-              let delta_frac = (to - prev_target) / span
-              if delta_frac.abs() > 0.05 {
-                let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
-                let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
-                dd.launch_jelly(dir * 48.0 * mag)
-              }
+            if !was_lifted {
+              launch_slider_track_jelly(dd, prev_target, to, span)
             }
           }
           change(to)

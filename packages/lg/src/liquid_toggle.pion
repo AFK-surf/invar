@@ -149,7 +149,7 @@ pub fn liquid_toggle_node(
               dd.drop_lens()
               dd.slide_to(orig)
             } else if was_lifted {
-              dd.settle_to(orig, press_cutoff=lg_lens_alpha_floor)
+              dd.settle_to(orig, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
             } else {
               dd.slide_to(orig)
             }

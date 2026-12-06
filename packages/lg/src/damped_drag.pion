@@ -183,6 +183,24 @@ pub fn DampedDrag::launch_jelly(self : DampedDrag, velocity : Double) -> Unit {
   }
 }
 
+/// Tap-driven switch for segmented controls: settles toward `v` and injects a span-scaled
+/// C1-safe launch jelly impulse when lifting from rest (`!was_already_lifted`).
+pub fn DampedDrag::tap_switch(
+  self : DampedDrag,
+  v : Double,
+  hops : Double,
+  was_already_lifted~ : Bool = false,
+  within_frac~ : Double = 0.08,
+  press_cutoff~ : Double = lg_lens_alpha_floor,
+) -> Unit {
+  self.settle_to(v, within_frac=within_frac, relative_trip=true, press_cutoff=press_cutoff)
+  if !was_already_lifted && self.pressing() && hops != 0.0 {
+    let dir = if hops > 0.0 { 1.0 } else { -1.0 }
+    let mag = clamp(hops.abs(), 1.0, 2.0)
+    self.launch_jelly(dir * (38.0 + 18.0 * (mag - 1.0)))
+  }
+}
+
 pub fn DampedDrag::release(
   self : DampedDrag,
   within_frac~ : Double = 0.025,

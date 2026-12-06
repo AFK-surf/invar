@@ -30,6 +30,19 @@ fn slider_travel_at(w : Double, half : Double, progress : Double) -> Double {
 /// Magnetic lean fraction toward the finger while dragging between discrete stops.
 let slider_stops_lean : Double = 0.25
 
+/// Launch a span-proportional C1-safe horizontal jelly impulse for slider track taps from rest.
+fn lg_launch_slider_track_jelly(dd : DampedDrag, prev_target : Double, to : Double, span : Double) -> Unit {
+  if span <= 0.0 || ui::reduced_motion() {
+    return
+  }
+  let delta_frac = (to - prev_target) / span
+  if delta_frac.abs() > 0.05 {
+    let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
+    let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
+    dd.launch_jelly(dir * 48.0 * mag)
+  }
+}
+
 /// A slider of `least`..`most`. The thumb follows the hand itself, by how far the hand has gone since it took hold
 /// (so past an end and back it meets the hand again where it left), whatever the caller does with what it is told.
 /// `change` hears the value as it goes (each `step` it reaches, `step` 0: every move); `committed` hears it once the hand
@@ -56,6 +69,7 @@ pub fn liquid_slider_node(
   stops~ : Int = 0,
   thumb_label? : (Double) -> String,
   value_bubble? : (Double) -> String,
+  finger_only_lens~ : Bool = false,
   drag? : DampedDrag,
   loc~ : String = "",
 ) -> view::View {
@@ -122,7 +136,7 @@ pub fn liquid_slider_node(
       Some(h) => h.glass_solid()
       None => false
     }
-    host_solid || ui::glass_solid() || ui::reduced_motion()
+    host_solid || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
   }
   let lift_lens = fn() -> Unit {
     if !no_lens_now() && !lens_lifted.v {
@@ -222,13 +236,8 @@ pub fn liquid_slider_node(
               dd.slide_to(leaned)
             } else {
               dd.update_value(leaned)
-              if !was_lifted && span > 0.0 {
-                let delta_frac = (leaned - prev_target) / span
-                if delta_frac.abs() > 0.05 {
-                  let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
-                  let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
-                  dd.launch_jelly(dir * 48.0 * mag)
-                }
+              if !was_lifted {
+                lg_launch_slider_track_jelly(dd, prev_target, leaned, span)
               }
             }
             let sn = value_of_stop(nearest)
@@ -238,13 +247,8 @@ pub fn liquid_slider_node(
         } else if !hit_thumb {
           let to = clamp(least + span * (d.x / d.w), least, most)
           follow(to)
-          if !no_lens_now() && !was_lifted && span > 0.0 {
-            let delta_frac = (to - prev_target) / span
-            if delta_frac.abs() > 0.05 {
-              let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
-              let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
-              dd.launch_jelly(dir * 48.0 * mag)
-            }
+          if !no_lens_now() && !was_lifted {
+            lg_launch_slider_track_jelly(dd, prev_target, to, span)
           }
         }
         start_x.v = d.wx
@@ -286,7 +290,7 @@ pub fn liquid_slider_node(
             dd.drop_lens()
             dd.slide_to(orig)
           } else if was_lifted {
-            dd.settle_to(orig, press_cutoff=lg_lens_alpha_floor)
+            dd.settle_to(orig, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
           } else {
             dd.slide_to(orig)
           }
@@ -330,7 +334,9 @@ pub fn liquid_slider_node(
         let _ = visual.width_share(view::Live::Is(1.0)).height(view::Live::Is(Some(thumb_h_px)))
         let _ = visual.by_room(fn(inner : view::View, room : view::Room) -> Unit {
           let w = fn() -> Double { room.width() }
-          let no_lens = fn() -> Bool { inner.glass_solid() || ui::glass_solid() || ui::reduced_motion() }
+          let no_lens = fn() -> Bool {
+            inner.glass_solid() || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
+          }
           let lens = fn(n : view::View) -> Double { if no_lens() { 0.0 } else { dd.pressed(n) } }
           let eff_tw = fn() -> Double {
             match thumb_label {
