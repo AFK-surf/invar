@@ -109,8 +109,8 @@ public class MainActivity extends Activity {
         Shares.take(getIntent());
         FrameLayout root = new FrameLayout(this);
         // over another app (OverActivity): nothing of the app's own ground, the app draws what is over it alone; else
-        // the ground of the theme the person chose (Host.initialDark), the system's where they chose none
-        boolean dark = Host.initialDark(this, night(getResources().getConfiguration()));
+        // the ground of the theme the person chose (or explicit setDark if already set), the system's where none
+        boolean dark = Host.effectiveDark(this, night(getResources().getConfiguration()));
         root.setBackgroundColor(over() ? Color.TRANSPARENT : dark ? Host.groundDark : Host.groundLight);
         MBView view = new MBView(this);
         mbView = view;
@@ -546,6 +546,9 @@ public class MainActivity extends Activity {
         boolean dark = night(c);
         if (dark != Host.systemDark) {
             Host.systemDark = dark;
+            if (Host.explicitDark < 0) {
+                Host.applyDark(this, Host.effectiveDark(this, dark));
+            }
             Host.requestFrame();
         }
         // (configChanges has screenSize, smallestScreenSize and screenLayout: an opened or folded phone's window too)

@@ -241,6 +241,16 @@ int main(void) {
     CHECK([mb_ios_theme_pref_pick(@"system", @"dark") isEqualToString:@"system"]);
     CHECK([mb_ios_theme_pref_pick(@"sepia", @"dark") isEqualToString:@"system"]);
     CHECK([mb_ios_theme_pref_pick(nil, @"sepia") isEqualToString:@"system"]);
+
+    // 16. Runtime system dark-mode sync follows live trait changes until explicit hostapi::set_dark override.
+    CHECK(mb_ios_effective_dark(-1, @"system", YES) == YES);
+    CHECK(mb_ios_effective_dark(-1, @"system", NO) == NO);
+    CHECK(mb_ios_effective_dark(-1, @"dark", NO) == YES);
+    CHECK(mb_ios_effective_dark(-1, @"light", YES) == NO);
+    CHECK(mb_ios_effective_dark(0, @"dark", YES) == NO);
+    CHECK(mb_ios_effective_dark(0, @"system", YES) == NO);
+    CHECK(mb_ios_effective_dark(1, @"light", NO) == YES);
+    CHECK(mb_ios_effective_dark(1, @"system", NO) == YES);
   }
   if (!failed) printf("ios_ime: ok\n");
   return failed;

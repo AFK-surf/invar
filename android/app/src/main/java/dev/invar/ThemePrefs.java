@@ -18,4 +18,16 @@ final class ThemePrefs {
         String v = now != null ? now : before;
         return "light".equals(v) || "dark".equals(v) ? v : "system";
     }
+
+    /**
+     * Effective host dark-mode state for system bars and safe-area ground:
+     * {@code explicitDark >= 0} reflects an explicit {@code hostapi::set_dark} override (0 light, 1 dark);
+     * {@code explicitDark < 0} follows saved theme preference ("dark"/"light") or live {@code systemNight} ("system").
+     */
+    static boolean effectiveDark(int explicitDark, String pref, boolean systemNight) {
+        if (explicitDark >= 0) return explicitDark != 0;
+        if ("dark".equals(pref)) return true;
+        if ("light".equals(pref)) return false;
+        return systemNight;
+    }
 }

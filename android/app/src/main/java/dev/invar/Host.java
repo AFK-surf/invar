@@ -227,21 +227,36 @@ public final class Host {
     /** What shows under the system bars (the app's view is inside them), light and dark: MainActivity's dev.invar.ground. */
     static int groundLight = android.graphics.Color.rgb(245, 245, 247), groundDark = 0xFF1B1C1F;
 
-    /** The app drawn dark or light (@hostapi.set_dark): the system bars' icons light over it or dark, as the Android app's. */
-    static void setDark(boolean dark) {
-        main.post(() -> {
-            if (activity == null) return;
-            android.view.WindowInsetsController c = activity.getWindow().getInsetsController();
-            if (c == null) return;
+    /** Explicit app override from {@link #setDark}: -1 follows theme pref / system night mode, 0 light, 1 dark. */
+    static volatile int explicitDark = -1;
+
+    /** Effective dark state for system bars and safe-area ground on startup or live system theme changes. */
+    static boolean effectiveDark(Context c, boolean systemNight) {
+        return ThemePrefs.effectiveDark(explicitDark, cachedThemePref(c), systemNight);
+    }
+
+    /** Applies dark or light system-bar icon contrast and root safe-area ground on the UI thread. */
+    static void applyDark(MainActivity a, boolean dark) {
+        android.view.WindowInsetsController c = a.getWindow().getInsetsController();
+        if (c != null) {
             int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                     | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             c.setSystemBarsAppearance(dark ? 0 : light, light);
-            // what shows under the bars (the app's view is inside them): the dark page's ground, else as it was; none
-            // over another app
-            android.view.ViewGroup content = activity.findViewById(android.R.id.content);
-            if (content != null && content.getChildCount() > 0 && !activity.over()) {
-                content.getChildAt(0).setBackgroundColor(dark ? groundDark : groundLight);
-            }
+        }
+        // what shows under the bars (the app's view is inside them): the dark page's ground, else as it was; none
+        // over another app
+        android.view.ViewGroup content = a.findViewById(android.R.id.content);
+        if (content != null && content.getChildCount() > 0 && !a.over()) {
+            content.getChildAt(0).setBackgroundColor(dark ? groundDark : groundLight);
+        }
+    }
+
+    /** The app drawn dark or light (@hostapi.set_dark): the system bars' icons light over it or dark, as the Android app's. */
+    static void setDark(boolean dark) {
+        explicitDark = dark ? 1 : 0;
+        main.post(() -> {
+            if (activity == null) return;
+            applyDark(activity, dark);
         });
     }
 
