@@ -195,8 +195,8 @@ test "d2: host_said fine-grained reactivity isolates dark, inset, font_scale wit
   let unrelated_evals : signals::Ref[Int] = ref_new(0)
 
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.align_items(view::Along::Start)
-    let _ = root.box(fn(b : view::View) {
+    root.align_items(view::Along::Start)
+    root.box(fn(b : view::View) {
       let _ = b.words(
         view::Live::By(fn() {
           dark_evals.v = dark_evals.v + 1
@@ -205,7 +205,7 @@ test "d2: host_said fine-grained reactivity isolates dark, inset, font_scale wit
         look=view::words_plain,
       )
     })
-    let _ = root.box(fn(b : view::View) {
+    root.box(fn(b : view::View) {
       let _ = b.words(
         view::Live::By(fn() {
           inset_evals.v = inset_evals.v + 1
@@ -214,7 +214,7 @@ test "d2: host_said fine-grained reactivity isolates dark, inset, font_scale wit
         look=view::words_plain,
       )
     })
-    let _ = root.box(fn(b : view::View) {
+    root.box(fn(b : view::View) {
       let _ = b.words(
         view::Live::By(fn() {
           scale_evals.v = scale_evals.v + 1
@@ -316,11 +316,11 @@ fn drawn_named(t : Tester, name : String) -> Option[view::Drawn] {
 test "d2: set_font_scale scales drawn glyphs with the measured box (words, runs, fixed-width ViewBlock)" {
   set_view_blocks_enabled(true)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.align_items(view::Along::Start)
-    let _ = root.box(fn(b : view::View) {
+    root.align_items(view::Along::Start)
+    root.box(fn(b : view::View) {
       let _ = b.words(view::Live::Is("PLAINWORDS"), look=view::words_plain)
     })
-    let _ = root.box(fn(b : view::View) {
+    root.box(fn(b : view::View) {
       let run = text::plain("RICHRUNS")
       let _ = b.words_runs(view::Live::Is([run]), ink=0x111111FFL, look=view::words_plain)
     })
@@ -457,7 +457,7 @@ test "d3: native_view_node, stream_view_node, and native_terminal_node lifecycle
     root.show(fn() { mounted.get() }, fn(host : view::View) {
       let nv = NativeView::page("<html><body>ok</body></html>")
       nv_ref.v = Some(nv)
-      let _ = native(host, nv)
+      native(host, nv)
       .width(view::Live::By(fn() { Some(box_w.get()) }))
       .height(view::Live::By(fn() { Some(box_h.get()) }))
       let st = Stream::new(
@@ -792,7 +792,7 @@ test "runs_look applies code_ground, code_ink, code_scale, link color, and keeps
 test "image_contains letterboxes and image_covers crops UVs by aspect ratio" {
   let key = "mem:fit-test"
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v
       .width(view::Live::Is(Some(100.0)))
       .height(view::Live::Is(Some(100.0)))
@@ -849,10 +849,10 @@ test "d3: multi-window isolates ViewBlock and View::picture caches across window
   set_view_blocks_enabled(true)
   let tick = signals::signal(0)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(b : view::View) {
+    root.box(fn(b : view::View) {
       let _ = b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(24.0))).ground(view::Live::Is(0x112233FFL))
     })
-    let _ = root.box(fn(p : view::View) {
+    root.box(fn(p : view::View) {
       let _ = p.width(view::Live::Is(Some(16.0))).height(view::Live::Is(Some(16.0))).picture(view::Live::Is(Some(vec_primary)))
     })
     let _ = root.box(fn(s : view::View) {
@@ -861,7 +861,7 @@ test "d3: multi-window isolates ViewBlock and View::picture caches across window
   }, w=200.0, h=100.0, windows_beside=true)
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
-      let _ = root.box(fn(b : view::View) {
+      root.box(fn(b : view::View) {
         let _ = b.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0))).ground(view::Live::Is(0x445566FFL))
       })
       let _ = root.box(fn(p : view::View) {
@@ -871,7 +871,7 @@ test "d3: multi-window isolates ViewBlock and View::picture caches across window
   })
   let wid = window_open_here("secondary")
   debug_assert(wid > 0, "secondary window must open")
-  let _ = window_frame(wid, 200.0, 100.0, 2.0, 16.0)
+  window_frame(wid, 200.0, 100.0, 2.0, 16.0)
   // Rendering secondary window must not evict or overwrite primary window's ViewBlock or View::picture caches.
   view_paint_work_reset()
   tick.set(1)
@@ -972,7 +972,7 @@ test "d4: text glyphs snap to physical pixels with quarter-pixel phase and tabul
 test "d5: view_cursor_tell syncs host cursor on hover and reactive View::cursor change" {
   let brush = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(canvas : view::View) {
+    root.box(fn(canvas : view::View) {
       let _ = canvas
       .width(view::Live::Is(Some(120.0)))
       .height(view::Live::Is(Some(80.0)))
@@ -991,16 +991,16 @@ test "d5: view_cursor_tell syncs host cursor on hover and reactive View::cursor 
     })
   }, w=240.0, h=160.0)
   t.frame(ms=16.0)
-  let _ = view_pointer(1, 40.0, 40.0, 0)
+  view_pointer(1, 40.0, 40.0, 0)
   debug_assert(t.fake.cursor_id == 0, "expected Arrow (0) before selecting brush, got \{t.fake.cursor_id}")
   // Changing cursor reactively while pointer is stationary must push Crosshair (7) immediately via Tree::on_cursor.
   brush.set(true)
   debug_assert(t.fake.cursor_id == 7, "expected Crosshair (7) after selecting brush, got \{t.fake.cursor_id}")
   // Hovering a hover-only points(true) node shows its cursor (ResizeX = 3).
-  let _ = view_pointer(1, 20.0, 95.0, 0)
+  view_pointer(1, 20.0, 95.0, 0)
   debug_assert(t.fake.cursor_id == 3, "expected ResizeX (3) over points(true) zone, got \{t.fake.cursor_id}")
   // Moving pointer outside interactive zones restores Arrow (0).
-  let _ = view_pointer(1, 200.0, 140.0, 0)
+  view_pointer(1, 200.0, 140.0, 0)
   debug_assert(t.fake.cursor_id == 0, "expected Arrow (0) outside canvas, got \{t.fake.cursor_id}")
   t.dispose()
 }
@@ -1037,7 +1037,7 @@ test "d6: translucent edge preserves raw alpha on leaf box and composites src-ov
   // 2. Container holding a child (edge_after=true): split fill (bc=0) + ring pre-composited via over(ground_c, ec).
   let t2 = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(panel : view::View) {
-      let _ = panel
+      panel
       .width(view::Live::Is(Some(100.0)))
       .height(view::Live::Is(Some(40.0)))
       .radius(view::Live::Is(12.0))
@@ -1073,7 +1073,7 @@ test "d7: sibling reacts scheduling at_moment(cause_at) runs after sibling show 
   let measured : Array[Double] = []
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(tabs : view::View) {
-      let _ = tabs.row(view::Live::Is(true))
+      tabs.row(view::Live::Is(true))
       tabs.reacts(fn() { (0, ver.get(), 0) }, fn(_) {
         let at = tabs.cause_at()
         let _ = tabs.at_moment(at, fn() {
@@ -1088,8 +1088,8 @@ test "d7: sibling reacts scheduling at_moment(cause_at) runs after sibling show 
       })
       let _ = tabs.box(fn(b : view::View) {
         target_ref.v = Some(b)
-        let _ = b.row(view::Live::Is(true)).gap(view::Live::Is(4.0))
-        let _ = b.box(fn(lbl : view::View) {
+        b.row(view::Live::Is(true)).gap(view::Live::Is(4.0))
+        b.box(fn(lbl : view::View) {
           let _ = lbl.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
         })
         b.show(fn() { ver.get() > 0 }, fn(dot : view::View) {
@@ -1137,19 +1137,19 @@ test "d8: WordsLook tabular / diagonal_fractions reach host shape style bits ove
   debug_assert(frac == 128, "style_diagonal_fractions is bit 7")
   debug_assert((frac & (hostapi::style_tabular | hostapi::style_proportional | hostapi::style_no_ligatures | hostapi::style_face_bits)) == 0, "frac bit overlaps no other style bit")
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.words(view::Live::Is("d8 0123"), look=view::WordsLook::of(16.0))
     })
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.words(view::Live::Is("d8 4567"), look=view::WordsLook::of(16.0, tabular=Some(false)))
     })
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.words(view::Live::Is("d8 24/7"), look=view::WordsLook::of(16.0, diagonal_fractions=true))
     })
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.words(view::Live::Is("d8 9/16"), look=view::WordsLook::of(16.0, tabular=Some(true), diagonal_fractions=true))
     })
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.words(view::Live::Is("d8 1/2"), look=view::WordsLook::of(16.0, tabular=Some(true)))
     })
     let _ = root.box(fn(v : view::View) {
@@ -1191,7 +1191,7 @@ test "d9: words_runs resolve tabular per run over look over theme (not the theme
   let look_a = view::WordsLook::of(14.0, tabular=Some(false), wrap=false)
   let look_b = view::WordsLook::of(14.0, diagonal_fractions=true, wrap=false)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.width(view::Live::Is(Some(380.0))).words_runs(view::Live::Is(runs), ink=0xFFFFFFFFL, look=look_a)
     })
     let _ = root.box(fn(v : view::View) {
@@ -1207,18 +1207,18 @@ test "d9: words_runs resolve tabular per run over look over theme (not the theme
   debug_assert(tab_frac_all(tab_frac_styles(t, "d9 runB3 30"), tab | frac, tab | frac), "run Some(true) with look frac: both")
   let run_frac_theme = [text::span("d9 runC1 1/2", diagonal_fractions=true), text::plain("d9 runC2 12")]
   t.fake.shape_log.clear()
-  let _ = host_runs_measure(run_frac_theme, view::WordsLook::of(14.0, wrap=false), view::runs_plain, 380.0, 1.0)
+  host_runs_measure(run_frac_theme, view::WordsLook::of(14.0, wrap=false), view::runs_plain, 380.0, 1.0)
   debug_assert(tab_frac_all(tab_frac_styles(t, "d9 runC1 1/2"), tab | frac, frac), "run frac over a plain look: no theme tnum")
   debug_assert(tab_frac_all(tab_frac_styles(t, "d9 runC2 12"), tab | frac, tab), "its plain sibling keeps the theme's tnum")
   // Measurement (host_runs_measure / host_runs_least_measure) agrees with drawing
   t.fake.shape_log.clear()
   clear_text_cache()
-  let _ = host_runs_measure(runs, look_a, view::runs_plain, 380.0, 1.0)
-  let _ = host_runs_least_measure(runs, look_a, view::runs_plain, 1.0)
+  host_runs_measure(runs, look_a, view::runs_plain, 380.0, 1.0)
+  host_runs_least_measure(runs, look_a, view::runs_plain, 1.0)
   debug_assert(tab_frac_all(tab_frac_styles(t, "d9 run3 3/4"), tab | frac, frac), "measure path resolves run3 alike")
   let st_off = view::WordsLook::of(14.0, tabular=Some(false))
   t.fake.shape_log.clear()
-  let _ = host_words_measure("d9 measure 99", st_off, 300.0, 1.0)
+  host_words_measure("d9 measure 99", st_off, 300.0, 1.0)
   debug_assert(tab_frac_all(tab_frac_styles(t, "d9 measure 99"), tab, 0), "host_words_measure honours look tabular=Some(false)")
   t.dispose()
 }
@@ -1260,16 +1260,16 @@ test "d11: diagonal fractions are drawn whole (text_key of the fraction), advanc
   let r2 = text::span("1⁄2", diagonal_fractions=true)
   debug_assert(r1.diagonal_fractions && r2.diagonal_fractions, "diagonal_fractions preserved on spans")
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.words(view::Live::Is("a 24/7 x 1⁄2 2026 /"), look=view::WordsLook::of(15.0, diagonal_fractions=true))
     })
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.words(view::Live::Is("🎉24/7"), look=view::WordsLook::of(15.0, diagonal_fractions=true))
     })
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.words(view::Live::Is("1/2/3"), look=view::WordsLook::of(15.0, diagonal_fractions=true))
     })
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.words(view::Live::Is("12/ x"), look=view::WordsLook::of(15.0, diagonal_fractions=true))
     })
     let _ = root.box(fn(v : view::View) {

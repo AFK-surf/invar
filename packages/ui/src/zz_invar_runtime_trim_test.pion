@@ -6,7 +6,7 @@ fn tester_with_pending_trim() -> Tester {
   let t = Tester::tree(fn(root : view::View) {
     root.show(fn() { shown.get() }, fn(group : view::View) {
       for _ in 0..<tree_trim_threshold {
-        group.box(fn(_) { () }) |> ignore
+        group.box(fn(_) { () })
       }
     }, at_once=true)
   })
@@ -67,7 +67,7 @@ test "runtime trim: replacing the primary tree during a frame starts a new quiet
     set_view_app(fn(_) { () })
     debug_assert(tree_trim_due.v < 0.0, "the old maintenance timer is cleared")
     debug_assert(tree_trim_removed.v >= tree_trim_threshold, "the in-frame teardown queues maintenance")
-  }) |> ignore
+  })
   t.frame(ms=16.0)
   debug_assert(tree_trim_due.v > previous_due, "the replacement starts a fresh quiet interval")
   t.run_for(300.0)

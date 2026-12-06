@@ -21,7 +21,7 @@ test "glyph zoom reuses atlas entries while mixed text wraps and hit-tests at ac
   let look = view::WordsLook::{ ..view::words_plain, size: 17.0, line: 24.0, wrap: true }
   let t = Tester::tree(fn(root : view::View) {
     words_picked(root)
-    let _ = root.box(fn(b : view::View) {
+    root.box(fn(b : view::View) {
       let _ = b.width(view::Live::Is(Some(175.0)))
       .scale(view::Live::By(fn() { zoom.get() }), about=view::Pivot::At(0.0, 0.0))
       .words_runs(view::Live::Is([view::words_run(sample)]), look=look)

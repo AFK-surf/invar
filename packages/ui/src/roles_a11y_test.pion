@@ -8,19 +8,19 @@ import "view"
 test "ui: Role::{List, ListItem, Alert, Timer} expose roles cleanly and respect List author-naming" {
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       // Unnamed List must NOT concatenate children into its own label; unnamed ListItem DOES inherit held words.
-      let _ = root.box(fn(list : view::View) -> Unit {
-        let _ = list.says(view::Live::Is(Some(view::said(view::Role::List))))
+      root.box(fn(list : view::View) -> Unit {
+        list.says(view::Live::Is(Some(view::said(view::Role::List))))
         let _ = list.box(fn(item : view::View) -> Unit {
-          let _ = item.says(view::Live::Is(Some(view::said(view::Role::ListItem))))
+          item.says(view::Live::Is(Some(view::said(view::Role::ListItem))))
           let _ = item.words(view::Live::Is("Entry 1"), look=view::words_plain)
         })
       })
-      let _ = root.box(fn(al : view::View) -> Unit {
+      root.box(fn(al : view::View) -> Unit {
         let _ = al.says(view::Live::Is(Some(view::said(view::Role::Alert, label="Connection lost"))))
       })
-      let _ = root.box(fn(tm : view::View) -> Unit {
+      root.box(fn(tm : view::View) -> Unit {
         let _ = tm.says(view::Live::Is(Some(view::said(view::Role::Timer, label="00:42"))))
       })
       let _ = root.box(fn(mt : view::View) -> Unit {
@@ -129,7 +129,7 @@ test "ui: unnamed Role::Meter does not inherit child numeric text as its accessi
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(mt : view::View) -> Unit {
-        let _ = mt.says(view::Live::Is(Some(view::said(view::Role::Meter, value="75%", range=(0.0, 75.0, 100.0)))))
+        mt.says(view::Live::Is(Some(view::said(view::Role::Meter, value="75%", range=(0.0, 75.0, 100.0)))))
         let _ = mt.words(view::Live::Is("75%"), look=view::words_plain)
       })
     },
@@ -163,8 +163,8 @@ test "ui: a11y wire encodes controls and active_descendant, tracks changes, and 
   let opt2_id : signals::Signal[Option[view::NodeId]] = signals::signal(Option::None)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.box(fn(cb : view::View) -> Unit {
-        let _ = cb.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(30.0)))
+      root.box(fn(cb : view::View) -> Unit {
+        cb.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(30.0)))
         let _ = cb.says(view::Live::By(fn() -> Option[view::Said] {
           let act = if active_idx.get() == 0 { opt1_id.get() } else { opt2_id.get() }
           Some(view::said(
@@ -179,8 +179,8 @@ test "ui: a11y wire encodes controls and active_descendant, tracks changes, and 
       root.show(fn() { show_popup.get() }, fn(p : view::View) -> Unit {
         let _ = p.box(fn(lb : view::View) -> Unit {
           lb_id.set(Some(lb.id()))
-          let _ = lb.says(view::Live::Is(Some(view::said(view::Role::Listbox, label="Fruit"))))
-          let _ = lb.box(fn(o1 : view::View) -> Unit {
+          lb.says(view::Live::Is(Some(view::said(view::Role::Listbox, label="Fruit"))))
+          lb.box(fn(o1 : view::View) -> Unit {
             opt1_id.set(Some(o1.id()))
             let _ = o1.says(view::Live::Is(Some(view::said(view::Role::Option, label="Apple"))))
           })

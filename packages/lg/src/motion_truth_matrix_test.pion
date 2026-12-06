@@ -55,8 +55,8 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
   {
     let clicks = ui::ref_new(0)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0)).gap(view::Live::Is(12.0))
-      let _ = liquid_button_node(root, fn() { "Submit" }, fn() { clicks.v = clicks.v + 1 }, flat=true)
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0)).gap(view::Live::Is(12.0))
+      liquid_button_node(root, fn() { "Submit" }, fn() { clicks.v = clicks.v + 1 }, flat=true)
       let _ = liquid_button_node(root, fn() { "GlassAction" }, fn() { clicks.v = clicks.v + 1 })
     }, w=320.0, h=180.0)
     t.run_for(ui::move_most_ms)
@@ -103,7 +103,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
   {
     let clicks = ui::ref_new(0)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_icon_button_node(
         root,
         fn() { "Search" },
@@ -144,7 +144,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
   {
     let checked = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_checkbox_node(root, fn() { checked.get() }, fn(v) { checked.set(v) }, fn() { "Enable alerts" })
     }, w=320.0, h=140.0)
     t.run_for(ui::move_most_ms)
@@ -172,7 +172,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
   {
     let chosen = signals::signal(0)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_radio_group_node(root, fn() { ["Daily", "Weekly", "Monthly"] }, fn() { chosen.get() }, fn(i) { chosen.set(i) })
     }, w=320.0, h=220.0)
     t.run_for(ui::move_most_ms)
@@ -197,7 +197,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
   {
     let active = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_chip_node(root, fn() { "Errors" }, fn() { active.set(!active.get()) }, selected=fn() { active.get() })
     }, w=260.0, h=140.0)
     t.run_for(ui::move_most_ms)
@@ -225,7 +225,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
   {
     let on = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_toggle_node(root, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Airplane" })
     }, w=260.0, h=140.0)
     t.run_for(ui::move_most_ms)
@@ -249,9 +249,9 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
   {
     let vol = signals::signal(20.0)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = root.box(fn(slot : view::View) {
-        let _ = slot.width(view::Live::Is(Some(220.0)))
+        slot.width(view::Live::Is(Some(220.0)))
         let _ = liquid_slider_node(slot, fn() { vol.get() }, fn(v) { vol.set(v) }, fn() { "Volume" })
       })
     }, w=320.0, h=140.0)
@@ -288,7 +288,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
   {
     let open = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_popover_button_node(
         root,
         root,
@@ -333,7 +333,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
   {
     let open = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_menu_button_node(
         root,
         root,
@@ -378,7 +378,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
   {
     let open = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      root.fill().ground(view::Live::By(fn() { surface().canvas }))
       let _ = liquid_dialog_node(
         root,
         fn() { open.get() },
@@ -417,7 +417,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
   {
     let open = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      root.fill().ground(view::Live::By(fn() { surface().canvas }))
       let _ = liquid_drawer_node(
         root,
         fn() { open.get() },
@@ -460,7 +460,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
   {
     let open = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      root.fill().ground(view::Live::By(fn() { surface().canvas }))
       let _ = liquid_sheet_node(
         root,
         fn() { open.get() },
@@ -503,7 +503,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
   {
     let open = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      root.fill().ground(view::Live::By(fn() { surface().canvas }))
       let _ = liquid_toast_node(root, fn() { open.get() }, fn() { "Saved changes" })
     }, w=420.0, h=260.0)
     t.run_for(ui::move_most_ms)
@@ -535,7 +535,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
   // 7. Tooltip (hover reveal + leave fade)
   {
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(48.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(48.0))
       let _ = liquid_tooltip_node(
         root,
         root,
@@ -591,7 +591,7 @@ test "lg_motion_truth_disclosure_segmented_and_tabs" {
   {
     let open = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
       let _ = liquid_disclosure_node(
         root,
         fn() { "Network" },
@@ -629,7 +629,7 @@ test "lg_motion_truth_disclosure_segmented_and_tabs" {
   {
     let sel = signals::signal(0)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
       let _ = liquid_segmented_node(root, fn() { ["Day", "Week", "Month"] }, fn() { sel.get() }, fn(i) { sel.set(i) })
     }, w=360.0, h=140.0)
     t.run_for(ui::move_most_ms)
@@ -654,7 +654,7 @@ test "lg_motion_truth_disclosure_segmented_and_tabs" {
   {
     let sel = signals::signal(0)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
       let _ = liquid_bottom_tabs_node(root, ["Home", "Search", "Settings"], fn() { sel.get() }, fn(i) { sel.set(i) }, label="MainTabs")
     }, w=390.0, h=180.0)
     t.run_for(ui::move_most_ms)
@@ -680,7 +680,7 @@ test "lg_motion_truth_disclosure_segmented_and_tabs" {
     let sel = signals::signal(0)
     let min = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
       let _ = liquid_collapsible_tabs_node(
         root,
         ["Home", "Search", "Settings"],

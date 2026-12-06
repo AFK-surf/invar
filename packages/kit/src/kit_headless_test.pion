@@ -31,7 +31,7 @@ test "kit_headless_radio_group_roving_focus_and_arrows" {
   let sel = signals::signal("a")
   let entries = [item("a", "Alpha"), item("b", "Beta", disabled=true), item("c", "Gamma")]
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
-    let _ = radio_group(root, entries, fn() -> String { sel.get() }, fn(v : String) -> Unit { sel.set(v) })
+    radio_group(root, entries, fn() -> String { sel.get() }, fn(v : String) -> Unit { sel.set(v) })
     let _ = button(root, "After", fn() -> Unit {})
   })
   // Single Tab stop into radio_group (Alpha is selected)
@@ -76,14 +76,14 @@ test "kit_headless_overlays_stack_escape_outside_and_focus_return" {
   let sh_open = signals::signal(false)
   let opener_clicks = ui::ref_new(0)
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
-    let _ = button(root, "Opener", fn() -> Unit {
+    button(root, "Opener", fn() -> Unit {
       opener_clicks.v = opener_clicks.v + 1
       dlg_open.set(true)
     })
-    let _ = dialog(root, fn() -> Bool { dlg_open.get() }, fn() -> Unit { dlg_open.set(false) }, title="ModalDlg", fn(p : view::View) -> Unit {
+    dialog(root, fn() -> Bool { dlg_open.get() }, fn() -> Unit { dlg_open.set(false) }, title="ModalDlg", fn(p : view::View) -> Unit {
       let _ = button(p, "InnerDlgBtn", fn() -> Unit {})
     })
-    let _ = popover(root, fn() -> Bool { pop_open.get() }, fn() -> Unit { pop_open.set(false) }, fn(p : view::View) -> Unit {
+    popover(root, fn() -> Bool { pop_open.get() }, fn() -> Unit { pop_open.set(false) }, fn(p : view::View) -> Unit {
       let _ = button(p, "InnerPopBtn", fn() -> Unit {})
     })
     let _ = in_room(root, max_w=400.0, max_h=400.0, fn(r : view::View) -> Unit {
@@ -157,8 +157,8 @@ test "kit_headless_dropdown_menu_keyboard_skips_disabled" {
 
 test "kit_headless_tooltip_delay_warmup_and_role" {
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
-    let _ = root.row(view::Live::Is(true)).gap(view::Live::Is(20.0))
-    let _ = tooltip(root, "First Tip", fn(trig : view::View) -> Unit {
+    root.row(view::Live::Is(true)).gap(view::Live::Is(20.0))
+    tooltip(root, "First Tip", fn(trig : view::View) -> Unit {
       let _ = button(trig, "BtnOne", fn() -> Unit {})
     })
     let _ = tooltip(root, "Second Tip", fn(trig : view::View) -> Unit {
@@ -236,7 +236,7 @@ test "kit_headless_text_field_semantics_and_toaster_status" {
   let is_invalid = signals::signal(true)
   let dismissed = ui::ref_new("")
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
-    let _ = text_field(
+    text_field(
       root,
       f,
       placeholder="Username",
@@ -281,11 +281,11 @@ test "kit_headless_combobox_with_focused_field_without_keymap_routes_up_down_ent
       fn(k : Option[Int]) { active.set(k) },
       fn(k : Int) { chosen.v = k },
       fn(v : view::View, cb : headless::Combobox[Int]) {
-        let _ = v.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(120.0)))
-        let _ = ui::field(v, fld, max_lines=1, label="ComboInput", leaves=[ui::key_code_up, ui::key_code_down, ui::key_enter, ui::key_escape])
+        v.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(120.0)))
+        ui::field(v, fld, max_lines=1, label="ComboInput", leaves=[ui::key_code_up, ui::key_code_down, ui::key_enter, ui::key_escape])
         let _ = cb.listbox(v, fn(lv : view::View) {
-          let _ = cb.option(lv, fn() -> Int { 1 }, fn() -> String { "Alpha" }, fn(_n : view::View, _o : headless::ComboOption) { () })
-          let _ = cb.option(lv, fn() -> Int { 2 }, fn() -> String { "Beta" }, fn(_n : view::View, _o : headless::ComboOption) { () })
+          cb.option(lv, fn() -> Int { 1 }, fn() -> String { "Alpha" }, fn(_n : view::View, _o : headless::ComboOption) { () })
+          cb.option(lv, fn() -> Int { 2 }, fn() -> String { "Beta" }, fn(_n : view::View, _o : headless::ComboOption) { () })
           let _ = cb.option(lv, fn() -> Int { 3 }, fn() -> String { "Gamma" }, fn(_n : view::View, _o : headless::ComboOption) { () })
         })
       },

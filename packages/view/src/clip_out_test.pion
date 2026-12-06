@@ -20,7 +20,7 @@ test "view: clip_out live binding, paint_map bit lifecycle, and dispose cleanup"
       .height(Is(Some(80.0)))
       .clip_out(By(fn() { cutout.get() }))
       |> ignore
-    }) |> ignore
+    })
     root.box(fn(b) {
       plain_id.v = b.id()
       b.width(Is(Some(120.0))).height(Is(Some(80.0))) |> ignore

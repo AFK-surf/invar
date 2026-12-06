@@ -33,9 +33,9 @@ test "shadowed nodes far outside clip are culled while bleeding shadows remain d
           .height(view::Live::Is(Some(140.0)))
           .clips(view::Live::Is(true))
           .scrolls(scroll, fn(inner : view::View) {
-            let _ = inner.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+            inner.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
             for _ in 0..<20 {
-              let _ = inner.box(fn(tile : view::View) {
+              inner.box(fn(tile : view::View) {
                 let _ = tile
                   .width(view::Live::Is(Some(104.0)))
                   .height(view::Live::Is(Some(128.0)))
@@ -74,7 +74,7 @@ test "offscreen strip images stay deferred beyond near-clip margin both when fad
     fn(_c) { () },
     tree=fn(root : view::View) {
       let _ = root.box(fn(wrap : view::View) {
-        let _ = wrap
+        wrap
           .width(view::Live::Is(Some(360.0)))
           .height(view::Live::Is(Some(140.0)))
           .alpha(view::Live::By(fn() { alpha.get() }))
@@ -84,10 +84,10 @@ test "offscreen strip images stay deferred beyond near-clip margin both when fad
             .height(view::Live::Is(Some(140.0)))
             .clips(view::Live::Is(true))
             .scrolls(scroll, fn(inner : view::View) {
-              let _ = inner.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+              inner.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
               for i in 0..<30 {
                 let src = "strip/img_\{i}.png"
-                let _ = inner.box(fn(tile : view::View) {
+                inner.box(fn(tile : view::View) {
                   let _ = tile
                     .width(view::Live::Is(Some(104.0)))
                     .height(view::Live::Is(Some(128.0)))
@@ -129,7 +129,7 @@ test "gallery metadata seeds image_natural before decode so tall FitCover decode
     fn(_c) { () },
     tree=fn(root : view::View) {
       let _ = root.box(fn(row : view::View) {
-        let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+        row.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
         row.each(
           fn() { srcs.get() },
           fn(s) { s },

@@ -17,9 +17,9 @@ test "context_menu_key: ContextMenu and Shift+F10 invoke on_menu on focused node
   let events : Array[(Double, Double, Double, Double)] = []
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.width(.Is(Some(320.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
+      root.width(.Is(Some(320.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
       let _ = root.box(fn(row : view::View) {
-        let _ = row
+        row
           .width(.Is(Some(200.0)))
           .height(.Is(Some(80.0)))
           .pad(.Is(10.0))
@@ -59,9 +59,9 @@ test "context_menu_key: modal isolation and explicit on_key/keymap precedence" {
   let override_key = signals::signal(false)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.width(.Is(Some(300.0))).height(.Is(Some(200.0)))
-      let _ = root.box(fn(bg : view::View) {
-        let _ = bg.width(.Is(Some(200.0))).height(.Is(Some(80.0))).on_menu(fn(_m) { log.push("bg-menu") })
+      root.width(.Is(Some(300.0))).height(.Is(Some(200.0)))
+      root.box(fn(bg : view::View) {
+        bg.width(.Is(Some(200.0))).height(.Is(Some(80.0))).on_menu(fn(_m) { log.push("bg-menu") })
         let _ = bg.box(fn(btn : view::View) {
           let _ = btn
             .width(.Is(Some(80.0)))
@@ -78,7 +78,7 @@ test "context_menu_key: modal isolation and explicit on_key/keymap precedence" {
         })
       })
       let _ = root.show(fn() { show_modal.get() }, fn(host : view::View) {
-        let _ = host.stacked(.Is(10)).modal(.Is(true)).width(.Is(Some(200.0))).height(.Is(Some(100.0)))
+        host.stacked(.Is(10)).modal(.Is(true)).width(.Is(Some(200.0))).height(.Is(Some(100.0)))
         let _ = host.box(fn(inner_btn : view::View) {
           let _ = inner_btn.width(.Is(Some(60.0))).height(.Is(Some(30.0))).focusable(.Is(true), keys=0)
         })
@@ -117,7 +117,7 @@ test "context_menu_key: focused Field opens field context menu anchored at caret
   let pts : Array[(Double, Double)] = []
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.width(.Is(Some(500.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
+      root.width(.Is(Some(500.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
       on_field_menu(root, fn(_id, x, y, _can) { pts.push((x, y)) })
       let _ = field(root, ed, min_lines=4, max_lines=4).width(.Is(Some(420.0))).height(.Is(Some(120.0)))
     },
@@ -162,7 +162,7 @@ test "context_menu_key: Tree::menu_for clamps out-of-box anchor_pt and falls bac
   let node_id : Array[view::NodeId] = []
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.width(.Is(Some(300.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
+      root.width(.Is(Some(300.0))).height(.Is(Some(200.0))).pad(.Is(20.0))
       let b = root.box(fn(box_v : view::View) {
         let _ = box_v
           .width(.Is(Some(100.0)))

@@ -8,7 +8,7 @@ test "drawn and drawn_held single-pass unfold preserves cut, radius, corners, tu
   let id_none_corners = signals::ref_new(-1)
 
   let tree = Tree::new(fn(root : View) {
-    let _ = root.box(fn(b : View) {
+    root.box(fn(b : View) {
       id_unscaled.v = b.at
       let _ = b
       .width(Live::Is(Some(80.0)))
@@ -18,7 +18,7 @@ test "drawn and drawn_held single-pass unfold preserves cut, radius, corners, tu
       .blur(Live::Is(5.0))
       .turn(Live::Is(0.25), drawn=true)
     })
-    let _ = root.box(fn(b : View) {
+    root.box(fn(b : View) {
       id_scaled.v = b.at
       let _ = b
       .width(Live::Is(Some(60.0)))
@@ -27,7 +27,7 @@ test "drawn and drawn_held single-pass unfold preserves cut, radius, corners, tu
       .corners(Live::Is(Some((10.0, 8.0, 6.0, 4.0))))
       .scale(Live::Is(0.5))
     })
-    let _ = root.box(fn(b : View) {
+    root.box(fn(b : View) {
       id_cut.v = b.at
       let _ = b
       .width(Live::Is(Some(100.0)))
@@ -45,7 +45,7 @@ test "drawn and drawn_held single-pass unfold preserves cut, radius, corners, tu
     })
   })
 
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   // Trigger grown_cut_of > 0.0 on the words node.
   tree.nodes[id_cut.v].set_flip_in((0.0, 12.0, 0.0, 0.0))
 

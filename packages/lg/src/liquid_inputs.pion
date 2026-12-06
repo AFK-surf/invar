@@ -33,7 +33,7 @@ fn ctrl_clear_button(
       b.reacts(at_start=false, fn() { btn.pressed() }, fn(on : Bool) -> Unit {
         press_way.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
       })
-      let _ = b
+      b
       .width(view::Live::Is(Some(ctrl_clear_size)))
       .height(view::Live::Is(Some(ctrl_clear_size)))
       .shrink(view::Live::Is(0.0))
@@ -42,7 +42,7 @@ fn ctrl_clear_button(
       .lies_along(view::Live::Is(view::Lies::Middle))
       .ground(view::Live::By(fn() { ctrl_clear_bg(is_dark_in(b)) }))
       .scale(view::Live::By(fn() { 1.0 - 0.12 * clamp(press_way.shown(b), 0.0, 1.0) }))
-      let _ = b.box(fn(hov : view::View) -> Unit {
+      b.box(fn(hov : view::View) -> Unit {
         let _ = hov
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
@@ -50,7 +50,7 @@ fn ctrl_clear_button(
         .ground(view::Live::By(fn() { ctrl_hover_ink(is_dark_in(hov)) }))
         .alpha(view::Live::By(fn() { clamp(hover_way.shown(hov), 0.0, 1.0) * ctrl_hover_alpha }))
       })
-      let _ = b.box(fn(ic : view::View) -> Unit {
+      b.box(fn(ic : view::View) -> Unit {
         let _ = ic
         .width(view::Live::Is(Some(ctrl_clear_icon_size)))
         .height(view::Live::Is(Some(ctrl_clear_icon_size)))
@@ -91,7 +91,7 @@ pub fn liquid_text_field_node(
   let tf = headless::TextField::new(label, description=description, error=error, invalid=invalid, disabled=disabled, read_only=read_only)
   let prev_text = ui::ref_new(signals::untracked(fn() { field.text() }))
   parent.box(loc=loc, fn(col : view::View) -> Unit {
-    let _ = col.gap(view::Live::Is(ctrl_field_gap))
+    col.gap(view::Live::Is(ctrl_field_gap))
     col.reacts(at_start=false, fn() { field.text() }, fn(s : String) -> Unit {
       if !signals::untracked(read_only) {
         prev_text.v = s
@@ -113,8 +113,8 @@ pub fn liquid_text_field_node(
       },
       at_once=true,
     )
-    let _ = col.box(fn(cap : view::View) -> Unit {
-      let _ = cap
+    col.box(fn(cap : view::View) -> Unit {
+      cap
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .height(match height_by {
@@ -141,7 +141,7 @@ pub fn liquid_text_field_node(
         .ground(view::Live::By(fn() { ctrl_recessed_fill(is_dark_in(cap)) }))
         .edge(view::Live::By(fn() { ctrl_recessed_edge(is_dark_in(cap)) }))
       } else {
-        let _ = cap.edge(view::Live::By(fn() { if cap.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(cap)) } else { (0.0, clear) } }))
+        cap.edge(view::Live::By(fn() { if cap.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(cap)) } else { (0.0, clear) } }))
         lg_apply_glass_surface(cap, fn() { lg_capsule_glass(is_dark_in(cap)) })
       }
       lg_focus_ring(
@@ -155,7 +155,7 @@ pub fn liquid_text_field_node(
       match lead {
         Some(draw_lead) => {
           let _ = cap.box(fn(l : view::View) -> Unit {
-            let _ = l.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+            l.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
             draw_lead(l, fn() { ctrl_muted_ink(is_dark_in(l)) })
           })
         }
@@ -174,7 +174,7 @@ pub fn liquid_text_field_node(
           None => ()
         }
       }
-      let _ = cap.box(fn(fwrap : view::View) -> Unit {
+      cap.box(fn(fwrap : view::View) -> Unit {
         let cap_h = fn() -> Double {
           match height_by {
             Some(f) => f()
@@ -182,7 +182,7 @@ pub fn liquid_text_field_node(
           }
         }
         let text_dy = fn() -> Double { dmax(0.0, (cap_h() - ctrl_type_body * 1.4) / 2.0) }
-        let _ = fwrap
+        fwrap
         .grow(view::Live::Is(1.0))
         .basis(view::Live::Is(Some(0.0)))
         .shrink(view::Live::Is(1.0))
@@ -208,7 +208,7 @@ pub fn liquid_text_field_node(
             (colors_for(d).content, ctrl_placeholder_ink(d), colors_for(d).accent)
           },
         )
-        let _ = typed
+        typed
         .min_height(view::Live::Is(Some(36.0)))
         .drawn_off(view::Live::By(fn() { (0.0, text_dy()) }))
         .ink(view::Live::By(fn() {
@@ -226,7 +226,7 @@ pub fn liquid_text_field_node(
       match trail {
         Some(draw_trail) => {
           let _ = cap.box(fn(tr : view::View) -> Unit {
-            let _ = tr.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+            tr.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
             draw_trail(tr, fn() { ctrl_muted_ink(is_dark_in(tr)) })
           })
         }
@@ -287,8 +287,8 @@ pub fn liquid_search_bar_node(
 ) -> view::View {
   let tf = headless::TextField::new(label, disabled=disabled)
   parent.box(loc=loc, fn(row : view::View) -> Unit {
-    let _ = row.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(ctrl_search_trailing_gap))
-    let _ = row.box(fn(cap : view::View) -> Unit {
+    row.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(ctrl_search_trailing_gap))
+    row.box(fn(cap : view::View) -> Unit {
       match on_escape {
         Some(esc) => {
           let _ = cap.on_key(fn(k : view::Key) -> Bool {
@@ -302,7 +302,7 @@ pub fn liquid_search_bar_node(
         }
         None => ()
       }
-      let _ = cap
+      cap
       .grow(view::Live::Is(1.0))
       .basis(view::Live::Is(Some(0.0)))
       .row(view::Live::Is(true))
@@ -338,14 +338,14 @@ pub fn liquid_search_bar_node(
           )
         }))
       } else {
-        let _ = cap.edge(view::Live::By(fn() { if cap.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(cap)) } else { (0.0, clear) } }))
+        cap.edge(view::Live::By(fn() { if cap.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(cap)) } else { (0.0, clear) } }))
         lg_apply_glass_surface(cap, fn() { lg_capsule_glass(is_dark_in(cap)) })
         lg_focus_ring(cap, fn() { tf.focused() })
       }
       match leading {
         Some(draw_lead) => {
           let _ = cap.box(fn(l : view::View) -> Unit {
-            let _ = l.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+            l.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
             draw_lead(l, fn() { ctrl_muted_ink(is_dark_in(l)) })
           })
         }
@@ -359,7 +359,7 @@ pub fn liquid_search_bar_node(
           })
         }
       }
-      let _ = cap.box(fn(fwrap : view::View) -> Unit {
+      cap.box(fn(fwrap : view::View) -> Unit {
         let cap_h = fn() -> Double {
           match height_by {
             Some(f) => f()
@@ -367,7 +367,7 @@ pub fn liquid_search_bar_node(
           }
         }
         let text_dy = fn() -> Double { dmax(0.0, (cap_h() - ctrl_type_body * 1.4) / 2.0) }
-        let _ = fwrap
+        fwrap
         .grow(view::Live::Is(1.0))
         .basis(view::Live::Is(Some(0.0)))
         .shrink(view::Live::Is(1.0))
@@ -391,7 +391,7 @@ pub fn liquid_search_bar_node(
             (colors_for(d).content, ctrl_placeholder_ink(d), colors_for(d).accent)
           },
         )
-        let _ = typed
+        typed
         .min_height(view::Live::Is(Some(36.0)))
         .drawn_off(view::Live::By(fn() { (0.0, text_dy()) }))
         .ink(view::Live::By(fn() {
@@ -420,7 +420,7 @@ pub fn liquid_search_bar_node(
     match trailing {
       Some(draw_trail) => {
         let _ = row.box(fn(tr : view::View) -> Unit {
-          let _ = tr.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+          tr.shrink(view::Live::Is(0.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
           draw_trail(tr)
         })
       }

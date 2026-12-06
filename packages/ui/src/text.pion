@@ -756,7 +756,7 @@ fn whole_pixel_lines(size : Double, weight : Int, style? : Int) -> Bool {
 ///|
 fn all_metrics(size : Double, weight : Int, style : Int) -> (Double, Double, Double, Double, Double, Bool) {
   // (measured in what the host measures in now, followed: measured again as that changes)
-  words_shaped_in.get() |> ignore
+  words_shaped_in.get()
   // (the font's figures change no line of it: its metrics are the same either way)
   let style = style & hostapi::style_tabular.lnot()
   // (the size in tenths, the weight, the style's bits: 5-bit faces and all, each in a field of its own)
@@ -2016,7 +2016,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
   let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
 
   // (measured in what the host measures in now, followed: measured again as that changes)
-  words_shaped_in.get() |> ignore
+  words_shaped_in.get()
   let style = if spacing != 0.0 { style | hostapi::style_no_ligatures } else { style }
   // (digits all one width only where they would not be: the code face's are, and words with none have none unless
   // keep_tabular preserves the pre-truncation choice)
@@ -3371,7 +3371,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   for i, k in set_shapes.v {
     if k.text == text && k.size == size && k.weight == weight && k.style == style && k.set == set {
       if i + 1 < set_shapes.v.length() {
-        collections::arr_remove(set_shapes.v, i) |> ignore
+        collections::arr_remove(set_shapes.v, i)
         set_shapes.v.push(k)
       }
       return k.shaped
@@ -3667,7 +3667,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
         continue
       }
       if i > 0 {
-        collections::arr_remove(s.lays, i) |> ignore
+        collections::arr_remove(s.lays, i)
         collections::arr_insert(s.lays, 0, kept)
       }
       if measuring_origin_known.v && paint_phase.v != 1 {

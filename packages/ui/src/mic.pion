@@ -381,7 +381,7 @@ pub fn MicStream::peak(self : MicStream) -> Double {
 
 /// Current reactive smoothed log-spaced frequency bands (`length() == self.band_count()`).
 pub fn MicStream::bands(self : MicStream) -> Array[Double] {
-  let _ = self.seq_sig.get()
+  self.seq_sig.get()
   self.smooth_bands.copy()
 }
 

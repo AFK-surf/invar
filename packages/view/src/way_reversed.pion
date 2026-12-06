@@ -27,7 +27,7 @@ pub fn View::note_way_reversed(self : View, at_ms : Double) -> Unit {
       tree.way_reversed_said.set(at, at_ms)
     }
     Option::None => {
-      self.owns(fn() { tree.way_reversed_said.remove(at) }) |> ignore
+      self.owns(fn() { tree.way_reversed_said.remove(at) })
       tree.way_reversed_said.set(at, at_ms)
     }
   }

@@ -130,7 +130,7 @@ test "worker drain coalesces burst updates in one signals::batch" {
   let sum = signals::signal(0)
   let eff_runs = [0]
   let stop = signals::effect(fn() -> Unit {
-    let _ = sum.get()
+    sum.get()
     eff_runs[0] += 1
   })
   debug_assert(eff_runs[0] == 1, "initial effect run")
@@ -141,9 +141,9 @@ test "worker drain coalesces burst updates in one signals::batch" {
       TestCmd::Tag(s) => emit(TestEv::Tagged(s))
     }
   })
-  let _ = worker.send(TestCmd::Add(1))
-  let _ = worker.send(TestCmd::Add(2))
-  let _ = worker.send(TestCmd::Add(3))
+  worker.send(TestCmd::Add(1))
+  worker.send(TestCmd::Add(2))
+  worker.send(TestCmd::Add(3))
   let drained = worker.drain(fn(ev : TestEv) -> Unit {
     match ev {
       TestEv::Added(v) => sum.set(sum.untracked() + v)
@@ -269,7 +269,7 @@ test "worker propagates causal CauseId from send through run_loop to drain" {
 
   let (worker, ctx) : (Worker[TestCmd, TestEv], WorkerCtx[TestCmd, TestEv]) = Worker::pair()
   let root_seq : Array[Int64] = [0.to_int64()]
-  let _ = ring.with_fact(causal::FactKind::Input, "btn:sync", "click", fn(cid : causal::CauseId) -> Unit {
+  ring.with_fact(causal::FactKind::Input, "btn:sync", "click", fn(cid : causal::CauseId) -> Unit {
     root_seq[0] = cid.seq
     let scausal = worker.send(TestCmd::Add(9))
     debug_assert(scausal, "send inside causal fact")

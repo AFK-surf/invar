@@ -67,8 +67,8 @@ fn Nav::slide_clock_at[P](self : Nav[P], t : Double) -> Bool {
 ///|
 /// Current moment for a slide-driven property binding on `v`, stopping clock reads once the slide ends.
 pub fn Nav::slide_moment[P](self : Nav[P], v : view::View) -> Double {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   v.drawn_while(fn(t) { self.slide_clock_at(t) })
 }
 
@@ -170,7 +170,7 @@ fn Nav::veil_of[P](self : Nav[P], serial : Int, transition : NavTransition, x : 
 ///|
 /// Current moment for a tab-swap property binding on `v`, stopping clock reads once the tab swap ends.
 pub fn Nav::tab_moment[P](self : Nav[P], v : view::View) -> Double {
-  self.swap_said.get() |> ignore
+  self.swap_said.get()
   v.drawn_while(fn(t) { self.swap_t0 >= 0.0 && self.swap_dur > 0.0 && t < self.swap_t0 + self.swap_dur })
 }
 
@@ -178,7 +178,7 @@ pub fn Nav::tab_moment[P](self : Nav[P], v : view::View) -> Double {
 /// Current normalized slide offset `p` (0 in place .. 1 fully off) at `now`, subscribing to `finger` in mode 3.
 fn Nav::live_p[P](self : Nav[P], now : () -> Double) -> Double {
   if self.mode == 3 {
-    self.finger.get() |> ignore
+    self.finger.get()
     self.p
   } else if self.t0 >= 0.0 {
     self.p_at(now())
@@ -190,7 +190,7 @@ fn Nav::live_p[P](self : Nav[P], now : () -> Double) -> Double {
 ///|
 /// Whether the stack is currently in an interactive back gesture (`mode == 3`) or cancelling one (`mode == 4`).
 pub fn Nav::in_gesture[P](self : Nav[P]) -> Bool {
-  self.gesture_said.get() |> ignore
+  self.gesture_said.get()
   self.mode == 3 || self.mode == 4
 }
 
@@ -198,8 +198,8 @@ pub fn Nav::in_gesture[P](self : Nav[P]) -> Bool {
 /// How visible the root page is at `now` (`1.0` at rest on top; `0.0` deeply covered; `p` in `0.0..1.0` while an
 /// adjacent page pushes over, pops off, rises over, or is dragged back from the root).
 pub fn Nav::root_progress[P](self : Nav[P], now : () -> Double) -> Double {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   let root = self.pages[0].serial
   let (top, beside) = self.top_beside()
   if top.serial == root {
@@ -214,8 +214,8 @@ pub fn Nav::root_progress[P](self : Nav[P], now : () -> Double) -> Double {
 ///|
 /// Covered-page scale during `Nav::rise` (`1.0` when not rising or not the covered page).
 fn Nav::rise_scale_of[P](self : Nav[P], serial : Int, now : () -> Double, rise_under_scale : Double) -> Double {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   if self.mode == 0 || rise_under_scale == 1.0 {
     return 1.0
   }
@@ -239,21 +239,21 @@ pub fn Nav::is_root_place[P : Eq](self : Nav[P], page : P) -> Bool {
 ///|
 /// Whether `serial` is the outgoing root page of an active `Nav::replace_tab` transition.
 pub fn Nav::is_swapping_out[P](self : Nav[P], serial : Int) -> Bool {
-  self.swap_said.get() |> ignore
+  self.swap_said.get()
   self.swap_out is Some(e) && e.serial == serial
 }
 
 ///|
 /// Whether `serial` is the incoming root page while an outgoing root page is still fading out.
 pub fn Nav::is_swapping_in[P](self : Nav[P], serial : Int) -> Bool {
-  self.swap_said.get() |> ignore
+  self.swap_said.get()
   self.swap_out is Some(_) && self.pages.length() == 1 && self.pages[0].serial == serial
 }
 
 ///|
 /// End timestamp (ms) of the current root tab transition, or `-1.0` when none is running.
 pub fn Nav::tab_ends_at[P](self : Nav[P]) -> Double {
-  self.swap_said.get() |> ignore
+  self.swap_said.get()
   if self.swap_t0 >= 0.0 && self.swap_dur > 0.0 {
     self.swap_t0 + self.swap_dur
   } else {
@@ -269,7 +269,7 @@ pub fn Nav::tab_ends_at[P](self : Nav[P]) -> Double {
 pub fn Nav::tab_body_motion[P](self : Nav[P], serial : Int, now : () -> Double, slide? : Double) -> (Double, Double) {
   let slide = slide.unwrap_or(22.0)
 
-  self.swap_said.get() |> ignore
+  self.swap_said.get()
   if self.swap_t0 < 0.0 || self.swap_dur <= 0.0 {
     return (0.0, 1.0)
   }
@@ -304,7 +304,7 @@ pub fn Nav::tab_body_motion[P](self : Nav[P], serial : Int, now : () -> Double, 
 pub fn Nav::tab_title_alpha[P](self : Nav[P], serial : Int, now : () -> Double, ms? : Double) -> Double {
   let ms = ms.unwrap_or(180.0)
 
-  self.swap_said.get() |> ignore
+  self.swap_said.get()
   if self.swap_out is Some(e) && e.serial == serial {
     return 0.0
   }
@@ -325,7 +325,7 @@ pub fn Nav::tab_title_alpha[P](self : Nav[P], serial : Int, now : () -> Double, 
 ///|
 /// Current tab swap state for `serial`: `(active, is_outgoing, progress)` at `now`.
 pub fn Nav::swap_state[P](self : Nav[P], serial : Int, now : () -> Double) -> (Bool, Bool, Double) {
-  self.swap_said.get() |> ignore
+  self.swap_said.get()
   if self.swap_t0 < 0.0 || self.swap_dur <= 0.0 {
     return (false, false, 1.0)
   }

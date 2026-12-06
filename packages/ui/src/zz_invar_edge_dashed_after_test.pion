@@ -64,7 +64,7 @@ test "view_host edge_dashed under edge_after: clipped card with child replays da
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(card : view::View) {
-        let _ = card
+        card
           .width(view::Live::Is(Some(200.0)))
           .height(view::Live::Is(Some(100.0)))
           .radius(view::Live::Is(16.0))
@@ -279,14 +279,14 @@ test "nested edge_after: solid outer card containing dashed inner card preserves
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(outer : view::View) {
-        let _ = outer
+        outer
           .width(view::Live::Is(Some(220.0)))
           .height(view::Live::Is(Some(120.0)))
           .radius(view::Live::Is(16.0))
           .ground(view::Live::Is(0xF5F5F7FFL))
           .edge(view::Live::Is((2.0, 0x333333FFL)))
         let _ = outer.box(fn(inner : view::View) {
-          let _ = inner
+          inner
             .width(view::Live::Is(Some(180.0)))
             .height(view::Live::Is(Some(60.0)))
             .radius(view::Live::Is(12.0))

@@ -323,7 +323,7 @@ fn vector_parsed_remove(key : String) -> Unit {
     vector_parsed_cache.remove(key)
     for i in 0..<vector_parsed_order.v.length() {
       if vector_parsed_order.v[i] == key {
-        collections::arr_remove(vector_parsed_order.v, i) |> ignore
+        collections::arr_remove(vector_parsed_order.v, i)
         break
       }
     }
@@ -344,7 +344,7 @@ fn vector_parsed_touch(key : String) -> Unit {
   }
   for i in 0..<n {
     if vector_parsed_order.v[i] == key {
-      collections::arr_remove(vector_parsed_order.v, i) |> ignore
+      collections::arr_remove(vector_parsed_order.v, i)
       break
     }
   }

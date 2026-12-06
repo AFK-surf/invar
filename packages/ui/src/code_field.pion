@@ -74,11 +74,11 @@ pub fn Ctx::code_field(self : Ctx, key : String, length? : Int, groups? : Array[
     }
   }
   // emptied as asked (a code refused): the next try starts from nothing
-  code_clears_said.v.get() |> ignore
+  code_clears_said.v.get()
   let mut cleared = false
   for k = code_clears.length() - 1; k >= 0; k = k - 1 {
     if code_clears[k] == key {
-      collections::arr_remove(code_clears, k) |> ignore
+      collections::arr_remove(code_clears, k)
       cleared = true
     }
   }
@@ -210,10 +210,8 @@ pub fn Ctx::code_field(self : Ctx, key : String, length? : Int, groups? : Array[
             digit(i)
           }
         })
-        |> ignore
       }
     })
-    |> ignore
     // the field itself over the boxes, its words unseen: a tap there gives it the keys
     self.layer(fn() {
       self.editor(key, font_size=font_size, max_lines=1, plain=true, line=bh, color=0x00000000L, placeholder_color=0x00000000L, caret_color=0x00000000L, enter_sends=true, ime_action=hostapi::ime_action_number)
@@ -221,7 +219,6 @@ pub fn Ctx::code_field(self : Ctx, key : String, length? : Int, groups? : Array[
     })
     |> ignore
   })
-  |> ignore
   out
 }
 

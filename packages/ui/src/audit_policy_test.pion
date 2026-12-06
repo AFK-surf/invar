@@ -104,7 +104,7 @@ test "AuditPolicy composes default, strict, custom shadow_clip, and library-leve
   let t3 = Tester::tree(
     fn(root : view::View) {
       let _ = root.width(.Is(Some(120.0))).height(.Is(Some(40.0))).box(fn(g : view::View) {
-        let _ = g
+        g
         .width(.Is(Some(100.0)))
         .height(.Is(Some(32.0)))
         .ground(.Is(rgba(40, 40, 40, 255)))

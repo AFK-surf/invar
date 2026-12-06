@@ -37,7 +37,7 @@ fn Tester::passes_said(self : Tester) -> Option[String] {
   let (_, event_most) = tree.event_passes_taken()
   let (moment, moment_most) = tree.moment_passes_taken()
   guard moment_most > layout_passes_most || event_most > layout_passes_most else {
-    tree.passes_said() |> ignore
+    tree.passes_said()
     return Option::None
   }
   let (what, lines) = if moment_most > layout_passes_most {
@@ -75,7 +75,7 @@ fn Tester::hold_passes(self : Tester) -> Unit {
 /// What the frame's own checks ran after it (none of the app's causes), let go of: counted from here for the next.
 fn passes_counted_now() -> Unit {
   guard view_app.v is Some(tree) else { return }
-  tree.event_passes_taken() |> ignore
-  tree.moment_passes_taken() |> ignore
+  tree.event_passes_taken()
+  tree.moment_passes_taken()
   tree.passes_said() |> ignore
 }

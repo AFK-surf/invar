@@ -300,7 +300,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
   self.box(fn(over) {
     // (over what it holds, none of the column's own fading or stretching what it holds: its own showing alone, on its
     // own track; what holds the column drawing it as it draws the column)
-    over.over(Live::Is(true)).drawn_clear_of(self) |> ignore
+    over.over(Live::Is(true)).drawn_clear_of(self)
     // (the pointer along its right brings it out: the innermost column at the pointer's, View::bar_near)
     over.reacts(fn() { (b.drawn)() && self.bar_near(if has_bar() { b.near } else { 0.0 }, across=across) }, fn(on) {
       let t = self.tree.logic_said()
@@ -328,7 +328,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         by: fn(t) { track_along(s.where_at(if s.goes_on() { t } else { 0.0 })).0 - track_along(0.0).0 },
         across: across,
       })
-      thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } }) |> ignore
+      thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } })
       let held_y = signals::ref_new(0.0)
       // (how far the hand has gone past an end of the track since it took the thumb, in its own points: given back
       // first as it comes back, so the thumb stays under the point it took, as a web page's bar's does)
@@ -354,7 +354,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         match d.kind {
           DragIs::Down => {
             // (the hand on its thumb: what the column kept in sight for the focus kept no more, Tree::holds_now)
-            self.tree.focus_holds.remove(self.at) |> ignore
+            self.tree.focus_holds.remove(self.at)
             bar.woke(b, self, d.at)
             bar.held.set(true, loc="ui/src/view/scroll_bar.pion:359:13")
             bar.rested_at(b, self)
@@ -370,7 +370,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             held_y.v = w
             if ratio > 0.0 {
               let was = s.stopped(d.at)
-              s.moved(d.at, went * ratio) |> ignore
+              s.moved(d.at, went * ratio)
               // (what the end cut off the move kept, to be given back first)
               past.v = went - (s.stopped(d.at) - was) / ratio
             }
@@ -382,7 +382,6 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
           }
         }
       }, captures=true)
-      |> ignore
       thumb.box(fn(ink) {
         let long = fn() { Some(track(0.0).1) }
         (if across { ink.height(Live::Is(Some(b.size))).width(Live::By(long)) } else { ink.width(Live::Is(Some(b.size))).height(Live::By(long)) })

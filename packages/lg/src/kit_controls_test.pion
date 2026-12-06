@@ -166,8 +166,8 @@ test "lg_button_and_icon_button_gpu_spot_and_solid_fallback" {
   ui::set_glass_solid(None)
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(r : view::View) -> Unit {
-      let _ = r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-      let _ = liquid_button_node(r, fn() { "Compact" }, fn() -> Unit { () }, height=32.0, px=12.0, sharing=true)
+      r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+      liquid_button_node(r, fn() { "Compact" }, fn() -> Unit { () }, height=32.0, px=12.0, sharing=true)
       let _ = liquid_icon_button_node(
         r,
         fn() { "Orb" },
@@ -220,10 +220,10 @@ test "lg_pill_group_and_button_group_outer_spot_and_spring_scale" {
     let t = lg_case(
       fn(p : view::View) -> Unit {
         let _ = p.box(fn(r : view::View) -> Unit {
-          let _ = r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           let g = liquid_pill_group_node(r, fn(pg : view::View) -> Unit {
             let _ = headless::button(pg, fn() { "Bell" }, fn(_e) -> Unit { () }, fn(b : view::View, _btn : headless::Button) -> Unit {
-              let _ = b
+              b
               .width(view::Live::Is(Some(34.0)))
               .height(view::Live::Is(Some(34.0)))
               .radius(view::Live::Is(17.0))
@@ -370,7 +370,7 @@ test "lg_slider_stops_snap_live_preview_thumb_label_value_bubble" {
   let names = ["Low", "Medium", "High", "Max"]
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(b : view::View) -> Unit {
-      let _ = b.width(view::Live::Is(Some(320.0)))
+      b.width(view::Live::Is(Some(320.0)))
       let _ = liquid_slider_node(
         b,
         fn() { cur.get() },
@@ -455,8 +455,8 @@ test "lg_inputs_placeholder_by_height_by_leading_on_escape_and_solid_edge" {
   let escaped = ui::ref_new(0)
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(b : view::View) -> Unit {
-      let _ = b.width(view::Live::Is(Some(360.0))).gap(view::Live::Is(12.0))
-      let _ = liquid_search_bar_node(
+      b.width(view::Live::Is(Some(360.0))).gap(view::Live::Is(12.0))
+      liquid_search_bar_node(
         b,
         sf,
         placeholder_by=fn() { hint.get() },
@@ -511,9 +511,9 @@ test "lg_prominent_accent_wcag_aa_and_button_prominent_mode" {
     let t = lg_case(
       fn(p : view::View) -> Unit {
         let _ = p.box(fn(r : view::View) -> Unit {
-          let _ = r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          let _ = liquid_button_node(r, fn() { "Primary" }, fn() -> Unit { clicks.v = clicks.v + 1 }, prominent=true)
-          let _ = Button(r, label="Deploy", on_press=fn() -> Unit { clicks.v = clicks.v + 1 }, prominent=true)
+          r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_button_node(r, fn() { "Primary" }, fn() -> Unit { clicks.v = clicks.v + 1 }, prominent=true)
+          Button(r, label="Deploy", on_press=fn() -> Unit { clicks.v = clicks.v + 1 }, prominent=true)
           let _ = liquid_capsule_node(
             r,
             fn(v : view::View) -> Unit {
@@ -627,7 +627,7 @@ test "lg_slider_ios26_elastic_track_thickening_and_zero_relayout" {
   let sval = signals::signal(40.0)
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(w : view::View) -> Unit {
-      let _ = w.width(view::Live::Is(Some(240.0)))
+      w.width(view::Live::Is(Some(240.0)))
       let _ = liquid_slider_node(
         w,
         fn() { sval.get() },
@@ -688,9 +688,9 @@ test "lg_default_buttons_and_icon_buttons_pass_36pt_room_rules" {
   ui::set_glass_solid(None)
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(r : view::View) -> Unit {
-      let _ = r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-      let _ = liquid_button_node(r, fn() { "Save" }, fn() -> Unit { () })
-      let _ = liquid_icon_button_node(
+      r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+      liquid_button_node(r, fn() { "Save" }, fn() -> Unit { () })
+      liquid_icon_button_node(
         r,
         fn() { "Small Icon" },
         fn(v : view::View, ink : () -> Int64) -> Unit { kit_sample_icon(v, 14.0, ink) },
@@ -725,8 +725,8 @@ test "lg_search_bar_centered_caret_theme_ring_and_apple_ui" {
   let t = lg_case(
     fn(p : view::View) -> Unit {
       let _ = p.box(fn(col : view::View) -> Unit {
-        let _ = col.width(view::Live::Is(Some(320.0))).gap(view::Live::Is(16.0))
-        let _ = liquid_search_bar_node(
+        col.width(view::Live::Is(Some(320.0))).gap(view::Live::Is(16.0))
+        liquid_search_bar_node(
           col,
           sf,
           placeholder="Filter 35 parts...",
@@ -867,7 +867,7 @@ test "lg_droplet_role_unscaled_at_strength_and_accessibility_priority" {
     let t = lg_case(fn(p : view::View) -> Unit {
       for item in recipes {
         let g = item.0.at_strength(s)
-        let _ = p.box(fn(b : view::View) -> Unit {
+        p.box(fn(b : view::View) -> Unit {
           let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0))).glass(view::Live::Is(Some(g)))
         })
       }
@@ -976,7 +976,7 @@ test "lg_droplet_role_unscaled_at_strength_and_accessibility_priority" {
   let sl_dd = DampedDrag::new(50.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
   let t_sl = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(b : view::View) -> Unit {
-      let _ = b.width(view::Live::Is(Some(240.0)))
+      b.width(view::Live::Is(Some(240.0)))
       let _ = liquid_slider_node(b, fn() { sl_v.get() }, fn(v) { sl_v.set(v) }, fn() { "Role Slider" }, drag=sl_dd)
     })
   })
@@ -1006,7 +1006,7 @@ test "lg_droplet_role_unscaled_at_strength_and_accessibility_priority" {
   let tab_dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.16)
   let t_tab = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(b : view::View) -> Unit {
-      let _ = b.width(view::Live::Is(Some(300.0)))
+      b.width(view::Live::Is(Some(300.0)))
       let _ = liquid_bottom_tabs_node(
         b,
         ["Home", "Search", "Profile"],
@@ -1034,7 +1034,7 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
     let t_tab = lg_case(
       fn(p : view::View) -> Unit {
         let _ = p.box(fn(b : view::View) -> Unit {
-          let _ = b.width(view::Live::Is(Some(300.0)))
+          b.width(view::Live::Is(Some(300.0)))
           let _ = liquid_bottom_tabs_node(
             b,
             ["Home", "Search", "Profile"],
@@ -1103,12 +1103,12 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
     let ov_sig = signals::signal(1.0)
     let t_ctrl = lg_case(
       fn(p : view::View) -> Unit {
-        let _ = liquid_toggle_node(p, fn() { sw_on.get() }, fn(v) { sw_on.set(v) }, fn() { "SW" }, drag=sw_dd)
-        let _ = p.box(fn(b : view::View) -> Unit {
-          let _ = b.width(view::Live::Is(Some(240.0)))
+        liquid_toggle_node(p, fn() { sw_on.get() }, fn(v) { sw_on.set(v) }, fn() { "SW" }, drag=sw_dd)
+        p.box(fn(b : view::View) -> Unit {
+          b.width(view::Live::Is(Some(240.0)))
           let _ = liquid_slider_node(b, fn() { sl_v.get() }, fn(v) { sl_v.set(v) }, fn() { "SL" }, drag=sl_dd)
         })
-        let _ = liquid_segmented_node(
+        liquid_segmented_node(
           p,
           fn() { ["One", "Two", "Three"] },
           fn() { seg_i.get() },

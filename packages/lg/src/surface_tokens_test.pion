@@ -34,12 +34,12 @@ test "lg_content_containers_default_zero_glass_and_opt_in_floating" {
     let disc_open = signals::signal(true)
     let t = lg_case(
       fn(page : view::View) -> Unit {
-        let _ = liquid_list_node(
+        liquid_list_node(
           page,
           fn() { [LiquidListRow::new(title="Wi-Fi", value="Office", chevron=true)] },
           header=fn() { "Network" },
         )
-        let _ = liquid_disclosure_node(
+        liquid_disclosure_node(
           page,
           fn() { "Details" },
           fn() { disc_open.get() },
@@ -50,7 +50,7 @@ test "lg_content_containers_default_zero_glass_and_opt_in_floating" {
             })
           },
         )
-        let _ = liquid_panel_node(
+        liquid_panel_node(
           page,
           fn(p : view::View) -> Unit {
             let _ = p.box(fn(w : view::View) -> Unit {
@@ -59,19 +59,19 @@ test "lg_content_containers_default_zero_glass_and_opt_in_floating" {
           },
           label=fn() { "Default Panel" },
         )
-        let _ = liquid_card_node(
+        liquid_card_node(
           page,
           200.0,
           72.0,
           fn() { "Default Card" },
           content=fn(c : view::View) -> Unit {
-            let _ = c.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+            c.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
             let _ = c.box(fn(w : view::View) -> Unit {
               let _ = w.words(view::Live::Is("Card Body"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
             })
           },
         )
-        let _ = surface_card_node(
+        surface_card_node(
           page,
           fn(c : view::View) -> Unit {
             let _ = c.box(fn(w : view::View) -> Unit {
@@ -104,12 +104,12 @@ test "lg_content_containers_default_zero_glass_and_opt_in_floating" {
     // Opt-in floating / glass mode emits 4 single-layer Glass::liquid surfaces
     let tg = lg_case(
       fn(page : view::View) -> Unit {
-        let _ = liquid_list_node(
+        liquid_list_node(
           page,
           fn() { [LiquidListRow::new(title="Floating List", value="Glass")] },
           glass=true,
         )
-        let _ = liquid_disclosure_node(
+        liquid_disclosure_node(
           page,
           fn() { "Floating Disclosure" },
           fn() { false },
@@ -117,7 +117,7 @@ test "lg_content_containers_default_zero_glass_and_opt_in_floating" {
           fn(_b : view::View) -> Unit { () },
           glass=true,
         )
-        let _ = liquid_panel_node(
+        liquid_panel_node(
           page,
           fn(p : view::View) -> Unit {
             let _ = p.box(fn(w : view::View) -> Unit {
@@ -152,7 +152,7 @@ test "lg_surface_code_block_wide_and_narrow_320pt_and_jsx" {
     let copies = ui::ref_new(0)
     let t = ui::Tester::tree(
       fn(root : view::View) -> Unit {
-        let _ = root
+        root
         .ground(view::Live::By(fn() { surface().canvas }))
         .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
         .gap(view::Live::Is(12.0))
@@ -185,11 +185,11 @@ test "lg_audit_glass_catches_content_layer_misuse" {
   ui::set_glass_solid(None)
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+      root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
       let _ = liquid_panel_node(
         root,
         fn(p : view::View) -> Unit {
-          let _ = p.width(view::Live::Is(Some(500.0))).height(view::Live::Is(Some(360.0)))
+          p.width(view::Live::Is(Some(500.0))).height(view::Live::Is(Some(360.0)))
           let _ = p.box(fn(w : view::View) -> Unit {
             let _ = w.words(view::Live::Is("Oversized Content Glass"), look=words_at(14.0)).ink(view::Live::By(fn() { colors().content }))
           })
@@ -248,7 +248,7 @@ test "lg_surface_code_block_preserves_multiline_breaks_and_scroll" {
 
       let t = ui::Tester::tree(
         fn(root : view::View) -> Unit {
-          let _ = root
+          root
           .ground(view::Live::By(fn() { surface().canvas }))
           .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
           .gap(view::Live::Is(10.0))
@@ -436,7 +436,7 @@ test "lg_surface_code_block_trims_trailing_newline_and_expands_tabs_preserving_c
 
     let t = ui::Tester::tree(
       fn(root : view::View) -> Unit {
-        let _ = root
+        root
         .ground(view::Live::By(fn() { surface().canvas }))
         .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
         .gap(view::Live::Is(10.0))

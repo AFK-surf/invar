@@ -24,8 +24,8 @@ test "SwipeActions inside View::scrolls: vertical claim blocks subsequent horizo
           .width(view::Live::Is(Some(300.0)))
           .height(view::Live::Is(Some(200.0)))
           .scrolls(scroll, slop=ui::touch_slop(), fn(held : view::View) {
-            let _ = held.box(fn(row : view::View) {
-              let _ = row
+            held.box(fn(row : view::View) {
+              row
                 .width(view::Live::Is(Some(300.0)))
                 .height(view::Live::Is(Some(60.0)))
               sa.bind(row)

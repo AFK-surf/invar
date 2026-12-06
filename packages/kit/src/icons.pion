@@ -140,7 +140,7 @@ fn mount_icon_outlines(
   let k = if viewbox > 0.0 { size / viewbox } else { 1.0 }
   let sw = stroke_width * k
   parent.box(fn(v : view::View) -> Unit {
-    let _ = v
+    v
       .width(view::Live::Is(Some(size)))
       .height(view::Live::Is(Some(size)))
       .shrink(view::Live::Is(0.0))

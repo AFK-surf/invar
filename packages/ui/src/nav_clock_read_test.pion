@@ -5,7 +5,7 @@ import "view"
 test "nav_view s.each carries source loc so drawn_at matches clock_read bar" {
   let nav = Nav::new("home")
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+    root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
     let _ = nav_view(root, nav, fn(_c : Ctx, _p : String) { })
   }, w=400.0, h=600.0)
   nav.push("detail")
@@ -30,7 +30,7 @@ test "nav_view s.each carries source loc so drawn_at matches clock_read bar" {
 test "nav_flat_view s.each carries source loc so drawn_at matches clock_read bar" {
   let nav = Nav::new("home")
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+    root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
     let _ = nav_flat_view(
       root,
       nav,

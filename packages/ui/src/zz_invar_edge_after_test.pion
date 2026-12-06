@@ -47,7 +47,7 @@ test "view_host edge_after: leaf swatch keeps raw translucent edge; unclipped co
   let t2 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(btn : view::View) {
-        let _ = btn
+        btn
           .width(view::Live::Is(Some(100.0)))
           .height(view::Live::Is(Some(40.0)))
           .ground(view::Live::Is(ground_c))
@@ -100,7 +100,7 @@ test "view_host edge_after: leaf swatch keeps raw translucent edge; unclipped co
   let t3 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(card : view::View) {
-        let _ = card
+        card
           .width(view::Live::Is(Some(80.0)))
           .height(view::Live::Is(Some(40.0)))
           .ground(view::Live::Is(0xF2F2F280L))

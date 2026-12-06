@@ -116,7 +116,7 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
     // the field itself over the boxes, its words unseen: a tap there gives it the keys (they take none of their own)
     let typing : signals::Ref[Option[view::View]] = signals::ref_new(None)
     held.box(fn(over) {
-      over.over(view::Live::Is(true)) |> ignore
+      over.over(view::Live::Is(true))
       let f = field(over, input, font_size=font_size, max_lines=1, line=box_h, color=0x00000000L, placeholder_color=0x00000000L, caret_color=0x00000000L, enter_sends=true, ime_action=hostapi::ime_action_number, label=label, edited=fn(t) {
         // (while it takes no typing, put back as it was; else digits only, `length` at most)
         if !enabled() {
@@ -133,23 +133,21 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
           typed(d)
         }
       })
-      f.grow(.Is(1.0)) |> ignore
+      f.grow(.Is(1.0))
       typing.v = Some(f)
       if autofocus {
         input.focus()
       }
     })
-    |> ignore
-    held.lines_up(view::Live::Is(Some(.Middle))) |> ignore
+    held.lines_up(view::Live::Is(Some(.Middle)))
     held.box(fn(boxes) {
       boxes
       .row(view::Live::By(fits))
       .lines_up(view::Live::Is(Some(.Middle)))
       .gap(view::Live::By(fn() { if fits() { gap * scale() * 2.0 + group_gap * scale() } else { gap * scale() } }))
-      |> ignore
       for r in rows {
         boxes.box(fn(group) {
-          group.row(view::Live::Is(true)).gap(view::Live::By(fn() { gap * scale() })) |> ignore
+          group.row(view::Live::Is(true)).gap(view::Live::By(fn() { gap * scale() }))
           for i in r.0..<r.1 {
             group.box(fn(b : view::View) {
               let b = b
@@ -173,7 +171,6 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
               )
               .lines_up(view::Live::Is(Some(.Middle)))
               .lies_along(view::Live::Is(.Middle))
-              |> ignore
               b.show(fn() { i < utf16::len(shown()) }, fn(d) {
                 d
                 .words_runs(view::Live::By(fn() { [text::span(utf16::scalars(shown())[i].to_string(), mono=mono)] }))
@@ -186,13 +183,10 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
                 |> ignore
               })
             })
-            |> ignore
           }
         })
-        |> ignore
       }
     })
-    |> ignore
     // (what it holds followed, whoever writes it; the code told forgotten as it holds less than a code (emptied for the
     // next try): typed again, it is told again)
     held.reacts(shown, fn(d) {

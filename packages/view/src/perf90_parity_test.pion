@@ -29,13 +29,13 @@ test "perf90: fused View::bind and lazy Tree::structured_by settle preserve coun
   let saw_transition_on_mount = signals::ref_new(false)
   let holder : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   let tree = Tree::new(fn(root) {
-    root.width(Is(Some(240.0))).height(Is(Some(120.0))) |> ignore
+    root.width(Is(Some(240.0))).height(Is(Some(120.0)))
     root.box(fn(b) {
       holder.v = Some(b)
       b.ground(By(fn() {
         saw_looks_reading.v = b.tree.looks_reading
         color.get()
-      })).width(By(fn() { Some(100.0) })) |> ignore
+      })).width(By(fn() { Some(100.0) }))
       b.show(fn() { show_flag.get() }, at_once=true, fn(inner) {
         shown_count.v += 1
         saw_transition_on_mount.v = transition_now()
@@ -48,7 +48,7 @@ test "perf90: fused View::bind and lazy Tree::structured_by settle preserve coun
   v90_check(saw_looks_reading.v, "Prop::Ground bind read must see looks_reading == true")
   v90_check(!tree.looks_reading, "looks_reading must be restored to false after initial View::bind")
 
-  tree.frame(240.0, 120.0, now=0.0) |> ignore
+  tree.frame(240.0, 120.0, now=0.0)
   let held0 = tree.bindings_held()
   v90_check(held0 >= 2, "expected >= 2 bindings held")
   v90_check(shown_count.v == 0, "expected shown_count == 0 initially")
@@ -57,7 +57,7 @@ test "perf90: fused View::bind and lazy Tree::structured_by settle preserve coun
   let bound_before = tree.work().bound
   saw_looks_reading.v = false
   color.set(0x445566FFL)
-  tree.frame(240.0, 120.0, now=16.0) |> ignore
+  tree.frame(240.0, 120.0, now=16.0)
   v90_check(tree.work().bound == bound_before + 1, "color update must increment work.bound by 1")
   v90_check(saw_looks_reading.v, "reactive Prop::Ground bind read must see looks_reading == true")
   v90_check(!tree.looks_reading, "looks_reading must be restored to false after reactive View::bind")
@@ -66,15 +66,15 @@ test "perf90: fused View::bind and lazy Tree::structured_by settle preserve coun
   // and lazy `structured_settle` must clear `st.moved` rather than leaking it into a later non-transition mount.
   answering(fn() { transition(fn() { show_flag.set(true) }) })
   v90_check(shown_count.v == 1, "answering must settle show_flag immediately")
-  tree.frame(240.0, 120.0, now=32.0) |> ignore
+  tree.frame(240.0, 120.0, now=32.0)
   v90_check(shown_count.v == 1, "frame after answering must not re-mount")
 
   // Toggle back outside `answering` and `transition`: `transition_now()` must be false (proving `st.moved` was cleared).
   show_flag.set(false)
-  tree.frame(240.0, 120.0, now=48.0) |> ignore
+  tree.frame(240.0, 120.0, now=48.0)
   saw_transition_on_mount.v = true
   show_flag.set(true)
-  tree.frame(240.0, 120.0, now=64.0) |> ignore
+  tree.frame(240.0, 120.0, now=64.0)
   v90_check(shown_count.v == 2, "normal watch re-mount must increment shown_count to 2")
   v90_check(!saw_transition_on_mount.v, "structured_settle must clear st.moved so later non-transition mount sees transition_now() == false")
 
@@ -89,7 +89,7 @@ test "perf90: fused View::bind and lazy Tree::structured_by settle preserve coun
   let bound_after = tree.work().bound
   color.set(0x778899FFL)
   show_flag.set(false)
-  tree.frame(240.0, 120.0, now=80.0) |> ignore
+  tree.frame(240.0, 120.0, now=80.0)
   v90_check(tree.work().bound == bound_after, "stopped bindings must not revive")
   tree.dispose()
 }
@@ -98,9 +98,9 @@ test "perf90: Scroll::drawn_off matches Scroll::drawn_by bit-for-bit across grid
   let sc = Scroll::new()
   let box_at = signals::ref_new(-1)
   let tree = Tree::new(fn(root) {
-    root.width(Is(Some(300.0))).height(Is(Some(200.0))) |> ignore
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
     root.box(fn(b) {
-      b.width(Is(Some(300.0))).height(Is(Some(400.0))) |> ignore
+      b.width(Is(Some(300.0))).height(Is(Some(400.0)))
       box_at.v = b.at
       b.box(fn(row) {
         row.width(Is(Some(300.0))).height(Is(Some(40.0))) |> ignore
@@ -109,7 +109,7 @@ test "perf90: Scroll::drawn_off matches Scroll::drawn_by bit-for-bit across grid
     })
     |> ignore
   })
-  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  tree.frame(300.0, 200.0, now=0.0)
   let at = box_at.v
   let xs = [0.0, 0.33, 12.75, 45.125, 199.9, -3.5]
   let pasts = [0.0, 4.25, -7.8]

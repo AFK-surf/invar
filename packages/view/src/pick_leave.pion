@@ -142,15 +142,15 @@ fn held_on_way(v : View, going : Bool) -> Unit {
   // (worked out again once the change's layout has measured where it goes)
   let told = signals::signal(0, same=fn(a, b) { a == b })
   let share = fn() {
-    told.get() |> ignore
+    told.get()
     // (told as its way is over, View::comes's come_done)
     if v.live() is Some(m) && m.motion.come_said is Some(s) {
       s.get() |> ignore
     }
     show_held_share(v, going, at)
   }
-  v.alpha(Live::By(fn() { row_held_at(share()).0 })) |> ignore
-  v.scale(Live::By(fn() { row_held_at(share()).1 }), about=Pivot::DrawnSide(0.0)) |> ignore
+  v.alpha(Live::By(fn() { row_held_at(share()).0 }))
+  v.scale(Live::By(fn() { row_held_at(share()).1 }), about=Pivot::DrawnSide(0.0))
   signals::after_flush(fn() {
     guard v.live() is Some(_) else { return }
     tree.measured_now()
@@ -230,7 +230,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
   let leaving_faders : Array[(View, Bool, Double, Double, Double)] = []
   let progress_of = fn(way_at : signals::Ref[Double]) {
     fn(p : View) {
-      way_told.get() |> ignore
+      way_told.get()
       // (told as its place's way is over, View::comes's come_done)
       if p.live() is Some(m) && m.motion.come_said is Some(s) {
         s.get() |> ignore
@@ -263,7 +263,6 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         }
         shown * (1.0 - leave_eased(f.going()))
       }))
-      |> ignore
       said.v = tree.said_count
       (k.make)(f)
     }, loc=loc)
@@ -497,7 +496,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
                 n.flex.style.come_at() == held_at else {
                   return
                 }
-                slot.comes(p, tree.along_now(p.at, waits), to, stays=now.none) |> ignore
+                slot.comes(p, tree.along_now(p.at, waits), to, stays=now.none)
                 // (its end, its group's where it is in one: known once the change is made)
                 signals::after_flush(fn() {
                   if p.live() is Some(n) && n.coming {

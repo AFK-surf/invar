@@ -58,7 +58,7 @@ test "browser: a first address not http(s) opens nothing and says why" {
     for u in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "blob:https://e.com/1"] {
       let v = NativeView::browser(u)
       views.push(v)
-      let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
+      native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
     }
   })
   t.frame()
@@ -427,7 +427,7 @@ test "browser: partition and zones told to the host only when given; its address
     for i in 0..<4 {
       let v = NativeView::browser("https://example.com/start", partition=parts[i], leave_zones=zones[i])
       views.push(v)
-      let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+      native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
     }
   })
   t.frame()
@@ -461,7 +461,7 @@ test "browser: a partition dropped is noted and its open browsers cleared, the o
     for p in ["alice", "alice", "bob", ""] {
       let v = NativeView::browser("https://example.com/", partition=p)
       views.push(v)
-      let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+      native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
     }
   })
   t.frame()
@@ -550,7 +550,7 @@ test "browser: a partition with a control character opens none and is never drop
     for p in ["a\u{0}b", "a\nb", "a\u{7f}b", "a\u{1f}"] {
       let v = NativeView::browser("https://example.com/", partition=p)
       views.push(v)
-      let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+      native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
     }
   })
   t.frame()

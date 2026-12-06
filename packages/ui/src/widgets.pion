@@ -52,14 +52,12 @@ pub fn Ctx::segmented(self : Ctx, key : String, labels : Array[String], selected
       self.box(w=Px(item_w), h=Px(30.0), bg=if self.theme.dark { 0x636366FFL } else { 0xFFFFFFFFL }, radius=8.0, shadow=6.0, tx=x, fn() { })
       |> ignore
     })
-    |> ignore
     self.box(dir=Dir::Row, fn() {
       for i, l in labels {
         self.box(w=Px(item_w), h=Px(30.0), align=ACenter, justify=JCenter, id=mix(base, i + 1), fn() {
           self.text(l, size=13.0, weight=if i == sel { 600 } else { 400 }, wrap=false)
           |> ignore
         })
-        |> ignore
       }
     })
     |> ignore

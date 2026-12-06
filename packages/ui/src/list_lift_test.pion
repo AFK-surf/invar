@@ -17,7 +17,7 @@ test "a touch let go alone is no touch called off; one called off, or joined by 
   let t = Tester::new(fn(_c) { () }, w=300.0, h=300.0, platform=1)
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(300.0)))
+      b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(300.0)))
       b.reacts(fn() { b.window_held() }, at_start=false, fn(down : Bool) {
         if !down {
           seen.push(b.window_called_off())
@@ -59,8 +59,8 @@ fn over_in_case(on : signals::Signal[Bool], shown : signals::Signal[Bool]) -> Te
   let t = Tester::new(fn(_c) { () }, w=300.0, h=300.0, platform=0)
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(300.0)))
-      let _ = col.show(fn() { shown.get() }, fn(k : view::View) {
+      col.width(view::Live::Is(Some(300.0)))
+      col.show(fn() { shown.get() }, fn(k : view::View) {
         let _ = k
         .width(view::Live::Is(Some(100.0)))
         .height(view::Live::Is(Some(40.0)))
@@ -70,7 +70,7 @@ fn over_in_case(on : signals::Signal[Bool], shown : signals::Signal[Bool]) -> Te
         .drawn_over_in(col, view::Live::By(fn() { on.get() }))
       })
       for w in [110.0, 120.0] {
-        let _ = col.box(fn(k : view::View) {
+        col.box(fn(k : view::View) {
           let _ = k.width(view::Live::Is(Some(w))).height(view::Live::Is(Some(40.0))).shrink(view::Live::Is(0.0)).ground(view::Live::Is(0x406080FFL))
         })
       }
@@ -141,9 +141,9 @@ test "a key said drawn over its column inside another said so is a fault and is 
   view::fault_told.v = Some(fn(s : String) { told.push(s) })
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(300.0)))
+      col.width(view::Live::Is(Some(300.0)))
       let _ = col.box(fn(outer : view::View) {
-        let _ = outer.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(80.0))).shrink(view::Live::Is(0.0)).drawn_over_in(col, view::Live::Is(true))
+        outer.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(80.0))).shrink(view::Live::Is(0.0)).drawn_over_in(col, view::Live::Is(true))
         let _ = outer.box(fn(inner : view::View) {
           let _ = inner.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0))).shrink(view::Live::Is(0.0)).ground(view::Live::Is(0x204060FFL)).drawn_over_in(outer, view::Live::Is(true))
         })

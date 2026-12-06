@@ -460,7 +460,6 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
       Option::None => None
     }
     self.fly_from(i.node, from, look, Option::None, i.late, from_fn=Some(i.from), within=within, far_of=i.far_of, lead=leads_it, way=collections::opt_map(led, fn(l) { l.2 }), host=in_host, after=in_after, cut_fn=i.cut_from, from_cut=collections::opt_bind(i.cut_from, fn(c) { c(to) }), container=i.container, in_list=i.in_list, particle=i.particle, bare_ground=i.bare)
-    |> ignore
   }
   // (told for this change alone)
   self.carried_rows.clear()
@@ -1703,7 +1702,7 @@ fn Tree::departs(self : Tree, holder : View, v : View) -> Bool {
   if !self.departed(found, v.id(), false) {
     return false
   }
-  holder.park(v) |> ignore
+  holder.park(v)
   if v.alive() && self.nodes[v.at].parent < 0 {
     true
   } else {
@@ -2490,7 +2489,7 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
     guard f.awaits_old && self.alive_id(f.node) && f.from_fn is Some(from_fn) && now - f.start < 100.0 else { continue }
     f.awaits_old = false
     if !laid {
-      self.laid_now() |> ignore
+      self.laid_now()
       laid = true
     }
     let to = self.handle(f.node.at).laid_window_now()
@@ -2860,7 +2859,7 @@ fn Tree::fillers_marked_in(self : Tree, at : Int, lw : Double, lh : Double) -> U
 /// again, in its place, its old copy let go of.
 fn Tree::flight_over(self : Tree, f : Flying) -> Unit {
   guard collections::arr_search_by(self.flights, fn(o) { physical_equal(o, f) }) is Some(i) else { return }
-  collections::arr_remove(self.flights, i) |> ignore
+  collections::arr_remove(self.flights, i)
   let stop = f.stop
   f.stop = fn() { }
   stop()
@@ -2964,7 +2963,7 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     if collections::arr_search_by(tree_motion_auxs.v, fn(it) { physical_equal(it, aux) }) is Some(i) {
       collections::arr_remove(tree_motion_auxs.v, i) |> ignore
     }
-  }) |> ignore
+  })
   aux
 }
 
@@ -3036,7 +3035,7 @@ fn View::flight_read(self : View) -> Option[Flying] {
       c
     }
   }
-  cell.get() |> ignore
+  cell.get()
   self.tree.flying_of(self.at)
 }
 
@@ -3443,7 +3442,6 @@ pub fn View::flies_apart(self : View, loc~ : String = "") -> View {
       apart.remove(at)
     }
   })
-  |> ignore
   self
 }
 
@@ -3465,7 +3463,6 @@ pub fn View::flies_fade(self : View, loc~ : String = "") -> View {
       fade_out.remove(at)
     }
   })
-  |> ignore
   self
 }
 

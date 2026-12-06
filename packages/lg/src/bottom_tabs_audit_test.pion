@@ -13,7 +13,7 @@ test "lg_bottom_tabs_standalone_and_keyboard_focus_passes_apple_ui_light_and_dar
       set_dark(Some(dark))
       let sel = signals::signal(0)
       let t = ui::Tester::tree(fn(root : view::View) {
-        let _ = root
+        root
         .fill()
         .ground(view::Live::By(fn() { surface().canvas }))
         .padding(view::Live::Is((16.0, 24.0, 16.0, 24.0)))
@@ -71,13 +71,13 @@ test "lg_page_shell_with_bottom_tabs_390x844_light_and_dark_before_and_after_scr
       let _ = page_shell_node(
         root,
         fn(body : view::View) {
-          let _ = body.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(12.0))
+          body.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(12.0))
           let mut i = 0
           while i < 18 {
             let idx = i
-            let _ = surface_card_node(body, fn(c : view::View) {
-              let _ = c.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-              let _ = c.words(view::Live::Is("Flow item \{idx}"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink }))
+            surface_card_node(body, fn(c : view::View) {
+              c.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+              c.words(view::Live::Is("Flow item \{idx}"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink }))
               let _ = liquid_button_node(c, fn() { "Inspect \{idx}" }, fn() { content_hits.set(content_hits.get() + 1) }, flat=true, height=30.0)
             })
             i += 1
@@ -141,7 +141,7 @@ test "lg_collapsible_tabs_expanded_and_minimized_passes_apple_ui_light_and_dark"
     let sel = signals::signal(0)
     let min = signals::signal(false)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root
+      root
       .fill()
       .ground(view::Live::By(fn() { surface().canvas }))
       .padding(view::Live::Is((16.0, 24.0, 16.0, 24.0)))
@@ -202,7 +202,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
     // 1. Dialog (including 30pt capsules inside 36pt hit wrappers)
     let open_d = signals::signal(true)
     let td = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      root.fill().ground(view::Live::By(fn() { surface().canvas }))
       let _ = liquid_dialog_node(
         root,
         fn() { open_d.get() },
@@ -219,7 +219,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
     // 2. Drawer (after slide-in transition completes)
     let open_dr = signals::signal(true)
     let tdr = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      root.fill().ground(view::Live::By(fn() { surface().canvas }))
       let _ = liquid_drawer_node(
         root,
         fn() { open_dr.get() },
@@ -239,7 +239,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
     // 3. Sheet (wide & narrow after presentation transition completes)
     let open_sh = signals::signal(true)
     let tsh = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      root.fill().ground(view::Live::By(fn() { surface().canvas }))
       let _ = liquid_sheet_node(
         root,
         fn() { open_sh.get() },
@@ -259,7 +259,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
     // 4. Toast
     let open_t = signals::signal(true)
     let tt = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      root.fill().ground(view::Live::By(fn() { surface().canvas }))
       let _ = liquid_toast_node(
         root,
         fn() { open_t.get() },
@@ -274,14 +274,14 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
 
     // 5. Toolbar + Small (30pt) icon button inside card/toolbar
     let ttb = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0))).gap(view::Live::Is(16.0))
-      let _ = liquid_toolbar_node(root, fn(tb : view::View) {
-        let _ = liquid_button_node(tb, fn() { "Run" }, fn() { () }, flat=true, ghost=true, height=30.0)
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0))).gap(view::Live::Is(16.0))
+      liquid_toolbar_node(root, fn(tb : view::View) {
+        liquid_button_node(tb, fn() { "Run" }, fn() { () }, flat=true, ghost=true, height=30.0)
         let _ = liquid_button_node(tb, fn() { "Stop" }, fn() { () }, flat=true, ghost=true, height=30.0)
       })
       let _ = surface_card_node(root, fn(card : view::View) {
-        let _ = card.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-        let _ = card.words(view::Live::Is("Compact actions"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink }))
+        card.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        card.words(view::Live::Is("Compact actions"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink }))
         let _ = liquid_icon_button_node(
           card,
           fn() { "Refresh" },
@@ -298,14 +298,14 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
     let seg_sel = signals::signal(0)
     let disc_open = signals::signal(true)
     let tnav = ui::Tester::tree(fn(root : view::View) {
-      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(16.0))
-      let _ = liquid_segmented_node(
+      root.fill().ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(16.0))
+      liquid_segmented_node(
         root,
         fn() { ["All", "Active", "Errors"] },
         fn() { seg_sel.get() },
         fn(v) { seg_sel.set(v) },
       )
-      let _ = liquid_disclosure_node(
+      liquid_disclosure_node(
         root,
         fn() { "Advanced" },
         fn() { disc_open.get() },
@@ -350,7 +350,7 @@ test "lg_bottom_tabs_compact_height_default_face_stays_inside_capsule" {
   ) -> Double {
     let sel = signals::signal(0)
     let t = ui::Tester::tree(fn(root : view::View) {
-      let _ = root
+      root
       .fill()
       .ground(view::Live::By(fn() { surface().canvas }))
       .padding(view::Live::Is((16.0, 24.0, 16.0, 24.0)))
@@ -404,8 +404,8 @@ test "lg_bottom_tabs_compact_height_default_face_stays_inside_capsule" {
     t.dispose()
     max_dot_h
   }
-  let _ = check_tabs(["Home", "Search", "Sliders", "Settings"], 44.0, None, "compact_44_icons")
-  let _ = check_tabs(
+  check_tabs(["Home", "Search", "Sliders", "Settings"], 44.0, None, "compact_44_icons")
+  check_tabs(
     ["概览", "搜索", "调校", "设置"],
     44.0,
     Some([
@@ -423,7 +423,7 @@ test "lg_bottom_tabs_compact_height_default_face_stays_inside_capsule" {
   if !(dot44 > 0.0 && dot44 < dot50 && dot50 < dot55 && dot55 < dot60 && (dot60 - 16.0).abs() < 0.01) {
     panic("fallback dot size must scale monotonically up to 16pt: 44=\{dot44} 50=\{dot50} 55=\{dot55} tabs_h=\{dot60}")
   }
-  let _ = check_tabs(["Home", "Search", "Sliders", "Settings"], tabs_h, None, "default_tabs_h_icons")
+  check_tabs(["Home", "Search", "Sliders", "Settings"], tabs_h, None, "default_tabs_h_icons")
   set_dark(None)
 }
 
@@ -432,7 +432,7 @@ test "lg_liquid_popover_default_passes_corner_clearance_and_cramped_override_is_
   // 1. Default liquid_popover_node (radius=16, pad=12) passes assert_apple_ui including corner_clearance_faults.
   let open_ok = signals::signal(true)
   let t_ok = ui::Tester::tree(fn(root : view::View) {
-    let _ = root
+    root
     .fill()
     .ground(view::Live::By(fn() { surface().canvas }))
     .padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
@@ -443,25 +443,25 @@ test "lg_liquid_popover_default_passes_corner_clearance_and_cramped_override_is_
       fn(v) { open_ok.set(v) },
       fn() { "Display" },
       fn(b : view::View, _d : headless::Disclosure) {
-        let _ = b.width(view::Live::Is(Some(88.0))).height(view::Live::Is(Some(36.0)))
+        b.width(view::Live::Is(Some(88.0))).height(view::Live::Is(Some(36.0)))
         let _ = b.box(fn(lbl : view::View) {
           let _ = lbl.words(view::Live::Is("Display"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
         })
       },
       fn() { "Display Options" },
       fn(body : view::View) {
-        let _ = body.gap(view::Live::Is(6.0))
-        let _ = body.box(fn(hdr : view::View) {
+        body.gap(view::Live::Is(6.0))
+        body.box(fn(hdr : view::View) {
           let _ = hdr.words(view::Live::Is("Group by"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
         })
-        let _ = body.box(fn(row1 : view::View) {
-          let _ = row1.height(view::Live::Is(Some(32.0)))
+        body.box(fn(row1 : view::View) {
+          row1.height(view::Live::Is(Some(32.0)))
           let _ = row1.box(fn(w : view::View) {
             let _ = w.words(view::Live::Is("Status"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
           })
         })
         let _ = body.box(fn(row2 : view::View) {
-          let _ = row2.height(view::Live::Is(Some(32.0)))
+          row2.height(view::Live::Is(Some(32.0)))
           let _ = row2.box(fn(w : view::View) {
             let _ = w.words(view::Live::Is("Priority"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
           })
@@ -476,7 +476,7 @@ test "lg_liquid_popover_default_passes_corner_clearance_and_cramped_override_is_
   // 2. Cramped override (radius=24, pad=6) on a real multi-row popover crowds the top-left label into the 24pt corner arc and is caught.
   let open_bad = signals::signal(true)
   let t_bad = ui::Tester::tree(fn(root : view::View) {
-    let _ = root
+    root
     .fill()
     .ground(view::Live::By(fn() { surface().canvas }))
     .padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
@@ -487,25 +487,25 @@ test "lg_liquid_popover_default_passes_corner_clearance_and_cramped_override_is_
       fn(v) { open_bad.set(v) },
       fn() { "Display" },
       fn(b : view::View, _d : headless::Disclosure) {
-        let _ = b.width(view::Live::Is(Some(88.0))).height(view::Live::Is(Some(36.0)))
+        b.width(view::Live::Is(Some(88.0))).height(view::Live::Is(Some(36.0)))
         let _ = b.box(fn(lbl : view::View) {
           let _ = lbl.words(view::Live::Is("Display"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
         })
       },
       fn() { "Display Options" },
       fn(body : view::View) {
-        let _ = body.gap(view::Live::Is(6.0))
-        let _ = body.box(fn(hdr : view::View) {
+        body.gap(view::Live::Is(6.0))
+        body.box(fn(hdr : view::View) {
           let _ = hdr.words(view::Live::Is("Group by"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
         })
-        let _ = body.box(fn(row1 : view::View) {
-          let _ = row1.height(view::Live::Is(Some(32.0)))
+        body.box(fn(row1 : view::View) {
+          row1.height(view::Live::Is(Some(32.0)))
           let _ = row1.box(fn(w : view::View) {
             let _ = w.words(view::Live::Is("Status"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
           })
         })
         let _ = body.box(fn(row2 : view::View) {
-          let _ = row2.height(view::Live::Is(Some(32.0)))
+          row2.height(view::Live::Is(Some(32.0)))
           let _ = row2.box(fn(w : view::View) {
             let _ = w.words(view::Live::Is("Priority"), look=words_at(13.0)).ink(view::Live::By(fn() { surface().ink }))
           })

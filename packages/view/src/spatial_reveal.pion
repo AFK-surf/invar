@@ -95,7 +95,6 @@ pub fn View::spatial_reveal(self : View, into start_at : Live[Double], line_ms? 
       _ => ()
     }
   })
-  |> ignore
   self
 }
 

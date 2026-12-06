@@ -318,7 +318,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         let laid = field.laid(font_size=size(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim)
         // (its words as written followed as well as with what is composed: what is composed put in as written shows
         // the same, its look's not, EditorState::look_shown)
-        field.text() |> ignore
+        field.text()
         st.looked = Option::None
         let (shown, spans) = st.look_shown()
         // (and how its stretches are set, Field::sets: bold words are wider, so measured again as that changes)
@@ -370,7 +370,6 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     .on_wheel_moves(fn(w) { tree_field_wheel(id, w) })
     // (its editor no longer the window's as it is let go, whatever lets it go)
     .owns(fn() { in_tree_window(f.tree, fn() { tree_field_gone(id) }) })
-    |> ignore
     // (the focus asked for it before it was held: given it now, it able to take it, Field::focus)
     if st.focus_asked {
       st.focus_asked = false
@@ -402,7 +401,7 @@ pub fn Field::focus(self : Field) -> Unit {
             pending_focus_field.v = Some(self.st)
           }
         } else {
-          let _ = tf.view.tree.focus_to(Some(id))
+          tf.view.tree.focus_to(Some(id))
           self.st.focus_asked = true
         }
       }
@@ -464,7 +463,7 @@ pub fn Field::let_go(self : Field) -> Unit {
 pub fn Field::focused(self : Field) -> Bool {
   // (followed whoever holds it as it is read, or none yet: what read it before its field of the tree was made, which
   // the focus then comes to, told as it does, not left reading none)
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   match active_pending_focus_field() {
     Some(p) if physical_equal(p, self.st) => return true
     _ => ()
@@ -503,8 +502,8 @@ pub fn Field::parked(self : Field) -> Bool {
     _ if collections::opt_map_or(c.editors.get(self.st.built_id), false, fn(e) { physical_equal(e, self.st) }) => self.st.built_id
     _ => 0
   }
-  hand.focus_id.get() |> ignore
-  c.has_focus(id) |> ignore
+  hand.focus_id.get()
+  c.has_focus(id)
   c.focus_parked(id)
 }
 
@@ -578,7 +577,7 @@ fn tree_field_focus(id : view::NodeId) -> Unit {
 /// What may take input in the window's tree settled (view_modals_told): the last field of the tree's whose asked focus
 /// waited on its part coming into use (tree_field_kept_asked) and can now take it, given it at this cause's moment.
 fn tree_fields_asked_told() -> Unit {
-  let _ = active_pending_focus_field()
+  active_pending_focus_field()
   if tree_fields_asked.is_empty() {
     return
   }
@@ -678,7 +677,7 @@ pub fn field_sends_by(f : view::View, by : () -> (Bool, Bool)) -> Unit {
 /// nothing focused, made as nodes).
 pub fn field_has_focus() -> Bool {
   sync_ctx_focus_from_tree()
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   let c = g()
   c.focus != 0 && c.editors.contains(c.focus)
 }
@@ -746,7 +745,6 @@ pub fn field_backdrop(v : view::View, field : Field, enabled? : () -> Bool) -> U
   .on_press(fn() { })
   .cursor(view::Live::By(fn() { if enabled() { Some(view::Cursor::IBeam) } else { None } }))
   .as_ground()
-  |> ignore
   field_menu_on(v, field, enabled=enabled)
 }
 
@@ -759,7 +757,7 @@ pub fn field_menu_on(v : view::View, field : Field, enabled? : () -> Bool) -> Un
 
   let id = v.id()
   in_tree_window(v.tree, fn() { tree_field_menu_areas.set(id, (field, enabled)) })
-  v.owns(fn() { in_tree_window(v.tree, fn() { tree_field_menu_areas.remove(id) }) }) |> ignore
+  v.owns(fn() { in_tree_window(v.tree, fn() { tree_field_menu_areas.remove(id) }) })
   v.on_menu(fn(m) {
     if enabled() {
       field.open_menu(m.wx, m.wy)
@@ -1553,7 +1551,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   let fb = self.tree_field_box(id, tf, ux, uy, w, h)
   let st = tf.st
   // (painted again as what is its own changes it (tree_field_redraw), and with the clock while its words are flung on)
-  tree_fields_drawn.v.get() |> ignore
+  tree_fields_drawn.v.get()
   // (in its colours as they are now, as this frame's paint reads them: `colors_by`)
   match tf.view.lent(tree_field_colors_lent) {
     Some(colors) => {
@@ -1687,7 +1685,7 @@ fn placeholder_crossfade(f : view::View, field : Field, by : () -> String, shown
     value_at(f.drawn_while(fn(t) { t < ends }))
   })
   let off : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  f.owns(fn() { (off.v)() }) |> ignore
+  f.owns(fn() { (off.v)() })
   f.reacts(by, fn(wanted) {
     (off.v)()
     off.v = fn() { }

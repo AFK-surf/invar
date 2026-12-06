@@ -163,7 +163,7 @@ pub fn liquid_capsule_decorate(
       has_press_scale: false,
       rest_glass: fn() { resolve_base_glass(None) },
     }
-    let _ = v.lends(liquid_pill_trigger_lent, trig_scope)
+    v.lends(liquid_pill_trigger_lent, trig_scope)
     Some(trig_scope)
   } else {
     None
@@ -172,7 +172,7 @@ pub fn liquid_capsule_decorate(
     Some(trig) => Some(trig.fx)
     None => None
   }
-  let _ = v.glass(
+  v.glass(
     // invar-audit-allow: E008, E007 (morph_glass Ref invalidated via trig.fx.get(); placed_window_now reads laid-out bounds)
     view::Live::By(fn() {
       if !is_active() {
@@ -301,7 +301,7 @@ pub fn liquid_capsule_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(v : view::View) -> Unit {
-    let _ = liquid_capsule_decorate(
+    liquid_capsule_decorate(
       v,
       tone=tone,
       min_height=min_height,
@@ -343,7 +343,7 @@ pub fn liquid_press_glass_decorate(
     None => InteractiveHighlight::new()
   }
   ih.attach(b)
-  let _ = b
+  b
   .scale(
     view::Live::By(fn() {
       if ui::reduced_motion() {
@@ -431,7 +431,7 @@ pub fn liquid_lift_shell_decorate(
     }
     None => ()
   }
-  let _ = v
+  v
   .glass(
     view::Live::By(fn() {
       let k = t()

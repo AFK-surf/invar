@@ -28,14 +28,14 @@ test "view: focus_within tracks direct, descendant, sibling isolation, lazy read
       root.show(fn() { show_a.get() }, fn(a : View) -> Unit {
         box_a_ref.v = Some(a)
         let _ = a.box(fn(inner : View) -> Unit {
-          let _ = inner.focusable(Live::Is(true))
+          inner.focusable(Live::Is(true))
           btn_a_ref.v = Some(inner)
         })
       })
       let _ = root.box(fn(b : View) -> Unit {
         box_b_ref.v = Some(b)
         let _ = b.box(fn(inner : View) -> Unit {
-          let _ = inner.focusable(Live::Is(true))
+          inner.focusable(Live::Is(true))
           btn_b_ref.v = Some(inner)
         })
       })
@@ -96,24 +96,24 @@ test "view: on_focused_key and on_focused_key_first block key stealing from unfo
 
   let tree = Tree::new(
     fn(root : View) -> Unit {
-      let _ = root.box(fn(a : View) -> Unit {
-        let _ = a.on_focused_key(fn(k : Key) -> Bool {
+      root.box(fn(a : View) -> Unit {
+        a.on_focused_key(fn(k : Key) -> Bool {
           a_keys.push(k.code)
           true
         })
         let _ = a.box(fn(inner : View) -> Unit {
-          let _ = inner.focusable(Live::Is(true))
+          inner.focusable(Live::Is(true))
           btn_a_ref.v = Some(inner)
         })
       })
       // B is drawn AFTER A (topmost in Tree::key_at order): without on_focused_key it would steal A's keys.
       let _ = root.box(fn(b : View) -> Unit {
-        let _ = b.on_focused_key_first(fn(k : Key) -> Bool {
+        b.on_focused_key_first(fn(k : Key) -> Bool {
           b_first_keys.push(k.code)
           k.code == 42
         })
         let _ = b.box(fn(inner : View) -> Unit {
-          let _ = inner.focusable(Live::Is(true)).on_focused_key(fn(k : Key) -> Bool {
+          inner.focusable(Live::Is(true)).on_focused_key(fn(k : Key) -> Bool {
             b_keys.push(k.code)
             true
           })
@@ -125,7 +125,7 @@ test "view: on_focused_key and on_focused_key_first block key stealing from unfo
   )
   let btn_a = fw_some(btn_a_ref.v, "btn_a missing")
   let btn_b = fw_some(btn_b_ref.v, "btn_b missing")
-  let _ = tree.frame(400.0, 200.0)
+  tree.frame(400.0, 200.0)
 
   // Nothing focused -> neither handler steals keys.
   let taken0 = tree.key_at(42, 0, 0.0)
@@ -171,7 +171,7 @@ test "view: focus_within stays consistent under synchronous focus redirect from 
   ])
   let tree = Tree::new(
     fn(root : View) {
-      let _ = root.keymap(Live::Is(km)).on_action("x", fn(_) { true })
+      root.keymap(Live::Is(km)).on_action("x", fn(_) { true })
       for i = 0; i < 3; i = i + 1 {
         let v = root.box(fn(_ : View) { () }).focusable(Live::Is(true))
         nodes.push(v)
@@ -179,10 +179,10 @@ test "view: focus_within stays consistent under synchronous focus redirect from 
     },
     time=fn() { 0.0 },
   )
-  let _ = tree.frame(200.0, 100.0)
-  let _ = nodes[0].ask_focus()
-  let _ = nodes[1].focus_within()
-  let _ = nodes[2].focus_within()
+  tree.frame(200.0, 100.0)
+  nodes[0].ask_focus()
+  nodes[1].focus_within()
+  nodes[2].focus_within()
   let stop = signals::effect(fn() {
     if tree.keys_ended() == KeysEnd::FocusMoved {
       let _ = nodes[2].ask_focus()
@@ -192,7 +192,7 @@ test "view: focus_within stays consistent under synchronous focus redirect from 
     tree.stroke(65, 0, 1.0, from=Some(nodes[0].id())) && tree.keys_pending().length() == 1,
     "expected pending chord after first key",
   )
-  let _ = nodes[1].ask_focus()
+  nodes[1].ask_focus()
   let real = nodes[2].has_focus_within()
   let b = nodes[1].focus_within()
   let c = nodes[2].focus_within()
@@ -211,7 +211,7 @@ test "view: focus_within skips common ancestor suffix cleanly on deep sibling sw
       let mut cur = root
       for d = 0; d < 64; d = d + 1 {
         let next_ref : signals::Ref[Option[View]] = signals::ref_new(none_v)
-        let _ = cur.box(fn(child : View) {
+        cur.box(fn(child : View) {
           next_ref.v = Some(child)
         })
         cur = fw_some(next_ref.v, "chain child missing")
@@ -219,12 +219,12 @@ test "view: focus_within skips common ancestor suffix cleanly on deep sibling sw
           mid_ref.v = Some(cur)
         }
       }
-      let _ = cur.box(fn(a : View) {
-        let _ = a.focusable(Live::Is(true))
+      cur.box(fn(a : View) {
+        a.focusable(Live::Is(true))
         leaf_a_ref.v = Some(a)
       })
       let _ = cur.box(fn(b : View) {
-        let _ = b.focusable(Live::Is(true))
+        b.focusable(Live::Is(true))
         leaf_b_ref.v = Some(b)
       })
     },

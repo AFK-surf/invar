@@ -22,7 +22,7 @@ struct FakeRead {
 fn fake_read_next(f : FakeHost, view : Int, out : FixedArray[Double]) -> Int {
   for i, r in f.reads {
     if r.view == view {
-      collections::arr_remove(f.reads, i) |> ignore
+      collections::arr_remove(f.reads, i)
       out[0] = r.offset
       out[1] = r.length.to_double()
       if r.req > 0 {

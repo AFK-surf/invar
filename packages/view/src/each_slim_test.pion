@@ -140,35 +140,35 @@ test "each_slim: gone_rows come_back, ended cleanup, splits, and pop_leave" {
     )
     |> ignore
   })
-  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  tree.frame(200.0, 200.0, now=0.0)
   es_check(es_arr_len(row_ats, 1) == 1 && es_int(last_vals, 1) == 10, "initial row 1")
 
   // Remove key 1 (enters gone_rows while leaving for 200ms), then bring it back at t=50ms -> come_back reuses node & signal.
   items.set([(2, 20), (3, 30)])
-  tree.frame(200.0, 200.0, now=10.0) |> ignore
+  tree.frame(200.0, 200.0, now=10.0)
   items.set([(1, 11), (2, 20), (3, 30)])
-  tree.frame(200.0, 200.0, now=50.0) |> ignore
+  tree.frame(200.0, 200.0, now=50.0)
   es_check(es_arr_len(row_ats, 1) == 1, "come_back must reuse leaving node")
   es_check(es_int(last_vals, 1) == 11, "come_back must update reused signal to 11")
 
   // Remove key 2 and let its 200ms leave finish -> ended cleanup drops slot, re-add makes fresh row.
   items.set([(1, 11), (3, 30)])
-  tree.frame(200.0, 200.0, now=60.0) |> ignore
-  tree.frame(200.0, 200.0, now=400.0) |> ignore
+  tree.frame(200.0, 200.0, now=60.0)
+  tree.frame(200.0, 200.0, now=400.0)
   items.set([(1, 12), (2, 22), (3, 30)])
-  tree.frame(200.0, 200.0, now=410.0) |> ignore
+  tree.frame(200.0, 200.0, now=410.0)
   es_check(es_arr_len(row_ats, 2) == 2, "expired gone_row must recreate row on re-add")
   es_check(es_int(last_vals, 2) == 22 && es_int(last_vals, 1) == 12, "recreated row 2 receives 22")
 
   // Trigger splits(3) -> old row leaves and fresh row is mounted for key 3.
   split_key.v = 3
   items.set([(1, 12), (2, 22), (3, 33)])
-  tree.frame(200.0, 200.0, now=420.0) |> ignore
+  tree.frame(200.0, 200.0, now=420.0)
   split_key.v = -1
   es_check(es_arr_len(row_ats, 3) == 2, "splits must create a fresh row for key 3")
   es_check(es_int(last_vals, 3) == 33, "split fresh row receives 33")
   items.set([(1, 12), (2, 22), (3, 34)])
-  tree.frame(200.0, 200.0, now=430.0) |> ignore
+  tree.frame(200.0, 200.0, now=430.0)
   es_check(es_int(last_vals, 3) == 34, "post-split updates target new row 3")
   tree.dispose()
 
@@ -193,12 +193,12 @@ test "each_slim: gone_rows come_back, ended cleanup, splits, and pop_leave" {
     )
     |> ignore
   })
-  p_tree.frame(200.0, 200.0, now=0.0) |> ignore
+  p_tree.frame(200.0, 200.0, now=0.0)
   p_items.set([(2, 200)])
-  p_tree.frame(200.0, 200.0, now=10.0) |> ignore
+  p_tree.frame(200.0, 200.0, now=10.0)
   // Re-adding key 1 while pop_leave animation runs must mount a fresh row (never come_back).
   p_items.set([(1, 101), (2, 200)])
-  p_tree.frame(200.0, 200.0, now=20.0) |> ignore
+  p_tree.frame(200.0, 200.0, now=20.0)
   es_check(p_made.v == 3 && p_val.v == 101, "pop_leave row must not come_back and fresh row gets 101")
   p_tree.dispose()
 }

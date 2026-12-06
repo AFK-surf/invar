@@ -36,10 +36,10 @@ fn multi_line_pick_tester(platform : Int) -> (Tester, Array[Option[view::NodeId]
   ]
   set_view_app(fn(root) {
     let _ = root.box(fn(page) {
-      let _ = page.padding(view::Live::Is((16.0, 140.0, 16.0, 16.0)))
+      page.padding(view::Live::Is((16.0, 140.0, 16.0, 16.0)))
       words_picked(page)
-      let _ = picked_bar(page)
-      let _ = page.box(fn(n) {
+      picked_bar(page)
+      page.box(fn(n) {
         let _ = n
         .width(view::Live::Is(Some(320.0)))
         .words_runs(
@@ -59,7 +59,7 @@ fn multi_line_pick_tester(platform : Int) -> (Tester, Array[Option[view::NodeId]
         )
       })
       let _ = root.box(fn(over_layer) {
-        let _ = over_layer.over(view::Live::Is(true)).over_all(view::Live::Is(true))
+        over_layer.over(view::Live::Is(true)).over_all(view::Live::Is(true))
         let _ = over_layer.show(
           fn() { picked_now() is Some(p) && p.finger },
           fn(holds) {
@@ -220,22 +220,22 @@ test "selection bubble: picked_box_piece uses per-paragraph stays_bounds when se
   }
   set_view_app(fn(root) {
     let _ = root.box(fn(page) {
-      let _ = page.padding(view::Live::Is((16.0, 120.0, 16.0, 16.0))).gap(view::Live::Is(28.0))
+      page.padding(view::Live::Is((16.0, 120.0, 16.0, 16.0))).gap(view::Live::Is(28.0))
       words_picked(page)
-      let _ = picked_bar(page)
-      let _ = page.box(fn(n) {
+      picked_bar(page)
+      page.box(fn(n) {
         p1_id[0] = Some(n.id())
         let _ = n.width(view::Live::Is(Some(320.0))).words_runs(view::Live::Is(mk_run("First paragraph outside clipped container with several words")), ink=0x222222FFL, look=look)
       })
-      let _ = page.box(fn(cb) {
-        let _ = cb.clips(view::Live::Is(true)).padding(view::Live::Is((8.0, 8.0, 8.0, 8.0)))
+      page.box(fn(cb) {
+        cb.clips(view::Live::Is(true)).padding(view::Live::Is((8.0, 8.0, 8.0, 8.0)))
         let _ = cb.box(fn(n) {
           p2_id[0] = Some(n.id())
           let _ = n.width(view::Live::Is(Some(300.0))).words_runs(view::Live::Is(mk_run("Second paragraph inside clipped code box")), ink=0x222222FFL, look=look)
         })
       })
       let _ = root.box(fn(over_layer) {
-        let _ = over_layer.over(view::Live::Is(true)).over_all(view::Live::Is(true))
+        over_layer.over(view::Live::Is(true)).over_all(view::Live::Is(true))
         let _ = over_layer.show(
           fn() { picked_now() is Some(p) && p.finger },
           fn(holds) {

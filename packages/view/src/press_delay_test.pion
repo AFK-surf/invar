@@ -20,14 +20,14 @@ test "press_delay_in_scroll: pressed() stays immediate; press_shown() delays in 
   let show_vert : signals::Signal[Bool] = signals::signal(true)
   let vert_shown_flips = ref_new(0)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.box(fn(out : View) {
-      let _ = out.width(Is(Some(100.0))).height(Is(Some(40.0))).presses(Is(true))
+    root.box(fn(out : View) {
+      out.width(Is(Some(100.0))).height(Is(Some(40.0))).presses(Is(true))
       outside_v.v = Some(out)
     })
-    let _ = root.box(fn(sc : View) {
+    root.box(fn(sc : View) {
       let _ = sc.width(Is(Some(200.0))).height(Is(Some(120.0))).scrolls(Scroll::new(), fn(held : View) {
         held.show(at_once=true, fn() { show_vert.get() }, fn(v : View) {
-          let _ = v.width(Is(Some(200.0))).height(Is(Some(40.0))).presses(Is(true))
+          v.width(Is(Some(200.0))).height(Is(Some(40.0))).presses(Is(true))
           v.reacts(fn() { v.press_shown() }, at_start=false, fn(on : Bool) {
             if on {
               vert_shown_flips.v = vert_shown_flips.v + 1
@@ -42,9 +42,9 @@ test "press_delay_in_scroll: pressed() stays immediate; press_shown() delays in 
     })
     let _ = root.box(fn(sc : View) {
       let _ = sc.width(Is(Some(200.0))).height(Is(Some(50.0))).scrolls(Scroll::across(), fn(held : View) {
-        let _ = held.row(Is(true))
-        let _ = held.box(fn(h : View) {
-          let _ = h.width(Is(Some(80.0))).height(Is(Some(40.0))).presses(Is(true))
+        held.row(Is(true))
+        held.box(fn(h : View) {
+          h.width(Is(Some(80.0))).height(Is(Some(40.0))).presses(Is(true))
           horiz_v.v = Some(h)
         })
         let _ = held.box(fn(pad : View) {
@@ -54,7 +54,7 @@ test "press_delay_in_scroll: pressed() stays immediate; press_shown() delays in 
     })
   })
   tree.press_delay_in_scroll(fn() { delay_ms.v })
-  let _ = tree.frame(300.0, 400.0, now=0.0)
+  tree.frame(300.0, 400.0, now=0.0)
   let out = match outside_v.v { Some(v) => v; None => panic("missing outside_v") }
   let vert = match vert_v.v { Some(v) => v; None => panic("missing vert_v") }
   let horiz = match horiz_v.v { Some(v) => v; None => panic("missing horiz_v") }
@@ -123,7 +123,7 @@ test "press_delay_in_scroll: pressed() stays immediate; press_shown() delays in 
   let t6 = 800.0
   tree.event(t6, fn() { tree.hold_press(vert.id()) })
   show_vert.set(false)
-  let _ = tree.frame(300.0, 400.0, now=t6 + 20.0)
+  tree.frame(300.0, 400.0, now=t6 + 20.0)
   let holder_after_dispose = tree.holder()
   tree.advance(t6 + press_delay_past_ms)
   debug_assert(holder_after_dispose is None && vert_shown_flips.v == flips_before_dispose, "disposing pending node cancels timer and clears holder")

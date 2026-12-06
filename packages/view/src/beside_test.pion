@@ -5,13 +5,13 @@ test "beside while_seen respects scroll top_covered and flips below floating top
   let mut id_b : Option[NodeId] = Option::None
   let t = Tree::new(
     fn(root) {
-      let _ = root.box(fn(col) {
+      root.box(fn(col) {
         let _ = col
         .width(Live::Is(Some(390.0)))
         .height(Live::Is(Some(400.0)))
         .scrolls(scroll, top_covered=fn() { 70.0 }, fn(held) {
-          let _ = held.box(fn(pad) { let _ = pad.height(Live::Is(Some(80.0))) })
-          let _ = held.box(fn(r) {
+          held.box(fn(pad) { let _ = pad.height(Live::Is(Some(80.0))) })
+          held.box(fn(r) {
             id_a = Some(r.id())
             let _ = r.width(Live::Is(Some(300.0))).height(Live::Is(Some(30.0)))
           })
@@ -34,7 +34,7 @@ test "beside while_seen respects scroll top_covered and flips below floating top
     },
     time=fn() { 0.0 },
   )
-  let _ = t.frame(390.0, 400.0)
+  t.frame(390.0, 400.0)
   match id_b {
     Some(bid) =>
     match t.drawn_of(bid) {
@@ -56,9 +56,9 @@ test "beside ignores transient morph_overlay offset and scale on anchor and its 
   let t = Tree::new(
     fn(root) {
       let mut id_a : Option[NodeId] = Option::None
-      let _ = root.box(fn(pill) {
-        let _ = pill.width(Live::Is(Some(140.0))).height(Live::Is(Some(36.0))).offset(Live::Is((60.0, 40.0)))
-        let _ = pill.morph_overlay(
+      root.box(fn(pill) {
+        pill.width(Live::Is(Some(140.0))).height(Live::Is(Some(36.0))).offset(Live::Is((60.0, 40.0)))
+        pill.morph_overlay(
           offset=Live::By(fn() { (0.0, ov_y.get()) }),
           scale=Live::By(fn() { ov_s.get() }),
         )
@@ -83,12 +83,12 @@ test "beside ignores transient morph_overlay offset and scale on anchor and its 
     },
     time=fn() { 0.0 },
   )
-  let _ = t.frame(400.0, 300.0)
+  t.frame(400.0, 300.0)
   let bid = match id_b { Some(id) => id; Option::None => halt::saying("missing beside id") }
   let rest = match t.drawn_of(bid) { Some(p) => p; Option::None => halt::saying("missing rest beside") }
   ov_y.set(-9.8)
   ov_s.set(0.96)
-  let _ = t.frame(400.0, 300.0)
+  t.frame(400.0, 300.0)
   let recoiled = match t.drawn_of(bid) { Some(p) => p; Option::None => halt::saying("missing recoiled beside") }
   if (recoiled.x - rest.x).abs() > 0.01 || (recoiled.y - rest.y).abs() > 0.01 {
     halt::saying("beside drifted under morph_overlay recoil: rest=(\{rest.x}, \{rest.y}) recoiled=(\{recoiled.x}, \{recoiled.y})")
@@ -106,11 +106,11 @@ test "placed_window_base_now excludes morph_overlay offsets across frames and mi
     fn(root) {
       let _ = root.box(fn(pill) {
         pill_v = Some(pill)
-        let _ = pill.width(Live::Is(Some(140.0))).height(Live::Is(Some(36.0))).offset(Live::Is((60.0, 40.0)))
-        let _ = pill.morph_overlay(
+        pill.width(Live::Is(Some(140.0))).height(Live::Is(Some(36.0))).offset(Live::Is((60.0, 40.0)))
+        pill.morph_overlay(
           offset=Live::By(fn() { (0.0, ov_y.get()) }),
           ground_drawn=Live::By(fn() {
-            let _ = ov_y.get()
+            ov_y.get()
             let (_, by, _, _) = pill.placed_window_base_now()
             probe_y.v = by
             ground_as_laid
@@ -118,14 +118,14 @@ test "placed_window_base_now excludes morph_overlay offsets across frames and mi
         )
         let _ = pill.box(fn(btn) {
           btn_v = Some(btn)
-          let _ = btn.width(Live::Is(Some(40.0))).height(Live::Is(Some(36.0))).offset(Live::Is((12.0, 0.0)))
+          btn.width(Live::Is(Some(40.0))).height(Live::Is(Some(36.0))).offset(Live::Is((12.0, 0.0)))
           let _ = btn.morph_overlay(offset=Live::By(fn() { (child_x.get(), 0.0) }))
         })
       })
     },
     time=fn() { 0.0 },
   )
-  let _ = t.frame(400.0, 300.0)
+  t.frame(400.0, 300.0)
   let pill = match pill_v { Some(v) => v; Option::None => halt::saying("missing pill") }
   let btn = match btn_v { Some(v) => v; Option::None => halt::saying("missing btn") }
   let (px0, py0, pw0, ph0) = pill.placed_window_base_now()
@@ -138,7 +138,7 @@ test "placed_window_base_now excludes morph_overlay offsets across frames and mi
   }
   ov_y.set(-12.5)
   child_x.set(18.0)
-  let _ = t.frame(400.0, 300.0)
+  t.frame(400.0, 300.0)
   let (_, placed_y, _, _) = pill.placed_window_now()
   if (placed_y - 27.5).abs() > 0.01 {
     halt::saying("expected placed_window_now to include overlay recoil: got \{placed_y}")
@@ -150,7 +150,7 @@ test "placed_window_base_now excludes morph_overlay offsets across frames and mi
   }
   // Mutate overlay again so `.Place` bindings see new `overlay_dy` before `Tree::place()` runs
   ov_y.set(-4.0)
-  let _ = t.frame(400.0, 300.0)
+  t.frame(400.0, 300.0)
   if (probe_y.v - 40.0).abs() > 0.01 {
     halt::saying("placed_window_base_now drifted mid-turn before Tree::place: got \{probe_y.v}")
   }

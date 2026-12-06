@@ -12,9 +12,9 @@ test "rooms_parity: scrollable list with active scrollbar thumb and scrolled-off
   let sc = view::Scroll::new()
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
       let _ = root.box(fn(panel : view::View) {
-        let _ = panel
+        panel
           .width(view::Live::Is(Some(220.0)))
           .height(view::Live::Is(Some(180.0)))
           .clips(view::Live::Is(true))
@@ -27,7 +27,7 @@ test "rooms_parity: scrollable list with active scrollbar thumb and scrolled-off
             let mut i = 0
             while i < 12 {
               let idx = i
-              let _ = inner.box(fn(row : view::View) {
+              inner.box(fn(row : view::View) {
                 let _ = row
                   .width(view::Live::Is(Some(220.0)))
                   .height(view::Live::Is(Some(36.0)))
@@ -69,16 +69,16 @@ test "rooms_parity: static bounds_input clipping inside a scroller still catches
   let sc = view::Scroll::new()
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
       let _ = root.box(fn(panel : view::View) {
-        let _ = panel.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(240.0)))
+        panel.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(240.0)))
         let _ = panel.scrolls(
           sc,
           slop=touch_slop(),
           bar=tree_scroll_bar(),
           fn(inner : view::View) {
-            let _ = inner.box(fn(clip : view::View) {
-              let _ = clip
+            inner.box(fn(clip : view::View) {
+              clip
                 .width(view::Live::Is(Some(20.0)))
                 .height(view::Live::Is(Some(20.0)))
                 .clips(view::Live::Is(true))
@@ -118,11 +118,11 @@ test "rooms_parity: tree_room_faults preserves press_boxes paint order without o
   // without out-of-order interior_clip recovery, targets stay in Tree::press_boxes paint order and do not emit bogus apart:.
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
       let _ = root.box(fn(stage : view::View) {
-        let _ = stage.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0)))
-        let _ = stage.box(fn(clip : view::View) {
-          let _ = clip
+        stage.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0)))
+        stage.box(fn(clip : view::View) {
+          clip
             .over(view::Live::Is(true))
             .width(view::Live::Is(Some(180.0)))
             .height(view::Live::Is(Some(100.0)))
@@ -163,7 +163,7 @@ test "contrast_tree_bg: dark pure-tree via Tester::new + set_view_app(theme=dark
   let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=200.0, platform=0)
   set_view_app(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+      root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
       let _ = root.box(fn(ok_row : view::View) {
         let _ = ok_row.words(
           view::Live::Is("ReadableOnDark"),
@@ -185,7 +185,7 @@ test "contrast_tree_bg: dark pure-tree via Tester::new + set_view_app(theme=dark
   let t_bad = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=200.0, platform=0)
   set_view_app(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+      root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
       let _ = root.box(fn(bad_row : view::View) {
         let _ = bad_row.words(
           view::Live::Is("TooDarkOnDark"),
@@ -224,7 +224,7 @@ test "contrast_tree_bg: live reactive tree_theme_of flips between light and dark
   let t = Tester::new(fn(_c : Ctx) { () }, w=400.0, h=200.0, platform=0)
   set_view_app(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+      root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
       let _ = root.box(fn(row : view::View) {
         let _ = row.words(
           view::Live::Is("AdaptiveWords"),

@@ -412,6 +412,6 @@ fn perf_told() -> Unit {
 /// reads it follows each write the host tells (outside_perf) that changed it, nothing asked of the host on a clock;
 /// read again where the record is turned on or off (what turns it says so).
 pub fn perf_size() -> Double {
-  perf_bytes_said.get() |> ignore
+  perf_bytes_said.get()
   hostapi::perf_size()
 }

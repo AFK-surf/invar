@@ -53,10 +53,10 @@ test "content cache: first walk is transient, second admits, and a new commit in
     false
   })
 
-  let _ = v.words(Is("second")).radius(Is(8.0))
+  v.words(Is("second")).radius(Is(8.0))
   debug_assert(checked_content(t.drawn_of(id)).words == "first", "a write still exposes old words")
   debug_assert(v.corners_drawn() == (4.0, 4.0, 4.0, 4.0), "corners remain drawn at the old radius")
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=16.0)
   debug_assert(n.content is None && !n.draw_flag(content_seen), "the new commit resets admission")
   debug_assert(checked_content(t.drawn_of(id)).words == "second", "new words become drawable")
   debug_assert(v.corners_drawn() == (8.0, 8.0, 8.0, 8.0), "the new radius becomes drawable")
@@ -76,12 +76,12 @@ test "content cache: a write before admission preserves the committed look for a
   let id = v.id()
   let n = t.nodes[id.at]
   debug_assert(n.content is None, "no cache before the first write")
-  let _ = v.words(Is("new")).radius(Is(6.0)).image(Is(Some(("new.png", "", 0))))
+  v.words(Is("new")).radius(Is(6.0)).image(Is(Some(("new.png", "", 0))))
   debug_assert(checked_content(t.drawn_of(id)).words == "old", "drawn_of retains old words until frame")
   debug_assert(t.words_within(id, fn(_) { "" }) == "old", "word query retains old words until frame")
   debug_assert(test_drawn_content(t, id).image == Some(("old.png", "", 0)), "image remains from the previous snapshot")
   debug_assert(v.corners_drawn() == (3.0, 3.0, 3.0, 3.0), "radius remains from the previous snapshot")
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=16.0)
   debug_assert(n.content is None, "the new frame invalidates the preserved object")
   debug_assert(checked_content(t.drawn_of(id)).words == "new", "drawn_of exposes the next version")
   debug_assert(test_drawn_content(t, id).image == Some(("new.png", "", 0)), "image exposes the next version")
@@ -127,8 +127,8 @@ test "content cache: prepaint, inspection, and wheel walks never admit content" 
   let hit_was = hit_walk_whole.v
   hit_walk_whole.v = true
   for _ in 0..<2 {
-    t.drawn() |> ignore
-    t.drawn_held() |> ignore
+    t.drawn()
+    t.drawn_held()
     t.each_drawn_laid(fn(_, _, _, _, _, _, _) { () })
     t.each_drawn_laid_or_past(fn(_, _, _, _, _, _, _) { false })
     t.each_drawn_scaled(fn(_, _, _, _, _) { () })
@@ -175,8 +175,8 @@ test "content cache: scalar prepass matches committed metadata across predicate 
   debug_assert(committed.length() > 0 && keys == committed && scalar == legacy, "scalar prepass has the same order and metadata as the legacy path")
   debug_assert(scalar.contains(label) && !scalar.contains(blank.id()), "the blank child is initially filtered")
   debug_assert(t.nodes[label.at].content is None && !t.nodes[label.at].draw_flag(content_seen), "a scalar inspection does not admit")
-  let _ = blank.ground(Is(0xFFFFFFffL))
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  blank.ground(Is(0xFFFFFFffL))
+  t.frame(400.0, 300.0, now=16.0)
   let mut found = false
   t.each_drawn_paint_ord(
     fn(_, _, c, _, _, _, _, _, _) { if c.id == blank.id() { found = true }; false },
@@ -192,7 +192,7 @@ test "content cache: focus, clipping, and bones keep their committed values" {
   let t = parts_tree(fn(root : View) {
     let _ = root.box(fn(b : View) {
       children.push(b)
-      let _ = b.focusable(Is(true)).focus_ring(Is(Some((2.0, 1.0, 0xFFFFFFffL))))
+      b.focusable(Is(true)).focus_ring(Is(Some((2.0, 1.0, 0xFFFFFFffL))))
         .clips(Is(true), down=false)
       let _ = b.box(fn(label : View) {
         children.push(label)
@@ -211,20 +211,20 @@ test "content cache: focus, clipping, and bones keep their committed values" {
   let focused_now = t.focus_to(Some(id), visible=true)
   debug_assert(focused_now, "focus can be acquired")
   debug_assert(test_drawn_content(t, id).ring == before.ring, "focus change waits for a new commit")
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=16.0)
   let focused = test_drawn_content(t, id)
   debug_assert(focused.draws_any && focused.ring == (2.0, 1.0, 0xFFFFFFffL), "visible focus commits its ring")
   debug_assert(t.draws_any_rev == rev + 1, "draws_any changed exactly once")
   t.made_again(id.at)
   debug_assert(t.draws_any_rev == rev + 1, "committing again with the same visibility leaves the revision")
-  let _ = parent.bones(Is(0xAABBCCffL)).bone_whole(Is(true))
+  parent.bones(Is(0xAABBCCffL)).bone_whole(Is(true))
   debug_assert(test_drawn_content(t, leaf).bones == 0L, "a child still draws its prior bones until the frame")
-  let _ = t.frame(400.0, 300.0, now=32.0)
+  t.frame(400.0, 300.0, now=32.0)
   debug_assert(test_drawn_content(t, id).bone_as == 1, "whole parent has bone_as=1")
   let child = test_drawn_content(t, leaf)
   debug_assert(child.bones == 0xAABBCCffL && child.bone_as == 2, "child in a whole parent has bone_as=2")
-  let _ = parent.bones(Is(0L))
-  let _ = t.frame(400.0, 300.0, now=48.0)
+  parent.bones(Is(0L))
+  t.frame(400.0, 300.0, now=48.0)
   debug_assert(t.nodes[leaf.at].content is None, "leaving bones restores lazy content")
   debug_assert(test_drawn_content(t, leaf).bones == 0L, "new snapshot has no inherited bones")
   t.dispose()
@@ -244,11 +244,11 @@ test "content cache: hiding clears readiness and recycling cannot revive an old 
   t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
   debug_assert(t.nodes[old.at].content is Some(_), "original lifetime is admitted")
   visible.set(false)
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=16.0)
   debug_assert(t.drawn_place(old) is None && t.drawn_of(old) is None, "removed id cannot be drawn or placed")
   debug_assert(!t.nodes[old.at].content_ready() && t.nodes[old.at].content is None, "removal clears readiness and the cache")
   visible.set(true)
-  let _ = t.frame(400.0, 300.0, now=32.0)
+  t.frame(400.0, 300.0, now=32.0)
   debug_assert(ids.length() == 2 && ids[0] != ids[1], "recreated node has a different handle")
   debug_assert(t.drawn_place(ids[1]) is Some(_) && t.drawn_of(old) is None, "new handle draws and old handle stays invalid")
   debug_assert(t.nodes[ids[1].at].content is None, "new generation starts cold")
@@ -384,7 +384,7 @@ test "content cache: drawn_of keeps its snapshot when a projection callback comm
 test "content cache: hosted selection skips the draw walk when empty and emits the same held scene when present" {
   let plain = parts_tree(fn(root : View) {
     for _ in 0..<20 {
-      let _ = root.box(fn(b : View) { let _ = b.words(Is("plain")) })
+      root.box(fn(b : View) { let _ = b.words(Is("plain")) })
     }
   })
   let scratch = plain.walks.length()
@@ -396,7 +396,7 @@ test "content cache: hosted selection skips the draw walk when empty and emits t
   let held : Array[View] = []
   let mixed = parts_tree(fn(root : View) {
     let _ = root.box(fn(panel : View) {
-      let _ = panel.height(Is(Some(80.0))).on_press(fn() { () })
+      panel.height(Is(Some(80.0))).on_press(fn() { () })
       held.push(panel.hosted(make=fn(host : View) { let _ = host.height(Is(Some(25.0))) }))
       held.push(panel.box(fn(sibling : View) { let _ = sibling.height(Is(Some(15.0))).ground(Is(0x112233ffL)) }))
     })
@@ -419,7 +419,7 @@ test "content cache: scalar paint geometry and scroll opt-out match the full wal
   let tree = parts_tree(fn(root : View) {
     let _ = root.box(fn(parent : View) {
       listed.push(parent)
-      let _ = parent.fill()
+      parent.fill()
       listed.push(parent.box(fn(child : View) {
         let _ = child.height(Is(Some(40.0))).words(Is("child")).offset(Is((3.0, 5.0)))
       }))
@@ -523,7 +523,7 @@ test "content cache: an uncommitted scroll node uses its default offset without 
   let tree = parts_tree(fn(root : View) {
     let _ = root.box(fn(parent : View) {
       ids.push(parent.id())
-      let _ = parent.fill()
+      parent.fill()
       let _ = parent.box(fn(child : View) {
         ids.push(child.id())
         let _ = child.words(Is("visible"))
@@ -569,7 +569,7 @@ test "content cache: scalar plain leaf check leaves admission untouched and reje
     let node = fn(say : (View) -> Unit) {
       root.box(fn(v) {
         ids.push(v.id())
-        v.width(Is(Some(20.0))).height(Is(Some(20.0))) |> ignore
+        v.width(Is(Some(20.0))).height(Is(Some(20.0)))
         say(v)
       }) |> ignore
     }
@@ -608,7 +608,7 @@ test "paint order: scalar queries match node IDs before and after rebuilding ord
       holder.box(fn(leaf) {
         held.push(leaf.words(Is("held")))
       }) |> ignore
-    }) |> ignore
+    })
     root.box(fn(sibling) {
       held.push(sibling.words(Is("sibling")))
     }) |> ignore
@@ -628,7 +628,7 @@ test "paint order: scalar queries match node IDs before and after rebuilding ord
   ]
   for due in [true, false] {
     if !due {
-      let _ = t.frame(400.0, 300.0, now=16.0)
+      t.frame(400.0, 300.0, now=16.0)
       t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
     }
     debug_assert(t.order_due == due, "test both the fallback and the paint-order interval")

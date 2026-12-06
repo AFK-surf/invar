@@ -8,15 +8,15 @@ fn drag_list_page(root : view::View, scroll : view::Scroll) -> Unit {
     let mut i = 0
     while i < 120 {
       let idx = i
-      let _ = body.box(fn(row : view::View) {
-        let _ = row
+      body.box(fn(row : view::View) {
+        row
         .row(view::Live::Is(true))
         .width(view::Live::Is(Some(340.0)))
         .height(view::Live::Is(Some(40.0)))
         .bg(if idx % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL })
         .points(view::Live::Is(true))
         // (words of the theme's own size: each reads tree_theme().font as it is encoded)
-        let _ = row.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Row \{idx}")) })
+        row.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Row \{idx}")) })
         let _ = row.box(fn(sub : view::View) { let _ = sub.words(view::Live::Is("detail \{idx}")) })
       })
       i += 1
@@ -124,7 +124,7 @@ test "drag_frame: each move of a held thumb asks the host for a frame (a host th
     let was = scroll.at(tree)
     t.fake.time = t.fake.time + 8.0
     // (as a host hands a move over: the pointer's event alone, the frame left for the host to take if it is asked)
-    let _ = view_pointer(1, x, y0 + k.to_double() * 20.0, 0)
+    view_pointer(1, x, y0 + k.to_double() * 20.0, 0)
     debug_assert(scroll.at(tree) > was, "move \{k} scrolled the list")
     debug_assert(t.fake.wants, "move \{k} asked the host for a frame")
     t.frame(ms=8.0)
@@ -151,18 +151,18 @@ test "drag_frame: host mouse-leave (kind 7) clears hover when idle and never mov
     Some(tr) => tr
     None => { debug_assert(false, "tree"); return }
   }
-  let _ = view_pointer(1, 120.0, 40.0, 0)
+  view_pointer(1, 120.0, 40.0, 0)
   debug_assert(tree.points_now().is_some(), "pointer over box sets hover")
   debug_assert(tree.pointed_now().is_some(), "pointer over box sets pointed_now")
-  let _ = view_pointer(7, -1.0, -1.0, 0)
+  view_pointer(7, -1.0, -1.0, 0)
   debug_assert(tree.points_now().is_none(), "mouse-leave when idle clears points_now")
   debug_assert(tree.pointed_now().is_none(), "mouse-leave when idle clears pointed_now")
 
-  let _ = view_pointer(0, 120.0, 40.0, 0)
-  let _ = view_pointer(1, 180.0, 40.0, 0)
+  view_pointer(0, 120.0, 40.0, 0)
+  view_pointer(1, 180.0, 40.0, 0)
   let count_before_leave = seen.length()
-  let _ = view_pointer(7, -1.0, -1.0, 0)
+  view_pointer(7, -1.0, -1.0, 0)
   debug_assert(seen.length() == count_before_leave, "mouse-leave during drag must not emit a Moved event")
-  let _ = view_pointer(2, 180.0, 40.0, 0)
+  view_pointer(2, 180.0, 40.0, 0)
   t.dispose()
 }

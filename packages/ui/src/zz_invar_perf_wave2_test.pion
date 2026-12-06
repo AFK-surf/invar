@@ -4,12 +4,12 @@
 test "contrast ground_under_indexed and covered_after_indexed match full scan across glass, shapes, clips, and pictures" {
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root
+      root
         .ground(view::Live::Is(0xF5F5F7FFL))
         .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
         .gap(view::Live::Is(8.0))
-      let _ = root.box(fn(card : view::View) {
-        let _ = card
+      root.box(fn(card : view::View) {
+        card
           .width(view::Live::Is(Some(240.0)))
           .height(view::Live::Is(Some(80.0)))
           .radius(view::Live::Is(20.0))

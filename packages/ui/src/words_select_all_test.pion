@@ -92,16 +92,16 @@ fn wsa_doc(
   let keys = wsa_make_keys(n)
   let look = wsa_look()
   parent.box(fn(page) {
-    page.width(.Is(Some(w))).height(.Is(Some(140.0))) |> ignore
+    page.width(.Is(Some(w))).height(.Is(Some(140.0)))
     words_picked(page, apart=true)
     match all {
       Some(f) => words_select_all(page, f, has_text=has)
       Option::None => ()
     }
     page.scrolls_window(view::Scroll::list(), fn() { keys }, est=24.0, place=place, fn(row, i) {
-      row.height(.Is(Some(24.0))) |> ignore
+      row.height(.Is(Some(24.0)))
       row.box(fn(b) {
-        b.words_runs(.Is([text::plain("\{name} \{i} payload")]), ink=0x333333FFL, look=look) |> ignore
+        b.words_runs(.Is([text::plain("\{name} \{i} payload")]), ink=0x333333FFL, look=look)
         nodes.set(i, b)
       })
       |> ignore
@@ -133,22 +133,21 @@ test "words_select_all 01: Cmd/Ctrl+A selects whole virtualized document, highli
   let gutter_nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
   set_view_app(fn(root) {
     root.box(fn(page) {
-      page.width(.Is(Some(400.0))).height(.Is(Some(140.0))) |> ignore
+      page.width(.Is(Some(400.0))).height(.Is(Some(140.0)))
       words_picked(page)
       words_select_all(page, fn() { (full_text, "") })
       page.scrolls_window(s, fn() { keys }, est=24.0, place=place, fn(row, i) {
-        row.row(.Is(true)).height(.Is(Some(24.0))) |> ignore
+        row.row(.Is(true)).height(.Is(Some(24.0)))
         row.box(fn(g) {
-          g.width(.Is(Some(40.0))).lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
+          g.width(.Is(Some(40.0))).lends(view::runs_picker, fn(_) { .Is((0, 0)) })
           g.box(fn(num) {
-            num.words_runs(.Is([text::plain("\{i + 1}")]), ink=0x888888FFL, look=look) |> ignore
+            num.words_runs(.Is([text::plain("\{i + 1}")]), ink=0x888888FFL, look=look)
             gutter_nodes.set(i, num)
           })
           |> ignore
         })
-        |> ignore
         row.box(fn(b) {
-          b.words_runs(.Is([text::plain(rows[i])]), ink=0x333333FFL, look=look) |> ignore
+          b.words_runs(.Is([text::plain(rows[i])]), ink=0x333333FFL, look=look)
           body_nodes.set(i, b)
         })
         |> ignore
@@ -214,7 +213,7 @@ test "words_select_all 02: Cmd+A where no field has keys picks document whole wh
   let look = wsa_look(wrap=true)
   set_view_app(fn(root) {
     root.box(fn(doc) {
-      doc.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+      doc.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
       words_picked(doc)
       words_select_all(doc, fn() { ("tablet document body", "") })
       doc.box(fn(p) { p.words_runs(.Is([text::plain("tablet document body")]), ink=0x333333FFL, look=look) |> ignore }) |> ignore
@@ -239,7 +238,7 @@ test "words_select_all 03: non-document scope beside document never lights rows 
   let whole = wsa_doc_text(name="doc")
   set_view_app(fn(root) {
     root.box(fn(row) {
-      row.row(.Is(true)) |> ignore
+      row.row(.Is(true))
       wsa_doc(row, chat_place, chat_nodes, name="chat")
       wsa_doc(row, doc_place, doc_nodes, all=fn() { (whole, "") }, name="doc")
     })
@@ -355,7 +354,7 @@ test "words_select_all 06: target priority across two documents (last press > mo
   let right = wsa_doc_text(n=3, name="right")
   set_view_app(fn(root) {
     root.box(fn(row) {
-      row.row(.Is(true)) |> ignore
+      row.row(.Is(true))
       wsa_doc(row, lp, ln, n=3, all=fn() { (left, "") }, name="left")
       wsa_doc(row, rp, rn, n=3, all=fn() { (right, "") }, name="right")
     })
@@ -388,22 +387,20 @@ test "words_select_all 07: focused outside field keeps focus and Cmd+A; blur han
   let look = wsa_look(wrap=true)
   set_view_app(fn(root) {
     root.box(fn(row) {
-      row.row(.Is(true)).width(.Is(Some(500.0))).height(.Is(Some(200.0))) |> ignore
+      row.row(.Is(true)).width(.Is(Some(500.0))).height(.Is(Some(200.0)))
       row.box(fn(left) {
-        left.width(.Is(Some(220.0))).height(.Is(Some(200.0))) |> ignore
+        left.width(.Is(Some(220.0))).height(.Is(Some(200.0)))
         words_picked(left)
         field(left, f, placeholder="draft") |> ignore
       })
-      |> ignore
       row.box(fn(doc) {
-        doc.width(.Is(Some(280.0))).height(.Is(Some(200.0))).padding(.Is((20.0, 20.0, 20.0, 20.0))) |> ignore
+        doc.width(.Is(Some(280.0))).height(.Is(Some(200.0))).padding(.Is((20.0, 20.0, 20.0, 20.0)))
         words_picked(doc, apart=true)
         words_select_all(doc, fn() { ("alpha line\nbeta line", "") })
         doc.box(fn(p) { p.words_runs(.Is([text::plain("alpha line\nbeta line")]), ink=0x333333FFL, look=look) |> ignore }) |> ignore
       })
       |> ignore
     })
-    |> ignore
     root.box(fn(m) { m.over(.Is(true)).modal(.By(fn() { modal.get() })) |> ignore }) |> ignore
   })
   t.draw()
@@ -572,15 +569,14 @@ test "words_select_all 12: focused outside field owns Cmd+A and Copy even after 
   let look = wsa_look(wrap=true)
   set_view_app(fn(root) {
     root.box(fn(row) {
-      row.row(.Is(true)).width(.Is(Some(500.0))).height(.Is(Some(200.0))) |> ignore
+      row.row(.Is(true)).width(.Is(Some(500.0))).height(.Is(Some(200.0)))
       row.box(fn(left) {
-        left.width(.Is(Some(220.0))).height(.Is(Some(200.0))) |> ignore
+        left.width(.Is(Some(220.0))).height(.Is(Some(200.0)))
         words_picked(left)
         field(left, f, placeholder="draft") |> ignore
       })
-      |> ignore
       row.box(fn(doc) {
-        doc.width(.Is(Some(280.0))).height(.Is(Some(200.0))).padding(.Is((20.0, 20.0, 20.0, 20.0))) |> ignore
+        doc.width(.Is(Some(280.0))).height(.Is(Some(200.0))).padding(.Is((20.0, 20.0, 20.0, 20.0)))
         words_picked(doc, apart=true)
         words_select_all(doc, fn() { ("alpha line\nbeta line", "") })
         doc.box(fn(p) { p.words_runs(.Is([text::plain("alpha line\nbeta line")]), ink=0x333333FFL, look=look) |> ignore }) |> ignore
@@ -623,7 +619,7 @@ test "words_select_all 13: ReadOn waits across parts, aborts under modal, and dr
   let doc_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   set_view_app(fn(root) {
     root.box(fn(doc) {
-      doc.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+      doc.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
       words_picked(doc)
       doc_v.v = Some(doc)
       words_select_all(
@@ -638,7 +634,6 @@ test "words_select_all 13: ReadOn waits across parts, aborts under modal, and dr
       )
       wsa_doc(doc, place, nodes)
     })
-    |> ignore
     root.box(fn(m) { m.over(.Is(true)).modal(.By(fn() { modal.get() })) |> ignore }) |> ignore
   })
   t.draw()
@@ -705,14 +700,13 @@ test "words_select_all 15: field focused programmatically after press in doc kee
   let look = wsa_look(wrap=true)
   set_view_app(fn(root) {
     root.box(fn(row) {
-      row.row(.Is(true)).width(.Is(Some(500.0))).height(.Is(Some(200.0))) |> ignore
+      row.row(.Is(true)).width(.Is(Some(500.0))).height(.Is(Some(200.0)))
       row.box(fn(left) {
-        left.width(.Is(Some(220.0))).height(.Is(Some(200.0))) |> ignore
+        left.width(.Is(Some(220.0))).height(.Is(Some(200.0)))
         field(left, f, placeholder="find") |> ignore
       })
-      |> ignore
       row.box(fn(doc) {
-        doc.width(.Is(Some(280.0))).height(.Is(Some(200.0))).padding(.Is((20.0, 20.0, 20.0, 20.0))) |> ignore
+        doc.width(.Is(Some(280.0))).height(.Is(Some(200.0))).padding(.Is((20.0, 20.0, 20.0, 20.0)))
         words_picked(doc)
         words_select_all(doc, fn() { ("alpha line\nbeta line", "") })
         doc.box(fn(p) { p.words_runs(.Is([text::plain("alpha line\nbeta line")]), ink=0x333333FFL, look=look) |> ignore }) |> ignore
@@ -765,7 +759,7 @@ test "words_select_all 17: ReadOn failure clears picked_all_waits and sets picke
   let doc_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   set_view_app(fn(root) {
     root.box(fn(doc) {
-      doc.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+      doc.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
       words_picked(doc)
       doc_v.v = Some(doc)
       words_select_all(
@@ -811,24 +805,23 @@ test "words_select_all 18: document inside shared scope uses own box and never l
   let chat_n : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   set_view_app(fn(root) {
     root.box(fn(row) {
-      row.row(.Is(true)).width(.Is(Some(800.0))).height(.Is(Some(140.0))) |> ignore
+      row.row(.Is(true)).width(.Is(Some(800.0))).height(.Is(Some(140.0)))
       words_picked(row)
       row.box(fn(chat) {
-        chat.width(.Is(Some(400.0))) |> ignore
+        chat.width(.Is(Some(400.0)))
         chat.box(fn(n) {
-          n.words_runs(.Is([text::plain("chat words beside it")]), ink=0x333333FFL, look=look) |> ignore
+          n.words_runs(.Is([text::plain("chat words beside it")]), ink=0x333333FFL, look=look)
           chat_n.v = Some(n)
         })
         |> ignore
       })
-      |> ignore
       row.box(fn(doc) {
-        doc.width(.Is(Some(400.0))).height(.Is(Some(140.0))) |> ignore
+        doc.width(.Is(Some(400.0))).height(.Is(Some(140.0)))
         words_select_all(doc, fn() { (whole, "") })
         doc.scrolls_window(view::Scroll::list(), fn() { wsa_make_keys(40) }, est=24.0, place=place, fn(r, i) {
-          r.height(.Is(Some(24.0))) |> ignore
+          r.height(.Is(Some(24.0)))
           r.box(fn(b) {
-            b.words_runs(.Is([text::plain("doc \{i} payload")]), ink=0x333333FFL, look=look) |> ignore
+            b.words_runs(.Is([text::plain("doc \{i} payload")]), ink=0x333333FFL, look=look)
             nodes.set(i, b)
           })
           |> ignore

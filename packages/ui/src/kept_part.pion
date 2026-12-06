@@ -188,7 +188,7 @@ fn part_wake(now : Double, t : Double, later : Bool, asks? : Bool) -> Unit {
     return
   }
   if t <= now {
-    kept_clock.frame.get() |> ignore
+    kept_clock.frame.get()
     return
   }
   let dues = kept_clock.dues
@@ -232,7 +232,7 @@ pub fn Ctx::shows_motion(self : Ctx, who : Mover, going : Bool) -> Unit {
       s
     }
   }
-  said.get() |> ignore
+  said.get()
   if going {
     kept_clock.frame.get() |> ignore
   }

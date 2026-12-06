@@ -182,7 +182,7 @@ fn Ctx::covers_after_layout(self : Ctx) -> Unit {
     self.cur = saved
     self.theme = saved_theme
     self.direction = saved_dir
-    self.layout(i, bx, by, bw, bh) |> ignore
+    self.layout(i, bx, by, bw, bh)
   }
   self.cover_asks.clear()
 }

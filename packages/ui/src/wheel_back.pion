@@ -111,7 +111,7 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
       (s.let_go)()
       s.across = dmax(0.0, s.across - dx)
       wheel_back_said(x, y, dx, dy, phase)
-      c.back_gesture(1, s.x0 + s.across, t) |> ignore
+      c.back_gesture(1, s.x0 + s.across, t)
       // (its momentum begun: the fingers lifted, let go there, as fast as they went)
       if kind == 3 {
         s.sweep = .Spent
@@ -128,7 +128,7 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
       (s.let_go)()
       s.across = dmax(0.0, s.across + dx)
       wheel_back_said(x, y, dx, dy, phase)
-      c.forward_gesture(1, s.x0 + s.across, t) |> ignore
+      c.forward_gesture(1, s.x0 + s.across, t)
       if kind == 3 {
         s.sweep = .Spent
         c.forward_gesture(2, s.x0 + s.across, t) |> ignore
@@ -176,7 +176,7 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
           s.win_at = 0
           if c.forward_gesture(0, s.x0, t) {
             s.sweep = .Forward
-            c.forward_gesture(1, s.x0 + s.across, t) |> ignore
+            c.forward_gesture(1, s.x0 + s.across, t)
             wheel_back_wait(t)
           } else {
             s.sweep = .Theirs
@@ -196,7 +196,7 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
           s.win_at = 0
           if c.back_gesture(0, s.x0, t) {
             s.sweep = WheelSweep::Back
-            c.back_gesture(1, s.x0 + s.across, t) |> ignore
+            c.back_gesture(1, s.x0 + s.across, t)
             wheel_back_wait(t)
           } else {
             s.sweep = .Theirs

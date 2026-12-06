@@ -657,7 +657,6 @@ pub fn View::sticky_section(self : View) -> View {
       _ => ()
     }
   })
-  |> ignore
   self
 }
 
@@ -955,7 +954,7 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
         Some((lx, ly + te_q * ls, lx + ln.lw * ls, ly + bot_q * ls))
       },
     })
-    held.owns(fn() { tree.section_lists.remove(held_at) }) |> ignore
+    held.owns(fn() { tree.section_lists.remove(held_at) })
     let mem_watch_init = signals::ref_new(true)
     let prev_members : signals::Ref[(Array[Int], Int)] = signals::ref_new(([], -1))
     self.list.reacts(fn() {
@@ -1055,10 +1054,10 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
         hs.set_inset_right(.Pt(0.0))
         hs.set_inset_top(.Pt(0.0))
         hs.set_inset_bottom(.Pt(0.0))
-        host.drawn_clear_of(self.list) |> ignore
+        host.drawn_clear_of(self.list)
         let read_chrome = fn() -> SectionChrome[Int] {
-          self.members_ver.get() |> ignore
-          self.config_ver.get() |> ignore
+          self.members_ver.get()
+          self.config_ver.get()
           let all = (self.places_of.v)((self.laid_get)())
           let vh = match self.scroll.seen.get() {
             Option::Some((_, h)) => h
@@ -1117,7 +1116,7 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
       let kids = tree.nodes[self.list.at].kids()
       match (collections::arr_search(kids, ch.at), collections::arr_search(kids, self.held_node.v)) {
         (Some(ci), Some(hi)) if ci > hi + 1 => {
-          collections::arr_remove(kids, ci) |> ignore
+          collections::arr_remove(kids, ci)
           collections::arr_insert(kids, hi + 1, ch.at)
           self.list.boxes_again()
           tree.order_marked_in(self.list.at)
@@ -1141,7 +1140,6 @@ fn SectionWindowHost::attach(self : SectionWindowHost, held : View, slot_keys : 
     self.chrome_v.v = Option::None
     self.place_at.on_sections = fn() { }
   })
-  |> ignore
   if self.place_at.sections is Some(_) {
     self.ensure_hooks(held, slot_keys, slot_views, slot_oob_bind, laid_again)
     self.sync_chrome(room_under, foot_room)

@@ -22,26 +22,23 @@ test "perf87: Tree::each_drawn_paint_ord pflags match paint_flags_of across all 
   let lens_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root) {
     root.box(fn(col) {
-      col.width(Is(Some(300.0))).height(Is(Some(400.0))) |> ignore
+      col.width(Is(Some(300.0))).height(Is(Some(400.0)))
       col.scrolls(scroll, fn(s) {
         s.box(fn(row) {
           row_id.v = row.id()
-          row.width(Is(Some(280.0))).height(Is(Some(40.0))) |> ignore
+          row.width(Is(Some(280.0))).height(Is(Some(40.0)))
           row.box(fn(t) {
             turn_id.v = t.id()
             t.width(Is(Some(20.0))).height(Is(Some(20.0))).turn(Is(0.5)) |> ignore
           })
-          |> ignore
           row.box(fn(f) {
             fade_id.v = f.id()
             f.width(Is(Some(20.0))).height(Is(Some(20.0))).fades(Is((0.0, 8.0, 0.0, 0.0))) |> ignore
           })
-          |> ignore
           row.box(fn(st) {
             stretch_id.v = st.id()
             st.width(Is(Some(20.0))).height(Is(Some(20.0))).stretches(Is(0.25)) |> ignore
           })
-          |> ignore
           row.box(fn(ln) {
             lens_id.v = ln.id()
             ln
@@ -54,14 +51,12 @@ test "perf87: Tree::each_drawn_paint_ord pflags match paint_flags_of across all 
         })
         |> ignore
       })
-      |> ignore
       col.box(fn(ov) {
         scrim_id.v = ov.id()
         ov.width(Is(Some(50.0))).height(Is(Some(20.0))).over_scrim(Is(true)) |> ignore
       })
       |> ignore
     })
-    |> ignore
     root.box(fn(layer) {
       over_id.v = layer.id()
       layer.width(Is(Some(100.0))).height(Is(Some(100.0))).over_all(Is(true)) |> ignore
@@ -108,15 +103,14 @@ test "perf87: Tree::transition_holds respects ancestor scope and transitions_onl
   let tree = Tree::new(fn(root) {
     root.box(fn(outer) {
       outer_at.v = outer.at
-      outer.width(Is(Some(200.0))).height(Is(Some(100.0))) |> ignore
+      outer.width(Is(Some(200.0))).height(Is(Some(100.0)))
       outer.box(fn(inner) {
         inner_at.v = inner.at
         inner.width(Is(Some(100.0))).height(Is(Some(40.0))) |> ignore
       })
-      |> ignore
       outer.box(fn(iso) {
         isolated_at.v = iso.at
-        iso.transitions_only().width(Is(Some(100.0))).height(Is(Some(40.0))) |> ignore
+        iso.transitions_only().width(Is(Some(100.0))).height(Is(Some(40.0)))
         iso.box(fn(ch) {
           child_in_iso_at.v = ch.at
           ch.width(Is(Some(50.0))).height(Is(Some(20.0))) |> ignore
@@ -125,7 +119,6 @@ test "perf87: Tree::transition_holds respects ancestor scope and transitions_onl
       })
       |> ignore
     })
-    |> ignore
     root.box(fn(o) {
       other_at.v = o.at
       o.width(Is(Some(200.0))).height(Is(Some(100.0))) |> ignore
@@ -147,8 +140,8 @@ test "perf87: Tree::transition_holds respects ancestor scope and transitions_onl
   transition_scopes.push(isolated_at.v)
   v87_check(tree.transition_holds(isolated_at.v), "iso holds itself")
   v87_check(tree.transition_holds(child_in_iso_at.v), "iso holds child inside iso")
-  transition_scopes.pop() |> ignore
-  transition_scopes.pop() |> ignore
+  transition_scopes.pop()
+  transition_scopes.pop()
   transition_depth.v -= 1
   // Global scope (-1) in transition_held reaches every node.
   let prev_held = transition_held.v

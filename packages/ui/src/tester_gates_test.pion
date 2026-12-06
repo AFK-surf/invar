@@ -13,8 +13,8 @@ test "fps gate: set_fps, fps, and multi-rate transition determinism (60/120/24/7
     let t = Tester::tree(
       fn(root : view::View) {
         let _ = root.box(fn(b : view::View) {
-          let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(48.0)))
-          let _ = b.moved_by(
+          b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(48.0)))
+          b.moved_by(
             fn(_w : Double, _h : Double, now : Double) {
               if !shifted.get() {
                 (0.0, 0.0)
@@ -67,11 +67,11 @@ test "rooms gate: open-space 32x32 expands to 36pt with exact 1/4pt hit consiste
   let btn_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((100.0, 100.0, 100.0, 100.0)))
+      root.padding(view::Live::Is((100.0, 100.0, 100.0, 100.0)))
       let _ = root.box(fn(b : view::View) {
         btn_id.v = Some(b.id())
-        let _ = b.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0)))
-        let _ = b.on_press(fn() { clicks.v = clicks.v + 1 })
+        b.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0)))
+        b.on_press(fn() { clicks.v = clicks.v + 1 })
         let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="Open32"))))
       })
     },
@@ -129,15 +129,15 @@ test "rooms gate: 24x24x5 swatch dots at 8pt and 12pt gaps with midpoint split" 
     let hit_idx = ref_new(-1)
     let t = Tester::tree(
       fn(root : view::View) {
-        let _ = root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
         let _ = root.box(fn(row : view::View) {
-          let _ = row.as_row().gap(view::Live::Is(gap))
+          row.as_row().gap(view::Live::Is(gap))
           let mut i = 0
           while i < 5 {
             let idx = i
-            let _ = row.box(fn(dot : view::View) {
-              let _ = dot.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0)))
-              let _ = dot.on_press(fn() { hit_idx.v = idx })
+            row.box(fn(dot : view::View) {
+              dot.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0)))
+              dot.on_press(fn() { hit_idx.v = idx })
               let _ = dot.says(view::Live::Is(Some(view::said(view::Role::Button, label="Dot\{idx}"))))
             })
             i += 1
@@ -175,14 +175,14 @@ test "rooms gate: 24x24x5 swatch dots at 8pt and 12pt gaps with midpoint split" 
 test "rooms gate: constrained 32x32 in 32pt pill, 32pt scroll clip, and 40x40 in 40pt pill breakpoints" {
   // 32x32 inside interactive 32pt pill -> cut narrowed to 32pt -> fails desktop (36) and iOS (44)
   let make_pill_32 = fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
     let _ = root.box(fn(pill : view::View) {
-      let _ = pill.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0)))
-      let _ = pill.on_press(fn() { () })
-      let _ = pill.says(view::Live::Is(Some(view::said(view::Role::Button, label="Pill32"))))
+      pill.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0)))
+      pill.on_press(fn() { () })
+      pill.says(view::Live::Is(Some(view::said(view::Role::Button, label="Pill32"))))
       let _ = pill.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0)))
-        let _ = b.on_press(fn() { () })
+        b.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0)))
+        b.on_press(fn() { () })
         let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TinyInPill"))))
       })
     })
@@ -200,13 +200,13 @@ test "rooms gate: constrained 32x32 in 32pt pill, 32pt scroll clip, and 40x40 in
   // 32x32 inside 32pt scroll clip (clips + bounds_input) -> edge narrowed to 32pt -> fails room:
   let t_clip = Tester::tree(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
       let _ = root.box(fn(sc : view::View) {
-        let _ = sc.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0)))
-        let _ = sc.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
+        sc.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0)))
+        sc.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
         let _ = sc.box(fn(b : view::View) {
-          let _ = b.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0)))
-          let _ = b.on_press(fn() { () })
+          b.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0)))
+          b.on_press(fn() { () })
           let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="InScrollClip"))))
         })
       })
@@ -221,14 +221,14 @@ test "rooms gate: constrained 32x32 in 32pt pill, 32pt scroll clip, and 40x40 in
 
   // 40x40 inside 40pt pill: passes desktop (36), fails narrow iOS (44), passes wide iOS with large_from: Some(768.0)
   let make_pill_40 = fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
     let _ = root.box(fn(pill : view::View) {
-      let _ = pill.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0)))
-      let _ = pill.on_press(fn() { () })
-      let _ = pill.says(view::Live::Is(Some(view::said(view::Role::Button, label="Pill40"))))
+      pill.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0)))
+      pill.on_press(fn() { () })
+      pill.says(view::Live::Is(Some(view::said(view::Role::Button, label="Pill40"))))
       let _ = pill.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
-        let _ = b.on_press(fn() { () })
+        b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
+        b.on_press(fn() { () })
         let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="MedInPill"))))
       })
     })
@@ -246,14 +246,14 @@ test "rooms gate: constrained 32x32 in 32pt pill, 32pt scroll clip, and 40x40 in
   let clip_btn_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let t_plain_clip = Tester::tree(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((60.0, 60.0, 60.0, 60.0)))
+      root.padding(view::Live::Is((60.0, 60.0, 60.0, 60.0)))
       let _ = root.box(fn(box : view::View) {
-        let _ = box.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0)))
-        let _ = box.clips(view::Live::Is(true))
+        box.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0)))
+        box.clips(view::Live::Is(true))
         let _ = box.box(fn(b : view::View) {
           clip_btn_id.v = Some(b.id())
-          let _ = b.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0)))
-          let _ = b.on_press(fn() { () })
+          b.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0)))
+          b.on_press(fn() { () })
           let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="PlainClip32"))))
         })
       })
@@ -287,11 +287,11 @@ test "rooms gate: press_boxes skips partially-clipped targets, transparent over_
   let t_part = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(clip : view::View) {
-        let _ = clip.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(60.0)))
-        let _ = clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
+        clip.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(60.0)))
+        clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
         let _ = clip.box(fn(b : view::View) {
-          let _ = b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
-          let _ = b.on_press(fn() { () })
+          b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
+          b.on_press(fn() { () })
           let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="Clipped80"))))
         })
       })
@@ -308,11 +308,11 @@ test "rooms gate: press_boxes skips partially-clipped targets, transparent over_
   let t_drag = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(clip : view::View) {
-        let _ = clip.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(60.0)))
-        let _ = clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
+        clip.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(60.0)))
+        clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
         let _ = clip.box(fn(b : view::View) {
-          let _ = b.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(40.0)))
-          let _ = b.on_drag(fn(_d) { () })
+          b.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(40.0)))
+          b.on_drag(fn(_d) { () })
           let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="DragPart"))))
         })
       })
@@ -328,15 +328,15 @@ test "rooms gate: press_boxes skips partially-clipped targets, transparent over_
   // 3. Transparent non-modal over_all overlay over a button -> different over_all_of layer -> 0 apart: faults
   let t_ov = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(under : view::View) {
-        let _ = under.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
-        let _ = under.on_press(fn() { () })
+      root.box(fn(under : view::View) {
+        under.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
+        under.on_press(fn() { () })
         let _ = under.says(view::Live::Is(Some(view::said(view::Role::Button, label="UnderBtn"))))
       })
       let _ = root.box(fn(tip : view::View) {
-        let _ = tip.over_all(view::Live::Is(true)).over(view::Live::Is(true)).offset(view::Live::Is((10.0, 5.0)))
-        let _ = tip.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
-        let _ = tip.on_press(fn() { () })
+        tip.over_all(view::Live::Is(true)).over(view::Live::Is(true)).offset(view::Live::Is((10.0, 5.0)))
+        tip.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
+        tip.on_press(fn() { () })
         let _ = tip.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipBtn"))))
       })
     },
@@ -351,11 +351,11 @@ test "rooms gate: press_boxes skips partially-clipped targets, transparent over_
   let hold_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let t_hold = Tester::tree(
     fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((60.0, 60.0, 60.0, 60.0)))
+      root.padding(view::Live::Is((60.0, 60.0, 60.0, 60.0)))
       let _ = root.box(fn(h : view::View) {
         hold_id.v = Some(h.id())
-        let _ = h.width(view::Live::Is(Some(28.0))).height(view::Live::Is(Some(28.0)))
-        let _ = h.gesture(8.0, hold=(300.0, fn(_d) { () }))
+        h.width(view::Live::Is(Some(28.0))).height(view::Live::Is(Some(28.0)))
+        h.gesture(8.0, hold=(300.0, fn(_d) { () }))
         let _ = h.says(view::Live::Is(Some(view::said(view::Role::Button, label="HoldOpen"))))
       })
     },
@@ -383,11 +383,11 @@ test "rooms gate: press_boxes skips partially-clipped targets, transparent over_
   let t_hold_c = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(clip : view::View) {
-        let _ = clip.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0)))
-        let _ = clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
+        clip.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0)))
+        clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
         let _ = clip.box(fn(h : view::View) {
-          let _ = h.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0)))
-          let _ = h.gesture(8.0, hold=(300.0, fn(_d) { () }))
+          h.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0)))
+          h.gesture(8.0, hold=(300.0, fn(_d) { () }))
           let _ = h.says(view::Live::Is(Some(view::said(view::Role::Button, label="HoldConstrained"))))
         })
       })
@@ -405,15 +405,15 @@ test "rooms gate: two separated 44x44 buttons pass with 0 faults" {
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(r : view::View) {
-        let _ = r.as_row().gap(view::Live::Is(12.0))
-        let _ = r.box(fn(a : view::View) {
-          let _ = a.width(view::Live::Is(Some(44.0))).height(view::Live::Is(Some(44.0)))
-          let _ = a.on_press(fn() { () })
+        r.as_row().gap(view::Live::Is(12.0))
+        r.box(fn(a : view::View) {
+          a.width(view::Live::Is(Some(44.0))).height(view::Live::Is(Some(44.0)))
+          a.on_press(fn() { () })
           let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="Left"))))
         })
         let _ = r.box(fn(b : view::View) {
-          let _ = b.width(view::Live::Is(Some(44.0))).height(view::Live::Is(Some(44.0)))
-          let _ = b.on_press(fn() { () })
+          b.width(view::Live::Is(Some(44.0))).height(view::Live::Is(Some(44.0)))
+          b.on_press(fn() { () })
           let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="Right"))))
         })
       })
@@ -431,17 +431,17 @@ test "rooms gate: overlapping buttons report apart:, opaque overlay suppresses f
   let t_over = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(layer : view::View) {
-        let _ = layer.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
-        let _ = layer.box(fn(a : view::View) {
-          let _ = a.over(view::Live::Is(true)).offset(view::Live::Is((20.0, 20.0)))
-          let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(48.0)))
-          let _ = a.on_press(fn() { () })
+        layer.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        layer.box(fn(a : view::View) {
+          a.over(view::Live::Is(true)).offset(view::Live::Is((20.0, 20.0)))
+          a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(48.0)))
+          a.on_press(fn() { () })
           let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="First"))))
         })
         let _ = layer.box(fn(b : view::View) {
-          let _ = b.over(view::Live::Is(true)).offset(view::Live::Is((50.0, 30.0)))
-          let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(48.0)))
-          let _ = b.on_press(fn() { () })
+          b.over(view::Live::Is(true)).offset(view::Live::Is((50.0, 30.0)))
+          b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(48.0)))
+          b.on_press(fn() { () })
           let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="Second"))))
         })
       })
@@ -457,17 +457,17 @@ test "rooms gate: overlapping buttons report apart:, opaque overlay suppresses f
   // Underlying button under a separate root overlay layer (non-over_all, e.g. translucent sheet/bar) -> 0 apart: faults
   let t_cov = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(under : view::View) {
-        let _ = under.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0)))
-        let _ = under.on_press(fn() { () })
+      root.box(fn(under : view::View) {
+        under.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0)))
+        under.on_press(fn() { () })
         let _ = under.says(view::Live::Is(Some(view::said(view::Role::Button, label="Under"))))
       })
       let _ = root.box(fn(sheet : view::View) {
-        let _ = sheet.over(view::Live::Is(true))
-        let _ = sheet.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        sheet.over(view::Live::Is(true))
+        sheet.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
         let _ = sheet.box(fn(top : view::View) {
-          let _ = top.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0)))
-          let _ = top.on_press(fn() { () })
+          top.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0)))
+          top.on_press(fn() { () })
           let _ = top.says(view::Live::Is(Some(view::said(view::Role::Button, label="Top"))))
         })
       })
@@ -517,8 +517,8 @@ test "rows_steady: single-list and dual-list scrolls_window populate lists_scrol
   let sb = view::Scroll::new()
   let t2 = Tester::tree(
     fn(root : view::View) {
-      let _ = root.as_row().gap(view::Live::Is(8.0))
-      let _ = root.box(fn(box : view::View) {
+      root.as_row().gap(view::Live::Is(8.0))
+      root.box(fn(box : view::View) {
         let _ = box.width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(200.0))).scrolls_window(
           sa,
           fn() { [0, 1, 2, 3, 4, 5] },

@@ -343,7 +343,7 @@ fn gif_test_frames_ref(data : Bytes) -> Option[GifFrames] {
           lzw.push(data[s + k])
         }
       }
-    }) |> ignore
+    })
     let indices = gif_test_lzw_decode_ref(lzw, min_code, fw * fh)
     let before : Option[FixedArray[Byte]] = if disposal == 3 { Some(canvas.copy()) } else { Option::None }
     let rows = interlace_rows(fh, interlaced)
@@ -406,7 +406,7 @@ fn gif_test_shown_twice(key : String, shown : signals::Ref[Bool]) -> Tester {
   Tester::new(
     fn(c) {
       if shown.v {
-        c.image(key, w=Size::Px(16.0), h=Size::Px(12.0), fade=false) |> ignore
+        c.image(key, w=Size::Px(16.0), h=Size::Px(12.0), fade=false)
         c.image(key, w=Size::Px(40.0), h=Size::Px(30.0), fade=false) |> ignore
       }
     },
@@ -1099,7 +1099,7 @@ test "multiple animated GIFs sharing frame budget never starve later GIFs" {
   let playing = signals::ref_new(false)
   let t = Tester::new(
     fn(c) {
-      c.image("mem:fair-a", w=Size::Px(16.0), h=Size::Px(16.0), fade=false, still=!playing.v) |> ignore
+      c.image("mem:fair-a", w=Size::Px(16.0), h=Size::Px(16.0), fade=false, still=!playing.v)
       c.image("mem:fair-b", w=Size::Px(16.0), h=Size::Px(16.0), fade=false, still=!playing.v) |> ignore
     },
     w=100.0,

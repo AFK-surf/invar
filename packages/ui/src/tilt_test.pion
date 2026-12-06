@@ -19,7 +19,7 @@ test "ui: TiltStream lifecycle, refcounting, EMA smoothing, norm_x/norm_y, and b
 
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       let s1 = TiltStream::new(smoothing=0.0)
       s1.bind(root)
       s1_ref[0] = Some(s1)

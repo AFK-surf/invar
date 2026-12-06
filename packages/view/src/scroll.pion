@@ -464,7 +464,7 @@ pub fn Scroll::is_across(self : Scroll) -> Bool {
 ///|
 /// Reactive drawn scroll offset using this scroll's mounted host tree (`where_at(0.0)` while unmounted).
 pub fn Scroll::drawn_now(self : Scroll) -> Double {
-  let _ = self.mount_gen.get()
+  self.mount_gen.get()
   match self.host {
     Some(v) => self.drawn(v.tree)
     Option::None => self.where_at(0.0)
@@ -562,7 +562,7 @@ pub fn Scroll::goes(self : Scroll) -> Bool {
 ///|
 /// How far it can go as last laid out, followed (0 before it first is).
 fn Scroll::most_now(self : Scroll) -> Double {
-  let _ = self.mount_gen.get()
+  self.mount_gen.get()
   match (self.room)() {
     Some(r) => dmax(r, 0.0)
     Option::None => 0.0
@@ -1112,7 +1112,7 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
     Some(s) => s
     Option::None => Scroll::new()
   }
-  self.scrolls(s, body, bar?=bar, fill=false) |> ignore
+  self.scrolls(s, body, bar?=bar, fill=false)
   if fill {
     self.fill(loc=loc) |> ignore
   }
@@ -1196,7 +1196,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (how tall it is, as it is asked: what shows past its ends is in its heights; across, how wide)
   s.tall = fn() { if self.live() is Some(n) { if across { n.flex.width } else { n.flex.height } } else { 0.0 } }
   let inner : signals::Ref[Option[View]] = signals::ref_new(Option::None)
-  self.clips(true).bounds_input(true) |> ignore
+  self.clips(true).bounds_input(true)
   // (it gives way where what holds it is short of room, down to nothing along the way it scrolls; across: a row, what
   // it holds laid out along it as wide as it is, narrower than that where what holds it is, a row beside others
   // included. As a column's, its shrink is along what holds it: in a column short of room it gives way in height
@@ -1492,7 +1492,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       let lists = self.tree.lists_scrolled
       let at = self.at
       lists.set(at, s)
-      self.owns(fn() { lists.remove(at) }) |> ignore
+      self.owns(fn() { lists.remove(at) })
       let hn = self.tree.nodes[held.at]
       hn.set_scroll_by(self.at)
       let tree = self.tree
@@ -1520,7 +1520,6 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
     build(held)
   })
-  |> ignore
   // (its bar, over what it holds, told as it scrolls; where it says when it has it (`bar_here`), made as it first does:
   // nothing made for one of several beside each other that never has it)
   match bar {
@@ -1691,7 +1690,6 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (no glide of it told any more: Tree::on_glides)
     (self.tree.glides_gone)(s.serial)
   })
-  |> ignore
   // (the soft keyboard come up or gone down: what the focus is kept in sight by down it placed anew in this same pass,
   // whether anything laid out reads the keyboard or not (Tree::holds_now: its room read as it is now))
   if !across {
@@ -1717,7 +1715,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
     guard w.dy != 0.0 && w.dy.abs() >= w.dx.abs() else { return false }
     // (the hand on it: what it kept in sight for the focus kept no more, Tree::holds_now)
-    self.tree.focus_holds.remove(self.at) |> ignore
+    self.tree.focus_holds.remove(self.at)
     // (a wheel after a pause is the hand set going anew (a browser's wheel says no more): turned toward the top from
     // where it is held for what is tucked, that shows; turned on with no pause (a trackpad's momentum, a wheel spun on),
     // it stays held)
@@ -1728,7 +1726,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
     if s.pull_free && w.dy < 0.0 {
       // (from where it is held: what it was on by itself there, toward the top, stopped first)
-      s.stopped(w.at) |> ignore
+      s.stopped(w.at)
       s.pulled()
     }
     // (turned away from the top first: no pull of this turning)
@@ -1789,7 +1787,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         if first_finger {
           s.hand_fingers.clear()
           // (the hand on it: what it kept in sight for the focus kept no more, Tree::holds_now)
-          self.tree.focus_holds.remove(self.at) |> ignore
+          self.tree.focus_holds.remove(self.at)
           let gv = s.fling_speed_at(d.at)
           if gv != 0.0 {
             s.caught_v = gv
@@ -1802,7 +1800,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           if s.as_list {
             s.past_held(d.at)
           }
-          s.stopped(d.at) |> ignore
+          s.stopped(d.at)
           s.hand_anew(d.at)
           s.hand_v = 0.0
           s.hand_on.set(true)

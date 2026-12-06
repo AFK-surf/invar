@@ -427,13 +427,13 @@ pub fn liquid_merge_node(
   }
   parent.box(loc=loc, fn(stage : view::View) -> Unit {
     ctrl.attach(stage)
-    let _ = stage
+    stage
       .width(view::Live::By(fn() { Some(resolve().0) }))
       .height(view::Live::By(fn() { Some(resolve().1) }))
       .shrink(view::Live::Is(0.0))
-    let _ = stage.box(fn(shadows : view::View) -> Unit {
-      let _ = shadows.over(view::Live::Is(true))
-      let _ = shadows.box(fn(ms : view::View) -> Unit {
+    stage.box(fn(shadows : view::View) -> Unit {
+      shadows.over(view::Live::Is(true))
+      shadows.box(fn(ms : view::View) -> Unit {
         let _ = ms
           .over(view::Live::Is(true))
           .width(view::Live::Is(Some(main_w)))
@@ -444,7 +444,7 @@ pub fn liquid_merge_node(
           .shadow_outside(view::Live::Is(true))
       })
       let _ = shadows.box(fn(ss : view::View) -> Unit {
-        let _ = ss
+        ss
           .over(view::Live::Is(true))
           .width(view::Live::Is(Some(sat_size)))
           .height(view::Live::Is(Some(sat_size)))
@@ -456,7 +456,7 @@ pub fn liquid_merge_node(
         let _ = ss.moved_by(sat_move, sat_end)
       })
     })
-    let _ = stage.box(fn(mg : view::View) -> Unit {
+    stage.box(fn(mg : view::View) -> Unit {
       let _ = mg
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(main_w)))
@@ -465,8 +465,8 @@ pub fn liquid_merge_node(
         .radius(view::Live::Is(main_h / 2.0))
         .glass(view::Live::By(fn() { Some(merge_glass(ctrl.merge_on(mg), is_dark_in(mg))) }))
     })
-    let _ = stage.box(fn(sg : view::View) -> Unit {
-      let _ = sg
+    stage.box(fn(sg : view::View) -> Unit {
+      sg
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(sat_size)))
         .height(view::Live::Is(Some(sat_size)))
@@ -494,9 +494,9 @@ pub fn liquid_merge_node(
       let _ = sg.moved_by(sat_move, sat_end)
     })
     let _ = stage.box(fn(fg : view::View) -> Unit {
-      let _ = fg.over(view::Live::Is(true))
-      let _ = fg.box(fn(ml : view::View) -> Unit {
-        let _ = ml
+      fg.over(view::Live::Is(true))
+      fg.box(fn(ml : view::View) -> Unit {
+        ml
           .over(view::Live::Is(true))
           .width(view::Live::Is(Some(main_w)))
           .height(view::Live::Is(Some(main_h)))
@@ -508,7 +508,7 @@ pub fn liquid_merge_node(
         })
       })
       let _ = fg.box(fn(hit : view::View) -> Unit {
-        let _ = hit
+        hit
           .over(view::Live::Is(true))
           .width(view::Live::Is(Some(sat_size)))
           .height(view::Live::Is(Some(sat_size)))
@@ -518,7 +518,7 @@ pub fn liquid_merge_node(
           .lies_along(view::Live::Is(view::Lies::Middle))
           .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
           .gesture(2.0, press=fn(d : view::Drag) -> Unit { ctrl.on_press(d) }, drag=fn(d : view::Drag) -> Unit { ctrl.on_drag(d) })
-        let _ = hit.moved_by(sat_move, sat_end)
+        hit.moved_by(sat_move, sat_end)
         let _ = hit.box(fn(w : view::View) -> Unit {
           let _ = w.words(view::Live::By(sat_label), look=words_at(22.0, weight=weight_medium)).ink(view::Live::By(fn() { colors_in(w).content }))
         })

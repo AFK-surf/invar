@@ -43,7 +43,7 @@ test "GlyphLook: plain text per-glyph turn, color, alpha, and NaN guard" {
   let nan = 0.0 / 0.0
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
       let _ = root.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::Is("ABCD"), look=view::WordsLook::of(24.0))
@@ -103,7 +103,7 @@ test "GlyphLook: rich runs, view_blit subpixel snap, View::scale and View::turn 
   let ov_col = 0xFF9500FFL
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.padding(view::Live::Is((30.0, 30.0, 30.0, 30.0)))
+      root.padding(view::Live::Is((30.0, 30.0, 30.0, 30.0)))
       let _ = root.box(fn(w : view::View) -> Unit {
         let _ = w
         .offset(view::Live::By(fn() { off_sig.get() }))
@@ -166,9 +166,9 @@ test "GlyphLook: explicit color is preserved on adaptive glass while None stays 
   let accent = 0xFF2D55FFL
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
       let _ = root.box(fn(glass_box : view::View) -> Unit {
-        let _ = glass_box
+        glass_box
         .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
         .radius(view::Live::Is(16.0))
         .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))

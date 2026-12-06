@@ -1168,7 +1168,7 @@ fn Ctx::part_nodes(self : Ctx, id : Int, key : String, body : () -> Unit, read_o
     // (what is worked out again of it as it is put back, what it marks used, read as its build read it: followed by its
     // watch, not by what builds it)
     signals::untracked(fn() {
-      self.nodes_put_back(rn, self.cur) |> ignore
+      self.nodes_put_back(rn, self.cur)
       self.nodes_said_again(rn)
     })
     self.held_by(outer, rn)

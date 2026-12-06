@@ -74,7 +74,7 @@ pub enum Pointing {
 /// window's size or the system's size classes decide (the layout: how many panes, how wide, how large the words);
 /// never these by them. Read so: what reads it as it is built is built again as it changes (hand.pion).
 pub fn pointing() -> Pointing {
-  hand.pointing.get() |> ignore
+  hand.pointing.get()
   match said_pointing.v {
     Some(p) => p
     Option::None =>

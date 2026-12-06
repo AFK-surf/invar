@@ -8,16 +8,16 @@
 test "tree_room_faults skips pressed_as_drawn drag handle even when interior-clipped" {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(container : view::View) {
-      let _ = container
+      container
         .width(view::Live::Is(Some(300.0)))
         .height(view::Live::Is(Some(200.0)))
         .row(view::Live::Is(true))
-      let _ = container.box(fn(left : view::View) {
-        let _ = left
+      container.box(fn(left : view::View) {
+        left
           .width(view::Live::Is(Some(140.0)))
           .height(view::Live::Is(Some(200.0)))
           .bounds_input(view::Live::Is(true))
-        let _ = left.box(fn(btn : view::View) {
+        left.box(fn(btn : view::View) {
           let _ = btn
             .width(view::Live::Is(Some(140.0)))
             .height(view::Live::Is(Some(44.0)))
@@ -36,7 +36,7 @@ test "tree_room_faults skips pressed_as_drawn drag handle even when interior-cli
         })
       })
       let _ = container.box(fn(right : view::View) {
-        let _ = right
+        right
           .width(view::Live::Is(Some(160.0)))
           .height(view::Live::Is(Some(200.0)))
         let _ = right.box(fn(btn2 : view::View) {
@@ -69,7 +69,7 @@ test "view_key dispatches Alt+Up/Down global keymap shortcuts while a Field is f
     view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: mod_alt }], action: "chat.next", when: view::KeyWhen::Always },
   ])
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.keymap(view::Live::Is(km))
+    root.keymap(view::Live::Is(km))
       .on_action("chat.prev", fn(_a : view::ActionAt) { prev_hits.v = prev_hits.v + 1; true })
       .on_action("chat.next", fn(_a : view::ActionAt) { next_hits.v = next_hits.v + 1; true })
     let _ = field(root, fld, max_lines=1, label="Msg")
@@ -96,7 +96,7 @@ test "view_key dispatches Enter/Down to a modal menu keymap covering a focused o
   ])
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
       let _ = b.show(fn() { menu_open.get() }, fn(m : view::View) {
         let _ = m.over(view::Live::Is(true))
           .width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(120.0)))
@@ -133,8 +133,8 @@ test "view_key does not treat a Field in an over_all layer above a normal modal 
     view::Binding::{ keys: [view::Stroke::{ code: key_enter, mods: 0 }], action: "modal.pick", when: view::KeyWhen::Always },
   ])
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+    root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
       let _ = b.box(fn(m : view::View) {
         let _ = m.over(view::Live::Is(true))
           .width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0)))
@@ -144,7 +144,7 @@ test "view_key does not treat a Field in an over_all layer above a normal modal 
       })
     })
     let _ = root.box(fn(ov : view::View) {
-      let _ = ov.over(view::Live::Is(true))
+      ov.over(view::Live::Is(true))
         .over_all(view::Live::Is(true))
         .width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(80.0)))
       let _ = field(ov, top_fld, max_lines=1, label="TopField", submitted=fn(_s) { submitted.v = submitted.v + 1 })
@@ -166,10 +166,10 @@ test "view_modals_told restores parked field normally and consumes it without gh
   let b_in_use = signals::signal(false)
   let dummy_in_use = signals::signal(true)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
-      let _ = field(b, fld_a, max_lines=1, label="FieldA")
-      let _ = b.box(fn(dummy : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      field(b, fld_a, max_lines=1, label="FieldA")
+      b.box(fn(dummy : view::View) {
         let _ = dummy.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
           .in_use(view::Live::By(fn() { dummy_in_use.get() }))
       })
@@ -180,11 +180,11 @@ test "view_modals_told restores parked field normally and consumes it without gh
       })
     })
     let _ = root.box(fn(ov : view::View) {
-      let _ = ov.over(view::Live::Is(true))
+      ov.over(view::Live::Is(true))
         .over_all(view::Live::Is(true))
         .width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
       let _ = ov.box(fn(inactive : view::View) {
-        let _ = inactive.in_use(view::Live::By(fn() { b_in_use.get() }))
+        inactive.in_use(view::Live::By(fn() { b_in_use.get() }))
         let _ = field(inactive, fld_b, max_lines=1, label="FieldB")
       })
     })
@@ -238,8 +238,8 @@ test "view_layers_focus does not steal focus when a closing layer leaves with ba
   let p2_open = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
-      let _ = b.show(fn() { p1_open.get() }, fn(p1 : view::View) {
+      b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      b.show(fn() { p1_open.get() }, fn(p1 : view::View) {
         let layer = p1.over(view::Live::Is(true))
           .width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
           .modal(view::Live::Is(true))
@@ -255,8 +255,8 @@ test "view_layers_focus does not steal focus when a closing layer leaves with ba
         let layer = p2.over(view::Live::Is(true))
           .width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
           .modal(view::Live::Is(true))
-        let _ = layer.box(fn(body : view::View) {
-          let _ = body.box(fn(close_btn : view::View) {
+        layer.box(fn(body : view::View) {
+          body.box(fn(close_btn : view::View) {
             let _ = close_btn.width(view::Live::Is(Some(36.0))).height(view::Live::Is(Some(36.0)))
               .focusable(view::Live::Is(true))
               .says(view::Live::Is(Some(view::said(view::Role::Button, label="Close"))))
@@ -293,7 +293,7 @@ test "contrast_faults steps outside_events only once (for post-capture restore) 
     })
   })
   let before_outside = outside_events.v
-  let _ = t.contrast_faults()
+  t.contrast_faults()
   let delta_outside = outside_events.v - before_outside
   debug_assert(delta_outside == 1, "contrast_faults must call test_stepped() once (on restore), got delta=\{delta_outside}")
   outside_counted()

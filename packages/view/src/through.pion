@@ -148,7 +148,7 @@ fn Tree::hand_through(self : Tree, id : NodeId, x : Double, y : Double, moved? :
   guard self.through is Some(th) && th.cover == id else { return false }
   self.through = Option::None
   // (where things are as of this moment, what changed by then laid out: no frame between counts)
-  self.laid_now(via=13) |> ignore
+  self.laid_now(via=13)
   let why : Handed = if moved { Handed::Moved(th.x0, th.y0) } else { Handed::Held }
   guard self.held == Some(id) &&
   self.downs.length() == 1 &&
@@ -191,7 +191,7 @@ fn Tree::handed_takes(self : Tree, th : Through, why : Handed, x : Double, y : D
 fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double, now : Double, found? : Bool) -> Unit {
   let found = found.unwrap_or(false)
 
-  self.laid_now(via=13) |> ignore
+  self.laid_now(via=13)
   guard self.held is Option::None && (found || self.handed_takes(th, why, x, y)) else { return }
   match th.under {
     Target::Dragged(u) => {

@@ -91,7 +91,7 @@ fn hand_events_read() -> Unit {
 /// The keys that came, read (Ctx::keys, key_pressed): followed, with the discrete events and what was typed into a
 /// field (hand_typed).
 fn hand_keys_read() -> Unit {
-  hand.events.get() |> ignore
+  hand.events.get()
   hand.typed.get() |> ignore
 }
 
@@ -106,7 +106,7 @@ fn hand_pressed() -> Unit {
 /// How the pointer's presses go, read (Ctx::press and what follows a press as it goes): followed, with the discrete
 /// events.
 fn hand_presses_read() -> Unit {
-  hand.events.get() |> ignore
+  hand.events.get()
   hand.presses.get() |> ignore
 }
 

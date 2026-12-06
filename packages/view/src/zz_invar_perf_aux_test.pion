@@ -5,7 +5,7 @@ test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs"
   let mid_at = signals::ref_new(-1)
   let child_at = signals::ref_new(-1)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.padding(Live::Is((17.0, 17.0, 17.0, 17.0)))
+    root.padding(Live::Is((17.0, 17.0, 17.0, 17.0)))
     let _ = root.box(fn(mid : View) {
       mid_at.v = mid.at
       let _ = mid.box(fn(c : View) {
@@ -14,7 +14,7 @@ test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs"
       })
     })
   })
-  let _ = tree.frame(200.0, 100.0, now=0.0)
+  tree.frame(200.0, 100.0, now=0.0)
   let mid = mid_at.v
   let at = child_at.v
   debug_assert(mid > 0 && at > mid, "expected mid and child node indices > 0")

@@ -226,7 +226,7 @@ pub fn liquid_color_picker_node(
   ]
 
   parent.box(loc=loc, fn(root : view::View) -> Unit {
-    let _ = root
+    root
     .width(view::Live::Is(Some(width)))
     .gap(view::Live::Is(10.0))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
@@ -256,31 +256,31 @@ pub fn liquid_color_picker_node(
     })
 
     // 1. 2D Saturation / Value Canvas
-    let _ = root.box(fn(sv_wrap : view::View) -> Unit {
-      let _ = sv_wrap
+    root.box(fn(sv_wrap : view::View) -> Unit {
+      sv_wrap
       .width(view::Live::Is(Some(width)))
       .height(view::Live::Is(Some(canvas_height)))
       .shrink(view::Live::Is(0.0))
       .radius(view::Live::Is(10.0))
 
-      let _ = sv_wrap.box(fn(sv_grad : view::View) -> Unit {
-        let _ = sv_grad
+      sv_wrap.box(fn(sv_grad : view::View) -> Unit {
+        sv_grad
         .over(view::Live::Is(true))
         .radius(view::Live::Is(10.0))
         .clips(view::Live::Is(true))
         .ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), 1.0, 1.0, 1.0) }))
 
         // White horizontal gradient: opaque white at S=0 (left) -> transparent at S=1 (right)
-        let _ = sv_grad.box(fn(wf : view::View) -> Unit {
-          let _ = wf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, 0.0, width, 0.0)))
+        sv_grad.box(fn(wf : view::View) -> Unit {
+          wf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, 0.0, width, 0.0)))
           let _ = wf.box(fn(ws : view::View) -> Unit {
             let _ = ws.over(view::Live::Is(true)).ground(view::Live::Is(0xFFFFFFFFL))
           })
         })
 
         // Black vertical gradient: transparent at V=1 (top) -> solid black at V=0 (bottom)
-        let _ = sv_grad.box(fn(bf : view::View) -> Unit {
-          let _ = bf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, canvas_height, 0.0, 0.0)))
+        sv_grad.box(fn(bf : view::View) -> Unit {
+          bf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, canvas_height, 0.0, 0.0)))
           let _ = bf.box(fn(bs : view::View) -> Unit {
             let _ = bs.over(view::Live::Is(true)).ground(view::Live::Is(0x000000FFL))
           })
@@ -297,7 +297,7 @@ pub fn liquid_color_picker_node(
       })
 
       // Circular SV indicator dot (sibling of clipped gradient layer so edges are never clipped)
-      let _ = sv_wrap.box(fn(dot : view::View) -> Unit {
+      sv_wrap.box(fn(dot : view::View) -> Unit {
         let _ = dot
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
@@ -323,7 +323,7 @@ pub fn liquid_color_picker_node(
         emit_from_hsva(true, true)
       }
       let _ = sv_wrap.box(fn(hit : view::View) -> Unit {
-        let _ = hit
+        hit
         .over(view::Live::Is(true))
         .focusable(view::Live::Is(true), keys=0)
         .says(
@@ -337,7 +337,7 @@ pub fn liquid_color_picker_node(
         .gesture(
           0.0,
           press=fn(d : view::Drag) -> Unit {
-            let _ = hit.ask_focus()
+            hit.ask_focus()
             update_sv(d)
           },
           drag=update_sv,
@@ -372,7 +372,7 @@ pub fn liquid_color_picker_node(
     })
 
     // 2. Hue Bar (6-segment spectrum over headless::slider)
-    let _ = headless::slider(
+    headless::slider(
       root,
       fn() { "Hue" },
       fn() { hue_sig.get() },
@@ -386,7 +386,7 @@ pub fn liquid_color_picker_node(
       value_text=fn(v : Double) { "\{v.round().to_int()}°" },
       loc=loc,
       fn(hue_row : view::View, sl : headless::Slider) -> Unit {
-        let _ = hue_row
+        hue_row
         .width(view::Live::Is(Some(width)))
         .height(view::Live::Is(Some(20.0)))
         .shrink(view::Live::Is(0.0))
@@ -394,8 +394,8 @@ pub fn liquid_color_picker_node(
         .lies_along(view::Live::Is(view::Lies::Middle))
 
         let seg_w = width / 6.0
-        let _ = hue_row.box(fn(track : view::View) -> Unit {
-          let _ = track
+        hue_row.box(fn(track : view::View) -> Unit {
+          track
           .points(view::Live::Is(false))
           .width(view::Live::Is(Some(width)))
           .height(view::Live::Is(Some(12.0)))
@@ -408,8 +408,8 @@ pub fn liquid_color_picker_node(
             let sw = if k < 5 { seg_w + 0.5 } else { width - sx }
             let c0 = hue_stops[k]
             let c1 = hue_stops[k + 1]
-            let _ = track.box(fn(seg : view::View) -> Unit {
-              let _ = seg
+            track.box(fn(seg : view::View) -> Unit {
+              seg
               .over(view::Live::Is(true))
               .points(view::Live::Is(false))
               .width(view::Live::Is(Some(sw)))
@@ -417,7 +417,7 @@ pub fn liquid_color_picker_node(
               .offset(view::Live::Is((sx, 0.0)))
               .ground(view::Live::Is(c0))
               let _ = seg.box(fn(fade : view::View) -> Unit {
-                let _ = fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((sw, 0.0, 0.0, 0.0)))
+                fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((sw, 0.0, 0.0, 0.0)))
                 let _ = fade.box(fn(top : view::View) -> Unit {
                   let _ = top.over(view::Live::Is(true)).points(view::Live::Is(false)).ground(view::Live::Is(c1))
                 })
@@ -436,7 +436,7 @@ pub fn liquid_color_picker_node(
         })
 
         // Hue circular thumb
-        let _ = hue_row.box(fn(thumb : view::View) -> Unit {
+        hue_row.box(fn(thumb : view::View) -> Unit {
           let _ = thumb
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
@@ -469,15 +469,15 @@ pub fn liquid_color_picker_node(
         value_text=fn(v : Double) { "\{v.round().to_int()}%" },
         loc=loc,
         fn(alpha_row : view::View, sl : headless::Slider) -> Unit {
-          let _ = alpha_row
+          alpha_row
           .width(view::Live::Is(Some(width)))
           .height(view::Live::Is(Some(20.0)))
           .shrink(view::Live::Is(0.0))
           .radius(view::Live::Is(10.0))
           .lies_along(view::Live::Is(view::Lies::Middle))
 
-          let _ = alpha_row.box(fn(track : view::View) -> Unit {
-            let _ = track
+          alpha_row.box(fn(track : view::View) -> Unit {
+            track
             .points(view::Live::Is(false))
             .width(view::Live::Is(Some(width)))
             .height(view::Live::Is(Some(12.0)))
@@ -485,15 +485,15 @@ pub fn liquid_color_picker_node(
             .clips(view::Live::Is(true))
             .ground(view::Live::By(fn() { cp_checker_light(is_dark_in(track)) }))
 
-            let _ = track.box(fn(chk : view::View) -> Unit {
+            track.box(fn(chk : view::View) -> Unit {
               let _ = chk
               .over(view::Live::Is(true))
               .points(view::Live::Is(false))
               .shapes(view::Live::By(fn() { cp_checker_shapes(width, 12.0, 4.0, cp_checker_dark(is_dark_in(chk))) }))
             })
 
-            let _ = track.box(fn(fade : view::View) -> Unit {
-              let _ = fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((width, 0.0, 0.0, 0.0)))
+            track.box(fn(fade : view::View) -> Unit {
+              fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((width, 0.0, 0.0, 0.0)))
               let _ = fade.box(fn(solid : view::View) -> Unit {
                 let _ = solid.over(view::Live::Is(true)).points(view::Live::Is(false)).ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), sat_sig.get(), val_sig.get(), 1.0) }))
               })
@@ -509,8 +509,8 @@ pub fn liquid_color_picker_node(
           })
 
           // Alpha circular thumb (checkerboard + current RGBA + white ring + outer shadow)
-          let _ = alpha_row.box(fn(thumb : view::View) -> Unit {
-            let _ = thumb
+          alpha_row.box(fn(thumb : view::View) -> Unit {
+            thumb
             .over(view::Live::Is(true))
             .points(view::Live::Is(false))
             .width(view::Live::Is(Some(16.0)))
@@ -520,14 +520,14 @@ pub fn liquid_color_picker_node(
             .shadow_outside(view::Live::Is(true))
             .offset(view::Live::By(fn() { (clamp(alpha_sig.get() * (width - 16.0), 0.0, width - 16.0), 2.0) }))
 
-            let _ = thumb.box(fn(inner : view::View) -> Unit {
-              let _ = inner
+            thumb.box(fn(inner : view::View) -> Unit {
+              inner
               .over(view::Live::Is(true))
               .points(view::Live::Is(false))
               .radius(view::Live::Is(8.0))
               .clips(view::Live::Is(true))
               .ground(view::Live::By(fn() { cp_checker_light(is_dark_in(inner)) }))
-              let _ = inner.box(fn(chk : view::View) -> Unit {
+              inner.box(fn(chk : view::View) -> Unit {
                 let _ = chk
                 .over(view::Live::Is(true))
                 .points(view::Live::Is(false))
@@ -557,14 +557,14 @@ pub fn liquid_color_picker_node(
     // 4. Hex & Opacity Inputs (optional)
     if show_inputs {
       let _ = root.box(fn(inputs_row : view::View) -> Unit {
-        let _ = inputs_row
+        inputs_row
         .row(view::Live::Is(true))
         .gap(view::Live::Is(8.0))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .width(view::Live::Is(Some(width)))
 
-        let _ = inputs_row.box(fn(hex_wrap : view::View) -> Unit {
-          let _ = hex_wrap
+        inputs_row.box(fn(hex_wrap : view::View) -> Unit {
+          hex_wrap
           .grow(view::Live::Is(1.0))
           .basis(view::Live::Is(Some(0.0)))
           .min_width(view::Live::Is(Some(0.0)))
@@ -604,20 +604,20 @@ pub fn liquid_color_picker_node(
             show_label=false,
             lead=fn(slot : view::View, _ink : () -> Int64) -> Unit {
               let _ = slot.box(fn(sw : view::View) -> Unit {
-                let _ = sw
+                sw
                 .width(view::Live::Is(Some(14.0)))
                 .height(view::Live::Is(Some(14.0)))
                 .shrink(view::Live::Is(0.0))
                 .radius(view::Live::Is(7.0))
                 .clips(view::Live::Is(true))
                 .ground(view::Live::By(fn() { cp_checker_light(is_dark_in(sw)) }))
-                let _ = sw.box(fn(chk : view::View) -> Unit {
+                sw.box(fn(chk : view::View) -> Unit {
                   let _ = chk
                   .over(view::Live::Is(true))
                   .points(view::Live::Is(false))
                   .shapes(view::Live::By(fn() { cp_checker_shapes(14.0, 14.0, 3.5, cp_checker_dark(is_dark_in(chk))) }))
                 })
-                let _ = sw.box(fn(fill : view::View) -> Unit {
+                sw.box(fn(fill : view::View) -> Unit {
                   let _ = fill
                   .over(view::Live::Is(true))
                   .points(view::Live::Is(false))
@@ -675,7 +675,7 @@ pub fn liquid_color_picker_node(
           let _ = inputs_row.box(
             loc=loc,
             fn(alpha_wrap : view::View) -> Unit {
-              let _ = alpha_wrap
+              alpha_wrap
               .width(view::Live::Is(Some(72.0)))
               .shrink(view::Live::Is(0.0))
               .on_step(fn(by : Int) -> Unit {

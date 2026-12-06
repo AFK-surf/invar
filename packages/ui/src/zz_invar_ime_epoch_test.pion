@@ -9,8 +9,8 @@ test "ime causal epoch: switching between identical-text fields emits strictly i
   let b = Field::new(text="same")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
-      let _ = field(col, a, label="FieldA", max_lines=1)
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, a, label="FieldA", max_lines=1)
       let _ = field(col, b, label="FieldB", max_lines=1)
     })
   })
@@ -56,7 +56,7 @@ test "ime causal epoch: key catcher emits negative epoch immediately outside bui
   let a = Field::new(text="hello")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, a, label="Editor", max_lines=1)
     })
   })
@@ -95,7 +95,7 @@ test "ime causal epoch: replacing EditorState under same focus id advances epoch
   let a = Field::new(text="v1")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, a, label="Swap", max_lines=1)
     })
   })
@@ -118,7 +118,7 @@ test "ime causal epoch: authoritative app edits advance epoch outside build and 
   let f = Field::new(text="abc")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, f, label="Compose", max_lines=3)
     })
   })
@@ -148,7 +148,7 @@ test "ime causal epoch: authoritative app edits advance epoch outside build and 
   prev = e_ins
 
   // Field::commit_composing without marked text still advances epoch and does not fire ime_let_go.
-  let _ = f.commit_composing()
+  f.commit_composing()
   let e_cc = t.ime_field_session()
   debug_assert(e_cc > prev, "Field::commit_composing without marked text advances epoch")
   debug_assert(t.ime_let_go() == 0, "commit_composing without marked text keeps ime_let_go at 0")
@@ -206,7 +206,7 @@ test "ime causal epoch: secret boundary bumps epoch; normal IME input and normal
   let f = Field::new(text="tok")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, f, label="Input", secret=false, max_lines=1)
     })
   })
@@ -248,7 +248,7 @@ test "ime causal epoch: switching to unlaid EditorState fences old epoch with 0 
   let a = Field::new(text="laid")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, a, label="Laid", max_lines=1)
     })
   })
@@ -290,7 +290,7 @@ test "ime causal epoch: Field::pick clears marked text and edit actions, handle_
   let f = Field::new(text="hello world")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, f, label="Box", max_lines=2)
     })
   })
@@ -356,7 +356,7 @@ test "ime causal epoch: text_ime_resync forces immediate set_ime emission for fo
   let f = Field::new(text="synced")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, f, label="Resync", max_lines=1)
     })
   })
@@ -391,7 +391,7 @@ test "ime causal epoch: text_ime_resync commits composing handover cleanly and e
   let f = Field::new(text="hi")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, f, label="Handover", max_lines=1)
     })
   })
@@ -443,7 +443,7 @@ test "ime causal epoch: Field::pick delivers final selection and text to edit ca
   let f = Field::new(text="hi")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, f, label="PickCb", max_lines=1, edit=fn(ev : FieldEdit) {
         seen_now.push(ev.now)
         seen_sel.push(ev.selection)
@@ -465,7 +465,7 @@ test "ime causal epoch: Field::pick delivers final selection and text to edit ca
   let f2 = Field::new(text="hi")
   let t2 = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, f2, label="PickReentrant", max_lines=1, edit=fn(ev : FieldEdit) {
         if ev.now == "hini" {
           f2.set("override")
@@ -486,7 +486,7 @@ test "ime causal epoch: same-text Field::set with open floating text menu re-emi
   let f = Field::new(text="abc")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
       let _ = field(col, f, label="MenuField", max_lines=1)
     })
   })
@@ -513,9 +513,9 @@ test "ime causal epoch: static text selection menu carries static bit without le
   let f = Field::new(text="draft")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
       words_picked(col)
-      let _ = col.box(fn(p : view::View) {
+      col.box(fn(p : view::View) {
         let _ = p.words_runs(
           view::Live::Is([text::plain("Static paragraph text")]),
           look=view::WordsLook::of(15.0, line=22.0),
@@ -555,9 +555,9 @@ test "ime causal epoch: text_static_menu_action copies static selection without 
   let f = Field::new(text="field")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
       words_picked(col)
-      let _ = col.box(fn(p : view::View) {
+      col.box(fn(p : view::View) {
         let _ = p.words_runs(
           view::Live::Is([text::plain("Static paragraph text")]),
           look=view::WordsLook::of(15.0, line=22.0),

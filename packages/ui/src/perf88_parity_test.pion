@@ -137,7 +137,6 @@ test "perf88: ShapeBands segs/pack reuse matches emit_bands including alpha-0 fi
     root.box(fn(b) {
       b.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0))).shapes(view::Live::Is(shapes)).tint(view::Live::By(fn() { tint_sig.get() })) |> ignore
     })
-    |> ignore
     root.box(fn(b2) {
       b2.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0))).shapes(view::Live::Is(shapes_mixed)) |> ignore
     })

@@ -27,7 +27,7 @@ pub fn liquid_dialog_surface_decorate(
   if clips {
     let _ = shell.clips(view::Live::Is(true))
   }
-  let _ = shell
+  shell
   .glass(
     view::Live::By(fn() {
       let d = is_dark_in(shell)
@@ -78,8 +78,8 @@ pub fn liquid_dialog_shell_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(shell : view::View) -> Unit {
-    let _ = shell.lends(surface_context_lent, SurfaceContext::Content)
-    let _ = liquid_dialog_surface_decorate(
+    shell.lends(surface_context_lent, SurfaceContext::Content)
+    liquid_dialog_surface_decorate(
       shell,
       radius?=Some(radius),
       solid?=solid,
@@ -112,7 +112,7 @@ fn dialog_button(
     let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
     let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
     // 36pt hit area around the 30pt visual capsule: -3pt vertical margins keep layout height and the 9 + 15 = 24 concentric edge.
-    let _ = b
+    b
     .grow(view::Live::Is(1.0))
     .row(view::Live::Is(true))
     .height(view::Live::Is(Some(dialog_button_hit_h)))
@@ -120,7 +120,7 @@ fn dialog_button(
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     let _ = b.box(fn(pill : view::View) -> Unit {
-      let _ = pill
+      pill
       .grow(view::Live::Is(1.0))
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -142,7 +142,7 @@ fn dialog_button(
           }
         }),
       )
-      let _ = pill.box(fn(w : view::View) -> Unit {
+      pill.box(fn(w : view::View) -> Unit {
         let _ = w.words(view::Live::By(label), look=words_at(15.0, weight=weight_medium)).ink(view::Live::By(ink))
       })
       lg_focus_ring(pill, fn() { btn.focus_shown() })
@@ -165,12 +165,12 @@ pub fn liquid_dialog_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(h : view::View) -> Unit {
-    let _ = h.over(view::Live::Is(true))
+    h.over(view::Live::Is(true))
     let shown_open = ovl_transitioned_bool(h, open)
     h.show(shown_open, leave=motion::dialog_out_ms, fn(s : view::View) -> Unit {
       let (look, live) = motion::overlay_presence(s, enter=motion::dialog_in, exit=motion::dialog_out)
-      let _ = s.over(view::Live::Is(true)).points(view::Live::By(live)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
-      let _ = s.box(fn(scrim : view::View) -> Unit {
+      s.over(view::Live::Is(true)).points(view::Live::By(live)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+      s.box(fn(scrim : view::View) -> Unit {
         let _ = scrim
         .over(view::Live::Is(true))
         .scrim_under()
@@ -178,12 +178,12 @@ pub fn liquid_dialog_node(
         .alpha(view::Live::By(fn() { look().alpha }))
       })
       let _ = s.box(fn(room : view::View) -> Unit {
-        let _ = room
+        room
         .width(view::Live::Is(Some(width + 2.0 * dialog_inset)))
         .max_width(view::Live::Is(Some(width + 2.0 * dialog_inset)), within=true)
         .padding(view::Live::Is((dialog_inset, dialog_inset, dialog_inset, dialog_inset)))
         let _ = headless::dialog(room, title, open, on_close, description=text, fn(card : view::View, _dlg : headless::Dialog) -> Unit {
-          let _ = card
+          card
           .radius(view::Live::Is(dialog_card_radius))
           .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(card)) }))
           .shadow_outside(view::Live::Is(true))
@@ -193,16 +193,16 @@ pub fn liquid_dialog_node(
           .scale(view::Live::By(fn() { look().sx }))
           .offset(view::Live::By(fn() { (0.0, look().dy) }))
           .lends(surface_context_lent, SurfaceContext::Content)
-          let _ = card.box(fn(t : view::View) -> Unit {
-            let _ = t.padding(view::Live::Is((20.0, 20.0, 20.0, 6.0)))
+          card.box(fn(t : view::View) -> Unit {
+            t.padding(view::Live::Is((20.0, 20.0, 20.0, 6.0)))
             let _ = t.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(title), look=words_at(17.0, weight=ovl_weight_semibold, wrap=true))
               .ink(view::Live::By(fn() { colors_in(w).content }))
             })
           })
-          let _ = card.box(fn(t : view::View) -> Unit {
-            let _ = t.padding(view::Live::Is((20.0, 0.0, 20.0, 20.0)))
+          card.box(fn(t : view::View) -> Unit {
+            t.padding(view::Live::Is((20.0, 0.0, 20.0, 20.0)))
             let _ = t.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(text), look=words_at(type_dialog_text, wrap=true, lines=5))
@@ -213,12 +213,12 @@ pub fn liquid_dialog_node(
             })
           })
           let _ = card.box(fn(r : view::View) -> Unit {
-            let _ = r
+            r
             .row(view::Live::Is(true))
             .gap(view::Live::Is(10.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .padding(view::Live::Is((9.0, 0.0, 9.0, 9.0)))
-            let _ = dialog_button(r, cancel, on_close, fn() { cancel_ground(is_dark_in(r)) }, fn() { colors_in(r).content })
+            dialog_button(r, cancel, on_close, fn() { cancel_ground(is_dark_in(r)) }, fn() { colors_in(r).content })
             let _ = dialog_button(r, action, on_action, fn() { dialog_action_ground(is_dark_in(r)) }, fn() { white })
           })
         })

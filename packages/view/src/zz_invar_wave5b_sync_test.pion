@@ -27,13 +27,13 @@ test "in_margin: a fading margin item releases its space before it leaves the tr
     },
     time=fn() { 0.0 },
   )
-  tree.frame(400.0, 300.0) |> ignore
+  tree.frame(400.0, 300.0)
   match tree.drawn_of(ids[1]) {
     Some(r) => w5b_check((r.y - 58.0).abs() < 1.0e-6, "second item should stack below first at y=58.0, got=\{r.y}")
     Option::None => w5b_check(false, "second item missing drawn rect before fade")
   }
   tree.event(10.0, fn() { first.set(false) })
-  tree.frame(400.0, 300.0) |> ignore
+  tree.frame(400.0, 300.0)
   w5b_check(tree.leaving(ids[0]), "first item should be leaving")
   match tree.drawn_of(ids[1]) {
     Some(r) => w5b_check((r.y - 20.0).abs() < 1.0e-6, "second item should snap back to y=20.0 once first starts leaving, got=\{r.y}")
@@ -48,7 +48,7 @@ test "finger_target_local maps local coordinates with offset and scale to hit-te
   let tree = Tree::new(
     fn(root) {
       let _ = root.box(fn(holder) {
-        let _ = holder
+        holder
         .over(Is(true))
         .offset(Is((40.0, 50.0)))
         .width(Is(Some(100.0)))
@@ -57,7 +57,7 @@ test "finger_target_local maps local coordinates with offset and scale to hit-te
         .on_press(fn() { () })
         target_ref.v = Some(holder)
         let _ = holder.box(fn(inner) {
-          let _ = inner
+          inner
           .over(Is(true))
           .offset(Is((60.0, 10.0)))
           .width(Is(Some(30.0)))
@@ -69,7 +69,7 @@ test "finger_target_local maps local coordinates with offset and scale to hit-te
     },
     time=fn() { 0.0 },
   )
-  tree.frame(400.0, 400.0) |> ignore
+  tree.frame(400.0, 400.0)
   let holder = match target_ref.v {
     Some(v) => v
     Option::None => { w5b_check(false, "holder not built"); return }
@@ -95,7 +95,7 @@ test "continue_drag_from keeps opener drag alive across modal panel and cancels 
   let events : Array[String] = []
   let tree = Tree::new(
     fn(root) {
-      let _ = root.box(fn(opener) {
+      root.box(fn(opener) {
         opener_ref.v = Some(opener)
         let _ = opener
         .over(Is(true))
@@ -115,9 +115,9 @@ test "continue_drag_from keeps opener drag alive across modal panel and cancels 
         })
       })
       root.show(at_once=true, fn() { open_menu.get() }, fn(layer) {
-        let _ = layer.modal(Is(true)).width(Is(Some(400.0))).height(Is(Some(300.0)))
+        layer.modal(Is(true)).width(Is(Some(400.0))).height(Is(Some(300.0)))
         let _ = layer.box(fn(panel) {
-          let _ = panel.width(Is(Some(120.0))).height(Is(Some(120.0)))
+          panel.width(Is(Some(120.0))).height(Is(Some(120.0)))
           if handoff.untracked() {
             match opener_ref.v {
               Some(op) => panel.continue_drag_from(op)
@@ -132,17 +132,17 @@ test "continue_drag_from keeps opener drag alive across modal panel and cancels 
     },
     time=fn() { 0.0 },
   )
-  tree.frame(400.0, 300.0) |> ignore
+  tree.frame(400.0, 300.0)
   let opener_id = match opener_ref.v {
     Some(op) => op.id()
     Option::None => { w5b_check(false, "opener not built"); return }
   }
 
   // Case 1: With continue_drag_from, modal opening keeps drag alive through Moved -> Up.
-  let _ = tree.drag_at(opener_id, DragIs::Down, 20.0, 20.0, 1.0)
-  tree.frame(400.0, 300.0) |> ignore
-  let _ = tree.drag_at(opener_id, DragIs::Moved, 30.0, 60.0, 2.0)
-  let _ = tree.drag_at(opener_id, DragIs::Up, 30.0, 60.0, 3.0)
+  tree.drag_at(opener_id, DragIs::Down, 20.0, 20.0, 1.0)
+  tree.frame(400.0, 300.0)
+  tree.drag_at(opener_id, DragIs::Moved, 30.0, 60.0, 2.0)
+  tree.drag_at(opener_id, DragIs::Up, 30.0, 60.0, 3.0)
   w5b_check(
     events.length() == 3 && events[0] == "down" && events[1] == "moved" && events[2] == "up",
     "handoff drag should deliver down->moved->up, got len=\{events.length()}",
@@ -152,12 +152,12 @@ test "continue_drag_from keeps opener drag alive across modal panel and cancels 
   // Case 2: Another modal opened above the destination cancels the continued drag.
   events.clear()
   tree.event(4.0, fn() { open_menu.set(false) })
-  tree.frame(400.0, 300.0) |> ignore
-  let _ = tree.drag_at(opener_id, DragIs::Down, 20.0, 20.0, 5.0)
-  tree.frame(400.0, 300.0) |> ignore
-  let _ = tree.drag_at(opener_id, DragIs::Moved, 30.0, 50.0, 6.0)
+  tree.frame(400.0, 300.0)
+  tree.drag_at(opener_id, DragIs::Down, 20.0, 20.0, 5.0)
+  tree.frame(400.0, 300.0)
+  tree.drag_at(opener_id, DragIs::Moved, 30.0, 50.0, 6.0)
   tree.event(7.0, fn() { open_top.set(true) })
-  tree.frame(400.0, 300.0) |> ignore
+  tree.frame(400.0, 300.0)
   w5b_check(
     events.length() == 3 && events[0] == "down" && events[1] == "moved" && events[2] == "off",
     "higher modal must cancel continued drag with off, got len=\{events.length()}",
@@ -170,9 +170,9 @@ test "continue_drag_from keeps opener drag alive across modal panel and cancels 
     open_menu.set(false)
     handoff.set(false)
   })
-  tree.frame(400.0, 300.0) |> ignore
-  let _ = tree.drag_at(opener_id, DragIs::Down, 20.0, 20.0, 9.0)
-  tree.frame(400.0, 300.0) |> ignore
+  tree.frame(400.0, 300.0)
+  tree.drag_at(opener_id, DragIs::Down, 20.0, 20.0, 9.0)
+  tree.frame(400.0, 300.0)
   w5b_check(
     events.length() == 2 && events[0] == "down" && events[1] == "off",
     "without continue_drag_from modal must cancel opener drag, got len=\{events.length()}",

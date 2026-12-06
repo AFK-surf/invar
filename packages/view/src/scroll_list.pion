@@ -397,7 +397,7 @@ fn Scroll::dragged(self : Scroll, v : View, t : Double, d : Double) -> Unit {
     _ => ()
   }
   let want = x + d
-  self.moved(t, d) |> ignore
+  self.moved(t, d)
   let to = self.x.untracked()
   let by = (want - to).abs()
   // (Compose leaves out less than half a pixel)
@@ -578,7 +578,7 @@ fn Scroll::wheel_stops(self : Scroll, v : View, t : Double) -> Unit {
     }, _ => panic("unreachable") }
     Some(w) => {
       let left = signals::untracked(fn() { self.past_at(t) })
-      self.stopped(t) |> ignore
+      self.stopped(t)
       match left {
         Some((edge, over, feel)) if over > 0.0 =>
         self.past_back(v, Past::{ feel: feel, edge: edge, over: over, back: Option::None, h: w.h, px: w.px }, 0.0, t)

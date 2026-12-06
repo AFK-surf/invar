@@ -485,7 +485,7 @@ test "perf87: view_paint pflags-gated clip, ring, and fade scopes close before o
   let t = Tester::new(fn(_c) { () }, w=320.0, h=240.0, scale=2.0)
   set_view_app(fn(root) {
     root.box(fn(col) {
-      col.width(view::Is(Some(320.0))).height(view::Is(Some(240.0))) |> ignore
+      col.width(view::Is(Some(320.0))).height(view::Is(Some(240.0)))
       // Nested clip + border ring + fade container holding a child box.
       col.box(fn(scoped) {
         scoped
@@ -494,13 +494,11 @@ test "perf87: view_paint pflags-gated clip, ring, and fade scopes close before o
         .clips(view::Is(true))
         .edge(view::Is((1.0, 0x112233FFL)))
         .fades(view::Is((0.0, 12.0, 0.0, 12.0)))
-        |> ignore
         scoped.box(fn(child) {
           child.width(view::Is(Some(100.0))).height(view::Is(Some(60.0))).ground(view::Is(0x4488CCFFL)) |> ignore
         })
         |> ignore
       })
-      |> ignore
       // Outer sibling immediately after the nested scope: must NOT inherit clip or fade from `scoped`.
       col.box(fn(sib) {
         sib.width(view::Is(Some(200.0))).height(view::Is(Some(50.0))).ground(view::Is(0xEE5522FFL)) |> ignore

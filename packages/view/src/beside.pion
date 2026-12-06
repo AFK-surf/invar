@@ -312,7 +312,7 @@ pub fn View::float_beside(self : View, anchor : Option[View], side? : Side, alon
   let along_offset = along_offset.unwrap_or(0.0)
   let holds_side = holds_side.unwrap_or(false)
 
-  self.over(Live::Is(true), loc=loc) |> ignore
+  self.over(Live::Is(true), loc=loc)
   match anchor {
     Some(a) =>
     self.beside(a.id(), side=side, along=along, offset=offset, padding=padding, at_pointer=at_pointer, width=width, piece?=piece, along_offset=along_offset, holds_side=holds_side, host?=host)
@@ -427,7 +427,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
   }
   seen.push(at)
   let (ax, ay) = self.laid_window_at(b.anchor.at, seen)
-  seen.pop() |> ignore
+  seen.pop()
   let a = self.nodes[b.anchor.at]
   let (aw, ah) = (a.flex.width, a.flex.height)
   let (ax, ay, aw, ah) = match n.input.beside_piece {
@@ -463,7 +463,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
       } else {
         seen.push(at)
         let (host_x, _) = self.laid_window_at(h.at, seen)
-        seen.pop() |> ignore
+        seen.pop()
         let hw = self.laid_width_of(h.at)
         let left_x = if rect.0 < host_x { rect.0 } else { host_x }
         let right_x = dmax(rect.0 + rect.2, host_x + hw)
@@ -536,7 +536,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
   let refused_cap = refused; let self_cap = self; let set_unplaced_cap = set_unplaced; let state_cap = state; ()
 
   for at in self.besides_at {
-    tree_besides_placed_place_one(refused_cap, self_cap, set_unplaced_cap, state_cap, at) |> ignore
+    tree_besides_placed_place_one(refused_cap, self_cap, set_unplaced_cap, state_cap, at)
   }
 }
 
@@ -627,8 +627,8 @@ pub fn View::lives_with(self : View, owner : View) -> View {
   // (bound in its own scope, not in what is being made where it is said (its owner's, perhaps): at rest with that as
   // that leaves, it would be told nothing)
   self.owning(fn() { self.laid_nowhere(Live::By(fn() { hidden.get() })) |> ignore })
-  owner.on_leaving(fn() { hidden.set(true) }) |> ignore
-  owner.on_back(fn() { hidden.set(false) }) |> ignore
+  owner.on_leaving(fn() { hidden.set(true) })
+  owner.on_back(fn() { hidden.set(false) })
   owner.owns(fn() {
     guard self.live() is Some(_) else { return }
     match self.parent() {
@@ -636,7 +636,6 @@ pub fn View::lives_with(self : View, owner : View) -> View {
       Option::None => self.let_go()
     }
   })
-  |> ignore
   self
 }
 
@@ -947,7 +946,6 @@ pub fn View::keeps_width[T : Eq](self : View, by : () -> T, most? : () -> Double
       Some(m)
     }
   }))
-  |> ignore
   // (the window's size among them: its first frame's too, the first it is laid out in)
   // (measured once for each change, once it is told whole: what else it tells made and set first (a node shown in it,
   // its words said again, told after this), whether a frame is drawn after it or not)

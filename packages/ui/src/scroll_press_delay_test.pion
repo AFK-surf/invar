@@ -20,7 +20,7 @@ test "tree scroll press delay: Finger delays press_shown() in scroll while press
     clicks.v = 0
     let t = Tester::tree(
       fn(root : view::View) {
-        let _ = root.box(fn(top : view::View) {
+        root.box(fn(top : view::View) {
           let _ = top
             .width(view::Live::Is(Some(300.0)))
             .height(view::Live::Is(Some(44.0)))
@@ -39,7 +39,7 @@ test "tree scroll press delay: Finger delays press_shown() in scroll while press
             .width(view::Live::Is(Some(300.0)))
             .height(view::Live::Is(Some(200.0)))
             .scrolls(view::Scroll::new(), slop=touch_slop(), fn(held : view::View) {
-              let _ = held.box(fn(btn : view::View) {
+              held.box(fn(btn : view::View) {
                 let _ = btn
                   .width(view::Live::Is(Some(300.0)))
                   .height(view::Live::Is(Some(50.0)))

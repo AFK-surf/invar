@@ -1012,7 +1012,7 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
     }
     // Explicitly re-enqueue laid phases even when layout_text hit its memo at the same origin_x, so callers can retry
     // after host backpressure/eviction (`AHEAD_MOST`) that does not bump `glyph_moves`.
-    laid_ahead_layout(tl.shaped.keys, tl) |> ignore
+    laid_ahead_layout(tl.shaped.keys, tl)
     tl.w
   })
 }
@@ -1582,7 +1582,7 @@ fn old_frame(c : Ctx) -> Unit {
     _ => ()
   }
   // (built for where they are laid out as the frame began: built again as that changes)
-  old_laid.v.get() |> ignore
+  old_laid.v.get()
   // (none laid out yet in this pass: each placed says its own, none where the old frame is the one old view)
   for o in old_islands {
     o.held_box = -1
@@ -1690,7 +1690,7 @@ fn old_frame(c : Ctx) -> Unit {
         // does not put it on (what moves by a look of the tree's, on whole pixels already: Tree::each_drawn_in_order's
         // pixel_grid), its words set on the pixels where it is laid out and carried with it, glyphs_carried)
         c.moved_carries(i, fn(_, _) {
-          old_placed_said.v.get() |> ignore
+          old_placed_said.v.get()
           match arr_find_first(old_placed, fn(q) { q.0 == id }) {
             Some(q) => (q.1 - left, q.2 - top)
             Option::None => (0.0, 0.0)
@@ -1700,7 +1700,7 @@ fn old_frame(c : Ctx) -> Unit {
         // its node, where it is told it takes a finger, its words are and it is read out projected so as each is read:
         // Ctx::island_now)
         c.look_by(i, fn() {
-          old_placed_said.v.get() |> ignore
+          old_placed_said.v.get()
           let s = island_scale(id)
           if s == 1.0 {
             still_look
@@ -1731,7 +1731,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }
   // (read: told as the tree has something to do, this paint is done again; told as the frame was built, brought first:
   // what the frame took is what it paints)
-  view_due.v.get() |> ignore
+  view_due.v.get()
   view_due_at.v = ""
   // (what waited for the old views to be built done by now, whatever this frame built: Tree::old_views_settled)
   tree.old_views_settled()
@@ -1927,7 +1927,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let lens_first = !clip_first && lens_out &&
       (!ring_out || tree.holds_in_order(rings[rings.length() - 1].0, lens_open[lens_open.length() - 1].0))
       if clip_first {
-        clipping.pop() |> ignore
+        clipping.pop()
         pop_clip()
       } else if lens_first {
         close_lens_top()
@@ -1944,7 +1944,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       fn() { rings.length() > 0 && !open(rings[rings.length() - 1].0, next) },
     )
     while clipping_out.length() > 0 && !open(clipping_out[clipping_out.length() - 1], next) {
-      clipping_out.pop() |> ignore
+      clipping_out.pop()
       pop_clip_out()
     }
     while glass_open.length() > 0 && !open(glass_slots[glass_open[glass_open.length() - 1]].id, next) {
@@ -1959,7 +1959,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       fn() { rings.length() > 0 && tree.holds_in_order(owner, rings[rings.length() - 1].0) },
     )
     while clipping_out.length() > 0 && tree.holds_in_order(owner, clipping_out[clipping_out.length() - 1]) {
-      clipping_out.pop() |> ignore
+      clipping_out.pop()
       pop_clip_out()
     }
     while glass_open.length() > 0 && tree.holds_in_order(owner, glass_slots[glass_open[glass_open.length() - 1]].id) {
@@ -2018,7 +2018,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       match next {
         Some(nx) if tree.holds_in_order(nid, nx) => break
         _ => {
-          fast_fade_scopes.pop() |> ignore
+          fast_fade_scopes.pop()
           if p_idx < particling.length() && self.ninst > fk0 {
             particling[p_idx].fast_fade.push((fk0, self.ninst))
           }
@@ -2111,7 +2111,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     while text_runs.runs.length() > dst {
-      text_runs.runs.pop() |> ignore
+      text_runs.runs.pop()
     }
   }
   // (none said anywhere: nothing of it looked at, node by node)
@@ -2336,7 +2336,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let keep_r = if rings.length() > l.rings0 && rings[l.rings0].0 == l.id { l.rings0 + 1 } else { l.rings0 }
     close_down(l.id, keep_c, keep_r)
     while clipping_out.length() > 0 && tree.holds_in_order(l.id, clipping_out[clipping_out.length() - 1]) {
-      clipping_out.pop() |> ignore
+      clipping_out.pop()
       pop_clip_out()
     }
     while glass_open.length() > 0 && tree.holds_in_order(l.id, glass_slots[glass_open[glass_open.length() - 1]].id) {
@@ -2429,7 +2429,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // before anything round it is closed)
     while riding_now() is Some(r) && !tree.holds_in_order(r.id, c.id) {
       while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
-        clipping_out.pop() |> ignore
+        clipping_out.pop()
         pop_clip_out()
       }
       close_down(r.id, r.clips0, r.rings0)
@@ -2473,7 +2473,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let ro = rare_open.v
       if (ro & rm_fading) != 0 {
         while fading.length() > 0 && !tree.holds_in_order(fading[fading.length() - 1].0, c.id) {
-          fading.pop() |> ignore
+          fading.pop()
         }
         if fading.is_empty() {
           rare_open.v = rare_open.v & rm_fading.lnot()
@@ -2481,7 +2481,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if (ro & rm_stretching) != 0 {
         while stretching.length() > 0 && !tree.holds_in_order(stretching[stretching.length() - 1].0, c.id) {
-          stretching.pop() |> ignore
+          stretching.pop()
         }
         if stretching.is_empty() {
           rare_open.v = rare_open.v & rm_stretching.lnot()
@@ -2489,7 +2489,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if (ro & rm_unveiling) != 0 {
         while unveiling.length() > 0 && !tree.holds_in_order(unveiling[unveiling.length() - 1].id, c.id) {
-          unveiling.pop() |> ignore
+          unveiling.pop()
         }
         if unveiling.is_empty() {
           rare_open.v = rare_open.v & rm_unveiling.lnot()
@@ -2518,7 +2518,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if (ro & rm_nav_scope) != 0 {
         while nav_scope_stack.length() > 0 && !tree.holds_in_order(nav_scope_stack[nav_scope_stack.length() - 1].0, c.id) {
-          nav_scope_stack.pop() |> ignore
+          nav_scope_stack.pop()
         }
         if nav_scope_stack.is_empty() {
           rare_open.v = rare_open.v & rm_nav_scope.lnot()
@@ -2526,7 +2526,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if (ro & rm_lifting) != 0 {
         while lifting_flights.length() > 0 && !tree.holds_in_order(lifting_flights[lifting_flights.length() - 1], c.id) {
-          lifting_flights.pop() |> ignore
+          lifting_flights.pop()
         }
         if lifting_flights.is_empty() {
           rare_open.v = rare_open.v & rm_lifting.lnot()
@@ -2698,7 +2698,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if c.clips && !c.clips_self {
         let ch = dmax(0.0, c.h + tree.clips_past_of(c.id)) * s
-        push_node_clip(c, view::ground_as_laid, x, y, ch, s) |> ignore
+        push_node_clip(c, view::ground_as_laid, x, y, ch, s)
         clipping.push(c.id)
       }
       return false
@@ -3626,7 +3626,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   view_skip_end()
   while riding_now() is Some(r) {
     while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
-      clipping_out.pop() |> ignore
+      clipping_out.pop()
       pop_clip_out()
     }
     close_down(r.id, r.clips0, r.rings0)
@@ -5211,7 +5211,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       return true
     }
     while clips.length() > 0 && !tree.holds_in_order(clips[clips.length() - 1].0, c.id) {
-      let _ = clips.pop()
+      clips.pop()
     }
     if c.id.at == 0 || c.hosted {
       return false
@@ -6372,7 +6372,7 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool 
   view_scroll_lets_go(tree, id)
   match view_held.v {
     Some(ViewHeld::Node(n)) => {
-      tree.press_held(n) |> ignore
+      tree.press_held(n)
       // (a field's press taken over: nothing of it kept)
       tree_field_let_go(tree_field_pressing(n), x, y, false)
     }
@@ -6403,15 +6403,15 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool 
     let g = view_fingers[2]
     view_fingers[2] = g + 1
     view_fingers_extra.set(e.0, g)
-    view_with_pointer_down(fn() { tree.drag_at(id, .Down, e.1, e.2, at, finger=g) }) |> ignore
+    view_with_pointer_down(fn() { tree.drag_at(id, .Down, e.1, e.2, at, finger=g) })
   }
   // (down where it went down, its events since its own: how fast it goes from them, Drag's `vy`; this move told next)
   let before = events.copy()
   if before.length() > 1 && before[before.length() - 1] == (at, x, y) {
     before.pop() |> ignore
   }
-  view_with_pointer_down(fn() { tree.drag_at(id, .Down, x0, y0, at, finger=0, track=before) }) |> ignore
-  tree.drag_at(id, .Moved, x, y, at, finger=0) |> ignore
+  view_with_pointer_down(fn() { tree.drag_at(id, .Down, x0, y0, at, finger=0, track=before) })
+  tree.drag_at(id, .Moved, x, y, at, finger=0)
   h_frame_owed()
   true
 }
@@ -6460,7 +6460,7 @@ fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -
     let g = view_fingers[2]
     view_fingers[2] = g + 1
     view_fingers_extra.set(e.0, g)
-    view_with_pointer_down(fn() { tree.drag_at(id, .Down, e.1, e.2, at, finger=g) }) |> ignore
+    view_with_pointer_down(fn() { tree.drag_at(id, .Down, e.1, e.2, at, finger=g) })
   }
   let g2 = view_fingers[2]
   view_fingers[1] = g2
@@ -6470,8 +6470,8 @@ fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -
   if before.length() > 1 && before[before.length() - 1] == (at, x, y) {
     before.pop() |> ignore
   }
-  view_with_pointer_down(fn() { tree.drag_at(id, .Down, x2, y2, at, finger=g2, track=before) }) |> ignore
-  tree.drag_at(id, .Moved, x, y, at, finger=g2) |> ignore
+  view_with_pointer_down(fn() { tree.drag_at(id, .Down, x2, y2, at, finger=g2, track=before) })
+  tree.drag_at(id, .Moved, x, y, at, finger=g2)
   h_frame_owed()
   true
 }
@@ -6538,7 +6538,7 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
     let g = view_fingers[2]
     view_fingers[2] = g + 1
     view_fingers_extra.set(e.0, g)
-    view_with_pointer_down(fn() { tree.drag_at(id, .Down, e.1, e.2, at, finger=g) }) |> ignore
+    view_with_pointer_down(fn() { tree.drag_at(id, .Down, e.1, e.2, at, finger=g) })
   }
   let ge = view_fingers[2]
   view_fingers[2] = ge + 1
@@ -6547,8 +6547,8 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
   if before.length() > 1 && before[before.length() - 1] == (at, x, y) {
     before.pop() |> ignore
   }
-  view_with_pointer_down(fn() { tree.drag_at(id, .Down, xe, ye, at, finger=ge, track=before) }) |> ignore
-  tree.drag_at(id, .Moved, x, y, at, finger=ge) |> ignore
+  view_with_pointer_down(fn() { tree.drag_at(id, .Down, xe, ye, at, finger=ge, track=before) })
+  tree.drag_at(id, .Moved, x, y, at, finger=ge)
   h_frame_owed()
   true
 }
@@ -6590,8 +6590,8 @@ fn view_caught(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
     view_with_pointer_down(fn() { tree.drag_at(id, .Down, x, y, at, finger=0) }) |> ignore
   } else {
     // (stopped where it is, as a hold set going on it and called off at once does: Scroll's Down, then its Off)
-    view_with_pointer_down(fn() { tree.drag_at(id, .Down, x, y, at, finger=0) }) |> ignore
-    tree.drag_at(id, .Off, x, y, at, finger=0) |> ignore
+    view_with_pointer_down(fn() { tree.drag_at(id, .Down, x, y, at, finger=0) })
+    tree.drag_at(id, .Off, x, y, at, finger=0)
     view_held.v = Some(Nowhere)
   }
   h_frame_owed()
@@ -6976,7 +6976,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
           view_fingers[1] = -1
           view_fingers[2] = 1
           view_fingers_extra.clear()
-          view_with_pointer_down(fn() { tree.drag_at(id, view::DragIs::Down, x, y, at, finger=0) }) |> ignore
+          view_with_pointer_down(fn() { tree.drag_at(id, view::DragIs::Down, x, y, at, finger=0) })
           h_frame_owed()
           true
         }
@@ -7229,7 +7229,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       let g = view_fingers_extra.get(button)
       view_fingers_extra.clear()
       view_held.v = None
-      tree.gesture_tap_taken() |> ignore
+      tree.gesture_tap_taken()
       match g {
         Some(f) => tree.drag_at(id, view::DragIs::Up, x, y, at, finger=f) |> ignore
         Option::None => ()
@@ -7247,8 +7247,8 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     (2, Some(Dragging(id))) | (3, Some(Dragging(id))) => {
       view_held.v = None
       view_fingers_extra.clear()
-      tree.gesture_tap_taken() |> ignore
-      tree.drag_at(id, if kind == 2 { view::DragIs::Up } else { view::DragIs::Off }, x, y, at, finger=view_fingers[0]) |> ignore
+      tree.gesture_tap_taken()
+      tree.drag_at(id, if kind == 2 { view::DragIs::Up } else { view::DragIs::Off }, x, y, at, finger=view_fingers[0])
       tapped.v = tree.gesture_tap_taken()
       h_frame_owed()
       true
@@ -7261,7 +7261,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     (3, Some(ViewHeld::Node(id))) => {
       // (called off: the press's hold let go, nothing pressed)
       view_held.v = None
-      tree.press_held(id) |> ignore
+      tree.press_held(id)
       tree_field_let_go(tree_field_pressing(id), x, y, false)
       true
     }
@@ -7395,7 +7395,6 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
           (None, None) => None
         }
       }))
-      |> ignore
       Some(s)
     } else {
       Option::None
@@ -7406,7 +7405,7 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
     let id = n.id()
     // (a scope of the node's: all it makes as it is built and laid out is owned by it, stopped as the node goes)
     let owner : signals::Ref[Option[signals::ReactiveNode]] = signals::ref_new(None)
-    signals::effect_scope(fn() { owner.v = signals::active_sub() }) |> ignore
+    signals::effect_scope(fn() { owner.v = signals::active_sub() })
     let watch : signals::Ref[Option[signals::Watch]] = signals::ref_new(None)
     owned_by(owner.v, fn() {
       watch.v = Some(
@@ -7422,7 +7421,7 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
     })
     // (a boundary: what its build asks that cannot be done as asked (old_fault) shown in its place from then on)
     let faulted : signals::Signal[Option[String]] = signals::signal(Option::None)
-    n.faults_to(fn(said) { faulted.set(Some(said)) }) |> ignore
+    n.faults_to(fn(said) { faulted.set(Some(said)) })
     // (what it builds marked with it, for what takes input to ask whether it may: island_allows)
     let held_build = fn(c : Ctx) {
       let was = island_building.v
@@ -8573,7 +8572,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
   if !in_on_key.v {
     match active_pending_focus_field() {
       Some(st) => {
-        st.key(code, mods, h_now()) |> ignore
+        st.key(code, mods, h_now())
         st.submit_told()
         return true
       }
@@ -8800,7 +8799,7 @@ pub fn key_reaches_node(v : view::View, code : Int, mods : Int, in_field? : Bool
   if !app_focused() || !v.takes_input() {
     return false
   }
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   let c = g()
   let focus = c.focus_allowed()
   if c.dev.catchers.contains(focus) || c.focus_keeps(code, mods) {
@@ -8941,7 +8940,7 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
             3 => .CalledOff
             _ => view::BackStep::Back
           }
-          tree.back_step(id, step, t) |> ignore
+          tree.back_step(id, step, t)
           if kind >= 2 {
             back_progress.v = -1.0
           }
@@ -9833,7 +9832,7 @@ fn focus_told_tree(c : Ctx) -> Unit {
         c.focus = 0
         c.focus_returned = false
       }
-      tree.focus_to(Option::None) |> ignore
+      tree.focus_to(Option::None)
       // (come to an old view's own: what of the tree waited for its node to come back for the focus waits no more,
       // Tree::focus_parked_drop)
       if c.focus != 0 {
@@ -10157,7 +10156,7 @@ fn editor_node_of(c : Ctx, id : Int) -> Option[view::NodeId] {
 ///|
 /// Whether an editor or key catcher inside `layer` currently has the keyboard's focus.
 pub fn focused_editor_in_node(layer : view::View) -> Bool {
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   let c = g()
   let focus = c.focus
   if focus == 0 || (!c.editors.contains(focus) && !c.dev.catchers.contains(focus)) {

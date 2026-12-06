@@ -9,14 +9,14 @@ import "view"
 test "Glass::ground in adaptive liquid glass pauses adaptive ink when drawn and leaves it active at strength 0" {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(gl : view::View) {
-      let _ = gl
+      gl
         .width(view::Live::Is(Some(160.0)))
         .height(view::Live::Is(Some(44.0)))
         .radius(view::Live::Is(22.0))
         .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
-      let _ = gl.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Hi")) })
+      gl.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Hi")) })
       let _ = gl.box(fn(bub : view::View) {
-        let _ = bub
+        bub
           .width(view::Live::Is(Some(60.0)))
           .height(view::Live::Is(Some(32.0)))
           .radius(view::Live::Is(16.0))
@@ -34,14 +34,14 @@ test "Glass::ground in adaptive liquid glass pauses adaptive ink when drawn and 
   // At strength 0.0, Glass::ground is not drawn and must NOT pause enclosing adaptive ink.
   let t0 = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(gl : view::View) {
-      let _ = gl
+      gl
         .width(view::Live::Is(Some(160.0)))
         .height(view::Live::Is(Some(44.0)))
         .radius(view::Live::Is(22.0))
         .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
-      let _ = gl.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Hi")) })
+      gl.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Hi")) })
       let _ = gl.box(fn(bub : view::View) {
-        let _ = bub
+        bub
           .width(view::Live::Is(Some(60.0)))
           .height(view::Live::Is(Some(32.0)))
           .radius(view::Live::Is(16.0))
@@ -59,7 +59,7 @@ test "Glass::ground in adaptive liquid glass pauses adaptive ink when drawn and 
 test "legacy Ctx paint_glass and paint_node draw Glass::ground as opaque rect and pause adaptive ink" {
   let t = Tester::new(fn(c : Ctx) {
     let _ = c.box(w=Size::Px(160.0), h=Size::Px(80.0), radius=22.0, glass=paint::Glass::liquid(adaptive=true), fn() {
-      let _ = c.text("Hi")
+      c.text("Hi")
       let _ = c.box(w=Size::Px(60.0), h=Size::Px(32.0), radius=16.0, glass=paint::Glass::ground(solid=0xEAE8E4FFL, tail=1), fn() {
         let _ = c.text("Go")
       })
@@ -79,7 +79,7 @@ test "legacy Ctx paint_glass and paint_node draw Glass::ground as opaque rect an
 
   let t0 = Tester::new(fn(c : Ctx) {
     let _ = c.box(w=Size::Px(160.0), h=Size::Px(80.0), radius=22.0, glass=paint::Glass::liquid(adaptive=true), fn() {
-      let _ = c.text("Hi")
+      c.text("Hi")
       let _ = c.box(w=Size::Px(60.0), h=Size::Px(32.0), radius=16.0, glass=paint::Glass::ground(solid=0xEAE8E4FFL, strength=0.0, tail=1), fn() {
         let _ = c.text("Go")
       })

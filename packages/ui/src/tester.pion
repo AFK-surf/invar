@@ -41,7 +41,7 @@ pub struct Tester {
 pub fn run_let_go() -> Unit {
   made_forget()
   let has_app = window_zero_tree.v is Some(_) || replacing_app.v
-  let _ = view_forget_inner(
+  view_forget_inner(
     has_app,
     preserve_primary_build=!has_app && primary_building_epochs.length() > 0,
   )
@@ -120,7 +120,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   // (the fake host's pointer and controllers of the run before: fake_host.pion)
   fake_pointer_reset()
   // (the run before's windows beside its first let go of, its first window's state in place: window_slots.pion)
-  let _ = windows_reset()
+  windows_reset()
   window_tree_maker.v = None
   window_tree_around.v = None
   window_zoom_reset()
@@ -427,7 +427,7 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
     Some(make) => {
       let wrapped = if transitions_only {
         fn(root : view::View) {
-          root.transitions_only() |> ignore
+          root.transitions_only()
           make(root)
         }
       } else {
@@ -476,7 +476,7 @@ pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark?
 
   let made = if transitions_only {
     fn(root : view::View) {
-      root.transitions_only() |> ignore
+      root.transitions_only()
       tree(root)
     }
   } else {

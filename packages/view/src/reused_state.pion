@@ -306,7 +306,7 @@ fn ReusedSlot::stop_scrolls(self : ReusedSlot) -> Unit {
   for e in self.scrolls.to_array() {
     let (_, part_3) = e; let (v, s) = part_3
     guard v.alive() else { continue }
-    s.rebind_take() |> ignore
+    s.rebind_take()
   }
 }
 
@@ -365,7 +365,6 @@ fn Tree::reused_scroll(self : Tree, v : View, s : Scroll) -> Unit {
       rs.scrolls.remove(at)
     }
   })
-  |> ignore
   match (rs.kept_x)(self.reused_path(root, at)) {
     Some(x) => s.rebind_put(x)
     None => ()
@@ -396,7 +395,6 @@ pub fn View::reused_bool(self : View, default? : Bool) -> signals::Signal[Bool] 
           rs.bools.remove(at)
         }
       })
-      |> ignore
       xs
     }
   }

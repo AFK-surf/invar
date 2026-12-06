@@ -81,8 +81,8 @@ fn Nav::top_beside[P](self : Nav[P]) -> (NavPage[P], Option[NavPage[P]]) {
 ///|
 /// Whether page `serial` shows: the top, or the one beside it as one moves (read: told as it changes).
 pub fn Nav::shows[P](self : Nav[P], serial : Int) -> Bool {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   let (top, beside) = self.top_beside()
   top.serial == serial ||
   (beside is Some(b) && b.serial == serial) ||
@@ -93,8 +93,8 @@ pub fn Nav::shows[P](self : Nav[P], serial : Int) -> Bool {
 /// Whether the stack's root page shows: the top, or the one beside it as one moves over it or off it (read: told as it
 /// changes, at its slide's end on the tree's timeline).
 pub fn Nav::root_shows[P](self : Nav[P]) -> Bool {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   let root = self.pages[0].serial
   let (top, beside) = self.top_beside()
   top.serial == root || (beside is Some(b) && b.serial == root)
@@ -104,8 +104,8 @@ pub fn Nav::root_shows[P](self : Nav[P]) -> Bool {
 /// Whether page `serial` takes presses: not as it goes back off the stack, nor under a page coming in over it, nor on
 /// the shelf (read: told as that changes).
 pub fn Nav::takes[P](self : Nav[P], serial : Int) -> Bool {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   let n = self.pages.length()
   let leaving = self.leaving is Some(l) && l.serial == serial
   let swapping_out = self.swap_out is Some(s) && s.serial == serial
@@ -123,8 +123,8 @@ pub fn Nav::takes[P](self : Nav[P], serial : Int) -> Bool {
 fn Nav::shift_of[P](self : Nav[P], serial : Int, now : () -> Double, under_parallax? : Double) -> (Double, Double) {
   let under_parallax = under_parallax.unwrap_or(1.0)
 
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   if self.mode == 0 {
     return (0.0, 0.0)
   }
@@ -206,7 +206,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
   let tab_moves_slot = tab_moves_slot.unwrap_or(true)
 
   v.box(fn(s) {
-    s.grow(view::Live::Is(1.0)) |> ignore
+    s.grow(view::Live::Is(1.0))
     nav.floor = 0
     if keeps_left is Some(_) {
       nav.keeps_left = keeps_left
@@ -249,11 +249,10 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         Option::None => ()
       }
     })
-    |> ignore
     s.each(
       fn() {
-        nav.said.get() |> ignore
-        nav.shown.get() |> ignore
+        nav.said.get()
+        nav.shown.get()
         let all : Array[Int] = []
         match nav.swap_out {
           Some(e) => all.push(e.serial)
@@ -279,7 +278,6 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         .shift(view::Live::By(fn() { nav.shift_of(k, fn() { pv.drawn_at() }, under_parallax=transition.under_parallax) }), ends=fn() { nav.shift_ends_of(k) })
         // (going back off the stack, or covered as a page comes in over it: drawn only, from that moment)
         .presses(view::Live::By(fn() { nav.takes(k) }))
-        |> ignore
         if transition.rise_under_scale != 1.0 {
           pv
           .scale(
@@ -326,20 +324,19 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
             }
           }
         })
-        |> ignore
         let draw_for = match page_for { Some(make) => make(pv, k); Option::None => fn(_) { page } }
         // (its old view while it shows, built again as `page_key` of it changes; or, where `made` says so, its nodes made
         // once, as it first shows, and kept as long as it is on the stack, laid out nowhere while it does not show (what they hold, their
         // fields' words, how far they scroll, as they were), its data what it becomes in place followed by them; another
         // kind of page come in its place (Nav::become) the one handed to the other)
         pv.pick(at_once=true, fn() {
-          nav.said.get() |> ignore
+          nav.said.get()
           match collections::opt_map(nav.entry(k), fn(e) { made(e.page) }) {
             Some(Some((kind, _))) => kind
             _ => ""
           }
         }, fn(b, kind) {
-          b.grow(view::Live::Is(1.0)) |> ignore
+          b.grow(view::Live::Is(1.0))
           match signals::untracked(fn() { collections::opt_map(nav.entry(k), fn(e) { (e, made(e.page)) }) }) {
             Some((e, Some((_, f)))) if kind != "" => {
               // (made the first time it shows, as its old view would first be built: a page put on under another before
@@ -353,13 +350,13 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
                 shown.v
               }, fn(m) {
                 // (covered made pages are parked at rest via EachKept rather than laid_nowhere, keeping their layout cache)
-                m.grow(view::Live::Is(1.0)) |> ignore
+                m.grow(view::Live::Is(1.0))
                 nav.made(m, k, e, f, bg, edge)
               })
             }
             _ =>
             b.show(at_once=true, fn() { nav.shows(k) }, fn(o) {
-              o.grow(view::Live::Is(1.0)) |> ignore
+              o.grow(view::Live::Is(1.0))
               let draw_page = draw_for(o)
               let key = fn() {
                 match nav.entry(k) {
@@ -381,8 +378,8 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
       // (covered made pages on the stack, those on the shelf (Nav::replace_kept), and those on the kept left
       // (Nav::try_park_left): put by at rest so layout cache is kept and bindings rest while not shown)
       keeps=fn() {
-        nav.said.get() |> ignore
-        nav.shown.get() |> ignore
+        nav.said.get()
+        nav.shown.get()
         let kept : Array[Int] = []
         for e in nav.pages {
           if !nav.shows(e.serial) && made(e.page) is Some(_) && !kept.contains(e.serial) {
@@ -524,8 +521,8 @@ fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double),
   match ready {
     Some(r) =>
     s.reacts(fn() {
-      nav.shown.get() |> ignore
-      nav.said.get() |> ignore
+      nav.shown.get()
+      nav.said.get()
       nav.t0 == nav_held && r(nav.pages[nav.pages.length() - 1].page)
     }, fn(now) { if now { goes() } })
     Option::None => ()
@@ -569,8 +566,8 @@ pub fn Nav::held_over[P](self : Nav[P], s : view::View, ready : (P) -> Bool, mos
 fn Nav::page_built[P](self : Nav[P], c : Ctx, serial : Int, page : (Ctx, P) -> Unit, bg : Int64, edge : Double, stack? : Bool) -> Unit {
   let stack = stack.unwrap_or(true)
 
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   let e = match self.entry(serial) {
     Some(e) => e
     Option::None => return
@@ -584,7 +581,7 @@ fn Nav::page_built[P](self : Nav[P], c : Ctx, serial : Int, page : (Ctx, P) -> U
   let before_edge = c.back_edge_next
   let before_island = c.back_island_next
   let before_chain = c.back_chain_next
-  let _ = c.box(style=nav_page_whole.then(style(bg=Data(bg))), fn() {
+  c.box(style=nav_page_whole.then(style(bg=Data(bg))), fn() {
     let stack_back = fn() {
       c.back_next = Some(fn(kind, x, w, t, progress) { self.gesture(kind, x, w, t, progress=progress) })
       c.back_node_next = c.cur
@@ -633,8 +630,8 @@ pub fn Nav::page_island[P](self : Nav[P], v : view::View, serial : Int, build : 
 
   let nav = self
   old(v, natural=natural, gives=gives, over=over, reshaped?=reshaped, fn(c) {
-    nav.said.get() |> ignore
-    nav.shown.get() |> ignore
+    nav.said.get()
+    nav.shown.get()
     match nav.flat_entry(serial) {
       // (none built of one put by on the kept left: at rest, it reads nothing)
       // (none built of one put by on the kept left: at rest, it reads nothing)
@@ -678,7 +675,6 @@ fn Nav::made[P](self : Nav[P], m : view::View, serial : Int, e : NavPage[P], f :
   .grow(.Is(1.0))
   // (cut to its room, its ground and all it holds, as the old view of a page is by the island it is built in)
   .clips(view::Live::Is(true))
-  |> ignore
   // (its ground, under all it holds; transparent while another root fades out beneath it in replace_tab)
   m.box(fn(g) {
     g
@@ -686,16 +682,15 @@ fn Nav::made[P](self : Nav[P], m : view::View, serial : Int, e : NavPage[P], f :
     .ground(view::Live::By(fn() { if nav.is_swapping_in(serial) { 0L } else { bg() } }))
     |> ignore
   })
-  |> ignore
   // (what it is: as it was put on, then what it becomes in place, Nav::become)
   let page = fn() {
-    nav.said.get() |> ignore
+    nav.said.get()
     e.page
   }
   // (its time on top, as it is put there again: what is put up anew then, a picture that could not be had asked for
   // again, Ctx::page_stint's)
   let stint = fn() {
-    nav.said.get() |> ignore
+    nav.said.get()
     e.stint
   }
   nav.backs_over(m, serial, edge, floor?=floor, when=when, fn() {
@@ -706,9 +701,9 @@ fn Nav::made[P](self : Nav[P], m : view::View, serial : Int, e : NavPage[P], f :
       // (what the frame puts over the page first (a panel's bar), in its flow; the page in what is left under it, cut
       // to it: what it scrolls never under the bar)
       Some(h) => {
-        m.box(h) |> ignore
+        m.box(h)
         m.box(fn(rest) {
-          rest.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true)) |> ignore
+          rest.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
           nav.built_by(e, fn() { f(rest, page, e.under, stint, serial) })
         })
         |> ignore
@@ -734,8 +729,8 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
   }
   // (whether back is the stack's, and before or after what the page says takes it: Nav::page_built's `takes`)
   let backs = fn(leaving : Bool) {
-    nav.said.get() |> ignore
-    nav.shown.get() |> ignore
+    nav.said.get()
+    nav.shown.get()
     let n = nav.pages.length()
     let gone = nav.leaving is Some(l) && l.serial == serial
     let top = !gone && n > 0 && nav.pages[n - 1].serial == serial
@@ -850,7 +845,6 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
       }
     }
   })
-  |> ignore
   m.show(at_once=true, fn() { backs(false) }, back_node)
   build()
   m.show(at_once=true, fn() { backs(true) }, back_node)

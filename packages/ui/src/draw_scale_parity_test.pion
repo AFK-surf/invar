@@ -44,7 +44,7 @@ test "scaled multi-band kind=11 vector path stays seamless with zero inter-band 
   let icon = paint::shape_of([(poly, true)], fill=fill_color)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(a : view::View) {
+      root.box(fn(a : view::View) {
         let _ = a
           .over(view::Live::Is(true))
           .offset(view::Live::Is((10.0, 10.0)))
@@ -52,7 +52,7 @@ test "scaled multi-band kind=11 vector path stays seamless with zero inter-band 
           .height(view::Live::Is(Some(24.0)))
           .shapes(view::Live::Is([icon]))
       })
-      let _ = root.box(fn(b : view::View) {
+      root.box(fn(b : view::View) {
         let _ = b
           .over(view::Live::Is(true))
           .offset(view::Live::Is((80.0, 10.0)))

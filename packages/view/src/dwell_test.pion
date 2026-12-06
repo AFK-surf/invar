@@ -6,7 +6,7 @@
 fn dwell_tree() -> (Tree, View, Dwell, Array[(Double, Double, Double)]) {
   let node : Array[View] = []
   let tree = Tree::new(fn(root : View) { node.push(root) })
-  let _ = tree.frame(390.0, 844.0, now=0.0)
+  tree.frame(390.0, 844.0, now=0.0)
   (tree, node[0], Dwell::new(300.0, 8.0), [])
 }
 
@@ -19,11 +19,11 @@ test "dwell: a finger that stays within the slop is told at the wait's end, betw
   tree.event(120.0, fn() { dwell.at(node, 104.0, 53.0, 120.0, then) })
   debug_assert(dwell.waiting(), "dwell should be waiting")
   tree.at(305.0)
-  let _ = tree.frame(390.0, 844.0, now=305.0)
+  tree.frame(390.0, 844.0, now=305.0)
   debug_assert(told.length() == 0, "should not fire before wait end")
   // (a frame long after: told at its own moment, 310, not the frame's)
   tree.at(400.0)
-  let _ = tree.frame(390.0, 844.0, now=400.0)
+  tree.frame(390.0, 844.0, now=400.0)
   debug_assert(told.length() == 1, "should fire once at wait end")
   let (w, x, y) = told[0]
   debug_assert(w == 310.0 && x == 104.0 && y == 53.0, "expected (310, 104, 53)")
@@ -39,10 +39,10 @@ test "dwell: stirred further than the slop the wait begins anew from there; call
   // (9 away: past the slop, the wait from 200 now)
   tree.event(200.0, fn() { dwell.at(node, 109.0, 50.0, 200.0, then) })
   tree.at(400.0)
-  let _ = tree.frame(390.0, 844.0, now=400.0)
+  tree.frame(390.0, 844.0, now=400.0)
   debug_assert(told.length() == 0, "restarted wait should not fire at 400")
   tree.at(520.0)
-  let _ = tree.frame(390.0, 844.0, now=520.0)
+  tree.frame(390.0, 844.0, now=520.0)
   debug_assert(told.length() == 1, "restarted wait should fire at 500")
   let (w, x, y) = told[0]
   debug_assert(w == 500.0 && x == 109.0 && y == 50.0, "expected (500, 109, 50)")
@@ -50,7 +50,7 @@ test "dwell: stirred further than the slop the wait begins anew from there; call
   tree.event(600.0, fn() { dwell.at(node, 30.0, 30.0, 600.0, then) })
   tree.event(700.0, fn() { dwell.off() })
   tree.at(1200.0)
-  let _ = tree.frame(390.0, 844.0, now=1200.0)
+  tree.frame(390.0, 844.0, now=1200.0)
   debug_assert(told.length() == 1, "cancelled wait should not fire")
   debug_assert(!dwell.waiting(), "dwell should not be waiting after off")
   tree.dispose()

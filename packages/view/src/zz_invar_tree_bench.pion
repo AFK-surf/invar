@@ -27,13 +27,13 @@ fn tree_bench_bar() -> ScrollBar {
 /// comes into it.
 fn tree_bench_row(held : View, i : Int, hovered : signals::Signal[Int]) -> Unit {
   let _ = held.box(fn(r : View) {
-    let _ = r.row(Is(true)).pad(Is(2.0)).gap(Is(4.0)).on_press(fn() { () })
+    r.row(Is(true)).pad(Is(2.0)).gap(Is(4.0)).on_press(fn() { () })
     r.reacts(fn() { r.pointer_within() }, fn(on) { if on { hovered.set(i) } })
-    let _ = r.box(fn(g : View) { let _ = g.width(Is(Some(40.0))).words(Is(i.to_string())) })
-    let _ = r.box(fn(run : View) {
-      let _ = run.row(Is(true)).wraps(Is(Some(3.0))).grow(Is(1.0)).gap(Is(3.0))
+    r.box(fn(g : View) { let _ = g.width(Is(Some(40.0))).words(Is(i.to_string())) })
+    r.box(fn(run : View) {
+      run.row(Is(true)).wraps(Is(Some(3.0))).grow(Is(1.0)).gap(Is(3.0))
       for k in 0..<9 {
-        let _ = run.box(fn(w : View) { let _ = w.words(Is("w" + ((i * 7 + k * 3) % 11).to_string())) })
+        run.box(fn(w : View) { let _ = w.words(Is("w" + ((i * 7 + k * 3) % 11).to_string())) })
       }
     })
     let _ = r.box(fn(b : View) {
@@ -45,7 +45,7 @@ fn tree_bench_row(held : View, i : Int, hovered : signals::Signal[Int]) -> Unit 
 ///|
 fn tree_bench_doc(rows : Int, shown : signals::Signal[Bool], scroll : Scroll, hovered : signals::Signal[Int]) -> Tree {
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(1280.0))).height(Is(Some(800.0)))
+    root.width(Is(Some(1280.0))).height(Is(Some(800.0)))
     let _ = root.box(fn(col : View) {
       let _ = col.fill().scrolls(scroll, bar=tree_bench_bar(), fn(held : View) {
         held.show(fn() { shown.get() }, fn(body : View) {
@@ -56,7 +56,7 @@ fn tree_bench_doc(rows : Int, shown : signals::Signal[Bool], scroll : Scroll, ho
       })
     })
   })
-  let _ = tree.frame(1280.0, 800.0, now=0.0)
+  tree.frame(1280.0, 800.0, now=0.0)
   tree
 }
 
@@ -64,7 +64,7 @@ fn tree_bench_doc(rows : Int, shown : signals::Signal[Bool], scroll : Scroll, ho
 bench "view build 3000 rows 42k nodes" {
   bench_loop {
     let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
-    black_box(tree.nodes.length()) |> ignore
+    black_box(tree.nodes.length())
     tree.dispose()
   }
 }
@@ -76,11 +76,11 @@ bench "view made again 3000 rows into let go slots" {
   let mut now = 16.0
   bench_loop {
     shown.set(false)
-    let _ = tree.frame(1280.0, 800.0, now=now)
+    tree.frame(1280.0, 800.0, now=now)
     shown.set(true)
-    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    tree.frame(1280.0, 800.0, now=now + 16.0)
     now = now + 32.0
-    black_box(tree.nodes.length()) |> ignore
+    black_box(tree.nodes.length())
   }
   tree.dispose()
 }
@@ -91,15 +91,15 @@ bench "view scroll 65 frames under a still pointer" {
   let hovered = signals::signal(-1)
   let tree = tree_bench_doc(3000, signals::signal(true), scroll, hovered)
   tree.pointer_is(600.0, 300.0)
-  let _ = tree.frame(1280.0, 800.0, now=16.0)
+  tree.frame(1280.0, 800.0, now=16.0)
   let mut now = 32.0
   bench_loop {
     for f in 0..<65 {
       scroll.put((f * 37 % 2000).to_double())
-      let _ = tree.frame(1280.0, 800.0, now=now)
+      tree.frame(1280.0, 800.0, now=now)
       now = now + 16.0
     }
-    black_box(hovered.untracked()) |> ignore
+    black_box(hovered.untracked())
   }
   tree.dispose()
 }
@@ -110,7 +110,7 @@ fn tree_bench_keyed(items : signals::Signal[Array[Int]]) -> Tree {
       let _ = row.height(Is(Some(20.0))).box(fn(label : View) { let _ = label.words(Is("row")) })
     }, at_once=true)
   })
-  let _ = tree.frame(1280.0, 800.0, now=0.0)
+  tree.frame(1280.0, 800.0, now=0.0)
   tree
 }
 
@@ -126,11 +126,11 @@ bench "view search 3000 keyed rows" {
   let mut now = 16.0
   bench_loop {
     items.set(selected)
-    let _ = tree.frame(1280.0, 800.0, now=now)
+    tree.frame(1280.0, 800.0, now=now)
     items.set(all)
-    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    tree.frame(1280.0, 800.0, now=now + 16.0)
     now += 32.0
-    black_box(tree.nodes.length()) |> ignore
+    black_box(tree.nodes.length())
   }
   tree.dispose()
 }
@@ -147,11 +147,11 @@ bench "view sort 3000 keyed rows" {
   let mut now = 16.0
   bench_loop {
     items.set(descending)
-    let _ = tree.frame(1280.0, 800.0, now=now)
+    tree.frame(1280.0, 800.0, now=now)
     items.set(ascending)
-    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    tree.frame(1280.0, 800.0, now=now + 16.0)
     now += 32.0
-    black_box(tree.places_rev()) |> ignore
+    black_box(tree.places_rev())
   }
   tree.dispose()
 }
@@ -178,7 +178,7 @@ bench "view content mount" {
   bench_loop {
     if previous is Some(t) { t.dispose() }
     let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
-    black_box(tree.nodes.length()) |> ignore
+    black_box(tree.nodes.length())
     previous = Some(tree)
   }
   if previous is Some(t) { t.dispose() }
@@ -187,7 +187,7 @@ bench "view content mount" {
 bench "view content mount and first full paint (scalar predicate, cold)" {
   bench_loop {
     let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
-    black_box(tree_bench_paint(tree, false, scalar=true)) |> ignore
+    black_box(tree_bench_paint(tree, false, scalar=true))
     tree.dispose()
   }
 }
@@ -195,16 +195,16 @@ bench "view content mount and first full paint (scalar predicate, cold)" {
 bench "view content mount through second culled paint (scalar predicate, cold)" {
   bench_loop {
     let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
-    black_box(tree_bench_paint(tree, false, scalar=true)) |> ignore
-    black_box(tree_bench_paint(tree, true, scalar=true)) |> ignore
+    black_box(tree_bench_paint(tree, false, scalar=true))
+    black_box(tree_bench_paint(tree, true, scalar=true))
     tree.dispose()
   }
 }
 
 bench "view content culled paint after a drawability change (scalar predicate)" {
   let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
-  black_box(tree_bench_paint(tree, false, scalar=true)) |> ignore
-  black_box(tree_bench_paint(tree, true, scalar=true)) |> ignore
+  black_box(tree_bench_paint(tree, false, scalar=true))
+  black_box(tree_bench_paint(tree, true, scalar=true))
   let mut row = 0
   for at in tree.order {
     if tree.nodes[at].input.on_press is Some(_) {
@@ -217,7 +217,7 @@ bench "view content culled paint after a drawability change (scalar predicate)" 
     shaded = !shaded
     tree.nodes[row].set_look_ground(if shaded { 0x102030ffL } else { 0L })
     tree.made_again(row)
-    black_box(tree_bench_paint(tree, true, scalar=true)) |> ignore
+    black_box(tree_bench_paint(tree, true, scalar=true))
   }
   tree.dispose()
 }
@@ -225,15 +225,15 @@ bench "view content culled paint after a drawability change (scalar predicate)" 
 bench "view content scroll frames 3 to 65" {
   let scroll = Scroll::new()
   let tree = tree_bench_doc(3000, signals::signal(true), scroll, signals::signal(-1))
-  black_box(tree_bench_paint(tree, false)) |> ignore
-  black_box(tree_bench_paint(tree, true)) |> ignore
+  black_box(tree_bench_paint(tree, false))
+  black_box(tree_bench_paint(tree, true))
   tree.pointer_is(600.0, 300.0)
   let mut now = 32.0
   bench_loop {
     for f in 2..<65 {
       scroll.put((f * 37 % 2000).to_double())
-      let _ = tree.frame(1280.0, 800.0, now=now)
-      black_box(tree_bench_paint(tree, true)) |> ignore
+      tree.frame(1280.0, 800.0, now=now)
+      black_box(tree_bench_paint(tree, true))
       now += 16.0
     }
   }
@@ -247,7 +247,7 @@ fn tree_bench_content_order(items : signals::Signal[Array[Int]]) -> Tree {
       tree_bench_row(holder, item.untracked(), hovered)
     }, at_once=true)
   })
-  let _ = tree.frame(1280.0, 800.0, now=0.0)
+  tree.frame(1280.0, 800.0, now=0.0)
   tree
 }
 
@@ -263,11 +263,11 @@ bench "view content sort 3000 rows 42k nodes" {
   let mut now = 16.0
   bench_loop {
     items.set(descending)
-    let _ = tree.frame(1280.0, 800.0, now=now)
+    tree.frame(1280.0, 800.0, now=now)
     items.set(ascending)
-    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    tree.frame(1280.0, 800.0, now=now + 16.0)
     now += 32.0
-    black_box(tree.places_rev()) |> ignore
+    black_box(tree.places_rev())
   }
   tree.dispose()
 }
@@ -284,11 +284,11 @@ bench "view content filter 3000 rows 42k nodes" {
   let mut now = 16.0
   bench_loop {
     items.set(selected)
-    let _ = tree.frame(1280.0, 800.0, now=now)
+    tree.frame(1280.0, 800.0, now=now)
     items.set(all)
-    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    tree.frame(1280.0, 800.0, now=now + 16.0)
     now += 32.0
-    black_box(tree.nodes.length()) |> ignore
+    black_box(tree.nodes.length())
   }
   tree.dispose()
 }
@@ -296,12 +296,12 @@ bench "view content filter 3000 rows 42k nodes" {
 fn prune_fixture() -> Tree {
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(panel : View) {
-      let _ = panel.fill()
+      panel.fill()
       for _ in 0..<3000 {
-        let _ = panel.box(fn(row : View) {
-          let _ = row.height(Is(Some(1.0))).shrink(Is(0.0)).row(Is(true)).on_press(fn() { () })
+        panel.box(fn(row : View) {
+          row.height(Is(Some(1.0))).shrink(Is(0.0)).row(Is(true)).on_press(fn() { () })
           for _ in 0..<13 {
-            let _ = row.box(fn(leaf : View) {
+            row.box(fn(leaf : View) {
               let _ = leaf.width(Is(Some(1.0))).height(Is(Some(1.0))).ground(Is(0x112233ffL))
             })
           }
@@ -309,7 +309,7 @@ fn prune_fixture() -> Tree {
       }
     })
   })
-  let _ = tree.frame(400.0, 250.0, now=0.0)
+  tree.frame(400.0, 250.0, now=0.0)
   tree
 }
 
@@ -322,18 +322,18 @@ bench "view 42k hosted selection empty" {
   bench_loop {
     // Force a cold selection without timing a layout.
     tree.held_kept_for = (-1, -1, -1, -1)
-    black_box(tree.laid_held_hosted().length()) |> ignore
+    black_box(tree.laid_held_hosted().length())
   }
   tree.dispose()
 }
 
 bench "view 42k hosted selection sparse" {
   let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
-  let _ = tree.root().hosted(make=fn(host : View) { let _ = host.height(Is(Some(20.0))) })
-  let _ = tree.frame(1280.0, 800.0, now=16.0)
+  tree.root().hosted(make=fn(host : View) { let _ = host.height(Is(Some(20.0))) })
+  tree.frame(1280.0, 800.0, now=16.0)
   bench_loop {
     tree.held_kept_for = (-1, -1, -1, -1)
-    black_box(tree.laid_held_hosted().length()) |> ignore
+    black_box(tree.laid_held_hosted().length())
   }
   tree.dispose()
 }
@@ -350,7 +350,7 @@ bench "view 42k two viewport paints" {
         skip_at=fn(_, _, at, _, _, y, _, _, _, _) { prune_row(tree, at, y) },
       )
     }
-    black_box(visited) |> ignore
+    black_box(visited)
   }
   tree.dispose()
 }
@@ -361,7 +361,7 @@ bench "view 42k drop subtree" {
   let old = tree.handle(at)
   bench_loop {
     tree.root().drop(old)
-    black_box(tree.nodes.length() - tree.free.length()) |> ignore
+    black_box(tree.nodes.length() - tree.free.length())
   }
   tree.dispose()
 }
@@ -373,7 +373,7 @@ bench "view 42k drop and trim" {
   bench_loop {
     tree.root().drop(old)
     halt::runtime_trim()
-    black_box(tree.nodes.length() - tree.free.length()) |> ignore
+    black_box(tree.nodes.length() - tree.free.length())
   }
   tree.dispose()
 }

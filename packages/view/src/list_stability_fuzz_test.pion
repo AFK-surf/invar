@@ -140,14 +140,14 @@ fn lsf_rig(n : Int, say : LsfSay, h : (Int) -> Double, vh? : Double) -> LsfRig {
   }
   r.tree.dispose()
   for i in 0..<n {
-    r.h_sig(i, h(i)) |> ignore
+    r.h_sig(i, h(i))
   }
   let clock = r.clock
   r.tree = Tree::new(
     fn(root : View) {
-      let _ = root.transitions_only()
+      root.transitions_only()
       let _ = root.box(fn(p : View) {
-        let _ = p.width(Is(Some(390.0))).height(Is(Some(vh)))
+        p.width(Is(Some(390.0))).height(Is(Some(vh)))
         let _ = p.scrolls_window(
           r.scroll,
           fn() { r.keys.get() },
@@ -155,7 +155,7 @@ fn lsf_rig(n : Int, say : LsfSay, h : (Int) -> Double, vh? : Double) -> LsfRig {
             let hs = r.h_sig(k, say.est)
             let _ = slot.box(fn(b : View) {
               r.rows.set(k, b)
-              let _ = b.height(By(fn() { Some(hs.get()) }))
+              b.height(By(fn() { Some(hs.get()) }))
               let _ = b.words(Is("r\{k}"))
             })
           },
@@ -169,7 +169,7 @@ fn lsf_rig(n : Int, say : LsfSay, h : (Int) -> Double, vh? : Double) -> LsfRig {
     },
     time=fn() { clock.v },
   )
-  let _ = r.tree.frame(390.0, vh, now=0.0)
+  r.tree.frame(390.0, vh, now=0.0)
   r
 }
 
@@ -368,9 +368,9 @@ fn LsfRig::check_rest(self : LsfRig, tag : String) -> Unit {
     match collections::arr_last(self.seen()) {
       Some(l) if l.1 + l.2 < self.vh - lsf_tol && collections::arr_last(self.keys.untracked()) == Some(l.0) => {
         let room = self.vh - (l.1 + l.2)
-        let _ = self.tree.wheel_at(100.0, 100.0, 0.0, -(room + 20.0), 0, self.clock.v)
+        self.tree.wheel_at(100.0, 100.0, 0.0, -(room + 20.0), 0, self.clock.v)
         self.tick(2)
-        let _ = self.tree.wheel_at(100.0, 100.0, 0.0, room + 400.0, 0, self.clock.v)
+        self.tree.wheel_at(100.0, 100.0, 0.0, room + 400.0, 0, self.clock.v)
         self.rest()
       }
       _ => ()
@@ -546,7 +546,7 @@ fn LsfRig::set_h(self : LsfRig, k : Int, h : Double, way : Bool) -> Unit {
 fn LsfRig::fresh(self : LsfRig, h : Double) -> Int {
   let k = self.next_key
   self.next_key = k + 1
-  self.h_sig(k, h) |> ignore
+  self.h_sig(k, h)
   k
 }
 
@@ -572,7 +572,7 @@ fn LsfRig::wheel_step(self : LsfRig, dy : Double, tag : String) -> Unit {
   // (within how far it can go, as it was laid out: a step past an end stops there)
   let x0 = self.scroll.drawn(self.tree)
   let inside = x0 + dy > lsf_tol && x0 + dy < self.scroll.most() - lsf_tol
-  let _ = self.tree.wheel_at(100.0, 100.0, 0.0, dy, 0, self.clock.v)
+  self.tree.wheel_at(100.0, 100.0, 0.0, dy, 0, self.clock.v)
   self.tick(1)
   guard still && inside && !self.at_bound() else { return }
   let now = self.drawn_rows()
@@ -856,7 +856,7 @@ test "list stability: flips, a row's height on its way, a change elsewhere in a 
 test "list stability: a wheel turned on past its foot keeps it following its foot" {
   let r = lsf_rig(30, lsf_say(from_end=true, follows=true), fn(i) { 40.0 + ((i * 29) % 61).to_double() })
   r.tick(2)
-  let _ = r.tree.wheel_at(100.0, 100.0, 0.0, 100.0, 0, r.clock.v)
+  r.tree.wheel_at(100.0, 100.0, 0.0, 100.0, 0, r.clock.v)
   r.tick(1)
   let out = r.keys.untracked().copy()
   out.push(r.fresh(50.0))
@@ -1107,9 +1107,9 @@ test "list stability: flips with foot_room keeps following foot after quiet dele
   let scroll = Scroll::list()
   let tree = Tree::new(
     fn(root : View) {
-      let _ = root.transitions_only()
+      root.transitions_only()
       let _ = root.box(fn(p : View) {
-        let _ = p.width(Is(Some(320.0))).height(Is(Some(200.0)))
+        p.width(Is(Some(320.0))).height(Is(Some(200.0)))
         let _ = p.scrolls_window(
           scroll,
           fn() { ks.get() },
@@ -1131,10 +1131,10 @@ test "list stability: flips with foot_room keeps following foot after quiet dele
   let step = fn(n : Int) {
     for _ in 0..<n {
       clock.v = clock.v + lsf_dt
-      let _ = tree.frame(320.0, 200.0, now=clock.v)
+      tree.frame(320.0, 200.0, now=clock.v)
     }
   }
-  let _ = tree.frame(320.0, 200.0, now=0.0)
+  tree.frame(320.0, 200.0, now=0.0)
   step(4)
   debug_assert(scroll.at_foot(), "starts at foot")
   // Delete tail inside transition to create foot_room > 0.5, then append a new row that consumes it.
@@ -1237,7 +1237,7 @@ test "list stability: anchor update resets scrolled_from_anchor so later quiet e
   let tree = Tree::new(
     fn(root : View) {
       let _ = root.box(fn(p : View) {
-        let _ = p.width(Is(Some(390.0))).height(Is(Some(300.0)))
+        p.width(Is(Some(390.0))).height(Is(Some(300.0)))
         let _ = p.scrolls_window(
           scroll,
           fn() { keys.get() },
@@ -1253,14 +1253,14 @@ test "list stability: anchor update resets scrolled_from_anchor so later quiet e
     },
     time=fn() { clock.v },
   )
-  let _ = tree.frame(390.0, 300.0, now=0.0)
+  tree.frame(390.0, 300.0, now=0.0)
   scroll.put(900.0)
   clock.v = 16.0
-  let _ = tree.frame(390.0, 300.0, now=clock.v)
+  tree.frame(390.0, 300.0, now=clock.v)
   // Wheel down +120: sets scrolled_from_anchor=true, then `s.fill` updates anchor and must reset it to false.
-  let _ = tree.wheel_at(100.0, 100.0, 0.0, 120.0, 0, clock.v)
+  tree.wheel_at(100.0, 100.0, 0.0, 120.0, 0, clock.v)
   clock.v = 32.0
-  let _ = tree.frame(390.0, 300.0, now=clock.v)
+  tree.frame(390.0, 300.0, now=clock.v)
   // Now set a `follow_from` limit on `place` (stores `place.at.from = Some(...)`).
   place.follow_from(Some(18))
   // Trigger a quiet offscreen edit with NO wheel (`x == anchor_x`): `s.fill` runs.
@@ -1269,7 +1269,7 @@ test "list stability: anchor update resets scrolled_from_anchor so later quiet e
   let next_ks = lsf_insert(keys.untracked(), 2, 100)
   tree.event(clock.v, fn() { keys.set(next_ks) })
   clock.v = 48.0
-  let _ = tree.frame(390.0, 300.0, now=clock.v)
+  tree.frame(390.0, 300.0, now=clock.v)
   debug_assert(
     place.at.from is Some(_),
     "quiet offscreen edit after wheel-triggered anchor_put must not clear place.at.from",

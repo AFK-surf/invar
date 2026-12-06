@@ -27,7 +27,7 @@ pub fn liquid_toast_shell_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(shell : view::View) -> Unit {
-    let _ = shell
+    shell
     .radius(view::Live::Is(radius))
     .max_width(view::Live::Is(Some(max_width)))
     .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(shell)) }))
@@ -64,7 +64,7 @@ pub fn liquid_toast_node(
       let drag_x = motion::NodeWay::new(0.0)
       let drag_start_wx = ui::ref_new(0.0)
       let drag_start_x = ui::ref_new(0.0)
-      let _ = s
+      s
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Start)))
       .gap(view::Live::Is(ovl_toast_gap))
@@ -108,7 +108,7 @@ pub fn liquid_toast_node(
         }
         None => ()
       }
-      let _ = s.box(fn(ic : view::View) -> Unit {
+      s.box(fn(ic : view::View) -> Unit {
         let _ = ic
         .width(view::Live::Is(Some(ovl_toast_icon_size)))
         .height(view::Live::Is(Some(ovl_toast_icon_size)))
@@ -116,9 +116,9 @@ pub fn liquid_toast_node(
         .shrink(view::Live::Is(0.0))
         .shapes(view::Live::By(fn() { ovl_status_shapes(status, ovl_toast_icon_size, ovl_status_color(status, is_dark_in(ic))) }))
       })
-      let _ = s.box(fn(col : view::View) -> Unit {
-        let _ = col.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(ovl_text_gap))
-        let _ = col.box(fn(w : view::View) -> Unit {
+      s.box(fn(col : view::View) -> Unit {
+        col.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(ovl_text_gap))
+        col.box(fn(w : view::View) -> Unit {
           let _ = w
           .words(view::Live::By(title), look=words_at(ovl_type_body, weight=weight_medium, wrap=true))
           .ink(view::Live::By(fn() { colors_in(w).content }))
@@ -137,7 +137,7 @@ pub fn liquid_toast_node(
             b.reacts(at_start=false, fn() { btn.pressed() }, fn(on : Bool) -> Unit {
               press_scale.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
             })
-            let _ = b
+            b
             .row(view::Live::Is(true))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
@@ -147,7 +147,7 @@ pub fn liquid_toast_node(
             .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) }))
             let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
             let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
-            let _ = b.ground(
+            b.ground(
               view::Live::By(fn() {
                 let d = is_dark_in(b)
                 let base = ovl_action_pill_ground(d)
@@ -174,7 +174,7 @@ pub fn liquid_toast_node(
             b.reacts(at_start=false, fn() { btn.pressed() }, fn(on : Bool) -> Unit {
               press_scale.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
             })
-            let _ = b
+            b
             .width(view::Live::Is(Some(ovl_toast_close_size)))
             .height(view::Live::Is(Some(ovl_toast_close_size)))
             .shrink(view::Live::Is(0.0))
@@ -222,14 +222,14 @@ pub fn liquid_progress_bar_node(
           prog_way.go(v, pct, value_spring(0.05))
         }
       })
-      let _ = v.gap(view::Live::Is(ovl_progress_gap))
+      v.gap(view::Live::Is(ovl_progress_gap))
       v.show(fn() { label() != "" || (show_value && !prog.indeterminate()) }, fn(hdr : view::View) -> Unit {
-        let _ = hdr.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-        let _ = hdr.box(fn(w : view::View) -> Unit {
+        hdr.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        hdr.box(fn(w : view::View) -> Unit {
           let _ = w.words(view::Live::By(label), look=words_at(ovl_type_sub, weight=weight_medium)).ink(view::Live::By(fn() { colors_in(w).content }))
         })
         hdr.show(fn() { show_value && !prog.indeterminate() }, fn(val_box : view::View) -> Unit {
-          let _ = val_box.row(view::Live::Is(true)).width(view::Live::Is(Some(38.0))).lies_along(view::Live::Is(view::Lies::End)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          val_box.row(view::Live::Is(true)).width(view::Live::Is(Some(38.0))).lies_along(view::Live::Is(view::Lies::End)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           let _ = val_box.box(fn(w : view::View) -> Unit {
             let _ = w
             .words(
@@ -244,7 +244,7 @@ pub fn liquid_progress_bar_node(
         })
       })
       let _ = v.box(fn(track : view::View) -> Unit {
-        let _ = track
+        track
         .height(view::Live::Is(Some(height)))
         .radius(view::Live::Is(height / 2.0))
         .ground(view::Live::By(fn() { ovl_track_color(is_dark_in(track)) }))
@@ -346,7 +346,7 @@ pub fn liquid_nav_bar_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(bar : view::View) -> Unit {
-    let _ = bar
+    bar
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Between))
@@ -358,13 +358,13 @@ pub fn liquid_nav_bar_node(
     .gap(view::Live::By(fn() { if compact() { 6.0 } else { ovl_nav_gap } }))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Navigation, label=title())) }))
     if glass {
-      let _ = bar.radius(view::Live::Is(height / 2.0))
+      bar.radius(view::Live::Is(height / 2.0))
       lg_apply_glass_surface(bar, fn() { lg_capsule_glass(is_dark_in(bar)) })
     }
     match leading {
       Some(draw_leading) => {
         let _ = bar.box(fn(slot : view::View) -> Unit {
-          let _ = slot
+          slot
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .gap(view::Live::By(fn() { if compact() { 6.0 } else { 6.0 } }))
@@ -373,9 +373,9 @@ pub fn liquid_nav_bar_node(
       }
       None => ()
     }
-    let _ = bar.box(fn(mid : view::View) -> Unit {
-      let _ = mid.grow(view::Live::Is(1.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(ovl_text_gap))
-      let _ = mid.box(fn(w : view::View) -> Unit {
+    bar.box(fn(mid : view::View) -> Unit {
+      mid.grow(view::Live::Is(1.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(ovl_text_gap))
+      mid.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(title), look=words_at(ovl_type_heading, weight=ovl_weight_semibold))
         .ink(view::Live::By(fn() { colors_in(w).content }))
@@ -387,7 +387,7 @@ pub fn liquid_nav_bar_node(
     match trailing {
       Some(draw_trailing) => {
         let _ = bar.box(fn(slot : view::View) -> Unit {
-          let _ = slot
+          slot
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .gap(view::Live::By(fn() { if compact() { 6.0 } else { 6.0 } }))
@@ -422,7 +422,7 @@ pub fn liquid_toolbar_node(
       in_node=true,
       loc=loc,
       fn(v : view::View, tb : headless::Toolbar) -> Unit {
-        let _ = v
+        v
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .height(view::Live::Is(Some(height)))
@@ -500,7 +500,7 @@ pub fn liquid_panel_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(panel : view::View) -> Unit {
-    let _ = panel
+    panel
     .padding(view::Live::Is((pad, pad, pad, pad)))
     .gap(view::Live::Is(gap))
     .radius(view::Live::Is(radius))
@@ -595,7 +595,7 @@ fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem]
     if cur.destructive { ovl_destructive(is_dark_in(r)) } else { colors_in(r).content }
   }
   r.show(fn() { item_sig.get().has_icon }, fn(ic : view::View) -> Unit {
-    let _ = ic
+    ic
     .width(view::Live::Is(Some(ovl_toast_icon_size)))
     .height(view::Live::Is(Some(ovl_toast_icon_size)))
     .margin(view::Live::Is((0.0, ovl_first_line_icon_pt, 0.0, 0.0)))
@@ -607,9 +607,9 @@ fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem]
       None => ()
     }
   })
-  let _ = r.box(loc=loc, fn(col : view::View) -> Unit {
-    let _ = col.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(ovl_text_gap))
-    let _ = col.box(fn(w : view::View) -> Unit {
+  r.box(loc=loc, fn(col : view::View) -> Unit {
+    col.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(ovl_text_gap))
+    col.box(fn(w : view::View) -> Unit {
       let _ = w.words(view::Live::By(fn() { row().title }), look=words_at(ovl_type_body, wrap=true)).ink(view::Live::By(title_ink))
     })
     col.show(fn() { row().subtitle != "" }, fn(sub : view::View) -> Unit {
@@ -644,15 +644,15 @@ pub fn liquid_list_node(
 ) -> view::View {
   parent.box(loc=loc, fn(wrap : view::View) -> Unit {
     wrap.show(fn() { header() != "" }, fn(h : view::View) -> Unit {
-      let _ = h.padding(view::Live::Is((ovl_list_meta_px, 0.0, ovl_list_meta_px, ovl_list_meta_py)))
+      h.padding(view::Live::Is((ovl_list_meta_px, 0.0, ovl_list_meta_px, ovl_list_meta_py)))
       let _ = h.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(header), look=words_at(ovl_type_meta, weight=ovl_weight_semibold))
         .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
       })
     })
-    let _ = wrap.box(fn(card : view::View) -> Unit {
-      let _ = card
+    wrap.box(fn(card : view::View) -> Unit {
+      card
       .padding(view::Live::Is((ovl_list_pad, ovl_list_pad, ovl_list_pad, ovl_list_pad)))
       .radius(view::Live::Is(ovl_list_radius))
       .lends(surface_context_lent, SurfaceContext::Content)
@@ -677,7 +677,7 @@ pub fn liquid_list_node(
       card.each(fn() { ovl_list_items(rows()) }, fn(it : LiquidListItem) -> String { it.key }, fn(slot : view::View, item_sig : signals::Signal[LiquidListItem]) -> Unit {
         if dividers {
           slot.show(fn() { item_sig.get().idx > 0 }, at_once=true, fn(sep : view::View) -> Unit {
-            let _ = sep.padding(view::Live::Is((ovl_list_sep_inset, ovl_list_sep_py, ovl_list_sep_inset, ovl_list_sep_py)))
+            sep.padding(view::Live::Is((ovl_list_sep_inset, ovl_list_sep_py, ovl_list_sep_inset, ovl_list_sep_py)))
             let _ = sep.box(fn(line : view::View) -> Unit {
               let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
             })
@@ -700,7 +700,7 @@ pub fn liquid_list_node(
             disabled=fn() { item_sig.get().row.disabled },
             loc=loc,
             fn(r : view::View, btn : headless::Button) -> Unit {
-              let _ = r
+              r
               .row(view::Live::Is(true))
               .lines_up(view::Live::Is(Some(view::Along::Start)))
               .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
@@ -721,7 +721,7 @@ pub fn liquid_list_node(
           )
         } else {
           let _ = slot.box(fn(r : view::View) -> Unit {
-            let _ = r
+            r
             .row(view::Live::Is(true))
             .lines_up(view::Live::Is(Some(view::Along::Start)))
             .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
@@ -736,7 +736,7 @@ pub fn liquid_list_node(
       })
     })
     wrap.show(fn() { footer() != "" }, fn(f : view::View) -> Unit {
-      let _ = f.padding(view::Live::Is((ovl_list_meta_px, ovl_list_meta_py, ovl_list_meta_px, 0.0)))
+      f.padding(view::Live::Is((ovl_list_meta_px, ovl_list_meta_py, ovl_list_meta_px, 0.0)))
       let _ = f.box(fn(w : view::View) -> Unit {
         let _ = w.words(view::Live::By(footer), look=words_at(ovl_type_meta, wrap=true)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
       })
@@ -758,7 +758,7 @@ pub fn liquid_disclosure_node(
   let chev_turn = motion::NodeWay::new(if signals::untracked(open) { ovl_turn_quarter } else { 0.0 })
   let body_way = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
   parent.box(loc=loc, fn(card : view::View) -> Unit {
-    let _ = card
+    card
     .padding(view::Live::Is((ovl_disc_pad, ovl_disc_pad, ovl_disc_pad, ovl_disc_pad)))
     .radius(view::Live::Is(ovl_disc_radius))
     .lends(surface_context_lent, SurfaceContext::Content)
@@ -773,7 +773,7 @@ pub fn liquid_disclosure_node(
       chev_turn.go(card, if is_open { ovl_turn_quarter } else { 0.0 }, motion::snappy_damped)
       body_way.go(card, if is_open { 1.0 } else { 0.0 }, motion::snappy_damped)
     })
-    let _ = headless::disclosure(
+    headless::disclosure(
       card,
       title,
       open,
@@ -781,7 +781,7 @@ pub fn liquid_disclosure_node(
       disabled=disabled,
       loc=loc,
       fn(hdr : view::View, d : headless::Disclosure) -> Unit {
-        let _ = hdr
+        hdr
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Start)))
         .lies_along(view::Live::Is(view::Lies::Between))
@@ -796,9 +796,9 @@ pub fn liquid_disclosure_node(
           disabled=fn() { d.disabled() },
         )
         lg_focus_ring(hdr, fn() { d.focus_shown() })
-        let _ = hdr.box(fn(col : view::View) -> Unit {
-          let _ = col.grow(view::Live::Is(1.0)).gap(view::Live::Is(ovl_text_gap))
-          let _ = col.box(fn(w : view::View) -> Unit {
+        hdr.box(fn(col : view::View) -> Unit {
+          col.grow(view::Live::Is(1.0)).gap(view::Live::Is(ovl_text_gap))
+          col.box(fn(w : view::View) -> Unit {
             let _ = w
             .words(view::Live::By(title), look=words_at(ovl_type_body, weight=weight_medium, wrap=true))
             .ink(view::Live::By(fn() { colors_in(w).content }))
@@ -819,17 +819,17 @@ pub fn liquid_disclosure_node(
       },
     )
     card.show(open, fn(body : view::View) -> Unit {
-      let _ = body
+      body
       .alpha(view::Live::By(fn() { clamp(body_way.shown(body), 0.0, 1.0) }))
       .offset(view::Live::By(fn() { (0.0, lerp(-6.0, 0.0, clamp(body_way.shown(body), 0.0, 1.0))) }))
-      let _ = body.box(fn(sep : view::View) -> Unit {
-        let _ = sep.padding(view::Live::Is((ovl_list_sep_inset, ovl_list_sep_py, ovl_list_sep_inset, ovl_list_sep_py)))
+      body.box(fn(sep : view::View) -> Unit {
+        sep.padding(view::Live::Is((ovl_list_sep_inset, ovl_list_sep_py, ovl_list_sep_inset, ovl_list_sep_py)))
         let _ = sep.box(fn(line : view::View) -> Unit {
           let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
         })
       })
       let _ = body.box(fn(inner : view::View) -> Unit {
-        let _ = inner.padding(view::Live::Is((ovl_disc_body_px, ovl_disc_body_py, ovl_disc_body_px, ovl_disc_body_py)))
+        inner.padding(view::Live::Is((ovl_disc_body_px, ovl_disc_body_py, ovl_disc_body_px, ovl_disc_body_py)))
         content(inner)
       })
     })

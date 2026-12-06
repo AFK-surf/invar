@@ -8,7 +8,7 @@ test "tree_select 01: Field edit_menu_actions, edit_menu_rect, and perform_edit_
   let fld = Field::new(text="Hello World")
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.over_at(view::Live::Is((Some(20.0), Some(40.0), None, None))).width(view::Live::Is(Some(240.0)))
+      b.over_at(view::Live::Is((Some(20.0), Some(40.0), None, None))).width(view::Live::Is(Some(240.0)))
       let _ = field(b, fld, max_lines=2, font_size=15.0, line=22.0, label="Msg")
     })
   })
@@ -59,7 +59,7 @@ test "tree_select 02: SelectableText drag selection, double-tap word, multi-line
   let fld = Field::new(text="Alpha Beta\nGamma Delta")
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(260.0)))
+      b.width(view::Live::Is(Some(260.0)))
       let _ = field(b, fld, max_lines=4, font_size=15.0, line=22.0, label="ReadOnly")
     })
   })
@@ -123,8 +123,8 @@ test "tree_select 03: LinkedText inline hyperlink hit-test, hover cursor, and cl
   let rl_ref : signals::Ref[Option[RunsLinks]] = ref_new(None)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(500.0)))
-      let _ = b.words_runs(view::Live::Is(runs), look=view::WordsLook::of(15.0, line=22.0))
+      b.width(view::Live::Is(Some(500.0)))
+      b.words_runs(view::Live::Is(runs), look=view::WordsLook::of(15.0, line=22.0))
       let rl = runs_links(b, fn() { runs }, fn(href : String) { opened.v = href })
       rl_ref.v = Some(rl)
     })
@@ -147,12 +147,12 @@ test "tree_select 03: LinkedText inline hyperlink hit-test, hover cursor, and cl
     }
   }
   // Hover on plain prefix -> cursor stays default (Arrow), pointed == -1
-  let _ = view_pointer(1, 6.0, dy, 0)
+  view_pointer(1, 6.0, dy, 0)
   t.frame(ms=16.0)
   debug_assert(t.cursor() == view::Cursor::Arrow && pointed_now() == -1, "plain text prefix keeps default cursor")
   debug_assert(opened.v == "", "hovering plain text does not fire link callback")
   // Hover over first link ("Invar Docs") -> pointed >= 0
-  let _ = view_pointer(1, 65.0, dy, 0)
+  view_pointer(1, 65.0, dy, 0)
   t.frame(ms=16.0)
   debug_assert(pointed_now() >= 0 || t.cursor() != view::Cursor::Arrow, "hovering first link activates link hover")
   // Click first link -> callback receives https://invar.dev/docs
@@ -160,11 +160,11 @@ test "tree_select 03: LinkedText inline hyperlink hit-test, hover cursor, and cl
   t.frame(ms=16.0)
   debug_assert(opened.v == "https://invar.dev/docs", "clicking first link delivered first href, got '\{opened.v}'")
   // Hover back over plain prefix -> cursor returns to default
-  let _ = view_pointer(1, 6.0, dy, 0)
+  view_pointer(1, 6.0, dy, 0)
   t.frame(ms=16.0)
   debug_assert(t.cursor() == view::Cursor::Arrow && pointed_now() == -1, "moving off link clears pointer cursor")
   // Click second link ("API Guide") -> callback receives https://invar.dev/api
-  let _ = view_pointer(1, 195.0, dy, 0)
+  view_pointer(1, 195.0, dy, 0)
   t.frame(ms=16.0)
   debug_assert(pointed_now() >= 0 || t.cursor() != view::Cursor::Arrow, "hovering second link activates link hover")
   t.tap(195.0, dy)

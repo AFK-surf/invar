@@ -38,7 +38,6 @@ pub fn View::sticky(self : View, into top : Live[Option[Double]], loc~ : String 
       _ => ()
     }
   })
-  |> ignore
   self
 }
 

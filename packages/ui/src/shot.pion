@@ -143,7 +143,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
         image_ask=fn(src, px) { g().image_ready(src, px) |> ignore },
       )
       root.box(fn(b) {
-        b.width(view::Live::Is(Some(w))) |> ignore
+        b.width(view::Live::Is(Some(w)))
         held.v = Some(b)
         make(b)
       })
@@ -660,7 +660,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       let clip_first = clip_out &&
       (!ring_out || tree.holds_in_order(rings[rings.length() - 1].0, clipping[clipping.length() - 1]))
       if clip_first {
-        clipping.pop() |> ignore
+        clipping.pop()
         pop_clip()
       } else {
         let (_, held) = collections::opt_unwrap(rings.pop())
@@ -668,7 +668,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       }
     }
     while clipping_out.length() > 0 && !open_pred(clipping_out[clipping_out.length() - 1]) {
-      clipping_out.pop() |> ignore
+      clipping_out.pop()
       pop_clip_out()
     }
   }

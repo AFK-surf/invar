@@ -37,14 +37,13 @@ test "two stacks side by side, one saying its page holds back itself: its edge s
     for each in [(held, 100.0), (free, 450.0)] {
       let (nav, left) = each
       root.box(fn(h : view::View) {
-        h.over(.Is(true)).offset(.Is((left, 0.0))) |> ignore
+        h.over(.Is(true)).offset(.Is((left, 0.0)))
         h.box(fn(m : view::View) {
-          m.width(.Is(Some(300.0))).height(.Is(Some(300.0))) |> ignore
+          m.width(.Is(Some(300.0))).height(.Is(Some(300.0)))
           nav.backs_over(m, nav.pages[1].serial, 20.0, fn() { })
         })
         |> ignore
       })
-      |> ignore
     }
   })
   t.draw()
@@ -69,9 +68,9 @@ test "Nav::set_back_held reacts to signal toggle and clears on clear_side_tables
   let t = Tester::new(fn(_c) { }, w=500.0, h=400.0, platform=1)
   set_view_app(fn(root : view::View) {
     root.box(fn(h : view::View) {
-      h.over(.Is(true)).offset(.Is((50.0, 0.0))) |> ignore
+      h.over(.Is(true)).offset(.Is((50.0, 0.0)))
       h.box(fn(m : view::View) {
-        m.width(.Is(Some(300.0))).height(.Is(Some(300.0))) |> ignore
+        m.width(.Is(Some(300.0))).height(.Is(Some(300.0)))
         nav.backs_over(m, nav.pages[1].serial, 20.0, fn() { })
       })
       |> ignore
@@ -106,7 +105,7 @@ test "Nav::set_back_held: the system's back follows the predicate reactively as 
   let t = Tester::new(fn(_c) { }, w=500.0, h=400.0, platform=1)
   set_view_app(fn(root : view::View) {
     root.box(fn(m : view::View) {
-      m.width(.Is(Some(300.0))).height(.Is(Some(300.0))) |> ignore
+      m.width(.Is(Some(300.0))).height(.Is(Some(300.0)))
       nav.backs_over(m, nav.pages[1].serial, 20.0, fn() { })
     }) |> ignore
   })

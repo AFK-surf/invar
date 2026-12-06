@@ -73,15 +73,15 @@ test "lg_focus_ring: zero relayout and zero child node mounts across Tab focus" 
   ]
   let t = lg_case(
     fn(page : view::View) -> Unit {
-      let _ = page.gap(view::Live::Is(12.0))
-      let _ = liquid_button_node(page, fn() { "Primary" }, fn() { () })
-      let _ = liquid_toggle_node(page, fn() { tog.get() }, fn(v : Bool) { tog.set(v) }, fn() { "Sync" })
-      let _ = liquid_checkbox_node(page, fn() { chk.get() }, fn(v : Bool) { chk.set(v) }, fn() { "Auto" })
-      let _ = liquid_text_field_node(page, field, clearable=true, label=fn() { "Title" })
-      let _ = liquid_stepper_node(page, fn() { step_v.get() }, fn(v : Int) { step_v.set(v) }, label=fn() { "Qty" })
-      let _ = liquid_chip_node(page, fn() { "Tag" }, fn() { () }, on_remove=fn() { () })
-      let _ = liquid_swatch_grid_node(page, fn() { swatches }, fn() { sw_sel.get() }, fn(i : Int) { sw_sel.set(i) })
-      let _ = liquid_search_morph_node(page, search_field, fn() { exp.get() }, fn(v : Bool) { exp.set(v) })
+      page.gap(view::Live::Is(12.0))
+      liquid_button_node(page, fn() { "Primary" }, fn() { () })
+      liquid_toggle_node(page, fn() { tog.get() }, fn(v : Bool) { tog.set(v) }, fn() { "Sync" })
+      liquid_checkbox_node(page, fn() { chk.get() }, fn(v : Bool) { chk.set(v) }, fn() { "Auto" })
+      liquid_text_field_node(page, field, clearable=true, label=fn() { "Title" })
+      liquid_stepper_node(page, fn() { step_v.get() }, fn(v : Int) { step_v.set(v) }, label=fn() { "Qty" })
+      liquid_chip_node(page, fn() { "Tag" }, fn() { () }, on_remove=fn() { () })
+      liquid_swatch_grid_node(page, fn() { swatches }, fn() { sw_sel.get() }, fn(i : Int) { sw_sel.set(i) })
+      liquid_search_morph_node(page, search_field, fn() { exp.get() }, fn(v : Bool) { exp.set(v) })
       let _ = liquid_color_picker_node(page, fn() { pick_c.get() }, fn(c : Int64) { pick_c.set(c) })
     },
     w=420.0,
@@ -120,9 +120,9 @@ test "lg_focus_ring: outset ring escapes clips(true) parent and tracks reactive 
   let custom_col = 0xE63946FFL
   let t = lg_case(
     fn(page : view::View) -> Unit {
-      let _ = page.gap(view::Live::Is(20.0))
-      let _ = page.box(fn(clipped : view::View) -> Unit {
-        let _ = clipped
+      page.gap(view::Live::Is(20.0))
+      page.box(fn(clipped : view::View) -> Unit {
+        clipped
         .width(view::Live::Is(Some(100.0)))
         .height(view::Live::Is(Some(36.0)))
         .radius(view::Live::Is(12.0))

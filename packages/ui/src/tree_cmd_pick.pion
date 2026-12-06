@@ -499,7 +499,7 @@ fn cmd_pick_press_down(x : Double, y : Double) -> Bool {
 /// A ⌘-press moved: past a small slop no click, a pick by units from where it went down instead (cmd_pick_snapping).
 fn cmd_pick_press_move(x : Double, y : Double) -> Unit {
   if cmd_pick_snapping.v {
-    g().select_move(x, y) |> ignore
+    g().select_move(x, y)
     h_frame_owed()
     return
   }

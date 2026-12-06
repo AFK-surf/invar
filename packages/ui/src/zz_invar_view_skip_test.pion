@@ -49,20 +49,20 @@ fn skip_frames(t : Tester) -> (Array[Double], Array[Double]) {
 fn skip_page(root : view::View, scroll : view::Scroll, rows : Int, lift_y : signals::Signal[Double]) -> Unit {
   let _ = root.scroll_box(fn(body : view::View) {
     let _ = body.box(fn(card : view::View) {
-      let _ = card.bg(0xFFFFFFFFL).r(12.0).shadow(view::Live::Is((6.0, 4.0, 0x0000001AL))).clips(view::Live::Is(true))
-      let _ = card.corners(view::Live::Is(Some((0.0, 0.0, 12.0, 12.0))))
+      card.bg(0xFFFFFFFFL).r(12.0).shadow(view::Live::Is((6.0, 4.0, 0x0000001AL))).clips(view::Live::Is(true))
+      card.corners(view::Live::Is(Some((0.0, 0.0, 12.0, 12.0))))
       for i in 0..<rows {
         let idx = i
-        let _ = card.box(fn(row : view::View) {
-          let _ = row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).pad_xy(8.0, 4.0)
-          let _ = row.bg(if idx % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL })
-          let _ = row.shadow(view::Live::Is(if idx % 4 == 0 { (3.0, 1.0, 0x00000022L) } else { (0.0, 0.0, 0L) }))
-          let _ = row.box(fn(cell : view::View) {
+        card.box(fn(row : view::View) {
+          row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).pad_xy(8.0, 4.0)
+          row.bg(if idx % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL })
+          row.shadow(view::Live::Is(if idx % 4 == 0 { (3.0, 1.0, 0x00000022L) } else { (0.0, 0.0, 0L) }))
+          row.box(fn(cell : view::View) {
             let _ = cell.width(view::Live::Is(Some(120.0))).box(fn(t : view::View) {
               let _ = t.words(view::Live::Is("row \{idx}"))
             })
           })
-          let _ = row.box(fn(pill : view::View) {
+          row.box(fn(pill : view::View) {
             let _ = pill.bg(0xE8EEF8FFL).r(6.0).words(view::Live::Is("#\{idx}"))
           })
           if idx % 5 == 3 {
@@ -189,16 +189,16 @@ test "view_skip: sections with headers held at the top encode the same while scr
     let _ = root.scroll_box(fn(body : view::View) {
       for s in 0..<30 {
         let sec = s
-        let _ = body.box(fn(section : view::View) {
-          let _ = section.box(fn(head : view::View) {
-            let _ = head.height(view::Live::Is(Some(28.0))).bg(0xDDE3EAFFL).sticky(view::Live::Is(Some(0.0)))
+        body.box(fn(section : view::View) {
+          section.box(fn(head : view::View) {
+            head.height(view::Live::Is(Some(28.0))).bg(0xDDE3EAFFL).sticky(view::Live::Is(Some(0.0)))
             let _ = head.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Section \{sec}")) })
           })
           for r in 0..<20 {
             let idx = r
-            let _ = section.box(fn(row : view::View) {
-              let _ = row.row(view::Live::Is(true)).height(view::Live::Is(Some(36.0))).pad_xy(8.0, 4.0)
-              let _ = row.bg(if idx % 2 == 0 { 0xF7F7F9FFL } else { 0xFFFFFFFFL })
+            section.box(fn(row : view::View) {
+              row.row(view::Live::Is(true)).height(view::Live::Is(Some(36.0))).pad_xy(8.0, 4.0)
+              row.bg(if idx % 2 == 0 { 0xF7F7F9FFL } else { 0xFFFFFFFFL })
               let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("\{sec}.\{idx}")) })
             })
           }
@@ -249,21 +249,21 @@ test "view_skip: a group drawn at another scale than what holds it keeps that ho
     let _ = root.scroll_box(fn(body : view::View) {
       for i in 0..<60 {
         let idx = i
-        let _ = body.box(fn(row : view::View) {
-          let _ = row.height(view::Live::Is(Some(40.0))).bg(0xF4F6FAFFL)
+        body.box(fn(row : view::View) {
+          row.height(view::Live::Is(Some(40.0))).bg(0xF4F6FAFFL)
           let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
         })
       }
       // (far below: a holder at scale 1 of a group at half scale, the group holding something)
       let _ = body.box(fn(outer : view::View) {
         outer_id.push(outer.id())
-        let _ = outer.height(view::Live::Is(Some(200.0))).bg(0xEEEEEEFFL)
+        outer.height(view::Live::Is(Some(200.0))).bg(0xEEEEEEFFL)
         let _ = outer.box(fn(inner : view::View) {
           inner_id.push(inner.id())
-          let _ = inner.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))).scale(view::Live::Is(0.5))
+          inner.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))).scale(view::Live::Is(0.5))
           for k in 0..<4 {
             let kk = k
-            let _ = inner.box(fn(c : view::View) {
+            inner.box(fn(c : view::View) {
               let _ = c.height(view::Live::Is(Some(20.0))).bg(0x3366CCFFL).words(view::Live::Is("in \{kk}"))
             })
           }
@@ -291,11 +291,11 @@ test "view_skip: what holds glass, a blur or an outer ring far past the clip is 
     let _ = root.scroll_box(fn(body : view::View) {
       for i in 0..<80 {
         let idx = i
-        let _ = body.box(fn(row : view::View) {
-          let _ = row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).pad_xy(8.0, 4.0)
-          let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
-          let _ = row.box(fn(c : view::View) {
-            let _ = c.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(24.0))).r(8.0).bg(0xFFFFFF80L)
+        body.box(fn(row : view::View) {
+          row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).pad_xy(8.0, 4.0)
+          row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
+          row.box(fn(c : view::View) {
+            c.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(24.0))).r(8.0).bg(0xFFFFFF80L)
             if idx % 4 == 1 {
               let _ = c.glass(view::Live::Is(Some(paint::Glass::frosted(blur=12.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL))))
             } else if idx % 4 == 2 {
@@ -339,8 +339,8 @@ test "view_skip: what a tree kept is let go with it, and a tree made after it ke
     let _ = root.scroll_box(fn(body : view::View) {
       for i in 0..<300 {
         let idx = i
-        let _ = body.box(fn(row : view::View) {
-          let _ = row.height(view::Live::Is(Some(if idx % 3 == 0 { 64.0 } else { 24.0 }))).bg(0xFAFAFAFFL)
+        body.box(fn(row : view::View) {
+          row.height(view::Live::Is(Some(if idx % 3 == 0 { 64.0 } else { 24.0 }))).bg(0xFAFAFAFFL)
           let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("b \{idx}")) })
         })
       }
@@ -364,12 +364,12 @@ test "view_skip: nothing passed over while a flight from far past the clip is on
   let open = signals::signal(false)
   let scroll = view::Scroll::new()
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.scroll_box(fn(body : view::View) {
+    root.scroll_box(fn(body : view::View) {
       for i in 0..<120 {
         let idx = i
-        let _ = body.box(fn(row : view::View) {
-          let _ = row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).bg(0xF4F6FAFFL)
-          let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
+        body.box(fn(row : view::View) {
+          row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).bg(0xF4F6FAFFL)
+          row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
           if idx == 100 {
             // (a thumbnail far below what the window shows, flown up to where it opens)
             let _ = row.box(fn(thumb : view::View) {

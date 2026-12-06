@@ -49,7 +49,7 @@ test "phase1 check_looks: 5 poison counter-proofs fail then recover" {
   let t1 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
+        b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
         let _ = b.ground(view::Live::By(fn() { col1.get() }))
       })
     },
@@ -70,7 +70,7 @@ test "phase1 check_looks: 5 poison counter-proofs fail then recover" {
   let t2 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
+        b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
         let _ = b.ground(view::Live::By(fn() { col2.get() }))
       })
     },
@@ -92,7 +92,7 @@ test "phase1 check_looks: 5 poison counter-proofs fail then recover" {
   let t3 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
+        b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
         let _ = b.ground(view::Live::By(fn() { col3.get() }))
       })
     },
@@ -114,8 +114,8 @@ test "phase1 check_looks: 5 poison counter-proofs fail then recover" {
   let t4 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.over_at(view::Live::By(fn() { (Some(pos_x.get()), Some(20.0), None, None) }))
-        let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(60.0)))
+        b.over_at(view::Live::By(fn() { (Some(pos_x.get()), Some(20.0), None, None) }))
+        b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(60.0)))
         let _ = b.ground(view::Live::Is(rgba(80, 120, 220, 255)))
       })
     },
@@ -137,8 +137,8 @@ test "phase1 check_looks: 5 poison counter-proofs fail then recover" {
   let t5 = Tester::tree(
     fn(root : view::View) {
       root.show(fn() { show_el.get() }, fn(b : view::View) {
-        let _ = b.over_at(view::Live::Is((Some(40.0), Some(40.0), None, None)))
-        let _ = b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(80.0)))
+        b.over_at(view::Live::Is((Some(40.0), Some(40.0), None, None)))
+        b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(80.0)))
         let _ = b.ground(view::Live::Is(rgba(220, 80, 120, 255)))
       })
     },
@@ -181,7 +181,7 @@ test "phase1 check_looks: vector underlay, off->change->on->unchanged, resize se
   let t2 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
+        b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
         let _ = b.ground(view::Live::By(fn() { c_sig.get() }))
       })
     },
@@ -232,7 +232,7 @@ test "phase1 check_looks: vector underlay, off->change->on->unchanged, resize se
   let t3 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(48.0)))
+        b.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(48.0)))
         let _ = b.words(view::Live::By(fn() { word_sig.get() }))
       })
     },
@@ -344,7 +344,7 @@ test "phase1 draw: single-frame, 2-3 frame convergence, clock animation non-loop
   let t_clk = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(44.0)))
+        b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(44.0)))
         let _ = b.moved_by(
           fn(_w : Double, _h : Double, now : Double) {
             if !shifted.get() {
@@ -392,19 +392,19 @@ test "phase1 draw: single-frame, 2-3 frame convergence, clock animation non-loop
 test "phase1 audit: exact 13-gate concatenation without dedup and single shadow_clip in ui_craft_audit" {
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.ground(view::Live::Is(rgba(255, 255, 255, 255)))
-      let _ = root.box(fn(ghost : view::View) {
-        let _ = ghost.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
-        let _ = ghost.alpha(view::Live::Is(0.0)).takes_unseen(view::Live::Is(true))
-        let _ = ghost.on_press(fn() { () })
+      root.ground(view::Live::Is(rgba(255, 255, 255, 255)))
+      root.box(fn(ghost : view::View) {
+        ghost.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
+        ghost.alpha(view::Live::Is(0.0)).takes_unseen(view::Live::Is(true))
+        ghost.on_press(fn() { () })
         let _ = ghost.says(view::Live::Is(Some(view::said(view::Role::Button, label="GhostBtn"))))
       })
-      let _ = root.box(fn(w1 : view::View) {
-        let _ = w1.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(24.0)))
+      root.box(fn(w1 : view::View) {
+        w1.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(24.0)))
         let _ = w1.words(view::Live::Is("Faint"), ink=rgba(245, 245, 245, 255))
       })
       let _ = root.box(fn(w2 : view::View) {
-        let _ = w2.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(24.0)))
+        w2.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(24.0)))
         let _ = w2.words(view::Live::Is("Faint"), ink=rgba(245, 245, 245, 255))
       })
     },
@@ -446,7 +446,7 @@ test "phase1 audit: exact 13-gate concatenation without dedup and single shadow_
   let t_sh = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(clip : view::View) {
-        let _ = clip
+        clip
         .over_at(view::Live::Is((Some(40.0), Some(40.0), None, None)))
         .width(view::Live::Is(Some(200.0)))
         .height(view::Live::Is(Some(100.0)))
@@ -490,8 +490,8 @@ test "phase1 touch: preserves pointing on desktop/mouse/finger without advancing
   let t1 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0)))
-        let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="Tap"))))
+        b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0)))
+        b.says(view::Live::Is(Some(view::said(view::Role::Button, label="Tap"))))
         let _ = b.on_press(fn() {
           pressed.v = pressed.v + 1
           seen_pointing.push(pointing())
@@ -579,65 +579,65 @@ test "phase1 rect_of and tap_text: words, runs, field, visibility filtering, unc
   let t = Tester::tree(
     fn(root : view::View) {
       // 1. Plain words button
-      let _ = root.box(fn(b : view::View) {
-        let _ = b.over_at(view::Live::Is((Some(10.0), Some(10.0), None, None)))
-        let _ = b.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0)))
-        let _ = b.words(view::Live::Is("Submit Order"))
+      root.box(fn(b : view::View) {
+        b.over_at(view::Live::Is((Some(10.0), Some(10.0), None, None)))
+        b.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0)))
+        b.words(view::Live::Is("Submit Order"))
         let _ = b.on_press(fn() { taps.v = taps.v + 1 })
       })
       // 2. Rich runs node
-      let _ = root.box(fn(r : view::View) {
-        let _ = r.over_at(view::Live::Is((Some(10.0), Some(60.0), None, None)))
-        let _ = r.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
+      root.box(fn(r : view::View) {
+        r.over_at(view::Live::Is((Some(10.0), Some(60.0), None, None)))
+        r.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
         let _ = r.words_runs(view::Live::Is([text::plain("Rich "), text::bold("Badge")]))
       })
       // 3. Plain field (placeholder -> value -> IME)
-      let _ = root.box(fn(fc : view::View) {
-        let _ = fc.over_at(view::Live::Is((Some(10.0), Some(100.0), None, None)))
-        let _ = fc.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(32.0)))
+      root.box(fn(fc : view::View) {
+        fc.over_at(view::Live::Is((Some(10.0), Some(100.0), None, None)))
+        fc.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(32.0)))
         let _ = field(fc, plain_fld, label="Search docs", placeholder="Search docs")
       })
       // 4. Secret field
-      let _ = root.box(fn(sc : view::View) {
-        let _ = sc.over_at(view::Live::Is((Some(10.0), Some(140.0), None, None)))
-        let _ = sc.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(32.0)))
+      root.box(fn(sc : view::View) {
+        sc.over_at(view::Live::Is((Some(10.0), Some(140.0), None, None)))
+        sc.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(32.0)))
         let _ = field(sc, secret_fld, label="Passcode", placeholder="Passcode", secret=true)
       })
       // 5. Hidden alpha=0 node
-      let _ = root.box(fn(h : view::View) {
-        let _ = h.over_at(view::Live::Is((Some(200.0), Some(10.0), None, None)))
-        let _ = h.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
+      root.box(fn(h : view::View) {
+        h.over_at(view::Live::Is((Some(200.0), Some(10.0), None, None)))
+        h.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
         let _ = h.alpha(view::Live::Is(0.0)).words(view::Live::Is("GhostAlpha"))
       })
       // 6. Zero-size node
-      let _ = root.box(fn(z : view::View) {
-        let _ = z.over_at(view::Live::Is((Some(200.0), Some(50.0), None, None)))
-        let _ = z.width(view::Live::Is(Some(0.0))).height(view::Live::Is(Some(30.0)))
+      root.box(fn(z : view::View) {
+        z.over_at(view::Live::Is((Some(200.0), Some(50.0), None, None)))
+        z.width(view::Live::Is(Some(0.0))).height(view::Live::Is(Some(30.0)))
         let _ = z.words(view::Live::Is("ZeroWide"))
       })
       // 7. Bones (skeleton) node
-      let _ = root.box(fn(sk : view::View) {
-        let _ = sk.over_at(view::Live::Is((Some(200.0), Some(90.0), None, None)))
-        let _ = sk.bones(view::Live::Is(rgba(200, 200, 200, 255)))
+      root.box(fn(sk : view::View) {
+        sk.over_at(view::Live::Is((Some(200.0), Some(90.0), None, None)))
+        sk.bones(view::Live::Is(rgba(200, 200, 200, 255)))
         let _ = sk.box(fn(ch : view::View) {
-          let _ = ch.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
+          ch.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
           let _ = ch.words(view::Live::Is("SkeletonLabel"))
         })
       })
       // 8. Completely clipped child inside a clipping parent
-      let _ = root.box(fn(clip_box : view::View) {
-        let _ = clip_box.over_at(view::Live::Is((Some(200.0), Some(140.0), None, None)))
-        let _ = clip_box.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0))).clips(view::Live::Is(true))
+      root.box(fn(clip_box : view::View) {
+        clip_box.over_at(view::Live::Is((Some(200.0), Some(140.0), None, None)))
+        clip_box.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0))).clips(view::Live::Is(true))
         let _ = clip_box.box(fn(off : view::View) {
-          let _ = off.over_at(view::Live::Is((Some(150.0), Some(0.0), None, None)))
-          let _ = off.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0)))
+          off.over_at(view::Live::Is((Some(150.0), Some(0.0), None, None)))
+          off.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0)))
           let _ = off.words(view::Live::Is("ClippedOut"))
         })
       })
       // 9. Partially clipped node -> must be found AND return UNCLIPPED (x, y, w, h)
       let _ = root.box(fn(part : view::View) {
-        let _ = part.over_at(view::Live::Is((Some(350.0), Some(200.0), None, None)))
-        let _ = part.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+        part.over_at(view::Live::Is((Some(350.0), Some(200.0), None, None)))
+        part.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
         let _ = part.words(view::Live::Is("HalfEdge"))
       })
     },
@@ -682,27 +682,27 @@ test "phase1 drawn_rects: filters slot 5 == 0.0 and packs 0xRRGGBBAA" {
   let t = Tester::tree(
     fn(root : view::View) {
       // Opaque rect (kind=0.0)
-      let _ = root.box(fn(b1 : view::View) {
-        let _ = b1.over_at(view::Live::Is((Some(10.0), Some(20.0), None, None)))
-        let _ = b1.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
+      root.box(fn(b1 : view::View) {
+        b1.over_at(view::Live::Is((Some(10.0), Some(20.0), None, None)))
+        b1.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
         let _ = b1.ground(view::Live::Is(rgba(0x12, 0x34, 0x56, 0xFF)))
       })
       // Translucent rect (alpha=0.5 on 0xAABBCCFF -> alpha byte 0x80)
-      let _ = root.box(fn(b2 : view::View) {
-        let _ = b2.over_at(view::Live::Is((Some(100.0), Some(20.0), None, None)))
-        let _ = b2.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0)))
+      root.box(fn(b2 : view::View) {
+        b2.over_at(view::Live::Is((Some(100.0), Some(20.0), None, None)))
+        b2.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0)))
         let _ = b2.alpha(view::Live::Is(0.5)).ground(view::Live::Is(rgba(0xAA, 0xBB, 0xCC, 0xFF)))
       })
       // Non-rect primitives: text glyphs (kind=1.0), shadow (kind=2.0), frosted glass (kind=5.0)
-      let _ = root.box(fn(txt : view::View) {
-        let _ = txt.over_at(view::Live::Is((Some(10.0), Some(80.0), None, None)))
-        let _ = txt.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(24.0)))
+      root.box(fn(txt : view::View) {
+        txt.over_at(view::Live::Is((Some(10.0), Some(80.0), None, None)))
+        txt.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(24.0)))
         let _ = txt.words(view::Live::Is("NotARect"))
       })
       let _ = root.box(fn(gl : view::View) {
-        let _ = gl.over_at(view::Live::Is((Some(10.0), Some(120.0), None, None)))
-        let _ = gl.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(50.0)))
-        let _ = gl.glass(view::Live::Is(Some(paint::Glass::frosted(
+        gl.over_at(view::Live::Is((Some(10.0), Some(120.0), None, None)))
+        gl.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(50.0)))
+        gl.glass(view::Live::Is(Some(paint::Glass::frosted(
           blur=12.0,
           tint=rgba(255, 255, 255, 180),
           solid=rgba(240, 240, 240, 255),
@@ -750,8 +750,8 @@ test "phase1 check_looks: pending image bypass polls image_info once and matches
       return
     }
   }
-  let _ = root.box(fn(b : view::View) {
-    let _ = b.width(view::Live::Is(Some(64.0))).height(view::Live::Is(Some(64.0)))
+  root.box(fn(b : view::View) {
+    b.width(view::Live::Is(Some(64.0))).height(view::Live::Is(Some(64.0)))
     let _ = b.image(view::Live::Is(Some(("phase1-pending-image", "", 64))))
   })
   t.frame()
@@ -767,7 +767,7 @@ test "phase1 check_looks: multi-window off->on reseeds primary and secondary win
   let mk_box = fn(col : signals::Signal[Int64]) -> (view::View) -> Unit {
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(60.0)))
+        b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(60.0)))
         let _ = b.ground(view::Live::By(fn() { col.get() }))
       })
     }
@@ -776,7 +776,7 @@ test "phase1 check_looks: multi-window off->on reseeds primary and secondary win
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { mk_box(sec_col) })
   let w = window_open_here("secondary")
   debug_assert(w > 0, "secondary window must open")
-  let _ = window_frame(w, 400.0, 600.0, 1.0, 10.0)
+  window_frame(w, 400.0, 600.0, 1.0, 10.0)
 
   t.check_looks(false)
   t.check_looks(true)
@@ -785,7 +785,7 @@ test "phase1 check_looks: multi-window off->on reseeds primary and secondary win
 
   t.check_looks(false)
   sec_col.set(rgba(0, 0, 200, 255))
-  let _ = window_frame(w, 400.0, 600.0, 1.0, 30.0)
+  window_frame(w, 400.0, 600.0, 1.0, 30.0)
   t.check_looks(true)
   set_damage_report_poison(Some(DamageReport::None))
   sec_col.set(rgba(0, 200, 0, 255))
@@ -798,7 +798,7 @@ test "phase1 check_looks: multi-window off->on reseeds primary and secondary win
   t.check_looks(false)
   main_col.set(rgba(0, 120, 220, 255))
   t.frame()
-  let _ = window_frame(w, 400.0, 600.0, 1.0, 50.0)
+  window_frame(w, 400.0, 600.0, 1.0, 50.0)
   t.check_looks(true)
   let h3 = tester_capture_halts(fn() { t.frame() })
   debug_assert(h3.length() == 0, "primary window off->change->on->unchanged must not halt")
@@ -811,7 +811,7 @@ test "phase1 check_looks: set_view_app auto-restores hook on next frame" {
   let col = signals::signal(rgba(10, 10, 10, 255))
   let mk = fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(60.0)))
+      b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(60.0)))
       let _ = b.ground(view::Live::By(fn() { col.get() }))
     })
   }
@@ -878,14 +878,14 @@ test "phase1 rect_of and tap_text: secondary window unclipped rect_of and clippe
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.over_at(view::Live::Is((Some(140.0), Some(10.0), None, None)))
-        let _ = b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(30.0)))
+        b.over_at(view::Live::Is((Some(140.0), Some(10.0), None, None)))
+        b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(30.0)))
         let _ = b.words(view::Live::Is("PanelOffscreen"))
       })
     }
   })
   let w = window_open_here("narrow_panel")
-  let _ = window_frame(w, 80.0, 60.0, 1.0, 0.0)
+  window_frame(w, 80.0, 60.0, 1.0, 0.0)
   let off_rect : signals::Ref[Option[(Double, Double, Double, Double)]] = ref_new(None)
   in_window(w, fn() { off_rect.v = t1.rect_of("PanelOffscreen") })
   debug_assert(p1_opt_rect_near(off_rect.v, 140.0, 10.0, 40.0, 30.0), "rect_of must return unclipped coordinates outside secondary window viewport")
@@ -896,20 +896,20 @@ test "phase1 rect_of and tap_text: secondary window unclipped rect_of and clippe
   let hit_b = ref_new(0)
   let t2 = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(p : view::View) {
-        let _ = p.over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
-        let _ = p.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(40.0))).clips(view::Live::Is(true))
+      root.box(fn(p : view::View) {
+        p.over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
+        p.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(40.0))).clips(view::Live::Is(true))
         let _ = p.box(fn(a : view::View) {
-          let _ = a.over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
-          let _ = a.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
-          let _ = a.words(view::Live::Is("ClippedA"))
+          a.over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
+          a.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          a.words(view::Live::Is("ClippedA"))
           let _ = a.on_press(fn() { hit_a.v = hit_a.v + 1 })
         })
       })
       let _ = root.box(fn(b : view::View) {
-        let _ = b.over_at(view::Live::Is((Some(30.0), Some(0.0), None, None)))
-        let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0)))
-        let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="SibB"))))
+        b.over_at(view::Live::Is((Some(30.0), Some(0.0), None, None)))
+        b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0)))
+        b.says(view::Live::Is(Some(view::said(view::Role::Button, label="SibB"))))
         let _ = b.on_press(fn() { hit_b.v = hit_b.v + 1 })
       })
     },
@@ -999,8 +999,8 @@ test "phase1 check_looks: two nodes sharing one async image key replay per-node 
     }
   }
   for _ in 0..<2 {
-    let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(64.0))).height(view::Live::Is(Some(64.0)))
+    root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(64.0))).height(view::Live::Is(Some(64.0)))
       let _ = b.image(view::Live::Is(Some(("phase1-shared-async-img", "", 64))))
     })
   }
@@ -1071,12 +1071,12 @@ test "phase1 check_looks: cached 32px thumbnail and newly added 96px node of sam
   let show_large = signals::signal(false)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(small : view::View) {
-        let _ = small.width(view::Live::Is(Some(16.0))).height(view::Live::Is(Some(16.0)))
+      root.box(fn(small : view::View) {
+        small.width(view::Live::Is(Some(16.0))).height(view::Live::Is(Some(16.0)))
         let _ = small.image(view::Live::Is(Some(("phase1-multi-px-img", "", 32))))
       })
       root.show(fn() { show_large.get() }, fn(large : view::View) {
-        let _ = large.width(view::Live::Is(Some(48.0))).height(view::Live::Is(Some(48.0)))
+        large.width(view::Live::Is(Some(48.0))).height(view::Live::Is(Some(48.0)))
         let _ = large.image(view::Live::Is(Some(("phase1-multi-px-img", "", 96))))
       })
     },
@@ -1128,7 +1128,7 @@ test "phase1 check_looks: prewarmed 32px and 96px same image key stays consisten
   let t = Tester::tree(
     fn(root : view::View) {
       root.show(fn() { show_img.get() }, fn(small : view::View) {
-        let _ = small.width(view::Live::Is(Some(16.0))).height(view::Live::Is(Some(16.0)))
+        small.width(view::Live::Is(Some(16.0))).height(view::Live::Is(Some(16.0)))
         let _ = small.image(view::Live::Is(Some(("phase1-prewarmed-32-96", "", 32))))
       })
     },
@@ -1153,7 +1153,7 @@ test "phase1 check_looks: forget_image invalidates cached ViewBlock and emits ze
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
+        b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
         let _ = b.image(view::Live::Is(Some((key, "", 80))))
       })
     },
@@ -1185,7 +1185,7 @@ test "phase1 check_looks: add_image async replacement transitions from old textu
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
+        b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
         let _ = b.image(view::Live::Is(Some((key, "", 80))))
       })
     },

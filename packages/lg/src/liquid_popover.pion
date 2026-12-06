@@ -238,7 +238,7 @@ pub fn liquid_popover_surface_decorate(
   if clips {
     let _ = p.clips(view::Live::Is(true))
   }
-  let _ = p
+  p
   .edge(view::Live::By(fn() {
     if p.glass_solid() || ui::glass_solid() {
       match solid_edge {
@@ -252,7 +252,7 @@ pub fn liquid_popover_surface_decorate(
   .shadow_outside(view::Live::Is(true))
   match morph {
     Some(eval_morph) => {
-      let _ = p
+      p
       .alpha(
         view::Live::By(fn() {
           match eval_morph() {
@@ -395,7 +395,7 @@ pub fn liquid_popover_surface_decorate(
       p
     }
     None => {
-      let _ = p.glass(view::Live::By(fn() { Some(liquid_panel_glass(solid=resolve_solid(), dark=is_dark_in(p))) })).shadow(view::Live::By(resolve_shadow))
+      p.glass(view::Live::By(fn() { Some(liquid_panel_glass(solid=resolve_solid(), dark=is_dark_in(p))) })).shadow(view::Live::By(resolve_shadow))
       match alpha {
         Some(af) => {
           let _ = p.alpha(view::Live::By(af))
@@ -432,7 +432,7 @@ pub fn liquid_tooltip_surface_decorate(
     }
     None => ()
   }
-  let _ = v
+  v
   .points(view::Live::Is(false))
   .glass(
     view::Live::By(fn() {
@@ -1352,7 +1352,7 @@ fn popover_attach_pill_trigger_morph(
       trig.fx.set((sp, 0))
     }
   }
-  let _ = v.owns(fn() -> Unit {
+  v.owns(fn() -> Unit {
     if !is_closing.untracked() || superseded.untracked() || !trig.pill.alive() {
       restore_trig()
     }
@@ -1675,7 +1675,7 @@ fn popover_attach_pill_trigger_morph(
     }
   }
   let last_beside_offset = fref(beside_offset_for(aw0, ah0))
-  let _ = v.beside(
+  v.beside(
     op.id(),
     side=side,
     along=along,
@@ -1714,7 +1714,7 @@ fn popover_attach_pill_trigger_morph(
   if width > 0.0 {
     let _ = v.width(view::Live::Is(Some(width)))
   }
-  let _ = liquid_popover_surface_decorate(
+  liquid_popover_surface_decorate(
     v,
     radius=radius,
     morph=fn() -> Option[(Double, Bool, Double, Double, LiquidMorphFrame)] {
@@ -1754,7 +1754,7 @@ fn popover_attach_pill_trigger_morph(
     break_gap=32.0,
     close_break_gap=24.0,
   )
-  let _ = v.morph_overlay(
+  v.morph_overlay(
     ground_drawn_fn=fn(px_win : Double, py_win : Double, w : Double, h : Double) -> view::GroundShape {
       if v.glass_solid() || ui::glass_solid() || ui::reduced_motion() || w <= 0.0 || h <= 0.0 {
         return view::ground_as_laid
@@ -1772,7 +1772,7 @@ fn popover_attach_pill_trigger_morph(
       view::GroundShape::{ dx: f.mx, dy: f.my, dw: f.cur_w - w, dh: f.cur_h - h, corners: Some((r, r, r, r)) }
     },
   )
-  let _ = v.box(loc=loc, fn(hold : view::View) -> Unit {
+  v.box(loc=loc, fn(hold : view::View) -> Unit {
     let _ = hold
     .over(view::Live::Is(true))
     .points(view::Live::Is(false))
@@ -1781,7 +1781,7 @@ fn popover_attach_pill_trigger_morph(
     .moved_by(
       fn(_t : Double, _w : Double, _h : Double) -> (Double, Double) { (0.0, 0.0) },
       fn(_w : Double, _h : Double) -> Double {
-        let _ = is_closing.get()
+        is_closing.get()
         if superseded.get() {
           0.0
         } else if layer_leave_end.v > 0.0 {
@@ -1794,7 +1794,7 @@ fn popover_attach_pill_trigger_morph(
     )
   })
   let _ = v.box(loc=loc, fn(content_box : view::View) -> Unit {
-    let _ = content_box
+    content_box
     .padding(view::Live::Is((pad, pad, pad, pad)))
     .lends(surface_context_lent, SurfaceContext::Content)
     .alpha(
@@ -1958,7 +1958,7 @@ pub fn liquid_popover_node(
           let _ = v.width(view::Live::Is(Some(width)))
         }
         let _ = ovl_attach_liquid_morph(v, v, side, along, radius, handoff, fn(content_box : view::View) -> Unit {
-          let _ = content_box
+          content_box
           .padding(view::Live::Is((pad, pad, pad, pad)))
           .lends(surface_context_lent, SurfaceContext::Content)
           content_look(content_box)
@@ -2016,13 +2016,13 @@ pub fn liquid_popover_button_node(
   }
   let draw_face = fn(bx : view::View) -> Unit {
     if show_label {
-      let _ = bx
+      bx
       .padding(view::Live::Is((pad_x, 0.0, pad_x, 0.0)))
       .gap(view::Live::Is(6.0))
       match icon {
         Some(draw_icon) => {
           let _ = bx.box(fn(ic : view::View) -> Unit {
-            let _ = ic
+            ic
             .shrink(view::Live::Is(0.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
@@ -2040,7 +2040,7 @@ pub fn liquid_popover_button_node(
       match icon {
         Some(draw_icon) => {
           let _ = bx.box(fn(ic : view::View) -> Unit {
-            let _ = ic
+            ic
             .shrink(view::Live::Is(0.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
@@ -2048,7 +2048,7 @@ pub fn liquid_popover_button_node(
           })
         }
         None => {
-          let _ = bx.padding(view::Live::Is((pad_x, 0.0, pad_x, 0.0)))
+          bx.padding(view::Live::Is((pad_x, 0.0, pad_x, 0.0)))
           let _ = bx.box(fn(w : view::View) -> Unit {
             let _ = w
             .words(view::Live::By(label), look=words_at(label_sz))
@@ -2063,7 +2063,7 @@ pub fn liquid_popover_button_node(
     t.reacts(at_start=false, fn() { !disc.disabled() && disc.pressed() }, fn(on : Bool) -> Unit {
       press_way.go(t, if on { 1.0 } else { 0.0 }, if flat { motion::backdrop_press_spring } else { motion::snappy_damped })
     })
-    let _ = t
+    t
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
@@ -2157,7 +2157,7 @@ pub fn liquid_popover_button_node(
       close_on_escape=close_on_escape,
       loc=loc,
     )
-    let _ = trigger.scale(
+    trigger.scale(
       view::Live::By(fn() {
         if ui::reduced_motion() {
           1.0
@@ -2202,7 +2202,7 @@ pub fn liquid_tooltip_bubble_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(b : view::View) -> Unit {
-    let _ = b
+    b
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .gap(view::Live::Is(8.0))
@@ -2222,11 +2222,11 @@ pub fn liquid_tooltip_bubble_node(
       }),
     )
     .edge(view::Live::By(fn() { if b.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(b)) } else { (0.0, clear) } }))
-    let _ = b.box(fn(w : view::View) -> Unit {
+    b.box(fn(w : view::View) -> Unit {
       let _ = w.shrink(view::Live::Is(1.0)).words(view::Live::By(text), look=words_at(ovl_type_sub, wrap=true)).ink(view::Live::By(fn() { colors_in(w).content }))
     })
     b.show(fn() { shortcut() != "" }, fn(kbd : view::View) -> Unit {
-      let _ = kbd
+      kbd
       .shrink(view::Live::Is(0.0))
       .padding(view::Live::Is((6.0, 2.0, 6.0, 2.0)))
       .radius(view::Live::Is(ovl_tooltip_radius - ovl_tooltip_py))
@@ -2258,7 +2258,7 @@ pub fn liquid_tooltip_node(
   let anchor_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let trigger = parent.box(loc=loc, fn(t : view::View) -> Unit {
     anchor_ref.v = Some(t)
-    let _ = t.points(view::Live::Is(true))
+    t.points(view::Live::Is(true))
     trigger_look(t)
     grp.trigger(t, key, within=true)
   })
@@ -2276,7 +2276,7 @@ pub fn liquid_tooltip_node(
           }
           None => ()
         }
-        let _ = b
+        b
         .points(view::Live::Is(false))
         .alpha(view::Live::By(fn() { look().alpha }))
         .scale(view::Live::By(fn() { look().sx }), about=view::Pivot::FromBeside)

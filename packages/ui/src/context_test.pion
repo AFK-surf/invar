@@ -68,7 +68,7 @@ test "context: default fallback, ancestor inheritance, and nested subtree overri
     root_try.v = ctx.try_untracked(root) is Some(_)
     root_read.v = ctx.untracked(root).name
 
-    let _ = root.box(fn(outer : view::View) {
+    root.box(fn(outer : view::View) {
       ctx.provide(outer, view::Live::Is(palette_dark()))
       let _ = outer.box(fn(mid : view::View) {
         outer_read.v = ctx.untracked(mid).name
@@ -131,7 +131,7 @@ test "context: provide_by is memoized once per change across many consumers and 
 
   let t = Tester::tree(fn(root : view::View) {
     ctx.provide_is(root, palette_light())
-    let _ = root.box(fn(panel : view::View) {
+    root.box(fn(panel : view::View) {
       ctx.provide_by(panel, fn() {
         producer_runs.v = producer_runs.v + 1
         if is_dark.get() { palette_dark() } else { palette_light() }
@@ -139,7 +139,7 @@ test "context: provide_by is memoized once per change across many consumers and 
       let mut i = 0
       while i < 16 {
         let leaf = panel.box(fn(c : view::View) {
-          let _ = c.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(10.0)))
+          c.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(10.0)))
           let _ = c.ground(view::Live::By(fn() {
             child_evals.v = child_evals.v + 1
             ctx.get(c).bg
@@ -153,7 +153,7 @@ test "context: provide_by is memoized once per change across many consumers and 
     })
 
     let sib = root.box(fn(s : view::View) {
-      let _ = s.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
+      s.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
       let _ = s.ground(view::Live::By(fn() {
         sib_evals.v = sib_evals.v + 1
         ctx.get(s).bg
@@ -197,8 +197,8 @@ test "context: modal with By prop before provide and 70-reader tree triggers 0 s
     ctx.provide_is(root, palette_light())
     let mut i = 0
     while i < 70 {
-      let _ = root.box(fn(s : view::View) {
-        let _ = s.width(view::Live::Is(Some(10.0))).height(view::Live::Is(Some(10.0)))
+      root.box(fn(s : view::View) {
+        s.width(view::Live::Is(Some(10.0))).height(view::Live::Is(Some(10.0)))
         let _ = s.ground(view::Live::By(fn() {
           sib_evals.v = sib_evals.v + 1
           ctx.get(s).bg
@@ -208,7 +208,7 @@ test "context: modal with By prop before provide and 70-reader tree triggers 0 s
     }
     let _ = root.show(fn() { show_modal.get() }, fn(m : view::View) {
       // Deliberately bind a reactive By property on `m` BEFORE calling `provide_is(m, ...)`.
-      let _ = m.ground(view::Live::By(fn() { modal_tint.get() }))
+      m.ground(view::Live::By(fn() { modal_tint.get() }))
       ctx.provide_is(m, palette_dark())
       let _ = m.box(fn(inner : view::View) {
         modal_seen.v = ctx.untracked(inner).name
@@ -246,7 +246,7 @@ test "context: re-providing on same node updates in place, suppresses equal valu
     root_ref.v = Some(root)
     ctx.provide_is(root, palette_light())
     let leaf = root.box(fn(c : view::View) {
-      let _ = c.ground(view::Live::By(fn() {
+      c.ground(view::Live::By(fn() {
         leaf_bg_evals.v = leaf_bg_evals.v + 1
         ctx.get(c).bg
       }))
@@ -302,13 +302,13 @@ test "context: multi-tree isolation has zero cross-tree wakeups and dead View ha
       ctx.get(c).bg
     }))
   })
-  t1.frame(100.0, 100.0) |> ignore
+  t1.frame(100.0, 100.0)
   let t1_before = t1_evals.v
 
   // Creating a child and providing on t2 must cause ZERO wakeups on t1.
   let v2 = r2.box(fn(_c : view::View) { () })
   ctx.provide_is(r2, palette_accent())
-  t1.frame(100.0, 100.0) |> ignore
+  t1.frame(100.0, 100.0)
   ctx_assert_int(t1_evals.v, t1_before, "t2 provide must not wake t1")
 
   ctx_assert_str(ctx.get(v1).name, "dark", "t1 dark")
@@ -385,7 +385,7 @@ test "context: show_scoped portals inherit logical opener context (including lat
         let bind_outer = root.show_scoped(fn() { open_outer.get() }, fn(pop : view::View) {
           surface_ctx.provide_is(pop, "overlay")
           let _ = pop.box(fn(body : view::View) {
-            let _ = body.ground(view::Live::By(fn() {
+            body.ground(view::Live::By(fn() {
               outer_seen.v = theme_ctx.get(body).name
               theme_ctx.get(body).bg
             }))
@@ -443,7 +443,7 @@ test "context: inherit_context_from supports re-target, anchor unmount, clear, a
         anchor2_ref.v = Some(card2)
       })
       let p = root.box(fn(portal : view::View) {
-        let _ = portal.inherit_context_from(a1)
+        portal.inherit_context_from(a1)
         let _ = portal.ground(view::Live::By(fn() {
           seen.v = ctx.get(portal)
           rgba(0, 0, 0, 255)
@@ -456,13 +456,13 @@ test "context: inherit_context_from supports re-target, anchor unmount, clear, a
   let portal = ctx_unwrap_view(portal_ref.v, "portal")
   let anchor1 = ctx_unwrap_view(anchor1_ref.v, "anchor1")
   let anchor2 = ctx_unwrap_view(anchor2_ref.v, "anchor2")
-  t1.frame(100.0, 100.0) |> ignore
+  t1.frame(100.0, 100.0)
   ctx_assert_str(seen.v, "card-1", "container-first inherit_context_from must resolve anchor1")
 
   // Reject reverse cycle anchor1 -> portal and self-link portal -> portal without clobbering existing link.
-  let _ = anchor1.inherit_context_from(portal)
-  let _ = portal.inherit_context_from(portal)
-  t1.frame(100.0, 100.0) |> ignore
+  anchor1.inherit_context_from(portal)
+  portal.inherit_context_from(portal)
+  t1.frame(100.0, 100.0)
   ctx_assert_str(seen.v, "card-1", "cycle and self-link attempts must preserve valid anchor1 link")
 
   // Reject cross-tree link cleanly.
@@ -470,25 +470,25 @@ test "context: inherit_context_from supports re-target, anchor unmount, clear, a
     fn(r2 : view::View) { ctx.provide_is(r2, "other-tree") },
     time=fn() { 0.0 },
   )
-  let _ = portal.inherit_context_from(t2.root())
-  t1.frame(100.0, 100.0) |> ignore
+  portal.inherit_context_from(t2.root())
+  t1.frame(100.0, 100.0)
   ctx_assert_str(seen.v, "card-1", "cross-tree inherit_context_from must be ignored")
 
   // Re-target portal -> anchor2 reactively, then unmount anchor2 to fall back to root.
-  let _ = portal.inherit_context_from(anchor2)
-  t1.frame(100.0, 100.0) |> ignore
+  portal.inherit_context_from(anchor2)
+  t1.frame(100.0, 100.0)
   ctx_assert_str(seen.v, "card-2", "re-targeting inherit_context_from must reactively switch to anchor2")
 
   show_anchor2.set(false)
-  t1.frame(100.0, 100.0) |> ignore
+  t1.frame(100.0, 100.0)
   ctx_assert_str(seen.v, "root", "portal must reactively fall back to root when anchor2 unmounts")
 
   // Re-link to anchor1, then clear_context_origin reactively returns to root.
-  let _ = portal.inherit_context_from(anchor1)
-  t1.frame(100.0, 100.0) |> ignore
+  portal.inherit_context_from(anchor1)
+  t1.frame(100.0, 100.0)
   ctx_assert_str(seen.v, "card-1", "re-linking to anchor1 must restore card-1")
   portal.clear_context_origin()
-  t1.frame(100.0, 100.0) |> ignore
+  t1.frame(100.0, 100.0)
   ctx_assert_str(seen.v, "root", "clear_context_origin must reactively fall back to root")
 
   t2.dispose()
@@ -518,14 +518,14 @@ test "context: initially-open show_scoped subscribes before first provider in tr
       let _ = root.box(fn(other : view::View) {
         let _ = other.ground(view::Live::By(fn() {
           unrelated_evals.v = unrelated_evals.v + 1
-          let _ = ctx.get(other)
+          ctx.get(other)
           rgba(0, 0, 0, 255)
         }))
       })
     },
     time=fn() { 0.0 },
   )
-  t.frame(100.0, 100.0) |> ignore
+  t.frame(100.0, 100.0)
   ctx_assert_str(pop_seen.v, "default", "portal starts at default before first provider")
   let evals_before = unrelated_evals.v
 
@@ -538,7 +538,7 @@ test "context: initially-open show_scoped subscribes before first provider in tr
     Some(bind) => bind(opener)
     None => panic("missing bind")
   }
-  t.frame(100.0, 100.0) |> ignore
+  t.frame(100.0, 100.0)
   ctx_assert_str(pop_seen.v, "card", "portal must reactively resolve first provider after late bind")
   ctx_assert_int(unrelated_evals.v, evals_before, "unrelated reader must wake 0 times on portal bind")
 
@@ -583,49 +583,49 @@ test "context: portal tracks kept branch across pick_kept park/restore (both ord
     at_once=true,
   )
   let unrelated_anchor = root.box(fn(u) { ctx.provide_is(u, "other") })
-  let _ = root.box(fn(up) {
-    let _ = up.inherit_context_from(unrelated_anchor)
+  root.box(fn(up) {
+    up.inherit_context_from(unrelated_anchor)
     let _ = up.ground(view::Live::By(fn() {
       unrelated_evals.v = unrelated_evals.v + 1
-      let _ = ctx.get(up)
+      ctx.get(up)
       rgba(0, 0, 0, 255)
     }))
   })
 
   // Portal A bound while anchors[0] is live -> parks -> restores.
   let portal_a = root.box(fn(p) {
-    let _ = p.inherit_context_from(anchors[0])
+    p.inherit_context_from(anchors[0])
     let _ = p.ground(view::Live::By(fn() {
       seen_a.v = ctx.get(p)
       rgba(0, 0, 0, 255)
     }))
   })
-  let _ = t.frame(200.0, 100.0)
+  t.frame(200.0, 100.0)
   ctx_assert_str(seen_a.v, "root", "portal A before park")
   let unrelated_before = unrelated_evals.v
 
   // Park anchors[0] by switching to branch 1.
   which.set(1)
-  let _ = t.frame(200.0, 100.0)
+  t.frame(200.0, 100.0)
   ctx_assert_str(seen_a.v, ctx.untracked(portal_a), "portal A tracked vs snapshot after park")
   ctx_assert_str(seen_a.v, "default", "portal A falls back to default while anchor is parked")
   ctx_assert_int(unrelated_evals.v, unrelated_before, "parking anchors[0] must wake 0 unrelated portals")
 
   // Portal B bound while anchors[0] is ALREADY parked -> restores.
   let portal_b = root.box(fn(p) {
-    let _ = p.inherit_context_from(anchors[0])
+    p.inherit_context_from(anchors[0])
     let _ = p.ground(view::Live::By(fn() {
       seen_b.v = ctx.get(p)
       rgba(0, 0, 0, 255)
     }))
   })
-  let _ = t.frame(200.0, 100.0)
+  t.frame(200.0, 100.0)
   ctx_assert_str(seen_b.v, ctx.untracked(portal_b), "portal B initial parked snapshot")
   ctx_assert_str(seen_b.v, "default", "portal B starts at default while anchor is parked")
 
   // Restore anchors[0] by switching back to branch 0.
   which.set(0)
-  let _ = t.frame(200.0, 100.0)
+  t.frame(200.0, 100.0)
   ctx_assert_str(seen_a.v, ctx.untracked(portal_a), "portal A tracked vs snapshot after restore")
   ctx_assert_str(seen_a.v, "root", "portal A restores root after take_in")
   ctx_assert_str(seen_b.v, ctx.untracked(portal_b), "portal B tracked vs snapshot after restore")

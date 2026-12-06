@@ -14,18 +14,18 @@ test "view hotpaths: said_order top-down parity with modal, stack, hides, presse
   let above_btn = signals::ref_new(NodeId::{ at: -1, gen: 0 })
 
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Live::Is(Some(400.0))).height(Live::Is(Some(300.0)))
-    let _ = root.box(fn(page : View) {
-      let _ = page.padding(Live::Is((10.0, 20.0, 0.0, 0.0)))
-      let _ = page.box(fn(b : View) {
+    root.width(Live::Is(Some(400.0))).height(Live::Is(Some(300.0)))
+    root.box(fn(page : View) {
+      page.padding(Live::Is((10.0, 20.0, 0.0, 0.0)))
+      page.box(fn(b : View) {
         root_btn.v = b.id()
         let _ = b.width(Live::Is(Some(80.0))).height(Live::Is(Some(30.0)))
           .drawn_off(Live::Is((5.0, -3.0)))
           .says(Live::Is(Some(said(Role::Button, label="Under"))))
           .on_press(fn() { () })
       })
-      let _ = page.box(fn(hwrap : View) {
-        let _ = hwrap.hides(Live::Is(true))
+      page.box(fn(hwrap : View) {
+        hwrap.hides(Live::Is(true))
         let _ = hwrap.box(fn(b : View) {
           hidden_btn.v = b.id()
           let _ = b.width(Live::Is(Some(60.0))).height(Live::Is(Some(24.0)))
@@ -34,7 +34,7 @@ test "view hotpaths: said_order top-down parity with modal, stack, hides, presse
         })
       })
       let _ = page.box(fn(iwrap : View) {
-        let _ = iwrap.presses(Live::Is(false))
+        iwrap.presses(Live::Is(false))
         let _ = iwrap.box(fn(b : View) {
           inert_btn.v = b.id()
           let _ = b.width(Live::Is(Some(60.0))).height(Live::Is(Some(24.0)))
@@ -43,8 +43,8 @@ test "view hotpaths: said_order top-down parity with modal, stack, hides, presse
         })
       })
     })
-    let _ = root.box(fn(dlg : View) {
-      let _ = dlg.over_at(Live::Is((Some(40.0), Some(50.0), None, None)))
+    root.box(fn(dlg : View) {
+      dlg.over_at(Live::Is((Some(40.0), Some(50.0), None, None)))
         .width(Live::Is(Some(200.0))).height(Live::Is(Some(120.0)))
         .stacked(Live::Is(10))
         .modal(Live::By(fn() { modal_on.get() }))
@@ -57,7 +57,7 @@ test "view hotpaths: said_order top-down parity with modal, stack, hides, presse
       })
     })
     let _ = root.box(fn(toast : View) {
-      let _ = toast.over_at(Live::Is((Some(20.0), Some(10.0), None, None)))
+      toast.over_at(Live::Is((Some(20.0), Some(10.0), None, None)))
         .width(Live::Is(Some(120.0))).height(Live::Is(Some(32.0)))
         .stacked(Live::Is(20))
       let _ = toast.box(fn(b : View) {
@@ -68,7 +68,7 @@ test "view hotpaths: said_order top-down parity with modal, stack, hides, presse
       })
     })
   })
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
 
   let nodes = tree.said_order()
   for sn in nodes {
@@ -107,7 +107,7 @@ test "view hotpaths: Node::prop_has bitmask across low and high ordinals, prop_s
   let nid = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let plain_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root : View) {
-    let _ = root.box(fn(b : View) {
+    root.box(fn(b : View) {
       nid.v = b.id()
       let _ = b.width(Live::Is(Some(100.0))).height(Live::Is(Some(40.0)))
         .offset(Live::By(fn() { off_sig.get() }))
@@ -118,7 +118,7 @@ test "view hotpaths: Node::prop_has bitmask across low and high ordinals, prop_s
       let _ = p.width(Live::Is(Some(50.0))).height(Live::Is(Some(20.0)))
     })
   })
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   let n = tree.nodes[nid.v.at]
   debug_assert(n.prop_has(Prop::Offset.ord()), "Offset prop bound (low bit)")
   debug_assert(n.prop_has(Prop::WordsOptical.ord()), "WordsOptical prop bound (high bit >= 64)")
@@ -153,10 +153,10 @@ test "view hotpaths: words_within matches content words, labels, hides, and host
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(b : View) {
       box_id.v = b.id()
-      let _ = b.box(fn(t1 : View) {
+      b.box(fn(t1 : View) {
         let _ = t1.words(Live::Is("Hello"), look=words_plain)
       })
-      let _ = b.box(fn(h : View) {
+      b.box(fn(h : View) {
         let _ = h.hides(Live::Is(true)).words(Live::Is("Secret"), look=words_plain)
       })
       let _ = b.box(fn(lbl : View) {
@@ -165,7 +165,7 @@ test "view hotpaths: words_within matches content words, labels, hides, and host
       })
     })
   })
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   let got = tree.words_within(box_id.v, fn(_id) { "" })
   debug_assert(got == "Hello World", "words_within expected 'Hello World', got: " + got)
   tree.dispose()

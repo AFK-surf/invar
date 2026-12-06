@@ -55,10 +55,10 @@ test "desktop_sys: pure-node drop targets for words_into, paths_into, and files_
   let got_files : signals::Ref[Array[hostapi::Picked]] = ref_new([])
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(w : view::View) {
+      root.box(fn(w : view::View) {
         let _ = words_into(w.over_xy(0.0, 0.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0))), fld)
       })
-      let _ = root.box(fn(p : view::View) {
+      root.box(fn(p : view::View) {
         let _ = paths_into(
           p.over_xy(0.0, 50.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0))),
           fld_p,
@@ -153,7 +153,7 @@ test "desktop_sys: gamepad_normalize_axis dead-zone and gamepads_follow polling"
   let last_rt = ref_new(0.0)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
+      b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
       gamepads_follow(b, fn() { true }, fn(_idx : Int, pad : Option[hostapi::Gamepad]) {
         seen_count.v = seen_count.v + 1
         match pad {

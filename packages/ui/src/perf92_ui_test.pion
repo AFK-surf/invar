@@ -242,10 +242,10 @@ test "perf92: empty glyph sentinels stay unmutated and inst_owners columns stay 
     fn(root : view::View) {
       let _ = root.box(fn(col : view::View) {
         for i in 0..<20 {
-          let _ = col.box(fn(b : view::View) {
+          col.box(fn(b : view::View) {
             let _ = b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(20.0))).ground(view::Live::Is(0x336699FFL))
           })
-          let _ = col.box(fn(b : view::View) {
+          col.box(fn(b : view::View) {
             let _ = b.words(view::Live::By(fn() { if i % 2 == 0 { words.get() } else { "" } }), look=view::words_plain)
           })
         }

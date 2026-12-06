@@ -249,6 +249,6 @@ fn transition_again(scopes : Array[Int], f : () -> Unit) -> Unit {
   f()
   transition_depth.v -= 1
   for _ in scopes {
-    transition_scopes.pop() |> ignore
+    transition_scopes.pop()
   }
 }

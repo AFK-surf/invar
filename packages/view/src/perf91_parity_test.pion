@@ -108,11 +108,9 @@ test "perf91: node_paint_flags_fast matches paint_flags_of across map_bits and f
     root.box(fn(b) {
       b.width(Is(Some(120.0))).height(Is(Some(40.0))).words_edge(Is((1.5, 0xFF0000FFL))) |> ignore
     })
-    |> ignore
     root.box(fn(b) {
       b.width(Is(Some(120.0))).height(Is(Some(40.0))).edge_dashed(Is(true)) |> ignore
     })
-    |> ignore
     root.box(fn(b) {
       b.width(Is(Some(120.0))).height(Is(Some(40.0))) |> ignore
     })

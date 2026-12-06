@@ -10,15 +10,15 @@ import "view"
 test "gaps_words via each_drawn_scaled matches reference tree.drawn() walk exactly" {
   let fld = Field::new()
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
-    let _ = root.box(fn(a : view::View) {
+    root.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+    root.box(fn(a : view::View) {
       let _ = a.words(view::Live::Is("Alpha heading"), ink=0x111111FFL, look=view::words_plain)
     })
-    let _ = root.box(fn(b : view::View) {
+    root.box(fn(b : view::View) {
       let _ = b.words(view::Live::Is("Line one\nLine two"), ink=0x222222FFL, look=view::words_plain)
     })
-    let _ = root.box(fn(fbox : view::View) {
-      let _ = fbox.width(view::Live::Is(Some(240.0)))
+    root.box(fn(fbox : view::View) {
+      fbox.width(view::Live::Is(Some(240.0)))
       let _ = field(fbox, fld, placeholder="Search items")
     })
     let _ = root.box(fn(bone : view::View) {
@@ -82,7 +82,7 @@ test "gaps_steady sorted nearest-below preserves earliest-index tie-breaking on 
   let y_tie1 = signals::signal(60.0)
   let y_tie2 = signals::signal(60.0)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(a : view::View) {
+    root.box(fn(a : view::View) {
       let _ = a
         .over(view::Live::Is(true), from_top=true)
         .offset(view::Live::By(fn() { (20.0, y_top.get()) }))
@@ -90,7 +90,7 @@ test "gaps_steady sorted nearest-below preserves earliest-index tie-breaking on 
         .height(view::Live::Is(Some(20.0)))
         .words(view::Live::Is("Top anchor"), ink=0x111111FFL, look=view::words_plain)
     })
-    let _ = root.box(fn(b1 : view::View) {
+    root.box(fn(b1 : view::View) {
       let _ = b1
         .over(view::Live::Is(true), from_top=true)
         .offset(view::Live::By(fn() { (20.0, y_tie1.get()) }))
@@ -109,7 +109,7 @@ test "gaps_steady sorted nearest-below preserves earliest-index tie-breaking on 
   }, w=400.0, h=300.0, corners_held=false)
   t.frame(ms=16.0)
   t.frame(ms=16.0)
-  let _ = t.gaps_steady_faults(32.0, 16.0)
+  t.gaps_steady_faults(32.0, 16.0)
   debug_assert(gaps_steady.ways.contains("Top anchor\u{1}First tied"), "must pair Top anchor with earliest-index First tied")
   debug_assert(!gaps_steady.ways.contains("Top anchor\u{1}Second tied"), "must not pair Top anchor with later-index Second tied")
   t.dispose()
@@ -120,17 +120,17 @@ test "Tester::audit() matches standalone audit calls verbatim including facts=tr
   let s = view::Scroll::new()
   let keys = signals::signal([0, 1, 2, 3, 4])
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0))).ground(view::Live::Is(0xF5F5F7FFL))
+    root.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0))).ground(view::Live::Is(0xF5F5F7FFL))
     // Faded parent with alpha=0.005 (tests that facts=false composed alpha is not conflated with facts=true relative alpha)
-    let _ = root.box(fn(faded : view::View) {
-      let _ = faded.alpha(view::Live::Is(0.005)).ground(view::Live::Is(0xFFFFFFFFL)).radius(view::Live::Is(12.0))
+    root.box(fn(faded : view::View) {
+      faded.alpha(view::Live::Is(0.005)).ground(view::Live::Is(0xFFFFFFFFL)).radius(view::Live::Is(12.0))
       let _ = faded.box(fn(inner : view::View) {
         let _ = inner.ground(view::Live::Is(0xEEEEEEFFL)).radius(view::Live::Is(2.0)).width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
       })
     })
     // Rounded card with reshaped ground_drawn
-    let _ = root.box(fn(card : view::View) {
-      let _ = card
+    root.box(fn(card : view::View) {
+      card
         .padding(view::Live::Is((8.0, 8.0, 8.0, 8.0)))
         .ground(view::Live::Is(0xFFFFFFFFL))
         .radius(view::Live::Is(16.0))
@@ -139,8 +139,8 @@ test "Tester::audit() matches standalone audit calls verbatim including facts=tr
         let _ = lbl.words(view::Live::Is("Reshaped card title"), ink=0x111111FFL, look=view::words_plain)
       })
     })
-    let _ = root.box(fn(fbox : view::View) {
-      let _ = fbox.width(view::Live::Is(Some(200.0)))
+    root.box(fn(fbox : view::View) {
+      fbox.width(view::Live::Is(Some(200.0)))
       let _ = field(fbox, fld, placeholder="Type here")
     })
     let _ = root.box(fn(list : view::View) {
@@ -148,7 +148,7 @@ test "Tester::audit() matches standalone audit calls verbatim including facts=tr
         s,
         fn() { keys.get() },
         fn(row : view::View, k : Int) {
-          let _ = row.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((8.0, 4.0, 8.0, 4.0)))
+          row.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((8.0, 4.0, 8.0, 4.0)))
           let _ = row.box(fn(lbl : view::View) {
             let _ = lbl.words(view::Live::Is("List row " + k.to_string()), ink=0x111111FFL, look=view::words_plain)
           })
@@ -285,16 +285,16 @@ test "clip_cuts_below cached DFS matches clip_cuts_below_scan across clips, laye
   c.nodes[old_box].parent = clip_outer
   // 3: short inner clip [0..180] (<= 200.5) containing a tall child [150..300] -> must NOT leak past clip_outer
   let clip_short = add(clip_outer, 0.0, 180.0, true, false)
-  let _ = add(clip_short, 150.0, 150.0, false, false)
+  add(clip_short, 150.0, 150.0, false, false)
   // 4: layer child [120..320] under clip_outer -> layer blocks both itself and its children
   let lay = add(clip_outer, 120.0, 200.0, false, true)
-  let _ = add(lay, 130.0, 200.0, false, false)
+  add(lay, 130.0, 200.0, false, false)
   // 5: tall inner clip [0..260] (> 200.5) containing an overflowing descendant [160..240] -> MUST witness clip_outer
   let clip_tall = add(clip_outer, 0.0, 260.0, true, false)
-  let _ = add(clip_tall, 160.0, 80.0, false, false)
+  add(clip_tall, 160.0, 80.0, false, false)
   // 6: second clip [0..100] with NO overflowing descendants
   let clip_clean = add(root, 0.0, 100.0, true, false)
-  let _ = add(clip_clean, 10.0, 80.0, false, false)
+  add(clip_clean, 10.0, 80.0, false, false)
 
   let ys = [0.0, 89.0, 159.0, 160.0, 160.4, 160.5, 160.6, 200.0, 0.0 / 0.0]
   c.with_clip_cuts_cache(fn() {
@@ -316,7 +316,7 @@ test "clip_cuts_below cached DFS matches clip_cuts_below_scan across clips, laye
 
   // Also test a NaN d.y witness inside a clip
   let clip_nan = add(root, 0.0, 100.0, true, false)
-  let _ = add(clip_nan, 0.0 / 0.0, 150.0, false, false)
+  add(clip_nan, 0.0 / 0.0, 150.0, false, false)
   c.with_clip_cuts_cache(fn() {
     for y in ys {
       debug_assert(
@@ -333,7 +333,7 @@ test "Tree::holds zero-closure fast path matches Tree::holds_in_order including 
   let inner_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   let sib_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(a : view::View) {
+    root.box(fn(a : view::View) {
       outer_id.v = Some(a.id())
       let _ = a.show(fn() { show_child.get() }, fn(b : view::View) {
         inner_id.v = Some(b.id())
@@ -374,14 +374,14 @@ test "Tree::holds preserves logical parent containment during active shared-elem
   let parent_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   let flying_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.ground(view::Live::Is(0xFFFFFFFFL))
+    root.ground(view::Live::Is(0xFFFFFFFFL))
     // `page` is the root-level layer (flight lift host); `holder` is a nested logical parent beneath it.
     let _ = root.box(fn(page : view::View) {
-      let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
       let _ = page.box(fn(holder : view::View) {
         parent_id.v = Some(holder.id())
         // Mark logical parent as Role::Image so contrast_faults exempts descendants held by it.
-        let _ = holder
+        holder
           .width(view::Live::Is(Some(320.0)))
           .height(view::Live::Is(Some(200.0)))
           .says(view::Live::Is(Some(view::said(view::Role::Image, label="Artwork"))))

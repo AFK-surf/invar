@@ -170,7 +170,7 @@ pub fn window_keys_own_now() -> Bool {
 pub fn tree_corners_linked(v : view::View, links : () -> Option[FixedArray[paint::CornerOf]]) -> Unit {
   let id = v.id()
   tree_links.put(id, links)
-  v.owns(fn() { tree_links.remove(id) }) |> ignore
+  v.owns(fn() { tree_links.remove(id) })
   v.corners(.By(fn() {
     match links() {
       Some(k) => {

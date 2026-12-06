@@ -41,27 +41,24 @@ fn wub_tree(rows : Int, picked_every : Int) -> Tester {
       for i in 0..<rows {
         let idx = i
         body.box(fn(row : view::View) {
-          row.row(view::Live::Is(true)).height(view::Live::Is(Some(30.0))).pad_xy(6.0, 4.0) |> ignore
+          row.row(view::Live::Is(true)).height(view::Live::Is(Some(30.0))).pad_xy(6.0, 4.0)
           if picked_every > 0 && idx % picked_every == 0 {
             words_picked(row)
           }
           for k in 0..<4 {
             let col = k
             row.box(fn(cell : view::View) {
-              cell.width(view::Live::Is(Some(100.0))).bg(if col % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL }) |> ignore
+              cell.width(view::Live::Is(Some(100.0))).bg(if col % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL })
               cell.box(fn(tx : view::View) {
                 tx.width(view::Live::Is(Some(60.0))).words_runs(view::Live::Is([text::plain("r\{idx} c\{col}")]), ink=0x333333FFL, look=view::WordsLook::of(13.0, line=18.0)) |> ignore
               })
-              |> ignore
               cell.box(fn(dot : view::View) {
                 dot.width(view::Live::Is(Some(6.0))).height(view::Live::Is(Some(6.0))).bg(0x3366FFFFL) |> ignore
               })
               |> ignore
             })
-            |> ignore
           }
         })
-        |> ignore
       }
     }, scroll=scroll)
     |> ignore
@@ -73,7 +70,7 @@ fn wub_tree(rows : Int, picked_every : Int) -> Tester {
 bench "words_under 3k rows none picked: whole walk" {
   let t = wub_tree(3000, 0)
   bench_loop {
-    black_box(wub_whole(black_box(450.0), 340.0)) |> ignore
+    black_box(wub_whole(black_box(450.0), 340.0))
   }
   t.dispose()
 }
@@ -81,7 +78,7 @@ bench "words_under 3k rows none picked: whole walk" {
 bench "words_under 3k rows none picked: pruned" {
   let t = wub_tree(3000, 0)
   bench_loop {
-    black_box(tree_words_under(black_box(450.0), 340.0)) |> ignore
+    black_box(tree_words_under(black_box(450.0), 340.0))
   }
   t.dispose()
 }
@@ -89,7 +86,7 @@ bench "words_under 3k rows none picked: pruned" {
 bench "words_under 3k rows 6 picked: whole walk" {
   let t = wub_tree(3000, 500)
   bench_loop {
-    black_box(wub_whole(black_box(450.0), 340.0)) |> ignore
+    black_box(wub_whole(black_box(450.0), 340.0))
   }
   t.dispose()
 }
@@ -97,7 +94,7 @@ bench "words_under 3k rows 6 picked: whole walk" {
 bench "words_under 3k rows 6 picked: pruned" {
   let t = wub_tree(3000, 500)
   bench_loop {
-    black_box(tree_words_under(black_box(450.0), 340.0)) |> ignore
+    black_box(tree_words_under(black_box(450.0), 340.0))
   }
   t.dispose()
 }
@@ -105,7 +102,7 @@ bench "words_under 3k rows 6 picked: pruned" {
 bench "words_under 3k rows all picked, over words: whole walk" {
   let t = wub_tree(3000, 1)
   bench_loop {
-    black_box(wub_whole(black_box(14.0), 12.0)) |> ignore
+    black_box(wub_whole(black_box(14.0), 12.0))
   }
   t.dispose()
 }
@@ -113,7 +110,7 @@ bench "words_under 3k rows all picked, over words: whole walk" {
 bench "words_under 3k rows all picked, over words: pruned" {
   let t = wub_tree(3000, 1)
   bench_loop {
-    black_box(tree_words_under(black_box(14.0), 12.0)) |> ignore
+    black_box(tree_words_under(black_box(14.0), 12.0))
   }
   t.dispose()
 }
@@ -121,7 +118,7 @@ bench "words_under 3k rows all picked, over words: pruned" {
 bench "words_under 3k rows all picked, over nothing: whole walk" {
   let t = wub_tree(3000, 1)
   bench_loop {
-    black_box(wub_whole(black_box(450.0), 340.0)) |> ignore
+    black_box(wub_whole(black_box(450.0), 340.0))
   }
   t.dispose()
 }
@@ -129,7 +126,7 @@ bench "words_under 3k rows all picked, over nothing: whole walk" {
 bench "words_under 3k rows all picked, over nothing: pruned" {
   let t = wub_tree(3000, 1)
   bench_loop {
-    black_box(tree_words_under(black_box(450.0), 340.0)) |> ignore
+    black_box(tree_words_under(black_box(450.0), 340.0))
   }
   t.dispose()
 }

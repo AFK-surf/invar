@@ -322,7 +322,7 @@ pub fn liquid_slider_node(
       dd.attach(s)
       let hit_h = dmax(thumb_h_px, 36.0)
       let hit_out = (hit_h - thumb_h_px) / 2.0
-      let _ = s
+      s
       .height(view::Live::Is(Some(hit_h)))
       .lies_along(view::Live::Is(view::Lies::Middle))
       .alpha(view::Live::By(fn() { if sl.disabled() { 0.5 } else { 1.0 } }))
@@ -331,7 +331,7 @@ pub fn liquid_slider_node(
       }
       s.reacts(at_start=false, value, fn(v : Double) -> Unit { if !on_thumb.v && dd.target() != v { dd.update_value(v) } })
       let _ = s.box(fn(visual : view::View) -> Unit {
-        let _ = visual.width_share(view::Live::Is(1.0)).height(view::Live::Is(Some(thumb_h_px)))
+        visual.width_share(view::Live::Is(1.0)).height(view::Live::Is(Some(thumb_h_px)))
         let _ = visual.by_room(fn(inner : view::View, room : view::Room) -> Unit {
           let w = fn() -> Double { room.width() }
           let no_lens = fn() -> Bool {
@@ -341,14 +341,14 @@ pub fn liquid_slider_node(
           let eff_tw = fn() -> Double {
             match thumb_label {
               Some(lbl_fn) => {
-                let _ = inner.words_redone()
+                inner.words_redone()
                 let measured = ui::measure_text_width(lbl_fn(live_val()), ctrl_type_label, weight=weight_medium) + 20.0
                 dmin(w(), dmax(thumb_w_px, measured))
               }
               None => thumb_w_px
             }
           }
-          let _ = inner.box(fn(track : view::View) -> Unit {
+          inner.box(fn(track : view::View) -> Unit {
             let _ = track
             .over(view::Live::Is(true))
             .width(view::Live::By(fn() { Some(w()) }))
@@ -382,7 +382,7 @@ pub fn liquid_slider_node(
             let offset0 = dmax(0.0, middle_at(0.0))
             clamp(dmax(0.0, middle_at(at) - offset0 * fade), 0.0, w())
           }
-          let _ = inner.box(fn(fill : view::View) -> Unit {
+          inner.box(fn(fill : view::View) -> Unit {
             let _ = fill
             .over(view::Live::Is(true))
             .width(view::Live::By(fn() { Some(w()) }))
@@ -412,7 +412,7 @@ pub fn liquid_slider_node(
             let mut i = 1
             while i < stops - 1 {
               let frac = i.to_double() / (stops - 1).to_double()
-              let _ = inner.box(fn(dot : view::View) -> Unit {
+              inner.box(fn(dot : view::View) -> Unit {
                 let _ = dot
                 .over(view::Live::Is(true))
                 .points(view::Live::Is(false))
@@ -425,7 +425,7 @@ pub fn liquid_slider_node(
               i += 1
             }
           }
-          let _ = inner.box(fn(thumb : view::View) -> Unit {
+          inner.box(fn(thumb : view::View) -> Unit {
             let thumb_shape = fn(n : view::View) -> view::GroundShape {
               let cur_tw = eff_tw()
               let p = clamp(lens(n), 0.0, 1.0)
@@ -448,7 +448,7 @@ pub fn liquid_slider_node(
                 corners: Some((r, r, r, r)),
               }
             }
-            let _ = thumb
+            thumb
             .over(view::Live::Is(true))
             .width(view::Live::Is(Some(thumb_w_px)))
             .height(view::Live::Is(Some(thumb_h_px)))
@@ -458,7 +458,7 @@ pub fn liquid_slider_node(
             }))
             .shadow_outside(view::Live::Is(true))
             .ground_drawn(view::Live::By(fn() { thumb_shape(thumb) }))
-            let _ = thumb.box(fn(solid : view::View) -> Unit {
+            thumb.box(fn(solid : view::View) -> Unit {
               let _ = solid
               .over(view::Live::Is(true))
               .width(view::Live::Is(Some(thumb_w_px)))
@@ -505,7 +505,7 @@ pub fn liquid_slider_node(
             match thumb_label {
               Some(lbl_fn) => {
                 let _ = thumb.box(fn(lbl : view::View) -> Unit {
-                  let _ = lbl
+                  lbl
                   .over(view::Live::Is(true))
                   .points(view::Live::Is(false))
                   .width(view::Live::By(fn() { Some(eff_tw()) }))
@@ -535,7 +535,7 @@ pub fn liquid_slider_node(
               inner.show(
                 fn() { bub_mounted.get() },
                 fn(bub : view::View) -> Unit {
-                  let _ = bub
+                  bub
                   .over(view::Live::Is(true))
                   .points(view::Live::Is(false))
                   .row(view::Live::Is(true))

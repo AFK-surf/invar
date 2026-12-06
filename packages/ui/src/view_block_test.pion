@@ -32,8 +32,8 @@ fn make_mixed_200_page(
 ) -> Unit {
   add_image("mem:vb_icon", "view-block-test-icon-bytes".to_bytes())
   let pill = paint::Glass::liquid(blur=2.0, adaptive=true)
-  let _ = root.box(fn(shell : view::View) {
-    let _ = shell
+  root.box(fn(shell : view::View) {
+    shell
     .width_share(view::Live::Is(1.0))
     .height_share(view::Live::Is(1.0))
     .r(18.0)
@@ -43,9 +43,9 @@ fn make_mixed_200_page(
       let mut i = 0
       while i < 200 {
         let row_idx = i
-        let _ = body.box(fn(row : view::View) {
+        body.box(fn(row : view::View) {
           let bg_col = if row_idx % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL }
-          let _ = row
+          row
           .row(view::Live::Is(true))
           .width(view::Live::Is(Some(360.0)))
           .height(view::Live::Is(Some(36.0)))
@@ -74,7 +74,7 @@ fn make_mixed_200_page(
             })
           }
           // CJK truncated text (#8083) on narrow box
-          let _ = row.box(fn(title : view::View) {
+          row.box(fn(title : view::View) {
             let _ = title
             .width(view::Live::Is(Some(96.0)))
             .words(
@@ -109,7 +109,7 @@ fn make_mixed_200_page(
   })
   // Floating adaptive liquid glass overlay (#8094)
   let _ = root.box(fn(bar : view::View) {
-    let _ = bar
+    bar
     .over_xy(20.0, 12.0)
     .size(160.0, 36.0)
     .r(18.0)
@@ -176,8 +176,8 @@ test "view_block: >95% reuse on 200-row scroll and single-node rebuild on badge 
         let mut i = 0
         while i < 200 {
           let idx = i
-          let _ = body.box(fn(row : view::View) {
-            let _ = row
+          body.box(fn(row : view::View) {
+            row
             .width(view::Live::Is(Some(360.0)))
             .height(view::Live::Is(Some(32.0)))
             .bg(if idx % 2 == 0 { 0xF5F5F7FFL } else { 0xFFFFFFFFL })
@@ -235,8 +235,8 @@ test "view_block: 200-row 100-frame scroll CPU benchmark (blocks=false vs blocks
           let mut i = 0
           while i < 200 {
             let idx = i
-            let _ = body.box(fn(row : view::View) {
-              let _ = row
+            body.box(fn(row : view::View) {
+              row
               .width(view::Live::Is(Some(360.0)))
               .height(view::Live::Is(Some(32.0)))
               .bg(if idx % 2 == 0 { 0xF5F5F7FFL } else { 0xFFFFFFFFL })
@@ -287,8 +287,8 @@ test "view_block: words_runs reuses cached ViewBlock on scroll and invalidates o
         let mut i = 0
         while i < 60 {
           let idx = i
-          let _ = body.box(fn(row : view::View) {
-            let _ = row.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(28.0)))
+          body.box(fn(row : view::View) {
+            row.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(28.0)))
             if idx == 10 {
               let _ = row.box(fn(lbl : view::View) {
                 let _ = lbl.words_runs(view::Live::By(fn() { run_sig.get() }))
@@ -342,7 +342,7 @@ test "view_block: words node re-encodes when only its look's tabular / diagonal_
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(row : view::View) {
-        let _ = row.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(28.0)))
+        row.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(28.0)))
         let _ = row.box(fn(lbl : view::View) {
           let _ = lbl.width(view::Live::Is(Some(240.0))).words(view::Live::Is("vb 1/2 24/7"), ink=0x111111FFL)
           .words_look(view::Live::By(fn() { look_sig.get() }))
@@ -393,7 +393,7 @@ test "view_block: words_runs node re-encodes when only a run's tabular / diagona
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(row : view::View) {
-        let _ = row.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(28.0)))
+        row.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(28.0)))
         let _ = row.box(fn(lbl : view::View) {
           let _ = lbl.width(view::Live::Is(Some(240.0))).words_runs(view::Live::By(fn() { run_sig.get() }), ink=0x111111FFL)
         })
@@ -449,14 +449,14 @@ test "text_cache: multi-style shape_line_cached retains entries across size, wei
     orig_shape(txt, sz, weight, style, out)
   }
   clear_text_cache()
-  let _ = shape_line_cached("Hello", 14.0, 400, 0)
-  let _ = shape_line_cached("World", 16.0, 700, 2)
-  let _ = shape_line_cached("Code", 12.0, 400, 4 | (4 << 8))
+  shape_line_cached("Hello", 14.0, 400, 0)
+  shape_line_cached("World", 16.0, 700, 2)
+  shape_line_cached("Code", 12.0, 400, 4 | (4 << 8))
   let after_cold = shape_calls.v
   debug_assert(after_cold == 3, "expected 3 cold shape calls, got \{after_cold}")
-  let _ = shape_line_cached("Hello", 14.0, 400, 0)
-  let _ = shape_line_cached("World", 16.0, 700, 2)
-  let _ = shape_line_cached("Code", 12.0, 400, 4 | (4 << 8))
+  shape_line_cached("Hello", 14.0, 400, 0)
+  shape_line_cached("World", 16.0, 700, 2)
+  shape_line_cached("Code", 12.0, 400, 4 | (4 << 8))
   debug_assert(shape_calls.v == after_cold, "expected 0 shape calls on alternating warm styles, got \{shape_calls.v - after_cold}")
   h.shape = orig_shape
   t.dispose()
@@ -468,12 +468,12 @@ test "view_blocks: offscreen clipped words_runs are culled and prewarmed via gly
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.scrolls(scroll, fn(inner : view::View) {
-        let _ = inner.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(800.0))).clips(view::Live::Is(true))
+        inner.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(800.0))).clips(view::Live::Is(true))
         let mut i = 0
         while i < 20 {
           let y = i.to_double() * 40.0
-          let _ = inner.box(fn(row : view::View) {
-            let _ = row.over(view::Live::Is(true)).offset(view::Live::Is((0.0, y))).width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
+          inner.box(fn(row : view::View) {
+            row.over(view::Live::Is(true)).offset(view::Live::Is((0.0, y))).width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
             let _ = row.words_runs(view::Live::Is([text::plain("PrewarmRow-" + i.to_string())]))
           })
           i += 1

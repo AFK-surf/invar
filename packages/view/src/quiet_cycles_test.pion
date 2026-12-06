@@ -28,7 +28,7 @@ test "quiet_cycles unmount decrements active count to 0, slot reuse does not inh
       .alpha(Live::By(fn() { 0.5 + 0.5 * v.cycle(800.0) }))
     })
   })
-  let _ = t.frame(200.0, 200.0, now=0.0)
+  t.frame(200.0, 200.0, now=0.0)
   match t.quiet_cycles_opt() {
     Some((c, _, nodes)) => {
       assert_qc(c.v == 1, "mounted quiet subtree must have count == 1, got \{c.v}")
@@ -38,7 +38,7 @@ test "quiet_cycles unmount decrements active count to 0, slot reuse does not inh
   }
   // Unmounting the quiet subtree must decrement count back to 0 (pins let_go_at / retire_parked_at clear).
   show_q.set(false)
-  let _ = t.frame(200.0, 200.0, now=16.0)
+  t.frame(200.0, 200.0, now=16.0)
   match t.quiet_cycles_opt() {
     Some((c, _, nodes)) => {
       assert_qc(c.v == 0, "after unmount count must be 0, got \{c.v}")
@@ -49,24 +49,24 @@ test "quiet_cycles unmount decrements active count to 0, slot reuse does not inh
   // Flipping the detached signal while unmounted must not corrupt count.
   q_flag.set(false)
   q_flag.set(true)
-  let _ = t.frame(200.0, 200.0, now=32.0)
+  t.frame(200.0, 200.0, now=32.0)
   match t.quiet_cycles_opt() {
     Some((c, _, _)) => assert_qc(c.v == 0, "toggling detached signal must keep count == 0, got \{c.v}")
     Option::None => ()
   }
   // Mounting a cycling node that reuses freed node slots must NOT inherit quiet_cycles.
   show_reuse.set(true)
-  let _ = t.frame(200.0, 200.0, now=48.0)
+  t.frame(200.0, 200.0, now=48.0)
   assert_qc(t.cycle_read(), "newly mounted node reusing freed slots must not inherit quiet_cycles")
   // Remounting quiet subtree restores count == 1; clearing restores count == 0.
   show_q.set(true)
-  let _ = t.frame(200.0, 200.0, now=64.0)
+  t.frame(200.0, 200.0, now=64.0)
   match t.quiet_cycles_opt() {
     Some((c, _, _)) => assert_qc(c.v == 1, "remounted quiet subtree must restore count == 1, got \{c.v}")
     Option::None => assert_qc(false, "quiet_cycles_opt missing on remount")
   }
   q_flag.set(false)
-  let _ = t.frame(200.0, 200.0, now=80.0)
+  t.frame(200.0, 200.0, now=80.0)
   match t.quiet_cycles_opt() {
     Some((c, _, _)) => assert_qc(c.v == 0, "clearing quiet_cycles must bring count == 0, got \{c.v}")
     Option::None => assert_qc(false, "quiet_cycles_opt missing after clear")
@@ -80,7 +80,7 @@ test "quiet_cycles unmount decrements active count to 0, slot reuse does not inh
 test "quiet_cycles and resident_windows isolate two concurrent trees across alternating frames" {
   let t1 = Tree::new(fn(root : View) {
     let _ = root.box(fn(p : View) {
-      let _ = p.width(Live::Is(Some(40.0))).height(Live::Is(Some(40.0))).quiet_cycles(Live::Is(true))
+      p.width(Live::Is(Some(40.0))).height(Live::Is(Some(40.0))).quiet_cycles(Live::Is(true))
       let _ = p.box(fn(c : View) {
         let _ = c
         .width(Live::Is(Some(16.0)))
@@ -91,7 +91,7 @@ test "quiet_cycles and resident_windows isolate two concurrent trees across alte
     })
   })
   let t2 = Tree::new(fn(root : View) {
-    let _ = root.box(fn(c : View) {
+    root.box(fn(c : View) {
       let _ = c
       .width(Live::Is(Some(16.0)))
       .height(Live::Is(Some(16.0)))
@@ -108,15 +108,15 @@ test "quiet_cycles and resident_windows isolate two concurrent trees across alte
   })
   for i in 0..<4 {
     let now = i.to_double() * 100.0
-    let _ = t1.frame(200.0, 200.0, now=now)
-    let _ = t2.frame(200.0, 200.0, now=now)
+    t1.frame(200.0, 200.0, now=now)
+    t2.frame(200.0, 200.0, now=now)
     assert_qc(!t1.cycle_read(), "t1 must stay quiet on alternating frame \{i}")
     assert_qc(t2.cycle_read(), "t2 must stay active on alternating frame \{i}")
     assert_qc(t2.resident_next() == 4200.0, "t2 resident_next must stay 4200.0 on frame \{i}, got \{t2.resident_next()}")
   }
   t1.dispose()
   // Disposing t1 must not disturb t2's side tables.
-  let _ = t2.frame(200.0, 200.0, now=500.0)
+  t2.frame(200.0, 200.0, now=500.0)
   assert_qc(t2.cycle_read(), "t2 cycle_read must remain active after t1.dispose()")
   assert_qc(t2.resident_next() == 4200.0, "t2 resident_next must remain 4200.0 after t1.dispose()")
   t2.dispose()

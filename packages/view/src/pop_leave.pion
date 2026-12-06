@@ -60,9 +60,9 @@ fn View::pop_leaves(self : View, v : View, ms : Double) -> Bool {
   st.set_inset_top(.Pt(0.0))
   tree.layout_marked_at(v.at)
   // (pressed and read out no more: what leaves takes nothing)
-  v.presses(Live::Is(false)).says(Live::Is(Option::None)) |> ignore
+  v.presses(Live::Is(false)).says(Live::Is(Option::None))
   // (fading out where it stands, as big as it was: never drawn smaller, what it holds kept concentric with what holds it)
-  v.alpha(Live::By(fn() { 1.0 - leave_eased(v.going()) })) |> ignore
+  v.alpha(Live::By(fn() { 1.0 - leave_eased(v.going()) }))
   self.leave(v, ms)
   // (once the change's layout has it where what holds it is laid out now: put back across and down where it stood)
   // (where it is laid out at no inset is what holds it says, its padding with it: taken off where it stood)

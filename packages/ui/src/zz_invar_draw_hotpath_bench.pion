@@ -12,7 +12,7 @@ fn draw_overlay_scan() -> Int {
 bench "draw hotpath: 42000 overlay lookups with no attachments" {
   let t = Tester::tree(fn(_) { () })
   bench_loop {
-    black_box(draw_overlay_scan()) |> ignore
+    black_box(draw_overlay_scan())
   }
   t.dispose()
 }
@@ -28,7 +28,7 @@ bench "draw hotpath: 42000 overlay lookups with active attachments" {
   tree_draw_attach(stale)
   if draw_overlay_scan() != 2 { panic("expected two overlays") }
   bench_loop {
-    black_box(draw_overlay_scan()) |> ignore
+    black_box(draw_overlay_scan())
   }
   tree_draw_detach(first)
   tree_draw_detach(last)
@@ -63,13 +63,13 @@ fn draw_hotpath_large_tree(root : view::View, ink : signals::Signal[Bool]) -> Un
     node.height(view::Live::Is(Some(1.0))).ground(view::Live::By(fn() {
       if ink.get() { 0x446688FFL } else { 0L }
     })) |> ignore
-  }) |> ignore
+  })
   for _ in 0..<200 {
     root.box(fn(group) {
       for _ in 0..<209 {
-        group.box(fn(node) { node.height(view::Live::Is(Some(1.0))) |> ignore }) |> ignore
+        group.box(fn(node) { node.height(view::Live::Is(Some(1.0))) |> ignore })
       }
-    }) |> ignore
+    })
   }
 }
 
@@ -80,7 +80,7 @@ bench "draw hotpath: 36140 reads of a reactive light theme" {
     for _ in 0..<36140 {
       acc = acc + tree_theme().fg
     }
-    black_box(acc) |> ignore
+    black_box(acc)
   }
   t.dispose()
 }
@@ -92,9 +92,9 @@ bench "draw hotpath: frame with 3000 kept plain blocks" {
         for _ in 0..<30 {
           group.box(fn(v) {
             v.height(view::Live::Is(Some(1.0))).bg(0x446688FFL) |> ignore
-          }) |> ignore
+          })
         }
-      }) |> ignore
+      })
     }
   }, w=400.0, h=3100.0)
   bench_loop {

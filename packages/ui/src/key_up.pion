@@ -73,7 +73,7 @@ pub fn on_key_up(v : view::View, f : (view::Key) -> Bool) -> view::View {
     }
   }
   slots.set(nid, KeyUpNodeSlot::{ node: v, handler: f })
-  let _ = v.owns(fn() {
+  v.owns(fn() {
     match key_up_by_tree.get(tid) {
       Some(s) => {
         s.remove(nid)

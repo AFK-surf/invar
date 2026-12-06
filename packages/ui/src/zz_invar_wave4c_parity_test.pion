@@ -7,11 +7,11 @@ test "wave4c_parity 1a: Tester::room_faults checks old views only without hijack
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(clip : view::View) {
-        let _ = clip.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
-        let _ = clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
+        clip.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
+        clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
         let _ = clip.box(fn(b : view::View) {
-          let _ = b.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
-          let _ = b.on_press(fn() { () })
+          b.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
+          b.on_press(fn() { () })
           let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TinyTreeBtn"))))
         })
       })
@@ -31,12 +31,12 @@ test "wave4c_parity 2: key_in uses focus_allowed so Enter does not submit Field 
   let submitted : Array[String] = []
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+      root.box(fn(page : view::View) {
+        page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
         let _ = field(page, fld, label="Composer", enter_sends=true, submitted=fn(s) { submitted.push(s) })
       })
       root.show(fn() { open.get() }, fn(l : view::View) {
-        let _ = l
+        l
           .over(view::Live::Is(true))
           .stacked(view::Live::Is(5))
           .modal(view::Live::Is(true))
@@ -88,7 +88,7 @@ test "wave4c_parity 4: Ctx::bar_moved attributes scroll bar motion to scroll_bar
   let w = signals::watch(fn() {
     bar_wake_loc.v = signals::setting_at().unwrap_or("")
   })
-  let _ = w.read(fn() { c.bar_hand(list_id.v) })
+  w.read(fn() { c.bar_hand(list_id.v) })
   match c.lists.get(list_id.v) {
     Some(st) => {
       st.bar.near = !st.bar.near
@@ -111,8 +111,8 @@ test "wave4c_parity 5_6: view_focus_lost does not sync_ime early or resurrect lo
   let btn_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = field(root, fld, max_lines=1, label="F")
-      let _ = root.box(fn(b : view::View) {
+      field(root, fld, max_lines=1, label="F")
+      root.box(fn(b : view::View) {
         btn_id.v = Some(b.id())
         let _ = b
           .width(view::Live::Is(Some(80.0)))
@@ -121,7 +121,7 @@ test "wave4c_parity 5_6: view_focus_lost does not sync_ime early or resurrect lo
           .says(view::Live::Is(Some(view::said(view::Role::Button, label="TempBtn"))))
       })
       root.show(fn() { open.get() }, fn(p : view::View) {
-        let _ = p
+        p
           .over(view::Live::Is(true))
           .width(view::Live::Is(Some(200.0)))
           .height(view::Live::Is(Some(100.0)))
@@ -152,7 +152,7 @@ test "wave4c_parity 5_6: view_focus_lost does not sync_ime early or resurrect lo
   // re-enabling it and closing the modal must NOT resurrect the lost focus via last_focus_lost.
   match (view_tree(), btn_id.v) {
     (Some(tr), Some(bid)) => {
-      let _ = tr.focus_to(Some(bid))
+      tr.focus_to(Some(bid))
       t.frame()
       debug_assert(same_focus(tr.focused_now().0, Some(bid)), "TempBtn focused")
       btn_can_focus.set(false)
@@ -254,7 +254,7 @@ test "wave4c_parity 10a: view scroll_bar Signal::set attributes repaint to scrol
             s,
             fn(inner : view::View) {
               for i = 0; i < 20; i = i + 1 {
-                let _ = inner.box(fn(row : view::View) {
+                inner.box(fn(row : view::View) {
                   let _ = row
                     .width(view::Live::Is(Some(300.0)))
                     .height(view::Live::Is(Some(32.0)))
@@ -350,13 +350,13 @@ test "wave4c_parity 11: view_layers_focus skips lower layer without rem.first wh
       root.show(fn() { lower_open.get() }, fn(d1 : view::View) {
         // Lower overlay uses focus_returns() WITHOUT focus_opens_first() (rem.first == false),
         // even though it contains a focusable child.
-        let _ = d1.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0))).focus_returns().modal(view::Live::Is(true))
+        d1.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0))).focus_returns().modal(view::Live::Is(true))
         let _ = d1.box(fn(b1 : view::View) {
           let _ = b1.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0))).focusable(view::Live::Is(true))
         })
       })
       root.show(fn() { upper_open.get() }, fn(d2 : view::View) {
-        let _ = d2.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0))).focus_returns().modal(view::Live::Is(true))
+        d2.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0))).focus_returns().modal(view::Live::Is(true))
         let _ = d2.box(fn(b2 : view::View) {
           let _ = b2.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0))).focusable(view::Live::Is(true))
         })
@@ -386,12 +386,12 @@ test "wave4c_parity 12: view_pointer does not hover or fire on_pointer_moved on 
   let item_pointed_touch = ref_new(false)
   let t_touch = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(inp : view::View) {
+      root.box(fn(inp : view::View) {
         fld_id.v = Some(inp.id())
         let _ = inp.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(40.0))).focusable(view::Live::Is(true))
       })
       let _ = root.box(fn(item : view::View) {
-        let _ = item
+        item
           .width(view::Live::Is(Some(160.0)))
           .height(view::Live::Is(Some(40.0)))
           .focusable(view::Live::Is(true))
@@ -408,7 +408,7 @@ test "wave4c_parity 12: view_pointer does not hover or fire on_pointer_moved on 
   )
   let tr = match view_tree() { Some(x) => x; None => { debug_assert(false, "tree"); return } }
   let inp = match fld_id.v { Some(x) => x; None => { debug_assert(false, "inp"); return } }
-  let _ = tr.focus_to(Some(inp), visible=true)
+  tr.focus_to(Some(inp), visible=true)
   t_touch.frame()
   // Move across the menu item on touch platform (Pointing::Finger): must not hover or steal focus.
   t_touch.move_to(80.0, 60.0)
@@ -424,7 +424,7 @@ test "wave4c_parity 12: view_pointer does not hover or fire on_pointer_moved on 
   let t_mouse = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(item : view::View) {
-        let _ = item
+        item
           .width(view::Live::Is(Some(160.0)))
           .height(view::Live::Is(Some(40.0)))
           .on_pointer_moved(fn() { hovered_mouse.v = hovered_mouse.v + 1 })

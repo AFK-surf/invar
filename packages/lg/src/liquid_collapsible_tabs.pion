@@ -129,7 +129,7 @@ pub fn liquid_collapsible_tabs_node(
         slide_ball_to(i)
       }
     })
-    let _ = wrap.width(view::Live::Is(Some(total_w))).height(view::Live::Is(Some(ctab_h))).shrink(view::Live::Is(0.0))
+    wrap.width(view::Live::Is(Some(total_w))).height(view::Live::Is(Some(ctab_h))).shrink(view::Live::Is(0.0))
     let capsule_shape = fn(node : view::View) -> view::GroundShape {
       let t = clamp(min_way.shown(node), 0.0, 1.0)
       let lift = if node.glass_solid() || ui::reduced_motion() { 0.0 } else { clamp(lens_shown(node), 0.0, 1.0) * (1.0 - t) }
@@ -166,9 +166,9 @@ pub fn liquid_collapsible_tabs_node(
       }
     }
     // Layer 0: Outside shadows
-    let _ = wrap.box(fn(shadows : view::View) -> Unit {
-      let _ = shadows.over(view::Live::Is(true)).points(view::Live::Is(false))
-      let _ = shadows.box(fn(tab_sh : view::View) -> Unit {
+    wrap.box(fn(shadows : view::View) -> Unit {
+      shadows.over(view::Live::Is(true)).points(view::Live::Is(false))
+      shadows.box(fn(tab_sh : view::View) -> Unit {
         let _ = tab_sh
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(bar_w)))
@@ -190,7 +190,7 @@ pub fn liquid_collapsible_tabs_node(
       })
     })
     // Layer 1: Tab capsule & sliding trailing action orb Liquid Glass surfaces
-    let _ = wrap.box(fn(tab_glass : view::View) -> Unit {
+    wrap.box(fn(tab_glass : view::View) -> Unit {
       let _ = tab_glass
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
@@ -201,7 +201,7 @@ pub fn liquid_collapsible_tabs_node(
       .edge(view::Live::By(fn() { if tab_glass.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(tab_glass)) } else { (0.0, clear) } }))
       .ground_drawn(view::Live::By(fn() { capsule_shape(tab_glass) }))
     })
-    let _ = wrap.box(fn(act_glass : view::View) -> Unit {
+    wrap.box(fn(act_glass : view::View) -> Unit {
       let _ = act_glass
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
@@ -215,18 +215,18 @@ pub fn liquid_collapsible_tabs_node(
     })
     // Layer 2-4: Interactive foreground (expanded tabs with sliding ball + loupe, collapsed orb, sliding action orb)
     let _ = wrap.box(fn(fg : view::View) -> Unit {
-      let _ = fg.over(view::Live::Is(true))
+      fg.over(view::Live::Is(true))
       fg.show(
         fn() { !minimized() },
         fn(exp_host : view::View) -> Unit {
-          let _ = exp_host
+          exp_host
           .over(view::Live::Is(true))
           .width(view::Live::Is(Some(bar_w)))
           .height(view::Live::Is(Some(ctab_h)))
           .points(view::Live::By(fn() { !minimized() }))
           .alpha(view::Live::By(fn() { 1.0 - ctab_smoothstep(0.0, 0.45, min_way.shown(exp_host)) }))
           // Resting sliding selection pill (under icons/labels, zero-relayout ground_drawn)
-          let _ = exp_host.box(fn(ball : view::View) -> Unit {
+          exp_host.box(fn(ball : view::View) -> Unit {
             let _ = ball
             .over(view::Live::Is(true))
             .points(view::Live::Is(false))
@@ -240,14 +240,14 @@ pub fn liquid_collapsible_tabs_node(
             .ground_drawn(view::Live::By(fn() { ball_shape(ball, false) }))
           })
           // Tab icons & labels row
-          let _ = headless::radio_group(
+          headless::radio_group(
             exp_host,
             fn() { label },
             chosen,
             choose,
             kind=headless::GroupKind::Tab,
             fn(g : view::View, rg : headless::RadioGroup[Int]) -> Unit {
-              let _ = g
+              g
               .row(view::Live::Is(true))
               .width(view::Live::Is(Some(bar_w)))
               .height(view::Live::Is(Some(ctab_h)))
@@ -436,7 +436,7 @@ pub fn liquid_collapsible_tabs_node(
       fg.show(
         fn() { minimized() },
         fn(min_host : view::View) -> Unit {
-          let _ = min_host
+          min_host
           .over(view::Live::Is(true))
           .width(view::Live::Is(Some(ctab_h)))
           .height(view::Live::Is(Some(ctab_h)))
@@ -454,7 +454,7 @@ pub fn liquid_collapsible_tabs_node(
               b.reacts(at_start=false, fn() { btn.pressed() }, fn(p : Bool) -> Unit {
                 compact_press.go(b, if p { 1.0 } else { 0.0 }, motion::backdrop_press_spring)
               })
-              let _ = b
+              b
               .width(view::Live::Is(Some(ctab_h)))
               .height(view::Live::Is(Some(ctab_h)))
               .radius(view::Live::Is(ctab_r))
@@ -463,7 +463,7 @@ pub fn liquid_collapsible_tabs_node(
               .scale(view::Live::By(fn() { 1.0 - 0.03 * clamp(compact_press.shown(b), 0.0, 1.0) }), about=view::Pivot::At(0.5, 0.5))
               let active_ink = fn() -> Int64 { ctab_active_ink(is_dark_in(b)) }
               b.pick(fn() { clamp_int(chosen(), 0, if n > 0 { n - 1 } else { 0 }) }, at_once=true, fn(slot : view::View, idx : Int) -> Unit {
-                let _ = slot.lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+                slot.lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
                 let drew = match compact_icons {
                   Some(icons) =>
                   if idx < icons.length() {
@@ -489,7 +489,7 @@ pub fn liquid_collapsible_tabs_node(
       )
       // Trailing action/search orb: slides smoothly alongside the tab bar as it collapses
       let _ = fg.box(fn(act_host : view::View) -> Unit {
-        let _ = act_host
+        act_host
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(ctab_h)))
         .height(view::Live::Is(Some(ctab_h)))
@@ -502,7 +502,7 @@ pub fn liquid_collapsible_tabs_node(
             b.reacts(at_start=false, fn() { btn.pressed() }, fn(p : Bool) -> Unit {
               action_press.go(b, if p { 1.0 } else { 0.0 }, motion::backdrop_press_spring)
             })
-            let _ = b
+            b
             .width(view::Live::Is(Some(ctab_h)))
             .height(view::Live::Is(Some(ctab_h)))
             .radius(view::Live::Is(ctab_r))

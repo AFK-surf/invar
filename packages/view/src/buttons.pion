@@ -114,7 +114,7 @@ fn Tree::buttons_aux(self : Tree) -> TreeButtonsAux {
     if collections::arr_search_by(tree_buttons_auxs.v, fn(it) { physical_equal(it, aux) }) is Some(i) {
       collections::arr_remove(tree_buttons_auxs.v, i) |> ignore
     }
-  }) |> ignore
+  })
   aux
 }
 
@@ -279,7 +279,7 @@ fn Tree::buttons_tell(self : Tree, id : NodeId, went : ButtonWent, button : Int,
     self.bring_to(t)
   }
   self.event(t, fn() {
-    self.laid_now(via=8) |> ignore
+    self.laid_now(via=8)
     guard self.alive_id(id) else { return }
     match self.buttons_of(id.at) {
       Some(f) => {

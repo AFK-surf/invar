@@ -95,7 +95,7 @@ test "scan_shape_flags bidi/joining flags and segmented non-joining grapheme pat
   debug_assert((scan_shape_flags(zwj_msg) & shape_flag_joining) != 0, "zwj_msg must set shape_flag_joining")
   // 4. Verify shape() produces exact UAX #29 clusters and bidi for non-joining complex strings (including
   //    when the host splits a multi-unit grapheme like e + \u0301 or \r + \n into separate clusters).
-  let _ = Tester::new(fn(_) { () }, w=400.0, h=300.0)
+  Tester::new(fn(_) { () }, w=400.0, h=300.0)
   let complex_samples = [
     emoji_msg,
     "a\r\nb\r\nc",

@@ -9,7 +9,7 @@ test "contrast_tree_coords: words fault includes rounded glyph at x,y with and w
     fn(root : view::View) {
       let _ = root.box(
         fn(card : view::View) {
-          let _ = card
+          card
             .width(view::Live::Is(Some(220.0)))
             .height(view::Live::Is(Some(80.0)))
             .pad(view::Live::Is(14.0))
@@ -49,7 +49,7 @@ test "contrast_tree_coords: words fault includes rounded glyph at x,y with and w
   let t_nosrc = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(card : view::View) {
-        let _ = card
+        card
           .width(view::Live::Is(Some(220.0)))
           .height(view::Live::Is(Some(80.0)))
           .pad(view::Live::Is(14.0))
@@ -102,11 +102,11 @@ test "contrast_tree_coords: icon and line shape faults include rounded instance 
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(stage : view::View) {
-        let _ = stage
+        stage
           .width(view::Live::Is(Some(240.0)))
           .height(view::Live::Is(Some(140.0)))
           .ground(view::Live::Is(rgba(255, 255, 255, 255)))
-        let _ = stage.box(fn(ic : view::View) {
+        stage.box(fn(ic : view::View) {
           let _ = ic
             .over(view::Live::Is(true), edges=(Some(16.0), Some(12.0), None, None))
             .size(20.0, 20.0)
@@ -145,12 +145,12 @@ test "contrast_tree_coords: distinct positions stay distinct while identical fau
   let t_sep = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(stage : view::View) {
-        let _ = stage
+        stage
           .width(view::Live::Is(Some(240.0)))
           .height(view::Live::Is(Some(120.0)))
           .ground(view::Live::Is(rgba(255, 255, 255, 255)))
-        let _ = stage.box(fn(a : view::View) {
-          let _ = a.over(view::Live::Is(true), edges=(Some(12.0), Some(10.0), None, None))
+        stage.box(fn(a : view::View) {
+          a.over(view::Live::Is(true), edges=(Some(12.0), Some(10.0), None, None))
           let _ = a.words(
             view::Live::Is("Faint"),
             ink=rgba(200, 200, 200, 255),
@@ -158,7 +158,7 @@ test "contrast_tree_coords: distinct positions stay distinct while identical fau
           )
         })
         let _ = stage.box(fn(b : view::View) {
-          let _ = b.over(view::Live::Is(true), edges=(Some(12.0), Some(60.0), None, None))
+          b.over(view::Live::Is(true), edges=(Some(12.0), Some(60.0), None, None))
           let _ = b.words(
             view::Live::Is("Faint"),
             ink=rgba(200, 200, 200, 255),
@@ -180,12 +180,12 @@ test "contrast_tree_coords: distinct positions stay distinct while identical fau
   let t_dup = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(stage : view::View) {
-        let _ = stage
+        stage
           .width(view::Live::Is(Some(240.0)))
           .height(view::Live::Is(Some(120.0)))
           .ground(view::Live::Is(rgba(255, 255, 255, 255)))
-        let _ = stage.box(fn(a : view::View) {
-          let _ = a.over(view::Live::Is(true), edges=(Some(12.0), Some(10.0), None, None))
+        stage.box(fn(a : view::View) {
+          a.over(view::Live::Is(true), edges=(Some(12.0), Some(10.0), None, None))
           let _ = a.words(
             view::Live::Is("Faint"),
             ink=rgba(200, 200, 200, 255),
@@ -193,7 +193,7 @@ test "contrast_tree_coords: distinct positions stay distinct while identical fau
           )
         })
         let _ = stage.box(fn(b : view::View) {
-          let _ = b.over(view::Live::Is(true), edges=(Some(12.0), Some(10.0), None, None))
+          b.over(view::Live::Is(true), edges=(Some(12.0), Some(10.0), None, None))
           let _ = b.words(
             view::Live::Is("Faint"),
             ink=rgba(200, 200, 200, 255),

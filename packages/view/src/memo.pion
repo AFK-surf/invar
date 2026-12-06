@@ -27,7 +27,7 @@ pub fn View::memo[T : Eq](self : View, f : () -> T, same? : (T, T) -> Bool, loc~
     tree.clock_read_now = prev || read
     v
   })
-  self.owns(fn() { c.dispose() }) |> ignore
+  self.owns(fn() { c.dispose() })
   fn() {
     let v = c.get()
     if read_clock.v {

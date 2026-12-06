@@ -40,8 +40,8 @@ test "view_pointer on non-interactive text keeps focused Field under Mouse and F
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(col : view::View) {
-        let _ = col.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
-        let _ = field(col, fld, max_lines=1, label="Composer")
+        col.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+        field(col, fld, max_lines=1, label="Composer")
         let _ = col.box(fn(lbl : view::View) {
           let _ = lbl.width(view::Live::Is(Some(200.0)))
             .height(view::Live::Is(Some(40.0)))
@@ -70,8 +70,8 @@ test "view_pointer on non-interactive text keeps focused Field under Mouse and F
   debug_assert(fld.text() == "hi!", "typing still goes to Field after click on static text, got \{fld.text()}")
 
   // Direct view_pointer miss must not unilaterally blur either.
-  let _ = view_pointer(0, 310.0, 230.0, 0)
-  let _ = view_pointer(2, 310.0, 230.0, 0)
+  view_pointer(0, 310.0, 230.0, 0)
+  view_pointer(2, 310.0, 230.0, 0)
   debug_assert(fld.focused(), "view_pointer miss must not directly blur focused Field")
   t.dispose()
 }
@@ -83,12 +83,12 @@ test "Field::focus blocked by modal overlay does not blur modal or report focuse
   let modal_btn_id : signals::Ref[Option[view::NodeId]] = ref_new(Option::None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(240.0)))
+      root.box(fn(page : view::View) {
+        page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(240.0)))
         let _ = field(page, bg_field, label="BgField", max_lines=1)
       })
       root.show(fn() { modal_open.get() }, fn(dlg : view::View) {
-        let _ = dlg.over(view::Live::Is(true))
+        dlg.over(view::Live::Is(true))
           .width(view::Live::Is(Some(240.0)))
           .height(view::Live::Is(Some(140.0)))
           .modal(view::Live::Is(true))
@@ -145,7 +145,7 @@ test "kept-asked Field blocked by opening modal clears pending_focus_field and t
   debug_assert(!r.a.focused(), "A behind open modal must report focused() == false immediately")
   debug_assert(pending_focus_field.v is Option::None, "pending_focus_field cleared when modal blocks it")
   view_text(0, "z")
-  let _ = view_key(key_code_backspace, 0)
+  view_key(key_code_backspace, 0)
   debug_assert(r.a.text() == "abc", "A behind modal must not receive text/keys before in_use returns, got \{r.a.text()}")
 
   // Once input_on becomes true while modal stays open, tree_fields_asked_told drops focus_asked cleanly too.
@@ -155,7 +155,7 @@ test "kept-asked Field blocked by opening modal clears pending_focus_field and t
   debug_assert(!r.a.st.focus_asked, "focus_asked dropped by tree_fields_asked_told under modal")
   debug_assert(pending_focus_field.v is Option::None, "pending_focus_field remains None")
   view_text(0, "q")
-  let _ = view_key(key_code_backspace, 0)
+  view_key(key_code_backspace, 0)
   debug_assert(r.a.text() == "abc", "A behind modal must still take no text/keys, got \{r.a.text()}")
   r.t.dispose()
 }
@@ -210,7 +210,7 @@ test "old-frame modal overlay blocks unmounted Field::focus from blurring or swa
   debug_assert(pending_focus_field.v is Option::None, "pending_focus_field must not be set under old-frame modal")
   view_text(0, "x")
   debug_assert(unmounted.text() == "u", "old-frame modal blocks text routing to unmounted Field")
-  let _ = view_key(key_escape, 0)
+  view_key(key_escape, 0)
   t.frame()
   debug_assert(escaped.v && !open.v, "Escape must reach old-frame modal rather than being swallowed by unmounted Field")
   t.dispose()
@@ -224,19 +224,19 @@ test "kept-asked Field::focus uses focus_moved(0) without wiping non-modal popov
   let pop_btn_id : signals::Ref[Option[view::NodeId]] = ref_new(Option::None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(trig : view::View) {
+      root.box(fn(trig : view::View) {
         trigger_id.v = Some(trig.id())
         let _ = trig.width(view::Live::Is(Some(80.0)))
           .height(view::Live::Is(Some(36.0)))
           .focusable(view::Live::Is(true))
           .says(view::Live::Is(Some(view::said(view::Role::Button, label="Trigger"))))
       })
-      let _ = root.box(fn(holder : view::View) {
-        let _ = holder.in_use(view::Live::By(fn() { input_on.get() }))
+      root.box(fn(holder : view::View) {
+        holder.in_use(view::Live::By(fn() { input_on.get() }))
         let _ = field(holder, waiting, label="Waiting", max_lines=1)
       })
       root.show(fn() { pop_open.get() }, fn(pop : view::View) {
-        let _ = pop.over(view::Live::Is(true))
+        pop.over(view::Live::Is(true))
           .width(view::Live::Is(Some(180.0)))
           .height(view::Live::Is(Some(90.0)))
         let pbtn = pop.box(fn(b : view::View) {
@@ -256,7 +256,7 @@ test "kept-asked Field::focus uses focus_moved(0) without wiping non-modal popov
     Some(tree) => tree
     Option::None => { debug_assert(false, "tree"); return }
   }
-  let _ = tr.focus_to(trigger_id.v)
+  tr.focus_to(trigger_id.v)
   pop_open.set(true)
   input_on.set(false)
   t.frame()
@@ -276,7 +276,7 @@ test "unmounted kept-asked Field clears pending_focus_field on teardown but pres
   let input_on = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(v : view::View) {
-      let _ = v.in_use(view::Live::By(fn() { input_on.get() }))
+      v.in_use(view::Live::By(fn() { input_on.get() }))
       v.show(fn() { shown.get() }, fn(p : view::View) {
         let _ = field(p, a, max_lines=1, label="A")
       })
@@ -317,14 +317,14 @@ test "view_host on_focus_asked aligns finger press-down field_keeps with Ctx::fo
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(col : view::View) {
-        let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
-        let _ = field(col, f1, max_lines=1, label="Field1")
-        let _ = col.box(fn(f2_wrap : view::View) {
-          let _ = f2_wrap.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(36.0)))
+        col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+        field(col, f1, max_lines=1, label="Field1")
+        col.box(fn(f2_wrap : view::View) {
+          f2_wrap.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(36.0)))
           let fv = field(f2_wrap, f2, max_lines=1, label="Field2")
           f2_view.v = Some(fv)
         })
-        let _ = col.box(fn(sl : view::View) {
+        col.box(fn(sl : view::View) {
           drag_view.v = Some(sl)
           let _ = sl.width(view::Live::Is(Some(200.0)))
             .height(view::Live::Is(Some(40.0)))
@@ -376,14 +376,14 @@ test "view_host on_focus_asked aligns finger press-down field_keeps with Ctx::fo
   set_pointing(Some(Pointing::Finger))
   ask_visible.v = false
   debug_assert(t.ime().0, "IME active while Field1 focused initially")
-  let _ = view_pointer(0, sx, sy, 0)
+  view_pointer(0, sx, sy, 0)
   debug_assert(drag_count.v == 1, "slider received primary DragIs::Down under Finger")
   debug_assert(!last_ask_ok.v && f1.focused() && t.ime().0, "primary Finger down keeps Field1 & IME")
-  let _ = view_pointer(4, sx + 10.0, sy, 0)
+  view_pointer(4, sx + 10.0, sy, 0)
   debug_assert(drag_count.v == 2, "slider received second-finger (kind=4) DragIs::Down under Finger")
   debug_assert(!last_ask_ok.v && f1.focused() && t.ime().0, "second-finger down also keeps Field1 & IME")
-  let _ = view_pointer(6, sx + 10.0, sy, 0)
-  let _ = view_pointer(2, sx, sy, 0)
+  view_pointer(6, sx + 10.0, sy, 0)
+  view_pointer(2, sx, sy, 0)
   debug_assert(f1.focused(), "Field1 must stay focused after Finger press-down on slider")
   debug_assert(t.ime().0, "soft keyboard / IME must remain active after Finger press-down on slider")
   t.type_text("!")
@@ -402,31 +402,31 @@ test "view_host on_focus_asked aligns finger press-down field_keeps with Ctx::fo
   // 3. Finger press-down on slider when NO editor is focused still focuses the slider.
   g().blur()
   debug_assert(!f1.focused(), "no focus after blur")
-  let _ = view_pointer(0, sx, sy, 0)
-  let _ = view_pointer(2, sx, sy, 0)
+  view_pointer(0, sx, sy, 0)
+  view_pointer(2, sx, sy, 0)
   debug_assert(last_ask_ok.v, "Finger press-down focuses slider when no editor is focused")
 
   // 4. Finger press-down with explicit visible=true still moves focus out of Field1.
   f1.focus()
   debug_assert(f1.focused(), "Field1 refocused")
   ask_visible.v = true
-  let _ = view_pointer(0, sx, sy, 0)
-  let _ = view_pointer(2, sx, sy, 0)
+  view_pointer(0, sx, sy, 0)
+  view_pointer(2, sx, sy, 0)
   debug_assert(last_ask_ok.v && !f1.focused(), "visible=true ask_focus moves focus even during Finger press-down")
 
   // 5. Finger press-down asking focus for ANOTHER editor (Field2) still moves focus to Field2.
   f1.focus()
   ask_visible.v = false
-  let _ = view_pointer(0, to_f2_r.x + to_f2_r.w * 0.5, to_f2_r.y + to_f2_r.h * 0.5, 0)
-  let _ = view_pointer(2, to_f2_r.x + to_f2_r.w * 0.5, to_f2_r.y + to_f2_r.h * 0.5, 0)
+  view_pointer(0, to_f2_r.x + to_f2_r.w * 0.5, to_f2_r.y + to_f2_r.h * 0.5, 0)
+  view_pointer(2, to_f2_r.x + to_f2_r.w * 0.5, to_f2_r.y + to_f2_r.h * 0.5, 0)
   debug_assert(last_ask_ok.v && !f1.focused() && f2.focused() && t.ime().0, "Finger press-down targeting another editor must move focus to it")
 
   // 6. Mouse click on slider while Field1 is focused DOES move focus to the slider.
   f1.focus()
   set_pointing(Some(Pointing::Mouse))
   ask_visible.v = false
-  let _ = view_pointer(0, sx, sy, 0)
-  let _ = view_pointer(2, sx, sy, 0)
+  view_pointer(0, sx, sy, 0)
+  view_pointer(2, sx, sy, 0)
   debug_assert(last_ask_ok.v && !f1.focused() && !t.ime().0, "Mouse click on slider must still focus slider and deactivate IME")
   set_pointing(None)
   t.dispose()

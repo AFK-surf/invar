@@ -110,22 +110,22 @@ fn InstOwners::set_entry(
 
 fn InstOwners::truncate(self : InstOwners, k : Int) -> Unit {
   while self.owner.length() > k {
-    self.owner.pop() |> ignore
-    self.cell_x0.pop() |> ignore
-    self.cell_x1.pop() |> ignore
-    self.tree_at.pop() |> ignore
-    self.tree_gen.pop() |> ignore
-    self.mark.pop() |> ignore
+    self.owner.pop()
+    self.cell_x0.pop()
+    self.cell_x1.pop()
+    self.tree_at.pop()
+    self.tree_gen.pop()
+    self.mark.pop()
   }
 }
 
 fn InstOwners::remove_at(self : InstOwners, k : Int) -> Unit {
   if k < self.owner.length() {
-    collections::arr_remove(self.owner, k) |> ignore
-    collections::arr_remove(self.cell_x0, k) |> ignore
-    collections::arr_remove(self.cell_x1, k) |> ignore
-    collections::arr_remove(self.tree_at, k) |> ignore
-    collections::arr_remove(self.tree_gen, k) |> ignore
+    collections::arr_remove(self.owner, k)
+    collections::arr_remove(self.cell_x0, k)
+    collections::arr_remove(self.cell_x1, k)
+    collections::arr_remove(self.tree_at, k)
+    collections::arr_remove(self.tree_gen, k)
     collections::arr_remove(self.mark, k) |> ignore
   }
 }

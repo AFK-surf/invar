@@ -590,7 +590,6 @@ pub fn View::focus_opens_first(self : View, takes? : (Said) -> Bool) -> View {
     tree.focus_firsts.remove(layer)
     tree.focus_first_takes.remove(layer)
   })
-  |> ignore
   self.layer_focus(Some(layer))
 }
 
@@ -693,7 +692,7 @@ fn View::layer_focus(self : View, target : Option[NodeId]) -> View {
       tree.modals_told()
     }
   })
-  self.owns(went) |> ignore
+  self.owns(went)
   self
 }
 

@@ -280,7 +280,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
     let tre = if keep_owners { tre_snap[i] } else { None }
     let mar = if keep_owners { mar_snap[i] } else { 0 }
     if kind == 12.0 || kind == 13.0 {
-      self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar) |> ignore
+      self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
       continue
     }
     // Fast-fade empty-field placeholder chrome (e.g. composer quote card's empty comment hint) in place on takeoff so

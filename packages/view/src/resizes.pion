@@ -125,7 +125,6 @@ pub fn View::shown_by(self : View, of : View, f : (Double) -> GroundShape) -> Vi
       Option::None => ()
     }
   })
-  |> ignore
   tree.place_marked_at(me)
   self
 }
@@ -163,7 +162,6 @@ pub fn View::ground_by_placed(self : View, of : View) -> View {
       Option::None => ()
     }
   })
-  |> ignore
   self
 }
 
@@ -278,7 +276,7 @@ pub fn View::come_share_of(self : View, item : View) -> Double {
       s
     }
   }
-  said.get() |> ignore
+  said.get()
   if !m.coming {
     return 1.0
   }

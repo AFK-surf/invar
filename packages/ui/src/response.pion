@@ -173,7 +173,7 @@ fn Ctx::held_through(self : Ctx) -> Bool {
 /// gone), no press down since: let go since or not, it is a long press there, once, whatever frames came between. What
 /// a hold over words takes as held (kit's Pick::hold), as a held press is.
 pub fn Ctx::handed_hold(self : Ctx) -> Option[(Double, Double)] {
-  hand.down.get() |> ignore
+  hand.down.get()
   match view_handed.v {
     Some(h) if !h.taken && h.frame == self.frame_no && h.down == downs_made.v && old_owner_open(h.owner) => Some((h.x, h.y))
     _ => Option::None
@@ -195,7 +195,7 @@ pub fn Ctx::handed_taken(_self : Ctx) -> Unit {
 /// words asks (kit's Pick::hold). A frame asked for when it will have been.
 pub fn Ctx::held_for(self : Ctx, ms : Double) -> Bool {
   // (read so: what reads it is built again as it is pressed or let go, hand.pion; held long a moment, woken at)
-  hand.down.get() |> ignore
+  hand.down.get()
   if !self.down || self.dragging || self.press_strayed || self.press_at < 0.0 {
     return false
   }

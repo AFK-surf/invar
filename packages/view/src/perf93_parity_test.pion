@@ -132,15 +132,15 @@ fn v93_make_tree() -> (
   let reveal_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let skip_wrap_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root) {
-    root.width(Is(Some(360.0))).height(Is(Some(600.0))) |> ignore
+    root.width(Is(Some(360.0))).height(Is(Some(600.0)))
     root.scrolls(scroll, fn(rows) {
       for r in 0..<8 {
         rows.box(fn(row) {
           row_ids.push(row.id())
-          row.width(Is(Some(340.0))).height(Is(Some(60.0))) |> ignore
+          row.width(Is(Some(340.0))).height(Is(Some(60.0)))
           if r == 0 {
             sticky_id.v = row.id()
-            row.sticky(Is(Some(0.0))) |> ignore
+            row.sticky(Is(Some(0.0)))
             row.ground(Is(0xFF112233L)) |> ignore
           } else if r == 1 {
             // Exact sub-grid offset (+0.23 off the 0.5px grid) forces `row_on_grid(y, 2.0)` to snap
@@ -149,7 +149,6 @@ fn v93_make_tree() -> (
             .clips(Is(true))
             .ground(Is(0xFF223344L))
             .drawn_off(Is((0.0, 0.23)), exact=true)
-            |> ignore
             row.box(fn(k) {
               plain_kid_id.v = k.id()
               k
@@ -158,7 +157,6 @@ fn v93_make_tree() -> (
               .ground(Is(0xFF2A3B4CL))
               |> ignore
             })
-            |> ignore
             row.box(fn(k) {
               flip_scale_id.v = k.id()
               k
@@ -167,7 +165,6 @@ fn v93_make_tree() -> (
               .ground(Is(0xFF334455L))
               |> ignore
             })
-            |> ignore
             row.box(fn(k) {
               flip_cut_id.v = k.id()
               k
@@ -180,13 +177,12 @@ fn v93_make_tree() -> (
           } else if r == 2 {
             // Non-drawing wrapper subtree to exercise pre-load `passing` skip
             row.box(fn(w) {
-              w.width(Is(Some(80.0))).height(Is(Some(20.0))) |> ignore
+              w.width(Is(Some(80.0))).height(Is(Some(20.0)))
               w.box(fn(inner) {
                 inner.width(Is(Some(40.0))).height(Is(Some(10.0))) |> ignore
               })
               |> ignore
             })
-            |> ignore
             // Drawn sibling with snapped drawn_off + non-1.0 scale + alpha
             row.box(fn(d) {
               skip_wrap_id.v = d.id()
@@ -197,7 +193,6 @@ fn v93_make_tree() -> (
               .drawn_off(Is((1.3, -2.7)))
               .scale(Is(0.85))
               .alpha(Is(0.75))
-              |> ignore
               d.box(fn(child) {
                 child
                 .width(Is(Some(20.0)))
@@ -216,7 +211,6 @@ fn v93_make_tree() -> (
             row.ground(Is(0xFF667788L)) |> ignore
           }
         })
-        |> ignore
       }
     })
     |> ignore
@@ -426,7 +420,6 @@ test "perf93: node_paint_flags_fast PAINT_GROUND_DRAWN field check matches paint
         b.width(Is(Some(40.0))).height(Is(Some(20.0))).ground(Is(0xFF111111L))
         |> ignore
       })
-      |> ignore
     }
   })
   tree.laid_out(200.0)

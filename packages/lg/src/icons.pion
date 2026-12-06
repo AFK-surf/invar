@@ -154,7 +154,7 @@ pub fn liquid_back_button_node(
       let hl = InteractiveHighlight::new()
       hl.attach(b)
       let press_way = motion::NodeWay::new(0.0)
-      let _ = b
+      b
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
@@ -163,7 +163,7 @@ pub fn liquid_back_button_node(
       if hit_out > 0.0 {
         let _ = b.margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
       }
-      let _ = b.gesture(
+      b.gesture(
         ui::touch_slop(),
         press=fn(d : view::Drag) -> Unit {
           hl.down(d.x, d.y, d.w, d.h)
@@ -193,7 +193,7 @@ pub fn liquid_back_button_node(
       )
       let _ = b.box(fn(island : view::View) -> Unit {
         let has_label = fn() -> Bool { label() != "" }
-        let _ = island
+        island
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
@@ -222,7 +222,7 @@ pub fn liquid_back_button_node(
           about=view::Pivot::At(0.5, 0.5),
         )
         lg_focus_ring(island, fn() { btn.focus_shown() })
-        let _ = island.box(fn(ov : view::View) -> Unit {
+        island.box(fn(ov : view::View) -> Unit {
           let _ = ov
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
@@ -230,7 +230,7 @@ pub fn liquid_back_button_node(
           .ground(view::Live::By(fn() { liquid_press_ink(solid=island.glass_solid() || ui::glass_solid(), dark=is_dark_in(ov)) }))
           .alpha(view::Live::By(fn() { clamp(press_way.shown(ov), 0.0, 1.0) }))
         })
-        let _ = icon_node(island, IconKind::ChevronLeft, size=17.0, ink=fn() { colors_in(island).content })
+        icon_node(island, IconKind::ChevronLeft, size=17.0, ink=fn() { colors_in(island).content })
         island.show(
           has_label,
           fn(lbl_slot : view::View) -> Unit {

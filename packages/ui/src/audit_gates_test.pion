@@ -12,7 +12,7 @@ test "gate 1: corner_faults passes concentric ladder and catches oversized inner
   // Positive: outer r=16, pad=8 -> inner r=8 satisfies r <= 16 - 8 + 1.5
   let t_ok = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(card : view::View) {
-      let _ = card
+      card
       .width(view::Live::Is(Some(200.0)))
       .height(view::Live::Is(Some(120.0)))
       .pad(view::Live::Is(8.0))
@@ -33,7 +33,7 @@ test "gate 1: corner_faults passes concentric ladder and catches oversized inner
   // Negative: outer r=16, pad=8 -> inner r=14 violates 16 - 8 + 1.5 = 9.5
   let t_bad = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(card : view::View) {
-      let _ = card
+      card
       .width(view::Live::Is(Some(200.0)))
       .height(view::Live::Is(Some(120.0)))
       .pad(view::Live::Is(8.0))
@@ -57,14 +57,14 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
   // Negative: R=24pt rounded popover with only 6pt padding -> top-left title crowds the corner arc (~1.2pt < 4pt).
   let t_cramped = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(pop : view::View) {
-      let _ = pop
+      pop
       .width(view::Live::Is(Some(240.0)))
       .pad(view::Live::Is(6.0))
       .gap(view::Live::Is(8.0))
       .radius(view::Live::Is(24.0))
       .clips(view::Live::Is(true))
       .ground(view::Live::Is(rgba(250, 250, 252, 255)))
-      let _ = pop.box(fn(hdr : view::View) {
+      pop.box(fn(hdr : view::View) {
         let _ = hdr
         .padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
         .words(view::Live::Is("Group by"), look=view::WordsLook::of(13.0))
@@ -87,14 +87,14 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
   // Positive 1: R=16pt popover with 12pt padding -> radial clearance ~10.3pt >= 4pt.
   let t_clean = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(pop : view::View) {
-      let _ = pop
+      pop
       .width(view::Live::Is(Some(240.0)))
       .pad(view::Live::Is(12.0))
       .gap(view::Live::Is(8.0))
       .radius(view::Live::Is(16.0))
       .clips(view::Live::Is(true))
       .ground(view::Live::Is(rgba(250, 250, 252, 255)))
-      let _ = pop.box(fn(hdr : view::View) {
+      pop.box(fn(hdr : view::View) {
         let _ = hdr
         .words(view::Live::Is("Group by"), look=view::WordsLook::of(13.0))
         .ink(view::Live::Is(rgba(30, 30, 36, 255)))
@@ -113,14 +113,14 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
   // uses actual drawn glyph bounds rather than the empty bottom of the body box.
   let t_drawer = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(pan : view::View) {
-      let _ = pan
+      pan
       .width(view::Live::Is(Some(300.0)))
       .height(view::Live::Is(Some(360.0)))
       .radius(view::Live::Is(27.0))
       .clips(view::Live::Is(true))
       .ground(view::Live::Is(rgba(250, 250, 252, 255)))
       let _ = pan.box(fn(b : view::View) {
-        let _ = b.grow(view::Live::Is(1.0)).pad(view::Live::Is(16.0))
+        b.grow(view::Live::Is(1.0)).pad(view::Live::Is(16.0))
         let _ = b.box(fn(lbl : view::View) {
           let _ = lbl
           .words(view::Live::Is("Inspector details"), look=view::WordsLook::of(14.0))
@@ -135,7 +135,7 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
   // Positive 3: flush-clipped header fill (dx=0, dy=0) inside clips=true card is intentionally masked.
   let t_flush = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(card : view::View) {
-      let _ = card
+      card
       .width(view::Live::Is(Some(220.0)))
       .height(view::Live::Is(Some(140.0)))
       .radius(view::Live::Is(20.0))
@@ -154,7 +154,7 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
   // Negative 2: inset sharp-cornered box (r=0, pad=6pt) inside R=24pt card crowds all 4 corner arcs.
   let t_sharp = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(card : view::View) {
-      let _ = card
+      card
       .width(view::Live::Is(Some(220.0)))
       .height(view::Live::Is(Some(120.0)))
       .pad(view::Live::Is(6.0))
@@ -175,7 +175,7 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
   let sc = view::Scroll::new()
   let t_scroll = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(card : view::View) {
-      let _ = card
+      card
       .width(view::Live::Is(Some(220.0)))
       .height(view::Live::Is(Some(120.0)))
       .radius(view::Live::Is(24.0))
@@ -200,7 +200,7 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
 fn capsule_in_sheet(pad : (Double, Double, Double, Double)) -> Tester {
   Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(sheet : view::View) {
-      let _ = sheet
+      sheet
       .width(view::Live::Is(Some(320.0)))
       .height(view::Live::Is(Some(260.0)))
       .padding(view::Live::Is(pad))
@@ -240,7 +240,7 @@ test "gate 2: contrast_faults enforces WCAG 2.1 ratio for body and large text" {
   // Positive: dark ink on white background (~21:1)
   let t_ok = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(card : view::View) {
-      let _ = card.pad(view::Live::Is(12.0)).ground(view::Live::Is(rgba(255, 255, 255, 255)))
+      card.pad(view::Live::Is(12.0)).ground(view::Live::Is(rgba(255, 255, 255, 255)))
       let _ = card.words(
         view::Live::Is("Readable"),
         ink=rgba(17, 17, 17, 255),
@@ -254,7 +254,7 @@ test "gate 2: contrast_faults enforces WCAG 2.1 ratio for body and large text" {
   // Negative: light gray text on white background (~1.6:1 < 4.5)
   let t_bad = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(card : view::View) {
-      let _ = card.pad(view::Live::Is(12.0)).ground(view::Live::Is(rgba(255, 255, 255, 255)))
+      card.pad(view::Live::Is(12.0)).ground(view::Live::Is(rgba(255, 255, 255, 255)))
       let _ = card.words(
         view::Live::Is("LowContrast"),
         ink=rgba(200, 200, 200, 255),
@@ -271,8 +271,8 @@ test "gate 3: words_over_faults catches sibling text overlap and unclipped overf
   // Positive: properly spaced column of text labels
   let t_ok = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(col : view::View) {
-      let _ = col.gap(view::Live::Is(8.0)).pad(view::Live::Is(12.0))
-      let _ = col.words(view::Live::Is("Line One"), look=view::words_plain)
+      col.gap(view::Live::Is(8.0)).pad(view::Live::Is(12.0))
+      col.words(view::Live::Is("Line One"), look=view::words_plain)
       let _ = col.words(view::Live::Is("Line Two"), look=view::words_plain)
     })
   })
@@ -282,13 +282,13 @@ test "gate 3: words_over_faults catches sibling text overlap and unclipped overf
   // Negative: two absolute text nodes colliding at the exact same position
   let t_bad = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(stage : view::View) {
-      let _ = stage.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(100.0)))
-      let _ = stage.box(fn(a : view::View) {
-        let _ = a.over(view::Live::Is(true), edges=(Some(10.0), Some(10.0), None, None))
+      stage.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(100.0)))
+      stage.box(fn(a : view::View) {
+        a.over(view::Live::Is(true), edges=(Some(10.0), Some(10.0), None, None))
         let _ = a.words(view::Live::Is("Overlap A"), look=view::words_plain)
       })
       let _ = stage.box(fn(b : view::View) {
-        let _ = b.over(view::Live::Is(true), edges=(Some(14.0), Some(12.0), None, None))
+        b.over(view::Live::Is(true), edges=(Some(14.0), Some(12.0), None, None))
         let _ = b.words(view::Live::Is("Overlap B"), look=view::words_plain)
       })
     })
@@ -302,16 +302,16 @@ test "gate 7: first_line_faults catches centered icon beside multi-line text and
   // Positive: icon aligned to top/first line beside a 2-line column
   let t_ok = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(r : view::View) {
-      let _ = r.row(view::Live::Is(true)).align_items(view::Along::Start).gap(view::Live::Is(8.0)).pad(view::Live::Is(12.0))
-      let _ = r.box(fn(icon : view::View) {
+      r.row(view::Live::Is(true)).align_items(view::Along::Start).gap(view::Live::Is(8.0)).pad(view::Live::Is(12.0))
+      r.box(fn(icon : view::View) {
         let _ = icon
         .width(view::Live::Is(Some(16.0)))
         .height(view::Live::Is(Some(16.0)))
         .ground(view::Live::Is(rgba(80, 120, 240, 255)))
       })
       let _ = r.box(fn(col : view::View) {
-        let _ = col.gap(view::Live::Is(4.0))
-        let _ = col.box(fn(l1 : view::View) { let _ = l1.words(view::Live::Is("First line title"), look=view::WordsLook::of(14.0)) })
+        col.gap(view::Live::Is(4.0))
+        col.box(fn(l1 : view::View) { let _ = l1.words(view::Live::Is("First line title"), look=view::WordsLook::of(14.0)) })
         let _ = col.box(fn(l2 : view::View) { let _ = l2.words(view::Live::Is("Second line detail"), look=view::WordsLook::of(14.0)) })
       })
     })
@@ -322,17 +322,17 @@ test "gate 7: first_line_faults catches centered icon beside multi-line text and
   // Negative: icon vertically centered against a 3-line column
   let t_bad = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(r : view::View) {
-      let _ = r.row(view::Live::Is(true)).align_items(view::Along::Middle).gap(view::Live::Is(8.0)).pad(view::Live::Is(12.0))
-      let _ = r.box(fn(icon : view::View) {
+      r.row(view::Live::Is(true)).align_items(view::Along::Middle).gap(view::Live::Is(8.0)).pad(view::Live::Is(12.0))
+      r.box(fn(icon : view::View) {
         let _ = icon
         .width(view::Live::Is(Some(16.0)))
         .height(view::Live::Is(Some(16.0)))
         .ground(view::Live::Is(rgba(80, 120, 240, 255)))
       })
       let _ = r.box(fn(col : view::View) {
-        let _ = col.gap(view::Live::Is(4.0))
-        let _ = col.box(fn(l1 : view::View) { let _ = l1.words(view::Live::Is("First line title"), look=view::WordsLook::of(14.0)) })
-        let _ = col.box(fn(l2 : view::View) { let _ = l2.words(view::Live::Is("Second line detail"), look=view::WordsLook::of(14.0)) })
+        col.gap(view::Live::Is(4.0))
+        col.box(fn(l1 : view::View) { let _ = l1.words(view::Live::Is("First line title"), look=view::WordsLook::of(14.0)) })
+        col.box(fn(l2 : view::View) { let _ = l2.words(view::Live::Is("Second line detail"), look=view::WordsLook::of(14.0)) })
         let _ = col.box(fn(l3 : view::View) { let _ = l3.words(view::Live::Is("Third line extra"), look=view::WordsLook::of(14.0)) })
       })
     })
@@ -347,10 +347,10 @@ test "gate 8: line_start_faults catches continuation line floating between mark 
   // Positive: continuation line aligns with mark's left edge (x=12) or words' left edge (x=40)
   let t_ok = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(col : view::View) {
-      let _ = col.pad(view::Live::Is(12.0)).gap(view::Live::Is(6.0))
-      let _ = col.box(fn(head : view::View) {
-        let _ = head.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
-        let _ = head.box(fn(mark : view::View) {
+      col.pad(view::Live::Is(12.0)).gap(view::Live::Is(6.0))
+      col.box(fn(head : view::View) {
+        head.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+        head.box(fn(mark : view::View) {
           let _ = mark
           .width(view::Live::Is(Some(20.0)))
           .height(view::Live::Is(Some(20.0)))
@@ -360,11 +360,11 @@ test "gate 8: line_start_faults catches continuation line floating between mark 
           let _ = title.words(view::Live::Is("Header"), look=view::WordsLook::of(14.0))
         })
       })
-      let _ = col.box(fn(line1 : view::View) {
+      col.box(fn(line1 : view::View) {
         let _ = line1.words(view::Live::Is("Aligned with mark"), look=view::WordsLook::of(13.0))
       })
       let _ = col.box(fn(indented : view::View) {
-        let _ = indented.padding(view::Live::Is((28.0, 0.0, 0.0, 0.0)))
+        indented.padding(view::Live::Is((28.0, 0.0, 0.0, 0.0)))
         let _ = indented.box(fn(line2 : view::View) {
           let _ = line2.words(view::Live::Is("Aligned with words"), look=view::WordsLook::of(13.0))
         })
@@ -377,10 +377,10 @@ test "gate 8: line_start_faults catches continuation line floating between mark 
   // Negative: continuation line indented by 10pt (floating in middle of 20pt mark + 8pt gap)
   let t_bad = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(col : view::View) {
-      let _ = col.pad(view::Live::Is(12.0)).gap(view::Live::Is(6.0))
-      let _ = col.box(fn(head : view::View) {
-        let _ = head.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
-        let _ = head.box(fn(mark : view::View) {
+      col.pad(view::Live::Is(12.0)).gap(view::Live::Is(6.0))
+      col.box(fn(head : view::View) {
+        head.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+        head.box(fn(mark : view::View) {
           let _ = mark
           .width(view::Live::Is(Some(20.0)))
           .height(view::Live::Is(Some(20.0)))
@@ -391,7 +391,7 @@ test "gate 8: line_start_faults catches continuation line floating between mark 
         })
       })
       let _ = col.box(fn(misaligned : view::View) {
-        let _ = misaligned.padding(view::Live::Is((10.0, 0.0, 0.0, 0.0)))
+        misaligned.padding(view::Live::Is((10.0, 0.0, 0.0, 0.0)))
         let _ = misaligned.box(fn(line : view::View) {
           let _ = line.words(view::Live::Is("Floating line"), look=view::WordsLook::of(13.0))
         })
@@ -557,12 +557,12 @@ test "gate 6: motion_steady_faults and MotionProbe catch jumps and oscillations"
 test "combined ui_craft_audit passes clean layout and aggregates faults" {
   let t_clean = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(card : view::View) {
-      let _ = card
+      card
       .pad(view::Live::Is(12.0))
       .radius(view::Live::Is(16.0))
       .ground(view::Live::Is(rgba(255, 255, 255, 255)))
       let _ = card.box(fn(btn : view::View) {
-        let _ = btn
+        btn
         .width(view::Live::Is(Some(120.0)))
         .height(view::Live::Is(Some(44.0)))
         .radius(view::Live::Is(4.0))
@@ -605,7 +605,7 @@ test "inputrec: InputTape record -> to_lines -> from_lines -> deterministic repl
     let t = Tester::tree(
       fn(root : view::View) {
         let _ = root.box(fn(b : view::View) {
-          let _ = b
+          b
           .width(view::Live::Is(Some(120.0)))
           .height(view::Live::Is(Some(44.0)))
           .on_press(fn() { clicks.v = clicks.v + 1 })
@@ -667,7 +667,7 @@ test "gate 9: shadow_halo matches GPU 3*blur+2 quad spread and shadow_clip_fault
   let t_good_vp = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(wrap : view::View) {
-        let _ = wrap.padding(view::Live::Is((hl, ht, hr, hb)))
+        wrap.padding(view::Live::Is((hl, ht, hr, hb)))
         let _ = wrap.box(fn(pill : view::View) {
           let _ = pill
           .width(view::Live::Is(Some(140.0)))
@@ -689,7 +689,7 @@ test "gate 9: shadow_halo matches GPU 3*blur+2 quad spread and shadow_clip_fault
   let t_clip = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(frame : view::View) {
-        let _ = frame
+        frame
         .over_at(view::Live::Is((Some(40.0), Some(40.0), None, None)))
         .width(view::Live::Is(Some(200.0)))
         .height(view::Live::Is(Some(100.0)))

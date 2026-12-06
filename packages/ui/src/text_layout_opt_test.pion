@@ -139,7 +139,7 @@ test "full-width punctuation chws spacing keeps second opening bracket reduced" 
 }
 
 test "mixed lines keep the paragraph's fallback ascent when only Latin fits on the first line" {
-  let _ = Tester::new(
+  Tester::new(
     fn(_) { () },
     w=400.0,
     h=100.0,
@@ -207,7 +207,7 @@ test "three plain layouts stay cached and a hit moves ahead of the least recentl
   let medium = laid(40.0)
   let narrow = laid(25.0)
   debug_assert(physical_equal(wide, laid(80.0)), "wide should stay cached")
-  let _ = laid(15.0)
+  laid(15.0)
   debug_assert(physical_equal(wide, laid(80.0)), "recently hit wide should stay cached")
   debug_assert(physical_equal(narrow, laid(25.0)), "narrow should stay cached")
   debug_assert(!physical_equal(medium, laid(40.0)), "LRU medium should have been evicted")
@@ -234,7 +234,7 @@ test "cache thinning drops old frames while keeping recent and current entries" 
 }
 
 test "rich layout reuses geometry across paint changes and invalidates on geometry or opentype changes" {
-  let _ = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  Tester::new(fn(_) { () }, w=300.0, h=300.0)
   rich_kept.clear()
   let base_runs = [text::plain("one two "), text::bold("three"), text::plain(" four five six")]
   let a = layout_rich(opt_kept_rich(base_runs), 200.0)
@@ -308,10 +308,10 @@ test "explicit prewarming retries the shifted glyph phase at the same origin" {
   debug_assert(want.length() >= 8, "expected at least 8 phased keys")
   debug_assert(!opt_int_arr_eq(want, opt_expected_phased_keys(tl.shaped.keys, fn(c) { tl.xs[c] }, ox, 1.0, 1.0)), "pen_x keys must differ from unshifted xs keys")
   fake_ahead.v = Some(asked)
-  let _ = words_ahead(words, look, ox, 1.0)
+  words_ahead(words, look, ox, 1.0)
   words_ahead_flush()
   asked.clear()
-  let _ = words_ahead(words, look, ox, 1.0)
+  words_ahead(words, look, ox, 1.0)
   words_ahead_flush()
   fake_ahead.v = Option::None
   debug_assert(opt_int_arr_eq(asked, want), "explicit prewarm should ask for shifted pen_x phases")
@@ -344,7 +344,7 @@ test "glyphs_ahead skips queuing and host dispatch when glyphs_ahead_able is fal
   h.glyphs_ahead_able = fn() -> Bool { false }
   text_cache.fresh.clear()
   glyphs_laid.clear()
-  let _ = layout_text("WebColdGlyphs12345", 15.0, 400, 320.0, false)
+  layout_text("WebColdGlyphs12345", 15.0, 400, 320.0, false)
   debug_assert(text_cache.fresh.is_empty(), "shape must not queue fresh glyphs when glyphs_ahead_able is false")
   debug_assert(glyphs_laid.is_empty(), "layout must not queue laid glyphs when glyphs_ahead_able is false")
   glyphs_ahead()
@@ -352,7 +352,7 @@ test "glyphs_ahead skips queuing and host dispatch when glyphs_ahead_able is fal
 
   // 2. Positive control: when glyphs_ahead_able is true, shaping + layout + glyphs_ahead dispatches keys normally.
   h.glyphs_ahead_able = fn() -> Bool { true }
-  let _ = layout_text("NativeWarmGlyphs67890", 15.0, 400, 320.0, false)
+  layout_text("NativeWarmGlyphs67890", 15.0, 400, 320.0, false)
   glyphs_ahead()
   h.glyphs_ahead_able = orig_able
   h.glyphs_ahead = orig_ahead

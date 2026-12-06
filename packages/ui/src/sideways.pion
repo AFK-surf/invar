@@ -242,7 +242,7 @@ fn Sideways::told(self : Sideways) -> Unit {
 /// How far sideways box `st` is scrolled as the frame is painted (or laid out), stepped to it: followed by the paint
 /// (Sideways::told, and the clock while it is flung), so that a frame where only it moved is painted again alone.
 fn Ctx::sideways_drawn(self : Ctx, st : Sideways) -> Double {
-  st.said.get() |> ignore
+  st.said.get()
   st.step(self.clock, self.sideways_clock(st))
   st.x
 }

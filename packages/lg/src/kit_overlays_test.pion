@@ -18,12 +18,12 @@ fn ovl_host_case(
   ui::Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(stage : view::View) -> Unit {
-        let _ = stage
+        stage
         .grow(view::Live::Is(1.0))
         .ground(view::Live::By(fn() { if is_dark() { 0x202024FFL } else { 0x8899AAFFL } }))
         let page_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
-        let _ = stage.box(fn(page : view::View) -> Unit {
-          let _ = page
+        stage.box(fn(page : view::View) -> Unit {
+          page
           .grow(view::Live::Is(1.0))
           .padding(view::Live::Is((32.0, 32.0, 32.0, 32.0)))
           .gap(view::Live::Is(16.0))
@@ -31,7 +31,7 @@ fn ovl_host_case(
           page_ref.v = Some(page)
         })
         let _ = stage.box(fn(host : view::View) -> Unit {
-          let _ = host.over(view::Live::Is(true)).points(view::Live::Is(false))
+          host.over(view::Live::Is(true)).points(view::Live::Is(false))
           match page_ref.v {
             Some(page) => make(page, host)
             None => ()
@@ -109,9 +109,9 @@ test "liquid_scroll_edge_node_progressive_zero_hidden_and_click_shield" {
   let t = ovl_host_case(
     fn(page : view::View, _host : view::View) -> Unit {
       let _ = page.box(fn(stage : view::View) -> Unit {
-        let _ = stage.width(view::Live::Is(Some(356.0))).height(view::Live::Is(Some(320.0)))
-        let _ = liquid_button_node(stage, fn() { "Behind Top" }, fn() -> Unit { under_taps.v = under_taps.v + 1 })
-        let _ = liquid_scroll_edge_node(
+        stage.width(view::Live::Is(Some(356.0))).height(view::Live::Is(Some(320.0)))
+        liquid_button_node(stage, fn() { "Behind Top" }, fn() -> Unit { under_taps.v = under_taps.v + 1 })
+        liquid_scroll_edge_node(
           stage,
           fn(_v : view::View) { bar_h.get() },
           fn(_v : view::View) { bar_h.get() },
@@ -150,10 +150,10 @@ test "liquid_overlay_shells_and_tooltip_bubble_single_layer_glass_and_solid_fall
     let t = ovl_host_case(
       fn(page : view::View, _host : view::View) -> Unit {
         let _ = page.box(fn(col : view::View) -> Unit {
-          let _ = col.width(view::Live::Is(Some(420.0))).gap(view::Live::Is(16.0))
-          let _ = liquid_dialog_shell_node(col, radius=24.0, fn(d : view::View) -> Unit {
-            let _ = d.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(8.0))
-            let _ = d.box(fn(w : view::View) -> Unit {
+          col.width(view::Live::Is(Some(420.0))).gap(view::Live::Is(16.0))
+          liquid_dialog_shell_node(col, radius=24.0, fn(d : view::View) -> Unit {
+            d.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(8.0))
+            d.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::Is("Custom Dialog Shell"), look=words_at(ovl_type_title, weight=ovl_weight_semibold))
               .ink(view::Live::By(fn() { colors().content }))
@@ -164,13 +164,13 @@ test "liquid_overlay_shells_and_tooltip_bubble_single_layer_glass_and_solid_fall
               .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
             })
           })
-          let _ = liquid_toast_shell_node(col, fn(tb : view::View) -> Unit {
-            let _ = tb.row(view::Live::Is(true)).padding(view::Live::Is((16.0, 10.0, 16.0, 10.0))).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_toast_shell_node(col, fn(tb : view::View) -> Unit {
+            tb.row(view::Live::Is(true)).padding(view::Live::Is((16.0, 10.0, 16.0, 10.0))).lines_up(view::Live::Is(Some(view::Along::Middle)))
             let _ = tb.box(fn(w : view::View) -> Unit {
               let _ = w.words(view::Live::Is("Toast shell message"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
             })
           })
-          let _ = liquid_tooltip_bubble_node(col, fn() { "Quick Open" }, shortcut=fn() { "⌘K" })
+          liquid_tooltip_bubble_node(col, fn() { "Quick Open" }, shortcut=fn() { "⌘K" })
           let _ = liquid_toolbar_node(col, pad=16.0, gap=12.0, fn(bar : view::View) -> Unit {
             let _ = bar.box(fn(w : view::View) -> Unit {
               let _ = w.words(view::Live::Is("Custom Toolbar"), look=words_at(ovl_type_sub)).ink(view::Live::By(fn() { colors().content }))
@@ -193,15 +193,15 @@ test "liquid_overlay_shells_and_tooltip_bubble_single_layer_glass_and_solid_fall
     let ts = ovl_host_case(
       fn(page : view::View, _host : view::View) -> Unit {
         let _ = page.box(fn(col : view::View) -> Unit {
-          let _ = col.width(view::Live::Is(Some(420.0))).gap(view::Live::Is(16.0))
-          let _ = liquid_dialog_shell_node(col, fn(d : view::View) -> Unit {
-            let _ = d.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+          col.width(view::Live::Is(Some(420.0))).gap(view::Live::Is(16.0))
+          liquid_dialog_shell_node(col, fn(d : view::View) -> Unit {
+            d.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
             let _ = d.box(fn(w : view::View) -> Unit {
               let _ = w.words(view::Live::Is("Solid Shell"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
             })
           })
-          let _ = liquid_toast_shell_node(col, fn(tb : view::View) -> Unit {
-            let _ = tb.padding(view::Live::Is((14.0, 8.0, 14.0, 8.0)))
+          liquid_toast_shell_node(col, fn(tb : view::View) -> Unit {
+            tb.padding(view::Live::Is((14.0, 8.0, 14.0, 8.0)))
             let _ = tb.box(fn(w : view::View) -> Unit {
               let _ = w.words(view::Live::Is("Solid Toast"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
             })
@@ -265,7 +265,7 @@ test "liquid_toast_horizontal_swipe_to_dismiss_and_spring_back" {
   let t = ovl_host_case(
     fn(page : view::View, _host : view::View) -> Unit {
       let _ = page.box(fn(col : view::View) -> Unit {
-        let _ = col.width(view::Live::Is(Some(360.0)))
+        col.width(view::Live::Is(Some(360.0)))
         let _ = liquid_toast_node(
           col,
           fn() { visible.get() },
@@ -324,7 +324,7 @@ test "liquid_tooltip_shortcut_badge_without_blocking_clicks" {
   let by = btn.y + btn.h * 0.5
   t.move_to(bx, by)
   t.run_shown(headless::tooltip_delay_ms + springs_out)
-  let _ = require_drawn(t, "Command Palette", view::Role::Tooltip)
+  require_drawn(t, "Command Palette", view::Role::Tooltip)
   assert_clean_tester(t, "liquid_tooltip_shortcut")
   t.tap(bx, by)
   t.run_shown(springs_out)
@@ -381,9 +381,9 @@ test "liquid_toolbar_concentric_flat_menu_and_popover_buttons_zero_nested_glass"
   let t = ovl_host_case(
     fn(page : view::View, host : view::View) -> Unit {
       let _ = page.box(fn(row : view::View) -> Unit {
-        let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(64.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-        let _ = liquid_toolbar_node(row, fn(tb : view::View) -> Unit {
-          let _ = liquid_menu_button_node(
+        row.row(view::Live::Is(true)).gap(view::Live::Is(64.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        liquid_toolbar_node(row, fn(tb : view::View) -> Unit {
+          liquid_menu_button_node(
             tb,
             host,
             fn() { menu_open.get() },
@@ -399,7 +399,7 @@ test "liquid_toolbar_concentric_flat_menu_and_popover_buttons_zero_nested_glass"
             ghost=true,
             active=fn() { menu_open.get() },
           )
-          let _ = liquid_toolbar_divider(tb, height=16.0)
+          liquid_toolbar_divider(tb, height=16.0)
           let _ = liquid_popover_button_node(
             tb,
             host,
@@ -456,7 +456,7 @@ test "liquid_toolbar_concentric_flat_menu_and_popover_buttons_zero_nested_glass"
   t.tap(stroke_btn.x + stroke_btn.w * 0.5, stroke_btn.y + stroke_btn.h * 0.5)
   t.run_shown(springs_out)
   debug_assert(pop_open.get(), "flat popover button must open popover")
-  let _ = require_drawn(t, "Stroke Popover", view::Role::Dialog)
+  require_drawn(t, "Stroke Popover", view::Role::Dialog)
   assert_no_nested_glass(t, label="toolbar flat popover open")
   t.tap(stroke_btn.x + stroke_btn.w * 0.5, stroke_btn.y + stroke_btn.h * 0.5)
   t.run_shown(springs_out)
@@ -465,7 +465,7 @@ test "liquid_toolbar_concentric_flat_menu_and_popover_buttons_zero_nested_glass"
   t.tap(insp_btn.x + insp_btn.w * 0.5, insp_btn.y + insp_btn.h * 0.5)
   t.run_shown(springs_out)
   debug_assert(standalone_open.get(), "standalone glass popover button must open")
-  let _ = require_drawn(t, "Inspector Popover", view::Role::Dialog)
+  require_drawn(t, "Inspector Popover", view::Role::Dialog)
   assert_no_nested_glass(t, label="standalone popover open")
   assert_clean_tester(t, "toolbar_flat_menu_and_popover")
   t.dispose()
@@ -507,7 +507,7 @@ test "liquid_swatch_grid_selection_transparent_slash_a11y_and_zero_nested_glass"
   )
   t.set_a11y(true)
   t.run_shown(springs_out)
-  let _ = require_drawn(t, "Fill Colors", view::Role::RadioGroup)
+  require_drawn(t, "Fill Colors", view::Role::RadioGroup)
   let trans_r = require_drawn(t, "Transparent", view::Role::Radio)
   let blue_r = require_drawn(t, "Blue", view::Role::Radio)
   debug_assert((trans_r.w - 24.0).abs() < 0.01 && (trans_r.h - 24.0).abs() < 0.01, "default swatch size 24pt")
@@ -672,7 +672,7 @@ test "lg_popover_custom_radius_and_pad_concentric_32pt_circle_button" {
         },
         fn() { "Concentric Popover" },
         fn(body : view::View) -> Unit {
-          let _ = body.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+          body.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
           let _ = body.box(fn(circle : view::View) -> Unit {
             let _ = circle
             .width(view::Live::Is(Some(32.0)))
@@ -694,7 +694,7 @@ test "lg_popover_custom_radius_and_pad_concentric_32pt_circle_button" {
   )
   t.set_a11y(true)
   t.run_shown(springs_out)
-  let _ = require_drawn(t, "Concentric Popover", view::Role::Dialog)
+  require_drawn(t, "Concentric Popover", view::Role::Dialog)
   t.assert_corners(label="lg_popover_custom_radius_22_pad_6")
   assert_no_nested_glass(t, label="lg_popover_custom_radius_22_pad_6")
   t.dispose()

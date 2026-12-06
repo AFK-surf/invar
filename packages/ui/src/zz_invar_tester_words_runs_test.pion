@@ -13,7 +13,7 @@ test "lines_of: words_runs node returns the lines its runs lay out at its width"
   ]
   let full = "wr alpha beta gamma delta epsilon zeta eta theta iota"
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.align_items(view::Along::Start)
+    root.align_items(view::Along::Start)
     let _ = root.box(fn(v : view::View) {
       let _ = v.width(view::Live::Is(Some(150.0))).words_runs(view::Live::Is(runs), ink=0x111111FFL, look=view::words_plain)
     })

@@ -75,8 +75,8 @@ fn settings_page(root : view::View, tick : signals::Signal[Int], rows~ : Int = 7
   let mut i = 0
   while i < rows {
     let idx = i
-    let _ = root.box(fn(row : view::View) {
-      let _ = row.over(view::Live::Is(true))
+    root.box(fn(row : view::View) {
+      row.over(view::Live::Is(true))
       .offset(view::Live::By(fn() { (tick.get().to_double(), idx.to_double() * 8.0) }))
       .width(view::Live::Is(Some(200.0)))
       .height(view::Live::Is(Some(8.0)))
@@ -84,9 +84,9 @@ fn settings_page(root : view::View, tick : signals::Signal[Int], rows~ : Int = 7
         let moved = tick.get()
         if glass_solid() || reduced_motion() || more_contrast() || moved < 0 { 0.9 } else { 1.0 }
       }))
-      let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
+      row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
       let _ = row.box(fn(g : view::View) {
-        let _ = g.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(6.0)))
+        g.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(6.0)))
         let _ = if idx % 2 == 0 {
           g.glass(view::Live::Is(Some(paint::Glass::liquid(blur=3.0, rim=0.5, solid=0x223344FFL, layer=1))))
         } else {
@@ -387,7 +387,7 @@ test "frame_settings: encode_tree_scene of 200 nodes asks the host each setting 
   let tick = signals::signal(0)
   let t = settings_tester(tick)
   let off = view::Tree::new(fn(root : view::View) { settings_page(root, tick) })
-  let _ = encode_tree_scene(off, 400.0, 600.0, 1.0, 0.0)
+  encode_tree_scene(off, 400.0, 600.0, 1.0, 0.0)
   let asks = count_host_asks()
   tick.set(1)
   let glass = encode_tree_scene(off, 400.0, 600.0, 1.0, 16.0)

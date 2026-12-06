@@ -115,7 +115,7 @@ pub fn Ctx::drag_of(self : Ctx, id : Int) -> Option[Drag] {
   match drags.get(id) {
     Some(d) => {
       // (read so: the press and, while it is on it, where the pointer is: hand.pion)
-      hand.down.get() |> ignore
+      hand.down.get()
       if d.down {
         hand.pointer.get() |> ignore
       }

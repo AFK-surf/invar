@@ -728,7 +728,7 @@ fn Ctx::segs_cut(self : Ctx, len : Int) -> Unit {
       }
       break
     }
-    collections::arr_unsafe_pop(seg_runs) |> ignore
+    collections::arr_unsafe_pop(seg_runs)
   }
 }
 

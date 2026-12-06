@@ -5,19 +5,19 @@ fn draw_hotpath_scenes(indexed : Bool) -> Array[Scene] {
   let scroll_pos = view::Scroll::new()
   let active = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.scroll_box(fn(body : view::View) {
+    root.scroll_box(fn(body : view::View) {
       for i in 0..<15 {
         let n = i
-        let _ = body.box(fn(card : view::View) {
-          let _ = card.height(view::Live::Is(Some(34.0))).bg(0xFFFFFFFEL).r(5.0)
+        body.box(fn(card : view::View) {
+          card.height(view::Live::Is(Some(34.0))).bg(0xFFFFFFFEL).r(5.0)
           if n % 3 == 0 {
             let _ = card.edge(view::Live::Is((2.0, 0x2255AAFFL))).edge_dashed(view::Live::Is(true)).clip()
           }
           if n % 3 == 1 {
             let _ = card.scale(view::Live::Is(1.2)).turn(view::Live::Is(0.09))
           }
-          let _ = card.ring(view::Live::By(fn() { if active.get() && n == 4 { (2.0, 1.0, 0x2255AAFFL) } else { (0.0, 0.0, 0L) } }))
-          let _ = card.box(fn(label : view::View) { label.words(view::Live::Is("Card \{n}")) |> ignore })
+          card.ring(view::Live::By(fn() { if active.get() && n == 4 { (2.0, 1.0, 0x2255AAFFL) } else { (0.0, 0.0, 0L) } }))
+          card.box(fn(label : view::View) { label.words(view::Live::Is("Card \{n}")) |> ignore })
           if n == 0 {
             let _ = card.box(fn(mark : view::View) {
               mark.height(view::Live::Is(Some(6.0))).ground(view::Live::By(fn() {

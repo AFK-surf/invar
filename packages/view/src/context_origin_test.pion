@@ -8,8 +8,8 @@ test "context_origin: retire_parked cleans origin and anchor hook before slot re
   let root = t.root()
   let anchor = root.box(fn(_) { () })
   let portal = root.box(fn(_) { () })
-  let _ = portal.inherit_context_from(anchor)
-  let _ = root.park(portal)
+  portal.inherit_context_from(anchor)
+  root.park(portal)
   portal.retire_parked()
   t.drain_parked_garbage()
   let fresh = root.box(fn(_) { () })
@@ -38,9 +38,9 @@ test "context_origin: rejects delayed cycle across physical parent-child on clea
   }
   let parent = root.box(fn(_) { () })
   let child = parent.box(fn(_) { () })
-  let _ = child.inherit_context_from(anchor)
+  child.inherit_context_from(anchor)
   // Must reject parent -> child because child's physical parent is parent (union-graph DAG).
-  let _ = parent.inherit_context_from(child)
+  parent.inherit_context_from(child)
   // Clearing child's origin must leave parent -> root and child -> parent (strictly acyclic).
   child.clear_context_origin()
   let p_par = parent.context_parent().unwrap_or(root)
@@ -53,10 +53,10 @@ test "context_origin: rejects delayed cycle across physical parent-child on clea
   }
 
   // Same check when anchor unmounts instead of explicit clear.
-  let _ = child.inherit_context_from(anchor)
-  let _ = parent.inherit_context_from(child)
+  child.inherit_context_from(anchor)
+  parent.inherit_context_from(child)
   show_anchor.set(false)
-  t.frame(100.0, 100.0) |> ignore
+  t.frame(100.0, 100.0)
   let step1 = parent.context_parent().unwrap_or(root)
   if step1.id() != root.id() {
     panic("parent context_parent cycled after anchor unmount: got \{step1.id().at}")
@@ -74,9 +74,9 @@ test "context_origin: physical reparenting via take_in breaks cyclic origin link
   let host_a = root.box(fn(_) { () })
   let parked_sub = root.box(fn(_) { () })
   let leaf = parked_sub.box(fn(_) { () })
-  let _ = root.park(parked_sub)
+  root.park(parked_sub)
   // While parked, host_a -> leaf is acyclic.
-  let _ = host_a.inherit_context_from(leaf)
+  host_a.inherit_context_from(leaf)
   if host_a.context_parent().unwrap_or(root).id() != leaf.id() {
     panic("expected host_a to inherit from parked leaf")
   }
@@ -110,7 +110,7 @@ test "context_origin: observers on cyclic reset during pick_kept restore see coh
   let branch = branches[0]
   let slot = branch.parent().unwrap_or(root)
   which.set(1)
-  let _ = slot.inherit_context_from(branch)
+  slot.inherit_context_from(branch)
   let mut fired = false
   let mut coherent = false
   let detector = signals::watch(fn() {
@@ -124,7 +124,7 @@ test "context_origin: observers on cyclic reset during pick_kept restore see coh
       }
     }
   })
-  let _ = detector.read(fn() { slot.context_parent() })
+  detector.read(fn() { slot.context_parent() })
   which.set(0)
   detector.stop()
   if !fired {

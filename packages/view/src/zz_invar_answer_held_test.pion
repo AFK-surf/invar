@@ -45,12 +45,12 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
   let tree = Tree::new(
     fn(root : View) {
       let _ = root.box(fn(col : View) {
-        let _ = col.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+        col.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
         col.each(
           fn() { [active.get()] },
           fn(k : String) { k },
           fn(slot : View, k : signals::Signal[String]) {
-            let _ = slot.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+            slot.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
             if signals::untracked(fn() { k.get() }) == "a" {
               slot.reacts(fn() { rows.get().length() }, fn(_ : Int) {
                 react_saw_answering.v = Some(answering_now())
@@ -85,7 +85,7 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
 
   // 1. Initial render on "a": all 3 rows laid out at rest.
   tree.at(0.0)
-  let _ = tree.frame(260.0, 400.0, now=0.0)
+  tree.frame(260.0, 400.0, now=0.0)
   assert_word_rows_eq(
     drawn_word_rows(tree),
     [("r1", 0.0, 40.0), ("r2", 40.0, 40.0), ("r3", 80.0, 40.0)],
@@ -96,7 +96,7 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
   now.v = 100.0
   active.set("b")
   tree.at(100.0)
-  let _ = tree.frame(260.0, 400.0, now=100.0)
+  tree.frame(260.0, 400.0, now=100.0)
   rows.set(["r1", "r3"])
 
   // 3. Switch back to "a" inside at_cause and mutate a sibling signal in the same cause
@@ -111,7 +111,7 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
     true
   })
   tree.at(200.0)
-  let _ = tree.frame(260.0, 400.0, now=200.0)
+  tree.frame(260.0, 400.0, now=200.0)
   assert_word_rows_eq(
     drawn_word_rows(tree),
     [("r1", 0.0, 40.0), ("r3", 40.0, 40.0)],
@@ -140,7 +140,7 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
   now.v = 232.0
   answering(fn() { rows.set(["r1", "r2", "r3"]) })
   tree.at(232.0)
-  let _ = tree.frame(260.0, 400.0, now=232.0)
+  tree.frame(260.0, 400.0, now=232.0)
   assert_word_rows_eq(
     drawn_word_rows(tree),
     [("r1", 0.0, 40.0), ("r2", 40.0, 40.0), ("r3", 80.0, 40.0)],
@@ -165,11 +165,11 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
   let tree2 = Tree::new(
     fn(root : View) {
       let _ = root.box(fn(col : View) {
-        let _ = col.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+        col.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
         col.pick(
           fn() { pick_key.get() },
           fn(slot : View, k : String) {
-            let _ = slot.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+            slot.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
             if k == "p1" {
               slot.reacts(fn() { pick_rows.get().length() }, fn(_ : Int) {
                 pick_react_answering.v = Some(answering_now())
@@ -200,11 +200,11 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
     time=fn() { now2.v },
   )
   tree2.at(0.0)
-  let _ = tree2.frame(260.0, 400.0, now=0.0)
+  tree2.frame(260.0, 400.0, now=0.0)
   now2.v = 100.0
   pick_key.set("p2")
   tree2.at(100.0)
-  let _ = tree2.frame(260.0, 400.0, now=100.0)
+  tree2.frame(260.0, 400.0, now=100.0)
   pick_rows.set(["a1", "a3"])
   pick_react_answering.v = None
   now2.v = 200.0
@@ -213,7 +213,7 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
     true
   })
   tree2.at(200.0)
-  let _ = tree2.frame(260.0, 400.0, now=200.0)
+  tree2.frame(260.0, 400.0, now=200.0)
   assert_word_rows_eq(
     drawn_word_rows(tree2),
     [("a1", 0.0, 40.0), ("a3", 40.0, 40.0)],
@@ -280,12 +280,12 @@ test "waking parked branch with flips=true settles reordered list_window quietly
   let tree = Tree::new(
     fn(root : View) {
       let _ = root.box(fn(col : View) {
-        let _ = col.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+        col.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
         col.each(
           fn() { [active.get()] },
           fn(k : String) { k },
           fn(slot : View, k : signals::Signal[String]) {
-            let _ = slot.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+            slot.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
             if signals::untracked(fn() { k.get() }) == "a" {
               let _ = slot.scrolls_reused(
                 Scroll::list(),
@@ -314,7 +314,7 @@ test "waking parked branch with flips=true settles reordered list_window quietly
   )
 
   tree.at(0.0)
-  let _ = tree.frame(260.0, 400.0, now=0.0)
+  tree.frame(260.0, 400.0, now=0.0)
   assert_word_rows_eq(
     drawn_word_rows(tree),
     [("f1", 0.0, 40.0), ("f2", 40.0, 40.0), ("f3", 80.0, 40.0)],
@@ -324,7 +324,7 @@ test "waking parked branch with flips=true settles reordered list_window quietly
   now.v = 100.0
   active.set("b")
   tree.at(100.0)
-  let _ = tree.frame(260.0, 400.0, now=100.0)
+  tree.frame(260.0, 400.0, now=100.0)
   rows.set(["f3", "f1"])
 
   now.v = 200.0
@@ -333,7 +333,7 @@ test "waking parked branch with flips=true settles reordered list_window quietly
     true
   })
   tree.at(200.0)
-  let _ = tree.frame(260.0, 400.0, now=200.0)
+  tree.frame(260.0, 400.0, now=200.0)
   assert_word_rows_eq(
     drawn_word_rows(tree),
     [("f3", 0.0, 40.0), ("f1", 40.0, 40.0)],

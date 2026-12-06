@@ -68,7 +68,6 @@ pub fn gamepads_follow(v : view::View, on : () -> Bool, then : (Int, Option[host
       sync()
     }
   })
-  |> ignore
   v.reacts(on, fn(_) { sync() })
 }
 fn gamepads_follow_look(running_cap : signals::Ref[Bool], then_cap : (Int, Option[hostapi::Gamepad]) -> Unit, ticking_cap : signals::Ref[Option[() -> Unit]], told_cap : collections::OrderedMap[Int, (hostapi::Gamepad, Double)], v_cap : view::View, at : Double) -> Unit {

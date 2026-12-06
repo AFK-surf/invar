@@ -94,7 +94,7 @@ test "pick_handles_drag_clamp_keep_all_and_reset" {
             if rects.length() > 0 {
               let first = rects[0]
               let last = rects[rects.length() - 1]
-              let _ = c.box(
+              c.box(
                 id=h_start,
                 left=first.0 - 8.0,
                 top=first.1 + first.3,
@@ -102,7 +102,7 @@ test "pick_handles_drag_clamp_keep_all_and_reset" {
                 h=ui::Size::Px(16.0),
                 fn() -> Unit { () },
               )
-              let _ = c.box(
+              c.box(
                 id=h_end,
                 left=last.0 + last.2 - 8.0,
                 top=last.1 + last.3,
@@ -110,7 +110,7 @@ test "pick_handles_drag_clamp_keep_all_and_reset" {
                 h=ui::Size::Px(16.0),
                 fn() -> Unit { () },
               )
-              let _ = c.box(
+              c.box(
                 id=bar,
                 left=200.0,
                 top=120.0,
@@ -209,8 +209,8 @@ fn picked_through(frames : Bool, laid~ : Laid = Laid::Always) -> ((Int, Int, Boo
   t.check_looks(false)
   ui::set_view_app(fn(root : view::View) -> Unit {
     let _ = root.box(fn(b : view::View) -> Unit {
-      let _ = b.over(view::Live::Is(true)).width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
-      let _ = ui::old(b, fn(c : ui::Ctx) -> Unit {
+      b.over(view::Live::Is(true)).width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+      ui::old(b, fn(c : ui::Ctx) -> Unit {
         let id = c.id("w")
         c.takes_presses(id)
         let box = c.box(id=id, fn() -> Unit {
@@ -318,8 +318,8 @@ fn handed_lost(after : After) -> Bool {
   t.check_looks(false)
   let make = fn(root : view::View) -> Unit {
     let _ = root.box(fn(b : view::View) -> Unit {
-      let _ = b.over(view::Live::Is(true)).width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
-      let _ = ui::old(b, fn(c : ui::Ctx) -> Unit {
+      b.over(view::Live::Is(true)).width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      ui::old(b, fn(c : ui::Ctx) -> Unit {
         if !shown.get() {
           return
         }
@@ -337,14 +337,14 @@ fn handed_lost(after : After) -> Bool {
       })
       .over(view::Live::Is(true))
       .presses(view::Live::By(fn() -> Bool { open.get() }))
-      let _ = b.box(fn(cv : view::View) -> Unit {
+      b.box(fn(cv : view::View) -> Unit {
         let _ = cv
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(400.0)))
         .height(view::Live::Is(Some(200.0)))
         .gesture(ui::touch_slop(), through=ui::long_press_ms)
       })
-      let _ = b.box(fn(bt : view::View) -> Unit {
+      b.box(fn(bt : view::View) -> Unit {
         let _ = bt
         .offset(view::Live::Is((0.0, 220.0)))
         .width(view::Live::Is(Some(100.0)))
@@ -427,8 +427,8 @@ fn picked_under(swiped : Bool, frames : Bool) -> ((Int, Int, Bool), Int, Array[S
   t.check_looks(false)
   ui::set_view_app(fn(root : view::View) -> Unit {
     let _ = root.box(fn(b : view::View) -> Unit {
-      let _ = b.over(view::Live::Is(true)).width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
-      let _ = ui::old(b, fn(c : ui::Ctx) -> Unit {
+      b.over(view::Live::Is(true)).width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+      ui::old(b, fn(c : ui::Ctx) -> Unit {
         let id = c.id("w")
         c.takes_presses(id)
         let box = c.box(id=id, fn() -> Unit {
@@ -442,7 +442,7 @@ fn picked_under(swiped : Bool, frames : Bool) -> ((Int, Int, Bool), Int, Array[S
         p.slide(c)
       }).over(view::Live::Is(true))
       let _ = b.box(fn(cv : view::View) -> Unit {
-        let _ = cv.over(view::Live::Is(true)).width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        cv.over(view::Live::Is(true)).width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
         let press = fn(_d : view::Drag) -> Unit { said.push("cover press") }
         let tap = fn(_d : view::Drag) -> Unit { said.push("cover tap") }
         let drag = fn(d : view::Drag) -> Unit { said.push("cover drag \{d.kind.to_string()}") }
@@ -531,7 +531,7 @@ test "pick_handles_surrogate_pair_clamp" {
             if rects.length() > 0 {
               let first = rects[0]
               let last = rects[rects.length() - 1]
-              let _ = c.box(
+              c.box(
                 id=h_start,
                 left=first.0 - 8.0,
                 top=first.1 + first.3,
@@ -539,7 +539,7 @@ test "pick_handles_surrogate_pair_clamp" {
                 h=ui::Size::Px(16.0),
                 fn() -> Unit { () },
               )
-              let _ = c.box(
+              c.box(
                 id=h_end,
                 left=last.0 + last.2 - 8.0,
                 top=last.1 + last.3,
@@ -678,7 +678,7 @@ test "pick_handles_ignores_extra_ends_beyond_two" {
             if rects.length() > 0 {
               let first = rects[0]
               let last = rects[rects.length() - 1]
-              let _ = c.box(
+              c.box(
                 id=h_start,
                 left=first.0 - 8.0,
                 top=first.1 + first.3,
@@ -686,7 +686,7 @@ test "pick_handles_ignores_extra_ends_beyond_two" {
                 h=ui::Size::Px(16.0),
                 fn() -> Unit { () },
               )
-              let _ = c.box(
+              c.box(
                 id=h_end,
                 left=last.0 + last.2 - 8.0,
                 top=last.1 + last.3,
@@ -694,7 +694,7 @@ test "pick_handles_ignores_extra_ends_beyond_two" {
                 h=ui::Size::Px(16.0),
                 fn() -> Unit { () },
               )
-              let _ = c.box(
+              c.box(
                 id=h_extra,
                 left=220.0,
                 top=120.0,
@@ -747,7 +747,7 @@ test "pick_handles_clears_handle_on_release_when_rects_empty" {
             if rects.length() > 0 {
               let first = rects[0]
               let last = rects[rects.length() - 1]
-              let _ = c.box(
+              c.box(
                 id=h_start,
                 left=first.0 - 8.0,
                 top=first.1 + first.3,
@@ -804,7 +804,7 @@ test "pick_handles_two_paragraph_synthetic_newline_never_stalls" {
       let h_end = c.id("h_end")
       c.takes_presses(id)
       let box = c.box(id=id, left=20.0, fn() -> Unit {
-        let _ = c.rich([text::plain("A")], wrap=false)
+        c.rich([text::plain("A")], wrap=false)
         let _ = c.rich([text::plain("B")], wrap=false)
       })
       c.words(box, "w", a=p.a, b=p.b, color=0x3B82F640L)
@@ -816,7 +816,7 @@ test "pick_handles_two_paragraph_synthetic_newline_never_stalls" {
             if rects.length() > 0 {
               let first = rects[0]
               let last = rects[rects.length() - 1]
-              let _ = c.box(
+              c.box(
                 id=h_start,
                 left=first.0 - 8.0,
                 top=first.1 + first.3,
@@ -824,7 +824,7 @@ test "pick_handles_two_paragraph_synthetic_newline_never_stalls" {
                 h=ui::Size::Px(16.0),
                 fn() -> Unit { () },
               )
-              let _ = c.box(
+              c.box(
                 id=h_end,
                 left=last.0 + last.2 - 8.0,
                 top=last.1 + last.3,
@@ -902,7 +902,7 @@ test "pick_handles_combining_grapheme_clamp" {
             if rects.length() > 0 {
               let first = rects[0]
               let last = rects[rects.length() - 1]
-              let _ = c.box(
+              c.box(
                 id=h_start,
                 left=first.0 - 8.0,
                 top=first.1 + first.3,
@@ -910,7 +910,7 @@ test "pick_handles_combining_grapheme_clamp" {
                 h=ui::Size::Px(16.0),
                 fn() -> Unit { () },
               )
-              let _ = c.box(
+              c.box(
                 id=h_end,
                 left=last.0 + last.2 - 8.0,
                 top=last.1 + last.3,
@@ -1002,7 +1002,7 @@ test "pick_handles_long_blank_lines_clamp" {
             if rects.length() > 0 {
               let first = rects[0]
               let last = rects[rects.length() - 1]
-              let _ = c.box(
+              c.box(
                 id=h_start,
                 left=first.0 - 8.0,
                 top=first.1 + first.3,
@@ -1010,7 +1010,7 @@ test "pick_handles_long_blank_lines_clamp" {
                 h=ui::Size::Px(16.0),
                 fn() -> Unit { () },
               )
-              let _ = c.box(
+              c.box(
                 id=h_end,
                 left=last.0 + last.2 - 8.0,
                 top=last.1 + last.3,
@@ -1095,7 +1095,7 @@ test "pick_handles_unicode_hard_line_breaks" {
               if rects.length() > 0 {
                 let first = rects[0]
                 let last = rects[rects.length() - 1]
-                let _ = c.box(
+                c.box(
                   id=h_start,
                   left=first.0 - 8.0,
                   top=first.1 + first.3,
@@ -1103,7 +1103,7 @@ test "pick_handles_unicode_hard_line_breaks" {
                   h=ui::Size::Px(16.0),
                   fn() -> Unit { () },
                 )
-                let _ = c.box(
+                c.box(
                   id=h_end,
                   left=last.0 + last.2 - 8.0,
                   top=last.1 + last.3,
@@ -1191,7 +1191,7 @@ test "pick_handles_empty_text_inline_drawing_no_collapse" {
             if rects.length() > 0 {
               let first = rects[0]
               let last = rects[rects.length() - 1]
-              let _ = c.box(
+              c.box(
                 id=h_start,
                 left=first.0 - 8.0,
                 top=first.1 + first.3,
@@ -1199,7 +1199,7 @@ test "pick_handles_empty_text_inline_drawing_no_collapse" {
                 h=ui::Size::Px(16.0),
                 fn() -> Unit { () },
               )
-              let _ = c.box(
+              c.box(
                 id=h_end,
                 left=last.0 + last.2 - 8.0,
                 top=last.1 + last.3,

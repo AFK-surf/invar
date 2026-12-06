@@ -69,7 +69,7 @@ fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
   let mut lo = tl.w / lines.to_double()
   let mut hi = tl.w
   // A paragraph with only hard breaks may not have needed its soft break table yet.
-  tl.shaped.breaks(tl.text) |> ignore
+  tl.shaped.breaks(tl.text)
   let set : Array[WordsSet] = []
   for _ in 0..<balance_steps {
     let mid = (lo + hi) / 2.0
@@ -1123,7 +1123,7 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
 /// Lays out node `i` and its subtree at (x, y), `w` wide and `h` high (NaN:
 /// as high as its content); returns its height.
 fn Ctx::layout(self : Ctx, i : Int, x : Double, y : Double, w : Double, h : Double) -> Double {
-  self.flex_tree(i, 0) |> ignore
+  self.flex_tree(i, 0)
   let root = self.nodes[i].fl_mut()
   // (placed on whole device pixels where the host sets things on them, as its lengths: whole_px_layout)
   flex::compute(root, width=w, height=h, round=false, reuse=true, grid=if self.whole_px { self.scale } else { 0.0 })

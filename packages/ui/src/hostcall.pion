@@ -992,7 +992,7 @@ fn answer_told(kind : Int) -> Unit {
 /// answers as they come): once the host's event told of it, not asked of the host before; a host's that answers it
 /// by the frame (@hostapi.answers_by_frame) or tells no events, whenever it is read.
 fn answer_here(kind : Int, id : Int) -> Bool {
-  answers_told[kind].get() |> ignore
+  answers_told[kind].get()
   hostapi::answers_by_frame(kind) || !outside_told.v || answers_waiting.contains(outside_key(kind, id))
 }
 

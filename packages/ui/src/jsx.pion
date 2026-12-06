@@ -519,7 +519,7 @@ pub fn Text(
     }
     match color_by {
       Some(f) => {
-        let _ = v.words(live_text, look=look, loc=loc)
+        v.words(live_text, look=look, loc=loc)
         let _ = v.ink(view::Live::By(f), loc=loc)
       }
       None =>
@@ -528,7 +528,7 @@ pub fn Text(
           let _ = v.words(live_text, ink=c, look=look, loc=loc)
         }
         Some(c) => {
-          let _ = v.words(live_text, look=look, loc=loc)
+          v.words(live_text, look=look, loc=loc)
           let _ = v.ink(c, loc=loc)
         }
         None => {
@@ -643,14 +643,14 @@ pub fn Image(
         view::Live::By(f) => view::Live::By(fn() { Some((f(), stand_in, max_px)) })
       }
     }
-    let _ = v.image(live_img, loc=loc)
+    v.image(live_img, loc=loc)
     if cover {
       let _ = v.image_covers(view::Live::Is(true), loc=loc)
     }
     if contain {
       let _ = v.image_contains(view::Live::Is(true), loc=loc)
     }
-    let _ = v.image_fades(view::Live::Is(fade), loc=loc)
+    v.image_fades(view::Live::Is(fade), loc=loc)
     match alpha {
       Some(a) => {
         let _ = v.alpha(view::Live::Is(a), loc=loc)

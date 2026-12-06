@@ -413,7 +413,7 @@ pub fn capture_subtree_snapshot(
           image_ask=fn(src, px) { g().image_ready(src, px) |> ignore },
         )
         root.box(fn(b) {
-          let _ = b.width(view::Live::Is(Some(w))).height(view::Live::Is(Some(h)))
+          b.width(view::Live::Is(Some(w))).height(view::Live::Is(Some(h)))
           build(b)
         })
         |> ignore
@@ -551,7 +551,7 @@ pub fn FrameSnapshot::bind(self : FrameSnapshot, v : view::View) -> FrameSnapsho
     self.release()
     return self
   }
-  let _ = v.owns(fn() { self.release() })
+  v.owns(fn() { self.release() })
   self
 }
 

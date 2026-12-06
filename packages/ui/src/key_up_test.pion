@@ -20,9 +20,9 @@ test "key_up: focus-chain priority (reverse reg), bubbling, consumption, and mod
   let log : Array[String] = []
   let consume_child = signals::ref_new(false)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(parent : view::View) {
-      let _ = parent.box(fn(child : view::View) {
-        let _ = child.width(view::Live::Is(Some(80.0)))
+    root.box(fn(parent : view::View) {
+      parent.box(fn(child : view::View) {
+        child.width(view::Live::Is(Some(80.0)))
         .height(view::Live::Is(Some(40.0)))
         .focusable(view::Live::Is(true), keys=0)
         // Register child BEFORE parent to prove depth ordering does not depend on registration order.
@@ -71,15 +71,15 @@ test "key_up: stacked & same-stack modal isolation, z-stack (reverse reg), press
   let show_modal = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
     // Register higher-stack overlay BEFORE lower-stack bg to kill stack-sort mutations.
-    let _ = root.box(fn(top_overlay : view::View) {
-      let _ = top_overlay.stacked(view::Live::Is(10))
+    root.box(fn(top_overlay : view::View) {
+      top_overlay.stacked(view::Live::Is(10))
       let _ = on_key_up(top_overlay, fn(k : view::Key) -> Bool {
         log.push("top:\{k.code}")
         false
       })
     })
-    let _ = root.box(fn(bg : view::View) {
-      let _ = on_key_up(bg, fn(_k : view::Key) -> Bool {
+    root.box(fn(bg : view::View) {
+      on_key_up(bg, fn(_k : view::Key) -> Bool {
         log.push("stale-bg")
         false
       })
@@ -89,15 +89,15 @@ test "key_up: stacked & same-stack modal isolation, z-stack (reverse reg), press
         false
       })
     })
-    let _ = root.box(fn(disabled_box : view::View) {
-      let _ = disabled_box.presses(view::Live::Is(false))
+    root.box(fn(disabled_box : view::View) {
+      disabled_box.presses(view::Live::Is(false))
       let _ = on_key_up(disabled_box, fn(k : view::Key) -> Bool {
         log.push("disabled:\{k.code}")
         false
       })
     })
     let _ = root.show(fn() { show_modal.get() }, fn(host : view::View) {
-      let _ = host.stacked(view::Live::Is(20)).modal(view::Live::Is(true))
+      host.stacked(view::Live::Is(20)).modal(view::Live::Is(true))
       let _ = on_key_up(host, fn(k : view::Key) -> Bool {
         log.push("modal:\{k.code}")
         false
@@ -125,8 +125,8 @@ test "key_up: stacked & same-stack modal isolation, z-stack (reverse reg), press
   // Same-stack modal (View::modal without View::stacked): matches Tree::key_at / Tree::takes_presses.
   log.clear()
   let t2 = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(outside : view::View) {
-      let _ = outside.on_key(fn(k : view::Key) -> Bool {
+    root.box(fn(outside : view::View) {
+      outside.on_key(fn(k : view::Key) -> Bool {
         log.push("down-outside:\{k.code}")
         false
       })
@@ -136,8 +136,8 @@ test "key_up: stacked & same-stack modal isolation, z-stack (reverse reg), press
       })
     })
     let _ = root.box(fn(m : view::View) {
-      let _ = m.modal(view::Live::Is(true))
-      let _ = m.on_key(fn(k : view::Key) -> Bool {
+      m.modal(view::Live::Is(true))
+      m.on_key(fn(k : view::Key) -> Bool {
         log.push("down-modal:\{k.code}")
         false
       })
@@ -148,7 +148,7 @@ test "key_up: stacked & same-stack modal isolation, z-stack (reverse reg), press
     })
   })
   t2.draw()
-  let _ = view_key(key_escape, 0)
+  view_key(key_escape, 0)
   t2.key_release(key_escape)
   ku_assert(!log.contains("down-outside:17"), "same-stack modal blocks key-down outside")
   ku_assert(!log.contains("up-outside:17"), "same-stack modal blocks key-up outside like key-down")
@@ -162,8 +162,8 @@ test "key_up: topmost_from draw-order parity and focused Field within scoping" {
   let log : Array[String] = []
   let on = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.show(fn() { on.get() }, fn(a : view::View) {
-      let _ = a.on_key(fn(k : view::Key) -> Bool {
+    root.show(fn() { on.get() }, fn(a : view::View) {
+      a.on_key(fn(k : view::Key) -> Bool {
         log.push("down-A:\{k.code}")
         true
       })
@@ -173,7 +173,7 @@ test "key_up: topmost_from draw-order parity and focused Field within scoping" {
       })
     })
     let _ = root.box(fn(b : view::View) {
-      let _ = b.on_key(fn(k : view::Key) -> Bool {
+      b.on_key(fn(k : view::Key) -> Bool {
         log.push("down-B:\{k.code}")
         true
       })
@@ -185,7 +185,7 @@ test "key_up: topmost_from draw-order parity and focused Field within scoping" {
   })
   on.set(true)
   t.draw()
-  let _ = view_key(key_escape, 0)
+  view_key(key_escape, 0)
   t.key_release(key_escape)
   ku_assert(log.length() == 2 && log[0] == "down-B:17" && log[1] == "up-B:17",
     "draw-order parity: key_down and key_up both pick topmost B, got \{log.length()}")
@@ -195,14 +195,14 @@ test "key_up: topmost_from draw-order parity and focused Field within scoping" {
   log.clear()
   let fld = Field::new()
   let t2 = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(sib : view::View) {
+    root.box(fn(sib : view::View) {
       let _ = on_key_up(sib, fn(k : view::Key) -> Bool {
         log.push("up-sib:\{k.code}")
         false
       })
     })
     let _ = root.box(fn(wrap : view::View) {
-      let _ = on_key_up(wrap, fn(k : view::Key) -> Bool {
+      on_key_up(wrap, fn(k : view::Key) -> Bool {
         log.push("up-wrap:\{k.code}")
         false
       })
@@ -222,18 +222,18 @@ test "key_up: 200x leak check, mid-dispatch unmount (focus-chain + others), wind
   let log : Array[String] = []
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.show(fn() { mounted.get() }, fn(pane : view::View) {
-      let _ = on_key_up(pane, fn(k : view::Key) -> Bool {
+      on_key_up(pane, fn(k : view::Key) -> Bool {
         log.push("pane:\{k.code}")
         false
       })
       let _ = pane.box(fn(inner : view::View) {
-        let _ = inner.width(view::Live::Is(Some(80.0)))
+        inner.width(view::Live::Is(Some(80.0)))
         .height(view::Live::Is(Some(40.0)))
         .focusable(view::Live::Is(true), keys=0)
         // Focused inner disables/unmounts `pane` mid-dispatch and returns false: focus-chain ancestor `pane` must NOT run.
         let _ = on_key_up(inner, fn(k : view::Key) -> Bool {
           log.push("inner:\{k.code}")
-          let _ = pane.presses(view::Live::Is(false))
+          pane.presses(view::Live::Is(false))
           mounted.set(false)
           false
         })
@@ -281,7 +281,7 @@ test "key_up: 200x leak check, mid-dispatch unmount (focus-chain + others), wind
   let prev_win = window_now.now
   windows_beside.set(2, "test")
   window_now.now = 2
-  let _ = on_window_key_up(fn(_c : Int, _m : Int) -> Bool { false })
+  on_window_key_up(fn(_c : Int, _m : Int) -> Bool { false })
   let (_ta, _na, w_before) = key_up_debug_counts()
   ku_assert(w_before == 1, "secondary window listener registered")
   window_now.now = prev_win
@@ -296,7 +296,7 @@ test "key_up: 200x leak check, mid-dispatch unmount (focus-chain + others), wind
     let _ = root.box(fn(b : view::View) {
       dead_ref.v = Some(b)
       let _ = on_key_up(b, fn(_k : view::Key) -> Bool {
-        let _ = on_window_key_up(fn(c : Int, _m : Int) -> Bool {
+        on_window_key_up(fn(c : Int, _m : Int) -> Bool {
           log.push("late:\{c}")
           false
         })
@@ -323,8 +323,8 @@ test "key_up: HoldToConfirm paired down-to-up survives mid-hold focus shift" {
   let released_count = signals::ref_new(0)
   let other_got_up = signals::ref_new(0)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(btn : view::View) {
-      let _ = btn.width(view::Live::Is(Some(140.0)))
+    root.box(fn(btn : view::View) {
+      btn.width(view::Live::Is(Some(140.0)))
       .height(view::Live::Is(Some(44.0)))
       .focusable(view::Live::Is(true), keys=0)
       .on_key(fn(k : view::Key) -> Bool {
@@ -346,7 +346,7 @@ test "key_up: HoldToConfirm paired down-to-up survives mid-hold focus shift" {
       })
     })
     let _ = root.box(fn(other : view::View) {
-      let _ = other.width(view::Live::Is(Some(140.0)))
+      other.width(view::Live::Is(Some(140.0)))
       .height(view::Live::Is(Some(44.0)))
       .focusable(view::Live::Is(true), keys=0)
       let _ = on_key_up(other, fn(_k : view::Key) -> Bool {
@@ -371,8 +371,8 @@ test "key_up: exact key-down taker pairing (Probe E) and stale pairing cleared o
   let log : Array[String] = []
   let y_takes_down = signals::ref_new(true)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(y : view::View) {
-      let _ = y.on_key(fn(k : view::Key) -> Bool {
+    root.box(fn(y : view::View) {
+      y.on_key(fn(k : view::Key) -> Bool {
         log.push("down-Y:\{k.code}")
         y_takes_down.v
       })
@@ -382,7 +382,7 @@ test "key_up: exact key-down taker pairing (Probe E) and stale pairing cleared o
       })
     })
     let _ = root.box(fn(x : view::View) {
-      let _ = x.on_key(fn(k : view::Key) -> Bool {
+      x.on_key(fn(k : view::Key) -> Bool {
         log.push("down-X:\{k.code}")
         false
       })
@@ -393,7 +393,7 @@ test "key_up: exact key-down taker pairing (Probe E) and stale pairing cleared o
     })
   })
   t.draw()
-  let _ = view_key(key_escape, 0)
+  view_key(key_escape, 0)
   t.key_release(key_escape)
   ku_assert(log.contains("up-Y:17") && !log.contains("up-X:17"),
     "paired key_up must go to actual key_down taker Y, not topmost X")
@@ -401,10 +401,10 @@ test "key_up: exact key-down taker pairing (Probe E) and stale pairing cleared o
   // Probe F: press 1 taken by Y, its release is lost; press 2 is NOT taken by Y.
   // Release after press 2 must NOT pair to stale Y — normal topmost order picks X.
   log.clear()
-  let _ = view_key(key_escape, 0) // taken by Y; release intentionally lost
+  view_key(key_escape, 0) // taken by Y; release intentionally lost
   y_takes_down.v = false
   log.clear()
-  let _ = view_key(key_escape, 0) // neither X nor Y takes it -> clears stale pairing for key_escape
+  view_key(key_escape, 0) // neither X nor Y takes it -> clears stale pairing for key_escape
   t.key_release(key_escape)
   ku_assert(log.contains("up-X:17") && !log.contains("up-Y:17"),
     "subsequent unhandled press cleared stale pairing so normal topmost X handles release")

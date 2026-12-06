@@ -176,11 +176,11 @@ test "kit_sheet_place_tracks_horizontal_resize_while_open" {
   let room_w = signals::signal(400.0)
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     let _ = root.box(fn(host : view::View) -> Unit {
-      let _ = host
+      host
         .width(view::Live::By(fn() -> Option[Double] { Some(room_w.get()) }))
         .height(view::Live::Is(Some(300.0)))
       let _ = in_room(host, max_h=300.0, fn(r : view::View) -> Unit {
-        let _ = r.fills_across(view::Live::Is(true))
+        r.fills_across(view::Live::Is(true))
         let _ = sheet(r, "resize-sheet", fn() -> Bool { open.get() }, fn() -> Unit { open.set(false) }, height=180.0, fn(s : view::View) -> Unit {
           let _ = button(s, "Close", fn() -> Unit { open.set(false) })
         })
@@ -208,11 +208,11 @@ test "kit_toaster_and_scroll_area" {
   let sc = view::Scroll::new()
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     let _ = scroll_area(root, width=300.0, height=200.0, scroll=sc, fn(s : view::View) -> Unit {
-      let _ = toaster(s, "main", fn() -> Array[(String, String)] { [("t1", "Saved")] }, fn(id : String) -> Unit { dismissed.v = id })
+      toaster(s, "main", fn() -> Array[(String, String)] { [("t1", "Saved")] }, fn(id : String) -> Unit { dismissed.v = id })
       let mut i = 0
       while i < 10 {
         let idx = i
-        let _ = s.box(fn(row : view::View) -> Unit {
+        s.box(fn(row : view::View) -> Unit {
           let _ = row.height(view::Live::Is(Some(40.0)))
             .words(view::Live::Is("Row \{idx}"), look=view::words_plain)
         })
@@ -380,7 +380,7 @@ test "kit_dynamic_theme_switch" {
   let f = Field::new(text="abc")
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     ui::set_tree_theme(fn() -> ui::Theme { light_th })
-    let _ = button(root, "ThemeBtn", fn() -> Unit {})
+    button(root, "ThemeBtn", fn() -> Unit {})
     let _ = text_field(root, f, placeholder="Name", width=220.0)
   })
   let btn_light = match t.drawn_by_name("ThemeBtn") {
@@ -473,8 +473,8 @@ test "kit_icon_and_svg_icon_live_color_switch" {
   let col2 = ui::rgba(40, 180, 255, 255)
   let tint = signals::signal(col1)
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
-    let _ = icon(root, Icon::Check, size=20.0, color=view::Live::By(fn() -> Int64 { tint.get() }))
-    let _ = svg_icon(root, "M 4 4 H 20 V 20 H 4 Z", size=18.0, color=view::Live::By(fn() -> Int64 { tint.get() }), fill=true)
+    icon(root, Icon::Check, size=20.0, color=view::Live::By(fn() -> Int64 { tint.get() }))
+    svg_icon(root, "M 4 4 H 20 V 20 H 4 Z", size=18.0, color=view::Live::By(fn() -> Int64 { tint.get() }), fill=true)
     let _ = svg_icon_paths(root, ["M 4 12 H 20", "M 12 4 V 20"], size=16.0, color=view::Live::Is(col1))
   })
   let mut found_icon = false

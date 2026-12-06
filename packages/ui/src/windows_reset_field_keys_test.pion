@@ -17,7 +17,7 @@ test "empty run_let_go inside initial primary tree builder does not cancel set_v
         run_let_go()
       }
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(48.0)))
+        b.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(48.0)))
         let _ = b.words(view::Live::Is("LazyReady"))
       })
     },
@@ -34,17 +34,17 @@ test "nested set_view_app inside primary tree builder cancels outer tree and kee
   let mut replaced = false
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.owns(fn() { outer_disposed.v = outer_disposed.v + 1 })
-      let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0)))
+      root.owns(fn() { outer_disposed.v = outer_disposed.v + 1 })
+      root.box(fn(b : view::View) {
+        b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0)))
         let _ = b.words(view::Live::Is("OuterStale"))
       })
       if !replaced {
         replaced = true
         set_view_app(fn(inner : view::View) {
-          let _ = inner.owns(fn() { inner_disposed.v = inner_disposed.v + 1 })
+          inner.owns(fn() { inner_disposed.v = inner_disposed.v + 1 })
           let _ = inner.box(fn(b : view::View) {
-            let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0)))
+            b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0)))
             let _ = b.words(view::Live::Is("InnerWinner"))
           })
         })
@@ -73,13 +73,13 @@ test "focused single-line Field Enter dispatches to scoped In(\"Offers\") before
   ])
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.keymap(view::Live::Is(km))
+      root.keymap(view::Live::Is(km))
         .on_action("global.enter", fn(_a : view::ActionAt) { always_enter.v = always_enter.v + 1; true })
       let _ = root.box(fn(wrap : view::View) {
-        let _ = wrap.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(80.0)))
+        wrap.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(80.0)))
           .key_context("Offers")
           .on_action("offers.take", fn(_a : view::ActionAt) { offers_take.v = offers_take.v + 1; true }, can=fn() { offers_open.get() })
-        let _ = field(wrap, fld, label="Mention", max_lines=1, submitted=fn(_ : String) { submitted.v = submitted.v + 1 })
+        field(wrap, fld, label="Mention", max_lines=1, submitted=fn(_ : String) { submitted.v = submitted.v + 1 })
         let _ = wrap.box(fn(btn : view::View) {
           let _ = btn.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0)))
             .says(view::Live::Is(Some(view::said(view::Role::Button, label="Send"))))
@@ -142,7 +142,7 @@ test "run_let_go inside initial primary build still resets when secondary window
   let t = Tester::new(
     fn(_c : Ctx) { () },
     tree=fn(root : view::View) {
-      let _ = root.owns(fn() { outer_disposed.v = outer_disposed.v + 1 })
+      root.owns(fn() { outer_disposed.v = outer_disposed.v + 1 })
       set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
         fn(sec_root : view::View) {
           let _ = sec_root.owns(fn() { sec_disposed.v = sec_disposed.v + 1 })
@@ -170,18 +170,18 @@ test "tree_room_faults apart ignores distinct root overlay layers while catching
   // Translucent non-over_all floating bar/sheet on a separate root layer over a list button -> 0 apart: faults.
   let t_sep = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+      root.box(fn(page : view::View) {
+        page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
         let _ = page.box(fn(row : view::View) {
-          let _ = row.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(48.0)))
-          let _ = row.on_press(fn() { () })
+          row.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(48.0)))
+          row.on_press(fn() { () })
           let _ = row.says(view::Live::Is(Some(view::said(view::Role::Button, label="Row"))))
         })
       })
       let _ = root.box(fn(bar : view::View) {
-        let _ = bar.over(view::Live::Is(true)).offset(view::Live::Is((10.0, 4.0)))
-        let _ = bar.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(48.0)))
-        let _ = bar.on_press(fn() { () })
+        bar.over(view::Live::Is(true)).offset(view::Live::Is((10.0, 4.0)))
+        bar.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(48.0)))
+        bar.on_press(fn() { () })
         let _ = bar.says(view::Live::Is(Some(view::said(view::Role::Button, label="Bar"))))
       })
     },
@@ -197,17 +197,17 @@ test "tree_room_faults apart ignores distinct root overlay layers while catching
   let t_same = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
-        let _ = page.box(fn(a : view::View) {
-          let _ = a.over(view::Live::Is(true)).offset(view::Live::Is((10.0, 10.0)))
-          let _ = a.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
-          let _ = a.on_press(fn() { () })
+        page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+        page.box(fn(a : view::View) {
+          a.over(view::Live::Is(true)).offset(view::Live::Is((10.0, 10.0)))
+          a.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
+          a.on_press(fn() { () })
           let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="A"))))
         })
         let _ = page.box(fn(b : view::View) {
-          let _ = b.over(view::Live::Is(true)).offset(view::Live::Is((40.0, 20.0)))
-          let _ = b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
-          let _ = b.on_press(fn() { () })
+          b.over(view::Live::Is(true)).offset(view::Live::Is((40.0, 20.0)))
+          b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
+          b.on_press(fn() { () })
           let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="B"))))
         })
       })
@@ -231,10 +231,10 @@ test "leaves_typing modal panel handles Escape via on_key before global Keymap w
   ])
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.keymap(view::Live::Is(km))
+      root.keymap(view::Live::Is(km))
         .on_action("global.esc", fn(_a : view::ActionAt) { global_esc.v = global_esc.v + 1; true })
-      let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+      root.box(fn(page : view::View) {
+        page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
         let _ = field(page, fld, label="Composer", max_lines=3)
       })
       root.show(fn() { dialog_open.get() }, fn(dlg : view::View) {

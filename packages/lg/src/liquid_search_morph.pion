@@ -101,7 +101,7 @@ pub fn liquid_search_morph_node(
         None => ()
       }
     })
-    let _ = stage.width(view::Live::Is(Some(total_w))).height(view::Live::Is(Some(smorph_h))).shrink(view::Live::Is(0.0))
+    stage.width(view::Live::Is(Some(total_w))).height(view::Live::Is(Some(smorph_h))).shrink(view::Live::Is(0.0))
     let bar_shape = fn(node : view::View) -> view::GroundShape {
       let p = clamp(morph_way.shown_on(node), 0.0, 1.0)
       let vw = lerp(smorph_h, bar_w, p)
@@ -112,9 +112,9 @@ pub fn liquid_search_morph_node(
         view::GroundShape::{ dx: 0.0, dy: 0.0, dw, dh: 0.0, corners: Some((smorph_r, smorph_r, smorph_r, smorph_r)) }
       }
     }
-    let _ = stage.box(fn(shadows : view::View) -> Unit {
-      let _ = shadows.over(view::Live::Is(true)).points(view::Live::Is(false))
-      let _ = shadows.box(fn(bs : view::View) -> Unit {
+    stage.box(fn(shadows : view::View) -> Unit {
+      shadows.over(view::Live::Is(true)).points(view::Live::Is(false))
+      shadows.box(fn(bs : view::View) -> Unit {
         let _ = bs
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(bar_w)))
@@ -125,7 +125,7 @@ pub fn liquid_search_morph_node(
         .ground_drawn(view::Live::By(fn() { bar_shape(bs) }))
       })
       let _ = shadows.box(fn(cs : view::View) -> Unit {
-        let _ = cs
+        cs
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(smorph_h)))
         .height(view::Live::Is(Some(smorph_h)))
@@ -139,7 +139,7 @@ pub fn liquid_search_morph_node(
         let _ = cs.moved_by(cancel_move, cancel_end)
       })
     })
-    let _ = stage.box(fn(bg : view::View) -> Unit {
+    stage.box(fn(bg : view::View) -> Unit {
       let _ = bg
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
@@ -153,8 +153,8 @@ pub fn liquid_search_morph_node(
       }))
       .ground_drawn(view::Live::By(fn() { bar_shape(bg) }))
     })
-    let _ = stage.box(fn(cg : view::View) -> Unit {
-      let _ = cg
+    stage.box(fn(cg : view::View) -> Unit {
+      cg
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
       .width(view::Live::Is(Some(smorph_h)))
@@ -177,9 +177,9 @@ pub fn liquid_search_morph_node(
       let _ = cg.moved_by(cancel_move, cancel_end)
     })
     let _ = stage.box(fn(fg : view::View) -> Unit {
-      let _ = fg.over(view::Live::Is(true))
-      let _ = fg.box(fn(lead_ic : view::View) -> Unit {
-        let _ = lead_ic
+      fg.over(view::Live::Is(true))
+      fg.box(fn(lead_ic : view::View) -> Unit {
+        lead_ic
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
         .width(view::Live::Is(Some(smorph_h)))
@@ -205,7 +205,7 @@ pub fn liquid_search_morph_node(
       fg.show(
         fn() { !expanded() },
         fn(col_host : view::View) -> Unit {
-          let _ = col_host
+          col_host
           .over(view::Live::Is(true))
           .width(view::Live::Is(Some(smorph_h)))
           .height(view::Live::Is(Some(smorph_h)))
@@ -222,7 +222,7 @@ pub fn liquid_search_morph_node(
               b.reacts(at_start=false, fn() { btn.pressed() }, fn(p : Bool) -> Unit {
                 orb_press.go(b, if p { 1.0 } else { 0.0 }, motion::snappy_damped)
               })
-              let _ = b
+              b
               .width(view::Live::Is(Some(smorph_h)))
               .height(view::Live::Is(Some(smorph_h)))
               .radius(view::Live::Is(smorph_r))
@@ -237,9 +237,9 @@ pub fn liquid_search_morph_node(
       fg.show(
         fn() { expanded() },
         fn(exp_host : view::View) -> Unit {
-          let _ = exp_host.over(view::Live::Is(true)).points(view::Live::By(fn() { expanded() }))
-          let _ = exp_host.box(fn(bar_fg : view::View) -> Unit {
-            let _ = bar_fg
+          exp_host.over(view::Live::Is(true)).points(view::Live::By(fn() { expanded() }))
+          exp_host.box(fn(bar_fg : view::View) -> Unit {
+            bar_fg
             .over(view::Live::Is(true))
             .row(view::Live::Is(true))
             .width(view::Live::Is(Some(bar_w)))
@@ -248,9 +248,9 @@ pub fn liquid_search_morph_node(
             .gap(view::Live::Is(8.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .alpha(view::Live::By(fn() { ctab_smoothstep(0.30, 0.78, morph_way.shown_on(bar_fg)) }))
-            let _ = bar_fg.box(fn(fwrap : view::View) -> Unit {
+            bar_fg.box(fn(fwrap : view::View) -> Unit {
               let text_dy = dmax(0.0, (smorph_h - type_body * 1.4) / 2.0)
-              let _ = fwrap
+              fwrap
               .grow(view::Live::Is(1.0))
               .basis(view::Live::Is(Some(0.0)))
               .shrink(view::Live::Is(1.0))
@@ -273,7 +273,7 @@ pub fn liquid_search_morph_node(
                   (colors_for(d).content, ovl_muted_ink(d), colors_for(d).accent)
                 },
               )
-              let _ = typed
+              typed
               .min_height(view::Live::Is(Some(36.0)))
               .drawn_off(view::Live::Is((0.0, text_dy)))
               .ink(view::Live::By(fn() {
@@ -295,12 +295,12 @@ pub fn liquid_search_morph_node(
             )
           })
           let _ = exp_host.box(fn(cancel_host : view::View) -> Unit {
-            let _ = cancel_host
+            cancel_host
             .over(view::Live::Is(true))
             .width(view::Live::Is(Some(smorph_h)))
             .height(view::Live::Is(Some(smorph_h)))
             .alpha(view::Live::By(fn() { ctab_smoothstep(0.35, 0.85, morph_way.shown_on(cancel_host)) }))
-            let _ = cancel_host.moved_by(cancel_move, cancel_end)
+            cancel_host.moved_by(cancel_move, cancel_end)
             let _ = headless::button(
               cancel_host,
               cancel_label,
@@ -312,14 +312,14 @@ pub fn liquid_search_morph_node(
                 b.reacts(at_start=false, fn() { btn.pressed() }, fn(p : Bool) -> Unit {
                   cancel_press.go(b, if p { 1.0 } else { 0.0 }, motion::snappy_damped)
                 })
-                let _ = b
+                b
                 .width(view::Live::Is(Some(smorph_h)))
                 .height(view::Live::Is(Some(smorph_h)))
                 .radius(view::Live::Is(smorph_r))
                 .lines_up(view::Live::Is(Some(view::Along::Middle)))
                 .lies_along(view::Live::Is(view::Lies::Middle))
                 .scale(view::Live::By(fn() { 1.0 - 0.06 * clamp(cancel_press.shown(b), 0.0, 1.0) }))
-                let _ = b.box(fn(ic : view::View) -> Unit {
+                b.box(fn(ic : view::View) -> Unit {
                   let _ = ic
                   .width(view::Live::Is(Some(14.0)))
                   .height(view::Live::Is(Some(14.0)))

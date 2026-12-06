@@ -125,7 +125,7 @@ test "first window hidden on close while one beside is open: the run goes on, br
   set_window_tree(fn(wid : Int, _what : String) {
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
+        b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
         let _ = b.words(view::Live::By(fn() { "tap \{wid} " + presses.get().to_string() }))
       }).on_press(fn() { presses.set(presses.get() + 1) })
     }
@@ -178,12 +178,12 @@ test "first window hidden on close while one beside is open: the run goes on, br
 test "at_moment of every window comes while the others draw: the first's timer with a window beside open" {
   let fired : Array[String] = []
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.words(view::Live::Is("first"))
+    root.words(view::Live::Is("first"))
     let _ = root.at_moment(root.cause_at() + 500.0, fn() { fired.push("first") })
   }, windows_beside=true)
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
-      let _ = root.words(view::Live::Is("beside"))
+      root.words(view::Live::Is("beside"))
       let _ = root.at_moment(root.cause_at() + 300.0, fn() { fired.push("beside") })
     }
   })
@@ -220,7 +220,7 @@ test "native views: a page's view in a window beside the first never takes a pre
   let presses = signals::signal(0)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
+      b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
       let _ = b.words(view::Live::By(fn() { "first \{presses.get()}" }))
     }).on_press(fn() { presses.set(presses.get() + 1) })
   }, windows_beside=true)

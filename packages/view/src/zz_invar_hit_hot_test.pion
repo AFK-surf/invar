@@ -8,14 +8,14 @@ fn hit_hot_tree(rows : Int) -> (Tree, Array[NodeId]) {
   let side = Scroll::new()
   let row_ids : Array[NodeId] = []
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(1200.0))).height(Is(Some(800.0))).row(Is(true))
-    let _ = root.box(fn(sb : View) {
+    root.width(Is(Some(1200.0))).height(Is(Some(800.0))).row(Is(true))
+    root.box(fn(sb : View) {
       let _ = sb.width(Is(Some(240.0))).height(Is(Some(800.0)))
       .scrolls(side, fn(held : View) {
         for i in 0..<400 {
-          let _ = held.box(fn(r : View) {
-            let _ = r.height(Is(Some(28.0))).row(Is(true)).on_press(fn() { () })
-            let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(20.0))).height(Is(Some(20.0))) })
+          held.box(fn(r : View) {
+            r.height(Is(Some(28.0))).row(Is(true)).on_press(fn() { () })
+            r.box(fn(c : View) { let _ = c.width(Is(Some(20.0))).height(Is(Some(20.0))) })
             let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(160.0))).height(Is(Some(20.0))) })
           })
           let _ = i
@@ -26,12 +26,12 @@ fn hit_hot_tree(rows : Int) -> (Tree, Array[NodeId]) {
       let _ = mb.width(Is(Some(960.0))).height(Is(Some(800.0)))
       .scrolls(main, fn(held : View) {
         for i in 0..<rows {
-          let _ = held.box(fn(r : View) {
+          held.box(fn(r : View) {
             row_ids.push(r.id())
-            let _ = r.height(Is(Some(28.0))).row(Is(true)).on_press(fn() { () })
+            r.height(Is(Some(28.0))).row(Is(true)).on_press(fn() { () })
             for k in 0..<6 {
-              let _ = r.box(fn(cell : View) {
-                let _ = cell.width(Is(Some(150.0))).height(Is(Some(24.0)))
+              r.box(fn(cell : View) {
+                cell.width(Is(Some(150.0))).height(Is(Some(24.0)))
                 let _ = cell.box(fn(ink : View) { let _ = ink.width(Is(Some(120.0))).height(Is(Some(16.0))) })
               })
               let _ = k
@@ -45,7 +45,7 @@ fn hit_hot_tree(rows : Int) -> (Tree, Array[NodeId]) {
       })
     })
   })
-  let _ = tree.frame(1200.0, 800.0, now=0.0)
+  tree.frame(1200.0, 800.0, now=0.0)
   (tree, row_ids)
 }
 
@@ -167,35 +167,35 @@ test "hit hot marks: presses, leaving, coming back, left out, bones, drawn clear
   let parked_box : signals::Ref[Option[View]] = ref_new(None)
   let t = Tree::new(
     fn(root : View) {
-      let _ = root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+      root.width(Is(Some(400.0))).height(Is(Some(400.0)))
       holder.v = Some(root)
-      let _ = root.box(fn(p : View) {
-        let _ = p.presses(Live::By(fn() { takes.get() }))
+      root.box(fn(p : View) {
+        p.presses(Live::By(fn() { takes.get() }))
         let _ = p.box(fn(b : View) { let _ = b.width(Is(Some(40.0))).height(Is(Some(20.0))).on_press(fn() { () }) })
       })
       root.show(fn() { shown.get() }, fn(v : View) {
-        let _ = v.width(Is(Some(60.0))).height(Is(Some(20.0))).on_press(fn() { () }).drawn_clear_of(root)
+        v.width(Is(Some(60.0))).height(Is(Some(20.0))).on_press(fn() { () }).drawn_clear_of(root)
         let _ = v.box(fn(k : View) { let _ = k.width(Is(Some(10.0))).height(Is(Some(10.0))).drawn_clear_while(v, Live::By(fn() { clear_on.get() })) })
       }, leave=200.0)
-      let _ = root.box(fn(r : View) {
-        let _ = r.row(Is(true)).fits(Is(true)).width(Live::By(fn() { Some(room.get()) })).height(Is(Some(20.0)))
+      root.box(fn(r : View) {
+        r.row(Is(true)).fits(Is(true)).width(Live::By(fn() { Some(room.get()) })).height(Is(Some(20.0)))
         for _ in 0..<3 {
-          let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(100.0))).height(Is(Some(20.0))).drops(Is(1)).on_press(fn() { () }) })
+          r.box(fn(c : View) { let _ = c.width(Is(Some(100.0))).height(Is(Some(20.0))).drops(Is(1)).on_press(fn() { () }) })
         }
       })
-      let _ = root.box(fn(bx : View) {
-        let _ = bx.bones(Live::By(fn() { bones.get() }))
+      root.box(fn(bx : View) {
+        bx.bones(Live::By(fn() { bones.get() }))
         let _ = bx.box(fn(c : View) { let _ = c.width(Is(Some(10.0))).height(Is(Some(10.0))) })
       })
-      let _ = root.box(fn(pk : View) {
+      root.box(fn(pk : View) {
         parked_box.v = Some(pk)
-        let _ = pk.presses(Is(false)).drawn_clear_of(root)
+        pk.presses(Is(false)).drawn_clear_of(root)
         let _ = pk.box(fn(c : View) { let _ = c.width(Is(Some(10.0))).height(Is(Some(10.0))).presses(Is(false)) })
       })
       root.show(fn() { extra.get() % 2 == 1 }, fn(v : View) {
-        let _ = v.presses(Is(false)).drawn_clear_of(root)
+        v.presses(Is(false)).drawn_clear_of(root)
         for _ in 0..<4 {
-          let _ = v.box(fn(c : View) { let _ = c.width(Is(Some(5.0))).height(Is(Some(5.0))).presses(Is(false)) })
+          v.box(fn(c : View) { let _ = c.width(Is(Some(5.0))).height(Is(Some(5.0))).presses(Is(false)) })
         }
       })
     },
@@ -204,7 +204,7 @@ test "hit hot marks: presses, leaving, coming back, left out, bones, drawn clear
   let mut now = 0.0
   let seen : Array[(String, Int, Int, Int)] = []
   let step = fn(label : String) {
-    let _ = t.frame(400.0, 400.0, now=now)
+    t.frame(400.0, 400.0, now=now)
     hot_check(t, label)
     let (m, c, b) = hot_recount(t)
     seen.push((label, m, c, b))
@@ -252,7 +252,7 @@ test "hit hot marks: presses, leaving, coming back, left out, bones, drawn clear
   root.take_in(pk)
   wake()
   step("taken in")
-  let _ = root.park(pk)
+  root.park(pk)
   pk.retire_parked()
   t.drain_parked_garbage()
   step("retired")
@@ -297,26 +297,26 @@ test "hit hot marks: presses, leaving, coming back, left out, bones, drawn clear
 fn hit_escape_tree(outer : Scroll, inner : Scroll, anchor : signals::Ref[NodeId]) -> Tree {
   let t = Tree::new(
     fn(root : View) {
-      let _ = root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+      root.width(Is(Some(400.0))).height(Is(Some(400.0)))
       // a top bar: a small target at its foot, reached from round it over the column under it
-      let _ = root.box(fn(bar : View) {
-        let _ = bar.height(Is(Some(40.0))).row(Is(true))
+      root.box(fn(bar : View) {
+        bar.height(Is(Some(40.0))).row(Is(true))
         let _ = bar.box(fn(b : View) { let _ = b.width(Is(Some(12.0))).height(Is(Some(12.0))).margin(Is((100.0, 28.0, 0.0, 0.0))).on_press(fn() { () }) })
       })
-      let _ = root.box(fn(mid : View) {
-        let _ = mid.row(Is(true)).height(Is(Some(260.0)))
-        let _ = mid.box(fn(col : View) {
+      root.box(fn(mid : View) {
+        mid.row(Is(true)).height(Is(Some(260.0)))
+        mid.box(fn(col : View) {
           let _ = col.width(Is(Some(260.0))).height(Is(Some(260.0)))
           .scrolls(outer, fn(held : View) {
             for i in 0..<30 {
-              let _ = held.box(fn(r : View) {
+              held.box(fn(r : View) {
                 if i == 3 {
                   anchor.v = r.id()
                 }
-                let _ = r.height(Is(Some(28.0))).row(Is(true)).on_press(fn() { () })
+                r.height(Is(Some(28.0))).row(Is(true)).on_press(fn() { () })
                 // a small target at the column's right edge, and one wider than its row
-                let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(240.0))).height(Is(Some(20.0))) })
-                let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(12.0))).height(Is(Some(12.0))).on_press(fn() { () }) })
+                r.box(fn(c : View) { let _ = c.width(Is(Some(240.0))).height(Is(Some(20.0))) })
+                r.box(fn(c : View) { let _ = c.width(Is(Some(12.0))).height(Is(Some(12.0))).on_press(fn() { () }) })
                 if i == 2 {
                   let _ = r.box(fn(wide : View) { let _ = wide.width(Is(Some(500.0))).height(Is(Some(10.0))).shrink(Is(0.0)).on_drag(fn(_) { () }) })
                 }
@@ -329,13 +329,13 @@ fn hit_escape_tree(outer : Scroll, inner : Scroll, anchor : signals::Ref[NodeId]
                 }
                 if i == 8 {
                   // a column in the column, a node in it taking only a wheel
-                  let _ = r.height(Is(Some(90.0)))
+                  r.height(Is(Some(90.0)))
                   let _ = r.box(fn(c2 : View) {
                     let _ = c2.width(Is(Some(120.0))).height(Is(Some(80.0)))
                     .scrolls(inner, fn(h2 : View) {
                       for j in 0..<12 {
-                        let _ = h2.box(fn(r2 : View) {
-                          let _ = r2.height(Is(Some(20.0))).on_press(fn() { () })
+                        h2.box(fn(r2 : View) {
+                          r2.height(Is(Some(20.0))).on_press(fn() { () })
                           let _ = j
                         })
                       }
@@ -352,15 +352,15 @@ fn hit_escape_tree(outer : Scroll, inner : Scroll, anchor : signals::Ref[NodeId]
         })
         // what bounds input, a child wider than it
         let _ = mid.box(fn(bx : View) {
-          let _ = bx.width(Is(Some(80.0))).height(Is(Some(100.0))).bounds_input(Is(true))
+          bx.width(Is(Some(80.0))).height(Is(Some(100.0))).bounds_input(Is(true))
           let _ = bx.box(fn(c : View) { let _ = c.width(Is(Some(130.0))).height(Is(Some(150.0))).shrink(Is(0.0)).on_press(fn() { () }) })
         })
       })
       // a node taking only a wheel, nothing taking input round it
       let _ = root.box(fn(plain : View) {
-        let _ = plain.height(Is(Some(40.0)))
-        let _ = plain.box(fn(w : View) { let _ = w.width(Is(Some(100.0))).height(Is(Some(30.0))).on_wheel(fn(_) { () }) })
-        let _ = plain.box(fn(h : View) { let _ = h.width(Is(Some(60.0))).height(Is(Some(30.0))) ; let _ = h.hosted() })
+        plain.height(Is(Some(40.0)))
+        plain.box(fn(w : View) { let _ = w.width(Is(Some(100.0))).height(Is(Some(30.0))).on_wheel(fn(_) { () }) })
+        let _ = plain.box(fn(h : View) { h.width(Is(Some(60.0))).height(Is(Some(30.0))) ; let _ = h.hosted() })
       })
     },
     time=fn() { 0.0 },
@@ -379,7 +379,7 @@ fn hit_grid(t : Tree, now : Double) -> (Array[Target], Array[Option[NodeId]], Ar
     while x < 412.0 {
       found.push(t.target_at(x, y))
       points.push(t.points_over(x, y))
-      let _ = t.wheel_at(x, y, 0.0, 0.0, 0, now)
+      t.wheel_at(x, y, 0.0, 0.0, 0, now)
       wheels.push(if wheel_last.found_at >= 0 { wheel_last.found_at * 1000 + wheel_last.found_gen } else { -1 })
       x = x + 5.0
     }
@@ -414,13 +414,13 @@ test "hit walks passing over what holds nothing found there find what the whole 
   let inner = Scroll::new()
   let anchor : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
   let t = hit_escape_tree(outer, inner, anchor)
-  let _ = t.frame(400.0, 400.0, now=0.0)
+  t.frame(400.0, 400.0, now=0.0)
   hit_grid_same(t, 0.0, "at rest")
   // scrolled: rows under the column's top and foot, the column in it scrolled too
-  let _ = t.wheel_at(100.0, 150.0, 0.0, 130.0, 0, 10.0)
-  let _ = t.frame(400.0, 400.0, now=2000.0)
-  let _ = t.wheel_at(100.0, 150.0, 0.0, 30.0, 0, 2010.0)
-  let _ = t.frame(400.0, 400.0, now=4000.0)
+  t.wheel_at(100.0, 150.0, 0.0, 130.0, 0, 10.0)
+  t.frame(400.0, 400.0, now=2000.0)
+  t.wheel_at(100.0, 150.0, 0.0, 30.0, 0, 2010.0)
+  t.frame(400.0, 400.0, now=4000.0)
   debug_assert(outer.at(t) > 0.0, "outer scrolled")
   hit_grid_same(t, 4000.0, "scrolled")
   hit_walk_whole.v = false
@@ -432,8 +432,8 @@ test "a wheel over a node taking only a wheel, inside nothing taking input, stil
   let inner = Scroll::new()
   let anchor : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
   let t = hit_escape_tree(outer, inner, anchor)
-  let _ = t.frame(400.0, 400.0, now=0.0)
-  let _ = t.wheel_at(40.0, 315.0, 0.0, 0.0, 0, 0.0)
+  t.frame(400.0, 400.0, now=0.0)
+  t.wheel_at(40.0, 315.0, 0.0, 0.0, 0, 0.0)
   debug_assert(wheel_last.found_at >= 0 && t.nodes[wheel_last.found_at].input.on_wheel is Some(_), "the wheel-only node was found")
   debug_assert(t.nodes[wheel_last.found_at].inputs_in == 0, "it takes no other input")
   t.dispose()
@@ -444,7 +444,7 @@ test "Tree::projected nested inside a column's offset keeps the outer chain and 
   let inner = Scroll::new()
   let anchor : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
   let t = hit_escape_tree(outer, inner, anchor)
-  let _ = t.frame(400.0, 400.0, now=0.0)
+  t.frame(400.0, 400.0, now=0.0)
   let row = anchor.v
   let before = t.drawn_place(row)
   // the column's offset read, as a host's may, asks where another is (a call of Tree::projected inside another)
@@ -487,15 +487,15 @@ test "Tree::withins_told: a row told first that scrolls the column its group is 
   let rows = 20
   for _ in 0..<rows { seen.push(false) }
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(200.0))).height(Is(Some(100.0)))
+    root.width(Is(Some(200.0))).height(Is(Some(100.0)))
     let _ = root.box(fn(col : View) {
       let _ = col.fill().scrolls(scroll, bar=tree_bench_bar(), fn(held : View) {
         // (the rows inside one group the column moves: where the group is placed is what a pass keeps for them all)
         let _ = held.box(fn(group : View) {
           for i in 0..<rows {
-            let _ = group.box(fn(r : View) {
+            group.box(fn(r : View) {
               ids.push(r.id())
-              let _ = r.height(Is(Some(20.0)))
+              r.height(Is(Some(20.0)))
               r.reacts(fn() { r.pointer_within() }, fn(on) {
                 seen[i] = on
                 // (told as it is where it is now, read afresh as it is told)
@@ -516,11 +516,11 @@ test "Tree::withins_told: a row told first that scrolls the column its group is 
       })
     })
   })
-  let _ = t.frame(200.0, 100.0, now=0.0)
+  t.frame(200.0, 100.0, now=0.0)
   tree_ref.v = Some(t)
   // (one pass, nothing else run: the rows told after the one that scrolls are told where they are now)
   t.pointer_xy = (50.0, 30.0)
-  let _ = t.withins_told()
+  t.withins_told()
   debug_assert(moved.untracked(), "the row under the pointer scrolled its column")
   debug_assert(stale.length() == 0, "told from where it was before the column moved: " + stale.join(", "))
   // (every row told after the one that scrolled reads where it is now: the one the pointer is over after the scroll,
@@ -530,7 +530,7 @@ test "Tree::withins_told: a row told first that scrolls the column its group is 
     debug_assert(seen[i] == fresh, "row \{i}: told \{seen[i]}, where it is now \{fresh}")
   }
   debug_assert(seen[6], "row 6 is under the pointer after the column moved by 100, told in the same pass")
-  let _ = t.withins_told()
+  t.withins_told()
   debug_assert(!seen[1] && seen[6], "the pass after tells the one that scrolled it is no longer under the pointer")
   // (what a pass kept of where holders are placed is let go with the tree)
   t.dispose()

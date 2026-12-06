@@ -77,7 +77,7 @@ test "a closing mark fits at a line's end without its empty half, the line as wi
 }
 
 test "words on one line that fit keep their width; a label's closing mark is its own" {
-  let _ = edges_spaced()
+  edges_spaced()
   debug_assert((layout_text("\u{4F60}\u{597D}\u{3002}", 16.0, 400, 300.0, true).w - 48.0).abs() < 1.0e-6, "single line wrapped width mismatch")
   debug_assert((layout_text("\u{4F60}\u{597D}\u{3002}", 16.0, 400, 300.0, false).w - 48.0).abs() < 1.0e-6, "single line nowrap width mismatch")
   debug_assert((layout_text("\u{FF08}\u{597D}\u{FF09}", 16.0, 400, 300.0, true).w - 48.0).abs() < 1.0e-6, "bracketed label width mismatch")
@@ -86,14 +86,14 @@ test "words on one line that fit keep their width; a label's closing mark is its
 }
 
 test "the eighth of an em before a Latin letter is not at a line's end" {
-  let _ = edges_spaced()
+  edges_spaced()
   let tl = layout_text("\u{4E00}\u{4E8C}\u{4E09}ab", 16.0, 400, 48.0, true)
   debug_assert(edges_str_arr_eq(edges_lines(tl), ["\u{4E00}\u{4E8C}\u{4E09}", "ab"]), "CJK-Latin trail wrap mismatch")
   debug_assert((tl.line_w[0] - 48.0).abs() < 1.0e-6, "CJK-Latin line 0 width mismatch")
 }
 
 test "a wrapped line starting with an opening mark starts with its ink, its cell inside the line" {
-  let _ = edges_spaced()
+  edges_spaced()
   let tl = layout_text("\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{FF08}\u{4E94}\u{FF09}", 16.0, 400, 64.0, true)
   debug_assert(edges_str_arr_eq(edges_lines(tl), ["\u{4E00}\u{4E8C}\u{4E09}\u{56DB}", "\u{FF08}\u{4E94}\u{FF09}"]), "space-first wrapped lines mismatch")
   debug_assert((tl.xs[4] - 0.0).abs() < 1.0e-6, "opening mark xs mismatch")
@@ -109,7 +109,7 @@ test "a wrapped line starting with an opening mark starts with its ink, its cell
 }
 
 test "a finger on the left half of the character after a wrapped line's opening mark picks that character's word" {
-  let _ = edges_spaced()
+  edges_spaced()
   let tl = layout_text("\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{FF08}\u{4E94}\u{FF09}", 16.0, 400, 64.0, true)
   let len = utf16::len(tl.text)
   debug_assert(tl.picked_at(12.0, 1, len) == 5, "picked_at(12.0) should pick character after opening mark")
@@ -117,7 +117,7 @@ test "a finger on the left half of the character after a wrapped line's opening 
 }
 
 test "an opening mark starting a text or a line after a line break keeps its empty half" {
-  let _ = edges_spaced()
+  edges_spaced()
   let first = layout_text("\u{FF08}\u{4E00}\u{FF09}", 16.0, 400, 300.0, true)
   debug_assert((first.xs[1] - 16.0).abs() < 1.0e-6 && (first.pen_x(0) - 0.0).abs() < 1.0e-6, "start-of-text opening mark must keep full em")
   let after_break = layout_text("\u{4E00}\n\u{FF08}\u{4E8C}\u{FF09}", 16.0, 400, 300.0, true)
@@ -125,7 +125,7 @@ test "an opening mark starting a text or a line after a line break keeps its emp
 }
 
 test "a closing bracket before an ASCII stop its empty half narrower" {
-  let _ = edges_spaced()
+  edges_spaced()
   debug_assert(opt_dbl_arr_eq(shape("\u{FF08}\u{597D}\u{FF09},", 16.0, 400).adv, [16.0, 16.0, 8.0, 8.0]), "closing paren before comma mismatch")
   debug_assert(opt_dbl_arr_eq(shape("\u{300D}.", 16.0, 400).adv, [8.0, 8.0]), "closing corner bracket before period mismatch")
   debug_assert(opt_dbl_arr_eq(shape("\u{597D}\u{FF09}!", 16.0, 400).adv, [16.0, 8.0, 8.0]), "closing paren before bang mismatch")
@@ -134,7 +134,7 @@ test "a closing bracket before an ASCII stop its empty half narrower" {
 }
 
 test "marks where two runs meet are set closer as within one run" {
-  let _ = edges_spaced()
+  edges_spaced()
   let split_adv = edges_spaced_rich([text::plain("\u{300C}\u{597D}\u{300D}"), text::plain("\u{FF0C}\u{518D}")])
   let joined_adv = edges_spaced_rich([text::plain("\u{300C}\u{597D}\u{300D}\u{FF0C}\u{518D}")])
   debug_assert(opt_dbl_arr_eq(split_adv, joined_adv), "cross-run closing+stop must match single run")
@@ -162,7 +162,7 @@ test "code on no ground parted from Han beside it by an eighth of the words' em,
 }
 
 test "a paragraph of runs fits a closing mark at its line's end without its empty half, and starts a wrapped line with an opening mark's ink" {
-  let _ = edges_spaced()
+  edges_spaced()
   let r = edges_one_rich([text::plain("\u{4E00}\u{4E8C}\u{4E09}"), text::plain("\u{3002}\u{56DB}\u{4E94}\u{516D}\u{FF08}\u{4E03}\u{FF09}")])
   let lay = rich_lines(r, rich_prep(r, one=false), 35.0)
   debug_assert(opt_int_arr_eq(lay.line_start, [0, 4, 7]), "rich allow-end/space-first line_start mismatch")
@@ -175,7 +175,7 @@ test "a paragraph of runs fits a closing mark at its line's end without its empt
 }
 
 test "a line with nowhere to break is cut after a delimiter, then between a word's parts, not mid-letter" {
-  let _ = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  Tester::new(fn(_) { () }, w=300.0, h=300.0)
   let tl = layout_text("aaaa_bbbbCcc", 10.0, 400, 50.0, true)
   debug_assert(edges_str_arr_eq(edges_lines(tl), ["aaaa_", "bbbbCcc"]), "delimiter emergency break mismatch")
   let camel = layout_text("aaaaaabbbbCcc", 10.0, 400, 50.0, true)

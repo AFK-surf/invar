@@ -7,15 +7,15 @@ test "look-only Paint/Alpha event bursts skip withins_laid and coalesce until fr
   let tick = signals::signal(0, same=fn(a : Int, b : Int) -> Bool { a == b })
   let within = ref_new(false)
   let t = Tree::new(fn(root : View) {
-    let _ = root.lines_up(Is(Some(Along::Start)))
-    let _ = root.box(fn(n : View) {
-      let _ = n.width(Is(Some(40.0))).height(Is(Some(20.0)))
+    root.lines_up(Is(Some(Along::Start)))
+    root.box(fn(n : View) {
+      n.width(Is(Some(40.0))).height(Is(Some(20.0)))
       n.reacts(fn() { n.pointer_within() }, fn(v : Bool) { within.v = v })
     })
     let mut i = 0
     while i < 8 {
       let idx = i
-      let _ = root.box(fn(row : View) {
+      root.box(fn(row : View) {
         let _ = row
           .width(Is(Some(80.0)))
           .height(Is(Some(20.0)))
@@ -25,9 +25,9 @@ test "look-only Paint/Alpha event bursts skip withins_laid and coalesce until fr
       i = i + 1
     }
   })
-  let _ = t.frame(300.0, 300.0, now=10.0)
+  t.frame(300.0, 300.0, now=10.0)
   t.point_at(10.0, 10.0)
-  let _ = t.frame(300.0, 300.0, now=12.0)
+  t.frame(300.0, 300.0, now=12.0)
   debug_assert(within.v, "pointer starts inside box")
 
   // 5 consecutive look-only events between frames: zero eager withins_laid passes.
@@ -43,7 +43,7 @@ test "look-only Paint/Alpha event bursts skip withins_laid and coalesce until fr
     "look-only Ground/Alpha event burst must not trigger eager withins_laid passes",
   )
   debug_assert(!t.hits_place_due, "hits_place_due must stay false for look-only changes")
-  let _ = t.frame(300.0, 300.0, now=26.0)
+  t.frame(300.0, 300.0, now=26.0)
   debug_assert(
     t.work().passes == passes0 + 1,
     "next frame should coalesce all 5 look-only events into 1 compositing pass",
@@ -55,18 +55,18 @@ test "Paint binding under Pivot::Drawn ancestor still triggers withins_laid" {
   let fill = signals::signal(0L, same=fn(a : Int64, b : Int64) -> Bool { a == b })
   let within = ref_new(false)
   let t = Tree::new(fn(root : View) {
-    let _ = root.lines_up(Is(Some(Along::Start)))
+    root.lines_up(Is(Some(Along::Start)))
     let _ = root.box(fn(scaled : View) {
-      let _ = scaled.width(Is(Some(100.0))).height(Is(Some(40.0))).scale(Is(0.5), about=Pivot::Drawn)
+      scaled.width(Is(Some(100.0))).height(Is(Some(40.0))).scale(Is(0.5), about=Pivot::Drawn)
       let _ = scaled.box(fn(child : View) {
-        let _ = child.width(Is(Some(40.0))).height(Is(Some(40.0))).ground(By(fn() { fill.get() }))
+        child.width(Is(Some(40.0))).height(Is(Some(40.0))).ground(By(fn() { fill.get() }))
         child.reacts(fn() { child.pointer_within() }, fn(v : Bool) { within.v = v })
       })
     })
   })
-  let _ = t.frame(300.0, 300.0, now=10.0)
+  t.frame(300.0, 300.0, now=10.0)
   t.point_at(20.0, 20.0)
-  let _ = t.frame(300.0, 300.0, now=12.0)
+  t.frame(300.0, 300.0, now=12.0)
 
   // Changing Ground from transparent (draws_of=false) to opaque (draws_of=true) under Pivot::Drawn
   // shifts the ancestor's drawn pivot via drawn_stale_from, so has_withins_work must still settle eagerly.
@@ -87,9 +87,9 @@ test "active pointer skips withins_laid and withins_restored for look-only chang
   let within = ref_new(false)
   let t = Tree::new(
     fn(root : View) {
-      let _ = root.lines_up(Is(Some(Along::Start)))
+      root.lines_up(Is(Some(Along::Start)))
       // Look-only animated spinner/fade reading beat/clock: must not trigger withins_restored pass.
-      let _ = root.box(fn(b : View) {
+      root.box(fn(b : View) {
         let _ = b
           .width(Is(Some(20.0)))
           .height(Is(Some(20.0)))
@@ -98,7 +98,7 @@ test "active pointer skips withins_laid and withins_restored for look-only chang
       })
       // Hit-moving target watched by pointer_within.
       let _ = root.box(fn(n : View) {
-        let _ = n.width(Is(Some(60.0))).height(Is(Some(40.0))).offset(By(fn() { (0.0, shift_y.get()) }))
+        n.width(Is(Some(60.0))).height(Is(Some(40.0))).offset(By(fn() { (0.0, shift_y.get()) }))
         n.reacts(fn() { n.pointer_within() }, fn(v : Bool) { within.v = v })
       })
     },
@@ -106,9 +106,9 @@ test "active pointer skips withins_laid and withins_restored for look-only chang
   )
   t.at(30.0)
   t.beat_set(30.0)
-  let _ = t.frame(300.0, 300.0, now=10.0)
+  t.frame(300.0, 300.0, now=10.0)
   t.point_at(20.0, 35.0)
-  let _ = t.frame(300.0, 300.0, now=10.0)
+  t.frame(300.0, 300.0, now=10.0)
   debug_assert(within.v, "pointer starts inside target box")
 
   // 1. Paint-only (Ground) and look-only Place (Alpha) events with active pointer: zero withins passes.
@@ -140,13 +140,13 @@ test "active pointer skips withins_laid and withins_restored for look-only chang
 test "Tree::pull and Tree::settle_bindings_at time tree bindings without double-counting" {
   let label = signals::signal("a", same=fn(a : String, b : String) -> Bool { a == b })
   let t = Tree::new(fn(root : View) {
-    let _ = root.transitions_only()
-    let _ = root.laid_before_moves()
+    root.transitions_only()
+    root.laid_before_moves()
     let _ = root.box(fn(b : View) {
       let _ = b.width(Is(Some(100.0))).height(Is(Some(30.0))).words(By(fn() { label.get() }))
     })
   })
-  let _ = t.frame(300.0, 300.0, now=0.0)
+  t.frame(300.0, 300.0, now=0.0)
 
   let clock = ref_new(0.0)
   let calls = ref_new(0)

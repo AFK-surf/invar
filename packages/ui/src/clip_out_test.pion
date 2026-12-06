@@ -15,7 +15,6 @@ test "ui: View::clip_out emits negative orc, keeps corner crescents visible, and
         .clips(view::Live::Is(true))
         .radius(view::Live::Is(40.0))
         .clip_out(view::Live::Is(Some((100.0, 4.0, 100.0, 72.0, 36.0))))
-        |> ignore
       bar.box(fn(child) {
         child
           .width(view::Live::Is(Some(300.0)))
@@ -87,9 +86,8 @@ test "ui: View::clip_out preserves ancestor rounded outer clip on padded clipped
         .radius(view::Live::Is(40.0))
         .pad_all(4.0)
         .clip_out(view::Live::Is(Some((180.0, 4.0, 100.0, 72.0, 36.0))))
-        |> ignore
       bar.box(fn(r) {
-        r.row(view::Live::Is(true)).width(view::Live::Is(Some(292.0))).height(view::Live::Is(Some(72.0))) |> ignore
+        r.row(view::Live::Is(true)).width(view::Live::Is(Some(292.0))).height(view::Live::Is(Some(72.0)))
         // Left clipped child [4..154]: disjoint from cutout [180..280], MUST keep bar's r=40 outer clip!
         r.box(fn(left_sub) {
           left_sub
@@ -97,7 +95,6 @@ test "ui: View::clip_out preserves ancestor rounded outer clip on padded clipped
             .height(view::Live::Is(Some(72.0)))
             .clips(view::Live::Is(true))
             .radius(view::Live::Is(12.0))
-            |> ignore
           left_sub.box(fn(left_fill) {
             left_fill
               .width(view::Live::Is(Some(150.0)))
@@ -105,14 +102,13 @@ test "ui: View::clip_out preserves ancestor rounded outer clip on padded clipped
               .ground(view::Live::Is(rgba(255, 0, 0, 255)))
               |> ignore
           }) |> ignore
-        }) |> ignore
+        })
         // Right clipped child [154..296]: overlaps cutout [180..280], MUST receive negative exclusion cutout!
         r.box(fn(right_sub) {
           right_sub
             .width(view::Live::Is(Some(142.0)))
             .height(view::Live::Is(Some(72.0)))
             .clips(view::Live::Is(true))
-            |> ignore
           right_sub.box(fn(right_fill) {
             right_fill
               .width(view::Live::Is(Some(142.0)))
@@ -169,9 +165,8 @@ test "ui: scaled children under View::clip_out keep exact unscaled cutout and re
         .radius(view::Live::Is(40.0))
         .pad_all(4.0)
         .clip_out(view::Live::Is(Some((100.0, 4.0, 100.0, 72.0, 36.0))))
-        |> ignore
       bar.box(fn(row1) {
-        row1.row(view::Live::Is(true)).width(view::Live::Is(Some(292.0))).height(view::Live::Is(Some(72.0))) |> ignore
+        row1.row(view::Live::Is(true)).width(view::Live::Is(Some(292.0))).height(view::Live::Is(Some(72.0)))
         // Child 2 (green): laid out at [4..96] (92w, misses cutout [100..200] even with 1pt AA pad: 97 < 100);
         // scaled 1.25x around its center (50,40) expands to [-7.5..107.5], entering [100..200]!
         row1.box(fn(expand_in) {
@@ -181,7 +176,7 @@ test "ui: scaled children under View::clip_out keep exact unscaled cutout and re
             .scale(view::Live::Is(1.25))
             .ground(view::Live::Is(rgba(0, 255, 0, 255)))
             |> ignore
-        }) |> ignore
+        })
         // Child 1 (red): laid out at [96..196] (overlaps cutout [100..200]), scaled 1.16x.
         row1.box(fn(scaled_hit) {
           scaled_hit
@@ -242,13 +237,11 @@ test "ui: scaled children under View::clip_out keep exact unscaled cutout and re
         .radius(view::Live::Is(40.0))
         .pad_all(4.0)
         .clip_out(view::Live::Is(Some((100.0, 4.0, 100.0, 72.0, 36.0))))
-        |> ignore
       bar.box(fn(padded_wrap) {
         padded_wrap
           .width(view::Live::Is(Some(120.0)))
           .height(view::Live::Is(Some(72.0)))
           .clips(view::Live::Is(true))
-          |> ignore
         padded_wrap.box(fn(shrink_out) {
           shrink_out
             .width(view::Live::Is(Some(110.0)))

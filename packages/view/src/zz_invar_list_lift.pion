@@ -56,7 +56,7 @@ pub fn View::drawn_over_in(self : View, list : View, into on : Live[Bool]) -> Vi
     Live::Is(v) => set(v)
     Live::By(f) => self.reacts(f, set)
   }
-  self.owns(fn() { set(false) }) |> ignore
+  self.owns(fn() { set(false) })
   self
 }
 

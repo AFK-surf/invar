@@ -81,7 +81,7 @@ pub fn page_shell_node(
     }
   }
   parent.box(loc=loc, fn(shell : view::View) -> Unit {
-    let _ = shell
+    shell
     .fill()
     .clips(view::Live::Is(true))
     .ground(view::Live::By(canvas_bg))
@@ -92,10 +92,10 @@ pub fn page_shell_node(
       ui::scroll_box(
         shell,
         fn(content : view::View) -> Unit {
-          let _ = content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
+          content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
           // `body` gets its own box so its padding / gap never overrides the shell's automatic insets.
           let _ = content.box(fn(inner : view::View) -> Unit {
-            let _ = inner
+            inner
             .width_share(view::Live::Is(1.0))
             .lends(surface_context_lent, SurfaceContext::Content)
             body(inner)
@@ -109,10 +109,10 @@ pub fn page_shell_node(
       ui::scroll_box(
         shell,
         fn(content : view::View) -> Unit {
-          let _ = content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
+          content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
           // `body` gets its own box so its padding / gap never overrides the shell's automatic insets.
           let _ = content.box(fn(inner : view::View) -> Unit {
-            let _ = inner
+            inner
             .width_share(view::Live::Is(1.0))
             .lends(surface_context_lent, SurfaceContext::Content)
             body(inner)
@@ -132,7 +132,7 @@ pub fn page_shell_node(
       }
     }
     let top_edge_h = fn(_v : view::View) -> Double { if top_blur_on() { header_height + 22.0 } else { 0.0 } }
-    let _ = liquid_scroll_edge_node(
+    liquid_scroll_edge_node(
       shell,
       top_edge_h,
       top_edge_h,
@@ -154,12 +154,12 @@ pub fn page_shell_node(
     } else if has_bottom {
       let composer_seam_fade = 18.0
       let _ = shell.box(loc=loc, fn(wrap : view::View) -> Unit {
-        let _ = wrap
+        wrap
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
         .lies_along(view::Live::Is(view::Lies::End))
         let _ = wrap.box(fn(scrim : view::View) -> Unit {
-          let _ = scrim
+          scrim
           .width_share(view::Live::Is(1.0))
           .height(view::Live::Is(Some(bottom_pad + 6.0 + composer_seam_fade)))
           .points(view::Live::Is(false))
@@ -179,12 +179,12 @@ pub fn page_shell_node(
     shell.show(
       has_header,
       fn(top_overlay : view::View) -> Unit {
-        let _ = top_overlay
+        top_overlay
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
         .padding(view::Live::Is((14.0, 10.0, 14.0, 0.0)))
         let _ = top_overlay.box(fn(bar : view::View) -> Unit {
-          let _ = bar
+          bar
           .row(view::Live::Is(true))
           .height(view::Live::Is(Some(header_height)))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -198,8 +198,8 @@ pub fn page_shell_node(
           }
 
           // Leading slot
-          let _ = bar.box(fn(l_slot : view::View) -> Unit {
-            let _ = l_slot
+          bar.box(fn(l_slot : view::View) -> Unit {
+            l_slot
             .row(view::Live::Is(true))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .gap(view::Live::Is(8.0))
@@ -216,7 +216,7 @@ pub fn page_shell_node(
           bar.show(
             fn() { title() != "" || subtitle() != "" },
             fn(mid : view::View) -> Unit {
-              let _ = mid
+              mid
               .grow(view::Live::Is(1.0))
               .shrink(view::Live::Is(1.0))
               .min_width(view::Live::Is(Some(0.0)))
@@ -251,7 +251,7 @@ pub fn page_shell_node(
 
           // Trailing slot
           let _ = bar.box(fn(r_slot : view::View) -> Unit {
-            let _ = r_slot
+            r_slot
             .row(view::Live::Is(true))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .gap(view::Live::Is(6.0))
@@ -272,7 +272,7 @@ pub fn page_shell_node(
     match bottom {
       Some(b_fn) => {
         let _ = shell.box(fn(bot_overlay : view::View) -> Unit {
-          let _ = bot_overlay
+          bot_overlay
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
           .lies_along(view::Live::Is(view::Lies::End))
@@ -301,7 +301,7 @@ pub fn split_shell_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(split : view::View) -> Unit {
-    let _ = split.fill().clips(view::Live::Is(true))
+    split.fill().clips(view::Live::Is(true))
     let is_wide = fn() -> Bool {
       let w = split.window_w()
       if w <= 0.0 { true } else { w >= breakpoint }
@@ -310,9 +310,9 @@ pub fn split_shell_node(
     split.show(
       is_wide,
       fn(wide : view::View) -> Unit {
-        let _ = wide.fill().row(view::Live::Is(true)).clips(view::Live::Is(true))
-        let _ = wide.box(fn(sb : view::View) -> Unit {
-          let _ = sb
+        wide.fill().row(view::Live::Is(true)).clips(view::Live::Is(true))
+        wide.box(fn(sb : view::View) -> Unit {
+          sb
           .width(view::Live::Is(Some(sidebar_width)))
           .height_share(view::Live::Is(1.0))
           .shrink(view::Live::Is(0.0))
@@ -321,7 +321,7 @@ pub fn split_shell_node(
           .ground(view::Live::By(fn() { surface_in(sb).sidebar }))
           sidebar(sb)
         })
-        let _ = wide.box(fn(sep : view::View) -> Unit {
+        wide.box(fn(sep : view::View) -> Unit {
           let _ = sep
           .width(view::Live::Is(Some(hairline_w)))
           .height_share(view::Live::Is(1.0))
@@ -329,7 +329,7 @@ pub fn split_shell_node(
           .ground(view::Live::By(fn() { surface_in(sep).separator }))
         })
         let _ = wide.box(fn(dt : view::View) -> Unit {
-          let _ = dt.fill().clips(view::Live::Is(true))
+          dt.fill().clips(view::Live::Is(true))
           detail(dt)
         })
       },
@@ -339,11 +339,11 @@ pub fn split_shell_node(
     split.show(
       fn() { !is_wide() },
       fn(narrow : view::View) -> Unit {
-        let _ = narrow.fill().clips(view::Live::Is(true))
+        narrow.fill().clips(view::Live::Is(true))
         narrow.show(
           fn() { !show_detail() },
           fn(sb : view::View) -> Unit {
-            let _ = sb
+            sb
             .fill()
             .clips(view::Live::Is(true))
             .ground(view::Live::By(fn() { surface_in(sb).sidebar }))
@@ -354,7 +354,7 @@ pub fn split_shell_node(
         narrow.show(
           show_detail,
           fn(dt : view::View) -> Unit {
-            let _ = dt.fill().clips(view::Live::Is(true))
+            dt.fill().clips(view::Live::Is(true))
             detail(dt)
           },
           at_once=true,
@@ -381,7 +381,7 @@ fn composer_flat_icon_btn(
     fn(b : view::View, btn : headless::Button) -> Unit {
       let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
       let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
-      let _ = b
+      b
       .width(view::Live::Is(Some(36.0)))
       .height(view::Live::Is(Some(36.0)))
       .margin(view::Live::Is((-1.0, -1.0, -1.0, -1.0)))
@@ -389,7 +389,7 @@ fn composer_flat_icon_btn(
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
       let _ = b.box(fn(circle : view::View) -> Unit {
-        let _ = circle
+        circle
         .width(view::Live::Is(Some(32.0)))
         .height(view::Live::Is(Some(32.0)))
         .radius(view::Live::Is(16.0))
@@ -437,7 +437,7 @@ pub fn composer_bar_node(
     }
   }
   parent.box(loc=loc, fn(cap : view::View) -> Unit {
-    let _ = cap
+    cap
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .min_height(view::Live::Is(Some(44.0)))
@@ -452,7 +452,7 @@ pub fn composer_bar_node(
     match leading {
       Some(l_fn) => {
         let _ = cap.box(fn(l_slot : view::View) -> Unit {
-          let _ = l_slot
+          l_slot
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .gap(view::Live::Is(2.0))
@@ -462,7 +462,7 @@ pub fn composer_bar_node(
       }
       None => {
         let _ = cap.box(fn(l_slot : view::View) -> Unit {
-          let _ = l_slot
+          l_slot
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .gap(view::Live::Is(2.0))
@@ -482,8 +482,8 @@ pub fn composer_bar_node(
 
     // Center borderless transparent input field (zero box-in-box): the 44pt wrapper inside the glass takes the press
     // and centers the field's natural-height text, so nothing is drawn or pressed past the capsule.
-    let _ = cap.box(fn(fwrap : view::View) -> Unit {
-      let _ = fwrap
+    cap.box(fn(fwrap : view::View) -> Unit {
+      fwrap
       .grow(view::Live::Is(1.0))
       .basis(view::Live::Is(Some(0.0)))
       .shrink(view::Live::Is(1.0))
@@ -530,7 +530,7 @@ pub fn composer_bar_node(
       disabled=fn() { !eff_can_send() },
       fn(b : view::View, btn : headless::Button) -> Unit {
         let press_t = motion::hover_fade(b, fn() { btn.pressed() && !btn.disabled() }, duration_ms=motion::pointer_tap_ms)
-        let _ = b
+        b
         .width(view::Live::Is(Some(36.0)))
         .height(view::Live::Is(Some(36.0)))
         .margin(view::Live::Is((-1.0, -1.0, -1.0, -1.0)))
@@ -538,7 +538,7 @@ pub fn composer_bar_node(
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         let _ = b.box(fn(circle : view::View) -> Unit {
-          let _ = circle
+          circle
           .width(view::Live::Is(Some(34.0)))
           .height(view::Live::Is(Some(34.0)))
           .radius(view::Live::Is(17.0))
