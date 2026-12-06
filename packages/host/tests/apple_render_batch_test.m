@@ -809,21 +809,24 @@ static void test_wave5b_dark_peak_and_clear_elision(void) {
     printf("apple_render_batch_test: dark wide-capsule parallel peak min_luma=%d (>=235)\n", min_luma);
   }
 
-  // Leading clear-color full-screen opaque rect elision: bit-exact on opaque clear, non-elision on transparent clear
+  // Leading clear-color full-screen opaque rect elision: compare 3 elided full-screen rects against 2 NON-elided
+  // half-screen clear rects rasterized by frect (proves load-clear == rasterized rect), plus transparent non-elision
   {
     double cr = 0.9607843137, cg = 0.9529411765, cb = 0.9372549020;
-    Scene s3 = {.W = 400, .H = 120}, s0 = {.W = 400, .H = 120};
+    Scene s3 = {.W = 400, .H = 120}, sd = {.W = 400, .H = 120};
     for (int k = 0; k < 3; k++) add(&s3, 0, 0, 400, 120, 0, cr, cg, cb, 0);
     add(&s3, 40, 30, 80, 50, 0, 0.2, 0.4, 0.8, 0);
-    add(&s0, 40, 30, 80, 50, 0, 0.2, 0.4, 0.8, 0);
+    add(&sd, 0, 0, 200, 120, 0, cr, cg, cb, 0);
+    add(&sd, 200, 0, 200, 120, 0, cr, cg, cb, 0);
+    add(&sd, 40, 30, 80, 50, 0, 0.2, 0.4, 0.8, 0);
     double tm[2];
     mb_render_draw_timed(s3.d, s3.n, cr, cg, cb, tm);
-    int w3 = 0, h3 = 0, w0 = 0, h0 = 0;
+    int w3 = 0, h3 = 0, wd = 0, hd = 0;
     uint8_t *p3 = read_texture(off_target, &w3, &h3);
-    mb_render_draw_timed(s0.d, s0.n, cr, cg, cb, tm);
-    uint8_t *p0 = read_texture(off_target, &w0, &h0);
-    CHECK(w3 == w0 && h3 == h0 && memcmp(p3, p0, (size_t)w3 * (size_t)h3 * 4u) == 0);
-    free(p3); free(p0);
+    mb_render_draw_timed(sd.d, sd.n, cr, cg, cb, tm);
+    uint8_t *pd = read_texture(off_target, &wd, &hd);
+    CHECK(w3 == wd && h3 == hd && memcmp(p3, pd, (size_t)w3 * (size_t)h3 * 4u) == 0);
+    free(p3); free(pd);
     // Transparent clear (rw->clear = 1): full-screen rect matching clear RGB MUST NOT be elided
     mb_render_set_clear(0, 1);
     mb_render_draw_timed(s3.d, s3.n, cr, cg, cb, tm);
@@ -832,7 +835,7 @@ static void test_wave5b_dark_peak_and_clear_elision(void) {
     CHECK(pc[3] == 255 && abs((int)pc[2] - 245) <= 1 && abs((int)pc[1] - 243) <= 1 && abs((int)pc[0] - 239) <= 1);
     free(pc);
     mb_render_set_clear(0, 0);
-    free(s3.d); free(s0.d);
+    free(s3.d); free(sd.d);
   }
   if (failed == f0) printf("apple_render_batch_test: wave5b_dark_peak_and_clear_elision ok\n");
 }

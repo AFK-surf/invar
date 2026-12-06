@@ -2452,7 +2452,7 @@ MB_CORNER_SL
 "  float outBgL = bgL;\n"
 "  if (is_dark > 0.5) {\n"
 "    outBgL = max(bgL, mx1);\n"
-"    if (outBgL < 0.08 && u.uvc.z > u.uvc.x && u.uvc.w > u.uvc.y) {\n"
+"    if (outBgL < 0.08 && u.uvc.z > u.uvc.x && u.uvc.w > u.uvc.y && peak_ad.get_width() >= 32u && sid < peak_ad.get_height()) {\n"
 "      for (uint lx = 0; lx < 32; lx++) {\n"
 "        float y = peak_ad.read(uint2(lx, sid)).r;\n"
 "        if (y > outBgL) {\n"

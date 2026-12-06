@@ -323,7 +323,7 @@ test('setupGL compiles and links every first program in one batch, a frame readi
   const { ops, count } = b.gl;
   assert.equal(count('getShaderParameter'), 0, 'setupGL never stalls on COMPILE_STATUS');
   assert.equal(count('getProgramParameter'), 0, 'setupGL never stalls on LINK_STATUS: all of it read by the first frame');
-  assert.equal(count('linkProgram'), 4 + BOOT.length, 'flat, rect, post and adaptive with the 6 first kinds: one batch');
+  assert.equal(count('linkProgram'), 5 + BOOT.length, 'flat, rect, post, adaptive and ad_peak with the 6 first kinds: one batch');
   assert.deepEqual(b.gl.oneKinds(), [...BOOT], 'the first kinds, no other, at start');
   assert.equal(b.gl.createdVs.size, 3, 'three vertex shaders: the instances\', the adaptive instances\' and the passes\'');
 
@@ -334,10 +334,10 @@ test('setupGL compiles and links every first program in one batch, a frame readi
   b.H.present(frameOf(sharp, round, makeInst(1)), 3, 1, 1, 1);
   const links = ops.map((op, i) => (op[0] === 'linkProgram' ? i : -1)).filter((i) => i >= 0);
   const checks = ops.map((op, i) => (op[0] === 'getProgramParameter' ? i : -1)).filter((i) => i >= 0);
-  assert.equal(links.length, 4 + BOOT.length, 'the first frame links nothing the batch did not');
-  assert.ok(checks.length >= 3 && checks.length < 4 + BOOT.length,
-    `the first frame waits only for the programs it draws with (${checks.length} of ${4 + BOOT.length})`);
-  assert.ok(checks[0] > links[4 + BOOT.length - 1], 'every first link is submitted before the first status is read');
+  assert.equal(links.length, 5 + BOOT.length, 'the first frame links nothing the batch did not');
+  assert.ok(checks.length >= 3 && checks.length < 5 + BOOT.length,
+    `the first frame waits only for the programs it draws with (${checks.length} of ${5 + BOOT.length})`);
+  assert.ok(checks[0] > links[5 + BOOT.length - 1], 'every first link is submitted before the first status is read');
   const [instVs, instVsAd] = [...b.gl.createdVs];
   assert.ok(!b.gl.deletedShaders.has(instVs), 'the instances\' vertex shader is kept for programs linked later');
   assert.ok(!b.gl.deletedShaders.has(instVsAd), 'the adaptive instances\' vertex shader is kept for programs linked later');
@@ -485,12 +485,12 @@ test('a failed link says its program\'s and shader\'s logs and lets go of both; 
   const wid = b.H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
   assert.equal(wid, 1);
   const popup = b.popups[0];
-  assert.equal(popup.gl.createdProgs.size, 4 + BOOT.length, 'the window\'s context starts with the first programs');
+  assert.equal(popup.gl.createdProgs.size, 5 + BOOT.length, 'the window\'s context starts with the first programs');
   b.H.requestFrame();
   assert.ok(popup.rafs.length > 0, 'the window\'s frame asked for');
   while (popup.rafs.length) popup.rafs.shift()(16);
   await flushMicrotasks();
-  assert.equal(popup.gl.createdProgs.size, 4 + BOOT.length + PREWARM.length, 'the window prewarmed its own 7');
+  assert.equal(popup.gl.createdProgs.size, 5 + BOOT.length + PREWARM.length, 'the window prewarmed its own 7');
   assert.equal(b.gl.oneKinds().length, BOOT.length, 'the page\'s context prewarmed nothing for the window');
   b.H.windows(3, wid, '');
   await flushMicrotasks();

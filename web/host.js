@@ -48,7 +48,7 @@
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
   let extParallel = null, pvs = null, progsAll = false, progsScans = 0;
-  let pendingFlat = null, pendingRect = null, pendingPost = null, pendingAd = null;
+  let pendingFlat = null, pendingRect = null, pendingPost = null, pendingAd = null, pendingAdPeak = null;
   // (the programs of PREWARM_KINDS linking in the background, pendingProgs, adopted as a frame first asks for one;
   // glGen: the context's generation, moved on as it is lost or made again, so a prewarm queued for one never links in
   // the next)
@@ -3163,11 +3163,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (is_dark > 0.5) {
       outBgL = max(bgL, mx1);
       if (outBgL < 0.08 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {
-        for (int lx = 0; lx < 32; lx++) {
-          float y = texelFetch(u_peak, ivec2(lx, sid), 0).r;
-          if (y > outBgL) {
-            outBgL = y;
-            if (outBgL >= 0.08) break;
+        ivec2 psz = textureSize(u_peak, 0);
+        if (psz.x >= 32 && sid < psz.y) {
+          for (int lx = 0; lx < 32; lx++) {
+            float y = texelFetch(u_peak, ivec2(lx, sid), 0).r;
+            if (y > outBgL) {
+              outBgL = y;
+              if (outBgL >= 0.08) break;
+            }
           }
         }
       }
@@ -3270,6 +3273,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     pendingRect = null;
     pendingPost = null;
     pendingAd = null;
+    pendingAdPeak = null;
   }
 
   const hasOwnProg = (kind) => (kind >= 0 && kind <= 8) || kind === 10 || kind === 11 || kind === MB_KIND_LIQUID_SINGLE;
@@ -3375,7 +3379,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   function ensureAdPeakProg() {
     if (adPeakProg) return true;
-    const p = finishLink(startLink(ensurePvs(), AD_PEAK_FS, 'ad_peak'));
+    const pend = pendingAdPeak || startLink(ensurePvs(), AD_PEAK_FS, 'ad_peak');
+    pendingAdPeak = null;
+    const p = finishLink(pend);
     if (!p) return false;
     adPeakProg = p;
     ADPU = {};
@@ -3550,6 +3556,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     pendingFlat = startLink(vs, FS_FLAT, 'flat');
     pendingPost = startLink(ensurePvs(), PFS, 'post');
     pendingAd = startLink(ensurePvs(), AD_FS, 'adaptive');
+    pendingAdPeak = startLink(ensurePvs(), AD_PEAK_FS, 'ad_peak');
     // (the bare words' state pass and its textures the old context's: made again as bare words first come)
     veil = makeVeil();
     for (const k of BOOT_KINDS) pendingProgs[k] = startProg(k);
@@ -11266,7 +11273,7 @@ void main() {
   function winSave(s) {
     Object.assign(s, {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU, ADPU,
-      extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
+      extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -11277,7 +11284,7 @@ void main() {
   function winLoad(s) {
     ({
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU, ADPU,
-      extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
+      extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -11508,7 +11515,7 @@ void main() {
         for (const kp of s.progs || []) if (kp && kp.p) sg.deleteProgram(kp.p);
         for (const pend of s.pendingProgs || []) dropPending(pend, sg);
         // (and what was started and not yet drawn with, where it closes before a frame took them)
-        for (const pend of [s.pendingFlat, s.pendingRect, s.pendingPost, s.pendingAd]) dropPending(pend, sg);
+        for (const pend of [s.pendingFlat, s.pendingRect, s.pendingPost, s.pendingAd, s.pendingAdPeak]) dropPending(pend, sg);
         if (s.pvs) sg.deleteShader(s.pvs);
         if (s.progFlat) sg.deleteProgram(s.progFlat);
         if (s.progRect) sg.deleteProgram(s.progRect);
@@ -11529,7 +11536,7 @@ void main() {
     }
     Object.assign(s, {
       gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
-      extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null,
+      extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null, pendingAdPeak: null,
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
       progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
@@ -11652,7 +11659,7 @@ void main() {
       wid, win: child, role, minW, minH, closed: false, closing: false, pending: false, raf: 0, wake: { at: -1 },
       texs: new Map(),
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null,
-      extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null,
+      extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null, pendingAdPeak: null,
       glGen: 0, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, PU: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
