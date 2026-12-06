@@ -146,10 +146,17 @@ typedef struct WinSlot {
   HBRUSH bg_brush;
   // whether WM_MB_RESIZE_PACE is already queued to pace DWM after SetWindowPos finishes
   int resize_pace_posted;
-  // live-resize state inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE so exit reconciles bucketed swap chains
-  // and WM_TIMER avoids stealing vblanks while WM_SIZE is actively driving frames
+  // live-resize state inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE so exit reconciles bucketed swap chains,
+  // pure titlebar moves keep normal caching, and WM_TIMER avoids stealing vblanks during active drag
   int resized_in_loop;
   double last_resize_ms;
+  double resize_start_ms;
+  int resize_frames;
+  uint32_t resize_rb_start;
+  double resize_max_set_ms;
+  double resize_max_frame_ms;
+  double resize_max_present_ms;
+  double resize_max_pace_ms;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0}};
@@ -433,6 +440,7 @@ static void draw_frame(void) {
   ws->frame_w = pw / ws->scale;
   ws->frame_h = ph / ws->scale;
   mb_text_set_scale(ws->scale * ws->window_content_zoom);
+  double t_set_begin = (sizing && win_active == sizing_win && ws->resized_in_loop) ? mb_now_ms() : 0.0;
   mb_render_set_size(pw, ph, ws->frame_w / ws->window_content_zoom, ws->frame_h / ws->window_content_zoom,
                      ws->scale * ws->window_content_zoom);
   double begins = mb_now_ms();
@@ -441,6 +449,14 @@ static void draw_frame(void) {
   building_for = begins;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
   building_for = prev_building;
+  if (sizing && win_active == sizing_win && ws->resized_in_loop) {
+    double set_ms = begins - t_set_begin;
+    double frame_ms = mb_now_ms() - begins;
+    double pres_ms = mb_render_last_present_ms();
+    if (set_ms > ws->resize_max_set_ms) ws->resize_max_set_ms = set_ms;
+    if (frame_ms > ws->resize_max_frame_ms) ws->resize_max_frame_ms = frame_ms;
+    if (pres_ms > ws->resize_max_present_ms) ws->resize_max_present_ms = pres_ms;
+  }
   ws->last_begin = mb_frame_late_next(ws->want_frame, begins);
   frame_counted();
   update_commit_health_once();
@@ -1230,6 +1246,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (sizing && sizing_win == win_active) {
           sizing = 0;
           sizing_win = -1;
+          mb_render_set_resizing(-1);
           mb_render_set_sizing(0);
         }
         win_closed(win_active);
@@ -1360,7 +1377,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     // narrowing the window between DirectComposition Commit() and HWND geometry completion before the next drag step.
     case WM_MB_RESIZE_PACE:
       ws->resize_pace_posted = 0;
-      if (sizing && win_active == sizing_win) frames_paced_resize();
+      if (sizing && win_active == sizing_win) {
+        double p0 = ws->resized_in_loop ? mb_now_ms() : 0.0;
+        frames_paced_resize();
+        if (ws->resized_in_loop) {
+          double p_ms = mb_now_ms() - p0;
+          if (p_ms > ws->resize_max_pace_ms) ws->resize_max_pace_ms = p_ms;
+        }
+      }
       return 0;
     // minimized or hidden: what drawing holds beyond its frames given back (glass's levels), made again as it draws
     case WM_SHOWWINDOW:
@@ -1372,14 +1396,26 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == SIZE_MINIMIZED) mb_render_trim();
       ws->want_frame = 1;
       if (sizing && win_active == sizing_win && wp != SIZE_MINIMIZED) {
-        ws->resized_in_loop = 1;
-        ws->last_resize_ms = mb_now_ms();
+        double now_ms = mb_now_ms();
+        if (!ws->resized_in_loop) {
+          ws->resized_in_loop = 1;
+          ws->resize_start_ms = now_ms;
+          ws->resize_frames = 0;
+          ws->resize_rb_start = mb_render_resize_buffers_count();
+          ws->resize_max_set_ms = 0.0;
+          ws->resize_max_frame_ms = 0.0;
+          ws->resize_max_present_ms = 0.0;
+          ws->resize_max_pace_ms = 0.0;
+          mb_render_set_resizing(win_active);
+        }
+        ws->last_resize_ms = now_ms;
+        ws->resize_frames++;
         reset_all_last_begin();
         draw_frame();
-        // SWP_NOCOPYBITS invalidates the client rect on every SetWindowPos; since draw_frame() already presented
-        // the resized DirectComposition frame, validate the HWND to avoid a redundant WM_PAINT -> GDI FillRect ->
-        // want_frame=1 -> WM_TIMER duplicate redraw and double DwmFlush.
-        ValidateRect(h, NULL);
+        // SWP_NOCOPYBITS invalidates the client rect on every SetWindowPos; once draw_frame() has presented the
+        // opaque DirectComposition frame at the new size, validate the HWND to avoid a redundant WM_PAINT ->
+        // CPU GDI FillRect -> want_frame=1 -> WM_TIMER duplicate redraw.
+        if (mb_render_last_presented(win_active)) ValidateRect(h, NULL);
         if (!ws->resize_pace_posted) {
           ws->resize_pace_posted = 1;
           if (!PostMessageW(h, WM_MB_RESIZE_PACE, 0, 0)) ws->resize_pace_posted = 0;
@@ -1392,6 +1428,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->resize_pace_posted = 0;
       ws->resized_in_loop = 0;
       ws->last_resize_ms = 0.0;
+      ws->resize_frames = 0;
+      mb_render_set_resizing(-1);
       mb_render_set_sizing(1);
       reset_all_last_begin();
       SetTimer(h, 1, 16, NULL);
@@ -1400,10 +1438,35 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       sizing = 0;
       sizing_win = -1;
       ws->resize_pace_posted = 0;
+      mb_render_set_resizing(-1);
       mb_render_set_sizing(0);
       if (ws->resized_in_loop) {
+        if (ws->resize_frames > 0) {
+          const wchar_t *trace_env = mb_win_env(L"MBUI_RESIZE_TRACE");
+          int trace_on = trace_env && *trace_env && *trace_env != L'0';
+          if (trace_on || logs_perf_on || ws->resize_max_frame_ms >= 20.0) {
+            double dur = mb_now_ms() - ws->resize_start_ms;
+            double fps = dur > 1.0 ? ((double)ws->resize_frames * 1000.0 / dur) : 0.0;
+            uint32_t rb = mb_render_resize_buffers_count() - ws->resize_rb_start;
+            char line[256];
+            int ln = snprintf(line, sizeof line,
+                              "win_resize frames=%d rb=%u dur=%.1fms fps=%.1f max_set=%.2fms max_frame=%.2fms "
+                              "max_present=%.2fms max_pace=%.2fms",
+                              ws->resize_frames, (unsigned)rb, dur, fps, ws->resize_max_set_ms,
+                              ws->resize_max_frame_ms, ws->resize_max_present_ms, ws->resize_max_pace_ms);
+            if (ln > 0 && (size_t)ln < sizeof line) {
+              if (logs_perf_on) logs_line(LOGS_PERF, line, (size_t)ln);
+              if (trace_on || ws->resize_max_frame_ms >= 20.0) logs_line(LOGS_LOG, line, (size_t)ln);
+              if (trace_on) {
+                fprintf(stderr, "%s\n", line);
+                fflush(stderr);
+              }
+            }
+          }
+        }
         ws->resized_in_loop = 0;
         ws->last_resize_ms = 0.0;
+        ws->resize_frames = 0;
         // Reconcile any over-allocated DirectComposition swap chain back to exact client pixels and restore canvas.
         ws->want_frame = 1;
       }
@@ -1423,14 +1486,18 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ws->paced_margin = 0.0;
         ws->want_frame = 1;
       }
+      // While WM_SIZE is actively driving live-resize frames, defer WM_TIMER redraws and adaptive glass steps
+      // so the 16 ms timer does not steal vblanks mid-drag; once dragging pauses (>= 50 ms) or ends, they resume.
+      if (sizing && win_active == sizing_win && ws->resized_in_loop &&
+          (mb_now_ms() - ws->last_resize_ms) < 50.0) {
+        return 0;
+      }
       if (ws->want_frame) {
         reset_all_last_begin();
         draw_frame();
         if (sizing && win_active == sizing_win) frames_paced_resize();
         else frames_paced();
-      } else if (!(sizing && win_active == sizing_win && ws->resized_in_loop &&
-                   (mb_now_ms() - ws->last_resize_ms) < 50.0) &&
-                 mb_render_adaptive_settling(win_active)) {
+      } else if (mb_render_adaptive_settling(win_active)) {
         int step_res = mb_render_adaptive_step(win_active);
         if (step_res > 0) {
           if (sizing && win_active == sizing_win) frames_paced_resize();

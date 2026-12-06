@@ -84,6 +84,12 @@ void mb_render_pace(void);
 void mb_render_pace_resize(void);
 void mb_render_pace_skipped(void);
 void mb_render_set_sizing(int on);
+// Active live-resize window index (0..MB_WINS-1) set on first WM_SIZE inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE,
+// or -1 when not resizing (pure window moves keep -1 so glass slot caches remain active).
+void mb_render_set_resizing(int wid);
+// Cumulative DXGI ResizeBuffers calls and last present duration (ms, recorded while resizing) for diagnostics.
+uint32_t mb_render_resize_buffers_count(void);
+double mb_render_last_present_ms(void);
 // pw, ph: the client area in pixels; w, h: the same in points
 void mb_render_set_size(int pw, int ph, double w, double h, double scale);
 // 1 when presented (0: nothing drawn, no swap chain, or identical flip+DComp frame skipped)
