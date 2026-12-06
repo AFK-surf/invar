@@ -58,9 +58,9 @@ pub fn lm_close_progress(t : Double, start~ : Double = 1.0) -> Double {
 }
 
 /// Whether the closing floating platter (Blob B) is still active before handing off to the real trigger pill
-/// (`raw_value > 0.045`, turning false around `t ≈ 0.285s`).
+/// (`raw_value > 0.036`, turning false around `t ≈ 0.285s` so the final capillary chin settles cleanly like iOS 27.0).
 pub fn lm_close_platter_active(raw_value : Double) -> Bool {
-  raw_value > 0.045
+  raw_value > 0.036
 }
 
 /// Normalized parallel close recoil pulse with `0.03s` impact lead (`0.0` for `t <= 0.03s`, peak `1.0` at
@@ -349,10 +349,10 @@ pub fn lm_open_content_blur(t : Double) -> Double {
   6.0 * (1.0 - lm_smoothstep(0.06, 0.21, t))
 }
 
-/// Menu content opacity on close (`0 -> 1` across `raw_value in [0.28, 0.92]`, keeping soft blurred menu
-/// ghost visible inside the `+100ms` droplet just like native iOS 27.0).
+/// Menu content opacity on close (`0 -> 1` across `raw_value in [0.45, 0.96]`, softening mid-close menu text
+/// into a pale mist inside the `+50..+100ms` droplet just like native iOS 27.0).
 pub fn lm_close_content_opacity(raw_value : Double) -> Double {
-  lm_smoothstep(0.28, 0.92, clamp(raw_value, 0.0, 1.0))
+  lm_smoothstep(0.45, 0.96, clamp(raw_value, 0.0, 1.0))
 }
 
 /// Menu content blur sigma (pt) on close (`8.0 * (1 - u)` clamped to `[0, 6.5]`).

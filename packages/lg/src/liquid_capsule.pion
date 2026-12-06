@@ -139,6 +139,7 @@ pub fn liquid_capsule_decorate(
     let morph_glass : signals::Ref[Option[() -> Option[paint::Glass]]] = ui::ref_new(None)
     let morph_shadow : signals::Ref[Option[() -> (Double, Double, Int64)]] = ui::ref_new(None)
     let morph_lens : signals::Ref[Option[() -> paint::ContentLens]] = ui::ref_new(None)
+    let handoff_recoil : signals::Ref[Option[(Double, Double, Double, Double, Double, Double)]] = ui::ref_new(None)
     let press_way = motion::NodeWay::new(0.0)
     let children : Array[view::View] = []
     let trig_h = match min_height {
@@ -152,6 +153,7 @@ pub fn liquid_capsule_decorate(
       morph_glass,
       morph_shadow,
       morph_lens,
+      handoff_recoil,
       morph_owner: 0,
       morph_cancel: None,
       children,

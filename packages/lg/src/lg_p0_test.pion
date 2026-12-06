@@ -2053,10 +2053,12 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
 
   let opened = signals::signal(false)
   let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let trig_ref : signals::Ref[Option[PillTriggerScope]] = ui::ref_new(None)
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(host : view::View) -> Unit {
       let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0)))
       let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        trig_ref.v = pg.lent(liquid_pill_trigger_lent)
         let _ = liquid_popover_node(
           pg,
           host,
@@ -2084,6 +2086,7 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
   })
   t.run_shown(springs_out)
   let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
+  let trig = match trig_ref.v { Some(tr) => tr; None => { debug_assert(false, "trig"); t.dispose(); return } }
   let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
 
   opened.set(true)
@@ -2113,11 +2116,38 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
     prev_early_dx = sh_early.dx
     open_step += 1
   }
-  t.run_for(50.0)
-  // At close ~+150ms, blurred trigger icons must already be visible inside the morphing droplet lens.
-  let close150_lens = tree.content_lens_of(pill.id())
-  debug_assert(close150_lens.blur > 2.0 && close150_lens.alpha > 0.25, "close +150ms must show blurred trigger content via content_lens (blur=\{close150_lens.blur}, alpha=\{close150_lens.alpha})")
-  t.run_for(60.0)
+  t.run_for(30.0)
+  // Sample every 1ms across t in [130ms, 195ms]: whenever `trig.morph_glass` is `None`,
+  // trigger children & lens MUST NOT emit visible blurred ghosts outside the glass droplet.
+  let mut saw_none_glass = false
+  let mut saw_blurred_emerge = false
+  let mut ms_k = 0
+  while ms_k < 65 {
+    t.frame(ms=1.0)
+    let pill_glass = match trig.morph_glass.v {
+      Some(mg) => mg()
+      None => Some((trig.rest_glass)())
+    }
+    let lens = tree.content_lens_of(pill.id())
+    let child_a = match t.drawn_by_name("LeftBtn") { Some(d) => d.alpha; None => 0.0 }
+    let eff_a = if lens.blur > 0.05 { lens.alpha * child_a } else { child_a }
+    match pill_glass {
+      None => {
+        saw_none_glass = true
+        debug_assert(
+          eff_a <= 0.01,
+          "trigger child must stay hidden while morph_glass is None (ms_k=\{ms_k}, lens_a=\{lens.alpha}, child_a=\{child_a}, eff_a=\{eff_a})",
+        )
+      }
+      Some(_) =>
+      if lens.blur > 1.5 && lens.alpha > 0.25 {
+        saw_blurred_emerge = true
+      }
+    }
+    ms_k += 1
+  }
+  debug_assert(saw_none_glass && saw_blurred_emerge, "must exercise both hidden pre-emerge and blurred post-emerge phases (none=\{saw_none_glass}, emerged=\{saw_blurred_emerge})")
+  t.run_for(15.0)
   // Step two 120fps warmup frames before sampling across the platter_active flip.
   t.frame(ms=8.3333333)
   t.frame(ms=8.3333333)
