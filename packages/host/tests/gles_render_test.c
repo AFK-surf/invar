@@ -1501,6 +1501,8 @@ int main(void) {
       // same splash scene; pixels must match to the byte.
       double big[20 * MB_INST];
       memcpy(big, splash, sizeof splash);
+      // Distinct from clear color so leading clear-rect elision keeps big[0] to exercise prog_flat banding
+      big[8] = 0.90;
       for (int k = 2; k < 20; k++) {
         rect_at(big + k * MB_INST, 0, 0, 1, 1, 0, 0.96, 0.95, 0.94, 0, 150.0, 300.0);
       }
@@ -1742,7 +1744,7 @@ int main(void) {
   //     atlas's second page.
   {
     // (a) the groups
-    CHECK(MB_PROGS == 8 && MB_SLOTS == 13 && slots_all() == 0x1fffu);
+    CHECK(MB_PROGS == 8 && MB_SLOTS == 14 && slots_all() == 0x3fffu);
     for (int k = 0; k <= 4; k++) CHECK(prog_group_of(k, 0.0f) == MB_PROG_UI);
     CHECK(prog_group_of(9, 0.0f) == MB_PROG_UI && prog_group_of(10, 0.0f) == MB_PROG_UI);
     CHECK(prog_group_of(12, 0.0f) == MB_PROG_UI && prog_group_of(14, 3.0f) == MB_PROG_UI &&
@@ -1782,13 +1784,13 @@ int main(void) {
       gl_ad_pend out[MB_ADAPTIVE_MAX];
       uint64_t serial = 1000;
       const double dt = 1.0 / 120.0;
-      int n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      int n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
       CHECK(n == 1 && out[0].is_new && !out[0].track_rb);
       int sid = out[0].sid, reads = 0, updates = 0;
       // fast: what is behind it moved every frame
       for (int f = 0; f < 30; f++) {
         g6[1] += 1.0f;
-        n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+        n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
         updates += n;
         for (int i = 0; i < n; i++) reads += out[i].track_rb;
       }
@@ -1798,7 +1800,7 @@ int main(void) {
       for (int f = 0; f < 30; f++) {
         int moved = f % 3 == 2;
         if (moved) g6[1] += 0.5f;
-        n = ad_collect_and_match(g6, 0, 1, 1, &gm, moved, dt, serial++, out);
+        n = ad_collect_and_match(g6, 0, 1, 1, &gm, moved, 0ull, dt, serial++, out);
         updates += n;
         for (int i = 0; i < n; i++) reads += out[i].track_rb;
       }
@@ -1806,7 +1808,7 @@ int main(void) {
       // stopped: read back from the first frame 60 ms and more after the last move (the 8th: 66.7 ms), not before
       int first_read = 0;
       for (int f = 1; f <= 12; f++) {
-        n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, dt, serial++, out);
+        n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0ull, dt, serial++, out);
         CHECK(n == 1);
         if (n == 1 && out[0].track_rb && !first_read) first_read = f;
         if (f < 8) CHECK(n == 1 && !out[0].track_rb);
@@ -1815,23 +1817,23 @@ int main(void) {
       CHECK(first_read == 8);
       // its read back seen settled (ad_poll_readbacks): no update more, the frame not settling
       ad_conv_serial[sid] = serial - 1;
-      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, dt, serial, out);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0ull, dt, serial, out);
       CHECK(n == 0 && ad_slots[sid].settle_left == 0.0);
       ad_finalize_frame(1, serial++);
       CHECK(gl_adaptive_settling() == 0);
       // a frame 65 ms long after a move: read back at once; one of 0.42 s and past: settled by time, nothing to read back
       // for (no update follows it)
       g6[1] += 1.0f;
-      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
       CHECK(n == 1 && !out[0].track_rb);
-      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0.065, serial++, out);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0ull, 0.065, serial++, out);
       CHECK(n == 1 && out[0].track_rb);
       g6[1] += 1.0f;
-      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
       CHECK(n == 1 && !out[0].track_rb);
-      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0.5, serial++, out);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0ull, 0.5, serial++, out);
       CHECK(n == 1 && !out[0].track_rb && ad_slots[sid].settle_left == 0.0);
-      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, dt, serial++, out);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0ull, dt, serial++, out);
       CHECK(n == 0);
       // exactly 60 ms still: read back; a frame of no time: never
       CHECK(ad_rb_wanted(0, 0, 0.404f, MB_AD_SETTLE_SEC - 0.06, 0.06) == 1);
@@ -1843,9 +1845,9 @@ int main(void) {
       // too opaque to ease: settled at once, never read back
       gl_adaptive_reset();
       g6[11] = 0.9f;
-      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
       g6[1] += 1.0f;
-      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, 0ull, dt, serial++, out);
       CHECK(n == 1 && !out[0].track_rb && ad_slots[out[0].sid].settle_left == 0.0);
       gl_adaptive_reset();
     }
@@ -2266,13 +2268,13 @@ int main(void) {
           int d_fb = fb_status_checks - fb0;
           int d_err = gl_error_checks - err0;
           CHECK(d_bl >= 8 && d_fb <= 4 && d_err == 0);
-          // 1b) Partial-redraw scroll on canvas_fb: 2 glasses x 4 frames = 8 blurs, 0 fb checks, 0 glGetError
-          gl_dirty_add(0, 0, 150, 300);
+          // 1b) Partial-redraw scroll on canvas_fb (<65% viewport area): 2 glasses x 4 frames = 8 blurs, 0 fb checks, 0 glGetError
+          gl_dirty_add(0, 35, 150, 150);
           gl_present(ssc, 6, 0.1, 0.1, 0.1);
           int cbl0 = blurs_made, cfb0 = fb_status_checks, cerr0 = gl_error_checks;
           for (int k = 5; k <= 8; k++) {
             ssc[1 * MB_INST + 0] = 10.0 + k * 8.0;
-            gl_dirty_add(0, 0, 150, 300);
+            gl_dirty_add(0, 35, 150, 150);
             gl_present(ssc, 6, 0.1, 0.1, 0.1);
           }
           int cd_bl = blurs_made - cbl0;
@@ -3039,6 +3041,214 @@ int main(void) {
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {
           printf("gles_render: group_alpha_passthrough ok\n");
+        }
+      }
+
+      // Wave 5B: (a) parallel 32-lane dark AD_PEAK_FS (zero alloc in light mode, lifts off-grid patch in dark mode);
+      // (b) cached-backdrop A->B->C->A cap_gen convergence + O(N) region_untouched_in_range + exact dirty union area;
+      // (c) leading clear-color full-screen rect elision (bit-exact opaque + non-elision when over_other=1).
+      {
+        int f0 = failed;
+        double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+        int saved_over = over_other;
+        cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+
+        // (a) Light-mode adaptive glass must NOT allocate ad_peak_tex
+        glass_free();
+        CHECK(ad_peak_tex == 0);
+        {
+          double a[3 * MB_INST];
+          rect_at(a + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.96, 0.95, 0.94, 0, cur_w, cur_h);
+          rect_at(a + 1 * MB_INST, 20, 20, 120, 44, 6, 1.0, 1.0, 1.0, -1, cur_w, cur_h);
+          a[1 * MB_INST + 4] = 22.0; a[1 * MB_INST + 6] = 1.0; a[1 * MB_INST + 7] = 2.0;
+          a[1 * MB_INST + 11] = 0.404; a[1 * MB_INST + 14] = -1.0; a[1 * MB_INST + 15] = 1.0;
+          a[1 * MB_INST + 21] = 6.0;
+          gl_set_fixed_dt(1.0 / 60.0);
+          gl_present(a, 2, 0.96, 0.95, 0.94);
+          CHECK(ad_peak_tex == 0);
+        }
+
+        // (a2) Dark-mode wide capsule (w=280pt -> hx=140, 2*nx+1=35 > 32 lanes) with 10x10 off-grid white patch
+        // across 5 y-phases: verifies ad_peak_tex allocation, 32-lane reduction accuracy (min_luma >= 235),
+        // and non-lifting baseline without white patch (<= 190).
+        {
+          double prev_w = cur_w, prev_h = cur_h, prev_sc = cur_scale;
+          cur_scale = 1.0; cur_w = (double)fb_w; cur_h = (double)fb_h;
+          gl_set_fixed_dt(1.0 / 60.0);
+          // Baseline without white patch: gray ink (0.68) over pure dark backdrop must NOT lift
+          {
+            glass_free();
+            gl_adaptive_reset();
+            double sc[3 * MB_INST];
+            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.01, 0.01, 0.01, 0, cur_w, cur_h);
+            rect_at(sc + 1 * MB_INST, 10.0, 40.0, 280.0, 40.0, 6, 0.125, 0.125, 0.125, -1, cur_w, cur_h);
+            sc[1 * MB_INST + 4] = 20.0; sc[1 * MB_INST + 6] = 1.0; sc[1 * MB_INST + 7] = 2.0;
+            sc[1 * MB_INST + 11] = 0.404; sc[1 * MB_INST + 14] = -1.0; sc[1 * MB_INST + 15] = 1.0;
+            sc[1 * MB_INST + 21] = 6.0;
+            rect_at(sc + 2 * MB_INST, 250.0, 52.0, 16.0, 16.0, 10, 0.68, 0.68, 0.68, 0, cur_w, cur_h);
+            sc[2 * MB_INST + 4] = 4.0;
+            sc[2 * MB_INST + 12] = 0.0; sc[2 * MB_INST + 13] = 0.5;
+            sc[2 * MB_INST + 14] = 1.0; sc[2 * MB_INST + 15] = 0.5;
+            sc[2 * MB_INST + 21] = 150.0; sc[2 * MB_INST + 22] = 60.0; sc[2 * MB_INST + 23] = 280.0;
+            gl_present(sc, 3, 0.01, 0.01, 0.01);
+            CHECK(ad_peak_tex != 0);
+            unsigned char *px = pixels_of_fb(target_fb);
+            size_t idx = ((size_t)(fb_h - 1 - 60) * (size_t)fb_w + 258u) * 4u;
+            int lum = (px[idx + 0] * 2126 + px[idx + 1] * 7152 + px[idx + 2] * 722) / 10000;
+            CHECK(lum <= 190);
+            free(px);
+          }
+          // 5 y-phases with 10x10 off-grid white patch at x=64..74 (between coarse 3x5 probes 43.6 and 96.8)
+          double ys[5] = {46.0, 50.0, 55.0, 60.0, 64.0};
+          int min_luma = 255;
+          for (int i = 0; i < 5; i++) {
+            glass_free();
+            gl_adaptive_reset();
+            double sc[4 * MB_INST];
+            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.01, 0.01, 0.01, 0, cur_w, cur_h);
+            rect_at(sc + 1 * MB_INST, 64.0, ys[i], 10.0, 10.0, 0, 1.0, 1.0, 1.0, 0, cur_w, cur_h);
+            rect_at(sc + 2 * MB_INST, 10.0, 40.0, 280.0, 40.0, 6, 0.125, 0.125, 0.125, -1, cur_w, cur_h);
+            sc[2 * MB_INST + 4] = 20.0; sc[2 * MB_INST + 6] = 1.0; sc[2 * MB_INST + 7] = 2.0;
+            sc[2 * MB_INST + 11] = 0.404; sc[2 * MB_INST + 14] = -1.0; sc[2 * MB_INST + 15] = 1.0;
+            sc[2 * MB_INST + 21] = 6.0;
+            rect_at(sc + 3 * MB_INST, 250.0, 52.0, 16.0, 16.0, 10, 0.68, 0.68, 0.68, 0, cur_w, cur_h);
+            sc[3 * MB_INST + 4] = 4.0;
+            sc[3 * MB_INST + 12] = 0.0; sc[3 * MB_INST + 13] = 0.5;
+            sc[3 * MB_INST + 14] = 1.0; sc[3 * MB_INST + 15] = 0.5;
+            sc[3 * MB_INST + 21] = 150.0; sc[3 * MB_INST + 22] = 60.0; sc[3 * MB_INST + 23] = 280.0;
+            gl_present(sc, 4, 0.01, 0.01, 0.01);
+            CHECK(ad_peak_tex != 0);
+            unsigned char *px = pixels_of_fb(target_fb);
+            size_t idx = ((size_t)(fb_h - 1 - 60) * (size_t)fb_w + 258u) * 4u;
+            int lum = (px[idx + 0] * 2126 + px[idx + 1] * 7152 + px[idx + 2] * 722) / 10000;
+            if (lum < min_luma) min_luma = lum;
+            free(px);
+          }
+          CHECK(min_luma >= 235);
+          printf("gles_render: dark wide-capsule parallel peak min_luma=%d (>=235)\n", min_luma);
+          cur_w = prev_w; cur_h = prev_h; cur_scale = prev_sc;
+        }
+
+        // (b) Exact dirty union area (overlapping rects must NOT double-count) + >=65% onscreen canvas_fb bypass
+        {
+          double ov[2][4] = {{0.0, 0.0, 60.0, 100.0}, {2.0, 0.0, 60.0, 100.0}};
+          double ua = gl_dirty_union_area(ov, 2, 100.0, 100.0);
+          CHECK(fabs(ua - 6200.0) < 1e-6);
+          double ov2[2][4] = {{0.0, 0.0, 40.0, 100.0}, {30.0, 0.0, 40.0, 100.0}};
+          double ua2 = gl_dirty_union_area(ov2, 2, 100.0, 100.0);
+          CHECK(fabs(ua2 - 7000.0) < 1e-6);
+          double r1[MB_INST];
+          rect_at(r1, 10, 10, 40, 40, 0, 0.2, 0.4, 0.8, 0, cur_w, cur_h);
+          int saved_off = offscreen;
+          offscreen = 0;
+          // 50% dirty area uses canvas_fb (canvas_ok == 1)
+          gl_dirty_add(0, 0, cur_w, cur_h * 0.50);
+          gl_present(r1, 1, 1.0, 1.0, 1.0);
+          CHECK(canvas_ok == 1);
+          // 80% dirty area (>=65%) promotes to dirty_whole and draws directly to target_fb (canvas_ok == 0)
+          gl_dirty_add(0, 0, cur_w, cur_h * 0.80);
+          gl_present(r1, 1, 1.0, 1.0, 1.0);
+          CHECK(canvas_ok == 0);
+          offscreen = saved_off;
+        }
+
+        // (c) O(N) region_untouched_in_range with 4096 negative-tid instances
+        {
+          const int N_LONG = 4096;
+          float *lf = (float *)calloc((size_t)(N_LONG + 1) * MB_INST, sizeof(float));
+          CHECK(lf != NULL);
+          for (int i = 0; i < N_LONG; i++) {
+            float *b = lf + (size_t)i * MB_INST;
+            b[0] = 0.0f; b[1] = 0.0f; b[2] = 20.0f; b[3] = 20.0f; b[5] = 6.0f;
+            b[16] = 0.0f; b[17] = 0.0f; b[18] = 400.0f; b[19] = 400.0f; b[20] = -1.0f;
+          }
+          float box[4] = {150.0f, 150.0f, 250.0f, 200.0f};
+          CHECK(region_untouched_in_range(lf, 0, N_LONG, N_LONG, box) == 1);
+          float *hit = lf + (size_t)N_LONG * MB_INST;
+          hit[0] = 160.0f; hit[1] = 160.0f; hit[2] = 20.0f; hit[3] = 20.0f; hit[5] = 6.0f;
+          hit[16] = 0.0f; hit[17] = 0.0f; hit[18] = 400.0f; hit[19] = 400.0f; hit[20] = -1.0f;
+          CHECK(region_untouched_in_range(lf, 0, N_LONG + 1, N_LONG + 1, box) == 0);
+          free(lf);
+        }
+
+        // (d) Cached-backdrop A->B->C->A cap_gen convergence on GLES3
+        {
+          glass_free();
+          gl_adaptive_reset();
+          gl_set_fixed_dt(1.0 / 60.0);
+          double sc[3 * MB_INST];
+          double bg_vals[4] = {0.98, 0.02, 0.50, 0.98};
+          unsigned char *px_a0 = NULL;
+          for (int ph = 0; ph < 4; ph++) {
+            double v = bg_vals[ph];
+            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, v, v, v, 0, cur_w, cur_h);
+            rect_at(sc + 1 * MB_INST, 20, 20, 120, 44, 6, 1.0, 1.0, 1.0, -1, cur_w, cur_h);
+            sc[1 * MB_INST + 4] = 22.0; sc[1 * MB_INST + 6] = 1.0; sc[1 * MB_INST + 7] = 2.0;
+            sc[1 * MB_INST + 11] = 0.404; sc[1 * MB_INST + 14] = -1.0; sc[1 * MB_INST + 15] = 1.0;
+            sc[1 * MB_INST + 21] = 6.0;
+            int b0 = blurs_made;
+            gl_present(sc, 2, 1.0, 1.0, 1.0);
+            if (ph == 3) {
+              // Returning to A hits cached glass slot (0 re-blurs) yet MUST trigger settling via cap_gen!
+              CHECK(blurs_made == b0);
+              CHECK(gl_adaptive_settling() == 1);
+            }
+            for (int st = 0; st < 40 && gl_adaptive_settling(); st++) {
+              glFinish();
+              gl_adaptive_step();
+            }
+            CHECK(gl_adaptive_settling() == 0);
+            if (ph == 0) px_a0 = pixels_of_fb(target_fb);
+            if (ph == 3) {
+              unsigned char *px_a1 = pixels_of_fb(target_fb);
+              CHECK(memcmp(px_a0, px_a1, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+              free(px_a1);
+            }
+          }
+          free(px_a0);
+        }
+
+        // (e) Leading clear-color full-screen rect elision:
+        // Compare 3 elided full-viewport clear rects against 2 NON-elided half-viewport clear rects actually
+        // rasterized by prog_rect (proves glClear == shader-rasterized clear rect byte-for-byte), plus over_other=1.
+        {
+          double cr = 0.9607843137, cg = 0.9529411765, cb = 0.9372549020;
+          double with3[4 * MB_INST], drawn2[3 * MB_INST];
+          for (int k = 0; k < 3; k++) {
+            rect_at(with3 + k * MB_INST, 0, 0, cur_w, cur_h, 0, cr, cg, cb, 0, cur_w, cur_h);
+            with3[k * MB_INST + 11] = 1.0;
+          }
+          rect_at(with3 + 3 * MB_INST, 30, 30, 50, 40, 0, 0.2, 0.4, 0.8, 0, cur_w, cur_h);
+          // Two half-screen rects cover [0, cur_w) x [0, cur_h) without triggering full-viewport elision
+          rect_at(drawn2 + 0 * MB_INST, 0, 0, cur_w * 0.5, cur_h, 0, cr, cg, cb, 0, cur_w, cur_h);
+          drawn2[0 * MB_INST + 11] = 1.0;
+          rect_at(drawn2 + 1 * MB_INST, cur_w * 0.5, 0, cur_w * 0.5, cur_h, 0, cr, cg, cb, 0, cur_w, cur_h);
+          drawn2[1 * MB_INST + 11] = 1.0;
+          memcpy(drawn2 + 2 * MB_INST, with3 + 3 * MB_INST, MB_INST * sizeof(double));
+          over_other = 0;
+          canvas_ok = 0;
+          gl_present(with3, 4, cr, cg, cb);
+          unsigned char *p3 = pixels_of_fb(target_fb);
+          canvas_ok = 0;
+          gl_present(drawn2, 3, cr, cg, cb);
+          unsigned char *pd = pixels_of_fb(target_fb);
+          CHECK(memcmp(p3, pd, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(p3); free(pd);
+          // over_other=1 clears target to (0,0,0,0), so full-screen rect matching (cr,cg,cb) MUST NOT be elided
+          over_other = 1;
+          canvas_ok = 0;
+          gl_present(with3, 4, cr, cg, cb);
+          unsigned char *po = pixels_of_fb(target_fb);
+          CHECK(po[3] == 255 && abs((int)po[0] - 245) <= 1 && abs((int)po[1] - 243) <= 1 && abs((int)po[2] - 239) <= 1);
+          free(po);
+        }
+
+        over_other = saved_over;
+        cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+        gl_set_fixed_dt(0.0);
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: wave5b_dark_peak_gles_parity_clear_elision ok\n");
         }
       }
     }

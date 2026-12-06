@@ -88,6 +88,7 @@ typedef struct {
 // whether a drawing of it is queued; whether a frame found no drawable (`missed`: the next is not skipped as shown). Put
 // in place for a window by mb_render_use.
 #define MB_ADAPTIVE_MAX 16
+#define MB_AD_PEAK_W 32
 #define MB_AD_TAU 0.070
 #define MB_AD_SETTLE_SEC 0.42
 #define MB_AD_MATCH_DIST 64.0
@@ -144,6 +145,7 @@ typedef struct {
   atomic_int gpu_failed;
   int clear;  // window drawn on transparent ground (mb_render_set_clear)
   id<MTLTexture> ad_tex[2];
+  id<MTLTexture> ad_peak_tex;
   int ad_cur;
   MBAdSlot ad_slots[MB_ADAPTIVE_MAX];
   uint32_t ad_cur_mask;
@@ -337,7 +339,7 @@ static uint64_t atlas_seq;
 // half floats), the copies they work in (level j is 1/2^j of the largest capture yet, the glass and the blur's margin
 // round it, not of the target: a composer's strip, not the window; tmp for a Gaussian's first half), the GPU's time of
 // the last frame done
-static id<MTLRenderPipelineState> ppipe, ppipe_deep, cpipe, adpipe, veilpipe;
+static id<MTLRenderPipelineState> ppipe, ppipe_deep, cpipe, adpipe, adpeakpipe, veilpipe;
 static id<MTLTexture> lv[4], ltmp;
 static int lv_w, lv_h;
 static double last_gpu = -1;
@@ -2353,8 +2355,42 @@ MB_CORNER_SL
 "  return o / wsum;\n"
 "}\n"
 "struct AdU { float4 map; float4 uvc; float4 box; float4 param; };\n"
+"fragment float4 fad_peak(float4 pos [[position]], texture2d<float> bd [[texture(0)]],\n"
+"    constant AdU& u [[buffer(0)]]) {\n"
+"  constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
+"  int lx = int(pos.x);\n"
+"  float2 c = u.box.xy, h = u.box.zw;\n"
+"  float peak = 0.0;\n"
+"  if (u.uvc.z > u.uvc.x && u.uvc.w > u.uvc.y) {\n"
+"    float rx = max(h.x - 4.0, 0.0);\n"
+"    float ry = max(h.y - 4.0, 0.0);\n"
+"    int nx = rx > 0.0 ? int(clamp(ceil(rx / 8.0), 1.0, 64.0)) : 0;\n"
+"    int ny = ry > 0.0 ? int(clamp(ceil(ry / 8.0), 1.0, 8.0)) : 0;\n"
+"    float sx = nx > 0 ? rx / float(nx) : 0.0;\n"
+"    float sy = ny > 0 ? ry / float(ny) : 0.0;\n"
+"    for (int iy = 0; iy <= 16; iy++) {\n"
+"      if (iy > ny * 2) break;\n"
+"      float py = c.y + float(iy - ny) * sy;\n"
+"      for (int ix = lx; ix <= 128; ix += 32) {\n"
+"        if (ix > nx * 2) break;\n"
+"        float px = c.x + float(ix - nx) * sx;\n"
+"        float2 guv = float2(px, py) * u.map.xy + u.map.zw;\n"
+"        if (guv.x >= u.uvc.x && guv.x <= u.uvc.z && guv.y >= u.uvc.y && guv.y <= u.uvc.w) {\n"
+"          float y = mb_ink_luma(clamp(bd.sample(s, guv).rgb, 0.0, 1.0));\n"
+"          if (y > peak) {\n"
+"            peak = y;\n"
+"            if (peak >= 0.08) break;\n"
+"          }\n"
+"        }\n"
+"      }\n"
+"      if (peak >= 0.08) break;\n"
+"    }\n"
+"  }\n"
+"  return float4(clamp(peak, 0.0, 1.0), 0.0, 0.0, 1.0);\n"
+"}\n"
 "fragment float4 fad(float4 pos [[position]], texture2d<float> bd [[texture(0)]],\n"
-"    texture2d<float> prev_ad [[texture(1)]], constant AdU& u [[buffer(0)]]) {\n"
+"    texture2d<float> prev_ad [[texture(1)]], texture2d<float> peak_ad [[texture(2)]],\n"
+"    constant AdU& u [[buffer(0)]]) {\n"
 "  constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
 "  float is_dark = u.param.x;\n"
 "  bool is_inverting = u.param.y > 3.5;\n"
@@ -2416,29 +2452,13 @@ MB_CORNER_SL
 "  float outBgL = bgL;\n"
 "  if (is_dark > 0.5) {\n"
 "    outBgL = max(bgL, mx1);\n"
-"    if (outBgL < 0.08 && u.uvc.z > u.uvc.x && u.uvc.w > u.uvc.y) {\n"
-"      float rx = max(h.x - 4.0, 0.0);\n"
-"      float ry = max(h.y - 4.0, 0.0);\n"
-"      int nx = rx > 0.0 ? int(clamp(ceil(rx / 8.0), 1.0, 64.0)) : 0;\n"
-"      int ny = ry > 0.0 ? int(clamp(ceil(ry / 8.0), 1.0, 8.0)) : 0;\n"
-"      float sx = nx > 0 ? rx / float(nx) : 0.0;\n"
-"      float sy = ny > 0 ? ry / float(ny) : 0.0;\n"
-"      for (int iy = 0; iy <= 16; iy++) {\n"
-"        if (iy > ny * 2) break;\n"
-"        float py = c.y + float(iy - ny) * sy;\n"
-"        for (int ix = 0; ix <= 128; ix++) {\n"
-"          if (ix > nx * 2) break;\n"
-"          float px = c.x + float(ix - nx) * sx;\n"
-"          float2 guv = float2(px, py) * u.map.xy + u.map.zw;\n"
-"          if (guv.x >= u.uvc.x && guv.x <= u.uvc.z && guv.y >= u.uvc.y && guv.y <= u.uvc.w) {\n"
-"            float y = mb_ink_luma(clamp(bd.sample(s, guv).rgb, 0.0, 1.0));\n"
-"            if (y > outBgL) {\n"
-"              outBgL = y;\n"
-"              if (outBgL >= 0.08) break;\n"
-"            }\n"
-"          }\n"
+"    if (outBgL < 0.08 && u.uvc.z > u.uvc.x && u.uvc.w > u.uvc.y && peak_ad.get_width() >= 32u && sid < peak_ad.get_height()) {\n"
+"      for (uint lx = 0; lx < 32; lx++) {\n"
+"        float y = peak_ad.read(uint2(lx, sid)).r;\n"
+"        if (y > outBgL) {\n"
+"          outBgL = y;\n"
+"          if (outBgL >= 0.08) break;\n"
 "        }\n"
-"        if (outBgL >= 0.08) break;\n"
 "      }\n"
 "    }\n"
 "  }\n"
@@ -2560,6 +2580,12 @@ static void prepare_gpu(void) {
   ad.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
   adpipe = [dev newRenderPipelineStateWithDescriptor:ad error:&err];
   if (!adpipe) NSLog(@"adaptive pipeline: %@", err);
+  MTLRenderPipelineDescriptor *apd = [MTLRenderPipelineDescriptor new];
+  apd.vertexFunction = [lib newFunctionWithName:@"vpost"];
+  apd.fragmentFunction = [lib newFunctionWithName:@"fad_peak"];
+  apd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+  adpeakpipe = [dev newRenderPipelineStateWithDescriptor:apd error:&err];
+  if (!adpeakpipe) NSLog(@"adaptive peak pipeline: %@", err);
   MTLRenderPipelineDescriptor *vd = [MTLRenderPipelineDescriptor new];
   vd.vertexFunction = [lib newFunctionWithName:@"vpost"];
   vd.fragmentFunction = [lib newFunctionWithName:@"fveil"];
@@ -3389,6 +3415,17 @@ static void ensure_ad_tex(MBRenderWin *w) {
   w->ad_cur = 0;
 }
 
+static void ensure_ad_peak_tex(MBRenderWin *w) {
+  if (!w || w->ad_peak_tex) return;
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                width:MB_AD_PEAK_W
+                                                                               height:MB_ADAPTIVE_MAX
+                                                                            mipmapped:NO];
+  td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+  td.storageMode = MTLStorageModePrivate;
+  w->ad_peak_tex = [dev newTextureWithDescriptor:td];
+}
+
 static void ad_fill_gu(MBRenderWin *w) {
   if (!w) {
     gu.ad_meta[0] = 0.0f;
@@ -3645,8 +3682,36 @@ static void ad_run_updates_batch(id<MTLCommandBuffer> cb, MBRenderWin *w, const 
   ensure_ad_tex(w);
   int cur = w->ad_cur, nxt = 1 - cur;
   uint32_t batch_mask = 0;
-  for (int i = 0; i < n_upd; i++)
+  int has_dark = 0;
+  for (int i = 0; i < n_upd; i++) {
     if (items[i].p.track_rb && items[i].tex) batch_mask |= 1u << items[i].p.sid;
+    if (items[i].tex && items[i].p.is_dark > 0) has_dark = 1;
+  }
+  if (has_dark && adpeakpipe) {
+    ensure_ad_peak_tex(w);
+    if (w->ad_peak_tex) {
+      MTLRenderPassDescriptor *prp = [MTLRenderPassDescriptor renderPassDescriptor];
+      prp.colorAttachments[0].texture = w->ad_peak_tex;
+      prp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+      prp.colorAttachments[0].storeAction = MTLStoreActionStore;
+      id<MTLRenderCommandEncoder> pe = [cb renderCommandEncoderWithDescriptor:prp];
+      [pe setRenderPipelineState:adpeakpipe];
+      [pe setViewport:(MTLViewport){0, 0, (double)MB_AD_PEAK_W, (double)MB_ADAPTIVE_MAX, 0, 1}];
+      for (int i = 0; i < n_upd; i++) {
+        if (!items[i].tex || items[i].p.is_dark <= 0) continue;
+        [pe setFragmentTexture:items[i].tex atIndex:0];
+        [pe setScissorRect:(MTLScissorRect){0, (NSUInteger)items[i].p.sid, MB_AD_PEAK_W, 1}];
+        struct { float map[4]; float uvc[4]; float box[4]; float param[4]; } u;
+        memcpy(u.map, items[i].map, sizeof u.map);
+        memcpy(u.uvc, items[i].uvc, sizeof u.uvc);
+        u.box[0] = items[i].p.cx; u.box[1] = items[i].p.cy; u.box[2] = items[i].p.hx; u.box[3] = items[i].p.hy;
+        u.param[0] = u.param[1] = u.param[2] = u.param[3] = 0.0f;
+        [pe setFragmentBytes:&u length:sizeof u atIndex:0];
+        [pe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      }
+      [pe endEncoding];
+    }
+  }
   id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
   [bl copyFromTexture:w->ad_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
            sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toTexture:w->ad_tex[nxt] destinationSlice:0 destinationLevel:0
@@ -3676,6 +3741,7 @@ static void ad_run_updates_batch(id<MTLCommandBuffer> cb, MBRenderWin *w, const 
   [e setRenderPipelineState:adpipe];
   [e setViewport:(MTLViewport){0, 0, (double)MB_ADAPTIVE_MAX, 1.0, 0, 1}];
   [e setFragmentTexture:w->ad_tex[cur] atIndex:1];
+  [e setFragmentTexture:((has_dark && w->ad_peak_tex) ? w->ad_peak_tex : stand_tex) atIndex:2];
   for (int i = 0; i < n_upd; i++) {
     if (!items[i].tex) continue;
     [e setFragmentTexture:items[i].tex atIndex:0];
@@ -4038,6 +4104,7 @@ static void glass_free(void) {
   for (int i = 0; i < MB_WINS; i++) {
     render_wins[i].ad_tex[0] = nil;
     render_wins[i].ad_tex[1] = nil;
+    render_wins[i].ad_peak_tex = nil;
     render_wins[i].veil_tex[0] = nil;
     render_wins[i].veil_tex[1] = nil;
     ad_forget(&render_wins[i]);
@@ -4874,6 +4941,22 @@ static int is_simple_rect(const float *f, int32_t i) {
          b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f;
 }
 
+static int is_redundant_clear_rect(const float *f, int32_t i, float w, float h, float cr, float cg, float cb) {
+  if (w <= 0.0f || h <= 0.0f) return 0;
+  const float *b = f + (size_t)i * MB_INST;
+  return (int)(b[5] + 0.5f) == 0 && b[2] > 0.0f && b[3] > 0.0f && b[4] <= 0.0f && b[6] <= 0.0f &&
+         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
+         b[24] <= 0.0f && b[25] <= 0.0f && b[26] <= 0.0f && b[27] <= 0.0f &&
+         b[32] == 0.0f &&
+         b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
+         b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f &&
+         b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f &&
+         b[0] <= 0.0f && b[1] <= 0.0f && b[0] + b[2] >= w && b[1] + b[3] >= h &&
+         b[16] <= 0.0f && b[17] <= 0.0f && b[18] >= w && b[19] >= h &&
+         fabsf(b[11] - 1.0f) <= 1e-6f &&
+         fabsf(b[8] - cr) <= 1e-6f && fabsf(b[9] - cg) <= 1e-6f && fabsf(b[10] - cb) <= 1e-6f;
+}
+
 static id<MTLTexture> layer_tex_of(int lid) {
   if (lid <= 0 || !layer_texs) return nil;
   return layer_texs[@(lid)];
@@ -5355,6 +5438,11 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
   // and holes for native views (kind 9) apart, unblended. Glass over a hole
   // sees the hole (the canvas only, not the view under it).
   int32_t start = 0;
+  if (alpha >= 1.0) {
+    float cw = (float)at_w, ch = (float)at_h;
+    float cr = (float)r, cg = (float)g, cb = (float)b;
+    while (start < seg_base && is_redundant_clear_rect(f, start, cw, ch, cr, cg, cb)) start++;
+  }
   int bound = 0, shows = 0;
   unsigned frame_clock = slots_clock;
   while (start < count) {

@@ -118,13 +118,14 @@ static int flip_chain;
 // capture yet, the glass and the blur's margin round it, not of the target: a composer's strip, not the window; [4] a
 // Gaussian's first half), the glass's own constants, the blurred copy in view
 static ID3D11VertexShader *pvs;
-static ID3D11PixelShader *pps, *edge_ps, *prog_ps, *ad_ps, *veil_ps, *under_ps;
+static ID3D11PixelShader *pps, *edge_ps, *prog_ps, *ad_ps, *ad_peak_ps, *veil_ps, *under_ps;
 static ID3D11Buffer *pbuf, *gbuf, *ad_cb, *veil_cb;
 struct level { ID3D11Texture2D *t; ID3D11RenderTargetView *rt; ID3D11ShaderResourceView *srv; int w, h; };
 static level lv[5];
 static MBContained post_edge;
 static int lv_w, lv_h;
 #define MB_ADAPTIVE_MAX 16
+#define MB_AD_PEAK_W 32
 #define MB_AD_TAU 0.070
 #define MB_AD_SETTLE_SEC 0.42
 #define MB_AD_MATCH_DIST 64.0
@@ -189,6 +190,7 @@ struct RenderWin {
   // transparent ground for borderless composed child windows (mb_render_set_clear)
   int clear;
   level ad_tex[2];
+  level ad_peak_tex;
   int ad_cur;
   MBAdSlot ad_slots[MB_ADAPTIVE_MAX];
   uint32_t ad_cur_mask;
@@ -2262,11 +2264,49 @@ static const char *post_src =
     "  return s / wsum;\n"
     "}\n";
 
+static const char *ad_peak_src =
+    "cbuffer AdU : register(b0) { float4 u_map; float4 u_uvc; float4 u_box; float4 u_param; };\n"
+    "Texture2D bd : register(t0);\n"
+    "SamplerState samp : register(s0);\n"
+    "static float mb_ink_luma(float3 c) { return dot(c * c, float3(0.2126, 0.7152, 0.0722)); }\n"
+    "float4 fad_peak(float4 pos : SV_Position) : SV_Target {\n"
+    "  int lx = (int)pos.x;\n"
+    "  float2 c = u_box.xy, h = u_box.zw;\n"
+    "  float peak = 0.0;\n"
+    "  [branch] if (u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {\n"
+    "    float rx = max(h.x - 4.0, 0.0);\n"
+    "    float ry = max(h.y - 4.0, 0.0);\n"
+    "    int nx = rx > 0.0 ? (int)clamp(ceil(rx / 8.0), 1.0, 64.0) : 0;\n"
+    "    int ny = ry > 0.0 ? (int)clamp(ceil(ry / 8.0), 1.0, 8.0) : 0;\n"
+    "    float sx = nx > 0 ? rx / (float)nx : 0.0;\n"
+    "    float sy = ny > 0 ? ry / (float)ny : 0.0;\n"
+    "    [loop] for (int iy = 0; iy <= 16; iy++) {\n"
+    "      if (iy > ny * 2) break;\n"
+    "      float py = c.y + (float)(iy - ny) * sy;\n"
+    "      [loop] for (int ix = lx; ix <= 128; ix += 32) {\n"
+    "        if (ix > nx * 2) break;\n"
+    "        float px = c.x + (float)(ix - nx) * sx;\n"
+    "        float2 guv = float2(px, py) * u_map.xy + u_map.zw;\n"
+    "        if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {\n"
+    "          float y = mb_ink_luma(saturate(bd.SampleLevel(samp, guv, 0).rgb));\n"
+    "          if (y > peak) {\n"
+    "            peak = y;\n"
+    "            if (peak >= 0.08) break;\n"
+    "          }\n"
+    "        }\n"
+    "      }\n"
+    "      if (peak >= 0.08) break;\n"
+    "    }\n"
+    "  }\n"
+    "  return float4(saturate(peak), 0.0, 0.0, 1.0);\n"
+    "}\n";
+
 // The corner extension is a pass of its own, before the ordinary blur.
 static const char *ad_src =
     "cbuffer AdU : register(b0) { float4 u_map; float4 u_uvc; float4 u_box; float4 u_param; };\n"
     "Texture2D bd : register(t0);\n"
     "Texture2D prev_ad : register(t1);\n"
+    "Texture2D peak_ad : register(t2);\n"
     "SamplerState samp : register(s0);\n"
     "float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }\n"
     "static float mb_ink_luma(float3 c) { return dot(c * c, float3(0.2126, 0.7152, 0.0722)); }\n"
@@ -2343,28 +2383,16 @@ static const char *ad_src =
     "  [branch] if (is_dark > 0.5) {\n"
     "    outBgL = max(bgL, mx1);\n"
     "    [branch] if (outBgL < 0.08 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {\n"
-    "      float rx = max(h.x - 4.0, 0.0);\n"
-    "      float ry = max(h.y - 4.0, 0.0);\n"
-    "      int nx = rx > 0.0 ? (int)clamp(ceil(rx / 8.0), 1.0, 64.0) : 0;\n"
-    "      int ny = ry > 0.0 ? (int)clamp(ceil(ry / 8.0), 1.0, 8.0) : 0;\n"
-    "      float sx = nx > 0 ? rx / (float)nx : 0.0;\n"
-    "      float sy = ny > 0 ? ry / (float)ny : 0.0;\n"
-    "      [loop] for (int iy = 0; iy <= 16; iy++) {\n"
-    "        if (iy > ny * 2) break;\n"
-    "        float py = c.y + (float)(iy - ny) * sy;\n"
-    "        [loop] for (int ix = 0; ix <= 128; ix++) {\n"
-    "          if (ix > nx * 2) break;\n"
-    "          float px = c.x + (float)(ix - nx) * sx;\n"
-    "          float2 guv = float2(px, py) * u_map.xy + u_map.zw;\n"
-    "          if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {\n"
-    "            float y = mb_ink_luma(saturate(bd.SampleLevel(samp, guv, 0).rgb));\n"
-    "            if (y > outBgL) {\n"
-    "              outBgL = y;\n"
-    "              if (outBgL >= 0.08) break;\n"
-    "            }\n"
+    "      uint pw, ph;\n"
+    "      peak_ad.GetDimensions(pw, ph);\n"
+    "      [branch] if (pw >= 32u && (uint)sid < ph) {\n"
+    "        [loop] for (int lx = 0; lx < 32; lx++) {\n"
+    "          float y = peak_ad.Load(int3(lx, sid, 0)).r;\n"
+    "          if (y > outBgL) {\n"
+    "            outBgL = y;\n"
+    "            if (outBgL >= 0.08) break;\n"
     "          }\n"
     "        }\n"
-    "        if (outBgL >= 0.08) break;\n"
     "      }\n"
     "    }\n"
     "  }\n"
@@ -2573,6 +2601,15 @@ static int is_simple_rect(const float *f, int32_t i) {
          b[24] <= 0.0f && b[25] <= 0.0f && b[26] <= 0.0f && b[27] <= 0.0f &&
          b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f &&
          b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f;
+}
+
+static int is_redundant_clear_rect(const float *f, int32_t i, float w, float h, float cr, float cg, float cb) {
+  if (w <= 0.0f || h <= 0.0f || !is_simple_rect(f, i)) return 0;
+  const float *b = f + (size_t)i * MB_INST;
+  return b[0] <= 0.0f && b[1] <= 0.0f && b[0] + b[2] >= w && b[1] + b[3] >= h &&
+         b[16] <= 0.0f && b[17] <= 0.0f && b[18] >= w && b[19] >= h &&
+         fabsf(b[11] - 1.0f) <= 1e-6f &&
+         fabsf(b[8] - cr) <= 1e-6f && fabsf(b[9] - cg) <= 1e-6f && fabsf(b[10] - cb) <= 1e-6f;
 }
 
 // A shader's bytecode kept on disk once compiled (shader_dir: an app's own folder, or the one its program says; a
@@ -3017,6 +3054,9 @@ void mb_render_forget(int wid) {
     if (rw->veil_tex[i].rt) rw->veil_tex[i].rt->Release();
     if (rw->veil_tex[i].t) rw->veil_tex[i].t->Release();
   }
+  if (rw->ad_peak_tex.srv) rw->ad_peak_tex.srv->Release();
+  if (rw->ad_peak_tex.rt) rw->ad_peak_tex.rt->Release();
+  if (rw->ad_peak_tex.t) rw->ad_peak_tex.t->Release();
   if (rtv) rtv->Release();
   if (dtarget) dtarget->SetRoot(NULL);
   if (dcanvas) dcanvas->SetContent(NULL);
@@ -3135,6 +3175,7 @@ static void release_pipeline(void) {
   if (under_ps) { under_ps->Release(); under_ps = NULL; }
   if (prog_ps) { prog_ps->Release(); prog_ps = NULL; }
   if (ad_ps) { ad_ps->Release(); ad_ps = NULL; }
+  if (ad_peak_ps) { ad_peak_ps->Release(); ad_peak_ps = NULL; }
   if (veil_ps) { veil_ps->Release(); veil_ps = NULL; }
   if (edge_ps) { edge_ps->Release(); edge_ps = NULL; }
   if (pps) { pps->Release(); pps = NULL; }
@@ -3227,6 +3268,7 @@ static bool make_pipeline(void) {
   ID3DBlob *ep = compile("fedge", "ps_4_0", edge_src);
   ID3DBlob *gp = compile("fprog", "ps_4_0", prog_src);
   ID3DBlob *ap = compile("fad", "ps_4_0", ad_src);
+  ID3DBlob *app = compile("fad_peak", "ps_4_0", ad_peak_src);
   ID3DBlob *vlp = compile("fveil", "ps_4_0");
   ID3DBlob *up = compile("funder", "ps_4_0", under_src);
   if (pv) {
@@ -3262,6 +3304,11 @@ static bool make_pipeline(void) {
     if (FAILED(dev->CreatePixelShader(ap->GetBufferPointer(), ap->GetBufferSize(), NULL, &ad_ps)))
       ad_ps = NULL;
     ap->Release();
+  }
+  if (app) {
+    if (FAILED(dev->CreatePixelShader(app->GetBufferPointer(), app->GetBufferSize(), NULL, &ad_peak_ps)))
+      ad_peak_ps = NULL;
+    app->Release();
   }
   // (none: bare adaptive words picked anew each frame, not eased, veil_run_updates)
   if (vlp) {
@@ -3771,6 +3818,13 @@ static int ensure_ad_tex(RenderWin *w) {
   return 1;
 }
 
+static int ensure_ad_peak_tex(RenderWin *w) {
+  if (!w || !dev) return 0;
+  if (w->ad_peak_tex.t) return 1;
+  w->ad_peak_tex = level_tex(DXGI_FORMAT_R8G8B8A8_UNORM, MB_AD_PEAK_W, MB_ADAPTIVE_MAX);
+  return w->ad_peak_tex.t != NULL;
+}
+
 static void ad_fill_gu(RenderWin *w) {
   if (!w || ad_mode < 0) {
     gu.ad_meta[0] = 0.0f;
@@ -4010,22 +4064,46 @@ static void ad_run_updates(RenderWin *w, const WinAdPend *pend, int n_upd, doubl
   if (!w || n_upd <= 0 || !gsrv || !ad_ps || !ad_cb) return;
   if (!ensure_ad_tex(w)) return;
   int cur = w->ad_cur, nxt = 1 - cur;
+  int has_dark = 0;
+  for (int i = 0; i < n_upd; i++)
+    if (pend[i].is_dark > 0) { has_dark = 1; break; }
   ID3D11ShaderResourceView *none7[7] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 7, none7);
   ctx->VSSetShaderResources(0, 7, none7);
+  ctx->RSSetState(raster_cut);
+  ctx->VSSetShader(pvs, NULL, 0);
+  ctx->IASetInputLayout(NULL);
+  ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+  ctx->PSSetConstantBuffers(0, 1, &ad_cb);
+  ctx->PSSetSamplers(0, 1, &sampler);
+  int peak_ok = 0;
+  if (has_dark && ad_peak_ps && ensure_ad_peak_tex(w)) {
+    ctx->OMSetRenderTargets(1, &w->ad_peak_tex.rt, NULL);
+    D3D11_VIEWPORT pvp = {0, 0, (float)MB_AD_PEAK_W, (float)MB_ADAPTIVE_MAX, 0, 1};
+    ctx->RSSetViewports(1, &pvp);
+    ctx->PSSetShader(ad_peak_ps, NULL, 0);
+    ctx->PSSetShaderResources(0, 1, &gsrv);
+    for (int i = 0; i < n_upd; i++) {
+      if (pend[i].is_dark <= 0) continue;
+      D3D11_RECT sc = {0, pend[i].sid, MB_AD_PEAK_W, pend[i].sid + 1};
+      ctx->RSSetScissorRects(1, &sc);
+      struct { float map[4]; float uvc[4]; float box[4]; float param[4]; } u;
+      memcpy(u.map, gu.map, sizeof u.map);
+      memcpy(u.uvc, gu.uvc, sizeof u.uvc);
+      u.box[0] = pend[i].cx; u.box[1] = pend[i].cy; u.box[2] = pend[i].hx; u.box[3] = pend[i].hy;
+      u.param[0] = u.param[1] = u.param[2] = u.param[3] = 0.0f;
+      ctx->UpdateSubresource(ad_cb, 0, NULL, &u, 0, 0);
+      ctx->Draw(3, 0);
+    }
+    peak_ok = 1;
+  }
   ctx->CopyResource(w->ad_tex[nxt].t, w->ad_tex[cur].t);
   ctx->OMSetRenderTargets(1, &w->ad_tex[nxt].rt, NULL);
   D3D11_VIEWPORT vp = {0, 0, (float)MB_ADAPTIVE_MAX, 1.0f, 0, 1};
   ctx->RSSetViewports(1, &vp);
-  ctx->RSSetState(raster_cut);
-  ctx->VSSetShader(pvs, NULL, 0);
   ctx->PSSetShader(ad_ps, NULL, 0);
-  ctx->IASetInputLayout(NULL);
-  ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
-  ctx->PSSetConstantBuffers(0, 1, &ad_cb);
-  ID3D11ShaderResourceView *srvs[2] = {gsrv, w->ad_tex[cur].srv};
-  ctx->PSSetShaderResources(0, 2, srvs);
-  ctx->PSSetSamplers(0, 1, &sampler);
+  ID3D11ShaderResourceView *srvs[3] = {gsrv, w->ad_tex[cur].srv, peak_ok ? w->ad_peak_tex.srv : stand_srv};
+  ctx->PSSetShaderResources(0, 3, srvs);
   for (int i = 0; i < n_upd; i++) {
     D3D11_RECT sc = {pend[i].sid, 0, pend[i].sid + 1, 1};
     ctx->RSSetScissorRects(1, &sc);
@@ -4040,7 +4118,7 @@ static void ad_run_updates(RenderWin *w, const WinAdPend *pend, int n_upd, doubl
     ctx->UpdateSubresource(ad_cb, 0, NULL, &u, 0, 0);
     ctx->Draw(3, 0);
   }
-  ctx->PSSetShaderResources(0, 2, none7);
+  ctx->PSSetShaderResources(0, 3, none7);
   w->ad_cur = nxt;
 }
 
@@ -4250,6 +4328,10 @@ static void glass_free(void) {
       if (render_wins[k].veil_tex[i].t) render_wins[k].veil_tex[i].t->Release();
       render_wins[k].veil_tex[i] = level{};
     }
+    if (render_wins[k].ad_peak_tex.srv) render_wins[k].ad_peak_tex.srv->Release();
+    if (render_wins[k].ad_peak_tex.rt) render_wins[k].ad_peak_tex.rt->Release();
+    if (render_wins[k].ad_peak_tex.t) render_wins[k].ad_peak_tex.t->Release();
+    render_wins[k].ad_peak_tex = level{};
     ad_forget(&render_wins[k]);
   }
   lv_w = lv_h = 0;
@@ -6048,6 +6130,10 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     int bdepth = 0, bover = 0;
     ID3D11RenderTargetView *cur_rtv = target;
     int32_t start = 0;
+    if (!clear_win) {
+      float cw = (float)vw, ch = (float)vh;
+      while (start < pieces && is_redundant_clear_rect(f, start, cw, ch, bg[0], bg[1], bg[2])) start++;
+    }
     int bound = 0, shows = 0;
     WinDonorLive donors[MB_MAX_DONORS];
     int n_donors = 0;

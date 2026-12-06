@@ -758,6 +758,88 @@ static void test_long_run(void) {
   if (failed == f0) printf("apple_render_batch_test: long_run ok\n");
 }
 
+// 8. Wave 5B: parallel 32-lane dark AD_PEAK (zero alloc in light mode, wide capsule worst-phase lift in dark mode)
+// and leading clear-color full-screen opaque rect elision (bit-exact opaque + non-elision on clear=1).
+static void test_wave5b_dark_peak_and_clear_elision(void) {
+  int f0 = failed;
+  glass_free();
+  mb_render_init_offscreen(400, 120, 2);
+  mb_render_adaptive_reset();
+  CHECK(rw->ad_peak_tex == nil);
+
+  // Light-mode adaptive glass must NOT allocate ad_peak_tex
+  {
+    Scene s = {.W = 400, .H = 120};
+    add(&s, 0, 0, 400, 120, 0, 0.96, 0.95, 0.94, 0);
+    liquid(&s, 30, 40, 340, 40, 2.0, 0.404, -1);
+    double tm[2];
+    mb_render_draw_timed(s.d, s.n, 0.96, 0.95, 0.94, tm);
+    CHECK(rw->ad_peak_tex == nil);
+    free(s.d);
+  }
+
+  // Dark-mode wide capsule (hx=170) with 10x10 off-grid white patch: must allocate ad_peak_tex and lift gray ink >= 235
+  {
+    double ys[5] = {46.0, 50.0, 55.0, 60.0, 64.0};
+    int min_luma = 255;
+    for (int i = 0; i < 5; i++) {
+      glass_free();
+      mb_render_adaptive_reset();
+      Scene s = {.W = 400, .H = 120};
+      add(&s, 0, 0, 400, 120, 0, 0.01, 0.01, 0.01, 0);
+      add(&s, 114.0, ys[i], 10.0, 10.0, 0, 1.0, 1.0, 1.0, 0);
+      double *g = add(&s, 30.0, 40.0, 340.0, 40.0, 6, 0.125, 0.125, 0.125, -1);
+      g[4] = 20.0; g[6] = 1.0; g[7] = 2.0; g[11] = 0.404; g[14] = -1.0; g[15] = 1.0; g[21] = 6.0;
+      double *ic = add(&s, 310.0, 52.0, 16.0, 16.0, 10, 0.68, 0.68, 0.68, 0);
+      ic[4] = 4.0; ic[12] = 0.0; ic[13] = 0.5; ic[14] = 1.0; ic[15] = 0.5;
+      ic[21] = 200.0; ic[22] = 60.0; ic[23] = 340.0;
+      double tm[2];
+      mb_render_draw_timed(s.d, s.n, 0.01, 0.01, 0.01, tm);
+      CHECK(rw->ad_peak_tex != nil);
+      int w = 0, h = 0;
+      uint8_t *px = read_texture(off_target, &w, &h);
+      // Sample center of horizontal line at (318pt, 60pt) -> (636px, 120px) in BGRA
+      size_t idx = ((size_t)120 * (size_t)w + 636u) * 4u;
+      int lum = (px[idx + 2] * 2126 + px[idx + 1] * 7152 + px[idx + 0] * 722) / 10000;
+      if (lum < min_luma) min_luma = lum;
+      free(px);
+      free(s.d);
+    }
+    CHECK(min_luma >= 235);
+    printf("apple_render_batch_test: dark wide-capsule parallel peak min_luma=%d (>=235)\n", min_luma);
+  }
+
+  // Leading clear-color full-screen opaque rect elision: compare 3 elided full-screen rects against 2 NON-elided
+  // half-screen clear rects rasterized by frect (proves load-clear == rasterized rect), plus transparent non-elision
+  {
+    double cr = 0.9607843137, cg = 0.9529411765, cb = 0.9372549020;
+    Scene s3 = {.W = 400, .H = 120}, sd = {.W = 400, .H = 120};
+    for (int k = 0; k < 3; k++) add(&s3, 0, 0, 400, 120, 0, cr, cg, cb, 0);
+    add(&s3, 40, 30, 80, 50, 0, 0.2, 0.4, 0.8, 0);
+    add(&sd, 0, 0, 200, 120, 0, cr, cg, cb, 0);
+    add(&sd, 200, 0, 200, 120, 0, cr, cg, cb, 0);
+    add(&sd, 40, 30, 80, 50, 0, 0.2, 0.4, 0.8, 0);
+    double tm[2];
+    mb_render_draw_timed(s3.d, s3.n, cr, cg, cb, tm);
+    int w3 = 0, h3 = 0, wd = 0, hd = 0;
+    uint8_t *p3 = read_texture(off_target, &w3, &h3);
+    mb_render_draw_timed(sd.d, sd.n, cr, cg, cb, tm);
+    uint8_t *pd = read_texture(off_target, &wd, &hd);
+    CHECK(w3 == wd && h3 == hd && memcmp(p3, pd, (size_t)w3 * (size_t)h3 * 4u) == 0);
+    free(p3); free(pd);
+    // Transparent clear (rw->clear = 1): full-screen rect matching clear RGB MUST NOT be elided
+    mb_render_set_clear(0, 1);
+    mb_render_draw_timed(s3.d, s3.n, cr, cg, cb, tm);
+    int wc = 0, hc = 0;
+    uint8_t *pc = read_texture(off_target, &wc, &hc);
+    CHECK(pc[3] == 255 && abs((int)pc[2] - 245) <= 1 && abs((int)pc[1] - 243) <= 1 && abs((int)pc[0] - 239) <= 1);
+    free(pc);
+    mb_render_set_clear(0, 0);
+    free(s3.d); free(sd.d);
+  }
+  if (failed == f0) printf("apple_render_batch_test: wave5b_dark_peak_and_clear_elision ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -774,6 +856,7 @@ int main(void) {
     test_ad_converge();
     test_backdrop_back();
     test_long_run();
+    test_wave5b_dark_peak_and_clear_elision();
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);
