@@ -1,0 +1,96 @@
+// Regression tests for non-reentrant `come_*` sizing in `size_uncached` and finite `come_k` in `come_height`.
+
+test "come_reentry: partial come_now child with zero natural height does not poison come_k or stack-overflow parent" {
+  // Minimal 2-node repro of the pre-existing stack overflow on main:
+  // 1) Child sets come_now (leaving come_from/come_to/come_at at NaN) with natural height 0.0 ->
+  //    previously `come_height` fell into `else { come.come_to }` and wrote `come_k = NaN`,
+  //    poisoning parent `gaps = gap_main * fmin(NaN, seen) = NaN` and `out_h = NaN`.
+  // 2) Parent with come_now and auto height then called `come_height(parent, NaN)` which returned 0.0
+  //    and recursively called `size_uncached(parent, kw, NaN, ...)` with `come_now` still set -> stack overflow.
+  let root = Node::new()
+  root.style.direction = FlexDirection::Column
+  root.style.set_gap_row(Dim::Pt(8.0))
+  root.style.come_mut().come_now = 10.0
+  root.style.come_mut().come_from = 0.0
+  root.style.come_mut().come_to = 1.0
+  root.style.come_mut().come_at = 0.0
+
+  let child = Node::new()
+  child.style.set_height(Dim::Pt(0.0))
+  child.style.come_mut().come_now = 0.0
+  child.style.come_mut().come_fill = true
+  root.add(child)
+
+  let sibling = Node::new()
+  sibling.style.set_height(Dim::Pt(10.0))
+  root.add(sibling)
+
+  compute(root, width=100.0, round=false)
+  debug_assert(child.style.come_style.come_k == child.style.come_style.come_k, "child come_k must never be NaN")
+  debug_assert(child.style.come_style.come_k >= 0.0 && child.style.come_style.come_k <= 1.0, "child come_k clamped to [0, 1]")
+  debug_assert(root.width == 100.0, "root width finite")
+  debug_assert(root.height == root.height && root.height >= 0.0, "root height finite")
+}
+
+test "come_reentry: come_across and come_foot with NaN measure do not infinite-recurse" {
+  for across in [false, true] {
+    for foot in [false, true] {
+      let root = Node::new()
+      root.style.direction = if across { FlexDirection::Row } else { FlexDirection::Column }
+      let c = Node::new()
+      c.style.come_mut().come_now = 20.0
+      c.style.come_mut().come_from = 0.0
+      c.style.come_mut().come_to = 1.0
+      c.style.come_mut().come_at = 0.0
+      c.style.come_mut().come_across = across
+      c.style.come_mut().come_foot = foot
+      c.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+        (0.0 / 0.0, 0.0 / 0.0)
+      })
+      root.add(c)
+      compute(root, width=120.0, height=80.0, round=false)
+      debug_assert(c.style.come_style.come_k == c.style.come_style.come_k, "come_k stays finite")
+    }
+  }
+}
+
+test "come_reentry: come_height with NaN natural returns undef without corrupting come_k" {
+  let s = Style::new()
+  s.come_mut().come_now = 25.0
+  s.come_mut().come_from = 0.0
+  s.come_mut().come_to = 1.0
+  s.come_mut().come_at = 0.0
+  s.come_mut().come_k = 0.4
+  let h = come_height(s, 0.0 / 0.0)
+  debug_assert(h != h, "NaN natural yields undef come_height")
+  debug_assert(s.come_style.come_k == 0.4, "come_k preserved on NaN natural")
+}
+
+test "come_reentry: come_foot with known kh preserves come_k and shifts children to foot" {
+  let col = Node::new()
+  col.style.direction = FlexDirection::Column
+  col.style.set_width(Dim::Pt(100.0))
+  col.style.come_mut().come_now = 10.0
+  col.style.come_mut().come_k = 0.5
+  col.style.come_mut().come_foot = true
+  let a = Node::new()
+  a.style.set_height(Dim::Pt(40.0))
+  let b = Node::new()
+  b.style.set_height(Dim::Pt(40.0))
+  col.add(a)
+  col.add(b)
+  compute(col, width=100.0, height=30.0, round=false)
+  debug_assert(col.height == 30.0, "container height stays kh=30")
+  debug_assert(a.top == -50.0 && b.top == -10.0, "children shifted by kh - natural = 30 - 80 = -50")
+  debug_assert(col.style.come_style.come_k == 0.5, "come_k not clobbered by inner raw pass")
+}
+
+test "come_reentry: come_curtain with zero natural and NaN come_to keeps come_k finite" {
+  let run = CurtainRun::new([0.0, 20.0], 0.0, 0.0, 20.0, 0.0)
+  let s = Style::new()
+  s.set_come_curtain(Some((run, 0)))
+  s.come_mut().come_now = 10.0
+  let _ = come_height(s, 0.0)
+  debug_assert(s.come_style.come_k == s.come_style.come_k, "curtain come_k finite")
+  debug_assert(s.come_style.come_k >= 0.0 && s.come_style.come_k <= 1.0, "curtain come_k in [0, 1]")
+}

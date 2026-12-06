@@ -4771,7 +4771,10 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
     }
     if (t4 < 0 || slots[j].used < slots[t4].used) t4 = j;
   }
-  int i = t0 >= 0 ? t0 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
+  size_t alloc_bytes = level_size ? glass_tex_bytes(L)
+                                  : (size_t)bw * (size_t)bh * (fmt == MTLPixelFormatRGBA16Float ? 8u : 4u);
+  int over_budget = slots_total_bytes() + alloc_bytes > MB_GLASS_CACHE_MAX_BYTES;
+  int i = t0 >= 0 ? t0 : (over_budget && t2 >= 0) ? t2 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
   if (i < 0) {
     // (every slot pinned: unreachable under the lookahead's pin cap, MB_GLASS_SLOTS - MB_MAX_DONORS - 1; a donor's kept)
     for (int j = 0; j < MB_GLASS_SLOTS; j++) {

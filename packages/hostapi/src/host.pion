@@ -2132,7 +2132,7 @@ pub fn pdf_open(data : Bytes) -> Int {
 }
 
 ///|
-/// How many pages it has; -1 when it could not be opened.
+/// How many pages it has; -1 when it could not be opened; -2 while an asynchronous host is still opening it (settled via `outside_pdf = 23`).
 pub fn pdf_pages(doc : Int) -> Int {
   (current.v.pdf_pages)(doc)
 }

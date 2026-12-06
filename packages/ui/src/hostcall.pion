@@ -152,6 +152,9 @@ pub struct FakeHost {
   priv mut notice_due : Option[(Bool, Int)]
   priv mut notice_settings : Int
   priv pdfs : collections::OrderedMap[Int, (String, Int)]
+  priv mut pdf_ids : Int
+  priv mut pdfs_by_hand : Bool
+  priv pdfs_pending : collections::OrderedMap[Int, Bool]
   priv picks : Array[hostapi::Picked]
   priv pick_asks : Array[FakePick]
   priv keeps : Array[FakeKeep]
@@ -1201,6 +1204,10 @@ fn on_outside_now(kind : Int, id : Int, state : Int) -> Unit {
     outside_end(kind, id)
     return
   }
+  if kind == outside_pdf {
+    pdf_opened(id, state)
+    return
+  }
   let woke0 = frame_owed_count.v
   outside_came()
   if kind == outside_update {
@@ -1819,12 +1826,14 @@ fn pdf_head(named : (String, Int), more : Array[Int]) -> codec::Json {
 ///|
 fn h_pdf_pages(doc : Int) -> Int {
   let n = hostapi::pdf_pages(doc)
-  match g().host_rec.pdfs.get(doc) {
-    Option::Some(named) if text_recording() => {
-      let line : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("pn", pdf_head(named, [])), ("r", codec::Json::number(n.to_double()))]))
-      text_say(line.stringify(), line)
+  if n != -2 {
+    match g().host_rec.pdfs.get(doc) {
+      Option::Some(named) if text_recording() => {
+        let line : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("pn", pdf_head(named, [])), ("r", codec::Json::number(n.to_double()))]))
+        text_say(line.stringify(), line)
+      }
+      _ => ()
     }
-    _ => ()
   }
   n
 }

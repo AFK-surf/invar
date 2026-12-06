@@ -5711,6 +5711,7 @@ DOCS_SEARCH_LIMIT = 30
 # name -> (aliases, kind, source, summary); markdown sources are relative to INVAR_ROOT.
 DOCS_TOPICS = [
     ("rules", ["agents"], "markdown", "AGENTS.md", "Non-negotiable repo rules, quick checks and CLI cheatsheet"),
+    ("desktop", ["host", "window"], "markdown", "packages/host/DESKTOP.md", "Desktop app windows: start, shaders, single instance, hotkeys, microphone"),
     ("design", [], "markdown", "packages/lg/DESIGN.md", "Liquid Glass five laws & two-layer architecture"),
     ("catalog", ["lg"], "markdown", "packages/lg/CATALOG.md", "Ready-made lg::* components (never hand-roll Glass::liquid)"),
     ("cli", [], "cli", "scripts/invar", "invar subcommands and flags (generated from build_parser)"),

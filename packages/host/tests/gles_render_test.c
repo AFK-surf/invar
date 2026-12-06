@@ -131,6 +131,7 @@ static int sim_tex_storage_3d_fails;
 static GLenum sim_f16_2d_err;
 static int sim_f16_2d_calls;
 static int sim_rgba8_2d_calls;
+static int sim_rgb10a2_2d_calls;
 static GLenum sim_gl_err;
 
 static void checked_get_integerv(GLenum pname, GLint *params) {
@@ -154,6 +155,8 @@ static void checked_tex_storage_2d(GLenum target, GLsizei levels, GLenum interna
     }
   } else if (internalformat == GL_RGBA8) {
     sim_rgba8_2d_calls++;
+  } else if (internalformat == GL_RGB10_A2) {
+    sim_rgb10a2_2d_calls++;
   }
   epoxy_glTexStorage2D(target, levels, internalformat, width, height);
 }
@@ -193,6 +196,14 @@ static void checked_uniform4fv(GLint loc, GLsizei count, const GLfloat *val) {
   epoxy_glUniform4fv(loc, count, val);
 }
 
+static int fb_invalidates;
+static int fb_invalidates_while_scissored;
+static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const GLenum *attachments) {
+  fb_invalidates++;
+  if (glIsEnabled(GL_SCISSOR_TEST)) fb_invalidates_while_scissored++;
+  epoxy_glInvalidateFramebuffer(target, numAttachments, attachments);
+}
+
 #undef glBufferData
 #define glBufferData checked_buffer_data
 #undef glBindFramebuffer
@@ -215,6 +226,8 @@ static void checked_uniform4fv(GLint loc, GLsizei count, const GLfloat *val) {
 #define glCheckFramebufferStatus checked_check_fb_status
 #undef glUniform4fv
 #define glUniform4fv checked_uniform4fv
+#undef glInvalidateFramebuffer
+#define glInvalidateFramebuffer checked_invalidate_fb
 
 // (fences made: the adaptive state's read back, ad_rb_finish, the only one gles_render.h makes)
 static int fences_made;
@@ -241,6 +254,14 @@ static void checked_use_program(GLuint p) {
 #undef glCompileShader
 #define glCompileShader checked_compile_shader
 
+// gles_render_test runs on an EGL GLES 3.0 context, whereas epoxy/gl.h omits GL_ES_VERSION_3_0;
+// enable it here so the GLES3 glInvalidateFramebuffer paths in gles_render.h are exercised in CI.
+#ifndef GL_ES_VERSION_3_0
+#define GL_ES_VERSION_3_0 1
+#endif
+// Keep the glass-slot byte cap small in this software-llvmpipe test harness so the budget-reuse
+// regression test saturates the cap quickly without rasterizing tens of megabytes of blur passes.
+#define MB_GLASS_CACHE_MAX_BYTES ((size_t)4 * 1024 * 1024)
 #include "gles_render.h"
 
 int mb_atlas_pages_said;
@@ -3401,6 +3422,171 @@ int main(void) {
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {
           printf("gles_render: convex_dome_minification_rect_and_capsule ok\n");
+        }
+      }
+
+      // 25) Progressive blur partial-subrect / scissored invalidate guard, initial level_tex zero-clear,
+      //     and glass-slot cache budget reuse (no per-frame glTexStorage2D/glDeleteTextures thrash at cap):
+      {
+        int f0 = failed;
+        CHECK(fb_invalidates_while_scissored == 0);
+        double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+        int saved_fw = fb_w, saved_fh = fb_h;
+        GLuint saved_tfb = target_fb;
+
+        // (a) Partial-width progressive blur with bare adaptive text below the scrim (forces vis_y > 0 scissor
+        //     and w < out->w): must NEVER call glInvalidateFramebuffer while scissored or on partial subrects,
+        //     must leave newly allocated slot padding cleanly zeroed, and must match fresh render byte-for-byte.
+        {
+          glass_free();
+          cur_w = 240.0; cur_h = 200.0; cur_scale = 2.0;
+          fb_w = 480; fb_h = 400;
+          GLuint tmp_tex = 0, tmp_fb = 0;
+          glGenTextures(1, &tmp_tex);
+          glBindTexture(GL_TEXTURE_2D, tmp_tex);
+          glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+          glGenFramebuffers(1, &tmp_fb);
+          glBindFramebuffer(GL_FRAMEBUFFER, tmp_fb);
+          glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tmp_tex, 0);
+          target_fb = tmp_fb;
+
+          fb_invalidates = 0;
+          fb_invalidates_while_scissored = 0;
+          float sc[3 * MB_INST];
+          // Striped background under the top bar
+          rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.15, 0.25, 0.45, 0, cur_w, cur_h);
+          // Swiped progressive blur scrim clipped to [pane_x=37, cur_w) x [0, 58]: w = 406 < 512 bucket, h = 116 < 128
+          rect_at(sc + 1 * MB_INST, 37, 0, cur_w - 37, 58, 5, 0.08, 0.08, 0.09, -1, cur_w, cur_h);
+          sc[1 * MB_INST + 6] = 1.0f;
+          sc[1 * MB_INST + 7] = 12.0f;
+          sc[1 * MB_INST + 11] = 0.94f;
+          sc[1 * MB_INST + 15] = 1.0f;
+          sc[1 * MB_INST + 16] = 37.0f; sc[1 * MB_INST + 17] = 0.0f;
+          sc[1 * MB_INST + 18] = (float)cur_w; sc[1 * MB_INST + 19] = 58.0f;
+          sc[1 * MB_INST + 22] = -1.0f;
+          sc[1 * MB_INST + 54] = 58.0f; sc[1 * MB_INST + 55] = 44.0f;
+          // Bare adaptive word extending below y1=58 (cy=68, hy=8 -> y=76) so grab_of sets vis_y > 0 and triggers prog scissor
+          rect_at(sc + 2 * MB_INST, 90, 60, 60, 16, 7, 1.0, 1.0, 1.0, 0, cur_w, cur_h);
+          sc[2 * MB_INST + 21] = 120.0f;
+          sc[2 * MB_INST + 22] = 68.0f;
+          sc[2 * MB_INST + 23] = -(30.0f * 4096.0f + 8.0f);
+
+          canvas_ok = 0;
+          gl_present(sc, 3, 0.08, 0.08, 0.09);
+          CHECK(fb_invalidates_while_scissored == 0);
+          CHECK(fb_invalidates == 0);
+
+          // Regression guards (software Mesa zero-initializes new storage by default, so these verify no
+          // future regression breaks slot padding cleanliness or cache-hit parity):
+          // verify unwritten padding texel at (bw - 1, bh - 1) of the allocated progressive slot is zeroed.
+          glass_slot *prog_slot = NULL;
+          for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+            if (slots[i].valid && slots[i].bt && slots[i].grab.progressive) { prog_slot = &slots[i]; break; }
+          }
+          CHECK(prog_slot != NULL);
+          if (prog_slot) {
+            CHECK(prog_slot->grab.vis_y > 0);
+            CHECK(prog_slot->bw > prog_slot->grab.w && prog_slot->bh > prog_slot->grab.h);
+            uint8_t pad_px[4] = {255, 255, 255, 255};
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, prog_slot->bfb);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(prog_slot->bw - 1, prog_slot->bh - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pad_px);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb);
+            CHECK(pad_px[0] == 0 && pad_px[1] == 0 && pad_px[2] == 0 && pad_px[3] == 0);
+          }
+
+          // Re-render same scene with cache hit and compare against fresh render
+          unsigned char *px_first = pixels_of_fb(target_fb);
+          canvas_ok = 0;
+          gl_present(sc, 3, 0.08, 0.08, 0.09);
+          unsigned char *px_cached = pixels_of_fb(target_fb);
+          CHECK(memcmp(px_first, px_cached, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(px_first);
+          free(px_cached);
+
+          // Positive check: a full-bucket (w == dst->w && h == dst->h) un-scissored progressive blur
+          // DOES invoke glInvalidateFramebuffer on the exact-sized destination (proves hook is active).
+          {
+            glass_free();
+            fb_invalidates = 0;
+            fb_invalidates_while_scissored = 0;
+            float full_sc[2 * MB_INST];
+            rect_at(full_sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.2, 0.3, 0.4, 0, cur_w, cur_h);
+            // 128pt x 64pt @2x = 256px x 128px (exact 128px bucket, no bare text -> no scissor)
+            rect_at(full_sc + 1 * MB_INST, 0, 0, 128, 64, 5, 0.08, 0.08, 0.09, -1, cur_w, cur_h);
+            full_sc[1 * MB_INST + 6] = 1.0f;
+            full_sc[1 * MB_INST + 7] = 12.0f;
+            full_sc[1 * MB_INST + 11] = 0.94f;
+            full_sc[1 * MB_INST + 15] = 1.0f;
+            full_sc[1 * MB_INST + 16] = 0.0f; full_sc[1 * MB_INST + 17] = 0.0f;
+            full_sc[1 * MB_INST + 18] = 128.0f; full_sc[1 * MB_INST + 19] = 64.0f;
+            full_sc[1 * MB_INST + 22] = -1.0f;
+            full_sc[1 * MB_INST + 54] = 64.0f; full_sc[1 * MB_INST + 55] = 44.0f;
+            canvas_ok = 0;
+            gl_present(full_sc, 2, 0.08, 0.08, 0.09);
+            CHECK(fb_invalidates > 0);
+            CHECK(fb_invalidates_while_scissored == 0);
+          }
+
+          glass_free();
+          glDeleteFramebuffers(1, &tmp_fb);
+          glDeleteTextures(1, &tmp_tex);
+        }
+
+        // (b) Glass-slot byte-budget steady-state reuse: once progressive slots fill MB_GLASS_CACHE_MAX_BYTES (4 MiB
+        //     in this test harness), continuous horizontal swipe (changing pane_x every frame) must reuse LRU matching
+        //     t2 textures with zero per-frame glTexStorage2D allocations (no t1-over-t2 alloc/evict thrash).
+        {
+          glass_free();
+          cur_w = 256.0; cur_h = 256.0; cur_scale = 2.0;
+          fb_w = 512; fb_h = 512;
+          GLuint tmp_tex = 0, tmp_fb = 0;
+          glGenTextures(1, &tmp_tex);
+          glBindTexture(GL_TEXTURE_2D, tmp_tex);
+          glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+          glGenFramebuffers(1, &tmp_fb);
+          glBindFramebuffer(GL_FRAMEBUFFER, tmp_fb);
+          glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tmp_tex, 0);
+          target_fb = tmp_fb;
+
+          // Each progressive capture is ~500x500 -> 512x512x4B = 1 MiB; 4 frames fill the 4 MiB cap while empty
+          // t1 slots remain. Verify the next 6 swipe frames allocate 0 new RGB10_A2 textures.
+          float sc[2 * MB_INST];
+          for (int step = 0; step < 10; step++) {
+            if (step == 4) {
+              CHECK(slots_total_bytes() == MB_GLASS_CACHE_MAX_BYTES);
+              sim_rgb10a2_2d_calls = 0;
+            }
+            float px = 2.0f + (float)step * 1.0f;
+            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.1 + 0.01 * (step % 5), 0.12, 0.16, 0, cur_w, cur_h);
+            rect_at(sc + 1 * MB_INST, px, 0, cur_w - px, 250, 5, 0.08, 0.08, 0.09, -1, cur_w, cur_h);
+            sc[1 * MB_INST + 6] = 1.0f;
+            sc[1 * MB_INST + 7] = 10.0f;
+            sc[1 * MB_INST + 11] = 0.94f;
+            sc[1 * MB_INST + 15] = 1.0f;
+            sc[1 * MB_INST + 16] = px; sc[1 * MB_INST + 17] = 0.0f;
+            sc[1 * MB_INST + 18] = (float)cur_w; sc[1 * MB_INST + 19] = 250.0f;
+            sc[1 * MB_INST + 22] = -1.0f;
+            sc[1 * MB_INST + 54] = 250.0f; sc[1 * MB_INST + 55] = 120.0f;
+            canvas_ok = 0;
+            gl_present(sc, 2, 0.08, 0.08, 0.09);
+          }
+          CHECK(sim_rgb10a2_2d_calls == 0);
+          CHECK(slots_total_bytes() <= MB_GLASS_CACHE_MAX_BYTES);
+          CHECK(fb_invalidates_while_scissored == 0);
+
+          glass_free();
+          glDeleteFramebuffers(1, &tmp_fb);
+          glDeleteTextures(1, &tmp_tex);
+        }
+
+        target_fb = saved_tfb;
+        fb_w = saved_fw; fb_h = saved_fh;
+        cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+        glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: prog_blur_invalidate_guard_and_budget_reuse ok\n");
         }
       }
     }
