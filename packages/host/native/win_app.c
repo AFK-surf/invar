@@ -146,6 +146,10 @@ typedef struct WinSlot {
   HBRUSH bg_brush;
   // whether WM_MB_RESIZE_PACE is already queued to pace DWM after SetWindowPos finishes
   int resize_pace_posted;
+  // live-resize state inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE so exit reconciles bucketed swap chains
+  // and WM_TIMER avoids stealing vblanks while WM_SIZE is actively driving frames
+  int resized_in_loop;
+  double last_resize_ms;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0}};
@@ -1368,8 +1372,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == SIZE_MINIMIZED) mb_render_trim();
       ws->want_frame = 1;
       if (sizing && win_active == sizing_win && wp != SIZE_MINIMIZED) {
+        ws->resized_in_loop = 1;
+        ws->last_resize_ms = mb_now_ms();
         reset_all_last_begin();
         draw_frame();
+        // SWP_NOCOPYBITS invalidates the client rect on every SetWindowPos; since draw_frame() already presented
+        // the resized DirectComposition frame, validate the HWND to avoid a redundant WM_PAINT -> GDI FillRect ->
+        // want_frame=1 -> WM_TIMER duplicate redraw and double DwmFlush.
+        ValidateRect(h, NULL);
         if (!ws->resize_pace_posted) {
           ws->resize_pace_posted = 1;
           if (!PostMessageW(h, WM_MB_RESIZE_PACE, 0, 0)) ws->resize_pace_posted = 0;
@@ -1380,6 +1390,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       sizing = 1;
       sizing_win = win_active;
       ws->resize_pace_posted = 0;
+      ws->resized_in_loop = 0;
+      ws->last_resize_ms = 0.0;
       mb_render_set_sizing(1);
       reset_all_last_begin();
       SetTimer(h, 1, 16, NULL);
@@ -1389,6 +1401,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       sizing_win = -1;
       ws->resize_pace_posted = 0;
       mb_render_set_sizing(0);
+      if (ws->resized_in_loop) {
+        ws->resized_in_loop = 0;
+        ws->last_resize_ms = 0.0;
+        // Reconcile any over-allocated DirectComposition swap chain back to exact client pixels and restore canvas.
+        ws->want_frame = 1;
+      }
       reset_all_last_begin();
       KillTimer(h, 1);
       // (the first's place kept as it was moved or sized: not a window beside it's)
@@ -1410,7 +1428,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         draw_frame();
         if (sizing && win_active == sizing_win) frames_paced_resize();
         else frames_paced();
-      } else if (mb_render_adaptive_settling(win_active)) {
+      } else if (!(sizing && win_active == sizing_win && ws->resized_in_loop &&
+                   (mb_now_ms() - ws->last_resize_ms) < 50.0) &&
+                 mb_render_adaptive_settling(win_active)) {
         int step_res = mb_render_adaptive_step(win_active);
         if (step_res > 0) {
           if (sizing && win_active == sizing_win) frames_paced_resize();
