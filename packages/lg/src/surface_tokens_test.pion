@@ -431,6 +431,8 @@ test "lg_surface_code_block_trims_trailing_newline_and_expands_tabs_preserving_c
     let ref_tab2 : Array[view::View] = []
     let ref_tab0 : Array[view::View] = []
     let ref_lone_lf : Array[view::View] = []
+    let ref_single : Array[view::View] = []
+    let ref_spaces8 : Array[view::View] = []
 
     let t = ui::Tester::tree(
       fn(root : view::View) -> Unit {
@@ -469,6 +471,8 @@ test "lg_surface_code_block_trims_trailing_newline_and_expands_tabs_preserving_c
         ref_tab2.push(<CodeBlock in={root} code={tab_go} lang="go" tab_size={2} />)
         ref_tab0.push(<CodeBlock in={root} code={tab_go} lang="go" tab_size={0} />)
         ref_lone_lf.push(<CodeBlock in={root} code={"\n"} lang="text" />)
+        ref_single.push(<CodeBlock in={root} code={"x"} lang="text" />)
+        ref_spaces8.push(<CodeBlock in={root} code={"func main() {\n    fmt.Println(\"hi\")\n        return\n}"} lang="go" />)
       },
       w=520.0,
       h=1400.0,
@@ -483,12 +487,13 @@ test "lg_surface_code_block_trims_trailing_newline_and_expands_tabs_preserving_c
     let (_, _, _, h_untrimmed) = ref_untrimmed[0].rect()
     let (_, _, _, h_runs) = ref_runs[0].rect()
     let (_, _, _, h_lone) = ref_lone_lf[0].rect()
+    let (_, _, _, h_single) = ref_single[0].rect()
 
     cb_check((h_lf - h_base).abs() < 0.01, "trailing LF must match untrailed height (base=\{h_base}, lf=\{h_lf})")
     cb_check((h_crlf - h_base).abs() < 0.01, "trailing CRLF must match untrailed height (base=\{h_base}, crlf=\{h_crlf})")
     cb_check((h_runs - h_base).abs() < 0.01, "custom runs trailing LF must match untrailed height (base=\{h_base}, runs=\{h_runs})")
     cb_check(h_untrimmed - h_base >= 12.0, "trim_trailing_newline=false must keep trailing blank line (base=\{h_base}, untrimmed=\{h_untrimmed})")
-    cb_check(h_lone > 36.0, "lone newline block must keep valid layout height (got \{h_lone})")
+    cb_check((h_lone - h_single).abs() < 0.01, "lone newline block must match single-line height (lone=\{h_lone}, single=\{h_single})")
 
     let txt_tab4 = match find_words_breaks_node(ref_tab4[0]) {
       Some(v) => v
@@ -502,10 +507,16 @@ test "lg_surface_code_block_trims_trailing_newline_and_expands_tabs_preserving_c
       Some(v) => v
       None => halt::saying("tab0 text node missing")
     }
+    let txt_spaces8 = match find_words_breaks_node(ref_spaces8[0]) {
+      Some(v) => v
+      None => halt::saying("spaces8 text node missing")
+    }
     let (_, _, w_tab4, _) = txt_tab4.rect()
     let (_, _, w_tab2, _) = txt_tab2.rect()
     let (_, _, w_tab0, _) = txt_tab0.rect()
+    let (_, _, w_spaces8, _) = txt_spaces8.rect()
     cb_check(w_tab4 > w_tab2 && w_tab2 > w_tab0, "expanded tabs must widen measured code line (w4=\{w_tab4}, w2=\{w_tab2}, w0=\{w_tab0})")
+    cb_check((w_tab4 - w_spaces8).abs() < 0.01, "tab_size=4 expanded width must match literal 4/8 spaces (w4=\{w_tab4}, spaces8=\{w_spaces8})")
 
     // Pressing Copy on the fenced LF block still delivers the exact original untrimmed string
     let copy_count_before = copied_payload.length()

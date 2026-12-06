@@ -406,7 +406,8 @@ fn code_block_visual_runs(
 /// Zero-glass Content Layer code block with a header bar (language + flat Copy button with 36pt hit area)
 /// and a horizontally scrollable `ui::scroll_row` body so long lines never clip on wide or 320pt narrow viewports.
 /// Visually trims at most one trailing newline (`trim_trailing_newline=true`) and expands `\t` to column-aligned
-/// spaces (`tab_size=4`, pass `<= 0` to keep raw `\t`) without mutating `code()` or `on_copy`.
+/// spaces (`tab_size=4`, pass `<= 0` to keep raw `\t`; columns advance by Unicode scalar count rather than East Asian
+/// display width or grapheme clusters) without mutating `code()` or `on_copy`.
 pub fn surface_code_block_node(
   parent : view::View,
   code : () -> String,
