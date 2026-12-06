@@ -38,7 +38,7 @@ The dual-thread template is [`examples/worker_app/`](examples/worker_app/) (a co
 ### 1.4 Scrolling, Apple Scroll-Under Page Shell & Flex Container Rules
 - **Default to `<lg::PageShell>` / `lg::page_shell_node` (and `<lg::SplitShell>` for two-column apps)** instead of a rigid `[header] / [scroll_box] / [footer]` three-box stack. `<lg::PageShell>` mounts a single **100%-height `ui::scroll_box`** with automatic top/bottom content insets so content glides directly underneath floating Liquid Glass top/bottom chrome — delivering genuine optical refraction with zero solid header backdrop and zero full-width hairline divider.
 - **No bare text over content, no scroll-edge blur.** Bars made only of self-contained glass islands (`<lg::BackButton>`, channel pills, `<lg::BarPillGroup>`, `<lg::ComposerBar>`, `<lg::BottomTabs>`) get no blur veil, so crisp content refracts straight through the islands. Only bare `title` / `subtitle` text over the content turns on a compact full-height `smoothstep` fade (`liquid_scroll_edge_node`, `UIScrollEdgeEffect.soft`, `header_height + 22` = 66pt by default). Force it with `top_edge_blur=true/false`; a bottom bar carrying bare text opts in with `bottom_edge_blur=true` (`bottom_height + 8` = 64pt).
-- The scroll-under page skeleton is [`examples/jsx_app/`](examples/jsx_app/) (`<lg::PageShell>` with trailing and bottom bars): start from it.
+- The scroll-under page skeleton (`<lg::PageShell>` with trailing and bottom bars) is in [`packages/lg/CATALOG.md`](packages/lg/CATALOG.md) §00a (`invar docs PageShell`): start from it.
 
 - **Low-level flex scrolling rule**: when building custom scroll containers with `ui::scroll_box`, `ui::scroll_row`, or `kit::scroll_area`, **every flex ancestor from `root` down to the scroller must bound its main-axis size** via `.fill()` (i.e. `.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))).min_height(Is(Some(0.0)))`) or an explicit `.height(Is(Some(h)))` / `.width(Is(Some(w)))`.
 - **Four anti-patterns to avoid**:
@@ -84,7 +84,7 @@ invar check --json                                 # type-check workspace in one
 invar test --json                                  # run deduplicated workspace unit tests in parallel (--pkg defaults to --only-pkg; pass --with-deps or -j/--jobs)
 invar new my_app --template jsx-app                # scaffold a new Pion-JSX + ui::Worker app
 invar web build|dev|check                          # build/serve/verify wasm32 showcase & JS bridge
-invar docs [topic|Symbol|search <words>] --json    # look up rules/design/catalog/cli/packages and pub symbols (file:line + signature + ///)
+invar docs [topic|Symbol|search <words>] --json    # look up rules/desktop/design/catalog/cli/packages and pub symbols (file:line + signature + ///)
 invar shot / invar diff / invar compare            # deterministic offscreen PNG render, pixel diff & ROI side-by-side compare
 invar shot --all --out <dir> --json                # build once, render every preset into <dir>/<preset>/ (default --scale 3)
 invar host-check                                   # native iOS Metal / Linux EGL+GLES3 host gates

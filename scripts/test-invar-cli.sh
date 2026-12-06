@@ -1118,7 +1118,11 @@ rc, d = docs()
 names = {t["name"] for t in d["topics"]}
 aliases = {a for t in d["topics"] for a in t["aliases"]}
 assert rc == 0 and d["ok"] is True and d["mode"] == "topics", d
-assert names == {"rules", "design", "catalog", "cli", "packages"} and {"agents", "lg"} <= aliases, d["topics"]
+assert names == {"rules", "desktop", "design", "catalog", "cli", "packages"} and {"agents", "lg", "host", "window"} <= aliases, d["topics"]
+rc, dd = docs("desktop")
+assert rc == 0 and dd["ok"] and all(s["file"] == "packages/host/DESKTOP.md" for s in dd["sections"]), dd
+rc, dh = docs("host")
+assert rc == 0 and dh["ok"] and [s["heading"] for s in dh["sections"]] == [s["heading"] for s in dd["sections"]], dh
 print("OK: invar docs lists built-in topics %s" % sorted(names))
 
 rc, d = docs("catalog")

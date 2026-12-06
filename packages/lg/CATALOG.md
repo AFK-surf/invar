@@ -14,6 +14,36 @@
 - **无裸文字不加卷边模糊**：顶/底栏只有自包含玻璃岛（`<lg::BackButton>`、频道胶囊、`<lg::BarPillGroup>`、`<lg::ComposerBar>`、`<lg::BottomTabs>`）时默认零模糊，清晰内容直接穿过玻璃岛折射；只有裸露 `title` / `subtitle` 文字压在内容上时，顶部才自动挂紧凑的全高 `smoothstep` 渐隐（`liquid_scroll_edge_node`，高 `header_height + 22`，默认 66pt）。`top_edge_blur=true/false` 可强制开关；底栏带裸文字时传 `bottom_edge_blur=true`，挂 `bottom_height + 8`（默认 64pt）的底部渐隐。
 - **动态底栏高度**：底栏高度会变（多行输入、展开的工具条）时传 `bottom_inset_by=fn() { ... }`（`() -> Double`），滚区底部 inset 随信号实时更新，优先于静态 `bottom_inset`。
 - **贴底封底**：无底部渐隐时，底栏下方 36pt 封底（18pt 渐隐 + 实色）为不透明实色、不接收指针（`points=false`），被它盖住的半截行不计入热区检查，底栏旁的滚轮与选区照常落到列表。
+- **骨架（照抄起步）**：
+
+```pion
+pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) -> Unit {
+  <lg::PageShell
+    in={root}
+    title="Messages"
+    trailing={fn(tr : view::View) -> Unit {
+      <lg::BarPillGroup in={tr} label="Actions">
+        <lg::Button flat ghost height={30.0} pad_x={7.0} label="Search" on_press=>{ () }>
+          <lg::Icon kind={.Search} size={15.0} />
+        </lg::Button>
+        <lg::Button flat ghost height={30.0} pad_x={7.0} label="Info" on_press=>{ () }>
+          <lg::Icon kind={.Info} size={15.0} />
+        </lg::Button>
+      </lg::BarPillGroup>
+    }}
+    bottom={fn(bot : view::View) -> Unit {
+      <lg::ComposerBar in={bot} field={field} on_send={on_send} placeholder="Message" />
+    }}
+  >
+    <ui::Col pad={16.0} gap={12.0}>
+      <lg::SurfaceCard pad={16.0} gap={8.0}>
+        <ui::Text text="Clean solid Apple Content Layer — glides under floating glass chrome." size={14.0} wrap />
+      </lg::SurfaceCard>
+    </ui::Col>
+  </lg::PageShell>
+}
+```
+
 
 ### 00b. `lg::split_shell_node` / `<lg::SplitShell>`
 - **适用场景**：响应式双栏 `NavigationSplitView`（`breakpoint=760.0`、`sidebar_width=264.0`）：宽屏渲染固定宽实色 `surface().sidebar` + `0.5pt` `surface().separator` 竖细线 + `.fill()` 详情区；窄屏按 `show_detail()` 自动全屏切换侧栏或详情，绝不挤压截断。
