@@ -1,0 +1,57 @@
+///|
+test "sizes_steady: C1 spring reversal suppresses only turnaround stopped-dead false positives while preserving dead-stop and spike checks (issue #567)" {
+  let period = 1000.0 / 60.0
+  // Exact 60fps turnaround sample window from 4 rapid reversed taps (t_rev = 1064.67 inside (1050, 1100]):
+  // v0 = 12.016, v1 = 8.402, v2 = 0.426 -> d1 = 3.613, d2 = 7.977 > 1.5 * d1
+  let turnaround : Array[(Double, Double, Double)] = [
+    (1048.6666666666665, 1050.0, 40.10655065278419),
+    (1064.6666666666665, 1066.6666666666667, 52.1223388094116),
+    (1080.6666666666665, 1083.3333333333333, 60.52478701210328),
+    (1100.0, 1100.0, 60.95040614748938),
+  ]
+
+  // 1. Without a C1 reversal (or with a stale reversal before s0), real dead-stop MUST still be caught
+  let (f_none, _) = sizes_steady_fault(turnaround, period, turned=-1.0e9, reversed=-1.0)
+  debug_assert(f_none is Some(_), "dead stop without reversal must still be caught")
+  let (f_stale, _) = sizes_steady_fault(turnaround, period, turned=-1.0e9, reversed=1020.0)
+  debug_assert(f_stale is Some(_), "dead stop with stale reversal before window must still be caught")
+
+  // 2. With C1 reversal inside (s0.1, s3.1], turnaround apex is NOT a dead stop
+  let (f_rev, _) = sizes_steady_fault(turnaround, period, turned=-1.0e9, reversed=1064.6666666666665)
+  debug_assert(f_rev is Option::None, "C1 spring reversal inside (s0, s3] must not flag turnaround apex as stopped dead")
+
+  // 3. A went spike MUST STILL be caught even when reversed is inside (s0.1, s3.1]
+  let spike : Array[(Double, Double, Double)] = [
+    (1050.0, 1050.0, 50.0),
+    (1066.6666666666667, 1066.6666666666667, 46.0),
+    (1083.3333333333333, 1083.3333333333333, 52.0),
+    (1100.0, 1100.0, 47.0),
+  ]
+  let (f_spike, _) = sizes_steady_fault(spike, period, turned=-1.0e9, reversed=1064.6666666666665)
+  debug_assert(f_spike is Some(_), "went spike must still be caught even during a C1 spring reversal window")
+
+  // 4. 5-sample window where reversal occurred in (ab.1, s0.1]:
+  //    (a) smooth post-reversal braking (d1=8, d2=7 <= 1.5*d1) passes even though pre-reversal d0 <= 0
+  let smooth_post : Array[(Double, Double, Double)] = [
+    (1000.0, 1000.0, 0.0),
+    (1016.6666666666667, 1016.6666666666667, 10.0),
+    (1033.3333333333333, 1033.3333333333333, 25.0),
+    (1050.0, 1050.0, 32.0),
+    (1066.6666666666667, 1066.6666666666667, 32.0),
+  ]
+  // vb=10, v0=15 -> d0=-5 <= 0; v1=7 -> d1=8; v2=0 -> d2=7 <= 1.5*8
+  let (f_post_ok, _) = sizes_steady_fault(smooth_post, period, turned=-1.0e9, reversed=1010.0)
+  debug_assert(f_post_ok is Option::None, "reversal in (ab, s0] must ignore stale pre-reversal d0 when post-reversal d2 <= stop_jerk * d1")
+
+  //    (b) post-reversal dead-stop (d1=2, d2=10 > 1.5*d1) MUST STILL be caught even with reversal in (ab.1, s0.1]
+  let hard_post : Array[(Double, Double, Double)] = [
+    (1000.0, 1000.0, 0.0),
+    (1016.6666666666667, 1016.6666666666667, 10.0),
+    (1033.3333333333333, 1033.3333333333333, 22.0),
+    (1050.0, 1050.0, 32.0),
+    (1066.6666666666667, 1066.6666666666667, 32.0),
+  ]
+  // v0=12, v1=10 -> d1=2; v2=0 -> d2=10 > 1.5*2
+  let (f_post_bad, _) = sizes_steady_fault(hard_post, period, turned=-1.0e9, reversed=1010.0)
+  debug_assert(f_post_bad is Some(_), "post-reversal dead stop (d2 > stop_jerk * d1) must still be caught")
+}

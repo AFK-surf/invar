@@ -30,3 +30,39 @@ pub fn Tree::shakes_at(self : Tree, at : Int, now : Double) -> Bool {
     Option::None => false
   }
 }
+
+///|
+/// Record a C1 velocity-preserving spring reversal on this node at `at_ms` (ms, the one clock).
+/// Read by `sizes_steady` so a legitimate spring turnaround apex after a mid-flight reversal is not
+/// misclassified as an unprompted dead-stop (`stop_jerk`), while preserving full spike/clamp/snap checks.
+pub fn View::note_way_reversed(self : View, at_ms : Double) -> Unit {
+  guard self.live() is Some(_) else { return }
+  let tree = self.tree
+  let at = self.at
+  match collections::ordered_map_get_mapkey(tree.way_reversed_said, at) {
+    Some(prev) =>
+    if at_ms > prev {
+      tree.way_reversed_said.set(at, at_ms)
+    }
+    Option::None => {
+      self.owns(fn() { tree.way_reversed_said.remove(at) }) |> ignore
+      tree.way_reversed_said.set(at, at_ms)
+    }
+  }
+}
+
+///|
+/// Whether any live node in the tree has recorded a C1 spring reversal.
+pub fn Tree::has_way_reversed(self : Tree) -> Bool {
+  !self.way_reversed_said.is_empty()
+}
+
+///|
+/// Latest C1 spring reversal timestamp recorded on node `at` (-1.0 if none).
+pub fn Tree::way_reversed_at(self : Tree, at : Int) -> Double {
+  if self.way_reversed_said.is_empty() {
+    return -1.0
+  }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return -1.0 }
+  collections::ordered_map_get_mapkey(self.way_reversed_said, at).unwrap_or(-1.0)
+}

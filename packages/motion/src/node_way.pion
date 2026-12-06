@@ -81,8 +81,19 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
   if self.way.target() == to && velocity is Option::None {
     return
   }
+  let at = n.cause_at()
+  let reversed = match (velocity, spec) {
+    (Option::None, Spec::Spring(_, _, _, delay)) if delay <= 0.0 && !signals::untracked(ui::reduced_motion) && self.way.goes_at(at) => {
+      let (cur, vel) = self.way.at(at)
+      (to - cur) * vel < 0.0
+    }
+    _ => false
+  }
   self.stop()
-  self.way.go(to, spec, at=n.cause_at(), velocity?=velocity, loc=loc)
+  self.way.go(to, spec, at=at, velocity?=velocity, loc=loc)
+  if reversed {
+    n.note_way_reversed(at)
+  }
   self.arm(n)
 }
 

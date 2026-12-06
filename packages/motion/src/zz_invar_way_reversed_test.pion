@@ -1,0 +1,111 @@
+import "signals"
+import "ui"
+import "view"
+
+///|
+test "node_way: C1 spring reversal records way_reversed_at and excludes same-dir, impulse, non-spring, put, reduced_motion (issue #567)" {
+  ui::set_reduced_motion(Some(false))
+  let mut box_v : Option[view::View] = Option::None
+  let mut child_v : Option[view::View] = Option::None
+  let show_child = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      box_v = Some(b)
+      b.show(fn() { show_child.get() }, at_once=true, fn(c) {
+        child_v = Some(c)
+      })
+    })
+    |> ignore
+  }, w=200.0, h=100.0)
+  let b = match box_v {
+    Some(v) => v
+    Option::None => panic("missing box")
+  }
+  let c = match child_v {
+    Some(v) => v
+    Option::None => panic("missing child")
+  }
+  let tree = match ui::view_tree() {
+    Some(tr) => tr
+    Option::None => panic("missing tree")
+  }
+
+  // Initially no reversal recorded
+  debug_assert(!tree.has_way_reversed(), "tree starts with no way_reversed_said")
+  debug_assert(tree.way_reversed_at(b.id().at) < 0.0, "box starts with -1")
+
+  // 1. Start spring 0 -> 100 from rest -> NOT a reversal
+  let w = NodeWay::new(0.0)
+  t.by_hand(fn() { w.go(b, 100.0, snappy_damped) })
+  debug_assert(tree.way_reversed_at(b.id().at) < 0.0, "initial launch from rest is not a reversal")
+
+  // 2. Same-direction retarget (moving + toward 100, retarget to 150) -> NOT a reversal
+  t.run_for(20.0)
+  t.by_hand(fn() { w.go(b, 150.0, snappy_damped) })
+  debug_assert(tree.way_reversed_at(b.id().at) < 0.0, "same-direction retarget must not record reversal")
+
+  // 3. Explicit velocity impulse -> NOT a C1 velocity-preserving reversal
+  t.run_for(16.0)
+  t.by_hand(fn() { w.go(b, 0.0, snappy_damped, velocity=-50.0) })
+  debug_assert(tree.way_reversed_at(b.id().at) < 0.0, "explicit velocity impulse must not record reversal")
+
+  // 4. Non-spring (Tween / Snap) or put() while moving -> NOT a C1 spring reversal
+  let w2 = NodeWay::new(0.0)
+  t.by_hand(fn() { w2.go(b, 100.0, snappy_damped) })
+  t.run_for(20.0)
+  t.by_hand(fn() { w2.go(b, 0.0, tween(200.0, ease=ui::Ease::Out)) })
+  debug_assert(tree.way_reversed_at(b.id().at) < 0.0, "Tween retarget must not record spring reversal")
+  t.by_hand(fn() { w2.go(b, 100.0, Spec::Snap(0.0)) })
+  debug_assert(tree.way_reversed_at(b.id().at) < 0.0, "Snap retarget must not record spring reversal")
+  t.by_hand(fn() { w2.put(0.0) })
+  debug_assert(tree.way_reversed_at(b.id().at) < 0.0, "put() must not record spring reversal")
+
+  // 5. Reduced motion active -> snaps immediately, NOT a reversal
+  ui::set_reduced_motion(Some(true))
+  let w3 = NodeWay::new(0.0)
+  t.by_hand(fn() { w3.go(b, 100.0, snappy_damped) })
+  t.run_for(16.0)
+  t.by_hand(fn() { w3.go(b, 0.0, snappy_damped) })
+  debug_assert(tree.way_reversed_at(b.id().at) < 0.0, "reduced_motion retarget must not record reversal")
+  ui::set_reduced_motion(Some(false))
+
+  // 6. True C1 velocity-preserving Spring reversal mid-flight -> MUST record exact timestamp
+  let w4 = NodeWay::new(0.0)
+  t.by_hand(fn() { w4.go(c, 2.0, snappy_damped) })
+  t.run_for(20.0)
+  let mut rev1 = -1.0
+  t.by_hand(fn() {
+    rev1 = c.cause_at()
+    w4.go(c, 0.0, snappy_damped)
+  })
+  debug_assert(tree.has_way_reversed(), "C1 spring reversal must mark tree.has_way_reversed()")
+  debug_assert(tree.way_reversed_at(c.id().at) == rev1 && rev1 >= 0.0, "C1 spring reversal must record exact timestamp")
+
+  // 7. Waiting 16ms while still moving positive: retargeting to 2.0 is same-direction (keeps rev1);
+  //    reversing back to 0.0 and waiting 60ms until velocity is negative, then retargeting to 2.0 advances to rev2.
+  t.run_for(16.0)
+  t.by_hand(fn() { w4.go(c, 2.0, snappy_damped) })
+  debug_assert(tree.way_reversed_at(c.id().at) == rev1, "re-targeting in same direction of travel must not overwrite rev1")
+  t.run_for(16.0)
+  let mut rev2 = -1.0
+  t.by_hand(fn() {
+    rev2 = c.cause_at()
+    w4.go(c, 0.0, snappy_damped)
+  })
+  debug_assert(tree.way_reversed_at(c.id().at) == rev2 && rev2 > rev1, "second reversal must advance timestamp")
+  t.run_for(60.0)
+  let mut rev3 = -1.0
+  t.by_hand(fn() {
+    rev3 = c.cause_at()
+    w4.go(c, 2.0, snappy_damped)
+  })
+  debug_assert(tree.way_reversed_at(c.id().at) == rev3 && rev3 > rev2, "reversal after velocity turned negative must advance timestamp")
+
+  // 8. Node teardown cleans up way_reversed_said entry via owns()
+  let cid = c.id().at
+  show_child.set(false)
+  t.frame()
+  debug_assert(tree.way_reversed_at(cid) < 0.0, "disposed node must clear way_reversed_said")
+  debug_assert(!tree.has_way_reversed(), "tree.has_way_reversed() must return false once only reversed node is disposed")
+  ui::set_reduced_motion(None)
+}

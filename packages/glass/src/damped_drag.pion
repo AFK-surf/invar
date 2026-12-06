@@ -1,3 +1,4 @@
+import "dmath"
 import "halt"
 import "motion"
 import "signals"
@@ -21,9 +22,10 @@ fn value_spring(threshold : Double) -> motion::Spec {
 }
 
 ///|
-/// The speed's spring (velocityAnimationSpec): soft, at rest within ten times the value's threshold.
+/// The speed's spring (velocityAnimationSpec): critically damped so velocity decays monotonically
+/// to 0 without underdamped zero-crossing bounce pulses in `jelly`.
 fn speed_spring(threshold : Double) -> motion::Spec {
-  motion::spring(ratio=0.5, stiffness=300.0, threshold=threshold * 10.0) // det-ok(motion-spring): DampedDragAnimation.kt velocityAnimationSpec, ported 1:1
+  motion::spring(ratio=1.0, stiffness=300.0, threshold=threshold * 10.0) // det-ok(motion-spring): critically damped DampedDragAnimation.kt velocityAnimationSpec (#568)
 }
 
 ///|
@@ -331,14 +333,35 @@ pub fn DampedDrag::velocity(self : DampedDrag, n : view::View) -> Double {
   self.speed.shown(n)
 }
 
+/// Overflow-safe tanh for non-negative `a`.
+fn jelly_tanh_pos(a : Double) -> Double {
+  if a <= 0.0 {
+    0.0
+  } else if a >= 20.0 {
+    1.0
+  } else {
+    let e = dmath::exp(-2.0 * a)
+    (1.0 - e) / (1.0 + e)
+  }
+}
+
+/// C-infinity symmetric stretch envelope: exact 0 with zero slope at x == 0
+/// (eliminating the |speed| zero-crossing V-cusp) and smooth asymptotic ceiling at 0.2
+/// (eliminating the hard clamp cliff) while preserving drag stretch feel.
+fn jelly_stretch(x : Double, gain : Double) -> Double {
+  let a = x.abs()
+  let s = a * jelly_tanh_pos(a / 0.06)
+  0.2 * jelly_tanh_pos(gain * s / 0.2)
+}
+
 ///|
 /// How large its glass is drawn across and down as `n` is drawn, squeezed symmetrically by how fast it goes
-/// regardless of direction: `v = |speed / per|`, across `scaleX / (1 - clamp(v × 0.75, 0, 0.2))`, down
-/// `scaleY × (1 - clamp(v × 0.25, 0, 0.2))`.
+/// regardless of direction via a C-infinity envelope (zero slope at speed == 0, smooth 0.2 asymptotic cap):
+/// across `scaleX / (1 - jelly_stretch(speed / per, 0.75))`, down `scaleY * (1 - jelly_stretch(speed / per, 0.25))`.
 pub fn DampedDrag::jelly(self : DampedDrag, n : view::View, per : Double) -> (Double, Double) {
-  let v = (self.speed.shown(n) / per).abs()
-  let sx = self.scale_x.shown(n) / (1.0 - clamp(v * 0.75, 0.0, 0.2))
-  let sy = self.scale_y.shown(n) * (1.0 - clamp(v * 0.25, 0.0, 0.2))
+  let x = if per != 0.0 { self.speed.shown(n) / per } else { 0.0 }
+  let sx = self.scale_x.shown(n) / (1.0 - jelly_stretch(x, 0.75))
+  let sy = self.scale_y.shown(n) * (1.0 - jelly_stretch(x, 0.25))
   (sx, sy)
 }
 
