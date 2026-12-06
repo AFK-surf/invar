@@ -122,7 +122,7 @@ pub fn glass_symbol_node(parent : view::View, name : String, size : Double, ink 
     v
     .width(.Is(Some(size)), loc="ui/src/glass/symbols.pion:123:5-123:74")
     .height(.Is(Some(size)), loc="ui/src/glass/symbols.pion:124:5-124:75")
-    .shapes(.By(fn() { glass_symbol_shapes(name, size, ink()) }), loc="ui/src/glass/symbols.pion:125:5-125:112")
+    .shapes(.By(fn() { glass_symbol_shapes(name, size, ink()) }), loc="ui/src/glass/symbols.pion:125:5-125:113")
     |> ignore
-  }, loc="ui/src/glass/symbols.pion:121:3-127:50")
+  }, loc="ui/src/glass/symbols.pion:121:3-127:51")
 }

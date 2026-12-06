@@ -89,7 +89,7 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
     .width(.Is(Some(0.0)), loc="ui/src/glass/liquid_segmented.pion:89:5-89:80")
     .height(.Is(Some(0.0)), loc="ui/src/glass/liquid_segmented.pion:90:5-90:81")
     .radius(.Is(0.0), loc="ui/src/glass/liquid_segmented.pion:91:5-91:75")
-    .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, lens_of(pill)) }), loc="ui/src/glass/liquid_segmented.pion:92:5-92:126")
+    .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, lens_of(pill)) }), loc="ui/src/glass/liquid_segmented.pion:92:5-92:127")
     .ground_drawn(.By(fn() {
       match rect(pill) {
         Some((rx, ry, rw, rh)) if rw > 0.0 && rh > 0.0 => {
@@ -108,16 +108,16 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
         }
         _ => view::ground_as_laid
       }
-    }), loc="ui/src/glass/liquid_segmented.pion:93:5-111:61")
+    }), loc="ui/src/glass/liquid_segmented.pion:93:5-111:62")
     |> ignore
     // Native iOS 27.0 resting segmented pill: clean opaque fill with zero border and zero shadow
     // in both Light and Dark modes (no grey outline or dark halo ring inside the track).
     if look.glass_track {
       pill.ground(.By(ctrl_seg_thumb_idle), loc="ui/src/glass/liquid_segmented.pion:116:7-116:99") |> ignore
     } else {
-      pill.ground(.By(fn() { ui::tree_theme().lifted }), loc="ui/src/glass/liquid_segmented.pion:118:7-118:112") |> ignore
+      pill.ground(.By(fn() { ui::tree_theme().lifted }), loc="ui/src/glass/liquid_segmented.pion:118:7-118:113") |> ignore
     }
-  }, loc="ui/src/glass/liquid_segmented.pion:84:3-120:58")
+  }, loc="ui/src/glass/liquid_segmented.pion:84:3-120:59")
   |> ignore
   // Lazy-mounted clear liquid glass refraction lens (mounted by caller AFTER labels for iOS 26/27 Z-order).
   let mounted : signals::Signal[Bool] = signals::signal(false)
@@ -166,7 +166,7 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
           Option::None
         }
       }), loc="ui/src/glass/liquid_segmented.pion:153:7-168:65")
-      .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, full()) }), loc="ui/src/glass/liquid_segmented.pion:169:7-169:133")
+      .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, full()) }), loc="ui/src/glass/liquid_segmented.pion:169:7-169:134")
       .ground_drawn(.By(fn() {
         // avoid subscribing hidden glass overlay to rect/jelly once fully landed.
         let p = full()
@@ -209,7 +209,7 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
         }
       }), loc="ui/src/glass/liquid_segmented.pion:170:7-210:65")
       |> ignore
-    }, loc="ui/src/glass/liquid_segmented.pion:134:5-212:61")
+    }, loc="ui/src/glass/liquid_segmented.pion:134:5-212:62")
   }
 }
 
@@ -302,7 +302,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
         dd.slide_to(sel.to_double(), spec=motion::snappy_damped)
       } else {
         dd.drop_lens()
-        dd.value.put(sel.to_double(), loc="ui/src/glass/liquid_segmented.pion:305:9-305:94")
+        dd.value.put(sel.to_double(), loc="ui/src/glass/liquid_segmented.pion:305:9-305:93")
       }
     }
     if can_drive_dd() {
@@ -332,7 +332,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
           let committed = signals::untracked(selected)
           current.v = committed
           dd.drop_lens()
-          dd.value.put(committed.to_double(), loc="ui/src/glass/liquid_segmented.pion:335:11-335:102")
+          dd.value.put(committed.to_double(), loc="ui/src/glass/liquid_segmented.pion:335:11-335:103")
           dd.relinquish_host(g)
         } else {
           if dd.gesture_owned_by(g) && !g_no_lens() && (dd.pressing() || dd.has_pending_release()) {
@@ -368,14 +368,14 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
       g
       .shadow(.Is(shadow_default), loc="ui/src/glass/liquid_segmented.pion:369:7-369:90")
       .shadow_outside(.Is(true), loc="ui/src/glass/liquid_segmented.pion:370:7-370:88")
-      .glass(.By(fn() { Some(ctrl_segmented_track_glass()) }), loc="ui/src/glass/liquid_segmented.pion:371:7-371:118")
-      .edge(.By(fn() { if g.glass_solid() { liquid_solid_edge() } else { (0.0, clear) } }), loc="ui/src/glass/liquid_segmented.pion:372:7-372:147")
+      .glass(.By(fn() { Some(ctrl_segmented_track_glass()) }), loc="ui/src/glass/liquid_segmented.pion:371:7-371:119")
+      .edge(.By(fn() { if g.glass_solid() { liquid_solid_edge() } else { (0.0, clear) } }), loc="ui/src/glass/liquid_segmented.pion:372:7-372:148")
       |> ignore
     } else {
-      g.ground(.By(ctrl_seg_embedded_track_ink), loc="ui/src/glass/liquid_segmented.pion:375:7-375:104") |> ignore
+      g.ground(.By(ctrl_seg_embedded_track_ink), loc="ui/src/glass/liquid_segmented.pion:375:7-375:105") |> ignore
     }
     match width {
-      Some(w) => g.width(.Is(Some(w)), loc="ui/src/glass/liquid_segmented.pion:378:18-378:95").max_width(.Is(Some(w)), within=true, loc="ui/src/glass/liquid_segmented.pion:378:18-378:188") |> ignore
+      Some(w) => g.width(.Is(Some(w)), loc="ui/src/glass/liquid_segmented.pion:378:18-378:95").max_width(.Is(Some(w)), within=true, loc="ui/src/glass/liquid_segmented.pion:378:18-378:189") |> ignore
       Option::None => ()
     }
     // (chosen by what is not the thumb: the keys, its caller; the thumb only slides there, unpressed and unmagnified)
@@ -629,8 +629,8 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
       host
       .row(.Is(true), loc="ui/src/glass/liquid_segmented.pion:630:7-630:77")
       .gap(.Is(gap), loc="ui/src/glass/liquid_segmented.pion:631:7-631:76")
-      .height(.By(fn() { Some(total_h()) }), loc="ui/src/glass/liquid_segmented.pion:632:7-632:100")
-      .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_segmented.pion:633:7-633:103")
+      .height(.By(fn() { Some(total_h()) }), loc="ui/src/glass/liquid_segmented.pion:632:7-632:101")
+      .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_segmented.pion:633:7-633:104")
       |> ignore
       host.each(fn() {
         let ls = labels()
@@ -646,11 +646,11 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
           let across = fn(d : view::Drag) { (d.x - d.ox).abs() > (d.y - d.oy).abs() }
           let on_it = fn(d : view::Drag) { seg.finger_target(d.wx, d.wy) }
           if widths is Some(_) {
-            seg.width(view::Live::By(fn() { Some(w_of(idx)) }), loc="ui/src/glass/liquid_segmented.pion:649:13-649:120") |> ignore
+            seg.width(view::Live::By(fn() { Some(w_of(idx)) }), loc="ui/src/glass/liquid_segmented.pion:649:13-649:121") |> ignore
           } else {
             seg
             .grow(view::Live::Is(1.0), loc="ui/src/glass/liquid_segmented.pion:652:13-652:95")
-            .basis(view::Live::Is(Some(0.0)), loc="ui/src/glass/liquid_segmented.pion:653:13-653:102")
+            .basis(view::Live::Is(Some(0.0)), loc="ui/src/glass/liquid_segmented.pion:653:13-653:103")
             .padding(view::Live::By(fn() {
               let sw = w_of(idx)
               let px = if sw > 0.0 && sw < 86.0 { 4.0 } else { ctrl_seg_px }
@@ -659,16 +659,16 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
             |> ignore
           }
           seg
-          .height(view::Live::By(fn() { Some(if glass_track { total_h() } else { inner_h() }) }), loc="ui/src/glass/liquid_segmented.pion:662:11-662:154")
-          .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_segmented.pion:663:11-663:119")
-          .lies_along(view::Live::Is(view::Lies::Middle), loc="ui/src/glass/liquid_segmented.pion:664:11-664:114")
+          .height(view::Live::By(fn() { Some(if glass_track { total_h() } else { inner_h() }) }), loc="ui/src/glass/liquid_segmented.pion:662:11-662:155")
+          .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_segmented.pion:663:11-663:120")
+          .lies_along(view::Live::Is(view::Lies::Middle), loc="ui/src/glass/liquid_segmented.pion:664:11-664:115")
           |> ignore
           match render_item {
             Some(draw_item) => draw_item(seg, idx, fn() { it.chosen() })
             Option::None =>
             seg.box(fn(w) {
               w
-              .words(view::Live::By(fn() { item_sig.get().1 }), loc="ui/src/glass/liquid_segmented.pion:671:15-671:120")
+              .words(view::Live::By(fn() { item_sig.get().1 }), loc="ui/src/glass/liquid_segmented.pion:671:15-671:121")
               .words_look(view::Live::By(fn() {
                 let sz = match text_size {
                   Some(f) => f()
@@ -874,7 +874,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
           })
           |> ignore
           seg
-          .radius(view::Live::By(fn() { inner_h() / 2.0 }), loc="ui/src/glass/liquid_segmented.pion:877:11-877:116")
+          .radius(view::Live::By(fn() { inner_h() / 2.0 }), loc="ui/src/glass/liquid_segmented.pion:877:11-877:117")
           .edge(view::Live::By(fn() {
             if it.focus_shown() {
               (ctrl_focus_w, if glass_track { colors().accent } else { ui::tree_theme().focus })
@@ -883,7 +883,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
             }
           }), loc="ui/src/glass/liquid_segmented.pion:878:11-884:70")
           |> ignore
-        }, loc="ui/src/glass/liquid_segmented.pion:645:9-886:67")
+        }, loc="ui/src/glass/liquid_segmented.pion:645:9-886:66")
         |> ignore
       }, at_once=true, loc="ui/src/glass/liquid_segmented.pion:635:7-888:78")
       // Mount the clear refraction loupe above labels for both `glass_track=true` and `glass_track=false`
@@ -893,7 +893,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
     if widths is Some(_) {
       build_body(g, pad, fn() { 0.0 })
     } else {
-      g.by_room(fn(inner, room) { build_body(inner, 0.0, fn() { room.width() }) }, loc="ui/src/glass/liquid_segmented.pion:896:7-896:138") |> ignore
+      g.by_room(fn(inner, room) { build_body(inner, 0.0, fn() { room.width() }) }, loc="ui/src/glass/liquid_segmented.pion:896:7-896:139") |> ignore
     }
-  }, loc="ui/src/glass/liquid_segmented.pion:255:3-898:59")
+  }, loc="ui/src/glass/liquid_segmented.pion:255:3-898:60")
 }

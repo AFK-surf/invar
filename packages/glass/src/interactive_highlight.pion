@@ -70,7 +70,7 @@ pub fn InteractiveHighlight::down(self : InteractiveHighlight, x : Double, y : D
   self.size.set((w, h))
   self.dx.put(0.0, loc="ui/src/glass/interactive_highlight.pion:71:3-71:77")
   self.dy.put(0.0, loc="ui/src/glass/interactive_highlight.pion:72:3-72:77")
-  self.press.go(n, 1.0, press_spring(0.001), loc="ui/src/glass/interactive_highlight.pion:73:3-73:103")
+  self.press.go(n, 1.0, press_spring(0.001), loc="ui/src/glass/interactive_highlight.pion:73:3-73:104")
 }
 
 ///|
@@ -85,9 +85,9 @@ pub fn InteractiveHighlight::moved(self : InteractiveHighlight, x : Double, y : 
 /// The finger let go or called off (onDragEnd, onDragCancel): its press goes down, its way back to where it went down.
 pub fn InteractiveHighlight::up(self : InteractiveHighlight) -> Unit {
   let n = self.at()
-  self.press.go(n, 0.0, press_spring(0.001), loc="ui/src/glass/interactive_highlight.pion:88:3-88:103")
-  self.dx.go(n, 0.0, highlight_spring(0.5), loc="ui/src/glass/interactive_highlight.pion:89:3-89:102")
-  self.dy.go(n, 0.0, highlight_spring(0.5), loc="ui/src/glass/interactive_highlight.pion:90:3-90:102")
+  self.press.go(n, 0.0, press_spring(0.001), loc="ui/src/glass/interactive_highlight.pion:88:3-88:104")
+  self.dx.go(n, 0.0, highlight_spring(0.5), loc="ui/src/glass/interactive_highlight.pion:89:3-89:103")
+  self.dy.go(n, 0.0, highlight_spring(0.5), loc="ui/src/glass/interactive_highlight.pion:90:3-90:103")
 }
 
 ///|

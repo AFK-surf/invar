@@ -95,7 +95,7 @@ pub fn bind_pill_press_by(child : view::View, down : () -> Bool) -> Unit {
       if scope_.count == 0 {
         let (_, ly) = scope_.fx.get()
         scope_.fx.set((None, ly), loc="ui/src/glass/liquid_pill_group.pion:97:9-97:88")
-        scope_.press_way.go(scope_.pill, 0.0, motion::backdrop_press_spring, loc="ui/src/glass/liquid_pill_group.pion:98:9-98:131")
+        scope_.press_way.go(scope_.pill, 0.0, motion::backdrop_press_spring, loc="ui/src/glass/liquid_pill_group.pion:98:9-98:132")
       }
     }
   }
@@ -109,9 +109,9 @@ pub fn bind_pill_press_by(child : view::View, down : () -> Bool) -> Unit {
         let (gx, gy, _, _) = scope_.pill.placed_window_now()
         let (cx, cy, cw, ch) = child.placed_window_now()
         let (_, ly) = scope_.fx.get()
-        scope_.fx.set((Some((cx - gx + cw / 2.0, cy - gy + ch / 2.0)), ly), loc="ui/src/glass/liquid_pill_group.pion:112:9-112:132")
+        scope_.fx.set((Some((cx - gx + cw / 2.0, cy - gy + ch / 2.0)), ly), loc="ui/src/glass/liquid_pill_group.pion:112:9-112:133")
       }
-      scope_.press_way.go(scope_.pill, 1.0, motion::backdrop_press_spring, loc="ui/src/glass/liquid_pill_group.pion:114:7-114:131")
+      scope_.press_way.go(scope_.pill, 1.0, motion::backdrop_press_spring, loc="ui/src/glass/liquid_pill_group.pion:114:7-114:132")
     } else {
       release()
     }
@@ -255,14 +255,14 @@ pub fn liquid_pill_group_node(parent : view::View, body : (view::View) -> Unit, 
       }
     }
     match direction {
-      PillDirection::Horizontal => g.row(.Is(true), loc="ui/src/glass/liquid_pill_group.pion:258:36-258:109").height(.Is(Some(height)), loc="ui/src/glass/liquid_pill_group.pion:258:36-258:192") |> ignore
-      PillDirection::Vertical => g.width(.Is(Some(height)), loc="ui/src/glass/liquid_pill_group.pion:259:34-259:117") |> ignore
+      PillDirection::Horizontal => g.row(.Is(true), loc="ui/src/glass/liquid_pill_group.pion:258:36-258:110").height(.Is(Some(height)), loc="ui/src/glass/liquid_pill_group.pion:258:36-258:194") |> ignore
+      PillDirection::Vertical => g.width(.Is(Some(height)), loc="ui/src/glass/liquid_pill_group.pion:259:34-259:118") |> ignore
     }
     g
     .radius(.Is(r), loc="ui/src/glass/liquid_pill_group.pion:262:5-262:76")
     .padding(.Is((pad, py, pad, py)), loc="ui/src/glass/liquid_pill_group.pion:263:5-263:94")
     .gap(.Is(gap), loc="ui/src/glass/liquid_pill_group.pion:264:5-264:75")
-    .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_pill_group.pion:265:5-265:102")
+    .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_pill_group.pion:265:5-265:103")
     .shrink(.Is(0.0), loc="ui/src/glass/liquid_pill_group.pion:266:5-266:78")
     .glass(.By(fn() {
       let (sp, ly) = fx_sig.get()
@@ -274,8 +274,8 @@ pub fn liquid_pill_group_node(parent : view::View, body : (view::View) -> Unit, 
       } else {
         Some(make_glass(sp, ly))
       }
-    }), loc="ui/src/glass/liquid_pill_group.pion:267:5-277:63")
-    .scale(.By(fn() { 1.0 + 0.05 * press_way.shown(g) }), about=.At(0.5, 0.5), moves_besides=false, loc="ui/src/glass/liquid_pill_group.pion:278:5-278:156")
+    }), loc="ui/src/glass/liquid_pill_group.pion:267:5-277:64")
+    .scale(.By(fn() { 1.0 + 0.05 * press_way.shown(g) }), about=.At(0.5, 0.5), moves_besides=false, loc="ui/src/glass/liquid_pill_group.pion:278:5-278:157")
     .edge(.By(fn() {
       if g.glass_solid() {
         match solid_edge {
@@ -285,7 +285,7 @@ pub fn liquid_pill_group_node(parent : view::View, body : (view::View) -> Unit, 
       } else {
         (0.0, clear)
       }
-    }), loc="ui/src/glass/liquid_pill_group.pion:279:5-288:63")
+    }), loc="ui/src/glass/liquid_pill_group.pion:279:5-288:64")
     .shadow(.By(fn() {
       let ly = fx_sig.get().1
       if ly != 0 {
@@ -296,12 +296,12 @@ pub fn liquid_pill_group_node(parent : view::View, body : (view::View) -> Unit, 
       } else {
         rest_shadow()
       }
-    }), loc="ui/src/glass/liquid_pill_group.pion:289:5-299:63")
+    }), loc="ui/src/glass/liquid_pill_group.pion:289:5-299:64")
     .shadow_outside(.Is(true), loc="ui/src/glass/liquid_pill_group.pion:300:5-300:87")
     .clips(.Is(true), loc="ui/src/glass/liquid_pill_group.pion:301:5-301:78")
     .lends(pill_press_lent, scope_)
     .lends(liquid_pill_trigger_lent, trig_scope)
     |> ignore
     body(g)
-  }, loc="ui/src/glass/liquid_pill_group.pion:160:3-306:60")
+  }, loc="ui/src/glass/liquid_pill_group.pion:160:3-306:61")
 }

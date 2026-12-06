@@ -63,7 +63,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       v.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid || (finger_only_lens && !(ui::pointing() is .Finger))
     }
     let lens = fn(n : view::View) -> Double { if no_lens() { 0.0 } else { dd.pressed(n) } }
-    v.width(.Is(Some(width)), loc="ui/src/glass/liquid_toggle.pion:66:5-66:80").height(.Is(Some(height)), loc="ui/src/glass/liquid_toggle.pion:66:5-66:156").shrink(.Is(0.0), loc="ui/src/glass/liquid_toggle.pion:66:5-66:223").alpha(.By(fn() { if sw.disabled() { 0.5 } else { 1.0 } }), loc="ui/src/glass/liquid_toggle.pion:66:5-66:333") |> ignore
+    v.width(.Is(Some(width)), loc="ui/src/glass/liquid_toggle.pion:66:5-66:80").height(.Is(Some(height)), loc="ui/src/glass/liquid_toggle.pion:66:5-66:157").shrink(.Is(0.0), loc="ui/src/glass/liquid_toggle.pion:66:5-66:225").alpha(.By(fn() { if sw.disabled() { 0.5 } else { 1.0 } }), loc="ui/src/glass/liquid_toggle.pion:66:5-66:335") |> ignore
     // (turned by what is no hand: the keys, a screen reader, its caller; slides cleanly with 0 lens)
     v.reacts(at_start=false, on, fn(now) {
       let target = if now { 1.0 } else { 0.0 }
@@ -210,7 +210,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
         lerp_color(off_c, on_c, clamp(dd.value(track), 0.0, 1.0))
       }), loc="ui/src/glass/liquid_toggle.pion:201:7-211:62")
       |> ignore
-    }, loc="ui/src/glass/liquid_toggle.pion:197:5-213:58")
+    }, loc="ui/src/glass/liquid_toggle.pion:197:5-213:59")
     |> ignore
     v.box(fn(thumb) {
       let thumb_shape = fn(n : view::View) -> view::GroundShape {
@@ -237,9 +237,9 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.pion:237:7-237:80")
       .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.pion:238:7-238:81")
       .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.pion:239:7-239:81")
-      .shadow(.By(fn() { thumb_lift_shadow(toggle_lift_curve(clamp(lens(thumb), 0.0, 1.0))) }), loc="ui/src/glass/liquid_toggle.pion:240:7-240:148")
+      .shadow(.By(fn() { thumb_lift_shadow(toggle_lift_curve(clamp(lens(thumb), 0.0, 1.0))) }), loc="ui/src/glass/liquid_toggle.pion:240:7-240:149")
       .shadow_outside(.Is(true), loc="ui/src/glass/liquid_toggle.pion:241:7-241:85")
-      .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_toggle.pion:242:7-242:106")
+      .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_toggle.pion:242:7-242:107")
       |> ignore
       thumb.box(fn(solid) {
         solid
@@ -248,11 +248,11 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
         .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.pion:248:9-248:83")
         .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.pion:249:9-249:83")
         .ground(.Is(white), loc="ui/src/glass/liquid_toggle.pion:250:9-250:80")
-        .edge(.By(fn() { (0.5, if is_dark() { 0xFFFFFF18L } else { 0x00000014L }) }), loc="ui/src/glass/liquid_toggle.pion:251:9-251:138")
-        .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(solid), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.pion:252:9-252:144")
-        .ground_drawn(.By(fn() { thumb_shape(solid) }), loc="ui/src/glass/liquid_toggle.pion:253:9-253:108")
+        .edge(.By(fn() { (0.5, if is_dark() { 0xFFFFFF18L } else { 0x00000014L }) }), loc="ui/src/glass/liquid_toggle.pion:251:9-251:139")
+        .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(solid), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.pion:252:9-252:145")
+        .ground_drawn(.By(fn() { thumb_shape(solid) }), loc="ui/src/glass/liquid_toggle.pion:253:9-253:109")
         |> ignore
-      }, loc="ui/src/glass/liquid_toggle.pion:244:7-255:60")
+      }, loc="ui/src/glass/liquid_toggle.pion:244:7-255:61")
       |> ignore
       // Lazy-mount the refraction loupe on first press so idle toggles allocate 0 extra nodes and
       // 0 hidden glass instances; keep mounted after release so settling triggers 0 Flex layouts.
@@ -277,11 +277,11 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
             Option::None
           }
         }), loc="ui/src/glass/liquid_toggle.pion:272:9-279:64")
-        .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, clamp(lens(gl), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.pion:280:9-280:151")
-        .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_toggle.pion:281:9-281:105")
+        .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, clamp(lens(gl), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.pion:280:9-280:152")
+        .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_toggle.pion:281:9-281:106")
         |> ignore
-      }, loc="ui/src/glass/liquid_toggle.pion:265:7-283:60")
-    }, loc="ui/src/glass/liquid_toggle.pion:215:5-284:58")
+      }, loc="ui/src/glass/liquid_toggle.pion:265:7-283:61")
+    }, loc="ui/src/glass/liquid_toggle.pion:215:5-284:59")
     |> ignore
     // (the keyboard's focus on it: a ring round it in the accent)
     v.show(fn() { sw.focus_shown() }, fn(ring) {
@@ -289,8 +289,8 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:289:7-289:75")
       .margin(.Is((-3.0, -3.0, -3.0, -3.0)), loc="ui/src/glass/liquid_toggle.pion:290:7-290:97")
       .radius(.Is(height / 2.0 + 3.0), loc="ui/src/glass/liquid_toggle.pion:291:7-291:91")
-      .edge(.By(fn() { (2.0, colors().accent) }), loc="ui/src/glass/liquid_toggle.pion:292:7-292:102")
+      .edge(.By(fn() { (2.0, colors().accent) }), loc="ui/src/glass/liquid_toggle.pion:292:7-292:103")
       |> ignore
-    }, loc="ui/src/glass/liquid_toggle.pion:287:5-294:58")
-  }, loc="ui/src/glass/liquid_toggle.pion:60:3-295:55")
+    }, loc="ui/src/glass/liquid_toggle.pion:287:5-294:59")
+  }, loc="ui/src/glass/liquid_toggle.pion:60:3-295:56")
 }
