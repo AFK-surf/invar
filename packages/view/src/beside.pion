@@ -1004,12 +1004,12 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
         __mbt_cap_1_set_unplaced(at, false)
         // (as big as about the point it last went from: its max_shift kept there, View::scale)
         let ls = n.scaled_at(n.lw, n.lh, px, py)
+        if n.motion.placed_overlay_dx != 0.0 || n.motion.placed_overlay_dy != 0.0 {
+          n.set_placed_overlay(0.0, 0.0)
+        }
         if lx != n.lx || ly != n.ly || px != n.lpx || py != n.lpy || ls != n.ls {
           n.lx = lx
           n.ly = ly
-          if n.motion.placed_overlay_dx != 0.0 || n.motion.placed_overlay_dy != 0.0 {
-            n.set_placed_overlay(0.0, 0.0)
-          }
           n.lpx = px
           n.lpy = py
           n.ls = ls
@@ -1191,12 +1191,12 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   let (lx, ly) = ((x - hx) / hs, (y - hy) / hs)
   n.input_mut().beside_last = Some((lx, ly, px, py))
   __mbt_cap_1_set_unplaced(at, false)
+  if n.motion.placed_overlay_dx != 0.0 || n.motion.placed_overlay_dy != 0.0 {
+    n.set_placed_overlay(0.0, 0.0)
+  }
   if lx != n.lx || ly != n.ly || px != n.lpx || py != n.lpy || ls != n.ls {
     n.lx = lx
     n.ly = ly
-    if n.motion.placed_overlay_dx != 0.0 || n.motion.placed_overlay_dy != 0.0 {
-      n.set_placed_overlay(0.0, 0.0)
-    }
     n.lpx = px
     n.lpy = py
     n.ls = ls
