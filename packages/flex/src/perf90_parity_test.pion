@@ -188,3 +188,168 @@ test "perf90: grows_in_unknown with explicit flex-basis vs auto basis and flow_c
   f90_eq_d(grow_child.width, 120.0, "grow_child.width pass 2")
   f90_eq_d(fixed.width, 60.0, "fixed.width pass 2")
 }
+
+fn f90_check_box(got : Box, want : Box, label : String) -> Unit {
+  f90_eq_d(got.pad_l, want.pad_l, label + ".pad_l")
+  f90_eq_d(got.pad_t, want.pad_t, label + ".pad_t")
+  f90_eq_d(got.pad_r, want.pad_r, label + ".pad_r")
+  f90_eq_d(got.pad_b, want.pad_b, label + ".pad_b")
+  f90_eq_d(got.bor_l, want.bor_l, label + ".bor_l")
+  f90_eq_d(got.bor_t, want.bor_t, label + ".bor_t")
+  f90_eq_d(got.bor_r, want.bor_r, label + ".bor_r")
+  f90_eq_d(got.bor_b, want.bor_b, label + ".bor_b")
+  f90_eq_d(got.mar_l, want.mar_l, label + ".mar_l")
+  f90_eq_d(got.mar_t, want.mar_t, label + ".mar_t")
+  f90_eq_d(got.mar_r, want.mar_r, label + ".mar_r")
+  f90_eq_d(got.mar_b, want.mar_b, label + ".mar_b")
+  f90_eq_d(got.w, want.w, label + ".w")
+  f90_eq_d(got.h, want.h, label + ".h")
+  f90_eq_d(got.min_w, want.min_w, label + ".min_w")
+  f90_eq_d(got.min_h, want.min_h, label + ".min_h")
+  f90_eq_d(got.max_w, want.max_w, label + ".max_w")
+  f90_eq_d(got.max_h, want.max_h, label + ".max_h")
+  f90_check(got.of_cb_w == want.of_cb_w, label + ".of_cb_w")
+  f90_check(got.of_cb_h == want.of_cb_h, label + ".of_cb_h")
+}
+
+test "perf90: box_fill simple fast path and scratch reuse parity across Auto/Pt/ContentBox/cold transitions" {
+  let scratch = empty_box()
+  // Dirty every cold field via a slow-path style first.
+  let slow = Style::new()
+  slow.set_width(Dim::Pct(50.0))
+  slow.set_height(Dim::Within(180.0))
+  slow.set_min_width(Dim::Pt(10.0))
+  slow.set_min_height(Dim::Pt(12.0))
+  slow.set_max_width(Dim::Pt(240.0))
+  slow.set_max_height(Dim::Pt(220.0))
+  slow.set_border_left(Dim::Pt(2.0))
+  slow.set_border_top(Dim::Pt(3.0))
+  slow.set_border_right(Dim::Pt(4.0))
+  slow.set_border_bottom(Dim::Pt(5.0))
+  slow.set_margin_left(Dim::Pt(6.0))
+  slow.set_margin_top(Dim::Pt(7.0))
+  slow.set_margin_right(Dim::Pt(8.0))
+  slow.set_margin_bottom(Dim::Pt(9.0))
+  slow.set_padding_left(Dim::Pt(4.0))
+  slow.set_padding_top(Dim::Pt(5.0))
+  slow.set_padding_right(Dim::Pt(6.0))
+  slow.set_padding_bottom(Dim::Pt(7.0))
+  slow.set_box_sizing(BoxSizing::ContentBox)
+  box_fill(scratch, slow, 400.0, 300.0)
+  f90_check_box(scratch, perf90_ref_box_of(slow, 400.0, 300.0), "slow-seed")
+
+  // Transition slow -> fast -> fast (different Auto/Pt/signed-zero/NaN/padding/gone_empty) -> ContentBox -> fast.
+  let wh_dims : Array[Dim] = [Dim::Auto, Dim::Pt(0.0), Dim::Pt(-0.0), Dim::Pt(24.5), Dim::Pt(undef)]
+  let pad_dims : Array[Dim] = [Dim::Pt(0.0), Dim::Pt(-0.0), Dim::Pt(8.0), Dim::Pt(undef)]
+  for wi in 0..<wh_dims.length() {
+    for hi in 0..<wh_dims.length() {
+      for pi in 0..<pad_dims.length() {
+        for gone in [false, true] {
+          for content in [false, true] {
+            let s = Style::new()
+            s.set_width(wh_dims[wi])
+            s.set_height(wh_dims[hi])
+            s.set_padding_left(pad_dims[pi])
+            s.set_padding_top(pad_dims[(pi + 1) % pad_dims.length()])
+            s.set_padding_right(pad_dims[(pi + 2) % pad_dims.length()])
+            s.set_padding_bottom(pad_dims[(pi + 3) % pad_dims.length()])
+            s.set_gone_empty(gone)
+            if content {
+              s.set_box_sizing(BoxSizing::ContentBox)
+            }
+            box_fill(scratch, s, 400.0, 300.0)
+            let want = perf90_ref_box_of(s, 400.0, 300.0)
+            f90_check_box(scratch, want, "simple-seq")
+          }
+        }
+      }
+    }
+  }
+  // Re-dirty via slow style and verify a single fast-path call clears all 12 cold fields.
+  box_fill(scratch, slow, 400.0, 300.0)
+  let simple_pt = Style::new()
+  simple_pt.set_width(Dim::Pt(80.0))
+  simple_pt.set_height(Dim::Pt(24.0))
+  box_fill(scratch, simple_pt, 400.0, 300.0)
+  f90_check_box(scratch, perf90_ref_box_of(simple_pt, 400.0, 300.0), "slow-to-fast-clear")
+}
+
+test "perf90: layout_flex empty-leaf basis/perform shortcuts match reuse=true and cover margins/insets/soft_min" {
+  let make_tree = fn() -> Node {
+    let root = Node::new()
+    root.style.set_width(Dim::Pt(320.0))
+    root.style.set_height(Dim::Pt(200.0))
+    root.style.direction = FlexDirection::Column
+
+    // Row with empty leaves exercising: grow+Auto basis, padding, gone_empty, soft_min, auto margin, relative inset.
+    let row = Node::new()
+    row.style.direction = FlexDirection::Row
+    row.style.set_height(Dim::Pt(40.0))
+
+    let l1 = Node::new()
+    l1.style.grow = 1.0
+    l1.style.set_height(Dim::Pt(24.0))
+    row.add(l1)
+
+    let l2 = Node::new()
+    l2.style.grow = 1.0
+    l2.style.set_padding_left(Dim::Pt(10.0))
+    l2.style.set_padding_right(Dim::Pt(6.0))
+    l2.style.set_padding_top(Dim::Pt(4.0))
+    l2.style.set_padding_bottom(Dim::Pt(4.0))
+    l2.style.set_gone_empty(true)
+    row.add(l2)
+
+    let l3 = Node::new()
+    l3.style.set_width(Dim::Pt(50.0))
+    l3.style.set_height(Dim::Pt(20.0))
+    l3.style.set_margin_left(Dim::Auto)
+    l3.style.set_inset_top(Dim::Pt(5.0))
+    l3.style.set_inset_left(Dim::Pt(3.0))
+    row.add(l3)
+
+    let l4 = Node::new()
+    l4.style.set_width(Dim::Pt(30.0))
+    l4.style.set_height(Dim::Pt(20.0))
+    l4.style.soft_min = 45.0
+    l4.style.set_min_width(Dim::Pt(60.0))
+    row.add(l4)
+
+    let l5 = Node::new()
+    l5.style.aspect = 2.0
+    l5.style.set_height(Dim::Pt(15.0))
+    row.add(l5)
+
+    // Column empty leaf with min_h == max_h and padding.
+    let col_leaf = Node::new()
+    col_leaf.style.set_min_height(Dim::Pt(28.0))
+    col_leaf.style.set_max_height(Dim::Pt(28.0))
+    col_leaf.style.set_padding_top(Dim::Pt(3.0))
+    col_leaf.style.set_padding_bottom(Dim::Pt(5.0))
+    col_leaf.style.set_inset_bottom(Dim::Pt(4.0))
+
+    root.add(row)
+    root.add(col_leaf)
+    root
+  }
+
+  let a = make_tree()
+  let b = make_tree()
+  // Non-reuse exercises empty-leaf basis + perform shortcuts; reuse=true exercises size_node path.
+  compute(a, width=320.0, height=200.0, round=false, reuse=false)
+  compute(b, width=320.0, height=200.0, round=false, reuse=true)
+  let ra : Array[Double] = []
+  let rb : Array[Double] = []
+  al_rects(a, ra)
+  al_rects(b, rb)
+  f90_check(ra.length() == rb.length(), "rect count parity")
+  for i in 0..<ra.length() {
+    f90_eq_d(ra[i], rb[i], "non-reuse vs reuse rect " + i.to_string())
+  }
+  // Verify relative inset and auto margin actually took effect.
+  let row_a = a.children[0]
+  f90_eq_d(row_a.children[2].top, 5.0, "inset_top applied")
+  f90_check(row_a.children[4].width == 30.0, "aspect leaf sized")
+  f90_eq_d(a.children[1].height, 28.0, "min_h == max_h col leaf")
+  f90_eq_d(a.children[1].top, 36.0, "inset_bottom applied")
+}
