@@ -1612,6 +1612,11 @@ test "reactive context: 4 and 5 hooks reuse one closure and leave in LIFO order"
 }
 
 test "reactive context: 3 hooks still drive effect enter/leave" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
   let saved_hooks = reactive_context_hooks.copy()
   reactive_context_hooks.clear()
   reset_reactive_context_cache()
@@ -1638,9 +1643,9 @@ test "reactive context: 3 hooks still drive effect enter/leave" {
   s.set(2)
   stop()
   // The first run happens in the creating context; re-runs enter every captured context.
-  debug_assert(seen.length() == 2 && seen[0] == 10 && seen[1] == 23, "effect re-run runs inside all three contexts")
-  debug_assert(depth.v == 0, "every context is left")
-  debug_assert(
+  check(seen.length() == 2 && seen[0] == 10 && seen[1] == 23, "effect re-run runs inside all three contexts")
+  check(depth.v == 0, "every context is left")
+  check(
     log.length() == 6 && log[0] == "in:0" && log[2] == "in:2" && log[3] == "out:2" && log[4] == "out:1" && log[5] == "out:0",
     "LIFO leave around effect re-run",
   )
@@ -1652,6 +1657,11 @@ test "reactive context: 3 hooks still drive effect enter/leave" {
 }
 
 test "reactive context: 4 hooks survive a hook registering another hook mid-capture" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
   let saved_hooks = reactive_context_hooks.copy()
   reactive_context_hooks.clear()
   reset_reactive_context_cache()
@@ -1677,15 +1687,15 @@ test "reactive context: 4 hooks survive a hook registering another hook mid-capt
   let first = ctx_take("first capture")
   arm.v = true
   let again = ctx_take("capture with re-entrant registration")
-  debug_assert(!arm.v && reactive_context_hooks.length() == 5, "hook registered mid-capture")
+  check(!arm.v && reactive_context_hooks.length() == 5, "hook registered mid-capture")
   log.clear()
   let leave = again()
   leave()
-  debug_assert(
+  check(
     log.length() == 8 && log[0] == "enter:0" && log[3] == "enter:3" && log[4] == "leave:3" && log[7] == "leave:0",
     "combined closure still runs the four captured enters in LIFO order",
   )
-  debug_assert(!physical_equal(first, ctx_take("capture with five hooks")), "five hooks build a new closure")
+  check(!physical_equal(first, ctx_take("capture with five hooks")), "five hooks build a new closure")
   reactive_context_hooks.clear()
   for h in saved_hooks {
     reactive_context_hooks.push(h)
