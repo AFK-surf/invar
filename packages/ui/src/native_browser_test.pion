@@ -398,3 +398,184 @@ test "browser: re-docked into window 0 while the window beside stays open, windo
   window_close_here(w1)
   t.dispose()
 }
+
+test "browser: zones are matched as hosts match them (no user, port, path or look-alike)" {
+  let zones = ["App.Example.", "[::1]", "10.0.0.1", "", "bad zone", "a/b"]
+  debug_assert(browser_zone("App.Example.") == "app.example" && browser_zone("[::1]") == "0:0:0:0:0:0:0:1", "zones normalized")
+  debug_assert(browser_zone("") == "" && browser_zone("bad zone") == "" && browser_zone("a/b") == "" && browser_zone("x@y") == "", "no host name: none")
+  for hit in [
+    "https://app.example/", "HTTPS://APP.EXAMPLE./cb?code=1", "https://login.app.example:8443/x", "http://a.b.app.example#f",
+    "https://user:pw@app.example/", "http://[::1]:8080/", "http://10.0.0.1/",
+  ] {
+    debug_assert(browser_in_zones(hit, zones), "in a zone: \{hit}")
+  }
+  for miss in [
+    "https://notapp.example/", "https://app.example.evil.example/", "https://evil.example/app.example",
+    "https://evil.example/?u=https://app.example/", "https://app.example@evil.example/", "http://110.0.0.1/",
+    "http://1.10.0.0.1/", "mailto:a@app.example", "myapp://app.example/", "http://[::2]/", "",
+  ] {
+    debug_assert(!browser_in_zones(miss, zones), "in no zone: \{miss}")
+  }
+  debug_assert(!browser_in_zones("https://app.example/", []), "no zones: none")
+}
+
+test "browser: partition and zones told to the host only when given; its address stays its own" {
+  let views : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let parts = ["", "alice@example.com", "", "bob"]
+    let zones : Array[Array[String]] = [[], [], ["app.example", "Cloud.Example."], ["", "bad zone"]]
+    for i in 0..<4 {
+      let v = NativeView::browser("https://example.com/start", partition=parts[i], leave_zones=zones[i])
+      views.push(v)
+      let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+    }
+  })
+  t.frame()
+  let ids = collections::arr_map(views, fn(v : NativeView) { v.id() })
+  for v in views {
+    debug_assert(v.here() && v.page_at().0 == "https://example.com/start", "opened at its address alone: \{at_str(v)}")
+  }
+  debug_assert(t.browser_partition(ids[0]) == Some("") && t.browser_partition(ids[1]) == Some("alice@example.com") && t.browser_partition(ids[3]) == Some("bob"), "partitions told")
+  debug_assert(t.browser_zones(ids[2]) == ["app.example", "cloud.example"], "zones told normalized: \{t.browser_zones(ids[2]).join(",")}")
+  debug_assert(t.browser_zones(ids[3]).length() == 0, "no zone that is none told")
+  // (the default: its arg its address alone, byte for byte as before)
+  debug_assert(t.views().contains("open \{ids[0]} 5 \{utf16::len("https://example.com/start")}"), "the default's arg unchanged: \{t.views().join(" | ")}")
+  debug_assert(count_lines(t, "browser \{ids[0]} settings") == 0 && count_lines(t, "browser \{ids[1]} settings") == 1, "settings told only when given")
+  debug_assert(last_line(t, "browser \{ids[2]} settings") == "browser \{ids[2]} settings {\"leave_zones\":[\"app.example\",\"cloud.example\"]}", "zones' JSON: \{last_line(t, "browser \{ids[2]} settings")}")
+  // a refused address is refused whatever its settings
+  let refused : Array[NativeView] = []
+  let t2 = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("javascript:alert(1)", partition="alice", leave_zones=["app.example"])
+    refused.push(v)
+    let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+  })
+  t2.frame()
+  debug_assert(!refused[0].here() && refused[0].page_error() != "", "refused: \{refused[0].page_error()}")
+  t2.dispose()
+  t.dispose()
+}
+
+test "browser: a partition dropped is noted and its open browsers cleared, the others' kept" {
+  let views : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for p in ["alice", "alice", "bob", ""] {
+      let v = NativeView::browser("https://example.com/", partition=p)
+      views.push(v)
+      let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+    }
+  })
+  t.frame()
+  browser_drop_partition("alice")
+  browser_drop_partition("")
+  t.frame()
+  debug_assert(t.browser_drops() == ["alice", ""], "drops noted: \{t.browser_drops().join(",")}")
+  let cleared = collections::arr_map(views, fn(v : NativeView) { t.browser_cleared(v.id()) })
+  debug_assert(cleared == [1, 1, 0, 1], "alice's two and the default's cleared, bob's kept")
+  t.dispose()
+}
+
+test "browser: a main frame going into its zones is left by, with whether a person's gesture set it off" {
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let left : Array[String] = []
+  let how : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser(
+      "https://idp.example/login",
+      leave=fn(u) { left.push(u) },
+      leave_gesture=fn(u, g) { how.push("\{u} \{g}") },
+      partition="alice",
+      leave_zones=["app.example"],
+    )
+    bv.v = Some(v)
+    let _ = native(root, v).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+  })
+  let v = collections::opt_unwrap(bv.v)
+  let id = v.id()
+  t.frame()
+  // a person's link into a zone; a redirect (a script's, none's gesture) into one; one elsewhere followed
+  t.browser_follows(id, "https://login.app.example/cb?code=1", user_gesture=true)
+  t.browser_follows(id, "https://app.example/after-302")
+  t.browser_follows(id, "https://idp.example/next", user_gesture=true)
+  t.browser_follows(id, "https://app.example/popup", new_window=true, user_gesture=true)
+  t.browser_follows(id, "myapp://open?x=1")
+  t.frame()
+  debug_assert(left == ["https://login.app.example/cb?code=1", "https://app.example/after-302", "https://app.example/popup", "myapp://open?x=1"], "zones and other schemes left by: \{left.join(",")}")
+  debug_assert(how == ["https://login.app.example/cb?code=1 true", "https://app.example/after-302 false", "https://app.example/popup true", "myapp://open?x=1 false"], "gestures told: \{how.join(",")}")
+  debug_assert(v.page_at().0 == "https://idp.example/next", "only the one elsewhere followed: \{at_str(v)}")
+  debug_assert(t.views().contains("browser \{id} leave https://login.app.example/cb?code=1 gesture") && t.views().contains("browser \{id} leave https://app.example/after-302"), "noted as left by: \{t.views().join(" | ")}")
+  t.dispose()
+}
+
+test "browser: a site's leave and a browser's without leave_gesture keep working as before" {
+  let left : Array[String] = []
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/", leave=fn(u) { left.push(u) })
+    bv.v = Some(v)
+    let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+  })
+  let v = collections::opt_unwrap(bv.v)
+  t.frame()
+  t.browser_follows(v.id(), "tel:+15550100", user_gesture=true)
+  t.browser_follows(v.id(), "https://app.example/")
+  t.frame()
+  debug_assert(left == ["tel:+15550100"], "leave told the link alone; no zones, so http(s) followed: \{left.join(",")}")
+  debug_assert(v.page_at().0 == "https://app.example/", "followed")
+  t.dispose()
+}
+
+test "browser: IPv6 in any form is one host; an IP zone matches only itself" {
+  debug_assert(browser_ip6("::1") == "0:0:0:0:0:0:0:1" && browser_ip6("0:0::1") == "0:0:0:0:0:0:0:1", "::1 forms")
+  debug_assert(browser_ip6("::ffff:1.2.3.4") == "0:0:0:0:0:ffff:102:304", "v4 tail: \{browser_ip6("::ffff:1.2.3.4")}")
+  debug_assert(browser_ip6("FE80::ABCD") == "fe80:0:0:0:0:0:0:abcd", "upper case")
+  for bad in [":::", "1:", "1:2:3:4:5:6:7:8:9", "::1.2.3.04", "g::1", "1::2::3", "fe80::1%eth0"] {
+    debug_assert(browser_ip6(bad) == "", "no IPv6: \{bad}")
+  }
+  debug_assert(browser_in_zones("http://[0:0::1]:8080/", ["[::1]"]) && browser_in_zones("http://[::1]/", ["0:0:0:0:0:0:0:1"]), "IPv6 forms equal")
+  debug_assert(!browser_in_zones("http://[::2]/", ["[::1]"]), "another IPv6")
+  debug_assert(browser_in_zones("http://10.0.0.2/", ["10.0.0.2"]) && !browser_in_zones("http://a.10.0.0.2/", ["10.0.0.2"]), "an IP zone: itself, no name under it")
+  debug_assert(browser_zone("0.0.1") == "" && browser_zone("010.0.0.1") == "" && browser_zone("1.2.3.256") == "", "only standard IPv4 zones")
+  for num in ["0x7f000001", "0x7f.0.0.1", "foo.0x1", "foo.0x", "foo.123", "1.2.3.4.5", "1.2.3.0x4"] {
+    debug_assert(browser_zone(num) == "", "ends in a number, no standard IPv4: \{num}")
+  }
+  debug_assert(browser_zone("foo.0xg") == "foo.0xg" && browser_zone("a1.b2") == "a1.b2", "names that end in no number")
+  debug_assert(!browser_in_zones("http://127.0.0.1/", ["0x7f000001", "0x7f.0.0.1"]), "hex IPv4 zones are none")
+  debug_assert(browser_zone("b\u{fc}cher.example") == "" && browser_zone("XN--BCHER-KVA.example") == "xn--bcher-kva.example", "only ASCII names (punycode)")
+  debug_assert(browser_in_zones("http://a.b.example/", ["b.example."]), "a name zone with a final dot")
+}
+
+test "browser: a partition with a control character opens none and is never dropped" {
+  let views : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for p in ["a\u{0}b", "a\nb", "a\u{7f}b", "a\u{1f}"] {
+      let v = NativeView::browser("https://example.com/", partition=p)
+      views.push(v)
+      let _ = native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+    }
+  })
+  t.frame()
+  for v in views {
+    debug_assert(!v.here() && v.page_error() != "", "refused: \{v.page_error()}")
+  }
+  debug_assert(count_lines(t, "open ") == 0, "no host asked: \{t.views().join(" | ")}")
+  debug_assert(browser_partition_ok("alice@example.com") && !browser_partition_ok("a\u{0}") && !browser_partition_ok("\u{7f}"), "partition rule")
+  browser_drop_partition("a\u{0}b")
+  browser_drop_partition("alice")
+  debug_assert(t.browser_drops() == ["alice"], "a partition no browser may have is never dropped: \{t.browser_drops().join(",")}")
+  t.dispose()
+}
+
+test "browser: settings a host cannot keep as asked open none (fake host as the hosts read them)" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  for bad in [
+    "not json", "{\"partition\":\"alice\"} x", "{\"partition\":\"alice\"}{}", "[\"alice\"]", "{\"partition\":1}",
+    "{\"partition\":null}", "{\"leave_zones\":\"app.example\"}", "{\"leave_zones\":[\"a.example\",2]}",
+    "{\"partition\":\"a\\u0000b\"}", "{\"partition\":\"a\\u007fb\"}", "{\"partition\":\"a\\nb\"}",
+  ] {
+    debug_assert(hostapi::view_open(5, "https://example.com/\n" + bad) == 0, "refused: \{bad}")
+  }
+  let ok = hostapi::view_open(5, "https://example.com/\n{\"partition\":\"alice\",\"leave_zones\":[\"app.example\"]}")
+  debug_assert(ok > 0 && t.browser_partition(ok) == Some("alice"), "well-formed settings read")
+  hostapi::view_close(ok)
+  t.dispose()
+}

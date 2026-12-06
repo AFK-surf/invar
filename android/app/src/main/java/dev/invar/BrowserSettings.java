@@ -1,0 +1,204 @@
+package dev.invar;
+
+/**
+ * A browser's settings (ui's browser_settings: what a kind 5 view_open's arg holds past its address and a line break),
+ * read as the other hosts read them (packages/host/native/browser_settings.h, mini_json.h; pure JDK:
+ * android/url/UrlPartsTest.java). Read whole or refused: strict RFC 8259 JSON (no single quotes, comments, keys
+ * unquoted, escapes of its own, control characters in a string, nothing after it), one object, `partition` (if there)
+ * a string with no control character in it, `leave_zones` (if there) an array of strings; anything else refuses the
+ * view, never opened with what was not asked (a default partition, no zones). Other fields, any JSON, are let be.
+ */
+final class BrowserSettings {
+    final String partition;
+    final String[] zones;
+
+    private BrowserSettings(String partition, String[] zones) {
+        this.partition = partition;
+        this.zones = zones;
+    }
+
+    /** `json` read: its settings (empty zones left out), or null where it is refused. */
+    static BrowserSettings parse(String json) {
+        if (json == null) return null;
+        Reader r = new Reader(json);
+        Object v;
+        try {
+            v = r.value(0);
+            r.ws();
+            if (r.at != json.length()) return null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (!(v instanceof java.util.Map)) return null;
+        java.util.Map<?, ?> o = (java.util.Map<?, ?>) v;
+        Object p = o.get("partition"), zl = o.get("leave_zones");
+        if (o.containsKey("partition") && !(p instanceof String)) return null;
+        if (o.containsKey("leave_zones") && !(zl instanceof java.util.List)) return null;
+        String partition = p == null ? "" : (String) p;
+        if (!UrlParts.partitionOk(partition)) return null;
+        java.util.ArrayList<String> zones = new java.util.ArrayList<>();
+        if (zl != null) {
+            for (Object z : (java.util.List<?>) zl) {
+                if (!(z instanceof String)) return null;
+                if (!((String) z).isEmpty()) zones.add((String) z);
+            }
+        }
+        return new BrowserSettings(partition, zones.toArray(new String[0]));
+    }
+
+    /** A strict RFC 8259 reader: objects (a field's first value kept), arrays, strings, numbers, true, false, null. */
+    private static final class Reader {
+        final String s;
+        int at;
+        static final Object NULL = new Object();
+
+        Reader(String s) {
+            this.s = s;
+        }
+
+        void ws() {
+            while (at < s.length()) {
+                char c = s.charAt(at);
+                if (c != ' ' && c != '\t' && c != '\n' && c != '\r') break;
+                at++;
+            }
+        }
+
+        IllegalArgumentException bad() {
+            return new IllegalArgumentException("not JSON at " + at);
+        }
+
+        char next() {
+            if (at >= s.length()) throw bad();
+            return s.charAt(at++);
+        }
+
+        void word(String w) {
+            if (!s.startsWith(w, at)) throw bad();
+            at += w.length();
+        }
+
+        Object value(int depth) {
+            if (depth > 32) throw bad();
+            ws();
+            if (at >= s.length()) throw bad();
+            char c = s.charAt(at);
+            if (c == '{') {
+                at++;
+                java.util.LinkedHashMap<String, Object> m = new java.util.LinkedHashMap<>();
+                ws();
+                if (at < s.length() && s.charAt(at) == '}') {
+                    at++;
+                    return m;
+                }
+                for (;;) {
+                    ws();
+                    if (at >= s.length() || s.charAt(at) != '"') throw bad();
+                    String k = string();
+                    ws();
+                    if (next() != ':') throw bad();
+                    Object v = value(depth + 1);
+                    if (!m.containsKey(k)) m.put(k, v);
+                    ws();
+                    char e = next();
+                    if (e == '}') return m;
+                    if (e != ',') throw bad();
+                }
+            }
+            if (c == '[') {
+                at++;
+                java.util.ArrayList<Object> a = new java.util.ArrayList<>();
+                ws();
+                if (at < s.length() && s.charAt(at) == ']') {
+                    at++;
+                    return a;
+                }
+                for (;;) {
+                    a.add(value(depth + 1));
+                    ws();
+                    char e = next();
+                    if (e == ']') return a;
+                    if (e != ',') throw bad();
+                }
+            }
+            if (c == '"') return string();
+            if (c == 't') {
+                word("true");
+                return Boolean.TRUE;
+            }
+            if (c == 'f') {
+                word("false");
+                return Boolean.FALSE;
+            }
+            if (c == 'n') {
+                word("null");
+                return NULL;
+            }
+            if (c == '-' || (c >= '0' && c <= '9')) return number();
+            throw bad();
+        }
+
+        String string() {
+            if (next() != '"') throw bad();
+            StringBuilder b = new StringBuilder();
+            for (;;) {
+                char c = next();
+                if (c == '"') return b.toString();
+                if (c < 0x20) throw bad();
+                if (c != '\\') {
+                    b.append(c);
+                    continue;
+                }
+                char e = next();
+                switch (e) {
+                    case '"': case '\\': case '/': b.append(e); break;
+                    case 'b': b.append('\b'); break;
+                    case 'f': b.append('\f'); break;
+                    case 'n': b.append('\n'); break;
+                    case 'r': b.append('\r'); break;
+                    case 't': b.append('\t'); break;
+                    case 'u': {
+                        int v = 0;
+                        for (int i = 0; i < 4; i++) {
+                            char h = next();
+                            int d = h < 0x80 ? Character.digit(h, 16) : -1;
+                            if (d < 0) throw bad();
+                            v = v << 4 | d;
+                        }
+                        b.append((char) v);
+                        break;
+                    }
+                    default: throw bad();
+                }
+            }
+        }
+
+        Double number() {
+            int from = at;
+            if (s.charAt(at) == '-') at++;
+            if (at >= s.length()) throw bad();
+            if (s.charAt(at) == '0') at++;
+            else if (s.charAt(at) >= '1' && s.charAt(at) <= '9') digits();
+            else throw bad();
+            if (at < s.length() && s.charAt(at) == '.') {
+                at++;
+                if (digits() == 0) throw bad();
+            }
+            if (at < s.length() && (s.charAt(at) == 'e' || s.charAt(at) == 'E')) {
+                at++;
+                if (at < s.length() && (s.charAt(at) == '+' || s.charAt(at) == '-')) at++;
+                if (digits() == 0) throw bad();
+            }
+            return Double.valueOf(s.substring(from, at));
+        }
+
+        int digits() {
+            int n = 0;
+            while (at < s.length() && s.charAt(at) >= '0' && s.charAt(at) <= '9') {
+                at++;
+                n++;
+            }
+            return n;
+        }
+    }
+}

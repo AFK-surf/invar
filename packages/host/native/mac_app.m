@@ -21,6 +21,7 @@
 #import <mach/mach.h>
 #include <pwd.h>
 #import "apple.h"
+#import "url_parts.h"
 #include <stdatomic.h>
 #include "post.h"
 #include "frame_late.h"
@@ -4178,7 +4179,10 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
 int32_t mb_host_open_url(moonbit_string_t s) {
   NSString *u = mb_ns_from_string(s);
   NSURL *url = [NSURL URLWithString:u];
-  fprintf(stdout, "open-url: %s\n", u.UTF8String);
+  // (its scheme and host alone on the log: its path, query and fragment may carry a code or a token)
+  char said[320];
+  mb_url_said(u.UTF8String, said, sizeof said);
+  fprintf(stdout, "open-url: %s\n", said);
   fflush(stdout);
   if (!url || !url.scheme) return 0;
   if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
@@ -4187,7 +4191,10 @@ int32_t mb_host_open_url(moonbit_string_t s) {
     MB_MAC_OPEN_URL_ASYNC(url, ^(NSRunningApplication *app, NSError *err) {
       (void)app;
       if (err) {
-        fprintf(stdout, "open-url failed: %s: %s\n", u.UTF8String, err.localizedDescription.UTF8String);
+        // (the error's domain and code alone: its description may hold the whole address)
+        char failed[320];
+        mb_url_said(u.UTF8String, failed, sizeof failed);
+        fprintf(stdout, "open-url failed: %s: %s %ld\n", failed, err.domain.UTF8String ?: "-", (long)err.code);
         fflush(stdout);
       }
     });

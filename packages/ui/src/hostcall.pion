@@ -191,6 +191,7 @@ pub struct FakeHost {
   priv site_of : collections::OrderedMap[Int, Array[String]]
   priv view_kinds : collections::OrderedMap[Int, Int]
   priv browsers : collections::OrderedMap[Int, FakeBrowser]
+  priv browser_drops : Array[String]
   priv view_at : collections::OrderedMap[Int, (Double, Double, Double, Double, Bool)]
   priv view_wids : collections::OrderedMap[Int, Int]
   priv view_touch : collections::OrderedMap[Int, (String, Double)]
@@ -1381,6 +1382,12 @@ fn h_view_close(id : Int) -> Unit {
 }
 
 ///|
+/// The browsers' data of a partition let go of (@hostapi.browser_drop_partition).
+fn h_browser_drop_partition(partition : String) -> Unit {
+  hostapi::browser_drop_partition(partition)
+}
+
+///|
 fn h_view_control(id : Int, op : Int, value : Double) -> Unit {
   hostapi::view_control(id, op, value)
 }
@@ -1472,7 +1479,15 @@ fn browser_event_kept(event : String) -> codec::Json {
   match (match codec::parse_json(event) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Object(m)) =>
     match m.get("leave") {
-      Option::Some(String(u)) => codec::Json::object(collections::ordered_map_from_array([("leave", codec::Json::string(browser_url_kept(u)))]))
+      Option::Some(String(u)) => {
+        let kept : Array[(String, codec::Json)] = [("leave", codec::Json::string(browser_url_kept(u)))]
+        match m.get("gesture") {
+          Option::Some(.True) => kept.push(("gesture", codec::Json::boolean(true)))
+          Option::Some(.False) => kept.push(("gesture", codec::Json::boolean(false)))
+          _ => ()
+        }
+        codec::Json::object(collections::ordered_map_from_array(kept))
+      }
       _ => codec::Json::object(collections::ordered_map_from_array(collections::arr_map(m.keys(), fn(k : String) { (k, codec::Json::string("-")) })))
     }
     _ => codec::Json::string("-")

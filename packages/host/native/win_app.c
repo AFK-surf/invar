@@ -27,6 +27,7 @@
 #include "win_reveal.h"
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
+#include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "done_watch.h"
 
 #pragma comment(lib, "user32.lib")
@@ -2493,7 +2494,21 @@ int32_t mb_host_open_url(moonbit_string_t s) {
   if (!allowed) allowed = mb_win_app_link(w);
   int ok = 0;
   if (allowed) {
-    mb_host_log(s);
+    // (its scheme and host alone on the log: its path, query and fragment may carry a code or a token)
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, w, n, NULL, 0, NULL, NULL);
+    char *u = (char *)malloc((size_t)(bytes > 0 ? bytes : 0) + 1);
+    if (u) {
+      if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, w, n, u, bytes, NULL, NULL);
+      u[bytes > 0 ? bytes : 0] = 0;
+      char said[320];
+      mb_url_said(u, said, sizeof said);
+      char line[352];
+      int k = snprintf(line, sizeof line, "open-url: %s", said);
+      fprintf(stdout, "%s\n", line);
+      fflush(stdout);
+      logs_line(LOGS_LOG, line, k > 0 ? (size_t)k : 0);
+      free(u);
+    }
     if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) {
       ok = 1;
     } else {

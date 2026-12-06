@@ -88,7 +88,8 @@ static char *jstr(const char **p) {
         continue;
       }
       case 0: goto bad;
-      default: b[n++] = c; continue;  // \" \\ \/
+      case '"': case '\\': case '/': b[n++] = c; continue;
+      default: goto bad;  // (none other is JSON's: RFC 8259)
     }
   }
   if (!b || **p != '"') goto bad;

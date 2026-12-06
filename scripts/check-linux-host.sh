@@ -287,6 +287,15 @@ PID_GROUPS=$!
   $CC -O2 -Wall -Wextra -Werror \
     -Ipackages/host/native packages/host/tests/mic_dsp_test.c -o "$OUT_DIR/mic_dsp_test" -lm
   "$OUT_DIR/mic_dsp_test"
+  echo "==> browser settings & zones (browser_settings.h / url_parts.h) unit test, as C and as C++ (Windows' host)"
+  $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
+    -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test"
+  "$OUT_DIR/browser_settings_test"
+  if command -v c++ >/dev/null 2>&1; then
+    c++ -x c++ -O2 -Wall -Wextra -Werror -Wno-unused-function \
+      -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test_cpp"
+    "$OUT_DIR/browser_settings_test_cpp"
+  fi
   echo "==> compat 4-byte FixedArray[Int] FFI stride (pion_mb_compat.c) guard-page test"
   $CC -O1 -ffunction-sections -fdata-sections -Ipackages/host/compat -Ipackages/host/native \
     -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"

@@ -717,6 +717,22 @@ public final class NativeViews {
 
     static int open(int kind, String arg) {
         if (kind < 1 || kind > 5) return 0;
+        // a browser's settings past its address and a line break (ui's browser_settings: `partition`, `leave_zones`)
+        String partition = "";
+        String[] zones = new String[0];
+        if (kind == 5 && arg != null && arg.indexOf('\n') >= 0) {
+            int nl = arg.indexOf('\n');
+            // (read whole or refused, strict RFC 8259 JSON as the other hosts read it: BrowserSettings; anything else
+            // opens none, never a default in its place)
+            BrowserSettings bs = BrowserSettings.parse(arg.substring(nl + 1));
+            if (bs == null) {
+                Host.log("view: browser refused its settings");
+                return 0;
+            }
+            partition = bs.partition;
+            zones = bs.zones;
+            arg = arg.substring(0, nl);
+        }
         // a browser's first address: http(s) only, as the app checked (refused here too)
         if (kind == 5 && !Browser.addressOk(arg)) {
             Host.log("view: browser refused its first address");
@@ -725,7 +741,7 @@ public final class NativeViews {
         int id = next.incrementAndGet();
         // a stream's picture on a layer of its own under the canvas (kind 4, `arg` the stream's id): StreamLayer's
         if (kind == 4) return StreamLayer.open(id, arg) ? id : 0;
-        NView v = kind == 1 ? new Video(id, arg) : kind == 2 ? new Page(id, arg) : kind == 5 ? new Browser(id, arg) : new Site(id, arg);
+        NView v = kind == 1 ? new Video(id, arg) : kind == 2 ? new Page(id, arg) : kind == 5 ? new Browser(id, arg, partition, zones) : new Site(id, arg);
         // (its picture's SurfaceTexture made here, before the view is: attached to the GL context as it is first latched)
         v.picture = new Picture(id);
         v.picture.make();
@@ -3133,20 +3149,59 @@ public final class NativeViews {
      * app's) said to the app (`leave`), not followed. A new window it asks for opens in it (multiple windows off: the
      * WebView loads target=_blank and window.open's address itself, through the same rule). Why its last page did not
      * load (offline, a certificate, a refused address) is said in its state (`error`), not a blank page. Its cookies and
-     * storage are the app's WebView's (one store for an app: shared with its sites', not the system browser's).
+     * storage are a WebView profile's of its partition's own (Profiles: AndroidX WebKit's MULTI_PROFILE, where the app has
+     * it and the system's WebView does), none of another partition's nor the app's sites'; where there is none, one of the
+     * default partition keeps the app's WebView's (one store for an app: shared with its sites', not the system
+     * browser's), and one of any other opens no page (fail-closed: its `error` says why). A main frame going into one of
+     * its zones (leave_zones) is not loaded but said as a link left by, as another scheme is, with whether a person's
+     * gesture set it off (a redirect: the navigation's it redirects).
      */
     static final class Browser extends NView {
         final String start;
+        final String partition;
+        final String[] zones;
+        /** (main thread) Its WebView profile's name (null: the app's WebView's own). */
+        String profile;
+        /** How many times its partition had been dropped as it was opened (dropGens): one dropped since makes none. */
+        final int boundGen;
         /** (main thread) An address the app asked for before its WebView was made: loaded in place of `start`. */
         String pending;
         volatile String url, title = "", error = "";
         volatile boolean back, forward, loading = true;
         float scale = 1;
 
-        Browser(int id, String url) {
+        Browser(int id, String url, String partition, String[] zones) {
             super(id, 5);
             this.start = url;
             this.url = url;
+            this.partition = partition == null ? "" : partition;
+            this.zones = zones == null ? new String[0] : zones;
+            this.boundGen = dropGens.getOrDefault(this.partition, 0);
+        }
+
+        /** Whether `p` may name a partition: UrlParts.partitionOk's. */
+        static boolean partitionOk(String p) {
+            return UrlParts.partitionOk(p);
+        }
+
+        /** What its main frame does going to `u`: rule's, but "leave" for an http(s) address in one of its zones. */
+        String ruleOf(Uri u) {
+            String r = rule(u);
+            return "go".equals(r) && inZones(u.toString(), zones) ? "leave" : r;
+        }
+
+        /** A link left by (not followed), said to the app with whether a person's gesture set it off. */
+        void leave(String u, boolean gesture) {
+            try {
+                say(new org.json.JSONObject().put("leave", u).put("gesture", gesture).toString());
+            } catch (org.json.JSONException ignored) {
+            }
+            Host.log("view " + id + ": browser left by a link" + (gesture ? " (gesture)" : ""));
+        }
+
+        /** Whether the address `u` is in one of `zones`: UrlParts.inZones's. */
+        static boolean inZones(String u, String[] zones) {
+            return UrlParts.inZones(u, zones);
         }
 
         /** What its page does going to `u`: "go", "file", "stop" or "leave". */
@@ -3223,7 +3278,34 @@ public final class NativeViews {
         @SuppressLint("SetJavaScriptEnabled")
         @Override
         void make(Context c) {
+            // (its own profile, before anything else of its WebView is asked: none where there is no such thing, and then
+            // a partition of its own opens no page)
+            // (its partition dropped since it was opened, while it waited to be made (the window's first focus, the
+            // cookies of a run cleared): made in none, neither the old data's nor the new's)
+            if (dropGens.getOrDefault(partition, 0) != boundGen) {
+                Host.log("view " + id + ": browser refused: its partition was dropped before it opened");
+                failed("its partition was dropped before it opened");
+                return;
+            }
+            boolean apart = Profiles.here();
+            if (!apart && partition.isEmpty()) defaultOpened = true;
+            if (!apart && !partition.isEmpty()) {
+                Host.log("view " + id + ": browser refused: this system's WebView cannot keep a partition apart");
+                failed("this system's WebView cannot keep the browser's data apart from the app's other web views");
+                return;
+            }
             web = new WebView(c);
+            if (apart) {
+                profile = Profiles.use(web, partition);
+                // (profiles here but this one not set: none opened, the default partition's neither, never the app's
+                // own WebView store in its place)
+                if (profile == null) {
+                    web.destroy();
+                    web = null;
+                    failed("this system's WebView cannot keep the browser's data apart from the app's other web views");
+                    return;
+                }
+            }
             web.setBackgroundColor(Color.WHITE);
             WebSettings st = web.getSettings();
             st.setJavaScriptEnabled(true);
@@ -3245,15 +3327,15 @@ public final class NativeViews {
             web.setWebViewClient(new WebViewClient() {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                    String r = rule(request.getUrl());
                     // a frame in its page loads what its page has it load, but none of the device's files
-                    if (!request.isForMainFrame()) return "file".equals(r);
+                    if (!request.isForMainFrame()) return "file".equals(rule(request.getUrl()));
+                    String r = ruleOf(request.getUrl());
+                    // (a person's gesture as the WebView says it of this request itself, a redirect's too; nothing taken
+                    // over from a navigation before)
+                    boolean gesture = request.hasGesture();
                     if ("go".equals(r)) return false;
                     if ("leave".equals(r)) {
-                        try {
-                            say(new org.json.JSONObject().put("leave", request.getUrl().toString()).toString());
-                        } catch (org.json.JSONException ignored) {
-                        }
+                        leave(request.getUrl().toString(), gesture);
                     } else {
                         Host.log("view " + id + ": browser navigation to a " + r + " address stopped");
                     }
@@ -3267,6 +3349,14 @@ public final class NativeViews {
 
                 @Override
                 public void onPageStarted(WebView view, String u, android.graphics.Bitmap favicon) {
+                    // (its main frame going into one of its zones by a way the WebView asks nothing of: the app's own
+                    // load, a POST: stopped as its load starts, its request maybe sent already, and left by with no
+                    // gesture, as the WebView says none of it here)
+                    if (u != null && inZones(u, zones)) {
+                        view.stopLoading();
+                        leave(u, false);
+                        return;
+                    }
                     pageStarted();
                     error = "";
                     moved(view, true);
@@ -3367,7 +3457,130 @@ public final class NativeViews {
                 web.destroy();
             }
             web = null;
+            if (profile != null) Profiles.letGo(profile);
+            profile = null;
         }
+    }
+
+    /**
+     * The browsers' WebView profiles (AndroidX WebKit's MULTI_PROFILE, main thread): one for each partition
+     * (NativeView::browser's `partition`, "" the default), under a name of this run's own (RUN: random) and a generation
+     * never used before in it, none of another's nor the app's own WebView's. The system keeps a profile's data on the
+     * disk: those of runs before are deleted as the first browser of this one opens (kept from no run to the next; one
+     * that cannot be is never used again, its name not this run's), and a partition dropped goes on under a new name, its
+     * old profile cleared and deleted once none of its browsers is open. Where the app has no AndroidX WebKit or the
+     * system's WebView no such profiles: here() is false.
+     */
+    static final class Profiles {
+        static final String PREFIX = "invar-browser-";
+        /** This run's own names: never one a run before left behind (one it could not delete included), never reused. */
+        static final String RUN = PREFIX + Long.toHexString(new java.security.SecureRandom().nextLong()) + "-";
+        static Boolean here;
+        static int nextGen;
+        static final java.util.HashMap<String, String> names = new java.util.HashMap<>();
+        static final java.util.HashMap<String, Integer> users = new java.util.HashMap<>();
+
+        static boolean here() {
+            if (here != null) return here;
+            try {
+                here = androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE);
+                if (here) {
+                    androidx.webkit.ProfileStore store = androidx.webkit.ProfileStore.getInstance();
+                    for (String n : store.getAllProfileNames()) {
+                        if (!n.startsWith(PREFIX)) continue;
+                        try {
+                            store.deleteProfile(n);
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                // (no AndroidX WebKit in the app, or one older than its profiles)
+                Host.log("views: no WebView profiles (" + t.getClass().getSimpleName() + ")");
+                here = false;
+            }
+            return here;
+        }
+
+        /** `w`, just made, put in `partition`'s profile: its name, or null where it could not be. */
+        static String use(WebView w, String partition) {
+            String name = names.get(partition);
+            if (name == null) {
+                name = RUN + (++nextGen);
+                names.put(partition, name);
+            }
+            try {
+                androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(name);
+                androidx.webkit.WebViewCompat.setProfile(w, name);
+            } catch (Throwable t) {
+                Host.log("views: browser profile not set (" + t.getClass().getSimpleName() + ")");
+                return null;
+            }
+            Integer n = users.get(name);
+            users.put(name, n == null ? 1 : n + 1);
+            return name;
+        }
+
+        /** A browser of profile `name` closed: the profile deleted once none is open, if its partition was dropped. */
+        static void letGo(String name) {
+            Integer n = users.get(name);
+            int left = n == null ? 0 : n - 1;
+            if (left > 0) users.put(name, left);
+            else users.remove(name);
+            if (left <= 0 && !names.containsValue(name)) delete(name);
+        }
+
+        static void delete(String name) {
+            try {
+                androidx.webkit.ProfileStore.getInstance().deleteProfile(name);
+            } catch (Throwable ignored) {
+                // (still in use: deleted as the next run's first browser opens)
+            }
+        }
+
+        /** `partition`'s data let go of: its profile cleared (its browsers open too), a new one for the next. */
+        static void drop(String partition) {
+            String name = names.remove(partition);
+            if (name == null || here == null || !here) return;
+            try {
+                androidx.webkit.Profile p = androidx.webkit.ProfileStore.getInstance().getProfile(name);
+                if (p != null) {
+                    p.getCookieManager().removeAllCookies(null);
+                    p.getWebStorage().deleteAllData();
+                }
+            } catch (Throwable t) {
+                Host.log("views: browser profile not cleared (" + t.getClass().getSimpleName() + ")");
+            }
+            if (!users.containsKey(name)) delete(name);
+        }
+    }
+
+    /** (main thread) Whether a browser of the default partition was opened in the app's own WebView store (no profiles). */
+    static boolean defaultOpened;
+
+    /** How many times each partition was dropped (any thread): a browser opened before a drop is made in none after it. */
+    static final java.util.concurrent.ConcurrentHashMap<String, Integer> dropGens = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The browsers' data of `partition` let go of (android_host.c's mb_host_browser_drop_partition, the app's thread):
+     * on the main thread, its profile's cleared and a new one made for the next browser of it; its browsers open have
+     * their caches cleared too. A partition with a control character in it (none a browser may have) is ignored. Where
+     * there are no profiles, the default partition's browsers keep the app's own WebView store: dropping it clears that
+     * store's cookies (the app's sites' too) only if a browser of it was opened in this run, and nothing otherwise.
+     */
+    static void dropPartition(String partition) {
+        String p = partition == null ? "" : partition;
+        if (!Browser.partitionOk(p)) return;
+        // (at once, on the app's thread: a browser of it opened before and waiting to be made is made in none)
+        dropGens.merge(p, 1, Integer::sum);
+        Host.log("views: browser partition dropped (" + p.length() + " characters)");
+        Host.main.post(() -> {
+            for (NView v : views.values()) {
+                if (v instanceof Browser && p.equals(((Browser) v).partition) && v.web != null) v.web.clearCache(true);
+            }
+            if (Boolean.TRUE.equals(Profiles.here)) Profiles.drop(p);
+            else if (p.isEmpty() && defaultOpened) CookieManager.getInstance().removeAllCookies(null);
+        });
     }
 
     /** A request's body as the app sends it, read by the WebView; let go of before its end, the app is told. */

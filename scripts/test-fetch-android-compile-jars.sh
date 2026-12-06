@@ -49,11 +49,11 @@ if [ "$RC_TAMPER" -eq 0 ] || ! printf '%s' "$OUT_TAMPER" | grep -q 'SHA-256 mism
   exit 1
 fi
 
-# 3. --print-jars must emit exactly the 10 pinned jar paths and exclude any stray stale version.
+# 3. --print-jars must emit exactly the 11 pinned jar paths and exclude any stray stale version.
 printf 'stale' > "$TAMPER_DIR/androidx.media3_media3-exoplayer-1.7.0.jar"
 JARS_LIST="$(python3 scripts/fetch-android-compile-jars.py --print-jars --out "$TAMPER_DIR")"
 JAR_COUNT="$(printf '%s\n' "$JARS_LIST" | wc -l | tr -d ' ')"
-if [ "$JAR_COUNT" -ne 10 ] || printf '%s\n' "$JARS_LIST" | grep -q '1.7.0'; then
+if [ "$JAR_COUNT" -ne 11 ] || printf '%s\n' "$JARS_LIST" | grep -q '1.7.0'; then
   echo "FAIL: --print-jars returned $JAR_COUNT entries or included stale jar: $JARS_LIST" >&2
   exit 1
 fi

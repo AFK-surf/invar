@@ -15,6 +15,7 @@
 #import <mach/mach.h>
 #import <os/log.h>
 #import "apple.h"
+#import "url_parts.h"
 #import "ios_theme_pref.h"
 #include <fcntl.h>
 #include <os/lock.h>
@@ -2242,7 +2243,10 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
 int32_t mb_host_open_url(moonbit_string_t s) {
   NSString *u = mb_ns_from_string(s);
   NSURL *url = [NSURL URLWithString:u];
-  NSLog(@"open-url: %@", u);
+  // (its scheme and host alone on the log: its path, query and fragment may carry a code or a token)
+  char said[320];
+  mb_url_said(u.UTF8String, said, sizeof said);
+  NSLog(@"open-url: %s", said);
   if (!url || !url.scheme) return 0;
   NSString *scheme = url.scheme.lowercaseString;
   if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"mailto"]) {

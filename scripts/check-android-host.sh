@@ -80,6 +80,8 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/TextPieces.java \
     android/app/src/main/java/dev/invar/TextFaces.java \
     android/app/src/main/java/dev/invar/UrlOpener.java \
+    android/app/src/main/java/dev/invar/UrlParts.java \
+    android/app/src/main/java/dev/invar/BrowserSettings.java \
     android/app/src/main/java/dev/invar/UrlLaunchQueue.java \
     android/app/src/main/java/dev/invar/UpdatesQueue.java \
     android/app/src/main/java/dev/invar/NoticesQueue.java \
@@ -99,6 +101,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/text/TextPiecesTest.java \
     android/text/TextFacesTest.java \
     android/url/UrlOpenerTest.java \
+    android/url/UrlPartsTest.java \
     android/url/UrlLaunchQueueTest.java \
     android/updates/UpdatesQueueTest.java \
     android/notices/NoticesQueueTest.java \
@@ -117,6 +120,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextPiecesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextFacesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlOpenerTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlPartsTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlLaunchQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdatesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.NoticesQueueTest
@@ -551,12 +555,13 @@ EOF
   HAS_AARS=0
   if [ "$EXTRA_COUNT" -gt 0 ] && [ -x "$JAVAP_BIN" ] \
     && "$JAVAP_BIN" -cp "$CP" androidx.media3.exoplayer.ExoPlayer >/dev/null 2>&1 \
-    && "$JAVAP_BIN" -cp "$CP" androidx.window.layout.WindowInfoTracker >/dev/null 2>&1; then
+    && "$JAVAP_BIN" -cp "$CP" androidx.window.layout.WindowInfoTracker >/dev/null 2>&1 \
+    && "$JAVAP_BIN" -cp "$CP" androidx.webkit.WebViewCompat >/dev/null 2>&1; then
     HAS_AARS=1
   fi
 
   if [ "$REQUIRE_AARS" -eq 1 ] && [ "$HAS_AARS" -ne 1 ]; then
-    echo "ERROR: --require-aars specified, but required AndroidX Window / Media3 jars or javap are missing (run: python3 scripts/fetch-android-compile-jars.py)" >&2
+    echo "ERROR: --require-aars specified, but required AndroidX Window / Media3 / WebKit jars or javap are missing (run: python3 scripts/fetch-android-compile-jars.py)" >&2
     exit 1
   fi
 

@@ -707,9 +707,9 @@ public final class Host {
             Context target = launchContext(appCtx);
             try {
                 target.startActivity(i);
-                log("open-url: " + url);
+                log("open-url: " + said(url));
             } catch (android.content.ActivityNotFoundException | SecurityException e) {
-                log("open-url: nothing takes " + url);
+                log("open-url: nothing takes " + said(url));
                 if (onFailed != null) onFailed.run();
             }
         });
@@ -745,7 +745,7 @@ public final class Host {
                     if (cur != null && !cur.isFinishing() && !cur.isDestroyed()) {
                         try {
                             cur.startActivity(view);
-                            log("open-tab: " + url);
+                            log("open-tab: " + said(url));
                             return;
                         } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
                         }
@@ -776,7 +776,7 @@ public final class Host {
         }
         if (stillWanted != null && !stillWanted.getAsBoolean()) return true;
         if (plan.kind == UrlOpener.Kind.NONE) {
-            log("open-url: nothing takes " + url);
+            log("open-url: nothing takes " + said(url));
             return false;
         }
         final Context ctx = appCtx;
@@ -846,30 +846,30 @@ public final class Host {
                 try {
                     target.startActivity(new android.content.Intent(base)
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER));
-                    log("open-url: " + url);
+                    log("open-url: " + said(url));
                     return;
                 } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
                 }
             }
             if (startTargeted(target, base, plan.appPackages)) {
-                log("open-url: " + url);
+                log("open-url: " + said(url));
                 return;
             }
         }
         if (!plan.browserPackages.isEmpty()) {
             if (startTargeted(target, base, plan.browserPackages)) {
-                log("open-url: " + url);
+                log("open-url: " + said(url));
             } else {
-                log("open-url: nothing takes " + url);
+                log("open-url: nothing takes " + said(url));
                 if (onFailed != null) onFailed.run();
             }
             return;
         }
         try {
             target.startActivity(base);
-            log("open-url: " + url);
+            log("open-url: " + said(url));
         } catch (android.content.ActivityNotFoundException | SecurityException e) {
-            log("open-url: nothing takes " + url);
+            log("open-url: nothing takes " + said(url));
             if (onFailed != null) onFailed.run();
         }
     }
@@ -923,6 +923,11 @@ public final class Host {
     static void backEnabled(boolean on) {
         backWanted = on;
         main.post(() -> { if (activity != null) activity.setBackEnabled(backWanted); });
+    }
+
+    /** What the log says of the address `url` handed to the system: UrlParts.said's. */
+    static String said(String url) {
+        return UrlParts.said(url);
     }
 
     public static void log(String s) {
