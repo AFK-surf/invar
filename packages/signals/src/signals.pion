@@ -48,12 +48,27 @@ pub let reactive_context_noop_leave : () -> Unit = fn() -> Unit { () }
 
 let cached_ctx_pair : Array[(() -> (() -> Unit), () -> (() -> Unit), () -> (() -> Unit))] = []
 
+let cached_ctx_triple : Array[(() -> (() -> Unit), () -> (() -> Unit), () -> (() -> Unit), () -> (() -> Unit))] = []
+
+let cached_ctx_many : Array[(Array[() -> (() -> Unit)], () -> (() -> Unit))] = []
+
+/// Shared empty sentinels for the `n >= 4` path; never mutated.
+let ctx_no_enters : Array[() -> (() -> Unit)] = []
+
+let ctx_no_leaves : Array[() -> Unit] = []
+
+fn reset_reactive_context_cache() -> Unit {
+  cached_ctx_pair.clear()
+  cached_ctx_triple.clear()
+  cached_ctx_many.clear()
+}
+
 /// Register a lightweight reactive context capture hook.
 /// `capture()` runs when a `Computed`, `Effect`, or `Watch` is created and returns an `enter`
 /// closure; each re-evaluation calls `let leave = enter()`, executes, and calls `leave()`.
 pub fn register_reactive_context(capture : () -> (() -> (() -> Unit))) -> Unit {
   reactive_context_hooks.push(capture)
-  cached_ctx_pair.clear()
+  reset_reactive_context_cache()
 }
 
 fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
@@ -94,25 +109,121 @@ fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
     }
     return Some(combined)
   }
-  let enters : Array[() -> (() -> Unit)] = Array::with_capacity(n)
+  if n == 3 {
+    let e0 = (reactive_context_hooks[0])()
+    let e1 = (reactive_context_hooks[1])()
+    let e2 = (reactive_context_hooks[2])()
+    if cached_ctx_triple.length() == 1 {
+      let c = cached_ctx_triple[0]
+      if physical_equal(c.0, e0) && physical_equal(c.1, e1) && physical_equal(c.2, e2) {
+        return Some(c.3)
+      }
+    }
+    let combined = fn() -> (() -> Unit) {
+      let l0 = e0()
+      let l1 = e1()
+      let l2 = e2()
+      let noop0 = physical_equal(l0, reactive_context_noop_leave)
+      let noop1 = physical_equal(l1, reactive_context_noop_leave)
+      let noop2 = physical_equal(l2, reactive_context_noop_leave)
+      if noop0 && noop1 {
+        return l2
+      }
+      if noop0 && noop2 {
+        return l1
+      }
+      if noop1 && noop2 {
+        return l0
+      }
+      if noop0 {
+        return fn() -> Unit {
+          l2()
+          l1()
+        }
+      }
+      if noop1 {
+        return fn() -> Unit {
+          l2()
+          l0()
+        }
+      }
+      if noop2 {
+        return fn() -> Unit {
+          l1()
+          l0()
+        }
+      }
+      fn() -> Unit {
+        l2()
+        l1()
+        l0()
+      }
+    }
+    if cached_ctx_triple.length() == 1 {
+      cached_ctx_triple[0] = (e0, e1, e2, combined)
+    } else {
+      cached_ctx_triple.push((e0, e1, e2, combined))
+    }
+    return Some(combined)
+  }
+  // n >= 4: reuse the cached combined closure while every hook returns the same `enter`;
+  // allocate a fresh `enters` array only from the first mismatch on.
+  let valid = cached_ctx_many.length() == 1 && cached_ctx_many[0].0.length() == n
+  let cached = if valid {
+    cached_ctx_many[0].0
+  } else {
+    ctx_no_enters
+  }
+  let mut enters = ctx_no_enters
   let mut i = 0
   while i < n {
-    enters.push((reactive_context_hooks[i])())
+    let e = (reactive_context_hooks[i])()
+    let still_hit = physical_equal(enters, ctx_no_enters) && valid && physical_equal(cached[i], e)
+    if !still_hit {
+      if physical_equal(enters, ctx_no_enters) {
+        enters = Array::with_capacity(n)
+        let mut k = 0
+        while k < i {
+          enters.push(cached[k])
+          k += 1
+        }
+      }
+      enters.push(e)
+    }
     i += 1
   }
-  Some(fn() -> (() -> Unit) {
-    let leaves : Array[() -> Unit] = Array::with_capacity(enters.length())
+  if physical_equal(enters, ctx_no_enters) {
+    // Every hook matched; a hook may have reset the cache while running, so re-check it.
+    if cached_ctx_many.length() == 1 && physical_equal(cached_ctx_many[0].0, cached) {
+      return Some(cached_ctx_many[0].1)
+    }
+    enters = cached
+  }
+  let fixed = enters
+  let combined = fn() -> (() -> Unit) {
+    // Leaves are collected lazily: zero or one non-noop leave returns without allocating.
+    let mut first = reactive_context_noop_leave
+    let mut rest = ctx_no_leaves
     let mut j = 0
-    while j < enters.length() {
-      let lv = (enters[j])()
+    while j < fixed.length() {
+      let lv = (fixed[j])()
       if !physical_equal(lv, reactive_context_noop_leave) {
-        leaves.push(lv)
+        if physical_equal(first, reactive_context_noop_leave) {
+          first = lv
+        } else {
+          if physical_equal(rest, ctx_no_leaves) {
+            rest = Array::with_capacity(fixed.length())
+            rest.push(first)
+          }
+          rest.push(lv)
+        }
       }
       j += 1
     }
-    if leaves.length() == 0 {
-      return reactive_context_noop_leave
+    if physical_equal(rest, ctx_no_leaves) {
+      return first
     }
+    let leaves = rest
     fn() -> Unit {
       let mut k = leaves.length() - 1
       while k >= 0 {
@@ -120,7 +231,13 @@ fn capture_reactive_context() -> Option[() -> (() -> Unit)] {
         k -= 1
       }
     }
-  })
+  }
+  if cached_ctx_many.length() == 1 {
+    cached_ctx_many[0] = (fixed, combined)
+  } else {
+    cached_ctx_many.push((fixed, combined))
+  }
+  Some(combined)
 }
 
 pub struct Computed[T] {
