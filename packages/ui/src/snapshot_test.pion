@@ -58,8 +58,8 @@ test "ui: capture_frame_snapshot lifecycle, ground rect prepend, clip_out compos
             }),
           )
           let _ = ov.box(fn(img : view::View) -> Unit {
-            let src = snap_src.get()
-            ready_seen.push(img.image_ready(src, 640.0))
+            let src = snap_src.untracked()
+            ready_seen.push(signals::untracked(fn() { img.image_ready(src, 640.0) }))
             let _ = img
             .fill()
             .image(view::Live::By(fn() {

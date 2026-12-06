@@ -318,9 +318,10 @@ fn ReusedSlot::told_reused(self : ReusedSlot, tree : Tree) -> Unit {
   tree.reused_root_invalidate()
   for e in self.on_reused.to_array() {
     let (_, part_4) = e; let (v, fs) = part_4
-    guard v.alive() else { continue }
     for f in fs.copy() {
-      f()
+      // (one of them may let go of the node: what it said after that is not said)
+      guard v.alive() else { break }
+      lifecycle_said(f)
     }
   }
 }
@@ -408,7 +409,7 @@ pub fn View::reused_bool(self : View, default? : Bool) -> signals::Signal[Bool] 
 ///|
 /// `f` done as the block of a page's list it is in is taken for another key (View::scrolls_window's `reused`), before
 /// what it holds is that key's: what it was doing for the one before called off (a moment waited for, a note shown for a
-/// while). Not as it is taken for the key it showed, nor in a node of no such block.
+/// while). Not as it is taken for the key it showed, nor in a node of no such block. `f` runs untracked inside a batch.
 pub fn View::on_reused(self : View, f : () -> Unit) -> Unit {
   let tree = self.tree
   guard self.alive() && tree.reused_root(self.at) is Some((_, rs)) else { return }

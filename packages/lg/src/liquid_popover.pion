@@ -678,11 +678,12 @@ fn popover_attach_pill_trigger_morph(
   let rest_glass = trig.rest_glass
   let trig_pill = trig.pill
   let trig_direction = trig.direction
+  // (asked once as it is made so their sizes are told from the first layout on; what reads them follows them)
   if op.alive() {
-    let _ = op.laid_size_told()
+    let _ = signals::untracked(fn() { op.laid_size_told() })
   }
   if trig_pill.alive() {
-    let _ = trig_pill.laid_size_told()
+    let _ = signals::untracked(fn() { trig_pill.laid_size_told() })
   }
   let live_pill_geom = fn() -> LivePillGeom {
     // Use `placed_window_base_now()` (placed window bounds excluding transient `morph_overlay`
@@ -1921,7 +1922,9 @@ pub fn liquid_popover_node(
       let mut handled_by_pill = false
       match opener {
         Some(op) => {
-          if !v.glass_solid() && !ui::glass_solid() && !ui::reduced_motion() {
+          // (the way it opens is chosen once, as it is made: a snapshot of the look and motion settings)
+          let morphs = signals::untracked(fn() { !v.glass_solid() && !ui::glass_solid() && !ui::reduced_motion() })
+          if morphs {
             match op.lent(liquid_pill_trigger_lent) {
               Some(trig) => {
                 let (_, _, aw, ah) = op.placed_window_now()

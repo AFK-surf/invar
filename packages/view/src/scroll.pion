@@ -1196,12 +1196,15 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (how tall it is, as it is asked: what shows past its ends is in its heights; across, how wide)
   s.tall = fn() { if self.live() is Some(n) { if across { n.flex.width } else { n.flex.height } } else { 0.0 } }
   let inner : signals::Ref[Option[View]] = signals::ref_new(Option::None)
-  self.clips(Live::Is(true)).bounds_input(Live::Is(true)) |> ignore
-  // (across: a row, what it holds laid out along it as wide as it is; narrower than that where what holds it is)
+  self.clips(true).bounds_input(true) |> ignore
+  // (it gives way where what holds it is short of room, down to nothing along the way it scrolls; across: a row, what
+  // it holds laid out along it as wide as it is, narrower than that where what holds it is, a row beside others
+  // included. As a column's, its shrink is along what holds it: in a column short of room it gives way in height
+  // too, so a sideways strip there without `fill` keeps its height by `.rigid()` or a least height)
   if across {
-    self.row(Live::Is(true)).min_width(Live::Is(Some(0.0))) |> ignore
+    self.row(true).shrink(1.0).min_width(Some(0.0)) |> ignore
   } else {
-    self.shrink(Live::Is(1.0)).min_height(Live::Is(Some(0.0))) |> ignore
+    self.shrink(1.0).min_height(Some(0.0)) |> ignore
   }
   if fill {
     self.fill() |> ignore
@@ -1495,10 +1498,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       let tree = self.tree
       let at = held.at
       hn.scroll_off = Some(ScrollOff::{ by: fn(t) { s.held_dy(tree, at, if s.goes_on() { t } else { 0.0 }) }, across: false })
-      held.shrink(Live::Is(0.0)) |> ignore
+      held.shrink(0.0) |> ignore
     } else {
       held
-      .shrink(Live::Is(0.0))
+      .shrink(0.0)
       .offset(Live::By(fn() {
         let t = if s.goes_on() { held.tree.drawn_said() } else { 0.0 }
         if across {
