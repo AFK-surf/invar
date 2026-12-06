@@ -5448,3 +5448,43 @@ test "view_host wires tree.tapped on tap within slop (not drag or cancel) and on
   debug_assert(key_log.length() == 2 && key_log[1] == "keymap", "root keymap runs when on_key_first declines")
   t.dispose()
 }
+
+test "view_scene_last and Tester::scene populate real ScenePerf timings and dirty_rects" {
+  let tick = signals::ref_new(0.0)
+  set_work_clock(Some(fn() {
+    tick.v = tick.v + 0.5
+    tick.v
+  }))
+  let label = signals::signal("v0")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(120.0).height(40.0).ground(0x336699FFL).words(label)
+      })
+    },
+    w=200.0,
+    h=100.0,
+  )
+  // Tester::tree renders frame 0 during construction (initial full damage).
+  let p0 = view_scene_last().perf
+  let ps0 = t.scene().perf
+  debug_assert(p0.instances > 0 && p0.instances == ps0.instances, "initial frame instances populated")
+  debug_assert(p0.dirty_rects >= 1 && ps0.dirty_rects == p0.dirty_rects, "initial frame records >=1 dirty rect, got \{p0.dirty_rects}")
+  debug_assert(p0.frame_ms > 0.0 && p0.layout_ms >= 0.0 && p0.paint_ms >= 0.0 && p0.present_ms > 0.0, "initial frame timings populated from work clock")
+  debug_assert((p0.frame_ms - (p0.layout_ms + p0.paint_ms + p0.present_ms)).abs() <= 1.0, "frame_ms accounts for layout+paint+present")
+
+  // Idle frame with no changes emits 0 dirty rects while still recording monotonic timing.
+  t.frame()
+  let p_idle = view_scene_last().perf
+  debug_assert(p_idle.dirty_rects == 0, "idle frame records 0 dirty rects, got \{p_idle.dirty_rects}")
+  debug_assert(p_idle.frame_ms > 0.0 && p_idle.present_ms > 0.0, "idle frame still records monotonic frame/present timing")
+
+  // Mutating content produces >=1 dirty rect again.
+  label.set("v1-updated")
+  t.frame()
+  let p2 = view_scene_last().perf
+  debug_assert(p2.dirty_rects >= 1, "dirty frame records >=1 dirty rect again, got \{p2.dirty_rects}")
+  debug_assert(p2.frame_ms > 0.0 && p2.present_ms > 0.0, "dirty frame records monotonic timings")
+  set_work_clock(None)
+  t.dispose()
+}

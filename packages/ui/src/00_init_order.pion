@@ -1178,6 +1178,8 @@ let presented_share : signals::Ref[Double] = signals::ref_new(1.0)
 
 let presented_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
+let presented_parts : signals::Ref[Int] = signals::ref_new(0)
+
 let secret_copies : signals::Ref[Int] = signals::ref_new(0)
 
 let outside_image : Int = 1
