@@ -76,13 +76,34 @@ pub fn NodeWay::end_count(self : NodeWay) -> Int {
 ///|
 /// Off to `to` as `spec` says from `n`'s cause's moment, from where it is then (as fast as it goes then, or at
 /// `velocity` per second); its end a moment of `n`'s, what reads it told then.
+/// Set `marks_turn=true` only on geometry-driving springs (e.g. `DampedDrag.value`) whose mid-flight C1 reversals
+/// should be accounted for by `sizes_steady`'s turnaround check; defaults to `false`.
 
-pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, velocity? : Double, loc~ : String = "") -> Unit {
+pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, velocity? : Double, marks_turn? : Bool, loc~ : String = "") -> Unit {
+  let marks_turn = marks_turn.unwrap_or(false)
   if self.way.target() == to && velocity is Option::None {
     return
   }
+  let at = n.cause_at()
+  let reversed = if marks_turn {
+    match (velocity, spec) {
+      (Option::None, Spec::Spring(_, _, _, delay)) if delay <= 0.0 &&
+      !n.is_motion_reduced() &&
+      !signals::untracked(ui::reduced_motion) &&
+      self.way.goes_at(at) => {
+        let (cur, vel) = self.way.at(at)
+        (to - cur) * vel < 0.0
+      }
+      _ => false
+    }
+  } else {
+    false
+  }
   self.stop()
-  self.way.go(to, spec, at=n.cause_at(), velocity?=velocity, loc=loc)
+  self.way.go(to, spec, at=at, velocity?=velocity, loc=loc)
+  if reversed {
+    n.note_way_reversed(at)
+  }
   self.arm(n)
 }
 

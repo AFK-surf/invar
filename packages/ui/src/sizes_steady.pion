@@ -347,8 +347,9 @@ fn Ctx::sizes_steady_made(self : Ctx, i : Int) -> String {
 /// (rows_steady.pion's rows_steady_faults: a list node of an old view's with its state); it is said today only where a
 /// drawn box round its cause steps. A round that only prints comes before the chat's page is switched.
 ///|
-fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, unasked? : Bool, px? : Double) -> (Option[String], Double) {
+fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, reversed? : Double, unasked? : Bool, px? : Double) -> (Option[String], Double) {
   let set_out = set_out.unwrap_or(-1.0)
+  let reversed = reversed.unwrap_or(-1.0)
   let unasked = unasked.unwrap_or(true)
   let px = px.unwrap_or(0.0)
 
@@ -420,8 +421,10 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       // it lost in either frame before (the lesser of the two, a frame further back where there is one: where its slowing
       // set in falls between frames as it likes); slowing at one rate to rest, whatever frame its rest falls on, none
       // (design invariant, 2026-11-11: what stops dead is a step in how fast it slows, not where its rest
-      // falls among the frames; what it does after, turning back or not, no part of it))
-      if !sliver_end && v0.abs() > least && v1.abs() > least && v0 * v1 > 0.0 && v2.abs() < 0.2 * v1.abs() {
+      // falls among the frames; what it does after, turning back or not, no part of it — except when a geometry-driving
+      // C1 spring explicitly opted into `marks_turn=true` reversed direction inside `(s0.1, s3.1]`, where Newtonian
+      // acceleration necessarily steps discontinuously across the reversal while `went` spikes/clamps/snaps still fail))
+      if !sliver_end && !(reversed > s0.1 && reversed <= s3.1) && v0.abs() > least && v1.abs() > least && v0 * v1 > 0.0 && v2.abs() < 0.2 * v1.abs() {
         let toward = if v1 > 0.0 { 1.0 } else { -1.0 }
         // (each loss of speed over the time between the middles of the two frames it is between, in two frames' time: a
         // slowing at one rate loses as much over the same time, a frame twice as long as the rest between them or not;
@@ -438,11 +441,15 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
         let d0 = if back {
           let ab = all[all_len - 5]
           let tb = ab.1
-          let vb = (s0.2 - ab.2) / (s0.1 - tb) * period
-          if vb * v0 >= 0.0 && vb.abs() < 0.25 * v0.abs() {
+          if reversed > tb && reversed <= s0.1 {
             d1
           } else {
-            (vb - v0) * toward * (2.0 * period) / (s1.1 - tb)
+            let vb = (s0.2 - ab.2) / (s0.1 - tb) * period
+            if vb * v0 >= 0.0 && vb.abs() < 0.25 * v0.abs() {
+              d1
+            } else {
+              (vb - v0) * toward * (2.0 * period) / (s1.1 - tb)
+            }
           }
         } else {
           d1
@@ -564,6 +571,12 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     // (and whether it shakes across now, itself or what holds it (View::shakes_while, motion's ShakeWay::shakes): where
     // its left edge is drawn is that way's while it goes, turning back on purpose; its top and its sizes judged as ever)
     let shaken = Array::make(k, false)
+    // Latest C1 velocity-preserving spring reversal timestamp on this node or an ancestor (-1.0 if none).
+    let rev_at = Array::make(k, -1.0)
+    let has_way_rev = match tree {
+      Some(tr) => tr.has_way_reversed()
+      Option::None => false
+    }
     // (and whether it is held at a top as what scrolls it moves, itself or what holds it in its row (View::sticky):
     // where it is down its row is the hold's, stopping as it is caught and going on as it is let go on purpose; its
     // sizes, where it is across and where it is down out of a row judged as ever)
@@ -686,6 +699,16 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       } else {
         false
       })
+      let parent_rev = if p >= 0 && p < k { rev_at[p] } else { -1.0 }
+      let own_rev = if has_way_rev && has_fid {
+        match tree {
+          Some(tr) => tr.way_reversed_at(fid.at)
+          Option::None => -1.0
+        }
+      } else {
+        -1.0
+      }
+      rev_at[i] = dmax(parent_rev, own_rev)
       if p >= 0 && p < k {
         let pn = self.nodes[p]
         c_top[i] = c_top[p]
@@ -743,6 +766,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
               col_at[i] = 0.0
               in_row[i] = false
               set_out[i] = -1.0
+              rev_at[i] = own_rev
             }
             _ => ()
           }
@@ -899,7 +923,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
             seen_arr.push((ns.seen_t0[base + j], ns.seen_t1[base + j], ns.seen_val[base + j]))
           }
           let turned = ns.turned[slot]
-          let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=set_out[i], unasked=ns.first_unasked[slot], px=px_val)
+          let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=set_out[i], reversed=rev_at[i], unasked=ns.first_unasked[slot], px=px_val)
           ns.turned[slot] = turn
           match fault {
             Some(f) => {

@@ -21,9 +21,11 @@ fn value_spring(threshold : Double) -> motion::Spec {
 }
 
 ///|
-/// The speed's spring (velocityAnimationSpec): soft, at rest within ten times the value's threshold.
+/// The speed's spring: critically damped (same stiffness=300.0 as DampedDragAnimation.kt velocityAnimationSpec,
+/// ratio=1.0 instead of 0.5) so `speed` decays monotonically to 0 without an underdamped zero-crossing
+/// rebound in `|speed|` (`jelly`) during drag settle (#568).
 fn speed_spring(threshold : Double) -> motion::Spec {
-  motion::spring(ratio=0.5, stiffness=300.0, threshold=threshold * 10.0) // det-ok(motion-spring): DampedDragAnimation.kt velocityAnimationSpec, ported 1:1
+  motion::spring(ratio=1.0, stiffness=300.0, threshold=threshold * 10.0) // det-ok(motion-spring): critically damped velocityAnimationSpec to prevent |speed| zero-crossing rebound (#568)
 }
 
 ///|
@@ -485,7 +487,7 @@ pub fn DampedDrag::update_value(self : DampedDrag, v : Double, spec? : motion::S
     Some(s) => s
     Option::None => value_spring(self.threshold)
   }
-  self.value.go(n, to, sp, loc="ui/src/glass/damped_drag.mbt:449:3-449:27")
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.mbt:449:3-449:27")
   self.still_at_rest(n)
 }
 
@@ -517,7 +519,7 @@ pub fn DampedDrag::settle_to(self : DampedDrag, v : Double, spec? : motion::Spec
     Some(s) => s
     Option::None => value_spring(self.threshold)
   }
-  self.value.go(n, to, sp, loc="ui/src/glass/damped_drag.mbt:485:3-485:27")
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.mbt:485:3-485:27")
   self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.mbt:486:3-486:54")
   self.release(within_frac=within_frac, relative_trip=relative_trip, press_cutoff=press_cutoff)
 }
@@ -575,7 +577,7 @@ pub fn DampedDrag::slide_to(self : DampedDrag, v : Double, spec? : motion::Spec)
     Some(s) => s
     Option::None => value_spring(self.threshold)
   }
-  self.value.go(n, to, sp, loc="ui/src/glass/damped_drag.mbt:518:3-518:27")
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.mbt:518:3-518:27")
   self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.mbt:519:3-519:54")
   if had_release && (to - prev_target).abs() > 0.0 {
     let (wf, rel, pc) = self.last_release.v

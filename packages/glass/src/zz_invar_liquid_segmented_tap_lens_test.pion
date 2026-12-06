@@ -580,3 +580,145 @@ test "liquid_segmented_node: rapid reversed 4-segment tap bursts keep monotonic 
   t.assert_idle()
   set_dark(None)
 }
+
+///|
+test "damped_drag: critically damped speed_spring preserves full jelly stretch and settles monotonically without zero-crossing rebound (issue #568)" {
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.18)
+  let mut host_opt : Option[view::View] = Option::None
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    dd.attach(page)
+    host_opt = Some(page)
+  })
+  let host = match host_opt {
+    Some(h) => h
+    Option::None => panic("missing host")
+  }
+  // 1. Exact identity at rest (speed == 0)
+  let (r0x, r0y) = dd.jelly(host, 10.0)
+  seg_must(r0x == 1.0 && r0y == 1.0, "jelly at rest must be exact (1.0, 1.0)")
+
+  // 2. Fast drag preserves full jelly stretch and settle_to decays monotonically to 0 without crossing negative
+  t.by_hand(fn() {
+    dd.press()
+    dd.update_value(0.2)
+  })
+  t.run_for(16.0)
+  t.by_hand(fn() { dd.update_value(0.7) })
+  t.run_for(16.0)
+  t.by_hand(fn() { dd.update_value(1.0) })
+  t.run_for(16.0)
+  let peak_v = dd.velocity(host)
+  let (peak_jx, peak_jy) = dd.jelly(host, 10.0)
+  seg_must(peak_v > 1.5, "fast rightward drag must build positive speed, got \{peak_v}")
+  seg_must(peak_jx > dd.scale_x.shown(host) * 1.15 && peak_jy < dd.scale_y.shown(host), "active drag must preserve full jelly stretch, got jx=\{peak_jx} jy=\{peak_jy}")
+  t.by_hand(fn() { dd.settle_to(1.0) })
+  let mut min_v = 1.0e9
+  for _ in 0..<28 {
+    t.run_for(16.0)
+    let v = dd.velocity(host)
+    if v < min_v {
+      min_v = v
+    }
+  }
+  seg_must(min_v >= -1.0e-9, "critically damped speed settle must never overshoot across zero, min_v=\{min_v}")
+  t.run_for(ui::move_most_ms)
+  seg_must(dd.velocity(host).abs() < 1.0e-6, "speed must settle at 0.0")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: fast multi-step finger drags and reversals settle smoothly (issue #568)" {
+  let sel = signals::signal(0)
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=140.0, dark=false, platform=1, pointing=.Finger, native=.Finger)
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(page : view::View) {
+      let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((12.0, 24.0, 12.0, 24.0)))
+      let _ = liquid_segmented_node(
+        page,
+        fn() { ["Off", "Idle", "Review"] },
+        fn() { sel.get() },
+        fn(i : Int) { sel.set(i) },
+        width=366.0,
+        height=34.0,
+        pad=2.0,
+        gap=0.0,
+        glass_track=false,
+        said="Archiving",
+      )
+    })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let r0 = t.get(.Tab, label="Off").rect
+  let r1 = t.get(.Tab, label="Idle").rect
+  let r2 = t.get(.Tab, label="Review").rect
+  let x0 = r0.0 + r0.2 / 2.0
+  let x1 = r1.0 + r1.2 / 2.0
+  let x2 = r2.0 + r2.2 / 2.0
+  let y = r1.1 + r1.3 / 2.0
+
+  // Helper: execute a multi-step finger drag sequence stepped per frame, then settle via t.frame()
+  let run_drag = fn(pts : Array[Double], expect : Int, tag : String) {
+    t.touch(0, pts[0], y)
+    t.frame()
+    for k in 1..<pts.length() {
+      t.touch(1, pts[k], y)
+      t.frame()
+    }
+    t.touch(2, pts[pts.length() - 1], y)
+    for _ in 0..<36 {
+      t.frame()
+    }
+    t.run_for(ui::move_most_ms)
+    seg_must(sel.get() == expect, "\{tag}: expected sel=\{expect}, got \{sel.get()}")
+    seg_must(t.drawn_glass().length() == 0, "\{tag}: settled drag must have 0 glass")
+    t.assert_idle()
+  }
+
+  // 8 fast multi-step drag & reversal stress probes covering every zero-crossing and saturation path:
+  run_drag([x0, x1, x2], 2, "probe1: 2-step fast 2-hop right")
+  run_drag([x2, x1, x0], 0, "probe2: 2-step fast 2-hop left")
+  run_drag([x0, (x0 + x1) / 2.0, x1, x2], 2, "probe3: 3-step accelerating right")
+  run_drag([x2, x0, x2], 2, "probe4: fast 2-hop reversal left->right")
+  run_drag([x2, x1, x0, x1], 1, "probe5: 3-step reversal into interior")
+  run_drag([x1, x2, x0], 0, "probe6: interior->right->left full reversal")
+  run_drag([x0, x2, (x1 + x2) / 2.0, x1], 1, "probe7: fast-to-slow reversal to middle")
+  run_drag([x1, (x1 + x2) / 2.0, x2, x0], 0, "probe8: slow-to-fast reversal to left end")
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: per-frame 2-hop rapid reversed taps settle smoothly without turnaround false positive (issue #567)" {
+  let sel = signals::signal(0)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["Today", "7d", "30d"] },
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      width=300.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      glass_track=false,
+      said="Range",
+    )
+  })
+  // Step via t.frame() so default CI AND 60/120/24/7fps judge modes enforce every turnaround frame.
+  for label in ["30d", "Today", "30d", "Today"] {
+    let (rx, ry, rw, rh) = t.get(.Tab, label=label).rect
+    t.tap(rx + rw / 2.0, ry + rh / 2.0)
+    t.frame()
+  }
+  for _ in 0..<30 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 0, "per-frame 4 rapid reversed taps must end on index 0")
+  seg_must(t.drawn_glass().length() == 0, "per-frame 4 rapid reversed taps must settle to 0 glass")
+  t.assert_idle()
+  set_dark(None)
+}
