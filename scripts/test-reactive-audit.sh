@@ -797,6 +797,51 @@ pub fn bad_window_slot_effect() -> () -> Unit {
 }
 '
 
+add_glass_error_case "pos_e009_module_window_slot_self_write" "INVAR_E009_EFFECT_SELF_WRITE:ui::WindowSlot::set" '
+import "signals"
+import "ui"
+
+let mod_slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+
+pub fn bad_module_window_slot_effect() -> () -> Unit {
+  signals::effect(fn() -> Unit {
+    let v = mod_slot.get()
+    if v < 3 {
+      mod_slot.set(v + 1)
+    }
+  })
+}
+'
+
+add_glass_error_case "pos_e009_window_slot_helper_read" "INVAR_E009_EFFECT_SELF_WRITE:ui::WindowSlot::set" '
+import "signals"
+import "ui"
+
+fn read_slot_helper(slot : ui::WindowSlot[Int]) -> Int {
+  slot.get()
+}
+
+pub fn bad_window_slot_helper_effect(slot : ui::WindowSlot[Int]) -> () -> Unit {
+  signals::effect(fn() -> Unit {
+    slot.set(read_slot_helper(slot) + 1)
+  })
+}
+'
+
+add_glass_clean_case "neg_module_two_window_slots_clean" '
+import "signals"
+import "ui"
+
+let mod_src_slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+let mod_dst_slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+
+pub fn ok_two_module_slots() -> () -> Unit {
+  signals::effect(fn() -> Unit {
+    mod_dst_slot.set(mod_src_slot.get() + 1)
+  })
+}
+'
+
 GLASS_WB_PKG="$ALL_WS/packages/glass"
 mkdir -p "$GLASS_WB_PKG/src"
 sed "s|\.\./|$ROOT_DIR/packages/|g" "$ROOT_DIR/packages/glass/pion.toml" > "$GLASS_WB_PKG/pion.toml"

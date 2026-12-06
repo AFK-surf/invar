@@ -1453,7 +1453,6 @@ REACTIVE_SIGNAL_READS = {
     "signals::KeyedList::count",
     "view::View::laid_size_told",
     "ui::WindowSlot::get",
-    "ui::WindowSlot::get_of",
 }
 
 # Read methods on writable signal handles (used by E009 so reading ReadSignal/Computed A
@@ -1472,6 +1471,7 @@ REACTIVE_WRITABLE_SIGNAL_READS = {
     "signals::KeyedList::keys",
     "signals::KeyedList::count",
     "view::View::laid_size_told",
+    "ui::WindowSlot::get",
 }
 
 REACTIVE_EFFECT_CALLEES = {
@@ -1712,7 +1712,7 @@ def _is_writable_signal_ty(ty):
     return False
 
 
-_EFFECT_READ_METHODS = {"get", "get_of", "has", "keys", "count", "laid_size_told"}
+_EFFECT_READ_METHODS = {"get", "has", "keys", "count", "laid_size_told"}
 _EFFECT_WRITE_METHODS = {
     "set", "update", "set_at", "update_at", "push", "remove", "clear",
     "insert", "insert_at", "swap", "replace", "mark", "notify", "dispatch",
@@ -2002,6 +2002,36 @@ def _analyze_effect_signal_identity(file_lines_cache, fpath, line, col, captures
     if read_roots and write_roots and read_roots.isdisjoint(write_roots) and rchain_len == 1 and wchain_len == 1:
         return ("distinct", [])
     return ("unknown", [])
+
+
+def _analyze_effect_module_signal_self_write(file_lines_cache, fpath, line, col, captures):
+    """Detect direct read+write on the same non-captured (e.g. module-level) signal/WindowSlot identifier."""
+    lines = _get_cached_file_lines(file_lines_cache, fpath)
+    body = _extract_closure_body(lines, line, col)
+    if not body:
+        return []
+    cleaned = _strip_pion_comments_and_strings(body)
+    cap_names = {c.get("name", "") for c in captures if c.get("name")}
+    outer_env, next_id = _collect_signal_aliases(lines, line)
+    captured_identities = {_lookup_binding(c, [outer_env]) for c in cap_names}
+    read_roots = set()
+    write_roots = set()
+
+    def on_call(recv, meth, scope_stack):
+        ident = _lookup_binding(recv, scope_stack)
+        if ident in captured_identities:
+            return
+        # Only track identifiers resolved outside local inner lets (level 0 = module/outer scope).
+        if ident[0] != 0:
+            return
+        if meth in _EFFECT_READ_METHODS:
+            read_roots.add(ident)
+        elif meth in _EFFECT_WRITE_METHODS:
+            write_roots.add(ident)
+
+    _walk_scoped_aliases(cleaned, [outer_env], on_call, None, next_id)
+    shared_idents = read_roots & write_roots
+    return sorted({name for (_, name) in shared_idents})
 
 
 def _has_inline_allow(file_lines_cache, file_path, line, code):
@@ -2311,7 +2341,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
                         "Never perform IO or spawn threads inside reactive getters or render bindings; move IO into `ui::Worker`.",
                     )
 
-        # E009: signals::effect reading and writing the same captured signal (or its .read() alias)
+        # E009: signals::effect reading and writing the same captured or module-level signal (or its .read() alias)
         if cc in REACTIVE_EFFECT_CALLEES and ca in ("0", "f"):
             if not _has_inline_allow(file_lines_cache, fpath, line, "INVAR_E009_EFFECT_SELF_WRITE"):
                 captures = cl.get("captures", [])
@@ -2319,20 +2349,21 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
                     cap for cap in captures
                     if _is_writable_signal_ty(cap.get("ty", ""))
                 ]
-                if writable_caps:
-                    rchain_any = _bfs_find_call_chain(
-                        cl.get("calls", []),
-                        fn_calls,
-                        lambda tgt: tgt in REACTIVE_SIGNAL_READS,
-                    )
-                    wchain = _bfs_find_call_chain(
-                        cl.get("calls", []),
-                        fn_calls,
-                        lambda tgt: tgt in REACTIVE_SIGNAL_WRITES,
-                        opaque_nodes=REACTIVE_E007_OPAQUE_INTERNALS,
-                    )
-                    if rchain_any and wchain:
-                        col = int(cl.get("col", 1) or 1)
+                rchain_any = _bfs_find_call_chain(
+                    cl.get("calls", []),
+                    fn_calls,
+                    lambda tgt: tgt in REACTIVE_SIGNAL_READS,
+                )
+                wchain = _bfs_find_call_chain(
+                    cl.get("calls", []),
+                    fn_calls,
+                    lambda tgt: tgt in REACTIVE_SIGNAL_WRITES,
+                    opaque_nodes=REACTIVE_E007_OPAQUE_INTERNALS,
+                )
+                if rchain_any and wchain:
+                    col = int(cl.get("col", 1) or 1)
+                    emitted_e009 = False
+                    if writable_caps:
                         id_kind, shared_sigs = _analyze_effect_signal_identity(
                             file_lines_cache, fpath, line, col, captures, len(rchain_any), len(wchain)
                         )
@@ -2346,6 +2377,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
                                 f"`{cc}` both reads ({' -> '.join(rchain_any)}) and writes ({' -> '.join(wchain)}) the same signal(s) [{cap_names}]",
                                 "Avoid reading and writing the same signal inside `signals::effect` (risk of cross-frame self-trigger loops); use `signals::computed` / `signals::derived_signal` for derived state or move writes into event handlers.",
                             )
+                            emitted_e009 = True
                         elif id_kind == "unknown":
                             rchain_w = _bfs_find_call_chain(
                                 cl.get("calls", []),
@@ -2363,6 +2395,21 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
                                     f"`{cc}` both reads ({' -> '.join(rchain_w)}) and writes ({' -> '.join(wchain)}) with captured signal(s) [{cap_names}]",
                                     "Avoid reading and writing signals inside the same `signals::effect` (risk of cross-frame self-trigger loops); use `signals::computed` / `signals::derived_signal` for derived state or move writes into event handlers.",
                                 )
+                                emitted_e009 = True
+                    if not emitted_e009:
+                        mod_shared = _analyze_effect_module_signal_self_write(
+                            file_lines_cache, fpath, line, col, captures
+                        )
+                        if mod_shared:
+                            cap_names = ", ".join(mod_shared)
+                            add_diag(
+                                "INVAR_E009_EFFECT_SELF_WRITE",
+                                "error",
+                                rel,
+                                line,
+                                f"`{cc}` both reads ({' -> '.join(rchain_any)}) and writes ({' -> '.join(wchain)}) the same signal(s) [{cap_names}]",
+                                "Avoid reading and writing the same signal inside `signals::effect` (risk of cross-frame self-trigger loops); use `signals::computed` / `signals::derived_signal` for derived state or move writes into event handlers.",
+                            )
 
     return {
         "ran": True,
