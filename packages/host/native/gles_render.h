@@ -3508,6 +3508,13 @@ static level level_tex(GLenum format, int w, int h) {
   glGenFramebuffers(1, &l.fb);
   glBindFramebuffer(GL_FRAMEBUFFER, l.fb);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l.t, 0);
+  // Initialize newly allocated storage once with scissor off (avoiding glCheckFramebufferStatus here so
+  // scroll_blur stays flush-free) so unwritten padding in bucketed textures starts cleanly zeroed.
+  GLboolean sc_was = glIsEnabled(GL_SCISSOR_TEST);
+  if (sc_was) glDisable(GL_SCISSOR_TEST);
+  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  if (sc_was) glEnable(GL_SCISSOR_TEST);
   return l;
 }
 
@@ -3573,10 +3580,15 @@ static void ensure_lens_levels(int w, int h) {
   glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
 }
 
-static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy) {
+static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy,
+                         int scissored) {
   glBindFramebuffer(GL_FRAMEBUFFER, dst->fb);
 #ifdef GL_ES_VERSION_3_0
-  {
+  // Only discard the whole color attachment when the pass overwrites the entire texture without scissor clipping:
+  // even when shaders clamp samples to the written region, whole-attachment invalidation before a scissored or
+  // partial-viewport write can trigger mobile TBDR driver tile-compression (UBWC/AFBC) corruption bugs, and also
+  // discards preceding glClear in blur_layers.
+  if (!scissored && w >= dst->w && h >= dst->h) {
     const GLenum att = GL_COLOR_ATTACHMENT0;
     glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
   }
@@ -3588,6 +3600,10 @@ static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int 
   glUniform4f(pu_a, 1.0f / src->w, 1.0f / src->h, (float)mode, sg);
   glUniform4f(pu_b, (sw - 0.5f) / src->w, (sh - 0.5f) / src->h, dx, dy);
   glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy) {
+  post_pass_ex(src, sw, sh, dst, w, h, mode, sg, dx, dy, 0);
 }
 
 // The post program's other units (u_lv1..3) let go of the levels: a level still bound to an active sampler while a
@@ -4065,11 +4081,12 @@ static int blur_into(const Grab *m, level *out) {
   // (the copy and the passes whole, not cut to the part: a blit is cut by the scissor too)
   glDisable(GL_SCISSOR_TEST);
   int raw_copy = !m->dual_scale && !m->progressive && !contained && k == 0 && m->sg <= 0.3f;
+  level *blit_dst = raw_copy ? out : &lv[0];
   if (!out->fb || (!raw_copy && !lv[0].fb)) return 0;
   glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb);
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, raw_copy ? out->fb : lv[0].fb);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
 #ifdef GL_ES_VERSION_3_0
-  {
+  if (w >= blit_dst->w && h >= blit_dst->h) {
     const GLenum att = GL_COLOR_ATTACHMENT0;
     glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
   }
@@ -4149,10 +4166,13 @@ static int blur_into(const Grab *m, level *out) {
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, lv[1].t); glUniform1i(pu_lv1, 1);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lv[2].t); glUniform1i(pu_lv2, 2);
     glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, lv[3].t); glUniform1i(pu_lv3, 3);
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(m->vis_x, m->vis_y, m->vis_w, m->vis_h);
-    post_pass(&lv[0], w, h, out, w, h, 4, 0, 0, 0);
-    glDisable(GL_SCISSOR_TEST);
+    int use_scissor = (m->vis_x > 0 || m->vis_y > 0 || m->vis_w < w || m->vis_h < h);
+    if (use_scissor) {
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(m->vis_x, m->vis_y, m->vis_w, m->vis_h);
+    }
+    post_pass_ex(&lv[0], w, h, out, w, h, 4, 0, 0, 0, use_scissor);
+    if (use_scissor) glDisable(GL_SCISSOR_TEST);
     unbind_post_extra();
     return 1;
   }
@@ -4196,10 +4216,12 @@ static int blur_into(const Grab *m, level *out) {
 // group's blur again, the others' kept. A stream or a native view's picture drawn into it (its pictures change under
 // the same instances) is blurred anew each frame, as is a frame an image under it had no texture for yet.
 #define MB_GLASS_SLOTS 32
+#ifndef MB_GLASS_CACHE_MAX_BYTES
 #ifdef __ANDROID__
 #define MB_GLASS_CACHE_MAX_BYTES ((size_t)32 * 1024 * 1024)
 #else
 #define MB_GLASS_CACHE_MAX_BYTES ((size_t)64 * 1024 * 1024)
+#endif
 #endif
 typedef struct {
   GLuint bt, bfb;
@@ -5915,7 +5937,10 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int *blur_ok) 
     }
     if (t4 < 0 || s->used < slots[t4].used) t4 = i;
   }
-  int idx = t0 >= 0 ? t0 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
+  // When allocating a fresh texture for an empty slot (t1) would exceed the byte budget and trigger immediate
+  // eviction, reuse the LRU matching texture (t2) instead of thrashing glTexStorage2D/glDeleteTextures every frame.
+  int over_budget = slots_total_bytes() + glass_tex_bytes(bw, bh) > MB_GLASS_CACHE_MAX_BYTES;
+  int idx = t0 >= 0 ? t0 : (over_budget && t2 >= 0) ? t2 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
   if (idx < 0) {
     // (unreachable under the MB_GLASS_SLOTS - MB_MAX_DONORS - 1 lookahead pin cap: a guard, a donor's slot kept)
     for (int i = 0; i < MB_GLASS_SLOTS; i++) {
@@ -7978,7 +8003,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         // Pass 1: render children into lens_lv[0]
         glBindFramebuffer(GL_FRAMEBUFFER, lens_lv[0].fb);
 #ifdef GL_ES_VERSION_3_0
-        {
+        if (pw >= lens_lv[0].w && ph >= lens_lv[0].h) {
           const GLenum att = GL_COLOR_ATTACHMENT0;
           glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
         }

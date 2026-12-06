@@ -5804,7 +5804,9 @@ static int slot_fill(const Grab *m, level *Lp) {
     }
     if (t4 < 0 || gslots[j].used < gslots[t4].used) t4 = j;
   }
-  int i = t0 >= 0 ? t0 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
+  size_t alloc_bytes = use_swap ? level_bytes(Lp) : (size_t)bw * (size_t)bh * 4u;
+  int over_budget = slots_total_bytes() + alloc_bytes > MB_GLASS_CACHE_MAX_BYTES;
+  int i = t0 >= 0 ? t0 : (over_budget && t2 >= 0) ? t2 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
   GlassSlot *s = &gslots[i];
   s->valid = 0;
   if (use_swap) {
