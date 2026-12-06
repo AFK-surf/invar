@@ -738,6 +738,76 @@ fn ordered_keys_new_raw[K](
   }
 }
 
+/// Empty key table sized for `cap` entries without any grow/rehash:
+/// `cap <= SMALL_MAP_CAP` stays in linear small mode (entry arrays reserved),
+/// larger capacities start in hash mode with a slot table that holds `cap`
+/// entries under the 3/4 load factor.
+fn ordered_keys_with_capacity[K](
+  hash : (K) -> Int,
+  eq : (K, K) -> Bool,
+  is_custom_by : Bool,
+  cap : Int,
+) -> OrderedKeys[K] {
+  if cap <= 0 {
+    return ordered_keys_new_raw(hash, eq, is_custom_by)
+  }
+  if cap <= SMALL_MAP_CAP {
+    return OrderedKeys::{
+      hash_fn: hash,
+      eq_fn: eq,
+      is_custom_by: is_custom_by,
+      ekeys: Array::with_capacity(cap),
+      ehash: [],
+      elive: Array::with_capacity(cap),
+      slots: [],
+      count: 0,
+      used: 0,
+    }
+  }
+  OrderedKeys::{
+    hash_fn: hash,
+    eq_fn: eq,
+    is_custom_by: is_custom_by,
+    ekeys: Array::with_capacity(cap),
+    ehash: Array::with_capacity(cap),
+    elive: Array::with_capacity(cap),
+    slots: empty_slots(table_cap_for(cap - 1)),
+    count: 0,
+    used: 0,
+  }
+}
+
+fn ordered_map_with_capacity_raw[K, V](
+  hash : (K) -> Int,
+  eq : (K, K) -> Bool,
+  is_custom_by : Bool,
+  cap : Int,
+) -> OrderedMap[K, V] {
+  OrderedMap::{
+    keys_tbl: ordered_keys_with_capacity(hash, eq, is_custom_by, cap),
+    evals: if cap > 0 { Array::with_capacity(cap) } else { [] },
+  }
+}
+
+fn mapkey_hash[K : MapKey](k : K) -> Int {
+  k.key_hash()
+}
+
+fn mapkey_eq[K : MapKey](a : K, b : K) -> Bool {
+  a.key_eq(b)
+}
+
+/// Empty `MapKey` map pre-sized for `cap` entries: inserting up to `cap`
+/// distinct keys never grows or rehashes the table. `cap <= 0` is `ordered_map_new()`.
+pub fn ordered_map_with_capacity[K : MapKey, V](cap : Int) -> OrderedMap[K, V] {
+  ordered_map_with_capacity_raw(mapkey_hash, mapkey_eq, false, cap)
+}
+
+/// `ordered_map_with_capacity` for `String` keys (same as `ordered_map_new_str` when `cap <= 0`).
+pub fn ordered_map_with_capacity_str[V](cap : Int) -> OrderedMap[String, V] {
+  ordered_map_with_capacity_raw(str_map_key_hash, str_map_key_eq, false, cap)
+}
+
 fn str_map_key_hash(k : String) -> Int {
   k.key_hash()
 }
@@ -805,10 +875,11 @@ pub fn ordered_map_new[K : MapKey, V]() -> OrderedMap[K, V] {
 }
 
 /// Free-function form of `OrderedMap::from_array()` (see `ordered_map_new`).
+/// Pre-sizes the table for `pairs.length()` entries, so building never rehashes.
 pub fn ordered_map_from_array[K : MapKey, V](
   pairs : Array[(K, V)],
 ) -> OrderedMap[K, V] {
-  let m : OrderedMap[K, V] = ordered_map_new()
+  let m : OrderedMap[K, V] = ordered_map_with_capacity(pairs.length())
   for p in pairs {
     ordered_map_set_mapkey(m, p.0, p.1)
   }
@@ -834,13 +905,17 @@ pub fn ordered_map_from_array_cap[K : MapKey, V](
   cap : Int,
 ) -> OrderedMap[K, V] {
   map_capacity_check(pairs.length(), cap)
-  ordered_map_from_array(pairs)
+  let m : OrderedMap[K, V] = ordered_map_with_capacity(if cap > pairs.length() { cap } else { pairs.length() })
+  for p in pairs {
+    ordered_map_set_mapkey(m, p.0, p.1)
+  }
+  m
 }
 
-/// `Map([], capacity=cap)`: the capacity checks, then an empty map.
+/// `Map([], capacity=cap)`: the capacity checks, then an empty map pre-sized for `cap` entries.
 pub fn ordered_map_new_cap[K : MapKey, V](cap : Int) -> OrderedMap[K, V] {
   map_capacity_check(0, cap)
-  ordered_map_new()
+  ordered_map_with_capacity(cap)
 }
 
 /// Aborts exactly where `Map::Map(arr, capacity=cap)` does.
