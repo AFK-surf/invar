@@ -17,8 +17,32 @@ fn popover_fade_ink(c : Int64, share : Double) -> Int64 {
 /// with exact C0 (`e(0) = e0`) and C1 (`e'(0) = v_err0`) handoff and zero endpoint acceleration step.
 let reopen_decay_omega : Double = 20.0
 
-/// Minimum decay window (seconds) after reopen so even a near-zero close duration decays to < 0.02pt.
+/// Minimum decay window (seconds) after reopen; extended up to `reopen_max_decay_s` so even
+/// large panel displacements decay below 0.02pt before snapping to `ground_as_laid`.
 let reopen_min_decay_s : Double = 0.38
+
+let reopen_max_decay_s : Double = 0.72
+
+fn reopen_decay_duration(err_pt : Double) -> Double {
+  let scale = dmax(1.0, err_pt)
+  let target = 0.015
+  let mut lo = reopen_min_decay_s
+  let mut hi = reopen_max_decay_s
+  if scale * (1.0 + reopen_decay_omega * lo) * dmath::exp(-reopen_decay_omega * lo) <= target {
+    return lo
+  }
+  let mut k = 0
+  while k < 12 {
+    let mid = (lo + hi) * 0.5
+    if scale * (1.0 + reopen_decay_omega * mid) * dmath::exp(-reopen_decay_omega * mid) > target {
+      lo = mid
+    } else {
+      hi = mid
+    }
+    k += 1
+  }
+  hi
+}
 
 /// Synchronous handoff slot populated by `trig.morph_cancel` when a new popover instance mounts on the
 /// same trigger pill while the previous instance's post-unmount (`>= 300ms`) trigger recoil is still active.
@@ -48,6 +72,7 @@ struct ReopenBlend {
   scale_v0 : Double
   trig_wp0 : Double
   trig_wp_v0 : Double
+  anchor_scale0 : Double
 }
 
 fn reopen_decay_basis(t : Double, rb : ReopenBlend) -> Option[(Double, Double)] {
@@ -56,7 +81,7 @@ fn reopen_decay_basis(t : Double, rb : ReopenBlend) -> Option[(Double, Double)] 
   }
   let tau = dmax(0.0, t - rb.t0)
   let decay = dmath::exp(-reopen_decay_omega * tau)
-  if decay <= 1.0e-5 {
+  if decay <= 1.0e-7 {
     return None
   }
   let s = 1.0 - (1.0 + reopen_decay_omega * tau) * decay
@@ -251,7 +276,14 @@ pub fn liquid_popover_surface_decorate(
           }
           match eval_morph() {
             Some((t, closing, w, h, f)) =>
-            if w <= 0.0 || h <= 0.0 || (!closing && t >= lm_open_duration_ms / 1000.0 - 0.001) {
+            if w <= 0.0 ||
+            h <= 0.0 ||
+            (!closing &&
+              t >= lm_open_duration_ms / 1000.0 - 0.001 &&
+              f.mx.abs() <= 0.02 &&
+              f.my.abs() <= 0.02 &&
+              (f.cur_w - w).abs() <= 0.02 &&
+              (f.cur_h - h).abs() <= 0.02) {
               view::ground_as_laid
             } else {
               let r = f.radius
@@ -662,6 +694,12 @@ fn popover_attach_pill_trigger_morph(
             let cur_w = dmax(1.0, lm_lerp(rb.bw, f.cur_w, s) + rb.vw0 * h10)
             let cur_h = dmax(1.0, lm_lerp(rb.bh, f.cur_h, s) + rb.vh0 * h10)
             let r = clamp(lm_lerp(rb.br, f.radius, s) + rb.vr0 * h10, 0.0, dmin(cur_w, cur_h) * 0.5)
+            let tau = dmax(0.0, t - rb.t0)
+            let reopen_anchor = if rb.anchor_scale0 > 0.001 {
+              rb.anchor_scale0 * (1.0 - lm_smoothstep(0.0, 0.14, tau))
+            } else {
+              0.0
+            }
             return LiquidMorphFrame::{
               mx: lm_lerp(bx, f.mx, s) + rb.vx0 * h10,
               my: lm_lerp(by, f.my, s) + rb.vy0 * h10,
@@ -674,7 +712,7 @@ fn popover_attach_pill_trigger_morph(
               content_opacity: f.content_opacity,
               content_blur: f.content_blur,
               final_dy: f.final_dy,
-              open_anchor_scale: f.open_anchor_scale,
+              open_anchor_scale: dmax(f.open_anchor_scale, reopen_anchor),
               blob_a_emerge: f.blob_a_emerge,
             }
           }
@@ -867,7 +905,14 @@ fn popover_attach_pill_trigger_morph(
       }
       let (_, closing, f) = eval_trig()
       if !closing {
-        if f.open_anchor_scale <= 0.15 { 0.0 } else { 1.0 }
+        if f.open_anchor_scale <= 0.15 {
+          0.0
+        } else {
+          match reopen_blend.get() {
+            Some(rb) if rb.blend_panel && rb.anchor_scale0 > 0.001 => lm_smoothstep(0.15, 0.45, f.open_anchor_scale)
+            _ => 1.0
+          }
+        }
       } else if f.platter_active {
         if f.blob_a_emerge <= 0.001 { 0.0 } else { 1.0 }
       } else {
@@ -1118,7 +1163,26 @@ fn popover_attach_pill_trigger_morph(
       }
       let next_blend : Option[ReopenBlend] = match interrupted_state {
         Some((px_w, py_w, blend_panel, f0, vx0, vy0, vw0, vh0, vr0, push_dy0, push_v0, scale0, scale_v0, trig_wp0, trig_wp_v0)) => {
-          let t_end = dmax(open_end_s, t_start + reopen_min_decay_s)
+          let (_, _, sw_now, sh_now) = shell_bounds()
+          let panel_pos_err = if blend_panel {
+            dmax(
+              dmax(f0.mx.abs(), f0.my.abs()),
+              dmax(dmax((f0.cur_w - sw_now).abs(), (f0.cur_h - sh_now).abs()), (f0.radius - radius).abs()),
+            )
+          } else {
+            0.0
+          }
+          let panel_vel_err = if blend_panel {
+            dmax(dmax(vx0.abs(), vy0.abs()), dmax(dmax(vw0.abs(), vh0.abs()), vr0.abs())) / reopen_decay_omega
+          } else {
+            0.0
+          }
+          let trig_err = dmax(
+            dmax(push_dy0.abs(), dmax((scale0 - 1.0).abs() * 100.0, (trig_wp0 - 1.0).abs() * 100.0)),
+            dmax(push_v0.abs(), dmax(scale_v0.abs() * 100.0, trig_wp_v0.abs() * 100.0)) / reopen_decay_omega,
+          )
+          let decay_s = reopen_decay_duration(dmax(dmax(panel_pos_err, panel_vel_err), trig_err))
+          let t_end = dmax(open_end_s, t_start + decay_s)
           if blend_panel {
             v.note_way_reversed(cause)
           }
@@ -1145,6 +1209,7 @@ fn popover_attach_pill_trigger_morph(
             scale_v0: scale_v0,
             trig_wp0: trig_wp0,
             trig_wp_v0: trig_wp_v0,
+            anchor_scale0: if blend_panel { f0.blob_a_emerge } else { 0.0 },
           })
         }
         None =>
@@ -1177,6 +1242,7 @@ fn popover_attach_pill_trigger_morph(
                 scale_v0: scale_v0,
                 trig_wp0: trig_wp0,
                 trig_wp_v0: trig_wp_v0,
+                anchor_scale0: 0.0,
               })
             }
             None => None

@@ -2089,8 +2089,20 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
   opened.set(true)
   t.run_for(460.0)
   opened.set(false)
-  t.run_for(210.0)
-  // Step two 120fps warmup frames so child morph offsets and `placed_window_now()` are settled before sampling.
+  // Guard against `placed_window_now()` self-offset feedback oscillation (`0 -> 90 -> 45 -> 67.5...`)
+  // on the opening 6 frames of an asymmetric pill close.
+  let mut open_step = 0
+  while open_step < 6 {
+    t.frame(ms=16.6666667)
+    let early_dx = tree.ground_drawn_of(pill.id()).dx
+    debug_assert(
+      early_dx.abs() <= 0.5,
+      "asymmetric pill close early frames must not oscillate dx (step=\{open_step}, dx=\{early_dx})",
+    )
+    open_step += 1
+  }
+  t.run_for(110.0)
+  // Step two 120fps warmup frames before sampling across the platter_active flip.
   t.frame(ms=8.3333333)
   t.frame(ms=8.3333333)
   let mut prev_dx = tree.ground_drawn_of(pill.id()).dx
@@ -2172,15 +2184,23 @@ test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
     opened.set(false)
     t.run_for(close_wait_ms)
     let pre_y = drawn_y()
+    let pre_alpha = p0_drawn_alpha(t, pill)
     let pre_recoil = (pre_y - rest_y).abs()
     debug_assert(pre_recoil > 1.2, "expected active trigger recoil at close_wait_ms=\{close_wait_ms} (pre_y=\{pre_y}, rest_y=\{rest_y})")
     opened.set(true)
     t.frame(ms=1.0)
     let post1_y = drawn_y()
+    let post1_alpha = p0_drawn_alpha(t, pill)
     debug_assert(
       (post1_y - pre_y).abs() <= 0.8,
       "reopen at close_wait_ms=\{close_wait_ms} must not snap trigger recoil at +1ms (pre_y=\{pre_y}, post1_y=\{post1_y}, rest_y=\{rest_y})",
     )
+    if pre_alpha > 0.5 {
+      debug_assert(
+        post1_alpha > 0.7,
+        "reopen at close_wait_ms=\{close_wait_ms} must not vanish visible trigger pill in 1 frame (pre_alpha=\{pre_alpha}, post1_alpha=\{post1_alpha})",
+      )
+    }
     t.frame(ms=8.3333333)
     let post9_y = drawn_y()
     debug_assert(
@@ -2248,8 +2268,31 @@ test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
     post_vel < -80.0 && (post_vel - pre_vel).abs() < 220.0,
     "reopen must preserve closing panel velocity (pre_vel=\{pre_vel}, post_vel=\{post_vel})",
   )
-  tv.run_for(600.0)
-  debug_assert(tree_v.ground_drawn_of(panel_id).dh.abs() <= 0.1, "reopened panel must settle to full height")
+  // Sample tail across 400..750ms to verify residual decays to <= 0.05pt before `ground_as_laid` cutoff (no 0.7pt snap).
+  tv.run_for(400.0)
+  let mut tail_max_step = 0.0
+  let mut prev_tail_dh = tree_v.ground_drawn_of(panel_id).dh
+  let mut prev_tail_dx = tree_v.ground_drawn_of(panel_id).dx
+  let mut tail_step = 0
+  while tail_step < 42 {
+    tv.frame(ms=8.3333333)
+    let sh = tree_v.ground_drawn_of(panel_id)
+    let ddh = (sh.dh - prev_tail_dh).abs()
+    let ddx = (sh.dx - prev_tail_dx).abs()
+    if ddh > tail_max_step {
+      tail_max_step = ddh
+    }
+    if ddx > tail_max_step {
+      tail_max_step = ddx
+    }
+    prev_tail_dh = sh.dh
+    prev_tail_dx = sh.dx
+    tail_step += 1
+  }
+  debug_assert(
+    tail_max_step <= 0.08 && tree_v.ground_drawn_of(panel_id).dh.abs() <= 0.02,
+    "reopened panel tail must decay below 0.02pt with no cutoff snap (tail_max_step=\{tail_max_step}, final_dh=\{tree_v.ground_drawn_of(panel_id).dh})",
+  )
   tv.dispose()
 }
 
@@ -2300,7 +2343,7 @@ test "lg_pill_popover_reopen_timing_sweep_smooth_without_endpoint_stop" {
       opened.set(false)
       t.run_for(close_wait_ms)
       opened.set(true)
-      t.run_for(650.0)
+      t.run_for(750.0)
       debug_assert(
         t.drawn_by_name("SweepPanel", role=view::Role::Dialog).is_some(),
         "reopened sweep panel must settle open (asymmetric=\{asymmetric}, close_wait_ms=\{close_wait_ms})",
