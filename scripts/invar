@@ -1438,6 +1438,7 @@ REACTIVE_SIGNAL_WRITES = {
     "signals::ActionTicket::cancel",
     "ui::WindowSlot::set",
     "ui::WindowSlot::update",
+    "ui::WindowSlot::dispose",
 }
 
 REACTIVE_SIGNAL_READS = {
@@ -1717,7 +1718,7 @@ _EFFECT_WRITE_METHODS = {
     "set", "update", "set_at", "update_at", "push", "remove", "clear",
     "insert", "insert_at", "swap", "replace", "mark", "notify", "dispatch",
     "put", "drop", "begin", "clear_error", "succeed", "succeed_if_latest",
-    "fail", "fail_if_latest", "cancel",
+    "fail", "fail_if_latest", "cancel", "dispose",
 }
 
 
@@ -1733,19 +1734,20 @@ def _get_cached_file_lines(file_lines_cache, file_path):
     return lines
 
 
-def _extract_closure_body(lines, start_line, start_col):
+def _extract_closure_body_with_start_line(lines, start_line, start_col):
     if not lines or start_line <= 0 or start_line > len(lines):
-        return ""
+        return ("", start_line)
     # Join from start_line onward (capped to 250 lines for safety)
     chunk_lines = lines[start_line - 1 : min(len(lines), start_line - 1 + 250)]
     if not chunk_lines:
-        return ""
+        return ("", start_line)
     col0 = max(0, int(start_col or 1) - 1)
     text = chunk_lines[0][col0:] + "".join(chunk_lines[1:])
     # Find opening '{' of closure body
     open_idx = text.find("{")
     if open_idx == -1:
-        return ""
+        return ("", start_line)
+    body_start_line = start_line + text[: open_idx + 1].count("\n")
     depth = 0
     i = open_idx
     n = len(text)
@@ -1773,9 +1775,14 @@ def _extract_closure_body(lines, start_line, start_col):
         elif ch == "}":
             depth -= 1
             if depth == 0:
-                return text[open_idx + 1 : i]
+                return (text[open_idx + 1 : i], body_start_line)
         i += 1
-    return ""
+    return ("", start_line)
+
+
+def _extract_closure_body(lines, start_line, start_col):
+    body, _ = _extract_closure_body_with_start_line(lines, start_line, start_col)
+    return body
 
 
 def _strip_pion_comments_and_strings(src):
@@ -1962,7 +1969,7 @@ def _walk_scoped_aliases(cleaned, scope_stack, on_call, out_aliases=None, next_i
             lhs = m.group(1)
             scope_stack[-1][lhs] = fresh(lhs)
         else:
-            on_call(m.group(1), m.group(2), scope_stack)
+            on_call(m.group(1), m.group(2), scope_stack, m.start())
     if out_aliases is not None:
         for layer in scope_stack:
             out_aliases.update(layer)
@@ -1984,7 +1991,7 @@ def _analyze_effect_signal_identity(file_lines_cache, fpath, line, col, captures
     read_roots = set()
     write_roots = set()
 
-    def on_call(recv, meth, scope_stack):
+    def on_call(recv, meth, scope_stack, _pos=0):
         ident = _lookup_binding(recv, scope_stack)
         if ident not in captured_identities:
             return
@@ -2004,51 +2011,76 @@ def _analyze_effect_signal_identity(file_lines_cache, fpath, line, col, captures
     return ("unknown", [])
 
 
-def _extract_receiver_ident_at_call(lines, call_line, call_col):
-    """Given a compiler-resolved method call `(line, col)` pointing at `.method(`, extract the
-    bare receiver identifier immediately before `.` (returns None for chained `a.b.method(`)."""
+def _extract_recv_meth_at_call(lines, call_line, call_col):
+    """Given a compiler-resolved method call `(line, col)` pointing at `.method(`, extract
+    `(recv, meth)` for a bare receiver identifier immediately before `.`."""
     if not lines or call_line <= 0 or call_line > len(lines) or call_col <= 1:
-        return None
-    prefix = lines[call_line - 1][: call_col - 1].rstrip()
-    m = re.search(r"([A-Za-z_]\w*)$", prefix)
-    if not m:
-        return None
-    before = prefix[: m.start()].rstrip()
+        return (None, None)
+    raw_line = lines[call_line - 1]
+    prefix = raw_line[: call_col - 1].rstrip()
+    m_recv = re.search(r"([A-Za-z_]\w*)$", prefix)
+    if not m_recv:
+        return (None, None)
+    before = prefix[: m_recv.start()].rstrip()
     if before.endswith(".") or before.endswith("::"):
-        return None
-    return m.group(1)
+        return (None, None)
+    m_meth = re.match(r"^\.\s*([A-Za-z_]\w*)\s*\(", raw_line[call_col - 1 :])
+    if not m_meth:
+        return (None, None)
+    return (m_recv.group(1), m_meth.group(1))
 
 
 def _analyze_effect_module_signal_self_write(file_lines_cache, fpath, line, col, captures, direct_calls):
-    """Detect direct read+write on the same non-captured (module-level) signal/WindowSlot identifier,
-    using compiler-resolved call targets so non-signal containers (e.g. Map::get/set) never false-positive."""
+    """Detect read+write on the same non-captured (module-level) signal/WindowSlot identifier
+    using compiler-resolved call targets (zero false positives on non-signal containers like Map)
+    combined with `_walk_scoped_aliases` for full lexical block scoping and local alias tracking."""
     lines = _get_cached_file_lines(file_lines_cache, fpath)
-    if not lines or not direct_calls:
+    body, body_start_line = _extract_closure_body_with_start_line(lines, line, col)
+    if not body or not direct_calls:
         return []
-    cap_names = {c.get("name", "") for c in captures if c.get("name")}
-    outer_env, _ = _collect_signal_aliases(lines, line)
-    body = _extract_closure_body(lines, line, col)
-    cleaned_body = _strip_pion_comments_and_strings(body) if body else ""
-    local_lets = set(re.findall(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\b", cleaned_body))
-    read_names = set()
-    write_names = set()
+    typed_reads_by_line = {}
+    typed_writes_by_line = {}
     for c in direct_calls:
         tgt = c.get("target", "")
         is_read = tgt in REACTIVE_SIGNAL_READS
         is_write = tgt in REACTIVE_SIGNAL_WRITES
         if not is_read and not is_write:
             continue
-        recv = _extract_receiver_ident_at_call(lines, int(c.get("line", 0) or 0), int(c.get("col", 0) or 0))
-        if not recv or recv in cap_names or recv in local_lets:
-            continue
-        ident = _lookup_binding(recv, [outer_env])
-        if ident[0] != 0:
+        cln = int(c.get("line", 0) or 0)
+        ccol = int(c.get("col", 0) or 0)
+        recv, meth = _extract_recv_meth_at_call(lines, cln, ccol)
+        if not recv or not meth:
             continue
         if is_read:
-            read_names.add(ident[1])
+            typed_reads_by_line.setdefault(cln, set()).add((recv, meth))
         if is_write:
-            write_names.add(ident[1])
-    return sorted(read_names & write_names)
+            typed_writes_by_line.setdefault(cln, set()).add((recv, meth))
+    if not typed_reads_by_line or not typed_writes_by_line:
+        return []
+    cleaned = _strip_pion_comments_and_strings(body)
+    cap_names = {c.get("name", "") for c in captures if c.get("name")}
+    outer_env, next_id = _collect_signal_aliases(lines, line)
+    captured_identities = {_lookup_binding(c, [outer_env]) for c in cap_names}
+    read_roots = set()
+    write_roots = set()
+
+    def on_call(recv, meth, scope_stack, pos):
+        call_line = body_start_line + cleaned[:pos].count("\n")
+        in_reads = (recv, meth) in typed_reads_by_line.get(call_line, ())
+        in_writes = (recv, meth) in typed_writes_by_line.get(call_line, ())
+        if not in_reads and not in_writes:
+            return
+        ident = _lookup_binding(recv, scope_stack)
+        if ident in captured_identities or ident[0] != 0:
+            return
+        if in_reads:
+            read_roots.add(ident)
+        if in_writes:
+            write_roots.add(ident)
+
+    _walk_scoped_aliases(cleaned, [outer_env], on_call, None, next_id)
+    shared_idents = read_roots & write_roots
+    return sorted({name for (_, name) in shared_idents})
 
 
 def _has_inline_allow(file_lines_cache, file_path, line, code):

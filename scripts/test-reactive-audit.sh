@@ -782,6 +782,18 @@ pub fn bad_window_slot_write() -> signals::Computed[Int] {
 }
 '
 
+add_glass_error_case "pos_e007_window_slot_dispose" "INVAR_E007_REACTIVE_WRITE:ui::WindowSlot::dispose" '
+import "signals"
+import "ui"
+
+pub fn bad_window_slot_dispose(slot : ui::WindowSlot[Int]) -> signals::Computed[Int] {
+  signals::computed(fn(_) -> Int {
+    slot.dispose()
+    slot.get()
+  })
+}
+'
+
 add_glass_error_case "pos_e009_window_slot_effect_self_write" "INVAR_E009_EFFECT_SELF_WRITE:ui::WindowSlot::set" '
 import "signals"
 import "ui"
@@ -809,6 +821,39 @@ pub fn bad_module_window_slot_effect() -> () -> Unit {
     if v < 3 {
       mod_slot.set(v + 1)
     }
+  })
+}
+'
+
+add_glass_error_case "pos_e009_module_window_slot_aliased" "INVAR_E009_EFFECT_SELF_WRITE:ui::WindowSlot::set" '
+import "signals"
+import "ui"
+
+let mod_slot_alias : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+
+pub fn bad_module_window_slot_aliased() -> () -> Unit {
+  signals::effect(fn() -> Unit {
+    let state = mod_slot_alias
+    let x = state.get()
+    state.set(x + 1)
+  })
+}
+'
+
+add_glass_error_case "pos_e009_module_window_slot_nested_shadow" "INVAR_E009_EFFECT_SELF_WRITE:ui::WindowSlot::set" '
+import "signals"
+import "ui"
+
+let mod_slot_shadow : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+
+pub fn bad_module_window_slot_nested_shadow() -> () -> Unit {
+  signals::effect(fn() -> Unit {
+    let x = mod_slot_shadow.get()
+    {
+      let mod_slot_shadow = 123
+      let _ = mod_slot_shadow
+    }
+    mod_slot_shadow.set(x + 1)
   })
 }
 '
