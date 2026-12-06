@@ -176,6 +176,7 @@ function buildHtmlPage(programs) {
     report = { ok: false, error: 'WebGL2 context unavailable', passed: 0, total: programs.length, results: [] };
   } else {
     const results = [];
+    const compiledProgs = new Map();
     let passed = 0;
     for (const item of programs) {
       const vs = gl.createShader(gl.VERTEX_SHADER);
@@ -198,7 +199,12 @@ function buildHtmlPage(programs) {
       const linkLog = linkOk ? '' : (gl.getProgramInfoLog(prog) || 'Program link failed');
 
       const ok = vsOk && fsOk && linkOk;
-      if (ok) passed++;
+      if (ok) {
+        passed++;
+        compiledProgs.set(item.name, prog);
+      } else {
+        gl.deleteProgram(prog);
+      }
       results.push({
         name: item.name,
         ok,
@@ -207,7 +213,6 @@ function buildHtmlPage(programs) {
         linkOk,
         error: [vsLog && ('VS: ' + vsLog), fsLog && ('FS: ' + fsLog), linkLog && ('LINK: ' + linkLog)].filter(Boolean).join('\\n').trim(),
       });
-      gl.deleteProgram(prog);
       gl.deleteShader(vs);
       gl.deleteShader(fs);
     }
@@ -220,6 +225,8 @@ function buildHtmlPage(programs) {
       const W = 16, H = 16;
       const byName = new Map(programs.map((p) => [p.name, p]));
       const linkProg = (name) => {
+        const cached = compiledProgs.get(name);
+        if (cached) return cached;
         const item = byName.get(name);
         const vs = gl.createShader(gl.VERTEX_SHADER);
         gl.shaderSource(vs, item.vs);
@@ -233,6 +240,7 @@ function buildHtmlPage(programs) {
         gl.linkProgram(p);
         gl.deleteShader(vs);
         gl.deleteShader(fs);
+        compiledProgs.set(name, p);
         return p;
       };
       const makeTex1x1 = (rgba) => {
@@ -303,7 +311,6 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && near(center, expected, 2);
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS_FLAT', ok, center, expected, glErrors: errs });
-        gl.deleteProgram(p);
       }
 
       // 2. FS_RECT inset rect (0.2, 0.8, 0.3, 1.0) -> center matches, outside corner transparent
@@ -331,7 +338,6 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && near(center, expected, 2) && near(corner, [0, 0, 0, 0], 0);
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS_RECT', ok, center, corner, expected, glErrors: errs });
-        gl.deleteProgram(p);
       }
 
       // 3. FS(ONE_KIND=0) rounded solid rect (0.2, 0.5, 0.9, 1.0, radius=6) -> center matches, rounded corner transparent
@@ -360,7 +366,6 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && near(center, expected, 2) && near(corner, [0, 0, 0, 0], 0);
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=0)', ok, center, corner, expected, glErrors: errs });
-        gl.deleteProgram(p);
       }
 
       // 4. FS(ONE_KIND=13) Liquid Glass over blue & red backdrop textures (proves real u_bd sampling). An unmerged
@@ -426,7 +431,6 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && blueOk && redOk;
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=13)', ok, center: blueCenter, redCenter, glErrors: errs });
-        gl.deleteProgram(p);
       }
 
       // 5. Atlas pages: an 8-texel two-page array (page 0 red, page 1 blue); a colour glyph (kind 3) whose v is 0 is
@@ -474,7 +478,6 @@ function buildHtmlPage(programs) {
         drawChecks.push({ name: 'draw:FS(ONE_KIND=3,ATLAS=8) atlas pages', ok, page0, page1, glErrors: errs });
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
         gl.deleteTexture(pages);
-        gl.deleteProgram(p);
       }
 
       gl.deleteTexture(whiteTex);
@@ -495,16 +498,7 @@ function buildHtmlPage(programs) {
       canvas.height = H;
       gl.viewport(0, 0, W, H);
 
-      const vs = gl.createShader(gl.VERTEX_SHADER);
-      gl.shaderSource(vs, glassItem.vs);
-      gl.compileShader(vs);
-      const fs = gl.createShader(gl.FRAGMENT_SHADER);
-      gl.shaderSource(fs, glassItem.fs);
-      gl.compileShader(fs);
-      const prog = gl.createProgram();
-      gl.attachShader(prog, vs);
-      gl.attachShader(prog, fs);
-      gl.linkProgram(prog);
+      const prog = compiledProgs.get('FS(ONE_KIND=13)');
       gl.useProgram(prog);
 
       const bdTex = gl.createTexture();
@@ -522,6 +516,8 @@ function buildHtmlPage(programs) {
       gl.uniform1f(u('u_scale'), SCALE);
       gl.uniform1f(u('u_top'), H);
       gl.uniform1i(u('u_bd'), 0);
+      if (u('u_ad')) gl.uniform1i(u('u_ad'), 0);
+      if (u('u_atlas')) gl.uniform1i(u('u_atlas'), 0);
       gl.uniform4f(u('u_map'), SCALE / W, SCALE / H, 0.0, 0.0);
       gl.uniform4f(u('u_uvc'), 0.0, 0.0, 1.0, 1.0);
       gl.uniform1i(u('u_n'), 0);
@@ -1366,6 +1362,8 @@ function buildHtmlPage(programs) {
         const adItem = programs.find((p) => p.name === 'AD_FS');
         const inkItem = programs.find((p) => p.name === 'FS(ONE_KIND=10)');
         const mkProg = (item) => {
+          const cached = compiledProgs.get(item.name);
+          if (cached) return cached;
           const vsS = gl.createShader(gl.VERTEX_SHADER);
           gl.shaderSource(vsS, item.vs);
           gl.compileShader(vsS);
@@ -1378,6 +1376,7 @@ function buildHtmlPage(programs) {
           gl.linkProgram(p);
           gl.deleteShader(vsS);
           gl.deleteShader(fsS);
+          compiledProgs.set(item.name, p);
           return p;
         };
         const adP = mkProg(adItem);
@@ -1759,8 +1758,6 @@ function buildHtmlPage(programs) {
         gl.useProgram(prog);
         gl.uniform1i(u('u_ad_n'), 0);
         for (let i = 0; i < 2; i++) { gl.deleteFramebuffer(adF[i]); gl.deleteTexture(adT[i]); }
-        gl.deleteProgram(adP);
-        gl.deleteProgram(inkP);
 
         // V16: Progressive .soft scroll-edge glass (kind 5, a_pad.z = -1.0) midpoint attenuation at fade_r ~= 0.5
         {
@@ -1814,7 +1811,6 @@ function buildHtmlPage(programs) {
             [rTop, rMid, rEdge, rOut],
             'top [195..212], mid(fade_r~=0.5) [52..68], edge<=5, out==0');
           gl.vertexAttrib4f(13, 0.0, 0.0, 0.0, 0.0);
-          gl.deleteProgram(frostP);
         }
 
         // V18: Surface layers on WebGL2 via FS(ONE_KIND=-1) (VS_AD):
@@ -1967,7 +1963,6 @@ function buildHtmlPage(programs) {
           const atSoft2 = readPx();
           const in2SoftTop = atSoft2(120, 44)[0];
           const in2SoftOut = atSoft2(120, 36)[0];
-          gl.deleteProgram(k2P);
 
           const v18Ok =
             gFringe >= 85 && gFringe <= 125 &&
@@ -2123,16 +2118,6 @@ function buildHtmlPage(programs) {
           let csOk = false;
           let csGot = [];
           if (csInitSpec && csStepSpec) {
-            const mkProg = (spec) => {
-              const v = gl.createShader(gl.VERTEX_SHADER);
-              gl.shaderSource(v, spec.vs); gl.compileShader(v);
-              const f = gl.createShader(gl.FRAGMENT_SHADER);
-              gl.shaderSource(f, spec.fs); gl.compileShader(f);
-              const p = gl.createProgram();
-              gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p);
-              gl.deleteShader(v); gl.deleteShader(f);
-              return p;
-            };
             const pInit = mkProg(csInitSpec);
             const pStep = mkProg(csStepSpec);
             const f16Ext = !!gl.getExtension('EXT_color_buffer_float');
@@ -2214,7 +2199,6 @@ function buildHtmlPage(programs) {
             gl.deleteVertexArray(cVao);
             gl.deleteFramebuffer(tA.fb); gl.deleteTexture(tA.t);
             gl.deleteFramebuffer(tB.fb); gl.deleteTexture(tB.t);
-            gl.deleteProgram(pInit); gl.deleteProgram(pStep);
           }
           pushVec('V21 custom fragment shader + RGBA16F ping-pong + u_flip top-left UV parity', csOk, csGot,
             'f16=1, tl=(128,128,<40), trB>=215, blG>=215');
@@ -2294,7 +2278,6 @@ function buildHtmlPage(programs) {
           gl.deleteTexture(pqTex);
           gl.deleteFramebuffer(layerFbo);
           gl.deleteTexture(layerTex);
-          gl.deleteProgram(monoP);
         }
       }
 
@@ -2302,10 +2285,11 @@ function buildHtmlPage(programs) {
       gl.deleteProgram(bgProg);
       gl.deleteShader(bgVs);
       gl.deleteShader(bgFs);
-      gl.deleteProgram(prog);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
     }
+    for (const p of compiledProgs.values()) {
+      gl.deleteProgram(p);
+    }
+    compiledProgs.clear();
 
     // Real production web/host.js WebGL2 E2E pixel tests (H.layerRender, flipLayerUVs, MB_LAYER_TEX glass donor,
     // H.shaderCreate/Run/Destroy, H.present main-canvas readback, and H.layerDestroy).
