@@ -164,6 +164,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   driver.v = None
   image_wait_hook.v = None
   image_wait_settled.clear()
+  image_settle_repaint.v = false
   track_x.reset()
   track_y.reset()
   wheel_back.v = wheel_back_fresh()
@@ -1451,33 +1452,47 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   self.fake.gallery_frame += 1
   let shown_at = if shown > at { shown } else { at }
   match image_wait_hook.v {
-    Some(wait_batch) => {
+    Some(make_wait_batch) => {
       let mut tail = on_frame_begin(self.w, self.h, self.fake.scale, shown_at)
-      let mut settled_rounds = 0
-      while settled_rounds < 4 && has_unsettled_pending_images() {
-        let any_ready = signals::ref_new(false)
-        frame_running.v = false
-        in_frame.v = false
-        frame_moment.v = -1.0
-        frame_built.v = false
-        wait_batch(fn() -> Bool {
-          if poll_pending_images(shown_at) {
-            any_ready.v = true
+      if has_unsettled_pending_images() {
+        let wait_batch = make_wait_batch()
+        let mut settled_rounds = 0
+        while settled_rounds < 4 && has_unsettled_pending_images() {
+          let any_ready = signals::ref_new(false)
+          frame_running.v = false
+          in_frame.v = false
+          frame_moment.v = -1.0
+          frame_built.v = false
+          wait_batch(fn() -> Bool {
+            if poll_pending_images(shown_at) {
+              any_ready.v = true
+            }
+            !has_unsettled_pending_images()
+          })
+          mark_pending_images_settled()
+          if any_ready.v {
+            let prev_took = tail.c.took_input
+            let prev_wants = tail.c.wants_frame
+            journal_frame_ended(tail.t4, c4=tail.c4)
+            view_blocks.clear()
+            paint_watch_of().touch()
+            let prev_repaint = image_settle_repaint.v
+            image_settle_repaint.v = true
+            tail = on_frame_begin(self.w, self.h, self.fake.scale, shown_at)
+            image_settle_repaint.v = prev_repaint
+            if prev_took {
+              tail.c.took_input = true
+            }
+            if prev_wants {
+              tail.c.wants_frame = true
+            }
+            settled_rounds += 1
+          } else {
+            frame_running.v = true
+            in_frame.v = true
+            frame_moment.v = shown_at
+            break
           }
-          !has_unsettled_pending_images()
-        })
-        mark_pending_images_settled()
-        if any_ready.v {
-          journal_frame_ended(tail.t4, c4=tail.c4)
-          view_blocks.clear()
-          paint_watch_of().touch()
-          tail = on_frame_begin(self.w, self.h, self.fake.scale, shown_at)
-          settled_rounds += 1
-        } else {
-          frame_running.v = true
-          in_frame.v = true
-          frame_moment.v = shown_at
-          break
         }
       }
       on_frame_end(tail)

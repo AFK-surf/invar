@@ -788,8 +788,9 @@ let motion_chosen : signals::Ref[Option[Bool]] = signals::ref_new(None)
 let driver : signals::Ref[Option[Driver]] = signals::ref_new(None)
 let drive_init_hook : signals::Ref[Option[() -> Unit]] = signals::ref_new(None)
 let drive_frame_hook : signals::Ref[Option[(Ctx) -> Unit]] = signals::ref_new(None)
-let image_wait_hook : signals::Ref[Option[(() -> Bool) -> Unit]] = signals::ref_new(None)
+let image_wait_hook : signals::Ref[Option[() -> ((() -> Bool) -> Unit)]] = signals::ref_new(None)
 let image_wait_settled : Map[Int, Bool] = Map::new()
+let image_settle_repaint : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: drive.pion:220:1:32:32
 let app_said : Array[String] = []

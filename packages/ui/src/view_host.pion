@@ -1238,7 +1238,9 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     on_frame(w, h, scale, t)
     return
   }
-  run_before_frame_hooks()
+  if !image_settle_repaint.v {
+    run_before_frame_hooks()
+  }
   sync_ctx_focus_from_tree()
   let tree = match view_app.v {
     Some(tree) => tree

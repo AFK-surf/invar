@@ -153,20 +153,22 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   // deadline (`set_image_wait_hook`), after paint issues all requests concurrently and before `drive_frame_hook`.
   ui::images_reset()
   let native_now = native.now
-  ui::set_image_wait_hook(Some(fn(poll_done : () -> Bool) -> Unit {
+  ui::set_image_wait_hook(Some(fn() -> ((() -> Bool) -> Unit) {
     let deadline = native_now() + 2000.0
-    let mut tries = 0
-    while tries < 200 {
-      if poll_done() {
-        return
+    let tries = ui::ref_new(0)
+    fn(poll_done : () -> Bool) -> Unit {
+      while tries.v < 200 {
+        if poll_done() {
+          return
+        }
+        if native_now() >= deadline {
+          return
+        }
+        host::pump_main_loop(10.0)
+        tries.v = tries.v + 1
       }
-      if native_now() >= deadline {
-        return
-      }
-      host::pump_main_loop(10.0)
-      tries += 1
+      let _ = poll_done()
     }
-    let _ = poll_done()
   }))
 }
 

@@ -238,11 +238,10 @@ pub fn images_pending() -> Bool {
   false
 }
 
-/// Optional batch wait hook invoked at the end of a Tester frame's paint pass (before `drive_frame_hook`) when one
-/// or more newly requested images are still pending. All images in the same frame issue their load requests in
-/// parallel first, then share one wait budget; the hook polls `poll_done()` until it returns `true` or the shared
-/// deadline expires.
-pub fn set_image_wait_hook(hook : Option[(() -> Bool) -> Unit]) -> Unit {
+/// Optional batch wait hook factory invoked once per logical Tester frame (after paint issues all image requests
+/// concurrently, before `drive_frame_hook`). The returned waiter shares one monotonic deadline across every
+/// image-settle round of that logical frame, polling `poll_done()` until `true` or the shared deadline expires.
+pub fn set_image_wait_hook(hook : Option[() -> ((() -> Bool) -> Unit)]) -> Unit {
   image_wait_hook.v = hook
 }
 
@@ -709,8 +708,13 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
     paint_watch_of().touch()
   }
   let prev_drive_hook = drive_frame_hook.v
+  let prev_repaint = image_settle_repaint.v
   drive_frame_hook.v = None
+  if is_same {
+    image_settle_repaint.v = true
+  }
   on_frame(w, h, scale, now)
+  image_settle_repaint.v = prev_repaint
   drive_frame_hook.v = prev_drive_hook
   let sc = view_scene_last()
   if !is_same {
