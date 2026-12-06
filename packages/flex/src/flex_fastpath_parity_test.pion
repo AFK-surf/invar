@@ -1,4 +1,4 @@
-// Perf-95 Wave 2 differential & edge-case parity tests for `packages/flex`:
+// Perf-95 fast-path differential & edge-case parity tests for `packages/flex`:
 // - Packed `Align` in `Pool.flags` (bits 12..14) across all Align variants (incl. Baseline, FirstLineCenter,
 //   Stretch + PAST_MAX) and multi-round `FROZEN` bit preservation.
 // - Fused `resolve_flexible` Pass 1+2 and `!any_clamped` fast exit across single-round, multi-round clamp,
@@ -10,7 +10,7 @@
 
 fn f95_check(cond : Bool, msg : String) -> Unit {
   if !cond {
-    panic("perf95_flex_w2_test: " + msg)
+    panic("flex_fastpath_parity_test: " + msg)
   }
 }
 
@@ -79,7 +79,7 @@ fn f95_assert_trees_bits_eq(a : Node, b : Node, tag : String) -> Unit {
   }
 }
 
-test "perf95: round_layout_at matches naive round_layout to the exact IEEE-754 bit" {
+test "flex_fastpath: round_layout_at matches naive round_layout to the exact IEEE-754 bit" {
   let pos_inf = 1.0 / 0.0
   let neg_inf = -1.0 / 0.0
   let vals : Array[Double] = [
@@ -119,7 +119,7 @@ test "perf95: round_layout_at matches naive round_layout to the exact IEEE-754 b
   }
 }
 
-test "perf95: packed Pool.flags Align bits preserve all alignments, Stretch+PAST_MAX, and FROZEN across multi-round flex" {
+test "flex_fastpath: packed Pool.flags Align bits preserve all alignments, Stretch+PAST_MAX, and FROZEN across multi-round flex" {
   let all_aligns : Array[Align] = [
     Align::Auto,
     Align::FlexStart,
@@ -202,7 +202,7 @@ test "perf95: packed Pool.flags Align bits preserve all alignments, Stretch+PAST
   f95_check((c_flc.top - 18.0).abs() <= 1.0, "FirstLineCenter aligns to line ascent (got \{c_flc.top})")
 }
 
-test "perf95: resolve_flexible edge cases (no-clamp fast exit, lo>hi min wins, sum_factors<1, unfrozen==1, Inf)" {
+test "flex_fastpath: resolve_flexible edge cases (no-clamp fast exit, lo>hi min wins, sum_factors<1, unfrozen==1, Inf)" {
   // 1. Single-round no-clamp fast exit (grow) & shrink
   let r_grow = Node::new()
   r_grow.style.direction = FlexDirection::Row
@@ -285,7 +285,7 @@ test "perf95: resolve_flexible edge cases (no-clamp fast exit, lo>hi min wins, s
   f95_check(s1.width == 0.0 && s2.width == 0.0, "zero-basis shrink stays 0")
 }
 
-test "perf95: cached come_style refreshes after measure/gone_empty mutation and grid=0/2/3 parity" {
+test "flex_fastpath: cached come_style refreshes after measure/gone_empty mutation and grid=0/2/3 parity" {
   // 1. Measure callback mutates come_style mid-layout -> any_come and come_height still apply
   let col = Node::new()
   col.style.direction = FlexDirection::Column
@@ -340,4 +340,21 @@ test "perf95: cached come_style refreshes after measure/gone_empty mutation and 
       }
     }
   }
+}
+
+test "flex_fastpath: empty-leaf bounded min/max preserves bit-exact (c - p) + p parity with size_with_box" {
+  let root = Node::new()
+  root.style.direction = FlexDirection::Column
+  root.style.set_width(Dim::Pt(400.0))
+  root.style.set_height(Dim::Pt(400.0))
+  let child = Node::new()
+  child.style.set_min_height(Dim::Pt(242.46))
+  child.style.set_padding_top(Dim::Pt(47.051))
+  root.add(child)
+  let expected_ch = 242.46 - 47.051 + 47.051
+  compute(root, round=false)
+  f95_check(
+    child.cache_used == 8 && child.cache[7].to_bits() == expected_ch.to_bits(),
+    "empty-leaf fast path cache[7] must match size_with_box bit-for-bit (got=\{child.cache[7]}, expected=\{expected_ch})",
+  )
 }

@@ -1825,14 +1825,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           let cw = if known(w) {
             fmax(w - ipbw, 0.0) + ipbw
           } else if known(cb.min_w) || known(cb.max_w) {
-            clamp_size(ipbw, cb.min_w, cb.max_w)
+            clamp_size(ipbw, cb.min_w, cb.max_w) - ipbw + ipbw
           } else {
             ipbw
           }
           let ch = if known(h) {
             fmax(h - ipbh, 0.0) + ipbh
           } else if known(cb.min_h) || known(cb.max_h) {
-            clamp_size(ipbh, cb.min_h, cb.max_h)
+            clamp_size(ipbh, cb.min_h, cb.max_h) - ipbh + ipbh
           } else {
             ipbh
           }
@@ -2447,6 +2447,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let i = k * ITEM
       let n = flow[at[k]]
       if !fast {
+        // Record line index only during the perform pass, never during measure passes.
         n.marks = (n.marks & LO32) | (line_of[k].to_int64() << 32)
       }
       let iw = if row { f[i + MAIN] } else { f[i + CROSS] }
@@ -3645,7 +3646,8 @@ fn resolve_flexible(pool : Pool, a : Int, b : Int, sum_hyp : Double, space : Dou
     if !any_clamped {
       return
     }
-    // freeze the violators (all, when none)
+    // Freeze violators matching `total`'s sign (or all remaining if symmetric clamping cancelled to `total == 0.0`;
+    // the zero-violation fast path already returned above).
     left = false
     for k in a..<b {
       if (flags[k] & FROZEN) != 0 {
