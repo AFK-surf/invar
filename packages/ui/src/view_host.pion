@@ -4986,7 +4986,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   inst_owners.tree_painting = was_tree
   let n_made = self.ninst - start
   let len = n_made * inst_size
-  let inst = inst_copy(self.inst, start * inst_size, len)
+  let inst = if len == 0 { empty_view_inst } else { inst_copy(self.inst, start * inst_size, len) }
   let mut drawn_mid_x = 0.0
   let mut drawn_mid_y = 0.0
   if n_made > 0 {

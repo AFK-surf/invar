@@ -3673,9 +3673,9 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
   let n = s.starts.length()
   let xs = Array::make(n, 0.0)
   let line_of = Array::make(n, 0)
-  let line_start = []
-  let line_end = []
-  let line_w = []
+  let line_start = Array::with_capacity(1)
+  let line_end = Array::with_capacity(1)
+  let line_w = Array::with_capacity(1)
   let may_lead = wrap && !s.lead.is_empty() && s.bidi is Option::None
   let leads : Array[Double] = if may_lead { [] } else { empty_shape_doubles }
   let lines = break_text_lines(s, text, max_w, indent, set, wrap, true, xs, line_of, leads, line_start, line_end, line_w)

@@ -348,7 +348,7 @@ fn Node::new() -> Node {
     text: "",
     shorter: no_words,
     font_size: 14.0,
-    weight: 400,
+    weight: weight_regular,
     color: 0x000000FFL,
     wrap: true,
     center: false,
@@ -696,7 +696,7 @@ fn Node::reset_words(self : Node) -> Unit {
   self.text = ""
   self.shorter = no_words
   self.font_size = 14.0
-  self.weight = 400
+  self.weight = weight_regular
   self.color = 0x000000FFL
   self.wrap = true
   self.center = false
