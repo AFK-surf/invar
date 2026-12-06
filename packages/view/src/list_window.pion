@@ -2219,6 +2219,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (where the scroll was as the anchor was last put: what it moved by since, carried to the anchor)
   let anchor_x : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  // (whether `self.reacts` observed the scroll at a different offset since the last `anchor_put`, so a round-trip scroll
+  // that evicts the old anchor and returns to the exact same `anchor_x` still re-anchors onto previously visible rows)
+  let scrolled_from_anchor = signals::ref_new(false)
   // (an ask put back by the last fill as it was cut short by its foot still going down (the fill's end): not at its
   // foot meanwhile, nothing following it; and the ask so put back, which the hand lets go of)
   let ask_cut = signals::ref_new(false)
@@ -3337,8 +3340,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     shown_now.extend(now)
   }
   // (those that show as they were measured, or as they were counted and came out so: what was seen as it is, which
-  // holds where the column is as it is moved, before one come in over it measured otherwise)
-  let seen_rows : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  // holds where the column is as it is moved, before one come in over it measured otherwise. Value is `0` once settled
+  // by `s.fill`, or `self.tree.alone_pass` when first confirmed in `alone_asks` so a sibling triggering `s.fill` in the
+  // same layout pass never mistakes a freshly revealed row for one that was already visible before the scroll move.)
+  let seen_rows : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let row_seen_before = fn(k : Int) -> Bool {
+    match collections::ordered_map_get_mapkey(seen_rows, k) {
+      Some(p) => p < self.tree.alone_pass
+      Option::None => false
+    }
+  }
   // (the anchor put where the top of what shows is `top`, `vh` of it showing, the scroll at `x` then, by the blocks as
   // they are counted now: the first that holds what shows, how far down its top the top of what shows is; what is
   // measured anew over it from now on moving none of what shows. One never measured holds nothing sure, the top of what
@@ -3371,6 +3382,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Option::None
     }
     anchor_x.v = Some(x)
+    scrolled_from_anchor.v = false
     anchor_else.clear()
     anchor_else_start.clear()
     anchor_else_h.clear()
@@ -4173,7 +4185,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       laid_again()
       return
     }
-    let raw_x = top_now(all, signals::untracked(at))
+    let cur_x = signals::untracked(at)
+    if anchor_x.v is Some(was) && (cur_x - was).abs() > 0.000001 {
+      scrolled_from_anchor.v = true
+    }
+    let raw_x = top_now(all, cur_x)
     let max_x = foot_top(all, vh)
     let x = dclamp(raw_x, 0.0, max_x)
     // (what was seen and still meets where it shows is sure where it is: kept, what comes in going out from it)
@@ -4311,7 +4327,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // (moved by the hand, the wheel or a fling since: the anchor taken again where it is now, by what is counted now,
     // before what comes to show is measured; not moved, the one it had, whatever came or went over it)
     match anchor_x.v {
-      Some(was) if !held && !glided && !refollow && (x - was).abs() > 0.000001 => {
+      Some(was) if !held && !glided && !refollow && ((x - was).abs() > 0.000001 || scrolled_from_anchor.v) => {
         // (moved by the hand: held where it was no more, nor by what was pressed; held by a field in a row, let go
         // of as the hand brings it back to its foot; an ask this list put back as it was cut short by its foot still
         // going down let go of, the list where the hand put it: not one its page gave anew)
@@ -4356,7 +4372,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           let mut seen = j
           while seen < all.length() &&
           all.top(seen) < at_now + vh &&
-          !(collections::ordered_map_contains_mapkey(seen_rows, all.key(seen)) && holds(all.key(seen))) {
+          !(row_seen_before(all.key(seen)) && holds(all.key(seen))) {
             seen = seen + 1
           }
           let j = if seen < all.length() && all.top(seen) < at_now + vh { seen } else { j }
@@ -4366,14 +4382,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           let mut unseen_between = false
           if j < i && i < all.length() {
             for q in (j + 1)..<i {
-              if !collections::ordered_map_contains_mapkey(seen_rows, all.key(q)) {
+              if !row_seen_before(all.key(q)) {
                 unseen_between = true
                 break
               }
             }
           }
           let j = if unseen_between &&
-          collections::ordered_map_contains_mapkey(seen_rows, all.key(i)) &&
+          row_seen_before(all.key(i)) &&
           holds(all.key(i)) &&
           all.top(i) < at_now + vh {
             i
@@ -5303,7 +5319,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let mut incomplete = past_made_at(top, vh, made.untracked())
     for k in shown_now {
       if row_ready(k) {
-        seen_rows.set(k, true)
+        seen_rows.set(k, 0)
       } else {
         incomplete = true
       }
@@ -7481,7 +7497,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   heights_changed.push(k)
                   tell()
                 }
-                seen_rows.set(k, true)
+                if !collections::ordered_map_contains_mapkey(seen_rows, k) {
+                  seen_rows.set(k, self.tree.alone_pass)
+                }
                 false
               }
             }

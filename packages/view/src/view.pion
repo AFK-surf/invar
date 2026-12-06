@@ -642,6 +642,7 @@ pub struct Tree {
   mut binding_reading : Int
   alone_due : Array[Int]
   priv mut alone_at : Int
+  mut alone_pass : Int
   alone_laid : Array[(Int, Int)]
   alone_asks : collections::OrderedMap[Int, () -> Bool]
   rows_named : collections::OrderedMap[Int, (NodeId, () -> Int, () -> Int)]
@@ -1048,6 +1049,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     binding_reading: -1,
     alone_due: [],
     alone_at: 0,
+    alone_pass: 1,
     alone_laid: [],
     alone_asks: collections::ordered_map_new(),
     rows_named: collections::ordered_map_new(),
@@ -6911,6 +6913,9 @@ fn Tree::measured_now(self : Tree) -> Unit {
   signals::untracked(fn() {
     self.bound_at(at)
     if self.layout_due && self.measured_gen < 0 {
+      if self.laid_depth == 0 {
+        self.alone_pass = self.alone_pass + 1
+      }
       let prev_room = current_tree_room_ref.v
       current_tree_room_ref.v = Some(self.room)
       let g = flex::computes() + 1
@@ -14716,6 +14721,7 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
 fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
   if self.laid_depth == 0 {
     self.laid_passes = 0
+    self.alone_pass = self.alone_pass + 1
   }
   self.laid_depth = self.laid_depth + 1
   self.laid_out_inner(upto)
