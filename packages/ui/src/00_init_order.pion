@@ -3656,6 +3656,12 @@ let view_due_at : signals::Ref[String] = signals::ref_new("")
 
 // origin: view_host.pion:240:1:39:39
 let view_blocks : ByNode[ViewBlock] = ByNode::new()
+let empty_view_inst : FixedArray[Double] = []
+let view_inst_spare_max_n : Int = 32
+let view_inst_spare : Array[Array[FixedArray[Double]]] = collections::arr_makei(33, fn(_) { [] })
+let view_glyphs_spare : Array[UnplacedGlyphs] = []
+let view_kept_spare : Array[KeptGlyphs] = []
+let weight_regular : Int = 400
 
 // origin: view_host.pion:246:1:53:72
 let lift_shadow_uncut : signals::Ref[Option[(view::NodeId, Int)]] = signals::ref_new(None)

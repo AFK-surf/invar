@@ -4732,9 +4732,14 @@ def cmd_diff(args):
 
     need_diff_img = bool(args.out or args.sbs)
     diff_rgba = bytearray(total_pixels * 4) if need_diff_img else None
+    tile_size = 64
+    tiles_x = (w + tile_size - 1) // tile_size if w > 0 else 0
+    tiles_y = (h + tile_size - 1) // tile_size if h > 0 else 0
+    tile_changed = [0] * (tiles_x * tiles_y)
 
     for y in range(h):
         row_off = y * w * 4
+        tile_row = (y // tile_size) * tiles_x
         for x in range(w):
             o = row_off + x * 4
             dr = abs(b1[o] - b2[o])
@@ -4748,6 +4753,7 @@ def cmd_diff(args):
                 max_delta = dmax
             if dmax > thresh:
                 changed_pixels += 1
+                tile_changed[tile_row + (x // tile_size)] += 1
                 if x < min_x:
                     min_x = x
                 if x > max_x:
@@ -4774,6 +4780,22 @@ def cmd_diff(args):
     changed_ratio = (changed_pixels / total_pixels) if total_pixels else 0.0
     bbox = [min_x, min_y, max_x - min_x + 1, max_y - min_y + 1] if changed_pixels > 0 else None
     identical = (max_delta == 0)
+    tile_max_diff_ratio = 0.0
+    worst_tile = None
+    if changed_pixels > 0:
+        for ty in range(tiles_y):
+            ty0 = ty * tile_size
+            th = min(tile_size, h - ty0)
+            tbase = ty * tiles_x
+            for tx in range(tiles_x):
+                cnt = tile_changed[tbase + tx]
+                if cnt > 0:
+                    tx0 = tx * tile_size
+                    tw = min(tile_size, w - tx0)
+                    ratio = cnt / (tw * th)
+                    if ratio > tile_max_diff_ratio:
+                        tile_max_diff_ratio = ratio
+                        worst_tile = [tx0, ty0, tw, th]
 
     if args.out and diff_rgba is not None:
         encode_png_rgba(args.out, w, h, diff_rgba)
@@ -4806,6 +4828,10 @@ def cmd_diff(args):
         "total_pixels": total_pixels,
         "changed_pixels": changed_pixels,
         "changed_ratio": round(changed_ratio, 6),
+        "tile_size": tile_size,
+        "tile_max_diff_ratio": round(tile_max_diff_ratio, 6),
+        "tile_max_diff_pct": round(tile_max_diff_ratio * 100.0, 2),
+        "worst_tile": worst_tile,
         "max_delta": max_delta,
         "mae": round(mae, 6),
         "psnr": psnr,
@@ -4820,7 +4846,15 @@ def cmd_diff(args):
     if args.json:
         emit_json(res)
     else:
-        print(f"diff {w}x{h}: changed={changed_pixels}/{total_pixels} ({changed_ratio*100:.2f}%), max_delta={max_delta}, mae={mae:.4f}, psnr={psnr}")
+        tile_info = (
+            f", tile_max={tile_max_diff_ratio*100:.2f}%@{worst_tile}"
+            if worst_tile is not None
+            else ", tile_max=0.00%"
+        )
+        print(
+            f"diff {w}x{h}: changed={changed_pixels}/{total_pixels} ({changed_ratio*100:.2f}%){tile_info}, "
+            f"max_delta={max_delta}, mae={mae:.4f}, psnr={psnr}"
+        )
     return 0
 
 

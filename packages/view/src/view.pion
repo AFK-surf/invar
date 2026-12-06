@@ -17785,8 +17785,30 @@ pub fn Tree::each_drawn_scaled_box(
   )
 }
 
+fn text_has_non_blank(s : String) -> Bool {
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    let (ch, next) = utf16::cursor_step(s, i)
+    i = next
+    if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
+      return true
+    }
+  }
+  false
+}
+
+fn runs_have_non_blank(runs : Array[text::Run]) -> Bool {
+  for r in runs {
+    if text_has_non_blank(r.text) {
+      return true
+    }
+  }
+  false
+}
+
 ///|
-/// Zero-`Content` audit walk delivering geometry, `hosted`, and whether the node has non-bone text or rich runs.
+/// Zero-`Content` audit walk delivering geometry, `hosted`, and whether the node has non-bone visible (non-blank) text or rich runs.
 /// Callback argument order: `(id, x, y, w, h, alpha, scale, hosted, has_text_data)`.
 pub fn Tree::each_drawn_audit_box(
   self : Tree,
@@ -17797,12 +17819,12 @@ pub fn Tree::each_drawn_audit_box(
     let n = nodes[node_at]
     match n.content {
       Some(c) => {
-        let has_text = c.bones == 0L && (c.words != "" || !c.runs.is_empty())
+        let has_text = c.bones == 0L && ((c.words != "" && text_has_non_blank(c.words)) || (!c.runs.is_empty() && runs_have_non_blank(c.runs)))
         f(c.id, x, y, c.w, c.h, a, s, c.hosted, has_text)
       }
       None => {
         let look = n.look
-        let has_text = look.words != "" || !look.extra_part.runs.is_empty()
+        let has_text = (look.words != "" && text_has_non_blank(look.words)) || (!look.extra_part.runs.is_empty() && runs_have_non_blank(look.extra_part.runs))
         f(n.draw_id, x, y, n.lw, n.lh, a, s, n.hosted, has_text)
       }
     }

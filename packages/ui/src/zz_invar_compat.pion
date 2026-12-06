@@ -642,7 +642,7 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
     }
   }
   if polled_ready {
-    view_blocks.clear()
+    view_blocks_clear_all()
     paint_watch_of().touch()
   }
   on_frame(w, h, scale, now)
@@ -800,7 +800,7 @@ pub fn reset_glyph_atlas() -> Unit {
   glyphs_ahead_laid_bases.clear()
   paint_ahead_clear()
   fake_ahead_paint_count.v = 0
-  view_blocks.clear()
+  view_blocks_clear_all()
   ride_kept.clear()
   words_forgotten()
   outside_came()
@@ -829,7 +829,7 @@ pub fn reset_glyph_atlas() -> Unit {
   glyphs_ahead_laid_bases.clear()
   paint_ahead_clear()
   fake_ahead_paint_count.v = 0
-  view_blocks.clear()
+  view_blocks_clear_all()
   ride_kept.clear()
   view_due.v.set(view_due.v.untracked() + 1)
 }
@@ -1498,7 +1498,7 @@ let view_blocks_enabled : signals::Ref[Bool] = signals::ref_new(true)
 pub fn set_view_blocks_enabled(on : Bool) -> Unit {
   view_blocks_enabled.v = on
   if !on {
-    view_blocks.clear()
+    view_blocks_clear_all()
   }
 }
 

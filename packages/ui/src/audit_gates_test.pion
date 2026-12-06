@@ -433,6 +433,43 @@ test "gate 4: unseen_press_faults catches alpha=0 clickable button and passes in
   let faults = t_bad.unseen_press_faults()
   debug_assert(any_fault_prefix(faults, "unseen_press:"), "expected unseen_press: fault for alpha=0 clickable button")
   t_bad.dispose()
+
+  // Dynamic fade-out (alpha 1.0 -> 0.0) with takes_unseen=true must be caught once faded out,
+  // and disabling presses must clear the fault immediately.
+  let vis = signals::signal(1.0)
+  let active = signals::signal(true)
+  let t_fade = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b
+      .width(view::Live::Is(Some(80.0)))
+      .height(view::Live::Is(Some(40.0)))
+      .alpha(view::Live::By(fn() { vis.get() }))
+      .takes_unseen(view::Live::Is(true))
+      .presses(view::Live::By(fn() { active.get() }))
+      .on_press(fn() {})
+    })
+  }, unseen_press_held=false, unnamed_press_held=false)
+  t_fade.assert_unseen_press(label="before-fade-out")
+  vis.set(0.0)
+  t_fade.frame()
+  debug_assert(any_fault_prefix(t_fade.unseen_press_faults(), "unseen_press:"), "expected unseen_press: fault after dynamic fade-out to alpha=0")
+  active.set(false)
+  t_fade.frame()
+  t_fade.assert_unseen_press(label="after-fade-out-presses-disabled")
+  t_fade.dispose()
+
+  // Whitespace-only label inside a pressable button must still be caught by unnamed_press_faults.
+  let t_blank = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b
+      .width(view::Live::Is(Some(80.0)))
+      .height(view::Live::Is(Some(40.0)))
+      .words(view::Live::Is("   \t\n "))
+      .on_press(fn() {})
+    })
+  }, unnamed_press_held=false)
+  debug_assert(t_blank.unnamed_press_faults().length() == 1, "whitespace-only text must not satisfy unnamed_press_faults")
+  t_blank.dispose()
 }
 
 test "gate 5: focus_visible_faults passes visible focused node and catches offscreen focused node" {
