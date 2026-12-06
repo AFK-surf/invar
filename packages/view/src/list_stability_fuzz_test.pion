@@ -1226,11 +1226,57 @@ fn lsf_stream4(seed : UInt64, steps : Int) -> Unit {
 }
 
 test "list stability fuzz 4: the wheel amid quiet changes" {
-  // (252: a row changed out of sight, brought in by the wheel under one measured as it was counted, once moved what
-  // showed)
-  for seed in [41UL, 42UL, 252UL] {
+  // (252, 54, 1170: a row changed out of sight, brought in by the wheel under one measured as it was counted in the
+  // same layout pass, once moved what showed; 4977: scrolling away without a fill and back to the exact same `anchor_x`
+  // once reused the evicted anchor instead of re-anchoring on previously visible rows)
+  for seed in [41UL, 42UL, 54UL, 252UL, 1170UL, 4977UL] {
     lsf_stream4(seed, 60)
   }
+}
+
+test "list stability: wheel up after quiet offscreen height edit does not anchor on freshly revealed sibling" {
+  // Measure rows 0..35 first so later wheels across them do not trigger `s.fill`, leaving `anchor` stale above.
+  let r = lsf_rig(60, lsf_say(est=50.0), fn(_) { 50.0 })
+  for y in [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0, 1200.0] {
+    r.scroll.put(y)
+    r.tick(2)
+  }
+  // Settle at y=1000 (rows 20..25 visible, anchor=r20), then wheel down twice (+60, +60 -> y=1120) so r20 and r21
+  // leave the viewport while all newly exposed bottom rows match their cached height (no `s.fill` runs).
+  r.scroll.put(1000.0)
+  r.tick(2)
+  r.wheel_step(60.0, "down 1")
+  r.wheel_step(60.0, "down 2")
+  // Quietly grow r21 while offscreen; r20 above it stays at its cached height 50.
+  r.set_h(21, 80.0, false)
+  // Wheel back up -90 (y=1030, != anchor_x 1000) revealing both r20 (unchanged, `alone_asks` -> false) and r21
+  // (changed, `alone_asks` -> true). Previously visible r22.. must move by exactly +90pt, not +120pt.
+  r.wheel_step(-90.0, "up revealing unchanged+changed")
+  r.rest()
+  r.check_rest("rest")
+  r.done("freshly revealed sibling")
+}
+
+test "list stability: round-trip wheel returning to exact anchor_x after offscreen height edit keeps visible rows steady" {
+  // Pre-measure rows around y=1000..1400 so wheels between them do not run `s.fill`.
+  let r = lsf_rig(60, lsf_say(est=50.0), fn(_) { 50.0 })
+  for y in [800.0, 1000.0, 1200.0] {
+    r.scroll.put(y)
+    r.tick(2)
+  }
+  // Settle at y=1000 (anchor=r20, anchor_x=1000).
+  r.scroll.put(1000.0)
+  r.tick(2)
+  // Wheel down +80 (y=1080) evicting r20 offscreen without triggering `s.fill` (`anchor_x` stays 1000).
+  r.wheel_step(80.0, "leave anchor_x")
+  // Quietly grow evicted anchor r20 while offscreen.
+  r.set_h(20, 85.0, false)
+  // Wheel back up -80 returning to the EXACT same offset y=1000 == anchor_x.
+  // Previously visible rows (r22..) must shift by exactly +80pt, not +115pt.
+  r.wheel_step(-80.0, "return to exact anchor_x")
+  r.rest()
+  r.check_rest("rest")
+  r.done("round-trip exact anchor_x")
 }
 
 ///|
