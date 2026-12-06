@@ -3070,7 +3070,7 @@ int main(void) {
 
         // (a2) Dark-mode wide capsule (w=280pt -> hx=140, 2*nx+1=35 > 32 lanes) with 10x10 off-grid white patch
         // across 5 y-phases: verifies ad_peak_tex allocation, 32-lane reduction accuracy (min_luma >= 235),
-        // non-lifting baseline without white patch (<= 190), and safe fallback when ad_peak_prog == 0.
+        // and non-lifting baseline without white patch (<= 190).
         {
           double prev_w = cur_w, prev_h = cur_h, prev_sc = cur_scale;
           cur_scale = 1.0; cur_w = (double)fb_w; cur_h = (double)fb_h;
