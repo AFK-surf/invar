@@ -302,7 +302,6 @@ test "alloc: pool room reserved for a flow one longer each time grows geometrica
     item: empty_box(),
     count: 0,
     at: [],
-    aligns: [],
     f: [],
     flags: [],
     line_of: [],

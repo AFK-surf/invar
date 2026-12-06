@@ -153,6 +153,17 @@ let FITS : Int = 128
 // origin: layout.mbt:1143:1:24:22
 let PAST_MAX : Int = 256
 
+// Packed item alignment in `Pool::flags` (bits 12..14), avoiding an RC-managed `Array[Align]`.
+let ALIGN_SHIFT : Int = 12
+let ALIGN_OTHER : Int = 0
+let ALIGN_CENTER : Int = 1
+let ALIGN_END : Int = 2
+let ALIGN_BASELINE : Int = 3
+let ALIGN_FIRST_LINE_CENTER : Int = 4
+
+// IEEE-754 bit pattern of -0.0 (used for bit-exact zero-offset checks in `round_layout_at`).
+let NEG_ZERO_BITS : Int64 = (-0.0).to_bits()
+
 // origin: layout.mbt:1176:1:27:27
 let pools : Array[Pool] = []
 
