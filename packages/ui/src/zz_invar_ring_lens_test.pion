@@ -65,6 +65,8 @@ test "view_ring_take keeps lens_open hdr_idx aligned when same node has content_
   t.dispose()
 }
 
+// Regression guard (passes on base too): verifies closing lens_open before same-node rings
+// does not break parent content_lens enclosing a descendant child's View::ring.
 test "parent content_lens still encloses descendant child View::ring" {
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
@@ -102,5 +104,61 @@ test "parent content_lens still encloses descendant child View::ring" {
     i += 1
   }
   rl_check((lens_child_n - 2.0).abs() < 0.01, "parent lens must enclose child ground + child outer ring (child_n == 2), got \{lens_child_n}")
+  t.dispose()
+}
+
+// Regression test for ride / list_riding close_down path: a node inside a scrollable row with both
+// active content_lens and its own View::ring must close its lens before re-emitting its own ring
+// on both initial and subsequent frames (child_n == 1, outer ring emitted after the lens range).
+test "view_ring_take + close_down keeps same-node ring outside content_lens inside scroll rows" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      let _ = scroll_box(root, fn(col : view::View) -> Unit {
+        for i in 0..<3 {
+          let _ = col.box(fn(row : view::View) -> Unit {
+            let _ = row.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0))).ground(view::Live::Is(0xEEEEEEFFL))
+            if i == 2 {
+              let _ = row.box(fn(card : view::View) -> Unit {
+                let _ = card
+                .width(view::Live::Is(Some(140.0)))
+                .height(view::Live::Is(Some(30.0)))
+                .radius(view::Live::Is(8.0))
+                .ground(view::Live::Is(0xFFFFFFFFL))
+                .ring(view::Live::Is((2.0, 1.0, 0x007AFFFFL)))
+                .content_lens(view::Live::Is(paint::ContentLens::{ blur: 2.0, refraction: 6.0, bezel: 12.0, alpha: 1.0 }))
+                let _ = card.box(fn(ch : view::View) -> Unit {
+                  let _ = ch.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(20.0))).ground(view::Live::Is(0xFF3B30FFL))
+                })
+              })
+            }
+          })
+        }
+      })
+    },
+    w=300.0,
+    h=200.0,
+    scale=2.0,
+  )
+  for pass in 0..<2 {
+    t.frame()
+    let sc = t.scene()
+    let mut lens_idx = -1
+    let mut lens_child_n = -1.0
+    let mut i = 0
+    while i < sc.ninst {
+      let b = i * inst_size
+      if sc.inst[b + 5].to_double() == 8.0 {
+        lens_idx = i
+        lens_child_n = sc.inst[b + 12].to_double()
+        break
+      }
+      i += 1
+    }
+    rl_check(lens_idx >= 0, "scroll pass \{pass}: expected kind == 8 lens header")
+    rl_check((lens_child_n - 1.0).abs() < 0.01, "scroll pass \{pass}: expected lens child_n == 1 (outer ring outside own lens), got \{lens_child_n}")
+    let after_lens = sc.ninst - (lens_idx + 1 + lens_child_n.to_int())
+    rl_check(after_lens >= 1, "scroll pass \{pass}: expected card outer ring after lens range, got \{after_lens}")
+  }
   t.dispose()
 }
