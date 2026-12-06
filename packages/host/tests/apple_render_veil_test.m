@@ -1050,6 +1050,197 @@ int main(void) {
       }
       mb_render_set_size(400, 300, 2);
     }
+
+    // Whole-aperture convex-dome liquid refraction (kind == 6, bezel < 0 -> disp = +surfaceNormal * domeMag):
+    // A circular droplet centered at (80, 80, r=40) straddling a blue/red vertical boundary at x=110 must pull
+    // red INWARD to x=105 (left of x=110), whereas standard positive bezel (+24) pushes blue OUTWARD to x=114.
+    {
+      int f0 = failed;
+      mb_render_set_size(160, 160, 2);
+      float a[3 * MB_INST];
+      for (int mode = 0; mode < 2; mode++) {
+        rect_at(a + 0 * MB_INST, 0, 0, 110, 160, 0, 0.0f, 0.2f, 1.0f, 0);
+        rect_at(a + 1 * MB_INST, 110, 0, 50, 160, 0, 1.0f, 0.1f, 0.1f, 0);
+        rect_at(a + 2 * MB_INST, 40, 40, 80, 80, 6, 1.0f, 1.0f, 1.0f, -1);
+        a[2 * MB_INST + 4] = 40.0f;       // radius
+        a[2 * MB_INST + 6] = 1.0f;        // saturation
+        a[2 * MB_INST + 7] = 0.0f;        // blur = 0 for sharp refraction verification
+        a[2 * MB_INST + 11] = 48.0f / 255.0f; // tint alpha = 0x30
+        a[2 * MB_INST + 12] = 0.5f;       // rim
+        a[2 * MB_INST + 13] = (mode == 0) ? -24.0f : 24.0f; // bezel (<0 convex dome, >0 standard edge bevel)
+        a[2 * MB_INST + 14] = 0.0f;       // spot
+        a[2 * MB_INST + 15] = 1.0f;       // alpha
+        a[2 * MB_INST + 21] = 20.0f;      // refraction
+        a[2 * MB_INST + 22] = 0.0f;       // chroma
+        a[2 * MB_INST + 23] = 0.0f;       // merge (single droplet)
+        a[2 * MB_INST + 36] = 40.0f; a[2 * MB_INST + 37] = 40.0f;
+        a[2 * MB_INST + 38] = 40.0f; a[2 * MB_INST + 39] = 40.0f;
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        mb_host_render_dirty(0, 0, 160, 160);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        int pw = 0, ph = 0;
+        uint8_t *px = read_texture(canvas, &pw, &ph);
+        CHECK(px != NULL && pw == 320 && ph == 320);
+        if (px) {
+          // BGRA8Unorm at y=80pt (160px): x=105pt (210px, left of x=110) and x=114pt (228px, right of x=110)
+          uint8_t *p_left = px + (160 * pw + 210) * 4;
+          uint8_t *p_right = px + (160 * pw + 228) * 4;
+          if (mode == 0) {
+            // Convex dome pulls exterior red INWARD across x=110 to x=105pt
+            CHECK((int)p_left[2] > (int)p_left[0] + 50);
+          } else {
+            // Standard positive bezel samples inward, pulling blue OUTWARD across x=110 to x=114pt
+            CHECK((int)p_right[0] > (int)p_right[2] + 50);
+          }
+          free(px);
+        }
+      }
+      mb_render_set_size(400, 300, 2);
+      if (failed == f0) {
+        printf("apple_render_veil_test: convex_dome_minification ok (bezel<0 pulls inward, bezel>0 pushes outward)\n");
+      }
+    }
+
+    // Non-capsule rounded rectangle (240x220, r=16) with convex-dome refraction (bezel=-24, refraction=20)
+    // over a smooth horizontal red->blue ramp: straddling the 45-deg top-left medial diagonal (x-x0 == y-y0)
+    // must show continuous medial-spine color with ZERO X-shaped normal-jump tear (max_diag_diff <= 14/255).
+    {
+      int f0 = failed;
+      mb_render_set_size(280, 260, 2);
+      float a[29 * MB_INST];
+      int n = 0;
+      // 28 vertical 10pt gradient bands from pure red (left) to pure blue (right)
+      for (int b = 0; b < 28; b++) {
+        float t = (float)b / 27.0f;
+        rect_at(a + n * MB_INST, (float)(b * 10), 0, 10, 260, 0, 1.0f - t, 0.2f, t, 0);
+        n++;
+      }
+      rect_at(a + n * MB_INST, 20, 20, 240, 220, 6, 1.0f, 1.0f, 1.0f, -1);
+      a[n * MB_INST + 4] = 16.0f;
+      a[n * MB_INST + 6] = 1.0f;
+      a[n * MB_INST + 7] = 0.0f;
+      a[n * MB_INST + 11] = 48.0f / 255.0f;
+      a[n * MB_INST + 12] = 0.5f;
+      a[n * MB_INST + 13] = -24.0f;
+      a[n * MB_INST + 14] = 0.0f;
+      a[n * MB_INST + 15] = 1.0f;
+      a[n * MB_INST + 21] = 20.0f;
+      a[n * MB_INST + 22] = 0.0f;
+      a[n * MB_INST + 23] = 0.0f;
+      a[n * MB_INST + 36] = 16.0f; a[n * MB_INST + 37] = 16.0f;
+      a[n * MB_INST + 38] = 16.0f; a[n * MB_INST + 39] = 16.0f;
+      n++;
+      glass_forget(); shown_ok = 0; canvas_ok = 0;
+      mb_host_render_dirty(0, 0, 280, 260);
+      mb_render_present(a, n, 1, 1, 1); present_drain();
+      int pw = 0, ph = 0;
+      uint8_t *px = read_texture(canvas, &pw, &ph);
+      CHECK(px != NULL && pw == 560 && ph == 520);
+      int max_diag_diff = 0;
+      if (px) {
+        // Sample pairs 2pt apart across the top-left diagonal d in [24, 96]pt
+        for (int d = 24; d <= 96; d += 8) {
+          int x1 = (20 + d + 1) * 2, y1 = (20 + d - 1) * 2;
+          int x2 = (20 + d - 1) * 2, y2 = (20 + d + 1) * 2;
+          uint8_t *p1 = px + (y1 * pw + x1) * 4;
+          uint8_t *p2 = px + (y2 * pw + x2) * 4;
+          for (int c = 0; c < 3; c++) {
+            int df = abs((int)p1[c] - (int)p2[c]);
+            if (df > max_diag_diff) max_diag_diff = df;
+          }
+        }
+        CHECK(max_diag_diff <= 14);
+        free(px);
+      }
+      mb_render_set_size(400, 300, 2);
+      if (failed == f0) {
+        printf("apple_render_veil_test: convex_dome_rect_no_diagonal_seam ok (240x220 r=16 max_diag_diff=%d/255)\n", max_diag_diff);
+      }
+    }
+
+    // Wide capsule (186x44, r=22) with medial-spine convex-dome refraction (bezel=-24, refraction=16):
+    // 1) A horizontal color boundary across the vertical midline (x=120 +/- 2pt and [90..150]pt) must stay
+    //    straight with < 1pt V-kink (<= 2px @ 2x) — catches pure-radial center V-creases.
+    // 2) A vertical color boundary on the straight midsection (x=96pt, y in [36..64]pt) must stay straight
+    //    with < 1pt horizontal bow (<= 2px @ 2x) — catches pure-radial barrel distortion.
+    {
+      int f0 = failed;
+      mb_render_set_size(240, 100, 2);
+      int max_h_kink_px = 0, max_v_bow_px = 0;
+      for (int pass = 0; pass < 2; pass++) {
+        float a[3 * MB_INST];
+        if (pass == 0) {
+          // Horizontal red/blue boundary at y=36pt (14pt above capsule horizontal spine y=50pt)
+          rect_at(a + 0 * MB_INST, 0, 0, 240, 36, 0, 1.0f, 0.0f, 0.0f, 0);
+          rect_at(a + 1 * MB_INST, 0, 36, 240, 64, 0, 0.0f, 0.0f, 1.0f, 0);
+        } else {
+          // Vertical red/blue boundary at x=96pt (24pt left of center on the straight midsection)
+          rect_at(a + 0 * MB_INST, 0, 0, 96, 100, 0, 1.0f, 0.0f, 0.0f, 0);
+          rect_at(a + 1 * MB_INST, 96, 0, 144, 100, 0, 0.0f, 0.0f, 1.0f, 0);
+        }
+        rect_at(a + 2 * MB_INST, 27, 28, 186, 44, 6, 1.0f, 1.0f, 1.0f, -1);
+        a[2 * MB_INST + 4] = 22.0f;
+        a[2 * MB_INST + 6] = 1.0f;
+        a[2 * MB_INST + 7] = 0.0f;
+        a[2 * MB_INST + 11] = 48.0f / 255.0f;
+        a[2 * MB_INST + 12] = 0.5f;
+        a[2 * MB_INST + 13] = -24.0f;
+        a[2 * MB_INST + 14] = 0.0f;
+        a[2 * MB_INST + 15] = 1.0f;
+        a[2 * MB_INST + 21] = 16.0f;
+        a[2 * MB_INST + 22] = 0.0f;
+        a[2 * MB_INST + 23] = 0.0f;
+        a[2 * MB_INST + 36] = 22.0f; a[2 * MB_INST + 37] = 22.0f;
+        a[2 * MB_INST + 38] = 22.0f; a[2 * MB_INST + 39] = 22.0f;
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        mb_host_render_dirty(0, 0, 240, 100);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        int pw = 0, ph = 0;
+        uint8_t *px = read_texture(canvas, &pw, &ph);
+        CHECK(px != NULL && pw == 480 && ph == 200);
+        if (px) {
+          if (pass == 0) {
+            int min_y = 9999, max_y = -1;
+            int xs[5] = { 90, 118, 120, 122, 150 };
+            for (int i = 0; i < 5; i++) {
+              int xpx = xs[i] * 2;
+              int edge_y = -1;
+              for (int ypx = 60; ypx <= 130; ypx++) {
+                uint8_t *p = px + (ypx * pw + xpx) * 4;
+                if (p[0] > p[2]) { edge_y = ypx; break; }
+              }
+              CHECK(edge_y >= 60);
+              if (edge_y < min_y) min_y = edge_y;
+              if (edge_y > max_y) max_y = edge_y;
+            }
+            max_h_kink_px = max_y - min_y;
+            CHECK(max_h_kink_px <= 2);
+          } else {
+            int min_x = 9999, max_x = -1;
+            int ys[5] = { 36, 43, 50, 57, 64 };
+            for (int i = 0; i < 5; i++) {
+              int ypx = ys[i] * 2;
+              int edge_x = -1;
+              for (int xpx = 140; xpx <= 240; xpx++) {
+                uint8_t *p = px + (ypx * pw + xpx) * 4;
+                if (p[0] > p[2]) { edge_x = xpx; break; }
+              }
+              CHECK(edge_x >= 140);
+              if (edge_x < min_x) min_x = edge_x;
+              if (edge_x > max_x) max_x = edge_x;
+            }
+            max_v_bow_px = max_x - min_x;
+            CHECK(max_v_bow_px <= 2);
+          }
+          free(px);
+        }
+      }
+      mb_render_set_size(400, 300, 2);
+      if (failed == f0) {
+        printf("apple_render_veil_test: convex_dome_wide_capsule_no_kink ok (186x44 h_kink=%dpx v_bow=%dpx @2x)\n",
+               max_h_kink_px, max_v_bow_px);
+      }
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;

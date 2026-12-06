@@ -3273,6 +3273,158 @@ int main(void) {
         }
       }
 
+      // Whole-aperture medial-spine convex-dome liquid refraction (kind == 6, bezel < 0) parity on GLES3:
+      // (a) circle straddling blue/red boundary at x=110 pulls red inward to x=105 (bezel=-24) vs outward blue at x=114 (bezel=+24);
+      // (b) 180x140 r=16 non-capsule rect over red->blue gradient bands has zero diagonal X-seam across x-x0 == y-y0;
+      // (c) 130x36 r=18 wide capsule has zero midline V-kink on horizontal edge and zero barrel bow on vertical edge.
+      {
+        int f0 = failed;
+        double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+        cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+        for (int mode = 0; mode < 2; mode++) {
+          float a[3 * MB_INST];
+          rect_at(a + 0 * MB_INST, 0, 0, 110, cur_h, 0, 0.0f, 0.2f, 1.0f, 0, cur_w, cur_h);
+          rect_at(a + 1 * MB_INST, 110, 0, cur_w - 110, cur_h, 0, 1.0f, 0.1f, 0.1f, 0, cur_w, cur_h);
+          rect_at(a + 2 * MB_INST, 40, 40, 80, 80, 6, 1.0f, 1.0f, 1.0f, -1, cur_w, cur_h);
+          a[2 * MB_INST + 4] = 40.0f;
+          a[2 * MB_INST + 6] = 1.0f;
+          a[2 * MB_INST + 7] = 0.0f;
+          a[2 * MB_INST + 11] = 48.0f / 255.0f;
+          a[2 * MB_INST + 12] = 0.5f;
+          a[2 * MB_INST + 13] = (mode == 0) ? -24.0f : 24.0f;
+          a[2 * MB_INST + 14] = 0.0f;
+          a[2 * MB_INST + 15] = 1.0f;
+          a[2 * MB_INST + 21] = 20.0f;
+          a[2 * MB_INST + 22] = 0.0f;
+          a[2 * MB_INST + 23] = 0.0f;
+          a[2 * MB_INST + 36] = 40.0f; a[2 * MB_INST + 37] = 40.0f;
+          a[2 * MB_INST + 38] = 40.0f; a[2 * MB_INST + 39] = 40.0f;
+          glass_forget(); canvas_ok = 0;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          unsigned char *px = pixels_of_fb(target_fb);
+          int row = fb_h - 1 - 160;
+          unsigned char *p_left = px + ((size_t)row * (size_t)fb_w + 210u) * 4u;
+          unsigned char *p_right = px + ((size_t)row * (size_t)fb_w + 228u) * 4u;
+          if (mode == 0) {
+            CHECK((int)p_left[0] > (int)p_left[2] + 50);
+          } else {
+            CHECK((int)p_right[2] > (int)p_right[0] + 50);
+          }
+          free(px);
+        }
+        // Non-capsule rounded rect (r=16) diagonal continuity check
+        {
+          float a[25 * MB_INST];
+          int n = 0;
+          for (int b = 0; b < 24; b++) {
+            float t = (float)b / 23.0f;
+            rect_at(a + n * MB_INST, (float)(b * 10), 0, 10, cur_h, 0, 1.0f - t, 0.2f, t, 0, cur_w, cur_h);
+            n++;
+          }
+          rect_at(a + n * MB_INST, 10, 10, 180, 140, 6, 1.0f, 1.0f, 1.0f, -1, cur_w, cur_h);
+          a[n * MB_INST + 4] = 16.0f;
+          a[n * MB_INST + 6] = 1.0f;
+          a[n * MB_INST + 7] = 0.0f;
+          a[n * MB_INST + 11] = 48.0f / 255.0f;
+          a[n * MB_INST + 12] = 0.5f;
+          a[n * MB_INST + 13] = -24.0f;
+          a[n * MB_INST + 14] = 0.0f;
+          a[n * MB_INST + 15] = 1.0f;
+          a[n * MB_INST + 21] = 20.0f;
+          a[n * MB_INST + 22] = 0.0f;
+          a[n * MB_INST + 23] = 0.0f;
+          a[n * MB_INST + 36] = 16.0f; a[n * MB_INST + 37] = 16.0f;
+          a[n * MB_INST + 38] = 16.0f; a[n * MB_INST + 39] = 16.0f;
+          n++;
+          glass_forget(); canvas_ok = 0;
+          gl_present(a, n, 1.0, 1.0, 1.0);
+          unsigned char *px = pixels_of_fb(target_fb);
+          int max_diag = 0;
+          for (int d = 24; d <= 60; d += 8) {
+            int row1 = fb_h - 1 - (10 + d - 1) * 2;
+            int row2 = fb_h - 1 - (10 + d + 1) * 2;
+            unsigned char *p1 = px + ((size_t)row1 * (size_t)fb_w + (size_t)((10 + d + 1) * 2)) * 4u;
+            unsigned char *p2 = px + ((size_t)row2 * (size_t)fb_w + (size_t)((10 + d - 1) * 2)) * 4u;
+            for (int c = 0; c < 3; c++) {
+              int df = abs((int)p1[c] - (int)p2[c]);
+              if (df > max_diag) max_diag = df;
+            }
+          }
+          CHECK(max_diag <= 16);
+          free(px);
+        }
+        // Wide capsule (130x36, r=18, centered at x=75, y=58) inside existing 300x600 FB (cur_w=150, cur_h=300 @2x):
+        // zero V-kink on horizontal boundary & zero barrel bow on vertical boundary along straight midsection.
+        {
+          for (int pass = 0; pass < 2; pass++) {
+            float a[3 * MB_INST];
+            if (pass == 0) {
+              rect_at(a + 0 * MB_INST, 0, 0, cur_w, 46, 0, 1.0f, 0.0f, 0.0f, 0, cur_w, cur_h);
+              rect_at(a + 1 * MB_INST, 0, 46, cur_w, cur_h - 46, 0, 0.0f, 0.0f, 1.0f, 0, cur_w, cur_h);
+            } else {
+              rect_at(a + 0 * MB_INST, 0, 0, 56, cur_h, 0, 1.0f, 0.0f, 0.0f, 0, cur_w, cur_h);
+              rect_at(a + 1 * MB_INST, 56, 0, cur_w - 56, cur_h, 0, 0.0f, 0.0f, 1.0f, 0, cur_w, cur_h);
+            }
+            rect_at(a + 2 * MB_INST, 10, 40, 130, 36, 6, 1.0f, 1.0f, 1.0f, -1, cur_w, cur_h);
+            a[2 * MB_INST + 4] = 18.0f;
+            a[2 * MB_INST + 6] = 1.0f;
+            a[2 * MB_INST + 7] = 0.0f;
+            a[2 * MB_INST + 11] = 48.0f / 255.0f;
+            a[2 * MB_INST + 12] = 0.5f;
+            a[2 * MB_INST + 13] = -24.0f;
+            a[2 * MB_INST + 14] = 0.0f;
+            a[2 * MB_INST + 15] = 1.0f;
+            a[2 * MB_INST + 21] = 14.0f;
+            a[2 * MB_INST + 22] = 0.0f;
+            a[2 * MB_INST + 23] = 0.0f;
+            a[2 * MB_INST + 36] = 18.0f; a[2 * MB_INST + 37] = 18.0f;
+            a[2 * MB_INST + 38] = 18.0f; a[2 * MB_INST + 39] = 18.0f;
+            glass_forget(); canvas_ok = 0;
+            gl_present(a, 3, 1.0, 1.0, 1.0);
+            unsigned char *px = pixels_of_fb(target_fb);
+            if (pass == 0) {
+              int min_y = 9999, max_y = -1;
+              int xs[5] = { 50, 73, 75, 77, 100 };
+              for (int i = 0; i < 5; i++) {
+                int xpx = xs[i] * 2;
+                int edge_y = -1;
+                for (int ypx = 82; ypx <= 150; ypx++) {
+                  int row = fb_h - 1 - ypx;
+                  unsigned char *p = px + ((size_t)row * (size_t)fb_w + (size_t)xpx) * 4u;
+                  if (p[2] > p[0]) { edge_y = ypx; break; }
+                }
+                CHECK(edge_y >= 82);
+                if (edge_y < min_y) min_y = edge_y;
+                if (edge_y > max_y) max_y = edge_y;
+              }
+              CHECK(max_y - min_y <= 2);
+            } else {
+              int min_x = 9999, max_x = -1;
+              int ys[5] = { 46, 52, 58, 64, 70 };
+              for (int i = 0; i < 5; i++) {
+                int ypx = ys[i] * 2;
+                int row = fb_h - 1 - ypx;
+                int edge_x = -1;
+                for (int xpx = 80; xpx <= 145; xpx++) {
+                  unsigned char *p = px + ((size_t)row * (size_t)fb_w + (size_t)xpx) * 4u;
+                  if (p[2] > p[0]) { edge_x = xpx; break; }
+                }
+                CHECK(edge_x >= 80);
+                if (edge_x < min_x) min_x = edge_x;
+                if (edge_x > max_x) max_x = edge_x;
+              }
+              CHECK(max_x - min_x <= 2);
+            }
+            free(px);
+          }
+        }
+        cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: convex_dome_minification_rect_and_capsule ok\n");
+        }
+      }
+
       // 25) Progressive blur partial-subrect / scissored invalidate guard, initial level_tex zero-clear,
       //     and glass-slot cache budget reuse (no per-frame glTexStorage2D/glDeleteTextures thrash at cap):
       {

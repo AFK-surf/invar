@@ -12,11 +12,15 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   debug_assert(open_210 >= open_180 && open_210 <= 1.0, "open spring monotonic without overshoot")
   let open_end = lm_open_progress(0.42)
   debug_assert(open_end > 0.999 && open_end <= 1.0, "open spring settled by 420ms")
-  // Open mid-phase aspect ratio stays balanced on 190x265 menu (w^0.72 vs h^0.84) and corner radius is capped
+  // Open mid-phase aspect ratio stays balanced on 190x265 menu (w^0.72 vs h^0.84) and rounds organically into droplet
   let f67 = lm_eval_pill_morph(300.0, 35.0, 74.0, 36.0, 358.0, 184.0, 35.0, 190.0, 265.0, 20.0, 1.0, false, 0.067)
   let aspect67 = f67.cur_w / f67.cur_h
   debug_assert(aspect67 >= 0.70 && aspect67 <= 1.15, "open mid bubble balanced at 67ms")
-  debug_assert(f67.radius <= 26.01, "open corner radius capped at target_r + 6pt (no giant white circle)")
+  debug_assert(f67.radius > 20.0 && f67.radius <= dmin(f67.cur_w, f67.cur_h) * 0.5 + 1.0e-6, "open corner radius stays organic oval <= shortest_half")
+  let f217 = lm_eval_pill_morph(300.0, 35.0, 74.0, 36.0, 358.0, 184.0, 35.0, 190.0, 265.0, 20.0, 1.0, false, 0.217)
+  debug_assert(f217.radius > 40.0, "open corner radius keeps curved oval silhouette at 217ms (got \{f217.radius})")
+  let f330 = lm_eval_pill_morph(300.0, 35.0, 74.0, 36.0, 358.0, 184.0, 35.0, 190.0, 265.0, 20.0, 1.0, false, 0.33)
+  debug_assert((f330.radius - 20.0).abs() <= 0.05, "open corner radius relaxes to target_r by 330ms")
   debug_assert(lm_open_size_progress(0.5, lm_scale_delta(36.0, 36.0, 190.0, 265.0)) > 0.65, "large menu open size progress > 0.65")
 
   // 2. Close spring (omega0=15, zeta=0.88): platter active > 0.045 at 200ms, hands off by ~320ms
@@ -46,22 +50,35 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   // 6. Close trigger width: crosses 1.0 around 320ms, horizontal splash ~1.016 at 400ms
   let w_400 = lm_close_trigger_width(0.40)
   debug_assert(w_400 > 1.010 && w_400 < 1.025, "horizontal splash ~1.016 at 400ms")
-  let diff_handoff = (lm_delayed_close_width(0.283) - lm_close_trigger_width(0.283)).abs()
+  let diff_handoff = (lm_delayed_close_width(0.400) - lm_close_trigger_width(0.400)).abs()
   debug_assert(diff_handoff < 1.0e-6, "delayed close width C0 at handoff")
+  // Wide pill open at +33ms stays a horizontal stadium oval (`w > h`) matching iOS 27.0.
+  let fw33 = lm_eval_pill_morph(16.0, 8.0, 128.0, 44.0, 80.0, 16.0, 8.0, 250.0, 160.0, 30.0, -1.0, false, 0.033)
+  debug_assert(fw33.cur_w > fw33.cur_h * 1.4, "wide pill open +33ms must be horizontal oval (w=\{fw33.cur_w}, h=\{fw33.cur_h})")
+  // 3-button shared pill close (`+` clicked on left) pulls droplet toward clicked button rather than pill right edge.
+  let fg217 = lm_eval_pill_morph(242.0, 8.0, 144.0, 44.0, 264.0, 142.0, 8.0, 250.0, 160.0, 30.0, 1.0, true, 0.217)
+  let fg217_cx_win = 142.0 + fg217.mx + fg217.cur_w * 0.5
+  let pill_center_win = 242.0 + 72.0
+  debug_assert(fg217_cx_win < pill_center_win - 12.0, "3-button close droplet must pull toward clicked left button (cx=\{fg217_cx_win}, pill_cx=\{pill_center_win})")
 
-  // 7. Three-anchor liquid_menu_morph_glass optical recipe invariants (light & dark)
-  let g0 = liquid_menu_morph_glass(0.0, dark=false)
-  let g5 = liquid_menu_morph_glass(0.5, dark=false)
-  let g1 = liquid_menu_morph_glass(1.0, dark=false)
+  // 7. Three-anchor liquid_popover_droplet_glass (convex-dome + C0 crossings) & liquid_menu_morph_glass (shared overlay unchanged)
+  let gm5 = liquid_menu_morph_glass(0.5, dark=false)
+  debug_assert((gm5.tint & 0xFFL) == 0x74L && (gm5.blur - 6.0).abs() < 1.0e-9 && (gm5.bezel - 18.0).abs() < 1.0e-9 && (gm5.refraction - 18.0).abs() < 1.0e-9, "shared liquid_menu_morph_glass(0.5) stays unchanged for LiquidMenu/Select")
+  let g0 = liquid_popover_droplet_glass(0.0, dark=false)
+  let g10 = liquid_popover_droplet_glass(0.10, dark=false)
+  let g5 = liquid_popover_droplet_glass(0.5, dark=false)
+  let g85 = liquid_popover_droplet_glass(0.85, dark=false)
+  let g1 = liquid_popover_droplet_glass(1.0, dark=false)
   debug_assert((g0.tint & 0xFFL) == 0x67L, "light stage 0.0 alpha must be 0x67")
-  debug_assert((g0.blur - 1.2).abs() < 1.0e-9 && g0.chroma.abs() < 1.0e-9, "stage 0.0 blur=1.2 chroma=0.0")
-  debug_assert((g5.tint & 0xFFL) == 0x74L, "light stage 0.5 alpha must be 0x74")
-  debug_assert((g5.blur - 6.0).abs() < 1.0e-9 && (g5.refraction - 18.0).abs() < 1.0e-9 && g5.chroma.abs() < 1.0e-9, "stage 0.5 blur=6.0 refr=18 chroma=0.0")
+  debug_assert((g0.blur - 1.2).abs() < 1.0e-9 && (g0.bezel - 14.0).abs() < 1.0e-9 && (g0.refraction - 20.0).abs() < 1.0e-9 && g0.chroma.abs() < 1.0e-9, "stage 0.0 blur=1.2 bezel=14 refr=20 chroma=0.0")
+  debug_assert(g10.refraction.abs() < 1.0e-9 && g85.refraction.abs() < 1.0e-9, "convex-dome sign crossings at stage 0.10 and 0.85 must hit refraction=0 for C0 continuity")
+  debug_assert((g5.tint & 0xFFL) == 0x30L, "light stage 0.5 crystal convex droplet alpha must be 0x30")
+  debug_assert((g5.blur - 0.9).abs() < 1.0e-9 && (g5.bezel + 24.0).abs() < 1.0e-9 && (g5.refraction - 20.0).abs() < 1.0e-9 && (g5.rim - 0.85).abs() < 1.0e-9 && g5.chroma.abs() < 1.0e-9, "stage 0.5 blur=0.9 bezel=-24 convex dome refr=20 rim=0.85 chroma=0.0")
   debug_assert((g1.tint & 0xFFL) == 0x80L, "light stage 1.0 alpha must be 0x80")
   debug_assert((g1.blur - 14.0).abs() < 1.0e-9 && (g1.bezel - 20.0).abs() < 1.0e-9 && (g1.refraction - 16.0).abs() < 1.0e-9 && g1.chroma.abs() < 1.0e-9, "stage 1.0 must match liquid_panel_glass")
-  let gd5 = liquid_menu_morph_glass(0.5, dark=true)
-  let gd1 = liquid_menu_morph_glass(1.0, dark=true)
-  debug_assert((gd5.tint & 0xFFL) == 0x74L, "dark stage 0.5 alpha must be 0x74")
+  let gd5 = liquid_popover_droplet_glass(0.5, dark=true)
+  let gd1 = liquid_popover_droplet_glass(1.0, dark=true)
+  debug_assert((gd5.tint & 0xFFL) == 0x30L && (gd5.bezel + 24.0).abs() < 1.0e-9, "dark stage 0.5 convex droplet alpha=0x30 bezel=-24")
   debug_assert((gd1.tint & 0xFFL) == 0x80L, "dark stage 1.0 alpha must be 0x80")
 
   // 8. No NaN and close hugs top bar (my <= pill_h + 18pt) across 0..600ms sampling
@@ -88,20 +105,25 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
       debug_assert(my <= 36.0 + 18.0, "close hugs top bar without plunging")
     }
     let em = lm_close_blob_a_emergence(mx, my, mw, mh, r, 150.0, 18.0, raw_c)
-    debug_assert(em == 0.0 || (em >= 0.45 && em <= 1.0), "blob A emergence valid range")
+    debug_assert(em >= 0.0 && em <= 1.0, "blob A emergence continuous in [0, 1]")
     let bl = lm_close_blend(raw_c)
-    debug_assert(bl >= 0.0 && bl <= 14.0, "close blend in [0, 14]")
+    debug_assert(bl >= 0.0 && bl <= 24.0, "close blend in [0, 24]")
     i += 1
   }
-  // 9. Soft-capped close corner radius for large panels & upward close drift clamping
-  let r_large = lm_close_corner_radius(180.0, 240.0, 190.0, 265.0, 20.0, 0.5)
-  debug_assert(r_large <= 26.01, "large panel close corner radius soft-capped")
+  // 9. Organic droplet close corner radius monotonically rounds toward shortest_half & upward close drift valid
+  let r_large_mid = lm_close_corner_radius(180.0, 240.0, 190.0, 265.0, 20.0, 0.5)
+  let r_large_end = lm_close_corner_radius(90.0, 120.0, 190.0, 265.0, 20.0, 0.0)
+  debug_assert(r_large_mid > 20.0 && r_large_mid <= 90.0, "large panel mid-close corner radius rounds organically")
+  debug_assert((r_large_end - 45.0).abs() < 1.0e-6, "fully contracted droplet corner radius reaches shortest_half")
   let (_, my_up, _, _, _) = lm_closing_teardrop_geometry(0.6, 100.0, 220.0, 40.0, 36.0, 190.0, 265.0, 20.0, 0.0, 0.08, 0.0)
   debug_assert(my_up == my_up, "upward close teardrop valid without NaN")
-  // 10. Monotonic horizontal convergence without stall and horizontal_side branch
+  // 10. Monotonic horizontal convergence without stall, centered chin convergence near u->0, and horizontal_side branch
   let (mx_hi, _, mw_hi, _, _) = lm_closing_teardrop_geometry(0.8, 150.0, 18.0, 74.0, 36.0, 190.0, 265.0, 20.0, 0.0, 0.04, -1.0)
   let (mx_lo, _, mw_lo, _, _) = lm_closing_teardrop_geometry(0.3, 150.0, 18.0, 74.0, 36.0, 190.0, 265.0, 20.0, 0.0, 0.16, -1.0)
   debug_assert(mx_lo >= mx_hi && mw_lo <= mw_hi, "close converges monotonically toward trigger")
+  let (mx_near, _, mw_near, _, _) = lm_closing_teardrop_geometry(0.10, 175.0, 18.0, 110.0, 40.0, 210.0, 140.0, 20.0, 0.0, 0.22, 1.0)
+  let cx_near = mx_near + mw_near * 0.5
+  debug_assert((cx_near - 175.0).abs() <= 8.0, "closing droplet must converge centered on trig_cx near u=0.10 (cx=\{cx_near})")
   let (hmx, hmy, hmw, hmh, hr) = lm_closing_teardrop_geometry(
     0.5,
     18.0,
@@ -120,6 +142,68 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   )
   debug_assert(hmx == hmx && hmy == hmy && hmw > 0.0 && hmh > 0.0 && hr > 0.0, "horizontal_side close valid")
   debug_assert((hmy - (120.0 - 0.5 * hmh)).abs() < 1.0e-6, "horizontal_side uses unclamped base_top + recoil_catch_y")
+}
+
+test "LiquidMorphPhysics iOS 27.0 visual calibration timetable (blur, capsule unfold, V-neck chin, open oval)" {
+  // 1. Close icon lens unblur timetable: heavily blurred through +167/+183/+200ms, soft at +217ms, crisp by +233..+250ms.
+  let (_, b167) = lm_close_trig_lens(0.167)
+  let (_, b183) = lm_close_trig_lens(0.183)
+  let (_, b200) = lm_close_trig_lens(0.200)
+  let (_, b217) = lm_close_trig_lens(0.217)
+  let (_, b233) = lm_close_trig_lens(0.233)
+  let (a250, b250) = lm_close_trig_lens(0.250)
+  debug_assert(b167 >= 4.0, "close +167ms icon blur must remain heavy >= 4.0pt (got \{b167})")
+  debug_assert(b183 >= 3.2, "close +183ms icon blur must remain heavy >= 3.2pt (got \{b183})")
+  debug_assert(b200 >= 2.0, "close +200ms icon blur must remain visible >= 2.0pt (got \{b200})")
+  debug_assert(b217 >= 1.0 && b217 <= 2.0, "close +217ms icon blur softens into [1.0, 2.0]pt (got \{b217})")
+  debug_assert(b233 <= 0.6, "close +233ms icon blur nearly crisp <= 0.6pt (got \{b233})")
+  debug_assert(a250 == 1.0 && b250 == 0.0, "close +250ms icons fully opaque and crisp (a=\{a250}, b=\{b250})")
+
+  // 2. Close capsule delayed width unfold: stays compact pebble at gate (0.105s), no wide shoulders at +167/+200/+217ms.
+  let w_gate = 44.0 + (144.0 - 44.0) * lm_delayed_close_width(lm_close_blob_a_gate_s)
+  let w_c167 = 44.0 + (144.0 - 44.0) * lm_delayed_close_width(0.167)
+  let w_c217 = 44.0 + (144.0 - 44.0) * lm_delayed_close_width(0.217)
+  let w_c233 = 44.0 + (144.0 - 44.0) * lm_delayed_close_width(0.233)
+  debug_assert(w_gate <= 46.0, "close Blob A at gate must stay compact core pebble <= 46pt (got \{w_gate})")
+  debug_assert(w_c167 <= 76.0, "close +167ms 3-button capsule must not show wide shoulders <= 76pt (got \{w_c167})")
+  debug_assert(w_c217 <= 110.0, "close +217ms 3-button capsule keeps right gear hidden <= 110pt (got \{w_c217})")
+  debug_assert(w_c233 >= 111.0 && w_c233 <= 126.0, "close +233ms 3-button capsule half-exposes right gear (got \{w_c233})")
+
+  // 3. Close droplet plump early width (+150/+167ms) + narrow V-neck chin depth (+217/+233/+250ms) on 250x151 menu & 144x44 pill.
+  let fc150 = lm_eval_pill_morph(242.0, 8.0, 144.0, 44.0, 264.0, 142.0, 8.0, 250.0, 151.0, 30.0, 1.0, true, 0.150)
+  let fc167 = lm_eval_pill_morph(242.0, 8.0, 144.0, 44.0, 264.0, 142.0, 8.0, 250.0, 151.0, 30.0, 1.0, true, 0.167)
+  let fc217 = lm_eval_pill_morph(242.0, 8.0, 144.0, 44.0, 264.0, 142.0, 8.0, 250.0, 151.0, 30.0, 1.0, true, 0.217)
+  let fc233 = lm_eval_pill_morph(242.0, 8.0, 144.0, 44.0, 264.0, 142.0, 8.0, 250.0, 151.0, 30.0, 1.0, true, 0.233)
+  let fc250 = lm_eval_pill_morph(242.0, 8.0, 144.0, 44.0, 264.0, 142.0, 8.0, 250.0, 151.0, 30.0, 1.0, true, 0.250)
+  debug_assert(fc150.cur_w >= 122.0 && fc150.cur_w <= 145.0, "close +150ms droplet must stay plump/wide matching iOS ~125pt (got \{fc150.cur_w})")
+  debug_assert(fc167.cur_w >= 102.0 && fc167.cur_w <= 118.0 && fc167.cur_h >= 102.0, "close +167ms droplet must stay round matching iOS ~107pt wide (got \{fc167.cur_w}x\{fc167.cur_h})")
+  debug_assert(fc217.cur_h >= 76.0 && fc217.cur_h <= 85.0 && fc217.cur_w <= 44.0, "close +217ms narrow deep V-neck chin (w=\{fc217.cur_w}, h=\{fc217.cur_h})")
+  debug_assert(fc233.cur_h >= 69.0 && fc233.cur_h <= 78.0, "close +233ms V-neck chin height (got \{fc233.cur_h})")
+  debug_assert(fc250.cur_h >= 62.0 && fc250.cur_h <= 72.0, "close +250ms V-neck chin height (got \{fc250.cur_h})")
+
+  // 4. Wide-pill open timetable on 250x151 menu & 122x44 pill (locking platter size, bottom-edge position, and +33ms merged outer union).
+  let fo33 = lm_eval_pill_morph(16.0, 8.0, 122.0, 44.0, 77.0, 16.0, 8.0, 250.0, 151.0, 30.0, -1.0, false, 0.033)
+  let fo67 = lm_eval_pill_morph(16.0, 8.0, 122.0, 44.0, 77.0, 16.0, 8.0, 250.0, 151.0, 30.0, -1.0, false, 0.067)
+  let fo117 = lm_eval_pill_morph(16.0, 8.0, 122.0, 44.0, 77.0, 16.0, 8.0, 250.0, 151.0, 30.0, -1.0, false, 0.117)
+  let trig_w33 = 44.0 + (122.0 - 44.0) * lm_open_trigger_width(0.033)
+  let trig_l33 = 61.0 - trig_w33 * 0.5
+  let trig_r33 = 61.0 + trig_w33 * 0.5
+  let union_w33 = dmax(fo33.mx + fo33.cur_w, trig_r33) - dmin(fo33.mx, trig_l33)
+  debug_assert(union_w33 >= 70.0 && union_w33 <= 80.5 && fo33.cur_h >= 44.0 && fo33.cur_h <= 47.0, "open +33ms merged outer union must match iOS ~78x44pt (union_w=\{union_w33}, platter=\{fo33.cur_w}x\{fo33.cur_h}, trig_w=\{trig_w33})")
+  debug_assert(fo33.open_anchor_scale > 0.15 && fo33.content_opacity == 0.0, "open +33ms keeps blurred trigger merged and menu hidden")
+  debug_assert(fo67.cur_w >= 114.0 && fo67.cur_w <= 134.0 && fo67.my + fo67.cur_h >= 115.0 && fo67.my + fo67.cur_h <= 145.0, "open +67ms oval & bottom edge must match iOS ~120..135pt drop (got w=\{fo67.cur_w}, bot=\{fo67.my + fo67.cur_h})")
+  debug_assert(fo117.my + fo117.cur_h >= 143.0 && fo117.my + fo117.cur_h <= 168.0, "open +117ms bottom edge must reach near settled depth (got bot=\{fo117.my + fo117.cur_h})")
+  debug_assert(fo67.content_opacity >= 0.30 && fo67.content_blur >= 5.5, "open +67ms shows blurred menu-row bands (a=\{fo67.content_opacity}, b=\{fo67.content_blur})")
+
+  // 5. Strict non-overlapping open crossfade across 0..420ms at 1ms step (zero words_over at any FPS).
+  let mut ms = 0
+  while ms <= 420 {
+    let t = ms.to_double() / 1000.0
+    let (ta, _) = lm_open_trig_lens(t)
+    let ma = lm_open_content_opacity(t)
+    debug_assert(!(ta > 0.001 && ma > 0.001), "open trigger alpha (\{ta}) and menu opacity (\{ma}) must not overlap at t=\{t}")
+    ms += 1
+  }
 }
 
 test "overlay_surface_decorators_single_layer_and_zero_hidden_glass" {

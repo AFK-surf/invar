@@ -1218,8 +1218,12 @@ fn Node::recompute_morph_overlays(self : Node) -> Unit {
   self.set_overlay_ground_drawn_fn(gdf)
 }
 
-/// Attaches composable temporary animation overlay channels (`alpha`, `offset`, `scale`, `ground_drawn`)
+/// Attaches composable transient animation overlay channels (`alpha`, `offset`, `scale`, `ground_drawn`)
 /// on top of a node without overwriting or stopping the caller's own `Prop` bindings.
+/// Intended strictly for transient morph/recoil motion, not persistent layout displacement:
+/// `Tree::projected(..., for_beside=true)` excludes `morph_overlay` offsets/scales so transient recoil on
+/// an anchor or its ancestor does not drag `View::beside` overlays (use `View::offset`/`View::scale` for
+/// persistent displacement that anchored overlays should follow).
 pub fn View::morph_overlay(
   self : View,
   alpha? : Live[Double],

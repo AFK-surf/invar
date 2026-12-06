@@ -6840,6 +6840,38 @@ pub fn View::placed_window_now(self : View) -> (Double, Double, Double, Double) 
 }
 
 ///|
+/// Where it was last placed in the window excluding transient `morph_overlay` offsets (`placed_overlay_dx`/`dy`),
+/// and how big: pure O(depth) read with no layout flush or clock rewind (unlike `View::laid_window_now`).
+pub fn View::placed_window_base_now(self : View) -> (Double, Double, Double, Double) {
+  if self.transition_gate() && self.tree.moves_causes > 0 && self.tree.unsettled_at >= 0.0 && self.tree.unsettled_clean {
+    signals::start_batch()
+    self.tree.settle_unsettled_layout_now()
+    signals::end_batch_in_turn()
+  }
+  guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut i = self.at
+  while i >= 0 {
+    let m = self.tree.nodes[i]
+    if !m.slot {
+      x = x + m.lx - m.motion.placed_overlay_dx
+      y = y + m.ly - m.motion.placed_overlay_dy
+      if m.scroll_off is Some(_) {
+        let (sx, sy) = match m.motion.scroll_shown {
+          Some(o) => o
+          Option::None => self.tree.scroll_off_now(m)
+        }
+        x = x + sx
+        y = y + sy
+      }
+    }
+    i = m.parent
+  }
+  (x, y, n.lw, n.lh)
+}
+
+///|
 /// Node `id` as it was last placed against how it is laid out now, for a Tester's check that what a frame draws was
 /// placed by the layout it draws by (tester_placed.mbt): whether it was placed at all, how big it was placed, how big it
 /// is laid out. None: no such node.
@@ -15896,6 +15928,9 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   n.placed = true
   n.lx = x
   n.ly = y
+  if n.motion.overlay_dx != n.motion.placed_overlay_dx || n.motion.overlay_dy != n.motion.placed_overlay_dy {
+    n.set_placed_overlay(n.motion.overlay_dx, n.motion.overlay_dy)
+  }
   n.la = a
   n.lw = w
   n.lh = h
@@ -18185,6 +18220,10 @@ pub fn Tree::drawn_place(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 /// Where node `at` is drawn in the window, how opaque and how big (its scale and its holders'), as it was last placed:
 /// composed from the window down as each_drawn_scaled composes it (a slot adds nothing of its own). The one way the
 /// window's terms and a node's are told apart: where it is drawn, where it takes a finger, where it is read out.
+/// When `for_beside=true`, transient `morph_overlay` offsets/scales (and scales with `moves_besides=false`) are excluded
+/// across the ancestor chain so `View::beside` overlays (popovers, tooltips, selection bars) stay anchored to resting
+/// layout bounds. Note: for an anchor inside a virtualized list window (`rows_placed`), `overlay_dy` is subtracted
+/// linearly after `rows_placed`, which is exact whenever `rows_placed` is a pure scroll translation.
 fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> (Double, Double, Double, Double) {
   let drawn = drawn.unwrap_or(false)
   let for_beside = for_beside.unwrap_or(false)
@@ -18264,9 +18303,19 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
       ox = doff.0
       oy = doff.1
     }
-    let ms = if for_beside && !m.look.extra_part.scale_for_beside { 1.0 } else { m.ls }
-    x = x + s * (m.lx + sx + ox + (1.0 - ms) * m.lpx)
-    y = y + s * (m.ly + sy + oy + (1.0 - ms) * m.lpy)
+    let ms = if for_beside && !m.look.extra_part.scale_for_beside {
+      1.0
+    } else if for_beside && m.motion.overlay_scale != 1.0 {
+      m.scaled_at(m.lw, m.lh, m.lpx, m.lpy, with_overlay=false)
+    } else {
+      m.ls
+    }
+    // Transient `morph_overlay` recoil/squash offsets on an anchor or its pill must not drag `View::beside`
+    // overlays off their resting layout origin (matches `Tree::beside_laid` / `scale(moves_besides=false)`).
+    let ovx = if for_beside { m.motion.overlay_dx } else { 0.0 }
+    let ovy = if for_beside { m.motion.overlay_dy } else { 0.0 }
+    x = x + s * (m.lx - ovx + sx + ox + (1.0 - ms) * m.lpx)
+    y = y + s * (m.ly - ovy + sy + oy + (1.0 - ms) * m.lpy)
     a = a * m.la * (if k < top - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
     s = s * ms
     // (on a flight's way: where the flight has it, shared.mbt)

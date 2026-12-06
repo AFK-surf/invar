@@ -1685,7 +1685,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       #endif
       #endif
       float inward = max(-d, 0.0);
-      float rawBevel = max(v_c2.y, 0.0);
+      // Negative bezel opts into whole-aperture medial-spine convex-dome minification;
+      // abs(v_c2.y) intentionally keeps |bezel| as the interior fog/bevel-shadow width.
+      bool convexDome = (v_c2.y < 0.0);
+      float rawBevel = abs(v_c2.y);
       float rawAmount = max(v_pad.y, 0.0);
       float colChroma = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
       float solidFade = 1.0 - smoothstep(0.88, 0.99, col.a);
@@ -1730,7 +1733,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float gradLen = length(grad);
         surfaceNormal = gradLen > 0.0001 ? grad / gradLen : vec2(0.0, 0.0);
         shortening = sqrt(clamp(gradLen, 0.0, 1.0));
-        if (inward < bevel && bevel > 0.001 && amount > 0.0) {
+        if (!convexDome && inward < bevel && bevel > 0.001 && amount > 0.0) {
           float bevelX = 1.0 - clamp(inward / bevel, 0.0, 1.0);
           // iOS 27.0 Glass::clear() inverted-refraction caustic spans ~73% of 14pt bevel (2.20x rawAmount).
           float clearVeilR = smoothstep(0.005, 0.102, col.a) * (1.0 - smoothstep(0.001, 0.008, abs(v_p.w))) * (1.0 - regMix);
@@ -1741,6 +1744,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           float mag = mix(clearMag, regMag, regMix);
           disp = surfaceNormal * (-mag);
         }
+      }
+      if (convexDome && rawAmount > 0.0) {
+        float domeR = max(halfMinor, 1.0);
+        float sl = length(extSpineVec);
+        float rFrac = clamp(sl / domeR, 0.0, 1.0);
+        vec2 domeDir = sl > 0.0001 ? (extSpineVec / sl) : vec2(0.0, 0.0);
+        disp = domeDir * min(rawAmount, domeR * 0.70) * (0.35 * rFrac + 0.65 * rFrac * rFrac);
       }
       int dropRole = (v_p.w <= -8.0) ? int(floor((-v_p.w + 4.0) / 16.0)) : 0;
       float rawZoomDelta = (v_p.w <= -8.0) ? ((-v_p.w) - float(dropRole) * 16.0) : ((v_p.w < 0.0) ? (-v_p.w) : 0.0);
@@ -7024,22 +7034,26 @@ void main() {
           start += 1 + childN;
           continue;
         }
-        if (refrPt <= 0.001 && !cHasRot) {
-          const reach = blurPt * 3 + 2;
-          const hx0 = f32[hb] - reach, hy0 = f32[hb + 1] - reach;
-          const hx1 = f32[hb] + f32[hb + 2] + reach, hy1 = f32[hb + 1] + f32[hb + 3] + reach;
-          cx0 = Math.max(cx0, hx0); cy0 = Math.max(cy0, hy0);
-          cx1 = Math.min(cx1, hx1); cy1 = Math.min(cy1, hy1);
-          if (cx1 <= cx0 || cy1 <= cy0) {
+        let bx0Lim = f32[hb] - margin, by0Lim = f32[hb + 1] - margin;
+        let bx1Lim = f32[hb] + f32[hb + 2] + margin, by1Lim = f32[hb + 1] + f32[hb + 3] + margin;
+        if (!cHasRot && f32[hb + 32] === 0) {
+          const bpad = blurPt * 3 + 2;
+          bx0Lim = Math.max(bx0Lim, cx0 - bpad);
+          by0Lim = Math.max(by0Lim, cy0 - bpad);
+          bx1Lim = Math.min(bx1Lim, cx1 + bpad);
+          by1Lim = Math.min(by1Lim, cy1 + bpad);
+          if (bx1Lim <= bx0Lim || by1Lim <= by0Lim) {
             start += 1 + childN;
             continue;
           }
-          x0 = cx0; y0 = cy0; x1 = cx1; y1 = cy1;
+        } else {
+          bx0Lim = x0 - margin; by0Lim = y0 - margin;
+          bx1Lim = x1 + margin; by1Lim = y1 + margin;
         }
-        const ox = Math.floor((x0 - margin) * scF) / scF;
-        const oy = Math.floor((y0 - margin) * scF) / scF;
-        const pw = Math.min(Math.max(1, Math.ceil(((x1 + margin) - ox) * scF)), Math.max(rtW(), 2048));
-        const ph = Math.min(Math.max(1, Math.ceil(((y1 + margin) - oy) * scF)), Math.max(rtH(), 2048));
+        const ox = Math.floor(bx0Lim * scF) / scF;
+        const oy = Math.floor(by0Lim * scF) / scF;
+        const pw = Math.min(Math.max(1, Math.ceil((bx1Lim - ox) * scF)), Math.max(rtW(), 2048));
+        const ph = Math.min(Math.max(1, Math.ceil((by1Lim - oy) * scF)), Math.max(rtH(), 2048));
         ensureLensLevels(pw, ph);
         const prevBd = bdTex;
         // Pass 1: render children into lensLv[0]
@@ -7094,6 +7108,7 @@ void main() {
         const lh = [ph, (ph + 1) >> 1, (((ph + 1) >> 1) + 1) >> 1];
         const sp = blurPt * scF;
         let lk = 0;
+        if (sp >= 2.4) lk = 1;
         while (lk < 2 && sp / (1 << (lk + 1)) >= 2) lk++;
         const skF = sp / (1 << lk);
         const pre = lk > 0 ? 0.75 * (1 - Math.pow(0.25, lk)) / 3 + 1 / 6 : 0;

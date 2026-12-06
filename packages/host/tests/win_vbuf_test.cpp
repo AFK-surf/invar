@@ -391,13 +391,15 @@ static void test_partial_redraw_cull(void) {
       lc[6] = 1.0;
       lc[7] = 1.0;
       lc[15] = 1.0;
-      // 1-2: lens A, head (40, 40, 30, 30), child (-3000, 45, 3020, 10)
+      // 1-2: lens A, head (40, 40, 30, 30), rotated child (-3000, 45, 3020, 10) so it exercises the fallback
+      // union-bounds path whose 2048-pixel lens target ends strictly left of x = 0 while head stays inside the part
       fill_p0_rect(lc + 1 * MB_INST, 40.0, 40.0, 30.0, 30.0, 8.0, 1.0, 1.0, 1.0, 1.0, 0.0);
       lc[1 * MB_INST + 7] = 2.0;
       lc[1 * MB_INST + 12] = 1.0;
       lc[1 * MB_INST + 14] = 1.0;
       lc[1 * MB_INST + 15] = 1.0;
       fill_p0_rect(lc + 2 * MB_INST, -3000.0, 45.0, 3020.0, 10.0, 0.0, 0.95, 0.35, 0.15, 1.0, 0.0);
+      lc[2 * MB_INST + 32] = 0.001f;
       // 3-4: lens B, head (96, 96, 24, 24), child (100, 100, 16, 16)
       fill_p0_rect(lc + 3 * MB_INST, 96.0, 96.0, 24.0, 24.0, 8.0, 1.0, 1.0, 1.0, 1.0, 0.0);
       lc[3 * MB_INST + 7] = 2.0;

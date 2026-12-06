@@ -47,3 +47,111 @@ test "beside while_seen respects scroll top_covered and flips below floating top
     Option::None => halt::saying("missing bar id")
   }
 }
+
+///|
+test "beside ignores transient morph_overlay offset and scale on anchor and its parent" {
+  let mut id_b : Option[NodeId] = Option::None
+  let ov_y = signals::signal(0.0)
+  let ov_s = signals::signal(1.0)
+  let t = Tree::new(
+    fn(root) {
+      let mut id_a : Option[NodeId] = Option::None
+      let _ = root.box(fn(pill) {
+        let _ = pill.width(Live::Is(Some(140.0))).height(Live::Is(Some(36.0))).offset(Live::Is((60.0, 40.0)))
+        let _ = pill.morph_overlay(
+          offset=Live::By(fn() { (0.0, ov_y.get()) }),
+          scale=Live::By(fn() { ov_s.get() }),
+        )
+        let _ = pill.box(fn(btn) {
+          id_a = Some(btn.id())
+          let _ = btn.width(Live::Is(Some(40.0))).height(Live::Is(Some(36.0)))
+        })
+      })
+      let _ = root.box(fn(b) {
+        id_b = Some(b.id())
+        match id_a {
+          Some(a) => {
+            let _ = b
+            .over(Live::Is(true))
+            .width(Live::Is(Some(180.0)))
+            .height(Live::Is(Some(80.0)))
+            .beside(a, side=Side::Bottom, offset=4.0)
+          }
+          Option::None => ()
+        }
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t.frame(400.0, 300.0)
+  let bid = match id_b { Some(id) => id; Option::None => halt::saying("missing beside id") }
+  let rest = match t.drawn_of(bid) { Some(p) => p; Option::None => halt::saying("missing rest beside") }
+  ov_y.set(-9.8)
+  ov_s.set(0.96)
+  let _ = t.frame(400.0, 300.0)
+  let recoiled = match t.drawn_of(bid) { Some(p) => p; Option::None => halt::saying("missing recoiled beside") }
+  if (recoiled.x - rest.x).abs() > 0.01 || (recoiled.y - rest.y).abs() > 0.01 {
+    halt::saying("beside drifted under morph_overlay recoil: rest=(\{rest.x}, \{rest.y}) recoiled=(\{recoiled.x}, \{recoiled.y})")
+  }
+}
+
+///|
+test "placed_window_base_now excludes morph_overlay offsets across frames and mid-turn updates" {
+  let mut pill_v : Option[View] = Option::None
+  let mut btn_v : Option[View] = Option::None
+  let ov_y = signals::signal(0.0)
+  let child_x = signals::signal(0.0)
+  let probe_y = signals::ref_new(-1.0)
+  let t = Tree::new(
+    fn(root) {
+      let _ = root.box(fn(pill) {
+        pill_v = Some(pill)
+        let _ = pill.width(Live::Is(Some(140.0))).height(Live::Is(Some(36.0))).offset(Live::Is((60.0, 40.0)))
+        let _ = pill.morph_overlay(
+          offset=Live::By(fn() { (0.0, ov_y.get()) }),
+          ground_drawn=Live::By(fn() {
+            let _ = ov_y.get()
+            let (_, by, _, _) = pill.placed_window_base_now()
+            probe_y.v = by
+            ground_as_laid
+          }),
+        )
+        let _ = pill.box(fn(btn) {
+          btn_v = Some(btn)
+          let _ = btn.width(Live::Is(Some(40.0))).height(Live::Is(Some(36.0))).offset(Live::Is((12.0, 0.0)))
+          let _ = btn.morph_overlay(offset=Live::By(fn() { (child_x.get(), 0.0) }))
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t.frame(400.0, 300.0)
+  let pill = match pill_v { Some(v) => v; Option::None => halt::saying("missing pill") }
+  let btn = match btn_v { Some(v) => v; Option::None => halt::saying("missing btn") }
+  let (px0, py0, pw0, ph0) = pill.placed_window_base_now()
+  let (bx0, by0, bw0, bh0) = btn.placed_window_base_now()
+  if (px0 - 60.0).abs() > 0.01 || (py0 - 40.0).abs() > 0.01 || (pw0 - 140.0).abs() > 0.01 || (ph0 - 36.0).abs() > 0.01 {
+    halt::saying("unexpected rest pill base: (\{px0}, \{py0}, \{pw0}, \{ph0})")
+  }
+  if (bx0 - 72.0).abs() > 0.01 || (by0 - 40.0).abs() > 0.01 || (bw0 - 40.0).abs() > 0.01 || (bh0 - 36.0).abs() > 0.01 {
+    halt::saying("unexpected rest btn base: (\{bx0}, \{by0}, \{bw0}, \{bh0})")
+  }
+  ov_y.set(-12.5)
+  child_x.set(18.0)
+  let _ = t.frame(400.0, 300.0)
+  let (_, placed_y, _, _) = pill.placed_window_now()
+  if (placed_y - 27.5).abs() > 0.01 {
+    halt::saying("expected placed_window_now to include overlay recoil: got \{placed_y}")
+  }
+  let (px1, py1, _, _) = pill.placed_window_base_now()
+  let (bx1, by1, _, _) = btn.placed_window_base_now()
+  if (px1 - 60.0).abs() > 0.01 || (py1 - 40.0).abs() > 0.01 || (bx1 - 72.0).abs() > 0.01 || (by1 - 40.0).abs() > 0.01 {
+    halt::saying("placed_window_base_now drifted under recoil: pill=(\{px1}, \{py1}) btn=(\{bx1}, \{by1})")
+  }
+  // Mutate overlay again so `.Place` bindings see new `overlay_dy` before `Tree::place()` runs
+  ov_y.set(-4.0)
+  let _ = t.frame(400.0, 300.0)
+  if (probe_y.v - 40.0).abs() > 0.01 {
+    halt::saying("placed_window_base_now drifted mid-turn before Tree::place: got \{probe_y.v}")
+  }
+}
