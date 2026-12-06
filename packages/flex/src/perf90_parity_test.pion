@@ -336,6 +336,42 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
   compute(root, width=99.9999999995, height=50.0, round=false, reuse=true)
   f90_eq_d(leaf.width, 50.0, "reused pct leaf width from cached basis")
   f90_eq_d(sibling.top, 10.0, "reused wrap sibling top matches cached basis")
+
+  // R2 P1 regression: grandchild callback during `least_held` or `row_item_min -> fit_least_held`
+  // collapses parent `item` into an empty leaf and mutates `item.style.padding_left = Pt(80)`.
+  for fits in [false, true] {
+    for reuse in [false, true] {
+      let r = Node::new()
+      r.style.direction = FlexDirection::Row
+      r.style.wrap = FlexWrap::Wrap
+      r.style.set_wrap_least(true)
+      let item = Node::new()
+      item.style.direction = FlexDirection::Row
+      item.style.set_min_held(fits)
+      item.style.fits = fits
+      item.style.one_of = fits
+      item.style.shrink = if fits { 0.0 } else { 1.0 }
+      let grand = Node::new()
+      grand.style.shrink = 0.0
+      grand.measure = Some(fn(_, _, _, _) {
+        item.children_cut(0)
+        item.style.set_padding_left(Dim::Pt(80.0))
+        (10.0, 10.0)
+      })
+      item.add(grand)
+      r.add(item)
+      let peer = Node::new()
+      peer.style.set_width(Dim::Pt(7.0))
+      peer.style.set_height(Dim::Pt(10.0))
+      r.add(peer)
+      compute(r, width=200.0, height=60.0, reuse=reuse, round=false)
+      let tag = "collapse fits=" + fits.to_string() + " reuse=" + reuse.to_string()
+      f90_eq_d(item.width, 80.0, tag + " item.width")
+      f90_eq_d(peer.left, 80.0, tag + " peer.left")
+      f90_check(item.cache_used >= 8, tag + " cache populated")
+      f90_eq_d(item.cache[6], 80.0, tag + " cache_w")
+    }
+  }
 }
 
 test "perf90: layout_flex empty-leaf basis/perform shortcuts match reuse=true and cover margins/insets/soft_min" {

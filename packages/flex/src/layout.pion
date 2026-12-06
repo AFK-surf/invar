@@ -1682,9 +1682,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       if !row && (cb.mar_t < 0.0 || cb.mar_b < 0.0) {
         any_neg_col_margin = true
       }
+      // Track whether `cb` is guaranteed untouched by any user callback (`row_item_min` / `least_held`) below.
+      let mut cb_fresh = true
       // (along a row, with what it holds where it is never narrower than that: row_item_min)
       let min_main = if row {
         if (c_kinds & STYLE_MIN_HELD) != 0L {
+          cb_fresh = false
           row_item_min(c, cb, cb_w, cb_h)
         } else {
           cb.min_w
@@ -1695,6 +1698,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // (in a row that wraps by its items' least, one that gives way never less than what it holds at their least:
       // Style's wrap_least)
       let min_main = if row && s.wrap != FlexWrap::NoWrap && s.wrap_least() && cs.shrink != 0.0 {
+        cb_fresh = false
         let least = least_held(c, cb_w, cb_h)
         if known(min_main) {
           fmax(min_main, least)
@@ -1782,7 +1786,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
         let avail_m = if known(held_main) { held_main - margin_main } else { undef }
         let avail_c = if known(avail_cross) { avail_cross - margin_cross } else { undef }
-        if !reusing.v &&
+        if cb_fresh &&
+        !reusing.v &&
         c.cache_used == 0 &&
         c.children.length() == 0 &&
         c.measure is None &&
