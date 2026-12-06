@@ -356,3 +356,169 @@ test "lg_surface_code_block_preserves_multiline_breaks_and_scroll" {
   }
   set_dark(None)
 }
+
+fn cb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("lg_surface_code_block_test: \{msg}")
+  }
+}
+
+test "lg_code_block_visual_helpers_trim_and_tab_stops" {
+  // Trim at most one trailing terminator (\r\n, \n, or \r)
+  cb_check(code_block_trim_trailing_newline("let x = 1") == "let x = 1", "no newline unchanged")
+  cb_check(code_block_trim_trailing_newline("let x = 1\n") == "let x = 1", "single LF trimmed")
+  cb_check(code_block_trim_trailing_newline("let x = 1\r\n") == "let x = 1", "single CRLF trimmed")
+  cb_check(code_block_trim_trailing_newline("let x = 1\r") == "let x = 1", "single CR trimmed")
+  cb_check(code_block_trim_trailing_newline("a\n\n") == "a\n", "intentional blank line preserved (LF)")
+  cb_check(code_block_trim_trailing_newline("a\r\n\r\n") == "a\r\n", "intentional blank line preserved (CRLF)")
+  cb_check(code_block_trim_trailing_newline("\n") == "", "lone LF trims to empty")
+  cb_check(code_block_trim_trailing_newline("") == "", "empty unchanged")
+
+  // Column-aligned tab stops (scalar columns, UTF-8 safe, zero-alloc fast path)
+  let (s0, c0, ch0) = code_block_expand_tabs("plain ascii", 4, 0)
+  cb_check(s0 == "plain ascii" && c0 == 11 && !ch0, "no-tab fast path must not flag changed")
+
+  let (s1, c1, ch1) = code_block_expand_tabs("a\tbc\td\n\t\treturn", 4, 0)
+  cb_check(s1 == "a   bc  d\n        return" && c1 == 14 && ch1, "4-col tab stops failed: \{s1}")
+
+  let (s2, c2, ch2) = code_block_expand_tabs("\tif\tok", 2, 0)
+  cb_check(s2 == "  if  ok" && c2 == 8 && ch2, "2-col tab stops failed: \{s2}")
+
+  let (s3, c3, ch3) = code_block_expand_tabs("你好\tx", 4, 0)
+  cb_check(s3 == "你好  x" && c3 == 5 && ch3, "UTF-8 scalar column tab stop failed: \{s3}")
+
+  // Multi-run visual formatting: split CRLF across runs + cross-run tab stops + caller array untouched
+  let caller_runs : Array[text::Run] = [
+    text::Run::{ ..text::plain("let "), mono: true },
+    text::Run::{ ..text::plain("a"), mono: true },
+    text::Run::{ ..text::plain("\t= 1\r"), mono: true },
+    text::Run::{ ..text::plain(""), mono: true },
+    text::Run::{ ..text::plain("\n"), mono: true },
+  ]
+  let vis = code_block_visual_runs(caller_runs, true, 4)
+  cb_check(vis.length() == 5, "run count preserved")
+  cb_check(vis[0].text == "let " && vis[1].text == "a", "prefix runs preserved")
+  cb_check(vis[2].text == "   = 1", "cross-run col=5 tab + split CR trim failed: '\{vis[2].text}'")
+  cb_check(vis[3].text == "" && vis[4].text == "", "split LF run trimmed: '\{vis[4].text}'")
+  cb_check(caller_runs[2].text == "\t= 1\r" && caller_runs[4].text == "\n", "caller runs array must not be mutated")
+
+  // Empty runs array is safe
+  let empty_runs : Array[text::Run] = []
+  cb_check(code_block_visual_runs(empty_runs, true, 4).length() == 0, "empty runs safe")
+
+  // Disabled trim + disabled tab expansion returns verbatim runs
+  let raw_runs = [text::Run::{ ..text::plain("\ta\n"), mono: true }]
+  let raw_out = code_block_visual_runs(raw_runs, false, 0)
+  cb_check(raw_out[0].text == "\ta\n", "trim=false tab_size=0 must keep raw text")
+}
+
+test "lg_surface_code_block_trims_trailing_newline_and_expands_tabs_preserving_copy" {
+  let base_code = "fn main() {\n  let x = 42\n}"
+  let fenced_lf = base_code + "\n"
+  let fenced_crlf = "fn main() {\r\n  let x = 42\r\n}\r\n"
+  let tab_go = "func main() {\n\tfmt.Println(\"hi\")\n\t\treturn\n}\n"
+  let copied_payload : Array[String] = []
+
+  let modes : Array[Bool] = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let ref_base : Array[view::View] = []
+    let ref_lf : Array[view::View] = []
+    let ref_crlf : Array[view::View] = []
+    let ref_untrimmed : Array[view::View] = []
+    let ref_runs : Array[view::View] = []
+    let ref_tab4 : Array[view::View] = []
+    let ref_tab2 : Array[view::View] = []
+    let ref_tab0 : Array[view::View] = []
+    let ref_lone_lf : Array[view::View] = []
+
+    let t = ui::Tester::tree(
+      fn(root : view::View) -> Unit {
+        let _ = root
+        .ground(view::Live::By(fn() { surface().canvas }))
+        .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+        .gap(view::Live::Is(10.0))
+
+        ref_base.push(<CodeBlock in={root} code={base_code} lang="pion" />)
+        ref_lf.push(
+          <CodeBlock
+            in={root}
+            code={fenced_lf}
+            lang="pion"
+            on_copy={fn() { copied_payload.push(fenced_lf) }}
+          />,
+        )
+        ref_crlf.push(<CodeBlock in={root} code={fenced_crlf} lang="pion" />)
+        ref_untrimmed.push(
+          <CodeBlock in={root} code={fenced_lf} lang="pion" trim_trailing_newline={false} />,
+        )
+        ref_runs.push(
+          <CodeBlock
+            in={root}
+            code={fenced_lf}
+            lang="pion"
+            runs_by={fn() {
+              [
+                text::Run::{ ..text::plain("fn "), mono: true, color: surface().accent },
+                text::Run::{ ..text::plain("main() {\n  let x = 42\n}\n"), mono: true },
+              ]
+            }}
+          />,
+        )
+        ref_tab4.push(<CodeBlock in={root} code={tab_go} lang="go" tab_size={4} />)
+        ref_tab2.push(<CodeBlock in={root} code={tab_go} lang="go" tab_size={2} />)
+        ref_tab0.push(<CodeBlock in={root} code={tab_go} lang="go" tab_size={0} />)
+        ref_lone_lf.push(<CodeBlock in={root} code={"\n"} lang="text" />)
+      },
+      w=520.0,
+      h=1400.0,
+      scale=2.0,
+      theme=ui_theme,
+    )
+    t.run_shown(springs_out)
+
+    let (_, _, _, h_base) = ref_base[0].rect()
+    let (_, _, _, h_lf) = ref_lf[0].rect()
+    let (_, _, _, h_crlf) = ref_crlf[0].rect()
+    let (_, _, _, h_untrimmed) = ref_untrimmed[0].rect()
+    let (_, _, _, h_runs) = ref_runs[0].rect()
+    let (_, _, _, h_lone) = ref_lone_lf[0].rect()
+
+    cb_check((h_lf - h_base).abs() < 0.01, "trailing LF must match untrailed height (base=\{h_base}, lf=\{h_lf})")
+    cb_check((h_crlf - h_base).abs() < 0.01, "trailing CRLF must match untrailed height (base=\{h_base}, crlf=\{h_crlf})")
+    cb_check((h_runs - h_base).abs() < 0.01, "custom runs trailing LF must match untrailed height (base=\{h_base}, runs=\{h_runs})")
+    cb_check(h_untrimmed - h_base >= 12.0, "trim_trailing_newline=false must keep trailing blank line (base=\{h_base}, untrimmed=\{h_untrimmed})")
+    cb_check(h_lone > 36.0, "lone newline block must keep valid layout height (got \{h_lone})")
+
+    let txt_tab4 = match find_words_breaks_node(ref_tab4[0]) {
+      Some(v) => v
+      None => halt::saying("tab4 text node missing")
+    }
+    let txt_tab2 = match find_words_breaks_node(ref_tab2[0]) {
+      Some(v) => v
+      None => halt::saying("tab2 text node missing")
+    }
+    let txt_tab0 = match find_words_breaks_node(ref_tab0[0]) {
+      Some(v) => v
+      None => halt::saying("tab0 text node missing")
+    }
+    let (_, _, w_tab4, _) = txt_tab4.rect()
+    let (_, _, w_tab2, _) = txt_tab2.rect()
+    let (_, _, w_tab0, _) = txt_tab0.rect()
+    cb_check(w_tab4 > w_tab2 && w_tab2 > w_tab0, "expanded tabs must widen measured code line (w4=\{w_tab4}, w2=\{w_tab2}, w0=\{w_tab0})")
+
+    // Pressing Copy on the fenced LF block still delivers the exact original untrimmed string
+    let copy_count_before = copied_payload.length()
+    let (lf_x, lf_y, lf_w, _) = ref_lf[0].rect()
+    t.tap(lf_x + lf_w - 28.0, lf_y + 18.0)
+    cb_check(
+      copied_payload.length() == copy_count_before + 1 && copied_payload[copied_payload.length() - 1] == fenced_lf,
+      "on_copy must preserve exact original code including trailing LF",
+    )
+
+    cb_check(count_liquid_glass(t) == 0, "CodeBlock must emit 0 Glass::liquid")
+    assert_apple_ui(t, label="code_block_trim_tabs_dark_\{dark}")
+    t.dispose()
+  }
+  set_dark(None)
+}

@@ -89,8 +89,8 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ```
 
 ### 0d. `lg::surface_code_block_node` / `<lg::CodeBlock>`
-- **适用场景**：自带标题条（语言标签 + 扁平 Copy 按钮，36pt 热区）与 `ui::scroll_row` 横向滚区的实色代码块，宽屏与 320pt 窄屏均绝不右侧截断。
-- **签名**：`pub fn surface_code_block_node(parent : view::View, code : () -> String, lang~ : () -> String = fn() { "" }, on_copy? : () -> Unit, max_height? : Double, radius~ : Double = r_row, loc~ : String = "") -> view::View`
+- **适用场景**：自带标题条（语言标签 + 扁平 Copy 按钮，36pt 热区）与 `ui::scroll_row` 横向滚区的实色代码块，宽屏与 320pt 窄屏均绝不右侧截断。默认仅在视觉层裁掉至多一个尾部换行（`trim_trailing_newline=true`）并按列展开 `\t`（`tab_size=4`，传 `0` 关闭），`code()` 与 `on_copy` 原文不变。
+- **签名**：`pub fn surface_code_block_node(parent : view::View, code : () -> String, lang~ : () -> String = fn() { "" }, runs? : () -> Array[text::Run], on_copy? : () -> Unit, max_height? : Double, radius~ : Double = r_row, trim_trailing_newline~ : Bool = true, tab_size~ : Int = 4, loc~ : String = "") -> view::View`
 ```pion
 <lg::CodeBlock lang="pion" code="lg::assert_apple_ui(t, label=\"screen\")" max_height={180.0} />
 ```

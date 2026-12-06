@@ -244,8 +244,169 @@ pub fn surface_section_node(
   })
 }
 
+/// Strip at most one visual trailing line terminator (`\r\n`, `\n`, or `\r`) from a code string.
+/// Leaves the source string/clipboard callback untouched and preserves intentional extra blank lines.
+fn code_block_trim_trailing_newline(s : String) -> String {
+  let n = s.length()
+  if n >= 2 && s.code_unit_at(n - 2) == 13 && s.code_unit_at(n - 1) == 10 {
+    s.slice(0, n - 2)
+  } else if n >= 1 && (s.code_unit_at(n - 1) == 10 || s.code_unit_at(n - 1) == 13) {
+    s.slice(0, n - 1)
+  } else {
+    s
+  }
+}
+
+/// Expand ASCII tab characters (`\t`) to column-aligned spaces given `tab_size > 0` and starting scalar column `col0`.
+/// Returns `(expanded, next_col, changed)` with zero allocation when `s` contains no `\t`.
+fn code_block_expand_tabs(s : String, tab_size : Int, col0 : Int) -> (String, Int, Bool) {
+  let n = s.length()
+  let mut col = col0
+  let mut i = 0
+  let mut first_tab = -1
+  while i < n {
+    let b = s.code_unit_at(i)
+    if b == 9 {
+      first_tab = i
+      break
+    } else if b == 10 || b == 13 {
+      col = 0
+    } else if (b & 0xC0) != 0x80 {
+      col = col + 1
+    }
+    i = i + 1
+  }
+  if first_tab < 0 {
+    return (s, col, false)
+  }
+  let buf = StringBuilder()
+  let mut seg = 0
+  while i < n {
+    let b = s.code_unit_at(i)
+    if b == 9 {
+      if i > seg {
+        buf.write_string(s.slice(seg, i))
+      }
+      let spaces = tab_size - (col % tab_size)
+      let mut k = 0
+      while k < spaces {
+        buf.write_string(" ")
+        k = k + 1
+      }
+      col = col + spaces
+      seg = i + 1
+    } else if b == 10 || b == 13 {
+      col = 0
+    } else if (b & 0xC0) != 0x80 {
+      col = col + 1
+    }
+    i = i + 1
+  }
+  if seg < n {
+    buf.write_string(s.slice(seg, n))
+  }
+  (buf.to_string(), col, true)
+}
+
+/// Prepare visual runs for `surface_code_block_node`: optionally strips at most one trailing line terminator
+/// (`\r\n`, `\n`, or `\r`, including split `\r` + `\n` across runs) and expands `\t` across runs using
+/// Unicode scalar columns without mutating the caller's `runs` array.
+fn code_block_visual_runs(
+  runs : Array[text::Run],
+  trim_trailing_newline : Bool,
+  tab_size : Int,
+) -> Array[text::Run] {
+  let count = runs.length()
+  if count == 0 {
+    return runs
+  }
+  let mut trim_idx = -1
+  let mut trim_end = 0
+  let mut prev_cr_idx = -1
+  let mut prev_cr_end = 0
+  if trim_trailing_newline {
+    let mut last = count - 1
+    while last >= 0 && runs[last].text.length() == 0 {
+      last = last - 1
+    }
+    if last >= 0 {
+      let t = runs[last].text
+      let tn = t.length()
+      if tn >= 2 && t.code_unit_at(tn - 2) == 13 && t.code_unit_at(tn - 1) == 10 {
+        trim_idx = last
+        trim_end = tn - 2
+      } else if t.code_unit_at(tn - 1) == 10 {
+        trim_idx = last
+        trim_end = tn - 1
+        if tn == 1 {
+          let mut prev = last - 1
+          while prev >= 0 && runs[prev].text.length() == 0 {
+            prev = prev - 1
+          }
+          if prev >= 0 {
+            let pt = runs[prev].text
+            let pn = pt.length()
+            if pt.code_unit_at(pn - 1) == 13 {
+              prev_cr_idx = prev
+              prev_cr_end = pn - 1
+            }
+          }
+        }
+      } else if t.code_unit_at(tn - 1) == 13 {
+        trim_idx = last
+        trim_end = tn - 1
+      }
+    }
+  }
+  if trim_idx < 0 && tab_size <= 0 {
+    return runs
+  }
+  let mut out : Array[text::Run] = []
+  let mut copied = false
+  let mut col = 0
+  let mut i = 0
+  while i < count {
+    let r = runs[i]
+    let mut t = r.text
+    let mut changed = false
+    if i == prev_cr_idx {
+      t = t.slice(0, prev_cr_end)
+      changed = true
+    } else if i == trim_idx {
+      t = t.slice(0, trim_end)
+      changed = true
+    }
+    if tab_size > 0 {
+      let (expanded, next_col, tab_changed) = code_block_expand_tabs(t, tab_size, col)
+      t = expanded
+      col = next_col
+      if tab_changed {
+        changed = true
+      }
+    }
+    if changed {
+      if !copied {
+        out = Array::new()
+        let mut j = 0
+        while j < i {
+          out.push(runs[j])
+          j = j + 1
+        }
+        copied = true
+      }
+      out.push(text::Run::{ ..r, text: t })
+    } else if copied {
+      out.push(r)
+    }
+    i = i + 1
+  }
+  if copied { out } else { runs }
+}
+
 /// Zero-glass Content Layer code block with a header bar (language + flat Copy button with 36pt hit area)
 /// and a horizontally scrollable `ui::scroll_row` body so long lines never clip on wide or 320pt narrow viewports.
+/// Visually trims at most one trailing newline (`trim_trailing_newline=true`) and expands `\t` to column-aligned
+/// spaces (`tab_size=4`, pass `<= 0` to keep raw `\t`) without mutating `code()` or `on_copy`.
 pub fn surface_code_block_node(
   parent : view::View,
   code : () -> String,
@@ -254,6 +415,8 @@ pub fn surface_code_block_node(
   on_copy? : () -> Unit,
   max_height? : Double,
   radius~ : Double = r_row,
+  trim_trailing_newline~ : Bool = true,
+  tab_size~ : Int = 4,
   loc~ : String = "",
 ) -> view::View {
   let copied = signals::signal(false)
@@ -356,8 +519,19 @@ pub fn surface_code_block_node(
           let _ = inner.padding(view::Live::Is((12.0, 10.0, 12.0, 12.0)))
           let _ = inner.box(fn(w : view::View) -> Unit {
             let code_runs = match runs {
-              Some(rf) => view::Live::By(rf)
-              None => view::Live::By(fn() { [text::Run::{ ..text::plain(code()), mono: true }] })
+              Some(rf) => view::Live::By(fn() { code_block_visual_runs(rf(), trim_trailing_newline, tab_size) })
+              None =>
+              view::Live::By(fn() {
+                let raw = code()
+                let trimmed = if trim_trailing_newline { code_block_trim_trailing_newline(raw) } else { raw }
+                let shown = if tab_size > 0 {
+                  let (expanded, _, _) = code_block_expand_tabs(trimmed, tab_size, 0)
+                  expanded
+                } else {
+                  trimmed
+                }
+                [text::Run::{ ..text::plain(shown), mono: true }]
+              })
             }
             let _ = w
             .words_runs(code_runs, look=words_at(12.5, weight=400, wrap=false))
