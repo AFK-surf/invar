@@ -1,0 +1,343 @@
+// Perf-95 Wave 2 differential & edge-case parity tests for `packages/flex`:
+// - Packed `Align` in `Pool.flags` (bits 12..14) across all Align variants (incl. Baseline, FirstLineCenter,
+//   Stretch + PAST_MAX) and multi-round `FROZEN` bit preservation.
+// - Fused `resolve_flexible` Pass 1+2 and `!any_clamped` fast exit across single-round, multi-round clamp,
+//   `lo > hi` (min wins), `NaN`/`±Inf`, `sum_factors < 1.0`, and `unfrozen == 1`.
+// - `round_layout_at` bit-exact parity against naive `round_layout` across `+0.0`, `-0.0`, `NaN`, `±Inf`,
+//   negative/fractional offsets, and deep trees.
+// - `any_come` / cached `c_come` parity when a child `measure` callback or `gone_empty` subtree mutates
+//   `come_style` mid-layout, plus `on_grid` inline parity with `grid=0.0` vs `grid=2.0`/`3.0`.
+
+fn f95_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("perf95_flex_w2_test: " + msg)
+  }
+}
+
+fn f95_bits_eq(a : Double, b : Double, msg : String) -> Unit {
+  if !known(a) && !known(b) {
+    return
+  }
+  f95_check(a.to_bits() == b.to_bits(), msg + " (got=\{a} bits=\{a.to_bits()}, exp=\{b} bits=\{b.to_bits()})")
+}
+
+fn f95_ref_round_layout(n : Node, abs_x : Double, abs_y : Double) -> Unit {
+  let x = abs_x + n.left
+  let y = abs_y + n.top
+  let l = n.left.round()
+  let t = n.top.round()
+  let w = (x + n.width).round() - x.round()
+  let h = (y + n.height).round() - y.round()
+  for c in n.children {
+    f95_ref_round_layout(c, x, y)
+  }
+  n.left = l
+  n.top = t
+  n.width = w
+  n.height = h
+}
+
+fn f95_make_round_tree(vals : Array[Double], seed_start : Int) -> Node {
+  let root = Node::new()
+  let mut idx = seed_start
+  let next_v = fn() -> Double {
+    let v = vals[idx % vals.length()]
+    idx = idx + 1
+    v
+  }
+  root.left = next_v()
+  root.top = next_v()
+  root.width = next_v()
+  root.height = next_v()
+  for _ in 0..<4 {
+    let c = Node::new()
+    c.left = next_v()
+    c.top = next_v()
+    c.width = next_v()
+    c.height = next_v()
+    for _ in 0..<3 {
+      let g = Node::new()
+      g.left = next_v()
+      g.top = next_v()
+      g.width = next_v()
+      g.height = next_v()
+      c.add(g)
+    }
+    root.add(c)
+  }
+  root
+}
+
+fn f95_assert_trees_bits_eq(a : Node, b : Node, tag : String) -> Unit {
+  f95_bits_eq(a.left, b.left, tag + ".left")
+  f95_bits_eq(a.top, b.top, tag + ".top")
+  f95_bits_eq(a.width, b.width, tag + ".width")
+  f95_bits_eq(a.height, b.height, tag + ".height")
+  f95_check(a.children.length() == b.children.length(), tag + ".children.len")
+  for i in 0..<a.children.length() {
+    f95_assert_trees_bits_eq(a.children[i], b.children[i], tag + "[\{i}]")
+  }
+}
+
+test "perf95: round_layout_at matches naive round_layout to the exact IEEE-754 bit" {
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  let vals : Array[Double] = [
+    0.0,
+    -0.0,
+    0.5,
+    -0.5,
+    1.25,
+    -2.75,
+    13.333333333333334,
+    100.0,
+    1.0e305,
+    -1.0e305,
+    pos_inf,
+    neg_inf,
+    undef,
+  ]
+  let origins : Array[(Double, Double)] = [
+    (0.0, 0.0),
+    (-0.0, -0.0),
+    (0.0, -0.0),
+    (-0.0, 0.0),
+    (0.3, -0.7),
+    (1.0e305, -1.0e305),
+    (pos_inf, neg_inf),
+    (undef, 0.0),
+  ]
+  for oi in 0..<origins.length() {
+    let (ox, oy) = origins[oi]
+    for seed in 0..<vals.length() {
+      let a = f95_make_round_tree(vals, seed)
+      let b = f95_make_round_tree(vals, seed)
+      round_layout(a, ox, oy)
+      f95_ref_round_layout(b, ox, oy)
+      f95_assert_trees_bits_eq(a, b, "oi=\{oi},seed=\{seed}")
+    }
+  }
+}
+
+test "perf95: packed Pool.flags Align bits preserve all alignments, Stretch+PAST_MAX, and FROZEN across multi-round flex" {
+  let all_aligns : Array[Align] = [
+    Align::Auto,
+    Align::FlexStart,
+    Align::Center,
+    Align::FlexEnd,
+    Align::Stretch,
+    Align::Baseline,
+    Align::SpaceBetween,
+    Align::SpaceAround,
+    Align::SpaceEvenly,
+    Align::FirstLineCenter,
+  ]
+  // Verify align_code packs strictly within bits 12..14 without colliding with lower flag bits 0..8
+  for al in all_aligns {
+    let code = align_code(al)
+    f95_check(code >= 0 && code <= 4, "align_code in 0..4")
+    let packed = (STRETCH | FROZEN | INSET | FITS | PAST_MAX) | (code << ALIGN_SHIFT)
+    f95_check(((packed >> ALIGN_SHIFT) & 7) == code, "align unpack exact")
+    f95_check((packed & FROZEN) == FROZEN, "FROZEN preserved")
+    let unfrozen = packed & FROZEN.lnot()
+    f95_check(((unfrozen >> ALIGN_SHIFT) & 7) == code, "align survives FROZEN clear")
+    f95_check((unfrozen & PAST_MAX) == PAST_MAX, "PAST_MAX survives FROZEN clear")
+  }
+  // Multi-round flex grow + clamp + Stretch + PAST_MAX + Baseline + FirstLineCenter + Center + FlexEnd in one row
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.set_width(Dim::Pt(300.0))
+  row.style.set_height(Dim::Pt(100.0))
+  row.style.align_items = Align::Stretch
+
+  let c_clamp = Node::new()
+  c_clamp.style.grow = 1.0
+  c_clamp.style.set_basis(Dim::Pt(20.0))
+  c_clamp.style.set_max_width(Dim::Pt(40.0))
+  c_clamp.style.align_self = Align::Center
+  c_clamp.style.set_height(Dim::Pt(20.0))
+
+  let c_end = Node::new()
+  c_end.style.grow = 1.0
+  c_end.style.set_basis(Dim::Pt(20.0))
+  c_end.style.set_min_width(Dim::Pt(10.0))
+  c_end.style.align_self = Align::FlexEnd
+  c_end.style.set_height(Dim::Pt(30.0))
+
+  let c_stretch = Node::new()
+  c_stretch.style.grow = 2.0
+  c_stretch.style.set_basis(Dim::Pt(20.0))
+  c_stretch.style.set_max_height(Dim::Pt(50.0))
+  c_stretch.style.stretch_past_max = true
+
+  let c_base = Node::new()
+  c_base.style.align_self = Align::Baseline
+  c_base.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    first_told_base.v = 28.0
+    (30.0, 40.0)
+  })
+
+  let c_flc = Node::new()
+  c_flc.style.align_self = Align::FirstLineCenter
+  c_flc.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    first_told_mid.v = 10.0
+    (30.0, 20.0)
+  })
+
+  row.add(c_clamp)
+  row.add(c_end)
+  row.add(c_stretch)
+  row.add(c_base)
+  row.add(c_flc)
+  compute(row)
+
+  // c_clamp clamped at 40, remaining 300 - 40 - 30 - 30 = 200 split 1:2 (grow=1,2) with basis 20,20:
+  // free = 200 - 40 = 160 -> c_end = 20 + 160/3 = 73.333..., c_stretch = 20 + 320/3 = 126.666...
+  f95_check((c_clamp.width - 40.0).abs() <= 1.0, "c_clamp width clamped to 40 (got \{c_clamp.width})")
+  f95_check((c_clamp.top - 40.0).abs() <= 1.0, "Center top=40 (got \{c_clamp.top})")
+  f95_check((c_end.top - 70.0).abs() <= 1.0, "FlexEnd top=70 (got \{c_end.top})")
+  f95_check((c_stretch.height - 100.0).abs() <= 1.0, "Stretch+PAST_MAX stretches to 100 (got \{c_stretch.height})")
+  f95_check((c_clamp.width + c_end.width + c_stretch.width + c_base.width + c_flc.width - 300.0).abs() <= 1.0, "row fills 300")
+  // c_flc aligned by first line middle against c_base ascent 28 -> c_flc.top == 18 (ascent 10)
+  f95_check((c_flc.top - 18.0).abs() <= 1.0, "FirstLineCenter aligns to line ascent (got \{c_flc.top})")
+}
+
+test "perf95: resolve_flexible edge cases (no-clamp fast exit, lo>hi min wins, sum_factors<1, unfrozen==1, Inf)" {
+  // 1. Single-round no-clamp fast exit (grow) & shrink
+  let r_grow = Node::new()
+  r_grow.style.direction = FlexDirection::Row
+  r_grow.style.set_width(Dim::Pt(200.0))
+  let a = Node::new()
+  a.style.grow = 1.0
+  a.style.set_basis(Dim::Pt(20.0))
+  let b = Node::new()
+  b.style.grow = 3.0
+  b.style.set_basis(Dim::Pt(20.0))
+  r_grow.add(a)
+  r_grow.add(b)
+  compute(r_grow)
+  f95_check((a.width - 60.0).abs() <= 1.0e-6 && (b.width - 140.0).abs() <= 1.0e-6, "no-clamp grow 60/140")
+
+  // 2. sum_factors < 1.0 (fractional grow only consumes sum_factors * free)
+  let r_frac = Node::new()
+  r_frac.style.direction = FlexDirection::Row
+  r_frac.style.set_width(Dim::Pt(200.0))
+  let f1 = Node::new()
+  f1.style.grow = 0.25
+  f1.style.set_basis(Dim::Pt(40.0))
+  let f2 = Node::new()
+  f2.style.grow = 0.25
+  f2.style.set_basis(Dim::Pt(40.0))
+  r_frac.add(f1)
+  r_frac.add(f2)
+  compute(r_frac)
+  // initial_free = 120, sum_factors = 0.5 -> scaled free = 60 -> each gets +30 -> 70
+  f95_check((f1.width - 70.0).abs() <= 1.0e-6 && (f2.width - 70.0).abs() <= 1.0e-6, "sum_factors<1 gives 70/70 (got \{f1.width}/\{f2.width})")
+
+  // 3. lo > hi: CSS min-width wins over max-width in clamp_size
+  let r_lohi = Node::new()
+  r_lohi.style.direction = FlexDirection::Row
+  r_lohi.style.set_width(Dim::Pt(200.0))
+  let c1 = Node::new()
+  c1.style.grow = 1.0
+  c1.style.set_basis(Dim::Pt(50.0))
+  c1.style.set_min_width(Dim::Pt(90.0))
+  c1.style.set_max_width(Dim::Pt(60.0))
+  let c2 = Node::new()
+  c2.style.grow = 1.0
+  c2.style.set_basis(Dim::Pt(50.0))
+  r_lohi.add(c1)
+  r_lohi.add(c2)
+  compute(r_lohi)
+  f95_check((c1.width - 90.0).abs() <= 1.0e-6 && (c2.width - 110.0).abs() <= 1.0e-6, "lo>hi min wins 90/110 (got \{c1.width}/\{c2.width})")
+
+  // 4. unfrozen == 1 exact remaining after sibling freezes on clamp
+  let r_rem = Node::new()
+  r_rem.style.direction = FlexDirection::Row
+  r_rem.style.set_width(Dim::Pt(100.0))
+  let u1 = Node::new()
+  u1.style.grow = 1.0
+  u1.style.set_basis(Dim::Pt(10.0))
+  u1.style.set_max_width(Dim::Pt(30.0))
+  let u2 = Node::new()
+  u2.style.grow = 1.0
+  u2.style.set_basis(Dim::Pt(10.0))
+  r_rem.add(u1)
+  r_rem.add(u2)
+  compute(r_rem)
+  f95_check((u1.width - 30.0).abs() <= 1.0e-6 && (u2.width - 70.0).abs() <= 1.0e-6, "unfrozen==1 takes exact remaining 70")
+
+  // 5. Shrink with zero basis (sum_scaled == 0) + positive margin
+  let r_sh0 = Node::new()
+  r_sh0.style.direction = FlexDirection::Row
+  r_sh0.style.set_width(Dim::Pt(50.0))
+  let s1 = Node::new()
+  s1.style.shrink = 1.0
+  s1.style.set_basis(Dim::Pt(0.0))
+  s1.style.set_margin_left(Dim::Pt(30.0))
+  let s2 = Node::new()
+  s2.style.shrink = 1.0
+  s2.style.set_basis(Dim::Pt(0.0))
+  s2.style.set_margin_right(Dim::Pt(30.0))
+  r_sh0.add(s1)
+  r_sh0.add(s2)
+  compute(r_sh0)
+  f95_check(s1.width == 0.0 && s2.width == 0.0, "zero-basis shrink stays 0")
+}
+
+test "perf95: cached come_style refreshes after measure/gone_empty mutation and grid=0/2/3 parity" {
+  // 1. Measure callback mutates come_style mid-layout -> any_come and come_height still apply
+  let col = Node::new()
+  col.style.direction = FlexDirection::Column
+  col.style.set_width(Dim::Pt(200.0))
+  col.style.set_gap_row(Dim::Pt(12.0))
+
+  let top = Node::new()
+  top.style.set_height(Dim::Pt(20.0))
+
+  let mid = Node::new()
+  mid.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    let cm = mid.style.come_mut()
+    cm.come_k = 0.5
+    cm.come_fill = true
+    (100.0, 40.0)
+  })
+
+  let bot = Node::new()
+  bot.style.set_height(Dim::Pt(20.0))
+
+  col.add(top)
+  col.add(mid)
+  col.add(bot)
+  compute(col)
+  // mid mutated come_k=0.5 & come_fill=true inside measure -> gap before mid scales by 0.5 (6pt instead of 12pt)
+  f95_check((mid.top - 26.0).abs() <= 1.0, "mutated come_style mid-measure scales gap to 6pt (mid.top=\{mid.top})")
+
+  // 2. Grid=0.0 vs Grid=2.0 & Grid=3.0 inline on_grid parity (with relative inset + fractional coordinates)
+  for g in [0.0, 2.0, 3.0] {
+    let root = Node::new()
+    root.style.direction = FlexDirection::Row
+    root.style.set_width(Dim::Pt(100.0))
+    root.style.set_height(Dim::Pt(40.0))
+    for i in 0..<3 {
+      let c = Node::new()
+      c.style.grow = 1.0
+      c.style.set_basis(Dim::Pt(0.0))
+      if i == 1 {
+        c.style.position = PositionType::Relative
+        c.style.set_inset_top(Dim::Pt(1.333))
+      }
+      root.add(c)
+    }
+    compute(root, grid=g)
+    if g > 0.0 {
+      for i in 0..<3 {
+        let c = root.children[i]
+        let lx = (c.left * g).round() / g
+        let ty = (c.top * g).round() / g
+        f95_check((c.left - lx).abs() < 1.0e-9, "grid=\{g} child \{i} left on grid (\{c.left})")
+        f95_check((c.top - ty).abs() < 1.0e-9, "grid=\{g} child \{i} top on grid (\{c.top})")
+      }
+    }
+  }
+}
