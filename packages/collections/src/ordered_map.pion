@@ -656,7 +656,8 @@ fn empty_slots(cap : Int) -> Array[Int] {
 }
 
 fn map_rebuild_entry_cap(count : Int, cap : Int) -> Int {
-  let want = cap * 3 / 4
+  // `cap` is a power of two >= 8, so `cap / 4 * 3` is exact and cannot overflow.
+  let want = cap / 4 * 3
   if count > want { count } else { want }
 }
 
@@ -905,17 +906,20 @@ pub fn ordered_map_from_array_cap[K : MapKey, V](
   cap : Int,
 ) -> OrderedMap[K, V] {
   map_capacity_check(pairs.length(), cap)
-  let m : OrderedMap[K, V] = ordered_map_with_capacity(if cap > pairs.length() { cap } else { pairs.length() })
+  let n = pairs.length()
+  let hint = map_hint_presize(cap)
+  let m : OrderedMap[K, V] = ordered_map_with_capacity(if hint > n { hint } else { n })
   for p in pairs {
     ordered_map_set_mapkey(m, p.0, p.1)
   }
   m
 }
 
-/// `Map([], capacity=cap)`: the capacity checks, then an empty map pre-sized for `cap` entries.
+/// `Map([], capacity=cap)`: the capacity checks, then an empty map pre-sized for
+/// `cap` entries (at most `MAP_HINT_PRESIZE_MAX` of them up front).
 pub fn ordered_map_new_cap[K : MapKey, V](cap : Int) -> OrderedMap[K, V] {
   map_capacity_check(0, cap)
-  ordered_map_with_capacity(cap)
+  ordered_map_with_capacity(map_hint_presize(cap))
 }
 
 /// Aborts exactly where `Map::Map(arr, capacity=cap)` does.
@@ -1218,7 +1222,7 @@ fn OrderedKeys::probe_or_insert[K](self : OrderedKeys[K], k : K) -> Int {
       i = (i + 1) & mask
     }
   }
-  if (self.used + 1) * 4 >= self.slots.length() * 3 {
+  if map_needs_grow(self.used, self.slots.length()) {
     return -2
   }
   let idx = self.ekeys.length()
@@ -1274,7 +1278,7 @@ fn OrderedKeys::probe_or_insert_mapkey[K : MapKey](self : OrderedKeys[K], k : K)
       i = (i + 1) & mask
     }
   }
-  if (self.used + 1) * 4 >= self.slots.length() * 3 {
+  if map_needs_grow(self.used, self.slots.length()) {
     return -2
   }
   let idx = self.ekeys.length()
@@ -1539,12 +1543,41 @@ fn OrderedKeys::clear_keys[K](self : OrderedKeys[K]) -> Int {
   mode
 }
 
+/// Largest slot table (`2^30`, as in core `Map`).
+let MAX_TABLE_CAP : Int = 0x40000000
+
+/// Smallest power-of-two slot count (>= 8, <= `MAX_TABLE_CAP`) that holds
+/// `count + 1` used slots under the 3/4 load factor. `Int64` arithmetic: the
+/// products overflow `Int` well inside the range `map_capacity_check` allows.
 fn table_cap_for(count : Int) -> Int {
+  let need = (count.to_int64() + 1L) * 4L
   let mut cap = 8
-  while cap * 3 <= (count + 1) * 4 {
+  while cap < MAX_TABLE_CAP && cap.to_int64() * 3L <= need {
     cap = cap * 2
   }
   cap
+}
+
+/// True when one more used slot would pass the 3/4 load factor (`Int64`
+/// arithmetic). A `MAX_TABLE_CAP` table cannot grow: it fills to core's
+/// 13/16 threshold, then aborts like core `Map`.
+fn map_needs_grow(used : Int, len : Int) -> Bool {
+  if len >= MAX_TABLE_CAP {
+    if used + 1 > len / 16 * 13 {
+      panic("abort: Map capacity overflow")
+    }
+    return false
+  }
+  (used.to_int64() + 1L) * 4L >= len.to_int64() * 3L
+}
+
+/// Capacity actually reserved for a size *hint* (`ordered_map_new_cap`, the
+/// `cap` of `ordered_map_from_array_cap` beyond the pairs): hints up to the
+/// core limit stay legal, but only this many entries are allocated up front.
+let MAP_HINT_PRESIZE_MAX : Int = 65536
+
+fn map_hint_presize(hint : Int) -> Int {
+  if hint > MAP_HINT_PRESIZE_MAX { MAP_HINT_PRESIZE_MAX } else { hint }
 }
 
 /// `m.set(k, v)` / `m[k] = v`.

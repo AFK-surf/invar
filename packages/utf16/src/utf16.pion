@@ -1370,7 +1370,10 @@ pub fn find(s : String, sub : String) -> Option[Int] {
 /// UTF-16 offset of the first occurrence of `sub` at or after UTF-16 offset
 /// `start`, searched in place (no tail copy): for `start` in `0..=len(s)` on a
 /// scalar boundary it equals `find(exact_view(s, start=start), sub)` shifted by
-/// `start`, so a scan loop stays O(n) instead of O(n^2). `start <= 0` searches
+/// `start`. A scan loop with a short needle over a string whose UTF-16 index
+/// is cached (>= 256 B, or non-ASCII >= 64 B) is O(n) overall instead of the
+/// O(n^2) of copying each tail; the match test itself is a naive byte compare,
+/// so a long needle can still cost O(n * m) in the worst case. `start <= 0` searches
 /// all of `s`; a `start` between the halves of a surrogate pair searches from
 /// the next scalar; `start > len(s)` finds nothing. An empty `sub` matches at
 /// the (adjusted) start.
