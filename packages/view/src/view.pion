@@ -11666,7 +11666,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
     }
     match (had.v, leave_of) {
       (Some((was, v)), Some(of)) if !keeps && was != k && !at_once && v.alive() && slot.tree.transition_gate(v.at) => {
-        let ms = of(was, k)
+        let ms = if signals::untracked(slot.tree.motion_reduced) { 0.0 } else { of(was, k) }
         if ms > 0.0 {
           slot.tree.work.structure = slot.tree.work.structure + 1
           had.v = Option::None
@@ -13137,10 +13137,10 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool)
 
   // (it and what it holds told it starts leaving before any of it is put to rest (View::rests, below))
   self.tree.tell_leaving(v.at)
-  // (in what is laid out nowhere: gone at once, nothing of it left behind to fade or wait (Tree::nowhere_at); and where
-  // only a transition moves it, told outside one: gone at once, no way closed, nothing left fading, transition.mbt)
+  // (in what is laid out nowhere, outside a transition where only one moves it, or when motion is reduced:
+  // gone at once, no way closed, nothing left fading or holding an unmount timer)
   let quiet = !self.tree.transition_gate(v.at)
-  if self.tree.nowhere_at(self.at) || quiet {
+  if self.tree.nowhere_at(self.at) || quiet || signals::untracked(self.tree.motion_reduced) {
     if quiet {
       self.tree.answer_mark(v.at)
     }
@@ -18914,7 +18914,8 @@ pub fn Tree::pointer_drags_scroll(self : Tree, f : () -> Bool) -> Unit {
 
 ///|
 /// Whether motion is reduced where what hosts the tree draws it, as it is asked: what a structure makes or lets go
-/// there at once, no way made (View::comes); none said, not.
+/// (`View::comes`, `View::goes`/`View::show(..., leave=...)`, `View::pop_leaves`, `View::pick(..., leave=/leave_of=...)`)
+/// settles immediately with no way or lingering leave timer; none said, not.
 pub fn Tree::reduces_motion(self : Tree, f : () -> Bool) -> Unit {
   self.motion_reduced = f
 }
