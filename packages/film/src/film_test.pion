@@ -3651,4 +3651,95 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
     "frame 3 must show Green written by frame 2 after_drawn_frame, got rgb=(\{r3},\{g3},\{b3})",
   )
   film_check(runs3 == 1, "after_drawn_frame must still have executed exactly once by frame 3, got \{runs3}")
+
+  // R6 regression 4: same-frame image settle must NOT re-run once-per-frame arrivals (`messages_arrive` /
+  // `on_frame_take` + `wake_frame()`). Three consecutive `on_frame_take` steps (Red -> Green -> Blue) with
+  // an async PNG mounted on the first step must run at 1-frame (~16.67ms) intervals and render Red, Green,
+  // Blue on frames 2, 3, 4 respectively.
+  let run_frame_take_probe = fn(target_frame : Int) -> (Int, Int, Int, Array[Double]) {
+    let out_png = "/tmp/invar_film_frame_take_f\{target_frame}_\{process_id()}.png"
+    let take_times : Array[Double] = []
+    let ok = picture(
+      fn(root : view::View) -> Unit {
+        ui::add_image("mem:film-frame-take-img", red_png)
+        let step = ui::ref_new(0)
+        let color_idx = signals::signal(0)
+        let show_img = signals::signal(false)
+        ui::on_frame_take(fn() -> Unit {
+          step.v = step.v + 1
+          take_times.push(hostapi::now())
+          color_idx.set(step.v)
+          if step.v < 3 {
+            ui::wake_frame()
+          }
+        })
+        let _ = root.ground(view::Live::By(fn() {
+          match color_idx.get() {
+            1 => ui::rgba(240, 32, 32, 255)
+            2 => ui::rgba(32, 220, 48, 255)
+            3 => ui::rgba(32, 80, 240, 255)
+            _ => ui::rgba(0, 0, 0, 255)
+          }
+        }))
+        let _ = root.show(fn() { show_img.get() }, fn(host : view::View) -> Unit {
+          let _ = host.box(fn(b : view::View) -> Unit {
+            let _ = b
+              .over_xy(2.0, 2.0)
+              .width(view::Live::Is(Some(32.0)))
+              .height(view::Live::Is(Some(32.0)))
+              .image(view::Live::Is(Some(("mem:film-frame-take-img", "", 64))))
+              .image_fades(view::Live::Is(false))
+          })
+        })
+        let _ = root.box(fn(btn : view::View) -> Unit {
+          let _ = btn
+            .over_xy(0.0, 44.0)
+            .width(view::Live::Is(Some(90.0)))
+            .height(view::Live::Is(Some(24.0)))
+            .words(view::Live::Is("GoTake"))
+            .on_press(fn() -> Unit {
+              show_img.set(true)
+              ui::wake_frame()
+            })
+        })
+      },
+      path=out_png,
+      w=100.0,
+      h=80.0,
+      scale=1.0,
+      fps=60,
+      frame=target_frame,
+      script="tap GoTake\nwait 120",
+    )
+    film_check(ok, "on_frame_take probe frame \{target_frame} must succeed")
+    let px = decode_png_rgba(out_png, 100, 80)
+    let _ = remove_file(out_png)
+    let off = (20 * 100 + 80) * 4
+    (px[off].to_int(), px[off + 1].to_int(), px[off + 2].to_int(), take_times)
+  }
+  let (tr2, tg2, tb2, tt2) = run_frame_take_probe(2)
+  film_check(
+    tr2 > 200 && tg2 < 80 && tb2 < 80,
+    "on_frame_take frame 2 must be Red, got rgb=(\{tr2},\{tg2},\{tb2})",
+  )
+  film_check(tt2.length() == 1, "on_frame_take must run once by frame 2, got \{tt2.length()}")
+  let (tr3, tg3, tb3, tt3) = run_frame_take_probe(3)
+  film_check(
+    tg3 > 180 && tr3 < 80 && tb3 < 80,
+    "on_frame_take frame 3 must be Green, got rgb=(\{tr3},\{tg3},\{tb3})",
+  )
+  film_check(tt3.length() == 2, "on_frame_take must run twice by frame 3, got \{tt3.length()}")
+  let (tr4, tg4, tb4, tt4) = run_frame_take_probe(4)
+  film_check(
+    tb4 > 200 && tr4 < 80 && tg4 < 120,
+    "on_frame_take frame 4 must be Blue, got rgb=(\{tr4},\{tg4},\{tb4})",
+  )
+  film_check(tt4.length() == 3, "on_frame_take must run 3 times by frame 4, got \{tt4.length()}")
+  for i = 1; i < 3; i = i + 1 {
+    let dt = tt4[i] - tt4[i - 1]
+    film_check(
+      (dt - 1000.0 / 60.0).abs() < 0.05,
+      "on_frame_take step \{i} must land on next logical frame (~16.67ms), got dt=\{dt}ms",
+    )
+  }
 }
