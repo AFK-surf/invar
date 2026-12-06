@@ -210,18 +210,7 @@ pub fn prev_grapheme_utf8(s : String, byte_off : Int) -> Int {
 
 /// All grapheme cluster boundaries in `s` as UTF-8 byte offsets (UAX #29).
 pub fn graphemes_utf8(s : String) -> Array[Int] {
-  let n = s.length()
-  let out : Array[Int] = []
-  if n == 0 {
-    return out
-  }
-  let mut i = 0
-  out.push(0)
-  while i < n {
-    i = next_grapheme_utf8(s, i)
-    out.push(i)
-  }
-  out
+  graphemes_scan(s, false)
 }
 
 /// All UAX #14 line break opportunities in `s` as `(utf8_byte_offset, mandatory)` pairs.

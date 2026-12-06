@@ -1,4 +1,3 @@
-import "collections"
 import "utf16"
 
 // Which of a line's words take the narrow forms of what a Chinese, Japanese or Korean face draws a whole em wide by
@@ -20,8 +19,8 @@ enum WidthClass {
 }
 
 ///|
-fn width_class_of(s : String, i : Int) -> WidthClass {
-  let c = utf16::code_unit_at(s, i).to_int()
+/// Classifies a UTF-16 code unit (BMP scalar or high surrogate; low surrogates reuse their high surrogate's class).
+fn width_class_of_cu(c : Int) -> WidthClass {
   if is_hard_break(c) {
     return .Hard
   }
@@ -30,10 +29,6 @@ fn width_class_of(s : String, i : Int) -> WidthClass {
       return .Other
     }
     return .Neutral
-  }
-  // a surrogate pair's second half: as its first
-  if c >= 0xDC00 && c <= 0xDFFF {
-    return if i > 0 { width_class_of(s, i - 1) } else { .Neutral }
   }
   if (c >= 0x1100 && c <= 0x11FF) ||
   (c >= 0x2E80 && c <= 0x9FFF) ||
@@ -78,8 +73,8 @@ pub fn width_mark(s : String, i : Int) -> Bool {
 
 ///|
 /// Whether the code unit before `k` is an ASCII digit.
-fn after_digit(s : String, k : Int) -> Bool {
-  k > 0 && utf16::code_unit_at(s, k - 1).to_int() >= 0x30 && utf16::code_unit_at(s, k - 1).to_int() <= 0x39
+fn after_digit_cu(units : Array[Int], k : Int) -> Bool {
+  k > 0 && units[k - 1] >= 0x30 && units[k - 1] <= 0x39
 }
 
 ///|
@@ -91,18 +86,51 @@ fn after_digit(s : String, k : Int) -> Bool {
 /// "他说‘I don’t know’。") closes no quote, a prime or double prime after a digit where no quote is open ("身高5’10”左右") is
 /// narrow, and a hard line break bounds both: no mark takes its width from the line before or after it.
 pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
-  let n = utf16::len(s)
+  let n_bytes = s.length()
   let mut ascii = true
-  for i in 0..<n {
-    if utf16::code_unit_at(s, i).to_int() >= 0x80 {
+  for b in 0..<n_bytes {
+    if s.code_unit_at(b) >= 0x80 {
       ascii = false
       break
     }
   }
   if ascii {
-    return [(0, n, false)]
+    return [(0, n_bytes, false)]
   }
-  let cls = collections::fixed_array_makei(n, fn(i) { width_class_of(s, i) })
+  // Decode UTF-8 once into parallel UTF-16 code-unit & WidthClass arrays (zero utf16:: index lookups).
+  let units : Array[Int] = Array::with_capacity(n_bytes)
+  let cls : Array[WidthClass] = Array::with_capacity(n_bytes)
+  let mut has_curly_quote = false
+  let mut bi = 0
+  while bi < n_bytes {
+    let b0 = s.code_unit_at(bi)
+    if b0 < 0x80 {
+      units.push(b0)
+      cls.push(width_class_of_cu(b0))
+      bi = bi + 1
+    } else {
+      let packed = utf8_decode_nonascii(s, bi, n_bytes, b0)
+      let blen = packed & 7
+      let c = packed >> 3
+      if blen == 4 {
+        let hi = 0xD800 + ((c - 0x10000) >> 10)
+        let lo = 0xDC00 + ((c - 0x10000) & 0x3FF)
+        let wc = width_class_of_cu(hi)
+        units.push(hi)
+        units.push(lo)
+        cls.push(wc)
+        cls.push(wc)
+      } else {
+        if c == 0x2018 || c == 0x2019 || c == 0x201C || c == 0x201D {
+          has_curly_quote = true
+        }
+        units.push(c)
+        cls.push(width_class_of_cu(c))
+      }
+      bi = bi + blen
+    }
+  }
+  let n = units.length()
   let narrow = FixedArray::make(n, false)
   let mut any_cjk = false
   let mut i = 0
@@ -116,7 +144,6 @@ pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
         narrow[i] = true
         i = i + 1
       }
-      // (a terminator in the piece of the line it ends)
       // (a terminator in the piece of the line it ends)
       Hard => {
         narrow[i] = i > 0 && narrow[i - 1]
@@ -139,43 +166,43 @@ pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
   }
   // a closing quote as its opening one: "你“A” ok" keeps both full width; a quote open where a line ends closes none
   // on the next
-  let open_double : Array[Bool] = []
-  let open_single : Array[Bool] = []
-  for k in 0..<n {
-    let c = utf16::code_unit_at(s, k).to_int()
-    match c {
-      0x201C => open_double.push(narrow[k])
-      0x2018 => open_single.push(narrow[k])
-      0x201D =>
-      if open_double.pop() is Some(w) {
-        narrow[k] = w
-      } else if after_digit(s, k) {
-        // (a double prime: 5’10”, narrow beside CJK too)
-        narrow[k] = true
-      }
-      // (an apostrophe within a word, don’t: closes no quote, narrow as its neighbours are; one where no single quote
-      // is open: as its neighbours are, a prime after a digit narrow)
-      // (an apostrophe within a word, don’t: closes no quote, narrow as its neighbours are; one where no single quote
-      // is open: as its neighbours are, a prime after a digit narrow)
-      0x2019 =>
-      if k > 0 && k + 1 < n && cls[k - 1] == Other && cls[k + 1] == Other {
-        narrow[k] = true
-      } else if open_single.pop() is Some(w) {
-        narrow[k] = w
-      } else if after_digit(s, k) {
-        narrow[k] = true
-      }
-      _ =>
-      if is_hard_break(c) {
-        open_double.clear()
-        open_single.clear()
+  if has_curly_quote {
+    let open_double : Array[Bool] = []
+    let open_single : Array[Bool] = []
+    for k in 0..<n {
+      let c = units[k]
+      match c {
+        0x201C => open_double.push(narrow[k])
+        0x2018 => open_single.push(narrow[k])
+        0x201D =>
+        if open_double.pop() is Some(w) {
+          narrow[k] = w
+        } else if after_digit_cu(units, k) {
+          // (a double prime: 5’10”, narrow beside CJK too)
+          narrow[k] = true
+        }
+        // (an apostrophe within a word, don’t: closes no quote, narrow as its neighbours are; one where no single quote
+        // is open: as its neighbours are, a prime after a digit narrow)
+        0x2019 =>
+        if k > 0 && k + 1 < n && cls[k - 1] == Other && cls[k + 1] == Other {
+          narrow[k] = true
+        } else if open_single.pop() is Some(w) {
+          narrow[k] = w
+        } else if after_digit_cu(units, k) {
+          narrow[k] = true
+        }
+        _ =>
+        if is_hard_break(c) {
+          open_double.clear()
+          open_single.clear()
+        }
       }
     }
   }
   // whether a mark not ASCII (one a face may draw a whole em wide) is narrow
   let mut needs = false
   for k in 0..<n {
-    if narrow[k] && cls[k] == Neutral && utf16::code_unit_at(s, k).to_int() >= 0x80 {
+    if narrow[k] && cls[k] == Neutral && units[k] >= 0x80 {
       needs = true
       break
     }

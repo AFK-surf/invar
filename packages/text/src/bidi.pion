@@ -1,5 +1,4 @@
 import "collections"
-import "utf16"
 
 // Bidirectional text, UAX #9: each character's embedding level (P2–P3, X1–X10, W1–W7, N0–N2, I1–I2), a line's
 // levels with L1, the visual order of a line's pieces (L2) and the mirrored characters (L4). Explicit embeddings,
@@ -141,17 +140,29 @@ fn complex_class(t : Int) -> Bool {
 pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
   let dir = dir.unwrap_or(-1)
 
-  let n = utf16::len(s)
-  let cps = []
-  let at = []
-  let mut i = 0
+  let n_bytes = s.length()
+  let cps : Array[Int] = Array::with_capacity(n_bytes)
+  let at : Array[Int] = Array::with_capacity(n_bytes)
+  let mut bi = 0
+  let mut u = 0
   let mut complex = dir == 1
-  while i < n {
-    let c = code_point_at(s, i)
+  while bi < n_bytes {
+    let b0 = s.code_unit_at(bi)
+    let mut c = b0
+    let mut blen = 1
+    let mut ulen = 1
+    if b0 >= 0x80 {
+      let packed = utf8_decode_nonascii(s, bi, n_bytes, b0)
+      blen = packed & 7
+      c = packed >> 3
+      ulen = if blen == 4 { 2 } else { 1 }
+    }
     cps.push(c)
-    at.push(i)
-    i = i + cp_len(c)
+    at.push(u)
+    bi = bi + blen
+    u = u + ulen
   }
+  let n = u
   let m = cps.length()
   let cls = FixedArray::make(m, 0)
   for k in 0..<m {
@@ -179,13 +190,21 @@ pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
   let mut a = 0
   while a < m {
     let mut b = a
+    let mut para_complex = dir == 1
     while b < m && cls[b] != B_B {
+      if !para_complex && complex_class(cls[b]) {
+        para_complex = true
+      }
       b = b + 1
     }
     if b < m {
       b = b + 1
     }
-    resolve_paragraph(cps, cls, a, b, dir, lv, pl)
+    // Paragraphs are independent under UAX #9: when dir != 1 and a paragraph contains
+    // no RTL/AN/embedding/isolate class, every character resolves to level 0 (lv/pl are pre-zeroed).
+    if para_complex {
+      resolve_paragraph(cps, cls, a, b, dir, lv, pl)
+    }
     a = b
   }
   let mut mixed = false
@@ -718,14 +737,23 @@ fn may_be_bidi(u : Int) -> Bool {
 /// it may make them so (may_be_bidi), so that words of none (English, Chinese, what is said in most chats) are looked
 /// at a code unit at a time and nothing made.
 pub fn bidi_mixed(s : String) -> Option[Bidi] {
-  let n = utf16::len(s)
-  let mut i = 0
-  while i < n {
-    if may_be_bidi(utf16::code_unit_at(s, i).to_int()) {
+  let n_bytes = s.length()
+  let mut bi = 0
+  while bi < n_bytes {
+    let b0 = s.code_unit_at(bi)
+    if b0 < 0x80 {
+      bi = bi + 1
+      continue
+    }
+    let packed = utf8_decode_nonascii(s, bi, n_bytes, b0)
+    let blen = packed & 7
+    let c = packed >> 3
+    let cu = if blen == 4 { 0xD800 + ((c - 0x10000) >> 10) } else { c }
+    if may_be_bidi(cu) {
       let bd = Bidi::new(s)
       return if bd.mixed { Some(bd) } else { Option::None }
     }
-    i = i + 1
+    bi = bi + blen
   }
   Option::None
 }
