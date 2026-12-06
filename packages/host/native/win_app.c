@@ -1352,13 +1352,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(at.x, at.y));
       }
       return 0;
-    // Pace DWM between SetWindowPos calls (never inside WM_SIZE while SetWindowPos is still on the stack) so the new
-    // HWND geometry and DirectComposition Commit() land on the same VBlank, and the next drag step starts right after
-    // VBlank with a fresh cursor position.
+    // Pace DWM between SetWindowPos calls rather than inside WM_SIZE while SetWindowPos is still on the stack,
+    // narrowing the window between DirectComposition Commit() and HWND geometry completion before the next drag step.
     case WM_MB_RESIZE_PACE:
       ws->resize_pace_posted = 0;
       if (sizing && win_active == sizing_win) frames_paced_resize();
-      else frames_paced();
       return 0;
     // minimized or hidden: what drawing holds beyond its frames given back (glass's levels), made again as it draws
     case WM_SHOWWINDOW:
