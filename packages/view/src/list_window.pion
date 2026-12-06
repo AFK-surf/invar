@@ -1301,6 +1301,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let flip_items : collections::OrderedMap[Int, flex::FlipItem] = collections::ordered_map_new()
   let flip_new : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let flip_whole : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let gone_from : signals::Ref[collections::OrderedMap[Int, (Double, Option[Int])]] = signals::ref_new(collections::ordered_map_new())
   // (curtain segments: per-key (CurtainRun, idx) for the current diff, contiguous offscreen entering-curtain tail spans
   // `(first_idx, last_idx, run)` in the current `column` held at 0 height in O(1) while their run opens, active runs
@@ -2248,6 +2249,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // first's top none (-∞) where none is over it, the last's end none (∞) where none is under it)
   let made : signals::Signal[(Double, Double, Double, Double)] = signals::signal((Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L), Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L)), same=fn(a, b) { a == b })
   let made_rev = signals::ref_new(0)
+  let filled_rev = signals::ref_new(0)
   // (the anchor among the blocks as they are counted now, or the first of its stand-ins that is: where it is among them
   // and how far down its top the top of what shows was; none put yet, or none of them left, none)
   let held_at = fn(all : Places[Int]) -> Option[(Int, Double)] {
@@ -2706,7 +2708,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard !capped_now() else { return false }
     guard s.seen.get() is Some((_, vh)) else { return false }
     let all = places(laid.get())
-    top_now(all, at()) >= foot_top(all, vh) - 0.5 && s.rest_now() is Option::None && s.glides_till() is Option::None
+    let t = top_now(all, at())
+    guard t >= foot_top(all, vh) - 0.5 && s.rest_now() is Option::None && s.glides_till() is Option::None else { return false }
+    // Do not latch `to_foot()` while any row from the visible top through the list's end is still
+    // unmeasured (`est` only): wait for `s.fill` to measure them before deciding the list is at its foot.
+    if all.length() > 0 {
+      let mut i = collections::int_min(all.first_at(t), all.length() - 1)
+      while i < all.length() {
+        if !all.known(i) {
+          return false
+        }
+        i = i + 1
+      }
+    }
+    true
   }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2883:17")
   // (at its foot as Scroll::at_foot_now tells it, told only as that changes: following it there, however far that comes
   // to be; else where the top of what shows is by its anchor, as its blocks are counted now, within half a point of
@@ -2776,9 +2791,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let jumped_at = signals::ref_new(-1.0)
   self.reacts(fn() { at_most.get() }, fn(foot) {
     if foot && signals::untracked(follows) && !s.at_foot() && !ask_cut.v {
-      // (back at its foot, having left it: followed again, whatever held it where it was, Scroll::holds_here, a
-      // field in a row)
-      s.held = false
       // (brought here by its glide back to its foot: still on it, or gone because it ran out, the moment at or past
       // where it ends (its notch kept as it was last said or gone on); gone before then, stopped: the hand's, the wheel's)
       let glided = match (end_glide.v, s.notch.untracked()) {
@@ -2788,6 +2800,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       // (the hand's: the scroll moved off where its last fill put it, before a fill has seen it)
       let hand = !glided && anchor_x.v is Some(was) && (signals::untracked(at) - was).abs() > 0.000001
+      // Only latch `to_foot()` eagerly here when the scroll itself moved to the foot (hand/wheel or
+      // end-glide) or the current `laid` revision has no pending `s.fill` (`filled_rev == laid_rev`).
+      // When `laid` just changed from a key delete/move before `s.fill` has mounted and re-measured
+      // newly revealed rows, defer to `s.fill_put`.
+      guard hand || glided || filled_rev.v == laid_rev.v else { return }
+      // (back at its foot, having left it: followed again, whatever held it where it was, Scroll::holds_here, a
+      // field in a row)
+      s.held = false
       row_let_go(hand)
       // (and a limit its foot was followed by let go of: the reader took the list to its foot, as a fill that sees the
       // hand's move lets it go. Brought there by a move that made no fill run (no slot found again: a key held less
@@ -3004,6 +3024,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
   }
   let rest_flip : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let flip_setting_out : signals::Ref[Bool] = signals::ref_new(false)
   // (what is asked of it at a cause: done as the column is laid out again, or at once where it glides there)
   match place {
     Some(p) => {
@@ -4125,6 +4146,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       if changed || out is Some(_) {
         laid_again()
+      } else if !collections::arr_iter(shown_now).any(fn(k) { !row_ready(k) }) {
+        filled_rev.v = laid_rev.v
       }
       return
     }
@@ -4176,6 +4199,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       laid_again()
     } else if collections::arr_iter(shown_now).any(fn(k) { !collections::ordered_map_contains_mapkey(showing, k) }) {
       check_coverage()
+    } else if !collections::arr_iter(shown_now).any(fn(k) { !row_ready(k) }) {
+      filled_rev.v = laid_rev.v
     }
     // (those come in not seen yet: seen as they are laid out, Tree::alone_asks)
     let still = collections::ordered_map_keys_iter(seen_rows).filter(fn(k) { !now.contains(k) }).collect()
@@ -4542,6 +4567,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let mut glide_limit : Option[Double] = Option::None
     let mut top = 0.0
     let mut vh = 0.0
+    let mut quiet_height_flip = false
+    let mut quiet_height_conflict = false
     let mut again = true
     let measured : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
     // (the blocks an ask's place spanned, unknown, a pass gone out from each: the fill's `spans_unknown`)
@@ -4862,6 +4889,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           if first {
             match s.host {
               Some(hv) if hv.alive() => s.put_at = hv.tree.logic_said()
+              _ => ()
+            }
+          } else if flips && !flip_setting_out.v {
+            let t_flip = self.tree.logic_said()
+            match flip_way.untracked() {
+              Some(fw) if fw.ends() > t_flip => {
+                quiet_height_flip = true
+                if collections::ordered_map_get_mapkey(flip_items, k) is Some(it) && fw.drawn(it, t_flip).0 .3.abs() > 0.5 {
+                  quiet_height_conflict = true
+                }
+              }
               _ => ()
             }
           }
@@ -5210,6 +5248,49 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       Option::None => ()
     }
+    // If a row quietly changed height mid-FLIP, keep the active FLIP way running (e.g. streaming text
+    // growing while a new message slides in) unless the changed row carries an active height FLIP offset
+    // or the updated layout causes adjacent visible rows to overlap in drawn coordinates (e.g. seed 2579).
+    if quiet_height_flip && !flip_setting_out.v {
+      let t_flip = self.tree.logic_said()
+      match flip_way.untracked() {
+        Some(fw) if fw.ends() > t_flip => {
+          let mut conflict = quiet_height_conflict
+          if !conflict && all.length() > 1 {
+            let mut i = collections::int_min(all.first_at(top), all.length() - 1)
+            while i > 0 && collections::ordered_map_contains_mapkey(showing, all.key(i - 1)) {
+              i = i - 1
+            }
+            let mut prev_bot = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+            while i < all.length() && (all.top(i) < top + vh + 0.5 || collections::ordered_map_contains_mapkey(showing, all.key(i))) {
+              let k = all.key(i)
+              if collections::ordered_map_contains_mapkey(showing, k) {
+                let (_, dy, _, dh) = match collections::ordered_map_get_mapkey(flip_items, k) {
+                  Some(it) => fw.drawn(it, t_flip).0
+                  Option::None => (0.0, 0.0, 0.0, 0.0)
+                }
+                let drawn_h = if dh > 0.0 && collections::ordered_map_contains_mapkey(flip_new, k) && !collections::ordered_map_contains_mapkey(flip_whole, k) {
+                  dmax(0.0, all.h(i) - dh)
+                } else {
+                  all.h(i)
+                }
+                let drawn_top = all.top(i) + dy
+                if drawn_top < prev_bot - 0.5 {
+                  conflict = true
+                  break
+                }
+                prev_bot = drawn_top + drawn_h
+              }
+              i = i + 1
+            }
+          }
+          if conflict {
+            (rest_flip.v)()
+          }
+        }
+        _ => ()
+      }
+    }
     // (the anchor from now, where the scroll is put: anchor_put; the one held by its start kept while it is in sight,
     // unless the hand moved the list or it was asked somewhere)
     read_keeps.v = !read_moved && !asked && !centring && !to_end
@@ -5226,6 +5307,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       } else {
         incomplete = true
       }
+    }
+    if !incomplete {
+      filled_rev.v = laid_rev.v
     }
     // In an outer batch the slot watches cannot mount the blocks until that change has been told.
     if vh > 0.0 && incomplete {
@@ -5610,13 +5694,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (how much of block `k` is open as drawn now, 0 to 1: as it grows from its top, all of it at rest; a key a flight
   // carries open all the way, its words drawn whole as they fly (the flight's))
-  let flip_whole : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let flip_open = fn(k : Int, v : View) -> Double {
     let (_, _, _, d) = flip_drawn(k, v)
     guard d > 0.0 && collections::ordered_map_contains_mapkey(flip_new, k) && !collections::ordered_map_contains_mapkey(flip_whole, k) else { return 1.0 }
     match collections::ordered_map_get_mapkey(tall, k) {
       Some(c) =>
-      match c.untracked() {
+      match c.get() {
         Some(h) if h > 0.0 => dmax(0.0, (h - d) / h)
         _ => 1.0
       }
@@ -5694,9 +5777,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // gone or moved in sight), the answer not being told, all that showed from `was` still there in a run in `ks`: kept,
   // each block's offset left of it going on from where it is drawn; let go of, every block would jump the rest of its
   // way. Where what showed changed, its offsets are of places no longer theirs: let go of, as a quiet change does)
-  let flip_goes_on = fn(at : Double, was : Array[Int], ks : Array[Int]) -> Bool {
+  let flip_goes_on = fn(at : Double, before_showing : collections::OrderedMap[Int, Bool], was : Array[Int], ks : Array[Int]) -> Bool {
     let active_ends = collections::opt_map_or(flip_way.untracked(), -1.0, fn(w) { w.ends() })
-    classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, was, ks) is .QuietDelta
+    classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, before_showing, was, ks) is .QuietDelta
   }
   // (the way kept: one come among them since it set out drawn as far off as the nearest over it still on it (else the
   // nearest under it), going on with it, not laid where it rests beside those still drawn off theirs)
@@ -5860,7 +5943,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
           } else {
             let active_ends = collections::opt_map_or(flip_way.untracked(), -1.0, fn(w) { w.ends() })
-            if classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, was, ks) is .QuietReset {
+            // `change()` runs pre-flush, so `showing` is already the pre-flush visible key set.
+            if classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, showing, was, ks) is .QuietReset {
               gave_back.v = true
             }
           }
@@ -5931,6 +6015,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         0.0
       }
       let before : collections::OrderedMap[Int, (Double, Double, Double, Double)] = collections::ordered_map_new()
+      // Snapshot pre-flush visible keys so quiet deletions of boundary rows (already unmounted from `showing`
+      // before `set_out` runs) are still included in the visible span check.
+      let before_showing : collections::OrderedMap[Int, Bool] = collections::ordered_map_new_cap(showing.length())
+      let bs_it = collections::ordered_map_iter_lazy(showing)
+      while true {
+        match (bs_it.next)() {
+          Some((k, _)) => before_showing.set(k, true)
+          None => break
+        }
+      }
       // (how far each was drawn off where it was laid out by a way still going, as `before` counts it)
       let before_dy : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
       let mut before_list_y = 0.0
@@ -6035,7 +6129,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // QuietReset skips synchronous laid_now() unless foot_room deduction or fade_settled handoff needs it)
             if quiet_once.v {
               let active_ends = collections::opt_map_or(flip_way.untracked(), -1.0, fn(w) { w.ends() })
-              let quiet_kind = classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, was, ks)
+              let quiet_kind = classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, before_showing, was, ks)
               match (quiet_kind, flip_way.untracked()) {
                 (QuietDelta, Some(_)) => {
                   if !fix && foot_room.untracked() > 0.0 && flip_takes.v.length() > 0 {
@@ -6081,7 +6175,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // (laid out as the change ends before anything is read: one set out inside the change's flush (what a block
             // holds told it) runs before the frame lays out, its nodes just made none tall till then)
             if !fix {
+              flip_setting_out.v = true
               self.tree.laid_now() |> ignore
+              flip_setting_out.v = false
             }
             let items : collections::OrderedMap[Int, flex::FlipItem] = collections::ordered_map_new()
             let fresh : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
@@ -6095,7 +6191,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               let left = dmax(0.0, foot_room.untracked() - came)
               if left != foot_room.untracked() {
                 foot_room.set(left, loc="ui/src/view/list_window.mbt:6183:15")
+                flip_setting_out.v = true
                 self.tree.laid_now() |> ignore
+                flip_setting_out.v = false
               }
             }
             let after : collections::OrderedMap[Int, (Double, Double, Double, Double)] = collections::ordered_map_new()
@@ -6195,7 +6293,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               self.tree.answer_mark(self.at)
             }
             guard came else {
-              if !inner && flip_goes_on(at, was, ks) {
+              if !inner && flip_goes_on(at, before_showing, was, ks) {
                 flip_ride(was, ks)
                 return
               }
@@ -7274,6 +7372,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         })
         slot.owns(fn() { aux.flip_gone.remove(slot_at) }) |> ignore
       }
+      slot.owns(fn() { if collections::ordered_map_get_mapkey(slot_views, k) is Some(v) && physical_equal(v, slot) { slot_views.remove(k) } }) |> ignore
+      let my_tall = signals::signal(collections::ordered_map_get_mapkey(heights, k), same=fn(a, b) { a == b })
+      tall.set(k, my_tall)
+      slot.owns(fn() { if collections::ordered_map_get_mapkey(tall, k) is Some(c) && physical_equal(c, my_tall) { tall.remove(k) } }) |> ignore
       // (`flips`: drawn off where it is laid out while its way goes, come by it growing from its top: FlipWay's. Bound
       // as it is made while a way is out, else once one first sets out (the list's one watch, flip_unbound): a block made
       // at rest (a page opened, scrolled to) is drawn where it is laid out and asks nothing of a way that is not there,
@@ -7323,10 +7425,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           slot.owns(fn() { flip_unbound.remove(n) }) |> ignore
         }
       }
-      slot.owns(fn() { if collections::ordered_map_get_mapkey(slot_views, k) is Some(v) && physical_equal(v, slot) { slot_views.remove(k) } }) |> ignore
-      let my_tall = signals::signal(collections::ordered_map_get_mapkey(heights, k), same=fn(a, b) { a == b })
-      tall.set(k, my_tall)
-      slot.owns(fn() { if collections::ordered_map_get_mapkey(tall, k) is Some(c) && physical_equal(c, my_tall) { tall.remove(k) } }) |> ignore
       // (as tall as it is counted, showing or not: as what it holds was told laid out, est before; never as tall as
       // what it holds is while that is still to be laid out, the column's end gone up and back in one frame)
       slot

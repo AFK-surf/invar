@@ -1048,6 +1048,107 @@ test "list stability fuzz 2: a chat from its end, following it: the last growing
   }
 }
 
+test "list stability fuzz 2: baseline repros (502, 519, 598, 608, 675, 761, 809, 2579) and regression guards (204, 311, 538, 584, 722, 736)" {
+  // Baseline failures fixed here: 519/2579 (mid-FLIP quiet height change causing height-offset / overlap conflict),
+  // 675 (newly mounted flip_new slot missing tall signal binding), 761 (mid-FLIP quiet boundary delete),
+  // 502/598/608/809 (premature to_foot() on unmeasured/stale-height tail rows).
+  // Counter-regression guards (passed on baseline; kill regressions in at_most / filled_rev / before_showing):
+  // 204, 311, 538, 584, 722, 736.
+  for seed in [204UL, 311UL, 502UL, 519UL, 538UL, 584UL, 598UL, 608UL, 675UL, 722UL, 736UL, 761UL, 809UL, 2579UL] {
+    lsf_stream2(seed, 60)
+  }
+}
+
+test "list stability: quiet streaming row growth preserves active FLIP way without overlap" {
+  // Reproduces a streaming chat row growing +8pt quietly while a newly appended message is mid-FLIP:
+  // the active FLIP slide-in must keep running smoothly (not snap in 1 frame) with zero row overlap.
+  let r = lsf_rig(30, lsf_say(from_end=true, follows=true, flips=true), fn(i) { 50.0 + ((i * 19) % 45).to_double() })
+  let ks = r.keys.untracked()
+  let prev_last = ks[ks.length() - 1]
+  let fresh = r.fresh(80.0)
+  let next_ks = ks.copy()
+  next_ks.push(fresh)
+  r.set_keys(next_ks, true)
+  r.tick(3)
+  let before = r.drawn_rows()
+  let mut before_fresh_y = -1.0
+  let mut before_fresh_h = -1.0
+  for row in before {
+    if row.0 == fresh {
+      before_fresh_y = row.1
+      before_fresh_h = row.2
+    }
+  }
+  debug_assert(before_fresh_y > 240.0 && before_fresh_h < 60.0, "new row should still be mid-FLIP before streaming growth: y=\{before_fresh_y} h=\{before_fresh_h}")
+  let old_h = collections::opt_unwrap(collections::ordered_map_get_mapkey(r.hs, prev_last)).untracked()
+  r.set_h(prev_last, old_h + 8.0, false)
+  let after = r.drawn_rows()
+  let mut after_fresh_y = -1.0
+  let mut after_fresh_h = -1.0
+  for row in after {
+    if row.0 == fresh {
+      after_fresh_y = row.1
+      after_fresh_h = row.2
+    }
+  }
+  debug_assert(
+    (after_fresh_y - before_fresh_y).abs() < 15.0 && after_fresh_h < 60.0,
+    "quiet streaming growth must not snap active FLIP to final rest (before y=\{before_fresh_y} h=\{before_fresh_h}, after y=\{after_fresh_y} h=\{after_fresh_h})",
+  )
+  r.check_order("streaming growth mid-FLIP")
+  r.rest()
+  r.check_rest("streaming growth rest")
+  r.done("streaming growth preserves FLIP")
+}
+
+test "list stability: flips with foot_room keeps following foot after quiet delete" {
+  let clock = signals::ref_new(0.0)
+  let ks = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      let _ = root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        let _ = p.width(Is(Some(320.0))).height(Is(Some(200.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { ks.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              let _ = b.height(Is(Some(45.0))).words(Is("r\{k}"))
+            })
+          },
+          est=45.0,
+          from_end=true,
+          follows=fn() { true },
+          flips=true,
+          leaves_room=fn(_) { true },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let step = fn(n : Int) {
+    for _ in 0..<n {
+      clock.v = clock.v + lsf_dt
+      let _ = tree.frame(320.0, 200.0, now=clock.v)
+    }
+  }
+  let _ = tree.frame(320.0, 200.0, now=0.0)
+  step(4)
+  debug_assert(scroll.at_foot(), "starts at foot")
+  // Delete tail inside transition to create foot_room > 0.5, then append a new row that consumes it.
+  tree.event(clock.v, fn() { transition(fn() { ks.set([0, 1, 2, 3, 4, 5, 6, 7, 8]) }) })
+  step(40)
+  // Quiet delete of an offscreen row while foot_room > 0.5, followed by appending 2 rows to take the room.
+  tree.event(clock.v, fn() { ks.set([1, 2, 3, 4, 5, 6, 7, 8]) })
+  step(4)
+  tree.event(clock.v, fn() { ks.set([1, 2, 3, 4, 5, 6, 7, 8, 10, 11]) })
+  step(20)
+  debug_assert(scroll.at_foot(), "must remain following foot after foot_room is consumed")
+  tree.dispose()
+}
+
 ///|
 fn lsf_stream3(seed : UInt64, steps : Int) -> Unit {
   let rng = LsfRng::new(seed)
