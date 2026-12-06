@@ -4269,7 +4269,7 @@ pub fn Tree::repaint_node(self : Tree, id : NodeId) -> Unit {
 ///|
 /// Its width (points; None: as its content and its holder make it).
 
-pub fn View::width(self : View, w : Live[Option[Double]], loc~ : String = "") -> View {
+pub fn View::width(self : View, into w : Live[Option[Double]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Width, w, .Layout, fn(w) {
     self.tree.nodes[self.at].flex.style.set_width(match w {
       Some(w) => .Pt(w)
@@ -4284,7 +4284,7 @@ pub fn View::width(self : View, w : Live[Option[Double]], loc~ : String = "") ->
 ///|
 /// Its height (points; None: as its content and its holder make it).
 
-pub fn View::height(self : View, h : Live[Option[Double]], loc~ : String = "") -> View {
+pub fn View::height(self : View, into h : Live[Option[Double]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Height, h, .Layout, fn(h) {
     self.tree.nodes[self.at].flex.style.set_height(match h {
       Some(h) => .Pt(h)
@@ -4298,7 +4298,7 @@ pub fn View::height(self : View, h : Live[Option[Double]], loc~ : String = "") -
 /// Room inside it, at its left, top, right and bottom: one property (pad and sides say it too, the last said its one
 /// binding).
 
-pub fn View::padding(self : View, p : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
+pub fn View::padding(self : View, into p : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
   self.bind(loc=loc, .Padding, p, .Layout, fn(p) {
     let s = self.tree.nodes[self.at].flex.style
     s.set_padding_left(.Pt(p.0))
@@ -4315,7 +4315,7 @@ pub fn View::padding(self : View, p : Live[(Double, Double, Double, Double)], lo
 /// what is round it (a small panel's last row into the panel's padding at its foot), what holds it laid out as though it
 /// were that much smaller (or bigger).
 
-pub fn View::margin(self : View, m : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
+pub fn View::margin(self : View, into m : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
   self.bind(loc=loc, .Margin, m, .Layout, fn(m) {
     let s = self.tree.nodes[self.at].flex.style
     s.set_margin_left(.Pt(m.0))
@@ -4329,7 +4329,7 @@ pub fn View::margin(self : View, m : Live[(Double, Double, Double, Double)], loc
 ///|
 /// Room inside it, the same on every side (its padding).
 
-pub fn View::pad(self : View, p : Live[Double], loc~ : String = "") -> View {
+pub fn View::pad(self : View, into p : Live[Double], loc~ : String = "") -> View {
   self.padding(loc=loc, match p {
     Live::Is(v) => Live::Is((v, v, v, v))
     Live::By(f) =>
@@ -4344,7 +4344,7 @@ pub fn View::pad(self : View, p : Live[Double], loc~ : String = "") -> View {
 /// Room inside it at its left and its right, none at its top and bottom (its padding: what it holds laid out between,
 /// the window's sides beside the system's bars).
 
-pub fn View::sides(self : View, lr : Live[(Double, Double)], loc~ : String = "") -> View {
+pub fn View::sides(self : View, into lr : Live[(Double, Double)], loc~ : String = "") -> View {
   self.padding(loc=loc, match lr {
     Live::Is(v) => Live::Is((v.0, 0.0, v.1, 0.0))
     Live::By(f) =>
@@ -4358,7 +4358,7 @@ pub fn View::sides(self : View, lr : Live[(Double, Double)], loc~ : String = "")
 ///|
 /// What it holds laid out across (true) or down.
 
-pub fn View::row(self : View, across : Live[Bool], loc~ : String = "") -> View {
+pub fn View::row(self : View, into across : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, Prop::Row, across, .Layout, fn(a) {
     let n = self.tree.nodes[self.at]
     n.flex.style.direction = if a { flex::FlexDirection::Row } else { .Column }
@@ -4397,7 +4397,7 @@ pub fn View::in_row(self : View) -> Bool {
 ///|
 /// How much of the room left it takes.
 
-pub fn View::grow(self : View, g : Live[Double], loc~ : String = "") -> View {
+pub fn View::grow(self : View, into g : Live[Double], loc~ : String = "") -> View {
   if self.live() is Some(n) {
     n.input_mut().grow_said = true
   }
@@ -4413,7 +4413,7 @@ pub fn View::grow(self : View, g : Live[Double], loc~ : String = "") -> View {
 /// whatever its basis and least width say, as it changes: what is beside it gives way first; what it holds changing
 /// (its words, their face, its parts, their gaps) lays it out so again. Layout's.
 
-pub fn View::keeps_held(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::keeps_held(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .KeepsHeld, on, .Layout, fn(on) {
     self.tree.nodes[self.at].flex.style.set_min_held(on)
     self.tree.soft_min_applied(self.at)
@@ -4427,7 +4427,7 @@ pub fn View::keeps_held(self : View, on : Live[Bool], loc~ : String = "") -> Vie
 /// Fill). It says nothing of how narrow it may come to: that is its least width's (View::min_width) or, never narrower
 /// than what it holds, View::keeps_held's. Layout's.
 
-pub fn View::basis(self : View, b : Live[Option[Double]], loc~ : String = "") -> View {
+pub fn View::basis(self : View, into b : Live[Option[Double]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Basis, b, .Layout, fn(b) {
     self.tree.nodes[self.at].flex.style.set_basis(match b {
       Some(v) => .Pt(v)
@@ -4609,7 +4609,7 @@ pub fn Tree::kept_away_band(self : Tree) -> Bool {
 /// `bottom`), each it says none of left to its size and the others (a picture's sticker put by its corner), in place
 /// of filling all of it.
 
-pub fn View::over(self : View, on : Live[Bool], from_top? : Bool, edges? : (Option[Double], Option[Double], Option[Double], Option[Double]), loc~ : String = "") -> View {
+pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : (Option[Double], Option[Double], Option[Double], Option[Double]), loc~ : String = "") -> View {
   let from_top = from_top.unwrap_or(false)
 
   self.bind(loc=loc, .Over, on, .Layout, fn(on) {
@@ -4648,7 +4648,7 @@ pub fn View::over(self : View, on : Live[Bool], from_top? : Bool, edges? : (Opti
 /// rod's figure sets it): so far in from its left, top, right and foot, each said none of left to its size and the
 /// others, laid out again where it comes out otherwise, nothing made again for it.
 
-pub fn View::over_at(self : View, edges : Live[(Option[Double], Option[Double], Option[Double], Option[Double])], loc~ : String = "") -> View {
+pub fn View::over_at(self : View, into edges : Live[(Option[Double], Option[Double], Option[Double], Option[Double])], loc~ : String = "") -> View {
   self.bind(loc=loc, .Over, edges, .Layout, fn(e) {
     let s = self.tree.nodes[self.at].flex.style
     let at = fn(d : Option[Double]) -> flex::Dim {
@@ -4678,7 +4678,7 @@ pub fn View::over_at(self : View, edges : Live[(Option[Double], Option[Double], 
 /// its column as it goes on the list's way, what of it is moved past its sides (a column on its way to another width,
 /// what stands at its right with the edge drawn) drawn there.
 
-pub fn View::clips(self : View, on : Live[Bool], down? : Bool, loc~ : String = "") -> View {
+pub fn View::clips(self : View, into on : Live[Bool], down? : Bool, loc~ : String = "") -> View {
   let down = down.unwrap_or(false)
 
   self.bind(loc=loc, .Clips, on, .Paint, fn(on) {
@@ -4696,7 +4696,7 @@ pub fn View::clips(self : View, on : Live[Bool], down? : Bool, loc~ : String = "
 /// again (paint's), its box as it is laid out: a block of a page's list closing on the list's way cut as tall as it is
 /// drawn then, what it held fading in all the room it still takes, not cut short to where it comes to rest.
 
-pub fn View::clips_past(self : View, past : Live[Double], loc~ : String = "") -> View {
+pub fn View::clips_past(self : View, into past : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .ClipsPast, past, .Paint, fn(past) { self.tree.nodes[self.at].set_look_clips_past(past) })
   self
 }
@@ -4774,7 +4774,7 @@ pub fn View::holds_whole(self : View) -> View {
 /// it: what is scrolled out of it takes nothing there, as an old view's clip; an old view hosted in what it holds found
 /// so too, what it takes asked only there: Tree::input_bounds). Where they are found only: how it is drawn is View::clips'.
 
-pub fn View::bounds_input(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::bounds_input(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .BoundsInput, on, .Paint, fn(on) {
     let n = self.tree.nodes[self.at]
     if n.input.bounds_input != on {
@@ -4790,7 +4790,7 @@ pub fn View::bounds_input(self : View, on : Live[Bool], loc~ : String = "") -> V
 /// its menu, lifted toward the finger: an old view's Stratum OverScrim), or of a layer of the tree's whose ground is one
 /// (View::scrim_under), under what that layer holds; where no scrim is up, in its place. Cut as where it is; found by a press as ever (the scrim's layer takes what lands on it). Paint's.
 
-pub fn View::over_scrim(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::over_scrim(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .OverScrim, on, .Paint, fn(on) { self.tree.nodes[self.at].input_mut().over_scrim = on })
   self
 }
@@ -5141,7 +5141,7 @@ fn Tree::tucked_bound(self : Tree, tucked : (Int, () -> Double), b : (Double, Do
 /// each part of it), as an old view's centred words do (Ctx::text's `center`): how they are drawn only, measured and
 /// wrapped as ever, a change of it drawn again, nothing laid out again.
 
-pub fn View::words_centered(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::words_centered(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .WordsCentered, on, .Paint, fn(on) {
     self.tree.nodes[self.at].set_look_words_center(on)
     self.words_told()
@@ -5156,7 +5156,7 @@ pub fn View::words_centered(self : View, on : Live[Bool], loc~ : String = "") ->
 /// only, their words and runs alike: measured, laid out, found by a press and read out as ever, a change of it drawn
 /// again, nothing laid out again; not View::clips.
 
-pub fn View::ellipsis_past(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::ellipsis_past(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .EllipsisPast, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_ellipsis_past(on) })
   self
 }
@@ -5168,7 +5168,7 @@ pub fn View::ellipsis_past(self : View, on : Live[Bool], loc~ : String = "") -> 
 /// In its tint where it has one (View::tint), each of its paths keeping its own opacity; a tint changed draws it again
 /// in it, its curves not cut again. Paint's.
 
-pub fn View::picture(self : View, picture : Live[Option[pixels::Vector]], loc~ : String = "") -> View {
+pub fn View::picture(self : View, into picture : Live[Option[pixels::Vector]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Picture, picture, .Paint, fn(p) { self.tree.nodes[self.at].set_look_picture(p) })
   self
 }
@@ -5176,7 +5176,7 @@ pub fn View::picture(self : View, picture : Live[Option[pixels::Vector]], loc~ :
 ///|
 /// Its ground (0: none): paint's.
 
-pub fn View::ground(self : View, ink : Live[Int64], loc~ : String = "") -> View {
+pub fn View::ground(self : View, into ink : Live[Int64], loc~ : String = "") -> View {
   // (where the tree keeps sources alone (a Tester's): what it reads of what shows it, each time it is worked out,
   // Node's ground_read; elsewhere bound as it is said)
   let ink = if self.tree.sources {
@@ -5214,7 +5214,7 @@ pub fn View::ground(self : View, ink : Live[Int64], loc~ : String = "") -> View 
 /// A surface overlay composited directly over `ground` on the same box and corners (hover, press, flash wash): neither
 /// replaces `ground` nor makes a child box; paint's.
 
-pub fn View::ground_over(self : View, ink : Live[Int64], loc~ : String = "") -> View {
+pub fn View::ground_over(self : View, into ink : Live[Int64], loc~ : String = "") -> View {
   let ink = if self.tree.sources {
     match ink {
       Live::By(f) => {
@@ -5330,7 +5330,7 @@ pub fn Tree::lit_row_state(self : Tree, id : NodeId) -> (Bool, Bool, Bool) {
 /// paint's. What they come to as they are drawn is worked out once for the shapes said (their outlines), whatever colour
 /// they are drawn in (View::tint).
 
-pub fn View::shapes(self : View, shapes : Live[Array[paint::Shape]], loc~ : String = "") -> View {
+pub fn View::shapes(self : View, into shapes : Live[Array[paint::Shape]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Shapes, shapes, .Paint, fn(s) { self.tree.nodes[self.at].set_look_shapes(s) })
   self
 }
@@ -5339,7 +5339,7 @@ pub fn View::shapes(self : View, shapes : Live[Array[paint::Shape]], loc~ : Stri
 /// The one colour its shapes are drawn in (0: each its own): paint's; a change of it draws them again in it, nothing of
 /// their outlines worked out again.
 
-pub fn View::tint(self : View, ink : Live[Int64], loc~ : String = "") -> View {
+pub fn View::tint(self : View, into ink : Live[Int64], loc~ : String = "") -> View {
   self.bind(loc=loc, .Tint, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_tint(k) })
   self
 }
@@ -5347,7 +5347,7 @@ pub fn View::tint(self : View, ink : Live[Int64], loc~ : String = "") -> View {
 ///|
 /// How round its corners are (its ground's and its glass's; a linked corner's as worked out where it is said): paint's.
 
-pub fn View::radius(self : View, r : Live[Double], loc~ : String = "") -> View {
+pub fn View::radius(self : View, into r : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .Radius, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_radius(r) })
   self
 }
@@ -5356,7 +5356,7 @@ pub fn View::radius(self : View, r : Live[Double], loc~ : String = "") -> View {
 /// Its corners each (top left, then round it; None: all as its radius, View::radius), as an old view's box's radius
 /// may be four (@ui.Radius::Corners): its ground's, its glass's, its edge's and its cut's (View::clips): paint's.
 
-pub fn View::corners(self : View, corners : Live[Option[(Double, Double, Double, Double)]], loc~ : String = "") -> View {
+pub fn View::corners(self : View, into corners : Live[Option[(Double, Double, Double, Double)]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Corners, corners, .Paint, fn(k) { self.tree.nodes[self.at].set_look_corners(k) })
   self
 }
@@ -5389,7 +5389,7 @@ pub fn View::corners_drawn(self : View) -> (Double, Double, Double, Double) {
 /// The edge drawn round its ground, inside it (how wide, its colour; 0 wide: none), as an old view's box's border is
 /// drawn with its ground (one rect, filled and edged), its corners its ground's: paint's.
 
-pub fn View::edge(self : View, e : Live[(Double, Int64)], loc~ : String = "") -> View {
+pub fn View::edge(self : View, into e : Live[(Double, Int64)], loc~ : String = "") -> View {
   self.bind(loc=loc, .Edge, e, .Paint, fn(e) {
     self.tree.nodes[self.at].set_look_edge(e)
     self.tree.soft_min_applied(self.at)
@@ -5401,7 +5401,7 @@ pub fn View::edge(self : View, e : Live[(Double, Int64)], loc~ : String = "") ->
 /// Its edge (View::edge) drawn as dashes round its ground, not one line (an old view's box's `dashed` border: a file
 /// named where it is and not going): paint's.
 
-pub fn View::edge_dashed(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::edge_dashed(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
@@ -5448,7 +5448,7 @@ pub fn Tree::edge_dashed_of(self : Tree, id : NodeId) -> Bool {
 /// ground, its frosted glass and its edge cut alike, none of its shadow, as an old view's box's (Ctx::box `notch_y`,
 /// `notch_r`, `notch_fillet`): paint's.
 
-pub fn View::notch(self : View, notch : Live[(Double, Double, Double)], loc~ : String = "") -> View {
+pub fn View::notch(self : View, into notch : Live[(Double, Double, Double)], loc~ : String = "") -> View {
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
@@ -5473,7 +5473,7 @@ pub fn View::notch(self : View, notch : Live[(Double, Double, Double)], loc~ : S
 /// Its shadow (View::shadow) cast outside its outline only, none under it (what is under it seen through it), as an old
 /// view's box's `shadow_out`, as it changes: paint's.
 
-pub fn View::shadow_outside(self : View, out : Live[Bool], loc~ : String = "") -> View {
+pub fn View::shadow_outside(self : View, into out : Live[Bool], loc~ : String = "") -> View {
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
@@ -5498,7 +5498,7 @@ pub fn View::shadow_outside(self : View, out : Live[Bool], loc~ : String = "") -
 /// Where across it cuts what it holds, where it clips (View::clips), as it changes (from and to in its own terms; none
 /// between them: nothing of what it holds drawn; None: all of it), as an old view's Ctx::cut_across_by: paint's.
 
-pub fn View::cut_across(self : View, across : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
+pub fn View::cut_across(self : View, into across : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
@@ -5528,7 +5528,7 @@ pub fn View::cut_across(self : View, across : Live[Option[(Double, Double)]], lo
 /// drawn anew each frame it is drawn, what is under it drawn before it (said last of what the root holds:
 /// View::over_all). Paint's.
 
-pub fn View::magnifies(self : View, m : Live[Option[(Double, Double, Double)]], loc~ : String = "") -> View {
+pub fn View::magnifies(self : View, into m : Live[Option[(Double, Double, Double)]], loc~ : String = "") -> View {
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
@@ -5632,7 +5632,7 @@ pub fn Tree::magnifies_of(self : Tree, id : NodeId) -> Option[(Double, Double, D
 /// An outer concentric ring round the node (`(width, gap, colour)`; `0` wide: none), drawn after what it holds and
 /// outside its clip, concentric with its own corners: paint's.
 
-pub fn View::ring(self : View, r : Live[(Double, Double, Int64)], loc~ : String = "") -> View {
+pub fn View::ring(self : View, into r : Live[(Double, Double, Int64)], loc~ : String = "") -> View {
   self.bind(loc=loc, .Ring, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_ring(r) })
   self
 }
@@ -5641,7 +5641,7 @@ pub fn View::ring(self : View, r : Live[(Double, Double, Int64)], loc~ : String 
 /// The concentric ring shown while the keyboard's focus is on the node (`View::focus_shown`), with no child box or
 /// signal cell needed when said `Is(...)`; `width < 0` uses the host theme's `focus_w`, `focus_gap` and `focus`: paint's.
 
-pub fn View::focus_ring(self : View, r : Live[Option[(Double, Double, Int64)]], loc~ : String = "") -> View {
+pub fn View::focus_ring(self : View, into r : Live[Option[(Double, Double, Int64)]], loc~ : String = "") -> View {
   self.bind(loc=loc, .FocusRing, r, .Paint, fn(r) { self.tree.nodes[self.at].set_look_focus_ring(r) })
   self
 }
@@ -5656,7 +5656,7 @@ pub fn View::focus_ring_theme(self : View, loc~ : String = "") -> View {
 ///|
 /// Optional solid fill colour (`0xRRGGBBAAL`, `0L` = transparent) for the concentric gap band between the node's
 /// edge and its `View::ring` / `View::focus_ring` stroke, giving WCAG dual-contrast focus rings over any surface.
-pub fn View::ring_gap_color(self : View, color : Live[Int64], loc~ : String = "") -> View {
+pub fn View::ring_gap_color(self : View, into color : Live[Int64], loc~ : String = "") -> View {
   self.bind(loc=loc, .RingGapColor, color, .Paint, fn(c) { self.tree.nodes[self.at].set_look_ring_gap_color(c) })
   self
 }
@@ -5665,7 +5665,7 @@ pub fn View::ring_gap_color(self : View, color : Live[Int64], loc~ : String = ""
 /// Draws this node's `View::ring` / `View::focus_ring` (and optional `ring_gap_color` band) inset inside the node's
 /// own bounds instead of expanding outward, preventing tight parent clips (table rows, clipped lists) from cutting off
 /// focus rings.
-pub fn View::ring_inset(self : View, inset : Live[Bool], loc~ : String = "") -> View {
+pub fn View::ring_inset(self : View, into inset : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .RingInset, inset, .Paint, fn(v) { self.tree.nodes[self.at].set_look_ring_inset(v) })
   self
 }
@@ -5677,7 +5677,7 @@ pub fn View::ring_inset(self : View, inset : Live[Bool], loc~ : String = "") -> 
 /// frame, its decode the one for that size, asked for and followed as an old view's is (ui's draw_image: a decode said
 /// done draws the frame again), which of the two decided then: paint's.
 
-pub fn View::image(self : View, image : Live[Option[(String, String, Int)]], loc~ : String = "") -> View {
+pub fn View::image(self : View, into image : Live[Option[(String, String, Int)]], loc~ : String = "") -> View {
   self.bind(loc=loc, Prop::Image, image, .Paint, fn(i) { self.tree.nodes[self.at].image_mut().image = i })
   self
 }
@@ -5686,7 +5686,7 @@ pub fn View::image(self : View, image : Live[Option[(String, String, Int)]], loc
 /// Its picture (View::image) covering it as it changes, its middle shown and what is past it cut where it is not as wide
 /// for as tall (an old view's FitCover: a face, a mark put up); else, as said none, filling it; paint's.
 
-pub fn View::image_covers(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::image_covers(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .ImageCover, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut().image_cover = on })
   self
 }
@@ -5697,7 +5697,7 @@ pub fn View::image_covers(self : View, on : Live[Bool], loc~ : String = "") -> V
 /// left; 1: its end; 0.5: its middle, as covering it is; only the side that is cut moves; an old view's FitCoverFrom):
 /// what the box shows of it, its box the picture drawn; None, as View::image_covers says. Said, it covers it whatever else is said. Paint's.
 
-pub fn View::image_covers_at(self : View, at : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
+pub fn View::image_covers_at(self : View, into at : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
   self.bind(loc=loc, .ImageCoverAt, at, .Paint, fn(at) { self.tree.nodes[self.at].image_mut().image_cover_at = at })
   self
 }
@@ -5707,7 +5707,7 @@ pub fn View::image_covers_at(self : View, at : Live[Option[(Double, Double)]], l
 /// middle, what it does not fill left bare (an old view's FitContain: a site's icon in its square); else, as said none,
 /// filling it; covering it said too, covering it. Paint's.
 
-pub fn View::image_contains(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::image_contains(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .ImageContain, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut().image_contain = on })
   self
 }
@@ -5716,7 +5716,7 @@ pub fn View::image_contains(self : View, on : Live[Bool], loc~ : String = "") ->
 /// Its picture (View::image) fading in over image_fade_ms as it is decoded (an old view's picture's way by default:
 /// Ctx::image's `fade`), as it changes; else, as said none, there at once once it is; paint's.
 
-pub fn View::image_fades(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::image_fades(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .ImageFade, on, .Paint, fn(on) { self.tree.nodes[self.at].image_mut().image_fade = on })
   self
 }
@@ -5726,7 +5726,7 @@ pub fn View::image_fades(self : View, on : Live[Bool], loc~ : String = "") -> Vi
 /// decoded for that room ((0, 0): for where it is drawn), as a picture on its way somewhere (a flight) is judged by
 /// where it goes, its decode for that room asked for as it sets out; paint's.
 
-pub fn View::image_for(self : View, room : Live[(Double, Double)], loc~ : String = "") -> View {
+pub fn View::image_for(self : View, into room : Live[(Double, Double)], loc~ : String = "") -> View {
   self.bind(loc=loc, .ImageFor, room, .Paint, fn(r) { self.tree.nodes[self.at].image_mut().image_for = r })
   self
 }
@@ -5738,7 +5738,7 @@ pub fn View::image_for(self : View, room : Live[(Double, Double)], loc~ : String
 /// `matte`); None, the picture filling it. Its picture fills that rect, or covers it where View::image_covers or
 /// View::image_covers_at says so (a still of other proportions than the rect cut, never stretched to it). Paint's.
 
-pub fn View::image_in(self : View, at : Live[Option[((Double, Double, Double, Double), Int64)]], loc~ : String = "") -> View {
+pub fn View::image_in(self : View, into at : Live[Option[((Double, Double, Double, Double), Int64)]], loc~ : String = "") -> View {
   self.bind(loc=loc, .ImageIn, at, .Paint, fn(i) { self.tree.nodes[self.at].image_mut().image_in = i })
   self
 }
@@ -5747,7 +5747,7 @@ pub fn View::image_in(self : View, at : Live[Option[((Double, Double, Double, Do
 /// The glass it is drawn as, under its ground and what it draws (@paint.Glass: frosted or liquid; None: none): paint's.
 /// What it frosts is what the frame drew under it, wherever it is composed (its capture told as the frame is).
 
-pub fn View::glass(self : View, g : Live[Option[paint::Glass]], loc~ : String = "") -> View {
+pub fn View::glass(self : View, into g : Live[Option[paint::Glass]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Glass, g, .Paint, fn(g) { self.tree.nodes[self.at].set_look_glass(g) })
   self
 }
@@ -5760,7 +5760,7 @@ pub fn View::glass(self : View, g : Live[Option[paint::Glass]], loc~ : String = 
 /// - Inside an adaptive liquid glass capsule: allows an explicit opaque `kind == 0` fill (such as a scrubber progress
 ///   fill) to inherit the enclosing capsule's adaptive state while shielding descendants beneath an opaque ground.
 
-pub fn View::adaptive_ink(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::adaptive_ink(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .AdaptiveInk, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_adaptive_ink(on) })
   self
 }
@@ -5768,7 +5768,7 @@ pub fn View::adaptive_ink(self : View, on : Live[Bool], loc~ : String = "") -> V
 ///|
 /// How opaque it is drawn, what it holds with it: its place's.
 
-pub fn View::alpha(self : View, a : Live[Double], loc~ : String = "") -> View {
+pub fn View::alpha(self : View, into a : Live[Double], loc~ : String = "") -> View {
   match a {
     Live::Is(v) => {
       match self.live() {
@@ -5805,7 +5805,7 @@ pub fn View::alpha(self : View, a : Live[Double], loc~ : String = "") -> View {
 /// How far it is drawn off where it is laid out, what it holds with it: its place's (a move on the compositor: never
 /// laid out again).
 
-pub fn View::offset(self : View, d : Live[(Double, Double)], loc~ : String = "") -> View {
+pub fn View::offset(self : View, into d : Live[(Double, Double)], loc~ : String = "") -> View {
   if self.live() is Some(n) && n.input.offset_snap {
     if n.input.owned { n.input.offset_snap = false }
     self.tree.place_marked_at(self.at)
@@ -5823,7 +5823,7 @@ pub fn View::offset(self : View, d : Live[(Double, Double)], loc~ : String = "")
 /// `Tree::place` so sliding whole panes or message columns never shift retained rows or text onto fractional pixels
 /// (avoiding four-phase glyph re-phasing and `ride_kept_for` misses mid-drag or mid-slide).
 
-pub fn View::offset_snapped(self : View, d : Live[(Double, Double)], loc~ : String = "") -> View {
+pub fn View::offset_snapped(self : View, into d : Live[(Double, Double)], loc~ : String = "") -> View {
   if self.live() is Some(n) && !n.input.offset_snap {
     n.input_mut().offset_snap = true
     self.tree.place_marked_at(self.at)
@@ -5919,7 +5919,7 @@ fn Tree::off_now(self : Tree, n : Node) -> (Double, Double) {
 /// big as it is laid out in the frame drawing it (a page slid off by its width moves with its room as that changes).
 /// `ends`: when the slide carrying what it holds is over (-1 at rest), read by Tree::on_way_at.
 
-pub fn View::shift(self : View, d : Live[(Double, Double)], ends? : () -> Double, loc~ : String = "") -> View {
+pub fn View::shift(self : View, into d : Live[(Double, Double)], ends? : () -> Double, loc~ : String = "") -> View {
   if ends is Some(e) {
     self.carried_by(e)
   }
@@ -5943,7 +5943,7 @@ pub fn View::carries_until(self : View, ends : () -> Double) -> View {
 /// The rounded rectangles it draws over its ground, under its shapes (@paint.Rect: native kind 0 rounded rectangles
 /// from its top left, each in its own colour and corner radii): paint's.
 
-pub fn View::rects(self : View, rects : Live[Array[paint::Rect]], loc~ : String = "") -> View {
+pub fn View::rects(self : View, into rects : Live[Array[paint::Rect]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Rects, rects, .Paint, fn(r) { self.tree.nodes[self.at].set_look_rects(r) })
   self
 }
@@ -5952,7 +5952,7 @@ pub fn View::rects(self : View, rects : Live[Array[paint::Rect]], loc~ : String 
 /// The lines it draws over its shapes (@paint.Line: round-capped strokes through points from its top left, each in its
 /// own colour, as far along as it says), as an old view's box draws them (Ctx::lines): paint's.
 
-pub fn View::lines(self : View, lines : Live[Array[paint::Line]], loc~ : String = "") -> View {
+pub fn View::lines(self : View, into lines : Live[Array[paint::Line]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Lines, lines, .Paint, fn(l) { self.tree.nodes[self.at].set_look_lines(l) })
   self
 }
@@ -5964,7 +5964,7 @@ pub fn View::lines(self : View, lines : Live[Array[paint::Line]], loc~ : String 
 /// it made again), nor where it takes a press, nor what it holds (a spinner's ring turning by the clock, View::cycle).
 /// Place's.
 
-pub fn View::turn(self : View, r : Live[Double], drawn? : Bool, loc~ : String = "") -> View {
+pub fn View::turn(self : View, into r : Live[Double], drawn? : Bool, loc~ : String = "") -> View {
   let drawn = drawn.unwrap_or(false)
 
   self.bind(loc=loc, .Turn, r, .Place, fn(r) {
@@ -5981,7 +5981,7 @@ pub fn View::turn(self : View, r : Live[Double], drawn? : Bool, loc~ : String = 
 /// (a room opening on what comes, cut softly at both ends: as an old view's Ctx::fade_to). Where it is drawn, nothing
 /// of it made again. Place's.
 
-pub fn View::fades(self : View, f : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
+pub fn View::fades(self : View, into f : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
   self.bind(loc=loc, .Fades, f, .Place, fn(f) { self.tree.nodes[self.at].set_look_fades(f) })
   self
 }
@@ -5992,7 +5992,7 @@ pub fn View::fades(self : View, f : Live[(Double, Double, Double, Double)], loc~
 /// it, its clips and fades inside it with it), as what draws it says; placement's (a scrolling page's list's:
 /// Scroll::list).
 
-pub fn View::stretches(self : View, ov : Live[Double], loc~ : String = "") -> View {
+pub fn View::stretches(self : View, into ov : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, Prop::Stretch, ov, .Place, fn(ov) { self.tree.nodes[self.at].set_look_stretch(ov) })
   self
 }
@@ -6377,7 +6377,7 @@ fn Tree::drawn_box_of(self : Tree, at : Int, lines? : Bool, words? : signals::Re
 /// comes to as it opens (its words or its width changed meanwhile); `from_foot`: what it holds laid out at its foot instead,
 /// past its top (what stands on its foot stays as it opens and closes). Layout's.
 
-pub fn View::opens(self : View, share : Live[Option[Double]], from_foot? : Bool, loc~ : String = "") -> View {
+pub fn View::opens(self : View, into share : Live[Option[Double]], from_foot? : Bool, loc~ : String = "") -> View {
   let from_foot = from_foot.unwrap_or(false)
 
   self.bind(loc=loc, .Opens, share, .Layout, fn(k) {
@@ -6401,7 +6401,7 @@ pub fn View::opens(self : View, share : Live[Option[Double]], from_foot? : Bool,
 /// each as it reaches past it and no further than half of what shows (an old view's cut_soft), worked out where it is
 /// laid out as it is composed: a room opening on what it holds cut softly at both ends. Place's.
 
-pub fn View::cuts_softly(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::cuts_softly(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .CutsSoftly, on, .Place, fn(on) { self.tree.nodes[self.at].set_look_cut_soft(on) })
   self
 }
@@ -6428,7 +6428,7 @@ pub fn Tree::cut_soft_of(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 /// it holds is carried by the same, its words too: off the pixels while it is, as crisp as ever where it comes to rest
 /// on them.
 
-pub fn View::drawn_off(self : View, d : Live[(Double, Double)], exact? : Bool, loc~ : String = "") -> View {
+pub fn View::drawn_off(self : View, into d : Live[(Double, Double)], exact? : Bool, loc~ : String = "") -> View {
   let exact = exact.unwrap_or(false)
 
   let look = self.tree.nodes[self.at].look
@@ -6472,7 +6472,7 @@ pub fn GroundShape::reshaped(self : GroundShape) -> Bool {
 /// what it holds, which is where its layout puts it (each said to go itself); pressed where it is laid out (a thing
 /// changing shape for its cause: @motion's Moves::reshapes). Place's: nothing of it made again.
 
-pub fn View::ground_drawn(self : View, d : Live[GroundShape], loc~ : String = "") -> View {
+pub fn View::ground_drawn(self : View, into d : Live[GroundShape], loc~ : String = "") -> View {
   self.bind(loc=loc, .GroundDrawn, d, .Place, fn(d) { self.tree.nodes[self.at].set_look_ground_drawn(d) })
   self
 }
@@ -6482,7 +6482,7 @@ pub fn View::ground_drawn(self : View, d : Live[GroundShape], loc~ : String = ""
 /// refraction, alpha, clipped to the node's drawn rounded-rect SDF). Zero overhead when resting (`blur <= 0.05` and
 /// `refraction <= 0.05`). Place's: nothing of it made again.
 
-pub fn View::content_lens(self : View, lens : Live[paint::ContentLens], loc~ : String = "") -> View {
+pub fn View::content_lens(self : View, into lens : Live[paint::ContentLens], loc~ : String = "") -> View {
   self.bind(loc=loc, .ContentLens, lens, .Place, fn(l) { self.tree.nodes[self.at].set_look_content_lens(l) })
   self
 }
@@ -7058,7 +7058,7 @@ pub fn Tree::turns_about_drawn(self : Tree, id : NodeId) -> Bool {
 /// first frame), so it eases in and out as before, never held still at the cap; one going smaller from whole with no
 /// way in held at the cap once past it.
 
-pub fn View::scale(self : View, s : Live[Double], about? : Pivot, max_shift? : Double, moves_besides? : Bool, loc~ : String = "") -> View {
+pub fn View::scale(self : View, into s : Live[Double], about? : Pivot, max_shift? : Double, moves_besides? : Bool, loc~ : String = "") -> View {
   let about = match about { Some(v) => v, None => Pivot::At(0.5, 0.5) }
   let max_shift = max_shift.unwrap_or(0.0)
   let moves_besides = moves_besides.unwrap_or(true)
@@ -7096,7 +7096,7 @@ pub fn View::scale(self : View, s : Live[Double], about? : Pivot, max_shift? : D
 ///|
 /// Whether it, and what it holds, take presses (false: drawn only, as a page going back or one covered as another comes
 /// in): what the tree finds at a point passes over it, as of the moment of the press.
-pub fn View::presses(self : View, on : Live[Bool]) -> View {
+pub fn View::presses(self : View, into on : Live[Bool]) -> View {
   // (whether it takes input is the logic's: said at the moment it changes, as a structure's change is, a finger held on
   // it or in it let go of then; said anew, what was said before let go of, as any property's binding is)
   guard self.live() is Some(n) else { return self }
@@ -7138,7 +7138,7 @@ pub fn View::presses(self : View, on : Live[Bool]) -> View {
 ///|
 /// Whether it still takes presses and pointer hover when drawn completely unseen (composed opacity <= 0.001): false by
 /// default so faded-out controls let clicks and hover pass through.
-pub fn View::takes_unseen(self : View, on : Live[Bool]) -> View {
+pub fn View::takes_unseen(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::TakesUnseen.ord())
   let set = fn(on : Bool) {
@@ -7194,7 +7194,7 @@ fn Tree::unseen_at_rest(self : Tree, at : Int) -> Bool {
 /// it at its root (its menus, sheets, dialogs) under it; so drawn, found by a press, the pointer and the wheel, read out
 /// and gone to by Tab, the tree's and the old frame's in that one order: no modal layer under it keeping input from it.
 /// A modal layer of its own holds the rest of it, as any. Said at the moment it changes, as whether a layer is modal is.
-pub fn View::over_all(self : View, on : Live[Bool]) -> View {
+pub fn View::over_all(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::OverAll.ord())
   let set = fn(on : Bool) {
@@ -7263,7 +7263,7 @@ fn Tree::top_of(self : Tree, at : Int) -> Int {
 /// press and the pointer, read out, gone to by Tab and given the keys; the topmost modal one, the tree's or the old
 /// frame's, holding all under it. -1: in none.
 
-pub fn View::stacked(self : View, stack : Live[Int], loc~ : String = "") -> View {
+pub fn View::stacked(self : View, into stack : Live[Int], loc~ : String = "") -> View {
   self.bind(loc=loc, .Stacked, stack, .Layout, fn(k) {
     self.tree.nodes[self.at].set_stack(k)
     self.tree.top_last()
@@ -7382,7 +7382,7 @@ pub fn Tree::over_all_takes(self : Tree, x : Double, y : Double) -> Bool {
 /// takes none (no press, no finger, no menu, no wheel: Tree::allows, and what a host asks of it: an old view's keys,
 /// its stops for Tab, what of it is read out). Its turning off is at once, as it is said (a viewer closing gives the
 /// pages their input back as it begins to go, whatever is still drawn of it).
-pub fn View::modal(self : View, on : Live[Bool]) -> View {
+pub fn View::modal(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::Modal.ord())
   let set = fn(on : Bool) {
@@ -7800,7 +7800,7 @@ pub fn Tree::takes_presses(self : Tree, id : NodeId) -> Bool {
 /// `one_line=true` forces `{ ..look, wrap: false }`; `optical=true` enables single-line vertical optical centering
 /// (`View::words_optical`).
 
-pub fn View::words(self : View, words : Live[String], ink? : Int64, look? : WordsLook, one_line? : Bool, optical? : Bool, loc~ : String = "") -> View {
+pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? : WordsLook, one_line? : Bool, optical? : Bool, loc~ : String = "") -> View {
   let ink = match ink { Some(v) => v, None => ink_theme }
   let look = match look { Some(v) => v, None => words_plain }
   let one_line = one_line.unwrap_or(false)
@@ -7900,7 +7900,7 @@ pub fn View::words(self : View, words : Live[String], ink? : Int64, look? : Word
 /// View::cuts, View::min_width: theirs where said, whichever is said first); saying none, as ever. As it changes:
 /// layout's.
 
-pub fn View::shorter(self : View, alts : Live[Array[String]], loc~ : String = "") -> View {
+pub fn View::shorter(self : View, into alts : Live[Array[String]], loc~ : String = "") -> View {
   let at = self.at
   let tree = self.tree
   // (how narrow it may be follows how its words look as the system's size of words changes: worked out again then)
@@ -7919,7 +7919,7 @@ pub fn View::shorter(self : View, alts : Live[Array[String]], loc~ : String = ""
 /// changes: laid out nowhere while it is, none of it drawn, pressed or read out; back where it was as the room comes.
 /// Its row says it lets them go so (View::fits). Layout's.
 
-pub fn View::drops(self : View, k : Live[Int], loc~ : String = "") -> View {
+pub fn View::drops(self : View, into k : Live[Int], loc~ : String = "") -> View {
   self.bind(loc=loc, .Drop, k, .Layout, fn(k) {
     self.tree.nodes[self.at].flex.style.drop = k
     self.tree.soft_min_applied(self.at)
@@ -7930,7 +7930,7 @@ pub fn View::drops(self : View, k : Live[Int], loc~ : String = "") -> View {
 ///|
 /// A row that leaves out of what it holds what has not the room (View::drops), as it changes. Layout's.
 
-pub fn View::fits(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::fits(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .Fits, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.fits = on })
   self
 }
@@ -7943,7 +7943,7 @@ pub fn View::fits(self : View, on : Live[Bool], loc~ : String = "") -> View {
 /// arrangement by the room, not something shown or hidden). Those not laid out are left out as a row that fits leaves
 /// them (View::fits, which it says too, as the old views' does): drawn, pressed and read out nowhere. Layout's.
 
-pub fn View::one_of(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::one_of(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .OneOf, on, .Layout, fn(on) {
     let n = self.tree.nodes[self.at]
     n.flex.style.one_of = on
@@ -7964,7 +7964,7 @@ pub fn View::one_of(self : View, on : Live[Bool], loc~ : String = "") -> View {
 /// The old views' `keep` on words cut short: a bar's title cut only after what is beside it has gone. Cut last, not
 /// never: View::keeps_held is never narrower than what it holds, whatever the room, so its words are never cut. Layout's.
 
-pub fn View::fit_whole(self : View, on : Live[Bool], loc~ : String = "") -> View {
+pub fn View::fit_whole(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .FitWhole, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.set_fit_whole(on) })
   self
 }
@@ -7976,7 +7976,7 @@ pub fn View::fit_whole(self : View, on : Live[Bool], loc~ : String = "") -> View
 /// Kept no wider than a basis it says (flex's fit_item_build): with one of 0 it keeps nothing, so leave its basis
 /// unsaid. Layout's.
 
-pub fn View::fit_keeps(self : View, w : Live[Option[Double]], loc~ : String = "") -> View {
+pub fn View::fit_keeps(self : View, into w : Live[Option[Double]], loc~ : String = "") -> View {
   self.bind(loc=loc, .FitKeeps, w, .Layout, fn(w) {
     self.tree.nodes[self.at].flex.style.fit_need = match w {
       Some(w) => w
@@ -8004,7 +8004,7 @@ pub fn View::left_out(self : View) -> Bool {
 /// `content` gives it (run with nothing followed): measured again only as `content` comes out otherwise, as the room
 /// offered changes, or as all words are measured anew (Tree::words_again). Laid out by what holds it as words are.
 
-pub fn View::measured[K : Eq](self : View, content : Live[K], size : (K, Option[Double]) -> (Double, Double), loc~ : String = "") -> View {
+pub fn View::measured[K : Eq](self : View, into content : Live[K], size : (K, Option[Double]) -> (Double, Double), loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
   let tree = self.tree
   let k : signals::Ref[Option[K]] = signals::ref_new(Option::None)
@@ -8038,7 +8038,7 @@ pub fn View::measured[K : Eq](self : View, content : Live[K], size : (K, Option[
 /// The words it shows in pieces, each set its own way (a weight, an ink: @text.Run), one paragraph laid out as one
 /// (View::words otherwise: read out, found and measured as the pieces' words one after another), as they change.
 
-pub fn View::words_runs(self : View, runs : Live[Array[text::Run]], ink? : Int64, look? : WordsLook, loc~ : String = "") -> View {
+pub fn View::words_runs(self : View, into runs : Live[Array[text::Run]], ink? : Int64, look? : WordsLook, loc~ : String = "") -> View {
   let ink = match ink { Some(v) => v, None => ink_theme }
   let look = match look { Some(v) => v, None => words_plain }
 
@@ -8612,7 +8612,7 @@ pub fn View::on_press(self : View, f : () -> Unit) -> View {
 /// nothing under it taking it; while `on` holds, it moves the window (and a double click on it zooms it), as the
 /// system's title bar does, in a window with none of the system's (a window gone full screen has the system's again).
 /// Taken so where it takes presses (View::presses). Said at the moment it changes, as whether it takes presses is.
-pub fn View::moves_window(self : View, on : Live[Bool]) -> View {
+pub fn View::moves_window(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.input_mut().top_row = true
   self.tree.inputs_own_said(self.at)

@@ -247,7 +247,7 @@ struct Flying {
 /// `far_of` (its flight's length said by that), and `lead`: it leads those that fly on its Flight in its change, which
 /// go on its length and curve, and the key of a page's list it comes in is carried by its way (Tree::carried).
 
-pub fn View::shared(self : View, id : Live[String], flight : Flight, stays? : Bool, with_stays? : Bool, told? : (Double, Double, (Double) -> Double) -> Unit, route? : FlightRoute, container? : Bool, up_late? : Double, far_of? : ((Double, Double, Double, Double), (Double, Double, Double, Double)) -> Double, lead? : Bool, particle? : Bool, loc~ : String = "") -> View {
+pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays? : Bool, with_stays? : Bool, told? : (Double, Double, (Double) -> Double) -> Unit, route? : FlightRoute, container? : Bool, up_late? : Double, far_of? : ((Double, Double, Double, Double), (Double, Double, Double, Double)) -> Double, lead? : Bool, particle? : Bool, loc~ : String = "") -> View {
   let stays = stays.unwrap_or(false)
   let with_stays = with_stays.unwrap_or(false)
   let container = container.unwrap_or(false)

@@ -131,3 +131,151 @@ test "live_into: reactive Tree bindings update on Signal/ReadSignal/Computed/Der
   check_words(id_opt, "o:v1", "optimistic reverted in tree")
   tree.dispose()
 }
+
+fn keep_id(v : View, out : signals::Ref[Option[NodeId]]) -> Unit {
+  out.v = Some(v.id())
+}
+
+fn drawn_w(tree : Tree, id_ref : signals::Ref[Option[NodeId]]) -> Double {
+  match id_ref.v {
+    Some(id) =>
+    match tree.drawn_of(id) {
+      Some(d) => d.w
+      None => -1.0
+    }
+    None => -2.0
+  }
+}
+
+fn id_of(r : signals::Ref[Option[NodeId]]) -> NodeId {
+  match r.v {
+    Some(id) => id
+    None => NodeId::{ at: 0, gen: 0 }
+  }
+}
+
+fn near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.01
+}
+
+test "live_into: View::width takes Double, Some, None, signals, closures and explicit Live alike" {
+  let w_sig = signals::signal(110.0)
+  let w_read : signals::ReadSignal[Double] = w_sig.read()
+  let w_comp = signals::computed(fn(_prev : Option[Double]) -> Double { w_sig.get() + 1.0 })
+  let w_opt_sig : signals::Signal[Option[Double]] = signals::signal(Some(130.0))
+  let ids : Array[signals::Ref[Option[NodeId]]] = []
+  let mut k = 0
+  while k < 12 {
+    ids.push(ref_new(None))
+    k += 1
+  }
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.as_col()
+    let _ = root.box(fn(v : View) { keep_id(v.width(120.0).height(10.0), ids[0]) })
+    let _ = root.box(fn(v : View) { keep_id(v.width(Some(120.0)).height(10.0), ids[1]) })
+    let _ = root.box(fn(v : View) { keep_id(v.width(None).height(10.0), ids[2]) })
+    let _ = root.box(fn(v : View) { keep_id(v.width(w_sig).height(10.0), ids[3]) })
+    let _ = root.box(fn(v : View) { keep_id(v.width(w_read).height(10.0), ids[4]) })
+    let _ = root.box(fn(v : View) { keep_id(v.width(w_comp).height(10.0), ids[5]) })
+    let _ = root.box(fn(v : View) { keep_id(v.width(w_opt_sig).height(10.0), ids[6]) })
+    let _ = root.box(fn(v : View) { keep_id(v.width(fn() { Some(w_sig.get() * 2.0) }).height(10.0), ids[7]) })
+    let _ = root.box(fn(v : View) {
+      keep_id(v.width(fn() { if w_sig.get() > 100.0 { Some(w_sig.get() + 5.0) } else { None } }).height(10.0), ids[8])
+    })
+    let _ = root.box(fn(v : View) { keep_id(v.width(Live::Is(Some(120.0))).height(10.0), ids[9]) })
+    let _ = root.box(fn(v : View) { keep_id(v.width(.Is(None)).height(10.0), ids[10]) })
+    let _ = root.box(fn(v : View) { keep_id(v.width(Live::By(fn() { Some(w_sig.get()) })).height(10.0), ids[11]) })
+  })
+  let _ = tree.frame(300.0, 400.0, now=0.0)
+  debug_assert(near(drawn_w(tree, ids[0]), 120.0), "width(Double)")
+  debug_assert(near(drawn_w(tree, ids[1]), 120.0), "width(Some)")
+  debug_assert(near(drawn_w(tree, ids[2]), 300.0), "width(None) stretches across the column")
+  debug_assert(near(drawn_w(tree, ids[3]), 110.0), "width(Signal[Double])")
+  debug_assert(near(drawn_w(tree, ids[4]), 110.0), "width(ReadSignal[Double])")
+  debug_assert(near(drawn_w(tree, ids[5]), 111.0), "width(Computed[Double])")
+  debug_assert(near(drawn_w(tree, ids[6]), 130.0), "width(Signal[Option[Double]])")
+  debug_assert(near(drawn_w(tree, ids[7]), 220.0), "width(() -> Option[Double])")
+  debug_assert(near(drawn_w(tree, ids[8]), 115.0), "width(() -> Option[Double]) Some branch")
+  debug_assert(near(drawn_w(tree, ids[9]), 120.0), "width(Live::Is(Some))")
+  debug_assert(near(drawn_w(tree, ids[10]), 300.0), "width(.Is(None))")
+  debug_assert(near(drawn_w(tree, ids[11]), 110.0), "width(Live::By)")
+
+  w_sig.set(70.0)
+  w_opt_sig.set(None)
+  let _ = tree.frame(300.0, 400.0, now=16.0)
+  debug_assert(near(drawn_w(tree, ids[0]), 120.0), "static Double unchanged")
+  debug_assert(near(drawn_w(tree, ids[3]), 70.0), "Signal[Double] reacts")
+  debug_assert(near(drawn_w(tree, ids[4]), 70.0), "ReadSignal[Double] reacts")
+  debug_assert(near(drawn_w(tree, ids[5]), 71.0), "Computed[Double] reacts")
+  debug_assert(near(drawn_w(tree, ids[6]), 300.0), "Signal[Option[Double]] reacts to None")
+  debug_assert(near(drawn_w(tree, ids[7]), 140.0), "() -> Option[Double] reacts")
+  debug_assert(near(drawn_w(tree, ids[8]), 300.0), "() -> Option[Double] reacts to None branch")
+  debug_assert(near(drawn_w(tree, ids[11]), 70.0), "Live::By reacts")
+  tree.dispose()
+}
+
+test "live_into: View chain methods take bare values, signals and closures for non-Option props" {
+  let bg = signals::signal(0x11223344L)
+  let alpha_on = signals::signal(true)
+  let id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let id_b : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.as_col().gap(4.0).padding((1.0, 2.0, 3.0, 4.0))
+    let a = root.box(fn(v : View) {
+      let _ = v
+      .width(50.0)
+      .height(20.0)
+      .ground(0x11223344L)
+      .radius(6.0)
+      .corners((1.0, 2.0, 3.0, 4.0))
+      .cursor(Cursor::Hand)
+      .edge((1.0, 0x55667788L))
+      .alpha(fn() { if alpha_on.get() { 1.0 } else { 0.5 } })
+    })
+    id.v = Some(a.id())
+    let b = root.box(fn(v : View) {
+      let _ = v.row(true).grow(1.0).shrink(0.0).ground(bg).words("hi")
+    })
+    id_b.v = Some(b.id())
+    // Every other `Live[Option[T]]` Tier 1 converter resolves without `Live::Is(Some(...))`.
+    let _ = root.box(fn(v : View) {
+      v
+      .lines_up(Along::Middle)
+      .words_tabular(true)
+      .cut_across((1.0, 2.0))
+      .magnifies((1.0, 2.0, 3.0))
+      .focus_ring((2.0, 1.0, 0x0A84FFFFL))
+      .min_width(10.0)
+      .max_height(None)
+      .basis(.Is(Some(5.0)))
+      .sticky(Some(0.0))
+      .words(fn() { "w" })
+    })
+  })
+  let _ = tree.frame(300.0, 200.0, now=0.0)
+  let aid = id_of(id)
+  let bid = id_of(id_b)
+  match tree.drawn_of(aid) {
+    Some(d) => {
+      debug_assert(near(d.w, 50.0) && near(d.h, 20.0), "width/height from bare Double")
+      debug_assert(d.ground == 0x11223344L, "ground from bare Int64")
+      debug_assert(near(d.radius, 6.0), "radius from bare Double")
+      debug_assert(d.corners == Some((1.0, 2.0, 3.0, 4.0)), "corners from bare tuple")
+      debug_assert(near(d.x, 1.0) && near(d.y, 2.0), "padding from bare tuple")
+    }
+    None => debug_assert(false, "a drawn")
+  }
+  debug_assert(tree.cursor_of(aid) == Cursor::Hand, "cursor from bare Cursor")
+  match tree.drawn_of(bid) {
+    Some(d) => debug_assert(d.ground == 0x11223344L, "ground from Signal[Int64]")
+    None => debug_assert(false, "b drawn")
+  }
+  bg.set(0x99AABBCCL)
+  alpha_on.set(false)
+  let _ = tree.frame(300.0, 200.0, now=16.0)
+  match tree.drawn_of(bid) {
+    Some(d) => debug_assert(d.ground == 0x99AABBCCL, "ground reacts to Signal[Int64]")
+    None => debug_assert(false, "b drawn after update")
+  }
+  tree.dispose()
+}

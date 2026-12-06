@@ -12,7 +12,7 @@ import "collections"
 /// The width what it holds is laid out at (points), as what lays it out says it: where it comes out otherwise than it
 /// was, all it holds is laid out anew at it in that frame (see the file's head).
 
-pub fn View::lays_anew(self : View, w : Live[Double], loc~ : String = "") -> View {
+pub fn View::lays_anew(self : View, into w : Live[Double], loc~ : String = "") -> View {
   guard self.live() is Some(_) else { return self }
   let tree = self.tree
   let at = self.at

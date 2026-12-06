@@ -329,7 +329,7 @@ pub fn View::float_beside(self : View, anchor : Option[View], side? : Side, alon
 /// before kept, and as wide as the new one where `width` says `Anchor`. What carries it there on a way is its own
 /// (@motion's moves_for, by the same that says its anchor): where it is placed is only ever beside its anchor now.
 
-pub fn View::beside_by(self : View, anchor : Live[NodeId], side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, loc~ : String = "") -> View {
+pub fn View::beside_by(self : View, into anchor : Live[NodeId], side? : Side, along? : Along, offset? : Double, padding? : Double, at_pointer? : Bool, width? : BesideWidth, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], along_offset? : Double, holds_side? : Bool, host? : NodeId, loc~ : String = "") -> View {
   let side = match side { Some(v) => v, None => Side::Bottom }
   let along = match along { Some(v) => v, None => Along::Middle }
   let offset = offset.unwrap_or(4.0)
@@ -910,7 +910,7 @@ pub fn View::words_redone(self : View) -> Int {
 /// finds things on screen by what they show (a test's, a scripted run's: Tester::locate's icon:NAME); drawn and read
 /// out as ever.
 
-pub fn View::drawn_as(self : View, name : Live[String], loc~ : String = "") -> View {
+pub fn View::drawn_as(self : View, into name : Live[String], loc~ : String = "") -> View {
   self.bind(loc=loc, .DrawnAs, name, Phase::Said, fn(s) { self.tree.nodes[self.at].set_look_drawn_as(s) })
   self
 }

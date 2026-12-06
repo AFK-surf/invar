@@ -27,7 +27,7 @@ pub fn View::window_called_off(self : View) -> Bool {
 /// was. Never on a page's list (`list` a View::scrolls_window's node): that list sets its own blocks drawn over it
 /// whole (`comes_whole`), and would put this one's out. One level only: one raised while another that holds it or that
 /// it holds is (the paint moves one block at a time) is a fault, and is not raised.
-pub fn View::drawn_over_in(self : View, list : View, on : Live[Bool]) -> View {
+pub fn View::drawn_over_in(self : View, list : View, into on : Live[Bool]) -> View {
   let id = self.id()
   let set = fn(v : Bool) {
     let was = collections::ordered_map_get_mapkey(self.tree.list_raised, list.at).unwrap_or([])
@@ -64,7 +64,7 @@ pub fn View::drawn_over_in(self : View, list : View, on : Live[Bool]) -> View {
 /// Drawn clear of how `by` (what holds it) draws what it holds, as View::drawn_clear_of, only while `on` holds: a key
 /// lifted out of its list and held at the edge of what scrolls it drawn whole there, faded again as it rests in its
 /// slot. Paint's.
-pub fn View::drawn_clear_while(self : View, by : View, on : Live[Bool]) -> View {
+pub fn View::drawn_clear_while(self : View, by : View, into on : Live[Bool]) -> View {
   let set = fn(v : Bool) {
     guard self.live() is Some(n) else { return }
     let now = if v { Some(by.id()) } else { Option::None }

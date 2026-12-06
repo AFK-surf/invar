@@ -15,7 +15,7 @@ import "signals"
 ///|
 /// Pressed by Enter that nothing with the focus takes, in its layer, while `on` holds (see the file's head). Said as
 /// the change saying it is committed.
-pub fn View::default_press(self : View, on : Live[Bool]) -> View {
+pub fn View::default_press(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::DefaultPress.ord())
   let set = fn(on : Bool) {

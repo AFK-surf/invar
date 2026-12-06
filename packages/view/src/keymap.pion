@@ -327,7 +327,7 @@ pub fn View::on_action(self : View, action : String, f : (ActionAt) -> Bool, can
 
 ///|
 /// The tree's keys (Keymap): as `map` says, bound, a sequence under way ended as it changes (KeymapChanged).
-pub fn View::keymap(self : View, map : Live[Keymap]) -> View {
+pub fn View::keymap(self : View, into map : Live[Keymap]) -> View {
   guard self.live() is Some(_) else { return self }
   match map {
     Live::Is(m) => self.tree.keymap_set(m)
