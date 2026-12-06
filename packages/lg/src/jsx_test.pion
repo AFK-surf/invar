@@ -15,7 +15,7 @@ test "jsx: desktop control panel showcase with zero nested glass" {
 
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.pad_all(12.0).gap_px(12.0)
+      root.pad_all(12.0).gap_px(12.0)
       <NavBar
         in={root}
         title="Device Control"
@@ -65,7 +65,7 @@ test "jsx: remaining controls, containers, inputs, and overlays all compile and 
 
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.pad_all(12.0).gap_px(10.0)
+      root.pad_all(12.0).gap_px(10.0)
       <Toolbar in={root}>
         <Button label="Select" flat ghost on_press=>{ () } />
         <ToolbarDivider height={18.0} />
@@ -137,7 +137,7 @@ test "jsx: single-prop into Live[T] + bare bool + backward-compat *_by" {
 
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.pad_all(12.0).gap_px(10.0)
+      root.pad_all(12.0).gap_px(10.0)
       <NavBar in={root} title={title_ro} subtitle=>{"Live \{pct.get()}%"} />
       <Panel in={root} gap={8.0} label={title}>
         <Badge label=>{"Done: \{pct.get()}"} tone={.Accent} dot />

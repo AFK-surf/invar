@@ -7,18 +7,18 @@ import "signals"
 ///|
 fn outbox_doc(rows : Int, shown : signals::Signal[Bool], takes : Bool) -> Tree {
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
     root.show(fn() { shown.get() }, fn(body : View) {
       for i in 0..<rows {
-        let _ = body.box(fn(r : View) {
-          let _ = r.row(Is(true)).gap(Is(2.0))
-          let _ = r.box(fn(a : View) { let _ = a.words(Is(i.to_string())) })
+        body.box(fn(r : View) {
+          r.row(Is(true)).gap(Is(2.0))
+          r.box(fn(a : View) { let _ = a.words(Is(i.to_string())) })
           let _ = r.box(fn(b : View) { let _ = b.words(Is("#" + (i % 3).to_string())) })
         })
       }
     }, at_once=true)
   }, takes_changes=takes)
-  let _ = t.frame(400.0, 300.0, now=0.0)
+  t.frame(400.0, 300.0, now=0.0)
   t
 }
 
@@ -30,9 +30,9 @@ test "a tree nothing takes from keeps nothing of what it made again and let go" 
   let mut now = 16.0
   for _ in 0..<6 {
     shown.set(false)
-    let _ = t.frame(400.0, 300.0, now=now)
+    t.frame(400.0, 300.0, now=now)
     shown.set(true)
-    let _ = t.frame(400.0, 300.0, now=now + 16.0)
+    t.frame(400.0, 300.0, now=now + 16.0)
     now = now + 32.0
     debug_assert(t.pending.length() == 0, "nothing made again kept: " + t.pending.length().to_string())
     debug_assert(t.removed.length() == 0, "nothing let go kept: " + t.removed.length().to_string())
@@ -48,12 +48,12 @@ test "a tree a host takes from keeps each round's changes until taken, and no mo
   let t = outbox_doc(200, shown, true)
   // (its first nodes kept for the host from the start)
   debug_assert(t.take_changed().length() > 0, "what it made is taken")
-  let _ = t.take_removed()
+  t.take_removed()
   let mut now = 16.0
   let mut first_round = -1
   for _ in 0..<4 {
     shown.set(false)
-    let _ = t.frame(400.0, 300.0, now=now)
+    t.frame(400.0, 300.0, now=now)
     let gone = t.take_removed()
     // (the box shown, each row and the two boxes in it: 601 let go)
     debug_assert(gone.length() == 601, "let go: " + gone.length().to_string())
@@ -61,7 +61,7 @@ test "a tree a host takes from keeps each round's changes until taken, and no mo
       debug_assert(!(t.nodes[id.at].live && t.nodes[id.at].gen == id.gen), "what it says let go is let go")
     }
     shown.set(true)
-    let _ = t.frame(400.0, 300.0, now=now + 16.0)
+    t.frame(400.0, 300.0, now=now + 16.0)
     now = now + 32.0
     let made = t.take_changed()
     debug_assert(made.length() > 0, "what it made again is taken")
@@ -82,11 +82,11 @@ test "taken once, a tree made without takes_changes keeps what it changes from t
   let t = outbox_doc(10, shown, false)
   debug_assert(t.take_removed().length() == 0, "nothing kept before it was taken")
   shown.set(false)
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=16.0)
   let gone = t.take_removed().length()
   debug_assert(gone == 31, "let go since taken: " + gone.to_string())
   shown.set(true)
-  let _ = t.frame(400.0, 300.0, now=32.0)
+  t.frame(400.0, 300.0, now=32.0)
   debug_assert(t.take_changed().length() > 0, "what it made is taken")
   t.dispose()
 }

@@ -179,7 +179,7 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
               }
             }
           }
-          Pick::waits([hostapi::dropped_pick(pick)], "files dropped", on_got=safe_take) |> ignore
+          Pick::waits([hostapi::dropped_pick(pick)], "files dropped", on_got=safe_take)
           return .Took
         }, _ => panic("unreachable") }
         _ => ()
@@ -283,7 +283,7 @@ fn tree_drops_of(v : view::View) -> TreeDrops {
     Option::None => {
       let d : TreeDrops = TreeDrops::{ words: Option::None, paths: Option::None, picked: Option::None, files: Option::None }
       tree_drops.set(id, d)
-      v.owns(fn() { tree_drops.remove(id) }) |> ignore
+      v.owns(fn() { tree_drops.remove(id) })
       d
     }
   }

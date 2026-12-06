@@ -37,7 +37,7 @@ fn margin_stack(tops : () -> Array[Double], h : Double, bounded~ : Bool) -> (Tre
         })
         root.box(fn(cell) {
           ids.push(cell.id())
-          cell.over(Is(true)).offset(Is((300.0, 0.0))).width(Is(Some(80.0))).height(Is(Some(h))) |> ignore
+          cell.over(Is(true)).offset(Is((300.0, 0.0))).width(Is(Some(80.0))).height(Is(Some(h)))
           let piece = fn() -> Option[(View, (Double, Double) -> Option[(Double, Double, Double, Double)])] {
             Some((anchor, fn(_, _) { Some((0.0, 0.0, 1.0, 1.0)) }))
           }
@@ -47,12 +47,11 @@ fn margin_stack(tops : () -> Array[Double], h : Double, bounded~ : Bool) -> (Tre
             cell.in_margin(root, gap=8.0, piece) |> ignore
           }
         })
-        |> ignore
       }
     },
     time=fn() { 0.0 },
   )
-  tree.frame(400.0, 300.0) |> ignore
+  tree.frame(400.0, 300.0)
   (tree, ids)
 }
 
@@ -116,7 +115,7 @@ test "a stack of margin items scrolled past the foot moves no further in a frame
   for s in places {
     at = at + 10.0
     tree.event(at, fn() { scroll.set(s) })
-    tree.frame(400.0, 300.0) |> ignore
+    tree.frame(400.0, 300.0)
     let now = ys()
     for i in 0..<now.length() {
       mc_check((now[i] - last[i]).abs() <= 2.0 + 0.001, "item \{i} at scroll \{s}: \{last[i]} -> \{now[i]}")
@@ -128,7 +127,7 @@ test "a stack of margin items scrolled past the foot moves no further in a frame
   }
   // (every anchor 240 past where it started, well past the foot: the items have left with them)
   tree.event(at + 10.0, fn() { scroll.set(400.0) })
-  tree.frame(400.0, 300.0) |> ignore
+  tree.frame(400.0, 300.0)
   mc_check(ys()[0] >= 284.0, "the first item has left past the foot: \{ys()[0]}")
   tree.dispose()
 }

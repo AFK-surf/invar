@@ -13,7 +13,7 @@ test "section stacking paint clips: section_slot intersects ancestor clips durin
   place_r.set_sections(fn(k : String) -> Bool { k.starts_with("h/") }, top_edge=fn() -> Double { 48.0 }, bottom_edge=fn() -> Double { 24.0 }, rows=fn() -> (Int, Int) { (2, 1) })
   let head_ground : Int64 = 0xDDEEF5FFL
   let build_lane = fn(lane : view::View, s : view::Scroll, p : view::ListPlace[String], idx : Double) -> Unit {
-    let _ = lane
+    lane
       .over(view::Live::Is(true))
       .width(view::Live::Is(Some(200.0)))
       .height(view::Live::Is(Some(320.0)))
@@ -25,7 +25,7 @@ test "section stacking paint clips: section_slot intersects ancestor clips durin
       fn(b : view::View, k : String) {
         let _ = b.box(fn(l : view::View) {
           let row_h = if k.starts_with("h/") { 36.0 } else { 40.0 }
-          let _ = l.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(row_h))).words(view::Live::Is(k))
+          l.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(row_h))).words(view::Live::Is(k))
           if k.starts_with("h/") {
             let _ = l.sticky_section().ground(view::Live::Is(head_ground))
           }
@@ -39,12 +39,12 @@ test "section stacking paint clips: section_slot intersects ancestor clips durin
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(cut : view::View) {
-        let _ = cut
+        cut
           .offset(view::Live::Is((60.0, 20.0)))
           .width(view::Live::Is(Some(200.0)))
           .height(view::Live::Is(Some(320.0)))
           .clips(view::Live::Is(true))
-        let _ = cut.box(fn(lane0 : view::View) { build_lane(lane0, scroll_l, place_l, 0.0) })
+        cut.box(fn(lane0 : view::View) { build_lane(lane0, scroll_l, place_l, 0.0) })
         let _ = cut.box(fn(lane1 : view::View) { build_lane(lane1, scroll_r, place_r, 1.0) })
       })
     },
@@ -107,7 +107,7 @@ test "cut_across disjoint and touching intersections emit inverted square clips 
       let t = Tester::tree(
         fn(root : view::View) {
           let _ = root.box(fn(parent : view::View) {
-            let _ = parent
+            parent
               .offset(view::Live::Is((60.5, 20.0)))
               .width(view::Live::Is(Some(80.0)))
               .height(view::Live::Is(Some(100.0)))
@@ -116,7 +116,7 @@ test "cut_across disjoint and touching intersections emit inverted square clips 
               let _ = parent.corners(view::Live::Is(Some((10.0, 10.0, 10.0, 10.0))))
             }
             let _ = parent.box(fn(child : view::View) {
-              let _ = child
+              child
                 .offset(view::Live::Is((-60.0, 0.0)))
                 .width(view::Live::Is(Some(80.0)))
                 .height(view::Live::Is(Some(100.0)))

@@ -510,7 +510,6 @@ pub fn View::words_edge(self : View, into edge : Live[(Double, Int64)], loc~ : S
       _ => ()
     }
   })
-  |> ignore
   self.bind(loc=loc, .WordsEdge, edge, .Paint, fn(e) {
     if e.0 > 0.0 && (e.1 & 0xFFL) != 0L {
       m.set(at, (gen, e))

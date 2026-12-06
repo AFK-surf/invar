@@ -16,15 +16,15 @@ pub fn finger_reads() -> Option[(Double, Double)] {
   }
   let c = g()
   // (read so: hand.pion; where the finger is, only while it drags what needs seeing)
-  hand.down.get() |> ignore
+  hand.down.get()
   if !c.down || !(pointing() is Pointing::Finger) {
     return Option::None
   }
   if c.handle_drag != 0 {
-    hand.pointer.get() |> ignore
+    hand.pointer.get()
     Some(caret_read(c.editors.get(c.handle_drag), c.handle_which, c.px, c.py))
   } else if c.word_drag != 0 {
-    hand.pointer.get() |> ignore
+    hand.pointer.get()
     Some(caret_read(c.editors.get(c.word_drag), 0, c.px, c.py))
   } else {
     Option::None

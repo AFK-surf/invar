@@ -320,7 +320,7 @@ fn Ctx::editor_in_layer(self : Ctx, editor_id : Int, layer_id : Int) -> Bool {
 ///|
 /// Whether an editor or key catcher built inside layer `id` (or a nested layer of it) currently holds the focus.
 pub fn Ctx::focused_editor_in_layer(self : Ctx, id : Int) -> Bool {
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   self.editor_in_layer(self.focus, id)
 }
 
@@ -440,7 +440,7 @@ fn Ctx::in_layer(self : Ctx, l : Layer, x : Double, y : Double) -> Bool {
 fn Ctx::layer_keys(self : Ctx) -> Unit {
   // (the keys and the focus, read so: hand.pion)
   hand_presses_read()
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   // a dismissal of a layer the last frame did not build (the view closed it its own way meanwhile) is let go: opened
   // again, the layer is not dismissed by it
   let stale : Array[Int] = []
@@ -709,7 +709,7 @@ fn Ctx::link_last(self : Ctx, p : Int, i : Int) -> Unit {
 /// As the frame is laid out: the focus into the layers that opened (as they say), back from those that went; given
 /// there, the view that read it is built again in this frame (Ctx::read_changed).
 fn Ctx::layers_focus(self : Ctx) -> Unit {
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   let had = self.focus
   // opened: not there (or leaving) the last frame
   for l in self.layers {
@@ -1154,7 +1154,7 @@ fn Ctx::layer_keys_now(self : Ctx) -> Unit {
   let open = collections::arr_rev(collections::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) }))
   // (an Escape come since the frame began: in the keys the next frame takes, desk_frame_start; taken here, it is gone
   // for everything else as it is there)
-  self.layer_escape(desk.mutable_keys) |> ignore
+  self.layer_escape(desk.mutable_keys)
   self.layer_keys()
   let gone : Array[(Int, Dismiss)] = []
   for l in open {

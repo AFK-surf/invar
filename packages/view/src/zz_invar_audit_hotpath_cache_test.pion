@@ -12,7 +12,7 @@ test "reused_root and reused_epoch_of cache invalidates on told_reused, removal,
   let child_nodes : Array[Int] = []
   let s = Scroll::new()
   let tree = Tree::new(fn(root : View) {
-    let _ = root.box(fn(hdr : View) {
+    root.box(fn(hdr : View) {
       outside_at.v = hdr.at
       let _ = hdr.height(Live::Is(Some(24.0)))
     })
@@ -27,7 +27,7 @@ test "reused_root and reused_epoch_of cache invalidates on told_reused, removal,
           reused=fn(_) { Some(0) },
           make_reused=fn(row : View, k : () -> Int) {
             slot_nodes.push(row.at)
-            let _ = row.height(Live::Is(Some(40.0)))
+            row.height(Live::Is(Some(40.0)))
             let _ = row.box(fn(inner : View) {
               child_nodes.push(inner.at)
               let _ = inner.words(Live::By(fn() { "row " + k().to_string() }))
@@ -36,7 +36,7 @@ test "reused_root and reused_epoch_of cache invalidates on told_reused, removal,
         )
     })
   })
-  let _ = tree.frame(300.0, 160.0, now=0.0)
+  tree.frame(300.0, 160.0, now=0.0)
   debug_assert(outside_at.v > 0 && slot_nodes.length() > 0 && child_nodes.length() > 0, "expected reused slots mounted")
   let out_idx = outside_at.v
   let slot_idx = slot_nodes[0]
@@ -81,11 +81,11 @@ test "comes_end_flow and on_way_at cache invalidates on come_ends, position, and
   let sib_b = signals::ref_new(-1)
   let sib_c = signals::ref_new(-1)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.box(fn(a : View) {
+    root.box(fn(a : View) {
       sib_a.v = a.at
       let _ = a.height(Live::Is(Some(20.0)))
     })
-    let _ = root.box(fn(b : View) {
+    root.box(fn(b : View) {
       sib_b.v = b.at
       let _ = b.height(Live::Is(Some(20.0)))
     })
@@ -94,7 +94,7 @@ test "comes_end_flow and on_way_at cache invalidates on come_ends, position, and
       let _ = c.over(Live::Is(true)).height(Live::Is(Some(20.0)))
     })
   })
-  let _ = tree.frame(200.0, 200.0, now=0.0)
+  tree.frame(200.0, 200.0, now=0.0)
   let a = sib_a.v
   let b = sib_b.v
   let c = sib_c.v
@@ -145,7 +145,7 @@ test "come_set_out_in cache tracks future timestamps, monotonic advance, backwar
       })
     })
   })
-  let _ = tree.frame(200.0, 200.0, now=0.0)
+  tree.frame(200.0, 200.0, now=0.0)
   let p = parent_at.v
   let ch = child_at.v
 

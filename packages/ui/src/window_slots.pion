@@ -285,7 +285,7 @@ fn in_tree_window(tree : view::Tree, f : () -> Unit) -> Unit {
   match target {
     Some(wid) if wid != window_now.now => {
       let back = window_now.now
-      window_put_in(wid) |> ignore
+      window_put_in(wid)
       f()
       window_put_in(back) |> ignore
     }
@@ -358,10 +358,10 @@ fn window_gone(wid : Int) -> Unit {
   guard wid > 0 && windows_beside.contains(wid) else { return }
   let back = window_now.now
   if window_slots.contains(wid) || back == wid {
-    window_put_in(wid) |> ignore
+    window_put_in(wid)
     run_let_go()
     the_ctx.v.let_go()
-    window_put_in(0) |> ignore
+    window_put_in(0)
     window_slots.remove(wid)
     clear_window_dirty_tids(wid)
   }

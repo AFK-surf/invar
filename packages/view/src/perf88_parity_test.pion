@@ -43,17 +43,17 @@ test "perf88: Tree::cycle_read single-pass prunes stale/dead readers and tracks 
   let show_a = signals::signal(true)
   let show_b = signals::signal(true)
   let tree = Tree::new(fn(root) {
-    root.width(Is(Some(200.0))).height(Is(Some(200.0))) |> ignore
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
     root.show(fn() { show_a.get() }, fn(a) {
       a.width(Is(Some(40.0))).height(Is(Some(40.0))).alpha(By(fn() {
-        let _ = a.cycle(1000.0)
+        a.cycle(1000.0)
         1.0
       }))
       |> ignore
     })
     root.show(fn() { show_b.get() }, fn(b) {
       b.width(Is(Some(40.0))).height(Is(Some(40.0))).alpha(By(fn() {
-        let _ = b.cycle(1000.0)
+        b.cycle(1000.0)
         1.0
       }))
       |> ignore
@@ -80,18 +80,16 @@ test "perf88: paint_map_sticky, paint_map_reveal, and node_paint_flags_fast matc
   let reveal_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let tree = Tree::new(fn(root) {
     root.box(fn(col) {
-      col.width(Is(Some(240.0))).height(Is(Some(200.0))) |> ignore
+      col.width(Is(Some(240.0))).height(Is(Some(200.0)))
       col.scrolls(scroll, fn(s) {
         s.box(fn(hdr) {
           sticky_id.v = hdr.id()
           hdr.width(Is(Some(240.0))).height(Is(Some(30.0))).sticky(By(fn() { sticky_on.get() })) |> ignore
         })
-        |> ignore
         s.box(fn(rev) {
           reveal_id.v = rev.id()
           rev.width(Is(Some(240.0))).height(Is(Some(40.0))).spatial_reveal(By(fn() { reveal_start.get() })) |> ignore
         })
-        |> ignore
         s.box(fn(spacer) {
           spacer.width(Is(Some(240.0))).height(Is(Some(500.0))) |> ignore
         })

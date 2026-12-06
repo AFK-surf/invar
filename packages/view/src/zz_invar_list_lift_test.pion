@@ -14,20 +14,20 @@ test "told as the hand past its edge brings it to a place: once, at that moment,
       })
     })
   }, time=fn() { now.v })
-  let _ = tree.frame(390.0, 844.0, now=0.0)
+  tree.frame(390.0, 844.0, now=0.0)
   let v = match held.v {
     Some(o) => o
     None => abort("no node held")
   }
   s.edge_toward(0.5)
   let told : Array[Double] = []
-  let _ = s.edge_reaches(v, 100.0, fn() { told.push(s.at(tree)) })
+  s.edge_reaches(v, 100.0, fn() { told.push(s.at(tree)) })
   let off = s.edge_reaches(v, 120.0, fn() { told.push(-1.0) })
   off()
-  let _ = s.edge_reaches(v, -10.0, fn() { told.push(-2.0) })
+  s.edge_reaches(v, -10.0, fn() { told.push(-2.0) })
   for t in [70.0, 150.0, 199.0, 260.0, 330.0, 700.0] {
     now.v = t
-    let _ = tree.frame(390.0, 844.0, now=t)
+    tree.frame(390.0, 844.0, now=t)
   }
   if told != [100.0] {
     abort("edge_reaches told \{told.length()} times")

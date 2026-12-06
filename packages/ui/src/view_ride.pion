@@ -363,7 +363,7 @@ fn Ctx::flat_from(self : Ctx, i0 : Int) -> Unit {
     if at < i0 {
       break
     }
-    ride_spans.pop() |> ignore
+    ride_spans.pop()
     ride_draw_out(self.inst, at)
   }
 }
@@ -513,10 +513,10 @@ fn inst_after(a : FixedArray[Float], q : Int) -> Int {
 /// The headers among the frame's instances past where they end now let go (what was drawn after `ninst` dropped).
 fn Ctx::spans_cut(self : Ctx) -> Unit {
   while ride_spans.length() > 0 && ride_spans[ride_spans.length() - 1] >= self.ninst {
-    ride_spans.pop() |> ignore
+    ride_spans.pop()
   }
   while list_heads.length() > 0 && list_heads[list_heads.length() - 1].at >= self.ninst {
-    list_heads.pop() |> ignore
+    list_heads.pop()
   }
 }
 
@@ -1988,7 +1988,7 @@ fn ride_holder_moved(id : view::NodeId) -> Unit {
 /// ListRiding draws it whole as one), never begun again.
 fn ride_holder_out() -> Unit {
   while riding_now() is Some(r) && r.holder {
-    ridings.pop() |> ignore
+    ridings.pop()
     ride_let_go(r.id)
     ride_unkept.put(r.id, true)
   }
@@ -2575,7 +2575,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   ride_head_blank.blit_to(s, len=inst_size, dst_offset=l.k0 * inst_size)
   // (its rows' headers in it stood for by its own now)
   while ride_spans.length() > 0 && ride_spans[ride_spans.length() - 1] >= l.k0 {
-    ride_spans.pop() |> ignore
+    ride_spans.pop()
   }
   ride_spans.push(l.k0)
   ride_heads.v = ride_heads.v + 1

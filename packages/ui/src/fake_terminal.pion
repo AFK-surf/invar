@@ -383,7 +383,7 @@ fn fake_newline(t : FakeTerminal, soft_wrap : Bool) -> Unit {
     if t.cy + 1 < t.rows {
       t.cy += 1
     } else {
-      collections::arr_remove(t.alt_grid, 0) |> ignore
+      collections::arr_remove(t.alt_grid, 0)
       t.alt_grid.push(fake_make_row(t.cols))
       t.dirty_all = true
     }
@@ -400,8 +400,8 @@ fn fake_newline(t : FakeTerminal, soft_wrap : Bool) -> Unit {
     t.grid.push(fake_make_row(t.cols))
     t.row_wrapped.push(false)
     if t.grid.length() > 4000 {
-      collections::arr_remove(t.grid, 0) |> ignore
-      collections::arr_remove(t.row_wrapped, 0) |> ignore
+      collections::arr_remove(t.grid, 0)
+      collections::arr_remove(t.row_wrapped, 0)
       if t.vp_top > 0 {
         t.vp_top -= 1
       }
@@ -968,7 +968,7 @@ fn FakeHost::tm_text(_ : FakeHost, id : Int, sel_only : Int) -> String {
     }
   }
   while !lines.is_empty() && lines[lines.length() - 1] == "" {
-    lines.pop() |> ignore
+    lines.pop()
   }
   lines.join("\n")
 }

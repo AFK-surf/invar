@@ -109,7 +109,7 @@ test "signals leak: dynamic subtree page switching and full tree dispose return 
       fn(root : view::View) {
         let _ = root.fill().box(fn(col : view::View) {
           for k in 0..<5 {
-            let _ = col.box(fn(b : view::View) {
+            col.box(fn(b : view::View) {
               let _ = b.words(
                 view::Live::By(fn() { "item \{k}: \{c.get()}" }),
                 look=view::words_plain,

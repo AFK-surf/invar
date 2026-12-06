@@ -835,7 +835,7 @@ fn script_hash(js : String) -> String {
 /// Whether this site's page is in a frame of its host's (`NativeView::site`): nothing of the app's runs in it (no
 /// `script`); its sockets are told with `tell_frame`.
 pub fn NativeView::framed(self : NativeView) -> Bool {
-  self.page_told.get() |> ignore
+  self.page_told.get()
   self.framed
 }
 
@@ -923,7 +923,7 @@ pub fn NativeView::set_scale(self : NativeView, k : Double) -> Unit {
 /// Where a site's page is: its path on its host (or the address it went to elsewhere), whether it can go back and
 /// forward, whether it is loading, its title.
 pub fn NativeView::page_at(self : NativeView) -> (String, Bool, Bool, Bool, String) {
-  self.page_told.get() |> ignore
+  self.page_told.get()
   (self.path, self.can_back, self.can_forward, self.loading, self.title)
 }
 
@@ -931,7 +931,7 @@ pub fn NativeView::page_at(self : NativeView) -> (String, Bool, Bool, Bool, Stri
 /// Why a browser's last page did not load ("" none): the host's words (offline, a certificate refused, a page that
 /// refused it), or an address it was not let go to (`browser_url_allowed`). Followed as `page_at` is.
 pub fn NativeView::page_error(self : NativeView) -> String {
-  self.page_told.get() |> ignore
+  self.page_told.get()
   if self.refused != "" {
     self.refused
   } else {
@@ -997,7 +997,7 @@ pub fn NativeView::frames(self : NativeView) -> Option[Array[Double]] {
     return Option::None
   }
   // (followed: read again as views_arrive finds them come)
-  self.frames_told.get() |> ignore
+  self.frames_told.get()
   if !self.frames_asked {
     self.frames_asked = true
     h_view_control(self.id, 20, 0.0)
@@ -1230,7 +1230,7 @@ pub fn NativeView::shown(self : NativeView) -> Bool {
 /// failed too), the event the app's run waits on as the host works (hostcall.pion's outside_view): later than
 /// `state` (a page: loaded). Read by a binding, it is done again as the host says so (views_told_rev).
 pub fn NativeView::host_done(self : NativeView) -> Bool {
-  views_told_rev.get() |> ignore
+  views_told_rev.get()
   views_told.contains(self.id)
 }
 
@@ -2313,7 +2313,7 @@ fn on_second(kind : Int, x : Double, y : Double) -> Unit {
 /// A second finger, while one is down beside the first (a pinch): where it is.
 pub fn Ctx::second_pointer(self : Ctx) -> Option[(Double, Double)] {
   // (read so: a second finger's are the hand's events, hand.pion)
-  hand.down.get() |> ignore
+  hand.down.get()
   hand_presses_read()
   if self.down && second_ptr[2] > 0.0 {
     Some((second_ptr[0], second_ptr[1]))

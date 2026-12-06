@@ -135,7 +135,7 @@ test "http stream: Worker::inline opens it, posted meta/chunks/end shown frame b
   t.frame(ms=16.0)
   debug_assert(t.find("streaming 200 [new]").is_some(), "only the new stream taken")
   debug_assert(hostapi::http_is_open(1), "the old end did not close the new request")
-  let _ = hostapi::http_cancel(1)
+  hostapi::http_cancel(1)
 
   worker.close()
   t.dispose()

@@ -8,7 +8,7 @@ fn morph_rev_told(t : Tree, held : NodeId, by : NodeId, what : String, f : () ->
   let h = t.nodes[by.at].flex.height
   let taken = t.drawn_rev_taken()
   f()
-  let _ = t.frame(200.0, 200.0)
+  t.frame(200.0, 200.0)
   debug_assert(t.drawn_rev(by) > taken, "\{what}: drawn_rev of the node \{t.drawn_rev(by)} past \{taken}")
   debug_assert(t.drawn_rev(held) > taken, "\{what}: drawn_rev of what holds it \{t.drawn_rev(held)} past \{taken}")
   debug_assert(t.nodes[by.at].flex.width == w && t.nodes[by.at].flex.height == h, "\{what}: laid out as it was")
@@ -28,7 +28,7 @@ test "morph_overlay tells drawn_rev as each channel changes, its size the same" 
       }))
     }))
   })
-  let _ = t.frame(200.0, 200.0)
+  t.frame(200.0, 200.0)
   match (held.v, at.v) {
     (Some(p), Some(b)) => {
       let pid = p.id()
@@ -49,7 +49,7 @@ test "morph_overlay tells drawn_rev as each channel changes, its size the same" 
       morph_rev_told(t, pid, id, "scale", fn() { scale.set(0.9) })
       // As it stands, told nothing.
       let taken = t.drawn_rev_taken()
-      let _ = t.frame(200.0, 200.0)
+      t.frame(200.0, 200.0)
       debug_assert(t.drawn_rev(id) <= taken, "at rest, as it was drawn")
       morph_rev_told(t, pid, id, "ended", end.v)
       debug_assert(t.ground_drawn_of(id).dh == 0.0, "its ground as laid out")

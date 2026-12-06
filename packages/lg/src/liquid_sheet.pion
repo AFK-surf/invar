@@ -24,7 +24,7 @@ pub fn liquid_sheet_surface_decorate(
     }
     None => ()
   }
-  let _ = g
+  g
   .glass(
     view::Live::By(fn() {
       if !active() {
@@ -74,7 +74,7 @@ fn sheet_header_icon_btn(
   loc : String,
 ) -> Unit {
   let _ = headless::button(parent, fn() { label }, fn(_e) -> Unit { on_press() }, loc=loc, fn(btn_v : view::View, btn : headless::Button) -> Unit {
-    let _ = btn_v
+    btn_v
     .width(view::Live::By(fn() { Some(if compact() { ovl_sheet_compact_btn_size } else { 36.0 }) }))
     .height(view::Live::By(fn() { Some(if compact() { ovl_sheet_compact_btn_size } else { 36.0 }) }))
     .margin(view::Live::By(fn() { if compact() { (0.0, 0.0, 0.0, 0.0) } else { (-3.0, -3.0, -3.0, -3.0) } }))
@@ -86,7 +86,7 @@ fn sheet_header_icon_btn(
     let press_t = motion::hover_fade(btn_v, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
     let _ = btn_v.box(fn(pill : view::View) -> Unit {
       let pill_size = fn() -> Double { if compact() { ovl_sheet_compact_btn_size } else { ovl_close_btn_size } }
-      let _ = pill
+      pill
       .width(view::Live::By(fn() { Some(pill_size()) }))
       .height(view::Live::By(fn() { Some(pill_size()) }))
       .radius(view::Live::By(fn() { pill_size() / 2.0 }))
@@ -139,7 +139,7 @@ pub fn liquid_sheet_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(h : view::View) -> Unit {
-    let _ = h.over(view::Live::Is(true))
+    h.over(view::Live::Is(true))
     let shown_open = ovl_transitioned_bool(h, open)
     h.show(shown_open, leave=motion::dialog_out_ms, fn(s : view::View) -> Unit {
       let (look, _) = motion::overlay_presence(s, enter=motion::dialog_in, exit=motion::dialog_out)
@@ -217,13 +217,13 @@ pub fn liquid_sheet_node(
           _ => None
         }
       })
-      let _ = s.owns(fn() { ui::remove_over_scrim_floor(floor_tok) })
-      let _ = s
+      s.owns(fn() { ui::remove_over_scrim_floor(floor_tok) })
+      s
       .over(view::Live::Is(true))
       .points(view::Live::By(open))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::End))
-      let _ = s.box(fn(scrim : view::View) -> Unit {
+      s.box(fn(scrim : view::View) -> Unit {
         let _ = scrim
         .over(view::Live::Is(true))
         .scrim_under()
@@ -241,7 +241,7 @@ pub fn liquid_sheet_node(
             ovl_sheet_wide_inset
           }
         }
-        let _ = room
+        room
         .width(view::Live::By(fn() {
           let ww = s.window_w()
           if docks_edges() && ww > 0.0 {
@@ -354,7 +354,7 @@ pub fn liquid_sheet_node(
             } else {
               let _ = card.max_height(view::Live::Is(Some(max_height)))
             }
-            let _ = card
+            card
             .radius(view::Live::By(fn() {
               if is_compact() {
                 ovl_sheet_compact_radius
@@ -380,7 +380,7 @@ pub fn liquid_sheet_node(
             .lends(surface_context_lent, SurfaceContext::Content)
             lg_apply_glass_surface(card, fn() { lg_sheet_glass_at(is_dark_in(card), detent_val(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
             // Interactive grabber + header drag handle delegated to `headless::drawer`
-            let _ = card.box(
+            card.box(
               loc=loc,
               fn(handle : view::View) -> Unit {
                 dr.handle(
@@ -402,8 +402,8 @@ pub fn liquid_sheet_node(
                 //   `16 + 22 == 38pt` concentric) `<` at `(16, 16)` and `×` at `(sw - 60, 16)`.
                 // - Wide (>= 600pt): keeps trailing `×` (`30pt` visual / `36pt` hit, `12pt` pad, `15 + 12 == 27pt`)
                 //   and adds matching leading `<` when stepped.
-                let _ = handle.box(fn(hdr : view::View) -> Unit {
-                  let _ = hdr
+                handle.box(fn(hdr : view::View) -> Unit {
+                  hdr
                   .row(view::Live::Is(true))
                   .lines_up(view::Live::Is(Some(view::Along::Start)))
                   .lies_along(view::Live::Is(view::Lies::Between))
@@ -422,7 +422,7 @@ pub fn liquid_sheet_node(
                   hdr.show(
                     is_stepped,
                     fn(back_slot : view::View) -> Unit {
-                      let _ = back_slot.shrink(view::Live::Is(0.0)).padding(view::Live::Is((0.0, 0.0, ovl_sheet_gap, 0.0)))
+                      back_slot.shrink(view::Live::Is(0.0)).padding(view::Live::Is((0.0, 0.0, ovl_sheet_gap, 0.0)))
                       sheet_header_icon_btn(
                         back_slot,
                         "Back",
@@ -439,10 +439,10 @@ pub fn liquid_sheet_node(
                     },
                     at_once=true,
                   )
-                  let _ = hdr.box(fn(titles : view::View) -> Unit {
+                  hdr.box(fn(titles : view::View) -> Unit {
                     // Top clearance keeps the title below the overlaid top-center grabber capsule
                     // (compact: pad_t=16 + 11 = 27pt -> title y_mid ~38pt aligned with 44pt corner buttons).
-                    let _ = titles
+                    titles
                     .grow(view::Live::Is(1.0))
                     .shrink(view::Live::Is(1.0))
                     .basis(view::Live::Is(Some(0.0)))
@@ -452,7 +452,7 @@ pub fn liquid_sheet_node(
                       let top_gap = if is_compact() { 11.0 } else { 12.0 }
                       (0.0, top_gap, 0.0, 0.0)
                     }))
-                    let _ = titles.box(fn(w : view::View) -> Unit {
+                    titles.box(fn(w : view::View) -> Unit {
                       let _ = w
                       .words(view::Live::By(title), look=words_at(ovl_type_title, weight=ovl_weight_semibold, wrap=true))
                       .words_centered(view::Live::By(is_compact))
@@ -468,7 +468,7 @@ pub fn liquid_sheet_node(
                   hdr.show(
                     show_close,
                     fn(close_slot : view::View) -> Unit {
-                      let _ = close_slot.shrink(view::Live::Is(0.0)).padding(view::Live::Is((ovl_sheet_gap, 0.0, 0.0, 0.0)))
+                      close_slot.shrink(view::Live::Is(0.0)).padding(view::Live::Is((ovl_sheet_gap, 0.0, 0.0, 0.0)))
                       sheet_header_icon_btn(close_slot, "Close", fn() -> Unit { dr.close() }, ovl_close_shapes, is_compact, loc)
                     },
                     at_once=true,
@@ -476,7 +476,7 @@ pub fn liquid_sheet_node(
                 })
                 // Top-center drag-indicator capsule overlaid at top edge so it never pushes header buttons downward.
                 let _ = handle.box(fn(grab_wrap : view::View) -> Unit {
-                  let _ = grab_wrap
+                  grab_wrap
                   .over(view::Live::Is(true))
                   .points(view::Live::Is(false))
                   .lies_along(view::Live::Is(view::Lies::Start))
@@ -489,7 +489,7 @@ pub fn liquid_sheet_node(
                       fn(_e) -> Unit { toggle_detent() },
                       loc=loc,
                       fn(gb : view::View, btn : headless::Button) -> Unit {
-                        let _ = gb
+                        gb
                         .width(view::Live::By(fn() { Some(if is_compact() { 76.0 } else { 64.0 }) }))
                         .height(view::Live::Is(Some(24.0)))
                         .radius(view::Live::Is(12.0))
@@ -508,7 +508,7 @@ pub fn liquid_sheet_node(
                     )
                   } else {
                     let _ = grab_wrap.box(fn(grab_slot : view::View) -> Unit {
-                      let _ = grab_slot.padding(view::Live::By(fn() { (0.0, if is_compact() { 6.0 } else { 8.0 }, 0.0, 0.0) }))
+                      grab_slot.padding(view::Live::By(fn() { (0.0, if is_compact() { 6.0 } else { 8.0 }, 0.0, 0.0) }))
                       let _ = grab_slot.box(fn(grab : view::View) -> Unit {
                         let _ = grab
                         .width(view::Live::By(fn() { Some(grab_w()) }))
@@ -522,11 +522,11 @@ pub fn liquid_sheet_node(
               },
             )
             // Body slot (grows and clips cleanly when `detents=true` expands/contracts)
-            let _ = card.box(fn(b : view::View) -> Unit {
+            card.box(fn(b : view::View) -> Unit {
               if detents {
                 let _ = b.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
               }
-              let _ = b
+              b
               .padding(view::Live::Is((ovl_sheet_pad, 0.0, ovl_sheet_pad, ovl_sheet_pad)))
               .margin(view::Live::Is((0.0, 4.0, 0.0, 0.0)))
               body(b)
@@ -534,11 +534,11 @@ pub fn liquid_sheet_node(
             match footer {
               Some(draw_footer) => {
                 let _ = card.box(fn(f : view::View) -> Unit {
-                  let _ = f.box(fn(sep : view::View) -> Unit {
+                  f.box(fn(sep : view::View) -> Unit {
                     let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(sep)) }))
                   })
                   let _ = f.box(fn(inner : view::View) -> Unit {
-                    let _ = inner.padding(view::Live::By(fn() {
+                    inner.padding(view::Live::By(fn() {
                       let pad = if is_compact() { ovl_sheet_compact_hdr_pad } else { ovl_sheet_footer_pad }
                       (pad, pad, pad, pad)
                     }))
@@ -592,7 +592,7 @@ pub fn liquid_action_sheet_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(h : view::View) -> Unit {
-    let _ = h.over(view::Live::Is(true))
+    h.over(view::Live::Is(true))
     let shown_open = ovl_transitioned_bool(h, open)
     h.show(shown_open, leave=motion::dialog_out_ms, fn(s : view::View) -> Unit {
       let (look, _) = motion::overlay_presence(s, enter=motion::dialog_in, exit=motion::dialog_out)
@@ -606,9 +606,9 @@ pub fn liquid_action_sheet_node(
           _ => None
         }
       })
-      let _ = s.owns(fn() { ui::remove_over_scrim_floor(floor_tok) })
-      let _ = s.over(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::End))
-      let _ = s.box(fn(scrim : view::View) -> Unit {
+      s.owns(fn() { ui::remove_over_scrim_floor(floor_tok) })
+      s.over(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::End))
+      s.box(fn(scrim : view::View) -> Unit {
         let _ = scrim
         .over(view::Live::Is(true))
         .scrim_under()
@@ -616,7 +616,7 @@ pub fn liquid_action_sheet_node(
         .alpha(view::Live::By(fn() { look().alpha }))
       })
       let _ = s.box(fn(room : view::View) -> Unit {
-        let _ = room
+        room
         .width(view::Live::Is(Some(width + 2.0 * ovl_sheet_inset)))
         .max_width(view::Live::Is(Some(width + 2.0 * ovl_sheet_inset)), within=true)
         .padding(view::Live::Is((ovl_sheet_inset, ovl_sheet_inset, ovl_sheet_inset, ovl_sheet_inset)))
@@ -632,12 +632,12 @@ pub fn liquid_action_sheet_node(
           loc=loc,
           fn(stack : view::View, dlg : headless::Dialog) -> Unit {
             stack_id_ref.v = Some(stack.id())
-            let _ = stack
+            stack
             .gap(view::Live::Is(ovl_action_gap))
             .alpha(view::Live::By(fn() { look().alpha }))
             .offset(view::Live::By(fn() { (0.0, look().dy) }))
-            let _ = stack.box(fn(card : view::View) -> Unit {
-              let _ = card
+            stack.box(fn(card : view::View) -> Unit {
+              card
               .padding(view::Live::Is((ovl_action_pad, ovl_action_pad, ovl_action_pad, ovl_action_pad)))
               .radius(view::Live::Is(ovl_action_radius))
               .lends(surface_context_lent, SurfaceContext::Content)
@@ -645,7 +645,7 @@ pub fn liquid_action_sheet_node(
               let has_header = title() != "" || message() != ""
               if has_header {
                 let _ = card.box(fn(hdr : view::View) -> Unit {
-                  let _ = hdr
+                  hdr
                   .padding(view::Live::Is((ovl_action_hdr_px, ovl_action_hdr_py, ovl_action_hdr_px, ovl_action_hdr_py)))
                   .gap(view::Live::Is(ovl_text_gap))
                   .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -689,7 +689,7 @@ pub fn liquid_action_sheet_node(
                   let disabled = info.disabled
                   if idx > 0 || has_header {
                     let _ = slot.box(fn(sep : view::View) -> Unit {
-                      let _ = sep.padding(view::Live::Is((ovl_list_sep_inset, 0.0, ovl_list_sep_inset, 0.0)))
+                      sep.padding(view::Live::Is((ovl_list_sep_inset, 0.0, ovl_list_sep_inset, 0.0)))
                       let _ = sep.box(fn(line : view::View) -> Unit {
                         let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
                       })
@@ -713,7 +713,7 @@ pub fn liquid_action_sheet_node(
                     disabled=fn() { disabled },
                     loc=loc,
                     fn(b : view::View, btn : headless::Button) -> Unit {
-                      let _ = b
+                      b
                       .row(view::Live::Is(true))
                       .lines_up(view::Live::Is(Some(view::Along::Middle)))
                       .lies_along(view::Live::Is(view::Lies::Middle))
@@ -744,7 +744,7 @@ pub fn liquid_action_sheet_node(
               fn(_e) -> Unit { dlg.close() },
               loc=loc,
               fn(cancel_v : view::View, btn : headless::Button) -> Unit {
-                let _ = cancel_v
+                cancel_v
                 .row(view::Live::Is(true))
                 .lines_up(view::Live::Is(Some(view::Along::Middle)))
                 .lies_along(view::Live::Is(view::Lies::Middle))

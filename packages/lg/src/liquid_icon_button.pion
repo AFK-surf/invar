@@ -324,7 +324,7 @@ pub fn liquid_pill_group_node(
         let _ = g.width(view::Live::Is(Some(height)))
       }
     }
-    let _ = g
+    g
     .radius(view::Live::Is(r))
     .padding(view::Live::Is((pad, py, pad, py)))
     .gap(view::Live::Is(gap))
@@ -429,7 +429,7 @@ pub fn liquid_icon_button_node(
         clear
       }
     }
-    let _ = b
+    b
     .width(view::Live::Is(Some(hit_side)))
     .height(view::Live::Is(Some(hit_side)))
     .shrink(view::Live::Is(0.0))
@@ -480,7 +480,7 @@ pub fn liquid_icon_button_node(
       )
     }
     let _ = b.box(fn(pill : view::View) -> Unit {
-      let _ = pill
+      pill
       .width(view::Live::Is(Some(side_px)))
       .height(view::Live::Is(Some(side_px)))
       .shrink(view::Live::Is(0.0))
@@ -525,7 +525,7 @@ pub fn liquid_icon_button_node(
           .alpha(view::Live::By(fn() { clamp(press_way.shown(ov), 0.0, 1.0) }))
         })
       }
-      let _ = pill.box(fn(hov : view::View) -> Unit {
+      pill.box(fn(hov : view::View) -> Unit {
         let _ = hov
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
@@ -533,8 +533,8 @@ pub fn liquid_icon_button_node(
         .ground(view::Live::By(fn() { ctrl_hover_ink(is_dark_in(hov)) }))
         .alpha(view::Live::By(fn() { clamp(hover_way.shown(hov), 0.0, 1.0) * ctrl_hover_alpha }))
       })
-      let _ = pill.box(fn(c : view::View) -> Unit {
-        let _ = c
+      pill.box(fn(c : view::View) -> Unit {
+        c
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         icon(c, fn() {
@@ -581,7 +581,7 @@ pub fn liquid_button_group_node(
     let fx_sig : signals::Signal[(Option[(Double, Double)], Int)] = signals::signal_by((None, 0), same=pill_fx_eq)
     let press_way = motion::NodeWay::new(0.0)
     let pscope = PillPressScope::{ pill: g, fx: fx_sig, press_way, count: 0 }
-    let _ = g
+    g
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .height(view::Live::Is(Some(h)))
@@ -613,7 +613,7 @@ pub fn liquid_button_group_node(
       fn(i : Int) -> Int { i },
       fn(slot : view::View, idx_sig : signals::Signal[Int]) -> Unit {
         let idx = signals::untracked(fn() { idx_sig.get() })
-        let _ = slot.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        slot.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
         if idx > 0 {
           let _ = slot.box(fn(div : view::View) -> Unit {
             let _ = div
@@ -679,7 +679,7 @@ pub fn liquid_button_group_node(
           b.reacts(at_start=false, fn() { !btn.disabled() && btn.pressed() }, fn(on : Bool) -> Unit {
             press_way.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
           })
-          let _ = b
+          b
           .width(view::Live::Is(Some(inner_h)))
           .height(view::Live::Is(Some(inner_h)))
           .shrink(view::Live::Is(0.0))
@@ -688,7 +688,7 @@ pub fn liquid_button_group_node(
           .lies_along(view::Live::Is(view::Lies::Middle))
           .scale(view::Live::By(fn() { 1.0 - 0.07 * clamp(press_way.shown(b), 0.0, 1.0) }))
           .alpha(view::Live::By(fn() { if btn.disabled() { ctrl_disabled_alpha } else { 1.0 } }))
-          let _ = b.box(fn(act : view::View) -> Unit {
+          b.box(fn(act : view::View) -> Unit {
             let _ = act
             .over(view::Live::Is(true))
             .points(view::Live::Is(false))
@@ -697,7 +697,7 @@ pub fn liquid_button_group_node(
             .scale(view::Live::By(fn() { lerp(0.88, 1.0, clamp(active_way.shown(act), 0.0, 1.0)) }))
             .alpha(view::Live::By(fn() { clamp(active_way.shown(act), 0.0, 1.0) }))
           })
-          let _ = b.box(fn(hov : view::View) -> Unit {
+          b.box(fn(hov : view::View) -> Unit {
             let _ = hov
             .over(view::Live::Is(true))
             .points(view::Live::Is(false))

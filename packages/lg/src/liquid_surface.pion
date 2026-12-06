@@ -33,7 +33,7 @@ pub fn liquid_scroll_edge_node(
   loc~ : String = "",
 ) -> view::View {
   let build_scrim = fn(scrim : view::View) -> Unit {
-    let _ = scrim
+    scrim
     .width_share(view::Live::Is(1.0))
     .height(view::Live::By(fn() { Some(base_h(scrim)) }))
     .fades(
@@ -47,7 +47,7 @@ pub fn liquid_scroll_edge_node(
     let _ = scrim.box(fn(fill : view::View) -> Unit {
       // Register fill in inputs_in via pointed() while keeping points=false when shield=true so Tree::target_at
       // visits fill and applies Node::covers to block click-through onto scrolled content without affecting hover.
-      let _ = fill
+      fill
       .width_share(view::Live::Is(1.0))
       .height_share(view::Live::Is(1.0))
       .glass(
@@ -72,12 +72,12 @@ pub fn liquid_scroll_edge_node(
   match side {
     ScrollEdgeSide::Top =>
     parent.box(loc=loc, fn(scrim : view::View) -> Unit {
-      let _ = scrim.over(view::Live::Is(true))
+      scrim.over(view::Live::Is(true))
       build_scrim(scrim)
     })
     ScrollEdgeSide::Bottom =>
     parent.box(loc=loc, fn(wrap : view::View) -> Unit {
-      let _ = wrap.over(view::Live::Is(true)).points(view::Live::Is(false)).lies_along(view::Live::Is(view::Lies::End))
+      wrap.over(view::Live::Is(true)).points(view::Live::Is(false)).lies_along(view::Live::Is(view::Lies::End))
       let _ = wrap.box(build_scrim)
     })
   }
@@ -91,14 +91,14 @@ pub fn liquid_progressive_blur_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(b : view::View) -> Unit {
-    let _ = b.height(view::Live::Is(Some(height))).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+    b.height(view::Live::Is(Some(height))).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
     let glass = fn(v : view::View) -> paint::Glass {
       let c = colors_in(v)
       let tint = alpha(c.blur_tint, blur_band_tint)
       paint::Glass::frosted(blur=blur_band_blur, tint=tint, solid=c.blur_tint, contained=false, progressive=true)
     }
-    let _ = b.box(fn(mask : view::View) -> Unit {
-      let _ = mask.over(view::Live::Is(true)).fades(view::Live::Is((0.0, 0.0, 0.0, height)))
+    b.box(fn(mask : view::View) -> Unit {
+      mask.over(view::Live::Is(true)).fades(view::Live::Is((0.0, 0.0, 0.0, height)))
       let _ = mask.box(fn(layer : view::View) -> Unit {
         let _ = layer.over(view::Live::Is(true)).glass(view::Live::By(fn() { Some(glass(layer)) }))
       })
@@ -142,7 +142,7 @@ pub fn liquid_adaptive_surface_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(c : view::View) -> Unit {
-    let _ = c
+    c
     .width(view::Live::Is(Some(size)))
     .height(view::Live::Is(Some(size)))
     .shrink(view::Live::Is(0.0))
@@ -269,8 +269,8 @@ fn loupe_render_lines(
   loc~ : String = "",
 ) -> Unit {
   for line in lines {
-    let _ = parent.box(loc=loc, fn(r : view::View) -> Unit {
-      let _ = r.height(view::Live::Is(Some(row_h))).lies_along(view::Live::Is(view::Lies::Middle))
+    parent.box(loc=loc, fn(r : view::View) -> Unit {
+      r.height(view::Live::Is(Some(row_h))).lies_along(view::Live::Is(view::Lies::Middle))
       let _ = r.box(fn(w : view::View) -> Unit {
         let _ = w.words(view::Live::Is(line), look=look).ink(view::Live::By(fn() { colors_in(w).content }))
       })
@@ -329,17 +329,17 @@ pub fn liquid_magnifier_node(
     pos.set(loupe_snap(lines, lx, ly, line_h, look, look_15))
   }
   parent.box(loc=loc, fn(m : view::View) -> Unit {
-    let _ = m
+    m
     .padding(view::Live::Is((page_pad, page_pad + 32.0, page_pad, page_pad)))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     let _ = m.box(fn(page : view::View) -> Unit {
-      let _ = page
+      page
       .radius(view::Live::Is(page_radius))
       .ground(view::Live::By(fn() { colors_in(page).paper }))
       .padding(view::Live::Is((page_pad, page_pad, page_pad, page_pad)))
       let _ = page.box(fn(text_box : view::View) -> Unit {
-        let _ = text_box.gesture(
+        text_box.gesture(
           2.0,
           press=fn(d : view::Drag) -> Unit { update_at(d.x, d.y) },
           drag=fn(d : view::Drag) -> Unit {
@@ -352,8 +352,8 @@ pub fn liquid_magnifier_node(
           },
         )
         loupe_render_lines(text_box, lines, line_h, look)
-        let _ = text_box.box(fn(caret_layer : view::View) -> Unit {
-          let _ = caret_layer.over(view::Live::Is(true)).points(view::Live::Is(false))
+        text_box.box(fn(caret_layer : view::View) -> Unit {
+          caret_layer.over(view::Live::Is(true)).points(view::Live::Is(false))
           let _ = caret_layer.box(fn(cursor : view::View) -> Unit {
             let _ = cursor
             .over(view::Live::Is(true))
@@ -368,9 +368,9 @@ pub fn liquid_magnifier_node(
           })
         })
         let _ = text_box.box(fn(lens_layer : view::View) -> Unit {
-          let _ = lens_layer.over(view::Live::Is(true)).points(view::Live::Is(false))
+          lens_layer.over(view::Live::Is(true)).points(view::Live::Is(false))
           let _ = lens_layer.box(fn(lens_wrap : view::View) -> Unit {
-            let _ = lens_wrap
+            lens_wrap
             .over(view::Live::Is(true))
             .points(view::Live::Is(true))
             .width(view::Live::Is(Some(lens_w)))
@@ -409,17 +409,17 @@ pub fn liquid_magnifier_node(
                 }
               },
             )
-            let _ = lens_wrap.box(fn(zoom_clip : view::View) -> Unit {
-              let _ = zoom_clip
+            lens_wrap.box(fn(zoom_clip : view::View) -> Unit {
+              zoom_clip
               .over(view::Live::Is(true))
               .points(view::Live::Is(false))
               .radius(view::Live::Is(lens_r))
               .clips(view::Live::Is(true))
               .ground(view::Live::By(fn() { colors_in(zoom_clip).paper | 0xFFL }))
               let _ = zoom_clip.scrolls(view::Scroll::across(), fn(vp : view::View) -> Unit {
-                let _ = vp.over(view::Live::Is(true)).points(view::Live::Is(false))
+                vp.over(view::Live::Is(true)).points(view::Live::Is(false))
                 let _ = vp.box(fn(zoom_stage : view::View) -> Unit {
-                  let _ = zoom_stage
+                  zoom_stage
                   .over(view::Live::Is(true))
                   .points(view::Live::Is(false))
                   .width(view::Live::Is(Some(1600.0)))

@@ -71,7 +71,7 @@ pub fn lg_edit_bar(
     let r = height * 0.5
     let inner_h = dmath::max(24.0, height - 6.0)
     let inner_r = inner_h * 0.5
-    let _ = bar
+    bar
     .row(view::Live::Is(true))
     .height(view::Live::Is(Some(height)))
     .radius(view::Live::Is(r))
@@ -103,7 +103,7 @@ pub fn lg_edit_bar(
         fn(_n : view::View) -> Unit { (item.on_press)() },
         loc=loc,
         fn(btn : view::View, b : headless::Button) -> Unit {
-          let _ = btn
+          btn
           .row(view::Live::Is(true))
           .height(view::Live::Is(Some(inner_h)))
           .padding(view::Live::Is((item_pad_x, 0.0, item_pad_x, 0.0)))
@@ -130,7 +130,7 @@ pub fn lg_edit_bar(
           })
         },
       )
-      let _ = tb.item(btn_v, fn(_v : view::View) -> Unit { }, in_node=true, loc=loc)
+      tb.item(btn_v, fn(_v : view::View) -> Unit { }, in_node=true, loc=loc)
     }
   })
 }

@@ -61,7 +61,7 @@ test "lg_pill_scope_exports_adaptive_default_direction_and_press_by" {
 
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(r : view::View) -> Unit {
-      let _ = r.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+      r.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
       let out = r.box(fn(b : view::View) -> Unit {
         let _ = b.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0)))
       })
@@ -104,7 +104,7 @@ test "lg_pill_scope_exports_adaptive_default_direction_and_press_by" {
       let g_vert = liquid_pill_group_node(
         r,
         fn(pg : view::View) -> Unit {
-          let _ = pg.box(fn(b : view::View) -> Unit {
+          pg.box(fn(b : view::View) -> Unit {
             let _ = b.width(view::Live::Is(Some(30.0))).height(view::Live::Is(Some(30.0)))
           })
           let _ = pg.box(fn(b : view::View) -> Unit {
@@ -187,9 +187,9 @@ test "lg_pill_popover_preemption_and_rest_glass_recovery" {
 
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(host : view::View) -> Unit {
-      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0)))
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0)))
       let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
-        let _ = liquid_popover_node(
+        liquid_popover_node(
           pg,
           host,
           fn() { open_a.get() },
@@ -292,12 +292,12 @@ test "lg_capsule_decorate_priorities_glass_extra_blur_edge_shadow_trigger" {
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(v : view::View) -> Unit {
       // Pre-existing edge and shadow bindings that must be preserved when with_edge=false / with_shadow=false
-      let _ = v
+      v
       .width(view::Live::Is(Some(120.0)))
       .height(view::Live::Is(Some(44.0)))
       .edge(view::Live::Is((2.0, custom_edge_color)))
       .shadow(view::Live::Is((7.0, 3.0, custom_shadow_color)))
-      let _ = liquid_capsule_decorate(
+      liquid_capsule_decorate(
         v,
         min_height=Some(44.0),
         radius=Some(22.0),
@@ -574,7 +574,7 @@ test "lg_pill_morph_overlay_preserves_caller_live_bindings_and_capsule_scale" {
         fn(v : Bool) -> Unit { open_a.set(v) },
         fn() { "Opener" },
         fn(btn : view::View, _d : headless::Disclosure) -> Unit {
-          let _ = btn
+          btn
           .width(view::Live::Is(Some(34.0)))
           .height(view::Live::Is(Some(34.0)))
           .alpha(view::Live::By(fn() { opacity.get() }))
@@ -615,8 +615,8 @@ test "lg_pill_morph_overlay_preserves_caller_live_bindings_and_capsule_scale" {
       fn(v : Bool) -> Unit { open_c.set(v) },
       fn() { "Cap" },
       fn(tr : view::View, _d : headless::Disclosure) -> Unit {
-        let _ = tr.width(view::Live::Is(Some(90.0))).scale(view::Live::Is(0.9), about=view::Pivot::At(0.5, 0.5))
-        let _ = liquid_capsule_decorate(tr, min_height=Some(36.0), radius=Some(18.0), trigger=true)
+        tr.width(view::Live::Is(Some(90.0))).scale(view::Live::Is(0.9), about=view::Pivot::At(0.5, 0.5))
+        liquid_capsule_decorate(tr, min_height=Some(36.0), radius=Some(18.0), trigger=true)
         cap_ref.v = Some(tr)
       },
       fn() { "Cap Panel" },
@@ -653,7 +653,7 @@ test "lg_capsule_settled_preemption_monotonic_layer_actual_glass_and_opener_rest
     let cap = liquid_capsule_node(
       host,
       fn(p : view::View) -> Unit {
-        let _ = p.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0)))
+        p.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0)))
         ops.push(
           liquid_popover_node(
             p,
@@ -832,16 +832,16 @@ test "lg_popover_solid_no_resurrect_mid_reduced_motion_vertical_origin_hover_ink
   let open_b = signals::signal(false)
   let t = lg_case(fn(host : view::View) -> Unit {
     let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
-      let _ = liquid_popover_node(
+      liquid_popover_node(
         pg, host, fn() { open_a.get() }, fn(v) { open_a.set(v) }, fn() { "A" },
-        fn(tr, _d) { let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
+        fn(tr, _d) { tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
         fn() { "PanelA" },
         fn(c) { let _ = c.box(fn(w) { let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("A")) }) },
         placement=headless::Placement::BelowStart, width=150.0,
       )
       let _ = liquid_popover_node(
         pg, host, fn() { open_b.get() }, fn(v) { open_b.set(v) }, fn() { "B" },
-        fn(tr, _d) { let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
+        fn(tr, _d) { tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
         fn() { "PanelB" },
         fn(c) { let _ = c.box(fn(w) { let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("B")) }) },
         placement=headless::Placement::BelowEnd, width=150.0,
@@ -869,7 +869,7 @@ test "lg_popover_solid_no_resurrect_mid_reduced_motion_vertical_origin_hover_ink
     let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
       let _ = liquid_popover_node(
         pg, host, fn() { open_rm.get() }, fn(v) { open_rm.set(v) }, fn() { "RM" },
-        fn(tr, _d) { let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
+        fn(tr, _d) { tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
         fn() { "PanelRM" },
         fn(c) { let _ = c.box(fn(w) { let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("RM")) }) },
         width=150.0,
@@ -897,7 +897,7 @@ test "lg_popover_solid_no_resurrect_mid_reduced_motion_vertical_origin_hover_ink
       fn(pg : view::View) -> Unit {
         let mut i = 0
         while i < 3 {
-          let _ = pg.box(fn(b : view::View) -> Unit {
+          pg.box(fn(b : view::View) -> Unit {
             let _ = b.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
           })
           i += 1
@@ -905,7 +905,7 @@ test "lg_popover_solid_no_resurrect_mid_reduced_motion_vertical_origin_hover_ink
         vtr_ref.v = Some(
           liquid_popover_node(
             pg, host, fn() { open_v.get() }, fn(v) { open_v.set(v) }, fn() { "Bot" },
-            fn(tr, _d) { let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
+            fn(tr, _d) { tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
             fn() { "PanelV" },
             fn(c) { let _ = c.box(fn(w) { let _ = w.height(view::Live::Is(Some(92.0))).words(view::Live::Is("V")) }) },
             placement=headless::Placement::RightEnd, width=156.0,
@@ -970,7 +970,7 @@ test "lg_trigger_face_preserves_caller_live_alpha_and_morph_overlay_slots_compos
         fn(v : Bool) -> Unit { open_tf.set(v) },
         fn() { "FaceBtn" },
         fn(btn : view::View, _d : headless::Disclosure) -> Unit {
-          let _ = btn
+          btn
           .width(view::Live::Is(Some(34.0)))
           .height(view::Live::Is(Some(34.0)))
           .alpha(view::Live::By(fn() { opacity.get() }))
@@ -1096,7 +1096,7 @@ test "lg_popover_live_anchor_tracks_trigger_rename_and_reflow_on_close" {
   let pill_ref_a : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let ta = lg_case(fn(host : view::View) -> Unit {
     let _ = host.box(fn(hdr : view::View) -> Unit {
-      let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
       let tr = liquid_popover_button_node(
         hdr,
         host,
@@ -1171,7 +1171,7 @@ test "lg_popover_live_anchor_tracks_trigger_rename_and_reflow_on_close" {
   let pill_ref_a2 : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let ta2 = lg_case(fn(host : view::View) -> Unit {
     let _ = host.box(fn(hdr : view::View) -> Unit {
-      let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
       let grp = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
         let _ = liquid_popover_node(
           pg,
@@ -1180,8 +1180,8 @@ test "lg_popover_live_anchor_tracks_trigger_rename_and_reflow_on_close" {
           fn(v : Bool) -> Unit { open_a2.set(v) },
           fn() { title_a2.get() },
           fn(btn : view::View, _d : headless::Disclosure) -> Unit {
-            let _ = btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
-            let _ = btn.words(view::Live::By(fn() { title_a2.get() }), look=words_at(14.0))
+            btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            btn.words(view::Live::By(fn() { title_a2.get() }), look=words_at(14.0))
             bind_pill_press(btn)
           },
           fn() { "WsMenuA2" },
@@ -1249,10 +1249,10 @@ test "lg_popover_live_anchor_tracks_trigger_rename_and_reflow_on_close" {
   let sib_ref_b : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let tb = lg_case(fn(host : view::View) -> Unit {
     let _ = host.box(fn(hdr : view::View) -> Unit {
-      let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
       let grp = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
         let sib = pg.box(fn(sb : view::View) -> Unit {
-          let _ = sb.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0))).words(view::Live::Is("S"))
+          sb.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0))).words(view::Live::Is("S"))
           bind_pill_press(sb)
         })
         sib_ref_b.v = Some(sib)
@@ -1263,8 +1263,8 @@ test "lg_popover_live_anchor_tracks_trigger_rename_and_reflow_on_close" {
           fn(v : Bool) -> Unit { open_b.set(v) },
           fn() { title_b.get() },
           fn(btn : view::View, _d : headless::Disclosure) -> Unit {
-            let _ = btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
-            let _ = btn.words(view::Live::By(fn() { title_b.get() }), look=words_at(14.0))
+            btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            btn.words(view::Live::By(fn() { title_b.get() }), look=words_at(14.0))
             bind_pill_press(btn)
           },
           fn() { "WsMenuB" },
@@ -1371,7 +1371,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
   let copy_m : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let tm = lg_case(fn(host : view::View) -> Unit {
     let _ = host.box(fn(h : view::View) -> Unit {
-      let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+      h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
       opener_m.v = Some(
         liquid_menu_node(
           h,
@@ -1380,7 +1380,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
           fn(v : Bool) -> Unit { open_m.set(v) },
           fn() { title_m.get() },
           fn(b : view::View, _d : headless::Disclosure) -> Unit {
-            let _ = b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
             let _ = b.words(view::Live::By(fn() { title_m.get() }), look=words_at(14.0))
           },
           fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_m.set("HQ") })] },
@@ -1432,7 +1432,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
     let copy_l : signals::Ref[Option[view::View]] = ui::ref_new(None)
     let tl = lg_case(fn(host : view::View) -> Unit {
       let _ = host.box(fn(h : view::View) -> Unit {
-        let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(720.0))).padding(view::Live::Is((inset, 0.0, 0.0, 0.0))).lies_along(view::Live::Is(view::Lies::Start))
+        h.row(view::Live::Is(true)).width(view::Live::Is(Some(720.0))).padding(view::Live::Is((inset, 0.0, 0.0, 0.0))).lies_along(view::Live::Is(view::Lies::Start))
         opener_l.v = Some(
           liquid_menu_node(
             h,
@@ -1441,7 +1441,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
             fn(v : Bool) -> Unit { open_l.set(v) },
             fn() { title_l.get() },
             fn(b : view::View, _d : headless::Disclosure) -> Unit {
-              let _ = b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
               let _ = b.words(view::Live::By(fn() { title_l.get() }), look=words_at(14.0))
             },
             fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_l.set("HQ") })] },
@@ -1494,9 +1494,9 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
   let copy_g : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let tg = lg_case(fn(host : view::View) -> Unit {
     let _ = host.box(fn(h : view::View) -> Unit {
-      let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+      h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
       let _ = liquid_bar_pill_group_node(h, fn(pg : view::View) -> Unit {
-        let _ = pg.box(fn(sib : view::View) -> Unit {
+        pg.box(fn(sib : view::View) -> Unit {
           let _ = sib.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(30.0))).words(view::Live::Is("S"))
         })
         opener_g.v = Some(
@@ -1507,7 +1507,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
             fn(v : Bool) -> Unit { open_g.set(v) },
             fn() { title_g.get() },
             fn(b : view::View, _d : headless::Disclosure) -> Unit {
-              let _ = b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
               let _ = b.words(view::Live::By(fn() { title_g.get() }), look=words_at(14.0))
             },
             fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_g.set("HQ") })] },
@@ -1556,7 +1556,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
   let copy_p : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let tp = lg_case(fn(host : view::View) -> Unit {
     let _ = host.box(fn(h : view::View) -> Unit {
-      let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+      h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
       opener_p.v = Some(
         liquid_popover_node(
           h,
@@ -1565,7 +1565,7 @@ test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
           fn(v : Bool) -> Unit { open_p.set(v) },
           fn() { title_p.get() },
           fn(b : view::View, _d : headless::Disclosure) -> Unit {
-            let _ = b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
             let _ = b.words(view::Live::By(fn() { title_p.get() }), look=words_at(14.0))
           },
           fn() { "Popover" },
@@ -1635,7 +1635,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
       let _ = liquid_pill_group_node(
         host,
         fn(pg : view::View) -> Unit {
-          let _ = pg.box(fn(sib : view::View) -> Unit {
+          pg.box(fn(sib : view::View) -> Unit {
             let _ = sib.width(view::Live::Is(Some(30.0))).height(view::Live::By(fn() { Some(sibling_h.get()) }))
           })
           let op = liquid_popover_node(
@@ -1645,7 +1645,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
             fn(b : Bool) -> Unit { opened.set(b) },
             fn() { "V" },
             fn(tr : view::View, _d : headless::Disclosure) -> Unit {
-              let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+              tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
               bind_pill_press(tr)
             },
             fn() { "VertReopen" },
@@ -1731,7 +1731,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
     let gref : signals::Ref[Option[view::View]] = ui::ref_new(None)
     let t = lg_case(fn(host : view::View) -> Unit {
       let _ = host.box(fn(h : view::View) -> Unit {
-        let _ = h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+        h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
         let g = liquid_pill_group_node(
           h,
           fn(pg : view::View) -> Unit {
@@ -1742,7 +1742,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
               fn(b : Bool) -> Unit { opened.set(b) },
               fn() { "Op" },
               fn(tr : view::View, _d : headless::Disclosure) -> Unit {
-                let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+                tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
                 bind_pill_press(tr)
               },
               fn() { "CollapsePanel" },
@@ -1793,7 +1793,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
           fn(b : Bool) -> Unit { opened.set(b) },
           fn() { "Trigger" },
           fn(tr : view::View, _d : headless::Disclosure) -> Unit {
-            let _ = tr.width(view::Live::By(fn() { Some(size.get()) })).height(view::Live::Is(Some(32.0)))
+            tr.width(view::Live::By(fn() { Some(size.get()) })).height(view::Live::Is(Some(32.0)))
             bind_pill_press(tr)
           },
           fn() { "RightPanel" },
@@ -1827,7 +1827,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
     let content : signals::Ref[Option[view::View]] = ui::ref_new(None)
     let t = lg_case(fn(host : view::View) -> Unit {
       let _ = host.box(fn(slot : view::View) -> Unit {
-        let _ = slot.padding(
+        slot.padding(
           view::Live::Is(
             if toward_end {
               if is_horizontal { (610.0, 0.0, 0.0, 0.0) } else { (0.0, 430.0, 0.0, 0.0) }
@@ -1898,7 +1898,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
       let _ = liquid_pill_group_node(
         host,
         fn(pg : view::View) -> Unit {
-          let _ = pg.box(fn(sib : view::View) -> Unit {
+          pg.box(fn(sib : view::View) -> Unit {
             let _ = sib.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
           })
           let _ = liquid_popover_node(
@@ -1908,7 +1908,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
             fn(b : Bool) -> Unit { opened.set(b) },
             fn() { "RowBtn" },
             fn(tr : view::View, _d : headless::Disclosure) -> Unit {
-              let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+              tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
               bind_pill_press(tr)
             },
             fn() { "RowReopen" },
@@ -1969,7 +1969,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
       let _ = liquid_pill_group_node(
         host,
         fn(pg : view::View) -> Unit {
-          let _ = pg.box(fn(sib : view::View) -> Unit {
+          pg.box(fn(sib : view::View) -> Unit {
             let _ = sib.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
           })
           let _ = liquid_popover_node(
@@ -1979,7 +1979,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
             fn(b : Bool) -> Unit { opened.set(b) },
             fn() { title.get() },
             fn(tr : view::View, _d : headless::Disclosure) -> Unit {
-              let _ = tr
+              tr
               .height(view::Live::Is(Some(32.0)))
               .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
               .words(view::Live::By(fn() { title.get() }), look=words_at(14.0))
@@ -2056,10 +2056,10 @@ test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
   let trig_ref : signals::Ref[Option[PillTriggerScope]] = ui::ref_new(None)
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(host : view::View) -> Unit {
-      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0)))
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0)))
       let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
         trig_ref.v = pg.lent(liquid_pill_trigger_lent)
-        let _ = liquid_popover_node(
+        liquid_popover_node(
           pg,
           host,
           fn() { opened.get() },
@@ -2245,7 +2245,7 @@ test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
     let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
     let t = lg_case(fn(p : view::View) -> Unit {
       let _ = p.box(fn(host : view::View) -> Unit {
-        let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
         let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
           let _ = liquid_popover_node(
             pg,
@@ -2321,7 +2321,7 @@ test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
   let opened_v = signals::signal(false)
   let tv = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(host : view::View) -> Unit {
-      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
       let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
         let _ = liquid_popover_node(
           pg,
@@ -2405,7 +2405,7 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
   let opened_d = signals::signal(false)
   let td = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(host : view::View) -> Unit {
-      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
       let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
         let _ = liquid_popover_node(
           pg,
@@ -2472,7 +2472,7 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
   let opened_r = signals::signal(false)
   let tr_case = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(host : view::View) -> Unit {
-      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
       let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
         let _ = liquid_popover_node(
           pg,
@@ -2549,7 +2549,7 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
   let opened_a = signals::signal(false)
   let ta = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(host : view::View) -> Unit {
-      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
       let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
         let _ = liquid_popover_node(
           pg,
@@ -2606,7 +2606,7 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
     let opened_p = signals::signal(false)
     let tp = lg_case(fn(p : view::View) -> Unit {
       let _ = p.box(fn(host : view::View) -> Unit {
-        let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
         let pgview = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
           let _ = liquid_popover_node(
             pg,
@@ -2627,7 +2627,7 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
             width=180.0,
           )
         })
-        let _ = pgview.width(view::Live::Is(Some(144.0)))
+        pgview.width(view::Live::Is(Some(144.0)))
         pill_ref.v = Some(pgview)
       })
     })
@@ -2696,9 +2696,9 @@ test "lg_pill_popover_reopen_timing_sweep_smooth_without_endpoint_stop" {
       let opened = signals::signal(false)
       let t = lg_case(fn(p : view::View) -> Unit {
         let _ = p.box(fn(host : view::View) -> Unit {
-          let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+          host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
           let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
-            let _ = liquid_popover_node(
+            liquid_popover_node(
               pg,
               host,
               fn() { opened.get() },
@@ -2753,7 +2753,7 @@ test "lg_pill_popover_mid_close_reopen_body_position_continuous_1ms" {
     let body_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
     let t = lg_case(fn(p : view::View) -> Unit {
       let _ = p.box(fn(host : view::View) -> Unit {
-        let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
         let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
           let _ = liquid_popover_node(
             pg,
@@ -2768,7 +2768,7 @@ test "lg_pill_popover_mid_close_reopen_body_position_continuous_1ms" {
             fn() { "VelPanel" },
             fn(c : view::View) -> Unit {
               let _ = c.box(fn(w : view::View) -> Unit {
-                let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+                w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
                 body_ref.v = Some(w)
               })
             },
@@ -2831,9 +2831,9 @@ test "lg_pill_popover_post_unmount_reopen_retracts_wide_trigger_toward_button" {
     let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
     let t = lg_case(fn(p : view::View) -> Unit {
       let _ = p.box(fn(host : view::View) -> Unit {
-        let _ = host.width(view::Live::Is(Some(520.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        host.width(view::Live::Is(Some(520.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
         let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
-          let _ = liquid_popover_node(
+          liquid_popover_node(
             pg,
             host,
             fn() { opened.get() },
@@ -2929,15 +2929,15 @@ test "lg_pill_popover_close_emerge_zero_pop_across_pill_widths" {
     let trig_ref : signals::Ref[Option[PillTriggerScope]] = ui::ref_new(None)
     let t = lg_case(fn(p : view::View) -> Unit {
       let _ = p.box(fn(host : view::View) -> Unit {
-        let _ = host
+        host
         .width(view::Live::Is(Some(480.0)))
         .height(view::Live::Is(Some(400.0)))
         .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
         let _ = host.box(fn(hdr : view::View) -> Unit {
-          let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(440.0)))
+          hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(440.0)))
           let g = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
             trig_ref.v = pg.lent(liquid_pill_trigger_lent)
-            let _ = liquid_popover_node(
+            liquid_popover_node(
               pg,
               host,
               fn() { opened.get() },
@@ -3023,7 +3023,7 @@ test "lg_popover_morph_foreground_content_lens_refraction_open_close_and_zero_at
   let opened = signals::signal(false)
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(host : view::View) -> Unit {
-      let _ = host.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      host.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
       let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
         let _ = liquid_popover_node(
           pg,

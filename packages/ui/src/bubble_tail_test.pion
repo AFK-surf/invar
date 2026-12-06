@@ -10,8 +10,8 @@ test "staggered tailed liquid bubbles 4.5pt apart do not share one capture run" 
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
-        let _ = page.box(fn(b0 : view::View) {
+        page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        page.box(fn(b0 : view::View) {
           let _ = b0
             .over(view::Live::Is(true))
             .offset(view::Live::Is((20.0, 40.0)))
@@ -77,7 +77,7 @@ test "solid bubble particle flight dust clears tail markers in slots 21..23" {
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+        page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
         page.show(fn() { show_sig.get() }, fn(host : view::View) {
           let _ = host.box(fn(b : view::View) {
             let _ = b
@@ -122,8 +122,8 @@ test "explicit .sharing() staggered tailed liquid bubbles get distinct capture r
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
-        let _ = page.box(fn(b0 : view::View) {
+        page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        page.box(fn(b0 : view::View) {
           let _ = b0
             .over(view::Live::Is(true))
             .offset(view::Live::Is((20.0, 40.0)))
@@ -163,8 +163,8 @@ test "explicit .sharing() staggered tailed frosted bubbles get distinct capture 
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
-        let _ = page.box(fn(b0 : view::View) {
+        page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        page.box(fn(b0 : view::View) {
           let _ = b0
             .over(view::Live::Is(true))
             .offset(view::Live::Is((20.0, 40.0)))

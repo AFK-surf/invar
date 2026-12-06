@@ -130,7 +130,7 @@ fn clip_is_apart(k : Int) -> Bool {
 fn clip_say_apart(apart : Bool) -> Unit {
   let levels = (clip_stack.length() / clip_n)
   while clip_apart.length() > levels {
-    clip_apart.pop() |> ignore
+    clip_apart.pop()
   }
   while clip_apart.length() < levels - 1 {
     clip_apart.push(false)
@@ -154,7 +154,7 @@ fn clip_is_window(k : Int) -> Bool {
 fn clip_say_window(window : Bool) -> Unit {
   let levels = (clip_stack.length() / clip_n)
   while clip_window.length() > levels {
-    clip_window.pop() |> ignore
+    clip_window.pop()
   }
   while clip_window.length() < levels - 1 {
     clip_window.push(false)
@@ -757,13 +757,13 @@ fn pop_clip() -> Unit {
   let len = clip_stack.length() - clip_n
   clip_stack.truncate(if len < 0 { 0 } else { len })
   while clip_window.length() > (clip_stack.length() / clip_n) {
-    clip_window.pop() |> ignore
+    clip_window.pop()
   }
   while clip_apart.length() > (clip_stack.length() / clip_n) {
-    clip_apart.pop() |> ignore
+    clip_apart.pop()
   }
   while !clip_out_suspend.is_empty() && clip_out_suspend[clip_out_suspend.length() - 1] > clip_stack.length() {
-    clip_out_suspend.pop() |> ignore
+    clip_out_suspend.pop()
   }
 }
 

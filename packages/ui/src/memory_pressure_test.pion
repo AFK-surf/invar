@@ -33,7 +33,7 @@ test "memory_warning and background trim off-screen decoded images while preserv
   let t = Tester::new(
     fn(c) {
       for src in shown.v {
-        c.image(src, w=Px(100.0), h=Px(100.0)) |> ignore
+        c.image(src, w=Px(100.0), h=Px(100.0))
       }
     },
     images=[("offscreen.jpg", 256, 256), ("visible.jpg", 256, 256)],

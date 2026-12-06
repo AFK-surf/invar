@@ -247,7 +247,7 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
         seen.push((now, now, y))
       }
       while seen.length() > 4 {
-        collections::arr_remove(seen, 0) |> ignore
+        collections::arr_remove(seen, 0)
       }
       if free && shows && !said {
         // (when its list's way last set out: a speed taken up then from where the rows were, and a turn back for what came
@@ -380,7 +380,7 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
             seen.push((now, now, y))
           }
           while seen.length() > 4 {
-            collections::arr_remove(seen, 0) |> ignore
+            collections::arr_remove(seen, 0)
           }
           if free && shows && !said {
             let turned = rows_steady.turned.get(key).unwrap_or(-1.0e9)

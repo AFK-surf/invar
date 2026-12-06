@@ -38,7 +38,7 @@ pub fn liquid_drawer_surface_decorate(
   if clips {
     let _ = v.clips(view::Live::Is(true))
   }
-  let _ = v
+  v
   .glass(
     view::Live::By(fn() {
       if !active() {
@@ -105,7 +105,7 @@ pub fn liquid_drawer_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(h : view::View) -> Unit {
-    let _ = h.over(view::Live::Is(true))
+    h.over(view::Live::Is(true))
     let shown_open = ovl_transitioned_bool(h, open)
     let sign = match side {
       DrawerSide::Leading => -1.0
@@ -149,7 +149,7 @@ pub fn liquid_drawer_node(
         let dismiss_dist = slide.shown(n) * sign
         clamp(1.0 - dismiss_dist / eff_travel(n), 0.0, 1.0)
       }
-      let _ = s
+      s
       .over(view::Live::Is(true))
       .points(view::Live::By(open))
       .row(view::Live::Is(true))
@@ -169,7 +169,7 @@ pub fn liquid_drawer_node(
         DrawerSide::Trailing => headless::DrawerEdge::Right
       }
       let _ = s.box(fn(room : view::View) -> Unit {
-        let _ = room
+        room
         .width(view::Live::By(fn() { Some(eff_w(room) + 2.0 * inset) }))
         .max_width(view::Live::By(fn() { Some(eff_w(room) + 2.0 * inset) }), within=true)
         .padding(view::Live::Is((inset, inset, inset, inset)))
@@ -209,7 +209,7 @@ pub fn liquid_drawer_node(
                 }
               },
             )
-            let _ = card
+            card
             .grow(view::Live::Is(1.0))
             .radius(view::Live::Is(radius))
             .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(card)) }))
@@ -236,21 +236,21 @@ pub fn liquid_drawer_node(
                   extent_by=fn() { signals::untracked(fn() { eff_w(card) }) },
                   slop=ui::touch_slop(),
                 )
-                let _ = pan
+                pan
                 .grow(view::Live::Is(1.0))
                 .min_height(view::Live::Is(Some(0.0)))
                 if show_header {
                   // Header row: title + optional subtitle + concentric circular close button (12pt inset + 16pt r == 28pt)
-                  let _ = pan.box(fn(hdr : view::View) -> Unit {
-                    let _ = hdr
+                  pan.box(fn(hdr : view::View) -> Unit {
+                    hdr
                     .row(view::Live::Is(true))
                     .lines_up(view::Live::Is(Some(view::Along::Start)))
                     .lies_along(view::Live::Is(view::Lies::Between))
                     .gap(view::Live::Is(ovl_drawer_pad))
                     .padding(view::Live::Is((ovl_drawer_hdr_pl, ovl_drawer_pad, ovl_drawer_pad, ovl_drawer_pad)))
-                    let _ = hdr.box(fn(titles : view::View) -> Unit {
-                      let _ = titles.grow(view::Live::Is(1.0)).gap(view::Live::Is(ovl_text_gap)).padding(view::Live::Is((0.0, 2.0, 0.0, 0.0)))
-                      let _ = titles.box(fn(w : view::View) -> Unit {
+                    hdr.box(fn(titles : view::View) -> Unit {
+                      titles.grow(view::Live::Is(1.0)).gap(view::Live::Is(ovl_text_gap)).padding(view::Live::Is((0.0, 2.0, 0.0, 0.0)))
+                      titles.box(fn(w : view::View) -> Unit {
                         let _ = w
                         .words(view::Live::By(title), look=words_at(ovl_type_title, weight=ovl_weight_semibold, wrap=true))
                         .ink(view::Live::By(fn() { colors_in(w).content }))
@@ -262,7 +262,7 @@ pub fn liquid_drawer_node(
                       })
                     })
                     let _ = headless::button(hdr, fn() { "Close" }, fn(_e) -> Unit { dr.close() }, loc=loc, fn(btn_v : view::View, btn : headless::Button) -> Unit {
-                      let _ = btn_v
+                      btn_v
                       .width(view::Live::Is(Some(36.0)))
                       .height(view::Live::Is(Some(36.0)))
                       .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
@@ -273,7 +273,7 @@ pub fn liquid_drawer_node(
                       let hover_t = motion::hover_fade(btn_v, fn() { btn.hovered() })
                       let press_t = motion::hover_fade(btn_v, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
                       let _ = btn_v.box(fn(pill : view::View) -> Unit {
-                        let _ = pill
+                        pill
                         .width(view::Live::Is(Some(ovl_close_btn_size)))
                         .height(view::Live::Is(Some(ovl_close_btn_size)))
                         .radius(view::Live::Is(ovl_close_btn_size / 2.0))
@@ -303,8 +303,8 @@ pub fn liquid_drawer_node(
                   })
                 }
                 // Body slot (strictly zero glass-on-glass)
-                let _ = pan.box(fn(b : view::View) -> Unit {
-                  let _ = b
+                pan.box(fn(b : view::View) -> Unit {
+                  b
                   .grow(view::Live::Is(1.0))
                   .min_height(view::Live::Is(Some(0.0)))
                   .padding(view::Live::Is((body_pad, body_pad, body_pad, body_pad)))
@@ -314,11 +314,11 @@ pub fn liquid_drawer_node(
                 match footer {
                   Some(draw_footer) => {
                     let _ = pan.box(fn(f : view::View) -> Unit {
-                      let _ = f.box(fn(sep : view::View) -> Unit {
+                      f.box(fn(sep : view::View) -> Unit {
                         let _ = sep.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(sep)) }))
                       })
                       let _ = f.box(fn(inner : view::View) -> Unit {
-                        let _ = inner.padding(view::Live::Is((ovl_drawer_pad, ovl_drawer_pad, ovl_drawer_pad, ovl_drawer_pad)))
+                        inner.padding(view::Live::Is((ovl_drawer_pad, ovl_drawer_pad, ovl_drawer_pad, ovl_drawer_pad)))
                         draw_footer(inner)
                       })
                     })

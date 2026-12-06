@@ -24,7 +24,6 @@ test "window drag area shows the arrow over selectable text beneath it" {
       )
       |> ignore
     })
-    |> ignore
     root.box(fn(bar) {
       bar
       .over(view::Live::Is(true))
@@ -32,7 +31,6 @@ test "window drag area shows the arrow over selectable text beneath it" {
       .height(view::Live::Is(Some(44.0)))
       .presses(view::Live::Is(true))
       .moves_window(view::Live::Is(true))
-      |> ignore
       bar.box(fn(button) {
         button
         .width(view::Live::Is(Some(20.0)))

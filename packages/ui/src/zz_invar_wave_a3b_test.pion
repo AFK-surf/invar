@@ -3,7 +3,7 @@
 test "wave_a3b: outer ring_gap_color emits gap band then outer ring after children with seam guard" {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.over_xy(40.0, 30.0)
+      b.over_xy(40.0, 30.0)
         .size(100.0, 40.0)
         .r(10.0)
         .bg(0x224488FFL)
@@ -33,7 +33,7 @@ test "wave_a3b: outer ring_gap_color emits gap band then outer ring after childr
 test "wave_a3b: ring_inset draws gap band and ring strictly inside node bounds without parent-clip cutoff" {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(clip_box : view::View) {
-      let _ = clip_box.over_xy(20.0, 20.0).size(120.0, 44.0).r(12.0).clip()
+      clip_box.over_xy(20.0, 20.0).size(120.0, 44.0).r(12.0).clip()
       let _ = clip_box.box(fn(row : view::View) {
         let _ = row.size(120.0, 44.0)
           .r(12.0)
@@ -61,18 +61,18 @@ test "wave_a3b: ring_inset draws gap band and ring strictly inside node bounds w
 test "wave_a3b: View::group_alpha encodes slot6=1/slot7=0 passthrough, factors alpha_div, unions overflow bbox, culls 0.0, and merges with blur" {
   let t = Tester::tree(fn(root : view::View) {
     // 1. outer.alpha(0.5) -> inner.group_alpha(0.4) with overflowing badge child
-    let _ = root.box(fn(outer : view::View) {
-      let _ = outer.over_xy(10.0, 10.0).size(100.0, 60.0).alpha_is(0.5)
+    root.box(fn(outer : view::View) {
+      outer.over_xy(10.0, 10.0).size(100.0, 60.0).alpha_is(0.5)
       let _ = outer.box(fn(inner : view::View) {
-        let _ = inner.size(60.0, 40.0).bg(0xFF0000FFL).group_alpha_is(0.4)
+        inner.size(60.0, 40.0).bg(0xFF0000FFL).group_alpha_is(0.4)
         let _ = inner.box(fn(badge : view::View) {
           let _ = badge.over_xy(50.0, 0.0).size(30.0, 20.0).bg(0x0000FFFFL)
         })
       })
     })
     // 2. group_alpha(0.0) culls entire subtree (0 instances emitted)
-    let _ = root.box(fn(hidden : view::View) {
-      let _ = hidden.over_xy(150.0, 10.0).size(50.0, 50.0).bg(0x00FF00FFL).group_alpha_is(0.0)
+    root.box(fn(hidden : view::View) {
+      hidden.over_xy(150.0, 10.0).size(50.0, 50.0).bg(0x00FF00FFL).group_alpha_is(0.0)
       let _ = hidden.box(fn(ch : view::View) {
         let _ = ch.size(20.0, 20.0).bg(0xFFFF00FFL)
       })
@@ -113,7 +113,7 @@ test "wave_a3b: View::group_alpha encodes slot6=1/slot7=0 passthrough, factors a
 test "wave_a3b: nested group_alpha emits LIFO passthrough pairs with independent pop alphas" {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(outer : view::View) {
-      let _ = outer.over_xy(10.0, 10.0).size(100.0, 80.0).group_alpha_is(0.5)
+      outer.over_xy(10.0, 10.0).size(100.0, 80.0).group_alpha_is(0.5)
       let _ = outer.box(fn(inner : view::View) {
         let _ = inner.size(60.0, 40.0).bg(0x00FF00FFL).group_alpha_is(0.4)
       })
@@ -132,15 +132,15 @@ test "wave_a3b: nested group_alpha emits LIFO passthrough pairs with independent
 test "wave_a3b: nested group_alpha beyond 4 GPU layers falls back to multiplicative alpha without losing opacity" {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(l0 : view::View) {
-      let _ = l0.size(80.0, 80.0).group_alpha_is(0.9)
+      l0.size(80.0, 80.0).group_alpha_is(0.9)
       let _ = l0.box(fn(l1 : view::View) {
-        let _ = l1.size(80.0, 80.0).group_alpha_is(0.9)
+        l1.size(80.0, 80.0).group_alpha_is(0.9)
         let _ = l1.box(fn(l2 : view::View) {
-          let _ = l2.size(80.0, 80.0).group_alpha_is(0.9)
+          l2.size(80.0, 80.0).group_alpha_is(0.9)
           let _ = l2.box(fn(l3 : view::View) {
-            let _ = l3.size(80.0, 80.0).group_alpha_is(0.9)
+            l3.size(80.0, 80.0).group_alpha_is(0.9)
             let _ = l3.box(fn(l4 : view::View) {
-              let _ = l4.size(80.0, 80.0).group_alpha_is(0.9)
+              l4.size(80.0, 80.0).group_alpha_is(0.9)
               let _ = l4.box(fn(leaf : view::View) {
                 let _ = leaf.size(40.0, 40.0).bg(0xFF0000FFL).alpha_is(0.3).group_alpha_is(0.5)
               })
@@ -172,7 +172,7 @@ test "wave_a3b: nested group_alpha beyond 4 GPU layers falls back to multiplicat
 test "wave_a3b: group_alpha containing backdrop-sampling View::glass falls back to multiplicative alpha (0 kind 14/15)" {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(g : view::View) {
-      let _ = g.over_xy(10.0, 10.0).size(80.0, 40.0).group_alpha_is(0.5)
+      g.over_xy(10.0, 10.0).size(80.0, 40.0).group_alpha_is(0.5)
       let _ = g.box(fn(gl : view::View) {
         let _ = gl.size(80.0, 40.0).r(12.0)
           .glass(view::Live::Is(Some(paint::Glass::frosted(blur=6.0, tint=rgba(255, 255, 255, 40), solid=rgba(240, 240, 244, 255)))))
@@ -197,10 +197,10 @@ test "wave_a3b: group_alpha containing backdrop-sampling View::glass falls back 
 
 test "wave_a3b: negative ring gap without ring_inset preserves inset bounds, scale, corners, and skips negative size" {
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(b : view::View) {
+    root.box(fn(b : view::View) {
       let _ = b.over_xy(20.0, 16.0).size(30.0, 30.0).r(15.0).ring(view::Live::Is((1.5, -1.5, 0x007AFFFFL)))
     })
-    let _ = root.box(fn(b2 : view::View) {
+    root.box(fn(b2 : view::View) {
       let _ = b2.over_xy(80.0, 16.0).size(40.0, 30.0).r(8.0).ring(view::Live::Is((2.0, -4.0, 0x22CC66FFL)))
     })
     let _ = root.box(fn(b3 : view::View) {

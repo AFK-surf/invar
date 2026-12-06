@@ -21,10 +21,10 @@ test "a list that zooms: two fingers on a gesture over it hand it both and pinch
   let s = view::Scroll::new()
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.over(view::Live::Is(true))
+      b.over(view::Live::Is(true))
       let _ = b.box(fn(l : view::View) {
-        let _ = l.height(view::Live::Is(Some(400.0)))
-        let _ = l.scrolls(s, fn(c : view::View) {
+        l.height(view::Live::Is(Some(400.0)))
+        l.scrolls(s, fn(c : view::View) {
           let _ = c.box(fn(h : view::View) {
             let _ = h
             .height(view::Live::Is(Some(2000.0)))
@@ -100,10 +100,10 @@ test "scroll_zoom: pinch keeps last release position, ignores off-list second fi
   let s = view::Scroll::new()
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(row : view::View) {
-      let _ = row.row(view::Live::Is(true)).width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
-      let _ = row.box(fn(l : view::View) {
-        let _ = l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
-        let _ = l.scrolls(s, fn(c : view::View) {
+      row.row(view::Live::Is(true)).width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+      row.box(fn(l : view::View) {
+        l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
+        l.scrolls(s, fn(c : view::View) {
           let _ = c.box(fn(h : view::View) {
             let _ = h
             .width(view::Live::Is(Some(400.0)))
@@ -232,10 +232,10 @@ test "scroll_zoom: zoomed 2D horizontal pan claims slop, emits HandAcross/HandLe
   t.check_looks(false)
   let s = view::Scroll::new()
   set_view_app(fn(root : view::View) {
-    let _ = root.show(fn() { show_list.get() }, fn(v : view::View) {
+    root.show(fn() { show_list.get() }, fn(v : view::View) {
       let _ = v.box(fn(l : view::View) {
-        let _ = l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
-        let _ = l.scrolls(s, slop=touch_slop(), fn(c : view::View) {
+        l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
+        l.scrolls(s, slop=touch_slop(), fn(c : view::View) {
           let _ = c.box(fn(h : view::View) {
             let _ = h
             .width(view::Live::Is(Some(400.0)))
@@ -256,7 +256,7 @@ test "scroll_zoom: zoomed 2D horizontal pan claims slop, emits HandAcross/HandLe
     // Re-mount the SAME Scroll serial without View::zooms after unmount to prove View::owns removed it.
     let _ = root.show(fn() { show_plain_reuse.get() }, fn(v : view::View) {
       let _ = v.box(fn(l : view::View) {
-        let _ = l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
+        l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
         let _ = l.scrolls(s, slop=touch_slop(), fn(c : view::View) {
           let _ = c.box(fn(h : view::View) {
             let _ = h

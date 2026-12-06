@@ -593,14 +593,14 @@ pub fn liquid_bottom_tab_node(
   loc~ : String = "",
 ) -> view::View {
   rg.item(loc=loc, g, fn() { index }, fn() { label }, fn(t : view::View, it : headless::RadioItem) -> Unit {
-    let _ = t
+    t
     .grow(view::Live::Is(1.0))
     .basis(view::Live::Is(Some(0.0)))
     .height(view::Live::Is(Some(height)))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    let _ = t.box(fn(f : view::View) -> Unit {
-      let _ = f.lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(0.0)).scale(view::Live::By(fn() { scale(f) }))
+    t.box(fn(f : view::View) -> Unit {
+      f.lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(0.0)).scale(view::Live::By(fn() { scale(f) }))
       content(f, fn() {
         let c = colors_in(f)
         lerp_color(c.content, c.accent, clamp(lit(f), 0.0, 1.0))
@@ -658,7 +658,7 @@ pub fn icon_tab_face(
 ) -> (view::View, () -> Int64) -> Unit {
   let k = tab_filled_icon(kind)
   fn(f : view::View, ink : () -> Int64) -> Unit {
-    let _ = icon_node(f, k, size=icon_size, ink=ink)
+    icon_node(f, k, size=icon_size, ink=ink)
     let _ = f.box(fn(w : view::View) -> Unit {
       let _ = w.words(view::Live::Is(name), look=words_at(type_tab, weight=500)).ink(view::Live::By(ink))
     })
@@ -686,7 +686,7 @@ fn tab_face_for_height(name : String, height : Double) -> (view::View, () -> Int
       }
       None => {
         let _ = f.box(fn(ring : view::View) -> Unit {
-          let _ = ring
+          ring
           .width(view::Live::Is(Some(icon_sz)))
           .height(view::Live::Is(Some(icon_sz)))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -751,7 +751,7 @@ pub fn liquid_bottom_tabs_node(
   headless::radio_group(loc=loc, parent, fn() { label }, selected, select, kind=headless::GroupKind::Tab, fn(g : view::View, rg : headless::RadioGroup[Int]) -> Unit {
     dd.attach(g)
     ih.attach(g)
-    let _ = g.height(view::Live::Is(Some(height)))
+    g.height(view::Live::Is(Some(height)))
     let _ = g.by_room(fn(inner : view::View, room : view::Room) -> Unit {
       let w = fn() -> Double { room.width() }
       let pos_from_x = fn(ww : Double, px : Double) -> Double {
@@ -892,8 +892,8 @@ pub fn liquid_bottom_tabs_node(
         }
       }
       // Layer 1: Bottom bar glass capsule (grows by press_growth 3.94% under lifted lens matching iOS 27)
-      let _ = inner.box(fn(bar : view::View) -> Unit {
-        let _ = bar
+      inner.box(fn(bar : view::View) -> Unit {
+        bar
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
         .width(view::Live::By(fn() { Some(w()) }))
@@ -916,7 +916,7 @@ pub fn liquid_bottom_tabs_node(
         lg_apply_glass_surface(bar, fn() { liquid_tab_bar_glass(adaptive=true, dark=is_dark_in(bar)) })
       })
       // Layer 2: Resting selection pill (under icons/labels, zero-relayout ground_drawn)
-      let _ = inner.box(fn(ball : view::View) -> Unit {
+      inner.box(fn(ball : view::View) -> Unit {
         let _ = ball
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
@@ -937,8 +937,8 @@ pub fn liquid_bottom_tabs_node(
         .ground_drawn(view::Live::By(fn() { ball_shape(ball, false) }))
       })
       // Layer 3: Tab icons and labels row (never scales text, highlights selected or hovered-under-finger tab)
-      let _ = inner.box(fn(row : view::View) -> Unit {
-        let _ = row
+      inner.box(fn(row : view::View) -> Unit {
+        row
         .row(view::Live::Is(true))
         .height(view::Live::Is(Some(height)))
         .padding(view::Live::Is((tab_bar_edge, 0.0, tab_bar_edge, 0.0)))

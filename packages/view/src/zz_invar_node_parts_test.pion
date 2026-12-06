@@ -5,10 +5,10 @@ import "signals"
 
 fn parts_tree(make : (View) -> Unit) -> Tree {
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
     make(root)
   })
-  let _ = t.frame(400.0, 300.0, now=0.0)
+  t.frame(400.0, 300.0, now=0.0)
   t
 }
 
@@ -33,7 +33,7 @@ test "node parts: a plain box makes no part, shares its look and kids, and reads
 test "node parts: saying the default makes nothing, saying otherwise makes only that part" {
   let held : Array[View] = []
   let t = parts_tree(fn(root : View) {
-    let _ = root.box(fn(b : View) {
+    root.box(fn(b : View) {
       held.push(b)
       let _ = b.clips(Is(false))
     })
@@ -72,7 +72,7 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
       let _ = body.box(fn(b : View) {
         if shown.untracked() && first.length() == 0 { first.push(b.id()) } else { again.push(b.id()) }
         if first.length() == 1 && again.length() == 0 {
-          let _ = b.ground(Is(0x00ff00ffL)).on_press(fn() { () }).offset(Is((3.0, 4.0))).image(Is(Some(("a", "b", 1))))
+          b.ground(Is(0x00ff00ffL)).on_press(fn() { () }).offset(Is((3.0, 4.0))).image(Is(Some(("a", "b", 1))))
           b.reacts(fn() { b.pointer_within() }, fn(_on) { () })
           let _ = b.box(fn(k : View) { let _ = k.words(Is("x")) })
         }
@@ -84,9 +84,9 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
   debug_assert(n.look.owned && n.look.image_part.owned && n.input.owned && n.life.owned, "the first life has its parts")
   let said = n.drag_said
   shown.set(false)
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=16.0)
   shown.set(true)
-  let _ = t.frame(400.0, 300.0, now=32.0)
+  t.frame(400.0, 300.0, now=32.0)
   debug_assert(again.length() == 1, "made again")
   // (the slot let go first is made again first: whatever slot it took, each made again reads as new)
   for id in again {
@@ -114,7 +114,7 @@ test "node parts: kids are made a node's own only as one is put in it; no_kids n
     let xs : Array[Int] = []
     for i in 0..<k { xs.push(i) }
     items.set(xs)
-    let _ = t.frame(400.0, 300.0, now=16.0)
+    t.frame(400.0, 300.0, now=16.0)
     debug_assert(no_kids.length() == 0, "no_kids still empty with \{k}")
   }
   debug_assert(shared_defaults_untouched(), "nothing shared written")
@@ -133,9 +133,9 @@ test "node parts: one node's own look, picture, input and motion never reach a s
   let held : Array[View] = []
   let t = parts_tree(fn(root : View) {
     for i in 0..<4 {
-      let _ = root.box(fn(b : View) {
+      root.box(fn(b : View) {
         held.push(b)
-        let _ = b.width(Is(Some(10.0))).height(Is(Some(10.0)))
+        b.width(Is(Some(10.0))).height(Is(Some(10.0)))
         if i == 1 {
           let _ = b.ground(Is(0x112233ffL)).image(Is(Some(("p", "q", 2)))).on_press(fn() { () }).offset(Is((5.0, 6.0)))
         }
@@ -176,8 +176,8 @@ test "node parts: many lives of a slot in any order read as made anew each time"
       let k = n_rows.untracked()
       let f = flavor.untracked()
       for i in 0..<k {
-        let _ = body.box(fn(b : View) {
-          let _ = b.width(Is(Some(5.0))).height(Is(Some(5.0)))
+        body.box(fn(b : View) {
+          b.width(Is(Some(5.0))).height(Is(Some(5.0)))
           match (i + f) % 3 {
             0 => { let _ = b.ground(Is(0x010203ffL)).on_press(fn() { () }).box(fn(w : View) { let _ = w.words(Is("w")) }) }
             1 => { let _ = b.offset(Is((1.0, 2.0))).image(Is(Some(("i", "j", 1)))) }
@@ -190,10 +190,10 @@ test "node parts: many lives of a slot in any order read as made anew each time"
   let mut now = 16.0
   for round in 0..<6 {
     n_rows.set(0)
-    let _ = t.frame(400.0, 300.0, now=now)
+    t.frame(400.0, 300.0, now=now)
     flavor.set(round + 1)
     n_rows.set(3 + round % 4)
-    let _ = t.frame(400.0, 300.0, now=now + 16.0)
+    t.frame(400.0, 300.0, now=now + 16.0)
     now = now + 32.0
     for at in 0..<t.nodes.length() {
       let m = t.nodes[at]
@@ -219,7 +219,7 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
   let t = parts_tree(fn(root : View) {
     held.push(root.box(fn(body : View) {
       held.push(body)
-      let _ = body.words(Is("old")).on_press(fn() { () }).offset(Is((4.0, 8.0)))
+      body.words(Is("old")).on_press(fn() { () }).offset(Is((4.0, 8.0)))
       let _ = body.box(fn(child : View) { let _ = child.words(Is("child")) })
     }))
     held.push(root.box(fn(other : View) { let _ = other.words(Is("other")) }))
@@ -231,8 +231,8 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
   let flex_before = n.flex
   n.motion_mut().moved = (4.0, 8.0)
   let callbacks : Array[Int] = []
-  let _ = sibling.owns(fn() { callbacks.push(2) })
-  let _ = v.owns(fn() {
+  sibling.owns(fn() { callbacks.push(2) })
+  v.owns(fn() {
     debug_assert(!v.alive() && physical_equal(n.life, no_node_life), "old lifecycle lists are already detached")
     debug_assert(!t.free.contains(id.at), "an active drop callback cannot recycle its own slot")
     v.let_go()
@@ -256,7 +256,7 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
   debug_assert(next.at == id.at && next.gen != id.gen && !v.alive(), "same slot, new generation")
   debug_assert(!physical_equal(n.flex, flex_before) && !physical_equal(n.flex, dead_flex_node), "fresh independent flex box")
   debug_assert(physical_equal(n.life, no_node_life) && n.content is None, "reuse starts without old data")
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=16.0)
   t.dispose()
   debug_assert(shared_defaults_untouched(), "reentry and reuse never mutate the shared defaults")
 }
@@ -267,11 +267,11 @@ test "draw_has_off flag tracks set_look_drawn_off and real show teardown/reuse" 
   let shown = signals::signal(true)
   let box_ids : Array[NodeId] = []
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
     root.show(
       fn() { shown.get() },
       fn(v : View) {
-        let _ = v
+        v
         .width(Is(Some(40.0)))
         .height(Is(Some(20.0)))
         .ground(Is(0xFF0000FFL))
@@ -282,11 +282,11 @@ test "draw_has_off flag tracks set_look_drawn_off and real show teardown/reuse" 
     )
   })
   let id = box_ids[0]
-  let _ = t.frame(200.0, 200.0, now=0.0)
+  t.frame(200.0, 200.0, now=0.0)
   let n = t.nodes[id.at]
   debug_assert(!n.draw_flag(draw_has_off), "zero drawn_off keeps draw_has_off clear")
   off_sig.set((3.5, -2.25))
-  let _ = t.frame(200.0, 200.0, now=16.0)
+  t.frame(200.0, 200.0, now=16.0)
   debug_assert(n.draw_flag(draw_has_off), "non-zero drawn_off sets draw_has_off")
   let mut got_x = 0.0
   let mut got_y = 0.0
@@ -299,7 +299,7 @@ test "draw_has_off flag tracks set_look_drawn_off and real show teardown/reuse" 
   })
   debug_assert((got_x - 3.5).abs() < 1.0e-9 && (got_y + 2.25).abs() < 1.0e-9, "fast walk applies non-zero drawn_off")
   off_sig.set((0.0, 0.0))
-  let _ = t.frame(200.0, 200.0, now=32.0)
+  t.frame(200.0, 200.0, now=32.0)
   debug_assert(!n.draw_flag(draw_has_off), "resetting drawn_off clears draw_has_off")
   t.each_drawn_paint_ord(fn(_, _, c, x, y, _, _, _, _) {
     if c.id == id {
@@ -310,15 +310,15 @@ test "draw_has_off flag tracks set_look_drawn_off and real show teardown/reuse" 
   })
   debug_assert(got_x.abs() < 1.0e-9 && got_y.abs() < 1.0e-9, "fast walk returns to origin after drawn_off reset")
   off_sig.set((1.0, 0.0))
-  let _ = t.frame(200.0, 200.0, now=48.0)
+  t.frame(200.0, 200.0, now=48.0)
   debug_assert(n.draw_flag(draw_has_off), "non-zero drawn_off re-sets draw_has_off")
   // Real teardown via View::show(false) -> let_go_held clears draw_has_off; remount reuses cleanly.
   shown.set(false)
-  let _ = t.frame(200.0, 200.0, now=64.0)
+  t.frame(200.0, 200.0, now=64.0)
   debug_assert(!n.live && !n.draw_flag(draw_has_off), "show teardown clears draw_has_off")
   off_sig.set((0.0, 0.0))
   shown.set(true)
-  let _ = t.frame(200.0, 200.0, now=80.0)
+  t.frame(200.0, 200.0, now=80.0)
   let id2 = box_ids[1]
   debug_assert(!t.nodes[id2.at].draw_flag(draw_has_off), "reused slot starts with draw_has_off clear")
   t.dispose()
@@ -333,7 +333,7 @@ test "each/show/words_as_said plain rows share no_node_input without allocating 
   let items = signals::signal(keys)
   let row_ids : Array[NodeId] = []
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+    root.width(Is(Some(400.0))).height(Is(Some(400.0)))
     let _ = root.box(
       fn(holder : View) {
         holder.each(
@@ -341,7 +341,7 @@ test "each/show/words_as_said plain rows share no_node_input without allocating 
           fn(k : Int) { k },
           fn(v : View, item : signals::Signal[Int]) {
             let k = item.untracked()
-            let _ = v.height(Is(Some(20.0))).words(Is("Row " + k.to_string()))
+            v.height(Is(Some(20.0))).words(Is("Row " + k.to_string()))
             row_ids.push(v.id())
           },
           at_once=true,
@@ -350,7 +350,7 @@ test "each/show/words_as_said plain rows share no_node_input without allocating 
       words_as_said=true,
     )
   })
-  let _ = t.frame(400.0, 400.0, now=0.0)
+  t.frame(400.0, 400.0, now=0.0)
   debug_assert(row_ids.length() == 100, "all 100 each rows mounted")
   for id in row_ids {
     let n = t.nodes[id.at]
@@ -381,13 +381,13 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
   let shown = signals::signal(true)
   let recycled_ids : Array[NodeId] = []
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+    root.width(Is(Some(400.0))).height(Is(Some(400.0)))
     root.each(
       fn() { items.get() },
       fn(k : Int) { k },
       fn(v : View, item : signals::Signal[Int]) {
         let k = item.untracked()
-        let _ = v.height(Is(Some(16.0))).words(Is("Static " + k.to_string()))
+        v.height(Is(Some(16.0))).words(Is("Static " + k.to_string()))
         static_ids.push(v.id())
       },
       at_once=true,
@@ -395,9 +395,9 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
     root.show(
       fn() { shown.get() },
       fn(v : View) {
-        let _ = v.height(Is(Some(16.0))).ground(By(fn() { if reactive_sig.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL } }))
-        let _ = signals::effect(fn() {
-          let _ = reactive_sig.get()
+        v.height(Is(Some(16.0))).ground(By(fn() { if reactive_sig.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL } }))
+        signals::effect(fn() {
+          reactive_sig.get()
           eff_runs[0] = eff_runs[0] + 1
         })
         reactive_ids.push(v.id())
@@ -405,7 +405,7 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
       at_once=true,
     )
   })
-  let _ = t.frame(400.0, 400.0, now=0.0)
+  t.frame(400.0, 400.0, now=0.0)
   for id in static_ids {
     debug_assert(t.nodes[id.at].owner is None, "static each row must not materialize signals scope")
   }
@@ -413,13 +413,13 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
   debug_assert(t.nodes[rid.at].owner is Some(_), "reactive node must materialize signals scope")
   debug_assert(eff_runs[0] == 1, "effect ran once on mount")
   reactive_sig.set(2)
-  let _ = t.frame(400.0, 400.0, now=16.0)
+  t.frame(400.0, 400.0, now=16.0)
   debug_assert(eff_runs[0] == 2, "effect ran on signal update")
   shown.set(false)
-  let _ = t.frame(400.0, 400.0, now=32.0)
+  t.frame(400.0, 400.0, now=32.0)
   debug_assert(t.nodes[rid.at].owner is None, "teardown stops and clears owner scope")
   reactive_sig.set(3)
-  let _ = t.frame(400.0, 400.0, now=48.0)
+  t.frame(400.0, 400.0, now=48.0)
   debug_assert(eff_runs[0] == 2, "stopped owner scope must not run effect after teardown")
   // Adversarial drop+recycle: verify reused slot clears structure_own/structure_synced and doesn't leak owner.
   let inner_shown = signals::signal(true)
@@ -427,17 +427,17 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
     h.show(
       fn() { inner_shown.get() },
       fn(v : View) {
-        let _ = v.width(Is(Some(50.0)))
+        v.width(Is(Some(50.0)))
         recycled_ids.push(v.id())
       },
       at_once=true,
     )
   })
-  let _ = t.frame(400.0, 400.0, now=56.0)
+  t.frame(400.0, 400.0, now=56.0)
   let id_first = recycled_ids[0]
   debug_assert(t.nodes[id_first.at].draw_flag(node_structure_own), "styled show box sets structure_own")
   inner_shown.set(false)
-  let _ = t.frame(400.0, 400.0, now=64.0)
+  t.frame(400.0, 400.0, now=64.0)
   debug_assert(
     !t.nodes[id_first.at].draw_flag(node_structure_own) && !t.nodes[id_first.at].draw_flag(node_structure_synced),
     "show teardown clears structure_own and structure_synced",
@@ -448,7 +448,7 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
     t.nodes[fresh.id().at].owner is None,
     "reused slot starts with clean structure flags and lazy None owner",
   )
-  let _ = t.frame(400.0, 400.0, now=72.0)
+  t.frame(400.0, 400.0, now=72.0)
   // Verify each_drawn_placed_fault matches zero faults on a freshly placed frame.
   let faults = [0]
   t.each_drawn_placed_fault(fn(_, _, _, _, _, _) { faults[0] = faults[0] + 1 })
@@ -460,7 +460,7 @@ test "lazy node owner stays None on static rows, materializes on reactive effect
 test "each_drawn_placed_fault matches each_drawn_scaled + placed_against_laid on positive faults" {
   let ids : Array[NodeId] = []
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
     for i in 0..<4 {
       let b = root.box(fn(v : View) {
         let _ = v.width(Is(Some(40.0 + i.to_double() * 10.0))).height(Is(Some(20.0)))
@@ -468,7 +468,7 @@ test "each_drawn_placed_fault matches each_drawn_scaled + placed_against_laid on
       ids.push(b.id())
     }
   })
-  let _ = t.frame(300.0, 200.0, now=0.0)
+  t.frame(300.0, 200.0, now=0.0)
   // Inject both fault classes: unplaced node (ids[1]) and width mismatch > 0.5pt (ids[2]).
   t.nodes[ids[1].at].placed = false
   t.nodes[ids[2].at].lw = t.nodes[ids[2].at].flex.width + 3.25
@@ -503,7 +503,7 @@ test "each_drawn_placed_fault matches each_drawn_scaled + placed_against_laid on
 test "Tree::corner_facts_into matches Tree::laid_facts on relative and absolute nodes" {
   let ids : Array[NodeId] = []
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
     let rel = root.box(fn(v : View) {
       let _ = v.width(Is(Some(50.0))).height(Is(Some(30.0))).margin(Is((1.0, 2.0, 3.0, 4.0))).offset(Is((5.0, -6.0)))
     })
@@ -513,7 +513,7 @@ test "Tree::corner_facts_into matches Tree::laid_facts on relative and absolute 
     ids.push(rel.id())
     ids.push(abs.id())
   })
-  let _ = t.frame(300.0, 200.0, now=0.0)
+  t.frame(300.0, 200.0, now=0.0)
   let buf : FixedArray[Double] = FixedArray::make(corner_fact_len, 0.0)
   for id in ids {
     guard t.laid_facts(id) is Some(want) else {
@@ -541,7 +541,7 @@ test "push_owner(None) inside lazy owning frame does not materialize outer lazy 
   let t = Tree::new(fn(root : View) {
     let _ = root.width(Is(Some(300.0))).height(Is(Some(200.0)))
   })
-  let _ = t.frame(300.0, 200.0, now=0.0)
+  t.frame(300.0, 200.0, now=0.0)
   let holder = t.root().box(fn(h : View) {
     let _ = h.width(Is(Some(200.0)))
   })
@@ -552,7 +552,7 @@ test "push_owner(None) inside lazy owning frame does not materialize outer lazy 
   let child = holder.box(fn(c : View) {
     let _ = c.height(Is(Some(40.0)))
   })
-  let _ = t.frame(300.0, 200.0, now=16.0)
+  t.frame(300.0, 200.0, now=16.0)
   debug_assert(t.nodes[holder.id().at].owner is None, "holder starts with lazy None owner")
   let started = [false]
   holder.owning(fn() {
@@ -568,7 +568,7 @@ test "push_owner(None) inside lazy owning frame does not materialize outer lazy 
 test "Tree::new holding_boxes preserves exact flex order across 200 direct sibling boxes" {
   let ids : Array[NodeId] = []
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(320.0))).height(Is(Some(2400.0)))
+    root.width(Is(Some(320.0))).height(Is(Some(2400.0)))
     for i in 0..<200 {
       let idx = i
       let b = root.box(fn(v : View) {
@@ -577,7 +577,7 @@ test "Tree::new holding_boxes preserves exact flex order across 200 direct sibli
       ids.push(b.id())
     }
   })
-  let _ = t.frame(320.0, 2400.0, now=0.0)
+  t.frame(320.0, 2400.0, now=0.0)
   let root_n = t.nodes[0]
   debug_assert(root_n.flex.children.length() == 200, "all 200 boxes flushed into root flex children")
   for i in 0..<200 {

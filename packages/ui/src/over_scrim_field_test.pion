@@ -95,14 +95,14 @@ test "over_scrim 01: 3-layer overlapping Z-order (base < scrim < lifted < panel)
   let c_panel = c64(0x22AA, 0x44FF)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(base : view::View) {
+      root.box(fn(base : view::View) {
         let _ = base
         .over_at(view::Live::Is((Some(20.0), Some(100.0), None, None)))
         .width(view::Live::Is(Some(120.0)))
         .height(view::Live::Is(Some(80.0)))
         .ground(view::Live::Is(c_base))
       })
-      let _ = root.box(fn(lifted : view::View) {
+      root.box(fn(lifted : view::View) {
         let _ = lifted
         .over_at(view::Live::Is((Some(30.0), Some(110.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
@@ -111,7 +111,7 @@ test "over_scrim 01: 3-layer overlapping Z-order (base < scrim < lifted < panel)
         .over_scrim(view::Live::Is(true))
       })
       let _ = root.box(fn(scrim : view::View) {
-        let _ = scrim
+        scrim
         .over(view::Live::Is(true))
         .scrim_under()
         .ground(view::Live::Is(c_scrim))
@@ -146,8 +146,8 @@ test "over_scrim 02: normal parent-child after skipped deferred subtree keeps ex
   let c_scrim = c64(0x0000, 0x0066)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(lifted : view::View) {
-        let _ = lifted
+      root.box(fn(lifted : view::View) {
+        lifted
         .over_at(view::Live::Is((Some(10.0), Some(20.0), None, None)))
         .width(view::Live::Is(Some(80.0)))
         .height(view::Live::Is(Some(40.0)))
@@ -158,8 +158,8 @@ test "over_scrim 02: normal parent-child after skipped deferred subtree keeps ex
         })
       })
       // Normal clipped parent-child appearing AFTER the deferred subtree and BEFORE the scrim
-      let _ = root.box(fn(normal_parent : view::View) {
-        let _ = normal_parent
+      root.box(fn(normal_parent : view::View) {
+        normal_parent
         .over_at(view::Live::Is((Some(50.0), Some(120.0), None, None)))
         .width(view::Live::Is(Some(140.0)))
         .height(view::Live::Is(Some(60.0)))
@@ -196,7 +196,7 @@ test "over_scrim 03: zero effective-width scrim (w=40, gd.dw=-40) before visible
   let c_vis_scrim = c64(0x1234, 0x5680)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(lifted : view::View) {
+      root.box(fn(lifted : view::View) {
         let _ = lifted
         .over_at(view::Live::Is((Some(20.0), Some(60.0), None, None)))
         .width(view::Live::Is(Some(80.0)))
@@ -205,7 +205,7 @@ test "over_scrim 03: zero effective-width scrim (w=40, gd.dw=-40) before visible
         .over_scrim(view::Live::Is(true))
       })
       // Zero effective-width scrim: w=40, gd.dw=-40 -> gw == 0.0 -> node_emits_ground == false
-      let _ = root.box(fn(zero_scrim : view::View) {
+      root.box(fn(zero_scrim : view::View) {
         let _ = zero_scrim
         .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
         .width(view::Live::Is(Some(40.0)))
@@ -242,7 +242,7 @@ test "over_scrim 04: lifted root with own blur, and lifted child under unlifted 
     fn(root : view::View) {
       tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((200.0, 200.0)) })
       // 1) Lifted root carrying its own blur
-      let _ = root.box(fn(own_b : view::View) {
+      root.box(fn(own_b : view::View) {
         let _ = own_b
         .over_at(view::Live::Is((Some(20.0), Some(180.0), None, None)))
         .width(view::Live::Is(Some(60.0)))
@@ -252,8 +252,8 @@ test "over_scrim 04: lifted root with own blur, and lifted child under unlifted 
         .over_scrim(view::Live::Is(true))
       })
       // 2) Unlifted blur parent containing lifted child
-      let _ = root.box(fn(bp : view::View) {
-        let _ = bp
+      root.box(fn(bp : view::View) {
+        bp
         .over_at(view::Live::Is((Some(100.0), Some(180.0), None, None)))
         .width(view::Live::Is(Some(80.0)))
         .height(view::Live::Is(Some(40.0)))
@@ -267,8 +267,8 @@ test "over_scrim 04: lifted root with own blur, and lifted child under unlifted 
         })
       })
       // 3) Unlifted content_lens parent containing lifted child
-      let _ = root.box(fn(lp : view::View) {
-        let _ = lp
+      root.box(fn(lp : view::View) {
+        lp
         .over_at(view::Live::Is((Some(200.0), Some(180.0), None, None)))
         .width(view::Live::Is(Some(80.0)))
         .height(view::Live::Is(Some(40.0)))
@@ -331,9 +331,9 @@ test "over_scrim 05: text child lifted from adaptive glass ancestor keeps kind==
       // Floor at top=212, tall=188 (win_h=400) -> dy = 212 - 12 - 240 = -40.0
       // Expected lifted ink_y = 230.0 - 40.0 = 190.0!
       tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((212.0, 188.0)) })
-      let _ = root.box(fn(glass_anc : view::View) {
+      root.box(fn(glass_anc : view::View) {
         let gl = paint::Glass::{ ..paint::Glass::liquid(), adaptive: true }
-        let _ = glass_anc
+        glass_anc
         .over_at(view::Live::Is((Some(40.0), Some(200.0), None, None)))
         .width(view::Live::Is(Some(200.0)))
         .height(view::Live::Is(Some(60.0)))
@@ -385,8 +385,8 @@ test "over_scrim 06: lifted child from fade ancestor shifts fade fy0/fy1 by +dy"
       // Lifted child at y=200, h=40 (foot=240). Floor=(212, 188) -> dy = -40.0
       // Expected lifted fade: fy0=140, ftop=12, fy1=220, ffoot=16
       tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((212.0, 188.0)) })
-      let _ = root.box(fn(fp : view::View) {
-        let _ = fp
+      root.box(fn(fp : view::View) {
+        fp
         .over_at(view::Live::Is((Some(20.0), Some(180.0), None, None)))
         .width(view::Live::Is(Some(160.0)))
         .height(view::Live::Is(Some(80.0)))
@@ -429,14 +429,14 @@ test "over_scrim 07: parent clip [100,140) + dy=-40 + lifted child [70,80) visib
       // Inner child at y=110, h=10 -> after dy=-40: lifted root is [60, 100), inner child is [70, 80).
       // Floor at top=112, tall=288 (win_h=400) -> dy = 112 - 12 - 140 = -40.0.
       tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((112.0, 288.0)) })
-      let _ = root.box(fn(outer : view::View) {
-        let _ = outer
+      root.box(fn(outer : view::View) {
+        outer
         .over_at(view::Live::Is((Some(20.0), Some(100.0), None, None)))
         .width(view::Live::Is(Some(200.0)))
         .height(view::Live::Is(Some(40.0)))
         .clips(view::Live::Is(true))
         let _ = outer.box(fn(lifted_root : view::View) {
-          let _ = lifted_root
+          lifted_root
           .width(view::Live::Is(Some(200.0)))
           .height(view::Live::Is(Some(40.0)))
           .radius(view::Live::Is(10.0))
@@ -487,7 +487,7 @@ test "over_scrim 08: floor=None stays above scrim, leaving&&dy==0 stays below, -
         if floor_mode.get() == 0 { None } else { Some((100.0, 300.0)) }
       })
       // Lifted box at y=20, h=140 -> head=20, foot=160
-      let _ = root.box(fn(lifted : view::View) {
+      root.box(fn(lifted : view::View) {
         let _ = lifted
         .over_at(view::Live::Is((Some(20.0), Some(20.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
@@ -540,7 +540,7 @@ test "over_scrim 09: two sheets A/B close in both orders, scrim keeps input, and
   let scrim_clicks = ref_new(0)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(lifted : view::View) {
+      root.box(fn(lifted : view::View) {
         let _ = lifted
         .over_at(view::Live::Is((Some(20.0), Some(200.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
@@ -593,7 +593,7 @@ test "over_scrim 09: two sheets A/B close in both orders, scrim keeps input, and
   // Window A / Window B isolation: floor pushed in window A must NOT affect window B
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
-      let _ = root.box(fn(lifted_b : view::View) {
+      root.box(fn(lifted_b : view::View) {
         let _ = lifted_b
         .over_at(view::Live::Is((Some(20.0), Some(200.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
@@ -608,7 +608,7 @@ test "over_scrim 09: two sheets A/B close in both orders, scrim keeps input, and
   })
   let wid_b = window_open_here("win-b")
   debug_assert(wid_b > 0, "window B opened")
-  let _ = window_frame(wid_b, 400.0, 400.0, 2.0, 40.0)
+  window_frame(wid_b, 400.0, 400.0, 2.0, 40.0)
   in_window(wid_b, fn() {
     let sc_b = view_scene_last()
     let lb = find_rect_index_by_rgb(sc_b, c_lifted)
@@ -628,7 +628,7 @@ test "field_prod 01: colors_by reactively updates all 4 coloring points" {
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(box_v : view::View) {
-        let _ = box_v.width(view::Live::Is(Some(240.0)))
+        box_v.width(view::Live::Is(Some(240.0)))
         let _ = field(
           box_v,
           fld,
@@ -676,7 +676,7 @@ test "field_prod 02: trim preserves requested line height without spurious botto
   let c_car = c64(0x00AA, 0xEEFF)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = field(root, fld_norm, font_size=15.0, line=24.0, max_lines=1, trim=false, label="Norm")
+      field(root, fld_norm, font_size=15.0, line=24.0, max_lines=1, trim=false, label="Norm")
       let _ = field(
         root,
         fld_trim,
@@ -708,7 +708,7 @@ test "field_prod 02: trim preserves requested line height without spurious botto
     debug_assert(sc.inst[b + 53] == 0.0 && sc.inst[b + 55] == 0.0, "no vertical fade on non-overflowing field instance \{k}")
     k += 1
   }
-  let _ = view_key(key_enter, 0)
+  view_key(key_enter, 0)
   debug_assert(got_sub.v == "  keep spaces  ", "trim preserves raw submitted whitespace verbatim")
   t.dispose()
 
@@ -742,7 +742,7 @@ test "field_prod 04: leaves passes unmodified key through while preserving focus
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(wrap : view::View) {
-        let _ = wrap.on_key(fn(ev : view::Key) -> Bool {
+        wrap.on_key(fn(ev : view::Key) -> Bool {
           if ev.code == key_enter || ev.code == key_code_down {
             parent_got.v = parent_got.v + 1
             true
@@ -780,7 +780,7 @@ test "field_prod 05: ime_action unified ime_kind, secret priority, and enter_sen
   let fld_secret = Field::new(text="pw")
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = field(root, fld_search, ime_action=hostapi::ime_action_search, max_lines=3, label="Search")
+      field(root, fld_search, ime_action=hostapi::ime_action_search, max_lines=3, label="Search")
       let _ = field(root, fld_secret, ime_action=hostapi::ime_action_search, secret=true, max_lines=1, label="Secret")
     },
     w=400.0,
@@ -848,7 +848,7 @@ test "field_prod 07: shorter selects longest fitting placeholder as width change
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(box_v : view::View) {
-        let _ = box_v.width(view::Live::By(fn() { Some(box_w.get()) }))
+        box_v.width(view::Live::By(fn() { Some(box_w.get()) }))
         let _ = field(
           box_v,
           fld,
@@ -931,7 +931,7 @@ test "field_prod 08: files + clipboard kind 9 runs cl_end once even after field 
 
   // Case 1: mounted field receives pasted file on kind 9, cl_end called once
   fld.focus()
-  let _ = fld.handle_key(key_of_char('v'), mod_cmd)
+  fld.handle_key(key_of_char('v'), mod_cmd)
   let id1 = next_cl_id.v - 1
   debug_assert(got_files.v == 0, "pending async clip_read has not delivered yet")
   cl_state_map[id1] = 1
@@ -940,7 +940,7 @@ test "field_prod 08: files + clipboard kind 9 runs cl_end once even after field 
   debug_assert(opt_int_eq(cl_end_counts.get(id1), 1), "cl_end called exactly once for mounted field")
 
   // Case 2: unmount field before kind 9 arrives -> cl_end STILL called once, delivery discarded!
-  let _ = fld.handle_key(key_of_char('v'), mod_cmd)
+  fld.handle_key(key_of_char('v'), mod_cmd)
   let id2 = next_cl_id.v - 1
   mounted.set(false)
   t.frame(ms=16.0)
@@ -962,7 +962,7 @@ test "field_prod 09: cross-window same-slot NodeId drop Pick single-release owne
     fn(root : view::View) {
       root.show(fn() { show_a.get() }, fn(slot : view::View) {
         let _ = slot.box(fn(zone : view::View) {
-          let _ = zone
+          zone
           .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
           .width(view::Live::Is(Some(200.0)))
           .height(view::Live::Is(Some(200.0)))
@@ -982,7 +982,7 @@ test "field_prod 09: cross-window same-slot NodeId drop Pick single-release owne
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
       let _ = root.box(fn(zone : view::View) {
-        let _ = zone
+        zone
         .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
         .width(view::Live::Is(Some(200.0)))
         .height(view::Live::Is(Some(200.0)))
@@ -994,7 +994,7 @@ test "field_prod 09: cross-window same-slot NodeId drop Pick single-release owne
   })
   let wid_b = window_open_here("drop-b")
   debug_assert(wid_b > 0, "window B opened")
-  let _ = window_frame(wid_b, 400.0, 300.0, 2.0, 16.0)
+  window_frame(wid_b, 400.0, 300.0, 2.0, 16.0)
 
   let h = hostapi::host()
   h.pk_state = fn(id : Int) {
@@ -1061,11 +1061,11 @@ test "over_scrim 10: scrim with own blur/lens/fade keeps lifted subtree outside 
   let c_panel = rgba(0, 0, 100, 255)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(n : view::View) {
+      root.box(fn(n : view::View) {
         let _ = n.over(view::Live::Is(true)).ground(view::Live::Is(c_lift)).over_scrim(view::Live::Is(true))
       })
       let _ = root.box(fn(s : view::View) {
-        let _ = s
+        s
         .over(view::Live::Is(true))
         .scrim_under()
         .ground(view::Live::Is(c_scrim))
@@ -1111,8 +1111,8 @@ test "over_scrim 11: cross-window tree disposal removes owning window floor toke
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
       let tok = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((180.0, 220.0)) })
-      let _ = root.owns(fn() { remove_over_scrim_floor(tok) })
-      let _ = root.box(fn(lifted : view::View) {
+      root.owns(fn() { remove_over_scrim_floor(tok) })
+      root.box(fn(lifted : view::View) {
         let _ = lifted
         .over_at(view::Live::Is((Some(20.0), Some(200.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
@@ -1126,7 +1126,7 @@ test "over_scrim 11: cross-window tree disposal removes owning window floor toke
     }
   })
   let wid_b = window_open_here("floor-cross-win")
-  let _ = window_frame(wid_b, 400.0, 400.0, 2.0, 16.0)
+  window_frame(wid_b, 400.0, 400.0, 2.0, 16.0)
   let before_len = ref_new(-1)
   in_window(wid_b, fn() { before_len.v = over_scrim_stack.length() })
   debug_assert(before_len.v == 1, "window B has 1 floor entry")
@@ -1163,7 +1163,7 @@ test "field_prod 11: app reset releases pending drop Pick and preserves pending 
   let ready = ref_new(0)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = field(root, fld, label="Drop Field", files=fn(_fs) { deliveries.v = deliveries.v + 1 })
+      field(root, fld, label="Drop Field", files=fn(_fs) { deliveries.v = deliveries.v + 1 })
       let _ = files_into(root, Field::new(), fn(_fs) { deliveries.v = deliveries.v + 1 })
     },
     w=300.0,
@@ -1175,7 +1175,7 @@ test "field_prod 11: app reset releases pending drop Pick and preserves pending 
   h.cl_end = fn(_id) { cl_ends.v = cl_ends.v + 1 }
   h.pk_state = fn(_id) { ready.v }
   h.pk_end = fn(_id) { pk_ends.v = pk_ends.v + 1 }
-  let _ = fld.handle_key(key_of_char('v'), mod_cmd)
+  fld.handle_key(key_of_char('v'), mod_cmd)
   debug_assert(drop_host_pick(82), "pending drop queued")
   set_view_app(fn(_r) { () })
   ready.v = 1
@@ -1201,11 +1201,11 @@ test "field_prod 12: closed and reopened same numeric window ID cannot receive s
     }
   })
   let a = window_open_here("win-old")
-  let _ = window_frame(a, 300.0, 200.0, 1.0, 16.0)
+  window_frame(a, 300.0, 200.0, 1.0, 16.0)
   debug_assert(drop_host_pick(33, wid=a), "queued on old window")
   window_close_here(a)
   let b = window_open_here("win-new")
-  let _ = window_frame(b, 300.0, 200.0, 1.0, 32.0)
+  window_frame(b, 300.0, 200.0, 1.0, 32.0)
   state.v = 1
   view_outside_event(3, 33, 1)
   view_outside_event(3, 33, 1)
@@ -1253,7 +1253,7 @@ test "field_prod 14: clipboard callback claims pending before re-entry and runs 
     }
   })
   let b = window_open_here("clip-win")
-  let _ = window_frame(b, 300.0, 200.0, 1.0, 16.0)
+  window_frame(b, 300.0, 200.0, 1.0, 16.0)
   let h = hostapi::host()
   h.cl_read = fn() { 45 }
   h.cl_state = fn(_id) { state.v }
@@ -1313,16 +1313,16 @@ test "over_scrim 12: external sibling over_scrim does not inherit scrim parent b
   let c_panel = rgba(20, 40, 200, 255)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(n : view::View) {
+      root.box(fn(n : view::View) {
         let _ = n.over(view::Live::Is(true)).ground(view::Live::Is(c_lift)).over_scrim(view::Live::Is(true))
       })
       let _ = root.box(fn(holder : view::View) {
-        let _ = holder
+        holder
         .over(view::Live::Is(true))
         .blur(view::Live::Is(6.0))
         .content_lens(view::Live::Is(paint::ContentLens::{ blur: 4.0, refraction: 0.25, bezel: 2.0, alpha: 1.0 }))
         let _ = holder.box(fn(s : view::View) {
-          let _ = s.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+          s.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
           let _ = s.box(fn(p : view::View) {
             let _ = p.over(view::Live::Is(true)).ground(view::Live::Is(c_panel))
           })
@@ -1351,15 +1351,15 @@ test "over_scrim 13: shared optical parent blur and lens apply once to lifted no
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(shared : view::View) {
-        let _ = shared
+        shared
         .over(view::Live::Is(true))
         .blur(view::Live::Is(6.0))
         .content_lens(view::Live::Is(paint::ContentLens::{ blur: 4.0, refraction: 0.25, bezel: 2.0, alpha: 1.0 }))
-        let _ = shared.box(fn(n : view::View) {
+        shared.box(fn(n : view::View) {
           let _ = n.over(view::Live::Is(true)).ground(view::Live::Is(c_lift)).over_scrim(view::Live::Is(true))
         })
         let _ = shared.box(fn(s : view::View) {
-          let _ = s.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+          s.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
           let _ = s.box(fn(p : view::View) {
             let _ = p.over(view::Live::Is(true)).ground(view::Live::Is(c_panel))
           })
@@ -1389,8 +1389,8 @@ test "field_prod 16: host drop with both pick and paths routes to paths_into, fi
   let pk_ends : Map[Int, Int] = Map::new()
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(z_paths : view::View) {
-        let _ = z_paths
+      root.box(fn(z_paths : view::View) {
+        z_paths
         .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
         .height(view::Live::Is(Some(100.0)))
@@ -1401,8 +1401,8 @@ test "field_prod 16: host drop with both pick and paths routes to paths_into, fi
           }
         })
       })
-      let _ = root.box(fn(z_files : view::View) {
-        let _ = z_files
+      root.box(fn(z_files : view::View) {
+        z_files
         .over_at(view::Live::Is((Some(110.0), Some(0.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
         .height(view::Live::Is(Some(100.0)))
@@ -1411,7 +1411,7 @@ test "field_prod 16: host drop with both pick and paths routes to paths_into, fi
         })
       })
       let _ = root.box(fn(z_words : view::View) {
-        let _ = z_words
+        z_words
         .over_at(view::Live::Is((Some(220.0), Some(0.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
         .height(view::Live::Is(Some(100.0)))
@@ -1526,7 +1526,7 @@ test "over_scrim 14: LIFO blur/lens suspend keeps kind 15 outside kind 8 child s
   let c_panel = rgba(20, 60, 220, 255)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(n : view::View) {
+      root.box(fn(n : view::View) {
         let _ = n
         .over_at(view::Live::Is((Some(20.0), Some(20.0), None, None)))
         .width(view::Live::Is(Some(80.0)))
@@ -1535,12 +1535,12 @@ test "over_scrim 14: LIFO blur/lens suspend keeps kind 15 outside kind 8 child s
         .over_scrim(view::Live::Is(true))
       })
       let _ = root.box(fn(holder : view::View) {
-        let _ = holder
+        holder
         .over(view::Live::Is(true))
         .blur(view::Live::Is(6.0))
         .content_lens(view::Live::Is(paint::ContentLens::{ blur: 4.0, refraction: 0.25, bezel: 2.0, alpha: 1.0 }))
         let _ = holder.box(fn(s : view::View) {
-          let _ = s.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+          s.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
           let _ = s.box(fn(p : view::View) {
             let _ = p
             .over_at(view::Live::Is((Some(140.0), Some(140.0), None, None)))
@@ -1583,13 +1583,13 @@ test "over_scrim 15: scrolled ListRiding (scroll_y > 0) keeps clear item at dy==
     fn(root : view::View) {
       // Bottom sheet sits at top=420, tall=180 in a 400x600 window.
       tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((420.0, 180.0)) })
-      let _ = root.box(fn(col : view::View) {
-        let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+      root.box(fn(col : view::View) {
+        col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
         let _ = col.scrolls(scroll, fn(rows : view::View) {
           for r in 0..<40 {
             let row_idx = r
-            let _ = rows.box(fn(row : view::View) {
-              let _ = row.width(view::Live::Is(Some(380.0))).height(view::Live::Is(Some(100.0)))
+            rows.box(fn(row : view::View) {
+              row.width(view::Live::Is(Some(380.0))).height(view::Live::Is(Some(100.0)))
               if row_idx == 21 {
                 // At scroll_y=2000: unscrolled y=2100, screen y=100, h=80 (foot=180 < 420-12=408 -> dy MUST be 0).
                 let _ = row.box(fn(pic : view::View) {
@@ -1610,7 +1610,7 @@ test "over_scrim 15: scrolled ListRiding (scroll_y > 0) keeps clear item at dy==
                 })
               } else if row_idx == 22 {
                 // Ancestor blur inside ListRiding: at scroll_y=2000 screen y=200, h=80 (clear of sheet -> dy=0).
-                let _ = row.blur(view::Live::Is(5.0))
+                row.blur(view::Live::Is(5.0))
                 let _ = row.box(fn(pic : view::View) {
                   let _ = pic
                   .width(view::Live::Is(Some(200.0)))
@@ -1620,7 +1620,7 @@ test "over_scrim 15: scrolled ListRiding (scroll_y > 0) keeps clear item at dy==
                 })
               } else if row_idx == 23 {
                 // Ancestor content_lens inside ListRiding: at scroll_y=2000 screen y=300, h=80 (clear of sheet -> dy=0).
-                let _ = row.content_lens(view::Live::Is(paint::ContentLens::{ blur: 4.0, refraction: 0.2, bezel: 3.0, alpha: 1.0 }))
+                row.content_lens(view::Live::Is(paint::ContentLens::{ blur: 4.0, refraction: 0.2, bezel: 3.0, alpha: 1.0 }))
                 let _ = row.box(fn(pic : view::View) {
                   let _ = pic
                   .width(view::Live::Is(Some(200.0)))
@@ -1713,8 +1713,8 @@ test "over_scrim 16: half-clipped rounded item at bottom of scrolled ListRiding 
       // Bottom sheet at top=520, tall=80 in a 400x600 window.
       tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((520.0, 80.0)) })
       // List viewport occupies y=[60, 500) (height=440).
-      let _ = root.box(fn(col : view::View) {
-        let _ = col
+      root.box(fn(col : view::View) {
+        col
         .over_at(view::Live::Is((Some(0.0), Some(60.0), None, None)))
         .width(view::Live::Is(Some(400.0)))
         .height(view::Live::Is(Some(440.0)))
@@ -1722,14 +1722,14 @@ test "over_scrim 16: half-clipped rounded item at bottom of scrolled ListRiding 
         let _ = col.scrolls(scroll, fn(rows : view::View) {
           for r in 0..<20 {
             let row_idx = r
-            let _ = rows.box(fn(row : view::View) {
-              let _ = row.width(view::Live::Is(Some(380.0))).height(view::Live::Is(Some(140.0)))
+            rows.box(fn(row : view::View) {
+              row.width(view::Live::Is(Some(380.0))).height(view::Live::Is(Some(140.0)))
               if row_idx == 10 {
                 // Unscrolled y = 60 + 1400 = 1460. At scroll_y = 1040 -> screen y = 420, h = 140 -> [420, 560),
                 // half-clipped by list bottom h3 = 500!
                 // With floor top=520: dy = 520 - 12 - 560 = -52 -> lifted to [368, 508).
                 let _ = row.box(fn(frame : view::View) {
-                  let _ = frame
+                  frame
                   .width(view::Live::Is(Some(240.0)))
                   .height(view::Live::Is(Some(140.0)))
                   .radius(view::Live::Is(12.0))
@@ -1779,7 +1779,7 @@ test "over_scrim 17: startup over_scrim_floor survives opening second window and
   over_scrim_floor.v = fn(_c : Ctx) { Some((220.0, 180.0)) }
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(lifted : view::View) {
+      root.box(fn(lifted : view::View) {
         let _ = lifted
         .over_at(view::Live::Is((Some(20.0), Some(200.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
@@ -1812,7 +1812,7 @@ test "over_scrim 17: startup over_scrim_floor survives opening second window and
   // 3. Opening second desktop window must preserve startup over_scrim_floor (not reset it to None)!
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
-      let _ = root.box(fn(lifted_b : view::View) {
+      root.box(fn(lifted_b : view::View) {
         let _ = lifted_b
         .over_at(view::Live::Is((Some(20.0), Some(200.0), None, None)))
         .width(view::Live::Is(Some(100.0)))
@@ -1827,7 +1827,7 @@ test "over_scrim 17: startup over_scrim_floor survives opening second window and
   })
   let wid_b = window_open_here("win-floor-default")
   os_check(wid_b > 0, "window B opened")
-  let _ = window_frame(wid_b, 400.0, 400.0, 2.0, 40.0)
+  window_frame(wid_b, 400.0, 400.0, 2.0, 40.0)
   in_window(wid_b, fn() {
     let sc_b = view_scene_last()
     let lb = find_rect_index_by_rgb(sc_b, c_lifted)
@@ -1847,18 +1847,18 @@ test "over_scrim 18: blur ancestor and bordered over_scrim in LAST row of scroll
   let t = Tester::tree(
     fn(root : view::View) {
       tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((420.0, 180.0)) })
-      let _ = root.box(fn(col : view::View) {
-        let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+      root.box(fn(col : view::View) {
+        col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
         let _ = col.scrolls(scroll, fn(rows : view::View) {
           for r in 0..<30 {
             let row_idx = r
-            let _ = rows.box(fn(row : view::View) {
-              let _ = row.width(view::Live::Is(Some(380.0))).height(view::Live::Is(Some(100.0)))
+            rows.box(fn(row : view::View) {
+              row.width(view::Live::Is(Some(380.0))).height(view::Live::Is(Some(100.0)))
               if row_idx == 29 {
                 // Last row: unscrolled y=2900, scroll_y=2400 -> screen y=500.
-                let _ = row.blur(view::Live::Is(5.0))
+                row.blur(view::Live::Is(5.0))
                 let _ = row.box(fn(pic : view::View) {
-                  let _ = pic
+                  pic
                   .width(view::Live::Is(Some(200.0)))
                   .height(view::Live::Is(Some(80.0)))
                   .ground(view::Live::Is(c_item))

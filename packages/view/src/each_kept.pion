@@ -63,7 +63,7 @@ fn NestedPool::add_holding(self : NestedPool, v : View) -> Unit {
 fn NestedPool::remove_holding(self : NestedPool, v : View) -> Unit {
   match collections::arr_search_by(self.holding, fn(x) { x.same(v) }) {
     Some(i) => {
-      collections::arr_remove(self.holding, i) |> ignore
+      collections::arr_remove(self.holding, i)
       if self.holding.is_empty() {
         self.holding = []
       }
@@ -115,7 +115,7 @@ fn each_kept_park_immediate(slot : View, v : View, row_id : Int) -> Option[Parke
 
 ///|
 fn each_kept_park_holding(slot : View, pool : NestedPool, v : View, row_id : Int, still_kept : () -> Bool) -> Option[ParkedMeta] {
-  slot.park(v, rest=false) |> ignore
+  slot.park(v, rest=false)
   guard v.alive() && slot.tree.nodes[v.at].parent < 0 else { return Option::None }
   let m = ParkedMeta::{ v: v, row_id: row_id, wakes: [], holding: true }
   pool.add_holding(v)

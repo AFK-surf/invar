@@ -7,7 +7,7 @@ test "reduced_motion: View::show(leave=...) and View::pick(leave=/leave_of=...) 
   let pick_b = signals::signal(0)
 
   let t = Tree::new(fn(root : View) {
-    let _ = root.width(Live::Is(Some(400.0))).height(Live::Is(Some(300.0)))
+    root.width(Live::Is(Some(400.0))).height(Live::Is(Some(300.0)))
     root.show(fn() { show_on.get() }, leave=340.0, fn(s : View) {
       let _ = s.width(Live::Is(Some(120.0))).height(Live::Is(Some(40.0))).words(Live::Is("OverlayBody"))
     })
@@ -23,26 +23,26 @@ test "reduced_motion: View::show(leave=...) and View::pick(leave=/leave_of=...) 
     )
   })
   t.reduces_motion(fn() { reduced.v })
-  let _ = t.frame(400.0, 300.0, now=0.0)
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.frame(400.0, 300.0, now=0.0)
+  t.frame(400.0, 300.0, now=16.0)
 
   // Normal motion: closing show schedules a leave wake.
   show_on.set(false)
-  let _ = t.frame(400.0, 300.0, now=32.0)
+  t.frame(400.0, 300.0, now=32.0)
   debug_assert(t.wake() is Some(_), "normal motion View::show(leave=340) must schedule a leave wake")
-  let _ = t.frame(400.0, 300.0, now=500.0)
+  t.frame(400.0, 300.0, now=500.0)
   debug_assert(t.wake() is Option::None, "normal motion View::show must settle after leave duration")
 
   // Re-open, then toggle reduced_motion=true at runtime after mount.
   show_on.set(true)
-  let _ = t.frame(400.0, 300.0, now=516.0)
-  let _ = t.frame(400.0, 300.0, now=532.0)
+  t.frame(400.0, 300.0, now=516.0)
+  t.frame(400.0, 300.0, now=532.0)
   reduced.v = true
 
   show_on.set(false)
   pick_a.set(1)
   pick_b.set(1)
-  let _ = t.frame(400.0, 300.0, now=548.0)
+  t.frame(400.0, 300.0, now=548.0)
   debug_assert(t.wake() is Option::None, "reduced_motion must unmount show(leave=340) and switch pick(leave=/leave_of=) in 1 frame with zero pending wake")
 
   let mut saw_overlay = false
@@ -64,9 +64,9 @@ test "reduced_motion: View::show(leave=...) and View::pick(leave=/leave_of=...) 
   // Toggle reduced_motion back to false: normal leave animation resumes.
   reduced.v = false
   show_on.set(true)
-  let _ = t.frame(400.0, 300.0, now=564.0)
+  t.frame(400.0, 300.0, now=564.0)
   show_on.set(false)
-  let _ = t.frame(400.0, 300.0, now=580.0)
+  t.frame(400.0, 300.0, now=580.0)
   debug_assert(t.wake() is Some(_), "restoring reduced_motion=false must restore normal leave timer")
 
   t.dispose()

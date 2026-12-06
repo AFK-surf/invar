@@ -8,10 +8,10 @@ fn skip_at_scene(root : view::View, scroll : view::Scroll, marked : signals::Sig
     for i in 0..<96 {
       let row = i
       body.box(fn(card : view::View) {
-        card.height(.Is(Some(30.0))).bg(0xE0E8F4FFL) |> ignore
+        card.height(.Is(Some(30.0))).bg(0xE0E8F4FFL)
         if row == 0 {
-          card.clip().ring(.Is((2.0, 1.0, 0x224466FFL))) |> ignore
-          card.glass(.Is(Some(paint::Glass::frosted(blur=8.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL)))) |> ignore
+          card.clip().ring(.Is((2.0, 1.0, 0x224466FFL)))
+          card.glass(.Is(Some(paint::Glass::frosted(blur=8.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL))))
           card.box(fn(label) { label.words(.Is("First row")) |> ignore }) |> ignore
         } else if row == 1 {
           card.turn(.Is(0.09)).shadow(.Is((4.0, 2.0, 0x00000066L))) |> ignore
@@ -30,7 +30,7 @@ fn skip_at_scene(root : view::View, scroll : view::Scroll, marked : signals::Sig
         } else {
           card.box(fn(leaf) { leaf.height(.Is(Some(8.0))).bg(0x77AACCFFL) |> ignore }) |> ignore
         }
-      }) |> ignore
+      })
     }
   }, scroll=scroll) |> ignore
 }
@@ -78,7 +78,7 @@ test "view skip at: scrolled containment protects the scroller and its ancestors
         body.box(fn(leaf) { ids.push(leaf.words(.Is("Scrolled content")).id()) }) |> ignore
       })
       ids.push(scroller.id())
-    }) |> ignore
+    })
     root.box(fn(sibling) { ids.push(sibling.words(.Is("Sibling")).id()) }) |> ignore
   })
   let tree = collections::opt_unwrap(view_tree())
@@ -119,19 +119,19 @@ test "view skip at: mount and keyed reorder leave over 38000 offscreen leaves ou
   let distant : Array[view::NodeId] = []
   let visible : Array[view::NodeId] = []
   let t = Tester::tree(fn(root) {
-    root.clip() |> ignore
+    root.clip()
     root.each(fn() { items.get() }, fn(i) { i }, fn(row, item) {
       let index = item.untracked()
-      row.row(.Is(true)).height(.Is(Some(20.0))).shrink(.Is(0.0)) |> ignore
+      row.row(.Is(true)).height(.Is(Some(20.0))).shrink(.Is(0.0))
       for i in 0..<13 {
         row.box(fn(leaf) {
-          leaf.width(.Is(Some(8.0))).height(.Is(Some(8.0))).bg(0x336699FFL) |> ignore
+          leaf.width(.Is(Some(8.0))).height(.Is(Some(8.0))).bg(0x336699FFL)
           if index >= 25 {
             distant.push(leaf.id())
           } else if index == 4 && i == 0 {
             visible.push(leaf.id())
           }
-        }) |> ignore
+        })
       }
     }, at_once=true)
   }, w=400.0, h=160.0, keeps_sources=false)
@@ -151,18 +151,18 @@ test "view skip at: mount and keyed reorder leave over 38000 offscreen leaves ou
 test "view skip at: the first distant sibling closes the preceding clip, ring and glass" {
   let distant : Array[view::NodeId] = []
   let t = Tester::tree(fn(root) {
-    root.clip() |> ignore
+    root.clip()
     root.box(fn(panel) {
       panel.height(.Is(Some(32.0))).clip()
         .ring(.Is((2.0, 1.0, 0x225588FFL)))
-        .glass(.Is(Some(paint::Glass::frosted(blur=5.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL)))) |> ignore
+        .glass(.Is(Some(paint::Glass::frosted(blur=5.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL))))
       panel.box(fn(leaf) { leaf.words(.Is("Clipped")) |> ignore }) |> ignore
-    }) |> ignore
+    })
     for _ in 0..<6 {
       root.box(fn(leaf) {
-        leaf.height(.Is(Some(8.0))).bg(0x5577AAFFL).offset(.Is((0.0, 1200.0))) |> ignore
+        leaf.height(.Is(Some(8.0))).bg(0x5577AAFFL).offset(.Is((0.0, 1200.0)))
         distant.push(leaf.id())
-      }) |> ignore
+      })
     }
   }, w=400.0, h=160.0)
   t.frame(ms=16.0)
@@ -180,14 +180,14 @@ test "view skip at: an old block keeps its leaf on the visitor path after moving
   let offset = signals::signal(0.0)
   let ids : Array[view::NodeId] = []
   let t = Tester::tree(fn(root) {
-    root.clip() |> ignore
+    root.clip()
     for _ in 0..<2 {
       root.box(fn(leaf) {
         leaf.height(.Is(Some(14.0)))
           .ground(.By(fn() { if offset.get() == 0.0 { 0x335588FFL } else { 0x5577AAFFL } }))
-          .offset(.By(fn() { (0.0, offset.get()) })) |> ignore
+          .offset(.By(fn() { (0.0, offset.get()) }))
         ids.push(leaf.id())
-      }) |> ignore
+      })
     }
   }, w=400.0, h=160.0)
   let id = ids[0]
@@ -210,25 +210,25 @@ test "view skip at: a scroll viewport fade allows cold culling and closes at the
   let following : Array[view::NodeId] = []
   let viewports : Array[view::NodeId] = []
   let t = Tester::tree(fn(root) {
-    root.clip() |> ignore
+    root.clip()
     let pane = root.scroll_box(fn(body) {
       body.each(fn() { items.get() }, fn(i) { i }, fn(row, item) {
         let index = item.untracked()
-        row.row(.Is(true)).height(.Is(Some(20.0))).shrink(.Is(0.0)) |> ignore
+        row.row(.Is(true)).height(.Is(Some(20.0))).shrink(.Is(0.0))
         for _ in 0..<13 {
           row.box(fn(leaf) {
-            leaf.width(.Is(Some(8.0))).height(.Is(Some(8.0))).bg(0x336699FFL) |> ignore
+            leaf.width(.Is(Some(8.0))).height(.Is(Some(8.0))).bg(0x336699FFL)
             if index >= 25 { distant.push(leaf.id()) }
-          }) |> ignore
+          })
         }
       }, at_once=true)
     }, scroll=view::Scroll::new())
     viewports.push(pane.id())
     for _ in 0..<4 {
       root.box(fn(leaf) {
-        leaf.height(.Is(Some(8.0))).bg(0x5577AAFFL).offset(.Is((0.0, 1200.0))) |> ignore
+        leaf.height(.Is(Some(8.0))).bg(0x5577AAFFL).offset(.Is((0.0, 1200.0)))
         following.push(leaf.id())
-      }) |> ignore
+      })
     }
   }, w=400.0, h=160.0, keeps_sources=false, scroll_each_limit=0)
   let tree = collections::opt_unwrap(view_tree())
@@ -252,16 +252,16 @@ test "view skip at: a scroll viewport fade allows cold culling and closes at the
 test "view skip at: a fade without its own clip closes before distant siblings" {
   let distant : Array[view::NodeId] = []
   let t = Tester::tree(fn(root) {
-    root.clip() |> ignore
+    root.clip()
     root.box(fn(panel) {
-      panel.height(.Is(Some(24.0))).fades(.Is((0.0, 8.0, 0.0, 8.0))) |> ignore
+      panel.height(.Is(Some(24.0))).fades(.Is((0.0, 8.0, 0.0, 8.0)))
       panel.box(fn(child) { child.height(.Is(Some(16.0))).bg(0x224466FFL) |> ignore }) |> ignore
-    }) |> ignore
+    })
     for _ in 0..<3 {
       root.box(fn(leaf) {
-        leaf.height(.Is(Some(8.0))).offset(.Is((0.0, 1200.0))).bg(0x5577AAFFL) |> ignore
+        leaf.height(.Is(Some(8.0))).offset(.Is((0.0, 1200.0))).bg(0x5577AAFFL)
         distant.push(leaf.id())
-      }) |> ignore
+      })
     }
   }, w=400.0, h=160.0)
   t.frame(ms=16.0)
@@ -279,24 +279,24 @@ fn skip_at_flat_leaves(words : Bool) -> Unit {
   let flipped = signals::signal(false)
   let distant : Array[view::NodeId] = []
   let t = Tester::tree(fn(root) {
-    root.clip() |> ignore
+    root.clip()
     root.box(fn(marker) {
       marker.height(.Is(Some(20.0))).shrink(.Is(0.0)).ground(.By(fn() {
         if flipped.get() { 0x335588FFL } else { 0L }
       })) |> ignore
-    }) |> ignore
+    })
     for i in 0..<3000 {
       let distant_leaf = i >= 40
       root.box(fn(leaf) {
-        leaf.height(.Is(Some(20.0))).shrink(.Is(0.0)).bg(0x5577AAFFL) |> ignore
+        leaf.height(.Is(Some(20.0))).shrink(.Is(0.0)).bg(0x5577AAFFL)
         if words {
           leaf.words(.Is("Row")) |> ignore
         }
         if distant_leaf {
-          leaf.offset(.Is((0.0, 1200.0))) |> ignore
+          leaf.offset(.Is((0.0, 1200.0)))
           distant.push(leaf.id())
         }
-      }) |> ignore
+      })
     }
   }, w=400.0, h=820.0, keeps_sources=false)
   let tree = collections::opt_unwrap(view_tree())
@@ -324,9 +324,9 @@ test "view skip at: flat offscreen words stay uncached past the ride threshold" 
 test "view skip at: an empty ride can be kept without a host group" {
   let ids : Array[view::NodeId] = []
   let t = Tester::tree(fn(root) {
-    root.clip() |> ignore
+    root.clip()
     root.box(fn(leaf) {
-      leaf.offset(.Is((0.0, 1200.0))).words(.Is("Offscreen")) |> ignore
+      leaf.offset(.Is((0.0, 1200.0))).words(.Is("Offscreen"))
       ids.push(leaf.id())
     }) |> ignore
   }, w=400.0, h=160.0, begun=fn() { view_skip_enabled.v = false })

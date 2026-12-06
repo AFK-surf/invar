@@ -11,7 +11,7 @@ fn frame_pace_test_rates(make : (view::View) -> Unit, n~ : Int) -> Array[Double]
     h=300.0,
     tree=fn(root : view::View) {
       let _ = root.box(fn(v : view::View) {
-        let _ = v.width(view::Live::Is(Some(14.0)))
+        v.width(view::Live::Is(Some(14.0)))
           .height(view::Live::Is(Some(14.0)))
           .ground(view::Live::Is(0x3366CCFFL))
         make(v)

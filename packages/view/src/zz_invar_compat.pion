@@ -202,7 +202,7 @@ pub fn array_remove[T](arr : Array[T], idx : Int) -> T {
     arr[i] = arr[i + 1]
     i += 1
   }
-  let _ = arr.pop()
+  arr.pop()
   v
 }
 
@@ -210,7 +210,7 @@ pub fn array_remove[T](arr : Array[T], idx : Int) -> T {
 pub fn array_truncate[T](arr : Array[T], len : Int) -> Unit {
   let target = if len < 0 { 0 } else { len }
   while arr.length() > target {
-    let _ = arr.pop()
+    arr.pop()
   }
 }
 
@@ -592,7 +592,7 @@ pub fn Tree::group_alpha_of(self : Tree, id : NodeId) -> Double {
 
 /// Priority key handler queried before keymap bindings, focused fields, and regular `View::on_key`.
 pub fn View::on_key_first(self : View, f : (Key) -> Bool) -> View {
-  let _ = self.on_key(f)
+  self.on_key(f)
   match self.live() {
     Some(n) => n.input_mut().key_first = true
     _ => ()
@@ -1113,7 +1113,7 @@ pub fn View::show_scoped(
     if owner.id() == host.id() {
       return
     }
-    let _ = slot.inherit_context_from(owner)
+    slot.inherit_context_from(owner)
     if owner.leaving_now() {
       away.set(true)
     }
@@ -1486,7 +1486,7 @@ pub fn View::memo_by[T](self : View, f : () -> T, same : (T, T) -> Bool, loc~ : 
     fn(a : T, b : T) -> Bool { prev_read_clock.v == read_clock.v && same(a, b) },
     loc,
   )
-  let _ = self.owns(fn() -> Unit { c.dispose() })
+  self.owns(fn() -> Unit { c.dispose() })
   fn() -> T {
     let v = c.get()
     if read_clock.v {
@@ -1511,7 +1511,7 @@ pub fn View::scroll_box(
     None => Scroll::new()
   }
   self.box(fn(vp : View) {
-    let _ = vp.scrolls(s, body, slop?=slop, bar?=bar, fill=false)
+    vp.scrolls(s, body, slop?=slop, bar?=bar, fill=false)
     if fill {
       let _ = vp.fill(loc=loc)
     }
@@ -1651,7 +1651,7 @@ pub fn View::in_margin(
   let id = self.id()
   self.tree.perf_aux().margin_items.set(id, MarginItem::{ group: group.id(), gap, clear, anchor })
   let place = fn() { self.tree.place_marked_at(self.at) }
-  self.on_leaving(place).on_back(place) |> ignore
+  self.on_leaving(place).on_back(place)
   self.owns(fn() {
     match self.tree.perf_aux_opt() {
       Some(aux) => aux.margin_items.remove(id)
@@ -2042,7 +2042,7 @@ fn Tree::quiet_cycles_at(self : Tree, at : Int) -> Bool {
   match self.quiet_cycles_opt() {
     Option::None => false
     Some((c, s, nodes)) => {
-      let _ = s.get()
+      s.get()
       if c.v == 0 {
         return false
       }
@@ -2106,7 +2106,7 @@ fn Tree::cycle_extra_clear(self : Tree) -> Unit {
 pub fn View::quiet_cycles(self : View, into quiet : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::QuietCycles.ord())
-  let _ = self.tree.quiet_cycles_ensure()
+  self.tree.quiet_cycles_ensure()
   let set = fn(q : Bool) {
     guard self.live() is Some(_) else { return }
     guard self.tree.quiet_cycles_set_node(self.at, q) else { return }
@@ -2183,7 +2183,7 @@ pub fn View::clip_out(
       clip_outs.remove(id)
       tree.paint_map_clear(id.at, paint_map_clip_out)
     }
-  }) |> ignore
+  })
   self.bind(loc=loc, .ClipOut, cutout, .Paint, fn(c) {
     match c {
       Some(v) => {

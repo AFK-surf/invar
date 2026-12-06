@@ -23,14 +23,14 @@ fn build_benchmark_im_scene(
   let _ = split_shell_node(
     root,
     fn(sb : view::View) -> Unit {
-      let _ = sb.padding(view::Live::Is((12.0, 14.0, 12.0, 12.0))).gap(view::Live::Is(10.0))
-      let _ = sb.box(fn(hdr : view::View) -> Unit {
-        let _ = hdr
+      sb.padding(view::Live::Is((12.0, 14.0, 12.0, 12.0))).gap(view::Live::Is(10.0))
+      sb.box(fn(hdr : view::View) -> Unit {
+        hdr
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Between))
         .rigid()
-        let _ = hdr.box(fn(t : view::View) -> Unit {
+        hdr.box(fn(t : view::View) -> Unit {
           let _ = t
           .words(view::Live::Is("Messages"), look=words_at(18.0, weight=700))
           .ink(view::Live::By(fn() { surface().ink }))
@@ -48,14 +48,14 @@ fn build_benchmark_im_scene(
           pad_x=10.5,
         )
       })
-      let _ = liquid_text_field_node(
+      liquid_text_field_node(
         sb,
         search_field,
         placeholder="Search channels",
         flat=true,
       )
       let _ = ui::scroll_box(sb, fn(list : view::View) -> Unit {
-        let _ = list.gap(view::Live::Is(4.0))
+        list.gap(view::Live::Is(4.0))
         let rooms : Array[(String, String, Int, Bool)] = [
           ("#liquid-glass", "2m", 3, true),
           ("#design-review", "14m", 0, false),
@@ -64,18 +64,18 @@ fn build_benchmark_im_scene(
         ]
         for item in rooms {
           let (name, stamp, unread, selected) = item
-          let _ = list.box(fn(row : view::View) -> Unit {
-            let _ = row
+          list.box(fn(row : view::View) -> Unit {
+            row
             .row(view::Live::Is(true))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Between))
             .padding(view::Live::Is((8.0, 8.0, 11.0, 8.0)))
             .radius(view::Live::Is(20.0))
             .ground(view::Live::By(fn() { if selected { surface().row_selected } else { clear } }))
-            let _ = row.box(fn(lhs : view::View) -> Unit {
-              let _ = lhs.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(8.0))
-              let _ = lhs.box(fn(av : view::View) -> Unit {
-                let _ = av
+            row.box(fn(lhs : view::View) -> Unit {
+              lhs.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(8.0))
+              lhs.box(fn(av : view::View) -> Unit {
+                av
                 .width(view::Live::Is(Some(24.0)))
                 .height(view::Live::Is(Some(24.0)))
                 .radius(view::Live::Is(12.0))
@@ -97,8 +97,8 @@ fn build_benchmark_im_scene(
               })
             })
             let _ = row.box(fn(rhs : view::View) -> Unit {
-              let _ = rhs.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(6.0)).shrink(view::Live::Is(0.0))
-              let _ = rhs.box(fn(tm : view::View) -> Unit {
+              rhs.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(6.0)).shrink(view::Live::Is(0.0))
+              rhs.box(fn(tm : view::View) -> Unit {
                 let _ = tm
                 .words(view::Live::Is(stamp), look=words_at(11.0))
                 .ink(view::Live::By(fn() { surface().ink_tertiary }))
@@ -119,12 +119,12 @@ fn build_benchmark_im_scene(
       let _ = page_shell_node(
         dt,
         fn(feed : view::View) -> Unit {
-          let _ = feed.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(12.0))
+          feed.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(12.0))
           // Outgoing Apple blue bubble near top (scrolls under top glass bar)
-          let _ = feed.box(fn(r : view::View) -> Unit {
-            let _ = r.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::End))
+          feed.box(fn(r : view::View) -> Unit {
+            r.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::End))
             let _ = r.box(fn(bub : view::View) -> Unit {
-              let _ = bub
+              bub
               .max_width(view::Live::Is(Some(420.0)))
               .padding(view::Live::Is((14.0, 10.0, 14.0, 10.0)))
               .radius(view::Live::Is(18.0))
@@ -140,10 +140,10 @@ fn build_benchmark_im_scene(
             })
           })
           // Incoming solid card bubble
-          let _ = feed.box(fn(r : view::View) -> Unit {
-            let _ = r.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Start))
+          feed.box(fn(r : view::View) -> Unit {
+            r.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Start))
             let _ = r.box(fn(bub : view::View) -> Unit {
-              let _ = bub
+              bub
               .max_width(view::Live::Is(Some(460.0)))
               .padding(view::Live::Is((14.0, 10.0, 14.0, 10.0)))
               .radius(view::Live::Is(18.0))
@@ -160,21 +160,21 @@ fn build_benchmark_im_scene(
             })
           })
           // Native SF Mono CodeBlock
-          let _ = surface_code_block_node(
+          surface_code_block_node(
             feed,
             fn() { "<lg::PageShell in={root} bottom={fn(b) { <lg::ComposerBar in={b} field={f} /> }} />" },
             lang=fn() { "pion" },
           )
           // Decision card with prominent primary + flat secondary button
-          let _ = surface_card_node(
+          surface_card_node(
             feed,
             fn(c : view::View) -> Unit {
-              let _ = c.box(fn(h : view::View) -> Unit {
+              c.box(fn(h : view::View) -> Unit {
                 let _ = h
                 .words(view::Live::Is("Approve Step 3 Release?"), look=words_at(15.0, weight=600))
                 .ink(view::Live::By(fn() { surface().ink }))
               })
-              let _ = c.box(fn(s : view::View) -> Unit {
+              c.box(fn(s : view::View) -> Unit {
                 let _ = s
                 .words(
                   view::Live::Is("Verified zero nested glass, 36pt hit targets, and 2x Metal refraction."),
@@ -183,8 +183,8 @@ fn build_benchmark_im_scene(
                 .ink(view::Live::By(fn() { surface().ink_secondary }))
               })
               let _ = c.box(fn(acts : view::View) -> Unit {
-                let _ = acts.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-                let _ = liquid_button_node(acts, fn() { "Approve" }, fn() -> Unit { () }, prominent=true)
+                acts.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+                liquid_button_node(acts, fn() { "Approve" }, fn() -> Unit { () }, prominent=true)
                 let _ = liquid_button_node(acts, fn() { "Revise" }, fn() -> Unit { () }, flat=true)
               })
             },
@@ -194,10 +194,10 @@ fn build_benchmark_im_scene(
             label=fn() { "Decision" },
           )
           // Outgoing Apple blue bubble near bottom (scrolls under ComposerBar glass)
-          let _ = feed.box(fn(r : view::View) -> Unit {
-            let _ = r.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::End))
+          feed.box(fn(r : view::View) -> Unit {
+            r.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::End))
             let _ = r.box(fn(bub : view::View) -> Unit {
-              let _ = bub
+              bub
               .max_width(view::Live::Is(Some(420.0)))
               .padding(view::Live::Is((14.0, 10.0, 14.0, 10.0)))
               .radius(view::Live::Is(18.0))
@@ -214,7 +214,7 @@ fn build_benchmark_im_scene(
           })
           // Extra trailing spacer message to ensure positive scroll reach
           let _ = feed.box(fn(pad_msg : view::View) -> Unit {
-            let _ = pad_msg
+            pad_msg
             .height(view::Live::Is(Some(240.0)))
             .radius(view::Live::Is(18.0))
             .padding(view::Live::Is((14.0, 12.0, 14.0, 12.0)))
@@ -239,12 +239,12 @@ fn build_benchmark_im_scene(
             l,
             fn(p : view::View) -> Unit {
               let _ = p.box(fn(inner : view::View) -> Unit {
-                let _ = inner
+                inner
                 .row(view::Live::Is(true))
                 .lines_up(view::Live::Is(Some(view::Along::Middle)))
                 .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
                 .gap(view::Live::Is(6.0))
-                let _ = icon_node(inner, IconKind::Hash, size=14.0, ink=fn() { surface().accent })
+                icon_node(inner, IconKind::Hash, size=14.0, ink=fn() { surface().accent })
                 let _ = inner.box(fn(t : view::View) -> Unit {
                   let _ = t
                   .words(view::Live::Is("liquid-glass"), look=words_at(14.0, weight=600, lines=1))
@@ -260,7 +260,7 @@ fn build_benchmark_im_scene(
           let _ = liquid_bar_pill_group_node(
             tr,
             fn(p : view::View) -> Unit {
-              let _ = liquid_button_node(
+              liquid_button_node(
                 p,
                 fn() { "Search" },
                 fn() -> Unit { () },
@@ -273,8 +273,8 @@ fn build_benchmark_im_scene(
               p.show(
                 fn() { !is_narrow() },
                 fn(extra : view::View) -> Unit {
-                  let _ = extra.row(view::Live::Is(true)).gap(view::Live::Is(2.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-                  let _ = liquid_button_node(
+                  extra.row(view::Live::Is(true)).gap(view::Live::Is(2.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+                  liquid_button_node(
                     extra,
                     fn() { "Pin" },
                     fn() -> Unit { () },
@@ -297,7 +297,7 @@ fn build_benchmark_im_scene(
                 },
                 at_once=true,
               )
-              let _ = liquid_button_node(
+              liquid_button_node(
                 p,
                 fn() { "Members" },
                 fn() -> Unit { () },
@@ -356,10 +356,10 @@ test "lg_vector_icons_all_32_and_back_button_hit_area" {
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
       ui::set_tree_theme(ui_theme)
-      let _ = root.ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(12.0))
+      root.ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(12.0))
       let _ = root.box(fn(row : view::View) -> Unit {
-        let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-        let _ = liquid_back_button_node(row, fn() { clicks.set(clicks.untracked() + 1) })
+        row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        liquid_back_button_node(row, fn() { clicks.set(clicks.untracked() + 1) })
         let _ = liquid_back_button_node(row, fn() { clicks.set(clicks.untracked() + 10) }, label=fn() { "Inbox" })
       })
     },
@@ -384,22 +384,22 @@ test "lg_toggle_and_slider_36pt_hit_area_zero_room_faults" {
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
       ui::set_tree_theme(ui_theme)
-      let _ = root.ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(20.0))
+      root.ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(20.0))
       let _ = surface_card_node(
         root,
         fn(card : view::View) -> Unit {
-          let _ = card.gap(view::Live::Is(14.0))
-          let _ = card.box(fn(hdr : view::View) -> Unit {
+          card.gap(view::Live::Is(14.0))
+          card.box(fn(hdr : view::View) -> Unit {
             let _ = hdr.words(view::Live::Is("System Controls"), look=words_at(15.0, weight=600)).ink(view::Live::By(fn() { surface().ink }))
           })
-          let _ = card.box(fn(row : view::View) -> Unit {
-            let _ = row.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-            let _ = row.box(fn(w : view::View) -> Unit {
+          card.box(fn(row : view::View) -> Unit {
+            row.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+            row.box(fn(w : view::View) -> Unit {
               let _ = w.words(view::Live::Is("Wi-Fi"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
             })
             let _ = liquid_toggle_node(row, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Wi-Fi" })
           })
-          let _ = liquid_slider_node(card, fn() { level.get() }, fn(v) { level.set(v) }, fn() { "Brightness" })
+          liquid_slider_node(card, fn() { level.get() }, fn(v) { level.set(v) }, fn() { "Brightness" })
           let _ = card.box(fn(ftr : view::View) -> Unit {
             let _ = ftr.words(view::Live::Is("36pt vertical touch targets active."), look=words_at(12.0)).ink(view::Live::By(fn() { surface().ink_secondary }))
           })
@@ -426,8 +426,8 @@ test "lg_code_block_sf_mono_and_custom_runs" {
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
       ui::set_tree_theme(ui_theme)
-      let _ = root.ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).gap(view::Live::Is(12.0))
-      let _ = surface_code_block_node(root, fn() { "let x = 42" }, lang=fn() { "pion" })
+      root.ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).gap(view::Live::Is(12.0))
+      surface_code_block_node(root, fn() { "let x = 42" }, lang=fn() { "pion" })
       let _ = surface_code_block_node(
         root,
         fn() { "pub fn hi() -> Unit" },
@@ -514,8 +514,8 @@ fn ps_island_page(
     fn(feed : view::View) -> Unit {
       // Padding set by `body` must not override the shell's automatic insets: with a bare title the
       // card would otherwise sit under the title and fail the `words_over` craft gate below.
-      let _ = feed.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(12.0))
-      let _ = surface_card_node(
+      feed.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(12.0))
+      surface_card_node(
         feed,
         fn(c : view::View) -> Unit {
           let _ = c.box(fn(w : view::View) -> Unit {
@@ -649,11 +649,11 @@ test "lg_composer_bar_scrolled_text_under_glass_passes_words_over" {
       let _ = page_shell_node(
         root,
         fn(feed : view::View) -> Unit {
-          let _ = feed.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(6.0))
+          feed.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(6.0))
           let mut k = 0
           while k < 60 {
             let line = "Message line \{k} glides under the composer glass."
-            let _ = feed.box(fn(w : view::View) -> Unit {
+            feed.box(fn(w : view::View) -> Unit {
               let _ = w.words(view::Live::Is(line), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
             })
             k += 1
@@ -728,17 +728,17 @@ test "lg_page_shell_bottom_seam_occludes_scrolled_button_slivers" {
       let _ = page_shell_node(
         root,
         fn(feed : view::View) -> Unit {
-          let _ = feed.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(12.0))
+          feed.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(12.0))
           let mut k = 0
           while k < 24 {
             let line = "Message \{k} with a reply action under it."
-            let _ = feed.box(fn(m : view::View) -> Unit {
-              let _ = m.gap(view::Live::Is(4.0))
-              let _ = m.box(fn(w : view::View) -> Unit {
+            feed.box(fn(m : view::View) -> Unit {
+              m.gap(view::Live::Is(4.0))
+              m.box(fn(w : view::View) -> Unit {
                 let _ = w.words(view::Live::Is(line), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
               })
               let _ = m.box(fn(row : view::View) -> Unit {
-                let _ = row.row(view::Live::Is(true))
+                row.row(view::Live::Is(true))
                 let _ = liquid_button_node(row, fn() { "Reply" }, fn() -> Unit { () }, flat=true, ghost=true, height=36.0)
               })
             })
@@ -817,17 +817,17 @@ fn ps_button_rows_page(
   let _ = page_shell_node(
     root,
     fn(feed : view::View) -> Unit {
-      let _ = feed.padding(view::Live::Is((16.0, 0.0, 16.0, 0.0))).gap(view::Live::Is(8.0))
+      feed.padding(view::Live::Is((16.0, 0.0, 16.0, 0.0))).gap(view::Live::Is(8.0))
       let mut k = 0
       while k < 40 {
         let name = "Row \{k}"
-        let _ = headless::button(
+        headless::button(
           feed,
           fn() { name },
           fn(_e) -> Unit { () },
           fn(b : view::View, btn : headless::Button) -> Unit {
             lg_focus_ring(b, fn() { btn.focus_shown() })
-            let _ = b
+            b
             .height(view::Live::Is(Some(44.0)))
             .shrink(view::Live::Is(0.0))
             .radius(view::Live::Is(10.0))
@@ -1105,27 +1105,27 @@ test "lg_context_auto_flat_in_content_and_overlays" {
     let t = ui::Tester::tree(
       fn(root : view::View) -> Unit {
         let _ = root.box(fn(stage : view::View) -> Unit {
-          let _ = stage.fill()
-          let _ = page_shell_node(
+          stage.fill()
+          page_shell_node(
             stage,
             fn(body : view::View) -> Unit {
-              let _ = body.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).gap(view::Live::Is(14.0))
-              let _ = surface_card_node(
+              body.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).gap(view::Live::Is(14.0))
+              surface_card_node(
                 body,
                 fn(c : view::View) -> Unit {
-                  let _ = c.box(fn(row : view::View) -> Unit {
-                    let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+                  c.box(fn(row : view::View) -> Unit {
+                    row.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
                     <Chip in={row} label="800" selected_by=>{dpi.get() == 800} on_press=>{ dpi.set(800) } />
                     <Chip in={row} label="1600" selected_by=>{dpi.get() == 1600} on_press=>{ dpi.set(1600) } />
                     <Chip in={row} label="Tag" selected={false} on_press=>{ () } on_remove={fn() -> Unit { () }} remove_label="Remove Tag" />
                   })
-                  let _ = c.box(fn(row : view::View) -> Unit {
-                    let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+                  c.box(fn(row : view::View) -> Unit {
+                    row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
                     <Stepper in={row} value_by=>{dpi.get()} on_change={fn(x : Int) -> Unit { dpi.set(x) }} min={200} max={4000} step={50} label="DPI" />
                     <Segmented in={row} labels={["Low", "Mid", "High"]} selected_by=>{lod.get()} on_select={fn(i : Int) -> Unit { lod.set(i) }} width={216.0} />
                   })
-                  let _ = c.box(fn(row : view::View) -> Unit {
-                    let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+                  c.box(fn(row : view::View) -> Unit {
+                    row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
                     <Button in={row} label="Reset" on_press=>{ dpi.set(800) } />
                     <Button in={row} label="Save" prominent={true} on_press=>{ () } />
                   })
@@ -1169,22 +1169,22 @@ test "lg_context_auto_flat_in_content_and_overlays" {
             fn() { sheet_open.set(false) },
             fn() { "Quick Tune" },
             fn(sb : view::View) -> Unit {
-              let _ = sb.gap(view::Live::Is(14.0))
-              let _ = sb.box(fn(row : view::View) -> Unit {
-                let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+              sb.gap(view::Live::Is(14.0))
+              sb.box(fn(row : view::View) -> Unit {
+                row.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
                 <Chip in={row} label="400" selected_by=>{sheet_dpi.get() == 400} on_press=>{ sheet_dpi.set(400) } />
                 <Chip in={row} label="800" selected_by=>{sheet_dpi.get() == 800} on_press=>{ sheet_dpi.set(800) } />
                 <Chip in={row} label="Removable" on_press=>{ () } on_remove={fn() -> Unit { () }} remove_label="Remove Removable" />
               })
               <Stepper in={sb} value_by=>{sheet_dpi.get()} on_change={fn(x : Int) -> Unit { sheet_dpi.set(x) }} min={200} max={4000} step={50} label="Sheet DPI" />
               <Segmented in={sb} labels={["Off", "Balanced", "Pro"]} selected_by=>{sheet_lod.get()} on_select={fn(i : Int) -> Unit { sheet_lod.set(i) }} width={220.0} />
-              let _ = sb.box(fn(row : view::View) -> Unit {
-                let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(10.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+              sb.box(fn(row : view::View) -> Unit {
+                row.row(view::Live::Is(true)).gap(view::Live::Is(10.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
                 <Button in={row} label="Sheet Cancel" on_press=>{ sheet_open.set(false) } />
                 <Button in={row} label="Sheet Done" prominent={true} on_press=>{ sheet_open.set(false) } />
               })
               <TextField in={sb} field={sheet_field} placeholder="Note" />
-              let _ = liquid_select_node(
+              liquid_select_node(
                 sb,
                 stage,
                 fn() { [LiquidSelectOption::new(label="Wired"), LiquidSelectOption::new(label="2.4 GHz")] },
@@ -1264,17 +1264,17 @@ test "lg_shadow_ladder_light_and_dark_no_legacy_heavy_shadow" {
     let to = ui::Tester::tree(
       fn(root : view::View) -> Unit {
         let _ = root.box(fn(col : view::View) -> Unit {
-          let _ = col.fill().padding(view::Live::Is((24.0, 24.0, 24.0, 24.0))).gap(view::Live::Is(20.0))
+          col.fill().padding(view::Live::Is((24.0, 24.0, 24.0, 24.0))).gap(view::Live::Is(20.0))
           <Panel in={col} floating={true} label="FloatPanel">
             <ui::Text text="Panel" size={13.0} />
           </Panel>
-          let _ = liquid_menu_panel_node(
+          liquid_menu_panel_node(
             col,
             fn() { [LiquidMenuEntry::item(label="Action", on_select=fn() { () })] },
             fn() { () },
           )
-          let _ = col.box(fn(p : view::View) -> Unit {
-            let _ = p.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(48.0)))
+          col.box(fn(p : view::View) -> Unit {
+            p.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(48.0)))
             let _ = liquid_popover_surface_decorate(p, radius=16.0)
           })
           <Sheet in={col} open_by=>{true} on_close=>{ () } title="Overlay Sheet" width={360.0}>
@@ -1316,26 +1316,26 @@ test "popover open over page text passes assert_apple_ui (glass shell covers wha
         let _ = page_shell_node(
           root,
           fn(body : view::View) -> Unit {
-            let _ = body.padding(view::Live::Is((24.0, 0.0, 24.0, 24.0))).gap(view::Live::Is(16.0))
-            let _ = liquid_popover_node(
+            body.padding(view::Live::Is((24.0, 0.0, 24.0, 24.0))).gap(view::Live::Is(16.0))
+            liquid_popover_node(
               body,
               root,
               fn() { open.get() },
               fn(v : Bool) -> Unit { open.set(v) },
               fn() { "Launch" },
               fn(trig : view::View, d : headless::Disclosure) -> Unit {
-                let _ = trig.radius(view::Live::Is(18.0))
+                trig.radius(view::Live::Is(18.0))
                 lg_focus_ring(trig, fn() { d.focus_shown() })
                 let _ = liquid_button_node(trig, fn() { "Launch" }, fn() { open.set(!open.untracked()) }, prominent=true, height=36.0)
               },
               fn() { "Before launch" },
               fn(pop : view::View) -> Unit {
-                let _ = pop.gap(view::Live::Is(10.0))
-                let _ = pop.box(fn(h : view::View) -> Unit {
+                pop.gap(view::Live::Is(10.0))
+                pop.box(fn(h : view::View) -> Unit {
                   let _ = h.words(view::Live::Is("Two mods are built for an older version"), look=words_at(15.0, weight=700, wrap=true))
                   .ink(view::Live::By(fn() { surface().ink }))
                 })
-                let _ = liquid_list_node(
+                liquid_list_node(
                   pop,
                   fn() {
                     [
@@ -1346,8 +1346,8 @@ test "popover open over page text passes assert_apple_ui (glass shell covers wha
                   flat=true,
                 )
                 let _ = pop.box(fn(f : view::View) -> Unit {
-                  let _ = f.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lies_along(view::Live::Is(view::Lies::End))
-                  let _ = liquid_button_node(f, fn() { "Launch anyway" }, fn() { open.set(false) }, flat=true, height=32.0)
+                  f.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lies_along(view::Live::Is(view::Lies::End))
+                  liquid_button_node(f, fn() { "Launch anyway" }, fn() { open.set(false) }, flat=true, height=32.0)
                   let _ = liquid_button_node(f, fn() { "Disable" }, fn() { open.set(false) }, flat=true, prominent=true, height=32.0)
                 })
               },
@@ -1360,7 +1360,7 @@ test "popover open over page text passes assert_apple_ui (glass shell covers wha
               body,
               fn(c : view::View) -> Unit {
                 for line in ["Character", "Compatibility check", "Launch options", "Clean caches before launch", "Minimize after launch"] {
-                  let _ = c.box(fn(w : view::View) -> Unit {
+                  c.box(fn(w : view::View) -> Unit {
                     let _ = w.words(view::Live::Is(line), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
                   })
                 }

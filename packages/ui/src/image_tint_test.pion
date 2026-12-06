@@ -161,17 +161,17 @@ test "image_vector_px: small SVGs cache distinct exact physical pixels, snap 1:1
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(r : view::View) -> Unit {
-        let _ = r.row(.Is(true))
+        r.row(.Is(true))
         // Odd 10.5pt left pad puts 24x24pt icon at x = 10.5pt (31.5px at 3x) -> must snap to whole device pixel.
-        let _ = r.box(fn(sp : view::View) -> Unit {
+        r.box(fn(sp : view::View) -> Unit {
           let _ = sp.width(.Is(Some(10.5))).height(.Is(Some(1.0)))
         })
-        let _ = r.box(fn(a : view::View) -> Unit {
+        r.box(fn(a : view::View) -> Unit {
           let _ = a.width(.Is(Some(24.0)))
             .height(.Is(Some(24.0)))
             .image(.Is(Some(("mem:shared-svg", "", 1024))))
         })
-        let _ = r.box(fn(b : view::View) -> Unit {
+        r.box(fn(b : view::View) -> Unit {
           let _ = b.width(.Is(Some(16.0)))
             .height(.Is(Some(16.0)))
             .image(.Is(Some(("mem:shared-svg", "", 1024))))
@@ -244,12 +244,12 @@ test "image_vector_px: 4-column fractional flex slots across 375/390/393/402pt a
     for ww in widths {
       let t = Tester::tree(
         fn(root : view::View) -> Unit {
-          let _ = root.padding(.Is((16.0, 16.0, 16.0, 16.0)))
+          root.padding(.Is((16.0, 16.0, 16.0, 16.0)))
           let _ = root.box(fn(bar : view::View) -> Unit {
-            let _ = bar.row(.Is(true)).width(.Is(Some(ww - 32.0))).height(.Is(Some(62.0))).padding(.Is((8.0, 0.0, 8.0, 0.0)))
+            bar.row(.Is(true)).width(.Is(Some(ww - 32.0))).height(.Is(Some(62.0))).padding(.Is((8.0, 0.0, 8.0, 0.0)))
             for _ in 0..<4 {
-              let _ = bar.box(fn(col : view::View) -> Unit {
-                let _ = col.grow(.Is(1.0)).height(.Is(Some(62.0))).lies_along(.Is(view::Lies::Middle)).lines_up(.Is(Some(view::Along::Middle)))
+              bar.box(fn(col : view::View) -> Unit {
+                col.grow(.Is(1.0)).height(.Is(Some(62.0))).lies_along(.Is(view::Lies::Middle)).lines_up(.Is(Some(view::Along::Middle)))
                 let _ = col.box(fn(ic : view::View) -> Unit {
                   let _ = ic.width(.Is(Some(24.0)))
                     .height(.Is(Some(24.0)))
@@ -297,8 +297,8 @@ test "image_vector_px: View::drawn_off(exact=true) glides subpixel-smoothly with
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(r : view::View) -> Unit {
-        let _ = r.row(.Is(true))
-        let _ = r.box(fn(sp : view::View) -> Unit {
+        r.row(.Is(true))
+        r.box(fn(sp : view::View) -> Unit {
           let _ = sp.width(.Is(Some(10.5))).height(.Is(Some(1.0)))
         })
         let _ = r.box(fn(ic : view::View) -> Unit {
@@ -356,8 +356,8 @@ test "image_vector_px: View::scale animation is C0-continuous at s == 1.0 with z
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(r : view::View) -> Unit {
-        let _ = r.row(.Is(true))
-        let _ = r.box(fn(sp : view::View) -> Unit {
+        r.row(.Is(true))
+        r.box(fn(sp : view::View) -> Unit {
           let _ = sp.width(.Is(Some(10.5))).height(.Is(Some(1.0)))
         })
         let _ = r.box(fn(ic : view::View) -> Unit {
@@ -407,7 +407,7 @@ test "image_vector_px: non-square FitContain snaps odd-pixel centering while ras
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(col : view::View) -> Unit {
         // 1) Non-square 24x17 vector SVG (72x51px @3x) inside 24x24 FitContain at y=10.0 -> 13.5pt (40.5px) snaps to 41px.
-        let _ = col.box(fn(ns : view::View) -> Unit {
+        col.box(fn(ns : view::View) -> Unit {
           let _ = ns.margin(.Is((10.5, 10.0, 0.0, 0.0)))
             .width(.Is(Some(24.0)))
             .height(.Is(Some(24.0)))
@@ -415,14 +415,14 @@ test "image_vector_px: non-square FitContain snaps odd-pixel centering while ras
             .image(.Is(Some(("mem:nonsq-svg", "", 256))))
         })
         // 2) Raster (non-SVG) image at x=10.5pt@3x -> untouched at 10.5pt.
-        let _ = col.box(fn(ras : view::View) -> Unit {
+        col.box(fn(ras : view::View) -> Unit {
           let _ = ras.margin(.Is((10.5, 4.0, 0.0, 0.0)))
             .width(.Is(Some(24.0)))
             .height(.Is(Some(24.0)))
             .image(.Is(Some(("mem:raster-24", "", 256))))
         })
         // 3) SVG node with its own ground at x=10.5pt@3x -> untouched at 10.5pt (zero colored rim leak).
-        let _ = col.box(fn(gr : view::View) -> Unit {
+        col.box(fn(gr : view::View) -> Unit {
           let _ = gr.margin(.Is((10.5, 4.0, 0.0, 0.0)))
             .width(.Is(Some(24.0)))
             .height(.Is(Some(24.0)))
@@ -492,8 +492,8 @@ test "image_vector_px: scrolled RideKept/ListRiding rows preserve integer pixel 
       let _ = root.box(fn(v : view::View) -> Unit {
         let _ = v.fill().scrolls(sc, fn(list : view::View) -> Unit {
           for _ in 0..<20 {
-            let _ = list.box(fn(row : view::View) -> Unit {
-              let _ = row.row(.Is(true)).height(.Is(Some(40.5))).padding(.Is((10.5, 8.25, 10.5, 8.25)))
+            list.box(fn(row : view::View) -> Unit {
+              row.row(.Is(true)).height(.Is(Some(40.5))).padding(.Is((10.5, 8.25, 10.5, 8.25)))
               let _ = row.box(fn(ic : view::View) -> Unit {
                 let _ = ic.width(.Is(Some(24.0)))
                   .height(.Is(Some(24.0)))
@@ -659,7 +659,7 @@ test "image_vector_px: same-size clipped parent (24x24 circular avatar) stays un
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(avatar : view::View) -> Unit {
-        let _ = avatar.margin(.Is((10.5, 10.5, 0.0, 0.0)))
+        avatar.margin(.Is((10.5, 10.5, 0.0, 0.0)))
           .width(.Is(Some(24.0)))
           .height(.Is(Some(24.0)))
           .radius(.Is(12.0))

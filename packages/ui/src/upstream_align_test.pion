@@ -10,12 +10,12 @@ test "non-modal layer with explicit focus_opens target moves focus away from foc
   let search = Field::new(text="")
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+      root.box(fn(page : view::View) {
+        page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
         let _ = field(page, composer, label="Composer", max_lines=3)
       })
       root.show(fn() { pop_open.get() }, fn(pop : view::View) {
-        let _ = pop.over(view::Live::Is(true))
+        pop.over(view::Live::Is(true))
           .width(view::Live::Is(Some(240.0)))
           .height(view::Live::Is(Some(120.0)))
         let search_node = field(pop, search, label="SearchModel", placeholder="Search model", max_lines=1)
@@ -43,13 +43,13 @@ test "focus_opens_first with reactive says waits for view_layers_first instead o
   let t = Tester::tree(
     fn(root : view::View) {
       root.show(fn() { dlg_open.get() }, fn(dlg : view::View) {
-        let _ = dlg.over(view::Live::Is(true))
+        dlg.over(view::Live::Is(true))
           .width(view::Live::Is(Some(280.0)))
           .height(view::Live::Is(Some(160.0)))
           .modal(view::Live::Is(true))
           .focusable(view::Live::Is(true), tab=false)
           .focus_opens_first(takes=fn(s : view::Said) { s.role is view::Role::Radio || s.role is view::Role::TextField })
-        let _ = dlg.box(fn(rad : view::View) {
+        dlg.box(fn(rad : view::View) {
           radio_id.v = Some(rad.id())
           let _ = rad.width(view::Live::Is(Some(120.0)))
             .height(view::Live::Is(Some(36.0)))
@@ -83,18 +83,18 @@ test "pending_focus_field does not focus a Field inside an inert layer in encode
   fld.focus()
   let off = view::Tree::new(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(120.0))).presses(view::Live::Is(false))
+      b.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(120.0))).presses(view::Live::Is(false))
       let _ = field(b, fld, label="InertField", placeholder="disabled", max_lines=1)
     })
   })
-  let _ = off.frame(320.0, 120.0, now=0.0)
+  off.frame(320.0, 120.0, now=0.0)
   let saw_ctx_focus = ref_new(false)
   let h = on_before_frame(fn() {
     if g().focus != 0 {
       saw_ctx_focus.v = true
     }
   })
-  let _ = encode_tree_scene(off, 320.0, 120.0, 1.0, 16.0)
+  encode_tree_scene(off, 320.0, 120.0, 1.0, 16.0)
   remove_before_frame(h)
   debug_assert(off.focused_now().0.is_none() && !saw_ctx_focus.v, "encode_tree_scene must not set tree or Ctx focus for pending_focus_field when tree.can_focus(fnid) is false")
   off.dispose()
@@ -210,18 +210,18 @@ test "key_reaches_node returns true for leaves_typing modal panel over focused F
   let reaches = ref_new(false)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(page : view::View) {
-        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+      root.box(fn(page : view::View) {
+        page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
         let _ = field(page, fld, label="Composer", max_lines=3).on_key(fn(_k : view::Key) { false })
       })
       root.show(fn() { dlg_open.get() }, fn(dlg : view::View) {
-        let _ = dlg.over(view::Live::Is(true))
+        dlg.over(view::Live::Is(true))
           .width(view::Live::Is(Some(200.0)))
           .height(view::Live::Is(Some(100.0)))
           .leaves_typing()
           .modal(view::Live::Is(true))
         let _ = dlg.box(fn(inner : view::View) {
-          let _ = inner.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          inner.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
           let _ = inner.words(view::Live::By(fn() {
             reaches.v = key_reaches_node(inner, key_space, 0, in_field=true)
             "Panel"

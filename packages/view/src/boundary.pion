@@ -90,7 +90,7 @@ pub fn View::boundary(self : View, make : (View) -> Unit, fallback : (View, Stri
   guard self.alive() else { return }
   let slot = self.slot(loc)
   let faulted : signals::Signal[Option[String]] = signals::signal(Option::None)
-  slot.faults_to(fn(said) { faulted.set(Some(said)) }) |> ignore
+  slot.faults_to(fn(said) { faulted.set(Some(said)) })
   slot.pick(fn() { faulted.get() }, fn(v, said) {
     match said {
       None => make(v)

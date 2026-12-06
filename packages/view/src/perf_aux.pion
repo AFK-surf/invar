@@ -806,7 +806,7 @@ fn Tree::hand_ends_remove(self : Tree, at : Double) -> Double {
           if i != last {
             arr[i] = arr[last]
           }
-          arr.pop() |> ignore
+          arr.pop()
           break
         }
       }

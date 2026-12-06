@@ -29,7 +29,7 @@ pub fn liquid_panel_surface_decorate(
   if clips {
     let _ = v.clips(view::Live::Is(true))
   }
-  let _ = v
+  v
   .glass(
     view::Live::By(fn() {
       if !active() {
@@ -96,8 +96,8 @@ pub fn liquid_panel_shell_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(v : view::View) -> Unit {
-    let _ = v.lends(surface_context_lent, SurfaceContext::Content)
-    let _ = liquid_panel_surface_decorate(
+    v.lends(surface_context_lent, SurfaceContext::Content)
+    liquid_panel_surface_decorate(
       v,
       radius?=Some(radius),
       solid?=solid,

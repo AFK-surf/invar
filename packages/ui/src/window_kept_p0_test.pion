@@ -29,7 +29,7 @@ test "p0-1a: cross-package Ref[T] mutation and unique phys_id across forwarders"
 }
 
 test "p0-1a: in_window A -> B(late register) -> A -> B -> C, aliases, self-alias array fresh, signal isolation, and re-entrancy guard" {
-  let _ = windows_reset()
+  windows_reset()
 
   // Pre-registered containers + aliases
   let kept_r : signals::Ref[Int] = signals::ref_new(10)
@@ -96,7 +96,7 @@ test "p0-1a: in_window A -> B(late register) -> A -> B -> C, aliases, self-alias
   kept_arr_default.push(101)
   let a_sig_fires : signals::Ref[Int] = signals::ref_new(0)
   let stop_a = signals::effect(fn() {
-    let _ = kept_sig_ref.v.get()
+    kept_sig_ref.v.get()
     a_sig_fires.v = a_sig_fires.v + 1
   })
   debug_assert(a_sig_fires.v == 1, "window A effect runs once initially")
@@ -185,7 +185,7 @@ test "p0-1a: in_window A -> B(late register) -> A -> B -> C, aliases, self-alias
   )
 
   stop_a()
-  let _ = windows_reset()
+  windows_reset()
 }
 
 test "p0-1a: offscreen standalone Tree::new inside 1000px narrow-enabled main window flips 400 -> 1000 -> 400 with zero cross-wakeups" {
@@ -216,7 +216,7 @@ test "p0-1a: offscreen standalone Tree::new inside 1000px narrow-enabled main wi
 
   // Attach an effect on the main window reading window_size_now() & tree_narrow()
   let stop_main_eff = signals::effect(fn() {
-    let _ = window_size_now()
+    window_size_now()
     main_narrow_seen.v = tree_narrow()
     main_effect_runs.v = main_effect_runs.v + 1
   })
@@ -327,7 +327,7 @@ test "p0-1a: offscreen standalone Tree::new inside 1000px narrow-enabled main wi
     "resizing main window must trigger 0 on_due notifications on offscreen tree",
   )
   // Re-encode offscreen at unchanged 400x600 to prove queued bindings were never marked dirty!
-  let _ = encode_tree_scene(offscreen, 400.0, 600.0, 1.0, 58.0)
+  encode_tree_scene(offscreen, 400.0, 600.0, 1.0, 58.0)
   debug_assert(
     offscreen_bind_runs.v == offscreen_runs_before_main_resize,
     "resizing main window must trigger 0 recomputations on offscreen tree",
@@ -443,7 +443,7 @@ test "p0-1a: app-level effect created outside tree does not leak offscreen tree 
   let seen_w = signals::ref_new(0.0)
   let seen_room_none = signals::ref_new(false)
   let stop_eff = signals::effect(fn() {
-    let _ = ping.get()
+    ping.get()
     seen_room_none.v = view::current_tree_room().is_none()
     seen_w.v = window_size_now().0
   })
@@ -457,7 +457,7 @@ test "p0-1a: app-level effect created outside tree does not leak offscreen tree 
       }
     })
   })
-  let _ = off.frame(400.0, 600.0)
+  off.frame(400.0, 600.0)
   debug_assert(seen_room_none.v, "app-level effect must see current_tree_room() == None")
   debug_assert(seen_w.v == 1000.0, "app-level effect must read main window 1000.0, not offscreen 400.0")
 
@@ -472,12 +472,12 @@ test "p0-1a: review isolate computed read" {
   let last = signals::ref_new(0.0)
   let tr = view::Tree::new(fn(root : view::View) {
     let m = signals::computed_by(fn(_ : Option[Double]) -> Double {
-      let _ = tick.get()
+      tick.get()
       window_size_now().0
     }, same=fn(a, b) { a == b })
     root.reacts(fn() { m.get() }, fn(w) { last.v = w })
   })
-  let _ = tr.frame(400.0, 600.0)
+  tr.frame(400.0, 600.0)
   debug_assert(last.v == 400.0, "offscreen width at start")
   tick.set(1)
   debug_assert(last.v == 400.0, "offscreen computed must keep own tree room after independent write")
@@ -493,9 +493,9 @@ test "p0-1a: review isolate narrow policy" {
   in_window(123, fn() {
     set_narrow_enabled(true)
     let tr = view::Tree::new(fn(root : view::View) {
-      root.reacts(fn() { let _ = tick.get(); tree_narrow() }, fn(b) { last.v = b })
+      root.reacts(fn() { tick.get(); tree_narrow() }, fn(b) { last.v = b })
     })
-    let _ = tr.frame(400.0, 600.0)
+    tr.frame(400.0, 600.0)
     saved.v = Some(tr)
   })
   debug_assert(last.v, "secondary starts narrow")
@@ -517,7 +517,7 @@ test "p0-1a: review late measurement" {
     })
     measure_node.v = Some(v)
   })
-  let _ = tr.frame(400.0, 600.0)
+  tr.frame(400.0, 600.0)
   debug_assert(seen.v == 400.0, "framed measurement offscreen")
   tick.set(1)
   seen.v = -1.0
@@ -538,7 +538,7 @@ test "p0-1a: review host aliases detach" {
     t.fake.snap_state = 3
     t.fake.zoomed = true
     stop.v = signals::effect(fn() {
-      let _ = tick.get()
+      tick.get()
       last.v = window_snap_state()
       lastz.v = window_zoomed()
     })
@@ -560,13 +560,13 @@ test "p0-1a: review nested tree scopes restore" {
         let inside = view::Tree::new(fn(_r : view::View) {
           debug_assert(window_size_now().0 == 0.0, "nested builder reads own unframed room")
         })
-        let _ = inside.frame(200.0, 300.0)
+        inside.frame(200.0, 300.0)
         debug_assert(window_size_now().0 == 400.0, "outer scope restored after nested frame")
         inside.dispose()
       }
     })
   })
-  let _ = tr.frame(400.0, 600.0)
+  tr.frame(400.0, 600.0)
   debug_assert(view::current_tree_room().is_none() && window_size_now().0 == 1000.0, "ambient window restored")
   tr.dispose()
   t.dispose()
@@ -586,7 +586,7 @@ test "early window registration reads destination window width" {
 test "late binding added outside tree build uses target tree room" {
   let t = Tester::tree(fn(_r : view::View) { () }, w=1000.0)
   let off = view::Tree::new(fn(_r : view::View) { () })
-  let _ = off.frame(400.0, 600.0)
+  off.frame(400.0, 600.0)
   let seen = signals::ref_new(-1.0)
   off.root().reacts(fn() { window_size_now().0 }, fn(w) { seen.v = w })
   debug_assert(seen.v == 400.0, "late binding got " + seen.v.to_string())
@@ -604,10 +604,10 @@ test "post-build dynamic box binding on offscreen tree reads offscreen room and 
     measure_runs=host_runs_measure,
     measure_runs_least=host_runs_least_measure,
   )
-  let _ = encode_tree_scene(off, 400.0, 600.0, 1.0, 10.0)
+  encode_tree_scene(off, 400.0, 600.0, 1.0, 10.0)
   let seen_w = signals::ref_new(-1.0)
   let seen_narrow = signals::ref_new(false)
-  let _ = off.root().box(fn(b : view::View) {
+  off.root().box(fn(b : view::View) {
     let _ = b.words(
       view::Live::By(fn() {
         seen_w.v = window_size_now().0
@@ -617,7 +617,7 @@ test "post-build dynamic box binding on offscreen tree reads offscreen room and 
       look=view::words_plain,
     )
   })
-  let _ = encode_tree_scene(off, 400.0, 600.0, 1.0, 26.0)
+  encode_tree_scene(off, 400.0, 600.0, 1.0, 26.0)
   debug_assert(seen_w.v == 400.0, "post-build dynamic box must read offscreen width 400.0")
   debug_assert(seen_narrow.v, "post-build dynamic box must see narrow=true at 400px")
   off.dispose()
@@ -634,7 +634,7 @@ test "secondary reacts callback reads owner narrow policy" {
     let off = view::Tree::new(fn(r : view::View) {
       r.reacts(fn() { tick.get() }, fn(_) { seen.v = tree_narrow() })
     })
-    let _ = off.frame(400.0, 600.0)
+    off.frame(400.0, 600.0)
     tick.set(1)
     saved.v = Some(off)
   })
@@ -668,14 +668,14 @@ test "pre-start primary effect keeps primary window size when triggered in secon
   let previous = fake.install()
   let seen = signals::ref_new(-1.0)
   let tick = signals::signal(0)
-  let stop = signals::effect(fn() { let _ = tick.get(); seen.v = window_size_now().0 })
+  let stop = signals::effect(fn() { tick.get(); seen.v = window_size_now().0 })
   set_view_app(fn(_ : view::View) { () })
-  let _ = view_frame(1000.0, 600.0, 1.0, 0.0)
+  view_frame(1000.0, 600.0, 1.0, 0.0)
   in_window(123, fn() { tick.set(1) })
   debug_assert(seen.v == 1000.0, "pre-start effect read " + seen.v.to_string())
   stop()
   view_forget()
-  let _ = hostapi::set_host(previous)
+  hostapi::set_host(previous)
   hostapi::set_host_ext(prev_ext)
 }
 
@@ -766,7 +766,7 @@ test "explicit return to main window from secondary tree effect clears tree room
         }
       })
     })
-    let _ = tr.frame(400.0, 600.0)
+    tr.frame(400.0, 600.0)
     saved.v = Some(tr)
   })
   tick.set(1)
@@ -787,7 +787,7 @@ test "effect created inside explicit secondary window from primary effect is not
       in_window(23, fn() {
         t.fake.snap_state = 2
         sec_stop.v = signals::effect(fn() {
-          let _ = sec_tick.get()
+          sec_tick.get()
           sec_snap.v = window_snap_state()
         })
       })
@@ -815,7 +815,7 @@ test "scoped computed gives same width through untracked accessor" {
       untracked_read=Some(fn() { Some(window_size_now().0) }),
     ))
   })
-  let _ = off.frame(400.0, 600.0)
+  off.frame(400.0, 600.0)
   match c.v {
     Some(held) => {
       let tracked = signals::ref_new(-1.0)
@@ -847,7 +847,7 @@ test "fresh callback reads destination size when secondary window is opened from
       }
     })
   })
-  let _ = off.frame(400.0, 600.0)
+  off.frame(400.0, 600.0)
   trigger.set(1)
   off.dispose()
   t.dispose()
@@ -914,7 +914,7 @@ test "primary snapshot is taken and restored under primary room during detached 
         if i == 1 { in_window(42, fn() { () }) }
       })
     })
-    let _ = tree.frame(400.0, 600.0)
+    tree.frame(400.0, 600.0)
     tr.v = Some(tree)
   })
   record.v = true
@@ -1045,7 +1045,7 @@ test "reset disposes multiple secondary trees with isolated multi-owner cleanups
   set_window_tree(fn(_wid : Int, what : String) -> (view::View) -> Unit {
     fn(root : view::View) {
       draft.v = "sec:" + what
-      let _ = root.owns(fn() {
+      root.owns(fn() {
         dropped.v = dropped.v + 1
         reads.push(draft.v)
         draft.v = "cleanup1:" + what
@@ -1109,7 +1109,7 @@ fn check_policy_reset_reentry(width : Double) -> Unit {
       }
     })
   })
-  let _ = off.frame(width, 600.0)
+  off.frame(width, 600.0)
   debug_assert(last.v, "positive control: standalone tree was narrow before replacement")
   armed.v = true
   set_view_app(fn(_ : view::View) { superseded.v = true })
@@ -1129,7 +1129,7 @@ test "main builder replacement keeps inner tree and disposes outer" {
   let dropped = signals::ref_new(0)
   let inner : signals::Ref[Option[view::View]] = signals::ref_new(None)
   set_view_app(fn(root : view::View) {
-    let _ = root.owns(fn() { dropped.v = dropped.v + 1 })
+    root.owns(fn() { dropped.v = dropped.v + 1 })
     set_view_app(fn(r : view::View) { inner.v = Some(r) })
   })
   debug_assert(dropped.v == 1, "superseded root not released exactly once")
@@ -1188,7 +1188,7 @@ test "secondary builder app replacement never publishes stale tree" {
   set_window_tree(fn(wid : Int, _name : String) -> (view::View) -> Unit {
     opened.v = wid
     fn(root : view::View) {
-      let _ = root.owns(fn() { dropped.v = dropped.v + 1 })
+      root.owns(fn() { dropped.v = dropped.v + 1 })
       set_view_app(fn(_ : view::View) { built.v = true })
     }
   })
@@ -1214,7 +1214,7 @@ fn verify_window_open_cancellation(phase : Int) -> Unit {
     if phase == 0 { replace() }
     fn(root : view::View) {
       built.v = true
-      let _ = root.owns(fn() { dropped.v = dropped.v + 1 })
+      root.owns(fn() { dropped.v = dropped.v + 1 })
       if phase >= 2 { window_close_here(wid) }
       if phase != 2 { replace() }
     }
@@ -1294,7 +1294,7 @@ fn check_reopen_during_open(reuse : Bool, check_value~ : Bool = false) -> Unit {
         debug_assert(local.v == -1, "old window received a fresh slot")
         local.v = 23
         old_id.v = wid
-        let _ = root.owns(fn() { releases.v = releases.v + 1 })
+        root.owns(fn() { releases.v = releases.v + 1 })
         window_close_here(wid)
         replacement.v = open_and_mount_window("new")
       } else { inner_value.v = local.v }
@@ -1323,7 +1323,7 @@ test "cancelled builder releases native handle once" {
   set_window_tree(fn(wid : Int, _name : String) -> (view::View) -> Unit {
     allocated.v = wid
     fn(root : view::View) {
-      let _ = root.owns(fn() { releases.v = releases.v + 1 })
+      root.owns(fn() { releases.v = releases.v + 1 })
       set_view_app(fn(_ : view::View) { () })
     }
   })
@@ -1368,7 +1368,7 @@ test "old effect cannot poll replacement host at same numeric id" {
   let stop = signals::ref_new(fn() { () })
   in_window(a, fn() {
     t.fake.zoomed = true
-    stop.v = signals::effect(fn() { let _ = tick.get(); observed.v = window_zoomed() })
+    stop.v = signals::effect(fn() { tick.get(); observed.v = window_zoomed() })
   })
   debug_assert(a > 0 && observed.v, "old owner was zoomed")
   window_close_here(a)
@@ -1394,7 +1394,7 @@ test "disposing withdrawn secondary root preserves recycled successor" {
   set_window_tree(fn(w : Int, name : String) -> (view::View) -> Unit {
     fn(root : view::View) {
       if name == "old" {
-        let _ = root.owns(fn() { () })
+        root.owns(fn() { () })
         window_close_here(w)
         new_id.v = open_and_mount_window("new")
       } else {
@@ -1430,7 +1430,7 @@ fn check_fresh_room_for_instance(reuse : Bool) -> Unit {
             }
           })
         })
-        let _ = off.frame(400.0, 600.0)
+        off.frame(400.0, 600.0)
         off.dispose()
       } else { seen.v = captured.v }
     }
@@ -1877,7 +1877,7 @@ test "cancelled secondary builder cleanup preserves new main" {
     fn(root : view::View) {
       owner.v = wid
       draft.v = "secondary"
-      let _ = root.owns(fn() {
+      root.owns(fn() {
         who.v = current_window_id()
         seen.v = draft.v
         draft.v = "secondary cleanup"
@@ -1936,7 +1936,7 @@ fn check_active_secondary_disposal_width(from_main_effect : Bool) -> Unit {
     }
   })
   let w = open_and_mount_window("secondary")
-  let _ = window_frame(w, 400.0, 600.0, 1.0, 10.0)
+  window_frame(w, 400.0, 600.0, 1.0, 10.0)
   in_window(w, fn() {
     debug_assert(window_size_now().0 == 400.0, "secondary starts at 400")
     if from_main_effect { trigger.set(1) } else { replace() }
@@ -2008,7 +2008,7 @@ fn check_superseded_builder_retains_state(secondary : Bool) -> Unit {
   let read = signals::ref_new("")
   let builder = fn(root : view::View) {
     draft.v = "superseded"
-    let _ = root.owns(fn() {
+    root.owns(fn() {
       cleaned.v = cleaned.v + 1
       read.v = draft.v
       draft.v = "old cleanup"
@@ -2066,7 +2066,7 @@ fn check_superseded_builtin_snapshot(secondary : Bool, check_policy : Bool) -> U
     t.fake.snap_state = 3
     t.fake.zoomed = true
     debug_assert(window_snap_state() == 3 && window_zoomed(), "cached superseded native state")
-    let _ = root.owns(fn() {
+    root.owns(fn() {
       cleaned.v = cleaned.v + 1
       snap.v = window_snap_state()
       zoom.v = window_zoomed()
@@ -2113,7 +2113,7 @@ test "stacked primary builders restore their own scalar drafts and builtin state
     t.fake.snap_state = 1
     t.fake.zoomed = true
     debug_assert(window_snap_state() == 1 && window_zoomed(), "outer host state cached")
-    let _ = a.owns(fn() {
+    a.owns(fn() {
       seen_draft.push(draft.v)
       seen_snap.push(window_snap_state())
       seen_zoom.push(window_zoomed())
@@ -2125,7 +2125,7 @@ test "stacked primary builders restore their own scalar drafts and builtin state
       t.fake.snap_state = 2
       t.fake.zoomed = false
       debug_assert(window_snap_state() == 2 && !window_zoomed(), "middle host state cached")
-      let _ = b.owns(fn() {
+      b.owns(fn() {
         seen_draft.push(draft.v)
         seen_snap.push(window_snap_state())
         seen_zoom.push(window_zoomed())
@@ -2181,7 +2181,7 @@ test "secondary triggered app replacement preserves superseded primary host stat
     t.fake.snap_state = 3
     t.fake.zoomed = true
     debug_assert(window_snap_state() == 3 && window_zoomed(), "old primary host state cached")
-    let _ = root.owns(fn() {
+    root.owns(fn() {
       cleaned.v = cleaned.v + 1
       seen_snap.v = window_snap_state()
       seen_zoom.v = window_zoomed()
@@ -2206,7 +2206,7 @@ test "superseded primary builder effect on_cleanup reads old host state and pres
     t.fake.snap_state = 3
     t.fake.zoomed = true
     debug_assert(window_snap_state() == 3 && window_zoomed(), "old primary host state cached")
-    let _ = root.owns(signals::effect_cleanup(fn() {
+    root.owns(signals::effect_cleanup(fn() {
       fn() {
         cleaned.v = cleaned.v + 1
         seen_snap.v = window_snap_state()
@@ -2245,7 +2245,7 @@ test "superseded primary builder cleanup calling in_window preserves new primary
   })
   set_view_app(fn(root : view::View) {
     draft.v = "old_primary"
-    let _ = root.owns(fn() {
+    root.owns(fn() {
       cleaned.v = cleaned.v + 1
       seen_old.v = draft.v
       if sec_wid.v != 0 {
@@ -2278,7 +2278,7 @@ fn check_winning_effect_during_superseded_cleanup(during_cleanup : Bool, check_w
   set_view_app(fn(old : view::View) {
     t.fake.snap_state = 3
     debug_assert(window_snap_state() == 3, "old host value cached")
-    let _ = old.owns(fn() {
+    old.owns(fn() {
       if during_cleanup { changed.set(true) }
     })
     set_view_app(fn(winner : view::View) {
@@ -2326,7 +2326,7 @@ test "preexisting primary subscriber reads and writes live primary state during 
   set_view_app(fn(old : view::View) {
     t.fake.snap_state = 3
     debug_assert(window_snap_state() == 3, "old host value cached")
-    let _ = old.owns(fn() {
+    old.owns(fn() {
       changed.set(true)
     })
     set_view_app(fn(_ : view::View) {
@@ -2402,7 +2402,7 @@ fn check_window_frame_zero_target(explicit_main_scope : Bool) -> Unit {
   let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
   let panel = window_open_here("panel")
-  let _ = window_frame(panel, 400.0, 600.0, 1.0, 11.0)
+  window_frame(panel, 400.0, 600.0, 1.0, 11.0)
   let frame_main = fn() { let _ = window_frame(0, 900.0, 600.0, 1.0, 20.0) }
   in_window(panel, fn() {
     if explicit_main_scope { in_window(0, frame_main) } else { frame_main() }
@@ -2425,8 +2425,8 @@ test "ui_ctx_slots_rev invalidates cache across in_window exit and in_tree_windo
   let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
   let panel = window_open_here("panel")
-  let _ = window_frame(panel, 420.0, 600.0, 1.0, 10.0)
-  let _ = window_frame(0, 960.0, 600.0, 1.0, 20.0)
+  window_frame(panel, 420.0, 600.0, 1.0, 10.0)
+  window_frame(0, 960.0, 600.0, 1.0, 20.0)
   let panel_tree = match window_tree_of(panel) {
     Some(tr) => tr
     None => panic("missing panel tree")
@@ -2498,7 +2498,7 @@ test "WindowSlot isolates cross-window shared-signal ticks, notifies per-window 
   )
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
     fn(sec : view::View) {
-      let _ = sec.owns(fn() {
+      sec.owns(fn() {
         panel_cleanup_saw.v = slot.untracked()
       })
       let _ = sec.words(
@@ -2521,8 +2521,8 @@ test "WindowSlot isolates cross-window shared-signal ticks, notifies per-window 
   in_window(w1, fn() {
     slot.set("panel-b")
   })
-  let _ = window_frame(0, 800.0, 600.0, 1.0, 10.0)
-  let _ = window_frame(w1, 400.0, 600.0, 1.0, 10.0)
+  window_frame(0, 800.0, 600.0, 1.0, 10.0)
+  window_frame(w1, 400.0, 600.0, 1.0, 10.0)
   debug_assert(main_seen.v == "w0:main-a:t1", "main initial seen=" + main_seen.v)
   debug_assert(panel_seen.v == "w" + w1.to_string() + ":panel-b:t1", "panel initial seen=" + panel_seen.v)
   debug_assert(panel_wid_seen.v == w1, "panel reactive_window_id=" + panel_wid_seen.v.to_string())
@@ -2531,8 +2531,8 @@ test "WindowSlot isolates cross-window shared-signal ticks, notifies per-window 
   //    Window 1's closure MUST still observe Window 1's slot & reactive_window_id() == w1 (never Window 0!).
   debug_assert(current_window_id() == 0, "writing shared tick from Window 0")
   shared_tick.set(2)
-  let _ = window_frame(0, 800.0, 600.0, 1.0, 20.0)
-  let _ = window_frame(w1, 400.0, 600.0, 1.0, 20.0)
+  window_frame(0, 800.0, 600.0, 1.0, 20.0)
+  window_frame(w1, 400.0, 600.0, 1.0, 20.0)
   debug_assert(main_seen.v == "w0:main-a:t2", "main after shared tick=" + main_seen.v)
   debug_assert(panel_seen.v == "w" + w1.to_string() + ":panel-b:t2", "panel after shared tick=" + panel_seen.v)
   debug_assert(panel_wid_seen.v == w1, "panel wid after cross-window tick=" + panel_wid_seen.v.to_string())
@@ -2543,16 +2543,16 @@ test "WindowSlot isolates cross-window shared-signal ticks, notifies per-window 
   in_window(w1, fn() {
     slot.update(fn(prev) { prev + "-u1" })
   })
-  let _ = window_frame(0, 800.0, 600.0, 1.0, 30.0)
-  let _ = window_frame(w1, 400.0, 600.0, 1.0, 30.0)
+  window_frame(0, 800.0, 600.0, 1.0, 30.0)
+  window_frame(w1, 400.0, 600.0, 1.0, 30.0)
   debug_assert(main_evals.v == main_before_w1_set, "updating w1 slot must not wake Window 0")
   debug_assert(panel_evals.v > panel_before_w1_set, "updating w1 slot must wake Window 1")
   debug_assert(panel_seen.v == "w" + w1.to_string() + ":panel-b-u1:t2", "panel updated=" + panel_seen.v)
 
   let panel_before_w0_set = panel_evals.v
   slot.set("main-a2")
-  let _ = window_frame(0, 800.0, 600.0, 1.0, 40.0)
-  let _ = window_frame(w1, 400.0, 600.0, 1.0, 40.0)
+  window_frame(0, 800.0, 600.0, 1.0, 40.0)
+  window_frame(w1, 400.0, 600.0, 1.0, 40.0)
   debug_assert(panel_evals.v == panel_before_w0_set, "updating w0 slot must not wake Window 1")
   debug_assert(main_seen.v == "w0:main-a2:t2", "main updated=" + main_seen.v)
   debug_assert(slot.entries.length() == 2, "two live window entries before close, got=" + slot.entries.length().to_string())
@@ -2568,7 +2568,7 @@ test "WindowSlot isolates cross-window shared-signal ticks, notifies per-window 
   // 4. Reopened secondary window starts fresh.
   let w2 = open_and_mount_window("panel-2")
   debug_assert(w2 > 0, "second panel opened")
-  let _ = window_frame(w2, 400.0, 600.0, 1.0, 50.0)
+  window_frame(w2, 400.0, 600.0, 1.0, 50.0)
   debug_assert(fresh_calls.v == fresh_before_close + 1, "reopened panel initialized fresh")
   debug_assert(
     panel_seen.v == "w" + w2.to_string() + ":init-w" + w2.to_string() + "-#" + fresh_calls.v.to_string() + ":t2",
@@ -2598,7 +2598,7 @@ test "WindowSlot recycled secondary id survives stale external effect read witho
   let stop = signals::ref_new(fn() { () })
   in_window(a, fn() {
     slot.set(11)
-    stop.v = signals::effect(fn() { let _ = tick.get(); seen.v = slot.get() })
+    stop.v = signals::effect(fn() { tick.get(); seen.v = slot.get() })
   })
   window_close_here(a)
   debug_assert(slot.entries.length() == 0, "closing recycled window a immediately frees its slot")
@@ -2623,7 +2623,7 @@ test "WindowSlot superseded primary builder cleanup retains old value and extern
   let seen_cleanup = signals::ref_new(0)
   set_view_app(fn(root : view::View) {
     slot.set(11)
-    let _ = root.owns(fn() {
+    root.owns(fn() {
       seen_cleanup.v = slot.untracked()
       slot.set(33)
     })
@@ -2639,7 +2639,7 @@ test "WindowSlot superseded primary builder cleanup retains old value and extern
   // External effect created on primary app A must not observe app B's value after set_view_app.
   let tick = signals::signal(0)
   let ext_seen = signals::ref_new(0)
-  let stop = signals::effect(fn() { let _ = tick.get(); ext_seen.v = slot.get() })
+  let stop = signals::effect(fn() { tick.get(); ext_seen.v = slot.get() })
   debug_assert(ext_seen.v == 22, "external effect initially reads 22")
   set_view_app(fn(_ : view::View) { slot.set(44) })
   tick.set(1)
@@ -2659,7 +2659,7 @@ test "WindowSlot cancelled secondary builder retains value during owns cleanup a
   let saw_self = signals::ref_new(-2)
   set_window_tree(fn(w : Int, _ : String) -> (view::View) -> Unit { fn(root : view::View) {
     slot.set(41)
-    let _ = root.owns(fn() { saw_self.v = slot.untracked() })
+    root.owns(fn() { saw_self.v = slot.untracked() })
     window_close_here(w)
   } })
   let res_self = open_and_mount_window("cancel-self")
@@ -2674,7 +2674,7 @@ test "WindowSlot cancelled secondary builder retains value during owns cleanup a
   let saw_replace = signals::ref_new(-2)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(root : view::View) {
     slot.set(41)
-    let _ = root.owns(fn() { saw_replace.v = slot.untracked() })
+    root.owns(fn() { saw_replace.v = slot.untracked() })
     set_view_app(fn(_ : view::View) { slot.set(23) })
   } })
   let res_replace = open_and_mount_window("cancel-replace")

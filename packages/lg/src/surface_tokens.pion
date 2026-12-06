@@ -184,7 +184,7 @@ pub fn surface_card_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(card : view::View) -> Unit {
-    let _ = card
+    card
     .padding(view::Live::Is((pad, pad, pad, pad)))
     .gap(view::Live::Is(gap))
     .radius(view::Live::Is(radius))
@@ -218,14 +218,14 @@ pub fn surface_section_node(
 ) -> view::View {
   parent.box(loc=loc, fn(wrap : view::View) -> Unit {
     wrap.show(fn() { header() != "" }, fn(h : view::View) -> Unit {
-      let _ = h.padding(view::Live::Is((16.0, 0.0, 16.0, 6.0)))
+      h.padding(view::Live::Is((16.0, 0.0, 16.0, 6.0)))
       let _ = h.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(header), look=words_at(12.0, weight=600))
         .ink(view::Live::By(fn() { surface_in(w).ink_secondary }))
       })
     })
-    let _ = surface_card_node(
+    surface_card_node(
       wrap,
       body,
       radius=radius,
@@ -234,7 +234,7 @@ pub fn surface_section_node(
       loc=loc,
     )
     wrap.show(fn() { footer() != "" }, fn(f : view::View) -> Unit {
-      let _ = f.padding(view::Live::Is((16.0, 6.0, 16.0, 0.0)))
+      f.padding(view::Live::Is((16.0, 6.0, 16.0, 0.0)))
       let _ = f.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(footer), look=words_at(12.0, wrap=true))
@@ -422,7 +422,7 @@ pub fn surface_code_block_node(
 ) -> view::View {
   let copied = signals::signal(false)
   parent.box(loc=loc, fn(block : view::View) -> Unit {
-    let _ = block
+    block
     .min_width(view::Live::Is(Some(0.0)))
     .radius(view::Live::Is(radius))
     .ground(view::Live::By(fn() { surface_in(block).code_bg }))
@@ -434,8 +434,8 @@ pub fn surface_code_block_node(
     }))
 
     // Header bar: language label + flat ghost Copy button (36pt hit target via liquid_button_node)
-    let _ = block.box(fn(hdr : view::View) -> Unit {
-      let _ = hdr
+    block.box(fn(hdr : view::View) -> Unit {
+      hdr
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Between))
@@ -443,7 +443,7 @@ pub fn surface_code_block_node(
       .rigid()
       .padding(view::Live::Is((12.0, 0.0, 6.0, 0.0)))
       .ground(view::Live::By(fn() { surface_in(hdr).code_header }))
-      let _ = hdr.box(fn(lbl : view::View) -> Unit {
+      hdr.box(fn(lbl : view::View) -> Unit {
         let _ = lbl
         .words(
           view::Live::By(fn() {
@@ -469,14 +469,14 @@ pub fn surface_code_block_node(
         fn(b : view::View, btn : headless::Button) -> Unit {
           let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
           let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
-          let _ = b
+          b
           .row(view::Live::Is(true))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .lies_along(view::Live::Is(view::Lies::Middle))
           .height(view::Live::Is(Some(36.0)))
           .shrink(view::Live::Is(0.0))
           let _ = b.box(fn(pill : view::View) -> Unit {
-            let _ = pill
+            pill
             .row(view::Live::Is(true))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
@@ -505,7 +505,7 @@ pub fn surface_code_block_node(
     })
 
     // 0.5pt hairline divider between header and code viewport
-    let _ = block.box(fn(sep : view::View) -> Unit {
+    block.box(fn(sep : view::View) -> Unit {
       let _ = sep
       .height(view::Live::Is(Some(hairline_w)))
       .rigid()
@@ -517,7 +517,7 @@ pub fn surface_code_block_node(
       let row_sc = ui::scroll_row(
         host,
         fn(inner : view::View) -> Unit {
-          let _ = inner.padding(view::Live::Is((12.0, 10.0, 12.0, 12.0)))
+          inner.padding(view::Live::Is((12.0, 10.0, 12.0, 12.0)))
           let _ = inner.box(fn(w : view::View) -> Unit {
             let code_runs = match runs {
               Some(rf) => view::Live::By(fn() { code_block_visual_runs(rf(), trim_trailing_newline, tab_size) })
@@ -548,7 +548,7 @@ pub fn surface_code_block_node(
     match max_height {
       Some(mh) => {
         let _ = block.box(fn(vwrap : view::View) -> Unit {
-          let _ = vwrap.max_height(view::Live::Is(Some(mh))).min_width(view::Live::Is(Some(0.0)))
+          vwrap.max_height(view::Live::Is(Some(mh))).min_width(view::Live::Is(Some(0.0)))
           let vsc = ui::scroll_box(vwrap, fn(vbody : view::View) -> Unit {
             mount_code_row(vbody)
           }, fill=false, loc=loc)

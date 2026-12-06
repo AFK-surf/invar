@@ -157,7 +157,7 @@ fn View::scroll_keys(self : View, s : Scroll) -> Unit {
   let tree = self.tree
   let at = self.at
   for a in [scroll_page_down, scroll_page_up, scroll_line_down, scroll_line_up, scroll_top, scroll_foot] {
-    self.on_action(a, fn(e) { s.keyed(self, e.at, a) }, can=fn() { tree.scroll_keys_here(at) }) |> ignore
+    self.on_action(a, fn(e) { s.keyed(self, e.at, a) }, can=fn() { tree.scroll_keys_here(at) })
   }
 }
 

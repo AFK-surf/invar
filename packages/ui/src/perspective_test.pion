@@ -82,11 +82,11 @@ test "ui: perspective_3d reactive subtree capture, resting zero-cost bypass, unm
 
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       let _ = root.show(
         fn() { show_card.get() },
         fn(card : view::View) -> Unit {
-          let _ = card
+          card
           .over_xy(40.0, 30.0)
           .width(view::Live::Is(Some(120.0)))
           .height(view::Live::Is(Some(80.0)))
@@ -183,9 +183,9 @@ test "ui: perspective_3d isolates secondary window close and falls back graceful
   let ry = signals::signal(0.0)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(12, 16, 22, 255)))
+      root.fill().ground(view::Live::Is(rgba(12, 16, 22, 255)))
       let _ = root.box(fn(card : view::View) -> Unit {
-        let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0))).ground(view::Live::Is(rgba(220, 40, 40, 255)))
+        card.over_xy(20.0, 20.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0))).ground(view::Live::Is(rgba(220, 40, 40, 255)))
         perspective_3d(card, fn() { Perspective3D::of(rotate_y=ry.get(), perspective=500.0) })
       })
     },
@@ -218,7 +218,7 @@ test "ui: perspective_3d isolates secondary window close and falls back graceful
   p3d_check(perspective_live_count() == 1, "window 0 perspective layer allocated")
   windows_beside.set(2, "aux")
   window_use(2)
-  window_put_in(0) |> ignore
+  window_put_in(0)
   window_closed_heard(2)
   p3d_check(perspective_live_count() == 1, "closing secondary window 2 must not destroy window 0 perspective layer")
   t.dispose()
@@ -228,9 +228,9 @@ test "ui: perspective_3d isolates secondary window close and falls back graceful
 test "ui: perspective_strips emits multi-strip mesh from FrameSnapshot and handles unavailable layer_render" {
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
       let _ = root.box(fn(mesh : view::View) -> Unit {
-        let _ = mesh.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+        mesh.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
         perspective_strips(mesh, fn(x, y, w, h) {
           let out : Array[PerspectiveStrip] = []
           for i in 0..<4 {
@@ -264,11 +264,11 @@ test "ui: perspective_strips emits multi-strip mesh from FrameSnapshot and handl
 test "ui: blurred ancestor of perspective_3d keeps kind 14/15 balanced (LIFO scope closing)" {
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
-      let _ = root.box(fn(blurred : view::View) -> Unit {
-        let _ = blurred.over_xy(10.0, 10.0).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(140.0))).blur_is(4.0)
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.box(fn(blurred : view::View) -> Unit {
+        blurred.over_xy(10.0, 10.0).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(140.0))).blur_is(4.0)
         let _ = blurred.box(fn(card : view::View) -> Unit {
-          let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0))).ground(view::Live::Is(rgba(220, 60, 60, 255)))
+          card.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0))).ground(view::Live::Is(rgba(220, 60, 60, 255)))
           perspective_3d(card, fn() { Perspective3D::of(rotate_y=0.4, perspective=500.0) })
           let _ = card.box(fn(inner : view::View) -> Unit {
             let _ = inner.over_xy(10.0, 10.0).width(view::Live::Is(Some(30.0))).height(view::Live::Is(Some(30.0))).ground(view::Live::Is(rgba(255, 255, 255, 255)))
@@ -311,9 +311,9 @@ test "ui: perspective_3d ancestor captures blurred child with balanced kind 14/1
   let ry = signals::signal(0.0)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       let _ = root.box(fn(card : view::View) -> Unit {
-        let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0))).ground(view::Live::Is(rgba(220, 60, 60, 255)))
+        card.over_xy(20.0, 20.0).width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0))).ground(view::Live::Is(rgba(220, 60, 60, 255)))
         perspective_3d(card, fn() { Perspective3D::of(rotate_y=ry.get(), perspective=500.0) })
         let _ = card.box(fn(blurred : view::View) -> Unit {
           let _ = blurred.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).blur_is(3.0).ground(view::Live::Is(rgba(255, 255, 255, 255)))
@@ -361,12 +361,12 @@ test "ui: nested perspective_3d inner content change re-renders outer layer with
   let inner_hot = signals::signal(false)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       let _ = root.box(fn(outer : view::View) -> Unit {
-        let _ = outer.over_xy(20.0, 20.0).width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0))).ground(view::Live::Is(rgba(200, 200, 200, 255)))
+        outer.over_xy(20.0, 20.0).width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0))).ground(view::Live::Is(rgba(200, 200, 200, 255)))
         perspective_3d(outer, fn() { Perspective3D::of(rotate_y=if active.get() { 0.3 } else { 0.0 }, perspective=500.0) })
         let _ = outer.box(fn(inner : view::View) -> Unit {
-          let _ = inner.over_xy(20.0, 20.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(rgba(40, 40, 200, 255)))
+          inner.over_xy(20.0, 20.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(rgba(40, 40, 200, 255)))
           perspective_3d(inner, fn() { Perspective3D::of(rotate_x=if active.get() { 0.4 } else { 0.0 }, perspective=500.0) })
           let _ = inner.box(fn(dot : view::View) -> Unit {
             let _ = dot.over_xy(10.0, 10.0).width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
@@ -407,7 +407,7 @@ test "ui: nested perspective_3d inner content change re-renders outer layer with
 test "ui: perspective_3d isolates identical NodeIds across distinct Trees (multi-window safety)" {
   let t2 = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       let _ = root.box(fn(plain : view::View) -> Unit {
         let _ = plain.over_xy(20.0, 20.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(rgba(40, 220, 40, 255)))
       })
@@ -419,14 +419,14 @@ test "ui: perspective_3d isolates identical NodeIds across distinct Trees (multi
   // Build a second independent Tree whose first child has the exact same NodeId (at=1, gen=0).
   let aux_card_id = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
   let aux_tree = view::Tree::new(fn(root : view::View) -> Unit {
-    let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+    root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
     let _ = root.box(fn(card : view::View) -> Unit {
       aux_card_id.v = card.id()
-      let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(rgba(220, 40, 40, 255)))
+      card.over_xy(20.0, 20.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(rgba(220, 40, 40, 255)))
       perspective_3d(card, fn() { Perspective3D::of(rotate_y=0.5, perspective=600.0) })
     })
   })
-  aux_tree.frame(200.0, 120.0) |> ignore
+  aux_tree.frame(200.0, 120.0)
   p3d_check(perspective_node_active(aux_tree.phys_id(), aux_card_id.v), "aux tree card has active perspective_3d")
   let ext = hostapi::host_ext()
   ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
@@ -445,11 +445,11 @@ test "ui: perspective_3d fallback restores ancestor clip when layer_render fails
   let ry = signals::signal(0.0)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       let _ = root.box(fn(clipper : view::View) -> Unit {
-        let _ = clipper.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).clips(view::Live::Is(true))
+        clipper.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).clips(view::Live::Is(true))
         let _ = clipper.box(fn(card : view::View) -> Unit {
-          let _ = card.over_xy(0.0, 0.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(100.0))).ground(view::Live::Is(rgba(220, 60, 60, 255)))
+          card.over_xy(0.0, 0.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(100.0))).ground(view::Live::Is(rgba(220, 60, 60, 255)))
           perspective_3d(card, fn() { Perspective3D::of(rotate_y=ry.get(), perspective=500.0) })
         })
       })
@@ -498,9 +498,9 @@ test "ui: perspective_strips reacts to signals read inside draw callback" {
   let ang = signals::signal(0.1)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
       let _ = root.box(fn(mesh : view::View) -> Unit {
-        let _ = mesh.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+        mesh.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
         perspective_strips(mesh, fn(x, y, w, h) {
           let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=ang.get(), perspective=600.0, aa_pad=0.0)
           [PerspectiveStrip::of(q, PerspectiveSource::Layer(500))]
@@ -528,12 +528,12 @@ test "ui: perspective_strips on nested empty container (no ground/edge/children)
   let calls = [0]
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
       let _ = root.box(fn(wrapper : view::View) -> Unit {
-        let _ = wrapper.over_xy(10.0, 10.0).width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0)))
+        wrapper.over_xy(10.0, 10.0).width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0)))
         // Nested empty container: no ground, no edge, no text, no children, not a direct child of root.
         let _ = wrapper.box(fn(mesh : view::View) -> Unit {
-          let _ = mesh.over_xy(0.0, 0.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+          mesh.over_xy(0.0, 0.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
           perspective_strips(mesh, fn(x, y, w, h) {
             calls[0] = calls[0] + 1
             let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.35, perspective=600.0, aa_pad=0.0)
@@ -563,11 +563,11 @@ test "ui: perspective_strips on nested empty container (no ground/edge/children)
   let late_calls = [0]
   let t2 = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
       let _ = root.box(fn(wrapper : view::View) -> Unit {
-        let _ = wrapper.over_xy(10.0, 10.0).width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0)))
+        wrapper.over_xy(10.0, 10.0).width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0)))
         let _ = wrapper.box(fn(mesh : view::View) -> Unit {
-          let _ = mesh.over_xy(0.0, 0.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+          mesh.over_xy(0.0, 0.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
           late_view.v = Some(mesh)
         })
       })
@@ -607,14 +607,14 @@ test "ui: perspective_3d treats manual Scene::emit_layer IDs below snapshot_id_m
   let layer_renders = [0]
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       let _ = root.box(fn(card : view::View) -> Unit {
-        let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+        card.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
         perspective_3d(card, fn() {
           Perspective3D::of(rotate_y=0.2, perspective=600.0)
         })
         let _ = card.box(fn(layer_host : view::View) -> Unit {
-          let _ = layer_host.fill()
+          layer_host.fill()
           perspective_strips(layer_host, fn(x, y, w, h) {
             let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.1, perspective=600.0, aa_pad=0.0)
             // Manual host layer ID 42 (< snapshot_id_min 1_048_576): host may update pixels externally.

@@ -11,14 +11,14 @@ fn across_row_tree(fill : Bool) -> (Tree, Scroll, signals::Ref[Option[View]], si
   let tail : signals::Ref[Option[View]] = signals::ref_new(None)
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(row : View) {
-      let _ = row.row(true).height(Some(44.0)).rigid()
-      let _ = row.box(fn(b : View) { let _ = b.width(Some(40.0)).rigid() })
+      row.row(true).height(Some(44.0)).rigid()
+      row.box(fn(b : View) { let _ = b.width(Some(40.0)).rigid() })
       vp.v = Some(row.box(fn(v : View) {
         let _ = v.scrolls(s, fn(body : View) {
-          let _ = body.row(true)
+          body.row(true)
           let mut i = 0
           while i < 10 {
-            let _ = body.box(fn(chip : View) { let _ = chip.width(Some(100.0)).height(Some(36.0)).rigid() })
+            body.box(fn(chip : View) { let _ = chip.width(Some(100.0)).height(Some(36.0)).rigid() })
             i += 1
           }
         }, fill=fill)
@@ -26,7 +26,7 @@ fn across_row_tree(fill : Bool) -> (Tree, Scroll, signals::Ref[Option[View]], si
       tail.v = Some(row.box(fn(b : View) { let _ = b.width(Some(40.0)).rigid() }))
     })
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   (tree, s, vp, tail)
 }
 

@@ -153,7 +153,7 @@ fn touch_kind_in(phase : Int, id : Int, allow_extra : Bool) -> (Int, Int) {
       match extra_idx {
         Some(i) => {
           let slot = touch_extra[i].1
-          collections::arr_remove(touch_extra, i) |> ignore
+          collections::arr_remove(touch_extra, i)
           if !touch_down[0] && !touch_down[1] && touch_extra.is_empty() {
             (18, slot)
           } else {

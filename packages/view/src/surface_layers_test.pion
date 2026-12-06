@@ -20,7 +20,7 @@ test "view: gradient and inset shadows bind live, set their bits, draw without a
       .gradient(By(fn() { grad.get() }))
       .inset_shadows(By(fn() { shades.get() }))
       |> ignore
-    }) |> ignore
+    })
     root.box(fn(b) {
       plain_id.v = b.id()
       b.width(Is(Some(120.0))).height(Is(Some(40.0))) |> ignore

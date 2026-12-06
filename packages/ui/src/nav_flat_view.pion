@@ -34,8 +34,8 @@ struct FlatSeen {
 ///|
 /// The page drawn in place now (the one kept shown where its owner keeps one, else the one on top), read as it changes.
 fn Nav::flat_drawn[P](self : Nav[P]) -> NavPage[P] {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   match self.flat_kept_entry() {
     Some(e) => e
     Option::None => self.pages[self.pages.length() - 1]
@@ -62,8 +62,8 @@ fn Nav::flat_entry[P](self : Nav[P], serial : Int) -> Option[NavPage[P]] {
 /// the stack, going back off it, or kept shown in place though it left it (Nav::flat_keep); read as it changes. What
 /// the frame puts over a page asks of it (nav_flat_view's `head`).
 pub fn Nav::page_of[P](self : Nav[P], serial : Int) -> Option[(P, Option[P])] {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   collections::opt_map(self.flat_entry(serial), fn(e) { (e.page, e.under) })
 }
 
@@ -71,8 +71,8 @@ pub fn Nav::page_of[P](self : Nav[P], serial : Int) -> Option[(P, Option[P])] {
 /// Entry `serial`'s time on top (a number of its own each time it is put there: Ctx::page_stint's), wherever it is (on
 /// the stack, leaving it, on its shelf or kept left, kept shown in place), read as it changes; none once it is gone.
 pub fn Nav::stint_of[P](self : Nav[P], serial : Int) -> Option[Int] {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   collections::opt_map(self.flat_entry(serial), fn(e) { e.stint })
 }
 
@@ -80,8 +80,8 @@ pub fn Nav::stint_of[P](self : Nav[P], serial : Int) -> Option[Int] {
 /// The entries a flat stack holds a node for: those on it, the one going back off it, and the one kept shown in place
 /// though it left it (Nav::flat_keep), read as they change.
 fn Nav::flat_entries[P](self : Nav[P]) -> Array[Int] {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   let all = collections::arr_map(self.pages, fn(e) { e.serial })
   match self.leaving {
     Some(e) => all.push(e.serial)
@@ -126,7 +126,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
   // (what shows pushed over the page in place, where what is pushed over is so here)
   let stacked = fn() { stacks() && nav.stacked() }
   v.box(fn(s) {
-    s.grow(view::Live::Is(1.0)).clips(view::Live::Is(true)) |> ignore
+    s.grow(view::Live::Is(1.0)).clips(view::Live::Is(true))
     if keeps_left is Some(_) {
       nav.keeps_left = keeps_left
       // (its kept left this node's: let go with it, what it put by let go by the each below, each left for good)
@@ -168,7 +168,6 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
         Option::None => ()
       }
     })
-    |> ignore
     // (the entries a node of it holds now: what left the stack with none, let go of as it stands, Nav::flat_gone)
     let held : collections::OrderedMap[Int, Bool] = collections::OrderedMap::new_by(fn(k : Int) -> Int { k }, fn(a : Int, b : Int) -> Bool { a == b })
     // (what is pushed over the page in place slides as a phone's, its wait and its slide at their causes)
@@ -255,7 +254,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
       for e in keep {
         match arr_search_by(nav.gone, fn(g) { g.serial == e.serial }) {
           Some(i) => {
-            collections::arr_remove(nav.gone, i) |> ignore
+            collections::arr_remove(nav.gone, i)
             if !nav.try_park_left(e) {
               nav.gone.push(e)
             }
@@ -302,8 +301,8 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
     // (a page put in place, or gone back to one in place, moving: put where it was going, at once, as Ctx::nav_flat)
     s.reacts(
       fn() {
-        nav.said.get() |> ignore
-        nav.shown.get() |> ignore
+        nav.said.get()
+        nav.shown.get()
         !stacked() && (nav.mode != 0 || nav.leaving is Some(_))
       },
       fn(moving) { if moving { nav.settle() } },
@@ -332,7 +331,6 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
           }
         }), ends=fn() { if signals::untracked(fn() { seen.get().stacked }) { nav.shift_ends_of(k) } else { -1.0 } })
         .presses(view::Live::By(fn() { if seen.get().stacked { nav.takes(k) } else { shows() } }))
-        |> ignore
         if transition.rise_under_scale != 1.0 {
           pv
           .scale(
@@ -387,7 +385,6 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
             }
           }
         })
-        |> ignore
         let draw_for = match page_for { Some(make) => make(pv, k); Option::None => fn(_) { page } }
         // (its old view while it shows; or, where `made` says so of what it is as the stack stood whole (FlatSeen's
         // `kinds`, never the half between a change and its owner's keeping), its nodes made once, as it first shows, and
@@ -404,7 +401,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
           }
         }, fn(pb, kind) {
           // (as tall as the stack's room, never as what it holds: what is in it scrolls in that, or is cut to it)
-          pb.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))) |> ignore
+          pb.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
           match signals::untracked(fn() { collections::opt_map(nav.flat_entry(k), fn(e) { (e, made(e.page)) }) }) {
             Some((e, Some((_, f)))) if kind != "" => {
               let shown = signals::ref_new(false)
@@ -419,7 +416,6 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
                 m
                 .basis(view::Live::Is(Some(0.0)))
                 .min_height(view::Live::Is(Some(0.0)))
-                |> ignore
                 // (back the stack's while it is pushed over the page in place and on the stack, down to that page)
                 let floor = fn() { if takes_back() && stacks() { nav.over_floor() } else { nav.pages.length() } }
                 let when = fn() { seen.get().stacked && nav.entry(k) is Some(_) }
@@ -431,7 +427,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
             }
             _ =>
             pb.show(at_once=true, shows, fn(b) {
-              b.grow(view::Live::Is(1.0)) |> ignore
+              b.grow(view::Live::Is(1.0))
               let draw_page = draw_for(b)
               let key = fn() {
                 match entry {
@@ -453,7 +449,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
                   } else {
                     // (in place: built as Ctx::nav_flat builds it, all of its room, cut to it, no back of the stack's; on the
                     // stack, or kept shown though it left it)
-                    nav.said.get() |> ignore
+                    nav.said.get()
                     let e = match nav.entry(k) {
                       Some(e) => Some(e)
                       Option::None => collections::opt_filter(nav.flat_kept_entry(), fn(e) { e.serial == k })
@@ -486,12 +482,12 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
                 // ground under both, as the page's own was under what it held; the stack's back over the whole of both, as a
                 // page made once has it, where it is the stack's: Nav::backs_over)
                 Some(h) => {
-                  b.ground(view::Live::By(bg)) |> ignore
+                  b.ground(view::Live::By(bg))
                   let floor = fn() { if takes_back() && stacks() { nav.over_floor() } else { nav.pages.length() } }
                   nav.backs_over(b, k, edge, floor=floor, when=fn() { seen.get().stacked && nav.entry(k) is Some(_) }, fn() {
                     island()
                     b.box(fn(o) {
-                      o.over(view::Live::Is(true)) |> ignore
+                      o.over(view::Live::Is(true))
                       h(o, k, false)
                     })
                     |> ignore

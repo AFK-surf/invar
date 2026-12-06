@@ -789,7 +789,7 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
       0.42
     } else if age >= 600.0 && age < 900.0 {
       // (fading by the clock: a frame each frame till it is gone, and one at its end)
-      frame_clock.v.get() |> ignore
+      frame_clock.v.get()
       self.motion_read = true
       self.wake_at_time(tt.sb_changed_at + 900.0, later=true)
       0.42 * collections::double_clamp(((900.0 - age) / 300.0), min=0.0, max=1.0)
@@ -915,13 +915,13 @@ pub fn terminal_grid_gesture(grid : view::View, term : () -> Option[hostapi::Ter
       match term() {
         Some(t) =>
         if click_count.v == 2 {
-          t.select(2, col, row, col, row) |> ignore
+          t.select(2, col, row, col, row)
           bump_drawn()
         } else if click_count.v == 3 {
-          t.select(3, col, row, col, row) |> ignore
+          t.select(3, col, row, col, row)
           bump_drawn()
         } else if (modes & hostapi::term_mode_has_selection) != 0 {
-          t.select(0, 0, 0, 0, 0) |> ignore
+          t.select(0, 0, 0, 0, 0)
           bump_drawn()
         }
         Option::None => ()
@@ -949,7 +949,7 @@ pub fn terminal_grid_gesture(grid : view::View, term : () -> Option[hostapi::Ter
       drag_mode.v = 1
       match term() {
         Some(t) => {
-          t.select(2, col, row, col, row) |> ignore
+          t.select(2, col, row, col, row)
           haptic(Haptic::LongPress)
           bump_drawn()
         }
@@ -969,7 +969,7 @@ pub fn terminal_grid_gesture(grid : view::View, term : () -> Option[hostapi::Ter
             let (c1, r1) = cell_at(d.x, d.y)
             match term() {
               Some(t) => {
-                t.select(1, c0, r0, c1, r1) |> ignore
+                t.select(1, c0, r0, c1, r1)
                 bump_drawn()
               }
               Option::None => ()
@@ -989,7 +989,7 @@ pub fn terminal_grid_gesture(grid : view::View, term : () -> Option[hostapi::Ter
         let (c1, r1) = cell_at(d.x, d.y)
         match term() {
           Some(t) => {
-            t.select(1, c0, r0, c1, r1) |> ignore
+            t.select(1, c0, r0, c1, r1)
             bump_drawn()
           }
           Option::None => ()

@@ -29,10 +29,10 @@ test "ui: capture_frame_snapshot lifecycle, ground rect prepend, clip_out compos
 
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(
+      root.fill().ground(
         view::Live::By(fn() { if dark.get() { rgba(20, 40, 220, 255) } else { rgba(220, 40, 40, 255) } }),
       )
-      let _ = root.box(fn(content : view::View) -> Unit {
+      root.box(fn(content : view::View) -> Unit {
         let _ = content
         .width(view::Live::Is(Some(120.0)))
         .height(view::Live::Is(Some(60.0)))
@@ -44,7 +44,7 @@ test "ui: capture_frame_snapshot lifecycle, ground rect prepend, clip_out compos
           if captured.length() > 0 {
             let _ = captured[captured.length() - 1].bind(ov)
           }
-          let _ = ov
+          ov
           .over(view::Live::Is(true))
           .fill()
           .clip_out(
@@ -216,7 +216,7 @@ test "ui: capture_frame_snapshot works out of the box on default Tester FakeHost
   let dead_ref : Array[view::View] = []
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(10, 20, 30, 255)))
+      root.fill().ground(view::Live::Is(rgba(10, 20, 30, 255)))
       let _ = root.show(
         fn() { show_dead.get() },
         fn(child : view::View) -> Unit {
@@ -239,7 +239,7 @@ test "ui: capture_frame_snapshot works out of the box on default Tester FakeHost
   show_dead.set(false)
   t.frame(ms=16.0)
   snap_check(!dead_ref[0].alive(), "unmounted child must be dead")
-  let _ = s.bind(dead_ref[0])
+  s.bind(dead_ref[0])
   snap_check(!s.is_live() && snapshot_live_count() == 0, "bind(dead_view) must release snapshot immediately")
   t.dispose()
 }
@@ -271,14 +271,14 @@ test "ui: capture_frame_snapshot isolates secondary window close, survives set_v
   // Capture a snapshot inside secondary window 2, then close window 2.
   windows_beside.set(2, "aux")
   window_use(2)
-  window_put_in(2) |> ignore
+  window_put_in(2)
   let fake_inst : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
-  let _ = presented.next(fake_inst, 1, 160.0, 120.0, 2.0, 0.1, 0.2, 0.3)
+  presented.next(fake_inst, 1, 160.0, 120.0, 2.0, 0.1, 0.2, 0.3)
   let s2 = match capture_frame_snapshot() {
     Some(v) => v
     Option::None => abort("window 2 capture must succeed")
   }
-  window_put_in(0) |> ignore
+  window_put_in(0)
   snap_check(snapshot_live_count() == 2, "both window 0 and window 2 snapshots must be live")
 
   window_gone(2)
@@ -293,7 +293,7 @@ test "ui: capture_frame_snapshot isolates secondary window close, survives set_v
     Some(v) => v
     Option::None => abort("second window 0 capture must succeed")
   }
-  let _ = bound_old.bind(root_ref[0])
+  bound_old.bind(root_ref[0])
   set_view_app(fn(root : view::View) -> Unit {
     let _ = root.fill().ground(view::Live::Is(rgba(40, 80, 160, 255)))
   })
@@ -348,7 +348,7 @@ test "ui: capture_frame_snapshot forwards expanded kind==13 ride-group placehold
   f[4 * inst_size + 2] = 80.0
   f[4 * inst_size + 3] = 24.0
   f[4 * inst_size + 11] = 1.0
-  let _ = presented.next(f, 5, 200.0, 160.0, 2.0, 0.05, 0.06, 0.07, groups=true)
+  presented.next(f, 5, 200.0, 160.0, 2.0, 0.05, 0.06, 0.07, groups=true)
 
   let snap = match capture_frame_snapshot() {
     Some(s) => s
@@ -449,9 +449,9 @@ test "ui: capture_node_snapshot captures offset mounted subtree shifted to (0,0)
   let card_ref : Array[view::View] = []
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(12, 14, 18, 255)))
+      root.fill().ground(view::Live::Is(rgba(12, 14, 18, 255)))
       // Blue sibling outside the target subtree.
-      let _ = root.box(fn(sib : view::View) -> Unit {
+      root.box(fn(sib : view::View) -> Unit {
         let _ = sib.over_xy(10.0, 10.0).width(view::Live::Is(Some(50.0))).height(view::Live::Is(Some(40.0)))
           .ground(view::Live::Is(rgba(30, 80, 240, 255)))
       })
@@ -460,7 +460,7 @@ test "ui: capture_node_snapshot captures offset mounted subtree shifted to (0,0)
         fn() { show_card.get() },
         fn(card : view::View) -> Unit {
           card_ref.push(card)
-          let _ = card.over_xy(80.0, 50.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0)))
+          card.over_xy(80.0, 50.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0)))
             .ground(view::Live::Is(rgba(220, 60, 50, 255)))
           let _ = card.box(fn(dot : view::View) -> Unit {
             let _ = dot.over_xy(12.0, 14.0).width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
@@ -568,9 +568,9 @@ test "ui: FrameSnapshot::complete reports pending images and capture_node_snapsh
   let card_ref : Array[Option[view::View]] = [None]
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       let _ = root.box(fn(card : view::View) -> Unit {
-        let _ = card.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
+        card.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
           .ground(view::Live::Is(rgba(60, 100, 180, 255)))
         card_ref[0] = Some(card)
       })

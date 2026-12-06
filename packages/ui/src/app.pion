@@ -68,7 +68,7 @@ pub fn run_legacy_ctx(title : String, view : (Ctx) -> Unit, tree? : (view::View)
     Some(make) => {
       let made = if transitions_only.unwrap_or(true) {
         fn(root : view::View) {
-          root.transitions_only() |> ignore
+          root.transitions_only()
           make(root)
         }
       } else {
@@ -100,7 +100,7 @@ pub fn run(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, tr
   view::faults_stop.v = false
   let made = if transitions_only {
     fn(root : view::View) {
-      root.transitions_only() |> ignore
+      root.transitions_only()
       tree(root)
     }
   } else {
@@ -570,7 +570,7 @@ pub fn frame_offscreen(view : (Ctx) -> Unit, w : Double, h : Double, scale : Dou
   text_atlas_trim(t)
   frame_moment.v = t
   frame_serial.v += 1
-  frame_body(g(), w, h, scale, t) |> ignore
+  frame_body(g(), w, h, scale, t)
   // (drawn out where a header stands for what a host keeps: as a host that keeps no groups draws it)
   g().flat_from(0)
   frame_moment.v = -1.0
@@ -752,12 +752,12 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     layout_clock_at.v = ""
     layout_watch_of().read(fn() {
       // lists build their rows while laid out, and those see clicks too
-      c.layout(root, 0.0, 0.0, w, h) |> ignore
+      c.layout(root, 0.0, 0.0, w, h)
       // a layer opened by what was built as it was laid out (a list's row: a hover card over what it holds) came
       // after the page's layout: laid out over the window now, as one opened before it is; one opened in it, after it
       let mut late = built_layers
       while late < c.layers.length() {
-        c.layout(c.layers[late].node, 0.0, 0.0, w, h) |> ignore
+        c.layout(c.layers[late].node, 0.0, 0.0, w, h)
         late = late + 1
       }
       // what floats over what scrolls, all of it made now (a list's rows as it was laid out: scroll_bar.pion)
@@ -2315,7 +2315,7 @@ fn Ctx::edge_move(self : Ctx, x : Double, y : Double, t : Double) -> Bool {
     }
   }
   if self.edge == 2 {
-    self.back_gesture(1, x, t) |> ignore
+    self.back_gesture(1, x, t)
     self.last_x = x
     self.last_y = y
     self.last_t = t

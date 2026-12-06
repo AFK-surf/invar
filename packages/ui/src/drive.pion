@@ -945,7 +945,7 @@ fn drive_fail(c : Ctx, d : Driver, why : String) -> Unit {
   if f != "" {
     h_log("DRIVE FAIL in the field: " + f)
   }
-  drive_shot(d, "fail") |> ignore
+  drive_shot(d, "fail")
   drive_end(1)
 }
 

@@ -400,7 +400,7 @@ fn ovl_attach_liquid_morph(
     }
   })
   let modal_live = fn() -> Bool { !layer.leaving() }
-  let _ = panel.by_room(fn(inner : view::View, room : view::Room) -> Unit {
+  panel.by_room(fn(inner : view::View, room : view::Room) -> Unit {
     let content_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
     let panel_h = fn() -> Double {
       match content_ref.v {
@@ -425,7 +425,7 @@ fn ovl_attach_liquid_morph(
       }
     }
     let live_trigger_rect = fn(node : view::View, w : Double, h : Double) -> (Double, Double, Double, Double, Double) {
-      let _ = p_way.shown(node)
+      p_way.shown(node)
       let (aw, ah) = live_anchor_size()
       if handoff.trigger.alive() {
         let (txw, tyw, tw, th) = handoff.trigger.placed_window_now()
@@ -462,7 +462,7 @@ fn ovl_attach_liquid_morph(
         }))
       })
     }
-    let _ = inner.box(fn(shadow_box : view::View) -> Unit {
+    inner.box(fn(shadow_box : view::View) -> Unit {
       let _ = shadow_box
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
@@ -494,7 +494,7 @@ fn ovl_attach_liquid_morph(
         shape
       }))
     })
-    let _ = inner.box(fn(trigger_ghost : view::View) -> Unit {
+    inner.box(fn(trigger_ghost : view::View) -> Unit {
       let ghost_alpha = fn() -> Double {
         if has_face {
           if handoff.is_bridging(trigger_ghost) { 1.0 } else { 0.0 }
@@ -533,7 +533,7 @@ fn ovl_attach_liquid_morph(
         }
       }))
     })
-    let _ = inner.box(fn(shell : view::View) -> Unit {
+    inner.box(fn(shell : view::View) -> Unit {
       let _ = shell
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
@@ -581,7 +581,7 @@ fn ovl_attach_liquid_morph(
     match handoff.trigger_face {
       Some(draw_face) => {
         let _ = inner.box(fn(trigger_face_box : view::View) -> Unit {
-          let _ = trigger_face_box
+          trigger_face_box
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
           .width(view::Live::By(fn() { Some(live_anchor_size().0) }))
@@ -602,7 +602,7 @@ fn ovl_attach_liquid_morph(
     }
     let _ = inner.box(fn(content_box : view::View) -> Unit {
       content_ref.v = Some(content_box)
-      let _ = content_box
+      content_box
       .scale(
         view::Live::By(fn() { lerp(0.95, 1.0, reveal_way.shown(content_box)) }),
         about=ovl_morph_pivot(side, along),

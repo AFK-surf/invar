@@ -14,9 +14,9 @@ fn rl_check(cond : Bool, msg : String) -> Unit {
 test "view_ring_take keeps lens_open hdr_idx aligned when same node has content_lens + ring + edge" {
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
       let _ = root.box(fn(card : view::View) -> Unit {
-        let _ = card
+        card
         .width(view::Live::Is(Some(140.0)))
         .height(view::Live::Is(Some(80.0)))
         .radius(view::Live::Is(16.0))
@@ -70,9 +70,9 @@ test "view_ring_take keeps lens_open hdr_idx aligned when same node has content_
 test "parent content_lens still encloses descendant child View::ring" {
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
       let _ = root.box(fn(card : view::View) -> Unit {
-        let _ = card
+        card
         .width(view::Live::Is(Some(140.0)))
         .height(view::Live::Is(Some(80.0)))
         .radius(view::Live::Is(16.0))
@@ -113,14 +113,14 @@ test "parent content_lens still encloses descendant child View::ring" {
 test "view_ring_take + close_down keeps same-node ring outside content_lens inside scroll rows" {
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      let _ = root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      root.padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
       let _ = scroll_box(root, fn(col : view::View) -> Unit {
         for i in 0..<3 {
-          let _ = col.box(fn(row : view::View) -> Unit {
-            let _ = row.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0))).ground(view::Live::Is(0xEEEEEEFFL))
+          col.box(fn(row : view::View) -> Unit {
+            row.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0))).ground(view::Live::Is(0xEEEEEEFFL))
             if i == 2 {
               let _ = row.box(fn(card : view::View) -> Unit {
-                let _ = card
+                card
                 .width(view::Live::Is(Some(140.0)))
                 .height(view::Live::Is(Some(30.0)))
                 .radius(view::Live::Is(8.0))

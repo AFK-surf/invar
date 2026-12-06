@@ -172,7 +172,7 @@ test "Nav::pop_onto settles prior slide, reuses kept_left entry, and updates fro
   t.run_for(move_most_ms)
   t.draw()
   let kept_serial = nav.pages[1].serial
-  let _ = nav.pop()
+  nav.pop()
   t.draw()
   t.run_for(move_most_ms)
   t.draw()

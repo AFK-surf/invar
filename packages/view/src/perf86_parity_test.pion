@@ -19,22 +19,22 @@ test "perf86: Tree::hand_at_end and ways_end track max across out-of-order ends"
   v86_check(tree.ways_end() == -1.0, "idle ways_end must be -1.0")
   let hand_at : Array[Double] = []
   tree.on_hand(fn(at) { hand_at.push(at) })
-  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  tree.frame(200.0, 200.0, now=0.0)
   tree.hand_now()
   hand_at.clear()
   tree.hand_at_end(300.0)
   tree.hand_at_end(100.0)
   tree.hand_at_end(200.0)
   v86_check(tree.ways_end() == 300.0, "ways_end must track max 300.0")
-  tree.frame(200.0, 200.0, now=100.0) |> ignore
+  tree.frame(200.0, 200.0, now=100.0)
   tree.hand_now()
   v86_check(tree.ways_end() == 300.0, "ways_end stays 300.0 after 100.0")
   v86_check(hand_at.length() == 0, "on_hand deferred at 100.0")
-  tree.frame(200.0, 200.0, now=200.0) |> ignore
+  tree.frame(200.0, 200.0, now=200.0)
   tree.hand_now()
   v86_check(tree.ways_end() == 300.0, "ways_end stays 300.0 after 200.0")
   v86_check(hand_at.length() == 0, "on_hand deferred at 200.0")
-  tree.frame(200.0, 200.0, now=300.0) |> ignore
+  tree.frame(200.0, 200.0, now=300.0)
   tree.hand_now()
   v86_check(tree.ways_end() == -1.0, "ways_end resets to -1.0 at 300.0")
   v86_check(hand_at.length() == 1 && hand_at[0] == 300.0, "on_hand fires once at 300.0")
@@ -42,7 +42,7 @@ test "perf86: Tree::hand_at_end and ways_end track max across out-of-order ends"
   tree.hand_at_end(500.0)
   tree.hand_at_end(400.0)
   v86_check(tree.ways_end() == 500.0, "ways_end tracks 500.0 after idle")
-  tree.frame(200.0, 200.0, now=500.0) |> ignore
+  tree.frame(200.0, 200.0, now=500.0)
   tree.hand_now()
   v86_check(tree.ways_end() == -1.0, "ways_end resets at 500.0")
   v86_check(hand_at.length() == 2 && hand_at[1] == 500.0, "on_hand fires at 500.0")

@@ -1634,7 +1634,7 @@ fn FakeHost::browser_drop_partition(self : FakeHost, partition : String) -> Unit
 /// A fake browser's page gone to `url`: what was ahead of it in its history let go, `url` the page now.
 fn FakeBrowser::go(self : FakeBrowser, url : String) -> Unit {
   while self.hist.length() > self.at + 1 {
-    self.hist.pop() |> ignore
+    self.hist.pop()
   }
   self.hist.push(url)
   self.at = self.hist.length() - 1

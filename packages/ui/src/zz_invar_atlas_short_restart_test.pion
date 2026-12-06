@@ -30,7 +30,7 @@ test "atlas short on paint_frame restarts via frame_drawn without paint_watch to
   let tall_words = signals::signal("")
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(b1 : view::View) {
+      root.box(fn(b1 : view::View) {
         let _ = b1
           .width(view::Live::Is(Some(1600.0)))
           .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
@@ -97,7 +97,7 @@ test "atlas short on paint_frame recovers cleanly with Tester check_looks(true)"
   let tall_words = signals::signal("")
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(b1 : view::View) {
+      root.box(fn(b1 : view::View) {
         let _ = b1
           .width(view::Live::Is(Some(1600.0)))
           .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
@@ -180,7 +180,7 @@ test "overflow screen locked in too_much still recovers when navigating directly
   let tall_words = signals::signal("")
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(b1 : view::View) {
+      root.box(fn(b1 : view::View) {
         let _ = b1
           .width(view::Live::Is(Some(1600.0)))
           .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
@@ -336,7 +336,7 @@ test "glyphs_held_drawn protects ride_kept hosted island in standalone subtree f
       // Place `extra` FIRST, then the hosted old-view island inside its own wrapper `box` AFTER `extra`.
       // Because that wrapper subtree contains zero `view_blocks` entries (only `ride_kept`), `each_drawn_laid_or_past`
       // would prune the entire wrapper subtree unless `draws` includes `ride_kept.contains(c.id)`.
-      let _ = root.box(fn(extra : view::View) {
+      root.box(fn(extra : view::View) {
         let _ = extra
           .width(view::Live::Is(Some(1600.0)))
           .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
@@ -403,17 +403,17 @@ test "list_ride_kept preserves child ride_again glyphs against same-frame atlas 
   let list_held_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(sidebar : view::View) {
+      root.box(fn(sidebar : view::View) {
         let _ = sidebar
           .width(view::Live::Is(Some(1600.0)))
           .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(main_pane : view::View) {
-        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
         let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
           list_held_id.v = Some(s.id())
           // Child 1: static heading row inside a Scroll::list.
-          let _ = s.box(fn(c : view::View) {
+          s.box(fn(c : view::View) {
             let h = c.box(fn(hb : view::View) {
               let _ = hb.words(view::Live::By(fn() { heading_words.get() }), look=view::words_plain)
             })
@@ -558,7 +558,7 @@ test "glyphs_mark_drawn protects later live glyphs when an earlier glyph is miss
   atlas.next_frame()
   glyphs_mark_drawn(kept, 2.0)
   for i in 0..<70 {
-    let _ = atlas.place(900000 + i, 240, 240, glyph_gone)
+    atlas.place(900000 + i, 240, 240, glyph_gone)
   }
   let still_live = match text_cache.glyphs.get(live_key) {
     Some(g) => g.u == live_g.u && g.v == live_g.v
@@ -578,13 +578,13 @@ test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
   let list_held_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(sidebar : view::View) {
+      root.box(fn(sidebar : view::View) {
         let _ = sidebar
           .width(view::Live::Is(Some(1600.0)))
           .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(main_pane : view::View) {
-        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
         let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
           list_held_id.v = Some(s.id())
           let _ = s.box(fn(c : view::View) {
@@ -666,7 +666,7 @@ test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
   let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(sidebar : view::View) {
+      root.box(fn(sidebar : view::View) {
         // Paint-time callback (`morph_overlay`) runs inside `view_paint` AFTER `view_glyphs_held` has
         // already returned and BEFORE `view_paint` reaches `main_pane` / `Scroll::list`.
         let _ = sidebar
@@ -689,7 +689,7 @@ test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
           )
       })
       let _ = root.box(fn(main_pane : view::View) {
-        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
         let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
           let r = s.box(fn(c : view::View) {
             let h = c.box(fn(hb : view::View) {
@@ -756,7 +756,7 @@ test "glyphs_held_drawn uses glyphs_mark_drawn end-to-end when an earlier glyph 
   let box_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(sidebar : view::View) {
+      root.box(fn(sidebar : view::View) {
         let _ = sidebar
           .width(view::Live::Is(Some(1600.0)))
           .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
@@ -814,7 +814,7 @@ test "view_glyphs_held bumps ride_glyphs_gone when only ride_kept rows lose glyp
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(main_pane : view::View) {
-        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
         let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
           let r = s.box(fn(c : view::View) {
             let h = c.box(fn(hb : view::View) {
@@ -870,12 +870,12 @@ test "replaying a hosted island via ride_again spoils enclosing list_riding" {
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(main_pane : view::View) {
-        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
         let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
           list_held_id.v = Some(s.id())
           // Direct hosted island child of Scroll::list (ridings_rows == 0) so `island_rides(c)` caches it in `ride_kept`
           // and subsequent frames hit `c.hosted` + `ride_again` directly under `list_riding.v`.
-          let _ = old(s, fn(ctx : Ctx) {
+          old(s, fn(ctx : Ctx) {
             ctx.text("island") |> ignore
           })
             .width(view::Live::Is(Some(200.0)))
@@ -933,7 +933,7 @@ test "mid-frame glyph eviction invalidates list_kept_for on the same frame" {
   let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(sidebar : view::View) {
+      root.box(fn(sidebar : view::View) {
         let _ = sidebar
           .width(view::Live::Is(Some(40.0)))
           .height(view::Live::Is(Some(40.0)))
@@ -954,7 +954,7 @@ test "mid-frame glyph eviction invalidates list_kept_for on the same frame" {
           )
       })
       let _ = root.box(fn(main_pane : view::View) {
-        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
         let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
           list_held_id.v = Some(s.id())
           let _ = s.box(fn(c : view::View) {
@@ -1011,13 +1011,13 @@ test "glyphs_held_drawn uses glyphs_mark_drawn for ride_kept rows when an earlie
   let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(sidebar : view::View) {
+      root.box(fn(sidebar : view::View) {
         let _ = sidebar
           .width(view::Live::Is(Some(1600.0)))
           .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(main_pane : view::View) {
-        let _ = main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+        main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
         let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
           let r = s.box(fn(c : view::View) {
             let h = c.box(fn(hb : view::View) {

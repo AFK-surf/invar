@@ -48,7 +48,7 @@ pub fn View::grows_now(self : View) -> (Double, Double) {
     let h0 = tree.laid_with_comes_at(n.flex, coming, at, false, true)
     let h1 = tree.laid_with_comes_at(n.flex, coming, at + grows_step, false, true)
     // (as the frame had it: what is placed next is that)
-    tree.laid_with_comes_at(n.flex, coming, shown, true, true) |> ignore
+    tree.laid_with_comes_at(n.flex, coming, shown, true, true)
     (h0, h1)
   })
   tree.standing = was_standing
@@ -78,7 +78,7 @@ pub fn View::rest_height_now(self : View) -> (Double, Double) {
   tree.standing = true
   let h = signals::untracked(fn() {
     let h = tree.laid_with_comes_at(n.flex, coming, end + 1.0, false, false)
-    tree.laid_with_comes_at(n.flex, coming, 0.0, true, false) |> ignore
+    tree.laid_with_comes_at(n.flex, coming, 0.0, true, false)
     h
   })
   tree.standing = was_standing

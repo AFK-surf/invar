@@ -114,7 +114,7 @@ test "mic_stream_view_bind_auto_cleanup_and_denied_transition" {
         fn(v : view::View) {
           let mic = MicStream::new(bands=6, smoothing=0.0)
           mic.bind(v)
-          let _ = mic.start()
+          mic.start()
           let _ = v.box(fn(b : view::View) {
             let _ = b.size(40.0, 40.0).alpha(view::Live::By(fn() {
               captured_rms[0] = mic.rms()

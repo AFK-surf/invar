@@ -239,9 +239,9 @@ test "WordsPicked.first_in tracks first selected paragraph in reading order for 
   let t = Tester::tree(
     fn(r : view::View) {
       let _ = r.box(fn(col : view::View) {
-        let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+        col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
         words_picked(col)
-        let _ = col.box(fn(p1 : view::View) {
+        col.box(fn(p1 : view::View) {
           p1_id.v = Some(p1.id())
           let _ = p1.words_runs(
             view::Live::Is([text::plain("First paragraph")]),

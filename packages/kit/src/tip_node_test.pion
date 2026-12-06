@@ -15,14 +15,14 @@ fn tip_test_look() -> TipLook {
 
 /// Two 60x30 controls 200pt apart on one row, each with a tip under it, the layer mounted after them.
 fn tip_test_pair(root : view::View, tips : TipLayer) -> Unit {
-  let _ = root.row(view::Live::Is(true)).gap(view::Live::Is(200.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-  let _ = root.box(fn(a : view::View) {
-    let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+  root.row(view::Live::Is(true)).gap(view::Live::Is(200.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+  root.box(fn(a : view::View) {
+    a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
       .says(view::Live::Is(Some(view::said(view::Role::Button, label="Alpha"))))
     let _ = tip_node(tips, a, fn() { "Alpha tip" }, look=tip_test_look)
   })
-  let _ = root.box(fn(b : view::View) {
-    let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+  root.box(fn(b : view::View) {
+    b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
       .says(view::Live::Is(Some(view::said(view::Role::Button, label="Beta"))))
     let _ = tip_node(tips, b, fn() { "Beta tip" }, look=tip_test_look)
   })
@@ -155,7 +155,7 @@ test "tip_node_escape_beats_root_keymap" {
         when: view::KeyWhen::Always,
       },
     ])
-    let _ = root
+    root
     .keymap(view::Live::Is(km))
     .on_action("app.escape", fn(_a : view::ActionAt) -> Bool {
       root_escapes.v = root_escapes.v + 1
@@ -201,7 +201,7 @@ test "tip_node_focus_visible_shows_at_once" {
   let tips = TipLayer::new()
   let t = ui::Tester::tree(fn(root : view::View) {
     let b = button(root, "Save", fn() { () })
-    let _ = tip_node(tips, b, fn() { "Save the file" }, shortcut=fn() { "Ctrl+S" })
+    tip_node(tips, b, fn() { "Save the file" }, shortcut=fn() { "Ctrl+S" })
     let _ = tips.mount(root)
   })
   t.key(ui::key_tab)
@@ -220,9 +220,9 @@ test "tip_node_finger_hold_and_lift" {
   let tips = TipLayer::new()
   let hand : signals::Ref[Option[TipHand]] = view::ref_new(None)
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(a : view::View) {
-      let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget1"))))
+    root.box(fn(a : view::View) {
+      a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget1"))))
       hand.v = Some(tip_node(tips, a, fn() { "Held tip" }))
     })
     let _ = tips.mount(root)
@@ -247,15 +247,15 @@ test "tip_node_hand_open_cancel_and_lift_interrupted" {
   let tips = TipLayer::new()
   let hand : signals::Ref[Option[TipHand]] = view::ref_new(None)
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-    let _ = root.box(fn(a : view::View) {
-      let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() {
+    root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.box(fn(a : view::View) {
+      a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() {
         match hand.v {
           Some(h) => (h.open)(true)
           None => ()
         }
       })
-      let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TapTarget"))))
+      a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TapTarget"))))
       hand.v = Some(tip_node(tips, a, fn() { "Tap tip" }))
     })
     let _ = tips.mount(root)
@@ -312,18 +312,18 @@ test "tip_node_multi_layer_isolation" {
   let hand_a : signals::Ref[Option[TipHand]] = view::ref_new(None)
   let hand_b : signals::Ref[Option[TipHand]] = view::ref_new(None)
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.row(view::Live::Is(true)).gap(view::Live::Is(120.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-    let _ = root.box(fn(a : view::View) {
-      let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget2"))))
+    root.row(view::Live::Is(true)).gap(view::Live::Is(120.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.box(fn(a : view::View) {
+      a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget2"))))
       hand_a.v = Some(tip_node(tips_a, a, fn() { "Layer A tip" }))
     })
-    let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget3"))))
+    root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget3"))))
       hand_b.v = Some(tip_node(tips_b, b, fn() { "Layer B tip" }))
     })
-    let _ = tips_a.mount(root)
+    tips_a.mount(root)
     let _ = tips_b.mount(root)
   })
   let ha = match hand_a.v {
@@ -355,15 +355,15 @@ test "tip_node_caps_equal_height_and_concentric" {
   let tips = TipLayer::new()
   let lk = tip_test_look()
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.row(view::Live::Is(true)).gap(view::Live::Is(120.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-    let _ = root.box(fn(a : view::View) {
-      let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget4"))))
+    root.row(view::Live::Is(true)).gap(view::Live::Is(120.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.box(fn(a : view::View) {
+      a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget4"))))
       let _ = tip_node(tips, a, fn() { "Save" }, look=tip_test_look)
     })
-    let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget5"))))
+    root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget5"))))
       let _ = tip_node(tips, b, fn() { "Save" }, shortcut=fn() { "Ctrl+S" }, look=tip_test_look)
     })
     let _ = tips.mount(root)
@@ -402,19 +402,19 @@ test "tip_node_late_mount_and_remount" {
   let tips = TipLayer::new()
   let layer_on = signals::signal(false)
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.row(view::Live::Is(true)).gap(view::Live::Is(120.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-    let _ = root.box(fn(a : view::View) {
-      let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget6"))))
+    root.row(view::Live::Is(true)).gap(view::Live::Is(120.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.box(fn(a : view::View) {
+      a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget6"))))
       let _ = tip_node(tips, a, fn() { "Late A" }, look=tip_test_look)
     })
-    let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget7"))))
+    root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget7"))))
       let _ = tip_node(tips, b, fn() { "Late B" }, look=tip_test_look)
     })
     root.show(fn() { layer_on.get() }, fn(s : view::View) {
-      let _ = s.over(view::Live::Is(true)).points(view::Live::Is(false))
+      s.over(view::Live::Is(true)).points(view::Live::Is(false))
       let _ = tips.mount(s)
     })
   })
@@ -453,14 +453,14 @@ test "tip_node_late_mount_and_remount" {
   })
   let custom_on = signals::signal(true)
   let t2 = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-    let _ = root.box(fn(a : view::View) {
-      let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget8"))))
+    root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.box(fn(a : view::View) {
+      a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget8"))))
       let _ = tip_node(custom_tips, a, fn() { "Custom tip" }, look=tip_test_look)
     })
     root.show(fn() { custom_on.get() }, fn(s : view::View) {
-      let _ = s.over(view::Live::Is(true)).points(view::Live::Is(false))
+      s.over(view::Live::Is(true)).points(view::Live::Is(false))
       custom_host.v = Some(s)
     })
   })
@@ -482,10 +482,10 @@ test "tip_node_late_mount_and_remount" {
 test "tip_node_touch_does_not_hover_open" {
   let tips = TipLayer::new()
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-    let _ = root.box(fn(a : view::View) {
+    root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.box(fn(a : view::View) {
       // (non-pressable anchor that takes pointer hits: touch press sets pointed() on it)
-      let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).points(view::Live::Is(true))
+      a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).points(view::Live::Is(true))
       let _ = tip_node(tips, a, fn() { "Mouse only" })
     })
     let _ = tips.mount(root)
@@ -507,15 +507,15 @@ test "tip_node_touch_does_not_hover_open" {
 test "tip_node_custom_delay_shares_warm_skip" {
   let tips = TipLayer::new()
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.row(view::Live::Is(true)).gap(view::Live::Is(120.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-    let _ = root.box(fn(a : view::View) {
-      let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget9"))))
+    root.row(view::Live::Is(true)).gap(view::Live::Is(120.0)).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.box(fn(a : view::View) {
+      a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget9"))))
       let _ = tip_node(tips, a, fn() { "Fast A" }, delay=400.0, skip=true)
     })
-    let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget10"))))
+    root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget10"))))
       let _ = tip_node(tips, b, fn() { "Slow B" }, delay=800.0, skip=true)
     })
     let _ = tips.mount(root)
@@ -569,8 +569,8 @@ test "tip_node_dismiss_cancels_pending_hides_at_once_and_cools" {
 test "tip_node_edge_flip_and_padding" {
   let tips = TipLayer::new()
   let t = ui::Tester::tree(w=300.0, h=200.0, fn(root : view::View) {
-    let _ = root.box(fn(a : view::View) {
-      let _ = a
+    root.box(fn(a : view::View) {
+      a
       .over_at(view::Live::Is((Some(240.0), Some(170.0), None, None)))
       .width(view::Live::Is(Some(50.0)))
       .height(view::Live::Is(Some(20.0)))
@@ -607,10 +607,10 @@ test "tip_node_disabled_and_reactive_shortcut" {
     TipLook::{ ..tip_test_look(), cap_radius: 4.0, wrap: false, cap_label_gap: 12.0, scale_from: 1.0, exit_scale: 0.95 }
   }
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-    let _ = root.box(fn(a : view::View) {
-      let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-      let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget11"))))
+    root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+    root.box(fn(a : view::View) {
+      a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+      a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget11"))))
       let _ = tip_node(tips, a, fn() { "Export" }, shortcut=fn() { keys.get() }, disabled=fn() { off.get() }, look=custom_look)
     })
     let _ = tips.mount(root)
@@ -645,8 +645,8 @@ test "tip_node_unmount_cleans_up" {
   let t = ui::Tester::tree(fn(root : view::View) {
     root.show(fn() { here.get() }, fn(s : view::View) {
       let _ = s.box(fn(a : view::View) {
-        let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
-        let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget12"))))
+        a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0))).on_press(fn() { () })
+        a.says(view::Live::Is(Some(view::said(view::Role::Button, label="TipTarget12"))))
         let _ = tip_node(tips, a, fn() { "Gone tip" })
       })
     })

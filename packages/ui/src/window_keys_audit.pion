@@ -168,7 +168,7 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
   for i, d in drawn {
     draw_idx.set(d.id.at, i)
     while fading.length() > 0 && !tree.holds_in_order(fading[fading.length() - 1].0, d.id) {
-      fading.pop() |> ignore
+      fading.pop()
     }
     let mut node_fade = wk_fade_none()
     for f in fading {

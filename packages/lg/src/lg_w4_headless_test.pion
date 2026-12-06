@@ -125,7 +125,7 @@ test "w4_i2_edit_bar_toolbar_roving_focus_and_anchor_placement" {
   t.set_a11y(true)
   t.run_shown(springs_out)
 
-  let _ = require_drawn(t, "Edit bar", view::Role::Toolbar)
+  require_drawn(t, "Edit bar", view::Role::Toolbar)
   // Tab into toolbar -> focuses first roving stop ("Cut")
   t.key(ui::key_tab)
   t.run_shown(a_frame)
@@ -157,19 +157,19 @@ test "w4_i2_liquid_toolbar_roving_focus" {
     fn(page : view::View) -> Unit {
       let _ = liquid_toolbar_with_node(page, fn(bar : view::View, tb : headless::Toolbar) -> Unit {
         let b1 = headless::button(bar, fn() { "Bold" }, fn(_n) { chosen.v = "bold" }, fn(b : view::View, btn : headless::Button) -> Unit {
-          let _ = b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).radius(view::Live::Is(15.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).radius(view::Live::Is(15.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           lg_focus_ring(b, fn() { btn.focus_shown() })
           let _ = b.box(fn(w) { let _ = w.words(view::Live::Is("Bold"), look=words_at(13.0)).ink(view::Live::By(fn() { colors().content })) })
         })
-        let _ = tb.item(b1, fn(_v : view::View) -> Unit { }, in_node=true)
+        tb.item(b1, fn(_v : view::View) -> Unit { }, in_node=true)
         let b2 = headless::button(bar, fn() { "Italic" }, fn(_n) { chosen.v = "italic" }, fn(b : view::View, btn : headless::Button) -> Unit {
-          let _ = b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).radius(view::Live::Is(15.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).radius(view::Live::Is(15.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           lg_focus_ring(b, fn() { btn.focus_shown() })
           let _ = b.box(fn(w) { let _ = w.words(view::Live::Is("Italic"), look=words_at(13.0)).ink(view::Live::By(fn() { colors().content })) })
         })
-        let _ = tb.item(b2, fn(_v : view::View) -> Unit { }, in_node=true)
+        tb.item(b2, fn(_v : view::View) -> Unit { }, in_node=true)
         let b3 = headless::button(bar, fn() { "Underline" }, fn(_n) { chosen.v = "underline" }, fn(b : view::View, btn : headless::Button) -> Unit {
-          let _ = b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).radius(view::Live::Is(15.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          b.height(view::Live::Is(Some(30.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0))).radius(view::Live::Is(15.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           lg_focus_ring(b, fn() { btn.focus_shown() })
           let _ = b.box(fn(w) { let _ = w.words(view::Live::Is("Underline"), look=words_at(13.0)).ink(view::Live::By(fn() { colors().content })) })
         })
@@ -181,7 +181,7 @@ test "w4_i2_liquid_toolbar_roving_focus" {
   )
   t.set_a11y(true)
   t.run_shown(springs_out)
-  let _ = require_drawn(t, "Toolbar", view::Role::Toolbar)
+  require_drawn(t, "Toolbar", view::Role::Toolbar)
   t.key(ui::key_tab)
   t.run_shown(a_frame)
   t.key(ui::key_code_right)
@@ -301,8 +301,8 @@ test "w4_i2_tooltip_shared_window_group_warmup_instant_open" {
   let t = ovl_host_case(
     fn(page : view::View, host : view::View) -> Unit {
       let _ = page.box(fn(row : view::View) -> Unit {
-        let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(140.0))
-        let _ = liquid_tooltip_node(
+        row.row(view::Live::Is(true)).gap(view::Live::Is(140.0))
+        liquid_tooltip_node(
           row,
           host,
           fn() { "First Tip" },
@@ -332,12 +332,12 @@ test "w4_i2_tooltip_shared_window_group_warmup_instant_open" {
   // Hover first trigger -> wait default delay (400ms) -> opens "First Tip"
   t.move_to(b1.x + b1.w * 0.5, b1.y + b1.h * 0.5)
   t.run_shown(450.0)
-  let _ = require_drawn(t, "First Tip", view::Role::Tooltip)
+  require_drawn(t, "First Tip", view::Role::Tooltip)
 
   // Move to second trigger within warmup window -> opens "Second Tip" immediately (< 100ms, well below 400ms delay)!
   t.move_to(b2.x + b2.w * 0.5, b2.y + b2.h * 0.5)
   t.run_shown(80.0)
-  let _ = require_drawn(t, "Second Tip", view::Role::Tooltip)
+  require_drawn(t, "Second Tip", view::Role::Tooltip)
   t.run_shown(springs_out)
   assert_no_nested_glass(t, label="w4_i2_tooltip_warmup")
   assert_clean_tester(t, "w4_i2_tooltip_warmup")

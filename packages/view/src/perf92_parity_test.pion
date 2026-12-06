@@ -24,30 +24,27 @@ fn v92_subtree(t : Tree, drops : signals::Ref[Int]) -> (View, View, Array[View],
   t.root().box(fn(av) {
     a = av
     all.push(av)
-    av.owns(fn() { drops.v += 1 }) |> ignore
+    av.owns(fn() { drops.v += 1 })
     av.box(fn(bv) {
       b = bv
       all.push(bv)
-      bv.owns(fn() { drops.v += 1 }) |> ignore
+      bv.owns(fn() { drops.v += 1 })
       for _ in 0..<3 {
         bv.box(fn(cv) {
           cs.push(cv)
           all.push(cv)
-          cv.owns(fn() { drops.v += 1 }) |> ignore
+          cv.owns(fn() { drops.v += 1 })
           for _ in 0..<2 {
             cv.box(fn(gv) {
               all.push(gv)
               gv.owns(fn() { drops.v += 1 }) |> ignore
             })
-            |> ignore
           }
         })
-        |> ignore
       }
     })
     |> ignore
   })
-  |> ignore
   (a, b, cs, all)
 }
 
@@ -96,7 +93,6 @@ test "perf92: let_go_at skips a sibling let go from a callback and never lets go
     c2.let_go()
     t.root().box(fn(nv) { recycled = nv }) |> ignore
   })
-  |> ignore
   let let_go0 = t.work.let_go
   a.let_go()
   v92_check(t.work.let_go - let_go0 == 11, "each of the 11 nodes let go exactly once, got " + (t.work.let_go - let_go0).to_string())
@@ -117,7 +113,7 @@ test "perf92: handle-free retire_parked_at parks a whole subtree once per node" 
   let (a, _, cs, all) = v92_subtree(t, drops)
   // C0 retires C1's run from its own `owns` while C1 is still queued: C1 must then be skipped, not parked twice.
   let c1 = cs[1]
-  cs[0].owns(fn() { c1.retire_parked() }) |> ignore
+  cs[0].owns(fn() { c1.retire_parked() })
   let parked0 = t.parked_garbage.length()
   a.retire_parked()
   v92_check(t.parked_garbage.length() - parked0 == 11, "expected 11 parked, got " + (t.parked_garbage.length() - parked0).to_string())
@@ -143,13 +139,12 @@ fn v92_drawn_tree() -> (Tree, Array[View]) {
     for i in 0..<6 {
       root.box(fn(b) {
         rows.push(b)
-        b.width(Is(Some(120.0))).height(Is(Some(20.0))) |> ignore
+        b.width(Is(Some(120.0))).height(Is(Some(20.0)))
         if i == 1 {
           b.words_edge(Is((1.5, 0xFF0000FFL))) |> ignore
         }
         b.box(fn(k) { k.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore }) |> ignore
       })
-      |> ignore
     }
   })
   tree.laid_out(200.0)

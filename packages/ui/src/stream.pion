@@ -572,7 +572,7 @@ fn Stream::take_quietly(self : Stream, e : String) -> Bool {
       let wait_us = stream_wait_us(w, 2)
       match stream_num(t) {
         Some(ts) => {
-          self.unhide(ts) |> ignore
+          self.unhide(ts)
           self.settled_to(ts, wake=false)
           self.say_shown(ts, wait_us)
           true
@@ -780,7 +780,7 @@ fn streams_frame_start() -> Unit {
           let wait_us = stream_wait_us(w, 2)
           match stream_num(t) {
             Some(ts) => {
-              s.unhide(ts) |> ignore
+              s.unhide(ts)
               s.acks.push((ts, wait_us))
               s.settled_to(ts)
             }

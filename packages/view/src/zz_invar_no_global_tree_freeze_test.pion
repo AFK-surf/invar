@@ -100,8 +100,8 @@ test "Ref-wrapped buttons_aux and motion_aux preserve View-capturing on_buttons 
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(b : View) {
       box_at.v = b.at
-      let _ = b.width(Live::Is(Some(80.0))).height(Live::Is(Some(40.0)))
-      let _ = b.on_buttons(fn(_ev : Buttons) {
+      b.width(Live::Is(Some(80.0))).height(Live::Is(Some(40.0)))
+      b.on_buttons(fn(_ev : Buttons) {
         if b.live() is Some(_) {
           right_hits.v = right_hits.v + 1
         }
@@ -113,7 +113,7 @@ test "Ref-wrapped buttons_aux and motion_aux preserve View-capturing on_buttons 
       })
     })
   })
-  let _ = tree.frame(200.0, 100.0, now=0.0)
+  tree.frame(200.0, 100.0, now=0.0)
   debug_assert(box_at.v > 0, "box node created")
   debug_assert(tree.buttons_aux_opt() is Some(baux) && collections::ordered_map_contains_mapkey(baux.on_buttons, box_at.v), "on_buttons registered")
   match collections::ordered_map_get_mapkey(tree.motion_aux().flip_rows, box_at.v) {
@@ -141,14 +141,14 @@ test "making_box untracked read flushes boundary fault and making_view records b
   let boundary_faults : Array[String] = []
   let sig = signals::signal(42)
   let tree = Tree::new(sources=true, fn(root : View) {
-    let _ = root.faults_to(fn(msg : String) { boundary_faults.push(msg) })
+    root.faults_to(fn(msg : String) { boundary_faults.push(msg) })
     let _ = root.box(loc="sample_widget.pion:10:1", fn(b : View) {
-      let _ = sig.get()
-      let _ = signals::effect(fn() { let _ = sig.get() })
+      sig.get()
+      signals::effect(fn() { let _ = sig.get() })
       let _ = b.width(Live::Is(Some(50.0))).height(Live::Is(Some(20.0)))
     })
   })
-  let _ = tree.frame(200.0, 100.0, now=0.0)
+  tree.frame(200.0, 100.0, now=0.0)
   faults_stop.v = prev_stop
   fault_told.v = prev_told
 
@@ -176,7 +176,7 @@ test "event_said skips active_event_tree on normal events and settles batch_owed
       let _ = b.width(Live::By(fn() { Some(100.0 + flag.get().to_double()) })).height(Live::Is(Some(20.0)))
     })
   })
-  let _ = tree.frame(400.0, 200.0, now=0.0)
+  tree.frame(400.0, 200.0, now=0.0)
 
   // Normal event (batch_owed_at < 0.0): active_event_tree stays None
   tree.event(16.0, fn() {
@@ -206,7 +206,7 @@ test "event_said skips active_event_tree on normal events and settles batch_owed
       let _ = v.width(Live::Is(Some(10.0))).height(Live::Is(Some(10.0)))
     })
   })
-  let _ = tree2.frame(200.0, 100.0, now=0.0)
+  tree2.frame(200.0, 100.0, now=0.0)
   answering(fn() { shown.set(true) })
   debug_assert(!answer_marks_left(), "answer_marked Ref leaves no dangling marks")
   debug_assert(!hold_marks_left(), "hold_gates Ref leaves no dangling marks")

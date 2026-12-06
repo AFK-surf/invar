@@ -495,8 +495,8 @@ pub fn Ctx::on_press(self : Ctx, id : Int, f : () -> Unit) -> Unit {
   self.takes_presses(id)
   // (read so: what said it is built again as it is pressed, as what reads a click is (a part's Response, hand.pion), and
   // draws what the press changed of what it holds)
-  hand.clicked.has(id) |> ignore
-  hand.asked.has(id) |> ignore
+  hand.clicked.has(id)
+  hand.asked.has(id)
   let g = self.in_said_scope(f)
   made_presses.set(id, g)
   island_said_press(0, id, g)
@@ -537,7 +537,7 @@ pub fn Ctx::on_double_press(self : Ctx, id : Int, f : () -> Unit) -> Unit {
   }
   self.takes_presses(id)
   // (read so: what said it is built again as it is pressed twice, hand.pion)
-  hand.double.has(id) |> ignore
+  hand.double.has(id)
   let g = self.in_said_scope(f)
   made_double_presses.set(id, g)
   island_said_press(1, id, g)
@@ -554,7 +554,7 @@ pub fn Ctx::on_press_beside(self : Ctx, id : Int, f : () -> Unit) -> Unit {
   }
   self.takes_presses(id)
   // (read so: what said it is built again as the target is pressed, hand.pion)
-  hand.clicked.has(id) |> ignore
+  hand.clicked.has(id)
   let g = self.in_said_scope(f)
   made_beside_presses.set(id, g)
   island_said_press(2, id, g)

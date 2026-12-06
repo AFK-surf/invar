@@ -26,12 +26,12 @@ test "quiet_cycles silences both wait and resident cycles under a visible peekin
   let show_quiet_panel = signals::signal(true)
   let t = Tester::new(fn(_c) { () }, w=300.0, h=200.0, platform=0)
   set_view_app(fn(root : view::View) {
-    let _ = root.box(fn(panel : view::View) {
-      let _ = panel
+    root.box(fn(panel : view::View) {
+      panel
       .width(view::Live::Is(Some(100.0)))
       .height(view::Live::Is(Some(100.0)))
       .quiet_cycles(view::Live::By(fn() { quiet.get() }))
-      let _ = panel.box(fn(spin : view::View) {
+      panel.box(fn(spin : view::View) {
         let _ = spin
         .width(view::Live::Is(Some(16.0)))
         .height(view::Live::Is(Some(16.0)))
@@ -86,14 +86,14 @@ test "a spinning node inside a grouped Scroll::list still paces below full displ
   t.set_groups(true)
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+      col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
       let _ = col.scrolls_window(
         s,
         fn() { collections::arr_makei(20, fn(k) { k }) },
         est=48.0,
         follows=fn() { false },
         fn(row : view::View, i : Int) {
-          let _ = row
+          row
           .height(view::Live::Is(Some(48.0)))
           .ground(view::Live::Is(if i % 2 == 0 { 0x3366CCFFL } else { 0xEEEEEEFFL }))
           if i == 2 {
@@ -165,14 +165,14 @@ test "resident 10 Hz mark inside grouped Scroll::list retains single-group heade
   t.set_groups(true)
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+      col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
       let _ = col.scrolls_window(
         s,
         fn() { collections::arr_makei(20, fn(k) { k }) },
         est=48.0,
         follows=fn() { false },
         fn(row : view::View, i : Int) {
-          let _ = row
+          row
           .height(view::Live::Is(Some(48.0)))
           .ground(view::Live::Is(if i % 2 == 0 { 0x3366CCFFL } else { 0xEEEEEEFFL }))
           if i == 2 {
@@ -199,7 +199,7 @@ test "cycle_resident wake_from sleeps resident_next until active phase and respe
   let quiet_fast = signals::signal(true)
   let t = Tester::new(fn(_c) { () }, w=300.0, h=200.0, platform=0)
   set_view_app(fn(root : view::View) {
-    let _ = root.box(fn(eye : view::View) {
+    root.box(fn(eye : view::View) {
       let _ = eye
       .width(view::Live::Is(Some(20.0)))
       .height(view::Live::Is(Some(20.0)))
@@ -210,7 +210,7 @@ test "cycle_resident wake_from sleeps resident_next until active phase and respe
       }))
     })
     let _ = root.box(fn(sib_wrap : view::View) {
-      let _ = sib_wrap
+      sib_wrap
       .width(view::Live::Is(Some(20.0)))
       .height(view::Live::Is(Some(20.0)))
       .quiet_cycles(view::Live::By(fn() { quiet_fast.get() }))
@@ -260,8 +260,8 @@ test "quiet_cycles short-circuits View::cycle evaluation while a sibling active 
   let active_evals : signals::Ref[Int] = signals::ref_new(0)
   let t = Tester::new(fn(_c) { () }, w=300.0, h=200.0, platform=0)
   set_view_app(fn(root : view::View) {
-    let _ = root.box(fn(panel : view::View) {
-      let _ = panel
+    root.box(fn(panel : view::View) {
+      panel
       .width(view::Live::Is(Some(80.0)))
       .height(view::Live::Is(Some(80.0)))
       .quiet_cycles(view::Live::By(fn() { quiet.get() }))

@@ -211,24 +211,24 @@ test "overlay_surface_decorators_single_layer_and_zero_hidden_glass" {
   let inactive = fn() -> Bool { false }
   let active = fn() -> Bool { true }
   let t = lg_case(fn(p : view::View) -> Unit {
-    let _ = p.box(fn(v) {
-      let _ = liquid_popover_surface_decorate(v, radius=16.0)
+    p.box(fn(v) {
+      liquid_popover_surface_decorate(v, radius=16.0)
       let _ = v.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(60.0)))
     })
-    let _ = p.box(fn(v) {
-      let _ = liquid_tooltip_surface_decorate(v, radius=12.0, active=inactive)
+    p.box(fn(v) {
+      liquid_tooltip_surface_decorate(v, radius=12.0, active=inactive)
       let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(28.0)))
     })
-    let _ = p.box(fn(v) {
-      let _ = liquid_dialog_surface_decorate(v, radius=24.0, tint_light=0xFDFCFDD1L)
+    p.box(fn(v) {
+      liquid_dialog_surface_decorate(v, radius=24.0, tint_light=0xFDFCFDD1L)
       let _ = v.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(90.0)))
     })
-    let _ = p.box(fn(v) {
-      let _ = liquid_drawer_surface_decorate(v, radius=27.0, active=active)
+    p.box(fn(v) {
+      liquid_drawer_surface_decorate(v, radius=27.0, active=active)
       let _ = v.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0)))
     })
     let _ = p.box(fn(v) {
-      let _ = liquid_sheet_surface_decorate(v, radius=27.0, active=inactive)
+      liquid_sheet_surface_decorate(v, radius=27.0, active=inactive)
       let _ = v.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0)))
     })
   })

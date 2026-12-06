@@ -295,7 +295,6 @@ fn View::key_node(self : View) -> Option[KeyNode] {
           _ => ()
         }
       })
-      |> ignore
       Some(k)
     }
   }

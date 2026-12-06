@@ -25,7 +25,7 @@ pub fn button(
     fn() -> String { label },
     fn(_v : view::View) -> Unit { on_press() },
     fn(v : view::View, _b : headless::Button) -> Unit {
-      let _ = motion::press_feel(v, live=fn() -> Bool { !disabled() })
+      motion::press_feel(v, live=fn() -> Bool { !disabled() })
       let _ = v
       .center()
       .min_height(view::Live::Is(Some(32.0)))
@@ -64,11 +64,11 @@ pub fn checkbox(
     checked,
     on_change,
     fn(v : view::View, _t : headless::Toggle) -> Unit {
-      let _ = v
+      v
       .row(view::Live::Is(true))
       .gap(view::Live::Is(8.0))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      let _ = v.box(fn(indicator : view::View) -> Unit {
+      v.box(fn(indicator : view::View) -> Unit {
         let _ = indicator
         .width(view::Live::Is(Some(box_size)))
         .height(view::Live::Is(Some(box_size)))
@@ -115,7 +115,7 @@ pub fn switch(
         knob_way.go(v, if on { 1.0 } else { 0.0 }, motion::knob_spring)
       }, at_start=false)
       let tr = lk.track_h * 0.5
-      let _ = v
+      v
       .width(view::Live::Is(Some(lk.track_w)))
       .height(view::Live::Is(Some(lk.track_h)))
       .corners(view::Live::Is(Some((tr, tr, tr, tr))))
@@ -163,14 +163,14 @@ pub fn slider(
     step=step,
     on_change,
     fn(v : view::View, _s : headless::Slider) -> Unit {
-      let _ = v
+      v
       .width(view::Live::Is(Some(width)))
       .height(view::Live::Is(Some(lk.thumb_size + 4.0)))
       let frac = fn() -> Double { clamp_d((value() - min) / span, 0.0, 1.0) }
       let track_y = (lk.thumb_size + 4.0 - lk.track_h) * 0.5
-      let _ = v.box(fn(track : view::View) -> Unit {
+      v.box(fn(track : view::View) -> Unit {
         let r = lk.track_h * 0.5
-        let _ = track
+        track
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(width)))
         .height(view::Live::Is(Some(lk.track_h)))
@@ -228,7 +228,7 @@ pub fn progress(
           fill_way.go(v, cur, motion::tween(progress_ms, ease=ui::Ease::Out))
         }
       }, at_start=false)
-      let _ = v
+      v
       .width(view::Live::Is(Some(width)))
       .height(view::Live::Is(Some(lk.height)))
       .clips(view::Live::Is(true))
@@ -276,17 +276,17 @@ pub fn radio_group(
     selected,
     on_select,
     fn(group : view::View, rg : headless::RadioGroup[String]) -> Unit {
-      let _ = group.row(view::Live::Is(row)).gap(view::Live::Is(8.0))
+      group.row(view::Live::Is(row)).gap(view::Live::Is(8.0))
       for entry in entries {
         let eid = entry.id
         let elabel = entry.label
         let edisabled = entry.disabled
-        let _ = rg.item(
+        rg.item(
           group,
           fn() -> String { eid },
           fn() -> String { elabel },
           fn(opt : view::View, ri : headless::RadioItem) -> Unit {
-            let _ = opt
+            opt
             .row(view::Live::Is(true))
             .gap(view::Live::Is(6.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -295,7 +295,7 @@ pub fn radio_group(
             .ground(view::Live::By(fn() -> Int64 {
               if ri.chosen() { ui::tree_theme().surface } else { 0L }
             }))
-            let _ = opt.box(fn(dot : view::View) -> Unit {
+            opt.box(fn(dot : view::View) -> Unit {
               let _ = dot
               .width(view::Live::Is(Some(14.0)))
               .height(view::Live::Is(Some(14.0)))
@@ -332,7 +332,7 @@ pub fn toggle_group(
     fn(k : String) -> Bool { selected() == k },
     fn(k : String, _on : Bool) -> Unit { on_select(k) },
     fn(group : view::View, tg : headless::ToggleGroup[String]) -> Unit {
-      let _ = group
+      group
       .row(view::Live::Is(true))
       .gap(view::Live::Is(4.0))
       .padding(view::Live::Is((3.0, 3.0, 3.0, 3.0)))
@@ -343,12 +343,12 @@ pub fn toggle_group(
         let eid = entry.id
         let elabel = entry.label
         let edisabled = entry.disabled
-        let _ = tg.item(
+        tg.item(
           group,
           eid,
           fn() -> String { elabel },
           fn(seg : view::View, t : headless::Toggle) -> Unit {
-            let _ = motion::press_feel(seg, live=fn() -> Bool { !t.disabled() })
+            motion::press_feel(seg, live=fn() -> Bool { !t.disabled() })
             let _ = seg
             .padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)))
             .corners(view::Live::Is(Some((6.0, 6.0, 6.0, 6.0))))
@@ -401,7 +401,7 @@ pub fn text_field(
   }
   let mount_input = fn(host : view::View) -> view::View {
     host.box(fn(wrap : view::View) -> Unit {
-      let _ = wrap
+      wrap
       .width(view::Live::Is(Some(width)))
       .padding(view::Live::Is((10.0, 7.0, 10.0, 7.0)))
       .corners(view::Live::Is(Some((8.0, 8.0, 8.0, 8.0))))
@@ -442,13 +442,13 @@ pub fn text_field(
     mount_input(parent)
   } else {
     parent.box(fn(col : view::View) -> Unit {
-      let _ = col.gap(view::Live::Is(4.0))
+      col.gap(view::Live::Is(4.0))
       if label != "" {
         let _ = tf.label(col, fn(lv : view::View) -> Unit {
           let _ = lv.words(view::Live::Is(label)).ink(view::Live::By(fn() -> Int64 { ui::tree_theme().fg }))
         })
       }
-      let _ = mount_input(col)
+      mount_input(col)
       if description != "" {
         let _ = tf.description(col, fn(dv : view::View) -> Unit {
           let _ = dv.words(view::Live::By(fn() -> String { tf.description_text() }))
@@ -478,7 +478,7 @@ pub fn scroll_area(
     None => view::Scroll::new()
   }
   parent.box(fn(v : view::View) -> Unit {
-    let _ = v.scrolls(
+    v.scrolls(
       s,
       make,
       slop=ui::touch_slop(),
@@ -491,7 +491,7 @@ pub fn scroll_area(
     if height > 0.0 {
       let _ = v.height(view::Live::Is(Some(height)))
     } else if width > 0.0 {
-      let _ = v.fill()
+      v.fill()
       let _ = v.width(view::Live::Is(Some(width)))
     }
   })

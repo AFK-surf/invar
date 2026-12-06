@@ -60,7 +60,7 @@ test "field_lines 02: soft-wrap caret_lines, upstream wrap boundary, and first_l
 
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(110.0)))
+      b.width(view::Live::Is(Some(110.0)))
       let _ = field(b, f, max_lines=6, font_size=15.0, line=22.0, label="Composer")
     })
   })
@@ -126,7 +126,7 @@ test "field_lines 03: kept, put, put_kept restore selection, upstream, undo/redo
 
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(140.0)))
+      b.width(view::Live::Is(Some(140.0)))
       let _ = field(b, f, max_lines=4, font_size=15.0, line=22.0, label="Composer")
     })
   })
@@ -225,11 +225,11 @@ test "field_lines 04: field_rooms LRU cap (8), secret/look/sets layout, and run 
   let look_called = signals::ref_new(0)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(100.0)))
+      b.width(view::Live::Is(Some(100.0)))
       for i in 0..<10 {
-        let _ = field(b, fields[i], max_lines=3, font_size=15.0, line=22.0, label="F\{i}")
+        field(b, fields[i], max_lines=3, font_size=15.0, line=22.0, label="F\{i}")
       }
-      let _ = field(b, secret_f, secret=true, max_lines=3, font_size=15.0, line=22.0, label="Secret")
+      field(b, secret_f, secret=true, max_lines=3, font_size=15.0, line=22.0, label="Secret")
       let _ = field(
         b,
         look_f,
@@ -267,7 +267,7 @@ test "field_lines 04: field_rooms LRU cap (8), secret/look/sets layout, and run 
 
   let calls_before = sets_called.v
   let look_before = look_called.v
-  let _ = look_f.first_line_end("alpha beta gamma delta epsilon")
+  look_f.first_line_end("alpha beta gamma delta epsilon")
   field_lines_assert(sets_called.v == calls_before + 1, "laid_as_now must consult Field::sets")
   field_lines_assert(look_called.v == look_before + 1, "laid_as_now must consult EditorState.look")
 

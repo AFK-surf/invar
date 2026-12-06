@@ -255,7 +255,7 @@ pub fn in_room(
   make : (view::View) -> Unit,
 ) -> view::View {
   parent.box(fn(v : view::View) -> Unit {
-    let _ = v.clips(view::Live::Is(true))
+    v.clips(view::Live::Is(true))
     if max_w > 0.0 {
       let _ = v.width(view::Live::Is(Some(max_w)))
     }

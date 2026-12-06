@@ -6,7 +6,7 @@ import "view"
 
 pub fn flight_icon(parent : view::View, size : Double, ink : () -> Int64, loc~ : String = "") -> Unit {
   let _ = parent.box(loc=loc, fn(i : view::View) -> Unit {
-    let _ = i
+    i
     .width(view::Live::Is(Some(size)))
     .height(view::Live::Is(Some(size)))
     .shrink(view::Live::Is(0.0))
@@ -49,7 +49,7 @@ pub fn liquid_card_node(
   }
   let look = fn(c : view::View) -> Unit {
     ih.attach(c)
-    let _ = c
+    c
     .width(view::Live::Is(Some(w)))
     .height(view::Live::Is(Some(h)))
     .shrink(view::Live::Is(0.0))
@@ -64,7 +64,7 @@ pub fn liquid_card_node(
       .ground(view::Live::By(fn() { surface_in(c).card }))
       .edge(view::Live::By(fn() { (hairline_w, surface_in(c).separator) }))
     }
-    let _ = c.box(fn(ov : view::View) -> Unit {
+    c.box(fn(ov : view::View) -> Unit {
       let _ = ov
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
@@ -117,7 +117,7 @@ pub fn liquid_control_tile_node(
   loc~ : String = "",
 ) -> view::View {
   liquid_card_node(loc=loc, parent, tile_size, tile_size, label, angle=angle, floating=true, press=press, content=fn(c : view::View) -> Unit {
-    let _ = c.lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+    c.lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
     match icon {
       Some(draw) => draw(c, fn() { white })
       None => flight_icon(c, tile_size * 0.8, fn() { white })
@@ -134,7 +134,7 @@ pub fn liquid_control_item_node(
   loc~ : String = "",
 ) -> view::View {
   headless::toggle(loc=loc, parent, headless::ToggleKind::Switch, label, on, turn, fn(c : view::View, sw : headless::Toggle) -> Unit {
-    let _ = c
+    c
     .width(view::Live::Is(Some(tile_inner)))
     .height(view::Live::Is(Some(tile_inner)))
     .shrink(view::Live::Is(0.0))

@@ -76,9 +76,9 @@ test "ui: after schedules relative to host tree clock and cancels on manual canc
   t.run_for(500.0)
   let host_v = ck_some(host_v_ref.v, "host_v missing")
   let child_v = ck_some(child_v_ref.v, "child_v missing")
-  let _ = after(host_v, 100.0, fn() { fired.v = fired.v + 1 })
+  after(host_v, 100.0, fn() { fired.v = fired.v + 1 })
   let cancel = after(host_v, 100.0, fn() { cancelled_fired.v = cancelled_fired.v + 1 })
-  let _ = after_active(child_v, 100.0, fn() { unmounted_fired.v = unmounted_fired.v + 1 })
+  after_active(child_v, 100.0, fn() { unmounted_fired.v = unmounted_fired.v + 1 })
 
   t.run_for(50.0)
   ck_assert(fired.v == 0, "after(100ms) must not fire at +50ms")
@@ -102,7 +102,7 @@ test "ui: GpuPass and GpuCanvas compile lazily, cap DPI, reuse target, fallback 
       root.show(fn() { show_fallback.get() }, fn(v : view::View) -> Unit {
         let pass = GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
         let canvas = GpuCanvas::new(v, cap=2.0)
-        let _ = canvas.show_in(v)
+        canvas.show_in(v)
         fb_ok.v = !canvas.draw(pass, 80.0, 40.0) && !pass.ready() && !canvas.drawn()
       })
     },
@@ -131,7 +131,7 @@ test "ui: GpuPass and GpuCanvas compile lazily, cap DPI, reuse target, fallback 
       root.show(fn() { show.get() }, fn(v : view::View) -> Unit {
         let pass = GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")
         let canvas = GpuCanvas::new(v, cap=2.0)
-        let _ = canvas.show_in(v)
+        canvas.show_in(v)
         pass_ref.v = Some(pass)
         canvas_ref.v = Some(canvas)
       })
@@ -194,8 +194,8 @@ test "ui: GpuCanvas auto-recovers on GPU context reset and pure DPR change witho
     fn(root : view::View) -> Unit {
       let pass = GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.5, 1.0); }")
       let canvas = GpuCanvas::new(root, cap=3.0)
-      let _ = canvas.show_in(root)
-      let _ = root.reacts(fn() { root.pixel_scale() }, fn(_) { scale_reads.v = scale_reads.v + 1 })
+      canvas.show_in(root)
+      root.reacts(fn() { root.pixel_scale() }, fn(_) { scale_reads.v = scale_reads.v + 1 })
       pass_ref.v = Some(pass)
       canvas_ref.v = Some(canvas)
     },

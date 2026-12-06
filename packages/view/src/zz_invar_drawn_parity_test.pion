@@ -289,9 +289,9 @@ test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_c
   let ids : Array[NodeId] = []
   let t = parts_tree(fn(root : View) {
     // 1. Clipped & scaled container with rounded corners, glass, and blended ground_over
-    let _ = root.box(fn(c : View) {
+    root.box(fn(c : View) {
       ids.push(c.id())
-      let _ = c
+      c
         .width(Is(Some(180.0)))
         .height(Is(Some(120.0)))
         .ground(Is(0xff112233L))
@@ -304,7 +304,7 @@ test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_c
         .glass(Is(Some(paint::Glass::liquid())))
         .on_press(fn() { () })
       // 2. Focused child with distinct ring vs focus_ring + words + ink
-      let _ = c.box(fn(f : View) {
+      c.box(fn(f : View) {
         ids.push(f.id())
         let _ = f
           .width(Is(Some(100.0)))
@@ -334,7 +334,7 @@ test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_c
     // 4. Offscreen clipped sibling + grown_cut leaf
     let _ = root.box(fn(far : View) {
       ids.push(far.id())
-      let _ = far
+      far
         .width(Is(Some(120.0)))
         .height(Is(Some(80.0)))
         .ground(Is(0xff334455L))
@@ -351,13 +351,13 @@ test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_c
   })
 
   // Focus node[1] so focus_ring overrides ring on both uncached & cached paths
-  let _ = t.focus_to(Some(ids[1]), visible=true)
-  let _ = t.frame(400.0, 300.0, now=16.0)
+  t.focus_to(Some(ids[1]), visible=true)
+  t.frame(400.0, 300.0, now=16.0)
 
   // Inject flip_in on leaf so grown_cut path is exercised when flip_in.1 > 0
   let leaf_at = ids[4].at
   let leaf_n = t.nodes[leaf_at]
-  let _ = leaf_n.motion_mut()
+  leaf_n.motion_mut()
   leaf_n.motion.flip_in = (0.0, 12.0, 0.0, 0.0)
   dp_assert(t.grown_cut_at(leaf_at) == 12.0, "expected active grown_cut on leaf")
 

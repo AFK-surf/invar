@@ -175,7 +175,7 @@ fn TipLayer::owns(self : TipLayer, owner : headless::TipOwner) -> Bool {
 /// (presses go through to what is under it); its tips dismissed as it goes, so mounted again it starts afresh.
 pub fn TipLayer::mount(self : TipLayer, parent : view::View) -> view::View {
   parent.box(fn(l : view::View) {
-    let _ = l.over(view::Live::Is(true)).points(view::Live::Is(false))
+    l.over(view::Live::Is(true)).points(view::Live::Is(false))
     self.mounted.v = Some(l)
     let _ = l.owns(fn() {
       self.dismiss()
@@ -447,7 +447,7 @@ pub fn tip_node(
     }
     let holder = l.box(fn(h : view::View) { let _ = h.transitions_only().over(view::Live::Is(true)) }).lives_with(anchor)
     holder_v.v = Some(holder)
-    let _ = holder.owns(fn() {
+    holder.owns(fn() {
       match holder_v.v {
         Some(m) => if m.id() == holder.id() { holder_v.v = None }
         None => ()
@@ -458,7 +458,7 @@ pub fn tip_node(
       }
     })
     // (Escape while it shows: its, before the app's keymap and what is under it are asked)
-    let _ = holder.on_key_first(fn(k : view::Key) -> Bool {
+    holder.on_key_first(fn(k : view::Key) -> Bool {
       if k.code == ui::key_escape && k.mods == 0 && signals::untracked(fn() { open.get() && tips.owns(owner) }) {
         (close_tip.v)()
         true
@@ -467,7 +467,7 @@ pub fn tip_node(
       }
     })
     holder.show(fn() { open.get() }, leave=motion::pop_out_ms, fn(t : view::View) {
-      let _ = t.over(view::Live::Is(true))
+      t.over(view::Live::Is(true))
       let _ = headless::tooltip_bubble(t, label, fn(b : view::View) {
         tip_look_node(b, tips.seen, anchor_id, side, along, label, shortcut, fade, glide, gap, edge_pad, at_pointer, owner, look)
       })
@@ -606,7 +606,7 @@ pub fn tip_node(
     }
   }
   // (its control let go: nothing of it left pending)
-  let _ = anchor.owns(fn() {
+  anchor.owns(fn() {
     fade.stop()
     glide.gone()
     stop_lifted()
@@ -670,7 +670,7 @@ fn tip_look_node(
   let moving = fade.moving
   let owns_now = fn() -> Bool { same_tip_owner(seen.get(), Some(owner)) }
   let has_keys = fn() -> Bool { !key_caps(shortcut()).is_empty() }
-  let _ = t
+  t
   .beside(anchor, side=side, along=along, offset=gap, padding=edge_pad, at_pointer=at_pointer)
   .points(view::Live::Is(false))
   .padding(view::Live::By(fn() {
@@ -709,17 +709,17 @@ fn tip_look_node(
     w.switch_by(fn() { shortcut() }, fn(row : view::View, keys_said : String) {
       let keys = key_caps(keys_said)
       if keys.is_empty() {
-        let _ = row
+        row
         .words(view::Live::By(label))
         .words_look(view::Live::By(fn() { words_look(look()) }))
         .ink(view::Live::By(fn() { look().ink }))
         return
       }
-      let _ = row
+      row
       .row(view::Live::Is(true))
       .gap(view::Live::By(fn() { look().cap_label_gap }))
       .lines_up(view::Live::Is(Some(view::Along::Start)))
-      let _ = row.box(fn(l : view::View) {
+      row.box(fn(l : view::View) {
         let _ = l
         .margin(view::Live::By(fn() {
           let o = look().cap_over
@@ -731,7 +731,7 @@ fn tip_look_node(
         .ink(view::Live::By(fn() { look().ink }))
       })
       let _ = row.box(fn(q : view::View) {
-        let _ = q.row(view::Live::Is(true)).gap(view::Live::By(fn() { look().cap_gap })).lines_up(view::Live::Is(Some(view::Along::Start)))
+        q.row(view::Live::Is(true)).gap(view::Live::By(fn() { look().cap_gap })).lines_up(view::Live::Is(Some(view::Along::Start)))
         for cap in keys {
           tip_cap_node(q, cap, look)
         }
@@ -757,7 +757,7 @@ fn tip_cap_node(parent : view::View, cap : String, look : () -> TipLook) -> Unit
       let lk = look()
       lk.line + 2.0 * lk.cap_over
     }
-    let _ = k
+    k
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))

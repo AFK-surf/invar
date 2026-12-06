@@ -46,10 +46,10 @@ pub fn dialog(
   make : (view::View) -> Unit,
 ) -> view::View {
   parent.box(fn(host_box : view::View) -> Unit {
-    let _ = host_box.over(view::Live::Is(true))
+    host_box.over(view::Live::Is(true))
     host_box.show(open, fn(layer : view::View) -> Unit {
       let (look, _modal_live) = motion::overlay_presence(layer, enter=motion::dialog_in, exit=motion::dialog_out)
-      let _ = layer
+      layer
         .over(view::Live::Is(true))
         .scrim_under()
         .fills_across(view::Live::Is(true))
@@ -63,7 +63,7 @@ pub fn dialog(
         open,
         on_close,
         fn(panel : view::View, _d : headless::Dialog) -> Unit {
-          let _ = panel
+          panel
             .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
             .corners(view::Live::Is(Some((14.0, 14.0, 14.0, 14.0))))
             .ground(view::Live::By(fn() -> Int64 { ui::tree_theme().surface }))
@@ -106,7 +106,7 @@ pub fn popover(
       fn() -> String { "" },
       fn(p : view::View, _opener : Option[view::View]) -> Unit {
         let (ov_look, _live) = motion::overlay_presence(p, enter=motion::pop_in, exit=motion::pop_out)
-        let _ = p
+        p
           .over(view::Live::Is(true))
           .padding(view::Live::Is((lk.pad, lk.pad, lk.pad, lk.pad)))
           .corners(view::Live::Is(Some((lk.radius, lk.radius, lk.radius, lk.radius))))
@@ -130,8 +130,8 @@ pub fn tooltip(
   let tip_key = view::next_phys_id()
   parent.box(fn(wrap : view::View) -> Unit {
     let group = headless::window_tooltip_group(wrap)
-    let _ = wrap.keymap(view::Live::Is(view::Keymap::new(headless::tooltip_keys)))
-    let _ = wrap.box(fn(trig : view::View) -> Unit {
+    wrap.keymap(view::Live::Is(view::Keymap::new(headless::tooltip_keys)))
+    wrap.box(fn(trig : view::View) -> Unit {
       trigger(trig)
       group.trigger(trig, tip_key, within=true)
     })
@@ -164,7 +164,7 @@ pub fn hover_card(
     fn(on : Bool) -> Unit { open.set(on) },
   )
   parent.box(fn(wrap : view::View) -> Unit {
-    let _ = wrap.box(fn(trig : view::View) -> Unit {
+    wrap.box(fn(trig : view::View) -> Unit {
       trigger(trig)
       hc.trigger(trig)
     })
@@ -172,7 +172,7 @@ pub fn hover_card(
       let lk = popover_look()
       let _ = hc.card(slot, fn() -> String { "" }, fn(c : view::View) -> Unit {
         let (ov_look, _) = motion::overlay_presence(c, enter=motion::pop_in, exit=motion::pop_out)
-        let _ = c
+        c
           .over(view::Live::Is(true))
           .points(view::Live::Is(true))
           .padding(view::Live::Is((lk.pad, lk.pad, lk.pad, lk.pad)))
@@ -200,7 +200,7 @@ pub fn dropdown_menu(
     let _ = headless::menu(
       panel,
       fn(menu_box : view::View, m : headless::Menu) -> Unit {
-        let _ = menu_box.gap(view::Live::Is(2.0))
+        menu_box.gap(view::Live::Is(2.0))
         for entry in entries {
           match entry.kind {
             EntryKind::Separator => {
@@ -286,13 +286,13 @@ pub fn sheet(
 ) -> view::View {
   let slide = motion::NodeWay::new(if signals::untracked(open) { 0.0 } else { height })
   parent.box(fn(host_box : view::View) -> Unit {
-    let _ = host_box.over(view::Live::Is(true))
+    host_box.over(view::Live::Is(true))
     host_box.reacts(open, fn(on : Bool) -> Unit {
       slide.go(host_box, if on { 0.0 } else { height }, motion::carousel_spring)
       sheet_rests[key] = slide.end()
     }, at_start=false)
     host_box.show(open, fn(layer : view::View) -> Unit {
-      let _ = layer
+      layer
         .over(view::Live::Is(true))
         .scrim_under()
         .fills_across(view::Live::Is(true))
@@ -306,7 +306,7 @@ pub fn sheet(
         on_close,
         fn(panel : view::View, dr : headless::Drawer) -> Unit {
           let y_of = fn() -> Double { if dr.dragging() { dr.drag_offset() } else { slide.shown(panel) } }
-          let _ = panel
+          panel
             .fills_across(view::Live::Is(true))
             .height(view::Live::Is(Some(height)))
             .padding(view::Live::Is((16.0, 12.0, 16.0, 16.0)))
@@ -375,7 +375,7 @@ pub fn toaster(
         .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
     },
     fn(card : view::View, it : headless::ToastItem[ToastItem]) -> Unit {
-      let _ = card
+      card
         .corners(view::Live::Is(Some((10.0, 10.0, 10.0, 10.0))))
         .ground(view::Live::By(fn() -> Int64 { ui::tree_theme().surface }))
         .edge(view::Live::By(fn() -> (Double, Int64) { (1.0, ui::tree_theme().border) }))

@@ -29,13 +29,13 @@ fn make_roving_items(
   let active = signals::signal(0)
   let nodes : Array[view::View] = []
   let _ = parent.box(fn(box : view::View) {
-    let _ = box.says(view::Live::Is(Some(view::said(container_role, label=container_label))))
+    box.says(view::Live::Is(Some(view::said(container_role, label=container_label))))
     let mut i = 0
     while i < names.length() {
       let idx = i
       let name = names[i]
       let item = box.box(fn(v : view::View) {
-        let _ = v
+        v
           .width(view::Live::Is(Some(60.0)))
           .height(view::Live::Is(Some(28.0)))
           .presses(view::Live::Is(true))
@@ -93,7 +93,7 @@ fn make_roving_items(
         match to {
           Some(dest) => {
             active.set(dest)
-            let _ = nodes[dest].ask_focus(visible=true)
+            nodes[dest].ask_focus(visible=true)
             true
           }
           None => false
@@ -168,7 +168,7 @@ test "pattern_gates positive: Dialog, AlertDialog, Accordion, Disclosure, Combob
   // Dialog
   let t_dlg = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(d : view::View) {
-      let _ = d
+      d
         .says(view::Live::Is(Some(view::said(view::Role::Dialog, label="Preferences"))))
         .modal(view::Live::Is(true))
       let _ = d.box(fn(b : view::View) {
@@ -184,14 +184,14 @@ test "pattern_gates positive: Dialog, AlertDialog, Accordion, Disclosure, Combob
 
   // AlertDialog with modal trap and outside button blocked
   let t_adlg = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(outside : view::View) {
+    root.box(fn(outside : view::View) {
       let _ = outside
         .presses(view::Live::Is(true))
         .focusable(view::Live::Is(true))
         .says(view::Live::Is(Some(view::said(view::Role::Button, label="Background"))))
     })
     let _ = root.box(fn(d : view::View) {
-      let _ = d
+      d
         .says(view::Live::Is(Some(view::said(view::Role::AlertDialog, label="Delete Item"))))
         .modal(view::Live::Is(true))
       let _ = d.box(fn(b : view::View) {
@@ -238,7 +238,7 @@ test "pattern_gates positive: Dialog, AlertDialog, Accordion, Disclosure, Combob
         } else {
           return false
         }
-        let _ = triggers[dest].ask_focus(visible=true)
+        triggers[dest].ask_focus(visible=true)
         true
       })
     })
@@ -265,8 +265,8 @@ test "pattern_gates positive: Dialog, AlertDialog, Accordion, Disclosure, Combob
   // Combobox
   let t_cb = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(v : view::View) {
-      let _ = v.says(view::Live::Is(Some(view::said(view::Role::Combobox, label="Search", expanded=true))))
-      let _ = v.box(fn(o1 : view::View) {
+      v.says(view::Live::Is(Some(view::said(view::Role::Combobox, label="Search", expanded=true))))
+      v.box(fn(o1 : view::View) {
         let _ = o1.says(view::Live::Is(Some(view::said(view::Role::Option, label="Alpha", selected=true))))
       })
       let _ = v.box(fn(o2 : view::View) {
@@ -389,7 +389,7 @@ test "pattern_gates negative mutations: missing label, missing states, multi-tab
 
   // 4. Missing expanded on Disclosure & Combobox
   let t4 = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.says(view::Live::Is(Some(view::said(view::Role::Button, label="Plain Button"))))
     })
     let _ = root.box(fn(c : view::View) {
@@ -420,7 +420,7 @@ test "pattern_gates negative mutations: missing label, missing states, multi-tab
 
   // 7. AlertDialog missing modal trap and allowing outside focus escape
   let t7 = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(outside : view::View) {
+    root.box(fn(outside : view::View) {
       let _ = outside
         .presses(view::Live::Is(true))
         .focusable(view::Live::Is(true))
@@ -452,7 +452,7 @@ test "pattern_gates negative mutations: missing label, missing states, multi-tab
   let t9 = Tester::tree(fn(root : view::View) {
     let nodes : Array[view::View] = []
     let _ = root.box(fn(tl : view::View) {
-      let _ = tl.says(view::Live::Is(Some(view::said(view::Role::TabList, label="Frozen Tabs"))))
+      tl.says(view::Live::Is(Some(view::said(view::Role::TabList, label="Frozen Tabs"))))
       let mut i = 0
       while i < 2 {
         let idx = i
@@ -469,7 +469,7 @@ test "pattern_gates negative mutations: missing label, missing states, multi-tab
       let _ = tl.on_key(fn(k : view::Key) -> Bool {
         if k.mods != 0 { return false }
         let dest = if k.code == key_code_right || k.code == key_code_end { 1 } else if k.code == key_code_left || k.code == key_code_home { 0 } else { return false }
-        let _ = nodes[dest].ask_focus(visible=true)
+        nodes[dest].ask_focus(visible=true)
         true
       })
     })

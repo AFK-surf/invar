@@ -107,7 +107,7 @@ pub fn liquid_segmented_node(
     in_node=in_node,
     fn(g : view::View, rg : headless::RadioGroup[Int]) -> Unit {
       dd.attach(g)
-      let _ = g
+      g
       .height(view::Live::By(fn() { Some(total_h()) }))
       .shrink(view::Live::Is(1.0))
       .min_width(view::Live::Is(Some(0.0)))
@@ -119,7 +119,7 @@ pub fn liquid_segmented_node(
         .ground(view::Live::By(fn() { ctrl_seg_flat_track_fill(is_dark_in(g)) }))
         .edge(view::Live::By(fn() { ctrl_recessed_edge(is_dark_in(g)) }))
       } else {
-        let _ = g.edge(view::Live::By(fn() {
+        g.edge(view::Live::By(fn() {
           if g.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(g)) } else { (0.0, clear) }
         }))
         lg_apply_glass_surface(g, fn() { lg_capsule_glass(is_dark_in(g)) })
@@ -136,7 +136,7 @@ pub fn liquid_segmented_node(
             Some(_) => ()
             None => {
               let auto_w = fn() -> Option[Double] {
-                let _ = g.words_redone()
+                g.words_redone()
                 let ls = labels()
                 let n = ls.length()
                 if n <= 0 {
@@ -253,8 +253,8 @@ pub fn liquid_segmented_node(
             corners: Some((r, r, r, r)),
           }
         }
-        let _ = inner.box(fn(thumb : view::View) -> Unit {
-          let _ = thumb
+        inner.box(fn(thumb : view::View) -> Unit {
+          thumb
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
           .offset(view::Live::Is((0.0, 0.0)))
@@ -343,8 +343,8 @@ pub fn liquid_segmented_node(
             }
           }
         }
-        let _ = inner.box(fn(row : view::View) -> Unit {
-          let _ = row
+        inner.box(fn(row : view::View) -> Unit {
+          row
           .row(view::Live::Is(true))
           .gap(view::Live::Is(gap))
           .height(view::Live::By(fn() { Some(total_h()) }))
@@ -388,7 +388,7 @@ pub fn liquid_segmented_node(
                       }))
                     }
                   }
-                  let _ = seg
+                  seg
                   .height(view::Live::By(fn() { Some(seg_hit_h()) }))
                   .margin(view::Live::By(fn() {
                     let out = seg_hit_out()
@@ -421,7 +421,7 @@ pub fn liquid_segmented_node(
                       })
                     }
                   }
-                  let _ = seg.box(fn(hit : view::View) -> Unit {
+                  seg.box(fn(hit : view::View) -> Unit {
                     let _ = hit.over(view::Live::Is(true)).gesture(
                       ui::touch_slop(),
                       press=fn(d : view::Drag) -> Unit {

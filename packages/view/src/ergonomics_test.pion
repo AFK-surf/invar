@@ -9,9 +9,9 @@ test "ergonomics: live/live_by/is_some constructors and size/layout helpers matc
   let ov_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let hidden_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.as_col().pad_xy(12.0, 8.0).gap_px(6.0).justify(Lies::Start)
-    let _ = root.box(fn(row : View) {
-      let _ = row.as_row().w(376.0).h(50.0).gap_px(10.0).wrap_on(line_gap=4.0).align_items(Along::Start)
+    root.as_col().pad_xy(12.0, 8.0).gap_px(6.0).justify(Lies::Start)
+    root.box(fn(row : View) {
+      row.as_row().w(376.0).h(50.0).gap_px(10.0).wrap_on(line_gap=4.0).align_items(Along::Start)
       let a = row.box(fn(v : View) {
         let _ = v.width(live_by(fn() { Some(dyn_w.get()) })).h(30.0).min_w(40.0).max_w(200.0).min_h(20.0).max_h(60.0)
       })
@@ -33,7 +33,7 @@ test "ergonomics: live/live_by/is_some constructors and size/layout helpers matc
       let _ = v.width(is_some(60.0)).height(live(Some(10.0)))
     })
   })
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   match a_id.v {
     Some(id) =>
       match tree.drawn_of(id) {
@@ -74,7 +74,7 @@ test "ergonomics: live/live_by/is_some constructors and size/layout helpers matc
     None => debug_assert(false, "hidden_id missing")
   }
   dyn_w.set(120.0)
-  let _ = tree.frame(400.0, 300.0, now=16.0)
+  tree.frame(400.0, 300.0, now=16.0)
   match a_id.v {
     Some(id) =>
       match tree.drawn_of(id) {
@@ -93,9 +93,9 @@ test "ergonomics: visual, text, scroll_y and sets_together compatibility" {
   let fg_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let sc = Scroll::new()
   let tree = Tree::new(fn(root : View) {
-    let _ = root.as_col().pad_all(10.0)
+    root.as_col().pad_all(10.0)
     let card = root.box(fn(v : View) {
-      let _ = v.size(160.0, 48.0).r(12.0).border(0x334455FFL, 2.0).alpha_is(0.75)
+      v.size(160.0, 48.0).r(12.0).border(0x334455FFL, 2.0).alpha_is(0.75)
       let _ = v.sets_together(fn() { active.get() }, fn(on : Bool) {
         if on {
           let _ = v.bg(0x00AAFFFFL).shown_is(true)
@@ -119,7 +119,7 @@ test "ergonomics: visual, text, scroll_y and sets_together compatibility" {
       })
     }, scroll=sc)
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   match card_id.v {
     Some(id) =>
       match tree.drawn_of(id) {
@@ -155,7 +155,7 @@ test "ergonomics: visual, text, scroll_y and sets_together compatibility" {
   }
   debug_assert(sc.reach() > 0.0, "scroll_y creates a real scrollable box with positive reach")
   active.set(true)
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
   match card_id.v {
     Some(id) =>
       match tree.drawn_of(id) {
@@ -175,14 +175,14 @@ test "ergonomics: View::blur and View::blur_is clamp negatives, work with sets_t
   let tree = Tree::new(fn(root : View) {
     let wrap = root.box(fn(v : View) {
       // Pure wrapper container: no ground, no border, only blur!
-      let _ = v.size(120.0, 80.0).blur(live_by(fn() { sigma.get() }))
+      v.size(120.0, 80.0).blur(live_by(fn() { sigma.get() }))
       let _ = v.box(fn(child : View) {
         let _ = child.size(40.0, 40.0).bg(0xFF0000FFL)
       })
     })
     wrap_id.v = Some(wrap.id())
     let tog = root.box(fn(v : View) {
-      let _ = v.size(60.0, 40.0)
+      v.size(60.0, 40.0)
       let _ = v.sets_together(fn() { together_on.get() }, fn(on : Bool) {
         if on {
           let _ = v.blur_is(4.5)
@@ -193,7 +193,7 @@ test "ergonomics: View::blur and View::blur_is clamp negatives, work with sets_t
     })
     tog_id.v = Some(tog.id())
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   let held = tree.drawn_held()
   let wid = match wrap_id.v {
     Some(id) => id
@@ -211,7 +211,7 @@ test "ergonomics: View::blur and View::blur_is clamp negatives, work with sets_t
   // Reactive update + negative clamp to 0.0
   sigma.set(-2.0)
   together_on.set(true)
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
   let held2 = tree.drawn_held()
   let tid = match tog_id.v {
     Some(id) => id
@@ -240,24 +240,24 @@ test "recycle: free-pool node resets look.blur to 0.0 when slot is reused" {
   let plain_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
     root.show(fn() { show_blurred.get() }, fn(v : View) {
-      let _ = v.size(80.0, 40.0).bg(0xFF0000FFL).blur_is(16.0)
+      v.size(80.0, 40.0).bg(0xFF0000FFL).blur_is(16.0)
       blurred_at.v = v.id().at
     }, at_once=true)
     root.show(fn() { show_plain.get() }, fn(v : View) {
-      let _ = v.size(80.0, 40.0).bg(0x00FF00FFL)
+      v.size(80.0, 40.0).bg(0x00FF00FFL)
       plain_id.v = Some(v.id())
     }, at_once=true)
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   debug_assert(blurred_at.v >= 0, "blurred child mounted")
 
   // Remove blurred child so its slot returns to the free pool
   show_blurred.set(false)
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
 
   // Mount a brand-new plain child (no blur) -> reuses the recycled slot
   show_plain.set(true)
-  let _ = tree.frame(300.0, 200.0, now=32.0)
+  tree.frame(300.0, 200.0, now=32.0)
   match plain_id.v {
     Some(id) => {
       debug_assert(id.at == blurred_at.v, "plain child reused the exact recycled free-pool slot")

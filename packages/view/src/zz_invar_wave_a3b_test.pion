@@ -7,7 +7,7 @@ test "wave_a3b: View::ring_gap_color, View::ring_inset, View::group_alpha getter
   let target_ids : Array[NodeId] = []
   let wrapper_ids : Array[NodeId] = []
   let t = Tree::new(fn(root : View) {
-    let _ = root.box(fn(b : View) {
+    root.box(fn(b : View) {
       target_ids.push(b.id())
       let _ = b.size(100.0, 40.0)
         .ring(Is((2.0, 2.0, 0x007AFFFFL)))

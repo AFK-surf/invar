@@ -374,7 +374,7 @@ test "arch-i2: closing a secondary window drops and releases its ride_groups_res
     fn(root : view::View) -> Unit {
       let scroll_main = view::Scroll::list()
       let _ = root.box(fn(col : view::View) -> Unit {
-        let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+        col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
         let _ = col.scrolls_window(
           scroll_main,
           fn() { collections::arr_makei(12, fn(k) { k }) },
@@ -395,7 +395,7 @@ test "arch-i2: closing a secondary window drops and releases its ride_groups_res
   set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(col : view::View) -> Unit {
-        let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+        col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
         let _ = col.scrolls_window(
           scroll_sec,
           fn() { collections::arr_makei(20, fn(k) { k }) },

@@ -37,30 +37,28 @@ pub fn View::grid_in(self : View, room_w : () -> Double, count : () -> Int, min_
   let max_cols = max_cols.unwrap_or(0)
 
   let vgap = row_gap.unwrap_or(gap)
-  self.gap(Live::Is(vgap)) |> ignore
+  self.gap(Live::Is(vgap))
   self.pick(at_once=true, fn() {
     let (cols, _) = grid_columns(room_w(), min_col_w, gap, max_cols=max_cols)
     (cols, count())
   }, fn(v, spec) {
     let (cols, total) = spec
-    v.gap(Live::Is(vgap)) |> ignore
+    v.gap(Live::Is(vgap))
     let mut i = 0
     while i < total {
       let row_start = i
       v.box(loc=loc, fn(r) {
-        r.row(Live::Is(true)).gap(Live::Is(gap)) |> ignore
+        r.row(Live::Is(true)).gap(Live::Is(gap))
         for c in 0..<cols {
           let idx = row_start + c
           r.box(loc=loc, fn(slot) {
-            slot.grow(Live::Is(1.0)).basis(Live::Is(Some(0.0))).min_width(Live::Is(Some(0.0))) |> ignore
+            slot.grow(Live::Is(1.0)).basis(Live::Is(Some(0.0))).min_width(Live::Is(Some(0.0)))
             if idx < total {
               cell(slot, idx)
             }
           })
-          |> ignore
         }
       })
-      |> ignore
       i = i + cols
     }
   })

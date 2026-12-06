@@ -89,7 +89,7 @@ fn flip_drawn_h(tree : Tree, label : String) -> Double {
 fn flip_step_to(tree : Tree, clock : signals::Ref[Double], target : Double, period : Double) -> Unit {
   while clock.v + period < target - 0.001 {
     clock.v = clock.v + period
-    let _ = tree.frame(390.0, 200.0, now=clock.v)
+    tree.frame(390.0, 200.0, now=clock.v)
   }
   if target > clock.v {
     clock.v = target
@@ -110,16 +110,16 @@ test "list_flip: 2000-key flips=true list handles inner resize cleanly across fp
     let scroll = Scroll::list()
     let tree = Tree::new(
       fn(root : View) {
-        let _ = root.transitions_only()
+        root.transitions_only()
         let _ = root.box(fn(p : View) {
-          let _ = p.width(Is(Some(390.0))).height(Is(Some(200.0)))
+          p.width(Is(Some(390.0))).height(Is(Some(200.0)))
           let _ = p.scrolls_window(
             scroll,
             fn() { keys.get() },
             fn(slot : View, k : Int) {
               let _ = slot.box(fn(b : View) {
                 if k == 2000 {
-                  let _ = b.height(By(fn() { Some(if tall.get() { 80.0 } else { 40.0 }) }))
+                  b.height(By(fn() { Some(if tall.get() { 80.0 } else { 40.0 }) }))
                   let _ = b.resizes()
                 } else {
                   let _ = b.height(Is(Some(40.0)))
@@ -135,7 +135,7 @@ test "list_flip: 2000-key flips=true list handles inner resize cleanly across fp
       },
       time=fn() { clock.v },
     )
-    let _ = tree.frame(390.0, 200.0, now=0.0)
+    tree.frame(390.0, 200.0, now=0.0)
     flip_step_to(tree, clock, 60.0, period)
     let before = flip_drawn_h(tree, "row-2000")
     debug_assert(before == 40.0, "tail row as tall as it was: \{before}")
@@ -188,22 +188,22 @@ test "list_flip: pending inner FLIP height growth during intermediate layout doe
   let scroll = Scroll::list()
   let tree = Tree::new(
     fn(root : View) {
-      let _ = root.transitions_only()
+      root.transitions_only()
       let _ = root.box(fn(p : View) {
-        let _ = p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        p.width(Is(Some(390.0))).height(Is(Some(680.0)))
         let _ = p.scrolls_window(
           scroll,
           fn() { keys.get() },
           fn(slot : View, k : Int) {
             let _ = slot.box(fn(b : View) {
               if k == 5 {
-                let _ = b.box(fn(msg : View) {
+                b.box(fn(msg : View) {
                   let _ = msg.height(Is(Some(90.0))).words(Is("row-5"))
                 })
                 let _ = b.show(
                   fn() { card_open.get() },
                   fn(card : View) {
-                    let _ = card.height(Is(Some(150.0))).words(Is("card-opt"))
+                    card.height(Is(Some(150.0))).words(Is("card-opt"))
                     let _ = b.comes(card, 0.0, 1.0)
                   },
                 )
@@ -226,14 +226,14 @@ test "list_flip: pending inner FLIP height growth during intermediate layout doe
   let step_680 = fn(target : Double) -> Unit {
     while clock.v + 16.6666667 < target - 0.001 {
       clock.v = clock.v + 16.6666667
-      let _ = tree.frame(390.0, 680.0, now=clock.v)
+      tree.frame(390.0, 680.0, now=clock.v)
     }
     if target > clock.v {
       clock.v = target
       let _ = tree.frame(390.0, 680.0, now=clock.v)
     }
   }
-  let _ = tree.frame(390.0, 680.0, now=0.0)
+  tree.frame(390.0, 680.0, now=0.0)
   step_680(60.0)
 
   // Step 1: Insert rows 4 and 5 before stationary trailing row 3 inside a transition, starting an active FLIP
@@ -266,7 +266,7 @@ test "list_flip: pending inner FLIP height growth during intermediate layout doe
   // One frame later, row-4 must glide smoothly from `y4_before` (not jump > 60pt in 1 frame from a wiped FLIP)
   // and no two drawn rows may overlap across the entire transition to rest.
   clock.v = 116.6666667
-  let _ = tree.frame(390.0, 680.0, now=clock.v)
+  tree.frame(390.0, 680.0, now=clock.v)
   let y4_mid = {
     let mut y = -1.0
     for d in tree.drawn() {
@@ -283,7 +283,7 @@ test "list_flip: pending inner FLIP height growth during intermediate layout doe
 
   while clock.v < 900.0 {
     clock.v = clock.v + 16.6666667
-    let _ = tree.frame(390.0, 680.0, now=clock.v)
+    tree.frame(390.0, 680.0, now=clock.v)
     let ys : Array[(String, Double, Double)] = []
     for d in tree.drawn() {
       if d.words.length() > 4 && d.words[0] == 114 && d.words[1] == 111 && d.words[2] == 119 {
@@ -317,9 +317,9 @@ test "list_flip: quiet offscreen edit paired with visible height conflict downgr
   let scroll = Scroll::list()
   let tree = Tree::new(
     fn(root : View) {
-      let _ = root.transitions_only()
+      root.transitions_only()
       let _ = root.box(fn(p : View) {
-        let _ = p.width(Is(Some(390.0))).height(Is(Some(320.0)))
+        p.width(Is(Some(390.0))).height(Is(Some(320.0)))
         let _ = p.scrolls_window(
           scroll,
           fn() { keys.get() },
@@ -345,14 +345,14 @@ test "list_flip: quiet offscreen edit paired with visible height conflict downgr
   let step_320 = fn(target : Double) -> Unit {
     while clock.v + 16.6666667 < target - 0.001 {
       clock.v = clock.v + 16.6666667
-      let _ = tree.frame(390.0, 320.0, now=clock.v)
+      tree.frame(390.0, 320.0, now=clock.v)
     }
     if target > clock.v {
       clock.v = target
       let _ = tree.frame(390.0, 320.0, now=clock.v)
     }
   }
-  let _ = tree.frame(390.0, 320.0, now=0.0)
+  tree.frame(390.0, 320.0, now=0.0)
   step_320(60.0)
 
   // Start an active FLIP by inserting row 100 right before the stationary tail row 29.
@@ -383,7 +383,7 @@ test "list_flip: quiet offscreen edit paired with visible height conflict downgr
   })
 
   clock.v = 116.6666667
-  let _ = tree.frame(390.0, 320.0, now=clock.v)
+  tree.frame(390.0, 320.0, now=clock.v)
   let h100 = flip_drawn_h(tree, "qrow-100")
   debug_assert(
     (h100 - 180.0).abs() <= 0.5,
@@ -391,7 +391,7 @@ test "list_flip: quiet offscreen edit paired with visible height conflict downgr
   )
   while clock.v < 600.0 {
     clock.v = clock.v + 16.6666667
-    let _ = tree.frame(390.0, 320.0, now=clock.v)
+    tree.frame(390.0, 320.0, now=clock.v)
     let ys : Array[(String, Double, Double)] = []
     for d in tree.drawn() {
       if d.words.length() > 5 && d.words[0] == 113 && d.words[1] == 114 {

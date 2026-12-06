@@ -81,7 +81,7 @@ test "live_into: reactive Tree bindings update on Signal/ReadSignal/Computed/Der
   let id_opt : signals::Ref[Option[NodeId]] = ref_new(None)
 
   let tree = Tree::new(fn(root : View) {
-    let _ = root.as_col()
+    root.as_col()
     bind_live_words(root, "static", id_val)
     bind_live_words(root, fn() -> String { "fn:" + base.get() }, id_fn)
     bind_live_words(root, ro, id_ro)
@@ -102,7 +102,7 @@ test "live_into: reactive Tree bindings update on Signal/ReadSignal/Computed/Der
     }
   }
 
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   check_words(id_val, "static", "initial static")
   check_words(id_fn, "fn:v0", "initial fn")
   check_words(id_ro, "v0", "initial read_signal")
@@ -112,7 +112,7 @@ test "live_into: reactive Tree bindings update on Signal/ReadSignal/Computed/Der
   check_words(id_opt, "o:v0", "initial optimistic")
 
   base.set("v1")
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
   check_words(id_val, "static", "static unchanged")
   check_words(id_fn, "fn:v1", "updated fn")
   check_words(id_ro, "v1", "updated read_signal")
@@ -123,12 +123,12 @@ test "live_into: reactive Tree bindings update on Signal/ReadSignal/Computed/Der
 
   let undo = opt.set_value("o:fast")
   drv.set("d:local")
-  let _ = tree.frame(300.0, 200.0, now=32.0)
+  tree.frame(300.0, 200.0, now=32.0)
   check_words(id_drv, "d:local", "derived local override in tree")
   check_words(id_opt, "o:fast", "optimistic pending in tree")
 
   undo()
-  let _ = tree.frame(300.0, 200.0, now=48.0)
+  tree.frame(300.0, 200.0, now=48.0)
   check_words(id_opt, "o:v1", "optimistic reverted in tree")
   tree.dispose()
 }

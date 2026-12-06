@@ -60,43 +60,43 @@ test "lg_dark_ctx_side_by_side_light_and_dark_in_same_window" {
   let t = lg_case(
     fn(page : view::View) -> Unit {
       let _ = page.box(fn(row : view::View) -> Unit {
-        let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(20.0))
+        row.row(view::Live::Is(true)).gap(view::Live::Is(20.0))
         // Left subtree pinned to Light
-        let _ = theme_node(row, dark=false, fn(left : view::View) -> Unit {
-          let _ = left.width(view::Live::Is(Some(320.0))).gap(view::Live::Is(12.0))
+        theme_node(row, dark=false, fn(left : view::View) -> Unit {
+          left.width(view::Live::Is(Some(320.0))).gap(view::Live::Is(12.0))
           left_card_ref.v = Some(
             surface_card_node(left, fn(c : view::View) -> Unit {
-              let _ = c.box(fn(w : view::View) -> Unit {
+              c.box(fn(w : view::View) -> Unit {
                 let _ = w.words(view::Live::Is("LeftLightTitle"), look=words_at(14.0)).ink(view::Live::By(fn() { colors_in(w).content }))
               })
-              let _ = liquid_checkbox_node(c, fn() { left_chk.get() }, fn(v : Bool) -> Unit { left_chk.set(v) }, fn() { "LeftCheck" })
-              let _ = liquid_badge_node(c, fn() { "LeftBadge" })
+              liquid_checkbox_node(c, fn() { left_chk.get() }, fn(v : Bool) -> Unit { left_chk.set(v) }, fn() { "LeftCheck" })
+              liquid_badge_node(c, fn() { "LeftBadge" })
               let _ = liquid_progress_bar_node(c, fn() { Some(0.5) }, label=fn() { "LeftProgress" })
             }),
           )
           left_btn_ref.v = Some(liquid_button_node(left, fn() { "LeftGlassBtn" }, fn() -> Unit { () }))
-          let _ = liquid_toggle_node(left, fn() { left_toggle.get() }, fn(v : Bool) -> Unit { left_toggle.set(v) }, fn() { "LeftToggle" })
-          let _ = liquid_slider_node(left, fn() { left_slider.get() }, fn(v : Double) -> Unit { left_slider.set(v) }, fn() { "LeftSlider" })
-          let _ = liquid_text_field_node(left, left_field, placeholder="LeftField")
+          liquid_toggle_node(left, fn() { left_toggle.get() }, fn(v : Bool) -> Unit { left_toggle.set(v) }, fn() { "LeftToggle" })
+          liquid_slider_node(left, fn() { left_slider.get() }, fn(v : Double) -> Unit { left_slider.set(v) }, fn() { "LeftSlider" })
+          liquid_text_field_node(left, left_field, placeholder="LeftField")
           let _ = liquid_bottom_tabs_node(left, ["L1", "L2"], fn() { left_tab.get() }, fn(i : Int) -> Unit { left_tab.set(i) }, label="LeftTabs")
         })
         // Right subtree pinned to Dark in the exact same Light window
         let _ = theme_node(row, dark=true, fn(right : view::View) -> Unit {
-          let _ = right.width(view::Live::Is(Some(320.0))).gap(view::Live::Is(12.0))
+          right.width(view::Live::Is(Some(320.0))).gap(view::Live::Is(12.0))
           right_card_ref.v = Some(
             surface_card_node(right, fn(c : view::View) -> Unit {
-              let _ = c.box(fn(w : view::View) -> Unit {
+              c.box(fn(w : view::View) -> Unit {
                 let _ = w.words(view::Live::Is("RightDarkTitle"), look=words_at(14.0)).ink(view::Live::By(fn() { colors_in(w).content }))
               })
-              let _ = liquid_checkbox_node(c, fn() { right_chk.get() }, fn(v : Bool) -> Unit { right_chk.set(v) }, fn() { "RightCheck" })
-              let _ = liquid_badge_node(c, fn() { "RightBadge" })
+              liquid_checkbox_node(c, fn() { right_chk.get() }, fn(v : Bool) -> Unit { right_chk.set(v) }, fn() { "RightCheck" })
+              liquid_badge_node(c, fn() { "RightBadge" })
               let _ = liquid_progress_bar_node(c, fn() { Some(0.5) }, label=fn() { "RightProgress" })
             }),
           )
           right_btn_ref.v = Some(liquid_button_node(right, fn() { "RightGlassBtn" }, fn() -> Unit { () }))
-          let _ = liquid_toggle_node(right, fn() { right_toggle.get() }, fn(v : Bool) -> Unit { right_toggle.set(v) }, fn() { "RightToggle" })
-          let _ = liquid_slider_node(right, fn() { right_slider.get() }, fn(v : Double) -> Unit { right_slider.set(v) }, fn() { "RightSlider" })
-          let _ = liquid_text_field_node(right, right_field, placeholder="RightField")
+          liquid_toggle_node(right, fn() { right_toggle.get() }, fn(v : Bool) -> Unit { right_toggle.set(v) }, fn() { "RightToggle" })
+          liquid_slider_node(right, fn() { right_slider.get() }, fn(v : Double) -> Unit { right_slider.set(v) }, fn() { "RightSlider" })
+          liquid_text_field_node(right, right_field, placeholder="RightField")
           let _ = liquid_bottom_tabs_node(right, ["R1", "R2"], fn() { right_tab.get() }, fn(i : Int) -> Unit { right_tab.set(i) }, label="RightTabs")
         })
       })
@@ -182,8 +182,8 @@ test "lg_dark_ctx_portal_inheritance_popover_menu_select_tooltip" {
       // `host` is mounted at Light root (no provide_dark).
       // All triggers below live inside a Dark `theme_node` subtree.
       let _ = theme_node(page, dark=true, fn(dark_pane : view::View) -> Unit {
-        let _ = dark_pane.row(view::Live::Is(true)).gap(view::Live::Is(16.0))
-        let _ = liquid_popover_node(
+        dark_pane.row(view::Live::Is(true)).gap(view::Live::Is(16.0))
+        liquid_popover_node(
           dark_pane,
           host,
           fn() { pop_open.get() },
@@ -205,7 +205,7 @@ test "lg_dark_ctx_portal_inheritance_popover_menu_select_tooltip" {
             )
           },
         )
-        let _ = liquid_menu_node(
+        liquid_menu_node(
           dark_pane,
           host,
           fn() { menu_open.get() },
@@ -223,7 +223,7 @@ test "lg_dark_ctx_portal_inheritance_popover_menu_select_tooltip" {
             ]
           },
         )
-        let _ = liquid_select_node(
+        liquid_select_node(
           dark_pane,
           host,
           fn() {
@@ -242,7 +242,7 @@ test "lg_dark_ctx_portal_inheritance_popover_menu_select_tooltip" {
             host,
             fn() { "PortalTooltipText" },
             fn(tr : view::View) -> Unit {
-              let _ = tr.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(32.0)))
+              tr.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(32.0)))
               let _ = tr.box(fn(w : view::View) -> Unit {
                 let _ = w.words(view::Live::Is("TipBtn"), look=words_at(14.0)).ink(view::Live::By(fn() { colors_in(w).content }))
               })
@@ -308,8 +308,8 @@ test "lg_dark_ctx_reactive_switch_and_fallback_to_global" {
   let t = lg_case(
     fn(page : view::View) -> Unit {
       let _ = page.box(fn(row : view::View) -> Unit {
-        let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(16.0))
-        let _ = theme_node(row, dark_by=fn() { mode.get() }, fn(pane : view::View) -> Unit {
+        row.row(view::Live::Is(true)).gap(view::Live::Is(16.0))
+        theme_node(row, dark_by=fn() { mode.get() }, fn(pane : view::View) -> Unit {
           scoped_card_ref.v = Some(
             surface_card_node(pane, fn(c : view::View) -> Unit {
               let _ = c.box(fn(w : view::View) -> Unit {
@@ -442,7 +442,7 @@ test "lg_dark_ctx_pinned_subtree_zero_wakeups_on_global_toggle" {
 
   let t = lg_case(
     fn(page : view::View) -> Unit {
-      let _ = theme_node(page, dark=true, fn(pinned : view::View) -> Unit {
+      theme_node(page, dark=true, fn(pinned : view::View) -> Unit {
         let _ = pinned.box(fn(b : view::View) -> Unit {
           let _ = b
           .width(view::Live::Is(Some(80.0)))

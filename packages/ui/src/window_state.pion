@@ -127,7 +127,7 @@ pub fn window_focused_of(wid : Int) -> Bool {
 /// The window of the run in front now (window_focused_of), by its id: -1 where none is (the app behind another, every
 /// window of it minimized or hidden). Read again as focus moves from one window to another.
 pub fn window_focused_id() -> Int {
-  let _ = windows_set_rev.get()
+  windows_set_rev.get()
   if window_focused_of(0) {
     return 0
   }

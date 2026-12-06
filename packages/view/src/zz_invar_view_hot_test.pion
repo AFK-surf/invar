@@ -19,19 +19,19 @@ test "leaving snapshots survive removing and recycling a sibling during a reentr
   let second = signals::ref_new(owner)
   let recycled = signals::ref_new(owner)
   for i in 0..<2 {
-    let _ = branch.box(fn(n) { let _ = n.on_leaving(fn() { calls.push(10 + i) }) })
+    branch.box(fn(n) { let _ = n.on_leaving(fn() { calls.push(10 + i) }) })
   }
-  let _ = owner.box(fn(n) {
+  owner.box(fn(n) {
     let _ = n.on_leaving(fn() {
       calls.push(0)
       second.v.let_go()
       recycled.v = owner.box(fn(replacement) { let _ = replacement.on_leaving(fn() { calls.push(2) }) })
-      let _ = owner.box(fn(added) { let _ = added.on_leaving(fn() { calls.push(3) }) })
+      owner.box(fn(added) { let _ = added.on_leaving(fn() { calls.push(3) }) })
       t.tell_leaving(branch.at)
     })
   })
   second.v = owner.box(fn(n) { let _ = n.on_leaving(fn() { calls.push(1) }) })
-  let _ = owner.box(fn(n) { let _ = n.on_leaving(fn() { calls.push(4) }) })
+  owner.box(fn(n) { let _ = n.on_leaving(fn() { calls.push(4) }) })
 
   t.tell_leaving(owner.at)
   debug_assert(calls == [0, 10, 11, 2, 4], "saved indices and callback order changed")
@@ -68,7 +68,7 @@ test "keyed bulk removal exposes the ordered surviving children to callbacks" {
       let idx = item.untracked()
       rows.push(row)
       let parent = row.parent().unwrap_or(root)
-      let _ = row.height(Is(Some(10.0)))
+      row.height(Is(Some(10.0)))
       let _ = row.owns(fn() {
         gone.push(idx)
         if idx == 0 {
@@ -80,9 +80,9 @@ test "keyed bulk removal exposes the ordered surviving children to callbacks" {
   })
   let wanted : Array[Int] = []
   for i in 1..<12 { wanted.push(rows[i].at) }
-  let _ = t.frame(200.0, 200.0, now=0.0)
+  t.frame(200.0, 200.0, now=0.0)
   items.set([10, 11])
-  let _ = t.frame(200.0, 200.0, now=16.0)
+  t.frame(200.0, 200.0, now=16.0)
   debug_assert(seen == wanted, "callback must see its own row gone and later rows still present in order")
   debug_assert(gone == [0, 2, 1, 3, 4, 5, 6, 7, 8, 9], "reentrancy and callback order changed")
   debug_assert(rows[10].alive() && rows[11].alive() && v92_no_dup_free(t), "survivors or free list changed")
@@ -95,7 +95,7 @@ fn hot_test_piece(x : Double, y : Double) -> Int {
 
 fn hot_test_pointer(t : Tree, watched : Array[View], x : Double, y : Double) -> Unit {
   t.pointer_is(x, y)
-  let _ = t.withins_told()
+  t.withins_told()
   for v in watched {
     debug_assert(signals::untracked(fn() { v.pointer_within() }) == t.within(v.at), "cached within differs from projected bounds")
     debug_assert(signals::untracked(fn() { v.pointer_piece(hot_test_piece) }) == t.piece_in(v.at, hot_test_piece), "piece differs from projected coordinates")
@@ -108,18 +108,18 @@ test "within pass agrees with projected bounds for clips overlays scale scroll a
   let watched : Array[View] = []
   let t = Tree::new(fn(root) {
     let _ = root.box(fn(clipper) {
-      let _ = clipper.width(Is(Some(120.0))).height(Is(Some(100.0))).clips(Is(true)).scale(Is(0.75))
+      clipper.width(Is(Some(120.0))).height(Is(Some(100.0))).clips(Is(true)).scale(Is(0.75))
       let _ = clipper.scrolls(scroll, fn(held) {
         for i in 0..<12 {
-          let _ = held.box(fn(row) {
-            let _ = row.width(Is(Some(120.0))).height(Is(Some(20.0)))
+          held.box(fn(row) {
+            row.width(Is(Some(120.0))).height(Is(Some(20.0)))
             if i == 0 {
               let _ = row.sticky(By(fn() { if sticky.get() { Some(0.0) } else { Option::None } }))
             }
             let _ = row.box(fn(n) {
-              let _ = n.over(Is(true)).offset(Is((135.0, 0.0))).width(Is(Some(30.0))).height(Is(Some(20.0))).scale(Is(1.25))
+              n.over(Is(true)).offset(Is((135.0, 0.0))).width(Is(Some(30.0))).height(Is(Some(20.0))).scale(Is(1.25))
               watched.push(n)
-              let _ = n.reacts(fn() { n.pointer_within() }, fn(_) { () })
+              n.reacts(fn() { n.pointer_within() }, fn(_) { () })
               let _ = n.reacts(fn() { n.pointer_piece(hot_test_piece) }, fn(_) { () })
             })
           })
@@ -127,17 +127,17 @@ test "within pass agrees with projected bounds for clips overlays scale scroll a
       })
     })
   })
-  let _ = t.frame(300.0, 240.0, now=0.0)
+  t.frame(300.0, 240.0, now=0.0)
   let (x, y, _, _) = t.projected(watched[0].at)
   hot_test_pointer(t, watched, x + 3.0, y + 3.0)
   debug_assert(t.within(watched[0].at), "overlay remains within its own box past the clip")
   hot_test_pointer(t, watched, x + 3.0, y + 19.0)
   hot_test_pointer(t, watched, -1.0, -1.0)
   scroll.put(45.0)
-  let _ = t.frame(300.0, 240.0, now=16.0)
+  t.frame(300.0, 240.0, now=16.0)
   hot_test_pointer(t, watched, x + 3.0, y + 3.0)
   sticky.set(true)
-  let _ = t.frame(300.0, 240.0, now=32.0)
+  t.frame(300.0, 240.0, now=32.0)
   debug_assert(!t.stickies.is_empty(), "sticky fallback must run")
   hot_test_pointer(t, watched, x + 3.0, y + 3.0)
   hot_test_pointer(t, watched, x + 30.0, y + 32.0)
@@ -149,25 +149,25 @@ test "within pass agrees with projected bounds during a shared flight" {
   let watched : Array[View] = []
   let flight = Flight::{ way: fn(_) { (200.0, fn(ms : Double) { dclamp(ms / 200.0, 0.0, 1.0) }) } }
   let t = Tree::new(fn(root) {
-    let _ = root.box(fn(source) {
-      let _ = source.over(Is(true)).offset(Is((10.0, 10.0))).width(Is(Some(30.0))).height(Is(Some(20.0)))
+    root.box(fn(source) {
+      source.over(Is(true)).offset(Is((10.0, 10.0))).width(Is(Some(30.0))).height(Is(Some(20.0)))
       let _ = source.shared(Is("preview"), flight, stays=true)
     })
     root.show(fn() { open.get() }, fn(target) {
-      let _ = target.over(Is(true)).offset(Is((90.0, 40.0))).width(Is(Some(100.0))).height(Is(Some(60.0)))
-      let _ = target.shared(Is("preview"), flight, with_stays=true)
+      target.over(Is(true)).offset(Is((90.0, 40.0))).width(Is(Some(100.0))).height(Is(Some(60.0)))
+      target.shared(Is("preview"), flight, with_stays=true)
       let _ = target.box(fn(n) {
-        let _ = n.width_share(Is(1.0)).height_share(Is(1.0))
+        n.width_share(Is(1.0)).height_share(Is(1.0))
         watched.push(n)
-        let _ = n.reacts(fn() { n.pointer_within() }, fn(_) { () })
+        n.reacts(fn() { n.pointer_within() }, fn(_) { () })
         let _ = n.reacts(fn() { n.pointer_piece(hot_test_piece) }, fn(_) { () })
       })
     })
   })
-  let _ = t.frame(300.0, 240.0, now=0.0)
+  t.frame(300.0, 240.0, now=0.0)
   open.set(true)
-  let _ = t.frame(300.0, 240.0, now=0.0)
-  let _ = t.frame(300.0, 240.0, now=100.0)
+  t.frame(300.0, 240.0, now=0.0)
+  t.frame(300.0, 240.0, now=100.0)
   debug_assert(!t.flights.is_empty() && watched.length() == 1, "flight fallback must run")
   let (x, y, _, _) = t.projected(watched[0].at)
   hot_test_pointer(t, watched, x + 3.0, y + 3.0)
@@ -179,7 +179,7 @@ test "within notification can dispose the whole tree" {
   let disposed = signals::ref_new(false)
   let t = Tree::new(fn(root) {
     let _ = root.box(fn(n) {
-      let _ = n.width(Is(Some(30.0))).height(Is(Some(20.0)))
+      n.width(Is(Some(30.0))).height(Is(Some(20.0)))
       let _ = n.reacts(fn() { n.pointer_within() }, fn(inside) {
         if inside {
           disposed.v = true
@@ -188,7 +188,7 @@ test "within notification can dispose the whole tree" {
       })
     })
   })
-  let _ = t.frame(120.0, 100.0, now=0.0)
+  t.frame(120.0, 100.0, now=0.0)
   t.pointer_is(5.0, 5.0)
   debug_assert(disposed.v && t.withins_at.is_empty(), "disposal did not retire the active observer")
 }
@@ -197,11 +197,11 @@ test "placed IDs track slot generations across reuse" {
   let t = Tree::new(fn(_) { () })
   let root = t.root()
   let old = root.box(fn(n) { let _ = n.width(Is(Some(30.0))).height(Is(Some(20.0))) })
-  let _ = t.frame(120.0, 100.0, now=0.0)
+  t.frame(120.0, 100.0, now=0.0)
   debug_assert(t.composed().contains(old.id()), "initial placement must record its generation")
   root.drop(old)
   let fresh = root.box(fn(n) { let _ = n.width(Is(Some(30.0))).height(Is(Some(20.0))) })
-  let _ = t.frame(120.0, 100.0, now=16.0)
+  t.frame(120.0, 100.0, now=16.0)
   debug_assert(fresh.at == old.at && fresh.gen != old.gen, "expected to exercise slot reuse")
   debug_assert(t.composed().contains(fresh.id()) && !t.composed().contains(old.id()), "placement reused an old generation")
   t.dispose()

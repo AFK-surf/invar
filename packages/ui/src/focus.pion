@@ -163,7 +163,7 @@ pub fn Ctx::has_focus(self : Ctx, id : Int) -> Bool {
     return false
   }
   // (read so: what reads it is built again as the focus comes to it or leaves it, hand.pion)
-  hand.focus.has(id) |> ignore
+  hand.focus.has(id)
   self.focus == id
 }
 
@@ -171,7 +171,7 @@ pub fn Ctx::has_focus(self : Ctx, id : Int) -> Bool {
 /// Whether `id` has the focus and it shows (it came by the keyboard): where a focus ring is drawn.
 pub fn Ctx::focus_shown(self : Ctx, id : Int) -> Bool {
   // (shown as the keys moved it, told as that changes: hand.pion)
-  hand.shown.has(id) |> ignore
+  hand.shown.has(id)
   self.has_focus(id) && self.focus_visible
 }
 
@@ -211,7 +211,7 @@ pub fn Ctx::focus_roved_to(self : Ctx, id : Int) -> Bool {
 ///|
 /// What had the focus as the frame started (0 nothing).
 pub fn Ctx::focused_id(self : Ctx) -> Int {
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   self.focus
 }
 
@@ -221,7 +221,7 @@ pub fn Ctx::focused_id(self : Ctx) -> Int {
 fn Ctx::focus_frame_start(self : Ctx) -> Unit {
   // (the keys, what a reader asked and the focus, read so: hand.pion)
   hand_presses_read()
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   self.actions.clear()
   for a in self.asked_actions {
     self.actions.push(a)

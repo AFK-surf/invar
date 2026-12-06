@@ -10,8 +10,8 @@ fn cull_list_page(root : view::View, scroll : view::Scroll, rows : Int) -> Unit 
     let mut i = 0
     while i < rows {
       let idx = i
-      let _ = body.box(fn(row : view::View) {
-        let _ = row
+      body.box(fn(row : view::View) {
+        row
         .row(view::Live::Is(true))
         .width(view::Live::Is(Some(360.0)))
         .height(view::Live::Is(Some(36.0)))
@@ -19,7 +19,7 @@ fn cull_list_page(root : view::View, scroll : view::Scroll, rows : Int) -> Unit 
         .r(8.0)
         .shadow(view::Live::Is(if idx % 4 == 0 { (6.0, 2.0, 0x00000022L) } else { (0.0, 0.0, 0L) }))
         .pad_xy(8.0, 6.0)
-        let _ = row.box(fn(lbl : view::View) {
+        row.box(fn(lbl : view::View) {
           let _ = lbl.words(view::Live::Is("模组 Mod row #\{idx} · v1.\{idx}.0"))
         })
         let _ = row.box(fn(badge : view::View) {

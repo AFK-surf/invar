@@ -24,7 +24,7 @@ test "loupe_cursor 01: finger on selection handle follows dragged cursor boundar
   let t = Tester::new(fn(_c) { }, w=390.0, h=400.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.over(.Is(true)).offset(.Is((20.0, 200.0))).width(.Is(Some(350.0)))
+      b.over(.Is(true)).offset(.Is((20.0, 200.0))).width(.Is(Some(350.0)))
       let _ = field(b, f, label="field", font_size=17.0, max_lines=4)
     })
   })
@@ -83,7 +83,7 @@ test "loupe_cursor 02: caret handle drag and word drag keep loupe on cursor when
   let t = Tester::new(fn(_c) { }, w=390.0, h=400.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.over(.Is(true)).offset(.Is((20.0, 260.0))).width(.Is(Some(300.0)))
+      b.over(.Is(true)).offset(.Is((20.0, 260.0))).width(.Is(Some(300.0)))
       let _ = field(b, f, label="field", font_size=17.0, max_lines=4)
     })
   })
@@ -141,7 +141,7 @@ test "loupe_cursor 03: single-line horizontal scroll predicts same-frame scrolle
   let t = Tester::new(fn(_c) { }, w=300.0, h=200.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.over(.Is(true)).offset(.Is((20.0, 80.0))).width(.Is(Some(140.0)))
+      b.over(.Is(true)).offset(.Is((20.0, 80.0))).width(.Is(Some(140.0)))
       let _ = field(b, f, label="field", font_size=16.0, max_lines=1)
     })
   })
@@ -193,7 +193,7 @@ test "loupe_cursor 04: multi-line vertical scroll predicts same-frame scrolled c
   let t = Tester::new(fn(_c) { }, w=300.0, h=260.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
   set_view_app(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.over(.Is(true)).offset(.Is((20.0, 80.0))).width(.Is(Some(180.0)))
+      b.over(.Is(true)).offset(.Is((20.0, 80.0))).width(.Is(Some(180.0)))
       let _ = field(b, f, label="field", font_size=16.0, max_lines=2)
     })
   })

@@ -371,7 +371,7 @@ fn Ctx::bar_at(self : Ctx, n : Node) -> Option[BarAt] {
 /// it shows nothing, or nothing of it scrolls past its view.
 fn Ctx::side_bar(self : Ctx, id : Int, x : Double, y : Double, w : Double, h : Double, content : Double, off : Double, floated : () -> (Double, Double)) -> Option[BarAt] {
   // (where the hand has its bar: read so)
-  self.bar_hand(id) |> ignore
+  self.bar_hand(id)
   let ck = clip_top()
   let cx0 = clip_stack[ck]
   let cy0 = clip_stack[ck + 1]
@@ -419,7 +419,7 @@ fn Ctx::side_bar(self : Ctx, id : Int, x : Double, y : Double, w : Double, h : D
 /// (Ctx::bar_target), as the frame's targets are found.
 fn Ctx::bar_where(self : Ctx, n : Node) -> Option[BarAt] {
   // (where the hand has its bar: read so)
-  self.bar_hand(n.id) |> ignore
+  self.bar_hand(n.id)
   let side = fn(content : Double, off : Double) -> Option[BarAt] {
     self.side_bar(n.id, n.x, n.y, n.fw, n.fh, content, off, fn() { self.floated(Some(n), n.x, n.y, n.x + n.fw, n.y + n.fh) })
   }
@@ -452,7 +452,7 @@ fn Ctx::bar_where(self : Ctx, n : Node) -> Option[BarAt] {
         Option::None
       } else {
         // (where it is as it is painted: Ctx::sideways_drawn, followed)
-        st.said.get() |> ignore
+        st.said.get()
         // (along the view it is for: `bar_in` in from either side, what it holds as wide less that)
         let b = dclamp(st.bar_in, 0.0, dmax(0.0, n.fw / 2.0 - scroll_bar_least))
         let shows = (dmax(x0, n.x + b), y0, dmin(x1, n.x + n.fw - b), y1)
@@ -527,7 +527,7 @@ fn Ctx::across_found(self : Ctx, n : Node, from : Int) -> Array[BarAt] {
     done.push(id)
     match sideways.get(id) {
       Some(st) => {
-        st.said.get() |> ignore
+        st.said.get()
         let shows = (dmax(x, cx0), dmax(n.y, cy0), dmin(x + w, cx1), dmin(n.y + n.fh, cy1))
         match foot_bar(id, x, w, w + st.max, st.x, shows, r_bl, r_br) {
           Some(b) => found.push(b)

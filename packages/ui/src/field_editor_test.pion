@@ -10,7 +10,7 @@ test "field_editor 01: multiline wrap, Up/Down preferred_x, and real measure_tex
   let fld = Field::new(text="Hello world\nHi\nLonger third line")
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(95.0)))
+      b.width(view::Live::Is(Some(95.0)))
       let _ = field(b, fld, max_lines=6, font_size=15.0, line=22.0, label="Notes")
     })
   })
@@ -103,7 +103,7 @@ test "field_editor 05: multi-line selection highlight rects, handle crossover fl
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(300.0)))
+        b.width(view::Live::Is(Some(300.0)))
         let _ = field(b, fld, max_lines=4, font_size=15.0, line=22.0, label="Body")
       })
     },
@@ -152,8 +152,8 @@ test "field_editor 05: multi-line selection highlight rects, handle crossover fl
 test "field_editor 06: View::magnifies copies & scales instances around (sx, sy) into loupe capsule" {
   let fld = Field::new(text="Line 1\nLine 2\nLine 3 target")
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(box_v : view::View) {
-      let _ = box_v
+    root.box(fn(box_v : view::View) {
+      box_v
       .over_at(view::Live::Is((Some(40.0), Some(100.0), None, None)))
       .width(view::Live::Is(Some(300.0)))
       let _ = field(box_v, fld, max_lines=5, font_size=15.0, line=24.0, label="MagField")
@@ -194,7 +194,7 @@ test "field_editor 07: focused multi-line caret renders at true line y > d.y + 1
   let fld = Field::new(text="First line\nSecond line\nThird line")
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(box_v : view::View) {
-      let _ = box_v
+      box_v
       .over_at(view::Live::Is((Some(20.0), Some(30.0), None, None)))
       .width(view::Live::Is(Some(320.0)))
       let _ = field(box_v, fld, max_lines=5, font_size=15.0, line=24.0, label="MultiCaret")

@@ -47,7 +47,7 @@ pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
           if i != last {
             ls[i] = ls[last]
           }
-          ls.pop() |> ignore
+          ls.pop()
           break
         }
       }
@@ -130,7 +130,7 @@ pub fn View::shown_across(self : View, but? : View) -> Option[(Double, Double)] 
   // (held by no node from the root (put by: View::park): nothing of it shows)
   guard self.alive() && self.tree.held_from_root(self.at) else { return Option::None }
   // (laid out as of the moment it is read, what changed since the last frame with it: where an event finds things)
-  self.tree.laid_now(via=11) |> ignore
+  self.tree.laid_now(via=11)
   let (left, top, w0, h0) = self.rect()
   let right = left + w0
   let foot = top + h0

@@ -268,7 +268,7 @@ pub fn lg_glass_lift_surface(
       }
     }
   }
-  let _ = v
+  v
   .glass(
     view::Live::By(fn() {
       let k = t()

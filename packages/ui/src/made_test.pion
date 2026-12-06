@@ -70,7 +70,7 @@ test "editor: platform-gated shortcuts preserve Apple Ctrl+A and support Cmd+A /
   let t_mac = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(240.0)))
+        b.width(view::Live::Is(Some(240.0)))
         let _ = field(b, fld_mac, max_lines=2, font_size=15.0, line=22.0, label="MacField")
       })
     },
@@ -103,7 +103,7 @@ test "editor: platform-gated shortcuts preserve Apple Ctrl+A and support Cmd+A /
   let t_ios = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(240.0)))
+        b.width(view::Live::Is(Some(240.0)))
         let _ = field(b, fld_ios, max_lines=2, font_size=15.0, line=22.0, label="IosField")
       })
     },
@@ -125,7 +125,7 @@ test "editor: platform-gated shortcuts preserve Apple Ctrl+A and support Cmd+A /
   let t_win = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
-        let _ = b.width(view::Live::Is(Some(240.0)))
+        b.width(view::Live::Is(Some(240.0)))
         let _ = field(b, fld_win, max_lines=2, font_size=15.0, line=22.0, label="WinField")
       })
     },
@@ -148,13 +148,13 @@ test "glass: frosted sharing in liquid mode tracks frost_has_tail" {
   let shared_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, shares_capture=true)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
-      let _ = b.box(fn(g1 : view::View) {
+      b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+      b.box(fn(g1 : view::View) {
         let _ = g1.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
           .glass(view::Live::Is(Some(base_frost)))
       })
       // Intervening solid box breaks adjacent run so g2 must take the explicit sharing branch
-      let _ = b.box(fn(sep : view::View) {
+      b.box(fn(sep : view::View) {
         let _ = sep.width(view::Live::Is(Some(10.0))).height(view::Live::Is(Some(10.0)))
           .bg(0x00000010L)
       })
@@ -186,14 +186,14 @@ test "glass: tailed intervening liquid bubble blocks explicit frosted sharing" {
   let shared_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, shares_capture=true)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(240.0)))
-      let _ = b.box(fn(g1 : view::View) {
+      b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(240.0)))
+      b.box(fn(g1 : view::View) {
         let _ = g1.over_at(view::Live::Is((Some(20.0), Some(0.0), None, None)))
           .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
           .glass(view::Live::Is(Some(base_frost)))
       })
       // Tailed liquid bubble 4pt above g2; its +8pt tail pad overlaps g2
-      let _ = b.box(fn(mid : view::View) {
+      b.box(fn(mid : view::View) {
         let _ = mid.over_at(view::Live::Is((Some(20.0), Some(40.0), None, None)))
           .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
           .glass(view::Live::Is(Some(tailed_liquid)))
@@ -252,7 +252,7 @@ test "glass: raise_ranges moving earlier tailed bubble into frost_run blocks lat
 test "glass: draw_drawing replaying tailed bubble blocks subsequent sharing frost" {
   let c = Ctx::new()
   c.nodes.push(Node::new())
-  let _ = push_clip_r(0.0, 0.0, 300.0, 260.0, (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0))
+  push_clip_r(0.0, 0.0, 300.0, 260.0, (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0))
   reset_glass()
   c.glass_frame()
   let tailed_liquid = paint::Glass::liquid(blur=2.0, merge=0.0, tail=1)
@@ -291,10 +291,10 @@ test "glass: over_scrim lifting tailed liquid bubble blocks subsequent sharing f
   let shared_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, shares_capture=true)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(260.0)))
+      b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(260.0)))
       // Earlier over_scrim tailed liquid bubble (lifted above scrim_under)
-      let _ = b.box(fn(lifted : view::View) {
-        let _ = lifted.over_at(view::Live::Is((Some(20.0), Some(40.0), None, None)))
+      b.box(fn(lifted : view::View) {
+        lifted.over_at(view::Live::Is((Some(20.0), Some(40.0), None, None)))
           .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
           .over_scrim(view::Live::Is(true))
           .glass(view::Live::Is(Some(tailed_liquid)))
@@ -303,19 +303,19 @@ test "glass: over_scrim lifting tailed liquid bubble blocks subsequent sharing f
         })
       })
       // Two non-overlapping frosts below scrim
-      let _ = b.box(fn(g1 : view::View) {
+      b.box(fn(g1 : view::View) {
         let _ = g1.over_at(view::Live::Is((Some(20.0), Some(0.0), None, None)))
           .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
           .glass(view::Live::Is(Some(base_frost)))
       })
-      let _ = b.box(fn(g2 : view::View) {
+      b.box(fn(g2 : view::View) {
         let _ = g2.over_at(view::Live::Is((Some(20.0), Some(150.0), None, None)))
           .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
           .glass(view::Live::Is(Some(shared_frost)))
       })
       // scrim_under container with a 3rd sharing frost 4pt below the lifted tailed bubble
       let _ = b.box(fn(scrim : view::View) {
-        let _ = scrim.over(view::Live::Is(true))
+        scrim.over(view::Live::Is(true))
           .scrim_under()
           .ground(view::Live::Is(0x00000040L))
         let _ = scrim.box(fn(g3 : view::View) {

@@ -75,10 +75,10 @@ test "same-layer liquid glass auto-merges when gap < break_gap, lifts children a
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(page : view::View) {
-        let _ = page.grow(view::Live::Is(1.0)).ground(view::Live::Is(c64(0xF5F5, 0xF7FF)))
+        page.grow(view::Live::Is(1.0)).ground(view::Live::Is(c64(0xF5F5, 0xF7FF)))
         // Trigger pill in bar (layer=1, with shadow and child icon rect 0x1122CCFF)
-        let _ = page.box(fn(pill : view::View) {
-          let _ = pill
+        page.box(fn(pill : view::View) {
+          pill
           .over(view::Live::Is(true))
           .offset(view::Live::Is((40.0, 20.0)))
           .width(view::Live::Is(Some(80.0)))
@@ -95,7 +95,7 @@ test "same-layer liquid glass auto-merges when gap < break_gap, lifts children a
           })
         })
         // Unrelated page content between the two glass surfaces
-        let _ = page.box(fn(mid : view::View) {
+        page.box(fn(mid : view::View) {
           let _ = mid
           .over(view::Live::Is(true))
           .offset(view::Live::Is((10.0, 100.0)))
@@ -105,9 +105,9 @@ test "same-layer liquid glass auto-merges when gap < break_gap, lifts children a
         })
         // Overlay panel in another layer (layer=1, with shadow and child menu row 0xCC2211FF)
         let _ = page.box(fn(ov : view::View) {
-          let _ = ov.over(view::Live::Is(true))
+          ov.over(view::Live::Is(true))
           let _ = ov.box(fn(panel : view::View) {
-            let _ = panel
+            panel
             .over(view::Live::Is(true))
             .offset(view::Live::By(fn() { (40.0, 56.0 + gap_sig.get()) }))
             .width(view::Live::Is(Some(140.0)))
@@ -164,9 +164,9 @@ test "3-way same-layer merge, cross-layer isolation, and solid glass fallback" {
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(page : view::View) {
-        let _ = page.grow(view::Live::Is(1.0)).ground(view::Live::Is(c64(0xF5F5, 0xF7FF)))
+        page.grow(view::Live::Is(1.0)).ground(view::Live::Is(c64(0xF5F5, 0xF7FF)))
         // Pill A (layer=1) at x=20..56, y=20..56
-        let _ = page.box(fn(a : view::View) {
+        page.box(fn(a : view::View) {
           let _ = a
           .over(view::Live::Is(true))
           .offset(view::Live::Is((20.0, 20.0)))
@@ -176,7 +176,7 @@ test "3-way same-layer merge, cross-layer isolation, and solid glass fallback" {
           .glass(view::Live::Is(Some(paint::Glass::liquid(blur=2.5, merge=28.0, layer=1, break_gap=3.2))))
         })
         // Pill B (layer=1) at x=62..132, y=20..56 (6pt from Pill A -> independent at rest!)
-        let _ = page.box(fn(b : view::View) {
+        page.box(fn(b : view::View) {
           let _ = b
           .over(view::Live::Is(true))
           .offset(view::Live::Is((62.0, 20.0)))
@@ -186,7 +186,7 @@ test "3-way same-layer merge, cross-layer isolation, and solid glass fallback" {
           .glass(view::Live::Is(Some(paint::Glass::liquid(blur=2.5, merge=28.0, layer=1, break_gap=3.2))))
         })
         // Different layer (layer=2) overlapping Pill B -> must NEVER merge with layer=1
-        let _ = page.box(fn(other : view::View) {
+        page.box(fn(other : view::View) {
           let _ = other
           .over(view::Live::Is(true))
           .offset(view::Live::Is((70.0, 25.0)))
@@ -319,7 +319,7 @@ test "View::content_lens emits zero kind == 8 instances at rest and wraps childr
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(box : view::View) {
-        let _ = box
+        box
         .width(view::Live::Is(Some(120.0)))
         .height(view::Live::Is(Some(80.0)))
         .radius(view::Live::Is(16.0))

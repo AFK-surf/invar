@@ -26,11 +26,11 @@ fn focus_sync_rig() -> Option[FocusSyncRig] {
   let input_on = signals::signal(true)
   let button : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
-      let _ = v.in_use(view::Live::By(fn() { input_on.get() }))
+    root.box(fn(v : view::View) {
+      v.in_use(view::Live::By(fn() { input_on.get() }))
       let _ = field(v, a, max_lines=1, label="A", submitted=fn(_s) { submits.v = submits.v + 1 })
     })
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       button.v = Some(v.id())
       let _ = v
       .width(view::Live::Is(Some(80.0)))
@@ -39,7 +39,7 @@ fn focus_sync_rig() -> Option[FocusSyncRig] {
       .says(view::Live::Is(Some(view::said(view::Role::Button, label="Go"))))
       .on_press(fn() { presses.v = presses.v + 1 })
     })
-    let _ = field(root, b, max_lines=1, label="B")
+    field(root, b, max_lines=1, label="B")
     root.show(fn() { modal.get() }, fn(m : view::View) {
       let _ = m
       .over(view::Live::Is(true))
@@ -79,7 +79,7 @@ test "field focus sync: Tab off a Field takes the keys, Enter and the input meth
 
 test "field focus sync: Shift+Tab back to a Field focuses it for typing, shown as moved by the keyboard" {
   let r = focus_sync_made()
-  let _ = r.tree.focus_to(Some(r.button))
+  r.tree.focus_to(Some(r.button))
   r.t.key(key_tab, mods=mod_shift_key)
   let (held, visible) = r.tree.focused_now()
   debug_assert(same_focus(held, r.a.st.tree_node) && visible, "tree focus on A, shown")
@@ -95,7 +95,7 @@ test "field focus sync: from one Field to the next by Tab, the input method take
   let a = Field::new(text="abc")
   let b = Field::new(text="xyz")
   let t = Tester::tree(fn(root : view::View) {
-    let _ = field(root, a, max_lines=1, label="A")
+    field(root, a, max_lines=1, label="A")
     let _ = field(root, b, max_lines=1, label="B")
   })
   t.click(view::Role::TextField, label="A")
@@ -131,16 +131,16 @@ test "field focus sync: the app moving the tree's focus itself leaves no Field b
   // Told at once as a key or text comes, before any frame.
   let r = focus_sync_made()
   r.t.click(view::Role::TextField, label="A")
-  let _ = r.tree.focus_to(Some(r.button))
+  r.tree.focus_to(Some(r.button))
   view_text(0, "z")
   debug_assert(r.a.text() == "abc" && !r.a.focused() && !r.t.fake.ime_active, "text does not reach A")
   r.t.click(view::Role::TextField, label="A")
-  let _ = r.tree.focus_to(Some(r.button), visible=true)
-  let _ = view_key(key_enter, 0)
+  r.tree.focus_to(Some(r.button), visible=true)
+  view_key(key_enter, 0)
   debug_assert(r.presses.v == 1 && r.submits.v == 0 && !r.a.focused(), "Enter presses the button")
   // And by the next frame where none comes.
   r.t.click(view::Role::TextField, label="A")
-  let _ = r.tree.focus_to(None)
+  r.tree.focus_to(None)
   r.t.draw()
   debug_assert(!r.a.focused() && !r.t.fake.ime_active, "let go of by the frame")
   debug_assert(r.tree.focused_now().0 is None, "the tree's focus left on none")
@@ -178,7 +178,7 @@ test "field focus sync: a Field focused before it is mounted keeps the focus and
   let fld = Field::new(text="abc")
   fld.focus()
   let t = Tester::tree(fn(root : view::View) {
-    let _ = field(root, fld, max_lines=1, label="A")
+    field(root, fld, max_lines=1, label="A")
     let _ = root.box(fn(v : view::View) {
       let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(44.0))).focusable(view::Live::Is(true))
     })
@@ -199,13 +199,13 @@ test "field focus sync: a layer that takes the focus as it opens gives it back t
   let fld = Field::new(text="abc")
   let open = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = field(root, fld, max_lines=1, label="A")
+    field(root, fld, max_lines=1, label="A")
     root.show(fn() { open.get() }, fn(p : view::View) {
-      let _ = p
+      p
       .over(view::Live::Is(true))
       .width(view::Live::Is(Some(200.0)))
       .height(view::Live::Is(Some(100.0)))
-      let _ = p.focus_opens_first().modal(view::Live::Is(true))
+      p.focus_opens_first().modal(view::Live::Is(true))
       let _ = p.box(fn(v : view::View) {
         let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(44.0))).focusable(view::Live::Is(true))
       })
@@ -231,7 +231,7 @@ test "field focus sync: a Field asked for by a focused button as its panel opens
   let open = signals::signal(false)
   let button : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       button.v = Some(v.id())
       let _ = v
       .width(view::Live::Is(Some(80.0)))
@@ -244,13 +244,13 @@ test "field focus sync: a Field asked for by a focused button as its panel opens
       })
     })
     root.show(fn() { open.get() }, fn(p : view::View) {
-      let _ = p
+      p
       .over(view::Live::Is(true))
       .width(view::Live::Is(Some(200.0)))
       .height(view::Live::Is(Some(100.0)))
       .modal(view::Live::Is(true))
-      let _ = p.focus_opens_first()
-      let _ = p.box(fn(v : view::View) {
+      p.focus_opens_first()
+      p.box(fn(v : view::View) {
         let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(44.0))).focusable(view::Live::Is(true))
       })
       let _ = field(p, fld, max_lines=1, label="A")
@@ -289,13 +289,13 @@ test "field focus sync: a modal layer that leaves typing to the Field under it k
   let open = signals::signal(false)
   let opener : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = field(root, fld, max_lines=1, label="A")
-    let _ = root.box(fn(v : view::View) {
+    field(root, fld, max_lines=1, label="A")
+    root.box(fn(v : view::View) {
       opener.v = Some(v.id())
       let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(44.0))).focusable(view::Live::Is(true))
     })
     root.show(fn() { open.get() }, fn(p : view::View) {
-      let _ = p
+      p
       .over(view::Live::Is(true))
       .width(view::Live::Is(Some(200.0)))
       .height(view::Live::Is(Some(100.0)))
@@ -303,7 +303,7 @@ test "field focus sync: a modal layer that leaves typing to the Field under it k
         Some(id) => { let _ = p.opened_by(view::Opener::ByNode(id)) }
         None => ()
       }
-      let _ = p.focus_opens_first().leaves_typing().modal(view::Live::Is(true))
+      p.focus_opens_first().leaves_typing().modal(view::Live::Is(true))
       let _ = p.box(fn(v : view::View) {
         let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(44.0))).focusable(view::Live::Is(true))
       })
@@ -335,12 +335,12 @@ test "field focus sync: a modal layer that leaves typing to the Field under it k
 test "field focus sync: the app moving the tree's focus to another Field has that one typed in at once" {
   let r = focus_sync_made()
   r.t.click(view::Role::TextField, label="A")
-  let _ = r.tree.focus_to(r.b.st.tree_node)
+  r.tree.focus_to(r.b.st.tree_node)
   view_text(0, "!")
   debug_assert(!r.a.focused() && r.b.focused() && r.t.fake.ime_text != "abc", "B has the keys and the input method")
   debug_assert(r.a.text() == "abc" && r.b.text() == "xyz!", "text goes to B, got \{r.b.text()}")
-  let _ = r.tree.focus_to(r.a.st.tree_node)
-  let _ = view_key(key_code_backspace, 0)
+  r.tree.focus_to(r.a.st.tree_node)
+  view_key(key_code_backspace, 0)
   debug_assert(r.a.focused() && !r.b.focused() && r.a.text() == "ab", "keys go to A, got \{r.a.text()}")
   r.t.dispose()
 }
@@ -371,7 +371,7 @@ test "field focus sync: a Field of another window moves no focus of this window'
   })
   let wid = window_open_here("secondary")
   debug_assert(wid > 0, "window opens")
-  let _ = window_frame(wid, 400.0, 300.0, 2.0, 10.0)
+  window_frame(wid, 400.0, 300.0, 2.0, 10.0)
   t.frame()
   match view_tree() {
     Some(tree) => {
@@ -393,14 +393,14 @@ test "field focus sync: a Field asked for as its panel opens takes keys and text
   let c = Field::new()
   let open = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = field(root, a, max_lines=1, label="A")
+    field(root, a, max_lines=1, label="A")
     root.show(fn() { open.get() }, fn(p : view::View) { let _ = field(p, c, max_lines=1, label="C") })
   })
   t.click(view::Role::TextField, label="A")
   c.focus()
   open.set(true)
   view_text(0, "xy")
-  let _ = view_key(key_code_backspace, 0)
+  view_key(key_code_backspace, 0)
   debug_assert(c.text() == "x" && a.text() == "abc", "C takes them, got C \{c.text()}, A \{a.text()}")
   debug_assert(c.focused() && !a.focused(), "C has the keys, not A")
   t.frame()
@@ -417,13 +417,13 @@ test "field focus sync: a Field asked for before its panel opens is not lost to 
   let c = Field::new()
   let open = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = field(root, a, max_lines=1, label="A")
+    field(root, a, max_lines=1, label="A")
     root.show(fn() { open.get() }, fn(p : view::View) { let _ = field(p, c, max_lines=1, label="C") })
   })
   t.click(view::Role::TextField, label="A")
   c.focus()
   view_text(0, "xy")
-  let _ = view_key(key_code_backspace, 0)
+  view_key(key_code_backspace, 0)
   t.frame()
   t.type_text("z")
   debug_assert(c.text() == "xz" && a.text() == "abc", "C takes them, got C \{c.text()}, A \{a.text()}")
@@ -443,7 +443,7 @@ test "field focus sync: a button the app moved the focus to from a Field, gone, 
   let there = signals::signal(true)
   let button : signals::Ref[Option[view::NodeId]] = ref_new(None)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = field(root, fld, max_lines=1, label="A")
+    field(root, fld, max_lines=1, label="A")
     root.show(fn() { there.get() }, fn(v : view::View) {
       button.v = Some(v.id())
       let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(44.0))).focusable(view::Live::Is(true))

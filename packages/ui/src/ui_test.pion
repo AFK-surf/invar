@@ -12,7 +12,7 @@ import "view"
 
 test "01 Tester::tree first frame renders scene instances via FakeHost" {
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).ground(view::Live::Is(Theme::light().bg))
+    root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).ground(view::Live::Is(Theme::light().bg))
     let _ = root.box(fn(v : view::View) {
       let _ = v.width(view::Live::Is(Some(140.0)))
       .height(view::Live::Is(Some(44.0)))
@@ -269,7 +269,7 @@ test "12 keyboard constants, key_of_char, keys_system, and Tab focus navigation"
   debug_assert(mod_shift_key == 1 && mod_ctrl == 2 && mod_alt == 4 && mod_cmd == 8, "modifier masks")
   let activated = ref_new(0)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(b : view::View) {
+    root.box(fn(b : view::View) {
       let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(32.0)))
       .focusable(view::Live::Is(true), keys=view::focus_enter | view::focus_space)
       .says(view::Live::Is(Some(view::said(view::Role::Button, label="First"))))
@@ -405,7 +405,7 @@ test "20 NativeView mounts in tree, hides when undrawn, and respects kept flag" 
     nv_kept_ref.v = Some(nv1)
     nv_owned_ref.v = Some(nv2)
     root.show(fn() { show_nv.get() }, fn(v : view::View) {
-      let _ = native(v, nv1, kept=true).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
+      native(v, nv1, kept=true).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
       let _ = native(v, nv2, kept=false).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(100.0)))
     }, at_once=true)
   })
@@ -727,7 +727,7 @@ test "31 encode_glass assigns negative capture IDs (-1.0, -2.0) in slot 20 (tex_
   let gl1 = paint::Glass::liquid(blur=3.0, rim=0.5)
   let gl2 = paint::Glass::frosted(blur=12.0, tint=0xFFFFFFCCL, solid=0xFFFFFFFFL)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v1 : view::View) {
+    root.box(fn(v1 : view::View) {
       let _ = v1.width(view::Live::Is(Some(120.0)))
       .height(view::Live::Is(Some(60.0)))
       .glass(view::Live::Is(Some(gl1)))
@@ -825,16 +825,16 @@ test "33 Glass::clear + zoom encodes negative slot 7 and glass_spot packs into s
 test "34 merged liquid glass shares capture ID when contiguous and splits after non-glass" {
   let gl = paint::Glass::liquid(blur=2.0, merge=16.0)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v1 : view::View) {
+    root.box(fn(v1 : view::View) {
       let _ = v1.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
       .glass(view::Live::Is(Some(gl)))
     })
-    let _ = root.box(fn(v2 : view::View) {
+    root.box(fn(v2 : view::View) {
       let _ = v2.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
       .glass(view::Live::Is(Some(gl)))
     })
     // Non-glass instance interrupts the contiguous glass run
-    let _ = root.box(fn(sep : view::View) {
+    root.box(fn(sep : view::View) {
       let _ = sep.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
       .ground(view::Live::Is(0x334455FFL))
     })
@@ -1097,7 +1097,7 @@ test "39 image_resolve rasterizes add_vector_image via image_vector_drawers to P
 test "40 View::ground_drawn offsets/resizes shadow, glass, ground and skips when dw=-w" {
   let gl = paint::Glass::liquid(blur=2.0, merge=0.0)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.width(view::Live::Is(Some(200.0)))
       .height(view::Live::Is(Some(40.0)))
       .ground(view::Live::Is(0x112233FFL))
@@ -1204,7 +1204,7 @@ test "42 set_underlay_painter runs before tree nodes, shares frame-tail kind=12 
     debug_assert(w == 400.0 && h == 300.0 && s == 2.0, "underlay receives exact (w, h, scale)")
   }))
   t.fake.wants = true
-  let _ = view_frame(400.0, 300.0, 2.0, t.time() + 16.0)
+  view_frame(400.0, 300.0, 2.0, t.time() + 16.0)
   debug_assert(underlay_ran.v >= 1, "underlay painter invoked during view_frame")
   let sc = t.scene()
   debug_assert(sc.ninst >= 3, "scene contains underlay + tree ground + vector instances")
@@ -1239,7 +1239,7 @@ test "42 set_underlay_painter runs before tree nodes, shares frame-tail kind=12 
   set_underlay_painter(None)
   let ran_before = underlay_ran.v
   t.fake.wants = true
-  let _ = view_frame(400.0, 300.0, 2.0, t.time() + 32.0)
+  view_frame(400.0, 300.0, 2.0, t.time() + 32.0)
   debug_assert(underlay_ran.v == ran_before, "clearing underlay painter stops invocation")
   t.dispose()
 }
@@ -1286,7 +1286,7 @@ test "44 pointer/wheel/key/text interceptors, middle button=3, wheel phase, and 
   let key_codes : Array[Int] = []
   let fld = Field::new()
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       let _ = v.width(view::Live::Is(Some(200.0)))
       .height(view::Live::Is(Some(100.0)))
       .says(view::Live::Is(Some(view::said(view::Role::Button, label="TreePress"))))
@@ -1302,10 +1302,10 @@ test "44 pointer/wheel/key/text interceptors, middle button=3, wheel phase, and 
     })
     let _ = field(root, fld, label="CanvasInput")
   })
-  let _ = view_pointer(0, 50.0, 50.0, 0)
-  let _ = view_pointer(2, 50.0, 50.0, 0)
+  view_pointer(0, 50.0, 50.0, 0)
+  view_pointer(2, 50.0, 50.0, 0)
   debug_assert(tree_pressed.v == 1, "primary pointer press reached tree")
-  let _ = view_wheel(50.0, 50.0, 0.0, -10.0, 0)
+  view_wheel(50.0, 50.0, 0.0, -10.0, 0)
   debug_assert((wheel_dy.v - (-10.0)).abs() < 0.01, "view_wheel delivered dy=-10.0 to tree")
   t.key(key_tab)
   let handled = view_key(65, 0)
@@ -1315,8 +1315,8 @@ test "44 pointer/wheel/key/text interceptors, middle button=3, wheel phase, and 
   debug_assert(fld.focused(), "field focused before view_text")
   view_text(0, "canvas", a=0, b=0)
   debug_assert(fld.text() == "canvas", "view_text delivered text to focused field")
-  let _ = view_pointer(0, 50.0, 50.0, 0)
-  let _ = view_pointer(2, 50.0, 50.0, 0)
+  view_pointer(0, 50.0, 50.0, 0)
+  view_pointer(2, 50.0, 50.0, 0)
   debug_assert(tree_pressed.v == 2, "second pointer press reached tree")
   t.dispose()
 }
@@ -1457,13 +1457,13 @@ test "47 resolve_ligatures merges gkey==-2 clusters via text_key, splits advance
 
 test "23 View::fades encodes slots 52..55 on descendants and skips drawn_clear_of nodes" {
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.padding(view::Live::Is((10.0, 20.0, 10.0, 10.0)))
+    root.padding(view::Live::Is((10.0, 20.0, 10.0, 10.0)))
     let _ = root.box(fn(mask : view::View) {
-      let _ = mask
+      mask
       .width(view::Live::Is(Some(300.0)))
       .height(view::Live::Is(Some(128.0)))
       .fades(view::Live::Is((0.0, 0.0, 0.0, 64.0)))
-      let _ = mask.box(fn(faded : view::View) {
+      mask.box(fn(faded : view::View) {
         let _ = faded
         .width(view::Live::Is(Some(200.0)))
         .height(view::Live::Is(Some(80.0)))
@@ -1618,7 +1618,7 @@ test "38 pointer drag on button inside ui::scroll_box claims scroll without misf
       let mut i = 0
       while i < 20 {
         let idx = i
-        let _ = body.box(fn(btn : view::View) {
+        body.box(fn(btn : view::View) {
           let _ = btn.height(view::Live::Is(Some(50.0)))
           .words(view::Live::Is("Item \{idx}"), look=view::words_plain)
           .on_press(fn() { clicks.v = clicks.v + 1 })
@@ -1648,23 +1648,23 @@ test "39 ui::scroll_box and ui::scroll_row work out of the box with zero scroll_
   let v_scroll = view::Scroll::new()
   let h_scroll = view::Scroll::across()
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(hdr : view::View) {
+    root.box(fn(hdr : view::View) {
       let _ = hdr.height(view::Live::Is(Some(48.0))).rigid()
       .words(view::Live::Is("Header"), look=view::words_plain)
     })
-    let _ = scroll_box(root, fn(body : view::View) {
+    scroll_box(root, fn(body : view::View) {
       let _ = body.box(fn(tall : view::View) {
         let _ = tall.height(view::Live::Is(Some(900.0)))
         .words(view::Live::Is("Tall Body"), look=view::words_plain)
       })
     }, scroll=v_scroll)
     let _ = root.box(fn(strip_wrap : view::View) {
-      let _ = strip_wrap.height(view::Live::Is(Some(44.0))).rigid()
+      strip_wrap.height(view::Live::Is(Some(44.0))).rigid()
       let _ = scroll_row(strip_wrap, fn(row_body : view::View) {
-        let _ = row_body.as_row()
+        row_body.as_row()
         let mut i = 0
         while i < 10 {
-          let _ = row_body.box(fn(chip : view::View) {
+          row_body.box(fn(chip : view::View) {
             let _ = chip.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(36.0))).rigid()
           })
           i += 1
@@ -1712,7 +1712,7 @@ test "40 Tester::scroll_faults catches unbounded ancestor and sibling-polluted s
 
   // Bad layout B: calling .scrolls(...) directly on a parent that already has a header sibling
   let t2 = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(hdr : view::View) {
+    root.box(fn(hdr : view::View) {
       let _ = hdr.height(view::Live::Is(Some(48.0)))
     })
     let s = view::Scroll::new()
@@ -2046,7 +2046,7 @@ test "50 on_before_frame registered before first startup survives set_view_app, 
 
   // (a) Register on_before_frame BEFORE Tester::tree (first startup) -> fires on first frame
   let pre_hits = ref_new(0)
-  let _ = on_before_frame(fn() { pre_hits.v = pre_hits.v + 1 })
+  on_before_frame(fn() { pre_hits.v = pre_hits.v + 1 })
   let t1 = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(v : view::View) {
       let _ = v.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
@@ -2065,7 +2065,7 @@ test "50 on_before_frame registered before first startup survives set_view_app, 
 
   // (c) Replacing an already-live tree via set_view_app clears previously registered hooks
   let live_hits = ref_new(0)
-  let _ = on_before_frame(fn() { live_hits.v = live_hits.v + 1 })
+  on_before_frame(fn() { live_hits.v = live_hits.v + 1 })
   t2.fake.wants = true
   t2.frame(ms=16.0)
   debug_assert(live_hits.v == 1, "hook fires while current tree is live")
@@ -2074,7 +2074,7 @@ test "50 on_before_frame registered before first startup survives set_view_app, 
       let _ = v.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(30.0)))
     })
   })
-  let _ = view_frame(400.0, 300.0, 1.0, t2.time() + 16.0)
+  view_frame(400.0, 300.0, 1.0, t2.time() + 16.0)
   debug_assert(live_hits.v == 1, "set_view_app replacing a live tree clears old on_before_frame hooks")
   t2.dispose()
 }
@@ -2095,18 +2095,18 @@ test "51 Scene::push/pop_blur_layer and View::blur subtree wrapping, overflow bb
   // 2. View::blur under a rounded clipping ancestor with overflowing child + nested inner View::blur
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(clip_box : view::View) {
-      let _ = clip_box
+      clip_box
       .over_xy(10.0, 10.0)
       .size(200.0, 180.0)
       .r(16.0)
       .clip()
       let _ = clip_box.box(fn(outer : view::View) {
-        let _ = outer.over_xy(20.0, 20.0).size(80.0, 60.0).blur_is(6.0)
-        let _ = outer.box(fn(child : view::View) {
+        outer.over_xy(20.0, 20.0).size(80.0, 60.0).blur_is(6.0)
+        outer.box(fn(child : view::View) {
           let _ = child.over_xy(0.0, 0.0).size(120.0, 40.0).bg(0xFF0000FFL)
         })
         let _ = outer.box(fn(inner : view::View) {
-          let _ = inner.over_xy(10.0, 10.0).size(40.0, 30.0).blur_is(3.0)
+          inner.over_xy(10.0, 10.0).size(40.0, 30.0).blur_is(3.0)
           let _ = inner.box(fn(leaf : view::View) {
             let _ = leaf.size(40.0, 30.0).bg(0x00FF00FFL)
           })
@@ -2183,26 +2183,26 @@ test "53 same-band unmerged liquid glass sharing, occluder split, >64pt gap spli
   let frost = paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
   let t = Tester::tree(fn(root : view::View) {
     // 1) Two same-band pills (y=10..50) separated by non-overlapping content -> share 1 capture id
-    let _ = root.box(fn(a : view::View) {
-      let _ = a.over_xy(10.0, 10.0).size(80.0, 40.0).glass(view::Live::Is(Some(pill)))
+    root.box(fn(a : view::View) {
+      a.over_xy(10.0, 10.0).size(80.0, 40.0).glass(view::Live::Is(Some(pill)))
       let _ = a.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("A")) })
     })
-    let _ = root.box(fn(b : view::View) {
+    root.box(fn(b : view::View) {
       let _ = b.over_xy(110.0, 10.0).size(80.0, 40.0).glass(view::Live::Is(Some(pill)))
     })
     // 2) An occluder overlapping pill C at (210, 10) -> pill C must split to a new capture id
-    let _ = root.box(fn(occ : view::View) {
+    root.box(fn(occ : view::View) {
       let _ = occ.over_xy(215.0, 15.0).size(40.0, 20.0).bg(0xFF0000FFL)
     })
-    let _ = root.box(fn(c : view::View) {
+    root.box(fn(c : view::View) {
       let _ = c.over_xy(210.0, 10.0).size(80.0, 40.0).glass(view::Live::Is(Some(pill)))
     })
     // 3) Pill D at y=130 (> 64pt vertical gap below y1=50: 130 - 50 = 80 > 64) -> new capture id
-    let _ = root.box(fn(d : view::View) {
+    root.box(fn(d : view::View) {
       let _ = d.over_xy(10.0, 130.0).size(80.0, 40.0).glass(view::Live::Is(Some(pill)))
     })
     // 4) Frosted glass interrupts liquid_run -> pill E at same band y=130 gets new capture id
-    let _ = root.box(fn(f : view::View) {
+    root.box(fn(f : view::View) {
       let _ = f.over_xy(300.0, 130.0).size(40.0, 40.0).glass(view::Live::Is(Some(frost)))
     })
     let _ = root.box(fn(e : view::View) {
@@ -2228,16 +2228,16 @@ test "54 progressive frosted glass slot 22 == -1.0, isolated capture, fades 52..
   let prog = paint::Glass::frosted(blur=14.0, tint=0xFFFFFFE0L, solid=0xFFFFFFFFL, saturation=1.08, progressive=true)
   let shared = paint::Glass::frosted(blur=14.0, tint=0xFFFFFFCCL, solid=0xFFFFFFFFL, shares_capture=true)
   let make_app = fn(root : view::View) {
-    let _ = root.box(fn(n : view::View) {
+    root.box(fn(n : view::View) {
       let _ = n.over_xy(0.0, 0.0).size(100.0, 40.0).glass(view::Live::Is(Some(regular)))
     })
-    let _ = root.box(fn(host : view::View) {
-      let _ = host.over_xy(0.0, 50.0).size(200.0, 60.0).fades(view::Live::Is((0.0, 0.0, 0.0, 24.0)))
+    root.box(fn(host : view::View) {
+      host.over_xy(0.0, 50.0).size(200.0, 60.0).fades(view::Live::Is((0.0, 0.0, 0.0, 24.0)))
       let _ = host.box(fn(fill : view::View) {
         let _ = fill.width_share(view::Live::Is(1.0)).height_share(view::Live::Is(1.0)).glass(view::Live::Is(Some(prog)))
       })
     })
-    let _ = root.box(fn(n : view::View) {
+    root.box(fn(n : view::View) {
       let _ = n.over_xy(0.0, 120.0).size(100.0, 30.0).glass(view::Live::Is(Some(regular)))
     })
     let _ = root.box(fn(n : view::View) {
@@ -2290,7 +2290,7 @@ test "54 progressive frosted glass slot 22 == -1.0, isolated capture, fades 52..
 test "54b non-glass shadow_outside propagates to kind 2 instance c2.x" {
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(a : view::View) {
+      root.box(fn(a : view::View) {
         let _ = a
         .over_xy(10.0, 10.0)
         .size(80.0, 40.0)
@@ -2334,20 +2334,20 @@ test "55 adaptive liquid glass slot 14, kind 7 glyphs, kind 10 lines, kind 11 sh
   let adapt_spot = paint::Glass::liquid(blur=2.0, adaptive=true, spot=Some((10.0, 12.0)))
   let t = Tester::tree(fn(root : view::View) {
     // 1) Adaptive liquid glass with no spot: (20, 20, 120, 40) -> ink=(80, 40, 20)
-    let _ = root.box(fn(pill : view::View) {
-      let _ = pill.over_xy(20.0, 20.0).size(120.0, 40.0).glass(view::Live::Is(Some(adapt_no_spot)))
-      let _ = pill.box(fn(lbl : view::View) {
+    root.box(fn(pill : view::View) {
+      pill.over_xy(20.0, 20.0).size(120.0, 40.0).glass(view::Live::Is(Some(adapt_no_spot)))
+      pill.box(fn(lbl : view::View) {
         let _ = lbl.words(view::Live::Is("Hi"))
       })
-      let _ = pill.box(fn(ln : view::View) {
+      pill.box(fn(ln : view::View) {
         let _ = ln.size(20.0, 20.0).lines(view::Live::Is([paint::Line::{ points: [(2.0, 2.0), (18.0, 18.0)], width: 2.0, color: 0x000000FFL, upto: 1.0 }]))
       })
-      let _ = pill.box(fn(sh : view::View) {
+      pill.box(fn(sh : view::View) {
         let _ = sh.size(20.0, 20.0).shapes(view::Live::Is([paint::Shape::{ outlines: [([2.0, 2.0, 18.0, 2.0, 18.0, 18.0, 2.0, 18.0], true)], fill: 0x000000FFL, stroke: 0L, width: 0.0, even_odd: false }]))
       })
       // Opaque child (alpha 0xFF >= 0xC0) suspends adaptive ink inheritance -> emits kind 1 glyph
       let _ = pill.box(fn(badge : view::View) {
-        let _ = badge.bg(0xFF0000FFL)
+        badge.bg(0xFF0000FFL)
         let _ = badge.box(fn(blbl : view::View) {
           let _ = blbl.words(view::Live::Is("X"))
         })
@@ -2437,7 +2437,7 @@ test "56 ellipsize_text re-measures CJK full-width punctuation pairs and truncat
     }
     // Rounded clipping card (r=18) containing a narrow unwrapped text box (w=4, narrower than ellipsis) that clips
     let _ = root.box(fn(card : view::View) {
-      let _ = card.over_xy(20.0, 20.0).size(200.0, 60.0).r(18.0).clip().pad_xy(10.0, 8.0)
+      card.over_xy(20.0, 20.0).size(200.0, 60.0).r(18.0).clip().pad_xy(10.0, 8.0)
       let _ = card.box(fn(v : view::View) {
         let _ = v
         .width(view::Live::Is(Some(4.0)))
@@ -2488,7 +2488,7 @@ test "57 view_host_pointer maps touch 10..13 and leave 7, guards secondary finge
 
   let t = Tester::tree(fn(root : view::View) {
     // Button at (10, 10) 100x44
-    let _ = root.box(fn(btn : view::View) {
+    root.box(fn(btn : view::View) {
       let _ = btn.over_xy(10.0, 10.0).size(100.0, 44.0).says(view::Live::Is(Some(view::said(view::Role::Button, label="Btn")))).on_press(fn() {
         pressed.set(pressed.get() + 1)
       }).on_menu(fn(_m : view::Menu) {
@@ -2496,7 +2496,7 @@ test "57 view_host_pointer maps touch 10..13 and leave 7, guards secondary finge
       })
     })
     // Draggable box at (10, 70) 160x50
-    let _ = root.box(fn(d : view::View) {
+    root.box(fn(d : view::View) {
       let _ = d.over_xy(10.0, 70.0).size(160.0, 50.0).says(view::Live::Is(Some(view::said(view::Role::Button, label="DragBox")))).on_drag(fn(ev : view::Drag) {
         match ev.kind {
           view::DragIs::Moved => {
@@ -2509,7 +2509,7 @@ test "57 view_host_pointer maps touch 10..13 and leave 7, guards secondary finge
     })
     // Scrollable box at (10, 140) 200x120 with tall 600pt child
     let _ = root.box(fn(holder : view::View) {
-      let _ = holder.over_xy(10.0, 140.0).size(200.0, 120.0)
+      holder.over_xy(10.0, 140.0).size(200.0, 120.0)
       let _ = scroll_box(holder, fn(body : view::View) {
         let _ = body.box(fn(inner : view::View) {
           let _ = inner.size(200.0, 600.0)
@@ -2569,7 +2569,7 @@ test "view_frame reports render_dirty rects and invalidates on glass_light_angle
     dirty_log.push((x, y, w, h))
   }
   set_view_app(fn(root : view::View) {
-    let _ = root.transitions_only()
+    root.transitions_only()
     let _ = root.box(fn(box : view::View) {
       let _ = box
       .over(view::Live::Is(true))
@@ -2640,7 +2640,7 @@ test "58 view_host_pointer two fingers take turns scrolling a column without jum
     .scrolls(sc, slop=touch_slop(), fn(held : view::View) {
       let mut i = 0
       while i < 40 {
-        let _ = held.box(fn(r : view::View) {
+        held.box(fn(r : view::View) {
           let _ = r.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(40.0))).says(view::Live::Is(Some(view::said(view::Role::Button, label="Row \{i}")))).on_press(fn() {
             pressed.set(pressed.get() + 1)
           })
@@ -2725,7 +2725,7 @@ test "59 view_frame refreshes text measurement, layout, and full dirty on atlas_
     dirty_log.push((x, y, w, h))
   }
   set_view_app(fn(root : view::View) {
-    let _ = root.transitions_only().lines_up(view::Live::Is(Some(view::Along::Start)))
+    root.transitions_only().lines_up(view::Live::Is(Some(view::Along::Start)))
     let _ = root.box(fn(lbl : view::View) {
       let _ = lbl
       .words(view::Live::Is("Canvas"), ink=0x000000FFL, look=view::words_plain)
@@ -2799,8 +2799,8 @@ test "60 host switch with same atlas_generation=0 invalidates ViewBlock via epoc
   ha.atlas_generation = fn() -> Int { 0 }
 
   set_view_app(fn(root : view::View) {
-    let _ = root.transitions_only().lines_up(view::Live::Is(Some(view::Along::Start)))
-    let _ = root.box(fn(badge : view::View) {
+    root.transitions_only().lines_up(view::Live::Is(Some(view::Along::Start)))
+    root.box(fn(badge : view::View) {
       let _ = badge
       .width(view::Live::Is(Some(28.0)))
       .height(view::Live::Is(Some(28.0)))
@@ -2814,7 +2814,7 @@ test "60 host switch with same atlas_generation=0 invalidates ViewBlock via epoc
   })
 
   // Frame 1 on Host A: populates ViewBlocks and places "M" first at (0, 0) in Host A's atlas
-  let _ = view_frame(400.0, 300.0, 2.0, 0.0)
+  view_frame(400.0, 300.0, 2.0, 0.0)
   let sc_a1 = view_scene_last()
   let mut m_u_a = -1.0
   let mut m_v_a = -1.0
@@ -2832,13 +2832,13 @@ test "60 host switch with same atlas_generation=0 invalidates ViewBlock via epoc
 
   // Frame 2 on Host A: confirms ViewBlock cache hits when atlas epoch is unchanged
   view_paint_work_reset()
-  let _ = view_frame(400.0, 300.0, 2.0, 16.0)
+  view_frame(400.0, 300.0, 2.0, 16.0)
   let work_a2 = view_paint_work_now()
   debug_assert(work_a2.copied >= 2, "Frame 2 on Host A must hit cached ViewBlocks (copied=\{work_a2.copied})")
 
   // Switch to Host B whose atlas_generation() is STILL 0, reset atlas
   let fake_b = FakeHost::new(width=400.0, height=300.0, scale=2.0)
-  let _ = fake_b.install()
+  fake_b.install()
   let hb = hostapi::host()
   hb.atlas_generation = fn() -> Int { 0 }
   reset_glyph_atlas()
@@ -3151,8 +3151,8 @@ test "63 Field focus and blur sync host IME, frame request and tree focus at onc
   let b = Field::new(text="xyz")
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(300.0)))
-      let _ = field(col, a, max_lines=1, label="A")
+      col.width(view::Live::Is(Some(300.0)))
+      field(col, a, max_lines=1, label="A")
       let _ = field(col, b, max_lines=1, label="B")
     })
   })
@@ -3173,8 +3173,8 @@ test "63 Field focus and blur sync host IME, frame request and tree focus at onc
   t.fake.ime_active = false
 
   // Press on A while idle: IME, frame request and tree focus follow within the gesture, before any frame.
-  let _ = view_pointer(0, ra.x + ra.w * 0.5, ra.y + ra.h * 0.5, 0)
-  let _ = view_pointer(2, ra.x + ra.w * 0.5, ra.y + ra.h * 0.5, 0)
+  view_pointer(0, ra.x + ra.w * 0.5, ra.y + ra.h * 0.5, 0)
+  view_pointer(2, ra.x + ra.w * 0.5, ra.y + ra.h * 0.5, 0)
   debug_assert(a.focused(), "A focused on press")
   debug_assert(t.fake.ime_active, "host IME active right on press")
   debug_assert(t.fake.wants, "frame requested right on press")
@@ -3185,8 +3185,8 @@ test "63 Field focus and blur sync host IME, frame request and tree focus at onc
 
   // Straight from A to B: IME stays on and takes B's text at once.
   t.fake.wants = false
-  let _ = view_pointer(0, rb.x + rb.w * 0.5, rb.y + rb.h * 0.5, 0)
-  let _ = view_pointer(2, rb.x + rb.w * 0.5, rb.y + rb.h * 0.5, 0)
+  view_pointer(0, rb.x + rb.w * 0.5, rb.y + rb.h * 0.5, 0)
+  view_pointer(2, rb.x + rb.w * 0.5, rb.y + rb.h * 0.5, 0)
   debug_assert(!a.focused() && b.focused(), "A blurred, B focused")
   debug_assert(t.fake.ime_active, "host IME stays active from A to B")
   debug_assert(t.fake.ime_text == "xyz", "host IME text is B's at once, got \{t.fake.ime_text}")
@@ -3213,7 +3213,7 @@ test "64 view_text kinds: UTF-16 range replace and delete, cancel composition, h
   let t = Tester::tree(fn(root : view::View) {
     let _ = field(root, fld, max_lines=1, label="Msg", edited=fn(_s) { edits.v = edits.v + 1 })
   })
-  let _ = t.click(view::Role::TextField, label="Msg")
+  t.click(view::Role::TextField, label="Msg")
   debug_assert(fld.focused(), "focused")
 
   // ASCII range replace: kind=3 (1, 4) then kind=0 "a".
@@ -3470,7 +3470,7 @@ test "a11y wire escapes multiline fields and a11y channel dispatches press, step
   let stepped = signals::signal(0)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(col : view::View) {
-      let _ = col
+      col
         .box(fn(_v : view::View) { () })
         .width(view::Live::Is(Some(120.0)))
         .height(view::Live::Is(Some(40.0)))
@@ -3480,7 +3480,7 @@ test "a11y wire escapes multiline fields and a11y channel dispatches press, step
           value="Row1\nRow2\r\nRow3\\end\u{1F}tail",
           description="Desc\n2",
         ))))
-      let _ = col
+      col
         .box(fn(_v : view::View) { () })
         .width(view::Live::Is(Some(100.0)))
         .height(view::Live::Is(Some(32.0)))
@@ -3604,8 +3604,8 @@ test "a11y hierarchy, range, actions, pressed, gen guard, resend, dismiss, and s
   let fld = Field::new(text="hello")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(300.0)))
-      let _ = col
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(300.0)))
+      col
         .box(fn(_v : view::View) { () })
         .width(view::Live::Is(Some(200.0)))
         .height(view::Live::Is(Some(28.0)))
@@ -3622,9 +3622,9 @@ test "a11y hierarchy, range, actions, pressed, gen guard, resend, dismiss, and s
         .on_step(fn(by : Int) {
           slider_val.set(slider_val.untracked() + by.to_double() * 10.0)
         })
-      let _ = col
+      col
         .box(fn(tl : view::View) {
-          let _ = tl
+          tl
             .width(view::Live::Is(Some(200.0)))
             .height(view::Live::Is(Some(32.0)))
             .says(view::Live::Is(Some(view::said(view::Role::TabList, label="Sections"))))
@@ -3641,7 +3641,7 @@ test "a11y hierarchy, range, actions, pressed, gen guard, resend, dismiss, and s
             ))))
             .on_press(fn() { () })
         })
-      let _ = col
+      col
         .box(fn(_dlg : view::View) { () })
         .width(view::Live::Is(Some(120.0)))
         .height(view::Live::Is(Some(32.0)))
@@ -3654,7 +3654,7 @@ test "a11y hierarchy, range, actions, pressed, gen guard, resend, dismiss, and s
           dismissed.set(dismissed.untracked() + 1)
           true
         })
-      let _ = field(col, fld, placeholder="Type here", label="NoteField")
+      field(col, fld, placeholder="Type here", label="NoteField")
       col.show(
         fn() { show_first.get() },
         fn(b : view::View) {
@@ -3846,8 +3846,8 @@ test "a11y set_text writes only the targeted Field, which says it takes SetText"
   let fb = Field::new(text="beta")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
-      let _ = field(col, fa, label="FieldA")
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, fa, label="FieldA")
       let _ = field(col, fb, label="FieldB")
     })
   })
@@ -3875,8 +3875,8 @@ test "a11y set_text into a disabled Field is refused" {
   let b_edits = signals::signal(0)
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
-      let _ = field(col, fa, label="FieldA")
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, fa, label="FieldA")
       let _ = col.box(fn(off : view::View) {
         let _ = field(off, fb, label="FieldB", edited=fn(_s : String) { b_edits.set(b_edits.untracked() + 1) })
       }).presses(view::Live::Is(false))
@@ -3905,9 +3905,9 @@ test "a11y set_text and focus cannot reach a Field behind a modal layer that lea
   let b_edits = signals::signal(0)
   let open = signals::signal(false)
   let t = Tester::tree(fn(r : view::View) {
-    let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
-      let _ = field(col, fa, label="FieldA", edited=fn(_s : String) { a_edits.set(a_edits.untracked() + 1) })
+    r.box(fn(col : view::View) {
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, fa, label="FieldA", edited=fn(_s : String) { a_edits.set(a_edits.untracked() + 1) })
       let _ = field(col, fb, label="FieldB", edited=fn(_s : String) { b_edits.set(b_edits.untracked() + 1) })
     })
     let _ = r.box(fn(menu : view::View) {
@@ -3966,8 +3966,8 @@ test "a11y set_text tells the targeted Field's edit callback once, and no other"
   let b_edits : Array[String] = []
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
-      let _ = field(col, fa, label="FieldA", edited=fn(s : String) { a_edits.push(s) })
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, fa, label="FieldA", edited=fn(s : String) { a_edits.push(s) })
       let _ = field(col, fb, label="FieldB", edited=fn(s : String) { b_edits.push(s) })
     })
   })
@@ -3992,8 +3992,8 @@ test "a11y never tells a secret Field's text" {
   let fp = Field::new(text="plain words")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
-      let _ = field(col, fs, label="Password", secret=true, max_lines=1)
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, fs, label="Password", secret=true, max_lines=1)
       let _ = field(col, fp, label="Name")
     })
   })
@@ -4051,8 +4051,8 @@ test "a secret Field tells the host its kind before every set_ime, a plain one s
   let plain = Field::new(text="alice")
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
-      let _ = field(col, sec, label="Password", secret=true, max_lines=1)
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, sec, label="Password", secret=true, max_lines=1)
       let _ = field(col, plain, label="Username", secret=false, max_lines=1)
     })
   })
@@ -4104,7 +4104,7 @@ test "a11y wire ids are never reused, hidden nodes are left out, and state flags
   let b_hits = signals::signal(0)
   let t = Tester::tree(fn(r : view::View) {
     let _ = r.box(fn(col : view::View) {
-      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(400.0)))
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(400.0)))
       col.show(
         fn() { show_a.get() },
         fn(b : view::View) {
@@ -4129,7 +4129,7 @@ test "a11y wire ids are never reused, hidden nodes are left out, and state flags
         },
         at_once=true,
       )
-      let _ = col
+      col
         .box(fn(_v : view::View) { () })
         .width(view::Live::Is(Some(80.0)))
         .height(view::Live::Is(Some(28.0)))
@@ -4321,8 +4321,8 @@ fn st_card(v : view::View, s : view::Live[Double]) -> Unit {
   let tri = paint::shape_of([([100.0, 40.0, 124.0, 40.0, 112.0, 60.0], true)], fill=st_fill)
   let ring = paint::shape_of([([140.0, 40.0, 164.0, 40.0, 164.0, 60.0, 140.0, 60.0], true)], stroke=st_stroke, width=2.0)
   let marked = [text::plain("Find "), text::Run::{ ..text::plain("match"), bg: st_mark }, text::plain(" here")]
-  let _ = v.scale(s, about=view::Pivot::At(0.0, 0.0))
-  let _ = v.box(fn(c : view::View) {
+  v.scale(s, about=view::Pivot::At(0.0, 0.0))
+  v.box(fn(c : view::View) {
     let _ = c.width(view::Live::Is(Some(300.0)))
     .height(view::Live::Is(Some(120.0)))
     .ground(view::Live::Is(st_ground))
@@ -4359,7 +4359,7 @@ fn st_marks(sc : Scene) -> Array[Int] {
 
 test "View::scale draws words, edge, rects, shapes, lines, shadow and ring at 1.5x (corners once, not twice)" {
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(a : view::View) { st_card(a, view::Live::Is(1.0)) })
+    root.box(fn(a : view::View) { st_card(a, view::Live::Is(1.0)) })
     let _ = root.box(fn(b : view::View) { st_card(b, view::Live::Is(1.5)) })
   }, w=960.0, h=600.0)
   st_sized_glyphs(t)
@@ -4476,7 +4476,7 @@ test "View::scale draws words, edge, rects, shapes, lines, shadow and ring at 1.
 
 test "View::scale draws runs and their marked background at 1.5x, lined up with the glyphs" {
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(a : view::View) { st_card(a, view::Live::Is(1.0)) })
+    root.box(fn(a : view::View) { st_card(a, view::Live::Is(1.0)) })
     let _ = root.box(fn(b : view::View) { st_card(b, view::Live::Is(1.5)) })
   }, w=960.0, h=600.0)
   st_sized_glyphs(t)
@@ -4628,12 +4628,12 @@ test "a Field under View::scale(1.5) scales selection, caret, IME and edit menu 
   let fld_a = Field::new(text="hello")
   let fld_b = Field::new(text="hello")
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(box_a : view::View) {
-      let _ = box_a.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0)))
+    root.box(fn(box_a : view::View) {
+      box_a.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0)))
       let _ = field(box_a, fld_a, label="Field A", max_lines=1)
     })
     let _ = root.box(fn(box_b : view::View) {
-      let _ = box_b
+      box_b
         .width(view::Live::Is(Some(200.0)))
         .height(view::Live::Is(Some(40.0)))
         .scale(view::Live::Is(1.5), about=view::Pivot::At(0.0, 0.0))
@@ -4721,11 +4721,11 @@ test "view_key dispatches focused context-scoped keymap bindings before Field::h
     },
   ])
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.keymap(view::Live::Is(km))
+    root.keymap(view::Live::Is(km))
       .on_action("global.up", fn(_a : view::ActionAt) { global_up.v = global_up.v + 1; true })
       .on_action("global.chord", fn(_a : view::ActionAt) { chord_done.v = chord_done.v + 1; true })
-    let _ = root.box(fn(num_wrap : view::View) {
-      let _ = num_wrap
+    root.box(fn(num_wrap : view::View) {
+      num_wrap
         .width(view::Live::Is(Some(200.0)))
         .height(view::Live::Is(Some(36.0)))
         .key_context("NumberField")
@@ -4734,8 +4734,8 @@ test "view_key dispatches focused context-scoped keymap bindings before Field::h
         .on_action("num.home", fn(_a : view::ActionAt) { not_field_home.v = not_field_home.v + 1; true })
       let _ = field(num_wrap, num_fld, label="Num Field", max_lines=1)
     })
-    let _ = root.box(fn(plain_wrap : view::View) {
-      let _ = plain_wrap.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(36.0)))
+    root.box(fn(plain_wrap : view::View) {
+      plain_wrap.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(36.0)))
       let _ = field(plain_wrap, plain_fld, label="Plain Field", max_lines=1)
     })
     let _ = root.box(fn(sib : view::View) {
@@ -4769,11 +4769,11 @@ test "view_key dispatches focused context-scoped keymap bindings before Field::h
   // 3. During IME composition, scoped binding does not steal keys from active composition.
   num_fld.focus()
   t.frame()
-  let _ = view_text(1, "ni", a=2, b=0)
+  view_text(1, "ni", a=2, b=0)
   debug_assert(num_fld.composing(), "num_fld is composing")
   t.key(key_code_up)
   debug_assert(step_up.v == 1, "active IME composition keeps ArrowUp from scoped keymap")
-  let _ = view_text(1, "", a=0, b=0)
+  view_text(1, "", a=0, b=0)
   // 4. Multi-key chord continuation (Cmd+K then 'c') works in a focused Field, while an unmatched
   //    follow-up (Cmd+K then ArrowUp) clears the chord and still obeys scoped_only (no Always hijack).
   plain_fld.focus()
@@ -4814,12 +4814,12 @@ test "view_key Field contract: Always and Not(Field) yield to editing, while exp
     view::Binding::{ keys: [view::Stroke::{ code: key_code_enter, mods: 0 }], action: "offers.take", when: view::KeyWhen::In("Offers") },
   ])
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.keymap(view::Live::Is(km)).key_context("App")
+    root.keymap(view::Live::Is(km)).key_context("App")
       .on_action("app.down", fn(_a : view::ActionAt) { app_hits.v = app_hits.v + 1; true })
       .on_action("app.bs", fn(_a : view::ActionAt) { app_hits.v = app_hits.v + 100; true })
       .on_action("app.scoped_bs", fn(_a : view::ActionAt) { app_scoped_bs.v = app_scoped_bs.v + 1; true }, can=fn() { app_scoped_open.get() })
     let _ = root.box(fn(mw : view::View) {
-      let _ = mw.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(120.0)))
+      mw.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(120.0)))
         .key_context("Offers")
         .on_action("offers.down", fn(_a : view::ActionAt) { offers_down.v = offers_down.v + 1; true }, can=fn() { offers_open.get() })
         .on_action("offers.take", fn(_a : view::ActionAt) { offers_take.v = offers_take.v + 1; true }, can=fn() { offers_open.get() })
@@ -4866,9 +4866,9 @@ test "view_key supports focus-chain on_key for single-line Field, avoids double-
     },
   ])
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.keymap(view::Live::Is(km))
-    let _ = root.box(fn(cw : view::View) {
-      let _ = cw.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
+    root.keymap(view::Live::Is(km))
+    root.box(fn(cw : view::View) {
+      cw.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
         .key_context("DeclineBox")
         .on_action("x.decline", fn(_a : view::ActionAt) { esc_calls.v = esc_calls.v + 1; false })
         .on_key(fn(k : view::Key) -> Bool {
@@ -4881,8 +4881,8 @@ test "view_key supports focus-chain on_key for single-line Field, avoids double-
         })
       let _ = field(cw, combo_fld, label="Combo Field", max_lines=1)
     })
-    let _ = root.box(fn(chw : view::View) {
-      let _ = chw.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
+    root.box(fn(chw : view::View) {
+      chw.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
         .key_context("ChordBox")
         .on_action("chord.dd", fn(_a : view::ActionAt) { chord_dd_hits.v = chord_dd_hits.v + 1; true })
       let _ = field(chw, chord_fld, label="Chord Field", max_lines=1)
@@ -4933,13 +4933,13 @@ test "view_key keeps active Field Enter and Space inside focus chain (no leak to
     view::Binding::{ keys: [view::Stroke::{ code: key_enter, mods: 0 }], action: "global.enter", when: view::KeyWhen::Always },
   ])
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.keymap(view::Live::Is(km))
+    root.keymap(view::Live::Is(km))
       .on_action("global.enter", fn(_a : view::ActionAt) { global_enter.v = global_enter.v + 1; true })
-    let _ = root.box(fn(fw : view::View) {
-      let _ = fw.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(40.0)))
+    root.box(fn(fw : view::View) {
+      fw.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(40.0)))
       let _ = field(fw, fld, label="Main Field", max_lines=1)
     })
-    let _ = root.box(fn(sib : view::View) {
+    root.box(fn(sib : view::View) {
       let _ = sib.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
         .on_key(fn(k : view::Key) -> Bool {
           if k.code == key_enter && k.mods == 0 {
@@ -4956,8 +4956,8 @@ test "view_key keeps active Field Enter and Space inside focus chain (no leak to
     let _ = root.show(
       fn() { dlg_open.get() },
       fn(dlg : view::View) {
-        let _ = dlg.modal(view::Live::Is(true)).width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(120.0)))
-        let _ = field(dlg, dlg_fld, label="Dialog Field", max_lines=1)
+        dlg.modal(view::Live::Is(true)).width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(120.0)))
+        field(dlg, dlg_fld, label="Dialog Field", max_lines=1)
         let _ = dlg.box(fn(btn : view::View) {
           let _ = btn.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0)))
             .default_press(view::Live::Is(true))
@@ -5090,28 +5090,28 @@ test "set_glass_frost aligns with effective_glass curve, auto-solids at 1.0, exe
 
   let t = Tester::tree(fn(root : view::View) {
     // 1. Regular liquid glass capsule (blur=2.0, refraction=9.0) under 1.5x scale
-    let _ = root.box(fn(cap : view::View) {
+    root.box(fn(cap : view::View) {
       let _ = cap.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0)))
         .scale(view::Live::Is(1.5))
         .glass(view::Live::Is(Some(liq)))
     })
     // 2. Tinted blur=0 liquid glass (e.g. Glass::clear with tint alpha > 0): affected by effective_glass
-    let _ = root.box(fn(tinted_clear : view::View) {
+    root.box(fn(tinted_clear : view::View) {
       let _ = tinted_clear.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(32.0)))
         .glass(view::Live::Is(Some(paint::Glass::liquid(tint=rgba(255, 255, 255, 26), solid=rgba(240, 240, 240, 255), blur=0.0, zoom=1.0, refraction=16.0))))
     })
     // 3. Pure optical magnifying lens (tint alpha == 0, blur=0.0, zoom=1.4): exempt -> stays -0.4!
-    let _ = root.box(fn(mag_lens : view::View) {
+    root.box(fn(mag_lens : view::View) {
       let _ = mag_lens.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0)))
         .glass(view::Live::Is(Some(pure_mag)))
     })
     // 4. Frosted kind-5 glass (blur=8.0): modulated by effective_glass
-    let _ = root.box(fn(fr : view::View) {
+    root.box(fn(fr : view::View) {
       let _ = fr.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0)))
         .glass(view::Live::Is(Some(fr_gl)))
     })
     // 5. Progressive kind-5 scroll-edge (blur=6.0, progressive=true): exempt!
-    let _ = root.box(fn(pe : view::View) {
+    root.box(fn(pe : view::View) {
       let _ = pe.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0)))
         .glass(view::Live::Is(Some(prog_edge)))
     })
@@ -5229,7 +5229,7 @@ test "set_glass_frost aligns with effective_glass curve, auto-solids at 1.0, exe
 test "reactive View::turn updates emitted kind-11 shape and cached block rot[32] across frames" {
   let angle = signals::signal(0.0)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(box : view::View) {
+    root.box(fn(box : view::View) {
       let _ = box
         .width(view::Live::Is(Some(40.0)))
         .height(view::Live::Is(Some(12.0)))
@@ -5411,7 +5411,7 @@ test "view_host wires tree.tapped on tap within slop (not drag or cancel) and on
         when: view::KeyWhen::Always,
       },
     ])
-    let _ = root
+    root
       .keymap(view::Live::Is(km))
       .on_action("root.esc", fn(_a : view::ActionAt) -> Bool {
         key_log.push("keymap")
@@ -5436,8 +5436,8 @@ test "view_host wires tree.tapped on tap within slop (not drag or cancel) and on
   t.drag(50.0, 50.0, 120.0, 50.0)
   debug_assert(taps.v == 1, "drag outside slop must not increment window_taps, got \{taps.v}")
   // Cancelled pointer does NOT increment window_taps
-  let _ = view_pointer(1, 50.0, 50.0, 0)
-  let _ = view_pointer(3, 50.0, 50.0, 0)
+  view_pointer(1, 50.0, 50.0, 0)
+  view_pointer(3, 50.0, 50.0, 0)
   t.frame()
   debug_assert(taps.v == 1, "cancelled pointer must not increment window_taps, got \{taps.v}")
   // on_key_first preempts root keymap Escape

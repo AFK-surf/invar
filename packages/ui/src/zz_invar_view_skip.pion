@@ -206,7 +206,7 @@ fn view_skip_close() -> Unit {
       kept.gen[at] = -1
     }
   }
-  view_skip_ids.pop() |> ignore
+  view_skip_ids.pop()
   m.truncate(b)
   if n > 0 {
     view_skip_union(x0, y0, x1, y1, special)

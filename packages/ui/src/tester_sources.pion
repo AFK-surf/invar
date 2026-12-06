@@ -148,7 +148,7 @@ fn tree_source_said(id : view::NodeId, paren? : Bool) -> String {
 pub fn Tester::audit(self : Tester) -> Array[String] {
   // (a key's focus left unjudged as the frames stopped short of where its ways end: printed only, for now,
   // tester_focus_off.pion)
-  self.focus_off_left() |> ignore
+  self.focus_off_left()
   // (first: the screen at rest as the last frame left it, before contrast's frames draw it again: tester_unasked.pion)
   let out : Array[String] = []
   for f in self.unasked_faults() {

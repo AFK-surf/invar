@@ -286,7 +286,7 @@ pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit
         if i != last {
           ls[i] = ls[last]
         }
-        ls.pop() |> ignore
+        ls.pop()
         if self.tree.combobox_scope_lenders > 0 {
           self.tree.combobox_scope_lenders = self.tree.combobox_scope_lenders - 1
         }

@@ -16,23 +16,21 @@ test "drive_points 01: tap reaches interactive button inside points(false) overl
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
     // Background canvas that takes presses
     root.box(fn(bg) {
-      bg.width(.Is(Some(400.0))).height(.Is(Some(200.0))).on_press(fn() { bg_clicks.v = bg_clicks.v + 1 }) |> ignore
+      bg.width(.Is(Some(400.0))).height(.Is(Some(200.0))).on_press(fn() { bg_clicks.v = bg_clicks.v + 1 })
       bg.words(.Is("Canvas"), look=view::words_plain) |> ignore
     })
-    |> ignore
     // Full-screen pass-through overlay with points(Is(false)) hosting an interactive toolbar button
     root.box(fn(ov) {
-      ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+      ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false))
       ov.box(fn(btn) {
         btn
         .offset(.Is((120.0, 60.0)))
         .width(.Is(Some(120.0)))
         .height(.Is(Some(40.0)))
         .on_press(fn() { clicks.v = clicks.v + 1 })
-        |> ignore
         btn.words(.Is("Sign In"), look=view::words_plain) |> ignore
       })
       |> ignore
@@ -52,12 +50,12 @@ test "drive_points 02: decorative non-interactive label inside points(false) ove
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))).on_press(fn() { bg_clicks.v = bg_clicks.v + 1 }) |> ignore
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))).on_press(fn() { bg_clicks.v = bg_clicks.v + 1 })
     root.box(fn(ov) {
-      ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+      ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false))
       ov.box(fn(lbl) {
-        lbl.offset(.Is((100.0, 80.0))).width(.Is(Some(140.0))).height(.Is(Some(30.0))) |> ignore
-        lbl.words(.Is("Watermark"), look=view::words_plain) |> ignore
+        lbl.offset(.Is((100.0, 80.0))).width(.Is(Some(140.0))).height(.Is(Some(30.0)))
+        lbl.words(.Is("Watermark"), look=view::words_plain)
         veil_id.v = Some(lbl.id())
       })
       |> ignore
@@ -81,12 +79,12 @@ test "drive_points 03: decorative label inside points(false) overlay with no pre
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
     root.box(fn(ov) {
-      ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+      ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false))
       ov.box(fn(lbl) {
-        lbl.offset(.Is((100.0, 80.0))).width(.Is(Some(140.0))).height(.Is(Some(30.0))) |> ignore
-        lbl.words(.Is("Ghost"), look=view::words_plain) |> ignore
+        lbl.offset(.Is((100.0, 80.0))).width(.Is(Some(140.0))).height(.Is(Some(30.0)))
+        lbl.words(.Is("Ghost"), look=view::words_plain)
         veil_id.v = Some(lbl.id())
       })
       |> ignore
@@ -108,21 +106,20 @@ test "drive_points 04: nested points(false) veil inside interactive layer inside
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
     // Outer pass-through overlay hosting an interactive canvas, which in turn has an inner points(false) veil
     root.box(fn(outer_ov) {
-      outer_ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+      outer_ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false))
       outer_ov.box(fn(canvas) {
         canvas
         .width(.Is(Some(400.0)))
         .height(.Is(Some(200.0)))
         .on_press(fn() { canvas_clicks.v = canvas_clicks.v + 1 })
-        |> ignore
         canvas.box(fn(veil) {
-          veil.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+          veil.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false))
           veil.box(fn(lbl) {
-            lbl.offset(.Is((100.0, 80.0))).width(.Is(Some(140.0))).height(.Is(Some(30.0))) |> ignore
-            lbl.words(.Is("NestedWatermark"), look=view::words_plain) |> ignore
+            lbl.offset(.Is((100.0, 80.0))).width(.Is(Some(140.0))).height(.Is(Some(30.0)))
+            lbl.words(.Is("NestedWatermark"), look=view::words_plain)
             veil_id.v = Some(lbl.id())
           })
           |> ignore
@@ -150,7 +147,7 @@ test "drive_points 05: interactive button that sets points(false) on itself stay
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
     root.box(fn(btn) {
       btn
       .offset(.Is((120.0, 60.0)))
@@ -158,7 +155,6 @@ test "drive_points 05: interactive button that sets points(false) on itself stay
       .height(.Is(Some(40.0)))
       .points(.Is(false))
       .on_press(fn() { clicks.v = clicks.v + 1 })
-      |> ignore
       btn.words(.Is("SelfPass"), look=view::words_plain) |> ignore
     })
     |> ignore
@@ -174,7 +170,7 @@ test "drive_points 06: labeled button whose inner text sits inside points(false)
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
     root.box(fn(btn) {
       btn
       .offset(.Is((120.0, 60.0)))
@@ -182,9 +178,8 @@ test "drive_points 06: labeled button whose inner text sits inside points(false)
       .height(.Is(Some(40.0)))
       .says(.Is(Some(view::said(view::Role::Button, label="Save"))))
       .on_press(fn() { clicks.v = clicks.v + 1 })
-      |> ignore
       btn.box(fn(wrap) {
-        wrap.points(.Is(false)) |> ignore
+        wrap.points(.Is(false))
         wrap.words(.Is("Save"), look=view::words_plain) |> ignore
       })
       |> ignore
@@ -203,7 +198,7 @@ test "drive_points 07: labeled button whose inner text sets points(false) direct
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
     root.box(fn(btn) {
       btn
       .offset(.Is((120.0, 60.0)))
@@ -211,7 +206,6 @@ test "drive_points 07: labeled button whose inner text sets points(false) direct
       .height(.Is(Some(40.0)))
       .says(.Is(Some(view::said(view::Role::Button, label="DirectPass"))))
       .on_press(fn() { clicks.v = clicks.v + 1 })
-      |> ignore
       btn.box(fn(lbl) {
         lbl.points(.Is(false)).words(.Is("DirectPass"), look=view::words_plain) |> ignore
       })
@@ -231,13 +225,12 @@ test "drive_points 08: non-interactive labeled Group over clickable root does no
   let t = Tester::new(fn(_c) { }, w=1024.0, h=768.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(1024.0))).height(.Is(Some(768.0))).on_press(fn() { root_clicks.v = root_clicks.v + 1 }) |> ignore
+    root.width(.Is(Some(1024.0))).height(.Is(Some(768.0))).on_press(fn() { root_clicks.v = root_clicks.v + 1 })
     root.box(fn(grp) {
       grp
       .width(.Is(Some(1024.0)))
       .height(.Is(Some(768.0)))
       .says(.Is(Some(view::said(view::Role::Group, label="Save"))))
-      |> ignore
       grp.box(fn(lbl) {
         lbl.offset(.Is((120.0, 60.0))).width(.Is(Some(120.0))).height(.Is(Some(40.0))).points(.Is(false)).words(.Is("Save"), look=view::words_plain) |> ignore
       })
@@ -267,7 +260,7 @@ test "drive_points 09: single labeled button with points(false) text still count
   let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0)))
     root.box(fn(btn) {
       btn
       .offset(.Is((120.0, 60.0)))
@@ -275,9 +268,8 @@ test "drive_points 09: single labeled button with points(false) text still count
       .height(.Is(Some(40.0)))
       .says(.Is(Some(view::said(view::Role::Button, label="Save"))))
       .on_press(fn() { () })
-      |> ignore
       btn.box(fn(wrap) {
-        wrap.points(.Is(false)) |> ignore
+        wrap.points(.Is(false))
         wrap.words(.Is("Save"), look=view::words_plain) |> ignore
       })
       |> ignore

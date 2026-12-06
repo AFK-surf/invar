@@ -28,7 +28,7 @@ fn ab_is_err(r : Result[AgentEntry, AgentActError]) -> Bool {
 
 test "agent_bridge 01 secret redaction, side-channel protection, and hidden subtree" {
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(v : view::View) {
+    root.box(fn(v : view::View) {
       agent_secret(v)
       let _ = v.says(view::Live::Is(Some(view::said(
         view::Role::TextField,
@@ -37,9 +37,9 @@ test "agent_bridge 01 secret redaction, side-channel protection, and hidden subt
         value="sk-live-998877",
       ))))
     })
-    let _ = root.box(fn(sec : view::View) {
+    root.box(fn(sec : view::View) {
       agent_hidden(sec)
-      let _ = sec.says(view::Live::Is(Some(view::said(view::Role::Region, label="Internal Debug"))))
+      sec.says(view::Live::Is(Some(view::said(view::Role::Region, label="Internal Debug"))))
       let _ = sec.box(fn(btn : view::View) {
         let _ = btn
           .presses(view::Live::Is(true))
@@ -90,8 +90,8 @@ test "agent_bridge 02 modal blocking, confirm gate, ambiguity protection, and wi
   let modal_ok = ref_new(0)
 
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(sec_a : view::View) {
-      let _ = sec_a.says(view::Live::Is(Some(view::said(view::Role::Region, label="Profile Form"))))
+    root.box(fn(sec_a : view::View) {
+      sec_a.says(view::Live::Is(Some(view::said(view::Role::Region, label="Profile Form"))))
       let _ = sec_a.box(fn(b : view::View) {
         let _ = b
           .presses(view::Live::Is(true))
@@ -99,8 +99,8 @@ test "agent_bridge 02 modal blocking, confirm gate, ambiguity protection, and wi
           .on_press(fn() { saved_a.v = saved_a.v + 1 })
       })
     })
-    let _ = root.box(fn(sec_b : view::View) {
-      let _ = sec_b.says(view::Live::Is(Some(view::said(view::Role::Region, label="Billing Form"))))
+    root.box(fn(sec_b : view::View) {
+      sec_b.says(view::Live::Is(Some(view::said(view::Role::Region, label="Billing Form"))))
       let _ = sec_b.box(fn(b : view::View) {
         let _ = b
           .presses(view::Live::Is(true))
@@ -108,7 +108,7 @@ test "agent_bridge 02 modal blocking, confirm gate, ambiguity protection, and wi
           .on_press(fn() { saved_b.v = saved_b.v + 1 })
       })
     })
-    let _ = root.box(fn(del : view::View) {
+    root.box(fn(del : view::View) {
       agent_confirm(del, "Permanently delete account")
       let _ = del
         .presses(view::Live::Is(true))
@@ -116,7 +116,7 @@ test "agent_bridge 02 modal blocking, confirm gate, ambiguity protection, and wi
         .on_press(fn() { deleted.v = deleted.v + 1 })
     })
     root.show(fn() -> Bool { modal_open.get() }, fn(layer : view::View) {
-      let _ = layer
+      layer
         .modal(view::Live::Is(true))
         .says(view::Live::Is(Some(view::said(view::Role::Dialog, label="Confirm Modal"))))
       let _ = layer.box(fn(ok_btn : view::View) {
@@ -172,9 +172,9 @@ test "agent_bridge 03 all actions (Press, Focus, Increment, Decrement, SetValue)
   let btn_clicks = ref_new(0)
 
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(fld : view::View) {
+    root.box(fn(fld : view::View) {
       agent_value_writer(fld, fn(s : String) { name.set(s) })
-      let _ = fld
+      fld
         .presses(view::Live::Is(true))
         .focusable(view::Live::Is(true), keys=0)
         .says(view::Live::By(fn() -> Option[view::Said] {
@@ -182,7 +182,7 @@ test "agent_bridge 03 all actions (Press, Focus, Increment, Decrement, SetValue)
         }))
       fld.reacts(fn() -> Bool { fld.focused() }, fn(f : Bool) { field_focused.v = f })
     })
-    let _ = root.box(fn(sl : view::View) {
+    root.box(fn(sl : view::View) {
       let _ = sl
         .presses(view::Live::Is(true))
         .focusable(view::Live::Is(true))
@@ -261,7 +261,7 @@ test "agent_bridge 04 ui::field secret=true auto-redaction and side-channel defe
   let plain_fld = Field::new(text="public-user-name")
 
   let t = Tester::tree(fn(root : view::View) {
-    let _ = field(root, secret_fld, label="Password", secret=true, max_lines=1)
+    field(root, secret_fld, label="Password", secret=true, max_lines=1)
     let _ = field(root, plain_fld, label="Username", secret=false, max_lines=1)
   })
 

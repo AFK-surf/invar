@@ -82,7 +82,7 @@ pub fn liquid_swatch_grid_node(
     kind=headless::GroupKind::Radio,
     axis=headless::GroupAxis::Horizontal,
     fn(g : view::View, rg : headless::RadioGroup[Int]) -> Unit {
-      let _ = g
+      g
       .row(view::Live::Is(true))
       .wraps(view::Live::Is(Some(gap)))
       .gap(view::Live::Is(gap))
@@ -117,7 +117,7 @@ pub fn liquid_swatch_grid_node(
               cell.reacts(at_start=false, fn() { !it.disabled() && it.pressed() }, fn(on : Bool) -> Unit {
                 press_way.go(cell, if on { 1.0 } else { 0.0 }, motion::backdrop_press_spring)
               })
-              let _ = cell
+              cell
               .width(view::Live::Is(Some(swatch_size)))
               .height(view::Live::Is(Some(swatch_size)))
               .shrink(view::Live::Is(0.0))

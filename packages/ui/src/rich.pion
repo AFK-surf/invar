@@ -527,7 +527,7 @@ fn layout_rich(r : Rich, max_w : Double) -> RichLayout {
     let lay = e.lay
     if !r.wrap || (lay.w <= max_w + 0.01 && max_w <= e.made) {
       if i > 0 {
-        collections::arr_remove(k.lays, i) |> ignore
+        collections::arr_remove(k.lays, i)
         collections::arr_insert(k.lays, 0, e)
       }
       if measuring_origin_known.v && paint_phase.v != 1 {
@@ -2275,7 +2275,7 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
   // window), once a press, and the press is the hold's (no tap of the link as it lifts); a mouse holds nothing (its
   // right click, above: Pointing)
   // (read so: hand.pion)
-  hand.down.get() |> ignore
+  hand.down.get()
   match on_link_hold {
     Some(f) if self.down && self.held_told != self.press_at && pointing() is Pointing::Finger =>
     { for k, r in runs {

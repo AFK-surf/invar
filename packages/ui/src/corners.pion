@@ -785,7 +785,7 @@ pub fn Tester::mixed_corners(self : Tester, lit? : Bool) -> Array[String] {
 /// to read (not a check).
 pub fn Tester::corner_pairs(self : Tester) -> Array[String] {
   corner_pairs_out.v = Some([])
-  self.corner_faults() |> ignore
+  self.corner_faults()
   let out = corner_pairs_out.v.unwrap_or([])
   corner_pairs_out.v = None
   out

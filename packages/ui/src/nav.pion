@@ -232,7 +232,7 @@ fn nav_limits_set(said : signals::Signal[Int], most_of : Option[(String) -> Int]
   if most_of is Option::None && total == nav_kept_left_most {
     match collections::arr_search_by(nav_kept_left_limits.v, fn(e) { physical_equal(e.0, said) }) {
       Some(i) => {
-        collections::arr_remove(nav_kept_left_limits.v, i) |> ignore
+        collections::arr_remove(nav_kept_left_limits.v, i)
         if nav_kept_left_limits.v.is_empty() {
           nav_kept_left_limits.v = []
         }
@@ -373,7 +373,7 @@ fn nav_back_held(said : signals::Signal[Int]) -> Bool {
 pub fn Nav::set_back_held[P](self : Nav[P], held : Option[() -> Bool]) -> Unit {
   match collections::arr_search_by(nav_back_helds.v, fn(e) { physical_equal(e.0, self.said) }) {
     Some(i) => {
-      collections::arr_remove(nav_back_helds.v, i) |> ignore
+      collections::arr_remove(nav_back_helds.v, i)
       if nav_back_helds.v.is_empty() {
         nav_back_helds.v = []
       }
@@ -391,7 +391,7 @@ pub fn Nav::set_back_held[P](self : Nav[P], held : Option[() -> Bool]) -> Unit {
 pub fn Nav::set_shelf_kind_filter[P](self : Nav[P], allow : Option[(String) -> Bool]) -> Unit {
   match collections::arr_search_by(nav_shelf_kind_filters.v, fn(e) { physical_equal(e.0, self.said) }) {
     Some(i) => {
-      collections::arr_remove(nav_shelf_kind_filters.v, i) |> ignore
+      collections::arr_remove(nav_shelf_kind_filters.v, i)
       if nav_shelf_kind_filters.v.is_empty() {
         nav_shelf_kind_filters.v = []
       }
@@ -409,7 +409,7 @@ pub fn Nav::set_shelf_kind_filter[P](self : Nav[P], allow : Option[(String) -> B
 pub fn Nav::set_kept_left_guard[P](self : Nav[P], allow : Option[(Int, String, String) -> Bool]) -> Unit {
   match collections::arr_search_by(nav_kept_left_guards.v, fn(e) { physical_equal(e.0, self.said) }) {
     Some(i) => {
-      collections::arr_remove(nav_kept_left_guards.v, i) |> ignore
+      collections::arr_remove(nav_kept_left_guards.v, i)
       if nav_kept_left_guards.v.is_empty() {
         nav_kept_left_guards.v = []
       }
@@ -430,7 +430,7 @@ pub fn Nav::evict_kept_left[P](self : Nav[P], drop : (String, String) -> Bool) -
   while i < self.kept_left.length() {
     let (key, kind, e) = self.kept_left[i]
     if drop(key, kind) {
-      collections::arr_remove(self.kept_left, i) |> ignore
+      collections::arr_remove(self.kept_left, i)
       self.gone.push(e)
       removed = true
     } else {
@@ -454,7 +454,7 @@ pub fn Nav::set_shelf_serial_guard[P](self : Nav[P], guard_fn : Option[(Int) -> 
     match guard_fn {
       Some(f) => nav_shelf_serial_guards.v[i] = (self.said, f)
       Option::None => {
-        collections::arr_remove(nav_shelf_serial_guards.v, i) |> ignore
+        collections::arr_remove(nav_shelf_serial_guards.v, i)
         if nav_shelf_serial_guards.v.is_empty() {
           nav_shelf_serial_guards.v = []
         }
@@ -531,8 +531,8 @@ pub fn Nav::clear_side_tables[P](self : Nav[P]) -> Unit {
 ///|
 /// Whether entry `serial` is put by on the stack's kept left (Nav's `kept_left`), read as that changes.
 pub fn Nav::is_kept_left[P](self : Nav[P], serial : Int) -> Bool {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   collections::arr_iter(self.kept_left).any(fn(x) { x.2.serial == serial }) || self.parks_soon(serial) is Some(_)
 }
 
@@ -697,21 +697,21 @@ fn Nav::told[P](self : Nav[P]) -> Unit {
 ///|
 /// The page on top.
 pub fn Nav::top[P](self : Nav[P]) -> P {
-  self.said.get() |> ignore
+  self.said.get()
   self.pages[self.pages.length() - 1].page
 }
 
 ///|
 /// How many pages are in the stack.
 pub fn Nav::depth[P](self : Nav[P]) -> Int {
-  self.said.get() |> ignore
+  self.said.get()
   self.pages.length()
 }
 
 ///|
 /// The pages, bottom to top.
 pub fn Nav::pages[P](self : Nav[P]) -> Array[P] {
-  self.said.get() |> ignore
+  self.said.get()
   collections::arr_map(self.pages, fn(e) { e.page })
 }
 
@@ -721,7 +721,7 @@ pub fn Nav::pages[P](self : Nav[P]) -> Array[P] {
 /// What a page asks of where it stands (whether it is the root, where its back goes), never the stack's depth or the
 /// page under its top: those are the top's, and a root under a page coming in is still the root.
 pub fn Nav::under[P](self : Nav[P]) -> Option[P] {
-  self.said.get() |> ignore
+  self.said.get()
   match self.built {
     Some(e) => e.under
     Option::None => self.pages[self.pages.length() - 1].under
@@ -1025,8 +1025,8 @@ pub fn Nav::shows_when[P](self : Nav[P], ready : () -> Bool, most : Double) -> U
 /// shown yet (its owner waiting for what it shows: nav_flat_view), read as that changes: laid out where it was as it
 /// waits, out of sight, never laid out nowhere and then again.
 pub fn Nav::waiting_taken_back[P](self : Nav[P], serial : Int) -> Bool {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   let top = self.pages[self.pages.length() - 1]
   top.serial == serial && top.taken_back
 }
@@ -1035,7 +1035,7 @@ pub fn Nav::waiting_taken_back[P](self : Nav[P], serial : Int) -> Bool {
 /// The stay of the page on top: its entry (a page put on the stack is an entry of its own, the same page twice two) and
 /// its time on top (come back to, another), read as it changes. What a wait for what it shows is the wait of.
 pub fn Nav::top_stay[P](self : Nav[P]) -> (Int, Int) {
-  self.said.get() |> ignore
+  self.said.get()
   let top = self.pages[self.pages.length() - 1]
   (top.serial, top.stint)
 }
@@ -1242,8 +1242,8 @@ pub fn Nav::push_over[P](self : Nav[P], page : P) -> Unit {
 /// Whether the page on top waits for what it shows before it comes in (its slide held: Nav::comes_when, Nav::held_by),
 /// read as that changes: so from its push till it has what it shows or its wait is over.
 pub fn Nav::top_waits[P](self : Nav[P]) -> Bool {
-  self.said.get() |> ignore
-  self.shown.get() |> ignore
+  self.said.get()
+  self.shown.get()
   self.mode == 1 && self.t0 == nav_held
 }
 
@@ -1763,8 +1763,8 @@ pub fn Ctx::nav[P](self : Ctx, nav : Nav[P], page : (P) -> Unit, bg? : Int64, ed
   let takes_back = takes_back.unwrap_or(true)
 
   // (its pages read: built again as they change)
-  nav.said.get() |> ignore
-  stacks_said.v.get() |> ignore
+  nav.said.get()
+  stacks_said.v.get()
   // (held by the window's tree: its slides told at their causes, which this build learns of as what shows changes)
   if nav.hosted is Some(_) {
     nav.shown.get() |> ignore
@@ -2227,8 +2227,8 @@ pub fn Ctx::nav_flat[P](self : Ctx, nav : Nav[P], page : (P) -> Unit, bg? : Int6
   let takes_back = takes_back.unwrap_or(true)
 
   // (its pages read: built again as they change)
-  nav.said.get() |> ignore
-  stacks_said.v.get() |> ignore
+  nav.said.get()
+  stacks_said.v.get()
   // (the room it is drawn in, as Ctx::nav has it: how far what is pushed over it slides, told at its cause)
   nav.room_w = self.width
   nav.room_h = self.height

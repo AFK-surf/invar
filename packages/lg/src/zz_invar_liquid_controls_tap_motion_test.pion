@@ -188,7 +188,7 @@ test "lg_slider_mouse_track_tap_lifts_lens_soft_cap_jelly_and_symmetric_drag" {
   let level = signals::signal(15.0)
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(slot : view::View) -> Unit {
-      let _ = slot.width(view::Live::Is(Some(260.0)))
+      slot.width(view::Live::Is(Some(260.0)))
       let _ = liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Output" })
     })
   })
@@ -241,7 +241,7 @@ test "lg_slider_mouse_track_tap_lifts_lens_soft_cap_jelly_and_symmetric_drag" {
   let level2 = signals::signal(15.0)
   let t2 = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(slot : view::View) -> Unit {
-      let _ = slot.width(view::Live::Is(Some(260.0)))
+      slot.width(view::Live::Is(Some(260.0)))
       let _ = liquid_slider_node(
         slot,
         fn() { level2.get() },
@@ -317,8 +317,8 @@ test "lg_selection_chip_badge_and_input_clear_smooth_motion_and_reduced_motion" 
   let cnt = signals::signal(9)
   let t = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(row : view::View) -> Unit {
-      let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-      let _ = liquid_count_badge_node(row, fn() { cnt.get() }, tone=LiquidTone::Danger)
+      row.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+      liquid_count_badge_node(row, fn() { cnt.get() }, tone=LiquidTone::Danger)
       let _ = row.box(fn(w : view::View) -> Unit {
         let _ = w.words(view::Live::Is("Inbox"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
       })
@@ -372,7 +372,7 @@ test "lg_selection_chip_badge_and_input_clear_smooth_motion_and_reduced_motion" 
   let field = ui::Field::new()
   let t3 = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(slot : view::View) -> Unit {
-      let _ = slot.width(view::Live::Is(Some(280.0)))
+      slot.width(view::Live::Is(Some(280.0)))
       let _ = liquid_text_field_node(slot, field, label=fn() { "Filter" }, clearable=true)
     })
   })
@@ -488,7 +488,7 @@ test "lg_tap_lens_120fps_width_trajectory_c1_smooth" {
   let level = signals::signal(15.0)
   let t2 = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(slot : view::View) -> Unit {
-      let _ = slot.width(view::Live::Is(Some(260.0)))
+      slot.width(view::Live::Is(Some(260.0)))
       let _ = liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "SmoothSlider" })
     })
   })

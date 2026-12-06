@@ -317,7 +317,7 @@ test "shader_view_emits_kind4_layer_and_unmount_cleans_up" {
           sh.bind(v)
           tgt.bind(v)
           captured_lid[0] = tgt.layer_id()
-          let _ = sh.run(tgt)
+          sh.run(tgt)
           let _ = shader_view(v.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0))), tgt)
         },
       )
@@ -490,10 +490,10 @@ test "shader_view_inside_perspective_3d_propagates_scoped_damage_and_skips_idle_
       let _ = root.width(view::Live::Is(Some(800.0))).height(view::Live::Is(Some(600.0))).show(
         fn() { ready.get() },
         fn(outer : view::View) {
-          let _ = outer.over_xy(40.0, 30.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(100.0)))
+          outer.over_xy(40.0, 30.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(100.0)))
           perspective_3d(outer, fn() { Perspective3D::of(rotate_y=ry.get(), perspective=500.0, backface_visible=bf_vis.get()) })
           let _ = outer.box(fn(card : view::View) {
-            let _ = card.over_xy(10.0, 10.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+            card.over_xy(10.0, 10.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
             perspective_3d(card, fn() { Perspective3D::of(rotate_x=0.3, perspective=500.0) })
             let sh = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
               Some(s) => s
@@ -595,7 +595,7 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
   // Create a ShaderTarget in secondary window 2 and present a frame referencing it there.
   windows_beside.set(2, "aux")
   window_use(2)
-  window_put_in(2) |> ignore
+  window_put_in(2)
   let tgt2 = ShaderTarget::new(100, 80)
   let w2_frame : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   w2_frame[2] = 800.0; w2_frame[3] = 600.0; w2_frame[11] = 1.0; w2_frame[18] = 1.0e9; w2_frame[19] = 1.0e9
@@ -604,12 +604,12 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
   w2_frame[inst_size + 5] = 4.0; w2_frame[inst_size + 11] = 1.0
   w2_frame[inst_size + 18] = 1.0e9; w2_frame[inst_size + 19] = 1.0e9
   w2_frame[inst_size + 20] = tgt2.texture_id().to_float()
-  let _ = presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   let w2_idle = presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   sh_check(w2_idle.length() == 0, "window 2 steady frame must have 0 dirty rects")
 
   // Switch back to window 0 and run shader into window 2's target.
-  window_put_in(0) |> ignore
+  window_put_in(0)
   // Capture window 0's steady baseline frame without ticking window 2.
   let w0_frame : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   w0_frame[2] = 800.0; w0_frame[3] = 600.0; w0_frame[11] = 1.0; w0_frame[18] = 1.0e9; w0_frame[19] = 1.0e9
@@ -618,7 +618,7 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
   w0_frame[inst_size + 5] = 4.0; w0_frame[inst_size + 11] = 1.0
   w0_frame[inst_size + 18] = 1.0e9; w0_frame[inst_size + 19] = 1.0e9
   w0_frame[inst_size + 20] = tgt2.texture_id().to_float()
-  let _ = presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   sh_check(presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0).length() == 0, "window 0 steady frame must be 0")
 
   sh_check(sh.run(tgt2), "cross-window shader run succeeds")
@@ -627,7 +627,7 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
   sh_check(w0_after.length() == 0, "running window 2's shader target must not dirty window 0 (got \{w0_after.length()})")
 
   // Switch back to window 2 -> queued dirty tid must drain and produce ONLY tgt2's scoped rect.
-  window_put_in(2) |> ignore
+  window_put_in(2)
   let w2_dirty = presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   sh_check(w2_dirty.length() == 1, "window 2 must drain queued dirty tid into 1 scoped rect (got len=\{w2_dirty.length()})")
   sh_check(
@@ -636,7 +636,7 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
   )
   sh_check(presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0).length() == 0, "window 2 settles to 0 dirty rects after draining")
 
-  window_put_in(0) |> ignore
+  window_put_in(0)
   window_gone(2)
   tgt2.destroy()
   sh.destroy()

@@ -86,7 +86,7 @@ pub fn liquid_button_node(
         clear
       }
     }
-    let _ = b
+    b
     .row(view::Live::Is(true))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
@@ -129,7 +129,7 @@ pub fn liquid_button_node(
       )
     }
     let _ = b.box(fn(pill : view::View) -> Unit {
-      let _ = pill
+      pill
       .grow(view::Live::Is(1.0))
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -249,7 +249,7 @@ pub fn liquid_button_node(
         })
       }
       let _ = pill.box(fn(c : view::View) -> Unit {
-        let _ = c
+        c
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .gap(view::Live::Is(button_gap))

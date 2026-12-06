@@ -10,7 +10,7 @@ test "declarative tree construction, flex layout and reactive props" {
   let bg_sig = signals::signal(0x112233FF.to_int64())
   let box_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.row(Is(true)).gap(Is(10.0)).padding(Is((12.0, 8.0, 12.0, 8.0)))
+    root.row(Is(true)).gap(Is(10.0)).padding(Is((12.0, 8.0, 12.0, 8.0)))
     let a = root.box(fn(v : View) {
       let _ = v.width(By(fn() { Some(w_sig.get()) })).height(Is(Some(40.0))).ground(By(fn() { bg_sig.get() }))
     })
@@ -19,7 +19,7 @@ test "declarative tree construction, flex layout and reactive props" {
       let _ = v.grow(Is(1.0)).height(Is(Some(40.0))).ground(Is(0x445566FF.to_int64()))
     })
   })
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   let drawn = tree.drawn()
   debug_assert(drawn.length() >= 2, "expected at least 2 drawn nodes")
   let aid = match box_id.v {
@@ -38,7 +38,7 @@ test "declarative tree construction, flex layout and reactive props" {
   }
   w_sig.set(200.0)
   bg_sig.set(0xAABBCCFF.to_int64())
-  let _ = tree.frame(400.0, 300.0, now=16.0)
+  tree.frame(400.0, 300.0, now=16.0)
   match tree.drawn_of(aid) {
     Some(d) => {
       debug_assert((d.w - 200.0).abs() < 0.01, "updated width 200")
@@ -55,21 +55,21 @@ test "show combinator mounts and disposes child cleanly" {
   let disposed = ref_new(0)
   let tree = Tree::new(fn(root : View) {
     root.show(fn() { visible.get() }, fn(v : View) {
-      let _ = v.width(Is(Some(80.0))).height(Is(Some(30.0))).ground(Is(0xFF0000FF.to_int64()))
-      let _ = v.owns(fn() { disposed.v = disposed.v + 1 })
+      v.width(Is(Some(80.0))).height(Is(Some(30.0))).ground(Is(0xFF0000FF.to_int64()))
+      v.owns(fn() { disposed.v = disposed.v + 1 })
       child_ref.v = Some(v)
     }, at_once=true)
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   debug_assert(child_ref.v.is_none(), "not mounted when false")
   visible.set(true)
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
   match child_ref.v {
     Some(v) => debug_assert(v.alive(), "mounted and alive when true")
     None => debug_assert(false, "child should be mounted")
   }
   visible.set(false)
-  let _ = tree.frame(300.0, 200.0, now=32.0)
+  tree.frame(300.0, 200.0, now=32.0)
   match child_ref.v {
     Some(v) => debug_assert(!v.alive(), "disposed when hidden")
     None => ()
@@ -87,14 +87,14 @@ test "pick combinator switches branches by key" {
       let _ = v.width(Is(Some(100.0))).height(Is(Some(20.0 * k.to_double()))).ground(Is(0x223344FF.to_int64()))
     }, at_once=true)
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   debug_assert(built.length() == 1 && built[0] == 1, "built initial branch 1")
   tab.set(2)
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
   debug_assert(built.length() == 2 && built[1] == 2, "switched to branch 2")
   // Setting same key does not rebuild
   tab.set(2)
-  let _ = tree.frame(300.0, 200.0, now=32.0)
+  tree.frame(300.0, 200.0, now=32.0)
   debug_assert(built.length() == 2, "same key does not rebuild")
   tree.dispose()
 }
@@ -111,12 +111,12 @@ test "each keyed list preserves identity across reorder and removal" {
       let _ = v.height(Is(Some(24.0))).ground(Is(0x334455FF.to_int64()))
     }, at_once=true)
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   debug_assert(created.length() == 3, "created 3 initial rows")
   let id2 = row_views[2].id()
   // Reorder and add 4, remove 1
   items.set([3, 2, 4])
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
   debug_assert(created.length() == 4 && created[3] == 4, "only new key 4 created")
   debug_assert(!row_views[1].alive(), "removed key 1 disposed")
   debug_assert(row_views[2].alive() && row_views[2].id() == id2, "key 2 preserved identity")
@@ -130,12 +130,12 @@ test "text wrapping and words_measure" {
   let (_, h2) = words_measure("hello world foo bar", words_plain, 50.0, 1.0)
   debug_assert(h2 > 18.0, "wrapped text should be taller than one line")
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(100.0)))
+    root.width(Is(Some(100.0)))
     let _ = root.box(fn(v : View) {
       let _ = v.words(Is("hello world"), look=words_plain)
     })
   })
-  let _ = tree.frame(100.0, 100.0, now=0.0)
+  tree.frame(100.0, 100.0, now=0.0)
   let drawn = tree.drawn()
   debug_assert(drawn.length() >= 1, "words node drawn")
   tree.dispose()
@@ -144,23 +144,23 @@ test "text wrapping and words_measure" {
 test "scroll container wheel and clamping" {
   let sc = Scroll::new()
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(200.0))).height(Is(Some(100.0)))
+    root.width(Is(Some(200.0))).height(Is(Some(100.0)))
     let _ = root.scrolls(sc, fn(inner : View) {
       for i in 0..<10 {
-        let _ = inner.box(fn(v : View) {
+        inner.box(fn(v : View) {
           let _ = v.height(Is(Some(40.0))).ground(Is((0x101010FF + i * 0x05050500).to_int64()))
         })
       }
     })
   })
-  let _ = tree.frame(200.0, 100.0, now=0.0)
+  tree.frame(200.0, 100.0, now=0.0)
   debug_assert(sc.at(tree) == 0.0, "starts at top 0")
   debug_assert((sc.most() - 300.0).abs() < 1.0, "content 400 - viewport 100 = 300")
   sc.put(150.0)
-  let _ = tree.frame(200.0, 100.0, now=16.0)
+  tree.frame(200.0, 100.0, now=16.0)
   debug_assert((sc.at(tree) - 150.0).abs() < 1.0, "scrolled to 150")
   sc.put(999.0)
-  let _ = tree.frame(200.0, 100.0, now=32.0)
+  tree.frame(200.0, 100.0, now=32.0)
   debug_assert((sc.at(tree) - 300.0).abs() < 1.0, "clamped to max 300")
   tree.dispose()
 }
@@ -175,13 +175,13 @@ test "virtualized scrolls_window materializes only visible window of 1000 items"
   let keys_sig = signals::signal_by(all_keys, same=array_eq_int)
   let made_count = ref_new(0)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
     let _ = root.scrolls_window(
       sc,
       fn() { keys_sig.get() },
       fn(v : View, k : Int) {
         made_count.v = made_count.v + 1
-        let _ = v.height(Is(Some(40.0))).ground(Is(0x222222FF.to_int64()))
+        v.height(Is(Some(40.0))).ground(Is(0x222222FF.to_int64()))
         let _ = v.words(Is("row " + k.to_string()))
       },
       est=40.0,
@@ -189,7 +189,7 @@ test "virtualized scrolls_window materializes only visible window of 1000 items"
       place=place,
     )
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   debug_assert(made_count.v > 0 && made_count.v < 60, "virtualized: far fewer than 1000 rows materialized")
   match place.sight_now() {
     Some(sg) => {
@@ -199,7 +199,7 @@ test "virtualized scrolls_window materializes only visible window of 1000 items"
     None => debug_assert(false, "sight_now should be Some after layout")
   }
   place.to_end(glide=false)
-  let _ = tree.frame(300.0, 200.0, now=32.0)
+  tree.frame(300.0, 200.0, now=32.0)
   match place.sight_now() {
     Some(sg) => {
       debug_assert(sg.last == 999, "to_end brings last key 999 into sight")
@@ -220,7 +220,7 @@ test "scrolls_reused recycles slots across scroll" {
   let keys_sig = signals::signal_by(all_keys, same=array_eq_int)
   let built_slots = ref_new(0)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
     let _ = root.scrolls_reused(
       sc,
       fn() { keys_sig.get() },
@@ -233,11 +233,11 @@ test "scrolls_reused recycles slots across scroll" {
       place=place,
     )
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   let initial_slots = built_slots.v
   debug_assert(initial_slots > 0 && initial_slots < 40, "small initial recycled slot pool")
   place.bring(100, glide=false)
-  let _ = tree.frame(300.0, 200.0, now=32.0)
+  tree.frame(300.0, 200.0, now=32.0)
   debug_assert(built_slots.v <= initial_slots + 20, "slots recycled rather than creating 100 new ones")
   tree.dispose()
 }
@@ -265,15 +265,15 @@ test "focus order and keymap when-predicate parsing and dispatch" {
       ],
       pending_ms: None,
     }
-    let _ = root.keymap(Is(km))
+    root.keymap(Is(km))
     let b = root.box(fn(v : View) {
-      let _ = v.width(Is(Some(80.0))).height(Is(Some(30.0)))
-      let _ = v.focusable(Is(true)).key_context("panel")
+      v.width(Is(Some(80.0))).height(Is(Some(30.0)))
+      v.focusable(Is(true)).key_context("panel")
       let _ = v.on_action("act.test", fn(_) { fired.v = fired.v + 1; true })
     })
     target_id.v = Some(b.id())
   })
-  let _ = tree.frame(200.0, 200.0, now=0.0)
+  tree.frame(200.0, 200.0, now=0.0)
   let order = tree.focus_order()
   debug_assert(order.length() == 1, "one focusable node in order")
   let ok = tree.stroke(65, 0, 10.0, from=target_id.v)
@@ -292,7 +292,7 @@ test "place_beside flips side when viewport lacks room" {
 test "said accessibility tree and words_within" {
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(v : View) {
-      let _ = v.width(Is(Some(100.0))).height(Is(Some(30.0)))
+      v.width(Is(Some(100.0))).height(Is(Some(30.0)))
       let _ = v.says(Is(Some(Said::{
         role: Button,
         label: "Submit",
@@ -309,7 +309,7 @@ test "said accessibility tree and words_within" {
       })))
     })
   })
-  let _ = tree.frame(200.0, 100.0, now=0.0)
+  tree.frame(200.0, 100.0, now=0.0)
   let said = tree.said_order()
   debug_assert(said.length() == 1, "one accessible node")
   match said[0].said {
@@ -330,10 +330,10 @@ test "bounded_hold gate waits until ready or deadline" {
     gate.seal(root)
     gate.go(root, most=100.0, fn() { went.v = went.v + 1 })
   })
-  let _ = tree.frame(200.0, 100.0, now=0.0)
+  tree.frame(200.0, 100.0, now=0.0)
   debug_assert(gate.is_pending() && went.v == 0, "gate pending before ready")
   ready.set(true)
-  let _ = tree.frame(200.0, 100.0, now=20.0)
+  tree.frame(200.0, 100.0, now=20.0)
   debug_assert(!gate.is_pending() && went.v == 1, "gate fired once ready")
   tree.dispose()
 }
@@ -360,7 +360,7 @@ test "answering flag toggles during callback" {
 test "View::scroll_box creates child scroller with zero scroll_faults" {
   let sc = Scroll::new()
   let tree = Tree::new(fn(root : View) {
-    let _ = root.box(fn(hdr : View) {
+    root.box(fn(hdr : View) {
       let _ = hdr.height(Is(Some(48.0))).rigid()
     })
     let _ = root.scroll_box(fn(body : View) {
@@ -369,7 +369,7 @@ test "View::scroll_box creates child scroller with zero scroll_faults" {
       })
     }, scroll=sc)
   })
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   debug_assert(tree.scroll_faults().length() == 0, "valid scroll_box reports 0 scroll_faults")
   debug_assert(sc.most() > 500.0, "scroll_box has positive scroll reach")
   tree.dispose()
@@ -389,14 +389,14 @@ test "Tree::scroll_faults catches unbounded ancestor and sibling-polluted scroll
       })
     })
   })
-  let _ = tree_a.frame(400.0, 300.0, now=0.0)
+  tree_a.frame(400.0, 300.0, now=0.0)
   let faults_a = tree_a.scroll_faults()
   debug_assert(faults_a.length() == 1, "unbounded vertical ancestor must report 1 scroll fault")
   tree_a.dispose()
 
   // Fault B: View::scrolls called on container that already has sibling children
   let tree_b = Tree::new(fn(root : View) {
-    let _ = root.box(fn(hdr : View) {
+    root.box(fn(hdr : View) {
       let _ = hdr.height(Is(Some(40.0)))
     })
     let s = Scroll::new()
@@ -406,7 +406,7 @@ test "Tree::scroll_faults catches unbounded ancestor and sibling-polluted scroll
       })
     })
   })
-  let _ = tree_b.frame(400.0, 300.0, now=0.0)
+  tree_b.frame(400.0, 300.0, now=0.0)
   let faults_b = tree_b.scroll_faults()
   debug_assert(faults_b.length() >= 1, "scrolls on container with siblings must report fault")
   tree_b.dispose()
@@ -416,7 +416,7 @@ test "View::fades hit-test passes through below 0.38 while covered_under stays a
   let btn_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let cover_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.box(fn(btn : View) {
+    root.box(fn(btn : View) {
       btn_id.v = Some(btn.id())
       let _ = btn
       .over(Is(true))
@@ -431,7 +431,7 @@ test "View::fades hit-test passes through below 0.38 while covered_under stays a
     // - y=90 -> ramp=0.25  (< 0.38: passes press through; >= 0.2: covered_under=true)
     // - y=95 -> ramp=0.125 (< 0.38: passes press through; < 0.2: covered_under=false)
     let _ = root.box(fn(host : View) {
-      let _ = host
+      host
       .over(Is(true))
       .offset(Is((0.0, 0.0)))
       .width(Is(Some(200.0)))
@@ -439,7 +439,7 @@ test "View::fades hit-test passes through below 0.38 while covered_under stays a
       .fades(Is((0.0, 0.0, 0.0, 40.0)))
       let _ = host.box(fn(cover : View) {
         cover_id.v = Some(cover.id())
-        let _ = cover
+        cover
         .width_share(Is(1.0))
         .height_share(Is(1.0))
         .points(Is(false))
@@ -448,7 +448,7 @@ test "View::fades hit-test passes through below 0.38 while covered_under stays a
       })
     })
   })
-  let _ = tree.frame(200.0, 200.0, now=0.0)
+  tree.frame(200.0, 200.0, now=0.0)
   let bid = match btn_id.v {
     Some(id) => id
     None => { debug_assert(false, "btn id"); tree.dispose(); return }
@@ -478,7 +478,7 @@ test "shared flight scales nested slot/box filling children and image_in, contai
   let letter_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
     // Source thumbnail (stays=true): 60x60 at (10, 10)
-    let _ = root.box(fn(thumb : View) {
+    root.box(fn(thumb : View) {
       let _ = thumb
       .over(Is(true))
       .offset(Is((10.0, 10.0)))
@@ -488,14 +488,14 @@ test "shared flight scales nested slot/box filling children and image_in, contai
     })
     // Destination viewer (with_stays=true): 200x100 at (50, 50) containing nested show(slot) -> wrapper -> filler with image_in
     root.show(fn() { open.get() }, fn(v : View) {
-      let _ = v
+      v
       .over(Is(true))
       .offset(Is((50.0, 50.0)))
       .width(Is(Some(200.0)))
       .height(Is(Some(100.0)))
       .shared(Is("pic"), linear, with_stays=true)
       v.show(fn() { true }, fn(wrap : View) {
-        let _ = wrap.width_share(Is(1.0)).height_share(Is(1.0))
+        wrap.width_share(Is(1.0)).height_share(Is(1.0))
         let _ = wrap.box(fn(pic : View) {
           inner_id.v = Some(pic.id())
           let _ = pic
@@ -516,11 +516,11 @@ test "shared flight scales nested slot/box filling children and image_in, contai
       })
     })
   })
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   open.set(true)
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   // Halfway through flight (t=100ms): rect is 130x80 (scale s=130/200=0.65, local filler fw=200, fh=80/0.65=123.077)
-  let _ = tree.frame(400.0, 300.0, now=100.0)
+  tree.frame(400.0, 300.0, now=100.0)
   let exp_fw = 200.0
   let exp_fh = 80.0 / (130.0 / 200.0)
   // Full-box nested filler adapts to flight aspect (w/h == 130/80 = 1.625) and image_in fills local (fw, fh)
@@ -561,7 +561,7 @@ test "shared flight scales nested slot/box filling children and image_in, contai
       .shared(Is("card"), linear, container=true)
     })
     root.show(fn() { swapped.get() }, fn(b : View) {
-      let _ = b.over(Is(true)).offset(Is((20.0, 20.0))).width(Is(Some(200.0))).height(Is(Some(100.0)))
+      b.over(Is(true)).offset(Is((20.0, 20.0))).width(Is(Some(200.0))).height(Is(Some(100.0)))
       .shared(Is("card"), linear, container=true)
       let _ = b.box(fn(ch : View) {
         child_id.v = Some(ch.id())
@@ -569,10 +569,10 @@ test "shared flight scales nested slot/box filling children and image_in, contai
       })
     })
   })
-  let _ = tree2.frame(400.0, 300.0, now=0.0)
+  tree2.frame(400.0, 300.0, now=0.0)
   swapped.set(true)
-  let _ = tree2.frame(400.0, 300.0, now=0.0)
-  let _ = tree2.frame(400.0, 300.0, now=100.0)
+  tree2.frame(400.0, 300.0, now=0.0)
+  tree2.frame(400.0, 300.0, now=100.0)
   match child_id.v {
     Some(id) => match tree2.drawn_of(id) {
       Some(d) => debug_assert((d.w - 200.0).abs() < 1.0 && (d.h - 100.0).abs() < 1.0, "container=true keeps child at its own laid-out 200x100 size")
@@ -591,18 +591,18 @@ test "scrolls_window in hugs container expands past est when actual row is talle
       let tree = Tree::new(
         fn(root : View) {
           let _ = root.box(fn(sheet : View) {
-            let _ = sheet.width(Is(Some(360.0))).max_height(Is(Some(400.0)))
+            sheet.width(Is(Some(360.0))).max_height(Is(Some(400.0)))
             let _ = sheet.box(fn(body : View) {
-              let _ = body.width(Is(Some(360.0))).grow(Is(1.0)).shrink(Is(1.0)).min_height(Is(Some(0.0)))
+              body.width(Is(Some(360.0))).grow(Is(1.0)).shrink(Is(1.0)).min_height(Is(Some(0.0)))
               let _ = body.box(fn(col : View) {
-                let _ = col
+                col
                 .width(Is(Some(360.0)))
                 .grow(Is(1.0))
                 .min_height(Is(Some(0.0)))
                 .padding(Is((0.0, 0.0, 0.0, 24.0)))
-                let _ = col.box(fn(room : View) {
+                col.box(fn(room : View) {
                   room_id.v = Some(room.id())
-                  let _ = room.width(Is(Some(360.0)))
+                  room.width(Is(Some(360.0)))
                   let _ = room.scrolls_window(scroll, fn() { [0] }, est=56.0, fn(b : View, _k : Int) {
                     let _ = b.height(Is(Some(row_h)))
                   })
@@ -616,7 +616,7 @@ test "scrolls_window in hugs container expands past est when actual row is talle
         },
         time=fn() { 0.0 },
       )
-      let _ = tree.frame(390.0, 844.0)
+      tree.frame(390.0, 844.0)
       let h = match room_id.v {
         Some(id) => match tree.drawn_of(id) {
           Some(d) => d.h
@@ -641,14 +641,14 @@ test "scrolls in variable-width max_width + max_height hugs container converges 
   let tree = Tree::new(
     fn(root : View) {
       let _ = root.box(fn(card : View) {
-        let _ = card.max_width(By(fn() { Some(cap_w.get()) })).max_height(Is(Some(300.0)))
+        card.max_width(By(fn() { Some(cap_w.get()) })).max_height(Is(Some(300.0)))
         let _ = card.box(fn(room : View) {
           room_id.v = Some(room.id())
           let _ = room.scrolls(scroll, fn(held : View) {
-            let _ = held.row(Is(true)).wraps(Is(Some(0.0)))
+            held.row(Is(true)).wraps(Is(Some(0.0)))
             let mut k = 0
             while k < 6 {
-              let _ = held.box(fn(tile : View) {
+              held.box(fn(tile : View) {
                 let _ = tile.width(Is(Some(80.0))).height(Is(Some(30.0)))
               })
               k += 1
@@ -659,7 +659,7 @@ test "scrolls in variable-width max_width + max_height hugs container converges 
     },
     time=fn() { 0.0 },
   )
-  let _ = tree.frame(600.0, 844.0)
+  tree.frame(600.0, 844.0)
   let h1 = match room_id.v {
     Some(id) => match tree.drawn_of(id) { Some(d) => d.h; None => -1.0 }
     None => -1.0
@@ -668,7 +668,7 @@ test "scrolls in variable-width max_width + max_height hugs container converges 
   debug_assert(scroll.reach() == 0.0, "fits at max_width=240")
 
   tree.event(100.0, fn() { cap_w.set(160.0) })
-  let _ = tree.frame(600.0, 844.0, now=100.0)
+  tree.frame(600.0, 844.0, now=100.0)
   let h2 = match room_id.v {
     Some(id) => match tree.drawn_of(id) { Some(d) => d.h; None => -1.0 }
     None => -1.0
@@ -692,7 +692,7 @@ test "scrolls_window pinned foot is drawn_clear_of scroll host so Android oversc
     fn(root : View) {
       let _ = root.box(fn(col : View) {
         host_id.v = Some(col.id())
-        let _ = col.width(Is(Some(390.0))).height(Is(Some(844.0)))
+        col.width(Is(Some(390.0))).height(Is(Some(844.0)))
         let _ = col.scrolls_window(
           s,
           fn() { keys },
@@ -711,7 +711,7 @@ test "scrolls_window pinned foot is drawn_clear_of scroll host so Android oversc
     },
     time=fn() { 0.0 },
   )
-  let _ = tree.frame(390.0, 844.0)
+  tree.frame(390.0, 844.0)
   match (host_id.v, foot_child_id.v) {
     (Some(hid), Some(fid)) => {
       debug_assert(tree.drawn_clear_of(fid, hid), "pinned foot descendant must be drawn_clear_of scroll host")
@@ -740,7 +740,7 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
     })
     under_id.v = Some(u.id())
     let _ = root.box(fn(ov_host : View) {
-      let _ = ov_host.over(Is(true))
+      ov_host.over(Is(true))
       let ov = ov_host.box(fn(v : View) {
         let _ = v.width(Is(Some(100.0))).height(Is(Some(40.0))).on_press(fn() {})
       })
@@ -751,7 +751,7 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
       })
     })
   })
-  let _ = t1.frame(300.0, 200.0, now=0.0)
+  t1.frame(300.0, 200.0, now=0.0)
   match (under_id.v, over_after_id.v) {
     (Some(uid), Some(oid)) => {
       debug_assert(!t1.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "opaque sibling drawn after over must not cover under")
@@ -765,9 +765,9 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
   under_id.v = None
   over_after_id.v = None
   let t1b = Tree::new(fn(root : View) {
-    let _ = root.box(fn(bar_host : View) {
-      let _ = bar_host.over(Is(true))
-      let _ = bar_host.box(fn(bg : View) {
+    root.box(fn(bar_host : View) {
+      bar_host.over(Is(true))
+      bar_host.box(fn(bg : View) {
         let _ = bg.over(Is(true)).width(Is(Some(100.0))).height(Is(Some(40.0))).ground(Is(0x112233FFL))
       })
       let ov = bar_host.box(fn(v : View) {
@@ -780,7 +780,7 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
     })
     under_id.v = Some(u.id())
   })
-  let _ = t1b.frame(300.0, 200.0, now=0.0)
+  t1b.frame(300.0, 200.0, now=0.0)
   match (under_id.v, over_after_id.v) {
     (Some(uid), Some(oid)) => {
       debug_assert(t1b.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "overlay cover drawn before over must cover under regardless of under tree order")
@@ -797,10 +797,10 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
     })
     under_id.v = Some(u.id())
     let _ = root.box(fn(overlay : View) {
-      let _ = overlay.over(Is(true))
+      overlay.over(Is(true))
       // Nested absolute wrapper > opaque shell sibling beside `over`
-      let _ = overlay.box(fn(abs_wrap : View) {
-        let _ = abs_wrap.over(Is(true))
+      overlay.box(fn(abs_wrap : View) {
+        abs_wrap.over(Is(true))
         let _ = abs_wrap.box(fn(shell : View) {
           let _ = shell.width(Is(Some(100.0))).height(Is(Some(40.0))).ground(Is(0x223344FFL))
         })
@@ -811,7 +811,7 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
       over_nested_id.v = Some(ov.id())
     })
   })
-  let _ = t2.frame(300.0, 200.0, now=0.0)
+  t2.frame(300.0, 200.0, now=0.0)
   match (under_id.v, over_nested_id.v) {
     (Some(uid), Some(oid)) => {
       debug_assert(t2.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "nested absolute wrapper > opaque shell drawn after under must cover under")
@@ -828,8 +828,8 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
     })
     under_id.v = Some(u.id())
     let _ = root.box(fn(overlay : View) {
-      let _ = overlay.over(Is(true))
-      let _ = overlay.box(fn(half_shell : View) {
+      overlay.over(Is(true))
+      overlay.box(fn(half_shell : View) {
         let _ = half_shell.over(Is(true), edges=(Some(0.0), Some(0.0), None, None))
           .width(Is(Some(50.0)))
           .height(Is(Some(40.0)))
@@ -841,7 +841,7 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
       over_half_id.v = Some(ov.id())
     })
   })
-  let _ = t3.frame(300.0, 200.0, now=0.0)
+  t3.frame(300.0, 200.0, now=0.0)
   match (under_id.v, over_half_id.v) {
     (Some(uid), Some(oid)) => {
       debug_assert(!t3.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "half-width cover must not count as covering full part")
@@ -869,7 +869,7 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
     })
     over_flow_id.v = Some(ov.id())
   })
-  let _ = t4.frame(300.0, 200.0, now=0.0)
+  t4.frame(300.0, 200.0, now=0.0)
   match (under_id.v, over_flow_id.v) {
     (Some(uid), Some(oid)) => {
       debug_assert(!t4.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "same-flow overlapping sibling must not count as covering under")
@@ -884,7 +884,7 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
   let over_bar_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let sc5 = Scroll::new()
   let t5 = Tree::new(fn(root : View) {
-    let _ = root.box(fn(scroll_host : View) {
+    root.box(fn(scroll_host : View) {
       let _ = scroll_host.width(Is(Some(300.0))).height(Is(Some(100.0))).scrolls(sc5, fn(inner : View) {
         let u = inner.box(fn(v : View) {
           let _ = v.width(Is(Some(100.0))).height(Is(Some(40.0))).on_press(fn() {})
@@ -893,10 +893,10 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
       })
     })
     let _ = root.box(fn(bar_wrap : View) {
-      let _ = bar_wrap.over(Is(true))
+      bar_wrap.over(Is(true))
       let _ = bar_wrap.box(fn(bar_row : View) {
         // Non-Absolute cover sibling inside the same top_id subtree, drawn before `over`.
-        let _ = bar_row.box(fn(bg : View) {
+        bar_row.box(fn(bg : View) {
           let _ = bg.width(Is(Some(100.0))).height(Is(Some(40.0))).ground(Is(0x223344FFL))
         })
         let ov = bar_row.box(fn(v : View) {
@@ -906,7 +906,7 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
       })
     })
   })
-  let _ = t5.frame(300.0, 200.0, now=0.0)
+  t5.frame(300.0, 200.0, now=0.0)
   match (under_id.v, over_bar_id.v) {
     (Some(uid), Some(oid)) => {
       debug_assert(t5.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "non-Absolute cover inside top_id drawn after under and before over must cover under")
@@ -934,7 +934,7 @@ test "show lives_with: what is shown in a long-lived host is let go of with its 
       }, at_once=true, lives_with=owner)
     }, at_once=true)
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   let root = match root_ref.v { Some(r) => r; None => { debug_assert(false, "root"); return } }
   let live_shown = fn() -> Int { array_filter(shown.v, fn(p) { p.alive() }).length() }
   debug_assert(made.v == 1 && live_shown() == 1, "portal shown for the first owner")
@@ -944,7 +944,7 @@ test "show lives_with: what is shown in a long-lived host is let go of with its 
   // (owner made anew ten times while open: exactly one portal at a time, nothing growing in the host)
   for i in 1..=10 {
     gen.set(i)
-    let _ = tree.frame(300.0, 200.0, now=i.to_double() * 16.0)
+    tree.frame(300.0, 200.0, now=i.to_double() * 16.0)
     debug_assert(live_shown() == 1, "exactly one portal alive after rebuild")
     debug_assert(root.kids().length() == kids0, "host holds no orphaned slot")
     debug_assert(tree.alive() == alive0, "no node left behind")
@@ -968,18 +968,18 @@ test "show lives_with: what is shown in a long-lived host is let go of with its 
       }, at_once=true, lives_with=owner)
     }, at_once=true)
   })
-  let _ = t2.frame(300.0, 200.0, now=0.0)
+  t2.frame(300.0, 200.0, now=0.0)
   let r2 = match root2.v { Some(r) => r; None => { debug_assert(false, "root"); return } }
   debug_assert(made2.v == 1 && shown2.v[0].alive(), "portal shown")
   debug_assert(r2.kids().length() == 2, "owner's slot and the portal's slot")
   keep.set(false)
-  let _ = t2.frame(300.0, 200.0, now=16.0)
+  t2.frame(300.0, 200.0, now=16.0)
   debug_assert(!shown2.v[0].alive(), "portal let go of with its owner")
   debug_assert(r2.kids().length() == 1, "only the owner's slot is left in the host")
   open.set(false)
-  let _ = t2.frame(300.0, 200.0, now=32.0)
+  t2.frame(300.0, 200.0, now=32.0)
   open.set(true)
-  let _ = t2.frame(300.0, 200.0, now=48.0)
+  t2.frame(300.0, 200.0, now=48.0)
   debug_assert(made2.v == 1, "nothing made again once its owner is gone")
   debug_assert(r2.kids().length() == 1, "host still holds nothing of it")
   t2.dispose()
@@ -996,19 +996,19 @@ test "show lives_with: nothing shown while its owner is leaving, shown again as 
       root.show(fn() { true }, fn(p : View) { shown.v.push(p) }, at_once=true, lives_with=owner)
     }, leave=200.0)
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   let live_shown = fn() -> Int { array_filter(shown.v, fn(p) { p.alive() }).length() }
   debug_assert(live_shown() == 1, "portal shown")
   keep.set(false)
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
   debug_assert(live_shown() == 0, "no portal while its owner leaves")
   keep.set(true)
-  let _ = tree.frame(300.0, 200.0, now=48.0)
+  tree.frame(300.0, 200.0, now=48.0)
   debug_assert(items.v == 1, "the owner came back, not made anew")
   debug_assert(live_shown() == 1, "portal back as its owner comes back")
   keep.set(false)
-  let _ = tree.frame(300.0, 200.0, now=64.0)
-  let _ = tree.frame(300.0, 200.0, now=600.0)
+  tree.frame(300.0, 200.0, now=64.0)
+  tree.frame(300.0, 200.0, now=600.0)
   debug_assert(live_shown() == 0, "no portal once its owner is gone")
   tree.dispose()
 }
@@ -1032,7 +1032,7 @@ test "show lives_with: reverse destruction (host dies while owner lives) leaks z
       )
     }, at_once=true)
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   let owner = match owner_ref.v {
     Some(v) => v
     None => { debug_assert(false, "owner created"); return }
@@ -1042,10 +1042,10 @@ test "show lives_with: reverse destruction (host dies while owner lives) leaks z
     let t_on = (round * 2 + 1).to_double() * 16.0
     let t_off = (round * 2 + 2).to_double() * 16.0
     host_on.set(true)
-    let _ = tree.frame(300.0, 200.0, now=t_on)
+    tree.frame(300.0, 200.0, now=t_on)
     debug_assert(owner.lifecycle_callback_count() > base_cbs, "portal registered lifecycle hooks on owner")
     host_on.set(false)
-    let _ = tree.frame(300.0, 200.0, now=t_off)
+    tree.frame(300.0, 200.0, now=t_off)
     debug_assert(
       owner.lifecycle_callback_count() == base_cbs,
       "round \{round}: owner callbacks must return to baseline \{base_cbs}, got \{owner.lifecycle_callback_count()}",
@@ -1071,10 +1071,10 @@ test "key_when_scoped and Tree::stroke scoped_only/focus_only dispatch" {
       Binding::{ keys: [Stroke::{ code: 5, mods: 0 }], action: "sib.up", when: KeyWhen::In("Sib") },
       Binding::{ keys: [Stroke::{ code: 5, mods: 0 }], action: "foc.up", when: KeyWhen::In("Foc") },
     ])
-    let _ = root.keymap(Is(km))
+    root.keymap(Is(km))
       .on_action("global.up", fn(_) { global_hit.v = global_hit.v + 1; true })
-    let _ = root.box(fn(f : View) {
-      let _ = f.width(Is(Some(40.0))).height(Is(Some(20.0))).focusable(Is(true)).key_context("Foc")
+    root.box(fn(f : View) {
+      f.width(Is(Some(40.0))).height(Is(Some(20.0))).focusable(Is(true)).key_context("Foc")
         .on_action("foc.up", fn(_) { focused_hit.v = focused_hit.v + 1; true })
       focus_id.v = Some(f.id())
     })
@@ -1083,7 +1083,7 @@ test "key_when_scoped and Tree::stroke scoped_only/focus_only dispatch" {
         .on_action("sib.up", fn(_) { sibling_hit.v = sibling_hit.v + 1; true })
     })
   })
-  let _ = tree.frame(200.0, 200.0, now=0.0)
+  tree.frame(200.0, 200.0, now=0.0)
   debug_assert(tree.stroke(5, 0, 10.0, from=focus_id.v, scoped_only=true, focus_only=true), "scoped focus chain matches")
   debug_assert(focused_hit.v == 1 && sibling_hit.v == 0 && global_hit.v == 0, "only focused scoped action ran")
   debug_assert(!tree.stroke(5, 0, 20.0, from=None, scoped_only=true, focus_only=true), "from=None matches nothing in focus_only mode")
@@ -1100,11 +1100,11 @@ test "Tree::withins_told handles re-entrant mount, drop, and pointer_is without 
   let before_seen = ref_new(false)
   let reentrant_done = ref_new(false)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
     // Node 1: entering pointer_within triggers swap_bar=true (drops old toolbar with multiple pointer_within
     // nodes and mounts a brand-new toolbar that registers a fresh pointer_within observer).
-    let _ = root.box(fn(trigger : View) {
-      let _ = trigger.over_at(Is((Some(0.0), Some(0.0), None, None))).width(Is(Some(100.0))).height(Is(Some(100.0)))
+    root.box(fn(trigger : View) {
+      trigger.over_at(Is((Some(0.0), Some(0.0), None, None))).width(Is(Some(100.0))).height(Is(Some(100.0)))
       let _ = trigger.reacts(
         fn() { trigger.pointer_within() },
         fn(in_now : Bool) {
@@ -1116,12 +1116,12 @@ test "Tree::withins_told handles re-entrant mount, drop, and pointer_is without 
       )
     })
     // Old toolbar with 3 pointer_within observers (gets dropped synchronously during withins_told).
-    let _ = root.show(
+    root.show(
       fn() { !swap_bar.get() },
       fn(old_tb : View) {
         for i in 0..<3 {
-          let _ = old_tb.box(fn(btn : View) {
-            let _ = btn.over_at(Is((Some(120.0 + i.to_double() * 40.0), Some(0.0), None, None)))
+          old_tb.box(fn(btn : View) {
+            btn.over_at(Is((Some(120.0 + i.to_double() * 40.0), Some(0.0), None, None)))
               .width(Is(Some(36.0))).height(Is(Some(36.0)))
             let _ = btn.reacts(fn() { btn.pointer_within() }, fn(_) { () })
           })
@@ -1130,19 +1130,19 @@ test "Tree::withins_told handles re-entrant mount, drop, and pointer_is without 
       at_once=true,
     )
     // Self-dropping node whose own pointer_within observer exists while swap drops it.
-    let _ = root.show(
+    root.show(
       fn() { drop_self.get() },
       fn(victim : View) {
-        let _ = victim.over_at(Is((Some(260.0), Some(0.0), None, None))).width(Is(Some(40.0))).height(Is(Some(40.0)))
+        victim.over_at(Is((Some(260.0), Some(0.0), None, None))).width(Is(Some(40.0))).height(Is(Some(40.0)))
         let _ = victim.reacts(fn() { victim.pointer_within() }, fn(_) { () })
       },
       at_once=true,
     )
     // New toolbar mounted synchronously during withins_told: its pointer_within MUST survive and track later moves!
-    let _ = root.show(
+    root.show(
       fn() { swap_bar.get() },
       fn(new_tb : View) {
-        let _ = new_tb.over_at(Is((Some(200.0), Some(150.0), None, None))).width(Is(Some(100.0))).height(Is(Some(80.0)))
+        new_tb.over_at(Is((Some(200.0), Some(150.0), None, None))).width(Is(Some(100.0))).height(Is(Some(80.0)))
         let _ = new_tb.reacts(
           fn() { new_tb.pointer_within() },
           fn(in_now : Bool) {
@@ -1157,8 +1157,8 @@ test "Tree::withins_told handles re-entrant mount, drop, and pointer_is without 
     )
     // Observer registered BEFORE `bounce` covering the same (50, 190) region: must also converge back to false
     // after `bounce` re-entrantly moves the pointer to (250, 190).
-    let _ = root.box(fn(pre_bounce : View) {
-      let _ = pre_bounce.over_at(Is((Some(0.0), Some(150.0), None, None))).width(Is(Some(100.0))).height(Is(Some(80.0)))
+    root.box(fn(pre_bounce : View) {
+      pre_bounce.over_at(Is((Some(0.0), Some(150.0), None, None))).width(Is(Some(100.0))).height(Is(Some(80.0)))
       let _ = pre_bounce.reacts(
         fn() { pre_bounce.pointer_within() },
         fn(in_now : Bool) { before_seen.v = in_now },
@@ -1166,7 +1166,7 @@ test "Tree::withins_told handles re-entrant mount, drop, and pointer_is without 
     })
     // Re-entrant pointer_is inside a pointer_within effect: must defer via pointer_again and converge.
     let _ = root.box(fn(bounce : View) {
-      let _ = bounce.over_at(Is((Some(0.0), Some(150.0), None, None))).width(Is(Some(100.0))).height(Is(Some(80.0)))
+      bounce.over_at(Is((Some(0.0), Some(150.0), None, None))).width(Is(Some(100.0))).height(Is(Some(80.0)))
       let _ = bounce.reacts(
         fn() { bounce.pointer_within() },
         fn(in_now : Bool) {
@@ -1179,11 +1179,11 @@ test "Tree::withins_told handles re-entrant mount, drop, and pointer_is without 
       )
     })
   })
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   // Direct call outside signals batch so `cell.set(now)` runs effects synchronously inside `withins_told`,
   // dropping old_tb (3 observers) + victim (1 observer) and mounting new_tb mid-iteration.
   tree.point_at(50.0, 50.0)
-  let _ = tree.frame(400.0, 300.0, now=16.0)
+  tree.frame(400.0, 300.0, now=16.0)
   debug_assert(swap_bar.untracked(), "entering trigger swapped toolbars without OOB")
   // Move into the newly mounted new_tb -> proves new_tb's pointer_within was NOT wiped by withins_at.clear().
   tree.point_at(250.0, 190.0)
@@ -1203,9 +1203,9 @@ test "Tree::bars_near_told handles drop and mount of bar_near columns during cel
   let swap_cols = signals::signal(false)
   let new_col_near = ref_new(false)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(300.0))).height(Is(Some(200.0)))
-    let _ = root.box(fn(col1 : View) {
-      let _ = col1.over_at(Is((Some(0.0), Some(0.0), None, None))).width(Is(Some(100.0))).height(Is(Some(200.0)))
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    root.box(fn(col1 : View) {
+      col1.over_at(Is((Some(0.0), Some(0.0), None, None))).width(Is(Some(100.0))).height(Is(Some(200.0)))
       let _ = col1.reacts(
         fn() { col1.bar_near(20.0) },
         fn(near : Bool) {
@@ -1215,12 +1215,12 @@ test "Tree::bars_near_told handles drop and mount of bar_near columns during cel
         },
       )
     })
-    let _ = root.show(
+    root.show(
       fn() { !swap_cols.get() },
       fn(old_wrap : View) {
         for i in 0..<3 {
-          let _ = old_wrap.box(fn(c : View) {
-            let _ = c.over_at(Is((Some(110.0 + i.to_double() * 50.0), Some(0.0), None, None)))
+          old_wrap.box(fn(c : View) {
+            c.over_at(Is((Some(110.0 + i.to_double() * 50.0), Some(0.0), None, None)))
               .width(Is(Some(40.0))).height(Is(Some(200.0)))
             let _ = c.reacts(fn() { c.bar_near(16.0) }, fn(_) { () })
           })
@@ -1231,7 +1231,7 @@ test "Tree::bars_near_told handles drop and mount of bar_near columns during cel
     let _ = root.show(
       fn() { swap_cols.get() },
       fn(new_col : View) {
-        let _ = new_col.over_at(Is((Some(150.0), Some(0.0), None, None))).width(Is(Some(100.0))).height(Is(Some(200.0)))
+        new_col.over_at(Is((Some(150.0), Some(0.0), None, None))).width(Is(Some(100.0))).height(Is(Some(200.0)))
         let _ = new_col.reacts(
           fn() { new_col.bar_near(20.0) },
           fn(near : Bool) { new_col_near.v = near },
@@ -1240,11 +1240,11 @@ test "Tree::bars_near_told handles drop and mount of bar_near columns during cel
       at_once=true,
     )
   })
-  let _ = tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=0.0)
   // Direct call outside signals batch so `cell.set(now)` runs effects synchronously inside `bars_near_told`,
   // dropping 3 old columns (previously panicking with OOB) and mounting new_col mid-iteration.
   tree.point_at(90.0, 100.0)
-  let _ = tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=16.0)
   debug_assert(swap_cols.untracked(), "bar_near swap succeeded without OOB")
   // Move pointer near new_col's right edge (x=240 in [230, 250)) -> proves new_col survived bar_cols.clear().
   tree.point_at(240.0, 100.0)
@@ -1257,14 +1257,14 @@ test "Tree::withins_told does not panic OOB when dead entries are compacted duri
   let jumped = ref_new(false)
   let tail_seen = ref_new(false)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
     // 3 dead entries left in `withins_at` once `dead_on` turns false.
-    let _ = root.show(
+    root.show(
       fn() { dead_on.get() },
       fn(dead_wrap : View) {
         for i in 0..<3 {
-          let _ = dead_wrap.box(fn(d : View) {
-            let _ = d.over_at(Is((Some(i.to_double() * 20.0), Some(0.0), None, None)))
+          dead_wrap.box(fn(d : View) {
+            d.over_at(Is((Some(i.to_double() * 20.0), Some(0.0), None, None)))
               .width(Is(Some(16.0))).height(Is(Some(16.0)))
             let _ = d.reacts(fn() { d.pointer_within() }, fn(_) { () })
           })
@@ -1275,8 +1275,8 @@ test "Tree::withins_told does not panic OOB when dead entries are compacted duri
     // Middle observer: entering it re-entrantly calls `pointer_is` to jump onto tail node.
     // On unfixed code, inner `withins_told` compacts away the 3 dead entries, shortening `withins_at`
     // while outer `for w in self.withins_at` still iterates to the old length -> pion panic: oob.
-    let _ = root.box(fn(mid : View) {
-      let _ = mid.over_at(Is((Some(100.0), Some(0.0), None, None))).width(Is(Some(60.0))).height(Is(Some(60.0)))
+    root.box(fn(mid : View) {
+      mid.over_at(Is((Some(100.0), Some(0.0), None, None))).width(Is(Some(60.0))).height(Is(Some(60.0)))
       let _ = mid.reacts(
         fn() { mid.pointer_within() },
         fn(in_now : Bool) {
@@ -1289,8 +1289,8 @@ test "Tree::withins_told does not panic OOB when dead entries are compacted duri
     })
     // Trailing live observers after `mid`.
     for i in 0..<3 {
-      let _ = root.box(fn(tail : View) {
-        let _ = tail.over_at(Is((Some(240.0 + i.to_double() * 40.0), Some(0.0), None, None)))
+      root.box(fn(tail : View) {
+        tail.over_at(Is((Some(240.0 + i.to_double() * 40.0), Some(0.0), None, None)))
           .width(Is(Some(36.0))).height(Is(Some(60.0)))
         let _ = tail.reacts(
           fn() { tail.pointer_within() },
@@ -1303,7 +1303,7 @@ test "Tree::withins_told does not panic OOB when dead entries are compacted duri
       })
     }
   })
-  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=0.0)
   // Drop the 3 dead nodes without moving the pointer (leaves 3 dead tuples in `withins_at`).
   dead_on.set(false)
   // Move pointer into `mid` -> re-entrant `pointer_is(260, 30)` must NOT OOB and must settle `tail_seen`.
@@ -1321,9 +1321,9 @@ test "unhosted tree compacts focus layer queues when no on_layers_focus listener
   })
   for _ in 0..<100 {
     open.set(true)
-    let _ = tree.frame(400.0, 300.0)
+    tree.frame(400.0, 300.0)
     open.set(false)
-    let _ = tree.frame(400.0, 300.0)
+    tree.frame(400.0, 300.0)
   }
   let opened = tree.focus_opened.length()
   let gone = tree.focus_gone.length()
@@ -1344,13 +1344,13 @@ test "reactive View::turn updates Drawn.turn in Place phase without Look rebuild
         .turn(Live::By(fn() { angle.get() }), drawn=true)
     })
   })
-  let _ = tree.frame(200.0, 200.0, now=0.0)
+  tree.frame(200.0, 200.0, now=0.0)
   match tree.drawn_of(nid.v) {
     Some(d0) => debug_assert(d0.turn.abs() < 1.0e-6 && d0.turn_drawn, "initial Drawn.turn == 0.0")
     None => debug_assert(false, "initial drawn_of missing")
   }
   angle.set(1.5707963267948966)
-  let _ = tree.frame(200.0, 200.0, now=16.0)
+  tree.frame(200.0, 200.0, now=16.0)
   debug_assert(tree.changed.length() == 0, "Place-phase turn must not trigger made_again/Look rebuild, got changed=\{tree.changed.length()}")
   match tree.drawn_of(nid.v) {
     Some(d1) => debug_assert((d1.turn - 1.5707963267948966).abs() < 1.0e-6 && d1.turn_drawn, "drawn_of must reflect live Place turn, got \{d1.turn}")
@@ -1380,8 +1380,8 @@ test "on_key_first runs in first_only pass and on_key clears key_first" {
   let hits : Array[String] = []
   let node_ref : signals::Ref[Option[View]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
-    let _ = root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0)))
-    let _ = root.on_key(fn(_k : Key) -> Bool {
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0)))
+    root.on_key(fn(_k : Key) -> Bool {
       hits.push("root")
       true
     })
@@ -1397,7 +1397,7 @@ test "on_key_first runs in first_only pass and on_key clears key_first" {
     })
     node_ref.v = Some(n)
   })
-  let _ = tree.frame(200.0, 200.0, now=0.0)
+  tree.frame(200.0, 200.0, now=0.0)
   debug_assert(tree.key_at(17, 0, 10.0, first_only=true), "on_key_first takes key in first_only pass")
   debug_assert(hits.length() == 1 && hits[0] == "first", "only first handler ran")
   debug_assert(!tree.key_at(18, 0, 20.0, first_only=true), "non-matching key falls through first_only pass")

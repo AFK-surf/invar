@@ -21,7 +21,7 @@ pub fn View::gradient(self : View, into g : Live[Option[paint::LinearGradient]],
       gradients.remove(id)
       tree.paint_map_clear(id.at, paint_map_gradient)
     }
-  }) |> ignore
+  })
   self.bind(loc=loc, .Gradient, g, .Paint, fn(v) {
     match v {
       Some(v) => {
@@ -49,7 +49,7 @@ pub fn View::inset_shadows(self : View, into s : Live[Array[paint::InsetShadow]]
       inset_shadow_sets.remove(id)
       tree.paint_map_clear(id.at, paint_map_inset_shadows)
     }
-  }) |> ignore
+  })
   self.bind(loc=loc, .InsetShadows, s, .Paint, fn(v) {
     if v.is_empty() {
       inset_shadow_sets.remove(id)

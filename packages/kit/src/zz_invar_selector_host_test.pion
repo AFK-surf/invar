@@ -40,10 +40,10 @@ test "kit: Selector sibling ui::Field in add_scope opens, puts virtual focus on 
       fn(k) { "Item \{k}" },
       fn(sv, s) {
         ref_s.v = Some(s)
-        let _ = s.trigger(sv, fn(v, _) {
+        s.trigger(sv, fn(v, _) {
           let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
         })
-        let _ = sv.box(fn(group) {
+        sv.box(fn(group) {
           s.add_scope(group)
           let _ = ui::field(
             group,
@@ -56,7 +56,7 @@ test "kit: Selector sibling ui::Field in add_scope opens, puts virtual focus on 
         sv.show(fn() { s.is_open() }, fn(p) {
           let _ = s.listbox(p, fn(l) {
             for k in [1, 2] {
-              let _ = s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+              s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
                 let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(28.0)))
               })
             }
@@ -137,7 +137,7 @@ test "kit: external add_scope chains pre-existing on_key and stops delegating af
     let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
     let _ = root.box(fn(ext_group) {
       // Pre-installed on_key that consumes Escape (returns true) and ignores ArrowDown (returns false)
-      let _ = ext_group.on_key(fn(k : view::Key) -> Bool {
+      ext_group.on_key(fn(k : view::Key) -> Bool {
         pre_calls.v = pre_calls.v + 1
         k.code == ui::key_escape
       })
@@ -194,7 +194,7 @@ test "kit: late-bound add_scope on already-mounted focused ui::Field upgrades to
   let empty_s : Option[headless::Selector[Int]] = None
   let ref_s = ui::ref_new(empty_s)
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(ext_group) {
+    root.box(fn(ext_group) {
       ref_ext.v = Some(ext_group)
       let _ = ui::field(
         ext_group,
@@ -220,7 +220,7 @@ test "kit: late-bound add_scope on already-mounted focused ui::Field upgrades to
           sv.show(fn() { s.is_open() }, fn(p) {
             let _ = s.listbox(p, fn(l) {
               for k in [1, 2] {
-                let _ = s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+                s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
                   let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(28.0)))
                 })
               }
@@ -287,9 +287,9 @@ test "kit: repeated Selector mount/unmount cycles on persistent external add_sco
   let empty_ext : Option[view::View] = None
   let ref_ext = ui::ref_new(empty_ext)
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(ext_group) {
+    root.box(fn(ext_group) {
       ref_ext.v = Some(ext_group)
-      let _ = ext_group.on_key(fn(_k : view::Key) -> Bool {
+      ext_group.on_key(fn(_k : view::Key) -> Bool {
         base_calls.v = base_calls.v + 1
         false
       })
@@ -376,7 +376,7 @@ test "kit: mounting/unmounting scoped Selector wakes 0 of 400 unrelated ui::Fiel
   let empty_scope : Option[view::View] = None
   let ref_scope = ui::ref_new(empty_scope)
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(other_box) {
+    root.box(fn(other_box) {
       let mut i = 0
       while i < 400 {
         let f = ui::Field::new(text="")
@@ -391,7 +391,7 @@ test "kit: mounting/unmounting scoped Selector wakes 0 of 400 unrelated ui::Fiel
         i = i + 1
       }
     })
-    let _ = root.box(fn(scope_box) {
+    root.box(fn(scope_box) {
       ref_scope.v = Some(scope_box)
       let f = ui::Field::new(text="al")
       let fv = ui::field(scope_box, f, label="Scoped", max_lines=1)
@@ -460,18 +460,18 @@ test "kit: scrolls_reused reparented row re-subscribes combobox_scope to new par
   let empty_s : Option[headless::Selector[Int]] = None
   let ref_s = ui::ref_new(empty_s)
   let t = ui::Tester::tree(fn(root : view::View) {
-    let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
-    let _ = root.scrolls_reused(
+    root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+    root.scrolls_reused(
       sc,
       fn() { keys_arr },
       fn(row : view::View, key : () -> Int) {
-        let _ = row.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
+        row.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
         let f = ui::Field::new(text="al")
         if row_field.v is None {
           row_field.v = Some(f)
           row_view.v = Some(row)
         }
-        let _ = ui::field(
+        ui::field(
           row,
           f,
           label="Probe",
@@ -503,7 +503,7 @@ test "kit: scrolls_reused reparented row re-subscribes combobox_scope to new par
           sv.show(fn() { s.is_open() }, fn(p) {
             let _ = s.listbox(p, fn(l) {
               for k in [1, 2] {
-                let _ = s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+                s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
                   let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(28.0)))
                 })
               }

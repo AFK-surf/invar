@@ -121,7 +121,7 @@ pub fn notice_opened() -> String {
 /// preserving live between-frame reads while preventing ABA skips and multi-subscriber missed wakeups.
 pub fn notice_permission_state() -> (Bool, String) {
   if poll_notice_permission() {
-    notices_said.perm_tick.get() |> ignore
+    notices_said.perm_tick.get()
     let now = hostapi::notice_permission_state()
     if Option::Some(now) != notices_said.last_arrived {
       notices_said.saw_other = true

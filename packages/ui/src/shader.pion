@@ -1045,7 +1045,7 @@ pub fn ShaderTarget::rev(self : ShaderTarget) -> Int {
 /// Stable virtual image URI for `View::image` (tracks reactive updates when read inside `View::Live::By`
 /// without allocating a new `images_said` entry per frame).
 pub fn ShaderTarget::src(self : ShaderTarget) -> String {
-  let _ = self.rev_sig.get()
+  self.rev_sig.get()
   if !self.alive || self.lid <= 0 {
     return ""
   }
@@ -1455,7 +1455,7 @@ pub fn GpuCanvas::new(owner : view::View, cap~ : Double = 2.0, float16~ : Bool =
     last_epoch: gpu_surface_epoch_sig.untracked(),
     last_scale: 0.0,
   }
-  let _ = owner.reacts(
+  owner.reacts(
     fn() { (gpu_surface_epoch(), owner.pixel_scale()) },
     fn(st) {
       let (ep, sc) = st
@@ -1470,7 +1470,7 @@ pub fn GpuCanvas::new(owner : view::View, cap~ : Double = 2.0, float16~ : Bool =
     },
     at_start=false,
   )
-  let _ = owner.owns(fn() -> Unit { c.drop() })
+  owner.owns(fn() -> Unit { c.drop() })
   c
 }
 
@@ -1550,7 +1550,7 @@ pub fn GpuCanvas::draw(
 pub fn GpuCanvas::show_in(self : GpuCanvas, v : view::View, fit~ : Int = 2) -> view::View {
   v.image(
     view::Live::By(fn() {
-      let _ = self.shown.get()
+      self.shown.get()
       match self.shown_t {
         Some(t) if t.is_alive() => {
           let s = t.src()

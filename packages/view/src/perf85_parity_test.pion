@@ -15,10 +15,9 @@ test "perf85: Lent O(1) teardown handles index 0, middle, last, and single-eleme
   for i in 0..<8 {
     let mut made = t.root()
     t.root().box(fn(v) {
-      v.lends(key, i * 100) |> ignore
+      v.lends(key, i * 100)
       made = v
     })
-    |> ignore
     vs.push(made)
   }
   v85_check(key.lenders.length() == 8, "8 lenders")
@@ -44,7 +43,7 @@ test "perf85: Lent O(1) teardown handles index 0, middle, last, and single-eleme
   let mut grand = t.root()
   vs[4].box(fn(ch) {
     ch.box(fn(g) { grand = g }) |> ignore
-  }) |> ignore
+  })
   v85_check(grand.lent(key) == Some(400), "multi-lender ancestor walk")
   for i in [2, 1, 5, 6] {
     vs[i].let_go()
@@ -64,15 +63,14 @@ test "perf85: paint_map_bits stays in sync with shown_bys, words_edges, and slot
   let mut child = t.root()
   t.root().box(fn(h) {
     host = h
-    h.height(.Is(Some(100.0))) |> ignore
+    h.height(.Is(Some(100.0)))
     h.box(fn(c) {
-      c.shown_by(h, fn(ht) { GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: ht * 0.5, corners: None } }) |> ignore
-      c.words_edge(.By(fn() { edge_sig.get() })) |> ignore
+      c.shown_by(h, fn(ht) { GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: ht * 0.5, corners: None } })
+      c.words_edge(.By(fn() { edge_sig.get() }))
       child = c
     })
     |> ignore
   })
-  |> ignore
   t.laid_out(200.0)
   let cid = child.id()
   v85_check(t.paint_map_has(cid.at, paint_map_shown_by), "shown_by bit set")
@@ -93,7 +91,7 @@ test "perf85: paint_map_bits stays in sync with shown_bys, words_edges, and slot
   let old_at = cid.at
   child.let_go()
   let mut recycled = t.root()
-  host.box(fn(v) { recycled = v }) |> ignore
+  host.box(fn(v) { recycled = v })
   v85_check(recycled.id().at == old_at, "slot recycled")
   v85_check(!t.paint_map_has(recycled.id().at, paint_map_shown_by), "recycled shown_by clean")
   v85_check(!t.paint_map_has(recycled.id().at, paint_map_words_edge), "recycled words_edge clean")
@@ -107,8 +105,8 @@ test "perf85: View::drawn_until matches drawn_while and clock_to compacts drawn_
   let t = Tree::new(fn(_) { () })
   let mut v1 = t.root()
   let mut v2 = t.root()
-  t.root().box(fn(v) { v1 = v }) |> ignore
-  t.root().box(fn(v) { v2 = v }) |> ignore
+  t.root().box(fn(v) { v1 = v })
+  t.root().box(fn(v) { v2 = v })
   t.at(100.0)
   t.logic = 100.0
   v85_check(v1.drawn_until(200.0) == v1.drawn_while(fn(x) { x < 200.0 }), "drawn_until 200 parity")

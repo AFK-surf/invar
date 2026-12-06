@@ -22,21 +22,21 @@ test "lg_glass_solid_degrades_cleanly_light_and_dark" {
     let search_field = ui::Field::new()
     let t = lg_case(
       fn(page : view::View) -> Unit {
-        let _ = page.box(fn(row : view::View) -> Unit {
-          let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          let _ = liquid_button_node(row, fn() { "Primary" }, fn() -> Unit { () })
-          let _ = liquid_button_node(row, fn() { "Tinted" }, fn() -> Unit { () }, tint=0x0066CCFFL)
+        page.box(fn(row : view::View) -> Unit {
+          row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_button_node(row, fn() { "Primary" }, fn() -> Unit { () })
+          liquid_button_node(row, fn() { "Tinted" }, fn() -> Unit { () }, tint=0x0066CCFFL)
           let _ = liquid_toggle_node(row, fn() { toggle_on.get() }, fn(v : Bool) -> Unit { toggle_on.set(v) }, fn() { "Wi-Fi" })
         })
-        let _ = page.box(fn(s : view::View) -> Unit {
-          let _ = s.width(view::Live::Is(Some(320.0)))
+        page.box(fn(s : view::View) -> Unit {
+          s.width(view::Live::Is(Some(320.0)))
           let _ = liquid_slider_node(s, fn() { slider_val.get() }, fn(v : Double) -> Unit { slider_val.set(v) }, fn() { "Volume" })
         })
-        let _ = page.box(fn(tabs_wrap : view::View) -> Unit {
-          let _ = tabs_wrap.width(view::Live::Is(Some(360.0)))
+        page.box(fn(tabs_wrap : view::View) -> Unit {
+          tabs_wrap.width(view::Live::Is(Some(360.0)))
           let _ = liquid_bottom_tabs_node(tabs_wrap, ["Home", "Explore", "Library"], fn() { tab_idx.get() }, fn(i : Int) -> Unit { tab_idx.set(i) }, label="Solid Tabs")
         })
-        let _ = liquid_collapsible_tabs_node(
+        liquid_collapsible_tabs_node(
           page,
           ["Home", "Browse", "Radio"],
           fn() { tab_idx.get() },
@@ -46,7 +46,7 @@ test "lg_glass_solid_degrades_cleanly_light_and_dark" {
           fn() -> Unit { () },
           label="Solid Collapsible Tabs",
         )
-        let _ = liquid_search_morph_node(
+        liquid_search_morph_node(
           page,
           search_field,
           fn() { smorph_exp.get() },
@@ -183,15 +183,15 @@ test "lg_controls_inputs_and_selection_components" {
   let fld = ui::Field::new(text="hello")
   let t = lg_case(
     fn(page : view::View) -> Unit {
-      let _ = page.box(fn(row : view::View) -> Unit {
-        let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
-        let _ = liquid_icon_button_node(
+      page.box(fn(row : view::View) -> Unit {
+        row.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+        liquid_icon_button_node(
           row,
           fn() { "Star" },
           fn(c : view::View, ink : () -> Int64) -> Unit { flight_icon(c, 18.0, ink) },
           fn() -> Unit { icon_clicks.v = icon_clicks.v + 1 },
         )
-        let _ = liquid_button_group_node(
+        liquid_button_group_node(
           row,
           fn() {
             [
@@ -200,14 +200,14 @@ test "lg_controls_inputs_and_selection_components" {
             ]
           },
         )
-        let _ = liquid_badge_node(row, fn() { "Active" }, tone=LiquidTone::Success, dot=true)
+        liquid_badge_node(row, fn() { "Active" }, tone=LiquidTone::Success, dot=true)
         let _ = liquid_count_badge_node(row, fn() { 12 }, tone=LiquidTone::Danger)
       })
-      let _ = liquid_segmented_node(page, fn() { ["Day", "Week", "Month"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=300.0)
-      let _ = liquid_text_field_node(page, fld, label=fn() { "Name" }, clearable=true)
-      let _ = liquid_checkbox_node(page, fn() { checked.get() }, fn(v : Bool) -> Unit { checked.set(v) }, fn() { "Agree" })
-      let _ = liquid_radio_group_node(page, fn() { ["One", "Two"] }, fn() { radio.get() }, fn(i : Int) -> Unit { radio.set(i) }, horizontal=true)
-      let _ = liquid_stepper_node(page, fn() { step_v.get() }, fn(v : Int) -> Unit { step_v.set(v) }, min=0, max=10, label=fn() { "Qty" })
+      liquid_segmented_node(page, fn() { ["Day", "Week", "Month"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=300.0)
+      liquid_text_field_node(page, fld, label=fn() { "Name" }, clearable=true)
+      liquid_checkbox_node(page, fn() { checked.get() }, fn(v : Bool) -> Unit { checked.set(v) }, fn() { "Agree" })
+      liquid_radio_group_node(page, fn() { ["One", "Two"] }, fn() { radio.get() }, fn(i : Int) -> Unit { radio.set(i) }, horizontal=true)
+      liquid_stepper_node(page, fn() { step_v.get() }, fn(v : Int) -> Unit { step_v.set(v) }, min=0, max=10, label=fn() { "Qty" })
       let _ = liquid_chip_node(page, fn() { "Swift" }, fn() -> Unit { chip_sel.set(!chip_sel.get()) }, selected=fn() { chip_sel.get() })
     },
     w=800.0,
@@ -233,11 +233,11 @@ test "lg_feedback_nav_toast_progress_disclosure_list_zero_nested_glass" {
   let disc_open = signals::signal(false)
   let t = lg_case(
     fn(page : view::View) -> Unit {
-      let _ = liquid_nav_bar_node(page, fn() { "Settings" }, subtitle=fn() { "iOS 27" })
-      let _ = liquid_toast_node(page, fn() { toast_on.get() }, fn() { "Saved" }, status=LiquidStatus::Success)
-      let _ = liquid_progress_bar_node(page, fn() { Some(0.6) }, label=fn() { "Upload" }, show_value=true)
-      let _ = liquid_progress_ring_node(page, fn() { Some(0.75) })
-      let _ = liquid_disclosure_node(
+      liquid_nav_bar_node(page, fn() { "Settings" }, subtitle=fn() { "iOS 27" })
+      liquid_toast_node(page, fn() { toast_on.get() }, fn() { "Saved" }, status=LiquidStatus::Success)
+      liquid_progress_bar_node(page, fn() { Some(0.6) }, label=fn() { "Upload" }, show_value=true)
+      liquid_progress_ring_node(page, fn() { Some(0.75) })
+      liquid_disclosure_node(
         page,
         fn() { "Advanced" },
         fn() { disc_open.get() },
@@ -273,7 +273,7 @@ test "lg_menu_open_select_and_zero_nested_glass" {
         fn(v : Bool) -> Unit { menu_open.set(v) },
         fn() { "Actions" },
         fn(tr : view::View, _d : headless::Disclosure) -> Unit {
-          let _ = tr.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          tr.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
           let _ = tr.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Actions"), look=words_at(15.0)) })
         },
         fn() {
@@ -312,7 +312,7 @@ test "lg_popover_open_and_zero_nested_glass" {
         fn(v : Bool) -> Unit { pop_open.set(v) },
         fn() { "Info" },
         fn(tr : view::View, _d : headless::Disclosure) -> Unit {
-          let _ = tr.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
+          tr.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
           let _ = tr.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Info"), look=words_at(15.0)) })
         },
         fn() { "Details" },
@@ -378,8 +378,8 @@ test "lg_button_compact_ghost_and_active" {
     let t = lg_case(
       fn(page : view::View) -> Unit {
         let _ = page.box(fn(row : view::View) -> Unit {
-          let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          let _ = liquid_button_node(row, fn() { "Default" }, fn() -> Unit { clicks.v = clicks.v + 1 })
+          row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_button_node(row, fn() { "Default" }, fn() -> Unit { clicks.v = clicks.v + 1 })
           let _ = liquid_button_node(
             row,
             fn() { "Compact" },
@@ -429,7 +429,7 @@ test "lg_toolbar_custom_spacing_divider_and_ghost_buttons" {
         let _ = liquid_toolbar_node(
           page,
           fn(bar : view::View) -> Unit {
-            let _ = liquid_button_node(
+            liquid_button_node(
               bar,
               fn() { "Select" },
               fn() -> Unit { tool.set(0) },
@@ -439,7 +439,7 @@ test "lg_toolbar_custom_spacing_divider_and_ghost_buttons" {
               pad_x=10.0,
               active=fn() { tool.get() == 0 },
             )
-            let _ = liquid_button_node(
+            liquid_button_node(
               bar,
               fn() { "Pen" },
               fn() -> Unit { tool.set(1) },
@@ -449,7 +449,7 @@ test "lg_toolbar_custom_spacing_divider_and_ghost_buttons" {
               pad_x=10.0,
               active=fn() { tool.get() == 1 },
             )
-            let _ = liquid_toolbar_divider(bar, height=18.0)
+            liquid_toolbar_divider(bar, height=18.0)
             let _ = liquid_button_node(
               bar,
               fn() { "Note" },
@@ -551,7 +551,7 @@ test "lg_menu_panel_header_dynamic_filter_and_escape" {
     let checked = signals::signal(false)
     let t = lg_case(
       fn(page : view::View) -> Unit {
-        let _ = liquid_button_node(
+        liquid_button_node(
           page,
           fn() { "Filter" },
           fn() -> Unit {
@@ -619,8 +619,8 @@ test "lg_menu_button_circle_and_capsule_morph" {
     let t = lg_case(
       fn(page : view::View) -> Unit {
         let _ = page.box(fn(row : view::View) -> Unit {
-          let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          let _ = liquid_menu_button_node(
+          row.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_menu_button_node(
             row,
             page,
             fn() { open_circle.get() },
@@ -718,11 +718,11 @@ test "lg_audit_glass_positive_single_layer_island" {
   ui::set_glass_solid(None)
   let t = lg_case(
     fn(page : view::View) -> Unit {
-      let _ = liquid_toolbar_node(
+      liquid_toolbar_node(
         page,
         fn(bar : view::View) -> Unit {
-          let _ = liquid_button_node(bar, fn() { "Alpha" }, fn() -> Unit { () }, flat=true, ghost=true, height=32.0, pad_x=10.0)
-          let _ = liquid_toolbar_divider(bar, height=18.0)
+          liquid_button_node(bar, fn() { "Alpha" }, fn() -> Unit { () }, flat=true, ghost=true, height=32.0, pad_x=10.0)
+          liquid_toolbar_divider(bar, height=18.0)
           let _ = liquid_button_node(bar, fn() { "Beta" }, fn() -> Unit { () }, flat=true, ghost=true, height=32.0, pad_x=10.0)
         },
         height=40.0,
@@ -747,7 +747,7 @@ test "lg_audit_glass_negative_detects_nested_glass" {
   let t = lg_case(
     fn(page : view::View) -> Unit {
       let _ = page.box(fn(outer : view::View) -> Unit {
-        let _ = outer
+        outer
         .width(view::Live::Is(Some(240.0)))
         .height(view::Live::Is(Some(120.0)))
         .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
@@ -781,7 +781,7 @@ test "lg_button_neutral_active_no_blue_fill" {
         let _ = liquid_toolbar_node(
           page,
           fn(bar : view::View) -> Unit {
-            let _ = liquid_button_node(
+            liquid_button_node(
               bar,
               fn() { "Bold" },
               fn() -> Unit { () },
@@ -868,8 +868,8 @@ test "lg_inputs_floating_glass_zero_resting_edge" {
     let f3 = ui::Field::new()
     let t = lg_case(
       fn(page : view::View) -> Unit {
-        let _ = liquid_text_field_node(page, f1, placeholder="Field")
-        let _ = liquid_search_bar_node(page, f2, placeholder="Floating Search")
+        liquid_text_field_node(page, f1, placeholder="Field")
+        liquid_search_bar_node(page, f2, placeholder="Floating Search")
         let _ = liquid_search_bar_node(page, f3, placeholder="Flat Search", flat=true)
       },
       dark=dark,
@@ -907,28 +907,28 @@ test "lg_all_floating_glass_surfaces_unified_no_resting_edge" {
     let f2 = ui::Field::new()
     let t = lg_case(
       fn(page : view::View) -> Unit {
-        let _ = page.box(fn(row1 : view::View) -> Unit {
-          let _ = row1.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          let _ = liquid_button_node(row1, fn() { "Btn" }, fn() -> Unit { () })
-          let _ = liquid_icon_button_node(
+        page.box(fn(row1 : view::View) -> Unit {
+          row1.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_button_node(row1, fn() { "Btn" }, fn() -> Unit { () })
+          liquid_icon_button_node(
             row1,
             fn() { "Icon" },
             fn(c : view::View, ink : () -> Int64) -> Unit { flight_icon(c, 16.0, ink) },
             fn() -> Unit { () },
           )
-          let _ = liquid_button_group_node(row1, fn() {
+          liquid_button_group_node(row1, fn() {
             [
               LiquidGroupAction::new(label=fn() { "G1" }, icon=fn(c, ink) { flight_icon(c, 14.0, ink) }, press=fn() { () }),
               LiquidGroupAction::new(label=fn() { "G2" }, icon=fn(c, ink) { flight_icon(c, 14.0, ink) }, press=fn() { () }),
             ]
           })
-          let _ = liquid_chip_node(row1, fn() { "Chip" }, fn() -> Unit { () })
+          liquid_chip_node(row1, fn() { "Chip" }, fn() -> Unit { () })
           let _ = liquid_stepper_node(row1, fn() { qty.get() }, fn(v : Int) -> Unit { qty.set(v) }, label=fn() { "Qty" })
         })
-        let _ = page.box(fn(row2 : view::View) -> Unit {
-          let _ = row2.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          let _ = liquid_segmented_node(row2, fn() { ["A", "B"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=180.0)
-          let _ = liquid_select_node(
+        page.box(fn(row2 : view::View) -> Unit {
+          row2.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_segmented_node(row2, fn() { ["A", "B"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=180.0)
+          liquid_select_node(
             row2,
             page,
             fn() { [LiquidSelectOption::new(label="Opt1"), LiquidSelectOption::new(label="Opt2")] },
@@ -945,20 +945,20 @@ test "lg_all_floating_glass_surfaces_unified_no_resting_edge" {
             fn() { [LiquidMenuEntry::item(label="One", on_select=fn() { () })] },
           )
         })
-        let _ = page.box(fn(row3 : view::View) -> Unit {
-          let _ = row3.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          let _ = row3.box(fn(w1 : view::View) -> Unit {
-            let _ = w1.width(view::Live::Is(Some(220.0)))
+        page.box(fn(row3 : view::View) -> Unit {
+          row3.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          row3.box(fn(w1 : view::View) -> Unit {
+            w1.width(view::Live::Is(Some(220.0)))
             let _ = liquid_text_field_node(w1, f1, placeholder="Text")
           })
           let _ = row3.box(fn(w2 : view::View) -> Unit {
-            let _ = w2.width(view::Live::Is(Some(220.0)))
+            w2.width(view::Live::Is(Some(220.0)))
             let _ = liquid_search_bar_node(w2, f2, placeholder="Search")
           })
         })
-        let _ = page.box(fn(row4 : view::View) -> Unit {
-          let _ = row4.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-          let _ = liquid_toolbar_node(row4, fn(bar : view::View) -> Unit {
+        page.box(fn(row4 : view::View) -> Unit {
+          row4.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_toolbar_node(row4, fn(bar : view::View) -> Unit {
             let _ = liquid_button_node(bar, fn() { "Tool" }, fn() -> Unit { () }, flat=true, ghost=true, height=32.0, pad_x=10.0)
           })
           let _ = liquid_panel_node(row4, fn(p : view::View) -> Unit {
@@ -968,7 +968,7 @@ test "lg_all_floating_glass_surfaces_unified_no_resting_edge" {
           }, floating=true)
         })
         let _ = page.box(fn(tabs_wrap : view::View) -> Unit {
-          let _ = tabs_wrap.width(view::Live::Is(Some(320.0)))
+          tabs_wrap.width(view::Live::Is(Some(320.0)))
           let _ = liquid_bottom_tabs_node(tabs_wrap, ["One", "Two"], fn() { tab_idx.get() }, fn(i : Int) -> Unit { tab_idx.set(i) }, label="Unified Tabs")
         })
       },
@@ -999,8 +999,8 @@ test "lg_glass_lift_surface_continuous_strength_and_solid_fallback" {
     let t = lg_case(
       fn(page : view::View) -> Unit {
         let _ = page.box(fn(card : view::View) -> Unit {
-          let _ = card.width(view::Live::Is(Some(320.0))).padding(view::Live::Is((16.0, 12.0, 16.0, 12.0)))
-          let _ = lg_glass_lift_surface(
+          card.width(view::Live::Is(Some(320.0))).padding(view::Live::Is((16.0, 12.0, 16.0, 12.0)))
+          lg_glass_lift_surface(
             card,
             fn() { progress.get() },
             18.0,
@@ -1255,7 +1255,7 @@ test "lg_bar_pill_group_concentric_single_glass_and_solid_fallback" {
         let _ = liquid_bar_pill_group_node(
           page,
           fn(pill : view::View) -> Unit {
-            let _ = liquid_button_node(
+            liquid_button_node(
               pill,
               fn() { "Share" },
               fn() -> Unit { clicks.v = clicks.v + 1 },
@@ -1333,10 +1333,10 @@ test "lg_capsule_lens_panel_and_collapsible_tabs_slide_invariants" {
   // 1. liquid_capsule_node + liquid_panel_shell_node + liquid_lens_overlay_node: zero hidden glass at rest
   let lens_sig = signals::signal(0.0)
   let t1 = lg_case(fn(p : view::View) -> Unit {
-    let _ = liquid_capsule_node(p, fn(c) {
+    liquid_capsule_node(p, fn(c) {
       let _ = c.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(36.0)))
     }, radius=Some(18.0))
-    let _ = liquid_panel_shell_node(p, fn(panel) {
+    liquid_panel_shell_node(p, fn(panel) {
       let _ = panel.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(80.0)))
     })
     liquid_lens_overlay_node(p, fn() { lens_sig.get() }, fn() { 30.0 }, width=fn() { 80.0 })
@@ -1391,7 +1391,7 @@ test "lg_capsule_lens_panel_and_collapsible_tabs_slide_invariants" {
   let tab_sel = signals::signal(0)
   let t3 = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(b) {
-      let _ = b.width(view::Live::Is(Some(460.0)))
+      b.width(view::Live::Is(Some(460.0)))
       let _ = liquid_bottom_tabs_node(
         b,
         ["A", "B", "C", "D"],
@@ -1492,7 +1492,7 @@ test "lg_segmented_auto_width_no_truncation_and_narrow_shrink" {
   let t3 = lg_case(
     fn(page : view::View) -> Unit {
       let _ = page.box(fn(narrow : view::View) -> Unit {
-        let _ = narrow.width(view::Live::Is(Some(90.0)))
+        narrow.width(view::Live::Is(Some(90.0)))
         let _ = liquid_segmented_node(narrow, fn() { ["Canvas", "Page"] }, fn() { sel3.get() }, fn(i : Int) -> Unit { sel3.set(i) })
       })
     },
@@ -1516,7 +1516,7 @@ fn seg_flat_sheet_case(dark : Bool, seg : signals::Signal[Int]) -> ui::Tester {
         fn() -> Unit { () },
         fn() { "Display" },
         fn(b : view::View) -> Unit {
-          let _ = liquid_segmented_node(
+          liquid_segmented_node(
             b,
             fn() { ["Day", "Week", "Month"] },
             fn() { seg.get() },
@@ -1524,7 +1524,7 @@ fn seg_flat_sheet_case(dark : Bool, seg : signals::Signal[Int]) -> ui::Tester {
             width=300.0,
             flat=true,
           )
-          let _ = b.box(fn(w : view::View) -> Unit {
+          b.box(fn(w : view::View) -> Unit {
             let _ = w.words(view::Live::Is("Applies to every calendar."), look=words_at(13.0))
           })
           let _ = b.box(fn(w : view::View) -> Unit {
@@ -1646,8 +1646,8 @@ test "lg_popover_button_neutral_active_avoids_blue_tint" {
     let t = lg_case(
       fn(page : view::View) -> Unit {
         let _ = page.box(fn(r : view::View) -> Unit {
-          let _ = r.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
-          let _ = liquid_popover_button_node(
+          r.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+          liquid_popover_button_node(
             r,
             page,
             fn() { open_a.get() },
@@ -1752,7 +1752,7 @@ test "lg_popover_button_rebuilt_in_a_list_while_open_leaves_one_layer" {
     fn(page : view::View) -> Unit {
       page_ref.v = Some(page)
       let _ = page.box(fn(bar : view::View) -> Unit {
-        let _ = bar.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+        bar.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
         // (a toolbar's item made anew as `gen` changes, its popover shown in the long-lived page)
         bar.pick(fn() { gen.get() }, fn(item : view::View, _g : Int) -> Unit {
           let _ = liquid_popover_button_node(
@@ -1808,7 +1808,7 @@ test "lg_compact_toggle_symmetric_36pt_hit_target_and_layout_width" {
     fn(page : view::View) -> Unit {
       let _ = page.box(fn(row : view::View) -> Unit {
         row_ref.v = Some(row)
-        let _ = row.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        row.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
         tog_ref.v = Some(liquid_toggle_node(
           row,
           fn() { on.get() },
@@ -2120,19 +2120,19 @@ test "lg_sheet_ios27_compact_root_hides_close_and_stepped_shows_back_and_close" 
     h=700.0,
   )
   tw.run_shown(springs_out)
-  let _ = require_drawn(tw, "Close", view::Role::Button)
+  require_drawn(tw, "Close", view::Role::Button)
   debug_assert(tw.drawn_by_name("Back", role=view::Role::Button).is_none(), "wide root sheet hides Back")
   step_w.set(1)
   tw.frame()
   tw.run_shown(springs_out)
   let wb = require_drawn(tw, "Back", view::Role::Button)
-  let _ = require_drawn(tw, "Close", view::Role::Button)
+  require_drawn(tw, "Close", view::Role::Button)
   assert_clean_tester(tw, "sheet-wide-stepped")
   tw.tap(wb.x + wb.w * 0.5, wb.y + wb.h * 0.5)
   tw.run_shown(springs_out)
   debug_assert(step_w.get() == 0, "wide stepped Back returns to root")
   debug_assert(tw.drawn_by_name("Back", role=view::Role::Button).is_none(), "wide Back hides at root")
-  let _ = require_drawn(tw, "Close", view::Role::Button)
+  require_drawn(tw, "Close", view::Role::Button)
   tw.dispose()
 
   // 8. Compact floating sheet with footer uses 16pt concentric pad (38 - 16 == 22pt pill, 0 corner_faults)

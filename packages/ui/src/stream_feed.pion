@@ -312,7 +312,7 @@ fn Feed::event(self : Feed, w : Array[String]) -> Unit {
       match dnum(3) {
         Some(ts) if num(4) != 0 => {
           while self.inside.length() > 0 && self.inside[0] <= ts {
-            collections::arr_remove(self.inside, 0) |> ignore
+            collections::arr_remove(self.inside, 0)
           }
           self.held.push((i, ts))
           self.pump()

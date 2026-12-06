@@ -48,7 +48,7 @@ test "mid-paint view_rephase dispatches batch glyphs_ahead on Windows only and s
   let t = Tester::new(fn(_c) { () }, w=400.0, h=120.0, scale=2.0, platform=3)
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(400.0))).padding(view::Live::Is((16.0, 0.0, 0.0, 0.0)))
+      p.width(view::Live::Is(Some(400.0))).padding(view::Live::Is((16.0, 0.0, 0.0, 0.0)))
       let _ = p.box(fn(v) { let _ = v.words(view::Live::Is(sample), look=look) })
     })
   })
@@ -94,7 +94,7 @@ test "mid-paint view_rephase dispatches batch glyphs_ahead on Windows only and s
   let t_nonwin = Tester::new(fn(_c) { () }, w=400.0, h=120.0, scale=2.0, platform=1)
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(400.0))).padding(view::Live::Is((16.0, 0.0, 0.0, 0.0)))
+      p.width(view::Live::Is(Some(400.0))).padding(view::Live::Is((16.0, 0.0, 0.0, 0.0)))
       let _ = p.box(fn(v) { let _ = v.words(view::Live::Is(sample), look=look) })
     })
   })
@@ -125,9 +125,9 @@ test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blo
   )
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(361.0)))
+      p.width(view::Live::Is(Some(361.0)))
       // Centered plain text: painted ox + dx differs from left-aligned layout origin prediction.
-      let _ = p.box(fn(v) {
+      p.box(fn(v) {
         let _ = v
           .width(view::Live::Is(Some(361.0)))
           .words_centered(view::Live::Is(true))
@@ -174,10 +174,10 @@ test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blo
 }
 
 test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, and undoes tiny (< 4) marks" {
-  let look = view::WordsLook::{ ..view::words_plain, size: 15.0, line: 22.0, wrap: false }
+  let _look = view::WordsLook::{ ..view::words_plain, size: 15.0, line: 22.0, wrap: false }
   let asked : Array[Int] = []
   let seen_indices : Array[Int] = []
-  let t = Tester::new(fn(_c) { () }, w=300.0, h=120.0, scale=2.0, platform=3)
+  let _t = Tester::new(fn(_c) { () }, w=300.0, h=120.0, scale=2.0, platform=3)
   // 1. Tiny batch (< 4) undoes optimistic paint_ahead_asked marks so a larger block later in the frame can batch them;
   //    batch >= 4 dispatches in reverse order so workers meet UI scan in the middle.
   fake_ahead.v = Some(asked)
@@ -220,7 +220,7 @@ test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, a
   fake_ahead_paint_count.v = 0
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(361.0)))
+      p.width(view::Live::Is(Some(361.0)))
       let _ = p.box(fn(v) {
         let _ = v
           .width(view::Live::Is(Some(361.0)))
@@ -253,7 +253,7 @@ test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, a
   fake_ahead_paint_count.v = 0
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(361.0)))
+      p.width(view::Live::Is(Some(361.0)))
       let _ = p.box(fn(v) {
         let _ = v
           .width(view::Live::Is(Some(361.0)))
@@ -284,7 +284,7 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   paint_ahead_clear()
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(400.0))).padding(view::Live::By(fn() { (shift_x.get(), 0.0, 0.0, 0.0) }))
+      p.width(view::Live::Is(Some(400.0))).padding(view::Live::By(fn() { (shift_x.get(), 0.0, 0.0, 0.0) }))
       let _ = p.box(fn(v) { let _ = v.words(view::Live::Is("NonWindowsNoMidPaintPrewarm"), look=look) })
     })
   })
@@ -387,7 +387,7 @@ test "mid-paint prewarm skips transparent rich runs and vertically clipped block
   fake_ahead_paint_count.v = 0
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(361.0)))
+      p.width(view::Live::Is(Some(361.0)))
       let _ = p.box(fn(v) {
         let _ = v
           .width(view::Live::Is(Some(361.0)))
@@ -416,7 +416,7 @@ test "mid-paint prewarm skips transparent rich runs and vertically clipped block
   fake_ahead_paint_count.v = 0
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(361.0)))
+      p.width(view::Live::Is(Some(361.0)))
       let _ = p.box(fn(v) {
         let _ = v
           .width(view::Live::Is(Some(361.0)))
@@ -472,7 +472,7 @@ test "mid-paint view_rephase dispatches only phase-changed glyphs and skips unch
   )
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(400.0))).padding(view::Live::Is((16.0, 0.0, 0.0, 0.0)))
+      p.width(view::Live::Is(Some(400.0))).padding(view::Live::Is((16.0, 0.0, 0.0, 0.0)))
       let _ = p.box(fn(v) { let _ = v.words(view::Live::Is(sample), look=look) })
     })
   })
@@ -529,19 +529,19 @@ test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in 
   let scans_before = paint_ahead_scans.v
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(120.0))).clip()
+      p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(120.0))).clip()
       // 3 visible tiny (< 4 glyph) blocks + 1 visible rich block (no fixed height so layout measures all of them).
-      let _ = p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{7532}\u{4E59}"), look=look) })
-      let _ = p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{4E19}\u{4E01}"), look=look) })
-      let _ = p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{620A}\u{5DF1}"), look=look) })
-      let _ = p.box(fn(v) {
+      p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{7532}\u{4E59}"), look=look) })
+      p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{4E19}\u{4E01}"), look=look) })
+      p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{620A}\u{5DF1}"), look=look) })
+      p.box(fn(v) {
         let _ = v
           .width(view::Live::Is(Some(320.0)))
           .shrink(view::Live::Is(0.0))
           .words_runs(view::Live::Is([view::words_run("\u{5E9A}\u{8F9B}"), view::words_run("\u{58EC}\u{7678}", weight=700)]), look=look)
       })
       // Spacer pushing the clipped block below the 120pt clip box.
-      let _ = p.box(fn(v) { let _ = v.height(view::Live::Is(Some(40.0))).shrink(view::Live::Is(0.0)) })
+      p.box(fn(v) { let _ = v.height(view::Live::Is(Some(40.0))).shrink(view::Live::Is(0.0)) })
       let _ = p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{5C4F}\u{5916}\u{9690}\u{85CF}\u{6587}\u{5B57}\u{4E0D}\u{4F1A}\u{88AB}\u{63D0}\u{6743}"), look=look) })
     })
   })
@@ -597,21 +597,21 @@ test "Windows view_paint_ahead_visible preserves exact phase across fractional h
   t.check_looks(false)
   set_view_app(fn(root) {
     let _ = root.box(fn(p) {
-      let _ = p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(220.0)))
+      p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(220.0)))
       // Sibling ground changes on frame 2 to force `need_prescan == true` while scrolls stay active.
-      let _ = p.box(fn(dot) {
+      p.box(fn(dot) {
         let _ = dot
           .width(view::Live::Is(Some(10.0)))
           .height(view::Live::Is(Some(10.0)))
           .ground(view::Live::By(fn() { if ping.get() == 0 { 0x112233FFL } else { 0x445566FFL } }))
       })
       // Horizontal scroll (`Scroll::across`, uses `drawn_off`) at fractional 0.3px offset.
-      let _ = p.box(fn(h) {
+      p.box(fn(h) {
         let _ = h
           .width(view::Live::Is(Some(300.0)))
           .height(view::Live::Is(Some(60.0)))
           .scrolls(h_scroll, fn(held) {
-            let _ = held.row(view::Live::Is(true))
+            held.row(view::Live::Is(true))
             let _ = held.box(fn(r) {
               let _ = r.width(view::Live::Is(Some(500.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{6A2A}\u{5411}\u{6EDA}\u{52A8}\u{975E}\u{6574}\u{50CF}\u{7D20}\u{504F}\u{79FB}\u{6D4B}\u{8BD5}abcdefg"), look=look)
             })
@@ -624,7 +624,7 @@ test "Windows view_paint_ahead_visible preserves exact phase across fractional h
           .height(view::Live::Is(Some(120.0)))
           .clips(view::Live::Is(true))
           .scrolls(v_scroll, fn(held) {
-            let _ = held.box(fn(r) {
+            held.box(fn(r) {
               let _ = r.width(view::Live::Is(Some(300.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{7EB5}\u{5411}\u{5206}\u{7EC4}\u{5217}\u{8868}\u{9884}\u{626B}\u{76F8}\u{4F4D}\u{6D4B}\u{8BD5}012345"), look=look)
             })
             let _ = held.box(fn(r) { let _ = r.height(view::Live::Is(Some(240.0))).shrink(view::Live::Is(0.0)) })

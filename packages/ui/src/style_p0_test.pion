@@ -287,7 +287,7 @@ test "p0-2a: css_read rejections and 0-based UTF-8 byte offsets" {
 }
 
 test "p0-2a: reactive style_words/style_ink/style_tabular/style_cut/style_fills/style_centered across dual windows and offscreen tree" {
-  let _ = windows_reset()
+  windows_reset()
 
   let st = text_style(
     size=TextSize::Body,
@@ -372,11 +372,11 @@ test "p0-2a: reactive style_words/style_ink/style_tabular/style_cut/style_fills/
     measure_runs_least=host_runs_least_measure,
   )
 
-  let _ = encode_tree_scene(off_tree, 400.0, 600.0, 1.0, 10.0)
+  encode_tree_scene(off_tree, 400.0, 600.0, 1.0, 10.0)
   debug_assert(off_size.v == 14.0 && off_balance.v, "offscreen 400px resolves narrow TextSize::Sm & balance=true")
   debug_assert(off_cut.v && !off_fills.v && off_centered.v && p0_2a_bool_eq(off_tabular.v, true), "offscreen 400px resolves narrow cut/fills/centered/tabular")
 
-  let _ = encode_tree_scene(off_tree, 1000.0, 600.0, 1.0, 26.0)
+  encode_tree_scene(off_tree, 1000.0, 600.0, 1.0, 26.0)
   debug_assert(off_size.v == 16.0 && !off_balance.v, "offscreen 1000px resolves wide TextSize::Body & balance=false")
   debug_assert(!off_cut.v && off_fills.v && !off_centered.v && p0_2a_bool_eq(off_tabular.v, false), "offscreen 1000px resolves wide flags")
 
@@ -387,7 +387,7 @@ test "p0-2a: reactive style_words/style_ink/style_tabular/style_cut/style_fills/
   off_tree.dispose()
   clear_tree_theme()
   t.dispose()
-  let _ = windows_reset()
+  windows_reset()
 }
 
 test "p0-2a: css_read extreme exponent, exact Int64::min, and recursion depth bounds" {
@@ -442,7 +442,7 @@ test "p0-2a: css_read extreme exponent, exact Int64::min, and recursion depth bo
 }
 
 test "p0-2a: secondary dark window callbacks and offscreen tree retain owner theme from light main window" {
-  let _ = windows_reset()
+  windows_reset()
   let w0 = Tester::tree(fn(_ : view::View) { () }, w=1000.0, h=600.0)
   set_tree_theme(fn() { Theme::light() })
   set_narrow_enabled(false)
@@ -469,7 +469,7 @@ test "p0-2a: secondary dark window callbacks and offscreen tree retain owner the
     set_tree_theme(fn() { Theme::dark() })
     set_narrow_enabled(true)
     stop.v = signals::effect(fn() {
-      let _ = revision.get()
+      revision.get()
       let mut bits = 0
       if style_words(st).weight == 700 { bits += 1 }
       if style_ink(st) == Theme::dark().accent { bits += 2 }
@@ -507,14 +507,14 @@ test "p0-2a: secondary dark window callbacks and offscreen tree retain owner the
 
   // Offscreen tree created in secondary dark narrow-enabled window keeps both theme and narrow policy
   let off = trees[0]
-  let _ = encode_tree_scene(off, 400.0, 200.0, 1.0, 10.0)
+  encode_tree_scene(off, 400.0, 200.0, 1.0, 10.0)
   let mut small = ""
   for d in off.drawn() {
     if d.words != "" {
       small = d.words
     }
   }
-  let _ = encode_tree_scene(off, 900.0, 200.0, 1.0, 20.0)
+  encode_tree_scene(off, 900.0, 200.0, 1.0, 20.0)
   let mut wide = ""
   for d in off.drawn() {
     if d.words != "" {
@@ -528,10 +528,10 @@ test "p0-2a: secondary dark window callbacks and offscreen tree retain owner the
   set_tree_theme(fn() { if dark_sig.get() { Theme::dark() } else { Theme::light() } })
   let layout_runs = signals::ref_new(0)
   let stop_layout = signals::effect(fn() {
-    let _ = style_cut(st)
-    let _ = style_fills(st)
-    let _ = style_tabular(st)
-    let _ = style_centered(st)
+    style_cut(st)
+    style_fills(st)
+    style_tabular(st)
+    style_centered(st)
     layout_runs.v = layout_runs.v + 1
   })
   debug_assert(layout_runs.v == 1, "layout effect runs once initially")
@@ -546,7 +546,7 @@ test "p0-2a: secondary dark window callbacks and offscreen tree retain owner the
   // style_words and style_ink each in an effect of its own, so neither hides the other losing its subscription.
   let look_runs = signals::ref_new(0)
   let stop_look = signals::effect(fn() {
-    let _ = style_words(st)
+    style_words(st)
     look_runs.v = look_runs.v + 1
   })
   let ink_runs = signals::ref_new(0)
@@ -566,10 +566,10 @@ test "p0-2a: secondary dark window callbacks and offscreen tree retain owner the
   // Registered with the narrow policy on, so the old tracked tree_narrow() would read the window's width here.
   let layout_enabled_runs = signals::ref_new(0)
   let stop_layout_enabled = signals::effect(fn() {
-    let _ = style_cut(st)
-    let _ = style_fills(st)
-    let _ = style_tabular(st)
-    let _ = style_centered(st)
+    style_cut(st)
+    style_fills(st)
+    style_tabular(st)
+    style_centered(st)
     layout_enabled_runs.v = layout_enabled_runs.v + 1
   })
   debug_assert(layout_enabled_runs.v == 1, "layout effect with narrow policy on runs once initially")
@@ -602,11 +602,11 @@ test "p0-2a: secondary dark window callbacks and offscreen tree retain owner the
   off.dispose()
   clear_tree_theme()
   w0.dispose()
-  let _ = windows_reset()
+  windows_reset()
 }
 
 test "p0-2a: layout-time style helpers read narrow and theme untracked while a box is made (strict read)" {
-  let _ = windows_reset()
+  windows_reset()
   let st = text_style(
     w=Len::Full,
     weight=Weight::Normal,
@@ -625,7 +625,7 @@ test "p0-2a: layout-time style helpers read narrow and theme untracked while a b
   let open = signals::signal(false)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(b : view::View) {
+      root.box(fn(b : view::View) {
         first.push((signals::untracked(fn() { tree_narrow() }), helpers()))
         let _ = b.words(view::Live::By(fn() { "w\{style_words(st).weight}" }))
       })
@@ -666,5 +666,5 @@ test "p0-2a: layout-time style helpers read narrow and theme untracked while a b
   t.dispose()
   clear_tree_theme()
   set_narrow_enabled(false)
-  let _ = windows_reset()
+  windows_reset()
 }

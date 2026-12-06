@@ -813,7 +813,7 @@ pub fn Ctx::unfocus(self : Ctx) -> Unit {
 ///|
 /// Whether a field has the keyboard.
 pub fn Ctx::field_focused(self : Ctx) -> Bool {
-  hand.focus_id.get() |> ignore
+  hand.focus_id.get()
   self.focus != 0 && self.editors.contains(self.focus)
 }
 
@@ -1252,7 +1252,7 @@ fn Ctx::sel_walk(self : Ctx, i : Int, at : Array[Int], layer : Int, x0 : Double,
   while k >= 0 {
     at.push(self.node_place(k))
     self.sel_walk(k, at, layer, x0, y0, x1, y1, alpha, out)
-    at.pop() |> ignore
+    at.pop()
     k = self.nodes[k].next
   }
 }
@@ -1520,10 +1520,10 @@ fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
 /// this frame lays the page out (a list scrolled under it by the wheel, words come), drawn so in this frame.
 fn Ctx::select_after_layout(self : Ctx) -> Unit {
   // (read so: hand.pion)
-  hand.down.get() |> ignore
+  hand.down.get()
   // (the window's tree's: as each frame lays it out, view_frame)
   if picked.dragging && self.down && !tree_picking() {
-    hand.pointer.get() |> ignore
+    hand.pointer.get()
     self.select_to(self.px, self.py)
   }
   self.select_edge()

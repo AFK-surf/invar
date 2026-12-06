@@ -176,7 +176,7 @@ fn SliceIds::lent_to(self : SliceIds, v : View, at : PlaceAt, sid : () -> Int, t
       put(kid)
     }, at_start=false)
   }
-  v.owns(fn() { take(of.v) }) |> ignore
+  v.owns(fn() { take(of.v) })
   let tree = v.tree
   v.lends(list_item_lent, ListItemLent::{
     pointed: fn() {

@@ -7,7 +7,7 @@ import "view"
 fn marked_field_tester(f : Field, w : Double, max_lines~ : Int = 1) -> Tester {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(w)))
+      b.width(view::Live::Is(Some(w)))
       let _ = field(b, f, max_lines=max_lines, label="Input")
     })
   })
