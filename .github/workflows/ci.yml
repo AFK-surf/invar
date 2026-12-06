@@ -275,6 +275,7 @@ jobs:
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
             target/ios-host/apple_render_veil_test
+            target/ios-host/apple_render_batch_test
             target/ios-host/apple_views_test
             target/ios-host/apple_stream_ack_test
             target/ios-host/app_calls_post_utf8_test
@@ -587,6 +588,7 @@ jobs:
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
             target/ios-host/apple_render_veil_test
+            target/ios-host/apple_render_batch_test
             target/ios-host/apple_views_test
             target/ios-host/apple_stream_ack_test
             target/ios-host/app_calls_post_utf8_test

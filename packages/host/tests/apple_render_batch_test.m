@@ -1,0 +1,784 @@
+// Metal renderer: glass blurs written straight into their slot (blur_into, the same texels to the byte as the level
+// they were left in), the glass groups a missed capture finds unchanged after it captured in the same break of the
+// frame's pass (encode's lookahead: fewer passes and copies, the frame to the byte the same), adaptive glass's
+// settling ended once its state is read back as left as it was (ad_conv_serial: the frames after it the same, fewer
+// of them), and a settle step's frame taken over by the app's not counted as dropped:
+//   cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+//     packages/host/tests/apple_render_batch_test.m \
+//     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+//     -o target/apple_render_batch_test && target/apple_render_batch_test
+#include <objc/runtime.h>
+#include <stdio.h>
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#import "apple_render.m"
+#pragma clang diagnostic pop
+
+id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
+id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
+int mb_views_take_moved(void) { return 0; }
+int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
+int mb_views_count(void) { return 0; }
+void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
+void mb_text_set_scale(double scale) { (void)scale; }
+void mb_text_flush_ahead(void) {}
+
+static int failed;
+
+#define CHECK(c)                                                      \
+  do {                                                                \
+    if (!(c)) {                                                       \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      failed++;                                                       \
+    }                                                                 \
+  } while (0)
+
+// (the encoders a frame makes, counted as the command buffers make them)
+static long n_enc, n_blit;
+static IMP orig_enc, orig_blit;
+static id count_enc(id self, SEL cmd, MTLRenderPassDescriptor *d) {
+  n_enc++;
+  return ((id(*)(id, SEL, MTLRenderPassDescriptor *))orig_enc)(self, cmd, d);
+}
+static id count_blit(id self, SEL cmd) {
+  n_blit++;
+  return ((id(*)(id, SEL))orig_blit)(self, cmd);
+}
+static void count_encoders(void) {
+  Class c = object_getClass([queue commandBuffer]);
+  orig_enc = method_setImplementation(class_getInstanceMethod(c, @selector(renderCommandEncoderWithDescriptor:)),
+                                      (IMP)count_enc);
+  orig_blit = method_setImplementation(class_getInstanceMethod(c, @selector(blitCommandEncoder)), (IMP)count_blit);
+}
+
+// (a private texture's top left w × h read back, bpp bytes a texel: the caller frees it)
+static uint8_t *read_region(id<MTLTexture> t, int w, int h, int bpp) {
+  id<MTLBuffer> b = [dev newBufferWithLength:(NSUInteger)w * h * bpp options:MTLResourceStorageModeShared];
+  id<MTLCommandBuffer> cb = [queue commandBuffer];
+  id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+  [bl copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+             toBuffer:b destinationOffset:0 destinationBytesPerRow:(NSUInteger)w * bpp
+  destinationBytesPerImage:(NSUInteger)w * h * bpp];
+  [bl endEncoding];
+  [cb commit];
+  [cb waitUntilCompleted];
+  uint8_t *px = malloc((size_t)w * h * bpp);
+  memcpy(px, b.contents, (size_t)w * h * bpp);
+  return px;
+}
+
+// The blur as it was made before blur_into (each pass into the levels, left in grab_blurred): the reference.
+static void blur_ref(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) {
+  ensure_levels(m->w, m->h, (int)target.width, (int)target.height);
+  id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+  [bl copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(m->px0, m->py0, 0)
+           sourceSize:MTLSizeMake(m->w, m->h, 1) toTexture:lv[0] destinationSlice:0 destinationLevel:0
+    destinationOrigin:MTLOriginMake(0, 0, 0)];
+  [bl endEncoding];
+  int lw[4], lh[4];
+  grab_levels(m, lw, lh);
+  int k = m->k;
+  if (m->dual_scale) {
+    ensure_ltmp(lw[k], lh[k]);
+    for (int j = 1; j <= 3; j++) {
+      post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
+    }
+    float wsp = (m->dual_wsp > 0.0f ? m->dual_wsp : 14.0f) * (float)at_scale;
+    float wsk = wsp / 8.0f;
+    float wpre = 0.75f * (1.0f - 1.0f / 64.0f) / 3.0f + 1.0f / 6.0f;
+    float wsg = sqrtf(fmaxf(wsk * wsk - wpre, 0.0f));
+    if (wsg > 0.3f) {
+      post_pass(cb, lv[3], lw[3], lh[3], ltmp, lw[3], lh[3], 6, wsg, 1, 0, NULL);
+      post_pass(cb, ltmp, lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1, NULL);
+    }
+    MBContained dual;
+    memset(&dual, 0, sizeof dual);
+    float d3 = (float)(1 << (3 - k));
+    float tw3 = (float)lv[3].width, th3 = (float)lv[3].height;
+    dual.rs[0] = 1.0f / (d3 * tw3); dual.rs[1] = 1.0f / (d3 * th3);
+    dual.rs[2] = 1.0f / tw3;        dual.rs[3] = 1.0f / th3;
+    dual.rc[0] = ((float)lw[3] - 0.5f) / tw3;
+    dual.rc[1] = ((float)lh[3] - 0.5f) / th3;
+    dual.rc[2] = 1.0f - m->dual_w;
+    dual.rc[3] = k > 0 ? 0.277f : 0.0f;
+    float dual_cut = k > 0 ? 0.55f : 0.3f;
+    if (m->sg > dual_cut) {
+      post_pass(cb, lv[k], lw[k], lh[k], ltmp, lw[k], lh[k], 2, m->sg, 1, 0, NULL);
+      post_pass(cb, ltmp, lw[k], lh[k], lv[k], lw[k], lh[k], 5, m->sg, 0, 1, &dual);
+    } else {
+      post_pass(cb, lv[k], lw[k], lh[k], ltmp, lw[k], lh[k], 5, 0.0f, 0, 0, &dual);
+    }
+    return;
+  }
+  if (m->progressive) {
+    ensure_ltmp(lw[0], lh[0]);
+    float prev_var = 0.0f;
+    for (int j = 1; j <= k; j++) {
+      post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
+      float target_px = powf(fmaxf(m->sp, 1.0f), (float)j / (float)k);
+      float have_var = prev_var + 0.75f * (float)(1 << (2 * j - 2));
+      float need_var = fmaxf(target_px * target_px - have_var, 0.0f);
+      float sg_j = sqrtf(need_var) / (float)(1 << j);
+      if (sg_j > 0.3f) {
+        post_pass(cb, lv[j], lw[j], lh[j], ltmp, lw[j], lh[j], 2, sg_j, 1, 0, NULL);
+        post_pass(cb, ltmp, lw[j], lh[j], lv[j], lw[j], lh[j], 2, sg_j, 0, 1, NULL);
+      }
+      prev_var = fmaxf(have_var, target_px * target_px);
+    }
+    float sc = (float)at_scale;
+    MBContained prog;
+    memset(&prog, 0, sizeof prog);
+    prog.map[0] = (float)m->px0 / sc; prog.map[1] = (float)m->py0 / sc;
+    prog.map[2] = 1.0f / sc; prog.map[3] = 1.0f / sc;
+    for (int i = 0; i < 4; i++) { prog.box[i] = m->fade[i]; prog.rr[i] = m->fadex[i]; }
+    prog.clip[0] = m->sp; prog.clip[1] = (float)k;
+    float *ms[4] = {prog.rc, prog.rs, prog.outer, prog.orc};
+    for (int j = 0; j < 4; j++) {
+      float dj = (float)(1 << j), tw = (float)lv[j].width, th = (float)lv[j].height;
+      ms[j][0] = 1.0f / (dj * tw); ms[j][1] = 1.0f / (dj * th);
+      ms[j][2] = ((float)lw[j] - 0.5f) / tw; ms[j][3] = ((float)lh[j] - 0.5f) / th;
+    }
+    MTLScissorRect sc_vis = {(NSUInteger)m->vis_x, (NSUInteger)m->vis_y, (NSUInteger)m->vis_w, (NSUInteger)m->vis_h};
+    post_pass_ex(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 4, 0, 0, 0, &prog, 0, &sc_vis);
+    return;
+  }
+  if (m->contained) {
+    ensure_ltmp(lw[0], lh[0]);
+    post_pass(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 3, 0, 0, 0, &m->edge);
+  }
+  for (int j = 1; j <= k; j++) post_pass(cb, j == 1 && m->contained ? ltmp : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
+  if (m->sg > 0.3f) {
+    id<MTLTexture> from = grab_blurred(m);
+    if (!(m->contained && k == 0)) ensure_ltmp(lw[k], lh[k]);
+    id<MTLTexture> tmp = m->contained && k == 0 ? lv[0] : ltmp;
+    post_pass(cb, from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m->sg, 1, 0, NULL);
+    post_pass(cb, tmp, lw[k], lh[k], from, lw[k], lh[k], 2, m->sg, 0, 1, NULL);
+  }
+}
+
+typedef struct {
+  double *d;
+  int n, cap;
+  double W, H;
+} Scene;
+
+static double *add(Scene *s, double x, double y, double w, double h, int kind, double r, double g, double b,
+                   double tid) {
+  if (s->n >= s->cap) {
+    s->cap = s->cap ? s->cap * 2 : 128;
+    s->d = realloc(s->d, (size_t)s->cap * MB_INST * sizeof(double));
+  }
+  double *d = s->d + (size_t)s->n++ * MB_INST;
+  memset(d, 0, MB_INST * sizeof(double));
+  d[0] = x; d[1] = y; d[2] = w; d[3] = h; d[5] = kind;
+  d[8] = r; d[9] = g; d[10] = b; d[11] = 1.0;
+  d[18] = s->W; d[19] = s->H;
+  d[20] = tid;
+  return d;
+}
+
+// a page of rounded marks scrolled by y
+static void page(Scene *s, double y, double bg) {
+  add(s, 0, 0, s->W, s->H, 0, bg, bg, bg, 0);
+  for (int i = 0; i < 24; i++) {
+    double yy = 8 + i * 34 - y;
+    if (yy > s->H + 40 || yy < -40) continue;
+    int me = i % 3 == 0;
+    double bw = 90 + (i * 41) % (int)(s->W * 0.5);
+    double *d = add(s, me ? s->W - bw - 10 : 10, yy, bw, 26, 0, me ? 0.1 : 0.85, me ? 0.45 : 0.85, me ? 0.95 : 0.9, 0);
+    d[4] = 12;
+  }
+}
+
+static double *liquid(Scene *s, double x, double y, double w, double h, double blur, double tint, double tid) {
+  double *c = add(s, x, y, w, h, 6, 1, 1, 1, tid);
+  c[4] = h * 0.5; c[6] = 1; c[7] = blur; c[11] = tint; c[14] = -1; c[15] = 1; c[21] = 4;
+  return c;
+}
+
+static double *frosted(Scene *s, double x, double y, double w, double h, double blur, double tid) {
+  double *c = add(s, x, y, w, h, 5, 0.9, 0.9, 0.95, tid);
+  c[4] = 10; c[6] = 1; c[7] = blur; c[11] = 0.35; c[15] = 1;
+  return c;
+}
+
+static void floats_of(const Scene *s, float *f) {
+  for (int i = 0; i < s->n * MB_INST; i++) f[i] = (float)s->d[i];
+}
+
+// 1. Each kind of blur written straight into a texture of another size: the same bytes as the level it was left in.
+static void test_blur_into(void) {
+  int f0 = failed;
+  const double sc = 3;
+  mb_render_init_offscreen(400, 300, sc);
+  Scene s = {.W = 400, .H = 300};
+  page(&s, 0, 0.97);
+  mb_host_render_dirty(0, 0, 400, 300);
+  double tm[2];
+  mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
+  int tw = (int)off_target.width, th = (int)off_target.height;
+  at_w = 400; at_h = 300; at_scale = sc; at_through_n = 0;
+  enum { DUAL_WIDE, DUAL_NARROW, PROGRESSIVE, CONTAINED_RAW, CONTAINED_BLUR, GAUSS_FULL, HALVED_ONLY, HALVED_GAUSS,
+         RAW_COPY, N_MODES };
+  int seen[N_MODES] = {0};
+  const double blurs[] = {0.05, 0.1, 0.3, 0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 10.0, 20.0};
+  const double tints[] = {0.1, 0.25, 0.404, 0.6};
+  int cases = 0;
+  for (int scale_i = 1; scale_i <= 3; scale_i++) {
+    at_scale = scale_i;
+    for (int shape = 0; shape < 4; shape++)
+      for (int bi = 0; bi < 13; bi++)
+        for (int ti = 0; ti < (shape == 3 ? 4 : 1); ti++) {
+          Scene g = {.W = 400, .H = 300};
+          double *a = shape == 3 ? liquid(&g, 60, 40, 170, 60, blurs[bi], tints[ti], -1)
+                                 : frosted(&g, 50, 60, 200, 120, blurs[bi], -1);
+          if (shape == 1) a[7] = -blurs[bi];  // contained
+          if (shape == 2) a[22] = -1;         // progressive
+          float f[MB_INST];
+          floats_of(&g, f);
+          Grab m;
+          if (!grab_of_with_donors(&m, f, 0, 1, 1, tw, th, NULL)) continue;
+          int k = m.k, mode;
+          float dual_cut = k > 0 ? 0.55f : 0.3f;
+          if (m.dual_scale) mode = m.sg > dual_cut ? DUAL_WIDE : DUAL_NARROW;
+          else if (m.progressive) mode = PROGRESSIVE;
+          else if (m.contained) mode = (k == 0 && m.sg <= 0.3f) ? CONTAINED_RAW : CONTAINED_BLUR;
+          else if (k == 0) mode = m.sg > 0.3f ? GAUSS_FULL : RAW_COPY;
+          else mode = m.sg > 0.3f ? HALVED_GAUSS : HALVED_ONLY;
+          seen[mode]++;
+          id<MTLCommandBuffer> cb = [queue commandBuffer];
+          blur_ref(cb, off_target, &m);
+          [cb commit];
+          [cb waitUntilCompleted];
+          id<MTLTexture> L = grab_blurred(&m);
+          int bpp = L.pixelFormat == MTLPixelFormatRGBA16Float ? 8 : 4;
+          int lw[4], lh[4];
+          grab_levels(&m, lw, lh);
+          int sk = m.progressive ? 0 : k, gw = lw[sk], gh = lh[sk];
+          uint8_t *ref = read_region(L, gw, gh, bpp);
+          // (a texture of its own, of another size than the level: what is written in its top left the same)
+          id<MTLTexture> out = level_tex(L.pixelFormat, gw + 37, gh + 5);
+          cb = [queue commandBuffer];
+          blur_into(cb, off_target, &m, out);
+          [cb commit];
+          [cb waitUntilCompleted];
+          uint8_t *got = read_region(out, gw, gh, bpp);
+          // (a progressive blur writes only where its glass shows: compared there)
+          int x0 = m.progressive ? m.vis_x : 0, y0 = m.progressive ? m.vis_y : 0;
+          int x1 = m.progressive ? m.vis_x + m.vis_w : gw, y1 = m.progressive ? m.vis_y + m.vis_h : gh;
+          long diff = 0;
+          for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++)
+              diff += memcmp(ref + ((size_t)y * gw + x) * bpp, got + ((size_t)y * gw + x) * bpp, bpp) != 0;
+          if (diff) fprintf(stderr, "blur_into: mode %d scale %d blur %.2f: %ld texels differ\n", mode, scale_i,
+                            blurs[bi], diff);
+          CHECK(diff == 0);
+          free(ref);
+          free(got);
+          cases++;
+          // (a blur halved and left with no Gaussian, which no glass of these makes: the last halving written into
+          // `out`, plain and contained)
+          if (!m.dual_scale && !m.progressive && k > 0 && m.sg > 0.3f) {
+            Grab h = m;
+            h.sg = 0.2f;
+            seen[m.contained ? CONTAINED_BLUR : HALVED_ONLY]++;
+            cb = [queue commandBuffer];
+            blur_ref(cb, off_target, &h);
+            [cb commit];
+            [cb waitUntilCompleted];
+            L = grab_blurred(&h);
+            bpp = L.pixelFormat == MTLPixelFormatRGBA16Float ? 8 : 4;
+            ref = read_region(L, gw, gh, bpp);
+            out = level_tex(L.pixelFormat, gw + 11, gh + 29);
+            cb = [queue commandBuffer];
+            blur_into(cb, off_target, &h, out);
+            [cb commit];
+            [cb waitUntilCompleted];
+            got = read_region(out, gw, gh, bpp);
+            int same = memcmp(ref, got, (size_t)gw * gh * bpp) == 0;
+            if (!same) fprintf(stderr, "blur_into: halved only, scale %d blur %.2f: differs\n", scale_i, blurs[bi]);
+            CHECK(same);
+            free(ref);
+            free(got);
+            cases++;
+          }
+        }
+  }
+  for (int i = 0; i < N_MODES; i++) {
+    if (!seen[i]) fprintf(stderr, "blur_into: mode %d not covered\n", i);
+    CHECK(seen[i] > 0);
+  }
+  free(s.d);
+  if (failed == f0)
+    printf("apple_render_batch_test: blur_into_parity ok (%d grabs, dual %d/%d prog %d contained %d/%d gauss %d "
+           "halved %d/%d raw %d: 0 texels differ)\n",
+           cases, seen[DUAL_WIDE], seen[DUAL_NARROW], seen[PROGRESSIVE], seen[CONTAINED_RAW], seen[CONTAINED_BLUR],
+           seen[GAUSS_FULL], seen[HALVED_ONLY], seen[HALVED_GAUSS], seen[RAW_COPY]);
+}
+
+// a frame of the lookahead scenes: `variant` 0 a top bar, a capsule at its end, a composer and a sidebar apart;
+// 1 a badge drawn after the top bar's glass over where the next group's capture reads; 2 a capsule over the top bar's
+typedef struct {
+  long enc, blit, made, blurs;
+  uint8_t **px;
+  int w, h;
+} Run;
+
+static void lookahead_frame(Scene *s, int variant, double y) {
+  s->n = 0;
+  page(s, y, 0.97);
+  double W = s->W, H = s->H;
+  liquid(s, 12, 14, 44, 44, 2.0, 0.404, -1);
+  double *c = liquid(s, 64, 14, 44, 44, 2.0, 0.404, -1);
+  (void)c;
+  if (variant == 1) {
+    double *b = add(s, W - 110, 20, 40, 30, 0, 0.9, 0.1, 0.4, 0);
+    b[4] = 15;
+  }
+  if (variant == 2) liquid(s, 30, 24, 120, 30, 3.0, 0.3, -2);
+  else liquid(s, W - 120, 14, 100, 44, 4.0, 0.25, -2);
+  if (variant == 0) {
+    liquid(s, 12, H - 60, W - 24, 46, 3.0, 0.3, -3);
+    frosted(s, 0, H * 0.3, 70, H * 0.35, 6.0, -4);
+  }
+}
+
+static Run lookahead_run(int on, int variant, int frames, double W, double H, double sc) {
+  Run r = {0};
+  r.px = calloc((size_t)frames, sizeof(uint8_t *));
+  glass_free();
+  mb_render_init_offscreen(W, H, sc);
+  mb_render_adaptive_reset();
+  lookahead_force_off = !on;
+  // (the adaptive state's read back, made as command buffers complete, left out: the counts are the captures' alone)
+  ad_rb_force_off = 1;
+  long e0 = n_enc, b0 = n_blit, m0 = lookahead_made, bl0 = blurs_made;
+  Scene s = {.W = W, .H = H};
+  double y = 0;
+  for (int f = 0; f < frames; f++) {
+    y += f < frames - 4 ? 7.0 : 0.0;
+    lookahead_frame(&s, variant, y);
+    mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
+    r.px[f] = read_texture(off_target, &r.w, &r.h);
+  }
+  r.enc = n_enc - e0;
+  r.blit = n_blit - b0 - frames;  // (read_texture's own copy each frame left out)
+  r.made = lookahead_made - m0;
+  r.blurs = blurs_made - bl0;
+  lookahead_force_off = -1;
+  ad_rb_force_off = -1;
+  free(s.d);
+  return r;
+}
+
+static long frames_differ(const Run *a, const Run *b, int frames) {
+  long n = 0;
+  for (int f = 0; f < frames; f++)
+    n += !(a->w == b->w && a->h == b->h && memcmp(a->px[f], b->px[f], (size_t)a->w * a->h * 4) == 0);
+  return n;
+}
+
+static void run_free(Run *r, int frames) {
+  for (int f = 0; f < frames; f++) free(r->px[f]);
+  free(r->px);
+}
+
+// 2. Captures made ahead: a frame's groups apart captured in one break (fewer passes and copies), the frame the same
+// to the byte; a group something drawn since reaches, or glass drawn over, captured only when reached.
+static void test_lookahead(void) {
+  int f0 = failed;
+  enum { F = 12 };
+  struct { double W, H, sc; } dims[] = {{390, 844, 3}, {1280, 800, 2}};
+  for (int di = 0; di < 2; di++) {
+    Run off = lookahead_run(0, 0, F, dims[di].W, dims[di].H, dims[di].sc);
+    Run on = lookahead_run(1, 0, F, dims[di].W, dims[di].H, dims[di].sc);
+    long differ = frames_differ(&off, &on, F);
+    CHECK(differ == 0);
+    CHECK(off.made == 0 && on.made > 0);
+    CHECK(on.blurs == off.blurs);
+    CHECK(on.enc < off.enc);
+    CHECK(on.blit < off.blit);
+    printf("apple_render_batch_test: lookahead apart %.0fx%.0f@%.0fx: %d frames, enc %ld -> %ld, blit %ld -> %ld, "
+           "made ahead %ld, %ld frames differ\n",
+           dims[di].W, dims[di].H, dims[di].sc, F, off.enc, on.enc, off.blit, on.blit, on.made, differ);
+    run_free(&off, F);
+    run_free(&on, F);
+  }
+  for (int variant = 1; variant <= 2; variant++) {
+    Run off = lookahead_run(0, variant, F, 390, 844, 3);
+    Run on = lookahead_run(1, variant, F, 390, 844, 3);
+    long differ = frames_differ(&off, &on, F);
+    CHECK(differ == 0);
+    CHECK(on.made == 0);
+    CHECK(on.enc == off.enc && on.blit == off.blit);
+    printf("apple_render_batch_test: lookahead %s: not captured ahead (made %ld), %ld frames differ\n",
+           variant == 1 ? "behind a badge drawn since" : "under glass drawn since", on.made, differ);
+    run_free(&off, F);
+    run_free(&on, F);
+  }
+  if (failed == f0) printf("apple_render_batch_test: lookahead ok\n");
+}
+
+// an adaptive capsule over a band of grey `band`, on a page
+static void settle_frame(Scene *s, double band, double mark_x) {
+  s->n = 0;
+  add(s, 0, 0, s->W, s->H, 0, 0.97, 0.97, 0.97, 0);
+  add(s, 0, 0, s->W, 110, 0, band, band, band, 0);
+  double *m = add(s, mark_x, 200, 20, 20, 0, 0.9, 0.1, 0.1, 0);
+  m[4] = 4;
+  liquid(s, 120, 30, 160, 48, 2.0, 0.404, -1);
+}
+
+// 3. A settle step's frame (the last frame drawn again for glass easing out) taken over by the app's before it is
+// drawn: no frame dropped; the app's taken over by the app's: one.
+static void test_settle_not_dropped(CAMetalLayer *layer) {
+  int f0 = failed;
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  glass_free();
+  mb_render_adaptive_reset();
+  Scene s = {.W = 400, .H = 300};
+  settle_frame(&s, 1.0, 20);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  settle_frame(&s, 0.02, 20);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  CHECK(mb_render_adaptive_settling());
+  dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+  });
+  int32_t d0 = mb_host_frames_dropped();
+  CHECK(mb_render_adaptive_step(0) == 1);
+  settle_frame(&s, 0.02, 60);
+  mb_host_render_dirty(0, 190, 400, 40);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(mb_host_frames_dropped() == d0);
+  settle_frame(&s, 0.02, 100);
+  mb_host_render_dirty(0, 190, 400, 40);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(mb_host_frames_dropped() == d0 + 1);
+  dispatch_semaphore_signal(gate);
+  present_drain();
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: settle_frame_not_dropped ok\n");
+}
+
+// frames drawn whole offscreen: a capsule's band turned from light to dark (at once: `ramp` 0; else over that many
+// frames), then held; each frame's pixels and whether the glass still settles after it
+// (`ramp` -1: a light backdrop other under it each of the first 12 frames, its luminance a little other each frame
+// (none kept from before) but light all the while, so the glass's state stays where it is: a scroll over a page of one
+// colour)
+static int settle_run(int readback, int ramp, int frames, uint8_t **px, int *settling, int *w, int *h) {
+  ad_rb_force_off = !readback;
+  glass_free();
+  mb_render_init_offscreen(400, 300, 2);
+  mb_render_set_fixed_dt(1.0 / 120.0);
+  mb_render_adaptive_reset();
+  Scene s = {.W = 400, .H = 300};
+  int settled_at = -1;
+  for (int f = 0; f < frames; f++) {
+    double band = ramp < 0 ? (f < 12 ? 0.84 + 0.01 * f : 0.95)
+                : f == 0     ? 1.0
+                : ramp > 0 && f < ramp ? 1.0 - 0.98 * f / ramp
+                             : 0.02;
+    settle_frame(&s, band, 20);
+    mb_host_render_dirty(0, 0, 400, 300);
+    double tm[2];
+    mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
+    // (the readback compared as the command buffer completed: its handler may run just after the wait)
+    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
+                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
+      usleep(100);
+    px[f] = read_texture(off_target, w, h);
+    settling[f] = mb_render_adaptive_settling();
+    if (f > 0 && settled_at < 0 && !settling[f]) settled_at = f;
+  }
+  if (settled_at < 0) settled_at = frames;
+  ad_rb_force_off = -1;
+  free(s.d);
+  return settled_at;
+}
+
+// 4. Adaptive glass whose backdrop moves on but leaves its state where it is (a scroll over a page of one colour)
+// settles as soon as its state is read back unchanged, not the whole 0.42 s after the last move, every frame the same
+// to the byte as settling by time; one whose backdrop turns dark at once, or keeps changing, still eases as before,
+// settling all the while.
+static void test_ad_converge(void) {
+  int f0 = failed;
+  enum { F = 100 };
+  uint8_t *a[F], *b[F];
+  int sa[F], sb[F], w = 0, h = 0;
+  const char *names[] = {"light backdrop moving", "backdrop turned dark", "backdrop darkening over 30 frames"};
+  const int ramps[] = {-1, 0, 30};
+  for (int c = 0; c < 3; c++) {
+    int timed = settle_run(0, ramps[c], F, a, sa, &w, &h);
+    int early = settle_run(1, ramps[c], F, b, sb, &w, &h);
+    long differ = 0;
+    for (int f = 0; f < F; f++) differ += memcmp(a[f], b[f], (size_t)w * h * 4) != 0;
+    CHECK(differ == 0);
+    int last_change = c == 0 ? 11 : c == 1 ? 1 : ramps[c] - 1;
+    // (settling every frame the backdrop changed, and by time 0.42 s at 120 Hz after its last change)
+    int held = 1;
+    for (int f = 1; f <= last_change; f++) held &= sb[f] && sa[f];
+    CHECK(held);
+    CHECK(timed >= last_change + 45);
+    CHECK(early > last_change && early <= timed);
+    // (moving under it, its state where it was: settled once 60 ms held and read back, 7 frames, and one more)
+    if (c == 0) CHECK(early <= last_change + 12);
+    if (c == 2) {
+      // (eased, not flipped: the capsule's pixels changed every frame of the ramp)
+      int changes = 0;
+      for (int f = 2; f < ramps[c]; f++) changes += memcmp(b[f], b[f - 1], (size_t)w * h * 4) != 0;
+      CHECK(changes >= ramps[c] - 4);
+    }
+    printf("apple_render_batch_test: %s: settled %d frames after its last change read back (%d by time), %ld of %d "
+           "frames differ\n", names[c], early - last_change, timed - last_change, differ, F);
+    for (int f = 0; f < F; f++) { free(a[f]); free(b[f]); }
+  }
+  if (failed == f0) printf("apple_render_batch_test: ad_converge ok\n");
+}
+
+// 5. A backdrop it was over before come back, its blur kept (A, B, C, A again: the last a slot's kept blur, so nothing
+// says the backdrop moved): its settling goes on as it would have, its state eased to A's, every frame the same to the
+// byte as settling by time.
+static int back_run(int readback, int frames, uint8_t **px, int *settling, int *w, int *h) {
+  ad_rb_force_off = !readback;
+  glass_free();
+  mb_render_init_offscreen(400, 300, 1);
+  mb_render_set_fixed_dt(1.0 / 120.0);
+  mb_render_adaptive_reset();
+  Scene s = {.W = 400, .H = 300};
+  for (int f = 0; f < frames; f++) {
+    double band = (f == 0 || f >= 99) ? 0.02 : f < 80 ? 0.94 : 0.95;
+    settle_frame(&s, band, 20);
+    mb_host_render_dirty(0, 0, 400, 300);
+    double tm[2];
+    mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
+    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
+                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
+      usleep(100);
+    px[f] = read_texture(off_target, w, h);
+    settling[f] = mb_render_adaptive_settling();
+  }
+  ad_rb_force_off = -1;
+  free(s.d);
+  return 0;
+}
+
+// (A, B over 79 frames, C, then a rest drawn only by settle steps while the glass settles, then A again at frame 159,
+// read whole from there: each frame as shown, a frame not drawn the one before it)
+static void long_back_run(int readback, int frames, uint8_t **px, int *settling, int *w, int *h) {
+  ad_rb_force_off = !readback;
+  glass_free();
+  mb_render_init_offscreen(400, 300, 1);
+  mb_render_set_fixed_dt(1.0 / 120.0);
+  mb_render_adaptive_reset();
+  Scene s = {.W = 400, .H = 300};
+  for (int f = 0; f < frames; f++) {
+    uint8_t *p = NULL;
+    if (f <= 80 || f >= 159) {
+      double band = (f == 0 || f >= 159) ? 0.02 : f < 80 ? 0.94 : 0.95;
+      settle_frame(&s, band, 20);
+      p = mb_render_read(s.d, s.n, 1, 1, 1, w, h);
+    } else if (mb_render_adaptive_settling()) {
+      p = mb_render_read_step(w, h);
+    }
+    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
+                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
+      usleep(100);
+    if (!p) {
+      p = malloc((size_t)*w * *h * 4);
+      memcpy(p, px[f - 1], (size_t)*w * *h * 4);
+    }
+    px[f] = p;
+    settling[f] = mb_render_adaptive_settling();
+  }
+  ad_rb_force_off = -1;
+  free(s.d);
+}
+
+static void test_backdrop_back(void) {
+  int f0 = failed;
+  enum { F = 160 };
+  uint8_t *a[F], *b[F];
+  int sa[F], sb[F], w = 0, h = 0;
+  back_run(0, F, a, sa, &w, &h);
+  back_run(1, F, b, sb, &w, &h);
+  long differ = 0;
+  int first = -1;
+  for (int f = 0; f < F; f++)
+    if (memcmp(a[f], b[f], (size_t)w * h * 4) != 0) {
+      differ++;
+      if (first < 0) first = f;
+    }
+  CHECK(differ == 0);
+  CHECK(sb[99] == 1 && sa[99] == 1);
+  // (and it did turn back: frame 99 on is not frame 98)
+  CHECK(memcmp(b[99], b[98], (size_t)w * h * 4) != 0);
+  printf("apple_render_batch_test: backdrop come back (A, B, C, A kept): settling at its return %d, %ld of %d frames "
+         "differ (first %d)\n", sb[99], differ, F, first);
+  for (int f = 0; f < F; f++) { free(a[f]); free(b[f]); }
+  // (the same come back after a long rest, drawn as a film draws: the frames read whole, then settle steps only while
+  // the glass settles (none once it has), then the backdrop it was over first again, its blur kept)
+  enum { L = 220 };
+  uint8_t *la[L], *lb[L];
+  int lsa[L], lsb[L];
+  long_back_run(0, L, la, lsa, &w, &h);
+  long_back_run(1, L, lb, lsb, &w, &h);
+  differ = 0;
+  first = -1;
+  for (int f = 0; f < L; f++)
+    if (memcmp(la[f], lb[f], (size_t)w * h * 4) != 0) {
+      differ++;
+      if (first < 0) first = f;
+    }
+  CHECK(differ == 0);
+  CHECK(lsa[159] == 1 && lsb[159] == 1);
+  // (eased back to A's: settled by the end, the last frames still, and not the frame it rested at)
+  CHECK(!lsb[L - 1] && memcmp(lb[L - 1], lb[L - 2], (size_t)w * h * 4) == 0);
+  CHECK(memcmp(lb[L - 1], lb[158], (size_t)w * h * 4) != 0);
+  printf("apple_render_batch_test: backdrop come back after a long rest: settling at its return %d, %ld of %d frames "
+         "differ (first %d)\n", lsb[159], differ, L, first);
+  for (int f = 0; f < L; f++) { free(la[f]); free(lb[f]); }
+  if (failed == f0) printf("apple_render_batch_test: backdrop_back ok\n");
+}
+
+// 6. A settle step while a frame the app built waits to be drawn: that frame kept as it is (the same frame, its
+// latency's mark, its ground), the glass's parts joined to it, nothing made in its place.
+static void test_settle_keeps_app_frame(CAMetalLayer *layer) {
+  int f0 = failed;
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  mb_render_set_fixed_dt(1.0 / 120.0);
+  // (no blur kept from before: the dark backdrop is one it was not over)
+  glass_free();
+  mb_render_adaptive_reset();
+  Scene s = {.W = 400, .H = 300};
+  settle_frame(&s, 1.0, 20);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  settle_frame(&s, 0.02, 20);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  CHECK(mb_render_adaptive_settling());
+  dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+  });
+  settle_frame(&s, 0.02, 60);
+  mb_host_render_dirty(0, 190, 400, 40);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  os_unfair_lock_lock(&present_mu);
+  MBFrame *app = rw->pending;
+  int had = app != nil && !app->is_settle;
+  int n0 = app ? app->parts.n : 0;
+  if (app) {
+    app->lat = 7;
+    app->clear = 1;
+  }
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(had);
+  int32_t d0 = mb_host_frames_dropped();
+  CHECK(mb_render_adaptive_step(0) == 1);
+  os_unfair_lock_lock(&present_mu);
+  MBFrame *now = rw->pending;
+  CHECK(now == app);
+  CHECK(now && now->lat == 7 && now->clear == 1 && now->is_settle == 0);
+  CHECK(now && now->parts.told && (now->parts.whole || now->parts.n > n0));
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(mb_host_frames_dropped() == d0);
+  if (app) app->clear = 0;
+  dispatch_semaphore_signal(gate);
+  present_drain();
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: settle_keeps_app_frame ok\n");
+}
+
+// 7. A glass run of many instances (unmerged liquid, a capture of its own) before a group apart: captured ahead, the
+// frame the same; one of its instances reaching the group's rectangle: not.
+static void long_run_frame(Scene *s, int reach, double y) {
+  s->n = 0;
+  page(s, y, 0.97);
+  for (int i = 0; i < 96; i++) {
+    double *c = add(s, 10 + (i % 8) * 22, 120 + (i / 8) * 22, 18, 18, 6, 1, 1, 1, -1);
+    c[4] = 9; c[6] = 1; c[7] = 2.0; c[11] = 0.25; c[15] = 1; c[21] = 3;
+  }
+  if (reach) {
+    double *c = add(s, s->W - 100, s->H - 70, 18, 18, 6, 1, 1, 1, -1);
+    c[4] = 9; c[6] = 1; c[7] = 2.0; c[11] = 0.25; c[15] = 1; c[21] = 3;
+  }
+  liquid(s, s->W - 150, s->H - 80, 130, 46, 3.0, 0.3, -2);
+}
+
+static Run long_run(int on, int reach, int frames) {
+  Run r = {0};
+  r.px = calloc((size_t)frames, sizeof(uint8_t *));
+  glass_free();
+  mb_render_init_offscreen(390, 844, 3);
+  mb_render_adaptive_reset();
+  lookahead_force_off = !on;
+  ad_rb_force_off = 1;
+  long m0 = lookahead_made;
+  Scene s = {.W = 390, .H = 844};
+  for (int f = 0; f < frames; f++) {
+    long_run_frame(&s, reach, 6.0 * f);
+    mb_host_render_dirty(0, 0, 390, 844);
+    double tm[2];
+    mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
+    r.px[f] = read_texture(off_target, &r.w, &r.h);
+  }
+  r.made = lookahead_made - m0;
+  lookahead_force_off = -1;
+  ad_rb_force_off = -1;
+  free(s.d);
+  return r;
+}
+
+static void test_long_run(void) {
+  int f0 = failed;
+  enum { F = 6 };
+  for (int reach = 0; reach <= 1; reach++) {
+    Run off = long_run(0, reach, F), on = long_run(1, reach, F);
+    long differ = frames_differ(&off, &on, F);
+    CHECK(differ == 0);
+    CHECK(reach ? on.made == 0 : on.made > 0);
+    printf("apple_render_batch_test: a run of %d glass instances %s: made ahead %ld, %ld frames differ\n",
+           reach ? 97 : 96, reach ? "reaching the group after" : "apart from the group after", on.made, differ);
+    run_free(&off, F);
+    run_free(&on, F);
+  }
+  if (failed == f0) printf("apple_render_batch_test: long_run ok\n");
+}
+
+int main(void) {
+  @autoreleasepool {
+    if (!MTLCreateSystemDefaultDevice()) {
+      printf("apple_render_batch_test: skipped (no Metal device)\n");
+      return 0;
+    }
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    mb_render_init(layer);
+    count_encoders();
+    test_blur_into();
+    test_lookahead();
+    test_settle_not_dropped(layer);
+    test_settle_keeps_app_frame(layer);
+    test_ad_converge();
+    test_backdrop_back();
+    test_long_run();
+  }
+  if (failed) {
+    fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);
+    return 1;
+  }
+  printf("apple_render_batch_test: OK\n");
+  return 0;
+}

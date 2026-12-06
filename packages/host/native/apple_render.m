@@ -68,6 +68,9 @@ typedef struct {
   int32_t count;
   double bg[3], w, h, scale;
   int tw, th, glass, lat, clear;
+  // (a settle step's frame, mb_render_adaptive_step's: the last frame drawn again for glass easing out, never one the
+  // app built, so one that takes its place before it is drawn is no frame dropped)
+  int is_settle;
   MBDirty parts;
   int through_n;
   float through_tid[MB_THROUGH];
@@ -88,6 +91,13 @@ typedef struct {
 #define MB_AD_TAU 0.070
 #define MB_AD_SETTLE_SEC 0.42
 #define MB_AD_MATCH_DIST 64.0
+// Settling ended early once the state stops easing (ad_conv_serial): a slot's update read back (blitted into a ring of
+// small shared buffers, compared when its command buffer completes, no wait) only once what is behind it has held still
+// this long (ad_rb_wanted), and with a frame's dt at least MB_AD_RB_MIN_DT (an easing step under that might round to
+// no change in 16 bits before it is there: its texel then the same, taken for settled).
+#define MB_AD_RB_N 3
+#define MB_AD_RB_HOLD_SEC 0.06
+#define MB_AD_RB_MIN_DT 0.004
 
 typedef struct {
   int active;
@@ -97,6 +107,8 @@ typedef struct {
   int through;
   float tint_a;
   double settle_left;
+  uint64_t settle_serial;  // the frame its settling began (ad_conv_serial at or past it: settled)
+  uint64_t cap_gen;        // the blur it sampled last (slots' gen): another one, even one kept, is another backdrop
   uint64_t updated_serial;
   uint64_t seen_serial;
 } MBAdSlot;
@@ -141,13 +153,21 @@ typedef struct {
   atomic_int ad_drawing;
   atomic_int ad_has_adaptive;
   MBDirty ad_settle_dirty;
+  // (each slot's last frame whose update left its state as it was: written as a command buffer completes)
+  _Atomic uint64_t ad_conv_serial[MB_ADAPTIVE_MAX];
+  // (what ad_forget let go of: a read back of before it, completing after, not taken)
+  atomic_uint ad_rb_epoch;
+  id<MTLBuffer> ad_rb[MB_AD_RB_N];
+  atomic_int ad_rb_busy[MB_AD_RB_N];
+  int ad_rb_i, ad_rb_cur;
+  uint32_t ad_track_mask;
   int last_through_n;
   float last_through_tid[MB_THROUGH];
   id<MTLTexture> veil_tex[2];
   int veil_cur;
   MBVeilSlot veil_slots[MB_VEIL_MAX];
 } MBRenderWin;
-static MBRenderWin render_wins[MB_WINS] = {[0 ... MB_WINS - 1] = {.w = 800, .h = 600, .scale = 2}};
+static MBRenderWin render_wins[MB_WINS] = {[0 ... MB_WINS - 1] = {.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1}};
 static MBRenderWin *rw = &render_wins[0];
 #define mlayer (rw->layer)
 #define vw (rw->w)
@@ -3164,7 +3184,8 @@ static void show_blur(const Grab *m, id<MTLTexture> bt) {
   grab_map_uvc(m, gtex, gu.map, gu.uvc);
 }
 
-// The level a grab's blur is left in (single source of truth for blur(), grab_blurred() and slot_fill()).
+// The level a grab's blur would be left in: its pixel format the slot's (slot_blur), and the Gaussian's first pass read
+// from it (blur_into).
 static id<MTLTexture> __strong *grab_blurred_ref(const Grab *m) {
   float dual_cut = m->k > 0 ? 0.55f : 0.3f;
   return (m->progressive || (m->dual_scale && m->sg <= dual_cut) || (m->contained && m->k == 0)) ? &ltmp : &lv[m->k];
@@ -3173,21 +3194,26 @@ static id<MTLTexture> grab_blurred(const Grab *m) { return *grab_blurred_ref(m);
 
 // A grab of target blurred into the levels: what is drawn so far in its rectangle copied out, halved k times, the
 // Gaussian left (passes of their own, the target's pass ended before; grab_blurred). The levels are shared by every
-// capture: what is shown is the copy a slot keeps (below).
+// capture: what is shown is what a slot keeps (below).
 // (how many: scripts/apple_render_test.m, a blur shown again as kept is none)
 static int blurs_made;
 
-static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) {
+// The blur's last pass written straight into `out` (the slot's own texture, slot_blur: its top left as the level it
+// would be left in, grab_blurred, holds it, the same texels to the byte), so no copy of it follows; a grab with no pass
+// at all (not halved, no Gaussian left) copied into it from the target at once.
+static void blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, id<MTLTexture> out) {
   blurs_made++;
   ensure_levels(m->w, m->h, (int)target.width, (int)target.height);
+  int k = m->k;
+  int raw_copy = !m->dual_scale && !m->progressive && !m->contained && k == 0 && m->sg <= 0.3f;
   id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
   [bl copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(m->px0, m->py0, 0)
-           sourceSize:MTLSizeMake(m->w, m->h, 1) toTexture:lv[0] destinationSlice:0 destinationLevel:0
-    destinationOrigin:MTLOriginMake(0, 0, 0)];
+           sourceSize:MTLSizeMake(m->w, m->h, 1) toTexture:(raw_copy ? out : lv[0]) destinationSlice:0
+     destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
   [bl endEncoding];
+  if (raw_copy) return;
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
-  int k = m->k;
   if (m->dual_scale) {
     ensure_ltmp(lw[k], lh[k]);
     for (int j = 1; j <= 3; j++) {
@@ -3214,9 +3240,9 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
     float dual_cut = k > 0 ? 0.55f : 0.3f;
     if (m->sg > dual_cut) {
       post_pass(cb, lv[k], lw[k], lh[k], ltmp, lw[k], lh[k], 2, m->sg, 1, 0, NULL);
-      post_pass(cb, ltmp, lw[k], lh[k], lv[k], lw[k], lh[k], 5, m->sg, 0, 1, &dual);
+      post_pass(cb, ltmp, lw[k], lh[k], out, lw[k], lh[k], 5, m->sg, 0, 1, &dual);
     } else {
-      post_pass(cb, lv[k], lw[k], lh[k], ltmp, lw[k], lh[k], 5, 0.0f, 0, 0, &dual);
+      post_pass(cb, lv[k], lw[k], lh[k], out, lw[k], lh[k], 5, 0.0f, 0, 0, &dual);
     }
     return;
   }
@@ -3249,28 +3275,39 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
       ms[j][2] = ((float)lw[j] - 0.5f) / tw; ms[j][3] = ((float)lh[j] - 0.5f) / th;
     }
     MTLScissorRect sc_vis = {(NSUInteger)m->vis_x, (NSUInteger)m->vis_y, (NSUInteger)m->vis_w, (NSUInteger)m->vis_h};
-    post_pass_ex(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 4, 0, 0, 0, &prog, 0, &sc_vis);
+    post_pass_ex(cb, lv[0], lw[0], lh[0], out, lw[0], lh[0], 4, 0, 0, 0, &prog, 0, &sc_vis);
     return;
   }
-  if (m->contained) {
+  // (each pass into the level it always wrote; the last one's into `out`)
+  int contained = m->contained;
+  if (contained) {
     ensure_ltmp(lw[0], lh[0]);
+    if (k == 0 && m->sg <= 0.3f) {
+      post_pass(cb, lv[0], lw[0], lh[0], out, lw[0], lh[0], 3, 0, 0, 0, &m->edge);
+      return;
+    }
     post_pass(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 3, 0, 0, 0, &m->edge);
   }
-  for (int j = 1; j <= k; j++) post_pass(cb, j == 1 && m->contained ? ltmp : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
-  if (m->sg > 0.3f) {
-    id<MTLTexture> from = grab_blurred(m);
-    if (!(m->contained && k == 0)) ensure_ltmp(lw[k], lh[k]);
-    id<MTLTexture> tmp = m->contained && k == 0 ? lv[0] : ltmp;
-    post_pass(cb, from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m->sg, 1, 0, NULL);
-    post_pass(cb, tmp, lw[k], lh[k], from, lw[k], lh[k], 2, m->sg, 0, 1, NULL);
+  if (m->sg <= 0.3f) {
+    // (k > 0 here: the last halving the last pass)
+    for (int j = 1; j < k; j++)
+      post_pass(cb, j == 1 && contained ? ltmp : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
+    post_pass(cb, k == 1 && contained ? ltmp : lv[k - 1], lw[k - 1], lh[k - 1], out, lw[k], lh[k], 1, 0, 0, 0, NULL);
+    return;
   }
+  for (int j = 1; j <= k; j++) post_pass(cb, j == 1 && contained ? ltmp : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
+  id<MTLTexture> from = grab_blurred(m);
+  if (!(contained && k == 0)) ensure_ltmp(lw[k], lh[k]);
+  id<MTLTexture> tmp = contained && k == 0 ? lv[0] : ltmp;
+  post_pass(cb, from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m->sg, 1, 0, NULL);
+  post_pass(cb, tmp, lw[k], lh[k], out, lw[k], lh[k], 2, m->sg, 0, 1, NULL);
 }
 
 // The blurs kept, a slot each, as many as a window has groups of glass at once (a bar at the top, a composer and its
 // ground at the foot, a sheet's, a page sliding over another: 2 to 6), the one least lately shown taken for a new one
-// (gles_render.h's, GLES's). A slot holds a capture's blur taken out of the levels (the level's texture itself, or
-// its region copied into a smaller texture of the slot's own: shown by grab_map_uvc of that texture, the same texels
-// to the byte either way), and what it was of. What a capture copies is what the frame drew before it in the grab's rectangle (the instances up to the glass
+// (gles_render.h's, GLES's). A slot holds a capture's blur, its last pass written into a texture of the slot's own
+// (blur_into: shown by grab_map_uvc of that texture, the same texels to the byte as the level it would be left in),
+// and what it was of. What a capture copies is what the frame drew before it in the grab's rectangle (the instances up to the glass
 // that reach into it, the pieces of the frame's shapes they are drawn by, the ground the frame cleared to) of a target
 // of that size: a frame that draws all that the same under the same glass (a caret blinking in a composer over a chat
 // at rest) shows the blur as it is, with no copy, no passes, and its pass not broken in two; one where something moved
@@ -3279,8 +3316,8 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
 // had no texture for yet.
 #define MB_GLASS_SLOTS 32
 // The slots' textures together kept under this many bytes (slots_evict_budget): past it the least lately shown are let
-// go of, those of the frame being drawn kept until it is done; a blur much smaller than the levels is copied into a
-// texture of its own size (slot_fill) rather than taking a level's whole texture.
+// go of, those of the frame being drawn kept until it is done; a blur much smaller than the levels gets a texture of
+// its own size (slot_blur) rather than one a level's size.
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 #define MB_GLASS_CACHE_MAX_BYTES ((size_t)32 * 1024 * 1024)
 #else
@@ -3294,12 +3331,13 @@ typedef struct {
   double key[7];
   int valid;
   unsigned used;
-  unsigned gen;
+  uint64_t gen;
 } GlassSlot;
 static GlassSlot slots[MB_GLASS_SLOTS];
 static id<MTLTexture> slot_bt[MB_GLASS_SLOTS];
 static unsigned slots_clock;
-static unsigned slots_gen;
+// (each blur a slot is given its own: 64 bits, never the same again; 0 none)
+static uint64_t slots_gen;
 
 static size_t glass_tex_bytes(id<MTLTexture> t) {
   if (!t) return 0;
@@ -3322,6 +3360,10 @@ static MBRenderWin *at_win;
 static void ad_forget(MBRenderWin *w) {
   if (!w) return;
   memset(w->ad_slots, 0, sizeof w->ad_slots);
+  atomic_fetch_add(&w->ad_rb_epoch, 1);
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) atomic_store(&w->ad_conv_serial[i], 0);
+  w->ad_rb_cur = -1;
+  w->ad_track_mask = 0;
   w->ad_cur_mask = 0;
   w->ad_last_time = 0.0;
   atomic_store(&w->ad_settling, 0);
@@ -3380,10 +3422,26 @@ typedef struct {
   int through;
   float cx, cy, hx, hy;
   float tint_a;
+  int track_rb;  // its update read back to see whether it has settled (ad_rb_wanted)
 } AdPending;
 
+// Whether a slot's update this frame is read back (ad_run_updates_batch, ad_rb_finish), to see whether its state has
+// stopped easing and end its settling early: only once what is behind it has held still MB_AD_RB_HOLD_SEC (its
+// settle_left after this frame's, counted down from MB_AD_SETTLE_SEC), never as it changes nor in the still frames
+// between the moves of a scroll easing out, never a new slot or one too opaque to ease (tint_a 0.88 and past: settled
+// at once), nor a frame shorter than MB_AD_RB_MIN_DT, nor one past which it is settled by time anyway (gles_render.h's).
+static int ad_rb_force_off = -1;  // MBUI_AD_READBACK=0: settled by time alone, as before (tests compare)
+static int ad_rb_wanted(int is_new, int slot_changed, float tint_a, double settle_left, double dt) {
+  if (ad_rb_force_off < 0) {
+    const char *e = getenv("MBUI_AD_READBACK");
+    ad_rb_force_off = (e && e[0] == '0') ? 1 : 0;
+  }
+  if (ad_rb_force_off || is_new || slot_changed || tint_a >= 0.88f || !(dt >= MB_AD_RB_MIN_DT)) return 0;
+  return settle_left > 0.0 && settle_left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
+}
+
 static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, int32_t end, int32_t count,
-                                const Grab *m, int backdrop_changed, double dt, uint64_t serial,
+                                const Grab *m, int backdrop_changed, uint64_t cap_gen, double dt, uint64_t serial,
                                 AdPending out[MB_ADAPTIVE_MAX]) {
   (void)end;
   if (!w || dt < 0.0) return 0;
@@ -3497,19 +3555,32 @@ static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, i
     }
     MBAdSlot *s = &w->ad_slots[sid];
     if (!is_new && !mode_changed && s->updated_serial == serial) continue;
-    int slot_changed = backdrop_changed || mode_changed;
+    // (another blur under it than the one it sampled last, though one kept: a backdrop it was over before, come back,
+    // is a backdrop changed as any other)
+    int cap_changed = !is_new && cap_gen && s->cap_gen && s->cap_gen != cap_gen;
+    if (cap_gen) s->cap_gen = cap_gen;
+    int slot_changed = backdrop_changed || mode_changed || cap_changed;
+    // (its state read back as left as it was since its settling began: settled, no update more)
+    if (!is_new && !slot_changed && s->settle_left > 0.0 &&
+        atomic_load_explicit(&w->ad_conv_serial[sid], memory_order_acquire) >= s->settle_serial) {
+      s->settle_left = 0.0;
+    }
     int need = is_new || slot_changed || s->settle_left > 0.0;
     if (need) {
       if (is_new || s->tint_a >= 0.88f) {
         s->settle_left = 0.0;
+        s->settle_serial = serial;
       } else if (slot_changed) {
         s->settle_left = MB_AD_SETTLE_SEC;
+        s->settle_serial = serial;
       } else {
         s->settle_left -= dt;
         if (s->settle_left <= 0.0) s->settle_left = 0.0;
       }
       s->updated_serial = serial;
-      out[n_upd++] = (AdPending){sid, is_new, s->is_dark, s->is_inverting, s->through, s->cx, s->cy, s->hx, s->hy, s->tint_a};
+      int track_rb = ad_rb_wanted(is_new, slot_changed, s->tint_a, s->settle_left, dt);
+      out[n_upd++] = (AdPending){sid, is_new, s->is_dark, s->is_inverting, s->through, s->cx, s->cy, s->hx, s->hy,
+                                 s->tint_a, track_rb};
     }
   }
   return n_upd;
@@ -3573,10 +3644,29 @@ static void ad_run_updates_batch(id<MTLCommandBuffer> cb, MBRenderWin *w, const 
   if (!w || n_upd <= 0) return;
   ensure_ad_tex(w);
   int cur = w->ad_cur, nxt = 1 - cur;
+  uint32_t batch_mask = 0;
+  for (int i = 0; i < n_upd; i++)
+    if (items[i].p.track_rb && items[i].tex) batch_mask |= 1u << items[i].p.sid;
   id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
   [bl copyFromTexture:w->ad_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
            sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toTexture:w->ad_tex[nxt] destinationSlice:0 destinationLevel:0
     destinationOrigin:MTLOriginMake(0, 0, 0)];
+  // (the state before the frame's first update read back is the slots' as the frame found them: each updated once)
+  if (batch_mask && w->ad_rb_cur < 0) {
+    for (int k = 0; k < MB_AD_RB_N; k++) {
+      int idx = (w->ad_rb_i + k) % MB_AD_RB_N;
+      if (atomic_load(&w->ad_rb_busy[idx])) continue;
+      if (!w->ad_rb[idx]) w->ad_rb[idx] = [dev newBufferWithLength:MB_ADAPTIVE_MAX * 4 * 2 options:MTLResourceStorageModeShared];
+      if (!w->ad_rb[idx]) break;
+      atomic_store(&w->ad_rb_busy[idx], 1);
+      [bl copyFromTexture:w->ad_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toBuffer:w->ad_rb[idx] destinationOffset:0
+      destinationBytesPerRow:MB_ADAPTIVE_MAX * 4 destinationBytesPerImage:MB_ADAPTIVE_MAX * 4];
+      w->ad_rb_cur = idx;
+      break;
+    }
+  }
+  if (w->ad_rb_cur >= 0) w->ad_track_mask |= batch_mask;
   [bl endEncoding];
   MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
   rp.colorAttachments[0].texture = w->ad_tex[nxt];
@@ -3616,6 +3706,50 @@ static void ad_run_updates(id<MTLCommandBuffer> cb, MBRenderWin *w, const AdPend
     memcpy(items[i].uvc, gu.uvc, sizeof items[i].uvc);
   }
   ad_run_updates_batch(cb, w, items, m, dt);
+}
+
+// The frame's adaptive state read back where an update of it was asked to be (ad_run_updates_batch), its slots' after
+// set beside before in the buffer and compared once `cb` (the frame's last command buffer, committed after every one its
+// updates are in; `ccb` the other one, nil none) completes: a slot whose 16-bit state and latch are as they were has
+// settled as of `serial` (ad_conv_serial, its settling ended at its next update or the frame's end). Nothing waits for
+// it; the ring's buffer is the handler's till it is done.
+static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRenderWin *w, uint64_t serial) {
+  if (!w || w->ad_rb_cur < 0) return;
+  int idx = w->ad_rb_cur;
+  uint32_t mask = w->ad_track_mask;
+  w->ad_rb_cur = -1;
+  w->ad_track_mask = 0;
+  id<MTLBuffer> rb = w->ad_rb[idx];
+  if (!cb || !mask || !rb || !w->ad_tex[w->ad_cur]) {
+    atomic_store(&w->ad_rb_busy[idx], 0);
+    return;
+  }
+  id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+  [bl copyFromTexture:w->ad_tex[w->ad_cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+           sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toBuffer:rb destinationOffset:MB_ADAPTIVE_MAX * 4
+  destinationBytesPerRow:MB_ADAPTIVE_MAX * 4 destinationBytesPerImage:MB_ADAPTIVE_MAX * 4];
+  [bl endEncoding];
+  w->ad_rb_i = (idx + 1) % MB_AD_RB_N;
+  unsigned epoch = atomic_load(&w->ad_rb_epoch);
+  [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+    // (the frame's other command buffer, the canvas's its updates may be in, completed too)
+    if (done.status == MTLCommandBufferStatusCompleted && (!ccb || ccb.status == MTLCommandBufferStatusCompleted) &&
+        atomic_load(&w->ad_rb_epoch) == epoch) {
+      const uint8_t *prev = (const uint8_t *)rb.contents;
+      const uint8_t *next = prev + MB_ADAPTIVE_MAX * 4;
+      for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
+        if (!(mask & (1u << s))) continue;
+        int pt = prev[s * 4 + 0] * 256 + prev[s * 4 + 1], nt = next[s * 4 + 0] * 256 + next[s * 4 + 1];
+        if (abs(nt - pt) > 1 || prev[s * 4 + 2] != next[s * 4 + 2]) continue;
+        uint64_t was = atomic_load_explicit(&w->ad_conv_serial[s], memory_order_relaxed);
+        while (was < serial &&
+               !atomic_compare_exchange_weak_explicit(&w->ad_conv_serial[s], &was, serial, memory_order_release,
+                                                      memory_order_relaxed)) {
+        }
+      }
+    }
+    atomic_store(&w->ad_rb_busy[idx], 0);
+  }];
 }
 
 static double ad_next_dt(MBRenderWin *w) {
@@ -3710,13 +3844,27 @@ static int veil_wanted(MBRenderWin *w, const float *f, int32_t end, int32_t coun
   return n;
 }
 
-// The state of the bare words that come after the glass run [.., end) of capture `tid`, seen through it
-// (gtex, as gu places it), eased by dt, each once a frame, in a pass of its own (no render pass open on cb); their frames
-// asked for while what is behind them moved lately (backdrop_changed) or they are new.
-static void veil_run_updates(id<MTLCommandBuffer> cb, MBRenderWin *w, const float *f, int32_t end, int32_t count,
-                             float tid, int backdrop_changed, double dt, uint64_t serial, const int *donor_of) {
-  if (!veil_wanted(w, f, end, count, tid, serial, donor_of) || !gtex) return;
-  int cur = w->veil_cur, nxt = 1 - cur, past = 0;
+// (a group's bare words' state eased through its capture: veil_run_updates_items)
+typedef struct {
+  int32_t end;
+  float tid;
+  int rebl;
+  __unsafe_unretained id<MTLTexture> tex;
+  GU g;
+} MBVeilItem;
+// The state of the bare words that come after each of `n` glass runs (the run [.., end) of capture `tid`), seen through
+// that run's capture (its texture, as its gu places it), eased by dt, each once a frame, in one pass (no render pass
+// open on cb): each word's texel read from the state before the pass and written once, so the runs' words are the
+// same eased together as each run's apart; their frames asked for while what is behind them moved lately (`rebl`) or
+// they are new.
+static void veil_run_updates_items(id<MTLCommandBuffer> cb, MBRenderWin *w, const float *f, int32_t count,
+                                   const MBVeilItem *items, int n, double dt, uint64_t serial, const int *donor_of) {
+  if (!w || !w->veil_tex[0] || !veilpipe) return;
+  int any = 0;
+  for (int it = 0; it < n && !any; it++)
+    if (items[it].tex && veil_wanted(w, f, items[it].end, count, items[it].tid, serial, donor_of)) any = 1;
+  if (!any) return;
+  int cur = w->veil_cur, nxt = 1 - cur;
   id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
   [bl copyFromTexture:w->veil_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
            sourceSize:MTLSizeMake(MB_VEIL_MAX, 1, 1) toTexture:w->veil_tex[nxt] destinationSlice:0 destinationLevel:0
@@ -3729,43 +3877,55 @@ static void veil_run_updates(id<MTLCommandBuffer> cb, MBRenderWin *w, const floa
   id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
   [e setRenderPipelineState:veilpipe];
   [e setViewport:(MTLViewport){0, 0, (double)MB_VEIL_MAX, 1.0, 0, 1}];
-  [e setFragmentTexture:gtex atIndex:0];
   [e setFragmentTexture:w->veil_tex[cur] atIndex:1];
-  [e setFragmentBytes:&gu length:sizeof gu atIndex:1];
-  for (int32_t i = end; i < count; i++) {
-    const float *b = f + (size_t)i * MB_INST;
-    int bk = (int)(b[5] + 0.5f);
-    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != tid) {
-      // (past the next glass: only the words this capture serves as their donor, compute_donor_plan)
-      if (!donor_of) break;
-      past = 1;
-      continue;
+  for (int it = 0; it < n; it++) {
+    if (!items[it].tex) continue;
+    float tid = items[it].tid;
+    int past = 0, bound = 0;
+    for (int32_t i = items[it].end; i < count; i++) {
+      const float *b = f + (size_t)i * MB_INST;
+      int bk = (int)(b[5] + 0.5f);
+      if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != tid) {
+        if (!donor_of) break;
+        past = 1;
+        continue;
+      }
+      if (bk != 7 || b[23] >= 0.0f || b[6] >= 0.0f) continue;
+      int served = donor_of ? donor_of[i] : 0;
+      if (past ? served != (int)tid : served < 0) continue;
+      int sl = (int)(-b[6] + 0.5f) - 1;
+      if (sl < 0 || sl >= MB_VEIL_MAX) continue;
+      MBVeilSlot *v = &w->veil_slots[sl];
+      if (v->updated_serial == serial) continue;
+      if (!bound) {
+        [e setFragmentTexture:items[it].tex atIndex:0];
+        [e setFragmentBytes:&items[it].g length:sizeof items[it].g atIndex:1];
+        bound = 1;
+      }
+      float cx, cy, hx, hy;
+      mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
+      struct { float box[4]; float ink[4]; float param[4]; } u = {
+        {cx, cy, hx, hy}, {b[8], b[9], b[10], 1.0f}, {v->is_new ? 1.0f : 0.0f, (float)dt, (float)sl, (float)MB_VEIL_TAU}};
+      [e setScissorRect:(MTLScissorRect){(NSUInteger)sl, 0, 1, 1}];
+      [e setFragmentBytes:&u length:sizeof u atIndex:0];
+      [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      if (v->is_new) v->settle_left = 0.0;
+      else if (items[it].rebl) v->settle_left = MB_VEIL_SETTLE_SEC;
+      else v->settle_left = v->settle_left > dt ? v->settle_left - dt : 0.0;
+      v->is_new = 0;
+      v->updated_serial = serial;
+      v->cx = cx; v->cy = cy; v->hx = hx; v->hy = hy;
     }
-    if (bk != 7 || b[23] >= 0.0f || b[6] >= 0.0f) continue;
-    // (words a donor serves eased through its capture, as they are inked: not through the glass they follow, whose
-    // capture leaves them out, grab_of_with_donors)
-    int served = donor_of ? donor_of[i] : 0;
-    if (past ? served != (int)tid : served < 0) continue;
-    int sl = (int)(-b[6] + 0.5f) - 1;
-    if (sl < 0 || sl >= MB_VEIL_MAX) continue;
-    MBVeilSlot *v = &w->veil_slots[sl];
-    if (v->updated_serial == serial) continue;
-    float cx, cy, hx, hy;
-    mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
-    struct { float box[4]; float ink[4]; float param[4]; } u = {
-      {cx, cy, hx, hy}, {b[8], b[9], b[10], 1.0f}, {v->is_new ? 1.0f : 0.0f, (float)dt, (float)sl, (float)MB_VEIL_TAU}};
-    [e setScissorRect:(MTLScissorRect){(NSUInteger)sl, 0, 1, 1}];
-    [e setFragmentBytes:&u length:sizeof u atIndex:0];
-    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    if (v->is_new) v->settle_left = 0.0;
-    else if (backdrop_changed) v->settle_left = MB_VEIL_SETTLE_SEC;
-    else v->settle_left = v->settle_left > dt ? v->settle_left - dt : 0.0;
-    v->is_new = 0;
-    v->updated_serial = serial;
-    v->cx = cx; v->cy = cy; v->hx = hx; v->hy = hy;
   }
   [e endEncoding];
   w->veil_cur = nxt;
+}
+
+static void veil_run_updates(id<MTLCommandBuffer> cb, MBRenderWin *w, const float *f, int32_t end, int32_t count,
+                             float tid, int backdrop_changed, double dt, uint64_t serial, const int *donor_of) {
+  if (!gtex) return;
+  MBVeilItem it = {end, tid, backdrop_changed, gtex, gu};
+  veil_run_updates_items(cb, w, f, count, &it, 1, dt, serial, donor_of);
 }
 
 // (a pass's encoder given the bare words' state, its vertex texture 5: the clear stand-in where there is none)
@@ -3787,6 +3947,8 @@ static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) 
       continue;
     }
     has_ad = 1;
+    if (s->settle_left > 0.0 && atomic_load_explicit(&w->ad_conv_serial[i], memory_order_acquire) >= s->settle_serial)
+      s->settle_left = 0.0;
     if (s->settle_left > 0.0) {
       settling = 1;
       dirty_add(&sd, s->cx - s->hx - 4.0, s->cy - s->hy - 4.0, s->hx * 2.0 + 8.0, s->hy * 2.0 + 8.0);
@@ -3813,6 +3975,21 @@ static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) 
   os_unfair_lock_unlock(&present_mu);
   atomic_store(&w->ad_settling, settling);
   atomic_store(&w->ad_has_adaptive, has_ad);
+}
+
+// Whether nothing of window w's glass is settling any more, its adaptive slots' state read back as left as it was since
+// their settling began (ad_conv_serial) and its bare words' eased: their settling ended (present_q's, as the slots are).
+static int ad_settled(MBRenderWin *w) {
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
+    MBAdSlot *s = &w->ad_slots[i];
+    if (!s->active || s->settle_left <= 0.0) continue;
+    if (atomic_load_explicit(&w->ad_conv_serial[i], memory_order_acquire) < s->settle_serial) return 0;
+  }
+  for (int k = 0; k < MB_VEIL_MAX; k++)
+    if (w->veil_slots[k].who != 0.0f && w->veil_slots[k].settle_left > 0.0) return 0;
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++)
+    if (w->ad_slots[i].active) w->ad_slots[i].settle_left = 0.0;
+  return 1;
 }
 
 static void slots_invalidate(void) {
@@ -4175,6 +4352,9 @@ static int donor_plan_ok;
 static int donor_force_off;
 static int donor_occ_scans;
 static uint32_t donor_slot_mask;
+// (the slots of captures made ahead of where the frame is drawn (encode's lookahead) or found kept for glass further on,
+// kept till the frame is drawn to them: no capture made between takes them)
+static uint32_t lookahead_slot_mask;
 
 static const int *active_donor_of(void) {
   return (donor_plan_ok && donor_delegated_count > 0) ? donor_of_buf : NULL;
@@ -4429,7 +4609,7 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
     int victim = -1;
     for (int j = 0; j < MB_GLASS_SLOTS; j++) {
       if (j == keep_idx || !slot_bt[j]) continue;
-      if (donor_slot_mask & (1u << j)) continue;
+      if ((donor_slot_mask | lookahead_slot_mask) & (1u << j)) continue;
       if (!allow_frame_slots && slots[j].used > frame_clock) continue;
       if (victim < 0 || (!slots[j].valid && slots[victim].valid) ||
           (slots[j].valid == slots[victim].valid && slots[j].used < slots[victim].used)) {
@@ -4442,19 +4622,40 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
   }
 }
 
-// The blur just made (blur) kept in the slot least lately shown: by swapping texture handles with the level (no GPU
-// copy) when the level is close to the grab's size, or by copying only the grab's top-left region (where blur leaves
-// it) into a compact 64-px-aligned texture of the slot's own when the shared level is much larger than the grab. Either
-// way it is shown by grab_map_uvc of the slot's texture, which clamps to that region: the same texels either way.
-static int slot_fill(id<MTLCommandBuffer> cb, const Grab *m, unsigned frame_clock) {
-  id<MTLTexture> __strong *Lp = grab_blurred_ref(m);
-  id<MTLTexture> L = *Lp;
+// The scratch a grab's blur takes made ready (blur_into makes the same calls, in the same order: none of them then does
+// anything), so the level it would be left in (grab_blurred) is at hand at its size before the blur is made.
+static void blur_ready(const Grab *m, int tw, int th) {
+  ensure_levels(m->w, m->h, tw, th);
+  int lw[4], lh[4];
+  grab_levels(m, lw, lh);
+  int k = m->k;
+  if (m->dual_scale) {
+    ensure_ltmp(lw[k], lh[k]);
+  } else if (m->progressive) {
+    ensure_ltmp(lw[0], lh[0]);
+  } else {
+    if (m->contained) ensure_ltmp(lw[0], lh[0]);
+    if (m->sg > 0.3f && !(m->contained && k == 0)) ensure_ltmp(lw[k], lh[k]);
+  }
+}
+
+// The slot least lately shown (not one shown in the frame being drawn, a donor's, or one pinned, `pinned`) given a
+// texture the size the blur would have left in a level: the level's own size where the level is close to the grab's,
+// else the grab's 64-px-aligned (a slot's texture kept from a capture before where it fits), as slots always took them
+// (the level's texture itself, or its region copied out), so what is shown samples a texture of the same size, to the
+// byte the same; and the grab blurred straight into it (blur_into): no copy after, no level's texture given away.
+// Its index.
+static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, unsigned frame_clock,
+                     uint32_t pinned) {
+  blur_ready(m, (int)target.width, (int)target.height);
+  id<MTLTexture> L = grab_blurred(m);
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
   int sk = m->progressive ? 0 : m->k;
   int gw = lw[sk] > 0 ? lw[sk] : 1;
   int gh = lh[sk] > 0 ? lh[sk] : 1;
   int Lw = (int)L.width, Lh = (int)L.height;
+  MTLPixelFormat fmt = L.pixelFormat;
   int bw = (gw + 63) & ~63;
   int bh = (gh + 63) & ~63;
   if (bw > Lw) bw = Lw;
@@ -4464,20 +4665,20 @@ static int slot_fill(id<MTLCommandBuffer> cb, const Grab *m, unsigned frame_cloc
   size_t L_area = (size_t)Lw * (size_t)Lh;
   size_t b_area = (size_t)bw * (size_t)bh;
   int full_size = (bw >= Lw && bh >= Lh);
-  int use_swap = full_size || (L_area <= 2 * b_area && glass_tex_bytes(L) <= MB_GLASS_CACHE_MAX_BYTES);
+  int level_size = full_size || (L_area <= 2 * b_area && glass_tex_bytes(L) <= MB_GLASS_CACHE_MAX_BYTES);
+  pinned |= donor_slot_mask;
   int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
   for (int j = 0; j < MB_GLASS_SLOTS; j++) {
-    // (a donor's slot, the words it serves still to draw this pass: kept)
-    if (donor_slot_mask & (1u << j)) continue;
+    // (a donor's slot, the words it serves still to draw this pass, or one pinned: kept)
+    if (pinned & (1u << j)) continue;
     if (fallback < 0 || slots[j].used < slots[fallback].used) fallback = j;
     if (slots[j].used > frame_clock) continue;
     int has_bt = slot_bt[j] != nil;
     int reuse_tex = 0;
-    if (use_swap) {
-      reuse_tex = has_bt && (int)slot_bt[j].width == Lw && (int)slot_bt[j].height == Lh &&
-                  slot_bt[j].pixelFormat == L.pixelFormat;
+    if (level_size) {
+      reuse_tex = has_bt && (int)slot_bt[j].width == Lw && (int)slot_bt[j].height == Lh && slot_bt[j].pixelFormat == fmt;
     } else {
-      reuse_tex = has_bt && slot_bt[j].pixelFormat == L.pixelFormat && (int)slot_bt[j].width >= gw &&
+      reuse_tex = has_bt && slot_bt[j].pixelFormat == fmt && (int)slot_bt[j].width >= gw &&
                   (int)slot_bt[j].height >= gh && (size_t)slot_bt[j].width * (size_t)slot_bt[j].height <= 2 * b_area;
     }
     if (!slots[j].valid) {
@@ -4494,30 +4695,30 @@ static int slot_fill(id<MTLCommandBuffer> cb, const Grab *m, unsigned frame_cloc
     if (t4 < 0 || slots[j].used < slots[t4].used) t4 = j;
   }
   int i = t0 >= 0 ? t0 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
+  if (i < 0) {
+    // (every slot pinned: unreachable under the lookahead's pin cap, MB_GLASS_SLOTS - MB_MAX_DONORS - 1; a donor's kept)
+    for (int j = 0; j < MB_GLASS_SLOTS; j++) {
+      if (donor_slot_mask & (1u << j)) continue;
+      if (i < 0 || slots[j].used < slots[i].used) i = j;
+    }
+    if (i < 0) i = 0;
+  }
   slots[i].valid = 0;
   slots[i].gen = ++slots_gen;
-  if (use_swap) {
-    if (slot_bt[i] != nil && (int)slot_bt[i].width == Lw && (int)slot_bt[i].height == Lh &&
-        slot_bt[i].pixelFormat == L.pixelFormat) {
-      id<MTLTexture> old = slot_bt[i];
-      slot_bt[i] = L;
-      *Lp = old;
-    } else {
-      slot_bt[i] = L;
-      *Lp = level_tex(L.pixelFormat, Lw, Lh);
+  if (level_size) {
+    if (!(slot_bt[i] != nil && (int)slot_bt[i].width == Lw && (int)slot_bt[i].height == Lh &&
+          slot_bt[i].pixelFormat == fmt)) {
+      slot_bt[i] = level_tex(fmt, Lw, Lh);
     }
-  } else {
-    if (!(slot_bt[i] != nil && slot_bt[i].pixelFormat == L.pixelFormat && (int)slot_bt[i].width >= gw &&
-          (int)slot_bt[i].height >= gh && (size_t)slot_bt[i].width * (size_t)slot_bt[i].height <= 2 * b_area)) {
-      slot_bt[i] = level_tex(L.pixelFormat, bw, bh);
-    }
-    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-    [bl copyFromTexture:L sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-             sourceSize:MTLSizeMake((NSUInteger)gw, (NSUInteger)gh, 1) toTexture:slot_bt[i] destinationSlice:0
-       destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-    [bl endEncoding];
+  } else if (!(slot_bt[i] != nil && slot_bt[i].pixelFormat == fmt && (int)slot_bt[i].width >= gw &&
+               (int)slot_bt[i].height >= gh && (size_t)slot_bt[i].width * (size_t)slot_bt[i].height <= 2 * b_area)) {
+    slot_bt[i] = level_tex(fmt, bw, bh);
   }
+  blur_into(cb, target, m, slot_bt[i]);
+  uint32_t was = lookahead_slot_mask;
+  lookahead_slot_mask |= pinned;
   slots_evict_budget(i, frame_clock, 0);
+  lookahead_slot_mask = was;
   return i;
 }
 
@@ -4747,6 +4948,260 @@ static void size_levels_once(const float *f, int32_t from, int32_t count, int tw
   if (max_w > lv_w || max_h > lv_h) ensure_levels(max_w, max_h, tw, th);
 }
 
+// ---- captures made ahead (encode's lookahead) ----
+// A capture missed at the top level of a frame ends its pass (the target resolved, its tiles stored, then loaded again
+// for the pass after: the costliest thing a tile-based GPU does). The glass groups after it whose rectangle nothing
+// drawn since has reached into (the instances from the missed capture's run up to theirs: region_untouched) see now
+// what they would see when reached, so they are captured in the same break, their blurs, their adaptive glass's state
+// (ad_run_updates_batch) and their bare words' (veil_run_updates_items) made together, and drawn on as kept when
+// reached: one break for all of a frame's bars, not one each. Only groups reached in order, each as it would be: the
+// first that cannot be (something drawn reaches it, a nested lens or a blur layer between, a picture not loaded yet)
+// ends the lookahead, so the blurs are made in the frame's order, every scratch and slot as it would be then, the
+// frame to the byte as it is drawn capture by capture.
+#define MB_GLASS_GROUPS_MAX 32
+#define MB_LOOKAHEAD_MAX 8
+typedef struct {
+  int32_t start, end;
+  int tid, skind, has_grab;
+  Grab gm;
+} MBGlassGroup;
+typedef struct {
+  int32_t start;
+  int slot;
+  uint64_t gen;
+  Grab grab;
+} MBLookaheadHit;
+static int lookahead_force_off = -1;
+static int lookahead_made;  // captures made ahead, all frames (tests)
+
+static int lookahead_on(void) {
+  if (lookahead_force_off < 0) {
+    const char *e = getenv("MBUI_GLASS_LOOKAHEAD");
+    lookahead_force_off = (e && e[0] == '0') ? 1 : 0;
+  }
+  return !lookahead_force_off;
+}
+
+static int popcount32(uint32_t x) {
+  int n = 0;
+  while (x) { x &= x - 1u; n++; }
+  return n;
+}
+
+// Whether nothing drawn from instance `from` up to `to` writes a pixel inside `box` (points: x0, y0, x1, y1), each as
+// the vertex shader grows it (reaches; merged liquid over its group's bounds), and nothing between is drawn otherwise
+// than by the frame's own pass (a nested lens or a blur layer: kinds 8, 14, 15) or misses its picture (encode_missing):
+// what a capture there copies now is what it would copy when drawn to.
+static int region_untouched(const float *f, int32_t from, int32_t to, int32_t count, const float box[4]) {
+  int last_tid = 0;
+  // (the start of the glass run the instance at j is in: found once a run, walking on)
+  int32_t run_j = -1;
+  float run_tid = 0.0f;
+  for (int32_t j = from; j < to;) {
+    const float *b = f + (size_t)j * MB_INST;
+    int kind = (int)(b[5] + 0.5f);
+    if (kind == 12) { j++; continue; }
+    if (kind == 8 || kind == 14 || kind == 15) return 0;
+    int tid = (int)b[20];
+    if (tid > 0 && kind != 9 && tid != last_tid) {
+      last_tid = tid;
+      if (tid <= MB_STREAM_TEX && !tex_of(tid)) return 0;
+    }
+    if (kind == 6 && b[23] > 0.0f) {
+      // (merged liquid: one shape over its run's bounds, each grown by the merge)
+      float rt = b[20];
+      int32_t run_end = j + 1;
+      while (run_end < count && f[(size_t)run_end * MB_INST + 20] == rt &&
+             (int)(f[(size_t)run_end * MB_INST + 5] + 0.5f) == 6) run_end++;
+      float m23 = fmaxf(b[23], 0.0f) + 3.0f;
+      float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
+      for (int32_t k = j; k < run_end; k++) {
+        const float *bk = f + (size_t)k * MB_INST;
+        if (bk[32] != 0.0f) return 0;
+        float bx0 = fminf(bk[0], bk[0] + bk[2]) - m23, bx1 = fmaxf(bk[0], bk[0] + bk[2]) + m23;
+        float by0 = fminf(bk[1], bk[1] + bk[3]) - m23, by1 = fmaxf(bk[1], bk[1] + bk[3]) + m23;
+        if (bx0 < ux0) ux0 = bx0;
+        if (by0 < uy0) uy0 = by0;
+        if (bx1 > ux1) ux1 = bx1;
+        if (by1 > uy1) uy1 = by1;
+      }
+      float cpad = (b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f) ? 1.0f : 0.0f;
+      if (b[16] - cpad > ux0) ux0 = b[16] - cpad;
+      if (b[17] - cpad > uy0) uy0 = b[17] - cpad;
+      if (b[18] + cpad < ux1) ux1 = b[18] + cpad;
+      if (b[19] + cpad < uy1) uy1 = b[19] + cpad;
+      if (b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) {
+        if (b[40] - 1.0f > ux0) ux0 = b[40] - 1.0f;
+        if (b[41] - 1.0f > uy0) uy0 = b[41] - 1.0f;
+        if (b[42] + 1.0f < ux1) ux1 = b[42] + 1.0f;
+        if (b[43] + 1.0f < uy1) uy1 = b[43] + 1.0f;
+      }
+      if (ux1 > ux0 && uy1 > uy0 && ux1 > box[0] && ux0 < box[2] && uy1 > box[1] && uy0 < box[3]) return 0;
+      j = run_end < to ? run_end : to;
+      continue;
+    }
+    if (b[20] < 0.0f) {
+      if (run_j < 0 || b[20] != run_tid || f[(size_t)(j - 1) * MB_INST + 20] != b[20]) {
+        run_j = j;
+        while (run_j > 0 && f[(size_t)(run_j - 1) * MB_INST + 20] == b[20]) run_j--;
+        run_tid = b[20];
+      }
+    } else {
+      run_j = -1;
+    }
+    if (reaches(f, j, b[20] < 0.0f ? run_j : j, box)) return 0;
+    j++;
+  }
+  return 1;
+}
+
+// What glass shows of grab `m` in texture `t` (show_blur's gu, without making it the one shown).
+static void grab_gu(const Grab *m, id<MTLTexture> t, GU *g) {
+  *g = m->g;
+  g->misc[2] = cosf(g_light_angle);
+  g->misc[3] = sinf(g_light_angle);
+  grab_map_uvc(m, t, g->map, g->uvc);
+}
+
+typedef struct {
+  int tid;
+  int slot;
+  uint64_t gen;
+  Grab grab;
+} MBPreHit;
+
+// The capture of the top-level glass group `groups[g_idx]` (the run [start, end) of capture `tid`) just made, shown
+// (gtex, gu) and its adaptive updates found (ad_pend): the groups after it that see now what they would see when
+// reached captured in this same break of the frame's pass (la_hits, drawn on as kept when reached), and the adaptive
+// glass's and bare words' state of all of them eased together, a pass each. Leaves gtex and gu this group's.
+static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, const float *f, int32_t count,
+                              int32_t start, int32_t end, int tid, int g_idx, const MBGlassGroup *groups, int groups_n,
+                              const MBPreHit *pre_hits, int pre_hits_n, MBLookaheadHit *la_hits, int *la_hits_n,
+                              const double key[7], unsigned frame_clock, int tw, int th, double eff_ad_dt,
+                              uint64_t ad_serial, const int *donor_of, const AdPending *ad_pend, int ad_n_upd) {
+  AdBatchItem ad_b[MB_ADAPTIVE_MAX];
+  int ad_bn = 0;
+  for (int i = 0; i < ad_n_upd && ad_bn < MB_ADAPTIVE_MAX; i++) {
+    ad_b[ad_bn].p = ad_pend[i];
+    ad_b[ad_bn].tex = gtex;
+    memcpy(ad_b[ad_bn].map, gu.map, sizeof gu.map);
+    memcpy(ad_b[ad_bn].uvc, gu.uvc, sizeof gu.uvc);
+    ad_bn++;
+  }
+  MBVeilItem veils[MB_LOOKAHEAD_MAX + MB_GLASS_GROUPS_MAX + 1];
+  int veil_n = 0;
+  if (eff_ad_dt >= 0.0) {
+    veils[veil_n].end = end;
+    veils[veil_n].tid = (float)tid;
+    veils[veil_n].rebl = 1;
+    veils[veil_n].tex = gtex;
+    veils[veil_n].g = gu;
+    veil_n++;
+  }
+  // (the slots shown by the groups between, as they would be when the next is reached: none of them taken)
+  uint32_t between = 0;
+  int la_n = 0;
+  for (int gj = g_idx + 1; gj < groups_n; gj++) {
+    const MBGlassGroup *gg = &groups[gj];
+    if (!gg->has_grab) continue;
+    if (la_n >= MB_LOOKAHEAD_MAX || *la_hits_n >= MB_GLASS_GROUPS_MAX ||
+        popcount32(donor_slot_mask | lookahead_slot_mask | between) >= MB_GLASS_SLOTS - MB_MAX_DONORS - 1)
+      break;
+    float sc_g = (float)at_scale;
+    float box[4] = {(float)gg->gm.px0 / sc_g, (float)gg->gm.py0 / sc_g,
+                    (float)(gg->gm.px0 + gg->gm.w) / sc_g, (float)(gg->gm.py0 + gg->gm.h) / sc_g};
+    // (a blur kept for it found before the pass (pre_hits, matched by its tid as when reached): shown as
+    // kept, its adaptive state eased then; its words' eased now)
+    int ph = -1;
+    for (int h = 0; h < pre_hits_n; h++)
+      if (pre_hits[h].tid == gg->tid) { ph = h; break; }
+    if (ph >= 0) {
+      int hs = pre_hits[ph].slot;
+      if (slots[hs].valid && slot_bt[hs] && slots[hs].gen == pre_hits[ph].gen) {
+        between |= 1u << hs;
+        if (eff_ad_dt >= 0.0) {
+          veils[veil_n].end = gg->end;
+          veils[veil_n].tid = (float)gg->tid;
+          veils[veil_n].rebl = 0;
+          veils[veil_n].tex = slot_bt[hs];
+          grab_gu(&pre_hits[ph].grab, slot_bt[hs], &veils[veil_n].g);
+          veil_n++;
+        }
+        continue;
+      }
+    }
+    if (!region_untouched(f, start, gg->start, count, box)) break;
+    // (its adaptive glass's slots, as many as there are room for this frame, else it waits to be reached)
+    if (gg->skind == 6 && eff_ad_dt >= 0.0 && at_win) {
+      int ad_used = 0, need = 0;
+      for (int ai = 0; ai < MB_ADAPTIVE_MAX; ai++)
+        if (at_win->ad_slots[ai].active && at_win->ad_slots[ai].seen_serial == ad_serial) ad_used++;
+      const float *ga = f + (size_t)gg->start * MB_INST;
+      if (ga[23] > 0.0f) {
+        if (ga[14] < -0.5f && !(ga[7] <= 0.1f && ga[11] < 0.12f)) need = 1;
+      } else {
+        for (int32_t ii = gg->start; ii < count && need <= MB_ADAPTIVE_MAX; ii++) {
+          const float *bi = f + (size_t)ii * MB_INST;
+          if (bi[20] != ga[20] || (int)(bi[5] + 0.5f) != 6 || bi[23] > 0.0f) continue;
+          if (bi[14] < -0.5f && !(bi[7] <= 0.1f && bi[11] < 0.12f)) need++;
+        }
+      }
+      if (ad_used + need > MB_ADAPTIVE_MAX) break;
+    }
+    int known_j = under_take(f, gg->start, count, seg_base, &gg->gm, tw, th);
+    int sj = known_j ? slot_same(&gg->gm, key) : -1;
+    int rebl = 0;
+    if (sj < 0 || !slot_bt[sj]) {
+      rebl = 1;
+      sj = slot_blur(cb, target, &gg->gm, frame_clock, lookahead_slot_mask | between);
+      if (known_j && !encode_missing) slot_keep(sj, &gg->gm, key);
+      slots[sj].used = ++slots_clock;
+      lookahead_made++;
+    }
+    between |= 1u << sj;
+    MBLookaheadHit *lh = &la_hits[(*la_hits_n)++];
+    lh->start = gg->start;
+    lh->slot = sj;
+    lh->gen = slots[sj].gen;
+    lh->grab = gg->gm;
+    la_n++;
+    float map_j[4], uvc_j[4];
+    grab_map_uvc(&gg->gm, slot_bt[sj], map_j, uvc_j);
+    AdPending tmp[MB_ADAPTIVE_MAX];
+    int nu = ad_collect_and_match(at_win, f, gg->start, gg->end, count, &gg->gm, rebl, slots[sj].gen, eff_ad_dt,
+                                  ad_serial, tmp);
+    if (nu > 0) {
+      int clash = ad_bn + nu > MB_ADAPTIVE_MAX;
+      for (int k = 0; k < nu && !clash; k++)
+        for (int q = 0; q < ad_bn; q++)
+          if (ad_b[q].p.sid == tmp[k].sid) { clash = 1; break; }
+      if (clash && ad_bn > 0) {
+        ad_run_updates_batch(cb, at_win, ad_b, ad_bn, eff_ad_dt);
+        ad_bn = 0;
+      }
+      for (int k = 0; k < nu && ad_bn < MB_ADAPTIVE_MAX; k++) {
+        ad_b[ad_bn].p = tmp[k];
+        ad_b[ad_bn].tex = slot_bt[sj];
+        memcpy(ad_b[ad_bn].map, map_j, sizeof map_j);
+        memcpy(ad_b[ad_bn].uvc, uvc_j, sizeof uvc_j);
+        ad_bn++;
+      }
+    }
+    if (eff_ad_dt >= 0.0) {
+      veils[veil_n].end = gg->end;
+      veils[veil_n].tid = (float)gg->tid;
+      veils[veil_n].rebl = rebl;
+      veils[veil_n].tex = slot_bt[sj];
+      grab_gu(&gg->gm, slot_bt[sj], &veils[veil_n].g);
+      veil_n++;
+    }
+  }
+  lookahead_slot_mask |= between;
+  if (ad_bn > 0) ad_run_updates_batch(cb, at_win, ad_b, ad_bn, eff_ad_dt);
+  if (veil_n > 0)
+    veil_run_updates_items(cb, at_win, f, count, veils, veil_n, eff_ad_dt, ad_serial, donor_of);
+}
+
 // `part`: only that part of the target drawn again, over what it holds (the frame's ground first: the instance after
 // the frame's, ring_put's); NULL, all of it, cleared to the ground.
 static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderPipelineState> p,
@@ -4781,12 +5236,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
   // Pre-scan top-level glass captures before opening the main render pass: size blur levels once,
   // cache slot hits (kind 5 & 6), and batch adaptive updates for hit kind-6 groups before begin_pass.
   int levels_sized = 0;
-  struct {
-    int tid;
-    int slot;
-    unsigned gen;
-    Grab grab;
-  } pre_hits[16];
+  MBPreHit pre_hits[16];
   int pre_hits_n = 0;
   {
     int any_glass = 0, pre_bd = 0;
@@ -4832,7 +5282,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
                   }
                   if (at_win && ad_dt >= 0.0 && skind == 6 && pre_n < MB_ADAPTIVE_MAX) {
                     AdPending tmp[MB_ADAPTIVE_MAX];
-                    int nu = ad_collect_and_match(at_win, f, s0, e0, count, &gm, 0, ad_dt, ad_serial, tmp);
+                    int nu = ad_collect_and_match(at_win, f, s0, e0, count, &gm, 0, slots[sl].gen, ad_dt, ad_serial, tmp);
                     if (nu > 0) {
                       float map[4], uvc[4];
                       grab_map_uvc(&gm, slot_bt[sl], map, uvc);
@@ -4856,6 +5306,43 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
         ad_run_updates_batch(cb, at_win, pre_batch, pre_n, ad_dt);
         ad_fill_gu(at_win);
       }
+    }
+  }
+  // the frame's top-level glass groups, each run that makes a capture of its own when reached (the main loop's: its
+  // tid other than the glass before's, its run ended as there), for captures made ahead of where the frame is drawn
+  MBGlassGroup groups[MB_GLASS_GROUPS_MAX];
+  int groups_n = 0;
+  MBLookaheadHit la_hits[MB_GLASS_GROUPS_MAX];
+  int la_hits_n = 0;
+  lookahead_slot_mask = 0;
+  if (levels_sized && lookahead_on()) {
+    int gbound = 0;
+    for (int32_t s0 = 0; s0 < count && groups_n < MB_GLASS_GROUPS_MAX;) {
+      int sk = (int)(f[s0 * MB_INST + 5] + 0.5f);
+      // (past a lens or a blur layer no group is captured ahead: region_untouched; the list ends there)
+      if (sk == 8 || sk == 14 || sk == 15) break;
+      int stid = (int)f[s0 * MB_INST + 20];
+      if (stid >= 0) {
+        s0++;
+        continue;
+      }
+      int hole = sk == 9;
+      int32_t e0 = s0 + 1;
+      while (e0 < count && (int)f[e0 * MB_INST + 20] == stid) {
+        int ek = (int)(f[e0 * MB_INST + 5] + 0.5f);
+        if (ek == 8 || ek == 14 || ek == 15 || (ek == 9) != hole) break;
+        e0++;
+      }
+      if (stid != gbound) {
+        gbound = stid;
+        MBGlassGroup *gg = &groups[groups_n++];
+        gg->start = s0;
+        gg->end = e0;
+        gg->tid = stid;
+        gg->skind = sk;
+        gg->has_grab = grab_of_with_donors(&gg->gm, f, s0, e0, count, tw, th, donor_of) && grab_in_part(&gg->gm);
+      }
+      s0 = e0;
     }
   }
   id<MTLRenderCommandEncoder> enc = begin_pass(cb, cur_target, p, buf, orig_part ? 0 : 1, r, g, b, alpha);
@@ -5177,6 +5664,20 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
             }
           }
         }
+        if (slot < 0 && cur_target == target) {
+          for (int h = 0; h < la_hits_n; h++) {
+            if (la_hits[h].start == start) {
+              int hs = la_hits[h].slot;
+              if (slot_bt[hs] && slots[hs].gen == la_hits[h].gen) {
+                m = la_hits[h].grab;
+                shows = 1;
+                known = 1;
+                slot = hs;
+              }
+              break;
+            }
+          }
+        }
         if (slot < 0) {
           shows = grab_of_with_donors(&m, f, start, end, count, tw, th, donor_of);
           // (a capture outside the part drawn: neither copied nor drawn, the blur kept as it was. One that meets it is
@@ -5192,7 +5693,8 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           // what it sees is what a slot holds: shown on in this pass unless an adaptive slot needs a settle step
           kept_ok = 1;
           slot_show(&m, slot);
-          ad_n_upd = ad_collect_and_match(at_win, f, start, end, count, &m, 0, eff_ad_dt, ad_serial, ad_pend);
+          ad_n_upd = ad_collect_and_match(at_win, f, start, end, count, &m, 0, slots[slot].gen, eff_ad_dt, ad_serial,
+                                          ad_pend);
           // (the bare words after it whose state is not yet eased this frame: in a pass of their own too)
           int veil_n = eff_ad_dt >= 0.0 ? veil_wanted(at_win, f, end, count, (float)tid, ad_serial, donor_of) : 0;
           if (ad_n_upd > 0 || veil_n > 0) {
@@ -5214,17 +5716,27 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           }
         } else if (shows) {
           [enc endEncoding];
-          blur(cb, cur_target, &m);
-          slot = slot_fill(cb, &m, frame_clock);
+          slot = slot_blur(cb, cur_target, &m, frame_clock, 0);
           // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not
           // kept to be shown again as theirs)
           if (known && !encode_missing) slot_keep(slot, &m, key);
           kept_ok = slots[slot].valid;
           slot_show(&m, slot);
-          ad_n_upd = ad_collect_and_match(at_win, f, start, end, count, &m, 1, eff_ad_dt, ad_serial, ad_pend);
-          if (ad_n_upd > 0) ad_run_updates(cb, at_win, ad_pend, ad_n_upd, eff_ad_dt);
-          if (eff_ad_dt >= 0.0)
-            veil_run_updates(cb, at_win, f, end, count, (float)tid, 1, eff_ad_dt, ad_serial, donor_of);
+          ad_n_upd = ad_collect_and_match(at_win, f, start, end, count, &m, 1, slots[slot].gen, eff_ad_dt, ad_serial,
+                                          ad_pend);
+          int g_idx = -1;
+          if (cur_target == target)
+            for (int gi = 0; gi < groups_n; gi++)
+              if (groups[gi].start == start) { g_idx = gi; break; }
+          if (g_idx < 0) {
+            if (ad_n_upd > 0) ad_run_updates(cb, at_win, ad_pend, ad_n_upd, eff_ad_dt);
+            if (eff_ad_dt >= 0.0)
+              veil_run_updates(cb, at_win, f, end, count, (float)tid, 1, eff_ad_dt, ad_serial, donor_of);
+          } else {
+            lookahead_capture(cb, cur_target, f, count, start, end, tid, g_idx, groups, groups_n, pre_hits, pre_hits_n,
+                              la_hits, &la_hits_n, key, frame_clock, tw, th, eff_ad_dt, ad_serial, donor_of, ad_pend,
+                              ad_n_upd);
+          }
           ad_fill_gu(at_win);
           enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
         }
@@ -5301,6 +5813,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
     start = end;
   }
   donor_slot_mask = 0;
+  lookahead_slot_mask = 0;
   [enc endEncoding];
   // (the slots shown in this frame too, now that it is encoded: the command buffer holds what it draws with)
   if (levels_sized && slots_total_bytes() > MB_GLASS_CACHE_MAX_BYTES) slots_evict_budget(-1, frame_clock, 1);
@@ -5632,6 +6145,12 @@ static int32_t present_dropped;
 // presented with the main thread's Core Animation transaction, once its commands are scheduled, as Core Animation
 // asks; `check`: MBUI_PARTIAL_CHECK's comparison after). Returns whether it had a drawable.
 static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
+  // (a settle step's frame once all its glass has settled, read back as such since it was asked for: nothing of it
+  // would differ from the frame on the screen, so nothing is drawn, the settling ended)
+  if (fr->is_settle && w->cv_ok && !atomic_load(&w->gpu_failed) && !atomic_load(&w->missed) && ad_settled(w)) {
+    ad_finalize_frame(w, 0, w->ad_frame_serial);
+    return 1;
+  }
   double p0 = CACurrentMediaTime();
   dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
   if (atomic_load(&render_bg)) {
@@ -5677,6 +6196,8 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // canvas (a resize between) redraws the canvas at that size before copying
   int checked = 0;
   id<MTLCommandBuffer> cb = nil;
+  // (the canvas's command buffer once committed: its failure is the frame's, though a resize draws the canvas again)
+  id<MTLCommandBuffer> ccb = nil;
   if (direct) {
     w->cv_ok = 0;
   } else if (tw > 0 && th > 0) {
@@ -5684,7 +6205,10 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     cb = [queue commandBuffer];
     checked = draw_parts(cb, w->cv, buf, count, r, g, b, w->cv_ok, &fr->parts, ad_dt, ad_serial);
     w->cv_ok = 1;
-    if (checked != 0) [cb commit];
+    if (checked != 0) {
+      [cb commit];
+      ccb = cb;
+    }
   }
   double p2 = CACurrentMediaTime();
   id<CAMetalDrawable> drawable = [w->layer nextDrawable];
@@ -5704,9 +6228,10 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     copy_to_drawable(pcb, w->cv, drawable.texture);
   }
   ad_finalize_frame(w, direct || checked < 0, ad_serial);
+  // (the state's read back after all the frame draws: pcb is committed after cb)
+  ad_rb_finish(pcb, ccb, w, ad_serial);
   at_win = NULL;
   __block dispatch_semaphore_t sem = inflight;
-  id<MTLCommandBuffer> ccb = checked != 0 ? cb : nil;
   MBRenderWin *win = w;
   [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
     if (done.status != MTLCommandBufferStatusCompleted ||
@@ -5860,7 +6385,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
       else if (was->lat >= 0) fr->lat = was->lat;
     }
     w->pending = fr;
-    if (was) present_dropped++;
+    if (was && !was->is_settle) present_dropped++;
     int go = !w->queued;
     w->queued = 1;
     os_unfair_lock_unlock(&present_mu);
@@ -5904,6 +6429,17 @@ int mb_render_adaptive_settling_of(int wid) {
   return 0;
 }
 
+// (present_mu held) The glass's settling parts `sd` joined to the frame window w waits to draw where the app built
+// it: 1, that frame kept (its latency's mark, its ground, its size: never taken by a settle step's); 0 where none
+// such waits.
+static int settle_join_pending(MBRenderWin *w, const MBDirty *sd) {
+  MBFrame *p = w->pending;
+  if (!p || p->is_settle) return 0;
+  dirty_join(&p->parts, sd);
+  if (p->glass) p->parts.glass_closure = 1;
+  return 1;
+}
+
 int mb_render_adaptive_step(int wid) {
   @autoreleasepool {
     if (wid < 0 || wid >= MB_WINS || atomic_load(&render_bg)) return 0;
@@ -5920,8 +6456,12 @@ int mb_render_adaptive_step(int wid) {
     }
     os_unfair_lock_lock(&present_mu);
     MBDirty sd = w->ad_settle_dirty;
+    // (a frame the app built waits to be drawn: the glass's parts drawn with it, that frame kept as it is (its
+    // latency's mark, its ground, its size), nothing made)
+    int joined = sd.told && settle_join_pending(w, &sd);
     os_unfair_lock_unlock(&present_mu);
     if (!sd.told) return 0;
+    if (joined) return 1;
     MBFrame *fr = [MBFrame new];
     fr->count = w->count;
     fr->bg[0] = w->bg[0]; fr->bg[1] = w->bg[1]; fr->bg[2] = w->bg[2];
@@ -5929,6 +6469,7 @@ int mb_render_adaptive_step(int wid) {
     fr->tw = (int)w->layer.drawableSize.width;
     fr->th = (int)w->layer.drawableSize.height;
     fr->glass = 1;
+    fr->is_settle = 1;
     fr->parts = sd;
     fr->through_n = w->last_through_n;
     memcpy(fr->through_tid, w->last_through_tid, sizeof fr->through_tid);
@@ -5940,6 +6481,13 @@ int mb_render_adaptive_step(int wid) {
     fr->texs = frame_texs(w->inst, w->count);
     __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
     os_unfair_lock_lock(&present_mu);
+    if (settle_join_pending(w, &sd)) {
+      // (one the app built handed over meanwhile: this one let go of, after the lock)
+      os_unfair_lock_unlock(&present_mu);
+      fr = nil;
+      return 1;
+    }
+    // (taking the place of a settle step's frame not drawn yet: only the glass's parts are in either)
     was = w->pending;
     if (was) dirty_join(&fr->parts, &was->parts);
     w->pending = fr;
@@ -6000,6 +6548,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   id<MTLCommandBuffer> cb = [queue commandBuffer];
   encode(cb, tex, rpipe_off, buf, count, bg[0], bg[1], bg[2], alpha, NULL, ad_dt, ad_serial);
   if (ad_mode > 0 && at_win) ad_finalize_frame(at_win, 1, ad_serial);
+  ad_rb_finish(cb, nil, at_win, ad_serial);
   at_win = NULL;
 #if TARGET_OS_OSX
   if (tex.storageMode == MTLStorageModeManaged) {
@@ -6490,6 +7039,7 @@ void mb_render_draw_timed(const double *inst, int32_t count, double r, double g,
     rw->said = (MBDirty){0};
     int parts_n = draw_parts(cb, off_target, buf, count, r, g, b, off_ok, &said, ad_dt, ad_serial);
     ad_finalize_frame(rw, parts_n < 0, ad_serial);
+    ad_rb_finish(cb, nil, rw, ad_serial);
     at_win = NULL;
     off_ok = 1;
     [cb commit];

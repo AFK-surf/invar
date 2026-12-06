@@ -76,6 +76,9 @@ static int go_back(void);
 @property(nonatomic) BOOL wantFrame;
 @property(nonatomic) CFTimeInterval drawnWithWindowAt;  // drawWithWindow's last frame (CACurrentMediaTime)
 @property(nonatomic) double lastTick;  // when this view's previous continuous frame began (-1: none)
+// when this view's last adaptive glass settle step was taken (the link's target time, ms; -1: none): steps at most
+// 60 a second, as iOS and Android take them (ios_app.m tick)
+@property(nonatomic) double lastSettleMs;
 @property(nonatomic) int wid;  // its window of the run's (0 the first: win_open)
 // the wake its window's frame last asked for (mb_host_wake_after, mb_now_ms's clock; -1 none): the run's (wake_for)
 // the earliest of its windows'
@@ -641,6 +644,7 @@ static double paced_hz, link_hz = -1;
   self = [super initWithFrame:f];
   self.wid = win_making;
   self.lastTick = -1.0;
+  self.lastSettleMs = -1.0;
   self.wakeFor = -1;
   self.wantsLayer = YES;
   self.mirror = @"";
@@ -751,6 +755,7 @@ static double paced_hz, link_hz = -1;
   self.link = nil;
   self.linkAskedAt = 0;
   self.lastTick = -1.0;
+  self.lastSettleMs = -1.0;
   if (!self.window) return;
   if (!settle) {
     self.link = MB_MAKE_DISPLAY_LINK(self, self, @selector(tick:));
@@ -988,6 +993,7 @@ static void pump(void) {
     l.paused = YES;
     self.linkAskedAt = 0;
     self.lastTick = -1.0;
+    self.lastSettleMs = -1.0;
     return;
   }
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
@@ -1019,9 +1025,18 @@ static void pump(void) {
   }
   if (!self.wantFrame) {
     self.lastTick = -1.0;
-    if (mb_render_adaptive_step(self.wid)) return;
+    // (idle settle steps of adaptive glass at most 60 a second on a 120 Hz display: the ticks between them keep the
+    // link running while it still settles, and draw nothing)
+    double now_ms = l.targetTimestamp * 1000.0;
+    if (self.lastSettleMs >= 0 && now_ms - self.lastSettleMs < 15.0) {
+      if (mb_render_adaptive_settling_of(self.wid)) return;
+    } else if (mb_render_adaptive_step(self.wid)) {
+      self.lastSettleMs = now_ms;
+      return;
+    }
     l.paused = YES;
     self.linkAskedAt = 0;
+    self.lastSettleMs = -1.0;
     return;
   }
   // a frame's time is when it begins (drawFrame): one begun more than the display's frame after the one before, that
@@ -1030,6 +1045,7 @@ static void pump(void) {
   frame_late = mb_frame_late_from_begin(self.lastTick, begins, period, settle || record_dir != NULL);
   [self drawFrame];
   self.lastTick = mb_frame_late_next(self.wantFrame, begins);
+  self.lastSettleMs = -1.0;
   frames_drawn++;
   if (script) run_script_step(frames_drawn);
   if (!self.wantFrame && !mb_render_adaptive_settling_of(self.wid)) {
