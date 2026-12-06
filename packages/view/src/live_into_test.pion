@@ -355,3 +355,144 @@ test "live_into: optional into params, None closures and Leading-Dot inside clos
   debug_assert(near(drawn_w(tree, id_n), 300.0), "closure None branch")
   tree.dispose()
 }
+
+fn drawn_h(tree : Tree, id_ref : signals::Ref[Option[NodeId]]) -> Double {
+  match id_ref.v {
+    Some(id) =>
+    match tree.drawn_of(id) {
+      Some(d) => d.h
+      None => -1.0
+    }
+    None => -2.0
+  }
+}
+
+fn measure_by_len(s : String, _w : Option[Double]) -> (Double, Double) {
+  (10.0, s.length().to_double() * 10.0)
+}
+
+test "live_into: generic View::measured takes bare values, signals, closures and explicit Live alike" {
+  let sig = signals::signal("abcd")
+  let ids : Array[signals::Ref[Option[NodeId]]] = []
+  for _ in 0..<5 {
+    ids.push(ref_new(None))
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.as_col()
+    root.box(fn(v : View) { keep_id(v.measured("abc", measure_by_len), ids[0]) })
+    root.box(fn(v : View) { keep_id(v.measured(sig, measure_by_len), ids[1]) })
+    root.box(fn(v : View) { keep_id(v.measured(fn() { sig.get() + "!" }, measure_by_len), ids[2]) })
+    root.box(fn(v : View) { keep_id(v.measured(Live::Is("abc"), measure_by_len), ids[3]) })
+    // K is bound by the source alone: an Int key reaches `size` as an Int
+    root.box(fn(v : View) {
+      keep_id(v.measured(7, fn(k : Int, _w) { (10.0, k.to_double() * 10.0) }), ids[4])
+    })
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  debug_assert(near(drawn_h(tree, ids[0]), 30.0), "measured(String)")
+  debug_assert(near(drawn_h(tree, ids[1]), 40.0), "measured(Signal[String])")
+  debug_assert(near(drawn_h(tree, ids[2]), 50.0), "measured(closure)")
+  debug_assert(near(drawn_h(tree, ids[3]), 30.0), "measured(Live::Is)")
+  debug_assert(near(drawn_h(tree, ids[4]), 70.0), "measured(Int)")
+  sig.set("ab")
+  tree.frame(300.0, 400.0, now=16.0)
+  debug_assert(near(drawn_h(tree, ids[0]), 30.0), "bare value stays")
+  debug_assert(near(drawn_h(tree, ids[1]), 20.0), "Signal[String] remeasures")
+  debug_assert(near(drawn_h(tree, ids[2]), 30.0), "closure remeasures")
+  tree.dispose()
+}
+
+fn glyph_alpha_of(tree : Tree, id_ref : signals::Ref[Option[NodeId]]) -> Double {
+  let at = GlyphAt::{ index: 0, x: 0.0, y: 0.0, h: 16.0, top: 0.0, foot: 16.0, line: 0, cx: 5.0 }
+  match tree.glyphs_of(id_of(id_ref)) {
+    Some(f) => f(at).alpha
+    None => -1.0
+  }
+}
+
+fn alpha_by_count(items : Array[String], _at : GlyphAt) -> GlyphLook {
+  GlyphLook::{ ..GlyphLook::still(), alpha: items.length().to_double() / 10.0 }
+}
+
+test "live_into: generic View::glyphs_by takes bare arrays, signals, closures and explicit Live alike" {
+  let items_sig : signals::Signal[Array[String]] = signals::signal(["a", "b", "c"])
+  let ids : Array[signals::Ref[Option[NodeId]]] = []
+  for _ in 0..<4 {
+    ids.push(ref_new(None))
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.as_col()
+    root.box(fn(v : View) {
+      keep_id(v.words("ab", look=words_plain).glyphs_by(["a", "b"], alpha_by_count), ids[0])
+    })
+    root.box(fn(v : View) {
+      keep_id(v.words("ab", look=words_plain).glyphs_by(items_sig, alpha_by_count), ids[1])
+    })
+    root.box(fn(v : View) {
+      keep_id(
+        v.words("ab", look=words_plain).glyphs_by(fn() { items_sig.get() }, alpha_by_count),
+        ids[2],
+      )
+    })
+    root.box(fn(v : View) {
+      keep_id(v.words("ab", look=words_plain).glyphs_by(Live::Is(0), fn(_, _at) { GlyphLook::still() }), ids[3])
+    })
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  debug_assert(near(glyph_alpha_of(tree, ids[0]), 0.2), "glyphs_by(Array)")
+  debug_assert(near(glyph_alpha_of(tree, ids[1]), 0.3), "glyphs_by(Signal[Array])")
+  debug_assert(near(glyph_alpha_of(tree, ids[2]), 0.3), "glyphs_by(closure)")
+  debug_assert(near(glyph_alpha_of(tree, ids[3]), 1.0), "glyphs_by(Live::Is)")
+  items_sig.set(["a"])
+  tree.frame(300.0, 400.0, now=16.0)
+  debug_assert(near(glyph_alpha_of(tree, ids[0]), 0.2), "bare array stays")
+  debug_assert(near(glyph_alpha_of(tree, ids[1]), 0.1), "Signal[Array] redraws")
+  debug_assert(near(glyph_alpha_of(tree, ids[2]), 0.1), "closure redraws")
+  tree.dispose()
+}
+
+test "live_into: Leading-Dot variants reach enum-typed View props through one into hop" {
+  let mid = signals::signal(true)
+  let ids : Array[signals::Ref[Option[NodeId]]] = []
+  for _ in 0..<8 {
+    ids.push(ref_new(None))
+  }
+  let child = fn(v : View, i : Int) { v.box(fn(c : View) { keep_id(c.width(20.0).height(10.0), ids[i]) }) }
+  let tree = Tree::new(fn(root : View) {
+    root.as_col()
+    // bare `.Middle` on `into : Live[Lies]`: Live has no `Middle`, its static `#into` source Lies does
+    root.box(fn(v : View) { child(v.as_row().width(100.0).height(10.0).lies_along(.Middle), 0) })
+    root.box(fn(v : View) { child(v.as_row().width(100.0).height(10.0).lies_along(.End), 1) })
+    // Live's own variants keep meaning Live's: `.Is(.Middle)` / `.By(fn() { .Middle })`
+    root.box(fn(v : View) { child(v.as_row().width(100.0).height(10.0).lies_along(.Is(.Middle)), 2) })
+    root.box(fn(v : View) { child(v.as_row().width(100.0).height(10.0).lies_along(.By(fn() { .Middle })), 3) })
+    root.box(fn(v : View) {
+      child(v.as_row().width(100.0).height(10.0).lies_along(fn() { if mid.get() { .Middle } else { .Start } }), 4)
+    })
+    // Option payloads: bare `.Middle` on `into : Live[Option[Along]]` (Live's `T -> Live[Option[T]]` converter), a
+    // bare `Some(..)` and a closure answering `Some(.End)`; an argument `Some(.Middle)` is not given an expected type
+    // through the converter yet, so it is written out
+    root.box(fn(v : View) { child(v.as_col().width(100.0).height(10.0).lines_up(.Middle), 7) })
+    root.box(fn(v : View) { child(v.as_col().width(100.0).height(10.0).lines_up(Some(Along::Middle)), 5) })
+    root.box(fn(v : View) { child(v.as_col().width(100.0).height(10.0).lines_up(fn() { Some(.End) }), 6) })
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  let child_x = fn(i : Int) -> Double {
+    match tree.drawn_of(id_of(ids[i])) {
+      Some(d) => d.x
+      None => -1.0
+    }
+  }
+  debug_assert(near(child_x(0), 40.0), "lies_along(.Middle)")
+  debug_assert(near(child_x(1), 80.0), "lies_along(.End)")
+  debug_assert(near(child_x(2), 40.0), "lies_along(.Is(.Middle))")
+  debug_assert(near(child_x(3), 40.0), "lies_along(.By(fn() { .Middle }))")
+  debug_assert(near(child_x(4), 40.0), "lies_along(closure .Middle)")
+  debug_assert(near(child_x(5), 40.0), "lines_up(Some(Along::Middle))")
+  debug_assert(near(child_x(7), 40.0), "lines_up(.Middle)")
+  debug_assert(near(child_x(6), 80.0), "lines_up(fn() { Some(.End) })")
+  mid.set(false)
+  tree.frame(300.0, 400.0, now=16.0)
+  debug_assert(near(child_x(4), 0.0), "closure flips to .Start")
+  tree.dispose()
+}

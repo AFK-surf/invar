@@ -6,3 +6,6 @@ license = "MIT"
 [dependencies]
 collections = { path = "../collections" }
 dmath = { path = "../dmath" }
+
+[render_thread]
+enabled = true

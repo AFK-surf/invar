@@ -15,3 +15,6 @@ motion = { path = "../motion" }
 
 [dev-dependencies]
 text = { path = "../text" }
+
+[render_thread]
+enabled = true

@@ -9,3 +9,6 @@ pixels = { path = "../pixels" }
 
 [dev-dependencies]
 collections = { path = "../collections" }
+
+[render_thread]
+enabled = true
