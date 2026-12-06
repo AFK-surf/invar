@@ -1048,6 +1048,12 @@ test "list stability fuzz 2: a chat from its end, following it: the last growing
   }
 }
 
+test "list stability fuzz 2: quiet mid-flip edits (519, 761) and unmeasured/stale-tail foot latch (502, 538, 584, 598, 608, 722, 736)" {
+  for seed in [502UL, 519UL, 538UL, 584UL, 598UL, 608UL, 722UL, 736UL, 761UL] {
+    lsf_stream2(seed, 60)
+  }
+}
+
 ///|
 fn lsf_stream3(seed : UInt64, steps : Int) -> Unit {
   let rng = LsfRng::new(seed)

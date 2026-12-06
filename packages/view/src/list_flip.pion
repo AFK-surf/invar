@@ -15,20 +15,22 @@ enum FlipQuietKind {
 
 ///|
 /// Classifies a quiet key update at `at` given the active FLIP way's end time (`active_ends <= at`
-/// when idle or finished), whether an initial answer is being settled, the currently showing keys,
-/// and the previous/next key arrays.
+/// when idle or finished), whether an initial answer is being settled, the post-flush `showing` and
+/// pre-flush `before_showing` visible-key maps, and the previous/next key arrays.
 ///
 /// Returns `QuietDelta` only when an active FLIP way is running (`active_ends > at && !answering`)
-/// and the entire contiguous visible span `was[first_vis ..= last_vis]` is preserved verbatim and
-/// contiguously in `ks`. Any mutation inside the visible span returns `QuietReset`.
-fn classify_flip_quiet(active_ends : Double, at : Double, answering : Bool, showing : collections::OrderedMap[Int, Bool], was : Array[Int], ks : Array[Int]) -> FlipQuietKind {
+/// and the entire contiguous visible span `was[first_vis ..= last_vis]` (union of `showing` and
+/// `before_showing`, so deleted boundary rows already unmounted from `showing` before `set_out` are
+/// still covered) is preserved verbatim and contiguously in `ks`. Any mutation inside the visible
+/// span returns `QuietReset`.
+fn classify_flip_quiet(active_ends : Double, at : Double, answering : Bool, showing : collections::OrderedMap[Int, Bool], before_showing : collections::OrderedMap[Int, Bool], was : Array[Int], ks : Array[Int]) -> FlipQuietKind {
   if active_ends <= at || answering {
     return .QuietReset
   }
   let mut first_vis = -1
   let mut last_vis = -1
   for i, k in was {
-    if collections::ordered_map_contains_mapkey(showing, k) {
+    if collections::ordered_map_contains_mapkey(showing, k) || collections::ordered_map_contains_mapkey(before_showing, k) {
       if first_vis < 0 {
         first_vis = i
       }

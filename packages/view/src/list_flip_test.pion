@@ -148,3 +148,32 @@ test "list_flip: 2000-key flips=true list handles inner resize cleanly across fp
     tree.dispose()
   }
 }
+
+test "classify_flip_quiet: deleted boundary visible row unmounted from showing still resets" {
+  let was = [10, 11, 12, 13, 14]
+  let before_showing : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  before_showing.set(11, true)
+  before_showing.set(12, true)
+  before_showing.set(13, true)
+  // Last visible row (13) deleted quietly and already unmounted from post-flush `showing`.
+  let after_showing_tail : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  after_showing_tail.set(11, true)
+  after_showing_tail.set(12, true)
+  debug_assert(
+    classify_flip_quiet(500.0, 100.0, false, after_showing_tail, before_showing, was, [10, 11, 12, 14]) is .QuietReset,
+    "deleting last visible boundary row must return QuietReset",
+  )
+  // First visible row (11) deleted quietly and already unmounted from post-flush `showing`.
+  let after_showing_head : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  after_showing_head.set(12, true)
+  after_showing_head.set(13, true)
+  debug_assert(
+    classify_flip_quiet(500.0, 100.0, false, after_showing_head, before_showing, was, [10, 12, 13, 14]) is .QuietReset,
+    "deleting first visible boundary row must return QuietReset",
+  )
+  // Offscreen deletion outside `[11, 12, 13]` still preserves active FLIP (`QuietDelta`).
+  debug_assert(
+    classify_flip_quiet(500.0, 100.0, false, before_showing, before_showing, was, [11, 12, 13, 14]) is .QuietDelta,
+    "deleting strictly offscreen row must keep QuietDelta",
+  )
+}
