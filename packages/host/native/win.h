@@ -68,6 +68,8 @@ void mb_render_forget(int wid);
 void mb_render_trim(void);
 // transparent ground for a borderless/composed child window (no redirection bitmap); 0 opaque (default)
 void mb_render_set_clear(int wid, int on);
+// 1 when window `wid` presents via DirectComposition (swap chain above GDI redirection surface), 0 on HWND swap-chain fallback
+int mb_render_composed(int wid);
 // whether the last encoded frame missed an image texture still decoding, and a GPU event-query wait before reveal
 int mb_render_pictures_missing(void);
 void mb_render_finish(void);

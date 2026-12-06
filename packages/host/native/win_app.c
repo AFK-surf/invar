@@ -139,11 +139,14 @@ typedef struct WinSlot {
   int presented_this;
   int submitted_this;
   int present_retries;
-  // cached GDI solid brush matching this window's latest opaque clear color so uncovered edges during live resize
-  // never expose an uninitialized black GDI redirection surface
+  // cached GDI solid brush matching this window's latest opaque clear color so any exposed GDI strip during DComp
+  // live resize matches the theme background instead of an uninitialized black redirection surface
   COLORREF bg_color;
   int has_bg;
   HBRUSH bg_brush;
+  // client pixel size already synchronously rendered and committed in WM_NCCALCSIZE during interactive resize
+  int sized_pw;
+  int sized_ph;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0}};
@@ -251,6 +254,7 @@ static void mb_app_picked(void);  // a pick read on its thread: the app told bet
 static int frames_drawn;
 static int sizing;      // inside the modal move/size loop, where our loop does not run
 static int sizing_win = -1;
+static int in_nccalc_draw;
 
 // a reading of the performance counter in ms: the clock of mb_host_now (and of a pointer's own time, which Windows
 // gives in its counts)
@@ -387,9 +391,7 @@ static void frame_counted(void) {
   if (script) run_script_step(frames_drawn);
 }
 
-static void draw_frame(void) {
-  RECT rc;
-  GetClientRect(ws->h, &rc);
+static void draw_frame_at(int pw, int ph) {
   ws->want_frame = 0;
   ws->paced_at = -1.0;
   ws->paced_margin = 0.0;
@@ -400,7 +402,7 @@ static void draw_frame(void) {
   device_tell(outside_cb);
   update_tell(outside_cb);
   mb_mic_tell(outside_cb);
-  int away = rc.right <= 0 || rc.bottom <= 0 || !IsWindowVisible(ws->h) || IsIconic(ws->h);
+  int away = pw <= 0 || ph <= 0 || !IsWindowVisible(ws->h) || IsIconic(ws->h);
   if (away) {
     if (window_hidden) update_commit_health_once();
     // (none drawn yet: nothing to build at)
@@ -422,10 +424,10 @@ static void draw_frame(void) {
     ime_place();  // the candidate window is placed in pixels
     mb_views_rescale();
   }
-  ws->frame_w = rc.right / ws->scale;
-  ws->frame_h = rc.bottom / ws->scale;
+  ws->frame_w = pw / ws->scale;
+  ws->frame_h = ph / ws->scale;
   mb_text_set_scale(ws->scale * ws->window_content_zoom);
-  mb_render_set_size(rc.right, rc.bottom, ws->frame_w / ws->window_content_zoom, ws->frame_h / ws->window_content_zoom,
+  mb_render_set_size(pw, ph, ws->frame_w / ws->window_content_zoom, ws->frame_h / ws->window_content_zoom,
                      ws->scale * ws->window_content_zoom);
   double begins = mb_now_ms();
   frame_late = ws->last_begin >= 0.0 && !script ? mb_frame_late_from_begin(ws->last_begin, begins, display_period(), 0) : 0.0;
@@ -436,6 +438,12 @@ static void draw_frame(void) {
   ws->last_begin = mb_frame_late_next(ws->want_frame, begins);
   frame_counted();
   update_commit_health_once();
+}
+
+static void draw_frame(void) {
+  RECT rc;
+  GetClientRect(ws->h, &rc);
+  draw_frame_at(rc.right, rc.bottom);
 }
 
 // The window held out of sight as it opens (@hostapi.window_hold, said before mb_host_run): cloaked (DWM's: shown, its
@@ -543,10 +551,33 @@ static void held_shown_now(void) {
 }
 
 // What the frames presented since the last round owe the compositor waited for, and what was held shown then.
-static void frames_paced(void) {
+static void frames_paced_with(void (*pace_fn)(void)) {
   if (win0_reveal == 2) mb_render_finish();
-  mb_render_pace();
+  pace_fn();
   held_shown_now();
+}
+
+static void frames_paced(void) { frames_paced_with(mb_render_pace); }
+
+static void frames_paced_resize(void) { frames_paced_with(mb_render_pace_resize); }
+
+// Synchronously resize, render, present (sync 0), and commit the DirectComposition swap chain to the target client
+// dimensions inside WM_NCCALCSIZE before Win32 applies the new HWND geometry to DWM, so DComp content and HWND bounds
+// land on the same composition frame.
+static void resize_predraw_nccalc(HWND h, const NCCALCSIZE_PARAMS *nc) {
+  if (in_nccalc_draw || !sizing || win_active != sizing_win || !mb_render_composed(win_active)) return;
+  int new_pw = nc->rgrc[0].right - nc->rgrc[0].left;
+  int new_ph = nc->rgrc[0].bottom - nc->rgrc[0].top;
+  if (new_pw <= 0 || new_ph <= 0 || !IsWindowVisible(h) || IsIconic(h)) return;
+  RECT cur_rc;
+  GetClientRect(h, &cur_rc);
+  if (new_pw == cur_rc.right && new_ph == cur_rc.bottom) return;
+  in_nccalc_draw = 1;
+  reset_all_last_begin();
+  draw_frame_at(new_pw, new_ph);
+  ws->sized_pw = new_pw;
+  ws->sized_ph = new_ph;
+  in_nccalc_draw = 0;
 }
 
 static int any_want_frame(void) {
@@ -1238,7 +1269,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_WINDOWPOSCHANGING: {
       WINDOWPOS *p = (WINDOWPOS *)lp;
-      if (!ws->clear && !(p->flags & SWP_NOSIZE)) p->flags |= SWP_NOCOPYBITS;
+      if (!ws->clear && mb_render_composed(win_active) && !(p->flags & SWP_NOSIZE)) {
+        RECT wr;
+        if (GetWindowRect(h, &wr) && (p->cx != wr.right - wr.left || p->cy != wr.bottom - wr.top)) {
+          p->flags |= SWP_NOCOPYBITS;
+        }
+      }
       break;
     }
     // An inset window: its client area the whole window but the system's frame at its sides and foot (resized there,
@@ -1253,7 +1289,15 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         LRESULT r = DefWindowProcW(h, msg, wp, lp);
         if (r != 0) return r;
         nc->rgrc[0].top = top + (IsZoomed(h) ? frame_top(h) : 0);
-        return (sizing && win_active == sizing_win) ? WVR_REDRAW : 0;
+        resize_predraw_nccalc(h, nc);
+        return 0;
+      }
+      if (!ws->inset && wp && sizing && win_active == sizing_win && mb_render_composed(win_active)) {
+        NCCALCSIZE_PARAMS *nc = (NCCALCSIZE_PARAMS *)lp;
+        LRESULT r = DefWindowProcW(h, msg, wp, lp);
+        if (r != 0) return r;
+        resize_predraw_nccalc(h, nc);
+        return 0;
       }
       break;
     // where an inset window's top row is resized (its frame's thickness at its top, not maximized) and its maximize
@@ -1313,17 +1357,16 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
       PAINTSTRUCT ps;
       BeginPaint(h, &ps);
-      if (!ws->clear && ws->bg_brush && (ps.fErase || (sizing && win_active == sizing_win)))
-        FillRect(ps.hdc, &ps.rcPaint, ws->bg_brush);
       EndPaint(h, &ps);
       ws->want_frame = 1;
       return 0;
     }
     case WM_ERASEBKGND:
-      if (!ws->clear && ws->bg_brush) {
+      if (!ws->clear && ws->bg_brush && mb_render_composed(win_active)) {
         RECT rc;
-        GetClientRect(h, &rc);
-        FillRect((HDC)wp, &rc, ws->bg_brush);
+        if (GetClipBox((HDC)wp, &rc) != ERROR && !IsRectEmpty(&rc)) {
+          FillRect((HDC)wp, &rc, ws->bg_brush);
+        }
       }
       return 1;
     case WM_APP: ws->want_frame = 1; outside_asked = 1; return 0;  // mb_app_wake
@@ -1350,15 +1393,28 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == SIZE_MINIMIZED) mb_render_trim();
       ws->want_frame = 1;
       if (sizing && win_active == sizing_win) {
-        reset_all_last_begin();
-        draw_frame();
-        mb_render_pace_resize();
-        held_shown_now();
+        RECT rc;
+        GetClientRect(h, &rc);
+        if (mb_render_composed(win_active) && rc.right > 0 && rc.bottom > 0 &&
+            ws->sized_pw == rc.right && ws->sized_ph == rc.bottom) {
+          ws->want_frame = 0;
+          ws->sized_pw = 0;
+          ws->sized_ph = 0;
+          frames_paced_resize();
+        } else {
+          ws->sized_pw = 0;
+          ws->sized_ph = 0;
+          reset_all_last_begin();
+          draw_frame();
+          frames_paced_resize();
+        }
       }
       return 0;
     case WM_ENTERSIZEMOVE:
       sizing = 1;
       sizing_win = win_active;
+      ws->sized_pw = 0;
+      ws->sized_ph = 0;
       mb_render_set_sizing(1);
       reset_all_last_begin();
       SetTimer(h, 1, 16, NULL);
@@ -1366,6 +1422,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_EXITSIZEMOVE:
       sizing = 0;
       sizing_win = -1;
+      ws->sized_pw = 0;
+      ws->sized_ph = 0;
       mb_render_set_sizing(0);
       reset_all_last_begin();
       KillTimer(h, 1);
@@ -1386,16 +1444,19 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->want_frame) {
         reset_all_last_begin();
         draw_frame();
-        frames_paced();
+        if (sizing && win_active == sizing_win) frames_paced_resize();
+        else frames_paced();
       } else if (mb_render_adaptive_settling(win_active)) {
         int step_res = mb_render_adaptive_step(win_active);
         if (step_res > 0) {
-          frames_paced();
+          if (sizing && win_active == sizing_win) frames_paced_resize();
+          else frames_paced();
         } else if (step_res < 0) {
           ws->want_frame = 1;
           reset_all_last_begin();
           draw_frame();
-          frames_paced();
+          if (sizing && win_active == sizing_win) frames_paced_resize();
+          else frames_paced();
         }
       }
       return 0;
