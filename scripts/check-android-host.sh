@@ -565,27 +565,23 @@ EOF
     exit 1
   fi
 
-  mkdir -p "$JAVAC_TMP/ext-classes"
-  if [ "$HAS_AARS" -eq 1 ]; then
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
-      -cp "$CP" -d "$JAVAC_TMP/classes" "${JAVA_FILES[@]}"
-    echo "  OK   javac compiled all ${#JAVA_FILES[@]} Java files (android.jar + $EXTRA_COUNT cached jars)"
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
-      -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/ext-classes" \
-      android/api/ExternalHostApiCompileTest.java \
-      android/api/ExternalNativeViewsApiCompileTest.java
-    echo "  OK   external-package (com.example.app) compiled against all 9 dev.invar.* extension APIs"
-  else
+  compile_pure_sdk_subset() {
+    local sdk_cp="$1"
+    local sdk_gen="$2"
+    local sdk_classes="$3"
+    local sdk_ext_classes="$4"
+    mkdir -p "$sdk_gen/dev/invar" "$sdk_classes" "$sdk_ext_classes"
     # Pure-SDK subset (excluding Folds.java and NativeViews.java which require AndroidX/Media3 AARs;
     # provide minimal temp stubs for internal cross-references from MainActivity/MBView/Images)
-    SDK_FILES=()
+    local sdk_files=()
+    local f
     for f in "${JAVA_FILES[@]}"; do
       case "$f" in
         */Folds.java|*/NativeViews.java) continue ;;
-        *) SDK_FILES+=("$f") ;;
+        *) sdk_files+=("$f") ;;
       esac
     done
-    cat > "$JAVAC_TMP/gen/dev/invar/Folds.java" <<'EOF'
+    cat > "$sdk_gen/dev/invar/Folds.java" <<'EOF'
 package dev.invar;
 final class Folds {
     Folds(MainActivity a, MBView v) {}
@@ -594,7 +590,7 @@ final class Folds {
     void laidOut() {}
 }
 EOF
-    cat > "$JAVAC_TMP/gen/dev/invar/NativeViews.java" <<'EOF'
+    cat > "$sdk_gen/dev/invar/NativeViews.java" <<'EOF'
 package dev.invar;
 import android.widget.FrameLayout;
 final class NativeViews {
@@ -610,14 +606,30 @@ final class NativeViews {
     static void focused() {}
 }
 EOF
-    SDK_FILES+=("$JAVAC_TMP/gen/dev/invar/Folds.java" "$JAVAC_TMP/gen/dev/invar/NativeViews.java")
+    sdk_files+=("$sdk_gen/dev/invar/Folds.java" "$sdk_gen/dev/invar/NativeViews.java")
     "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
-      -cp "$CP" -d "$JAVAC_TMP/classes" "${SDK_FILES[@]}"
-    echo "  OK   javac compiled ${#SDK_FILES[@]} pure-SDK + jzlib Java files (Folds/NativeViews stubbed: no Media3/Window AARs)"
+      -cp "$sdk_cp" -d "$sdk_classes" "${sdk_files[@]}"
+    echo "  OK   javac compiled ${#sdk_files[@]} pure-SDK + jzlib Java files (Folds/NativeViews stubbed: no Media3/Window AARs)"
     "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
-      -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/ext-classes" \
+      -cp "$sdk_cp:$sdk_classes" -d "$sdk_ext_classes" \
       android/api/ExternalHostApiCompileTest.java
     echo "  OK   external-package (com.example.app) compiled against 8 pure-SDK dev.invar.* extension APIs"
+  }
+
+  mkdir -p "$JAVAC_TMP/ext-classes"
+  if [ "$HAS_AARS" -eq 1 ]; then
+    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+      -cp "$CP" -d "$JAVAC_TMP/classes" "${JAVA_FILES[@]}"
+    echo "  OK   javac compiled all ${#JAVA_FILES[@]} Java files (android.jar + $EXTRA_COUNT cached jars)"
+    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+      -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/ext-classes" \
+      android/api/ExternalHostApiCompileTest.java \
+      android/api/ExternalNativeViewsApiCompileTest.java
+    echo "  OK   external-package (com.example.app) compiled against all 9 dev.invar.* extension APIs"
+    # Also verify the pure-SDK (no-AAR) classpath & stub path so it never bitrots when CI always fetches AARs.
+    compile_pure_sdk_subset "$ANDROID_JAR" "$JAVAC_TMP/sdk-gen" "$JAVAC_TMP/sdk-classes" "$JAVAC_TMP/sdk-ext-classes"
+  else
+    compile_pure_sdk_subset "$CP" "$JAVAC_TMP/gen" "$JAVAC_TMP/classes" "$JAVAC_TMP/ext-classes"
   fi
 
   if [ -x "$JAVAP_BIN" ]; then

@@ -312,7 +312,7 @@ jobs:
             ${{ steps.pion-env.outputs.cstub_prefix }}-
           lookup-only: ${{ steps.cas-cache.outputs.cache-matched-key != '' }}
 
-      - name: Run doctor, unit tests, Apple native, MT stress & JSX build (pipelined)
+      - name: Run doctor, unit tests, Apple/Metal native, MT stress & JSX build (pipelined)
         run: |
           set -euo pipefail
           exec 3>&1
@@ -323,15 +323,24 @@ jobs:
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           progress "start pipelined checks (macos-arm64)"
 
-          # Platform-independent checks (web-java, web-check, Android static/AAR, invar audit,
-          # ws-check, reactive-audit, cli-e2e) run once on linux-x86_64; macos-arm64 runs only
-          # Apple/macOS-specific gates so the 3-core runner never starves ws-test / apple-native.
+          # Platform-independent checks (Node host unit tests, Android Java/AAR, invar audit,
+          # ws-check, web-check, reactive-audit, platform-neutral CLI E2E groups) run once on
+          # linux-x86_64; macos-arm64 keeps all Apple/Metal-specific gates (ANGLE Metal WebGL
+          # shaders, Metal invar shot, scaffolded jsx-app [link.macos] test, Apple/iOS native,
+          # workspace tests, MT stress, examples/jsx_app).
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "doctor ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done doctor (${SECONDS}s, rc=$rc)"' EXIT
             nice -n 2 python3 scripts/invar doctor --json
           ) > "${{ runner.temp }}/ci-logs/doctor.log" 2>&1 &
           PID_DOCTOR=$!; track_pid "$PID_DOCTOR"
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "web-shaders-metal ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-shaders-metal (${SECONDS}s, rc=$rc)"' EXIT
+            WEB_SHADER_TIMEOUT_MS=140000 nice -n 2 node scripts/check-web-shaders.mjs
+          ) > "${{ runner.temp }}/ci-logs/web-shaders.log" 2>&1 &
+          PID_WEB_SHADERS=$!; track_pid "$PID_WEB_SHADERS"
 
           (
             set -euo pipefail
@@ -348,6 +357,15 @@ jobs:
             INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 5 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "cli-macos-native ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-macos-native (${SECONDS}s, rc=$rc)"' EXIT
+            INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
+              INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
+              bash scripts/test-invar-cli.sh --only-macos-native
+          ) > "${{ runner.temp }}/ci-logs/cli-macos-native.log" 2>&1 &
+          PID_CLI_MAC=$!; track_pid "$PID_CLI_MAC"
 
           (
             set -euo pipefail
@@ -394,16 +412,22 @@ jobs:
           fi
 
           wait "$PID_DOCTOR" || { echo "::error::invar doctor failed"; FAIL=1; }
+          wait "$PID_WEB_SHADERS" || { echo "::error::macOS Metal WebGL shader checks failed"; FAIL=1; }
           wait "$PID_APPLE" || { echo "::error::iOS/Apple native checks failed"; FAIL=1; }
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
+          wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
           wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
 
           echo "=== invar doctor ==="
           cat "${{ runner.temp }}/ci-logs/doctor.log"
+          echo "=== macOS Metal WebGL shaders ==="
+          cat "${{ runner.temp }}/ci-logs/web-shaders.log"
           echo "=== iOS & Apple native checks ==="
           cat "${{ runner.temp }}/ci-logs/apple-native.log"
           echo "=== MT stress ==="
           cat "${{ runner.temp }}/ci-logs/mt-stress.log"
+          echo "=== macOS-native CLI E2E (jsx-app [link.macos] + Metal invar shot) ==="
+          cat "${{ runner.temp }}/ci-logs/cli-macos-native.log"
           echo "=== JSX example build ==="
           cat "${{ runner.temp }}/ci-logs/jsx-build.log"
           exec 3>&-

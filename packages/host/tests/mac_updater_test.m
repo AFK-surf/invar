@@ -405,8 +405,10 @@ int main(void) {
     mb_host_update_apply(mb_string_from_ns(@""));
     CHECK(dispatch_semaphore_wait(updater_spawn_sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
     updater_spawn_sem = nil;
-    // Drain main queue so failure handler runs.
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    // Drain main queue until failure handler runs (bounded wait instead of a fixed 50ms window).
+    for (int i = 0; i < 100 && (update_applying_now || ![update_phase isEqualToString:@"failed"]); i++) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
     CHECK(updater_spawn_calls.count == 1);
     CHECK(updater_terminate_calls == 0);
     CHECK(!update_applying_now && [update_phase isEqualToString:@"failed"]);
@@ -423,7 +425,9 @@ int main(void) {
     mb_host_update_apply(mb_string_from_ns(@""));
     CHECK(dispatch_semaphore_wait(updater_spawn_sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
     updater_spawn_sem = nil;
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    for (int i = 0; i < 100 && updater_terminate_calls == 0; i++) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
     CHECK(updater_spawn_calls.count == 1);
     CHECK(updater_terminate_calls == 1);
     NSArray<NSString *> *applyArgs = updater_spawn_calls[0][@"args"];
