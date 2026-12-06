@@ -238,6 +238,7 @@ static struct RenderWinsMade {
 } render_wins_made;
 static inline HWND render_win_hwnd(const RenderWin *w) { return w->target_hwnd; }
 static inline int render_win_pictures_missing(const RenderWin *w) { return w->pictures_missing; }
+static inline int render_win_composed(const RenderWin *w) { return w->dtarget != NULL; }
 static inline void render_win_invalidate_layer(RenderWin *w) {
   w->shown_ok = 0;
   w->canvas_ok = 0;
@@ -6936,6 +6937,14 @@ int mb_frame_beats(void) {
 // what the frames presented since the last mb_render_pace owe the compositor's beat: 0 nothing, 1 the wait, 2 a window
 // occluded (a hidden or minimized window does not wait for vsync: paced as if it did)
 static int pace_owed;
+static int sizing_now;
+
+void mb_render_set_sizing(int on) { sizing_now = on != 0; }
+
+int mb_render_composed(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  return (dcomp && render_win_composed(&render_wins[wid])) ? 1 : 0;
+}
 
 // Records whether the active RenderWin visibly presented (not occluded/failed).
 static int win_record_present_stats(HRESULT hr) {
@@ -7238,8 +7247,11 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
     return 0;
   }
   // a hidden or minimized window does not wait for vsync; pace it as if it did. A flip model's swap chain is told the
-  // parts that changed (what the compositor takes again; none: a pixel's), all of its buffer the canvas's
+  // parts that changed (what the compositor takes again; none: a pixel's), all of its buffer the canvas's. During
+  // interactive resize on DirectComposition, present with sync interval 0 so the resized buffer commits immediately and
+  // mb_render_pace_resize performs a single DwmFlush without double-vsync lag.
   HRESULT hr;
+  UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
   if (flip_chain && n >= 0 && !rw->swap_needs_full) {
     RECT dr[MB_PARTS];
     for (int i = 0; i < n; i++) dr[i] = {parts[i].left, parts[i].top, parts[i].right, parts[i].bottom};
@@ -7247,9 +7259,9 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
     DXGI_PRESENT_PARAMETERS pp = {};
     pp.DirtyRectsCount = (UINT)n;
     pp.pDirtyRects = dr;
-    hr = chain->Present1(1, 0, &pp);
+    hr = chain->Present1(sync_interval, 0, &pp);
   } else {
-    hr = chain->Present(1, 0);
+    hr = chain->Present(sync_interval, 0);
   }
   commit_presented();
   rw->commit_owed = 0;
@@ -7348,6 +7360,7 @@ int mb_render_adaptive_step(int wid) {
   }
   ad_finalize_frame(rw, np < 0, rw->ad_frame_serial);
   HRESULT hr;
+  UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
   if (flip_chain && np >= 0 && !rw->swap_needs_full) {
     RECT dr[MB_PARTS];
     for (int i = 0; i < np; i++) dr[i] = {parts[i].left, parts[i].top, parts[i].right, parts[i].bottom};
@@ -7355,9 +7368,9 @@ int mb_render_adaptive_step(int wid) {
     DXGI_PRESENT_PARAMETERS pp = {};
     pp.DirtyRectsCount = (UINT)np;
     pp.pDirtyRects = dr;
-    hr = chain->Present1(1, 0, &pp);
+    hr = chain->Present1(sync_interval, 0, &pp);
   } else {
-    hr = chain->Present(1, 0);
+    hr = chain->Present(sync_interval, 0);
   }
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
@@ -7385,14 +7398,14 @@ int mb_render_adaptive_step(int wid) {
   // for the next alone. Waiting them all after the work, a frame whose work took 4.2 to 8.3 ms at 240 Hz (a fast drag
   // of ScreenReplay's playhead over a 4K picture) came every 12.5 ms instead of 8.3, half its frames so, 92 to 97 a
   // second in an uneven step; counted from the last, 118 to 120 a second, 8.3 ms apart (2026-11-15).
-void mb_render_pace(void) {
+static void render_pace_beats(int max_beats) {
   int owed = pace_owed;
   pace_owed = 0;
   if (!owed) return;
   if (owed == 2) Sleep(16);
   else if (dcomp) {
     static LARGE_INTEGER last_beat;
-    int beats = mb_frame_beats();
+    int beats = max_beats > 0 ? max_beats : 1;
     if (FAILED(DwmFlush())) {
       Sleep(1);
     } else if (beats > 1) {
@@ -7410,6 +7423,12 @@ void mb_render_pace(void) {
     QueryPerformanceCounter(&last_beat);
   }
 }
+
+void mb_render_pace(void) { render_pace_beats(mb_frame_beats()); }
+
+// Single-beat compositor sync for interactive live resize: flushes DWM once while keeping `last_beat` current
+// so the committed resize tracks the monitor's full refresh rate without multi-beat throttling.
+void mb_render_pace_resize(void) { render_pace_beats(1); }
 
 // Without a window (mbui-render, src/render): WARP's device whatever the machine has (the same rasterizer on every
 // Windows: what the references are of), a texture the size a window's swap chain would be as

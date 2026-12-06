@@ -68,6 +68,8 @@ void mb_render_forget(int wid);
 void mb_render_trim(void);
 // transparent ground for a borderless/composed child window (no redirection bitmap); 0 opaque (default)
 void mb_render_set_clear(int wid, int on);
+// 1 when window `wid` presents via DirectComposition (swap chain above GDI redirection surface), 0 on HWND swap-chain fallback
+int mb_render_composed(int wid);
 // whether the last encoded frame missed an image texture still decoding, and a GPU event-query wait before reveal
 int mb_render_pictures_missing(void);
 void mb_render_finish(void);
@@ -79,7 +81,9 @@ void mb_render_set_video_support(int on);
 // the wait for the compositor (as many of its beats as mb_frame_beats says) once a round of the windows' frames is
 // presented, not after each window's: two windows drawing on did not halve their rate
 void mb_render_pace(void);
+void mb_render_pace_resize(void);
 void mb_render_pace_skipped(void);
+void mb_render_set_sizing(int on);
 // pw, ph: the client area in pixels; w, h: the same in points
 void mb_render_set_size(int pw, int ph, double w, double h, double scale);
 // 1 when presented (0: nothing drawn, no swap chain, or identical flip+DComp frame skipped)
