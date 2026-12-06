@@ -1946,7 +1946,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
     let cy1 = d1.y + s1.dy + h1 * 0.5
     check(
       d1.alpha >= 0.9 && (cx1 - cx0).abs() <= 12.0 && (cy1 - cy0).abs() <= 12.0 &&
-        (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
+      (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
       "horizontal reopen dt=\{dt_ms}ms jumped: center=(\{cx0},\{cy0})->(\{cx1},\{cy1}), size=\{w0}x\{h0}->\{w1}x\{h1}, alpha=\{d1.alpha}",
     )
     t.run_for(700.0)
@@ -2029,7 +2029,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
     let cy1 = d1.y + s1.dy + h1 * 0.5
     check(
       d0.alpha >= 0.95 && d1.alpha >= 0.95 && (cx1 - cx0).abs() <= 12.0 && (cy1 - cy0).abs() <= 12.0 &&
-        (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
+      (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
       "row handoff rename=\{rename} grow=\{grow} repeated=\{repeated} jumped: center=(\{cx0},\{cy0})->(\{cx1},\{cy1}), size=\{w0}x\{h0}->\{w1}x\{h1}, alpha=\{d0.alpha}->\{d1.alpha}",
     )
     t.run_for(800.0)
@@ -2044,4 +2044,155 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
   check_row_handoff(true, false, false)
   check_row_handoff(true, true, false)
   check_row_handoff(false, false, true)
+}
+
+test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  let opened = signals::signal(false)
+  let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0)))
+      let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened.get() },
+          fn(v : Bool) -> Unit { opened.set(v) },
+          fn() { "LeftBtn" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "AsymPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+        let _ = pg.box(fn(sp : view::View) -> Unit {
+          let _ = sp.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(34.0)))
+        })
+      })
+      pill_ref.v = Some(g)
+    })
+  })
+  t.run_shown(springs_out)
+  let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
+  let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
+
+  opened.set(true)
+  t.run_for(460.0)
+  opened.set(false)
+  t.run_for(210.0)
+  // Step two 120fps warmup frames so child morph offsets and `placed_window_now()` are settled before sampling.
+  t.frame(ms=8.3333333)
+  t.frame(ms=8.3333333)
+  let mut prev_dx = tree.ground_drawn_of(pill.id()).dx
+  let mut max_pos_jump = 0.0
+  let mut max_abs_step = 0.0
+  // Sample at 120fps across t ≈ 227..352ms spanning platter_active: true -> false (~262ms).
+  let mut step = 0
+  while step < 15 {
+    t.frame(ms=8.3333333)
+    let dx = tree.ground_drawn_of(pill.id()).dx
+    let delta = dx - prev_dx
+    if delta > max_pos_jump {
+      max_pos_jump = delta
+    }
+    if delta.abs() > max_abs_step {
+      max_abs_step = delta.abs()
+    }
+    prev_dx = dx
+    step += 1
+  }
+  debug_assert(
+    max_pos_jump <= 0.15 && max_abs_step <= 2.5,
+    "asymmetric pill close handoff must not teleport right across platter_active flip (max_pos_jump=\{max_pos_jump}, max_abs_step=\{max_abs_step})",
+  )
+  t.run_for(400.0)
+  let rest_sh = tree.ground_drawn_of(pill.id())
+  debug_assert(rest_sh.dx.abs() <= 0.05 && rest_sh.dw.abs() <= 0.05, "pill must settle cleanly at rest")
+  t.dispose()
+}
+
+test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // Check both mid-close with platter_active=true (160ms, near peak trigger recoil) and platter_active=false (290ms, post-handoff recoil).
+  for close_wait_ms in [160.0, 290.0] {
+    let opened = signals::signal(false)
+    let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      let _ = p.box(fn(host : view::View) -> Unit {
+        let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(v : Bool) -> Unit { opened.set(v) },
+            fn() { "RecoilTrig" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              bind_pill_press(tr)
+              let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+            },
+            fn() { "RecoilPanel" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+              })
+            },
+            width=180.0,
+          )
+        })
+        pill_ref.v = Some(g)
+      })
+    })
+    t.run_shown(springs_out)
+    let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
+    let drawn_y = fn() -> Double {
+      for item in t.drawn() {
+        if item.id == pill.id() {
+          return item.y
+        }
+      }
+      -1000.0
+    }
+    let rest_y = drawn_y()
+    opened.set(true)
+    t.run_for(460.0)
+    opened.set(false)
+    t.run_for(close_wait_ms)
+    let pre_y = drawn_y()
+    let pre_recoil = (pre_y - rest_y).abs()
+    debug_assert(pre_recoil > 2.0, "expected active trigger recoil at close_wait_ms=\{close_wait_ms} (pre_y=\{pre_y}, rest_y=\{rest_y})")
+    opened.set(true)
+    t.frame(ms=1.0)
+    let post1_y = drawn_y()
+    debug_assert(
+      (post1_y - pre_y).abs() <= 1.0,
+      "reopen at close_wait_ms=\{close_wait_ms} must not snap trigger recoil at +1ms (pre_y=\{pre_y}, post1_y=\{post1_y}, rest_y=\{rest_y})",
+    )
+    t.frame(ms=8.3333333)
+    let post9_y = drawn_y()
+    debug_assert(
+      (post9_y - post1_y).abs() <= 2.5,
+      "reopen at close_wait_ms=\{close_wait_ms} must decay trigger recoil smoothly at +9ms (post1_y=\{post1_y}, post9_y=\{post9_y})",
+    )
+    t.run_for(600.0)
+    let settled_y = drawn_y()
+    debug_assert(
+      (settled_y - rest_y).abs() <= 0.05 && (pill.drawn_scale() - 1.0).abs() <= 0.002,
+      "reopened trigger must settle back to rest_y and scale=1 (settled_y=\{settled_y}, rest_y=\{rest_y}, scale=\{pill.drawn_scale()})",
+    )
+    t.dispose()
+  }
 }

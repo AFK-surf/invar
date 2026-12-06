@@ -11,6 +11,48 @@ fn popover_fade_ink(c : Int64, share : Double) -> Int64 {
   alpha(c, share)
 }
 
+/// Captures interrupted closing rect (window-space origin) and closing velocities at `t0`
+/// so mid-close reopen blends via C1-continuous cubic Hermite (`lm_lerp(..., s) + v0 * u*(1-u)^2 * dur`)
+/// with exact position and velocity continuity at both `t0` and `t0 + dur`.
+#derive(Eq)
+struct ReopenBlend {
+  t0 : Double
+  blend_panel : Bool
+  bx_win : Double
+  by_win : Double
+  bw : Double
+  bh : Double
+  br : Double
+  vx0 : Double
+  vy0 : Double
+  vw0 : Double
+  vh0 : Double
+  vr0 : Double
+  push_dy0 : Double
+  push_v0 : Double
+  scale0 : Double
+  scale_v0 : Double
+  trig_wp0 : Double
+  trig_wp_v0 : Double
+}
+
+fn reopen_hermite(t : Double, t0 : Double) -> Option[(Double, Double)] {
+  let open_end_s = lm_open_duration_ms / 1000.0
+  if t >= open_end_s - 0.0005 {
+    return None
+  }
+  let dur = dmin(0.14, dmax(0.05, open_end_s - t0))
+  let dt = dmax(0.0, t - t0)
+  if dt < dur {
+    let u = clamp(dt / dur, 0.0, 1.0)
+    let s = u * u * (3.0 - 2.0 * u)
+    let h10 = u * (1.0 - u) * (1.0 - u) * dur
+    Some((s, h10))
+  } else {
+    None
+  }
+}
+
 /// Decorates an existing anchored popover container node `p` in place (zero wrapper nodes) in either:
 /// 1. Standard anchored overlay mode (when `morph` is `None` or `p.glass_solid()` is true):
 ///    binds `liquid_panel_glass(solid=...)`, `shadow`, `shadow_outside(Is(true))`, solid hairline
@@ -560,10 +602,9 @@ fn popover_attach_pill_trigger_morph(
     }
   }
   let morph_memo = PillMorphMemo::new()
-  // Captures the exact interrupted closing rect in window space (t_start, bx_win, by_win, cur_w, cur_h, radius)
-  // on mid-close reopen so multi-button pill groups transition continuously from the visible closing teardrop
-  // even when the panel origin shifts after a trigger rename.
-  let reopen_blend : signals::Ref[Option[(Double, Double, Double, Double, Double, Double)]] = ui::ref_new(None)
+  // Captures the exact interrupted closing rect and velocity error against the reopened trajectory at `t_start`
+  // so mid-close reopen transitions C1-continuously from the visible closing teardrop even across trigger renames.
+  let reopen_blend : signals::Signal[Option[ReopenBlend]] = signals::signal(None)
   let eval_frame = fn(px_win : Double, py_win : Double, mw : Double, mh : Double, closing : Bool, t : Double) -> LiquidMorphFrame {
     let g = live_pill_geom()
     let f = morph_memo.eval(
@@ -582,21 +623,21 @@ fn popover_attach_pill_trigger_morph(
       t,
     )
     if !closing {
-      match reopen_blend.v {
-        Some((t0, bx_win, by_win, bw, bh, br)) => {
-          let open_end_s = lm_open_duration_ms / 1000.0
-          let dur = dmin(0.14, dmax(0.05, open_end_s - t0))
-          let dt = dmax(0.0, t - t0)
-          if dt < dur {
-            let u = lm_smoothstep(0.0, dur, dt)
-            let bx = bx_win - px_win
-            let by = by_win - py_win
+      match reopen_blend.untracked() {
+        Some(rb) if rb.blend_panel =>
+        match reopen_hermite(t, rb.t0) {
+          Some((s, h10)) => {
+            let bx = rb.bx_win - px_win
+            let by = rb.by_win - py_win
+            let cur_w = dmax(1.0, lm_lerp(rb.bw, f.cur_w, s) + rb.vw0 * h10)
+            let cur_h = dmax(1.0, lm_lerp(rb.bh, f.cur_h, s) + rb.vh0 * h10)
+            let r = clamp(lm_lerp(rb.br, f.radius, s) + rb.vr0 * h10, 0.0, dmin(cur_w, cur_h) * 0.5)
             return LiquidMorphFrame::{
-              mx: lm_lerp(bx, f.mx, u),
-              my: lm_lerp(by, f.my, u),
-              cur_w: lm_lerp(bw, f.cur_w, u),
-              cur_h: lm_lerp(bh, f.cur_h, u),
-              radius: lm_lerp(br, f.radius, u),
+              mx: lm_lerp(bx, f.mx, s) + rb.vx0 * h10,
+              my: lm_lerp(by, f.my, s) + rb.vy0 * h10,
+              cur_w: cur_w,
+              cur_h: cur_h,
+              radius: r,
               raw_value: f.raw_value,
               push_dy: f.push_dy,
               platter_active: true,
@@ -607,8 +648,9 @@ fn popover_attach_pill_trigger_morph(
               blob_a_emerge: f.blob_a_emerge,
             }
           }
+          None => ()
         }
-        None => ()
+        _ => ()
       }
     }
     f
@@ -676,11 +718,18 @@ fn popover_attach_pill_trigger_morph(
       if ui::reduced_motion() {
         return (0.0, 0.0)
       }
-      let (_, closing, f) = eval_trig()
+      let (t, closing, f) = eval_trig()
       if closing {
         (0.0, f.push_dy)
       } else {
-        (0.0, 0.0)
+        match reopen_blend.get() {
+          Some(rb) =>
+          match reopen_hermite(t, rb.t0) {
+            Some((s, h10)) => (0.0, lm_lerp(rb.push_dy0, 0.0, s) + rb.push_v0 * h10)
+            None => (0.0, 0.0)
+          }
+          None => (0.0, 0.0)
+        }
       }
     }),
     scale=view::Live::By(fn() {
@@ -691,53 +740,65 @@ fn popover_attach_pill_trigger_morph(
       if closing {
         lm_impact_scale(t, f.final_dy.abs())
       } else {
-        1.0
+        match reopen_blend.get() {
+          Some(rb) =>
+          match reopen_hermite(t, rb.t0) {
+            Some((s, h10)) => clamp(lm_lerp(rb.scale0, 1.0, s) + rb.scale_v0 * h10, 0.90, 1.04)
+            None => 1.0
+          }
+          None => 1.0
+        }
       }
     }),
     ground_drawn=view::Live::By(fn() {
       if ui::reduced_motion() {
         return view::ground_as_laid
       }
-      let (t, closing, f) = eval_trig()
+      let (t, closing, _) = eval_trig()
       let g = live_pill_geom()
+      let open_wp = fn() -> Double {
+        let base = lm_open_trigger_width(t)
+        match reopen_blend.get() {
+          Some(rb) =>
+          match reopen_hermite(t, rb.t0) {
+            Some((s, h10)) => clamp(lm_lerp(rb.trig_wp0, base, s) + rb.trig_wp_v0 * h10, 0.0, 1.05)
+            None => base
+          }
+          None => base
+        }
+      }
       match trig_direction {
         Horizontal =>
         if !closing {
-          let wp = lm_open_trigger_width(t)
-          let cw = lm_lerp(g.core, g.pill_w, wp)
-          let cx = lm_lerp(g.tx_mid, g.pill_w * 0.5, wp)
-          let r = dmin(cw, g.pill_h_eff) * 0.5
-          view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
-        } else if f.platter_active {
-          let wp = lm_delayed_close_width(t)
+          let wp = open_wp()
           let cw = lm_lerp(g.core, g.pill_w, wp)
           let cx = lm_lerp(g.tx_mid, g.pill_w * 0.5, clamp(wp, 0.0, 1.0))
           let r = dmin(cw, g.pill_h_eff) * 0.5
           view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
         } else {
-          let raw_scale = lm_lerp(g.core, g.pill_w, lm_close_trigger_width(t)) / g.pill_w
-          let cw = g.pill_w * clamp(raw_scale, 0.90, 1.04)
-          let r = g.pill_h_eff * 0.5
-          view::GroundShape::{ dx: (g.pill_w - cw) * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
+          // Single continuous close trajectory across the `platter_active` handoff: `lm_delayed_close_width(t)`
+          // already blends smoothly into `lm_close_trigger_width(t)` by 280ms and `clamp(wp, 0.0, 1.0)` reaches 1.0
+          // at ~315ms, avoiding a 1-frame horizontal teleport on asymmetric multi-button pills when `platter_active`
+          // turns false around ~262ms.
+          let wp = lm_delayed_close_width(t)
+          let cw = lm_lerp(g.core, g.pill_w, wp)
+          let cx = lm_lerp(g.tx_mid, g.pill_w * 0.5, clamp(wp, 0.0, 1.0))
+          let r = dmin(cw, g.pill_h_eff) * 0.5
+          view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
         }
         Vertical =>
         if !closing {
-          let wp = lm_open_trigger_width(t)
-          let ch = lm_lerp(g.core, g.pill_h_eff, wp)
-          let cy = lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, wp)
-          let r = dmin(g.pill_w, ch) * 0.5
-          view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
-        } else if f.platter_active {
-          let wp = lm_delayed_close_width(t)
+          let wp = open_wp()
           let ch = lm_lerp(g.core, g.pill_h_eff, wp)
           let cy = lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, clamp(wp, 0.0, 1.0))
           let r = dmin(g.pill_w, ch) * 0.5
           view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
         } else {
-          let raw_scale = lm_lerp(g.core, g.pill_h_eff, lm_close_trigger_width(t)) / g.pill_h_eff
-          let ch = g.pill_h_eff * clamp(raw_scale, 0.90, 1.04)
-          let r = g.pill_w * 0.5
-          view::GroundShape::{ dx: 0.0, dy: (g.pill_h_eff - ch) * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
+          let wp = lm_delayed_close_width(t)
+          let ch = lm_lerp(g.core, g.pill_h_eff, wp)
+          let cy = lm_lerp(g.ty_mid, g.pill_h_eff * 0.5, clamp(wp, 0.0, 1.0))
+          let r = dmin(g.pill_w, ch) * 0.5
+          view::GroundShape::{ dx: 0.0, dy: cy - ch * 0.5, dw: 0.0, dh: ch - g.pill_h_eff, corners: Some((r, r, r, r)) }
         }
       }
     }),
@@ -858,7 +919,7 @@ fn popover_attach_pill_trigger_morph(
     if trig.morph_owner != my_owner || superseded.untracked() {
       return
     }
-    reopen_blend.v = None
+    reopen_blend.set(None)
     is_closing.set(true)
     if trig.pill.alive() {
       let (sp, _) = trig.fx.untracked()
@@ -914,12 +975,33 @@ fn popover_attach_pill_trigger_morph(
       let was_closing = is_closing.untracked()
       let had_leave = layer_leave_end.v > 0.0
       let t_cur = t_way.value_at(cause)
-      let interrupted_rect : Option[(Double, Double, Double, Double, Double)] = if was_closing {
+      let interrupted_state : Option[(Double, Double, Bool, LiquidMorphFrame, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double)] = if was_closing {
         let (px_w, py_w, sw, sh) = shell_bounds()
         if sw > 0.0 && sh > 0.0 {
           let f0 = eval_frame(px_w, py_w, sw, sh, true, t_cur)
-          if f0.platter_active {
-            Some((px_w + f0.mx, py_w + f0.my, f0.cur_w, f0.cur_h, f0.radius))
+          let s0 = lm_impact_scale(t_cur, f0.final_dy.abs())
+          let wp0 = lm_delayed_close_width(t_cur)
+          let trig_active = f0.push_dy.abs() > 0.01 || (s0 - 1.0).abs() > 0.001 || (wp0 - 1.0).abs() > 0.001
+          if f0.platter_active || trig_active {
+            let eps = dmin(0.001, t_cur)
+            let (vx0, vy0, vw0, vh0, vr0, push_v0, scale_v0, wp_v0) = if eps > 1.0e-6 {
+              let fp = eval_frame(px_w, py_w, sw, sh, true, t_cur - eps)
+              let sp = lm_impact_scale(t_cur - eps, fp.final_dy.abs())
+              let wpp = lm_delayed_close_width(t_cur - eps)
+              (
+                (f0.mx - fp.mx) / eps,
+                (f0.my - fp.my) / eps,
+                (f0.cur_w - fp.cur_w) / eps,
+                (f0.cur_h - fp.cur_h) / eps,
+                (f0.radius - fp.radius) / eps,
+                (f0.push_dy - fp.push_dy) / eps,
+                (s0 - sp) / eps,
+                (wp0 - wpp) / eps,
+              )
+            } else {
+              (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            }
+            Some((px_w, py_w, f0.platter_active, f0, vx0, vy0, vw0, vh0, vr0, f0.push_dy, push_v0, s0, scale_v0, wp0, wp_v0))
           } else {
             None
           }
@@ -975,10 +1057,43 @@ fn popover_attach_pill_trigger_morph(
       } else {
         0.0
       }
-      reopen_blend.v = match interrupted_rect {
-        Some((bx_win, by_win, bw, bh, br)) => Some((t_start, bx_win, by_win, bw, bh, br))
-        None => if had_leave { reopen_blend.v } else { None }
-      }
+      reopen_blend.set(
+        if t_start >= open_end_s - 0.001 {
+          None
+        } else {
+          match interrupted_state {
+            Some((px_w, py_w, blend_panel, f0, vx0, vy0, vw0, vh0, vr0, push_dy0, push_v0, scale0, scale_v0, trig_wp0, trig_wp_v0)) => {
+              if blend_panel {
+                v.note_way_reversed(cause)
+              }
+              if trig_pill.alive() {
+                trig_pill.note_way_reversed(cause)
+              }
+              Some(ReopenBlend::{
+                t0: t_start,
+                blend_panel: blend_panel,
+                bx_win: px_w + f0.mx,
+                by_win: py_w + f0.my,
+                bw: f0.cur_w,
+                bh: f0.cur_h,
+                br: f0.radius,
+                vx0: vx0,
+                vy0: vy0,
+                vw0: vw0,
+                vh0: vh0,
+                vr0: vr0,
+                push_dy0: push_dy0,
+                push_v0: push_v0,
+                scale0: scale0,
+                scale_v0: scale_v0,
+                trig_wp0: trig_wp0,
+                trig_wp_v0: trig_wp_v0,
+              })
+            }
+            None => if had_leave { reopen_blend.untracked() } else { None }
+          }
+        },
+      )
       if t_start >= open_end_s - 0.001 {
         t_way.put(open_end_s)
       } else {
