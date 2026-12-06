@@ -278,6 +278,7 @@ jobs:
             target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
+            target/ios-host/apple_render_atlas_test
             target/ios-host/apple_render_veil_test
             target/ios-host/apple_render_batch_test
             target/ios-host/apple_views_test
@@ -596,6 +597,7 @@ jobs:
             target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
+            target/ios-host/apple_render_atlas_test
             target/ios-host/apple_render_veil_test
             target/ios-host/apple_render_batch_test
             target/ios-host/apple_views_test
