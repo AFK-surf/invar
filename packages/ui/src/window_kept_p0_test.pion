@@ -2462,3 +2462,127 @@ test "ui_ctx_slots_rev invalidates cache across in_window exit and in_tree_windo
   }
   t.dispose()
 }
+
+test "WindowSlot isolates cross-window shared-signal ticks, notifies per-window only, preserves cleanup read, and evicts on close/reset" {
+  let shared_tick = signals::signal(1)
+  let fresh_calls = signals::ref_new(0)
+  let slot : WindowSlot[String] = WindowSlot::new(
+    fn() -> String {
+      fresh_calls.v = fresh_calls.v + 1
+      "init-w" + reactive_window_id().to_string() + "-#" + fresh_calls.v.to_string()
+    },
+    same=fn(a, b) { a == b },
+  )
+  let main_evals = signals::ref_new(0)
+  let panel_evals = signals::ref_new(0)
+  let main_seen = signals::ref_new("")
+  let panel_seen = signals::ref_new("")
+  let panel_wid_seen = signals::ref_new(-1)
+  let panel_cleanup_saw = signals::ref_new("")
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.words(
+        view::Live::By(fn() {
+          main_evals.v = main_evals.v + 1
+          let out = "w" + reactive_window_id().to_string() + ":" + slot.get() + ":t" + shared_tick.get().to_string()
+          main_seen.v = out
+          out
+        }),
+        look=view::words_plain,
+      )
+    },
+    w=800.0,
+    h=600.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
+    fn(sec : view::View) {
+      let _ = sec.owns(fn() {
+        panel_cleanup_saw.v = slot.untracked()
+      })
+      let _ = sec.words(
+        view::Live::By(fn() {
+          panel_evals.v = panel_evals.v + 1
+          panel_wid_seen.v = reactive_window_id()
+          let out = "w" + reactive_window_id().to_string() + ":" + slot.get() + ":t" + shared_tick.get().to_string()
+          panel_seen.v = out
+          out
+        }),
+        look=view::words_plain,
+      )
+    }
+  })
+
+  // Set distinct values in Window 0 and Window 1.
+  slot.set("main-a")
+  let w1 = open_and_mount_window("panel")
+  debug_assert(w1 > 0, "secondary window opened")
+  in_window(w1, fn() {
+    slot.set("panel-b")
+  })
+  let _ = window_frame(0, 800.0, 600.0, 1.0, 10.0)
+  let _ = window_frame(w1, 400.0, 600.0, 1.0, 10.0)
+  debug_assert(main_seen.v == "w0:main-a:t1", "main initial seen=" + main_seen.v)
+  debug_assert(panel_seen.v == "w" + w1.to_string() + ":panel-b:t1", "panel initial seen=" + panel_seen.v)
+  debug_assert(panel_wid_seen.v == w1, "panel reactive_window_id=" + panel_wid_seen.v.to_string())
+
+  // 1. Shared signal write from Window 0 re-evaluates BOTH Window 0 and Window 1 closures:
+  //    Window 1's closure MUST still observe Window 1's slot & reactive_window_id() == w1 (never Window 0!).
+  debug_assert(current_window_id() == 0, "writing shared tick from Window 0")
+  shared_tick.set(2)
+  let _ = window_frame(0, 800.0, 600.0, 1.0, 20.0)
+  let _ = window_frame(w1, 400.0, 600.0, 1.0, 20.0)
+  debug_assert(main_seen.v == "w0:main-a:t2", "main after shared tick=" + main_seen.v)
+  debug_assert(panel_seen.v == "w" + w1.to_string() + ":panel-b:t2", "panel after shared tick=" + panel_seen.v)
+  debug_assert(panel_wid_seen.v == w1, "panel wid after cross-window tick=" + panel_wid_seen.v.to_string())
+
+  // 2. Per-window reactive updates: mutating w1 wakes ONLY w1, mutating w0 wakes ONLY w0.
+  let main_before_w1_set = main_evals.v
+  let panel_before_w1_set = panel_evals.v
+  in_window(w1, fn() {
+    slot.update(fn(prev) { prev + "-u1" })
+  })
+  let _ = window_frame(0, 800.0, 600.0, 1.0, 30.0)
+  let _ = window_frame(w1, 400.0, 600.0, 1.0, 30.0)
+  debug_assert(main_evals.v == main_before_w1_set, "updating w1 slot must not wake Window 0")
+  debug_assert(panel_evals.v > panel_before_w1_set, "updating w1 slot must wake Window 1")
+  debug_assert(panel_seen.v == "w" + w1.to_string() + ":panel-b-u1:t2", "panel updated=" + panel_seen.v)
+
+  let panel_before_w0_set = panel_evals.v
+  slot.set("main-a2")
+  let _ = window_frame(0, 800.0, 600.0, 1.0, 40.0)
+  let _ = window_frame(w1, 400.0, 600.0, 1.0, 40.0)
+  debug_assert(panel_evals.v == panel_before_w0_set, "updating w0 slot must not wake Window 1")
+  debug_assert(main_seen.v == "w0:main-a2:t2", "main updated=" + main_seen.v)
+  debug_assert(slot.get_of(0) == Some("main-a2"), "get_of(0)")
+  debug_assert(slot.untracked_of(w1) == Some("panel-b-u1"), "untracked_of(w1)")
+
+  // 3. Closing w1: on_cleanup still reads w1's stored value (no fresh()), and post-close evicts it.
+  let fresh_before_close = fresh_calls.v
+  window_close_here(w1)
+  debug_assert(panel_cleanup_saw.v == "panel-b-u1", "owns cleanup saw w1 value=" + panel_cleanup_saw.v)
+  debug_assert(fresh_calls.v == fresh_before_close, "cleanup must not re-run fresh()")
+  debug_assert(slot.get_of(w1) is None, "closed window slot must return None")
+  debug_assert(slot.untracked_of(w1) is None, "closed window untracked_of must return None")
+  debug_assert(slot.get() == "main-a2", "Window 0 slot remains intact after w1 close")
+
+  // 4. Reopened secondary window starts fresh.
+  let w2 = open_and_mount_window("panel-2")
+  debug_assert(w2 > 0, "second panel opened")
+  let _ = window_frame(w2, 400.0, 600.0, 1.0, 50.0)
+  debug_assert(fresh_calls.v == fresh_before_close + 1, "reopened panel initialized fresh")
+  debug_assert(
+    panel_seen.v == "w" + w2.to_string() + ":init-w" + w2.to_string() + "-#" + fresh_calls.v.to_string() + ":t2",
+    "reopened panel seen=" + panel_seen.v,
+  )
+
+  // 5. Tester::dispose bumps ui_ctx_epoch and clears all entries on next access.
+  t.dispose()
+  let t2 = Tester::tree(fn(_ : view::View) { () }, w=600.0, h=400.0)
+  let fresh_before_t2 = fresh_calls.v
+  let after_reset = slot.get()
+  debug_assert(fresh_calls.v == fresh_before_t2 + 1, "slot reset across Tester lifetimes")
+  debug_assert(after_reset == "init-w0-#" + fresh_calls.v.to_string(), "fresh value after reset=" + after_reset)
+  t2.dispose()
+}

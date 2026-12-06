@@ -437,7 +437,11 @@ fn windows_reset() -> Bool {
 }
 
 ///|
-/// What `r` holds kept apart for each window (window_kept), a window made anew starting with `fresh()`.
+/// What `r` holds kept apart for each window (`window_kept`), a window made anew starting with `fresh()`.
+/// Note: `window_kept_ref` swaps `r.v` only on `as_window` frame/event switches, NOT during cross-window
+/// reactive re-evaluation triggered by a shared signal. Never read a `window_kept_ref` inside reactive
+/// closures (`Live::By`, `show`, `pick`, `computed`, `effect`); use `ui::WindowSlot[T]` or tree-scoped
+/// `ui::Context[T]` for per-window reactive state.
 pub fn window_kept_ref[T](r : signals::Ref[T], fresh : () -> T) -> Unit {
   let k = kept_ref(r, fresh)
   window_kept(k.take, k.fresh)

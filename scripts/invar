@@ -1436,6 +1436,8 @@ REACTIVE_SIGNAL_WRITES = {
     "signals::ActionTicket::fail",
     "signals::ActionTicket::fail_if_latest",
     "signals::ActionTicket::cancel",
+    "ui::WindowSlot::set",
+    "ui::WindowSlot::update",
 }
 
 REACTIVE_SIGNAL_READS = {
@@ -1450,6 +1452,8 @@ REACTIVE_SIGNAL_READS = {
     "signals::KeyedList::keys",
     "signals::KeyedList::count",
     "view::View::laid_size_told",
+    "ui::WindowSlot::get",
+    "ui::WindowSlot::get_of",
 }
 
 # Read methods on writable signal handles (used by E009 so reading ReadSignal/Computed A
@@ -1534,6 +1538,7 @@ REACTIVE_WRITABLE_SIGNAL_PREFIXES = (
     "signals::Keyed[",
     "signals::KeyedList[",
     "signals::Action[",
+    "ui::WindowSlot[",
 )
 REACTIVE_WRITABLE_SIGNAL_EXACT = {"signals::Keyed"}
 
@@ -1544,6 +1549,7 @@ REACTIVE_SAFE_FRAMEWORK_HANDLE_PREFIXES = (
     "headless::",
     "view::Column[",
     "nav::NavController[",
+    "ui::WindowSlot[",
 )
 REACTIVE_SAFE_FRAMEWORK_HANDLE_EXACT = {
     "view::View",
@@ -1706,7 +1712,7 @@ def _is_writable_signal_ty(ty):
     return False
 
 
-_EFFECT_READ_METHODS = {"get", "has", "keys", "count", "laid_size_told"}
+_EFFECT_READ_METHODS = {"get", "get_of", "has", "keys", "count", "laid_size_told"}
 _EFFECT_WRITE_METHODS = {
     "set", "update", "set_at", "update_at", "push", "remove", "clear",
     "insert", "insert_at", "swap", "replace", "mark", "notify", "dispatch",

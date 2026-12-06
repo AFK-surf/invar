@@ -58,6 +58,7 @@ let ui_ctx_depth : signals::Ref[Int] = signals::ref_new(0)
 let ui_ctx_native_base : signals::Ref[Option[InvarUiCtxSnap]] = signals::ref_new(None)
 let ui_ctx_epoch : signals::Ref[Int] = signals::ref_new(0)
 let ui_ctx_slots_rev : signals::Ref[Int] = signals::ref_new(0)
+let window_slot_close_epoch : signals::Ref[Int] = signals::ref_new(0)
 let ui_ctx_enter_cache : signals::Ref[Option[(Int, Int, Int, Int, () -> (() -> Unit))]] = signals::ref_new(None)
 
 fn bump_ui_ctx_slots_rev() -> Unit {
@@ -433,6 +434,7 @@ fn build_secondary_tree_here(
     if ui_ctx_epoch.v == open_epoch && window_gen_is(wid, open_gen) {
       dispose_secondary_window_runtime()
       window_live_gen.remove(wid)
+      window_slot_close_epoch.v = window_slot_close_epoch.v + 1
       windows_beside.remove(wid)
       window_state_closed(wid)
       window_slots.remove(wid)
@@ -992,6 +994,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   if ui_ctx_epoch.v == close_epoch && window_live_gen.get(wid).is_none() {
     window_slots.remove(wid)
   }
+  window_slot_close_epoch.v = window_slot_close_epoch.v + 1
   snapshot_clear_window(wid)
   perspective_clear_window(wid)
   shader_clear_window(wid)
@@ -1027,6 +1030,7 @@ fn windows_reset_checked() -> Bool {
     let k_slot = window_slots.get(k)
     window_trees.remove(k)
     window_live_gen.remove(k)
+    window_slot_close_epoch.v = window_slot_close_epoch.v + 1
     window_slots.remove(k)
     match tree_opt {
       Some(t) => {
@@ -1201,6 +1205,160 @@ pub fn window_frame(wid : Int, w : Double, h : Double, scale : Double, now : Dou
     on_frame(w, h, scale, now)
   })
   ran
+}
+
+/// Logical owning window ID for the currently evaluating reactive closure (captured at closure
+/// creation, so a shared-signal tick in Window 0 re-evaluating Window 1's closure still returns 1),
+/// falling back to `current_window_id()` outside reactive evaluation.
+pub fn reactive_window_id() -> Int {
+  match logical_window_now.v {
+    Some((wid, _)) => wid
+    None => window_now.now
+  }
+}
+
+fn reactive_window_instance() -> (Int, Int) {
+  match logical_window_now.v {
+    Some(pair) => pair
+    None => (window_now.now, window_active_gen.v)
+  }
+}
+
+/// Reactive-safe per-window state slot backed by a per-window `signals::Signal[T]` keyed by
+/// logical `(window_id, window_gen)`.
+/// Unlike `window_kept_ref` (which only swaps a global `Ref` on `as_window` frame/event switches and
+/// therefore bleeds across windows when a shared signal triggers another window's reactive closure),
+/// `WindowSlot[T]` resolves via `reactive_window_id()` inside reactive closures (`Live::By`, `show`,
+/// `pick`, `computed`, `effect`), notifies ONLY the owning window's subscribers on `set`/`update`,
+/// resets automatically on `Tester` / app teardown, and evicts closed secondary windows without
+/// retaining stale instances.
+pub struct WindowSlot[T] {
+  priv entries : Map[Int, (Int, signals::Signal[T])]
+  priv seen_epoch : signals::Ref[Int]
+  priv seen_close_epoch : signals::Ref[Int]
+  priv fresh : () -> T
+  priv same : (T, T) -> Bool
+}
+
+pub fn WindowSlot::new[T](fresh : () -> T, same? : (T, T) -> Bool) -> WindowSlot[T] {
+  let cmp = match same {
+    Some(f) => f
+    None => fn(_a : T, _b : T) -> Bool { false }
+  }
+  WindowSlot::{
+    entries: Map::new(),
+    seen_epoch: signals::ref_new(ui_ctx_epoch.v),
+    seen_close_epoch: signals::ref_new(window_slot_close_epoch.v),
+    fresh,
+    same: cmp,
+  }
+}
+
+fn window_gen_live_or_closing(wid : Int, gen : Int) -> Bool {
+  if window_gen_is(wid, gen) {
+    return true
+  }
+  match window_closing_gen.get(wid) {
+    Some(g) => g == gen
+    None => false
+  }
+}
+
+fn WindowSlot::sync_epochs[T](self : WindowSlot[T], keep_wid : Int) -> Unit {
+  if self.seen_epoch.v != ui_ctx_epoch.v {
+    self.entries.clear()
+    self.seen_epoch.v = ui_ctx_epoch.v
+    self.seen_close_epoch.v = window_slot_close_epoch.v
+    return
+  }
+  if self.seen_close_epoch.v != window_slot_close_epoch.v {
+    self.seen_close_epoch.v = window_slot_close_epoch.v
+    let stale : Array[Int] = []
+    for k in self.entries.keys() {
+      if k > 0 && k != keep_wid {
+        match self.entries.get(k) {
+          Some((g, _)) if !window_gen_live_or_closing(k, g) => stale.push(k)
+          _ => ()
+        }
+      }
+    }
+    for k in stale {
+      self.entries.remove(k)
+    }
+  }
+}
+
+fn WindowSlot::slot_signal[T](self : WindowSlot[T]) -> signals::Signal[T] {
+  let (wid, gen) = reactive_window_instance()
+  self.sync_epochs(wid)
+  match self.entries.get(wid) {
+    Some((g, sig)) if g == gen => sig
+    _ => {
+      let init = signals::untracked(self.fresh)
+      let sig = signals::signal_by(init, same=self.same)
+      self.entries[wid] = (gen, sig)
+      sig
+    }
+  }
+}
+
+/// Reactively read (or lazily initialize via `fresh`) the value belonging to the current logical window.
+/// Safe inside reactive closures (`Live::By`, `show`, `pick`, `computed`, `effect`) even when a
+/// shared signal write from another window triggers re-evaluation.
+pub fn WindowSlot::get[T](self : WindowSlot[T]) -> T {
+  self.slot_signal().get()
+}
+
+/// Read the current logical window's value without subscribing to reactive updates.
+pub fn WindowSlot::untracked[T](self : WindowSlot[T]) -> T {
+  self.slot_signal().untracked()
+}
+
+/// Replace the value belonging to the current logical window and notify only its reactive subscribers
+/// (call from event/setup code, not inside reactive read closures).
+pub fn WindowSlot::set[T](self : WindowSlot[T], value : T) -> Unit {
+  self.slot_signal().set(value)
+}
+
+/// Update the value belonging to the current logical window via `f` and notify only its reactive subscribers
+/// (call from event/setup code, not inside reactive read closures).
+pub fn WindowSlot::update[T](self : WindowSlot[T], f : (T) -> T) -> Unit {
+  self.slot_signal().update(f)
+}
+
+fn WindowSlot::live_signal_of[T](self : WindowSlot[T], wid : Int) -> Option[signals::Signal[T]] {
+  self.sync_epochs(-1)
+  if wid < 0 {
+    return None
+  }
+  let expected_gen = if wid == 0 {
+    0
+  } else {
+    match window_live_gen.get(wid) {
+      Some(g) => g
+      None => return None
+    }
+  }
+  match self.entries.get(wid) {
+    Some((g, sig)) if g == expected_gen => Some(sig)
+    _ => None
+  }
+}
+
+/// Reactively inspect the value stored for live window `wid`, or `None` if `wid` is closed or uninitialized.
+pub fn WindowSlot::get_of[T](self : WindowSlot[T], wid : Int) -> Option[T] {
+  match self.live_signal_of(wid) {
+    Some(sig) => Some(sig.get())
+    None => None
+  }
+}
+
+/// Non-tracking inspection of the value stored for live window `wid`, or `None` if closed or uninitialized.
+pub fn WindowSlot::untracked_of[T](self : WindowSlot[T], wid : Int) -> Option[T] {
+  match self.live_signal_of(wid) {
+    Some(sig) => Some(sig.untracked())
+    None => None
+  }
 }
 
 pub fn window_kept_sref[T](r : signals::Ref[T], fresh : () -> T) -> Unit {

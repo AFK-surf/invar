@@ -489,6 +489,7 @@ version = "0.1.0"
 [dependencies]
 signals = { path = "$ROOT_DIR/packages/signals" }
 view = { path = "$ROOT_DIR/packages/view" }
+ui = { path = "$ROOT_DIR/packages/ui" }
 glass = { path = "../packages/glass" }
 EOF
   echo "$pdir"
@@ -752,6 +753,50 @@ pub fn bad_dd_nested_closure(dd : glass::DampedDrag, v : view::View) -> signals:
 '
 
 # 38-39. Whitebox probes inside `ALL_WS/packages/glass` testing `.dragging_sig.get()` (clean) and `dd.lo` (E008)
+# ── WindowSlot[T] reactive audit fixtures (E007 / E008 / E009) ──
+add_glass_clean_case "neg_window_slot_clean" '
+import "signals"
+import "ui"
+import "view"
+
+pub fn ok_window_slot(root : view::View) -> Unit {
+  let slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+  let _ = root.box(fn(b : view::View) -> Unit {
+    let _ = b
+      .words(view::Live::By(fn() -> String { slot.get().to_string() }))
+      .on_press(fn() -> Unit { slot.set(slot.untracked() + 1) })
+  })
+}
+'
+
+add_glass_error_case "pos_e007_window_slot_set" "INVAR_E007_REACTIVE_WRITE:ui::WindowSlot::set" '
+import "signals"
+import "ui"
+
+pub fn bad_window_slot_write() -> signals::Computed[Int] {
+  let slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+  signals::computed(fn(_) -> Int {
+    slot.set(1)
+    1
+  })
+}
+'
+
+add_glass_error_case "pos_e009_window_slot_effect_self_write" "INVAR_E009_EFFECT_SELF_WRITE:ui::WindowSlot::set" '
+import "signals"
+import "ui"
+
+pub fn bad_window_slot_effect() -> () -> Unit {
+  let slot : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+  signals::effect(fn() -> Unit {
+    let v = slot.get()
+    if v < 3 {
+      slot.set(v + 1)
+    }
+  })
+}
+'
+
 GLASS_WB_PKG="$ALL_WS/packages/glass"
 mkdir -p "$GLASS_WB_PKG/src"
 sed "s|\.\./|$ROOT_DIR/packages/|g" "$ROOT_DIR/packages/glass/pion.toml" > "$GLASS_WB_PKG/pion.toml"
