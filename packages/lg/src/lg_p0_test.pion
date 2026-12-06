@@ -2598,6 +2598,89 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
     "100ms reopen +1ms effective Body alpha must stay continuous (before=\{before_a}, after=\{after_a})",
   )
   ta.dispose()
+
+  // 3. Post-unmount trigger pill width restore after double and repeated mid-close reversals
+  // must settle smoothly to resting pill width before `restore_trig` clears overlays (no late snap).
+  let check_pill_tail = fn(holds : Array[Double], delta : Double) -> Unit {
+    let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let opened_p = signals::signal(false)
+    let tp = lg_case(fn(p : view::View) -> Unit {
+      let _ = p.box(fn(host : view::View) -> Unit {
+        let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        let pgview = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened_p.get() },
+            fn(v : Bool) -> Unit { opened_p.set(v) },
+            fn() { "TailTrig" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              bind_pill_press(tr)
+              let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+            },
+            fn() { "TailPanel" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+              })
+            },
+            width=180.0,
+          )
+        })
+        let _ = pgview.width(view::Live::Is(Some(144.0)))
+        pill_ref.v = Some(pgview)
+      })
+    })
+    tp.run_shown(springs_out)
+    let tree_p = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); tp.dispose(); return } }
+    opened_p.set(true)
+    tp.run_for(460.0)
+    let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "missing pill"); tp.dispose(); return } }
+    let pill_metrics = fn() -> (Double, Double) {
+      let shape = tree_p.ground_drawn_of(pill.id())
+      for item in tp.drawn() {
+        if item.id == pill.id() {
+          return (item.w + shape.dw, item.alpha)
+        }
+      }
+      (0.0, 0.0)
+    }
+    let mut is_open = true
+    for hold in holds {
+      is_open = !is_open
+      opened_p.set(is_open)
+      tp.run_for(hold)
+    }
+    opened_p.set(false)
+    let mut peak = 0.0
+    let mut at = 0.0
+    let mut before = 0.0
+    let mut after = 0.0
+    let mut prev = pill_metrics()
+    let mut elapsed = 0.0
+    while elapsed < 1050.0 {
+      tp.frame(ms=delta)
+      elapsed += delta
+      let next = pill_metrics()
+      if elapsed >= 320.0 && tp.drawn_by_name("TailPanel", role=view::Role::Dialog).is_none() && prev.1 >= 0.95 && next.1 >= 0.95 {
+        let diff = (next.0 - prev.0).abs()
+        if diff > peak {
+          peak = diff
+          at = elapsed
+          before = prev.0
+          after = next.0
+        }
+      }
+      prev = next
+    }
+    tp.assert_idle()
+    tp.dispose()
+    debug_assert(peak < 3.0, "late visible pill width step \{before} -> \{after} (delta=\{delta}ms) at \{at}ms")
+  }
+  check_pill_tail([200.0, 20.0], 1.0)
+  check_pill_tail([200.0, 20.0], 1000.0 / 60.0)
+  check_pill_tail([200.0, 20.0, 20.0, 20.0, 20.0, 20.0], 1.0)
+  check_pill_tail([200.0, 20.0, 20.0, 20.0, 20.0, 20.0], 1000.0 / 60.0)
 }
 
 test "lg_pill_popover_reopen_timing_sweep_smooth_without_endpoint_stop" {

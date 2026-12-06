@@ -23,11 +23,14 @@ let reopen_decay_omega : Double = 20.0
 let reopen_trig_width_omega : Double = 55.0
 
 /// Critically-damped additive error decay rate (`rad/s`) when a re-close interrupts an active `ReopenBlend`:
-/// `24.0` for the closing panel platter and `6.5` for the trigger pill (keeping wide multi-button pill width
-/// handoff smooth across rapid multi-reversal sequences at all frame rates).
+/// `24.0` for the closing panel platter and a two-stage smooth phase (`6.5 -> 16.5 rad/s` across `[0.04, 0.30]s`)
+/// for the trigger pill, preserving gentle handoff during rapid multi-reversals while settling `< 0.2pt` before
+/// `restore_trig` clears overlays.
 let close_decay_omega : Double = 24.0
 
 let close_trig_decay_omega : Double = 6.5
+
+let close_trig_settle_s : Double = 0.50
 
 /// Minimum decay window (seconds) after reopen; extended up to `reopen_max_decay_s` so even
 /// large panel displacements decay below 0.05pt before snapping to `ground_as_laid`.
@@ -146,6 +149,12 @@ fn close_err_factor(tau : Double, w : Double) -> Double {
 fn close_err_c1(e0 : Double, ev0 : Double, tau : Double, w : Double) -> Double {
   let decay = dmath::exp(-w * tau)
   if decay <= 1.0e-7 { 0.0 } else { (e0 + (ev0 + w * e0) * tau) * decay }
+}
+
+fn close_trig_decay(tau : Double) -> Double {
+  let phi = (close_trig_decay_omega + 10.0 * lm_smoothstep(0.04, 0.30, tau)) * tau
+  let decay = dmath::exp(-phi)
+  if decay <= 1.0e-7 { 0.0 } else { decay }
 }
 
 /// Decorates an existing anchored popover container node `p` in place (zero wrapper nodes) in either:
@@ -843,12 +852,15 @@ fn popover_attach_pill_trigger_morph(
         let base_scale = lm_impact_scale(t_eff, f.final_dy.abs())
         let base_wp = lm_delayed_close_width(t_eff)
         let tau = t_eff - cb.t0
-        let k = close_err_factor(tau, close_trig_decay_omega)
-        if k > 0.0 {
+        let decay = close_trig_decay(tau)
+        if decay > 0.0 {
+          let w0 = close_trig_decay_omega
+          let k = (1.0 + w0 * tau) * decay
+          let wp_err = (cb.e_wp0 + (cb.ev_wp0 + w0 * cb.e_wp0) * tau) * decay
           (
             base_push + cb.e_push0 * k,
             clamp(base_scale + cb.e_scale0 * k, 0.90, 1.04),
-            clamp(base_wp + close_err_c1(cb.e_wp0, cb.ev_wp0, tau, close_trig_decay_omega), 0.0, 1.05),
+            clamp(base_wp + wp_err, 0.0, 1.05),
           )
         } else {
           (base_push, base_scale, base_wp)
@@ -1297,7 +1309,11 @@ fn popover_attach_pill_trigger_morph(
     close_blend.set(next_cb)
     cur_morph_t.v = t_c0
     is_closing.set(true)
-    let close_rem_ms = dmax(1.0, lm_close_duration_ms - t_c0 * 1000.0)
+    let close_end_s = match next_cb {
+      Some(_) => dmax(lm_close_duration_ms / 1000.0, t_c0 + close_trig_settle_s)
+      None => lm_close_duration_ms / 1000.0
+    }
+    let close_rem_ms = dmax(1.0, (close_end_s - t_c0) * 1000.0)
     if trig.pill.alive() {
       trig.pill.note_way_reversed(at_ms)
       let (sp, _) = trig.fx.untracked()
@@ -1305,7 +1321,7 @@ fn popover_attach_pill_trigger_morph(
       t_way.go_from(
         trig.pill,
         t_c0,
-        lm_close_duration_ms / 1000.0,
+        close_end_s,
         motion::tween(close_rem_ms, ease=ui::Ease::Linear),
         at=at_ms,
       )
@@ -1316,7 +1332,7 @@ fn popover_attach_pill_trigger_morph(
       t_way.go_from(
         v,
         t_c0,
-        lm_close_duration_ms / 1000.0,
+        close_end_s,
         motion::tween(close_rem_ms, ease=ui::Ease::Linear),
         at=at_ms,
       )
@@ -1368,8 +1384,6 @@ fn popover_attach_pill_trigger_morph(
           let base_scale0 = lm_impact_scale(t_c0, base_c0.final_dy.abs())
           let base_wp0 = lm_delayed_close_width(t_c0)
           let base_wp1 = lm_delayed_close_width(t_c0 + 0.001)
-          // Clamp incoming tangent into the closing direction (`<= 0` for shrinking panel, `>= 0`
-          // for expanding trigger pill) to prevent both wrong-way overshoot and 1-frame speed spikes.
           let cb = CloseBlend::{
             t0: t_c0,
             ex0: f0.mx - base_c0.mx,
