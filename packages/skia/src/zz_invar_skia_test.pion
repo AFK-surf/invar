@@ -1558,6 +1558,8 @@ test "skia: SIMD RGBA8 lowp & Pixmap::fill parity across widths, offsets, alpha 
       let pr = unwrap_opt(Pixmap::new(23, 11), "sub_pr")
       fill_pattern_pixmap(pf)
       fill_pattern_pixmap(pr)
+      let orig = FixedArray::make(pf.data.length(), (0).to_byte())
+      pf.data.blit_to(orig, len=pf.data.length())
       let sp_f = unwrap_opt(pf.subpixmap(sub_rect), "sp_f")
       let sp_r = unwrap_opt(pr.subpixmap(sub_rect), "sp_r")
       let ctx = Context::new()
@@ -1567,6 +1569,18 @@ test "skia: SIMD RGBA8 lowp & Pixmap::fill parity across widths, offsets, alpha 
       lowp_start_xywh(stages, inner.x, inner.y, inner.width, inner.height, aa_mask_none, mask_none, ctx, sp_f, scratch)
       lowp_start_generic(stages, inner, aa_mask_none, mask_none, ctx, sp_r, gen_scratch)
       assert_bytes_eq(pf.data, pr.data, "true subpixmap SIMD lowp parity")
+      // Verify exterior guard pixels outside sub_rect (and outside inner rect) remain untouched.
+      for y in 0..<pf.height {
+        for x in 0..<pf.width {
+          let in_draw = x >= sub_rect.x + inner.x && x < sub_rect.x + inner.x + inner.width && y >= sub_rect.y + inner.y && y < sub_rect.y + inner.y + inner.height
+          if !in_draw {
+            let off = (y * pf.width + x) * 4
+            for ch in 0..<4 {
+              debug_assert(pf.data[off + ch] == orig[off + ch], "subpixmap write leaked outside target rect at (\{x},\{y})")
+            }
+          }
+        }
+      }
     }
   }
   // Pixmap::fill parity across odd pixel counts.

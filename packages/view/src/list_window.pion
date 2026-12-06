@@ -536,6 +536,14 @@ pub struct ListBand[K] {
 }
 
 ///|
+/// Drawn `(top, bottom)` of a list row given laid `(ay, ah)`, FLIP `(dy, dh)`, and whether it grows open from 0.
+fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_grow : Bool) -> (Double, Double) {
+  let drawn_h = if is_grow && dh > 0.0 { dmax(0.0, ah - dh) } else { ah }
+  let drawn_top = ay + dy
+  (drawn_top, drawn_top + drawn_h)
+}
+
+///|
 /// A page's list (`s`: Scroll::list, what it holds above moved with it as it grows: Scroll::grew_above) scrolling up and
 /// down in it (View::scrolls, `slop` and `bar` as there) holding the
 /// blocks `keys` names, in their order, one under another from its top, nothing else: each made by `make` in a node of
@@ -629,15 +637,6 @@ pub struct ListBand[K] {
 /// on any of them; View::list_item_span: the stretch down the window they take together). `keep_first_slice`: a key
 /// whose first slice is kept while any of its later ones has a slot, laid where it rests taking no room, what it holds
 /// held at a top (View::sticky) pushed up by the foot of the key's last slice, not its own.
-///|
-/// Drawn `(top, bottom)` of a list row given laid `(ay, ah)`, FLIP `(dy, dh)`, and whether it grows open from 0.
-fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_grow : Bool) -> (Double, Double) {
-  let drawn_h = if is_grow && dh > 0.0 { dmax(0.0, ah - dh) } else { ah }
-  let drawn_top = ay + dy
-  (drawn_top, drawn_top + drawn_h)
-}
-
-///|
 pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool) -> View {
   let est = est.unwrap_or(80.0)
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
@@ -6759,6 +6758,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 }
                 false
               }
+              // Trigger at 0.5pt (matching quiet_height_flip) and search with a tighter 0.25pt
+              // margin so the 12-step lower bound `lo` keeps safety headroom below 0.5pt across frame steps.
               if overlaps_at(k_peak, 0.5) {
                 let mut lo = 0.0
                 let mut hi = way.v

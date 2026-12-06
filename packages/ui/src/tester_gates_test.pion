@@ -556,93 +556,100 @@ test "rows_steady: single-list and dual-list scrolls_window populate lists_scrol
 }
 
 test "rows_steady: mid-FLIP insert above upward-sliding rows scales turn-back velocity without overlap" {
-  let ks0 : Array[Int] = []
-  for i in 0..<14 {
-    ks0.push(i)
-  }
-  let keys = signals::signal_by(ks0, same=fn(a, b) {
-    if a.length() != b.length() { return false }
-    for i in 0..<a.length() {
-      if a[i] != b[i] { return false }
+  // Exercise both 120fps (8.333ms) and 60fps (16.667ms) frame intervals.
+  for cfg in [(1000.0 / 120.0, 10, 40), (1000.0 / 60.0, 5, 20)] {
+    let (dt, pre_frames, post_frames) = cfg
+    let ks0 : Array[Int] = []
+    for i in 0..<14 {
+      ks0.push(i)
     }
-    true
-  })
-  let sc = view::Scroll::list()
-  let t = Tester::tree(
-    fn(root : view::View) {
-      let _ = root.box(fn(box : view::View) {
-        let _ = box.width(390.0).height(150.0).scrolls_window(
-          sc,
-          fn() { keys.get() },
-          fn(slot : view::View, k : Int) {
-            let _ = slot.box(fn(b : view::View) {
-              let _ = b.height(if k == 90 { 60.0 } else { 30.0 }).words("r\{k}")
-            })
-          },
-          est=30.0,
-          flips=true,
-        )
-      })
-    },
-    w=390.0,
-    h=150.0,
-  )
-  t.frame(ms=8.3333333)
-  sc.put(30.0)
-  t.frame(ms=8.3333333)
-  t.frame(ms=8.3333333)
-  // Step 1: delete r3 and r4 in a transition so r5..r9 slide upward while r2 sits flush against r1.
-  let ks1 : Array[Int] = []
-  for k in keys.untracked() {
-    if k != 3 && k != 4 {
-      ks1.push(k)
+    let keys = signals::signal_by(ks0, same=fn(a, b) {
+      if a.length() != b.length() { return false }
+      for i in 0..<a.length() {
+        if a[i] != b[i] { return false }
+      }
+      true
+    })
+    let sc = view::Scroll::list()
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(box : view::View) {
+          box.width(390.0).height(150.0).scrolls_window(
+            sc,
+            fn() { keys.get() },
+            fn(slot : view::View, k : Int) {
+              slot.box(fn(b : view::View) {
+                b.height(if k == 90 { 60.0 } else { 30.0 }).words("r\{k}")
+              })
+            },
+            est=30.0,
+            flips=true,
+          )
+        })
+      },
+      w=390.0,
+      h=150.0,
+    )
+    t.frame(ms=dt)
+    sc.put(30.0)
+    t.frame(ms=dt)
+    t.frame(ms=dt)
+    // Step 1: delete r3 and r4 in a transition so r5..r9 slide upward while r2 sits flush against r1.
+    let ks1 : Array[Int] = []
+    for k in keys.untracked() {
+      if k != 3 && k != 4 {
+        ks1.push(k)
+      }
     }
-  }
-  view::transition(fn() { keys.set(ks1) })
-  for _ in 0..<10 {
-    t.frame(ms=8.3333333)
-  }
-  let mut r5_pre = -999.0
-  for d in t.drawn() {
-    if d.words == "r5" {
-      r5_pre = d.y
+    view::transition(fn() { keys.set(ks1) })
+    for _ in 0..<pre_frames {
+      t.frame(ms=dt)
     }
-  }
-  // Step 2: insert fresh 60pt row 90 between r1 and flush r2 while r5..r9 still move upward.
-  let ks2 : Array[Int] = []
-  for i, k in ks1 {
-    if i == 2 {
-      ks2.push(90)
-    }
-    ks2.push(k)
-  }
-  view::transition(fn() { keys.set(ks2) })
-  // Step through full turnaround & settle under Tester (exercises rows_steady, sizes_steady, words_over).
-  let mut max_overlap = 0.0
-  let mut first_r5_dy = 999.0
-  for step in 0..<40 {
-    t.frame(ms=8.3333333)
-    let mut r1_bot = -999.0
-    let mut r2_top = 999.0
+    let mut r5_pre = -999.0
     for d in t.drawn() {
-      if d.words == "r1" {
-        r1_bot = d.y + d.h
-      } else if d.words == "r2" {
-        r2_top = d.y
-      } else if step == 0 && d.words == "r5" && r5_pre > -900.0 {
-        first_r5_dy = d.y - r5_pre
+      if d.words == "r5" {
+        r5_pre = d.y
       }
     }
-    if r1_bot > -900.0 && r2_top < 900.0 {
-      let ov = r1_bot - r2_top
-      if ov > max_overlap {
-        max_overlap = ov
+    // Step 2: insert fresh 60pt row 90 between r1 and flush r2 while r5..r9 still move upward.
+    let ks2 : Array[Int] = []
+    for i, k in ks1 {
+      if i == 2 {
+        ks2.push(90)
+      }
+      ks2.push(k)
+    }
+    view::transition(fn() { keys.set(ks2) })
+    // Step through full turnaround & settle under Tester (exercises rows_steady, sizes_steady, words_over).
+    let mut max_overlap = 0.0
+    let mut first_r5_dy = 999.0
+    for step in 0..<post_frames {
+      t.frame(ms=dt)
+      let mut r1_bot = -999.0
+      let mut r2_top = 999.0
+      for d in t.drawn() {
+        if d.words == "r1" {
+          r1_bot = d.y + d.h
+        } else if d.words == "r2" {
+          r2_top = d.y
+        } else if step == 0 && d.words == "r5" && r5_pre > -900.0 {
+          first_r5_dy = d.y - r5_pre
+        }
+      }
+      if r1_bot > -900.0 && r2_top < 900.0 {
+        let ov = r1_bot - r2_top
+        if ov > max_overlap {
+          max_overlap = ov
+        }
       }
     }
+    debug_assert(max_overlap <= 0.5, "r1/r2 overlapped by \{max_overlap}pt during mid-FLIP turnaround (dt=\{dt})")
+    // At 120fps (8.33ms < turnaround peak) r5 still travels upward (dy < 0); at 60fps (16.67ms just past peak)
+    // it barely reverses (dy ~ +0.004pt) whereas from_rest() snaps downward by >3pt on frame 1.
+    let max_frame1_dy = if dt < 10.0 { 0.0 } else { 0.5 }
+    debug_assert(first_r5_dy < max_frame1_dy, "scaled turn-back must decelerate r5 smoothly on frame 1 (got dy=\{first_r5_dy}, limit=\{max_frame1_dy}, dt=\{dt}) instead of snapping downward")
+    t.run_for(1000.0)
+    t.assert_idle()
+    t.dispose()
   }
-  debug_assert(max_overlap <= 0.5, "r1/r2 overlapped by \{max_overlap}pt during mid-FLIP turnaround")
-  debug_assert(first_r5_dy < 0.0, "scaled turn-back must decelerate r5 upward on frame 1 (got dy=\{first_r5_dy}) instead of snapping downward")
-  t.run_for(1000.0)
-  t.assert_idle()
-  t.dispose()
 }
