@@ -328,6 +328,21 @@ pub fn DampedDrag::pressing(self : DampedDrag) -> Bool {
 }
 
 ///|
+/// Current lens press progress sampled at `cause_at` without subscribing a view.
+pub fn DampedDrag::pressed_now(self : DampedDrag) -> Double {
+  self.press.value_at(self.at().cause_at())
+}
+
+///|
+/// Inject a one-shot critically damped velocity impulse for tap-flight horizontal jelly stretch.
+/// Callers should gate this on `!was_lifted && self.pressing()` so mid-flight re-taps preserve C1 velocity.
+pub fn DampedDrag::launch_jelly(self : DampedDrag, velocity : Double) -> Unit {
+  if velocity != 0.0 {
+    self.speed.go(self.at(), 0.0, speed_spring(self.threshold), velocity=velocity, loc="ui/src/glass/damped_drag.mbt:486:3-486:54")
+  }
+}
+
+///|
 /// How fast its value goes as `n` is drawn, in its ranges a second (velocity).
 pub fn DampedDrag::velocity(self : DampedDrag, n : view::View) -> Double {
   self.speed.shown(n)

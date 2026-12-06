@@ -247,10 +247,15 @@ pub fn liquid_text_field_node(
         }
         None => ()
       }
+      let want_clear = fn() -> Bool { clearable && !tf.disabled() && !tf.read_only() && field.text() != "" }
+      let clear_shown = signals::signal(signals::untracked(want_clear))
+      cap.reacts(at_start=false, want_clear, fn(on : Bool) -> Unit {
+        view::transition(within=cap, fn() { clear_shown.set(on) })
+      })
       cap.show(
-        fn() { clearable && !tf.disabled() && !tf.read_only() && field.text() != "" },
+        fn() { clear_shown.get() },
         fn(cl : view::View) -> Unit { ctrl_clear_button(loc=loc, cl, field, on_clear) },
-        at_once=true,
+        along_row=true,
       )
     })
     col.show(
@@ -420,10 +425,15 @@ pub fn liquid_search_bar_node(
         .focusable(view::Live::By(fn() { !tf.disabled() }), keys=0)
         tf.control_node(typed)
       })
+      let want_clear = fn() -> Bool { !tf.disabled() && field.text() != "" }
+      let clear_shown = signals::signal(signals::untracked(want_clear))
+      cap.reacts(at_start=false, want_clear, fn(on : Bool) -> Unit {
+        view::transition(within=cap, fn() { clear_shown.set(on) })
+      })
       cap.show(
-        fn() { !tf.disabled() && field.text() != "" },
+        fn() { clear_shown.get() },
         fn(cl : view::View) -> Unit { ctrl_clear_button(loc=loc, cl, field, on_clear) },
-        at_once=true,
+        along_row=true,
       )
     })
     match trailing {

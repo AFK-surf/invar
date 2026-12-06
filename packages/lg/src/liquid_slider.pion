@@ -117,8 +117,15 @@ pub fn liquid_slider_node(
       value()
     }
   }
+  let no_lens_now = fn() -> Bool {
+    let host_solid = match dd.node.v {
+      Some(h) => h.glass_solid()
+      None => false
+    }
+    host_solid || ui::glass_solid() || ui::reduced_motion()
+  }
   let lift_lens = fn() -> Unit {
-    if !lens_lifted.v {
+    if !no_lens_now() && !lens_lifted.v {
       lens_lifted.v = true
       holding.set(true)
       dd.press()
@@ -126,7 +133,11 @@ pub fn liquid_slider_node(
   }
   // (the value as the hand has it, told on only as it reaches another step)
   let follow = fn(raw : Double) -> Unit {
-    dd.update_value(raw)
+    if no_lens_now() {
+      dd.slide_to(raw)
+    } else {
+      dd.update_value(raw)
+    }
     let s = snapped(raw)
     if s != told.v {
       told.v = s
@@ -141,9 +152,13 @@ pub fn liquid_slider_node(
     if has_stops {
       let sn = value_of_stop(felt_stop.v)
       live_stop.set(None)
-      dd.update_value(sn)
-      if was_lifted {
-        dd.release()
+      if no_lens_now() {
+        dd.drop_lens()
+        dd.slide_to(sn)
+      } else if was_lifted {
+        dd.settle_to(sn, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+      } else {
+        dd.slide_to(sn)
       }
       if sn != told.v {
         told.v = sn
@@ -152,9 +167,13 @@ pub fn liquid_slider_node(
       committed(sn)
     } else {
       let s = snapped(dd.target())
-      dd.update_value(s)
-      if was_lifted {
-        dd.release()
+      if no_lens_now() {
+        dd.drop_lens()
+        dd.slide_to(s)
+      } else if was_lifted {
+        dd.settle_to(s, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+      } else {
+        dd.slide_to(s)
       }
       if s != told.v {
         told.v = s
@@ -180,14 +199,14 @@ pub fn liquid_slider_node(
           )
           None => thumb_w_px
         }
-        let tx = slider_thumb_x_for(d.w, cur_tw, (dd.target() - least) / span, has_label)
+        let prev_target = dd.target()
+        let tx = slider_thumb_x_for(d.w, cur_tw, (prev_target - least) / span, has_label)
         let hit_thumb = d.x >= tx && d.x <= tx + cur_tw
+        let was_lifted = dd.pressing() || dd.pressed_now() > lg_lens_alpha_floor
         on_thumb.v = true
         last_x.v = d.wx
-        told.v = if has_stops { value_of_stop(stop_index_of(signals::untracked(value))) } else { snapped(dd.target()) }
-        if ui::pointing() == ui::Pointing::Finger {
-          lift_lens()
-        }
+        told.v = if has_stops { value_of_stop(stop_index_of(signals::untracked(value))) } else { snapped(prev_target) }
+        lift_lens()
         if has_stops {
           let raw = if hit_thumb {
             signals::untracked(value)
@@ -199,13 +218,34 @@ pub fn liquid_slider_node(
           felt_stop.v = nearest
           live_stop.set(Some(nearest))
           if !hit_thumb {
-            dd.update_value(leaned)
+            if no_lens_now() {
+              dd.slide_to(leaned)
+            } else {
+              dd.update_value(leaned)
+              if !was_lifted && span > 0.0 {
+                let delta_frac = (leaned - prev_target) / span
+                if delta_frac.abs() > 0.05 {
+                  let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
+                  let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
+                  dd.launch_jelly(dir * 48.0 * mag)
+                }
+              }
+            }
             let sn = value_of_stop(nearest)
             told.v = sn
             change(sn)
           }
         } else if !hit_thumb {
-          follow(clamp(least + span * (d.x / d.w), least, most))
+          let to = clamp(least + span * (d.x / d.w), least, most)
+          follow(to)
+          if !no_lens_now() && !was_lifted && span > 0.0 {
+            let delta_frac = (to - prev_target) / span
+            if delta_frac.abs() > 0.05 {
+              let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
+              let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
+              dd.launch_jelly(dir * 48.0 * mag)
+            }
+          }
         }
         start_x.v = d.wx
         start_v.v = dd.target()
@@ -223,7 +263,11 @@ pub fn liquid_slider_node(
             live_stop.set(Some(nearest))
             ui::haptic(ui::Haptic::TextHandleMove)
           }
-          dd.update_value(leaned)
+          if no_lens_now() {
+            dd.slide_to(leaned)
+          } else {
+            dd.update_value(leaned)
+          }
         } else {
           follow(clamp(start_v.v + span * ((d.wx - start_x.v) / d.w), least, most))
         }
@@ -237,9 +281,14 @@ pub fn liquid_slider_node(
           lens_lifted.v = false
           holding.set(false)
           live_stop.set(None)
-          dd.update_value(signals::untracked(value))
-          if was_lifted {
-            dd.release()
+          let orig = signals::untracked(value)
+          if no_lens_now() {
+            dd.drop_lens()
+            dd.slide_to(orig)
+          } else if was_lifted {
+            dd.settle_to(orig, press_cutoff=lg_lens_alpha_floor)
+          } else {
+            dd.slide_to(orig)
           }
         } else {
           let_go()
@@ -374,11 +423,15 @@ pub fn liquid_slider_node(
             let thumb_shape = fn(n : view::View) -> view::GroundShape {
               let cur_tw = eff_tw()
               let p = clamp(lens(n), 0.0, 1.0)
-              let v = if no_lens() { 0.0 } else { dd.velocity(n) / 10.0 }
-              let vel_sx = 1.0 / (1.0 - clamp(v * 0.75, -0.2, 0.2))
-              let vel_sy = 1.0 - clamp(v * 0.25, -0.2, 0.2)
-              let tw = cur_tw * lerp(1.0, 58.0 / 38.0, p) * vel_sx
-              let th = thumb_h_px * lerp(1.0, slider_thumb_held_scale, p) * vel_sy
+              let lp = lg_lift_curve(p)
+              let vel_scale = lm_smoothstep(0.0, 0.25, lp)
+              let v = if no_lens() { 0.0 } else { (dd.velocity(n) / 10.0).abs() * vel_scale }
+              let vel_sx = 1.0 / (1.0 - clamp(v * 0.75, 0.0, 0.2))
+              let vel_sy = 1.0 - clamp(v * 0.25, 0.0, 0.2)
+              let base_grow_x = dmin(cur_tw * (58.0 / 38.0 - 1.0), 20.0) * lp
+              let vel_extra_x = (cur_tw + base_grow_x) * (vel_sx - 1.0)
+              let tw = cur_tw + lg_soft_cap_grow_x(base_grow_x, vel_extra_x, 28.0)
+              let th = thumb_h_px * lerp(1.0, slider_thumb_held_scale, lp) * vel_sy
               let x = slider_thumb_x_for(w(), cur_tw, dd.progress(n), has_label)
               let r = th / 2.0
               view::GroundShape::{
@@ -395,7 +448,7 @@ pub fn liquid_slider_node(
             .height(view::Live::Is(Some(thumb_h_px)))
             .radius(view::Live::Is(thumb_h_px / 2.0))
             .shadow(view::Live::By(fn() {
-              lg_thumb_lift_shadow(clamp(lens(thumb), 0.0, 1.0))
+              lg_thumb_lift_shadow(lg_lift_curve(clamp(lens(thumb), 0.0, 1.0)))
             }))
             .shadow_outside(view::Live::Is(true))
             .ground_drawn(view::Live::By(fn() { thumb_shape(thumb) }))
@@ -411,12 +464,12 @@ pub fn liquid_slider_node(
               .edge(view::Live::By(fn() {
                 if is_dark_in(solid) { (0.5, 0xFFFFFF18L) } else { (0.5, 0x00000014L) }
               }))
-              .alpha(view::Live::By(fn() { clamp(1.0 - clamp(lens(solid), 0.0, 1.0) * 1.8, 0.0, 1.0) }))
+              .alpha(view::Live::By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(solid), 0.0, 1.0)) }))
               .ground_drawn(view::Live::By(fn() { thumb_shape(solid) }))
             })
             // Lazy-mount the refraction loupe on first press (0 hidden glass & 0 extra nodes at rest; laid == 0 on release).
             let lens_mounted : signals::Signal[Bool] = signals::signal(false)
-            thumb.reacts(fn() { !no_lens() && (holding.get() || dd.pressed(thumb) > 0.001) }, fn(active : Bool) -> Unit {
+            thumb.reacts(fn() { !no_lens() && (holding.get() || dd.pressed(thumb) > lg_lens_alpha_floor) }, fn(active : Bool) -> Unit {
               if active && !lens_mounted.untracked() {
                 lens_mounted.set(true)
               }
@@ -432,13 +485,13 @@ pub fn liquid_slider_node(
                 .radius(view::Live::Is(thumb_h_px / 2.0))
                 .glass(view::Live::By(fn() {
                   let p = clamp(lens(gl), 0.0, 1.0)
-                  if p > 0.001 {
+                  if p > lg_lens_alpha_floor {
                     Some(lg_clear_lens_glass(p, bezel=9.0, refraction=9.0, chroma=0.0, zoom_add=0.0, rim_max=1.0, droplet_role=1))
                   } else {
                     None
                   }
                 }))
-                .alpha(view::Live::By(fn() { clamp(lens(gl), 0.0, 1.0) }))
+                .alpha(view::Live::By(fn() { lm_smoothstep(lg_lens_alpha_floor, 0.65, clamp(lens(gl), 0.0, 1.0)) }))
                 .ground_drawn(view::Live::By(fn() { thumb_shape(gl) }))
               },
               at_once=true,

@@ -325,7 +325,7 @@ test "lg_toggle_zero_relayout_lazy_lens_custom_size_and_solid_guard" {
   t.press_at(tr.x + 14.0, tr.y + tr.h / 2.0)
   t.run_for(a_frame)
   let short_press_glass = t.drawn_glass().length()
-  debug_assert(short_press_glass == 0, "short mouse press on toggle must not pop touch loupe")
+  debug_assert(short_press_glass == 1, "mouse press on toggle lifts clear glass lens immediately when finger_only_lens=false")
   t.run_for(200.0)
   let held_glass = t.drawn_glass().length()
   let laid0 = tree.work().laid

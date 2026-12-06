@@ -16,6 +16,13 @@ import "view"
 // under it, the track as it is.
 
 ///|
+/// C1-smooth lift factor in `[0, 1]` that reaches exact `0` at `p <= seg_lens_alpha_floor` and exact `1` at `p >= 1`,
+/// with zero slope at both endpoints so `press_cutoff = seg_lens_alpha_floor` lands with 0pt geometry snap and C1 continuity.
+fn toggle_lift_curve(p : Double) -> Double {
+  lm_smoothstep(seg_lens_alpha_floor, 1.0, p)
+}
+
+///|
 /// The thumb's glass, held `p` (Native iOS 27.0 clear droplet loupe: zoom=1.0, chroma=0, concave moat pinch in shader).
 fn toggle_glass(p : Double) -> paint::Glass {
   let p = clamp(p, 0.0, 1.0)
@@ -67,9 +74,11 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
     })
     // (the hand on it: a press, a finger's or a mouse's, lifts the lens when !no_lens(), as the slider's does)
     let pressing_here = signals::ref_new(false)
+    let lifted_before_press = signals::ref_new(false)
     let cancel_to_authority = fn() {
       pressing_here.v = false
       did_drag.v = false
+      lifted_before_press.v = false
       let orig = if signals::untracked(on) { 1.0 } else { 0.0 }
       fraction.v = orig
       from_fraction.v = orig
@@ -77,14 +86,17 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
         dd.drop_lens()
         dd.slide_to(orig)
       } else {
-        dd.cancel_to(orig)
+        dd.cancel_to(orig, press_cutoff=seg_lens_alpha_floor)
       }
     }
     let stopped = fn() {
       let prev = signals::untracked(on)
       let had_lens = dd.pressing() || dd.has_pending_release()
-      let requested = if did_drag.v { fraction.v >= 0.5 } else { !prev }
+      let was_drag = did_drag.v
+      let was_lifted = lifted_before_press.v
+      let requested = if was_drag { fraction.v >= 0.5 } else { !prev }
       did_drag.v = false
+      lifted_before_press.v = false
       if requested != prev {
         turn(requested)
       }
@@ -101,7 +113,11 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       } else if !had_lens {
         dd.slide_to(target)
       } else {
-        dd.settle_to(target)
+        dd.settle_to(target, within_frac=0.08, relative_trip=true, press_cutoff=seg_lens_alpha_floor)
+        if !was_drag && !was_lifted && settled != prev && dd.pressing() && !ui::reduced_motion() {
+          let dir = if settled { 1.0 } else { -1.0 }
+          dd.launch_jelly(dir * 240.0)
+        }
       }
     }
     v.gesture(ui::touch_slop(), press=fn(d) {
@@ -112,6 +128,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       from_x.v = d.wx
       from_fraction.v = fraction.v
       did_drag.v = false
+      lifted_before_press.v = dd.pressing() || dd.pressed_now() > seg_lens_alpha_floor
       if !no_lens() {
         dd.press()
       }
@@ -198,11 +215,13 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
     v.box(fn(thumb) {
       let thumb_shape = fn(n : view::View) -> view::GroundShape {
         let p = clamp(lens(n), 0.0, 1.0)
-        let v = if no_lens() { 0.0 } else { (dd.velocity(n) / 50.0).abs() }
+        let lp = toggle_lift_curve(p)
+        let vel_scale = lm_smoothstep(0.0, 0.25, lp)
+        let v = if no_lens() { 0.0 } else { (dd.velocity(n) / 50.0).abs() * vel_scale }
         let vel_sx = 1.0 / (1.0 - clamp(v * 0.75, 0.0, 0.2))
         let vel_sy = 1.0 - clamp(v * 0.25, 0.0, 0.2)
-        let w = tw * lerp(1.0, thumb_held_scale, p) * vel_sx
-        let h = th * lerp(1.0, thumb_held_scale, p) * vel_sy
+        let w = tw * lerp(1.0, thumb_held_scale, lp) * vel_sx
+        let h = th * lerp(1.0, thumb_held_scale, lp) * vel_sy
         let x = lerp(pad, pad + drag_dist, dd.value(n))
         let r = h / 2.0
         view::GroundShape::{
@@ -218,7 +237,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.mbt:235:7-237:27")
       .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.mbt:235:7-238:28")
       .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.mbt:235:7-239:28")
-      .shadow(.By(fn() { thumb_lift_shadow(clamp(lens(thumb), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.mbt:235:7-240:76")
+      .shadow(.By(fn() { thumb_lift_shadow(toggle_lift_curve(clamp(lens(thumb), 0.0, 1.0))) }), loc="ui/src/glass/liquid_toggle.mbt:235:7-240:76")
       .shadow_outside(.Is(true), loc="ui/src/glass/liquid_toggle.mbt:235:7-241:32")
       .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_toggle.mbt:235:7-242:53")
       |> ignore
@@ -230,7 +249,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
         .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.mbt:245:9-249:30")
         .ground(.Is(white), loc="ui/src/glass/liquid_toggle.mbt:245:9-250:27")
         .edge(.By(fn() { (0.5, if is_dark() { 0xFFFFFF18L } else { 0x00000014L }) }), loc="ui/src/glass/liquid_toggle.mbt:245:9-251:85")
-        .alpha(.By(fn() { clamp(1.0 - clamp(lens(solid), 0.0, 1.0) * 1.8, 0.0, 1.0) }), loc="ui/src/glass/liquid_toggle.mbt:245:9-252:87")
+        .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(solid), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.mbt:245:9-252:87")
         .ground_drawn(.By(fn() { thumb_shape(solid) }), loc="ui/src/glass/liquid_toggle.mbt:245:9-253:55")
         |> ignore
       }, loc="ui/src/glass/liquid_toggle.mbt:244:7-255:9")
@@ -238,7 +257,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       // Lazy-mount the refraction loupe on first press so idle toggles allocate 0 extra nodes and
       // 0 hidden glass instances; keep mounted after release so settling triggers 0 Flex layouts.
       let lens_mounted : signals::Signal[Bool] = signals::signal(false)
-      thumb.reacts(fn() { !no_lens() && (dd.pressing() || dd.pressed(thumb) > 0.001) }, fn(active) {
+      thumb.reacts(fn() { !no_lens() && (dd.pressing() || dd.pressed(thumb) > seg_lens_alpha_floor) }, fn(active) {
         if active && !lens_mounted.untracked() {
           lens_mounted.set(true)
         }
@@ -252,13 +271,13 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
         .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.mbt:266:9-271:30")
         .glass(.By(fn() {
           let p = clamp(lens(gl), 0.0, 1.0)
-          if p > 0.001 {
+          if p > seg_lens_alpha_floor {
             Some(toggle_glass(p))
           } else {
             Option::None
           }
         }), loc="ui/src/glass/liquid_toggle.mbt:266:9-279:12")
-        .alpha(.By(fn() { clamp(lens(gl), 0.0, 1.0) }), loc="ui/src/glass/liquid_toggle.mbt:266:9-280:55")
+        .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, clamp(lens(gl), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.mbt:266:9-280:55")
         .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_toggle.mbt:266:9-281:52")
         |> ignore
       }, loc="ui/src/glass/liquid_toggle.mbt:265:7-283:9")
