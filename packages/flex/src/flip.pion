@@ -106,19 +106,31 @@ pub fn FlipWay::ends(self : FlipWay) -> Double {
 }
 
 ///|
-/// Peak share `left(now)` reaches during this way (`> 1.0` when `v > 0` turns back before heading to 0).
-pub fn FlipWay::peak_left(self : FlipWay) -> Double {
-  if self.far <= 0.0 || self.said is Some(_) || self.v <= 0.0 {
+/// Peak share `left(now)` would reach for a candidate initial velocity `v` (`> 1.0` when `v > 0` turns back).
+pub fn FlipWay::peak_left_for(self : FlipWay, v : Double) -> Double {
+  if self.far <= 0.0 || self.said is Some(_) || v <= 0.0 {
     return 1.0
   }
-  let tr = come_turned(self.v, -self.far, Option::None)
+  let tr = come_turned(v, -self.far, Option::None)
   (self.far + tr.s) / self.far
+}
+
+///|
+/// Peak share `left(now)` reaches during this way (`> 1.0` when `v > 0` turns back before heading to 0).
+pub fn FlipWay::peak_left(self : FlipWay) -> Double {
+  self.peak_left_for(self.v)
+}
+
+///|
+/// Same way with initial velocity replaced by `v` (cache cleared).
+pub fn FlipWay::with_v(self : FlipWay, v : Double) -> FlipWay {
+  FlipWay::{ at: self.at, far: self.far, v: v, said: self.said, cached: false, cache_now: 0.0, cache_k: 0.0, cache_kv: 0.0 }
 }
 
 ///|
 /// Same way started from rest (`v = 0.0`), so `left(now)` stays strictly in `[0.0, 1.0]`.
 pub fn FlipWay::from_rest(self : FlipWay) -> FlipWay {
-  FlipWay::{ at: self.at, far: self.far, v: 0.0, said: self.said, cached: false, cache_now: 0.0, cache_k: 0.0, cache_kv: 0.0 }
+  self.with_v(0.0)
 }
 
 ///|

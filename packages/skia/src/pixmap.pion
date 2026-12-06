@@ -45,8 +45,7 @@ pub fn Pixmap::fill(self : Pixmap, color : Color) -> Unit {
   let c = color.premultiply().to_color_u8()
   let n = self.width * self.height
   if n > 0 {
-    let rgba = ((c.r & 0xFF) | ((c.g & 0xFF) << 8) | ((c.b & 0xFF) << 16) | ((c.a & 0xFF) << 24)).reinterpret_as_uint()
-    simd_fill_rgba8(self.data, 0, n, rgba)
+    simd_fill_rgba8(self.data, 0, n, lowp_pack_rgba(c.r, c.g, c.b, c.a))
   }
 }
 
