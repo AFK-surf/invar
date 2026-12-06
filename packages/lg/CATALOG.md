@@ -4,6 +4,7 @@
 > 1. **全高滚动穿透页面壳优先**：建任何页面直接用 `<lg::PageShell>` / `<lg::SplitShell>` + `<lg::BackButton>` + `<lg::BarPillGroup>` + `<lg::Icon>` + `<lg::ComposerBar>`；**严禁手写三段式实色死盒（`[实色顶栏] / [scroll_box] / [实色底栏]`）、严禁实色顶栏横贯分割线、严禁纯文字顶栏胶囊（如 `"Back"`）、严禁框套框输入栏**！
 > 2. **内容层零玻璃**：页面底色、消息流、列表、内容卡片、表单与代码块**一律使用 Content Surfaces（实色纸面 `lg::surface()` / `SurfaceCard` / `SurfaceSection` / `CodeBlock`）**，严禁对页面内容套 `Glass::liquid`。内容层卡片中的 Switch / Slider / Segmented 遵循原生 iOS 规则：静止态为实色控件，按住拖动时呈现瞬时清澈液滴透镜（在 `glass_solid` / `reduced_motion` 下回退无透镜）。
 > 3. **悬浮层单层玻璃**：下游业务代码严禁直接调用 `paint::Glass::liquid(...)`，所有悬浮导航、工具栏、弹层与交互控件必须 100% 从本目录选用 `lg::*` 组件，并在单测中调用 `lg::assert_apple_ui(t, label="...")`。
+> 4. **示例写法**：`View::*` 链式方法经 `into` 直接收裸值、`Some(...)`、`Signal` / `Computed` 或 `fn() { ... }` 闭包（`.width(360.0)`、`.words(status)`、`.ink(fn() { lg::surface_in(v).ink })`），不写 `view::Live::Is(...)`；非 `Result` 返回值直接作语句，不写 `let _ =`；焦点内快捷键挂在控件节点 `View::on_focused_key` / `on_focused_key_first` 上，不在全局 `on_key` 里手判焦点。
 
 ---
 
@@ -66,7 +67,7 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
 - **子树主题优先**：自定义业务节点优先调用 `lg::surface_in(v)` / `lg::colors_in(v)` / `lg::is_dark_in(v)`，使节点自动跟随最近的 `<lg::Theme>` / `provide_dark(_by)`（且跨 `View::show_scoped` Portal 继承）；仅在无 `View` 上下文时使用全局 `lg::surface()` / `lg::colors()` / `lg::is_dark()` 或显式 `lg::surface_for(dark)` / `lg::colors_for(dark)`。
 - **圆角与分割线常量**：`r_sheet = 34.0`、`r_panel = 26.0`、`r_card = 20.0`、`r_row = 12.0`、`r_chip = 8.0`、`hairline_w = 0.5`、`lg::concentric(outer, inset)`。
 ```pion
-let _ = root.ground(view::Live::By(fn() { lg::surface_in(root).canvas }))
+root.ground(fn() { lg::surface_in(root).canvas }) // 闭包经 `into` 成为响应式 Live，换主题自动重取
 let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ```
 
