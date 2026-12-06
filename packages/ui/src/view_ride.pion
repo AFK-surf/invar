@@ -45,7 +45,7 @@ struct RideKept {
   glyphs : Int
   owned : Bool
   clip : FixedArray[Double]
-  inst : FixedArray[Double]
+  inst : FixedArray[Float]
   moves : FixedArray[Int]
   segs : Array[Double]
   seg0 : Int
@@ -130,7 +130,7 @@ struct ListRiding {
 /// column's offset then (list_looks), nothing painted for it.
 struct ListHead {
   mut at : Int
-  head : FixedArray[Double]
+  head : FixedArray[Float]
   id : view::NodeId
   bx : Double
   by : Double
@@ -341,6 +341,7 @@ fn ride_groups_told() -> Unit {
   for g in ride_groups_gone {
     presented.group_drop(g)
     hostapi::group_drop(g)
+    ride_groups_reserved.remove(g)
   }
   ride_groups_gone.clear()
 }
@@ -368,18 +369,18 @@ fn Ctx::flat_from(self : Ctx, i0 : Int) -> Unit {
 ///|
 /// The header at instance `at` of `s` drawn out in its place, its group's instances there, as the host draws them
 /// (groups.h's mb_group_out).
-fn ride_draw_out(s : FixedArray[Double], at : Int) -> Unit {
+fn ride_draw_out(s : FixedArray[Float], at : Int) -> Unit {
   let b = at * inst_size
-  let id = s[b + 12].to_int()
+  let id = s[b + 12].to_double().to_int()
   match ride_groups.get(id) {
     Some(k) => {
 
       if k.heads {
-        ride_put_out(k, s, at, s[b], s[b + 1], s[b + 15], s[b + 16], s[b + 17], s[b + 18], s[b + 19]) |> ignore
+        ride_put_out(k, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double()) |> ignore
       } else {
-        let first = s[b + 13].to_int()
-        let n = s[b + 14].to_int()
-        ride_put(k, first, n, s, at, s[b], s[b + 1], s[b + 15], s[b + 16], s[b + 17], s[b + 18], s[b + 19])
+        let first = s[b + 13].to_double().to_int()
+        let n = s[b + 14].to_double().to_int()
+        ride_put(k, first, n, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
       }
     }
     _ => { halt::saying("flat_from: group \{id} let go", loc="view_ride.pion:378:47") }
@@ -390,17 +391,17 @@ fn ride_draw_out(s : FixedArray[Double], at : Int) -> Unit {
 /// List kept `k`, whose instances hold headers (its rows kept, each in one place of it), written out whole into `s`
 /// from instance `at`, moved by (dx, dy), its shapes' pieces `seg_by` on, cut to (h0, h1, h2, h3) as well: each header
 /// drawn out where it comes, moved with it and cut so, as many as it says (groups.h's mb_group_out). How many it wrote.
-fn ride_put_out(k : RideKept, s : FixedArray[Double], at : Int, dx : Double, dy : Double, seg_by : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Int {
+fn ride_put_out(k : RideKept, s : FixedArray[Float], at : Int, dx : Double, dy : Double, seg_by : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Int {
   let a = k.inst
   let m = (a.length() / inst_size)
   let mut q = at
   let mut i = 0
   while i < m {
     let b = i * inst_size
-    if a[b + 5] != 13.0 {
+    if a[b + 5] != 13.0f {
       // (those up to the next header written at once)
       let mut j = i + 1
-      while j < m && a[j * inst_size + 5] != 13.0 {
+      while j < m && a[j * inst_size + 5] != 13.0f {
         j = j + 1
       }
       ride_put(k, i, j - i, s, q, dx, dy, seg_by, h0, h1, h2, h3)
@@ -408,21 +409,21 @@ fn ride_put_out(k : RideKept, s : FixedArray[Double], at : Int, dx : Double, dy 
       i = j
       continue
     }
-    match ride_groups.get(a[b + 12].to_int()) {
+    match ride_groups.get(a[b + 12].to_double().to_int()) {
       Some(r) => {
 
         // (its clip this one's where it says none, else as much of both)
-        let none = a[b + 16] == 0.0 && a[b + 17] == 0.0 && a[b + 18] == 0.0 && a[b + 19] == 0.0
+        let none = a[b + 16] == 0.0f && a[b + 17] == 0.0f && a[b + 18] == 0.0f && a[b + 19] == 0.0f
         let cut = !(h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0)
         let (c0, c1, c2, c3) = if !cut {
-          (a[b + 16], a[b + 17], a[b + 18], a[b + 19])
+          (a[b + 16].to_double(), a[b + 17].to_double(), a[b + 18].to_double(), a[b + 19].to_double())
         } else if none {
           (h0, h1, h2, h3)
         } else {
-          (dmax(a[b + 16], h0), dmax(a[b + 17], h1), dmin(a[b + 18], h2), dmin(a[b + 19], h3))
+          (dmax(a[b + 16].to_double(), h0), dmax(a[b + 17].to_double(), h1), dmin(a[b + 18].to_double(), h2), dmin(a[b + 19].to_double(), h3))
         }
-        let n = a[b + 14].to_int()
-        ride_put(r, a[b + 13].to_int(), n, s, q, a[b] + dx, a[b + 1] + dy, a[b + 15] + seg_by, c0, c1, c2, c3)
+        let n = a[b + 14].to_double().to_int()
+        ride_put(r, a[b + 13].to_double().to_int(), n, s, q, a[b].to_double() + dx, a[b + 1].to_double() + dy, a[b + 15].to_double() + seg_by, c0, c1, c2, c3)
         q = q + n
         i = i + 1
       }
@@ -439,17 +440,17 @@ fn ride_put_out(k : RideKept, s : FixedArray[Double], at : Int, dx : Double, dy 
 /// where it has none: an outer with no corner's radius is none (scene.pion 40-51), what it cut drawn whole (a row's
 /// words in a round box scrolled past the list's top, over what is above it). As the host draws a header out
 /// (groups.h's mb_groups_floats), the same.
-fn inst_cut_to(s : FixedArray[Double], b : Int, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
+fn inst_cut_to(s : FixedArray[Float], b : Int, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   if h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0 {
     return
   }
-  if (s[b + 24] == 0.0 && s[b + 25] == 0.0 && s[b + 26] == 0.0 && s[b + 27] == 0.0) ||
-  (s[b + 40] == 0.0 && s[b + 41] == 0.0 && s[b + 42] == 0.0 && s[b + 43] == 0.0) ||
+  if (s[b + 24] == 0.0f && s[b + 25] == 0.0f && s[b + 26] == 0.0f && s[b + 27] == 0.0f) ||
+  (s[b + 40] == 0.0f && s[b + 41] == 0.0f && s[b + 42] == 0.0f && s[b + 43] == 0.0f) ||
   inst_has_outer_out(s, b) {
-    let m0 = s[b + 16]
-    let m1 = s[b + 17]
-    let m2 = s[b + 18]
-    let m3 = s[b + 19]
+    let m0 = s[b + 16].to_double()
+    let m1 = s[b + 17].to_double()
+    let m2 = s[b + 18].to_double()
+    let m3 = s[b + 19].to_double()
     let n0 = if m0 > h0 { m0 } else { h0 }
     let n1 = if m1 > h1 { m1 } else { h1 }
     let n2 = if m2 < h2 { m2 } else { h2 }
@@ -457,50 +458,50 @@ fn inst_cut_to(s : FixedArray[Double], b : Int, h0 : Double, h1 : Double, h2 : D
     if n0 == m0 && n1 == m1 && n2 == m2 && n3 == m3 {
       return
     }
-    s[b + 16] = n0
-    s[b + 17] = n1
-    s[b + 18] = n2
-    s[b + 19] = n3
+    s[b + 16] = n0.to_float()
+    s[b + 17] = n1.to_float()
+    s[b + 18] = n2.to_float()
+    s[b + 19] = n3.to_float()
     // (a corner the cut moves by more than a hair square: clip_hair)
     let l = !clip_edge_near(n0, m0)
     let t = !clip_edge_near(n1, m1)
     let r = !clip_edge_near(n2, m2)
     let f = !clip_edge_near(n3, m3)
     if l || t {
-      s[b + 24] = 0.0
-      s[b + 28] = 0.0
+      s[b + 24] = 0.0f
+      s[b + 28] = 0.0f
     }
     if r || t {
-      s[b + 25] = 0.0
-      s[b + 29] = 0.0
+      s[b + 25] = 0.0f
+      s[b + 29] = 0.0f
     }
     if r || f {
-      s[b + 26] = 0.0
-      s[b + 30] = 0.0
+      s[b + 26] = 0.0f
+      s[b + 30] = 0.0f
     }
     if l || f {
-      s[b + 27] = 0.0
-      s[b + 31] = 0.0
+      s[b + 27] = 0.0f
+      s[b + 31] = 0.0f
     }
   } else {
-    let o0 = s[b + 40]
-    let o1 = s[b + 41]
-    let o2 = s[b + 42]
-    let o3 = s[b + 43]
-    s[b + 40] = if o0 > h0 { o0 } else { h0 }
-    s[b + 41] = if o1 > h1 { o1 } else { h1 }
-    s[b + 42] = if o2 < h2 { o2 } else { h2 }
-    s[b + 43] = if o3 < h3 { o3 } else { h3 }
+    let o0 = s[b + 40].to_double()
+    let o1 = s[b + 41].to_double()
+    let o2 = s[b + 42].to_double()
+    let o3 = s[b + 43].to_double()
+    s[b + 40] = (if o0 > h0 { o0 } else { h0 }).to_float()
+    s[b + 41] = (if o1 > h1 { o1 } else { h1 }).to_float()
+    s[b + 42] = (if o2 < h2 { o2 } else { h2 }).to_float()
+    s[b + 43] = (if o3 < h3 { o3 } else { h3 }).to_float()
   }
 }
 
 ///|
 /// The instance after instance `q` of `a` (one where an instance begins, as the frame's from its first): past the room
 /// a header there stands for (Ctx::ride_head).
-fn inst_after(a : FixedArray[Double], q : Int) -> Int {
+fn inst_after(a : FixedArray[Float], q : Int) -> Int {
   let b = q * inst_size
-  if a[b + 5] == 13.0 {
-    q + a[b + 14].to_int()
+  if a[b + 5] == 13.0f {
+    q + a[b + 14].to_double().to_int()
   } else {
     q + 1
   }
@@ -574,21 +575,21 @@ fn ride_clip_square(c : FixedArray[Double]) -> Bool {
 /// holds it inside the row or list said, none faded round them (a row or a list is kept only where nothing round it
 /// fades), so it moves with them (a field's words fading at its edges, in a list scrolled: drawn where the field was
 /// laid out, faded out wholly where it is drawn, till 2026-11-13).
-fn ride_moves(a : FixedArray[Double], b : Int, e : FixedArray[Double]) -> Int {
+fn ride_moves(a : FixedArray[Float], b : Int, e : FixedArray[Double]) -> Int {
   // (read unchecked, once known to lie in `a`: worked out for each instance of each row and list kept, each frame
   // one is drawn anew)
   if b >= 0 && b + inst_size <= a.length() && e.length() >= 16 {
 
     let mut m = 0
     for j in 0..<4 {
-      if a[b + 16 + j] != e[j] {
+      if a[b + 16 + j] != e[j].to_float() {
         m = m | (1 << j)
       }
     }
-    let none = a[b + 40] == 0.0 &&
-    a[b + 41] == 0.0 &&
-    a[b + 42] == 0.0 &&
-    a[b + 43] == 0.0
+    let none = a[b + 40] == 0.0f &&
+    a[b + 41] == 0.0f &&
+    a[b + 42] == 0.0f &&
+    a[b + 43] == 0.0f
     // (`e`'s own outer, where it has one: none, every edge of the instance's its own)
     let e_none = e[12] == 0.0 &&
     e[13] == 0.0 &&
@@ -597,19 +598,19 @@ fn ride_moves(a : FixedArray[Double], b : Int, e : FixedArray[Double]) -> Int {
     if !none {
       for j in 0..<4 {
         let v = a[b + 40 + j]
-        if v != e[j] && (e_none || v != e[12 + j]) {
+        if v != e[j].to_float() && (e_none || v != e[12 + j].to_float()) {
           m = m | (1 << (4 + j))
         }
       }
     }
-    if a[b + 5] == 17.0 {
+    if a[b + 5] == 17.0f {
       m = m | 8192
     } else {
-      if a[b + 32] != 0.0 {
+      if a[b + 32] != 0.0f {
         m = m | 256
       }
       for j in 0..<4 {
-        if a[b + 53 + 2 * j] > 0.0 {
+        if a[b + 53 + 2 * j] > 0.0f {
           m = m | (512 << j)
         }
       }
@@ -673,30 +674,34 @@ fn ride_append_kept(r : Riding, more : Array[KeptGlyphs]) -> Unit {
 }
 
 ///|
-fn ride_moves_fast(a : FixedArray[Double], b : Int, e0 : Double, e1 : Double, e2 : Double, e3 : Double, e_none : Bool, eo0 : Double, eo1 : Double, eo2 : Double, eo3 : Double) -> Int {
+fn ride_moves_fast(a : FixedArray[Float], b : Int, e0 : Double, e1 : Double, e2 : Double, e3 : Double, e_none : Bool, eo0 : Double, eo1 : Double, eo2 : Double, eo3 : Double) -> Int {
+  let e0f = e0.to_float()
+  let e1f = e1.to_float()
+  let e2f = e2.to_float()
+  let e3f = e3.to_float()
   let mut mv = 0
-  if a[b + 16] != e0 { mv = mv | 1 }
-  if a[b + 17] != e1 { mv = mv | 2 }
-  if a[b + 18] != e2 { mv = mv | 4 }
-  if a[b + 19] != e3 { mv = mv | 8 }
+  if a[b + 16] != e0f { mv = mv | 1 }
+  if a[b + 17] != e1f { mv = mv | 2 }
+  if a[b + 18] != e2f { mv = mv | 4 }
+  if a[b + 19] != e3f { mv = mv | 8 }
   let a40 = a[b + 40]
   let a41 = a[b + 41]
   let a42 = a[b + 42]
   let a43 = a[b + 43]
-  if !(a40 == 0.0 && a41 == 0.0 && a42 == 0.0 && a43 == 0.0) {
-    if a40 != e0 && (e_none || a40 != eo0) { mv = mv | 16 }
-    if a41 != e1 && (e_none || a41 != eo1) { mv = mv | 32 }
-    if a42 != e2 && (e_none || a42 != eo2) { mv = mv | 64 }
-    if a43 != e3 && (e_none || a43 != eo3) { mv = mv | 128 }
+  if !(a40 == 0.0f && a41 == 0.0f && a42 == 0.0f && a43 == 0.0f) {
+    if a40 != e0f && (e_none || a40 != eo0.to_float()) { mv = mv | 16 }
+    if a41 != e1f && (e_none || a41 != eo1.to_float()) { mv = mv | 32 }
+    if a42 != e2f && (e_none || a42 != eo2.to_float()) { mv = mv | 64 }
+    if a43 != e3f && (e_none || a43 != eo3.to_float()) { mv = mv | 128 }
   }
-  if a[b + 5] == 17.0 {
+  if a[b + 5] == 17.0f {
     mv = mv | 8192
   } else {
-    if a[b + 32] != 0.0 { mv = mv | 256 }
-    if a[b + 53] > 0.0 { mv = mv | 512 }
-    if a[b + 55] > 0.0 { mv = mv | 1024 }
-    if a[b + 57] > 0.0 { mv = mv | 2048 }
-    if a[b + 59] > 0.0 { mv = mv | 4096 }
+    if a[b + 32] != 0.0f { mv = mv | 256 }
+    if a[b + 53] > 0.0f { mv = mv | 512 }
+    if a[b + 55] > 0.0f { mv = mv | 1024 }
+    if a[b + 57] > 0.0f { mv = mv | 2048 }
+    if a[b + 59] > 0.0f { mv = mv | 4096 }
   }
   mv
 }
@@ -705,7 +710,7 @@ fn ride_moves_fast(a : FixedArray[Double], b : Int, e0 : Double, e1 : Double, e2
 /// Scans kept instances `[i0, i1)` in a single pointer-advancing pass, computing `moves`, `moves_union`,
 /// `has_outer_clip`, `groupable`, `band_ats`, and `glass_ats` while reading outer-clip slots `40..43` only once.
 fn ride_scan_range(
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   moves : FixedArray[Int],
   i0 : Int,
   i1 : Int,
@@ -730,6 +735,15 @@ fn ride_scan_range(
   if !(i0 >= 0 && i1 * inst_size <= inst.length() && i1 <= moves.length()) {
     halt::saying("ride_scan_range: an instance past its frame", loc="view_ride.pion:ride_scan_range")
   }
+  let e0f = e0.to_float()
+  let e1f = e1.to_float()
+  let e2f = e2.to_float()
+  let e3f = e3.to_float()
+  let eo0f = eo0.to_float()
+  let eo1f = eo1.to_float()
+  let eo2f = eo2.to_float()
+  let eo3f = eo3.to_float()
+  let stream_base_f = damage::stream_tex_base.to_float()
   let mut band_ats = band_ats_in
   let mut glass_ats = glass_ats_in
   let mut has_outer_clip = has_outer_in
@@ -738,43 +752,43 @@ fn ride_scan_range(
   let mut b = i0 * inst_size
   for i in i0..<i1 {
     let mut mv = 0
-    if inst[b + 16] != e0 { mv = mv | 1 }
-    if inst[b + 17] != e1 { mv = mv | 2 }
-    if inst[b + 18] != e2 { mv = mv | 4 }
-    if inst[b + 19] != e3 { mv = mv | 8 }
+    if inst[b + 16] != e0f { mv = mv | 1 }
+    if inst[b + 17] != e1f { mv = mv | 2 }
+    if inst[b + 18] != e2f { mv = mv | 4 }
+    if inst[b + 19] != e3f { mv = mv | 8 }
     let a40 = inst[b + 40]
     let a41 = inst[b + 41]
     let a42 = inst[b + 42]
     let a43 = inst[b + 43]
-    if !(a40 == 0.0 && a41 == 0.0 && a42 == 0.0 && a43 == 0.0) {
+    if !(a40 == 0.0f && a41 == 0.0f && a42 == 0.0f && a43 == 0.0f) {
       has_outer_clip = true
-      if a40 != e0 && (e_none || a40 != eo0) { mv = mv | 16 }
-      if a41 != e1 && (e_none || a41 != eo1) { mv = mv | 32 }
-      if a42 != e2 && (e_none || a42 != eo2) { mv = mv | 64 }
-      if a43 != e3 && (e_none || a43 != eo3) { mv = mv | 128 }
+      if a40 != e0f && (e_none || a40 != eo0f) { mv = mv | 16 }
+      if a41 != e1f && (e_none || a41 != eo1f) { mv = mv | 32 }
+      if a42 != e2f && (e_none || a42 != eo2f) { mv = mv | 64 }
+      if a43 != e3f && (e_none || a43 != eo3f) { mv = mv | 128 }
     }
     let kind = inst[b + 5]
-    if kind == 17.0 {
+    if kind == 17.0f {
       mv = mv | 8192
     } else {
-      if inst[b + 32] != 0.0 { mv = mv | 256 }
-      if inst[b + 53] > 0.0 { mv = mv | 512 }
-      if inst[b + 55] > 0.0 { mv = mv | 1024 }
-      if inst[b + 57] > 0.0 { mv = mv | 2048 }
-      if inst[b + 59] > 0.0 { mv = mv | 4096 }
+      if inst[b + 32] != 0.0f { mv = mv | 256 }
+      if inst[b + 53] > 0.0f { mv = mv | 512 }
+      if inst[b + 55] > 0.0f { mv = mv | 1024 }
+      if inst[b + 57] > 0.0f { mv = mv | 2048 }
+      if inst[b + 59] > 0.0f { mv = mv | 4096 }
     }
     moves[i] = mv
     moves_union = moves_union | mv
     let t = inst[b + 20]
-    if t < 0.0 {
+    if t < 0.0f {
       groupable = false
-      if kind == 5.0 || kind == 6.0 {
+      if kind == 5.0f || kind == 6.0f {
         if physical_equal(glass_ats, empty_ride_ints) {
           glass_ats = [i]
         } else {
           glass_ats.push(i)
         }
-      } else if kind == 11.0 {
+      } else if kind == 11.0f {
         if physical_equal(band_ats, empty_ride_ints) {
           band_ats = [i]
         } else {
@@ -782,17 +796,17 @@ fn ride_scan_range(
         }
       }
     } else {
-      if groupable && t >= damage::stream_tex_base {
+      if groupable && t >= stream_base_f {
         groupable = false
       }
-      if kind != 1.0 && kind != 0.0 {
-        if kind == 11.0 {
+      if kind != 1.0f && kind != 0.0f {
+        if kind == 11.0f {
           if physical_equal(band_ats, empty_ride_ints) {
             band_ats = [i]
           } else {
             band_ats.push(i)
           }
-        } else if kind == 9.0 {
+        } else if kind == 9.0f {
           groupable = false
         }
       }
@@ -949,8 +963,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   // (kept by the host where it keeps groups and nothing of them is worked on as the frame ends; in a list drawn whole
   // as one as well, its header in that list's group where it is drawn again: ListRiding)
   let group = if n > 0 && ridings.is_empty() && groups_on() && groupable {
-    ride_groups_made.v = ride_groups_made.v + 1
-    ride_groups_made.v
+    next_ride_group_id()
   } else {
     -1
   }
@@ -1278,13 +1291,13 @@ fn Ctx::ride_head(self : Ctx, group : Int, first : Int, n : Int, at : Int, dx : 
   let s = self.inst
   let b = at * inst_size
   ride_head_blank.blit_to(s, len=inst_size, dst_offset=b)
-  s[b] = dx
-  s[b + 1] = dy
-  s[b + 5] = 13.0
-  s[b + 12] = group.to_double()
-  s[b + 13] = first.to_double()
-  s[b + 14] = n.to_double()
-  s[b + 15] = seg_by
+  s[b] = dx.to_float()
+  s[b + 1] = dy.to_float()
+  s[b + 5] = 13.0f
+  s[b + 12] = group.to_float()
+  s[b + 13] = first.to_float()
+  s[b + 14] = n.to_float()
+  s[b + 15] = seg_by.to_float()
   ride_spans.push(at)
   ride_heads.v = ride_heads.v + 1
 }
@@ -1297,6 +1310,31 @@ fn Ctx::ride_head(self : Ctx, group : Int, first : Int, n : Int, at : Int, dx : 
 ///|
 // kept across runs: never written
 // moved to 00_init_order.pion: ride_head_blank
+
+///|
+/// Allocate a non-zero host group ID strictly inside `[1, 16_777_215]` (`2^24 - 1`, exact in IEEE-754 f32),
+/// skipping any ID reserved in the process-wide `ride_groups_reserved` table (active or pending-drop across
+/// all windows, mirroring C `groups.h`). Returns `-1` (disabling host group caching gracefully) if exhausted.
+fn next_ride_group_id_capped(limit : Int) -> Int {
+  let max_id = if limit < 1 { 1 } else if limit > 16_777_215 { 16_777_215 } else { limit }
+  let mut id = ride_groups_made.v
+  let mut tries = 0
+  while tries < max_id {
+    id = if id >= max_id || id < 0 { 1 } else { id + 1 }
+    if !ride_groups_reserved.contains(id) {
+      ride_groups_reserved.set(id, true)
+      ride_groups_made.v = id
+      return id
+    }
+    tries = tries + 1
+  }
+  -1
+}
+
+///|
+fn next_ride_group_id() -> Int {
+  next_ride_group_id_capped(16_777_215)
+}
 
 ///|
 fn ride_sorted_lower_bound(a : Array[Int], target : Int) -> Int {
@@ -1318,13 +1356,14 @@ fn ride_put_bands_glass(
   k : RideKept,
   i0 : Int,
   n : Int,
-  s : FixedArray[Double],
+  s : FixedArray[Float],
   at : Int,
   seg_by : Double,
   has_seg : Bool,
   has_glass : Bool,
 ) -> Unit {
   let end_i = i0 + n
+  let seg_by_f = seg_by.to_float()
   if has_seg {
     let bands = k.band_ats
     let start_bi = if i0 == 0 { 0 } else { ride_sorted_lower_bound(bands, i0) }
@@ -1334,7 +1373,7 @@ fn ride_put_bands_glass(
         break
       }
       let ob = (at + (idx - i0)) * inst_size
-      s[ob + 12] = s[ob + 12] + seg_by
+      s[ob + 12] = s[ob + 12] + seg_by_f
     }
   }
   if has_glass {
@@ -1348,7 +1387,7 @@ fn ride_put_bands_glass(
       let fi = at + (idx - i0)
       let ob = fi * inst_size
       let kind = s[ob + 5]
-      let was = (-s[ob + 20]).to_int()
+      let was = (-s[ob + 20].to_double()).to_int()
       let now = match ride_caps.get(was) {
         Some(c) => c
         Option::None => {
@@ -1357,16 +1396,16 @@ fn ride_put_bands_glass(
           glass_paint.run
         }
       }
-      s[ob + 20] = -now.to_double()
-      if kind == 5.0 {
+      s[ob + 20] = (-now).to_float()
+      if kind == 5.0f {
         glass_paint.frost_run = now
         glass_paint.liquid_run = 0
         glass_paint.liquid_first = -1
-      } else if kind == 6.0 && s[ob + 23] <= 0.0 {
-        let blur = s[ob + 7]
+      } else if kind == 6.0f && s[ob + 23] <= 0.0f {
+        let blur = s[ob + 7].to_double()
         let eff_blur = if blur < 0.0 { 0.0 } else { blur }
-        let iy0 = s[ob + 1]
-        let iy1 = iy0 + s[ob + 3]
+        let iy0 = s[ob + 1].to_double()
+        let iy1 = iy0 + s[ob + 3].to_double()
         if glass_paint.liquid_run == now && glass_paint.liquid_first >= 0 {
           glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, iy0)
           glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, iy1)
@@ -1377,7 +1416,7 @@ fn ride_put_bands_glass(
           glass_paint.liquid_y0 = iy0
           glass_paint.liquid_y1 = iy1
         }
-      } else if kind == 6.0 {
+      } else if kind == 6.0f {
         glass_paint.liquid_run = 0
         glass_paint.liquid_first = -1
       }
@@ -1391,7 +1430,7 @@ fn ride_put_bands_glass(
 /// Row kept `k`'s instances from `i0`, `n` of them, written into `s` from instance `at`, moved by (dx, dy), their
 /// shapes' pieces `seg_by` on, cut to (h0, h1, h2, h3) as well (none: all 0; inst_cut_to): what a header of its group
 /// stands for (the host's mb_groups_floats, groups.h).
-fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, dx : Double, dy : Double, seg_by : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
+fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx : Double, dy : Double, seg_by : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
   let has_shift = dx != 0.0 || dy != 0.0
   let mut has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
@@ -1400,17 +1439,17 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
   let union = k.moves_union
   // O(1) zero-scan clip elision when every instance shares `k.clip[0..3]` with no outer clip and lies inside `(h0..h3)`.
   let finite_cut_shift = has_cut &&
-    h0 == h0 &&
-    h1 == h1 &&
-    h2 == h2 &&
-    h3 == h3 &&
-    dx == dx &&
-    dy == dy
+  h0 == h0 &&
+  h1 == h1 &&
+  h2 == h2 &&
+  h3 == h3 &&
+  dx == dx &&
+  dy == dy
   if finite_cut_shift &&
-    k.clips_match_e &&
-    (union & 15) == 0 &&
-    !k.has_outer_clip &&
-    k.clip.length() >= 4 {
+  k.clips_match_e &&
+  (union & 15) == 0 &&
+  !k.has_outer_clip &&
+  k.clip.length() >= 4 {
     let e0 = k.clip[0]
     let e1 = k.clip[1]
     let e2 = k.clip[2]
@@ -1432,14 +1471,14 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
       let mut found = 0
       let mut o = 0
       while o + inst_size <= total {
-        if a[o + 24] != 0.0 ||
-          a[o + 25] != 0.0 ||
-          a[o + 26] != 0.0 ||
-          a[o + 27] != 0.0 ||
-          a[o + 28] != 0.0 ||
-          a[o + 29] != 0.0 ||
-          a[o + 30] != 0.0 ||
-          a[o + 31] != 0.0 {
+        if a[o + 24] != 0.0f ||
+        a[o + 25] != 0.0f ||
+        a[o + 26] != 0.0f ||
+        a[o + 27] != 0.0f ||
+        a[o + 28] != 0.0f ||
+        a[o + 29] != 0.0f ||
+        a[o + 30] != 0.0f ||
+        a[o + 31] != 0.0f {
           found = 1
           break
         }
@@ -1454,16 +1493,16 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
   let moves = k.moves
   let mut b = at * inst_size
   let e_valid = fast_cut &&
-    k.clips_match_e &&
-    k.clip.length() >= 4 &&
-    k.clip[0] == k.clip[0] &&
-    k.clip[1] == k.clip[1] &&
-    k.clip[2] == k.clip[2] &&
-    k.clip[3] == k.clip[3]
-  let mut ce0 = 0.0
-  let mut ce1 = 0.0
-  let mut ce2 = 0.0
-  let mut ce3 = 0.0
+  k.clips_match_e &&
+  k.clip.length() >= 4 &&
+  k.clip[0] == k.clip[0] &&
+  k.clip[1] == k.clip[1] &&
+  k.clip[2] == k.clip[2] &&
+  k.clip[3] == k.clip[3]
+  let mut ce0 = 0.0f
+  let mut ce1 = 0.0f
+  let mut ce2 = 0.0f
+  let mut ce3 = 0.0f
   let mut cut_e0 = false
   let mut cut_e1 = false
   let mut cut_e2 = false
@@ -1474,16 +1513,26 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
     let e1 = k.clip[1]
     let e2 = k.clip[2]
     let e3 = k.clip[3]
-    ce0 = if e0 > h0 { e0 } else { h0 }
-    ce1 = if e1 > h1 { e1 } else { h1 }
-    ce2 = if e2 < h2 { e2 } else { h2 }
-    ce3 = if e3 < h3 { e3 } else { h3 }
-    cut_e0 = ce0 != e0
-    cut_e1 = ce1 != e1
-    cut_e2 = ce2 != e2
-    cut_e3 = ce3 != e3
+    let ce0d = if e0 > h0 { e0 } else { h0 }
+    let ce1d = if e1 > h1 { e1 } else { h1 }
+    let ce2d = if e2 < h2 { e2 } else { h2 }
+    let ce3d = if e3 < h3 { e3 } else { h3 }
+    ce0 = ce0d.to_float()
+    ce1 = ce1d.to_float()
+    ce2 = ce2d.to_float()
+    ce3 = ce3d.to_float()
+    cut_e0 = ce0d != e0
+    cut_e1 = ce1d != e1
+    cut_e2 = ce2d != e2
+    cut_e3 = ce3d != e3
     cut_e_any = cut_e0 || cut_e1 || cut_e2 || cut_e3
   }
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
+  let h0f = h0.to_float()
+  let h1f = h1.to_float()
+  let h2f = h2.to_float()
+  let h3f = h3.to_float()
   let has_dx = dx != 0.0
   let has_dy = dy != 0.0
   // Axis bitmasks over `moves` (bits 0..13): Y-axis slots = 2|8|32|128|256|512|1024|8192 (0x27AA),
@@ -1495,29 +1544,29 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
   let no_y_extra = (union & y_mask) == 0
   let no_x_extra = (union & x_mask) == 0
   if (!has_cut || (e_valid && (union & 15) == 0)) &&
-    (union == 0 || (has_dy && !has_dx && no_y_extra) || (has_dx && !has_dy && no_x_extra)) {
+  (union == 0 || (has_dy && !has_dx && no_y_extra) || (has_dx && !has_dy && no_x_extra)) {
     if !has_cut || !cut_e_any {
       if has_dx && !has_dy {
         for _ in 0..<n {
-          s[b] = s[b] + dx
+          s[b] = s[b] + dxf
           b = b + inst_size
         }
       } else if has_dy && !has_dx {
         for _ in 0..<n {
-          s[b + 1] = s[b + 1] + dy
+          s[b + 1] = s[b + 1] + dyf
           b = b + inst_size
         }
       } else if has_shift {
         for _ in 0..<n {
-          s[b] = s[b] + dx
-          s[b + 1] = s[b + 1] + dy
+          s[b] = s[b] + dxf
+          s[b + 1] = s[b + 1] + dyf
           b = b + inst_size
         }
       }
     } else {
       for _ in 0..<n {
-        if has_dx { s[b] = s[b] + dx }
-        if has_dy { s[b + 1] = s[b + 1] + dy }
+        if has_dx { s[b] = s[b] + dxf }
+        if has_dy { s[b + 1] = s[b + 1] + dyf }
         if cut_e0 { s[b + 16] = ce0 }
         if cut_e1 { s[b + 17] = ce1 }
         if cut_e2 { s[b + 18] = ce2 }
@@ -1528,33 +1577,33 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
   } else if has_dy && !has_dx && !has_cut {
     if (union & y_high_mask) == 0 {
       for i in 0..<n {
-        s[b + 1] = s[b + 1] + dy
+        s[b + 1] = s[b + 1] + dyf
         let m = moves[i0 + i]
         if (m & 10) != 0 {
-          if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-          if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
+          if (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+          if (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
         }
         b = b + inst_size
       }
     } else {
       for i in 0..<n {
-        s[b + 1] = s[b + 1] + dy
+        s[b + 1] = s[b + 1] + dyf
         let m = moves[i0 + i]
         if (m & y_mask) != 0 {
-          if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-          if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
+          if (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+          if (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
           if m >= 16 {
-            if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-            if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+            if (m & 32) != 0 { s[b + 41] = s[b + 41] + dyf }
+            if (m & 128) != 0 { s[b + 43] = s[b + 43] + dyf }
             if m >= 256 {
-              if (m & 256) != 0 { s[b + 34] = s[b + 34] + dy }
-              if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-              if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
+              if (m & 256) != 0 { s[b + 34] = s[b + 34] + dyf }
+              if (m & 512) != 0 { s[b + 52] = s[b + 52] + dyf }
+              if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dyf }
               if (m & 8192) != 0 {
-                s[b + 33] = s[b + 33] + dy
-                s[b + 35] = s[b + 35] + dy
-                s[b + 37] = s[b + 37] + dy
-                s[b + 39] = s[b + 39] + dy
+                s[b + 33] = s[b + 33] + dyf
+                s[b + 35] = s[b + 35] + dyf
+                s[b + 37] = s[b + 37] + dyf
+                s[b + 39] = s[b + 39] + dyf
               }
             }
           }
@@ -1565,33 +1614,33 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
   } else if has_dx && !has_dy && !has_cut {
     if (union & x_high_mask) == 0 {
       for i in 0..<n {
-        s[b] = s[b] + dx
+        s[b] = s[b] + dxf
         let m = moves[i0 + i]
         if (m & 5) != 0 {
-          if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
-          if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
+          if (m & 1) != 0 { s[b + 16] = s[b + 16] + dxf }
+          if (m & 4) != 0 { s[b + 18] = s[b + 18] + dxf }
         }
         b = b + inst_size
       }
     } else {
       for i in 0..<n {
-        s[b] = s[b] + dx
+        s[b] = s[b] + dxf
         let m = moves[i0 + i]
         if (m & x_mask) != 0 {
-          if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
-          if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
+          if (m & 1) != 0 { s[b + 16] = s[b + 16] + dxf }
+          if (m & 4) != 0 { s[b + 18] = s[b + 18] + dxf }
           if m >= 16 {
-            if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
-            if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
+            if (m & 16) != 0 { s[b + 40] = s[b + 40] + dxf }
+            if (m & 64) != 0 { s[b + 42] = s[b + 42] + dxf }
             if m >= 256 {
-              if (m & 256) != 0 { s[b + 33] = s[b + 33] + dx }
-              if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
-              if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+              if (m & 256) != 0 { s[b + 33] = s[b + 33] + dxf }
+              if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
+              if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
               if (m & 8192) != 0 {
-                s[b + 32] = s[b + 32] + dx
-                s[b + 34] = s[b + 34] + dx
-                s[b + 36] = s[b + 36] + dx
-                s[b + 38] = s[b + 38] + dx
+                s[b + 32] = s[b + 32] + dxf
+                s[b + 34] = s[b + 34] + dxf
+                s[b + 36] = s[b + 36] + dxf
+                s[b + 38] = s[b + 38] + dxf
               }
             }
           }
@@ -1601,7 +1650,7 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
     }
   } else if e_valid && has_dy && !has_dx {
     for i in 0..<n {
-      s[b + 1] = s[b + 1] + dy
+      s[b + 1] = s[b + 1] + dyf
       let m = moves[i0 + i]
       if m == 0 {
         if cut_e_any {
@@ -1611,20 +1660,20 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
           if cut_e3 { s[b + 19] = ce3 }
         }
       } else {
-        if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-        if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
+        if (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+        if (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
         if m >= 16 {
-          if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-          if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+          if (m & 32) != 0 { s[b + 41] = s[b + 41] + dyf }
+          if (m & 128) != 0 { s[b + 43] = s[b + 43] + dyf }
           if m >= 256 {
-            if (m & 256) != 0 { s[b + 34] = s[b + 34] + dy }
-            if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-            if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
+            if (m & 256) != 0 { s[b + 34] = s[b + 34] + dyf }
+            if (m & 512) != 0 { s[b + 52] = s[b + 52] + dyf }
+            if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dyf }
             if (m & 8192) != 0 {
-              s[b + 33] = s[b + 33] + dy
-              s[b + 35] = s[b + 35] + dy
-              s[b + 37] = s[b + 37] + dy
-              s[b + 39] = s[b + 39] + dy
+              s[b + 33] = s[b + 33] + dyf
+              s[b + 35] = s[b + 35] + dyf
+              s[b + 37] = s[b + 37] + dyf
+              s[b + 39] = s[b + 39] + dyf
             }
           }
         }
@@ -1636,10 +1685,10 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
             if cut_e3 { s[b + 19] = ce3 }
           }
         } else {
-          if !(s[b + 16] >= h0) { s[b + 16] = h0 }
-          if !(s[b + 17] >= h1) { s[b + 17] = h1 }
-          if !(s[b + 18] <= h2) { s[b + 18] = h2 }
-          if !(s[b + 19] <= h3) { s[b + 19] = h3 }
+          if !(s[b + 16] >= h0f) { s[b + 16] = h0f }
+          if !(s[b + 17] >= h1f) { s[b + 17] = h1f }
+          if !(s[b + 18] <= h2f) { s[b + 18] = h2f }
+          if !(s[b + 19] <= h3f) { s[b + 19] = h3f }
         }
       }
       b = b + inst_size
@@ -1654,49 +1703,49 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
           if cut_e3 { s[b + 19] = ce3 }
         }
       } else {
-        if !(s[b + 16] >= h0) { s[b + 16] = h0 }
-        if !(s[b + 17] >= h1) { s[b + 17] = h1 }
-        if !(s[b + 18] <= h2) { s[b + 18] = h2 }
-        if !(s[b + 19] <= h3) { s[b + 19] = h3 }
+        if !(s[b + 16] >= h0f) { s[b + 16] = h0f }
+        if !(s[b + 17] >= h1f) { s[b + 17] = h1f }
+        if !(s[b + 18] <= h2f) { s[b + 18] = h2f }
+        if !(s[b + 19] <= h3f) { s[b + 19] = h3f }
       }
       b = b + inst_size
     }
   } else if e_valid {
     for i in 0..<n {
       let m = moves[i0 + i]
-      if has_dx { s[b] = s[b] + dx }
-      if has_dy { s[b + 1] = s[b + 1] + dy }
+      if has_dx { s[b] = s[b] + dxf }
+      if has_dy { s[b + 1] = s[b + 1] + dyf }
       if m != 0 {
-        if has_dx && (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
-        if has_dy && (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-        if has_dx && (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
-        if has_dy && (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
+        if has_dx && (m & 1) != 0 { s[b + 16] = s[b + 16] + dxf }
+        if has_dy && (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+        if has_dx && (m & 4) != 0 { s[b + 18] = s[b + 18] + dxf }
+        if has_dy && (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
         if m >= 16 {
-          if has_dx && (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
-          if has_dy && (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-          if has_dx && (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
-          if has_dy && (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+          if has_dx && (m & 16) != 0 { s[b + 40] = s[b + 40] + dxf }
+          if has_dy && (m & 32) != 0 { s[b + 41] = s[b + 41] + dyf }
+          if has_dx && (m & 64) != 0 { s[b + 42] = s[b + 42] + dxf }
+          if has_dy && (m & 128) != 0 { s[b + 43] = s[b + 43] + dyf }
           if m >= 256 {
             if (m & 256) != 0 {
-              if has_dx { s[b + 33] = s[b + 33] + dx }
-              if has_dy { s[b + 34] = s[b + 34] + dy }
+              if has_dx { s[b + 33] = s[b + 33] + dxf }
+              if has_dy { s[b + 34] = s[b + 34] + dyf }
             }
-            if has_dy && (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-            if has_dy && (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
-            if has_dx && (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
-            if has_dx && (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+            if has_dy && (m & 512) != 0 { s[b + 52] = s[b + 52] + dyf }
+            if has_dy && (m & 1024) != 0 { s[b + 54] = s[b + 54] + dyf }
+            if has_dx && (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
+            if has_dx && (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
             if (m & 8192) != 0 {
               if has_dx {
-                s[b + 32] = s[b + 32] + dx
-                s[b + 34] = s[b + 34] + dx
-                s[b + 36] = s[b + 36] + dx
-                s[b + 38] = s[b + 38] + dx
+                s[b + 32] = s[b + 32] + dxf
+                s[b + 34] = s[b + 34] + dxf
+                s[b + 36] = s[b + 36] + dxf
+                s[b + 38] = s[b + 38] + dxf
               }
               if has_dy {
-                s[b + 33] = s[b + 33] + dy
-                s[b + 35] = s[b + 35] + dy
-                s[b + 37] = s[b + 37] + dy
-                s[b + 39] = s[b + 39] + dy
+                s[b + 33] = s[b + 33] + dyf
+                s[b + 35] = s[b + 35] + dyf
+                s[b + 37] = s[b + 37] + dyf
+                s[b + 39] = s[b + 39] + dyf
               }
             }
           }
@@ -1710,46 +1759,46 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
           if cut_e3 { s[b + 19] = ce3 }
         }
       } else {
-        if !(s[b + 16] >= h0) { s[b + 16] = h0 }
-        if !(s[b + 17] >= h1) { s[b + 17] = h1 }
-        if !(s[b + 18] <= h2) { s[b + 18] = h2 }
-        if !(s[b + 19] <= h3) { s[b + 19] = h3 }
+        if !(s[b + 16] >= h0f) { s[b + 16] = h0f }
+        if !(s[b + 17] >= h1f) { s[b + 17] = h1f }
+        if !(s[b + 18] <= h2f) { s[b + 18] = h2f }
+        if !(s[b + 19] <= h3f) { s[b + 19] = h3f }
       }
       b = b + inst_size
     }
   } else if has_dy && !has_dx {
     let has_outer = k.has_outer_clip
     for i in 0..<n {
-      s[b + 1] = s[b + 1] + dy
+      s[b + 1] = s[b + 1] + dyf
       if !no_y_extra {
         let m = moves[i0 + i]
         if (m & y_mask) != 0 {
-          if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-          if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
+          if (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+          if (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
           if m >= 16 {
-            if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-            if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+            if (m & 32) != 0 { s[b + 41] = s[b + 41] + dyf }
+            if (m & 128) != 0 { s[b + 43] = s[b + 43] + dyf }
             if m >= 256 {
-              if (m & 256) != 0 { s[b + 34] = s[b + 34] + dy }
-              if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-              if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
+              if (m & 256) != 0 { s[b + 34] = s[b + 34] + dyf }
+              if (m & 512) != 0 { s[b + 52] = s[b + 52] + dyf }
+              if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dyf }
               if (m & 8192) != 0 {
-                s[b + 33] = s[b + 33] + dy
-                s[b + 35] = s[b + 35] + dy
-                s[b + 37] = s[b + 37] + dy
-                s[b + 39] = s[b + 39] + dy
+                s[b + 33] = s[b + 33] + dyf
+                s[b + 35] = s[b + 35] + dyf
+                s[b + 37] = s[b + 37] + dyf
+                s[b + 39] = s[b + 39] + dyf
               }
             }
           }
         }
       }
       if fast_cut {
-        if !(s[b + 16] >= h0) { s[b + 16] = h0 }
-        if !(s[b + 17] >= h1) { s[b + 17] = h1 }
-        if !(s[b + 18] <= h2) { s[b + 18] = h2 }
-        if !(s[b + 19] <= h3) { s[b + 19] = h3 }
+        if !(s[b + 16] >= h0f) { s[b + 16] = h0f }
+        if !(s[b + 17] >= h1f) { s[b + 17] = h1f }
+        if !(s[b + 18] <= h2f) { s[b + 18] = h2f }
+        if !(s[b + 19] <= h3f) { s[b + 19] = h3f }
       } else if has_cut {
-        if has_outer || !(s[b + 16] >= h0 && s[b + 17] >= h1 && s[b + 18] <= h2 && s[b + 19] <= h3) {
+        if has_outer || !(s[b + 16] >= h0f && s[b + 17] >= h1f && s[b + 18] <= h2f && s[b + 19] <= h3f) {
           inst_cut_to(s, b, h0, h1, h2, h3)
         }
       }
@@ -1758,36 +1807,36 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
   } else if has_dx && !has_dy {
     let has_outer = k.has_outer_clip
     for i in 0..<n {
-      s[b] = s[b] + dx
+      s[b] = s[b] + dxf
       if !no_x_extra {
         let m = moves[i0 + i]
         if (m & x_mask) != 0 {
-          if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
-          if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
+          if (m & 1) != 0 { s[b + 16] = s[b + 16] + dxf }
+          if (m & 4) != 0 { s[b + 18] = s[b + 18] + dxf }
           if m >= 16 {
-            if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
-            if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
+            if (m & 16) != 0 { s[b + 40] = s[b + 40] + dxf }
+            if (m & 64) != 0 { s[b + 42] = s[b + 42] + dxf }
             if m >= 256 {
-              if (m & 256) != 0 { s[b + 33] = s[b + 33] + dx }
-              if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
-              if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+              if (m & 256) != 0 { s[b + 33] = s[b + 33] + dxf }
+              if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
+              if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
               if (m & 8192) != 0 {
-                s[b + 32] = s[b + 32] + dx
-                s[b + 34] = s[b + 34] + dx
-                s[b + 36] = s[b + 36] + dx
-                s[b + 38] = s[b + 38] + dx
+                s[b + 32] = s[b + 32] + dxf
+                s[b + 34] = s[b + 34] + dxf
+                s[b + 36] = s[b + 36] + dxf
+                s[b + 38] = s[b + 38] + dxf
               }
             }
           }
         }
       }
       if fast_cut {
-        if !(s[b + 16] >= h0) { s[b + 16] = h0 }
-        if !(s[b + 17] >= h1) { s[b + 17] = h1 }
-        if !(s[b + 18] <= h2) { s[b + 18] = h2 }
-        if !(s[b + 19] <= h3) { s[b + 19] = h3 }
+        if !(s[b + 16] >= h0f) { s[b + 16] = h0f }
+        if !(s[b + 17] >= h1f) { s[b + 17] = h1f }
+        if !(s[b + 18] <= h2f) { s[b + 18] = h2f }
+        if !(s[b + 19] <= h3f) { s[b + 19] = h3f }
       } else if has_cut {
-        if has_outer || !(s[b + 16] >= h0 && s[b + 17] >= h1 && s[b + 18] <= h2 && s[b + 19] <= h3) {
+        if has_outer || !(s[b + 16] >= h0f && s[b + 17] >= h1f && s[b + 18] <= h2f && s[b + 19] <= h3f) {
           inst_cut_to(s, b, h0, h1, h2, h3)
         }
       }
@@ -1797,37 +1846,37 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
     let has_outer = k.has_outer_clip
     for i in 0..<n {
       if has_shift {
-        s[b] = s[b] + dx
-        s[b + 1] = s[b + 1] + dy
+        s[b] = s[b] + dxf
+        s[b + 1] = s[b + 1] + dyf
         let m = moves[i0 + i]
         if m != 0 {
-          if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
-          if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-          if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
-          if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
+          if (m & 1) != 0 { s[b + 16] = s[b + 16] + dxf }
+          if (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+          if (m & 4) != 0 { s[b + 18] = s[b + 18] + dxf }
+          if (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
           if m >= 16 {
-            if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
-            if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-            if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
-            if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+            if (m & 16) != 0 { s[b + 40] = s[b + 40] + dxf }
+            if (m & 32) != 0 { s[b + 41] = s[b + 41] + dyf }
+            if (m & 64) != 0 { s[b + 42] = s[b + 42] + dxf }
+            if (m & 128) != 0 { s[b + 43] = s[b + 43] + dyf }
             if m >= 256 {
               if (m & 256) != 0 {
-                s[b + 33] = s[b + 33] + dx
-                s[b + 34] = s[b + 34] + dy
+                s[b + 33] = s[b + 33] + dxf
+                s[b + 34] = s[b + 34] + dyf
               }
-              if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-              if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
-              if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
-              if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+              if (m & 512) != 0 { s[b + 52] = s[b + 52] + dyf }
+              if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dyf }
+              if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
+              if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
               if (m & 8192) != 0 {
-                s[b + 32] = s[b + 32] + dx
-                s[b + 33] = s[b + 33] + dy
-                s[b + 34] = s[b + 34] + dx
-                s[b + 35] = s[b + 35] + dy
-                s[b + 36] = s[b + 36] + dx
-                s[b + 37] = s[b + 37] + dy
-                s[b + 38] = s[b + 38] + dx
-                s[b + 39] = s[b + 39] + dy
+                s[b + 32] = s[b + 32] + dxf
+                s[b + 33] = s[b + 33] + dyf
+                s[b + 34] = s[b + 34] + dxf
+                s[b + 35] = s[b + 35] + dyf
+                s[b + 36] = s[b + 36] + dxf
+                s[b + 37] = s[b + 37] + dyf
+                s[b + 38] = s[b + 38] + dxf
+                s[b + 39] = s[b + 39] + dyf
               }
             }
           }
@@ -1836,12 +1885,12 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
       if fast_cut {
         // No outer clip and all corners square/non-soft: clamp clip edges directly with NaN-preserving comparisons
         // (bit-identical to `inst_cut_to`, which uses `if m0 > h0 { m0 } else { h0 }`).
-        if !(s[b + 16] >= h0) { s[b + 16] = h0 }
-        if !(s[b + 17] >= h1) { s[b + 17] = h1 }
-        if !(s[b + 18] <= h2) { s[b + 18] = h2 }
-        if !(s[b + 19] <= h3) { s[b + 19] = h3 }
+        if !(s[b + 16] >= h0f) { s[b + 16] = h0f }
+        if !(s[b + 17] >= h1f) { s[b + 17] = h1f }
+        if !(s[b + 18] <= h2f) { s[b + 18] = h2f }
+        if !(s[b + 19] <= h3f) { s[b + 19] = h3f }
       } else if has_cut {
-        if has_outer || !(s[b + 16] >= h0 && s[b + 17] >= h1 && s[b + 18] <= h2 && s[b + 19] <= h3) {
+        if has_outer || !(s[b + 16] >= h0f && s[b + 17] >= h1f && s[b + 18] <= h2f && s[b + 19] <= h3f) {
           inst_cut_to(s, b, h0, h1, h2, h3)
         }
       }
@@ -2118,11 +2167,11 @@ fn list_drawn_anew() -> Unit {
 fn list_picture(spot : RideSpot) -> Unit {
   match list_riding.v {
     Some(l) =>
-      if physical_equal(l.pictures, empty_ride_spots) {
-        l.pictures = [spot]
-      } else {
-        l.pictures.push(spot)
-      }
+    if physical_equal(l.pictures, empty_ride_spots) {
+      l.pictures = [spot]
+    } else {
+      l.pictures.push(spot)
+    }
     Option::None => ()
   }
 }
@@ -2139,11 +2188,11 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
   }
   match list_riding.v {
     Some(l) =>
-      if physical_equal(l.kept, empty_ride_kept) {
-        l.kept = [kept]
-      } else {
-        l.kept.push(kept)
-      }
+    if physical_equal(l.kept, empty_ride_kept) {
+      l.kept = [kept]
+    } else {
+      l.kept.push(kept)
+    }
     Option::None => ()
   }
 }
@@ -2254,27 +2303,27 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     let mut q = 0
     while q < n {
       let b = (l.k0 + q) * inst_size
-      if s[b + 5] == 13.0 {
-        s[b] = s[b] + l.dx
-        s[b + 1] = s[b + 1] + l.dy
+      if s[b + 5] == 13.0f {
+        s[b] = (s[b].to_double() + l.dx).to_float()
+        s[b + 1] = (s[b + 1].to_double() + l.dy).to_float()
         if cut {
-          let a16 = s[b + 16]
-          let a17 = s[b + 17]
-          let a18 = s[b + 18]
-          let a19 = s[b + 19]
+          let a16 = s[b + 16].to_double()
+          let a17 = s[b + 17].to_double()
+          let a18 = s[b + 18].to_double()
+          let a19 = s[b + 19].to_double()
           if a16 == 0.0 && a17 == 0.0 && a18 == 0.0 && a19 == 0.0 {
-            s[b + 16] = h0
-            s[b + 17] = h1
-            s[b + 18] = h2
-            s[b + 19] = h3
+            s[b + 16] = h0.to_float()
+            s[b + 17] = h1.to_float()
+            s[b + 18] = h2.to_float()
+            s[b + 19] = h3.to_float()
           } else {
-            s[b + 16] = dmax(a16, h0)
-            s[b + 17] = dmax(a17, h1)
-            s[b + 18] = dmin(a18, h2)
-            s[b + 19] = dmin(a19, h3)
+            s[b + 16] = dmax(a16, h0).to_float()
+            s[b + 17] = dmax(a17, h1).to_float()
+            s[b + 18] = dmin(a18, h2).to_float()
+            s[b + 19] = dmin(a19, h3).to_float()
           }
         }
-        let c = s[b + 14].to_int()
+        let c = s[b + 14].to_double().to_int()
         q = q + (if c < 1 { 1 } else { c })
       } else {
         list_put(s, b, ride_moves_fast(s, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3), l.dx, l.dy, h0, h1, h2, h3)
@@ -2302,9 +2351,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   while q < n {
     let b = (l.k0 + q) * inst_size
     list_ride_at.push(b)
-    let c = if src[b + 5] == 13.0 {
+    let c = if src[b + 5] == 13.0f {
       heads = true
-      src[b + 14].to_int()
+      src[b + 14].to_double().to_int()
     } else {
       1
     }
@@ -2320,7 +2369,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   let (inst, moves, band_ats, glass_ats, has_outer_clip, moves_union, clips_match_e, round_clip) = match was {
     Some(k) => (k.inst, k.moves, k.band_ats, k.glass_ats, k.has_outer_clip, k.moves_union, k.clips_match_e, k.round_clip)
     None => {
-      let inst = FixedArray::make(m * inst_size, 0.0)
+      let inst = FixedArray::make(m * inst_size, 0.0f)
       let moves = FixedArray::make(m, 0)
       let e0 = e[0]
       let e1 = e[1]
@@ -2331,6 +2380,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       let eo2 = e[14]
       let eo3 = e[15]
       let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
+      let stream_base_f = damage::stream_tex_base.to_float()
       let mut groupable = true
       let mut band_ats : Array[Int] = empty_ride_ints
       let mut glass_ats : Array[Int] = empty_ride_ints
@@ -2340,26 +2390,26 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       let mut i = 0
       while q < n {
         let b = (l.k0 + q) * inst_size
-        if src[b + 5] == 13.0 {
+        if src[b + 5] == 13.0f {
           let dst = i * inst_size
           src.blit_to(inst, len=inst_size, src_offset=b, dst_offset=dst)
           let t = inst[dst + 20]
-          if t < 0.0 || t >= damage::stream_tex_base {
+          if t < 0.0f || t >= stream_base_f {
             groupable = false
           }
           if !has_outer_clip &&
-            (inst[dst + 40] != 0.0 ||
-            inst[dst + 41] != 0.0 ||
-            inst[dst + 42] != 0.0 ||
-            inst[dst + 43] != 0.0) {
+          (inst[dst + 40] != 0.0f ||
+            inst[dst + 41] != 0.0f ||
+            inst[dst + 42] != 0.0f ||
+            inst[dst + 43] != 0.0f) {
             has_outer_clip = true
           }
-          let c = src[b + 14].to_int()
+          let c = src[b + 14].to_double().to_int()
           q = q + (if c < 1 { 1 } else { c })
           i = i + 1
         } else {
           let mut r = q + 1
-          while r < n && src[(l.k0 + r) * inst_size + 5] != 13.0 {
+          while r < n && src[(l.k0 + r) * inst_size + 5] != 13.0f {
             r = r + 1
           }
           src.blit_to(inst, len=(r - q) * inst_size, src_offset=b, dst_offset=i * inst_size)
@@ -2439,10 +2489,11 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // (where it drew the same as the group it was kept as: the host's kept, nothing told it again)
   let group = match was {
     Some(k) => k.group
-    None => {
-      ride_groups_made.v = ride_groups_made.v + 1
-      ride_groups_made.v
-    }
+    None => next_ride_group_id()
+  }
+  if group < 0 {
+    flat()
+    return
   }
   let kept : RideKept = RideKept::{
     rev: l.rev,
@@ -2521,7 +2572,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
 /// Invariant for the `same_clip` fast path: `moves` must equal `ride_moves_fast(inst, k_clip)` for every non-header
 /// instance (and `0` for kind-13 headers), guaranteed by every `RideKept` construction site (`Ctx::ride_end` and
 /// `Ctx::list_ride_end`).
-fn list_ride_same(src : FixedArray[Double], at : Array[Int], inst : FixedArray[Double], moves : FixedArray[Int], k_clip : FixedArray[Double], e : FixedArray[Double]) -> Bool {
+fn list_ride_same(src : FixedArray[Float], at : Array[Int], inst : FixedArray[Float], moves : FixedArray[Int], k_clip : FixedArray[Double], e : FixedArray[Double]) -> Bool {
   let m = at.length()
   guard m * inst_size == inst.length() && m == moves.length() else { return false }
   let e0 = e[0]
@@ -2533,14 +2584,14 @@ fn list_ride_same(src : FixedArray[Double], at : Array[Int], inst : FixedArray[D
   let eo2 = e[14]
   let eo3 = e[15]
   let same_clip = k_clip.length() >= 16 &&
-    k_clip[0] == e0 &&
-    k_clip[1] == e1 &&
-    k_clip[2] == e2 &&
-    k_clip[3] == e3 &&
-    k_clip[12] == eo0 &&
-    k_clip[13] == eo1 &&
-    k_clip[14] == eo2 &&
-    k_clip[15] == eo3
+  k_clip[0] == e0 &&
+  k_clip[1] == e1 &&
+  k_clip[2] == e2 &&
+  k_clip[3] == e3 &&
+  k_clip[12] == eo0 &&
+  k_clip[13] == eo1 &&
+  k_clip[14] == eo2 &&
+  k_clip[15] == eo3
   let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
   for t in 0..<m {
     let i = if t == 0 { 0 } else { m - t }
@@ -2553,12 +2604,12 @@ fn list_ride_same(src : FixedArray[Double], at : Array[Int], inst : FixedArray[D
       }
     }
     if same_clip {
-      if src[b + 5] == 13.0 && moves[i] != 0 {
+      if src[b + 5] == 13.0f && moves[i] != 0 {
         return false
       }
     } else {
       // (a header: its moves none)
-      let mv = if src[b + 5] == 13.0 {
+      let mv = if src[b + 5] == 13.0f {
         0
       } else {
         ride_moves_fast(src, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3)
@@ -2666,17 +2717,17 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
 fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, seg_by : Double, bx : Double, by : Double, id : view::NodeId, s : Double, dx : Double, dy : Double, hc : FixedArray[Double]) -> Unit {
   let a = self.inst
   let b = at * inst_size
-  a[b] = bx + dx
-  a[b + 1] = by + dy
-  a[b + 5] = 13.0
-  a[b + 12] = group.to_double()
-  a[b + 13] = first.to_double()
-  a[b + 14] = n.to_double()
-  a[b + 15] = seg_by
+  a[b] = (bx + dx).to_float()
+  a[b + 1] = (by + dy).to_float()
+  a[b + 5] = 13.0f
+  a[b + 12] = group.to_float()
+  a[b + 13] = first.to_float()
+  a[b + 14] = n.to_float()
+  a[b + 15] = seg_by.to_float()
   for j in 0..<4 {
-    a[b + 16 + j] = hc[j]
+    a[b + 16 + j] = hc[j].to_float()
   }
-  let head = FixedArray::make(inst_size, 0.0)
+  let head = FixedArray::make(inst_size, 0.0f)
   a.blit_to(head, len=inst_size, src_offset=b)
   list_heads.push(ListHead::{ at: at, head: head, id: id, bx: bx, by: by, s: s })
 }
@@ -2684,44 +2735,46 @@ fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, s
 ///|
 /// Instance `b` of `s`, of a list drawn whole as one, where its header would draw it out (ride_put's, by its `moves`
 /// bits): moved by (dx, dy), cut to (h0, h1, h2, h3).
-fn list_put(s : FixedArray[Double], b : Int, m : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
+fn list_put(s : FixedArray[Float], b : Int, m : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   list_move(s, b, m, dx, dy)
   inst_cut_to(s, b, h0, h1, h2, h3)
 }
 
 ///|
 /// Instance `b` of `s` moved by (dx, dy), what of its clip and outer `m` says (ride_moves) with it.
-fn list_move(s : FixedArray[Double], b : Int, m : Int, dx : Double, dy : Double) -> Unit {
-  s[b] = s[b] + dx
-  s[b + 1] = s[b + 1] + dy
+fn list_move(s : FixedArray[Float], b : Int, m : Int, dx : Double, dy : Double) -> Unit {
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
+  s[b] = s[b] + dxf
+  s[b + 1] = s[b + 1] + dyf
   if m != 0 {
-    if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
-    if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-    if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
-    if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
+    if (m & 1) != 0 { s[b + 16] = s[b + 16] + dxf }
+    if (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+    if (m & 4) != 0 { s[b + 18] = s[b + 18] + dxf }
+    if (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
     if m >= 16 {
-      if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
-      if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-      if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
-      if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+      if (m & 16) != 0 { s[b + 40] = s[b + 40] + dxf }
+      if (m & 32) != 0 { s[b + 41] = s[b + 41] + dyf }
+      if (m & 64) != 0 { s[b + 42] = s[b + 42] + dxf }
+      if (m & 128) != 0 { s[b + 43] = s[b + 43] + dyf }
       if m >= 256 {
         if (m & 256) != 0 {
-          s[b + 33] = s[b + 33] + dx
-          s[b + 34] = s[b + 34] + dy
+          s[b + 33] = s[b + 33] + dxf
+          s[b + 34] = s[b + 34] + dyf
         }
-        if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-        if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
-        if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
-        if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+        if (m & 512) != 0 { s[b + 52] = s[b + 52] + dyf }
+        if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dyf }
+        if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
+        if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
         if (m & 8192) != 0 {
-          s[b + 32] = s[b + 32] + dx
-          s[b + 33] = s[b + 33] + dy
-          s[b + 34] = s[b + 34] + dx
-          s[b + 35] = s[b + 35] + dy
-          s[b + 36] = s[b + 36] + dx
-          s[b + 37] = s[b + 37] + dy
-          s[b + 38] = s[b + 38] + dx
-          s[b + 39] = s[b + 39] + dy
+          s[b + 32] = s[b + 32] + dxf
+          s[b + 33] = s[b + 33] + dyf
+          s[b + 34] = s[b + 34] + dxf
+          s[b + 35] = s[b + 35] + dyf
+          s[b + 36] = s[b + 36] + dxf
+          s[b + 37] = s[b + 37] + dyf
+          s[b + 38] = s[b + 38] + dxf
+          s[b + 39] = s[b + 39] + dyf
         }
       }
     }

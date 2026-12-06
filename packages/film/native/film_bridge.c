@@ -32,13 +32,13 @@ extern void mbf_dirty(double x, double y, double w, double h);
 extern double mbf_now_ms(void);
 extern void mbf_spin(double ms);
 extern int32_t mbf_open(moonbit_string_t path, int32_t w, int32_t h, int32_t fps);
-extern int32_t mbf_draw(const double *inst, int32_t count, double r, double g, double b);
+extern int32_t mbf_draw(const float *inst, int32_t count, double r, double g, double b);
 extern int32_t mbf_put(int32_t k);
 extern int32_t mbf_close(int32_t frames);
 extern int32_t mbf_finish(int32_t publish);
 extern int32_t mbf_snapshot(moonbit_string_t path);
 extern int32_t mbf_snapshot_transparent(moonbit_string_t path);
-extern int32_t mbf_snapshot_inst(const double *inst, int32_t count, double r, double g, double b, int32_t transparent,
+extern int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
                                  int32_t async_write, moonbit_string_t path);
 extern int32_t mbf_flush_snapshots(void);
 extern void mbf_say(moonbit_string_t s);
@@ -71,7 +71,7 @@ int32_t pion_film_open(const char *path, int64_t path_len, int32_t w, int32_t h,
   return ok;
 }
 
-int32_t pion_film_draw(const double *inst, int32_t count, double r, double g, double b) {
+int32_t pion_film_draw(const float *inst, int32_t count, double r, double g, double b) {
   return mbf_draw(inst, count, r, g, b);
 }
 
@@ -94,7 +94,7 @@ int32_t pion_film_snapshot(const char *path, int64_t path_len, int32_t transpare
   return ok;
 }
 
-int32_t pion_film_snapshot_inst(const double *inst, int32_t count, double r, double g, double b, int32_t transparent,
+int32_t pion_film_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
                                 int32_t async_write, const char *path, int64_t path_len) {
   moonbit_string_t s = pion_mb_str_from_utf8(path, path_len);
   int32_t ok = mbf_snapshot_inst(inst, count, r, g, b, transparent, async_write, s);

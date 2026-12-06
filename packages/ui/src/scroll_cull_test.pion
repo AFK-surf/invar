@@ -175,7 +175,7 @@ test "scroll_cull: cached and uncached encode stay bit-exact through fractional 
       let a : Array[Double] = []
       let mut i = 0
       while i < sc.ninst * inst_size {
-        a.push(sc.inst[i])
+        a.push(sc.inst[i].to_double())
         i += 1
       }
       out.push(a)

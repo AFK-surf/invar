@@ -99,13 +99,13 @@ pub fn Tester::corner_clearance_faults(
   while gi < c.ninst {
     let base = gi * inst_size
     let kind = c.inst[base + 5]
-    if (kind == 1.0 || kind == 7.0) && c.inst[base + 2] > 0.0 && c.inst[base + 3] > 0.0 {
+    if (kind == 1.0f || kind == 7.0f) && c.inst[base + 2] > 0.0f && c.inst[base + 3] > 0.0f {
       match inst_tree_owner(gi) {
         Some(nid) => {
-          let gx0 = c.inst[base]
-          let gy0 = c.inst[base + 1]
-          let gx1 = gx0 + c.inst[base + 2]
-          let gy1 = gy0 + c.inst[base + 3]
+          let gx0 = c.inst[base].to_double()
+          let gy0 = c.inst[base + 1].to_double()
+          let gx1 = gx0 + c.inst[base + 2].to_double()
+          let gy1 = gy0 + c.inst[base + 3].to_double()
           match glyph_bounds.get(nid.at) {
             Some((ox0, oy0, ox1, oy1)) =>
             glyph_bounds.set(nid.at, (dmin(ox0, gx0), dmin(oy0, gy0), dmax(ox1, gx1), dmax(oy1, gy1)))

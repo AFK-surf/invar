@@ -242,12 +242,12 @@ void mb_render_target(int pw, int ph, double w, double h, double scale) {
   cur_scale = scale;
 }
 
-void mb_render_present(const double *inst, int32_t count, double r, double g, double b) {
+void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
   if (!ready) return;
   atlas_upload();
   mb_images_upload();
   mb_streams_upload();
-  gl_present((double *)inst, count, r, g, b);
+  gl_present(inst, count, r, g, b);
   kept_presented = 1;
 }
 
@@ -258,7 +258,7 @@ int mb_render_adaptive_step(void) { return ready ? gl_adaptive_step() : 0; }
 
 int32_t mb_host_layer_supported(void) { return ready ? 1 : 0; }
 
-int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst, int32_t count) {
+int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count) {
   if (!ready) return 0;
   atlas_upload();
   mb_images_upload();
@@ -534,7 +534,7 @@ void mb_yuv_draw(const mb_yuv *f, unsigned *tex, int *tw, int *th) {
 // window would be, the text at the list's scale.
 
 double mb_host_now(void);
-void mb_host_present(double *buf, int32_t count, double r, double g, double b);
+void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 
 int mb_render_init_offscreen(double w, double h, double scale) {
   static EGLDisplay off_dpy = EGL_NO_DISPLAY;
@@ -570,9 +570,9 @@ int mb_render_init_offscreen(double w, double h, double scale) {
   return 1;
 }
 
-void mb_render_draw_timed(const double *inst, int32_t count, double r, double g, double b, double *out) {
+void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out) {
   double t0 = mb_host_now();
-  mb_host_present((double *)inst, count, r, g, b);
+  mb_host_present((float *)inst, count, r, g, b);
   glFinish();
   out[0] = mb_host_now() - t0;
   out[1] = -1;

@@ -65,7 +65,7 @@ test "ui: Scene::emit_perspective_quad encodes exact 60-float kind==17 layout" {
   p3d_check((sc.inst[5] - 17.0).abs() < 1.0e-6, "kind == 17")
   p3d_check((sc.inst[6] - 100.0).abs() < 1.0e-6 && (sc.inst[7] - 80.0).abs() < 1.0e-6, "p.zw == local (lw, lh)")
   p3d_check((sc.inst[12] - 0.25).abs() < 1.0e-6 && (sc.inst[14] - 0.5).abs() < 1.0e-6, "c2 UV slice")
-  p3d_check((sc.inst[20] - tid.to_double()).abs() < 1.0e-6 && (sc.inst[21] - 2.0).abs() < 1.0e-6 && (sc.inst[22] - 1.528).abs() < 1.0e-6, "pad=(tex_id, local_pad, smooth)")
+  p3d_check((sc.inst[20] - tid.to_float()).abs() < 1.0e-6 && (sc.inst[21] - 2.0).abs() < 1.0e-6 && (sc.inst[22] - 1.528).abs() < 1.0e-6, "pad=(tex_id, local_pad, smooth)")
   p3d_check((sc.inst[32] - 10.0).abs() < 1.0e-6 && (sc.inst[34] - 110.0).abs() < 1.0e-6 && (sc.inst[37] - 100.0).abs() < 1.0e-6 && (sc.inst[39] - 92.0).abs() < 1.0e-6, "rot/rr 4 corners")
   p3d_check((sc.inst[52] - 0.8).abs() < 1.0e-6 && (sc.inst[53] - 1.2).abs() < 1.0e-6 && (sc.inst[54] - 0.8).abs() < 1.0e-6 && (sc.inst[55] - 1.2).abs() < 1.0e-6, "fade 4 homogeneous w weights")
   p3d_check((sc.inst[56] - 8.0).abs() < 1.0e-6 && (sc.inst[59] - 14.0).abs() < 1.0e-6, "fadex per-corner radii")
@@ -136,7 +136,7 @@ test "ui: perspective_3d reactive subtree capture, resting zero-cost bypass, unm
     }
   }
   p3d_check(k17 >= 0, "tilted card must emit kind==17 instance")
-  p3d_check((sc.inst[k17 + 20] - (hostapi::layer_tex_base + lid).to_double()).abs() < 0.01, "kind==17 samples layer_tex_base + lid")
+  p3d_check((sc.inst[k17 + 20] - (hostapi::layer_tex_base + lid).to_float()).abs() < 0.01, "kind==17 samples layer_tex_base + lid")
   p3d_check((sc.inst[k17 + 4] - 12.0).abs() < 0.01, "kind==17 inherits card radius=12")
   p3d_check(sc.inst[k17 + 52] < 0.96 && sc.inst[k17 + 53] > 1.04, "kind==17 carries true homogeneous w weights")
 
@@ -253,7 +253,7 @@ test "ui: perspective_strips emits multi-strip mesh from FrameSnapshot and handl
   let mut strips = 0
   for i in 0..<sc.ninst {
     let b = i * inst_size
-    if (sc.inst[b + 5] - 17.0).abs() < 0.01 && (sc.inst[b + 20] - (hostapi::layer_tex_base + 500).to_double()).abs() < 0.01 {
+    if (sc.inst[b + 5] - 17.0).abs() < 0.01 && (sc.inst[b + 20] - (hostapi::layer_tex_base + 500).to_float()).abs() < 0.01 {
       strips += 1
     }
   }
@@ -480,7 +480,7 @@ test "ui: kind==17 ride_moves/list_move shifts corners 32..39 without touching w
   let q_small = PerspectiveQuad::from_transform(20.0, 20.0, 100.0, 60.0, scale_x=0.25, scale_y=0.25, aa_pad=2.0)
   p3d_check(q_small.is_valid() && q_small.local_pad >= 7.5, "shrunk scale must compensate local aa_pad for crisp screen AA")
   let q = PerspectiveQuad::from_transform(40.0, 30.0, 80.0, 60.0, rotate_y=0.5, perspective=400.0)
-  let buf = FixedArray::make(inst_size, 0.0)
+  let buf : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
   write_perspective_inst(buf, 0, q, hostapi::layer_tex_base + 1, (0.0, 0.0, 1.0, 1.0), 0.0, Option::None, 0.0, 0xFFFFFFFFL, 1.0, (-1.0e9, -1.0e9, 1.0e9, 1.0e9))
   let env = FixedArray::make(24, 0.0)
   env[0] = -1.0e9; env[1] = -1.0e9; env[2] = 1.0e9; env[3] = 1.0e9
@@ -489,8 +489,8 @@ test "ui: kind==17 ride_moves/list_move shifts corners 32..39 without touching w
   let w0 = buf[52]; let w1 = buf[53]; let w2 = buf[54]; let w3 = buf[55]
   let x0 = buf[32]; let y0 = buf[33]; let x3 = buf[38]; let y3 = buf[39]
   list_move(buf, 0, mv, 15.0, -7.0)
-  p3d_check((buf[32] - (x0 + 15.0)).abs() < 1.0e-9 && (buf[33] - (y0 - 7.0)).abs() < 1.0e-9, "list_move shifts corner 0")
-  p3d_check((buf[38] - (x3 + 15.0)).abs() < 1.0e-9 && (buf[39] - (y3 - 7.0)).abs() < 1.0e-9, "list_move shifts corner 3")
+  p3d_check((buf[32] - (x0 + 15.0)).abs() < 1.0e-4 && (buf[33] - (y0 - 7.0)).abs() < 1.0e-4, "list_move shifts corner 0")
+  p3d_check((buf[38] - (x3 + 15.0)).abs() < 1.0e-4 && (buf[39] - (y3 - 7.0)).abs() < 1.0e-4, "list_move shifts corner 3")
   p3d_check(buf[52] == w0 && buf[53] == w1 && buf[54] == w2 && buf[55] == w3, "list_move must preserve homogeneous w0..w3 untouched")
 }
 
@@ -514,12 +514,12 @@ test "ui: perspective_strips reacts to signals read inside draw callback" {
   t.frame(ms=16.0)
   let first = t.scene()
   let mut x1_a = 0.0
-  for i in 0..<first.ninst { if (first.inst[i * inst_size + 5] - 17.0).abs() < 0.01 { x1_a = first.inst[i * inst_size + 34] } }
+  for i in 0..<first.ninst { if (first.inst[i * inst_size + 5] - 17.0).abs() < 0.01 { x1_a = first.inst[i * inst_size + 34].to_double() } }
   ang.set(0.9)
   t.frame(ms=16.0)
   let second = t.scene()
   let mut x1_b = 0.0
-  for i in 0..<second.ninst { if (second.inst[i * inst_size + 5] - 17.0).abs() < 0.01 { x1_b = second.inst[i * inst_size + 34] } }
+  for i in 0..<second.ninst { if (second.inst[i * inst_size + 5] - 17.0).abs() < 0.01 { x1_b = second.inst[i * inst_size + 34].to_double() } }
   p3d_check((x1_b - x1_a).abs() > 1.0, "perspective_strips must re-paint reactively when signal changes")
   t.dispose()
 }

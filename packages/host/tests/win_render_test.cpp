@@ -77,14 +77,14 @@ static const int INST_SIZE = 60;
 static const int EXPECTED_SHADER_KEYS = 24;
 
 static void push_inst(
-    double *buf, int *count,
+    float *buf, int *count,
     double x, double y, double w, double h,
     double radius, double kind, double p6, double p7,
     double r, double g, double b, double a,
     double c2a, double c2b, double c2c, double c2d,
     double tex_id, double pad1, double pad2, double pad3) {
-  double *o = buf + (size_t)(*count) * INST_SIZE;
-  memset(o, 0, sizeof(double) * INST_SIZE);
+  float *o = buf + (size_t)(*count) * INST_SIZE;
+  memset(o, 0, sizeof(float) * INST_SIZE);
   o[0] = x; o[1] = y; o[2] = w; o[3] = h;
   o[4] = radius; o[5] = kind; o[6] = p6; o[7] = p7;
   o[8] = r; o[9] = g; o[10] = b; o[11] = a;
@@ -96,7 +96,7 @@ static void push_inst(
 }
 
 static int render_and_sample(
-    const double *inst, int count,
+    const float *inst, int count,
     double bg_r, double bg_g, double bg_b,
     int px, int py,
     int *out_r, int *out_g, int *out_b) {
@@ -123,7 +123,7 @@ static int check_rgb(const char *name, int r, int g, int b, int er, int eg, int 
 }
 
 static int render_rgba(
-    const double *inst, int count,
+    const float *inst, int count,
     double bg_r, double bg_g, double bg_b,
     double scale, int w, int h, uint8_t *rgba) {
   memset(rgba, 0, (size_t)w * (size_t)h * 4);
@@ -140,7 +140,7 @@ static int run_v8_v9_2d_roi(void) {
   const int W3 = 480, H3 = 300;
   const double S3 = 3.0;
   static uint8_t rgba[480 * 300 * 4];
-  double inst[48 * INST_SIZE];
+  float inst[48 * INST_SIZE];
   int ok = 1;
 
   // V8-A: Slider Dark 2D ROI
@@ -688,7 +688,7 @@ static int run_v8_v9_2d_roi(void) {
       }
       int center_ok = 1;
       if (dark) {
-        double inst_g[INST_SIZE];
+        float inst_g[INST_SIZE];
         int ng = 0;
         push_inst(inst_g, &ng, 31.58, 12.8, 59.2, 38.4, 19.2, 6.0, 1.0, -32.0, 1.0, 1.0, 1.0, 0.0, 1.0, 9.0, 0.0, 1.0, -1.0, 9.0, 0.0, 0.0);
         if (!render_rgba(inst_g, ng, 48.0/255.0, 209.0/255.0, 88.0/255.0, 3.0, 360, 195, rgba)) return 0;
@@ -951,7 +951,7 @@ static int run_v8_v9_2d_roi(void) {
 }
 
 static int run_warp_smoke(void) {
-  double inst[16 * INST_SIZE];
+  float inst[16 * INST_SIZE];
   int ok = 1;
   int r = 0, g = 0, b = 0;
 
@@ -1072,7 +1072,7 @@ static int run_warp_smoke(void) {
   {
     const int W = 320, H = 240;
     static uint8_t pxbuf[320 * 240 * 4];
-    double ad_inst[4 * INST_SIZE];
+    float ad_inst[4 * INST_SIZE];
     auto build_ad = [&](double tint_a, double sat_sign) -> int {
       int n = 0;
       push_inst(ad_inst, &n, 0.0, 0.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0,
@@ -1137,7 +1137,7 @@ static int run_warp_smoke(void) {
     {
       mb_host_render_dirty(0.0, 0.0, -1.0, -1.0);
       mb_render_present(ad_inst, 0, 1.0, 1.0, 1.0);
-      double mix_inst[8 * INST_SIZE];
+      float mix_inst[8 * INST_SIZE];
       int nm = 0;
       push_inst(mix_inst, &nm, 0.0, 0.0, 72.0, 120.0, 0.0, 0.0, 0.0, 0.0,
                 0.05, 0.05, 0.06, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -1215,7 +1215,7 @@ static int run_warp_smoke(void) {
   {
     const int W = 320, H = 240;
     static uint8_t pxbuf[320 * 240 * 4];
-    double d_inst[5 * INST_SIZE];
+    float d_inst[5 * INST_SIZE];
     auto run_dk = [&](int n, double bgr) -> int {
       mb_host_render_dirty(0.0, 0.0, -1.0, -1.0);
       mb_render_present(d_inst, 0, bgr, bgr, bgr);
@@ -1321,7 +1321,7 @@ static int run_warp_smoke(void) {
   {
     const int W = 320, H = 240;
     static uint8_t sbuf[320 * 240 * 4];
-    double s_inst[2 * INST_SIZE];
+    float s_inst[2 * INST_SIZE];
     auto at_px = [&](int px, int py) -> const uint8_t * {
       return sbuf + ((size_t)py * (size_t)W + (size_t)px) * 4u;
     };
@@ -1379,7 +1379,7 @@ static int run_warp_smoke(void) {
     const int W = 320, H = 240;
     const int SNAP_ID = 1048576;
     static uint8_t fbuf[320 * 240 * 4];
-    double snap_inst[4 * INST_SIZE];
+    float snap_inst[4 * INST_SIZE];
     int ns = 0;
     // 0: opaque red ground rect
     push_inst(snap_inst, &ns, -16.0, -16.0, 192.0, 152.0, 0.0, 0.0, 0.0, 0.0,
@@ -1397,13 +1397,13 @@ static int run_warp_smoke(void) {
     int rendered = mb_host_layer_render(SNAP_ID, W, H, 2.0, snap_inst, ns);
 
     // Draw new blue page + snapshot kind==4 overlay with circular clip_out at center (80,60), r=30.
-    double comp[2 * INST_SIZE];
+    float comp[2 * INST_SIZE];
     int nc = 0;
     push_inst(comp, &nc, 0.0, 0.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0,
               0.08, 0.32, 0.94, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     push_inst(comp, &nc, 0.0, 0.0, 160.0, 120.0, 0.0, 4.0, 0.0, 0.0,
               1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, (double)(MB_LAYER_TEX + SNAP_ID), 0.0, 0.0, 0.0);
-    double *ov = comp + INST_SIZE;
+    float *ov = comp + INST_SIZE;
     ov[40] = 50.0; ov[41] = 30.0; ov[42] = 110.0; ov[43] = 90.0;
     ov[44] = -30.0; ov[45] = -30.0; ov[46] = -30.0; ov[47] = -30.0;
 
@@ -1441,7 +1441,7 @@ static int run_warp_smoke(void) {
     const int W = 320, H = 240;
     const int LID = 2097152;
     static uint8_t pbuf[320 * 240 * 4];
-    double checker[4 * INST_SIZE];
+    float checker[4 * INST_SIZE];
     int nc = 0;
     push_inst(checker, &nc, 0.0, 0.0, 40.0, 30.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     push_inst(checker, &nc, 40.0, 0.0, 40.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -1449,7 +1449,7 @@ static int run_warp_smoke(void) {
     push_inst(checker, &nc, 40.0, 30.0, 40.0, 30.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     int l_ok = mb_host_layer_render(LID, 160, 120, 2.0, checker, nc);
 
-    double pq[INST_SIZE];
+    float pq[INST_SIZE];
     memset(pq, 0, sizeof pq);
     pq[0] = 40.0; pq[1] = 10.0; pq[2] = 80.0; pq[3] = 100.0;
     pq[4] = 12.0; pq[5] = 17.0; pq[6] = 80.0; pq[7] = 60.0;
@@ -1507,7 +1507,7 @@ static int run_warp_smoke(void) {
     int32_t in_a[1] = {MB_LAYER_TEX + LA};
     int r2 = mb_host_shader_run(12, LB, 160, 120, u2, 4, in_a, 1, 0);
 
-    double q[INST_SIZE];
+    float q[INST_SIZE];
     int nq = 0;
     push_inst(q, &nq, 0.0, 0.0, 80.0, 60.0, 0.0, 4.0, 0.0, 0.0,
               1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0);
@@ -1574,7 +1574,7 @@ static int run_warp_smoke(void) {
       double sc = scales[si];
       int rw = (int)(160.0 * sc), rh_fb = (int)(120.0 * sc);
       double bg_v = 25.0 / 255.0;
-      double inst[16 * INST_SIZE];
+      float inst[16 * INST_SIZE];
       int n = 0;
       struct { double bg, bga, oc, oca; int rclip; } cards[5] = {
         { 242.0/255.0, 1.0, 242.0/255.0, 1.0,  0 },
@@ -1601,7 +1601,7 @@ static int run_warp_smoke(void) {
           int idxs[3] = {i1, i2, ir};
           double ys[3] = {6.0, 6.0, 42.0};
           for (int k = 0; k < 3; k++) {
-            double *b = inst + idxs[k] * INST_SIZE;
+            float *b = inst + idxs[k] * INST_SIZE;
             b[16] = x + 0.5; b[17] = ys[k] + 0.5; b[18] = x + 25.5; b[19] = ys[k] + 27.5;
             b[24] = b[25] = b[26] = b[27] = 8.0;
           }
@@ -1691,7 +1691,7 @@ static int run_warp_smoke(void) {
         if (srv) {
           g_test_pic_srv = srv;
           static uint8_t picbuf[320 * 240 * 4];
-          double pinst[4 * INST_SIZE];
+          float pinst[4 * INST_SIZE];
           auto draw_pic = [&](double w_pt, double h_pt) -> int {
             int np = 0;
             push_inst(pinst, &np, 10.0, 10.0, w_pt, h_pt, 0.0, 4.0, 0.0, 0.0,
@@ -1746,11 +1746,11 @@ static int run_warp_smoke(void) {
     const int W = 320, H = 200;
     const double sc = 2.0, Wp = 160.0, Hp = 100.0, seam = 80.0;
     static uint8_t rgba_cached[W * H * 4], rgba_cold[W * H * 4];
-    double sc0[8 * INST_SIZE], sc1[8 * INST_SIZE];
+    float sc0[8 * INST_SIZE], sc1[8 * INST_SIZE];
     memset(sc0, 0, sizeof sc0);
     int n = 0;
     auto add_rect = [&](double x, double y, double w, double h, double k, double r, double g, double b, double a, double tid, double cx0, double cx1) {
-      double *d = sc0 + (n++) * INST_SIZE;
+      float *d = sc0 + (n++) * INST_SIZE;
       d[0] = x; d[1] = y; d[2] = w; d[3] = h; d[5] = k;
       d[8] = r; d[9] = g; d[10] = b; d[11] = a;
       d[16] = cx0; d[17] = 0.0; d[18] = cx1; d[19] = Hp;
@@ -1759,14 +1759,14 @@ static int run_warp_smoke(void) {
     };
     add_rect(seam, 0.0, Wp - seam, Hp, 0.0, 0.94, 0.95, 0.97, 1.0, 0.0, seam, Wp);
     add_rect(seam, 8.0, Wp - seam, 32.0, 0.0, 0.25, 0.55, 0.90, 1.0, 0.0, seam, Wp);
-    double *rg = add_rect(seam, 0.0, Wp - seam, 32.0, 5.0, 0.95, 0.95, 0.96, 0.2, -1.0, seam, Wp);
+    float *rg = add_rect(seam, 0.0, Wp - seam, 32.0, 5.0, 0.95, 0.95, 0.96, 0.2, -1.0, seam, Wp);
     rg[6] = 1.08; rg[7] = 8.0; rg[15] = 1.0; rg[22] = -1.0; rg[54] = 32.0; rg[55] = 16.0;
     add_rect(0.0, 0.0, seam, Hp, 0.0, 0.90, 0.91, 0.93, 1.0, 0.0, 0.0, seam);
     add_rect(4.0, 6.0, seam - 8.0, 24.0, 0.0, 0.85, 0.30, 0.30, 1.0, 0.0, 0.0, seam);
-    double *lg = add_rect(0.0, 0.0, seam, 32.0, 5.0, 0.95, 0.95, 0.96, 0.2, -2.0, 0.0, seam);
+    float *lg = add_rect(0.0, 0.0, seam, 32.0, 5.0, 0.95, 0.95, 0.96, 0.2, -2.0, 0.0, seam);
     lg[6] = 1.08; lg[7] = 8.0; lg[15] = 1.0; lg[22] = -1.0; lg[54] = 32.0; lg[55] = 16.0;
 
-    memcpy(sc1, sc0, (size_t)n * INST_SIZE * sizeof(double));
+    memcpy(sc1, sc0, (size_t)n * INST_SIZE * sizeof(float));
     sc1[1 * INST_SIZE + 1] = 18.0; // scroll right pane
 
     // Cold frame + right-pane scroll frame
@@ -1785,10 +1785,10 @@ static int run_warp_smoke(void) {
     int px_same = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
 
     // Safety: unclipped right-pane rect at x = seam must invalidate left pane (d_unc == 2)
-    double sc_unc0[8 * INST_SIZE], sc_unc1[8 * INST_SIZE];
-    memcpy(sc_unc0, sc0, (size_t)n * INST_SIZE * sizeof(double));
+    float sc_unc0[8 * INST_SIZE], sc_unc1[8 * INST_SIZE];
+    memcpy(sc_unc0, sc0, (size_t)n * INST_SIZE * sizeof(float));
     sc_unc0[1 * INST_SIZE + 16] = 0.0;
-    memcpy(sc_unc1, sc_unc0, (size_t)n * INST_SIZE * sizeof(double));
+    memcpy(sc_unc1, sc_unc0, (size_t)n * INST_SIZE * sizeof(float));
     sc_unc1[1 * INST_SIZE + 8] = 0.90;
     invar_win_glass_forget();
     if (!render_rgba(sc_unc0, n, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
@@ -1797,10 +1797,10 @@ static int run_warp_smoke(void) {
     int d_unc = invar_win_glass_blurs() - bu;
 
     // Safety: rounded-clipped right-pane rect at x = seam must conservatively invalidate (d_rnd == 2)
-    double sc_rnd0[8 * INST_SIZE], sc_rnd1[8 * INST_SIZE];
-    memcpy(sc_rnd0, sc0, (size_t)n * INST_SIZE * sizeof(double));
+    float sc_rnd0[8 * INST_SIZE], sc_rnd1[8 * INST_SIZE];
+    memcpy(sc_rnd0, sc0, (size_t)n * INST_SIZE * sizeof(float));
     sc_rnd0[1 * INST_SIZE + 24] = sc_rnd0[1 * INST_SIZE + 25] = sc_rnd0[1 * INST_SIZE + 26] = sc_rnd0[1 * INST_SIZE + 27] = 6.0;
-    memcpy(sc_rnd1, sc_rnd0, (size_t)n * INST_SIZE * sizeof(double));
+    memcpy(sc_rnd1, sc_rnd0, (size_t)n * INST_SIZE * sizeof(float));
     sc_rnd1[1 * INST_SIZE + 8] = 0.90;
     invar_win_glass_forget();
     if (!render_rgba(sc_rnd0, n, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
@@ -1809,15 +1809,15 @@ static int run_warp_smoke(void) {
     int d_rnd = invar_win_glass_blurs() - br;
 
     // Safety: cross-pane kind-8 content lens blurring right-clipped child into left glass
-    double lens_a[3 * INST_SIZE];
+    float lens_a[3 * INST_SIZE];
     memset(lens_a, 0, sizeof lens_a);
     lens_a[0] = 0.0; lens_a[1] = 0.0; lens_a[2] = Wp; lens_a[3] = Hp; lens_a[5] = 8.0;
     lens_a[7] = 6.0; lens_a[8] = lens_a[9] = lens_a[10] = lens_a[11] = 1.0; lens_a[12] = 1.0;
     lens_a[18] = Wp; lens_a[19] = Hp;
-    double *lc = lens_a + INST_SIZE;
+    float *lc = lens_a + INST_SIZE;
     lc[0] = 77.0; lc[1] = 0.0; lc[2] = 42.0; lc[3] = 80.0; lc[5] = 0.0;
     lc[8] = 1.0; lc[11] = 1.0; lc[16] = seam; lc[18] = Wp; lc[19] = Hp;
-    double *lg2 = lc + INST_SIZE;
+    float *lg2 = lc + INST_SIZE;
     lg2[0] = 0.0; lg2[1] = 0.0; lg2[2] = seam; lg2[3] = 60.0; lg2[5] = 5.0;
     lg2[6] = 1.08; lg2[7] = 8.0; lg2[8] = lg2[9] = lg2[10] = 1.0; lg2[11] = 0.2;
     lg2[15] = 1.0; lg2[18] = seam; lg2[19] = Hp; lg2[20] = -1.0; lg2[22] = -1.0; lg2[54] = 60.0; lg2[55] = 30.0;
@@ -1832,21 +1832,21 @@ static int run_warp_smoke(void) {
     int px_lens = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
 
     // Safety: upstream progressive glass widened by bare adaptive text propagates to downstream glass
-    double bare_a[4 * INST_SIZE];
+    float bare_a[4 * INST_SIZE];
     memset(bare_a, 0, sizeof bare_a);
-    double *bc = bare_a;
+    float *bc = bare_a;
     bc[0] = seam; bc[1] = 0.0; bc[2] = 60.0; bc[3] = 80.0; bc[5] = 0.0;
     bc[8] = 1.0; bc[11] = 1.0; bc[16] = seam; bc[18] = Wp; bc[19] = Hp;
-    double *bg1 = bc + INST_SIZE;
+    float *bg1 = bc + INST_SIZE;
     bg1[0] = 0.0; bg1[1] = 0.0; bg1[2] = seam; bg1[3] = 60.0; bg1[5] = 5.0;
     bg1[6] = 1.08; bg1[7] = 8.0; bg1[8] = bg1[9] = bg1[10] = 1.0; bg1[11] = 0.2;
     bg1[15] = 1.0; bg1[18] = seam; bg1[19] = Hp; bg1[20] = -1.0; bg1[22] = -1.0; bg1[54] = 60.0; bg1[55] = 30.0;
-    double *bt = bg1 + INST_SIZE;
+    float *bt = bg1 + INST_SIZE;
     bt[0] = 105.0; bt[1] = 20.0; bt[2] = 16.0; bt[3] = 16.0; bt[5] = 7.0;
     bt[6] = 17.0; bt[8] = bt[9] = bt[10] = bt[11] = 1.0; bt[14] = 16.0; bt[15] = 16.0;
     bt[18] = Wp; bt[19] = Hp; bt[21] = 113.0; bt[22] = 28.0; bt[23] = -(8.0 * 4096.0 + 8.0);
-    double *bg2 = bt + INST_SIZE;
-    memcpy(bg2, bg1, INST_SIZE * sizeof(double)); bg2[20] = -2.0;
+    float *bg2 = bt + INST_SIZE;
+    memcpy(bg2, bg1, INST_SIZE * sizeof(float)); bg2[20] = -2.0;
     invar_win_glass_forget();
     if (!render_rgba(bare_a, 4, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
     bc[8] = 0.0; bc[10] = 1.0;
@@ -1858,13 +1858,13 @@ static int run_warp_smoke(void) {
     int px_bare = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
 
     // Safety: 6-step overlapping progressive glass chain must invalidate all 6 layers (backward scan + fail-closed)
-    double chain_a[7 * INST_SIZE];
+    float chain_a[7 * INST_SIZE];
     memset(chain_a, 0, sizeof chain_a);
-    double *cc = chain_a;
+    float *cc = chain_a;
     cc[0] = 100.0; cc[1] = 0.0; cc[2] = 1.0; cc[3] = 80.0; cc[5] = 0.0;
     cc[8] = 1.0; cc[11] = 1.0; cc[16] = 100.0; cc[18] = 101.0; cc[19] = Hp;
     for (int j = 0; j < 6; j++) {
-      double *g = chain_a + (j + 1) * INST_SIZE;
+      float *g = chain_a + (j + 1) * INST_SIZE;
       double x = 100.0 + (double)j;
       g[0] = x; g[1] = 0.0; g[2] = 2.0; g[3] = 60.0; g[5] = 5.0;
       g[6] = 1.0; g[7] = 3.0; g[8] = g[9] = g[10] = 1.0; g[11] = 0.0; g[15] = 1.0;
@@ -1882,20 +1882,20 @@ static int run_warp_smoke(void) {
     int px_chain = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
 
     // Safety: forward-order 6-hop glass chain converges (0 re-blurs on static redraw) and propagates far-end edits
-    double fwd_a[8 * INST_SIZE];
+    float fwd_a[8 * INST_SIZE];
     memset(fwd_a, 0, sizeof fwd_a);
-    double *fc = fwd_a;
+    float *fc = fwd_a;
     fc[0] = 106.0; fc[1] = 0.0; fc[2] = 1.0; fc[3] = 80.0; fc[5] = 0.0;
     fc[8] = 1.0; fc[11] = 1.0; fc[16] = 106.0; fc[18] = 107.0; fc[19] = Hp;
     for (int j = 0; j < 6; j++) {
-      double *g = fwd_a + (j + 1) * INST_SIZE;
+      float *g = fwd_a + (j + 1) * INST_SIZE;
       double x = 100.0 + (double)j;
       g[0] = x; g[1] = 0.0; g[2] = 2.0; g[3] = 60.0; g[5] = 5.0;
       g[6] = 1.0; g[7] = 3.0; g[8] = g[9] = g[10] = 1.0; g[11] = 0.0; g[15] = 1.0;
       g[16] = x; g[18] = x + 2.0; g[19] = Hp; g[20] = -1.0 - (double)j;
       g[22] = -1.0; g[54] = 60.0; g[55] = 30.0;
     }
-    double *fg7 = fwd_a + 7 * INST_SIZE;
+    float *fg7 = fwd_a + 7 * INST_SIZE;
     fg7[0] = 100.0; fg7[1] = 0.0; fg7[2] = 2.0; fg7[3] = 60.0; fg7[5] = 5.0;
     fg7[6] = 1.0; fg7[7] = 3.0; fg7[8] = fg7[9] = fg7[10] = 1.0; fg7[11] = 0.0; fg7[15] = 1.0;
     fg7[16] = 100.0; fg7[18] = 102.0; fg7[19] = Hp; fg7[20] = -7.0;
@@ -1914,25 +1914,25 @@ static int run_warp_smoke(void) {
     int px_fwd = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
 
     // Safety: offscreen MB_LAYER_TEX under glass caches on static frames and invalidates on mb_host_layer_render
-    double lay0[INST_SIZE];
+    float lay0[INST_SIZE];
     memset(lay0, 0, sizeof lay0);
     lay0[2] = 120.0; lay0[3] = 120.0; lay0[8] = 1.0; lay0[11] = 1.0; lay0[18] = 120.0; lay0[19] = 120.0;
     int lay_ok = (mb_host_layer_render(99, 240, 240, 2.0, lay0, 1) == 1);
-    double lay_unrel[INST_SIZE];
+    float lay_unrel[INST_SIZE];
     memset(lay_unrel, 0, sizeof lay_unrel);
     lay_unrel[2] = 4.0; lay_unrel[3] = 4.0; lay_unrel[9] = 1.0; lay_unrel[11] = 1.0; lay_unrel[18] = 4.0; lay_unrel[19] = 4.0;
     lay_ok = lay_ok && (mb_host_layer_render(100, 8, 8, 2.0, lay_unrel, 1) == 1);
     // Both lay_g (8..30) and lay_g2 (110..140) lie inside the 160pt viewport, separated by 76pt (> blur reach)
-    double lay_a[3 * INST_SIZE];
+    float lay_a[3 * INST_SIZE];
     memset(lay_a, 0, sizeof lay_a);
     lay_a[0] = 4.0; lay_a[1] = 10.0; lay_a[2] = 30.0; lay_a[3] = 40.0; lay_a[5] = 4.0;
     lay_a[8] = lay_a[9] = lay_a[10] = lay_a[11] = 1.0; lay_a[14] = 1.0; lay_a[15] = 1.0;
     lay_a[18] = Wp; lay_a[19] = Hp; lay_a[20] = (double)(MB_LAYER_TEX + 99);
-    double *lay_g = lay_a + INST_SIZE;
+    float *lay_g = lay_a + INST_SIZE;
     lay_g[0] = 8.0; lay_g[1] = 14.0; lay_g[2] = 22.0; lay_g[3] = 32.0; lay_g[5] = 5.0;
     lay_g[6] = 1.0; lay_g[7] = 1.0; lay_g[8] = lay_g[9] = lay_g[10] = 1.0; lay_g[11] = 0.2; lay_g[15] = 1.0;
     lay_g[16] = 0.0; lay_g[18] = 44.0; lay_g[19] = Hp; lay_g[20] = -1.0;
-    double *lay_g2 = lay_a + 2 * INST_SIZE;
+    float *lay_g2 = lay_a + 2 * INST_SIZE;
     lay_g2[0] = 110.0; lay_g2[1] = 14.0; lay_g2[2] = 30.0; lay_g2[3] = 32.0; lay_g2[5] = 5.0;
     lay_g2[6] = 1.0; lay_g2[7] = 1.0; lay_g2[8] = lay_g2[9] = lay_g2[10] = 1.0; lay_g2[11] = 0.2; lay_g2[15] = 1.0;
     lay_g2[16] = 100.0; lay_g2[18] = Wp; lay_g2[19] = Hp; lay_g2[20] = -2.0;
@@ -1977,13 +1977,13 @@ static int run_warp_smoke(void) {
     int mask_id = 410;
     int white_id = 411;
     // Render a black premul layer (left half alpha=1.0, right half alpha=0.5) and a white layer via layer_render.
-    double l_mask[2 * INST_SIZE];
+    float l_mask[2 * INST_SIZE];
     memset(l_mask, 0, sizeof(l_mask));
     l_mask[0] = 0.0; l_mask[1] = 0.0; l_mask[2] = 16.0; l_mask[3] = 32.0; l_mask[5] = 0.0; l_mask[11] = 1.0;
     l_mask[18] = 32.0; l_mask[19] = 32.0;
     l_mask[INST_SIZE + 0] = 16.0; l_mask[INST_SIZE + 1] = 0.0; l_mask[INST_SIZE + 2] = 16.0; l_mask[INST_SIZE + 3] = 32.0; l_mask[INST_SIZE + 5] = 0.0; l_mask[INST_SIZE + 11] = 0.5;
     l_mask[INST_SIZE + 18] = 32.0; l_mask[INST_SIZE + 19] = 32.0;
-    double l_white[INST_SIZE];
+    float l_white[INST_SIZE];
     memset(l_white, 0, sizeof(l_white));
     l_white[0] = 0.0; l_white[1] = 0.0; l_white[2] = 32.0; l_white[3] = 32.0; l_white[5] = 0.0;
     l_white[8] = 1.0; l_white[9] = 1.0; l_white[10] = 1.0; l_white[11] = 1.0;
@@ -1992,7 +1992,7 @@ static int run_warp_smoke(void) {
     int l_ok = mb_host_layer_render(mask_id, 64, 64, 2.0, l_mask, 2) == 1 &&
                mb_host_layer_render(white_id, 64, 64, 2.0, l_white, 1) == 1;
 
-    double scene[2 * INST_SIZE];
+    float scene[2 * INST_SIZE];
     memset(scene, 0, sizeof(scene));
     // Instance 0: template tint (pad.z = -1.0) turning black alpha-mask into red (240, 48, 32, 255).
     scene[0] = 10.0; scene[1] = 10.0; scene[2] = 32.0; scene[3] = 32.0; scene[5] = 4.0;
@@ -2002,7 +2002,7 @@ static int run_warp_smoke(void) {
     scene[20] = (double)(MB_LAYER_TEX + mask_id);
     scene[22] = -1.0;
     // Instance 1: normal multiply tint (pad.z = 0.0) modulating white texture by (32, 200, 96, 128).
-    double *s1 = scene + INST_SIZE;
+    float *s1 = scene + INST_SIZE;
     s1[0] = 60.0; s1[1] = 10.0; s1[2] = 32.0; s1[3] = 32.0; s1[5] = 4.0;
     s1[8] = 32.0 / 255.0; s1[9] = 200.0 / 255.0; s1[10] = 96.0 / 255.0; s1[11] = 128.0 / 255.0;
     s1[12] = 0.0; s1[13] = 0.0; s1[14] = 1.0; s1[15] = 1.0;
@@ -2036,7 +2036,7 @@ static int run_warp_smoke(void) {
   {
     const int W = 320, H = 240;
     const double sc = 2.0;
-    double ga[10 * INST_SIZE];
+    float ga[10 * INST_SIZE];
     int n = 0;
     push_inst(ga, &n, 10.0, 10.0, 80.0, 40.0, 0.0, 14.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
     push_inst(ga, &n, 10.0, 10.0, 60.0, 40.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);

@@ -12,7 +12,7 @@ fn d92_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn perf92_ref_same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
+fn perf92_ref_same_pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Int {
   let oa = ka * inst_size
   let ob = kb * inst_size
   let mut chunk = 0
@@ -29,10 +29,10 @@ fn perf92_ref_same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Do
 }
 
 test "perf92: unrolled same_pair_diff matches reference for all 60 slots, -0.0, and NaN" {
-  let a = FixedArray::make(2 * inst_size, 0.0)
-  let b = FixedArray::make(2 * inst_size, 0.0)
+  let a = make_floats(2 * inst_size, f0)
+  let b = make_floats(2 * inst_size, f0)
   for j in 0..<inst_size {
-    a[inst_size + j] = (j + 1).to_double() * 0.5
+    a[inst_size + j] = ((j + 1).to_double() * 0.5).to_float()
     b[j] = a[inst_size + j]
   }
   d92_check(same_pair_diff(a, 1, b, 0) == -1, "identical instances must return -1")
@@ -49,7 +49,7 @@ test "perf92: unrolled same_pair_diff matches reference for all 60 slots, -0.0, 
     d92_check(got == perf92_ref_same_pair_diff(a, 1, b, 0), "slot " + j.to_string() + " differs from reference")
     d92_check(got == want, "slot " + j.to_string() + " expected chunk " + want.to_string() + " got " + got.to_string())
     // NaN != NaN must also report the exact chunk.
-    b[j] = 0.0 / 0.0
+    b[j] = (0.0 / 0.0).to_float()
     d92_check(same_pair_diff(a, 1, b, 0) == want, "NaN in slot " + j.to_string() + " must report chunk " + want.to_string())
     b[j] = prev
   }
@@ -121,12 +121,12 @@ test "perf92: common_sorted multiplicity formula matches unmatched(ra, rb) on du
   }
 }
 
-fn perf92_make_rect(buf : FixedArray[Double], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+fn perf92_make_rect(buf : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
   let o = k * inst_size
-  buf[o] = x
-  buf[o + 1] = y
-  buf[o + 2] = w
-  buf[o + 3] = h
+  buf[o] = x.to_float()
+  buf[o + 1] = y.to_float()
+  buf[o + 2] = w.to_float()
+  buf[o + 3] = h.to_float()
   buf[o + 4] = 4.0
   buf[o + 5] = 0.0
   buf[o + 8] = 0.2
@@ -161,7 +161,7 @@ fn perf92_touches(parts : Array[(Double, Double, Double, Double)], x : Double, y
 
 test "perf92: Damage::next pairs unchanged instances through Myers around an inserted one" {
   let n = 12
-  let base = FixedArray::make(n * inst_size, 0.0)
+  let base = make_floats(n * inst_size, f0)
   for k in 0..<n {
     perf92_make_rect(base, k, 20.0 + k.to_double() * 60.0, 20.0, 30.0, 30.0)
   }
@@ -169,7 +169,7 @@ test "perf92: Damage::next pairs unchanged instances through Myers around an ins
   let _ = d.next(base, n, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
   // First and last rects moved (no shared prefix/suffix to trim), one new rect inserted at index 5: the 10 interior
   // rects are unchanged but shifted by one index, so only Myers over the hashes can pair them.
-  let cur = FixedArray::make((n + 1) * inst_size, 0.0)
+  let cur = make_floats((n + 1) * inst_size, f0)
   base.blit_to(cur, len=5 * inst_size)
   perf92_make_rect(cur, 5, 400.0, 500.0, 20.0, 20.0)
   base.blit_to(cur, len=(n - 5) * inst_size, src_offset=5 * inst_size, dst_offset=6 * inst_size)
@@ -191,13 +191,13 @@ test "perf92: Damage::next pairs unchanged instances through Myers around an ins
 test "perf92: Damage::next past most_edits short-circuits yet damages every changed instance" {
   // 600 distinct small rects replaced by 601 entirely different ones (unmatched lower bound 1201 > most_edits).
   let n = 600
-  let base = FixedArray::make(n * inst_size, 0.0)
+  let base = make_floats(n * inst_size, f0)
   for k in 0..<n {
     perf92_make_rect(base, k, (k % 40).to_double() * 20.0, (k / 40).to_double() * 20.0, 8.0, 8.0)
   }
   let d = Damage::new()
   let _ = d.next(base, n, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
-  let cur = FixedArray::make((n + 1) * inst_size, 0.0)
+  let cur = make_floats((n + 1) * inst_size, f0)
   for k in 0..<(n + 1) {
     perf92_make_rect(cur, k, (k % 40).to_double() * 20.0 + 10.0, (k / 40).to_double() * 20.0 + 10.0, 8.0, 8.0)
   }

@@ -29,28 +29,28 @@ static int checks;
 #define N MB_GROUP_INST
 #define POISON 12345.5
 
-static void inst_at(double *e, double x, double y, double kind) {
-  memset(e, 0, sizeof(double) * N);
+static void inst_at(float *e, float x, float y, float kind) {
+  memset(e, 0, sizeof(float) * N);
   e[0] = x;
   e[1] = y;
-  e[2] = 10;
-  e[3] = 20;
+  e[2] = 10.0f;
+  e[3] = 20.0f;
   e[5] = kind;
-  e[18] = e[19] = 1e9;
+  e[18] = e[19] = 1e9f;
 }
 
-static void head_at(double *e, double x, double y, int id, int first, int n) {
-  memset(e, 0, sizeof(double) * N);
+static void head_at(float *e, float x, float y, int id, int first, int n) {
+  memset(e, 0, sizeof(float) * N);
   e[0] = x;
   e[1] = y;
   e[5] = MB_GROUP_HEAD;
-  e[12] = id;
-  e[13] = first;
-  e[14] = n;
+  e[12] = (float)id;
+  e[13] = (float)first;
+  e[14] = (float)n;
 }
 
-static void poison(double *e, int n) {
-  for (int j = 0; j < n * N; j++) e[j] = j % 2 ? POISON : NAN;
+static void poison(float *e, int n) {
+  for (int j = 0; j < n * N; j++) e[j] = j % 2 ? (float)POISON : NAN;
 }
 
 static void forget(void) {
@@ -74,7 +74,8 @@ static void counted(void) {
 }
 
 static void test_churn(void) {
-  double e[N], m[1] = {0};
+  float e[N];
+  double m[1] = {0};
   inst_at(e, 1, 2, 0);
   for (int id = 1; id <= 100000; id++) {
     mb_host_group_set(id, e, m, 1);
@@ -120,7 +121,8 @@ static void test_churn(void) {
 }
 
 static void test_insert(void) {
-  double e[N], m[1] = {0};
+  float e[N];
+  double m[1] = {0};
   inst_at(e, 1, 2, 0);
   size_t cap = 0;
   for (int id = 1; id <= 1000; id++) {
@@ -142,7 +144,8 @@ static void test_insert(void) {
 }
 
 static void test_no_group(void) {
-  double e[N], m[1] = {0};
+  float e[N];
+  double m[1] = {0};
   inst_at(e, 1, 2, 0);
   mb_host_group_drop(3);
   mb_host_group_set(3, e, m, 1);
@@ -163,9 +166,10 @@ static void test_no_group(void) {
 
 static void test_part(void) {
   // three of which the second and third are said, moved, the band's pieces on, the clip's y alone moved
-  double g[3 * N], m[3] = {0, 2 | 8, 0};
+  float g[3 * N];
+  double m[3] = {0, 2 | 8, 0};
   inst_at(g, 1, 1, 0);
-  inst_at(g + N, 0.1, 0.7, 11);
+  inst_at(g + N, 0.1f, 0.7f, 11);
   g[N + 12] = 3;
   g[N + 13] = 2;
   g[N + 16] = 1, g[N + 17] = 2, g[N + 18] = 300, g[N + 19] = 400;
@@ -175,42 +179,39 @@ static void test_part(void) {
   poison(g, 3);
 
   // a ground, the header and its poisoned room, one after it, the pieces of shapes at the tail
-  double f[6 * N];
+  float f[6 * N];
   inst_at(f, 0, 0, 0);
-  head_at(f + N, 0.2, 0.1, 7, 1, 2);
+  head_at(f + N, 0.2f, 0.1f, 7, 1, 2);
   f[N + 15] = 5;
   poison(f + 2 * N, 1);
   inst_at(f + 3 * N, 8, 9, 1);
   for (int k = 4; k < 6; k++) {
-    for (int j = 0; j < N; j++) f[k * N + j] = k * 100 + j + 0.1;
+    for (int j = 0; j < N; j++) f[k * N + j] = (float)(k * 100 + j + 0.1);
     f[k * N + 5] = 12;
   }
   float o[6 * N];
   mb_groups_floats(o, f, 6);
   for (int j = 0; j < N; j++) {
-    CHECK(o[j] == (float)f[j]);
-    for (int k = 3; k < 6; k++) CHECK(o[k * N + j] == (float)f[k * N + j]);
+    CHECK(o[j] == f[j]);
+    for (int k = 3; k < 6; k++) CHECK(o[k * N + j] == f[k * N + j]);
   }
   const float *a = o + N, *b = o + 2 * N;
-  // (moved in doubles, then made a float)
-  CHECK(a[0] == (float)(0.1 + 0.2) && a[1] == (float)(0.7 + 0.1));
+  // (moved in float32, matching damage::Groups bit-for-bit)
+  CHECK(a[0] == (0.1f + 0.2f) && a[1] == (0.7f + 0.1f));
   CHECK(a[12] == 8 && a[13] == 2);
-  CHECK(a[16] == 1 && a[17] == (float)(2 + 0.1) && a[18] == 300 && a[19] == (float)(400 + 0.1));
-  CHECK(b[0] == (float)5.2 && b[1] == (float)(6 + 0.1) && b[12] == 0 && b[5] == 0);
+  CHECK(a[16] == 1 && a[17] == (2.0f + 0.1f) && a[18] == 300 && a[19] == (400.0f + 0.1f));
+  CHECK(b[0] == (5.0f + 0.2f) && b[1] == (6.0f + 0.1f) && b[12] == 0 && b[5] == 0);
   for (int j = 0; j < 2 * N; j++) CHECK(!isnan(o[N + j]) && o[N + j] != (float)POISON);
 
-  // a place where a float kept and then moved rounds twice, a double does not
-  int differ = 0;
+  // float32 translation matches native float32 add bit-for-bit
   for (int i = 1; i < 1000; i++) {
-    double x = i * 0.1, dx = i * 0.37;
+    float x = (float)(i * 0.1), dx = (float)(i * 0.37);
     inst_at(g, x, 0, 0);
     mb_host_group_set(8, g, m, 1);
     head_at(f, dx, 0, 8, 0, 1);
     mb_groups_floats(o, f, 1);
     CHECK(o[0] == (float)(x + dx));
-    differ += (float)(x + dx) != (float)((float)x + (float)dx);
   }
-  CHECK(differ > 0);
   forget();
 }
 
@@ -220,39 +221,41 @@ static void test_moves(void) {
                                    {43, 0}, {33, 34}, {52, 0}, {54, 0}, {56, 0}, {58, 0}};
   static const int down[13] = {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0};
   for (int bit = 0; bit < 13; bit++) {
-    double g[N], m[1] = {1 << bit}, f[N];
-    for (int j = 0; j < N; j++) g[j] = 1000 + j;
+    float g[N], f[N];
+    double m[1] = {(double)(1 << bit)};
+    for (int j = 0; j < N; j++) g[j] = (float)(1000 + j);
     g[5] = 0;
     mb_host_group_set(5, g, m, 1);
-    head_at(f, 0.25, 0.5, 5, 0, 1);
+    head_at(f, 0.25f, 0.5f, 5, 0, 1);
     float o[N];
     mb_groups_floats(o, f, 1);
     for (int j = 0; j < N; j++) {
-      double want = g[j];
-      if (j == 0) want += 0.25;
-      if (j == 1) want += 0.5;
-      if (j == slots[bit][0]) want += down[bit] ? 0.5 : 0.25;
-      if (slots[bit][1] && j == slots[bit][1]) want += 0.5;
-      CHECK(o[j] == (float)want);
+      float want = g[j];
+      if (j == 0) want += 0.25f;
+      if (j == 1) want += 0.5f;
+      if (j == slots[bit][0]) want += down[bit] ? 0.5f : 0.25f;
+      if (slots[bit][1] && j == slots[bit][1]) want += 0.5f;
+      CHECK(o[j] == want);
     }
   }
   forget();
 }
 
 static void test_clip(void) {
-  double g[4 * N], m[4] = {0, 0, 0, 0}, f[4 * N];
+  float g[4 * N], f[4 * N];
+  double m[4] = {0, 0, 0, 0};
   // a round clip with no outer: cut, the corners of the sides that moved square
   inst_at(g, 0, 0, 0);
   g[16] = 0, g[17] = 0, g[18] = 100, g[19] = 100;
   for (int j = 24; j < 32; j++) g[j] = 8;
   // a round clip with an outer: the outer cut, the clip as it was
-  memcpy(g + N, g, sizeof(double) * N);
+  memcpy(g + N, g, sizeof(float) * N);
   g[N + 40] = 0, g[N + 41] = 0, g[N + 42] = 100, g[N + 43] = 100;
   // a square clip with an outer: the clip cut
-  memcpy(g + 2 * N, g + N, sizeof(double) * N);
+  memcpy(g + 2 * N, g + N, sizeof(float) * N);
   for (int j = 24; j < 32; j++) g[2 * N + j] = 0;
   // a round clip with an exclusion outer (negative radii): inner cut, exclusion hole preserved untouched
-  memcpy(g + 3 * N, g + N, sizeof(double) * N);
+  memcpy(g + 3 * N, g + N, sizeof(float) * N);
   for (int j = 44; j < 48; j++) g[3 * N + j] = -12;
   mb_host_group_set(5, g, m, 4);
   head_at(f, 0, 0, 5, 0, 4);
@@ -272,30 +275,31 @@ static void test_clip(void) {
 
 // A rounded clip (0, 0)-(100, 100), its corners 26, cut to (-50, -50)-(150, `foot`): the corners at its foot, -1 where
 // the two differ.
-static double cut_foot_corner(double foot) {
-  double e[N] = {0};
-  e[18] = 100.0;
-  e[19] = 100.0;
-  for (int j = 24; j < 32; j++) e[j] = 26.0;
-  mb_group_inst_moved(e, 0, 0.0, 0.0, 0.0, 1, -50.0, -50.0, 150.0, foot);
-  CHECK(e[24] == 26.0 && e[25] == 26.0 && e[28] == 26.0 && e[29] == 26.0);
-  return e[26] == e[27] && e[26] == e[30] && e[26] == e[31] ? e[26] : -1.0;
+static float cut_foot_corner(float foot) {
+  float e[N] = {0};
+  e[18] = 100.0f;
+  e[19] = 100.0f;
+  for (int j = 24; j < 32; j++) e[j] = 26.0f;
+  mb_group_inst_moved(e, 0, 0.0f, 0.0f, 0.0f, 1, -50.0f, -50.0f, 150.0f, foot);
+  CHECK(e[24] == 26.0f && e[25] == 26.0f && e[28] == 26.0f && e[29] == 26.0f);
+  return e[26] == e[27] && e[26] == e[30] && e[26] == e[31] ? e[26] : -1.0f;
 }
 
 static void test_clip_hair(void) {
   // a cut by a hair (MB_CLIP_HAIR) or less keeps the corners round, one by more squares them
-  CHECK(cut_foot_corner(99.7) == 26.0);
-  CHECK(cut_foot_corner(99.5) == 26.0);
-  CHECK(cut_foot_corner(99.4) == 0.0);
-  CHECK(cut_foot_corner(98.0) == 0.0);
+  CHECK(cut_foot_corner(99.7f) == 26.0f);
+  CHECK(cut_foot_corner(99.5f) == 26.0f);
+  CHECK(cut_foot_corner(99.4f) == 0.0f);
+  CHECK(cut_foot_corner(98.0f) == 0.0f);
   // the same through a header: a top cut by 0.3 keeps the top's corners, a left cut by 2 squares the left's
-  double g[N], m[1] = {0}, f[N];
+  float g[N], f[N];
+  double m[1] = {0};
   inst_at(g, 0, 0, 0);
   g[16] = 0, g[17] = 0, g[18] = 100, g[19] = 100;
   for (int j = 24; j < 32; j++) g[j] = 26;
   mb_host_group_set(6, g, m, 1);
   head_at(f, 0, 0, 6, 0, 1);
-  f[16] = 2, f[17] = 0.3, f[18] = 1000, f[19] = 1000;
+  f[16] = 2, f[17] = 0.3f, f[18] = 1000, f[19] = 1000;
   float o[N];
   mb_groups_floats(o, f, 1);
   CHECK(o[16] == 2 && o[17] == 0.3f && o[18] == 100 && o[19] == 100);
@@ -305,7 +309,8 @@ static void test_clip_hair(void) {
 }
 
 static void test_nested(void) {
-  double row[2 * N], m[4] = {0, 0, 0, 0};
+  float row[2 * N];
+  double m[4] = {0, 0, 0, 0};
   // (each kept whatever its clip: an instance with 20 set is never culled (mb_inst_cull_grow), so where it is drawn
   // out is seen however far the frame's header moves it past its clip)
   inst_at(row, 1, 2, 0);
@@ -315,7 +320,7 @@ static void test_nested(void) {
   row[N + 12] = 1;
   mb_host_group_set(7, row, m, 2);
   // a list of two of the row and one of its own between, in a list of that
-  double list[3 * N];
+  float list[3 * N];
   head_at(list, 10, 20, 7, 0, 2);
   list[15] = 100;
   list[16] = 5, list[17] = 6, list[18] = 70, list[19] = 80;
@@ -323,11 +328,11 @@ static void test_nested(void) {
   list[N + 20] = 1;
   head_at(list + 2 * N, 50, 60, 7, 1, 1);
   mb_host_group_set(8, list, m, 3);
-  double outer[N];
+  float outer[N];
   head_at(outer, 1000, 2000, 8, 0, 4);
   mb_host_group_set(9, outer, m, 1);
 
-  double f[6 * N];
+  float f[6 * N];
   head_at(f, 10000, 20000, 9, 0, 6);
   f[15] = 7;
   f[16] = 1, f[17] = 10, f[18] = 60, f[19] = 1000;
@@ -368,7 +373,8 @@ static void test_nested(void) {
 
 static void test_round(void) {
   // groups that come round to themselves: a header first, one after an instance, two of each other
-  double g[3 * N], m[3] = {0}, f[40 * N];
+  float g[3 * N], f[40 * N];
+  double m[3] = {0};
   static float o[40 * N];
   head_at(g, 1, 1, 7, 0, 40);
   inst_at(g + N, 5, 5, 0);
@@ -394,7 +400,8 @@ static void test_round(void) {
 
 static void test_no_room(void) {
   // no table to be made: none kept at first, then those here as they are, as many as fit, the rest not kept
-  double e[N], m[1] = {0}, f[N];
+  float e[N], f[N];
+  double m[1] = {0};
   float o[N];
   inst_at(e, 1, 2, 0);
   calloc_fails = 1;
@@ -421,7 +428,7 @@ static void test_no_room(void) {
 
 static void test_cull(void) {
   // off-clip geometry compacted out, order kept, the count returned what is drawn
-  double f[7 * N];
+  float f[7 * N];
   float o[7 * N];
   inst_at(f, 1, 1, 0);
   inst_at(f + N, 5000, 5, 1);
@@ -460,7 +467,8 @@ static void test_cull(void) {
   for (int j = 24; j < 28; j++) f[j] = 4;
   CHECK(mb_groups_floats(o, f, 1) == 1);
   // a group of rows wholly past its header's clip skipped at once; one wholly in it drawn out as it is
-  double g[2 * N], m[2] = {0, 0};
+  float g[2 * N];
+  double m[2] = {0, 0};
   inst_at(g, 0, 0, 0);
   inst_at(g + N, 0, 30, 1);
   // (no clip of their own: one that takes all)

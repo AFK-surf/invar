@@ -6670,7 +6670,7 @@ static size_t gl_frame_floats(int32_t count) {
   return (size_t)(count > 0 ? count : 0) * MB_INST + 2 * MB_INST + SEGS_ROW * 4;
 }
 
-static void gl_present(const double *buf, int32_t count, double r, double g, double b) {
+static void gl_present(const float *buf, int32_t count, double r, double g, double b) {
   size_t n = gl_frame_floats(count);
   if (fcap < n) {
     fcap = n * 2;
@@ -6681,7 +6681,7 @@ static void gl_present(const double *buf, int32_t count, double r, double g, dou
   gl_present_kept(count, r, g, b);
 }
 
-static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst, int32_t count) {
+static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count) {
   if (id <= 0 || pw <= 0 || ph <= 0 || !(scale > 0) || count < 0 || (count > 0 && !inst)) return 0;
   MBOffLayer *L = NULL;
   for (int i = 0; i < gl_layers_n; i++) {
@@ -7351,7 +7351,7 @@ static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moo
 // picture of their own w × h (their 0, 0 its top left), on the ground r, g, b, and its pixels into `out` as
 // mb_render_drawn_pixels gives the frame's: the frame kept, and the size frames are drawn at, set aside while they are
 // drawn in its place, then put back (what a native view's picture redraws is the frame as it was). 1 when read.
-static int32_t gles_pixels_of(const double *inst, int32_t count, double r, double g, double b, double scale,
+static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale,
                               int32_t w, int32_t h, moonbit_bytes_t out) {
   if (count <= 0 || !(scale > 0) || w <= 0 || h <= 0) return 0;
 #ifdef GL_ATLAS_FLUSH
@@ -7367,7 +7367,7 @@ static int32_t gles_pixels_of(const double *inst, int32_t count, double r, doubl
   // (two extra slots for ground + blur-layer composite, plus a row of the shapes' pieces: segs_upload reads whole rows)
   fcap = n + 2 * MB_INST + SEGS_ROW * 4;
   fbuf = malloc(fcap * sizeof(float));
-  for (size_t i = 0; i < n; i++) fbuf[i] = (float)inst[i];
+  memcpy(fbuf, inst, n * sizeof(float));
   kept_count = count;
   kept_r = r;
   kept_g = g;
@@ -7401,7 +7401,7 @@ int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonb
   return gles_drawn_pixels(x, y, w, h, out);
 }
 
-int32_t mb_render_pixels_of(const double *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
+int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
                             int32_t h, moonbit_bytes_t out) {
   return gles_pixels_of(inst, count, r, g, b, scale, w, h, out);
 }

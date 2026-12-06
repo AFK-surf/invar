@@ -1368,12 +1368,12 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
     // picture over the matte before the frame's own and enclosing clips cover their edges.
     self.push_inst(gx, gy, gw, gh, radius, 4.0, 0.0, 0.0, 0xFFFFFFFFL, alpha, u0 + (gx - x) * du / w, v0 + (gy - y) * dv / h, gw * du / w, gh * dv / h)
     let base = (self.ninst - 1) * inst_size
-    self.inst[base + 8] = ((ground >> 24) & 0xFFL).to_double() / 255.0
-    self.inst[base + 9] = ((ground >> 16) & 0xFFL).to_double() / 255.0
-    self.inst[base + 10] = ((ground >> 8) & 0xFFL).to_double() / 255.0
-    self.inst[base + 21] = (ground & 0xFFL).to_double() / 255.0
-    self.inst[base + 22] = 1.0
-    self.inst[base + 23] = fade
+    self.inst[base + 8] = (((ground >> 24) & 0xFFL).to_double() / 255.0).to_float()
+    self.inst[base + 9] = (((ground >> 16) & 0xFFL).to_double() / 255.0).to_float()
+    self.inst[base + 10] = (((ground >> 8) & 0xFFL).to_double() / 255.0).to_float()
+    self.inst[base + 21] = ((ground & 0xFFL).to_double() / 255.0).to_float()
+    self.inst[base + 22] = 1.0f
+    self.inst[base + 23] = fade.to_float()
   } else {
     if tint != 0L {
       let eff_tint = match ink_now.v {
@@ -1382,12 +1382,12 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
       }
       self.push_inst(x, y, w, h, radius, 4.0, 0.0, 0.0, eff_tint, alpha * fade, u0, v0, du, dv)
       // pad.z = -1.0 activates template alpha-mask tinting across all 4 GPU backends.
-      self.inst[(self.ninst - 1) * inst_size + 22] = -1.0
+      self.inst[(self.ninst - 1) * inst_size + 22] = -1.0f
     } else {
       self.push_inst(x, y, w, h, radius, 4.0, 0.0, 0.0, 0xFFFFFFFFL, alpha * fade, u0, v0, du, dv)
     }
   }
-  self.inst[(self.ninst - 1) * inst_size + 20] = e.id.to_double()
+  self.inst[(self.ninst - 1) * inst_size + 20] = e.id.to_float()
 }
 
 ///|

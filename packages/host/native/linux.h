@@ -35,7 +35,7 @@ extern mb_callbacks mb_cb;
 void mb_render_setup(void);
 // what the frame is drawn into: the framebuffer bound, pw × ph pixels, w × h points at `scale`
 void mb_render_target(int pw, int ph, double w, double h, double scale);
-void mb_render_present(const double *inst, int32_t count, double r, double g, double b);
+void mb_render_present(const float *inst, int32_t count, double r, double g, double b);
 void mb_render_set_fixed_dt(double dt);
 void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(void);
@@ -73,7 +73,7 @@ void mb_images_lost(void);
 #define MB_VIEW_TEX 8388608
 #define MB_LAYER_TEX 12582912
 int32_t mb_host_layer_supported(void);
-int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst, int32_t count);
+int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count);
 void mb_host_layer_destroy(int32_t id);
 int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len);
 int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl);

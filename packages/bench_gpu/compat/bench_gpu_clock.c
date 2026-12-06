@@ -37,9 +37,9 @@ int64_t invar_bench_gpu_rss_kb(void) {
   return peak_kb;
 }
 
-extern void mb_render_draw_timed(const double *inst, int32_t count, double r, double g, double b, double *out);
+extern void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out);
 
-void invar_bench_gpu_draw_timed(const double *inst, int32_t count, double r, double g, double b, double *out) {
+void invar_bench_gpu_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out) {
   mb_render_draw_timed(inst, count, r, g, b, out);
 }
 

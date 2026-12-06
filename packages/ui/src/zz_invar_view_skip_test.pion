@@ -8,7 +8,7 @@ import "view"
 fn skip_scene_copy(sc : Scene) -> Array[Double] {
   let out : Array[Double] = []
   for i in 0..<(sc.ninst * inst_size) {
-    out.push(sc.inst[i])
+    out.push(sc.inst[i].to_double())
   }
   out
 }

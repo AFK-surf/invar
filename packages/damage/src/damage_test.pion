@@ -1,16 +1,16 @@
 // Unit tests for damage tracking and occlusion culling.
 // Ported from libs/mbui/src/damage/damage_test.mbt and occlude_test.mbt.
 
-fn mk_frame(rects : Array[(Double, Double, Double, Double, Int)]) -> FixedArray[Double] {
-  let a = make_doubles(rects.length() * 60, 0.0)
+fn mk_frame(rects : Array[(Double, Double, Double, Double, Int)]) -> FixedArray[Float] {
+  let a = make_floats(rects.length() * 60, f0)
   for k, r in rects {
     let o = k * 60
     let (x, y, w, h, kind) = r
-    a[o] = x
-    a[o + 1] = y
-    a[o + 2] = w
-    a[o + 3] = h
-    a[o + 5] = kind.to_double()
+    a[o] = x.to_float()
+    a[o + 1] = y.to_float()
+    a[o + 2] = w.to_float()
+    a[o + 3] = h.to_float()
+    a[o + 5] = Float::from_int(kind)
     for j in 8..<12 {
       a[o + j] = 1.0
     }
@@ -22,19 +22,19 @@ fn mk_frame(rects : Array[(Double, Double, Double, Double, Int)]) -> FixedArray[
   a
 }
 
-fn copy_frame(a : FixedArray[Double]) -> FixedArray[Double] {
-  let b = make_doubles(a.length(), 0.0)
-  blit_doubles(a, 0, b, 0, a.length())
+fn copy_frame(a : FixedArray[Float]) -> FixedArray[Float] {
+  let b = make_floats(a.length(), f0)
+  blit_floats(a, 0, b, 0, a.length())
   b
 }
 
-fn seen_frame(a : FixedArray[Double]) -> Damage {
+fn seen_frame(a : FixedArray[Float]) -> Damage {
   let d = Damage::new()
   let _ = d.next(a, a.length() / 60, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
   d
 }
 
-fn next_frame(d : Damage, a : FixedArray[Double]) -> Array[(Double, Double, Double, Double)] {
+fn next_frame(d : Damage, a : FixedArray[Float]) -> Array[(Double, Double, Double, Double)] {
   d.next(a, a.length() / 60, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
 }
 
@@ -58,18 +58,18 @@ fn rects_eq(a : Array[(Double, Double, Double, Double)], b : Array[(Double, Doub
   true
 }
 
-fn headed(id : Int, n : Int, dy : Double, junk : Double) -> FixedArray[Double] {
+fn headed(id : Int, n : Int, dy : Double, junk : Double) -> FixedArray[Float] {
   let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0)])
-  let b = make_doubles((1 + n) * 60, junk)
-  blit_doubles(a, 0, b, 0, 60)
+  let b = make_floats((1 + n) * 60, junk.to_float())
+  blit_floats(a, 0, b, 0, 60)
   for j in 60..<120 {
     b[j] = 0.0
   }
-  b[60 + 1] = dy
+  b[60 + 1] = dy.to_float()
   b[60 + 5] = 13.0
-  b[60 + 12] = id.to_double()
+  b[60 + 12] = Float::from_int(id)
   b[60 + 13] = 0.0
-  b[60 + 14] = n.to_double()
+  b[60 + 14] = Float::from_int(n)
   b
 }
 
@@ -184,11 +184,11 @@ test "damage: band pieces, stream vs native view, glass capture" {
   debug_assert(rects_eq(next_frame(d, c), [(48.0, 48.0, 34.0, 12.0)]), "band piece changed")
 
   let st = mk_frame([(10.0, 10.0, 20.0, 20.0, 4)])
-  st[20] = stream_tex_base + 3.0
+  st[20] = (stream_tex_base + 3.0).to_float()
   let ds = seen_frame(st)
   debug_assert(rects_eq(next_frame(ds, st), [(8.0, 8.0, 24.0, 24.0)]), "stream always redraws")
   let nv = copy_frame(st)
-  nv[20] = view_tex_base + 3.0
+  nv[20] = (view_tex_base + 3.0).to_float()
   let dnv = seen_frame(nv)
   debug_assert(rects_eq(next_frame(dnv, nv), []), "native view static")
 
@@ -251,12 +251,12 @@ test "damage: headers and moved fast path" {
   debug_assert(alone.moved(headed(7, 2, 0.0, 3.0), 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [0]) is None, "non-header")
 }
 
-fn kept_count(d : Damage, a : FixedArray[Double]) -> Int {
+fn kept_count(d : Damage, a : FixedArray[Float]) -> Int {
   let (_, n) = d.occlude(a, a.length() / 60, 400.0, 300.0)
   n
 }
 
-fn sheet_over_rows() -> FixedArray[Double] {
+fn sheet_over_rows() -> FixedArray[Float] {
   let a = mk_frame([
     (0.0, 0.0, 400.0, 300.0, 0),
     (0.0, 40.0, 400.0, 50.0, 0),
@@ -301,7 +301,7 @@ test "occlude: headers and occlude_moved fast path" {
   let d = Damage::new()
   d.group_set(7, mk_frame([(0.0, 0.0, 400.0, 40.0, 0), (16.0, 10.0, 100.0, 10.0, 1)]), 2)
   d.group_set(8, mk_frame([(0.0, 0.0, 400.0, 20.0, 0)]), 1)
-  let mk_at = fn(y : Double, z : Double) -> FixedArray[Double] {
+  let mk_at = fn(y : Double, z : Double) -> FixedArray[Float] {
     let a = mk_frame([
       (0.0, 0.0, 400.0, 300.0, 0),
       (0.0, y, 0.0, 0.0, 13),
@@ -502,7 +502,7 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
   d.group_set(8, g8, 2)
 
   // Uncompacted 8-instance frame: [pre, header(id=7, span=4), pad*3, header(id=8, span=2), pad*1, post]
-  let frame = make_doubles(8 * 60, 0.0)
+  let frame = make_floats(8 * 60, f0)
   // slot 0: pre rect
   frame[0] = 0.0
   frame[1] = 0.0
@@ -581,7 +581,7 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
   let d2 = Damage::new()
   let one_box = mk_frame([(10.0, 10.0, 30.0, 20.0, 0), (10.0, 40.0, 30.0, 20.0, 0)])
   d2.group_set(9, one_box, 2)
-  let grouped_f = make_doubles(3 * 60, 0.0)
+  let grouped_f = make_floats(3 * 60, f0)
   grouped_f[0 * 60 + 5] = 13.0
   grouped_f[0 * 60 + 12] = 9.0
   grouped_f[0 * 60 + 14] = 2.0
@@ -624,9 +624,9 @@ test "Damage::mark_tex_dirty scopes dirty rects to matching layer instances inst
     (500.0, 100.0, 80.0, 60.0, 4),
     (500.0, 300.0, 100.0, 80.0, 17),
   ])
-  frame[1 * 60 + 20] = tid_a.to_double()
-  frame[2 * 60 + 20] = tid_b.to_double()
-  frame[3 * 60 + 20] = tid_b.to_double()
+  frame[1 * 60 + 20] = Float::from_int(tid_a)
+  frame[2 * 60 + 20] = Float::from_int(tid_b)
+  frame[3 * 60 + 20] = Float::from_int(tid_b)
   frame[3 * 60 + 32] = 500.0
   frame[3 * 60 + 33] = 300.0
   frame[3 * 60 + 34] = 600.0
@@ -671,7 +671,7 @@ test "Damage::mark_tex_dirty scopes dirty rects to matching layer instances inst
   check(p5.length() == 0, "offscreen dirty tid must emit 0 damage rects, got \{p5.length()}")
 
   // Frame 6: seg != seg_old (new sibling inserted while tid_a is dirty) -> both sibling and tid_a dirty.
-  let frame5 = make_doubles(5 * 60, 0.0)
+  let frame5 = make_floats(5 * 60, f0)
   frame.blit_to(frame5, len=4 * 60, src_offset=0, dst_offset=0)
   frame5[4 * 60 + 0] = 700.0
   frame5[4 * 60 + 1] = 500.0

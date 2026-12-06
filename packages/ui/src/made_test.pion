@@ -171,7 +171,7 @@ test "glass: frosted sharing in liquid mode tracks frost_has_tail" {
   while i < sc.ninst {
     let base = i * inst_size
     if sc.inst[base + 5] == 5.0 {
-      caps.push(sc.inst[base + 20])
+      caps.push(sc.inst[base + 20].to_double())
     }
     i += 1
   }
@@ -212,7 +212,7 @@ test "glass: tailed intervening liquid bubble blocks explicit frosted sharing" {
   while i < sc.ninst {
     let base = i * inst_size
     if sc.inst[base + 5] == 5.0 {
-      caps.push(sc.inst[base + 20])
+      caps.push(sc.inst[base + 20].to_double())
     }
     i += 1
   }
@@ -333,7 +333,7 @@ test "glass: over_scrim lifting tailed liquid bubble blocks subsequent sharing f
   while i < sc.ninst {
     let base = i * inst_size
     if sc.inst[base + 5] == 5.0 {
-      caps.push(sc.inst[base + 20])
+      caps.push(sc.inst[base + 20].to_double())
     }
     i += 1
   }

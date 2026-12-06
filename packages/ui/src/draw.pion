@@ -108,7 +108,7 @@ pub fn Look::is_still(self : Look) -> Bool {
 /// What a node drew in a frame, to be drawn again later (a list's row gone, drawn where it was as it leaves): its
 /// instances and its drawn rect, relative to the corner of the node it was kept against.
 pub struct Drawing {
-  insts : Array[Double]
+  insts : Array[Float]
   segs : Array[Double]
   mut x : Double
   mut y : Double
@@ -1177,46 +1177,48 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
       d.segs.clear()
       // (copied whole, not a number at a time: every row of a list that may leave is kept so on every frame)
       let len = (self.ninst - i0) * inst_size
-      collections::arr_resize(d.insts, len, 0.0)
+      collections::arr_resize(d.insts, len, 0.0f)
       collections::arr_unsafe_blit_fixed(d.insts, 0, self.inst, i0 * inst_size, len)
       // its shapes' pieces, kept with it (the frame's go with the frame)
       let mut q = 0
       while q < d.insts.length() {
-        if d.insts[q + 5] == 11.0 {
-          let first = d.insts[q + 12].to_int()
-          d.insts[q + 12] = (d.segs.length() / 4).to_double()
-          for v in (first * 4)..<((first + d.insts[q + 13].to_int()) * 4) {
+        if d.insts[q + 5] == 11.0f {
+          let first = d.insts[q + 12].to_double().to_int()
+          d.insts[q + 12] = (d.segs.length() / 4).to_double().to_float()
+          for v in (first * 4)..<((first + d.insts[q + 13].to_double().to_int()) * 4) {
             d.segs.push(self.segs[v])
           }
         }
         q = q + inst_size
       }
       // relative to its corner
+      let lxf = l.x.to_float()
+      let lyf = l.y.to_float()
       let mut q = 0
       while q < d.insts.length() {
-        d.insts[q] = d.insts[q] - l.x
-        d.insts[q + 1] = d.insts[q + 1] - l.y
-        d.insts[q + 16] = d.insts[q + 16] - l.x
-        d.insts[q + 17] = d.insts[q + 17] - l.y
-        d.insts[q + 18] = d.insts[q + 18] - l.x
-        d.insts[q + 19] = d.insts[q + 19] - l.y
+        d.insts[q] = d.insts[q] - lxf
+        d.insts[q + 1] = d.insts[q + 1] - lyf
+        d.insts[q + 16] = d.insts[q + 16] - lxf
+        d.insts[q + 17] = d.insts[q + 17] - lyf
+        d.insts[q + 18] = d.insts[q + 18] - lxf
+        d.insts[q + 19] = d.insts[q + 19] - lyf
         // (what it fades towards, where it fades)
-        if d.insts[q + 53] > 0.0 {
-          d.insts[q + 52] = d.insts[q + 52] - l.y
+        if d.insts[q + 53] > 0.0f {
+          d.insts[q + 52] = d.insts[q + 52] - lyf
         }
-        if d.insts[q + 55] > 0.0 {
-          d.insts[q + 54] = d.insts[q + 54] - l.y
+        if d.insts[q + 55] > 0.0f {
+          d.insts[q + 54] = d.insts[q + 54] - lyf
         }
-        if d.insts[q + 57] > 0.0 {
-          d.insts[q + 56] = d.insts[q + 56] - l.x
+        if d.insts[q + 57] > 0.0f {
+          d.insts[q + 56] = d.insts[q + 56] - lxf
         }
-        if d.insts[q + 59] > 0.0 {
-          d.insts[q + 58] = d.insts[q + 58] - l.x
+        if d.insts[q + 59] > 0.0f {
+          d.insts[q + 58] = d.insts[q + 58] - lxf
         }
         // where it turns about, as its rect is
-        if d.insts[q + 32] != 0.0 {
-          d.insts[q + 33] = d.insts[q + 33] - l.x
-          d.insts[q + 34] = d.insts[q + 34] - l.y
+        if d.insts[q + 32] != 0.0f {
+          d.insts[q + 33] = d.insts[q + 33] - lxf
+          d.insts[q + 34] = d.insts[q + 34] - lyf
         }
         q = q + inst_size
       }
@@ -1260,6 +1262,17 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
   }
   let scales = sx != 1.0 || sy != 1.0
   let sm = dmin(sx, sy)
+  let oxf = ox.to_float()
+  let oyf = oy.to_float()
+  let sxf = sx.to_float()
+  let syf = sy.to_float()
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
+  let smf = sm.to_float()
+  let c0f = c0.to_float()
+  let c1f = c1.to_float()
+  let c2f = c2.to_float()
+  let c3f = c3.to_float()
   let here = clip_top()
   let co = clip_out_top()
   let mut b = i0 * inst_size
@@ -1267,51 +1280,51 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
     let is_anc_co = co >= 0 && inst_outer_is_clip_out(a, b, co)
     // an outer from its subtree (not the one painted in now's, nor an ancestor screen-space clip_out): moved with it
     if inst_has_outer(a, b) && !inst_outer_is(a, b, here + 12) && !is_anc_co {
-      a[b + 40] = ox + (a[b + 40] - ox) * sx + dx
-      a[b + 41] = oy + (a[b + 41] - oy) * sy + dy
-      a[b + 42] = ox + (a[b + 42] - ox) * sx + dx
-      a[b + 43] = oy + (a[b + 43] - oy) * sy + dy
+      a[b + 40] = oxf + (a[b + 40] - oxf) * sxf + dxf
+      a[b + 41] = oyf + (a[b + 41] - oyf) * syf + dyf
+      a[b + 42] = oxf + (a[b + 42] - oxf) * sxf + dxf
+      a[b + 43] = oyf + (a[b + 43] - oyf) * syf + dyf
       if scales {
-        a[b + 44] = a[b + 44] * sm
-        a[b + 45] = a[b + 45] * sm
-        a[b + 46] = a[b + 46] * sm
-        a[b + 47] = a[b + 47] * sm
+        a[b + 44] = a[b + 44] * smf
+        a[b + 45] = a[b + 45] * smf
+        a[b + 46] = a[b + 46] * smf
+        a[b + 47] = a[b + 47] * smf
       }
     }
-    a[b] = ox + (a[b] - ox) * sx + dx
-    a[b + 1] = oy + (a[b + 1] - oy) * sy + dy
+    a[b] = oxf + (a[b] - oxf) * sxf + dxf
+    a[b + 1] = oyf + (a[b + 1] - oyf) * syf + dyf
     // what it fades towards, cut in its subtree: moved with it
-    if a[b + 53] > 0.0 {
-      a[b + 52] = oy + (a[b + 52] - oy) * sy + dy
-      a[b + 53] = a[b + 53] * sy
+    if a[b + 53] > 0.0f {
+      a[b + 52] = oyf + (a[b + 52] - oyf) * syf + dyf
+      a[b + 53] = a[b + 53] * syf
     }
-    if a[b + 55] > 0.0 {
-      a[b + 54] = oy + (a[b + 54] - oy) * sy + dy
-      a[b + 55] = a[b + 55] * sy
+    if a[b + 55] > 0.0f {
+      a[b + 54] = oyf + (a[b + 54] - oyf) * syf + dyf
+      a[b + 55] = a[b + 55] * syf
     }
-    if a[b + 57] > 0.0 {
-      a[b + 56] = ox + (a[b + 56] - ox) * sx + dx
-      a[b + 57] = a[b + 57] * sx
+    if a[b + 57] > 0.0f {
+      a[b + 56] = oxf + (a[b + 56] - oxf) * sxf + dxf
+      a[b + 57] = a[b + 57] * sxf
     }
-    if a[b + 59] > 0.0 {
-      a[b + 58] = ox + (a[b + 58] - ox) * sx + dx
-      a[b + 59] = a[b + 59] * sx
+    if a[b + 59] > 0.0f {
+      a[b + 58] = oxf + (a[b + 58] - oxf) * sxf + dxf
+      a[b + 59] = a[b + 59] * sxf
     }
     // turned already (a look inside this one's): where it turns about moves as its rect does
-    if a[b + 32] != 0.0 {
-      a[b + 33] = ox + (a[b + 33] - ox) * sx + dx
-      a[b + 34] = oy + (a[b + 34] - oy) * sy + dy
+    if a[b + 32] != 0.0f {
+      a[b + 33] = oxf + (a[b + 33] - oxf) * sxf + dxf
+      a[b + 34] = oyf + (a[b + 34] - oyf) * syf + dyf
     }
     if scales {
-      a[b + 2] = a[b + 2] * sx
-      a[b + 3] = a[b + 3] * sy
+      a[b + 2] = a[b + 2] * sxf
+      a[b + 3] = a[b + 3] * syf
       let kind = a[b + 5]
       // preserve >= 1pt screen-space AA margin on shrunk kind=10 line segments without moving endpoints
-      if a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0) {
-        let old_x = a[b]
-        let old_y = a[b + 1]
-        let old_w = a[b + 2]
-        let old_h = a[b + 3]
+      if a[b + 5] == 10.0f && a[b + 6] < 0.5f && (sx < 1.0 || sy < 1.0) {
+        let old_x = a[b].to_double()
+        let old_y = a[b + 1].to_double()
+        let old_w = a[b + 2].to_double()
+        let old_h = a[b + 3].to_double()
         let px = dmax(0.0, 1.0 - sx)
         let py = dmax(0.0, 1.0 - sy)
         let new_x = old_x - px
@@ -1319,49 +1332,49 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
         let new_w = old_w + 2.0 * px
         let new_h = old_h + 2.0 * py
         if new_w > 0.0 && new_h > 0.0 {
-          let ax = old_x + a[b + 12] * old_w
-          let ay = old_y + a[b + 13] * old_h
-          let bx = old_x + a[b + 14] * old_w
-          let by = old_y + a[b + 15] * old_h
-          a[b] = new_x
-          a[b + 1] = new_y
-          a[b + 2] = new_w
-          a[b + 3] = new_h
-          a[b + 12] = (ax - new_x) / new_w
-          a[b + 13] = (ay - new_y) / new_h
-          a[b + 14] = (bx - new_x) / new_w
-          a[b + 15] = (by - new_y) / new_h
+          let ax = old_x + a[b + 12].to_double() * old_w
+          let ay = old_y + a[b + 13].to_double() * old_h
+          let bx = old_x + a[b + 14].to_double() * old_w
+          let by = old_y + a[b + 15].to_double() * old_h
+          a[b] = new_x.to_float()
+          a[b + 1] = new_y.to_float()
+          a[b + 2] = new_w.to_float()
+          a[b + 3] = new_h.to_float()
+          a[b + 12] = ((ax - new_x) / new_w).to_float()
+          a[b + 13] = ((ay - new_y) / new_h).to_float()
+          a[b + 14] = ((bx - new_x) / new_w).to_float()
+          a[b + 15] = ((by - new_y) / new_h).to_float()
         }
       }
-      a[b + 4] = a[b + 4] * sm
-      a[b + 36] = a[b + 36] * sm
-      a[b + 37] = a[b + 37] * sm
-      a[b + 38] = a[b + 38] * sm
-      a[b + 39] = a[b + 39] * sm
+      a[b + 4] = a[b + 4] * smf
+      a[b + 36] = a[b + 36] * smf
+      a[b + 37] = a[b + 37] * smf
+      a[b + 38] = a[b + 38] * smf
+      a[b + 39] = a[b + 39] * smf
       // a glass's (kinds 5, 6: glass.pion) are its saturation and blur, not a border and a shadow
-      if kind != 5.0 && kind != 6.0 {
-        a[b + 6] = a[b + 6] * sm
-        a[b + 7] = a[b + 7] * sm
+      if kind != 5.0f && kind != 6.0f {
+        a[b + 6] = a[b + 6] * smf
+        a[b + 7] = a[b + 7] * smf
       }
       // an inset shadow's offset and spread (kind 2, 12 < 0: scene.pion emit_inset_shadow)
-      if kind == 2.0 && a[b + 12] < -0.5 {
-        a[b + 13] = a[b + 13] * sx
-        a[b + 14] = a[b + 14] * sy
-        a[b + 15] = a[b + 15] * sm
+      if kind == 2.0f && a[b + 12] < -0.5f {
+        a[b + 13] = a[b + 13] * sxf
+        a[b + 14] = a[b + 14] * syf
+        a[b + 15] = a[b + 15] * smf
       }
       // a rect's or frosted glass's notch (scene.pion); preserve progressive blur marker (kind 5, slot 22 < 0)
       // and solid/frosted bubble-tail marker (kind 0 or 5, slots 21..22 == 0, slot 23 in (-2.5, -0.5))
-      if kind == 0.0 || kind == 5.0 {
+      if kind == 0.0f || kind == 5.0f {
         let s21 = a[b + 21]
         let s22 = a[b + 22]
         let s23 = a[b + 23]
-        let is_bubble_tail = s21 == 0.0 && s22 == 0.0 && s23 < -0.5 && s23 > -2.5
-        a[b + 21] = s21 * sm
-        if !(kind == 5.0 && s22 < 0.0) {
-          a[b + 22] = s22 * sm
+        let is_bubble_tail = s21 == 0.0f && s22 == 0.0f && s23 < -0.5f && s23 > -2.5f
+        a[b + 21] = s21 * smf
+        if !(kind == 5.0f && s22 < 0.0f) {
+          a[b + 22] = s22 * smf
         }
         if !is_bubble_tail {
-          a[b + 23] = s23 * sm
+          a[b + 23] = s23 * smf
         }
       }
     }
@@ -1369,17 +1382,17 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
     let a17 = a[b + 17]
     let a18 = a[b + 18]
     let a19 = a[b + 19]
-    if a16 != c0 || a17 != c1 || a18 != c2 || a19 != c3 {
+    if a16 != c0f || a17 != c1f || a18 != c2f || a19 != c3f {
       if scales {
-        a[b + 24] = a[b + 24] * sm
-        a[b + 25] = a[b + 25] * sm
-        a[b + 26] = a[b + 26] * sm
-        a[b + 27] = a[b + 27] * sm
+        a[b + 24] = a[b + 24] * smf
+        a[b + 25] = a[b + 25] * smf
+        a[b + 26] = a[b + 26] * smf
+        a[b + 27] = a[b + 27] * smf
       }
-      let m0 = ox + (a16 - ox) * sx + dx
-      let m1 = oy + (a17 - oy) * sy + dy
-      let m2 = ox + (a18 - ox) * sx + dx
-      let m3 = oy + (a19 - oy) * sy + dy
+      let m0 = ox + (a16.to_double() - ox) * sx + dx
+      let m1 = oy + (a17.to_double() - oy) * sy + dy
+      let m2 = ox + (a18.to_double() - ox) * sx + dx
+      let m3 = oy + (a19.to_double() - oy) * sy + dy
       clamp_inst_clip_raw(a, b, m0, m1, m2, m3, c0, c1, c2, c3, r0, r1, r2, r3, s0, s1, s2, s3)
       inst_outer_chosen(a, b, here)
     } else if co >= 0 && (is_anc_co || !inst_has_outer_out(a, b)) {
@@ -1388,11 +1401,27 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
           inst_outer_from(a, b, here + 12)
         } else {
           for j in 40..<52 {
-            a[b + j] = 0.0
+            a[b + j] = 0.0f
           }
         }
       }
-      clip_out_apply_inst(a, b, co, a[b], a[b + 1], a[b + 2], a[b + 3], a[b + 4], a[b + 5], a[b + 6], a[b + 7], a16, a17, a18, a19)
+      clip_out_apply_inst(
+        a,
+        b,
+        co,
+        a[b].to_double(),
+        a[b + 1].to_double(),
+        a[b + 2].to_double(),
+        a[b + 3].to_double(),
+        a[b + 4].to_double(),
+        a[b + 5].to_double(),
+        a[b + 6].to_double(),
+        a[b + 7].to_double(),
+        a16.to_double(),
+        a17.to_double(),
+        a18.to_double(),
+        a19.to_double(),
+      )
     }
     b = b + inst_size
   }
@@ -1403,21 +1432,21 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
 /// as a clip pushed there is (push_clip_r): of its own from its subtree (moved with it), the clip at `here` and that
 /// one's outer, the one whose curves cut into its clip the most; none where none does (an outer apart from `here`,
 /// clip_apart: that, unless another cuts).
-fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
+fn inst_outer_chosen(a : FixedArray[Float], b : Int, here : Int) -> Unit {
   let co = clip_out_top()
   if inst_has_outer_out(a, b) && !(co >= 0 && inst_outer_is_clip_out(a, b, co)) {
     return
   }
-  let x0 = a[b + 16]
-  let y0 = a[b + 17]
-  let x1 = a[b + 18]
-  let y1 = a[b + 19]
-  let r = (a[b + 24], a[b + 25], a[b + 26], a[b + 27])
-  let sm = (a[b + 28], a[b + 29], a[b + 30], a[b + 31])
+  let x0 = a[b + 16].to_double()
+  let y0 = a[b + 17].to_double()
+  let x1 = a[b + 18].to_double()
+  let y1 = a[b + 19].to_double()
+  let r = (a[b + 24].to_double(), a[b + 25].to_double(), a[b + 26].to_double(), a[b + 27].to_double())
+  let sm = (a[b + 28].to_double(), a[b + 29].to_double(), a[b + 30].to_double(), a[b + 31].to_double())
   let beyond = clip_has_outer(here)
   let apart = beyond && clip_is_apart(here)
   let own = if inst_has_outer_in(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
-    clip_cut_depth_fixed(a, b + 40, x0, y0, x1, y1, r, sm)
+    clip_cut_depth_inst(a, b + 40, x0, y0, x1, y1, r, sm)
   } else {
     -1.0e9
   }
@@ -1443,38 +1472,54 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
       inst_outer_from(a, b, here + 12)
     } else {
       for j in 40..<52 {
-        a[b + j] = 0.0
+        a[b + j] = 0.0f
       }
     }
   }
   if co >= 0 {
-    clip_out_apply_inst(a, b, co, a[b], a[b + 1], a[b + 2], a[b + 3], a[b + 4], a[b + 5], a[b + 6], a[b + 7], x0, y0, x1, y1)
+    clip_out_apply_inst(
+      a,
+      b,
+      co,
+      a[b].to_double(),
+      a[b + 1].to_double(),
+      a[b + 2].to_double(),
+      a[b + 3].to_double(),
+      a[b + 4].to_double(),
+      a[b + 5].to_double(),
+      a[b + 6].to_double(),
+      a[b + 7].to_double(),
+      x0,
+      y0,
+      x1,
+      y1,
+    )
   }
 }
 
 ///|
 /// Whether instance `b` (in `a`) has an outer clip (40-51: positive for intersection, negative for exclusion).
-fn inst_has_outer(a : FixedArray[Double], b : Int) -> Bool {
-  a[b + 44] != 0.0 || a[b + 45] != 0.0 || a[b + 46] != 0.0 || a[b + 47] != 0.0
+fn inst_has_outer(a : FixedArray[Float], b : Int) -> Bool {
+  a[b + 44] != 0.0f || a[b + 45] != 0.0f || a[b + 46] != 0.0f || a[b + 47] != 0.0f
 }
 
 ///|
 /// Whether instance `b` (in `a`) has a positive-radius intersection outer clip.
-fn inst_has_outer_in(a : FixedArray[Double], b : Int) -> Bool {
-  a[b + 44] > 0.0 || a[b + 45] > 0.0 || a[b + 46] > 0.0 || a[b + 47] > 0.0
+fn inst_has_outer_in(a : FixedArray[Float], b : Int) -> Bool {
+  a[b + 44] > 0.0f || a[b + 45] > 0.0f || a[b + 46] > 0.0f || a[b + 47] > 0.0f
 }
 
 ///|
 /// Whether instance `b` (in `a`) has a negative-radius exclusion outer clip (`View::clip_out`).
-fn inst_has_outer_out(a : FixedArray[Double], b : Int) -> Bool {
-  a[b + 44] < 0.0 || a[b + 45] < 0.0 || a[b + 46] < 0.0 || a[b + 47] < 0.0
+fn inst_has_outer_out(a : FixedArray[Float], b : Int) -> Bool {
+  a[b + 44] < 0.0f || a[b + 45] < 0.0f || a[b + 46] < 0.0f || a[b + 47] < 0.0f
 }
 
 ///|
 /// Whether instance `b`'s outer clip is the clip at `k` in clip_stack (its 12 numbers).
-fn inst_outer_is(a : FixedArray[Double], b : Int, k : Int) -> Bool {
+fn inst_outer_is(a : FixedArray[Float], b : Int, k : Int) -> Bool {
   for j in 0..<12 {
-    if a[b + 40 + j] != clip_stack[k + j] {
+    if a[b + 40 + j] != clip_stack[k + j].to_float() {
       return false
     }
   }
@@ -1483,9 +1528,9 @@ fn inst_outer_is(a : FixedArray[Double], b : Int, k : Int) -> Bool {
 
 ///|
 /// Whether instance `b`'s outer clip is the exclusion cutout at `co` in `clip_out_stack` (its 12 numbers).
-fn inst_outer_is_clip_out(a : FixedArray[Double], b : Int, co : Int) -> Bool {
+fn inst_outer_is_clip_out(a : FixedArray[Float], b : Int, co : Int) -> Bool {
   for j in 0..<12 {
-    if a[b + 40 + j] != clip_out_stack[co + j] {
+    if a[b + 40 + j] != clip_out_stack[co + j].to_float() {
       return false
     }
   }
@@ -1494,9 +1539,9 @@ fn inst_outer_is_clip_out(a : FixedArray[Double], b : Int, co : Int) -> Bool {
 
 ///|
 /// Instance `b`'s outer clip made the clip at `k` in clip_stack (its 12 numbers).
-fn inst_outer_from(a : FixedArray[Double], b : Int, k : Int) -> Unit {
+fn inst_outer_from(a : FixedArray[Float], b : Int, k : Int) -> Unit {
   for j in 0..<12 {
-    a[b + 40 + j] = clip_stack[k + j]
+    a[b + 40 + j] = clip_stack[k + j].to_float()
   }
 }
 
@@ -1505,51 +1550,55 @@ fn inst_outer_from(a : FixedArray[Double], b : Int, k : Int) -> Unit {
 /// look inside) turns about the point the two turns come to together (a turn after a turn is one turn, or, adding up to
 /// none, a move). One cut by `outer`, what cuts the box that turns from outside it, keeps it where it is drawn (35: as
 /// Compose's clipToBounds over a turned graphicsLayer, not turned with it); one cut inside it turns with what it cuts.
-fn turn_insts(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, outer : (Double, Double, Double, Double)) -> Unit {
+fn turn_insts(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, outer : (Double, Double, Double, Double)) -> Unit {
   turn_insts_raw(a, i0, i1, rot, px, py, outer.0, outer.1, outer.2, outer.3)
 }
 
 ///|
 /// Zero-alloc counterpart to `turn_insts` reading the clip rect at `ck` in `clip_stack` directly.
-fn turn_insts_clip(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, ck : Int) -> Unit {
+fn turn_insts_clip(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, ck : Int) -> Unit {
   turn_insts_raw(a, i0, i1, rot, px, py, clip_stack[ck], clip_stack[ck + 1], clip_stack[ck + 2], clip_stack[ck + 3])
 }
 
 ///|
-fn turn_insts_raw(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double) -> Unit {
+fn turn_insts_raw(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double) -> Unit {
   if i0 >= i1 {
     return
   }
   if !(i0 >= 0 && i1 * inst_size <= a.length()) {
     halt::saying("turn_insts: out of bounds", loc="draw.pion:turn_insts_raw")
   }
-  let t0 = 1.0e-6 * dmax(1.0, c0.abs())
-  let t1 = 1.0e-6 * dmax(1.0, c1.abs())
-  let t2 = 1.0e-6 * dmax(1.0, c2.abs())
-  let t3 = 1.0e-6 * dmax(1.0, c3.abs())
+  let t0 = 1.0e-5 * dmax(1.0, c0.abs())
+  let t1 = 1.0e-5 * dmax(1.0, c1.abs())
+  let t2 = 1.0e-5 * dmax(1.0, c2.abs())
+  let t3 = 1.0e-5 * dmax(1.0, c3.abs())
   let mut b = i0 * inst_size
   for _ in i0..<i1 {
-    let screen = (a[b + 16] - c0).abs() <= t0 &&
-    (a[b + 17] - c1).abs() <= t1 &&
-    (a[b + 18] - c2).abs() <= t2 &&
-    (a[b + 19] - c3).abs() <= t3
-    a[b + 35] = if screen { 1.0 } else { 0.0 }
+    let a16 = a[b + 16].to_double()
+    let a17 = a[b + 17].to_double()
+    let a18 = a[b + 18].to_double()
+    let a19 = a[b + 19].to_double()
+    let screen = (a16 - c0).abs() <= t0 &&
+    (a17 - c1).abs() <= t1 &&
+    (a18 - c2).abs() <= t2 &&
+    (a19 - c3).abs() <= t3
+    a[b + 35] = if screen { 1.0f } else { 0.0f }
     let co = clip_out_top()
-    if co >= 0 && !inst_has_outer_out(a, b) && clip_out_hits_rect(co, a[b + 16], a[b + 17], a[b + 18], a[b + 19]) {
+    if co >= 0 && !inst_has_outer_out(a, b) && clip_out_hits_rect(co, a16, a17, a18, a19) {
       for j in 0..<12 {
-        a[b + 40 + j] = clip_out_stack[co + j]
+        a[b + 40 + j] = clip_out_stack[co + j].to_float()
       }
     }
-    let was = a[b + 32]
+    let was = a[b + 32].to_double()
     if was == 0.0 {
-      a[b + 32] = rot
-      a[b + 33] = px
-      a[b + 34] = py
+      a[b + 32] = rot.to_float()
+      a[b + 33] = px.to_float()
+      a[b + 34] = py.to_float()
       b = b + inst_size
       continue
     }
     // p ↦ R(rot)(R(was)(p - q) + q - c) + c = R(all) p + t: about the point that leaves where it is
-    let (qx, qy) = (a[b + 33], a[b + 34])
+    let (qx, qy) = (a[b + 33].to_double(), a[b + 34].to_double())
     let all = was + rot
     let (ca, sa) = (dmath::cos(all), dmath::sin(all))
     let (cb, sb) = (dmath::cos(rot), dmath::sin(rot))
@@ -1558,24 +1607,26 @@ fn turn_insts_raw(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px :
     let det = 2.0 - 2.0 * ca
     if det.abs() < 1.0e-12 {
       // turned back to as it was: moved by t (what cuts it from outside staying)
-      a[b] = a[b] + tx
-      a[b + 1] = a[b + 1] + ty
+      let txf = tx.to_float()
+      let tyf = ty.to_float()
+      a[b] = a[b] + txf
+      a[b + 1] = a[b + 1] + tyf
       if !screen {
-        a[b + 16] = a[b + 16] + tx
-        a[b + 17] = a[b + 17] + ty
-        a[b + 18] = a[b + 18] + tx
-        a[b + 19] = a[b + 19] + ty
+        a[b + 16] = a[b + 16] + txf
+        a[b + 17] = a[b + 17] + tyf
+        a[b + 18] = a[b + 18] + txf
+        a[b + 19] = a[b + 19] + tyf
         inst_fade_moved(a, b, 0.0, 1.0, ty)
         inst_fade_moved_across(a, b, 0.0, 1.0, tx)
       }
-      a[b + 32] = 0.0
-      a[b + 33] = 0.0
-      a[b + 34] = 0.0
-      a[b + 35] = 0.0
+      a[b + 32] = 0.0f
+      a[b + 33] = 0.0f
+      a[b + 34] = 0.0f
+      a[b + 35] = 0.0f
     } else {
-      a[b + 32] = all
-      a[b + 33] = ((1.0 - ca) * tx - sa * ty) / det
-      a[b + 34] = (sa * tx + (1.0 - ca) * ty) / det
+      a[b + 32] = all.to_float()
+      a[b + 33] = (((1.0 - ca) * tx - sa * ty) / det).to_float()
+      a[b + 34] = ((sa * tx + (1.0 - ca) * ty) / det).to_float()
     }
     b = b + inst_size
   }
@@ -1680,7 +1731,7 @@ fn Ctx::raise_tops(self : Ctx) -> Unit {
 fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
   self.flat_from(ranges[0].0)
   let a = self.inst
-  let raised : Array[Double] = []
+  let raised : Array[Float] = []
   for r in ranges {
     for q in (r.0 * inst_size)..<(r.1 * inst_size) {
       raised.push(a[q])
@@ -1746,22 +1797,25 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     a[base + q] = d.insts[q]
   }
   // its shapes' pieces among this frame's
-  let seg0 = (self.nsegs / 4).to_double()
+  let seg0f = (self.nsegs / 4).to_double().to_float()
   self.segs_append_arr(d.segs)
+  let nxf = n.x.to_float()
+  let nyf = n.y.to_float()
+  let alphaf = look.alpha.to_float()
   for j in 0..<count {
     let b = base + j * inst_size
-    if a[b + 5] == 11.0 {
-      a[b + 12] = a[b + 12] + seg0
+    if a[b + 5] == 11.0f {
+      a[b + 12] = a[b + 12] + seg0f
     }
-    a[b] = a[b] + n.x
-    a[b + 1] = a[b + 1] + n.y
+    a[b] = a[b] + nxf
+    a[b + 1] = a[b + 1] + nyf
     inst_fade_moved(a, b, 0.0, 1.0, n.y)
     inst_fade_moved_across(a, b, 0.0, 1.0, n.x)
     // (its outer clip the one painted in now's, as what it was cut to is what cuts it now: transform_insts)
     inst_outer_from(a, b, ck + 12)
-    clamp_inst_clip_at(a, b, a[b + 16] + n.x, a[b + 17] + n.y, a[b + 18] + n.x, a[b + 19] + n.y, ck)
-    a[b + 11] = a[b + 11] * look.alpha
-    a[b + 15] = if a[b + 5] == 0.0 || a[b + 5] == 16.0 { a[b + 15] * look.alpha } else { a[b + 15] }
+    clamp_inst_clip_at(a, b, a[b + 16].to_double() + n.x, a[b + 17].to_double() + n.y, a[b + 18].to_double() + n.x, a[b + 19].to_double() + n.y, ck)
+    a[b + 11] = a[b + 11] * alphaf
+    a[b + 15] = if a[b + 5] == 0.0f || a[b + 5] == 16.0f { a[b + 15] * alphaf } else { a[b + 15] }
   }
   self.ninst = i0 + count
   if inst_owners_kept() {
@@ -1779,18 +1833,18 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     let (t, b) = band
     for k in i0..<self.ninst {
       let q = k * inst_size
-      let y0 = dmax(a[q + 1], a[q + 17])
-      let y1 = dmin(a[q + 1] + a[q + 3], a[q + 19])
+      let y0 = dmax(a[q + 1].to_double(), a[q + 17].to_double())
+      let y1 = dmin(a[q + 1].to_double() + a[q + 3].to_double(), a[q + 19].to_double())
       if y1 <= t || y0 >= b {
         continue
       }
       if y0 >= t && y1 <= b {
-        a[q + 11] = 0.0
-        a[q + 15] = if a[q + 5] == 0.0 { 0.0 } else { a[q + 15] }
+        a[q + 11] = 0.0f
+        a[q + 15] = if a[q + 5] == 0.0f { 0.0f } else { a[q + 15] }
       } else if (y0 + y1) / 2.0 < (t + b) / 2.0 {
-        a[q + 19] = dmin(a[q + 19], t)
+        a[q + 19] = dmin(a[q + 19].to_double(), t).to_float()
       } else {
-        a[q + 17] = dmax(a[q + 17], b)
+        a[q + 17] = dmax(a[q + 17].to_double(), b).to_float()
       }
     }
   }

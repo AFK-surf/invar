@@ -967,12 +967,12 @@ test "phase1 draw: drains nested in-frame after_frame in same frame and bounds u
   t.dispose()
 }
 
-test "phase1 check_looks: segs 1e-9 tolerance and NaN rejection" {
-  debug_assert(drawn_same(1.0, 1.0 + 0.5e-9), "within 1e-9 absolute tolerance")
-  debug_assert(!drawn_same(1.0, 1.0 + 2.0e-9), "beyond 1e-9 tolerance rejected")
-  debug_assert(drawn_same(1000.0, 1000.0 + 0.5e-6), "within 1e-9 relative tolerance")
-  debug_assert(!drawn_same(1000.0, 1000.0 + 2.0e-6), "beyond 1e-9 relative tolerance rejected")
-  let nan = 0.0 / 0.0
+test "phase1 check_looks: segs 1e-5 f32 tolerance and NaN rejection" {
+  debug_assert(drawn_same(1.0, (1.0 + 0.5e-5).to_float()), "within 1e-5 absolute tolerance")
+  debug_assert(!drawn_same(1.0, (1.0 + 2.0e-5).to_float()), "beyond 1e-5 tolerance rejected")
+  debug_assert(drawn_same(1000.0, (1000.0 + 0.5e-2).to_float()), "within 1e-5 relative tolerance")
+  debug_assert(!drawn_same(1000.0, (1000.0 + 2.0e-2).to_float()), "beyond 1e-5 relative tolerance rejected")
+  let nan : Float = (0.0 / 0.0).to_float()
   debug_assert(!drawn_same(1.0, nan), "finite vs NaN rejected")
   debug_assert(!drawn_same(nan, 1.0), "NaN vs finite rejected")
   debug_assert(drawn_same(nan, nan), "NaN vs NaN equal")

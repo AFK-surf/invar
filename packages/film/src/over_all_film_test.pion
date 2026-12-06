@@ -216,7 +216,7 @@ fn oaf_has_rect(sc : ui::Scene, ink : Int64, x : Double, y : Double, w : Double,
   let r = ((ink >> 24) & 0xFFL).to_double() / 255.0
   let g = ((ink >> 16) & 0xFFL).to_double() / 255.0
   let b = ((ink >> 8) & 0xFFL).to_double() / 255.0
-  let near = fn(a : Double, e : Double) { (a - e).abs() < 0.002 }
+  let near = fn(a : Float, e : Double) { (a.to_double() - e).abs() < 0.002 }
   let mut i = 0
   while i < sc.ninst {
     let k = i * ui::inst_size

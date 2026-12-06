@@ -842,7 +842,7 @@ fn FakeHost::layer_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
       Option::None => true
     }
   }
-  ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, _inst : FixedArray[Double], count : Int) -> Bool {
+  ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, _inst : FixedArray[Float], count : Int) -> Bool {
     match outside() {
       Some(o) => return (o.layer_render)(id, phys_w, phys_h, scale, _inst, count)
       Option::None => ()
@@ -1480,17 +1480,17 @@ fn FakeHost::drawn_pixels(self : FakeHost, x : Int, y : Int, w : Int, h : Int, o
 ///|
 /// Instances never presented drawn: a live host's, its pictures that host's own as a film draws a frame (film.pion
 /// draw_frame: one it has not, nothing); the fake's every pixel a mid grey, opaque.
-fn FakeHost::drawn_pixels_of(self : FakeHost, inst : FixedArray[Double], count : Int, r : Double, gg : Double, b : Double, scale : Double, w : Int, h : Int, out : FixedArray[Byte]) -> Bool {
+fn FakeHost::drawn_pixels_of(self : FakeHost, inst : FixedArray[Float], count : Int, r : Double, gg : Double, b : Double, scale : Double, w : Int, h : Int, out : FixedArray[Byte]) -> Bool {
   match self.live {
     Some(l) => {
       let len = count * inst_size
-      let mine = FixedArray::make(if len > 0 { len } else { 1 }, 0.0)
+      let mine : FixedArray[Float] = FixedArray::make(if len > 0 { len } else { 1 }, 0.0)
       inst.blit_to(mine, len~)
       for k in 0..<count {
         let at = k * inst_size
         if mine[at + 5] == 4.0 {
           match self.live_images.get(mine[at + 20].to_int()) {
-            Some(id) => mine[at + 20] = id.to_double()
+            Some(id) => mine[at + 20] = Float::from_int(id)
             Option::None => {
               // nothing drawn: a rect of no colour, no border, no blur
               mine[at + 5] = 0.0
@@ -2561,7 +2561,7 @@ fn FakeHost::clipboard_set_image(self : FakeHost, data : Bytes) -> Unit {
 /// Drawn out where a header stands for a group it keeps, as a host draws them (Ctx::flat_from): what a test reads of
 /// the frame reads the instances drawn. Those are the frame's, every one: what a host is handed leaves out what
 /// cannot be seen (h_present, @damage's Damage::occlude), which draws the same.
-fn FakeHost::present(self : FakeHost, _ : FixedArray[Double], _ : Int, _ : Double, _ : Double, _ : Double) -> Unit {
+fn FakeHost::present(self : FakeHost, _ : FixedArray[Float], _ : Int, _ : Double, _ : Double, _ : Double) -> Unit {
   let c = g()
   c.flat_from(0)
   self.frames_on = self.frames_on + 1

@@ -2847,8 +2847,8 @@ let seg_slots : FixedArray[Int] = [0, 2, 3, 4, 6, 7]
 
 // origin: shape.pion:83:1:37:37
 // origin-probes: mbt_idx_probe=85:4
-let seg_inst : FixedArray[Double] = {
-  let a = FixedArray::make(inst_size, 0.0)
+let seg_inst : FixedArray[Float] = {
+  let a : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
   a[5] = 12.0
   a
 }
@@ -3656,7 +3656,7 @@ let view_due_at : signals::Ref[String] = signals::ref_new("")
 
 // origin: view_host.pion:240:1:39:39
 let view_blocks : ByNode[ViewBlock] = ByNode::new()
-let empty_view_inst : FixedArray[Double] = []
+let empty_view_inst : FixedArray[Float] = []
 let weight_regular : Int = 400
 
 // origin: view_host.pion:246:1:53:72
@@ -3870,6 +3870,10 @@ let ride_groups_made : signals::Ref[Int] = signals::ref_new(0)
 // origin: view_ride.pion:275:1:37:37
 let ride_groups_gone : Array[Int] = []
 
+// Process-wide reservation table mirroring the host's shared `groups.h` table across all windows.
+// Kept outside `window_kept` so window B never reuses an ID still active or pending-drop in window A.
+let ride_groups_reserved : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+
 // origin: view_ride.pion:281:1:31:31
 let ride_spans : Array[Int] = []
 
@@ -3895,7 +3899,7 @@ let ride_caps : collections::OrderedMap[Int, Int] = collections::ordered_map_new
 let ride_heads : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: view_ride.pion:1070:1:44:44
-let ride_head_blank : FixedArray[Double] = FixedArray::make(inst_size, 0.0)
+let ride_head_blank : FixedArray[Float] = FixedArray::make(inst_size, 0.0f)
 
 // origin: view_ride.pion:1210:1:31:31
 let ride_holder_after : Int = 2

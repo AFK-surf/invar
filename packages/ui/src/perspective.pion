@@ -462,7 +462,7 @@ struct PerspectiveNodeState {
   mut last_ph : Int
   mut last_scale : Double
   mut last_total : Int
-  mut last_buf : FixedArray[Double]
+  mut last_buf : FixedArray[Float]
   mut last_tex_revs : Array[(Int, Int)]
 }
 
@@ -773,7 +773,7 @@ pub fn perspective_3d(v : view::View, spec : () -> Perspective3D) -> Unit {
     last_ph: 0,
     last_scale: 0.0,
     last_total: -1,
-    last_buf: FixedArray::make(0, 0.0),
+    last_buf: FixedArray::make(0, 0.0f),
     last_tex_revs: [],
   }
   bucket.set(nid, st)
@@ -897,7 +897,7 @@ fn resolve_perspective_tex_id(src : PerspectiveSource) -> Int {
 
 /// Write a single `kind == 17` 3D perspective textured quad into `buf` at offset `b`.
 fn write_perspective_inst(
-  buf : FixedArray[Double],
+  buf : FixedArray[Float],
   b : Int,
   quad : PerspectiveQuad,
   tex_id : Int,
@@ -910,54 +910,54 @@ fn write_perspective_inst(
   clip : (Double, Double, Double, Double),
 ) -> Unit {
   for j in 0..<inst_size {
-    buf[b + j] = 0.0
+    buf[b + j] = 0.0f
   }
   let r = ((tint >> 24) & 0xFFL).to_int().to_double() / 255.0
   let gg = ((tint >> 16) & 0xFFL).to_int().to_double() / 255.0
   let bl = ((tint >> 8) & 0xFFL).to_int().to_double() / 255.0
   let ta = (tint & 0xFFL).to_int().to_double() / 255.0
-  buf[b + 0] = quad.bx
-  buf[b + 1] = quad.by
-  buf[b + 2] = quad.bw
-  buf[b + 3] = quad.bh
-  buf[b + 4] = dmax(0.0, radius)
-  buf[b + 5] = 17.0
-  buf[b + 6] = quad.lw
-  buf[b + 7] = quad.lh
-  buf[b + 8] = r
-  buf[b + 9] = gg
-  buf[b + 10] = bl
-  buf[b + 11] = dclamp(ta * alpha, 0.0, 1.0)
-  buf[b + 12] = uv.0
-  buf[b + 13] = uv.1
-  buf[b + 14] = uv.2
-  buf[b + 15] = uv.3
-  buf[b + 16] = clip.0
-  buf[b + 17] = clip.1
-  buf[b + 18] = clip.2
-  buf[b + 19] = clip.3
-  buf[b + 20] = tex_id.to_double()
-  buf[b + 21] = quad.local_pad
-  buf[b + 22] = dmax(0.0, smooth)
-  buf[b + 23] = 0.0
-  buf[b + 32] = quad.x0
-  buf[b + 33] = quad.y0
-  buf[b + 34] = quad.x1
-  buf[b + 35] = quad.y1
-  buf[b + 36] = quad.x2
-  buf[b + 37] = quad.y2
-  buf[b + 38] = quad.x3
-  buf[b + 39] = quad.y3
-  buf[b + 52] = quad.w0
-  buf[b + 53] = quad.w1
-  buf[b + 54] = quad.w2
-  buf[b + 55] = quad.w3
+  buf[b + 0] = quad.bx.to_float()
+  buf[b + 1] = quad.by.to_float()
+  buf[b + 2] = quad.bw.to_float()
+  buf[b + 3] = quad.bh.to_float()
+  buf[b + 4] = dmax(0.0, radius).to_float()
+  buf[b + 5] = 17.0f
+  buf[b + 6] = quad.lw.to_float()
+  buf[b + 7] = quad.lh.to_float()
+  buf[b + 8] = r.to_float()
+  buf[b + 9] = gg.to_float()
+  buf[b + 10] = bl.to_float()
+  buf[b + 11] = dclamp(ta * alpha, 0.0, 1.0).to_float()
+  buf[b + 12] = uv.0.to_float()
+  buf[b + 13] = uv.1.to_float()
+  buf[b + 14] = uv.2.to_float()
+  buf[b + 15] = uv.3.to_float()
+  buf[b + 16] = clip.0.to_float()
+  buf[b + 17] = clip.1.to_float()
+  buf[b + 18] = clip.2.to_float()
+  buf[b + 19] = clip.3.to_float()
+  buf[b + 20] = tex_id.to_float()
+  buf[b + 21] = quad.local_pad.to_float()
+  buf[b + 22] = dmax(0.0, smooth).to_float()
+  buf[b + 23] = 0.0f
+  buf[b + 32] = quad.x0.to_float()
+  buf[b + 33] = quad.y0.to_float()
+  buf[b + 34] = quad.x1.to_float()
+  buf[b + 35] = quad.y1.to_float()
+  buf[b + 36] = quad.x2.to_float()
+  buf[b + 37] = quad.y2.to_float()
+  buf[b + 38] = quad.x3.to_float()
+  buf[b + 39] = quad.y3.to_float()
+  buf[b + 52] = quad.w0.to_float()
+  buf[b + 53] = quad.w1.to_float()
+  buf[b + 54] = quad.w2.to_float()
+  buf[b + 55] = quad.w3.to_float()
   match radii {
     Some((r0, r1, r2, r3)) => {
-      buf[b + 56] = dmax(0.0, r0)
-      buf[b + 57] = dmax(0.0, r1)
-      buf[b + 58] = dmax(0.0, r2)
-      buf[b + 59] = dmax(0.0, r3)
+      buf[b + 56] = dmax(0.0, r0).to_float()
+      buf[b + 57] = dmax(0.0, r1).to_float()
+      buf[b + 58] = dmax(0.0, r2).to_float()
+      buf[b + 59] = dmax(0.0, r3).to_float()
     }
     Option::None => ()
   }
@@ -1006,73 +1006,75 @@ pub fn Scene::emit_perspective_quad(
 }
 
 /// Shift instance at offset `b` in `buf` by `(dx, dy)` (used to move a captured subtree to `(0, 0)`).
-fn shift_layer_inst(buf : FixedArray[Double], b : Int, dx : Double, dy : Double, seg_delta : Double) -> Unit {
-  let kind = (buf[b + 5] + 0.5).to_int()
+fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double, seg_delta : Double) -> Unit {
+  let kind = (buf[b + 5] + 0.5f).to_int()
   if kind == 12 {
     return
   }
-  buf[b + 0] = buf[b + 0] + dx
-  buf[b + 1] = buf[b + 1] + dy
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
+  buf[b + 0] = buf[b + 0] + dxf
+  buf[b + 1] = buf[b + 1] + dyf
   // Shift finite clip bounds (leaving +/-1e9 sentinel clips untouched).
-  if buf[b + 16].abs() < 1.0e7 { buf[b + 16] = buf[b + 16] + dx }
-  if buf[b + 17].abs() < 1.0e7 { buf[b + 17] = buf[b + 17] + dy }
-  if buf[b + 18].abs() < 1.0e7 { buf[b + 18] = buf[b + 18] + dx }
-  if buf[b + 19].abs() < 1.0e7 { buf[b + 19] = buf[b + 19] + dy }
-  let has_outer = buf[b + 44] != 0.0 || buf[b + 45] != 0.0 || buf[b + 46] != 0.0 || buf[b + 47] != 0.0
+  if buf[b + 16].abs() < 1.0e7f { buf[b + 16] = buf[b + 16] + dxf }
+  if buf[b + 17].abs() < 1.0e7f { buf[b + 17] = buf[b + 17] + dyf }
+  if buf[b + 18].abs() < 1.0e7f { buf[b + 18] = buf[b + 18] + dxf }
+  if buf[b + 19].abs() < 1.0e7f { buf[b + 19] = buf[b + 19] + dyf }
+  let has_outer = buf[b + 44] != 0.0f || buf[b + 45] != 0.0f || buf[b + 46] != 0.0f || buf[b + 47] != 0.0f
   if has_outer {
-    if buf[b + 40].abs() < 1.0e7 { buf[b + 40] = buf[b + 40] + dx }
-    if buf[b + 41].abs() < 1.0e7 { buf[b + 41] = buf[b + 41] + dy }
-    if buf[b + 42].abs() < 1.0e7 { buf[b + 42] = buf[b + 42] + dx }
-    if buf[b + 43].abs() < 1.0e7 { buf[b + 43] = buf[b + 43] + dy }
+    if buf[b + 40].abs() < 1.0e7f { buf[b + 40] = buf[b + 40] + dxf }
+    if buf[b + 41].abs() < 1.0e7f { buf[b + 41] = buf[b + 41] + dyf }
+    if buf[b + 42].abs() < 1.0e7f { buf[b + 42] = buf[b + 42] + dxf }
+    if buf[b + 43].abs() < 1.0e7f { buf[b + 43] = buf[b + 43] + dyf }
   }
   if kind == 11 && seg_delta != 0.0 {
-    buf[b + 12] = buf[b + 12] - seg_delta
+    buf[b + 12] = buf[b + 12] - seg_delta.to_float()
   }
   if kind == 17 {
-    buf[b + 32] = buf[b + 32] + dx
-    buf[b + 33] = buf[b + 33] + dy
-    buf[b + 34] = buf[b + 34] + dx
-    buf[b + 35] = buf[b + 35] + dy
-    buf[b + 36] = buf[b + 36] + dx
-    buf[b + 37] = buf[b + 37] + dy
-    buf[b + 38] = buf[b + 38] + dx
-    buf[b + 39] = buf[b + 39] + dy
+    buf[b + 32] = buf[b + 32] + dxf
+    buf[b + 33] = buf[b + 33] + dyf
+    buf[b + 34] = buf[b + 34] + dxf
+    buf[b + 35] = buf[b + 35] + dyf
+    buf[b + 36] = buf[b + 36] + dxf
+    buf[b + 37] = buf[b + 37] + dyf
+    buf[b + 38] = buf[b + 38] + dxf
+    buf[b + 39] = buf[b + 39] + dyf
   } else {
-    if buf[b + 32] != 0.0 {
-      buf[b + 33] = buf[b + 33] + dx
-      buf[b + 34] = buf[b + 34] + dy
+    if buf[b + 32] != 0.0f {
+      buf[b + 33] = buf[b + 33] + dxf
+      buf[b + 34] = buf[b + 34] + dyf
     }
-    if buf[b + 53] > 0.0 { buf[b + 52] = buf[b + 52] + dy }
-    if buf[b + 55] > 0.0 { buf[b + 54] = buf[b + 54] + dy }
-    if buf[b + 57] > 0.0 { buf[b + 56] = buf[b + 56] + dx }
-    if buf[b + 59] > 0.0 { buf[b + 58] = buf[b + 58] + dx }
+    if buf[b + 53] > 0.0f { buf[b + 52] = buf[b + 52] + dyf }
+    if buf[b + 55] > 0.0f { buf[b + 54] = buf[b + 54] + dyf }
+    if buf[b + 57] > 0.0f { buf[b + 56] = buf[b + 56] + dxf }
+    if buf[b + 59] > 0.0f { buf[b + 58] = buf[b + 58] + dxf }
   }
 }
 
 /// Apply saved 24-float `outer_clip` and optional 12-float `outer_clip_out` to instance at `b`.
 fn apply_saved_clips_to_inst(
-  s : FixedArray[Double],
+  s : FixedArray[Float],
   b : Int,
   outer_clip : FixedArray[Double],
   outer_clip_out : Option[FixedArray[Double]],
 ) -> Unit {
-  s[b + 16] = outer_clip[0]
-  s[b + 17] = outer_clip[1]
-  s[b + 18] = outer_clip[2]
-  s[b + 19] = outer_clip[3]
+  s[b + 16] = outer_clip[0].to_float()
+  s[b + 17] = outer_clip[1].to_float()
+  s[b + 18] = outer_clip[2].to_float()
+  s[b + 19] = outer_clip[3].to_float()
   for j in 0..<8 {
-    s[b + 24 + j] = outer_clip[4 + j]
+    s[b + 24 + j] = outer_clip[4 + j].to_float()
   }
   let has_outer = outer_clip[16] > 0.0 || outer_clip[17] > 0.0 || outer_clip[18] > 0.0 || outer_clip[19] > 0.0
   if has_outer {
     for j in 0..<12 {
-      s[b + 40 + j] = outer_clip[12 + j]
+      s[b + 40 + j] = outer_clip[12 + j].to_float()
     }
   } else {
     match outer_clip_out {
       Some(co) => {
         for j in 0..<12 {
-          s[b + 40 + j] = co[j]
+          s[b + 40 + j] = co[j].to_float()
         }
       }
       Option::None => ()
@@ -1083,7 +1085,7 @@ fn apply_saved_clips_to_inst(
 /// Restore saved ancestor clip and clip_out onto flat fallback instances `[k0 .. end)`
 /// that were painted under `push_unclipped()`.
 fn restore_outer_clips_range(
-  s : FixedArray[Double],
+  s : FixedArray[Float],
   k0 : Int,
   end : Int,
   outer_clip : FixedArray[Double],
@@ -1091,36 +1093,40 @@ fn restore_outer_clips_range(
 ) -> Unit {
   let has_oc_rounded = outer_clip[4] > 0.0 || outer_clip[5] > 0.0 || outer_clip[6] > 0.0 || outer_clip[7] > 0.0
   let has_oc_outer = outer_clip[16] > 0.0 || outer_clip[17] > 0.0 || outer_clip[18] > 0.0 || outer_clip[19] > 0.0
+  let oc0 = outer_clip[0].to_float()
+  let oc1 = outer_clip[1].to_float()
+  let oc2 = outer_clip[2].to_float()
+  let oc3 = outer_clip[3].to_float()
   for i in k0..<end {
     let b = i * inst_size
-    let k = (s[b + 5] + 0.5).to_int()
+    let k = (s[b + 5] + 0.5f).to_int()
     if k == 12 || k == 14 || k == 15 {
       continue
     }
-    if s[b + 16] <= -1.0e8 && s[b + 17] <= -1.0e8 && s[b + 18] >= 1.0e8 && s[b + 19] >= 1.0e8 {
+    if s[b + 16] <= -1.0e8f && s[b + 17] <= -1.0e8f && s[b + 18] >= 1.0e8f && s[b + 19] >= 1.0e8f {
       apply_saved_clips_to_inst(s, b, outer_clip, outer_clip_out)
       continue
     }
-    if outer_clip[0] > s[b + 16] { s[b + 16] = outer_clip[0] }
-    if outer_clip[1] > s[b + 17] { s[b + 17] = outer_clip[1] }
-    if outer_clip[2] < s[b + 18] { s[b + 18] = outer_clip[2] }
-    if outer_clip[3] < s[b + 19] { s[b + 19] = outer_clip[3] }
-    let child_has_orc = s[b + 44] != 0.0 || s[b + 45] != 0.0 || s[b + 46] != 0.0 || s[b + 47] != 0.0
+    if oc0 > s[b + 16] { s[b + 16] = oc0 }
+    if oc1 > s[b + 17] { s[b + 17] = oc1 }
+    if oc2 < s[b + 18] { s[b + 18] = oc2 }
+    if oc3 < s[b + 19] { s[b + 19] = oc3 }
+    let child_has_orc = s[b + 44] != 0.0f || s[b + 45] != 0.0f || s[b + 46] != 0.0f || s[b + 47] != 0.0f
     if !child_has_orc && has_oc_rounded {
       for j in 0..<12 {
-        s[b + 40 + j] = outer_clip[j]
+        s[b + 40 + j] = outer_clip[j].to_float()
       }
     } else if !child_has_orc && has_oc_outer {
       for j in 0..<12 {
-        s[b + 40 + j] = outer_clip[12 + j]
+        s[b + 40 + j] = outer_clip[12 + j].to_float()
       }
     }
-    let now_has_orc = s[b + 44] != 0.0 || s[b + 45] != 0.0 || s[b + 46] != 0.0 || s[b + 47] != 0.0
+    let now_has_orc = s[b + 44] != 0.0f || s[b + 45] != 0.0f || s[b + 46] != 0.0f || s[b + 47] != 0.0f
     if !now_has_orc {
       match outer_clip_out {
         Some(co) => {
           for j in 0..<12 {
-            s[b + 40 + j] = co[j]
+            s[b + 40 + j] = co[j].to_float()
           }
         }
         Option::None => ()
@@ -1181,7 +1187,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
   let seg_n = seg_floats / 4
   let seg_insts = if seg_n > 0 { (seg_n + 5) / 6 } else { 0 }
   let total = sub_n + seg_insts
-  let buf = FixedArray::make(total * inst_size, 0.0)
+  let buf = FixedArray::make(total * inst_size, 0.0f)
   let dx = -at.x
   let dy = -at.y
   let seg_delta = at.seg0.to_double()
@@ -1193,8 +1199,10 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
     for j in 0..<inst_size {
       buf[dst_b + j] = self.inst[src_b + j]
     }
-    let ik = (buf[dst_b + 5] + 0.5).to_int()
-    let tid = (buf[dst_b + 20] + 0.5).to_int()
+    let ik = (buf[dst_b + 5] + 0.5f).to_int()
+    // Slot 20 holds `tex_id` (up to `layer_tex_base + shader_id_min ≈ 1.15e7`, in `[2^23, 2^24)` where f32 ULP is 1.0);
+    // widen to f64 before adding `0.5` so odd integer texture IDs are never rounded up by +1 in f32.
+    let tid = (buf[dst_b + 20].to_double() + 0.5).to_int()
     if (ik == 4 || ik == 17 || ik == 9) && tid >= hostapi::stream_tex_base {
       // Streams, native view holes, and manual `Scene::emit_layer` IDs (< snapshot_id_min) can mutate
       // outside framework rev tracking; snapshot/perspective/shader bands use exact `layer_tex_revs`.

@@ -37,7 +37,7 @@ pub fn Tester::frame_export(self : Tester) -> Array[String] {
     let d = "0123456789abcdef"
     utf16::slice(d, n / 16, n / 16 + 1) + utf16::slice(d, n % 16, n % 16 + 1)
   }
-  let kind_of = fn(k : Double) -> String {
+  let kind_of = fn(k : Float) -> String {
     match k.to_int() {
       0 => "rect"
       1 => "glyph"
@@ -61,7 +61,7 @@ pub fn Tester::frame_export(self : Tester) -> Array[String] {
     }
   }
   let line = fn(kind : String, x0 : Double, y0 : Double, x1 : Double, y1 : Double, b : Int, by : String, words : String) {
-    "\{kind} \{half(x0)} \{half(y0)} \{half(x1 - x0)} \{half(y1 - y0)} #\{hex(a[b + 8])}\{hex(a[b + 9])}\{hex(a[b + 10])} a=\{hex(a[b + 11])} r=\{half(a[b + 36])},\{half(a[b + 37])},\{half(a[b + 38])},\{half(a[b + 39])} clip=\{half(a[b + 16])},\{half(a[b + 17])},\{half(a[b + 18])},\{half(a[b + 19])} by=\{by}" +
+    "\{kind} \{half(x0)} \{half(y0)} \{half(x1 - x0)} \{half(y1 - y0)} #\{hex(a[b + 8].to_double())}\{hex(a[b + 9].to_double())}\{hex(a[b + 10].to_double())} a=\{hex(a[b + 11].to_double())} r=\{half(a[b + 36].to_double())},\{half(a[b + 37].to_double())},\{half(a[b + 38].to_double())},\{half(a[b + 39].to_double())} clip=\{half(a[b + 16].to_double())},\{half(a[b + 17].to_double())},\{half(a[b + 18].to_double())},\{half(a[b + 19].to_double())} by=\{by}" +
     (if words != "" { " \"" + words + "\"" } else { "" })
   }
   let out : Array[String] = []
@@ -70,21 +70,21 @@ pub fn Tester::frame_export(self : Tester) -> Array[String] {
     let b = k * inst_size
     let kind = a[b + 5]
     // (a frame's shapes' pieces: what its shapes are drawn of, said by the shapes)
-    if kind == 12.0 {
+    if kind == 12.0f {
       k = k + 1
       continue
     }
     let (by, words) = by_of(k)
-    if kind == 1.0 {
+    if kind == 1.0f {
       // (a run of glyphs, of one that drew them, in one colour and one clip: one line, its box all of theirs)
-      let mut x0 = a[b]
-      let mut y0 = a[b + 1]
-      let mut x1 = a[b] + a[b + 2]
-      let mut y1 = a[b + 1] + a[b + 3]
+      let mut x0 = a[b].to_double()
+      let mut y0 = a[b + 1].to_double()
+      let mut x1 = x0 + a[b + 2].to_double()
+      let mut y1 = y0 + a[b + 3].to_double()
       let mut j = k + 1
       while j < c.ninst {
         let q = j * inst_size
-        if a[q + 5] != 1.0 || by_of(j).0 != by {
+        if a[q + 5] != 1.0f || by_of(j).0 != by {
           break
         }
         let mut same = true
@@ -96,16 +96,22 @@ pub fn Tester::frame_export(self : Tester) -> Array[String] {
         if !same {
           break
         }
-        x0 = if a[q] < x0 { a[q] } else { x0 }
-        y0 = if a[q + 1] < y0 { a[q + 1] } else { y0 }
-        x1 = if a[q] + a[q + 2] > x1 { a[q] + a[q + 2] } else { x1 }
-        y1 = if a[q + 1] + a[q + 3] > y1 { a[q + 1] + a[q + 3] } else { y1 }
+        let qx = a[q].to_double()
+        let qy = a[q + 1].to_double()
+        let qx1 = qx + a[q + 2].to_double()
+        let qy1 = qy + a[q + 3].to_double()
+        x0 = if qx < x0 { qx } else { x0 }
+        y0 = if qy < y0 { qy } else { y0 }
+        x1 = if qx1 > x1 { qx1 } else { x1 }
+        y1 = if qy1 > y1 { qy1 } else { y1 }
         j = j + 1
       }
       out.push(line("glyphs", x0, y0, x1, y1, b, by, words))
       k = j
     } else {
-      out.push(line(kind_of(kind), a[b], a[b + 1], a[b] + a[b + 2], a[b + 1] + a[b + 3], b, by, ""))
+      let bx = a[b].to_double()
+      let by0 = a[b + 1].to_double()
+      out.push(line(kind_of(kind), bx, by0, bx + a[b + 2].to_double(), by0 + a[b + 3].to_double(), b, by, ""))
       k = k + 1
     }
   }

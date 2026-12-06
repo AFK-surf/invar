@@ -345,7 +345,7 @@ fn effective_glass(gl : paint::Glass, contrast : Bool) -> paint::Glass {
     if a_frac <= 0.12 {
       0.0
     } else {
-      dmax(14.0 * ((a_frac - 0.12) / 0.88) * 0.5, 0.01)
+      dmax(14.0 * ((a_frac - 0.12) / 0.88) * 0.5, 0.0101)
     }
   } else if gl.blur < 14.0 {
     gl.blur + (14.0 - gl.blur) * mix
@@ -361,13 +361,13 @@ fn effective_glass(gl : paint::Glass, contrast : Bool) -> paint::Glass {
 }
 
 ///|
-fn rects_meet_by(a : Int, b : Int, inst : FixedArray[Double], pad : Double) -> Bool {
+fn rects_meet_by(a : Int, b : Int, inst : FixedArray[Float], pad : Double) -> Bool {
   let pa = a * inst_size
   let pb = b * inst_size
-  inst[pa] - pad < inst[pb] + inst[pb + 2] + pad &&
-  inst[pb] - pad < inst[pa] + inst[pa + 2] + pad &&
-  inst[pa + 1] - pad < inst[pb + 1] + inst[pb + 3] + pad &&
-  inst[pb + 1] - pad < inst[pa + 1] + inst[pa + 3] + pad
+  inst[pa].to_double() - pad < inst[pb].to_double() + inst[pb + 2].to_double() + pad &&
+  inst[pb].to_double() - pad < inst[pa].to_double() + inst[pa + 2].to_double() + pad &&
+  inst[pa + 1].to_double() - pad < inst[pb + 1].to_double() + inst[pb + 3].to_double() + pad &&
+  inst[pb + 1].to_double() - pad < inst[pa + 1].to_double() + inst[pa + 3].to_double() + pad
 }
 
 ///|
@@ -412,21 +412,21 @@ fn Ctx::glass_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, r
   }, alpha)
   let b = (self.ninst - 1) * inst_size
   let a = self.inst
-  a[b + 21] = if gl.refraction > 0.0 { gl.refraction } else { 0.0 }
-  a[b + 22] = if gl.liquid {
+  a[b + 21] = (if gl.refraction > 0.0 { gl.refraction } else { 0.0 }).to_float()
+  a[b + 22] = (if gl.liquid {
     gl.chroma
   } else if gl.progressive {
     -1.0
   } else {
     0.0
-  }
-  a[b + 23] = if gl.liquid && gl.merge <= 0.0 && gl.tail != 0 {
+  }).to_float()
+  a[b + 23] = (if gl.liquid && gl.merge <= 0.0 && gl.tail != 0 {
     if gl.tail > 0 { -1.0 } else { -2.0 }
-  } else if !gl.liquid && gl.tail != 0 && a[b + 21] == 0.0 && a[b + 22] == 0.0 {
+  } else if !gl.liquid && gl.tail != 0 && a[b + 21] == 0.0f && a[b + 22] == 0.0f {
     if gl.tail > 0 { -1.0 } else { -2.0 }
   } else {
     gl.merge
-  }
+  }).to_float()
 }
 
 ///|
@@ -468,21 +468,21 @@ fn glass_ride_blocks(group : Int, first : Int, count : Int, dx : Double, dy : Do
       let end = first + count
       while i < end {
         let p = i * inst_size
-        let ik = ra[p + 5]
+        let ik = ra[p + 5].to_double()
         if ik == 13.0 {
-          let sub_n = ra[p + 14].to_int()
-          if glass_ride_blocks(ra[p + 12].to_int(), ra[p + 13].to_int(), sub_n, dx + ra[p], dy + ra[p + 1], kx0, ky0, kx1, ky1) {
+          let sub_n = ra[p + 14].to_double().to_int()
+          if glass_ride_blocks(ra[p + 12].to_double().to_int(), ra[p + 13].to_double().to_int(), sub_n, dx + ra[p].to_double(), dy + ra[p + 1].to_double(), kx0, ky0, kx1, ky1) {
             return true
           }
           i = i + (if sub_n > 0 { sub_n } else { 1 })
           continue
         }
-        if ik != 2.0 && ik != 12.0 && ra[p + 2] > 0.0 && ra[p + 3] > 0.0 {
+        if ik != 2.0 && ik != 12.0 && ra[p + 2] > 0.0f && ra[p + 3] > 0.0f {
           let tp = inst_tail_pad(ra, p)
-          let ix0 = ra[p] + dx - tp
-          let iy0 = ra[p + 1] + dy - tp
-          let ix1 = ra[p] + dx + ra[p + 2] + tp
-          let iy1 = ra[p + 1] + dy + ra[p + 3] + tp
+          let ix0 = ra[p].to_double() + dx - tp
+          let iy0 = ra[p + 1].to_double() + dy - tp
+          let ix1 = ra[p].to_double() + dx + ra[p + 2].to_double() + tp
+          let iy1 = ra[p + 1].to_double() + dy + ra[p + 3].to_double() + tp
           if ix0 < kx1 && kx0 < ix1 && iy0 < ky1 && ky0 < iy1 {
             return true
           }
@@ -494,38 +494,38 @@ fn glass_ride_blocks(group : Int, first : Int, count : Int, dx : Double, dy : Do
   }
 }
 
-fn inst_tail_pad(a : FixedArray[Double], p : Int) -> Double {
-  let ik = a[p + 5]
-  if (ik == 6.0 && a[p + 23] < -0.5) || ((ik == 0.0 || ik == 5.0) && a[p + 21] == 0.0 && a[p + 22] == 0.0 && a[p + 23] < -0.5 && a[p + 23] > -2.5) {
+fn inst_tail_pad(a : FixedArray[Float], p : Int) -> Double {
+  let ik = a[p + 5].to_double()
+  if (ik == 6.0 && a[p + 23].to_double() < -0.5) || ((ik == 0.0 || ik == 5.0) && a[p + 21] == 0.0f && a[p + 22] == 0.0f && a[p + 23].to_double() < -0.5 && a[p + 23].to_double() > -2.5) {
     8.0
   } else {
     0.0
   }
 }
 
-fn glass_tail_overlaps(a : FixedArray[Double], j : Int, k : Int, pad : Double) -> Bool {
+fn glass_tail_overlaps(a : FixedArray[Float], j : Int, k : Int, pad : Double) -> Bool {
   let pj = j * inst_size
   let pk = k * inst_size
   let jp = pad + inst_tail_pad(a, pj)
   let kp = pad + inst_tail_pad(a, pk)
-  (a[pj] - jp) < (a[pk] + a[pk + 2] + kp) &&
-  (a[pk] - kp) < (a[pj] + a[pj + 2] + jp) &&
-  (a[pj + 1] - jp) < (a[pk + 1] + a[pk + 3] + kp) &&
-  (a[pk + 1] - kp) < (a[pj + 1] + a[pj + 3] + jp)
+  (a[pj].to_double() - jp) < (a[pk].to_double() + a[pk + 2].to_double() + kp) &&
+  (a[pk].to_double() - kp) < (a[pj].to_double() + a[pj + 2].to_double() + jp) &&
+  (a[pj + 1].to_double() - jp) < (a[pk + 1].to_double() + a[pk + 3].to_double() + kp) &&
+  (a[pk + 1].to_double() - kp) < (a[pj + 1].to_double() + a[pj + 3].to_double() + jp)
 }
 
 ///|
 /// Whether glass instance `k` can safely reuse an earlier capture run starting at `first` (tagged `run_tag`, spanning
 /// vertical range `[y0, y1]`): within 64pt vertically and not occluded by any non-shadow geometry drawn between `first`
 /// and `k`.
-fn glass_local_share_ok(a : FixedArray[Double], k : Int, first : Int, run_tag : Double, y0 : Double, y1 : Double) -> Bool {
+fn glass_local_share_ok(a : FixedArray[Float], k : Int, first : Int, run_tag : Double, y0 : Double, y1 : Double) -> Bool {
   let b = k * inst_size
   let kp = inst_tail_pad(a, b)
-  let same_pad = if a[b + 5] == 6.0 && a[b + 23] <= 0.0 { 2.0 } else { 0.0 }
-  let kx0 = a[b] - kp
-  let ky0 = a[b + 1] - kp
-  let kx1 = a[b] + a[b + 2] + kp
-  let ky1 = a[b + 1] + a[b + 3] + kp
+  let same_pad = if a[b + 5] == 6.0f && a[b + 23] <= 0.0f { 2.0 } else { 0.0 }
+  let kx0 = a[b].to_double() - kp
+  let ky0 = a[b + 1].to_double() - kp
+  let kx1 = a[b].to_double() + a[b + 2].to_double() + kp
+  let ky1 = a[b + 1].to_double() + a[b + 3].to_double() + kp
   let dy_gap = dmax(0.0, dmax(ky0 - y1, y0 - ky1))
   if dy_gap > 64.0 {
     return false
@@ -533,10 +533,10 @@ fn glass_local_share_ok(a : FixedArray[Double], k : Int, first : Int, run_tag : 
   let mut j = first
   while j < k {
     let pj = j * inst_size
-    let jk = a[pj + 5]
+    let jk = a[pj + 5].to_double()
     if jk == 13.0 {
-      let sub_n = a[pj + 14].to_int()
-      if glass_ride_blocks(a[pj + 12].to_int(), a[pj + 13].to_int(), sub_n, a[pj], a[pj + 1], kx0, ky0, kx1, ky1) {
+      let sub_n = a[pj + 14].to_double().to_int()
+      if glass_ride_blocks(a[pj + 12].to_double().to_int(), a[pj + 13].to_double().to_int(), sub_n, a[pj].to_double(), a[pj + 1].to_double(), kx0, ky0, kx1, ky1) {
         return false
       }
       j = j + (if sub_n > 0 { sub_n } else { 1 })
@@ -544,9 +544,9 @@ fn glass_local_share_ok(a : FixedArray[Double], k : Int, first : Int, run_tag : 
     }
     if jk != 2.0 &&
     jk != 12.0 &&
-    a[pj + 2] > 0.0 &&
-    a[pj + 3] > 0.0 {
-      if a[pj + 20] != run_tag {
+    a[pj + 2] > 0.0f &&
+    a[pj + 3] > 0.0f {
+      if a[pj + 20].to_double() != run_tag {
         if glass_tail_overlaps(a, j, k, 0.0) {
           return false
         }
@@ -567,12 +567,12 @@ fn glass_local_share_ok(a : FixedArray[Double], k : Int, first : Int, run_tag : 
 fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit {
   let b = k * inst_size
   let a = self.inst
-  let kind = a[b + 5]
-  let blur = a[b + 7]
+  let kind = a[b + 5].to_double()
+  let blur = a[b + 7].to_double()
   // For liquid glass (kind 6), a negative slot 7 encodes clear-lens optical zoom (-(zoom - 1.0)) with effective blur 0.0.
   let eff_blur = if liquid && blur < 0.0 { 0.0 } else { blur }
-  let is_single_liquid = liquid && a[b + 23] <= 0.0
-  let is_progressive = !liquid && a[b + 22] < -0.5
+  let is_single_liquid = liquid && a[b + 23] <= 0.0f
+  let is_progressive = !liquid && a[b + 22].to_double() < -0.5
   if shares && !liquid && !is_progressive && glass_paint.frost_run != 0 {
     if glass_paint.material == Frosted {
       if eff_blur >= 0.0 &&
@@ -580,9 +580,9 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
       glass_paint.frost_first >= 0 {
         let run_tag = -glass_paint.frost_run.to_double()
         if glass_local_share_ok(a, k, glass_paint.frost_first, run_tag, glass_paint.frost_y0, glass_paint.frost_y1) {
-          a[b + 20] = run_tag
-          glass_paint.frost_y0 = dmin(glass_paint.frost_y0, a[b + 1])
-          glass_paint.frost_y1 = dmax(glass_paint.frost_y1, a[b + 1] + a[b + 3])
+          a[b + 20] = run_tag.to_float()
+          glass_paint.frost_y0 = dmin(glass_paint.frost_y0, a[b + 1].to_double())
+          glass_paint.frost_y1 = dmax(glass_paint.frost_y1, a[b + 1].to_double() + a[b + 3].to_double())
           return
         }
       }
@@ -593,11 +593,11 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
         let kp = inst_tail_pad(a, b)
         for j in glass_paint.frost_first..<k {
           let pj = j * inst_size
-          let jk = a[pj + 5]
+          let jk = a[pj + 5].to_double()
           if jk != 2.0 &&
           jk != 12.0 &&
-          a[pj + 2] > 0.0 &&
-          a[pj + 3] > 0.0 &&
+          a[pj + 2] > 0.0f &&
+          a[pj + 3] > 0.0f &&
           (kp > 0.0 || inst_tail_pad(a, pj) > 0.0) &&
           glass_tail_overlaps(a, j, k, 0.0) {
             tail_conflict = true
@@ -606,7 +606,7 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
         }
       }
       if !tail_conflict {
-        a[b + 20] = -glass_paint.frost_run.to_double()
+        a[b + 20] = (-glass_paint.frost_run).to_float()
         return
       }
     }
@@ -619,9 +619,9 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
   glass_paint.liquid_first >= 0 {
     let run_tag = -glass_paint.liquid_run.to_double()
     if glass_local_share_ok(a, k, glass_paint.liquid_first, run_tag, glass_paint.liquid_y0, glass_paint.liquid_y1) {
-      a[b + 20] = run_tag
-      glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, a[b + 1])
-      glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, a[b + 1] + a[b + 3])
+      a[b + 20] = run_tag.to_float()
+      glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, a[b + 1].to_double())
+      glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, a[b + 1].to_double() + a[b + 3].to_double())
       return
     }
   }
@@ -629,10 +629,10 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
   // the same blur, not over it, and (merged liquid) a group of fewer than 8; frosted glass
   // contained (blur below 0) or progressive (slot 22 < -0.5) takes a capture of its own
   let prev = glass_paint.run_start + glass_paint.run_len
-  let prev_is_single = liquid && k > 0 && a[(k - 1) * inst_size + 23] <= 0.0
-  let prev_is_progressive = !liquid && k > 0 && a[(k - 1) * inst_size + 22] < -0.5
+  let prev_is_single = liquid && k > 0 && a[(k - 1) * inst_size + 23] <= 0.0f
+  let prev_is_progressive = !liquid && k > 0 && a[(k - 1) * inst_size + 22].to_double() < -0.5
   let prev_eff_blur = if k > 0 {
-    let pb = a[(k - 1) * inst_size + 7]
+    let pb = a[(k - 1) * inst_size + 7].to_double()
     if liquid && pb < 0.0 { 0.0 } else { pb }
   } else {
     0.0
@@ -642,7 +642,7 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
   !is_progressive &&
   !prev_is_progressive &&
   eff_blur >= 0.0 &&
-  a[(k - 1) * inst_size + 5] == kind &&
+  a[(k - 1) * inst_size + 5].to_double() == kind &&
   prev_eff_blur == eff_blur &&
   (!liquid ||
     (is_single_liquid && prev_is_single) ||
@@ -650,8 +650,8 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
   if same && (!liquid || is_single_liquid) {
     let pad = if is_single_liquid { 2.0 } else { 0.0 }
     if is_single_liquid && glass_paint.liquid_run == glass_paint.run && glass_paint.liquid_first >= 0 {
-      let ky0 = a[b + 1]
-      let ky1 = ky0 + a[b + 3]
+      let ky0 = a[b + 1].to_double()
+      let ky1 = ky0 + a[b + 3].to_double()
       let dy_gap = dmax(0.0, dmax(ky0 - glass_paint.liquid_y1, glass_paint.liquid_y0 - ky1))
       if dy_gap > 64.0 {
         same = false
@@ -669,12 +669,12 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
   if same {
     glass_paint.run_len = glass_paint.run_len + 1
     if !liquid && !is_progressive && glass_paint.frost_run == glass_paint.run {
-      glass_paint.frost_y0 = dmin(glass_paint.frost_y0, a[b + 1])
-      glass_paint.frost_y1 = dmax(glass_paint.frost_y1, a[b + 1] + a[b + 3])
+      glass_paint.frost_y0 = dmin(glass_paint.frost_y0, a[b + 1].to_double())
+      glass_paint.frost_y1 = dmax(glass_paint.frost_y1, a[b + 1].to_double() + a[b + 3].to_double())
     }
     if is_single_liquid && glass_paint.liquid_run == glass_paint.run {
-      glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, a[b + 1])
-      glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, a[b + 1] + a[b + 3])
+      glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, a[b + 1].to_double())
+      glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, a[b + 1].to_double() + a[b + 3].to_double())
     }
   } else {
     glass_paint.run = glass_paint.run + 1
@@ -684,22 +684,22 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
       glass_paint.frost_run = glass_paint.run
       glass_paint.frost_blur = eff_blur
       glass_paint.frost_first = k
-      glass_paint.frost_y0 = a[b + 1]
-      glass_paint.frost_y1 = a[b + 1] + a[b + 3]
+      glass_paint.frost_y0 = a[b + 1].to_double()
+      glass_paint.frost_y1 = a[b + 1].to_double() + a[b + 3].to_double()
       glass_paint.liquid_run = 0
       glass_paint.liquid_first = -1
     } else if is_single_liquid && eff_blur >= 0.0 {
       glass_paint.liquid_run = glass_paint.run
       glass_paint.liquid_blur = eff_blur
       glass_paint.liquid_first = k
-      glass_paint.liquid_y0 = a[b + 1]
-      glass_paint.liquid_y1 = a[b + 1] + a[b + 3]
+      glass_paint.liquid_y0 = a[b + 1].to_double()
+      glass_paint.liquid_y1 = a[b + 1].to_double() + a[b + 3].to_double()
     } else {
       glass_paint.liquid_run = 0
       glass_paint.liquid_first = -1
     }
   }
-  a[b + 20] = -glass_paint.run.to_double()
+  a[b + 20] = (-glass_paint.run).to_float()
 }
 
 ///|
@@ -752,9 +752,9 @@ fn Ctx::paint_glass(self : Ctx, n : Node, gl : paint::Glass, alpha : Double) -> 
     self.corners_last(n)
     if gl.tail != 0 {
       let b = (self.ninst - 1) * inst_size
-      self.inst[b + 21] = 0.0
-      self.inst[b + 22] = 0.0
-      self.inst[b + 23] = if gl.tail > 0 { -1.0 } else { -2.0 }
+      self.inst[b + 21] = 0.0f
+      self.inst[b + 22] = 0.0f
+      self.inst[b + 23] = if gl.tail > 0 { -1.0f } else { -2.0f }
     }
     return
   }

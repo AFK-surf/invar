@@ -881,8 +881,8 @@ test "lg_droplet_role_unscaled_at_strength_and_accessibility_priority" {
       if sc.inst[b + 5].to_int() == 6 {
         let exp_slot7 = recipes[found].1
         let exp_refract = recipes[found].2 * s
-        debug_assert((sc.inst[b + 7] - exp_slot7).abs() < 0.001, "droplet_role slot 7 must stay unscaled at strength=\{s}")
-        debug_assert((sc.inst[b + 21] - exp_refract).abs() < 0.01, "slot 21 refraction must scale proportionally at strength=\{s}")
+        debug_assert((sc.inst[b + 7].to_double() - exp_slot7).abs() < 0.001, "droplet_role slot 7 must stay unscaled at strength=\{s}")
+        debug_assert((sc.inst[b + 21].to_double() - exp_refract).abs() < 0.01, "slot 21 refraction must scale proportionally at strength=\{s}")
         found += 1
       }
       k += 1
@@ -958,11 +958,11 @@ test "lg_droplet_role_unscaled_at_strength_and_accessibility_priority" {
       let b = k * 60
       if sc.inst[b + 5].to_int() == 6 && sc.inst[b + 7] < 0.0 {
         debug_assert(
-          (sc.inst[b + 7] - exp_slot7).abs() < 0.001,
+          (sc.inst[b + 7].to_double() - exp_slot7).abs() < 0.001,
           "\{label} pressed lens slot 7 must be \{exp_slot7} (got \{sc.inst[b + 7]})",
         )
         debug_assert(
-          (sc.inst[b + 21] - exp_slot21).abs() < 0.05,
+          (sc.inst[b + 21].to_double() - exp_slot21).abs() < 0.05,
           "\{label} pressed lens slot 21 refraction must be \{exp_slot21} (got \{sc.inst[b + 21]})",
         )
         found += 1

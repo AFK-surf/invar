@@ -52,7 +52,7 @@ fn d88_ref_slot_is(kind : Int, j : Int) -> Int {
   }
 }
 
-fn d88_ref_pair_step(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Option[(Double, Double)] {
+fn d88_ref_pair_step(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Option[(Double, Double)] {
   let oa = ka * inst_size
   let ob = kb * inst_size
   let kind = b[ob + 5].to_int()
@@ -63,8 +63,8 @@ fn d88_ref_pair_step(a : FixedArray[Double], ka : Int, b : FixedArray[Double], k
   let mut ink = 0.0
   let mut any = false
   for j in 0..<inst_size {
-    let u = a[oa + j]
-    let v = b[ob + j]
+    let u = a[oa + j].to_double()
+    let v = b[ob + j].to_double()
     if u == v {
       continue
     }
@@ -86,34 +86,34 @@ fn d88_ref_pair_step(a : FixedArray[Double], ka : Int, b : FixedArray[Double], k
   if !any {
     return None
   }
-  let ax = a[oa]
-  let ay = a[oa + 1]
-  let aw = a[oa + 2]
-  let ah = a[oa + 3]
-  let bx = b[ob]
-  let by = b[ob + 1]
-  let w = b[ob + 2]
-  let h = b[ob + 3]
+  let ax = a[oa].to_double()
+  let ay = a[oa + 1].to_double()
+  let aw = a[oa + 2].to_double()
+  let ah = a[oa + 3].to_double()
+  let bx = b[ob].to_double()
+  let by = b[ob + 1].to_double()
+  let w = b[ob + 2].to_double()
+  let h = b[ob + 3].to_double()
   far = dmax(far, dmax(dmax((bx - ax).abs(), (by - ay).abs()), dmax((bx + w - ax - aw).abs(), (by + h - ay - ah).abs())))
   if kind == 10 {
     for e in 0..<2 {
-      let sx = b[ob + 12 + 2 * e]
-      let sy = b[ob + 13 + 2 * e]
-      far = dmax(far, dmax(((sx - a[oa + 12 + 2 * e]) * w).abs(), ((sy - a[oa + 13 + 2 * e]) * h).abs()))
+      let sx = b[ob + 12 + 2 * e].to_double()
+      let sy = b[ob + 13 + 2 * e].to_double()
+      far = dmax(far, dmax(((sx - a[oa + 12 + 2 * e].to_double()) * w).abs(), ((sy - a[oa + 13 + 2 * e].to_double()) * h).abs()))
     }
   }
-  let turn = (b[ob + 32] - a[oa + 32]).abs()
+  let turn = (b[ob + 32].to_double() - a[oa + 32].to_double()).abs()
   if turn > 0.0 {
-    let px = b[ob + 33]
-    let py = b[ob + 34]
+    let px = b[ob + 33].to_double()
+    let py = b[ob + 34].to_double()
     let reach = if kind == 10 {
       let mut rr = 0.0
       for e in 0..<2 {
-        let sx = b[ob + 12 + 2 * e]
-        let sy = b[ob + 13 + 2 * e]
+        let sx = b[ob + 12 + 2 * e].to_double()
+        let sy = b[ob + 13 + 2 * e].to_double()
         let dx = bx + sx * w - px
         let dy = by + sy * h - py
-        rr = dmax(rr, (dx * dx + dy * dy).sqrt() + b[ob + 4])
+        rr = dmax(rr, (dx * dx + dy * dy).sqrt() + b[ob + 4].to_double())
       }
       rr
     } else {
@@ -129,10 +129,10 @@ fn d88_ref_pair_step(a : FixedArray[Double], ka : Int, b : FixedArray[Double], k
 }
 
 test "perf88: same_pair_diff returns exact 8-slot chunk offset across all 60 slots and NaN" {
-  let a = FixedArray::make(inst_size * 2, 0.0)
-  let b = FixedArray::make(inst_size * 2, 0.0)
+  let a = make_floats(inst_size * 2, f0)
+  let b = make_floats(inst_size * 2, f0)
   for j in 0..<inst_size {
-    let v = (j + 1).to_double() * 0.5
+    let v = ((j + 1).to_double() * 0.5).to_float()
     a[j] = v
     b[inst_size + j] = v
   }
@@ -153,20 +153,20 @@ test "perf88: same_pair_diff returns exact 8-slot chunk offset across all 60 slo
   d88_check(same_pair_diff(a, 0, b, 1) == 56, "chunk 56 must report when earlier chunk matches")
   // NaN always differs.
   b[inst_size + 58] = a[58]
-  b[inst_size + 34] = 0.0 / 0.0
+  b[inst_size + 34] = (0.0 / 0.0).to_float()
   d88_check(same_pair_diff(a, 0, b, 1) == 32, "NaN in slot 34 must report chunk 32")
 }
 
 test "perf88: pair_step_from matches reference across all kinds and all 60 slots" {
   let kinds : Array[Int] = [0, 1, 2, 4, 5, 6, 10, 11, 12, 13]
   for kind in kinds {
-    let base = FixedArray::make(inst_size, 0.0)
+    let base = make_floats(inst_size, f0)
     base[0] = 20.0
     base[1] = 30.0
     base[2] = 100.0
     base[3] = 50.0
     base[4] = 4.0
-    base[5] = kind.to_double()
+    base[5] = Float::from_int(kind)
     base[8] = 0.5
     base[9] = 0.4
     base[10] = 0.3
@@ -182,8 +182,8 @@ test "perf88: pair_step_from matches reference across all kinds and all 60 slots
     base[33] = 70.0
     base[34] = 55.0
     for j in 0..<inst_size {
-      let cur = FixedArray::make(inst_size, 0.0)
-      blit_doubles(base, 0, cur, 0, inst_size)
+      let cur = make_floats(inst_size, f0)
+      blit_floats(base, 0, cur, 0, inst_size)
       cur[j] = cur[j] + (if j == 5 { 1.0 } else if j == 32 { 0.25 } else { 0.35 })
       let diff = same_pair_diff(base, 0, cur, 0)
       let d = Damage::new()
@@ -203,8 +203,8 @@ test "perf88: pair_step_from matches reference across all kinds and all 60 slots
       }
     }
     // Clip sentinel > 1e6 on a length slot invalidates step_known.
-    let big = FixedArray::make(inst_size, 0.0)
-    blit_doubles(base, 0, big, 0, inst_size)
+    let big = make_floats(inst_size, f0)
+    blit_floats(base, 0, big, 0, inst_size)
     big[16] = -1.0e9
     let d_big = Damage::new()
     d_big.step_known = true
@@ -212,7 +212,7 @@ test "perf88: pair_step_from matches reference across all kinds and all 60 slots
     d88_check(d_big.step() is None, "sentinel > 1e6 must invalidate step_known")
   }
   // first_diff = -1 invalidates step_known.
-  let z = FixedArray::make(inst_size, 0.0)
+  let z = make_floats(inst_size, f0)
   let d_neg = Damage::new()
   d_neg.step_known = true
   d_neg.pair_step_from(z, 0, z, 0, -1)
@@ -220,7 +220,7 @@ test "perf88: pair_step_from matches reference across all kinds and all 60 slots
 }
 
 test "perf88: track_step=false skips step tracking without changing dirty rects" {
-  let f1 = FixedArray::make(inst_size, 0.0)
+  let f1 = make_floats(inst_size, f0)
   f1[0] = 40.0
   f1[1] = 40.0
   f1[2] = 60.0
@@ -228,8 +228,8 @@ test "perf88: track_step=false skips step tracking without changing dirty rects"
   f1[5] = 0.0
   f1[18] = 400.0
   f1[19] = 300.0
-  let f2 = FixedArray::make(inst_size, 0.0)
-  blit_doubles(f1, 0, f2, 0, inst_size)
+  let f2 = make_floats(inst_size, f0)
+  blit_floats(f1, 0, f2, 0, inst_size)
   f2[0] = 48.0
 
   let d_on = Damage::new()
@@ -247,7 +247,7 @@ test "perf88: track_step=false skips step tracking without changing dirty rects"
 }
 
 test "perf88: group_info inlined kind 0 (plain, tail, rotated) and kind 12 matches reach" {
-  let inst = FixedArray::make(inst_size * 5, 0.0)
+  let inst = make_floats(inst_size * 5, f0)
   // 0: kind 1 glyph
   inst[0] = 20.0
   inst[1] = 25.0

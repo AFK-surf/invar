@@ -17,7 +17,7 @@
 /// (reveal_reach).
 struct Reveal {
   mut on : Bool
-  mut insts : FixedArray[Double]
+  mut insts : FixedArray[Float]
   mut floats : Int
   segs : Array[Double]
   mut x : Double
@@ -45,7 +45,7 @@ fn reveal_reset() -> Unit {
 ///|
 fn reveal_drop() -> Unit {
   reveal.on = false
-  reveal.insts = FixedArray::make(1, 0.0)
+  reveal.insts = FixedArray::make(1, 0.0f)
   reveal.floats = 0
   reveal.segs.clear()
   reveal.start = -1.0
@@ -105,7 +105,7 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
   self.flat_from(0)
   // (the last frame's instances and their shapes' pieces, as it was painted: this frame is not painted yet)
   reveal.floats = n * inst_size
-  reveal.insts = FixedArray::make(reveal.floats, 0.0)
+  reveal.insts = FixedArray::make(reveal.floats, 0.0f)
   self.inst.blit_to(reveal.insts, len=reveal.floats)
   for i in 0..<self.nsegs {
     reveal.segs.push(self.segs[i])

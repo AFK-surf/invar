@@ -264,9 +264,9 @@ fn Ctx::emit_bands(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeBand
     self.push_inst(ox + b.x, oy + b.y, b.w, b.h, hw, 11.0, dx, dy, color, alpha, first.to_double(), (b.pieces.length() / 4).to_double(), if b.even_odd { 1.0 } else { 0.0 }, 0.0)
     if glass_paint.ink_r > 0.0 {
       let idx = (self.ninst - 1) * inst_size
-      self.inst[idx + 21] = glass_paint.ink_x
-      self.inst[idx + 22] = glass_paint.ink_y
-      self.inst[idx + 23] = if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }
+      self.inst[idx + 21] = glass_paint.ink_x.to_float()
+      self.inst[idx + 22] = glass_paint.ink_y.to_float()
+      self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
     }
   }
 }
@@ -295,9 +295,9 @@ fn Ctx::emit_bands_at(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeB
     self.push_inst(ox + b.x, oy + b.y, b.w, b.h, hw, 11.0, dx, dy, color, alpha, cur.to_double(), count.to_double(), if b.even_odd { 1.0 } else { 0.0 }, 0.0)
     if glass_paint.ink_r > 0.0 {
       let idx = (self.ninst - 1) * inst_size
-      self.inst[idx + 21] = glass_paint.ink_x
-      self.inst[idx + 22] = glass_paint.ink_y
-      self.inst[idx + 23] = if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }
+      self.inst[idx + 21] = glass_paint.ink_x.to_float()
+      self.inst[idx + 22] = glass_paint.ink_y.to_float()
+      self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
     }
     cur = cur + count
   }
@@ -533,7 +533,7 @@ fn push_shape_band(out : Array[ShapeBand], segs : Array[Double], mine : Array[In
 /// only those it fills whole: taken as they were put among the frame's the second time they go there (`seen` the
 /// first), one put once (drawn anew, a list kept again as a row comes in) packed for nothing never.
 struct SegPack {
-  mut packed : Option[FixedArray[Double]]
+  mut packed : Option[FixedArray[Float]]
   mut flat : Option[FixedArray[Double]]
   mut seen : Bool
 }
@@ -734,44 +734,44 @@ fn Ctx::segs_cut(self : Ctx, len : Int) -> Unit {
 
 ///|
 /// Instance `j` of the frame's kind 12 written at `b` in `a` from the frame's pieces (`n` of them).
-fn seg_inst_put(a : FixedArray[Double], b : Int, segs : FixedArray[Double], j : Int, n : Int) -> Unit {
+fn seg_inst_put(a : FixedArray[Float], b : Int, segs : FixedArray[Double], j : Int, n : Int) -> Unit {
   let first = j * 6
   if first + 6 <= n {
     // (all six pieces: slots 0..31 written whole (the six pieces at seg_slots 0, 2, 3, 4, 6, 7 and seg_inst's own
     // numbers between them), the rest of seg_inst after them, no blit of all of it first)
     let p = 4 * first
-    { a[b] = segs[p] }
-    { a[b + 1] = segs[p + 1] }
-    { a[b + 2] = segs[p + 2] }
-    { a[b + 3] = segs[p + 3] }
-    { a[b + 4] = 0.0 }
-    { a[b + 5] = 12.0 }
-    { a[b + 6] = 0.0 }
-    { a[b + 7] = 0.0 }
-    { a[b + 8] = segs[p + 4] }
-    { a[b + 9] = segs[p + 5] }
-    { a[b + 10] = segs[p + 6] }
-    { a[b + 11] = segs[p + 7] }
-    { a[b + 12] = segs[p + 8] }
-    { a[b + 13] = segs[p + 9] }
-    { a[b + 14] = segs[p + 10] }
-    { a[b + 15] = segs[p + 11] }
-    { a[b + 16] = segs[p + 12] }
-    { a[b + 17] = segs[p + 13] }
-    { a[b + 18] = segs[p + 14] }
-    { a[b + 19] = segs[p + 15] }
-    { a[b + 20] = 0.0 }
-    { a[b + 21] = 0.0 }
-    { a[b + 22] = 0.0 }
-    { a[b + 23] = 0.0 }
-    { a[b + 24] = segs[p + 16] }
-    { a[b + 25] = segs[p + 17] }
-    { a[b + 26] = segs[p + 18] }
-    { a[b + 27] = segs[p + 19] }
-    { a[b + 28] = segs[p + 20] }
-    { a[b + 29] = segs[p + 21] }
-    { a[b + 30] = segs[p + 22] }
-    { a[b + 31] = segs[p + 23] }
+    { a[b] = segs[p].to_float() }
+    { a[b + 1] = segs[p + 1].to_float() }
+    { a[b + 2] = segs[p + 2].to_float() }
+    { a[b + 3] = segs[p + 3].to_float() }
+    { a[b + 4] = 0.0f }
+    { a[b + 5] = 12.0f }
+    { a[b + 6] = 0.0f }
+    { a[b + 7] = 0.0f }
+    { a[b + 8] = segs[p + 4].to_float() }
+    { a[b + 9] = segs[p + 5].to_float() }
+    { a[b + 10] = segs[p + 6].to_float() }
+    { a[b + 11] = segs[p + 7].to_float() }
+    { a[b + 12] = segs[p + 8].to_float() }
+    { a[b + 13] = segs[p + 9].to_float() }
+    { a[b + 14] = segs[p + 10].to_float() }
+    { a[b + 15] = segs[p + 11].to_float() }
+    { a[b + 16] = segs[p + 12].to_float() }
+    { a[b + 17] = segs[p + 13].to_float() }
+    { a[b + 18] = segs[p + 14].to_float() }
+    { a[b + 19] = segs[p + 15].to_float() }
+    { a[b + 20] = 0.0f }
+    { a[b + 21] = 0.0f }
+    { a[b + 22] = 0.0f }
+    { a[b + 23] = 0.0f }
+    { a[b + 24] = segs[p + 16].to_float() }
+    { a[b + 25] = segs[p + 17].to_float() }
+    { a[b + 26] = segs[p + 18].to_float() }
+    { a[b + 27] = segs[p + 19].to_float() }
+    { a[b + 28] = segs[p + 20].to_float() }
+    { a[b + 29] = segs[p + 21].to_float() }
+    { a[b + 30] = segs[p + 22].to_float() }
+    { a[b + 31] = segs[p + 23].to_float() }
     seg_inst.blit_to(a, len=inst_size - 32, src_offset=32, dst_offset=b + 32)
     return
   }
@@ -782,10 +782,10 @@ fn seg_inst_put(a : FixedArray[Double], b : Int, segs : FixedArray[Double], j : 
   for i in first..<last {
     let o = b + seg_slots[i - first] * 4
     let p = 4 * i
-    { a[o] = segs[p] }
-    { a[o + 1] = segs[p + 1] }
-    { a[o + 2] = segs[p + 2] }
-    { a[o + 3] = segs[p + 3] }
+    { a[o] = segs[p].to_float() }
+    { a[o + 1] = segs[p + 1].to_float() }
+    { a[o + 2] = segs[p + 2].to_float() }
+    { a[o + 3] = segs[p + 3].to_float() }
   }
 }
 
@@ -897,25 +897,25 @@ fn Ctx::emit_segs(self : Ctx) -> Unit {
 ///|
 /// Piece `i` of the frame's shapes, in the instances `a` (`count` of them, the pieces after the last drawn): its ends
 /// as shares of its band's rect.
-fn seg_at(a : FixedArray[Double], count : Int, i : Int) -> (Double, Double, Double, Double) {
+fn seg_at(a : FixedArray[Float], count : Int, i : Int) -> (Double, Double, Double, Double) {
   let mut d = count
-  while d > 0 && a[(d - 1) * inst_size + 5] == 12.0 {
+  while d > 0 && a[(d - 1) * inst_size + 5] == 12.0f {
     d = d - 1
   }
   let o = (d + i / 6) * inst_size + seg_slots[i % 6] * 4
-  (a[o], a[o + 1], a[o + 2], a[o + 3])
+  (a[o].to_double(), a[o + 1].to_double(), a[o + 2].to_double(), a[o + 3].to_double())
 }
 
 ///|
 /// How much of the pixel about (`px`, `py`) band `k` (an instance of kind 11) covers at `scale` pixels a point, 0 … 1,
 /// as the renderers work it out (src/host/corner.sl: mb_path_rows, mb_path_cover, mb_seg_dist).
-fn band_cover(a : FixedArray[Double], count : Int, k : Int, px : Double, py : Double, scale : Double) -> Double {
+fn band_cover(a : FixedArray[Float], count : Int, k : Int, px : Double, py : Double, scale : Double) -> Double {
   let b = k * inst_size
-  let rx = a[b]
-  let ry = a[b + 1]
-  let rw = a[b + 2]
-  let rh = a[b + 3]
-  let hw = a[b + 4]
+  let rx = a[b].to_double()
+  let ry = a[b + 1].to_double()
+  let rw = a[b + 2].to_double()
+  let rh = a[b + 3].to_double()
+  let hw = a[b + 4].to_double()
   let first = a[b + 12].to_int()
   let n = a[b + 13].to_int()
   if hw > 0.0 {
@@ -956,7 +956,7 @@ fn band_cover(a : FixedArray[Double], count : Int, k : Int, px : Double, py : Do
       }
     }
   }
-  let even_odd = a[b + 14] > 0.5
+  let even_odd = a[b + 14] > 0.5f
   let mut sum = 0.0
   for r in 0..<4 {
     let w = rows[r].abs()
@@ -982,14 +982,14 @@ pub fn Tester::drawn_shapes(self : Tester) -> Array[(Double, Double, Double, Dou
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    if a[b + 5] == 11.0 {
-      let byte = fn(v : Double) { (v * 255.0 + 0.5).to_int64() & 0xFFL }
+    if a[b + 5] == 11.0f {
+      let byte = fn(v : Float) { (v.to_double() * 255.0 + 0.5).to_int64() & 0xFFL }
       out.push((
-        a[b],
-        a[b + 1],
-        a[b + 2],
-        a[b + 3],
-        a[b + 4],
+        a[b].to_double(),
+        a[b + 1].to_double(),
+        a[b + 2].to_double(),
+        a[b + 3].to_double(),
+        a[b + 4].to_double(),
         (byte(a[b + 8]) << 24) | (byte(a[b + 9]) << 16) | (byte(a[b + 10]) << 8) | byte(a[b + 11]),
       ))
     }
@@ -1005,11 +1005,13 @@ pub fn Tester::shape_cover(self : Tester, x : Double, y : Double) -> Double {
   self.reads_own()
   ignore(self)
   let c = g()
+  let xf = x.to_float()
+  let yf = y.to_float()
   let mut most = 0.0
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    if a[b + 5] == 11.0 && x >= a[b] && x < a[b] + a[b + 2] && y >= a[b + 1] && y < a[b + 1] + a[b + 3] {
+    if a[b + 5] == 11.0f && xf >= a[b] && xf < a[b] + a[b + 2] && yf >= a[b + 1] && yf < a[b + 1] + a[b + 3] {
       most = dmax(most, band_cover(a, c.ninst, k, x, y, c.scale))
     }
   }

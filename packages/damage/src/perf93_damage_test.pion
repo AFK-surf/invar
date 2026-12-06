@@ -27,9 +27,9 @@ fn D93Rng::below(self : D93Rng, n : Int) -> Int {
   if n <= 0 { 0 } else { self.next() % n }
 }
 
-fn d93_bits_same(a : FixedArray[Double], oa : Int, b : FixedArray[Double], ob : Int, len : Int) -> Bool {
+fn d93_bits_same(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : Int, len : Int) -> Bool {
   for i in 0..<len {
-    if a[oa + i].to_bits() != b[ob + i].to_bits() {
+    if a[oa + i].reinterpret_as_int() != b[ob + i].reinterpret_as_int() {
       return false
     }
   }
@@ -86,12 +86,12 @@ test "perf93: sort_i64s sorts like insertion sort across sizes, duplicates and e
 }
 
 test "perf93: pair_diff answers as numbers while comparing bits first" {
-  let a = make_doubles(2 * 60, 0.0)
+  let a = make_floats(2 * 60, f0)
   for j in 0..<60 {
-    a[j] = (j * 7 % 13).to_double() - 4.0
+    a[j] = ((j * 7 % 13).to_double() - 4.0).to_float()
   }
-  let b = make_doubles(3 * 60, 0.0)
-  blit_doubles(a, 0, b, 120, 60)
+  let b = make_floats(3 * 60, f0)
+  blit_floats(a, 0, b, 120, 60)
   d93_check(pair_diff(a, 0, b, 2) == -1, "same numbers, same bits: -1")
   d93_check(same_pair_diff(a, 0, b, 2) == -1, "same: -1")
   for j in 0..<60 {
@@ -102,8 +102,8 @@ test "perf93: pair_diff answers as numbers while comparing bits first" {
     b[120 + j] = was
   }
   // (0.0 and -0.0: alike in number, not in bits)
-  let z = make_doubles(60, 0.0)
-  let nz = make_doubles(60, 0.0)
+  let z = make_floats(60, f0)
+  let nz = make_floats(60, f0)
   for j in 0..<60 {
     let s = j * 11 % 60
     nz[s] = -0.0
@@ -113,13 +113,13 @@ test "perf93: pair_diff answers as numbers while comparing bits first" {
     nz[s] = 0.0
   }
   // (NaN of the same bits: never the same, as numbers)
-  let nan = 0.0 / 0.0
+  let nan = (0.0 / 0.0).to_float()
   for j in [0, 7, 8, 33, 59] {
-    let p = make_doubles(60, 1.0)
-    let q = make_doubles(60, 1.0)
+    let p = make_floats(60, Float::from_double(1.0))
+    let q = make_floats(60, Float::from_double(1.0))
     p[j] = nan
     q[j] = nan
-    d93_check(p[j].to_bits() == q[j].to_bits(), "NaN of the same bits")
+    d93_check(p[j].reinterpret_as_int() == q[j].reinterpret_as_int(), "NaN of the same bits")
     d93_check(pair_diff(p, 0, q, 0) == (j & -8), "NaN at " + j.to_string() + " differs")
     // (a NaN and -0.0 in one chunk: the NaN's chunk still answered)
     q[j ^ 1] = -0.0
@@ -127,9 +127,9 @@ test "perf93: pair_diff answers as numbers while comparing bits first" {
     d93_check(pair_diff(p, 0, q, 0) == (j & -8), "NaN beside -0.0 at " + j.to_string())
   }
   // (infinities: the same where they are; their sum NaN sends the chunk to numbers, still the same)
-  let inf = 1.0 / 0.0
-  let p = make_doubles(60, 2.0)
-  let q = make_doubles(60, 2.0)
+  let inf = (1.0 / 0.0).to_float()
+  let p = make_floats(60, Float::from_double(2.0))
+  let q = make_floats(60, Float::from_double(2.0))
   p[12] = inf
   q[12] = inf
   p[13] = -inf
@@ -143,19 +143,19 @@ test "perf93: pair_diff answers as numbers while comparing bits first" {
 }
 
 /// A page of `rows` rows (a card and a glyph run each) under a solid bar, and `heads` headers of group 7 (room 3).
-fn d93_page(rows : Int, heads : Int) -> FixedArray[Double] {
+fn d93_page(rows : Int, heads : Int) -> FixedArray[Float] {
   let n = 1 + rows * 2 + heads * 3 + 1
-  let a = make_doubles(n * 60, 0.0)
+  let a = make_floats(n * 60, f0)
   let mut k = 0
   let put = fn(x : Double, y : Double, w : Double, h : Double, kind : Int, alpha : Double) {
     let o = k * 60
-    a[o] = x
-    a[o + 1] = y
-    a[o + 2] = w
-    a[o + 3] = h
-    a[o + 5] = kind.to_double()
+    a[o] = x.to_float()
+    a[o + 1] = y.to_float()
+    a[o + 2] = w.to_float()
+    a[o + 3] = h.to_float()
+    a[o + 5] = Float::from_int(kind)
     a[o + 8] = 0.5
-    a[o + 11] = alpha
+    a[o + 11] = alpha.to_float()
     a[o + 18] = 400.0
     a[o + 19] = 800.0
     k += 1
@@ -167,7 +167,7 @@ fn d93_page(rows : Int, heads : Int) -> FixedArray[Double] {
   }
   for i in 0..<heads {
     let o = k * 60
-    a[o + 1] = (i * 40).to_double()
+    a[o + 1] = Float::from_int(i * 40)
     a[o + 5] = 13.0
     a[o + 12] = 7.0
     a[o + 14] = 3.0
@@ -183,7 +183,7 @@ fn d93_page(rows : Int, heads : Int) -> FixedArray[Double] {
 
 /// Where Damage::next kept the frame (it told of a change), the kept frame is the frame to the bit; where it told of none
 /// it keeps what it had, alike in number.
-fn d93_kept_is(d : Damage, frame : FixedArray[Double], count : Int, grouped : Bool, kept : Bool, msg : String) -> Unit {
+fn d93_kept_is(d : Damage, frame : FixedArray[Float], count : Int, grouped : Bool, kept : Bool, msg : String) -> Unit {
   // (the kept frame is the frame's units: the frame itself where no header is in it)
   let (u, n) = if grouped {
     let e = Damage::new()
@@ -225,7 +225,7 @@ test "perf93: Damage::keep copying only what differs keeps the frame to the bit,
       } else if c == 1 {
         // (alike in number, another sign: the keep must still take it)
         let j = 20 + r.below(40)
-        a[o + j] = if a[o + j].to_bits() == 0L { -0.0 } else { 0.0 }
+        a[o + j] = if a[o + j].reinterpret_as_int() == 0 { -0.0 } else { 0.0 }
       } else if c == 2 {
         a[o + 1] += 0.5
       } else if c == 3 {
@@ -283,8 +283,8 @@ test "perf93: a frame without headers compared where it is is copied, never held
   d93_check(!physical_equal(ub, b) && nb == bc - 4, "headers: compacted into units")
 }
 
-fn d93_shown_ref(d : Damage, inst : FixedArray[Double]) -> (FixedArray[Double], Int) {
-  let out = make_doubles(d.occ_count * 60, 0.0)
+fn d93_shown_ref(d : Damage, inst : FixedArray[Float]) -> (FixedArray[Float], Int) {
+  let out = make_floats(d.occ_count * 60, f0)
   let mut n = 0
   for v in 0..<d.occ_units {
     if d.hidden[v] {
@@ -292,10 +292,10 @@ fn d93_shown_ref(d : Damage, inst : FixedArray[Double]) -> (FixedArray[Double], 
     }
     let at = d.unit_at[v]
     let end = if v + 1 < d.occ_units { d.unit_at[v + 1] } else { d.occ_pieces }
-    blit_doubles(inst, at * 60, out, n * 60, (end - at) * 60)
+    blit_floats(inst, at * 60, out, n * 60, (end - at) * 60)
     n += end - at
   }
-  blit_doubles(inst, d.occ_pieces * 60, out, n * 60, (d.occ_count - d.occ_pieces) * 60)
+  blit_floats(inst, d.occ_pieces * 60, out, n * 60, (d.occ_count - d.occ_pieces) * 60)
   (out, n + d.occ_count - d.occ_pieces)
 }
 

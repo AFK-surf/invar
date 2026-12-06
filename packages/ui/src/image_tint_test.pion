@@ -6,8 +6,8 @@ import "hostapi"
 import "signals"
 import "view"
 
-fn it_near(a : Double, b : Double) -> Bool {
-  (a - b).abs() < 0.01
+fn it_near(a : Float, b : Double) -> Bool {
+  (a.to_double() - b).abs() < 0.01
 }
 
 fn it_make_svg_bytes(id : String) -> Bytes {

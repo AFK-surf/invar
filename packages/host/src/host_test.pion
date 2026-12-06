@@ -7,11 +7,11 @@ extern "C" fn c_adaptive_reset() -> Unit = "mb_render_adaptive_reset"
 extern "C" fn c_adaptive_settling(wid : Int) -> Int = "pion_render_adaptive_settling"
 extern "C" fn c_draw_timed(inst : Ptr, count : Int, r : Double, g : Double, b : Double, out : Ptr) -> Unit = "mb_render_draw_timed"
 
-fn to_fixed_d(a : Array[Double]) -> FixedArray[Double] {
-  let out = FixedArray::make(a.length(), 0.0)
+fn to_fixed_d(a : Array[Double]) -> FixedArray[Float] {
+  let out = FixedArray::make(a.length(), 0.0f)
   let mut i = 0
   while i < a.length() {
-    out[i] = a[i]
+    out[i] = a[i].to_float()
     i += 1
   }
   out

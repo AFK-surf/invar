@@ -411,7 +411,7 @@ pub struct Ctx {
   mut press_down : Option[(Double, Double)]
   mut press_down_tree : Bool
   mut press_tree_stack : Int
-  mut inst : FixedArray[Double]
+  mut inst : FixedArray[Float]
   mut ninst : Int
   mut segs : FixedArray[Double]
   mut nsegs : Int

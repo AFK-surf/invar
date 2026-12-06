@@ -64,8 +64,8 @@ import "view"
 
 ///|
 /// `len` of the numbers of `a` from `from` on, as an array of their own: copied, not made first and then written over.
-fn inst_copy(a : FixedArray[Double], from : Int, len : Int) -> FixedArray[Double] {
-  let out = FixedArray::make(len, 0.0)
+fn inst_copy(a : FixedArray[Float], from : Int, len : Int) -> FixedArray[Float] {
+  let out = FixedArray::make(len, 0.0f)
   if len > 0 {
     a.blit_to(out, len=len, src_offset=from, dst_offset=0)
   }
@@ -75,7 +75,7 @@ fn inst_copy(a : FixedArray[Double], from : Int, len : Int) -> FixedArray[Double
 ///|
 fn Ctx::grow(self : Ctx) -> Unit {
   let old = self.inst
-  let bigger = FixedArray::make(old.length() * 2, 0.0)
+  let bigger = FixedArray::make(old.length() * 2, 0.0f)
   old.blit_to(bigger, len=self.ninst * inst_size)
   self.inst = bigger
 }
@@ -418,7 +418,7 @@ fn clip_out_hits_rect(co : Int, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : 
 /// Compute the clipped painted bounding box of instance `(x, y, w, h, radius, kind, bw, blur)` against inner clip
 /// `(cx0, cy0, cx1, cy1)` and, if it intersects active cutout `co`, write the exclusion cutout into `a[b + 40..51]`.
 fn clip_out_apply_inst(
-  a : FixedArray[Double],
+  a : FixedArray[Float],
   b : Int,
   co : Int,
   x : Double,
@@ -452,7 +452,7 @@ fn clip_out_apply_inst(
   let ry1 = dmin(dmax(y, y + h) + pad, cy1)
   if rx1 > rx0 && ry1 > ry0 && clip_out_hits_rect(co, rx0, ry0, rx1, ry1) {
     for j in 0..<12 {
-      a[b + 40 + j] = clip_out_stack[co + j]
+      a[b + 40 + j] = clip_out_stack[co + j].to_float()
     }
   }
 }
@@ -537,7 +537,13 @@ fn clip_cut_depth(at : Array[Double], o : Int, x0 : Double, y0 : Double, x1 : Do
 }
 
 ///|
-/// As clip_cut_depth, the clip's 12 numbers read from a fixed list (an instance's, a kept clip's).
+/// As clip_cut_depth, the clip's 12 numbers read from an instance Float array.
+fn clip_cut_depth_inst(at : FixedArray[Float], o : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double)) -> Double {
+  clip_cut_depth_of((at[o].to_double(), at[o + 1].to_double(), at[o + 2].to_double(), at[o + 3].to_double()), (at[o + 4].to_double(), at[o + 5].to_double(), at[o + 6].to_double(), at[o + 7].to_double()), (at[o + 8].to_double(), at[o + 9].to_double(), at[o + 10].to_double(), at[o + 11].to_double()), x0, y0, x1, y1, r, sm)
+}
+
+///|
+/// As clip_cut_depth, the clip's 12 numbers read from a fixed list (a kept clip's).
 fn clip_cut_depth_fixed(at : FixedArray[Double], o : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double)) -> Double {
   clip_cut_depth_of((at[o], at[o + 1], at[o + 2], at[o + 3]), (at[o + 4], at[o + 5], at[o + 6], at[o + 7]), (at[o + 8], at[o + 9], at[o + 10], at[o + 11]), x0, y0, x1, y1, r, sm)
 }
@@ -735,31 +741,33 @@ fn clip_at(k : Int) -> ((Double, Double, Double, Double), (Double, Double, Doubl
 }
 
 ///|
-fn clamp_inst_clip_corner(a : FixedArray[Double], b : Int, j : Int, xi : Int, yi : Int, mx : Double, my : Double, cx : Double, cy : Double, cr : Double, cs : Double) -> Unit {
+fn clamp_inst_clip_corner(a : FixedArray[Float], b : Int, j : Int, xi : Int, yi : Int, mx : Double, my : Double, cx : Double, cy : Double, cr : Double, cs : Double) -> Unit {
   // (an edge moved by less than a hair is where it was, as push_box_clip has it (clip_edge_near): the same edge
   // worked out two ways, its own moved by a slide and the clip it is cut to, parts by that, and its corner squared
   // there was round where the frame was built whole: a ripple's disc in a card on a page sliding off, its corner 26
   // built whole and 0 painted alone, sfreplay's station-rename at 120 a second, 2026-11-16)
-  let theirs = clip_edge_is(a[b + xi], cx) && clip_edge_is(a[b + yi], cy)
-  if !clip_edge_near(a[b + xi], mx) || !clip_edge_near(a[b + yi], my) {
-    a[b + 24 + j] = if theirs { cr } else { 0.0 }
-    a[b + 28 + j] = if theirs { cs } else { 0.0 }
-  } else if (!clip_edge_is(a[b + xi], mx) || !clip_edge_is(a[b + yi], my)) && theirs && cr > a[b + 24 + j] {
+  let ax = a[b + xi].to_double()
+  let ay = a[b + yi].to_double()
+  let theirs = clip_edge_is(ax, cx) && clip_edge_is(ay, cy)
+  if !clip_edge_near(ax, mx) || !clip_edge_near(ay, my) {
+    a[b + 24 + j] = (if theirs { cr } else { 0.0 }).to_float()
+    a[b + 28 + j] = (if theirs { cs } else { 0.0 }).to_float()
+  } else if (!clip_edge_is(ax, mx) || !clip_edge_is(ay, my)) && theirs && cr > a[b + 24 + j].to_double() {
     // (moved by a hair onto a rounder corner of the clip it is cut to: that corner, as push_box_clip takes the
     // rounder of the two, so nothing of it shows past that corner)
-    a[b + 24 + j] = cr
-    a[b + 28 + j] = cs
+    a[b + 24 + j] = cr.to_float()
+    a[b + 28 + j] = cs.to_float()
   }
 }
 
 ///|
 /// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip (`c0..c3`, rounded by `r0..r3`, as smooth
 /// as `s0..s3`): scalar zero-alloc core shared by `clamp_inst_clip` and `clamp_inst_clip_at`.
-fn clamp_inst_clip_raw(a : FixedArray[Double], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, s0 : Double, s1 : Double, s2 : Double, s3 : Double) -> Unit {
-  a[b + 16] = dmax(m0, c0)
-  a[b + 17] = dmax(m1, c1)
-  a[b + 18] = dmin(m2, c2)
-  a[b + 19] = dmin(m3, c3)
+fn clamp_inst_clip_raw(a : FixedArray[Float], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, s0 : Double, s1 : Double, s2 : Double, s3 : Double) -> Unit {
+  a[b + 16] = dmax(m0, c0).to_float()
+  a[b + 17] = dmax(m1, c1).to_float()
+  a[b + 18] = dmin(m2, c2).to_float()
+  a[b + 19] = dmin(m3, c3).to_float()
   clamp_inst_clip_corner(a, b, 0, 16, 17, m0, m1, c0, c1, r0, s0)
   clamp_inst_clip_corner(a, b, 1, 18, 17, m2, m1, c2, c1, r1, s1)
   clamp_inst_clip_corner(a, b, 2, 18, 19, m2, m3, c2, c3, r2, s2)
@@ -769,7 +777,7 @@ fn clamp_inst_clip_raw(a : FixedArray[Double], b : Int, m0 : Double, m1 : Double
 ///|
 /// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip at `ck` in `clip_stack`: zero-alloc
 /// counterpart to `clamp_inst_clip` reading `clip_stack[ck..ck+11]` directly.
-fn clamp_inst_clip_at(a : FixedArray[Double], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, ck : Int) -> Unit {
+fn clamp_inst_clip_at(a : FixedArray[Float], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, ck : Int) -> Unit {
   let s = clip_stack
   clamp_inst_clip_raw(a, b, m0, m1, m2, m3, s[ck], s[ck + 1], s[ck + 2], s[ck + 3], s[ck + 4], s[ck + 5], s[ck + 6], s[ck + 7], s[ck + 8], s[ck + 9], s[ck + 10], s[ck + 11])
 }
@@ -777,7 +785,7 @@ fn clamp_inst_clip_at(a : FixedArray[Double], b : Int, m0 : Double, m1 : Double,
 ///|
 /// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip `c` (rounded by `r`, as smooth as `sm`):
 /// where that moves a corner, the corner is `c`'s (its radius, its smoothness) or square.
-fn clamp_inst_clip(a : FixedArray[Double], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, c : (Double, Double, Double, Double), r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double)) -> Unit {
+fn clamp_inst_clip(a : FixedArray[Float], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, c : (Double, Double, Double, Double), r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double)) -> Unit {
   clamp_inst_clip_raw(a, b, m0, m1, m2, m3, c.0, c.1, c.2, c.3, r.0, r.1, r.2, r.3, sm.0, sm.1, sm.2, sm.3)
 }
 
@@ -1020,73 +1028,74 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   let b = self.ninst * inst_size
   let a = self.inst
   // (each number written unchecked: the room for it grown above, the clip's level whole)
-  { a[b] = x }
-  { a[b + 1] = y }
-  { a[b + 2] = w }
-  { a[b + 3] = h }
-  { a[b + 4] = radius }
-  { a[b + 5] = kind }
-  { a[b + 6] = bw }
-  { a[b + 7] = blur }
-  { a[b + 8] = ((color >> 24) & 0xFFL).to_double() / 255.0 }
-  { a[b + 9] = ((color >> 16) & 0xFFL).to_double() / 255.0 }
-  { a[b + 10] = ((color >> 8) & 0xFFL).to_double() / 255.0 }
+  { a[b] = x.to_float() }
+  { a[b + 1] = y.to_float() }
+  { a[b + 2] = w.to_float() }
+  { a[b + 3] = h.to_float() }
+  { a[b + 4] = radius.to_float() }
+  { a[b + 5] = kind.to_float() }
+  { a[b + 6] = bw.to_float() }
+  { a[b + 7] = blur.to_float() }
+  { a[b + 8] = (((color >> 24) & 0xFFL).to_double() / 255.0).to_float() }
+  { a[b + 9] = (((color >> 16) & 0xFFL).to_double() / 255.0).to_float() }
+  { a[b + 10] = (((color >> 8) & 0xFFL).to_double() / 255.0).to_float() }
   // (what the looks it is in hold, fainter by them: words_alpha; a box's edge as its ground, glyph_look's way)
   let alpha = alpha * words_alpha.v
   let c2d = if kind == 0.0 || kind == 16.0 { c2d * words_alpha.v } else { c2d }
-  { a[b + 11] = (color & 0xFFL).to_double() / 255.0 * alpha }
-  { a[b + 12] = c2a }
-  { a[b + 13] = c2b }
-  { a[b + 14] = c2c }
-  { a[b + 15] = c2d }
+  { a[b + 11] = ((color & 0xFFL).to_double() / 255.0 * alpha).to_float() }
+  { a[b + 12] = c2a.to_float() }
+  { a[b + 13] = c2b.to_float() }
+  { a[b + 14] = c2c.to_float() }
+  { a[b + 15] = c2d.to_float() }
   let k = clip_top()
   if k >= 0 {
 
-    { a[b + 16] = clip_stack[k] }
-    { a[b + 17] = clip_stack[k + 1] }
-    { a[b + 18] = clip_stack[k + 2] }
-    { a[b + 19] = clip_stack[k + 3] }
-    { a[b + 24] = clip_stack[k + 4] }
-    { a[b + 25] = clip_stack[k + 5] }
-    { a[b + 26] = clip_stack[k + 6] }
-    { a[b + 27] = clip_stack[k + 7] }
-    { a[b + 28] = clip_stack[k + 8] }
-    { a[b + 29] = clip_stack[k + 9] }
-    { a[b + 30] = clip_stack[k + 10] }
-    { a[b + 31] = clip_stack[k + 11] }
+    { a[b + 16] = clip_stack[k].to_float() }
+    { a[b + 17] = clip_stack[k + 1].to_float() }
+    { a[b + 18] = clip_stack[k + 2].to_float() }
+    { a[b + 19] = clip_stack[k + 3].to_float() }
+    { a[b + 24] = clip_stack[k + 4].to_float() }
+    { a[b + 25] = clip_stack[k + 5].to_float() }
+    { a[b + 26] = clip_stack[k + 6].to_float() }
+    { a[b + 27] = clip_stack[k + 7].to_float() }
+    { a[b + 28] = clip_stack[k + 8].to_float() }
+    { a[b + 29] = clip_stack[k + 9].to_float() }
+    { a[b + 30] = clip_stack[k + 10].to_float() }
+    { a[b + 31] = clip_stack[k + 11].to_float() }
     // the clip outside it its own cuts through, if any (40-51)
     for j in 0..<12 {
-      { a[b + 40 + j] = clip_stack[k + 12 + j] }
+      { a[b + 40 + j] = clip_stack[k + 12 + j].to_float() }
     }
     let co = clip_out_top()
     if co >= 0 {
       clip_out_apply_inst(a, b, co, x, y, w, h, radius, kind, bw, blur, clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3])
     }
     // the image it shows, if any
-    { a[b + 20] = 0.0 }
+    { a[b + 20] = 0.0f }
     // a rect's or frosted glass's notch (none); liquid glass and glyphs in it set theirs after
-    { a[b + 21] = 0.0 }
-    { a[b + 22] = 0.0 }
-    { a[b + 23] = 0.0 }
+    { a[b + 21] = 0.0f }
+    { a[b + 22] = 0.0f }
+    { a[b + 23] = 0.0f }
     // not turned
-    { a[b + 32] = 0.0 }
-    { a[b + 33] = 0.0 }
-    { a[b + 34] = 0.0 }
-    { a[b + 35] = 0.0 }
+    { a[b + 32] = 0.0f }
+    { a[b + 33] = 0.0f }
+    { a[b + 34] = 0.0f }
+    { a[b + 35] = 0.0f }
     // its corners all `radius` (a box's each its own: corners_last)
-    { a[b + 36] = radius }
-    { a[b + 37] = radius }
-    { a[b + 38] = radius }
-    { a[b + 39] = radius }
+    let rf = radius.to_float()
+    { a[b + 36] = rf }
+    { a[b + 37] = rf }
+    { a[b + 38] = rf }
+    { a[b + 39] = rf }
     // fading towards no cut
-    { a[b + 52] = 0.0 }
-    { a[b + 53] = 0.0 }
-    { a[b + 54] = 0.0 }
-    { a[b + 55] = 0.0 }
-    { a[b + 56] = 0.0 }
-    { a[b + 57] = 0.0 }
-    { a[b + 58] = 0.0 }
-    { a[b + 59] = 0.0 }
+    { a[b + 52] = 0.0f }
+    { a[b + 53] = 0.0f }
+    { a[b + 54] = 0.0f }
+    { a[b + 55] = 0.0f }
+    { a[b + 56] = 0.0f }
+    { a[b + 57] = 0.0f }
+    { a[b + 58] = 0.0f }
+    { a[b + 59] = 0.0f }
     if inst_owners_kept() {
       inst_owned(self.ninst)
     }
@@ -1120,11 +1129,11 @@ fn Ctx::corners_last_each(self : Ctx, r0 : Double, r1 : Double, r2 : Double, r3 
 fn Ctx::corners_each(self : Ctx, k : Int, r0 : Double, r1 : Double, r2 : Double, r3 : Double) -> Unit {
   let b = k * inst_size
   let a = self.inst
-  a[b + 4] = dmax(dmax(r0, r1), dmax(r2, r3))
-  a[b + 36] = r0
-  a[b + 37] = r1
-  a[b + 38] = r2
-  a[b + 39] = r3
+  a[b + 4] = dmax(dmax(r0, r1), dmax(r2, r3)).to_float()
+  a[b + 36] = r0.to_float()
+  a[b + 37] = r1.to_float()
+  a[b + 38] = r2.to_float()
+  a[b + 39] = r3.to_float()
 }
 
 ///|
@@ -1147,9 +1156,9 @@ fn Ctx::notch_last(self : Ctx, n : Node) -> Unit {
 /// an old view's box's (Ctx::notch_last) and a node's (View::notch) alike.
 fn Ctx::notch_last_at(self : Ctx, y : Double, r : Double, f : Double) -> Unit {
   let b = (self.ninst - 1) * inst_size
-  self.inst[b + 21] = y
-  self.inst[b + 22] = r
-  self.inst[b + 23] = f
+  self.inst[b + 21] = y.to_float()
+  self.inst[b + 22] = r.to_float()
+  self.inst[b + 23] = f.to_float()
 }
 
 ///|
@@ -1160,8 +1169,8 @@ fn Ctx::emit_gradient(self : Ctx, x : Double, y : Double, w : Double, h : Double
   self.push_inst(x, y, w, h, 0.0, 16.0, 0.0, 0.0, g.from, alpha, ((to >> 24) & 0xFFL).to_double() / 255.0, ((to >> 16) & 0xFFL).to_double() / 255.0, ((to >> 8) & 0xFFL).to_double() / 255.0, (to & 0xFFL).to_double() / 255.0 * alpha)
   let (dx, dy) = g.direction()
   let b = (self.ninst - 1) * inst_size
-  self.inst[b + 21] = dx
-  self.inst[b + 22] = dy
+  self.inst[b + 21] = dx.to_float()
+  self.inst[b + 22] = dy.to_float()
 }
 
 ///|
@@ -1178,11 +1187,11 @@ fn Ctx::emit_rect(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   self.push_inst(x, y, w, h, radius, 0.0, bw, 0.0, color, if alpha == 0.0 { 1.0 } else { alpha }, ((bc >> 24) & 0xFFL).to_double() / 255.0, ((bc >> 16) & 0xFFL).to_double() / 255.0, ((bc >> 8) & 0xFFL).to_double() / 255.0, ba)
   if glass_paint.ink_r > 0.0 && bw <= 0.0 {
     let b = (self.ninst - 1) * inst_size
-    let a = self.inst[b + 11]
+    let a = self.inst[b + 11].to_double()
     if a > 0.0 && a < 0.75 {
-      self.inst[b + 21] = glass_paint.ink_x
-      self.inst[b + 22] = glass_paint.ink_y
-      self.inst[b + 23] = -glass_paint.ink_r
+      self.inst[b + 21] = glass_paint.ink_x.to_float()
+      self.inst[b + 22] = glass_paint.ink_y.to_float()
+      self.inst[b + 23] = (-glass_paint.ink_r).to_float()
     }
   }
 }
@@ -1453,13 +1462,13 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     }
     if adaptive {
       let b = (self.ninst - 1) * inst_size
-      self.inst[b + 21] = glass_paint.ink_x
-      self.inst[b + 22] = glass_paint.ink_y
-      self.inst[b + 23] = if glass_paint.ink_bare {
+      self.inst[b + 21] = glass_paint.ink_x.to_float()
+      self.inst[b + 22] = glass_paint.ink_y.to_float()
+      self.inst[b + 23] = (if glass_paint.ink_bare {
         bare_text_ink(glass_paint.ink_r, glass_paint.ink_r / 2.0)
       } else {
         glass_paint.ink_r
-      }
+      }).to_float()
     }
   }
   if rec_whole.v {
@@ -1776,7 +1785,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
       let ring_c = over(bg, border_c)
       let ring_a = (ring_c & 0xFFL).to_double() / 255.0 * alpha
       if ring_a > 0.0 {
-        self.inst[(self.ninst - 1) * inst_size + 15] = -ring_a
+        self.inst[(self.ninst - 1) * inst_size + 15] = (-ring_a).to_float()
       }
     }
     self.notch_last(n)
@@ -1982,64 +1991,64 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
 /// Instance `b` (in `a`) fading out towards a cut softly (52-55): from its top, 0 at `top` and whole `top_soft` below
 /// it; from its foot, 0 at `foot` and whole `foot_soft` above it (a soft of 0: none that way). Where it fades that way
 /// already (a cut inside this one), what fades it more there: the one reaching further in.
-fn inst_fade(a : FixedArray[Double], b : Int, top : Double, top_soft : Double, foot : Double, foot_soft : Double) -> Unit {
-  if top_soft > 0.0 && (a[b + 53] <= 0.0 || top + top_soft > a[b + 52] + a[b + 53]) {
-    a[b + 52] = top
-    a[b + 53] = top_soft
+fn inst_fade(a : FixedArray[Float], b : Int, top : Double, top_soft : Double, foot : Double, foot_soft : Double) -> Unit {
+  if top_soft > 0.0 && (a[b + 53] <= 0.0f || top + top_soft > a[b + 52].to_double() + a[b + 53].to_double()) {
+    a[b + 52] = top.to_float()
+    a[b + 53] = top_soft.to_float()
   }
-  if foot_soft > 0.0 && (a[b + 55] <= 0.0 || foot - foot_soft < a[b + 54] - a[b + 55]) {
-    a[b + 54] = foot
-    a[b + 55] = foot_soft
+  if foot_soft > 0.0 && (a[b + 55] <= 0.0f || foot - foot_soft < a[b + 54].to_double() - a[b + 55].to_double()) {
+    a[b + 54] = foot.to_float()
+    a[b + 55] = foot_soft.to_float()
   }
 }
 
 ///|
 /// Instance `b`'s fading (52-55) moved as its rect is down the screen: about `oy` by `sy`, then by `dy`.
-fn inst_fade_moved(a : FixedArray[Double], b : Int, oy : Double, sy : Double, dy : Double) -> Unit {
-  if a[b + 53] > 0.0 {
-    a[b + 52] = oy + (a[b + 52] - oy) * sy + dy
-    a[b + 53] = a[b + 53] * sy
+fn inst_fade_moved(a : FixedArray[Float], b : Int, oy : Double, sy : Double, dy : Double) -> Unit {
+  if a[b + 53] > 0.0f {
+    a[b + 52] = (oy + (a[b + 52].to_double() - oy) * sy + dy).to_float()
+    a[b + 53] = (a[b + 53].to_double() * sy).to_float()
   }
-  if a[b + 55] > 0.0 {
-    a[b + 54] = oy + (a[b + 54] - oy) * sy + dy
-    a[b + 55] = a[b + 55] * sy
+  if a[b + 55] > 0.0f {
+    a[b + 54] = (oy + (a[b + 54].to_double() - oy) * sy + dy).to_float()
+    a[b + 55] = (a[b + 55].to_double() * sy).to_float()
   }
 }
 
 ///|
 /// How much of instance `b` shows at (`x`, `y`) as it fades out towards a cut (52-59): 1 where it does not.
-fn inst_fade_at(a : FixedArray[Double], b : Int, x : Double, y : Double) -> Double {
-  let top = if a[b + 53] > 0.0 { dclamp((y - a[b + 52]) / a[b + 53], 0.0, 1.0) } else { 1.0 }
-  let foot = if a[b + 55] > 0.0 { dclamp((a[b + 54] - y) / a[b + 55], 0.0, 1.0) } else { 1.0 }
-  let start = if a[b + 57] > 0.0 { dclamp((x - a[b + 56]) / a[b + 57], 0.0, 1.0) } else { 1.0 }
-  let end = if a[b + 59] > 0.0 { dclamp((a[b + 58] - x) / a[b + 59], 0.0, 1.0) } else { 1.0 }
+fn inst_fade_at(a : FixedArray[Float], b : Int, x : Double, y : Double) -> Double {
+  let top = if a[b + 53] > 0.0f { dclamp((y - a[b + 52].to_double()) / a[b + 53].to_double(), 0.0, 1.0) } else { 1.0 }
+  let foot = if a[b + 55] > 0.0f { dclamp((a[b + 54].to_double() - y) / a[b + 55].to_double(), 0.0, 1.0) } else { 1.0 }
+  let start = if a[b + 57] > 0.0f { dclamp((x - a[b + 56].to_double()) / a[b + 57].to_double(), 0.0, 1.0) } else { 1.0 }
+  let end = if a[b + 59] > 0.0f { dclamp((a[b + 58].to_double() - x) / a[b + 59].to_double(), 0.0, 1.0) } else { 1.0 }
   top * foot * start * end
 }
 
 ///|
 /// Instance `b` fading out towards a cut across (56-59), as inst_fade does down: from its left, 0 at `start` and whole
 /// `start_soft` right of it; from its right, 0 at `end` and whole `end_soft` left of it.
-fn inst_fade_across(a : FixedArray[Double], b : Int, start : Double, start_soft : Double, end : Double, end_soft : Double) -> Unit {
-  if start_soft > 0.0 && (a[b + 57] <= 0.0 || start + start_soft > a[b + 56] + a[b + 57]) {
-    a[b + 56] = start
-    a[b + 57] = start_soft
+fn inst_fade_across(a : FixedArray[Float], b : Int, start : Double, start_soft : Double, end : Double, end_soft : Double) -> Unit {
+  if start_soft > 0.0 && (a[b + 57] <= 0.0f || start + start_soft > a[b + 56].to_double() + a[b + 57].to_double()) {
+    a[b + 56] = start.to_float()
+    a[b + 57] = start_soft.to_float()
   }
-  if end_soft > 0.0 && (a[b + 59] <= 0.0 || end - end_soft < a[b + 58] - a[b + 59]) {
-    a[b + 58] = end
-    a[b + 59] = end_soft
+  if end_soft > 0.0 && (a[b + 59] <= 0.0f || end - end_soft < a[b + 58].to_double() - a[b + 59].to_double()) {
+    a[b + 58] = end.to_float()
+    a[b + 59] = end_soft.to_float()
   }
 }
 
 ///|
 /// Instance `b`'s fading across (56-59) moved as its rect is: about `ox` by `sx`, then by `dx`.
-fn inst_fade_moved_across(a : FixedArray[Double], b : Int, ox : Double, sx : Double, dx : Double) -> Unit {
-  if a[b + 57] > 0.0 {
-    a[b + 56] = ox + (a[b + 56] - ox) * sx + dx
-    a[b + 57] = a[b + 57] * sx
+fn inst_fade_moved_across(a : FixedArray[Float], b : Int, ox : Double, sx : Double, dx : Double) -> Unit {
+  if a[b + 57] > 0.0f {
+    a[b + 56] = (ox + (a[b + 56].to_double() - ox) * sx + dx).to_float()
+    a[b + 57] = (a[b + 57].to_double() * sx).to_float()
   }
-  if a[b + 59] > 0.0 {
-    a[b + 58] = ox + (a[b + 58] - ox) * sx + dx
-    a[b + 59] = a[b + 59] * sx
+  if a[b + 59] > 0.0f {
+    a[b + 58] = (ox + (a[b + 58].to_double() - ox) * sx + dx).to_float()
+    a[b + 59] = (a[b + 59].to_double() * sx).to_float()
   }
 }
 

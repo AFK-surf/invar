@@ -38,7 +38,7 @@ void mb_render_forget(int wid);
 void mb_render_set_clear(int wid, int on);
 id<MTLDevice> mb_render_device(void);
 void mb_render_set_size(double w, double h, double scale);
-void mb_render_present(const double *inst, int32_t count, double r, double g, double b);
+void mb_render_present(const float *inst, int32_t count, double r, double g, double b);
 // adaptive liquid glass temporal smoothing: fixed dt (> 0 for deterministic film/tests, 0 for wall clock),
 // reset slots (instant snap on next frame), query settling state, and lightweight idle step without layout
 void mb_render_set_fixed_dt(double dt);
@@ -85,7 +85,7 @@ int mb_stream_grab(int sid, mb_stream_grabbed_fn done, void *arg);
 // offscreen physical-pixel tile layers (apple_render.m): an instance's image MB_LAYER_TEX + id is layer `id`
 #define MB_LAYER_TEX 12582912
 int32_t mb_host_layer_supported(void);
-int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const double *inst, int32_t count);
+int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const float *inst, int32_t count);
 void mb_host_layer_destroy(int32_t layer_id);
 int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len);
 int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *glsl, const char *hlsl);

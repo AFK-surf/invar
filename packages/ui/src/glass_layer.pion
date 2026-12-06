@@ -296,11 +296,12 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
   for run in merged_runs {
     let (from, to, m_eff) = run
     glass_paint.run = glass_paint.run + 1
-    let cap = -glass_paint.run.to_double()
+    let cap = -glass_paint.run.to_float()
+    let m_eff_f = m_eff.to_float()
     for k in from..<to {
       let off = k * inst_size
       self.inst[off + 20] = cap
-      self.inst[off + 23] = m_eff
+      self.inst[off + 23] = m_eff_f
     }
   }
   // 6. Keep `inst_owners` and `bone_insts` bit-identical with the permuted instance stream.

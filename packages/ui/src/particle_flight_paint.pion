@@ -77,32 +77,32 @@ fn particle_out_of_corner(lx : Double, ly : Double, w : Double, h : Double, rad 
 
 ///|
 /// Apply the captured outer clip (24 doubles from clip_stack) onto instance at base `b`.
-fn particle_set_outer_clip(a : FixedArray[Double], b : Int, clip : FixedArray[Double]) -> Unit {
-  { a[b + 16] = clip[0] }
-  { a[b + 17] = clip[1] }
-  { a[b + 18] = clip[2] }
-  { a[b + 19] = clip[3] }
-  { a[b + 24] = clip[4] }
-  { a[b + 25] = clip[5] }
-  { a[b + 26] = clip[6] }
-  { a[b + 27] = clip[7] }
-  { a[b + 28] = clip[8] }
-  { a[b + 29] = clip[9] }
-  { a[b + 30] = clip[10] }
-  { a[b + 31] = clip[11] }
+fn particle_set_outer_clip(a : FixedArray[Float], b : Int, clip : FixedArray[Double]) -> Unit {
+  { a[b + 16] = clip[0].to_float() }
+  { a[b + 17] = clip[1].to_float() }
+  { a[b + 18] = clip[2].to_float() }
+  { a[b + 19] = clip[3].to_float() }
+  { a[b + 24] = clip[4].to_float() }
+  { a[b + 25] = clip[5].to_float() }
+  { a[b + 26] = clip[6].to_float() }
+  { a[b + 27] = clip[7].to_float() }
+  { a[b + 28] = clip[8].to_float() }
+  { a[b + 29] = clip[9].to_float() }
+  { a[b + 30] = clip[10].to_float() }
+  { a[b + 31] = clip[11].to_float() }
   for j in 0..<12 {
-    { a[b + 40 + j] = clip[12 + j] }
+    { a[b + 40 + j] = clip[12 + j].to_float() }
   }
 }
 
 ///|
 /// Translate any internal clip edges (strictly inside `outer`) by `(dx, dy)` and clamp to `outer`, preserving
 /// inner clip corner radii `[24..31]` while restoring `outer`'s outer-clip slots `[40..51]`.
-fn particle_translate_clip(a : FixedArray[Double], b : Int, outer : FixedArray[Double], dx : Double, dy : Double) -> Unit {
-  let c0 = a[b + 16]
-  let c1 = a[b + 17]
-  let c2 = a[b + 18]
-  let c3 = a[b + 19]
+fn particle_translate_clip(a : FixedArray[Float], b : Int, outer : FixedArray[Double], dx : Double, dy : Double) -> Unit {
+  let c0 = a[b + 16].to_double()
+  let c1 = a[b + 17].to_double()
+  let c2 = a[b + 18].to_double()
+  let c3 = a[b + 19].to_double()
   let o0 = outer[0]
   let o1 = outer[1]
   let o2 = outer[2]
@@ -111,19 +111,19 @@ fn particle_translate_clip(a : FixedArray[Double], b : Int, outer : FixedArray[D
   let n1 = if c1 > o1 + 0.5 { dmax(o1, c1 + dy) } else { o1 }
   let n2 = if c2 < o2 - 0.5 { dmin(o2, c2 + dx) } else { o2 }
   let n3 = if c3 < o3 - 0.5 { dmin(o3, c3 + dy) } else { o3 }
-  { a[b + 16] = n0 }
-  { a[b + 17] = n1 }
-  { a[b + 18] = n2 }
-  { a[b + 19] = n3 }
+  { a[b + 16] = n0.to_float() }
+  { a[b + 17] = n1.to_float() }
+  { a[b + 18] = n2.to_float() }
+  { a[b + 19] = n3.to_float() }
   for j in 0..<12 {
-    { a[b + 40 + j] = outer[12 + j] }
+    { a[b + 40 + j] = outer[12 + j].to_float() }
   }
 }
 
 ///|
-/// Append one 60-double instance (copied from `src[src_off ..< src_off + inst_size]`) and its owner entry, returning
+/// Append one 60-float instance (copied from `src[src_off ..< src_off + inst_size]`) and its owner entry, returning
 /// the new instance's base index `k * inst_size`.
-fn Ctx::particle_emit_copy(self : Ctx, src : FixedArray[Double], src_off : Int, keep_owner : Bool, ow : Int, cel : (Double, Double), tre : Option[view::NodeId], mar : Int) -> Int {
+fn Ctx::particle_emit_copy(self : Ctx, src : FixedArray[Float], src_off : Int, keep_owner : Bool, ow : Int, cel : (Double, Double), tre : Option[view::NodeId], mar : Int) -> Int {
   if (self.ninst + 1) * inst_size > self.inst.length() {
     self.grow()
   }
@@ -218,14 +218,14 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       continue
     }
     let o = i * inst_size
-    let kind = snap[o + 5]
-    let gx = snap[o]
-    let gy = snap[o + 1]
-    let gw = snap[o + 2]
-    let gh = snap[o + 3]
+    let kind = snap[o + 5].to_double()
+    let gx = snap[o].to_double()
+    let gy = snap[o + 1].to_double()
+    let gw = snap[o + 2].to_double()
+    let gh = snap[o + 3].to_double()
     if kind == 1.0 || kind == 3.0 {
-      let uw = snap[o + 14]
-      let vh = snap[o + 15]
+      let uw = snap[o + 14].to_double()
+      let vh = snap[o + 15].to_double()
       let max_nx = if uw >= 1.5 { (uw / 1.5).floor().to_int() } else { 1 }
       let max_ny = if vh >= 1.5 { (vh / 1.5).floor().to_int() } else { 1 }
       let nx = particle_iclamp((gw / base_cell).round().to_int(), 1, if max_nx > 1 { max_nx } else { 1 })
@@ -274,7 +274,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
   let mut card_dust_done = false
   for i in 0..<count {
     let o = i * inst_size
-    let kind = snap[o + 5]
+    let kind = snap[o + 5].to_double()
     let ow = if keep_owners { ow_snap[i] } else { -1 }
     let cel = if keep_owners { cel_snap[i] } else { (0.0, 1.0) }
     let tre = if keep_owners { tre_snap[i] } else { None }
@@ -290,18 +290,19 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if fade > 0.002 {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        { a[b + 11] = snap[o + 11] * fade }
+        let fadef = fade.to_float()
+        { a[b + 11] = snap[o + 11] * fadef }
         if kind == 0.0 || kind == 16.0 {
-          { a[b + 15] = snap[o + 15] * fade }
+          { a[b + 15] = snap[o + 15] * fadef }
         }
       }
       continue
     }
     // Every instance in `snap` was emitted in the immutable origin coordinate system `(pf.from_x, pf.from_y)` at 1:1.
-    let gx = snap[o]
-    let gy = snap[o + 1]
-    let gw = snap[o + 2]
-    let gh = snap[o + 3]
+    let gx = snap[o].to_double()
+    let gy = snap[o + 1].to_double()
+    let gw = snap[o + 2].to_double()
+    let gh = snap[o + 3].to_double()
     let rx = gx - pf.from_x
     let ry = gy - pf.from_y
     let sx = gx
@@ -312,12 +313,12 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
     if is_text {
       let g_id = glyph_idx
       glyph_idx = glyph_idx + 1
-      let u0_raw = snap[o + 12]
+      let u0_raw = snap[o + 12].to_double()
       let colour_off = if u0_raw >= 16384.0 { 16384.0 } else { 0.0 }
       let u_base = u0_raw - colour_off
-      let v0 = snap[o + 13]
-      let uw = snap[o + 14]
-      let vh = snap[o + 15]
+      let v0 = snap[o + 13].to_double()
+      let uw = snap[o + 14].to_double()
+      let vh = snap[o + 15].to_double()
       let max_nx = if uw >= 1.5 { (uw / 1.5).floor().to_int() } else { 1 }
       let max_ny = if vh >= 1.5 { (vh / 1.5).floor().to_int() } else { 1 }
       let nx = particle_iclamp((gw / cell).round().to_int(), 1, if max_nx > 1 { max_nx } else { 1 })
@@ -326,7 +327,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       let ch = gh / ny.to_double()
       let sub_uw = uw / nx.to_double()
       let sub_vh = vh / ny.to_double()
-      let orig_alpha = snap[o + 11]
+      let orig_alpha = snap[o + 11].to_double()
       // Check fast-path: whole glyph before wave start or after wave end.
       let mut all_before = true
       let mut all_after = true
@@ -352,10 +353,10 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if all_before {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        { a[b + 11] = orig_alpha * box_fade }
+        { a[b + 11] = (orig_alpha * box_fade).to_float() }
         if pf.shared_box && pf.old {
-          { a[b + 18] = dmin(a[b + 18], pf.from_x + pf.from_w) }
-          { a[b + 19] = dmin(a[b + 19], pf.from_y + pf.from_h) }
+          { a[b + 18] = dmin(a[b + 18].to_double(), pf.from_x + pf.from_w).to_float() }
+          { a[b + 19] = dmin(a[b + 19].to_double(), pf.from_y + pf.from_h).to_float() }
         }
         continue
       }
@@ -365,9 +366,9 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
         }
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        { a[b] = ex }
-        { a[b + 1] = ey }
-        { a[b + 11] = orig_alpha * box_fade }
+        { a[b] = ex.to_float() }
+        { a[b + 1] = ey.to_float() }
+        { a[b + 11] = (orig_alpha * box_fade).to_float() }
         particle_translate_clip(a, b, at.outer_clip, vx, vy)
         continue
       }
@@ -412,20 +413,20 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
             self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, cell_mark)
           }
           let a = self.inst
-          { a[b] = cx - pw * 0.5 }
-          { a[b + 1] = cy - ph * 0.5 }
-          { a[b + 2] = pw }
-          { a[b + 3] = ph }
-          { a[b + 11] = orig_alpha * a_mul }
-          { a[b + 12] = colour_off + u_base + sub_uw * ix.to_double() }
-          { a[b + 13] = v0 + sub_vh * iy.to_double() }
-          { a[b + 14] = sub_uw }
-          { a[b + 15] = sub_vh }
+          { a[b] = (cx - pw * 0.5).to_float() }
+          { a[b + 1] = (cy - ph * 0.5).to_float() }
+          { a[b + 2] = pw.to_float() }
+          { a[b + 3] = ph.to_float() }
+          { a[b + 11] = (orig_alpha * a_mul).to_float() }
+          { a[b + 12] = (colour_off + u_base + sub_uw * ix.to_double()).to_float() }
+          { a[b + 13] = (v0 + sub_vh * iy.to_double()).to_float() }
+          { a[b + 14] = sub_uw.to_float() }
+          { a[b + 15] = sub_vh.to_float() }
           let rot = h4 * 0.65 * s
-          { a[b + 32] = rot }
-          { a[b + 33] = cx }
-          { a[b + 34] = cy }
-          { a[b + 35] = 1.0 }
+          { a[b + 32] = rot.to_float() }
+          { a[b + 33] = cx.to_float() }
+          { a[b + 34] = cy.to_float() }
+          { a[b + 35] = 1.0f }
           if lp >= 0.999 {
             particle_translate_clip(a, b, at.outer_clip, vx, vy)
           } else if lp > 0.001 {
@@ -438,11 +439,11 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       // fine 2.2-3.4pt sand mid-flight, dual-end rounded contour filtering, and smooth rounded destination settle.
       let im_id = img_idx
       img_idx = img_idx + 1
-      let orig_alpha = snap[o + 11]
-      let u0 = snap[o + 12]
-      let v0 = snap[o + 13]
-      let uw = snap[o + 14]
-      let vh = snap[o + 15]
+      let orig_alpha = snap[o + 11].to_double()
+      let u0 = snap[o + 12].to_double()
+      let v0 = snap[o + 13].to_double()
+      let uw = snap[o + 14].to_double()
+      let vh = snap[o + 15].to_double()
       let est_tiles = (gw / 3.2) * (gh / 3.2)
       let icell = if est_tiles > 1600.0 { 3.2 * (est_tiles / 1600.0).sqrt() } else { 3.2 }
       let nx = particle_iclamp((gw / icell).round().to_int(), 4, 48)
@@ -453,7 +454,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       let sub_vh = vh / ny.to_double()
       let img_kx = if pf.shared_box { 1.0 } else { kx }
       let img_ky = if pf.shared_box { 1.0 } else { ky }
-      let img_r = dmax(snap[o + 4], dmax(dmax(snap[o + 24], snap[o + 25]), dmax(snap[o + 26], snap[o + 27])))
+      let img_r = dmax(snap[o + 4].to_double(), dmax(dmax(snap[o + 24].to_double(), snap[o + 25].to_double()), dmax(snap[o + 26].to_double(), snap[o + 27].to_double())))
       let rad_to = dmin(img_r, dmin(gw, gh) * 0.5)
       let bw0 = gw * img_kx
       let bh0 = gh * img_ky
@@ -482,30 +483,32 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if all_before {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        { a[b] = pf.from_x + rx * img_kx }
-        { a[b + 1] = pf.from_y + ry * img_ky }
-        { a[b + 2] = bw0 }
-        { a[b + 3] = bh0 }
-        { a[b + 4] = rad_from }
-        { a[b + 11] = orig_alpha * box_fade }
-        { a[b + 36] = rad_from }
-        { a[b + 37] = rad_from }
-        { a[b + 38] = rad_from }
-        { a[b + 39] = rad_from }
+        let rf = rad_from.to_float()
+        { a[b] = (pf.from_x + rx * img_kx).to_float() }
+        { a[b + 1] = (pf.from_y + ry * img_ky).to_float() }
+        { a[b + 2] = bw0.to_float() }
+        { a[b + 3] = bh0.to_float() }
+        { a[b + 4] = rf }
+        { a[b + 11] = (orig_alpha * box_fade).to_float() }
+        { a[b + 36] = rf }
+        { a[b + 37] = rf }
+        { a[b + 38] = rf }
+        { a[b + 39] = rf }
         particle_set_outer_clip(a, b, at.outer_clip)
         continue
       }
       if all_after && !pf.old {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        { a[b] = ex }
-        { a[b + 1] = ey }
-        { a[b + 4] = rad_to }
-        { a[b + 11] = orig_alpha * box_fade }
-        { a[b + 36] = rad_to }
-        { a[b + 37] = rad_to }
-        { a[b + 38] = rad_to }
-        { a[b + 39] = rad_to }
+        let rt = rad_to.to_float()
+        { a[b] = ex.to_float() }
+        { a[b + 1] = ey.to_float() }
+        { a[b + 4] = rt }
+        { a[b + 11] = (orig_alpha * box_fade).to_float() }
+        { a[b + 36] = rt }
+        { a[b + 37] = rt }
+        { a[b + 38] = rt }
+        { a[b + 39] = rt }
         particle_set_outer_clip(a, b, at.outer_clip)
         continue
       }
@@ -514,16 +517,17 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if origin_hold > 0.002 {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        { a[b] = pf.from_x + rx * img_kx }
-        { a[b + 1] = pf.from_y + ry * img_ky }
-        { a[b + 2] = bw0 }
-        { a[b + 3] = bh0 }
-        { a[b + 4] = rad_from }
-        { a[b + 11] = orig_alpha * origin_hold * box_fade }
-        { a[b + 36] = rad_from }
-        { a[b + 37] = rad_from }
-        { a[b + 38] = rad_from }
-        { a[b + 39] = rad_from }
+        let rf = rad_from.to_float()
+        { a[b] = (pf.from_x + rx * img_kx).to_float() }
+        { a[b + 1] = (pf.from_y + ry * img_ky).to_float() }
+        { a[b + 2] = bw0.to_float() }
+        { a[b + 3] = bh0.to_float() }
+        { a[b + 4] = rf }
+        { a[b + 11] = (orig_alpha * origin_hold * box_fade).to_float() }
+        { a[b + 36] = rf }
+        { a[b + 37] = rf }
+        { a[b + 38] = rf }
+        { a[b + 39] = rf }
         particle_set_outer_clip(a, b, at.outer_clip)
       }
       // Smoothly blend the full rounded destination image in over t in [0.74, 0.96] as sand particles reassemble.
@@ -531,14 +535,15 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if settle > 0.001 {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        { a[b] = ex }
-        { a[b + 1] = ey }
-        { a[b + 4] = rad_to }
-        { a[b + 11] = orig_alpha * settle * box_fade }
-        { a[b + 36] = rad_to }
-        { a[b + 37] = rad_to }
-        { a[b + 38] = rad_to }
-        { a[b + 39] = rad_to }
+        let rt = rad_to.to_float()
+        { a[b] = ex.to_float() }
+        { a[b + 1] = ey.to_float() }
+        { a[b + 4] = rt }
+        { a[b + 11] = (orig_alpha * settle * box_fade).to_float() }
+        { a[b + 36] = rt }
+        { a[b + 37] = rt }
+        { a[b + 38] = rt }
+        { a[b + 39] = rt }
         particle_set_outer_clip(a, b, at.outer_clip)
       }
       for iy in 0..<ny {
@@ -597,34 +602,34 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
             self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, cell_mark)
           }
           let a = self.inst
-          { a[b] = cx - tw * 0.5 }
-          { a[b + 1] = cy - th * 0.5 }
-          { a[b + 2] = tw }
-          { a[b + 3] = th }
-          let tr = dmin(tw, th) * 0.45 * sand_k
-          { a[b + 4] = tr }
-          { a[b + 11] = orig_alpha * a_mul }
-          { a[b + 12] = u0 + sub_uw * ix.to_double() }
-          { a[b + 13] = v0 + sub_vh * iy.to_double() }
-          { a[b + 14] = sub_uw }
-          { a[b + 15] = sub_vh }
+          { a[b] = (cx - tw * 0.5).to_float() }
+          { a[b + 1] = (cy - th * 0.5).to_float() }
+          { a[b + 2] = tw.to_float() }
+          { a[b + 3] = th.to_float() }
+          let trf = (dmin(tw, th) * 0.45 * sand_k).to_float()
+          { a[b + 4] = trf }
+          { a[b + 11] = (orig_alpha * a_mul).to_float() }
+          { a[b + 12] = (u0 + sub_uw * ix.to_double()).to_float() }
+          { a[b + 13] = (v0 + sub_vh * iy.to_double()).to_float() }
+          { a[b + 14] = sub_uw.to_float() }
+          { a[b + 15] = sub_vh.to_float() }
           // Disable matte border crop on split interior tiles.
-          { a[b + 22] = 0.0 }
+          { a[b + 22] = 0.0f }
           let rot = h4 * 0.65 * s
-          { a[b + 32] = rot }
-          { a[b + 33] = cx }
-          { a[b + 34] = cy }
-          { a[b + 35] = 1.0 }
-          { a[b + 36] = tr }
-          { a[b + 37] = tr }
-          { a[b + 38] = tr }
-          { a[b + 39] = tr }
+          { a[b + 32] = rot.to_float() }
+          { a[b + 33] = cx.to_float() }
+          { a[b + 34] = cy.to_float() }
+          { a[b + 35] = 1.0f }
+          { a[b + 36] = trf }
+          { a[b + 37] = trf }
+          { a[b + 38] = trf }
+          { a[b + 39] = trf }
           particle_set_outer_clip(a, b, at.outer_clip)
         }
       }
     } else if kind == 0.0 {
-      let orig_alpha = snap[o + 11]
-      let orig_edge_alpha = snap[o + 15]
+      let orig_alpha = snap[o + 11].to_double()
+      let orig_edge_alpha = snap[o + 15].to_double()
       if pf.bare {
         let m = particle_smoothstep(0.42, 0.96, t)
         if m <= 0.001 {
@@ -638,44 +643,44 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
         let factor = dmin(m / dmax(pf.p, 0.01), 1.0 / dmax(pf.p, 0.01))
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        { a[b] = nx }
-        { a[b + 1] = ny }
-        { a[b + 2] = nw }
-        { a[b + 3] = nh }
-        { a[b + 11] = dmin(orig_alpha * factor, 1.0) }
-        { a[b + 15] = dmin(orig_edge_alpha * factor, 1.0) }
+        { a[b] = nx.to_float() }
+        { a[b + 1] = ny.to_float() }
+        { a[b + 2] = nw.to_float() }
+        { a[b + 3] = nh.to_float() }
+        { a[b + 11] = dmin(orig_alpha * factor, 1.0).to_float() }
+        { a[b + 15] = dmin(orig_edge_alpha * factor, 1.0).to_float() }
         particle_set_outer_clip(a, b, at.outer_clip)
       } else {
         // Grounded card (file card, quote card, video frame): smooth fade-out at full origin width, fade-in at
         // destination, and a clearly visible 80-140 particle dust stream sweeping along the diagonal wave.
-        let orig_r = snap[o + 4]
+        let orig_r = snap[o + 4].to_double()
         if !pf.shared_box || pf.old || !pf.has_old {
           let fade_out = 1.0 - particle_smoothstep(0.0, 0.32, t)
           if fade_out > 0.001 {
             let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
             let a = self.inst
             if !pf.old && !pf.has_old {
-              let r0 = dmin(orig_r, pf.from_h * 0.5)
-              { a[b] = pf.from_x }
-              { a[b + 1] = pf.from_y }
-              { a[b + 2] = pf.from_w }
-              { a[b + 3] = pf.from_h }
-              { a[b + 4] = r0 }
-              { a[b + 36] = r0 }
-              { a[b + 37] = r0 }
-              { a[b + 38] = r0 }
-              { a[b + 39] = r0 }
+              let r0f = dmin(orig_r, pf.from_h * 0.5).to_float()
+              { a[b] = pf.from_x.to_float() }
+              { a[b + 1] = pf.from_y.to_float() }
+              { a[b + 2] = pf.from_w.to_float() }
+              { a[b + 3] = pf.from_h.to_float() }
+              { a[b + 4] = r0f }
+              { a[b + 36] = r0f }
+              { a[b + 37] = r0f }
+              { a[b + 38] = r0f }
+              { a[b + 39] = r0f }
             } else if pf.shared_box {
-              { a[b] = sx }
-              { a[b + 1] = sy }
+              { a[b] = sx.to_float() }
+              { a[b + 1] = sy.to_float() }
             } else {
-              { a[b] = pf.from_x + rx * kx }
-              { a[b + 1] = pf.from_y + ry * ky }
-              { a[b + 2] = gw * kx }
-              { a[b + 3] = gh * ky }
+              { a[b] = (pf.from_x + rx * kx).to_float() }
+              { a[b + 1] = (pf.from_y + ry * ky).to_float() }
+              { a[b + 2] = (gw * kx).to_float() }
+              { a[b + 3] = (gh * ky).to_float() }
             }
-            { a[b + 11] = orig_alpha * fade_out }
-            { a[b + 15] = orig_edge_alpha * fade_out }
+            { a[b + 11] = (orig_alpha * fade_out).to_float() }
+            { a[b + 15] = (orig_edge_alpha * fade_out).to_float() }
             particle_set_outer_clip(a, b, at.outer_clip)
           }
         }
@@ -684,10 +689,10 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
           if fade_in > 0.001 {
             let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
             let a = self.inst
-            { a[b] = ex }
-            { a[b + 1] = ey }
-            { a[b + 11] = orig_alpha * fade_in }
-            { a[b + 15] = orig_edge_alpha * fade_in }
+            { a[b] = ex.to_float() }
+            { a[b + 1] = ey.to_float() }
+            { a[b + 11] = (orig_alpha * fade_in).to_float() }
+            { a[b + 15] = (orig_edge_alpha * fade_in).to_float() }
             particle_set_outer_clip(a, b, at.outer_clip)
           }
         }
@@ -759,23 +764,25 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
               let cx = src_cx + (dst_cx - src_cx) * u + px * (arc + lat) + dx * lon
               let cy = src_cy + (dst_cy - src_cy) * u + py * (arc + lat) + dy * lon
               let sz = 2.0 + 0.8 * ((h3 + 1.0) * 0.5)
+              let szf = sz.to_float()
+              let hszf = (sz * 0.5).to_float()
               let b = self.particle_emit_copy(snap, o, keep_owners, -1, (0.0, 1.0), Option::None, particle_inst_mark)
               let a = self.inst
-              { a[b] = cx - sz * 0.5 }
-              { a[b + 1] = cy - sz * 0.5 }
-              { a[b + 2] = sz }
-              { a[b + 3] = sz }
-              { a[b + 4] = sz * 0.5 }
-              { a[b + 6] = 0.0 }
-              { a[b + 11] = dust_a }
-              { a[b + 15] = 0.0 }
-              { a[b + 21] = 0.0 }
-              { a[b + 22] = 0.0 }
-              { a[b + 23] = 0.0 }
-              { a[b + 36] = sz * 0.5 }
-              { a[b + 37] = sz * 0.5 }
-              { a[b + 38] = sz * 0.5 }
-              { a[b + 39] = sz * 0.5 }
+              { a[b] = (cx - sz * 0.5).to_float() }
+              { a[b + 1] = (cy - sz * 0.5).to_float() }
+              { a[b + 2] = szf }
+              { a[b + 3] = szf }
+              { a[b + 4] = hszf }
+              { a[b + 6] = 0.0f }
+              { a[b + 11] = dust_a.to_float() }
+              { a[b + 15] = 0.0f }
+              { a[b + 21] = 0.0f }
+              { a[b + 22] = 0.0f }
+              { a[b + 23] = 0.0f }
+              { a[b + 36] = hszf }
+              { a[b + 37] = hszf }
+              { a[b + 38] = hszf }
+              { a[b + 39] = hszf }
               particle_set_outer_clip(a, b, at.outer_clip)
             }
           }
@@ -796,7 +803,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       let u = lp * lp * (3.0 - 2.0 * lp)
       let s = dmath::sin(lp * pi)
       let a_mul = (1.0 - 0.55 * s) * box_fade
-      let orig_alpha = snap[o + 11]
+      let orig_alpha = snap[o + 11].to_double()
       if a_mul > 0.002 {
         let h1 = particle_hash_s(cid, pf.seed + 37)
         let h2 = particle_hash_s(cid, pf.seed + 91)
@@ -815,13 +822,13 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
           self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         }
         let a = self.inst
-        { a[b] = nx }
-        { a[b + 1] = ny }
-        { a[b + 11] = orig_alpha * a_mul }
-        { a[b + 32] = h4 * 0.40 * s }
-        { a[b + 33] = cx }
-        { a[b + 34] = cy }
-        { a[b + 35] = 1.0 }
+        { a[b] = nx.to_float() }
+        { a[b + 1] = ny.to_float() }
+        { a[b + 11] = (orig_alpha * a_mul).to_float() }
+        { a[b + 32] = (h4 * 0.40 * s).to_float() }
+        { a[b + 33] = cx.to_float() }
+        { a[b + 34] = cy.to_float() }
+        { a[b + 35] = 1.0f }
         if lp >= 0.999 {
           particle_translate_clip(a, b, at.outer_clip, vx, vy)
         } else if lp > 0.001 {
@@ -832,6 +839,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if s > 0.02 && orig_alpha > 0.01 {
         let icon_dust_a = orig_alpha * 0.70 * s * box_fade
         if icon_dust_a > 0.004 {
+          let icon_dust_af = icon_dust_a.to_float()
           for d in 0..<10 {
             let dcid = 600000 + s_id * 16 + d
             let u_x = particle_hash_u(dcid, pf.seed + 311)
@@ -850,39 +858,39 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
             let sz = 2.0
             let b = self.particle_emit_copy(snap, o, keep_owners, -1, (0.0, 1.0), Option::None, particle_inst_mark)
             let a = self.inst
-            { a[b] = dcx - sz * 0.5 }
-            { a[b + 1] = dcy - sz * 0.5 }
-            { a[b + 2] = sz }
-            { a[b + 3] = sz }
-            { a[b + 4] = sz * 0.5 }
-            { a[b + 5] = 0.0 }
-            { a[b + 6] = 0.0 }
-            { a[b + 11] = icon_dust_a }
-            { a[b + 15] = 0.0 }
-            { a[b + 21] = 0.0 }
-            { a[b + 22] = 0.0 }
-            { a[b + 23] = 0.0 }
-            { a[b + 32] = 0.0 }
-            { a[b + 35] = 0.0 }
-            { a[b + 36] = sz * 0.5 }
-            { a[b + 37] = sz * 0.5 }
-            { a[b + 38] = sz * 0.5 }
-            { a[b + 39] = sz * 0.5 }
+            { a[b] = (dcx - sz * 0.5).to_float() }
+            { a[b + 1] = (dcy - sz * 0.5).to_float() }
+            { a[b + 2] = 2.0f }
+            { a[b + 3] = 2.0f }
+            { a[b + 4] = 1.0f }
+            { a[b + 5] = 0.0f }
+            { a[b + 6] = 0.0f }
+            { a[b + 11] = icon_dust_af }
+            { a[b + 15] = 0.0f }
+            { a[b + 21] = 0.0f }
+            { a[b + 22] = 0.0f }
+            { a[b + 23] = 0.0f }
+            { a[b + 32] = 0.0f }
+            { a[b + 35] = 0.0f }
+            { a[b + 36] = 1.0f }
+            { a[b + 37] = 1.0f }
+            { a[b + 38] = 1.0f }
+            { a[b + 39] = 1.0f }
             particle_set_outer_clip(a, b, at.outer_clip)
           }
         }
       }
     } else if kind == 5.0 || kind == 6.0 {
       glass_run_break()
-      let orig_glass_alpha = snap[o + 15]
+      let orig_glass_alpha = snap[o + 15].to_double()
       if pf.bare {
         let m = particle_smoothstep(0.32, 0.92, t)
         if m > 0.001 {
           let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
           let a = self.inst
-          { a[b] = ex }
-          { a[b + 1] = ey }
-          { a[b + 15] = dmin(orig_glass_alpha * m * box_fade, 1.0) }
+          { a[b] = ex.to_float() }
+          { a[b + 1] = ey.to_float() }
+          { a[b + 15] = dmin(orig_glass_alpha * m * box_fade, 1.0).to_float() }
           particle_set_outer_clip(a, b, at.outer_clip)
         }
       } else {
@@ -892,20 +900,20 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
             let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
             let a = self.inst
             if !pf.old && !pf.has_old {
-              { a[b] = pf.from_x }
-              { a[b + 1] = pf.from_y }
-              { a[b + 2] = pf.from_w }
-              { a[b + 3] = pf.from_h }
+              { a[b] = pf.from_x.to_float() }
+              { a[b + 1] = pf.from_y.to_float() }
+              { a[b + 2] = pf.from_w.to_float() }
+              { a[b + 3] = pf.from_h.to_float() }
             } else if pf.shared_box {
-              { a[b] = sx }
-              { a[b + 1] = sy }
+              { a[b] = sx.to_float() }
+              { a[b + 1] = sy.to_float() }
             } else {
-              { a[b] = pf.from_x + rx * kx }
-              { a[b + 1] = pf.from_y + ry * ky }
-              { a[b + 2] = gw * kx }
-              { a[b + 3] = gh * ky }
+              { a[b] = (pf.from_x + rx * kx).to_float() }
+              { a[b + 1] = (pf.from_y + ry * ky).to_float() }
+              { a[b + 2] = (gw * kx).to_float() }
+              { a[b + 3] = (gh * ky).to_float() }
             }
-            { a[b + 15] = dmin(orig_glass_alpha * fade_out * box_fade, 1.0) }
+            { a[b + 15] = dmin(orig_glass_alpha * fade_out * box_fade, 1.0).to_float() }
             particle_set_outer_clip(a, b, at.outer_clip)
           }
         }
@@ -914,16 +922,16 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
           if fade_in > 0.001 {
             let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
             let a = self.inst
-            { a[b] = ex }
-            { a[b + 1] = ey }
-            { a[b + 15] = dmin(orig_glass_alpha * fade_in * box_fade, 1.0) }
+            { a[b] = ex.to_float() }
+            { a[b + 1] = ey.to_float() }
+            { a[b + 15] = dmin(orig_glass_alpha * fade_in * box_fade, 1.0).to_float() }
             particle_set_outer_clip(a, b, at.outer_clip)
           }
         }
       }
     } else {
       let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
-      { self.inst[b + 11] = snap[o + 11] * box_fade }
+      { self.inst[b + 11] = (snap[o + 11].to_double() * box_fade).to_float() }
     }
   }
 }

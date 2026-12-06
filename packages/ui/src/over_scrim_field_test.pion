@@ -50,9 +50,9 @@ fn field_hint_now(fld : Field) -> Option[String] {
 }
 
 fn find_rect_index_by_rgb(sc : Scene, color : Int64) -> Int {
-  let tr = ((color >> 24) & 0xFFL).to_double() / 255.0
-  let tg = ((color >> 16) & 0xFFL).to_double() / 255.0
-  let tb = ((color >> 8) & 0xFFL).to_double() / 255.0
+  let tr = (((color >> 24) & 0xFFL).to_double() / 255.0).to_float()
+  let tg = (((color >> 16) & 0xFFL).to_double() / 255.0).to_float()
+  let tb = (((color >> 8) & 0xFFL).to_double() / 255.0).to_float()
   let mut k = 0
   while k < sc.ninst {
     let b = k * inst_size
@@ -68,9 +68,9 @@ fn find_rect_index_by_rgb(sc : Scene, color : Int64) -> Int {
 }
 
 fn find_all_rects_by_rgb(sc : Scene, color : Int64) -> Array[Int] {
-  let tr = ((color >> 24) & 0xFFL).to_double() / 255.0
-  let tg = ((color >> 16) & 0xFFL).to_double() / 255.0
-  let tb = ((color >> 8) & 0xFFL).to_double() / 255.0
+  let tr = (((color >> 24) & 0xFFL).to_double() / 255.0).to_float()
+  let tg = (((color >> 16) & 0xFFL).to_double() / 255.0).to_float()
+  let tb = (((color >> 8) & 0xFFL).to_double() / 255.0).to_float()
   let out : Array[Int] = []
   let mut k = 0
   while k < sc.ninst {
@@ -822,9 +822,9 @@ test "field_prod 06: look runs rendering and UTF-8 boundary safety fallback (éa
     h=300.0,
   )
   let sc = t.scene()
-  let hr = ((highlight >> 24) & 0xFFL).to_double() / 255.0
-  let hg = ((highlight >> 16) & 0xFFL).to_double() / 255.0
-  let hb = ((highlight >> 8) & 0xFFL).to_double() / 255.0
+  let hr = (((highlight >> 24) & 0xFFL).to_double() / 255.0).to_float()
+  let hg = (((highlight >> 16) & 0xFFL).to_double() / 255.0).to_float()
+  let hb = (((highlight >> 8) & 0xFFL).to_double() / 255.0).to_float()
   let mut found_colored_glyph = false
   let mut k = 0
   while k < sc.ninst {
@@ -1894,9 +1894,9 @@ test "over_scrim 18: blur ancestor and bordered over_scrim in LAST row of scroll
     let b = bi * inst_size
     if (sc.inst[b + 5] - 0.0).abs() < 0.01 &&
     sc.inst[b + 6] > 0.5 &&
-    (sc.inst[b + 12] - br_r).abs() < 0.02 &&
-    (sc.inst[b + 13] - br_g).abs() < 0.02 &&
-    (sc.inst[b + 14] - br_b).abs() < 0.02 {
+    (sc.inst[b + 12].to_double() - br_r).abs() < 0.02 &&
+    (sc.inst[b + 13].to_double() - br_g).abs() < 0.02 &&
+    (sc.inst[b + 14].to_double() - br_b).abs() < 0.02 {
       idx_border = bi
       break
     }

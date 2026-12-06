@@ -55,7 +55,7 @@ fn u92_frame() -> Ctx {
       0.0,
       0.0,
     )
-    c.inst[k * inst_size + 12] = k.to_double()
+    c.inst[k * inst_size + 12] = k.to_float()
     if k == 12 || k == 16 {
       c.inst[k * inst_size + 15] = if k == 12 { 0.9 } else { 0.5 }
     }
@@ -93,10 +93,10 @@ test "perf92: merge_liquid_layers bounded [lo..<hi] preserves untouched prefix/s
   u92_check(c.ninst == 29, "instance count must stay 29")
   // Prefix [0..12) and suffix [19..29) strictly untouched in place.
   for k in 0..<12 {
-    u92_check(c.inst[k * inst_size + 12] == k.to_double(), "prefix instance " + k.to_string() + " moved")
+    u92_check(c.inst[k * inst_size + 12] == k.to_float(), "prefix instance " + k.to_string() + " moved")
   }
   for k in 19..<29 {
-    u92_check(c.inst[k * inst_size + 12] == k.to_double(), "suffix instance " + k.to_string() + " moved")
+    u92_check(c.inst[k * inst_size + 12] == k.to_float(), "suffix instance " + k.to_string() + " moved")
   }
   // Inside [12..19): untouched instance 15 first; then the cluster at anchor 19 emits shadows [13, 17], adjacent
   // glasses [12 (higher alpha), 16], then children [14, 18].
@@ -164,15 +164,16 @@ test "perf92: merge_liquid_layers bounded window keeps inst_owners and bone_inst
   u92_check(bones.contains(4) && bones.contains(17) && bones.contains(25), "bones must follow their instances")
 }
 
-fn u92_ref_scan(inst : FixedArray[Double], i0 : Int, i1 : Int) -> (Array[Int], Array[Int], Bool) {
+fn u92_ref_scan(inst : FixedArray[Float], i0 : Int, i1 : Int) -> (Array[Int], Array[Int], Bool) {
   let bands : Array[Int] = []
   let glasses : Array[Int] = []
   let mut groupable = true
+  let stream_base = damage::stream_tex_base.to_float()
   for i in i0..<i1 {
     let b = i * inst_size
     let kind = inst[b + 5]
     let t = inst[b + 20]
-    if groupable && (t < 0.0 || kind == 9.0 || t >= damage::stream_tex_base) {
+    if groupable && (t < 0.0 || kind == 9.0 || t >= stream_base) {
       groupable = false
     }
     if kind == 11.0 {
@@ -211,12 +212,12 @@ test "perf92: ride_scan_range reordered kind/texture branches match the referenc
   for a in 0..<n {
     for bi in 0..<(n + 1) {
       let count = if bi == n { 1 } else { 2 }
-      let inst = FixedArray::make(count * inst_size, 0.0)
-      inst[5] = combos[a].0
-      inst[20] = combos[a].1
+      let inst : FixedArray[Float] = FixedArray::make(count * inst_size, 0.0)
+      inst[5] = combos[a].0.to_float()
+      inst[20] = combos[a].1.to_float()
       if count == 2 {
-        inst[inst_size + 5] = combos[bi].0
-        inst[inst_size + 20] = combos[bi].1
+        inst[inst_size + 5] = combos[bi].0.to_float()
+        inst[inst_size + 20] = combos[bi].1.to_float()
       }
       let moves = FixedArray::make(count, 0)
       let (bands, glasses, _, _, groupable) = ride_scan_range(

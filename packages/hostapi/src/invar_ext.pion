@@ -13,7 +13,7 @@ pub struct HostExt {
   pub mut wake_now : () -> Unit
   pub mut back_enabled_for : (Int, Bool) -> Unit
   pub mut layer_supported : () -> Bool
-  pub mut layer_render : (Int, Int, Int, Double, FixedArray[Double], Int) -> Bool
+  pub mut layer_render : (Int, Int, Int, Double, FixedArray[Float], Int) -> Bool
   pub mut layer_destroy : (Int) -> Unit
   pub mut set_window_close : (() -> Bool) -> Unit
   pub mut window_center : () -> Unit
@@ -39,7 +39,7 @@ pub fn HostExt::noop() -> HostExt {
       _phys_w : Int,
       _phys_h : Int,
       _scale : Double,
-      _inst : FixedArray[Double],
+      _inst : FixedArray[Float],
       _count : Int,
     ) -> Bool {
       false
@@ -395,7 +395,7 @@ pub fn layer_render(
   phys_w : Int,
   phys_h : Int,
   scale : Double,
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   count : Int,
 ) -> Bool {
   if id <= 0 || phys_w <= 0 || phys_h <= 0 || scale <= 0.0 || count < 0 {

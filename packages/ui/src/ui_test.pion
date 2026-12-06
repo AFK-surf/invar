@@ -644,7 +644,7 @@ test "28 view_frame presents theme background RGB to hostapi::present" {
   }, theme=fn() { Theme::light() })
   let h = hostapi::host()
   let orig_present = h.present
-  h.present = fn(buf : FixedArray[Double], count : Int, r : Double, g : Double, b : Double) {
+  h.present = fn(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) {
     got_r.v = r
     got_g.v = g
     got_b.v = b
@@ -747,7 +747,7 @@ test "31 encode_glass assigns negative capture IDs (-1.0, -2.0) in slot 20 (tex_
     let b = i * 60
     let kind = sc.inst[b + 5]
     if (kind - 5.0).abs() < 0.01 || (kind - 6.0).abs() < 0.01 {
-      glass_ids.push(sc.inst[b + 20])
+      glass_ids.push(sc.inst[b + 20].to_double())
     }
     i += 1
   }
@@ -775,7 +775,7 @@ test "32 encode_words wraps at word boundaries without splitting English words" 
     let b = i * 60
     let kind = sc.inst[b + 5]
     if (kind - 1.0).abs() < 0.01 {
-      let y = sc.inst[b + 1]
+      let y = sc.inst[b + 1].to_double()
       if line1_count == 0 {
         line1_y = y
         line1_count = 1
@@ -814,7 +814,7 @@ test "33 Glass::clear + zoom encodes negative slot 7 and glass_spot packs into s
       // spot=(20, 10) -> qx=(20+256)*2=552, qy=(10+256)*2=532 -> 552*4096 + 532 + 1 = 2261525.0
       // Glass::clear defaults to adaptive=true -> slot 14 = -(spot_v + 1.0)
       let exp_spot = -(552.0 * 4096.0 + 532.0 + 1.0 + 1.0)
-      debug_assert((sc.inst[b + 14] - exp_spot).abs() < 0.5, "glass_spot packed into slot 14 (adaptive negative)")
+      debug_assert((sc.inst[b + 14].to_double() - exp_spot).abs() < 0.5, "glass_spot packed into slot 14 (adaptive negative)")
     }
     i += 1
   }
@@ -868,7 +868,7 @@ test "35 d.shapes emits kind=11.0 bands and frame-tail kind=12.0 segment packs" 
   while i < sc.ninst {
     let b = i * 60
     let kind = sc.inst[b + 5]
-    last_kind = kind
+    last_kind = kind.to_double()
     if (kind - 11.0).abs() < 0.01 {
       k11 += 1
       debug_assert(sc.inst[b + 13] > 0.0, "kind=11 band has positive segment count in slot 13")
@@ -980,10 +980,10 @@ test "36b a rounded clip's corners are as smooth as the box whose corners they a
     while i < sc.ninst {
       let b = i * 60
       if (sc.inst[b + 5] - 0.0).abs() < 0.01 && (sc.inst[b + 24] - 18.0).abs() < 0.5 {
-        out.push(sc.inst[b + 28])
-        out.push(sc.inst[b + 29])
-        out.push(sc.inst[b + 30])
-        out.push(sc.inst[b + 31])
+        out.push(sc.inst[b + 28].to_double())
+        out.push(sc.inst[b + 29].to_double())
+        out.push(sc.inst[b + 30].to_double())
+        out.push(sc.inst[b + 31].to_double())
       }
       i += 1
     }
@@ -1174,9 +1174,9 @@ test "41 host_words_measure uses real hostapi::shape advances and avoids spuriou
     let b = i * 60
     if (sc.inst[b + 5] - 1.0).abs() < 0.01 {
       if glyph_n == 0 {
-        y0 = sc.inst[b + 1]
+        y0 = sc.inst[b + 1].to_double()
       } else {
-        debug_assert((sc.inst[b + 1] - y0).abs() < 1.0, "all glyphs stay on a single line without spurious wrap")
+        debug_assert((sc.inst[b + 1].to_double() - y0).abs() < 1.0, "all glyphs stay on a single line without spurious wrap")
       }
       glyph_n += 1
     }
@@ -1267,8 +1267,8 @@ test "43 Scene::draw_text_run with draw_scale + measure_text_width + measure_tex
     let b = i * inst_size
     if (sc.inst[b + 5] - 1.0).abs() < 0.01 {
       if glyphs == 0 {
-        first_w = sc.inst[b + 2]
-        first_h = sc.inst[b + 3]
+        first_w = sc.inst[b + 2].to_double()
+        first_h = sc.inst[b + 3].to_double()
       }
       glyphs += 1
     }
@@ -1345,7 +1345,7 @@ test "45 WordsLook.tracking affects host_words_measure, encode_words glyph x spa
   while i < sc.ninst {
     let b = i * 60
     if (sc.inst[b + 5] - 1.0).abs() < 0.01 {
-      xs.push(sc.inst[b])
+      xs.push(sc.inst[b].to_double())
     }
     i += 1
   }
@@ -1438,8 +1438,8 @@ test "47 resolve_ligatures merges gkey==-2 clusters via text_key, splits advance
   while i < tree_sc.ninst {
     let b = i * 60
     if (tree_sc.inst[b + 5] - 1.0).abs() < 0.01 {
-      xs.push(tree_sc.inst[b + 0])
-      ys.push(tree_sc.inst[b + 1])
+      xs.push(tree_sc.inst[b + 0].to_double())
+      ys.push(tree_sc.inst[b + 1].to_double())
     }
     i += 1
   }
@@ -1827,7 +1827,7 @@ test "41 Glass.strength <= 0.001 skips glass emission while keeping shadow and s
   while k < sc_s50.ninst {
     let b = k * inst_size
     if sc_s50.inst[b + 5].abs() < 0.01 && (sc_s50.inst[b + 8] * 255.0).round().to_int() == 0x22 {
-      solid_alpha50 = sc_s50.inst[b + 11]
+      solid_alpha50 = sc_s50.inst[b + 11].to_double()
     }
     k += 1
   }
@@ -1844,13 +1844,13 @@ test "48 Scene::emit_line emits tight rotated capsules and View::lines emits kin
   sc.emit_line(10.0, 20.0, 1010.0, 420.0, 2.0, 0xFF0000FFL)
   let b0 = 0
   let diag_len = dmath::sqrt(1000.0 * 1000.0 + 400.0 * 400.0)
-  let diag_w = sc.inst[b0 + 2]
-  let diag_h = sc.inst[b0 + 3]
+  let diag_w = sc.inst[b0 + 2].to_double()
+  let diag_h = sc.inst[b0 + 3].to_double()
   debug_assert(sc.inst[b0 + 5].abs() < 1.0e-6, "diagonal line uses kind=0.0 capsule")
   debug_assert((sc.inst[b0 + 4] - 1.0).abs() < 1.0e-6, "diagonal line radius == width * 0.5")
-  debug_assert((diag_w - (diag_len + 2.0)).abs() < 1.0e-6 && (diag_h - 2.0).abs() < 1.0e-6, "diagonal line w == len + width, h == width")
+  debug_assert((diag_w - (diag_len + 2.0)).abs() < 1.0e-4 && (diag_h - 2.0).abs() < 1.0e-5, "diagonal line w == len + width, h == width")
   debug_assert(diag_w * diag_h < 2500.0, "1000x400 diagonal capsule area < 2500.0")
-  debug_assert((sc.inst[b0 + 32] - dmath::atan2(400.0, 1000.0)).abs() < 1.0e-6, "diagonal rot angle matches atan2(400, 1000)")
+  debug_assert((sc.inst[b0 + 32].to_double() - dmath::atan2(400.0, 1000.0)).abs() < 1.0e-5, "diagonal rot angle matches atan2(400, 1000)")
   debug_assert((sc.inst[b0 + 33] - 510.0).abs() < 1.0e-6 && (sc.inst[b0 + 34] - 220.0).abs() < 1.0e-6, "diagonal rot center is midpoint (510, 220)")
   debug_assert((sc.inst[b0 + 35] - 1.0).abs() < 1.0e-6, "diagonal outer_clip == 1.0")
 
@@ -1874,12 +1874,12 @@ test "48 Scene::emit_line emits tight rotated capsules and View::lines emits kin
   let b3 = 3 * inst_size
   debug_assert(sc.inst[b3 + 5].abs() < 1.0e-6, "vertical down line uses kind=0.0")
   debug_assert((sc.inst[b3 + 2] - 83.0).abs() < 1.0e-6 && (sc.inst[b3 + 3] - 3.0).abs() < 1.0e-6 && (sc.inst[b3 + 4] - 1.5).abs() < 1.0e-6, "vertical down line w=83, h=3, r=1.5")
-  debug_assert((sc.inst[b3 + 32] - dmath::pi_over_2_const).abs() < 1.0e-6, "vertical down line rot.x ~= +pi/2")
+  debug_assert((sc.inst[b3 + 32].to_double() - dmath::pi_over_2_const).abs() < 1.0e-5, "vertical down line rot.x ~= +pi/2")
   debug_assert((sc.inst[b3 + 33] - 80.0).abs() < 1.0e-6 && (sc.inst[b3 + 34] - 50.0).abs() < 1.0e-6 && (sc.inst[b3 + 35] - 1.0).abs() < 1.0e-6, "vertical down line rot center (80, 50) and outer_clip=1")
 
   sc.emit_line(80.0, 90.0, 80.0, 10.0, 3.0, 0xFFFFFFFFL)
   let b4 = 4 * inst_size
-  debug_assert((sc.inst[b4 + 32] + dmath::pi_over_2_const).abs() < 1.0e-6 && (sc.inst[b4 + 35] - 1.0).abs() < 1.0e-6, "vertical up line rot.x ~= -pi/2 and outer_clip=1")
+  debug_assert((sc.inst[b4 + 32].to_double() + dmath::pi_over_2_const).abs() < 1.0e-5 && (sc.inst[b4 + 35] - 1.0).abs() < 1.0e-6, "vertical up line rot.x ~= -pi/2 and outer_clip=1")
 
   // 5. View::lines polyline encodes each segment via kind=10.0 line instances
   let poly = paint::line([(0.0, 0.0), (100.0, 0.0), (100.0, 60.0)], width=4.0, color=0x112233FFL)
@@ -1934,7 +1934,7 @@ test "48 Scene::emit_line emits tight rotated capsules and View::lines emits kin
     j += 1
   }
   debug_assert(turned_idx >= 0, "rotated View::lines emitted kind=10 instance")
-  debug_assert((tsc2.inst[turned_idx + 32] - dmath::pi_over_2_const).abs() < 1.0e-5, "rotated View::lines rot angle is +pi/2")
+  debug_assert((tsc2.inst[turned_idx + 32].to_double() - dmath::pi_over_2_const).abs() < 1.0e-5, "rotated View::lines rot angle is +pi/2")
   debug_assert((tsc2.inst[turned_idx + 33] - 150.0).abs() < 1.0e-5 && (tsc2.inst[turned_idx + 34] - 90.0).abs() < 1.0e-5, "rotated View::lines rot center is box center (150, 90)")
   let dl2 = t2.drawn_lines()
   debug_assert(dl2.length() == 1, "rotated View::lines drawn_lines has 1 segment")
@@ -2121,7 +2121,7 @@ test "51 Scene::push/pop_blur_layer and View::blur subtree wrapping, overflow bb
     let b = i * inst_size
     let k = (sc.inst[b + 5] + 0.5).to_int()
     if k == 14 || k == 15 {
-      kinds.push((i, k, sc.inst[b + 7]))
+      kinds.push((i, k, sc.inst[b + 7].to_double()))
     }
     i += 1
   }
@@ -2822,8 +2822,8 @@ test "60 host switch with same atlas_generation=0 invalidates ViewBlock via epoc
   while i < sc_a1.ninst {
     let b = i * inst_size
     if (sc_a1.inst[b + 5] - 1.0).abs() < 0.01 {
-      m_u_a = sc_a1.inst[b + 12]
-      m_v_a = sc_a1.inst[b + 13]
+      m_u_a = sc_a1.inst[b + 12].to_double()
+      m_v_a = sc_a1.inst[b + 13].to_double()
       break
     }
     i += 1
@@ -2858,8 +2858,8 @@ test "60 host switch with same atlas_generation=0 invalidates ViewBlock via epoc
   while bi < sc_b.ninst {
     let b = bi * inst_size
     if (sc_b.inst[b + 5] - 1.0).abs() < 0.01 {
-      let u = sc_b.inst[b + 12]
-      let v = sc_b.inst[b + 13]
+      let u = sc_b.inst[b + 12].to_double()
+      let v = sc_b.inst[b + 13].to_double()
       if glyph_idx == 0 {
         m_u_b = u
         m_v_b = v
@@ -2916,7 +2916,7 @@ test "61 encode_runs and host_runs_measure wrap on cross-run word boundaries wit
   while i < sc.ninst {
     let b = i * inst_size
     if (sc.inst[b + 5] - 1.0).abs() < 0.01 {
-      let gy = sc.inst[b + 1]
+      let gy = sc.inst[b + 1].to_double()
       glyph_ys.push(gy)
       let mut seen = false
       for dy in distinct_ys {
@@ -2973,7 +2973,7 @@ test "61 encode_runs and host_runs_measure wrap on cross-run word boundaries wit
   while ci < scc.ninst {
     let b = ci * inst_size
     if (scc.inst[b + 5] - 1.0).abs() < 0.01 {
-      cys.push(scc.inst[b + 1])
+      cys.push(scc.inst[b + 1].to_double())
     }
     ci += 1
   }
@@ -3056,7 +3056,7 @@ test "62 UTF-16 locs wrapping never drops characters or splits words after em-da
   while i < sc1.ninst {
     let b = i * inst_size
     if (sc1.inst[b + 5] - 1.0).abs() < 0.01 {
-      let gy = sc1.inst[b + 1]
+      let gy = sc1.inst[b + 1].to_double()
       ys1.push(gy)
       let mut seen = false
       for dy in distinct1 {
@@ -3106,7 +3106,7 @@ test "62 UTF-16 locs wrapping never drops characters or splits words after em-da
   while j < sc2.ninst {
     let b = j * inst_size
     if (sc2.inst[b + 5] - 1.0).abs() < 0.01 {
-      let gy = sc2.inst[b + 1]
+      let gy = sc2.inst[b + 1].to_double()
       ys2.push(gy)
       let mut seen = false
       for dy in distinct2 {
@@ -3273,34 +3273,34 @@ test "65 Scene::emit_quad_bezier tight AABB, exact control point encoding, and a
   sc.emit_quad_bezier(x0, y0, cx, cy, x1, y1, width, rgba(30, 120, 240, 255))
   debug_assert(sc.ninst == 1, "emit_quad_bezier must emit 1 instance")
 
-  let bx = sc.inst[0]
-  let by = sc.inst[1]
-  let bw = sc.inst[2]
-  let bh = sc.inst[3]
+  let bx = sc.inst[0].to_double()
+  let by = sc.inst[1].to_double()
+  let bw = sc.inst[2].to_double()
+  let bh = sc.inst[3].to_double()
   let hw = sc.inst[4]
   let kind = sc.inst[5]
   let pz = sc.inst[6]
-  debug_assert((kind - 10.0).abs() < 1.0e-9, "kind must be 10.0")
-  debug_assert((pz - 1.0).abs() < 1.0e-9, "p.z must be 1.0 for quad bezier")
-  debug_assert((hw - 3.0).abs() < 1.0e-9, "p.x must be half width")
+  debug_assert((kind - 10.0).abs() < 1.0e-5, "kind must be 10.0")
+  debug_assert((pz - 1.0).abs() < 1.0e-5, "p.z must be 1.0 for quad bezier")
+  debug_assert((hw - 3.0).abs() < 1.0e-5, "p.x must be half width")
 
   // Tight AABB around [20..220] x [50..100] expanded by pad = hw + 1.5 = 4.5
   let pad = 4.5
-  debug_assert((bx - (20.0 - pad)).abs() < 1.0e-9, "tight AABB bx")
-  debug_assert((by - (50.0 - pad)).abs() < 1.0e-9, "tight AABB by uses vertex y=50, not control y=0")
-  debug_assert((bw - (200.0 + 2.0 * pad)).abs() < 1.0e-9, "tight AABB bw")
-  debug_assert((bh - (50.0 + 2.0 * pad)).abs() < 1.0e-9, "tight AABB bh")
+  debug_assert((bx - (20.0 - pad)).abs() < 1.0e-4, "tight AABB bx")
+  debug_assert((by - (50.0 - pad)).abs() < 1.0e-4, "tight AABB by uses vertex y=50, not control y=0")
+  debug_assert((bw - (200.0 + 2.0 * pad)).abs() < 1.0e-4, "tight AABB bw")
+  debug_assert((bh - (50.0 + 2.0 * pad)).abs() < 1.0e-4, "tight AABB bh")
 
-  // Reconstruct (A, B, C) from rect, c2, rr.xy to within 1e-9
-  let ra_x = bx + sc.inst[12] * bw
-  let ra_y = by + sc.inst[13] * bh
-  let rc_x = bx + sc.inst[14] * bw
-  let rc_y = by + sc.inst[15] * bh
-  let rb_x = bx + sc.inst[36] * bw
-  let rb_y = by + sc.inst[37] * bh
-  debug_assert((ra_x - x0).abs() < 1.0e-9 && (ra_y - y0).abs() < 1.0e-9, "reconstructed A matches")
-  debug_assert((rb_x - cx).abs() < 1.0e-9 && (rb_y - cy).abs() < 1.0e-9, "reconstructed B matches")
-  debug_assert((rc_x - x1).abs() < 1.0e-9 && (rc_y - y1).abs() < 1.0e-9, "reconstructed C matches")
+  // Reconstruct (A, B, C) from rect, c2, rr.xy to within 1e-4 (f32 precision)
+  let ra_x = bx + sc.inst[12].to_double() * bw
+  let ra_y = by + sc.inst[13].to_double() * bh
+  let rc_x = bx + sc.inst[14].to_double() * bw
+  let rc_y = by + sc.inst[15].to_double() * bh
+  let rb_x = bx + sc.inst[36].to_double() * bw
+  let rb_y = by + sc.inst[37].to_double() * bh
+  debug_assert((ra_x - x0).abs() < 1.0e-4 && (ra_y - y0).abs() < 1.0e-4, "reconstructed A matches")
+  debug_assert((rb_x - cx).abs() < 1.0e-4 && (rb_y - cy).abs() < 1.0e-4, "reconstructed B matches")
+  debug_assert((rc_x - x1).abs() < 1.0e-4 && (rc_y - y1).abs() < 1.0e-4, "reconstructed C matches")
   debug_assert(sc.inst[23] == 0.0, "no adaptive ink when ink_r == 0")
 
   // Adaptive ink propagation when scene.ink_r > 0
@@ -3339,22 +3339,22 @@ test "66 Scene::emit_cubic_bezier adaptive C1 subdivision, instance budget, and 
   let mut i = 0
   while i < n {
     let base = i * inst_size
-    let rx = sc.inst[base]
-    let ry = sc.inst[base + 1]
-    let rw = sc.inst[base + 2]
-    let rh = sc.inst[base + 3]
-    debug_assert((sc.inst[base + 5] - 10.0).abs() < 1.0e-9, "cubic quad kind == 10")
-    debug_assert((sc.inst[base + 6] - 1.0).abs() < 1.0e-9, "cubic quad p.z == 1")
-    let ax = rx + sc.inst[base + 12] * rw
-    let ay = ry + sc.inst[base + 13] * rh
-    let cx = rx + sc.inst[base + 14] * rw
-    let cy = ry + sc.inst[base + 15] * rh
-    let bx = rx + sc.inst[base + 36] * rw
-    let by = ry + sc.inst[base + 37] * rh
+    let rx = sc.inst[base].to_double()
+    let ry = sc.inst[base + 1].to_double()
+    let rw = sc.inst[base + 2].to_double()
+    let rh = sc.inst[base + 3].to_double()
+    debug_assert((sc.inst[base + 5] - 10.0).abs() < 1.0e-5, "cubic quad kind == 10")
+    debug_assert((sc.inst[base + 6] - 1.0).abs() < 1.0e-5, "cubic quad p.z == 1")
+    let ax = rx + sc.inst[base + 12].to_double() * rw
+    let ay = ry + sc.inst[base + 13].to_double() * rh
+    let cx = rx + sc.inst[base + 14].to_double() * rw
+    let cy = ry + sc.inst[base + 15].to_double() * rh
+    let bx = rx + sc.inst[base + 36].to_double() * rw
+    let by = ry + sc.inst[base + 37].to_double() * rh
 
     if i > 0 {
       // C0 join: C_{i-1} == A_i
-      debug_assert((prev_cx - ax).abs() < 1.0e-9 && (prev_cy - ay).abs() < 1.0e-9, "C0 join at seg \{i}")
+      debug_assert((prev_cx - ax).abs() < 1.0e-3 && (prev_cy - ay).abs() < 1.0e-3, "C0 join at seg \{i}")
       // C1 tangent continuity: (C_{i-1} - B_{i-1}) collinear & same direction as (B_i - A_i)
       let t1x = prev_cx - prev_bx
       let t1y = prev_cy - prev_by
@@ -3364,7 +3364,7 @@ test "66 Scene::emit_cubic_bezier adaptive C1 subdivision, instance budget, and 
       let len2 = dmath::sqrt(t2x * t2x + t2y * t2y)
       let cross = (t1x * t2y - t1y * t2x).abs()
       let dotp = t1x * t2x + t1y * t2y
-      debug_assert(cross <= 1.0e-6 * len1 * len2, "C1 tangent collinearity at seg \{i}")
+      debug_assert(cross <= 1.0e-4 * len1 * len2, "C1 tangent collinearity at seg \{i}")
       debug_assert(dotp > 0.0, "C1 tangent same direction at seg \{i}")
     }
 
@@ -4272,10 +4272,10 @@ fn st_sized_glyphs(t : Tester) -> Unit {
   t.frame()
 }
 
-fn st_rgb(inst : FixedArray[Double], o : Int, c : Int64) -> Bool {
-  (inst[o] - ((c >> 24) & 0xFFL).to_double() / 255.0).abs() < 0.01 &&
-  (inst[o + 1] - ((c >> 16) & 0xFFL).to_double() / 255.0).abs() < 0.01 &&
-  (inst[o + 2] - ((c >> 8) & 0xFFL).to_double() / 255.0).abs() < 0.01
+fn st_rgb(inst : FixedArray[Float], o : Int, c : Int64) -> Bool {
+  (inst[o].to_double() - ((c >> 24) & 0xFFL).to_double() / 255.0).abs() < 0.01 &&
+  (inst[o + 1].to_double() - ((c >> 16) & 0xFFL).to_double() / 255.0).abs() < 0.01 &&
+  (inst[o + 2].to_double() - ((c >> 8) & 0xFFL).to_double() / 255.0).abs() < 0.01
 }
 
 fn st_all(sc : Scene, from : Int, to : Int, pred : (Int) -> Bool) -> Array[Int] {
@@ -4296,24 +4296,24 @@ fn st_first(sc : Scene, from : Int, pred : (Int) -> Bool) -> Int {
   if found.length() > 0 { found[0] } else { -1 }
 }
 
-fn st_near(a : Double, b : Double) -> Bool {
-  (a - b).abs() < 0.02
+fn st_near(a : Float, b : Double) -> Bool {
+  (a.to_double() - b).abs() < 0.02
 }
 
 /// Tolerance for comparing independently pixel-snapped glyph origins across 1.0x vs 1.5x at scale=2.0 (each origin
 /// snaps to whole device pixels while quarter-pixel subpixel phase lives in the rasterized glyph bitmap).
-fn st_near_px(a : Double, b : Double) -> Bool {
+fn st_near_px(a : Float, b : Float) -> Bool {
   (a - b).abs() < 1.0
 }
 
 // The fake host rounds raster font sizes to 1/8pt. At 1.5x, the sqrt(2) bucket's raster dimensions
 // can differ from exactly scaled ink by up to 0.0625 * 0.75 * 1.5 / sqrt(2).
-fn st_near_raster(a : Double, b : Double) -> Bool {
+fn st_near_raster(a : Float, b : Float) -> Bool {
   (a - b).abs() < 0.05
 }
 
 fn st_kind(sc : Scene, b : Int, k : Double) -> Bool {
-  (sc.inst[b + 5] - k).abs() < 0.01
+  (sc.inst[b + 5].to_double() - k).abs() < 0.01
 }
 
 /// One card of every kind of thing a node draws in its own points, and a line of runs with a marked word below it.
@@ -4428,19 +4428,19 @@ test "View::scale draws words, edge, rects, shapes, lines, shadow and ring at 1.
   debug_assert(st_near(la_x0, 0.0) && st_near(la_y0, 100.0) && st_near(la_x1, 80.0) && st_near(la_y1, 100.0) && st_near(inst[la0 + 4], 1.0), "line (0,100)->(80,100) hw=1")
   debug_assert(st_near(lb_x0, 0.0) && st_near(lb_y0, 150.0) && st_near(lb_x1, 120.0) && st_near(lb_y1, 150.0) && st_near(inst[lb0 + 4], 1.5), "scaled line (0,150)->(120,150) hw=1.5")
   // Shapes: the bands round the filled outline span 1.5x it; the stroke's half width is 1.5x.
-  let span = fn(ks : Array[Int], ox : Double, oy : Double) -> (Double, Double, Double, Double) {
+  let span = fn(ks : Array[Int], ox : Float, oy : Float) -> (Float, Float, Float, Float) {
     let mut x0 = 1.0e9
     let mut y0 = 1.0e9
     let mut x1 = -1.0e9
     let mut y1 = -1.0e9
     for k in ks {
       let o = k * inst_size
-      x0 = dmin(x0, inst[o] - ox)
-      y0 = dmin(y0, inst[o + 1] - oy)
-      x1 = dmax(x1, inst[o] + inst[o + 2] - ox)
-      y1 = dmax(y1, inst[o + 1] + inst[o + 3] - oy)
+      x0 = dmin(x0, (inst[o] - ox).to_double())
+      y0 = dmin(y0, (inst[o + 1] - oy).to_double())
+      x1 = dmax(x1, (inst[o] + inst[o + 2] - ox).to_double())
+      y1 = dmax(y1, (inst[o + 1] + inst[o + 3] - oy).to_double())
     }
-    (x0, y0, x1, y1)
+    (x0.to_float(), y0.to_float(), x1.to_float(), y1.to_float())
   }
   let is_fill = fn(b : Int) -> Bool { st_kind(sc, b, 11.0) && st_rgb(inst, b + 8, st_fill) }
   let is_stroke = fn(b : Int) -> Bool { st_kind(sc, b, 11.0) && st_rgb(inst, b + 8, st_stroke) }
@@ -4467,7 +4467,7 @@ test "View::scale draws words, edge, rects, shapes, lines, shadow and ring at 1.
     debug_assert(st_near_px(inst[q] - bx, (inst[p] - ax) * 1.5), "glyph \{k} x 1.5x: \{inst[q] - bx} vs \{inst[p] - ax}")
     debug_assert(st_near_px(inst[q + 1] - by, (inst[p + 1] - ay) * 1.5), "glyph \{k} y 1.5x")
     debug_assert(st_near_raster(inst[q + 2], inst[p + 2] * 1.5) && st_near_raster(inst[q + 3], inst[p + 3] * 1.5), "glyph \{k} quad 1.5x: \{inst[q + 2]} vs \{inst[p + 2]}")
-    let texels_for_quad = inst[q + 2] * 2.0 * 1.4142135623730951 / 1.5
+    let texels_for_quad = inst[q + 2].to_double() * 2.0 * 1.4142135623730951 / 1.5
     debug_assert(st_near(inst[q + 14], texels_for_quad), "glyph \{k} uses the sqrt(2) raster bucket at 1.5x")
     k += 1
   }
@@ -4506,7 +4506,7 @@ test "View::scale draws runs and their marked background at 1.5x, lined up with 
     let q = mb[k] * inst_size
     debug_assert(st_near_px(inst[q] - ox_b, (inst[p] - ox_a) * 1.5), "mark \{k} x 1.5x from the first glyph")
     debug_assert(st_near_px(inst[q + 1] - oy_b, (inst[p + 1] - oy_a) * 1.5), "mark \{k} y 1.5x from the first glyph")
-    debug_assert(st_near(inst[q + 2], inst[p + 2] * 1.5) && st_near(inst[q + 3], inst[p + 3] * 1.5), "mark \{k} 1.5x: \{inst[q + 2]}x\{inst[q + 3]}")
+    debug_assert(st_near(inst[q + 2], inst[p + 2].to_double() * 1.5) && st_near(inst[q + 3], inst[p + 3].to_double() * 1.5), "mark \{k} 1.5x: \{inst[q + 2]}x\{inst[q + 3]}")
     debug_assert(st_near(inst[p + 4], 3.0) && st_near(inst[q + 4], 4.5), "mark corner 3 -> 4.5")
     k += 1
   }
@@ -4530,9 +4530,9 @@ test "a shrinking spring (0.95 -> 0.90 -> 0.85) draws the glyphs it has, smaller
     })
   })
   st_sized_glyphs(t)
-  let widths = fn() -> Array[Double] {
+  let widths = fn() -> Array[Float] {
     let sc = t.scene()
-    let out : Array[Double] = []
+    let out : Array[Float] = []
     for i in st_all(sc, 0, -1, fn(b : Int) -> Bool { st_kind(sc, b, 1.0) }) {
       out.push(sc.inst[i * inst_size + 2])
       out.push(sc.inst[i * inst_size + 14])
@@ -4551,7 +4551,7 @@ test "a shrinking spring (0.95 -> 0.90 -> 0.85) draws the glyphs it has, smaller
     debug_assert(now.length() == 10, "5 glyphs at \{ns}")
     let mut k = 0
     while k < 5 {
-      debug_assert(st_near(now[k * 2], base[k * 2] * ns), "glyph \{k} \{ns}x as wide: \{now[k * 2]}")
+      debug_assert(st_near(now[k * 2], base[k * 2].to_double() * ns), "glyph \{k} \{ns}x as wide: \{now[k * 2]}")
       debug_assert(now[k * 2 + 1] == base[k * 2 + 1], "glyph \{k} reads the same atlas cell")
       k += 1
     }
@@ -4576,9 +4576,9 @@ test "a node cached as a ViewBlock is drawn again at a new scale and back (1.0 -
     })
   })
   st_sized_glyphs(t)
-  let look = fn() -> Array[Double] {
+  let look = fn() -> Array[Float] {
     let sc = t.scene()
-    let out : Array[Double] = []
+    let out : Array[Float] = []
     let g = st_first(sc, 0, fn(b : Int) -> Bool { st_kind(sc, b, 0.0) && st_rgb(sc.inst, b + 8, st_ground) })
     let gb = g * inst_size
     out.push(sc.inst[gb + 2])
@@ -4607,7 +4607,7 @@ test "a node cached as a ViewBlock is drawn again at a new scale and back (1.0 -
     } else if k >= 3 {
       st_near_raster(at15[k], at1[k] * 1.5)
     } else {
-      st_near(at15[k], at1[k] * 1.5)
+      st_near(at15[k], at1[k].to_double() * 1.5)
     }
     debug_assert(ok, "value \{k} 1.5x: \{at15[k]} vs \{at1[k]}")
     k += 1
@@ -4662,13 +4662,13 @@ test "a Field under View::scale(1.5) scales selection, caret, IME and edit menu 
   })
   debug_assert(sels.length() == 1, "one 1.5x selection rect when fld_b focused, got \{sels.length()}")
   let sb = sels[0] * inst_size
-  debug_assert(st_near(inst[sb + 2], sa_w * 1.5), "selection width 1.5x (not 2.25x): \{inst[sb + 2]} vs \{sa_w}")
-  debug_assert(st_near(inst[sb + 3], sa_h * 1.5), "selection height 1.5x (not 2.25x): \{inst[sb + 3]} vs \{sa_h}")
+  debug_assert(st_near(inst[sb + 2], sa_w.to_double() * 1.5), "selection width 1.5x (not 2.25x): \{inst[sb + 2]} vs \{sa_w}")
+  debug_assert(st_near(inst[sb + 3], sa_h.to_double() * 1.5), "selection height 1.5x (not 2.25x): \{inst[sb + 3]} vs \{sa_h}")
   let glyphs = st_all(sc, 0, -1, fn(b : Int) -> Bool { st_kind(sc, b, 1.0) })
   debug_assert(glyphs.length() == 10, "10 glyphs across both 'hello' fields, got \{glyphs.length()}")
   let b_g0 = glyphs[5] * inst_size
   let b_g4 = glyphs[9] * inst_size
-  let adv_span_b = (inst[b_g4] - inst[b_g0]) / 4.0 * 5.0
+  let adv_span_b = ((inst[b_g4] - inst[b_g0]) / 4.0 * 5.0).to_double()
   debug_assert(st_near(inst[sb + 2], adv_span_b), "1.5x selection width \{inst[sb + 2]} matches 5 glyph advances \{adv_span_b}")
   // Collapse selection on focused fld_b so the blinking caret is drawn and scaled by 1.5x
   fld_b.pick(5, 5)
@@ -4686,7 +4686,7 @@ test "a Field under View::scale(1.5) scales selection, caret, IME and edit menu 
   t.frame()
   let em_a = fld_a.edit_menu_rect()
   let em_b = fld_b.edit_menu_rect()
-  debug_assert(st_near(em_b.w, em_a.w * 1.5) && st_near(em_b.h, em_a.h * 1.5), "edit_menu_rect 1.5x: \{em_b.w}x\{em_b.h} vs \{em_a.w}x\{em_a.h}")
+  debug_assert(st_near(em_b.w.to_float(), em_a.w * 1.5) && st_near(em_b.h.to_float(), em_a.h * 1.5), "edit_menu_rect 1.5x: \{em_b.w}x\{em_b.h} vs \{em_a.w}x\{em_a.h}")
   t.dispose()
 }
 
@@ -5138,19 +5138,19 @@ test "set_glass_frost aligns with effective_glass curve, auto-solids at 1.0, exe
       if (k - 6.0).abs() < 0.01 {
         k6_count += 1
         if bl < 0.0 {
-          mag_b = bl
+          mag_b = bl.to_double()
         } else if (w - 60.0).abs() < 1.0 {
-          clear_b = bl
+          clear_b = bl.to_double()
         } else {
-          cap_b = bl
-          cap_ref = sc.inst[b + 21]
+          cap_b = bl.to_double()
+          cap_ref = sc.inst[b + 21].to_double()
         }
       } else if (k - 5.0).abs() < 0.01 {
         k5_count += 1
         if sc.inst[b + 22] < -0.5 {
-          prog_b = bl
+          prog_b = bl.to_double()
         } else {
-          fr_b = bl
+          fr_b = bl.to_double()
         }
       }
     }
@@ -5268,10 +5268,10 @@ test "reactive View::turn updates emitted kind-11 shape and cached block rot[32]
   i = 0
   while i < sc1.ninst {
     let b = i * 60
-    if (sc1.inst[b + 5] - 0.0).abs() < 0.01 && (sc1.inst[b + 32] - dmath::pi_over_2_const).abs() < 1.0e-4 {
+    if (sc1.inst[b + 5] - 0.0).abs() < 0.01 && (sc1.inst[b + 32].to_double() - dmath::pi_over_2_const).abs() < 1.0e-4 {
       k0_rot = true
     }
-    if (sc1.inst[b + 5] - 11.0).abs() < 0.01 && (sc1.inst[b + 32] - dmath::pi_over_2_const).abs() < 1.0e-4 {
+    if (sc1.inst[b + 5] - 11.0).abs() < 0.01 && (sc1.inst[b + 32].to_double() - dmath::pi_over_2_const).abs() < 1.0e-4 {
       k11_rot = true
     }
     i += 1
@@ -5348,7 +5348,7 @@ test "effective_glass clear droplet at frost=0.128 clamps blur >= 0.01 outside c
     let base = i * 60
     if (sc.inst[base + 5] - 6.0).abs() < 0.01 {
       found = true
-      blur_slot = sc.inst[base + 7]
+      blur_slot = sc.inst[base + 7].to_double()
     }
     i += 1
   }

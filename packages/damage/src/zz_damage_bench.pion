@@ -6,30 +6,30 @@
 let zb_w : Double = 390.0
 let zb_h : Double = 844.0
 
-fn zb_put(a : FixedArray[Double], k : Int, x : Double, y : Double, w : Double, h : Double, kind : Int, alpha : Double) -> Unit {
+fn zb_put(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, kind : Int, alpha : Double) -> Unit {
   let o = k * inst_size
   for j in 0..<inst_size {
     a[o + j] = 0.0
   }
-  a[o] = x
-  a[o + 1] = y
-  a[o + 2] = w
-  a[o + 3] = h
-  a[o + 5] = kind.to_double()
-  a[o + 8] = 0.2 + (k % 7).to_double() * 0.1
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 2] = w.to_float()
+  a[o + 3] = h.to_float()
+  a[o + 5] = Float::from_int(kind)
+  a[o + 8] = (0.2 + (k % 7).to_double() * 0.1).to_float()
   a[o + 9] = 0.3
   a[o + 10] = 0.4
-  a[o + 11] = alpha
+  a[o + 11] = alpha.to_float()
   a[o + 16] = 0.0
   a[o + 17] = 0.0
-  a[o + 18] = zb_w
-  a[o + 19] = zb_h
+  a[o + 18] = zb_w.to_float()
+  a[o + 19] = zb_h.to_float()
 }
 
 /// The ground, `rows` rows of a card and three glyph runs from `first_y`, then a top and a bottom bar: `rows * 4 + 3`.
-fn zb_page(rows : Int, first_y : Double, seed : Int) -> FixedArray[Double] {
+fn zb_page(rows : Int, first_y : Double, seed : Int) -> FixedArray[Float] {
   let n = rows * 4 + 3
-  let a = make_doubles(n * inst_size, 0.0)
+  let a = make_floats(n * inst_size, f0)
   zb_put(a, 0, 0.0, 0.0, zb_w, zb_h, 0, 1.0)
   for i in 0..<rows {
     let y = first_y + ((i * 28 + seed * 13) % 760).to_double()
@@ -44,32 +44,32 @@ fn zb_page(rows : Int, first_y : Double, seed : Int) -> FixedArray[Double] {
   a
 }
 
-fn zb_present(d : Damage, a : FixedArray[Double], n : Int, groups~ : Bool = false) -> Int {
+fn zb_present(d : Damage, a : FixedArray[Float], n : Int, groups~ : Bool = false) -> Int {
   let parts = d.next(a, n, zb_w, zb_h, 3.0, 1.0, 1.0, 1.0, groups~)
   let (_, shown) = d.occlude(a, n, zb_w, zb_h)
   parts.length() + shown
 }
 
 /// A grouped page: `heads` headers of `span` (the header and its room) among `plain` rows of `zb_page`.
-fn zb_grouped(heads : Int, span : Int, plain : Int) -> FixedArray[Double] {
+fn zb_grouped(heads : Int, span : Int, plain : Int) -> FixedArray[Float] {
   let p = zb_page(plain, 120.0, 0)
   let pn = plain * 4 + 3
   let n = pn + heads * span
-  let a = make_doubles(n * inst_size, 0.0)
+  let a = make_floats(n * inst_size, f0)
   // (ground and the plain rows first, then the headers with their room, then the bars)
-  blit_doubles(p, 0, a, 0, (pn - 2) * inst_size)
+  blit_floats(p, 0, a, 0, (pn - 2) * inst_size)
   let mut k = pn - 2
   for i in 0..<heads {
     let o = k * inst_size
     a[o] = 0.0
-    a[o + 1] = (i * 36).to_double()
+    a[o + 1] = Float::from_int(i * 36)
     a[o + 5] = 13.0
-    a[o + 12] = (100 + i).to_double()
+    a[o + 12] = Float::from_int(100 + i)
     a[o + 13] = 0.0
-    a[o + 14] = span.to_double()
+    a[o + 14] = Float::from_int(span)
     k += span
   }
-  blit_doubles(p, (pn - 2) * inst_size, a, k * inst_size, 2 * inst_size)
+  blit_floats(p, (pn - 2) * inst_size, a, k * inst_size, 2 * inst_size)
   a
 }
 
@@ -109,7 +109,7 @@ bench "damage flat scroll 1200" {
   let n = 300 * 4 + 3
   let d = Damage::new()
   let _ = zb_present(d, a, n)
-  let mut dy = 0.5
+  let mut dy : Float = 0.5
   bench_loop {
     dy = -dy
     for k in 1..<(n - 2) {
@@ -123,10 +123,10 @@ bench "damage insert row 1200" {
   let a = zb_page(300, 120.0, 0)
   let n = 300 * 4 + 3
   // (the same with one more instance in the middle)
-  let b = make_doubles((n + 1) * inst_size, 0.0)
-  blit_doubles(a, 0, b, 0, 600 * inst_size)
+  let b = make_floats((n + 1) * inst_size, f0)
+  blit_floats(a, 0, b, 0, 600 * inst_size)
   zb_put(b, 600, 30.0, 400.0, 40.0, 16.0, 1, 1.0)
-  blit_doubles(a, 600 * inst_size, b, 601 * inst_size, (n - 600) * inst_size)
+  blit_floats(a, 600 * inst_size, b, 601 * inst_size, (n - 600) * inst_size)
   let d = Damage::new()
   let _ = zb_present(d, a, n)
   let mut flip = 0
@@ -167,7 +167,7 @@ bench "damage grouped scroll 1200" {
   let d = Damage::new()
   zb_groups(d, heads)
   let _ = zb_present(d, a, n, groups=true)
-  let mut dy = 1.0
+  let mut dy : Float = 1.0
   let head5 = (plain * 4 + 1 + 5 * span) * inst_size
   bench_loop {
     dy = -dy

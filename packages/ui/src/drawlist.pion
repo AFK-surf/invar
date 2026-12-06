@@ -77,7 +77,7 @@ fn drawn_images(c : Ctx) -> Array[(Int, String, Int)] {
   let out : Array[(Int, String, Int)] = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if c.inst[b + 5] == 4.0 {
+    if c.inst[b + 5] == 4.0f {
       let id = c.inst[b + 20].to_int()
       if !seen.contains(id) {
         seen.set(id, true)
@@ -235,7 +235,7 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
   let mut outer = false
   for k in 0..<c.ninst {
     let o = k * inst_size
-    if c.inst[o + 32] != 0.0 {
+    if c.inst[o + 32] != 0.0f {
       turned = true
     }
     let r = c.inst[o + 4]
@@ -245,10 +245,10 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
     if inst_has_outer(c.inst, o) {
       outer = true
     }
-    if c.inst[o + 53] > 0.0 || c.inst[o + 55] > 0.0 {
+    if c.inst[o + 53] > 0.0f || c.inst[o + 55] > 0.0f {
       fades = true
     }
-    if c.inst[o + 57] > 0.0 || c.inst[o + 59] > 0.0 {
+    if c.inst[o + 57] > 0.0f || c.inst[o + 59] > 0.0f {
       across = true
     }
   }
@@ -299,8 +299,8 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
   for k in 0..<c.ninst {
     let o = k * inst_size
     let kind = c.inst[o + 5]
-    if kind == 1.0 || kind == 3.0 || kind == 7.0 {
-      let full_key = key_at.get("\{c.inst[o + 12].to_string()} \{c.inst[o + 13].to_string()}")
+    if kind == 1.0f || kind == 3.0f || kind == 7.0f {
+      let full_key = key_at.get("\{c.inst[o + 12].to_double().to_string()} \{c.inst[o + 13].to_double().to_string()}")
       // named by its cluster, whatever its phase (one name for the four); the phase rides on the instance
       let sub = match full_key {
         Some(key) if key >= 0 => (key >> 26) & 3
@@ -355,10 +355,10 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
         (12, Some((n, _))) => n.to_double()
         (13, Some((_, sub))) => sub.to_double()
         _ =>
-        if j == 20 && c.inst[o + 5] == 4.0 {
+        if j == 20 && c.inst[o + 5] == 4.0f {
           image_no.get(c.inst[o + 20].to_int()).unwrap_or(-1).to_double()
         } else {
-          c.inst[o + j]
+          c.inst[o + j].to_double()
         }
       }
       dl_num(sb, v)

@@ -108,8 +108,19 @@ fn Rect::holds(self : Rect, o : Rect) -> Bool {
   o.x0 >= self.x0 && o.y0 >= self.y0 && o.x1 <= self.x1 && o.y1 <= self.y1
 }
 
+let f0 : Float = Float::from_double(0.0)
+let f11 : Float = Float::from_double(11.0)
+let f12 : Float = Float::from_double(12.0)
+let f13 : Float = Float::from_double(13.0)
+let f17 : Float = Float::from_double(17.0)
+let f_half : Float = Float::from_double(0.5)
+
 // Lightweight array helpers
 fn make_doubles(n : Int, v : Double) -> FixedArray[Double] {
+  FixedArray::make(n, v)
+}
+
+fn make_floats(n : Int, v : Float) -> FixedArray[Float] {
   FixedArray::make(n, v)
 }
 
@@ -125,7 +136,7 @@ fn make_i64s(n : Int, v : Int64) -> Array[Int64] {
   Array::make(n, v)
 }
 
-fn blit_doubles(src : FixedArray[Double], src_offset : Int, dst : FixedArray[Double], dst_offset : Int, len : Int) -> Unit {
+fn blit_floats(src : FixedArray[Float], src_offset : Int, dst : FixedArray[Float], dst_offset : Int, len : Int) -> Unit {
   if len > 0 {
     src.blit_to(dst, len=len, src_offset=src_offset, dst_offset=dst_offset)
   }
@@ -181,7 +192,7 @@ fn remove_rect_at(a : Array[Rect], idx : Int) -> Rect {
 
 /// The frame presented last, as the next is compared with it.
 pub struct Damage {
-  mut prev : FixedArray[Double]
+  mut prev : FixedArray[Float]
   mut n : Int
   mut w : Double
   mut h : Double
@@ -204,8 +215,8 @@ pub struct Damage {
   /// Which units are inside an offscreen blur layer (kind 14 to 15).
   mut layered : Array[Bool]
   /// What each unit that is a header says of its group: its 12, 13 and 14.
-  mut head_said : FixedArray[Double]
-  mut shown : FixedArray[Double]
+  mut head_said : FixedArray[Float]
+  mut shown : FixedArray[Float]
   mut occ_ok : Bool
   mut occ_count : Int
   mut occ_w : Double
@@ -219,7 +230,7 @@ pub struct Damage {
   mut replay : FixedArray[Double]
   mut shown_at : Array[Int]
   mut occ_shown : Int
-  mut units : FixedArray[Double]
+  mut units : FixedArray[Float]
   mut prev_hash : Array[Int64]
   mut prev_at : Array[Int]
   mut cur_hash : Array[Int64]
@@ -261,7 +272,7 @@ pub struct Damage {
 /// Nothing presented yet: the next frame is drawn whole.
 pub fn Damage::new() -> Damage {
   Damage::{
-    prev: FixedArray::make(0, 0.0),
+    prev: make_floats(0, f0),
     n: 0,
     w: 0.0,
     h: 0.0,
@@ -280,8 +291,8 @@ pub fn Damage::new() -> Damage {
     unit_at: [],
     hidden: [],
     layered: [],
-    head_said: FixedArray::make(0, 0.0),
-    shown: FixedArray::make(0, 0.0),
+    head_said: make_floats(0, f0),
+    shown: make_floats(0, f0),
     occ_ok: false,
     occ_count: 0,
     occ_w: 0.0,
@@ -295,7 +306,7 @@ pub fn Damage::new() -> Damage {
     replay: make_doubles(cover_most * 4, 0.0),
     shown_at: [],
     occ_shown: 0,
-    units: FixedArray::make(0, 0.0),
+    units: make_floats(0, f0),
     prev_hash: [],
     prev_at: [],
     cur_hash: [],
@@ -367,7 +378,7 @@ fn is_dirty_tex(dirty_tids : Array[Double], t : Double) -> Bool {
 /// its ground `r`, `g`, `b`) that differ from the frame given before it, in points.
 pub fn Damage::next(
   self : Damage,
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   count : Int,
   w : Double,
   h : Double,
@@ -426,7 +437,7 @@ pub fn Damage::next(
 }
 
 /// Group `id` of a host's (`n` instances in `inst`) kept, as far as it reaches wherever it is moved.
-pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Double], n : Int) -> Unit {
+pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Float], n : Int) -> Unit {
   self.set_aside(id)
   self.groups.set(id, group_info(inst, n))
   self.occ_ok = false
@@ -440,10 +451,10 @@ pub fn Damage::group_drop(self : Damage, id : Int) -> Unit {
 }
 
 /// The frame `inst` (`count` instances, headers among them) as its units.
-fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (FixedArray[Double], Int) {
+fn Damage::units_of(self : Damage, inst : FixedArray[Float], count : Int) -> (FixedArray[Float], Int) {
   let mut e = 0
   let mut off = 5
-  while e < count && inst[off] != 13.0 {
+  while e < count && inst[off] != f13 {
     e += 1
     off += inst_size
   }
@@ -453,7 +464,7 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (F
     return (inst, count)
   }
   if self.units.length() < count * inst_size {
-    self.units = make_doubles(count * inst_size * 2, 0.0)
+    self.units = make_floats(count * inst_size * 2, f0)
   }
   let u = self.units
   let heads_at = self.heads_at
@@ -463,13 +474,13 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (F
     if k > 0 {
       e = k
       off = k * inst_size + 5
-      while e < count && inst[off] != 13.0 {
+      while e < count && inst[off] != f13 {
         e += 1
         off += inst_size
       }
     }
     let run = if e < count { e - k + 1 } else { e - k }
-    blit_doubles(inst, k * inst_size, u, n * inst_size, run * inst_size)
+    blit_floats(inst, k * inst_size, u, n * inst_size, run * inst_size)
     n += run
     if e < count {
       heads_at.push((e, n - 1))
@@ -478,7 +489,7 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (F
       let span = if raw_span < 1 { 1 } else { raw_span }
       let room = count - e
       let take = if span > room { room } else { span }
-      u[(n - 1) * inst_size + 14] = take.to_double()
+      u[(n - 1) * inst_size + 14] = Float::from_int(take)
       k = e + take
     } else {
       k = e
@@ -490,7 +501,7 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (F
 /// Fast path when only headers at `moved` changed.
 pub fn Damage::moved(
   self : Damage,
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   count : Int,
   w : Double,
   h : Double,
@@ -542,7 +553,7 @@ pub fn Damage::moved(
     }
     self.kept_streams = false
     for k in 0..<self.kept_seg {
-      let t = prev[k * inst_size + 20]
+      let t = prev[k * inst_size + 20].to_double()
       if t >= stream_tex_base && t < view_tex_base {
         self.kept_streams = true
         break
@@ -597,7 +608,7 @@ pub fn Damage::moved(
     self.reach_of(prev, u, was, old=true)
     was.cut_to(window)
     self.group_layers(prev, u, layers_were, true)
-    blit_doubles(inst, k * inst_size, prev, u * inst_size, inst_size)
+    blit_floats(inst, k * inst_size, prev, u * inst_size, inst_size)
     if u < self.prev_at.length() {
       self.prev_at[u] = -1
     }
@@ -683,7 +694,7 @@ fn Damage::head_unit(self : Damage, k : Int) -> Int {
 }
 
 /// As far as any pixel of unit `k` of `a` reaches; `old`: its groups as the kept frame was drawn.
-fn Damage::reach_of(self : Damage, a : FixedArray[Double], k : Int, into : Rect, old~ : Bool = false) -> Unit {
+fn Damage::reach_of(self : Damage, a : FixedArray[Float], k : Int, into : Rect, old~ : Bool = false) -> Unit {
   if kind_at(a, k) != 13 {
     reach(a, k, into)
     return
@@ -727,7 +738,7 @@ pub fn Damage::told(self : Damage) -> String {
 
 fn Damage::keep(
   self : Damage,
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   count : Int,
   w : Double,
   h : Double,
@@ -743,7 +754,7 @@ fn Damage::keep(
     // (every unit whose numbers differ from the kept frame's is known: those alone copied, the rest are the same)
     let prev = self.prev
     for k in self.scratch_diff {
-      blit_doubles(inst, k * inst_size, prev, k * inst_size, inst_size)
+      blit_floats(inst, k * inst_size, prev, k * inst_size, inst_size)
     }
   } else if physical_equal(inst, self.units) {
     // (the frame's units, Damage::units_of's own: kept as they are, the kept frame's buffer theirs for the next)
@@ -752,9 +763,9 @@ fn Damage::keep(
     self.units = was
   } else {
     if self.prev.length() < len {
-      self.prev = make_doubles(len * 2, 0.0)
+      self.prev = make_floats(len * 2, f0)
     }
-    blit_doubles(inst, 0, self.prev, 0, len)
+    blit_floats(inst, 0, self.prev, 0, len)
   }
   self.diff_whole = false
   let was_hash = self.prev_hash
@@ -793,9 +804,9 @@ pub fn Damage::step(self : Damage) -> Option[(Double, Double)] {
 /// numeric difference occurred (`-1` when all 60 numbers matched, e.g., a band whose pieces changed).
 fn Damage::pair_step_from(
   self : Damage,
-  a : FixedArray[Double],
+  a : FixedArray[Float],
   ka : Int,
-  b : FixedArray[Double],
+  b : FixedArray[Float],
   kb : Int,
   first_diff : Int,
 ) -> Unit {
@@ -818,14 +829,14 @@ fn Damage::pair_step_from(
   let mut any = false
   // Chunk 0 (slots 0..7): skipped completely when `same_pair_diff` proved slots 0..7 equal.
   if first_diff == 0 {
-    let ax = a[oa]
-    let ay = a[oa + 1]
-    let aw = a[oa + 2]
-    let ah = a[oa + 3]
-    let bx = b[ob]
-    let by = b[ob + 1]
-    let w = b[ob + 2]
-    let h = b[ob + 3]
+    let ax = a[oa].to_double()
+    let ay = a[oa + 1].to_double()
+    let aw = a[oa + 2].to_double()
+    let ah = a[oa + 3].to_double()
+    let bx = b[ob].to_double()
+    let by = b[ob + 1].to_double()
+    let w = b[ob + 2].to_double()
+    let h = b[ob + 3].to_double()
     if ax != bx || ay != by || aw != w || ah != h {
       any = true
       let x0 = (bx - ax).abs()
@@ -834,8 +845,8 @@ fn Damage::pair_step_from(
       let y1 = (by + h - ay - ah).abs()
       far = dmax(far, dmax(dmax(x0, y0), dmax(x1, y1)))
     }
-    let a4 = a[oa + 4]
-    let b4 = b[ob + 4]
+    let a4 = a[oa + 4].to_double()
+    let b4 = b[ob + 4].to_double()
     if a4 != b4 {
       any = true
       if a4.abs() > 1.0e6 || b4.abs() > 1.0e6 {
@@ -844,8 +855,8 @@ fn Damage::pair_step_from(
       }
       far = dmax(far, (b4 - a4).abs())
     }
-    let a6 = a[oa + 6]
-    let b6 = b[ob + 6]
+    let a6 = a[oa + 6].to_double()
+    let b6 = b[ob + 6].to_double()
     if a6 != b6 {
       if kind == 11 {
         self.step_known = false
@@ -858,8 +869,8 @@ fn Damage::pair_step_from(
       }
       far = dmax(far, (b6 - a6).abs())
     }
-    let a7 = a[oa + 7]
-    let b7 = b[ob + 7]
+    let a7 = a[oa + 7].to_double()
+    let b7 = b[ob + 7].to_double()
     if a7 != b7 {
       any = true
       if a7.abs() > 1.0e6 || b7.abs() > 1.0e6 {
@@ -877,8 +888,8 @@ fn Damage::pair_step_from(
       a[oa + 11] != b[ob + 11] {
       any = true
       for j in 8..<12 {
-        let u = a[oa + j]
-        let v = b[ob + j]
+        let u = a[oa + j].to_double()
+        let v = b[ob + j].to_double()
         if u != v {
           ink = dmax(ink, (v - u).abs())
         }
@@ -891,16 +902,16 @@ fn Damage::pair_step_from(
       any = true
       if kind == 0 {
         for j in 12..<16 {
-          let u = a[oa + j]
-          let v = b[ob + j]
+          let u = a[oa + j].to_double()
+          let v = b[ob + j].to_double()
           if u != v {
             ink = dmax(ink, (v - u).abs())
           }
         }
       } else if kind == 2 {
         for j in 12..<16 {
-          let u = a[oa + j]
-          let v = b[ob + j]
+          let u = a[oa + j].to_double()
+          let v = b[ob + j].to_double()
           if u != v {
             if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
               self.step_known = false
@@ -910,12 +921,12 @@ fn Damage::pair_step_from(
           }
         }
       } else if kind == 10 {
-        let w = b[ob + 2]
-        let h = b[ob + 3]
-        let dx0 = ((b[ob + 12] - a[oa + 12]) * w).abs()
-        let dy0 = ((b[ob + 13] - a[oa + 13]) * h).abs()
-        let dx1 = ((b[ob + 14] - a[oa + 14]) * w).abs()
-        let dy1 = ((b[ob + 15] - a[oa + 15]) * h).abs()
+        let w = b[ob + 2].to_double()
+        let h = b[ob + 3].to_double()
+        let dx0 = ((b[ob + 12].to_double() - a[oa + 12].to_double()) * w).abs()
+        let dy0 = ((b[ob + 13].to_double() - a[oa + 13].to_double()) * h).abs()
+        let dx1 = ((b[ob + 14].to_double() - a[oa + 14].to_double()) * w).abs()
+        let dy1 = ((b[ob + 15].to_double() - a[oa + 15].to_double()) * h).abs()
         far = dmax(far, dmax(dmax(dx0, dy0), dmax(dx1, dy1)))
       } else {
         self.step_known = false
@@ -931,8 +942,8 @@ fn Damage::pair_step_from(
       a[oa + 19] != b[ob + 19] {
       any = true
       for j in 16..<20 {
-        let u = a[oa + j]
-        let v = b[ob + j]
+        let u = a[oa + j].to_double()
+        let v = b[ob + j].to_double()
         if u != v {
           if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
             self.step_known = false
@@ -953,8 +964,8 @@ fn Damage::pair_step_from(
       any = true
       if kind == 0 || kind == 5 || kind == 6 {
         for j in 21..<24 {
-          let u = a[oa + j]
-          let v = b[ob + j]
+          let u = a[oa + j].to_double()
+          let v = b[ob + j].to_double()
           if u != v {
             if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
               self.step_known = false
@@ -968,13 +979,13 @@ fn Damage::pair_step_from(
           self.step_known = false
           return
         }
-        let u21 = a[oa + 21]
-        let v21 = b[ob + 21]
+        let u21 = a[oa + 21].to_double()
+        let v21 = b[ob + 21].to_double()
         if u21 != v21 {
           ink = dmax(ink, (v21 - u21).abs())
         }
-        let u23 = a[oa + 23]
-        let v23 = b[ob + 23]
+        let u23 = a[oa + 23].to_double()
+        let v23 = b[ob + 23].to_double()
         if u23 != v23 {
           ink = dmax(ink, (v23 - u23).abs())
         }
@@ -996,8 +1007,8 @@ fn Damage::pair_step_from(
       a[oa + 31] != b[ob + 31] {
       any = true
       for j in 24..<28 {
-        let u = a[oa + j]
-        let v = b[ob + j]
+        let u = a[oa + j].to_double()
+        let v = b[ob + j].to_double()
         if u != v {
           if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
             self.step_known = false
@@ -1007,8 +1018,8 @@ fn Damage::pair_step_from(
         }
       }
       for j in 28..<32 {
-        let u = a[oa + j]
-        let v = b[ob + j]
+        let u = a[oa + j].to_double()
+        let v = b[ob + j].to_double()
         if u != v {
           ink = dmax(ink, (v - u).abs())
         }
@@ -1027,8 +1038,8 @@ fn Damage::pair_step_from(
         }
       }
     } else {
-      let a32 = a[oa + 32]
-      let b32 = b[ob + 32]
+      let a32 = a[oa + 32].to_double()
+      let b32 = b[ob + 32].to_double()
       if a32 != b32 {
         any = true
         turn = (b32 - a32).abs()
@@ -1049,8 +1060,8 @@ fn Damage::pair_step_from(
           if j == 35 {
             continue
           }
-          let u = a[oa + j]
-          let v = b[ob + j]
+          let u = a[oa + j].to_double()
+          let v = b[ob + j].to_double()
           if u != v {
             if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
               self.step_known = false
@@ -1074,8 +1085,8 @@ fn Damage::pair_step_from(
       a[oa + 47] != b[ob + 47] {
       any = true
       for j in 40..<48 {
-        let u = a[oa + j]
-        let v = b[ob + j]
+        let u = a[oa + j].to_double()
+        let v = b[ob + j].to_double()
         if u != v {
           if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
             self.step_known = false
@@ -1098,15 +1109,15 @@ fn Damage::pair_step_from(
       a[oa + 55] != b[ob + 55] {
       any = true
       for j in 48..<52 {
-        let u = a[oa + j]
-        let v = b[ob + j]
+        let u = a[oa + j].to_double()
+        let v = b[ob + j].to_double()
         if u != v {
           ink = dmax(ink, (v - u).abs())
         }
       }
       for j in 52..<56 {
-        let u = a[oa + j]
-        let v = b[ob + j]
+        let u = a[oa + j].to_double()
+        let v = b[ob + j].to_double()
         if u != v {
           if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
             self.step_known = false
@@ -1124,8 +1135,8 @@ fn Damage::pair_step_from(
     a[oa + 59] != b[ob + 59] {
     any = true
     for j in 56..<60 {
-      let u = a[oa + j]
-      let v = b[ob + j]
+      let u = a[oa + j].to_double()
+      let v = b[ob + j].to_double()
       if u != v {
         if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
           self.step_known = false
@@ -1140,20 +1151,20 @@ fn Damage::pair_step_from(
     return
   }
   if turn > 0.0 {
-    let bx = b[ob]
-    let by = b[ob + 1]
-    let w = b[ob + 2]
-    let h = b[ob + 3]
-    let px = b[ob + 33]
-    let py = b[ob + 34]
+    let bx = b[ob].to_double()
+    let by = b[ob + 1].to_double()
+    let w = b[ob + 2].to_double()
+    let h = b[ob + 3].to_double()
+    let px = b[ob + 33].to_double()
+    let py = b[ob + 34].to_double()
     let reach = if kind == 10 {
       let mut rr = 0.0
       for e in 0..<2 {
-        let sx = b[ob + 12 + 2 * e]
-        let sy = b[ob + 13 + 2 * e]
+        let sx = b[ob + 12 + 2 * e].to_double()
+        let sy = b[ob + 13 + 2 * e].to_double()
         let dx = bx + sx * w - px
         let dy = by + sy * h - py
-        rr = dmax(rr, (dx * dx + dy * dy).sqrt() + b[ob + 4])
+        rr = dmax(rr, (dx * dx + dy * dy).sqrt() + b[ob + 4].to_double())
       }
       rr
     } else {
@@ -1171,7 +1182,7 @@ fn Damage::pair_step_from(
 
 /// Compare instance `ka` of `a` and `kb` of `b`, returning `-1` when all 60 numbers match or the 8-slot chunk offset
 /// (`0, 8, 16, ..., 56`) of the first differing chunk.
-fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
+fn same_pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Int {
   let d = pair_diff(a, ka, b, kb)
   if d == -3 { -1 } else { d }
 }
@@ -1180,9 +1191,9 @@ fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb :
 /// alike to every comparison, though a copy of one is not the other (Damage::keep).
 /// Kept as a compact 4-slot loop (`60 = 15 * 4`, zero tail branch): fully unrolling all 60 indexed checks emits >2 KB
 /// of bounds-checked Wasm bytecode that blows past V8's inlining/tiering threshold (3.2x–3.8x hover/idle regression on
-/// Wasm32) and also hurts native I-cache footprint. Each 4 are compared by their bits first: the same bits and none of
-/// them NaN (their sum is not) is the same number; anything else is compared as numbers, as before.
-fn pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
+/// Wasm32) and also hurts native I-cache footprint. Each 4 are compared by their 32-bit float bits first: the same bits
+/// and none of them NaN (their sum is not) is the same number; anything else is compared as numbers, as before.
+fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Int {
   let oa = ka * inst_size
   let ob = kb * inst_size
   guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
@@ -1201,16 +1212,16 @@ fn pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int)
     let b1 = b[ib + 1]
     let b2 = b[ib + 2]
     let b3 = b[ib + 3]
-    let x = (a0.to_bits() ^ b0.to_bits()) |
-      (a1.to_bits() ^ b1.to_bits()) |
-      (a2.to_bits() ^ b2.to_bits()) |
-      (a3.to_bits() ^ b3.to_bits())
+    let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
+      (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
+      (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
+      (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
     let sum = a0 + a1 + (a2 + a3)
-    if x != 0L || sum != sum {
+    if x != 0 || sum != sum {
       if a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3 {
         return (ia - oa) & -8
       }
-      if x != 0L {
+      if x != 0 {
         bits_differ = true
       }
     }
@@ -1220,7 +1231,7 @@ fn pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int)
   if bits_differ { -3 } else { -1 }
 }
 
-fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
+fn same_pair(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Bool {
   same_pair_diff(a, ka, b, kb) < 0
 }
 
@@ -1234,10 +1245,10 @@ fn seg_slot_at(i : Int) -> Int {
 }
 
 fn same_pieces(
-  a : FixedArray[Double],
+  a : FixedArray[Float],
   seg_a : Int,
   count_a : Int,
-  b : FixedArray[Double],
+  b : FixedArray[Float],
   seg_b : Int,
   count_b : Int,
   first : Int,
@@ -1326,7 +1337,7 @@ let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to
 /// `match_between_checked()` pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers
 /// instead of dropping as unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60
 /// slots (and band pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
-fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
+fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
   let o = k * inst_size
   guard k >= 0 && o + inst_size <= a.length() else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:inst_hash")
@@ -1336,30 +1347,30 @@ fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let mut h1 = fnv_seed1
   let mut h2 = fnv_seed2
   let mut h3 = fnv_seed3
-  h0 = (h0 ^ a[o].to_bits()) * prime
-  h1 = (h1 ^ a[o + 1].to_bits()) * prime
-  h2 = (h2 ^ a[o + 2].to_bits()) * prime
-  h3 = (h3 ^ a[o + 3].to_bits()) * prime
-  h0 = (h0 ^ a[o + 4].to_bits()) * prime
-  h1 = (h1 ^ a[o + 5].to_bits()) * prime
-  h2 = (h2 ^ a[o + 6].to_bits()) * prime
-  h3 = (h3 ^ a[o + 7].to_bits()) * prime
-  h0 = (h0 ^ a[o + 8].to_bits()) * prime
-  h1 = (h1 ^ a[o + 9].to_bits()) * prime
-  h2 = (h2 ^ a[o + 10].to_bits()) * prime
-  h3 = (h3 ^ a[o + 11].to_bits()) * prime
-  h0 = (h0 ^ a[o + 12].to_bits()) * prime
-  h1 = (h1 ^ a[o + 13].to_bits()) * prime
-  h2 = (h2 ^ a[o + 14].to_bits()) * prime
-  h3 = (h3 ^ a[o + 15].to_bits()) * prime
-  h0 = (h0 ^ a[o + 16].to_bits()) * prime
-  h1 = (h1 ^ a[o + 17].to_bits()) * prime
-  h2 = (h2 ^ a[o + 18].to_bits()) * prime
-  h3 = (h3 ^ a[o + 19].to_bits()) * prime
-  h0 = (h0 ^ a[o + 20].to_bits()) * prime
-  h1 = (h1 ^ a[o + 21].to_bits()) * prime
-  h2 = (h2 ^ a[o + 22].to_bits()) * prime
-  h3 = (h3 ^ a[o + 23].to_bits()) * prime
+  h0 = (h0 ^ a[o].reinterpret_as_int().to_int64()) * prime
+  h1 = (h1 ^ a[o + 1].reinterpret_as_int().to_int64()) * prime
+  h2 = (h2 ^ a[o + 2].reinterpret_as_int().to_int64()) * prime
+  h3 = (h3 ^ a[o + 3].reinterpret_as_int().to_int64()) * prime
+  h0 = (h0 ^ a[o + 4].reinterpret_as_int().to_int64()) * prime
+  h1 = (h1 ^ a[o + 5].reinterpret_as_int().to_int64()) * prime
+  h2 = (h2 ^ a[o + 6].reinterpret_as_int().to_int64()) * prime
+  h3 = (h3 ^ a[o + 7].reinterpret_as_int().to_int64()) * prime
+  h0 = (h0 ^ a[o + 8].reinterpret_as_int().to_int64()) * prime
+  h1 = (h1 ^ a[o + 9].reinterpret_as_int().to_int64()) * prime
+  h2 = (h2 ^ a[o + 10].reinterpret_as_int().to_int64()) * prime
+  h3 = (h3 ^ a[o + 11].reinterpret_as_int().to_int64()) * prime
+  h0 = (h0 ^ a[o + 12].reinterpret_as_int().to_int64()) * prime
+  h1 = (h1 ^ a[o + 13].reinterpret_as_int().to_int64()) * prime
+  h2 = (h2 ^ a[o + 14].reinterpret_as_int().to_int64()) * prime
+  h3 = (h3 ^ a[o + 15].reinterpret_as_int().to_int64()) * prime
+  h0 = (h0 ^ a[o + 16].reinterpret_as_int().to_int64()) * prime
+  h1 = (h1 ^ a[o + 17].reinterpret_as_int().to_int64()) * prime
+  h2 = (h2 ^ a[o + 18].reinterpret_as_int().to_int64()) * prime
+  h3 = (h3 ^ a[o + 19].reinterpret_as_int().to_int64()) * prime
+  h0 = (h0 ^ a[o + 20].reinterpret_as_int().to_int64()) * prime
+  h1 = (h1 ^ a[o + 21].reinterpret_as_int().to_int64()) * prime
+  h2 = (h2 ^ a[o + 22].reinterpret_as_int().to_int64()) * prime
+  h3 = (h3 ^ a[o + 23].reinterpret_as_int().to_int64()) * prime
   let mut h = (h0 ^ h1) * prime
   h = (h ^ h2) * prime
   (h ^ h3) * prime
@@ -1367,7 +1378,7 @@ fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
 
 /// The hashes (inst_hash) of instances `from` to `from + n` of `inst`, the kept frame's where `prev`, into `out` (emptied
 /// first): each worked out once a frame and kept for the next (`prev_hash`/`cur_hash` by `prev_at`/`cur_at` stamps).
-fn Damage::hashes_into(self : Damage, prev : Bool, inst : FixedArray[Double], from : Int, n : Int, out : Array[Int64]) -> Unit {
+fn Damage::hashes_into(self : Damage, prev : Bool, inst : FixedArray[Float], from : Int, n : Int, out : Array[Int64]) -> Unit {
   out.clear()
   if n <= 0 {
     return
@@ -1530,8 +1541,8 @@ fn match_between_checked(ha : Array[Int64], hb : Array[Int64]) -> Option[Array[(
   Some(out)
 }
 
-fn kind_at(a : FixedArray[Double], k : Int) -> Int {
-  (a[k * inst_size + 5] + 0.5).to_int()
+fn kind_at(a : FixedArray[Float], k : Int) -> Int {
+  (a[k * inst_size + 5] + f_half).to_int()
 }
 
 fn is_glass(kind : Int) -> Bool {
@@ -1544,66 +1555,72 @@ fn is_layer(kind : Int) -> Bool {
   kind == 8 || kind == 14 || kind == 15
 }
 
-fn glass_rim(a : FixedArray[Double], o : Int) -> Double {
-  if a[o + 23] < -0.5 && a[o + 23] > -2.5 {
+fn glass_rim(a : FixedArray[Float], o : Int) -> Double {
+  let v = a[o + 23].to_double()
+  if v < -0.5 && v > -2.5 {
     8.0
   } else {
-    dmax(a[o + 23], 0.0)
+    dmax(v, 0.0)
   }
 }
 
-fn glass_margin(a : FixedArray[Double], k : Int) -> Double {
+fn glass_margin(a : FixedArray[Float], k : Int) -> Double {
   let o = k * inst_size
   let liquid = kind_at(a, k) == 6
+  let a7 = a[o + 7].to_double()
   // (contained: its own box, its blur said below 0; liquid glass says its zoom there)
-  if !liquid && a[o + 7] < 0.0 {
+  if !liquid && a7 < 0.0 {
     return 2.0 + reach_pad
   }
-  3.0 * dmax(a[o + 7], 0.0) +
-  (if liquid { a[o + 21] * (1.0 + a[o + 22].abs()) + dmax(a[o + 23], 0.0) } else { 0.0 }) +
+  3.0 * dmax(a7, 0.0) +
+  (if liquid { a[o + 21].to_double() * (1.0 + a[o + 22].to_double().abs()) + dmax(a[o + 23].to_double(), 0.0) } else { 0.0 }) +
   2.0 +
   reach_pad
 }
 
 /// `cut`: to its clip (not, for a group: its clip may stay where it is as the group moves).
-fn glass_box(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -> Unit {
+fn glass_box(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Unit {
   let o = k * inst_size
   let kind = kind_at(a, k)
+  let x = a[o].to_double()
+  let y = a[o + 1].to_double()
+  let w = a[o + 2].to_double()
+  let h = a[o + 3].to_double()
   if kind == 6 {
     let e = glass_rim(a, o)
-    into.add(a[o] - e, a[o + 1] - e, a[o] + a[o + 2] + e, a[o + 1] + a[o + 3] + e)
-  } else if kind == 5 && a[o + 21] == 0.0 && a[o + 22] == 0.0 && a[o + 23] < -0.5 && a[o + 23] > -2.5 {
+    into.add(x - e, y - e, x + w + e, y + h + e)
+  } else if kind == 5 && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 23].to_double() < -0.5 && a[o + 23].to_double() > -2.5 {
     let e = 8.0
     if !cut {
-      into.add(a[o] - e, a[o + 1] - e, a[o] + a[o + 2] + e, a[o + 1] + a[o + 3] + e)
+      into.add(x - e, y - e, x + w + e, y + h + e)
     } else {
       into.add(
-        dmax(a[o] - e, a[o + 16]),
-        dmax(a[o + 1] - e, a[o + 17]),
-        dmin(a[o] + a[o + 2] + e, a[o + 18]),
-        dmin(a[o + 1] + a[o + 3] + e, a[o + 19]),
+        dmax(x - e, a[o + 16].to_double()),
+        dmax(y - e, a[o + 17].to_double()),
+        dmin(x + w + e, a[o + 18].to_double()),
+        dmin(y + h + e, a[o + 19].to_double()),
       )
     }
   } else if !cut {
-    into.add(a[o], a[o + 1], a[o] + a[o + 2], a[o + 1] + a[o + 3])
+    into.add(x, y, x + w, y + h)
   } else {
     into.add(
-      dmax(a[o], a[o + 16]),
-      dmax(a[o + 1], a[o + 17]),
-      dmin(a[o] + a[o + 2], a[o + 18]),
-      dmin(a[o + 1] + a[o + 3], a[o + 19]),
+      dmax(x, a[o + 16].to_double()),
+      dmax(y, a[o + 17].to_double()),
+      dmin(x + w, a[o + 18].to_double()),
+      dmin(y + h, a[o + 19].to_double()),
     )
   }
 }
 
-fn reach(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -> Unit {
+fn reach(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Unit {
   let o = k * inst_size
   let kind = kind_at(a, k)
   let grow = if kind == 1 {
     reach_pad
   } else if kind == 0 {
-    let s23 = a[o + 23]
-    if s23 < -0.5 && s23 > -2.5 && a[o + 21] == 0.0 && a[o + 22] == 0.0 {
+    let s23 = a[o + 23].to_double()
+    if s23 < -0.5 && s23 > -2.5 && a[o + 21] == f0 && a[o + 22] == f0 {
       reach_pad + 8.0
     } else {
       reach_pad
@@ -1619,27 +1636,27 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -> Un
     }
     return
   } else if kind == 2 {
-    let b7 = a[o + 7]
+    let b7 = a[o + 7].to_double()
     reach_pad + 3.0 * (if b7 > 0.0 { b7 } else { 0.0 }) + 2.0
   } else if kind == 14 || kind == 15 {
-    reach_pad + 3.0 * a[o + 7].abs() + 2.0
+    reach_pad + 3.0 * a[o + 7].to_double().abs() + 2.0
   } else if kind == 8 {
-    let b7 = a[o + 7]
-    let r14 = a[o + 14]
+    let b7 = a[o + 7].to_double()
+    let r14 = a[o + 14].to_double()
     reach_pad + 3.0 * (if b7 > 0.0 { b7 } else { 0.0 }) + (if r14 > 0.0 { r14 } else { 0.0 }) + 4.0
   } else {
     reach_pad
   }
-  let ax = a[o]
-  let ay = a[o + 1]
+  let ax = a[o].to_double()
+  let ay = a[o + 1].to_double()
   let mut x0 = ax - grow
   let mut y0 = ay - grow
-  let mut x1 = ax + a[o + 2] + grow
-  let mut y1 = ay + a[o + 3] + grow
-  let turned = kind != 17 && a[o + 32] != 0.0
+  let mut x1 = ax + a[o + 2].to_double() + grow
+  let mut y1 = ay + a[o + 3].to_double() + grow
+  let turned = kind != 17 && a[o + 32] != f0
   if turned {
-    let px = a[o + 33]
-    let py = a[o + 34]
+    let px = a[o + 33].to_double()
+    let py = a[o + 34].to_double()
     let dx = dmax((x0 - px).abs(), (x1 - px).abs())
     let dy = dmax((y0 - py).abs(), (y1 - py).abs())
     let rr = (dx * dx + dy * dy).sqrt()
@@ -1648,11 +1665,11 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -> Un
     x1 = px + rr
     y1 = py + rr
   }
-  if cut && (!turned || a[o + 35] > 0.5) {
-    let c0 = a[o + 16] - reach_pad
-    let c1 = a[o + 17] - reach_pad
-    let c2 = a[o + 18] + reach_pad
-    let c3 = a[o + 19] + reach_pad
+  if cut && (!turned || a[o + 35] > f_half) {
+    let c0 = a[o + 16].to_double() - reach_pad
+    let c1 = a[o + 17].to_double() - reach_pad
+    let c2 = a[o + 18].to_double() + reach_pad
+    let c3 = a[o + 19].to_double() + reach_pad
     x0 = if x0 > c0 { x0 } else { c0 }
     y0 = if y0 > c1 { y0 } else { c1 }
     x1 = if x1 < c2 { x1 } else { c2 }
@@ -1675,13 +1692,13 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -> Un
   }
 }
 
-fn pieces_from(a : FixedArray[Double], count : Int) -> Int {
+fn pieces_from(a : FixedArray[Float], count : Int) -> Int {
   guard count >= 0 && count * inst_size <= a.length() else {
     halt::saying("damage: pieces_from out of bounds", loc="damage.pion:pieces_from")
   }
   let mut d = count
   let mut off = (count - 1) * inst_size + 5
-  while d > 0 && a[off] == 12.0 {
+  while d > 0 && a[off] == f12 {
     d -= 1
     off -= inst_size
   }
@@ -1690,7 +1707,7 @@ fn pieces_from(a : FixedArray[Double], count : Int) -> Int {
 
 fn Damage::changed(
   self : Damage,
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   count : Int,
   w : Double,
   h : Double,
@@ -1729,7 +1746,7 @@ fn Damage::changed(
   let dirty_tids = self.dirty_tids
   let same_diff = fn(k_old : Int, k : Int) -> Int {
     let o = k * inst_size
-    let t = inst[o + 20]
+    let t = inst[o + 20].to_double()
     if (t >= stream_tex_base && t < view_tex_base) || is_dirty_tex(dirty_tids, t) {
       return 0
     }
@@ -1739,7 +1756,7 @@ fn Damage::changed(
     }
     self.bits_moved = diff == -3
     let kind = inst[o + 5]
-    if kind == 13.0 {
+    if kind == f13 {
       if self.group_same(prev, k_old) &&
       (tail_same || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)) {
         return -2
@@ -1747,8 +1764,8 @@ fn Damage::changed(
         return -1
       }
     }
-    if kind != 11.0 ||
-    inst[o + 13] <= 0.0 ||
+    if kind != f11 ||
+    inst[o + 13] <= f0 ||
     same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
       -2
     } else {
@@ -1762,8 +1779,8 @@ fn Damage::changed(
   let changed = fn(k_old : Int, k : Int, diff : Int) -> Unit {
     if self.telling && self.seen.length() < 400 && k >= 0 {
       self.seen.push(
-        "#" + k.to_string() + " kind " + inst[k * inst_size + 5].to_string() +
-        " at " + inst[k * inst_size].to_string() + "," + inst[k * inst_size + 1].to_string(),
+        "#" + k.to_string() + " kind " + inst[k * inst_size + 5].to_double().to_string() +
+        " at " + inst[k * inst_size].to_double().to_string() + "," + inst[k * inst_size + 1].to_double().to_string(),
       )
     }
     if k_old < 0 || k < 0 {
@@ -2093,8 +2110,8 @@ fn glass_of(out : Array[GlassBox], id : Double) -> GlassBox {
 }
 
 /// Instance `k` of `a` put in `out` where it is glass of a capture.
-fn glass_put(out : Array[GlassBox], a : FixedArray[Double], k : Int, cut~ : Bool = true) -> Unit {
-  let id = a[k * inst_size + 20]
+fn glass_put(out : Array[GlassBox], a : FixedArray[Float], k : Int, cut~ : Bool = true) -> Unit {
+  let id = a[k * inst_size + 20].to_double()
   if id >= 0.0 || !is_glass(kind_at(a, k)) {
     return
   }
@@ -2117,7 +2134,7 @@ fn glass_rects(glass : Array[GlassBox]) -> Array[Rect] {
 }
 
 /// What each capture of glass in the frame's first `seg` units copies, its headers' groups' glass with its own.
-fn Damage::glass_groups(self : Damage, a : FixedArray[Double], seg : Int, old : Bool) -> Array[Rect] {
+fn Damage::glass_groups(self : Damage, a : FixedArray[Float], seg : Int, old : Bool) -> Array[Rect] {
   let glass : Array[GlassBox] = []
   for k in 0..<seg {
     glass_put(glass, a, k)
@@ -2128,7 +2145,7 @@ fn Damage::glass_groups(self : Damage, a : FixedArray[Double], seg : Int, old : 
   glass_rects(glass)
 }
 
-fn blur_layers(a : FixedArray[Double], seg : Int) -> Array[Rect] {
+fn blur_layers(a : FixedArray[Float], seg : Int) -> Array[Rect] {
   let out : Array[Rect] = []
   for k in 0..<seg {
     let kind = kind_at(a, k)
@@ -2294,7 +2311,7 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
 /// first frame has been presented.
 pub fn Damage::last_frame(
   self : Damage,
-) -> Option[(FixedArray[Double], Int, Double, Double, Double, Double, Double, Double)] {
+) -> Option[(FixedArray[Float], Int, Double, Double, Double, Double, Double, Double)] {
   if !self.has || self.w <= 0.0 || self.h <= 0.0 || self.scale <= 0.0 {
     return None
   }
@@ -2307,7 +2324,7 @@ pub fn Damage::last_frame(
   let mut u = 0
   while u < self.n {
     let base = u * inst_size
-    if self.prev[base + 5] == 13.0 {
+    if self.prev[base + 5] == f13 {
       let raw_span = self.prev[base + 14].to_int()
       expanded_n += if raw_span < 1 { 1 } else { raw_span }
     } else {
@@ -2318,13 +2335,13 @@ pub fn Damage::last_frame(
   if expanded_n == self.n {
     return Some((self.prev, self.n, self.w, self.h, self.scale, self.r, self.g, self.b))
   }
-  let out = make_doubles(expanded_n * inst_size, 0.0)
+  let out = make_floats(expanded_n * inst_size, f0)
   let mut dst = 0
   let mut u2 = 0
   while u2 < self.n {
     let src_base = u2 * inst_size
-    blit_doubles(self.prev, src_base, out, dst * inst_size, inst_size)
-    if self.prev[src_base + 5] == 13.0 {
+    blit_floats(self.prev, src_base, out, dst * inst_size, inst_size)
+    if self.prev[src_base + 5] == f13 {
       let raw_span = self.prev[src_base + 14].to_int()
       dst += if raw_span < 1 { 1 } else { raw_span }
     } else {

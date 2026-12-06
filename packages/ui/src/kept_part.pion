@@ -312,7 +312,7 @@ fn dues_wake(c : Ctx) -> Unit {
 ///|
 /// Instances painted before (the first `floats` numbers of `insts`, the pieces of their shapes `segs`) drawn again,
 /// where they were: their shapes' pieces among this frame's, their glass frosting captures of this frame's.
-fn Ctx::insts_replay(self : Ctx, insts : FixedArray[Double], floats : Int, segs : Array[Double]) -> Unit {
+fn Ctx::insts_replay(self : Ctx, insts : FixedArray[Float], floats : Int, segs : Array[Double]) -> Unit {
   let count = (floats / inst_size)
   while (self.ninst + count + 1) * inst_size > self.inst.length() {
     self.grow()
@@ -321,15 +321,15 @@ fn Ctx::insts_replay(self : Ctx, insts : FixedArray[Double], floats : Int, segs 
   let a = self.inst
   let base = i0 * inst_size
   insts.blit_to(a, len=floats, dst_offset=base)
-  let seg0 = (self.nsegs / 4).to_double()
+  let seg0 = (self.nsegs / 4).to_float()
   self.segs_append_arr(segs)
   let caps : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for j in 0..<count {
     let b = base + j * inst_size
     let kind = a[b + 5]
-    if kind == 11.0 {
+    if kind == 11.0f {
       a[b + 12] = a[b + 12] + seg0
-    } else if (kind == 5.0 || kind == 6.0) && a[b + 20] < 0.0 {
+    } else if (kind == 5.0f || kind == 6.0f) && a[b + 20] < 0.0f {
       // (a capture of its own in this frame, as it took one of its own in its build's)
       let was = (-a[b + 20]).to_int()
       let now = match caps.get(was) {
@@ -340,16 +340,16 @@ fn Ctx::insts_replay(self : Ctx, insts : FixedArray[Double], floats : Int, segs 
           glass_paint.run
         }
       }
-      a[b + 20] = -now.to_double()
-      if kind == 5.0 {
+      a[b + 20] = -now.to_float()
+      if kind == 5.0f {
         glass_paint.frost_run = now
         glass_paint.liquid_run = 0
         glass_paint.liquid_first = -1
-      } else if kind == 6.0 && a[b + 23] <= 0.0 {
-        let blur = a[b + 7]
+      } else if kind == 6.0f && a[b + 23] <= 0.0f {
+        let blur = a[b + 7].to_double()
         let eff_blur = if blur < 0.0 { 0.0 } else { blur }
-        let iy0 = a[b + 1]
-        let iy1 = iy0 + a[b + 3]
+        let iy0 = a[b + 1].to_double()
+        let iy1 = iy0 + a[b + 3].to_double()
         if glass_paint.liquid_run == now && glass_paint.liquid_first >= 0 {
           glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, iy0)
           glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, iy1)
@@ -360,7 +360,7 @@ fn Ctx::insts_replay(self : Ctx, insts : FixedArray[Double], floats : Int, segs 
           glass_paint.liquid_y0 = iy0
           glass_paint.liquid_y1 = iy1
         }
-      } else if kind == 6.0 {
+      } else if kind == 6.0f {
         glass_paint.liquid_run = 0
         glass_paint.liquid_first = -1
       }

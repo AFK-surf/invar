@@ -6,7 +6,7 @@
 /// headers of others.
 struct KeptGroup {
   n : Int
-  inst : FixedArray[Double]
+  inst : FixedArray[Float]
   moves : Array[Int]
   heads : Bool
 }
@@ -26,18 +26,18 @@ pub fn Groups::length(self : Groups) -> Int {
 }
 
 /// Group `id` kept, its `n` instances in `inst` and their `moves` copied.
-pub fn Groups::set(self : Groups, id : Int, inst : FixedArray[Double], moves : FixedArray[Double], n : Int) -> Unit {
+pub fn Groups::set(self : Groups, id : Int, inst : FixedArray[Float], moves : FixedArray[Double], n : Int) -> Unit {
   self.drop(id)
   if id <= 0 || n < 0 {
     return
   }
-  let own : FixedArray[Double] = make_doubles(n * inst_size, 0.0)
-  blit_doubles(inst, 0, own, 0, n * inst_size)
+  let own : FixedArray[Float] = make_floats(n * inst_size, f0)
+  blit_floats(inst, 0, own, 0, n * inst_size)
   let m : Array[Int] = []
   let mut heads = false
   for i in 0..<n {
     m.push(moves[i].to_int())
-    heads = heads || inst[i * inst_size + 5] == 13.0
+    heads = heads || inst[i * inst_size + 5] == f13
   }
   self.kept.set(id, KeptGroup::{ n, inst: own, moves: m, heads })
 }
@@ -48,17 +48,17 @@ pub fn Groups::drop(self : Groups, id : Int) -> Unit {
 }
 
 /// The frame `inst` (`count` instances) with each header drawn out, its group's instances in its place and the room
-/// after it. In doubles, each as the renderers make it a float (`Groups::draw_out_floats`).
-pub fn Groups::draw_out(self : Groups, inst : FixedArray[Double], count : Int) -> FixedArray[Double] {
-  let out = make_doubles(count * inst_size, 0.0)
+/// after it, in float32 matching the native renderers (`groups.h`) bit-for-bit.
+pub fn Groups::draw_out(self : Groups, inst : FixedArray[Float], count : Int) -> FixedArray[Float] {
+  let out = make_floats(count * inst_size, f0)
   let mut k = 0
   while k < count {
     let o = k * inst_size
-    if inst[o + 5] != 13.0 {
-      blit_doubles(inst, o, out, o, inst_size)
+    if inst[o + 5] != f13 {
+      blit_floats(inst, o, out, o, inst_size)
       k += 1
     } else {
-      let h : FixedArray[Double] = FixedArray::make(20, 0.0)
+      let h : FixedArray[Float] = make_floats(20, f0)
       for j in 0..<20 {
         h[j] = inst[o + j]
       }
@@ -69,16 +69,17 @@ pub fn Groups::draw_out(self : Groups, inst : FixedArray[Double], count : Int) -
 }
 
 /// The same as the floats a renderer draws from.
-pub fn Groups::draw_out_floats(self : Groups, inst : FixedArray[Double], count : Int) -> Array[Float] {
+pub fn Groups::draw_out_floats(self : Groups, inst : FixedArray[Float], count : Int) -> Array[Float] {
+  let drawn = self.draw_out(inst, count)
   let out : Array[Float] = []
-  for v in self.draw_out(inst, count) {
-    out.push(v.to_float())
+  for v in drawn {
+    out.push(v)
   }
   out
 }
 
 /// Header `h`'s group drawn out from instance `at` of `out`, `room` at most: how many it drew.
-fn Groups::group_out(self : Groups, out : FixedArray[Double], at : Int, room : Int, h : FixedArray[Double], depth : Int) -> Int {
+fn Groups::group_out(self : Groups, out : FixedArray[Float], at : Int, room : Int, h : FixedArray[Float], depth : Int) -> Int {
   let first = h[13].to_int()
   let mut n = h[14].to_int()
   if n < 1 {
@@ -91,7 +92,7 @@ fn Groups::group_out(self : Groups, out : FixedArray[Double], at : Int, room : I
   if depth >= group_depth {
     return n
   }
-  let cut = !(h[16] == 0.0 && h[17] == 0.0 && h[18] == 0.0 && h[19] == 0.0)
+  let cut = !(h[16] == f0 && h[17] == f0 && h[18] == f0 && h[19] == f0)
   match self.kept.get(h[12].to_int()) {
     Some(g) => {
       if g.heads {
@@ -99,9 +100,9 @@ fn Groups::group_out(self : Groups, out : FixedArray[Double], at : Int, room : I
         let mut i = 0
         while i < g.n && w < n {
           let o = i * inst_size
-          if g.inst[o + 5] == 13.0 {
+          if g.inst[o + 5] == f13 {
             // (a header in it: moved with it, cut to as much of both clips)
-            let hv : FixedArray[Double] = FixedArray::make(20, 0.0)
+            let hv : FixedArray[Float] = make_floats(20, f0)
             for j in 0..<20 {
               hv[j] = g.inst[o + j]
             }
@@ -109,7 +110,7 @@ fn Groups::group_out(self : Groups, out : FixedArray[Double], at : Int, room : I
             hv[1] += h[1]
             hv[15] += h[15]
             if cut {
-              if hv[16] == 0.0 && hv[17] == 0.0 && hv[18] == 0.0 && hv[19] == 0.0 {
+              if hv[16] == f0 && hv[17] == f0 && hv[18] == f0 && hv[19] == f0 {
                 for j in 16..<20 {
                   hv[j] = h[j]
                 }
@@ -137,7 +138,7 @@ fn Groups::group_out(self : Groups, out : FixedArray[Double], at : Int, room : I
 }
 
 /// The rect at `at` of `a` (x0 y0 x1 y1) cut to header `h`'s clip.
-fn clip_to(a : FixedArray[Double], at : Int, h : FixedArray[Double]) -> Unit {
+fn clip_to(a : FixedArray[Float], at : Int, h : FixedArray[Float]) -> Unit {
   if a[at] < h[16] {
     a[at] = h[16]
   }
@@ -157,23 +158,25 @@ fn clip_to(a : FixedArray[Double], at : Int, h : FixedArray[Double]) -> Unit {
 let clip_hair : Double = 0.5
 
 /// Whether a cut moved an edge from `b` to `a` by more than a hair (groups.h `mb_clip_moved`).
-fn clip_moved(a : Double, b : Double) -> Bool {
-  a - b > clip_hair + 1.0e-6 || b - a > clip_hair + 1.0e-6
+fn clip_moved(a : Float, b : Float) -> Bool {
+  let ad = a.to_double()
+  let bd = b.to_double()
+  ad - bd > clip_hair + 1.0e-6 || bd - ad > clip_hair + 1.0e-6
 }
 
 /// Instance `i` of `g` as instance `at` of `out`, moved and cut as header `h` says (groups.h `mb_group_inst_moved`).
-fn inst_out(out : FixedArray[Double], at : Int, g : KeptGroup, i : Int, h : FixedArray[Double], cut : Bool) -> Unit {
+fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : FixedArray[Float], cut : Bool) -> Unit {
   let b = at * inst_size
-  blit_doubles(g.inst, i * inst_size, out, b, inst_size)
+  blit_floats(g.inst, i * inst_size, out, b, inst_size)
   let dx = h[0]
   let dy = h[1]
   let m = g.moves[i]
   out[b] += dx
   out[b + 1] += dy
-  if out[b + 5] == 11.0 {
+  if out[b + 5] == f11 {
     out[b + 12] += h[15]
   }
-  if out[b + 5] == 17.0 {
+  if out[b + 5] == f17 {
     out[b + 32] += dx
     out[b + 33] += dy
     out[b + 34] += dx
@@ -193,7 +196,7 @@ fn inst_out(out : FixedArray[Double], at : Int, g : KeptGroup, i : Int, h : Fixe
         out[b + 40 + j] += by
       }
     }
-    if out[b + 5] != 17.0 {
+    if out[b + 5] != f17 {
       if (m & 256) != 0 {
         out[b + 33] += dx
         out[b + 34] += dy
@@ -208,9 +211,9 @@ fn inst_out(out : FixedArray[Double], at : Int, g : KeptGroup, i : Int, h : Fixe
   if !cut {
     return
   }
-  let square = out[b + 24] == 0.0 && out[b + 25] == 0.0 && out[b + 26] == 0.0 && out[b + 27] == 0.0
-  let no_outer = out[b + 40] == 0.0 && out[b + 41] == 0.0 && out[b + 42] == 0.0 && out[b + 43] == 0.0
-  let outer_out = out[b + 44] < 0.0 || out[b + 45] < 0.0 || out[b + 46] < 0.0 || out[b + 47] < 0.0
+  let square = out[b + 24] == f0 && out[b + 25] == f0 && out[b + 26] == f0 && out[b + 27] == f0
+  let no_outer = out[b + 40] == f0 && out[b + 41] == f0 && out[b + 42] == f0 && out[b + 43] == f0
+  let outer_out = out[b + 44] < f0 || out[b + 45] < f0 || out[b + 46] < f0 || out[b + 47] < f0
   if square || no_outer || outer_out {
     let m0 = out[b + 16]
     let m1 = out[b + 17]
@@ -223,20 +226,20 @@ fn inst_out(out : FixedArray[Double], at : Int, g : KeptGroup, i : Int, h : Fixe
     let right = clip_moved(out[b + 18], m2)
     let foot = clip_moved(out[b + 19], m3)
     if left || top {
-      out[b + 24] = 0.0
-      out[b + 28] = 0.0
+      out[b + 24] = f0
+      out[b + 28] = f0
     }
     if right || top {
-      out[b + 25] = 0.0
-      out[b + 29] = 0.0
+      out[b + 25] = f0
+      out[b + 29] = f0
     }
     if right || foot {
-      out[b + 26] = 0.0
-      out[b + 30] = 0.0
+      out[b + 26] = f0
+      out[b + 30] = f0
     }
     if left || foot {
-      out[b + 27] = 0.0
-      out[b + 31] = 0.0
+      out[b + 27] = f0
+      out[b + 31] = f0
     }
   } else {
     clip_to(out, b + 40, h)

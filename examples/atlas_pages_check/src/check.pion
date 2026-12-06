@@ -116,18 +116,18 @@ pub fn Grid::draw(self : Grid) -> Option[FixedArray[Byte]] {
   }
   let sc = t.scene()
   let n = sc.ninst
-  let inst = FixedArray::make(n * ui::inst_size, 0.0)
+  let inst = FixedArray::make(n * ui::inst_size, 0.0f)
   for k in 0..<(n * ui::inst_size) {
     inst[k] = sc.inst[k]
   }
   // (what has no clip of its own drawn as unclipped: the renderer's, as film::prepare_metal_instances says)
   for i in 0..<n {
     let b = i * ui::inst_size
-    if (inst[b + 5] + 0.5).to_int() != 12 && inst[b + 18] <= 0.0 && inst[b + 19] <= 0.0 {
-      inst[b + 16] = 0.0
-      inst[b + 17] = 0.0
-      inst[b + 18] = 1.0e9
-      inst[b + 19] = 1.0e9
+    if (inst[b + 5] + 0.5f).to_int() != 12 && inst[b + 18] <= 0.0f && inst[b + 19] <= 0.0f {
+      inst[b + 16] = 0.0f
+      inst[b + 17] = 0.0f
+      inst[b + 18] = 1.0e9f
+      inst[b + 19] = 1.0e9f
     }
   }
   let out = FixedArray::make(pw * ph * 4, 0.to_byte())

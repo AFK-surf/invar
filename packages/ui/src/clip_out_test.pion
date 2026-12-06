@@ -54,7 +54,7 @@ test "ui: View::clip_out emits negative orc, keeps corner crescents visible, and
 }
 
 test "ui: inst_cut_to clamps inner clip while preserving negative-orc exclusion cutout" {
-  let s = FixedArray::make(inst_size, 0.0)
+  let s : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
   s[16] = 0.0
   s[17] = 0.0
   s[18] = 300.0

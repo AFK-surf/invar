@@ -15,7 +15,7 @@ fn u89_check(cond : Bool, msg : String) -> Unit {
 
 test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ranges" {
   let n = 6
-  let inst = FixedArray::make(n * inst_size, 0.0)
+  let inst : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
   let e0 = 10.0
   let e1 = 20.0
   let e2 = 200.0
@@ -24,11 +24,19 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   let eo1 = 15.0
   let eo2 = 210.0
   let eo3 = 310.0
+  let e0f = e0.to_float()
+  let e1f = e1.to_float()
+  let e2f = e2.to_float()
+  let e3f = e3.to_float()
+  let eo0f = eo0.to_float()
+  let eo1f = eo1.to_float()
+  let eo2f = eo2.to_float()
+  let eo3f = eo3.to_float()
   // Instance 0: matches e exactly, normal rect.
-  inst[16] = e0
-  inst[17] = e1
-  inst[18] = e2
-  inst[19] = e3
+  inst[16] = e0f
+  inst[17] = e1f
+  inst[18] = e2f
+  inst[19] = e3f
   // Instance 1: band (kind 11), all clip/turn/fade bits set, outer clip differs from eo.
   let b1 = 1 * inst_size
   inst[b1 + 5] = 11.0
@@ -48,36 +56,36 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   // Instance 2: frosted glass (kind 5) with negative texture tag -> non-groupable + glass_ats.
   let b2 = 2 * inst_size
   inst[b2 + 5] = 5.0
-  inst[b2 + 16] = e0
-  inst[b2 + 17] = e1
-  inst[b2 + 18] = e2
-  inst[b2 + 19] = e3
+  inst[b2 + 16] = e0f
+  inst[b2 + 17] = e1f
+  inst[b2 + 18] = e2f
+  inst[b2 + 19] = e3f
   inst[b2 + 20] = -3.0
   // Instance 3: liquid glass (kind 6) with non-negative texture -> not in glass_ats.
   let b3 = 3 * inst_size
   inst[b3 + 5] = 6.0
-  inst[b3 + 16] = e0
-  inst[b3 + 17] = e1
-  inst[b3 + 18] = e2
-  inst[b3 + 19] = e3
+  inst[b3 + 16] = e0f
+  inst[b3 + 17] = e1f
+  inst[b3 + 18] = e2f
+  inst[b3 + 19] = e3f
   inst[b3 + 20] = 0.0
   // Instance 4: native hole (kind 9) -> non-groupable.
   let b4 = 4 * inst_size
   inst[b4 + 5] = 9.0
-  inst[b4 + 16] = e0
-  inst[b4 + 17] = e1
-  inst[b4 + 18] = e2
-  inst[b4 + 19] = e3
+  inst[b4 + 16] = e0f
+  inst[b4 + 17] = e1f
+  inst[b4 + 18] = e2f
+  inst[b4 + 19] = e3f
   // Instance 5: outer clip equal to eo (mv outer bits 0, but has_outer_clip still true!).
   let b5 = 5 * inst_size
-  inst[b5 + 16] = e0
-  inst[b5 + 17] = e1
-  inst[b5 + 18] = e2
-  inst[b5 + 19] = e3
-  inst[b5 + 40] = eo0
-  inst[b5 + 41] = eo1
-  inst[b5 + 42] = eo2
-  inst[b5 + 43] = eo3
+  inst[b5 + 16] = e0f
+  inst[b5 + 17] = e1f
+  inst[b5 + 18] = e2f
+  inst[b5 + 19] = e3f
+  inst[b5 + 40] = eo0f
+  inst[b5 + 41] = eo1f
+  inst[b5 + 42] = eo2f
+  inst[b5 + 43] = eo3f
 
   let moves = FixedArray::make(n, 0)
   let (bands, glass, has_outer, union, groupable) = ride_scan_range(
@@ -152,7 +160,7 @@ test "perf89: list_ride_same fast path matches clip-change fallback and header m
   e.blit_to(e_other, len=clip_n)
   e_other[0] = 0.0
 
-  let inst = FixedArray::make(2 * inst_size, 0.0)
+  let inst : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   inst[16] = 0.0
   inst[17] = -1.0e9
   inst[18] = 1.0e9
@@ -228,8 +236,8 @@ test "perf89: zero-alloc clamp_inst_clip_at, transform_insts_clip, and turn_inst
   let (outer, outer_r, outer_s) = clip_at(ck)
 
   // Direct clamp_inst_clip_at vs clamp_inst_clip parity.
-  let cl1 = FixedArray::make(inst_size, 0.0)
-  let cl2 = FixedArray::make(inst_size, 0.0)
+  let cl1 : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
+  let cl2 : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
   cl1[24] = 14.0
   cl1[25] = 14.0
   cl1[26] = 14.0
@@ -280,10 +288,10 @@ test "perf89: zero-alloc clamp_inst_clip_at, transform_insts_clip, and turn_inst
     a[b1 + 5] = 5.0
     a[b1 + 6] = 1.8
     a[b1 + 7] = 16.0
-    a[b1 + 16] = outer.0
-    a[b1 + 17] = outer.1
-    a[b1 + 18] = outer.2
-    a[b1 + 19] = outer.3
+    a[b1 + 16] = outer.0.to_float()
+    a[b1 + 17] = outer.1.to_float()
+    a[b1 + 18] = outer.2.to_float()
+    a[b1 + 19] = outer.3.to_float()
     a[b1 + 22] = -2.0
     a[b1 + 32] = 0.2
     a[b1 + 33] = 60.0
@@ -296,10 +304,10 @@ test "perf89: zero-alloc clamp_inst_clip_at, transform_insts_clip, and turn_inst
     a[b2 + 3] = 60.0
     a[b2 + 5] = 6.0
     a[b2 + 7] = 12.0
-    a[b2 + 16] = outer.0
-    a[b2 + 17] = outer.1
-    a[b2 + 18] = outer.2
-    a[b2 + 19] = outer.3
+    a[b2 + 16] = outer.0.to_float()
+    a[b2 + 17] = outer.1.to_float()
+    a[b2 + 18] = outer.2.to_float()
+    a[b2 + 19] = outer.3.to_float()
     // Instance 3: shrunk line segment (kind 10, INVAR-EXT AA margin).
     let b3 = 3 * inst_size
     a[b3 + 0] = 20.0
@@ -312,10 +320,10 @@ test "perf89: zero-alloc clamp_inst_clip_at, transform_insts_clip, and turn_inst
     a[b3 + 13] = 0.2
     a[b3 + 14] = 0.9
     a[b3 + 15] = 0.8
-    a[b3 + 16] = outer.0
-    a[b3 + 17] = outer.1
-    a[b3 + 18] = outer.2
-    a[b3 + 19] = outer.3
+    a[b3 + 16] = outer.0.to_float()
+    a[b3 + 17] = outer.1.to_float()
+    a[b3 + 18] = outer.2.to_float()
+    a[b3 + 19] = outer.3.to_float()
   }
 
   c1.transform_insts(0, 4, 50.0, 60.0, 1.25, 0.8, 12.0, -7.0, outer, outer_r, outer_s)

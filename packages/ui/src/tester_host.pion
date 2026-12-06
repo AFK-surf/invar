@@ -55,7 +55,7 @@ fn host_record_forget() -> Unit {
 
 ///|
 /// A recording Tester's frame presented (h_present's fake host): the parts a host that keeps its picture is handed.
-fn host_presented_now(buf : FixedArray[Double], count : Int) -> Unit {
+fn host_presented_now(buf : FixedArray[Float], count : Int) -> Unit {
   guard host_record.v is Some(_) else { return }
   // (a frame no one asked for is one a host never presents: what it keeps is still the last presented, the next frame's
   // parts worked out against that)
