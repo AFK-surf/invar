@@ -187,7 +187,7 @@ pub fn liquid_popover_surface_decorate(
                 if f.raw_value <= 0.001 {
                   None
                 } else {
-                  let stage = 0.5 + 0.5 * lm_smoothstep(0.08, 0.20, t)
+                  let stage = 0.5 + 0.5 * lm_smoothstep(0.11, 0.22, t)
                   if f.open_anchor_scale > 0.15 {
                     Some(
                       liquid_menu_morph_glass(
@@ -204,10 +204,10 @@ pub fn liquid_popover_surface_decorate(
                   }
                 }
               } else {
-                // Keep clear refractive liquid droplet optics (`stage ≈ 0.5`) across the entire
-                // round/vertical droplet phase (`u in [0.10, 0.55]`), ramping to frosted panel above `0.55`.
+                // Keep crystal-clear refractive liquid droplet optics (`stage ≈ 0.5`) across the entire
+                // round/vertical droplet phase (`u in [0.10, 0.65]`), ramping to frosted panel above `0.65`.
                 let stage = 0.5 * lm_smoothstep(0.0, 0.10, f.raw_value) +
-                0.5 * lm_smoothstep(0.50, 0.96, f.raw_value)
+                0.5 * lm_smoothstep(0.65, 0.98, f.raw_value)
                 if f.blob_a_emerge > 0.001 {
                   Some(
                     liquid_menu_morph_glass(
@@ -849,7 +849,7 @@ fn popover_attach_pill_trigger_morph(
       if ui::reduced_motion() {
         return view::ground_as_laid
       }
-      let (t, closing, _) = eval_trig()
+      let (t, closing, f) = eval_trig()
       let g = live_pill_geom()
       let open_wp_and_center_blend = fn() -> (Double, Double) {
         let base = lm_open_trigger_width(dmin(t, lm_open_duration_ms / 1000.0))
@@ -901,9 +901,11 @@ fn popover_attach_pill_trigger_morph(
           let r = dmin(cw, g.pill_h_eff) * 0.5
           view::GroundShape::{ dx: cx - cw * 0.5, dy: 0.0, dw: cw - g.pill_w, dh: 0.0, corners: Some((r, r, r, r)) }
         } else {
-          // Single continuous close trajectory centered on the pill (`g.pill_w * 0.5`), matching native
-          // iOS 27.0 grouped-pill symmetric unfold and `lm_eval_pill_morph` (`trig_cx = pill_w * 0.5`)
-          // while eliminating the 1-frame horizontal teleport across `platter_active` handoff.
+          // Single continuous C1 close trajectory centered on the pill (`g.pill_w * 0.5`), matching native
+          // iOS 27.0 grouped-pill symmetric unfold and `lm_eval_pill_morph` (`trig_cx = pill_w * 0.5`).
+          // Because `lm_close_blob_a_emergence` fades alpha in while `cw` (~67..88pt) is still strictly
+          // contained inside Blob B (~117..88pt), Blob A emerges organically out of the teardrop sides
+          // with zero 1-frame wide-capsule pop and zero high-FPS `sizes_across` velocity cliff.
           let wp = lm_delayed_close_width(t)
           let cw = lm_lerp(g.core, g.pill_w, wp)
           let cx = g.pill_w * 0.5
@@ -941,7 +943,8 @@ fn popover_attach_pill_trigger_morph(
           }
         }
       } else if f.platter_active {
-        if f.blob_a_emerge <= 0.001 { 0.0 } else { 1.0 }
+        // Smooth alpha ramp while Blob A is still narrower than Blob B (zero 1-frame pop).
+        lm_smoothstep(0.0, 0.85, f.blob_a_emerge)
       } else {
         1.0
       }
@@ -969,7 +972,28 @@ fn popover_attach_pill_trigger_morph(
         }
         let t = t_way.shown(child)
         if is_closing.get() {
-          if t < 0.180 { 0.0 } else { lm_smoothstep(0.180, 0.235, t) }
+          let base_a = lm_smoothstep(0.145, 0.215, t)
+          if base_a <= 0.001 {
+            return 0.0
+          }
+          // Gate outer siblings smoothly by the unfolding capsule span so icons appear inside the
+          // teardrop/capsule as it reaches them rather than floating in empty air outside the glass.
+          let (cx, cy, cw, ch) = live_child_bounds()
+          let g = live_pill_geom()
+          let wp = clamp(lm_delayed_close_width(t), 0.0, 1.0)
+          let in_span = match trig_direction {
+            Horizontal => {
+              let half_span = lm_lerp(g.core, g.pill_w, wp) * 0.5
+              let dist = (cx + cw * 0.5 - g.pill_x - g.pill_w * 0.5).abs()
+              lm_smoothstep(-8.0, 12.0, half_span - dist)
+            }
+            Vertical => {
+              let half_span = lm_lerp(g.core, g.pill_h_eff, wp) * 0.5
+              let dist = (cy + ch * 0.5 - g.pill_y - g.pill_h_eff * 0.5).abs()
+              lm_smoothstep(-8.0, 12.0, half_span - dist)
+            }
+          }
+          base_a * in_span
         } else {
           1.0 - lm_smoothstep(0.0, 0.032, t)
         }
@@ -994,8 +1018,7 @@ fn popover_attach_pill_trigger_morph(
             (child_to_tx * (1.0 - wp) * 0.45, 0.0)
           } else {
             let w_prog = clamp(lm_delayed_close_width(t), 0.0, 1.0)
-            let blob_a_w = lm_lerp(g.core, g.pill_w, w_prog)
-            (-child_cx_off * (1.0 - clamp(blob_a_w / g.pill_w, 0.86, 1.0)), 0.0)
+            (-child_cx_off * (0.14 * (1.0 - w_prog)), 0.0)
           }
           Vertical =>
           if !is_closing.get() {
@@ -1003,8 +1026,7 @@ fn popover_attach_pill_trigger_morph(
             (0.0, child_to_ty * (1.0 - wp) * 0.45)
           } else {
             let h_prog = clamp(lm_delayed_close_width(t), 0.0, 1.0)
-            let blob_a_h = lm_lerp(g.core, g.pill_h_eff, h_prog)
-            (0.0, -child_cy_off * (1.0 - clamp(blob_a_h / g.pill_h_eff, 0.86, 1.0)))
+            (0.0, -child_cy_off * (0.14 * (1.0 - h_prog)))
           }
         }
       }),

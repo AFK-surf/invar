@@ -2500,6 +2500,7 @@ test "lg_pill_popover_post_unmount_reopen_retracts_wide_trigger_toward_button" {
       }
       None => ()
     }
+    let pre_dx = tree.ground_drawn_of(pill.id()).dx
     opened.set(true)
     let mut last_vis_w = rest_pw
     let mut last_vis_cx = rest_pw * 0.5
@@ -2508,6 +2509,13 @@ test "lg_pill_popover_post_unmount_reopen_retracts_wide_trigger_toward_button" {
       t.frame(ms=4.0)
       let a = p0_drawn_alpha(t, pill)
       let sh = tree.ground_drawn_of(pill.id())
+      if step == 0 && close_wait_ms.is_some() {
+        // Guards C1 `center_diff` continuity across the `wp=1.0` horizontal splash (kills +3pt left-edge wall jump).
+        debug_assert(
+          (sh.dx - pre_dx).abs() <= 0.8,
+          "post-unmount reopen at +4ms must not jump trigger left edge across splash (pre_dx=\{pre_dx}, post_dx=\{sh.dx})",
+        )
+      }
       let cw = rest_pw + sh.dw
       let cx = sh.dx + cw * 0.5
       if a > 0.5 {

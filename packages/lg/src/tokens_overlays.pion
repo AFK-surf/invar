@@ -11,9 +11,9 @@ import "view"
 
 /// Three-anchor iOS 27.0 menu morph optical interpolation:
 /// - `stage = 0.0` (resting bar pill): `0x67` tint alpha, `blur = 1.2`, `bezel = 14`, `refraction = 20`, `rim = 0.60`
-/// - `stage = 0.5` (clear refractive liquid droplet mid-morph): translucent `0x44` tint alpha (`~27%`),
-///   `blur = 2.4`, deep `bezel = 22`, strong `refraction = 24`, crisp `rim = 0.78` so colorful backdrops
-///   refract cleanly through the water droplet just like native iOS 27.0
+/// - `stage = 0.5` (pearlescent clear refractive liquid droplet mid-morph): `0x33` tint alpha (`~20%`, right at
+///   `regMix ≈ 0.46` in the GPU shader: ~31% luminous veil + ~73% transmittance + crisp thin glass contour rim,
+///   matching native iOS 27.0's measured droplet RGB & rim), `blur = 3.2`, `bezel = 22`, `refraction = 24`, `rim = 0.74`
 /// - `stage = 1.0` (settled menu panel): matches `liquid_panel_glass` (`0x80`, `blur = 14.0`, `20/16`, `rim = 0.60`).
 pub fn liquid_menu_morph_glass(
   stage : Double,
@@ -32,20 +32,20 @@ pub fn liquid_menu_morph_glass(
   let (a_f, blur, bezel, refraction, rim) = if s <= 0.5 {
     let u = s * 2.0
     (
-      103.0 + (68.0 - 103.0) * u,
-      1.2 + (2.4 - 1.2) * u,
+      103.0 + (51.0 - 103.0) * u,
+      1.2 + (3.2 - 1.2) * u,
       14.0 + (22.0 - 14.0) * u,
       20.0 + (24.0 - 20.0) * u,
-      0.60 + (0.78 - 0.60) * u,
+      0.60 + (0.74 - 0.60) * u,
     )
   } else {
     let u = (s - 0.5) * 2.0
     (
-      68.0 + (128.0 - 68.0) * u,
-      2.4 + (14.0 - 2.4) * u,
+      51.0 + (128.0 - 51.0) * u,
+      3.2 + (14.0 - 3.2) * u,
       22.0 + (20.0 - 22.0) * u,
       24.0 + (16.0 - 24.0) * u,
-      0.78 + (0.60 - 0.78) * u,
+      0.74 + (0.60 - 0.74) * u,
     )
   }
   let a = a_f.round().to_int64() & 0xFFL
