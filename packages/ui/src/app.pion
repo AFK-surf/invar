@@ -208,22 +208,8 @@ fn frame_afters_run() -> Unit {
   frame_afters_run_passes(0) |> ignore
 }
 
-struct FrameTail {
-  c : Ctx
-  t : Double
-  t4 : Double
-  c4 : Double
-  afters_passes : Int
-}
-
 ///|
 fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
-  let tail = on_frame_begin(w, h, scale, t)
-  on_frame_end(tail)
-}
-
-///|
-fn on_frame_begin(w : Double, h : Double, scale : Double, t : Double) -> FrameTail {
   // A frame arriving mid-batch closes the batch and marks pointer+words owed so view_pointed_again
   // flushes both hover and I-Beam cursor after this frame's zoom rescaling and layout (view_brought) at frame moment `t`.
   let was_batched = moves_batched.v
@@ -332,7 +318,61 @@ fn on_frame_begin(w : Double, h : Double, scale : Double, t : Double) -> FrameTa
   // what the window's tree shaped as it was laid out handed to the host to draw ahead now, while the old views are
   // built and the frame painted, not after all of it (text.pion glyphs_ahead: when the work is done, not what is drawn)
   glyphs_ahead()
-  let t0 = frame_drawn(c, w, h, scale, t)
+  let mut t0 = frame_drawn(c, w, h, scale, t)
+  match image_wait_hook.v {
+    Some(make_wait_batch) if has_unsettled_pending_images() => {
+      let wait_batch = make_wait_batch()
+      let mut settled_rounds = 0
+      while settled_rounds < 4 && has_unsettled_pending_images() {
+        let any_ready = signals::ref_new(false)
+        frame_running.v = false
+        in_frame.v = false
+        frame_moment.v = -1.0
+        frame_built.v = false
+        wait_batch(fn() -> Bool {
+          if poll_pending_images(t) {
+            any_ready.v = true
+          }
+          !has_unsettled_pending_images()
+        })
+        mark_pending_images_settled()
+        frame_running.v = true
+        in_frame.v = true
+        frame_moment.v = t
+        if any_ready.v {
+          let prev_wants = c.wants_frame
+          let prev_motion_read = c.motion_read
+          let prev_cycling = c.cycling
+          let prev_read_back_moved = c.read_back_moved
+          view_blocks.clear()
+          paint_watch_of().touch()
+          let prev_repaint = image_settle_repaint.v
+          image_settle_repaint.v = true
+          view_frame(w, h, scale, t)
+          glyphs_ahead()
+          t0 = frame_drawn(c, w, h, scale, t)
+          image_settle_repaint.v = prev_repaint
+          if prev_wants {
+            c.wants_frame = true
+          }
+          if prev_motion_read {
+            c.motion_read = true
+          }
+          if prev_cycling {
+            c.cycling = true
+          }
+          if prev_read_back_moved {
+            c.read_back_moved = true
+          }
+          settled_rounds += 1
+        } else {
+          frame_built.v = true
+          break
+        }
+      }
+    }
+    _ => ()
+  }
   in_frame.v = false
   // inputs came before this frame: one more, for what they changed late in it (inputrec.pion `took_input`), built where
   // what is built took them (inputs_taken), else as what it read changed (frame_watch.pion)
@@ -397,16 +437,6 @@ fn on_frame_begin(w : Double, h : Double, scale : Double, t : Double) -> FrameTa
   // what of the widgets changed, for a screen reader reading them, as the frame left them (its layers, its focus, where
   // what a page in the hand moved is: a11y.pion)
   c.a11y_after_paint()
-  FrameTail::{ c, t, t4, c4, afters_passes }
-}
-
-///|
-fn on_frame_end(tail : FrameTail) -> Unit {
-  let c = tail.c
-  let t = tail.t
-  let t4 = tail.t4
-  let c4 = tail.c4
-  let mut afters_passes = tail.afters_passes
   // a scripted run's steps due now (drive.pion), where a device's input comes: the frame presented and all of its own
   // work done (the old frame's modal layer told the window's tree, view_frame_end: what takes input as a step's input
   // meets it is as this frame left it, as for the next input). What a step gives the app asks for the frames after it

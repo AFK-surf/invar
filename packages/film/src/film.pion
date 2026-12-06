@@ -150,7 +150,8 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   hostapi::set_host(cur)
   // Pictures an earlier tree asked for are let go: this tree's are loaded anew by the native host.
   // Offscreen captures settle all newly requested images of a frame together under one shared monotonic
-  // deadline (`set_image_wait_hook`), after paint issues all requests concurrently and before `drive_frame_hook`.
+  // deadline (`set_image_wait_hook`), after draw issues all requests concurrently and before present /
+  // `after_frame` / `after_drawn_frame` / `drive_frame_hook`.
   ui::images_reset()
   let native_now = native.now
   ui::set_image_wait_hook(Some(fn() -> ((() -> Bool) -> Unit) {
@@ -376,9 +377,10 @@ fn snapshot_tester(
 }
 
 /// The scene a snapshot of the Tester's tree draws: each newly requested picture already settled on its mount frame
-/// via `set_image_wait_hook`, and `tester_scene` polls any previously timed-out decode once before encoding.
-fn snapshot_scene(t : ui::Tester, w : Double, h : Double, scale : Double) -> ui::Scene {
-  tester_scene(t, w, h, scale)
+/// inside `on_frame` via `set_image_wait_hook` before `h_present` and `after_drawn_frame`, so `t.scene()` is the
+/// exact settled scene presented for this frame (matching `film()` frame-for-frame).
+fn snapshot_scene(t : ui::Tester, _w : Double, _h : Double, _scale : Double) -> ui::Scene {
+  t.scene()
 }
 
 let picture_bytes_seq : signals::Ref[Int] = ui::ref_new(0)

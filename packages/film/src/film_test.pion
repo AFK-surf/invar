@@ -3571,4 +3571,84 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
     chain_elapsed < 3000.0,
     "chained image rounds in one logical frame must share one ~2s deadline, took \{chain_elapsed}ms",
   )
+
+  // R5 regression 3: image settle completes BEFORE `h_present` and `after_drawn_frame`, so a
+  // `after_drawn_frame` state change registered on the image-mount frame (Red -> Green) never
+  // overwrites the frame being presented/encoded (Frame 2 must stay Red, Frame 3 becomes Green).
+  let run_after_drawn_probe = fn(target_frame : Int, label : String) -> (Int, Int, Int, Int) {
+    let out_png = "/tmp/invar_film_after_drawn_f\{target_frame}_\{process_id()}.png"
+    let after_runs = ui::ref_new(0)
+    let ok = picture(
+      fn(root : view::View) -> Unit {
+        ui::add_image("mem:film-after-drawn-img", red_png)
+        let color_idx = signals::signal(0)
+        let show_img = signals::signal(false)
+        let outbox : ui::FrameOutbox[Int] = ui::FrameOutbox::new()
+        let _ = outbox.bind(
+          fn(batch : Array[Int]) -> Unit {
+            for v in batch {
+              color_idx.set(v)
+              ui::after_drawn_frame(fn() -> Unit {
+                after_runs.v = after_runs.v + 1
+                color_idx.set(2)
+              })
+            }
+          },
+          most=1,
+        )
+        let _ = root.ground(view::Live::By(fn() {
+          match color_idx.get() {
+            1 => ui::rgba(240, 32, 32, 255)
+            2 => ui::rgba(32, 220, 48, 255)
+            _ => ui::rgba(0, 0, 0, 255)
+          }
+        }))
+        let _ = root.show(fn() { show_img.get() }, fn(host : view::View) -> Unit {
+          let _ = host.box(fn(b : view::View) -> Unit {
+            let _ = b
+              .over_xy(2.0, 2.0)
+              .width(view::Live::Is(Some(32.0)))
+              .height(view::Live::Is(Some(32.0)))
+              .image(view::Live::Is(Some(("mem:film-after-drawn-img", "", 64))))
+              .image_fades(view::Live::Is(false))
+          })
+        })
+        let _ = root.box(fn(btn : view::View) -> Unit {
+          let _ = btn
+            .over_xy(0.0, 44.0)
+            .width(view::Live::Is(Some(90.0)))
+            .height(view::Live::Is(Some(24.0)))
+            .words(view::Live::Is("GoAfter"))
+            .on_press(fn() -> Unit {
+              outbox.tell(1)
+              show_img.set(true)
+            })
+        })
+      },
+      path=out_png,
+      w=100.0,
+      h=80.0,
+      scale=1.0,
+      fps=60,
+      frame=target_frame,
+      script="tap GoAfter\nwait 120",
+    )
+    film_check(ok, "after_drawn_frame probe (\{label}) must succeed")
+    let px = decode_png_rgba(out_png, 100, 80)
+    let _ = remove_file(out_png)
+    let off = (20 * 100 + 80) * 4
+    (px[off].to_int(), px[off + 1].to_int(), px[off + 2].to_int(), after_runs.v)
+  }
+  let (r2, g2, b2, runs2) = run_after_drawn_probe(2, "frame2")
+  film_check(
+    r2 > 200 && g2 < 80 && b2 < 80,
+    "frame 2 must capture Red before after_drawn_frame mutates to Green, got rgb=(\{r2},\{g2},\{b2})",
+  )
+  film_check(runs2 == 1, "after_drawn_frame must execute once on frame 2, got \{runs2}")
+  let (r3, g3, b3, runs3) = run_after_drawn_probe(3, "frame3")
+  film_check(
+    g3 > 180 && r3 < 80 && b3 < 80,
+    "frame 3 must show Green written by frame 2 after_drawn_frame, got rgb=(\{r3},\{g3},\{b3})",
+  )
+  film_check(runs3 == 1, "after_drawn_frame must still have executed exactly once by frame 3, got \{runs3}")
 }
