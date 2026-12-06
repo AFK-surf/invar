@@ -15,12 +15,12 @@ fn popover_fade_ink(c : Int64, share : Double) -> Int64 {
 /// Critically-damped additive error decay rate (`rad/s`) for mid-close reopen handoff.
 /// Two decay frequencies are used intentionally:
 /// - `reopen_decay_omega = 20.0` governs panel rect (`mx/my/cur_w/cur_h/radius`) and trigger vertical recoil/impact scale.
-/// - `reopen_trig_width_omega = 46.0` matches `lm_open_trigger_width`'s natural frequency so trigger capsule width retracts at native open speed.
+/// - `reopen_trig_width_omega = 48.0` matches `lm_open_trigger_width`'s natural frequency so trigger capsule width retracts at native open speed.
 /// `e(tau) = (e0 + (v_err0 + omega * e0) * tau) * exp(-omega * tau)` is C^infty smooth everywhere
 /// with exact C0 (`e(0) = e0`) and C1 (`e'(0) = v_err0`) handoff and zero endpoint acceleration step.
 let reopen_decay_omega : Double = 20.0
 
-let reopen_trig_width_omega : Double = 46.0
+let reopen_trig_width_omega : Double = 48.0
 
 /// Minimum decay window (seconds) after reopen; extended up to `reopen_max_decay_s` so even
 /// large panel displacements decay below 0.05pt before snapping to `ground_as_laid`.
@@ -227,8 +227,11 @@ pub fn liquid_popover_surface_decorate(
                 // round/vertical droplet phase (`u in [0.10, 0.65]`), ramping to frosted panel above `0.65`.
                 let stage = 0.5 * lm_smoothstep(0.0, 0.10, f.raw_value) +
                 0.5 * lm_smoothstep(0.65, 0.98, f.raw_value)
-                if f.blob_a_emerge > 0.001 || t >= 0.085 {
-                  let close_k = dmax(lm_close_blend(f.raw_value), 24.0 * lm_smoothstep(0.095, 0.22, t) * (1.0 - lm_smoothstep(0.0, 0.035, 0.055 - f.raw_value)))
+                if f.blob_a_emerge > 0.001 || t >= lm_close_blob_a_gate_s {
+                  let close_k = dmax(
+                    lm_close_blend(f.raw_value),
+                    24.0 * lm_smoothstep(lm_close_blob_a_gate_s + 0.005, 0.24, t) * (1.0 - lm_smoothstep(0.0, 0.035, 0.055 - f.raw_value)),
+                  )
                   Some(
                     liquid_menu_morph_glass(
                       stage,
@@ -278,7 +281,12 @@ pub fn liquid_popover_surface_decorate(
               } else if p.glass_solid() || ui::glass_solid() || ui::reduced_motion() {
                 resolve_shadow()
               } else {
-                let ga = 0.28 + 0.72 * lm_smoothstep(0.05, 0.75, clamp(f.raw_value, 0.0, 1.0))
+                let u = clamp(f.raw_value, 0.0, 1.0)
+                let ga = if !closing {
+                  0.52 + 0.48 * lm_smoothstep(0.04, 0.55, u)
+                } else {
+                  0.28 + 0.72 * lm_smoothstep(0.05, 0.75, u)
+                }
                 let (s, dy, ink) = resolve_shadow()
                 (s, dy, popover_fade_ink(ink, ga))
               }
@@ -739,28 +747,21 @@ fn popover_attach_pill_trigger_morph(
     }
     f
   }
-  // Monotonic gate for activating Blob A's glass & lens during close: turns on at `t >= 0.085s`
-  // when `lm_delayed_close_width(0.085)` is still a compact `core`-sized pebble strictly inside the
-  // closing droplet (`0pt` L/R/T protrusion across arbitrary pill widths), and stays on continuously
+  // Monotonic gate for activating Blob A's glass & lens during close: turns on at `lm_close_blob_a_gate_s`
+  // (`0.110s`, when `lm_delayed_close_width` is still a compact `core`-sized pebble strictly inside the
+  // closing droplet with `0pt` L/R/T protrusion across arbitrary pill widths), and stays on continuously
   // without blinking off as the capsule unfolds out of the droplet.
   let close_glass_ready = fn(t : Double, f : LiquidMorphFrame) -> Bool {
-    !f.platter_active || t >= 0.085 || f.blob_a_emerge > 0.001
+    !f.platter_active || t >= lm_close_blob_a_gate_s || f.blob_a_emerge > 0.001
   }
   let trig_lens_params = fn(t : Double, closing : Bool, f : LiquidMorphFrame, glass_ready : Bool) -> (Double, Double) {
     if closing {
       if f.platter_active && !glass_ready {
         return (0.0, 0.0)
       }
-      // Blur trigger icons inside the droplet from ~+105ms and sharpen cleanly by `+205ms` (matching iOS 27.0's `+200/+217ms` crispness).
-      let a = lm_smoothstep(0.105, 0.190, t)
-      let b = 3.8 * (1.0 - lm_smoothstep(0.115, 0.205, t))
-      (a, b)
+      lm_close_trig_lens(t)
     } else {
-      // Early open (+0..+46ms): trigger blurs out cleanly inside the merged opening oval (+33ms readable)
-      // and reaches alpha 0 before menu text begins entering at +50ms (zero `words_over` at any FPS).
-      let a = 1.0 - lm_smoothstep(0.024, 0.046, t)
-      let b = 2.6 * lm_smoothstep(0.004, 0.036, t)
-      (a, b)
+      lm_open_trig_lens(t)
     }
   }
   let sample_close_state = fn(t_cur : Double) -> Option[CloseSample] {
@@ -849,10 +850,10 @@ fn popover_attach_pill_trigger_morph(
         None
       } else {
         let stage = 0.5 * lm_smoothstep(0.0, 0.12, f.raw_value)
-        // Start with `break_gap = 0.025` (`m_eff = 0.05pt`, <0.013pt smin bulge) at `t = 0.085s`
+        // Start with `break_gap = 0.025` (`m_eff = 0.05pt`, <0.013pt smin bulge) at `lm_close_blob_a_gate_s`
         // while Blob A is strictly inside Blob B so trigger icons still lift above merged glass
         // without popping the rim, then ramp `break_gap` smoothly to `24.0` as the capsule unfolds.
-        let neck_p = dmax(lm_smoothstep(0.0, 0.35, f.blob_a_emerge), lm_smoothstep(0.095, 0.22, t))
+        let neck_p = dmax(lm_smoothstep(0.0, 0.35, f.blob_a_emerge), lm_smoothstep(lm_close_blob_a_gate_s + 0.005, 0.24, t))
         let bg = dmax(0.025, 24.0 * neck_p)
         Some(liquid_menu_morph_glass(stage, dark=is_dark_in(trig_pill), layer=pill_layer, break_gap=bg))
       }
@@ -978,8 +979,11 @@ fn popover_attach_pill_trigger_morph(
           match reopen_decay_basis(t, rb) {
             Some(_) =>
             if rb.blend_panel {
+              // Mid-close reopen while panel is still active: decay residual trigger width at the
+              // same `reopen_decay_omega` (20 rad/s) as panel rect & recoil so positive closing
+              // width velocity never hits a 1-frame braking spike at any reopen instant.
               let tau = dmax(0.0, t - rb.t0)
-              let w = reopen_trig_width_omega
+              let w = reopen_decay_omega
               let e = dmath::exp(-w * tau)
               clamp((rb.trig_wp0 + (rb.trig_wp_v0 + w * rb.trig_wp0) * tau) * e, 0.0, 1.05)
             } else {

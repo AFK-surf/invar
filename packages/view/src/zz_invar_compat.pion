@@ -1504,10 +1504,10 @@ pub fn View::continue_drag_from(self : View, opener : View) -> Unit {
 fn Tree::drag_continues(self : Tree) -> Bool {
   match self.perf_aux_opt() {
     Some(aux) =>
-    aux.drag_destination is Some(to) &&
-    self.modal_top() is Some(layer) &&
-    self.holds(layer, to) &&
-    self.allows(to)
+      aux.drag_destination is Some(to) &&
+      self.modal_top() is Some(layer) &&
+      self.holds(layer, to) &&
+      self.allows(to)
     Option::None => false
   }
 }
@@ -1580,7 +1580,7 @@ fn Tree::margin_bounds(
   group : Array[(Double, Double, View, MarginItem)],
 ) -> Option[(Double, Double)] {
   guard self.view_of(group_id) is Some(gv) && self.window_place(group_id.at) is Some((_, gy, gs)) && gs > 0.0 &&
-  gv.live() is Some(gn) && gn.lh > 0.0 else { return Option::None }
+    gv.live() is Some(gn) && gn.lh > 0.0 else { return Option::None }
   let mut said = false
   let mut tc = 0.0
   let mut bc = 0.0
@@ -1611,13 +1611,13 @@ fn Tree::margins_placed(self : Tree) -> Unit {
   let groups : collections::OrderedMap[NodeId, Array[(Double, Double, View, MarginItem)]] = collections::ordered_map_new()
   aux.margin_items.each(fn(id, item) {
     guard self.view_of(id) is Some(cell) && self.alive_id(item.group) && self.held_from_root(id.at) &&
-    !self.leaving_at(id.at) &&
-    !self.laid_out_nowhere(id) && self.window_place(id.at) is Some((cx, cy, cs)) && cs > 0.0 else { return }
+      !self.leaving_at(id.at) &&
+      !self.laid_out_nowhere(id) && self.window_place(id.at) is Some((cx, cy, cs)) && cs > 0.0 else { return }
     let (x, y) = signals::untracked(fn() {
       match (item.anchor)() {
         Some((words, piece)) if physical_equal(self, words.tree) && words.live() is Some(n) &&
-        self.window_place(words.at) is Some((wx, wy, ws)) && piece(n.lw, n.lh) is Some(rect) =>
-        (wx + ws * rect.0, wy + ws * rect.1)
+          self.window_place(words.at) is Some((wx, wy, ws)) && piece(n.lw, n.lh) is Some(rect) =>
+          (wx + ws * rect.0, wy + ws * rect.1)
         _ => (cx, cy - cs * self.nodes[id.at].look.dy)
       }
     })
@@ -1780,7 +1780,7 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
   }
   let extra = look.extra_part
   physical_equal(extra, default_look_extra) ||
-  (extra.shadow.0 == 0.0 && extra.ring.0 == 0.0 && extra.focus_ring is None &&
+    (extra.shadow.0 == 0.0 && extra.ring.0 == 0.0 && extra.focus_ring is None &&
     extra.halo.0 == 0.0 && extra.glass is None && !extra.adaptive_ink &&
     extra.blur == 0.0 && extra.group_alpha >= 1.0 && extra.picture is None && extra.runs.is_empty())
 }
@@ -1932,11 +1932,11 @@ fn Tree::quiet_cycles_set_node(self : Tree, at : Int, q : Bool) -> Bool {
 fn Tree::quiet_cycles_clear_node(self : Tree, at : Int) -> Unit {
   match self.quiet_cycles_opt() {
     Some((c, s, nodes)) if c.v > 0 =>
-    if collections::ordered_map_contains_mapkey(nodes, at) {
-      nodes.remove(at)
-      c.v = if c.v - 1 < 0 { 0 } else { c.v - 1 }
-      s.set(s.untracked() + 1)
-    }
+      if collections::ordered_map_contains_mapkey(nodes, at) {
+        nodes.remove(at)
+        c.v = if c.v - 1 < 0 { 0 } else { c.v - 1 }
+        s.set(s.untracked() + 1)
+      }
     _ => ()
   }
 }
@@ -2027,10 +2027,10 @@ pub fn View::quiet_cycles(self : View, quiet : Live[Bool]) -> View {
   match quiet {
     Live::Is(v) => set(v)
     Live::By(f) =>
-    self.owning(fn() {
-      let stop = self.tree.structured(f, fn(v) { self.owning(fn() { set(v) }) })
-      n.prop_set(Prop::QuietCycles.ord(), stop)
-    })
+      self.owning(fn() {
+        let stop = self.tree.structured(f, fn(v) { self.owning(fn() { set(v) }) })
+        n.prop_set(Prop::QuietCycles.ord(), stop)
+      })
   }
   self
 }
@@ -2044,10 +2044,10 @@ pub fn Tree::node_cycles(self : Tree, id : NodeId) -> Bool {
   let gen = id.gen
   match self.cycle_readers_opt() {
     Some(readers) if !readers.is_empty() =>
-    match collections::ordered_map_get_mapkey(readers, at) {
-      Some((g, t)) if g == gen && t == self.beat.untracked() => true
-      _ => false
-    }
+      match collections::ordered_map_get_mapkey(readers, at) {
+        Some((g, t)) if g == gen && t == self.beat.untracked() => true
+        _ => false
+      }
     _ => false
   }
 }
@@ -2125,6 +2125,8 @@ pub fn Tree::clip_out_of(self : Tree, id : NodeId) -> Option[(Double, Double, Do
   }
   clip_outs.get(id)
 }
+
+
 
 ///|
 /// The vertical visible band `(x0, y0, x1, y1)` in window coordinates for node `id`, clipped by all
