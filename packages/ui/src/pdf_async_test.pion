@@ -44,4 +44,13 @@ test "ui: async Pdf::open transitions Loading -> Ready, Loading -> Failed, close
   t.pdf_answer(doc3, true)
   pdf_assert(p3.state() == PdfState::Loading, "late event after close must not mutate closed Pdf")
   pdf_assert(!outside_tickets.contains(outside_key(outside_pdf, doc3)), "late event must not create ticket")
+
+  // 5. Monotonic doc ids must never collide with an open document after another closes
+  let a = Pdf::open("%PDF-1.4 A".to_bytes())
+  let b = Pdf::open("%PDF-1.4 B".to_bytes())
+  a.close()
+  let c = Pdf::open("%PDF-1.4 C".to_bytes())
+  pdf_assert(c.doc_id() != b.doc_id() && c.doc_id() > b.doc_id(), "new doc id must not collide with open doc B")
+  b.close()
+  c.close()
 }

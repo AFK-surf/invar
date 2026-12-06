@@ -8397,10 +8397,11 @@ void main() {
     const provider = H.pdfProvider;
     if (!provider || typeof provider.open !== 'function' || !bytes) return 0;
     const doc = ++nextPdf;
-    const entry = { state: 0, provider, handle: null, pages: -2, sizes: null, closed: false, queue: [], active: false };
+    const abort = typeof AbortController === 'function' ? new AbortController() : null;
+    const entry = { state: 0, provider, handle: null, pages: -2, sizes: null, closed: false, abort, queue: [], active: false };
     pdfs.set(doc, entry);
     Promise.resolve()
-      .then(() => provider.open(bytes))
+      .then(() => provider.open(bytes, abort ? { signal: abort.signal } : undefined))
       .then(
         (res) => {
           if (entry.closed) {
@@ -8468,6 +8469,9 @@ void main() {
     }
     pdfs.delete(doc);
     told.delete(OUTSIDE_PDF + ':' + doc);
+    if (p.abort) {
+      try { p.abort.abort(); } catch {}
+    }
     if (p.handle !== null && p.provider && typeof p.provider.close === 'function') {
       try { p.provider.close(p.handle); } catch {}
     }

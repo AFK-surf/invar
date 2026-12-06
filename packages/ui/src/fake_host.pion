@@ -1958,7 +1958,8 @@ fn FakeHost::view_read_answer(self : FakeHost, id : Int, req : Int, data : Bytes
 ///|
 fn FakeHost::pdf_open(self : FakeHost, data : Bytes) -> Int {
   self.views.push("pdf \{data.length()}")
-  let doc = 7 + self.pdfs.length()
+  self.pdf_ids += 1
+  let doc = self.pdf_ids
   self.pdfs.set(doc, (bytes_name(data), data.length()))
   if self.pdfs_by_hand {
     self.pdfs_pending.set(doc, true)

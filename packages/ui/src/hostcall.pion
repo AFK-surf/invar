@@ -152,6 +152,7 @@ pub struct FakeHost {
   priv mut notice_due : Option[(Bool, Int)]
   priv mut notice_settings : Int
   priv pdfs : collections::OrderedMap[Int, (String, Int)]
+  priv mut pdf_ids : Int
   priv mut pdfs_by_hand : Bool
   priv pdfs_pending : collections::OrderedMap[Int, Bool]
   priv picks : Array[hostapi::Picked]
