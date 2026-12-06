@@ -3017,3 +3017,95 @@ test "lg_pill_popover_close_emerge_zero_pop_across_pill_widths" {
     t.dispose()
   }
 }
+
+test "lg_popover_morph_foreground_content_lens_refraction_open_close_and_zero_at_rest" {
+  let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let opened = signals::signal(false)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      let _ = host.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened.get() },
+          fn(v : Bool) -> Unit { opened.set(v) },
+          fn() { "ViewOptions" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(118.0))).height(view::Live::Is(Some(36.0)))
+          },
+          fn() { "LensPanel" },
+          fn(body : view::View) -> Unit {
+            let _ = body.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Auto Layout"), look=view::words_plain)
+          },
+          width=200.0,
+        )
+      })
+      pill_ref.v = Some(g)
+    })
+  })
+  t.run_shown(springs_out)
+  let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
+  let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
+
+  // 1. Open +33ms: trigger pill has active foreground spherical lens refraction (not zero)
+  opened.set(true)
+  t.frame(ms=16.6666667)
+  t.frame(ms=16.6666667)
+  let trig33 = tree.content_lens_of(pill.id())
+  debug_assert(
+    trig33.refraction > 6.0 && trig33.bezel >= 14.0 && trig33.blur > 1.0,
+    "open +33ms trigger must apply spherical lens refraction (refr=\{trig33.refraction}, bezel=\{trig33.bezel}, blur=\{trig33.blur})",
+  )
+
+  // 2. Open +217ms: menu panel keeps strong corner lens refraction even as text sharpens
+  t.run_for(183.3333333)
+  let panel_id = match t.drawn_by_name("LensPanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "LensPanel must be visible at +217ms"); t.dispose(); return }
+  }
+  let menu217 = tree.content_lens_of(panel_id)
+  debug_assert(
+    menu217.refraction > 10.0 && menu217.bezel >= 30.0 && menu217.blur >= 0.06,
+    "open +217ms menu must keep visible foreground lens refraction (refr=\{menu217.refraction}, bezel=\{menu217.bezel}, blur=\{menu217.blur})",
+  )
+
+  // 3. Settled open (+430ms total): both menu and trigger return ContentLens::none() (zero GPU overhead at rest)
+  t.run_for(220.0)
+  let menu_rest = tree.content_lens_of(panel_id)
+  let trig_rest = tree.content_lens_of(pill.id())
+  debug_assert(
+    menu_rest.blur == 0.0 && menu_rest.refraction == 0.0 && trig_rest.blur == 0.0 && trig_rest.refraction == 0.0,
+    "settled open popover must disable both menu and trigger content_lens (menu=\{menu_rest.blur}/\{menu_rest.refraction}, trig=\{trig_rest.blur}/\{trig_rest.refraction})",
+  )
+
+  // 4. Close +50ms: menu immediately ramps foreground lens refraction; +167ms submerged trigger suppresses fake inner rim;
+  //    +233ms unfolding trigger wraps emerging content around capsule rim; +450ms returns ContentLens::none().
+  opened.set(false)
+  t.run_for(50.0)
+  let menu_c50 = tree.content_lens_of(panel_id)
+  debug_assert(
+    menu_c50.refraction > 5.0 && menu_c50.bezel >= 30.0,
+    "close +50ms menu must refract into closing droplet (refr=\{menu_c50.refraction}, bezel=\{menu_c50.bezel})",
+  )
+  t.run_for(117.0)
+  let trig_c167 = tree.content_lens_of(pill.id())
+  debug_assert(
+    trig_c167.blur > 2.0 && trig_c167.refraction <= 1.0,
+    "close +167ms submerged trigger must blur without fake inner-circle refraction (blur=\{trig_c167.blur}, refr=\{trig_c167.refraction})",
+  )
+  t.run_for(66.0)
+  let trig_c233 = tree.content_lens_of(pill.id())
+  debug_assert(
+    trig_c233.refraction > 6.0 && trig_c233.bezel >= 14.0,
+    "close +233ms unfolding trigger must refract emerging icons along capsule rim (refr=\{trig_c233.refraction}, bezel=\{trig_c233.bezel})",
+  )
+  t.run_for(300.0)
+  let trig_end = tree.content_lens_of(pill.id())
+  debug_assert(
+    trig_end.blur == 0.0 && trig_end.refraction == 0.0,
+    "settled closed trigger must return ContentLens::none() (blur=\{trig_end.blur}, refr=\{trig_end.refraction})",
+  )
+  t.dispose()
+}

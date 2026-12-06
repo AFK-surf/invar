@@ -157,6 +157,43 @@ fn close_trig_decay(tau : Double) -> Double {
   if decay <= 1.0e-7 { 0.0 } else { decay }
 }
 
+/// Foreground content lens for a morphing popover panel, driven directly by continuous morph
+/// curvature (`f.radius` above `target_r`), size contraction, and defocus blur so spherical bezel
+/// refraction stays visible even after text sharpens (`+200..+280ms` open and early close) while
+/// staying C0-continuous across every preemption and returning `ContentLens::none()` at rest.
+fn lm_menu_content_lens(w : Double, h : Double, target_r : Double, f : LiquidMorphFrame) -> paint::ContentLens {
+  if f.content_opacity <= 0.01 {
+    return paint::ContentLens::none()
+  }
+  let min_cur = dmin(f.cur_w, f.cur_h)
+  let min_half = if min_cur > 0.0 { min_cur * 0.5 } else { 0.0 }
+  let r_span = dmax(min_half - target_r, 1.0)
+  let r_excess = if min_half > target_r + 0.5 {
+    clamp((f.radius - target_r) / r_span, 0.0, 1.0)
+  } else {
+    0.0
+  }
+  let size_ratio = if w > 0.0 && h > 0.0 {
+    clamp(dmin(f.cur_w / w, f.cur_h / h), 0.0, 1.0)
+  } else {
+    1.0
+  }
+  let size_k = lm_smoothstep(0.0, 0.25, 1.0 - size_ratio)
+  let blur_k = clamp(f.content_blur / 5.0, 0.0, 1.0)
+  let morph_k = dmax(dmax(lm_smoothstep(0.0, 0.85, r_excess), size_k), blur_k)
+  let refr = 22.0 * morph_k
+  if f.content_blur > 0.05 || refr > 0.05 {
+    paint::ContentLens::{
+      blur: dmax(f.content_blur, 0.06),
+      refraction: refr,
+      bezel: 36.0,
+      alpha: f.content_opacity,
+    }
+  } else {
+    paint::ContentLens::none()
+  }
+}
+
 /// Decorates an existing anchored popover container node `p` in place (zero wrapper nodes) in either:
 /// 1. Standard anchored overlay mode (when `morph` is `None` or `p.glass_solid()` is true):
 ///    binds `liquid_panel_glass(solid=...)`, `shadow`, `shadow_outside(Is(true))`, solid hairline
@@ -255,7 +292,7 @@ pub fn liquid_popover_surface_decorate(
                 if f.raw_value <= 0.001 {
                   None
                 } else {
-                  let stage = 0.5 + 0.5 * lm_smoothstep(0.11, 0.22, t)
+                  let stage = 0.5 + 0.5 * lm_smoothstep(0.15, 0.28, t)
                   if f.open_anchor_scale > 0.15 {
                     Some(
                       liquid_menu_morph_glass(
@@ -305,18 +342,12 @@ pub fn liquid_popover_surface_decorate(
           if p.glass_solid() || ui::glass_solid() || ui::reduced_motion() {
             return paint::ContentLens::none()
           }
+          let target_r = match radius {
+            Some(r) => r
+            None => ovl_popover_radius
+          }
           match eval_morph() {
-            Some((_, _, _, _, f)) =>
-            if f.content_opacity > 0.01 && f.content_blur > 0.05 {
-              paint::ContentLens::{
-                blur: f.content_blur,
-                refraction: 6.0 * clamp(f.content_blur / 8.0, 0.0, 1.0),
-                bezel: 24.0,
-                alpha: f.content_opacity,
-              }
-            } else {
-              paint::ContentLens::none()
-            }
+            Some((_, _, w, h, f)) => lm_menu_content_lens(w, h, target_r, f)
             None => paint::ContentLens::none()
           }
         }),
@@ -1033,20 +1064,34 @@ fn popover_attach_pill_trigger_morph(
       shadow_none
     }
   })
-  trig.morph_lens.v = Some(fn() -> paint::ContentLens {
+  let eval_trig_lens = fn(t : Double, closing : Bool, f : LiquidMorphFrame, glass_ready : Bool) -> paint::ContentLens {
     if trig_pill.glass_solid() || ui::glass_solid() || ui::reduced_motion() {
       return paint::ContentLens::none()
     }
-    let (t, closing, f) = eval_trig()
-    let glass_ready = if closing { close_glass_ready(t, f) } else { true }
     let (a, b) = trig_lens_params(t, closing, f, glass_ready)
-    if a > 0.01 && b > 0.05 {
-      // Zero bezel refraction on the 44pt pill content lens so edge icons (e.g. left-aligned gear)
-      // blur softly with pure Gaussian attenuation instead of being compressed into a dark rim blob.
-      paint::ContentLens::{ blur: b, refraction: 0.0, bezel: 0.0, alpha: a }
+    if a <= 0.01 {
+      return paint::ContentLens::none()
+    }
+    let refr = if !closing {
+      11.0 * clamp(b / 1.4, 0.0, 1.0)
+    } else {
+      let (_, _, wp) = eval_close_trig(t, f)
+      // Suppress inner-circle refraction while Blob A is submerged inside Blob B (`wp <= 0.28`),
+      // then wrap emerging icons around the unfolding capsule caps through `wp -> 0.99` even after blur clears.
+      let emerge_k = lm_smoothstep(0.28, 0.50, wp)
+      let tail_k = lm_smoothstep(0.01, 0.22, 1.0 - wp)
+      11.0 * emerge_k * dmax(clamp(b / 1.8, 0.0, 1.0), tail_k)
+    }
+    if b > 0.05 || refr > 0.05 {
+      paint::ContentLens::{ blur: dmax(b, 0.06), refraction: refr, bezel: 16.0, alpha: a }
     } else {
       paint::ContentLens::none()
     }
+  }
+  trig.morph_lens.v = Some(fn() -> paint::ContentLens {
+    let (t, closing, f) = eval_trig()
+    let glass_ready = if closing { close_glass_ready(t, f) } else { true }
+    eval_trig_lens(t, closing, f, glass_ready)
   })
   let (sp0, _) = trig.fx.untracked()
   trig.fx.set((sp0, pill_layer))
@@ -1228,11 +1273,12 @@ fn popover_attach_pill_trigger_morph(
         let (px_win, py_win, mw, mh) = shell_bounds()
         let f = eval_frame(px_win, py_win, mw, mh, closing, t)
         let glass_ready = if closing { close_glass_ready(t, f) } else { true }
-        let (a, b) = trig_lens_params(t, closing, f, glass_ready)
+        let (a, _) = trig_lens_params(t, closing, f, glass_ready)
+        let lens = eval_trig_lens(t, closing, f, glass_ready)
         if a <= 0.01 {
           0.0
-        } else if !trig_pill.glass_solid() && !ui::glass_solid() && b > 0.05 {
-          // `trig_pill.content_lens` owns both Gaussian blur and alpha composite (`lens.alpha`).
+        } else if lens.blur > 0.05 || lens.refraction > 0.05 {
+          // `trig_pill.content_lens` owns both Gaussian blur/refraction and alpha composite (`lens.alpha`).
           1.0
         } else {
           a
@@ -1750,7 +1796,8 @@ fn popover_attach_pill_trigger_morph(
         let closing = is_closing.get()
         let (px_win, py_win, w, h) = v.placed_window_now()
         let f = eval_frame(px_win, py_win, dmax(w, 1.0), dmax(h, 1.0), closing, t)
-        let lens_on = !v.glass_solid() && !ui::glass_solid() && f.content_opacity > 0.01 && f.content_blur > 0.05
+        let lens = lm_menu_content_lens(dmax(w, 1.0), dmax(h, 1.0), radius, f)
+        let lens_on = !v.glass_solid() && !ui::glass_solid() && (lens.blur > 0.05 || lens.refraction > 0.05)
         if f.content_opacity <= 0.01 {
           0.0
         } else if lens_on {
@@ -1802,7 +1849,7 @@ fn popover_attach_pill_trigger_morph(
             (0.0, 0.0)
           } else {
             let f = eval_frame(px_win, py_win, w, h, closing, t)
-            (f.mx + f.cur_w * 0.5 - w * 0.5, f.my + (f.cur_h - h) * 0.25)
+            (f.mx + f.cur_w * 0.5 - w * 0.5, f.my + (f.cur_h - h) * 0.5)
           }
         }
       }),

@@ -17,8 +17,10 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   let aspect67 = f67.cur_w / f67.cur_h
   debug_assert(aspect67 >= 0.70 && aspect67 <= 1.15, "open mid bubble balanced at 67ms")
   debug_assert(f67.radius > 20.0 && f67.radius <= dmin(f67.cur_w, f67.cur_h) * 0.5 + 1.0e-6, "open corner radius stays organic oval <= shortest_half")
-  let f240 = lm_eval_pill_morph(300.0, 35.0, 74.0, 36.0, 358.0, 184.0, 35.0, 190.0, 265.0, 20.0, 1.0, false, 0.24)
-  debug_assert((f240.radius - 20.0).abs() <= 0.05, "open corner radius relaxes to target_r by 240ms")
+  let f217 = lm_eval_pill_morph(300.0, 35.0, 74.0, 36.0, 358.0, 184.0, 35.0, 190.0, 265.0, 20.0, 1.0, false, 0.217)
+  debug_assert(f217.radius > 40.0, "open corner radius keeps curved oval silhouette at 217ms (got \{f217.radius})")
+  let f300 = lm_eval_pill_morph(300.0, 35.0, 74.0, 36.0, 358.0, 184.0, 35.0, 190.0, 265.0, 20.0, 1.0, false, 0.30)
+  debug_assert((f300.radius - 20.0).abs() <= 0.05, "open corner radius relaxes to target_r by 300ms")
   debug_assert(lm_open_size_progress(0.5, lm_scale_delta(36.0, 36.0, 190.0, 265.0)) > 0.65, "large menu open size progress > 0.65")
 
   // 2. Close spring (omega0=15, zeta=0.88): platter active > 0.045 at 200ms, hands off by ~320ms
@@ -66,7 +68,7 @@ test "LiquidMorphPhysics open/close springs, recoil pulse, and horizontal splash
   debug_assert((g0.tint & 0xFFL) == 0x67L, "light stage 0.0 alpha must be 0x67")
   debug_assert((g0.blur - 1.2).abs() < 1.0e-9 && g0.chroma.abs() < 1.0e-9, "stage 0.0 blur=1.2 chroma=0.0")
   debug_assert((g5.tint & 0xFFL) == 0x46L, "light stage 0.5 pearlescent liquid droplet alpha must be 0x46")
-  debug_assert((g5.blur - 2.8).abs() < 1.0e-9 && (g5.bezel - 22.0).abs() < 1.0e-9 && (g5.refraction - 24.0).abs() < 1.0e-9 && g5.chroma.abs() < 1.0e-9, "stage 0.5 blur=2.8 bezel=22 refr=24 chroma=0.0")
+  debug_assert((g5.blur - 2.8).abs() < 1.0e-9 && (g5.bezel - 28.0).abs() < 1.0e-9 && (g5.refraction - 34.0).abs() < 1.0e-9 && (g5.rim - 0.90).abs() < 1.0e-9 && g5.chroma.abs() < 1.0e-9, "stage 0.5 blur=2.8 bezel=28 refr=34 rim=0.90 chroma=0.0")
   debug_assert((g1.tint & 0xFFL) == 0x80L, "light stage 1.0 alpha must be 0x80")
   debug_assert((g1.blur - 14.0).abs() < 1.0e-9 && (g1.bezel - 20.0).abs() < 1.0e-9 && (g1.refraction - 16.0).abs() < 1.0e-9 && g1.chroma.abs() < 1.0e-9, "stage 1.0 must match liquid_panel_glass")
   let gd5 = liquid_menu_morph_glass(0.5, dark=true)

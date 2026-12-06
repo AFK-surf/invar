@@ -13,8 +13,8 @@ import "view"
 /// - `stage = 0.0` (resting bar pill): `0x67` tint alpha, `blur = 1.2`, `bezel = 14`, `refraction = 20`, `rim = 0.60`
 /// - `stage = 0.5` (pearlescent refractive liquid droplet mid-morph): `0x46` tint alpha (`~27.5%`, `regMix ≈ 0.94`
 ///   in the GPU shader: luminous pearlescent upper veil + ~50% backdrop transmittance + crisp 1px grey contour rim
-///   `contourStr ≈ 0.40`, matching native iOS 27.0's measured droplet RGB & rim), `blur = 2.8`, `bezel = 22`,
-///   `refraction = 24`, `rim = 0.85`
+///   `contourStr ≈ 0.40`, matching native iOS 27.0's measured droplet RGB & rim), `blur = 2.8`, `bezel = 28`,
+///   `refraction = 34`, `rim = 0.90`
 /// - `stage = 1.0` (settled menu panel): matches `liquid_panel_glass` (`0x80`, `blur = 14.0`, `20/16`, `rim = 0.60`).
 pub fn liquid_menu_morph_glass(
   stage : Double,
@@ -35,18 +35,18 @@ pub fn liquid_menu_morph_glass(
     (
       103.0 + (70.0 - 103.0) * u,
       1.2 + (2.8 - 1.2) * u,
-      14.0 + (22.0 - 14.0) * u,
-      20.0 + (24.0 - 20.0) * u,
-      0.60 + (0.85 - 0.60) * u,
+      14.0 + (28.0 - 14.0) * u,
+      20.0 + (34.0 - 20.0) * u,
+      0.60 + (0.90 - 0.60) * u,
     )
   } else {
     let u = (s - 0.5) * 2.0
     (
       70.0 + (128.0 - 70.0) * u,
       2.8 + (14.0 - 2.8) * u,
-      22.0 + (20.0 - 22.0) * u,
-      24.0 + (16.0 - 24.0) * u,
-      0.85 + (0.60 - 0.85) * u,
+      28.0 + (20.0 - 28.0) * u,
+      34.0 + (16.0 - 34.0) * u,
+      0.90 + (0.60 - 0.90) * u,
     )
   }
   let a = a_f.round().to_int64() & 0xFFL
