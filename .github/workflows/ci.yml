@@ -914,6 +914,7 @@ jobs:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
           NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh') }}
+          MESA_SHADER_HASH: ${{ hashFiles('packages/host/native/gles_render.h', 'packages/host/native/linux_render.c', 'packages/host/tests/gles_render_test.c') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -941,7 +942,7 @@ jobs:
             # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
             PION_ID=$(sha256sum "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | sha256sum | awk '{print $1}')
           fi
-          mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json"
+          mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json" "${{ runner.temp }}/mesa-shader-cache"
           echo "$(dirname "$PIONC_BIN")" >> "$GITHUB_PATH"
           echo "PIONC=$PIONC_BIN" >> "$GITHUB_ENV"
           echo "PION_QBE=$QBE_BIN" >> "$GITHUB_ENV"
@@ -950,6 +951,8 @@ jobs:
           echo "PION_CACHE_MAX_MB=1024" >> "$GITHUB_ENV"
           echo "PION_STRICT_STUB=1" >> "$GITHUB_ENV"
           echo "CI_JSON_DIR=${{ runner.temp }}/ci-json" >> "$GITHUB_ENV"
+          echo "MESA_SHADER_CACHE_DIR=${{ runner.temp }}/mesa-shader-cache" >> "$GITHUB_ENV"
+          echo "MESA_SHADER_CACHE_MAX_SIZE=64M" >> "$GITHUB_ENV"
           if [ -n "$WASM_RT" ]; then
             echo "PION_WASM_RT=$WASM_RT" >> "$GITHUB_ENV"
           fi
@@ -965,6 +968,9 @@ jobs:
           CAS_PREFIX="pion-cas-v6-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
+          MESA_PREFIX="mesa-shader-v1-${{ steps.job-meta.outputs.os_fp }}"
+          echo "mesa_shader_prefix=${MESA_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "mesa_shader_base=${MESA_PREFIX}-${MESA_SHADER_HASH}" >> "$GITHUB_OUTPUT"
 
       - name: Restore native host cache (Linux archive + native C test binaries)
         id: native-host-cache
@@ -1015,6 +1021,22 @@ jobs:
             ${{ steps.pion-env.outputs.cstub_prefix }}-
           lookup-only: ${{ steps.cas-cache.outputs.cache-matched-key != '' }}
 
+      - name: Restore Mesa shader cache (llvmpipe gles_render_test / film / shot)
+        id: mesa-shader-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/mesa-shader-cache
+          key: ${{ steps.pion-env.outputs.mesa_shader_base }}
+          restore-keys: |
+            ${{ steps.pion-env.outputs.mesa_shader_base }}-
+            ${{ steps.pion-env.outputs.mesa_shader_prefix }}-
+
+      - name: Record Mesa shader cache size before run
+        id: mesa-cache-before
+        run: |
+          BYTES=$(du -sb "$MESA_SHADER_CACHE_DIR" 2>/dev/null | awk '{print $1}')
+          echo "bytes=${BYTES:-0}" >> "$GITHUB_OUTPUT"
+
       - name: Run apt deps, checks, audits, unit tests, Linux host, MT stress & CLI E2E (pipelined)
         id: linux-ci
         run: |
@@ -1057,7 +1079,7 @@ jobs:
             mkdir -p target/android_java
             PIDS=()
             # Keep check-web-shaders at normal priority on Linux so headless Chromium + SwiftShader is not starved past WEB_SHADER_TIMEOUT_MS under 4-core saturation.
-            WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
+            WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
             nice -n 5 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
             nice -n 5 node scripts/test-host-ime.mjs & PIDS+=($!)
             nice -n 5 node scripts/test-host-shape.mjs & PIDS+=($!)
@@ -1365,6 +1387,27 @@ jobs:
             ${{ runner.temp }}/pion-cas/obj/cstub_*.o
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
           key: ${{ steps.pion-env.outputs.cstub_key }}
+
+      - name: Check if Mesa shader cache grew
+        id: mesa-cache-after
+        if: ${{ !cancelled() }}
+        run: |
+          BEFORE="${{ steps.mesa-cache-before.outputs.bytes }}"
+          AFTER=$(du -sb "$MESA_SHADER_CACHE_DIR" 2>/dev/null | awk '{print $1}')
+          AFTER="${AFTER:-0}"
+          if [ "$AFTER" -gt "${BEFORE:-0}" ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+            echo "Mesa shader cache grew (${BEFORE:-0} -> ${AFTER} bytes); saving self-healed snapshot."
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Mesa shader cache
+        if: ${{ !cancelled() && steps.mesa-cache-after.outputs.save == 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/mesa-shader-cache
+          key: ${{ steps.pion-env.outputs.mesa_shader_base }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget
