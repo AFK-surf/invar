@@ -902,11 +902,21 @@ fn come_height(s : Style, natural : Double) -> Double {
         come.come_k = fmax(fmin(come.come_to, 1.0), 0.0)
         return if come.come_to >= 1.0 { 0.0 / 0.0 } else { 0.0 }
       }
+      if !known(h_nat) {
+        return 0.0 / 0.0
+      }
       let tall = run.slot_height_on(idx, t)
-      come.come_k = if h_nat > 0.0 { fmax(fmin(tall / h_nat, 1.0), 0.0) } else { come.come_to }
+      come.come_k = if h_nat > 0.0 {
+        fmax(fmin(tall / h_nat, 1.0), 0.0)
+      } else {
+        fmax(fmin(come.come_to, 1.0), 0.0)
+      }
       return tall
     }
     Option::None => ()
+  }
+  if !known(natural) {
+    return 0.0 / 0.0
   }
   let goal = come.come_to * natural
   come.come_goal = goal
@@ -940,7 +950,7 @@ fn come_height(s : Style, natural : Double) -> Double {
   } else if come.come_to <= 0.0 && come.come_from > 0.0 {
     fmax(fmin(tall / come.come_from, 1.0), 0.0)
   } else {
-    come.come_to
+    fmax(fmin(come.come_to, 1.0), 0.0)
   }
   tall
 }
