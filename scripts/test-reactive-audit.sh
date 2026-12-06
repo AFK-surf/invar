@@ -891,6 +891,12 @@ pub fn ok_two_module_slots() -> () -> Unit {
     }
   })
 }
+
+pub fn ok_mixed_same_line() -> () -> Unit {
+  signals::effect(fn() -> Unit {
+    { let x = mod_src_slot; let _ = x.get() }; { let x = mod_dst_slot; x.set(10) }; { let x = mod_counts_map; let _ = x.get(0); x.set(0, 10) }
+  })
+}
 '
 
 GLASS_WB_PKG="$ALL_WS/packages/glass"
