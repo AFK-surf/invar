@@ -68,6 +68,11 @@ struct HandFrom {
 /// A part of the group's: `tag` (it takes over only from one of the same, a tip from a tip on the same side), how much
 /// of it is seen at a moment (`seen`: 0 none, so none to take over from), what puts it out at once as another takes it
 /// over (`gave`). Drawn by a node once it is said (HandPart::draws).
+///
+/// Note: for selection indicators (tab strips, tab bars, sidebar pills), prefer `Handoff::select`: low-level callers
+/// that return `if active() { 1.0 } else { 0.0 }` from `seen` or call `part.still()` immediately when `active()` flips
+/// to `false` silently degrade every handoff into a 1-frame snap because `active()` flips before the incoming peer
+/// calls `came`.
 pub fn Handoff::part(self : Handoff, seen : (Double) -> Double, tag? : Int, gave? : () -> Unit) -> HandPart {
   let tag = tag.unwrap_or(0)
   let gave = match gave { Some(v) => v, None => fn() { } }
@@ -171,7 +176,7 @@ pub fn HandPart::came(self : HandPart, at : Double, spec : Spec, takes? : Bool) 
     return Option::None
   }
   let from = match self.group.last {
-    Some(l) if takes && l.id != self.id && l.tag == self.tag && (l.went == Double::from_bits(0x7ff0000000000000L) || at < l.went + self.group.within) =>
+    Some(l) if takes && l.id != self.id && l.tag == self.tag && (l.went == Double::from_bits(0x7ff0000000000000L) || at <= l.went + self.group.within) =>
     match l.drawn_at(at) {
       Some(d) => Some((l, d))
       Option::None => None
@@ -259,4 +264,59 @@ fn HandPart::start(self : HandPart, v : view::View) -> Unit {
       w.go(0.0, f.spec, at=f.at, velocity=speed[i])
     }
   })
+}
+
+///|
+/// Bind a selection-indicator part on node `v` so the indicator glides seamlessly between peers in
+/// `self` whenever `active()` flips to `true` (e.g. tab strips, tab bars, sidebar selection pills).
+///
+/// Encapsulates the `Handoff::part` lifecycle so callers cannot accidentally snap in 1 frame:
+/// - Tracks internal visibility across synchronous signal flips until `gave` runs on the outgoing
+///   peer, making handoff independent of reactive watcher order.
+/// - Resets outgoing `ways` only inside `gave`, preserving live mid-flight geometry and velocity
+///   across rapid switches and reversals (`A -> B -> C`, `A -> B -> A`).
+/// - Starts still on initial mount (`takes=false`) and cleans up automatically when `v` is disposed.
+pub fn Handoff::select(
+  self : Handoff,
+  v : view::View,
+  active : () -> Bool,
+  spec? : Spec,
+  tag? : Int,
+  carries? : view::View,
+) -> HandPart {
+  let spec = spec.unwrap_or(hand_spring)
+  let tag = tag.unwrap_or(0)
+  let showing = signals::ref_new(false)
+  let part_ref : signals::Ref[Option[HandPart]] = signals::ref_new(Option::None)
+  let part = self.part(
+    fn(_at) { if showing.v { 1.0 } else { 0.0 } },
+    tag=tag,
+    gave=fn() {
+      showing.v = false
+      match part_ref.v {
+        Some(p) => p.still()
+        Option::None => ()
+      }
+    },
+  )
+  part_ref.v = Some(part)
+  part.draws(v, carries?=carries)
+  let first = signals::ref_new(true)
+  v.reacts(active, fn(on) {
+    let at = v.cause_at()
+    if on {
+      showing.v = true
+      let _ = part.came(at, spec, takes=!first.v)
+    } else if showing.v {
+      part.left(at)
+    }
+    first.v = false
+  })
+  v.owns(fn() {
+    showing.v = false
+    part.gone()
+    part_ref.v = Option::None
+  })
+  |> ignore
+  part
 }

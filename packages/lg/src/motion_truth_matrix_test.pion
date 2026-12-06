@@ -23,9 +23,9 @@ fn mt_assert_active(t : ui::Tester, tag : String) -> Unit {
   t.frame(ms=16.0)
   match t.idle_said() {
     Some(reason) =>
-      if !reason.contains("motion") {
-        panic("motion_truth_matrix: expected active motion (not timer-only wake) at +16ms for " + tag + ", got: " + reason)
-      }
+    if !reason.contains("a motion said is not at rest") {
+      panic("motion_truth_matrix: expected active motion (not timer-only wake) at +16ms for " + tag + ", got: " + reason)
+    }
     None => panic("motion_truth_matrix: expected active motion at +16ms for " + tag)
   }
 }
