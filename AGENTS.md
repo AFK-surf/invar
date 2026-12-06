@@ -9,6 +9,8 @@ Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-
 - **Windows** — Direct3D 11 (`packages/host/native/win_render.cpp`, `win_*.c*`)
 - **Web** — `wasm32` + WebGL2 (`packages/host_web`, `web/host.js`, `web/pion_host_bridge.mjs`)
 
+This file holds rules only and stays under 16 KB, because every rules file a session touches is handed to its agent: templates live in `examples/`, platform notes beside their package (`packages/host/DESKTOP.md`), component references in `packages/lg/`. Never add inventories, progress or long code samples here.
+
 ---
 
 ## 1. Non-Negotiable Rules
@@ -18,49 +20,7 @@ Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-
 - Always isolate IO/compute in a background OS thread using `ui::Worker::pair()` + `ui::WorkerCtx::run_loop()` + `worker.bind()` + `ui::wake_now()` (and mark render-thread view code with `#render_thread`).
 - For `wasm32` and deterministic `ui::Tester` unit tests, use `ui::Worker::inline(handle_cmd)` so view and command logic are 100% shared without OS threads.
 
-Standard 30-line dual-thread template (see [`examples/worker_app/`](examples/worker_app/) for a complete runnable app):
-
-```pion
-import "host"
-import "signals"
-import "ui"
-import "view"
-
-pub enum Cmd { Fetch(String) }
-pub enum Ev { Loaded(String) }
-
-pub fn handle_cmd(world : World, cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
-  match cmd {
-    Cmd::Fetch(url) => emit(Ev::Loaded("ok: " + url))
-  }
-}
-
-pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
-  let status = signals::signal("Idle")
-  worker.bind(fn(ev : Ev) {
-    match ev {
-      Ev::Loaded(msg) => status.set(msg)
-    }
-  })
-  let _ = root.box(fn(b : view::View) {
-    let _ = b.words(view::Live::By(fn() { status.get() }), look=view::words_plain)
-      .on_press(fn() { let _ = worker.send(Cmd::Fetch("/api/status")) })
-  })
-}
-
-pub fn main(world : World) -> Int {
-  host::install()
-  let (worker, ctx) : (ui::Worker[Cmd, Ev], ui::WorkerCtx[Cmd, Ev]) = ui::Worker::pair()
-  scope(world, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      ctx.run_loop(fn(cmd : Cmd, emit : (Ev) -> Unit) { handle_cmd(world, cmd, emit) })
-    })
-    ui::run("Invar Worker App", fn(root : view::View) { build_view(root, worker) })
-    worker.close()
-  })
-  0
-}
-```
+The dual-thread template is [`examples/worker_app/`](examples/worker_app/) (a complete runnable app): start from it.
 
 ### 1.2 Never hand-roll `Glass::liquid` in downstream app code
 - Downstream application and business packages **MUST NEVER** call `paint::Glass::liquid(...)` directly.
@@ -78,35 +38,7 @@ pub fn main(world : World) -> Int {
 ### 1.4 Scrolling, Apple Scroll-Under Page Shell & Flex Container Rules
 - **Default to `<lg::PageShell>` / `lg::page_shell_node` (and `<lg::SplitShell>` for two-column apps)** instead of a rigid `[header] / [scroll_box] / [footer]` three-box stack. `<lg::PageShell>` mounts a single **100%-height `ui::scroll_box`** with automatic top/bottom content insets so content glides directly underneath floating Liquid Glass top/bottom chrome — delivering genuine optical refraction with zero solid header backdrop and zero full-width hairline divider.
 - **No bare text over content, no scroll-edge blur.** Bars made only of self-contained glass islands (`<lg::BackButton>`, channel pills, `<lg::BarPillGroup>`, `<lg::ComposerBar>`, `<lg::BottomTabs>`) get no blur veil, so crisp content refracts straight through the islands. Only bare `title` / `subtitle` text over the content turns on a compact full-height `smoothstep` fade (`liquid_scroll_edge_node`, `UIScrollEdgeEffect.soft`, `header_height + 22` = 66pt by default). Force it with `top_edge_blur=true/false`; a bottom bar carrying bare text opts in with `bottom_edge_blur=true` (`bottom_height + 8` = 64pt).
-- Golden Apple scroll-under page skeleton (copy-paste ready):
-
-```pion
-pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) -> Unit {
-  <lg::PageShell
-    in={root}
-    title="Messages"
-    trailing={fn(tr : view::View) -> Unit {
-      <lg::BarPillGroup in={tr} label="Actions">
-        <lg::Button flat ghost height={30.0} pad_x={7.0} label="Search" on_press=>{ () }>
-          <lg::Icon kind={.Search} size={15.0} />
-        </lg::Button>
-        <lg::Button flat ghost height={30.0} pad_x={7.0} label="Info" on_press=>{ () }>
-          <lg::Icon kind={.Info} size={15.0} />
-        </lg::Button>
-      </lg::BarPillGroup>
-    }}
-    bottom={fn(bot : view::View) -> Unit {
-      <lg::ComposerBar in={bot} field={field} on_send={on_send} placeholder="Message" />
-    }}
-  >
-    <ui::Col pad={16.0} gap={12.0}>
-      <lg::SurfaceCard pad={16.0} gap={8.0}>
-        <ui::Text text="Clean solid Apple Content Layer — glides under floating glass chrome." size={14.0} wrap />
-      </lg::SurfaceCard>
-    </ui::Col>
-  </lg::PageShell>
-}
-```
+- The scroll-under page skeleton is [`examples/jsx_app/`](examples/jsx_app/) (`<lg::PageShell>` with trailing and bottom bars): start from it.
 
 - **Low-level flex scrolling rule**: when building custom scroll containers with `ui::scroll_box`, `ui::scroll_row`, or `kit::scroll_area`, **every flex ancestor from `root` down to the scroller must bound its main-axis size** via `.fill()` (i.e. `.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))).min_height(Is(Some(0.0)))`) or an explicit `.height(Is(Some(h)))` / `.width(Is(Some(w)))`.
 - **Four anti-patterns to avoid**:
@@ -130,16 +62,8 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
 ### 1.7 Clean branches & merge discipline
 - Never push directly to `main`; commit on feature branches and verify all gates before merge.
 
-### 1.8 Desktop apps: what a window needs (learned shipping one on Windows, 2026-11-22)
-- **Hooks survive startup.** `ui::on_before_frame` hooks (and `worker.bind`) registered before the first `ui::run` / `Tester::tree` call are preserved; hooks are cleared when replacing an already-running app (`set_view_app` with a live tree) or on `Tester::dispose()` / `view_forget()`.
-- **The tree's clock is the host's.** `ui::run`'s tree starts at `hostapi::now()` (on Windows, ms since boot). Schedule with `View::at_moment(v.cause_at() + ms, ...)`; never with a moment of your own counted from 0. A device or service to watch is a `ui::Worker` (or an `EventQueue` fed by a thread that blocks on it) that emits on change, not a timer polling it.
-- **Windows draws only when asked.** `ui::run` asks for the frames; any other loop must turn `tree.on_due` into `hostapi::request_frame`.
-- **Shaders.** The startup shaders are baked into the program (`win_shaders_baked.h`, `packages/host/tools/bake_win_shaders.c`: rebake when `win_render.cpp`'s shaders change). Others are compiled at first use and kept on disk only where the program is an app (`MBUI_APP_ID`) or says where (`MBUI_SHADERS`): set them in an `MBUI_ENV` RCDATA resource (`NAME=VALUE` lines) in the program's `.rc`, or each run compiles them again. On GLES (`gles_render.h`: Linux, Android) `gl_setup()` compiles no program at all: each is made the first time a frame draws with it, loaded from a program-binary cache where the host names a directory (Android: `<cacheDir>/invar_gl_cache`, keyed by driver and the SHA-256 of the shader source), and on Android the rest are linked ahead on a shared EGL context after the first frame (`MB_PROGS_AHEAD`). Never add a program to `gl_setup()` or force one in `main_state()`: a cold driver cache then holds the first frame past the splash. Note: before `host::install()` (e.g. package-level `let` initializers), `hostapi::env` / `ui::env` reads process `getenv` only — Windows `MBUI_ENV` RCDATA resources (and UTF-16 `_wgetenv`) and Android `debug.mbui.*` system properties are only visible after `host::install()`, so flags depending on those sources must be read lazily after `host::install()`.
-- **No jump, no system title bar.** `hostapi::window_setup(min_w, min_h, w, h, true)` gives the page the whole window (give its top row `.moves_window(...)`, and minimize/close via `hostapi::window_act`); `hostapi::window_hold()` before `ui::run` keeps it out of sight until `hostapi::window_show()`, so it is placed before it is seen.
-- **Single-instance opt-out & CLI subcommands (Windows / Linux).** When `MBUI_APP_ID` is set, single-instance handover runs in the pre-`main` constructor (`.CRT$XCU` / `__attribute__((constructor))`) by default so a second launch cannot touch the app's files before `main()`. Set `MBUI_NO_SINGLE_INSTANCE=1` (falsy values: empty, `0`, `false`, `no`, `off`) to disable single-instance handover while keeping `MBUI_APP_ID` identity (tray, notifications, AppUserModelID / `prgname`, startup deep links; uses `G_APPLICATION_NON_UNIQUE` on Linux — note that if a primary unique instance of the same `MBUI_APP_ID` is already running on Linux, clicking a desktop `GNotification` activates `app.notice` on the shared `MBUI_APP_ID` bus name and may route to the primary instance). Dual CLI+GUI binaries can set `MBUI_SINGLE_INSTANCE=gui` (in `MBUI_ENV` or environment) to defer single-instance handover (and on Windows, AppUserModelID + log file startup; console attachment still runs in `.CRT$XCU`) until `mb_host_run()` / `ui::run()`, letting CLI subcommands (`--probe`, `--smoke-test`, `--help`) run concurrently with no env overrides — on Linux without an X11/Wayland display (e.g. SSH), both default and `MBUI_NO_SINGLE_INSTANCE=1` exit during `GtkApplication` startup (`gtk_init`), so headless CLI subcommands must use `MBUI_SINGLE_INSTANCE=gui`. Apps using `MBUI_SINGLE_INSTANCE=gui` must not open exclusive single-writer databases/locks or depend on host logs/notifications before `ui::run()`.
-- **Global hotkeys (`hotkey_parse.h`).** Supports `A-Z`, `0-9`, `F1-F12`, `Space`, `Enter`/`Return`, `Tab`, `Escape`/`Esc`, `Up`/`Down`/`Left`/`Right`, `Backspace`, `Delete`/`Del`, and US ANSI punctuation (`,`, `.`, `/`, `;`, `'`, `[`, `]`, `\`, `` ` ``, `-`, `=` and their English names `Comma`, `Period`, `Slash`, `Semicolon`, `Quote`, `LeftBracket`/`BracketLeft`, `RightBracket`/`BracketRight`, `Backslash`, `Backquote`/`Grave`, `Minus`, `Equal`/`Equals`). Punctuation binds to physical `kVK_ANSI_*` on macOS Carbon and layout-dependent `VK_OEM_*` on Win32.
-- **Microphone capture permissions (`ui::MicStream`).** macOS and iOS apps using `ui::MicStream` must declare `NSMicrophoneUsageDescription` in `Info.plist` (plus the `com.apple.security.device.audio-input` entitlement for macOS hardened runtime) or TCC will terminate the process on first permission check. Android apps declare `<uses-permission android:name="android.permission.RECORD_AUDIO" />` (included in the template `AndroidManifest.xml`). Linux loads `libpulse-simple.so.0` at runtime and degrades gracefully to `MicState::Unavailable` when absent.
-- **Measure starts with marks, not guesses.** Time stamps at each stage (process start → main → tree built → window → renderer → first frame → shown) find where a start goes; a profiler that suspends the window's thread from inside the process can deadlock it, sample from another process.
+### 1.8 Desktop apps
+- Before building or changing a desktop app window, its start, shaders, single-instance handling, global hotkeys or microphone capture, read [`packages/host/DESKTOP.md`](packages/host/DESKTOP.md) (`invar docs desktop`). Never add a program to `gl_setup()`; read `MBUI_ENV` / `debug.mbui.*` flags only after `host::install()`.
 
 ### 1.9 Native Pion Packages (Zero `mbt2pion` Generation, Zero `mbt_compat`)
 - All workspace packages in `AFK-surf/invar` are 100% hand-maintained native Pion packages. Legacy `// GENERATED BY mbt2pion` provenance headers, `src/mbt2pion_abi.json` sidecars, and `packages/mbt_compat` are completely retired and forbidden (`invar audit` enforces `INVAR_E011_FORBIDDEN_M2P_ARTIFACT`).
