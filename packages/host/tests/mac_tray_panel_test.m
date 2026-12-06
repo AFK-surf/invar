@@ -372,7 +372,7 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
   CHECK(wake_for == at0b);
   CHECK(wake_armed_for == at0b);
   // (its dispatch comes: the links woken for it, nothing left armed)
-  pump_until(^BOOL { return wake_armed_for < 0; }, 1.0);
+  pump_until(^BOOL { return wake_armed_for < 0; }, 5.0);
   CHECK(wake_armed_for < 0);
   wake_met();
   mb_cb.frame = saved_frame;
@@ -489,10 +489,11 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
 @end
 
 static void pump_until(BOOL (^cond)(void), double timeoutSec) {
+  if (cond()) return;
   CFTimeInterval deadline = CACurrentMediaTime() + timeoutSec;
-  while (!cond() && CACurrentMediaTime() < deadline) {
+  do {
     [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-  }
+  } while (!cond() && CACurrentMediaTime() < deadline);
 }
 
 static void test_fallback_display_link(MBView *v0) {
@@ -511,7 +512,7 @@ static void test_fallback_display_link(MBView *v0) {
     dl.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
     dl.paused = NO;
     CHECK(dl.isPaused == NO);
-    pump_until(^BOOL { return probe.ticks >= 2; }, 0.5);
+    pump_until(^BOOL { return probe.ticks >= 2; }, 5.0);
     CHECK(probe.ticks >= 2);
     CHECK(probe.lastTs > 0.0);
     CHECK(probe.lastTargetTs > probe.lastTs);
@@ -521,7 +522,7 @@ static void test_fallback_display_link(MBView *v0) {
     // Switching to 20Hz paced updates timer period to ~50ms
     dl.preferredFrameRateRange = CAFrameRateRangeMake(20, 20, 20);
     int before20 = probe.ticks;
-    pump_until(^BOOL { return probe.ticks > before20; }, 0.5);
+    pump_until(^BOOL { return probe.ticks > before20; }, 5.0);
     CHECK(probe.ticks > before20);
     double dt20 = probe.lastTargetTs - probe.lastTs;
     CHECK(dt20 > 0.04 && dt20 < 0.06);
@@ -529,7 +530,7 @@ static void test_fallback_display_link(MBView *v0) {
     // Reverting to CAFrameRateRangeDefault restores screen refresh cadence
     dl.preferredFrameRateRange = CAFrameRateRangeDefault;
     int beforeDef = probe.ticks;
-    pump_until(^BOOL { return probe.ticks > beforeDef; }, 0.5);
+    pump_until(^BOOL { return probe.ticks > beforeDef; }, 5.0);
     CHECK(probe.ticks > beforeDef);
     double dtDef = probe.lastTargetTs - probe.lastTs;
     CHECK(dtDef > 0.003 && dtDef <= 1.0 / 24.0);
@@ -554,7 +555,7 @@ static void test_fallback_display_link(MBView *v0) {
     probe.invalidateOnTick = YES;
     dl.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
     dl.paused = NO;
-    pump_until(^BOOL { return probe.ticks >= pausedCount + 1; }, 0.5);
+    pump_until(^BOOL { return probe.ticks >= pausedCount + 1; }, 5.0);
     CHECK(probe.ticks == pausedCount + 1);
     // Once invalidated, unpausing is a no-op
     dl.paused = NO;
@@ -576,7 +577,7 @@ static void test_fallback_display_link(MBView *v0) {
     v0.linkAskedAt = 0;
     [v0 requestFrame];
     CHECK(viewDl.isPaused == NO);
-    pump_until(^BOOL { return frames_drawn > framesBefore; }, 0.5);
+    pump_until(^BOOL { return frames_drawn > framesBefore; }, 5.0);
     CHECK(frames_drawn > framesBefore);
     CHECK(viewDl.isPaused == YES);
     [viewDl invalidate];

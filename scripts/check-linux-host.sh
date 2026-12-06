@@ -47,6 +47,13 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -s "$LIB" ] \
   && [ -x "$OUT_DIR/groups_test" ] \
   && [ -x "$OUT_DIR/raw_premul_test" ] \
+  && [ -x "$OUT_DIR/glass_damage_test" ] \
+  && [ -x "$OUT_DIR/hotkey_and_single_instance_test" ] \
+  && [ -x "$OUT_DIR/mic_dsp_test" ] \
+  && [ -x "$OUT_DIR/browser_settings_test" ] \
+  && ( ! command -v c++ >/dev/null 2>&1 || [ -x "$OUT_DIR/browser_settings_test_cpp" ] ) \
+  && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
+  && [ -x "$OUT_DIR/linux_grab_page_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
@@ -274,41 +281,54 @@ PID_GROUPS=$!
       -Ipackages/host/native packages/host/tests/raw_premul_test.c -o "$OUT_DIR/raw_premul_test" -lm
   fi
   "$OUT_DIR/raw_premul_test"
-  # (glass_damage.h & hotkey_parse.h / single_instance_env.h: tiny headers, built each time)
   echo "==> glass damage closure (glass_damage.h) unit test"
-  $CC -O2 -Wall -Wextra -Werror \
-    -Ipackages/host/native packages/host/tests/glass_damage_test.c -o "$OUT_DIR/glass_damage_test" -lm
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O2 -Wall -Wextra -Werror \
+      -Ipackages/host/native packages/host/tests/glass_damage_test.c -o "$OUT_DIR/glass_damage_test" -lm
+  fi
   "$OUT_DIR/glass_damage_test"
   echo "==> hotkey parser & single-instance env (hotkey_parse.h / single_instance_env.h) unit test"
-  $CC -O2 -Wall -Wextra -Werror \
-    -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c -o "$OUT_DIR/hotkey_and_single_instance_test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O2 -Wall -Wextra -Werror \
+      -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c -o "$OUT_DIR/hotkey_and_single_instance_test"
+  fi
   "$OUT_DIR/hotkey_and_single_instance_test"
   echo "==> microphone DSP (mic_dsp.h) unit test"
-  $CC -O2 -Wall -Wextra -Werror \
-    -Ipackages/host/native packages/host/tests/mic_dsp_test.c -o "$OUT_DIR/mic_dsp_test" -lm
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O2 -Wall -Wextra -Werror \
+      -Ipackages/host/native packages/host/tests/mic_dsp_test.c -o "$OUT_DIR/mic_dsp_test" -lm
+  fi
   "$OUT_DIR/mic_dsp_test"
   echo "==> browser settings & zones (browser_settings.h / url_parts.h) unit test, as C and as C++ (Windows' host)"
-  $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
-    -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
+      -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test"
+  fi
   "$OUT_DIR/browser_settings_test"
   if command -v c++ >/dev/null 2>&1; then
-    c++ -x c++ -O2 -Wall -Wextra -Werror -Wno-unused-function \
-      -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test_cpp"
+    if [ "$REUSE_OK" -ne 1 ]; then
+      c++ -x c++ -O2 -Wall -Wextra -Werror -Wno-unused-function \
+        -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test_cpp"
+    fi
     "$OUT_DIR/browser_settings_test_cpp"
   fi
   echo "==> compat 4-byte FixedArray[Int] FFI stride (pion_mb_compat.c) guard-page test"
-  $CC -O1 -ffunction-sections -fdata-sections -Ipackages/host/compat -Ipackages/host/native \
-    -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
-  $CC -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
-    -o "$OUT_DIR/compat_int32_stride_test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O1 -ffunction-sections -fdata-sections -Ipackages/host/compat -Ipackages/host/native \
+      -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
+    $CC -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
+      packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
+      -o "$OUT_DIR/compat_int32_stride_test"
+  fi
   "$OUT_DIR/compat_int32_stride_test"
   echo "==> Linux grab_page / player op 23 cancel (linux_views.c / linux_player.h) unit test"
-  $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
-    packages/host/tests/linux_grab_page_test.c -o "$OUT_DIR/linux_grab_page_test" \
-    $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      packages/host/tests/linux_grab_page_test.c -o "$OUT_DIR/linux_grab_page_test" \
+      $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
+  fi
   "$OUT_DIR/linux_grab_page_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
@@ -354,7 +374,7 @@ PID_SI=$!
       -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/gles_render_test.c -o "$OUT_DIR/gles_render_test" $EPOXY_ZLIB_FLAGS -lm
   fi
-  LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$OUT_DIR/gles_render_test"
+  LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}" "$OUT_DIR/gles_render_test"
   echo "  [timing] gles_render_test: ${SECONDS}s"
 ) > "$TEST_LOG_DIR/gles_render_test.log" 2>&1 &
 PID_GLES=$!
@@ -489,11 +509,11 @@ if [ -n "$PIONC" ]; then
     echo "==> Running $PIONC check packages/host"
     "$PIONC" check packages/host
     echo "==> Running $PIONC test --package host packages/host (Mesa llvmpipe)"
-    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$PIONC" test --package host packages/host
+    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}" "$PIONC" test --package host packages/host
     echo "==> Running $PIONC check packages/film"
     "$PIONC" check packages/film
     echo "==> Running $PIONC test --package film packages/film (Mesa llvmpipe)"
-    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$PIONC" test --package film packages/film
+    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}" "$PIONC" test --package film packages/film
   else
     echo "==> Skipping workspace host/film pion check+test (covered by workspace invar check/test under llvmpipe)"
   fi

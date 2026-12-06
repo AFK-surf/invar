@@ -287,6 +287,10 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     && [ -x "$OUT_DIR/apple_grab_nav_test" ] \
     && [ -x "$OUT_DIR/apple_text_test" ] \
     && [ -x "$OUT_DIR/raw_premul_test" ] \
+    && [ -x "$OUT_DIR/glass_damage_test" ] \
+    && [ -x "$OUT_DIR/hotkey_and_single_instance_test" ] \
+    && [ -x "$OUT_DIR/mic_dsp_test" ] \
+    && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
     && [ -x "$OUT_DIR/ios_ime_test" ] \
     && [ -x "$OUT_DIR/apple_render_sleep_test" ] \
     && [ -x "$OUT_DIR/apple_render_veil_test" ] \
@@ -330,23 +334,22 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     if [ "$TESTS_REUSE" -ne 1 ]; then
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
         -lm -o "$OUT_DIR/raw_premul_test"
+      cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/glass_damage_test.c \
+        -lm -o "$OUT_DIR/glass_damage_test"
+      cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c \
+        -o "$OUT_DIR/hotkey_and_single_instance_test"
+      cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/mic_dsp_test.c \
+        -lm -o "$OUT_DIR/mic_dsp_test"
+      cc -O1 -ffunction-sections -Ipackages/host/compat -Ipackages/host/native \
+        -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
+      cc -Wall -Wextra -Werror -O1 -Wl,-dead_strip \
+        packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
+        -o "$OUT_DIR/compat_int32_stride_test"
     fi
     "$OUT_DIR/raw_premul_test"
-    # (glass_damage.h & hotkey_parse.h / single_instance_env.h: tiny headers, built each time)
-    cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/glass_damage_test.c \
-      -lm -o "$OUT_DIR/glass_damage_test"
     "$OUT_DIR/glass_damage_test"
-    cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c \
-      -o "$OUT_DIR/hotkey_and_single_instance_test"
     "$OUT_DIR/hotkey_and_single_instance_test"
-    cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/mic_dsp_test.c \
-      -lm -o "$OUT_DIR/mic_dsp_test"
     "$OUT_DIR/mic_dsp_test"
-    cc -O1 -ffunction-sections -Ipackages/host/compat -Ipackages/host/native \
-      -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
-    cc -Wall -Wextra -Werror -O1 -Wl,-dead_strip \
-      packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
-      -o "$OUT_DIR/compat_int32_stride_test"
     "$OUT_DIR/compat_int32_stride_test"
   ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &
   PID_PREMUL=$!
@@ -367,18 +370,32 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
         -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
         -o "$OUT_DIR/apple_render_sleep_test"
+    fi
+    "$OUT_DIR/apple_render_sleep_test"
+  ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
+  PID_SLEEP=$!
+
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
         -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
         -o "$OUT_DIR/apple_render_veil_test"
+    fi
+    "$OUT_DIR/apple_render_veil_test"
+  ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &
+  PID_VEIL=$!
+
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
         -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
         -o "$OUT_DIR/apple_render_batch_test"
     fi
-    "$OUT_DIR/apple_render_sleep_test"
-    "$OUT_DIR/apple_render_veil_test"
     "$OUT_DIR/apple_render_batch_test"
-  ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
-  PID_SLEEP=$!
+  ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
+  PID_BATCH=$!
 
   (
     set -euo pipefail
@@ -446,7 +463,21 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         packages/host/tests/mac_tray_panel_test.m \
         -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
         -o "$OUT_DIR/mac_tray_panel_test"
+    fi
+    "$OUT_DIR/mac_tray_panel_test"
+  ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
+  PID_MAC_TRAY_PANEL=$!
+
+  PID_MAC_SYNTAX=""
+  : > "$TEST_LOG_DIR/mac-syntax.log"
+  if [ "$TESTS_REUSE" -ne 1 ]; then
+    (
+      set -euo pipefail
       # Verify every macOS Objective-C host source compiles cleanly against a macOS 13.0 deployment target.
+      SYN_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
+      if [ "$SYN_JOBS" -lt 1 ]; then SYN_JOBS=1; fi
+      SYN_PIDS=()
+      SYN_FAIL=0
       for mac_m in \
         packages/host/native/apple_render.m \
         packages/host/native/apple_text.m \
@@ -458,13 +489,22 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         packages/host/native/apple_stream.m \
         packages/host/native/apple_film.m \
         packages/host/native/mac_app.m; do
+        while [ "${#SYN_PIDS[@]}" -ge "$SYN_JOBS" ]; do
+          first="${SYN_PIDS[0]}"
+          SYN_PIDS=("${SYN_PIDS[@]:1}")
+          wait "$first" || SYN_FAIL=1
+        done
         cc -fsyntax-only -mmacosx-version-min=13.0 -Wunguarded-availability-new -Werror=unguarded-availability-new \
-          -fobjc-arc -Ipackages/host/compat -Ipackages/host/native "$mac_m"
+          -fobjc-arc -Ipackages/host/compat -Ipackages/host/native "$mac_m" &
+        SYN_PIDS+=($!)
       done
-    fi
-    "$OUT_DIR/mac_tray_panel_test"
-  ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
-  PID_MAC_TRAY_PANEL=$!
+      for pid in "${SYN_PIDS[@]}"; do
+        wait "$pid" || SYN_FAIL=1
+      done
+      exit "$SYN_FAIL"
+    ) > "$TEST_LOG_DIR/mac-syntax.log" 2>&1 &
+    PID_MAC_SYNTAX=$!
+  fi
 
   AN_FAIL=0
   wait "$PID_GRAB" || AN_FAIL=1
@@ -472,13 +512,21 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   wait "$PID_PREMUL" || AN_FAIL=1
   wait "$PID_IME" || AN_FAIL=1
   wait "$PID_SLEEP" || AN_FAIL=1
+  wait "$PID_VEIL" || AN_FAIL=1
+  wait "$PID_BATCH" || AN_FAIL=1
   wait "$PID_VIEWS" || AN_FAIL=1
   wait "$PID_STREAM_ACK" || AN_FAIL=1
   wait "$PID_APP_CALLS" || AN_FAIL=1
   wait "$PID_BANDS" || AN_FAIL=1
   wait "$PID_MAC_UPDATER" || AN_FAIL=1
   wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
-  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log"
+  if [ -n "$PID_MAC_SYNTAX" ]; then
+    wait "$PID_MAC_SYNTAX" || AN_FAIL=1
+  fi
+  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
+    "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
+    "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-syntax.log"
   if [ "$AN_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Apple native unit tests failed!" >&2
     if [ -d "$HOME/Library/Logs/DiagnosticReports" ]; then

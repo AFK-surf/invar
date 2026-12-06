@@ -253,8 +253,8 @@ jobs:
           rm -f "${{ runner.temp }}/cc_fp.txt" "${{ runner.temp }}/ios_sdk_fp.txt" "${{ runner.temp }}/mac_sdk_fp.txt"
           echo "env_fp=${ImageOS:-macos}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
-          # check-ios-host.sh owns native test cc flags (hashed via NATIVE_HASH); bump v2 when cache layout changes.
-          echo "native_host_key=native-host-v2-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          # check-ios-host.sh owns native test cc flags (hashed via NATIVE_HASH); bump v3 when cache layout changes.
+          echo "native_host_key=native-host-v3-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           CSTUB_PREFIX="pion-cstub-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-mac${MAC_SDK_FP}"
           echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
@@ -272,6 +272,10 @@ jobs:
             target/ios-host/apple_grab_nav_test
             target/ios-host/apple_text_test
             target/ios-host/raw_premul_test
+            target/ios-host/glass_damage_test
+            target/ios-host/hotkey_and_single_instance_test
+            target/ios-host/mic_dsp_test
+            target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
             target/ios-host/apple_render_veil_test
@@ -335,9 +339,9 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "mt-stress ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
-            # worker_app/mt_stress is a root workspace member: build --release immediately at nice +10 while
+            # worker_app/mt_stress is a root workspace member: build --release immediately at nice +5 while
             # its debug build waits for native_cas.ready and reuses ws-test's warm CAS in ~0.4s (1 .o instead of 19).
-            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 10 bash examples/worker_app/scripts/verify-mt.sh
+            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 5 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
 
@@ -360,22 +364,22 @@ jobs:
             SECONDS=0; trap 'rc=$?; echo "web-java ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-java (${SECONDS}s, rc=$rc)"' EXIT
             mkdir -p target/android_java
             PIDS=()
-            WEB_SHADER_TIMEOUT_MS=120000 nice -n 10 node scripts/check-web-shaders.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-ime.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-shape.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-web-perf.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-raw-premul.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-stream-error.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-fonts.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-bare-ink.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-present.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-http-bridge.mjs & PIDS+=($!)
+            WEB_SHADER_TIMEOUT_MS=120000 nice -n 5 node scripts/check-web-shaders.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-ime.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-shape.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-web-perf.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-raw-premul.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-stream-error.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-fonts.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-bare-ink.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-present.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-http-bridge.mjs & PIDS+=($!)
             (
               set -euo pipefail
-              nice -n 10 javac -d target/android_java \
+              nice -n 5 javac -d target/android_java \
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
@@ -387,7 +391,7 @@ jobs:
                 android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
                 android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java
               mkdir -p target/android_api_java
-              nice -n 10 javac -d target/android_api_java \
+              nice -n 5 javac -d target/android_api_java \
                 android/app/src/main/java/dev/invar/Natives.java \
                 android/app/src/main/java/dev/invar/Loopback.java \
                 android/api/stubs/dev/invar/Host.java \
@@ -397,12 +401,12 @@ jobs:
                 android/api/ExternalNativesRuntimeTest.java \
                 android/api/ExternalLoopbackRuntimeTest.java
               JPIDS=()
-              nice -n 10 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.FramePacerTest && nice -n 10 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 10 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.TextFacesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest && nice -n 10 java -cp target/android_java dev.invar.UrlPartsTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.FrameMailTest && nice -n 10 java -cp target/android_java dev.invar.UrlLaunchQueueTest && nice -n 10 java -cp target/android_java dev.invar.UpdatesQueueTest && nice -n 10 java -cp target/android_java dev.invar.NoticesQueueTest && nice -n 10 java -cp target/android_java dev.invar.ThemePrefsTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest && nice -n 10 java -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest) & JPIDS+=($!)
+              nice -n 5 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_java dev.invar.FramePacerTest && nice -n 5 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 5 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 5 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 5 java -cp target/android_java dev.invar.TextFacesTest && nice -n 5 java -cp target/android_java dev.invar.UrlOpenerTest && nice -n 5 java -cp target/android_java dev.invar.UrlPartsTest) & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_java dev.invar.FrameMailTest && nice -n 5 java -cp target/android_java dev.invar.UrlLaunchQueueTest && nice -n 5 java -cp target/android_java dev.invar.UpdatesQueueTest && nice -n 5 java -cp target/android_java dev.invar.NoticesQueueTest && nice -n 5 java -cp target/android_java dev.invar.ThemePrefsTest) & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest && nice -n 5 java -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest) & JPIDS+=($!)
               JFAIL=0
               for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
               exit "$JFAIL"
@@ -420,7 +424,7 @@ jobs:
             if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
               IOS_HOST_ARGS+=(--reuse-archive)
             fi
-            INVAR_IOS_CC_JOBS=2 nice -n 10 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
+            INVAR_IOS_CC_JOBS=2 nice -n 2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!; track_pid "$PID_APPLE"
 
@@ -429,18 +433,18 @@ jobs:
             SECONDS=0; trap 'rc=$?; echo "audit-gen ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done audit-gen (${SECONDS}s, rc=$rc)"' EXIT
             AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
             mkdir -p "$AG_LOGS"
-            nice -n 10 python3 scripts/invar doctor --json > "$AG_LOGS/doctor.log" 2>&1 &
+            nice -n 2 python3 scripts/invar doctor --json > "$AG_LOGS/doctor.log" 2>&1 &
             PID_AG_DOC=$!
-            nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
+            nice -n 2 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
             (
               set -euo pipefail
-              nice -n 10 bash scripts/test-fetch-android-compile-jars.sh
-              nice -n 10 python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
-              INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" nice -n 10 bash scripts/check-android-host.sh --ci --require-aars
+              nice -n 2 bash scripts/test-fetch-android-compile-jars.sh
+              nice -n 2 python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
+              INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" nice -n 2 bash scripts/check-android-host.sh --ci --require-aars
             ) > "$AG_LOGS/android-static.log" 2>&1 &
             PID_AG_AND=$!
-            nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
+            nice -n 2 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_DOC" || AG_FAIL=1
@@ -455,21 +459,21 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "ws-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-check (${SECONDS}s, rc=$rc)"' EXIT
-            nice -n 10 python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json"
+            nice -n 2 python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json"
           ) > "${{ runner.temp }}/ci-logs/ws-check.log" 2>&1 &
           PID_CHECK=$!; track_pid "$PID_CHECK"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "reactive-audit ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done reactive-audit (${SECONDS}s, rc=$rc)"' EXIT
-            nice -n 10 bash scripts/test-reactive-audit.sh
+            nice -n 5 bash scripts/test-reactive-audit.sh
           ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
           PID_REACTIVE=$!; track_pid "$PID_REACTIVE"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; printf "%s\n" "$rc" > "$CI_JSON_DIR/web_check.ready" || true; echo "web-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-check (${SECONDS}s, rc=$rc)"' EXIT
-            nice -n 10 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
+            nice -n 5 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
             mv "$CI_JSON_DIR/web_check.json.tmp" "$CI_JSON_DIR/web_check.json"
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
           PID_WEB_CHECK=$!; track_pid "$PID_WEB_CHECK"
@@ -495,7 +499,7 @@ jobs:
             CLI_PREREQ_OK=0
           }
 
-          # Launch CLI E2E at nice +10 as soon as audit/ws_check JSON exist so ws-test keeps priority.
+          # Launch CLI E2E at nice +5 as soon as audit/ws_check JSON exist so ws-test keeps priority.
           # Only step 8 waits on web_check.ready; workspace native steps wait on native_cas.ready.
           PID_CLI=""
           if [ "$CLI_PREREQ_OK" -eq 1 ]; then
@@ -510,7 +514,7 @@ jobs:
               INVAR_CLI_WAIT_WEB_CHECK_FILE="$CI_JSON_DIR/web_check.ready" \
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
               INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
-                nice -n 10 bash scripts/test-invar-cli.sh
+                nice -n 5 bash scripts/test-invar-cli.sh
             ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
             PID_CLI=$!; track_pid "$PID_CLI"
           fi
@@ -585,6 +589,10 @@ jobs:
             target/ios-host/apple_grab_nav_test
             target/ios-host/apple_text_test
             target/ios-host/raw_premul_test
+            target/ios-host/glass_damage_test
+            target/ios-host/hotkey_and_single_instance_test
+            target/ios-host/mic_dsp_test
+            target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
             target/ios-host/apple_render_veil_test
@@ -675,6 +683,8 @@ jobs:
       INVAR_WEB_BROTLI: "0"
       LIBGL_ALWAYS_SOFTWARE: "1"
       GALLIUM_DRIVER: "llvmpipe"
+      # Single-threaded llvmpipe avoids 4-thread per-draw futex barrier convoys on small offscreen FBOs under 4-core CI saturation.
+      LP_NUM_THREADS: "1"
     steps:
       - name: Record job start
         id: job-meta
@@ -945,8 +955,8 @@ jobs:
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
           echo "env_fp=${ImageOS:-linux}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
-          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v3 when cache layout changes.
-          echo "native_host_key=native-host-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v4 when cache layout changes.
+          echo "native_host_key=native-host-v4-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           CSTUB_PREFIX="pion-cstub-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
           echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
@@ -964,6 +974,13 @@ jobs:
             target/linux-host/cache-meta.txt
             target/linux-host/groups_test
             target/linux-host/raw_premul_test
+            target/linux-host/glass_damage_test
+            target/linux-host/hotkey_and_single_instance_test
+            target/linux-host/mic_dsp_test
+            target/linux-host/browser_settings_test
+            target/linux-host/browser_settings_test_cpp
+            target/linux-host/compat_int32_stride_test
+            target/linux-host/linux_grab_page_test
             target/linux-host/gles_render_test
             target/linux-host/app_calls_post_utf8_test
             target/linux-host/linux_text_test
@@ -1027,9 +1044,9 @@ jobs:
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "mt-stress ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
             # worker_app/mt_stress only depends on hostapi (wake_bridge.c) + ui (zero GTK/apt deps) and
-            # is a root workspace member: build --release immediately at nice +10 while its debug build
+            # is a root workspace member: build --release immediately at nice +5 while its debug build
             # waits for native_cas.ready and reuses ws-test's warm CAS in ~0.4s (1 .o instead of 19).
-            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 10 bash examples/worker_app/scripts/verify-mt.sh
+            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 5 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
 
@@ -1040,21 +1057,21 @@ jobs:
             PIDS=()
             # Keep check-web-shaders at normal priority on Linux so headless Chromium + SwiftShader is not starved past WEB_SHADER_TIMEOUT_MS under 4-core saturation.
             WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-ime.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-shape.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-web-perf.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-raw-premul.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-stream-error.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-fonts.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-bare-ink.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-host-present.mjs & PIDS+=($!)
-            nice -n 10 node scripts/test-http-bridge.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-ime.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-shape.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-web-perf.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-raw-premul.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-stream-error.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-fonts.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-bare-ink.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-host-present.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-http-bridge.mjs & PIDS+=($!)
             (
               set -euo pipefail
-              nice -n 10 javac -d target/android_java \
+              nice -n 5 javac -d target/android_java \
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
@@ -1066,7 +1083,7 @@ jobs:
                 android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
                 android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java
               mkdir -p target/android_api_java
-              nice -n 10 javac -d target/android_api_java \
+              nice -n 5 javac -d target/android_api_java \
                 android/app/src/main/java/dev/invar/Natives.java \
                 android/app/src/main/java/dev/invar/Loopback.java \
                 android/api/stubs/dev/invar/Host.java \
@@ -1076,12 +1093,12 @@ jobs:
                 android/api/ExternalNativesRuntimeTest.java \
                 android/api/ExternalLoopbackRuntimeTest.java
               JPIDS=()
-              nice -n 10 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.FramePacerTest && nice -n 10 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 10 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.TextFacesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest && nice -n 10 java -cp target/android_java dev.invar.UrlPartsTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_java dev.invar.FrameMailTest && nice -n 10 java -cp target/android_java dev.invar.UrlLaunchQueueTest && nice -n 10 java -cp target/android_java dev.invar.UpdatesQueueTest && nice -n 10 java -cp target/android_java dev.invar.NoticesQueueTest && nice -n 10 java -cp target/android_java dev.invar.ThemePrefsTest) & JPIDS+=($!)
-              (nice -n 10 java -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest && nice -n 10 java -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest) & JPIDS+=($!)
+              nice -n 5 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_java dev.invar.FramePacerTest && nice -n 5 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 5 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 5 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 5 java -cp target/android_java dev.invar.TextFacesTest && nice -n 5 java -cp target/android_java dev.invar.UrlOpenerTest && nice -n 5 java -cp target/android_java dev.invar.UrlPartsTest) & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_java dev.invar.FrameMailTest && nice -n 5 java -cp target/android_java dev.invar.UrlLaunchQueueTest && nice -n 5 java -cp target/android_java dev.invar.UpdatesQueueTest && nice -n 5 java -cp target/android_java dev.invar.NoticesQueueTest && nice -n 5 java -cp target/android_java dev.invar.ThemePrefsTest) & JPIDS+=($!)
+              (nice -n 5 java -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest && nice -n 5 java -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest) & JPIDS+=($!)
               JFAIL=0
               for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
               exit "$JFAIL"
@@ -1097,11 +1114,11 @@ jobs:
             SECONDS=0; trap 'rc=$?; echo "audit-gen ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done audit-gen (${SECONDS}s, rc=$rc)"' EXIT
             AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
             mkdir -p "$AG_LOGS"
-            nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
+            bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
-            nice -n 10 bash scripts/check-android-host.sh --ci > "$AG_LOGS/android-static.log" 2>&1 &
+            bash scripts/check-android-host.sh --ci > "$AG_LOGS/android-static.log" 2>&1 &
             PID_AG_AND=$!
-            nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
+            python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_APT" || AG_FAIL=1
@@ -1115,7 +1132,7 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "ws-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-check (${SECONDS}s, rc=$rc)"' EXIT
-            nice -n 10 python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json"
+            python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json"
           ) > "${{ runner.temp }}/ci-logs/ws-check.log" 2>&1 &
           PID_CHECK=$!; track_pid "$PID_CHECK"
 
@@ -1124,22 +1141,22 @@ jobs:
             SECONDS=0; trap 'rc=$?; echo "damage-parity ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity (${SECONDS}s, rc=$rc)"' EXIT
             # packages/damage/parity has zero GTK/apt deps and its own anchor_root (distinct CAS keys);
             # run both debug and --release checks during the apt window so linux-host does not wait on it post-apt.
-            nice -n 10 "$PIONC" test packages/damage/parity
-            nice -n 10 "$PIONC" test --release packages/damage/parity
+            nice -n 5 "$PIONC" test packages/damage/parity
+            nice -n 5 "$PIONC" test --release packages/damage/parity
           ) > "${{ runner.temp }}/ci-logs/damage-parity-rel.log" 2>&1 &
           PID_DAMAGE_REL=$!; track_pid "$PID_DAMAGE_REL"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "reactive-audit ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done reactive-audit (${SECONDS}s, rc=$rc)"' EXIT
-            nice -n 10 bash scripts/test-reactive-audit.sh
+            nice -n 5 bash scripts/test-reactive-audit.sh
           ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
           PID_REACTIVE=$!; track_pid "$PID_REACTIVE"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; printf "%s\n" "$rc" > "$CI_JSON_DIR/web_check.ready" || true; echo "web-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-check (${SECONDS}s, rc=$rc)"' EXIT
-            nice -n 10 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
+            nice -n 5 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
             mv "$CI_JSON_DIR/web_check.json.tmp" "$CI_JSON_DIR/web_check.json"
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
           PID_WEB_CHECK=$!; track_pid "$PID_WEB_CHECK"
@@ -1178,7 +1195,7 @@ jobs:
               if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
                 LINUX_HOST_ARGS+=(--reuse-archive)
               fi
-              INVAR_LINUX_CC_JOBS=2 nice -n 10 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
+              INVAR_LINUX_CC_JOBS=2 nice -n 2 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
             ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
             PID_HOST=$!; track_pid "$PID_HOST"
           else
@@ -1206,7 +1223,7 @@ jobs:
             CLI_PREREQ_OK=0
           }
 
-          # Launch CLI E2E at nice +10 as soon as apt + audit/ws_check JSON are ready so ws-test keeps priority.
+          # Launch CLI E2E at nice +5 as soon as apt + audit/ws_check JSON are ready so ws-test keeps priority.
           # Only step 8 waits on web_check.ready; workspace native steps wait on native_cas.ready.
           PID_CLI=""
           if [ "$CLI_PREREQ_OK" -eq 1 ]; then
@@ -1222,7 +1239,7 @@ jobs:
               INVAR_CLI_WAIT_WEB_CHECK_FILE="$CI_JSON_DIR/web_check.ready" \
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
               INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
-                nice -n 10 bash scripts/test-invar-cli.sh
+                nice -n 5 bash scripts/test-invar-cli.sh
             ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
             PID_CLI=$!; track_pid "$PID_CLI"
           fi
@@ -1321,6 +1338,13 @@ jobs:
             target/linux-host/cache-meta.txt
             target/linux-host/groups_test
             target/linux-host/raw_premul_test
+            target/linux-host/glass_damage_test
+            target/linux-host/hotkey_and_single_instance_test
+            target/linux-host/mic_dsp_test
+            target/linux-host/browser_settings_test
+            target/linux-host/browser_settings_test_cpp
+            target/linux-host/compat_int32_stride_test
+            target/linux-host/linux_grab_page_test
             target/linux-host/gles_render_test
             target/linux-host/app_calls_post_utf8_test
             target/linux-host/linux_text_test
