@@ -162,6 +162,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   app_front_said.set(true)
   app_on_said.set(true)
   driver.v = None
+  image_wait_hook.v = None
   track_x.reset()
   track_y.reset()
   wheel_back.v = wheel_back_fresh()

@@ -148,9 +148,11 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   cur.group_set = native.group_set
   cur.group_drop = native.group_drop
   hostapi::set_host(cur)
-  // Pictures an earlier tree asked for are let go: this tree's are loaded anew by the native host (settle_images waits
-  // for their decode), as each picture always loaded its own.
+  // Pictures an earlier tree asked for are let go: this tree's are loaded anew by the native host, and offscreen
+  // captures synchronously wait for each newly requested native decode in place (`set_image_wait_hook`) so `ready_at`
+  // lands on the exact virtual frame without re-entering `on_frame` or `drive_frame_hook`.
   ui::images_reset()
+  ui::set_image_wait_hook(Some(fn() { host::pump_main_loop(10.0) }))
 }
 
 // The glyph atlas the last picture or film left (its tree disposed keeping it), what its native host's atlas generation
@@ -248,6 +250,7 @@ fn native_tester(
 
 /// The Tester disposed with its glyph atlas kept for the next picture or film at `scale`.
 fn dispose_keeping_atlas(t : ui::Tester, scale : Double) -> Unit {
+  ui::set_image_wait_hook(None)
   t.dispose(keep_glyph_atlas=true)
   // Flush ride-groups queued for drop during dispose against the native host immediately
   // so native mb_groups does not leak if the next Tester runs under a fake host.
@@ -355,10 +358,10 @@ fn snapshot_tester(
   save_snapshot_inst(inst, count, r, g, b, path, transparent=transparent, async_write=async_write)
 }
 
-/// The scene a snapshot of the Tester's tree draws: its frame once its pictures are settled (`settle_images`), encoded
-/// under the Tester's own host (see `snapshot_tester`).
+/// The scene a snapshot of the Tester's tree draws: each newly requested picture already settled on its mount frame
+/// via `set_image_wait_hook`, and `tester_scene` polls any previously timed-out decode once before encoding.
 fn snapshot_scene(t : ui::Tester, w : Double, h : Double, scale : Double) -> ui::Scene {
-  settle_images(t, w, h, scale)
+  tester_scene(t, w, h, scale)
 }
 
 let picture_bytes_seq : signals::Ref[Int] = ui::ref_new(0)
@@ -425,18 +428,6 @@ pub fn picture(
   }
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
   t.set_frame_period(1000.0 / fps.to_double())
-  let settle_timed_out = ui::ref_new(false)
-  let settle_if_pending = fn() -> Unit {
-    if !settle_timed_out.v && ui::images_pending() {
-      let _ = settle_images(t, w, h, scale)
-      if ui::images_pending() {
-        settle_timed_out.v = true
-      }
-    }
-  }
-  if prepare != "" || script != "" || at > 0.0 || corners_held || words_over_held {
-    settle_if_pending()
-  }
   let mut ok_drive = true
   if prepare != "" {
     let logs = t.drive(prepare, max=max)
@@ -444,8 +435,6 @@ pub fn picture(
       log_drive_failures(logs)
       say("picture: preparation did not pass")
       ok_drive = false
-    } else if script != "" || at > 0.0 || corners_held || words_over_held {
-      settle_if_pending()
     }
   }
   if ok_drive && script != "" {
@@ -650,13 +639,6 @@ pub fn film(
   }
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
   t.set_frame_period(1000.0 / fps.to_double())
-  let settle_timed_out = ui::ref_new(false)
-  if ui::images_pending() {
-    let _ = settle_images(t, w, h, scale)
-    if ui::images_pending() {
-      settle_timed_out.v = true
-    }
-  }
   if prepare != "" {
     let setup = t.drive(prepare, max=max)
     if !drive_passed(setup) {
@@ -680,15 +662,7 @@ pub fn film(
   let last_light_angle = ui::ref_new(0.0)
   let draw_frame = fn(t : ui::Tester) -> Bool {
     let (r, g, b) = clear_rgb_from_theme(dark)
-    let scene = if !settle_timed_out.v && ui::images_pending() {
-      let sc = settle_images(t, w, h, scale)
-      if ui::images_pending() {
-        settle_timed_out.v = true
-      }
-      sc
-    } else {
-      t.scene()
-    }
+    let scene = t.scene()
     let (inst, count) = prepare_metal_instances(scene)
     let prev_h = hostapi::host()
     hostapi::set_host(offscreen_native_host(prev_h))

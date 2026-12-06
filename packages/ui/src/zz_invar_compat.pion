@@ -238,6 +238,12 @@ pub fn images_pending() -> Bool {
   false
 }
 
+/// Optional synchronous wait hook invoked per newly requested image in `image_get` while its native decode is still
+/// pending (used by offscreen `packages/film` captures to pump the host decode loop without re-entering `on_frame`).
+pub fn set_image_wait_hook(hook : Option[() -> Unit]) -> Unit {
+  image_wait_hook.v = hook
+}
+
 pub fn images_reset() -> Unit {
   let it = collections::ordered_map_iter_lazy(image_cache)
   while true {
@@ -645,7 +651,10 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
     view_blocks.clear()
     paint_watch_of().touch()
   }
+  let prev_drive_hook = drive_frame_hook.v
+  drive_frame_hook.v = None
   on_frame(w, h, scale, now)
+  drive_frame_hook.v = prev_drive_hook
   let sc = view_scene_last()
   if !is_same {
     g().focus = prev_focus

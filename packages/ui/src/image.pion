@@ -818,6 +818,19 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     // (done at once, as the host decoded it, or failed, while asked: so at the moment it was asked, this build's, said
     // as a word of the host's that it is done is, image_decoded)
     image_done(src, e, at)
+    if e.state == 0 {
+      match image_wait_hook.v {
+        Some(wait) => {
+          let mut tries = 0
+          while e.state == 0 && tries < 200 {
+            wait()
+            image_done(src, e, at)
+            tries += 1
+          }
+        }
+        None => ()
+      }
+    }
     if !image_data.contains(src) && !src.starts_with("pdf:") {
       if e.state == 0 {
         outside_start(outside_image, e.id, "image \{e.id} \{src}")

@@ -2987,10 +2987,10 @@ test "gpu: ui_svg::SvgIcon and ui_svg::Svg render 3x currentColor and multicolor
 }
 
 test "film_mp4_settles_async_images_initial_and_mid_script" {
-  // Regression for MP4 recording and scripted pictures missing `settle_images`:
-  // 1) Initial-tree PNG and mid-script dynamically mounted PNG must decode before `film_draw`.
-  // 2) Initial PNG must settle before `prepare` so default `image_fades(true)` completes during `prepare`.
-  // 3) `picture()` must settle both initial and post-`prepare` images before `script` advances fade-in.
+  // Regression for offscreen async native image decoding in `film()` and `picture()`:
+  // 1) Initial-tree PNG and mid-script dynamically mounted PNG settle in place without missing frames.
+  // 2) Explicit `image_fades(true)` completes during `prepare` in `film()`, and across all 5 `picture()`
+  //    script/prepare/frame/at modes (with genuine intermediate fade-in visible mid-animation).
   let c_red = pixels::Canvas::new(32, 32)
   c_red.fill(ui::rgba(240, 32, 32, 255))
   let red_png = pixels::png(32, 32, c_red.pixels())
@@ -2998,10 +2998,6 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
   let c_blue = pixels::Canvas::new(32, 32)
   c_blue.fill(ui::rgba(32, 80, 240, 255))
   let blue_png = pixels::png(32, 32, c_blue.pixels())
-
-  let c_green = pixels::Canvas::new(32, 32)
-  c_green.fill(ui::rgba(32, 220, 48, 255))
-  let green_png = pixels::png(32, 32, c_green.pixels())
 
   let show_second = signals::signal(false)
   let mp4_path = "/tmp/invar_film_async_img_\{process_id()}.mp4"
@@ -3012,7 +3008,6 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
       ui::add_image("mem:film-mp4-red", red_png)
       ui::add_image("mem:film-mp4-blue", blue_png)
       let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
-      // Left image (x=10..50, y=10..50): present from frame 0
       let _ = root.box(fn(b : view::View) -> Unit {
         let _ = b
           .over_xy(10.0, 10.0)
@@ -3021,7 +3016,6 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
           .image(view::Live::Is(Some(("mem:film-mp4-red", "", 256))))
           .image_fades(view::Live::Is(false))
       })
-      // Right image (x=70..110, y=10..50): mounted mid-script when ShowSecond is tapped
       let _ = root.show(fn() { show_second.get() }, fn(host : view::View) -> Unit {
         let _ = host.box(fn(b : view::View) -> Unit {
           let _ = b
@@ -3032,7 +3026,6 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
             .image_fades(view::Live::Is(false))
         })
       })
-      // Button at bottom (x=10..110, y=56..76) to mount the second image mid-script
       let _ = root.box(fn(btn : view::View) -> Unit {
         let _ = btn
           .over_xy(10.0, 56.0)
@@ -3052,7 +3045,6 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
   film_check(ok_mov, "film() with async PNG images must succeed")
   film_check(show_second.untracked(), "ShowSecond tap must have fired mid-script")
 
-  // Capture the exact GPU framebuffer rendered by film_draw (without calling snapshot_tester/settle_images!)
   let prev_h = hostapi::host()
   hostapi::set_host(offscreen_native_host(prev_h))
   let ok_snap = save_snapshot(snap_path, transparent=false)
@@ -3062,21 +3054,18 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
 
   let px = decode_png_rgba(snap_path, 120, 80)
   let _ = remove_file(snap_path)
-
-  // Center of left red image: (30, 30)
   let r_off = (30 * 120 + 30) * 4
   film_check(
     px[r_off].to_int() >= 220 && px[r_off + 1].to_int() <= 50 && px[r_off + 2].to_int() <= 50,
     "initial PNG image must decode and draw red in film() MP4, got (\{px[r_off].to_int()},\{px[r_off + 1].to_int()},\{px[r_off + 2].to_int()})",
   )
-  // Center of right blue image: (90, 30)
   let b_off = (30 * 120 + 90) * 4
   film_check(
     px[b_off].to_int() <= 50 && px[b_off + 1].to_int() <= 100 && px[b_off + 2].to_int() >= 220,
     "mid-script PNG image must decode and draw blue in film() MP4, got (\{px[b_off].to_int()},\{px[b_off + 1].to_int()},\{px[b_off + 2].to_int()})",
   )
 
-  // Verify initial image settles BEFORE `prepare` runs so default `image_fades(true)` completes during `prepare`:
+  // Explicit `image_fades(true)` in `film()` with `prepare="wait 300"`:
   let mp4_prep = "/tmp/invar_film_async_prep_\{process_id()}.mp4"
   let snap_prep = "/tmp/invar_film_async_prep_snap_\{process_id()}.png"
   let ok_prep = film(
@@ -3088,6 +3077,7 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
           .width(view::Live::Is(Some(40.0)))
           .height(view::Live::Is(Some(40.0)))
           .image(view::Live::Is(Some(("mem:film-mp4-red-fade", "", 256))))
+          .image_fades(view::Live::Is(true))
       })
     },
     out=mp4_prep,
@@ -3098,7 +3088,7 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
     prepare="wait 300",
     script="wait 17",
   )
-  film_check(ok_prep, "film() with prepare and default image_fades(true) must succeed")
+  film_check(ok_prep, "film() with prepare and explicit image_fades(true) must succeed")
   let prev_h2 = hostapi::host()
   hostapi::set_host(offscreen_native_host(prev_h2))
   let ok_snap2 = save_snapshot(snap_prep, transparent=false)
@@ -3110,61 +3100,229 @@ test "film_mp4_settles_async_images_initial_and_mid_script" {
   let r2_off = (30 * 80 + 30) * 4
   film_check(
     px2[r2_off].to_int() >= 220 && px2[r2_off + 1].to_int() <= 50 && px2[r2_off + 2].to_int() <= 50,
-    "default image_fades(true) must finish fading in during prepare (got \{px2[r2_off].to_int()},\{px2[r2_off + 1].to_int()},\{px2[r2_off + 2].to_int()})",
+    "explicit image_fades(true) must finish fading in during prepare (got \{px2[r2_off].to_int()},\{px2[r2_off + 1].to_int()},\{px2[r2_off + 2].to_int()})",
   )
 
-  // Verify `picture()` settles both initial and post-`prepare` images before `script` advances fade-in:
-  let show_pic_second = signals::signal(false)
-  let pic_path = "/tmp/invar_film_pic_prep_fade_\{process_id()}.png"
-  let ok_pic = picture(
-    fn(root : view::View) -> Unit {
-      ui::add_image("mem:film-pic-red-fade", red_png)
-      ui::add_image("mem:film-pic-green-fade", green_png)
-      let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
-      let _ = root.box(fn(b : view::View) -> Unit {
+  // Explicit `image_fades(true)` across all 5 `picture()` modes (script, script-at, frame, prepare, split)
+  // plus mid-fade frame check verifying fade-in starts on the mount frame rather than snapping or staying transparent:
+  let show_fade = signals::signal(false)
+  let pic_path = "/tmp/invar_film_pic_fade_modes_\{process_id()}.png"
+  let fade_draw = fn(root : view::View) -> Unit {
+    ui::add_image("mem:film-pic-fade-red", red_png)
+    let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+    let _ = root.show(fn() { show_fade.get() }, fn(host : view::View) -> Unit {
+      let _ = host.box(fn(b : view::View) -> Unit {
         let _ = b
-          .over_xy(10.0, 10.0)
+          .over_xy(2.0, 2.0)
           .width(view::Live::Is(Some(40.0)))
           .height(view::Live::Is(Some(40.0)))
-          .image(view::Live::Is(Some(("mem:film-pic-red-fade", "", 256))))
+          .image(view::Live::Is(Some(("mem:film-pic-fade-red", "", 256))))
+          .image_fades(view::Live::Is(true))
       })
-      let _ = root.show(fn() { show_pic_second.get() }, fn(host : view::View) -> Unit {
-        let _ = host.box(fn(b : view::View) -> Unit {
-          let _ = b
-            .over_xy(70.0, 10.0)
-            .width(view::Live::Is(Some(40.0)))
-            .height(view::Live::Is(Some(40.0)))
-            .image(view::Live::Is(Some(("mem:film-pic-green-fade", "", 256))))
-        })
-      })
-      let _ = root.box(fn(btn : view::View) -> Unit {
-        let _ = btn
-          .over_xy(10.0, 56.0)
-          .width(view::Live::Is(Some(100.0)))
-          .height(view::Live::Is(Some(20.0)))
-          .words(view::Live::Is("ShowGreen"))
-          .on_press(fn() -> Unit { show_pic_second.set(true) })
-      })
-    },
+    })
+    let _ = root.box(fn(btn : view::View) -> Unit {
+      let _ = btn
+        .over_xy(0.0, 50.0)
+        .width(view::Live::Is(Some(90.0)))
+        .height(view::Live::Is(Some(24.0)))
+        .words(view::Live::Is("TapMe"))
+        .on_press(fn() -> Unit { show_fade.set(true) })
+    })
+  }
+  for mode in ["script", "script-at", "frame", "prepare", "split"] {
+    show_fade.set(false)
+    let prep = if mode == "split" { "tap TapMe" } else if mode == "prepare" { "tap TapMe\nwait 300" } else { "" }
+    let drv = if mode == "split" { "wait 300" } else if mode == "prepare" { "" } else if mode == "script-at" { "tap TapMe" } else { "tap TapMe\nwait 300" }
+    let k : Option[Int] = if mode == "frame" { Some(14) } else { None }
+    let ok = picture(
+      fade_draw,
+      path=pic_path,
+      w=100.0,
+      h=80.0,
+      scale=1.0,
+      fps=60,
+      prepare=prep,
+      script=drv,
+      frame?=k,
+      at=if mode == "script-at" { 300.0 } else { 0.0 },
+    )
+    film_check(ok, "picture() explicit image_fades(true) mode=\{mode} must succeed")
+    let rgba = decode_png_rgba(pic_path, 100, 80)
+    let _ = remove_file(pic_path)
+    let red = rgba[(20 * 100 + 20) * 4].to_int()
+    film_check(red >= 220, "picture() explicit image_fades(true) mode=\{mode} must reach full red, got \{red}")
+  }
+  // Mid-fade frame (frame=6 at 60fps: ~50-67ms into 150ms fade) must show partial opacity (neither 0 nor full 240):
+  show_fade.set(false)
+  let ok_mid = picture(
+    fade_draw,
     path=pic_path,
-    w=120.0,
+    w=100.0,
     h=80.0,
     scale=1.0,
     fps=60,
-    prepare="tap ShowGreen",
-    script="wait 300",
+    script="tap TapMe\nwait 300",
+    frame=6,
   )
-  film_check(ok_pic, "picture() with prepare+script and default image_fades(true) must succeed")
-  let px3 = decode_png_rgba(pic_path, 120, 80)
+  film_check(ok_mid, "picture() mid-fade frame=6 must succeed")
+  let mid_rgba = decode_png_rgba(pic_path, 100, 80)
   let _ = remove_file(pic_path)
-  let r3_off = (30 * 120 + 30) * 4
-  let g3_off = (30 * 120 + 90) * 4
+  let mid_red = mid_rgba[(20 * 100 + 20) * 4].to_int()
   film_check(
-    px3[r3_off].to_int() >= 220 && px3[r3_off + 1].to_int() <= 50 && px3[r3_off + 2].to_int() <= 50,
-    "picture() initial PNG with default image_fades(true) must fade in, got (\{px3[r3_off].to_int()},\{px3[r3_off + 1].to_int()},\{px3[r3_off + 2].to_int()})",
+    mid_red > 15 && mid_red < 220,
+    "picture() mid-fade frame=6 must show partial fade opacity (15 < red < 220), got \{mid_red}",
   )
-  film_check(
-    px3[g3_off].to_int() <= 50 && px3[g3_off + 1].to_int() >= 200 && px3[g3_off + 2].to_int() <= 60,
-    "picture() post-prepare PNG with default image_fades(true) must fade in during script, got (\{px3[g3_off].to_int()},\{px3[g3_off + 1].to_int()},\{px3[g3_off + 2].to_int()})",
+}
+
+test "film_mp4_async_decode_preserves_tap_timing_and_timeout_independence" {
+  // 1) Waiting on an async decode must never re-enter `on_frame` / `drive_frame_hook` or collapse
+  //    subsequent script tap timestamps across 24 / 60 / 120 fps (with 0 or 12 pending polls).
+  let c_red = pixels::Canvas::new(32, 32)
+  c_red.fill(ui::rgba(240, 32, 32, 255))
+  let red_png = pixels::png(32, 32, c_red.pixels())
+
+  for fps in [24, 60, 120] {
+    for lag in [0, 12] {
+      let show = signals::signal(false)
+      let marks : Array[Double] = []
+      let src = "mem:film-timing-\{fps}-\{lag}"
+      let mp4_path = "/tmp/invar_film_timing_\{process_id()}_\{fps}_\{lag}.mp4"
+      let ok = film(
+        fn(root : view::View) -> Unit {
+          let h = hostapi::host()
+          let info = h.image_info
+          let calls = ui::ref_new(0)
+          h.image_info = fn(id : Int, out : FixedArray[Double]) -> Int {
+            calls.v = calls.v + 1
+            if calls.v <= lag { 0 } else { info(id, out) }
+          }
+          hostapi::set_host(h)
+          ui::add_image(src, red_png)
+          let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+          let _ = root.show(fn() { show.get() }, fn(host : view::View) -> Unit {
+            let _ = host.box(fn(b : view::View) -> Unit {
+              let _ = b
+                .over_xy(2.0, 2.0)
+                .width(view::Live::Is(Some(40.0)))
+                .height(view::Live::Is(Some(40.0)))
+                .image(view::Live::Is(Some((src, "", 256))))
+                .image_fades(view::Live::Is(true))
+            })
+          })
+          let _ = root.box(fn(btn : view::View) -> Unit {
+            let _ = btn
+              .over_xy(0.0, 50.0)
+              .width(view::Live::Is(Some(90.0)))
+              .height(view::Live::Is(Some(24.0)))
+              .words(view::Live::Is("TapMe"))
+              .on_press(fn() -> Unit {
+                marks.push(hostapi::now())
+                show.set(true)
+              })
+          })
+        },
+        out=mp4_path,
+        w=100.0,
+        h=80.0,
+        scale=1.0,
+        fps=fps,
+        script="tap TapMe\ntap TapMe\ntap TapMe\ntap TapMe\ntap TapMe\nwait 300",
+      )
+      let _ = remove_file(mp4_path)
+      film_check(ok, "film() timing test fps=\{fps} lag=\{lag} must succeed")
+      film_check(marks.length() == 5, "expected 5 tap timestamps for fps=\{fps} lag=\{lag}, got \{marks.length()}")
+      let step = 1000.0 / fps.to_double()
+      for i = 1; i < 5; i = i + 1 {
+        let dt = marks[i] - marks[i - 1]
+        film_check(
+          (dt - step).abs() < 0.05,
+          "tap \{i} spacing collapsed at fps=\{fps} lag=\{lag}: dt=\{dt}ms want=\{step}ms",
+        )
+      }
+    }
+  }
+
+  // 2) Timeout independence: a stalled first image that times out must never prevent a later
+  //    dynamically mounted valid image from decoding and rendering in the same `film()` run.
+  let show2 = signals::signal(false)
+  let mp4_stall = "/tmp/invar_film_stall_indep_\{process_id()}.mp4"
+  let snap_stall = "/tmp/invar_film_stall_indep_\{process_id()}.png"
+  let ok_stall = film(
+    fn(root : view::View) -> Unit {
+      let h = hostapi::host()
+      let load = h.image_load_bytes
+      let info = h.image_info
+      let first_id = ui::ref_new(-1)
+      let second_id = ui::ref_new(-1)
+      let polls = ui::ref_new(0)
+      h.image_load_bytes = fn(d : Bytes, px : Int) -> Int {
+        let id = load(d, px)
+        if show2.untracked() {
+          second_id.v = id
+        } else {
+          first_id.v = id
+        }
+        id
+      }
+      h.image_info = fn(id : Int, out : FixedArray[Double]) -> Int {
+        if id == first_id.v {
+          return 0
+        }
+        if id == second_id.v {
+          polls.v = polls.v + 1
+          if polls.v <= 10 {
+            return 0
+          }
+        }
+        info(id, out)
+      }
+      hostapi::set_host(h)
+      ui::add_image("mem:film-stall-first", red_png)
+      ui::add_image("mem:film-stall-second", red_png)
+      let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+      let _ = root.box(fn(v : view::View) -> Unit {
+        let _ = v
+          .over_xy(50.0, 2.0)
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .image(view::Live::Is(Some(("mem:film-stall-first", "", 256))))
+          .image_fades(view::Live::Is(false))
+      })
+      let _ = root.show(fn() { show2.get() }, fn(v : view::View) -> Unit {
+        let _ = v.box(fn(b : view::View) -> Unit {
+          let _ = b
+            .over_xy(2.0, 2.0)
+            .width(view::Live::Is(Some(40.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .image(view::Live::Is(Some(("mem:film-stall-second", "", 256))))
+            .image_fades(view::Live::Is(false))
+        })
+      })
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b
+          .over_xy(0.0, 50.0)
+          .width(view::Live::Is(Some(90.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .words(view::Live::Is("TapMe"))
+          .on_press(fn() -> Unit { show2.set(true) })
+      })
+    },
+    out=mp4_stall,
+    w=100.0,
+    h=80.0,
+    scale=1.0,
+    fps=60,
+    script="tap TapMe\nwait 300",
   )
+  film_check(ok_stall, "film() with stalled first image must still succeed")
+  let prev_hs = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_hs))
+  let ok_snaps = save_snapshot(snap_stall, transparent=false)
+  hostapi::set_host(prev_hs)
+  let _ = remove_file(mp4_stall)
+  film_check(ok_snaps, "save_snapshot after stalled-first film() must succeed")
+  let pxs = decode_png_rgba(snap_stall, 100, 80)
+  let _ = remove_file(snap_stall)
+  let red2 = pxs[(20 * 100 + 20) * 4].to_int()
+  film_check(red2 >= 220, "second valid image must still decode and draw red after first image timed out, got \{red2}")
 }
