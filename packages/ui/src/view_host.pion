@@ -276,11 +276,6 @@ fn UnplacedGlyphs::is_empty(self : UnplacedGlyphs) -> Bool {
   self.meta.is_empty()
 }
 
-fn UnplacedGlyphs::clear(self : UnplacedGlyphs) -> Unit {
-  self.meta.clear()
-  self.vals.clear()
-}
-
 fn UnplacedGlyphs::push(
   self : UnplacedGlyphs,
   at : Int,
@@ -354,96 +349,6 @@ struct ViewBlock {
   h : Double
   glyphs : UnplacedGlyphs
   mut kept : KeptGlyphs
-  mut kept_shared : Bool
-}
-
-///|
-/// Return evicted/overwritten `ViewBlock` backing buffers to bounded O(1) spare pools
-/// so steady-state partial updates (`tree_update_10pct_1k`) reuse `inst`, `glyphs`, and
-/// unshared `kept` buffers without re-allocating. Never recycles shared sentinels or
-/// `kept` buffers referenced by `ride_kept`/`list_riding`.
-fn view_block_recycle(b : ViewBlock) -> Unit {
-  let ilen = b.inst.length()
-  if ilen > 0 && ilen % inst_size == 0 {
-    let n_inst = ilen / inst_size
-    if n_inst >= 1 && n_inst <= view_inst_spare_max_n {
-      let cap = if n_inst <= 16 { 128 } else { 32 }
-      let bucket = view_inst_spare[n_inst]
-      if bucket.length() < cap {
-        bucket.push(b.inst)
-      }
-    }
-  }
-  if !physical_equal(b.glyphs, empty_unplaced_glyphs) && b.glyphs.length() <= 128 && view_glyphs_spare.length() < 128 {
-    b.glyphs.clear()
-    view_glyphs_spare.push(b.glyphs)
-  }
-  if !b.kept_shared && !physical_equal(b.kept, empty_kept_glyphs) && b.kept.length() <= 128 && view_kept_spare.length() < 128 {
-    b.kept.clear()
-    view_kept_spare.push(b.kept)
-  }
-}
-
-fn view_blocks_evict_at(at : Int, gen : Int) -> Unit {
-  match view_blocks.take_at(at, gen) {
-    Some(old) => view_block_recycle(old)
-    Option::None => ()
-  }
-}
-
-fn view_blocks_evict(id : view::NodeId) -> Unit {
-  view_blocks_evict_at(id.at, id.gen)
-}
-
-fn view_blocks_put(id : view::NodeId, b : ViewBlock) -> Unit {
-  match view_blocks.replace(id, b) {
-    Some(old) =>
-      if !physical_equal(old, b) {
-        view_block_recycle(old)
-      }
-    Option::None => ()
-  }
-}
-
-fn view_blocks_clear_all() -> Unit {
-  view_blocks.clear()
-  for bucket in view_inst_spare {
-    bucket.clear()
-  }
-  view_glyphs_spare.clear()
-  view_kept_spare.clear()
-}
-
-fn inst_copy_pooled(a : FixedArray[Double], from : Int, n_made : Int) -> FixedArray[Double] {
-  if n_made <= 0 {
-    return empty_view_inst
-  }
-  let len = n_made * inst_size
-  if n_made <= view_inst_spare_max_n {
-    let bucket = view_inst_spare[n_made]
-    match bucket.pop() {
-      Some(out) => {
-        a.blit_to(out, len=len, src_offset=from, dst_offset=0)
-        return out
-      }
-      Option::None => ()
-    }
-  }
-  inst_copy(a, from, len)
-}
-
-fn view_glyphs_acquire() -> UnplacedGlyphs {
-  match view_glyphs_spare.pop() {
-    Some(g) => g
-    Option::None => UnplacedGlyphs::with_capacity(16)
-  }
-}
-
-fn view_kept_acquire() -> KeptGlyphs {
-  match view_kept_spare.pop() {
-    Some(k) => k
-    Option::None => KeptGlyphs::with_capacity(16)
-  }
 }
 
 ///|
@@ -943,7 +848,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   old_box_owners.clear()
   old_whole.v = true
   old_around.v = false
-  view_blocks_clear_all()
+  view_blocks.clear()
   view_shape_bands.clear()
   ride_let_go_all()
   stretch_painted.clear()
@@ -1446,7 +1351,7 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
   let changed = tree.take_changed()
   for id in changed {
     if !view_block_poison.v {
-      view_blocks_evict_at(id.at, id.gen)
+      view_blocks.remove_at(id.at, id.gen)
     }
   }
   // (what was let go lets go of what it drew)
@@ -1455,7 +1360,7 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
   for id in removed {
     let at = id.at
     let gen = id.gen
-    view_blocks_evict_at(at, gen)
+    view_blocks.remove_at(at, gen)
     ride_let_go(id)
     ride_unkept.remove_at(at, gen)
     island_watch_gone(id)
@@ -3161,7 +3066,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     } else if !view_draws_at(c.draws_any, cat, cgen) {
       if view_blocks.count != 0 {
-        view_blocks_evict_at(cat, cgen)
+        view_blocks.remove_at(cat, cgen)
       }
       if view_pictures.count != 0 {
         view_pictures.remove_at(cat, cgen)
@@ -3784,7 +3689,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   // was kept of what it drew before let go (its block, its picture's shapes, their bands, as view_made lets them go),
   // what it holds drawn as ever)
   if !view_draws_at(c.draws_any, cat, cgen) {
-    view_blocks_evict_at(cat, cgen)
+    view_blocks.remove_at(cat, cgen)
     view_pictures.remove_at(cat, cgen)
     view_shape_bands.remove_at(cat, cgen)
     return no_view_rings
@@ -3851,7 +3756,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
           ride_spoil()
           list_drawn_anew()
         } else if view_blocks_enabled.v {
-          view_blocks_put(cid, b)
+          view_blocks.put(cid, b)
         }
         b
       }
@@ -3859,9 +3764,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     self.scale = prev_scale
     words_zoom.v = prev_zoom
     // (the glyphs it draws from, the row's being drawn: held for it while it is drawn again kept, view_glyphs_held)
-    if !block.kept.is_empty() && ride_glyphs_kept(block.kept) {
-      block.kept_shared = true
-    }
+    ride_glyphs_kept(block.kept)
     // (drawn bigger or smaller than laid out, what holds it with it: about where it is drawn, as a look's scale is; its
     // glyphs set on the pixels where they would be were nothing grown or shrunk, as an old view's are painted where they
     // are laid out and then its looks)
@@ -4377,7 +4280,7 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
     ride_glyphs_gone.v = ride_glyphs_gone.v + 1
   }
   for id in stale {
-    view_blocks_evict(id)
+    view_blocks.remove(id)
   }
   let rows : Array[view::NodeId] = []
   for id in ride_kept.keys() {
@@ -4532,10 +4435,10 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   let mut cut_to = 0
   let bones = c.bones
   let has_text = bones == 0L && ((c.words != "" && !c.runs.is_empty()) || c.words_drawn.unwrap_or(c.words) != "")
-  let glyphs = if has_text { view_glyphs_acquire() } else { empty_unplaced_glyphs }
+  let glyphs = if has_text { UnplacedGlyphs::with_capacity(16) } else { empty_unplaced_glyphs }
   // (the glyphs it draws from, told as they are drawn: kept in the atlas as long as it is composed, view_glyphs_held)
   let was_kept = glyphs_kept.v
-  let kept = if has_text { view_kept_acquire() } else { empty_kept_glyphs }
+  let kept = if has_text { KeptGlyphs::with_capacity(16) } else { empty_kept_glyphs }
   glyphs_kept.v = if has_text { Some(kept) } else { Option::None }
   // (in its bones (View::bones), what of it is drawn so: one piece of its own box (View::bone_whole), else its grounds
   // and edges in the bones' colour where theirs says something, its words, shapes and picture as their bones: ui's
@@ -5082,7 +4985,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   inst_owners.painting = was
   inst_owners.tree_painting = was_tree
   let n_made = self.ninst - start
-  let inst = inst_copy_pooled(self.inst, start * inst_size, n_made)
+  let len = n_made * inst_size
+  let inst = if len == 0 { empty_view_inst } else { inst_copy(self.inst, start * inst_size, len) }
   let mut drawn_mid_x = 0.0
   let mut drawn_mid_y = 0.0
   if n_made > 0 {
@@ -5183,7 +5087,6 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     h: c.h,
     glyphs: glyphs,
     kept: kept,
-    kept_shared: false,
   }
 }
 
@@ -5505,19 +5408,14 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double, raster? : (Do
     glyphs_kept.v = was_kept
     if ok {
       if next is Some(a) {
-        if !b.kept_shared && !physical_equal(b.kept, empty_kept_glyphs) && b.kept.length() <= 128 && view_kept_spare.length() < 128 {
-          b.kept.clear()
-          view_kept_spare.push(b.kept)
-        }
         b.kept = a
-        b.kept_shared = false
       }
       b.ux = origin_x
     }
     return ok
   }
   let was_kept = glyphs_kept.v
-  let next = if n <= 16 { view_kept_acquire() } else { KeptGlyphs::with_capacity(n) }
+  let next = KeptGlyphs::with_capacity(n)
   glyphs_kept.v = Some(next)
   let mut ok = true
   for i in 0..<n {
@@ -5529,16 +5427,8 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double, raster? : (Do
   }
   glyphs_kept.v = was_kept
   if ok {
-    if !b.kept_shared && !physical_equal(b.kept, empty_kept_glyphs) && b.kept.length() <= 128 && view_kept_spare.length() < 128 {
-      b.kept.clear()
-      view_kept_spare.push(b.kept)
-    }
     b.kept = next
-    b.kept_shared = false
     b.ux = origin_x
-  } else if next.length() <= 128 && view_kept_spare.length() < 128 {
-    next.clear()
-    view_kept_spare.push(next)
   }
   ok
 }

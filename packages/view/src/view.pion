@@ -17817,6 +17817,8 @@ pub fn Tree::each_drawn_audit_box(
   let nodes = self.nodes
   self.each_drawn_nodes_in_order(fn(_, _, node_at, x, y, a, s, _, _) {
     let n = nodes[node_at]
+    // Short-circuit `words != ""` / `!runs.is_empty()` inline before calling helpers so
+    // non-text container nodes avoid per-node function call overhead on hot audit walks.
     match n.content {
       Some(c) => {
         let has_text = c.bones == 0L && ((c.words != "" && text_has_non_blank(c.words)) || (!c.runs.is_empty() && runs_have_non_blank(c.runs)))
