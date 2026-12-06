@@ -5162,6 +5162,7 @@ struct GlassSlot {
   uint64_t image_free_seq;
   int has_image;
   int valid;
+  int tid;
   unsigned used;
 };
 static GlassSlot gslots[MB_GLASS_SLOTS];
@@ -5765,6 +5766,7 @@ static void slots_evict_budget(int keep_idx) {
     if (victim < 0) break;
     level_release(&gslots[victim].bt);
     gslots[victim].valid = 0;
+    gslots[victim].tid = 0;
   }
 }
 
@@ -5773,7 +5775,7 @@ static void slots_evict_budget(int keep_idx) {
 // by copying only the blur's top left (where blur_grab leaves it) into a texture of the slot's own, 64-px aligned, when
 // the level is much larger. Either way show_blur reads the same texels through the slot's texture. Not yet said to be
 // of anything (valid). -1 when no texture could be had for it.
-static int slot_fill(const Grab *m, level *Lp) {
+static int slot_fill(const Grab *m, level *Lp, int tid) {
   int gw = m->lw_sk > 0 ? m->lw_sk : 1;
   int gh = m->lh_sk > 0 ? m->lh_sk : 1;
   int Lw = Lp->w, Lh = Lp->h;
@@ -5789,13 +5791,15 @@ static int slot_fill(const Grab *m, level *Lp) {
   int full_size = (bw >= Lw && bh >= Lh);
   int use_swap = full_size || (L_area <= 2 * b_area && level_bytes(Lp) <= MB_GLASS_CACHE_MAX_BYTES);
   int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
+  int t_same = -1, t_same_any = -1, same_tid_cnt = 0;
   for (int j = 0; j < MB_GLASS_SLOTS; j++) {
+    const level *bt = &gslots[j].bt;
+    int has_bt = bt->t != NULL;
+    if (tid != 0 && gslots[j].valid && has_bt && gslots[j].tid == tid) same_tid_cnt++;
     // (a donor's slot, the words it serves still to draw this pass: kept)
     if (donor_slot_mask & (1u << j)) continue;
     if (fallback < 0 || gslots[j].used < gslots[fallback].used) fallback = j;
     if (gslots[j].used > gslots_frame_clock) continue;
-    const level *bt = &gslots[j].bt;
-    int has_bt = bt->t != NULL;
     int reuse_tex = 0;
     if (has_bt && level_format(bt) == fmt) {
       reuse_tex = use_swap ? (bt->w == Lw && bt->h == Lh)
@@ -5809,16 +5813,29 @@ static int slot_fill(const Grab *m, level *Lp) {
       } else {
         if (t3 < 0) t3 = j;
       }
-    } else if (reuse_tex) {
-      if (t2 < 0 || gslots[j].used < gslots[t2].used) t2 = j;
+    } else {
+      if (reuse_tex) {
+        if (t2 < 0 || gslots[j].used < gslots[t2].used) t2 = j;
+        if (tid != 0 && gslots[j].tid == tid && (t_same < 0 || gslots[j].used < gslots[t_same].used)) t_same = j;
+      }
+      if (tid != 0 && gslots[j].tid == tid && (t_same_any < 0 || gslots[j].used < gslots[t_same_any].used)) t_same_any = j;
     }
     if (t4 < 0 || gslots[j].used < gslots[t4].used) t4 = j;
   }
   size_t alloc_bytes = use_swap ? level_bytes(Lp) : (size_t)bw * (size_t)bh * 4u;
   int over_budget = slots_total_bytes() + alloc_bytes > MB_GLASS_CACHE_MAX_BYTES;
-  int i = t0 >= 0 ? t0 : (over_budget && t2 >= 0) ? t2 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
+  int i = t0 >= 0 ? t0
+        : (same_tid_cnt >= 3 && t_same >= 0) ? t_same
+        : (over_budget && t2 >= 0) ? t2
+        : (same_tid_cnt >= 3 && t_same_any >= 0) ? t_same_any
+        : t1 >= 0 ? t1
+        : t2 >= 0 ? t2
+        : t3 >= 0 ? t3
+        : t4 >= 0 ? t4
+        : fallback;
   GlassSlot *s = &gslots[i];
   s->valid = 0;
+  s->tid = 0;
   if (use_swap) {
     if (s->bt.t && s->bt.w == Lw && s->bt.h == Lh && level_format(&s->bt) == fmt) {
       level old = s->bt;
@@ -5842,6 +5859,7 @@ static int slot_fill(const Grab *m, level *Lp) {
     D3D11_BOX box = {0, 0, 0, (UINT)gw, (UINT)gh, 1};
     ctx->CopySubresourceRegion(s->bt.t, 0, 0, 0, 0, Lp->t, 0, &box);
   }
+  s->tid = tid;
   slots_evict_budget(i);
   return i;
 }
@@ -5896,7 +5914,8 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     if (!L) return 0;
     // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
     // to be shown again as theirs; nor one that cannot be known again, shown from its level as it is)
-    slot = known && !encode_missing ? slot_fill(&m, L) : -1;
+    int tid = (int)f[start * MB_INST + 20];
+    slot = known && !encode_missing ? slot_fill(&m, L, tid) : -1;
     if (slot >= 0) {
       slot_keep(slot, &m, key);
       slot_show(&m, slot);

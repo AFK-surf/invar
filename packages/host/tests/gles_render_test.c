@@ -3533,9 +3533,11 @@ int main(void) {
           glDeleteTextures(1, &tmp_tex);
         }
 
-        // (b) Glass-slot byte-budget steady-state reuse: once progressive slots fill MB_GLASS_CACHE_MAX_BYTES (4 MiB
-        //     in this test harness), continuous horizontal swipe (changing pane_x every frame) must reuse LRU matching
-        //     t2 textures with zero per-frame glTexStorage2D allocations (no t1-over-t2 alloc/evict thrash).
+        // (b) Same-tid 3-slot cap + A->B->C->A hit preservation + multi-tid byte-budget steady-state reuse:
+        //     1) Continuous swipe on one glass group (tid=-1) caps at 3 cached textures (3 MiB < 4 MiB cap) with zero
+        //        glTexStorage2D allocations from step 3 onwards, while preserving A->B->C->A cache hits.
+        //     2) Multi-tid captures filling MB_GLASS_CACHE_MAX_BYTES (4 MiB) reuse LRU matching t2 textures with zero
+        //        per-frame glTexStorage2D allocations.
         {
           glass_free();
           cur_w = 256.0; cur_h = 256.0; cur_scale = 2.0;
@@ -3549,17 +3551,62 @@ int main(void) {
           glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tmp_tex, 0);
           target_fb = tmp_fb;
 
-          // Each progressive capture is ~500x500 -> 512x512x4B = 1 MiB; 4 frames fill the 4 MiB cap while empty
-          // t1 slots remain. Verify the next 6 swipe frames allocate 0 new RGB10_A2 textures.
+          // 1) Single-tid continuous swipe: each progressive capture is ~500x500 -> 512x512x4B = 1 MiB.
+          //    After 3 frames, tid=-1 holds 3 slots (3 MiB) and the next 7 swipe frames allocate 0 new textures.
           float sc[2 * MB_INST];
           for (int step = 0; step < 10; step++) {
-            if (step == 4) {
-              CHECK(slots_total_bytes() == MB_GLASS_CACHE_MAX_BYTES);
+            if (step == 3) {
+              CHECK(slots_total_bytes() == (size_t)3 * 1024 * 1024);
               sim_rgb10a2_2d_calls = 0;
             }
             float px = 2.0f + (float)step * 1.0f;
             rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.1 + 0.01 * (step % 5), 0.12, 0.16, 0, cur_w, cur_h);
             rect_at(sc + 1 * MB_INST, px, 0, cur_w - px, 250, 5, 0.08, 0.08, 0.09, -1, cur_w, cur_h);
+            sc[1 * MB_INST + 6] = 1.0f;
+            sc[1 * MB_INST + 7] = 10.0f;
+            sc[1 * MB_INST + 11] = 0.94f;
+            sc[1 * MB_INST + 15] = 1.0f;
+            sc[1 * MB_INST + 16] = px; sc[1 * MB_INST + 17] = 0.0f;
+            sc[1 * MB_INST + 18] = (float)cur_w; sc[1 * MB_INST + 19] = 250.0f;
+            sc[1 * MB_INST + 22] = -1.0f;
+            sc[1 * MB_INST + 54] = 250.0f; sc[1 * MB_INST + 55] = 120.0f;
+            canvas_ok = 0;
+            gl_present(sc, 2, 0.08, 0.08, 0.09);
+          }
+          CHECK(sim_rgb10a2_2d_calls == 0);
+          CHECK(slots_total_bytes() == (size_t)3 * 1024 * 1024);
+
+          // 2) A->B->C->A cache-hit check on the same tid=-1: steps 7, 8, 9 are all kept,
+          //    so returning to step 7 must hit cache with 0 blurs_made.
+          {
+            int b_before = blurs_made;
+            float px = 2.0f + 7.0f * 1.0f;
+            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.1 + 0.01 * (7 % 5), 0.12, 0.16, 0, cur_w, cur_h);
+            rect_at(sc + 1 * MB_INST, px, 0, cur_w - px, 250, 5, 0.08, 0.08, 0.09, -1, cur_w, cur_h);
+            sc[1 * MB_INST + 6] = 1.0f;
+            sc[1 * MB_INST + 7] = 10.0f;
+            sc[1 * MB_INST + 11] = 0.94f;
+            sc[1 * MB_INST + 15] = 1.0f;
+            sc[1 * MB_INST + 16] = px; sc[1 * MB_INST + 17] = 0.0f;
+            sc[1 * MB_INST + 18] = (float)cur_w; sc[1 * MB_INST + 19] = 250.0f;
+            sc[1 * MB_INST + 22] = -1.0f;
+            sc[1 * MB_INST + 54] = 250.0f; sc[1 * MB_INST + 55] = 120.0f;
+            canvas_ok = 0;
+            gl_present(sc, 2, 0.08, 0.08, 0.09);
+            CHECK(blurs_made == b_before);
+          }
+
+          // 3) Multi-tid budget cap reuse: distinct tids (-2..-9) fill the 4 MiB cap (4 x 1 MiB) and
+          //    subsequent distinct tids reuse LRU matching t2 textures with 0 new RGB10_A2 allocations.
+          for (int step = 0; step < 8; step++) {
+            if (step == 1) {
+              CHECK(slots_total_bytes() == MB_GLASS_CACHE_MAX_BYTES);
+              sim_rgb10a2_2d_calls = 0;
+            }
+            int tid_v = -(2 + step);
+            float px = 2.0f + (float)step * 1.0f;
+            rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.2 + 0.01 * (step % 5), 0.14, 0.18, 0, cur_w, cur_h);
+            rect_at(sc + 1 * MB_INST, px, 0, cur_w - px, 250, 5, 0.08, 0.08, 0.09, tid_v, cur_w, cur_h);
             sc[1 * MB_INST + 6] = 1.0f;
             sc[1 * MB_INST + 7] = 10.0f;
             sc[1 * MB_INST + 11] = 0.94f;

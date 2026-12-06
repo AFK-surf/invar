@@ -3366,6 +3366,7 @@ typedef struct {
   Grab grab;
   double key[7];
   int valid;
+  int tid;
   unsigned used;
   uint64_t gen;
 } GlassSlot;
@@ -4095,7 +4096,10 @@ static void slots_invalidate_layer(int32_t layer_id) {
 }
 
 static void slots_drop_textures(void) {
-  for (int i = 0; i < MB_GLASS_SLOTS; i++) slot_bt[i] = nil;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    slot_bt[i] = nil;
+    slots[i].tid = 0;
+  }
 }
 
 static void glass_free(void) {
@@ -4106,6 +4110,7 @@ static void glass_free(void) {
   bl_w = bl_h = 0;
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     slot_bt[i] = nil;
+    slots[i].tid = 0;
     free(slots[i].under);
     slots[i].under = NULL;
     slots[i].under_cap = slots[i].under_n = 0;
@@ -4696,6 +4701,7 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
     if (victim < 0) break;
     slot_bt[victim] = nil;
     slots[victim].valid = 0;
+    slots[victim].tid = 0;
   }
 }
 
@@ -4723,7 +4729,7 @@ static void blur_ready(const Grab *m, int tw, int th) {
 // byte the same; and the grab blurred straight into it (blur_into): no copy after, no level's texture given away.
 // Its index.
 static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, unsigned frame_clock,
-                     uint32_t pinned) {
+                     uint32_t pinned, int tid) {
   blur_ready(m, (int)target.width, (int)target.height);
   id<MTLTexture> L = grab_blurred(m);
   int lw[4], lh[4];
@@ -4745,12 +4751,14 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
   int level_size = full_size || (L_area <= 2 * b_area && glass_tex_bytes(L) <= MB_GLASS_CACHE_MAX_BYTES);
   pinned |= donor_slot_mask;
   int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
+  int t_same = -1, t_same_any = -1, same_tid_cnt = 0;
   for (int j = 0; j < MB_GLASS_SLOTS; j++) {
+    int has_bt = slot_bt[j] != nil;
+    if (tid != 0 && slots[j].valid && has_bt && slots[j].tid == tid) same_tid_cnt++;
     // (a donor's slot, the words it serves still to draw this pass, or one pinned: kept)
     if (pinned & (1u << j)) continue;
     if (fallback < 0 || slots[j].used < slots[fallback].used) fallback = j;
     if (slots[j].used > frame_clock) continue;
-    int has_bt = slot_bt[j] != nil;
     int reuse_tex = 0;
     if (level_size) {
       reuse_tex = has_bt && (int)slot_bt[j].width == Lw && (int)slot_bt[j].height == Lh && slot_bt[j].pixelFormat == fmt;
@@ -4766,15 +4774,27 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
       } else {
         if (t3 < 0) t3 = j;
       }
-    } else if (reuse_tex) {
-      if (t2 < 0 || slots[j].used < slots[t2].used) t2 = j;
+    } else {
+      if (reuse_tex) {
+        if (t2 < 0 || slots[j].used < slots[t2].used) t2 = j;
+        if (tid != 0 && slots[j].tid == tid && (t_same < 0 || slots[j].used < slots[t_same].used)) t_same = j;
+      }
+      if (tid != 0 && slots[j].tid == tid && (t_same_any < 0 || slots[j].used < slots[t_same_any].used)) t_same_any = j;
     }
     if (t4 < 0 || slots[j].used < slots[t4].used) t4 = j;
   }
   size_t alloc_bytes = level_size ? glass_tex_bytes(L)
                                   : (size_t)bw * (size_t)bh * (fmt == MTLPixelFormatRGBA16Float ? 8u : 4u);
   int over_budget = slots_total_bytes() + alloc_bytes > MB_GLASS_CACHE_MAX_BYTES;
-  int i = t0 >= 0 ? t0 : (over_budget && t2 >= 0) ? t2 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
+  int i = t0 >= 0 ? t0
+        : (same_tid_cnt >= 3 && t_same >= 0) ? t_same
+        : (over_budget && t2 >= 0) ? t2
+        : (same_tid_cnt >= 3 && t_same_any >= 0) ? t_same_any
+        : t1 >= 0 ? t1
+        : t2 >= 0 ? t2
+        : t3 >= 0 ? t3
+        : t4 >= 0 ? t4
+        : fallback;
   if (i < 0) {
     // (every slot pinned: unreachable under the lookahead's pin cap, MB_GLASS_SLOTS - MB_MAX_DONORS - 1; a donor's kept)
     for (int j = 0; j < MB_GLASS_SLOTS; j++) {
@@ -4794,6 +4814,7 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
                (int)slot_bt[i].height >= gh && (size_t)slot_bt[i].width * (size_t)slot_bt[i].height <= 2 * b_area)) {
     slot_bt[i] = level_tex(fmt, bw, bh);
   }
+  slots[i].tid = tid;
   blur_into(cb, target, m, slot_bt[i]);
   uint32_t was = lookahead_slot_mask;
   lookahead_slot_mask |= pinned;
@@ -5249,7 +5270,7 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
     int rebl = 0;
     if (sj < 0 || !slot_bt[sj]) {
       rebl = 1;
-      sj = slot_blur(cb, target, &gg->gm, frame_clock, lookahead_slot_mask | between);
+      sj = slot_blur(cb, target, &gg->gm, frame_clock, lookahead_slot_mask | between, gg->tid);
       if (known_j && !encode_missing) slot_keep(sj, &gg->gm, key);
       slots[sj].used = ++slots_clock;
       lookahead_made++;
@@ -5820,7 +5841,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           }
         } else if (shows) {
           [enc endEncoding];
-          slot = slot_blur(cb, cur_target, &m, frame_clock, 0);
+          slot = slot_blur(cb, cur_target, &m, frame_clock, 0, tid);
           // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not
           // kept to be shown again as theirs)
           if (known && !encode_missing) slot_keep(slot, &m, key);
