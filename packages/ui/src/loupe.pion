@@ -98,6 +98,11 @@ fn Ctx::view_magnified(self : Ctx, c : view::Content, x : Double, y : Double, s 
   // (what lies round the point as it is laid out, its zoom's; drawn as large as its look's scale has it too)
   let (qx0, qy0) = (sx - lw / 2.0 / z, sy - lh / 2.0 / z)
   let (qx1, qy1) = (sx + lw / 2.0 / z, sy + lh / 2.0 / z)
+  let qx0f = qx0.to_float()
+  let qy0f = qy0.to_float()
+  let qx1f = qx1.to_float()
+  let qy1f = qy1.to_float()
+  let af = a.to_float()
   let i0 = self.ninst
   for k in 0..<own {
     let b = k * inst_size
@@ -106,13 +111,13 @@ fn Ctx::view_magnified(self : Ctx, c : view::Content, x : Double, y : Double, s 
     // (what punches through: left out; so too what is over everything as a window of its own over the app's is (a
     // field's handles, Ctx::paint_top: Android's are popups, which its Magnifier does not see): cut by the loupe's
     // edge, half a handle's drop came in it)
-    if kind == 9.0 || in_tops(k) {
+    if kind == 9.0f || in_tops(k) {
       continue
     }
-    if ia[b] > qx1 || ia[b + 1] > qy1 || ia[b] + ia[b + 2] < qx0 || ia[b + 1] + ia[b + 3] < qy0 {
+    if ia[b] > qx1f || ia[b + 1] > qy1f || ia[b] + ia[b + 2] < qx0f || ia[b + 1] + ia[b + 3] < qy0f {
       continue
     }
-    if ia[b + 16] > qx1 || ia[b + 17] > qy1 || ia[b + 18] < qx0 || ia[b + 19] < qy0 {
+    if ia[b + 16] > qx1f || ia[b + 17] > qy1f || ia[b + 18] < qx0f || ia[b + 19] < qy0f {
       continue
     }
     while (self.ninst + 2) * inst_size > self.inst.length() {
@@ -121,25 +126,25 @@ fn Ctx::view_magnified(self : Ctx, c : view::Content, x : Double, y : Double, s 
     let ia = self.inst
     let d = self.ninst * inst_size
     ia.blit_to(ia, len=inst_size, src_offset=b, dst_offset=d)
-    if kind == 5.0 || kind == 6.0 {
+    if kind == 5.0f || kind == 6.0f {
       // glass as the ground of its tint (a rect's alpha where glass has its opacity, 15): what it frosts is under it,
       // copied at its own size
-      ia[d + 5] = 0.0
+      ia[d + 5] = 0.0f
       ia[d + 11] = ia[d + 15]
       for j in [6, 7, 12, 13, 14, 15, 20, 21, 22, 23] {
-        ia[d + j] = 0.0
+        ia[d + j] = 0.0f
       }
     }
-    if kind == 7.0 {
+    if kind == 7.0f {
       // a glyph in adaptive glass (a composer's words) as a glyph of its own ink: what the renderer would ink it by
       // is the glass under it, which the loupe does not copy; left out, the words picked in a glass field never
       // showed in it, only what is picked's ground and the handle
-      ia[d + 5] = 1.0
+      ia[d + 5] = 1.0f
       for j in [21, 22, 23] {
-        ia[d + j] = 0.0
+        ia[d + j] = 0.0f
       }
     }
-    ia[d + 11] = ia[d + 11] * a
+    ia[d + 11] = ia[d + 11] * af
     self.ninst = self.ninst + 1
   }
   // larger about where it reads, in the box, cut to the clip it is painted in (its own)

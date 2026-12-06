@@ -655,7 +655,7 @@ test "film_picture_progressive_scroll_edge_no_side_bleed" {
 }
 
 fn film_test_push_inst(
-  buf : FixedArray[Double],
+  buf : FixedArray[Float],
   n : Int,
   x : Double, y : Double, w : Double, h : Double, radius : Double,
   kind : Double, p6 : Double, p7 : Double,
@@ -665,14 +665,14 @@ fn film_test_push_inst(
 ) -> Int {
   let o = n * 60
   let mut i = 0
-  while i < 60 { buf[o + i] = 0.0; i += 1 }
-  buf[o + 0] = x; buf[o + 1] = y; buf[o + 2] = w; buf[o + 3] = h
-  buf[o + 4] = radius; buf[o + 5] = kind; buf[o + 6] = p6; buf[o + 7] = p7
-  buf[o + 8] = r; buf[o + 9] = g; buf[o + 10] = b; buf[o + 11] = a
-  buf[o + 12] = c2a; buf[o + 13] = c2b; buf[o + 14] = c2c; buf[o + 15] = c2d
-  buf[o + 16] = 0.0; buf[o + 17] = 0.0; buf[o + 18] = 1.0e9; buf[o + 19] = 1.0e9
-  buf[o + 20] = tex_id; buf[o + 21] = pad1; buf[o + 22] = pad2; buf[o + 23] = pad3
-  buf[o + 36] = radius; buf[o + 37] = radius; buf[o + 38] = radius; buf[o + 39] = radius
+  while i < 60 { buf[o + i] = 0.0f; i += 1 }
+  buf[o + 0] = x.to_float(); buf[o + 1] = y.to_float(); buf[o + 2] = w.to_float(); buf[o + 3] = h.to_float()
+  buf[o + 4] = radius.to_float(); buf[o + 5] = kind.to_float(); buf[o + 6] = p6.to_float(); buf[o + 7] = p7.to_float()
+  buf[o + 8] = r.to_float(); buf[o + 9] = g.to_float(); buf[o + 10] = b.to_float(); buf[o + 11] = a.to_float()
+  buf[o + 12] = c2a.to_float(); buf[o + 13] = c2b.to_float(); buf[o + 14] = c2c.to_float(); buf[o + 15] = c2d.to_float()
+  buf[o + 16] = 0.0f; buf[o + 17] = 0.0f; buf[o + 18] = 1.0e9f; buf[o + 19] = 1.0e9f
+  buf[o + 20] = tex_id.to_float(); buf[o + 21] = pad1.to_float(); buf[o + 22] = pad2.to_float(); buf[o + 23] = pad3.to_float()
+  buf[o + 36] = radius.to_float(); buf[o + 37] = radius.to_float(); buf[o + 38] = radius.to_float(); buf[o + 39] = radius.to_float()
   n + 1
 }
 
@@ -682,7 +682,7 @@ test "liquid glass v11d light external edge reflection and native-view hole tran
 
   // 1. Light liquid glass panel (blur=14, 0xFDFCFD80) above vivid green/purple external blocks reflects them at its bottom edge.
   debug_assert(init_offscreen(280.0, 220.0, 2.0), "init_offscreen v11d")
-  let inst_v = FixedArray::make(6 * 60, 0.0)
+  let inst_v = FixedArray::make(6 * 60, 0.0f)
   let mut nv = 0
   nv = film_test_push_inst(inst_v, nv, 0.0, 0.0, 280.0, 220.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   // Green block 10pt below left half, purple block 10pt below right half
@@ -706,7 +706,7 @@ test "liquid glass v11d light external edge reflection and native-view hole tran
 
   // 2. Kind == 6 liquid glass over kind == 9 native-view hole produces translucent premultiplied RGBA (rgb <= a, a in 132..156).
   debug_assert(init_offscreen(200.0, 150.0, 2.0), "init_offscreen hole")
-  let inst_h = FixedArray::make(2 * 60, 0.0)
+  let inst_h = FixedArray::make(2 * 60, 0.0f)
   let mut nh = 0
   nh = film_test_push_inst(inst_h, nh, 0.0, 0.0, 200.0, 150.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 8388615.0, 0.0, 0.0, 0.0)
   nh = film_test_push_inst(inst_h, nh, 20.0, 30.0, 160.0, 80.0, 24.0, 6.0, 1.0, 14.0, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, 0.6, 20.0, 0.0, 1.0, -390.0, 16.0, 0.0, 0.0)
@@ -1528,20 +1528,20 @@ test "film_picture_renders_ride_group_cached_list_rows" {
   let sc = ui::Scene::new()
   // Header (slot 0) spanning 2 instances (slots 0..1) + 1 regular rect (slot 2).
   let total_insts = 3
-  sc.inst = FixedArray::make(total_insts * inst_size, 0.0)
+  sc.inst = FixedArray::make(total_insts * inst_size, 0.0f)
   sc.ninst = total_insts
-  sc.inst[5] = 13.0 // kind = ride-group header
-  sc.inst[12] = 7.0 // group id
-  sc.inst[13] = 0.0 // first
-  sc.inst[14] = 2.0 // span = 2 (header + 1 unwritten placeholder slot)
+  sc.inst[5] = 13.0f // kind = ride-group header
+  sc.inst[12] = 7.0f // group id
+  sc.inst[13] = 0.0f // first
+  sc.inst[14] = 2.0f // span = 2 (header + 1 unwritten placeholder slot)
   // Seed slot 1 (unwritten placeholder) with stale live-stream texture id and non-zero garbage.
-  sc.inst[inst_size + 0] = 99.0
-  sc.inst[inst_size + 20] = (hostapi::stream_tex_base + 5).to_double()
+  sc.inst[inst_size + 0] = 99.0f
+  sc.inst[inst_size + 20] = (hostapi::stream_tex_base + 5).to_float()
   // Slot 2: regular kind == 0 rect with unset clip (0,0,0,0).
   let b2 = 2 * inst_size
-  sc.inst[b2 + 2] = 50.0
-  sc.inst[b2 + 3] = 20.0
-  sc.inst[b2 + 5] = 0.0
+  sc.inst[b2 + 2] = 50.0f
+  sc.inst[b2 + 3] = 20.0f
+  sc.inst[b2 + 5] = 0.0f
   debug_assert(
     !has_live_stream_instance(sc.inst, total_insts),
     "has_live_stream_instance must skip kind == 13 unwritten placeholder slots",

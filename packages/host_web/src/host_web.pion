@@ -548,7 +548,7 @@ pub fn web_host() -> hostapi::Host {
   h.face_set_ligatures = fn(face : Int, on : Bool) -> Unit { mb_web_face_set_ligatures(face, if on { 1 } else { 0 }) }
 
   // Presentation & WebGL2 glass
-  h.present = fn(buf : FixedArray[Double], count : Int, r : Double, g : Double, b : Double) -> Unit {
+  h.present = fn(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Unit {
     mb_web_present(array_data_ptr(buf), count, r, g, b)
   }
   h.rn_dirty = fn(x : Double, y : Double, w : Double, h_px : Double) -> Unit {
@@ -908,7 +908,7 @@ pub fn web_host_ext() -> hostapi::HostExt {
   ext.wake_now = fn() -> Unit { mb_web_wake_now() }
   ext.back_enabled_for = fn(wid : Int, on : Bool) -> Unit { mb_web_back_enabled_for(wid, if on { 1 } else { 0 }) }
   ext.layer_supported = fn() -> Bool { web_layer_supported() != 0 }
-  ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : FixedArray[Double], count : Int) -> Bool {
+  ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : FixedArray[Float], count : Int) -> Bool {
     if count < 0 || (count > 0 && inst.length() < count * 60) {
       return false
     }

@@ -105,6 +105,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
     if (!mem || !p || count <= 0) return new Float64Array(0);
     return new Float64Array(mem.buffer, p, count);
   };
+  const f32View = (ptr, count) => {
+    const mem = rt.getMemory();
+    const p = Number(ptr);
+    if (!mem || !p || count <= 0) return new Float32Array(0);
+    return new Float32Array(mem.buffer, p, count);
+  };
   const u8Slice = (ptr, len) => {
     const mem = rt.getMemory();
     const p = Number(ptr), n = Number(len);
@@ -1380,11 +1386,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (H && H.faceSetLigatures) H.faceSetLigatures(face | 0, (on | 0) !== 0);
     },
 
-    // Zero-copy direct Float64Array view over Pion Array[Double] linear memory buffer!
+    // Zero-copy direct Float32Array view over Pion FixedArray[Float] linear memory buffer!
     mb_web_present(bufPtr, count, r, g, b) {
       const H = host();
       const n = count | 0;
-      const view = f64View(bufPtr, n * INST);
+      const view = f32View(bufPtr, n * INST);
       H.present(view, n, r, g, b);
     },
     mb_web_dirty(x, y, w, h) {
@@ -1403,7 +1409,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (!H || !H.layerRender) return 0;
       const n = count | 0;
-      const view = f64View(ptr, n * INST);
+      const view = f32View(ptr, n * INST);
       return H.layerRender(id | 0, physW | 0, physH | 0, scale, view, n) ? 1 : 0;
     },
     mb_web_layer_destroy(id) {

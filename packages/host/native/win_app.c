@@ -2348,7 +2348,7 @@ void mb_host_wake_after(double ms) {
 }
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
-void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
+void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // Always exit active-paint mode and flush deferred subpixel prewarm even when the window is hidden/minimized.
   mb_text_flush_ahead();
   // (a frame built while the window is not shown: nothing of it on the screen)

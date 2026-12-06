@@ -87,8 +87,8 @@ void mb_render_set_sizing(int on);
 // pw, ph: the client area in pixels; w, h: the same in points
 void mb_render_set_size(int pw, int ph, double w, double h, double scale);
 // 1 when presented (0: nothing drawn, no swap chain, or identical flip+DComp frame skipped)
-int mb_render_present(const double *inst, int32_t count, double r, double g, double b);
-int mb_render_present_opts(const double *inst, int32_t count, double r, double g, double b, int must_present);
+int mb_render_present(const float *inst, int32_t count, double r, double g, double b);
+int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present);
 void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(int wid);
 int mb_render_adaptive_step(int wid);
@@ -101,7 +101,7 @@ int mb_render_snapshot(const wchar_t *path);
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out);
 // draws instances never presented (a shot's) as a frame is, but `scale` pixels a point into a picture of their own
 // w × h, and reads its pixels as mb_render_drawn_pixels does the frame's; 1 when read
-int32_t mb_render_pixels_of(const double *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
+int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
                             int32_t h, moonbit_bytes_t out);
 // what the screen shows of the window's client area, as a PNG
 int mb_screen_snapshot(void *hwnd, const wchar_t *path);
@@ -149,7 +149,7 @@ int mb_clipboard_image_prepare(const void *data, size_t n, HGLOBAL *out_png, HGL
 // INVAR-EXT: offscreen retained layer textures
 #define MB_LAYER_TEX 12582912
 int32_t mb_host_layer_supported(void);
-int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst, int32_t count);
+int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count);
 void mb_host_layer_destroy(int32_t id);
 int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len);
 int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl);

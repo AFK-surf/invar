@@ -133,10 +133,10 @@ static int failed = 0;
     }                                                                    \
   } while (0)
 
-static void fill_rect_instances(double *inst, int count) {
-  memset(inst, 0, (size_t)count * MB_INST * sizeof(double));
+static void fill_rect_instances(float *inst, int count) {
+  memset(inst, 0, (size_t)count * MB_INST * sizeof(float));
   for (int i = 0; i < count; i++) {
-    double *p = inst + (size_t)i * MB_INST;
+    float *p = inst + (size_t)i * MB_INST;
     p[0] = (double)(i % 32);
     p[1] = (double)(i / 32);
     p[2] = 8.0;
@@ -201,9 +201,9 @@ static void test_frame_late_logic(void) {
   CHECK(mb_frame_late_from_target(100.0, 116.67) > 16.0);
 }
 
-static void fill_p0_rect(double *p, double x, double y, double w, double h, double kind, double r, double g, double b,
+static void fill_p0_rect(float *p, double x, double y, double w, double h, double kind, double r, double g, double b,
                          double a, double grp) {
-  memset(p, 0, MB_INST * sizeof(double));
+  memset(p, 0, MB_INST * sizeof(float));
   p[0] = x;
   p[1] = y;
   p[2] = w;
@@ -272,7 +272,7 @@ static void test_partial_redraw_cull(void) {
   fb_h = H;
   const int N_GRID = 180;
   const int TOTAL = N_GRID + 5;  // 180 rects + 1 frosted glass + 1 lens (head + child) + 1 path + 1 segment
-  double *sc = (double *)calloc((size_t)TOTAL * MB_INST, sizeof(double));
+  float *sc = (float *)calloc((size_t)TOTAL * MB_INST, sizeof(float));
   CHECK(sc != NULL);
   if (!sc) return;
   int idx = 0;
@@ -305,7 +305,7 @@ static void test_partial_redraw_cull(void) {
   sc[(size_t)path_idx * MB_INST + 12] = 0.0;
   sc[(size_t)path_idx * MB_INST + 13] = 4.0;
   int seg_idx = idx++;
-  double *sd = sc + (size_t)seg_idx * MB_INST;
+  float *sd = sc + (size_t)seg_idx * MB_INST;
   sd[5] = 12.0;
   sd[0] = 0.0; sd[1] = 0.0; sd[2] = 1.0; sd[3] = 0.0;
   sd[8] = 1.0; sd[9] = 0.0; sd[10] = 1.0; sd[11] = 1.0;
@@ -383,7 +383,7 @@ static void test_partial_redraw_cull(void) {
   // reads the backdrop and glass state lens B leaves bound, so lens B is drawn too. Both: the same pixels as whole.
   {
     const int LT = 7;
-    double *lc = (double *)calloc((size_t)LT * MB_INST, sizeof(double));
+    float *lc = (float *)calloc((size_t)LT * MB_INST, sizeof(float));
     CHECK(lc != NULL);
     if (lc) {
       // 0: frosted glass at the top, outside every part (its capture [3, 43] x [-1, 21])
@@ -493,7 +493,7 @@ static void test_bare_veil_donor(void) {
   memset(cover, 255, sizeof cover);
   mb_atlas_upload(0, 0, 16, 16, cover);
   enum { N = 6 };
-  double sc[N * MB_INST];
+  float sc[N * MB_INST];
   fill_p0_rect(sc + 0 * MB_INST, 0, 0, 128, 128, 0, 1.0, 1.0, 1.0, 1.0, 0.0);      // white page
   fill_p0_rect(sc + 1 * MB_INST, 0, 0, 128, 40, 0, 0.02, 0.02, 0.03, 1.0, 0.0);    // dark band under the bar
   fill_p0_rect(sc + 2 * MB_INST, 0, 0, 128, 36, 5, 0.0, 0.0, 0.0, 0.0, -601.0);    // scroll edge: the donor
@@ -560,7 +560,7 @@ static void test_bare_veil_donor(void) {
   fb_h = saved_fb_h;
 }
 
-static uint8_t *render_rgba_pixels_of(const double *inst, int32_t count, double r, double g, double b, double scale,
+static uint8_t *render_rgba_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale,
                                       int pw, int ph) {
   size_t bytes = (size_t)pw * (size_t)ph * 4u;
   uint8_t *out = (uint8_t *)calloc(1, bytes);
@@ -671,7 +671,7 @@ static void test_stream_hole_glass_blur(void) {
   test_stream_hook_n = 1;
   glass_free();
 
-  double lh[2 * MB_INST];
+  float lh[2 * MB_INST];
   fill_p0_rect(lh, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
   lh[12] = 0.0; lh[13] = 0.0; lh[14] = 1.0; lh[15] = 1.0;
   // Light liquid panel glass (blur = 14.0)
@@ -753,7 +753,7 @@ static void test_stream_hole_glass_blur(void) {
   test_stream_hook_n = 2;
   glass_free();
 
-  double dual[3 * MB_INST];
+  float dual[3 * MB_INST];
   fill_p0_rect(dual + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 3.0);
   dual[12] = 0.0; dual[13] = 0.0; dual[14] = 1.0; dual[15] = 1.0;
   fill_p0_rect(dual + 1 * MB_INST, 40, 80, 140, 120, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 5.0);
@@ -775,7 +775,7 @@ static void test_stream_hole_glass_blur(void) {
   }
 
   // 4. Non-video hole (vid=99 -> sid=0) and NULL-SRV stream hole keep translucent through_hole output unchanged.
-  double nv[2 * MB_INST];
+  float nv[2 * MB_INST];
   fill_p0_rect(nv, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 99.0);
   nv[12] = 0.0; nv[13] = 0.0; nv[14] = 1.0; nv[15] = 1.0;
   fill_p0_rect(nv + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -505.0);
@@ -825,7 +825,7 @@ static void test_stream_hole_glass_blur(void) {
   test_stream_hooks[0] = {7, 1, split_rb_srv, 10ULL};
   test_stream_hook_n = 1;
   glass_free();
-  double uv_crop[2 * MB_INST];
+  float uv_crop[2 * MB_INST];
   fill_p0_rect(uv_crop, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
   uv_crop[12] = 0.5; uv_crop[13] = 0.0; uv_crop[14] = 0.5; uv_crop[15] = 1.0;
   fill_p0_rect(uv_crop + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -506.0);
@@ -848,7 +848,7 @@ static void test_stream_hole_glass_blur(void) {
   test_stream_hook_n = 1;
   glass_free();
   {
-    double rh[2 * MB_INST];
+    float rh[2 * MB_INST];
     fill_p0_rect(rh + 0 * MB_INST, 60.0, 60.0, 280.0, 180.0, 9.0, 0.0, 0.0, 0.0, 0.0, (double)MB_VIEW_TEX + 7.0);
     rh[4] = 40.0;
     rh[12] = 0.0; rh[13] = 0.0; rh[14] = 1.0; rh[15] = 1.0;
@@ -897,7 +897,7 @@ static void test_stream_hole_glass_blur(void) {
 
   // 7. Per-glass-run tracking, dirty-rect extraction, rollback/commit, staleness, wildcard overflow, and MB_LAYER_TEX isolation.
   {
-    double tr[3 * MB_INST];
+    float tr[3 * MB_INST];
     fill_p0_rect(tr + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
     fill_p0_rect(tr + 1 * MB_INST, 40, 20, 320, 48, 6, 1.0, 1.0, 1.0, 0.5, -508.0);
     tr[1 * MB_INST + 7] = 14.0;
@@ -968,7 +968,7 @@ static void test_stream_hole_glass_blur(void) {
       test_stream_hooks[k] = {100 + k, 200 + k, stripe_srv, 1ULL};
     }
     test_stream_hook_n = 17;
-    double ov[34 * MB_INST];
+    float ov[34 * MB_INST];
     for (int k = 0; k < 17; k++) {
       double x = (double)(k * 16);
       fill_p0_rect(ov + (size_t)(k * 2) * MB_INST, x, 0.0, 12.0, 12.0, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + (double)(100 + k));
@@ -1015,7 +1015,7 @@ static int valid_slots(void) {
 
 // Two rects (left red-ish `under_r`, right blue) under frosted glass across their seam (blur `blur` pt), on a
 // 200 × 150 pt page; `extra` (kind, tid) one more instance under the glass when kind >= 0.
-static int glass_scene(double *inst, double under_r, double blur, double gx, double gy, double gw, double gh,
+static int glass_scene(float *inst, double under_r, double blur, double gx, double gy, double gw, double gh,
                        int extra_kind, double extra_tid) {
   int n = 0;
   fill_p0_rect(inst + (size_t)n * MB_INST, 0, 0, 100, 150, 0, under_r, 0.1, 0.1, 1.0, 0.0);
@@ -1064,11 +1064,11 @@ static void check_seam_blurred(const uint8_t *px, int pw, const char *label) {
 }
 
 // The scene drawn on a transparent window's canvas (encode's clear_win 1), as mb_render_pixels_of draws otherwise.
-static int render_clear(const double *inst, int32_t count, double scale, int pw, int ph) {
+static int render_clear(const float *inst, int32_t count, double scale, int pw, int ph) {
   size_t n = (size_t)count * MB_INST;
   float *f = (float *)malloc(n * sizeof(float));
   if (!f) return 0;
-  for (size_t i = 0; i < n; i++) f[i] = (float)inst[i];
+  memcpy(f, inst, n * sizeof(float));
   float bg[3] = {1.0f, 1.0f, 1.0f};
   double kw = vw, kh = vh, ks = vscale;
   vscale = scale;
@@ -1093,7 +1093,7 @@ static int render_clear(const double *inst, int32_t count, double scale, int pw,
 static void test_glass_slots(void) {
   const int PW = 400, PH = 300;
   const double S = 2.0;
-  static double inst[8 * MB_INST];
+  static float inst[8 * MB_INST];
   glass_free();
   test_stream_hooks_reset();
 
@@ -1372,7 +1372,7 @@ static void test_atlas_flush_and_gpu_time(void) {
   gpu_q_ensure();
   printf("win_vbuf: gpu queries %s\n", gpu_q_ok ? "made" : "not had (-1)");
   if (gpu_q_ok) {
-    static double ginst[4 * MB_INST];
+    static float ginst[4 * MB_INST];
     fill_rect_instances(ginst, 4);
     for (int i = 0; i < MB_GPU_Q_SLOTS + 2; i++) CHECK(submit(ginst, 4, 1.0, 1.0, 1.0) == 1);
     ctx->Flush();
@@ -1400,7 +1400,7 @@ int main(void) {
   CHECK(dev != NULL && ctx != NULL && rtv != NULL);
   if (!dev || !ctx || !rtv) return 1;
 
-  static double inst[128 * MB_INST];
+  static float inst[128 * MB_INST];
   static float finst[128 * MB_INST];
   fill_rect_instances(inst, 128);
   for (int i = 0; i < 128 * MB_INST; i++) finst[i] = (float)inst[i];
@@ -1463,15 +1463,15 @@ int main(void) {
 
   // 7. Multi-window vertex-buffer isolation: window 1's submit() must not clobber window 0's vbuf or ground slot
   //    used by subsequent partial redraws (mb_render_adaptive_step).
-  static double win0_inst[32 * MB_INST];
+  static float win0_inst[32 * MB_INST];
   memset(win0_inst, 0, sizeof win0_inst);
   for (int i = 0; i < 32; i++) {
-    double *p = win0_inst + (size_t)i * MB_INST;
+    float *p = win0_inst + (size_t)i * MB_INST;
     p[16] = -1e9; p[17] = -1e9; p[18] = 1e9; p[19] = 1e9;
   }
   {
     // Place a bright green quad at slot 24 (well past window 1's instance count).
-    double *g = win0_inst + (size_t)24 * MB_INST;
+    float *g = win0_inst + (size_t)24 * MB_INST;
     g[0] = 20.0; g[1] = 20.0; g[2] = 40.0; g[3] = 40.0;
     g[8] = 0.0; g[9] = 1.0; g[10] = 0.0; g[11] = 1.0;
   }
@@ -1493,10 +1493,10 @@ int main(void) {
   render_win_fresh(rw);
   rtv = win1_rtv;
   fb_w = 128; fb_h = 128; vw = 128.0; vh = 128.0; vscale = 1.0;
-  static double win1_inst[2 * MB_INST];
+  static float win1_inst[2 * MB_INST];
   memset(win1_inst, 0, sizeof win1_inst);
   for (int i = 0; i < 2; i++) {
-    double *p = win1_inst + (size_t)i * MB_INST;
+    float *p = win1_inst + (size_t)i * MB_INST;
     p[0] = 0.0; p[1] = 0.0; p[2] = 128.0; p[3] = 128.0;
     p[8] = 0.0; p[9] = 0.0; p[10] = 1.0; p[11] = 1.0;
     p[16] = -1e9; p[17] = -1e9; p[18] = 1e9; p[19] = 1e9;
@@ -1708,24 +1708,24 @@ int main(void) {
 
   // Scene with an atlas quad (kind 3) on the left [8..56, 8..56] covered by frosted glass (kind 5) [12..52, 12..52]
   // and a small cursor rect on the right [96..104, 16..32].
-  static double glass_scene[3 * MB_INST];
+  static float glass_scene[3 * MB_INST];
   memset(glass_scene, 0, sizeof glass_scene);
   {
     // [0]: atlas color quad on the left, sampling atlas texels (0, 0, 16, 16)
-    double *a = glass_scene + 0 * MB_INST;
+    float *a = glass_scene + 0 * MB_INST;
     a[0] = 8.0; a[1] = 8.0; a[2] = 48.0; a[3] = 48.0;
     a[5] = 3.0;
     a[8] = 1.0; a[9] = 1.0; a[10] = 1.0; a[11] = 1.0;
     a[12] = 0.0; a[13] = 0.0; a[14] = 16.0; a[15] = 16.0;
     a[16] = -1e9; a[17] = -1e9; a[18] = 1e9; a[19] = 1e9;
     // [1]: right-side cursor rect (x in [112..120], strictly outside glass blur dependency x <= 84 + 14 = 98)
-    double *c = glass_scene + 1 * MB_INST;
+    float *c = glass_scene + 1 * MB_INST;
     c[0] = 112.0; c[1] = 16.0; c[2] = 8.0; c[3] = 16.0;
     c[5] = 0.0;
     c[8] = 1.0; c[9] = 1.0; c[10] = 0.0; c[11] = 1.0;
     c[16] = -1e9; c[17] = -1e9; c[18] = 1e9; c[19] = 1e9;
     // [2]: opaque frosted glass (g[6]=sat 1.0, g[15]=opacity 1.0) covering left atlas quad [12..56] and bare bg [56..84]
-    double *g = glass_scene + 2 * MB_INST;
+    float *g = glass_scene + 2 * MB_INST;
     g[0] = 12.0; g[1] = 12.0; g[2] = 72.0; g[3] = 40.0;
     g[4] = 4.0; g[5] = 5.0; g[6] = 1.0; g[7] = 4.0;
     g[8] = 1.0; g[9] = 1.0; g[10] = 1.0; g[11] = 0.15;
@@ -1972,10 +1972,10 @@ int main(void) {
     CHECK(atlas_pages_n == 1 && mb_host_atlas_pages_now(0) == 1);
     CHECK(mb_host_atlas_pages_most(0) >= 2 && mb_host_atlas_pages_most(1) == 1);
     CHECK(!mb_atlas_fits(0, side, 16, 16) && mb_atlas_fits(0, 0, 16, 16));
-    static double pages_scene[2 * MB_INST];
+    static float pages_scene[2 * MB_INST];
     memset(pages_scene, 0, sizeof pages_scene);
     for (int i = 0; i < 2; i++) {
-      double *q = pages_scene + i * MB_INST;
+      float *q = pages_scene + i * MB_INST;
       q[0] = 8.0 + 56.0 * i; q[1] = 8.0; q[2] = 48.0; q[3] = 48.0;
       q[5] = 3.0;
       q[8] = 1.0; q[9] = 1.0; q[10] = 1.0; q[11] = 1.0;
@@ -2051,13 +2051,13 @@ int main(void) {
   // 18b. MB_VIEW_TEX hole and MB_LAYER_TEX kind==4 layer do not pollute shown_streams or last_has_images;
   //      stream-glass same_as_shown skips while seq is steady and wakes on mb_render_stream_presented.
   {
-    double lrect[MB_INST];
+    float lrect[MB_INST];
     fill_p0_rect(lrect, 0.0, 0.0, 16.0, 16.0, 0.0, 0.9, 0.1, 0.1, 1.0, 0.0);
     CHECK(mb_host_layer_render(41, 16, 16, 1.0, lrect, 1) == 1);
     test_stream_hooks_reset();
     test_stream_hooks[0] = {7, 1, NULL, 1ULL};
     test_stream_hook_n = 1;
-    static double vh_scene[3 * MB_INST];
+    static float vh_scene[3 * MB_INST];
     fill_p0_rect(vh_scene + 0 * MB_INST, 0.0, 0.0, 128.0, 128.0, 9.0, 0.0, 0.0, 0.0, 0.0, (double)MB_VIEW_TEX + 7.0);
     fill_p0_rect(vh_scene + 1 * MB_INST, 10.0, 10.0, 80.0, 40.0, 5.0, 1.0, 1.0, 1.0, 0.35, -520.0);
     vh_scene[1 * MB_INST + 6] = 1.0;
@@ -2081,10 +2081,10 @@ int main(void) {
   // 18c. Retained offscreen layer in-place re-render and destroy invalidate shown_ok/canvas_ok/off_ok
   //      so identical kind==4 + MB_LAYER_TEX instances never hit stale same_as_shown skip.
   {
-    double lrect[MB_INST];
+    float lrect[MB_INST];
     fill_p0_rect(lrect, 0.0, 0.0, 16.0, 16.0, 0.0, 0.95, 0.05, 0.05, 1.0, 0.0);
     CHECK(mb_host_layer_render(42, 16, 16, 1.0, lrect, 1) == 1);
-    static double layer_scene[MB_INST];
+    static float layer_scene[MB_INST];
     fill_p0_rect(layer_scene, 8.0, 8.0, 48.0, 48.0, 4.0, 1.0, 1.0, 1.0, 1.0, (double)MB_LAYER_TEX + 42.0);
     layer_scene[12] = 0.0; layer_scene[13] = 0.0; layer_scene[14] = 1.0; layer_scene[15] = 1.0;
     CHECK(mb_render_present_opts(layer_scene, 1, 0.0, 0.0, 0.0, 1) == 1);
@@ -2136,7 +2136,7 @@ int main(void) {
         test_stream_hooks[0] = {7, 1, blk_srv, 1ULL};
         test_stream_hook_n = 1;
         mb_render_adaptive_reset();
-        static double ad_scene[2 * MB_INST];
+        static float ad_scene[2 * MB_INST];
         fill_p0_rect(ad_scene + 0 * MB_INST, 0.0, 0.0, 128.0, 128.0, 9.0, 0.0, 0.0, 0.0, 0.0, (double)MB_VIEW_TEX + 7.0);
         ad_scene[12] = 0.0; ad_scene[13] = 0.0; ad_scene[14] = 1.0; ad_scene[15] = 1.0;
         fill_p0_rect(ad_scene + 1 * MB_INST, 20.0, 20.0, 88.0, 60.0, 6.0,

@@ -97,13 +97,13 @@ fn Ctx::halo_fill(self : Ctx, at : Int, blur : Double) -> Unit {
   let b = at * inst_size
   // (nothing till it is drawn)
   let alpha = a[b + 11]
-  a[b + 11] = 0.0
+  a[b + 11] = 0.0f
   let sc = self.scale
   let glyphs : Array[(Int, Int)] = []
   let mut k = 0
   while k + 1 < gathered.length() {
     let i = gathered[k]
-    if a[i * inst_size + 2] > 0.0 && a[i * inst_size + 3] > 0.0 && a[i * inst_size + 14] >= 1.0 {
+    if a[i * inst_size + 2] > 0.0f && a[i * inst_size + 3] > 0.0f && a[i * inst_size + 14] >= 1.0f {
       glyphs.push((i, gathered[k + 1]))
     }
     k += 2
@@ -111,7 +111,7 @@ fn Ctx::halo_fill(self : Ctx, at : Int, blur : Double) -> Unit {
   if glyphs.is_empty() || halos.none || sc <= 0.0 {
     return
   }
-  let (x0, y0) = (a[glyphs[0].0 * inst_size], a[glyphs[0].0 * inst_size + 1])
+  let (x0, y0) = (a[glyphs[0].0 * inst_size].to_double(), a[glyphs[0].0 * inst_size + 1].to_double())
   let said = halo_said(a, glyphs, x0, y0, blur, sc)
   let key = match halos.keyed.get(said) {
     Some(key) => key
@@ -134,21 +134,21 @@ fn Ctx::halo_fill(self : Ctx, at : Int, blur : Double) -> Unit {
     }
   }
   guard halo_cell(key, pic, sc) is Some(g) else { return }
-  a[b] = x0 + pic.dx
-  a[b + 1] = y0 + pic.dy
-  a[b + 2] = pic.pw
-  a[b + 3] = pic.ph
+  a[b] = (x0 + pic.dx).to_float()
+  a[b + 1] = (y0 + pic.dy).to_float()
+  a[b + 2] = pic.pw.to_float()
+  a[b + 3] = pic.ph.to_float()
   a[b + 11] = alpha
-  a[b + 12] = g.u
-  a[b + 13] = g.v
-  a[b + 14] = pic.w.to_double()
-  a[b + 15] = pic.h.to_double()
+  a[b + 12] = g.u.to_float()
+  a[b + 13] = g.v.to_float()
+  a[b + 14] = pic.w.to_float()
+  a[b + 15] = pic.h.to_float()
 }
 
 ///|
 /// What a halo is of: its blur, the pixels a point, and each glyph's key and where it is drawn from the first, in its
 /// cell's pixels: the same words, look, size and scale say the same.
-fn halo_said(a : FixedArray[Double], glyphs : Array[(Int, Int)], x0 : Double, y0 : Double, blur : Double, sc : Double) -> String {
+fn halo_said(a : FixedArray[Float], glyphs : Array[(Int, Int)], x0 : Double, y0 : Double, blur : Double, sc : Double) -> String {
   let s = StringBuilder()
   let q = fn(v : Double) { (v * 64.0).round().to_int64() }
   s.write_string("\{q(blur)} \{q(sc)}")
@@ -156,7 +156,7 @@ fn halo_said(a : FixedArray[Double], glyphs : Array[(Int, Int)], x0 : Double, y0
     let (i, key) = gl
     let b = i * inst_size
     s.write_string(
-      " \{key}:\{q(a[b] - x0)},\{q(a[b + 1] - y0)},\{q(a[b + 2])},\{q(a[b + 3])},\{q(a[b + 14])},\{q(a[b + 15])}",
+      " \{key}:\{q(a[b].to_double() - x0)},\{q(a[b + 1].to_double() - y0)},\{q(a[b + 2].to_double())},\{q(a[b + 3].to_double())},\{q(a[b + 14].to_double())},\{q(a[b + 15].to_double())}",
     )
   }
   s.to_string()
@@ -186,7 +186,7 @@ fn halo_keep(key : Int, p : HaloPicture) -> Unit {
 /// The halo of `glyphs` (instance, key) drawn as `a` has them, `blur` its sigma in points, at `sc` pixels a point: the
 /// cover of their pictures as the host gives them back, added up where each is drawn, blurred. None where the host gives
 /// none (none asked again in this run: halos' `none`).
-fn halo_blurred(a : FixedArray[Double], glyphs : Array[(Int, Int)], x0 : Double, y0 : Double, blur : Double, sc : Double, said : String) -> Option[HaloPicture] {
+fn halo_blurred(a : FixedArray[Float], glyphs : Array[(Int, Int)], x0 : Double, y0 : Double, blur : Double, sc : Double, said : String) -> Option[HaloPicture] {
   // (as far as the blur reaches past them: three of its sigma)
   let m = blur * 3.0
   let mut l = 1.0e300
@@ -195,10 +195,10 @@ fn halo_blurred(a : FixedArray[Double], glyphs : Array[(Int, Int)], x0 : Double,
   let mut f = -1.0e300
   for gl in glyphs {
     let b = gl.0 * inst_size
-    l = dmin(l, a[b])
-    t = dmin(t, a[b + 1])
-    r = dmax(r, a[b] + a[b + 2])
-    f = dmax(f, a[b + 1] + a[b + 3])
+    l = dmin(l, a[b].to_double())
+    t = dmin(t, a[b + 1].to_double())
+    r = dmax(r, a[b].to_double() + a[b + 2].to_double())
+    f = dmax(f, a[b + 1].to_double() + a[b + 3].to_double())
   }
   let (l, t, r, f) = (l - m, t - m, r + m, f + m)
   // (pixels a point it is blurred at: the window's, halved while the blur is six of them or more (no more of its
@@ -222,7 +222,7 @@ fn halo_blurred(a : FixedArray[Double], glyphs : Array[(Int, Int)], x0 : Double,
     let (i, key) = gl
     let b = i * inst_size
     // (the glyph's picture as the host draws it: as many pixels as its cell)
-    let (cw, ch) = (a[b + 14].round().to_int(), a[b + 15].round().to_int())
+    let (cw, ch) = (a[b + 14].to_double().round().to_int(), a[b + 15].to_double().round().to_int())
     if cw <= 0 || ch <= 0 {
       continue
     }
@@ -233,7 +233,7 @@ fn halo_blurred(a : FixedArray[Double], glyphs : Array[(Int, Int)], x0 : Double,
       return Option::None
     }
     // (each of its pixels added where it is drawn, by how much of a pixel here it is)
-    let (gx, gy, gw, gh) = (a[b], a[b + 1], a[b + 2], a[b + 3])
+    let (gx, gy, gw, gh) = (a[b].to_double(), a[b + 1].to_double(), a[b + 2].to_double(), a[b + 3].to_double())
     let (sx, sy) = (gw / cw.to_double(), gh / ch.to_double())
     let share = sx * px * (sy * px) / 255.0
     for y in 0..<ch {

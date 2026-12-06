@@ -157,19 +157,19 @@ static void blur_ref(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
 }
 
 typedef struct {
-  double *d;
+  float *d;
   int n, cap;
   double W, H;
 } Scene;
 
-static double *add(Scene *s, double x, double y, double w, double h, int kind, double r, double g, double b,
+static float *add(Scene *s, double x, double y, double w, double h, int kind, double r, double g, double b,
                    double tid) {
   if (s->n >= s->cap) {
     s->cap = s->cap ? s->cap * 2 : 128;
-    s->d = realloc(s->d, (size_t)s->cap * MB_INST * sizeof(double));
+    s->d = realloc(s->d, (size_t)s->cap * MB_INST * sizeof(float));
   }
-  double *d = s->d + (size_t)s->n++ * MB_INST;
-  memset(d, 0, MB_INST * sizeof(double));
+  float *d = s->d + (size_t)s->n++ * MB_INST;
+  memset(d, 0, MB_INST * sizeof(float));
   d[0] = x; d[1] = y; d[2] = w; d[3] = h; d[5] = kind;
   d[8] = r; d[9] = g; d[10] = b; d[11] = 1.0;
   d[18] = s->W; d[19] = s->H;
@@ -185,25 +185,25 @@ static void page(Scene *s, double y, double bg) {
     if (yy > s->H + 40 || yy < -40) continue;
     int me = i % 3 == 0;
     double bw = 90 + (i * 41) % (int)(s->W * 0.5);
-    double *d = add(s, me ? s->W - bw - 10 : 10, yy, bw, 26, 0, me ? 0.1 : 0.85, me ? 0.45 : 0.85, me ? 0.95 : 0.9, 0);
+    float *d = add(s, me ? s->W - bw - 10 : 10, yy, bw, 26, 0, me ? 0.1 : 0.85, me ? 0.45 : 0.85, me ? 0.95 : 0.9, 0);
     d[4] = 12;
   }
 }
 
-static double *liquid(Scene *s, double x, double y, double w, double h, double blur, double tint, double tid) {
-  double *c = add(s, x, y, w, h, 6, 1, 1, 1, tid);
+static float *liquid(Scene *s, double x, double y, double w, double h, double blur, double tint, double tid) {
+  float *c = add(s, x, y, w, h, 6, 1, 1, 1, tid);
   c[4] = h * 0.5; c[6] = 1; c[7] = blur; c[11] = tint; c[14] = -1; c[15] = 1; c[21] = 4;
   return c;
 }
 
-static double *frosted(Scene *s, double x, double y, double w, double h, double blur, double tid) {
-  double *c = add(s, x, y, w, h, 5, 0.9, 0.9, 0.95, tid);
+static float *frosted(Scene *s, double x, double y, double w, double h, double blur, double tid) {
+  float *c = add(s, x, y, w, h, 5, 0.9, 0.9, 0.95, tid);
   c[4] = 10; c[6] = 1; c[7] = blur; c[11] = 0.35; c[15] = 1;
   return c;
 }
 
 static void floats_of(const Scene *s, float *f) {
-  for (int i = 0; i < s->n * MB_INST; i++) f[i] = (float)s->d[i];
+  memcpy(f, s->d, (size_t)s->n * MB_INST * sizeof(float));
 }
 
 // 1. Each kind of blur written straight into a texture of another size: the same bytes as the level it was left in.
@@ -230,7 +230,7 @@ static void test_blur_into(void) {
       for (int bi = 0; bi < 13; bi++)
         for (int ti = 0; ti < (shape == 3 ? 4 : 1); ti++) {
           Scene g = {.W = 400, .H = 300};
-          double *a = shape == 3 ? liquid(&g, 60, 40, 170, 60, blurs[bi], tints[ti], -1)
+          float *a = shape == 3 ? liquid(&g, 60, 40, 170, 60, blurs[bi], tints[ti], -1)
                                  : frosted(&g, 50, 60, 200, 120, blurs[bi], -1);
           if (shape == 1) a[7] = -blurs[bi];  // contained
           if (shape == 2) a[22] = -1;         // progressive
@@ -329,10 +329,10 @@ static void lookahead_frame(Scene *s, int variant, double y) {
   page(s, y, 0.97);
   double W = s->W, H = s->H;
   liquid(s, 12, 14, 44, 44, 2.0, 0.404, -1);
-  double *c = liquid(s, 64, 14, 44, 44, 2.0, 0.404, -1);
+  float *c = liquid(s, 64, 14, 44, 44, 2.0, 0.404, -1);
   (void)c;
   if (variant == 1) {
-    double *b = add(s, W - 110, 20, 40, 30, 0, 0.9, 0.1, 0.4, 0);
+    float *b = add(s, W - 110, 20, 40, 30, 0, 0.9, 0.1, 0.4, 0);
     b[4] = 15;
   }
   if (variant == 2) liquid(s, 30, 24, 120, 30, 3.0, 0.3, -2);
@@ -426,7 +426,7 @@ static void settle_frame(Scene *s, double band, double mark_x) {
   s->n = 0;
   add(s, 0, 0, s->W, s->H, 0, 0.97, 0.97, 0.97, 0);
   add(s, 0, 0, s->W, 110, 0, band, band, band, 0);
-  double *m = add(s, mark_x, 200, 20, 20, 0, 0.9, 0.1, 0.1, 0);
+  float *m = add(s, mark_x, 200, 20, 20, 0, 0.9, 0.1, 0.1, 0);
   m[4] = 4;
   liquid(s, 120, 30, 160, 48, 2.0, 0.404, -1);
 }
@@ -708,11 +708,11 @@ static void long_run_frame(Scene *s, int reach, double y) {
   s->n = 0;
   page(s, y, 0.97);
   for (int i = 0; i < 96; i++) {
-    double *c = add(s, 10 + (i % 8) * 22, 120 + (i / 8) * 22, 18, 18, 6, 1, 1, 1, -1);
+    float *c = add(s, 10 + (i % 8) * 22, 120 + (i / 8) * 22, 18, 18, 6, 1, 1, 1, -1);
     c[4] = 9; c[6] = 1; c[7] = 2.0; c[11] = 0.25; c[15] = 1; c[21] = 3;
   }
   if (reach) {
-    double *c = add(s, s->W - 100, s->H - 70, 18, 18, 6, 1, 1, 1, -1);
+    float *c = add(s, s->W - 100, s->H - 70, 18, 18, 6, 1, 1, 1, -1);
     c[4] = 9; c[6] = 1; c[7] = 2.0; c[11] = 0.25; c[15] = 1; c[21] = 3;
   }
   liquid(s, s->W - 150, s->H - 80, 130, 46, 3.0, 0.3, -2);
@@ -788,9 +788,9 @@ static void test_wave5b_dark_peak_and_clear_elision(void) {
       Scene s = {.W = 400, .H = 120};
       add(&s, 0, 0, 400, 120, 0, 0.01, 0.01, 0.01, 0);
       add(&s, 114.0, ys[i], 10.0, 10.0, 0, 1.0, 1.0, 1.0, 0);
-      double *g = add(&s, 30.0, 40.0, 340.0, 40.0, 6, 0.125, 0.125, 0.125, -1);
+      float *g = add(&s, 30.0, 40.0, 340.0, 40.0, 6, 0.125, 0.125, 0.125, -1);
       g[4] = 20.0; g[6] = 1.0; g[7] = 2.0; g[11] = 0.404; g[14] = -1.0; g[15] = 1.0; g[21] = 6.0;
-      double *ic = add(&s, 310.0, 52.0, 16.0, 16.0, 10, 0.68, 0.68, 0.68, 0);
+      float *ic = add(&s, 310.0, 52.0, 16.0, 16.0, 10, 0.68, 0.68, 0.68, 0);
       ic[4] = 4.0; ic[12] = 0.0; ic[13] = 0.5; ic[14] = 1.0; ic[15] = 0.5;
       ic[21] = 200.0; ic[22] = 60.0; ic[23] = 340.0;
       double tm[2];

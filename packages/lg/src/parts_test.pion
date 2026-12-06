@@ -770,7 +770,7 @@ test "lg_bar_pill_group_responds_to_global_glass_frost_and_extra_blur_while_magn
     for i in 0..<sc.ninst {
       let b = i * ui::inst_size
       if (sc.inst[b + 5] - 6.0).abs() < 0.01 {
-        let bl = sc.inst[b + 7]
+        let bl = sc.inst[b + 7].to_double()
         if bl < 0.0 {
           mag_b = bl
         } else if bl > 0.0 {

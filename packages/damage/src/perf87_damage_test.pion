@@ -11,10 +11,10 @@ fn d87_assert(cond : Bool, msg : String) -> Unit {
 }
 
 test "perf87: same_pair 8-way unroll detects single-slot changes at all 60 positions including tail" {
-  let a = FixedArray::make(inst_size * 2, 0.0)
-  let b = FixedArray::make(inst_size * 2, 0.0)
+  let a = make_floats(inst_size * 2, f0)
+  let b = make_floats(inst_size * 2, f0)
   for j in 0..<inst_size {
-    let v = (j + 1).to_double() * 0.75
+    let v = ((j + 1).to_double() * 0.75).to_float()
     a[j] = v
     b[inst_size + j] = v
   }
@@ -29,15 +29,15 @@ test "perf87: same_pair 8-way unroll detects single-slot changes at all 60 posit
 }
 
 test "perf87: same_pieces 6-segment chunk unroll matches aligned and unaligned spans" {
-  let a = FixedArray::make(inst_size * 5, 0.0)
-  let b = FixedArray::make(inst_size * 5, 0.0)
+  let a = make_floats(inst_size * 5, f0)
+  let b = make_floats(inst_size * 5, f0)
   // Fill 20 segments across 4 instances starting at seg_a = 1, seg_b = 1.
   for s in 0..<20 {
     let grp = s / 6
     let rem = s % 6
     let off = (1 + grp) * inst_size + seg_slot_at(rem) * 4
     for c in 0..<4 {
-      let v = (s * 4 + c + 1).to_double()
+      let v = Float::from_int(s * 4 + c + 1)
       a[off + c] = v
       b[off + c] = v
     }
@@ -68,7 +68,7 @@ test "perf87: same_pieces 6-segment chunk unroll matches aligned and unaligned s
 }
 
 test "perf87: Damage::pair_step 8-double fast skip detects changes in every slot 0..59" {
-  let base_a = FixedArray::make(inst_size, 0.0)
+  let base_a = make_floats(inst_size, f0)
   base_a[0] = 20.0
   base_a[1] = 30.0
   base_a[2] = 40.0
@@ -82,7 +82,7 @@ test "perf87: Damage::pair_step 8-double fast skip detects changes in every slot
     if slot == 5 {
       continue
     }
-    let b = FixedArray::make(inst_size, 0.0)
+    let b = make_floats(inst_size, f0)
     base_a.blit_to(b, len=inst_size)
     b[slot] = b[slot] + 1.0
     let d = Damage::new()
@@ -97,7 +97,7 @@ test "perf87: Damage::pair_step 8-double fast skip detects changes in every slot
 test "perf87: Damage::group_set single pass tracks glyph, box, glass, and header children" {
   let d = Damage::new()
   // Register nested group 42 first so header reach is bounded inside [20..70, 25..55].
-  let child = FixedArray::make(inst_size, 0.0)
+  let child = make_floats(inst_size, f0)
   child[0] = 22.0
   child[1] = 27.0
   child[2] = 46.0
@@ -108,7 +108,7 @@ test "perf87: Damage::group_set single pass tracks glyph, box, glass, and header
   child[18] = 300.0
   child[19] = 300.0
   d.group_set(42, child, 1)
-  let g = FixedArray::make(4 * inst_size, 0.0)
+  let g = make_floats(4 * inst_size, f0)
   // 0: glyph (kind == 1), unrotated, clipped to 0..300x0..300
   g[0] = 10.0
   g[1] = 20.0

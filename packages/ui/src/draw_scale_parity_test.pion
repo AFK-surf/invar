@@ -81,10 +81,10 @@ test "scaled multi-band kind=11 vector path stays seamless with zero inter-band 
   for i in 0..<sc.ninst {
     let b = i * inst_size
     if (sc.inst[b + 5] - 11.0).abs() < 1.0e-6 {
-      let x = sc.inst[b]
-      let y = sc.inst[b + 1]
-      let w = sc.inst[b + 2]
-      let h = sc.inst[b + 3]
+      let x = sc.inst[b].to_double()
+      let y = sc.inst[b + 1].to_double()
+      let w = sc.inst[b + 2].to_double()
+      let h = sc.inst[b + 3].to_double()
       if x < 50.0 {
         bands_1x.push((x, y, w, h))
       } else if x < 130.0 {
@@ -147,7 +147,7 @@ test "scaled liquid glass (kind=6) keeps blur radius invariant" {
     let b = i * inst_size
     if (sc.inst[b + 5] - 6.0).abs() < 1.0e-6 {
       found += 1
-      dsp_check(dsp_near(sc.inst[b + 7], 2.5, 1.0e-5), "kind=6 blur must stay 2.5 under scale(1.5), got \{sc.inst[b + 7]}")
+      dsp_check(dsp_near(sc.inst[b + 7].to_double(), 2.5, 1.0e-5), "kind=6 blur must stay 2.5 under scale(1.5), got \{sc.inst[b + 7]}")
     }
   }
   dsp_check(found == 1, "expected 1 kind=6 instance, got \{found}")
@@ -195,8 +195,8 @@ test "turn_insts_raw on pre-rotated kind=0 preserves inner clip and cancels oppo
 
   // Turn instance 0 by +0.2 about (100, 100)
   turn_insts(a, 0, 1, 0.2, 100.0, 100.0, outer)
-  dsp_check(dsp_near(a[35], 0.0, 1.0e-9), "non-screen inner clip on kind=0 must keep slot 35 == 0.0, got \{a[35]}")
-  dsp_check(dsp_near(a[32], 0.5, 1.0e-9), "composed rotation must be 0.5, got \{a[32]}")
+  dsp_check(dsp_near(a[35].to_double(), 0.0, 1.0e-5), "non-screen inner clip on kind=0 must keep slot 35 == 0.0, got \{a[35]}")
+  dsp_check(dsp_near(a[32].to_double(), 0.5, 1.0e-5), "composed rotation must be 0.5, got \{a[32]}")
 
   // Turn instance 1 by -0.3 about (120, 90) -> exact cancellation back to 0 rad + pure translation (tx, ty)
   let rot = -0.3
@@ -207,10 +207,10 @@ test "turn_insts_raw on pre-rotated kind=0 preserves inner clip and cancels oppo
   let expected_tx = -80.0 + (cb * (80.0 - px) - sb * (80.0 - py)) + px
   let expected_ty = -80.0 + (sb * (80.0 - px) + cb * (80.0 - py)) + py
   turn_insts(a, 1, 2, rot, px, py, outer)
-  dsp_check(dsp_near(a[b1 + 32], 0.0, 1.0e-9), "opposing rotation on kind=0 must cancel to 0, got \{a[b1 + 32]}")
-  dsp_check(dsp_near(a[b1 + 33], 0.0, 1.0e-9) && dsp_near(a[b1 + 34], 0.0, 1.0e-9), "cancelled kind=0 pivot must reset to 0")
-  dsp_check(dsp_near(a[b1 + 35], 0.0, 1.0e-9), "cancelled kind=0 slot 35 must reset to 0")
-  dsp_check(dsp_near(a[b1 + 0], 30.0 + expected_tx, 1.0e-9) && dsp_near(a[b1 + 1], 40.0 + expected_ty, 1.0e-9), "cancelled kind=0 rect translation mismatch")
-  dsp_check(dsp_near(a[b1 + 16], 25.0 + expected_tx, 1.0e-9) && dsp_near(a[b1 + 17], 35.0 + expected_ty, 1.0e-9), "cancelled kind=0 inner clip translation mismatch")
-  dsp_check(dsp_near(a[b1 + 52], 40.0 + expected_ty, 1.0e-9), "cancelled kind=0 fade translation mismatch")
+  dsp_check(dsp_near(a[b1 + 32].to_double(), 0.0, 1.0e-5), "opposing rotation on kind=0 must cancel to 0, got \{a[b1 + 32]}")
+  dsp_check(dsp_near(a[b1 + 33].to_double(), 0.0, 1.0e-5) && dsp_near(a[b1 + 34].to_double(), 0.0, 1.0e-5), "cancelled kind=0 pivot must reset to 0")
+  dsp_check(dsp_near(a[b1 + 35].to_double(), 0.0, 1.0e-5), "cancelled kind=0 slot 35 must reset to 0")
+  dsp_check(dsp_near(a[b1 + 0].to_double(), 30.0 + expected_tx, 1.0e-4) && dsp_near(a[b1 + 1].to_double(), 40.0 + expected_ty, 1.0e-4), "cancelled kind=0 rect translation mismatch")
+  dsp_check(dsp_near(a[b1 + 16].to_double(), 25.0 + expected_tx, 1.0e-4) && dsp_near(a[b1 + 17].to_double(), 35.0 + expected_ty, 1.0e-4), "cancelled kind=0 inner clip translation mismatch")
+  dsp_check(dsp_near(a[b1 + 52].to_double(), 40.0 + expected_ty, 1.0e-4), "cancelled kind=0 fade translation mismatch")
 }

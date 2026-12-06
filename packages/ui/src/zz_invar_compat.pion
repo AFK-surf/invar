@@ -536,7 +536,7 @@ pub fn ScenePerf::zero(instances : Int) -> ScenePerf {
 }
 
 pub struct Scene {
-  pub mut inst : FixedArray[Double]
+  pub mut inst : FixedArray[Float]
   pub mut ninst : Int
   pub mut width : Double
   pub mut height : Double
@@ -548,7 +548,7 @@ pub struct Scene {
 }
 
 pub fn Scene::new() -> Scene {
-  Scene::{ inst: FixedArray::make(inst_size, 0.0), ninst: 0, width: 0.0, height: 0.0, scale: 1.0, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: ScenePerf::zero(0) }
+  Scene::{ inst: FixedArray::make(inst_size, 0.0f), ninst: 0, width: 0.0, height: 0.0, scale: 1.0, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: ScenePerf::zero(0) }
 }
 
 pub fn Scene::clear(self : Scene, w : Double, h : Double, scale : Double) -> Unit {
@@ -564,7 +564,7 @@ pub fn Scene::ensure_inst_len(self : Scene, need : Int) -> Unit {
     while cap < need {
       cap = cap * 2
     }
-    let grown = FixedArray::make(cap, 0.0)
+    let grown : FixedArray[Float] = FixedArray::make(cap, 0.0f)
     self.inst.blit_to(grown, len=self.inst.length())
     self.inst = grown
   }
@@ -573,7 +573,7 @@ pub fn Scene::ensure_inst_len(self : Scene, need : Int) -> Unit {
 pub fn view_scene_last() -> Scene {
   let c = g()
   let n = c.ninst
-  let snap = FixedArray::make(if n > 0 { n * inst_size } else { inst_size }, 0.0)
+  let snap : FixedArray[Float] = FixedArray::make(if n > 0 { n * inst_size } else { inst_size }, 0.0f)
   if n > 0 {
     c.inst.blit_to(snap, len=n * inst_size)
   }
@@ -660,7 +660,7 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
 
 pub fn Tester::scene(self : Tester) -> Scene {
   let (inst, ninst, _) = self.presented()
-  let snap = FixedArray::make(if ninst > 0 { ninst * inst_size } else { inst_size }, 0.0)
+  let snap = FixedArray::make(if ninst > 0 { ninst * inst_size } else { inst_size }, 0.0f)
   if ninst > 0 {
     inst.blit_to(snap, len=ninst * inst_size)
   }
@@ -914,7 +914,7 @@ pub fn Scene::emit_quad_bezier(
     while next_cap < db + inst_size {
       next_cap = next_cap * 2
     }
-    let grown = FixedArray::make(next_cap, 0.0)
+    let grown = FixedArray::make(next_cap, 0.0f)
     self.inst.blit_to(grown, len=self.inst.length())
     self.inst = grown
   }
@@ -924,34 +924,34 @@ pub fn Scene::emit_quad_bezier(
   let b_ch = ((color >> 8) & 0xFFL).to_double() / 255.0
   let a_clamped = if alpha < 0.0 { 0.0 } else if alpha > 1.0 { 1.0 } else { alpha }
   let a = ((color & 0xFFL).to_double() / 255.0) * a_clamped
-  inst[db] = bx
-  inst[db + 1] = by
-  inst[db + 2] = bw
-  inst[db + 3] = bh
-  inst[db + 4] = hw
-  inst[db + 5] = 10.0
-  inst[db + 6] = 1.0
-  inst[db + 7] = 0.0
-  inst[db + 8] = r
-  inst[db + 9] = g_ch
-  inst[db + 10] = b_ch
-  inst[db + 11] = a
-  inst[db + 12] = (x0 - bx) / bw
-  inst[db + 13] = (y0 - by) / bh
-  inst[db + 14] = (x1 - bx) / bw
-  inst[db + 15] = (y1 - by) / bh
-  inst[db + 16] = clip_x
-  inst[db + 17] = clip_y
-  inst[db + 18] = clip_x1
-  inst[db + 19] = clip_y1
-  inst[db + 36] = (cx - bx) / bw
-  inst[db + 37] = (cy - by) / bh
-  inst[db + 38] = 0.0
-  inst[db + 39] = 0.0
+  inst[db] = bx.to_float()
+  inst[db + 1] = by.to_float()
+  inst[db + 2] = bw.to_float()
+  inst[db + 3] = bh.to_float()
+  inst[db + 4] = hw.to_float()
+  inst[db + 5] = 10.0f
+  inst[db + 6] = 1.0f
+  inst[db + 7] = 0.0f
+  inst[db + 8] = r.to_float()
+  inst[db + 9] = g_ch.to_float()
+  inst[db + 10] = b_ch.to_float()
+  inst[db + 11] = a.to_float()
+  inst[db + 12] = ((x0 - bx) / bw).to_float()
+  inst[db + 13] = ((y0 - by) / bh).to_float()
+  inst[db + 14] = ((x1 - bx) / bw).to_float()
+  inst[db + 15] = ((y1 - by) / bh).to_float()
+  inst[db + 16] = clip_x.to_float()
+  inst[db + 17] = clip_y.to_float()
+  inst[db + 18] = clip_x1.to_float()
+  inst[db + 19] = clip_y1.to_float()
+  inst[db + 36] = ((cx - bx) / bw).to_float()
+  inst[db + 37] = ((cy - by) / bh).to_float()
+  inst[db + 38] = 0.0f
+  inst[db + 39] = 0.0f
   if self.ink_r > 0.0 {
-    inst[db + 21] = self.ink_x
-    inst[db + 22] = self.ink_y
-    inst[db + 23] = self.ink_r
+    inst[db + 21] = self.ink_x.to_float()
+    inst[db + 22] = self.ink_y.to_float()
+    inst[db + 23] = self.ink_r.to_float()
   }
   self.ninst = idx + 1
 }
@@ -1692,7 +1692,7 @@ pub fn tester_capture_halts(f : () -> Unit) -> Array[String] {
 
 let last_damage_report : signals::Ref[DamageReport] = signals::ref_new(DamageReport::Full)
 let prev_damage_ninst : signals::Ref[Int] = signals::ref_new(-1)
-let prev_damage_inst : signals::Ref[FixedArray[Double]] = signals::ref_new(FixedArray::make(1, 0.0))
+let prev_damage_inst : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
 let prev_damage_light : signals::Ref[Double] = signals::ref_new(-999.0)
 let prev_damage_atlas : signals::Ref[Int] = signals::ref_new(-1)
 let prev_damage_bg : signals::Ref[Int64] = signals::ref_new(-1L)
@@ -1769,8 +1769,8 @@ fn record_frame_damage(c : Ctx) -> Unit {
           let u = cur[b + s]
           let v = prev[b + s]
           if u != v {
-            let d = u - v
-            if d > 1.0e-9 || d < -1.0e-9 {
+            let d = (u - v).to_double()
+            if d > 1.0e-6 || d < -1.0e-6 {
               diff = true
               break
             }
@@ -1785,10 +1785,10 @@ fn record_frame_damage(c : Ctx) -> Unit {
         }
         if k < n {
           let b = k * inst_size
-          let x = cur[b]
-          let y = cur[b + 1]
-          let w = cur[b + 2]
-          let h = cur[b + 3]
+          let x = cur[b].to_double()
+          let y = cur[b + 1].to_double()
+          let w = cur[b + 2].to_double()
+          let h = cur[b + 3].to_double()
           if w > 0.0 && h > 0.0 {
             if x - 2.0 < bx0 { bx0 = dmax(0.0, x - 2.0) }
             if y - 2.0 < by0 { by0 = dmax(0.0, y - 2.0) }
@@ -1798,10 +1798,10 @@ fn record_frame_damage(c : Ctx) -> Unit {
         }
         if k < pn {
           let b = k * inst_size
-          let x = prev[b]
-          let y = prev[b + 1]
-          let w = prev[b + 2]
-          let h = prev[b + 3]
+          let x = prev[b].to_double()
+          let y = prev[b + 1].to_double()
+          let w = prev[b + 2].to_double()
+          let h = prev[b + 3].to_double()
           if w > 0.0 && h > 0.0 {
             if x - 2.0 < bx0 { bx0 = dmax(0.0, x - 2.0) }
             if y - 2.0 < by0 { by0 = dmax(0.0, y - 2.0) }
@@ -1850,7 +1850,7 @@ fn record_frame_damage(c : Ctx) -> Unit {
   let snap = if prev_damage_inst.v.length() >= len {
     prev_damage_inst.v
   } else {
-    let grown = FixedArray::make(len, 0.0)
+    let grown = FixedArray::make(len, 0.0f)
     prev_damage_inst.v = grown
     grown
   }
@@ -1983,27 +1983,27 @@ pub fn Scene::push_inst(
 ) -> Int {
   self.ensure_inst_len((self.ninst + 1) * inst_size)
   let base = self.ninst * inst_size
-  self.inst[base + 0] = x
-  self.inst[base + 1] = y
-  self.inst[base + 2] = w
-  self.inst[base + 3] = h
-  self.inst[base + 4] = r
-  self.inst[base + 5] = kind
-  self.inst[base + 6] = p6
-  self.inst[base + 7] = p7
-  self.inst[base + 8] = ((color >> 24) & 0xFFL).to_double() / 255.0
-  self.inst[base + 9] = ((color >> 16) & 0xFFL).to_double() / 255.0
-  self.inst[base + 10] = ((color >> 8) & 0xFFL).to_double() / 255.0
-  self.inst[base + 11] = ((color & 0xFFL).to_double() / 255.0) * alpha
-  self.inst[base + 12] = p12
-  self.inst[base + 13] = p13
-  self.inst[base + 14] = p14
-  self.inst[base + 15] = p15
-  self.inst[base + 16] = clip_x
-  self.inst[base + 17] = clip_y
-  self.inst[base + 18] = clip_x1
-  self.inst[base + 19] = clip_y1
-  self.inst[base + 20] = tex_id
+  self.inst[base + 0] = x.to_float()
+  self.inst[base + 1] = y.to_float()
+  self.inst[base + 2] = w.to_float()
+  self.inst[base + 3] = h.to_float()
+  self.inst[base + 4] = r.to_float()
+  self.inst[base + 5] = kind.to_float()
+  self.inst[base + 6] = p6.to_float()
+  self.inst[base + 7] = p7.to_float()
+  self.inst[base + 8] = (((color >> 24) & 0xFFL).to_double() / 255.0).to_float()
+  self.inst[base + 9] = (((color >> 16) & 0xFFL).to_double() / 255.0).to_float()
+  self.inst[base + 10] = (((color >> 8) & 0xFFL).to_double() / 255.0).to_float()
+  self.inst[base + 11] = (((color & 0xFFL).to_double() / 255.0) * alpha).to_float()
+  self.inst[base + 12] = p12.to_float()
+  self.inst[base + 13] = p13.to_float()
+  self.inst[base + 14] = p14.to_float()
+  self.inst[base + 15] = p15.to_float()
+  self.inst[base + 16] = clip_x.to_float()
+  self.inst[base + 17] = clip_y.to_float()
+  self.inst[base + 18] = clip_x1.to_float()
+  self.inst[base + 19] = clip_y1.to_float()
+  self.inst[base + 20] = tex_id.to_float()
   let idx = self.ninst
   self.ninst = self.ninst + 1
   idx
@@ -2200,18 +2200,18 @@ fn Ctx::blur_patch_bbox(
     let mut i = push_idx + 1
     while i < self.ninst {
       let b = i * inst_size
-      let k = (self.inst[b + 5] + 0.5).to_int()
+      let k = (self.inst[b + 5].to_double() + 0.5).to_int()
       if k != 12 {
-        let ix = self.inst[b]
-        let iy = self.inst[b + 1]
-        let iw = self.inst[b + 2]
-        let ih = self.inst[b + 3]
+        let ix = self.inst[b].to_double()
+        let iy = self.inst[b + 1].to_double()
+        let iw = self.inst[b + 2].to_double()
+        let ih = self.inst[b + 3].to_double()
         let mut lx0 = dmin(ix, ix + iw)
         let mut ly0 = dmin(iy, iy + ih)
         let mut lx1 = dmax(ix, ix + iw)
         let mut ly1 = dmax(iy, iy + ih)
         // kind 17 (3D perspective quad) stores projected vertices in slots 32..39 rather than a rotation angle.
-        if k != 14 && k != 15 && k != 17 && self.inst[b + 32].abs() > 1.0e-5 {
+        if k != 14 && k != 15 && k != 17 && self.inst[b + 32].to_double().abs() > 1.0e-5 {
           let cx = (lx0 + lx1) * 0.5
           let cy = (ly0 + ly1) * 0.5
           let dx = lx1 - cx
@@ -2222,12 +2222,13 @@ fn Ctx::blur_patch_bbox(
           lx1 = cx + rad
           ly1 = cy + rad
         }
+        let s7 = self.inst[b + 7].to_double()
         let pad = if k == 2 {
-          self.inst[b + 7].abs() * 3.0 + 2.0
+          s7.abs() * 3.0 + 2.0
         } else if k == 14 || k == 15 {
-          if self.inst[b + 7] > 0.0 { self.inst[b + 7] * 3.0 + 2.0 } else { 0.0 }
+          if s7 > 0.0 { s7 * 3.0 + 2.0 } else { 0.0 }
         } else if k == 8 {
-          dmax(self.inst[b + 7], 0.0) * 3.0 + dmax(self.inst[b + 14], 0.0) + 4.0
+          dmax(s7, 0.0) * 3.0 + dmax(self.inst[b + 14].to_double(), 0.0) + 4.0
         } else {
           0.0
         }
@@ -2236,10 +2237,10 @@ fn Ctx::blur_patch_bbox(
         lx1 = lx1 + pad
         ly1 = ly1 + pad
         // Intersect child's own clip when finite so clipped scroll children do not inflate offscreen bounds.
-        let cc0 = self.inst[b + 16]
-        let cc1 = self.inst[b + 17]
-        let cc2 = self.inst[b + 18]
-        let cc3 = self.inst[b + 19]
+        let cc0 = self.inst[b + 16].to_double()
+        let cc1 = self.inst[b + 17].to_double()
+        let cc2 = self.inst[b + 18].to_double()
+        let cc3 = self.inst[b + 19].to_double()
         if cc2 > cc0 && cc3 > cc1 && cc2 < 1.0e8 && cc3 < 1.0e8 {
           lx0 = dmax(lx0, cc0 - pad)
           ly0 = dmax(ly0, cc1 - pad)
@@ -2263,10 +2264,10 @@ fn Ctx::blur_patch_bbox(
       i += 1
     }
     let pb = push_idx * inst_size
-    let pc0 = self.inst[pb + 16]
-    let pc1 = self.inst[pb + 17]
-    let pc2 = self.inst[pb + 18]
-    let pc3 = self.inst[pb + 19]
+    let pc0 = self.inst[pb + 16].to_double()
+    let pc1 = self.inst[pb + 17].to_double()
+    let pc2 = self.inst[pb + 18].to_double()
+    let pc3 = self.inst[pb + 19].to_double()
     if pc2 > pc0 && pc3 > pc1 && pc2 < 1.0e8 && pc3 < 1.0e8 {
       x0 = dmax(x0, pc0)
       y0 = dmax(y0, pc1)
@@ -2275,10 +2276,10 @@ fn Ctx::blur_patch_bbox(
     }
     let fw = dmax(0.0, x1 - x0)
     let fh = dmax(0.0, y1 - y0)
-    self.inst[pb] = x0
-    self.inst[pb + 1] = y0
-    self.inst[pb + 2] = fw
-    self.inst[pb + 3] = fh
+    self.inst[pb] = x0.to_float()
+    self.inst[pb + 1] = y0.to_float()
+    self.inst[pb + 2] = fw.to_float()
+    self.inst[pb + 3] = fh.to_float()
     return (x0, y0, fw, fh)
   }
   (x0, y0, dmax(0.0, x1 - x0), dmax(0.0, y1 - y0))
@@ -2359,10 +2360,10 @@ pub fn Scene::emit_line(
     let angle = dmath::atan2(dy, dx)
     if angle.abs() > 1.0e-9 {
       let base = idx * inst_size
-      self.inst[base + 32] = angle
-      self.inst[base + 33] = mx
-      self.inst[base + 34] = my
-      self.inst[base + 35] = 1.0
+      self.inst[base + 32] = angle.to_float()
+      self.inst[base + 33] = mx.to_float()
+      self.inst[base + 34] = my.to_float()
+      self.inst[base + 35] = 1.0f
     }
   }
 }

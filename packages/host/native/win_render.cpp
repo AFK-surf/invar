@@ -6799,7 +6799,7 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg = NULL);
 // headers drawn out (groups.h: one pass, into what is kept), then drawn into the target: a window's (`chain`) into the
 // canvas, only the parts that differ where it holds the frame before; how many in `parts_out` (-1 all of it, 0 none),
 // the parts in `cuts`.
-static int submit(const double *inst, int32_t count, double r, double g, double b, int *parts_out = NULL,
+static int submit(const float *inst, int32_t count, double r, double g, double b, int *parts_out = NULL,
                   D3D11_RECT *cuts = NULL, int adaptive_damage = 0, const float *preconverted = NULL,
                   int32_t preconverted_count = 0) {
   if (!rtv || !dev || !ctx || count < 0) return 0;
@@ -7109,7 +7109,7 @@ static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) 
   w->stream_glass_n = out_n;
 }
 
-int mb_render_present_opts(const double *inst, int32_t count, double r, double g, double b, int must_present) {
+int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present) {
   // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
   // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
   mb_text_flush_ahead();
@@ -7290,7 +7290,7 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
   return SUCCEEDED(hr);
 }
 
-int mb_render_present(const double *inst, int32_t count, double r, double g, double b) {
+int mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
   return mb_render_present_opts(inst, count, r, g, b, 0);
 }
 
@@ -7529,7 +7529,7 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
 
 // A frame drawn into the offscreen target and finished: out[0] the CPU's time of it, out[1] the GPU's (not measured
 // here: -1), in ms.
-extern "C" void mb_render_draw_timed(const double *inst, int32_t count, double r, double g, double b, double *out) {
+extern "C" void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out) {
   if (!ctx || !rtv) {
     if (out) {
       out[0] = 0;
@@ -7654,7 +7654,7 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg) {
 // picture of their own w × h (their 0, 0 its top left), on the ground r, g, b, and its pixels into `out` as
 // mb_render_drawn_pixels gives the frame's; the size frames are drawn at put back after, and the vertex buffer given
 // back the frame's (a snapshot draws it again). 1 when read.
-extern "C" int32_t mb_render_pixels_of(const double *inst, int32_t count, double r, double g, double b, double scale,
+extern "C" int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale,
                                        int32_t w, int32_t h, moonbit_bytes_t out) {
   if (!dev || !ctx || count <= 0 || !(scale > 0) || w <= 0 || h <= 0) return 0;
   if ((size_t)w > SIZE_MAX / 4 / (size_t)h) return 0;
@@ -7663,7 +7663,7 @@ extern "C" int32_t mb_render_pixels_of(const double *inst, int32_t count, double
   size_t n = (size_t)count * MB_INST;
   float *f = (float *)malloc(n * sizeof(float));
   if (!f) return 0;
-  for (size_t i = 0; i < n; i++) f[i] = (float)inst[i];
+  memcpy(f, inst, n * sizeof(float));
   float bg[3] = {(float)r, (float)g, (float)b};
   double kw = vw, kh = vh, ks = vscale;
   vscale = scale;
@@ -7976,7 +7976,7 @@ extern "C" int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max
   return ok ? (int32_t)need : 0;
 }
 
-extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst,
+extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst,
                                         int32_t count) {
   if (!dev || !ctx || id <= 0 || pw <= 0 || ph <= 0 || !(scale > 0) || count < 0 || (count > 0 && !inst)) return 0;
   if ((size_t)count > (size_t)UINT_MAX / ((size_t)MB_INST * sizeof(float))) return 0;

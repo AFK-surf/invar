@@ -119,7 +119,7 @@ test "perf90: zero-alloc cross_into and meet_into match reference bit-for-bit in
 
 test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and nested group reads_under" {
   let d = Damage::new()
-  let g10 = FixedArray::make(inst_size, 0.0)
+  let g10 = make_floats(inst_size, f0)
   g10[2] = 100.0
   g10[3] = 40.0
   g10[5] = 5.0
@@ -128,7 +128,7 @@ test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and neste
   g10[19] = 844.0
   d.group_set(10, g10, 1)
 
-  let g20 = FixedArray::make(inst_size, 0.0)
+  let g20 = make_floats(inst_size, f0)
   g20[2] = 100.0
   g20[3] = 40.0
   g20[5] = 13.0
@@ -137,7 +137,7 @@ test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and neste
   d.group_set(20, g20, 1)
   d90_check(d.reads_under(20, 0), "nested group 20 must read under via group 10")
 
-  let inst = FixedArray::make(4 * inst_size, 0.0)
+  let inst = make_floats(4 * inst_size, f0)
   // Instance 0: rect behind glass 1
   inst[0] = 60.0
   inst[1] = 120.0
@@ -202,7 +202,7 @@ test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and neste
   let expected_src = [0, 1, 3]
   for out_i, src_i in expected_src {
     for f in 0..<inst_size {
-      d90_eq_f64(shown[out_i * inst_size + f], inst[src_i * inst_size + f], "shown slot mismatch")
+      d90_eq_f64(shown[out_i * inst_size + f].to_double(), inst[src_i * inst_size + f].to_double(), "shown slot mismatch")
     }
   }
   d90_check(d.covers_at(2) > 0, "covers_at(2) must be > 0")
@@ -214,26 +214,26 @@ test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and neste
   let (shown2, shown_n2) = d.occlude(inst, 4, 390.0, 844.0)
   d90_check(shown_n2 == 3 && d.cover_log.length() == log_len_1, "second occlude call mismatch")
   for k in 0..<(3 * inst_size) {
-    d90_eq_f64(shown2[k], shown[k], "second occlude slot mismatch")
+    d90_eq_f64(shown2[k].to_double(), shown[k].to_double(), "second occlude slot mismatch")
   }
 }
 
 test "perf90: Damage::moved and next reuse scratch rects cleanly across frames" {
   let d = Damage::new()
-  let f0 = FixedArray::make(inst_size, 0.0)
-  f0[0] = 10.0
-  f0[1] = 20.0
-  f0[2] = 100.0
-  f0[3] = 50.0
-  f0[5] = 0.0
-  f0[11] = 1.0
-  f0[18] = 390.0
-  f0[19] = 844.0
-  let p0 = d.next(f0, 1, 390.0, 844.0, 1.0, 0.0, 0.0, 0.0)
+  let f0_a = make_floats(inst_size, f0)
+  f0_a[0] = 10.0
+  f0_a[1] = 20.0
+  f0_a[2] = 100.0
+  f0_a[3] = 50.0
+  f0_a[5] = 0.0
+  f0_a[11] = 1.0
+  f0_a[18] = 390.0
+  f0_a[19] = 844.0
+  let p0 = d.next(f0_a, 1, 390.0, 844.0, 1.0, 0.0, 0.0, 0.0)
   d90_check(p0.length() == 1, "initial frame must return whole")
 
-  let f1 = FixedArray::make(inst_size, 0.0)
-  for i in 0..<inst_size { f1[i] = f0[i] }
+  let f1 = make_floats(inst_size, f0)
+  for i in 0..<inst_size { f1[i] = f0_a[i] }
   f1[0] = 30.0
   let p1 = d.next(f1, 1, 390.0, 844.0, 1.0, 0.0, 0.0, 0.0)
   d90_check(p1.length() == 1, "moved rect must merge into 1 damage part")

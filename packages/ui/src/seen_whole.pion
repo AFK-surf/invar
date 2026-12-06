@@ -49,8 +49,8 @@ fn Ctx::seen_whole_faults(self : Ctx, words : String) -> Option[(String, Double,
   let a = self.inst
   for k in 0..<self.ninst {
     let b = k * inst_size
-    let kind = a[b + 5]
-    if (kind != 1.0 && kind != 3.0 && kind != 7.0) || a[b + 11] < words_over_seen_least {
+    let kind = a[b + 5].to_double()
+    if (kind != 1.0 && kind != 3.0 && kind != 7.0) || a[b + 11].to_double() < words_over_seen_least {
       continue
     }
     let o = inst_by(k)
@@ -58,8 +58,8 @@ fn Ctx::seen_whole_faults(self : Ctx, words : String) -> Option[(String, Double,
       continue
     }
     // (the glyph's middle, where it is not cut away)
-    let px = a[b] + a[b + 2] / 2.0
-    let py = a[b + 1] + a[b + 3] / 2.0
+    let px = a[b].to_double() + a[b + 2].to_double() / 2.0
+    let py = a[b + 1].to_double() + a[b + 3].to_double() / 2.0
     if !in_inst_clip(a, b, px, py) {
       continue
     }
@@ -78,9 +78,9 @@ fn Ctx::seen_whole_faults(self : Ctx, words : String) -> Option[(String, Double,
         continue
       }
       let bj = j * inst_size
-      let kj = a[bj + 5]
+      let kj = a[bj + 5].to_double()
       let glyph = (kj == 1.0 || kj == 3.0 || kj == 7.0) &&
-      a[bj + 11] >= words_over_seen_least &&
+      a[bj + 11].to_double() >= words_over_seen_least &&
       in_inst(a, bj, px, py)
       if glyph || words_over_hides(a, j, px, py) {
         return Some((self.by_said(oj), px, py))

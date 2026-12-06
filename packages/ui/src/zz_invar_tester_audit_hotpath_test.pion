@@ -200,7 +200,7 @@ test "Tester::audit() matches standalone audit calls verbatim including facts=tr
 }
 
 test "ground_kind flat Double encoding and words_over_hides preserve exact semantics across all kinds" {
-  let a = FixedArray::make(11 * inst_size, 0.0)
+  let a : FixedArray[Float] = FixedArray::make(11 * inst_size, 0.0)
   // Helper: fill bounding box [0..100, 0..40] with matching clip rect
   let set_box = fn(j : Int, kind : Double, alpha : Double, tint_a : Double, shape_mode : Double) {
     let b = j * inst_size
@@ -208,10 +208,10 @@ test "ground_kind flat Double encoding and words_over_hides preserve exact seman
     a[b + 1] = 0.0
     a[b + 2] = 100.0
     a[b + 3] = 40.0
-    a[b + 4] = shape_mode
-    a[b + 5] = kind
-    a[b + 11] = alpha
-    a[b + 15] = tint_a
+    a[b + 4] = shape_mode.to_float()
+    a[b + 5] = kind.to_float()
+    a[b + 11] = alpha.to_float()
+    a[b + 15] = tint_a.to_float()
     a[b + 16] = 0.0
     a[b + 17] = 0.0
     a[b + 18] = 100.0
@@ -230,16 +230,16 @@ test "ground_kind flat Double encoding and words_over_hides preserve exact seman
   set_box(10, 6.0, 0.8, 0.0 / 0.0, 0.0) // kind 6 glass with NaN tint product -> clamped to 0.0
 
   // Inside bounds (50, 20)
-  debug_assert((ground_kind(a, 0, 50.0, 20.0) - 0.85).abs() < 1.0e-9, "kind 0 opaque")
+  debug_assert((ground_kind(a, 0, 50.0, 20.0) - 0.85).abs() < 1.0e-5, "kind 0 opaque")
   debug_assert(ground_kind(a, 1, 50.0, 20.0) == -1.0, "kind 0 faint miss")
-  debug_assert((ground_kind(a, 2, 50.0, 20.0) - 0.4).abs() < 1.0e-9, "kind 5 glass")
+  debug_assert((ground_kind(a, 2, 50.0, 20.0) - 0.4).abs() < 1.0e-5, "kind 5 glass")
   debug_assert(ground_kind(a, 3, 50.0, 20.0) == 0.0, "kind 6 zero-tint glass stays kind 1 (>=0.0)")
   debug_assert(ground_kind(a, 4, 50.0, 20.0) == -2.0, "kind 4 picture")
   debug_assert(ground_kind(a, 5, 50.0, 20.0) == -2.0, "kind 9 foreign")
-  debug_assert((ground_kind(a, 6, 50.0, 20.0, own=999) - 0.95).abs() < 1.0e-9, "kind 11 other owner")
+  debug_assert((ground_kind(a, 6, 50.0, 20.0, own=999) - 0.95).abs() < 1.0e-5, "kind 11 other owner")
   debug_assert(ground_kind(a, 6, 50.0, 20.0, own=inst_owner(6)) == -1.0, "kind 11 same owner excluded")
   debug_assert(ground_kind(a, 7, 50.0, 20.0) == -1.0, "kind 1 glyph miss")
-  debug_assert((ground_kind(a, 8, 50.0, 20.0) - 0.95).abs() < 1.0e-9, "kind 0 high alpha")
+  debug_assert((ground_kind(a, 8, 50.0, 20.0) - 0.95).abs() < 1.0e-5, "kind 0 high alpha")
   debug_assert(ground_kind(a, 9, 50.0, 20.0) == 0.0, "kind 5 negative tint product clamped to 0.0")
   debug_assert(ground_kind(a, 10, 50.0, 20.0) == 0.0, "kind 6 NaN tint product clamped to 0.0")
 

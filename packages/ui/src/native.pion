@@ -1357,7 +1357,7 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
     // (its image the view's, the part of its content there: a host that draws the view's picture draws that)
     c.push_inst(sx, sy, sw, sh, radius, 9.0, 0.0, 0.0, 0xFFFFFFFFL, 1.0, (sx - cx) / cw, (sy - cy) / ch, sw / cw, sh / ch)
     c.corners_last_each(radii[0], radii[1], radii[2], radii[3])
-    c.inst[(c.ninst - 1) * inst_size + 20] = (hostapi::view_tex_base + v.id).to_double()
+    c.inst[(c.ninst - 1) * inst_size + 20] = (hostapi::view_tex_base + v.id).to_float()
     v.hole[0] = sx
     v.hole[1] = sy
     v.hole[2] = sw
@@ -1660,7 +1660,7 @@ fn Ctx::holes_drawn(self : Ctx) -> collections::OrderedMap[Int, Int] {
   let mut k = 0
   while k < self.ninst {
     let b = k * inst_size
-    if a[b + 5] == 9.0 {
+    if a[b + 5] == 9.0f {
       at.set(a[b + 20].to_int() - hostapi::view_tex_base, b)
     }
     k = inst_after(a, k)
@@ -1686,8 +1686,8 @@ fn Ctx::follow_holes(self : Ctx, at : collections::OrderedMap[Int, Int]) -> Unit
       Some(b) => b
       Option::None => continue
     }
-    let (kx, ky) = (a[b + 2] / v.hole[2], a[b + 3] / v.hole[3])
-    let (bx, by) = (a[b] - kx * v.hole[0], a[b + 1] - ky * v.hole[1])
+    let (kx, ky) = (a[b + 2].to_double() / v.hole[2], a[b + 3].to_double() / v.hole[3])
+    let (bx, by) = (a[b].to_double() - kx * v.hole[0], a[b + 1].to_double() - ky * v.hole[1])
     if kx == 1.0 && ky == 1.0 && bx == 0.0 && by == 0.0 {
       continue
     }
@@ -1695,10 +1695,10 @@ fn Ctx::follow_holes(self : Ctx, at : collections::OrderedMap[Int, Int]) -> Unit
     v.at[1] = ky * v.at[1] + by
     v.at[2] = kx * v.at[2]
     v.at[3] = ky * v.at[3]
-    v.at[4] = dmax(kx * v.at[4] + bx, a[b + 16])
-    v.at[5] = dmax(ky * v.at[5] + by, a[b + 17])
-    v.at[6] = dmin(kx * v.at[6] + bx, a[b + 18])
-    v.at[7] = dmin(ky * v.at[7] + by, a[b + 19])
+    v.at[4] = dmax(kx * v.at[4] + bx, a[b + 16].to_double())
+    v.at[5] = dmax(ky * v.at[5] + by, a[b + 17].to_double())
+    v.at[6] = dmin(kx * v.at[6] + bx, a[b + 18].to_double())
+    v.at[7] = dmin(ky * v.at[7] + by, a[b + 19].to_double())
     for k in 8..<12 {
       v.at[k] = v.at[k] * dmin(kx, ky)
     }

@@ -222,19 +222,19 @@ pub fn capture_frame_snapshot() -> Option[FrameSnapshot] {
   // last presented frame. Shape segment indices (`kind == 11`) are relative to the trailing `kind == 12`
   // block, so prepending instance 0 preserves every shape, clip, blur layer, and group header intact.
   let total = n + 1
-  let buf = FixedArray::make(total * inst_size, 0.0)
-  buf[0] = -16.0
-  buf[1] = -16.0
-  buf[2] = w + 32.0
-  buf[3] = h + 32.0
-  buf[8] = r
-  buf[9] = gg
-  buf[10] = b
-  buf[11] = 1.0
-  buf[16] = -1.0e9
-  buf[17] = -1.0e9
-  buf[18] = 1.0e9
-  buf[19] = 1.0e9
+  let buf = FixedArray::make(total * inst_size, 0.0f)
+  buf[0] = -16.0f
+  buf[1] = -16.0f
+  buf[2] = (w + 32.0).to_float()
+  buf[3] = (h + 32.0).to_float()
+  buf[8] = r.to_float()
+  buf[9] = gg.to_float()
+  buf[10] = b.to_float()
+  buf[11] = 1.0f
+  buf[16] = -1.0e9f
+  buf[17] = -1.0e9f
+  buf[18] = 1.0e9f
+  buf[19] = 1.0e9f
   let copy_len = n * inst_size
   let mut i = 0
   while i < copy_len {
@@ -282,7 +282,7 @@ fn snapshot_paint_tree_to_layer(
   let saved_shooting = shooting.v
   let saved_shot_waits = shot_waits.v
 
-  c.inst = FixedArray::make(inst_size * 256, 0.0)
+  c.inst = FixedArray::make(inst_size * 256, 0.0f)
   c.ninst = 0
   ride_spans.clear()
   c.segs_cut(0)
@@ -296,18 +296,18 @@ fn snapshot_paint_tree_to_layer(
   let mut bg_start = 0
   match bg {
     Some((r, gg, b, a)) if a > 0.0 => {
-      c.inst[0] = -16.0
-      c.inst[1] = -16.0
-      c.inst[2] = w + 32.0
-      c.inst[3] = h + 32.0
-      c.inst[8] = r
-      c.inst[9] = gg
-      c.inst[10] = b
-      c.inst[11] = a
-      c.inst[16] = -1.0e9
-      c.inst[17] = -1.0e9
-      c.inst[18] = 1.0e9
-      c.inst[19] = 1.0e9
+      c.inst[0] = -16.0f
+      c.inst[1] = -16.0f
+      c.inst[2] = (w + 32.0).to_float()
+      c.inst[3] = (h + 32.0).to_float()
+      c.inst[8] = r.to_float()
+      c.inst[9] = gg.to_float()
+      c.inst[10] = b.to_float()
+      c.inst[11] = a.to_float()
+      c.inst[16] = -1.0e9f
+      c.inst[17] = -1.0e9f
+      c.inst[18] = 1.0e9f
+      c.inst[19] = 1.0e9f
       c.ninst = 1
       bg_start = 1
     }

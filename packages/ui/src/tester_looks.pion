@@ -40,25 +40,29 @@ fn scroll_said(c : Ctx) -> Array[String] {
   out
 }
 
-fn looks_away(a : FixedArray[Double], b : Int, c : Int) -> Bool {
+fn looks_away(a : FixedArray[Float], b : Int, c : Int) -> Bool {
   let c0 = a[b + c]
   let c1 = a[b + c + 1]
   let c2 = a[b + c + 2]
   let c3 = a[b + c + 3]
-  if c0 == 0.0 && c1 == 0.0 && c2 == 0.0 && c3 == 0.0 {
+  if c0 == 0.0f && c1 == 0.0f && c2 == 0.0f && c3 == 0.0f {
     return false
   }
   let rw = a[b + 2]
   let rh = a[b + 3]
-  if !(rw > 0.0 && rh > 0.0) {
+  if !(rw > 0.0f && rh > 0.0f) {
     return false
   }
   let rx = a[b]
   let ry = a[b + 1]
-  dmin(rx + rw, c2) <= dmax(rx, c0) || dmin(ry + rh, c3) <= dmax(ry, c1)
+  let ix0 = if rx > c0 { rx } else { c0 }
+  let ix1 = if rx + rw < c2 { rx + rw } else { c2 }
+  let iy0 = if ry > c1 { ry } else { c1 }
+  let iy1 = if ry + rh < c3 { ry + rh } else { c3 }
+  ix1 <= ix0 || iy1 <= iy0
 }
 
-fn looks_off_window(a : FixedArray[Double], b : Int, w : Double, h : Double) -> Bool {
+fn looks_off_window(a : FixedArray[Float], b : Int, w : Double, h : Double) -> Bool {
   if w <= 0.0 || h <= 0.0 {
     return false
   }
@@ -67,19 +71,21 @@ fn looks_off_window(a : FixedArray[Double], b : Int, w : Double, h : Double) -> 
     return false
   }
   let grow = if kind == 2 {
-    3.0 * a[b + 7] + 2.0
+    3.0 * a[b + 7].to_double() + 2.0
   } else if kind == 8 {
-    3.0 * dmax(a[b + 7], 0.0) + dmax(a[b + 14], 0.0) + 4.0
+    3.0 * dmax(a[b + 7].to_double(), 0.0) + dmax(a[b + 14].to_double(), 0.0) + 4.0
   } else {
     0.0
   }
-  let mut x0 = a[b] - grow
-  let mut y0 = a[b + 1] - grow
-  let mut x1 = a[b] + dmax(a[b + 2], 0.0) + grow
-  let mut y1 = a[b + 1] + dmax(a[b + 3], 0.0) + grow
-  if a[b + 32] != 0.0 {
-    let px = a[b + 33]
-    let py = a[b + 34]
+  let ax = a[b].to_double()
+  let ay = a[b + 1].to_double()
+  let mut x0 = ax - grow
+  let mut y0 = ay - grow
+  let mut x1 = ax + dmax(a[b + 2].to_double(), 0.0) + grow
+  let mut y1 = ay + dmax(a[b + 3].to_double(), 0.0) + grow
+  if a[b + 32] != 0.0f {
+    let px = a[b + 33].to_double()
+    let py = a[b + 34].to_double()
     let dx = dmax((x0 - px).abs(), (x1 - px).abs())
     let dy = dmax((y0 - py).abs(), (y1 - py).abs())
     let rr = (dx * dx + dy * dy).sqrt()
@@ -91,15 +97,15 @@ fn looks_off_window(a : FixedArray[Double], b : Int, w : Double, h : Double) -> 
   x1 <= 0.0 || x0 >= w || y1 <= 0.0 || y0 >= h
 }
 
-let looks_seen_buf_a : signals::Ref[FixedArray[Double]] = signals::ref_new(FixedArray::make(1, 0.0))
-let looks_seen_buf_b : signals::Ref[FixedArray[Double]] = signals::ref_new(FixedArray::make(1, 0.0))
+let looks_seen_buf_a : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
+let looks_seen_buf_b : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
 
-fn looks_seen_into(a : FixedArray[Double], n : Int, w : Double, h : Double, buf : signals::Ref[FixedArray[Double]]) -> (FixedArray[Double], Int) {
+fn looks_seen_into(a : FixedArray[Float], n : Int, w : Double, h : Double, buf : signals::Ref[FixedArray[Float]]) -> (FixedArray[Float], Int) {
   let need = n * inst_size + 1
   let out = if buf.v.length() >= need {
     buf.v
   } else {
-    let grown = FixedArray::make(need, 0.0)
+    let grown = FixedArray::make(need, 0.0f)
     buf.v = grown
     grown
   }
@@ -129,8 +135,8 @@ fn looks_seen_into(a : FixedArray[Double], n : Int, w : Double, h : Double, buf 
 ///|
 /// The instances of `a`, `n` of them, that draw something inside the window (`w` by `h`): those its clip (16-19),
 /// its outer clip (40-43), or the window itself cut wholly away left out; and how many.
-fn looks_seen(a : FixedArray[Double], n : Int, w : Double, h : Double) -> (FixedArray[Double], Int) {
-  let out = FixedArray::make(n * inst_size + 1, 0.0)
+fn looks_seen(a : FixedArray[Float], n : Int, w : Double, h : Double) -> (FixedArray[Float], Int) {
+  let out = FixedArray::make(n * inst_size + 1, 0.0f)
   let mut k = 0
   let mut run_start = -1
   for q in 0..<n {
@@ -159,7 +165,7 @@ fn looks_seen(a : FixedArray[Double], n : Int, w : Double, h : Double) -> (Fixed
 /// `wake`, or drawn each frame: `cycling`) against the same frame built whole (`c`'s): the same instances, its looks
 /// asking the same, else the test fails, saying where they part: the first instance that differs (what it is and
 /// where), and how many each drew.
-fn looks_compare(c : Ctx, alone : FixedArray[Double], n : Int, wake : Double, cycling : Bool, t : Double, then : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)], painted~ : Bool) -> Unit {
+fn looks_compare(c : Ctx, alone : FixedArray[Float], n : Int, wake : Double, cycling : Bool, t : Double, then : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)], painted~ : Bool) -> Unit {
   let at = t.to_int()
   let kind = if painted { "painted alone" } else { "of its looks alone" }
   // (what is drawn of each: one its clips cut wholly away draws nothing, as a host draws it (a page's list's rows past
@@ -168,20 +174,20 @@ fn looks_compare(c : Ctx, alone : FixedArray[Double], n : Int, wake : Double, cy
   let (whole, m) = looks_seen_into(c.inst, c.ninst, c.window_w, c.window_h, looks_seen_buf_b)
   let (first, slot) = drawn_parted(alone, n, whole, m)
   if first >= 0 {
-    let inst = fn(a : FixedArray[Double], q : Int, k : Int) {
+    let inst = fn(a : FixedArray[Float], q : Int, k : Int) {
       if q >= k {
         "none"
       } else {
         let b = q * inst_size
-        "kind \{a[b + 5].to_string()} at \{a[b].to_string()},\{a[b + 1].to_string()} \{a[b + 2].to_string()}×\{a[b + 3].to_string()}" +
-        (if slot >= 0 { " (slot \{slot}: \{a[b + slot].to_string()})" } else { "" })
+        "kind \{a[b + 5].to_double().to_string()} at \{a[b].to_double().to_string()},\{a[b + 1].to_double().to_string()} \{a[b + 2].to_double().to_string()}×\{a[b + 3].to_double().to_string()}" +
+        (if slot >= 0 { " (slot \{slot}: \{a[b + slot].to_double().to_string()})" } else { "" })
       }
     }
     // (what is drawn there, as built whole: the words of the nodes over the place)
     let (px, py) = if first < m {
-      (whole[first * inst_size], whole[first * inst_size + 1])
+      (whole[first * inst_size].to_double(), whole[first * inst_size + 1].to_double())
     } else {
-      (alone[first * inst_size], alone[first * inst_size + 1])
+      (alone[first * inst_size].to_double(), alone[first * inst_size + 1].to_double())
     }
     let there = []
     for i in 0..<c.count {
@@ -330,15 +336,20 @@ pub fn Tester::painted_why(self : Tester) -> String {
 ///|
 /// Whether two numbers of an instance draw the same: equal, both none (NaN), or apart by no more than the rounding of
 /// adding a move to what was placed as laid out (Ctx::moved_place) leaves, a billionth of them: nothing a pixel shows.
-fn drawn_same(x : Double, y : Double) -> Bool {
-  x == y || (x.is_nan() && y.is_nan()) || (x - y).abs() <= 1.0e-9 * dmax(1.0, dmax(x.abs(), y.abs()))
+fn drawn_same(x : Float, y : Float) -> Bool {
+  if x == y {
+    return true
+  }
+  let xd = x.to_double()
+  let yd = y.to_double()
+  (xd.is_nan() && yd.is_nan()) || (xd - yd).abs() <= 1.0e-5 * dmax(1.0, dmax(xd.abs(), yd.abs()))
 }
 
 ///|
 /// Where the instances `a` (`n` of them) and `b` (`m`) first part: the first instance one of whose numbers does not
 /// draw the same (drawn_same), and that number's slot; past the last of the fewer, slot -1, where one has more; (-1,
 /// -1) where they draw the same.
-fn drawn_parted(a : FixedArray[Double], n : Int, b : FixedArray[Double], m : Int) -> (Int, Int) {
+fn drawn_parted(a : FixedArray[Float], n : Int, b : FixedArray[Float], m : Int) -> (Int, Int) {
   let limit = if n < m { n } else { m }
   for q in 0..<limit {
     let at = q * inst_size
@@ -395,7 +406,7 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   }
   c.flat_from(0)
   let n = c.ninst
-  let alone = FixedArray::make(n * inst_size + 1, 0.0)
+  let alone = FixedArray::make(n * inst_size + 1, 0.0f)
   c.inst.blit_to(alone, len=n * inst_size)
   let wake = looks_own.wake
   let cycling = looks_own.cycling

@@ -29,9 +29,9 @@ static int failed;
     }                                                                 \
   } while (0)
 
-static void rect_at(double *d, double x, double y, double w, double h, int kind, double r, double g, double b,
+static void rect_at(float *d, double x, double y, double w, double h, int kind, double r, double g, double b,
                     double tid) {
-  memset(d, 0, MB_INST * sizeof(double));
+  memset(d, 0, MB_INST * sizeof(float));
   d[0] = x;
   d[1] = y;
   d[2] = w;
@@ -100,7 +100,7 @@ int main(void) {
     mb_render_set_size(400, 300, 2);
     CHECK(CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(800, 600)));
     const double bg[3] = {245.0 / 255.0, 241.0 / 255.0, 237.0 / 255.0};
-    double sc[5 * MB_INST];
+    float sc[5 * MB_INST];
     // Stationary list ground + row stripe
     rect_at(sc + 0 * MB_INST, 0, 0, 400, 300, 0, bg[0], bg[1], bg[2], 0);
     rect_at(sc + 1 * MB_INST, 24, 36, 352, 24, 0, 0.25, 0.27, 0.30, 0);

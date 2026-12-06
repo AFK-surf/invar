@@ -5,18 +5,18 @@ import "pixels"
 import "paint"
 import "damage"
 
-fn mk_inst(x : Double, y : Double, w : Double, h : Double) -> FixedArray[Double] {
-  let a = FixedArray::make(60, 0.0)
-  a[0] = x
-  a[1] = y
-  a[2] = w
-  a[3] = h
-  a[8] = 1.0
-  a[9] = 1.0
-  a[10] = 1.0
-  a[11] = 1.0
-  a[18] = 1.0e9
-  a[19] = 1.0e9
+fn mk_inst(x : Double, y : Double, w : Double, h : Double) -> FixedArray[Float] {
+  let a = FixedArray::make(60, 0.0f)
+  a[0] = x.to_float()
+  a[1] = y.to_float()
+  a[2] = w.to_float()
+  a[3] = h.to_float()
+  a[8] = 1.0f
+  a[9] = 1.0f
+  a[10] = 1.0f
+  a[11] = 1.0f
+  a[18] = 1.0e9f
+  a[19] = 1.0e9f
   a
 }
 

@@ -18,14 +18,14 @@ int mb_render_init_offscreen(double w, double h, double scale);
 void mb_render_set_size(double w, double h, double scale);
 void mb_text_set_scale(double scale);
 void mb_host_render_dirty(double x, double y, double w, double h);
-uint8_t *mb_render_read(const double *inst, int32_t count, double r, double g, double b, int *w, int *h);
+uint8_t *mb_render_read(const float *inst, int32_t count, double r, double g, double b, int *w, int *h);
 uint8_t *mb_render_read_step(int *w, int *h);
 void mb_render_set_fixed_dt(double dt);
 void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(void);
 int mb_render_snapshot(const char *path);
 int mb_render_snapshot_transparent(const char *path);
-uint8_t *mb_render_read_snapshot_inst(const double *inst, int32_t count, double r, double g, double b, int transparent,
+uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int transparent,
                                       int *pw, int *ph);
 int mb_render_snapshot_px(uint8_t *px, int w, int h, const char *path);
 int mb_render_snapshot_plain(void);
@@ -201,7 +201,7 @@ static int film_append_at(int32_t k) {
 
 // The instances drawn offscreen and read back into a picture of the film's (the picture the next frames written
 // are): 1, or 0 when nothing could be drawn or kept.
-int32_t mbf_draw(const double *inst, int32_t count, double r, double g, double b) {
+int32_t mbf_draw(const float *inst, int32_t count, double r, double g, double b) {
   @autoreleasepool {
     if (!writer) return 0;
     int w = 0, h = 0;
@@ -359,7 +359,7 @@ int32_t mbf_snapshot_transparent(moonbit_string_t path) {
 // to `path` as a PNG (`transparent`: over a transparent ground), with no frame handed to be shown between. With
 // `async_write` not 0 the pixels are read here and the PNG written behind (above): 1 then says it was taken,
 // mbf_flush_snapshots whether it was written. 1, or 0.
-int32_t mbf_snapshot_inst(const double *inst, int32_t count, double r, double g, double b, int32_t transparent,
+int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
                           int32_t async_write, moonbit_string_t path) {
   @autoreleasepool {
     NSURL *destination = [NSURL fileURLWithPath:ns(path)];

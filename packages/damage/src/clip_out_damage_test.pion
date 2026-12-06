@@ -6,12 +6,12 @@ fn cod_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn cod_rect(a : FixedArray[Double], idx : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+fn cod_rect(a : FixedArray[Float], idx : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
   let o = idx * inst_size
-  a[o] = x
-  a[o + 1] = y
-  a[o + 2] = w
-  a[o + 3] = h
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 2] = w.to_float()
+  a[o + 3] = h.to_float()
   a[o + 5] = 0.0
   a[o + 8] = 1.0
   a[o + 9] = 0.0
@@ -25,7 +25,7 @@ fn cod_rect(a : FixedArray[Double], idx : Int, x : Double, y : Double, w : Doubl
 
 test "damage: negative orc exclusion clip never occludes behind and damages on cutout change" {
   let d = Damage::new()
-  let frame = FixedArray::make(2 * inst_size, 0.0)
+  let frame = make_floats(2 * inst_size, f0)
   // Instance 0: background rect covered by instance 1's bounding box.
   cod_rect(frame, 0, 40.0, 40.0, 100.0, 100.0)
   // Instance 1: opaque full-screen cover WITH a negative-radius exclusion hole (`orc = -20`).
@@ -53,7 +53,7 @@ test "damage: negative orc exclusion clip never occludes behind and damages on c
 
 test "damage: group draw_out clamps inner clip without clamping exclusion cutout" {
   let gs = Groups::new()
-  let grp = FixedArray::make(inst_size, 0.0)
+  let grp = make_floats(inst_size, f0)
   cod_rect(grp, 0, 10.0, 10.0, 200.0, 100.0)
   // Inner rounded clip + negative exclusion outer clip
   grp[16] = 0.0
@@ -76,7 +76,7 @@ test "damage: group draw_out clamps inner clip without clamping exclusion cutout
   gs.set(1, grp, moves, 1)
 
   // Header instance (kind == 13): group id at slot 12, first=0 at slot 13, count=1 at slot 14, clip at slots 16..19.
-  let frame = FixedArray::make(inst_size, 0.0)
+  let frame = make_floats(inst_size, f0)
   frame[5] = 13.0
   frame[12] = 1.0
   frame[13] = 0.0

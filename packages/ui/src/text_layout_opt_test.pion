@@ -55,7 +55,7 @@ fn opt_glyph_xs(t : Tester) -> Array[Double] {
   for k in 0..<c.ninst {
     let b = k * inst_size
     if c.inst[b + 5] == 1.0 {
-      xs.push(c.inst[b])
+      xs.push(c.inst[b].to_double())
     }
   }
   xs

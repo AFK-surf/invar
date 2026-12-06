@@ -317,7 +317,7 @@ let empty_shape_marks : Array[(Int, Int, Int)] = []
 /// a Tester's), each one's glyph cell across (`cell_x0`/`cell_x1`, inst_owners' `cell`): what goes with them wherever
 /// they are composed, the node theirs (contrast.pion, words_over.pion).
 struct ViewBlock {
-  inst : FixedArray[Double]
+  inst : FixedArray[Float]
   cell_x0 : Array[Double]
   cell_x1 : Array[Double]
   marks : Array[Int]
@@ -1808,7 +1808,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (the nodes whose edge is drawn after what they hold, still open, the innermost last: each edged as what is drawn
   // next is no longer in it, as an old view's box's border over what it holds (scene.pion's border_over); where it is
   // drawn, how big, how opaque)
-  let rings : Array[(view::NodeId, FixedArray[Double], (Int, (Double, Double), Option[view::NodeId], Int))] = []
+  let rings : Array[(view::NodeId, FixedArray[Float], (Int, (Double, Double), Option[view::NodeId], Int))] = []
   // (liquid glass nodes participating in same-layer proximity fusion: Glass::liquid(layer>0))
   let glass_slots : Array[GlassSlot] = []
   let glass_open : Array[Int] = []
@@ -1826,44 +1826,44 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if need > self.inst.length() {
       let mut cap = if self.inst.length() > 0 { self.inst.length() * 2 } else { inst_size * 16 }
       while cap < need { cap = cap * 2 }
-      let grown = FixedArray::make(cap, 0.0)
+      let grown = FixedArray::make(cap, 0.0f)
       if idx > 0 { self.inst.blit_to(grown, len=idx * inst_size) }
       self.inst = grown
     }
     let b = idx * inst_size
-    for j in 0..<inst_size { self.inst[b + j] = 0.0 }
-    self.inst[b] = bx
-    self.inst[b + 1] = by
-    self.inst[b + 2] = bw
-    self.inst[b + 3] = bh
-    self.inst[b + 5] = kind
+    for j in 0..<inst_size { self.inst[b + j] = 0.0f }
+    self.inst[b] = bx.to_float()
+    self.inst[b + 1] = by.to_float()
+    self.inst[b + 2] = bw.to_float()
+    self.inst[b + 3] = bh.to_float()
+    self.inst[b + 5] = kind.to_float()
     if sigma < 0.0 {
-      self.inst[b + 6] = 1.0
-      self.inst[b + 7] = 0.0
+      self.inst[b + 6] = 1.0f
+      self.inst[b + 7] = 0.0f
     } else {
-      self.inst[b + 6] = 0.0
-      self.inst[b + 7] = sigma
+      self.inst[b + 6] = 0.0f
+      self.inst[b + 7] = sigma.to_float()
     }
-    self.inst[b + 8] = 1.0
-    self.inst[b + 9] = 1.0
-    self.inst[b + 10] = 1.0
-    self.inst[b + 11] = alpha
+    self.inst[b + 8] = 1.0f
+    self.inst[b + 9] = 1.0f
+    self.inst[b + 10] = 1.0f
+    self.inst[b + 11] = alpha.to_float()
     let ck = clip_top()
     if ck >= 0 {
-      self.inst[b + 16] = clip_stack[ck]
-      self.inst[b + 17] = clip_stack[ck + 1]
-      self.inst[b + 18] = clip_stack[ck + 2]
-      self.inst[b + 19] = clip_stack[ck + 3]
-      self.inst[b + 24] = clip_stack[ck + 4]
-      self.inst[b + 25] = clip_stack[ck + 5]
-      self.inst[b + 26] = clip_stack[ck + 6]
-      self.inst[b + 27] = clip_stack[ck + 7]
-      self.inst[b + 28] = clip_stack[ck + 8]
-      self.inst[b + 29] = clip_stack[ck + 9]
-      self.inst[b + 30] = clip_stack[ck + 10]
-      self.inst[b + 31] = clip_stack[ck + 11]
+      self.inst[b + 16] = clip_stack[ck].to_float()
+      self.inst[b + 17] = clip_stack[ck + 1].to_float()
+      self.inst[b + 18] = clip_stack[ck + 2].to_float()
+      self.inst[b + 19] = clip_stack[ck + 3].to_float()
+      self.inst[b + 24] = clip_stack[ck + 4].to_float()
+      self.inst[b + 25] = clip_stack[ck + 5].to_float()
+      self.inst[b + 26] = clip_stack[ck + 6].to_float()
+      self.inst[b + 27] = clip_stack[ck + 7].to_float()
+      self.inst[b + 28] = clip_stack[ck + 8].to_float()
+      self.inst[b + 29] = clip_stack[ck + 9].to_float()
+      self.inst[b + 30] = clip_stack[ck + 10].to_float()
+      self.inst[b + 31] = clip_stack[ck + 11].to_float()
       for j in 0..<12 {
-        self.inst[b + 40 + j] = clip_stack[ck + 12 + j]
+        self.inst[b + 40 + j] = clip_stack[ck + 12 + j].to_float()
       }
     }
     self.ninst = idx + 1
@@ -1901,10 +1901,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let (_, hdr_idx) = collections::opt_unwrap(lens_open.pop())
       let child_n = self.ninst - hdr_idx - 1
       if child_n > 0 {
-        self.inst[hdr_idx * inst_size + 12] = child_n.to_double()
+        self.inst[hdr_idx * inst_size + 12] = child_n.to_float()
       } else {
-        self.inst[hdr_idx * inst_size + 12] = 0.0
-        self.inst[hdr_idx * inst_size + 11] = 0.0
+        self.inst[hdr_idx * inst_size + 12] = 0.0f
+        self.inst[hdr_idx * inst_size + 11] = 0.0f
       }
     }
     while glass_open.length() > 0 && !open(glass_slots[glass_open[glass_open.length() - 1]].id, next) {
@@ -1937,10 +1937,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let (_, hdr_idx) = collections::opt_unwrap(lens_open.pop())
       let child_n = self.ninst - hdr_idx - 1
       if child_n > 0 {
-        self.inst[hdr_idx * inst_size + 12] = child_n.to_double()
+        self.inst[hdr_idx * inst_size + 12] = child_n.to_float()
       } else {
-        self.inst[hdr_idx * inst_size + 12] = 0.0
-        self.inst[hdr_idx * inst_size + 11] = 0.0
+        self.inst[hdr_idx * inst_size + 12] = 0.0f
+        self.inst[hdr_idx * inst_size + 11] = 0.0f
       }
     }
     while glass_open.length() > 0 && tree.holds_in_order(owner, glass_slots[glass_open[glass_open.length() - 1]].id) {
@@ -2123,10 +2123,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let tree_over_scrim_y : Array[(Double, Double)] = []
   let tree_over_scrim_ids : Array[view::NodeId] = []
   let tree_over_scrim_blurs : Array[Array[(view::NodeId, Double, Double, Double, Double, Double, Double)]] = []
-  let tree_over_scrim_lens : Array[Array[(view::NodeId, FixedArray[Double])]] = []
+  let tree_over_scrim_lens : Array[Array[(view::NodeId, FixedArray[Float])]] = []
   // (the node drawn over the scrim, where its instances begin, and what cut it where it lies as it began: the clip
   // round it then)
-  let raising : signals::Ref[Option[(view::NodeId, Int, (Double, Double, Double, Double), (Double, Double), Array[(view::NodeId, Double, Double, Double, Double, Double, Double)], Array[(view::NodeId, FixedArray[Double])])]] = signals::ref_new(None)
+  let raising : signals::Ref[Option[(view::NodeId, Int, (Double, Double, Double, Double), (Double, Double), Array[(view::NodeId, Double, Double, Double, Double, Double, Double)], Array[(view::NodeId, FixedArray[Float])])]] = signals::ref_new(None)
   let raise_close = fn(next : Option[view::NodeId]) {
     match raising.v {
       Some((id, k0, cut, box_y, anc_blurs, anc_lens)) if (match next {
@@ -2332,10 +2332,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let (_, hdr_idx) = collections::opt_unwrap(lens_open.pop())
       let child_n = self.ninst - hdr_idx - 1
       if child_n > 0 {
-        self.inst[hdr_idx * inst_size + 12] = child_n.to_double()
+        self.inst[hdr_idx * inst_size + 12] = child_n.to_float()
       } else {
-        self.inst[hdr_idx * inst_size + 12] = 0.0
-        self.inst[hdr_idx * inst_size + 11] = 0.0
+        self.inst[hdr_idx * inst_size + 12] = 0.0f
+        self.inst[hdr_idx * inst_size + 11] = 0.0f
       }
     }
     while glass_open.length() > 0 && tree.holds_in_order(l.id, glass_slots[glass_open[glass_open.length() - 1]].id) {
@@ -2762,11 +2762,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
         }
       }
-      let anc_lens : Array[(view::NodeId, FixedArray[Double])] = []
+      let anc_lens : Array[(view::NodeId, FixedArray[Float])] = []
       if !is_hits {
         for lo in lens_open {
           let (lid, hidx) = lo
-          let snap = FixedArray::make(inst_size, 0.0)
+          let snap = FixedArray::make(inst_size, 0.0f)
           self.inst.blit_to(snap, len=inst_size, src_offset=hidx * inst_size, dst_offset=0)
           match list_riding.v {
             Some(l) if hidx >= l.k0 =>
@@ -3136,13 +3136,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               Option::None => ()
             }
             let gi = k0 + b.glass_at
-            if gi < self.ninst && self.inst[gi * inst_size + 5] == 6.0 && self.inst[gi * inst_size + 15] > 0.001 {
-              let si = if gi + 1 < self.ninst && self.inst[(gi + 1) * inst_size + 5] == 2.0 { gi + 1 } else { -1 }
+            if gi < self.ninst && self.inst[gi * inst_size + 5] == 6.0f && self.inst[gi * inst_size + 15] > 0.001f {
+              let si = if gi + 1 < self.ninst && self.inst[(gi + 1) * inst_size + 5] == 2.0f { gi + 1 } else { -1 }
               let off = gi * inst_size
-              let gx = self.inst[off]
-              let gy = self.inst[off + 1]
-              let gw = self.inst[off + 2]
-              let gh = self.inst[off + 3]
+              let gx = self.inst[off].to_double()
+              let gy = self.inst[off + 1].to_double()
+              let gw = self.inst[off + 2].to_double()
+              let gh = self.inst[off + 3].to_double()
               let cx0 = clip_stack[k]
               let cy0 = clip_stack[k + 1]
               let cx1 = clip_stack[k + 2]
@@ -3229,12 +3229,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let hdr_idx = self.ninst
         self.push_inst(gx, gy, gw, gh, r0, 8.0, 0.0, lens.blur * s, 0xFFFFFFFFL, dclamp(lens.alpha * a_eff, 0.0, 1.0), 0.0, lens.bezel * s, lens.refraction * s, 1.0)
         let hoff = hdr_idx * inst_size
-        self.inst[hoff + 12] = 0.0
-        self.inst[hoff + 20] = 0.0
-        self.inst[hoff + 36] = r0
-        self.inst[hoff + 37] = r1
-        self.inst[hoff + 38] = r2
-        self.inst[hoff + 39] = r3
+        self.inst[hoff + 12] = 0.0f
+        self.inst[hoff + 20] = 0.0f
+        self.inst[hoff + 36] = r0.to_float()
+        self.inst[hoff + 37] = r1.to_float()
+        self.inst[hoff + 38] = r2.to_float()
+        self.inst[hoff + 39] = r3.to_float()
         lens_open.push((c.id, hdr_idx))
       }
     }
@@ -3362,7 +3362,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let (held, by) = self.view_ring_take(outer_ring_at)
         rings.push((c.id, held, by))
       } else {
-        let taken : Array[(FixedArray[Double], (Int, (Double, Double), Option[view::NodeId], Int))] = []
+        let taken : Array[(FixedArray[Float], (Int, (Double, Double), Option[view::NodeId], Int))] = []
         for _ in 0..<outer_ring_count {
           taken.push(self.view_ring_take(outer_ring_at))
         }
@@ -3379,7 +3379,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let (held, by) = self.view_ring_take(ring_at)
         rings.push((c.id, held, by))
       } else {
-        let taken : Array[(FixedArray[Double], (Int, (Double, Double), Option[view::NodeId], Int))] = []
+        let taken : Array[(FixedArray[Float], (Int, (Double, Double), Option[view::NodeId], Int))] = []
         for _ in 0..<ring_count {
           taken.push(self.view_ring_take(ring_at))
         }
@@ -3413,15 +3413,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if !tree_over_scrim.is_empty() {
         match self.tree_over_scrim_clear(tree.leaving(c.id), box_ys=tree_over_scrim_y) {
           Some(lifted_dy) => {
-          let paused_lens : Array[(Int, FixedArray[Double])] = []
+          let paused_lens : Array[(Int, FixedArray[Float])] = []
           let mut li = lens_open.length() - 1
           while li >= 0 {
             let (lid, hdr_idx) = lens_open[li]
             let holds_any = arr_any(tree_over_scrim_ids, fn(oid) { tree.holds(lid, oid) })
             if !holds_any {
               let child_n = self.ninst - 1 - hdr_idx
-              self.inst[hdr_idx * inst_size + 12] = (if child_n > 0 { child_n } else { 0 }).to_double()
-              let snap = FixedArray::make(inst_size, 0.0)
+              self.inst[hdr_idx * inst_size + 12] = (if child_n > 0 { child_n } else { 0 }).to_float()
+              let snap = FixedArray::make(inst_size, 0.0f)
               self.inst.blit_to(snap, len=inst_size, src_offset=hdr_idx * inst_size, dst_offset=0)
               paused_lens.push((li, snap))
             }
@@ -3460,7 +3460,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
           if any_anc_opt && lifted_count > 0 {
             let tail_base = self.ninst - lifted_count
-            let tail_snap = FixedArray::make(lifted_count * inst_size, 0.0)
+            let tail_snap = FixedArray::make(lifted_count * inst_size, 0.0f)
             self.inst.blit_to(tail_snap, len=lifted_count * inst_size, src_offset=tail_base * inst_size, dst_offset=0)
             self.ninst = tail_base
             let mut off = 0
@@ -3474,7 +3474,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                   }
                 }
               }
-              let unshared_lens : Array[FixedArray[Double]] = []
+              let unshared_lens : Array[FixedArray[Float]] = []
               if i < tree_over_scrim_lens.length() {
                 for ln in tree_over_scrim_lens[i] {
                   if !arr_any(lens_open, fn(cur) { cur.0 == ln.0 }) {
@@ -3495,7 +3495,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                 if lifted_dy != 0.0 {
                   shift_inst(self.inst, hidx * inst_size, 0.0, lifted_dy)
                 }
-                self.inst[hidx * inst_size + 12] = 0.0
+                self.inst[hidx * inst_size + 12] = 0.0f
                 self.ninst += 1
                 lens_hdr_idxs.push(hidx)
               }
@@ -3509,7 +3509,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               }
               for hidx in lens_hdr_idxs {
                 let cn = self.ninst - 1 - hidx
-                self.inst[hidx * inst_size + 12] = (if cn > 0 { cn } else { 0 }).to_double()
+                self.inst[hidx * inst_size + 12] = (if cn > 0 { cn } else { 0 }).to_float()
               }
               let mut ui = unshared_blurs.length() - 1
               while ui >= 0 {
@@ -3570,7 +3570,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             }
             let new_hdr = self.ninst
             snap.blit_to(self.inst, len=inst_size, src_offset=0, dst_offset=new_hdr * inst_size)
-            self.inst[new_hdr * inst_size + 12] = 0.0
+            self.inst[new_hdr * inst_size + 12] = 0.0f
             self.ninst += 1
             lens_open[slot] = (lens_open[slot].0, new_hdr)
             pli -= 1
@@ -4051,9 +4051,10 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
     for k in r.0..<r.1 {
       let b = k * inst_size
       // (its shadow, blurred past it, not what keeps clear)
-      if a[b + 5] != 2.0 {
-        head = dmin(head, a[b + 1])
-        foot = dmax(foot, a[b + 1] + a[b + 3])
+      if a[b + 5] != 2.0f {
+        let ay = a[b + 1].to_double()
+        head = dmin(head, ay)
+        foot = dmax(foot, ay + a[b + 3].to_double())
       }
     }
   }
@@ -4073,42 +4074,51 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
   // instance's clip that is that clip's: what cuts within it (its own round frame, what it holds cut to it) still does,
   // never taken for what cut it from outside, as the loosest of its own cuts was taken when all it drew was cut by its
   // frame: a picture held up drawn square over the whole window, 2026-11-16)
+  let dyf = dy.to_float()
   for i, r in tree_over_scrim {
     let (x0, y0, x1, y1) = collections::arr_get(tree_over_scrim_cut, i).unwrap_or((1.0e300, 1.0e300, -1.0e300, -1.0e300))
+    let x0f = x0.to_float()
+    let y0f = y0.to_float()
+    let x1f = x1.to_float()
+    let y1f = y1.to_float()
+    let rx0f = dmin(x0, 0.0).to_float()
+    let ry0f = dmin(y0, -dy).to_float()
+    let rx1f = dmax(x1, self.window_w).to_float()
+    let ry1f = dmax(y1, self.window_h - dy).to_float()
     for k in r.0..<r.1 {
       let b = k * inst_size
       // release each square edge matching `tree_over_scrim_cut` independently while preserving edges
       // bounded by internal rounded clip corners (adjacent corner radius > 0), on both primary (16..19) and outer (40..43) clips.
-      if a[b + 16] == x0 && a[b + 24] <= 0.0 && a[b + 27] <= 0.0 {
-        a[b + 16] = dmin(x0, 0.0)
+      if a[b + 16] == x0f && a[b + 24] <= 0.0f && a[b + 27] <= 0.0f {
+        a[b + 16] = rx0f
       }
-      if a[b + 17] == y0 && a[b + 24] <= 0.0 && a[b + 25] <= 0.0 {
-        a[b + 17] = dmin(y0, -dy)
+      if a[b + 17] == y0f && a[b + 24] <= 0.0f && a[b + 25] <= 0.0f {
+        a[b + 17] = ry0f
       }
-      if a[b + 18] == x1 && a[b + 25] <= 0.0 && a[b + 26] <= 0.0 {
-        a[b + 18] = dmax(x1, self.window_w)
+      if a[b + 18] == x1f && a[b + 25] <= 0.0f && a[b + 26] <= 0.0f {
+        a[b + 18] = rx1f
       }
-      if a[b + 19] == y1 && a[b + 26] <= 0.0 && a[b + 27] <= 0.0 {
-        a[b + 19] = dmax(y1, self.window_h - dy)
+      if a[b + 19] == y1f && a[b + 26] <= 0.0f && a[b + 27] <= 0.0f {
+        a[b + 19] = ry1f
       }
-      if a[b + 40] != 0.0 || a[b + 41] != 0.0 || a[b + 42] != 0.0 || a[b + 43] != 0.0 {
-        if a[b + 40] == x0 && a[b + 44] == 0.0 && a[b + 47] == 0.0 {
-          a[b + 40] = dmin(x0, 0.0)
+      if a[b + 40] != 0.0f || a[b + 41] != 0.0f || a[b + 42] != 0.0f || a[b + 43] != 0.0f {
+        if a[b + 40] == x0f && a[b + 44] == 0.0f && a[b + 47] == 0.0f {
+          a[b + 40] = rx0f
         }
-        if a[b + 41] == y0 && a[b + 44] == 0.0 && a[b + 45] == 0.0 {
-          a[b + 41] = dmin(y0, -dy)
+        if a[b + 41] == y0f && a[b + 44] == 0.0f && a[b + 45] == 0.0f {
+          a[b + 41] = ry0f
         }
-        if a[b + 42] == x1 && a[b + 45] == 0.0 && a[b + 46] == 0.0 {
-          a[b + 42] = dmax(x1, self.window_w)
+        if a[b + 42] == x1f && a[b + 45] == 0.0f && a[b + 46] == 0.0f {
+          a[b + 42] = rx1f
         }
-        if a[b + 43] == y1 && a[b + 46] == 0.0 && a[b + 47] == 0.0 {
-          a[b + 43] = dmax(y1, self.window_h - dy)
+        if a[b + 43] == y1f && a[b + 46] == 0.0f && a[b + 47] == 0.0f {
+          a[b + 43] = ry1f
         }
       }
       if dy != 0.0 {
         shift_inst(a, b, 0.0, dy)
-        if (a[b + 5] - 7.0).abs() < 0.01 {
-          a[b + 22] = a[b + 22] + dy
+        if (a[b + 5] - 7.0f).abs() < 0.01f {
+          a[b + 22] = a[b + 22] + dyf
         }
       }
     }
@@ -4191,8 +4201,8 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
   if count > 0 { (first_at, count) } else { (-1, 0) }
 }
 
-fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Double, Double), Option[view::NodeId], Int)) {
-  let held = FixedArray::make(inst_size, 0.0)
+fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Float], (Int, (Double, Double), Option[view::NodeId], Int)) {
+  let held = FixedArray::make(inst_size, 0.0f)
   self.inst.blit_to(held, len=inst_size, src_offset=k * inst_size)
   let n_own = inst_owners.len()
   let by = (
@@ -4232,7 +4242,7 @@ fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Doubl
 
 ///|
 /// A held instance (view_ring_take's) put at the frame's end, who drew it with it.
-fn Ctx::view_ring_put(self : Ctx, held : FixedArray[Double], by : (Int, (Double, Double), Option[view::NodeId], Int)) -> Unit {
+fn Ctx::view_ring_put(self : Ctx, held : FixedArray[Float], by : (Int, (Double, Double), Option[view::NodeId], Int)) -> Unit {
   while (self.ninst + 1) * inst_size > self.inst.length() {
     self.grow()
   }
@@ -4484,9 +4494,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       self.apply_corners_last(c.corners)
       if gl.tail != 0 {
         let b = (self.ninst - 1) * inst_size
-        self.inst[b + 21] = 0.0
-        self.inst[b + 22] = 0.0
-        self.inst[b + 23] = if gl.tail > 0 { -1.0 } else { -2.0 }
+        self.inst[b + 21] = 0.0f
+        self.inst[b + 22] = 0.0f
+        self.inst[b + 23] = if gl.tail > 0 { -1.0f } else { -2.0f }
       }
     }
     Some(gl) => {
@@ -4566,7 +4576,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
         // Porter-Duff inverse seam compensation without disturbing leaf transparent borders (c2.a == 0).
         let ring_a = (ec_over & 0xFFL).to_double() / 255.0
         if ring_a > 0.0 {
-          self.inst[(self.ninst - 1) * inst_size + 15] = -ring_a
+          self.inst[(self.ninst - 1) * inst_size + 15] = -ring_a.to_float()
         }
         if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
         self.apply_corners_last(c.corners)
@@ -4972,9 +4982,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     segs = s
     pack = p
   } else if self.nsegs > seg_start {
-    let base = (seg_start / 4).to_double()
+    let base = (seg_start / 4).to_float()
     for i in start..<self.ninst {
-      if self.inst[i * inst_size + 5] == 11.0 {
+      if self.inst[i * inst_size + 5] == 11.0f {
         self.inst[i * inst_size + 12] = self.inst[i * inst_size + 12] - base
       }
     }
@@ -4996,12 +5006,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     let mut y1 = -1.0e30
     for k in 0..<n_made {
       let b = k * inst_size
-      let ix = inst[b]
-      let iy = inst[b + 1]
+      let ix = inst[b].to_double()
+      let iy = inst[b + 1].to_double()
       x0 = dmin(x0, ix)
       y0 = dmin(y0, iy)
-      x1 = dmax(x1, ix + inst[b + 2])
-      y1 = dmax(y1, iy + inst[b + 3])
+      x1 = dmax(x1, ix + inst[b + 2].to_double())
+      y1 = dmax(y1, iy + inst[b + 3].to_double())
     }
     drawn_mid_x = (x0 + x1) / 2.0
     drawn_mid_y = (y0 + y1) / 2.0
@@ -5104,12 +5114,12 @@ fn rephased(b : ViewBlock, i : Int, key : Int, sc : Double, zoom : Double) -> Op
   gls.vals[vp + 1] = g.ox / z
   gls.vals[vp + 3] = g.oy / z
   let off = gls.meta[i * 2] * inst_size
-  b.inst[off + 2] = g.gw / z
-  b.inst[off + 3] = g.gh / z
-  b.inst[off + 12] = g.u
-  b.inst[off + 13] = g.v
-  b.inst[off + 14] = g.gw * (sc / zoom)
-  b.inst[off + 15] = g.gh * (sc / zoom)
+  b.inst[off + 2] = (g.gw / z).to_float()
+  b.inst[off + 3] = (g.gh / z).to_float()
+  b.inst[off + 12] = g.u.to_float()
+  b.inst[off + 13] = g.v.to_float()
+  b.inst[off + 14] = (g.gw * (sc / zoom)).to_float()
+  b.inst[off + 15] = (g.gh * (sc / zoom)).to_float()
   Some(g)
 }
 
@@ -5509,19 +5519,22 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     let ink_r = glass_paint.ink_r
     let k_tier = clip_tier(k)
     let need_frost = made.glass_at >= 0 && !glass_paint.solid && glass_frost_said.v.untracked() > 0.0001
+    let xf = x.to_float()
+    let yf = y.to_float()
+    let seg_base_f = seg_base.to_float()
     if a == 1.0 && ink_r == 0.0 && !has_cut && k_ground < 0 && !need_frost && k_tier == 0 {
-      let cx0 = clip_stack[k]
-      let cy0 = clip_stack[k + 1]
-      let cx1 = clip_stack[k + 2]
-      let cy1 = clip_stack[k + 3]
+      let cx0 = clip_stack[k].to_float()
+      let cy0 = clip_stack[k + 1].to_float()
+      let cx1 = clip_stack[k + 2].to_float()
+      let cy1 = clip_stack[k + 3].to_float()
       if seg_base == 0.0 {
         let mut b = at
         if all_glyphs {
           // Every instance's `x, y` is written unconditionally by the glyph positioning pass below.
           for _ in 0..<n {
-            if s[b + 32] != 0.0 {
-              s[b + 33] = s[b + 33] + x
-              s[b + 34] = s[b + 34] + y
+            if s[b + 32] != 0.0f {
+              s[b + 33] = s[b + 33] + xf
+              s[b + 34] = s[b + 34] + yf
             }
             s[b + 16] = cx0
             s[b + 17] = cy0
@@ -5531,11 +5544,11 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           }
         } else {
           for _ in 0..<n {
-            s[b] = s[b] + x
-            s[b + 1] = s[b + 1] + y
-            if s[b + 32] != 0.0 {
-              s[b + 33] = s[b + 33] + x
-              s[b + 34] = s[b + 34] + y
+            s[b] = s[b] + xf
+            s[b + 1] = s[b + 1] + yf
+            if s[b + 32] != 0.0f {
+              s[b + 33] = s[b + 33] + xf
+              s[b + 34] = s[b + 34] + yf
             }
             s[b + 16] = cx0
             s[b + 17] = cy0
@@ -5547,14 +5560,14 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       } else {
         let mut b = at
         for _ in 0..<n {
-          s[b] = s[b] + x
-          s[b + 1] = s[b + 1] + y
-          if s[b + 5] == 11.0 {
-            s[b + 12] = s[b + 12] + seg_base
+          s[b] = s[b] + xf
+          s[b + 1] = s[b + 1] + yf
+          if s[b + 5] == 11.0f {
+            s[b + 12] = s[b + 12] + seg_base_f
           }
-          if s[b + 32] != 0.0 {
-            s[b + 33] = s[b + 33] + x
-            s[b + 34] = s[b + 34] + y
+          if s[b + 32] != 0.0f {
+            s[b + 33] = s[b + 33] + xf
+            s[b + 34] = s[b + 34] + yf
           }
           s[b + 16] = cx0
           s[b + 17] = cy0
@@ -5565,24 +5578,24 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       }
     } else if a == 1.0 && ink_r == 0.0 && !has_cut && k_ground < 0 && !need_frost && k_tier == 1 {
       let cs = clip_stack
-      let cx0 = cs[k]
-      let cy0 = cs[k + 1]
-      let cx1 = cs[k + 2]
-      let cy1 = cs[k + 3]
-      let c4 = cs[k + 4]
-      let c5 = cs[k + 5]
-      let c6 = cs[k + 6]
-      let c7 = cs[k + 7]
-      let c8 = cs[k + 8]
-      let c9 = cs[k + 9]
-      let c10 = cs[k + 10]
-      let c11 = cs[k + 11]
+      let cx0 = cs[k].to_float()
+      let cy0 = cs[k + 1].to_float()
+      let cx1 = cs[k + 2].to_float()
+      let cy1 = cs[k + 3].to_float()
+      let c4 = cs[k + 4].to_float()
+      let c5 = cs[k + 5].to_float()
+      let c6 = cs[k + 6].to_float()
+      let c7 = cs[k + 7].to_float()
+      let c8 = cs[k + 8].to_float()
+      let c9 = cs[k + 9].to_float()
+      let c10 = cs[k + 10].to_float()
+      let c11 = cs[k + 11].to_float()
       let mut b = at
       if all_glyphs && seg_base == 0.0 {
         for _ in 0..<n {
-          if s[b + 32] != 0.0 {
-            s[b + 33] = s[b + 33] + x
-            s[b + 34] = s[b + 34] + y
+          if s[b + 32] != 0.0f {
+            s[b + 33] = s[b + 33] + xf
+            s[b + 34] = s[b + 34] + yf
           }
           s[b + 16] = cx0
           s[b + 17] = cy0
@@ -5600,14 +5613,14 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         }
       } else {
         for _ in 0..<n {
-          s[b] = s[b] + x
-          s[b + 1] = s[b + 1] + y
-          if seg_base != 0.0 && s[b + 5] == 11.0 {
-            s[b + 12] = s[b + 12] + seg_base
+          s[b] = s[b] + xf
+          s[b + 1] = s[b + 1] + yf
+          if seg_base != 0.0 && s[b + 5] == 11.0f {
+            s[b + 12] = s[b + 12] + seg_base_f
           }
-          if s[b + 32] != 0.0 {
-            s[b + 33] = s[b + 33] + x
-            s[b + 34] = s[b + 34] + y
+          if s[b + 32] != 0.0f {
+            s[b + 33] = s[b + 33] + xf
+            s[b + 34] = s[b + 34] + yf
           }
           s[b + 16] = cx0
           s[b + 17] = cy0
@@ -5634,83 +5647,87 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       }
       let k_cut_tier = if has_cut { clip_tier(k_cut) } else { k_tier }
       let k_ground_tier = if k_ground >= 0 { clip_tier(k_ground) } else { 0 }
+      let af = a.to_float()
+      let ink_xf = glass_paint.ink_x.to_float()
+      let ink_yf = glass_paint.ink_y.to_float()
+      let ink_rf = ink_r.to_float()
       let mut b = at
       for i in 0..<n {
-        { s[b] = s[b] + x }
-        { s[b + 1] = s[b + 1] + y }
+        { s[b] = s[b] + xf }
+        { s[b + 1] = s[b + 1] + yf }
         let kind = s[b + 5]
         // (its colour's opacity faded with it; a glass's 11 is its tint's own, faded by its opacity (15) as glass_inst
         // fades it, not twice)
-        if a != 1.0 && kind != 5.0 && kind != 6.0 {
-          { s[b + 11] = s[b + 11] * a }
+        if a != 1.0 && kind != 5.0f && kind != 6.0f {
+          { s[b + 11] = s[b + 11] * af }
         }
-        if seg_base != 0.0 && kind == 11.0 {
-          { s[b + 12] = s[b + 12] + seg_base }
+        if seg_base != 0.0 && kind == 11.0f {
+          { s[b + 12] = s[b + 12] + seg_base_f }
         }
         if ink_r > 0.0 {
-          if kind == 1.0 && glass_paint.ink_bare {
+          if kind == 1.0f && glass_paint.ink_bare {
             // (bare: one ink for the whole text, from the box it is drawn in, bare_text_ink)
-            { s[b + 5] = 7.0 }
-            { s[b + 21] = x + made.w / 2.0 }
-            { s[b + 22] = y + made.h / 2.0 }
-            { s[b + 23] = bare_text_ink(made.w / 2.0, made.h / 2.0) }
+            { s[b + 5] = 7.0f }
+            { s[b + 21] = (x + made.w / 2.0).to_float() }
+            { s[b + 22] = (y + made.h / 2.0).to_float() }
+            { s[b + 23] = bare_text_ink(made.w / 2.0, made.h / 2.0).to_float() }
             // (whose they are: the host's per-element state over time for 90ms ink easing)
-            { s[b + 6] = bare_text_who(id) }
-          } else if kind == 1.0 {
-            { s[b + 5] = 7.0 }
-            { s[b + 21] = glass_paint.ink_x }
-            { s[b + 22] = glass_paint.ink_y }
-            { s[b + 23] = ink_r }
-          } else if kind == 10.0 || kind == 11.0 {
-            { s[b + 21] = glass_paint.ink_x }
-            { s[b + 22] = glass_paint.ink_y }
-            { s[b + 23] = if glass_paint.ink_bare { -ink_r } else { ink_r } }
+            { s[b + 6] = bare_text_who(id).to_float() }
+          } else if kind == 1.0f {
+            { s[b + 5] = 7.0f }
+            { s[b + 21] = ink_xf }
+            { s[b + 22] = ink_yf }
+            { s[b + 23] = ink_rf }
+          } else if kind == 10.0f || kind == 11.0f {
+            { s[b + 21] = ink_xf }
+            { s[b + 22] = ink_yf }
+            { s[b + 23] = if glass_paint.ink_bare { -ink_rf } else { ink_rf } }
           } else if !glass_paint.ink_bare &&
-          kind == 0.0 &&
-          s[b + 6] <= 0.0 &&
-          s[b + 22] <= 0.0 &&
-          s[b + 11] > 0.0 &&
-          (s[b + 11] < 0.75 || adaptive_ink) {
-            { s[b + 21] = glass_paint.ink_x }
-            { s[b + 22] = glass_paint.ink_y }
-            { s[b + 23] = -ink_r }
+          kind == 0.0f &&
+          s[b + 6] <= 0.0f &&
+          s[b + 22] <= 0.0f &&
+          s[b + 11] > 0.0f &&
+          (s[b + 11] < 0.75f || adaptive_ink) {
+            { s[b + 21] = ink_xf }
+            { s[b + 22] = ink_yf }
+            { s[b + 23] = -ink_rf }
           }
         }
         // (a box's, a shadow's, frosted glass's border colour, liquid glass's opacity, a gradient's end: faded with it; a
         // glyph's 12-15 are where it is in the atlas, an inset shadow's its hole's offset and spread)
-        if a != 1.0 && (kind == 0.0 || (kind == 2.0 && s[b + 12] >= -0.5) || kind == 5.0 || kind == 6.0 || kind == 16.0) {
-          { s[b + 15] = s[b + 15] * a }
+        if a != 1.0 && (kind == 0.0f || (kind == 2.0f && s[b + 12] >= -0.5f) || kind == 5.0f || kind == 6.0f || kind == 16.0f) {
+          { s[b + 15] = s[b + 15] * af }
         }
-        if need_frost && i == made.glass_at && (kind == 5.0 || kind == 6.0) {
+        if need_frost && i == made.glass_at && (kind == 5.0f || kind == 6.0f) {
           match made.raw_glass {
             Some(raw_gl) => {
               let eff = effective_glass(material_glass(raw_gl, glass_paint.material), glass_paint.contrast)
-              if kind == 6.0 {
-                s[b + 7] = if eff.contained { -eff.blur } else if eff.blur > 0.0 { eff.blur } else { s[b + 7] }
-                s[b + 21] = dmax(0.0, eff.refraction)
-                s[b + 22] = eff.chroma
-                if s[b + 14] >= 0.0 {
-                  s[b + 14] = eff.rim
+              if kind == 6.0f {
+                s[b + 7] = if eff.contained { -eff.blur.to_float() } else if eff.blur > 0.0 { eff.blur.to_float() } else { s[b + 7] }
+                s[b + 21] = dmax(0.0, eff.refraction).to_float()
+                s[b + 22] = eff.chroma.to_float()
+                if s[b + 14] >= 0.0f {
+                  s[b + 14] = eff.rim.to_float()
                 }
-                s[b + 8] = ((eff.tint >> 24) & 0xFFL).to_int().to_double() / 255.0
-                s[b + 9] = ((eff.tint >> 16) & 0xFFL).to_int().to_double() / 255.0
-                s[b + 10] = ((eff.tint >> 8) & 0xFFL).to_int().to_double() / 255.0
-                s[b + 11] = (eff.tint & 0xFFL).to_int().to_double() / 255.0
+                s[b + 8] = (((eff.tint >> 24) & 0xFFL).to_int().to_double() / 255.0).to_float()
+                s[b + 9] = (((eff.tint >> 16) & 0xFFL).to_int().to_double() / 255.0).to_float()
+                s[b + 10] = (((eff.tint >> 8) & 0xFFL).to_int().to_double() / 255.0).to_float()
+                s[b + 11] = ((eff.tint & 0xFFL).to_int().to_double() / 255.0).to_float()
               } else {
-                s[b + 7] = eff.blur
-                s[b + 12] = eff.rim_edge
-                s[b + 8] = ((eff.tint >> 24) & 0xFFL).to_int().to_double() / 255.0
-                s[b + 9] = ((eff.tint >> 16) & 0xFFL).to_int().to_double() / 255.0
-                s[b + 10] = ((eff.tint >> 8) & 0xFFL).to_int().to_double() / 255.0
-                s[b + 11] = (eff.tint & 0xFFL).to_int().to_double() / 255.0
+                s[b + 7] = eff.blur.to_float()
+                s[b + 12] = eff.rim_edge.to_float()
+                s[b + 8] = (((eff.tint >> 24) & 0xFFL).to_int().to_double() / 255.0).to_float()
+                s[b + 9] = (((eff.tint >> 16) & 0xFFL).to_int().to_double() / 255.0).to_float()
+                s[b + 10] = (((eff.tint >> 8) & 0xFFL).to_int().to_double() / 255.0).to_float()
+                s[b + 11] = ((eff.tint & 0xFFL).to_int().to_double() / 255.0).to_float()
               }
             }
             Option::None => ()
           }
         }
-        if s[b + 32] != 0.0 {
-          { s[b + 33] = s[b + 33] + x }
-          { s[b + 34] = s[b + 34] + y }
+        if s[b + 32] != 0.0f {
+          { s[b + 33] = s[b + 33] + xf }
+          { s[b + 34] = s[b + 34] + yf }
         }
         let mut ck = k
         let mut tier = k_tier
@@ -5722,32 +5739,32 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           tier = k_cut_tier
         }
         let cs = clip_stack
-        s[b + 16] = cs[ck]
-        s[b + 17] = cs[ck + 1]
-        s[b + 18] = cs[ck + 2]
-        s[b + 19] = cs[ck + 3]
+        s[b + 16] = cs[ck].to_float()
+        s[b + 17] = cs[ck + 1].to_float()
+        s[b + 18] = cs[ck + 2].to_float()
+        s[b + 19] = cs[ck + 3].to_float()
         if tier != 0 {
-          s[b + 24] = cs[ck + 4]
-          s[b + 25] = cs[ck + 5]
-          s[b + 26] = cs[ck + 6]
-          s[b + 27] = cs[ck + 7]
-          s[b + 28] = cs[ck + 8]
-          s[b + 29] = cs[ck + 9]
-          s[b + 30] = cs[ck + 10]
-          s[b + 31] = cs[ck + 11]
+          s[b + 24] = cs[ck + 4].to_float()
+          s[b + 25] = cs[ck + 5].to_float()
+          s[b + 26] = cs[ck + 6].to_float()
+          s[b + 27] = cs[ck + 7].to_float()
+          s[b + 28] = cs[ck + 8].to_float()
+          s[b + 29] = cs[ck + 9].to_float()
+          s[b + 30] = cs[ck + 10].to_float()
+          s[b + 31] = cs[ck + 11].to_float()
           if tier == 2 {
-            s[b + 40] = cs[ck + 12]
-            s[b + 41] = cs[ck + 13]
-            s[b + 42] = cs[ck + 14]
-            s[b + 43] = cs[ck + 15]
-            s[b + 44] = cs[ck + 16]
-            s[b + 45] = cs[ck + 17]
-            s[b + 46] = cs[ck + 18]
-            s[b + 47] = cs[ck + 19]
-            s[b + 48] = cs[ck + 20]
-            s[b + 49] = cs[ck + 21]
-            s[b + 50] = cs[ck + 22]
-            s[b + 51] = cs[ck + 23]
+            s[b + 40] = cs[ck + 12].to_float()
+            s[b + 41] = cs[ck + 13].to_float()
+            s[b + 42] = cs[ck + 14].to_float()
+            s[b + 43] = cs[ck + 15].to_float()
+            s[b + 44] = cs[ck + 16].to_float()
+            s[b + 45] = cs[ck + 17].to_float()
+            s[b + 46] = cs[ck + 18].to_float()
+            s[b + 47] = cs[ck + 19].to_float()
+            s[b + 48] = cs[ck + 20].to_float()
+            s[b + 49] = cs[ck + 21].to_float()
+            s[b + 50] = cs[ck + 22].to_float()
+            s[b + 51] = cs[ck + 23].to_float()
           }
         }
         b = b + inst_size
@@ -5800,7 +5817,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           } else {
             on_pixels(x + gl_x, sc)
           }
-          s[b] = col + last_ox_div + g_vals[vp + 4]
+          s[b] = (col + last_ox_div + g_vals[vp + 4]).to_float()
           let mut row_changed = false
           if !has_base || gl_base != last_base {
             last_base = gl_base
@@ -5817,7 +5834,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           if row_changed {
             last_row_y_shifted = (row_tp + last_base_px + last_oy_px) / sc
           }
-          s[b + 1] = last_row_y_shifted + g_vals[vp + 5]
+          s[b + 1] = (last_row_y_shifted + g_vals[vp + 5]).to_float()
           mi = mi + 2
           vp = vp + 7
         }
@@ -5844,7 +5861,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             }
             col + last_ox_div
           }
-          s[b] = (if same_x { gx_col } else { x + gx_col - lx }) + g_vals[vp + 4]
+          s[b] = ((if same_x { gx_col } else { x + gx_col - lx }) + g_vals[vp + 4]).to_float()
           let mut row_changed = false
           if !has_base || gl_base != last_base {
             last_base = gl_base
@@ -5862,7 +5879,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             let row_y = (row_tp + last_base_px + last_oy_px) / sc
             last_row_y_shifted = if same_y { row_y } else { y + row_y - ly }
           }
-          s[b + 1] = last_row_y_shifted + g_vals[vp + 5]
+          s[b + 1] = (last_row_y_shifted + g_vals[vp + 5]).to_float()
           mi = mi + 2
           vp = vp + 7
         }
@@ -5872,12 +5889,16 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     // glass's capture is told where it is)
     let __mbt_ds_175 = ground; let gx = __mbt_ds_175.dx; let gy = __mbt_ds_175.dy; let gw = __mbt_ds_175.dw; let gh = __mbt_ds_175.dh; let corners = __mbt_ds_175.corners
     if gx != 0.0 || gy != 0.0 || gw != 0.0 || gh != 0.0 {
+      let gxf = gx.to_float()
+      let gyf = gy.to_float()
+      let gwf = gw.to_float()
+      let ghf = gh.to_float()
       for i in 0..<made.ground_n {
         let b = at + i * inst_size
-        s[b] = s[b] + gx
-        s[b + 1] = s[b + 1] + gy
-        s[b + 2] = s[b + 2] + gw
-        s[b + 3] = s[b + 3] + gh
+        s[b] = s[b] + gxf
+        s[b + 1] = s[b + 1] + gyf
+        s[b + 2] = s[b + 2] + gwf
+        s[b + 3] = s[b + 3] + ghf
       }
     }
     let co = clip_out_top()
@@ -5885,7 +5906,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       let mut cb = at
       for _ in 0..<n {
         if !inst_has_outer_out(s, cb) {
-          clip_out_apply_inst(s, cb, co, s[cb], s[cb + 1], s[cb + 2], s[cb + 3], s[cb + 4], s[cb + 5], s[cb + 6], s[cb + 7], s[cb + 16], s[cb + 17], s[cb + 18], s[cb + 19])
+          clip_out_apply_inst(s, cb, co, s[cb].to_double(), s[cb + 1].to_double(), s[cb + 2].to_double(), s[cb + 3].to_double(), s[cb + 4].to_double(), s[cb + 5].to_double(), s[cb + 6].to_double(), s[cb + 7].to_double(), s[cb + 16].to_double(), s[cb + 17].to_double(), s[cb + 18].to_double(), s[cb + 19].to_double())
         }
         cb = cb + inst_size
       }
@@ -5901,7 +5922,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     }
     // (its glass's capture, as the frame is composed here: what was drawn under it before it, wherever that is now)
     if made.glass_at >= 0 {
-      self.glass_capture(self.ninst + made.glass_at, s[at + made.glass_at * inst_size + 5] == 6.0, made.shares)
+      self.glass_capture(self.ninst + made.glass_at, s[at + made.glass_at * inst_size + 5] == 6.0f, made.shares)
     }
     // (who drew them, the node, each glyph's cell as made: kept with them wherever they are composed)
     if n > 0 && inst_owners_kept() {
@@ -9006,7 +9027,7 @@ fn Ctx::back_told_host(self : Ctx) -> Unit {
 
 ///|
 /// The middle of the box round the instances `from` up to `upto` in `inst` (where they are drawn; none: the origin).
-fn inst_range_middle(inst : FixedArray[Double], from : Int, upto : Int) -> (Double, Double) {
+fn inst_range_middle(inst : FixedArray[Float], from : Int, upto : Int) -> (Double, Double) {
   if upto <= from {
     return (0.0, 0.0)
   }
@@ -9016,10 +9037,12 @@ fn inst_range_middle(inst : FixedArray[Double], from : Int, upto : Int) -> (Doub
   let mut y1 = -1.0e30
   for k in from..<upto {
     let b = k * inst_size
-    x0 = dmin(x0, inst[b])
-    y0 = dmin(y0, inst[b + 1])
-    x1 = dmax(x1, inst[b] + inst[b + 2])
-    y1 = dmax(y1, inst[b + 1] + inst[b + 3])
+    let ix = inst[b].to_double()
+    let iy = inst[b + 1].to_double()
+    x0 = dmin(x0, ix)
+    y0 = dmin(y0, iy)
+    x1 = dmax(x1, ix + inst[b + 2].to_double())
+    y1 = dmax(y1, iy + inst[b + 3].to_double())
   }
   ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
 }

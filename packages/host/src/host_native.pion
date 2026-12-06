@@ -648,13 +648,13 @@ pub fn set_atlas_max_pages(n : Int) -> Unit { c_set_atlas_max_pages(n) }
 /// to give back are no longer held): for tests.
 pub fn atlas_pages_held(colour : Bool) -> Int { c_atlas_pages_held(if colour { 1 } else { 0 }) }
 
-fn present(buf : FixedArray[Double], count : Int, r : Double, g : Double, b : Double) -> Unit {
+fn present(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Unit {
   c_present(array_data_ptr(buf), count, r, g, b)
 }
 
 fn groups_here() -> Bool { c_groups_here() != 0 }
 
-fn group_set(id : Int, inst : FixedArray[Double], moves : FixedArray[Double], n : Int) -> Unit {
+fn group_set(id : Int, inst : FixedArray[Float], moves : FixedArray[Double], n : Int) -> Unit {
   c_group_set(id, array_data_ptr(inst), array_data_ptr(moves), n)
 }
 
@@ -669,7 +669,7 @@ pub fn layer_render(
   phys_w : Int,
   phys_h : Int,
   scale : Double,
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   count : Int,
 ) -> Bool {
   if count < 0 || (count > 0 && inst.length() < count * 60) {
@@ -934,7 +934,7 @@ fn drawn_pixels(x : Int, y : Int, w : Int, h : Int, out : FixedArray[Byte]) -> B
 }
 
 fn drawn_pixels_of(
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   count : Int,
   r : Double,
   g : Double,

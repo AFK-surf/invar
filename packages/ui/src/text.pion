@@ -302,7 +302,7 @@ fn atlas_ran_short(key : Int, w : Int, h : Int) -> Unit {
   }
 }
 
-fn hash_glyph_insts(a : FixedArray[Double], first : Int, n : Int, h0 : Int64, cnt0 : Int, packed : Bool, depth : Int) -> (Int64, Int) {
+fn hash_glyph_insts(a : FixedArray[Float], first : Int, n : Int, h0 : Int64, cnt0 : Int, packed : Bool, depth : Int) -> (Int64, Int) {
   let mut h = h0
   let mut cnt = cnt0
   let total = (a.length() / inst_size)
@@ -312,24 +312,24 @@ fn hash_glyph_insts(a : FixedArray[Double], first : Int, n : Int, h0 : Int64, cn
   let mut i = start
   while i < end {
     let b = i * inst_size
-    let kind = a[b + 5]
+    let kind = a[b + 5].to_double()
     if kind == 1.0 || kind == 3.0 || kind == 7.0 {
       cnt = cnt + 1
-      h = hash_mix(h, a[b + 12].reinterpret_as_int64())
-      h = hash_mix(h, a[b + 13].reinterpret_as_int64())
-      h = hash_mix(h, a[b + 14].reinterpret_as_int64())
-      h = hash_mix(h, a[b + 15].reinterpret_as_int64())
+      h = hash_mix(h, a[b + 12].to_double().reinterpret_as_int64())
+      h = hash_mix(h, a[b + 13].to_double().reinterpret_as_int64())
+      h = hash_mix(h, a[b + 14].to_double().reinterpret_as_int64())
+      h = hash_mix(h, a[b + 15].to_double().reinterpret_as_int64())
       i = i + 1
     } else if kind == 13.0 && depth < 4 {
-      let id = a[b + 12].to_int()
-      let span_n = a[b + 14].to_int()
+      let id = a[b + 12].to_double().to_int()
+      let span_n = a[b + 14].to_double().to_int()
       match ride_groups.get(id) {
         Some(k) => {
           let (h1, c1) = if k.heads {
             let m = (k.inst.length() / inst_size)
             hash_glyph_insts(k.inst, 0, m, h, cnt, true, depth + 1)
           } else {
-            let g_first = a[b + 13].to_int()
+            let g_first = a[b + 13].to_double().to_int()
             hash_glyph_insts(k.inst, g_first, span_n, h, cnt, true, depth + 1)
           }
           h = h1

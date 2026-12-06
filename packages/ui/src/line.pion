@@ -76,9 +76,9 @@ fn Ctx::emit_line(self : Ctx, ax : Double, ay : Double, bx : Double, by : Double
   self.push_inst(x0, y0, w, h, hw, 10.0, 0.0, 0.0, color, alpha, (ax - x0) / w, (ay - y0) / h, (bx - x0) / w, (by - y0) / h)
   if glass_paint.ink_r > 0.0 {
     let idx = (self.ninst - 1) * inst_size
-    self.inst[idx + 21] = glass_paint.ink_x
-    self.inst[idx + 22] = glass_paint.ink_y
-    self.inst[idx + 23] = if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }
+    self.inst[idx + 21] = glass_paint.ink_x.to_float()
+    self.inst[idx + 22] = glass_paint.ink_y.to_float()
+    self.inst[idx + 23] = (if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }).to_float()
   }
 }
 
@@ -93,26 +93,33 @@ pub fn Tester::drawn_lines(self : Tester) -> Array[(Double, Double, Double, Doub
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    if a[b + 5] == 10.0 {
-      let byte = fn(v : Double) { (v * 255.0 + 0.5).to_int64() & 0xFFL }
+    if a[b + 5] == 10.0f {
+      let byte = fn(v : Float) { (v.to_double() * 255.0 + 0.5).to_int64() & 0xFFL }
       // (turned: where the renderers turn its ends to, by 32 about 33, 34)
-      let (ca, sa) = (dmath::cos(a[b + 32]), dmath::sin(a[b + 32]))
+      let ang = a[b + 32].to_double()
+      let cx = a[b + 33].to_double()
+      let cy = a[b + 34].to_double()
+      let (ca, sa) = (dmath::cos(ang), dmath::sin(ang))
       let at = fn(x : Double, y : Double) {
-        if a[b + 32] == 0.0 {
+        if ang == 0.0 {
           (x, y)
         } else {
-          let (dx, dy) = (x - a[b + 33], y - a[b + 34])
-          (a[b + 33] + ca * dx - sa * dy, a[b + 34] + sa * dx + ca * dy)
+          let (dx, dy) = (x - cx, y - cy)
+          (cx + ca * dx - sa * dy, cy + sa * dx + ca * dy)
         }
       }
-      let (x0, y0) = at(a[b] + a[b + 12] * a[b + 2], a[b + 1] + a[b + 13] * a[b + 3])
-      let (x1, y1) = at(a[b] + a[b + 14] * a[b + 2], a[b + 1] + a[b + 15] * a[b + 3])
+      let bx = a[b].to_double()
+      let by = a[b + 1].to_double()
+      let bw = a[b + 2].to_double()
+      let bh = a[b + 3].to_double()
+      let (x0, y0) = at(bx + a[b + 12].to_double() * bw, by + a[b + 13].to_double() * bh)
+      let (x1, y1) = at(bx + a[b + 14].to_double() * bw, by + a[b + 15].to_double() * bh)
       out.push((
         x0,
         y0,
         x1,
         y1,
-        a[b + 4] * 2.0,
+        a[b + 4].to_double() * 2.0,
         (byte(a[b + 8]) << 24) | (byte(a[b + 9]) << 16) | (byte(a[b + 10]) << 8) | byte(a[b + 11]),
       ))
     }

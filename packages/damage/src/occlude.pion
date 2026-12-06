@@ -21,16 +21,16 @@ let occ_cand : FixedArray[Double] = FixedArray::make(16, 0.0)
 /// The frame `inst` (`count` instances, a window `w` x `h` points) without what of it cannot be seen.
 pub fn Damage::occlude(
   self : Damage,
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   count : Int,
   w : Double,
   h : Double,
-) -> (FixedArray[Double], Int) {
+) -> (FixedArray[Float], Int) {
   if self.unit_at.length() < count {
     self.unit_at = make_ints(count * 2, 0)
     self.hidden = make_bools(count * 2, false)
     self.layered = make_bools(count * 2, false)
-    self.head_said = make_doubles(count * 6, 0.0)
+    self.head_said = make_floats(count * 6, f0)
     self.shown_at = make_ints(count * 2, -1)
   }
   // (held in locals: a field read per instance is a count taken and given back on each)
@@ -65,29 +65,29 @@ pub fn Damage::occlude(
       let _ = self.layers_walk(walk, group_at(inst, k), k, count - k, 0)
     } else if kind == 8 {
       // (a content lens with what it draws through it: its 12 says how many after it)
-      let end = k + 1 + dmax(inst[o + 12], 0.0).to_int()
+      let end = k + 1 + dmax(inst[o + 12].to_double(), 0.0).to_int()
       let mut c = k + 1
       while c < end && c < count {
         let ck = kind_at(inst, c)
         if ck == 13 {
           c += self.layers_walk(walk, group_at(inst, c), c, count - c, 0)
         } else {
-          walk.met(ck, c, if ck == 8 { dmax(inst[c * inst_size + 12], 0.0).to_int() } else { 0 })
+          walk.met(ck, c, if ck == 8 { dmax(inst[c * inst_size + 12].to_double(), 0.0).to_int() } else { 0 })
           c += 1
         }
       }
     } else {
       walk.met(kind, k, 0)
     }
-    if !open && kind == 0 && inst[o + 11] == 1.0 && inst[o + 2] * inst[o + 3] >= least {
+    if !open && kind == 0 && inst[o + 11] == Float::from_double(1.0) && inst[o + 2].to_double() * inst[o + 3].to_double() >= least {
       last = units
     }
     let at = units
     units += 1
     k += if kind == 13 {
-      dmax(inst[o + 14], 1.0).to_int()
+      dmax(inst[o + 14].to_double(), 1.0).to_int()
     } else if kind == 8 {
-      1 + dmax(inst[o + 12], 0.0).to_int()
+      1 + dmax(inst[o + 12].to_double(), 0.0).to_int()
     } else {
       1
     }
@@ -124,10 +124,10 @@ pub fn Damage::occlude(
     !layered &&
     (
       kind == 13 ||
-      (inst[o] >= all.x0 &&
-        inst[o + 1] >= all.y0 &&
-        inst[o] + inst[o + 2] <= all.x1 &&
-        inst[o + 1] + inst[o + 3] <= all.y1)
+      (inst[o].to_double() >= all.x0 &&
+        inst[o + 1].to_double() >= all.y0 &&
+        inst[o].to_double() + inst[o + 2].to_double() <= all.x1 &&
+        inst[o + 1].to_double() + inst[o + 3].to_double() <= all.y1)
     ) &&
     self.hideable(inst, k, kind) {
       r.clear()
@@ -175,12 +175,12 @@ pub fn Damage::occlude(
 /// Fast path when only headers at `moved` changed since last `occlude`.
 pub fn Damage::occlude_moved(
   self : Damage,
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   count : Int,
   w : Double,
   h : Double,
   moved : Array[Int],
-) -> Option[(FixedArray[Double], Int)] {
+) -> Option[(FixedArray[Float], Int)] {
   guard self.occ_ok && count == self.occ_count && w == self.occ_w && h == self.occ_h else {
     return None
   }
@@ -233,7 +233,7 @@ pub fn Damage::occlude_moved(
     match self.unit_at_k(k) {
       Some(u) => {
         if !hidden[u] {
-          blit_doubles(inst, k * inst_size, self.shown, self.shown_at[u] * inst_size, inst_size)
+          blit_floats(inst, k * inst_size, self.shown, self.shown_at[u] * inst_size, inst_size)
         }
       }
       None => ()
@@ -305,12 +305,12 @@ fn covered_in(c : FixedArray[Double], n : Int, r : Rect) -> Bool {
   false
 }
 
-fn Damage::shown_put(self : Damage, inst : FixedArray[Double]) -> (FixedArray[Double], Int) {
+fn Damage::shown_put(self : Damage, inst : FixedArray[Float]) -> (FixedArray[Float], Int) {
   let count = self.occ_count
   let units = self.occ_units
   let pieces = self.occ_pieces
   if self.shown.length() < count * inst_size {
-    self.shown = make_doubles(count * inst_size * 2, 0.0)
+    self.shown = make_floats(count * inst_size * 2, f0)
   }
   let shown = self.shown
   let hidden = self.hidden
@@ -324,7 +324,7 @@ fn Damage::shown_put(self : Damage, inst : FixedArray[Double]) -> (FixedArray[Do
     let at = unit_at[v]
     if hidden[v] {
       if run >= 0 {
-        blit_doubles(inst, run * inst_size, shown, run_n * inst_size, (at - run) * inst_size)
+        blit_floats(inst, run * inst_size, shown, run_n * inst_size, (at - run) * inst_size)
         run = -1
       }
       continue
@@ -338,21 +338,21 @@ fn Damage::shown_put(self : Damage, inst : FixedArray[Double]) -> (FixedArray[Do
     n += end - at
   }
   if run >= 0 {
-    blit_doubles(inst, run * inst_size, shown, run_n * inst_size, (pieces - run) * inst_size)
+    blit_floats(inst, run * inst_size, shown, run_n * inst_size, (pieces - run) * inst_size)
   }
-  blit_doubles(inst, pieces * inst_size, shown, n * inst_size, (count - pieces) * inst_size)
+  blit_floats(inst, pieces * inst_size, shown, n * inst_size, (count - pieces) * inst_size)
   self.occ_shown = n + count - pieces
   (shown, self.occ_shown)
 }
 
-fn Damage::hideable(self : Damage, a : FixedArray[Double], k : Int, kind : Int) -> Bool {
+fn Damage::hideable(self : Damage, a : FixedArray[Float], k : Int, kind : Int) -> Bool {
   if is_glass(kind) || kind == 8 || kind == 9 || kind == 12 || kind == 14 || kind == 15 {
     return false
   }
   if kind == 13 {
     return self.groups.contains(a[k * inst_size + 12].to_int())
   }
-  !((kind == 4 || kind == 17) && a[k * inst_size + 20] >= stream_tex_base)
+  !((kind == 4 || kind == 17) && a[k * inst_size + 20].to_double() >= stream_tex_base)
 }
 
 fn Damage::reads_under(self : Damage, id : Int, depth : Int) -> Bool {
@@ -373,15 +373,15 @@ fn Damage::reads_under(self : Damage, id : Int, depth : Int) -> Bool {
 }
 
 /// Whether anything content lens `k` draws through it reads what is under it: glass, or a header of a group that does.
-fn Damage::lens_reads_under(self : Damage, a : FixedArray[Double], k : Int, pieces : Int) -> Bool {
+fn Damage::lens_reads_under(self : Damage, a : FixedArray[Float], k : Int, pieces : Int) -> Bool {
   let mut c = k + 1
-  let end = c + dmax(a[k * inst_size + 12], 0.0).to_int()
+  let end = c + dmax(a[k * inst_size + 12].to_double(), 0.0).to_int()
   while c < end && c < pieces {
     let kind = kind_at(a, c)
     if is_glass(kind) || (kind == 13 && self.reads_under(a[c * inst_size + 12].to_int(), 0)) {
       return true
     }
-    c += if kind == 13 { dmax(a[c * inst_size + 14], 1.0).to_int() } else { 1 }
+    c += if kind == 13 { dmax(a[c * inst_size + 14].to_double(), 1.0).to_int() } else { 1 }
   }
   false
 }
@@ -397,47 +397,52 @@ fn Damage::covered(self : Damage, n : Int, r : Rect) -> Bool {
   false
 }
 
-fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double, h : Double, n : Int) -> Int {
+fn Damage::cover_add(self : Damage, a : FixedArray[Float], k : Int, w : Double, h : Double, n : Int) -> Int {
   let o = k * inst_size
-  let solid = a[o + 11] == 1.0 &&
-  a[o + 7] == 0.0 &&
-  a[o + 32] == 0.0 &&
-  a[o + 21] == 0.0 &&
-  a[o + 22] == 0.0 &&
-  a[o + 23] == 0.0 &&
-  a[o + 53] == 0.0 &&
-  a[o + 55] == 0.0 &&
-  a[o + 57] == 0.0 &&
-  a[o + 59] == 0.0
-  if !solid || a[o + 2] * a[o + 3] < w * h * cover_least {
+  let f1 = Float::from_double(1.0)
+  let solid = a[o + 11] == f1 &&
+  a[o + 7] == f0 &&
+  a[o + 32] == f0 &&
+  a[o + 21] == f0 &&
+  a[o + 22] == f0 &&
+  a[o + 23] == f0 &&
+  a[o + 53] == f0 &&
+  a[o + 55] == f0 &&
+  a[o + 57] == f0 &&
+  a[o + 59] == f0
+  let aw = a[o + 2].to_double()
+  let ah = a[o + 3].to_double()
+  if !solid || aw * ah < w * h * cover_least {
     return n
   }
-  let border = if a[o + 6] > 0.0 && a[o + 15] != 1.0 { a[o + 6] } else { 0.0 }
+  let ax = a[o].to_double()
+  let ay = a[o + 1].to_double()
+  let border = if a[o + 6] > f0 && a[o + 15] != f1 { a[o + 6].to_double() } else { 0.0 }
   cross_into(
     occ_box,
-    a[o] + border,
-    a[o + 1] + border,
-    a[o] + a[o + 2] - border,
-    a[o + 1] + a[o + 3] - border,
-    a[o + 36],
-    a[o + 37],
-    a[o + 38],
-    a[o + 39],
+    ax + border,
+    ay + border,
+    ax + aw - border,
+    ay + ah - border,
+    a[o + 36].to_double(),
+    a[o + 37].to_double(),
+    a[o + 38].to_double(),
+    a[o + 39].to_double(),
     reach_pad,
     w,
     h,
   )
-  let rounded = a[o + 24] > 0.0 || a[o + 25] > 0.0 || a[o + 26] > 0.0 || a[o + 27] > 0.0
+  let rounded = a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0
   cross_into(
     occ_clip,
-    a[o + 16],
-    a[o + 17],
-    a[o + 18],
-    a[o + 19],
-    a[o + 24],
-    a[o + 25],
-    a[o + 26],
-    a[o + 27],
+    a[o + 16].to_double(),
+    a[o + 17].to_double(),
+    a[o + 18].to_double(),
+    a[o + 19].to_double(),
+    a[o + 24].to_double(),
+    a[o + 25].to_double(),
+    a[o + 26].to_double(),
+    a[o + 27].to_double(),
     if rounded { reach_pad } else { 0.0 },
     w,
     h,
@@ -445,20 +450,20 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
   meet_into(occ_res, occ_box, occ_clip)
   // An instance carrying a negative-radius exclusion clip (`View::clip_out`) has a hole punched through it:
   // conservatively never treat it as a solid occluder.
-  if a[o + 44] < 0.0 || a[o + 45] < 0.0 || a[o + 46] < 0.0 || a[o + 47] < 0.0 {
+  if a[o + 44] < f0 || a[o + 45] < f0 || a[o + 46] < f0 || a[o + 47] < f0 {
     return n
   }
-  let cores = if a[o + 44] > 0.0 || a[o + 45] > 0.0 || a[o + 46] > 0.0 || a[o + 47] > 0.0 {
+  let cores = if a[o + 44] > f0 || a[o + 45] > f0 || a[o + 46] > f0 || a[o + 47] > f0 {
     cross_into(
       occ_out,
-      a[o + 40],
-      a[o + 41],
-      a[o + 42],
-      a[o + 43],
-      a[o + 44],
-      a[o + 45],
-      a[o + 46],
-      a[o + 47],
+      a[o + 40].to_double(),
+      a[o + 41].to_double(),
+      a[o + 42].to_double(),
+      a[o + 43].to_double(),
+      a[o + 44].to_double(),
+      a[o + 45].to_double(),
+      a[o + 46].to_double(),
+      a[o + 47].to_double(),
       reach_pad,
       w,
       h,

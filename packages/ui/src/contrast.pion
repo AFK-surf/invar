@@ -441,8 +441,8 @@ fn ratio_said(r : Double) -> String {
 
 ///|
 /// Instance `b`'s colour (8-10) and its opacity (11).
-fn inst_rgb(a : FixedArray[Double], b : Int) -> Rgb {
-  Rgb::{ r: a[b + 8], g: a[b + 9], b: a[b + 10] }
+fn inst_rgb(a : FixedArray[Float], b : Int) -> Rgb {
+  Rgb::{ r: a[b + 8].to_double(), g: a[b + 9].to_double(), b: a[b + 10].to_double() }
 }
 
 ///|
@@ -450,17 +450,17 @@ fn inst_rgb(a : FixedArray[Double], b : Int) -> Rgb {
 /// rounded rect (16-19, its corners 24-27, their smoothness 28-31), and the rounded clip outside it that it cuts through
 /// (40-51), where it has one. A point in a clip's rect but past its rounded corner is not cut to: a picture flying in a
 /// frame rounded round it covers nothing there.
-fn in_inst_clip(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bool {
-  if px < a[b + 16] || px > a[b + 18] || py < a[b + 17] || py > a[b + 19] {
+fn in_inst_clip(a : FixedArray[Float], b : Int, px : Double, py : Double) -> Bool {
+  if px < a[b + 16].to_double() || px > a[b + 18].to_double() || py < a[b + 17].to_double() || py > a[b + 19].to_double() {
     return false
   }
   if !inst_in_round(a, b + 16, b + 24, px, py) {
     return false
   }
-  if a[b + 44] > 0.0 || a[b + 45] > 0.0 || a[b + 46] > 0.0 || a[b + 47] > 0.0 {
+  if a[b + 44] > 0.0f || a[b + 45] > 0.0f || a[b + 46] > 0.0f || a[b + 47] > 0.0f {
     return inst_in_round(a, b + 40, b + 44, px, py)
   }
-  if a[b + 44] < 0.0 || a[b + 45] < 0.0 || a[b + 46] < 0.0 || a[b + 47] < 0.0 {
+  if a[b + 44] < 0.0f || a[b + 45] < 0.0f || a[b + 46] < 0.0f || a[b + 47] < 0.0f {
     return !inst_in_round(a, b + 40, b + 44, px, py, negate=true)
   }
   true
@@ -470,19 +470,19 @@ fn in_inst_clip(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bo
 /// Whether (`px`, `py`) is within the rounded rect x0 y0 x1 y1 at `at` of instance numbers `a`, its corners' radii at
 /// `radii` and their smoothness the four after them, as the renderers cut it (sd_clip). With `negate=true`, radii are
 /// negated (for negative-radius exclusion cutouts `View::clip_out`) and points outside `[x0, x1] x [y0, y1]` return false.
-fn inst_in_round(a : FixedArray[Double], at : Int, radii : Int, px : Double, py : Double, negate~ : Bool = false) -> Bool {
+fn inst_in_round(a : FixedArray[Float], at : Int, radii : Int, px : Double, py : Double, negate~ : Bool = false) -> Bool {
   let sign = if negate { -1.0 } else { 1.0 }
-  let r0 = a[radii] * sign
-  let r1 = a[radii + 1] * sign
-  let r2 = a[radii + 2] * sign
-  let r3 = a[radii + 3] * sign
+  let r0 = a[radii].to_double() * sign
+  let r1 = a[radii + 1].to_double() * sign
+  let r2 = a[radii + 2].to_double() * sign
+  let r3 = a[radii + 3].to_double() * sign
   if !negate && r0 <= 0.0 && r1 <= 0.0 && r2 <= 0.0 && r3 <= 0.0 {
     return true
   }
-  let x0 = a[at]
-  let y0 = a[at + 1]
-  let x1 = a[at + 2]
-  let y1 = a[at + 3]
+  let x0 = a[at].to_double()
+  let y0 = a[at + 1].to_double()
+  let x1 = a[at + 2].to_double()
+  let y1 = a[at + 3].to_double()
   if negate && (px < x0 || px > x1 || py < y0 || py > y1) {
     return false
   }
@@ -492,18 +492,18 @@ fn inst_in_round(a : FixedArray[Double], at : Int, radii : Int, px : Double, py 
     ((px >= x0 + margin && px <= x1 - margin) || (py >= y0 + margin && py <= y1 - margin)) {
     return true
   }
-  paint::sd_clip(px, py, x0, y0, x1, y1, (r0, r1, r2, r3), (a[radii + 4], a[radii + 5], a[radii + 6], a[radii + 7])) <=
+  paint::sd_clip(px, py, x0, y0, x1, y1, (r0, r1, r2, r3), (a[radii + 4].to_double(), a[radii + 5].to_double(), a[radii + 6].to_double(), a[radii + 7].to_double())) <=
   0.0
 }
 
 ///|
 /// Whether (`px`, `py`) is inside instance `b`'s drawn box and its clips. The renderer uses the radius of the
 /// point's quarter (36-39) and smooths that corner as far as the box has room for.
-fn in_inst(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bool {
-  let x = a[b]
-  let y = a[b + 1]
-  let w = a[b + 2]
-  let h = a[b + 3]
+fn in_inst(a : FixedArray[Float], b : Int, px : Double, py : Double) -> Bool {
+  let x = a[b].to_double()
+  let y = a[b + 1].to_double()
+  let w = a[b + 2].to_double()
+  let h = a[b + 3].to_double()
   if px < x || py < y || px > x + w || py > y + h || !in_inst_clip(a, b, px, py) {
     return false
   }
@@ -512,9 +512,9 @@ fn in_inst(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bool {
   let dx = px - (x + hw)
   let dy = py - (y + hh)
   let r = if dy < 0.0 {
-    if dx < 0.0 { a[b + 36] } else { a[b + 37] }
+    if dx < 0.0 { a[b + 36].to_double() } else { a[b + 37].to_double() }
   } else {
-    if dx < 0.0 { a[b + 39] } else { a[b + 38] }
+    if dx < 0.0 { a[b + 39].to_double() } else { a[b + 38].to_double() }
   }
   if r <= 0.0 {
     return true
@@ -528,22 +528,22 @@ fn in_inst(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bool {
 
 ///|
 /// Fast non-optional inner helper for `ground_kind` avoiding per-iteration `Option[Int]` boxing in `ground_under`.
-fn ground_kind_own(a : FixedArray[Double], j : Int, px : Double, py : Double, own : Int) -> Double {
+fn ground_kind_own(a : FixedArray[Float], j : Int, px : Double, py : Double, own : Int) -> Double {
   let b = j * inst_size
-  let kind = a[b + 5]
+  let kind = a[b + 5].to_double()
   if kind == 0.0 {
-    let o = a[b + 11]
+    let o = a[b + 11].to_double()
     if o > 0.002 && in_inst(a, b, px, py) { o } else { -1.0 }
   } else if kind == 5.0 || kind == 6.0 {
     if in_inst(a, b, px, py) {
-      let o = a[b + 11] * a[b + 15]
+      let o = a[b + 11].to_double() * a[b + 15].to_double()
       if o >= 0.0 { o } else { 0.0 }
     } else {
       -1.0
     }
   } else if kind == 11.0 {
-    if a[b + 4] == 0.0 && a[b + 11] > 0.002 && in_inst(a, b, px, py) && inst_owner(j) != own {
-      a[b + 11]
+    if a[b + 4] == 0.0f && a[b + 11].to_double() > 0.002 && in_inst(a, b, px, py) && inst_owner(j) != own {
+      a[b + 11].to_double()
     } else {
       -1.0
     }
@@ -558,7 +558,7 @@ fn ground_kind_own(a : FixedArray[Double], j : Int, px : Double, py : Double, ow
 /// How instance `j` lies over (`px`, `py`) as a ground, encoded as a flat Double to avoid per-call tuple allocation:
 /// -1.0 not, >= 0.0 a colour (its fill, glass's tint, a shape's filled band: a badge's disc under its glyph, not `own`'s
 /// own) at that opacity, -2.0 a picture, a video or another app's view, its colours not known here.
-fn ground_kind(a : FixedArray[Double], j : Int, px : Double, py : Double, own? : Int) -> Double {
+fn ground_kind(a : FixedArray[Float], j : Int, px : Double, py : Double, own? : Int) -> Double {
   let own = own.unwrap_or(-1)
   ground_kind_own(a, j, px, py, own)
 }
@@ -675,9 +675,9 @@ fn liquid_glass_ground(bg : Rgb, tint : Rgb, col_a : Double, vis_a : Double, sat
 /// of it where it is wider and taller than the blur's reach (2.5 deviations), else as much as the blur leaves of it
 /// spread across that reach (a split's 5 pt grip under a panel's 14 pt blur: a seventh). Something that narrow under
 /// frosted or liquid glass shows as a faint smear, not as the ground of words drawn over the glass.
-fn blurred_under(a : FixedArray[Double], j : Int, blur : Double) -> Double {
+fn blurred_under(a : FixedArray[Float], j : Int, blur : Double) -> Double {
   let b = j * inst_size
-  let side = contrast_min(a[b + 2], a[b + 3])
+  let side = contrast_min(a[b + 2].to_double(), a[b + 3].to_double())
   let reach = blur * 2.5
   if side >= reach { 1.0 } else { contrast_max(side, 0.0) / reach }
 }
@@ -721,11 +721,11 @@ fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(R
     if gval >= 0.0 {
       if !saw_glass {
         let jb = j * inst_size
-        let jk = a[jb + 5]
+        let jk = a[jb + 5].to_double()
         if jk == 5.0 || jk == 6.0 {
           saw_glass = true
           // (kind 5's blur said negative when contained, kind 6's negative a droplet's or a lens's, which blur nothing)
-          let v = if jk == 5.0 { a[jb + 7].abs() } else { a[jb + 7] }
+          let v = if jk == 5.0 { a[jb + 7].to_double().abs() } else { a[jb + 7].to_double() }
           if v > 0.0 {
             blur_at = j
             blur = v
@@ -760,8 +760,8 @@ fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(R
     let q = hits_q[hi]
     let o = hits_o[hi]
     let qb = q * inst_size
-    out = if a[qb + 5] == 6.0 && a[qb + 14] >= -0.5 {
-      liquid_glass_ground(out, inst_rgb(a, qb), a[qb + 11], a[qb + 15], a[qb + 6])
+    out = if a[qb + 5] == 6.0f && a[qb + 14].to_double() >= -0.5 {
+      liquid_glass_ground(out, inst_rgb(a, qb), a[qb + 11].to_double(), a[qb + 15].to_double(), a[qb + 6].to_double())
     } else {
       Rgb::laid(out, inst_rgb(a, qb), o)
     }
@@ -781,17 +781,17 @@ fn Ctx::ground_piece(self : Ctx, k : Int, holding : Array[Bool]) -> Bool {
   for j in 0..<self.ninst {
     let q = j * inst_size
     let o = inst_owner(j)
-    if j == k || a[q + 5] != 0.0 || a[q + 11] < 0.999 || o < 0 || o >= self.count || !holding[o] {
+    if j == k || a[q + 5] != 0.0f || a[q + 11].to_double() < 0.999 || o < 0 || o >= self.count || !holding[o] {
       continue
     }
     if !same_rgb(inst_rgb(a, q), ink) {
       continue
     }
     // (their rects within a pixel of each other)
-    if a[b] <= a[q] + a[q + 2] + 1.0 &&
-    a[q] <= a[b] + a[b + 2] + 1.0 &&
-    a[b + 1] <= a[q + 1] + a[q + 3] + 1.0 &&
-    a[q + 1] <= a[b + 1] + a[b + 3] + 1.0 {
+    if a[b].to_double() <= a[q].to_double() + a[q + 2].to_double() + 1.0 &&
+    a[q].to_double() <= a[b].to_double() + a[b + 2].to_double() + 1.0 &&
+    a[b + 1].to_double() <= a[q + 1].to_double() + a[q + 3].to_double() + 1.0 &&
+    a[q + 1].to_double() <= a[b + 1].to_double() + a[b + 3].to_double() + 1.0 {
       return true
     }
   }
@@ -806,11 +806,11 @@ fn Ctx::words_on(self : Ctx, k : Int, x : Double, y : Double, w : Double, h : Do
   let a = self.inst
   for j in (k + 1)..<self.ninst {
     let q = j * inst_size
-    if a[q + 5] == 1.0 &&
-    a[q] + 1.0 < x + w &&
-    x + 1.0 < a[q] + a[q + 2] &&
-    a[q + 1] + 1.0 < y + h &&
-    y + 1.0 < a[q + 1] + a[q + 3] {
+    if a[q + 5] == 1.0f &&
+    a[q].to_double() + 1.0 < x + w &&
+    x + 1.0 < a[q].to_double() + a[q + 2].to_double() &&
+    a[q + 1].to_double() + 1.0 < y + h &&
+    y + 1.0 < a[q + 1].to_double() + a[q + 3].to_double() {
       return true
     }
   }
@@ -851,10 +851,10 @@ fn Ctx::ground_under_indexed(self : Ctx, k : Int, px : Double, py : Double, grou
     if gval >= 0.0 {
       if !saw_glass {
         let jb = j * inst_size
-        let jk = a[jb + 5]
+        let jk = a[jb + 5].to_double()
         if jk == 5.0 || jk == 6.0 {
           saw_glass = true
-          let v = if jk == 5.0 { a[jb + 7].abs() } else { a[jb + 7] }
+          let v = if jk == 5.0 { a[jb + 7].to_double().abs() } else { a[jb + 7].to_double() }
           if v > 0.0 {
             blur_at = j
             blur = v
@@ -889,8 +889,8 @@ fn Ctx::ground_under_indexed(self : Ctx, k : Int, px : Double, py : Double, grou
     let q = hits_q[hi]
     let o = hits_o[hi]
     let qb = q * inst_size
-    out = if a[qb + 5] == 6.0 && a[qb + 14] >= -0.5 {
-      liquid_glass_ground(out, inst_rgb(a, qb), a[qb + 11], a[qb + 15], a[qb + 6])
+    out = if a[qb + 5] == 6.0f && a[qb + 14].to_double() >= -0.5 {
+      liquid_glass_ground(out, inst_rgb(a, qb), a[qb + 11].to_double(), a[qb + 15].to_double(), a[qb + 6].to_double())
     } else {
       Rgb::laid(out, inst_rgb(a, qb), o)
     }
@@ -965,15 +965,15 @@ fn Ctx::drawn_over(self : Ctx, k : Int, own : Int, px : Double, py : Double) -> 
   let b = k * inst_size
   for j in (k + 1)..<self.ninst {
     let q = j * inst_size
-    let kind = a[q + 5]
+    let kind = a[q + 5].to_double()
     // (a bone stands for the words or the picture it is drawn in place of: over it as they would be)
     if kind == 1.0 || kind == 3.0 || kind == 7.0 || kind == 4.0 || kind == 9.0 || kind == 11.0 || bone_insts.contains(j) {
-      let cx = a[q] + a[q + 2] / 2.0
-      let cy = a[q + 1] + a[q + 3] / 2.0
-      if cx >= a[b] && cx <= a[b] + a[b + 2] && cy >= a[b + 1] && cy <= a[b + 1] + a[b + 3] {
+      let cx = a[q].to_double() + a[q + 2].to_double() / 2.0
+      let cy = a[q + 1].to_double() + a[q + 3].to_double() / 2.0
+      if cx >= a[b].to_double() && cx <= a[b].to_double() + a[b + 2].to_double() && cy >= a[b + 1].to_double() && cy <= a[b + 1].to_double() + a[b + 3].to_double() {
         return true
       }
-    } else if kind == 0.0 && a[q + 11] > 0.002 {
+    } else if kind == 0.0 && a[q + 11].to_double() > 0.002 {
       let o = inst_owner(j)
       if o != own && self.node_in(o, own) && in_inst(a, q, px, py) {
         return true
@@ -1126,11 +1126,11 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   let ground_idx : Array[Int] = []
   for j in 0..<self.ninst {
     let jb = j * inst_size
-    let jk = a[jb + 5]
-    if (jk == 0.0 && a[jb + 11] > 0.002) ||
+    let jk = a[jb + 5].to_double()
+    if (jk == 0.0 && a[jb + 11].to_double() > 0.002) ||
     jk == 5.0 ||
     jk == 6.0 ||
-    (jk == 11.0 && a[jb + 4] == 0.0 && a[jb + 11] > 0.002) ||
+    (jk == 11.0 && a[jb + 4] == 0.0f && a[jb + 11].to_double() > 0.002) ||
     jk == 4.0 ||
     jk == 9.0 {
       ground_idx.push(j)
@@ -1154,7 +1154,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
     let b = k * inst_size
     match inst_by(k) {
       InstBy::Node(id) => {
-        let kind = a[b + 5]
+        let kind = a[b + 5].to_double()
         let is_words = kind == 1.0 || (kind == 7.0 && {
           let ink = inst_rgb(a, b)
           dmax(dmax(ink.r, ink.g), ink.b) - dmin(dmin(ink.r, ink.g), ink.b) > 0.08
@@ -1165,7 +1165,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           continue
         }
         // Adaptive-ink icons/glyphs (slot 23 > 0 on glyph/shape instances) invert dynamically against backdrop luminance in the GPU shader.
-        if (kind == 1.0 || kind == 11.0) && b + 23 < a.length() && a[b + 23] > 0.0 {
+        if (kind == 1.0 || kind == 11.0) && b + 23 < a.length() && a[b + 23] > 0.0f {
           continue
         }
         if tree_off_holds(id) || tree_in_picture(id) {
@@ -1190,8 +1190,8 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
             continue
           }
         }
-        let px = a[b] + a[b + 2] / 2.0
-        let py = a[b + 1] + a[b + 3] / 2.0
+        let px = a[b].to_double() + a[b + 2].to_double() / 2.0
+        let py = a[b + 1].to_double() + a[b + 3].to_double() / 2.0
         if px < 0.0 || py < 0.0 || px > self.window_w || py > self.window_h || !in_inst_clip(a, b, px, py) {
           continue
         }
@@ -1203,10 +1203,10 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           continue
         }
         let ink = inst_rgb(a, b)
-        let shown = Rgb::laid(ground, ink, a[b + 11])
+        let shown = Rgb::laid(ground, ink, a[b + 11].to_double())
         // (a cut through to a ground under it, or that ground's own colour; words are never that)
         if !is_words &&
-        (same_rgb(shown, ground) || (a[b + 11] >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
+        (same_rgb(shown, ground) || (a[b + 11].to_double() >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
           continue
         }
         let r = contrast_of(shown, ground)
@@ -1239,7 +1239,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           } else {
             "line"
           }
-          "\{what} (a node of the window's tree's) at \{a[b].round().to_string()},\{a[b + 1].round().to_string()}" +
+          "\{what} (a node of the window's tree's) at \{a[b].to_double().round().to_string()},\{a[b + 1].to_double().round().to_string()}" +
           tree_source_said(id, paren=true) +
           ": " +
           "\{shown.hex()} on \{ground.hex()} \{ratio_said(r)}:1, under \{least.to_string()}"
@@ -1265,7 +1265,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       continue
     }
     let n = self.nodes[o]
-    let kind = a[b + 5]
+    let kind = a[b + 5].to_double()
     let is_words = (kind == 1.0 || (kind == 7.0 && {
       let ink = inst_rgb(a, b)
       dmax(dmax(ink.r, ink.g), ink.b) - dmin(dmin(ink.r, ink.g), ink.b) > 0.08
@@ -1277,8 +1277,8 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
     if !(is_line || bone || (kind == 0.0 && n.kind == kind_box && !n.blocks)) {
       continue
     }
-    let px = a[b] + a[b + 2] / 2.0
-    let py = a[b + 1] + a[b + 3] / 2.0
+    let px = a[b].to_double() + a[b + 2].to_double() / 2.0
+    let py = a[b + 1].to_double() + a[b + 3].to_double() / 2.0
     if px < 0.0 ||
     py < 0.0 ||
     px > self.window_w ||
@@ -1290,7 +1290,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
     }
     // (a filled shape in the colour of a ground with words in it, touching it: that ground's piece, as a popover's arrow
     // is the popover's)
-    if kind == 11.0 && a[b + 4] == 0.0 && self.ground_piece(k, holding) {
+    if kind == 11.0 && a[b + 4] == 0.0f && self.ground_piece(k, holding) {
       continue
     }
     // (a shape words are drawn over after it: their ground, as a box's is, a highlighter's scribble behind a word)
@@ -1306,10 +1306,10 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
         continue
       }
       let ink = inst_rgb(a, b)
-      let shown = Rgb::laid(ground, ink, a[b + 11])
+      let shown = Rgb::laid(ground, ink, a[b + 11].to_double())
       // (a cut through to a ground under it, or that ground's own colour; words are never that)
       if !is_words &&
-      (same_rgb(shown, ground) || (a[b + 11] >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
+      (same_rgb(shown, ground) || (a[b + 11].to_double() >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
         continue
       }
       let r = contrast_of(shown, ground)
@@ -1371,12 +1371,12 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
         _ => ()
       }
     }
-    if a[b + 11] > 0.002 {
-      look("mark", px, inst_rgb(a, b), a[b + 11])
+    if a[b + 11].to_double() > 0.002 {
+      look("mark", px, inst_rgb(a, b), a[b + 11].to_double())
     }
-    let ex = a[b] + a[b + 6] / 2.0
-    if a[b + 6] > 0.0 && a[b + 15] > 0.002 && ex >= 0.0 && in_inst_clip(a, b, ex, py) {
-      look("edge", ex, Rgb::{ r: a[b + 12], g: a[b + 13], b: a[b + 14] }, a[b + 15])
+    let ex = a[b].to_double() + a[b + 6].to_double() / 2.0
+    if a[b + 6] > 0.0f && a[b + 15].to_double() > 0.002 && ex >= 0.0 && in_inst_clip(a, b, ex, py) {
+      look("edge", ex, Rgb::{ r: a[b + 12].to_double(), g: a[b + 13].to_double(), b: a[b + 14].to_double() }, a[b + 15].to_double())
     }
     match seen {
       Some((r, said)) if r < marks - 0.005 => say(said)

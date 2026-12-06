@@ -42,12 +42,12 @@ fn clear_rgb_from_theme(dark : Bool) -> (Double, Double, Double) {
 /// - ensures instances with default zero clip rects use full-canvas clipping `(0, 0, 1e9, 1e9)`
 /// - assigns distinct negative glass capture ids in slot 20 (`pad.x`) for kind 5 (frosted) / kind 6 (liquid)
 ///   when unset so `apple_render.m` triggers backdrop capture, blur, and refraction.
-pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Double], Int) {
+pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Float], Int) {
   let n = scene.ninst
   let len = n * inst_size
   let src = scene.inst
   let keep = if len < src.length() { len } else { src.length() }
-  let out = FixedArray::make(keep, 0.0)
+  let out = FixedArray::make(keep, 0.0f)
   let mut next_glass_id = -1
   let mut i = 0
   while i < n {
@@ -58,27 +58,27 @@ pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Double], Int) {
         out[base + j] = src[base + j]
         j += 1
       }
-      let kind = (out[base + 5] + 0.5).to_int()
+      let kind = (out[base + 5] + 0.5f).to_int()
       if kind == 13 {
         // Ride-group header: preserve clip slots (0,0,0,0 means no header clip in groups.h),
-        // leave unwritten placeholder slots zeroed (never copy stale previous-frame doubles),
+        // leave unwritten placeholder slots zeroed (never copy stale previous-frame floats),
         // and advance past the span.
-        let span = (out[base + 14] + 0.5).to_int()
+        let span = (out[base + 14] + 0.5f).to_int()
         i += if span > 1 { span } else { 1 }
         continue
       }
       if kind != 12 &&
-        out[base + 16] == 0.0 &&
-        out[base + 17] == 0.0 &&
-        out[base + 18] == 0.0 &&
-        out[base + 19] == 0.0 {
-        out[base + 16] = 0.0
-        out[base + 17] = 0.0
-        out[base + 18] = 1.0e9
-        out[base + 19] = 1.0e9
+        out[base + 16] == 0.0f &&
+        out[base + 17] == 0.0f &&
+        out[base + 18] == 0.0f &&
+        out[base + 19] == 0.0f {
+        out[base + 16] = 0.0f
+        out[base + 17] = 0.0f
+        out[base + 18] = 1.0e9f
+        out[base + 19] = 1.0e9f
       }
-      if (kind == 5 || kind == 6) && out[base + 20] >= 0.0 {
-        out[base + 20] = next_glass_id.to_double()
+      if (kind == 5 || kind == 6) && out[base + 20] >= 0.0f {
+        out[base + 20] = next_glass_id.to_float()
         next_glass_id -= 1
       }
     } else if base < keep {
@@ -284,7 +284,7 @@ fn tester_scene(t : ui::Tester, w : Double, h : Double, scale : Double) -> ui::S
   }
 }
 
-fn instances_equal(a : FixedArray[Double], b : FixedArray[Double], n : Int) -> Bool {
+fn instances_equal(a : FixedArray[Float], b : FixedArray[Float], n : Int) -> Bool {
   if a.length() < n || b.length() < n {
     return false
   }
@@ -298,16 +298,16 @@ fn instances_equal(a : FixedArray[Double], b : FixedArray[Double], n : Int) -> B
   true
 }
 
-fn has_live_stream_instance(inst : FixedArray[Double], count : Int) -> Bool {
-  let lo = hostapi::stream_tex_base.to_double()
-  let hi = hostapi::layer_tex_base.to_double()
+fn has_live_stream_instance(inst : FixedArray[Float], count : Int) -> Bool {
+  let lo = hostapi::stream_tex_base.to_float()
+  let hi = hostapi::layer_tex_base.to_float()
   let mut i = 0
   while i < count {
     let base = i * inst_size
     if base + 20 < inst.length() {
-      let kind = (inst[base + 5] + 0.5).to_int()
+      let kind = (inst[base + 5] + 0.5f).to_int()
       if kind == 13 {
-        let span = (inst[base + 14] + 0.5).to_int()
+        let span = (inst[base + 14] + 0.5f).to_int()
         i += if span > 1 { span } else { 1 }
         continue
       }
@@ -651,7 +651,7 @@ pub fn film(
   }
   let written = ui::ref_new(0)
   let has_drawn = ui::ref_new(false)
-  let last_inst : signals::Ref[FixedArray[Double]] = ui::ref_new(FixedArray::make(0, 0.0))
+  let last_inst : signals::Ref[FixedArray[Float]] = ui::ref_new(FixedArray::make(0, 0.0f))
   let last_count = ui::ref_new(0)
   let last_r = ui::ref_new(-1.0)
   let last_g = ui::ref_new(-1.0)

@@ -76,9 +76,9 @@ pub struct Host {
   pub mut face_add_family : (Int, String) -> Bool
   pub mut local_font_families : () -> String
   pub mut atlas_generation : () -> Int
-  pub mut present : (FixedArray[Double], Int, Double, Double, Double) -> Unit
+  pub mut present : (FixedArray[Float], Int, Double, Double, Double) -> Unit
   pub mut groups_here : () -> Bool
-  pub mut group_set : (Int, FixedArray[Double], FixedArray[Double], Int) -> Unit
+  pub mut group_set : (Int, FixedArray[Float], FixedArray[Double], Int) -> Unit
   pub mut group_drop : (Int) -> Unit
   pub mut set_ime : (Bool, Double, Double, Double, Double, String, Int, Int) -> Unit
   pub mut text_menu : (Bool, Double, Double, Double, Double, Int) -> Unit
@@ -149,7 +149,7 @@ pub struct Host {
   pub mut image_free : (Int) -> Unit
   pub mut image_pixels : (Int, FixedArray[Byte]) -> Bool
   pub mut drawn_pixels : (Int, Int, Int, Int, FixedArray[Byte]) -> Bool
-  pub mut drawn_pixels_of : (FixedArray[Double], Int, Double, Double, Double, Double, Int, Int, FixedArray[Byte]) -> Bool
+  pub mut drawn_pixels_of : (FixedArray[Float], Int, Double, Double, Double, Double, Int, Int, FixedArray[Byte]) -> Bool
   pub mut view_site_next : (Int) -> String
   pub mut view_site_body : (Int, Int) -> Bytes
   pub mut view_site_head : (Int, Int, Int, String) -> Unit
@@ -1317,7 +1317,7 @@ pub fn atlas_generation() -> Int {
 }
 
 ///|
-pub fn present(buf : FixedArray[Double], count : Int, r : Double, g : Double, b : Double) -> Unit {
+pub fn present(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Unit {
   (current.v.present)(buf, count, r, g, b)
 }
 
@@ -1333,7 +1333,7 @@ pub fn groups_here() -> Bool {
 /// header moves with it (`moves`, one each: bits 0-3 its clip's 16-19, 4-7 its outer's 40-43, 8 its turn's point
 /// 33-34; its rect's 0-1 always, a shape's band's first piece 12 by the header's 15). A number is never another
 /// group's.
-pub fn group_set(id : Int, inst : FixedArray[Double], moves : FixedArray[Double], n : Int) -> Unit {
+pub fn group_set(id : Int, inst : FixedArray[Float], moves : FixedArray[Double], n : Int) -> Unit {
   (current.v.group_set)(id, inst, moves, n)
 }
 
@@ -1979,7 +1979,7 @@ pub fn drawn_pixels(x : Int, y : Int, w : Int, h : Int, out : FixedArray[Byte]) 
 /// their own `w` by `h` device pixels, their 0, 0 its top left, on its ground `r`, `g`, `b`, and its pixels into `out`
 /// as drawn_pixels gives the frame's (RGBA premultiplied, rows from the top); the frame presented stays as it was
 /// (drawn again, it is the same). False where nothing can be read back here.
-pub fn drawn_pixels_of(inst : FixedArray[Double], count : Int, r : Double, g : Double, b : Double, scale : Double, w : Int, h : Int, out : FixedArray[Byte]) -> Bool {
+pub fn drawn_pixels_of(inst : FixedArray[Float], count : Int, r : Double, g : Double, b : Double, scale : Double, w : Int, h : Int, out : FixedArray[Byte]) -> Bool {
   (current.v.drawn_pixels_of)(inst, count, r, g, b, scale, w, h, out)
 }
 

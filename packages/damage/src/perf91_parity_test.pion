@@ -11,7 +11,7 @@ fn d91_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn perf91_ref_inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
+fn perf91_ref_inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
   let o = k * inst_size
   let prime = fnv_prime_val
   let mut h0 = fnv_offset_val
@@ -21,10 +21,10 @@ fn perf91_ref_inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let end = o + 24
   let mut p = o
   while p + 3 < end {
-    h0 = (h0 ^ a[p].to_bits()) * prime
-    h1 = (h1 ^ a[p + 1].to_bits()) * prime
-    h2 = (h2 ^ a[p + 2].to_bits()) * prime
-    h3 = (h3 ^ a[p + 3].to_bits()) * prime
+    h0 = (h0 ^ a[p].reinterpret_as_int().to_int64()) * prime
+    h1 = (h1 ^ a[p + 1].reinterpret_as_int().to_int64()) * prime
+    h2 = (h2 ^ a[p + 2].reinterpret_as_int().to_int64()) * prime
+    h3 = (h3 ^ a[p + 3].reinterpret_as_int().to_int64()) * prime
     p = p + 4
   }
   let mut h = (h0 ^ h1) * prime
@@ -33,10 +33,10 @@ fn perf91_ref_inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
 }
 
 test "perf91: unrolled core inst_hash matches 4-way 24-slot reference and detects exactly core slot mutations" {
-  let a = FixedArray::make(3 * inst_size, 0.0)
+  let a = make_floats(3 * inst_size, f0)
   for k in 0..<3 {
     for j in 0..<inst_size {
-      a[k * inst_size + j] = (k * 131 + j * 17 + 5).to_double() * 0.375 - 40.0
+      a[k * inst_size + j] = ((k * 131 + j * 17 + 5).to_double() * 0.375 - 40.0).to_float()
     }
     d91_check(inst_hash(a, k) == perf91_ref_inst_hash(a, k), "instance " + k.to_string() + " hash mismatch")
   }
@@ -53,20 +53,20 @@ test "perf91: unrolled core inst_hash matches 4-way 24-slot reference and detect
     }
   }
   // Identical instances at different indexes hash equally.
-  let c = FixedArray::make(2 * inst_size, 0.0)
+  let c = make_floats(2 * inst_size, f0)
   for j in 0..<inst_size {
-    c[j] = (j * 3 + 1).to_double() * 0.5
+    c[j] = ((j * 3 + 1).to_double() * 0.5).to_float()
     c[inst_size + j] = c[j]
   }
   d91_check(inst_hash(c, 0) == inst_hash(c, 1), "identical instances must hash equally")
 }
 
-fn perf91_make_rect(buf : FixedArray[Double], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+fn perf91_make_rect(buf : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
   let o = k * inst_size
-  buf[o] = x
-  buf[o + 1] = y
-  buf[o + 2] = w
-  buf[o + 3] = h
+  buf[o] = x.to_float()
+  buf[o + 1] = y.to_float()
+  buf[o + 2] = w.to_float()
+  buf[o + 3] = h.to_float()
   buf[o + 4] = 4.0
   buf[o + 5] = 0.0
   buf[o + 8] = 0.2
@@ -81,7 +81,7 @@ fn perf91_make_rect(buf : FixedArray[Double], k : Int, x : Double, y : Double, w
 
 test "perf91: Damage::next with seg != seg_old detects single-slot mutations across all 60 slots" {
   // Base frame has 3 small rects well apart so mutations never trip the whole-screen area threshold.
-  let base = FixedArray::make(3 * inst_size, 0.0)
+  let base = make_floats(3 * inst_size, f0)
   perf91_make_rect(base, 0, 10.0, 10.0, 40.0, 30.0)
   perf91_make_rect(base, 1, 100.0, 100.0, 50.0, 40.0)
   perf91_make_rect(base, 2, 300.0, 200.0, 40.0, 30.0)
@@ -94,7 +94,7 @@ test "perf91: Damage::next with seg != seg_old detects single-slot mutations acr
     }
     let d = Damage::new()
     let _ = d.next(base, 3, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
-    let cur = FixedArray::make(4 * inst_size, 0.0)
+    let cur = make_floats(4 * inst_size, f0)
     base.blit_to(cur, len=3 * inst_size)
     // A 4th rect makes `seg != seg_old`, forcing the `hash_at` + `common_sorted` + `match_between_checked` path.
     perf91_make_rect(cur, 3, 600.0, 450.0, 20.0, 20.0)

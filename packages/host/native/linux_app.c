@@ -1792,7 +1792,7 @@ void mb_host_wake_after(double ms) {
 }
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
-void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
+void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   gl_current();  // (the frame may have opened a web view)
   mb_render_present(buf, count, r, g, b);
 }

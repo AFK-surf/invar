@@ -11,7 +11,7 @@ fn u86_check(cond : Bool, msg : String) -> Unit {
 }
 
 fn u86_make_ride_kept(
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   clip : FixedArray[Double],
   moves : FixedArray[Int],
   moves_union : Int,
@@ -64,7 +64,7 @@ fn u86_reference_ride_put(
   k : RideKept,
   i0 : Int,
   n : Int,
-  s : FixedArray[Double],
+  s : FixedArray[Float],
   at : Int,
   dx : Double,
   dy : Double,
@@ -76,28 +76,30 @@ fn u86_reference_ride_put(
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
   let has_shift = dx != 0.0 || dy != 0.0
   let has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
   for i in 0..<n {
     let b = (at + i) * inst_size
     if has_shift {
-      s[b] = s[b] + dx
-      s[b + 1] = s[b + 1] + dy
+      s[b] = s[b] + dxf
+      s[b + 1] = s[b + 1] + dyf
       let m = k.moves[i0 + i]
-      if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
-      if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-      if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
-      if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
-      if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
-      if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-      if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
-      if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+      if (m & 1) != 0 { s[b + 16] = s[b + 16] + dxf }
+      if (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+      if (m & 4) != 0 { s[b + 18] = s[b + 18] + dxf }
+      if (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
+      if (m & 16) != 0 { s[b + 40] = s[b + 40] + dxf }
+      if (m & 32) != 0 { s[b + 41] = s[b + 41] + dyf }
+      if (m & 64) != 0 { s[b + 42] = s[b + 42] + dxf }
+      if (m & 128) != 0 { s[b + 43] = s[b + 43] + dyf }
       if (m & 256) != 0 {
-        s[b + 33] = s[b + 33] + dx
-        s[b + 34] = s[b + 34] + dy
+        s[b + 33] = s[b + 33] + dxf
+        s[b + 34] = s[b + 34] + dyf
       }
-      if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-      if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
-      if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
-      if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+      if (m & 512) != 0 { s[b + 52] = s[b + 52] + dyf }
+      if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dyf }
+      if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
+      if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
     }
     if has_cut {
       inst_cut_to(s, b, h0, h1, h2, h3)
@@ -105,7 +107,7 @@ fn u86_reference_ride_put(
   }
 }
 
-fn u86_assert_same_bits(a : FixedArray[Double], b : FixedArray[Double], label : String) -> Unit {
+fn u86_assert_same_bits(a : FixedArray[Float], b : FixedArray[Float], label : String) -> Unit {
   u86_check(a.length() == b.length(), label + ": length mismatch")
   for i in 0..<a.length() {
     if a[i] != a[i] && b[i] != b[i] {
@@ -123,11 +125,11 @@ test "perf86: ride_put fast paths match reference bit-for-bit across moves, axes
   clip[3] = 420.0
 
   // Case 1: moves_union == 0 (all instances share clip e).
-  let inst0 = FixedArray::make(3 * inst_size, 0.0)
+  let inst0 : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
   for i in 0..<3 {
     let b = i * inst_size
-    inst0[b] = 15.0 + i.to_double() * 10.0
-    inst0[b + 1] = 25.0 + i.to_double() * 20.0
+    inst0[b] = 15.0 + i.to_float() * 10.0
+    inst0[b + 1] = 25.0 + i.to_float() * 20.0
     inst0[b + 2] = 50.0
     inst0[b + 3] = 16.0
     inst0[b + 16] = 10.0
@@ -147,15 +149,15 @@ test "perf86: ride_put fast paths match reference bit-for-bit across moves, axes
   ]
   for c in cases {
     let (dx, dy, h0, h1, h2, h3) = c
-    let got = FixedArray::make(3 * inst_size, 0.0)
-    let want = FixedArray::make(3 * inst_size, 0.0)
+    let got : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
+    let want : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
     ride_put(k0, 0, 3, got, 0, dx, dy, 0.0, h0, h1, h2, h3)
     u86_reference_ride_put(k0, 0, 3, want, 0, dx, dy, h0, h1, h2, h3)
     u86_assert_same_bits(got, want, "ride_put moves_union==0")
   }
 
   // Case 2: mixed moves (0, inner-clip 15, pivot+fades 256|512|1024|2048|4096).
-  let inst1 = FixedArray::make(3 * inst_size, 0.0)
+  let inst1 : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
   inst0.blit_to(inst1, len=3 * inst_size)
   inst1[inst_size + 16] = 40.0
   inst1[inst_size + 17] = 50.0
@@ -180,8 +182,8 @@ test "perf86: ride_put fast paths match reference bit-for-bit across moves, axes
   let k1 = u86_make_ride_kept(inst1, clip, mv1, 15 | 256 | 512 | 1024 | 2048 | 4096)
   for c in cases {
     let (dx, dy, h0, h1, h2, h3) = c
-    let got = FixedArray::make(3 * inst_size, 0.0)
-    let want = FixedArray::make(3 * inst_size, 0.0)
+    let got : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
+    let want : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
     ride_put(k1, 0, 3, got, 0, dx, dy, 0.0, h0, h1, h2, h3)
     u86_reference_ride_put(k1, 0, 3, want, 0, dx, dy, h0, h1, h2, h3)
     u86_assert_same_bits(got, want, "ride_put mixed moves")
@@ -189,7 +191,7 @@ test "perf86: ride_put fast paths match reference bit-for-bit across moves, axes
 }
 
 test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
-  let inst = FixedArray::make(2 * inst_size, 0.0)
+  let inst : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   inst[0] = 10.0
   inst[1] = 20.0
   inst[2] = 40.0
@@ -249,30 +251,32 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
   let dx = 15.0
   let dy = -25.0
   c.view_blit(view::NodeId::{ at: 1, gen: 1 }, blk, dx, dy, 1.0, dx, dy)
-  let want = FixedArray::make(2 * inst_size, 0.0)
+  let want : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   inst.blit_to(want, len=2 * inst_size)
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
   for i in 0..<2 {
     let b = i * inst_size
-    want[b] = want[b] + dx
-    want[b + 1] = want[b + 1] + dy
+    want[b] = want[b] + dxf
+    want[b + 1] = want[b + 1] + dyf
     if want[b + 32] != 0.0 {
-      want[b + 33] = want[b + 33] + dx
-      want[b + 34] = want[b + 34] + dy
+      want[b + 33] = want[b + 33] + dxf
+      want[b + 34] = want[b + 34] + dyf
     }
     for j in 0..<4 {
-      want[b + 16 + j] = clip_stack[k + j]
+      want[b + 16 + j] = clip_stack[k + j].to_float()
     }
     for j in 0..<8 {
-      want[b + 24 + j] = clip_stack[k + 4 + j]
+      want[b + 24 + j] = clip_stack[k + 4 + j].to_float()
     }
     for j in 0..<12 {
-      want[b + 40 + j] = clip_stack[k + 12 + j]
+      want[b + 40 + j] = clip_stack[k + 12 + j].to_float()
     }
   }
   pop_clip()
   glass_paint.ink_r = prev_ink_r
   u86_check(c.ninst == 2, "view_blit must emit 2 instances")
-  let got = FixedArray::make(2 * inst_size, 0.0)
+  let got : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   c.inst.blit_to(got, len=2 * inst_size)
   u86_assert_same_bits(got, want, "view_blit plain clip")
 }
@@ -282,7 +286,7 @@ test "perf86: inst_outer_chosen selects deeper outer clip without allocating" {
   push_box_clip(0.0, 0.0, 180.0, 180.0, 4.0, 4.0, 4.0, 4.0)
   let here = clip_top()
   u86_check(clip_has_outer(here), "nested rounded clip must carry outer")
-  let a = FixedArray::make(inst_size, 0.0)
+  let a : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
   a[16] = 0.0
   a[17] = 0.0
   a[18] = 100.0

@@ -138,5 +138,5 @@ fn Ctx::paint_tree_stream(self : Ctx, id : view::NodeId, ts : TreeStream, x : Do
     }
   }
   self.push_inst(x, y, w, h, radius, 4.0, 0.0, 0.0, 0xFFFFFFFFL, a, u0, v0, du, dv)
-  self.inst[(self.ninst - 1) * inst_size + 20] = (hostapi::stream_tex_base + s.id).to_double()
+  self.inst[(self.ninst - 1) * inst_size + 20] = (hostapi::stream_tex_base + s.id).to_float()
 }

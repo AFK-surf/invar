@@ -18,7 +18,7 @@ fn u87_reference_ride_put_full(
   k : RideKept,
   i0 : Int,
   n : Int,
-  s : FixedArray[Double],
+  s : FixedArray[Float],
   at : Int,
   dx : Double,
   dy : Double,
@@ -31,32 +31,35 @@ fn u87_reference_ride_put_full(
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
   let has_shift = dx != 0.0 || dy != 0.0
   let has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
+  let seg_byf = seg_by.to_float()
   for i in 0..<n {
     let b = (at + i) * inst_size
     let kind = s[b + 5]
     if has_shift {
-      s[b] = s[b] + dx
-      s[b + 1] = s[b + 1] + dy
+      s[b] = s[b] + dxf
+      s[b + 1] = s[b + 1] + dyf
       let m = k.moves[i0 + i]
-      if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
-      if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-      if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
-      if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
-      if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
-      if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-      if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
-      if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+      if (m & 1) != 0 { s[b + 16] = s[b + 16] + dxf }
+      if (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+      if (m & 4) != 0 { s[b + 18] = s[b + 18] + dxf }
+      if (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
+      if (m & 16) != 0 { s[b + 40] = s[b + 40] + dxf }
+      if (m & 32) != 0 { s[b + 41] = s[b + 41] + dyf }
+      if (m & 64) != 0 { s[b + 42] = s[b + 42] + dxf }
+      if (m & 128) != 0 { s[b + 43] = s[b + 43] + dyf }
       if (m & 256) != 0 {
-        s[b + 33] = s[b + 33] + dx
-        s[b + 34] = s[b + 34] + dy
+        s[b + 33] = s[b + 33] + dxf
+        s[b + 34] = s[b + 34] + dyf
       }
-      if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-      if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
-      if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
-      if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+      if (m & 512) != 0 { s[b + 52] = s[b + 52] + dyf }
+      if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dyf }
+      if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
+      if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
     }
     if kind == 11.0 && seg_by != 0.0 {
-      s[b + 12] = s[b + 12] + seg_by
+      s[b + 12] = s[b + 12] + seg_byf
     }
     if has_cut {
       inst_cut_to(s, b, h0, h1, h2, h3)
@@ -73,11 +76,11 @@ test "perf87: ride_put with band_ats, e_valid vertical/zero shift, and sub-slice
 
   // 5 instances: rect (0), band (1), glyph (2), band (3), inner-clipped rect (4).
   let n_all = 5
-  let inst = FixedArray::make(n_all * inst_size, 0.0)
+  let inst : FixedArray[Float] = FixedArray::make(n_all * inst_size, 0.0)
   for i in 0..<n_all {
     let b = i * inst_size
-    inst[b] = 20.0 + i.to_double() * 15.0
-    inst[b + 1] = 30.0 + i.to_double() * 12.0
+    inst[b] = 20.0 + i.to_float() * 15.0
+    inst[b + 1] = 30.0 + i.to_float() * 12.0
     inst[b + 2] = 40.0
     inst[b + 3] = 24.0
     inst[b + 16] = 10.0
@@ -113,8 +116,8 @@ test "perf87: ride_put with band_ats, e_valid vertical/zero shift, and sub-slice
   ]
   for idx in 0..<cases.length() {
     let (i0, n, dx, dy, seg_by, h0, h1, h2, h3) = cases[idx]
-    let got = FixedArray::make(n * inst_size, 0.0)
-    let want = FixedArray::make(n * inst_size, 0.0)
+    let got : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
+    let want : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
     ride_put(k, i0, n, got, 0, dx, dy, seg_by, h0, h1, h2, h3)
     u87_reference_ride_put_full(k, i0, n, want, 0, dx, dy, seg_by, h0, h1, h2, h3)
     u86_assert_same_bits(got, want, "ride_put band_ats case " + idx.to_string())
@@ -133,7 +136,7 @@ test "perf87: emit_segs whole-run SegPack caching matches uncached emission for 
   }
   let pack3 = SegPack::new()
   let pack9 = SegPack::new()
-  let run_frame = fn(p3 : SegPack, p9 : SegPack, dirty_after : Bool) -> FixedArray[Double] {
+  let run_frame = fn(p3 : SegPack, p9 : SegPack, dirty_after : Bool) -> FixedArray[Float] {
     let c = Ctx::new()
     seg_runs.clear()
     c.segs_put(segs3, p3)
@@ -197,7 +200,7 @@ test "perf87: emit_segs whole-run SegPack caching matches uncached emission for 
 
   // Dirty-tail >=6-segment run still caches its full_len prefix on frame 2 and replays bit-exact on frame 3.
   let pack_dirty9 = SegPack::new()
-  let run_dirty9 = fn(p : SegPack) -> FixedArray[Double] {
+  let run_dirty9 = fn(p : SegPack) -> FixedArray[Float] {
     let c = Ctx::new()
     seg_runs.clear()
     c.segs_put(segs9, p)
@@ -228,12 +231,12 @@ test "perf87: emit_segs whole-run SegPack caching matches uncached emission for 
 
 test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placement match reference bit-for-bit" {
   let n_glyphs = 40
-  let inst = FixedArray::make(n_glyphs * inst_size, 0.0)
+  let inst : FixedArray[Float] = FixedArray::make(n_glyphs * inst_size, 0.0)
   let glyphs = UnplacedGlyphs::new()
   for i in 0..<n_glyphs {
     let b = i * inst_size
-    inst[b] = (i % 10).to_double() * 8.0
-    inst[b + 1] = (i / 10).to_double() * 18.0
+    inst[b] = (i % 10).to_float() * 8.0
+    inst[b + 1] = (i / 10).to_float() * 18.0
     inst[b + 2] = 7.5
     inst[b + 3] = 14.0
     inst[b + 5] = 1.0
@@ -296,22 +299,24 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
   let k1 = clip_top()
   let tier1 = clip_tier(k1)
 
-  let build_ref = fn(ck : Int, x : Double, y : Double, lx : Double, ly : Double) -> FixedArray[Double] {
-    let want = FixedArray::make(n_glyphs * inst_size, 0.0)
+  let build_ref = fn(ck : Int, x : Double, y : Double, lx : Double, ly : Double) -> FixedArray[Float] {
+    let want : FixedArray[Float] = FixedArray::make(n_glyphs * inst_size, 0.0)
     inst.blit_to(want, len=n_glyphs * inst_size)
+    let xf = x.to_float()
+    let yf = y.to_float()
     for i in 0..<n_glyphs {
       let b = i * inst_size
-      want[b] = want[b] + x
-      want[b + 1] = want[b + 1] + y
-      want[b + 16] = clip_stack[ck]
-      want[b + 17] = clip_stack[ck + 1]
-      want[b + 18] = clip_stack[ck + 2]
-      want[b + 19] = clip_stack[ck + 3]
+      want[b] = want[b] + xf
+      want[b + 1] = want[b + 1] + yf
+      want[b + 16] = clip_stack[ck].to_float()
+      want[b + 17] = clip_stack[ck + 1].to_float()
+      want[b + 18] = clip_stack[ck + 2].to_float()
+      want[b + 19] = clip_stack[ck + 3].to_float()
       for j in 0..<8 {
-        want[b + 24 + j] = clip_stack[ck + 4 + j]
+        want[b + 24 + j] = clip_stack[ck + 4 + j].to_float()
       }
       for j in 0..<12 {
-        want[b + 40 + j] = clip_stack[ck + 12 + j]
+        want[b + 40 + j] = clip_stack[ck + 12 + j].to_float()
       }
     }
     for gi in 0..<glyphs.length() {
@@ -322,13 +327,13 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
       let gbase = glyphs.vals[vp + 2]
       let goy = glyphs.vals[vp + 3]
       let gz = glyphs.vals[vp + 6]
-      want[b] = (if lx == x { on_glyph_col(x + gx, gox, 2.0, z=gz) } else { x + on_glyph_col(lx + gx, gox, 2.0, z=gz) - lx }) + glyphs.vals[vp + 4]
-      want[b + 1] = (if ly == y { on_glyph_row(y, gbase, goy, 2.0) } else { y + on_glyph_row(ly, gbase, goy, 2.0) - ly }) + glyphs.vals[vp + 5]
+      want[b] = ((if lx == x { on_glyph_col(x + gx, gox, 2.0, z=gz) } else { x + on_glyph_col(lx + gx, gox, 2.0, z=gz) - lx }) + glyphs.vals[vp + 4]).to_float()
+      want[b + 1] = ((if ly == y { on_glyph_row(y, gbase, goy, 2.0) } else { y + on_glyph_row(ly, gbase, goy, 2.0) - ly }) + glyphs.vals[vp + 5]).to_float()
     }
     want
   }
 
-  let got_pairs : Array[(FixedArray[Double], FixedArray[Double])] = []
+  let got_pairs : Array[(FixedArray[Float], FixedArray[Float])] = []
   let pos_cases : Array[(Double, Double, Double, Double)] = [
     (20.3, 25.7, 20.3, 25.7),
     (20.3, 25.7, 15.1, 18.9),
@@ -357,7 +362,7 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2, seg_base, and hoisted glyph placem
 
   // Also test tier 0 and tier 1 with seg_base != 0 (kind == 11 band instance).
   pop_clip()
-  let band_inst = FixedArray::make(inst_size, 0.0)
+  let band_inst : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
   band_inst[0] = 4.0
   band_inst[1] = 6.0
   band_inst[2] = 20.0
@@ -409,11 +414,11 @@ test "perf87: ride_put glass_ats remaps frost and liquid captures and updates gl
   clip[2] = 400.0
   clip[3] = 400.0
   // 4 instances: plain box (0), frost glass (1, cap -10), liquid glass (2, cap -11), liquid glass (3, cap -11).
-  let inst = FixedArray::make(4 * inst_size, 0.0)
+  let inst : FixedArray[Float] = FixedArray::make(4 * inst_size, 0.0)
   for i in 0..<4 {
     let b = i * inst_size
     inst[b] = 10.0
-    inst[b + 1] = 20.0 + i.to_double() * 30.0
+    inst[b + 1] = 20.0 + i.to_float() * 30.0
     inst[b + 2] = 120.0
     inst[b + 3] = 24.0
     inst[b + 16] = 0.0
@@ -445,7 +450,7 @@ test "perf87: ride_put glass_ats remaps frost and liquid captures and updates gl
   glass_paint.frost_run = 0
   glass_paint.liquid_run = 0
   glass_paint.liquid_first = -1
-  let out = FixedArray::make(4 * inst_size, 0.0)
+  let out : FixedArray[Float] = FixedArray::make(4 * inst_size, 0.0)
   ride_put(k, 0, 4, out, 0, 0.0, 10.0, 0.0, 5.0, 5.0, 350.0, 350.0)
   let cap1 = out[1 * inst_size + 20]
   let cap2 = out[2 * inst_size + 20]

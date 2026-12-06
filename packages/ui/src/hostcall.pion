@@ -598,7 +598,7 @@ fn atlas_now() -> Int {
 }
 
 ///|
-fn h_present(buf : FixedArray[Double], count : Int, track_step~ : Bool = true) -> Unit {
+fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) -> Unit {
   let c = g()
   let (r, gg, b) = c.clear
   // what of it differs from the frame presented before, the part a host that keeps its picture draws again
@@ -1324,7 +1324,7 @@ fn h_image_pixels(id : Int, out : FixedArray[Byte]) -> Bool {
 ///|
 /// Instances never presented (a shot's: shot.pion) drawn as a frame is on the frame's ground, `scale` pixels a point into
 /// a picture `w` by `h` of their own, and its pixels (as h_drawn_pixels) into `out`.
-fn h_drawn_pixels_of(inst : FixedArray[Double], count : Int, scale : Double, w : Int, h : Int, out : FixedArray[Byte]) -> Bool {
+fn h_drawn_pixels_of(inst : FixedArray[Float], count : Int, scale : Double, w : Int, h : Int, out : FixedArray[Byte]) -> Bool {
   let (r, gg, b) = g().clear
   hostapi::drawn_pixels_of(inst, count, r, gg, b, scale, w, h, out)
 }

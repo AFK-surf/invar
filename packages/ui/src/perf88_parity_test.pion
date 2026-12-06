@@ -18,11 +18,11 @@ test "perf88: ride_put O(1) clips_match_e clip elision matches reference across 
   clip[3] = 330.0
 
   // Group A: all instances share clip[0..3], (union & 15) == 0, !has_outer_clip, WITH rounded corners on inst 1.
-  let inst_a = FixedArray::make(3 * inst_size, 0.0)
+  let inst_a : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
   for i in 0..<3 {
     let b = i * inst_size
-    inst_a[b] = 30.0 + i.to_double() * 20.0
-    inst_a[b + 1] = 40.0 + i.to_double() * 15.0
+    inst_a[b] = 30.0 + i.to_float() * 20.0
+    inst_a[b + 1] = 40.0 + i.to_float() * 15.0
     inst_a[b + 2] = 50.0
     inst_a[b + 3] = 30.0
     inst_a[b + 16] = 20.0
@@ -50,15 +50,15 @@ test "perf88: ride_put O(1) clips_match_e clip elision matches reference across 
   ]
   for c in cases_a {
     let (dx, dy, h0, h1, h2, h3) = c
-    let got = FixedArray::make(3 * inst_size, 0.0)
-    let want = FixedArray::make(3 * inst_size, 0.0)
+    let got : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
+    let want : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
     ride_put(k_a, 0, 3, got, 0, dx, dy, 0.0, h0, h1, h2, h3)
     u87_reference_ride_put_full(k_a, 0, 3, want, 0, dx, dy, 0.0, h0, h1, h2, h3)
     u86_assert_same_bits(got, want, "group_a")
   }
 
   // Group B: has_outer_clip = true -> O(1) elision must NOT skip outer clip clamping.
-  let inst_b = FixedArray::make(2 * inst_size, 0.0)
+  let inst_b : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   for i in 0..<2 {
     let b = i * inst_size
     inst_b[b] = 30.0
@@ -80,8 +80,8 @@ test "perf88: ride_put O(1) clips_match_e clip elision matches reference across 
     has_outer_clip: true,
     clips_match_e: true,
   }
-  let got_b = FixedArray::make(2 * inst_size, 0.0)
-  let want_b = FixedArray::make(2 * inst_size, 0.0)
+  let got_b : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
+  let want_b : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   ride_put(k_b, 0, 2, got_b, 0, 0.0, 0.0, 0.0, 10.0, 20.0, 300.0, 350.0)
   u87_reference_ride_put_full(k_b, 0, 2, want_b, 0, 0.0, 0.0, 0.0, 10.0, 20.0, 300.0, 350.0)
   u86_assert_same_bits(got_b, want_b, "group_b")

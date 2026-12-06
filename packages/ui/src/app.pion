@@ -892,7 +892,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
         if need > c.inst.length() {
           let mut cap = if c.inst.length() > 0 { c.inst.length() * 2 } else { inst_size * 16 }
           while cap < need { cap = cap * 2 }
-          let grown = FixedArray::make(cap, 0.0)
+          let grown = FixedArray::make(cap, 0.0f)
           if base > 0 { c.inst.blit_to(grown, len=base) }
           c.inst = grown
         }
@@ -919,7 +919,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
     Some(hook) => {
       let prod_sc = view_scene_last()
       let saved_ninst = c.ninst
-      let saved_inst = FixedArray::make(if saved_ninst > 0 { saved_ninst * inst_size } else { inst_size }, 0.0)
+      let saved_inst = FixedArray::make(if saved_ninst > 0 { saved_ninst * inst_size } else { inst_size }, 0.0f)
       if saved_ninst > 0 {
         c.inst.blit_to(saved_inst, len=saved_ninst * inst_size)
       }
@@ -948,7 +948,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       c.ninst = saved_ninst
       if saved_ninst > 0 {
         if saved_ninst * inst_size > c.inst.length() {
-          c.inst = FixedArray::make(saved_ninst * inst_size, 0.0)
+          c.inst = FixedArray::make(saved_ninst * inst_size, 0.0f)
         }
         saved_inst.blit_to(c.inst, len=saved_ninst * inst_size)
       }

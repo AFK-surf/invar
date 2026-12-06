@@ -20,7 +20,7 @@ struct RowDrawing {
   mut text_runs : Bool
   mut tracks_owners : Bool
   mut tree_owner : Option[view::NodeId]
-  mut inst : FixedArray[Double]
+  mut inst : FixedArray[Float]
   klass : Array[Int]
   segs : Array[Double]
   mut seg_from : Int
@@ -80,7 +80,7 @@ fn row_drawing_new() -> RowDrawing {
     text_runs: false,
     tracks_owners: false,
     tree_owner: Option::None,
-    inst: FixedArray::make(0, 0.0),
+    inst: FixedArray::make(0, 0.0f),
     klass: [],
     segs: [],
     seg_from: 0,
@@ -189,20 +189,26 @@ fn Ctx::row_drawing_cuts(self : Ctx, from : Int, clip : Array[Double], klass : A
   klass.clear()
   self.flat_from(from)
   let a = self.inst
+  let c0 = clip[0].to_float()
+  let c1 = clip[1].to_float()
+  let c2 = clip[2].to_float()
+  let c3 = clip[3].to_float()
   for j in from..<self.ninst {
     let b = j * inst_size
     let kind = a[b + 5]
-    if kind == 5.0 || kind == 6.0 || kind == 7.0 || kind == 9.0 || kind == 12.0 {
+    if kind == 5.0f || kind == 6.0f || kind == 7.0f || kind == 9.0f || kind == 12.0f {
       return false
     }
     let mut band = true
     for q in 0..<4 {
-      if a[b + 16 + q] != clip[q] || a[b + 24 + q] != clip[4 + q] || a[b + 28 + q] != clip[8 + q] {
+      if a[b + 16 + q] != clip[q].to_float() ||
+      a[b + 24 + q] != clip[4 + q].to_float() ||
+      a[b + 28 + q] != clip[8 + q].to_float() {
         band = false
       }
     }
     for q in 0..<12 {
-      if a[b + 40 + q] != clip[12 + q] {
+      if a[b + 40 + q] != clip[12 + q].to_float() {
         band = false
       }
     }
@@ -210,11 +216,11 @@ fn Ctx::row_drawing_cuts(self : Ctx, from : Int, clip : Array[Double], klass : A
       klass.push(0)
     } else if (if whole {
       // (painted whole: one the far clip cuts is cut by the list's, which that is past while it is drawn again)
-      a[b + 16] >= clip[0] && a[b + 17] >= clip[1] && a[b + 18] <= clip[2] && a[b + 19] <= clip[3]
+      a[b + 16] >= c0 && a[b + 17] >= c1 && a[b + 18] <= c2 && a[b + 19] <= c3
     } else {
-      a[b + 16] > clip[0] && a[b + 17] > clip[1] && a[b + 18] < clip[2] && a[b + 19] < clip[3]
+      a[b + 16] > c0 && a[b + 17] > c1 && a[b + 18] < c2 && a[b + 19] < c3
     }) &&
-    a[b + 44] == 0.0 && a[b + 45] == 0.0 && a[b + 46] == 0.0 && a[b + 47] == 0.0 {
+    a[b + 44] == 0.0f && a[b + 45] == 0.0f && a[b + 46] == 0.0f && a[b + 47] == 0.0f {
       klass.push(1)
     } else {
       return false
@@ -227,11 +233,17 @@ fn Ctx::row_drawing_cuts(self : Ctx, from : Int, clip : Array[Double], klass : A
 /// Whether the row's own clips, moved by `dy`, are still wholly inside the list's (`clip`): drawn again as they are.
 fn row_cuts_inside(d : RowDrawing, dx : Double, dy : Double) -> Bool {
   let c = d.clip
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
+  let c0 = c[0].to_float()
+  let c1 = c[1].to_float()
+  let c2 = c[2].to_float()
+  let c3 = c[3].to_float()
   for j, kl in d.klass {
     if kl == 1 {
       let b = j * inst_size
       let a = d.inst
-      if a[b + 16] + dx <= c[0] || a[b + 17] + dy <= c[1] || a[b + 18] + dx >= c[2] || a[b + 19] + dy >= c[3] {
+      if a[b + 16] + dxf <= c0 || a[b + 17] + dyf <= c1 || a[b + 18] + dxf >= c2 || a[b + 19] + dyf >= c3 {
         return false
       }
     }
@@ -248,11 +260,17 @@ fn row_inside_band(d : RowDrawing, n : Node, dx : Double, dy : Double) -> Bool {
     return false
   }
   let a = d.inst
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
+  let c0 = c[0].to_float()
+  let c1 = c[1].to_float()
+  let c2 = c[2].to_float()
+  let c3 = c[3].to_float()
   let mut b = 0
   while b < a.length() {
-    let x = a[b] + dx
-    let y = a[b + 1] + dy
-    if x < c[0] || y < c[1] || x + a[b + 2] > c[2] || y + a[b + 3] > c[3] {
+    let x = a[b] + dxf
+    let y = a[b + 1] + dyf
+    if x < c0 || y < c1 || x + a[b + 2] > c2 || y + a[b + 3] > c3 {
       return false
     }
     b += inst_size
@@ -321,14 +339,19 @@ fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double
     let mut cx1 = bx1
     let mut cy1 = by1
     if d.klass[q] == 1 {
-      let (x0, y0, x1, y1) = (a0[b + 16] + dx, a0[b + 17] + dy, a0[b + 18] + dx, a0[b + 19] + dy)
+      let (x0, y0, x1, y1) = (
+        a0[b + 16].to_double() + dx,
+        a0[b + 17].to_double() + dy,
+        a0[b + 18].to_double() + dx,
+        a0[b + 19].to_double() + dy,
+      )
       if x0 > bx0 && y0 > by0 && x1 < bx1 && y1 < by1 {
         how = 2
       } else if out_of_clip(k, x0, y0, x1, y1) {
         how = 0
       } else {
         for m in 40..<52 {
-          if a0[b + m] != 0.0 {
+          if a0[b + m] != 0.0f {
             return false
           }
         }
@@ -367,6 +390,8 @@ fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double
     self.grow()
   }
   let a = self.inst
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
   for q in 0..<count {
     let how = keep[q]
     if how == 0 {
@@ -377,17 +402,22 @@ fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double
     let b = j * inst_size
     a0.blit_to(a, len=inst_size, src_offset=b0, dst_offset=b)
     self.ninst += 1
-    a[b] += dx
-    a[b + 1] += dy
+    a[b] += dxf
+    a[b + 1] += dyf
     // (cut by a clip of its own: moved with it, and cut by the list's where that cuts it, its corners square where
     // cut, as push_box_clip makes them; by the list's: in it as it is now; turned about a point: that point too;
     // faded towards a cut: where)
     if how == 1 {
       for c in 0..<4 {
-        a[b + 16 + c] = clip_stack[k + c]
+        a[b + 16 + c] = clip_stack[k + c].to_float()
       }
     } else {
-      let (x0, y0, x1, y1) = (a[b + 16] + dx, a[b + 17] + dy, a[b + 18] + dx, a[b + 19] + dy)
+      let (x0, y0, x1, y1) = (
+        a[b + 16].to_double() + dx,
+        a[b + 17].to_double() + dy,
+        a[b + 18].to_double() + dx,
+        a[b + 19].to_double() + dy,
+      )
       if how == 3 {
         let (cx0, cy0, cx1, cy1) = (dmax(x0, bx0), dmax(y0, by0), dmin(x1, bx1), dmin(y1, by1))
         // (by more than a hair: clip_hair)
@@ -406,40 +436,40 @@ fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double
             cut_l || cut_b
           }
           if cut {
-            a[b + 24 + c] = 0.0
-            a[b + 28 + c] = 0.0
+            a[b + 24 + c] = 0.0f
+            a[b + 28 + c] = 0.0f
           }
         }
-        a[b + 16] = cx0
-        a[b + 17] = cy0
-        a[b + 18] = cx1
-        a[b + 19] = cy1
+        a[b + 16] = cx0.to_float()
+        a[b + 17] = cy0.to_float()
+        a[b + 18] = cx1.to_float()
+        a[b + 19] = cy1.to_float()
       } else {
-        a[b + 16] = x0
-        a[b + 17] = y0
-        a[b + 18] = x1
-        a[b + 19] = y1
-        if a[b + 48] != 0.0 || a[b + 49] != 0.0 || a[b + 50] != 0.0 || a[b + 51] != 0.0 ||
-        a[b + 40] != 0.0 || a[b + 41] != 0.0 || a[b + 42] != 0.0 || a[b + 43] != 0.0 {
-          a[b + 40] += dx
-          a[b + 41] += dy
-          a[b + 42] += dx
-          a[b + 43] += dy
+        a[b + 16] = x0.to_float()
+        a[b + 17] = y0.to_float()
+        a[b + 18] = x1.to_float()
+        a[b + 19] = y1.to_float()
+        if a[b + 48] != 0.0f || a[b + 49] != 0.0f || a[b + 50] != 0.0f || a[b + 51] != 0.0f ||
+        a[b + 40] != 0.0f || a[b + 41] != 0.0f || a[b + 42] != 0.0f || a[b + 43] != 0.0f {
+          a[b + 40] += dxf
+          a[b + 41] += dyf
+          a[b + 42] += dxf
+          a[b + 43] += dyf
         }
       }
     }
-    if a[b + 32] != 0.0 {
-      a[b + 33] += dx
-      a[b + 34] += dy
+    if a[b + 32] != 0.0f {
+      a[b + 33] += dxf
+      a[b + 34] += dyf
     }
-    if a[b + 53] != 0.0 { a[b + 52] += dy }
-    if a[b + 55] != 0.0 { a[b + 54] += dy }
-    if a[b + 57] != 0.0 { a[b + 56] += dx }
-    if a[b + 59] != 0.0 { a[b + 58] += dx }
+    if a[b + 53] != 0.0f { a[b + 52] += dyf }
+    if a[b + 55] != 0.0f { a[b + 54] += dyf }
+    if a[b + 57] != 0.0f { a[b + 56] += dxf }
+    if a[b + 59] != 0.0f { a[b + 58] += dxf }
     // (a band of a shape: its pieces put now among the frame's)
-    if a[b + 5] == 11.0 {
+    if a[b + 5] == 11.0f {
       let first = (a[b + 12].to_int() - d.seg_from) * 4
-      a[b + 12] = (self.nsegs / 4).to_double()
+      a[b + 12] = (self.nsegs / 4).to_float()
       for v in first..<(first + a[b + 13].to_int() * 4) {
         self.segs_push(d.segs[v])
       }
@@ -672,7 +702,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   }
   if d.valid {
     let floats = (self.ninst - start) * inst_size
-    d.inst = FixedArray::make(floats, 0.0)
+    d.inst = FixedArray::make(floats, 0.0f)
     self.inst.blit_to(d.inst, len=floats, src_offset=start * inst_size)
     d.seg_from = segs / 4
     d.segs.clear()

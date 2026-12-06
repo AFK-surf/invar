@@ -52,21 +52,21 @@ struct GroupAt {
 }
 
 /// How many instances header `k` of `a` stands for: one at least, as the renderers draw it out.
-fn span_of(a : FixedArray[Double], k : Int) -> Int {
+fn span_of(a : FixedArray[Float], k : Int) -> Int {
   let n = a[k * inst_size + 14].to_int()
   if n < 1 { 1 } else { n }
 }
 
-fn group_at(a : FixedArray[Double], k : Int) -> GroupAt {
+fn group_at(a : FixedArray[Float], k : Int) -> GroupAt {
   let o = k * inst_size
-  let clip = Rect::{ x0: a[o + 16], y0: a[o + 17], x1: a[o + 18], y1: a[o + 19] }
+  let clip = Rect::{ x0: a[o + 16].to_double(), y0: a[o + 17].to_double(), x1: a[o + 18].to_double(), y1: a[o + 19].to_double() }
   GroupAt::{
     id: a[o + 12].to_int(),
     first: a[o + 13].to_int(),
     n: span_of(a, k),
-    dx: a[o],
-    dy: a[o + 1],
-    seg_by: a[o + 15],
+    dx: a[o].to_double(),
+    dy: a[o + 1].to_double(),
+    seg_by: a[o + 15].to_double(),
     cut: !(clip.x0 == 0.0 && clip.y0 == 0.0 && clip.x1 == 0.0 && clip.y1 == 0.0),
     clip,
   }
@@ -99,7 +99,7 @@ fn GroupAt::add(self : GroupAt, r : Rect, into : Rect) -> Unit {
   into.add(m.x0, m.y0, m.x1, m.y1)
 }
 
-fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
+fn group_info(inst : FixedArray[Float], n : Int) -> GroupInfo {
   guard n >= 0 && n * inst_size <= inst.length() else {
     halt::saying("damage: group_set out of bounds", loc="group_info.pion:group_info")
   }
@@ -118,15 +118,15 @@ fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
   for k in 0..<n {
     let kind = inst[o + 5].to_int()
     if kind == 1 {
-      let ax = inst[o]
-      let ay = inst[o + 1]
+      let ax = inst[o].to_double()
+      let ay = inst[o + 1].to_double()
       let mut x0 = ax - reach_pad
       let mut y0 = ay - reach_pad
-      let mut x1 = ax + inst[o + 2] + reach_pad
-      let mut y1 = ay + inst[o + 3] + reach_pad
-      if inst[o + 32] != 0.0 {
-        let px = inst[o + 33]
-        let py = inst[o + 34]
+      let mut x1 = ax + inst[o + 2].to_double() + reach_pad
+      let mut y1 = ay + inst[o + 3].to_double() + reach_pad
+      if inst[o + 32] != f0 {
+        let px = inst[o + 33].to_double()
+        let py = inst[o + 34].to_double()
         let dx = dmax((x0 - px).abs(), (x1 - px).abs())
         let dy = dmax((y0 - py).abs(), (y1 - py).abs())
         let rr = (dx * dx + dy * dy).sqrt()
@@ -145,24 +145,24 @@ fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
       continue
     }
     if kind == 0 {
-      let s23 = inst[o + 23]
+      let s23 = inst[o + 23].to_double()
       let grow = if s23 < -0.5 &&
         s23 > -2.5 &&
-        inst[o + 21] == 0.0 &&
-        inst[o + 22] == 0.0 {
+        inst[o + 21] == f0 &&
+        inst[o + 22] == f0 {
         reach_pad + 8.0
       } else {
         reach_pad
       }
-      let ax = inst[o]
-      let ay = inst[o + 1]
+      let ax = inst[o].to_double()
+      let ay = inst[o + 1].to_double()
       let mut x0 = ax - grow
       let mut y0 = ay - grow
-      let mut x1 = ax + inst[o + 2] + grow
-      let mut y1 = ay + inst[o + 3] + grow
-      if inst[o + 32] != 0.0 {
-        let px = inst[o + 33]
-        let py = inst[o + 34]
+      let mut x1 = ax + inst[o + 2].to_double() + grow
+      let mut y1 = ay + inst[o + 3].to_double() + grow
+      if inst[o + 32] != f0 {
+        let px = inst[o + 33].to_double()
+        let py = inst[o + 34].to_double()
         let dx = dmax((x0 - px).abs(), (x1 - px).abs())
         let dy = dmax((y0 - py).abs(), (y1 - py).abs())
         let rr = (dx * dx + dy * dy).sqrt()
@@ -211,8 +211,8 @@ fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
       let r = Rect::none()
       reach(inst, k, r, cut=false)
       layers.push(r)
-      items.push(GroupItem::{ at: k, kind, more: if kind == 8 { dmax(inst[o + 12], 0.0).to_int() } else { 0 }, head: None })
-    } else if kind == 11 && inst[o + 13] > 0.0 {
+      items.push(GroupItem::{ at: k, kind, more: if kind == 8 { dmax(inst[o + 12].to_double(), 0.0).to_int() } else { 0 }, head: None })
+    } else if kind == 11 && inst[o + 13] > f0 {
       let r = Rect::none()
       reach(inst, k, r, cut=false)
       bands.push(GroupBand::{ at: k, first: inst[o + 12].to_int(), n: inst[o + 13].to_int(), reach: r })
@@ -315,7 +315,7 @@ fn GroupInfo::drawn(self : GroupInfo, at : GroupAt) -> (Int, Int) {
 }
 
 /// Whether nothing header `u` of the kept frame `a` draws was set or let go since.
-fn Damage::group_same(self : Damage, a : FixedArray[Double], u : Int) -> Bool {
+fn Damage::group_same(self : Damage, a : FixedArray[Float], u : Int) -> Bool {
   if self.stale.length() == 0 {
     return true
   }
@@ -329,7 +329,7 @@ fn Damage::group_same(self : Damage, a : FixedArray[Double], u : Int) -> Bool {
 }
 
 /// The glass of the groups of unit `k` of `a`, where it is a header, put in `out`.
-fn Damage::group_glass(self : Damage, a : FixedArray[Double], k : Int, out : Array[GlassBox], old : Bool) -> Unit {
+fn Damage::group_glass(self : Damage, a : FixedArray[Float], k : Int, out : Array[GlassBox], old : Bool) -> Unit {
   if kind_at(a, k) != 13 {
     return
   }
@@ -353,7 +353,7 @@ fn Damage::group_glass(self : Damage, a : FixedArray[Double], k : Int, out : Arr
 }
 
 /// The layers of the groups of unit `k` of `a`, where it is a header, each a rect of `out`.
-fn Damage::group_layers(self : Damage, a : FixedArray[Double], k : Int, out : Array[Rect], old : Bool) -> Unit {
+fn Damage::group_layers(self : Damage, a : FixedArray[Float], k : Int, out : Array[Rect], old : Bool) -> Unit {
   if kind_at(a, k) != 13 {
     return
   }
@@ -373,10 +373,10 @@ fn Damage::group_layers(self : Damage, a : FixedArray[Double], k : Int, out : Ar
 /// is added to `into`.
 fn Damage::bands_changed(
   self : Damage,
-  prev : FixedArray[Double],
+  prev : FixedArray[Float],
   seg_old : Int,
   n_old : Int,
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   seg : Int,
   count : Int,
   k : Int,
@@ -409,10 +409,10 @@ fn Damage::bands_changed(
 /// Whether the pieces after the shapes (from `seg_a` of `count_a` in `a`, `seg_b` of `count_b` in `b`) are all the same,
 /// those of `b` alike in number to those of `a` but not to the bit put in `moved` (pair_diff).
 fn same_tail_into(
-  a : FixedArray[Double],
+  a : FixedArray[Float],
   seg_a : Int,
   count_a : Int,
-  b : FixedArray[Double],
+  b : FixedArray[Float],
   seg_b : Int,
   count_b : Int,
   moved : Array[Int],

@@ -440,34 +440,39 @@ fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Dou
   }
   let map = fn(y : Double) { top + h * view::stretch_map(ov, (y - top) / h) }
   let a = self.inst
+  let c0_eps = (c0 + 0.001).to_float()
+  let c1_eps = (c1 - 0.001).to_float()
   for k in from..<till {
     let b = k * inst_size
-    let y0 = map(a[b + 1])
-    let y1 = map(a[b + 1] + a[b + 3])
-    a[b + 1] = y0
-    a[b + 3] = y1 - y0
+    let ay = a[b + 1].to_double()
+    let y0 = map(ay)
+    let y1 = map(ay + a[b + 3].to_double())
+    a[b + 1] = y0.to_float()
+    a[b + 3] = (y1 - y0).to_float()
     // turned (a turning mark's spokes): where it turns about goes where the stretch puts it, as its rect does (draw.pion's
     // moves): left where it was, the mark turned about a point the stretch moved its rect away from, drawn off its row
-    if a[b + 32] != 0.0 {
-      a[b + 34] = map(a[b + 34])
+    if a[b + 32] != 0.0f {
+      a[b + 34] = map(a[b + 34].to_double()).to_float()
     }
     // clips inside the list's stretch with it, no further than the list's
-    if a[b + 17] > c0 + 0.001 {
-      a[b + 17] = dclamp(map(a[b + 17]), c0, c1)
+    if a[b + 17] > c0_eps {
+      a[b + 17] = dclamp(map(a[b + 17].to_double()), c0, c1).to_float()
     }
-    if a[b + 19] < c1 - 0.001 {
-      a[b + 19] = dclamp(map(a[b + 19]), c0, c1)
+    if a[b + 19] < c1_eps {
+      a[b + 19] = dclamp(map(a[b + 19].to_double()), c0, c1).to_float()
     }
     // (and what it fades towards)
-    if a[b + 53] > 0.0 {
-      let (f0, f1) = (map(a[b + 52]), map(a[b + 52] + a[b + 53]))
-      a[b + 52] = f0
-      a[b + 53] = f1 - f0
+    if a[b + 53] > 0.0f {
+      let s52 = a[b + 52].to_double()
+      let (f0, f1) = (map(s52), map(s52 + a[b + 53].to_double()))
+      a[b + 52] = f0.to_float()
+      a[b + 53] = (f1 - f0).to_float()
     }
-    if a[b + 55] > 0.0 {
-      let (f0, f1) = (map(a[b + 54] - a[b + 55]), map(a[b + 54]))
-      a[b + 54] = f1
-      a[b + 55] = f1 - f0
+    if a[b + 55] > 0.0f {
+      let s54 = a[b + 54].to_double()
+      let (f0, f1) = (map(s54 - a[b + 55].to_double()), map(s54))
+      a[b + 54] = f1.to_float()
+      a[b + 55] = (f1 - f0).to_float()
     }
   }
 }

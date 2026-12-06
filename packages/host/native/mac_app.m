@@ -4060,7 +4060,7 @@ void mb_host_frames_paced(double hz) {
 }
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
-void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
+void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // (a window nobody can see draws nothing: what drawing holds was given back as it went (mb_render_trim), and a
   // frame drawn now would take it again, the GPU drawing it for nobody, a frame for each answer the core gives; shown
   // again, tell_state asks a frame, which draws what it shows then, whole)

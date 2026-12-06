@@ -2,7 +2,7 @@
 // culled), each float's bits as a number.
 #include "groups.h"
 
-int32_t groups_parity_floats(double *bits, double *frame, int32_t count) {
+int32_t groups_parity_floats(double *bits, const float *frame, int32_t count) {
   size_t n = (size_t)count * MB_GROUP_INST;
   float *f = (float *)malloc(sizeof(float) * (n ? n : 1));
   if (!f) return 0;

@@ -468,7 +468,7 @@ fn frame_inputs_read() -> Unit {
 // `built` is read by its tests alone
 
 struct LooksBase {
-  mut inst : FixedArray[Double]
+  mut inst : FixedArray[Float]
   mut spans : Array[Int]
   mut n : Int
   mut looks : Bool
@@ -672,8 +672,8 @@ fn list_looks(c : Ctx) -> Unit {
     guard h.at < c.ninst && tree.scroll_off_of(h.id, c.clock) is Some((ox, oy)) else { continue }
     let b = h.at * inst_size
     h.head.blit_to(a, len=inst_size, dst_offset=b)
-    a[b] = h.bx + h.s * ox
-    a[b + 1] = h.by + h.s * oy
+    a[b] = (h.bx + h.s * ox).to_float()
+    a[b + 1] = (h.by + h.s * oy).to_float()
     if !ride_spans.contains(h.at) {
       let mut j = ride_spans.length()
       while j > 0 && ride_spans[j - 1] > h.at {
@@ -821,7 +821,7 @@ fn looks_keep(c : Ctx) -> Unit {
     // (its headers kept as they are, where they are among them: what the looks are applied to passes over their rooms,
     // inst_after; a list's moved again as it is drawn again, list_looks)
     if looks_base.inst.length() < len {
-      looks_base.inst = FixedArray::make(len, 0.0)
+      looks_base.inst = FixedArray::make(len, 0.0f)
     }
     c.inst.blit_to(looks_base.inst, len~)
     looks_base.spans = ride_spans.copy()

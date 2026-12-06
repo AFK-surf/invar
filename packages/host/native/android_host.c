@@ -626,7 +626,7 @@ void mb_host_glass_light_angle(double rad) {
 }
 
 // (the frame as the app gave it, its groups' headers drawn out as it is taken: groups.h)
-void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
+void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   JNIEnv *env = env_();
   if (one_thread) {
     // the glyphs placed in the atlas as the frame was painted, uploaded before it is drawn (MBText.flush)
@@ -723,7 +723,7 @@ static int32_t gl_sync_run(void) {
     case 4: {
       JNIEnv *env = env_();
       if (env && text_cls) (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
-      return gl_layer_render(sync_ask.id, sync_ask.w, sync_ask.h, sync_ask.scale, (const double *)sync_ask.in, sync_ask.count);
+      return gl_layer_render(sync_ask.id, sync_ask.w, sync_ask.h, sync_ask.scale, (const float *)sync_ask.in, sync_ask.count);
     }
     case 5:
       gl_layer_destroy(sync_ask.id);
@@ -783,7 +783,7 @@ int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonb
   return gl_sync(1, 0, NULL, 0, 0, 0, 0, 0, x, y, w, h, out);
 }
 
-int32_t mb_render_pixels_of(const double *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
+int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
                             int32_t h, moonbit_bytes_t out) {
   if (count <= 0 || !(scale > 0) || w <= 0 || h <= 0) return 0;
   if ((size_t)Moonbit_array_length(out) < (size_t)w * h * 4) return 0;
@@ -803,7 +803,7 @@ int mb_render_init_offscreen(double w, double h, double scale) {
   return 1;
 }
 
-void mb_render_draw_timed(const double *inst, int32_t count, double r, double g, double b, double *out) {
+void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out) {
   // the GPU's time where the driver measures it (GL_EXT_disjoint_timer_query's GL_TIME_ELAPSED_EXT)
   static int timer = -1;
   static GLuint q;
@@ -814,7 +814,7 @@ void mb_render_draw_timed(const double *inst, int32_t count, double r, double g,
   }
   double t0 = mb_host_now();
   if (timer) glBeginQuery(0x88BF, q);
-  mb_host_present((double *)inst, count, r, g, b);
+  mb_host_present((float *)inst, count, r, g, b);
   if (timer) glEndQuery(0x88BF);
   glFinish();
   out[0] = mb_host_now() - t0;
@@ -3043,7 +3043,7 @@ void mb_host_stream_audio_volume(int32_t id, double v) { (void)id; (void)v; }
 // ---- Invar extensions: offscreen retained layers, lock-free wake, window stubs ----
 int32_t mb_host_layer_supported(void) { return 1; }
 
-int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst, int32_t count) {
+int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count) {
   if (pw <= 0 || ph <= 0 || !(scale > 0.0)) return 0;
   return gl_sync(4, id, inst, count, 0, 0, 0, scale, 0, 0, pw, ph, NULL);
 }
@@ -3305,7 +3305,7 @@ void mb_images_upload(void) {
   if (env && images_cls && m_img_pump) (*env)->CallStaticVoidMethod(env, images_cls, m_img_pump);
 }
 
-void mb_render_present(double *buf, int32_t count, double r, double g, double b) {
+void mb_render_present(float *buf, int32_t count, double r, double g, double b) {
   mb_host_present(buf, count, r, g, b);
 }
 

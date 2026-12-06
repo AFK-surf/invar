@@ -177,7 +177,7 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
   while li < c_leaf.ninst {
     let b = li * inst_size
     if (c_leaf.inst[b + 5] - 11.0).abs() < 0.01 {
-      leaf_xy.push((c_leaf.inst[b], c_leaf.inst[b + 1]))
+      leaf_xy.push((c_leaf.inst[b].to_double(), c_leaf.inst[b + 1].to_double()))
     }
     li = li + 1
   }
@@ -217,7 +217,7 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
       view_last_glyph = vi
     } else if (kind - 11.0).abs() < 0.01 {
       view_dash_idx.push(vi)
-      view_dash_xy.push((c_view.inst[b], c_view.inst[b + 1]))
+      view_dash_xy.push((c_view.inst[b].to_double(), c_view.inst[b + 1].to_double()))
     }
     vi = vi + 1
   }
@@ -254,7 +254,7 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
       shot_last_glyph = si
     } else if (kind - 11.0).abs() < 0.01 {
       shot_dash_idx.push(si)
-      shot_dash_xy.push((ctx.inst[b], ctx.inst[b + 1]))
+      shot_dash_xy.push((ctx.inst[b].to_double(), ctx.inst[b + 1].to_double()))
     }
     si = si + 1
   }

@@ -11,10 +11,10 @@ fn d86_assert(cond : Bool, msg : String) -> Unit {
 }
 
 test "perf86: same_pair detects single-slot changes across all 60 slots and inst_hash is sensitive on core slots 0..<24" {
-  let a = FixedArray::make(inst_size * 2, 0.0)
-  let b = FixedArray::make(inst_size * 2, 0.0)
+  let a = make_floats(inst_size * 2, f0)
+  let b = make_floats(inst_size * 2, f0)
   for j in 0..<inst_size {
-    let v = (j + 1).to_double() * 1.25
+    let v = ((j + 1).to_double() * 1.25).to_float()
     a[j] = v
     b[inst_size + j] = v
   }
@@ -35,15 +35,15 @@ test "perf86: same_pair detects single-slot changes across all 60 slots and inst
 }
 
 test "perf86: same_pieces matches across multiple 6-segment groups and detects tail diffs" {
-  let a = FixedArray::make(inst_size * 4, 0.0)
-  let b = FixedArray::make(inst_size * 4, 0.0)
+  let a = make_floats(inst_size * 4, f0)
+  let b = make_floats(inst_size * 4, f0)
   // Fill 15 segments starting at group 1 (seg_a = 1, seg_b = 1) across 3 instances.
   for s in 0..<15 {
     let grp = s / 6
     let rem = s % 6
     let off = (1 + grp) * inst_size + seg_slot_at(rem) * 4
     for c in 0..<4 {
-      let v = (s * 4 + c + 1).to_double()
+      let v = Float::from_int(s * 4 + c + 1)
       a[off + c] = v
       b[off + c] = v
     }

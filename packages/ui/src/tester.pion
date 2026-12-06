@@ -1978,8 +1978,8 @@ pub fn Tester::holes(self : Tester) -> Array[(Double, Double, Double, Double)] {
   let out = []
   for i in 0..<g().ninst {
     let b = i * inst_size
-    if g().inst[b + 5] == 9.0 {
-      out.push((g().inst[b], g().inst[b + 1], g().inst[b + 2], g().inst[b + 3]))
+    if g().inst[b + 5] == 9.0f {
+      out.push((g().inst[b].to_double(), g().inst[b + 1].to_double(), g().inst[b + 2].to_double(), g().inst[b + 3].to_double()))
     }
   }
   out
@@ -1993,8 +1993,8 @@ pub fn Tester::hole_radii(self : Tester) -> Array[Double] {
   let out = []
   for i in 0..<g().ninst {
     let b = i * inst_size
-    if g().inst[b + 5] == 9.0 {
-      out.push(g().inst[b + 4])
+    if g().inst[b + 5] == 9.0f {
+      out.push(g().inst[b + 4].to_double())
     }
   }
   out
@@ -2008,8 +2008,8 @@ pub fn Tester::hole_corners(self : Tester) -> Array[(Double, Double, Double, Dou
   let out = []
   for i in 0..<g().ninst {
     let b = i * inst_size
-    if g().inst[b + 5] == 9.0 {
-      out.push((g().inst[b + 36], g().inst[b + 37], g().inst[b + 38], g().inst[b + 39]))
+    if g().inst[b + 5] == 9.0f {
+      out.push((g().inst[b + 36].to_double(), g().inst[b + 37].to_double(), g().inst[b + 38].to_double(), g().inst[b + 39].to_double()))
     }
   }
   out
@@ -2026,13 +2026,13 @@ pub fn Tester::hole_parts(self : Tester) -> Array[(Int, Double, Double, Double, 
   for i in 0..<g().ninst {
     let b = i * inst_size
     let a = g().inst
-    if a[b + 5] == 9.0 {
+    if a[b + 5] == 9.0f {
       out.push((
         a[b + 20].to_int() - hostapi::view_tex_base,
-        a[b + 12],
-        a[b + 13],
-        a[b + 14],
-        a[b + 15],
+        a[b + 12].to_double(),
+        a[b + 13].to_double(),
+        a[b + 14].to_double(),
+        a[b + 15].to_double(),
       ))
     }
   }
@@ -2911,10 +2911,10 @@ pub fn Tester::drawn_glass(self : Tester) -> Array[(Double, Double, Double, Doub
     let kind = c.inst[b + 5].to_int()
     if kind == 5 || kind == 6 {
       out.push((
-        c.inst[b],
-        c.inst[b + 1],
-        c.inst[b + 2],
-        c.inst[b + 3],
+        c.inst[b].to_double(),
+        c.inst[b + 1].to_double(),
+        c.inst[b + 2].to_double(),
+        c.inst[b + 3].to_double(),
         kind,
         (-c.inst[b + 20]).to_int(),
       ))
@@ -2935,8 +2935,8 @@ pub fn Tester::drawn_glass_cut(self : Tester) -> Array[(Double, Double, Double, 
     let b = k * inst_size
     let kind = c.inst[b + 5].to_int()
     if kind == 5 || kind == 6 {
-      let (x, y, w, h) = (c.inst[b], c.inst[b + 1], c.inst[b + 2], c.inst[b + 3])
-      let (cx0, cy0, cx1, cy1) = (c.inst[b + 16], c.inst[b + 17], c.inst[b + 18], c.inst[b + 19])
+      let (x, y, w, h) = (c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double())
+      let (cx0, cy0, cx1, cy1) = (c.inst[b + 16].to_double(), c.inst[b + 17].to_double(), c.inst[b + 18].to_double(), c.inst[b + 19].to_double())
       let x0 = if cx1 > cx0 { dmax(x, cx0) } else { x }
       let y0 = if cy1 > cy0 { dmax(y, cy0) } else { y }
       let x1 = if cx1 > cx0 { dmin(x + w, cx1) } else { x + w }
@@ -2960,7 +2960,7 @@ pub fn Tester::drawn_glass_corners(self : Tester) -> Array[(Double, Double, Doub
     let b = k * inst_size
     let kind = c.inst[b + 5].to_int()
     if kind == 5 || kind == 6 {
-      out.push((c.inst[b], c.inst[b + 1], c.inst[b + 2], c.inst[b + 3], c.inst[b + 4]))
+      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double()))
     }
   }
   out
@@ -2978,7 +2978,7 @@ pub fn Tester::drawn_glass_contained(self : Tester) -> Array[Bool] {
     let b = k * inst_size
     let kind = c.inst[b + 5].to_int()
     if kind == 5 || kind == 6 {
-      out.push(kind == 5 && c.inst[b + 7] < 0.0)
+      out.push(kind == 5 && c.inst[b + 7] < 0.0f)
     }
   }
   out
@@ -2995,8 +2995,8 @@ pub fn Tester::drawn_notches(self : Tester) -> Array[(Int, Double, Double, Doubl
   for k in 0..<c.ninst {
     let b = k * inst_size
     let kind = c.inst[b + 5].to_int()
-    if (kind == 0 || kind == 5) && c.inst[b + 22] > 0.0 {
-      out.push((kind, c.inst[b + 1], c.inst[b + 21], c.inst[b + 22], c.inst[b + 23]))
+    if (kind == 0 || kind == 5) && c.inst[b + 22] > 0.0f {
+      out.push((kind, c.inst[b + 1].to_double(), c.inst[b + 21].to_double(), c.inst[b + 22].to_double(), c.inst[b + 23].to_double()))
     }
   }
   out
@@ -3010,7 +3010,7 @@ pub fn Tester::adaptive_glyphs(self : Tester) -> Int {
   let c = g()
   let mut n = 0
   for k in 0..<c.ninst {
-    if c.inst[k * inst_size + 5] == 7.0 {
+    if c.inst[k * inst_size + 5] == 7.0f {
       n = n + 1
     }
   }
@@ -3027,13 +3027,13 @@ pub fn Tester::drawn_rects(self : Tester) -> Array[(Double, Double, Double, Doub
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if c.inst[b + 5] == 0.0 {
-      let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+    if c.inst[b + 5] == 0.0f {
+      let ch = fn(v : Float) { (v.to_double() * 255.0).round().to_int64() }
       let color = (ch(c.inst[b + 8]) << 24) |
       (ch(c.inst[b + 9]) << 16) |
       (ch(c.inst[b + 10]) << 8) |
       ch(c.inst[b + 11])
-      out.push((c.inst[b], c.inst[b + 1], c.inst[b + 2], c.inst[b + 3], color))
+      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), color))
     }
   }
   out
@@ -3049,9 +3049,9 @@ pub fn Tester::drawn_rect_corners(self : Tester) -> Array[(Double, Double, Doubl
   let mut j = 0
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if c.inst[b + 5] == 0.0 {
+    if c.inst[b + 5] == 0.0f {
       let r = rs[j]
-      out.push((r.0, r.1, r.2, r.3, r.4, (c.inst[b + 36], c.inst[b + 37], c.inst[b + 38], c.inst[b + 39])))
+      out.push((r.0, r.1, r.2, r.3, r.4, (c.inst[b + 36].to_double(), c.inst[b + 37].to_double(), c.inst[b + 38].to_double(), c.inst[b + 39].to_double())))
       j += 1
     }
   }
@@ -3069,14 +3069,14 @@ pub fn Tester::drawn_shadows(self : Tester) -> Array[(Double, Double, Double, Do
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if c.inst[b + 5] == 2.0 {
-      let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+    if c.inst[b + 5] == 2.0f {
+      let ch = fn(v : Float) { (v.to_double() * 255.0).round().to_int64() }
       let color = (ch(c.inst[b + 8]) << 24) |
       (ch(c.inst[b + 9]) << 16) |
       (ch(c.inst[b + 10]) << 8) |
       ch(c.inst[b + 11])
       if (color & 0xFFL) != 0L {
-        out.push((c.inst[b], c.inst[b + 1], c.inst[b + 2], c.inst[b + 3], c.inst[b + 4], c.inst[b + 7], color))
+        out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 4].to_double(), c.inst[b + 7].to_double(), color))
       }
     }
   }
@@ -3092,13 +3092,13 @@ pub fn Tester::drawn_glyphs(self : Tester) -> Array[(Double, Double, Int64)] {
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if c.inst[b + 5] == 1.0 || c.inst[b + 5] == 7.0 {
-      let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+    if c.inst[b + 5] == 1.0f || c.inst[b + 5] == 7.0f {
+      let ch = fn(v : Float) { (v.to_double() * 255.0).round().to_int64() }
       let color = (ch(c.inst[b + 8]) << 24) |
       (ch(c.inst[b + 9]) << 16) |
       (ch(c.inst[b + 10]) << 8) |
       ch(c.inst[b + 11])
-      out.push((c.inst[b], c.inst[b + 1], color))
+      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), color))
     }
   }
   out
@@ -3115,14 +3115,16 @@ pub fn Tester::glyphs_shown(self : Tester) -> Array[(Double, Double, Double, Dou
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if (a[b + 5] == 1.0 || a[b + 5] == 7.0) && a[b + 11] > 0.0 {
+    if (a[b + 5] == 1.0f || a[b + 5] == 7.0f) && a[b + 11] > 0.0f {
       if inst_owners_kept() && k < inst_owners.mark.length() && inst_owners.mark[k] == particle_inst_mark {
         continue
       }
-      let x0 = dmax(a[b], a[b + 16])
-      let y0 = dmax(a[b + 1], a[b + 17])
-      let x1 = dmin(a[b] + a[b + 2], a[b + 18])
-      let y1 = dmin(a[b + 1] + a[b + 3], a[b + 19])
+      let ax = a[b].to_double()
+      let ay = a[b + 1].to_double()
+      let x0 = dmax(ax, a[b + 16].to_double())
+      let y0 = dmax(ay, a[b + 17].to_double())
+      let x1 = dmin(ax + a[b + 2].to_double(), a[b + 18].to_double())
+      let y1 = dmin(ay + a[b + 3].to_double(), a[b + 19].to_double())
       if x1 > x0 && y1 > y0 {
         out.push((x0, y0, x1, y1))
       }
@@ -3142,11 +3144,16 @@ pub fn Tester::glyph_clips(self : Tester) -> Array[((Double, Double, Double, Dou
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if (a[b + 5] == 1.0 || a[b + 5] == 7.0) && a[b + 11] > 0.0 {
+    if (a[b + 5] == 1.0f || a[b + 5] == 7.0f) && a[b + 11] > 0.0f {
       if inst_owners_kept() && k < inst_owners.mark.length() && inst_owners.mark[k] == particle_inst_mark {
         continue
       }
-      out.push(((a[b], a[b + 1], a[b] + a[b + 2], a[b + 1] + a[b + 3]), (a[b + 16], a[b + 17], a[b + 18], a[b + 19])))
+      let ax = a[b].to_double()
+      let ay = a[b + 1].to_double()
+      out.push((
+        (ax, ay, ax + a[b + 2].to_double(), ay + a[b + 3].to_double()),
+        (a[b + 16].to_double(), a[b + 17].to_double(), a[b + 18].to_double(), a[b + 19].to_double()),
+      ))
     }
   }
   out
@@ -3163,14 +3170,16 @@ pub fn Tester::glyphs_seen(self : Tester) -> Array[(Double, Double, Double, Doub
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if (a[b + 5] == 1.0 || a[b + 5] == 7.0) && a[b + 11] > 0.0 {
+    if (a[b + 5] == 1.0f || a[b + 5] == 7.0f) && a[b + 11] > 0.0f {
       if inst_owners_kept() && k < inst_owners.mark.length() && inst_owners.mark[k] == particle_inst_mark {
         continue
       }
-      let x0 = dmax(a[b], a[b + 16])
-      let y0 = dmax(a[b + 1], a[b + 17])
-      let x1 = dmin(a[b] + a[b + 2], a[b + 18])
-      let y1 = dmin(a[b + 1] + a[b + 3], a[b + 19])
+      let ax = a[b].to_double()
+      let ay = a[b + 1].to_double()
+      let x0 = dmax(ax, a[b + 16].to_double())
+      let y0 = dmax(ay, a[b + 17].to_double())
+      let x1 = dmin(ax + a[b + 2].to_double(), a[b + 18].to_double())
+      let y1 = dmin(ay + a[b + 3].to_double(), a[b + 19].to_double())
       if x1 > x0 && y1 > y0 {
         let px = (x0 + x1) / 2.0
         let py = (y0 + y1) / 2.0
@@ -3364,7 +3373,7 @@ pub fn Tester::drawn_instances(self : Tester) -> Array[Array[Double]] {
   self.reads_own()
   ignore(self)
   let c = g()
-  collections::arr_makei(c.ninst, fn(k) { collections::arr_makei(inst_size, fn(j) { c.inst[k * inst_size + j] }) })
+  collections::arr_makei(c.ninst, fn(k) { collections::arr_makei(inst_size, fn(j) { c.inst[k * inst_size + j].to_double() }) })
 }
 
 ///|
@@ -3377,7 +3386,7 @@ pub fn Tester::drawn_order(self : Tester) -> Array[(Int, Double, Double, Double,
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    out.push((c.inst[b + 5].to_int(), c.inst[b], c.inst[b + 1], c.inst[b + 2], c.inst[b + 3], c.inst[b + 11]))
+    out.push((c.inst[b + 5].to_int(), c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), c.inst[b + 11].to_double()))
   }
   out
 }
@@ -3393,7 +3402,7 @@ pub fn Tester::drawn_cut(self : Tester) -> Array[(Int, Double, Double, Double, D
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    out.push((a[b + 5].to_int(), a[b], a[b + 1], a[b + 2], a[b + 3], (a[b + 16], a[b + 17], a[b + 18], a[b + 19])))
+    out.push((a[b + 5].to_int(), a[b].to_double(), a[b + 1].to_double(), a[b + 2].to_double(), a[b + 3].to_double(), (a[b + 16].to_double(), a[b + 17].to_double(), a[b + 18].to_double(), a[b + 19].to_double())))
   }
   out
 }
@@ -3410,7 +3419,7 @@ pub fn Tester::drawn_fades(self : Tester) -> Array[(Int, Double, Double, Double,
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    out.push((a[b + 5].to_int(), a[b + 1], a[b + 3], a[b + 52], a[b + 53], a[b + 54], a[b + 55]))
+    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 52].to_double(), a[b + 53].to_double(), a[b + 54].to_double(), a[b + 55].to_double()))
   }
   out
 }
@@ -3427,7 +3436,7 @@ pub fn Tester::drawn_fades_across(self : Tester) -> Array[(Int, Double, Double, 
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    out.push((a[b + 5].to_int(), a[b + 1], a[b + 3], a[b + 57], a[b + 56], a[b + 59], a[b + 58]))
+    out.push((a[b + 5].to_int(), a[b + 1].to_double(), a[b + 3].to_double(), a[b + 57].to_double(), a[b + 56].to_double(), a[b + 59].to_double(), a[b + 58].to_double()))
   }
   out
 }
@@ -3442,17 +3451,17 @@ pub fn Tester::drawn_images(self : Tester) -> Array[Array[Double]] {
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if c.inst[b + 5] == 4.0 {
+    if c.inst[b + 5] == 4.0f {
       out.push([
-        c.inst[b],
-        c.inst[b + 1],
-        c.inst[b + 2],
-        c.inst[b + 3],
-        c.inst[b + 12],
-        c.inst[b + 13],
-        c.inst[b + 14],
-        c.inst[b + 15],
-        c.inst[b + 11],
+        c.inst[b].to_double(),
+        c.inst[b + 1].to_double(),
+        c.inst[b + 2].to_double(),
+        c.inst[b + 3].to_double(),
+        c.inst[b + 12].to_double(),
+        c.inst[b + 13].to_double(),
+        c.inst[b + 14].to_double(),
+        c.inst[b + 15].to_double(),
+        c.inst[b + 11].to_double(),
       ])
     }
   }
@@ -3469,10 +3478,10 @@ pub fn Tester::drawn_image_clips(self : Tester) -> Array[((Double, Double, Doubl
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if c.inst[b + 5] == 4.0 {
+    if c.inst[b + 5] == 4.0f {
       out.push((
-        (c.inst[b + 16], c.inst[b + 17], c.inst[b + 18], c.inst[b + 19]),
-        (c.inst[b + 24], c.inst[b + 25], c.inst[b + 26], c.inst[b + 27]),
+        (c.inst[b + 16].to_double(), c.inst[b + 17].to_double(), c.inst[b + 18].to_double(), c.inst[b + 19].to_double()),
+        (c.inst[b + 24].to_double(), c.inst[b + 25].to_double(), c.inst[b + 26].to_double(), c.inst[b + 27].to_double()),
       ))
     }
   }
@@ -3491,11 +3500,11 @@ pub fn Tester::drawn_image_rounds(self : Tester) -> Array[((Double, Double, Doub
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    if a[b + 5] == 4.0 {
+    if a[b + 5] == 4.0f {
       out.push((
-        (a[b + 36], a[b + 37], a[b + 38], a[b + 39]),
-        (a[b + 40], a[b + 41], a[b + 42], a[b + 43]),
-        (a[b + 44], a[b + 45], a[b + 46], a[b + 47]),
+        (a[b + 36].to_double(), a[b + 37].to_double(), a[b + 38].to_double(), a[b + 39].to_double()),
+        (a[b + 40].to_double(), a[b + 41].to_double(), a[b + 42].to_double(), a[b + 43].to_double()),
+        (a[b + 44].to_double(), a[b + 45].to_double(), a[b + 46].to_double(), a[b + 47].to_double()),
       ))
     }
   }

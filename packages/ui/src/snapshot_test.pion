@@ -86,13 +86,13 @@ test "ui: capture_frame_snapshot lifecycle, ground rect prepend, clip_out compos
     phys_w : Int,
     phys_h : Int,
     scale : Double,
-    inst : FixedArray[Double],
+    inst : FixedArray[Float],
     count : Int,
   ) -> Bool {
     render_ids.push(id)
     render_dims.push((phys_w, phys_h, scale, count))
     if count >= 1 && inst.length() >= 12 {
-      render_bg.push((inst[8], inst[9], inst[10], inst[11]))
+      render_bg.push((inst[8].to_double(), inst[9].to_double(), inst[10].to_double(), inst[11].to_double()))
     }
     true
   }
@@ -131,7 +131,7 @@ test "ui: capture_frame_snapshot lifecycle, ground rect prepend, clip_out compos
   // Verify emitted scene contains kind==4 image referencing `layer_tex_base + layer_id`, full alpha (no fade),
   // exact (0,0,1,1) UV, and negative `orc` exclusion clip_out cutout.
   let sc = t.scene()
-  let want_tid = (hostapi::layer_tex_base + snap.layer_id()).to_double()
+  let want_tid = (hostapi::layer_tex_base + snap.layer_id()).to_float()
   let mut found = -1
   for i in 0..<sc.ninst {
     let b = i * inst_size
@@ -272,7 +272,7 @@ test "ui: capture_frame_snapshot isolates secondary window close, survives set_v
   windows_beside.set(2, "aux")
   window_use(2)
   window_put_in(2) |> ignore
-  let fake_inst = FixedArray::make(inst_size, 0.0)
+  let fake_inst : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
   let _ = presented.next(fake_inst, 1, 160.0, 120.0, 2.0, 0.1, 0.2, 0.3)
   let s2 = match capture_frame_snapshot() {
     Some(v) => v
@@ -318,26 +318,26 @@ test "ui: capture_frame_snapshot forwards expanded kind==13 ride-group placehold
     h=160.0,
   )
   let ext = hostapi::host_ext()
-  ext.layer_render = fn(_id : Int, _pw : Int, _ph : Int, _sc : Double, inst : FixedArray[Double], count : Int) -> Bool {
+  ext.layer_render = fn(_id : Int, _pw : Int, _ph : Int, _sc : Double, inst : FixedArray[Float], count : Int) -> Bool {
     rendered_counts.push(count)
     rendered_kinds.clear()
     for i in 0..<count {
       rendered_kinds.push((inst[i * inst_size + 5] + 0.5).to_int())
     }
     if count >= 6 {
-      rendered_tail_y.push(inst[5 * inst_size + 1])
+      rendered_tail_y.push(inst[5 * inst_size + 1].to_double())
     }
     true
   }
   ext.layer_destroy = fn(_id : Int) -> Unit { () }
   t.frame(ms=16.0)
   // Present a grouped frame: [pre, kind==13 (span=3 -> slots 1..3), post] (given_n = 5, compacted = 3)
-  let g1 = FixedArray::make(3 * inst_size, 0.0)
+  let g1 : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
   g1[2] = 50.0
   g1[3] = 20.0
   g1[11] = 1.0
   presented.group_set(42, g1, 3)
-  let f = FixedArray::make(5 * inst_size, 0.0)
+  let f : FixedArray[Float] = FixedArray::make(5 * inst_size, 0.0)
   f[2] = 40.0
   f[3] = 16.0
   f[11] = 1.0
@@ -385,7 +385,7 @@ test "ui: capture_subtree_snapshot renders unmounted subtree with transparent/ex
     }
     seen_dims.push((pw, ph, sc, cnt))
     if cnt >= 1 && inst.length() >= 12 {
-      seen_inst0.push((inst[0], inst[1], inst[2], inst[3], inst[8], inst[11]))
+      seen_inst0.push((inst[0].to_double(), inst[1].to_double(), inst[2].to_double(), inst[3].to_double(), inst[8].to_double(), inst[11].to_double()))
     }
     true
   }
@@ -479,7 +479,7 @@ test "ui: capture_node_snapshot captures offset mounted subtree shifted to (0,0)
     captured_boxes.clear()
     for i in 0..<cnt {
       let b = i * inst_size
-      captured_boxes.push((inst[b], inst[b + 1], inst[b + 2], inst[b + 3], inst[b + 8], inst[b + 10]))
+      captured_boxes.push((inst[b].to_double(), inst[b + 1].to_double(), inst[b + 2].to_double(), inst[b + 3].to_double(), inst[b + 8].to_double(), inst[b + 10].to_double()))
     }
     true
   }

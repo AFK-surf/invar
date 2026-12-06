@@ -126,7 +126,7 @@ fn Ctx::words_over_words(self : Ctx, i : Int) -> String {
 
 ///|
 /// Whether instance `j` hides what is drawn under it at (`px`, `py`): a fill nearly whole, a picture, glass.
-fn words_over_hides(a : FixedArray[Double], j : Int, px : Double, py : Double) -> Bool {
+fn words_over_hides(a : FixedArray[Float], j : Int, px : Double, py : Double) -> Bool {
   let gval = ground_kind(a, j, px, py)
   if gval == -1.0 {
     return false
@@ -135,7 +135,7 @@ fn words_over_hides(a : FixedArray[Double], j : Int, px : Double, py : Double) -
     return true
   }
   let b = j * inst_size
-  a[b + 5] == 5.0 || a[b + 5] == 6.0 || gval * inst_fade_at(a, b, px, py) >= 0.9
+  a[b + 5] == 5.0f || a[b + 5] == 6.0f || gval * inst_fade_at(a, b, px, py) >= 0.9
 }
 
 ///|
@@ -197,21 +197,21 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
   let mut lens_y1 = 0.0
   for k in 0..<self.ninst {
     let b = k * inst_size
-    let kind = a[b + 5]
+    let kind = a[b + 5].to_double()
     if kind == 8.0 {
-      let child_n = a[b + 12].to_int()
+      let child_n = a[b + 12].to_double().to_int()
       if child_n > 0 {
         lens_hdr = k
         lens_end = k + 1 + child_n
-        lens_alpha = a[b + 11]
-        lens_x0 = a[b]
-        lens_y0 = a[b + 1]
-        lens_x1 = a[b] + a[b + 2]
-        lens_y1 = a[b + 1] + a[b + 3]
+        lens_alpha = a[b + 11].to_double()
+        lens_x0 = a[b].to_double()
+        lens_y0 = a[b + 1].to_double()
+        lens_x1 = a[b].to_double() + a[b + 2].to_double()
+        lens_y1 = a[b + 1].to_double() + a[b + 3].to_double()
       }
       continue
     }
-    let eff_alpha = if k < lens_end { a[b + 11] * lens_alpha } else { a[b + 11] }
+    let eff_alpha = if k < lens_end { a[b + 11].to_double() * lens_alpha } else { a[b + 11].to_double() }
     if (kind != 1.0 && kind != 3.0 && kind != 7.0) || eff_alpha < words_over_seen_least {
       continue
     }
@@ -242,20 +242,20 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
     // is seen by no one, though its clip, the frame's base (0 to 1e9: Ctx::in_window), says none
     let (l, r) = inst_cell_of(k)
     // (and where it fades out towards a cut, scene.pion 52-59, no more of it than is seen)
-    let least = words_over_seen_least / a[b + 11]
-    let x0 = dmax(dmax(a[b] + 0.75, a[b] + a[b + 2] * l), a[b + 16])
-    let x0 = if a[b + 57] > 0.0 { dmax(x0, a[b + 56] + a[b + 57] * least) } else { x0 }
-    let y0 = dmax(a[b + 1] + 0.75, a[b + 17])
-    let y0 = if a[b + 53] > 0.0 { dmax(y0, a[b + 52] + a[b + 53] * least) } else { y0 }
-    let x1 = dmin(dmin(a[b] + a[b + 2] - 0.75, a[b] + a[b + 2] * r), a[b + 18])
-    let x1 = if a[b + 59] > 0.0 { dmin(x1, a[b + 58] - a[b + 59] * least) } else { x1 }
-    let y1 = dmin(a[b + 1] + a[b + 3] - 0.75, a[b + 19])
-    let y1 = if a[b + 55] > 0.0 { dmin(y1, a[b + 54] - a[b + 55] * least) } else { y1 }
+    let least = words_over_seen_least / a[b + 11].to_double()
+    let x0 = dmax(dmax(a[b].to_double() + 0.75, a[b].to_double() + a[b + 2].to_double() * l), a[b + 16].to_double())
+    let x0 = if a[b + 57] > 0.0f { dmax(x0, a[b + 56].to_double() + a[b + 57].to_double() * least) } else { x0 }
+    let y0 = dmax(a[b + 1].to_double() + 0.75, a[b + 17].to_double())
+    let y0 = if a[b + 53] > 0.0f { dmax(y0, a[b + 52].to_double() + a[b + 53].to_double() * least) } else { y0 }
+    let x1 = dmin(dmin(a[b].to_double() + a[b + 2].to_double() - 0.75, a[b].to_double() + a[b + 2].to_double() * r), a[b + 18].to_double())
+    let x1 = if a[b + 59] > 0.0f { dmin(x1, a[b + 58].to_double() - a[b + 59].to_double() * least) } else { x1 }
+    let y1 = dmin(a[b + 1].to_double() + a[b + 3].to_double() - 0.75, a[b + 19].to_double())
+    let y1 = if a[b + 55] > 0.0f { dmin(y1, a[b + 54].to_double() - a[b + 55].to_double() * least) } else { y1 }
     let (x0, y0, x1, y1) = (dmax(x0, 0.0), dmax(y0, 0.0), dmin(x1, self.width), dmin(y1, self.height))
     // (and by its outer, where it has one (40-51, a corner's radius: a round clip's in a square one): what the
     // renderers cut it by too; a rect there with no corner's radius is none, cutting nothing as they draw it)
     let (x0, y0, x1, y1) = if inst_has_outer_in(a, b) {
-      (dmax(x0, a[b + 40]), dmax(y0, a[b + 41]), dmin(x1, a[b + 42]), dmin(y1, a[b + 43]))
+      (dmax(x0, a[b + 40].to_double()), dmax(y0, a[b + 41].to_double()), dmin(x1, a[b + 42].to_double()), dmin(y1, a[b + 43].to_double()))
     } else {
       (x0, y0, x1, y1)
     }

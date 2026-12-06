@@ -7,17 +7,18 @@ fn sl_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn sl_near(a : Double, b : Double) -> Bool {
-  (a - b).abs() < 1.0e-6
+fn sl_near(a : Float, b : Double) -> Bool {
+  (a.to_double() - b).abs() < 1.0e-5
 }
 
 ///|
 /// The offsets (into the frame's instances) of every instance of kind `kind`, in the order drawn.
 fn sl_of_kind(c : Ctx, kind : Double) -> Array[Int] {
   let out : Array[Int] = []
+  let kf = kind.to_float()
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if c.inst[b + 5] == kind {
+    if c.inst[b + 5] == kf {
       out.push(b)
     }
   }

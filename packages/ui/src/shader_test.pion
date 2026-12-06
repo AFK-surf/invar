@@ -352,7 +352,7 @@ test "shader_view_emits_kind4_layer_and_unmount_cleans_up" {
   show.set(true)
   t.frame()
   let sc = t.scene()
-  let want_tid = (hostapi::layer_tex_base + captured_lid[0]).to_double()
+  let want_tid = (hostapi::layer_tex_base + captured_lid[0]).to_float()
   let mut found = false
   for i = 0; i < sc.ninst; i = i + 1 {
     let b = i * inst_size
@@ -597,13 +597,13 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
   window_use(2)
   window_put_in(2) |> ignore
   let tgt2 = ShaderTarget::new(100, 80)
-  let w2_frame = FixedArray::make(2 * inst_size, 0.0)
+  let w2_frame : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   w2_frame[2] = 800.0; w2_frame[3] = 600.0; w2_frame[11] = 1.0; w2_frame[18] = 1.0e9; w2_frame[19] = 1.0e9
   w2_frame[inst_size + 0] = 50.0; w2_frame[inst_size + 1] = 60.0
   w2_frame[inst_size + 2] = 100.0; w2_frame[inst_size + 3] = 80.0
   w2_frame[inst_size + 5] = 4.0; w2_frame[inst_size + 11] = 1.0
   w2_frame[inst_size + 18] = 1.0e9; w2_frame[inst_size + 19] = 1.0e9
-  w2_frame[inst_size + 20] = tgt2.texture_id().to_double()
+  w2_frame[inst_size + 20] = tgt2.texture_id().to_float()
   let _ = presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   let w2_idle = presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   sh_check(w2_idle.length() == 0, "window 2 steady frame must have 0 dirty rects")
@@ -611,13 +611,13 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
   // Switch back to window 0 and run shader into window 2's target.
   window_put_in(0) |> ignore
   // Capture window 0's steady baseline frame without ticking window 2.
-  let w0_frame = FixedArray::make(2 * inst_size, 0.0)
+  let w0_frame : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   w0_frame[2] = 800.0; w0_frame[3] = 600.0; w0_frame[11] = 1.0; w0_frame[18] = 1.0e9; w0_frame[19] = 1.0e9
   w0_frame[inst_size + 0] = 20.0; w0_frame[inst_size + 1] = 20.0
   w0_frame[inst_size + 2] = 100.0; w0_frame[inst_size + 3] = 80.0
   w0_frame[inst_size + 5] = 4.0; w0_frame[inst_size + 11] = 1.0
   w0_frame[inst_size + 18] = 1.0e9; w0_frame[inst_size + 19] = 1.0e9
-  w0_frame[inst_size + 20] = tgt2.texture_id().to_double()
+  w0_frame[inst_size + 20] = tgt2.texture_id().to_float()
   let _ = presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   sh_check(presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0).length() == 0, "window 0 steady frame must be 0")
 

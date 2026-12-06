@@ -72,23 +72,23 @@ fn cycle_takes(kind : Double) -> Bool {
 ///|
 /// Instances `i0` to `i1` of `a`, what a node with cycle `cy` drew, tagged with a new tag (those tagged already, by a
 /// cycle look inside it, keep theirs).
-fn cycle_tag(a : FixedArray[Double], i0 : Int, i1 : Int, cy : CycleLook) -> Unit {
+fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook) -> Unit {
   cycle_tagged.v = cycle_tagged.v + 1
   let tag = cycle_tagged.v
   cycle_frame.set(tag, cy)
   for q in i0..<i1 {
     let b = q * inst_size
-    if cycle_takes(a[b + 5]) && a[b + 20] == 0.0 {
-      a[b + 20] = -tag.to_double()
+    if cycle_takes(a[b + 5].to_double()) && a[b + 20] == 0.0f {
+      a[b + 20] = (-tag).to_float()
     }
   }
 }
 
 ///|
 /// The tag instance `b` of `a` has (0: none).
-fn cycle_tag_of(a : FixedArray[Double], b : Int) -> Int {
-  if a[b + 20] < 0.0 && cycle_takes(a[b + 5]) {
-    (-a[b + 20]).to_int()
+fn cycle_tag_of(a : FixedArray[Float], b : Int) -> Int {
+  if a[b + 20] < 0.0f && cycle_takes(a[b + 5].to_double()) {
+    (-a[b + 20].to_double()).to_int()
   } else {
     0
   }
@@ -130,7 +130,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     if tag == 0 {
       continue
     }
-    let (x0, y0, x1, y1) = (a[b], a[b + 1], a[b] + a[b + 2], a[b + 1] + a[b + 3])
+    let (x0, y0, x1, y1) = (a[b].to_double(), a[b + 1].to_double(), a[b].to_double() + a[b + 2].to_double(), a[b + 1].to_double() + a[b + 3].to_double())
     match boxes.get(tag) {
       Some((u0, v0, u1, v1)) => boxes.set(tag, (dmin(u0, x0), dmin(v0, y0), dmax(u1, x1), dmax(v1, y1)))
       Option::None => boxes.set(tag, (x0, y0, x1, y1))
@@ -169,7 +169,7 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     if tag == 0 {
       continue
     }
-    a[b + 20] = 0.0
+    a[b + 20] = 0.0f
     match looks.get(tag) {
       Some(l) => {
         let (x0, y0, x1, y1) = collections::opt_unwrap(boxes.get(tag))
@@ -184,52 +184,52 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
 /// Instance `b` of `a` drawn with look `l` about (`px`, `py`): its opacity times the look's (its border's too), scaled
 /// about the point and moved, then turned about it where it is moved to. What cuts it stays: it came from outside what
 /// the look is of (a cycle look draws a mark, inside what it is in).
-fn look_inst(a : FixedArray[Double], b : Int, l : Look, px : Double, py : Double) -> Unit {
-  let kind = a[b + 5]
+fn look_inst(a : FixedArray[Float], b : Int, l : Look, px : Double, py : Double) -> Unit {
+  let kind = a[b + 5].to_double()
   if l.alpha != 1.0 {
-    a[b + 11] = a[b + 11] * l.alpha
+    a[b + 11] = (a[b + 11].to_double() * l.alpha).to_float()
     // (a rect's border colour, a gradient's end)
     if kind == 0.0 || kind == 16.0 {
-      a[b + 15] = a[b + 15] * l.alpha
+      a[b + 15] = (a[b + 15].to_double() * l.alpha).to_float()
     }
   }
   let scales = l.sx != 1.0 || l.sy != 1.0
   if scales || l.dx != 0.0 || l.dy != 0.0 {
-    a[b] = px + (a[b] - px) * l.sx + l.dx
-    a[b + 1] = py + (a[b + 1] - py) * l.sy + l.dy
-    if a[b + 32] != 0.0 {
-      a[b + 33] = px + (a[b + 33] - px) * l.sx + l.dx
-      a[b + 34] = py + (a[b + 34] - py) * l.sy + l.dy
+    a[b] = (px + (a[b].to_double() - px) * l.sx + l.dx).to_float()
+    a[b + 1] = (py + (a[b + 1].to_double() - py) * l.sy + l.dy).to_float()
+    if a[b + 32] != 0.0f {
+      a[b + 33] = (px + (a[b + 33].to_double() - px) * l.sx + l.dx).to_float()
+      a[b + 34] = (py + (a[b + 34].to_double() - py) * l.sy + l.dy).to_float()
     }
   }
   if scales {
     let sm = dmin(l.sx, l.sy)
-    a[b + 2] = a[b + 2] * l.sx
-    a[b + 3] = a[b + 3] * l.sy
-    a[b + 4] = a[b + 4] * sm
+    a[b + 2] = (a[b + 2].to_double() * l.sx).to_float()
+    a[b + 3] = (a[b + 3].to_double() * l.sy).to_float()
+    a[b + 4] = (a[b + 4].to_double() * sm).to_float()
     for j in 36..<40 {
-      a[b + j] = a[b + j] * sm
+      a[b + j] = (a[b + j].to_double() * sm).to_float()
     }
-    a[b + 6] = a[b + 6] * sm
-    a[b + 7] = a[b + 7] * sm
+    a[b + 6] = (a[b + 6].to_double() * sm).to_float()
+    a[b + 7] = (a[b + 7].to_double() * sm).to_float()
     // an inset shadow's offset and spread (kind 2, 12 < 0: scene.pion emit_inset_shadow)
-    if kind == 2.0 && a[b + 12] < -0.5 {
-      a[b + 13] = a[b + 13] * l.sx
-      a[b + 14] = a[b + 14] * l.sy
-      a[b + 15] = a[b + 15] * sm
+    if kind == 2.0 && a[b + 12].to_double() < -0.5 {
+      a[b + 13] = (a[b + 13].to_double() * l.sx).to_float()
+      a[b + 14] = (a[b + 14].to_double() * l.sy).to_float()
+      a[b + 15] = (a[b + 15].to_double() * sm).to_float()
     }
     // a rect's notch (scene.pion); preserve solid bubble-tail marker
     if kind == 0.0 {
-      let is_solid_tail = a[b + 21] == 0.0 && a[b + 22] == 0.0 && a[b + 23] < -0.5 && a[b + 23] > -2.5
-      a[b + 21] = a[b + 21] * sm
-      a[b + 22] = a[b + 22] * sm
+      let is_solid_tail = a[b + 21] == 0.0f && a[b + 22] == 0.0f && a[b + 23].to_double() < -0.5 && a[b + 23].to_double() > -2.5
+      a[b + 21] = (a[b + 21].to_double() * sm).to_float()
+      a[b + 22] = (a[b + 22].to_double() * sm).to_float()
       if !is_solid_tail {
-        a[b + 23] = a[b + 23] * sm
+        a[b + 23] = (a[b + 23].to_double() * sm).to_float()
       }
     }
   }
   if l.rot != 0.0 {
     // (its clip where it is drawn: from outside the look's)
-    turn_insts(a, (b / inst_size), (b / inst_size) + 1, l.rot, px + l.dx, py + l.dy, (a[b + 16], a[b + 17], a[b + 18], a[b + 19]))
+    turn_insts(a, (b / inst_size), (b / inst_size) + 1, l.rot, px + l.dx, py + l.dy, (a[b + 16].to_double(), a[b + 17].to_double(), a[b + 18].to_double(), a[b + 19].to_double()))
   }
 }

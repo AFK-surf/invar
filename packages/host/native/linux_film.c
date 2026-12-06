@@ -18,7 +18,7 @@
 #include <unistd.h>
 #include "linux.h"
 
-void mb_host_present(double *buf, int32_t count, double r, double g, double b);
+void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out);
 void mb_host_render_dirty(double x, double y, double w, double h);
 int mb_render_snapshot_transparent(const char *path);
@@ -172,9 +172,9 @@ static int film_read_into(uint8_t *dst) {
 
 // The instances drawn offscreen and read back drawn whole into a picture of the film's (the picture the next frames
 // written are): 1, or 0 when nothing could be drawn or read.
-int32_t mbf_draw(const double *inst, int32_t count, double r, double g, double b) {
+int32_t mbf_draw(const float *inst, int32_t count, double r, double g, double b) {
   if (!film_pipe) return 0;
-  mb_host_present((double *)inst, count, r, g, b);
+  mb_host_present((float *)inst, count, r, g, b);
   int ok = film_read_into(film_shown);
   if (ok) {
     film_has_shown = 1;
@@ -305,11 +305,11 @@ int32_t mbf_snapshot_transparent(moonbit_string_t path) {
 // The frame `inst` presented (the whole of it said to differ, as film's picture always presented it) and written to
 // `path` as mbf_snapshot (`transparent`: mbf_snapshot_transparent) writes the last frame. Written here at once:
 // `async_write` asks nothing more of this host. 1, or 0.
-int32_t mbf_snapshot_inst(const double *inst, int32_t count, double r, double g, double b, int32_t transparent,
+int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
                           int32_t async_write, moonbit_string_t path) {
   (void)async_write;
   mb_host_render_dirty(0, 0, -1, -1);
-  mb_host_present((double *)inst, count, r, g, b);
+  mb_host_present((float *)inst, count, r, g, b);
   return transparent ? mbf_snapshot_transparent(path) : mbf_snapshot(path);
 }
 

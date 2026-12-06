@@ -493,7 +493,7 @@ test "retained GPU layer API: layer_tex_base, noop defaults, invalid-arg guards,
   debug_assert(layer_tex_base == 12582912, "layer_tex_base == 3 << 22 == 12582912")
   set_host_ext(HostExt::noop())
   debug_assert(!layer_supported(), "noop layer_supported is false")
-  let empty_inst = FixedArray::make(0, 0.0)
+  let empty_inst : FixedArray[Float] = FixedArray::make(0, Float::from_double(0.0))
   debug_assert(!layer_render(1, 100, 100, 2.0, empty_inst, 0), "noop layer_render is false")
   layer_destroy(1)
 
@@ -505,7 +505,7 @@ test "retained GPU layer API: layer_tex_base, noop defaults, invalid-arg guards,
   let last_count = [0]
   let ext = HostExt::noop()
   ext.layer_supported = fn() -> Bool { true }
-  ext.layer_render = fn(id : Int, pw : Int, ph : Int, _sc : Double, _inst : FixedArray[Double], count : Int) -> Bool {
+  ext.layer_render = fn(id : Int, pw : Int, ph : Int, _sc : Double, _inst : FixedArray[Float], count : Int) -> Bool {
     render_calls[0] = render_calls[0] + 1
     last_id[0] = id
     last_w[0] = pw
@@ -531,7 +531,7 @@ test "retained GPU layer API: layer_tex_base, noop defaults, invalid-arg guards,
   debug_assert(render_calls[0] == 0 && destroy_calls[0] == 0, "invalid args never invoke host callbacks")
 
   // Valid arguments forward cleanly
-  let inst = FixedArray::make(60, 0.0)
+  let inst : FixedArray[Float] = FixedArray::make(60, Float::from_double(0.0))
   debug_assert(layer_render(7, 320, 180, 2.0, inst, 1), "valid layer_render returns true")
   debug_assert(render_calls[0] == 1 && last_id[0] == 7 && last_w[0] == 320 && last_h[0] == 180 && last_count[0] == 1, "layer_render forwarded all args")
   layer_destroy(7)

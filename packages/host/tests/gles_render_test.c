@@ -255,9 +255,9 @@ static int failed;
     }                                                                 \
   } while (0)
 
-static void rect_at(double *d, double x, double y, double w, double h, int kind, double r, double g, double b,
+static void rect_at(float *d, double x, double y, double w, double h, int kind, double r, double g, double b,
                     double tid, double cw, double ch) {
-  memset(d, 0, MB_INST * sizeof(double));
+  memset(d, 0, MB_INST * sizeof(float));
   d[0] = x;
   d[1] = y;
   d[2] = w;
@@ -365,7 +365,7 @@ int main(void) {
   // 1) 5-capture scene (non-overlapping float + bottom scrim + overlapping composer + top scrim + top bar)
   //    with trailing kind-12 shape segments: verify byte-exact parity, lookahead batching, VBO trim, and blit/resolve reduction.
   {
-    double scene[64 * MB_INST];
+    float scene[64 * MB_INST];
     int n = 0;
     for (int i = 0; i < 6; i++) {
       rect_at(scene + n * MB_INST, 4, i * 48.0, 142, 40, 0, 0.2 + 0.1 * i, 0.5, 0.8 - 0.1 * i, 0, 150.0, 300.0);
@@ -444,7 +444,7 @@ int main(void) {
     n++;
     int drawn_pieces = n;
     for (int s = 0; s < 10; s++) {
-      memset(scene + n * MB_INST, 0, MB_INST * sizeof(double));
+      memset(scene + n * MB_INST, 0, MB_INST * sizeof(float));
       scene[n * MB_INST + 5] = 12.0;
       scene[n * MB_INST + 0] = 2.0;
       scene[n * MB_INST + 1] = 2.0;
@@ -510,7 +510,7 @@ int main(void) {
 
   // 3) 2-capture independent glass scene: top bar + bottom tab bar batch into 1 lookahead + 1 batched ad_fb update (3 blits).
   {
-    double home[16 * MB_INST];
+    float home[16 * MB_INST];
     int hn = 0;
     rect_at(home + hn * MB_INST, 0, 0, 150, 300, 0, 0.85, 0.88, 0.92, 0, 150.0, 300.0);
     hn++;
@@ -567,7 +567,7 @@ int main(void) {
 
   // 4a) Intervening merged-liquid group (kind == 6, merge > 0) spanning across a later glass rect MUST block lookahead.
   {
-    double merged[12 * MB_INST];
+    float merged[12 * MB_INST];
     int mn = 0;
     rect_at(merged + mn * MB_INST, 0, 0, 150, 300, 0, 0.3, 0.5, 0.7, 0, 150.0, 300.0);
     mn++;
@@ -615,7 +615,7 @@ int main(void) {
 
   // 4b) Intervening kind-8 foreground lens overlapping a later glass rect MUST block lookahead.
   {
-    double lens_sc[10 * MB_INST];
+    float lens_sc[10 * MB_INST];
     int ln = 0;
     rect_at(lens_sc + ln * MB_INST, 0, 0, 150, 300, 0, 0.2, 0.3, 0.4, 0, 150.0, 300.0);
     ln++;
@@ -665,7 +665,7 @@ int main(void) {
 
   // 4c) Intervening rotated rect overlapping a later glass rect MUST block lookahead.
   {
-    double rot_sc[8 * MB_INST];
+    float rot_sc[8 * MB_INST];
     int rn = 0;
     rect_at(rot_sc + rn * MB_INST, 0, 0, 150, 300, 0, 0.2, 0.3, 0.4, 0, 150.0, 300.0);
     rn++;
@@ -712,7 +712,7 @@ int main(void) {
   // 4d) Intervening kind-9 native view cutout overlapping a later glass rect MUST block lookahead.
   {
     test_under_tid = MB_VIEW_TEX + 1;
-    double view_sc[8 * MB_INST];
+    float view_sc[8 * MB_INST];
     int vn = 0;
     rect_at(view_sc + vn * MB_INST, 0, 0, 150, 300, 0, 0.2, 0.3, 0.4, 0, 150.0, 300.0);
     vn++;
@@ -756,7 +756,7 @@ int main(void) {
   // 5) Direct-to-slot blur across raw_copy (k==0, sg<=0.3), contained (kind==5, a[7]<0), and regular blur:
   //    verify zero post-blur slot_fill blits, zero feedback loops, and fresh-render parity.
   {
-    double modes[8 * MB_INST];
+    float modes[8 * MB_INST];
     int mn = 0;
     rect_at(modes + mn * MB_INST, 0, 0, 150, 300, 0, 0.35, 0.55, 0.75, 0, 150.0, 300.0);
     mn++;
@@ -787,7 +787,7 @@ int main(void) {
 
   // 6) Slot-pinning stress test (> MB_GLASS_SLOTS = 32 groups, mixing 30 liquid glass pills + 4 progressive scrims).
   {
-    double stress[40 * MB_INST];
+    float stress[40 * MB_INST];
     int sn = 0;
     rect_at(stress + sn * MB_INST, 0, 0, 150, 300, 0, 0.25, 0.35, 0.45, 0, 150.0, 300.0);
     sn++;
@@ -835,7 +835,7 @@ int main(void) {
 
   // 7) Partial multi-rect redraw (2 disjoint dirty rects, cut_on == 1) + intervening skind-6 ad_barrier.
   {
-    double bar[12 * MB_INST];
+    float bar[12 * MB_INST];
     int bn = 0;
     rect_at(bar + bn * MB_INST, 0, 0, 150, 300, 0, 0.85, 0.88, 0.92, 0, 150.0, 300.0);
     bn++;
@@ -903,7 +903,7 @@ int main(void) {
 
   // 8) Same-polarity adaptive liquid glass, opt-in clear-invert, dark more_contrast (is_dark==2) easing, & .soft curve.
   {
-    double sp[3 * MB_INST];
+    float sp[3 * MB_INST];
     // 8a) Default same-polarity light adaptive (a[6] = +1.0) on black: bright densified glass (> 0.62) + dark ink (< 0.25)
     memset(sp, 0, sizeof(sp));
     rect_at(sp, 0, 0, 150, 300, 0, 0.0, 0.0, 0.0, 0, 150.0, 300.0);
@@ -937,7 +937,7 @@ int main(void) {
     CHECK(inv_ink > 190);
 
     // 8c) Dark more_contrast (tint_a = 0.52 -> is_dark == 2) over white densifies (60..112) and eases smoothly dark -> white
-    double mc[2 * MB_INST];
+    float mc[2 * MB_INST];
     memset(mc, 0, sizeof(mc));
     rect_at(mc, 0, 0, 150, 300, 0, 0.05, 0.05, 0.05, 0, 150.0, 300.0);
     rect_at(mc + MB_INST, 15, 20, 120, 80, 6, 32.0/255.0, 32.0/255.0, 32.0/255.0, -71, 150.0, 300.0);
@@ -962,7 +962,7 @@ int main(void) {
     CHECK(gl_adaptive_settling() == 0);
 
     // 8d) .soft progressive scroll-edge (kind == 5, a[22] = -1.0, col.a = 0.96): dark on dark matches ground; dark on white dissolves top & fades bottom
-    double ap[2 * MB_INST];
+    float ap[2 * MB_INST];
     memset(ap, 0, sizeof(ap));
     rect_at(ap, 0, 0, 150, 300, 0, 0.08, 0.08, 0.08, 0, 150.0, 300.0);
     rect_at(ap + MB_INST, 0, 0, 150, 68.0, 5, 0.08, 0.08, 0.08, -72, 150.0, 300.0);
@@ -1011,7 +1011,7 @@ int main(void) {
     glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
     gl_atlas_sub(0, 0, side, 16, 16, c1);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    double scene[2 * MB_INST];
+    float scene[2 * MB_INST];
     rect_at(scene, 10, 10, 40, 40, 1, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
     scene[12] = 0.0;
     scene[13] = 0.0;
@@ -1066,7 +1066,7 @@ int main(void) {
     CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     target_fb = vfb;
 
-    double tw[20 * MB_INST];
+    float tw[20 * MB_INST];
     unsigned char *pxw[3] = {NULL, NULL, NULL};
     for (int pass = 0; pass < 3; pass++) {
       int n = 0;
@@ -1077,7 +1077,7 @@ int main(void) {
                 26.0 / 255.0, 26.0 / 255.0, 26.0 / 255.0, 0.0, VW, VH);
         n++;
       }
-      double *l = tw + n * MB_INST;
+      float *l = tw + n * MB_INST;
       rect_at(l, 35.0, 9.0, 90.0, 62.0, 6, 1.0, 1.0, 1.0, -572.0 - pass, VW, VH);
       n++;
       l[4] = 31.0; l[6] = 1.0; l[7] = -64.0;
@@ -1172,7 +1172,7 @@ int main(void) {
 
     glass_free();
     lens_levels_rebuilt = 0;
-    double frames[8 * MB_INST];
+    float frames[8 * MB_INST];
     // Sweep blur from 2.0 -> 7.1 pt (at 2x scale: sp = 4..14.2 px -> lk = 1..2): aligned pool allocates once.
     for (int step = 0; step < 6; step++) {
       double blur = 2.0 + step * 1.02;
@@ -1254,7 +1254,7 @@ int main(void) {
     glass_free();
     const int W = 150, H = 300, S = 2;
     const double bg[3] = {245.0 / 255.0, 241.0 / 255.0, 237.0 / 255.0};
-    double sc[5 * MB_INST];
+    float sc[5 * MB_INST];
     rect_at(sc + 0 * MB_INST, 0, 0, W, H, 0, bg[0], bg[1], bg[2], 0, W, H);
     rect_at(sc + 1 * MB_INST, 8, 12, W - 16, 14, 0, 0.25, 0.27, 0.30, 0, W, H);
     // Top progressive blur scrim (kind == 5)
@@ -1279,7 +1279,7 @@ int main(void) {
 
     // 1) Warm up canvas_fb (canvas_ok == 1) and an offscreen MB_LAYER_TEX layer, then run mb_render_trim() followed by
     //    a stationary partial frame that only marks the tiny 8x8 foreground icon dirty (under_now unchanged, no scroll).
-    double layer_sc[MB_INST];
+    float layer_sc[MB_INST];
     rect_at(layer_sc, 0, 0, 16, 16, 0, 0.2, 0.6, 0.9, 0, 16, 16);
     CHECK(gl_layer_render(7, 32, 32, 2.0, layer_sc, 1) == 1);
     GLuint layer_tex_before = mb_layer_gl_tex(7);
@@ -1408,7 +1408,7 @@ int main(void) {
     gl_atlas_sub(0, 0, 2048, 16, 16, g1);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
-    double sc[2 * MB_INST];
+    float sc[2 * MB_INST];
     rect_at(sc, 10, 10, 40, 40, 1, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
     sc[12] = 0.0;
     sc[13] = 0.0;
@@ -1454,7 +1454,7 @@ int main(void) {
     int none = 1;
     for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
     CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
-    double sc[2 * MB_INST];
+    float sc[2 * MB_INST];
     rect_at(sc, 10, 10, 60, 40, 0, 0.9, 0.3, 0.2, 0, 150.0, 300.0);
     // (wholly past its clip, 0..150 x 0..300: culled, groups.h)
     rect_at(sc + MB_INST, 500, 20, 30, 30, 0, 0.1, 0.8, 0.1, 0, 150.0, 300.0);
@@ -1486,7 +1486,7 @@ int main(void) {
     {
       gl_set_prog_cache_dir(NULL);
       gl_setup();
-      double splash[2 * MB_INST];
+      float splash[2 * MB_INST];
       rect_at(splash, 0, 0, 150, 300, 0, 0.96, 0.95, 0.94, 0, 150.0, 300.0);
       rect_at(splash + MB_INST, 10, 20, 130, 180, 16, 0.14, 0.15, 0.17, 0, 150.0, 300.0);
       shader_compiles = 0;
@@ -1499,7 +1499,7 @@ int main(void) {
       epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
       // Now compile prog_rect and prog_flat explicitly via a > MB_TINY_FRAME_PIECES frame and re-render the exact
       // same splash scene; pixels must match to the byte.
-      double big[20 * MB_INST];
+      float big[20 * MB_INST];
       memcpy(big, splash, sizeof splash);
       // Distinct from clear color so leading clear-rect elision keeps big[0] to exercise prog_flat banding
       big[8] = 0.90;
@@ -1616,7 +1616,7 @@ int main(void) {
       gl_atlas_sub(0, 0, 0, 16, 16, cover);
     }
     enum { G_N = 8 };
-    double sc[G_N * MB_INST];
+    float sc[G_N * MB_INST];
     int n = 0;
     rect_at(sc + n++ * MB_INST, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);   // 0 white page
     rect_at(sc + n++ * MB_INST, 0, 0, 150, 90, 0, 0.02, 0.02, 0.03, 0, 150.0, 300.0);  // 1 dark band under the bar
@@ -1862,7 +1862,7 @@ int main(void) {
       cur_scale = 2.0;
       target_fb = test_fb;
       gl_set_fixed_dt(1.0 / 120.0);
-      double cs[3 * MB_INST];
+      float cs[3 * MB_INST];
       rect_at(cs, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
       rect_at(cs + MB_INST, 0, 30, 150, 24, 0, 0.05, 0.05, 0.06, 0, 150.0, 300.0);
       rect_at(cs + 2 * MB_INST, 15, 20, 120, 80, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, -70, 150.0, 300.0);
@@ -1918,7 +1918,7 @@ int main(void) {
       gl_set_fixed_dt(1.0 / 120.0);
       const int side = gl_atlas_side_for(0);
       enum { M_N = 24 };
-      double ms[M_N * MB_INST];
+      float ms[M_N * MB_INST];
       int n = 0;
       rect_at(ms + n++ * MB_INST, 0, 0, 150, 300, 0, 0.98, 0.98, 0.99, 0, 150.0, 300.0);  // page (a plain rect)
       rect_at(ms + n++ * MB_INST, 0, 0, 150, 100, 0, 0.03, 0.03, 0.04, 0, 150.0, 300.0);  // dark band under glass
@@ -2078,7 +2078,7 @@ int main(void) {
       // Dark-glass adaptive ink contrast boost + local bright-patch scan + overlapping ad_cur_mask disambiguation
       {
         int f0 = failed;
-        double dsc[4 * MB_INST];
+        float dsc[4 * MB_INST];
         size_t px_center = ((size_t)(fb_h - 1 - 2 * 120) * (size_t)fb_w + 2 * 75) * 4;
         // Case 1: white backdrop + dark adaptive glass (5,100,140,40) + 0.68 gray icon stroke (kind=10) -> lifted >= 235
         rect_at(dsc + 0 * MB_INST, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
@@ -2163,7 +2163,7 @@ int main(void) {
           glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, wtex, 0);
           CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
           target_fb = wfb; current_draw_fb = wfb;
-          double wsc[4 * MB_INST];
+          float wsc[4 * MB_INST];
           rect_at(wsc + 0 * MB_INST, 0, 0, 400, 200, 0, 0.01, 0.01, 0.01, 0, 400.0, 200.0);
           rect_at(wsc + 2 * MB_INST, 30, 76, 340, 48, 6, 0.05, 0.05, 0.06, -86, 400.0, 200.0);
           wsc[2 * MB_INST + 4] = 24.0; wsc[2 * MB_INST + 6] = 1.0; wsc[2 * MB_INST + 7] = 2.0;
@@ -2234,7 +2234,7 @@ int main(void) {
         // 2) Updating ad_cur_mask without bumping prog_gen sends only u_ad_cur (0 glUniform4fv re-uploads).
         {
           int sf0 = failed;
-          double ssc[6 * MB_INST];
+          float ssc[6 * MB_INST];
           rect_at(ssc + 0 * MB_INST, 0, 0, 150, 300, 0, 0.1, 0.1, 0.1, 0, 150.0, 300.0);
           rect_at(ssc + 1 * MB_INST, 10, 40, 40, 140, 0, 0.9, 0.4, 0.2, 0, 150.0, 300.0);
           rect_at(ssc + 2 * MB_INST, 5, 40, 140, 40, 6, 0.05, 0.05, 0.06, -84, 150.0, 300.0);
@@ -2304,7 +2304,7 @@ int main(void) {
       // fringe) and kind == 2 inset shadow (c2.x < -0.5: sharp top highlight with zero side leak & soft inset shadow).
       {
         int f0 = failed;
-        double sl[MB_INST];
+        float sl[MB_INST];
         // 1a. kind == 16 vertical red->blue gradient at (20, 20.30, 80, 40) @ 2x
         rect_at(sl, 20.0, 20.30, 80.0, 40.0, 16, 1.0, 0.0, 0.0, 0, 150.0, 300.0);
         sl[12] = 0.0; sl[13] = 0.0; sl[14] = 1.0; sl[15] = 1.0;
@@ -2374,7 +2374,7 @@ int main(void) {
       {
         int f0 = failed;
         const int LID = 2097152;
-        double checker[4 * MB_INST];
+        float checker[4 * MB_INST];
         rect_at(checker + 0 * MB_INST, 0.0, 0.0, 40.0, 30.0, 0, 1.0, 0.0, 0.0, 0, 160.0, 120.0);
         rect_at(checker + 1 * MB_INST, 40.0, 0.0, 40.0, 30.0, 0, 0.0, 1.0, 0.0, 0, 160.0, 120.0);
         rect_at(checker + 2 * MB_INST, 0.0, 30.0, 40.0, 30.0, 0, 0.0, 0.0, 1.0, 0, 160.0, 120.0);
@@ -2382,7 +2382,7 @@ int main(void) {
         glass_forget(); canvas_lost();
         CHECK(gl_layer_render(LID, 160, 120, 2.0, checker, 4) == 1);
 
-        double pq[MB_INST];
+        float pq[MB_INST];
         memset(pq, 0, sizeof pq);
         pq[0] = 40.0; pq[1] = 10.0; pq[2] = 80.0; pq[3] = 100.0;
         pq[4] = 12.0; pq[5] = 17.0; pq[6] = 80.0; pq[7] = 60.0;
@@ -2444,7 +2444,7 @@ int main(void) {
         int32_t in_a[1] = {MB_LAYER_TEX + LA};
         CHECK(gl_shader_run(12, LB, 160, 120, u2, 4, in_a, 1, 0) == 1);
 
-        double q[MB_INST];
+        float q[MB_INST];
         rect_at(q, 0.0, 0.0, 80.0, 60.0, 4, 1.0, 1.0, 1.0, (double)(MB_LAYER_TEX + LB), 150.0, 300.0);
         q[12] = 0.0; q[13] = 0.0; q[14] = 1.0; q[15] = 1.0;
         gl_present(q, 1, 0.0, 0.0, 0.0);
@@ -2635,7 +2635,7 @@ int main(void) {
           cur_w = (double)fb_w / sc;
           cur_h = (double)fb_h / sc;
           double bg_v = 25.0 / 255.0;
-          double inst[16 * MB_INST];
+          float inst[16 * MB_INST];
           int n = 0;
           struct { double bg, bga, oc, oca; int rclip; } cards[5] = {
             { 242.0/255.0, 1.0, 242.0/255.0, 1.0,  0 },
@@ -2646,22 +2646,22 @@ int main(void) {
           };
           for (int i = 0; i < 5; i++) {
             double x = 4.0 + i * 28.0;
-            double *p1 = inst + (n++) * MB_INST;
+            float *p1 = inst + (n++) * MB_INST;
             rect_at(p1, x, 10.0, 24.0, 32.0, 0, cards[i].bg, cards[i].bg, cards[i].bg, 0, cur_w, cur_h);
             p1[4] = 7.0; p1[6] = 1.0; p1[11] = cards[i].bga; p1[15] = -cards[i].oca;
             p1[36] = p1[37] = p1[38] = p1[39] = 7.0;
-            double *p2 = inst + (n++) * MB_INST;
+            float *p2 = inst + (n++) * MB_INST;
             rect_at(p2, x, 10.0, 24.0, 32.0, 0, 0.0, 0.0, 0.0, 0, cur_w, cur_h);
             p2[4] = 7.0; p2[6] = 1.0; p2[11] = 0.0;
             p2[12] = cards[i].oc; p2[13] = cards[i].oc; p2[14] = cards[i].oc; p2[15] = cards[i].oca;
             p2[36] = p2[37] = p2[38] = p2[39] = 7.0;
-            double *rf = inst + (n++) * MB_INST;
+            float *rf = inst + (n++) * MB_INST;
             rect_at(rf, x, 56.0, 24.0, 32.0, 0, cards[i].bg, cards[i].bg, cards[i].bg, 0, cur_w, cur_h);
             rf[4] = 7.0; rf[6] = 1.0; rf[11] = cards[i].bga;
             rf[12] = cards[i].oc; rf[13] = cards[i].oc; rf[14] = cards[i].oc; rf[15] = cards[i].oca;
             rf[36] = rf[37] = rf[38] = rf[39] = 7.0;
             if (cards[i].rclip) {
-              double *arr[3] = {p1, p2, rf};
+              float *arr[3] = {p1, p2, rf};
               double ys[3] = {10.0, 10.0, 56.0};
               for (int k = 0; k < 3; k++) {
                 arr[k][16] = x + 0.5; arr[k][17] = ys[k] + 0.5;
@@ -2671,7 +2671,7 @@ int main(void) {
             }
           }
           // Leaf transparent border (bw=1, c2.a=0, no Pass 2) below reference row
-          double *lf = inst + (n++) * MB_INST;
+          float *lf = inst + (n++) * MB_INST;
           rect_at(lf, 10.5, 110.0, 30.0, 32.0, 0, 242.0/255.0, 242.0/255.0, 242.0/255.0, 0, cur_w, cur_h);
           lf[4] = 8.0; lf[6] = 1.0; lf[11] = 1.0; lf[15] = 0.0;
           lf[36] = lf[37] = lf[38] = lf[39] = 8.0;
@@ -2723,7 +2723,7 @@ int main(void) {
           cur_w = (double)fb_w / sc;
           cur_h = (double)fb_h / sc;
           double seam = 80.0; // exact pixel boundary at 1x (80), 2x (160), 2.75x (220)
-          double sc0[8 * MB_INST], sc1[8 * MB_INST];
+          float sc0[8 * MB_INST], sc1[8 * MB_INST];
           int n = 0;
           // Right pane (drawn BEFORE left scrim, matching desktop Chat -> Sidebar paint order)
           rect_at(sc0 + n * MB_INST, seam, 0.0, cur_w - seam, cur_h, 0, 0.94, 0.95, 0.97, 0, cur_w, cur_h);
@@ -2745,7 +2745,7 @@ int main(void) {
           sc0[n * MB_INST + 15] = 1.0; sc0[n * MB_INST + 16] = 0.0; sc0[n * MB_INST + 18] = seam;
           sc0[n * MB_INST + 22] = -1.0; sc0[n * MB_INST + 54] = 32.0; sc0[n * MB_INST + 55] = 16.0; n++;
 
-          memcpy(sc1, sc0, (size_t)n * MB_INST * sizeof(double));
+          memcpy(sc1, sc0, (size_t)n * MB_INST * sizeof(float));
           sc1[1 * MB_INST + 1] = 18.0; // scroll right-pane content vertically
 
           glass_forget(); canvas_lost();
@@ -2768,10 +2768,10 @@ int main(void) {
           free(px_cold);
 
           // Safety A: unclipped neighbor touching x = seam MUST invalidate left pane (2 blurs)
-          double sc_unc0[8 * MB_INST], sc_unc1[8 * MB_INST];
-          memcpy(sc_unc0, sc0, (size_t)n * MB_INST * sizeof(double));
+          float sc_unc0[8 * MB_INST], sc_unc1[8 * MB_INST];
+          memcpy(sc_unc0, sc0, (size_t)n * MB_INST * sizeof(float));
           sc_unc0[1 * MB_INST + 16] = 0.0; // remove hard clip at seam
-          memcpy(sc_unc1, sc_unc0, (size_t)n * MB_INST * sizeof(double));
+          memcpy(sc_unc1, sc_unc0, (size_t)n * MB_INST * sizeof(float));
           sc_unc1[1 * MB_INST + 8] = 0.90; // change color
           glass_forget(); canvas_lost();
           gl_present(sc_unc0, n, 1.0, 1.0, 1.0);
@@ -2780,10 +2780,10 @@ int main(void) {
           CHECK(blurs_made - bu == 2);
 
           // Safety B: rounded-clipped neighbor at x = seam MUST conservatively invalidate left pane (2 blurs)
-          double sc_rnd0[8 * MB_INST], sc_rnd1[8 * MB_INST];
-          memcpy(sc_rnd0, sc0, (size_t)n * MB_INST * sizeof(double));
+          float sc_rnd0[8 * MB_INST], sc_rnd1[8 * MB_INST];
+          memcpy(sc_rnd0, sc0, (size_t)n * MB_INST * sizeof(float));
           sc_rnd0[1 * MB_INST + 24] = sc_rnd0[1 * MB_INST + 25] = sc_rnd0[1 * MB_INST + 26] = sc_rnd0[1 * MB_INST + 27] = 6.0;
-          memcpy(sc_rnd1, sc_rnd0, (size_t)n * MB_INST * sizeof(double));
+          memcpy(sc_rnd1, sc_rnd0, (size_t)n * MB_INST * sizeof(float));
           sc_rnd1[1 * MB_INST + 8] = 0.90;
           glass_forget(); canvas_lost();
           gl_present(sc_rnd0, n, 1.0, 1.0, 1.0);
@@ -2794,15 +2794,15 @@ int main(void) {
           // Safety C (2.75x): non-pixel-aligned seam 79.4 (ceil(79.4*2.75)=219, px 218 center=79.4545>79.4) MUST invalidate
           if (si == 2) {
             double fseam = 79.4;
-            double sf0[8 * MB_INST], sf1[8 * MB_INST];
-            memcpy(sf0, sc0, (size_t)n * MB_INST * sizeof(double));
+            float sf0[8 * MB_INST], sf1[8 * MB_INST];
+            memcpy(sf0, sc0, (size_t)n * MB_INST * sizeof(float));
             sf0[0 * MB_INST + 0] = fseam; sf0[0 * MB_INST + 2] = cur_w - fseam; sf0[0 * MB_INST + 16] = fseam;
             sf0[1 * MB_INST + 0] = fseam; sf0[1 * MB_INST + 2] = cur_w - fseam; sf0[1 * MB_INST + 16] = fseam;
             sf0[2 * MB_INST + 0] = fseam; sf0[2 * MB_INST + 2] = cur_w - fseam; sf0[2 * MB_INST + 16] = fseam;
             sf0[3 * MB_INST + 2] = fseam; sf0[3 * MB_INST + 18] = fseam;
             sf0[4 * MB_INST + 2] = fseam - 8.0; sf0[4 * MB_INST + 18] = fseam;
             sf0[5 * MB_INST + 2] = fseam; sf0[5 * MB_INST + 18] = fseam;
-            memcpy(sf1, sf0, (size_t)n * MB_INST * sizeof(double));
+            memcpy(sf1, sf0, (size_t)n * MB_INST * sizeof(float));
             sf1[1 * MB_INST + 8] = 0.95; sf1[1 * MB_INST + 9] = 0.15; sf1[1 * MB_INST + 10] = 0.15;
             glass_forget(); canvas_lost();
             gl_present(sf0, n, 1.0, 1.0, 1.0);
@@ -2821,11 +2821,11 @@ int main(void) {
         // Safety D: cross-pane kind-8 content lens blurring right-clipped child into left glass
         {
           cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
-          double a[3 * MB_INST];
+          float a[3 * MB_INST];
           rect_at(a, 0, 0, cur_w, cur_h, 8, 1, 1, 1, 0, cur_w, cur_h); a[7] = 6.0; a[12] = 1.0;
-          double *c = a + MB_INST;
+          float *c = a + MB_INST;
           rect_at(c, 77, 0, 42, 100, 0, 1, 0, 0, 0, cur_w, cur_h); c[16] = 80.0;
-          double *g = c + MB_INST;
+          float *g = c + MB_INST;
           rect_at(g, 0, 0, 80, 90, 5, 1, 1, 1, -1, cur_w, cur_h);
           g[6] = 1.08; g[7] = 8.0; g[11] = 0.2; g[15] = 1.0; g[18] = 80.0;
           g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
@@ -2848,18 +2848,18 @@ int main(void) {
         // Safety E: upstream progressive glass widened by bare adaptive text propagates to downstream glass
         {
           cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
-          double a[4 * MB_INST];
-          double *c = a;
+          float a[4 * MB_INST];
+          float *c = a;
           rect_at(c, 80, 0, 60, 100, 0, 1, 0, 0, 0, cur_w, cur_h); c[16] = 80.0;
-          double *g = c + MB_INST;
+          float *g = c + MB_INST;
           rect_at(g, 0, 0, 80, 90, 5, 1, 1, 1, -1, cur_w, cur_h);
           g[6] = 1.08; g[7] = 8.0; g[11] = 0.2; g[15] = 1.0; g[18] = 80.0;
           g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
-          double *t = g + MB_INST;
+          float *t = g + MB_INST;
           rect_at(t, 105, 30, 16, 16, 7, 1, 1, 1, 0, cur_w, cur_h);
           t[6] = 17.0; t[14] = 16.0; t[15] = 16.0; t[21] = 113.0; t[22] = 38.0; t[23] = -(8.0 * 4096.0 + 8.0);
-          double *gg = t + MB_INST;
-          memcpy(gg, g, MB_INST * sizeof(double)); gg[20] = -2.0;
+          float *gg = t + MB_INST;
+          memcpy(gg, g, MB_INST * sizeof(float)); gg[20] = -2.0;
           glass_forget(); canvas_lost();
           gl_present(a, 4, 1.0, 1.0, 1.0);
           c[8] = 0.0; c[10] = 1.0;
@@ -2879,12 +2879,12 @@ int main(void) {
         // Safety F: 6-step overlapping progressive glass chain must invalidate all 6 layers (backward scan + fail-closed)
         {
           cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
-          double a[7 * MB_INST];
-          double *c = a;
+          float a[7 * MB_INST];
+          float *c = a;
           rect_at(c, 100, 0, 1, 100, 0, 1, 0, 0, 0, cur_w, cur_h);
           c[16] = 100.0; c[18] = 101.0;
           for (int j = 0; j < 6; j++) {
-            double *g = a + (j + 1) * MB_INST;
+            float *g = a + (j + 1) * MB_INST;
             double x = 100.0 + (double)j;
             rect_at(g, x, 0, 2, 90, 5, 1, 1, 1, -1.0 - (double)j, cur_w, cur_h);
             g[6] = 1.0; g[7] = 3.0; g[11] = 0.0; g[15] = 1.0;
@@ -2909,18 +2909,18 @@ int main(void) {
         // Safety G: forward-order 6-hop glass chain converges (0 re-blurs on static redraw) and propagates far-end edits
         {
           cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
-          double a[8 * MB_INST];
-          double *c = a;
+          float a[8 * MB_INST];
+          float *c = a;
           rect_at(c, 106, 0, 1, 100, 0, 1, 0, 0, 0, cur_w, cur_h);
           c[16] = 106.0; c[18] = 107.0;
           for (int j = 0; j < 6; j++) {
-            double *g = a + (j + 1) * MB_INST;
+            float *g = a + (j + 1) * MB_INST;
             double x = 100.0 + (double)j;
             rect_at(g, x, 0, 2, 90, 5, 1, 1, 1, -1.0 - (double)j, cur_w, cur_h);
             g[6] = 1.0; g[7] = 3.0; g[11] = 0.0; g[15] = 1.0;
             g[16] = x; g[18] = x + 2.0; g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
           }
-          double *g7 = a + 7 * MB_INST;
+          float *g7 = a + 7 * MB_INST;
           rect_at(g7, 100.0, 0, 2, 90, 5, 1, 1, 1, -7.0, cur_w, cur_h);
           g7[6] = 1.0; g7[7] = 3.0; g7[11] = 0.0; g7[15] = 1.0;
           g7[16] = 100.0; g7[18] = 102.0; g7[22] = -1.0; g7[54] = 90.0; g7[55] = 45.0;
@@ -2946,20 +2946,20 @@ int main(void) {
         // separated by 76pt > blur capture margin)
         {
           cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
-          double l0[MB_INST];
+          float l0[MB_INST];
           rect_at(l0, 0, 0, 30, 40, 0, 1, 0, 0, 0, 30.0, 40.0);
           CHECK(gl_layer_render(99, 60, 80, 2.0, l0, 1) == 1);
-          double l_unrel[MB_INST];
+          float l_unrel[MB_INST];
           rect_at(l_unrel, 0, 0, 4, 4, 0, 0, 1, 0, 0, 4.0, 4.0);
           CHECK(gl_layer_render(100, 8, 8, 2.0, l_unrel, 1) == 1);
-          double a[3 * MB_INST];
+          float a[3 * MB_INST];
           rect_at(a, 4, 10, 30, 40, 4, 1, 1, 1, (double)(MB_LAYER_TEX + 99), cur_w, cur_h);
           a[12] = 0.0; a[13] = 0.0; a[14] = 1.0; a[15] = 1.0;
-          double *g1 = a + MB_INST;
+          float *g1 = a + MB_INST;
           rect_at(g1, 8, 14, 22, 32, 5, 1, 1, 1, -1.0, cur_w, cur_h);
           g1[6] = 1.0; g1[7] = 1.0; g1[11] = 0.2; g1[15] = 1.0;
           g1[16] = 0.0; g1[18] = 44.0;
-          double *g2 = a + 2 * MB_INST;
+          float *g2 = a + 2 * MB_INST;
           rect_at(g2, 110, 14, 30, 32, 5, 1, 1, 1, -2.0, cur_w, cur_h);
           g2[6] = 1.0; g2[7] = 1.0; g2[11] = 0.2; g2[15] = 1.0;
           g2[16] = 100.0; g2[18] = cur_w;
@@ -3004,7 +3004,7 @@ int main(void) {
         int f0 = failed;
         double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
         cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
-        double a[10 * MB_INST];
+        float a[10 * MB_INST];
         int n = 0;
         rect_at(a + n * MB_INST, 10, 10, 80, 40, 14, 1, 1, 1, 0, cur_w, cur_h);
         a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; n++;
@@ -3057,7 +3057,7 @@ int main(void) {
         glass_free();
         CHECK(ad_peak_tex == 0);
         {
-          double a[3 * MB_INST];
+          float a[3 * MB_INST];
           rect_at(a + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.96, 0.95, 0.94, 0, cur_w, cur_h);
           rect_at(a + 1 * MB_INST, 20, 20, 120, 44, 6, 1.0, 1.0, 1.0, -1, cur_w, cur_h);
           a[1 * MB_INST + 4] = 22.0; a[1 * MB_INST + 6] = 1.0; a[1 * MB_INST + 7] = 2.0;
@@ -3079,7 +3079,7 @@ int main(void) {
           {
             glass_free();
             gl_adaptive_reset();
-            double sc[3 * MB_INST];
+            float sc[3 * MB_INST];
             rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.01, 0.01, 0.01, 0, cur_w, cur_h);
             rect_at(sc + 1 * MB_INST, 10.0, 40.0, 280.0, 40.0, 6, 0.125, 0.125, 0.125, -1, cur_w, cur_h);
             sc[1 * MB_INST + 4] = 20.0; sc[1 * MB_INST + 6] = 1.0; sc[1 * MB_INST + 7] = 2.0;
@@ -3104,7 +3104,7 @@ int main(void) {
           for (int i = 0; i < 5; i++) {
             glass_free();
             gl_adaptive_reset();
-            double sc[4 * MB_INST];
+            float sc[4 * MB_INST];
             rect_at(sc + 0 * MB_INST, 0, 0, cur_w, cur_h, 0, 0.01, 0.01, 0.01, 0, cur_w, cur_h);
             rect_at(sc + 1 * MB_INST, 64.0, ys[i], 10.0, 10.0, 0, 1.0, 1.0, 1.0, 0, cur_w, cur_h);
             rect_at(sc + 2 * MB_INST, 10.0, 40.0, 280.0, 40.0, 6, 0.125, 0.125, 0.125, -1, cur_w, cur_h);
@@ -3137,7 +3137,7 @@ int main(void) {
           double ov2[2][4] = {{0.0, 0.0, 40.0, 100.0}, {30.0, 0.0, 40.0, 100.0}};
           double ua2 = gl_dirty_union_area(ov2, 2, 100.0, 100.0);
           CHECK(fabs(ua2 - 7000.0) < 1e-6);
-          double r1[MB_INST];
+          float r1[MB_INST];
           rect_at(r1, 10, 10, 40, 40, 0, 0.2, 0.4, 0.8, 0, cur_w, cur_h);
           int saved_off = offscreen;
           offscreen = 0;
@@ -3176,7 +3176,7 @@ int main(void) {
           glass_free();
           gl_adaptive_reset();
           gl_set_fixed_dt(1.0 / 60.0);
-          double sc[3 * MB_INST];
+          float sc[3 * MB_INST];
           double bg_vals[4] = {0.98, 0.02, 0.50, 0.98};
           unsigned char *px_a0 = NULL;
           for (int ph = 0; ph < 4; ph++) {
@@ -3213,7 +3213,7 @@ int main(void) {
         // rasterized by prog_rect (proves glClear == shader-rasterized clear rect byte-for-byte), plus over_other=1.
         {
           double cr = 0.9607843137, cg = 0.9529411765, cb = 0.9372549020;
-          double with3[4 * MB_INST], drawn2[3 * MB_INST];
+          float with3[4 * MB_INST], drawn2[3 * MB_INST];
           for (int k = 0; k < 3; k++) {
             rect_at(with3 + k * MB_INST, 0, 0, cur_w, cur_h, 0, cr, cg, cb, 0, cur_w, cur_h);
             with3[k * MB_INST + 11] = 1.0;
@@ -3224,7 +3224,7 @@ int main(void) {
           drawn2[0 * MB_INST + 11] = 1.0;
           rect_at(drawn2 + 1 * MB_INST, cur_w * 0.5, 0, cur_w * 0.5, cur_h, 0, cr, cg, cb, 0, cur_w, cur_h);
           drawn2[1 * MB_INST + 11] = 1.0;
-          memcpy(drawn2 + 2 * MB_INST, with3 + 3 * MB_INST, MB_INST * sizeof(double));
+          memcpy(drawn2 + 2 * MB_INST, with3 + 3 * MB_INST, MB_INST * sizeof(float));
           over_other = 0;
           canvas_ok = 0;
           gl_present(with3, 4, cr, cg, cb);

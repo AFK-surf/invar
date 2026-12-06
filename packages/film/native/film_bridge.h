@@ -14,12 +14,12 @@ void pion_film_dirty(double x, double y, double w, double h);
 double pion_film_now_ms(void);
 void pion_film_spin(double ms);
 int32_t pion_film_open(const char *path, int64_t path_len, int32_t w, int32_t h, int32_t fps);
-int32_t pion_film_draw(const double *inst, int32_t count, double r, double g, double b);
+int32_t pion_film_draw(const float *inst, int32_t count, double r, double g, double b);
 int32_t pion_film_put(int32_t k);
 int32_t pion_film_close(int32_t frames);
 int32_t pion_film_finish(int32_t publish);
 int32_t pion_film_snapshot(const char *path, int64_t path_len, int32_t transparent);
-int32_t pion_film_snapshot_inst(const double *inst, int32_t count, double r, double g, double b,
+int32_t pion_film_snapshot_inst(const float *inst, int32_t count, double r, double g, double b,
                                 int32_t transparent, int32_t async_write, const char *path, int64_t path_len);
 int32_t pion_film_flush_snapshots(void);
 int32_t pion_film_png_pair(const uint8_t *bgra, int32_t w, int32_t h, const char *fast_path, int64_t fast_len,

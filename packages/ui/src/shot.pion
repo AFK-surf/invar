@@ -28,7 +28,7 @@ pub struct Shot {
   priv dpi : Double
   priv mut layer : Int
   priv mut node : Int
-  priv mut inst : FixedArray[Double]
+  priv mut inst : FixedArray[Float]
   priv mut ninst : Int
   priv mut waits : Bool
   priv tree : Option[ShotTree]
@@ -186,7 +186,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
     dpi: dpi,
     layer: -1,
     node: -1,
-    inst: FixedArray::make(0, 0.0),
+    inst: FixedArray::make(0, 0.0f),
     ninst: 0,
     waits: false,
     tree: Some(st),
@@ -247,7 +247,7 @@ pub fn Ctx::take_shot(self : Ctx, key : String, done : (Option[Bytes]) -> Unit, 
     dpi: dpi,
     layer: -1,
     node: -1,
-    inst: FixedArray::make(0, 0.0),
+    inst: FixedArray::make(0, 0.0f),
     ninst: 0,
     waits: false,
     tree: Option::None,
@@ -307,7 +307,7 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
       }
     }
     s.rect = (x, y, w, h)
-    self.inst = if s.inst.length() >= inst_size * 64 { s.inst } else { FixedArray::make(inst_size * 1024, 0.0) }
+    self.inst = if s.inst.length() >= inst_size * 64 { s.inst } else { FixedArray::make(inst_size * 1024, 0.0f) }
     self.ninst = 0
     self.segs_cut(0)
     dr.tops.clear()
@@ -431,10 +431,10 @@ fn Ctx::shot_png(self : Ctx, s : Shot) -> Option[Bytes] {
   let a = s.inst
   // the pieces of its shapes after everything drawn (kind 12): kept as they are, at the end, in every band
   let mut pieces = s.ninst
-  while pieces > 0 && a[(pieces - 1) * inst_size + 5] == 12.0 {
+  while pieces > 0 && a[(pieces - 1) * inst_size + 5] == 12.0f {
     pieces = pieces - 1
   }
-  let band_inst = FixedArray::make(s.ninst * inst_size + inst_size, 0.0)
+  let band_inst = FixedArray::make(s.ninst * inst_size + inst_size, 0.0f)
   let mut taken = 0
   while taken < rows {
     let band = if rows - taken < win { rows - taken } else { win }
@@ -443,12 +443,14 @@ fn Ctx::shot_png(self : Ctx, s : Shot) -> Option[Bytes] {
     let dy = -ny - taken.to_double() / sc
     let top = -dy
     let bottom = top + band.to_double() / sc
+    let topf = top.to_float()
+    let bottomf = bottom.to_float()
     let mut k = 0
     for i in 0..<pieces {
       let b = i * inst_size
       // (a shadow's blur reaches past its rect: the shaders' grow; what is turned, wherever it is)
-      let grow = if a[b + 5] == 2.0 { a[b + 7] * 3.0 + 2.0 } else { 2.0 }
-      if a[b + 32] == 0.0 && (a[b + 1] - grow > bottom || a[b + 1] + a[b + 3] + grow < top) {
+      let grow = if a[b + 5] == 2.0f { a[b + 7] * 3.0f + 2.0f } else { 2.0f }
+      if a[b + 32] == 0.0f && (a[b + 1] - grow > bottomf || a[b + 1] + a[b + 3] + grow < topf) {
         continue
       }
       let o = k * inst_size
@@ -475,24 +477,26 @@ fn Ctx::shot_png(self : Ctx, s : Shot) -> Option[Bytes] {
 ///|
 /// Instance `b` of `a` moved by `dx`, `dy`: its rect, what cuts it and its outer clip, the point it turns about (the
 /// rest of it is its own: a line's ends, a shape's pieces and a notch are where its rect is).
-fn shift_inst(a : FixedArray[Double], b : Int, dx : Double, dy : Double) -> Unit {
-  a[b] = a[b] + dx
-  a[b + 1] = a[b + 1] + dy
-  a[b + 16] = a[b + 16] + dx
-  a[b + 17] = a[b + 17] + dy
-  a[b + 18] = a[b + 18] + dx
-  a[b + 19] = a[b + 19] + dy
+fn shift_inst(a : FixedArray[Float], b : Int, dx : Double, dy : Double) -> Unit {
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
+  a[b] = a[b] + dxf
+  a[b + 1] = a[b + 1] + dyf
+  a[b + 16] = a[b + 16] + dxf
+  a[b + 17] = a[b + 17] + dyf
+  a[b + 18] = a[b + 18] + dxf
+  a[b + 19] = a[b + 19] + dyf
   inst_fade_moved(a, b, 0.0, 1.0, dy)
   inst_fade_moved_across(a, b, 0.0, 1.0, dx)
   if inst_has_outer(a, b) {
-    a[b + 40] = a[b + 40] + dx
-    a[b + 41] = a[b + 41] + dy
-    a[b + 42] = a[b + 42] + dx
-    a[b + 43] = a[b + 43] + dy
+    a[b + 40] = a[b + 40] + dxf
+    a[b + 41] = a[b + 41] + dyf
+    a[b + 42] = a[b + 42] + dxf
+    a[b + 43] = a[b + 43] + dyf
   }
-  if a[b + 32] != 0.0 {
-    a[b + 33] = a[b + 33] + dx
-    a[b + 34] = a[b + 34] + dy
+  if a[b + 32] != 0.0f {
+    a[b + 33] = a[b + 33] + dxf
+    a[b + 34] = a[b + 34] + dyf
   }
 }
 
@@ -528,12 +532,12 @@ pub fn Tester::shots(self : Tester) -> Array[Array[String]] {
 ///|
 /// Each instance a shot drew (`inst`, `n` of them), from its root's corner (`x`, `y`), as a test compares them: its
 /// numbers to a hundredth, a glyph's place in its atlas left out; in one order.
-fn shot_drawn_of(inst : FixedArray[Double], n : Int, x : Double, y : Double) -> Array[String] {
+fn shot_drawn_of(inst : FixedArray[Float], n : Int, x : Double, y : Double) -> Array[String] {
   let out = collections::arr_makei(n, fn(k) {
     let b = k * inst_size
     collections::arr_makei(inst_size, fn(j) {
-      let v = inst[b + j]
-      if (inst[b + 5] == 1.0 || inst[b + 5] == 7.0) && (j == 12 || j == 13) {
+      let v = inst[b + j].to_double()
+      if (inst[b + 5] == 1.0f || inst[b + 5] == 7.0f) && (j == 12 || j == 13) {
         "-"
       } else if j == 0 {
         (((v - x) * 100.0).round()).to_string()
@@ -593,7 +597,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   }
   let clipping : Array[view::NodeId] = []
   let clipping_out : Array[view::NodeId] = []
-  let rings : Array[(view::NodeId, FixedArray[Double])] = []
+  let rings : Array[(view::NodeId, FixedArray[Float])] = []
   let blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double, Double)] = []
   let max_gpu_layers = 4
   let gpu_layers : signals::Ref[Int] = signals::ref_new(0)
@@ -603,44 +607,44 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     if need > self.inst.length() {
       let mut cap = if self.inst.length() > 0 { self.inst.length() * 2 } else { inst_size * 16 }
       while cap < need { cap = cap * 2 }
-      let grown = FixedArray::make(cap, 0.0)
+      let grown = FixedArray::make(cap, 0.0f)
       if idx > 0 { self.inst.blit_to(grown, len=idx * inst_size) }
       self.inst = grown
     }
     let b = idx * inst_size
-    for j in 0..<inst_size { self.inst[b + j] = 0.0 }
-    self.inst[b] = bx
-    self.inst[b + 1] = by
-    self.inst[b + 2] = bw
-    self.inst[b + 3] = bh
-    self.inst[b + 5] = kind
+    for j in 0..<inst_size { self.inst[b + j] = 0.0f }
+    self.inst[b] = bx.to_float()
+    self.inst[b + 1] = by.to_float()
+    self.inst[b + 2] = bw.to_float()
+    self.inst[b + 3] = bh.to_float()
+    self.inst[b + 5] = kind.to_float()
     if sigma < 0.0 {
-      self.inst[b + 6] = 1.0
-      self.inst[b + 7] = 0.0
+      self.inst[b + 6] = 1.0f
+      self.inst[b + 7] = 0.0f
     } else {
-      self.inst[b + 6] = 0.0
-      self.inst[b + 7] = sigma
+      self.inst[b + 6] = 0.0f
+      self.inst[b + 7] = sigma.to_float()
     }
-    self.inst[b + 8] = 1.0
-    self.inst[b + 9] = 1.0
-    self.inst[b + 10] = 1.0
-    self.inst[b + 11] = alpha
+    self.inst[b + 8] = 1.0f
+    self.inst[b + 9] = 1.0f
+    self.inst[b + 10] = 1.0f
+    self.inst[b + 11] = alpha.to_float()
     let ck = clip_top()
     if ck >= 0 {
-      self.inst[b + 16] = clip_stack[ck]
-      self.inst[b + 17] = clip_stack[ck + 1]
-      self.inst[b + 18] = clip_stack[ck + 2]
-      self.inst[b + 19] = clip_stack[ck + 3]
-      self.inst[b + 24] = clip_stack[ck + 4]
-      self.inst[b + 25] = clip_stack[ck + 5]
-      self.inst[b + 26] = clip_stack[ck + 6]
-      self.inst[b + 27] = clip_stack[ck + 7]
-      self.inst[b + 28] = clip_stack[ck + 8]
-      self.inst[b + 29] = clip_stack[ck + 9]
-      self.inst[b + 30] = clip_stack[ck + 10]
-      self.inst[b + 31] = clip_stack[ck + 11]
+      self.inst[b + 16] = clip_stack[ck].to_float()
+      self.inst[b + 17] = clip_stack[ck + 1].to_float()
+      self.inst[b + 18] = clip_stack[ck + 2].to_float()
+      self.inst[b + 19] = clip_stack[ck + 3].to_float()
+      self.inst[b + 24] = clip_stack[ck + 4].to_float()
+      self.inst[b + 25] = clip_stack[ck + 5].to_float()
+      self.inst[b + 26] = clip_stack[ck + 6].to_float()
+      self.inst[b + 27] = clip_stack[ck + 7].to_float()
+      self.inst[b + 28] = clip_stack[ck + 8].to_float()
+      self.inst[b + 29] = clip_stack[ck + 9].to_float()
+      self.inst[b + 30] = clip_stack[ck + 10].to_float()
+      self.inst[b + 31] = clip_stack[ck + 11].to_float()
       for j in 0..<12 {
-        self.inst[b + 40 + j] = clip_stack[ck + 12 + j]
+        self.inst[b + 40 + j] = clip_stack[ck + 12 + j].to_float()
       }
     }
     self.ninst = idx + 1
@@ -783,7 +787,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       if outer_ring_count == 1 {
         rings.push((c.id, self.shot_ring_take(outer_ring_at)))
       } else {
-        let taken : Array[FixedArray[Double]] = []
+        let taken : Array[FixedArray[Float]] = []
         for _ in 0..<outer_ring_count {
           taken.push(self.shot_ring_take(outer_ring_at))
         }
@@ -798,7 +802,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       if ring_count == 1 {
         rings.push((c.id, self.shot_ring_take(ring_at)))
       } else {
-        let taken : Array[FixedArray[Double]] = []
+        let taken : Array[FixedArray[Float]] = []
         for _ in 0..<ring_count {
           taken.push(self.shot_ring_take(ring_at))
         }
@@ -834,8 +838,8 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
 
 ///|
 /// Instance `k` of a shot's taken out (those after it one back): a node's edge, held till what it holds is drawn.
-fn Ctx::shot_ring_take(self : Ctx, k : Int) -> FixedArray[Double] {
-  let held = FixedArray::make(inst_size, 0.0)
+fn Ctx::shot_ring_take(self : Ctx, k : Int) -> FixedArray[Float] {
+  let held = FixedArray::make(inst_size, 0.0f)
   self.inst.blit_to(held, len=inst_size, src_offset=k * inst_size)
   let n = self.ninst
   if k + 1 < n {
@@ -847,7 +851,7 @@ fn Ctx::shot_ring_take(self : Ctx, k : Int) -> FixedArray[Double] {
 
 ///|
 /// A held instance (shot_ring_take's) put at the shot's end.
-fn Ctx::shot_ring_put(self : Ctx, held : FixedArray[Double]) -> Unit {
+fn Ctx::shot_ring_put(self : Ctx, held : FixedArray[Float]) -> Unit {
   while (self.ninst + 1) * inst_size > self.inst.length() {
     self.grow()
   }

@@ -6369,7 +6369,7 @@ static void present_job(MBRenderWin *w) {
   }
 }
 
-void mb_render_present(const double *inst, int32_t count, double r, double g, double b) {
+void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
   if (atomic_load(&render_bg)) {
     shown_ok = 0;
     rw->said.told = 1;
@@ -6695,7 +6695,7 @@ static uint8_t *read_last(int *pw, int *ph) {
 
 // A frame drawn offscreen and read back (a film's, mbui/src/film): `inst` as mb_render_present takes them, kept as
 // the last frame, and its pixels as read_of (updating adaptive state) gives them.
-uint8_t *mb_render_read(const double *inst, int32_t count, double r, double g, double b, int *pw, int *ph) {
+uint8_t *mb_render_read(const float *inst, int32_t count, double r, double g, double b, int *pw, int *ph) {
   @autoreleasepool {
     present_drain();
     float *f = next_room(count);
@@ -6709,7 +6709,7 @@ uint8_t *mb_render_read(const double *inst, int32_t count, double r, double g, d
 // drawn offscreen as mb_render_snapshot (or, `transparent`, mb_render_snapshot_transparent) draws the last frame: its
 // pixels as read_of gives them (the caller frees them). What a present would hand to be shown is not made: offscreen
 // there is no layer to show it, and the snapshot draws the frame again anyway.
-uint8_t *mb_render_read_snapshot_inst(const double *inst, int32_t count, double r, double g, double b, int transparent,
+uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int transparent,
                                       int *pw, int *ph) {
   @autoreleasepool {
     present_drain();
@@ -6761,7 +6761,7 @@ int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonb
 // picture of their own w × h (their 0, 0 its top left), on the ground r, g, b, and its pixels into `out` as
 // mb_render_drawn_pixels gives the frame's (the last frame kept as it was, the size frames are drawn at put back):
 // 1 when read.
-int32_t mb_render_pixels_of(const double *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
+int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
                             int32_t h, moonbit_bytes_t out) {
   if (!dev || count < 0 || !(scale > 0) || w <= 0 || h <= 0) return 0;
   if ((size_t)Moonbit_array_length(out) < (size_t)w * h * 4) return 0;
@@ -6769,7 +6769,7 @@ int32_t mb_render_pixels_of(const double *inst, int32_t count, double r, double 
   @autoreleasepool {
     size_t n = (size_t)count * MB_INST;
     float *f = malloc((n > 0 ? n : MB_INST) * sizeof(float));
-    for (size_t i = 0; i < n; i++) f[i] = (float)inst[i];
+    if (n > 0) memcpy(f, inst, n * sizeof(float));
     double bg[3] = {r, g, b};
     // (drawn as a frame of that size is)
     int fw, fh;
@@ -7103,7 +7103,7 @@ int mb_render_init_offscreen(double w, double h, double scale) {
 // (the ring of buffers, one command buffer), waits for it and times it:
 // out[0] the CPU time of uploading and encoding it, out[1] its GPU time
 // (the command buffer's timestamps), in ms.
-void mb_render_draw_timed(const double *inst, int32_t count, double r, double g, double b, double *out) {
+void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out) {
   @autoreleasepool {
     present_drain();
     dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
@@ -7151,7 +7151,7 @@ int32_t mb_host_layer_supported(void) {
   return dev != nil ? 1 : 0;
 }
 
-int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const double *inst,
+int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const float *inst,
                              int32_t count) {
   if (layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || !(scale > 0.0) || count < 0 || (count > 0 && !inst)) return 0;
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);

@@ -246,15 +246,15 @@ typedef void (*mb_key_fn)(int32_t, int32_t);
 typedef void (*mb_text_fn)(int32_t, moonbit_string_t, int32_t, int32_t);
 
 extern int mb_render_init_offscreen(double w, double h, double scale);
-extern void mb_render_present(const double *inst, int32_t count, double r, double g, double b);
+extern void mb_render_present(const float *inst, int32_t count, double r, double g, double b);
 extern int mb_render_snapshot(const char *path);
 extern int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out);
-extern int32_t mb_render_pixels_of(const double *inst, int32_t count, double r, double g, double b,
+extern int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g, double b,
                                    double scale, int32_t w, int32_t h, moonbit_bytes_t out);
 
 extern void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,
                         mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text);
-extern void mb_host_present(double *buf, int32_t count, double r, double g, double b);
+extern void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 extern void mb_host_wake_now(void);
 
 void *mb_host_wake_now_ptr(void) {
@@ -489,11 +489,11 @@ int32_t pion_host_init_offscreen(double w, double h, double scale) {
   return ok ? 1 : 0;
 }
 
-void pion_host_present(const double *buf, int32_t count, double r, double g, double b) {
+void pion_host_present(const float *buf, int32_t count, double r, double g, double b) {
   if (pion_offscreen_active) {
     mb_render_present(buf, count, r, g, b);
   } else {
-    mb_host_present((double *)buf, count, r, g, b);
+    mb_host_present((float *)buf, count, r, g, b);
   }
 }
 
@@ -1033,7 +1033,7 @@ int32_t pion_host_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, uint8
   return ok;
 }
 
-int32_t pion_host_drawn_pixels_of(const double *inst, int32_t count, double r, double g, double b,
+int32_t pion_host_drawn_pixels_of(const float *inst, int32_t count, double r, double g, double b,
                                   double scale, int32_t w, int32_t h, uint8_t *out, int32_t out_len) {
   if (!out || out_len <= 0 || w <= 0 || h <= 0) return 0;
   int64_t need = (int64_t)w * (int64_t)h * 4;

@@ -11,7 +11,7 @@
 /// The screen as a frame left it: what it draws (looks_seen's), how many, and where its nodes were laid out
 /// (looks_nodes_of), to be compared with a frame drawn after it (unasked_said).
 struct UnaskedSeen {
-  inst : FixedArray[Double]
+  inst : FixedArray[Float]
   n : Int
   nodes : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)]
 }
@@ -36,18 +36,18 @@ fn Tester::unasked_said(self : Tester, seen : UnaskedSeen, at : Double, how : St
   if q < 0 {
     return Option::None
   }
-  let inst = fn(a : FixedArray[Double], k : Int) {
+  let inst = fn(a : FixedArray[Float], k : Int) {
     if q >= k {
       "none"
     } else {
       let b = q * inst_size
-      "kind \{a[b + 5].to_string()} at \{a[b].to_string()},\{a[b + 1].to_string()} \{a[b + 2].to_string()}×\{a[b + 3].to_string()}" +
-      (if slot >= 0 { " (slot \{slot}: \{a[b + slot].to_string()})" } else { "" })
+      "kind \{a[b + 5].to_double().to_string()} at \{a[b].to_double().to_string()},\{a[b + 1].to_double().to_string()} \{a[b + 2].to_double().to_string()}×\{a[b + 3].to_double().to_string()}" +
+      (if slot >= 0 { " (slot \{slot}: \{a[b + slot].to_double().to_string()})" } else { "" })
     }
   }
   // (what is drawn there: the middle of the instance as drawn after, else as before)
   let (a, b) = if q < m { (now, q * inst_size) } else { (seen.inst, q * inst_size) }
-  let there = self.sources_at(a[b] + a[b + 2] / 2.0, a[b + 1] + a[b + 3] / 2.0)
+  let there = self.sources_at(a[b].to_double() + a[b + 2].to_double() / 2.0, a[b + 1].to_double() + a[b + 3].to_double() / 2.0)
   Some("unasked-frame: the screen at rest at \{at.to_int()} ms (\{seen.n} instances) is not what \{how} draws (\{m}) at instance \{q}: \{inst(seen.inst, seen.n)}, drawn so \{inst(now, m)}; \{looks_node_moved(c, seen.nodes)}; drawn there: \{there}",)
 }
 

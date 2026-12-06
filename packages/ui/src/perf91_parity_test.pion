@@ -60,8 +60,8 @@ test "perf91: seg_inst_put full-6 and partial tail match reference over dirty bu
     segs[i] = (i + 1).to_double() * 0.125
   }
   let n = 9
-  let fast = FixedArray::make(2 * inst_size, 777.0)
-  let ref_ = FixedArray::make(2 * inst_size, 777.0)
+  let fast : FixedArray[Float] = FixedArray::make(2 * inst_size, 777.0)
+  let ref_ : FixedArray[Float] = FixedArray::make(2 * inst_size, 777.0)
   for j in 0..<2 {
     let b = j * inst_size
     seg_inst_put(fast, b, segs, j, n)
@@ -71,10 +71,10 @@ test "perf91: seg_inst_put full-6 and partial tail match reference over dirty bu
     for i in first..<stop {
       let o = b + seg_slots[i - first] * 4
       let p = 4 * i
-      ref_[o] = segs[p]
-      ref_[o + 1] = segs[p + 1]
-      ref_[o + 2] = segs[p + 2]
-      ref_[o + 3] = segs[p + 3]
+      ref_[o] = segs[p].to_float()
+      ref_[o + 1] = segs[p + 1].to_float()
+      ref_[o + 2] = segs[p + 2].to_float()
+      ref_[o + 3] = segs[p + 3].to_float()
     }
   }
   for i in 0..<(2 * inst_size) {
@@ -84,11 +84,11 @@ test "perf91: seg_inst_put full-6 and partial tail match reference over dirty bu
 }
 
 fn perf91_ref_ride_put(
-  inst : FixedArray[Double],
+  inst : FixedArray[Float],
   moves : FixedArray[Int],
   i0 : Int,
   n : Int,
-  s : FixedArray[Double],
+  s : FixedArray[Float],
   at : Int,
   dx : Double,
   dy : Double,
@@ -100,28 +100,30 @@ fn perf91_ref_ride_put(
   inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
   let has_shift = dx != 0.0 || dy != 0.0
   let has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
+  let dxf = dx.to_float()
+  let dyf = dy.to_float()
   for i in 0..<n {
     let b = (at + i) * inst_size
     if has_shift {
-      s[b] = s[b] + dx
-      s[b + 1] = s[b + 1] + dy
+      s[b] = s[b] + dxf
+      s[b + 1] = s[b + 1] + dyf
       let m = moves[i0 + i]
-      if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
-      if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
-      if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
-      if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
-      if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
-      if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-      if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
-      if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+      if (m & 1) != 0 { s[b + 16] = s[b + 16] + dxf }
+      if (m & 2) != 0 { s[b + 17] = s[b + 17] + dyf }
+      if (m & 4) != 0 { s[b + 18] = s[b + 18] + dxf }
+      if (m & 8) != 0 { s[b + 19] = s[b + 19] + dyf }
+      if (m & 16) != 0 { s[b + 40] = s[b + 40] + dxf }
+      if (m & 32) != 0 { s[b + 41] = s[b + 41] + dyf }
+      if (m & 64) != 0 { s[b + 42] = s[b + 42] + dxf }
+      if (m & 128) != 0 { s[b + 43] = s[b + 43] + dyf }
       if (m & 256) != 0 {
-        s[b + 33] = s[b + 33] + dx
-        s[b + 34] = s[b + 34] + dy
+        s[b + 33] = s[b + 33] + dxf
+        s[b + 34] = s[b + 34] + dyf
       }
-      if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-      if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
-      if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
-      if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+      if (m & 512) != 0 { s[b + 52] = s[b + 52] + dyf }
+      if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dyf }
+      if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
+      if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
     }
     if has_cut {
       inst_cut_to(s, b, h0, h1, h2, h3)
@@ -137,28 +139,29 @@ fn perf91_make_kept(
   round_r : Double,
   clips_match_e : Bool,
 ) -> RideKept {
-  let inst = FixedArray::make(n * inst_size, 0.0)
+  let inst : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
   let moves = FixedArray::make(n, 0)
   let mut union = 0
+  let rrf = round_r.to_float()
   for i in 0..<n {
     let b = i * inst_size
     // Match the `ride_scan_range` invariant: outer-clip move bits `16|32|64|128` only exist with an outer clip.
     let m = if has_outer_clip { raw_moves[i] } else { raw_moves[i] & (240).lnot() }
     moves[i] = m
     union = union | m
-    inst[b] = 10.0 + i.to_double() * 7.0
-    inst[b + 1] = 20.0 + i.to_double() * 11.0
+    inst[b] = 10.0 + i.to_float() * 7.0
+    inst[b + 1] = 20.0 + i.to_float() * 11.0
     inst[b + 2] = 40.0
     inst[b + 3] = 25.0
-    inst[b + 16] = if (m & 1) != 0 { e[0] + 5.0 } else { e[0] }
-    inst[b + 17] = if (m & 2) != 0 { e[1] + 6.0 } else { e[1] }
-    inst[b + 18] = if (m & 4) != 0 { e[2] - 5.0 } else { e[2] }
-    inst[b + 19] = if (m & 8) != 0 { e[3] - 6.0 } else { e[3] }
+    inst[b + 16] = (if (m & 1) != 0 { e[0] + 5.0 } else { e[0] }).to_float()
+    inst[b + 17] = (if (m & 2) != 0 { e[1] + 6.0 } else { e[1] }).to_float()
+    inst[b + 18] = (if (m & 4) != 0 { e[2] - 5.0 } else { e[2] }).to_float()
+    inst[b + 19] = (if (m & 8) != 0 { e[3] - 6.0 } else { e[3] }).to_float()
     if round_r > 0.0 {
-      inst[b + 24] = round_r
-      inst[b + 25] = round_r
-      inst[b + 26] = round_r
-      inst[b + 27] = round_r
+      inst[b + 24] = rrf
+      inst[b + 25] = rrf
+      inst[b + 26] = rrf
+      inst[b + 27] = rrf
     }
     if has_outer_clip {
       inst[b + 40] = 2.0
@@ -275,8 +278,8 @@ test "perf91: ride_put axis-masked and outer/rounded-clip paths match reference 
           let (h0, h1, h2, h3) = ct
           // A fresh kept each time: `ride_put` caches `round_clip` on it.
           let k = perf91_make_kept(4, ms, e, has_outer, round_r, match_e)
-          let got = FixedArray::make(4 * inst_size, 0.0)
-          let want = FixedArray::make(4 * inst_size, 0.0)
+          let got : FixedArray[Float] = FixedArray::make(4 * inst_size, 0.0)
+          let want : FixedArray[Float] = FixedArray::make(4 * inst_size, 0.0)
           ride_put(k, 0, 4, got, 0, dx, dy, 0.0, h0, h1, h2, h3)
           perf91_ref_ride_put(k.inst, k.moves, 0, 4, want, 0, dx, dy, h0, h1, h2, h3)
           for j in 0..<(4 * inst_size) {

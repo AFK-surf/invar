@@ -287,9 +287,9 @@ fn glyph_span_in(sc : Scene, d : view::Drawn) -> Double {
   while k < sc.ninst {
     let b = k * inst_size
     let kind = sc.inst[b + 5]
-    let gy = sc.inst[b + 1] + sc.inst[b + 3] * 0.5
+    let gy = (sc.inst[b + 1] + sc.inst[b + 3] * 0.5).to_double()
     if (kind == 1.0 || kind == 3.0 || kind == 7.0) && gy >= d.y && gy <= d.y + d.h {
-      let gx = sc.inst[b]
+      let gx = sc.inst[b].to_double()
       if gx >= d.x - 1.0 && gx <= d.x + d.w + 1.0 {
         if gx < lo {
           lo = gx
@@ -574,7 +574,7 @@ test "take_picture captures offscreen tree bands into a valid PNG and window_fro
   let saw_h : signals::Ref[Int] = ref_new(0)
   let saw_inst : signals::Ref[Int] = ref_new(0)
   let h = hostapi::host()
-  h.drawn_pixels_of = fn(_inst : FixedArray[Double], count : Int, _r : Double, _g : Double, _b : Double, _sc : Double, w : Int, hh : Int, out : FixedArray[Byte]) -> Bool {
+  h.drawn_pixels_of = fn(_inst : FixedArray[Float], count : Int, _r : Double, _g : Double, _b : Double, _sc : Double, w : Int, hh : Int, out : FixedArray[Byte]) -> Bool {
     calls.v = calls.v + 1
     saw_w.v = w
     saw_h.v = saw_h.v + hh
@@ -721,9 +721,9 @@ test "view picture emits vector bands, preserves layer alpha under tint, and byp
     let kind = sc.inst[b + 5]
     if (kind - 11.0).abs() < 0.01 {
       bands += 1
-      saw_r = sc.inst[b + 8]
-      saw_g = sc.inst[b + 9]
-      saw_a = sc.inst[b + 11]
+      saw_r = sc.inst[b + 8].to_double()
+      saw_g = sc.inst[b + 9].to_double()
+      saw_a = sc.inst[b + 11].to_double()
     } else if (kind - 12.0).abs() < 0.01 {
       seg_packs += 1
     }
@@ -768,14 +768,14 @@ test "runs_look applies code_ground, code_ink, code_scale, link color, and keeps
   while i < sc.ninst {
     let b = i * inst_size
     let kind = sc.inst[b + 5]
-    if kind == 0.0 && (sc.inst[b + 11] - 0x20.to_double() / 255.0).abs() < 0.02 {
+    if kind == 0.0 && (sc.inst[b + 11].to_double() - 0x20.to_double() / 255.0).abs() < 0.02 {
       code_bg_seen = true
     } else if (kind - 1.0).abs() < 0.01 {
       total_glyphs += 1
-      if (sc.inst[b + 8] - 0xAA.to_double() / 255.0).abs() < 0.02 {
+      if (sc.inst[b + 8].to_double() - 0xAA.to_double() / 255.0).abs() < 0.02 {
         code_glyphs += 1
       }
-      if (sc.inst[b + 8] - 0x11.to_double() / 255.0).abs() < 0.02 {
+      if (sc.inst[b + 8].to_double() - 0x11.to_double() / 255.0).abs() < 0.02 {
         link_glyphs += 1
       }
     }
@@ -822,7 +822,7 @@ test "image_contains letterboxes and image_covers crops UVs by aspect ratio" {
   while i < sc.ninst {
     let b = i * inst_size
     if (sc.inst[b + 5] - 4.0).abs() < 0.01 {
-      img_rects.push((sc.inst[b + 1], sc.inst[b + 2], sc.inst[b + 3], sc.inst[b + 12], sc.inst[b + 14], sc.inst[b + 15]))
+      img_rects.push((sc.inst[b + 1].to_double(), sc.inst[b + 2].to_double(), sc.inst[b + 3].to_double(), sc.inst[b + 12].to_double(), sc.inst[b + 14].to_double(), sc.inst[b + 15].to_double()))
     }
     i += 1
   }
