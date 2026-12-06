@@ -3,7 +3,8 @@
 #
 # Usage:
 #   bash scripts/test-invar-cli.sh                              # full suite
-#   bash scripts/test-invar-cli.sh --only-ws-test-json <path>    # only validate a saved `invar test --json`
+#   bash scripts/test-invar-cli.sh --only-ws-test-json <path>   # only validate a saved `invar test --json`
+#   bash scripts/test-invar-cli.sh --only-macos-native          # only macOS-native CLI tests (jsx-app [link.macos] test + Metal invar shot)
 #
 # INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 skips the workspace `invar test --json` validation in step 5b so a
 # caller can run the suite alongside its own workspace test run and validate that run's JSON afterwards
@@ -49,6 +50,7 @@ print('OK: workspace test (%d packages, %d passed, %d ms)' % (len(d['packages'])
 " "$1"
 }
 
+ONLY_MACOS_NATIVE=0
 if [ "${1:-}" = "--only-ws-test-json" ]; then
   if [ "$#" -ne 2 ] || [ ! -f "$2" ]; then
     echo "usage: $0 --only-ws-test-json <existing ws_test.json>" >&2
@@ -56,8 +58,14 @@ if [ "${1:-}" = "--only-ws-test-json" ]; then
   fi
   check_ws_test_json "$(cat -- "$2")"
   exit 0
+elif [ "${1:-}" = "--only-macos-native" ]; then
+  if [ "$#" -ne 1 ]; then
+    echo "usage: $0 --only-macos-native" >&2
+    exit 2
+  fi
+  ONLY_MACOS_NATIVE=1
 elif [ "$#" -ne 0 ]; then
-  echo "usage: $0 [--only-ws-test-json <path>]" >&2
+  echo "usage: $0 [--only-ws-test-json <path> | --only-macos-native]" >&2
   exit 2
 fi
 
@@ -89,6 +97,133 @@ else
   TMP="$(mktemp -d "${TMPDIR:-/tmp}/invar_cli_test.XXXXXX")"
 fi
 trap 'rm -rf "$TMP"' EXIT
+
+run_step6_jsx_new() {
+  local jsx_dir="$1"
+  local new_jsx
+  new_jsx="$("$INVAR" new --template jsx-app --json "$jsx_dir")"
+  assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is True and d['template'] == 'jsx-app', f'new jsx-app failed: {d}'
+print('OK: new jsx-app (%d files)' % len(d['files']))
+" "$new_jsx"
+}
+
+run_step6_jsx_test() {
+  local jsx_dir="$1"
+  local jsx_tst
+  # Scaffolded my_jsx_app lives outside invar's workspace members, so pionc assigns a distinct
+  # anchor_root and cannot reuse ws-test's CAS entries. Run at nice +10 without waiting on
+  # native_cas.ready so ws-test keeps priority while my_jsx_app overlaps ws-test's serial tail
+  # (and hits its own CAS across runs when INVAR_CLI_TEST_TMP_DIR is fixed).
+  jsx_tst="$(nice -n 10 "$INVAR" test --pkg "$jsx_dir" --json)"
+  assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is True and d['total_passed'] >= 1, f'jsx-app test failed: {d}'
+print('OK: jsx-app test (%d passed)' % d['total_passed'])
+" "$jsx_tst"
+}
+
+run_step11_shot() {
+  echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
+  local shot_bin="$TMP/lg_shots_bin"
+  local shot_list
+  shot_list="$("$INVAR" shot --list --out-bin "$shot_bin" --json)"
+  assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is True and 'ios27-parity' in d['output'], f'shot --list failed: {d}'
+print('OK: invar shot --list (build %d ms)' % d['build_ms'])
+" "$shot_list"
+
+  local shot_dir="$TMP/shots"
+  mkdir -p "$shot_dir"
+  # Place a stale PNG in shot_dir and verify unknown --only fails and never reports stale PNG as fresh
+  python3 - "$shot_dir/stale_old.png" <<'PYEOF'
+import struct, sys, zlib
+def chunk(ct, body):
+    crc = zlib.crc32(body, zlib.crc32(ct)) & 0xFFFFFFFF
+    return struct.pack(">I", len(body)) + ct + body + struct.pack(">I", crc)
+data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00\xff")) + chunk(b"IEND", b"")
+with open(sys.argv[1], "wb") as f:
+    f.write(data)
+PYEOF
+  local bogus_rc=0
+  local bogus_json
+  bogus_json="$("$INVAR" shot --only __no_such_preset__ --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)" || bogus_rc=$?
+  if [ "$bogus_rc" -eq 0 ]; then
+    echo "FAIL: invar shot --only __no_such_preset__ must exit non-zero" >&2
+    exit 1
+  fi
+  assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is False and d['pngs'] == [] and d['mp4s'] == [], f'stale PNG leaked on failure: {d}'
+print('OK: unknown preset rejected cleanly without leaking stale PNG')
+" "$bogus_json"
+
+  # A quarter of the preset's 390x844 page: the run steps 1 s of frames through llvmpipe on Linux (Metal on macOS).
+  local shot_ok
+  shot_ok="$("$INVAR" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)"
+  assert_py "
+import json, os, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is True, f'ios27-parity-light shot failed: {d}'
+assert len(d['pngs']) == 1 and d['mp4s'] == [], f'unexpected shot outputs: {d}'
+p = d['pngs'][0]
+assert os.path.basename(p['file']) == 'ios27-parity-light.png', f'wrong file: {p}'
+assert p['width'] == 195 and p['height'] == 422, f'scale=1 / size override failed: {p}'
+print('OK: invar shot fresh output + scale=1 and size override (%dx%d, build %d ms, run %d ms)' % (p['width'], p['height'], d['build_ms'], d['run_ms']))
+" "$shot_ok"
+
+  # Relative --prebuilt-bin from a different cwd must resolve against caller cwd, and combining --prebuilt-bin + --out-bin must fail.
+  local shot_rel
+  shot_rel="$(cd "$TMP" && "$INVAR" shot --list --prebuilt-bin ./lg_shots_bin --json)"
+  assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is True and d['build_ms'] == 0 and 'ios27-parity' in d['output'], f'relative prebuilt-bin failed: {d}'
+print('OK: invar shot relative --prebuilt-bin works across cwd')
+" "$shot_rel"
+  if "$INVAR" shot --list --prebuilt-bin "$shot_bin" --out-bin "$TMP/conflict_bin" --json >/dev/null 2>&1; then
+    echo "FAIL: invar shot should reject combining --prebuilt-bin and --out-bin" >&2
+    exit 1
+  fi
+  echo "OK: invar shot rejects --prebuilt-bin + --out-bin combination"
+}
+
+if [ "$ONLY_MACOS_NATIVE" -eq 1 ]; then
+  (
+    set -euo pipefail
+    SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-mac-step6 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+    echo "=== 6 (macOS native). invar new jsx-app + native [link.macos] test ==="
+    JSX_DIR="$TMP/my_jsx_app"
+    run_step6_jsx_new "$JSX_DIR"
+    run_step6_jsx_test "$JSX_DIR"
+  ) > "$TMP/log_step6_mac.txt" 2>&1 &
+  PID_MAC_STEP6=$!
+
+  (
+    set -euo pipefail
+    wait_native_cas
+    SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step11 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+    run_step11_shot
+  ) > "$TMP/log_step11.txt" 2>&1 &
+  PID_MAC_STEP11=$!
+
+  MAC_CLI_FAIL=0
+  wait "$PID_MAC_STEP6" || MAC_CLI_FAIL=1
+  wait "$PID_MAC_STEP11" || MAC_CLI_FAIL=1
+  cat "$TMP/log_step6_mac.txt" "$TMP/log_step11.txt"
+  if [ "$MAC_CLI_FAIL" -ne 0 ]; then
+    echo "FAIL: one or more macOS-native invar CLI E2E tests failed" >&2
+    exit 1
+  fi
+  echo "=== MACOS-NATIVE INVAR CLI E2E TESTS PASSED! ==="
+  exit 0
+fi
 
 # Run all independent E2E groups in parallel:
 #   1-5b: help/doctor/audit/view-check/damage-test/workspace-sync/multi-pkg/filter
@@ -507,13 +642,7 @@ set -euo pipefail
 SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step6 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
 echo "=== 6. invar new jsx-app + check + test + audit + no-overwrite ==="
 JSX_DIR="$TMP/my_jsx_app"
-NEW_JSX="$("$INVAR" new --template jsx-app --json "$JSX_DIR")"
-assert_py "
-import json, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is True and d['template'] == 'jsx-app', f'new jsx-app failed: {d}'
-print('OK: new jsx-app (%d files)' % len(d['files']))
-" "$NEW_JSX"
+run_step6_jsx_new "$JSX_DIR"
 
 # Refuse overwrite on second call
 if "$INVAR" new --template jsx-app --json "$JSX_DIR" >/dev/null 2>&1; then
@@ -536,17 +665,7 @@ PID_S6_CHK=$!
 
 (
   set -euo pipefail
-  # Scaffolded my_jsx_app lives outside invar's workspace members, so pionc assigns a distinct
-  # anchor_root and cannot reuse ws-test's CAS entries. Run at nice +10 without waiting on
-  # native_cas.ready so ws-test keeps priority while my_jsx_app overlaps ws-test's serial tail
-  # (and hits its own CAS across runs when INVAR_CLI_TEST_TMP_DIR is fixed).
-  JSX_TST="$(nice -n 10 "$INVAR" test --pkg "$JSX_DIR" --json)"
-  assert_py "
-import json, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is True and d['total_passed'] >= 1, f'jsx-app test failed: {d}'
-print('OK: jsx-app test (%d passed)' % d['total_passed'])
-" "$JSX_TST"
+  run_step6_jsx_test "$JSX_DIR"
 ) > "$TMP/log_step6_tst.txt" 2>&1 &
 PID_S6_TST=$!
 
@@ -1113,67 +1232,7 @@ PID_STEP7_8B=$!
 set -euo pipefail
 wait_native_cas
 SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step11 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
-echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
-SHOT_BIN="$TMP/lg_shots_bin"
-SHOT_LIST="$("$INVAR" shot --list --out-bin "$SHOT_BIN" --json)"
-assert_py "
-import json, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is True and 'ios27-parity' in d['output'], f'shot --list failed: {d}'
-print('OK: invar shot --list (build %d ms)' % d['build_ms'])
-" "$SHOT_LIST"
-
-SHOT_DIR="$TMP/shots"
-mkdir -p "$SHOT_DIR"
-# Place a stale PNG in SHOT_DIR and verify unknown --only fails and never reports stale PNG as fresh
-python3 - "$SHOT_DIR/stale_old.png" <<'PYEOF'
-import struct, sys, zlib
-def chunk(ct, body):
-    crc = zlib.crc32(body, zlib.crc32(ct)) & 0xFFFFFFFF
-    return struct.pack(">I", len(body)) + ct + body + struct.pack(">I", crc)
-data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00\xff")) + chunk(b"IEND", b"")
-with open(sys.argv[1], "wb") as f:
-    f.write(data)
-PYEOF
-BOGUS_RC=0
-BOGUS_JSON="$("$INVAR" shot --only __no_such_preset__ --out "$SHOT_DIR" --prebuilt-bin "$SHOT_BIN" --json)" || BOGUS_RC=$?
-if [ "$BOGUS_RC" -eq 0 ]; then
-  echo "FAIL: invar shot --only __no_such_preset__ must exit non-zero" >&2
-  exit 1
-fi
-assert_py "
-import json, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is False and d['pngs'] == [] and d['mp4s'] == [], f'stale PNG leaked on failure: {d}'
-print('OK: unknown preset rejected cleanly without leaking stale PNG')
-" "$BOGUS_JSON"
-
-# A quarter of the preset's 390x844 page: the run steps 1 s of frames through llvmpipe on Linux.
-SHOT_OK="$("$INVAR" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$SHOT_DIR" --prebuilt-bin "$SHOT_BIN" --json)"
-assert_py "
-import json, os, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is True, f'ios27-parity-light shot failed: {d}'
-assert len(d['pngs']) == 1 and d['mp4s'] == [], f'unexpected shot outputs: {d}'
-p = d['pngs'][0]
-assert os.path.basename(p['file']) == 'ios27-parity-light.png', f'wrong file: {p}'
-assert p['width'] == 195 and p['height'] == 422, f'scale=1 / size override failed: {p}'
-print('OK: invar shot fresh output + scale=1 and size override (%dx%d, build %d ms, run %d ms)' % (p['width'], p['height'], d['build_ms'], d['run_ms']))
-" "$SHOT_OK"
-
-# Relative --prebuilt-bin from a different cwd must resolve against caller cwd, and combining --prebuilt-bin + --out-bin must fail.
-SHOT_REL="$(cd "$TMP" && "$INVAR" shot --list --prebuilt-bin ./lg_shots_bin --json)"
-assert_py "
-import json, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is True and d['build_ms'] == 0 and 'ios27-parity' in d['output'], f'relative prebuilt-bin failed: {d}'
-print('OK: invar shot relative --prebuilt-bin works across cwd')
-" "$SHOT_REL"
-if "$INVAR" shot --list --prebuilt-bin "$SHOT_BIN" --out-bin "$TMP/conflict_bin" --json >/dev/null 2>&1; then
-  echo "FAIL: invar shot should reject combining --prebuilt-bin and --out-bin" >&2
-  exit 1
-fi
-echo "OK: invar shot rejects --prebuilt-bin + --out-bin combination"
+run_step11_shot
 ) > "$TMP/log_step11.txt" 2>&1 &
 PID_STEP11=$!
 
