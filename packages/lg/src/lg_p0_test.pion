@@ -2445,9 +2445,14 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
   let mut max_step = 0.0
   let mut max_ms = 0
   let mut k = 0
-  // Sweep 0..380ms at 1ms steps so we cover the entire settle delay AND the actual `start_close` transition.
+  // Sweep at 1ms steps until the panel leaves the draw tree: must stay C^1 continuous and finish promptly.
+  let mut left_ms = -1
   while k < 380 {
     td.frame(ms=1.0)
+    if td.drawn_by_name("DblPanel", role=view::Role::Dialog).is_none() {
+      left_ms = k + 1
+      break
+    }
     let next_dh = tree_d.ground_drawn_of(dbl_id).dh
     let step = (next_dh - prev_dh).abs()
     if step > max_step {
@@ -2457,8 +2462,87 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
     prev_dh = next_dh
     k += 1
   }
-  debug_assert(max_step <= 3.5, "double reversal panel dh must not snap across settle/start_close (max_step=\{max_step} at \{max_ms}ms)")
+  debug_assert(max_step <= 3.5, "double reversal (close 200ms) panel dh must not snap (max_step=\{max_step} at \{max_ms}ms)")
+  debug_assert(left_ms > 0 && left_ms <= 260, "double reversal (close 200ms) must finish closing promptly (left_ms=\{left_ms})")
   td.dispose()
+
+  // 1b. Nearly-expanded double reversal (open 460ms -> close 20ms -> reopen 20ms -> close again):
+  // must immediately respond to the second close (no ~280ms freeze), shrink visibly by +100ms,
+  // stay continuous at 1ms steps, and leave the draw tree by <= 340ms.
+  let opened_r = signals::signal(false)
+  let tr_case = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      let _ = host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened_r.get() },
+          fn(v : Bool) -> Unit { opened_r.set(v) },
+          fn() { "RecloseTrig" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "ReclosePanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+      })
+    })
+  })
+  tr_case.run_shown(springs_out)
+  let tree_r = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); tr_case.dispose(); return } }
+  opened_r.set(true)
+  tr_case.run_for(460.0)
+  let rec_id = match tr_case.drawn_by_name("ReclosePanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "ReclosePanel must be mounted"); tr_case.dispose(); return }
+  }
+  let dh_open = tree_r.ground_drawn_of(rec_id).dh
+  opened_r.set(false)
+  tr_case.run_for(20.0)
+  let dh_c20 = tree_r.ground_drawn_of(rec_id).dh
+  opened_r.set(true)
+  tr_case.run_for(20.0)
+  let dh_r20 = tree_r.ground_drawn_of(rec_id).dh
+  opened_r.set(false)
+  let before_rec = tree_r.ground_drawn_of(rec_id).dh
+  let mut prev_rec = before_rec
+  let mut max_rec_step = 0.0
+  let mut max_rec_ms = 0
+  let mut at100_rec = before_rec
+  let mut left_rec_ms = -1
+  let mut rk = 0
+  while rk < 360 {
+    tr_case.frame(ms=1.0)
+    if tr_case.drawn_by_name("ReclosePanel", role=view::Role::Dialog).is_none() {
+      left_rec_ms = rk + 1
+      break
+    }
+    let next_dh = tree_r.ground_drawn_of(rec_id).dh
+    let step = (next_dh - prev_rec).abs()
+    if step > max_rec_step {
+      max_rec_step = step
+      max_rec_ms = rk + 1
+    }
+    if rk + 1 == 100 {
+      at100_rec = next_dh
+    }
+    prev_rec = next_dh
+    rk += 1
+  }
+  debug_assert(
+    at100_rec < before_rec - 20.0,
+    "reclose +100ms must shrink responsively (dh_open=\{dh_open}, dh_c20=\{dh_c20}, dh_r20=\{dh_r20}, before=\{before_rec}, at100=\{at100_rec}, left=\{left_rec_ms}, max=\{max_rec_step}@\{max_rec_ms}ms)",
+  )
+  debug_assert(max_rec_step <= 3.5, "reclose (close 20ms) panel dh must stay continuous (max_step=\{max_rec_step} at \{max_rec_ms}ms)")
+  debug_assert(left_rec_ms > 0 && left_rec_ms <= 340, "reclose (close 20ms) must leave draw tree by <= 340ms (left_ms=\{left_rec_ms})")
+  tr_case.dispose()
 
   // 2. Mid-close reopen at 100ms must preserve content opacity/blur continuity (no 1ms flash from 6% -> 43%).
   let body_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)

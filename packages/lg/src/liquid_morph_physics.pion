@@ -125,7 +125,7 @@ pub let lm_close_blob_a_gate_s : Double = 0.105
 /// circle inside the droplet out to full pill width): holds `0.0` through `lm_close_blob_a_delay_s`
 /// so Blob A enters the merged liquid cluster at `lm_close_blob_a_gate_s` as a compact `core`-sized pebble
 /// strictly inside the closing droplet (`0pt` L/R protrusion for any pill width), then eases C1-smoothly into
-/// `lm_close_trigger_width(t)` over `[0.155, 0.330]s` (revealing the right icon at `+233ms` like iOS 27.0
+/// `lm_close_trigger_width(t)` over `[0.165, 0.380]s` (revealing the right icon at `+233ms` like iOS 27.0
 /// while staying `C0`-exact at the `0.400s` horizontal splash).
 pub fn lm_delayed_close_width(t : Double) -> Double {
   let delay = lm_close_blob_a_delay_s
@@ -439,9 +439,8 @@ pub fn lm_eval_pill_morph(
     let u = clamp(raw, 0.0, 1.0)
     // Start width from a compact oval (`min(pill_w, core * 1.10)` ≈ 48.4pt for 44pt pills), growing
     // C^infty-monotonically with a pure power width curve (`u^lerp(1.56, 1.10, portrait_mix)`, zero
-    // smoothstep inflection) and responsive vertical expansion (`u^3.10 -> u^0.32` across `u in [0.18, 0.58]`),
-    // matching native iOS 27.0's compact `+33ms` horizontal oval (`~78x45pt`) and full downward drop at
-    // `+67ms` (`~125pt` tall) and `+117ms` (`~144pt` tall) relative to background cards.
+    // smoothstep inflection) and responsive vertical expansion (`u^3.10 -> u^lerp(0.84, 0.96, portrait_mix)`
+    // across `u in [0.18, 0.62]`), paired with `lm_open_drift` for downward mid-flight expansion drop.
     let pill_oval_w = dmin(pill_w, core * 1.10)
     let portrait_mix = if menu_w > 0.0 { lm_smoothstep(0.9, 1.1, menu_h / menu_w) } else { 0.0 }
     let w_prog = dmath::pow(u, lm_lerp(1.56, 1.10, portrait_mix))
