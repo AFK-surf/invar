@@ -705,8 +705,10 @@ pub fn View::allow_ellipsis(self : View, into on : Live[Bool], loc~ : String = "
 }
 
 ///|
-/// Middle-truncate single-line words to their actual laid-out width (preserving file extensions and UAX #29 grapheme
-/// clusters) instead of tail-ellipsizing at paint time.
+/// Middle-truncate single-line words or words_runs to their actual laid-out width (preserving path basenames, file
+/// extensions, and UAX #29 grapheme clusters) instead of tail-ellipsizing at paint time. For multi-span words_runs,
+/// truncates the longest non-empty text run without an inline drawing. Falls back to the original runs (paint-time
+/// tail ellipsis) whenever runs_marks, non-empty runs_picked, or any linked run is present so offsets stay aligned.
 
 pub fn View::cut_middle(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .CutMiddle, on, .Layout, fn(v) { self.tree.nodes[self.at].input_mut().cut_middle = v })

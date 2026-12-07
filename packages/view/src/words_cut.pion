@@ -83,7 +83,7 @@ fn Tree::words_cut_in(self : Tree, at : Int) -> Bool {
 fn Tree::words_cut_at(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
   let l = n.look
-  if l.words_drawn is Some(_) {
+  if l.words_drawn is Some(_) || (l.extra_part.runs_drawn is Some(_) && runs_drawn_allowed(l.extra_part)) {
     return true
   }
   let runs = !l.extra_part.runs.is_empty()

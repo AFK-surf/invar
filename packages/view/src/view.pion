@@ -15372,7 +15372,7 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
     }
   }
   // (where it says shorter words, cuts in the middle, or drew some: what it draws decided anew, its own where it says none now)
-  if laid && (n.motion.shorter.length() > 0 || n.input.cut_middle || n.look.words_drawn is Some(_)) {
+  if laid && (n.motion.shorter.length() > 0 || n.input.cut_middle || n.look.words_drawn is Some(_) || n.look.extra_part.runs_drawn is Some(_)) {
     self.shorter_in(at)
   }
   self.place(at)
@@ -15723,9 +15723,11 @@ fn shorter_w_by(measure : (String, WordsLook, Double, Double) -> (Double, Double
 ///|
 /// Middle-truncate `s` to fit within the laid-out width predicate `fits`, splitting strictly on UAX #29 extended
 /// grapheme cluster boundaries (`@text.graphemes`) so combining marks, Hangul Jamo, and emoji sequences are never torn.
-/// When `s` ends with a file extension (a dot within the last 12 clusters, excluding a leading dotfile prefix), keeps
-/// the extension and trailing stem clusters while binary-searching the widest fitting head prefix so the result fits
-/// with a single ellipsis and never triggers a second tail ellipsis at paint time.
+/// For slash/backslash paths (ignoring a trailing separator and spaced prose), keeps the final `/basename` intact when
+/// a readable head prefix (`>= 3` clusters) fits. Otherwise, when `s` ends with a file extension (a dot within the last
+/// 12 clusters, excluding a leading dotfile prefix), keeps the extension and trailing stem clusters while
+/// binary-searching the widest fitting head prefix so the result fits with a single ellipsis and never triggers a
+/// second tail ellipsis at paint time.
 fn words_middle_cut(s : String, fits : (String) -> Bool) -> String {
   let g = text::graphemes(s)
   let k = g.length() - 1
@@ -15761,6 +15763,28 @@ fn words_middle_cut(s : String, fits : (String) -> Bool) -> String {
       }
     }
     lo
+  }
+  // 0. Path-aware truncation: for slash/backslash paths (ignoring a single trailing separator and spaced prose like
+  //    "a / b"), keep the full final `/basename` intact when a readable head prefix (`>= 3` clusters) + `…` +
+  //    `/basename` fits and strictly shortens the string.
+  let mut last_sep = -1
+  let sep_start = if k >= 2 && (slice(k - 1, k) == "/" || slice(k - 1, k) == "\\") { k - 2 } else { k - 1 }
+  for let mut i = sep_start; i >= 1; i = i - 1 {
+    let ch = slice(i, i + 1)
+    if ch == "/" || ch == "\\" {
+      let next = slice(i + 1, i + 2)
+      if next != " " && next != "\t" {
+        last_sep = i
+      }
+      break
+    }
+  }
+  if last_sep >= 3 && last_sep < k - 1 {
+    let tail = slice(last_sep, k)
+    let h = best_head(last_sep, tail)
+    if h >= 3 && h + (k - last_sep) < k {
+      return slice(0, h) + "…" + tail
+    }
   }
   // 1. Extension-preserving path: keep `.ext` plus up to 6 trailing stem clusters before the dot while preserving
   //    a readable head prefix (`>= 3` clusters when room allows, never letting tail stem exceed head), in a single pass.
@@ -15843,6 +15867,67 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
   }
   if shown != n.look.words_drawn {
     n.set_look_words_drawn(shown)
+    self.look_marked_at(at)
+  }
+  let mut shown_runs : Option[Array[text::Run]] = Option::None
+  if !n.look.extra_part.runs.is_empty() && n.input.cut_middle && !n.look.words_look.wrap && !runs_has_link(n.look.extra_part.runs) {
+    let runs = n.look.extra_part.runs
+    let look = n.look.words_look
+    let rlook = n.look.extra_part.runs_look
+    let scale = self.words_scale_at(at)
+    let fits_runs = fn(rs : Array[text::Run]) -> Bool {
+      (self.measure_runs)(rs, look, rlook, -1.0, scale).0 <= w + 0.5
+    }
+    if !fits_runs(runs) {
+      // Truncate the longest non-empty text run without an inline drawing (tie-breaking toward later runs).
+      let mut target_idx = -1
+      let mut target_len = 0
+      let mut i = 0
+      while i < runs.length() {
+        let r = runs[i]
+        if r.text != "" && r.drawing is Option::None {
+          let rlen = utf16::len(r.text)
+          if rlen >= target_len {
+            target_len = rlen
+            target_idx = i
+          }
+        }
+        i += 1
+      }
+      if target_idx >= 0 {
+        let target = runs[target_idx]
+        let n_cu = utf16::len(target.text)
+        let mut lead_end = 0
+        while lead_end < n_cu {
+          let cu = utf16::code_unit_at(target.text, lead_end)
+          if cu == 32 || cu == 9 || cu == 160 {
+            lead_end += 1
+          } else {
+            break
+          }
+        }
+        let lead = utf16::substr(target.text, start=0, end=lead_end)
+        let core = utf16::substr(target.text, start=lead_end, end=n_cu)
+        if core != "" {
+          let probe : Array[text::Run] = []
+          for r in runs {
+            probe.push(r)
+          }
+          let fits_core = fn(cand : String) -> Bool {
+            probe[target_idx] = text::Run::{ ..target, text: lead + cand }
+            fits_runs(probe)
+          }
+          if runs.length() == 1 || fits_core("…") {
+            let cut = words_middle_cut(core, fits_core)
+            probe[target_idx] = text::Run::{ ..target, text: lead + cut }
+            shown_runs = Some(probe)
+          }
+        }
+      }
+    }
+  }
+  if shown_runs != n.look.extra_part.runs_drawn {
+    n.set_look_runs_drawn(shown_runs)
     self.look_marked_at(at)
   }
 }
@@ -17565,7 +17650,10 @@ fn node_unfolded_with_turn(
         turn_drawn: turn_drawn,
         adaptive_ink: ext.adaptive_ink,
         words_look: look.words_look,
-        runs: ext.runs,
+        runs: match ext.runs_drawn {
+          Some(r) if runs_drawn_allowed(ext) => r
+          _ => ext.runs
+        },
         runs_look: ext.runs_look,
         runs_pressed: ext.runs_pressed,
         runs_picked: ext.runs_picked,
