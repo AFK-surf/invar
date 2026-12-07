@@ -38,9 +38,10 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "powrprof.lib")
-// (a window's program, not a console's: started from Explorer, a shortcut or a link, no console window comes with it;
-// started from a terminal, its lines go there: win_life.h life_console)
-#pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
+// Note: `/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup` is declared in
+// `packages/host/pion.toml` (`[link.windows] flags = ["-mwindows"]`) rather
+// than a `.drectve` pragma here, so embedded Windows DLLs (`--emit-cdylib`)
+// can cleanly override `/ENTRY:_DllMainCRTStartup` without pulling `exe_main.obj`.
 
 mb_callbacks mb_cb;
 
