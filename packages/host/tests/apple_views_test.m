@@ -880,7 +880,15 @@ static void run_browser_more(void) {
   CHECK([browser_watched() containsObject:@"estimatedProgress"]);
   mb_host_view_control(p1, 12, 0);
   mb_host_view_tell(p1, 8, u16(@"471604991"));
-  mb_host_view_tell(p1, 8, u16(@"-1"));
+#if TARGET_OS_OSX
+  NSColor *set = v1.web.underPageBackgroundColor;
+  CHECK(set && fabs(set.alphaComponent - 1.0) < 1e-6 && fabs(set.redComponent - 0x1C / 255.0) < 1e-3);
+  // (words that are no colour change nothing: not black, not transparent)
+  for (NSString *bad in @[ @"-1", @"", @"garbage", @"123abc", @"4294967296", @"+5", @" 5", @"1.0", @"12345678901" ]) {
+    mb_host_view_tell(p1, 8, u16(bad));
+    CHECK([v1.web.underPageBackgroundColor isEqual:set]);
+  }
+#endif
   mb_host_view_tell(p1, 9, u16(@"fneedle"));
   mb_host_view_tell(p1, 9, u16(@"bneedle"));
   mb_host_view_tell(p1, 9, u16(@""));

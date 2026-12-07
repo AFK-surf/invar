@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include "WebView2.h"
@@ -1532,11 +1533,16 @@ static bool rm_tree(const std::wstring &path) {
   return RemoveDirectoryW(path.c_str()) != 0 && ok;
 }
 
-// Whether a browser of `partition` kept on the device is open.
+// Whether a browser of `partition` kept on the device is open and holds its store: its web view made, or being made in
+// the partition's generation now (one being made in a generation dropped is let go of as it is made: made_when,
+// make_kept_web; it never holds the store, so never keeps it from being deleted).
 static bool kept_open(const std::string &partition) {
+  unsigned now = browser_gen_of(partition);
   for (auto &kv : views) {
     View *o = kv.second;
-    if (o->kind == 5 && !o->closed && o->opts.persistent && o->partition == partition) return true;
+    if (o->kind == 5 && !o->closed && !o->failed && o->opts.persistent && o->partition == partition &&
+        (o->web || o->gen == now))
+      return true;
   }
   return false;
 }
@@ -1562,7 +1568,8 @@ static void kept_delete(const std::string &partition) {
     return;
   }
   kept_dying.push_back(e);
-  EventRegistrationToken *tok = new EventRegistrationToken();
+  // (its token kept with the handler, which takes itself away once it has run)
+  auto tok = std::make_shared<EventRegistrationToken>();
   HRESULT hr = e5->add_BrowserProcessExited(
       Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
           [dir, partition, tok](ICoreWebView2Environment *sender, ICoreWebView2BrowserProcessExitedEventArgs *) -> HRESULT {
@@ -1579,8 +1586,11 @@ static void kept_delete(const std::string &partition) {
                              kept_dying.end());
             return S_OK;
           }).Get(),
-      tok);
-  if (FAILED(hr)) vlog("views: a browser partition's store could not all be deleted from the device (in use)");
+      tok.get());
+  if (FAILED(hr)) {
+    kept_dying.pop_back();
+    vlog("views: a browser partition's store could not all be deleted from the device (in use)");
+  }
 }
 
 // The browsers of `partition` kept on the device and waiting on its environment, failed (`why`) or made.
@@ -2114,7 +2124,17 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     o->put_SuppressDefaultFindDialog(TRUE);
     o->put_ShouldHighlightAllMatches(TRUE);
     v->find_term = term;
-    f->Start(o.Get(), Callback<ICoreWebView2FindStartCompletedHandler>([](HRESULT) -> HRESULT { return S_OK; }).Get());
+    // (a find begun backwards: its match the one before where Start put it, as Apple's and Linux's begin)
+    bool back = t[0] == L'b';
+    f->Start(o.Get(), Callback<ICoreWebView2FindStartCompletedHandler>([vid, term, back](HRESULT r) -> HRESULT {
+                       View *bv = find(vid);
+                       ComPtr<ICoreWebView2_28> b28;
+                       ComPtr<ICoreWebView2Find> bf;
+                       if (back && SUCCEEDED(r) && bv && !bv->closed && bv->web && bv->find_term == term &&
+                           SUCCEEDED(bv->web.As(&b28)) && SUCCEEDED(b28->get_Find(&bf)) && bf)
+                         bf->FindPrevious();
+                       return S_OK;
+                     }).Get());
     return;
   }
   if (what == 1) {
@@ -2226,8 +2246,13 @@ extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
   if (v->kind == 5) {
     e += L",\"error\":";
     jstr(e, v->error.c_str());
-    wchar_t p[32];
-    swprintf(p, 32, L",\"progress\":%.4f", v->loading ? v->progress : 1.0);
+    // (in 0..1, none that is no number, in ten-thousandths: written as JSON has it whatever the locale's decimal
+    // point)
+    double pr = v->loading ? v->progress : 1.0;
+    pr = !(pr >= 0.0) ? 0.0 : pr > 1.0 ? 1.0 : pr;
+    int q = (int)(pr * 10000 + 0.5);
+    wchar_t p[40];
+    swprintf(p, 40, L",\"progress\":%d.%04d", q / 10000, q % 10000);
     e += p;
   }
   e += L'}';

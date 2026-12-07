@@ -1236,7 +1236,14 @@ static void *browser_session_of(const char *partition, int persistent) {
 static void browser_cleared(GObject *src, GAsyncResult *res, gpointer data) {
   (void)src, (void)res;
   void **held = data;
-  if (held[1]) browser_kept_delete(held[1]);
+  // (opened again while its data was being cleared: its folders the new session's now, kept)
+  if (held[1]) {
+    char *key = g_strconcat("\n", (char *)held[1], NULL);
+    int again = browser_kept_open(held[1], NULL) || (browser_sessions && g_hash_table_contains(browser_sessions, key));
+    g_free(key);
+    if (!again) browser_kept_delete(held[1]);
+    else vlog("views: a browser partition opened again as it was dropped: its store kept");
+  }
   g_free(held[1]);
   if (held[0]) g_object_unref(held[0]);
   g_free(held);
@@ -1785,7 +1792,12 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
     jquote(e, title ? title : "");
     g_string_append(e, ",\"error\":");
     jquote(e, v->error ? v->error : "");
-    g_string_append_printf(e, ",\"progress\":%.4f}", v->web && wk_progress ? wk_progress(v->web) : (v->loading ? 0.0 : 1.0));
+    // (in 0..1, none that is no number; written as JSON has it whatever the locale: GTK sets LC_NUMERIC, and a
+    // decimal comma would make the whole state no JSON)
+    double p = v->web && wk_progress ? wk_progress(v->web) : (v->loading ? 0.0 : 1.0);
+    p = !(p >= 0.0) ? 0.0 : p > 1.0 ? 1.0 : p;
+    char num[G_ASCII_DTOSTR_BUF_SIZE];
+    g_string_append_printf(e, ",\"progress\":%s}", g_ascii_formatd(num, sizeof num, "%.4f", p));
     moonbit_string_t out = mstr(e->str);
     g_string_free(e, TRUE);
     return out;

@@ -3065,8 +3065,14 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   }
   // a browser's background (0xRRGGBBAA in digits)
   if (what == 8) {
-    long long c = t.longLongValue;
-    if (v.kind == 5 && v.web && c >= 0 && c <= 0xFFFFFFFFll) browser_set_background(v, (uint32_t)c);
+    // (digits alone, at most ten, within 0xFFFFFFFF: anything else changes nothing, as the other hosts read it)
+    BOOL digits = t.length > 0 && t.length <= 10;
+    for (NSUInteger i = 0; digits && i < t.length; i++) {
+      unichar ch = [t characterAtIndex:i];
+      digits = ch >= '0' && ch <= '9';
+    }
+    long long c = digits ? t.longLongValue : -1;
+    if (v.kind == 5 && v.web && digits && c >= 0 && c <= 0xFFFFFFFFll) browser_set_background(v, (uint32_t)c);
     return;
   }
   // a browser's find in its page ("f" or "b" then what to find; "" its end): WebKit's own find, nothing run in the

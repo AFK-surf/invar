@@ -113,10 +113,14 @@ test "browser more: settings a host cannot read as asked open none" {
   let t = Tester::tree(fn(_root : view::View) { () })
   for bad in [
     "{\"partition\":\"a\",\"persistent\":\"yes\"}", "{\"persistent\":1}", "{\"open_tab\":\"true\"}", "{\"hover\":null}",
-    "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":4294967296}", "{\"bg\":\"#000000ff\"}", "{\"bg\":true}",
+    "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":1e3}", "{\"bg\":1.0}", "{\"bg\":1E3}", "{\"bg\":-0}", "{\"bg\":4294967296}", "{\"bg\":\"#000000ff\"}", "{\"bg\":true}",
   ] {
     debug_assert(hostapi::view_open(5, "https://example.com/\n" + bad) == 0, "refused: \{bad}")
   }
+  // (a "bg" in a string is none: the top-level one alone read)
+  let other = hostapi::view_open(5, "https://example.com/\n{\"partition\":\"\\\"bg\\\":1\",\"bg\": 16}")
+  debug_assert(other > 0 && t.browser_background(other) == 16L, "the top-level bg read")
+  hostapi::view_close(other)
   let ok = hostapi::view_open(5, "https://example.com/\n{\"open_tab\":true,\"hover\":false,\"bg\":4294967295}")
   debug_assert(ok > 0 && t.browser_tells(ok) == (true, false) && t.browser_background(ok) == 0xFFFFFFFFL, "well-formed read")
   // (persistent without a partition: none kept, as a host keeps the default's for the run alone)
