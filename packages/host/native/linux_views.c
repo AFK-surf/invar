@@ -108,6 +108,7 @@ typedef void (*wk_scheme_fn)(void *request, gpointer data);
   X(void *, webkit_response_policy_decision_get_response, (void *))                                                  \
   X(gboolean, webkit_response_policy_decision_is_mime_type_supported, (void *))                                      \
   X(const char *, webkit_uri_response_get_uri, (void *))                                                             \
+  X(guint, webkit_uri_response_get_status_code, (void *))                                                            \
   X(const char *, webkit_uri_response_get_suggested_filename, (void *))                                              \
   X(SoupMessageHeaders *, webkit_uri_response_get_http_headers, (void *))                                            \
   X(void, webkit_download_cancel, (void *))                                                                          \
@@ -978,6 +979,12 @@ static gboolean on_response(View *v, void *decision) {
     return TRUE;
   }
   wk.webkit_policy_decision_ignore(decision);
+  // (a 204 with no attachment: no content at all, nothing a person would download: ignored as WebKit's default
+  // ignores it, never told)
+  if (resp && wk.webkit_uri_response_get_status_code(resp) == 204 && !response_is_attachment(resp)) {
+    vlog("view %d: an empty answer (204) ignored", v ? v->vid : 0);
+    return TRUE;
+  }
   if (resp) tell_download(v, wk.webkit_uri_response_get_uri(resp), wk.webkit_uri_response_get_suggested_filename(resp));
   return TRUE;
 }

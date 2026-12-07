@@ -1076,6 +1076,10 @@ static void *dl_serve(void *arg) {
       // (text a web view could show, sent as an attachment with a name that climbs out of its folder)
       snprintf(extra, sizeof extra, "Content-Disposition: attachment; filename=\"../../..\\\\%s-att.txt\"\r\n", dl_tag);
       dl_reply(c, "text/plain", extra, "secret");
+    } else if (!strcmp(path, "/empty")) {
+      // (no content at all: nothing to download, nothing told)
+      static const char nc[] = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+      (void)!write(c, nc, sizeof nc - 1);
     } else if (!strncmp(path, "/bin", 4)) {
       dl_reply(c, "application/x-invar-test-unknown", "", "secret");
     } else {
@@ -1169,6 +1173,8 @@ static void run_browser_downloads(void) {
   e = dl_load(vt, port, [NSString stringWithFormat:@"/bin/%s.bin", dl_tag], 10);
   NSString *bin = [NSString stringWithFormat:@"%s.bin", dl_tag];
   CHECK([e[@"download"] hasSuffix:bin] && [e[@"name"] isEqualToString:bin]);
+  // a 204 (no content): never told
+  CHECK(dl_load(vt, port, @"/empty", 10) == nil);
   if (@available(macOS 11.3, *)) {
     e = dl_load(vt, port, @"/link", 10);
     NSString *file = [NSString stringWithFormat:@"http://127.0.0.1:%d/file/%s.bin", port, dl_tag];
@@ -1179,7 +1185,8 @@ static void run_browser_downloads(void) {
     CHECK(e == nil);
   }
   // a browser that asked for none: each cancelled all the same, nothing told
-  for (NSString *path in @[ @"/att", @"/bin/x.bin", @"/link", @"/blob" ]) CHECK(dl_load(vq, port, path, 10) == nil);
+  NSString *quietBin = [NSString stringWithFormat:@"/bin/%s-quiet.bin", dl_tag];
+  for (NSString *path in @[ @"/att", quietBin, @"/link", @"/blob" ]) CHECK(dl_load(vq, port, path, 10) == nil);
   // none written: not in the user's downloads folder (where a download WebKit is let go on with no destination of
   // the app's would land)
   NSURL *downloads = [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;

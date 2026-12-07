@@ -1289,6 +1289,16 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 })
                 .Get(),
             &v->dl_tok))) {
+      // (let go of before anything loads in it: no controller, no web view left for any path to navigate)
+      IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
+      if (under && v->box) under->RemoveVisual(v->box.Get());
+      if (v->ctl) v->ctl->Close();
+      v->ctl.Reset();
+      v->comp.Reset();
+      v->web.Reset();
+      v->content.Reset();
+      v->box.Reset();
+      mb_render_commit();
       fail(v, "its web view could not keep downloads from being written", E_NOINTERFACE);
       return;
     }
@@ -1496,8 +1506,8 @@ static void set_web_background(View *v, unsigned long rgba) {
 }
 
 static void make_web(View *v) {
-  // (one ask for its web view at most: one under way, or made, is not asked again)
-  if (v->creating || v->comp) return;
+  // (one ask for its web view at most: one under way, or made, is not asked again; a view that failed never again)
+  if (v->creating || v->comp || v->failed) return;
   // (a browser of a partition kept on the device: in that partition's own environment, its folder there)
   if (v->kind == 5 && v->opts.persistent) {
     make_kept_web(v);
@@ -2538,7 +2548,8 @@ extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
     v->web->Navigate(u.c_str());
     return;
   }
-  if (!v || v->kind != 3) return;
+  // (a site that failed (its web view let go of, or none made) loads nothing)
+  if (!v || v->kind != 3 || v->failed) return;
   std::wstring p = wstr(path);
   if (p.empty()) p = L"/";
   if (!v->web) {

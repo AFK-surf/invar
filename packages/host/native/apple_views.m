@@ -1336,6 +1336,13 @@ static void refuse_download(MBNative *v, WKDownload *d) {
     decide(WKNavigationResponsePolicyAllow);
     return;
   }
+  // (a 204 with no attachment: no content at all, nothing a person would download: cancelled, never told, as Linux's)
+  if (!attachment && [r.response isKindOfClass:NSHTTPURLResponse.class] &&
+      ((NSHTTPURLResponse *)r.response).statusCode == 204) {
+    vlog(@"view %d: an empty answer (204) cancelled", self.vid);
+    decide(WKNavigationResponsePolicyCancel);
+    return;
+  }
   [self tellDownload:r.response.URL name:r.response.suggestedFilename];
   decide(WKNavigationResponsePolicyCancel);
 }
@@ -1364,8 +1371,8 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   if (!ok) return;
   char clean[MB_DOWNLOAD_NAME_MAX + 1];
   const char *raw = name.UTF8String;
-  if (raw && *raw) mb_download_name_clean(raw, clean, sizeof clean);
-  else mb_download_name_from_url(cs, clean, sizeof clean);
+  if (!raw || !*raw || !mb_download_name_clean(raw, clean, sizeof clean))
+    mb_download_name_from_url(cs, clean, sizeof clean);
   [self say:@{@"download" : s, @"name" : @(clean) ?: @""}];
 }
 
