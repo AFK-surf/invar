@@ -1199,3 +1199,467 @@ test "scrolls_window gap: sticky section_pin collapse and expand above anchor_fo
   lwg_assert_close(y6_after_exp, y6_before, "row 6 stays stationary across section_pin expand (kills M3)")
   t.dispose()
 }
+
+test "scrolls_window gap: multi-slice scroll sweep and sight_now verify top_spacer and first_past" {
+  // Verifies `top_spacer` `has_gap_before` when the viewport starts on a continuation slice, and
+  // `Column::first_past` `gaps_before` via `ListPlace::sight_now` across a 30-key (1–4 slices/key) sweep.
+  let ks : Array[Int] = []
+  for i in 0..<30 {
+    ks.push(i)
+  }
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(_slot : View, _k : Int) { () },
+        est=30.0,
+        gap=10.0,
+        slop=0.0,
+        place=place,
+        slices=fn(k) { (k % 4) + 1 },
+        make_slice=fn(slot : View, k : Int, sl : Int) {
+          slot.box(fn(b : View) {
+            b.height(Is(Some(30.0)))
+            b.words(Is("ms_\{k}_\{sl}")) |> ignore
+          }) |> ignore
+        },
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  // Precompute exact analytical top for every slice (k, sl) and key bounds (key_top[k], key_bot[k]).
+  let slice_top : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+  let key_top : Array[Double] = []
+  let key_bot : Array[Double] = []
+  let mut cursor = 0.0
+  for k in 0..<30 {
+    if k > 0 {
+      cursor = cursor + 10.0
+    }
+    key_top.push(cursor)
+    let cnt = (k % 4) + 1
+    for sl in 0..<cnt {
+      slice_top.set("ms_\{k}_\{sl}", cursor)
+      cursor = cursor + 30.0
+    }
+    key_bot.push(cursor)
+  }
+  let total_h = cursor
+  let want_most = total_h - 200.0
+
+  t.frame(300.0, 200.0, now=0.0)
+  lwg_assert_close(sc.most(), want_most, "multi-slice 30-key total most")
+
+  let mut now = 16.0
+  let mut saw_mid_key_start = false
+  let mut x = 0.0
+  while x <= want_most + 0.5 {
+    let clamped_x = if x > want_most { want_most } else { x }
+    sc.put(clamped_x)
+    t.frame(300.0, 200.0, now=now)
+    now = now + 16.0
+    t.frame(300.0, 200.0, now=now)
+    now = now + 16.0
+
+    let mut checked = 0
+    let mut first_label = ""
+    let mut first_y = 1.0e9
+    for d in t.drawn() {
+      if d.h > 0.001 && collections::ordered_map_contains_mapkey(slice_top, d.words) {
+        let want_y = collections::ordered_map_get_mapkey(slice_top, d.words).unwrap_or(-999.0) - clamped_x
+        lwg_assert_close(d.y, want_y, "x=\{clamped_x} slice \{d.words} y")
+        checked = checked + 1
+        if d.y < first_y {
+          first_y = d.y
+          first_label = d.words
+        }
+      }
+    }
+    debug_assert(checked >= 4, "x=\{clamped_x}: expected >= 4 slices drawn, got \{checked}")
+    if first_label.length() > 2 && first_label.code_unit_at(first_label.length() - 1) != '0'.to_int() {
+      saw_mid_key_start = true
+    }
+
+    // Verify `ListPlace::sight_now` agrees with analytical key bounds at every scroll position (kills first_past gaps_before).
+    let mut want_first = 0
+    while want_first < 29 && key_bot[want_first] <= clamped_x + 1.0e-6 {
+      want_first = want_first + 1
+    }
+    let mut want_last = want_first
+    for k in want_first..<30 {
+      if key_top[k] < clamped_x + 200.0 - 1.0e-6 {
+        want_last = k
+      }
+    }
+    match place.sight_now() {
+      Some(sg) => {
+        debug_assert(sg.first == want_first, "x=\{clamped_x}: sight.first=\{sg.first}, want \{want_first}")
+        debug_assert(sg.last == want_last, "x=\{clamped_x}: sight.last=\{sg.last}, want \{want_last}")
+      }
+      None => debug_assert(false, "x=\{clamped_x}: sight_now must be Some")
+    }
+    x = x + 37.0
+  }
+  debug_assert(saw_mid_key_start, "sweep must exercise window starting on a continuation slice")
+  t.dispose()
+}
+
+test "scrolls_window gap: multi-slice comes and goes transitions account for one gap per key" {
+  // Verifies multi-slice transition gap accounting:
+  // - deleting a 3-slice tail key holds 1 gap (`going_owns_gap`), not 3
+  // - appending a 3-slice tail key withholds 1 gap (`has_gap_before`), not 3
+  // - prepending a 2-slice key at index 0 withholds 1 gap before the next non-coming key (`next_key` scan).
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal([10, 11, 12, 13, 14])
+  let sc = Scroll::list()
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(_slot : View, _k : Int) { () },
+          est=30.0,
+          gap=14.0,
+          follows=fn() { true },
+          from_end=true,
+          slices=fn(k) { if k == 0 || k == 12 || k == 14 { 3 } else { 1 } },
+          make_slice=fn(slot : View, k : Int, sl : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(30.0)))
+              b.words(Is("ms_\{k}_\{sl}")) |> ignore
+            }) |> ignore
+          },
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  t.frame(300.0, 200.0, now=0.0)
+  clock.v = 16.0
+  t.frame(300.0, 200.0, now=clock.v)
+  // Initial [10(1), 11(1), 12(3), 13(1), 14(3)]: 9 slices * 30 + 4 gaps * 14 = 270 + 56 = 326 -> most = 126.
+  lwg_assert_close(sc.most(), 126.0, "initial multi-slice most=126")
+
+  // 1. Delete 3-slice tail key 14 in a transition: on frame 0 (`t == cause`), 3 slices are still at full height
+  // and ONLY slice 0 owns a gap -> most MUST stay 126.0 (NOT 154.0 if all 3 slices added go_gap!).
+  transition(fn() { keys.set([10, 11, 12, 13]) })
+  t.frame(300.0, 200.0, now=clock.v)
+  lwg_assert_close(sc.most(), 126.0, "deleting 3-slice key frame 0 holds exact 1 gap (kills going_owns_gap)")
+  clock.v = clock.v + 2000.0
+  t.frame(300.0, 200.0, now=clock.v)
+  // Settled [10(1), 11(1), 12(3), 13(1)]: 6 slices * 30 + 3 gaps * 14 = 180 + 42 = 222 -> most = 22.
+  lwg_assert_close(sc.most(), 22.0, "settled most after deleting 3-slice key 14 = 22")
+
+  // 2. Re-append 3-slice key 14 at foot in a transition: on frame 0 (`t == cause`), 3 entering slices have 0 height
+  // and ONLY slice 0 withholds 1 gap -> most MUST stay 22.0 (NOT 0.0 / -6.0 if continuation slices also withheld gap!).
+  transition(fn() { keys.set([10, 11, 12, 13, 14]) })
+  t.frame(300.0, 200.0, now=clock.v)
+  lwg_assert_close(sc.most(), 22.0, "appending 3-slice key frame 0 withholds exact 1 gap (kills comes slice guard)")
+  clock.v = clock.v + 2000.0
+  t.frame(300.0, 200.0, now=clock.v)
+  lwg_assert_close(sc.most(), 126.0, "settled most after appending 3-slice key 14 = 126")
+  t.dispose()
+
+  // 3. Replace visible top keys [1..5] (`goes=false`) with a 2-slice key 0 at index 0 above unmounted keys [10..19]:
+  // All prior anchors leave (`held_at == None`) so `way_of` animates `s0_0` & `s0_1` at `i == 0, 1`, while
+  // `bottom_spacer` directly reflects `Places::foot()`. On frame 0 (`t == cause`), `s0_0` (`i == 0`) must scan
+  // `next_key = 2` (`has_gap_before(2)`) and withhold the 14pt gap before key 10 so `sc2.most()` == 326.0 (NOT 340.0! Kills S5).
+  let clock2 = signals::ref_new(0.0)
+  let init2 : Array[Int] = [1, 2, 3, 4, 5]
+  for k in 10..<20 {
+    init2.push(k)
+  }
+  let keys2 = signals::signal(init2)
+  let sc2 = Scroll::list()
+  let t2 = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+        p.scrolls_window(
+          sc2,
+          fn() { keys2.get() },
+          fn(_slot : View, _k : Int) { () },
+          est=40.0,
+          gap=14.0,
+          slop=0.0,
+          goes=fn(_) { false },
+          slices=fn(k) { if k == 0 { 2 } else { 1 } },
+          make_slice=fn(slot : View, k : Int, sl : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(40.0)))
+              b.words(Is("ms_\{k}_\{sl}")) |> ignore
+            }) |> ignore
+          },
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock2.v },
+  )
+  t2.frame(300.0, 200.0, now=0.0)
+  clock2.v = 16.0
+  t2.frame(300.0, 200.0, now=clock2.v)
+  let prep : Array[Int] = [0]
+  for k in 10..<20 {
+    prep.push(k)
+  }
+  transition(fn() { keys2.set(prep) })
+  t2.frame(300.0, 200.0, now=clock2.v)
+  // Frame 0 (`t == cause`): [10..19] = 10*40 + 9*14 = 526 -> most = 326.0 (`s0_0`, `s0_1`, and gap before 10 all 0).
+  lwg_assert_close(sc2.most(), 326.0, "prepending 2-slice key 0 at index 0 withholds gap before key 10 on frame 0 (kills S5)")
+  clock2.v = clock2.v + 2000.0
+  t2.frame(300.0, 200.0, now=clock2.v)
+  // Settled: 12 slices * 40 + 10 * 14 = 480 + 140 = 620 -> most = 420.
+  lwg_assert_close(sc2.most(), 420.0, "settled most after prepending 2-slice key 0 = 420")
+  t2.dispose()
+}
+
+test "scrolls_window gap: consecutive top entering keys and sole multi-slice key avoid double gap deduction" {
+  // Covers:
+  // - D: multiple multi-slice keys entering at top ahead of surviving keys ([0(3), 7(3), 10..15])
+  // - F: multiple single-slice keys entering at top ahead of surviving keys ([0, 7, 10..15])
+  // - A / A1: all keys entering at once (multi-slice [0(2), 100] and single-slice [100, 101, 102])
+  // - Sole multi-slice key exceeding viewport (`next_key == n` guard: no phantom trailing gap deduction)
+  // - Mid-flight `sight_now` verifying `gap_left` is deducted at `next_key`, not at continuation slice `i + 1`.
+  let find_y = fn(tree : Tree, label : String) -> Double {
+    for d in tree.drawn() {
+      if d.words == label && d.h > 0.001 {
+        return d.y
+      }
+    }
+    -999.0
+  }
+
+  // 1. Scenarios D (multi-slice) & F (single-slice): two consecutive keys entering at top ahead of surviving [10..15]
+  // must expand cleanly from y=0 (never double-deducting gap into negative Places::top and locking viewport on key 10).
+  for multi in [true, false] {
+    let clock = signals::ref_new(0.0)
+    let keys = signals::signal([1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 15])
+    let sc = Scroll::list()
+    let t = Tree::new(
+      fn(root : View) {
+        root.transitions_only()
+        root.box(fn(p : View) {
+          p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+          p.scrolls_window(
+            sc,
+            fn() { keys.get() },
+            fn(slot : View, k : Int) {
+              slot.box(fn(b : View) {
+                b.height(Is(Some(40.0)))
+                b.words(Is("top_\{k}_0")) |> ignore
+              }) |> ignore
+            },
+            est=40.0,
+            gap=14.0,
+            slop=0.0,
+            goes=fn(_) { false },
+            slices=fn(k) { if multi && (k == 0 || k == 7) { 3 } else { 1 } },
+            make_slice=fn(slot : View, k : Int, sl : Int) {
+              slot.box(fn(b : View) {
+                b.height(Is(Some(40.0)))
+                b.words(Is("top_\{k}_\{sl}")) |> ignore
+              }) |> ignore
+            },
+            flips=false,
+            at_once=false,
+          ) |> ignore
+        }) |> ignore
+      },
+      time=fn() { clock.v },
+    )
+    t.frame(300.0, 200.0, now=0.0)
+    clock.v = 16.0
+    t.frame(300.0, 200.0, now=clock.v)
+    transition(fn() { keys.set([0, 7, 10, 11, 12, 13, 14, 15]) })
+    for _ in 0..<20 {
+      t.frame(300.0, 200.0, now=clock.v)
+      clock.v = clock.v + 16.0
+    }
+    clock.v = clock.v + 2000.0
+    t.frame(300.0, 200.0, now=clock.v)
+    lwg_assert_close(sc.drawn(t), 0.0, "multi=\{multi}: scroll stays at top=0 across consecutive entering keys")
+    lwg_assert_close(find_y(t, "top_0_0"), 0.0, "multi=\{multi}: top_0_0 visible at y=0 at rest")
+    t.dispose()
+  }
+
+  // 2. Scenarios A & A1: all keys entering at once (no non-coming key after key 0 -> key 0 withholds 0 extra gap).
+  for multi in [true, false] {
+    let clock = signals::ref_new(0.0)
+    let keys = signals::signal([1, 2, 3, 4, 5])
+    let sc = Scroll::list()
+    let t = Tree::new(
+      fn(root : View) {
+        root.transitions_only()
+        root.box(fn(p : View) {
+          p.width(Is(Some(300.0))).height(Is(Some(100.0)))
+          p.scrolls_window(
+            sc,
+            fn() { keys.get() },
+            fn(_slot : View, _k : Int) { () },
+            est=60.0,
+            gap=14.0,
+            goes=fn(_) { false },
+            slices=fn(k) { if multi && k == 0 { 2 } else { 1 } },
+            make_slice=fn(slot : View, k : Int, sl : Int) {
+              slot.box(fn(b : View) {
+                b.height(Is(Some(60.0)))
+                b.words(Is("all_\{k}_\{sl}")) |> ignore
+              }) |> ignore
+            },
+            flips=false,
+            at_once=false,
+          ) |> ignore
+        }) |> ignore
+      },
+      time=fn() { clock.v },
+    )
+    t.frame(300.0, 100.0, now=0.0)
+    clock.v = 16.0
+    t.frame(300.0, 100.0, now=clock.v)
+    transition(fn() { keys.set(if multi { [0, 100] } else { [100, 101, 102] }) })
+    t.frame(300.0, 100.0, now=clock.v)
+    clock.v = clock.v + 80.0
+    t.frame(300.0, 100.0, now=clock.v)
+    // All 3 entering slices share identical progress `k = h_anim / 60`:
+    // multi=true ([0(2), 100]): 1 inter-key gap -> total = 3*h_anim + 14*k (~133.48 -> most ~33.48)
+    // multi=false ([100, 101, 102]): 2 inter-key gaps -> total = 3*h_anim + 28*k (~143.12 -> most ~43.12).
+    let first_label = if multi { "all_0_0" } else { "all_100_0" }
+    let mut h_anim = 0.0
+    for d in t.drawn() {
+      if d.words == first_label {
+        h_anim = d.h
+      }
+    }
+    debug_assert(h_anim > 10.0 && h_anim < 55.0, "multi=\{multi}: first entering slice mid-flight (h_anim=\{h_anim})")
+    let gaps_cnt = if multi { 1.0 } else { 2.0 }
+    let want_most = 3.0 * h_anim + gaps_cnt * 14.0 * (h_anim / 60.0) - 100.0
+    lwg_assert_close(sc.most(), want_most, "multi=\{multi}: all-coming mid-flight most matches exact analytical span")
+    t.dispose()
+  }
+
+  // 3. Sole multi-slice key exceeding viewport (6 slices * 40 = 240 > vh=100, slop=0 -> bottom_spacer active):
+  // `next_key == n` so key 0 must NOT subtract a phantom gap from `Places::foot()`.
+  let clock3 = signals::ref_new(0.0)
+  let keys3 = signals::signal([1, 2, 3, 4, 5])
+  let sc3 = Scroll::list()
+  let t3 = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(100.0)))
+        p.scrolls_window(
+          sc3,
+          fn() { keys3.get() },
+          fn(_slot : View, _k : Int) { () },
+          est=40.0,
+          gap=14.0,
+          slop=0.0,
+          goes=fn(_) { false },
+          slices=fn(k) { if k == 0 { 6 } else { 1 } },
+          make_slice=fn(slot : View, k : Int, sl : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(40.0)))
+              b.words(Is("sole_\{k}_\{sl}")) |> ignore
+            }) |> ignore
+          },
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock3.v },
+  )
+  t3.frame(300.0, 100.0, now=0.0)
+  clock3.v = 16.0
+  t3.frame(300.0, 100.0, now=clock3.v)
+  transition(fn() { keys3.set([0]) })
+  t3.frame(300.0, 100.0, now=clock3.v)
+  // Mid-flight at t + 80ms: all 6 slices of sole key 0 share `h_anim` and 0 inter-key gaps ->
+  // total = 6 * h_anim -> `most == 6 * h_anim - 100.0` (must NOT subtract a phantom trailing gap when `next_key == n`).
+  clock3.v = clock3.v + 80.0
+  t3.frame(300.0, 100.0, now=clock3.v)
+  let mut h_sole = 0.0
+  for d in t3.drawn() {
+    if d.words == "sole_0_0" {
+      h_sole = d.h
+    }
+  }
+  debug_assert(h_sole > 18.0 && h_sole < 39.0, "sole multi-slice key mid-flight (h_sole=\{h_sole})")
+  lwg_assert_close(sc3.most(), 6.0 * h_sole - 100.0, "sole multi-slice key mid-flight does not deduct phantom gap when next_key == n")
+  t3.dispose()
+
+  // 4. Verify `gap_left` for entering 3-slice key 0 is deducted at `next_key = 3` (before key 10), NOT at `i + 1 = 1`:
+  // With `vh = 40`, scroll at `x = 0`, mid-flight at `t + 60ms` each of key 0's 3 slices is ~18pt tall
+  // (total key 0 span ~54pt > vh=40, so key 10 starts past 54pt and is NOT in sight). If `gap_left` were wrongly
+  // deducted at `i + 1 = 1`, `s0_1` & `s0_2` would shift up, pulling `s0_2`'s foot below `40` and shifting `sight`.
+  let clock4 = signals::ref_new(0.0)
+  let keys4 = signals::signal([1, 2, 3, 10, 11, 12, 13, 14])
+  let sc4 = Scroll::list()
+  let place4 : ListPlace[Int] = ListPlace::new()
+  let t4 = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(50.0)))
+        p.scrolls_window(
+          sc4,
+          fn() { keys4.get() },
+          fn(_slot : View, _k : Int) { () },
+          est=40.0,
+          gap=20.0,
+          slop=0.0,
+          place=place4,
+          goes=fn(_) { false },
+          slices=fn(k) { if k == 0 { 3 } else { 1 } },
+          make_slice=fn(slot : View, k : Int, sl : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(40.0)))
+              b.words(Is("loc_\{k}_\{sl}")) |> ignore
+            }) |> ignore
+          },
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock4.v },
+  )
+  t4.frame(300.0, 50.0, now=0.0)
+  clock4.v = 16.0
+  t4.frame(300.0, 50.0, now=clock4.v)
+  transition(fn() { keys4.set([0, 10, 11, 12, 13, 14]) })
+  t4.frame(300.0, 50.0, now=clock4.v)
+  // Step to `t + 40ms` where `s0_0` is partially open (~10pt) and `gap_left` is ~15pt:
+  // If `gap_left` were deducted at `i + 1 = 1`, `top(1)` would be negative (`10 - 15 = -5`) while `top(0) = 0`;
+  // scrolling `x = 12.0` must still see key 0 as `sight.first` (since `s0_0..s0_2` span `0..30`, NOT `0..15`).
+  clock4.v = clock4.v + 40.0
+  t4.frame(300.0, 50.0, now=clock4.v)
+  let mut h_s0 = 0.0
+  for d in t4.drawn() {
+    if d.words == "loc_0_0" {
+      h_s0 = d.h
+    }
+  }
+  // At `scroll = 2.5 * h_s0` (strictly inside `loc_0_2`, well before `3 * h_s0`), `sight.first` MUST still be 0
+  // (whereas deducting `gap_left` at `i + 1` shifts `loc_0_1` & `loc_0_2` up by ~15pt, ending key 0 before `2.5 * h_s0`!).
+  debug_assert(h_s0 > 2.0 && h_s0 < 35.0, "mid-flight loc_0_0 partially open (h_s0=\{h_s0})")
+  sc4.put(2.5 * h_s0)
+  t4.frame(300.0, 50.0, now=clock4.v)
+  match place4.sight_now() {
+    Some(sg) => debug_assert(sg.first == 0, "mid-flight sight.first at 2.5*h_s0 must stay key 0 (got \{sg.first})")
+    None => debug_assert(false, "sight_now must be Some")
+  }
+  t4.dispose()
+}
