@@ -722,3 +722,41 @@ test "liquid_segmented_node: per-frame 2-hop rapid reversed taps settle smoothly
   t.assert_idle()
   set_dark(None)
 }
+
+test "liquid_segmented_node: a tap its caller commits later still lifts the lens; a change nobody tapped only slides" {
+  let seg_idx = signals::signal(0)
+  let asked = signals::ref_new(-1)
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=140.0, platform=0, pointing=ui::Pointing::Mouse, native=ui::Pointing::Mouse)
+  ui::set_glass_solid(None)
+  ui::set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(page : view::View) {
+      let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      let _ = liquid_segmented_node(page, fn() { ["Steps", "Details", "Logs"] }, fn() { seg_idx.get() }, fn(i : Int) { asked.v = i }, width=240.0, height=32.0, glass_track=false)
+    })
+  })
+  t.draw()
+  let lifts = fn() -> Bool {
+    let mut seen = false
+    for _ in 0..<12 {
+      t.run_for(20.0)
+      if t.drawn_glass().length() > 0 {
+        seen = true
+      }
+    }
+    t.run_for(glass_test_settle_ms)
+    seen
+  }
+  let r = t.get(view::Role::Tab, label="Details").rect
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  check_eq_i(asked.v, 1, "the tap asks for 1")
+  check_eq_b(lifts(), false, "nothing flies until the choice is taken")
+  // (tapped again, taken 60 ms later)
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.run_for(60.0)
+  seg_idx.set(1)
+  check_eq_b(lifts(), true, "a late commit of the tap must lift its lens")
+  check_eq_i(t.drawn_glass().length(), 0, "and settle")
+  seg_idx.set(2)
+  check_eq_b(lifts(), false, "a change nobody tapped only slides")
+  t.assert_idle()
+}
