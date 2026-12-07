@@ -98,6 +98,7 @@ class Root;
 
 struct A11ySlot {
   HWND win = NULL;
+  uint64_t generation = 1;
   std::unordered_map<int, Node> nodes;
   int focused = 0;
   bool asked = false;
@@ -205,14 +206,17 @@ void ask_text(int wid, const Node *n, LPCWSTR text) {
   mb_post("a11y", j.data(), j.size(), NULL, 0);
 }
 
-double scale_now() { return mb_app_scale(); }
+double scale_for(int wid) {
+  double s = mb_app_scale_for(wid);
+  return s > 0 ? s : 1.0;
+}
 
 // a node's rectangle on the screen (pixels)
 UiaRect screen_rect(int wid, const Node *n) {
   POINT o = {0, 0};
   HWND w = slot_of(wid).win;
   if (w) ClientToScreen(w, &o);
-  double s = scale_now(), x, y;
+  double s = scale_for(wid), x, y;
   place_of(wid, n, &x, &y);
   return {o.x + x * s, o.y + y * s, n->w * s, n->h * s};
 }
@@ -275,9 +279,11 @@ class Item : public IRawElementProviderSimple,
 
  public:
   const int wid;
+  const uint64_t gen;
   const int id;
-  explicit Item(int wid, int id) : wid(wid), id(id) {}
-  const Node *node() const { return node_of(wid, id); }
+  explicit Item(int wid, uint64_t gen, int id) : wid(wid), gen(gen), id(id) {}
+  bool alive() const { return wid >= 0 && wid < MB_WINS && g_a11y[wid].generation == gen; }
+  const Node *node() const { return alive() ? node_of(wid, id) : nullptr; }
 
   // IUnknown
   ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
@@ -406,10 +412,12 @@ class Item : public IRawElementProviderSimple,
   // IRawElementProviderFragment
   HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection d, IRawElementProviderFragment **out) override;
   HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY **out) override {
-    int rid[] = {UiaAppendRuntimeId, wid, id};
-    *out = SafeArrayCreateVector(VT_I4, 0, 3);
+    *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    int rid[] = {UiaAppendRuntimeId, wid, (int)(gen & 0x7fffffffULL), id};
+    *out = SafeArrayCreateVector(VT_I4, 0, 4);
     if (!*out) return E_OUTOFMEMORY;
-    for (LONG i = 0; i < 3; i++) SafeArrayPutElement(*out, &i, &rid[i]);
+    for (LONG i = 0; i < 4; i++) SafeArrayPutElement(*out, &i, &rid[i]);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect *r) override {
@@ -420,6 +428,7 @@ class Item : public IRawElementProviderSimple,
   }
   HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY **out) override {
     *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE SetFocus() override {
@@ -568,7 +577,9 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
 
  public:
   const int wid;
-  explicit Root(int wid) : wid(wid) {}
+  const uint64_t gen;
+  explicit Root(int wid, uint64_t gen) : wid(wid), gen(gen) {}
+  bool alive() const { return wid >= 0 && wid < MB_WINS && g_a11y[wid].generation == gen; }
   ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
   ULONG STDMETHODCALLTYPE Release() override {
     LONG r = InterlockedDecrement(&refs);
@@ -595,19 +606,24 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
   }
   HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID, IUnknown **out) override {
     *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID p, VARIANT *v) override {
     v->vt = VT_EMPTY;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     if (p == UIA_FrameworkIdPropertyId) put_bstr(v, L"mbui");
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple **out) override {
+    *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     return UiaHostProviderFromHwnd(slot_of(wid).win, out);
   }
   // IRawElementProviderFragment
   HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection d, IRawElementProviderFragment **out) override {
     *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     std::vector<int> tops = shown_kids(wid, 0);
     if (tops.empty()) return S_OK;
     if (d == NavigateDirection_FirstChild) *out = fragment_of(tops.front(), wid);
@@ -616,18 +632,26 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
   }
   HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY **out) override {
     *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect *r) override {
     *r = {0, 0, 0, 0};
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY **out) override {
     *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE SetFocus() override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetFocus() override {
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot **out) override {
+    *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     *out = this;
     AddRef();
     return S_OK;
@@ -635,10 +659,11 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
   // IRawElementProviderFragmentRoot: the node under a point (the smallest that holds it), the one focused
   HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double sx, double sy, IRawElementProviderFragment **out) override {
     *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     A11ySlot &slot = slot_of(wid);
     POINT o = {0, 0};
     if (slot.win) ClientToScreen(slot.win, &o);
-    double s = scale_now(), x = (sx - o.x) / s, y = (sy - o.y) / s, best = -1;
+    double s = scale_for(wid), x = (sx - o.x) / s, y = (sy - o.y) / s, best = -1;
     int at = 0;
     for (auto &kv : slot.nodes) {
       const Node &n = kv.second;
@@ -653,6 +678,8 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment **out) override {
+    *out = NULL;
+    if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     int ef = effective_focus_id(wid);
     *out = ef ? fragment_of(ef, wid) : NULL;
     return S_OK;
@@ -669,7 +696,7 @@ IRawElementProviderFragment *fragment_of(int id, int wid) {
   }
   if (!node_of(wid, id)) return NULL;
   auto it = slot.items.find(id);
-  Item *it2 = it != slot.items.end() ? it->second : (slot.items[id] = new Item(wid, id));
+  Item *it2 = it != slot.items.end() ? it->second : (slot.items[id] = new Item(wid, slot.generation, id));
   it2->AddRef();
   return static_cast<IRawElementProviderFragment *>(it2);
 }
@@ -699,6 +726,7 @@ HRESULT STDMETHODCALLTYPE Item::Navigate(NavigateDirection d, IRawElementProvide
 
 HRESULT STDMETHODCALLTYPE Item::get_FragmentRoot(IRawElementProviderFragmentRoot **out) {
   *out = NULL;
+  if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
   A11ySlot &slot = slot_of(wid);
   if (!slot.root) return UIA_E_ELEMENTNOTAVAILABLE;
   return slot.root->QueryInterface(IID_PPV_ARGS(out));
@@ -1028,7 +1056,7 @@ int mb_a11y_object(void *hwnd, uintptr_t wp, intptr_t lp, intptr_t *r) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   A11ySlot &slot = g_a11y[wid];
   slot.win = (HWND)hwnd;
-  if (!slot.root) slot.root = new Root(wid);
+  if (!slot.root) slot.root = new Root(wid, slot.generation);
   if (!slot.asked) {
     slot.asked = true;
     mb_app_wake();
@@ -1040,6 +1068,10 @@ int mb_a11y_object(void *hwnd, uintptr_t wp, intptr_t lp, intptr_t *r) {
 void mb_a11y_forget(int wid) {
   if (wid < 0 || wid >= MB_WINS) return;
   A11ySlot &slot = g_a11y[wid];
+  // Bump the surface-instance generation first so any COM client still holding
+  // an old Root or Item reference for this slot immediately observes
+  // UIA_E_ELEMENTNOTAVAILABLE even if a new surface later reuses `wid` and node IDs.
+  slot.generation++;
   for (auto &kv : slot.items) kv.second->Release();
   slot.items.clear();
   slot.nodes.clear();

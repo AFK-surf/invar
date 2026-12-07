@@ -19,12 +19,18 @@ static inline size_t Moonbit_array_length(moonbit_string_t) { return g_test_str_
 
 static std::vector<std::string> g_posted;
 static int g_test_wid = 0;
+static double g_test_scales[32] = {1.0, 1.0, 1.0};
 extern "C" {
 void mb_post(const char *channel, const char *json, size_t len, const uint8_t *, size_t) {
   g_posted.push_back(std::string(channel) + ":" + std::string(json, len));
 }
 int mb_app_wid(void) { return g_test_wid; }
-double mb_app_scale(void) { return 1.0; }
+double mb_app_scale(void) {
+  return (g_test_wid >= 0 && g_test_wid < 32 && g_test_scales[g_test_wid] > 0) ? g_test_scales[g_test_wid] : 1.0;
+}
+double mb_app_scale_for(int wid) {
+  return (wid >= 0 && wid < 32 && g_test_scales[wid] > 0) ? g_test_scales[wid] : 1.0;
+}
 void mb_app_call(void (*fn)(void *), void *arg) {
   if (fn) fn(arg);
 }
@@ -180,7 +186,7 @@ int main() {
 
   // 5. Active descendant: Root::GetFocus() and HasKeyboardFocus resolve to active option 15 (single focus)
   slot_of(0).focused = 10;
-  Root *test_root = new Root(0);
+  Root *test_root = new Root(0, slot_of(0).generation);
   IRawElementProviderFragment *got_focus = NULL;
   if (FAILED(test_root->GetFocus(&got_focus)) || !got_focus)
     return fail("Root::GetFocus() must return active descendant fragment");
@@ -266,6 +272,134 @@ int main() {
   mb_a11y_forget(2);
   g_test_wid = 0;
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA)\n");
+  // 7. Surface slot reuse lifetime: client holds old Root + Invoke COM refs across
+  // mb_a11y_forget(2) and new surface B reusing wid=2 & same node id=20. Old refs MUST
+  // return UIA_E_ELEMENTNOTAVAILABLE with 0 actions posted to B, while B's refs work!
+  g_test_wid = 2;
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"400" + sep + L"300" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"20\n" +
+      L"N" + sep + L"20" + sep + L"Button" + sep + sep + L"10" + sep + L"20" + sep + L"100" + sep + L"30" + sep +
+      L"OldOverlayAction" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"301" + sep + L"\n");
+  Root *old_root = new Root(2, slot_of(2).generation);
+  slot_of(2).root = old_root;
+  old_root->AddRef();  // client retains a COM ref across surface destruction!
+  IRawElementProviderFragment *old_frag = fragment_of(20, 2);
+  if (!old_frag) return fail("test 7: missing old surface A button fragment");
+  IInvokeProvider *old_inv = NULL;
+  if (FAILED(old_frag->QueryInterface(IID_PPV_ARGS(&old_inv))) || !old_inv)
+    return fail("test 7: missing old surface A InvokePattern");
+
+  // Destroy surface A and reuse the exact same slot wid=2 and node id=20 for surface B.
+  mb_a11y_forget(2);
+  g_test_wid = 2;
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"400" + sep + L"300" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"20\n" +
+      L"N" + sep + L"20" + sep + L"Button" + sep + sep + L"10" + sep + L"20" + sep + L"100" + sep + L"30" + sep +
+      L"NewOverlayAction" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"402" + sep + L"\n");
+  Root *new_root = new Root(2, slot_of(2).generation);
+  slot_of(2).root = new_root;
+
+  g_posted.clear();
+  IRawElementProviderFragment *stale_child = NULL;
+  HRESULT hr_stale_nav = old_root->Navigate(NavigateDirection_FirstChild, &stale_child);
+  if (hr_stale_nav != UIA_E_ELEMENTNOTAVAILABLE || stale_child != NULL)
+    return fail("test 7: stale Root::Navigate must return UIA_E_ELEMENTNOTAVAILABLE", hr_stale_nav);
+  IRawElementProviderFragment *stale_hit = NULL;
+  HRESULT hr_stale_pt = old_root->ElementProviderFromPoint(50.0, 35.0, &stale_hit);
+  if (hr_stale_pt != UIA_E_ELEMENTNOTAVAILABLE || stale_hit != NULL)
+    return fail("test 7: stale Root::ElementProviderFromPoint must return UIA_E_ELEMENTNOTAVAILABLE", hr_stale_pt);
+  HRESULT hr_stale_inv = old_inv->Invoke();
+  if (hr_stale_inv != UIA_E_ELEMENTNOTAVAILABLE)
+    return fail("test 7: stale Item::Invoke must return UIA_E_ELEMENTNOTAVAILABLE", hr_stale_inv);
+  if (!g_posted.empty()) return fail("test 7: stale Item::Invoke must dispatch 0 actions to surface B");
+  SAFEARRAY *stale_rid = NULL;
+  HRESULT hr_stale_rid = old_frag->GetRuntimeId(&stale_rid);
+  if (hr_stale_rid != UIA_E_ELEMENTNOTAVAILABLE || stale_rid != NULL)
+    return fail("test 7: stale Item::GetRuntimeId must return UIA_E_ELEMENTNOTAVAILABLE", hr_stale_rid);
+
+  // Surface B's own Root & Item must navigate and Invoke cleanly.
+  IRawElementProviderFragment *new_child = NULL;
+  if (FAILED(new_root->Navigate(NavigateDirection_FirstChild, &new_child)) || !new_child)
+    return fail("test 7: surface B Root::Navigate must return new child");
+  IInvokeProvider *new_inv = NULL;
+  if (FAILED(new_child->QueryInterface(IID_PPV_ARGS(&new_inv))) || !new_inv)
+    return fail("test 7: surface B InvokePattern missing");
+  if (FAILED(new_inv->Invoke())) return fail("test 7: surface B Invoke failed");
+  if (g_posted.size() != 1 || g_posted[0].find("\"wid\":2") == std::string::npos ||
+      g_posted[0].find("\"id\":402") == std::string::npos)
+    return fail("test 7: surface B Invoke must post wid=2 & id=402");
+  new_inv->Release();
+  new_child->Release();
+  old_inv->Release();
+  old_frag->Release();
+  old_root->Release();
+  mb_a11y_forget(2);
+
+  // 8. Multi-DPI per-window UIA bounding rect & ElementProviderFromPoint:
+  // wid=1 runs at 100% (1.0) and is active; wid=2 runs at 150% (1.5).
+  // Querying wid=2 while active wid=1 MUST use 1.5x scale in BOTH directions!
+  g_test_scales[1] = 1.0;
+  g_test_scales[2] = 1.5;
+  g_test_wid = 1;
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"300" + sep + L"200" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"30\n" +
+      L"N" + sep + L"30" + sep + L"Button" + sep + sep + L"20" + sep + L"40" + sep + L"100" + sep + L"30" + sep +
+      L"Btn100" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"501" + sep + L"\n");
+  g_test_wid = 2;
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"300" + sep + L"200" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"30\n" +
+      L"N" + sep + L"30" + sep + L"Button" + sep + sep + L"20" + sep + L"40" + sep + L"100" + sep + L"30" + sep +
+      L"Btn150" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"502" + sep + L"\n");
+  Root *dpi_root1 = new Root(1, slot_of(1).generation);
+  Root *dpi_root2 = new Root(2, slot_of(2).generation);
+  slot_of(1).root = dpi_root1;
+  slot_of(2).root = dpi_root2;
+
+  // Keep active slot at wid=1 (1.0x) while querying wid=2 (1.5x)!
+  g_test_wid = 1;
+  IRawElementProviderFragment *f_dpi1 = fragment_of(30, 1);
+  IRawElementProviderFragment *f_dpi2 = fragment_of(30, 2);
+  if (!f_dpi1 || !f_dpi2) return fail("test 8: missing DPI fragments");
+  UiaRect r1 = {}, r2 = {};
+  if (FAILED(f_dpi1->get_BoundingRectangle(&r1)) || FAILED(f_dpi2->get_BoundingRectangle(&r2)))
+    return fail("test 8: get_BoundingRectangle failed");
+  if (fabs(r1.left - 20.0) > 0.5 || fabs(r1.top - 40.0) > 0.5 || fabs(r1.width - 100.0) > 0.5 ||
+      fabs(r1.height - 30.0) > 0.5)
+    return fail("test 8: wid=1 (1.0x) bounding rect mismatch");
+  if (fabs(r2.left - 30.0) > 0.5 || fabs(r2.top - 60.0) > 0.5 || fabs(r2.width - 150.0) > 0.5 ||
+      fabs(r2.height - 45.0) > 0.5)
+    return fail("test 8: wid=2 (1.5x) bounding rect must scale by 1.5 even when active wid=1 is 1.0x");
+  // Center of wid=2 button in physical px is (30+75, 60+22.5) = (105, 82.5);
+  // under wrong 1.0x scale that would map to logical (105, 82.5) which is OUTSIDE y=[40, 70)!
+  IRawElementProviderFragment *hit2 = NULL;
+  if (FAILED(dpi_root2->ElementProviderFromPoint(105.0, 82.5, &hit2)) || !hit2)
+    return fail("test 8: wid=2 ElementProviderFromPoint at 1.5x center missed button");
+  IRawElementProviderSimple *hit2_s = NULL;
+  hit2->QueryInterface(IID_PPV_ARGS(&hit2_s));
+  VARIANT hit2_name;
+  VariantInit(&hit2_name);
+  if (!hit2_s || FAILED(hit2_s->GetPropertyValue(UIA_NamePropertyId, &hit2_name)) || hit2_name.vt != VT_BSTR ||
+      wcscmp(hit2_name.bstrVal, L"Btn150") != 0)
+    return fail("test 8: wid=2 ElementProviderFromPoint did not resolve to Btn150");
+  VariantClear(&hit2_name);
+  hit2_s->Release();
+  hit2->Release();
+  f_dpi1->Release();
+  f_dpi2->Release();
+  mb_a11y_forget(1);
+  mb_a11y_forget(2);
+  g_test_scales[1] = 1.0;
+  g_test_scales[2] = 1.0;
+  g_test_wid = 0;
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale)\n");
   return 0;
 }

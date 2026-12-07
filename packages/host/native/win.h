@@ -241,6 +241,7 @@ void mb_win_badge_closed(void *hwnd);
 // the run's first window (HWND: its life, its notifications), and the scale (pixels per point) of the window in place
 void *mb_app_hwnd(void);
 double mb_app_scale(void);
+double mb_app_scale_for(int wid);
 // the window of the run in place now (0 the first: drawn, or handing input), its HWND; window `wid`'s HWND (NULL:
 // not open)
 int mb_app_wid(void);
