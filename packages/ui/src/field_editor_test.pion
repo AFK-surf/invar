@@ -1,3 +1,4 @@
+import "signals"
 import "utf16"
 // End-to-end integration tests for `ui::Field` backed by upstream `EditorState`:
 // multi-line wrapping + Up/Down preferred_x, CJK + Emoji ZWJ deletion without UTF-8 corruption,
@@ -220,5 +221,81 @@ test "field_editor 07: focused multi-line caret renders at true line y > d.y + 1
   }
   debug_assert(sc.ninst > 0, "focused multi-line caret emitted scene instances")
   debug_assert(found_caret, "focused multi-line caret must render on line 3 at y > d.y + 15.0")
+  t.dispose()
+}
+
+test "field_editor 08: Field::size_at matches laid-out ui::field height with look, sets, and composing" {
+  // look replaces `[` and `]` with zero-width space `\u{200B}`, making displayed text narrower than raw text.
+  let hide_brackets = fn(s : String) -> (String, Array[(Int, Int, Int64)]) {
+    let sb = StringBuilder()
+    let n = utf16::len(s)
+    for i in 0..<n {
+      let cu = utf16::code_unit_at(s, i).to_int()
+      if cu == 91 || cu == 93 {
+        sb.write_char('\u{200B}')
+      } else {
+        sb.write_string(utf16::clamped_view(s, start=i, end=i + 1))
+      }
+    }
+    (sb.to_string(), [])
+  }
+  let raw_one = "Hi [@LongMentionTitle] end"
+  let fld = Field::new(text=raw_one)
+  let field_view : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  // Pick a width where displayed text (`Hi @LongMentionTitle end`) fits on 1 line,
+  // while raw text (`Hi [@LongMentionTitle] end`) would wrap to 2 lines.
+  let probe_t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=5, font_size=15.0, line=24.0, trim=true, look=hide_brackets)
+  })
+  probe_t.frame(ms=16.0)
+  let (raw_w, _) = fld.laid(font_size=15.0, line=24.0, max_lines=5, trim=true).size(None)
+  let (shown_w, _) = fld.size_at(None, font_size=15.0, line=24.0, max_lines=5, trim=true)
+  probe_t.dispose()
+  debug_assert(shown_w < raw_w - 1.0, "look-transformed text must be strictly narrower than raw text: shown=\{shown_w}, raw=\{raw_w}")
+  let edge_w = (shown_w + raw_w) / 2.0
+
+  let fld2 = Field::new(text=raw_one)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(edge_w)))
+      field_view.v = Some(field(b, fld2, max_lines=5, font_size=15.0, line=24.0, trim=true, look=hide_brackets))
+    })
+  })
+  t.frame(ms=16.0)
+  let fv = match field_view.v {
+    Some(v) => v
+    None => panic("missing field view")
+  }
+  let (_, raw_h) = fld2.laid(font_size=15.0, line=24.0, max_lines=5, trim=true).size(Some(edge_w))
+  let (_, exact_h) = fld2.size_at(Some(edge_w), font_size=15.0, line=24.0, max_lines=5, trim=true)
+  let actual_h = fv.placed_now().3
+  debug_assert(raw_h > actual_h + 10.0, "raw FieldLaid::size should falsely wrap to 2 lines at edge_w")
+  debug_assert((exact_h - actual_h).abs() < 0.01, "Field::size_at (\{exact_h}) must match placed height (\{actual_h}) with look")
+
+  // Composing text at caret pushing past edge_w must agree with placed height.
+  fld2.focus()
+  let end_pos = utf16::len(fld2.text())
+  fld2.pick(end_pos, end_pos)
+  view_text(1, "WWWW")
+  let (_, comp_h) = fld2.size_at(Some(edge_w), font_size=15.0, line=24.0, max_lines=5, trim=true)
+  t.frame(ms=16.0)
+  let actual_comp_h = fv.placed_now().3
+  debug_assert(actual_comp_h > actual_h + 10.0, "composing text should wrap to 2 lines")
+  debug_assert((comp_h - actual_comp_h).abs() < 0.01, "Field::size_at (\{comp_h}) must match placed height (\{actual_comp_h}) while composing")
+
+  // Field::sets bold stretches must also be reflected by Field::size_at.
+  view_text(1, "")
+  fld2.sets(fn(s) {
+    [WordsSet::{ from: 0, to: utf16::len(s), weight: 700, style: 0, color: 0L, ground: 0L, strike: false, leads: false }]
+  })
+  fld2.set("WWWWWWWWWWWW")
+  t.frame(ms=16.0)
+  let (plain_w, _) = fld2.laid(font_size=15.0, line=24.0, max_lines=5, trim=true).size(None)
+  let (bold_w, _) = fld2.size_at(None, font_size=15.0, line=24.0, max_lines=5, trim=true)
+  let (_, bold_h_edge) = fld2.size_at(Some(plain_w + 0.5), font_size=15.0, line=24.0, max_lines=5, trim=true)
+  let (_, plain_h_edge) = fld2.laid(font_size=15.0, line=24.0, max_lines=5, trim=true).size(Some(plain_w + 0.5))
+  if bold_w > plain_w + 1.0 {
+    debug_assert(bold_h_edge > plain_h_edge + 10.0, "Field::size_at must wrap wider bold sets when raw size does not")
+  }
   t.dispose()
 }
