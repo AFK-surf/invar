@@ -4824,7 +4824,10 @@ static uint32_t dxgi3_trim_count = 0;
 // transient shape-segment & layer vertex buffers, every hidden/minimized window's canvas/vbuf/swapchain, and
 // IDXGIDevice3::Trim() once no window remains visible on screen. `hiding_hwnd` (if non-NULL) is treated as hidden
 // even when WS_VISIBLE has not been cleared yet (Win32 sends WM_SHOWWINDOW(FALSE) before clearing WS_VISIBLE).
-void mb_render_trim_window(void *hiding_hwnd) {
+// When `force_all` is non-zero (display off / session locked / system suspended), every window's transient GPU
+// resources (glass/blur/canvas/vbuf/queries) are trimmed and IDXGIDevice3::Trim() runs, while visible non-iconic
+// windows keep their swap chain intact so waking the display never flashes a 16x16 or black frame.
+static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
   if (ctx) {
     // Unbind transient IA/VS/PS/OM slots before releasing COM pointers so D3D11 drops its internal references
     // immediately instead of holding GPU memory until the next frame rebinds those slots.
@@ -4846,7 +4849,7 @@ void mb_render_trim_window(void *hiding_hwnd) {
   layer_vbuf_cap = 0;
   RenderWin *back = rw;
   int any_visible = 0;
-  int any_trimmed = 0;
+  int any_chain_trimmed = 0;
   for (int k = 0; k < MB_WINS; k++) {
     rw = &render_wins[k];
     if (!target_hwnd) {
@@ -4861,11 +4864,10 @@ void mb_render_trim_window(void *hiding_hwnd) {
     }
     int hidden = (hiding_hwnd && target_hwnd == (HWND)hiding_hwnd) || !IsWindowVisible(target_hwnd);
     int iconic = IsIconic(target_hwnd) != 0;
-    if (!hidden && !iconic) {
+    if (!force_all && !hidden && !iconic) {
       any_visible = 1;
       continue;
     }
-    any_trimmed = 1;
     if (ctx) ctx->OMSetRenderTargets(0, NULL, NULL);
     ensure_canvas(0, 0);
     if (vbuf) vbuf->Release(), vbuf = NULL;
@@ -4874,7 +4876,10 @@ void mb_render_trim_window(void *hiding_hwnd) {
     rw->swap_needs_full = 1;
     win_present_retry_reset(rw);
     win_present_busy_free_win(rw);
-    if (chain && dev && ctx && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
+    // Only resize swap chains for hidden/minimized windows; visible non-iconic windows suspended for display-off
+    // or lock keep their last front buffer intact so DWM never flashes a blank/16x16 frame before the wake redraw.
+    if ((hidden || iconic) && chain && dev && ctx && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
+      any_chain_trimmed = 1;
       if (rtv) rtv->Release(), rtv = NULL;
       HRESULT hr_rb = chain->ResizeBuffers(0, 16, 16, DXGI_FORMAT_UNKNOWN, 0);
       if (is_device_lost_hr(hr_rb)) {
@@ -4906,7 +4911,7 @@ void mb_render_trim_window(void *hiding_hwnd) {
     }
   }
   rw = back;
-  if (dcomp && any_trimmed) dcomp->Commit();
+  if (dcomp && any_chain_trimmed) dcomp->Commit();
   if (!any_visible && dev) {
     // Drop in-flight D3D11 timestamp/event queries and reset last_gpu_ms before flushing & trimming so
     // query COM objects are released for zero-GPU residency and no query can straddle Trim()/sleep.
@@ -4925,8 +4930,16 @@ void mb_render_trim_window(void *hiding_hwnd) {
   }
 }
 
+void mb_render_trim_window(void *hiding_hwnd) {
+  win_render_trim_impl(hiding_hwnd, 0);
+}
+
 void mb_render_trim(void) {
-  mb_render_trim_window(NULL);
+  win_render_trim_impl(NULL, 0);
+}
+
+void mb_render_trim_all(void) {
+  win_render_trim_impl(NULL, 1);
 }
 
 static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy) {
@@ -8241,7 +8254,7 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
       }
     }
     if (FAILED(DwmFlush())) {
-      Sleep(1);
+      Sleep(16);
     } else if (beats > 1) {
       LARGE_INTEGER now;
       QueryPerformanceCounter(&now);
