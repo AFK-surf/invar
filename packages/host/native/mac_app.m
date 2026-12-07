@@ -4112,11 +4112,12 @@ static void wake_arm(double at) {
 }
 
 // Whether this run stands for someone looking at it, wherever its window is (a CI runner's is never shown): a scripted,
-// driven, recorded or settled one, a bench's (scripts/textdiff.sh's MBUI_BENCH), one that takes pictures
-// (MBUI_SHOT_DIR) or is given its window (MBUI_WIN). The app as people run it is none of these.
+// driven, recorded, settled or latency-measured one (MBUI_LATENCY), a bench's (scripts/textdiff.sh's MBUI_BENCH), one
+// that takes pictures (MBUI_SHOT_DIR) or is given its window (MBUI_WIN). The app as people run it is none of these.
 static int looked_at_run(void) {
   return script || settle || record_dir || shot_path || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
-         getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD");
+         getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD") ||
+         latency_run();
 }
 
 // A frame for what moves on by the clock that needs only `hz` frames a second (@hostapi.frames_paced, said in the

@@ -8,7 +8,7 @@
 // keyboard nor the front from whoever works on the machine. Events come from a thread of their own at any time within
 // a refresh, onto the main queue as the window server's come onto the main thread, and go to the window as AppKit's do:
 //   type    a key down and up, through the window (sendEvent:, the text system, the field's insertText:), a key every
-//           60 to 140 ms (each frame after a pause), into the field at the point (the run taps it first)
+//           60 to 140 ms (each frame after a pause), into the field at the point (tapped first if no field is focused)
 //   scroll  a trackpad's scroll (a continuous wheel, its phases) at the point, an event every 4 to 12 ms, 60 a gesture,
 //           each gesture the other way
 //   drag    the left button down at the point, moved 3 points up or down an event (30 each way), every 4 to 12 ms
@@ -247,6 +247,18 @@ static int lat_env(const char *name, int dflt) {
   return v && *v ? atoi(v) : dflt;
 }
 
+// Ensure `the_view` is first responder before `type` mode injects keys, and tap `(lat_x, lat_y)`
+// when no field currently holds IME focus so both `latency type <target>` and `tap <target>; latency type` work.
+static void lat_focus_for_type(void) {
+  if (!the_view) return;
+  if (the_view.window) [the_view.window makeFirstResponder:the_view];
+  if (!the_view.imeActive) {
+    lat_mouse(NSEventTypeMouseMoved, lat_x, lat_y);
+    lat_mouse(NSEventTypeLeftMouseDown, lat_x, lat_y);
+    lat_mouse(NSEventTypeLeftMouseUp, lat_x, lat_y);
+  }
+}
+
 static void lat_run(void) {
   int events = lat_env("MBUI_LATENCY_EVENTS", 300), warmup = lat_env("MBUI_LATENCY_WARMUP", 30);
   __block double refresh = 60;
@@ -268,6 +280,8 @@ static void lat_run(void) {
   };
   const char *mode = lat_mode;
   if (strcmp(mode, "type") == 0) {
+    lat_on_main(^{ lat_focus_for_type(); });
+    lat_sleep_ms(200);
     NSString *words = @"the quick brown fox jumps over the lazy dog ";
     while (next()) {
       NSString *c = [words substringWithRange:NSMakeRange(n % words.length, 1)];

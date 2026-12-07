@@ -587,6 +587,108 @@ static void test_fallback_display_link(MBView *v0) {
   CHECK(weakProbe == nil);
 }
 
+static int lat_ptr_count;
+static int32_t lat_ptr_kinds[8];
+static double lat_ptr_xs[8], lat_ptr_ys[8];
+static void lat_test_pointer_cb(int32_t kind, double x, double y, int32_t btn) {
+  (void)btn;
+  if (lat_ptr_count < 8) {
+    lat_ptr_kinds[lat_ptr_count] = kind;
+    lat_ptr_xs[lat_ptr_count] = x;
+    lat_ptr_ys[lat_ptr_count] = y;
+  }
+  lat_ptr_count++;
+}
+
+static void test_mac_latency_type_and_looked_at(MBView *v0) {
+  MBView *saved_view = the_view;
+  void (*saved_ptr)(int32_t, double, double, int32_t) = mb_cb.pointer;
+  BOOL saved_ime = v0.imeActive;
+  double saved_lx = lat_x, saved_ly = lat_y;
+  int saved_asleep = screens_asleep;
+  int saved_seen = window_seen;
+  int saved_win_active = win_active;
+  const char *saved_script = script;
+  int saved_settle = settle;
+  const char *saved_record = record_dir;
+  const char *saved_shot = shot_path;
+
+  the_view = v0;
+  mb_cb.pointer = lat_test_pointer_cb;
+
+  // 1. Unfocused field (`imeActive == NO`): `lat_focus_for_type` makes `the_view` first responder
+  //    and dispatches move + down + up at `(lat_x, lat_y)` so `latency type <target>` focuses the field.
+  [v0.window makeFirstResponder:nil];
+  v0.imeActive = NO;
+  lat_x = 123.5;
+  lat_y = 45.25;
+  lat_ptr_count = 0;
+  lat_focus_for_type();
+  CHECK(v0.window.firstResponder == v0);
+  CHECK(lat_ptr_count >= 2);
+  // Down (kind 0) followed by Up (kind 2) at the target point.
+  BOOL saw_down = NO, saw_up = NO;
+  for (int i = 0; i < lat_ptr_count && i < 8; i++) {
+    if (lat_ptr_kinds[i] == 0 && fabs(lat_ptr_xs[i] - 123.5) < 0.01 && fabs(lat_ptr_ys[i] - 45.25) < 0.01) saw_down = YES;
+    if (lat_ptr_kinds[i] == 2 && fabs(lat_ptr_xs[i] - 123.5) < 0.01 && fabs(lat_ptr_ys[i] - 45.25) < 0.01) saw_up = YES;
+  }
+  CHECK(saw_down && saw_up);
+
+  // 2. Already-focused field (`imeActive == YES`): `lat_focus_for_type` ensures first responder
+  //    without clicking `(lat_x, lat_y)` (prevents bare `latency type` from clicking window center and blurring).
+  [v0.window makeFirstResponder:nil];
+  v0.imeActive = YES;
+  lat_x = 300.0;
+  lat_y = 200.0;
+  lat_ptr_count = 0;
+  lat_focus_for_type();
+  CHECK(v0.window.firstResponder == v0);
+  CHECK(lat_ptr_count == 0);
+
+  // 3. `MBUI_LATENCY=1` alone counts as `looked_at_run()` so frames still present on a locked screen.
+  const char *env_keys[] = {
+      "MBUI_DRIVE", "MBUI_DRIVE_B64", "MBUI_BENCH", "MBUI_SHOT_DIR", "MBUI_WIN", "MBUI_RECORD", "MBUI_LATENCY",
+  };
+  NSString *saved_env[7];
+  for (int i = 0; i < 7; i++) {
+    const char *v = getenv(env_keys[i]);
+    saved_env[i] = v ? [NSString stringWithUTF8String:v] : nil;
+    unsetenv(env_keys[i]);
+  }
+  script = NULL;
+  settle = 0;
+  record_dir = NULL;
+  shot_path = NULL;
+  screens_asleep = 1;
+  window_seen = 0;
+  win_active = 0;
+  CHECK(looked_at_run() == 0);
+  CHECK(sleep_holds_links() == YES);
+  CHECK(active_window_hidden() == 1);
+
+  setenv("MBUI_LATENCY", "1", 1);
+  CHECK(looked_at_run() != 0);
+  CHECK(sleep_holds_links() == NO);
+  CHECK(active_window_hidden() == 0);
+
+  for (int i = 0; i < 7; i++) {
+    if (saved_env[i]) setenv(env_keys[i], saved_env[i].UTF8String, 1);
+    else unsetenv(env_keys[i]);
+  }
+  script = saved_script;
+  settle = saved_settle;
+  record_dir = saved_record;
+  shot_path = saved_shot;
+  screens_asleep = saved_asleep;
+  window_seen = saved_seen;
+  win_active = saved_win_active;
+  lat_x = saved_lx;
+  lat_y = saved_ly;
+  v0.imeActive = saved_ime;
+  mb_cb.pointer = saved_ptr;
+  the_view = saved_view;
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   install_crash_handlers();
@@ -1355,6 +1457,7 @@ int main(void) {
       crash_stage = 8;
       test_multiwindow_phase2a(v0, s0);
       test_fallback_display_link(v0);
+      test_mac_latency_type_and_looked_at(v0);
     }
   }
   crash_stage = 7;
