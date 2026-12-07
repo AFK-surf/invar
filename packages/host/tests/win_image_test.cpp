@@ -703,13 +703,19 @@ int main(void) {
     CHECK(mb_image_srv(big_id) != NULL);
     static int g_evict_notified = 0;
     static int g_evict_target = 0;
+    static int32_t g_evict_state = 0;
     g_evict_notified = 0;
     g_evict_target = big_id;
-    auto evict_cb = [](int kind, int id) {
-      if (kind == 1 && id == g_evict_target) g_evict_notified++;
+    g_evict_state = 0;
+    mb_outside_fn evict_cb = +[](int32_t kind, int32_t id, int32_t state) {
+      if (kind == MB_OUTSIDE_IMAGE && id == g_evict_target) {
+        g_evict_notified++;
+        g_evict_state = state;
+      }
     };
     mb_images_tell(evict_cb);  // drain initial ready notice
     g_evict_notified = 0;
+    g_evict_state = 0;
     g_test_dev_gen++;
     mb_image_device_lost();
     CHECK(mb_host_image_info(big_id, rinfo) == 0);  // stays pending while device is dead
@@ -718,7 +724,7 @@ int main(void) {
     g_test_dev_gen++;
     mb_image_device_restored();
     mb_images_tell(evict_cb);
-    CHECK(g_evict_notified == 1);
+    CHECK(g_evict_notified == 1 && g_evict_state == -2);
     CHECK(mb_host_image_info(big_id, rinfo) == -2);
     mb_host_image_free(big_id);
   }
