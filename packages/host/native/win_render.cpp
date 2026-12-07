@@ -7866,29 +7866,31 @@ static void win_device_teardown(void) {
   atlas_pages_n = 1;
   g_atlas_overwrite_seq++;
   release_pipeline();
+  RenderWin *saved_rw = rw;
   for (int k = 0; k < MB_WINS; k++) {
-    RenderWin *w = &render_wins[k];
-    if (w->canvas_rtv) { w->canvas_rtv->Release(); w->canvas_rtv = NULL; }
-    if (w->canvas) { w->canvas->Release(); w->canvas = NULL; }
-    w->canvas_w = w->canvas_h = w->canvas_ok = 0;
-    if (w->rtv) { w->rtv->Release(); w->rtv = NULL; }
-    if (w->dtarget) w->dtarget->SetRoot(NULL);
-    if (w->dcanvas) w->dcanvas->SetContent(NULL);
-    if (w->droot) { w->droot->RemoveAllVisuals(); w->droot->Release(); w->droot = NULL; }
-    if (w->dunder) { w->dunder->RemoveAllVisuals(); w->dunder->Release(); w->dunder = NULL; }
-    if (w->dcanvas) { w->dcanvas->Release(); w->dcanvas = NULL; }
-    if (w->chain) { w->chain->Release(); w->chain = NULL; }
-    if (w->dtarget) { w->dtarget->Release(); w->dtarget = NULL; }
-    if (w->win_vbuf) { w->win_vbuf->Release(); w->win_vbuf = NULL; }
-    w->win_vbuf_cap = 0;
-    w->chain_w = w->chain_h = 0;
-    w->shown_ok = 0;
-    w->swap_needs_full = 1;
-    w->last_presented = 0;
-    w->commit_owed = 0;
-    w->has_glass = 0;
-    w->dirty_told = w->dirty_whole = w->dirty_n = 0;
+    rw = &render_wins[k];
+    if (canvas_rtv) { canvas_rtv->Release(); canvas_rtv = NULL; }
+    if (canvas) { canvas->Release(); canvas = NULL; }
+    canvas_w = canvas_h = canvas_ok = 0;
+    if (rtv) { rtv->Release(); rtv = NULL; }
+    if (dtarget) dtarget->SetRoot(NULL);
+    if (dcanvas) dcanvas->SetContent(NULL);
+    if (droot) { droot->RemoveAllVisuals(); droot->Release(); droot = NULL; }
+    if (dunder) { dunder->RemoveAllVisuals(); dunder->Release(); dunder = NULL; }
+    if (dcanvas) { dcanvas->Release(); dcanvas = NULL; }
+    if (chain) { chain->Release(); chain = NULL; }
+    if (dtarget) { dtarget->Release(); dtarget = NULL; }
+    if (vbuf) { vbuf->Release(); vbuf = NULL; }
+    vbuf_cap = 0;
+    chain_w = chain_h = 0;
+    rw->shown_ok = 0;
+    rw->swap_needs_full = 1;
+    rw->last_presented = 0;
+    rw->commit_owed = 0;
+    rw->has_glass = 0;
+    dirty_told = dirty_whole = dirty_n = 0;
   }
+  rw = saved_rw;
   if (dcomp) {
     dcomp->Commit();
     dcomp->Release();
@@ -7934,8 +7936,10 @@ static int win_device_rebuild(void) {
         CloseHandle(kinds_thread);
         kinds_thread = NULL;
       }
-      int ow = render_wins[0].fb_w > 0 ? render_wins[0].fb_w : 128;
-      int oh = render_wins[0].fb_h > 0 ? render_wins[0].fb_h : 128;
+      RenderWin *saved_rw = rw;
+      rw = &render_wins[0];
+      int ow = fb_w > 0 ? fb_w : 128;
+      int oh = fb_h > 0 ? fb_h : 128;
       D3D11_TEXTURE2D_DESC td = {};
       td.Width = (UINT)ow;
       td.Height = (UINT)oh;
@@ -7945,12 +7949,13 @@ static int win_device_rebuild(void) {
       td.Usage = D3D11_USAGE_DEFAULT;
       td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
       if (SUCCEEDED(dev->CreateTexture2D(&td, NULL, &off_target)) && off_target &&
-          SUCCEEDED(dev->CreateRenderTargetView(off_target, NULL, &render_wins[0].rtv)) && render_wins[0].rtv) {
-        render_wins[0].fb_w = ow;
-        render_wins[0].fb_h = oh;
+          SUCCEEDED(dev->CreateRenderTargetView(off_target, NULL, &rtv)) && rtv) {
+        fb_w = ow;
+        fb_h = oh;
         off_ok = 0;
         rebuilt = 1;
       }
+      rw = saved_rw;
     }
   } else {
     if (make_any_device() && dev && ctx) {
@@ -7968,11 +7973,10 @@ static int win_device_rebuild(void) {
         RenderWin *saved_rw = rw;
         int any_open = 0, any_ok = 0;
         for (int k = 0; k < MB_WINS; k++) {
-          RenderWin *w = &render_wins[k];
-          HWND h = w->target_hwnd;
+          rw = &render_wins[k];
+          HWND h = target_hwnd;
           if (!h || !IsWindow(h)) continue;
           any_open = 1;
-          rw = w;
           int sw_ok = 0;
           if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
             fb_w = fb_h = 0;
@@ -7984,10 +7988,10 @@ static int win_device_rebuild(void) {
             dxgi_factory->MakeWindowAssociation(h, DXGI_MWA_NO_ALT_ENTER);
             RECT rc = {};
             GetClientRect(h, &rc);
-            int pw = rc.right > 0 ? (int)rc.right : (w->fb_w > 0 ? w->fb_w : 1);
-            int ph = rc.bottom > 0 ? (int)rc.bottom : (w->fb_h > 0 ? w->fb_h : 1);
-            mb_render_set_size(pw, ph, w->vw, w->vh, w->vscale);
-            if (w->rtv) any_ok = 1;
+            int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
+            int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
+            mb_render_set_size(pw, ph, vw, vh, vscale);
+            if (rtv) any_ok = 1;
           }
         }
         rw = saved_rw;
