@@ -2610,6 +2610,8 @@ int main(void) {
         gl_layer_destroy(LOOM_C);
         gl_f16_rt_ok = saved_f16_ok;
         CHECK(glGetError() == GL_NO_ERROR);
+        CHECK(mb_render_take_gpu_error() == 1);
+        CHECK(mb_render_take_gpu_error() == 0);
         if (failed == f0) {
           printf("gles_render: custom_shader_f16_oom_guard ok\n");
         }
@@ -3695,6 +3697,29 @@ int main(void) {
           printf("gles_render: prog_blur_invalidate_guard_and_budget_reuse ok\n");
         }
       }
+    }
+  }
+
+  // Wave G4: mb_render_trim() releases transient glass/blur/readback/canvas/segs_tex VRAM and subsequent frames
+  // rebuild cleanly with zero GL errors; mb_render_take_gpu_error() reports & clears sticky OOM without glGetError().
+  {
+    int f0 = failed;
+    int saved_off = offscreen;
+    offscreen = 0;
+    ensure_canvas();
+    CHECK(canvas_fb != 0 && canvas_tex != 0);
+    mb_render_trim();
+    CHECK(canvas_fb == 0 && canvas_tex == 0 && canvas_ok == 0);
+    CHECK(lv[0].t == 0 && read_fb == 0 && segs_tex == 0);
+    offscreen = saved_off;
+    int err_before = gl_error_checks;
+    CHECK(mb_render_take_gpu_error() == 0);
+    gl_oom_seen = 1;
+    CHECK(mb_render_take_gpu_error() == 1);
+    CHECK(mb_render_take_gpu_error() == 0);
+    CHECK(gl_error_checks == err_before);
+    if (failed == f0) {
+      printf("gles_render: trim_and_gpu_error_flags ok\n");
     }
   }
 

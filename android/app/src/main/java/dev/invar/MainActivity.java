@@ -377,9 +377,15 @@ public class MainActivity extends Activity {
      * as the view paused (onStop); on it, a frame with glass makes its textures again as it is drawn.
      */
     @Override
+    @SuppressWarnings("deprecation")
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= TRIM_MEMORY_RUNNING_LOW && mbView != null) mbView.trim();
+        if (mbView == null) return;
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL) {
+            mbView.trimOnCriticalMemory();
+        } else if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            mbView.trim();
+        }
     }
 
     @Override

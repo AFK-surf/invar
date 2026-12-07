@@ -2568,6 +2568,13 @@ static float *fbuf;
 // to read (u_segs): a float texture of SEGS_ROW fours a row (136 instances' 15), as many rows as they take
 #define SEGS_ROW 2040
 static GLuint segs_tex;
+static int gl_oom_seen;
+static int gl_oom_trim_pending;
+
+static void gl_record_oom(void);
+static void gl_finish_oom_trim(void);
+static void gl_drain_errors(void);
+int mb_render_take_gpu_error(void);
 static int segs_rows;
 // the pieces segs_tex holds (as they were uploaded): a frame whose pieces are the same (a part drawn again, a mark's
 // look moving on) uploads none, the texture the GPU may still be drawing the last frame from not written again
@@ -3337,6 +3344,7 @@ static GLuint gl_atlas_make_init(int colour, int max_2d, int max_3d) {
       }
       return t;
     }
+    if (err == GL_OUT_OF_MEMORY) gl_oom_seen = 1;
     if (first_err == GL_NO_ERROR) first_err = err;
     glDeleteTextures(1, &t);
     side = mb_atlas_side_fallback(side, max_3d);
@@ -3366,7 +3374,9 @@ static int gl_atlas_pages(int colour, int n) {
   if (n < 1) return 0;
   for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
   GLuint t = gl_atlas_make(c, n);
-  if (glGetError() != GL_NO_ERROR) {
+  GLenum make_err = glGetError();
+  if (make_err != GL_NO_ERROR) {
+    if (make_err == GL_OUT_OF_MEMORY) gl_record_oom();
     glDeleteTextures(1, &t);
     gl_atlas_fail_most[c] = gl_atlas_have[c];
     return 0;
@@ -3395,7 +3405,9 @@ static int gl_atlas_pages(int colour, int n) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read_was);
     glDeleteFramebuffers(1, &fb);
   }
-  if (!copied || glGetError() != GL_NO_ERROR) {
+  GLenum copy_err = glGetError();
+  if (!copied || copy_err != GL_NO_ERROR) {
+    if (copy_err == GL_OUT_OF_MEMORY) gl_record_oom();
     if (!copied) LOG("atlas %d: page not readable, kept at %d pages", c, gl_atlas_have[c]);
     glDeleteTextures(1, &t);
     gl_atlas_fail_most[c] = gl_atlas_have[c];
@@ -3440,6 +3452,8 @@ static void gl_setup(void) {
   segs_tex = 0;
   segs_rows = 0;
   segs_had_n = 0;
+  gl_oom_seen = 0;
+  gl_oom_trim_pending = 0;
   glass_lost();
   canvas_lost();
   glGenVertexArrays(1, &vao);
@@ -3774,6 +3788,7 @@ static int ensure_blur_layer(int depth, int tw, int th) {
       glDeleteTextures(1, &bl_lv[depth].t);
       glDeleteFramebuffers(1, &bl_lv[depth].fb);
       bl_lv[depth] = (level){0};
+      gl_drain_errors();
     }
   }
   return bl_lv[depth].t != 0 && bl_lv[depth].fb != 0;
@@ -3829,6 +3844,7 @@ static void ensure_canvas(void) {
     glDeleteFramebuffers(1, &canvas_fb);
     glDeleteTextures(1, &canvas_tex);
     canvas_fb = canvas_tex = 0;
+    gl_drain_errors();
   }
 }
 
@@ -6672,14 +6688,15 @@ static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
   glGetIntegerv(GL_PACK_ALIGNMENT, &prev_align);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, L->fb);
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  while (glGetError() != GL_NO_ERROR) {}
+  gl_drain_errors();
 
   int ok = 0;
   if (L->is_f16) {
     float *tmp = (float *)malloc(need * sizeof(float));
     if (tmp) {
       glReadPixels(0, 0, w, h, GL_RGBA, GL_FLOAT, tmp);
-      if (glGetError() == GL_NO_ERROR) {
+      GLenum rerr = glGetError();
+      if (rerr == GL_NO_ERROR) {
         for (int y = 0; y < h; y++) {
           const float *s = tmp + (size_t)(h - 1 - y) * row_bytes;
           uint8_t *d = out + (size_t)y * row_bytes;
@@ -6689,6 +6706,8 @@ static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
           }
         }
         ok = 1;
+      } else if (rerr == GL_OUT_OF_MEMORY) {
+        gl_record_oom();
       }
       free(tmp);
     }
@@ -6696,11 +6715,14 @@ static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
     uint8_t *tmp = (uint8_t *)malloc(need);
     if (tmp) {
       glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
-      if (glGetError() == GL_NO_ERROR) {
+      GLenum rerr = glGetError();
+      if (rerr == GL_NO_ERROR) {
         for (int y = 0; y < h; y++) {
           memcpy(out + (size_t)y * row_bytes, tmp + (size_t)(h - 1 - y) * row_bytes, row_bytes);
         }
         ok = 1;
+      } else if (rerr == GL_OUT_OF_MEMORY) {
+        gl_record_oom();
       }
       free(tmp);
     }
@@ -6794,6 +6816,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
       glDeleteTextures(1, &L->tex);
       L->fb = L->tex = 0;
       glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+      gl_drain_errors();
       return 0;
     }
     L->pw = pw;
@@ -7043,7 +7066,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
     L->is_f16 = 0;
     int got_ok = 0;
     if (want_f16) {
-      while (glGetError() != GL_NO_ERROR) {}
+      gl_drain_errors();
       glGenTextures(1, &L->tex);
       glBindTexture(GL_TEXTURE_2D, L->tex);
       glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, pw, ph);
@@ -7087,7 +7110,8 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
         if (L->fb) glDeleteFramebuffers(1, &L->fb);
         if (L->tex) glDeleteTextures(1, &L->tex);
         L->fb = L->tex = 0;
-        while (glGetError() != GL_NO_ERROR) {}
+        if (f16_saw_oom) gl_record_oom();
+        gl_drain_errors();
       }
     }
     if (!got_ok) {
@@ -7106,6 +7130,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
         glDeleteTextures(1, &L->tex);
         L->fb = L->tex = 0;
         glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+        gl_drain_errors();
         return 0;
       }
       L->is_f16 = 0;
@@ -7314,24 +7339,23 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
   if (offscreen) {
     draw_parts(target_fb, canvas_ok);
     canvas_ok = 1;
-    return;
-  }
-  if (!dirty_told || dirty_whole || pictures_missing) {
+  } else if (!dirty_told || dirty_whole || pictures_missing) {
     dirty_told = dirty_whole = dirty_n = 0;
     canvas_ok = 0;
     draw_into(target_fb, 0);
     pictures_missing = encode_missing;
-    return;
+  } else {
+    ensure_canvas();
+    if (!canvas_fb) {
+      dirty_told = dirty_whole = dirty_n = 0;
+      draw_into(target_fb, 0);
+    } else {
+      draw_parts(canvas_fb, canvas_ok);
+      canvas_ok = 1;
+      canvas_shown();
+    }
   }
-  ensure_canvas();
-  if (!canvas_fb) {
-    dirty_told = dirty_whole = dirty_n = 0;
-    draw_into(target_fb, 0);
-    return;
-  }
-  draw_parts(canvas_fb, canvas_ok);
-  canvas_ok = 1;
-  canvas_shown();
+  gl_finish_oom_trim();
 }
 
 // The canvas onto the surface (target_fb), whole.
@@ -7370,12 +7394,55 @@ static void draw_kept_read(void) {
   glBindFramebuffer(GL_FRAMEBUFFER, read_fb);
 }
 
-// What drawing holds beyond what frames need given back (the window hidden, the app put away; its context current):
-// glass's textures and the read back's framebuffer. A frame after makes what it needs again as it draws.
-void mb_render_trim(void) {
+// Records sticky GL_OUT_OF_MEMORY; actual VRAM eviction is deferred to frame boundary (gl_finish_oom_trim)
+// so a mid-frame allocation failure never deletes an active outer blur-layer FBO or glass texture in flight.
+static void gl_record_oom(void) {
+  gl_oom_seen = 1;
+  gl_oom_trim_pending = 1;
+}
+
+static void gl_finish_oom_trim(void) {
+  if (!gl_oom_trim_pending) return;
+  gl_oom_trim_pending = 0;
   glass_free();
   blur_layers_free();
   glass_idle_frames = 0;
+  canvas_ok = 0;
+}
+
+// Drains GLES error queue on allocation/FBO failure paths only (never called on healthy per-frame draws, keeping
+// scroll_blur at 0 glGetError driver syncs) and captures GL_OUT_OF_MEMORY.
+static void gl_drain_errors(void) {
+  int saw_oom = 0;
+  for (int i = 0; i < 16; i++) {
+    GLenum err = glGetError();
+    if (err == GL_NO_ERROR) break;
+    if (err == GL_OUT_OF_MEMORY) saw_oom = 1;
+  }
+  if (saw_oom) gl_record_oom();
+}
+
+// Reads and clears sticky allocation-site OOM flag (1 = GL_OUT_OF_MEMORY seen) without calling glGetError().
+int mb_render_take_gpu_error(void) {
+  gl_finish_oom_trim();
+  int oom = gl_oom_seen ? 1 : 0;
+  gl_oom_seen = 0;
+  return oom;
+}
+
+// What drawing holds beyond what frames need given back (the window hidden, the app put away; its context current):
+// glass's textures and the read back's framebuffer. A frame after makes what it needs again as it draws.
+void mb_render_trim(void) {
+  gl_oom_trim_pending = 0;
+  glass_free();
+  blur_layers_free();
+  glass_idle_frames = 0;
+  if (segs_tex) {
+    glDeleteTextures(1, &segs_tex);
+    segs_tex = 0;
+    segs_rows = 0;
+    segs_had_n = 0;
+  }
   if (read_fb) {
     glDeleteFramebuffers(1, &read_fb);
     glDeleteTextures(1, &read_tex);
@@ -7392,6 +7459,7 @@ void mb_render_trim(void) {
     canvas_ok = 0;
     dirty_told = dirty_whole = dirty_n = 0;
   }
+  glFlush();
 }
 
 // That frame's pixels in the rectangle x, y, w × h (from the top left) into `out` as RGBA, premultiplied, rows from
@@ -8410,6 +8478,7 @@ static int gl_offscreen(double w, double h, double scale) {
       off_fb = off_tex = 0;
       off_pw = off_ph = 0;
       target_fb = 0;
+      gl_drain_errors();
       return 0;
     }
     off_pw = pw;

@@ -578,7 +578,10 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_setShaderCacheDir(JNIEnv *env, jcla
 
 // (GL thread) whether the context was made anew under a drawing set up before (its textures lost: the app's thread
 // told by MBView, MBText.reset and Native.imagesUntold)
+static int64_t oom_solid_until_ns;
+
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jclass c) {
+  __atomic_store_n(&oom_solid_until_ns, 0, __ATOMIC_RELAXED);
   gl_setup();
   return images_lost(env) ? JNI_TRUE : JNI_FALSE;
 }
@@ -596,12 +599,24 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint 
 JNIEXPORT void JNICALL Java_dev_invar_Native_overOther(JNIEnv *env, jclass c, jboolean on) { over_other = on ? 1 : 0; }
 
 // The device slowed for its heat (MainActivity's thermal listener: PowerManager's status moderate or worse; main thread),
-// read as a frame begins (@hostapi.thermal_throttled: glass drawn solid)
+// or recovering from a GL_OUT_OF_MEMORY allocation failure (GL thread sets a bounded monotonic deadline so the next
+// frame switches glass to solid immediately without faking dropped frames), read as a frame begins
+// (@hostapi.thermal_throttled: glass drawn solid).
 static volatile int thermal_hot;
+
+static int64_t android_monotonic_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_thermal(JNIEnv *env, jclass c, jboolean hot) { thermal_hot = hot ? 1 : 0; }
 
-int32_t mb_host_thermal_throttled(void) { return thermal_hot; }
+int32_t mb_host_thermal_throttled(void) {
+  if (thermal_hot) return 1;
+  int64_t until = __atomic_load_n(&oom_solid_until_ns, __ATOMIC_RELAXED);
+  return (until > 0 && android_monotonic_ns() < until) ? 1 : 0;
+}
 
 // ---------------------------------------------------------------------------
 // The frame waiting (MBView's two threads: frame_mail.h). The app's thread makes a frame (mb_host_present: its floats,
@@ -668,6 +683,17 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_adaptiveSettling(JNIEnv *env, j
 
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
 JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) { mb_render_trim(); }
+
+// (MBView.drawOnGl, GL thread): reads & clears sticky allocation-site GL_OUT_OF_MEMORY flag (1) without calling
+// glGetError(); on OOM, arms a 15-second solid-glass fallback via mb_host_thermal_throttled() immediately on frame 1.
+JNIEXPORT jint JNICALL Java_dev_invar_Native_takeGpuError(JNIEnv *env, jclass c) {
+  (void)env, (void)c;
+  int err = mb_render_take_gpu_error();
+  if ((err & 1) != 0) {
+    __atomic_store_n(&oom_solid_until_ns, android_monotonic_ns() + 15000000000LL, __ATOMIC_RELAXED);
+  }
+  return (jint)err;
+}
 
 // (MBView.onDrawFrame, GL thread: only a native view's picture changed since the last frame, or nothing to draw but the
 // surface to fill)

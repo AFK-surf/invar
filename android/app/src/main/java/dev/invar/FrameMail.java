@@ -118,6 +118,8 @@ final class FrameMail<G> {
     private long made;
     /** How many frames handed over took the place of one still waiting, never drawn, since takeDropped last read. */
     private int dropped;
+    /** Set while the view is pausing or its surface is being destroyed so awaitFresh never blocks onPause/surfaceDestroyed. */
+    private boolean waitCancelled;
 
     // ---- the app's thread ----
 
@@ -241,14 +243,25 @@ final class FrameMail<G> {
         return ++contextGen;
     }
 
+    /** Wakes any GL thread blocked in {@link #awaitFresh(int)} immediately so pause/surface teardown never stalls. */
+    synchronized void cancelWait() {
+        waitCancelled = true;
+        notifyAll();
+    }
+
+    /** Re-enables {@link #awaitFresh(int)} once the surface/view is active again. */
+    synchronized void resumeWait() {
+        waitCancelled = false;
+    }
+
     /**
      * Waits up to {@code ms} for a frame of the app's for the context now, unless one is already there to draw (a new
      * surface's first, one at a new size: drawn rather than the frame kept).
      */
     synchronized void awaitFresh(int ms) {
-        if (ms <= 0 || pendingSeq >= 0 || redrawOwed) return;
+        if (ms <= 0 || waitCancelled || pendingSeq >= 0 || redrawOwed) return;
         long until = System.nanoTime() + ms * 1_000_000L, from = made;
-        for (long left = ms; pendingSeq < 0 && made == from && left > 0; left = (until - System.nanoTime()) / 1_000_000L) {
+        for (long left = ms; !waitCancelled && pendingSeq < 0 && made == from && left > 0; left = (until - System.nanoTime()) / 1_000_000L) {
             try {
                 wait(left);
             } catch (InterruptedException e) {
