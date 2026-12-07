@@ -345,3 +345,24 @@ test "merge_non_joining_clusters matches full-grapheme reference on split cluste
     3,
   )
 }
+
+///|
+test "UTF-8 scans match their UTF-16 unit rules: words_cjk, has_digit, scan_shape_flags" {
+  // words_cjk: a supplementary ideograph U+20000..U+3FFFF (high surrogate 0xD840..0xD8BF) is CJK, its neighbours not
+  debug_assert(words_cjk("abc\u{20000}"), "U+20000 is CJK")
+  debug_assert(words_cjk("\u{3FFFF}"), "U+3FFFF is CJK")
+  debug_assert(!words_cjk("\u{1FFFF}x"), "U+1FFFF is not CJK")
+  debug_assert(!words_cjk("\u{40000}😀é"), "U+40000, emoji, Latin are not CJK")
+  debug_assert(words_cjk("é中"), "BMP Han after Latin-1")
+  debug_assert(!words_cjk(""), "empty")
+  // has_digit: only ASCII digits, never a byte of a non-ASCII character
+  debug_assert(!has_digit("中文😀\u{0660}\u{FF11}"), "no ASCII digit")
+  debug_assert(has_digit("中文😀7"), "ASCII digit after non-ASCII")
+  // scan_shape_flags: a supplementary character seen as its surrogate pair
+  let f = scan_shape_flags("ab\u{20000}")
+  debug_assert((f & shape_flag_cjk) != 0, "U+20000 sets cjk")
+  debug_assert((f & shape_flag_simple) == 0, "a surrogate pair is not simple")
+  debug_assert((scan_shape_flags("中文，测试。") & shape_flag_simple) != 0, "BMP CJK with full-width punctuation is simple")
+  debug_assert((scan_shape_flags("😀") & shape_flag_cjk) == 0, "emoji is not CJK")
+  debug_assert((scan_shape_flags("a\u{0627}b") & shape_flag_bidi) != 0, "Arabic after ASCII sets bidi")
+}

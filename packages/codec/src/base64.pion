@@ -51,12 +51,14 @@ fn b64_value(c : Int) -> Int {
 /// Bytes from base64, standard or URL-safe, padded or not: what is of neither alphabet (padding, line breaks) passed
 /// over.
 pub fn from_base64(s : String) -> Bytes {
-  let out = FixedArray::make(utf16::len(s) / 4 * 3 + 3, 0.to_byte())
+  // UTF-8 bytes: every digit is ASCII, and a byte of a non-ASCII character (>= 0x80) is no digit, as its UTF-16 unit is not.
+  let len = s.length()
+  let out = FixedArray::make(len / 4 * 3 + 3, 0.to_byte())
   let mut n = 0
   let mut acc = 0
   let mut bits = 0
-  for i in 0..<utf16::len(s) {
-    let v = b64_value(utf16::code_unit_at(s, i).to_int())
+  for i in 0..<len {
+    let v = b64_value(s.code_unit_at(i))
     if v < 0 {
       continue
     }
@@ -74,12 +76,14 @@ pub fn from_base64(s : String) -> Bytes {
 ///|
 /// Bytes from standard base64, its padding and white space passed over; None for anything else in it.
 pub fn from_base64_exact(s : String) -> Option[Bytes] {
-  let out = FixedArray::make(utf16::len(s) / 4 * 3 + 3, 0.to_byte())
+  // UTF-8 bytes: a non-ASCII character's bytes (>= 0x80) are refused as its UTF-16 unit is.
+  let len = s.length()
+  let out = FixedArray::make(len / 4 * 3 + 3, 0.to_byte())
   let mut n = 0
   let mut acc = 0
   let mut bits = 0
-  for i in 0..<utf16::len(s) {
-    let c = utf16::code_unit_at(s, i).to_int()
+  for i in 0..<len {
+    let c = s.code_unit_at(i)
     if c == 61 || c == 32 || c == 10 || c == 13 || c == 9 {
       continue
     }

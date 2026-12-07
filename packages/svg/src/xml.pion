@@ -1,7 +1,6 @@
 import "collections"
 import "utf16"
 
-
 // An XML document as roxmltree reads one (roxmltree 0.21: what usvg reads SVG with): elements with their namespaces
 // resolved, attributes normalized, text with its references and the DTD's internal entities expanded (an entity's
 // value read as markup in place of its reference), CDATA as text, line ends made \n. A document it would refuse
@@ -65,6 +64,8 @@ fn XDoc::descendants(self : XDoc, id : Int, out : Array[Int]) -> Unit {
 }
 
 ///|
+/// `pos` is a UTF-8 byte offset into `s`: every delimiter the grammar looks for is ASCII, and no byte of a non-ASCII
+/// character (all >= 0x80) is ASCII, so a byte scan stops where a scan of characters would.
 struct XParser {
   s : String
   mut pos : Int
@@ -100,9 +101,9 @@ fn parse_xml(text : String) -> Option[XDoc] {
     references: 0,
     ok: true,
   }
-  // a BOM
-  if utf16::len(text) > 0 && utf16::code_unit_at(text, 0).to_int() == 0xFEFF {
-    p.pos = 1
+  // a BOM (U+FEFF: EF BB BF)
+  if text.length() >= 3 && text.code_unit_at(0) == 0xEF && text.code_unit_at(1) == 0xBB && text.code_unit_at(2) == 0xBF {
+    p.pos = 3
   }
   p.content(true)
   p.reset_after_text()
@@ -122,13 +123,14 @@ fn XParser::fail(self : XParser) -> Unit {
 
 ///|
 fn XParser::at_end(self : XParser) -> Bool {
-  self.pos >= utf16::len(self.s)
+  self.pos >= self.s.length()
 }
 
 ///|
+/// The byte at the parser (-1: the end).
 fn XParser::cur(self : XParser) -> Int {
-  if self.pos < utf16::len(self.s) {
-    utf16::code_unit_at(self.s, self.pos).to_int()
+  if self.pos < self.s.length() {
+    self.s.code_unit_at(self.pos)
   } else {
     -1
   }
@@ -136,15 +138,26 @@ fn XParser::cur(self : XParser) -> Int {
 
 ///|
 fn XParser::starts(self : XParser, t : String) -> Bool {
-  if self.pos + utf16::len(t) > utf16::len(self.s) {
+  let n = t.length()
+  if self.pos + n > self.s.length() {
     return false
   }
-  for i in 0..<utf16::len(t) {
-    if utf16::code_unit_at(self.s, self.pos + i).to_int() != utf16::code_unit_at(t, i).to_int() {
+  for i in 0..<n {
+    if self.s.code_unit_at(self.pos + i) != t.code_unit_at(i) {
       return false
     }
   }
   true
+}
+
+///|
+/// The text between two byte offsets of the parser's text.
+fn XParser::view(self : XParser, start : Int, end : Int) -> String {
+  if start >= end {
+    ""
+  } else {
+    self.s.slice(start, end)
+  }
 }
 
 ///|
@@ -177,7 +190,7 @@ fn XParser::name(self : XParser) -> String {
   while !self.at_end() && is_name_char(self.cur()) {
     self.pos += 1
   }
-  utf16::exact_view(self.s, start=start, end=self.pos)
+  self.view(start, self.pos)
 }
 
 ///|
@@ -185,8 +198,8 @@ fn XParser::until(self : XParser, t : String) -> Option[String] {
   let start = self.pos
   while !self.at_end() {
     if self.starts(t) {
-      let r = utf16::exact_view(self.s, start=start, end=self.pos)
-      self.pos += utf16::len(t)
+      let r = self.view(start, self.pos)
+      self.pos += t.length()
       return Some(r)
     }
     self.pos += 1
@@ -349,12 +362,12 @@ fn XParser::element(self : XParser) -> Unit {
     if self.at_end() {
       return self.fail()
     }
-    let value = self.normalize_attribute(utf16::exact_view(self.s, start=start, end=self.pos))
+    let value = self.normalize_attribute(self.view(start, self.pos))
     self.pos += 1
     if an == "xmlns" {
       scope_.push(("", value))
     } else if an.starts_with("xmlns:") {
-      scope_.push((utf16::exact_view(an, start=6), value))
+      scope_.push((an.slice(6, an.length()), value))
     } else {
       raw.push((an, value))
     }
@@ -459,7 +472,7 @@ fn XParser::reference(self : XParser) -> Option[XRef] {
       }
       self.pos += 1
     }
-    let digits = utf16::exact_view(self.s, start=start, end=self.pos)
+    let digits = self.view(start, self.pos)
     if digits == "" || self.cur() != ';'.to_int() {
       return Option::None
     }
@@ -549,7 +562,7 @@ fn XParser::text(self : XParser) -> Unit {
       while !self.at_end() && self.cur() != '<'.to_int() && self.cur() != '&'.to_int() {
         self.pos += 1
       }
-      buf.write_string(utf16::exact_view(self.s, start=start, end=self.pos))
+      buf.write_string(self.view(start, self.pos))
     }
   }
   flush()
@@ -596,16 +609,23 @@ fn XParser::normalize_attr_into(self : XParser, raw : String, out : StringBuilde
         }
         Option::None => return self.fail()
       }
-    } else {
+    } else if c == '\n'.to_int() || c == '\r'.to_int() || c == '\t'.to_int() {
       sub.pos += 1
       if c == '\r'.to_int() && sub.cur() == '\n'.to_int() {
         continue
       }
-      if c == '\n'.to_int() || c == '\r'.to_int() || c == '\t'.to_int() {
-        out.write_char(' ')
-      } else {
-        out.write_char(c.unsafe_to_char())
+      out.write_char(' ')
+    } else {
+      // a run of anything else, copied as it is (whole characters: it ends only at an ASCII byte or the end)
+      let start = sub.pos
+      while !sub.at_end() {
+        let d = sub.cur()
+        if d == '&'.to_int() || d == '\n'.to_int() || d == '\r'.to_int() || d == '\t'.to_int() {
+          break
+        }
+        sub.pos += 1
       }
+      out.write_substring(raw, start, sub.pos)
     }
   }
 }
@@ -663,7 +683,7 @@ fn XParser::internal_subset(self : XParser) -> Unit {
         while !self.at_end() && self.cur() != q {
           self.pos += 1
         }
-        let value = utf16::exact_view(self.s, start=start, end=self.pos)
+        let value = self.view(start, self.pos)
         self.pos += 1
         if !parameter && !collections::ordered_map_contains_mapkey(self.entities, name) {
           self.entities.set(name, value)

@@ -269,7 +269,7 @@ fn text_arrive() -> Unit {
       text_cache.metrics.clear()
       // (and the words laid out in what it measured before, a text's or a paragraph's layout kept on its node, laid out
       // again: a page's face is loaded after it is given (words_forgotten then), its words laid out till it is in the
- // place's face, else kept with those widths and drawn in the face, s till.fa il)
+      // place's face, else kept with those widths and drawn in the face, s till.fa il)
       words_shaped_in.set(words_shaped_in.untracked() + 1)
       view_words_rescaled()
     }
@@ -836,10 +836,20 @@ fn is_cjk(c : Int) -> Bool {
 ///|
 /// Whether any of the words is in a CJK font's characters (is_cjk).
 fn words_cjk(text : String) -> Bool {
-  for i in 0..<utf16::len(text) {
-    if is_cjk(utf16::code_unit_at(text, i).to_int()) {
+  // over the scalars of its UTF-8 (is_cjk_cp: as is_cjk over their UTF-16 units, a high surrogate 0xD840..0xD8BF
+  // being a scalar U+20000..U+3FFFF); ASCII bytes, none of them CJK, passed over without decoding
+  let n = text.length()
+  let mut p = 0
+  while p < n {
+    if text.code_unit_at(p) < 0x80 {
+      p = p + 1
+      continue
+    }
+    let (ch, next) = utf16::cursor_step(text, p)
+    if is_cjk_cp(ch.to_int()) {
       return true
     }
+    p = next
   }
   false
 }
@@ -1164,8 +1174,10 @@ fn forget_words_for_face(face : Int) -> Unit {
 /// (@hostapi.style_tabular) as without, in the same font, their glyphs the same (shape asks it of the host only where
 /// it changes something, the glyphs of the rest kept once).
 fn has_digit(text : String) -> Bool {
-  for i in 0..<utf16::len(text) {
-    let c = utf16::code_unit_at(text, i).to_int()
+  // UTF-8 bytes: a digit is ASCII, and no byte of a non-ASCII character (all >= 0x80) is one
+  let n = text.length()
+  for i in 0..<n {
+    let c = text.code_unit_at(i)
     if c >= 48 && c <= 57 {
       return true
     }
@@ -1577,34 +1589,34 @@ fn is_unit_char(c : Int) -> Bool {
   }
   if c < 0x3000 {
     return c == 10 ||
-      c == 9 ||
-      c == 0x00A5 ||
-      c == 0x00A7 ||
-      c == 0x00AB ||
-      (c >= 0x00B0 && c <= 0x00B3) ||
-      c == 0x00B7 ||
-      c == 0x00B9 ||
-      (c >= 0x00BB && c <= 0x00FF) ||
-      c == 0x2013 ||
-      c == 0x2014 ||
-      (c >= 0x2018 && c <= 0x201D) ||
-      c == 0x2022 ||
-      c == 0x2026 ||
-      c == 0x2030 ||
-      c == 0x2032 ||
-      c == 0x2033 ||
-      c == 0x20AC ||
-      c == 0x2103 ||
-      (c >= 0x2190 && c <= 0x2193) ||
-      c == 0x2212 ||
-      c == 0x221E ||
-      c == 0x2248 ||
-      c == 0x2260 ||
-      c == 0x2264 ||
-      c == 0x2265 ||
-      (c >= 0x2500 && c <= 0x257F) ||
-      c == 0x2713 ||
-      c == 0x2717
+    c == 9 ||
+    c == 0x00A5 ||
+    c == 0x00A7 ||
+    c == 0x00AB ||
+    (c >= 0x00B0 && c <= 0x00B3) ||
+    c == 0x00B7 ||
+    c == 0x00B9 ||
+    (c >= 0x00BB && c <= 0x00FF) ||
+    c == 0x2013 ||
+    c == 0x2014 ||
+    (c >= 0x2018 && c <= 0x201D) ||
+    c == 0x2022 ||
+    c == 0x2026 ||
+    c == 0x2030 ||
+    c == 0x2032 ||
+    c == 0x2033 ||
+    c == 0x20AC ||
+    c == 0x2103 ||
+    (c >= 0x2190 && c <= 0x2193) ||
+    c == 0x2212 ||
+    c == 0x221E ||
+    c == 0x2248 ||
+    c == 0x2260 ||
+    c == 0x2264 ||
+    c == 0x2265 ||
+    (c >= 0x2500 && c <= 0x257F) ||
+    c == 0x2713 ||
+    c == 0x2717
   }
   c <= 0x3029 ||
   (c >= 0x3041 && c <= 0x3096) ||
@@ -1657,65 +1669,110 @@ fn may_be_joining_cu(c : Int) -> Bool {
 /// Single-pass UTF-16 scan fusing `unit_clusters`, `is_cjk` (including supplementary high surrogates 0xD840..0xD8BF),
 /// `is_ambiguous_cjk_punct` (superset of `text::width_mark`), `may_be_bidi_cu`, and `may_be_joining_cu`.
 fn scan_shape_flags(text : String) -> Int {
-  let n = utf16::len(text)
+  let n = text.length()
   let mut simple = true
   let mut has_cjk = false
   let mut has_ambig = false
   let mut has_bidi = false
   let mut has_joining = false
-  for k in 0..<n {
-    let c = utf16::code_unit_at(text, k).to_int()
-    if c >= 0x20 && c <= 0x7E {
-      continue
+  // over the UTF-8 a scalar at a time, each scalar's UTF-16 units (one, or a surrogate pair) looked at in turn
+  let mut p = 0
+  while p < n {
+    let b = text.code_unit_at(p)
+    let mut u0 = b
+    let mut u1 = -1
+    if b < 0x80 {
+      p = p + 1
+    } else {
+      let (ch, next) = utf16::cursor_step(text, p)
+      let v = ch.to_int()
+      if v >= 0x10000 {
+        u0 = 0xD800 + ((v - 0x10000) >> 10)
+        u1 = 0xDC00 + ((v - 0x10000) & 0x3FF)
+      } else {
+        u0 = v
+      }
+      p = next
     }
-    if c < 0x3000 {
-      if c == 10 || c == 9 {
+    let mut k = 0
+    while k < 2 {
+      let c = if k == 0 { u0 } else { u1 }
+      k = k + 1
+      if c < 0 {
+        break
+      }
+      if c >= 0x20 && c <= 0x7E {
         continue
       }
-      if c == 0x00B7 ||
-      c == 0x2014 ||
-      c == 0x2018 ||
-      c == 0x2019 ||
-      c == 0x201C ||
-      c == 0x201D ||
-      c == 0x2022 ||
-      c == 0x2026 {
-        has_ambig = true
-        continue
-      }
-      if c == 0x2027 {
-        has_ambig = true
+      if c < 0x3000 {
+        if c == 10 || c == 9 {
+          continue
+        }
+        if c == 0x00B7 ||
+        c == 0x2014 ||
+        c == 0x2018 ||
+        c == 0x2019 ||
+        c == 0x201C ||
+        c == 0x201D ||
+        c == 0x2022 ||
+        c == 0x2026 {
+          has_ambig = true
+          continue
+        }
+        if c == 0x2027 {
+          has_ambig = true
+          simple = false
+          continue
+        }
+        if c == 0x00A5 ||
+        c == 0x00A7 ||
+        c == 0x00AB ||
+        (c >= 0x00B0 && c <= 0x00B3) ||
+        c == 0x00B9 ||
+        (c >= 0x00BB && c <= 0x00FF) ||
+        c == 0x2013 ||
+        c == 0x201A ||
+        c == 0x201B ||
+        c == 0x2030 ||
+        c == 0x2032 ||
+        c == 0x2033 ||
+        c == 0x20AC ||
+        c == 0x2103 ||
+        (c >= 0x2190 && c <= 0x2193) ||
+        c == 0x2212 ||
+        c == 0x221E ||
+        c == 0x2248 ||
+        c == 0x2260 ||
+        c == 0x2264 ||
+        c == 0x2265 ||
+        (c >= 0x2500 && c <= 0x257F) ||
+        c == 0x2713 ||
+        c == 0x2717 {
+          continue
+        }
         simple = false
+        if (c >= 0x1100 && c <= 0x11FF) || (c >= 0x2E80 && c <= 0x2FFF) {
+          has_cjk = true
+        }
+        if !has_bidi && may_be_bidi_cu(c) {
+          has_bidi = true
+        }
+        if !has_joining && may_be_joining_cu(c) {
+          has_joining = true
+        }
         continue
       }
-      if c == 0x00A5 ||
-      c == 0x00A7 ||
-      c == 0x00AB ||
-      (c >= 0x00B0 && c <= 0x00B3) ||
-      c == 0x00B9 ||
-      (c >= 0x00BB && c <= 0x00FF) ||
-      c == 0x2013 ||
-      c == 0x201A ||
-      c == 0x201B ||
-      c == 0x2030 ||
-      c == 0x2032 ||
-      c == 0x2033 ||
-      c == 0x20AC ||
-      c == 0x2103 ||
-      (c >= 0x2190 && c <= 0x2193) ||
-      c == 0x2212 ||
-      c == 0x221E ||
-      c == 0x2248 ||
-      c == 0x2260 ||
-      c == 0x2264 ||
-      c == 0x2265 ||
-      (c >= 0x2500 && c <= 0x257F) ||
-      c == 0x2713 ||
-      c == 0x2717 {
+      if c <= 0x3029 ||
+      (c >= 0x3041 && c <= 0x3096) ||
+      (c >= 0x30A1 && c <= 0x30FF) ||
+      (c >= 0x3400 && c <= 0x9FFF) ||
+      (c >= 0xAC00 && c <= 0xD7A3) ||
+      (c >= 0xFF01 && c <= 0xFF60) {
+        has_cjk = true
         continue
       }
       simple = false
-      if (c >= 0x1100 && c <= 0x11FF) || (c >= 0x2E80 && c <= 0x2FFF) {
+      if is_cjk(c) {
         has_cjk = true
       }
       if !has_bidi && may_be_bidi_cu(c) {
@@ -1724,26 +1781,6 @@ fn scan_shape_flags(text : String) -> Int {
       if !has_joining && may_be_joining_cu(c) {
         has_joining = true
       }
-      continue
-    }
-    if c <= 0x3029 ||
-    (c >= 0x3041 && c <= 0x3096) ||
-    (c >= 0x30A1 && c <= 0x30FF) ||
-    (c >= 0x3400 && c <= 0x9FFF) ||
-    (c >= 0xAC00 && c <= 0xD7A3) ||
-    (c >= 0xFF01 && c <= 0xFF60) {
-      has_cjk = true
-      continue
-    }
-    simple = false
-    if is_cjk(c) {
-      has_cjk = true
-    }
-    if !has_bidi && may_be_bidi_cu(c) {
-      has_bidi = true
-    }
-    if !has_joining && may_be_joining_cu(c) {
-      has_joining = true
     }
   }
   (if simple { shape_flag_simple } else { 0 }) |
@@ -1937,10 +1974,10 @@ fn merge_non_joining_clusters(
       let cur_st = out[span_end_c * 4].to_int()
       let cur_ln = out[span_end_c * 4 + 1].to_int()
       if cur_st == prev_end &&
-        cur_st > 0 &&
-        cur_st < text_len &&
-        is_unit_char(utf16::code_unit_at(text, cur_st - 1).to_int()) &&
-        is_unit_char(utf16::code_unit_at(text, cur_st).to_int()) {
+      cur_st > 0 &&
+      cur_st < text_len &&
+      is_unit_char(utf16::code_unit_at(text, cur_st - 1).to_int()) &&
+      is_unit_char(utf16::code_unit_at(text, cur_st).to_int()) {
         break
       }
       if cur_st != prev_end || cur_ln < 0 || cur_st + cur_ln > text_len {
@@ -2064,8 +2101,8 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
       let has_bidi = (flags & shape_flag_bidi) != 0
       let has_joining = (flags & shape_flag_joining) != 0
       let space_prose = (style & hostapi::style_mono) == 0 &&
-        hostapi::face_of_style(style) != hostapi::face_code &&
-        spaced_now() != hostapi::words_spaced_none
+      hostapi::face_of_style(style) != hostapi::face_code &&
+      spaced_now() != hostapi::words_spaced_none
       let keep_stops = space_prose && cjk_autospace_on.v
       let mut out_cjk : Array[Bool] = empty_shape_bools
       let mut all_cjk = false
@@ -3663,7 +3700,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
     for i, kept in s.lays {
       if kept.line != line || kept.trim != trim || kept.wrap != wrap ||
       (wrap && max_w != kept.max_w &&
-      (!set.is_empty() || kept.lay.w > max_w + 0.01 || max_w > kept.max_w)) {
+        (!set.is_empty() || kept.lay.w > max_w + 0.01 || max_w > kept.max_w)) {
         continue
       }
       if i > 0 {
