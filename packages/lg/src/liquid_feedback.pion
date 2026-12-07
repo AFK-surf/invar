@@ -591,6 +591,20 @@ fn ovl_list_items(rows : Array[LiquidListRow]) -> Array[LiquidListItem] {
 
 /// Top margin that puts a row's 13pt trailing value on its 14pt title's baseline: the difference of the two line
 /// boxes' baselines as the host sets them (`ui::line_baseline`), else the line-box centring `ovl_first_line_sub_pt`.
+/// The roundest of `corner_ladder`'s corners at most `x` round; None where even its least is rounder.
+fn ovl_ladder_floor(x : Double) -> Option[Double] {
+  let mut best : Option[Double] = None
+  for r in corner_ladder {
+    if r <= x + 0.01 {
+      best = match best {
+        Some(b) => Some(dmax(b, r))
+        None => Some(r)
+      }
+    }
+  }
+  best
+}
+
 fn ovl_value_baseline_pt() -> Double {
   let d = ui::line_baseline(ovl_list_first_line_h, size=ovl_type_body) - ui::line_baseline(ovl_type_sub * 1.4, size=ovl_type_sub)
   if d >= 0.0 && d <= ovl_list_first_line_h - ovl_type_sub * 1.4 { d } else { ovl_first_line_sub_pt }
@@ -671,6 +685,21 @@ pub fn liquid_list_node(
       None => ovl_list_radius
     }
   }
+  // A grouped card's rows and its inset: rows a corner of the ladder, concentric with the card around them
+  // (`card - pad == row`). On a page that is 18 / 6 / 12; in a surface whose inner corner squares the card (a drawer's
+  // 15, a sheet's 7, a panel's 8) the rows take the ladder's step at or under `card - 6` (else `card - 3`) and the
+  // inset follows, never a 9 or a 1 the ladder does not have.
+  let card_row = fn() -> (Double, Double) {
+    let cr = card_r()
+    match ovl_ladder_floor(dmin(ovl_list_row_radius, cr - ovl_list_pad)) {
+      Some(r) => (r, cr - r)
+      None =>
+      match ovl_ladder_floor(cr - ovl_list_min_pad) {
+        Some(r) => (r, cr - r)
+        None => (0.0, dmax(cr, ovl_list_min_pad))
+      }
+    }
+  }
   // Rows: concentric with the card around them; borderless, no rounder than the enclosing surface's inner corner.
   let row_r = fn() -> Double {
     match radius {
@@ -682,7 +711,7 @@ pub fn liquid_list_node(
           None => ovl_list_row_radius
         }
       } else {
-        concentric(card_r(), ovl_list_pad)
+        card_row().0
       }
     }
   }
@@ -699,7 +728,10 @@ pub fn liquid_list_node(
     wrap.box(fn(card : view::View) -> Unit {
       if !bare {
         card
-        .padding(view::Live::Is((ovl_list_pad, ovl_list_pad, ovl_list_pad, ovl_list_pad)))
+        .padding(view::Live::By(fn() {
+          let p = card_row().1
+          (p, p, p, p)
+        }))
         .radius(view::Live::By(card_r))
         |> ignore
       }

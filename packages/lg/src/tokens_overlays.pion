@@ -448,6 +448,8 @@ let ovl_toolbar_gap : Double = 2.0
 /// (`18 - 6 == 12`) and a one-row card reads as a rounded card, not a pill.
 let ovl_list_radius : Double = 18.0
 let ovl_list_pad : Double = 6.0
+/// The least a grouped card insets its rows, where a surface's inner corner leaves it too square for `ovl_list_pad`.
+let ovl_list_min_pad : Double = 3.0
 let ovl_list_row_radius : Double = 12.0
 let ovl_list_row_min_h : Double = 40.0
 let ovl_list_row_px : Double = 12.0

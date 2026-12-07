@@ -131,8 +131,12 @@ pub fn liquid_text_field_node(
         Some(r) => view::Live::Is(r)
         None =>
         if is_flat {
-          // (a recessed field on a solid surface: a rounded rectangle, as a form's or a sidebar's filter field)
-          view::Live::Is(ctrl_input_flat_r)
+          // (a recessed field on a solid surface: a rounded rectangle, as a form's or a sidebar's filter field, no
+          // rounder than the inner corner a surface around it leaves it: a card's 4, a sheet's 7, a panel's 8)
+          match enclosed_radius_by(parent) {
+            Some(ir) => view::Live::By(fn() { dmin(ctrl_input_flat_r, ir()) })
+            None => view::Live::Is(ctrl_input_flat_r)
+          }
         } else {
           match height_by {
             Some(f) => view::Live::By(fn() { f() / 2.0 })

@@ -295,3 +295,142 @@ test "lg_theme_corner_ladder_gate_is_live" {
   }
   debug_assert(ladder_said, "an off-ladder 23pt surface must be a ladder fault:\{said_all(off)}")
 }
+
+fn overlay_case(make : (view::View) -> Unit, w~ : Double = 400.0, h~ : Double = 680.0) -> ui::Tester {
+  set_dark(Some(false))
+  let t = ui::Tester::tree(make, w~, h~, theme=ui_theme, platform=0, dark=false)
+  t.run_shown(1500.0)
+  t
+}
+
+fn on_ladder_list(r : Double) -> Bool {
+  let mut hit = false
+  for x in corner_ladder {
+    if (x - r).abs() < 0.01 {
+      hit = true
+    }
+  }
+  hit
+}
+
+fn carded_rows(page : view::View) -> Unit {
+  liquid_list_node(
+    page,
+    fn() {
+      [
+        LiquidListRow::new(title="Wi-Fi", value="Home", chevron=true, on_press=fn() { () }),
+        LiquidListRow::new(title="Bluetooth", value="On", chevron=true, on_press=fn() { () }),
+      ]
+    },
+    header=fn() { "NETWORK" },
+    flat=false,
+  )
+  |> ignore
+}
+
+test "lg_list_flat_false_in_drawer_and_sheet_stays_on_the_ladder" {
+  let cases : Array[(String, (view::View) -> Unit)] = [
+    (
+      "drawer",
+      fn(root : view::View) -> Unit {
+        liquid_drawer_node(root, fn() { true }, fn() { () }, fn() { "Library" }, carded_rows, width=320.0, scrim=false) |> ignore
+      },
+    ),
+    (
+      "sheet",
+      fn(root : view::View) -> Unit {
+        liquid_sheet_node(root, fn() { true }, fn() { () }, fn() { "Settings" }, carded_rows) |> ignore
+      },
+    ),
+  ]
+  for c in cases {
+    let (label, make) = c
+    let t = overlay_case(make)
+    let g = group_drawn(t, "NETWORK")
+    debug_assert((g.ground & 0xFFL) != 0L, "\{label}: flat=false keeps its card")
+    for name in ["Wi-Fi", "Bluetooth"] {
+      let r = row_drawn(t, name)
+      debug_assert(on_ladder_list(r.radius), "\{label}: row '\{name}' corner \{r.radius} must be one of the ladder's")
+      debug_assert(
+        ((r.x - g.x) - (g.radius - r.radius)).abs() < 0.51,
+        "\{label}: row '\{name}' concentric with its card: \{r.x - g.x} in, \{g.radius} vs \{r.radius}",
+      )
+    }
+    debug_assert(on_ladder_list(g.radius), "\{label}: card corner \{g.radius} on the ladder")
+    debug_assert(t.corner_faults().length() == 0, "\{label}: corner faults\{said_all(t.corner_faults())}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_flat_text_field_follows_the_surface_inner_corner" {
+  let f_card = ui::Field::new(text="Card")
+  let f_sheet = ui::Field::new(text="Sheet")
+  // a surface card's 20 less its 16: 4
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      surface_card_node(
+        page,
+        fn(c : view::View) -> Unit { liquid_text_field_node(c, f_card, placeholder="Name", flat=true) |> ignore },
+        label=fn() { "Form" },
+      )
+      |> ignore
+    },
+    w=420.0,
+    h=240.0,
+  )
+  t.run_shown(springs_out)
+  let mut seen = false
+  for d in t.drawn() {
+    if (d.h - ctrl_input_h).abs() < 0.01 && d.w > 200.0 && d.glass is None && (d.ground & 0xFFL) != 0L {
+      seen = true
+      debug_assert((d.radius - concentric(r_card, 16.0)).abs() < 0.01, "flat field in a card is 4 round, got \{d.radius}")
+    }
+  }
+  debug_assert(seen, "flat field in the card drawn")
+  debug_assert(t.corner_faults().length() == 0, "card field corner faults\{said_all(t.corner_faults())}")
+  t.dispose()
+  // a regular sheet's body (27 less its 20: 7): no rounder than its inner corner
+  let ts = overlay_case(w=900.0, fn(root : view::View) -> Unit {
+    liquid_sheet_node(
+      root,
+      fn() { true },
+      fn() { () },
+      fn() { "Rename" },
+      fn(b : view::View) -> Unit { liquid_text_field_node(b, f_sheet, placeholder="Name", flat=true) |> ignore },
+    )
+    |> ignore
+  })
+  let mut seen_sheet = false
+  for d in ts.drawn() {
+    if (d.h - ctrl_input_h).abs() < 0.01 && d.w > 200.0 && d.glass is None && (d.ground & 0xFFL) != 0L {
+      seen_sheet = true
+      debug_assert(d.radius <= ctrl_input_flat_r + 0.01 && on_ladder_list(d.radius), "flat field in a sheet: \{d.radius}")
+    }
+  }
+  debug_assert(seen_sheet, "flat field in the sheet drawn")
+  debug_assert(ts.corner_faults().length() == 0, "sheet field corner faults\{said_all(ts.corner_faults())}")
+  ts.dispose()
+  set_dark(None)
+}
+
+test "lg_bottom_tabs_min_width_never_overflows_a_narrow_window" {
+  let sel = ui::ref_new(0)
+  let labels = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"]
+  let t = overlay_case(
+    fn(root : view::View) -> Unit {
+      liquid_bottom_tabs_node(root, labels, fn() { sel.v }, fn(i) { sel.v = i }, label="Tabs") |> ignore
+    },
+    w=320.0,
+    h=200.0,
+  )
+  for name in labels {
+    match t.drawn_by_name(name, role=view::Role::Tab) {
+      Some(d) => debug_assert(d.x >= -0.5 && d.x + d.w <= 320.5, "tab '\{name}' inside a 320pt window: \{d.x} + \{d.w}")
+      None => debug_assert(false, "tab '\{name}' drawn")
+    }
+  }
+  debug_assert(t.tree_room_faults().length() == 0, "no room faults:\{said_all(t.tree_room_faults())}")
+  t.dispose()
+  set_dark(None)
+}

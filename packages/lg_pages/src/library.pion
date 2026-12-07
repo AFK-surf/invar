@@ -2332,7 +2332,7 @@ fn library_page(
                       ),
                       lg::LiquidListRow::new(
                         title="Concentric Corners",
-                        subtitle="28pt outer · 12pt + 16pt",
+                        subtitle="27pt outer · 12pt + 15pt",
                         value="0 faults",
                         icon=fn(ic, ink) { icon_grid(ic, 16.0, ink) },
                         active=cur == 1,
