@@ -145,42 +145,6 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (Host.view == this) StreamLayer.parentFrom(this);
     }
 
-    /**
-     * Releases transient GL VRAM (offscreen canvas, glass blur pyramid, glass cache slots, readback FBO, segment
-     * texture) while the EGL context is still current, bounded to {@code timeoutMs} so a wedged GPU never blocks
-     * {@code surfaceDestroyed} on the Android main UI thread (ANR). If the timeout expires, disables EGL context
-     * preservation on pause so GLSurfaceView tears down the wedged context cleanly.
-     */
-    private boolean trimBounded(long timeoutMs) {
-        final Object done = new Object();
-        final boolean[] finished = {false};
-        trimPending = true;
-        queueEvent(() -> {
-            if (glCurrent()) {
-                trimPending = false;
-                Native.trim();
-            }
-            synchronized (done) {
-                finished[0] = true;
-                done.notifyAll();
-            }
-        });
-        synchronized (done) {
-            long until = System.nanoTime() + timeoutMs * 1_000_000L;
-            while (!finished[0]) {
-                long left = (until - System.nanoTime()) / 1_000_000L;
-                if (left <= 0) break;
-                try {
-                    done.wait(left);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-            return finished[0];
-        }
-    }
-
     /** Its surface gone: the streams' layers off the screen with it (kept, to be put under the next). */
     @Override
     public void surfaceDestroyed(android.view.SurfaceHolder holder) {
@@ -188,13 +152,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         glSettling = false;
         // Wake any GL thread blocked in mail.awaitFresh() and any logic thread blocked in glSync() BEFORE
         // super.surfaceDestroyed(holder) synchronously waits for GLThread, preventing main-thread pause stalls.
+        // Queue trim() ahead of super.surfaceDestroyed(holder): GLSurfaceView's GLThread drains its event queue
+        // before detaching the EGL surface, freeing transient VRAM while the EGL context is still current.
         mail.cancelWait();
         abortGlSync();
-        if (!trimBounded(20L)) {
-            // GLThread did not finish trimming within 20 ms (wedged/busy GPU): disable EGL context preservation so
-            // the upcoming onPause() tears down the context cleanly instead of carrying a wedged context.
-            setPreserveEGLContextOnPause(false);
-        }
+        trim();
         Native.surfaceGone();
         pacer.resetContinuity(0L);
         postToApp(pacer::surfaceReset);

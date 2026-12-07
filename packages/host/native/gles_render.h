@@ -2569,8 +2569,10 @@ static float *fbuf;
 #define SEGS_ROW 2040
 static GLuint segs_tex;
 static int gl_oom_seen;
+static int gl_oom_trim_pending;
 
 static void gl_record_oom(void);
+static void gl_finish_oom_trim(void);
 static void gl_drain_errors(void);
 int mb_render_take_gpu_error(void);
 static int segs_rows;
@@ -3451,6 +3453,7 @@ static void gl_setup(void) {
   segs_rows = 0;
   segs_had_n = 0;
   gl_oom_seen = 0;
+  gl_oom_trim_pending = 0;
   glass_lost();
   canvas_lost();
   glGenVertexArrays(1, &vao);
@@ -7336,24 +7339,23 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
   if (offscreen) {
     draw_parts(target_fb, canvas_ok);
     canvas_ok = 1;
-    return;
-  }
-  if (!dirty_told || dirty_whole || pictures_missing) {
+  } else if (!dirty_told || dirty_whole || pictures_missing) {
     dirty_told = dirty_whole = dirty_n = 0;
     canvas_ok = 0;
     draw_into(target_fb, 0);
     pictures_missing = encode_missing;
-    return;
+  } else {
+    ensure_canvas();
+    if (!canvas_fb) {
+      dirty_told = dirty_whole = dirty_n = 0;
+      draw_into(target_fb, 0);
+    } else {
+      draw_parts(canvas_fb, canvas_ok);
+      canvas_ok = 1;
+      canvas_shown();
+    }
   }
-  ensure_canvas();
-  if (!canvas_fb) {
-    dirty_told = dirty_whole = dirty_n = 0;
-    draw_into(target_fb, 0);
-    return;
-  }
-  draw_parts(canvas_fb, canvas_ok);
-  canvas_ok = 1;
-  canvas_shown();
+  gl_finish_oom_trim();
 }
 
 // The canvas onto the surface (target_fb), whole.
@@ -7392,9 +7394,16 @@ static void draw_kept_read(void) {
   glBindFramebuffer(GL_FRAMEBUFFER, read_fb);
 }
 
-// Records sticky GL_OUT_OF_MEMORY and immediately releases transient glass/blur VRAM.
+// Records sticky GL_OUT_OF_MEMORY; actual VRAM eviction is deferred to frame boundary (gl_finish_oom_trim)
+// so a mid-frame allocation failure never deletes an active outer blur-layer FBO or glass texture in flight.
 static void gl_record_oom(void) {
   gl_oom_seen = 1;
+  gl_oom_trim_pending = 1;
+}
+
+static void gl_finish_oom_trim(void) {
+  if (!gl_oom_trim_pending) return;
+  gl_oom_trim_pending = 0;
   glass_free();
   blur_layers_free();
   glass_idle_frames = 0;
@@ -7415,6 +7424,7 @@ static void gl_drain_errors(void) {
 
 // Reads and clears sticky allocation-site OOM flag (1 = GL_OUT_OF_MEMORY seen) without calling glGetError().
 int mb_render_take_gpu_error(void) {
+  gl_finish_oom_trim();
   int oom = gl_oom_seen ? 1 : 0;
   gl_oom_seen = 0;
   return oom;
@@ -7423,6 +7433,7 @@ int mb_render_take_gpu_error(void) {
 // What drawing holds beyond what frames need given back (the window hidden, the app put away; its context current):
 // glass's textures and the read back's framebuffer. A frame after makes what it needs again as it draws.
 void mb_render_trim(void) {
+  gl_oom_trim_pending = 0;
   glass_free();
   blur_layers_free();
   glass_idle_frames = 0;
