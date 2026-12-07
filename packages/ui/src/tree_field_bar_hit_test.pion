@@ -1,6 +1,7 @@
 // What the pointer finds of a field of the tree's and its bar (tree_field_at, tree_field_bar_near,
 // tree_field_thumb_pointed, the pointer's move): the same as the tree's own hit test finds it everywhere in the window,
-// whether or not that walk is made (no field, no bar near, not on the thumb), field by field, edge by edge.
+// whether or not that walk is made (no field, no bar near, not on the thumb), field by field, edge by edge; a shown
+// thumb pointed where it is drawn.
 
 import "halt"
 import "collections"
@@ -129,6 +130,45 @@ test "ui: tree field hit and bar near match the tree's own hit test across the w
   }
   tfb_check(on_field > 100, "the sweep must find the fields (found \{on_field})")
   tfb_check(near_bar > 10, "the sweep must find the fields' bars near (found \{near_bar})")
+  t.dispose()
+}
+
+test "ui: a shown bar's thumb is pointed exactly where the tree's hit test and the thumb as drawn say, each field" {
+  let fa = Field::new(text=tfb_lines(24))
+  let fb = Field::new(text=tfb_lines(30))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(tfb_tree(fa, fb, ids), w=320.0, h=480.0, platform=0, pointing=Pointing::Mouse)
+  t.draw()
+  let c = g()
+  for i in 0..<ids.length() {
+    let said = tree_said_id(ids[i])
+    let b0 = collections::opt_unwrap(c.bar_drawn(said))
+    // (the pointer along its bar's edge, frames on till the bar shows: Ctx::bar_pointer, Bar::shown)
+    t.move_to(b0.x1 - 1.0, b0.ty + b0.th / 2.0)
+    for _ in 0..<40 {
+      t.frame(ms=16.0)
+    }
+    tfb_check(c.bar_near == said, "field \{i}: its bar is near the pointer along its edge, got \{c.bar_near}")
+    let b = collections::opt_unwrap(c.bar_drawn(said))
+    tfb_check(c.bar_shows(b, c.clock) > 0.002, "field \{i}: its bar shows")
+    let mut hits = 0
+    let mut checked = 0
+    // (round its thumb, scroll_bar_grab past it each way and more, 0.25pt apart)
+    for let mut y = b.ty - scroll_bar_grab - 2.0; y < b.ty + b.th + scroll_bar_grab + 2.0; y = y + 0.25 {
+      for let mut x = b.tx - scroll_bar_grab - 2.0; x < b.tx + b.tw + scroll_bar_grab + 2.0; x = x + 0.25 {
+        view_point.v = Some((x, y))
+        let want = tfb_field_ref(x, y) == Some(ids[i]) && thumb_under(b, x, y)
+        let got = tree_field_thumb_pointed(ids[i], b)
+        tfb_check(got == want, "field \{i}: thumb pointed at (\{x}, \{y}) must be \{want}")
+        if got {
+          hits = hits + 1
+        }
+        checked = checked + 1
+      }
+    }
+    tfb_check(hits > 0, "field \{i}: the shown thumb must be pointed somewhere (0 of \{checked})")
+    tfb_check(hits < checked, "field \{i}: and not everywhere round it (\{hits} of \{checked})")
+  }
   t.dispose()
 }
 

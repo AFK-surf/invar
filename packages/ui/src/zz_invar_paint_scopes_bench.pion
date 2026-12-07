@@ -126,11 +126,42 @@ bench "field hover: 600 nodes 2 fields x100, pointer inside a field" {
 }
 
 ///|
-bench "field hover: 600 nodes 2 fields x100, pointer on a bar's thumb" {
+bench "field hover: 600 nodes 2 fields x100, pointer on a hidden bar's thumb" {
   let (t, ids, bars) = field_hover_setup()
   let b = bars[0]
   bench_loop {
     black_box(field_hover_ask(ids, bars, b.tx + b.tw / 2.0, b.ty + b.th / 2.0))
+  }
+  t.dispose()
+}
+
+///|
+/// The pointer brought along the first field's bar till it shows (Ctx::bar_pointer, Bar::shown): on its thumb, the
+/// thumb taken as drawn (thumb_under true) and the tree walked for the field there, the whole of the path.
+bench "field hover: 600 nodes 2 fields x100, pointer on a shown bar's thumb" {
+  let (t, ids, bars) = field_hover_setup()
+  let b0 = bars[0]
+  t.move_to(b0.x1 - 1.0, b0.ty + b0.th / 2.0)
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  let c = g()
+  let shown : Array[BarAt] = []
+  for id in ids {
+    match c.bar_drawn(tree_said_id(id)) {
+      Some(b) => shown.push(b)
+      Option::None => panic("each field draws its bar")
+    }
+  }
+  let b = shown[0]
+  if c.bar_shows(b, c.clock) <= 0.002 {
+    panic("the first field's bar must show")
+  }
+  if field_hover_ask(ids, shown, b.tx + b.tw / 2.0, b.ty + b.th / 2.0) < 100 {
+    panic("its thumb must be pointed")
+  }
+  bench_loop {
+    black_box(field_hover_ask(ids, shown, b.tx + b.tw / 2.0, b.ty + b.th / 2.0))
   }
   t.dispose()
 }

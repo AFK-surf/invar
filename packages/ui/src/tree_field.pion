@@ -1277,9 +1277,9 @@ fn tree_field_of(t : view::Target) -> Option[view::NodeId] {
 /// own, as drawn (its said id; 0 none of it there); none where it finds none (what is there the old frame's to say), or
 /// where no bar at all is drawn near the pointer (what asks it reads none as 0).
 fn tree_field_bar_near(x : Double, y : Double) -> Option[Int] {
-  // (no field's bar drawn near the pointer: what is found there is no bar either way, the tree not walked for it. What
-  // asks it (Ctx::bar_pointer) reads none and 0 alike)
-  guard bars_near(x, y) else { return Option::None }
+  // (no field at all, or no bar drawn near the pointer: what is found there is no bar either way, neither the bars nor
+  // the tree walked for it. What asks it (Ctx::bar_pointer) reads none and 0 alike)
+  guard !tree_fields.is_empty() && bars_near(x, y) else { return Option::None }
   guard tree_field_at(x, y) is Some(id) else { return Option::None }
   let said = tree_said_id(id)
   match g().bar_drawn(said) {
