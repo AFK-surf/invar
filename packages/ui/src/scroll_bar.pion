@@ -91,6 +91,10 @@ fn bars_drawn() -> Bool {
   pointing() is Pointing::Mouse
 }
 
+fn Bar::come_at(self : Bar, t : Double) -> Double {
+  self.in_from + (1.0 - self.in_from) * Ease::at(Ease::Out, (t - self.in_at) / scrollbar_fade_ms)
+}
+
 ///|
 /// How far it shows at `now` (0-1): coming in from when it came in, going from when it hides; a function of the time.
 /// None for a finger.
@@ -99,13 +103,10 @@ fn Bar::shown(self : Bar, now : Double, scrolled : Double) -> Double {
     return 0.0
   }
   let hide = self.hides_at(scrolled)
-  let come = fn(t : Double) {
-    self.in_from + (1.0 - self.in_from) * Ease::at(Ease::Out, (t - self.in_at) / scrollbar_fade_ms)
-  }
   if now < hide {
-    come(now)
+    self.come_at(now)
   } else {
-    come(hide) * (1.0 - Ease::at(Ease::Out, (now - hide) / scrollbar_fade_ms))
+    self.come_at(hide) * (1.0 - Ease::at(Ease::Out, (now - hide) / scrollbar_fade_ms))
   }
 }
 
@@ -205,22 +206,6 @@ fn Ctx::floating_found(self : Ctx) -> Unit {
       self.floating.push(i)
     }
   }
-}
-
-///|
-/// How much of the top and of the foot of what scrolls, `n`, in (x0 y0 x1 y1) what floats over it takes
-/// (Ctx::floats_over; not what it holds itself, which scrolls with it), with scroll_bar_clear more each, and the
-/// system's bars over the window's edges (the status bar, the navigation bar): 0 where nothing does.
-fn Ctx::floated(self : Ctx, n : Option[Node], x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> (Double, Double) {
-  let bars = system_bars()
-  let mut top = dmax(0.0, bars.top - y0)
-  let mut foot = dmax(0.0, y1 - (self.height - bars.bottom))
-  for i in self.floating {
-    let (t, f) = self.float_takes(i, x0, y0, x1, y1, n)
-    top = dmax(top, t)
-    foot = dmax(foot, f)
-  }
-  (top, foot)
 }
 
 ///|
@@ -366,10 +351,26 @@ fn Ctx::bar_at(self : Ctx, n : Node) -> Option[BarAt] {
 
 ///|
 /// The bar along the right of a box `id` at (`x`, `y`) `w` by `h` scrolling up and down (in the clip it is painted in:
-/// its own pushed), what it holds `content` tall, scrolled `off` into it; what floats over its ends as `floated` says
-/// (Ctx::floated): where it runs (Ctx::bar_where's), for an old view's node or a field of the tree's alike. None where
-/// it shows nothing, or nothing of it scrolls past its view.
-fn Ctx::side_bar(self : Ctx, id : Int, x : Double, y : Double, w : Double, h : Double, content : Double, off : Double, floated : () -> (Double, Double)) -> Option[BarAt] {
+/// its own pushed), what it holds `content` tall, scrolled `off` into it; what floats over its ends across
+/// `(fx0, fy0, fx1, fy1)` scaled by `float_scale` (`Ctx::float_takes` and `system_bars`): where it runs
+/// (Ctx::bar_where's), for an old view's node or a field of the tree's alike. None where it shows nothing, or nothing
+/// of it scrolls past its view.
+fn Ctx::side_bar(
+  self : Ctx,
+  id : Int,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  content : Double,
+  off : Double,
+  float_node : Option[Node],
+  fx0 : Double,
+  fy0 : Double,
+  fx1 : Double,
+  fy1 : Double,
+  float_scale : Double,
+) -> Option[BarAt] {
   // (where the hand has its bar: read so)
   self.bar_hand(id)
   let ck = clip_top()
@@ -391,7 +392,18 @@ fn Ctx::side_bar(self : Ctx, id : Int, x : Double, y : Double, w : Double, h : D
   }
   // (what floats over it is read across its own box, as its ends are: the clip it shows in may cut its sides short
   // of what floats over it, a sidebar's list a point inside its panel's line, its band not cut so)
-  let (top, foot) = floated()
+  let bars = system_bars()
+  let mut top = dmax(0.0, bars.top - fy0)
+  let mut foot = dmax(0.0, fy1 - (self.height - bars.bottom))
+  for i in self.floating {
+    let (t, f) = self.float_takes(i, fx0, fy0, fx1, fy1, float_node)
+    top = dmax(top, t)
+    foot = dmax(foot, f)
+  }
+  if float_scale > 0.0 && float_scale != 1.0 {
+    top = top / float_scale
+    foot = foot / float_scale
+  }
   let (ty, th, ratio) = bar_track(y, h, h, content, off, dmax(top, r_tr), dmax(foot, r_br))
   if th <= 0.0 {
     return Option::None
@@ -420,9 +432,6 @@ fn Ctx::side_bar(self : Ctx, id : Int, x : Double, y : Double, w : Double, h : D
 fn Ctx::bar_where(self : Ctx, n : Node) -> Option[BarAt] {
   // (where the hand has its bar: read so)
   self.bar_hand(n.id)
-  let side = fn(content : Double, off : Double) -> Option[BarAt] {
-    self.side_bar(n.id, n.x, n.y, n.fw, n.fh, content, off, fn() { self.floated(Some(n), n.x, n.y, n.x + n.fw, n.y + n.fh) })
-  }
   let ck = clip_top()
   let cx0 = clip_stack[ck]
   let cy0 = clip_stack[ck + 1]
@@ -439,14 +448,15 @@ fn Ctx::bar_where(self : Ctx, n : Node) -> Option[BarAt] {
   }
   let b = if n.kind == kind_list {
     match self.lists.get(n.id) {
-      Some(st) if st.count > 0 => side(st.above(st.count), st.above(imin(st.anchor, st.count)) + st.anchor_off)
+      Some(st) if st.count > 0 =>
+      self.side_bar(n.id, n.x, n.y, n.fw, n.fh, st.above(st.count), st.above(imin(st.anchor, st.count)) + st.anchor_off, Some(n), n.x, n.y, n.x + n.fw, n.y + n.fh, 1.0)
       _ => Option::None
     }
   } else {
     match sideways.get(n.id) {
       Some(st) if st.max > 1.0 =>
       if st.vertical {
-        side(n.fh + st.max, st.x)
+        self.side_bar(n.id, n.x, n.y, n.fw, n.fh, n.fh + st.max, st.x, Some(n), n.x, n.y, n.x + n.fw, n.y + n.fh, 1.0)
       } else if st.across {
         self.across_seen.push((n.id, n.x, n.fw))
         Option::None
@@ -554,11 +564,34 @@ fn Ctx::across_targets(self : Ctx, n : Node, from : Int, alpha : Double) -> Unit
 
 ///|
 /// Bar `b` drawn as it shows now (none while hidden), its thumb a target for a mouse.
-fn Ctx::paint_bar(self : Ctx, b : BarAt, alpha : Double, target? : Bool, pointed? : Bool) -> Unit {
-  let target = target.unwrap_or(true)
-  let pointed = pointed.unwrap_or(false)
+fn Ctx::paint_bar(self : Ctx, b : BarAt, alpha : Double, target~ : Bool = true, pointed~ : Bool = false) -> Unit {
+  match self.lists.get(b.id) {
+    Some(st) => self.paint_bar_with(b, st.bar, st.shown_until(), st.theme, alpha, target, pointed, -1, 0, -1)
+    Option::None =>
+    match sideways.get(b.id) {
+      Some(s) => self.paint_bar_with(b, s.bar, s.bar_until(), s.theme, alpha, target, pointed, -1, 0, -1)
+      Option::None => ()
+    }
+  }
+}
 
-  guard self.bar_owner(b.id) is Some((bar, until, theme)) else { return }
+///|
+/// Zero-alloc variant of `paint_bar` for fields: avoids `bar_owner` tuple/Option boxing and only checks
+/// `tree_field_thumb_pointed` against the already-transformed `self.next_bars[tree_bar_idx]` when the bar is visible
+/// and not already lit.
+fn Ctx::paint_bar_ex(self : Ctx, b : BarAt, alpha : Double, target : Bool, tree_bar_at : Int, tree_bar_gen : Int, tree_bar_idx : Int) -> Unit {
+  match self.lists.get(b.id) {
+    Some(st) => self.paint_bar_with(b, st.bar, st.shown_until(), st.theme, alpha, target, false, tree_bar_at, tree_bar_gen, tree_bar_idx)
+    Option::None =>
+    match sideways.get(b.id) {
+      Some(s) => self.paint_bar_with(b, s.bar, s.bar_until(), s.theme, alpha, target, false, tree_bar_at, tree_bar_gen, tree_bar_idx)
+      Option::None => ()
+    }
+  }
+}
+
+///|
+fn Ctx::paint_bar_with(self : Ctx, b : BarAt, bar : Bar, until : Double, theme : Theme, alpha : Double, target : Bool, pointed : Bool, tree_bar_at : Int, tree_bar_gen : Int, tree_bar_idx : Int) -> Unit {
   // (the clock followed only while it fades in or out: shown or hidden, it is the same each frame, woken as it begins
   // to hide)
   let hide = bar.hides_at(until)
@@ -574,7 +607,14 @@ fn Ctx::paint_bar(self : Ctx, b : BarAt, alpha : Double, target? : Bool, pointed
   // (lit while held or pointed at: what the pointer is over read as the hand says it as the frame begins, followed, so
   // that it is drawn again as the pointer comes over it or leaves it, whatever moved it there: hand.pion)
   // (`pointed`: a field of the tree's thumb the pointer is on, as its field finds it, tree_field.pion)
-  let lit = bar.held || hand.over.has(b.thumb) || pointed
+  let lit = bar.held ||
+    hand.over.has(b.thumb) ||
+    pointed ||
+    (tree_bar_at >= 0 &&
+      tree_bar_idx >= 0 &&
+      tree_bar_idx < self.next_bars.length() &&
+      self.next_bars[tree_bar_idx].id == b.id &&
+      tree_field_thumb_pointed(view::NodeId::{ at: tree_bar_at, gen: tree_bar_gen }, self.next_bars[tree_bar_idx]))
   self.emit_rect(b.tx, b.ty, b.tw, b.th, scroll_bar_size / 2.0, theme.fg, 0.0, 0L, (if lit { 0.45 } else { 0.26 }) * shown)
   // (a target where it is drawn as placed; a field of the tree's finds its own where it is drawn: tree_field.pion)
   if target {
@@ -602,8 +642,14 @@ fn Ctx::bar_target(self : Ctx, b : BarAt) -> Unit {
 /// frame's moment as its targets are found; an input's, as it is pressed). Read for where the thumb is, not for how it
 /// looks: what fades it is paint_bar's, which follows the clock while it fades.
 fn Ctx::bar_shows(self : Ctx, b : BarAt, at : Double) -> Double {
-  guard self.bar_owner(b.id) is Some((bar, until, _)) else { return 0.0 }
-  bar.shown(at, until)
+  match self.lists.get(b.id) {
+    Some(st) => st.bar.shown(at, st.shown_until())
+    Option::None =>
+    match sideways.get(b.id) {
+      Some(s) => s.bar.shown(at, s.bar_until())
+      Option::None => 0.0
+    }
+  }
 }
 
 ///|

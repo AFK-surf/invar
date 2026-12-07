@@ -5,6 +5,7 @@
 
 import "halt"
 import "collections"
+import "hostapi"
 import "view"
 
 fn tfb_check(cond : Bool, msg : String) -> Unit {
@@ -218,5 +219,105 @@ test "ui: no field at all: tree_field_at finds none and walks none of the tree" 
   tfb_check(tree_field_at(50.0, 50.0) is Option::None, "no field there")
   tfb_check(tree_field_bar_near(50.0, 50.0) is Option::None, "no field bar there")
   tfb_check(tree.work().found_walked == before, "nothing walked for a field when there is none")
+  t.dispose()
+}
+
+fn tfb_thumb_alpha(c : Ctx, b : BarAt) -> Double {
+  let mut best = -1.0
+  for k in 0..<c.ninst {
+    let o = k * inst_size
+    if c.inst[o + 5].to_double() != 0.0 || c.inst[o + 6].to_double() != 0.0 {
+      continue
+    }
+    let ix = c.inst[o].to_double()
+    let iy = c.inst[o + 1].to_double()
+    let iw = c.inst[o + 2].to_double()
+    let ih = c.inst[o + 3].to_double()
+    if (ix - b.tx).abs() < 0.75 && (iy - b.ty).abs() < 0.75 && (iw - b.tw).abs() < 0.75 && (ih - b.th).abs() < 0.75 {
+      best = c.inst[o + 11].to_double()
+    }
+  }
+  best
+}
+
+test "ui: hovering a tree field scrollbar thumb lights the rendered thumb instance (unscaled and 0.5x scaled)" {
+  let fa = Field::new(text=tfb_lines(24))
+  let fb = Field::new(text=tfb_lines(30))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(tfb_tree(fa, fb, ids), w=320.0, h=480.0, platform=0, pointing=Pointing::Mouse)
+  t.draw()
+  let c = g()
+  for i in 0..<ids.length() {
+    let said = tree_said_id(ids[i])
+    let b0 = collections::opt_unwrap(c.bar_drawn(said))
+    // Move near the bar's edge but away from the thumb so the bar fades in at unlit alpha (~0.26).
+    let edge_y = if b0.ty + b0.th + 12.0 < b0.y1 { b0.ty + b0.th + 12.0 } else { b0.y0 + 1.0 }
+    t.move_to(b0.x1 - 1.0, edge_y)
+    for _ in 0..<40 {
+      t.frame(ms=16.0)
+    }
+    let b_unlit = collections::opt_unwrap(c.bar_drawn(said))
+    let a_unlit = tfb_thumb_alpha(c, b_unlit)
+    tfb_check(a_unlit > 0.20 && a_unlit < 0.32, "field \{i}: unhovered thumb must render near 0.26 alpha, got \{a_unlit}")
+    // Move directly onto the thumb center: paint_bar_with must light it to ~0.45 alpha.
+    t.move_to(b_unlit.tx + b_unlit.tw / 2.0, b_unlit.ty + b_unlit.th / 2.0)
+    t.frame(ms=16.0)
+    let b_lit = collections::opt_unwrap(c.bar_drawn(said))
+    let a_lit = tfb_thumb_alpha(c, b_lit)
+    tfb_check(a_lit > 0.39 && a_lit < 0.50, "field \{i}: hovered thumb must render lit near 0.45 alpha, got \{a_lit}")
+    tfb_check(a_lit > a_unlit + 0.14, "field \{i}: hovered thumb alpha (\{a_lit}) must exceed unhovered (\{a_unlit})")
+  }
+  t.dispose()
+}
+
+test "ui: 0.5x scaled tree field scrollbar divides top and bottom bar clearance by float_scale" {
+  let f = Field::new(text=tfb_lines(40))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+      root.box(fn(holder) {
+        let _ = holder.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0))).scale(view::Live::Is(0.5))
+        let fld = field(holder, f, font_size=14.0, line=20.0, max_lines=12, trim=false, label="Scaled")
+        ids.push(fld.id())
+      })
+    },
+    w=320.0,
+    h=240.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  // Holder scales 0.5x about its center (y=120), so the drawn field spans window y=[60, 180].
+  // System bars top=84 and bottom=78 overlap it by 24pt at the top and 18pt at the bottom.
+  t.post(
+    hostapi::system_channel,
+    "{\"bars\":{\"top\":84,\"bottom\":78,\"left\":0,\"right\":0}}",
+  )
+  t.frame(ms=16.0)
+  tfb_check(ids.length() == 1, "scaled field mounted")
+  let c = g()
+  let b = collections::opt_unwrap(c.bar_drawn(tree_said_id(ids[0])))
+  // side_bar divides window clearance (24pt / 18pt) by float_scale=0.5 before bar_drawn_at multiplies back by 0.5.
+  // Without float_scale division, drawn top_in/foot_in would collapse to half (12pt / 9pt).
+  let want_top = dmax(0.0, 84.0 - b.y0)
+  let want_foot = dmax(0.0, b.y1 - (240.0 - 78.0))
+  tfb_check(want_top > 20.0, "test setup must overlap top system bar (y0=\{b.y0}, want_top=\{want_top})")
+  tfb_check(want_foot > 14.0, "test setup must overlap bottom system bar (y1=\{b.y1}, want_foot=\{want_foot})")
+  tfb_check(
+    (b.top_in - want_top).abs() < 0.75,
+    "0.5x scaled bar top_in must match window clearance \{want_top}, got \{b.top_in}",
+  )
+  tfb_check(
+    (b.foot_in - want_foot).abs() < 0.75,
+    "0.5x scaled bar foot_in must match window clearance \{want_foot}, got \{b.foot_in}",
+  )
+  tfb_check(
+    b.ty >= b.y0 + want_top - 0.01,
+    "0.5x scaled thumb top (\{b.ty}) must clear top bar (\{b.y0 + want_top})",
+  )
+  tfb_check(
+    b.ty + b.th <= b.y1 - want_foot + 0.01,
+    "0.5x scaled thumb bottom (\{b.ty + b.th}) must clear bottom bar (\{b.y1 - want_foot})",
+  )
   t.dispose()
 }

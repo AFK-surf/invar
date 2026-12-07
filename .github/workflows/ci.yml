@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 6b23831d8426b1854cabf6f6dab8a148f64ce8d2
+  PION_SHA: f0af12c6fd32d3848a4ccf926959dbb005a2091e
 
 jobs:
   macos-arm64:
@@ -42,7 +42,7 @@ jobs:
           tar -xzf .pion/release/pion.tar.gz -C .pion/release
           rm -f .pion/release/pion.tar.gz
 
-      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
         if: env.PION_RELEASE_URL == ''
         id: pion-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -51,6 +51,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: pion-v5-macos-arm64-${{ env.PION_SHA }}
 
@@ -86,10 +87,11 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
-      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a)
+      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
         id: qbe-rt-cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -98,6 +100,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Bootstrap pionc2 (Stage 0 -> Stage 2)
@@ -114,8 +117,8 @@ jobs:
           export PION_RT_LIB="$OUT_DIR/libpionrt.a"
           PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
 
-          if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ]; then
-            echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a; unpacking seed ==="
+          if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ] && [ -f "$OUT_DIR/libpionrt_simd.a" ]; then
+            echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a + libpionrt_simd.a; unpacking seed ==="
             chmod +x "$PION_QBE"
             gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
           else
@@ -171,6 +174,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion tree cache
@@ -181,6 +185,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
@@ -192,6 +197,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: pion-v5-macos-arm64-${{ env.PION_SHA }}
 
@@ -217,6 +223,8 @@ jobs:
           [ -f "$QBE_BIN" ] || QBE_BIN="$(find "$SEARCH_ROOT" -type f -name qbe | head -n 1)"
           RT_LIB="$SEARCH_ROOT/out/libpionrt.a"
           [ -f "$RT_LIB" ] || RT_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt.a | head -n 1)"
+          SIMD_LIB="$SEARCH_ROOT/out/libpionrt_simd.a"
+          [ -f "$SIMD_LIB" ] || SIMD_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt_simd.a | head -n 1)"
           WASM_RT="$SEARCH_ROOT/runtime/pion_wasm_rt.mjs"
           [ -f "$WASM_RT" ] || WASM_RT="$(find "$SEARCH_ROOT" -type f -name pion_wasm_rt.mjs | head -n 1)"
           test -n "$PIONC_BIN" && chmod +x "$PIONC_BIN"
@@ -224,15 +232,18 @@ jobs:
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             PION_ID="${PION_RELEASE_SHA256}"
           else
-            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
             # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
-            PION_ID=$(shasum -a 256 "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
+            PION_ID=$(shasum -a 256 "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${SIMD_LIB:+"$SIMD_LIB"} ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
           fi
           mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json"
           echo "$(dirname "$PIONC_BIN")" >> "$GITHUB_PATH"
           echo "PIONC=$PIONC_BIN" >> "$GITHUB_ENV"
           echo "PION_QBE=$QBE_BIN" >> "$GITHUB_ENV"
           echo "PION_RT_LIB=$RT_LIB" >> "$GITHUB_ENV"
+          if [ -n "$SIMD_LIB" ]; then
+            echo "PION_RT_SIMD_LIB=$SIMD_LIB" >> "$GITHUB_ENV"
+          fi
           echo "PION_CACHE_DIR=${{ runner.temp }}/pion-cas" >> "$GITHUB_ENV"
           echo "PION_CACHE_MAX_MB=1024" >> "$GITHUB_ENV"
           echo "PION_STRICT_STUB=1" >> "$GITHUB_ENV"
@@ -474,8 +485,8 @@ jobs:
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           # Best-effort budget guard: keep >=35s headroom inside timeout-minutes: 3 (180s, incl. ~5s setup/post)
-          # while letting normal ~90-140s runs persist full CAS. Because step timeout-minutes is integer-minute
-          # bounded (1m = 60s), a ~55s upload stall starting earlier (e.g. ~125s) can still hit the cap.
+          # on macOS where CAS upload latency has observed spikes up to ~31s. Because step timeout-minutes is
+          # integer-minute bounded (1m = 60s), a ~55s upload stall starting earlier (e.g. ~125s) can still hit the cap.
           if [ "$ELAPSED" -le 145 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
@@ -570,7 +581,7 @@ jobs:
           tar -xzf .pion/release/pion.tar.gz -C .pion/release
           rm -f .pion/release/pion.tar.gz
 
-      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
         if: env.PION_RELEASE_URL == ''
         id: pion-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -579,6 +590,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: pion-v5-linux-x86_64-${{ env.PION_SHA }}
 
@@ -614,10 +626,11 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
-      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a)
+      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
         id: qbe-rt-cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -626,6 +639,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Install Linux dependencies & bootstrap pionc2 (parallel)
@@ -657,8 +671,8 @@ jobs:
             export PION_RT_LIB="$OUT_DIR/libpionrt.a"
             PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
 
-            if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ]; then
-              echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a; unpacking seed ==="
+            if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ] && [ -f "$OUT_DIR/libpionrt_simd.a" ]; then
+              echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a + libpionrt_simd.a; unpacking seed ==="
               chmod +x "$PION_QBE"
               gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
             else
@@ -730,6 +744,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion tree cache
@@ -740,6 +755,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
@@ -751,6 +767,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: pion-v5-linux-x86_64-${{ env.PION_SHA }}
 
@@ -777,6 +794,8 @@ jobs:
           [ -f "$QBE_BIN" ] || QBE_BIN="$(find "$SEARCH_ROOT" -type f -name qbe | head -n 1)"
           RT_LIB="$SEARCH_ROOT/out/libpionrt.a"
           [ -f "$RT_LIB" ] || RT_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt.a | head -n 1)"
+          SIMD_LIB="$SEARCH_ROOT/out/libpionrt_simd.a"
+          [ -f "$SIMD_LIB" ] || SIMD_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt_simd.a | head -n 1)"
           WASM_RT="$SEARCH_ROOT/runtime/pion_wasm_rt.mjs"
           [ -f "$WASM_RT" ] || WASM_RT="$(find "$SEARCH_ROOT" -type f -name pion_wasm_rt.mjs | head -n 1)"
           test -n "$PIONC_BIN" && chmod +x "$PIONC_BIN"
@@ -784,15 +803,18 @@ jobs:
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             PION_ID="${PION_RELEASE_SHA256}"
           else
-            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
             # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
-            PION_ID=$(sha256sum "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | sha256sum | awk '{print $1}')
+            PION_ID=$(sha256sum "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${SIMD_LIB:+"$SIMD_LIB"} ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | sha256sum | awk '{print $1}')
           fi
           mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json" "${{ runner.temp }}/mesa-shader-cache"
           echo "$(dirname "$PIONC_BIN")" >> "$GITHUB_PATH"
           echo "PIONC=$PIONC_BIN" >> "$GITHUB_ENV"
           echo "PION_QBE=$QBE_BIN" >> "$GITHUB_ENV"
           echo "PION_RT_LIB=$RT_LIB" >> "$GITHUB_ENV"
+          if [ -n "$SIMD_LIB" ]; then
+            echo "PION_RT_SIMD_LIB=$SIMD_LIB" >> "$GITHUB_ENV"
+          fi
           echo "PION_CACHE_DIR=${{ runner.temp }}/pion-cas" >> "$GITHUB_ENV"
           echo "PION_CACHE_MAX_MB=1024" >> "$GITHUB_ENV"
           echo "PION_STRICT_STUB=1" >> "$GITHUB_ENV"
@@ -1006,27 +1028,31 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "audit-gen ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done audit-gen (${SECONDS}s, rc=$rc)"' EXIT
-            AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
+            SECONDS=0; trap 'rc=$?; echo "audit-json ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done audit-json (${SECONDS}s, rc=$rc)"' EXIT
+            python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json"
+          ) > "${{ runner.temp }}/ci-logs/audit-json.log" 2>&1 &
+          PID_AUDIT_JSON=$!; track_pid "$PID_AUDIT_JSON"
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "android-static ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done android-static (${SECONDS}s, rc=$rc)"' EXIT
+            AG_LOGS="${{ runner.temp }}/ci-logs/android-static"
             mkdir -p "$AG_LOGS"
-            bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
+            nice -n 2 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
             (
               set -euo pipefail
-              bash scripts/test-fetch-android-compile-jars.sh
-              python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
-              INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" bash scripts/check-android-host.sh --ci --require-aars
+              nice -n 2 bash scripts/test-fetch-android-compile-jars.sh
+              nice -n 2 python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
+              INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" nice -n 2 bash scripts/check-android-host.sh --ci --require-aars
             ) > "$AG_LOGS/android-static.log" 2>&1 &
             PID_AG_AND=$!
-            python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
-            PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_APT" || AG_FAIL=1
             wait "$PID_AG_AND" || AG_FAIL=1
-            wait "$PID_AG_AUD" || AG_FAIL=1
-            cat "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log" "$AG_LOGS/audit.err"
+            cat "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log"
             exit "$AG_FAIL"
-          ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
+          ) > "${{ runner.temp }}/ci-logs/android-static.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"
 
           (
@@ -1056,7 +1082,8 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; printf "%s\n" "$rc" > "$CI_JSON_DIR/web_check.ready" || true; echo "web-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-check (${SECONDS}s, rc=$rc)"' EXIT
-            nice -n 5 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
+            # Keep web-check above nice +5 background work so lg_web Wasm build is not starved past cli-e2e step 8.
+            nice -n 2 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
             mv "$CI_JSON_DIR/web_check.json.tmp" "$CI_JSON_DIR/web_check.json"
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
           PID_WEB_CHECK=$!; track_pid "$PID_WEB_CHECK"
@@ -1104,7 +1131,7 @@ jobs:
           fi
 
           CLI_PREREQ_OK="$APT_STAGE_OK"
-          wait "$PID_AUDIT" || {
+          wait "$PID_AUDIT_JSON" || {
             echo "::error::Static audit failed"
             if [ -s "$CI_JSON_DIR/audit.json" ]; then
               echo "=== audit.json ==="
@@ -1175,6 +1202,7 @@ jobs:
             fi
             FAIL=1
           }
+          wait "$PID_AUDIT" || { echo "::error::Static/Android host checks failed"; FAIL=1; }
           wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity (debug + --release) tests failed"; FAIL=1; }
           wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
@@ -1198,7 +1226,10 @@ jobs:
             cat "${{ runner.temp }}/ci-logs/doctor.log"
           fi
           echo "=== Static audit ==="
-          cat "${{ runner.temp }}/ci-logs/audit-gen.log"
+          if [ -f "${{ runner.temp }}/ci-logs/audit-json.log" ]; then
+            cat "${{ runner.temp }}/ci-logs/audit-json.log"
+          fi
+          cat "${{ runner.temp }}/ci-logs/android-static.log"
           echo "=== Workspace type-check ==="
           cat "${{ runner.temp }}/ci-logs/ws-check.log"
           echo "=== Reactive audit tests ==="
@@ -1298,14 +1329,15 @@ jobs:
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          # Best-effort budget guard: keep >=35s headroom inside timeout-minutes: 3 (180s, incl. ~5s setup/post)
-          # while letting normal ~90-140s runs persist full CAS. Because step timeout-minutes is integer-minute
-          # bounded (1m = 60s), a ~55s upload stall starting earlier (e.g. ~125s) can still hit the cap.
-          if [ "$ELAPSED" -le 145 ]; then
+          # Best-effort budget guard: on Linux, zstdmt tar + cache upload empirically completes in <=5s (23/23 recent
+          # runs), so allowing saves up to 162s (~18s headroom inside the 180s cap) breaks the stale/partial-CAS skip
+          # loop for ~146-162s runs. Because step timeout-minutes is integer-minute bounded (1m = 60s), a severe upload
+          # stall can still hit the 180s job cap.
+          if [ "$ELAPSED" -le 162 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 162s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache

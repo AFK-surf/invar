@@ -108,10 +108,16 @@ pub fn Tree::sources_of(self : Tree, id : NodeId) -> Array[SourceStep] {
 /// finds it, whether or not it takes one), none where nothing is seen there.
 pub fn Tree::topmost_at(self : Tree, x : Double, y : Double) -> Option[NodeId] {
   let found : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
-  self.each_drawn_scaled(fn(c, cx, cy, alpha, s) {
-    if alpha > 0.01 && c.draws() && x >= cx && y >= cy && x < cx + c.w * s && y < cy + c.h * s {
-      found.v = Some(c.id)
+  self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, alpha, s, _, _) {
+    if alpha > 0.01 {
+      let n0 = self.nodes[node_at]
+      let cw = n0.drawn_w()
+      let ch = n0.drawn_h()
+      if x >= cx && y >= cy && x < cx + cw * s && y < cy + ch * s && self.node_draws_at(node_at) {
+        found.v = Some(n0.drawn_id())
+      }
     }
+    false
   })
   found.v
 }

@@ -77,6 +77,37 @@ fn Node::content_ring(self : Node) -> (Double, Double, Int64) {
   if self.draw_flag(content_focused) { ext.focus_ring.unwrap_or(ext.ring) } else { ext.ring }
 }
 
+///|
+/// Committed `NodeId`, width, and height matching `Node::read_content()` without materializing a `Content` struct.
+fn Node::drawn_id(self : Node) -> NodeId {
+  match self.content {
+    Some(c) => c.id
+    Option::None => self.draw_id
+  }
+}
+
+fn Node::drawn_w(self : Node) -> Double {
+  match self.content {
+    Some(c) => c.w
+    Option::None => self.lw
+  }
+}
+
+fn Node::drawn_h(self : Node) -> Double {
+  match self.content {
+    Some(c) => c.h
+    Option::None => self.lh
+  }
+}
+
+fn Node::effective_runs(self : Node) -> Array[text::Run] {
+  let ext = self.look.extra_part
+  match ext.runs_drawn {
+    Some(r) if runs_drawn_allowed(ext) => r
+    _ => ext.runs
+  }
+}
+
 fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content {
   let ext = n.look.extra_part
   let ring = if n.draw_flag(content_focused) {
@@ -116,10 +147,7 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     turn_drawn: n.look.extra_part.turn_drawn,
     adaptive_ink: n.look.extra_part.adaptive_ink,
     words_look: n.look.words_look,
-    runs: match n.look.extra_part.runs_drawn {
-      Some(r) if runs_drawn_allowed(n.look.extra_part) => r
-      _ => n.look.extra_part.runs
-    },
+    runs: n.effective_runs(),
     runs_look: n.look.extra_part.runs_look,
     runs_pressed: n.look.extra_part.runs_pressed,
     runs_picked: n.look.extra_part.runs_picked,
@@ -749,6 +777,8 @@ struct NodeMotion {
   mut overlay_dy : Double
   mut placed_overlay_dx : Double
   mut placed_overlay_dy : Double
+  mut placed_beside_ls : Double
+  mut has_placed_beside_ls : Bool
   mut overlay_scale : Double
   mut overlay_ground_drawn : Option[GroundShape]
   mut overlay_ground_drawn_fn : Option[(Double, Double, Double, Double) -> GroundShape]
@@ -810,6 +840,8 @@ fn NodeMotion::new() -> NodeMotion {
     overlay_dy: 0.0,
     placed_overlay_dx: 0.0,
     placed_overlay_dy: 0.0,
+    placed_beside_ls: 1.0,
+    has_placed_beside_ls: false,
     overlay_scale: 1.0,
     overlay_ground_drawn: Option::None,
     overlay_ground_drawn_fn: Option::None,
@@ -1096,6 +1128,8 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
   self.overlay_dy == 0.0 &&
   self.placed_overlay_dx == 0.0 &&
   self.placed_overlay_dy == 0.0 &&
+  self.placed_beside_ls == 1.0 &&
+  self.has_placed_beside_ls == false &&
   self.overlay_scale == 1.0 &&
   self.overlay_ground_drawn is Option::None &&
   self.overlay_ground_drawn_fn is Option::None &&
@@ -1840,14 +1874,34 @@ fn Node::set_overlay_dy(self : Node, v : Double) -> Unit {
 }
 
 ///|
-fn Node::set_placed_overlay(self : Node, dx : Double, dy : Double) -> Unit {
+fn Node::record_placed_overlay(
+  self : Node,
+  dx : Double,
+  dy : Double,
+  w : Double,
+  h : Double,
+  px : Double,
+  py : Double,
+) -> Unit {
+  let has_bs = self.motion.overlay_scale != 1.0
+  let bs = if has_bs { self.scaled_at(w, h, px, py, with_overlay=false) } else { 1.0 }
+  if self.motion.placed_overlay_dx == dx &&
+  self.motion.placed_overlay_dy == dy &&
+  self.motion.has_placed_beside_ls == has_bs &&
+  (!has_bs || self.motion.placed_beside_ls == bs) {
+    return
+  }
   if self.motion.owned {
     self.motion.placed_overlay_dx = dx
     self.motion.placed_overlay_dy = dy
-  } else if dx != 0.0 || dy != 0.0 {
+    self.motion.placed_beside_ls = bs
+    self.motion.has_placed_beside_ls = has_bs
+  } else if dx != 0.0 || dy != 0.0 || has_bs {
     let m = self.motion_mut()
     m.placed_overlay_dx = dx
     m.placed_overlay_dy = dy
+    m.placed_beside_ls = bs
+    m.has_placed_beside_ls = has_bs
   }
 }
 

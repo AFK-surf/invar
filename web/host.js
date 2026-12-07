@@ -509,6 +509,7 @@ ${makeVSBody('', '')}`;
   layout(location=13) in vec4 a_fade;
   layout(location=14) in vec4 a_fadex;
   uniform vec2 u_vp;
+  uniform float u_scale;
   uniform vec2 u_origin;
   uniform vec4 u_gb;${adDecls}
   flat out vec4 v_rot;
@@ -547,13 +548,50 @@ ${makeVSBody('', '')}`;
     }
     vec2 rel = at - u_origin;
     vec2 ndc = vec2(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0);
-    gl_Position = vec4(ndc * pw, 0.0, pw);
+    vec4 rc = a_rc;
+    vec4 orc = a_orc;
+    bool off_clip = false;
+    if (a_rot.x == 0.0 && kind != 17 && !merged_liquid) {
+      vec2 p0 = a_rect.xy - grow;
+      vec2 p1 = a_rect.xy + a_rect.zw + grow;
+      vec2 qlo = min(p0, p1);
+      vec2 qhi = max(p0, p1);
+      float ep = 1.0 / max(u_scale, 0.25) + 0.5;
+      bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;
+      vec2 c_hi = rc_pos ? max(a_clip.zw, a_clip.xy) : a_clip.zw;
+      if (kind != 12 && ((!rc_pos && (a_clip.z < a_clip.x || a_clip.w < a_clip.y)) ||
+                         qhi.x < a_clip.x - ep || qlo.x > c_hi.x + ep ||
+                         qhi.y < a_clip.y - ep || qlo.y > c_hi.y + ep)) {
+        off_clip = true;
+      } else {
+        if (rc_pos && !(kind == 4 && a_pad.z > 0.5) &&
+            qlo.x >= a_clip.x + ep && qlo.y >= a_clip.y + ep &&
+            qhi.x <= a_clip.z - ep && qhi.y <= a_clip.w - ep) {
+          vec4 lim = rc * mix(vec4(1.75), vec4(1.25), step(vec4(1.0), a_rs)) + 1.0;
+          if (!(qlo.x < a_clip.x + lim.x && qlo.y < a_clip.y + lim.x)) rc.x = 0.0;
+          if (!(qhi.x > a_clip.z - lim.y && qlo.y < a_clip.y + lim.y)) rc.y = 0.0;
+          if (!(qhi.x > a_clip.z - lim.z && qhi.y > a_clip.w - lim.z)) rc.z = 0.0;
+          if (!(qlo.x < a_clip.x + lim.w && qhi.y > a_clip.w - lim.w)) rc.w = 0.0;
+        }
+        if (min(min(orc.x, orc.y), min(orc.z, orc.w)) >= 0.0 &&
+            max(max(orc.x, orc.y), max(orc.z, orc.w)) > 0.0 &&
+            qlo.x >= a_oclip.x + ep && qlo.y >= a_oclip.y + ep &&
+            qhi.x <= a_oclip.z - ep && qhi.y <= a_oclip.w - ep) {
+          vec4 olim = orc * mix(vec4(1.75), vec4(1.25), step(vec4(1.0), a_ors)) + 1.0;
+          if (!(qlo.x < a_oclip.x + olim.x && qlo.y < a_oclip.y + olim.x)) orc.x = 0.0;
+          if (!(qhi.x > a_oclip.z - olim.y && qlo.y < a_oclip.y + olim.y)) orc.y = 0.0;
+          if (!(qhi.x > a_oclip.z - olim.z && qhi.y > a_oclip.w - olim.z)) orc.z = 0.0;
+          if (!(qlo.x < a_oclip.x + olim.w && qhi.y > a_oclip.w - olim.w)) orc.w = 0.0;
+        }
+      }
+    }
+    gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * pw, 0.0, pw);
     v_rot = vrot;
-    v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = a_rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
+    v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
     // (a glyph's p.x, which it has no use for: how it is turned, for its texels taken whole where it is not)
     if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;
     if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
-    v_oclip = a_oclip; v_orc = a_orc; v_ors = a_ors;
+    v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;
     if (kind == 17) {
       v_rr = a_fadex;
       v_ramp = vec4(pq, 0.0, 0.0);
@@ -684,10 +722,24 @@ ${makeVSBody('', '')}`;
     float2 hs = max((c.zw - c.xy) * 0.5, float2(0.0, 0.0));
     float2 q = abs(p - (c.xy + hs)) - hs;
     float d = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
-    if (r.x > 0.0) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));
-    if (r.y > 0.0) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));
-    if (r.z > 0.0) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));
-    if (r.w > 0.0) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));
+    float2 tl = p - c.xy;
+    float2 br = c.zw - p;
+    if (r.x > 0.0) {
+      float lx = r.x * (s.x >= 1.0 ? 1.25 : 1.75);
+      if (tl.x < lx && tl.y < lx) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));
+    }
+    if (r.y > 0.0) {
+      float ly = r.y * (s.y >= 1.0 ? 1.25 : 1.75);
+      if (br.x < ly && tl.y < ly) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));
+    }
+    if (r.z > 0.0) {
+      float lz = r.z * (s.z >= 1.0 ? 1.25 : 1.75);
+      if (br.x < lz && br.y < lz) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));
+    }
+    if (r.w > 0.0) {
+      float lw = r.w * (s.w >= 1.0 ? 1.25 : 1.75);
+      if (tl.x < lw && br.y < lw) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));
+    }
     return d;
   }
   // A box's own corners: r at most its shorter half, as smooth as its size has room for (band: mb_sd_corner's).

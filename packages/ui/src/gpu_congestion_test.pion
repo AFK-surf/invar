@@ -551,3 +551,59 @@ test "gpu_congestion 10: desktop latched session stays steady for 120s then self
   debug_assert(gpu_latch_backoff_ms.v >= 240000.0, "latch retry backoff doubles to 240s, got \{gpu_latch_backoff_ms.v}")
   set_glass_solid(None)
 }
+
+///|
+test "gpu_congestion 11: invalid gpu_ms samples (NaN, Inf, >60s uptime spike) do not poison telemetry or trigger solid fallback" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+  let _ = gpu_frames_take()
+
+  // Feed absurd uptime-sized spike (6.26 days), >60s cap, +Inf, and NaN: none may pass h_gpu_ms() or trip congestion.
+  let bad_samples : Array[Double] = [541485289.0, 60001.0, 1.0 / 0.0, 0.0 / 0.0]
+  for v in bad_samples {
+    t.set_gpu_ms(v)
+    debug_assert(h_gpu_ms() == -1.0, "h_gpu_ms() must reject invalid sample")
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(!gpu_congested() && !glass_solid(), "invalid gpu_ms must not trigger catastrophic solid fallback")
+  let g_bad = gpu_frames_take()
+  debug_assert(g_bad.timed == 0 && g_bad.over_hang == 0 && g_bad.worst_ms == 0.0, "invalid gpu_ms must not poison gpu_frames_take: \{g_bad.said()}")
+
+  // Valid samples up to 60s are still recorded accurately (and do not overflow per-page tenths).
+  t.set_gpu_ms(6.5)
+  debug_assert(h_gpu_ms() == 6.5, "h_gpu_ms() preserves valid sample")
+  gc_step(t, tick, 16.67)
+  let g_ok = gpu_frames_take()
+  debug_assert(g_ok.timed == 1 && g_ok.over_hang == 0 && g_ok.worst_ms == 6.5, "valid 6.5ms recorded after invalid samples: \{g_ok.said()}")
+  debug_assert(!gpu_congested() && !glass_solid(), "healthy 6.5ms stays uncongested")
+
+  // Valid boundary 60000ms is accepted and triggers catastrophic fast-path without overflowing page tenths.
+  t.set_gpu_ms(60000.0)
+  gc_step(t, tick, 16.67)
+  let g_cap = gpu_frames_take()
+  debug_assert(g_cap.timed == 1 && g_cap.over_hang == 1 && g_cap.worst_ms == 60000.0, "60000ms boundary accepted: \{g_cap.said()}")
+  debug_assert(gpu_congested() && glass_solid(), "legitimate 60000ms stall still triggers catastrophic fallback")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 12: amber 20ms gpu_ms with consecutive 1-frame drops reaches solid fallback in 4 frames" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+  let _ = gpu_frames_take()
+
+  // Simulate 60 Hz continuous animation where gpu_ms sits in the 16..33ms amber band (20ms) while
+  // every changed frame is dropped/gated (+1 per frame): must still reach gpu_congested() by frame 4.
+  for i in 0..<4 {
+    let d = i + 1
+    t.set_gpu_ms(20.0 + d.to_double() * 0.1)
+    t.set_frames_dropped(d)
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "amber 20ms + 4 consecutive dropped frames must engage solid glass fallback")
+  set_glass_solid(None)
+}

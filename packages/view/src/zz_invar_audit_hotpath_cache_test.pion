@@ -130,6 +130,9 @@ test "comes_end_flow and on_way_at cache invalidates on come_ends, position, and
   tree.comes_invalidate()
   debug_assert(tree.comes_end_flow(a) == 250.0, "comes_end_flow survives epoch rollover")
   debug_assert(aux.comes_flow_epoch == 1, "comes_flow_epoch rolls over to 1")
+  // Verify within= boundary stops traversal before sibling flow
+  debug_assert(tree.on_way_at(b, 100.0), "b is carried by sibling a")
+  debug_assert(!tree.on_way_at(b, 100.0, within=b), "within=b stops before inspecting sibling a")
   tree.dispose()
 }
 

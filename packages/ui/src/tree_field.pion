@@ -1235,14 +1235,25 @@ fn tree_field_redraw() -> Unit {
 }
 
 ///|
-/// Bar `b` of a field laid out with its top left at `laid`, where it is drawn: its top left at (`x`, `y`), `s` as big
-/// about it, cut to `outer` (x0, y0, x1, y1) as well.
-fn bar_drawn_at(b : BarAt, laid : (Double, Double), x : Double, y : Double, s : Double, outer : (Double, Double, Double, Double)) -> BarAt {
-  let (lx, ly) = laid
-  let ax = fn(v : Double) { x + (v - lx) * s }
-  let ay = fn(v : Double) { y + (v - ly) * s }
-  let (c0, c1, c2, c3) = outer
-  { let base_2 : BarAt = b; BarAt::{ id: base_2.id, foot: base_2.foot, x0: dmax(ax(b.x0), c0), y0: dmax(ay(b.y0), c1), x1: dmin(ax(b.x1), c2), y1: dmin(ay(b.y1), c3), top_in: b.top_in * s, foot_in: b.foot_in * s, tx: ax(b.tx), ty: ay(b.ty), tw: b.tw * s, th: b.th * s, ratio: if s > 0.0 { b.ratio / s } else { b.ratio }, thumb: base_2.thumb } }
+/// Bar `b` of a field laid out with its top left at (`lx`, `ly`), where it is drawn: its top left at (`x`, `y`), `s` as
+/// big about it, cut to (`c0`, `c1`, `c2`, `c3`) as well.
+fn bar_drawn_at(b : BarAt, lx : Double, ly : Double, x : Double, y : Double, s : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double) -> BarAt {
+  BarAt::{
+    id: b.id,
+    foot: b.foot,
+    x0: dmax(x + (b.x0 - lx) * s, c0),
+    y0: dmax(y + (b.y0 - ly) * s, c1),
+    x1: dmin(x + (b.x1 - lx) * s, c2),
+    y1: dmin(y + (b.y1 - ly) * s, c3),
+    top_in: b.top_in * s,
+    foot_in: b.foot_in * s,
+    tx: x + (b.tx - lx) * s,
+    ty: y + (b.ty - ly) * s,
+    tw: b.tw * s,
+    th: b.th * s,
+    ratio: if s > 0.0 { b.ratio / s } else { b.ratio },
+    thumb: b.thumb,
+  }
 }
 
 ///|
@@ -1607,45 +1618,38 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   self.lay_out_field(st, fb)
   // (drawn where it is its own, cut by nothing it is drawn in but its own box (Ctx::paint_field's), then as big as it is
   // about its top left and within what cuts it where it is drawn: as a block of the tree's is composed, view_blit)
-  let (outer, outer_r, outer_s) = clip_at(clip_top())
+  let ck = clip_top()
+  let c0 = clip_stack[ck]
+  let c1 = clip_stack[ck + 1]
+  let c2 = clip_stack[ck + 2]
+  let c3 = clip_stack[ck + 3]
   let i0 = self.ninst
   let tops0 = dr.tops.length()
   push_unclipped()
   // (its bar, where its words scroll in it, found where it is drawn as an old view's field's is (Ctx::bar_at): kept for
   // the pointer with the frame's bars where those are found alone)
-  self.paint_field(fb, fn() {
-    match sideways.get(fb.id) {
-      Some(sw) if sw.max > 1.0 => {
-        let b = self.side_bar(fb.id, fb.x, fb.y, fb.w, fb.h, fb.h + sw.max, sw.x, fn() {
-          // (what is over it found where it is drawn, in the window, as what is over it is; kept clear of in its own
-          // units, as big as it is laid out)
-          let (top, foot) = self.floated(Option::None, x, y, x + fb.w * s, y + fb.h * s)
-          if s > 0.0 {
-            (top / s, foot / s)
-          } else {
-            (top, foot)
-          }
-        })
-        // (kept for the pointer where it is drawn: as big as it is drawn, about its top left, within what cuts it
-        // where it is drawn, `outer`; drawn itself as placed, made as big with the rest of it: transform_insts. Kept
-        // here whether or not the frame's targets were found before its paint: those find no field of the tree's,
-        // view_targets)
-        match b {
-          Some(at) => self.next_bars.push(bar_drawn_at(at, laid, x, y, s, outer))
-          Option::None => ()
-        }
-        b
-      }
-      _ => Option::None
-    }
-  }, alpha, bar_targets=false, bar_pointed=fn(b) { tree_field_thumb_pointed(id, bar_drawn_at(b, laid, x, y, s, outer)) })
+  self.paint_field(
+    fb,
+    alpha,
+    bar_targets=false,
+    tree_bar_at=id.at,
+    tree_bar_gen=id.gen,
+    tree_ux=ux,
+    tree_uy=uy,
+    tree_x=x,
+    tree_y=y,
+    tree_s=s,
+    tree_c0=c0,
+    tree_c1=c1,
+    tree_c2=c2,
+    tree_c3=c3,
+  )
   pop_clip()
   let body_end = if dr.tops.length() > tops0 { dr.tops[tops0].0 } else { self.ninst }
-  self.transform_insts(i0, body_end, ux, uy, s, s, x - ux, y - uy, outer, outer_r, outer_s)
+  self.transform_insts_clip(i0, body_end, ux, uy, s, s, x - ux, y - uy, ck)
   if body_end < self.ninst {
-    let unclipped = (-1.0e9, -1.0e9, 1.0e9, 1.0e9)
     push_unclipped()
-    self.transform_insts(body_end, self.ninst, ux, uy, s, s, x - ux, y - uy, unclipped, (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0))
+    self.transform_insts_raw(body_end, self.ninst, ux, uy, s, s, x - ux, y - uy, -1.0e9, -1.0e9, 1.0e9, 1.0e9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     pop_clip()
   }
 }

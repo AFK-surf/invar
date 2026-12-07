@@ -138,13 +138,18 @@ test "view skip at: mount and keyed reorder leave over 38000 offscreen leaves ou
   let tree = collections::opt_unwrap(view_tree())
   debug_assert(distant.length() == 38675 && visible.length() == 1, "42k-node fixture mounted")
   // Rearrange two on-screen rows while the far nodes keep their positions.
+  let passed0 = view_skip_passed.v + view_skip_plain_passed.v
   items.set(collections::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
   t.frame(ms=16.0)
+  let passed1 = view_skip_passed.v + view_skip_plain_passed.v
+  debug_assert(passed1 - passed0 >= 2900, "offscreen rows/leaves were pruned on reorder (\{passed1 - passed0})")
   for id in distant {
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "offscreen Content was not admitted on either paint")
+    debug_assert(!view_blocks.contains_at(id.at, id.gen), "offscreen leaf has no ViewBlock")
   }
   let id = visible[0]
-  debug_assert(!tree.plain_paint_leaf_at(id.at, id.gen), "a continuously visible leaf enters the cache")
+  debug_assert(view_blocks.contains_at(id.at, id.gen), "a continuously visible leaf is painted and cached in view_blocks")
+  debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "zero-Content paint leaves visible leaf without n.content retention")
   t.dispose()
 }
 
@@ -165,13 +170,14 @@ test "view skip at: the first distant sibling closes the preceding clip, ring an
       })
     }
   }, w=400.0, h=160.0)
+  let plain0 = view_skip_plain_passed.v
   t.frame(ms=16.0)
+  let plain_delta = view_skip_plain_passed.v - plain0
   let tree = collections::opt_unwrap(view_tree())
-  let boundary = distant[0]
-  debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the boundary leaf visited twice to close the scope")
-  for i in 1..<distant.length() {
+  debug_assert(plain_delta == distant.length() - 1, "the first distant sibling visits to close clip/ring/glass while the remaining \{distant.length() - 1} are skipped (got \{plain_delta})")
+  for i in 0..<distant.length() {
     let id = distant[i]
-    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "later leaves stay out of admission")
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "distant leaves stay out of Content admission")
   }
   t.dispose()
 }
@@ -197,14 +203,19 @@ test "view skip at: an old block keeps its leaf on the visitor path after moving
   offset.set(1200.0)
   t.frame(ms=16.0)
   debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "moving commits new uncached Content")
+  debug_assert(!view_blocks.contains_at(id.at, id.gen), "moving offscreen evicted the block")
   view_blocks.put(id, old)
+  let plain0 = view_skip_plain_passed.v
   t.frame(ms=16.0)
-  debug_assert(!tree.plain_paint_leaf_at(id.at, id.gen), "the leaf with an old block reaches the visitor")
+  let plain_delta = view_skip_plain_passed.v - plain0
+  debug_assert(plain_delta == 1, "only the peer distant leaf is skipped while the stale-block leaf visits (got \{plain_delta})")
+  debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "stale-block leaf still does not retain n.content")
   debug_assert(tree.plain_paint_leaf_at(peer.at, peer.gen), "the other distant leaf stays out of admission")
   t.dispose()
 }
 
 test "view skip at: a scroll viewport fade allows cold culling and closes at the next sibling" {
+  let leaves_per_row = 13
   let items = signals::signal(collections::arr_makei(3000, fn(i) { i }))
   let distant : Array[view::NodeId] = []
   let following : Array[view::NodeId] = []
@@ -215,7 +226,7 @@ test "view skip at: a scroll viewport fade allows cold culling and closes at the
       body.each(fn() { items.get() }, fn(i) { i }, fn(row, item) {
         let index = item.untracked()
         row.row(.Is(true)).height(.Is(Some(20.0))).shrink(.Is(0.0))
-        for _ in 0..<13 {
+        for _ in 0..<leaves_per_row {
           row.box(fn(leaf) {
             leaf.width(.Is(Some(8.0))).height(.Is(Some(8.0))).bg(0x336699FFL)
             if index >= 25 { distant.push(leaf.id()) }
@@ -235,16 +246,22 @@ test "view skip at: a scroll viewport fade allows cold culling and closes at the
   debug_assert(distant.length() == 38675 && following.length() == 4, "42k-node scroll fixture mounted")
   debug_assert(tree.fades_of(viewports[0]).3 > 0.0, "the scroll viewport opens an end fade")
   // Move visible rows while leaving the distant rows at their current positions.
+  let plain0 = view_skip_plain_passed.v
+  let passed0 = view_skip_passed.v
   items.set(collections::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
   t.frame(ms=16.0)
+  let plain_delta = view_skip_plain_passed.v - plain0
+  let passed_delta = view_skip_passed.v - passed0
+  debug_assert(passed_delta + plain_delta >= distant.length() + following.length() - 1, "offscreen scroll rows/leaves pruned under viewport fade (passed=\{passed_delta}, plain=\{plain_delta})")
+  // Every pruned offscreen row contributes `leaves_per_row` leaves; among the following siblings, following[0] visits
+  // to close the viewport fade/clip and following[1..] are pruned.
+  debug_assert(plain_delta >= following.length() - 1 && (plain_delta - (following.length() - 1)) % leaves_per_row == 0, "first sibling visits to close viewport scopes while later siblings prune (passed=\{passed_delta}, plain=\{plain_delta})")
   for id in distant {
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves under the fade stay out of snapshot admission")
   }
-  let boundary = following[0]
-  debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the first sibling visits to close the viewport scopes")
-  for i in 1..<following.length() {
+  for i in 0..<following.length() {
     let id = following[i]
-    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "later siblings can be pruned again")
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "following siblings stay out of Content admission")
   }
   t.dispose()
 }
@@ -264,13 +281,14 @@ test "view skip at: a fade without its own clip closes before distant siblings" 
       })
     }
   }, w=400.0, h=160.0)
+  let plain0 = view_skip_plain_passed.v
   t.frame(ms=16.0)
+  let plain_delta = view_skip_plain_passed.v - plain0
   let tree = collections::opt_unwrap(view_tree())
-  let boundary = distant[0]
-  debug_assert(!tree.plain_paint_leaf_at(boundary.at, boundary.gen), "the visitor closes the fade even under a shared clip")
-  for i in 1..<distant.length() {
+  debug_assert(plain_delta == distant.length() - 1, "the first sibling visits to close the fade while the remaining \{distant.length() - 1} prune (got \{plain_delta})")
+  for i in 0..<distant.length() {
     let id = distant[i]
-    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves after the fade boundary stay uncached")
+    debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "distant leaves stay uncached")
   }
   t.dispose()
 }

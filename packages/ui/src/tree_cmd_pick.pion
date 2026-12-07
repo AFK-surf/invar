@@ -361,37 +361,39 @@ fn tree_cmd_hover_at(tree : view::Tree, x : Double, y : Double) -> Option[CmdHov
     .Pressed(id) => Some(id)
     _ => return Option::None
   }
-  let hit : signals::Ref[Option[(view::Content, view::View, view::NodeId, CmdPickScope, String, Double, Double, Double)]] = signals::ref_new(None)
-  tree.each_drawn_scaled(fn(c, cx, cy, a, s) {
-    if c.runs.is_empty() || a <= 0.0 || !tree.allows(c.id) {
-      return
+  let hit : signals::Ref[Option[(Int, view::View, view::NodeId, CmdPickScope, String, Double, Double, Double)]] = signals::ref_new(None)
+  tree.each_drawn_words_nodes_ord(fn(_, node_at, cid, cw, ch, _clips, has_runs, cx, cy, a, s) {
+    if !has_runs || a <= 0.0 || !tree.allows(cid) {
+      return false
     }
-    if x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s {
-      return
+    if x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
+      return false
     }
-    let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
+    let (bx0, by0, bx1, by1) = tree.seen_bounds(cid)
     if x < bx0 || y < by0 || x >= bx1 || y >= by1 {
-      return
+      return false
     }
     match allow_node {
-      Some(tid) if tid != c.id => return
+      Some(tid) if tid != cid => return false
       _ => ()
     }
-    match tree.view_of(c.id) {
+    match tree.view_of(cid) {
       Some(v) =>
       match (v.lent(words_picks), v.lent(picked_ofs)) {
         (Some(scope_id), Some(of)) if collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) =>
         match cmd_pick_scopes.get(scope_id) {
           Some(scope_) if signals::untracked(scope_.enabled) =>
-          hit.v = Some((c, v, scope_id, scope_, of, cx, cy, s))
+          hit.v = Some((node_at, v, scope_id, scope_, of, cx, cy, s))
           _ => ()
         }
         _ => ()
       }
       Option::None => ()
     }
+    false
   })
-  guard hit.v is Some((c, v, scope_id, scope_, of, ox, oy, sc)) else { return Option::None }
+  guard hit.v is Some((hit_at, v, scope_id, scope_, of, ox, oy, sc)) else { return Option::None }
+  let c = tree.paint_content_at(hit_at)
   let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
   let lx = (x - ox) / (if sc > 0.0 { sc } else { 1.0 })
   let ly = (y - oy) / (if sc > 0.0 { sc } else { 1.0 })

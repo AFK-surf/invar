@@ -155,3 +155,198 @@ test "placed_window_base_now excludes morph_overlay offsets across frames and mi
     halt::saying("placed_window_base_now drifted mid-turn before Tree::place: got \{probe_y.v}")
   }
 }
+
+///|
+test "beside_place_of excludes unplaced mid-turn morph_overlay offset and scale updates" {
+  let mut pill_v : Option[View] = Option::None
+  let mut btn_v : Option[View] = Option::None
+  let mut host_ov_v : Option[View] = Option::None
+  let mut nested_btn_v : Option[View] = Option::None
+  let mut stop_pill : () -> Unit = fn() { () }
+  let mut stop_btn : () -> Unit = fn() { () }
+  let mut stop_host_ov : () -> Unit = fn() { () }
+  let ov_y = signals::signal(-12.5)
+  let child_x = signals::signal(18.0)
+  let ov_scale = signals::signal(0.85)
+  let host_ov_dx = signals::signal(14.0)
+  let host_ov_scale = signals::signal(0.8)
+  let probe_x = signals::ref_new(0.0)
+  let probe_y = signals::ref_new(0.0)
+  let probe_s = signals::ref_new(0.0)
+  let t = Tree::new(
+    fn(root) {
+      let _ = root.box(fn(pill) {
+        pill_v = Some(pill)
+        pill.width(Live::Is(Some(140.0))).height(Live::Is(Some(36.0))).offset(Live::Is((60.0, 40.0)))
+        stop_pill = pill.morph_overlay(
+          offset=Live::By(fn() { (0.0, ov_y.get()) }),
+          scale=Live::By(fn() { ov_scale.get() }),
+        )
+        let _ = pill.box(fn(btn) {
+          btn_v = Some(btn)
+          btn.width(Live::Is(Some(40.0))).height(Live::Is(Some(36.0))).offset(Live::Is((12.0, 0.0)))
+          stop_btn = btn.morph_overlay(offset=Live::By(fn() { (child_x.get(), 0.0) }))
+        })
+      })
+      // Case C: a View::beside overlay with its own morph_overlay offset/scale hosting a nested anchor
+      match btn_v {
+        Some(anchor) => {
+          let _ = root.box(fn(ov) {
+            host_ov_v = Some(ov)
+            let _ = ov
+            .over(Live::Is(true))
+            .width(Live::Is(Some(120.0)))
+            .height(Live::Is(Some(80.0)))
+            .beside(anchor.id(), side=Side::Bottom, offset=8.0)
+            stop_host_ov = ov.morph_overlay(
+              offset=Live::By(fn() { (host_ov_dx.get(), -9.0) }),
+              scale=Live::By(fn() { host_ov_scale.get() }),
+            )
+            let _ = ov.box(fn(nb) {
+              nested_btn_v = Some(nb)
+              nb.width(Live::Is(Some(30.0))).height(Live::Is(Some(24.0))).offset(Live::Is((10.0, 6.0)))
+            })
+          })
+        }
+        Option::None => ()
+      }
+      let _ = root.box(fn(probe) {
+        probe.offset(
+          Live::By(fn() {
+            let _ = ov_y.get()
+            let _ = ov_scale.get()
+            match btn_v {
+              Some(b) =>
+              match root.tree.beside_place_of(b.id()) {
+                Some((bx, by, _, _, bs)) => {
+                  probe_x.v = bx
+                  probe_y.v = by
+                  probe_s.v = bs
+                }
+                Option::None => ()
+              }
+              Option::None => ()
+            }
+            (0.0, 0.0)
+          }),
+        )
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(400.0, 300.0)
+  let _ = pill_v
+  let _ = host_ov_v
+  let btn = match btn_v { Some(v) => v; Option::None => halt::saying("missing btn") }
+  let nested_btn = match nested_btn_v { Some(v) => v; Option::None => halt::saying("missing nested_btn") }
+  // Case A: `.Place` binding updates overlay offset & scale mid-turn before `Tree::place` runs
+  ov_y.set(-4.0)
+  ov_scale.set(1.0)
+  t.frame(400.0, 300.0)
+  if (probe_x.v - 72.0).abs() > 0.01 || (probe_y.v - 40.0).abs() > 0.01 || (probe_s.v - 1.0).abs() > 0.001 {
+    halt::saying("Case A mid-turn beside_place_of drifted: x=" + probe_x.v.to_string() + " y=" + probe_y.v.to_string() + " s=" + probe_s.v.to_string())
+  }
+  // Case B: stop() clears morph_overlay synchronously before next frame
+  ov_y.set(-12.5)
+  ov_scale.set(0.85)
+  t.frame(400.0, 300.0)
+  stop_pill()
+  stop_btn()
+  let (xm, ym, wm, hm, sm) = match t.beside_place_of(btn.id()) {
+    Some(p) => p
+    Option::None => halt::saying("missing post-stop beside_place_of")
+  }
+  if (xm - 72.0).abs() > 0.01 || (ym - 40.0).abs() > 0.01 || (wm - 40.0).abs() > 0.01 || (hm - 36.0).abs() > 0.01 || (sm - 1.0).abs() > 0.001 {
+    halt::saying("Case B post-stop beside_place_of drifted: x=" + xm.to_string() + " y=" + ym.to_string() + " s=" + sm.to_string())
+  }
+  // Case C: nested anchor inside a View::beside node placed without overlay_dx/dy must not over-subtract overlay_dx/dy
+  // and must exclude the beside node's overlay_scale both before and after stop_host_ov()
+  // Resting btn is (72, 40, 40, 36); ov centered below with offset=8 is (32, 84); nested_btn offset (10, 6) is (42, 90)
+  let (nx0, ny0, nw0, nh0, ns0) = match t.beside_place_of(nested_btn.id()) {
+    Some(p) => p
+    Option::None => halt::saying("missing nested beside_place_of")
+  }
+  if (nx0 - 42.0).abs() > 0.01 || (ny0 - 90.0).abs() > 0.01 || (nw0 - 30.0).abs() > 0.01 || (nh0 - 24.0).abs() > 0.01 || (ns0 - 1.0).abs() > 0.001 {
+    halt::saying("Case C nested beside_place_of drifted: x=" + nx0.to_string() + " y=" + ny0.to_string() + " s=" + ns0.to_string())
+  }
+  stop_host_ov()
+  let (nx1, ny1, nw1, nh1, ns1) = match t.beside_place_of(nested_btn.id()) {
+    Some(p) => p
+    Option::None => halt::saying("missing nested post-stop beside_place_of")
+  }
+  if (nx1 - 42.0).abs() > 0.01 || (ny1 - 90.0).abs() > 0.01 || (nw1 - 30.0).abs() > 0.01 || (nh1 - 24.0).abs() > 0.01 || (ns1 - 1.0).abs() > 0.001 {
+    halt::saying("Case C post-stop nested beside_place_of drifted: x=" + nx1.to_string() + " y=" + ny1.to_string() + " s=" + ns1.to_string())
+  }
+  // After layout settles, beside_place_of must still match resting coordinates
+  t.frame(400.0, 300.0)
+  let (x1, y1, w1, h1, s1) = match t.beside_place_of(btn.id()) {
+    Some(p) => p
+    Option::None => halt::saying("missing post-frame beside_place_of")
+  }
+  if (x1 - 72.0).abs() > 0.01 || (y1 - 40.0).abs() > 0.01 || (w1 - 40.0).abs() > 0.01 || (h1 - 36.0).abs() > 0.01 || (s1 - 1.0).abs() > 0.001 {
+    halt::saying("post-frame beside_place_of drifted: x=" + x1.to_string() + " y=" + y1.to_string() + " s=" + s1.to_string())
+  }
+}
+
+///|
+test "beside_place_of snapshots overlay_scale in stay branch when anchor leaves" {
+  let anchor_shown = signals::signal(true)
+  let ov_scale = signals::signal(1.0)
+  let mut anchor_id : Option[NodeId] = Option::None
+  let mut nested_btn_v : Option[View] = Option::None
+  let mut stop_ov : () -> Unit = fn() { () }
+  let t = Tree::new(
+    fn(root) {
+      let _ = root.show(fn() { anchor_shown.get() }, fn(slot) {
+        let _ = slot.box(fn(a) {
+          anchor_id = Some(a.id())
+          let _ = a.width(Live::Is(Some(40.0))).height(Live::Is(Some(36.0))).offset(Live::Is((72.0, 40.0)))
+        })
+      })
+      match anchor_id {
+        Some(aid) => {
+          let _ = root.box(fn(ov) {
+            let _ = ov
+            .over(Live::Is(true))
+            .width(Live::Is(Some(120.0)))
+            .height(Live::Is(Some(80.0)))
+            .beside(aid, side=Side::Bottom, offset=8.0)
+            stop_ov = ov.morph_overlay(
+              offset=Live::Is((14.0, -9.0)),
+              scale=Live::By(fn() { ov_scale.get() }),
+            )
+            let _ = ov.box(fn(nb) {
+              nested_btn_v = Some(nb)
+              let _ = nb.width(Live::Is(Some(30.0))).height(Live::Is(Some(24.0))).offset(Live::Is((10.0, 6.0)))
+            })
+          })
+        }
+        Option::None => ()
+      }
+    },
+    time=fn() { 0.0 },
+  )
+  // Frame 1: anchor is live and ov has overlay_scale == 1.0 -> placed branch saves beside_last, has_placed_beside_ls = false
+  t.frame(400.0, 300.0)
+  let nested_btn = match nested_btn_v { Some(v) => v; Option::None => halt::saying("missing nested_btn") }
+  // Frame 2: hide anchor so ov takes the `stay` branch via `beside_last` while overlay_scale becomes 0.8
+  anchor_shown.set(false)
+  ov_scale.set(0.8)
+  t.frame(400.0, 300.0)
+  let (x0, y0, w0, h0, s0) = match t.beside_place_of(nested_btn.id()) {
+    Some(p) => p
+    Option::None => halt::saying("missing stay beside_place_of")
+  }
+  if (x0 - 42.0).abs() > 0.01 || (y0 - 90.0).abs() > 0.01 || (w0 - 30.0).abs() > 0.01 || (h0 - 24.0).abs() > 0.01 || (s0 - 1.0).abs() > 0.001 {
+    halt::saying("stay branch beside_place_of drifted: x=" + x0.to_string() + " y=" + y0.to_string() + " s=" + s0.to_string())
+  }
+  // Synchronous stop clears overlay_scale -> 1.0 before next frame; placed_beside_ls snapshot must still hold
+  stop_ov()
+  let (x1, y1, w1, h1, s1) = match t.beside_place_of(nested_btn.id()) {
+    Some(p) => p
+    Option::None => halt::saying("missing stay post-stop beside_place_of")
+  }
+  if (x1 - 42.0).abs() > 0.01 || (y1 - 90.0).abs() > 0.01 || (w1 - 30.0).abs() > 0.01 || (h1 - 24.0).abs() > 0.01 || (s1 - 1.0).abs() > 0.001 {
+    halt::saying("stay branch post-stop beside_place_of drifted: x=" + x1.to_string() + " y=" + y1.to_string() + " s=" + s1.to_string())
+  }
+}

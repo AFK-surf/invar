@@ -46,9 +46,14 @@ typedef struct {
   int32_t *moves;
   // whether it holds headers of others (a list's, its rows kept)
   int32_t heads;
-  // whether every instance in a leaf group is an unrotated square-clipped safe kind whose conservative
+  // whether every instance in a leaf group is an unrotated safe kind whose conservative
   // local quad bounds [min_x..max_y] allow O(1) whole-group skip against a header's clip
   int32_t all_cullable;
+  // whether any instance in an all_cullable leaf group carries rounded clip corners (slots 24..27 > 0)
+  int32_t has_round_clip;
+  // upper bounds on rounded-clipped instances' clamped clip origins (fixed vs moving with dx/dy),
+  // guaranteeing post-clamp rounded clips stay within [h0, h2] x [h1, h3] (never inverted past h2/h3)
+  double rc_fix_x0, rc_fix_y0, rc_mov_x0, rc_mov_y0;
   // whether every instance in an all_cullable leaf group is also unclipped by its own clip/outer-clip
   // (so when [min_x+dx..max_y+dy] lies completely inside the header's clip, the group skips per-instance cull checks)
   int32_t all_unclipped;
@@ -188,7 +193,8 @@ MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *
   mb_host_group_drop(id);
   if (id <= 0 || n < 0) return;
   mb_group g = {id, n, (float *)malloc(sizeof(float) * MB_GROUP_INST * (size_t)(n > 0 ? n : 1)),
-                (int32_t *)malloc(sizeof(int32_t) * (size_t)(n > 0 ? n : 1)), 0, 1, 1, 0.0, 0.0, 0.0, 0.0};
+                (int32_t *)malloc(sizeof(int32_t) * (size_t)(n > 0 ? n : 1)), 0, 1, 0, -1e30, -1e30, -1e30, -1e30, 1,
+                0.0, 0.0, 0.0, 0.0};
   mb_groups_room();
   // (no room for it: not kept; one place is always left free, where a look ends)
   if (!g.inst || !g.moves || mb_groups_taken + 1 >= mb_groups_cap) {
@@ -208,10 +214,32 @@ MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *
       g.all_unclipped = 0;
     } else if (g.all_cullable) {
       double grow = 0.0;
-      if (mb_inst_cull_grow(e, &grow) &&
-          e[24] == 0.0f && e[25] == 0.0f && e[26] == 0.0f && e[27] == 0.0f &&
+      int has_rc = (e[24] > 0.0f || e[25] > 0.0f || e[26] > 0.0f || e[27] > 0.0f);
+      int malformed_outer = has_rc &&
+                            (e[40] != 0.0f || e[41] != 0.0f || e[42] != 0.0f || e[43] != 0.0f) &&
+                            (e[44] == 0.0f && e[45] == 0.0f && e[46] == 0.0f && e[47] == 0.0f);
+      if (mb_inst_cull_grow(e, &grow) && !malformed_outer &&
           isfinite(e[0]) && isfinite(e[1]) && isfinite(e[2]) && isfinite(e[3]) && isfinite(grow) &&
-          isfinite(e[16]) && isfinite(e[17]) && isfinite(e[18]) && isfinite(e[19])) {
+          isfinite(e[16]) && isfinite(e[17]) && isfinite(e[18]) && isfinite(e[19]) &&
+          (!has_rc || (isfinite(e[40]) && isfinite(e[41])))) {
+        if (has_rc) {
+          g.has_round_clip = 1;
+          g.all_unclipped = 0;
+          int use_outer = !(e[40] == 0.0f && e[41] == 0.0f && e[42] == 0.0f && e[43] == 0.0f) &&
+                          !(e[44] < 0.0f || e[45] < 0.0f || e[46] < 0.0f || e[47] < 0.0f);
+          double a0 = (double)(use_outer ? e[40] : e[16]);
+          double a1 = (double)(use_outer ? e[41] : e[17]);
+          if (m & (use_outer ? 16 : 1)) {
+            if (a0 > g.rc_mov_x0) g.rc_mov_x0 = a0;
+          } else {
+            if (a0 > g.rc_fix_x0) g.rc_fix_x0 = a0;
+          }
+          if (m & (use_outer ? 32 : 2)) {
+            if (a1 > g.rc_mov_y0) g.rc_mov_y0 = a1;
+          } else {
+            if (a1 > g.rc_fix_y0) g.rc_fix_y0 = a1;
+          }
+        }
         double e0 = (double)e[0], e1 = (double)e[1], e2 = (double)e[2], e3 = (double)e[3];
         double qx0 = (e2 < 0.0 ? e0 + e2 : e0) - grow;
         double qx1 = (e2 < 0.0 ? e0 : e0 + e2) + grow;
@@ -315,14 +343,30 @@ static int32_t mb_group_inst_emit(float *o, const float *e, int32_t m, float dx,
                                   float h0, float h1, float h2, float h3, int32_t *lens_rem, int cull) {
   double grow = 0.0;
   if (cull && *lens_rem == 0 && mb_inst_cull_grow(e, &grow)) {
-    if (cut && e[24] == 0.0f && e[25] == 0.0f && e[26] == 0.0f && e[27] == 0.0f) {
-      if (h2 < h0 || h3 < h1) return 0;
-      double e0 = (double)e[0], e1 = (double)e[1], e2 = (double)e[2], e3 = (double)e[3];
-      double qx0 = (e2 < 0.0 ? e0 + e2 : e0) + (double)dx - grow;
-      double qx1 = (e2 < 0.0 ? e0 : e0 + e2) + (double)dx + grow;
-      double qy0 = (e3 < 0.0 ? e1 + e3 : e1) + (double)dy - grow;
-      double qy1 = (e3 < 0.0 ? e1 : e1 + e3) + (double)dy + grow;
-      if (qx1 < (double)h0 - 2.0 || qx0 > (double)h2 + 2.0 || qy1 < (double)h1 - 2.0 || qy0 > (double)h3 + 2.0) return 0;
+    if (cut) {
+      int rc = (e[24] > 0.0f || e[25] > 0.0f || e[26] > 0.0f || e[27] > 0.0f);
+      int malformed_outer = rc &&
+                            (e[40] != 0.0f || e[41] != 0.0f || e[42] != 0.0f || e[43] != 0.0f) &&
+                            (e[44] == 0.0f && e[45] == 0.0f && e[46] == 0.0f && e[47] == 0.0f);
+      if (!malformed_outer) {
+        if (!rc && (h2 < h0 || h3 < h1)) return 0;
+        int rc_in_h = 1;
+        if (rc) {
+          int use_outer = !(e[40] == 0.0f && e[41] == 0.0f && e[42] == 0.0f && e[43] == 0.0f) &&
+                          !(e[44] < 0.0f || e[45] < 0.0f || e[46] < 0.0f || e[47] < 0.0f);
+          double a0 = (double)(use_outer ? e[40] : e[16]) + ((m & (use_outer ? 16 : 1)) ? (double)dx : 0.0);
+          double a1 = (double)(use_outer ? e[41] : e[17]) + ((m & (use_outer ? 32 : 2)) ? (double)dy : 0.0);
+          rc_in_h = (a0 <= (double)h2 && a1 <= (double)h3);
+        }
+        if (rc_in_h && h2 >= h0 && h3 >= h1) {
+          double e0 = (double)e[0], e1 = (double)e[1], e2 = (double)e[2], e3 = (double)e[3];
+          double qx0 = (e2 < 0.0 ? e0 + e2 : e0) + (double)dx - grow;
+          double qx1 = (e2 < 0.0 ? e0 : e0 + e2) + (double)dx + grow;
+          double qy0 = (e3 < 0.0 ? e1 + e3 : e1) + (double)dy - grow;
+          double qy1 = (e3 < 0.0 ? e1 : e1 + e3) + (double)dy + grow;
+          if (qx1 < (double)h0 - 2.0 || qx0 > (double)h2 + 2.0 || qy1 < (double)h1 - 2.0 || qy0 > (double)h3 + 2.0) return 0;
+        }
+      }
     }
     memcpy(o, e, sizeof(float) * MB_GROUP_INST);
     mb_group_inst_moved(o, m, dx, dy, seg_by, cut, h0, h1, h2, h3);
@@ -413,9 +457,13 @@ static int32_t mb_group_out(float *d, int32_t room, const float *h, int32_t *len
     return out_w;
   }
   if (cull && *lens_rem == 0 && cut && g->all_cullable) {
-    if (h2 < h0 || h3 < h1 ||
-        g->max_x + (double)dx < (double)h0 - 2.0 || g->min_x + (double)dx > (double)h2 + 2.0 ||
-        g->max_y + (double)dy < (double)h1 - 2.0 || g->min_y + (double)dy > (double)h3 + 2.0) {
+    int rc_in_h = !g->has_round_clip ||
+                  (g->rc_fix_x0 <= (double)h2 && g->rc_fix_y0 <= (double)h3 &&
+                   g->rc_mov_x0 + (double)dx <= (double)h2 && g->rc_mov_y0 + (double)dy <= (double)h3);
+    if ((!g->has_round_clip && (h2 < h0 || h3 < h1)) ||
+        (rc_in_h && h2 >= h0 && h3 >= h1 &&
+         (g->max_x + (double)dx < (double)h0 - 2.0 || g->min_x + (double)dx > (double)h2 + 2.0 ||
+          g->max_y + (double)dy < (double)h1 - 2.0 || g->min_y + (double)dy > (double)h3 + 2.0))) {
       *in_used = n;
       return 0;
     }

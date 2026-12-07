@@ -1068,13 +1068,19 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
     let c1 = clip_stack[ck + 1]
     let c2 = clip_stack[ck + 2]
     let c3 = clip_stack[ck + 3]
-    push_clip_r(
+    push_clip_raw(
       ox + (c0 - dx - ox) / look.sx,
       oy + (c1 - dy - oy) / look.sy,
       ox + (c2 - dx - ox) / look.sx,
       oy + (c3 - dy - oy) / look.sy,
-      (clip_stack[ck + 4] / sm, clip_stack[ck + 5] / sm, clip_stack[ck + 6] / sm, clip_stack[ck + 7] / sm),
-      (clip_stack[ck + 8], clip_stack[ck + 9], clip_stack[ck + 10], clip_stack[ck + 11]),
+      clip_stack[ck + 4] / sm,
+      clip_stack[ck + 5] / sm,
+      clip_stack[ck + 6] / sm,
+      clip_stack[ck + 7] / sm,
+      clip_stack[ck + 8],
+      clip_stack[ck + 9],
+      clip_stack[ck + 10],
+      clip_stack[ck + 11],
       outer_kept=true,
     )
     // (the window's edges moved with it are still the window's: what cuts nothing drawn)
@@ -1441,26 +1447,32 @@ fn inst_outer_chosen(a : FixedArray[Float], b : Int, here : Int) -> Unit {
   let y0 = a[b + 17].to_double()
   let x1 = a[b + 18].to_double()
   let y1 = a[b + 19].to_double()
-  let r = (a[b + 24].to_double(), a[b + 25].to_double(), a[b + 26].to_double(), a[b + 27].to_double())
-  let sm = (a[b + 28].to_double(), a[b + 29].to_double(), a[b + 30].to_double(), a[b + 31].to_double())
+  let r0 = a[b + 24].to_double()
+  let r1 = a[b + 25].to_double()
+  let r2 = a[b + 26].to_double()
+  let r3 = a[b + 27].to_double()
+  let s0 = a[b + 28].to_double()
+  let s1 = a[b + 29].to_double()
+  let s2 = a[b + 30].to_double()
+  let s3 = a[b + 31].to_double()
   let beyond = clip_has_outer(here)
   let apart = beyond && clip_is_apart(here)
   let own = if inst_has_outer_in(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
-    clip_cut_depth_inst(a, b + 40, x0, y0, x1, y1, r, sm)
+    clip_cut_depth_inst_raw(a, b + 40, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
   } else {
     -1.0e9
   }
   let mut most = dmax(own, clip_cut_least)
   let mut from = if own > clip_cut_least { -2 } else { -1 }
-  let d0 = clip_cut_depth(clip_stack, here, x0, y0, x1, y1, r, sm)
+  let d0 = clip_cut_depth_arr(clip_stack, here, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
   if d0 > most {
     most = d0
     from = here
   }
   if beyond && !apart {
     let k1 = here + 12
-    let d1 = clip_cut_depth(clip_stack, k1, x0, y0, x1, y1, r, sm)
-    // (as deep as `here`, chosen, where it cuts all `here` does: clip_cutting's rule)
+    let d1 = clip_cut_depth_arr(clip_stack, k1, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
+    // (as deep as `here`, chosen, where it cuts all `here` does: clip_cutting_raw's rule)
     if d1 > clip_cut_least && (d1 > most || (from == here && d1 >= most - clip_cut_tie && clip_curves_of(clip_stack, here, k1))) {
       most = d1
       from = k1
@@ -1827,7 +1839,7 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
   let ox = n.x + d.x + look.ox * d.w
   let oy = n.y + d.y + look.oy * d.h
   // what it was clipped to is what cuts it now
-  self.transform_insts(i0, self.ninst, ox, oy, look.sx, look.sy, look.dx, look.dy, (-1.0e9, -1.0e9, 1.0e9, 1.0e9), (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0))
+  self.transform_insts_raw(i0, self.ninst, ox, oy, look.sx, look.sy, look.dx, look.dy, -1.0e9, -1.0e9, 1.0e9, 1.0e9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   // cut back from what has taken its place: each thing it drew cut at the band's edge on its own side of it (its
   // middle's), none of it drawn where it lies wholly in one
   for band in apart {
@@ -2093,9 +2105,8 @@ pub fn Ctx::still(self : Ctx) -> Bool {
 pub fn Field::words_at(self : Field) -> Option[((Double, Double), (Double, Double, Double, Double))] {
   let st = self.st
   guard st.tl is Some(_) else { return Option::None }
-  let (rx, ry, rw, rh) = st.room
   let (x, y, _, _) = st.drawn_box(st.ox, st.oy, 0.0, 0.0)
-  Some(((x, y), st.drawn_box(rx, ry, rw, rh)))
+  Some(((x, y), st.drawn_box(st.room_x, st.room_y, st.room_w, st.room_h)))
 }
 
 ///|
@@ -2133,7 +2144,6 @@ pub fn Field::lines(self : Field) -> Option[FieldLines] {
   guard st.tl is Some(tl) else { return Option::None }
   let n = tl.shaped.starts.length()
   let at = fn(c : Int) { if c < n { tl.shaped.starts[c] } else { utf16::len(tl.text) } }
-  let (rx, ry, rw, rh) = st.room
   let (x, y, _, _) = st.drawn_box(st.ox, st.oy, 0.0, 0.0)
   let scale = match st.drawn_now() {
     Some((_, _, _, _, s)) => s
@@ -2143,7 +2153,7 @@ pub fn Field::lines(self : Field) -> Option[FieldLines] {
     text: tl.text,
     starts: collections::arr_map(tl.line_start, at),
     ends: collections::arr_map(tl.line_end, at),
-    room: st.drawn_box(rx, ry, rw, rh),
+    room: st.drawn_box(st.room_x, st.room_y, st.room_w, st.room_h),
     layout: tl,
     x: x,
     y: y,

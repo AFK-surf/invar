@@ -32,7 +32,8 @@ struct InstOwners {
   cell_x1 : Array[Double]
   tree_at : Array[Int]
   tree_gen : Array[Int]
-  mut tree_painting : Option[view::NodeId]
+  mut tree_painting_at : Int
+  mut tree_painting_gen : Int
   tree_words : collections::OrderedMap[view::NodeId, String]
   mark : Array[Int]
   own_colours : collections::OrderedSet[Int]
@@ -134,11 +135,31 @@ fn InstOwners::remove_at(self : InstOwners, k : Int) -> Unit {
 // moved to 00_init_order.pion: inst_owners
 
 ///|
+/// Materialize the active tree-node owner (`tree_painting_at`/`gen`) as `Option[view::NodeId]`.
+fn InstOwners::tree_painting_opt(self : InstOwners) -> Option[view::NodeId] {
+  if self.tree_painting_at >= 0 {
+    Some(view::NodeId::{ at: self.tree_painting_at, gen: self.tree_painting_gen })
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// Zero-alloc equality between a cached `Option[view::NodeId]` owner and the active flat `tree_painting_at`/`gen`.
+fn InstOwners::tree_painting_eq(self : InstOwners, owner : Option[view::NodeId]) -> Bool {
+  match owner {
+    Some(id) => self.tree_painting_at == id.at && self.tree_painting_gen == id.gen
+    Option::None => self.tree_painting_at < 0
+  }
+}
+
+///|
 /// The frame's contrast asked again from nothing: no instance's owner known, no node said in its own colours.
 fn inst_owners_clear() -> Unit {
   inst_owners.painting = -1
   inst_owners.clear_entries()
-  inst_owners.tree_painting = None
+  inst_owners.tree_painting_at = -1
+  inst_owners.tree_painting_gen = 0
   inst_owners.own_colours.clear()
   bone_insts.clear()
 }
@@ -163,16 +184,7 @@ fn inst_owners_kept() -> Bool {
 ///|
 /// Instance `k` drawn by the node being painted.
 fn inst_owned(k : Int) -> Unit {
-  let mut pat = -1
-  let mut pgen = 0
-  match inst_owners.tree_painting {
-    Some(id) => {
-      pat = id.at
-      pgen = id.gen
-    }
-    Option::None => ()
-  }
-  inst_owners.set_entry(k, inst_owners.painting, 0.0, 1.0, pat, pgen, 0)
+  inst_owners.set_entry(k, inst_owners.painting, 0.0, 1.0, inst_owners.tree_painting_at, inst_owners.tree_painting_gen, 0)
 }
 
 ///|
@@ -492,7 +504,22 @@ fn inst_in_round(a : FixedArray[Float], at : Int, radii : Int, px : Double, py :
     ((px >= x0 + margin && px <= x1 - margin) || (py >= y0 + margin && py <= y1 - margin)) {
     return true
   }
-  paint::sd_clip(px, py, x0, y0, x1, y1, (r0, r1, r2, r3), (a[radii + 4].to_double(), a[radii + 5].to_double(), a[radii + 6].to_double(), a[radii + 7].to_double())) <=
+  paint::sd_clip_raw(
+    px,
+    py,
+    x0,
+    y0,
+    x1,
+    y1,
+    r0,
+    r1,
+    r2,
+    r3,
+    a[radii + 4].to_double(),
+    a[radii + 5].to_double(),
+    a[radii + 6].to_double(),
+    a[radii + 7].to_double(),
+  ) <=
   0.0
 }
 

@@ -605,10 +605,13 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
   let sc = self.scale
   let zoom = words_zoom.v
 
-  let (outer, outer_r, outer_s) = clip_at(clip_top())
-  let (was_owner, was_tree) = (inst_owners.painting, inst_owners.tree_painting)
+  let ck = clip_top()
+  let was_owner = inst_owners.painting
+  let was_tree_at = inst_owners.tree_painting_at
+  let was_tree_gen = inst_owners.tree_painting_gen
   inst_owners.painting = -1
-  inst_owners.tree_painting = None
+  inst_owners.tree_painting_at = -1
+  inst_owners.tree_painting_gen = 0
   let i0 = self.ninst
   push_unclipped()
 
@@ -720,7 +723,8 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
             }
             let g = if slot_dx == 0.0 { g0 } else { glyph(glyph_sub(raw_key, cx + slot_dx, sc, zoom), sc / zoom) }
             if g.gw > 0.0 {
-              let (gw, gh) = (g.gw / zoom, g.gh / zoom)
+              let gw = g.gw / zoom
+              let gh = g.gh / zoom
               let gx = glyph_x(cx + slot_dx, g.ox / zoom, sc, z=zoom)
               let gy = glyph_row(oy, vy.to_double() * line_h + baseline, g.oy / zoom, sc)
               glyph_pushing.v = true
@@ -809,8 +813,9 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
 
   pop_clip()
   inst_owners.painting = was_owner
-  inst_owners.tree_painting = was_tree
-  self.transform_insts(i0, self.ninst, ux, uy, s, s, x - ux, y - uy, outer, outer_r, outer_s)
+  inst_owners.tree_painting_at = was_tree_at
+  inst_owners.tree_painting_gen = was_tree_gen
+  self.transform_insts_clip(i0, self.ninst, ux, uy, s, s, x - ux, y - uy, ck)
 }
 
 ///|

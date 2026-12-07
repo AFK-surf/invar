@@ -86,9 +86,7 @@ pub fn arr_retain[T](xs : Array[T], f : (T) -> Bool) -> Unit {
     }
     i = i + 1
   }
-  while xs.length() > j {
-    let _ = xs.pop()
-  }
+  xs.truncate(j)
 }
 
 /// `xs.filter_map(f)` (matching MoonBit core `Array::filter_map`).
@@ -178,7 +176,7 @@ pub fn arr_remove[T](xs : Array[T], i : Int) -> T {
     xs[j] = xs[j + 1]
     j = j + 1
   }
-  let _ = xs.pop()
+  xs.truncate(n - 1)
   v
 }
 
@@ -995,11 +993,7 @@ pub fn arr_drain[T](xs : Array[T], begin : Int, end : Int) -> Array[T] {
       dst = dst + 1
       src = src + 1
     }
-    let mut k = 0
-    while k < count {
-      let _ = xs.pop()
-      k = k + 1
-    }
+    xs.truncate(n - count)
   }
   removed
 }
@@ -1204,9 +1198,7 @@ pub fn arr_dedup[T : Eq](xs : Array[T]) -> Unit {
     }
     read = read + 1
   }
-  while xs.length() > write {
-    let _ = xs.pop()
-  }
+  xs.truncate(write)
 }
 
 /// `Iter::drop(n)` fallback on `Array[T]` (e.g. `s.split(...).drop(n)` where Pion `String::split` returns `Array[String]`).
@@ -1227,9 +1219,7 @@ pub fn arr_resize[T](xs : Array[T], new_len : Int, val_ : T) -> Unit {
   if new_len < 0 {
     panic("abort: Array::resize: negative length \{new_len}")
   }
-  while xs.length() > new_len {
-    let _ = xs.pop()
-  }
+  xs.truncate(new_len)
   while xs.length() < new_len {
     xs.push(val_)
   }
@@ -1258,10 +1248,13 @@ pub fn arr_unsafe_blit_fixed[T](
 
 /// `Array::unsafe_pop()`: pops and returns the last element (panics if empty).
 pub fn arr_unsafe_pop[T](xs : Array[T]) -> T {
-  match xs.pop() {
-    Some(v) => v
-    None => panic("abort: Array::unsafe_pop on empty array")
+  let n = xs.length()
+  if n == 0 {
+    panic("abort: Array::unsafe_pop on empty array")
   }
+  let v = xs[n - 1]
+  xs.truncate(n - 1)
+  v
 }
 
 /// `Array::rev_each(f)`: iterates elements from last to first.

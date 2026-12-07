@@ -88,9 +88,8 @@ fn Ctx::halo_start(self : Ctx, blur : Double, ink : Int64) -> Int {
 /// the atlas (blurred, or as blurred before), and instance `at` drawing it over them all, under them; none where they
 /// draw nothing or the host gives no pictures (`at` left drawing nothing).
 fn Ctx::halo_fill(self : Ctx, at : Int, blur : Double) -> Unit {
-  let gathered = halos.gather.unwrap_or([])
-  halos.gather = None
   if at < 0 {
+    halos.gather = None
     return
   }
   let a = self.inst
@@ -98,6 +97,11 @@ fn Ctx::halo_fill(self : Ctx, at : Int, blur : Double) -> Unit {
   // (nothing till it is drawn)
   let alpha = a[b + 11]
   a[b + 11] = 0.0f
+  let gathered = match halos.gather {
+    Some(arr) => arr
+    Option::None => return
+  }
+  halos.gather = None
   let sc = self.scale
   let glyphs : Array[(Int, Int)] = []
   let mut k = 0
