@@ -1632,9 +1632,10 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
     return
   }
   if e.state == -2 {
-    if e.px > 0 && image_data.contains(src) {
+    if e.px == 0 || image_data.contains(src) {
       // Host evicted this GPU texture on device loss (e.g. >2 MiB byte image on Windows TDR) and signaled after
-      // device restore: drop the dead slot so the next draw cleanly re-uploads our retained Pion Bytes.
+      // device restore: drop the dead slot (including superseded px == 0 stand-ins) so the next draw cleanly
+      // re-uploads our retained Pion Bytes without a stale -1 entry blocking `image_entry_for_opts`.
       e.w = 0.0
       e.h = 0.0
       pixels_forget(src)

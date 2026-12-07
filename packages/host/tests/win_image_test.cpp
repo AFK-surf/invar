@@ -687,8 +687,8 @@ int main(void) {
     mb_host_image_free(rid);
     mb_host_image_free(bid);
 
-    // >2 MiB byte-backed image (unretained in C++): device loss marks state == -2 without notifying while device is
-    // dead; mb_image_device_restored() queues the eviction notice so Pion re-uploads onto the live rebuilt device.
+    // >2 MiB byte-backed image (unretained in C++): device loss keeps state == 0 while device is dead;
+    // mb_image_device_restored() flips state to -2 and queues the eviction notice so Pion re-uploads onto the live device.
     const uint32_t bw = 1024, bh = 513;
     const size_t blen = 16 + (size_t)bw * bh * 4;
     uint8_t *big_raw = (uint8_t *)calloc(1, blen);
