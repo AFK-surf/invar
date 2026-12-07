@@ -2392,7 +2392,7 @@ int main(void) {
       dev_lost_streak = 1;
       HWND fake_hwnd = (HWND)(uintptr_t)0x123456;
       CHECK(mb_render_open(2, (void *)fake_hwnd) == 1);
-      CHECK(render_wins[2].target_hwnd == fake_hwnd);
+      CHECK(render_win_hwnd(&render_wins[2]) == fake_hwnd);
       render_win_fresh(&render_wins[2]);
       dev = saved_dev_p;
       dev_lost_streak = saved_streak;
