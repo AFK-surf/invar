@@ -60,6 +60,12 @@ uint64_t mb_image_generation(void) { return 0; }
 uint64_t mb_image_free_generation(void) { return 0; }
 int32_t mb_atlas_gen_now(void) { return 0; }
 void mb_atlas_lost(void) {}
+void mb_image_device_lost(void) {}
+void mb_image_device_restored(void) {}
+void mb_stream_device_lost(void) {}
+void mb_stream_device_restored(void) {}
+void mb_views_device_lost(void) {}
+void mb_views_device_restored(void) {}
 void *mb_stream_srv(int id) { (void)id; return NULL; }
 uint64_t mb_stream_frame_seq(int id) { (void)id; return 0; }
 void mb_text_set_scale(double scale) { (void)scale; }
@@ -71,6 +77,7 @@ void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
 }
 double mb_app_scale(void) { return 1.0; }
 void mb_host_request_frame(void) {}
+void mb_host_wake_after(double) {}
 }
 
 static const int INST_SIZE = 60;

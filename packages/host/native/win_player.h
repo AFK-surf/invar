@@ -42,6 +42,7 @@ static inline uint64_t win_min_u64(uint64_t a, uint64_t b) { return a < b ? a : 
 static DWORD win_player_ui_tid = 0;
 static bool win_player_mf_started = false;
 static ComPtr<IMFDXGIDeviceManager> win_player_dxgi_mgr;
+static UINT win_player_dxgi_token = 0;
 static int win_player_dxgi_state = 0;  // 0 unchecked, 1 available, -1 software-only
 static int win_player_audio_state = 0; // 0 unchecked, 1 has endpoint, -1 headless/no audio device
 static HANDLE win_player_pacer_stop = NULL;
@@ -78,6 +79,16 @@ static IMFDXGIDeviceManager *win_player_get_dxgi_manager(void) {
   }
   ComPtr<ID3D10Multithread> mt;
   if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&mt)))) mt->SetMultithreadProtected(TRUE);
+  if (win_player_dxgi_mgr) {
+    // Reuse the existing IMFDXGIDeviceManager so already-created IMFMediaEngine instances receive ResetDevice()
+    // onto the rebuilt D3D11 device instead of remaining bound to the lost device.
+    if (FAILED(win_player_dxgi_mgr->ResetDevice(dev, win_player_dxgi_token))) {
+      win_player_dxgi_state = -1;
+      return NULL;
+    }
+    win_player_dxgi_state = 1;
+    return win_player_dxgi_mgr.Get();
+  }
   UINT token = 0;
   ComPtr<IMFDXGIDeviceManager> mgr;
   if (FAILED(MFCreateDXGIDeviceManager(&token, &mgr)) || FAILED(mgr->ResetDevice(dev, token))) {
@@ -85,6 +96,7 @@ static IMFDXGIDeviceManager *win_player_get_dxgi_manager(void) {
     return NULL;
   }
   win_player_dxgi_mgr = mgr;
+  win_player_dxgi_token = token;
   win_player_dxgi_state = 1;
   return win_player_dxgi_mgr.Get();
 }
@@ -1842,6 +1854,45 @@ static void win_player_placed(View *v, double pw, double ph) {
   p->place_w = pw;
   p->place_h = ph;
   win_player_layer_transform(p);
+}
+
+// Keeps win_player_dxgi_mgr alive across TDR so live IMFMediaEngine instances switch seamlessly when
+// win_player_device_restored_global() calls IMFDXGIDeviceManager::ResetDevice() on the new D3D11 device.
+static void win_player_device_lost_global(void) {
+  win_player_dxgi_state = 0;
+}
+
+static void win_player_device_restored_global(void) {
+  win_player_dxgi_state = 0;
+  if (win_player_dxgi_mgr) {
+    win_player_get_dxgi_manager();
+  }
+}
+
+static void win_player_device_lost(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p) return;
+  if (p->pic) {
+    p->pic->SetContent(NULL);
+    if (v->content) v->content->RemoveVisual(p->pic.Get());
+    p->pic.Reset();
+  }
+  p->chain.Reset();
+  p->chain_w = 0;
+  p->chain_h = 0;
+}
+
+static void win_player_device_restored(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !v->content) return;
+  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
+  if (dc && SUCCEEDED(dc->CreateVisual(&p->pic)) && p->pic) {
+    v->content->AddVisual(p->pic.Get(), FALSE, NULL);
+    win_player_layer_transform(p);
+    if (p->visible && p->engine) {
+      win_player_render_frame(v, true);
+    }
+  }
 }
 
 static void win_player_set_visible(View *v, bool vis) {

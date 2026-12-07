@@ -39,12 +39,13 @@ static HRESULT test_create_buffer(ID3D11Device *d, const D3D11_BUFFER_DESC *desc
 #define MB_WIN_CREATE_BUFFER(d, desc, init, out) test_create_buffer((d), (desc), (init), (out))
 
 static int fail_map_vbuf_count = 0;
+static HRESULT fail_map_vbuf_hr = E_OUTOFMEMORY;
 static int map_vbuf_calls = 0;
 static HRESULT test_map_vbuf(ID3D11DeviceContext *c, ID3D11Buffer *b, D3D11_MAPPED_SUBRESOURCE *m) {
   map_vbuf_calls++;
   if (fail_map_vbuf_count > 0) {
     fail_map_vbuf_count--;
-    return E_OUTOFMEMORY;
+    return fail_map_vbuf_hr;
   }
   return c->Map(b, 0, D3D11_MAP_WRITE_DISCARD, 0, m);
 }
@@ -88,7 +89,26 @@ const wchar_t *mb_win_env(const wchar_t *name) {
   return dst;
 }
 const wchar_t *mb_win_app_id(void) { return L""; }
-void mb_host_request_frame(void) {}
+static int test_request_frame_calls = 0;
+static int test_wake_after_calls = 0;
+static double test_last_wake_ms = -1.0;
+static int test_image_lost_calls = 0;
+static int test_image_restored_calls = 0;
+static int test_stream_lost_calls = 0;
+static int test_stream_restored_calls = 0;
+static int test_views_lost_calls = 0;
+static int test_views_restored_calls = 0;
+void mb_host_request_frame(void) { test_request_frame_calls++; }
+void mb_host_wake_after(double ms) {
+  test_wake_after_calls++;
+  test_last_wake_ms = ms;
+}
+void mb_image_device_lost(void) { test_image_lost_calls++; }
+void mb_image_device_restored(void) { test_image_restored_calls++; }
+void mb_stream_device_lost(void) { test_stream_lost_calls++; }
+void mb_stream_device_restored(void) { test_stream_restored_calls++; }
+void mb_views_device_lost(void) { test_views_lost_calls++; }
+void mb_views_device_restored(void) { test_views_restored_calls++; }
 void *mb_image_srv(int id) { return id == 1 ? (void *)test_image_srv_1 : NULL; }
 uint64_t mb_image_generation(void) { return test_image_gen; }
 uint64_t mb_image_free_generation(void) { return test_image_free_gen; }
@@ -1586,10 +1606,24 @@ int main(void) {
   struct FakeSwapChain1 : public IDXGISwapChain1 {
     ULONG refs = 1;
     HRESULT next_hr = S_OK;
+    HRESULT persist_hr = S_OK;
+    int persist_count = 0;
+    HRESULT resize_hr = S_OK;
     int present_full_calls = 0;
     int present1_calls = 0;
     UINT last_dirty_count = 0;
+    UINT last_present_flags = 0;
     UINT present_count = 0;
+
+    HRESULT consume_hr(void) {
+      if (persist_count > 0) {
+        persist_count--;
+        return persist_hr;
+      }
+      HRESULT hr = next_hr;
+      next_hr = S_OK;
+      return hr;
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **ppv) override {
       if (ppv) *ppv = NULL;
@@ -1608,10 +1642,10 @@ int main(void) {
       if (ppv) *ppv = NULL;
       return E_NOINTERFACE;
     }
-    HRESULT STDMETHODCALLTYPE Present(UINT, UINT) override {
+    HRESULT STDMETHODCALLTYPE Present(UINT, UINT flags) override {
       present_full_calls++;
-      HRESULT hr = next_hr;
-      next_hr = S_OK;
+      last_present_flags = flags;
+      HRESULT hr = consume_hr();
       if (SUCCEEDED(hr) && hr != DXGI_STATUS_OCCLUDED) present_count++;
       return hr;
     }
@@ -1626,7 +1660,11 @@ int main(void) {
       return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetDesc(DXGI_SWAP_CHAIN_DESC *) override { return E_FAIL; }
-    HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT, UINT, UINT, DXGI_FORMAT, UINT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT, UINT, UINT, DXGI_FORMAT, UINT) override {
+      HRESULT hr = resize_hr;
+      resize_hr = S_OK;
+      return hr;
+    }
     HRESULT STDMETHODCALLTYPE ResizeTarget(const DXGI_MODE_DESC *) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE GetContainingOutput(IDXGIOutput **out) override {
       if (out) *out = NULL;
@@ -1644,11 +1682,11 @@ int main(void) {
       if (ppv) *ppv = NULL;
       return E_NOINTERFACE;
     }
-    HRESULT STDMETHODCALLTYPE Present1(UINT, UINT, const DXGI_PRESENT_PARAMETERS *pp) override {
+    HRESULT STDMETHODCALLTYPE Present1(UINT, UINT flags, const DXGI_PRESENT_PARAMETERS *pp) override {
       present1_calls++;
       last_dirty_count = pp ? pp->DirtyRectsCount : 0;
-      HRESULT hr = next_hr;
-      next_hr = S_OK;
+      last_present_flags = flags;
+      HRESULT hr = consume_hr();
       if (SUCCEEDED(hr) && hr != DXGI_STATUS_OCCLUDED) present_count++;
       return hr;
     }
@@ -2225,6 +2263,146 @@ int main(void) {
 
   // 22. Glyph uploads queued and put in per shelf strip; the GPU's time from the timestamp query ring.
   test_atlas_flush_and_gpu_time();
+
+  // 23. Wave G3: DXGI_PRESENT_DO_NOT_WAIT bounded retries on DXGI_ERROR_WAS_STILL_DRAWING,
+  //     DXGI_ERROR_DEVICE_REMOVED / DXGI_ERROR_DEVICE_RESET full WARP teardown + rebuild + cross-TU notifications,
+  //     mb_render_device_acquire ref/gen safety, and exponential rebuild backoff curve.
+  {
+    CHECK(win_dev_backoff_ms(0) == 0);
+    CHECK(win_dev_backoff_ms(1) == 100);
+    CHECK(win_dev_backoff_ms(2) == 200);
+    CHECK(win_dev_backoff_ms(3) == 400);
+    CHECK(win_dev_backoff_ms(4) == 800);
+    CHECK(win_dev_backoff_ms(5) == 1600);
+    CHECK(win_dev_backoff_ms(6) == 2000);
+    CHECK(win_dev_backoff_ms(10) == 2000);
+
+    // 23a. Device acquire returns AddRef'd device + current generation; gen advances across teardown/rebuild.
+    uint64_t g0 = 0;
+    ID3D11Device *acq = (ID3D11Device *)mb_render_device_acquire(&g0);
+    CHECK(acq != NULL && acq == dev && g0 > 0 && g0 == mb_render_device_gen());
+    if (acq) acq->Release();
+
+    // 23b. Transient DXGI_ERROR_WAS_STILL_DRAWING (2 times then S_OK): succeeds via bounded high-res retry with 0 drops.
+    FakeSwapChain1 sc_res;
+    IDCompositionDevice *prev_dc = dcomp;
+    int prev_fl = flip_chain;
+    dcomp = (IDCompositionDevice *)1;
+    flip_chain = 1;
+    mb_render_use(0);
+    chain = &sc_res;
+    rw->shown_ok = 0;
+    rw->swap_needs_full = 1;
+    int32_t drops0 = mb_host_frames_dropped();
+    sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+    sc_res.persist_count = 2;
+    CHECK(mb_render_present_opts(inst, 4, 0.2, 0.3, 0.4, 0) == 1);
+    CHECK((sc_res.last_present_flags & DXGI_PRESENT_DO_NOT_WAIT) != 0);
+    CHECK(sc_res.present_full_calls == 3);
+    CHECK(mb_host_frames_dropped() == drops0);
+
+    // 23c. Sustained DXGI_ERROR_WAS_STILL_DRAWING (all 3 attempts): use distinct bg so same_as_shown does not skip;
+    //      drops cleanly, increments frames_dropped, preserves canvas_ok == 1 (no re-encode storm under saturation),
+    //      sets swap_needs_full == 1 (so retry is not skipped), and schedules non-blocking 16ms wake_after.
+    int wake0 = test_wake_after_calls;
+    sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+    sc_res.persist_count = 10;
+    CHECK(mb_render_present_opts(inst, 4, 0.25, 0.35, 0.45, 0) == 0);
+    CHECK(mb_host_frames_dropped() == drops0 + 1);
+    CHECK(mb_render_last_presented(0) == 0 && rw->swap_needs_full == 1 && canvas_ok == 1 && rw->shown_ok == 1);
+    CHECK(test_wake_after_calls == wake0 + 1 && test_last_wake_ms == 16.0 && pace_owed == 0);
+    sc_res.persist_count = 0;
+    // Next present with the SAME scene must NOT be skipped by same_as_shown (swap_needs_full == 1),
+    // and succeeds cleanly while keeping canvas_ok == 1.
+    int calls_before_retry = sc_res.present_full_calls + sc_res.present1_calls;
+    CHECK(mb_render_present_opts(inst, 4, 0.25, 0.35, 0.45, 0) == 1);
+    CHECK((sc_res.present_full_calls + sc_res.present1_calls) > calls_before_retry);
+    CHECK(rw->swap_needs_full == 0 && canvas_ok == 1);
+
+    // 23d. DXGI_ERROR_DEVICE_REMOVED on Present: triggers win_device_teardown() + WARP rebuild, notifies
+    //      mb_views/image/stream_device_lost + restored & mb_atlas_lost, bumps g_device_gen, requests frame,
+    //      and subsequent offscreen submit() + pixel readback works cleanly on the rebuilt device.
+    //      (Clear fake dcomp pointer first so win_device_teardown does not invoke COM methods on sentinel (void*)1.)
+    dcomp = NULL;
+    int img_lost0 = test_image_lost_calls;
+    int img_rest0 = test_image_restored_calls;
+    int stm_lost0 = test_stream_lost_calls;
+    int stm_rest0 = test_stream_restored_calls;
+    int vw_lost0 = test_views_lost_calls;
+    int vw_rest0 = test_views_restored_calls;
+    int32_t atl0 = test_atlas_gen;
+    int req0 = test_request_frame_calls;
+    uint32_t reb0 = dev_rebuild_count;
+    sc_res.next_hr = DXGI_ERROR_DEVICE_REMOVED;
+    CHECK(mb_render_present_opts(inst, 4, 0.3, 0.35, 0.45, 0) == 0);
+    CHECK(mb_host_frames_dropped() == drops0 + 2);
+    CHECK(test_views_lost_calls == vw_lost0 + 1 && test_views_restored_calls == vw_rest0 + 1);
+    CHECK(test_image_lost_calls == img_lost0 + 1 && test_image_restored_calls == img_rest0 + 1);
+    CHECK(test_stream_lost_calls == stm_lost0 + 1 && test_stream_restored_calls == stm_rest0 + 1);
+    CHECK(test_atlas_gen > atl0);
+    CHECK(dev_rebuild_count == reb0 + 1);
+    CHECK(test_request_frame_calls > req0);
+    CHECK(dev != NULL && ctx != NULL && off_target != NULL && rtv != NULL);
+    CHECK(mb_render_device_gen() > g0);
+    // Verify rebuilt device actually renders a bright red rect cleanly into off_target.
+    float red_inst[MB_INST];
+    fill_p0_rect(red_inst, 0.0, 0.0, 128.0, 128.0, 0.0, 0.95, 0.05, 0.10, 1.0, 0.0);
+    CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
+    uint8_t rebuilt_px[4] = {};
+    CHECK(read_off_bgra(64, 64, rebuilt_px) == 1);
+    CHECK(rebuilt_px[2] > 220 && rebuilt_px[1] < 30 && rebuilt_px[0] < 40);
+
+    // 23e. DXGI_ERROR_DEVICE_RESET on ResizeBuffers also triggers teardown + rebuild cleanly.
+    uint64_t g1 = mb_render_device_gen();
+    uint32_t reb1 = dev_rebuild_count;
+    chain = &sc_res;
+    chain_w = 64;
+    chain_h = 64;
+    sc_res.resize_hr = DXGI_ERROR_DEVICE_RESET;
+    mb_render_set_size(128, 128, 128.0, 128.0, 1.0);
+    CHECK(dev_rebuild_count == reb1 + 1);
+    CHECK(mb_render_device_gen() > g1);
+    CHECK(dev != NULL && ctx != NULL && off_target != NULL && rtv != NULL);
+    CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
+
+    // 23f. P0 regression: DXGI_ERROR_DEVICE_REMOVED during mb_host_layer_render's fill_vbuf must NOT double-Release
+    //      layer_vbuf, leave stale old-device saved_vbuf in rw->win_vbuf, or dereference NULL ctx.
+    {
+      CHECK(mb_host_layer_render(77, 32, 32, 1.0, red_inst, 1) == 1);
+      CHECK(vbuf != NULL && layer_vbuf != NULL);
+      uint32_t reb2 = dev_rebuild_count;
+      uint64_t g2 = mb_render_device_gen();
+      fail_map_vbuf_hr = DXGI_ERROR_DEVICE_REMOVED;
+      fail_map_vbuf_count = 1;
+      CHECK(mb_host_layer_render(77, 32, 32, 1.0, red_inst, 1) == 0);
+      fail_map_vbuf_hr = E_OUTOFMEMORY;
+      CHECK(dev_rebuild_count == reb2 + 1);
+      CHECK(mb_render_device_gen() > g2);
+      CHECK(vbuf == NULL && layer_vbuf == NULL);
+      CHECK(mb_host_layer_render(77, 32, 32, 1.0, red_inst, 1) == 1);
+      CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
+      mb_host_layer_destroy(77);
+    }
+
+    // 23g. P2 regression: mb_render_open during TDR backoff registers target_hwnd instead of dropping the new window.
+    {
+      ID3D11Device *saved_dev_p = dev;
+      int saved_streak = dev_lost_streak;
+      dev = NULL;
+      dev_lost_streak = 1;
+      HWND fake_hwnd = (HWND)(uintptr_t)0x123456;
+      CHECK(mb_render_open(2, (void *)fake_hwnd) == 1);
+      CHECK(render_win_hwnd(&render_wins[2]) == fake_hwnd);
+      render_win_fresh(&render_wins[2]);
+      dev = saved_dev_p;
+      dev_lost_streak = saved_streak;
+    }
+
+    // Restore original dcomp/flip_chain flags.
+    chain = NULL;
+    dcomp = prev_dc;
+    flip_chain = prev_fl;
+  }
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

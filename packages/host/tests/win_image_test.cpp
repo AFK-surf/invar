@@ -28,9 +28,16 @@ static int32_t Moonbit_array_length(const void *) { return (int32_t)test_mb_len;
 
 static ID3D11Device *g_test_dev = NULL;
 static ID3D11DeviceContext *g_test_ctx = NULL;
+static uint64_t g_test_dev_gen = 1;
 
 extern "C" {
 void *mb_render_device(void) { return g_test_dev; }
+void *mb_render_device_acquire(uint64_t *gen_out) {
+  if (gen_out) *gen_out = g_test_dev_gen;
+  if (g_test_dev) g_test_dev->AddRef();
+  return g_test_dev;
+}
+uint64_t mb_render_device_gen(void) { return g_test_dev_gen; }
 void *mb_render_context(void) { return g_test_ctx; }
 void mb_app_wake(void) {}
 }
@@ -550,6 +557,53 @@ int main(void) {
     CHECK(png == NULL && dib == NULL);
     CHECK(mb_clipboard_image_prepare(junk, 0, &png, &dib) == 0);
     CHECK(mb_clipboard_image_prepare(NULL, 8, &png, &dib) == 0);
+  }
+
+  // 4. Device-lost SRV invalidation & full reload recovery on device restore:
+  //    mb_image_device_lost() drops old-device SRVs without permanently marking live images as failed (-1),
+  //    and mb_image_device_restored() re-decodes them onto the new device generation (parity with Web host).
+  {
+    size_t rlen = 0;
+    uint8_t *raw = make_raw_premul(4, 4, 4u * 4u * 4u, &rlen);
+    for (int p = 0; p < 16; p++) {
+      raw[16 + p * 4 + 0] = 200;
+      raw[16 + p * 4 + 1] = 100;
+      raw[16 + p * 4 + 2] = 50;
+      raw[16 + p * 4 + 3] = 255;
+    }
+    test_mb_len = rlen;
+    int rid = mb_host_image_load_bytes(raw, 64);
+    free(raw);
+    double rinfo[4] = {};
+    CHECK(wait_image(rid, rinfo) == 1);
+    CHECK(mb_image_srv(rid) != NULL);
+
+    uint64_t gen0 = mb_image_generation();
+    uint64_t fgen0 = mb_image_free_generation();
+    g_test_dev_gen++;
+    mb_image_device_lost();
+    CHECK(mb_image_generation() > gen0);
+    CHECK(mb_image_free_generation() > fgen0);
+    for (int i = 1; i < nimgs; i++) {
+      CHECK(mb_image_srv(i) == NULL);
+    }
+    // Live image stays reloadable (state == 0), NOT permanently failed (-1).
+    CHECK(mb_host_image_info(rid, rinfo) == 0);
+
+    // Restore device -> image re-decodes onto new generation and becomes ready (state == 1) again.
+    g_test_dev_gen++;
+    mb_image_device_restored();
+    CHECK(wait_image(rid, rinfo) == 1);
+    CHECK(mb_image_srv(rid) != NULL);
+    CHECK(rinfo[0] == 4.0 && rinfo[1] == 4.0);
+
+    // Corrupt bytes must fail immediately (-1) even on a live device (no infinite retry loop).
+    static const uint8_t bad_bytes[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    test_mb_len = sizeof bad_bytes;
+    int bid = mb_host_image_load_bytes((moonbit_bytes_t)bad_bytes, 64);
+    CHECK(wait_image(bid, rinfo) == -1);
+    mb_host_image_free(rid);
+    mb_host_image_free(bid);
   }
 
   g_test_ctx->Release();
