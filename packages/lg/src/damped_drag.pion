@@ -273,6 +273,9 @@ pub fn DampedDrag::release(
   while t < end && !near(t) {
     t = t + 1.0
   }
+  if t > end {
+    t = end
+  }
   let stop = n.at_moment(t, fn() -> Unit {
     self.letting_go.v = None
     down()

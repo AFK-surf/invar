@@ -146,7 +146,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       }
       pressing_here.v = false
       stopped()
-    }, drag=fn(d) {
+    }, hold=(150.0, fn(_) { () }), drag=fn(d) {
       if d.kind == .Off {
         if pressing_here.v {
           cancel_to_authority()
@@ -191,18 +191,11 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
           if !did_drag.v && dx.abs() >= drag_dist * 0.5 {
             did_drag.v = true
           }
-          if !did_drag.v {
-            if v.finger_target(d.wx, d.wy) {
-              pressing_here.v = false
-              stopped()
-            } else {
-              cancel_to_authority()
-            }
-          } else {
-            pressing_here.v = false
+          pressing_here.v = false
+          if did_drag.v {
             fraction.v = next
-            stopped()
           }
+          stopped()
         }
         view::DragIs::Off => ()
       }
