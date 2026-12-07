@@ -81,6 +81,15 @@ pub struct NativeView {
   priv mut hits_before : Int
   priv mut island : Option[view::NodeId]
   priv mut told_covers : String
+  // a browser's (kind 5): who is told of a new tab its page asks for (`open_tab`), of a link the pointer is over
+  // (`hover_url`); how far its load has come as its host says it (`page_progress`), the link last told as hovered
+  priv open_tab : Option[(String, Bool) -> Unit]
+  priv hover : Option[(String) -> Unit]
+  priv mut progress : Double
+  priv mut hovered : String
+  priv mut told_background : Int64
+  priv mut find_told : String
+  priv zones : Array[String]
 }
 
 ///|
@@ -204,7 +213,7 @@ pub fn SiteReply::when_gone(self : SiteReply, f : () -> Unit) -> Unit {
 // moved to 00_init_order.pion: read_out
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], background? : Int64) -> NativeView {
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
   let serve = match serve { Some(v) => v, None => Option::None }
@@ -212,8 +221,18 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
   let said = match said { Some(v) => v, None => Option::None }
   let no_answer = match no_answer { Some(v) => v, None => "" }
   let too_slow = match too_slow { Some(v) => v, None => "" }
+  let open_tab = match open_tab { Some(v) => v, None => Option::None }
+  let hover = match hover { Some(v) => v, None => Option::None }
+  let background = match background { Some(v) => v, None => -1L }
 
   let v = NativeView::{
+    open_tab: open_tab,
+    hover: hover,
+    progress: 0.0,
+    hovered: "",
+    told_background: background,
+    find_told: "",
+    zones: [],
     id: if refused != "" { 0 } else { h_view_open(kind, arg) },
     kind: kind,
     said: said,
@@ -351,6 +370,29 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// of the browsers of the same `partition` alone (`""`, the default: the browsers opened with none): never another
 /// partition's, so that each account signed in keeps its own (`browser_drop_partition` lets one go, at a sign-out). A
 /// partition with a control character in it opens none (`browser_partition_ok`: `here` false, `page_error` says why).
+/// `persistent` (default `false`) keeps a named partition's data from one run to the next, on the device, in a store
+/// of its own named by a hash of the partition (never the partition itself): Apple's `WKWebsiteDataStore` of an
+/// identifier (macOS 14 / iOS 17; older systems keep it for the run alone, as without it), Windows' WebView2 user data
+/// folder `browser-partitions/<sha256>` under the app's local data, Linux's WebKitGTK network session in
+/// `browser-partitions/<sha256>` under the user's data and cache folders; Android and a default partition (`""`)
+/// keep it for the run alone. `browser_drop_partition` deletes it from the device too (at once where no browser of it is
+/// open, else as the last of them closes; its data cleared at once either way); a browser of it opened while it is
+/// being deleted (an old one still open, or its deletion not done) has the run's store of it instead, never the old
+/// one, and the next opened once it is deleted keeps a new one on the device. The persistent and the per-run store
+/// of one partition are two stores, neither the other's. A drop clears what is in memory and in the browsers open at
+/// once; the store on the device is deleted in the background, a tombstone keeping its deletion going across restarts
+/// (and the store from being taken up again meanwhile): where even a full disk or a killed process must never leave
+/// the next sign-in a moment's doubt, name the partition anew at each sign-in (a nonce of the sign-in in it).
+/// `open_tab`, where given, is told of each new window its page asks for (`target="_blank"`, `window.open`) instead of
+/// that window opening in this view: its address and whether a person's gesture set it off (as `leave_gesture` says
+/// it), after the same rule as its own navigations: an http(s) address alone (one into `leave_zones` told to `leave`
+/// instead; `file:`, `javascript:`, `data:`, `blob:`, `about:` never told), and on Apple a form sent to a new window
+/// (POST) still loaded in this view, its data kept. `hover_url`, where given, is told the link the pointer is over
+/// as the system's web view says it, `""` as it leaves it (Windows' WebView2 status text, Linux's
+/// `mouse-target-changed`; Apple's web view says none in its public API: never told there).
+/// `background` (`0xRRGGBBAAL`, as the app's colours are) is what the web view shows before and around its page
+/// (its under-page area), white where none is given: a dark one keeps a dark app from a white flash as a page loads
+/// (`set_background` changes it).
 /// Android keeps a browser's in a WebView profile of its own where the app's AndroidX WebKit and the system's WebView
 /// have them (`MULTI_PROFILE`); where they do not, a browser of the default partition keeps its with the app's sites'
 /// (one store for an app), and one of any other partition loads no page at all (fail-closed: `page_error` says why). Where it is, its title, whether it loads and can go back
@@ -359,11 +401,13 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// moves between the windows of a run (the same web view: its page, history and scroll as they were). A host with no
 /// such view (the browser's, whose frames most sites refuse; Windows without WebView2; Linux without WebKitGTK 6.0)
 /// opens none: `here` is false. An address not allowed opens none either: `here` false, `page_error` says why.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String]) -> NativeView {
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, background? : Int64) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
   let leave_zones = match leave_zones { Some(v) => v, None => [] }
+  let persistent = persistent.unwrap_or(false)
+  let background = match background { Some(c) if c >= 0L && c <= 0xFFFFFFFFL => c, _ => -1L }
   let refused = if !browser_url_allowed(url) {
     browser_refused(url)
   } else if !browser_partition_ok(partition) {
@@ -375,7 +419,22 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave(u)
     leave_gesture(u, gesture)
   }
-  NativeView::make(5, url + browser_settings(partition, leave_zones), Option::None, leave=both, refused=refused, path=url)
+  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), background: background }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, background=background)
+  for z in leave_zones {
+    v.zones.push(z)
+  }
+  v
+}
+
+///|
+/// What a browser's host is asked beyond its partition and zones (`browser_settings`): its partition kept on the
+/// device, its new windows told to the app, the link the pointer is over told, its background (-1 none).
+struct BrowserOpts {
+  persistent : Bool
+  open_tab : Bool
+  hover : Bool
+  background : Int64
 }
 
 ///|
@@ -394,9 +453,11 @@ pub fn browser_partition_ok(partition : String) -> Bool {
 
 ///|
 /// What a browser's `view_open` takes past its address (@hostapi.view_open kind 5): nothing where its partition is the
-/// default and it has no zone to leave by (its `arg` its address alone, as before either was), else a line break and
-/// their JSON, its zones as `browser_zone` has them (those that are none left out).
-fn browser_settings(partition : String, zones : Array[String]) -> String {
+/// default, it has no zone to leave by and asks nothing more (its `arg` its address alone, as before any was), else a
+/// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
+/// `open_tab` and `hover` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
+fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, background: -1L } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -404,7 +465,8 @@ fn browser_settings(partition : String, zones : Array[String]) -> String {
       kept.push(codec::Json::string(n))
     }
   }
-  if partition == "" && kept.length() == 0 {
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.background >= 0L
+  if partition == "" && kept.length() == 0 && !more {
     return ""
   }
   let fields : Array[(String, codec::Json)] = []
@@ -413,6 +475,18 @@ fn browser_settings(partition : String, zones : Array[String]) -> String {
   }
   if kept.length() > 0 {
     fields.push(("leave_zones", codec::Json::array(kept)))
+  }
+  if opts.persistent && partition != "" {
+    fields.push(("persistent", codec::Json::boolean(true)))
+  }
+  if opts.open_tab {
+    fields.push(("open_tab", codec::Json::boolean(true)))
+  }
+  if opts.hover {
+    fields.push(("hover", codec::Json::boolean(true)))
+  }
+  if opts.background >= 0L {
+    fields.push(("bg", codec::Json::number(opts.background.to_double())))
   }
   "\n" + codec::Json::object(collections::ordered_map_from_array(fields)).stringify()
 }
@@ -878,6 +952,71 @@ pub fn NativeView::reload(self : NativeView) -> Unit {
   if self.id != 0 && !self.closed {
     self.navigates()
     h_view_control(self.id, 7, 0.0)
+  }
+}
+
+///|
+/// A site's or a browser's page's load under way stopped (view_control 12): what came of it so far stays, it loads no
+/// more (`page_at`'s loading false as its host says it).
+pub fn NativeView::stop_loading(self : NativeView) -> Unit {
+  if (self.kind == 3 || self.kind == 5) && self.id != 0 && !self.closed {
+    h_view_control(self.id, 12, 0.0)
+  }
+}
+
+///|
+/// How far a browser's page's load has come (0.0 to 1.0), as its host says it as it changes (Apple's
+/// `estimatedProgress`, Linux's `estimated-load-progress`; Windows' WebView2 says only its steps: 0.15 as it starts,
+/// 0.5 as its content comes, 0.8 as its document is read, 1.0 done); 1.0 where it is not loading, 0.0 where there is
+/// no view. Followed as `page_at` is.
+pub fn NativeView::page_progress(self : NativeView) -> Double {
+  self.page_told.get()
+  if self.id == 0 {
+    0.0
+  } else if !self.loading {
+    1.0
+  } else {
+    self.progress
+  }
+}
+
+///|
+/// What a browser's web view shows before and around its page from now on (`0xRRGGBBAAL`, as `NativeView::browser`'s
+/// `background`; view_tell 8): its under-page colour, the scroll view's on iOS, its default background on Windows
+/// (WebView2 takes none half transparent: one with any alpha drawn opaque, one with none clear).
+pub fn NativeView::set_background(self : NativeView, rgba : Int64) -> Unit {
+  if self.kind == 5 && self.id != 0 && !self.closed && rgba >= 0L && rgba <= 0xFFFFFFFFL && rgba != self.told_background {
+    self.told_background = rgba
+    h_view_tell(self.id, 8, rgba.to_string())
+  }
+}
+
+///|
+/// `query` found in a browser's page (case not minded, wrapping around), as the system's web view finds it, its match
+/// shown and selected: the next one (`forward`, the default) or the one before it where `query` is what was looked for
+/// last, else its first (view_tell 9: "f" or "b" then the query). `""` ends it (`clear_find`). Nothing of the app's runs
+/// in the page: Apple's `findString`, Linux's `WebKitFindController`, Windows' `ICoreWebView2Find` (its runtime's, where
+/// it has one).
+pub fn NativeView::find_in_page(self : NativeView, query : String, forward? : Bool) -> Unit {
+  let forward = forward.unwrap_or(true)
+  if self.kind != 5 || self.id == 0 || self.closed {
+    return
+  }
+  if query == "" {
+    self.clear_find()
+    return
+  }
+  self.find_told = query
+  h_view_tell(self.id, 9, (if forward { "f" } else { "b" }) + query)
+}
+
+///|
+/// A browser's find in its page ended (view_tell 9 with nothing): its matches no longer shown where the system's web
+/// view lets them go (Linux, Windows; Apple's keeps its last match selected till the page is clicked).
+pub fn NativeView::clear_find(self : NativeView) -> Unit {
+  if self.kind == 5 && self.id != 0 && !self.closed && self.find_told != "" {
+    self.find_told = ""
+    h_view_tell(self.id, 9, "")
   }
 }
 
@@ -1903,6 +2042,28 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         (v.leave)(str("leave"), m.get("gesture") is Option::Some(.True))
         continue
       }
+      // (a browser's new window, told only where the app asked for them: an address the app may open a browser at
+      // (`browser_url_allowed`) and none of its zones, as its host checked it, checked again here)
+      .Object(m) if v.kind == 5 && m.contains("open_tab") => {
+        let u = str("open_tab")
+        match v.open_tab {
+          Some(f) if browser_url_allowed(u) && !browser_in_zones(u, v.zones) => f(u, m.get("gesture") is Option::Some(.True))
+          _ => ()
+        }
+        continue
+      }
+      // (the link the pointer is over, told as it changes: "" none)
+      .Object(m) if v.kind == 5 && m.contains("hover") => {
+        let u = str("hover")
+        match v.hover {
+          Some(f) if u != v.hovered => {
+            v.hovered = u
+            f(u)
+          }
+          _ => ()
+        }
+        continue
+      }
       _ => ()
     }
     let req = num("req")
@@ -1959,7 +2120,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => {
         let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
-        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed, v.error)
+        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed, v.error, v.progress)
         match m.get("path") {
           Option::Some(String(p)) if p != "" => v.path = p
           _ => ()
@@ -1969,6 +2130,10 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         v.can_back = flag("back")
         v.can_forward = flag("forward")
         v.loading = flag("loading")
+        match m.get("progress") {
+          Option::Some(.Number(n, _)) if v.kind == 5 => v.progress = if n < 0.0 { 0.0 } else if n > 1.0 { 1.0 } else { n }
+          _ => ()
+        }
         match m.get("title") {
           Option::Some(String(t)) => v.title = t
           _ => ()
@@ -1983,7 +2148,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           v.refused = ""
           v.page_told.set(v.page_told.untracked() + 1)
         }
-        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed, v.error) {
+        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed, v.error, v.progress) {
           g().read_changed("view \{v.id}'s page (where it is, its title, whether it loads)")
           v.page_told.set(v.page_told.untracked() + 1)
         }

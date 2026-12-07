@@ -1560,8 +1560,8 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
     self.views.push("refused open 5 \{arg}")
     return 0
   }
-  let read = if kind == 5 { fake_browser_settings(settings) } else { Some(("", [])) }
-  guard read is Some((partition, zones)) else {
+  let read = if kind == 5 { fake_browser_settings(settings) } else { Some(fake_browser_settings_none()) }
+  guard read is Some(set) else {
     self.views.push("refused open 5 settings")
     return 0
   }
@@ -1569,7 +1569,35 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
   self.views.push("open \{self.view_ids} \{kind} \{utf16::len(arg)}")
   self.view_kinds.set(self.view_ids, kind)
   if kind == 5 {
-    self.browsers.set(self.view_ids, FakeBrowser::{ hist: [arg], at: 0, title: "", loading: false, error: "", reloads: 0, partition: partition, zones: zones, cleared: 0 })
+    // (a partition being deleted from the device (dropped, its old browsers not all closed, or its store not deleted
+    // yet): a browser of it asked to keep it on the device has the run's store of it instead, never the old one;
+    // its deletion goes on)
+    let keep = set.persistent && !self.browser_deleting.contains(set.partition)
+    if set.persistent && !keep {
+      self.views.push("browser \{self.view_ids} kept for the run alone (its partition being deleted)")
+    }
+    self.browsers.set(self.view_ids, FakeBrowser::{
+      hist: [arg],
+      at: 0,
+      title: "",
+      loading: false,
+      error: "",
+      reloads: 0,
+      partition: set.partition,
+      zones: set.zones,
+      cleared: 0,
+      persistent: keep,
+      open_tab: set.open_tab,
+      hover: set.hover,
+      background: set.background,
+      progress: 0.0,
+      finds: [],
+      stops: 0,
+    })
+    // (a partition kept on the device: its store made, or the one there taken up)
+    if keep && !self.browser_kept.contains(set.partition) {
+      self.browser_kept.push(set.partition)
+    }
     if settings != "" {
       self.views.push("browser \{self.view_ids} settings \{settings}")
     }
@@ -1590,6 +1618,29 @@ struct FakeBrowser {
   partition : String
   zones : Array[String]
   mut cleared : Int
+  persistent : Bool
+  open_tab : Bool
+  hover : Bool
+  mut background : Int64
+  mut progress : Double
+  finds : Array[String]
+  mut stops : Int
+}
+
+///|
+/// A browser's settings as a host reads them (browser_settings' JSON).
+struct FakeBrowserSettings {
+  partition : String
+  zones : Array[String]
+  persistent : Bool
+  open_tab : Bool
+  hover : Bool
+  background : Int64
+}
+
+///|
+fn fake_browser_settings_none() -> FakeBrowserSettings {
+  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, background: -1L }
 }
 
 ///|
@@ -1602,12 +1653,14 @@ fn fake_browser_arg(arg : String) -> (String, String) {
 }
 
 ///|
-/// A browser's settings (browser_settings' JSON) as a host reads them: its partition ("" the default), its zones; None
-/// where a host refuses them (not one JSON object and nothing after it, a partition not a string or with a control
-/// character in it, zones not an array of strings), opening no view.
-fn fake_browser_settings(settings : String) -> Option[(String, Array[String])] {
+/// A browser's settings (browser_settings' JSON) as a host reads them: its partition ("" the default), its zones,
+/// whether its partition is kept on the device (only a named one's), its new windows told, its hovered links told, its
+/// background; None where a host refuses them (not one JSON object and nothing after it, a partition not a string or
+/// with a control character in it, zones not an array of strings, `persistent`, `open_tab` or `hover` not a boolean,
+/// `bg` not a whole number from 0 to 0xFFFFFFFF), opening no view.
+fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
   let zones : Array[String] = []
-  guard settings != "" else { return Some(("", zones)) }
+  guard settings != "" else { return Some(fake_browser_settings_none()) }
   guard (match codec::parse_json(settings) { Ok(v) => Some(v), Err(_) => None }) is Some(.Object(m)) else { return None }
   match m.get("leave_zones") {
     Option::Some(.Array(zs)) => {
@@ -1627,7 +1680,81 @@ fn fake_browser_settings(settings : String) -> Option[(String, Array[String])] {
     _ => return None
   }
   guard browser_partition_ok(partition) else { return None }
-  Some((partition, zones))
+  let flag = fn(k : String) -> Option[Bool] {
+    match m.get(k) {
+      Option::Some(.True) => Some(true)
+      Option::Some(.False) | Option::None => Some(false)
+      _ => None
+    }
+  }
+  guard (flag("persistent"), flag("open_tab"), flag("hover")) is (Some(persistent), Some(open_tab), Some(hover)) else { return None }
+  let background = match m.get("bg") {
+    Option::None => -1L
+    Option::Some(.Number(n, _)) if n >= 0.0 && n <= 4294967295.0 && n.floor() == n && fake_bg_digits(settings) => n.to_int64()
+    _ => return None
+  }
+  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, background: background })
+}
+
+///|
+/// Whether `s` is ASCII digits alone.
+fn fake_all_digits(s : String) -> Bool {
+  for i in 0..<utf16::len(s) {
+    let c = utf16::code_unit_at(s, i).to_int()
+    if c < 0x30 || c > 0x39 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Whether the top-level `bg` of the JSON object `settings` is written in digits alone (no sign, point or exponent), as
+/// a host reads it (browser_settings.h's mb_bs_colour): a number's value alone (1.0 is 1) does not say it.
+fn fake_bg_digits(settings : String) -> Bool {
+  let n = utf16::len(settings)
+  let at = fn(i : Int) { utf16::code_unit_at(settings, i).to_int() }
+  let mut depth = 0
+  let mut i = 0
+  let mut key_bg = false
+  while i < n {
+    let c = at(i)
+    if c == 0x22 {
+      // a string: its end past escapes; at the top level, whether it is the key "bg"
+      let from = i + 1
+      i += 1
+      while i < n && at(i) != 0x22 {
+        if at(i) == 0x5C {
+          i += 1
+        }
+        i += 1
+      }
+      key_bg = depth == 1 && utf16::substr(settings, start=from, end=i) == "bg"
+      i += 1
+      continue
+    }
+    if c == 0x7B || c == 0x5B {
+      depth += 1
+    } else if c == 0x7D || c == 0x5D {
+      depth -= 1
+    } else if c == 0x3A && key_bg {
+      let mut k = i + 1
+      while k < n && (at(k) == 0x20 || at(k) == 0x09 || at(k) == 0x0A || at(k) == 0x0D) {
+        k += 1
+      }
+      let start = k
+      while k < n && at(k) >= 0x30 && at(k) <= 0x39 {
+        k += 1
+      }
+      // (digits alone, at most ten, then what ends a value)
+      return k > start && k - start <= 10 && (k == n || at(k) == 0x2C || at(k) == 0x7D || at(k) == 0x20 || at(k) == 0x09 || at(k) == 0x0A || at(k) == 0x0D)
+    }
+    if c != 0x20 && c != 0x09 && c != 0x0A && c != 0x0D {
+      key_bg = false
+    }
+    i += 1
+  }
+  false
 }
 
 ///|
@@ -1638,11 +1765,32 @@ fn FakeHost::browser_drop_partition(self : FakeHost, partition : String) -> Unit
   guard browser_partition_ok(partition) else { return }
   self.browser_drops.push(partition)
   self.views.push("drop partition \{utf16::len(partition)}")
+  let mut kept_open = false
   for b in self.browsers.values() {
     if b.partition == partition {
       b.cleared += 1
+      kept_open = kept_open || b.persistent
     }
   }
+  // (kept on the device: deleted from it at once where no browser of it is open, else as the last of them closes; its
+  // data cleared at once either way)
+  if self.browser_kept.contains(partition) || self.browser_deleting.contains(partition) {
+    if !self.browser_deleting.contains(partition) {
+      self.browser_deleting.push(partition)
+    }
+    if !kept_open {
+      fake_browser_delete(self, partition)
+    }
+  }
+}
+
+///|
+/// The store of `partition` kept on the device deleted from it.
+fn fake_browser_delete(f : FakeHost, partition : String) -> Unit {
+  collections::arr_retain(f.browser_kept, fn(p) { p != partition })
+  collections::arr_retain(f.browser_deleting, fn(p) { p != partition })
+  f.browser_deleted.push(partition)
+  f.views.push("delete partition \{utf16::len(partition)}")
 }
 
 ///|
@@ -1667,6 +1815,7 @@ fn FakeBrowser::state(self : FakeBrowser) -> String {
     ("loading", codec::Json::boolean(self.loading)),
     ("title", codec::Json::string(self.title)),
     ("error", codec::Json::string(self.error)),
+    ("progress", codec::Json::number(self.progress)),
   ])).stringify()
 }
 
@@ -1699,7 +1848,21 @@ fn FakeHost::view_place(self : FakeHost, id : Int, px : Double, py : Double, pw 
 ///|
 fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
   self.views.push("close \{id}")
+  let closed = self.browsers.get(id)
   self.browsers.remove(id)
+  // (the last browser of a partition whose deletion waited on it closed: deleted now)
+  match closed {
+    Some(b) if b.persistent && self.browser_deleting.contains(b.partition) => {
+      let mut open = false
+      for o in self.browsers.values() {
+        open = open || (o.persistent && o.partition == b.partition)
+      }
+      if !open {
+        fake_browser_delete(self, b.partition)
+      }
+    }
+    _ => ()
+  }
   self.view_at.remove(id)
   self.view_wids.remove(id)
   self.scripts_waiting.remove(id)
@@ -1723,6 +1886,9 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
     } else if op == 7 {
       b.reloads += 1
       b.error = ""
+    } else if op == 12 {
+      b.stops += 1
+      b.loading = false
     }
     Option::None => ()
   }
@@ -1804,6 +1970,25 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
   if what == 1 && self.view_kinds.get(id) == Some(5) {
     self.views.push("refused script \{id}")
     return
+  }
+  // (a browser's background and its find in its page, as its host takes them)
+  match self.browsers.get(id) {
+    Some(b) if what == 8 => {
+      // (digits alone, at most ten, within 0xFFFFFFFF, as the hosts read it: anything else changes nothing)
+      let digits = utf16::len(text) > 0 && utf16::len(text) <= 10 && fake_all_digits(text)
+      match (match codec::parse_json(text) { Ok(v) => Some(v), Err(_) => None }) {
+        Some(.Number(n, _)) if digits && n <= 4294967295.0 => b.background = n.to_int64()
+        _ => ()
+      }
+      self.views.push("background \{id} \{text}")
+      return
+    }
+    Some(b) if what == 9 => {
+      b.finds.push(text)
+      self.views.push("find \{id} \{utf16::len(text)}")
+      return
+    }
+    _ => ()
   }
   if what == 1 {
     self.scripts_sent.push("\{id} \{utf16::len(text)} \{script_hash(text)}")

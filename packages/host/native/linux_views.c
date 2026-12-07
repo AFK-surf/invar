@@ -23,6 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <gtk/gtk.h>
+#include <glib/gstdio.h>
+#include <sys/stat.h>
+#include <errno.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include "linux.h"
 #include "linux_soup.h"
@@ -117,13 +120,34 @@ static gboolean (*wk_is_user_gesture)(void *);
 static gboolean (*wk_is_redirect)(void *);
 static void *(*wk_session_data)(void *);
 static void (*wk_data_clear)(void *, int, gint64, GCancellable *, GAsyncReadyCallback, gpointer);
+// (where this WebKitGTK has them: a network session kept on the device, a page's load's progress, find in a page, the
+// link the pointer is over; each 2.40 or before, looked for all the same)
+static void *(*wk_session_new)(const char *, const char *);
+static void *(*wk_cookie_manager)(void *);
+static void (*wk_cookie_persist)(void *, const char *, int);
+static void (*wk_credentials_kept)(void *, gboolean);
+enum { WK_COOKIE_STORAGE_SQLITE = 1 };
+static double (*wk_progress)(void *);
+static void *(*wk_find_controller)(void *);
+static void (*wk_find_search)(void *, const char *, guint32, guint);
+static void (*wk_find_next)(void *);
+static void (*wk_find_previous)(void *);
+static void (*wk_find_finish)(void *);
+static gboolean (*wk_hit_is_link)(void *);
+static const char *(*wk_hit_link_uri)(void *);
+enum { WK_FIND_CASE_INSENSITIVE = 1 << 0, WK_FIND_BACKWARDS = 1 << 3, WK_FIND_WRAP_AROUND = 1 << 4 };
 enum { WK_WEBSITE_DATA_ALL = (1 << 12) - 1 };
 static int wk_state;  // 0 not looked for, 1 here, -1 not
 static void *session;  // the views' network session (ephemeral)
 // the browsers' (kind 5): ephemeral too, one for each partition (NativeView::browser's `partition`, "" the default),
 // none of another's nor of the pages' and sites'; a partition dropped (browser_drop_partition) has its data cleared
-// and its session let go of: a browser opened with it after has a new one
+// and its session let go of: a browser opened with it after has a new one. A named partition kept on the device
+// (`persistent`) has a session of its own there, in folders named by its hash (browser_kept_dirs), keyed "\n" and
+// the partition (a partition has no control character in it); dropped while a browser of it is open, it keeps that
+// session (cleared, one session to a folder) and its folders are deleted as the last of them closes
+// (browser_deleting); else at once
 static GHashTable *browser_sessions;
+static GHashTable *browser_deleting;
 
 static void on_scheme(void *request, gpointer data);
 
@@ -134,7 +158,13 @@ static void on_scheme(void *request, gpointer data);
 // any thread (it is said to WebKit in the environment, which nothing may change while threads read it).
 static int sandbox_off;
 __attribute__((constructor)) static void sandbox_here(void) {
-  if (getenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS")) return;
+  // (turned off before this program started, by whatever ran it: off, as WebKitGTK reads it (set to anything but "0",
+  // empty included: WebProcessPoolGLib.cpp), and so said, fail-closed; "0" or unset: looked at as any other start)
+  const char *off = getenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS");
+  if (off && strcmp(off, "0") != 0) {
+    sandbox_off = 1;
+    return;
+  }
   char *argv[] = {"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-user-try",
                   "--unshare-net", "--unshare-pid", "true", NULL};
   int status = -1;
@@ -167,7 +197,23 @@ static int wk_here(void) {
   *(void **)&wk_is_redirect = dlsym(h, "webkit_navigation_action_is_redirect");
   *(void **)&wk_session_data = dlsym(h, "webkit_network_session_get_website_data_manager");
   *(void **)&wk_data_clear = dlsym(h, "webkit_website_data_manager_clear");
+  *(void **)&wk_session_new = dlsym(h, "webkit_network_session_new");
+  *(void **)&wk_cookie_manager = dlsym(h, "webkit_network_session_get_cookie_manager");
+  *(void **)&wk_cookie_persist = dlsym(h, "webkit_cookie_manager_set_persistent_storage");
+  *(void **)&wk_credentials_kept = dlsym(h, "webkit_network_session_set_persistent_credential_storage_enabled");
+  *(void **)&wk_progress = dlsym(h, "webkit_web_view_get_estimated_load_progress");
+  *(void **)&wk_find_controller = dlsym(h, "webkit_web_view_get_find_controller");
+  *(void **)&wk_find_search = dlsym(h, "webkit_find_controller_search");
+  *(void **)&wk_find_next = dlsym(h, "webkit_find_controller_search_next");
+  *(void **)&wk_find_previous = dlsym(h, "webkit_find_controller_search_previous");
+  *(void **)&wk_find_finish = dlsym(h, "webkit_find_controller_search_finish");
+  *(void **)&wk_hit_is_link = dlsym(h, "webkit_hit_test_result_context_is_link");
+  *(void **)&wk_hit_link_uri = dlsym(h, "webkit_hit_test_result_get_link_uri");
   void *ctx = wk.webkit_web_context_get_default();
+  // (a WebKitGTK that says its sandbox is off: so taken, whatever turned it off)
+  gboolean (*sandboxed)(void *) = NULL;
+  *(void **)&sandboxed = dlsym(h, "webkit_web_context_get_sandbox_enabled");
+  if (sandboxed && !sandboxed(ctx)) sandbox_off = 1;
   wk.webkit_web_context_register_uri_scheme(ctx, SITE, on_scheme, NULL, NULL);
   void *sec = wk.webkit_web_context_get_security_manager(ctx);
   // (a secure context, as https is: fetch, EventSource and the rest as a page has them on the web)
@@ -378,6 +424,12 @@ typedef struct View {
   char *partition;
   char **zones;
   size_t n_zones;
+  // what else it asked (browser_settings.h's mb_browser_opts: its partition kept on the device, its new windows and
+  // the links hovered told to the app, its background); what it was last asked to find (NULL none) and the link last
+  // told as hovered (NULL none)
+  mb_browser_opts opts;
+  char *find;
+  char *hovered;
   GtkWidget *web;  // WebKitWebView
   Box *box;
   // a site's: what it said (JSON, oldest first), its requests waiting on the app
@@ -880,6 +932,13 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
         // here, so not sent again as a GET; said)
         set_error(v, "a form sent to a new window was not followed (its data would have been lost)");
         vlog("view %d: browser new window %s not followed", v->vid, method ? method : "unknown");
+      } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6) && v->opts.open_tab) {
+        // (the app asked to be told of new windows: an http(s) address told as a tab to open, nothing loaded here)
+        GString *e = g_string_new("{\"open_tab\":");
+        jquote(e, u);
+        g_string_append(e, gesture ? ",\"gesture\":true}" : ",\"gesture\":false}");
+        say(v, e);
+        vlog("view %d: browser new window told as a tab%s", v->vid, gesture ? " (gesture)" : "");
       } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6)) {
         set_error(v, NULL);
         wk.webkit_web_view_load_uri(v->web, u);
@@ -1062,6 +1121,25 @@ static void on_changed(GObject *o, GParamSpec *p, gpointer data) {
   mb_host_request_frame();
 }
 
+// the link the pointer is over in a browser's page (`hover_url`): told as it changes, "" over none; one of no scheme a
+// browser follows or leaves by (javascript:, data:, …) told as none
+static void on_mouse_target(GtkWidget *web, void *hit, guint mods, gpointer data) {
+  (void)web, (void)mods;
+  View *v = find(GPOINTER_TO_INT(data));
+  if (!v || v->kind != 5) return;
+  const char *u = hit && wk_hit_is_link(hit) ? wk_hit_link_uri(hit) : NULL;
+  char rule = u ? browser_rule(u) : 's';
+  if (rule != 'g' && rule != 'l') u = NULL;
+  if (u && !g_ascii_strncasecmp(u, "about:", 6)) u = NULL;
+  if (!g_strcmp0(u ? u : "", v->hovered ? v->hovered : "")) return;
+  g_free(v->hovered);
+  v->hovered = u ? g_strdup(u) : NULL;
+  GString *e = g_string_new("{\"hover\":");
+  jquote(e, u ? u : "");
+  g_string_append_c(e, '}');
+  say(v, e);
+}
+
 // the wheel's upright scroll over a page that gives it to the canvas (a page in a list of messages): the app's
 static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer data) {
   (void)c;
@@ -1076,17 +1154,274 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
   return TRUE;
 }
 
+// The folder this program's browsers keep their partitions in under `base` (the user's data or cache folder): its app's
+// own (MBUI_APP_ID, a name of one part), else one named by the hash of the program's own path (another program's
+// never), then browser-partitions; NULL where neither can be had.
+static char *browser_kept_root(const char *base) {
+  const char *id = getenv("MBUI_APP_ID");
+  if (id && *id && !strchr(id, '/') && id[0] != '.') return g_build_filename(base, id, "browser-partitions", NULL);
+  char *exe = g_file_read_link("/proc/self/exe", NULL);
+  if (!exe) return NULL;
+  guint32 h = 2166136261u;
+  for (const char *c = exe; *c; c++) h = (h ^ (unsigned char)*c) * 16777619u;
+  g_free(exe);
+  char tag[32];
+  g_snprintf(tag, sizeof tag, "invar-%08x", h);
+  return g_build_filename(base, tag, "browser-partitions", NULL);
+}
+
+// The folders `partition`'s store kept on the device is in (data, cache: each browser-partitions/<its hash>, never the
+// partition itself, browser_settings.h's mb_browser_partition_hash): 1, else 0 (none can be had).
+static int browser_hex_dirs(const char *hex, char **data, char **cache);
+static int browser_kept_dirs(const char *partition, char **data, char **cache) {
+  char hex[65];
+  mb_browser_partition_hash(partition, NULL, hex);
+  return browser_hex_dirs(hex, data, cache);
+}
+
+// The folders of the store of hash `hex` (64 lower-case hex digits).
+static int browser_hex_dirs(const char *hex, char **data, char **cache) {
+  char *d = browser_kept_root(g_get_user_data_dir()), *c = browser_kept_root(g_get_user_cache_dir());
+  *data = d ? g_build_filename(d, hex, NULL) : NULL;
+  *cache = c ? g_build_filename(c, hex, NULL) : NULL;
+  g_free(d), g_free(c);
+  if (*data && *cache) return 1;
+  g_free(*data), g_free(*cache);
+  *data = *cache = NULL;
+  return 0;
+}
+
+// `path` and all in it deleted, its links themselves alone (none followed out of it): whether none of it is left.
+static int browser_rm_tree(const char *path) {
+  GStatBuf st;
+  if (g_lstat(path, &st) != 0) return errno == ENOENT;
+  int ok = 1;
+  if (S_ISDIR(st.st_mode)) {
+    GDir *d = g_dir_open(path, 0, NULL);
+    const char *name;
+    while (d && (name = g_dir_read_name(d))) {
+      char *sub = g_build_filename(path, name, NULL);
+      ok = browser_rm_tree(sub) && ok;
+      g_free(sub);
+    }
+    if (d) g_dir_close(d);
+    return g_rmdir(path) == 0 && ok;
+  }
+  return g_unlink(path) == 0;
+}
+
+// ---- a store kept on the device being deleted ----
+// Each by its hash (`hex`): being deleted (browser_deleting) from its drop till its folders are gone, and kept so across
+// runs by a tombstone, browser-partitions/<hex>.drop in the data folder (written at the drop, removed once they are
+// gone), so that a run that ended before never takes it up again: a browser asked to keep such a partition has the
+// run's session instead, and the deletion is taken up again (as the first browser of a run opens or a partition is
+// dropped: browser_sweep). One deletion of a store under way at most (browser_deleting_now); a drop while it is under
+// way counted (browser_drops_of), the deletion done again once it ends.
+static GHashTable *browser_deleting_now, *browser_drops_of;
+
+static GHashTable *browser_set(GHashTable **t) {
+  if (!*t) *t = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  return *t;
+}
+
+static int browser_drops(const char *hex) {
+  return GPOINTER_TO_INT(g_hash_table_lookup(browser_set(&browser_drops_of), hex));
+}
+
+// The tombstone of the store of `hex` (NULL: no folder for it can be had).
+static char *browser_tombstone_path(const char *hex) {
+  char *root = browser_kept_root(g_get_user_data_dir());
+  char *name = g_strconcat(hex, ".drop", NULL);
+  char *path = root ? g_build_filename(root, name, NULL) : NULL;
+  g_free(root), g_free(name);
+  return path;
+}
+
+// Whether a browser keeping the store of `hex` is open (other than `but`).
+static int browser_kept_open_hex(const char *hex, View *but) {
+  for (View *o = views; o; o = o->next) {
+    if (o == but || o->kind != 5 || !o->opts.persistent) continue;
+    char h[65];
+    mb_browser_partition_hash(o->partition ? o->partition : "", NULL, h);
+    if (!strcmp(h, hex)) return 1;
+  }
+  return 0;
+}
+
+// A deletion of a store's folders, done off the main thread (a cache may be large): which, its drops as it began, and
+// whether all of it was deleted.
+typedef struct {
+  char *hex, *data, *cache;
+  int drops, ok;
+} BrowserRm;
+
+static void browser_delete_hex(const char *hex);
+
+// A deletion ended: no longer being deleted (its tombstone removed) where all of it is gone and no drop came while it
+// was under way; done again where one did; kept as being deleted, said, where it could not all be.
+static gboolean browser_rm_done(gpointer d) {
+  BrowserRm *r = d;
+  g_hash_table_remove(browser_set(&browser_deleting_now), r->hex);
+  if (r->ok && r->drops == browser_drops(r->hex)) {
+    char *tomb = browser_tombstone_path(r->hex);
+    if (!tomb || (g_unlink(tomb) == 0 || errno == ENOENT)) {
+      g_hash_table_remove(browser_set(&browser_deleting), r->hex);
+      vlog("views: a browser partition's store deleted from the device");
+    } else {
+      vlog("views: a browser partition's store deleted, its tombstone not: kept as being deleted");
+    }
+    g_free(tomb);
+  } else if (r->ok) {
+    if (!browser_kept_open_hex(r->hex, NULL)) browser_delete_hex(r->hex);
+  } else {
+    vlog("views: a browser partition's store not all deleted from the device: kept as being deleted");
+  }
+  g_free(r->hex), g_free(r->data), g_free(r->cache), g_free(r);
+  return G_SOURCE_REMOVE;
+}
+
+static gpointer browser_rm_thread(gpointer d) {
+  BrowserRm *r = d;
+  int a = browser_rm_tree(r->data), b = browser_rm_tree(r->cache);
+  r->ok = a && b;
+  g_idle_add(browser_rm_done, r);
+  return NULL;
+}
+
+// The folders of the store of `hex` deleted (off the main thread), its slot (browser_deleting_now) taken already and
+// kept till browser_rm_done; `drops` as its deletion began.
+static void browser_rm_start(const char *hex, int drops) {
+  BrowserRm *r = g_new0(BrowserRm, 1);
+  r->hex = g_strdup(hex);
+  r->drops = drops;
+  if (!browser_hex_dirs(hex, &r->data, &r->cache)) {
+    r->ok = 1;
+    browser_rm_done(r);
+    return;
+  }
+  g_thread_unref(g_thread_new("browser-rm", browser_rm_thread, r));
+}
+
+// The store of `hex` deleted from the device, unless a deletion of it is under way (its session's clearing included:
+// one at a time, from the clearing to the folders gone; a drop meanwhile counted, the deletion done again after).
+static void browser_delete_hex(const char *hex) {
+  if (g_hash_table_contains(browser_set(&browser_deleting_now), hex)) return;
+  g_hash_table_add(browser_deleting_now, g_strdup(hex));
+  browser_rm_start(hex, browser_drops(hex));
+}
+
+// The deletions a run before this one did not finish (their tombstones) taken up again, once a run.
+static int browser_swept;
+static void browser_sweep(void) {
+  if (browser_swept) return;
+  browser_swept = 1;
+  char *root = browser_kept_root(g_get_user_data_dir());
+  GDir *d = root ? g_dir_open(root, 0, NULL) : NULL;
+  const char *name;
+  while (d && (name = g_dir_read_name(d))) {
+    size_t n = strlen(name);
+    if (n != 64 + 5 || strcmp(name + 64, ".drop") || strspn(name, "0123456789abcdef") != 64) continue;
+    char hex[65];
+    memcpy(hex, name, 64);
+    hex[64] = 0;
+    if (g_hash_table_contains(browser_set(&browser_deleting), hex)) continue;
+    g_hash_table_add(browser_deleting, g_strdup(hex));
+    browser_delete_hex(hex);
+  }
+  if (d) g_dir_close(d);
+  g_free(root);
+}
+
+// Whether `partition`'s store on the device is being deleted (this run, or a run before's left so: its tombstone).
+static int browser_being_deleted(const char *partition) {
+  if (!partition || !*partition) return 0;
+  browser_sweep();
+  char hex[65];
+  mb_browser_partition_hash(partition, NULL, hex);
+  if (g_hash_table_contains(browser_set(&browser_deleting), hex)) return 1;
+  char *tomb = browser_tombstone_path(hex);
+  int there = tomb && g_file_test(tomb, G_FILE_TEST_EXISTS);
+  g_free(tomb);
+  return there;
+}
+
+// A network session kept on the device in `data` and `cache`, its cookies there too (cookies.sqlite: WebKitGTK keeps
+// a session's cookies in memory alone unless told), the system's store of passwords (libsecret, which knows no
+// partition and which no folder deleted clears) never used; NULL where this WebKitGTK cannot make one so, or runs
+// without its sandbox (fail-closed: such a partition is kept for the run alone).
+static void *browser_kept_session(const char *data, const char *cache) {
+  if (!wk_session_new || !wk_cookie_manager || !wk_cookie_persist || !wk_credentials_kept || sandbox_off) return NULL;
+  void *s = wk_session_new(data, cache);
+  void *cm = s ? wk_cookie_manager(s) : NULL;
+  if (!cm) {
+    if (s) g_object_unref(s);
+    return NULL;
+  }
+  char *jar = g_build_filename(data, "cookies.sqlite", NULL);
+  wk_cookie_persist(cm, jar, WK_COOKIE_STORAGE_SQLITE);
+  g_free(jar);
+  wk_credentials_kept(s, FALSE);
+  return s;
+}
+
 // The network session of the browsers of `partition` ("" the default): its own, ephemeral, made as the first of them
-// opens.
-static void *browser_session_of(const char *partition) {
+// opens; one kept on the device (`persistent`, a named partition's alone, none being deleted: the caller's to see) in
+// its folders there, where this WebKitGTK makes one so (browser_kept_session; else ephemeral too, for the run alone,
+// said).
+static void *browser_session_of(const char *partition, int persistent) {
   if (!browser_sessions) browser_sessions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
-  const char *key = partition ? partition : "";
+  const char *p = partition ? partition : "";
+  persistent = persistent && *p;
+  char *key = persistent ? g_strconcat("\n", p, NULL) : g_strdup(p);
   void *s = g_hash_table_lookup(browser_sessions, key);
   if (!s) {
-    s = wk.webkit_network_session_new_ephemeral();
-    g_hash_table_insert(browser_sessions, g_strdup(key), s);
+    char *data = NULL, *cache = NULL;
+    if (persistent && browser_kept_dirs(p, &data, &cache) && g_mkdir_with_parents(data, 0700) == 0 &&
+        g_mkdir_with_parents(cache, 0700) == 0)
+      s = browser_kept_session(data, cache);
+    if (persistent && !s)
+      vlog("views: a browser's partition kept for the run alone (no network session on the device here, as asked)");
+    g_free(data), g_free(cache);
+    if (!s) s = wk.webkit_network_session_new_ephemeral();
+    g_hash_table_insert(browser_sessions, key, s);
+  } else {
+    g_free(key);
   }
   return s;
+}
+
+// A partition's session's data cleared: its store on the device then deleted (`held[1]`: its hash, or NULL: none to
+// delete), the session let go of first (so that nothing of it writes there after).
+// A session being cleared before its store's deletion: the session held, the store's hash (NULL: none to delete) and
+// its drops as the clearing began.
+typedef struct {
+  void *session;
+  char *hex;
+  int drops;
+} BrowserClear;
+
+static void browser_cleared(GObject *src, GAsyncResult *res, gpointer data) {
+  (void)src, (void)res;
+  BrowserClear *c = data;
+  if (c->session) g_object_unref(c->session);
+  // (its deletion's slot held since the clearing began: its folders now; a drop since makes it done again after)
+  if (c->hex) browser_rm_start(c->hex, c->drops);
+  g_free(c->hex);
+  g_free(c);
+}
+
+// `s`'s data cleared, then (`delete_hex` not NULL) that store deleted from the device; `s` held till then.
+static void browser_clear(void *s, const char *delete_hex) {
+  // (a deletion of it under way already: its data cleared all the same, the deletion left to it, done again after)
+  if (delete_hex && g_hash_table_contains(browser_set(&browser_deleting_now), delete_hex)) delete_hex = NULL;
+  else if (delete_hex) g_hash_table_add(browser_deleting_now, g_strdup(delete_hex));
+  BrowserClear *c = g_new0(BrowserClear, 1);
+  c->session = s ? g_object_ref(s) : NULL;
+  c->hex = delete_hex ? g_strdup(delete_hex) : NULL;
+  c->drops = delete_hex ? browser_drops(delete_hex) : 0;
+  void *data = s && wk_session_data && wk_data_clear ? wk_session_data(s) : NULL;
+  if (data) wk_data_clear(data, WK_WEBSITE_DATA_ALL, 0, NULL, browser_cleared, c);
+  else browser_cleared(NULL, NULL, c);
 }
 
 void mb_host_browser_drop_partition(moonbit_string_t s) {
@@ -1094,16 +1429,40 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
   for (int32_t i = 0; s && i < Moonbit_array_length(s); i++)
     if (s[i] < 0x20 || s[i] == 0x7f) return;
   char *partition = utf8(s);
-  void *old = browser_sessions ? g_hash_table_lookup(browser_sessions, partition ? partition : "") : NULL;
-  if (old) {
-    // (what its browsers still open hold cleared: their cookies, storage and cache; the session theirs till they close)
-    if (wk_session_data && wk_data_clear) {
-      void *data = wk_session_data(old);
-      if (data) wk_data_clear(data, WK_WEBSITE_DATA_ALL, 0, NULL, NULL, NULL);
-    }
-    g_hash_table_remove(browser_sessions, partition ? partition : "");
+  const char *p = partition ? partition : "";
+  // (a named one's store on the device, a run's before this one's too: being deleted from now till its folders are,
+  // at once where no browser keeping it is open, else as the last of them closes; a browser of it opened meanwhile
+  // has the run's session of it, never that one)
+  char hex[65];
+  mb_browser_partition_hash(p, NULL, hex);
+  int kept_open = *p && browser_kept_open_hex(hex, NULL);
+  if (*p) {
+    browser_sweep();
+    g_hash_table_add(browser_set(&browser_deleting), g_strdup(hex));
+    g_hash_table_replace(browser_set(&browser_drops_of), g_strdup(hex), GINT_TO_POINTER(browser_drops(hex) + 1));
+    // (its tombstone, so that a run ended before its deletion is done never takes it up again)
+    char *tomb = browser_tombstone_path(hex);
+    char *dir = tomb ? g_path_get_dirname(tomb) : NULL;
+    if (!tomb || g_mkdir_with_parents(dir, 0700) != 0 || !g_file_set_contents(tomb, "", 0, NULL))
+      vlog("views: a browser partition's tombstone not written: its deletion kept for this run alone");
+    g_free(dir), g_free(tomb);
   }
-  vlog("views: browser partition dropped (%zu bytes)", partition ? strlen(partition) : (size_t)0);
+  for (int keep = 0; keep < 2; keep++) {
+    if (keep && !*p) break;
+    char *key = keep ? g_strconcat("\n", p, NULL) : g_strdup(p);
+    void *old = browser_sessions ? g_hash_table_lookup(browser_sessions, key) : NULL;
+    int delete_now = keep && !kept_open;
+    if (old) {
+      // (what its browsers still open hold cleared: their cookies, storage and cache; the session theirs till they
+      // close; the run's let go of, a browser opened after has a new one)
+      browser_clear(old, delete_now ? hex : NULL);
+      if (!keep || delete_now) g_hash_table_remove(browser_sessions, key);
+    } else if (delete_now) {
+      browser_delete_hex(hex);
+    }
+    g_free(key);
+  }
+  vlog("views: browser partition dropped (%zu bytes)", strlen(p));
   g_free(partition);
 }
 
@@ -1113,7 +1472,7 @@ static char *browser_arg(View *v, char *arg) {
   char *nl = arg ? strchr(arg, '\n') : NULL;
   if (!nl) return arg;
   *nl = 0;
-  if (mb_browser_settings(nl + 1, &v->partition, &v->zones, &v->n_zones)) return arg;
+  if (mb_browser_settings_opts(nl + 1, &v->partition, &v->zones, &v->n_zones, &v->opts)) return arg;
   g_free(arg);
   return NULL;
 }
@@ -1139,12 +1498,21 @@ static void make_web(View *v) {
     g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
   }
   gpointer id = GINT_TO_POINTER(v->vid);
-  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition) : session,
+  // (a partition being deleted from the device: the run's session of it, never the one being deleted)
+  if (v->kind == 5 && v->opts.persistent && browser_being_deleted(v->partition)) {
+    v->opts.persistent = 0;
+    vlog("view %d: browser kept for the run alone (its partition being deleted)", v->vid);
+  }
+  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition, v->opts.persistent) : session,
                         "user-content-manager", ucm, NULL);
   g_object_unref(ucm);
   wk.webkit_settings_set_enable_developer_extras(wk.webkit_web_view_get_settings(v->web), FALSE);
-  GdkRGBA white = {1, 1, 1, 1};
-  wk.webkit_web_view_set_background_color(v->web, &white);
+  // (a browser's background, before its first page is drawn: the app's where it gave one, else white)
+  GdkRGBA bg = {1, 1, 1, 1};
+  if (v->kind == 5 && v->opts.has_bg)
+    bg = (GdkRGBA){(v->opts.bg >> 24 & 255) / 255.f, (v->opts.bg >> 16 & 255) / 255.f, (v->opts.bg >> 8 & 255) / 255.f,
+                   (v->opts.bg & 255) / 255.f};
+  wk.webkit_web_view_set_background_color(v->web, &bg);
   g_signal_connect(v->web, "decide-policy", G_CALLBACK(on_policy), id);
   g_signal_connect(v->web, "load-changed", G_CALLBACK(on_load), id);
   g_signal_connect(v->web, "load-failed", G_CALLBACK(on_load_failed), id);
@@ -1153,6 +1521,8 @@ static void make_web(View *v) {
   if (v->kind == 5) {
     g_signal_connect(v->web, "notify::estimated-load-progress", G_CALLBACK(on_changed), id);
     g_signal_connect(v->web, "web-process-terminated", G_CALLBACK(on_web_gone), id);
+    if (v->opts.hover && wk_hit_is_link && wk_hit_link_uri)
+      g_signal_connect(v->web, "mouse-target-changed", G_CALLBACK(on_mouse_target), id);
   }
   v->box = g_object_new(box_get_type(), NULL);
   v->box->child = v->web;
@@ -1299,6 +1669,24 @@ void mb_host_view_close(int32_t vid) {
   g_free(v->html);
   g_free(v->start);
   g_free(v->error);
+  g_free(v->find);
+  g_free(v->hovered);
+  // (the last browser keeping a partition dropped while it was open: its session cleared again (what it wrote since)
+  // and let go of, then its folders on the device deleted)
+  char vhex[65];
+  if (v->kind == 5 && v->opts.persistent) mb_browser_partition_hash(v->partition ? v->partition : "", NULL, vhex);
+  if (v->kind == 5 && v->opts.persistent && g_hash_table_contains(browser_set(&browser_deleting), vhex) &&
+      !browser_kept_open_hex(vhex, NULL)) {
+    char *key = g_strconcat("\n", v->partition ? v->partition : "", NULL);
+    void *old = browser_sessions ? g_hash_table_lookup(browser_sessions, key) : NULL;
+    if (old) {
+      browser_clear(old, vhex);
+      g_hash_table_remove(browser_sessions, key);
+    } else {
+      browser_delete_hex(vhex);
+    }
+    g_free(key);
+  }
   mb_browser_settings_free(v->partition, v->zones, v->n_zones);
   vlog("view %d: closed", vid);
   g_free(v);
@@ -1329,6 +1717,7 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     case 5: if (wk.webkit_web_view_can_go_back(v->web)) wk.webkit_web_view_go_back(v->web); break;
     case 6: if (wk.webkit_web_view_can_go_forward(v->web)) wk.webkit_web_view_go_forward(v->web); break;
     case 7: wk.webkit_web_view_reload(v->web); break;
+    case 12: wk.webkit_web_view_stop_loading(v->web); break;  // (its load stopped: what came of it stays)
     // laid out at its rect over the scale, drawn at the scale
     case 8:
       if (value > 0) v->zoom = value, wk.webkit_web_view_set_zoom_level(v->web, value), scroll_band(v);
@@ -1432,6 +1821,40 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   }
   char *t = utf8(text);
   if (!t) return;
+  // a browser's background (0xRRGGBBAA in digits)
+  if (what == 8) {
+    // (digits alone, at most ten, within 0xFFFFFFFF: no sign, space, point or exponent, as every host reads it)
+    size_t n = strlen(t);
+    int digits = n > 0 && n <= 10 && strspn(t, "0123456789") == n;
+    unsigned long long c = digits ? g_ascii_strtoull(t, NULL, 10) : 0;
+    if (v->kind == 5 && v->web && digits && c <= 0xFFFFFFFFull) {
+      GdkRGBA bg = {(c >> 24 & 255) / 255.f, (c >> 16 & 255) / 255.f, (c >> 8 & 255) / 255.f, (c & 255) / 255.f};
+      wk.webkit_web_view_set_background_color(v->web, &bg);
+    }
+    g_free(t);
+    return;
+  }
+  // a browser's find in its page ("f" or "b" then what to find; "" its end): WebKit's own find controller, nothing run
+  // in the page; the same words again its next (or the one before)
+  if (what == 9) {
+    void *fc = v->kind == 5 && v->web && wk_find_controller ? wk_find_controller(v->web) : NULL;
+    if (fc && wk_find_search && wk_find_next && wk_find_previous && wk_find_finish) {
+      if (!t[0] || !t[1]) {
+        wk_find_finish(fc);
+        g_clear_pointer(&v->find, g_free);
+      } else if (v->find && !strcmp(v->find, t + 1)) {
+        if (t[0] == 'b') wk_find_previous(fc);
+        else wk_find_next(fc);
+      } else {
+        g_free(v->find);
+        v->find = g_strdup(t + 1);
+        wk_find_search(fc, v->find,
+                       WK_FIND_CASE_INSENSITIVE | WK_FIND_WRAP_AROUND | (t[0] == 'b' ? WK_FIND_BACKWARDS : 0), G_MAXUINT);
+      }
+    }
+    g_free(t);
+    return;
+  }
   if (what == 1) {
     g_ptr_array_add(v->scripts, t);
     run_scripts(v);
@@ -1563,7 +1986,12 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
     jquote(e, title ? title : "");
     g_string_append(e, ",\"error\":");
     jquote(e, v->error ? v->error : "");
-    g_string_append_c(e, '}');
+    // (in 0..1, none that is no number; written as JSON has it whatever the locale: GTK sets LC_NUMERIC, and a
+    // decimal comma would make the whole state no JSON)
+    double p = v->web && wk_progress ? wk_progress(v->web) : (v->loading ? 0.0 : 1.0);
+    p = !(p >= 0.0) ? 0.0 : p > 1.0 ? 1.0 : p;
+    char num[G_ASCII_DTOSTR_BUF_SIZE];
+    g_string_append_printf(e, ",\"progress\":%s}", g_ascii_formatd(num, sizeof num, "%.4f", p));
     moonbit_string_t out = mstr(e->str);
     g_string_free(e, TRUE);
     return out;

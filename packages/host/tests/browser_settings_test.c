@@ -84,6 +84,79 @@ int main(void) {
   CHECK(!strcmp(mb_url_said("mailto:someone@example.com?subject=x", said, sizeof said), "mailto:"));
   CHECK(!strcmp(mb_url_said("https://ex%41mple.com/x", said, sizeof said), "https://-"));
   CHECK(!strcmp(mb_url_said("https://[0:0::1]:8080/p?q", said, sizeof said), "https://[0:0:0:0:0:0:0:1]:8080"));
+  // the settings beyond partition and zones: each read as asked, refused where it is not one
+  {
+    mb_browser_opts o;
+    char *pp = NULL, **zz = NULL;
+    size_t nn = 0;
+    CHECK(mb_browser_settings_opts("{\"partition\":\"alice\",\"persistent\":true,\"open_tab\":true,\"hover\":false,\"bg\":4294967295}", &pp, &zz, &nn, &o));
+    CHECK(o.persistent == 1 && o.open_tab == 1 && o.hover == 0 && o.has_bg == 1 && o.bg == 0xFFFFFFFFul);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"bg\":0}", &pp, &zz, &nn, &o) && o.has_bg && o.bg == 0 && !o.persistent);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"leave_zones\":[\"a.example\"]}", &pp, &zz, &nn, &o) && !o.has_bg && !o.open_tab);
+    mb_browser_settings_free(pp, zz, nn);
+    // (the default partition is never kept on the device, whatever it asks)
+    CHECK(mb_browser_settings_opts("{\"persistent\":true}", &pp, &zz, &nn, &o) && o.persistent == 0);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"partition\":\"\",\"persistent\":true}", &pp, &zz, &nn, &o) && o.persistent == 0);
+    mb_browser_settings_free(pp, zz, nn);
+    const char *bad_opts[] = {"{\"persistent\":1}", "{\"persistent\":\"true\"}", "{\"open_tab\":null}",
+                              "{\"hover\":[]}", "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":1e3}", "{\"bg\":4294967296}",
+                              "{\"bg\":99999999999}", "{\"bg\":\"#fff\"}", "{\"bg\":true}", "{\"bg\":+1}", NULL};
+    for (int i = 0; bad_opts[i]; i++) {
+      int ok = mb_browser_settings_opts(bad_opts[i], &pp, &zz, &nn, &o);
+      if (ok) fprintf(stderr, "read, should be refused: %s\n", bad_opts[i]), mb_browser_settings_free(pp, zz, nn);
+      CHECK(!ok && !pp && !zz && nn == 0 && !o.persistent && !o.open_tab && !o.hover && !o.has_bg);
+      // (and refused by the reader that wants none of them too)
+      CHECK(!reads(bad_opts[i]));
+    }
+  }
+  // SHA-256 (FIPS 180-4 vectors, the padding's edges) and the name a partition is kept under
+  {
+    unsigned char d[32];
+    char hex[65];
+    static const char x[] = "0123456789abcdef";
+    const char *msgs[] = {"", "abc", "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", NULL};
+    const char *want[] = {"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                          "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"};
+    for (int i = 0; msgs[i]; i++) {
+      size_t n = strlen(msgs[i]);
+      // (split anywhere, the same)
+      for (size_t cut = 0; cut <= n; cut++) {
+        mb_sha256_2((const unsigned char *)msgs[i], cut, (const unsigned char *)msgs[i] + cut, n - cut, d);
+        for (int j = 0; j < 32; j++) hex[2 * j] = x[d[j] >> 4], hex[2 * j + 1] = x[d[j] & 15];
+        hex[64] = 0;
+        CHECK(!strcmp(hex, want[i]));
+      }
+    }
+    // a million 'a's: many blocks
+    static unsigned char ma[1000000];
+    memset(ma, 'a', sizeof ma);
+    mb_sha256_2(ma, 500001, ma, 499999, d);
+    for (int j = 0; j < 32; j++) hex[2 * j] = x[d[j] >> 4], hex[2 * j + 1] = x[d[j] & 15];
+    hex[64] = 0;
+    CHECK(!strcmp(hex, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+    // 55, 56 and 64 bytes: where the length goes in the same block or the next
+    char a55[66];
+    memset(a55, 'a', 65);
+    a55[65] = 0;
+    a55[55] = 0;
+    mb_sha256_2((const unsigned char *)a55, 55, NULL, 0, d);
+    CHECK(d[0] == 0x9f && d[1] == 0x43 && d[31] == 0x18);
+    // a partition's name: the tag's and its, never its own text; two partitions two names
+    char h1[65], h2[65], h3[65];
+    unsigned char d1[32];
+    mb_browser_partition_hash("alice@example.com", d1, h1);
+    mb_browser_partition_hash("bob@example.com", NULL, h2);
+    mb_browser_partition_hash("alice@example.com", NULL, h3);
+    CHECK(strlen(h1) == 64 && strcmp(h1, h2) && !strcmp(h1, h3) && !strstr(h1, "alice"));
+    unsigned char want1[32];
+    const char tag[] = "invar-browser-partition\nalice@example.com";
+    mb_sha256_2((const unsigned char *)tag, sizeof tag - 1, NULL, 0, want1);
+    CHECK(!memcmp(d1, want1, 32));
+  }
   if (failed) return 1;
   printf("browser_settings_test: ok\n");
   return 0;
