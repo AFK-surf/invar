@@ -92,16 +92,16 @@ fn Ctx::halo_fill(self : Ctx, at : Int, blur : Double) -> Unit {
     halos.gather = None
     return
   }
-  let gathered = match halos.gather {
-    Some(a) => a
-    Option::None => return
-  }
-  halos.gather = None
   let a = self.inst
   let b = at * inst_size
   // (nothing till it is drawn)
   let alpha = a[b + 11]
   a[b + 11] = 0.0f
+  let gathered = match halos.gather {
+    Some(arr) => arr
+    Option::None => return
+  }
+  halos.gather = None
   let sc = self.scale
   let glyphs : Array[(Int, Int)] = []
   let mut k = 0

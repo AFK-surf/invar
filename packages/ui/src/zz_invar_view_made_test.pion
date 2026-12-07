@@ -213,3 +213,85 @@ test "zero-Content view_made clears stale view_shape_bands and tree_words when s
   vm_check(inst_owners.tree_words.get(id) is Option::None, "zero-Content view_made must clear stale tree_words")
   t.dispose()
 }
+
+test "needs_content gate preserves bones text bars and words_halo instances in rendered view_blocks" {
+  let halo_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let bone_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let zero_shadow_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(240.0)))
+      let _ = root.box(fn(v : view::View) {
+        halo_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .words(view::Live::Is("halo words"), look=view::WordsLook::of(14.0, wrap=false))
+          .words_halo(view::Live::Is((2.0, 0xFFFFFF88L)))
+      })
+      let _ = root.box(fn(v : view::View) {
+        bone_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .words(view::Live::Is("bone words here"), look=view::WordsLook::of(14.0, wrap=false))
+          .bones(view::Live::Is(0xCCCCCCFFL))
+      })
+      let _ = root.box(fn(v : view::View) {
+        zero_shadow_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .ground(view::Live::Is(0x224466FFL))
+          .shadow(view::Live::Is((0.0, 3.0, 0x000000FFL)))
+          .words(view::Live::Is("zero-blur shadow"))
+      })
+    },
+    w=420.0,
+    h=240.0,
+  )
+  t.frame()
+  let hid = match halo_id.v { Some(id) => id, Option::None => { vm_check(false, "halo_id"); return } }
+  let bid = match bone_id.v { Some(id) => id, Option::None => { vm_check(false, "bone_id"); return } }
+  let zid = match zero_shadow_id.v { Some(id) => id, Option::None => { vm_check(false, "zero_shadow_id"); return } }
+  // 1. Halo node must have fallen back to Content and emitted the halo quad in addition to its glyphs
+  let hblk = match view_blocks.get_at(hid.at, hid.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock for halo node"); return }
+  }
+  vm_check(
+    hblk.inst.length() / inst_size == hblk.glyphs.length() + 1,
+    "halo node ViewBlock must include halo instance alongside glyphs",
+  )
+  // 2. Bones node with words (bone_whole=false) must have fallen back to Content and emitted bone bar instances
+  let bblk = match view_blocks.get_at(bid.at, bid.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock for bones node"); return }
+  }
+  let mut bone_marks = 0
+  for m in bblk.marks {
+    if m == 3 {
+      bone_marks = bone_marks + 1
+    }
+  }
+  vm_check(bblk.inst.length() > 0 && bone_marks > 0, "bones text node must emit bone bar instances")
+  // 3. Zero-blur shadow node stays on the zero-Content path and matches Content-backed ViewBlock bit-for-bit
+  let tree = match view_app.v { Some(tr) => tr, Option::None => { vm_check(false, "view_app"); return } }
+  let ctx = Ctx::new()
+  ctx.width = 420.0
+  ctx.height = 240.0
+  ctx.scale = 2.0
+  let mut checked_zero_shadow = false
+  tree.each_drawn_paint_nodes_ord(fn(_ord, _flags, p, _x, _y, _a, _s, _ux, _uy) {
+    if p.id == zid {
+      checked_zero_shadow = true
+      let c = tree.paint_content_at(p.at)
+      let fast_blk = ctx.view_made(tree, p, Option::None, split_strokes=true, glyph_scale=2.0, glyph_zoom=1.0)
+      let ref_blk = ctx.view_made(tree, p, Some(c), split_strokes=true, glyph_scale=2.0, glyph_zoom=1.0)
+      vm_blocks_equal(fast_blk, ref_blk, "zero-blur shadow node")
+    }
+    false
+  })
+  vm_check(checked_zero_shadow, "must visit zero-blur shadow node")
+  t.dispose()
+}

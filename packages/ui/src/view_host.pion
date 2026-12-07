@@ -4583,6 +4583,13 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 /// `!p.has_extra_draw`, and `p.halo_w <= 0.0`, so plain boxes and plain-text nodes build their `ViewBlock` without
 /// materializing a 512 B `view::Content`.
 fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, split_strokes~ : Bool, glyph_scale~ : Double, glyph_zoom~ : Double) -> ViewBlock {
+  guard content is Some(_) ||
+    (p.bones == 0L && !p.has_glass && p.shadow_blur <= 0.0 && !p.has_runs && !p.has_picture && !p.has_extra_draw && p.halo_w <= 0.0) else {
+    halt::saying(
+      "view_made with None content requires plain/plain-text node (no bones/glass/shadow/runs/picture/extra_draw/halo)",
+      loc="view_host.pion:view_made",
+    )
+  }
   view_paint_work.made = view_paint_work.made + 1
   let cid = p.id
   let cw = p.w
@@ -4895,8 +4902,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           } else {
             tl
           }
+          let bone_center = pw_center
           self.emit_bone_text(tl, 0.0, 0.0, fn(l) {
-            if pw_center && l < tl.line_w.length() {
+            if bone_center && l < tl.line_w.length() {
               dmax((cw - tl.line_w[l]) / 2.0, 0.0)
             } else {
               0.0
