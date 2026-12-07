@@ -337,6 +337,7 @@ static struct RenderWinsMade {
 } render_wins_made;
 static inline HWND render_win_hwnd(const RenderWin *w) { return w->target_hwnd; }
 static inline int render_win_pictures_missing(const RenderWin *w) { return w->pictures_missing; }
+static inline int render_win_has_dirty(const RenderWin *w) { return w->dirty_n > 0 || w->dirty_whole; }
 static inline int render_win_composed(const RenderWin *w) { return w->dtarget != NULL; }
 static inline int chain_overallocated(const RenderWin *w) {
   return w->chain_w > 0 && w->chain_h > 0 && (w->chain_w != w->fb_w || w->chain_h != w->fb_h);
@@ -7516,7 +7517,7 @@ static void win_stream_glass_finish_step(RenderWin *w, LONG sbits, int committed
 static int win_adaptive_step_stale(const RenderWin *w) {
   if (!w) return 0;
   if (render_win_pictures_missing(w)) return 1;
-  if (w->dirty_n > 0 || w->dirty_whole) return 1;
+  if (render_win_has_dirty(w)) return 1;
   if (mb_atlas_gen_now() != w->last_atlas_gen) return 1;
   if (g_atlas_overwrite_seq != w->last_atlas_overwrite_seq) return 1;
   if (w->last_has_images && mb_image_free_generation() != w->last_image_free_seq) return 1;
