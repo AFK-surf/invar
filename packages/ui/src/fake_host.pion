@@ -2514,6 +2514,26 @@ fn FakeHost::window_corner_at(self : FakeHost, k : Int) -> Double {
   }
 }
 
+fn FakeHost::window_backdrop_supported(self : FakeHost) -> Bool {
+  self.backdrop_supported
+}
+
+fn FakeHost::set_window_backdrop(self : FakeHost, kind : Int) -> Bool {
+  if kind < 0 || kind > 5 {
+    false
+  } else if kind == 0 {
+    self.backdrop = 0
+    self.wants = true
+    true
+  } else if self.backdrop_supported {
+    self.backdrop = kind
+    self.wants = true
+    true
+  } else {
+    false
+  }
+}
+
 ///|
 /// Whether it lays out the app's tabs itself (Tester::set_nav_able).
 fn FakeHost::nv_able(self : FakeHost) -> Bool {
@@ -3844,6 +3864,8 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.window_buttons_down = fn(a0, a1) { self.window_buttons_down(a0, a1) }
   h.window_corner = fn() { self.window_corner() }
   h.window_corner_at = Some(fn(a0) { self.window_corner_at(a0) })
+  h.set_window_backdrop = Some(fn(a0) { self.set_window_backdrop(a0) })
+  h.window_backdrop_supported = Some(fn() { self.window_backdrop_supported() })
   h.nv_able = fn() { self.nv_able() }
   h.nv_bar = fn(a0) { self.nv_bar(a0) }
   h.env = fn(a0) { self.env(a0) }

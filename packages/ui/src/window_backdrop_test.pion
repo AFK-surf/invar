@@ -1,0 +1,19 @@
+// Round-trip tests for FakeHost / Tester window backdrop material hooks.
+
+test "Tester window backdrop defaults unsupported and round-trips when enabled" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=320.0, h=240.0)
+  debug_assert(!hostapi::window_backdrop_supported(), "default Tester reports unsupported backdrop")
+  debug_assert(t.window_backdrop() == hostapi::WindowBackdrop::None, "default backdrop is None")
+  debug_assert(!hostapi::set_window_backdrop(hostapi::WindowBackdrop::Acrylic), "rejected when unsupported")
+  debug_assert(hostapi::set_window_backdrop(hostapi::WindowBackdrop::None), "None accepted when unsupported")
+
+  t.set_window_backdrop_supported(true)
+  debug_assert(hostapi::window_backdrop_supported(), "enabled Tester reports backdrop support")
+  debug_assert(hostapi::set_window_backdrop(hostapi::WindowBackdrop::UnderWindow), "UnderWindow accepted")
+  debug_assert(t.window_backdrop() == hostapi::WindowBackdrop::UnderWindow, "Tester records UnderWindow")
+  debug_assert(hostapi::set_window_backdrop(hostapi::WindowBackdrop::Mica), "Mica accepted")
+  debug_assert(t.window_backdrop() == hostapi::WindowBackdrop::Mica, "Tester records Mica")
+  debug_assert(hostapi::set_window_backdrop(hostapi::WindowBackdrop::None), "None restores opaque")
+  debug_assert(t.window_backdrop() == hostapi::WindowBackdrop::None, "Tester records None")
+  t.dispose()
+}

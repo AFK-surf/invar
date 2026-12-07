@@ -3563,6 +3563,8 @@ void mb_host_set_window_close(int32_t (*f)(void)) { (void)f; }
 void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_t inset) {
   (void)min_w; (void)min_h; (void)w; (void)h; (void)inset;
 }
+int32_t mb_host_window_backdrop_supported(void) { return 0; }
+int32_t mb_host_set_window_backdrop(int32_t kind) { return kind <= 0 ? 1 : 0; }
 int32_t mb_host_window_inset(void) { return 0; }
 // A window filling the screen (@hostapi.full_screen): not one of this host's.
 int32_t mb_host_full_screen(void) { return 0; }

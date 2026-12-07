@@ -25,6 +25,8 @@ pub struct Host {
   pub mut set_full_screen : (Bool) -> Unit
   pub mut window_corner : () -> Double
   pub mut window_corner_at : Option[(Int) -> Double]
+  pub mut set_window_backdrop : Option[(Int) -> Bool]
+  pub mut window_backdrop_supported : Option[() -> Bool]
   pub mut window_drag : () -> Unit
   pub mut window_act : (Int) -> Unit
   pub mut window_zoomed : () -> Bool
@@ -349,6 +351,8 @@ pub fn Host::noop() -> Host {
     set_full_screen: fn(_) { () },
     window_corner: fn() { 0.0 },
     window_corner_at: Option::None,
+    set_window_backdrop: Option::None,
+    window_backdrop_supported: Option::None,
     window_state_id: Option::None,
     window_drag: fn() { () },
     window_act: fn(_) { () },
@@ -645,6 +649,58 @@ pub fn Host::window_corner_at(self : Host, k : Int) -> Double {
 }
 
 ///|
+/// Native system window backdrop material behind transparent regions of a desktop window.
+#derive(Eq, Show)
+pub enum WindowBackdrop {
+  None
+  UnderWindow
+  Acrylic
+  Mica
+  MicaAlt
+  Sidebar
+}
+
+///|
+pub fn WindowBackdrop::to_code(self : WindowBackdrop) -> Int {
+  match self {
+    WindowBackdrop::None => 0
+    WindowBackdrop::UnderWindow => 1
+    WindowBackdrop::Acrylic => 2
+    WindowBackdrop::Mica => 3
+    WindowBackdrop::MicaAlt => 4
+    WindowBackdrop::Sidebar => 5
+  }
+}
+
+///|
+pub fn WindowBackdrop::from_code(code : Int) -> WindowBackdrop {
+  match code {
+    1 => WindowBackdrop::UnderWindow
+    2 => WindowBackdrop::Acrylic
+    3 => WindowBackdrop::Mica
+    4 => WindowBackdrop::MicaAlt
+    5 => WindowBackdrop::Sidebar
+    _ => WindowBackdrop::None
+  }
+}
+
+///|
+pub fn Host::set_window_backdrop(self : Host, material : WindowBackdrop) -> Bool {
+  match self.set_window_backdrop {
+    Some(f) => f(material.to_code())
+    Option::None => material == WindowBackdrop::None
+  }
+}
+
+///|
+pub fn Host::window_backdrop_supported(self : Host) -> Bool {
+  match self.window_backdrop_supported {
+    Some(f) => f()
+    Option::None => false
+  }
+}
+
+///|
 pub fn Host::window_state_id(self : Host, wid : Int) -> Int {
   match self.window_state_id {
     Some(f) => f(wid)
@@ -772,6 +828,30 @@ pub fn window_setup(min_w : Double, min_h : Double, w : Double, h : Double, inse
   let inset = inset.unwrap_or(false)
 
   (current.v.window_setup)(min_w, min_h, w, h, inset)
+}
+
+///|
+/// Request a native system backdrop material behind transparent regions of the active window (or staged for the main
+/// window when called before `run`). Cross-platform mapping:
+/// - **macOS**: `MicaAlt` and `Sidebar` map to `NSVisualEffectMaterialSidebar`; `UnderWindow`, `Acrylic`, and `Mica`
+///   map to `NSVisualEffectMaterialUnderWindowBackground` (behind-window vibrancy; enabling clear backing currently uses
+///   whole-frame Metal redraws).
+/// - **Windows 11 22H2+** (with DirectComposition): `Mica` maps to `DWMSBT_MAINWINDOW`, `MicaAlt` to
+///   `DWMSBT_TABBEDWINDOW`, and `UnderWindow` / `Acrylic` / `Sidebar` to `DWMSBT_TRANSIENTWINDOW` (Acrylic).
+/// - **Linux / iOS / Android / Web / older Windows**: returns `false` for non-`None` and leaves the window opaque.
+///
+/// When called before `run`, returning `true` indicates the OS meets version prerequisites and the request is queued
+/// for main-window creation; call `window_backdrop_supported()` after startup to confirm live composition support.
+/// In-window `lg` glass widgets sample only pixels painted inside the window, not the OS-composited desktop behind it.
+pub fn set_window_backdrop(material : WindowBackdrop) -> Bool {
+  current.v.set_window_backdrop(material)
+}
+
+///|
+/// Whether the current desktop OS and host support native translucent window backdrop materials
+/// (macOS vibrancy, or Windows 11 22H2+ with DirectComposition).
+pub fn window_backdrop_supported() -> Bool {
+  current.v.window_backdrop_supported()
 }
 
 ///|

@@ -47,6 +47,8 @@ pub fn native_host() -> hostapi::Host {
   h.window_buttons_down = window_buttons_down
   h.window_corner = window_corner
   h.window_corner_at = Some(window_corner_at)
+  h.set_window_backdrop = Some(set_window_backdrop)
+  h.window_backdrop_supported = Some(window_backdrop_supported)
   h.window_drag = window_drag
   h.window_act = window_act
   h.window_zoomed = window_zoomed
