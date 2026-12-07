@@ -87,12 +87,50 @@ test "svg css and attribute values: non-ASCII identifiers read whole" {
   }
   // U+00D7 is no identifier character: the list is refused, as its UTF-16 unit was
   if parse_font_families("\u{00D7}x") is Some(_) { panic("U+00D7 must not start a name") }
-  match parse_iri_str("url(#渐变😀)") {
-    Some(v) => if !(v == "渐变😀") { panic("iri: \{v}") }
-    None => ()
+  match parse_func_iri_str("url(#渐变😀)") {
+    Some(v) => if !(v == "渐变😀") { panic("func iri: \{v}") }
+    None => panic("func iri must parse")
+  }
+  match parse_iri_str("#标识😀") {
+    Some(v) => if !(v == "标识😀") { panic("iri: \{v}") }
+    None => panic("iri must parse")
   }
   match parse_font_shorthand("italic bold 12px/1.5 \"微软雅黑\", 中文") {
     Some(f) => if !(f.font_size == "12px" && f.font_family == "\"微软雅黑\", 中文") { panic("font shorthand") }
     None => panic("font shorthand must parse")
   }
+}
+
+///|
+fn ill_formed_dump(t : String) -> String {
+  let sb = StringBuilder()
+  for d in parse_declarations(t) {
+    sb.write_string("{" + d.name + ":" + d.value + "}")
+  }
+  sb.write_string("rules=\{parse_style_sheet([], t).length()};")
+  match parse_font_families(t) {
+    Some(fs) => sb.write_string("ff=\{fs.length()};")
+    None => sb.write_string("ff=none;")
+  }
+  match parse_func_iri_str(t) {
+    Some(v) => sb.write_string("fiiri=" + v + ";")
+    None => sb.write_string("fiiri=none;")
+  }
+  sb.write_string("nl=\{parse_number_list(t).length()}")
+  sb.to_string()
+}
+
+///|
+test "svg css and attribute values: cut or ill-formed UTF-8 read as one byte each, no panic" {
+  // (an injected style sheet or a String made from bytes need not be UTF-8: a cut 4-, 3- and 2-byte sequence at the
+  // end, a lone continuation byte, an overlong lead, 0xFF)
+  let cases = ["a:\xF0", "\xF0", "\xE4\xB8", "\xC3", "\xF0\x9F\x98:1; b:2", "x\x80y:1", "\xC0\x80:1", "\xFF{a:b}", "url(#\xE4\xB8)", ".\xE4{fill:red}"]
+  let out : Array[String] = []
+  for c in cases {
+    out.push(ill_formed_dump(c))
+  }
+  let got = out.join(" | ")
+  // (byte for byte what the UTF-16 index read before: an ill-formed byte one unit of U+FFFD, kept as it is)
+  let expected = "{a:\xF0}rules=0;ff=none;fiiri=none;nl=1 | rules=0;ff=1;fiiri=none;nl=1 | rules=0;ff=1;fiiri=none;nl=1 | rules=0;ff=1;fiiri=none;nl=1 | {\xF0\x9F\x98:1}{b:2}rules=0;ff=none;fiiri=none;nl=1 | {x\x80y:1}rules=0;ff=none;fiiri=none;nl=1 | {\xC0\x80:1}rules=0;ff=none;fiiri=none;nl=1 | rules=1;ff=none;fiiri=none;nl=1 | rules=0;ff=none;fiiri=\xE4\xB8;nl=1 | rules=1;ff=none;fiiri=none;nl=1"
+  if !(got == expected) { panic("ill-formed: " + got) }
 }

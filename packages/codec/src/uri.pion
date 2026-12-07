@@ -76,9 +76,10 @@ pub fn percent_decoded(s : String) -> String {
 /// %XX escapes undone (as UTF-8), those that make none kept as written; None where the bytes are no UTF-8.
 ///
 /// Read over the text's own UTF-8 bytes: what is not an escape is copied a run at a time, and each run of escapes is
-/// decoded on its own. A run of either kind never shares a character with the next (the text's own characters are
-/// whole, and a byte after an escape run is never a continuation byte of the text), so this is the same as decoding
-/// all the bytes in one go.
+/// decoded on its own. Where the text's own characters are all well-formed UTF-8, a run of either kind never shares a
+/// character with the next (a byte after an escape run is never a continuation byte of the text), and copying one is
+/// the same as decoding and writing it again, so this is the same as decoding all the bytes in one go; a text with a
+/// byte of no character is decoded in one go (`unescaped_bytes`).
 fn unescaped(s : String) -> Option[String] {
   if !s.contains("%") {
     return Option::Some(s)
@@ -115,6 +116,15 @@ fn unescaped(s : String) -> Option[String] {
         continue
       }
     }
+    if s.code_unit_at(i) >= 0x80 {
+      // one of the text's own characters, whole; a byte of none (cut, overlong, a surrogate) decides it all at once
+      let (_, next) = utf16::cursor_step(s, i)
+      if next - i < 2 {
+        return unescaped_bytes(s)
+      }
+      i = next
+      continue
+    }
     i = i + 1
   }
   if copied == 0 {
@@ -122,6 +132,33 @@ fn unescaped(s : String) -> Option[String] {
   }
   if copied < n {
     sb.write_substring(s, copied, n)
+  }
+  Option::Some(sb.to_string())
+}
+
+///|
+/// %XX escapes undone over all the text's bytes at once, decoded as UTF-8 (`unescaped` where the text has a byte of no
+/// character).
+fn unescaped_bytes(s : String) -> Option[String] {
+  let bytes = utf16::encode_utf8(s)
+  let raw : Array[Int] = []
+  let mut i = 0
+  while i < bytes.length() {
+    if bytes[i] == 37.to_byte() && i + 2 < bytes.length() {
+      let a = hex_value(bytes[i + 1].to_int())
+      let b = hex_value(bytes[i + 2].to_int())
+      if a >= 0 && b >= 0 {
+        raw.push(a * 16 + b)
+        i = i + 3
+        continue
+      }
+    }
+    raw.push(bytes[i].to_int())
+    i = i + 1
+  }
+  let sb = StringBuilder()
+  if !write_utf8(sb, raw) {
+    return Option::None
   }
   Option::Some(sb.to_string())
 }

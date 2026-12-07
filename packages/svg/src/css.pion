@@ -248,15 +248,10 @@ fn CStream::ident_char_len(self : CStream, start : Bool) -> Int {
     let ok = if start { css_name_start(c) } else { css_name_char(c) }
     return if ok { 1 } else { 0 }
   }
-  let t = self.text
-  let p = self.pos
-  let (l, v) = if c >= 0xF0 {
-    (4, ((c & 0x07) << 18) | ((t.code_unit_at(p + 1) & 0x3F) << 12) | ((t.code_unit_at(p + 2) & 0x3F) << 6) | (t.code_unit_at(p + 3) & 0x3F))
-  } else if c >= 0xE0 {
-    (3, ((c & 0x0F) << 12) | ((t.code_unit_at(p + 1) & 0x3F) << 6) | (t.code_unit_at(p + 2) & 0x3F))
-  } else {
-    (2, ((c & 0x1F) << 6) | (t.code_unit_at(p + 1) & 0x3F))
-  }
+  // (cursor_step reads a cut or ill-formed sequence as one byte of U+FFFD, as the UTF-16 index does)
+  let (ch, next) = utf16::cursor_step(self.text, self.pos)
+  let l = next - self.pos
+  let v = ch.to_int()
   if css_name_start(v) { l } else { 0 }
 }
 
