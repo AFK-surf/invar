@@ -146,7 +146,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       }
       pressing_here.v = false
       stopped()
-    }, drag=fn(d) {
+    }, hold=(150.0, fn(_) { () }), drag=fn(d) {
       if d.kind == .Off {
         if pressing_here.v {
           cancel_to_authority()

@@ -313,6 +313,109 @@ test "lg_liquid_toggle_vertical_slip_tap_cancel_overdrag_and_controlled" {
   td.dispose()
 }
 
+test "lg_liquid_toggle_and_segmented_hold_in_scroll_box_keeps_press_while_quick_swipe_scrolls" {
+  // Inside a mid-scrolled ui::scroll_box:
+  // 1. Holding >= 150ms then pulling down 50pt must keep press/lens active, not scroll, and toggle/commit on release.
+  // 2. A quick vertical swipe (< 150ms) across the control must still yield to the scroll_box without flipping state.
+  let on = signals::signal(false)
+  let sel = signals::signal(0)
+  let sc = view::Scroll::new()
+  let dd_t = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let dd_s = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.0)
+  let t = lg_case(fn(p) {
+    p.fill() |> ignore
+    let _ = ui::scroll_box(p, fn(list : view::View) -> Unit {
+      list.gap(view::Live::Is(12.0))
+      for _ in 0..<3 {
+        list.box(fn(b : view::View) { b.height(view::Live::Is(Some(60.0))) |> ignore }) |> ignore
+      }
+      let _ = liquid_toggle_node(list, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Scrolled Switch" }, drag=dd_t)
+      let _ = liquid_segmented_node(list, fn() { ["A", "B", "C"] }, fn() { sel.get() }, fn(i) { sel.set(i) }, width=240.0, drag=dd_s)
+      for _ in 0..<20 {
+        list.box(fn(b : view::View) { b.height(view::Live::Is(Some(60.0))) |> ignore }) |> ignore
+      }
+    }, scroll=sc)
+  })
+  sc.put(200.0)
+  t.run_shown(600.0)
+  let at0 = sc.drawn_now()
+  // (a) Toggle: hold 200ms then pull down 50pt -> stays pressed, 0 scroll, toggles ON.
+  let dt = require_drawn(t, "Scrolled Switch", view::Role::Switch)
+  let tcx = dt.x + dt.w / 2.0
+  let tcy = dt.y + dt.h / 2.0
+  t.press_at(tcx, tcy)
+  t.run_shown(200.0)
+  let mut held_all = true
+  for i in 1..=20 {
+    t.move_to(tcx, tcy + 50.0 * i.to_double() / 20.0)
+    t.run_shown(8.0)
+    if !dd_t.pressing() {
+      held_all = false
+    }
+  }
+  let at1 = sc.drawn_now()
+  t.release(tcx, tcy + 50.0)
+  t.run_shown(springs_out)
+  debug_assert(held_all, "holding toggle >= 150ms then pulling down in scroll_box must keep lens pressed throughout")
+  debug_assert((at1 - at0).abs() < 0.5, "holding toggle >= 150ms then pulling down must not scroll list")
+  debug_assert(on.untracked(), "releasing held toggle after pull-down in scroll_box must toggle on")
+
+  // (b) Segmented: hold 200ms on unselected segment "B" then pull down 50pt -> stays pressed, 0 scroll, selects 1.
+  let ds = match t.drawn_by_name("Segmented Control") {
+    Some(d) => d
+    None => { debug_assert(false, "segmented control must be drawn"); t.dispose(); return }
+  }
+  let scx = ds.x + ds.w * 0.5
+  let scy = ds.y + ds.h / 2.0
+  t.press_at(scx, scy)
+  t.run_shown(200.0)
+  let mut seg_held_all = true
+  for i in 1..=20 {
+    t.move_to(scx, scy + 50.0 * i.to_double() / 20.0)
+    t.run_shown(8.0)
+    if !dd_s.pressing() {
+      seg_held_all = false
+    }
+  }
+  let at2 = sc.drawn_now()
+  t.release(scx, scy + 50.0)
+  t.run_shown(springs_out)
+  debug_assert(seg_held_all, "holding segmented >= 150ms then pulling down in scroll_box must keep lens pressed")
+  debug_assert((at2 - at1).abs() < 0.5, "holding segmented >= 150ms then pulling down must not scroll list")
+  debug_assert(sel.untracked() == 1, "releasing held segmented after pull-down in scroll_box must select B")
+
+  // (c) Quick vertical swipe (< 150ms) over toggle & segmented still yields to scroll_box without flipping state.
+  let dt2 = require_drawn(t, "Scrolled Switch", view::Role::Switch)
+  t.press_at(dt2.x + dt2.w / 2.0, dt2.y + dt2.h / 2.0)
+  t.run_shown(16.0)
+  for i in 1..=10 {
+    t.move_to(dt2.x + dt2.w / 2.0, dt2.y + dt2.h / 2.0 + 50.0 * i.to_double() / 10.0)
+    t.run_shown(8.0)
+  }
+  t.release(dt2.x + dt2.w / 2.0, dt2.y + dt2.h / 2.0 + 50.0)
+  t.run_shown(springs_out)
+  debug_assert((sc.drawn_now() - at2).abs() > 10.0, "quick vertical swipe across toggle must still scroll list")
+  debug_assert(on.untracked(), "quick scroll swipe over toggle must cancel press without flipping state")
+  sc.put(200.0)
+  t.run_shown(600.0)
+  let at3 = sc.drawn_now()
+  let ds2 = match t.drawn_by_name("Segmented Control") {
+    Some(d) => d
+    None => { debug_assert(false, "segmented control must remain drawn"); t.dispose(); return }
+  }
+  t.press_at(ds2.x + ds2.w * (5.0 / 6.0), ds2.y + ds2.h / 2.0)
+  t.run_shown(16.0)
+  for i in 1..=10 {
+    t.move_to(ds2.x + ds2.w * (5.0 / 6.0), ds2.y + ds2.h / 2.0 + 50.0 * i.to_double() / 10.0)
+    t.run_shown(8.0)
+  }
+  t.release(ds2.x + ds2.w * (5.0 / 6.0), ds2.y + ds2.h / 2.0 + 50.0)
+  t.run_shown(springs_out)
+  debug_assert((sc.drawn_now() - at3).abs() > 10.0, "quick vertical swipe across segmented must still scroll list")
+  debug_assert(sel.untracked() == 1, "quick scroll swipe over unselected segment C must cancel without selecting C")
+  t.dispose()
+}
+
 test "lg_liquid_slider_keys_drag_and_track_tap" {
   let level = signals::signal(50.0)
   let t = lg_case(fn(p) {

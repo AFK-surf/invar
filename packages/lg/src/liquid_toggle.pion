@@ -153,6 +153,7 @@ pub fn liquid_toggle_node(
         }
         stopped()
       },
+      hold=(150.0, fn(_d : view::Drag) -> Unit { () }),
       drag=fn(d : view::Drag) -> Unit {
         if d.kind == .Off {
           if pressing_here.v {

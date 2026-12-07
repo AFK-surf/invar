@@ -818,5 +818,58 @@ test "liquid_toggle_node vertical pull-down keeps press active and toggles clean
   ta.run_for(glass_test_settle_ms)
   check_eq_b(dd_a.target() > 0.99, true, "async authority commit slides toggle to on")
   ta.dispose()
+  // Inside a scrolled scroll_box: holding >= 150ms then pulling down keeps press active without scrolling,
+  // while a quick vertical swipe (< 150ms) yields to the scroll_box without flipping the toggle.
+  let son = signals::signal(false)
+  let sc = view::Scroll::new()
+  let dd_s = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.35)
+  let ts = glass_test_case(false, false, fn(page : view::View) {
+    page.fill() |> ignore
+    let _ = ui::scroll_box(page, fn(list : view::View) -> Unit {
+      list.gap(view::Live::Is(12.0))
+      for _ in 0..<3 {
+        list.box(fn(b : view::View) { b.height(view::Live::Is(Some(60.0))) |> ignore }) |> ignore
+      }
+      let _ = liquid_toggle_node(list, fn() { son.get() }, fn(v : Bool) { son.set(v) }, fn() { "Scrolled Glass Switch" }, drag=dd_s)
+      for _ in 0..<20 {
+        list.box(fn(b : view::View) { b.height(view::Live::Is(Some(60.0))) |> ignore }) |> ignore
+      }
+    }, scroll=sc)
+  })
+  sc.put(200.0)
+  ts.run_for(600.0)
+  let s0 = sc.drawn_now()
+  let rs = ts.get(view::Role::Switch, label="Scrolled Glass Switch").rect
+  let scx = rs.0 + rs.2 / 2.0
+  let scy = rs.1 + rs.3 / 2.0
+  ts.press_at(scx, scy)
+  ts.run_for(200.0)
+  let mut g_held = true
+  for i in 1..=20 {
+    ts.move_to(scx, scy + 50.0 * i.to_double() / 20.0)
+    ts.run_for(8.0)
+    if !dd_s.pressing() {
+      g_held = false
+    }
+  }
+  let s1 = sc.drawn_now()
+  ts.release(scx, scy + 50.0)
+  ts.run_for(glass_test_settle_ms)
+  check_eq_b(g_held, true, "held glass toggle in scroll_box keeps press during pull-down")
+  check_eq_b((s1 - s0).abs() < 0.5, true, "held glass toggle pull-down does not scroll list")
+  check_eq_b(son.untracked(), true, "held glass toggle toggles on release after pull-down")
+  // Quick swipe (< 150ms) yields to scroll_box.
+  let rs2 = ts.get(view::Role::Switch, label="Scrolled Glass Switch").rect
+  ts.press_at(rs2.0 + rs2.2 / 2.0, rs2.1 + rs2.3 / 2.0)
+  ts.run_for(16.0)
+  for i in 1..=10 {
+    ts.move_to(rs2.0 + rs2.2 / 2.0, rs2.1 + rs2.3 / 2.0 + 50.0 * i.to_double() / 10.0)
+    ts.run_for(8.0)
+  }
+  ts.release(rs2.0 + rs2.2 / 2.0, rs2.1 + rs2.3 / 2.0 + 50.0)
+  ts.run_for(glass_test_settle_ms)
+  check_eq_b((sc.drawn_now() - s1).abs() > 10.0, true, "quick vertical swipe over glass toggle scrolls list")
+  check_eq_b(son.untracked(), true, "quick scroll swipe over glass toggle does not flip state")
+  ts.dispose()
   set_dark(None)
 }

@@ -338,7 +338,17 @@ pub fn liquid_segmented_node(
             }
             Off => {
               if lifted.v {
-                stopped()
+                let orig = clamp(signals::untracked(selected).to_double(), 0.0, last_fn())
+                current.v = orig.to_int()
+                if no_lens() {
+                  dd.drop_lens()
+                  dd.slide_to(orig)
+                } else {
+                  dd.settle_to(orig, within_frac=0.18, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+                }
+                lifted.v = false
+                lifted_before_press.v = false
+                holding.set(false)
               }
             }
           }
@@ -460,6 +470,7 @@ pub fn liquid_segmented_node(
                           on_select(i)
                         }
                       },
+                      hold=(150.0, fn(_d : view::Drag) -> Unit { () }),
                       drag=on_drag,
                     )
                   })
