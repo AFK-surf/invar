@@ -2695,7 +2695,8 @@ void *mb_stream_srv(int id) {
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     ID3D11Device *dev = (ID3D11Device *)mb_render_device();
-    if (FAILED(dev->CreateTexture2D(&td, NULL, &s->bgra)) || FAILED(dev->CreateShaderResourceView(s->bgra, NULL, &s->bgra_srv))) {
+    if (!dev || FAILED(dev->CreateTexture2D(&td, NULL, &s->bgra)) ||
+        FAILED(dev->CreateShaderResourceView(s->bgra, NULL, &s->bgra_srv))) {
       if (s->bgra) s->bgra->Release();
       s->bgra = NULL;
       s->bgra_srv = NULL;
@@ -2713,6 +2714,62 @@ void *mb_stream_srv(int id) {
 uint64_t mb_stream_frame_seq(int id) {
   Stream *s = stream_of(id);
   return s ? s->frame_seq : 0;
+}
+
+void mb_stream_device_lost(void) {
+  int any_busy = 0;
+  for (int id = 1; id < nstreams; id++) {
+    Stream *s = streams[id];
+    if (!s) continue;
+    layer_drop(s);
+    if (s->bgra_out) s->bgra_out->Release();
+    if (s->bgra_srv) s->bgra_srv->Release();
+    if (s->bgra) s->bgra->Release();
+    if (s->vp) s->vp->Release();
+    if (s->vpe) s->vpe->Release();
+    s->bgra_out = NULL;
+    s->bgra_srv = NULL;
+    s->bgra = NULL;
+    s->vp = NULL;
+    s->vpe = NULL;
+    s->drawn = 0;
+    frame_free(s, &s->cur);
+    s->frame_seq++;
+    StreamFrame *left = NULL;
+    int nleft = 0;
+    Gpu pool[POOL];
+    int npool = 0;
+    EnterCriticalSection(&lock);
+    left = s->decoded;
+    nleft = s->ndecoded;
+    s->decoded = NULL;
+    s->ndecoded = s->cap_decoded = 0;
+    npool = s->npool;
+    memcpy(pool, s->pool, sizeof pool);
+    s->npool = 0;
+    if (s->busy) any_busy = 1;
+    LeaveCriticalSection(&lock);
+    InterlockedExchange(&s->no_gpu, 1);
+    for (int i = 0; i < nleft; i++) frame_free(s, &left[i]);
+    free(left);
+    for (int i = 0; i < npool; i++) gpu_drop(&pool[i]);
+  }
+  if (!any_busy) {
+    if (dxgi_manager) {
+      dxgi_manager->Release();
+      dxgi_manager = NULL;
+    }
+    if (vctx) {
+      vctx->Release();
+      vctx = NULL;
+    }
+    if (vdev) {
+      vdev->Release();
+      vdev = NULL;
+    }
+    decoding_drop();
+    video_state = 0;
+  }
 }
 
 // ---- the frame shown, for an app's own native code (a frame copied, a still saved) ----

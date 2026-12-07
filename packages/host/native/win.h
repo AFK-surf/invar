@@ -119,6 +119,8 @@ int mb_atlas_fits(int x, int y, int w, int h);
 void mb_atlas_lost(void);
 extern int mb_atlas_size;
 void *mb_render_device(void);  // ID3D11Device *
+void *mb_render_device_acquire(uint64_t *gen_out);  // AddRef'd ID3D11Device * safe for worker threads
+uint64_t mb_render_device_gen(void);  // monotonic generation bumped on every D3D11 device rebuild
 void *mb_render_context(void);  // ID3D11DeviceContext *, the UI thread's
 // the composition (IDCompositionDevice *) and the visual the native views go in, under the canvas
 // (IDCompositionVisual *); NULL where the canvas is the window's own swap chain (no native views)
@@ -139,6 +141,8 @@ void mb_render_stream_presented(int sid);
 void *mb_image_srv(int id);
 uint64_t mb_image_generation(void);
 uint64_t mb_image_free_generation(void);
+void mb_image_device_lost(void);
+void mb_stream_device_lost(void);
 // a bitmap the clipboard holds (CF_DIB) as a PNG's bytes (malloc'd): 1 when made (win_image.cpp)
 int mb_png_of_dib(const void *dib, size_t n, unsigned char **png, size_t *len);
 // a PNG's bytes as a bitmap the clipboard takes (CF_DIB), in memory SetClipboardData takes: NULL where it cannot be
