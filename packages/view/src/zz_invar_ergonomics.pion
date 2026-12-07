@@ -74,8 +74,7 @@ pub fn View::pad_all(self : View, p : Double, loc~ : String = "") -> View {
 pub fn View::pad_xy(self : View, x : Double, y : Double, loc~ : String = "") -> View {
   let mode = self.bind_is_begin(.Padding, loc)
   if mode != 0 {
-    self.tree.nodes[self.at].flex.style.set_padding_pt(x, y, x, y)
-    self.tree.soft_min_applied(self.at)
+    self.apply_padding(x, y, x, y)
     self.bind_is_finish(.Padding, .Layout, mode)
   }
   self

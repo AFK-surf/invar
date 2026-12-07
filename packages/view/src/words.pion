@@ -561,6 +561,13 @@ pub fn View::max_width(self : View, into w : Live[Option[Double]], within? : Boo
   self
 }
 
+fn View::apply_min_height(self : View, h : Option[Double]) -> Unit {
+  match h {
+    Some(x) => self.tree.nodes[self.at].flex.style.set_min_height_pt(x)
+    Option::None => self.tree.nodes[self.at].flex.style.set_min_height_auto()
+  }
+}
+
 ///|
 /// How tall it is at the least, as it changes (none: as tall as what it holds makes it), whatever else lays it out
 /// shorter: a dialog's title row as tall as its close button's room, its title on more lines taller. Its field is
@@ -571,20 +578,11 @@ pub fn View::min_height(self : View, into h : Live[Option[Double]], loc~ : Strin
     Live::Is(v) => {
       let mode = self.bind_is_begin(.MinHeight, loc)
       if mode != 0 {
-        match v {
-          Some(x) => self.tree.nodes[self.at].flex.style.set_min_height_pt(x)
-          Option::None => self.tree.nodes[self.at].flex.style.set_min_height_auto()
-        }
+        self.apply_min_height(v)
         self.bind_is_finish(.MinHeight, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .MinHeight, h, .Layout, fn(h) {
-        match h {
-          Some(h) => self.tree.nodes[self.at].flex.style.set_min_height_pt(h)
-          Option::None => self.tree.nodes[self.at].flex.style.set_min_height_auto()
-        }
-      })
+    Live::By(_) => self.bind(loc=loc, .MinHeight, h, .Layout, fn(h) { self.apply_min_height(h) })
   }
   self
 }
@@ -769,6 +767,14 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
   false
 }
 
+fn View::apply_shrink(self : View, s : Double) -> Unit {
+  if self.tree.nodes[self.at].input.owned { self.tree.nodes[self.at].input.cut = false }
+  self.tree.nodes[self.at].motion_mut().shrink_said = Some(s)
+  self.tree.give_way_applied(self.at)
+  // (no longer held to its column's width as cut short: Tree::capped_applied)
+  self.tree.capped_applied(self.at)
+}
+
 ///|
 /// How much it gives way where what holds it is short of room, as it changes (0: none, laid out as big as it would
 /// be): one that does gives way down to as wide as it is at least (View::min_width: its own, else as wide as what it
@@ -782,21 +788,11 @@ pub fn View::shrink(self : View, into s : Live[Double], loc~ : String = "") -> V
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Shrink, loc)
       if mode != 0 {
-        if self.tree.nodes[self.at].input.owned { self.tree.nodes[self.at].input.cut = false }
-        self.tree.nodes[self.at].motion_mut().shrink_said = Some(v)
-        self.tree.give_way_applied(self.at)
-        self.tree.capped_applied(self.at)
+        self.apply_shrink(v)
         self.bind_is_finish(.Shrink, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .Shrink, s, .Layout, fn(s) {
-        if self.tree.nodes[self.at].input.owned { self.tree.nodes[self.at].input.cut = false }
-        self.tree.nodes[self.at].motion_mut().shrink_said = Some(s)
-        self.tree.give_way_applied(self.at)
-        // (no longer held to its column's width as cut short: Tree::capped_applied)
-        self.tree.capped_applied(self.at)
-      })
+    Live::By(_) => self.bind(loc=loc, .Shrink, s, .Layout, fn(s) { self.apply_shrink(s) })
   }
   self
 }
@@ -907,6 +903,12 @@ pub fn View::wraps_at_least(self : View, into on : Live[Bool], loc~ : String = "
   self
 }
 
+fn View::apply_gap(self : View, g : Double) -> Unit {
+  let n = self.tree.nodes[self.at]
+  // (between the lines of a row that wraps, as View::wraps says where it says so)
+  n.flex.style.set_gap_pt(n.motion.line_gap.unwrap_or(g), g)
+}
+
 ///|
 /// How far apart what it holds is laid out (points, along and across), as it changes: layout's.
 
@@ -915,17 +917,11 @@ pub fn View::gap(self : View, into g : Live[Double], loc~ : String = "") -> View
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Gap, loc)
       if mode != 0 {
-        let n = self.tree.nodes[self.at]
-        n.flex.style.set_gap_pt(n.motion.line_gap.unwrap_or(v), v)
+        self.apply_gap(v)
         self.bind_is_finish(.Gap, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .Gap, g, .Layout, fn(g) {
-        let n = self.tree.nodes[self.at]
-        // (between the lines of a row that wraps, as View::wraps says where it says so)
-        n.flex.style.set_gap_pt(n.motion.line_gap.unwrap_or(g), g)
-      })
+    Live::By(_) => self.bind(loc=loc, .Gap, g, .Layout, fn(g) { self.apply_gap(g) })
   }
   self
 }
@@ -960,6 +956,11 @@ pub fn View::wraps(self : View, into lines : Live[Option[Double]], reverse? : Bo
   self
 }
 
+fn View::apply_min_width(self : View, w : Option[Double]) -> Unit {
+  self.tree.nodes[self.at].motion_mut().min_w_said = Some(w)
+  self.tree.give_way_applied(self.at)
+}
+
 ///|
 /// How wide it is at least (points; None: as what it holds makes it), as it changes; `within`: no wider for it than the
 /// width what holds it gives it where that is less (CSS's `min-width: min(100%, w)`). Layout's.
@@ -974,16 +975,11 @@ pub fn View::min_width(self : View, into w : Live[Option[Double]], within? : Boo
     Live::Is(v) => {
       let mode = self.bind_is_begin(.MinWidth, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].motion_mut().min_w_said = Some(v)
-        self.tree.give_way_applied(self.at)
+        self.apply_min_width(v)
         self.bind_is_finish(.MinWidth, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .MinWidth, w, .Layout, fn(w) {
-        self.tree.nodes[self.at].motion_mut().min_w_said = Some(w)
-        self.tree.give_way_applied(self.at)
-      })
+    Live::By(_) => self.bind(loc=loc, .MinWidth, w, .Layout, fn(w) { self.apply_min_width(w) })
   }
   self
 }

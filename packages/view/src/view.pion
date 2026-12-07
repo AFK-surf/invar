@@ -702,13 +702,8 @@ pub struct Tree {
   priv owning_at : Array[Int]
   priv owning_gen : Array[Int]
   priv mut owning_depth : Int
-  priv mut owner_maker : (Int) -> Option[signals::ReactiveNode]
   priv mut owner_maker_opt : Option[(Int) -> Option[signals::ReactiveNode]]
   priv mut words_measure_opt : Option[(Int, Double, flex::MeasureMode, Double, flex::MeasureMode) -> (Double, Double)]
-}
-
-fn no_owner_maker(_idx : Int) -> Option[signals::ReactiveNode] {
-  Option::None
 }
 
 ///|
@@ -1103,7 +1098,6 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     owning_at: [],
     owning_gen: [],
     owning_depth: 0,
-    owner_maker: no_owner_maker,
     owner_maker_opt: Option::None,
     words_measure_opt: Option::None,
     boxes_held: 0,
@@ -1150,7 +1144,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   let maker_nodes = t.nodes
   let maker_at = t.owning_at
   let maker_gen = t.owning_gen
-  t.owner_maker = fn(idx : Int) -> Option[signals::ReactiveNode] {
+  t.owner_maker_opt = Some(fn(idx : Int) -> Option[signals::ReactiveNode] {
     guard idx >= 0 && idx < maker_at.length() else { return Option::None }
     let at = maker_at[idx]
     let gen = maker_gen[idx]
@@ -1165,8 +1159,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
         Some(o)
       }
     }
-  }
-  t.owner_maker_opt = Some(t.owner_maker)
+  })
   // register reactive room context hook & scope Tree::new under t.room
   ensure_view_ctx_hook()
   let root = t.made(-1)
@@ -1366,33 +1359,54 @@ fn Tree::owning_pop(self : Tree) -> Unit {
   }
 }
 
-fn View::owning(self : View, f : () -> Unit) -> Unit {
-  guard self.live() is Some(n) else { return }
-  let was_sub = signals::push_untracked()
-  let lazy_idx = match n.owner {
-    Some(_) => -1
-    Option::None => self.tree.owning_push(self.at, self.gen)
+/// Push node `n`'s owner onto the signal owner stack (lazy when `n.owner` is `None`).
+/// Encodes `(owner_depth << 1) | lazy_bit` to avoid tuple allocation.
+fn View::owning_enter_owner(self : View, n : Node) -> Int {
+  match n.owner {
+    Some(_) => signals::push_owner(n.owner) << 1
+    Option::None => {
+      let lazy_idx = self.tree.owning_push(self.at, self.gen)
+      (signals::push_lazy_owner_opt(self.tree.owner_maker_opt, lazy_idx) << 1) | 1
+    }
   }
-  let owner_depth = if lazy_idx >= 0 {
-    signals::push_lazy_owner_opt(self.tree.owner_maker_opt, lazy_idx)
-  } else {
-    signals::push_owner(n.owner)
+}
+
+fn View::owning_exit_owner(self : View, owner_tok : Int) -> Unit {
+  signals::pop_owner(owner_tok >> 1)
+  if (owner_tok & 1) != 0 {
+    self.tree.owning_pop()
   }
+}
+
+/// Suspend outer `making_box`/`making_view` diagnostic scopes while entering a child owner.
+/// Returns a 2-bit bitmask (`bit 0 = making_box`, `bit 1 = making_view`).
+fn owning_diag_suspend() -> Int {
   let prev_b = making_box.active
   let prev_v = making_view.active
   if prev_b || prev_v {
     making_box.active = false
     making_view.active = false
-    f()
-    making_box.active = prev_b
-    making_view.active = prev_v
+    (if prev_b { 1 } else { 0 }) | (if prev_v { 2 } else { 0 })
   } else {
-    f()
+    0
   }
-  signals::pop_owner(owner_depth)
-  if lazy_idx >= 0 {
-    self.tree.owning_pop()
+}
+
+fn owning_diag_restore(mask : Int) -> Unit {
+  if mask != 0 {
+    making_box.active = (mask & 1) != 0
+    making_view.active = (mask & 2) != 0
   }
+}
+
+fn View::owning(self : View, f : () -> Unit) -> Unit {
+  guard self.live() is Some(n) else { return }
+  let was_sub = signals::push_untracked()
+  let owner_tok = self.owning_enter_owner(n)
+  let diag_mask = owning_diag_suspend()
+  f()
+  owning_diag_restore(diag_mask)
+  self.owning_exit_owner(owner_tok)
   signals::pop_untracked(was_sub)
 }
 
@@ -1400,21 +1414,8 @@ fn View::owning(self : View, f : () -> Unit) -> Unit {
 fn View::owning_view(self : View, make : (View) -> Unit, diag_mode : Int) -> Unit {
   guard self.live() is Some(n) else { return }
   let was_sub = signals::push_untracked()
-  let lazy_idx = match n.owner {
-    Some(_) => -1
-    Option::None => self.tree.owning_push(self.at, self.gen)
-  }
-  let owner_depth = if lazy_idx >= 0 {
-    signals::push_lazy_owner_opt(self.tree.owner_maker_opt, lazy_idx)
-  } else {
-    signals::push_owner(n.owner)
-  }
-  let prev_b = making_box.active
-  let prev_v = making_view.active
-  if prev_b || prev_v {
-    making_box.active = false
-    making_view.active = false
-  }
+  let owner_tok = self.owning_enter_owner(n)
+  let diag_mask = owning_diag_suspend()
   if diag_mode == 1 {
     self.make_with_read_diagnostics(make)
   } else if diag_mode == 2 {
@@ -1422,14 +1423,8 @@ fn View::owning_view(self : View, make : (View) -> Unit, diag_mode : Int) -> Uni
   } else {
     make(self)
   }
-  if prev_b || prev_v {
-    making_box.active = prev_b
-    making_view.active = prev_v
-  }
-  signals::pop_owner(owner_depth)
-  if lazy_idx >= 0 {
-    self.tree.owning_pop()
-  }
+  owning_diag_restore(diag_mask)
+  self.owning_exit_owner(owner_tok)
   signals::pop_untracked(was_sub)
 }
 
@@ -1437,21 +1432,8 @@ fn View::owning_view(self : View, make : (View) -> Unit, diag_mode : Int) -> Uni
 fn View::owning_row[T](self : View, row : (View, signals::Signal[T]) -> Unit, item : signals::Signal[T], sources : Bool) -> Unit {
   guard self.live() is Some(n) else { return }
   let was_sub = signals::push_untracked()
-  let lazy_idx = match n.owner {
-    Some(_) => -1
-    Option::None => self.tree.owning_push(self.at, self.gen)
-  }
-  let owner_depth = if lazy_idx >= 0 {
-    signals::push_lazy_owner_opt(self.tree.owner_maker_opt, lazy_idx)
-  } else {
-    signals::push_owner(n.owner)
-  }
-  let prev_b = making_box.active
-  let prev_v = making_view.active
-  if prev_b || prev_v {
-    making_box.active = false
-    making_view.active = false
-  }
+  let owner_tok = self.owning_enter_owner(n)
+  let diag_mask = owning_diag_suspend()
   if sources {
     let effect_hook = signals::on_effect_in_view.v
     signals::on_effect_in_view.v = some_effect_in_view_made
@@ -1472,14 +1454,8 @@ fn View::owning_row[T](self : View, row : (View, signals::Signal[T]) -> Unit, it
   } else {
     row(self, item)
   }
-  if prev_b || prev_v {
-    making_box.active = prev_b
-    making_view.active = prev_v
-  }
-  signals::pop_owner(owner_depth)
-  if lazy_idx >= 0 {
-    self.tree.owning_pop()
-  }
+  owning_diag_restore(diag_mask)
+  self.owning_exit_owner(owner_tok)
   signals::pop_untracked(was_sub)
 }
 
@@ -2269,7 +2245,6 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.inputs_aux_clear()
   self.perf_aux_clear()
   self.cycle_readers_clear()
-  self.owner_maker = no_owner_maker
   self.owner_maker_opt = Option::None
   self.words_measure_opt = Option::None
   self.owning_depth = 0
@@ -4284,51 +4259,27 @@ fn View::bind_is_finish(self : View, prop : Prop, phase : Phase, mode : Int) -> 
 /// reads changes (Tree::queued: as the frame takes it), set again only if it came out otherwise than it last did,
 /// marking what its phase does again. Said at `loc` (kept where the tree keeps that: source.pion).
 fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, apply : (T) -> Unit, loc~ : String = "") -> Unit {
-  guard self.live() is Some(n) else { return }
-  self.mark_structure_own()
-  match n.life.source {
-    Some(s) => s.said.set(prop.ord(), (prop, loc))
-    Option::None => ()
-  }
-  let tree = self.tree
-  tree.said_count += 1
-  let at = self.at
-  // (set among others set together on this node, View::sets_together: again, only while it is theirs)
-  let together = match (live, setting_together.v) {
-    (Is(_), Some(g)) if g.at == at && g.gen == self.gen => Some(g)
-    _ => None
-  }
-  let moves_hits = prop.moves_hits(phase)
-  match (together, live) {
-    (Some(g), Is(v)) if !g.first => {
-      if g.owns(prop.ord()) {
-        apply(v)
-        tree.bound_marked(at, phase, moves_hits=moves_hits)
-        return
-      }
-      // (one it sets for the first time now: taken as one set the first time is, below, where nothing binds it and it
-      // was never its; else left)
-      if g.gone(prop.ord()) || n.prop_has(prop.ord()) {
-        return
-      }
-    }
-    _ => ()
-  }
-  n.prop_stop(prop.ord())
   match live {
     Live::Is(v) => {
-      apply(v)
-      tree.bound_marked(at, phase, moves_hits=moves_hits)
-      match together {
-        Some(g) => {
-          let k = prop.ord()
-          g.own(k, true)
-          n.prop_set(k, fn() { g.own(k, false) })
-        }
-        None => ()
+      let mode = self.bind_is_begin(prop, loc)
+      if mode != 0 {
+        apply(v)
+        self.bind_is_finish(prop, phase, mode)
       }
+      return
     }
     Live::By(f) => {
+      guard self.live() is Some(n) else { return }
+      self.mark_structure_own()
+      match n.life.source {
+        Some(s) => s.said.set(prop.ord(), (prop, loc))
+        Option::None => ()
+      }
+      let tree = self.tree
+      tree.said_count += 1
+      let at = self.at
+      let moves_hits = prop.moves_hits(phase)
+      n.prop_stop(prop.ord())
       let last : signals::Ref[Option[T]] = signals::ref_new(Option::None)
       let gen = self.gen
       // (read so that a way it reads as it goes says its end a moment what is under a still pointer is found again at
@@ -4444,6 +4395,15 @@ pub fn Tree::repaint_node(self : Tree, id : NodeId) -> Unit {
   }
 }
 
+fn View::apply_width(self : View, w : Option[Double]) -> Unit {
+  match w {
+    Some(x) => self.tree.nodes[self.at].flex.style.set_width_pt(x)
+    Option::None => self.tree.nodes[self.at].flex.style.set_width_auto()
+  }
+  // (words as wide as said: not held to their column's width)
+  self.tree.capped_applied(self.at)
+}
+
 ///|
 /// Its width (points; None: as its content and its holder make it).
 
@@ -4452,25 +4412,20 @@ pub fn View::width(self : View, into w : Live[Option[Double]], loc~ : String = "
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Width, loc)
       if mode != 0 {
-        match v {
-          Some(x) => self.tree.nodes[self.at].flex.style.set_width_pt(x)
-          Option::None => self.tree.nodes[self.at].flex.style.set_width_auto()
-        }
-        self.tree.capped_applied(self.at)
+        self.apply_width(v)
         self.bind_is_finish(.Width, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .Width, w, .Layout, fn(w) {
-        match w {
-          Some(w) => self.tree.nodes[self.at].flex.style.set_width_pt(w)
-          Option::None => self.tree.nodes[self.at].flex.style.set_width_auto()
-        }
-        // (words as wide as said: not held to their column's width)
-        self.tree.capped_applied(self.at)
-      })
+    Live::By(_) => self.bind(loc=loc, .Width, w, .Layout, fn(w) { self.apply_width(w) })
   }
   self
+}
+
+fn View::apply_height(self : View, h : Option[Double]) -> Unit {
+  match h {
+    Some(x) => self.tree.nodes[self.at].flex.style.set_height_pt(x)
+    Option::None => self.tree.nodes[self.at].flex.style.set_height_auto()
+  }
 }
 
 ///|
@@ -4481,22 +4436,18 @@ pub fn View::height(self : View, into h : Live[Option[Double]], loc~ : String = 
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Height, loc)
       if mode != 0 {
-        match v {
-          Some(x) => self.tree.nodes[self.at].flex.style.set_height_pt(x)
-          Option::None => self.tree.nodes[self.at].flex.style.set_height_auto()
-        }
+        self.apply_height(v)
         self.bind_is_finish(.Height, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .Height, h, .Layout, fn(h) {
-        match h {
-          Some(h) => self.tree.nodes[self.at].flex.style.set_height_pt(h)
-          Option::None => self.tree.nodes[self.at].flex.style.set_height_auto()
-        }
-      })
+    Live::By(_) => self.bind(loc=loc, .Height, h, .Layout, fn(h) { self.apply_height(h) })
   }
   self
+}
+
+fn View::apply_padding(self : View, l : Double, t : Double, r : Double, b : Double) -> Unit {
+  self.tree.nodes[self.at].flex.style.set_padding_pt(l, t, r, b)
+  self.tree.soft_min_applied(self.at)
 }
 
 ///|
@@ -4508,16 +4459,11 @@ pub fn View::padding(self : View, into p : Live[(Double, Double, Double, Double)
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Padding, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].flex.style.set_padding_pt(v.0, v.1, v.2, v.3)
-        self.tree.soft_min_applied(self.at)
+        self.apply_padding(v.0, v.1, v.2, v.3)
         self.bind_is_finish(.Padding, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .Padding, p, .Layout, fn(p) {
-        self.tree.nodes[self.at].flex.style.set_padding_pt(p.0, p.1, p.2, p.3)
-        self.tree.soft_min_applied(self.at)
-      })
+    Live::By(_) => self.bind(loc=loc, .Padding, p, .Layout, fn(p) { self.apply_padding(p.0, p.1, p.2, p.3) })
   }
   self
 }
@@ -4546,8 +4492,7 @@ pub fn View::pad(self : View, into p : Live[Double], loc~ : String = "") -> View
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Padding, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].flex.style.set_padding_pt(v, v, v, v)
-        self.tree.soft_min_applied(self.at)
+        self.apply_padding(v, v, v, v)
         self.bind_is_finish(.Padding, .Layout, mode)
       }
       self
@@ -4575,6 +4520,18 @@ pub fn View::sides(self : View, into lr : Live[(Double, Double)], loc~ : String 
   })
 }
 
+fn View::apply_row(self : View, a : Bool) -> Unit {
+  let n = self.tree.nodes[self.at]
+  n.flex.style.direction = if a { flex::FlexDirection::Row } else { .Column }
+  // (what reads whether what it holds is in a row told: View::in_row)
+  match n.input.row_cell {
+    Some(s) => s.set(a)
+    Option::None => ()
+  }
+  // (what it holds cut short gives way along it only where it is a row: View::cuts)
+  self.tree.cuts_under(self.at)
+}
+
 ///|
 /// What it holds laid out across (true) or down.
 
@@ -4583,28 +4540,11 @@ pub fn View::row(self : View, into across : Live[Bool], loc~ : String = "") -> V
     Live::Is(a) => {
       let mode = self.bind_is_begin(Prop::Row, loc)
       if mode != 0 {
-        let n = self.tree.nodes[self.at]
-        n.flex.style.direction = if a { flex::FlexDirection::Row } else { .Column }
-        match n.input.row_cell {
-          Some(s) => s.set(a)
-          Option::None => ()
-        }
-        self.tree.cuts_under(self.at)
+        self.apply_row(a)
         self.bind_is_finish(Prop::Row, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, Prop::Row, across, .Layout, fn(a) {
-        let n = self.tree.nodes[self.at]
-        n.flex.style.direction = if a { flex::FlexDirection::Row } else { .Column }
-        // (what reads whether what it holds is in a row told: View::in_row)
-        match n.input.row_cell {
-          Some(s) => s.set(a)
-          Option::None => ()
-        }
-        // (what it holds cut short gives way along it only where it is a row: View::cuts)
-        self.tree.cuts_under(self.at)
-      })
+    Live::By(_) => self.bind(loc=loc, Prop::Row, across, .Layout, fn(a) { self.apply_row(a) })
   }
   self
 }
@@ -4630,6 +4570,11 @@ pub fn View::in_row(self : View) -> Bool {
   s.get()
 }
 
+fn View::apply_grow(self : View, g : Double) -> Unit {
+  self.tree.nodes[self.at].flex.style.grow = g
+  self.tree.soft_min_applied(self.at)
+}
+
 ///|
 /// How much of the room left it takes.
 
@@ -4641,16 +4586,11 @@ pub fn View::grow(self : View, into g : Live[Double], loc~ : String = "") -> Vie
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Grow, loc)
       if mode != 0 {
-        self.tree.nodes[self.at].flex.style.grow = v
-        self.tree.soft_min_applied(self.at)
+        self.apply_grow(v)
         self.bind_is_finish(.Grow, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .Grow, g, .Layout, fn(g) {
-        self.tree.nodes[self.at].flex.style.grow = g
-        self.tree.soft_min_applied(self.at)
-      })
+    Live::By(_) => self.bind(loc=loc, .Grow, g, .Layout, fn(g) { self.apply_grow(g) })
   }
   self
 }
@@ -4668,6 +4608,13 @@ pub fn View::keeps_held(self : View, into on : Live[Bool], loc~ : String = "") -
   self
 }
 
+fn View::apply_basis(self : View, b : Option[Double]) -> Unit {
+  match b {
+    Some(x) => self.tree.nodes[self.at].flex.style.set_basis_pt(x)
+    Option::None => self.tree.nodes[self.at].flex.style.set_basis_auto()
+  }
+}
+
 ///|
 /// How wide (in a row; tall, in a column) it is before the room left is shared out (View::grow), as it changes: None as
 /// what it holds is; Some(0.0) none, so that those that grow alike are alike however much each holds (the old views'
@@ -4679,20 +4626,11 @@ pub fn View::basis(self : View, into b : Live[Option[Double]], loc~ : String = "
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Basis, loc)
       if mode != 0 {
-        match v {
-          Some(x) => self.tree.nodes[self.at].flex.style.set_basis_pt(x)
-          Option::None => self.tree.nodes[self.at].flex.style.set_basis_auto()
-        }
+        self.apply_basis(v)
         self.bind_is_finish(.Basis, .Layout, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .Basis, b, .Layout, fn(b) {
-        match b {
-          Some(v) => self.tree.nodes[self.at].flex.style.set_basis_pt(v)
-          Option::None => self.tree.nodes[self.at].flex.style.set_basis_auto()
-        }
-      })
+    Live::By(_) => self.bind(loc=loc, .Basis, b, .Layout, fn(b) { self.apply_basis(b) })
   }
   self
 }
@@ -4930,6 +4868,14 @@ pub fn View::over_at(self : View, into edges : Live[(Option[Double], Option[Doub
   self
 }
 
+fn View::apply_clips(self : View, on : Bool, down : Bool) -> Unit {
+  let n = self.tree.nodes[self.at]
+  n.set_clips_said(on)
+  n.set_clips_down(down)
+  n.set_look_clips(on || (n.coming && !n.motion.come_uncut))
+  self.tree.soft_min_applied(self.at)
+}
+
 ///|
 /// Whether what it holds is cut to it, its corners round as its own (View::radius), as an old view's box that clips is
 /// (a progress bar's track cutting its part at its round ends), as it changes: paint's. How it is drawn only: where a
@@ -4945,22 +4891,11 @@ pub fn View::clips(self : View, into on : Live[Bool], down? : Bool, loc~ : Strin
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Clips, loc)
       if mode != 0 {
-        let n = self.tree.nodes[self.at]
-        n.set_clips_said(v)
-        n.set_clips_down(down)
-        n.set_look_clips(v || (n.coming && !n.motion.come_uncut))
-        self.tree.soft_min_applied(self.at)
+        self.apply_clips(v, down)
         self.bind_is_finish(.Clips, .Paint, mode)
       }
     }
-    Live::By(_) =>
-      self.bind(loc=loc, .Clips, on, .Paint, fn(on) {
-        let n = self.tree.nodes[self.at]
-        n.set_clips_said(on)
-        n.set_clips_down(down)
-        n.set_look_clips(on || (n.coming && !n.motion.come_uncut))
-        self.tree.soft_min_applied(self.at)
-      })
+    Live::By(_) => self.bind(loc=loc, .Clips, on, .Paint, fn(on) { self.apply_clips(on, down) })
   }
   self
 }
