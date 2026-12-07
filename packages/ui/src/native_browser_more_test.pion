@@ -85,14 +85,19 @@ test "browser more: a persistent partition dropped is deleted from the device, a
   t.dispose()
 }
 
-test "browser more: a persistent partition opened again after a drop keeps what comes after (its deletion called off)" {
+test "browser more: a persistent partition opened again while it is being deleted has the run's store, never the old one" {
   let views : Array[NativeView] = []
-  let more = signals::signal(false)
+  let more = signals::signal(0)
   let t = Tester::tree(fn(root : view::View) {
     let v = NativeView::browser("https://example.com/", partition="alice", persistent=true)
     views.push(v)
     native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
-    root.show(fn() { more.get() }, fn(b : view::View) {
+    root.show(fn() { more.get() >= 1 }, fn(b : view::View) {
+      let w = NativeView::browser("https://example.com/", partition="alice", persistent=true)
+      views.push(w)
+      native(b, w).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+    })
+    root.show(fn() { more.get() >= 2 }, fn(b : view::View) {
       let w = NativeView::browser("https://example.com/", partition="alice", persistent=true)
       views.push(w)
       native(b, w).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
@@ -100,12 +105,20 @@ test "browser more: a persistent partition opened again after a drop keeps what 
   })
   t.frame()
   browser_drop_partition("alice")
-  // a new sign-in opens it again while the old browser is still open: what it keeps from now on is the new one's
-  more.set(true)
+  // a new sign-in opens it again while the old browser is still open: the run's store of it, its deletion going on
+  more.set(1)
   t.frame()
+  let again = views[1].id()
+  debug_assert(!t.browser_persistent(again), "not the old store: kept for the run alone")
+  debug_assert(count_lines(t, "browser \{again} kept for the run alone") == 1, "said: \{t.views().join(" | ")}")
+  debug_assert(t.browser_deleted().length() == 0, "not deleted under the old browser")
+  // the old browser closed: deleted, the new one's (the run's) no matter
   views[0].close()
-  debug_assert(t.browser_deleted().length() == 0, "not deleted under the browser opened after the drop: \{t.browser_deleted().join(",")}")
-  debug_assert(t.browser_kept() == ["alice"], "still kept")
+  debug_assert(t.browser_deleted() == ["alice"] && t.browser_kept().length() == 0, "deleted as the old one closed: \{t.browser_deleted().join(",")}")
+  // deleted: one opened after keeps it on the device again, a new store
+  more.set(2)
+  t.frame()
+  debug_assert(t.browser_persistent(views[2].id()) && t.browser_kept() == ["alice"], "kept anew once deleted")
   t.dispose()
 }
 
@@ -199,6 +212,13 @@ test "browser more: its background, at its opening and as it changes" {
   v.set_background(-5L)
   v.set_background(0x1FFFFFFFFL)
   debug_assert(count_lines(t, "background \{id}") == 1 && t.browser_background(id) == 0xFFFFFFFFL, "told once: \{t.views().join(" | ")}")
+  // (words that are no colour, told its host straight: nothing changed, as the hosts read them)
+  for bad in ["", "garbage", "123abc", "+5", " 5", "1.0", "1e3", "-1", "4294967296", "12345678901"] {
+    h_view_tell(id, 8, bad)
+    debug_assert(t.browser_background(id) == 0xFFFFFFFFL, "unchanged by \{bad}")
+  }
+  h_view_tell(id, 8, "255")
+  debug_assert(t.browser_background(id) == 255L, "digits read")
   // (one given out of range at its opening: none told)
   let (t2, vs2) = open_browsers(["https://example.com/"], fn(u) { NativeView::browser(u, background=-2L) })
   debug_assert(browser_settings_line(t2, vs2[0].id()) == "", "out of range: none")

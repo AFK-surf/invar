@@ -1982,6 +1982,8 @@ static BOOL browser_addr_ok(NSString *s) {
 static NSMutableDictionary<NSString *, WKWebsiteDataStore *> *browser_stores;
 // the partitions kept on the device dropped while a browser of them was open: deleted as the last of them closes
 static NSMutableSet<NSString *> *browser_deleting;
+// Whether a browser kept on the device of `partition` is open (other than `but`).
+static BOOL browser_kept_open(NSString *partition, MBNative *but);
 
 static NSString *browser_store_key(NSString *partition, BOOL persistent) {
   return persistent ? [@"\n" stringByAppendingString:partition ?: @""] : (partition ?: @"");
@@ -2013,27 +2015,68 @@ static WKWebsiteDataStore *browser_store(NSString *partition, BOOL persistent) {
     if (!store) store = [WKWebsiteDataStore nonPersistentDataStore];
     browser_stores[key] = store;
   }
-  // (taken up again: a deletion it waited on called off, what it holds from now on the browser's; its data was cleared)
-  if (persistent) [browser_deleting removeObject:partition ?: @""];
   return store;
 }
 
-// `partition`'s store on the device deleted from it (none there: nothing; one still used by a web view: said, kept).
-static void browser_store_delete(NSString *partition) {
-  [browser_deleting removeObject:partition];
+static void browser_store_remove(NSString *partition, int tries);
+
+// `partition`'s store on the device deleted from it: being deleted (browser_deleting) till WebKit says it is (none
+// there is none to delete: done), tried again a while after where WebKit still holds it (a web view let go of a turn
+// ago), kept as being deleted and said where it cannot be (a browser of the partition opened meanwhile has the run's
+// store: never this one). `tries` left.
+static void browser_store_delete_try(NSString *partition, int tries) {
   [browser_stores removeObjectForKey:browser_store_key(partition, YES)];
   if (@available(macOS 14.0, iOS 17.0, *)) {
-    [WKWebsiteDataStore removeDataStoreForIdentifier:browser_store_id(partition)
-                                   completionHandler:^(NSError *e) {
-                                     // (none there is no fault: a partition never kept on this device)
-                                     if (e) vlog(@"views: a browser partition's store on the device: %@ %ld", e.domain, (long)e.code);
-                                     else vlog(@"views: a browser partition's store deleted from the device");
-                                   }];
+    // (WebKit's store of identifiers made ready first: one deleted in a process that had no data store yet crashed
+    // WebKit's IO queue, seen on macOS 27)
+    static WKWebsiteDataStore *ready;
+    if (!ready) ready = [WKWebsiteDataStore nonPersistentDataStore];
+    // (what its session still holds in memory cleared first, what an old browser wrote after the drop too: WebKit
+    // hands a store of the same identifier made after the deletion that session's data, not the device's)
+    @autoreleasepool {
+      WKWebsiteDataStore *held = [WKWebsiteDataStore dataStoreForIdentifier:browser_store_id(partition)];
+      [held removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
+                modifiedSince:[NSDate distantPast]
+            completionHandler:^{
+              dispatch_async(dispatch_get_main_queue(), ^{
+                browser_store_remove(partition, tries);
+              });
+            }];
+    }
+  } else {
+    // (none kept on the device before macOS 14 / iOS 17)
+    [browser_deleting removeObject:partition];
   }
 }
 
-// Whether a browser kept on the device of `partition` is open (other than `but`).
-static BOOL browser_kept_open(NSString *partition, MBNative *but);
+// `partition`'s store, cleared, deleted from the device (browser_store_delete_try).
+static void browser_store_remove(NSString *partition, int tries) {
+  if (@available(macOS 14.0, iOS 17.0, *)) {
+    [WKWebsiteDataStore removeDataStoreForIdentifier:browser_store_id(partition)
+                                   completionHandler:^(NSError *e) {
+                                     if (!e) {
+                                       [browser_deleting removeObject:partition];
+                                       vlog(@"views: a browser partition's store deleted from the device");
+                                     } else if (tries > 1) {
+                                       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
+                                                      dispatch_get_main_queue(), ^{
+                                                        if ([browser_deleting containsObject:partition] &&
+                                                            !browser_kept_open(partition, nil))
+                                                          browser_store_delete_try(partition, tries - 1);
+                                                      });
+                                     } else {
+                                       vlog(@"views: a browser partition's store not deleted from the device (%@ %ld): "
+                                            @"kept as being deleted",
+                                            e.domain, (long)e.code);
+                                     }
+                                   }];
+  } else {
+    // (none kept on the device before macOS 14 / iOS 17)
+    [browser_deleting removeObject:partition];
+  }
+}
+
+static void browser_store_delete(NSString *partition) { browser_store_delete_try(partition, 10); }
 
 // Whether `p` may name a partition: no control character in it (ui's browser_partition_ok).
 static BOOL browser_partition_ok(NSString *p) {
@@ -2059,14 +2102,16 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
              completionHandler:^{
              }];
   }
-  // (its store on the device, a run's before this one's too: deleted at once where no browser of it is open, else as
-  // the last of them closes; a browser of it open keeps the store it has, its data cleared)
+  // (its store on the device, a run's before this one's too: being deleted from now till it is, at once where no
+  // browser of it is open, else as the last of them closes; a browser of it open keeps the store it has, its data
+  // cleared; one opened meanwhile has the run's store of it, never that one)
   if (partition.length) {
-    if (browser_kept_open(partition, nil)) {
-      if (!browser_deleting) browser_deleting = [NSMutableSet new];
-      [browser_deleting addObject:partition];
-    } else {
-      browser_store_delete(partition);
+    if (!browser_deleting) browser_deleting = [NSMutableSet new];
+    [browser_deleting addObject:partition];
+    if (!browser_kept_open(partition, nil)) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if ([browser_deleting containsObject:partition] && !browser_kept_open(partition, nil)) browser_store_delete(partition);
+      });
     }
   }
   vlog(@"views: browser partition dropped (%lu characters)", (unsigned long)partition.length);
@@ -2167,7 +2212,10 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   MBNative *v = [MBNative new];
   // (no page_config: nothing of the app's in its page: no message handler, no script of the host's, no audio hook)
   WKWebViewConfiguration *c = [WKWebViewConfiguration new];
-  c.websiteDataStore = browser_store(partition, opts.persistent);
+  // (a partition being deleted from the device: the run's store of it, never the one being deleted)
+  BOOL keep = opts.persistent && ![browser_deleting containsObject:partition];
+  if (opts.persistent && !keep) vlog(@"view %d: browser kept for the run alone (its partition being deleted)", vid);
+  c.websiteDataStore = browser_store(partition, keep);
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
   c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
 #if TARGET_OS_IOS
@@ -2181,7 +2229,7 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   v.pageError = @"";
   v.partition = partition;
   v.zones = zones;
-  v.persistent = opts.persistent;
+  v.persistent = keep;
   v.openTab = opts.openTab;
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
   wv.navigationDelegate = v;

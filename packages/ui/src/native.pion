@@ -376,7 +376,9 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// folder `browser-partitions/<sha256>` under the app's local data, Linux's WebKitGTK network session in
 /// `browser-partitions/<sha256>` under the user's data and cache folders; Android and a default partition (`""`)
 /// keep it for the run alone. `browser_drop_partition` deletes it from the device too (at once where no browser of it is
-/// open, else as the last of them closes; its data cleared at once either way). The persistent and the per-run store
+/// open, else as the last of them closes; its data cleared at once either way); a browser of it opened while it is
+/// being deleted (an old one still open, or its deletion not done) has the run's store of it instead, never the old
+/// one, and the next opened once it is deleted keeps a new one on the device. The persistent and the per-run store
 /// of one partition are two stores, neither the other's.
 /// `open_tab`, where given, is told of each new window its page asks for (`target="_blank"`, `window.open`) instead of
 /// that window opening in this view: its address and whether a person's gesture set it off (as `leave_gesture` says

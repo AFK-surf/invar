@@ -42,6 +42,9 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <set>
+#include <thread>
 #include <string>
 #include <vector>
 #include "WebView2.h"
@@ -248,6 +251,7 @@ struct View {
   mb_browser_opts opts = {};
   double progress = 0;
   std::wstring find_term, hovered;
+  bool creating = false;  // its web view asked for and not made yet (one ask at most)
   std::map<UINT64, bool> nav_gestures;
   int html_len = 0;
   ComPtr<ICoreWebView2CompositionController> comp;
@@ -1389,6 +1393,7 @@ static ComPtr<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandl
   return Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
       [vid](HRESULT r, ICoreWebView2CompositionController *cc) -> HRESULT {
         View *v = find(vid);
+        if (v) v->creating = false;
         if (!v) {
           // closed meanwhile
           ComPtr<ICoreWebView2Controller> c;
@@ -1423,6 +1428,8 @@ static void set_web_background(View *v, unsigned long rgba) {
 }
 
 static void make_web(View *v) {
+  // (one ask for its web view at most: one under way, or made, is not asked again)
+  if (v->creating || v->comp) return;
   // (a browser of a partition kept on the device: in that partition's own environment, its folder there)
   if (v->kind == 5 && v->opts.persistent) {
     make_kept_web(v);
@@ -1457,17 +1464,19 @@ static void make_web(View *v) {
       fail(v, "this WebView2 runtime cannot keep a browser's data apart: no browser", hr);
       return;
     }
+    v->creating = true;
     hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), done.Get());
-    if (FAILED(hr)) fail(v, "its web view could not be asked for", hr);
+    if (FAILED(hr)) v->creating = false, fail(v, "its web view could not be asked for", hr);
     return;
   }
+  v->creating = true;
   if (v->kind != 2 && SUCCEEDED(env.As(&e10)) && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opts))) {
     opts->put_IsInPrivateModeEnabled(TRUE);
     hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), done.Get());
   } else {
     hr = e3->CreateCoreWebView2CompositionController((HWND)mb_app_hwnd(), done.Get());
   }
-  if (FAILED(hr)) fail(v, "its web view could not be asked for", hr);
+  if (FAILED(hr)) v->creating = false, fail(v, "its web view could not be asked for", hr);
 }
 
 // MBUI_WEBVIEW2_DIR: a fixed-version runtime's folder to use instead of the installed one (NULL: the installed one)
@@ -1479,18 +1488,30 @@ static const wchar_t *runtime_dir(void) {
 // ---- a partition kept on the device (NativeView::browser's `persistent`, a named partition's alone) ----
 // Its browsers' WebView2 environment of its own, in a user data folder of its own under the app's local data
 // (%LOCALAPPDATA%\<the app's id, or invar-<this program's tag>>\browser-partitions\<its hash>, browser_settings.h's
-// mb_browser_partition_hash: never the partition itself), its profile not InPrivate. Dropped (browser_drop_partition)
-// while a browser of it is open: its data cleared at once (ClearBrowsingDataAll) and its folder deleted as the last of
-// them closes (kept_deleting); else at once. A folder its browser process still holds is deleted as that process ends
-// (BrowserProcessExited); one of a run before this one's is deleted all the same.
+// mb_browser_partition_hash: never the partition itself), checked to be the folder WebView2 uses (a policy or
+// WEBVIEW2_USER_DATA_FOLDER may make it another: then none, fail-closed), its profile not InPrivate and named by the
+// hash too. Dropped (browser_drop_partition): being deleted (kept_deleting) from then till its folder is, its data
+// cleared at once (ClearBrowsingDataAll) where a browser of it is open, its folder deleted (off the main thread) at
+// once where none is, else as the last of them closes, and again as its browser process ends where that still held
+// it (BrowserProcessExited); a run's before this one's too. A browser of it opened while it is being deleted has the
+// run's InPrivate profile of it instead, never the old folder.
 struct KeptEnv {
   ComPtr<ICoreWebView2Environment> env;
-  int state = 0;  // 0 not asked, 1 being made, 2 here, -1 failed
+  int state = 0;     // 0 not asked, 1 being made, 2 here, -1 failed
+  unsigned req = 0;  // which ask of it the one being made answers (an older answer let go of)
 };
 static std::map<std::string, KeptEnv> kept_envs;
-static std::map<std::string, bool> kept_deleting;
+static unsigned kept_next_req;
+// the partitions being deleted from the device: the main thread's, a deletion's worker ending one (kept_mu)
+static std::mutex kept_mu;
+static std::set<std::string> kept_deleting;
 // environments let go of whose browser process still holds their folder, kept till it ends
 static std::vector<ComPtr<ICoreWebView2Environment>> kept_dying;
+
+static bool kept_being_deleted(const std::string &partition) {
+  std::lock_guard<std::mutex> l(kept_mu);
+  return kept_deleting.count(partition) != 0;
+}
 
 // The folder of `partition`'s store on the device (empty: none can be had).
 static std::wstring kept_dir(const std::string &partition) {
@@ -1508,6 +1529,22 @@ static std::wstring kept_dir(const std::string &partition) {
   mb_browser_partition_hash(partition.c_str(), NULL, hex);
   for (int i = 0; i < 64; i++) dir += (wchar_t)hex[i];
   return dir;
+}
+
+// `partition`'s profile name in its folder: the hash's first 16 hex digits, a partition's own even in a folder shared.
+static std::wstring kept_profile(const std::string &partition) {
+  char hex[65];
+  mb_browser_partition_hash(partition.c_str(), NULL, hex);
+  std::wstring name = L"invar-browser-";
+  for (int i = 0; i < 16; i++) name += (wchar_t)hex[i];
+  return name;
+}
+
+// A folder's path as it is compared: lower case, no separator at its end.
+static std::wstring kept_norm(std::wstring p) {
+  for (auto &c : p) c = c == L'/' ? L'\\' : (wchar_t)towlower(c);
+  while (!p.empty() && p.back() == L'\\') p.pop_back();
+  return p;
 }
 
 // `path` and all in it deleted (a link in it, a junction, deleted itself, never followed): whether none of it is left.
@@ -1533,6 +1570,19 @@ static bool rm_tree(const std::wstring &path) {
   return RemoveDirectoryW(path.c_str()) != 0 && ok;
 }
 
+// `partition`'s folder `dir` deleted off the main thread: no longer being deleted once none of it is left; else kept
+// as being deleted (no browser keeps it on the device again in this run, over what is left), said.
+static void kept_rm(const std::string &partition, const std::wstring &dir) {
+  std::thread([partition, dir]() {
+    bool ok = rm_tree(dir);
+    if (ok) {
+      std::lock_guard<std::mutex> l(kept_mu);
+      kept_deleting.erase(partition);
+    }
+    vlog("views: a browser partition's store %s", ok ? "deleted from the device" : "not all deleted from the device yet");
+  }).detach();
+}
+
 // Whether a browser of `partition` kept on the device is open and holds its store: its web view made, or being made in
 // the partition's generation now (one being made in a generation dropped is let go of as it is made: made_when,
 // make_kept_web; it never holds the store, so never keeps it from being deleted).
@@ -1547,38 +1597,32 @@ static bool kept_open(const std::string &partition) {
   return false;
 }
 
-// `partition`'s store on the device deleted from it: at once, or as its browser process lets go of its folder.
+// `partition`'s store on the device deleted from it (being deleted till it is): its folder at once, and again as its
+// browser process lets go of it where this run had its environment.
 static void kept_delete(const std::string &partition) {
-  kept_deleting.erase(partition);
   std::wstring dir = kept_dir(partition);
   ComPtr<ICoreWebView2Environment> e;
   auto it = kept_envs.find(partition);
   if (it != kept_envs.end()) {
-    e = it->second.env;
+    e = it->second.state == 2 ? it->second.env : nullptr;
     kept_envs.erase(it);
   }
-  if (dir.empty()) return;
-  if (rm_tree(dir)) {
-    vlog("views: a browser partition's store deleted from the device");
+  if (dir.empty()) {
+    std::lock_guard<std::mutex> l(kept_mu);
+    kept_deleting.erase(partition);
     return;
   }
+  kept_rm(partition, dir);
   ComPtr<ICoreWebView2Environment5> e5;
-  if (!e || FAILED(e.As(&e5))) {
-    vlog("views: a browser partition's store could not all be deleted from the device (in use)");
-    return;
-  }
+  if (!e || FAILED(e.As(&e5))) return;
   kept_dying.push_back(e);
   // (its token kept with the handler, which takes itself away once it has run)
   auto tok = std::make_shared<EventRegistrationToken>();
   HRESULT hr = e5->add_BrowserProcessExited(
       Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
           [dir, partition, tok](ICoreWebView2Environment *sender, ICoreWebView2BrowserProcessExitedEventArgs *) -> HRESULT {
-            // (a browser of it opened again meanwhile, on the same folder: kept, its data cleared at the drop)
-            bool again = kept_envs.count(partition) != 0;
-            bool gone = again || rm_tree(dir);
-            vlog("views: a browser partition's store %s", again ? "taken up again: kept"
-                                                          : gone ? "deleted from the device as its browser ended"
-                                                                 : "could not all be deleted from the device");
+            // (still being deleted: what its browser process held deleted now)
+            if (kept_being_deleted(partition)) kept_rm(partition, dir);
             ComPtr<ICoreWebView2Environment5> s5;
             if (sender && SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s5)))) s5->remove_BrowserProcessExited(*tok);
             kept_dying.erase(std::remove_if(kept_dying.begin(), kept_dying.end(),
@@ -1587,10 +1631,7 @@ static void kept_delete(const std::string &partition) {
             return S_OK;
           }).Get(),
       tok.get());
-  if (FAILED(hr)) {
-    kept_dying.pop_back();
-    vlog("views: a browser partition's store could not all be deleted from the device (in use)");
-  }
+  if (FAILED(hr)) kept_dying.pop_back();
 }
 
 // The browsers of `partition` kept on the device and waiting on its environment, failed (`why`) or made.
@@ -1598,7 +1639,8 @@ static void kept_env_came(const std::string &partition, const char *why, HRESULT
   std::vector<View *> waiting;
   for (auto &kv : views) {
     View *o = kv.second;
-    if (o->kind == 5 && !o->closed && !o->failed && !o->comp && o->opts.persistent && o->partition == partition)
+    if (o->kind == 5 && !o->closed && !o->failed && !o->comp && !o->creating && o->opts.persistent &&
+        o->partition == partition)
       waiting.push_back(o);
   }
   for (View *o : waiting) {
@@ -1620,6 +1662,7 @@ static void make_kept_web(View *v) {
   }
   if (k.state == 0) {
     k.state = 1;
+    k.req = ++kept_next_req;
     std::wstring dir = kept_dir(v->partition);
     int made_dir = dir.empty() ? ERROR_PATH_NOT_FOUND : SHCreateDirectoryExW(NULL, dir.c_str(), NULL);
     if (made_dir != ERROR_SUCCESS && made_dir != ERROR_ALREADY_EXISTS && made_dir != ERROR_FILE_EXISTS) {
@@ -1628,17 +1671,32 @@ static void make_kept_web(View *v) {
       return;
     }
     std::string partition = v->partition;
+    unsigned req = k.req;
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
         runtime_dir(), dir.c_str(), NULL,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [partition](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
+            [partition, req, dir](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
               auto it = kept_envs.find(partition);
-              // (dropped meanwhile with none of it open: let go of)
-              if (it == kept_envs.end()) return S_OK;
+              // (an answer to an ask let go of: the partition dropped meanwhile, or asked again since)
+              if (it == kept_envs.end() || it->second.req != req || it->second.state != 1) return S_OK;
               if (FAILED(r) || !e) {
                 it->second.state = -1;
                 vlog("views: no WebView2 environment for a browser partition kept on the device (0x%08lx)", (unsigned long)r);
                 kept_env_came(partition, "no WebView2 environment for its partition kept on the device", r);
+                return S_OK;
+              }
+              // (the folder WebView2 uses its own: one a policy or WEBVIEW2_USER_DATA_FOLDER put elsewhere, shared, is
+              // none of this partition's, never kept in nor deleted)
+              ComPtr<ICoreWebView2Environment7> e7;
+              LPWSTR used = NULL;
+              bool own = SUCCEEDED(e->QueryInterface(IID_PPV_ARGS(&e7))) && SUCCEEDED(e7->get_UserDataFolder(&used)) &&
+                         used && kept_norm(used) == kept_norm(dir);
+              CoTaskMemFree(used);
+              if (!own) {
+                it->second.state = -1;
+                vlog("views: a browser partition's WebView2 folder is not its own: none kept on the device");
+                kept_env_came(partition, "its partition's WebView2 folder is not its own (a policy or the environment "
+                                         "set another): none kept on the device", E_ACCESSDENIED);
                 return S_OK;
               }
               it->second.env = e;
@@ -1652,17 +1710,22 @@ static void make_kept_web(View *v) {
     }
     return;
   }
-  // (its environment here: its profile kept, not InPrivate; one of its own, the folder the partition's alone)
+  // (its environment here: its profile kept, not InPrivate, named by the partition's hash; one ask under way at most)
   ComPtr<ICoreWebView2Environment10> e10;
   ComPtr<ICoreWebView2ControllerOptions> opts;
   HRESULT hr;
   if (FAILED(hr = k.env.As(&e10)) || FAILED(hr = e10->CreateCoreWebView2ControllerOptions(&opts)) ||
-      FAILED(hr = opts->put_IsInPrivateModeEnabled(FALSE)) || FAILED(hr = opts->put_ProfileName(L"invar-browser"))) {
+      FAILED(hr = opts->put_IsInPrivateModeEnabled(FALSE)) ||
+      FAILED(hr = opts->put_ProfileName(kept_profile(v->partition).c_str()))) {
     fail(v, "this WebView2 runtime cannot keep a browser's data apart: no browser", hr);
     return;
   }
+  v->creating = true;
   hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), made_when(v->vid).Get());
-  if (FAILED(hr)) fail(v, "its web view could not be asked for", hr);
+  if (FAILED(hr)) {
+    v->creating = false;
+    fail(v, "its web view could not be asked for", hr);
+  }
 }
 
 static void make_env(void) {
@@ -1805,9 +1868,11 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->partition = partition;
     v->zones = zones;
     v->opts = bopts;
-    // (a partition kept on the device taken up again: a deletion it waited on called off, what it holds from now on
-    // the browser's; its data was cleared at the drop)
-    if (bopts.persistent) kept_deleting.erase(partition);
+    // (a partition being deleted from the device: the run's InPrivate profile of it, never the folder being deleted)
+    if (v->opts.persistent && kept_being_deleted(partition)) {
+      v->opts.persistent = 0;
+      vlog("view %d: browser kept for the run alone (its partition being deleted)", v->vid);
+    }
     // (its profile and its partition's generation taken now: one dropped before its web view is made is not its)
     v->gen = browser_gen_of(partition);
     v->profile = browser_profile(v->gen);
@@ -1880,7 +1945,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
   vlog("view %d: closed", vid);
   // (the last browser of a partition kept on the device dropped while it was open: its store deleted, as its browser
   // process lets go of its folder)
-  if (v->kind == 5 && v->opts.persistent && kept_deleting.count(v->partition) && !kept_open(v->partition))
+  if (v->kind == 5 && v->opts.persistent && kept_being_deleted(v->partition) && !kept_open(v->partition))
     kept_delete(v->partition);
   delete v;
 }
@@ -1908,8 +1973,11 @@ extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
   // (its store on the device, a run's before this one's too: deleted at once where no browser of it is open, else as
   // the last of them closes, its data cleared above)
   if (!partition.empty()) {
-    if (kept_open(partition)) kept_deleting[partition] = true;
-    else kept_delete(partition);
+    {
+      std::lock_guard<std::mutex> l(kept_mu);
+      kept_deleting.insert(partition);
+    }
+    if (!kept_open(partition)) kept_delete(partition);
   }
   vlog("views: browser partition dropped (%u bytes)", (unsigned)partition.size());
 }
@@ -2080,9 +2148,10 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
   std::wstring t = wstr(text);
   // a browser's background (0xRRGGBBAA in digits)
   if (what == 8) {
-    wchar_t *end = NULL;
-    unsigned long long c = t.empty() ? 0 : wcstoull(t.c_str(), &end, 10);
-    if (v->kind == 5 && !t.empty() && end && !*end && t[0] != L'-' && c <= 0xFFFFFFFFull) {
+    // (digits alone, at most ten, within 0xFFFFFFFF: no sign, space, point or exponent, as every host reads it)
+    bool digits = !t.empty() && t.size() <= 10 && t.find_first_not_of(L"0123456789") == std::wstring::npos;
+    unsigned long long c = digits ? wcstoull(t.c_str(), NULL, 10) : 0;
+    if (v->kind == 5 && digits && c <= 0xFFFFFFFFull) {
       v->opts.has_bg = 1, v->opts.bg = (unsigned long)c;
       set_web_background(v, (unsigned long)c);
     }

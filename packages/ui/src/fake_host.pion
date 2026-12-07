@@ -1554,6 +1554,13 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
   self.views.push("open \{self.view_ids} \{kind} \{utf16::len(arg)}")
   self.view_kinds.set(self.view_ids, kind)
   if kind == 5 {
+    // (a partition being deleted from the device (dropped, its old browsers not all closed, or its store not deleted
+    // yet): a browser of it asked to keep it on the device has the run's store of it instead, never the old one;
+    // its deletion goes on)
+    let keep = set.persistent && !self.browser_deleting.contains(set.partition)
+    if set.persistent && !keep {
+      self.views.push("browser \{self.view_ids} kept for the run alone (its partition being deleted)")
+    }
     self.browsers.set(self.view_ids, FakeBrowser::{
       hist: [arg],
       at: 0,
@@ -1564,7 +1571,7 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       partition: set.partition,
       zones: set.zones,
       cleared: 0,
-      persistent: set.persistent,
+      persistent: keep,
       open_tab: set.open_tab,
       hover: set.hover,
       background: set.background,
@@ -1572,13 +1579,9 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       finds: [],
       stops: 0,
     })
-    // (a partition kept on the device: its store made, or the one there taken up again, a deletion it waited on called
-    // off: what it holds from now on is the browser's)
-    if set.persistent {
-      if !self.browser_kept.contains(set.partition) {
-        self.browser_kept.push(set.partition)
-      }
-      collections::arr_retain(self.browser_deleting, fn(p) { p != set.partition })
+    // (a partition kept on the device: its store made, or the one there taken up)
+    if keep && !self.browser_kept.contains(set.partition) {
+      self.browser_kept.push(set.partition)
     }
     if settings != "" {
       self.views.push("browser \{self.view_ids} settings \{settings}")
@@ -1679,6 +1682,18 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
 }
 
 ///|
+/// Whether `s` is ASCII digits alone.
+fn fake_all_digits(s : String) -> Bool {
+  for i in 0..<utf16::len(s) {
+    let c = utf16::code_unit_at(s, i).to_int()
+    if c < 0x30 || c > 0x39 {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// Whether the top-level `bg` of the JSON object `settings` is written in digits alone (no sign, point or exponent), as
 /// a host reads it (browser_settings.h's mb_bs_colour): a number's value alone (1.0 is 1) does not say it.
 fn fake_bg_digits(settings : String) -> Bool {
@@ -1744,12 +1759,11 @@ fn FakeHost::browser_drop_partition(self : FakeHost, partition : String) -> Unit
   }
   // (kept on the device: deleted from it at once where no browser of it is open, else as the last of them closes; its
   // data cleared at once either way)
-  if self.browser_kept.contains(partition) {
-    if kept_open {
-      if !self.browser_deleting.contains(partition) {
-        self.browser_deleting.push(partition)
-      }
-    } else {
+  if self.browser_kept.contains(partition) || self.browser_deleting.contains(partition) {
+    if !self.browser_deleting.contains(partition) {
+      self.browser_deleting.push(partition)
+    }
+    if !kept_open {
       fake_browser_delete(self, partition)
     }
   }
@@ -1945,8 +1959,10 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
   // (a browser's background and its find in its page, as its host takes them)
   match self.browsers.get(id) {
     Some(b) if what == 8 => {
+      // (digits alone, at most ten, within 0xFFFFFFFF, as the hosts read it: anything else changes nothing)
+      let digits = utf16::len(text) > 0 && utf16::len(text) <= 10 && fake_all_digits(text)
       match (match codec::parse_json(text) { Ok(v) => Some(v), Err(_) => None }) {
-        Some(.Number(n, _)) if n >= 0.0 && n <= 4294967295.0 => b.background = n.to_int64()
+        Some(.Number(n, _)) if digits && n <= 4294967295.0 => b.background = n.to_int64()
         _ => ()
       }
       self.views.push("background \{id} \{text}")
