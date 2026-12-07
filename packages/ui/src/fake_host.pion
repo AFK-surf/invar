@@ -1588,6 +1588,8 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       persistent: keep,
       open_tab: set.open_tab,
       hover: set.hover,
+      download: set.download,
+      downloads: 0,
       background: set.background,
       progress: 0.0,
       finds: [],
@@ -1620,6 +1622,8 @@ struct FakeBrowser {
   persistent : Bool
   open_tab : Bool
   hover : Bool
+  download : Bool
+  mut downloads : Int
   mut background : Int64
   mut progress : Double
   finds : Array[String]
@@ -1634,12 +1638,13 @@ struct FakeBrowserSettings {
   persistent : Bool
   open_tab : Bool
   hover : Bool
+  download : Bool
   background : Int64
 }
 
 ///|
 fn fake_browser_settings_none() -> FakeBrowserSettings {
-  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, background: -1L }
+  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, background: -1L }
 }
 
 ///|
@@ -1655,7 +1660,8 @@ fn fake_browser_arg(arg : String) -> (String, String) {
 /// A browser's settings (browser_settings' JSON) as a host reads them: its partition ("" the default), its zones,
 /// whether its partition is kept on the device (only a named one's), its new windows told, its hovered links told, its
 /// background; None where a host refuses them (not one JSON object and nothing after it, a partition not a string or
-/// with a control character in it, zones not an array of strings, `persistent`, `open_tab` or `hover` not a boolean,
+/// with a control character in it, zones not an array of strings, `persistent`, `open_tab`, `hover` or `download` not a
+/// boolean,
 /// `bg` not a whole number from 0 to 0xFFFFFFFF), opening no view.
 fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
   let zones : Array[String] = []
@@ -1686,13 +1692,13 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
       _ => None
     }
   }
-  guard (flag("persistent"), flag("open_tab"), flag("hover")) is (Some(persistent), Some(open_tab), Some(hover)) else { return None }
+  guard (flag("persistent"), flag("open_tab"), flag("hover"), flag("download")) is (Some(persistent), Some(open_tab), Some(hover), Some(download)) else { return None }
   let background = match m.get("bg") {
     Option::None => -1L
     Option::Some(.Number(n, _)) if n >= 0.0 && n <= 4294967295.0 && n.floor() == n && fake_bg_digits(settings) => n.to_int64()
     _ => return None
   }
-  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, background: background })
+  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, background: background })
 }
 
 ///|

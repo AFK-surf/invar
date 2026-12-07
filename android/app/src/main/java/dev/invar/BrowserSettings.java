@@ -5,8 +5,10 @@ package dev.invar;
  * read as the other hosts read them (packages/host/native/browser_settings.h, mini_json.h; pure JDK:
  * android/url/UrlPartsTest.java). Read whole or refused: strict RFC 8259 JSON (no single quotes, comments, keys
  * unquoted, escapes of its own, control characters in a string, nothing after it), one object, `partition` (if there)
- * a string with no control character in it, `leave_zones` (if there) an array of strings; anything else refuses the
- * view, never opened with what was not asked (a default partition, no zones). Other fields, any JSON, are let be.
+ * a string with no control character in it, `leave_zones` (if there) an array of strings, `download` (if there) true
+ * or false; anything else refuses the view, never opened with what was not asked (a default partition, no zones).
+ * Other fields, any JSON, are let be. (`download` is read only to refuse what the other hosts refuse: Android's
+ * WebView, given no DownloadListener, starts no download, so none is ever told to the app here.)
  */
 final class BrowserSettings {
     final String partition;
@@ -34,6 +36,7 @@ final class BrowserSettings {
         Object p = o.get("partition"), zl = o.get("leave_zones");
         if (o.containsKey("partition") && !(p instanceof String)) return null;
         if (o.containsKey("leave_zones") && !(zl instanceof java.util.List)) return null;
+        if (o.containsKey("download") && !(o.get("download") instanceof Boolean)) return null;
         String partition = p == null ? "" : (String) p;
         if (!UrlParts.partitionOk(partition)) return null;
         java.util.ArrayList<String> zones = new java.util.ArrayList<>();
