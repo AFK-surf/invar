@@ -23,6 +23,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <gtk/gtk.h>
+#include <glib/gstdio.h>
+#include <sys/stat.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include "linux.h"
 #include "linux_soup.h"
@@ -117,13 +119,30 @@ static gboolean (*wk_is_user_gesture)(void *);
 static gboolean (*wk_is_redirect)(void *);
 static void *(*wk_session_data)(void *);
 static void (*wk_data_clear)(void *, int, gint64, GCancellable *, GAsyncReadyCallback, gpointer);
+// (where this WebKitGTK has them: a network session kept on the device, a page's load's progress, find in a page, the
+// link the pointer is over; each 2.40 or before, looked for all the same)
+static void *(*wk_session_new)(const char *, const char *);
+static double (*wk_progress)(void *);
+static void *(*wk_find_controller)(void *);
+static void (*wk_find_search)(void *, const char *, guint32, guint);
+static void (*wk_find_next)(void *);
+static void (*wk_find_previous)(void *);
+static void (*wk_find_finish)(void *);
+static gboolean (*wk_hit_is_link)(void *);
+static const char *(*wk_hit_link_uri)(void *);
+enum { WK_FIND_CASE_INSENSITIVE = 1 << 0, WK_FIND_BACKWARDS = 1 << 3, WK_FIND_WRAP_AROUND = 1 << 4 };
 enum { WK_WEBSITE_DATA_ALL = (1 << 12) - 1 };
 static int wk_state;  // 0 not looked for, 1 here, -1 not
 static void *session;  // the views' network session (ephemeral)
 // the browsers' (kind 5): ephemeral too, one for each partition (NativeView::browser's `partition`, "" the default),
 // none of another's nor of the pages' and sites'; a partition dropped (browser_drop_partition) has its data cleared
-// and its session let go of: a browser opened with it after has a new one
+// and its session let go of: a browser opened with it after has a new one. A named partition kept on the device
+// (`persistent`) has a session of its own there, in folders named by its hash (browser_kept_dirs), keyed "\n" and
+// the partition (a partition has no control character in it); dropped while a browser of it is open, it keeps that
+// session (cleared, one session to a folder) and its folders are deleted as the last of them closes
+// (browser_deleting); else at once
 static GHashTable *browser_sessions;
+static GHashTable *browser_deleting;
 
 static void on_scheme(void *request, gpointer data);
 
@@ -167,6 +186,15 @@ static int wk_here(void) {
   *(void **)&wk_is_redirect = dlsym(h, "webkit_navigation_action_is_redirect");
   *(void **)&wk_session_data = dlsym(h, "webkit_network_session_get_website_data_manager");
   *(void **)&wk_data_clear = dlsym(h, "webkit_website_data_manager_clear");
+  *(void **)&wk_session_new = dlsym(h, "webkit_network_session_new");
+  *(void **)&wk_progress = dlsym(h, "webkit_web_view_get_estimated_load_progress");
+  *(void **)&wk_find_controller = dlsym(h, "webkit_web_view_get_find_controller");
+  *(void **)&wk_find_search = dlsym(h, "webkit_find_controller_search");
+  *(void **)&wk_find_next = dlsym(h, "webkit_find_controller_search_next");
+  *(void **)&wk_find_previous = dlsym(h, "webkit_find_controller_search_previous");
+  *(void **)&wk_find_finish = dlsym(h, "webkit_find_controller_search_finish");
+  *(void **)&wk_hit_is_link = dlsym(h, "webkit_hit_test_result_context_is_link");
+  *(void **)&wk_hit_link_uri = dlsym(h, "webkit_hit_test_result_get_link_uri");
   void *ctx = wk.webkit_web_context_get_default();
   wk.webkit_web_context_register_uri_scheme(ctx, SITE, on_scheme, NULL, NULL);
   void *sec = wk.webkit_web_context_get_security_manager(ctx);
@@ -378,6 +406,12 @@ typedef struct View {
   char *partition;
   char **zones;
   size_t n_zones;
+  // what else it asked (browser_settings.h's mb_browser_opts: its partition kept on the device, its new windows and
+  // the links hovered told to the app, its background); what it was last asked to find (NULL none) and the link last
+  // told as hovered (NULL none)
+  mb_browser_opts opts;
+  char *find;
+  char *hovered;
   GtkWidget *web;  // WebKitWebView
   Box *box;
   // a site's: what it said (JSON, oldest first), its requests waiting on the app
@@ -880,6 +914,13 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
         // here, so not sent again as a GET; said)
         set_error(v, "a form sent to a new window was not followed (its data would have been lost)");
         vlog("view %d: browser new window %s not followed", v->vid, method ? method : "unknown");
+      } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6) && v->opts.open_tab) {
+        // (the app asked to be told of new windows: an http(s) address told as a tab to open, nothing loaded here)
+        GString *e = g_string_new("{\"open_tab\":");
+        jquote(e, u);
+        g_string_append(e, gesture ? ",\"gesture\":true}" : ",\"gesture\":false}");
+        say(v, e);
+        vlog("view %d: browser new window told as a tab%s", v->vid, gesture ? " (gesture)" : "");
       } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6)) {
         set_error(v, NULL);
         wk.webkit_web_view_load_uri(v->web, u);
@@ -1062,6 +1103,25 @@ static void on_changed(GObject *o, GParamSpec *p, gpointer data) {
   mb_host_request_frame();
 }
 
+// the link the pointer is over in a browser's page (`hover_url`): told as it changes, "" over none; one of no scheme a
+// browser follows or leaves by (javascript:, data:, …) told as none
+static void on_mouse_target(GtkWidget *web, void *hit, guint mods, gpointer data) {
+  (void)web, (void)mods;
+  View *v = find(GPOINTER_TO_INT(data));
+  if (!v || v->kind != 5) return;
+  const char *u = hit && wk_hit_is_link(hit) ? wk_hit_link_uri(hit) : NULL;
+  char rule = u ? browser_rule(u) : 's';
+  if (rule != 'g' && rule != 'l') u = NULL;
+  if (u && !g_ascii_strncasecmp(u, "about:", 6)) u = NULL;
+  if (!g_strcmp0(u ? u : "", v->hovered ? v->hovered : "")) return;
+  g_free(v->hovered);
+  v->hovered = u ? g_strdup(u) : NULL;
+  GString *e = g_string_new("{\"hover\":");
+  jquote(e, u ? u : "");
+  g_string_append_c(e, '}');
+  say(v, e);
+}
+
 // the wheel's upright scroll over a page that gives it to the canvas (a page in a list of messages): the app's
 static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer data) {
   (void)c;
@@ -1076,17 +1136,110 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
   return TRUE;
 }
 
+// The folder this program's browsers keep their partitions in under `base` (the user's data or cache folder): its app's
+// own (MBUI_APP_ID, a name of one part), else one named by the hash of the program's own path (another program's
+// never), then browser-partitions; NULL where neither can be had.
+static char *browser_kept_root(const char *base) {
+  const char *id = getenv("MBUI_APP_ID");
+  if (id && *id && !strchr(id, '/') && id[0] != '.') return g_build_filename(base, id, "browser-partitions", NULL);
+  char *exe = g_file_read_link("/proc/self/exe", NULL);
+  if (!exe) return NULL;
+  guint32 h = 2166136261u;
+  for (const char *c = exe; *c; c++) h = (h ^ (unsigned char)*c) * 16777619u;
+  g_free(exe);
+  char tag[32];
+  g_snprintf(tag, sizeof tag, "invar-%08x", h);
+  return g_build_filename(base, tag, "browser-partitions", NULL);
+}
+
+// The folders `partition`'s store kept on the device is in (data, cache: each browser-partitions/<its hash>, never the
+// partition itself, browser_settings.h's mb_browser_partition_hash): 1, else 0 (none can be had).
+static int browser_kept_dirs(const char *partition, char **data, char **cache) {
+  char hex[65];
+  mb_browser_partition_hash(partition, NULL, hex);
+  char *d = browser_kept_root(g_get_user_data_dir()), *c = browser_kept_root(g_get_user_cache_dir());
+  *data = d ? g_build_filename(d, hex, NULL) : NULL;
+  *cache = c ? g_build_filename(c, hex, NULL) : NULL;
+  g_free(d), g_free(c);
+  if (*data && *cache) return 1;
+  g_free(*data), g_free(*cache);
+  *data = *cache = NULL;
+  return 0;
+}
+
+// `path` and all in it deleted, its links themselves alone (none followed out of it).
+static void browser_rm_tree(const char *path) {
+  GStatBuf st;
+  if (g_lstat(path, &st) != 0) return;
+  if (S_ISDIR(st.st_mode)) {
+    GDir *d = g_dir_open(path, 0, NULL);
+    const char *name;
+    while (d && (name = g_dir_read_name(d))) {
+      char *sub = g_build_filename(path, name, NULL);
+      browser_rm_tree(sub);
+      g_free(sub);
+    }
+    if (d) g_dir_close(d);
+    g_rmdir(path);
+  } else {
+    g_unlink(path);
+  }
+}
+
+// `partition`'s store kept on the device deleted from it (its folders; none there: nothing).
+static void browser_kept_delete(const char *partition) {
+  char *data, *cache;
+  if (browser_kept_dirs(partition, &data, &cache)) {
+    browser_rm_tree(data);
+    browser_rm_tree(cache);
+    vlog("views: a browser partition's store deleted from the device");
+  }
+  g_free(data), g_free(cache);
+}
+
+// Whether a browser of `partition` kept on the device is open (other than `but`).
+static int browser_kept_open(const char *partition, View *but) {
+  for (View *o = views; o; o = o->next)
+    if (o != but && o->kind == 5 && o->opts.persistent && !strcmp(o->partition ? o->partition : "", partition)) return 1;
+  return 0;
+}
+
 // The network session of the browsers of `partition` ("" the default): its own, ephemeral, made as the first of them
-// opens.
-static void *browser_session_of(const char *partition) {
+// opens; one kept on the device (`persistent`, a named partition's alone) in its folders there, where this WebKitGTK
+// makes one and they can be had (else ephemeral too, for the run alone, said).
+static void *browser_session_of(const char *partition, int persistent) {
   if (!browser_sessions) browser_sessions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
-  const char *key = partition ? partition : "";
+  const char *p = partition ? partition : "";
+  persistent = persistent && *p;
+  char *key = persistent ? g_strconcat("\n", p, NULL) : g_strdup(p);
   void *s = g_hash_table_lookup(browser_sessions, key);
   if (!s) {
-    s = wk.webkit_network_session_new_ephemeral();
-    g_hash_table_insert(browser_sessions, g_strdup(key), s);
+    char *data = NULL, *cache = NULL;
+    if (persistent && wk_session_new && browser_kept_dirs(p, &data, &cache) &&
+        g_mkdir_with_parents(data, 0700) == 0 && g_mkdir_with_parents(cache, 0700) == 0)
+      s = wk_session_new(data, cache);
+    else if (persistent)
+      vlog("views: a browser's partition kept for the run alone (no network session on the device here)");
+    g_free(data), g_free(cache);
+    if (!s) s = wk.webkit_network_session_new_ephemeral();
+    g_hash_table_insert(browser_sessions, key, s);
+  } else {
+    g_free(key);
   }
+  // (taken up again: a deletion it waited on called off, what it holds from now on the browser's; its data was cleared)
+  if (persistent && browser_deleting) g_hash_table_remove(browser_deleting, p);
   return s;
+}
+
+// A partition's data cleared: its folders on the device then deleted (`data`: the partition, or NULL: none to delete),
+// its session let go of.
+static void browser_cleared(GObject *src, GAsyncResult *res, gpointer data) {
+  (void)src, (void)res;
+  void **held = data;
+  if (held[1]) browser_kept_delete(held[1]);
+  g_free(held[1]);
+  if (held[0]) g_object_unref(held[0]);
+  g_free(held);
 }
 
 void mb_host_browser_drop_partition(moonbit_string_t s) {
@@ -1094,16 +1247,35 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
   for (int32_t i = 0; s && i < Moonbit_array_length(s); i++)
     if (s[i] < 0x20 || s[i] == 0x7f) return;
   char *partition = utf8(s);
-  void *old = browser_sessions ? g_hash_table_lookup(browser_sessions, partition ? partition : "") : NULL;
-  if (old) {
-    // (what its browsers still open hold cleared: their cookies, storage and cache; the session theirs till they close)
-    if (wk_session_data && wk_data_clear) {
-      void *data = wk_session_data(old);
-      if (data) wk_data_clear(data, WK_WEBSITE_DATA_ALL, 0, NULL, NULL, NULL);
+  const char *p = partition ? partition : "";
+  int kept_open = *p && browser_kept_open(p, NULL);
+  for (int keep = 0; keep < 2; keep++) {
+    if (keep && !*p) break;
+    char *key = keep ? g_strconcat("\n", p, NULL) : g_strdup(p);
+    void *old = browser_sessions ? g_hash_table_lookup(browser_sessions, key) : NULL;
+    // (its store on the device (a run's before this one's too) deleted once its data is cleared, where no browser of
+    // it is open; else kept, cleared, for those open (and any opened before the last of them closes), deleted then)
+    int delete_now = keep && !kept_open;
+    if (old) {
+      // (what its browsers still open hold cleared: their cookies, storage and cache; the session theirs till they
+      // close)
+      void **held = g_new0(void *, 2);
+      held[0] = g_object_ref(old);
+      held[1] = delete_now ? g_strdup(p) : NULL;
+      void *data = wk_session_data && wk_data_clear ? wk_session_data(old) : NULL;
+      if (data) wk_data_clear(data, WK_WEBSITE_DATA_ALL, 0, NULL, browser_cleared, held);
+      else browser_cleared(NULL, NULL, held);
+      if (!keep || delete_now) g_hash_table_remove(browser_sessions, key);
+    } else if (delete_now) {
+      browser_kept_delete(p);
     }
-    g_hash_table_remove(browser_sessions, partition ? partition : "");
+    if (keep && kept_open) {
+      if (!browser_deleting) browser_deleting = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      g_hash_table_add(browser_deleting, g_strdup(p));
+    }
+    g_free(key);
   }
-  vlog("views: browser partition dropped (%zu bytes)", partition ? strlen(partition) : (size_t)0);
+  vlog("views: browser partition dropped (%zu bytes)", strlen(p));
   g_free(partition);
 }
 
@@ -1113,7 +1285,7 @@ static char *browser_arg(View *v, char *arg) {
   char *nl = arg ? strchr(arg, '\n') : NULL;
   if (!nl) return arg;
   *nl = 0;
-  if (mb_browser_settings(nl + 1, &v->partition, &v->zones, &v->n_zones)) return arg;
+  if (mb_browser_settings_opts(nl + 1, &v->partition, &v->zones, &v->n_zones, &v->opts)) return arg;
   g_free(arg);
   return NULL;
 }
@@ -1139,12 +1311,16 @@ static void make_web(View *v) {
     g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
   }
   gpointer id = GINT_TO_POINTER(v->vid);
-  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition) : session,
+  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition, v->opts.persistent) : session,
                         "user-content-manager", ucm, NULL);
   g_object_unref(ucm);
   wk.webkit_settings_set_enable_developer_extras(wk.webkit_web_view_get_settings(v->web), FALSE);
-  GdkRGBA white = {1, 1, 1, 1};
-  wk.webkit_web_view_set_background_color(v->web, &white);
+  // (a browser's background, before its first page is drawn: the app's where it gave one, else white)
+  GdkRGBA bg = {1, 1, 1, 1};
+  if (v->kind == 5 && v->opts.has_bg)
+    bg = (GdkRGBA){(v->opts.bg >> 24 & 255) / 255.f, (v->opts.bg >> 16 & 255) / 255.f, (v->opts.bg >> 8 & 255) / 255.f,
+                   (v->opts.bg & 255) / 255.f};
+  wk.webkit_web_view_set_background_color(v->web, &bg);
   g_signal_connect(v->web, "decide-policy", G_CALLBACK(on_policy), id);
   g_signal_connect(v->web, "load-changed", G_CALLBACK(on_load), id);
   g_signal_connect(v->web, "load-failed", G_CALLBACK(on_load_failed), id);
@@ -1153,6 +1329,8 @@ static void make_web(View *v) {
   if (v->kind == 5) {
     g_signal_connect(v->web, "notify::estimated-load-progress", G_CALLBACK(on_changed), id);
     g_signal_connect(v->web, "web-process-terminated", G_CALLBACK(on_web_gone), id);
+    if (v->opts.hover && wk_hit_is_link && wk_hit_link_uri)
+      g_signal_connect(v->web, "mouse-target-changed", G_CALLBACK(on_mouse_target), id);
   }
   v->box = g_object_new(box_get_type(), NULL);
   v->box->child = v->web;
@@ -1299,6 +1477,17 @@ void mb_host_view_close(int32_t vid) {
   g_free(v->html);
   g_free(v->start);
   g_free(v->error);
+  g_free(v->find);
+  g_free(v->hovered);
+  // (the last browser of a partition dropped while it was open: its session let go of, its store on the device deleted)
+  if (v->kind == 5 && v->opts.persistent && v->partition && browser_deleting &&
+      g_hash_table_contains(browser_deleting, v->partition) && !browser_kept_open(v->partition, NULL)) {
+    g_hash_table_remove(browser_deleting, v->partition);
+    char *key = g_strconcat("\n", v->partition, NULL);
+    if (browser_sessions) g_hash_table_remove(browser_sessions, key);
+    g_free(key);
+    browser_kept_delete(v->partition);
+  }
   mb_browser_settings_free(v->partition, v->zones, v->n_zones);
   vlog("view %d: closed", vid);
   g_free(v);
@@ -1329,6 +1518,7 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     case 5: if (wk.webkit_web_view_can_go_back(v->web)) wk.webkit_web_view_go_back(v->web); break;
     case 6: if (wk.webkit_web_view_can_go_forward(v->web)) wk.webkit_web_view_go_forward(v->web); break;
     case 7: wk.webkit_web_view_reload(v->web); break;
+    case 12: wk.webkit_web_view_stop_loading(v->web); break;  // (its load stopped: what came of it stays)
     // laid out at its rect over the scale, drawn at the scale
     case 8:
       if (value > 0) v->zoom = value, wk.webkit_web_view_set_zoom_level(v->web, value), scroll_band(v);
@@ -1432,6 +1622,38 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   }
   char *t = utf8(text);
   if (!t) return;
+  // a browser's background (0xRRGGBBAA in digits)
+  if (what == 8) {
+    char *end = NULL;
+    unsigned long long c = g_ascii_strtoull(t, &end, 10);
+    if (v->kind == 5 && v->web && *t && end && !*end && c <= 0xFFFFFFFFull) {
+      GdkRGBA bg = {(c >> 24 & 255) / 255.f, (c >> 16 & 255) / 255.f, (c >> 8 & 255) / 255.f, (c & 255) / 255.f};
+      wk.webkit_web_view_set_background_color(v->web, &bg);
+    }
+    g_free(t);
+    return;
+  }
+  // a browser's find in its page ("f" or "b" then what to find; "" its end): WebKit's own find controller, nothing run
+  // in the page; the same words again its next (or the one before)
+  if (what == 9) {
+    void *fc = v->kind == 5 && v->web && wk_find_controller ? wk_find_controller(v->web) : NULL;
+    if (fc && wk_find_search && wk_find_next && wk_find_previous && wk_find_finish) {
+      if (!t[0] || !t[1]) {
+        wk_find_finish(fc);
+        g_clear_pointer(&v->find, g_free);
+      } else if (v->find && !strcmp(v->find, t + 1)) {
+        if (t[0] == 'b') wk_find_previous(fc);
+        else wk_find_next(fc);
+      } else {
+        g_free(v->find);
+        v->find = g_strdup(t + 1);
+        wk_find_search(fc, v->find,
+                       WK_FIND_CASE_INSENSITIVE | WK_FIND_WRAP_AROUND | (t[0] == 'b' ? WK_FIND_BACKWARDS : 0), G_MAXUINT);
+      }
+    }
+    g_free(t);
+    return;
+  }
   if (what == 1) {
     g_ptr_array_add(v->scripts, t);
     run_scripts(v);
@@ -1563,7 +1785,7 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
     jquote(e, title ? title : "");
     g_string_append(e, ",\"error\":");
     jquote(e, v->error ? v->error : "");
-    g_string_append_c(e, '}');
+    g_string_append_printf(e, ",\"progress\":%.4f}", v->web && wk_progress ? wk_progress(v->web) : (v->loading ? 0.0 : 1.0));
     moonbit_string_t out = mstr(e->str);
     g_string_free(e, TRUE);
     return out;

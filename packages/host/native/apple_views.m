@@ -20,6 +20,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <WebKit/WebKit.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <errno.h>
 #import <objc/message.h>
 #import <os/lock.h>
@@ -565,6 +566,9 @@ void mb_views_forget(int wid) {
 // a browser's partition (its data store's: browser_store) and the zones it leaves by (leave_zones)
 @property(nonatomic, copy) NSString *partition;
 @property(nonatomic, copy) NSArray<NSString *> *zones;
+// a browser's: its partition kept on the device (browser_store), its new windows told to the app (`open_tab`)
+@property(nonatomic) BOOL persistent;
+@property(nonatomic) BOOL openTab;
 // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said something
 // since it started); who takes a finger on it (view_tell 2: "all", "through", "pinch", "vertical") and the slop; how
 // long a site's request waits for its head before the app is told (view_tell 3); where the app draws what takes a press
@@ -1284,6 +1288,17 @@ static int32_t player_failure(NSError *error) {
       self.pageError = @"a form sent to a new window was not followed (its data would have been lost)";
       vlog(@"view %d: browser new window %@ not followed", self.vid, method);
       mb_host_request_frame();
+    } else if ([rule isEqualToString:@"go"] && self.openTab && [method isEqualToString:@"GET"]) {
+      // (the app asked to be told of new windows: an http(s) address alone, told as a tab to open; about:blank and
+      // the rest never: a tab the app opens goes only to an address it may load)
+      NSString *sc = a.request.URL.scheme.lowercaseString;
+      if (([sc isEqualToString:@"http"] || [sc isEqualToString:@"https"]) && a.request.URL.absoluteString) {
+        BOOL gesture = [self gestureOf:a];
+        [self say:@{@"open_tab" : a.request.URL.absoluteString, @"gesture" : @(gesture)}];
+        vlog(@"view %d: browser new window told as a tab (%@)%@", self.vid, sc, gesture ? @" (gesture)" : @"");
+      } else {
+        vlog(@"view %d: browser new window to %@ not told", self.vid, sc ?: @"none");
+      }
     } else if ([rule isEqualToString:@"go"]) {
       // (the request as asked: its method and its body, a form's sent as it was)
       [wv loadRequest:a.request];
@@ -1960,17 +1975,65 @@ static BOOL browser_addr_ok(NSString *s) {
 // `partition`, "" the default), kept nowhere (non-persistent), none of another partition's, a page's (page_store), a
 // site's (each its own), nor the system browser's. A partition let go of (browser_drop_partition) has its store
 // cleared and forgotten: a browser opened with it after has a new one.
+// A partition's browsers asked to keep it on the device (`persistent`, a named partition's alone) have a store of its
+// own there, of an identifier made of its hash (browser_store_id), never the partition itself (macOS 14 / iOS 17;
+// older systems keep it for the run alone, as the others); the persistent and the per-run store of a partition are two,
+// kept under two keys ("\n" and the partition for the persistent one: a partition has no control character in it).
 static NSMutableDictionary<NSString *, WKWebsiteDataStore *> *browser_stores;
+// the partitions kept on the device dropped while a browser of them was open: deleted as the last of them closes
+static NSMutableSet<NSString *> *browser_deleting;
 
-static WKWebsiteDataStore *browser_store(NSString *partition) {
+static NSString *browser_store_key(NSString *partition, BOOL persistent) {
+  return persistent ? [@"\n" stringByAppendingString:partition ?: @""] : (partition ?: @"");
+}
+
+// The identifier of `partition`'s store on the device: the SHA-256 of "invar-browser-partition\n" and its UTF-8 (as
+// browser_settings.h's mb_browser_partition_hash names it on the other hosts), its first 16 bytes as an RFC 9562
+// UUID of version 8 (one of a hash of a name of its own: SHA-256's, which version 5 is not).
+static NSUUID *browser_store_id(NSString *partition) {
+  NSMutableData *d = [[@"invar-browser-partition\n" dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+  [d appendData:[partition ?: @"" dataUsingEncoding:NSUTF8StringEncoding]];
+  unsigned char h[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(d.bytes, (CC_LONG)d.length, h);
+  h[6] = (unsigned char)((h[6] & 0x0F) | 0x80);
+  h[8] = (unsigned char)((h[8] & 0x3F) | 0x80);
+  return [[NSUUID alloc] initWithUUIDBytes:h];
+}
+
+static WKWebsiteDataStore *browser_store(NSString *partition, BOOL persistent) {
   if (!browser_stores) browser_stores = [NSMutableDictionary new];
-  WKWebsiteDataStore *store = browser_stores[partition ?: @""];
+  NSString *key = browser_store_key(partition, persistent);
+  WKWebsiteDataStore *store = browser_stores[key];
   if (!store) {
-    store = [WKWebsiteDataStore nonPersistentDataStore];
-    browser_stores[partition ?: @""] = store;
+    store = nil;
+    if (persistent) {
+      if (@available(macOS 14.0, iOS 17.0, *)) store = [WKWebsiteDataStore dataStoreForIdentifier:browser_store_id(partition)];
+      else vlog(@"views: a browser's partition kept for the run alone (no store of an identifier before macOS 14 / iOS 17)");
+    }
+    if (!store) store = [WKWebsiteDataStore nonPersistentDataStore];
+    browser_stores[key] = store;
   }
+  // (taken up again: a deletion it waited on called off, what it holds from now on the browser's; its data was cleared)
+  if (persistent) [browser_deleting removeObject:partition ?: @""];
   return store;
 }
+
+// `partition`'s store on the device deleted from it (none there: nothing; one still used by a web view: said, kept).
+static void browser_store_delete(NSString *partition) {
+  [browser_deleting removeObject:partition];
+  [browser_stores removeObjectForKey:browser_store_key(partition, YES)];
+  if (@available(macOS 14.0, iOS 17.0, *)) {
+    [WKWebsiteDataStore removeDataStoreForIdentifier:browser_store_id(partition)
+                                   completionHandler:^(NSError *e) {
+                                     // (none there is no fault: a partition never kept on this device)
+                                     if (e) vlog(@"views: a browser partition's store on the device: %@ %ld", e.domain, (long)e.code);
+                                     else vlog(@"views: a browser partition's store deleted from the device");
+                                   }];
+  }
+}
+
+// Whether a browser kept on the device of `partition` is open (other than `but`).
+static BOOL browser_kept_open(NSString *partition, MBNative *but);
 
 // Whether `p` may name a partition: no control character in it (ui's browser_partition_ok).
 static BOOL browser_partition_ok(NSString *p) {
@@ -1985,14 +2048,27 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
   NSString *partition = mb_ns_from_string(s) ?: @"";
   // (one no browser may have: none of its data is anywhere)
   if (!browser_partition_ok(partition)) return;
-  WKWebsiteDataStore *store = browser_stores[partition];
-  [browser_stores removeObjectForKey:partition];
-  // (what its browsers still open hold cleared too: their cookies, storage and cache; the views themselves the app's)
-  if (store)
-    [store removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
-               modifiedSince:[NSDate distantPast]
-           completionHandler:^{
-           }];
+  for (NSNumber *keep in @[ @NO, @YES ]) {
+    NSString *key = browser_store_key(partition, keep.boolValue);
+    WKWebsiteDataStore *store = browser_stores[key];
+    [browser_stores removeObjectForKey:key];
+    // (what its browsers still open hold cleared too: their cookies, storage and cache; the views themselves the app's)
+    if (store)
+      [store removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
+                 modifiedSince:[NSDate distantPast]
+             completionHandler:^{
+             }];
+  }
+  // (its store on the device, a run's before this one's too: deleted at once where no browser of it is open, else as
+  // the last of them closes; a browser of it open keeps the store it has, its data cleared)
+  if (partition.length) {
+    if (browser_kept_open(partition, nil)) {
+      if (!browser_deleting) browser_deleting = [NSMutableSet new];
+      [browser_deleting addObject:partition];
+    } else {
+      browser_store_delete(partition);
+    }
+  }
   vlog(@"views: browser partition dropped (%lu characters)", (unsigned long)partition.length);
 }
 
@@ -2000,9 +2076,19 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
 // (ui's browser_settings: `partition`, `leave_zones`) in `partition` and `zones`; nil where they are not one JSON
 // object and nothing after it, a partition not a string or with a control character in it, or zones not an array of
 // strings (opened with none: what was asked cannot be kept, nor guessed).
-static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSString *> **zones) {
+// Whether `x` is a JSON true or false (NSJSONSerialization's: a CFBoolean), or not there.
+static BOOL browser_flag_ok(id x) { return !x || (x == (id)kCFBooleanTrue || x == (id)kCFBooleanFalse); }
+
+// What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
+typedef struct {
+  BOOL persistent, openTab, hover, hasBg;
+  uint32_t bg;
+} MBBrowserOpts;
+
+static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSString *> **zones, MBBrowserOpts *opts) {
   *partition = @"";
   *zones = @[];
+  memset(opts, 0, sizeof *opts);
   NSRange nl = [arg rangeOfString:@"\n"];
   if (nl.location == NSNotFound) return arg;
   NSData *d = [[arg substringFromIndex:NSMaxRange(nl)] dataUsingEncoding:NSUTF8StringEncoding];
@@ -2016,17 +2102,59 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
     if (![z isKindOfClass:NSString.class]) return nil;
     if ([z length]) [zs addObject:z];
   }
+  // (`persistent`, `open_tab`, `hover` true or false; `bg` a whole number from 0 to 0xFFFFFFFF, no fraction nor
+  // exponent: anything else refuses the view, as browser_settings.h has it)
+  id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], bg = o[@"bg"];
+  if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover)) return nil;
+  if (bg) {
+    if (![bg isKindOfClass:NSNumber.class] || bg == (id)kCFBooleanTrue || bg == (id)kCFBooleanFalse) return nil;
+    const char *t = [bg objCType];
+    if (!t || t[0] == 'd' || t[0] == 'f') return nil;
+    long long n = [bg longLongValue];
+    if (n < 0 || n > 0xFFFFFFFFll) return nil;
+    opts->hasBg = YES;
+    opts->bg = (uint32_t)n;
+  }
   if (p) *partition = p;
   *zones = zs;
+  // (the default partition is never kept on the device)
+  opts->persistent = [keep boolValue] && (*partition).length > 0;
+  opts->openTab = [tab boolValue];
+  opts->hover = [hover boolValue];
   return [arg substringToIndex:nl.location];
 }
 
-static NSArray<NSString *> *browser_watched(void) { return @[ @"title", @"URL", @"canGoBack", @"canGoForward", @"loading" ]; }
+static NSArray<NSString *> *browser_watched(void) {
+  return @[ @"title", @"URL", @"canGoBack", @"canGoForward", @"loading", @"estimatedProgress" ];
+}
+
+static BOOL browser_kept_open(NSString *partition, MBNative *but) {
+  for (MBNative *o in views.allValues)
+    if (o != but && o.kind == 5 && !o.closed && o.persistent && [o.partition isEqualToString:partition]) return YES;
+  return NO;
+}
+
+// A browser's background (0xRRGGBBAA): what its web view shows before and around its page (its under-page area; on
+// iOS its own and its scroll view's too), white where it was given none.
+static void browser_set_background(MBNative *v, uint32_t rgba) {
+  CGFloat r = (rgba >> 24 & 255) / 255.0, g = (rgba >> 16 & 255) / 255.0, b = (rgba >> 8 & 255) / 255.0,
+          a = (rgba & 255) / 255.0;
+#if TARGET_OS_OSX
+  if (@available(macOS 12.0, *)) v.web.underPageBackgroundColor = [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+#else
+  UIColor *c = [UIColor colorWithRed:r green:g blue:b alpha:a];
+  v.web.opaque = a >= 1;
+  v.web.backgroundColor = c;
+  v.web.scrollView.backgroundColor = c;
+  if (@available(iOS 15.0, *)) v.web.underPageBackgroundColor = c;
+#endif
+}
 
 static MBNative *open_browser(int32_t vid, NSString *arg) {
   NSString *partition = nil;
   NSArray<NSString *> *zones = nil;
-  NSString *url = browser_arg(arg, &partition, &zones);
+  MBBrowserOpts opts;
+  NSString *url = browser_arg(arg, &partition, &zones, &opts);
   if (!url) {
     vlog(@"view %d: browser refused its settings", vid);
     return nil;
@@ -2039,7 +2167,7 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   MBNative *v = [MBNative new];
   // (no page_config: nothing of the app's in its page: no message handler, no script of the host's, no audio hook)
   WKWebViewConfiguration *c = [WKWebViewConfiguration new];
-  c.websiteDataStore = browser_store(partition);
+  c.websiteDataStore = browser_store(partition, opts.persistent);
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
   c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
 #if TARGET_OS_IOS
@@ -2053,20 +2181,21 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   v.pageError = @"";
   v.partition = partition;
   v.zones = zones;
+  v.persistent = opts.persistent;
+  v.openTab = opts.openTab;
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
   wv.navigationDelegate = v;
   wv.UIDelegate = v;
-#if TARGET_OS_OSX
-  if (@available(macOS 12.0, *)) wv.underPageBackgroundColor = NSColor.whiteColor;
-#else
-  wv.opaque = YES;
-  wv.backgroundColor = UIColor.whiteColor;
-  wv.scrollView.backgroundColor = UIColor.whiteColor;
+  // (a trackpad's two-finger swipe, an edge swipe on iOS: back and forward in its own history, as a browser has them)
+  wv.allowsBackForwardNavigationGestures = YES;
+#if TARGET_OS_IOS
   wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
 #endif
+  v.web = wv;
+  // (its background, before its first page is drawn: the app's where it gave one, else white)
+  browser_set_background(v, opts.hasBg ? opts.bg : 0xFFFFFFFFu);
   for (NSString *k in browser_watched()) [wv addObserver:v forKeyPath:k options:0 context:kBrowser];
   v.browserWatched = YES;
-  v.web = wv;
   v.content = wv;
   [wv loadRequest:[NSURLRequest requestWithURL:u]];
   vlog(@"view %d: open browser at %@://%@", vid, u.scheme, u.host);
@@ -2530,6 +2659,14 @@ void mb_host_view_close(int32_t vid) {
     for (MBSiteReq *q in v.reqs.allValues) q.gone = YES;
     [v.reqs removeAllObjects];
     vlog(@"view %d: closed", vid);
+    // (the last browser of a partition dropped while it was open: its store on the device deleted once its web view
+    // has let go of it, the turn after)
+    if (v.kind == 5 && v.persistent && [browser_deleting containsObject:v.partition] && !browser_kept_open(v.partition, v)) {
+      NSString *partition = v.partition;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if ([browser_deleting containsObject:partition] && !browser_kept_open(partition, nil)) browser_store_delete(partition);
+      });
+    }
   }
   if (v.box.superview && !v.box.hidden) mark_views_moved(v.wid);
   [v.box removeFromSuperview];
@@ -2563,6 +2700,7 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
       case 5: if (v.web.canGoBack) [v.web goBack]; break;
       case 6: if (v.web.canGoForward) [v.web goForward]; break;
       case 7: [v.web reload]; break;
+      case 12: [v.web stopLoading]; break;  // (its load stopped: what came of it stays)
     }
     return;
   }
@@ -2842,7 +2980,8 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
       @"forward" : @(v.web.canGoForward),
       @"loading" : @(v.web.isLoading),
       @"title" : v.web.title ?: @"",
-      @"error" : v.pageError ?: @""
+      @"error" : v.pageError ?: @"",
+      @"progress" : @(v.web.estimatedProgress)
     };
     NSData *d = [NSJSONSerialization dataWithJSONObject:st options:0 error:nil];
     return mb_string_from_ns(d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"");
@@ -2922,6 +3061,29 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   // (a browser's page runs nothing of the app's)
   if (what == 1 && v.kind == 5) {
     vlog(@"view %d: browser refused a script", vid);
+    return;
+  }
+  // a browser's background (0xRRGGBBAA in digits)
+  if (what == 8) {
+    long long c = t.longLongValue;
+    if (v.kind == 5 && v.web && c >= 0 && c <= 0xFFFFFFFFll) browser_set_background(v, (uint32_t)c);
+    return;
+  }
+  // a browser's find in its page ("f" or "b" then what to find; "" its end): WebKit's own find, nothing run in the
+  // page (WKWebView's public API has no end to a find: its last match stays selected till the page is clicked)
+  if (what == 9) {
+    if (v.kind != 5 || !v.web || t.length < 2) return;
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+      WKFindConfiguration *fc = [WKFindConfiguration new];
+      fc.backwards = [t characterAtIndex:0] == 'b';
+      fc.caseSensitive = NO;
+      fc.wraps = YES;
+      [v.web findString:[t substringFromIndex:1]
+          withConfiguration:fc
+          completionHandler:^(WKFindResult *r) {
+            (void)r;
+          }];
+    }
     return;
   }
   if (what == 1) {
