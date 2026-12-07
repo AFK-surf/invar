@@ -587,3 +587,23 @@ test "gpu_congestion 11: invalid gpu_ms samples (NaN, Inf, >60s uptime spike) do
   debug_assert(gpu_congested() && glass_solid(), "legitimate 60000ms stall still triggers catastrophic fallback")
   set_glass_solid(None)
 }
+
+///|
+test "gpu_congestion 12: amber 20ms gpu_ms with consecutive 1-frame drops reaches solid fallback in 4 frames" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+  let _ = gpu_frames_take()
+
+  // Simulate 60 Hz continuous animation where gpu_ms sits in the 16..33ms amber band (20ms) while
+  // every changed frame is dropped/gated (+1 per frame): must still reach gpu_congested() by frame 4.
+  for i in 0..<4 {
+    let d = i + 1
+    t.set_gpu_ms(20.0 + d.to_double() * 0.1)
+    t.set_frames_dropped(d)
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "amber 20ms + 4 consecutive dropped frames must engage solid glass fallback")
+  set_glass_solid(None)
+}
