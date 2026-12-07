@@ -324,12 +324,12 @@ fn LsfRig::check_anchor(self : LsfRig, before : Array[(Int, Double, Double, Doub
       let mut next : Option[(Double, Double)] = Option::None
       match collections::arr_search(ks, a.0) {
         Some(i) => {
-          let mut y = a.1 + self.h_of(a.0)
+          let mut y = a.1 + self.h_of(a.0) + self.say.gap
           let mut j = i + 1
           while j < ks.length() && next is Option::None {
             match lsf_find(drawn, ks[j]) {
               Some(n) => next = Some((n.1, y))
-              Option::None => y = y + self.h_of(ks[j])
+              Option::None => y = y + self.h_of(ks[j]) + self.say.gap
             }
             j = j + 1
           }
@@ -356,6 +356,31 @@ fn LsfRig::check_still(self : LsfRig, before : Array[(Int, Double, Double, Doubl
     match lsf_find(now, b.0) {
       Some(n) if (n.1 - b.1).abs() > lsf_tol => self.fail("\{tag}: r\{b.0} jumped \{b.1} -> \{n.1}")
       _ => ()
+    }
+  }
+}
+
+///|
+/// Quiet out-of-sight edit continuity: rows stay still except when deleting an offscreen boundary row across a
+/// `gap > 0` clamps scroll to `0` (top bound, shifting up by at most `gap`) or `most` (foot bound, shifting down by
+/// at most `gap`). At `gap == 0` this is identical to `check_still`.
+fn LsfRig::check_still_quiet(self : LsfRig, before : Array[(Int, Double, Double, Double)], tag : String) -> Unit {
+  self.checks = self.checks + 1
+  let now = self.drawn_rows()
+  let x = self.scroll.drawn(self.tree)
+  let at_top = x <= lsf_tol
+  let at_foot = x >= self.scroll.most() - lsf_tol
+  for b in before {
+    match lsf_find(now, b.0) {
+      Some(n) => {
+        let d = n.1 - b.1
+        let clamped_across_gap = (at_top && d < 0.0 && -d <= self.say.gap + lsf_tol) ||
+        (at_foot && d > 0.0 && d <= self.say.gap + lsf_tol)
+        if d.abs() > lsf_tol && !clamped_across_gap {
+          self.fail("\{tag}: r\{b.0} jumped \{b.1} -> \{n.1}")
+        }
+      }
+      Option::None => ()
     }
   }
 }
@@ -1176,7 +1201,7 @@ fn lsf_stream3(seed : UInt64, steps : Int, gap? : Double) -> Unit {
             _ => r.set_h(ks[i], 30.0 + rng.below(60).to_double(), false)
           }
           r.trail.push("quiet \{where_}")
-          r.check_still(before, "s3#\{step} quiet \{where_}")
+          r.check_still_quiet(before, "s3#\{step} quiet \{where_}")
           r.check_order("s3#\{step} quiet \{where_}")
         }
         Option::None => ()
@@ -1413,9 +1438,12 @@ test "list stability fuzz with gap: all 5 streams preserve exact gap, anchor, an
   for seed in [21UL, 22UL, 23UL] {
     lsf_stream2(seed, 50, gap=8.0)
   }
+  lsf_stream2(8069UL, 50, gap=47.0)
   for seed in [31UL, 32UL, 33UL, 2474UL] {
     lsf_stream3(seed, 50, gap=8.0)
   }
+  lsf_stream3(7000UL, 50, gap=13.0)
+  lsf_stream3(8037UL, 50, gap=47.0)
   for seed in [41UL, 42UL, 54UL, 4977UL] {
     lsf_stream4(seed, 50, gap=8.0)
   }

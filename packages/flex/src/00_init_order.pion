@@ -206,6 +206,8 @@ let STYLE_GONE_EMPTY : Int64 = 1L << 53
 let STYLE_STRUCTURAL : Int64 = 1L << 54
 let STYLE_BOX_SIZING : Int64 = 1L << 55
 let STYLE_NO_GAP : Int64 = 1L << 56
+let STYLE_NO_GAP_BEFORE : Int64 = 1L << 57
+let STYLE_GAP_FLAGS : Int64 = STYLE_NO_GAP | STYLE_NO_GAP_BEFORE
 
 // Two-bit dimensions from min-width through border-bottom, plus high bits of
 // width and height (clear iff Auto or Pt), plus STYLE_BOX_SIZING (clear iff BorderBox).

@@ -126,3 +126,63 @@ test "no_gap: wrapping row ignores gap around no_gap items" {
   debug_assert(a.left == 20.0 && a.top == 0.0, "a flush after no_gap lead at left=20, got \{a.left}")
   debug_assert(b.left == 65.0 && b.top == 0.0, "b on same line with 10pt gap after a at left=65, got (\{b.left}, \{b.top})")
 }
+
+test "no_gap and no_gap_before: auto-width row and intrinsic widths match layout" {
+  // 1. no_gap skips gap on BOTH sides: a(20), b(20, no_gap), c(20) with gap=10 -> width=60, positions 0, 20, 40.
+  let outer = Node::new()
+  outer.style.direction = FlexDirection::Row
+  outer.style.set_width(Dim::Pt(500.0))
+  outer.style.align_items = Align::FlexStart
+  let row1 = Node::new()
+  row1.style.direction = FlexDirection::Row
+  row1.style.set_gap_col(Dim::Pt(10.0))
+  row1.style.set_min_held(true)
+  let a1 = Node::new()
+  a1.style.set_width(Dim::Pt(20.0))
+  a1.style.set_height(Dim::Pt(10.0))
+  let b1 = Node::new()
+  b1.style.set_width(Dim::Pt(20.0))
+  b1.style.set_height(Dim::Pt(10.0))
+  b1.style.set_no_gap(true)
+  let c1 = Node::new()
+  c1.style.set_width(Dim::Pt(20.0))
+  c1.style.set_height(Dim::Pt(10.0))
+  row1.add(a1)
+  row1.add(b1)
+  row1.add(c1)
+  outer.add(row1)
+  compute(outer, round=false)
+  debug_assert(row1.width == 60.0, "no_gap skips both sides: expected width=60, got \{row1.width}")
+  debug_assert(a1.left == 0.0 && b1.left == 20.0 && c1.left == 40.0, "a=0 b=20 c=40, got \{a1.left},\{b1.left},\{c1.left}")
+
+  // 2. no_gap_before skips gap before b ONLY (keeps 10pt gap between b and c): width=70, positions 0, 20, 50.
+  let row2 = Node::new()
+  row2.style.direction = FlexDirection::Row
+  row2.style.set_gap_col(Dim::Pt(10.0))
+  let a2 = Node::new()
+  a2.style.set_width(Dim::Pt(20.0))
+  a2.style.set_height(Dim::Pt(10.0))
+  let b2 = Node::new()
+  b2.style.set_width(Dim::Pt(20.0))
+  b2.style.set_height(Dim::Pt(10.0))
+  b2.style.set_no_gap_before(true)
+  let c2 = Node::new()
+  c2.style.set_width(Dim::Pt(20.0))
+  c2.style.set_height(Dim::Pt(10.0))
+  row2.add(a2)
+  row2.add(b2)
+  row2.add(c2)
+  let outer2 = Node::new()
+  outer2.style.direction = FlexDirection::Row
+  outer2.style.set_width(Dim::Pt(500.0))
+  outer2.style.align_items = Align::FlexStart
+  outer2.add(row2)
+  compute(outer2, round=false)
+  debug_assert(row2.width == 70.0, "no_gap_before skips only leading gap: expected width=70, got \{row2.width}")
+  debug_assert(a2.left == 0.0 && b2.left == 20.0 && c2.left == 50.0, "a=0 b=20 c=50, got \{a2.left},\{b2.left},\{c2.left}")
+
+  // 3. least_held (wrap_least) respects no_gap and no_gap_before:
+  // Container width=65 fits row1 (least_held=60 with no_gap) on 1 line, and does NOT fit row2 (least_held=70).
+  debug_assert(least_held(row1, undef, undef) == 60.0, "least_held(row1)=60, got \{least_held(row1, undef, undef)}")
+  debug_assert(least_held(row2, undef, undef) == 70.0, "least_held(row2)=70, got \{least_held(row2, undef, undef)}")
+}

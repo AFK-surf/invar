@@ -574,3 +574,628 @@ test "scrolls_window gap: 3x Retina rows_grid fractional gap stays drift-free ac
   }
   t.dispose()
 }
+
+test "scrolls_window gap: slices keep intra-key slices flush while spacing distinct keys" {
+  // Keys 0..9: key 1 and key 5 each have 3 slices (30pt each); all other keys have 1 slice (30pt).
+  // gap=10.0 must appear ONLY between distinct keys, NEVER between slices of key 1 or key 5.
+  let ks : Array[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(220.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(_slot : View, _k : Int) { () },
+        est=30.0,
+        gap=10.0,
+        slop=0.0,
+        slices=fn(k) { if k == 1 || k == 5 { 3 } else { 1 } },
+        make_slice=fn(slot : View, k : Int, sl : Int) {
+          slot.box(fn(b : View) {
+            b.height(Is(Some(30.0)))
+            b.words(Is("s\{k}_\{sl}")) |> ignore
+          }) |> ignore
+        },
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 220.0, now=0.0)
+  let find_s = fn(label : String) -> Double {
+    for d in t.drawn() {
+      if d.words == label && d.h > 0.001 {
+        return d.y
+      }
+    }
+    -999.0
+  }
+  // Key 0: 0..30; gap 10; Key 1 slices: 40..70, 70..100, 100..130 (0 gap!); gap 10; Key 2: 140..170; gap 10; Key 3: 180..210.
+  lwg_assert_close(find_s("s0_0"), 0.0, "s0_0 at 0")
+  lwg_assert_close(find_s("s1_0"), 40.0, "s1_0 at 40 (10pt gap after key 0)")
+  lwg_assert_close(find_s("s1_1"), 70.0, "s1_1 flush at 70 (0pt intra-key gap)")
+  lwg_assert_close(find_s("s1_2"), 100.0, "s1_2 flush at 100 (0pt intra-key gap)")
+  lwg_assert_close(find_s("s2_0"), 140.0, "s2_0 at 140 (10pt gap after key 1)")
+  lwg_assert_close(find_s("s3_0"), 180.0, "s3_0 at 180 (10pt gap after key 2)")
+  // Total = 14 slices * 30 + 9 inter-key gaps * 10 = 420 + 90 = 510 -> most = 510 - 220 = 290.
+  lwg_assert_close(sc.most(), 290.0, "sliced total scroll.most=290 (9 inter-key gaps, not 13)")
+
+  // Scroll to x=85 so top_spacer ends mid-key (first visible is s1_1) and bottom_spacer begins mid-key (last visible is s5_1).
+  sc.put(85.0)
+  t.frame(300.0, 220.0, now=16.0)
+  t.frame(300.0, 220.0, now=32.0)
+  lwg_assert_close(find_s("s1_1"), 70.0 - 85.0, "scrolled s1_1 at -15")
+  lwg_assert_close(find_s("s1_2"), 100.0 - 85.0, "scrolled s1_2 at 15 (0pt intra-key gap)")
+  lwg_assert_close(find_s("s2_0"), 140.0 - 85.0, "scrolled s2_0 at 55 (10pt inter-key gap)")
+  lwg_assert_close(find_s("s5_0"), 260.0 - 85.0, "scrolled s5_0 at 175")
+  lwg_assert_close(find_s("s5_1"), 290.0 - 85.0, "scrolled s5_1 at 205 (0pt intra-key gap)")
+  t.dispose()
+}
+
+test "scrolls_window gap: FLIP deleting offscreen row across a large gap animates without snapping" {
+  // Reproduces stream 2 seed 8069 / stream 3 seed 8037: deleting an offscreen tail row just past a 47pt gap
+  // clamps `most`, shifting visible rows down; FLIP must animate the shift smoothly (0pt jump on frame 0).
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal([0, 1, 2, 3, 4, 5])
+  let sc = Scroll::list()
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(300.0)))
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(80.0)))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=80.0,
+          gap=47.0,
+          slop=0.0,
+          flips=true,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  t.frame(300.0, 300.0, now=0.0)
+  // Row tops: 0, 127, 254, 381, 508, 635; total = 715, most = 415.
+  // Scroll to 320 so row 4 is at 508-320 = 188..268 (32pt of 47pt gap visible at bottom), row 5 is offscreen at 315..395.
+  sc.put(320.0)
+  clock.v = 16.0
+  t.frame(300.0, 300.0, now=clock.v)
+  clock.v = 32.0
+  t.frame(300.0, 300.0, now=clock.v)
+  let before = lwg_rows(t)
+  let mut r4_before = -999.0
+  for r in before {
+    if r.0 == 4 {
+      r4_before = r.1
+    }
+  }
+  lwg_assert_close(r4_before, 188.0, "row 4 at 188 before offscreen tail delete")
+
+  // Delete offscreen row 5 in a transition: new total = 588, new most = 288 < 320, so row 4 rests at 220 (+32pt).
+  // On frame 0 of the transition, row 4 must stay at 188 (not snap +32pt to 220!).
+  transition(fn() { keys.set([0, 1, 2, 3, 4]) })
+  t.frame(300.0, 300.0, now=clock.v)
+  let after0 = lwg_rows(t)
+  let mut r4_after0 = -999.0
+  for r in after0 {
+    if r.0 == 4 {
+      r4_after0 = r.1
+    }
+  }
+  lwg_assert_close(r4_after0, 188.0, "row 4 must stay at 188 on frame 0 (no 32pt snap)")
+  clock.v = clock.v + 2000.0
+  t.frame(300.0, 300.0, now=clock.v)
+  let rest = lwg_rows(t)
+  let mut r4_rest = -999.0
+  for r in rest {
+    if r.0 == 4 {
+      r4_rest = r.1
+    }
+  }
+  lwg_assert_close(r4_rest, 220.0, "row 4 settles at 220 flush at foot")
+  t.dispose()
+}
+
+test "scrolls_window gap: Places::foot, go_gap, and come gap_left stay exact mid-flight at foot" {
+  // Kills M12 (go_gap), M13 (come gap_left), and M15 (Places::foot gaps) under active `ways`.
+  let clock = signals::ref_new(0.0)
+  let ks : Array[Int] = []
+  for i in 0..<20 {
+    ks.push(i)
+  }
+  let keys = signals::signal(ks)
+  let sc = Scroll::list()
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(260.0)))
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(40.0)))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=40.0,
+          gap=16.0,
+          follows=fn() { true },
+          from_end=true,
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  t.frame(300.0, 260.0, now=0.0)
+  clock.v = 16.0
+  t.frame(300.0, 260.0, now=clock.v)
+  // 20 rows * 40 + 19 * 16 = 1104 -> most = 844.
+  lwg_assert_close(sc.most(), 844.0, "initial most=844")
+  let mut y18_before = -999.0
+  for r in lwg_rows(t) {
+    if r.0 == 18 {
+      y18_before = r.1
+    }
+  }
+  // 1. Delete visible tail row 19 in a transition: on frame 0 (t unchanged -> go_h=40, go_gap=16),
+  // Places::foot() must still equal 1104 (most=844, row 18 stays at y18_before, NOT jumping by 16pt or 304pt!).
+  let ks_del = collections::arr_filter(keys.untracked(), fn(k) { k != 19 })
+  transition(fn() { keys.set(ks_del) })
+  t.frame(300.0, 260.0, now=clock.v)
+  lwg_assert_close(sc.most(), 844.0, "going row frame 0 keeps exact foot including go_gap and all column gaps (M12/M15)")
+  let mut y18_del0 = -999.0
+  for r in lwg_rows(t) {
+    if r.0 == 18 {
+      y18_del0 = r.1
+    }
+  }
+  lwg_assert_close(y18_del0, y18_before, "row 18 stays steady on frame 0 of deleting row 19 (M12/M15)")
+  clock.v = clock.v + 2000.0
+  t.frame(300.0, 260.0, now=clock.v)
+  // Settled: 19 rows * 40 + 18 * 16 = 1048 -> most = 788.
+  lwg_assert_close(sc.most(), 788.0, "settled most after delete=788")
+
+  // 2. Append row 20 at foot in a transition: on frame 0 (now=0, gap_now=0), Places::foot() must stay 1048 (most=788),
+  // NOT jump +16pt to 804!
+  let ks_add = keys.untracked().copy()
+  ks_add.push(20)
+  transition(fn() { keys.set(ks_add) })
+  t.frame(300.0, 260.0, now=clock.v)
+  lwg_assert_close(sc.most(), 788.0, "coming row frame 0 keeps exact foot without premature +16pt gap jump (M13/M15)")
+  clock.v = clock.v + 2000.0
+  t.frame(300.0, 260.0, now=clock.v)
+  lwg_assert_close(sc.most(), 844.0, "settled most after append=844")
+  t.dispose()
+}
+
+test "scrolls_window gap: leaves_room foot_room and flip_takes account for inter-item gap" {
+  // Covers M6 (settled_gone), M7 (gone_end), M8 (flip_takes), M9 (quiet_foot/take_room), and M10 (counted_foot).
+  // A1. Non-FLIP (`flips=false`), all rows mounted: removing tail row 4 (`leaves_room=true`) hits `way_of` (M10) directly.
+  let clock_a = signals::ref_new(0.0)
+  let keys_a = signals::signal([0, 1, 2, 3, 4])
+  let sc_a = Scroll::list()
+  let t_a = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(240.0)))
+        p.scrolls_window(
+          sc_a,
+          fn() { keys_a.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(60.0)))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=60.0,
+          gap=14.0,
+          slop=600.0,
+          follows=fn() { true },
+          from_end=true,
+          leaves_room=fn(k) { k == 4 },
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock_a.v },
+  )
+  t_a.frame(300.0, 240.0, now=0.0)
+  clock_a.v = 16.0
+  t_a.frame(300.0, 240.0, now=clock_a.v)
+  let mut y3_a0 = -999.0
+  for r in lwg_rows(t_a) {
+    if r.0 == 3 {
+      y3_a0 = r.1
+    }
+  }
+  transition(fn() { keys_a.set([0, 1, 2, 3]) })
+  t_a.frame(300.0, 240.0, now=clock_a.v)
+  clock_a.v = clock_a.v + 500.0
+  t_a.advance(clock_a.v)
+  t_a.frame(300.0, 240.0, now=clock_a.v)
+  let mut y3_a1 = -999.0
+  for r in lwg_rows(t_a) {
+    if r.0 == 3 {
+      y3_a1 = r.1
+    }
+  }
+  lwg_assert_close(y3_a1, y3_a0, "flips=false leaves_room holds row 3 at exact y including 14pt gap (kills M10)")
+  t_a.dispose()
+
+  // A2. Non-FLIP (`flips=false`) with unmounted top row: when tail row 9 finishes fading out and row 0 enters `slot_keys`,
+  // `take_room` (M9) drains `gone_quiet[9]` and must include `gap=14` so row 8 stays at 146 (NOT 160).
+  let clock_a2 = signals::ref_new(0.0)
+  let keys_a2 = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let sc_a2 = Scroll::list()
+  let t_a2 = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(240.0)))
+        p.scrolls_window(
+          sc_a2,
+          fn() { keys_a2.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(40.0)))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=40.0,
+          gap=14.0,
+          follows=fn() { true },
+          from_end=true,
+          leaves_room=fn(k) { k == 9 },
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock_a2.v },
+  )
+  t_a2.frame(300.0, 240.0, now=0.0)
+  clock_a2.v = 16.0
+  t_a2.frame(300.0, 240.0, now=clock_a2.v)
+  let mut y8_a2_0 = -999.0
+  for r in lwg_rows(t_a2) {
+    if r.0 == 8 {
+      y8_a2_0 = r.1
+    }
+  }
+  transition(fn() { keys_a2.set([0, 1, 2, 3, 4, 5, 6, 7, 8]) })
+  t_a2.frame(300.0, 240.0, now=clock_a2.v)
+  clock_a2.v = clock_a2.v + 500.0
+  t_a2.advance(clock_a2.v)
+  t_a2.frame(300.0, 240.0, now=clock_a2.v)
+  let mut y8_a2_1 = -999.0
+  for r in lwg_rows(t_a2) {
+    if r.0 == 8 {
+      y8_a2_1 = r.1
+    }
+  }
+  lwg_assert_close(y8_a2_1, y8_a2_0, "flips=false take_room quiet foot holds row 8 at 146 including 14pt gap (kills M9)")
+  t_a2.dispose()
+
+  // B. FLIP (`flips=true`): M6 (quiet fade_settled), M7 (transition gone_end under reduced motion), and M8 (flip_takes).
+  let clock_b = signals::ref_new(0.0)
+  let keys_b = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let sc_b = Scroll::list()
+  let t_b = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(240.0)))
+        p.scrolls_window(
+          sc_b,
+          fn() { keys_b.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(40.0)))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=40.0,
+          gap=14.0,
+          follows=fn() { true },
+          from_end=true,
+          leaves_room=fn(k) { k == 9 || k == 10 },
+          flips=true,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock_b.v },
+  )
+  t_b.frame(300.0, 240.0, now=0.0)
+  clock_b.v = 16.0
+  t_b.frame(300.0, 240.0, now=clock_b.v)
+  // 10 items: 10*40 + 9*14 = 526, most = 286; row 8 ends at 240 - 40 - 14 = 186 (top=146).
+  let mut y8_b0 = -999.0
+  for r in lwg_rows(t_b) {
+    if r.0 == 8 {
+      y8_b0 = r.1
+    }
+  }
+  lwg_assert_close(y8_b0, 146.0, "flips initial row 8 at 146")
+  // 1. Transition-remove offscreen row 0 + tail row 9 (`leaves_room=true`): `keyed` changes `[0..9] -> [1..8, 9]`,
+  // consuming the transition mark on `self.reacts`, while row 9 fades out. Advancing past `list_leaves_ms` fires
+  // `fade_rev` quietly (`quiet=true`), so `fade_settled` (M6) alone adds `40 + 14 = 54` to `foot_room` (row 8 stays at 146).
+  transition(fn() { keys_b.set([1, 2, 3, 4, 5, 6, 7, 8]) })
+  t_b.frame(300.0, 240.0, now=clock_b.v)
+  clock_b.v = clock_b.v + 500.0
+  t_b.advance(clock_b.v)
+  t_b.frame(300.0, 240.0, now=clock_b.v)
+  let mut y8_b1 = -999.0
+  for r in lwg_rows(t_b) {
+    if r.0 == 8 {
+      y8_b1 = r.1
+    }
+  }
+  lwg_assert_close(y8_b1, 146.0, "flips fade_settled leaves_room holds row 8 at 146 including 14pt gap (kills M6)")
+  // 2. Append row 10 (h=40, leaves_room=true) in a transition: flip_takes must deduct `40 + 14 = 54` so foot_room
+  // drops to 0 and row 10 settles flush at bottom=240 (NOT 226! Kills M8).
+  transition(fn() { keys_b.set([1, 2, 3, 4, 5, 6, 7, 8, 10]) })
+  clock_b.v = clock_b.v + 2000.0
+  t_b.advance(clock_b.v)
+  t_b.frame(300.0, 240.0, now=clock_b.v)
+  let mut r10_bot = -999.0
+  for r in lwg_rows(t_b) {
+    if r.0 == 10 {
+      r10_bot = r.1 + r.2
+    }
+  }
+  lwg_assert_close(r10_bot, 240.0, "flips flip_takes consumes full h+gap leaving 0 residual foot_room (kills M8)")
+  // 3. Under motion_reduced=true, transition-remove row 10 (leaves_room=true): bypasses fade and FlipWay `down`
+  // fallback so `M7_gone_end` alone sets `foot_room = 40 + 14 = 54` -> row 8 stays at 146 (kills M7).
+  t_b.motion_reduced = fn() { true }
+  transition(fn() { keys_b.set([1, 2, 3, 4, 5, 6, 7, 8]) })
+  clock_b.v = clock_b.v + 16.0
+  t_b.frame(300.0, 240.0, now=clock_b.v)
+  let mut y8_b2 = -999.0
+  for r in lwg_rows(t_b) {
+    if r.0 == 8 {
+      y8_b2 = r.1
+    }
+  }
+  lwg_assert_close(y8_b2, 146.0, "flips reduced-motion gone_end holds row 8 at 146 including 14pt gap (kills M7)")
+  t_b.dispose()
+}
+
+test "scrolls_window gap: one_move stays and unit account for gap when sending under staying tail" {
+  // Kills M4 (one_move stays) and M5 (one_move unit): chat at foot with `foot` shrinking by 60pt in the same change
+  // that inserts a new message (h=40) above a staying trailing row `99` (h=30) with `gap=16.0`.
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 99])
+  let foot_tall = signals::signal(100.0)
+  let sc = Scroll::list()
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(300.0)))
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(if k == 99 { 30.0 } else { 40.0 })))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=40.0,
+          gap=16.0,
+          follows=fn() { true },
+          from_end=true,
+          flips=false,
+          at_once=false,
+          foot=fn(f : View) {
+            f.height(By(fn() { Some(foot_tall.get()) })) |> ignore
+          },
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  t.frame(300.0, 300.0, now=0.0)
+  clock.v = 16.0
+  t.frame(300.0, 300.0, now=clock.v)
+  // Row 8 is L (the last staying key before the inserted run), row 99 stays under it.
+  // Before change: foot=100, row 99 at 170..200, gap=16, row 8 at 114..154.
+  let mut y8_before = -999.0
+  for r in lwg_rows(t) {
+    if r.0 == 8 {
+      y8_before = r.1
+    }
+  }
+  lwg_assert_close(y8_before, 114.0, "initial L (row 8) at 114")
+
+  // Shrink foot by 28pt (100 -> 72) and insert row 50 (h=40) between row 8 and row 99:
+  // Freed room = 28pt = 0.5 * (40 + 16), so `one_move` must start row 50 at from = 20pt (k=0.5 -> height 20 + gap 8 = 28pt),
+  // keeping row 8 at y=114.0 on frame 0 (NOT jumping up or down!).
+  transition(fn() {
+    foot_tall.set(72.0)
+    keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, 50, 99])
+  })
+  t.frame(300.0, 300.0, now=clock.v)
+  let mut y8_f0 = -999.0
+  for r in lwg_rows(t) {
+    if r.0 == 8 {
+      y8_f0 = r.1
+    }
+  }
+  lwg_assert_close(y8_f0, 114.0, "one_move keeps L (row 8) at exact y=114 on frame 0 with gap=16 (kills M4/M5)")
+  t.dispose()
+}
+
+test "scrolls_window gap: curtain offscreen tail span excludes inter-item extra_gap while opening" {
+  // Kills M11 (curtain_tail_spans extra_gap): insert 20 curtain items in the middle with gap=16.0 and vh=200.0.
+  // On frame 0 of the curtain opening, the offscreen tail span must contribute 0 height AND 0 extra_gap to scroll.most().
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(40.0)))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=40.0,
+          gap=16.0,
+          place=place,
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  place.set_curtain(fn(k) { k >= 100 })
+  t.frame(300.0, 200.0, now=0.0)
+  clock.v = 16.0
+  t.frame(300.0, 200.0, now=clock.v)
+  // Initial: 10 rows * 40 + 9 * 16 = 544 -> most = 344.
+  lwg_assert_close(sc.most(), 344.0, "initial most before curtain=344")
+  let nk : Array[Int] = [0, 1]
+  for c in 100..<120 {
+    nk.push(c)
+  }
+  for rest in 2..<10 {
+    nk.push(rest)
+  }
+  transition(fn() { keys.set(nk) })
+  t.frame(300.0, 200.0, now=clock.v)
+  // At frame 0 (t == run.at), every entering curtain row AND the offscreen tail span have 0 opened height and 0 gap,
+  // so scroll.most() MUST stay 344.0 (without extra_gap in curtain_tail_spans it jumps +16pt to 360!).
+  lwg_assert_close(sc.most(), 344.0, "curtain frame 0 excludes offscreen tail extra_gap (kills M11)")
+  clock.v = clock.v + 3000.0
+  t.frame(300.0, 200.0, now=clock.v)
+  // Settled: 30 rows * 40 + 29 * 16 = 1664 -> most = 1464.
+  lwg_assert_close(sc.most(), 1464.0, "curtain settled most=1464")
+  t.dispose()
+}
+
+test "scrolls_window gap: sticky section_pin collapse and expand above anchor_foot preserve scroll anchor" {
+  // Kills M2 (removed_above + old_gap) and M3 (added_above + column.gap).
+  let clock = signals::ref_new(0.0)
+  let ks0 : Array[Int] = []
+  for i in 0..<25 {
+    ks0.push(i)
+  }
+  let keys = signals::signal(ks0)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let action = signals::ref_new(0)
+  let t = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(220.0)))
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              if k == 0 || k == 15 {
+                b.sticky_section()
+                b.says(Is(Some(said(Role::Button, label="Sec", expanded=true))))
+                b.on_press(fn() {
+                  if action.v == 1 {
+                    // Collapse: remove 2 rows (1, 2) above anchor_foot inside section 0.
+                    keys.set(collections::arr_filter(keys.untracked(), fn(x) { x != 1 && x != 2 }))
+                  } else if action.v == 2 {
+                    // Expand: re-insert 2 rows (1, 2) above anchor_foot inside section 0.
+                    let cur = keys.untracked()
+                    let out : Array[Int] = [cur[0], 1, 2]
+                    for j in 1..<cur.length() {
+                      out.push(cur[j])
+                    }
+                    keys.set(out)
+                  }
+                }) |> ignore
+              }
+              b.height(Is(Some(36.0)))
+              b.words(Is("grow\{k}")) |> ignore
+            }) |> ignore
+          },
+          est=36.0,
+          gap=12.0,
+          place=place,
+          flips=false,
+          at_once=false,
+        ) |> ignore
+      }) |> ignore
+    },
+    time=fn() { clock.v },
+  )
+  place.set_sections(fn(k) { k == 0 || k == 15 }, rows=fn() { (1, 0) })
+  t.frame(300.0, 220.0, now=0.0)
+  // Row pitch = 36 + 12 = 48. Scroll to x=240 (rows 0..4 above viewport; row 5 at y=0 under pinned section 0).
+  sc.put(240.0)
+  clock.v = 16.0
+  t.frame(300.0, 220.0, now=clock.v)
+  clock.v = 32.0
+  t.frame(300.0, 220.0, now=clock.v)
+  debug_assert(place.section_state(0) == SectionState::Active, "section 0 Active at x=240")
+
+  // 1. Click pinned section 0 (at y=18) to collapse rows 1 & 2 above anchor_foot:
+  // `next_tx` must drop by 2 * (36 + 12) = 96pt (240 -> 144), keeping row 6 at the exact same screen y (kills M2).
+  let mut y6_before = -999.0
+  for r in lwg_rows(t) {
+    if r.0 == 6 {
+      y6_before = r.1
+    }
+  }
+  action.v = 1
+  let pressed1 = t.press(150.0, 18.0)
+  debug_assert(pressed1, "press hit pinned section 0 for collapse")
+  clock.v = clock.v + 16.0
+  t.frame(300.0, 220.0, now=clock.v)
+  lwg_assert_close(sc.drawn(t), 144.0, "section_pin collapse shifts scroll by exact 2*(36+12)=96pt (kills M2)")
+  let mut y6_after_col = -999.0
+  for r in lwg_rows(t) {
+    if r.0 == 6 {
+      y6_after_col = r.1
+    }
+  }
+  lwg_assert_close(y6_after_col, y6_before, "row 6 stays stationary across section_pin collapse (kills M2)")
+
+  // 2. Click pinned section 0 again to re-insert rows 1 & 2 above anchor_foot:
+  // `next_tx` must rise by 2 * (36 + 12) = 96pt (144 -> 240), keeping row 6 stationary (kills M3).
+  action.v = 2
+  let pressed2 = t.press(150.0, 18.0)
+  debug_assert(pressed2, "press hit pinned section 0 for expand")
+  clock.v = clock.v + 16.0
+  t.frame(300.0, 220.0, now=clock.v)
+  lwg_assert_close(sc.drawn(t), 240.0, "section_pin expand shifts scroll back by exact 2*(36+12)=96pt (kills M3)")
+  let mut y6_after_exp = -999.0
+  for r in lwg_rows(t) {
+    if r.0 == 6 {
+      y6_after_exp = r.1
+    }
+  }
+  lwg_assert_close(y6_after_exp, y6_before, "row 6 stays stationary across section_pin expand (kills M3)")
+  t.dispose()
+}
