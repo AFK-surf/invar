@@ -179,6 +179,8 @@ test "liquid_segmented_node: solid mode, reduced_motion, rejected tap, and progr
     check_eq_i(t.drawn_glass().length(), 0, "rejected tap must keep 0 glass")
     k = k + 1
   }
+  // (past the time a late commit of that tap is still the tap's)
+  t.run_for(seg_late_tap_ms)
   seg_idx.set(1)
   t.draw()
   let mut k2 = 0
