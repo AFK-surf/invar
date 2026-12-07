@@ -138,6 +138,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** Its surface made: the streams' layers (StreamLayer) put under it, where it is the host's. */
     @Override
     public void surfaceCreated(android.view.SurfaceHolder holder) {
+        mail.resumeWait();
+        setPreserveEGLContextOnPause(true);
         pacer.resetContinuity(System.nanoTime());
         super.surfaceCreated(holder);
         if (Host.view == this) StreamLayer.parentFrom(this);
@@ -148,7 +150,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     public void surfaceDestroyed(android.view.SurfaceHolder holder) {
         glAlive = false;
         glSettling = false;
-        trimPending = true;
+        // Wake any GL thread blocked in mail.awaitFresh() and any logic thread blocked in glSync() BEFORE
+        // super.surfaceDestroyed(holder) synchronously waits for GLThread, preventing main-thread pause stalls.
+        // Queue trim() ahead of super.surfaceDestroyed(holder): GLSurfaceView's GLThread drains its event queue
+        // before detaching the EGL surface, freeing transient VRAM while the EGL context is still current.
+        mail.cancelWait();
+        abortGlSync();
+        trim();
         Native.surfaceGone();
         pacer.resetContinuity(0L);
         postToApp(pacer::surfaceReset);
@@ -162,6 +170,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         paused = true;
         glSettling = false;
         lastSettleNs = 0L;
+        mail.cancelWait();
+        abortGlSync();
         if (settleScheduled.getAndSet(false)) {
             Host.main.post(() -> Choreographer.getInstance().removeFrameCallback(settleVsync));
         }
@@ -171,7 +181,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         pacer.setImeMoving(false);
         pacer.resetContinuity(0L);
-        // queued before the GL thread pauses (it takes its queue first): its context still current there
+        // queued before the GL thread pauses (it takes its queue first): its context still current there if surface alive
         trim();
         if (!ONE && logic != null) {
             logic.post(this::closeHints);
@@ -184,6 +194,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** Its drawing resumed: ADPF session recreated before the first frame so PowerHAL raises uclamp promptly. */
     @Override
     public void onResume() {
+        mail.resumeWait();
+        setPreserveEGLContextOnPause(true);
         if (ONE) {
             pacer.resetContinuity(System.nanoTime());
             super.onResume();
@@ -223,6 +235,15 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 Native.trim();
             }
         });
+    }
+
+    /**
+     * Foreground critical memory pressure ({@code TRIM_MEMORY_RUNNING_CRITICAL}): trims transient GL caches now and
+     * disables EGL context preservation for the next {@code onPause()} cycle (GLThread reads this flag on pause).
+     */
+    void trimOnCriticalMemory() {
+        setPreserveEGLContextOnPause(false);
+        trim();
     }
 
     // ---- the app's thread ----
@@ -909,6 +930,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             MBText.upload(mail.takeGlyphs());
             Native.redraw();
         }
+        int mailDropped = mail.takeDropped();
+        // Zero glGetError() overhead on healthy frames: reads sticky allocation-site GL_OUT_OF_MEMORY flag only.
+        // On OOM, C already evicted glass/blur caches and armed a 15s solid-glass fallback via thermal_throttled().
+        if ((Native.takeGpuError() & 1) != 0) {
+            Native.trim();
+            Host.log("gl: GL_OUT_OF_MEMORY recovered via cache trim + solid glass");
+        }
         boolean settlingNow = Native.adaptiveSettling();
         glSettling = settlingNow;
         if (settlingNow && pacer.isPacedActive() && liftPending.compareAndSet(false, true)) {
@@ -935,11 +963,27 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         swapCpu0 = cpu0;
         swapCpuEnd = android.os.Debug.threadCpuTimeNanos();
         swapPaced = framePaced;
-        swapDropped = mail.takeDropped();
+        swapDropped = mailDropped;
         swapCtx = mine;
         swapHadApp = t.took;
         swapPending = true;
         queueEvent(afterSwap);
+    }
+
+    // Active glSync() monitor so surfaceDestroyed() / onPause() can immediately wake a blocked logic thread.
+    private static final Object glSyncLock = new Object();
+    private static Object activeGlSyncDone;
+    private static boolean[] activeGlSyncState;
+
+    private static void abortGlSync() {
+        synchronized (glSyncLock) {
+            if (activeGlSyncDone != null && activeGlSyncState != null) {
+                synchronized (activeGlSyncDone) {
+                    activeGlSyncState[1] = true;
+                    activeGlSyncDone.notifyAll();
+                }
+            }
+        }
     }
 
     /**
@@ -950,9 +994,18 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      */
     static boolean glSync() {
         MBView v = Host.view;
-        if (v == null || !v.glAlive || v.paused) return false;
+        if (v == null) return false;
         final Object done = new Object();
-        final boolean[] state = {false, false};  // ran, given up
+        final boolean[] state = {false, false};  // ran, given up / aborted
+        synchronized (glSyncLock) {
+            activeGlSyncDone = done;
+            activeGlSyncState = state;
+            if (!v.glAlive || v.paused) {
+                activeGlSyncDone = null;
+                activeGlSyncState = null;
+                return false;
+            }
+        }
         v.queueEvent(() -> {
             synchronized (done) {
                 if (state[1]) return;
@@ -975,17 +1028,26 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             }
             v.requestRender();
         });
-        synchronized (done) {
-            long until = System.nanoTime() + 2_000_000_000L;
-            for (long left = 2000; !state[0] && left > 0; left = (until - System.nanoTime()) / 1_000_000L) {
-                try {
-                    done.wait(left);
-                } catch (InterruptedException e) {
-                    break;
+        try {
+            synchronized (done) {
+                long until = System.nanoTime() + 2_000_000_000L;
+                for (long left = 2000; !state[0] && !state[1] && left > 0; left = (until - System.nanoTime()) / 1_000_000L) {
+                    try {
+                        done.wait(left);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                }
+                if (!state[0]) state[1] = true;
+                return state[0];
+            }
+        } finally {
+            synchronized (glSyncLock) {
+                if (activeGlSyncDone == done) {
+                    activeGlSyncDone = null;
+                    activeGlSyncState = null;
                 }
             }
-            if (!state[0]) state[1] = true;
-            return state[0];
         }
     }
 
