@@ -457,5 +457,6 @@ int32_t mb_host_thermal_throttled(void) {
                                                     mb_host_request_frame();
                                                   }];
   }
+  if (mb_render_gpu_unhealthy()) return 1;
   return thermal_now;
 }

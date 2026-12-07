@@ -15,6 +15,7 @@
 #include <strings.h>
 #include "linux.h"
 #include "linux_launch.h"
+#include "linux_spawn_env.h"
 #include "listen_api.h"
 
 extern GAppLaunchContext *mb_linux_launch_context(void);
@@ -224,7 +225,9 @@ static int mb_linux_login_spawn_browser(const char *browser, const char *url, vo
   char *u_copy = g_strdup(url);
   char *argv[] = {first, u_copy, NULL};
   GError *e = NULL;
-  int ok = g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &e) ? 1 : 0;
+  char **clean_env = mb_linux_clean_spawn_env();
+  int ok = g_spawn_async(NULL, argv, clean_env, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &e) ? 1 : 0;
+  g_strfreev(clean_env);
   if (!ok) {
     // (domain and code only, as on_login_url_done: a spawn error's message may carry the address it was given)
     char msg[160];

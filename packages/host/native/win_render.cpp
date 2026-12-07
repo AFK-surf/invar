@@ -102,7 +102,13 @@ static int dev_lost_streak = 0;
 static ULONGLONG dev_lost_until_ms = 0;
 static int is_offscreen_mode = 0;
 static int initial_device_is_warp = 0;
+static int using_warp_fallback = 0;
+static int hw_rebuild_fails = 0;
+static ULONGLONG warp_hw_probe_at_ms = 0;
 static int dev_rebuilding = 0;
+#ifdef MB_NO_MOONBIT_H
+static int (*test_hw_probe_fn)(void) = NULL;
+#endif
 static int device_lost_pending = 0;
 static ID3D11Query *finish_q;
 static ID3D11Device *finish_q_dev;
@@ -142,6 +148,20 @@ static void win_sleep_short_ms(int ms) {
 
 static double cached_refresh_ms = 0.0;
 static uint64_t cached_refresh_at_ms = 0;
+
+int mb_render_is_software_fallback(void) {
+  if (using_warp_fallback) return 1;
+  if (!dev && dev_lost_streak > 0) return 1;
+  return 0;
+}
+
+void mb_render_display_changed(void) {
+  cached_refresh_ms = 0.0;
+  cached_refresh_at_ms = 0;
+  if (using_warp_fallback) warp_hw_probe_at_ms = 0;
+}
+
+static int win_try_recover_hardware(void);
 
 static double win_refresh_period_ms(void) {
   uint64_t now = GetTickCount64();
@@ -7455,6 +7475,14 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
   // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
   mb_text_flush_ahead();
+  if (using_warp_fallback && !dev_rebuilding && dev &&
+      GetTickCount64() >= warp_hw_probe_at_ms && win_try_recover_hardware()) {
+    // Hardware GPU recovered and tore down/rebuilt the atlas & image SRVs: skip presenting `inst` built against the
+    // old atlas and let win_device_rebuild()'s mb_host_request_frame() paint a clean frame on the new device.
+    rw->last_presented = 0;
+    pace_owed = 0;
+    return 0;
+  }
   if (!dev || !ctx) {
     if (!win_device_rebuild()) {
       rw->last_presented = 0;
@@ -8112,6 +8140,7 @@ static int win_device_rebuild(void) {
   dev_rebuilding = 1;
   dev_lost_streak++;
   int rebuilt = 0;
+  int fell_back_to_warp = 0;
   if (is_offscreen_mode) {
     if (SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0)) && dev && ctx && make_pipeline()) {
       if (kinds_thread) {
@@ -8141,11 +8170,20 @@ static int win_device_rebuild(void) {
       rw = saved_rw;
     }
   } else {
-    bool made_dev = initial_device_is_warp ? SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0)) : make_hardware_device();
-    // If hardware device creation keeps failing (e.g. GPU driver uninstalled or eGPU unplugged), fall back to WARP
-    // after 3 failed attempts instead of leaving the window permanently black.
-    if (!made_dev && !initial_device_is_warp && dev_lost_streak >= 4) {
+    bool made_dev = false;
+    if (initial_device_is_warp) {
       made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+    } else if (hw_rebuild_fails >= 3) {
+      // Whole hardware rebuild failed 3 consecutive times (CreateDevice, pipeline, or swapchain): fall back to WARP
+      // instead of leaving the window permanently black, and arm a 60s hardware recovery probe.
+      made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+      if (made_dev) fell_back_to_warp = 1;
+    } else {
+      made_dev = make_hardware_device();
+      if (!made_dev && dev_lost_streak >= 4) {
+        made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+        if (made_dev) fell_back_to_warp = 1;
+      }
     }
     if (made_dev && dev && ctx) {
       IDXGIDevice1 *xdev = NULL;
@@ -8191,11 +8229,21 @@ static int win_device_rebuild(void) {
   }
   dev_rebuilding = 0;
   if (!rebuilt) {
+    if (!initial_device_is_warp && !fell_back_to_warp) hw_rebuild_fails++;
     win_device_teardown();
     uint64_t backoff = win_dev_backoff_ms(dev_lost_streak);
     dev_lost_until_ms = GetTickCount64() + backoff;
     mb_host_wake_after((double)backoff);
     return 0;
+  }
+  if (fell_back_to_warp) {
+    using_warp_fallback = 1;
+    hw_rebuild_fails = 0;
+    warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+  } else if (!initial_device_is_warp) {
+    using_warp_fallback = 0;
+    hw_rebuild_fails = 0;
+    warp_hw_probe_at_ms = 0;
   }
   dev_lost_streak = 0;
   dev_lost_until_ms = 0;
@@ -8204,6 +8252,40 @@ static int win_device_rebuild(void) {
   mb_stream_device_restored();
   mb_image_device_restored();
   mb_host_request_frame();
+  return 1;
+}
+
+static int win_try_recover_hardware(void) {
+  if (!using_warp_fallback || dev_rebuilding) return 0;
+  int probe_ok = 0;
+#ifdef MB_NO_MOONBIT_H
+  if (test_hw_probe_fn) {
+    probe_ok = test_hw_probe_fn();
+  } else
+#endif
+  {
+    if (initial_device_is_warp || is_offscreen_mode) return 0;
+    static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+    ID3D11Device *probe_dev = NULL;
+    ID3D11DeviceContext *probe_ctx = NULL;
+    HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3,
+                                   D3D11_SDK_VERSION, &probe_dev, NULL, &probe_ctx);
+    if (SUCCEEDED(hr) && probe_dev) probe_ok = 1;
+    if (probe_ctx) probe_ctx->Release();
+    if (probe_dev) probe_dev->Release();
+  }
+  if (!probe_ok) {
+    warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+    return 0;
+  }
+  // Hardware D3D11 is available again: tear down WARP and rebuild onto the hardware GPU cleanly.
+  using_warp_fallback = 0;
+  hw_rebuild_fails = 0;
+  warp_hw_probe_at_ms = 0;
+  dev_lost_streak = 0;
+  dev_lost_until_ms = 0;
+  win_device_teardown();
+  win_device_rebuild();
   return 1;
 }
 

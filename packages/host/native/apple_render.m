@@ -286,6 +286,9 @@ static MBGpuRetryState gpu_retry_state[MB_WINS];
 // Adaptive readback epoch kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
 // non-atomically zeroing the epoch under an in-flight Metal completion handler.
 static atomic_uint win_ad_rb_epoch[MB_WINS];
+// Monotonic per-slot close generation incremented ONLY by mb_render_forget() so Metal completion handlers can
+// distinguish a closed window slot from transient adaptive-readback resets (glass_free/memory_warning).
+static atomic_uint win_forget_epoch[MB_WINS];
 
 // A part said to differ added to `d`: past as many as it keeps, the last grown round it.
 static void dirty_add(MBDirty *d, double x, double y, double w, double h) {
@@ -6481,13 +6484,14 @@ static void trim_gpu_buffers(void) {
   os_unfair_lock_unlock(&present_mu);
 }
 
-// What window `wid` kept let go of, as it closes: bumps monotonic `win_ad_rb_epoch[wid]` (stored outside
-// MBRenderWin so `*w` reset never writes 0 under an in-flight completion handler), drains `present_q`, and cancels
-// pending retry callbacks without blocking the main thread on in-flight GPU work (Metal command buffers retain buffers).
+// What window `wid` kept let go of, as it closes: drains `present_q` first so no queued frame can encode with the new
+// epoch, then bumps monotonic `win_ad_rb_epoch[wid]` (stored outside MBRenderWin so `*w` reset never writes 0 under
+// an in-flight completion handler) and cancels pending retry callbacks without blocking the main thread on GPU work.
 void mb_render_forget(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
-  atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
   present_drain();
+  atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
+  atomic_fetch_add(&win_forget_epoch[wid], 1);
   os_unfair_lock_lock(&gpu_retry_mu);
   gpu_retry_state[wid].due_us = 0;
   gpu_retry_state[wid].gen++;
@@ -6568,10 +6572,48 @@ void mb_render_memory_warning(void) {
   trim_gpu_buffers();
 }
 
+#ifdef MB_RENDER_TEST_HOOKS
+static uint64_t gpu_unhealthy_window_us = 15000000ULL;
+#else
+static const uint64_t gpu_unhealthy_window_us = 15000000ULL;
+#endif
+static _Atomic uint64_t gpu_unhealthy_until_us = 0;
+static atomic_uint gpu_unhealthy_timer_gen = 0;
+
+static void gpu_mark_unhealthy(void) {
+  uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
+  uint64_t until_us = now_us + gpu_unhealthy_window_us;
+  uint64_t prev = atomic_load_explicit(&gpu_unhealthy_until_us, memory_order_relaxed);
+  while (until_us > prev &&
+         !atomic_compare_exchange_weak_explicit(&gpu_unhealthy_until_us, &prev, until_us, memory_order_relaxed,
+                                                memory_order_relaxed)) {}
+  unsigned tgen = atomic_fetch_add_explicit(&gpu_unhealthy_timer_gen, 1, memory_order_relaxed) + 1;
+  uint64_t delay_ns = (gpu_unhealthy_window_us + 50000ULL) * 1000ULL;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay_ns), dispatch_get_main_queue(), ^{
+    if (atomic_load_explicit(&gpu_unhealthy_timer_gen, memory_order_relaxed) != tgen) return;
+    if (atomic_load(&render_bg)) return;
+    uint64_t cur_us = (uint64_t)(CACurrentMediaTime() * 1e6);
+    uint64_t exp_us = atomic_load_explicit(&gpu_unhealthy_until_us, memory_order_relaxed);
+    if (exp_us > 0 && cur_us >= exp_us) {
+      atomic_store_explicit(&gpu_unhealthy_until_us, 0, memory_order_relaxed);
+      mb_host_gpu_failed();
+    }
+  });
+}
+
+int mb_render_gpu_unhealthy(void) {
+  uint64_t until_us = atomic_load_explicit(&gpu_unhealthy_until_us, memory_order_relaxed);
+  if (until_us == 0) return 0;
+  uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
+  return now_us < until_us ? 1 : 0;
+}
+
 void mb_render_foreground(void) {
   if (!atomic_exchange(&render_bg, 0)) return;
   present_drain();
   glass_forget();
+  atomic_store_explicit(&gpu_unhealthy_until_us, 0, memory_order_relaxed);
+  atomic_fetch_add_explicit(&gpu_unhealthy_timer_gen, 1, memory_order_relaxed);
   for (int i = 0; i < MB_WINS; i++) {
     atomic_store(&render_wins[i].gpu_fail_streak, 0);
     atomic_store(&render_wins[i].drop_streak, 0);
@@ -6632,6 +6674,7 @@ static void gpu_record_failure(MBRenderWin *win) {
   atomic_store(&win->gpu_failed, 1);
   atomic_store(&win->missed, 1);
   int streak = atomic_fetch_add(&win->gpu_fail_streak, 1) + 1;
+  gpu_mark_unhealthy();
   uint64_t delay_ms = gpu_backoff_delay_ms(streak);
   uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
   uint64_t until_us = now_us + delay_ms * 1000ULL;
@@ -6641,6 +6684,8 @@ static void gpu_record_failure(MBRenderWin *win) {
 }
 
 static void gpu_record_success(MBRenderWin *win) {
+  // Keep gpu_unhealthy_until_us active until its bounded window expires naturally (avoiding 1-frame solid->glass->OOM
+  // oscillation when a solid fallback frame succeeds only because glass textures were skipped).
   atomic_store(&win->gpu_fail_streak, 0);
   atomic_store(&win->gpu_backoff_until_us, 0);
 }
@@ -6683,6 +6728,7 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom) {
   atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
   if (release_permit && inflight) dispatch_semaphore_signal(inflight);
   int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
+  if (oom || ds >= 2) gpu_mark_unhealthy();
   gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   return 0;
 }
@@ -6816,11 +6862,13 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     slots_invalidate();
     atomic_store(&w->missed, 1);
     int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
+    gpu_mark_unhealthy();
     gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   } else if (!drawable) {
     slots_invalidate();
     atomic_store(&w->missed, 1);
     int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
+    if (ds >= 2) gpu_mark_unhealthy();
     gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   } else {
     atomic_store(&w->drop_streak, 0);
@@ -6831,12 +6879,16 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_win = NULL;
   __block dispatch_semaphore_t sem = inflight;
   MBRenderWin *win = w;
+  int cb_wid = (int)(w - render_wins);
+  unsigned cb_fep = (cb_wid >= 0 && cb_wid < MB_WINS) ? atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) : 0;
   [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+    int slot_alive = (cb_wid >= 0 && cb_wid < MB_WINS &&
+                      atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) == cb_fep);
     if (done.status != MTLCommandBufferStatusCompleted ||
         (ccb && ccb.status != MTLCommandBufferStatusCompleted)) {
-      gpu_record_failure(win);
+      if (slot_alive) gpu_record_failure(win);
     } else {
-      gpu_record_success(win);
+      if (slot_alive) gpu_record_success(win);
     }
     double g0 = ccb && ccb.GPUEndTime > ccb.GPUStartTime ? ccb.GPUEndTime - ccb.GPUStartTime : 0;
     double g1 = done.GPUEndTime > done.GPUStartTime ? done.GPUEndTime - done.GPUStartTime : 0;

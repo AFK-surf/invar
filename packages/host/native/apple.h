@@ -53,6 +53,9 @@ void mb_render_trim(void);
 void mb_render_background(void);
 void mb_render_foreground(void);
 void mb_render_memory_warning(void);
+// 1 while Metal is recovering from recent command-buffer errors or repeated OOM/drawable starvation (forces frame-1
+// solid-glass keep-alive via mb_host_thermal_throttled() and clears automatically on clean Metal completion).
+int mb_render_gpu_unhealthy(void);
 uint64_t mb_host_gpu_total_us(void);
 // Held picked files (Picked.held, > 16 MiB): chunked read, streaming SHA-256, and release/cleanup.
 int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len);
