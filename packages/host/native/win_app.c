@@ -1513,6 +1513,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
       }
       return 0;
+    case WM_DISPLAYCHANGE:
+      mb_render_display_changed();
+      ws->want_frame = 1;
+      break;
     case WM_DPICHANGED: {
       RECT *r = (RECT *)lp;
       SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
@@ -3206,8 +3210,9 @@ int32_t mb_host_screen_reader_on(void) {
   return win_sr_cached > 0 ? 1 : 0;
 }
 
-// (no heat of the machine Windows tells an app of: never slowed)
-int32_t mb_host_thermal_throttled(void) { return 0; }
+// No OS thermal throttling signal on Windows; returns 1 while running on emergency WARP software fallback or TDR
+// backoff so glass switches immediately to solid fill (keeping CPU WARP responsive until hardware GPU recovers).
+int32_t mb_host_thermal_throttled(void) { return mb_render_is_software_fallback(); }
 
 // The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: MBUI_PROBE's share of a CPU), in ms.
 double mb_host_cpu_ms(void) {

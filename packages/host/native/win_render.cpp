@@ -102,6 +102,8 @@ static int dev_lost_streak = 0;
 static ULONGLONG dev_lost_until_ms = 0;
 static int is_offscreen_mode = 0;
 static int initial_device_is_warp = 0;
+static int using_warp_fallback = 0;
+static ULONGLONG warp_hw_probe_at_ms = 0;
 static int dev_rebuilding = 0;
 static int device_lost_pending = 0;
 static ID3D11Query *finish_q;
@@ -142,6 +144,20 @@ static void win_sleep_short_ms(int ms) {
 
 static double cached_refresh_ms = 0.0;
 static uint64_t cached_refresh_at_ms = 0;
+
+int mb_render_is_software_fallback(void) {
+  if (using_warp_fallback) return 1;
+  if (!dev && dev_lost_streak > 0) return 1;
+  return 0;
+}
+
+void mb_render_display_changed(void) {
+  cached_refresh_ms = 0.0;
+  cached_refresh_at_ms = 0;
+  if (using_warp_fallback) warp_hw_probe_at_ms = 0;
+}
+
+static void win_try_recover_hardware(void);
 
 static double win_refresh_period_ms(void) {
   uint64_t now = GetTickCount64();
@@ -7455,6 +7471,10 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
   // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
   mb_text_flush_ahead();
+  if (using_warp_fallback && !is_offscreen_mode && !dev_rebuilding && dev &&
+      GetTickCount64() >= warp_hw_probe_at_ms) {
+    win_try_recover_hardware();
+  }
   if (!dev || !ctx) {
     if (!win_device_rebuild()) {
       rw->last_presented = 0;
@@ -8142,12 +8162,21 @@ static int win_device_rebuild(void) {
     }
   } else {
     bool made_dev = initial_device_is_warp ? SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0)) : make_hardware_device();
+    int fell_back_to_warp = 0;
     // If hardware device creation keeps failing (e.g. GPU driver uninstalled or eGPU unplugged), fall back to WARP
-    // after 3 failed attempts instead of leaving the window permanently black.
+    // after 3 failed attempts instead of leaving the window permanently black, and arm a 60s hardware recovery probe.
     if (!made_dev && !initial_device_is_warp && dev_lost_streak >= 4) {
       made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+      if (made_dev) fell_back_to_warp = 1;
     }
     if (made_dev && dev && ctx) {
+      if (fell_back_to_warp) {
+        using_warp_fallback = 1;
+        warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+      } else if (!initial_device_is_warp) {
+        using_warp_fallback = 0;
+        warp_hw_probe_at_ms = 0;
+      }
       IDXGIDevice1 *xdev = NULL;
       IDXGIAdapter *adapter = NULL;
       if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
@@ -8205,6 +8234,30 @@ static int win_device_rebuild(void) {
   mb_image_device_restored();
   mb_host_request_frame();
   return 1;
+}
+
+static void win_try_recover_hardware(void) {
+  if (!using_warp_fallback || initial_device_is_warp || is_offscreen_mode || dev_rebuilding) return;
+  static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+  ID3D11Device *probe_dev = NULL;
+  ID3D11DeviceContext *probe_ctx = NULL;
+  HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3,
+                                 D3D11_SDK_VERSION, &probe_dev, NULL, &probe_ctx);
+  if (FAILED(hr) || !probe_dev) {
+    if (probe_ctx) probe_ctx->Release();
+    if (probe_dev) probe_dev->Release();
+    warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+    return;
+  }
+  if (probe_ctx) probe_ctx->Release();
+  probe_dev->Release();
+  // Hardware D3D11 is available again: tear down WARP and rebuild onto the hardware GPU cleanly.
+  using_warp_fallback = 0;
+  warp_hw_probe_at_ms = 0;
+  dev_lost_streak = 0;
+  dev_lost_until_ms = 0;
+  win_device_teardown();
+  win_device_rebuild();
 }
 
 static void win_handle_device_lost(void) {

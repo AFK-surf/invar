@@ -525,6 +525,10 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   building_for = mb_now_ms();
   mb_cb.frame(w, h, ws->scale, now);
   building_for = prev_building;
+  if ((mb_render_take_gpu_error() & 1) != 0) {
+    linux_oom_solid_until_ns = linux_monotonic_ns() + 15000000000LL;
+    mb_render_trim();
+  }
   // (a scripted run's steps go by the first window's frames)
   if (win_active == 0) {
     frames_drawn++;
@@ -553,6 +557,49 @@ static void canvas_resized(int pw, int ph) {
   schedule();
 }
 
+static int64_t linux_oom_solid_until_ns = 0;
+
+static int64_t linux_monotonic_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+static int linux_sw_fallback(void) {
+  const char *v = getenv("INVAR_SW_FALLBACK");
+  return v && strcmp(v, "1") == 0;
+}
+
+// Re-execs the process once with Mesa software GLES3 (llvmpipe) if initial hardware GLES3 context creation fails.
+static void linux_try_software_reexec(const char *reason) {
+  if (linux_sw_fallback()) return;
+  const char *sw = getenv("LIBGL_ALWAYS_SOFTWARE");
+  if (sw && strcmp(sw, "1") == 0) return;
+  FILE *f = fopen("/proc/self/cmdline", "rb");
+  if (!f) return;
+  static char buf[65536];
+  size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  if (n == 0) return;
+  buf[n] = '\0';
+  char *argv[256];
+  int argc = 0;
+  for (size_t i = 0; i < n && argc < 255;) {
+    argv[argc++] = buf + i;
+    while (i < n && buf[i] != '\0') i++;
+    i++;
+  }
+  if (argc <= 0) return;
+  argv[argc] = NULL;
+  fprintf(stderr, "invar: hardware GLES3 context unavailable (%s); retrying with Mesa software renderer (llvmpipe)\n",
+          reason ? reason : "unknown");
+  fflush(stderr);
+  setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
+  setenv("LP_NUM_THREADS", "1", 1);
+  setenv("INVAR_SW_FALLBACK", "1", 1);
+  execv("/proc/self/exe", argv);
+}
+
 static int context_kept;  // the first's canvas given the context the windows beside it kept (canvas_context)
 static void on_realize(GtkWidget *w, gpointer data) {
   (void)data;
@@ -561,13 +608,19 @@ static void on_realize(GtkWidget *w, gpointer data) {
   win_use(0);
   gtk_gl_area_make_current(GTK_GL_AREA(w));
   GError *e = gtk_gl_area_get_error(GTK_GL_AREA(w));
+  static int gl_ever_setup = 0;
   if (e) {
-    fprintf(stderr, "mbui: no OpenGL ES 3 context: %s\n", e->message);
-    exit(1);
+    if (!gl_ever_setup) {
+      linux_try_software_reexec(e->message);
+      fprintf(stderr, "mbui: no OpenGL ES 3 context: %s\n", e->message);
+      exit(1);
+    }
+    fprintf(stderr, "mbui: OpenGL ES 3 context unavailable on re-realize: %s\n", e->message);
+    win_put_back(back);
+    return;
   }
   // (the first's canvas realized again on the context the windows beside it kept: what was made in it stands)
   if (!context_kept) {
-    static int gl_ever_setup = 0;
     mb_render_setup();
     if (gl_ever_setup && outside_cb) outside_cb(MB_OUTSIDE_GPU_RESET, 0, 0);
     gl_ever_setup = 1;
@@ -2416,8 +2469,12 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 
 int32_t mb_host_reduce_transparency(void) { return 0; }
 int32_t mb_host_increase_contrast(void) { return 0; }
-// (no heat of the machine an app is told of here: never slowed)
-int32_t mb_host_thermal_throttled(void) { return 0; }
+// Returns 1 when running on emergency software GLES3 fallback (INVAR_SW_FALLBACK=1) or during 15s post-OOM recovery
+// so glass switches immediately to solid fill (zero effect on normal hardware or CI llvmpipe renders).
+int32_t mb_host_thermal_throttled(void) {
+  if (linux_sw_fallback()) return 1;
+  return (linux_oom_solid_until_ns > 0 && linux_monotonic_ns() < linux_oom_solid_until_ns) ? 1 : 0;
+}
 
 double mb_host_gpu_ms(void) { return -1; }
 

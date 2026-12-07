@@ -2585,6 +2585,20 @@ int main(void) {
     if (h1) DestroyWindow(h1);
   }
 
+  // 25. Wave G6 regression: software-fallback keep-alive flag & display-change hardware recovery trigger.
+  {
+    CHECK(mb_render_is_software_fallback() == 0);
+    using_warp_fallback = 1;
+    warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+    cached_refresh_ms = 8.33;
+    CHECK(mb_render_is_software_fallback() == 1);
+    mb_render_display_changed();
+    CHECK(cached_refresh_ms == 0.0);
+    CHECK(warp_hw_probe_at_ms == 0);
+    using_warp_fallback = 0;
+    CHECK(mb_render_is_software_fallback() == 0);
+  }
+
   if (failed) return 1;
   printf("win_vbuf: ok\n");
   return 0;

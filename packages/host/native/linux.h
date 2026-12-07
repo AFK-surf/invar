@@ -48,6 +48,7 @@ void mb_render_forget(int wid);
 // What drawing holds beyond its frames given back (no window of the run's on the screen; the context current): glass's
 // textures, the read back's framebuffer (gles_render.h). Made again as a frame needs them.
 void mb_render_trim(void);
+int mb_render_take_gpu_error(void);
 // the frame presented last drawn again and written as a PNG: 1 when written
 int mb_render_snapshot(const char *path);
 // a glyph's picture put in its atlas (colour: the colour glyphs' RGBA one, else the words' one byte a pixel), uploaded

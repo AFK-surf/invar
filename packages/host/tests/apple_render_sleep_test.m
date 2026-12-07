@@ -910,6 +910,31 @@ int main(void) {
       printf("apple_render_sleep_test: wave_g5_trim_and_forget_ad_rb_epoch ok (reclaimed=%.1f KB -> 0 KB)\n",
              (double)gpu_before / 1024.0);
     }
+
+    // 11. Wave G6 emergency solid-glass keep-alive signal (mb_render_gpu_unhealthy) & auto-recovery:
+    {
+      CHECK(mb_render_gpu_unhealthy() == 0);
+      // Metal command-buffer failure arms unhealthy keep-alive immediately on frame 1.
+      gpu_record_failure(rw);
+      CHECK(mb_render_gpu_unhealthy() == 1);
+      // Clean completion clears unhealthy state automatically.
+      atomic_store(&rw->drop_streak, 0);
+      gpu_record_success(rw);
+      CHECK(mb_render_gpu_unhealthy() == 0);
+      // Persistent OOM drop arms unhealthy keep-alive immediately, then a clean frame clears it.
+      mb_test_fail_alloc = -1;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(mb_render_gpu_unhealthy() == 1);
+      mb_test_fail_alloc = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(mb_render_gpu_unhealthy() == 0);
+    }
+    printf("apple_render_sleep_test: wave_g6_gpu_unhealthy_keepalive_and_recovery ok\n");
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;
