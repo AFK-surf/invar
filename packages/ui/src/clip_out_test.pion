@@ -315,3 +315,163 @@ test "ui: View::clip_out alone (no clip, ring, lens nor glass) closes before its
   cou_check(cut_b == 0, "the sibling drawn after a clip-out-only node must not carry its hole, got \{cut_b}")
   t.dispose()
 }
+
+test "ui: View::clip_out(Live::By) toggling Some -> None -> Some(B) -> None clears descendant cutout in incremental frames" {
+  let cutout : signals::Signal[Option[(Double, Double, Double, Double, Double)]] =
+    signals::signal(Some((10.0, 10.0, 80.0, 60.0, 12.0)))
+  let shift_x : signals::Signal[Double] = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(parent) {
+      parent
+        .width(view::Live::Is(Some(140.0)))
+        .height(view::Live::Is(Some(90.0)))
+        .offset(view::Live::By(fn() { (shift_x.get(), 0.0) }))
+        .clip_out(view::Live::By(fn() { cutout.get() }))
+      parent.box(fn(inner) {
+        inner.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+        inner.box(fn(child) {
+          child
+            .width(view::Live::Is(Some(60.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .ground(view::Live::Is(rgba(220, 40, 40, 255)))
+            |> ignore
+        }) |> ignore
+        inner.box(fn(badge) {
+          badge
+            .width(view::Live::Is(Some(40.0)))
+            .height(view::Live::Is(Some(24.0)))
+            .ground(view::Live::Is(rgba(40, 180, 40, 255)))
+            .words(view::Live::Is("Hi"))
+            |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=140.0)
+  // Run multiple frames so ride_kept / steady-state paint caches would warm up if unguarded.
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  let c1 = g()
+  let mut has_cut1 = false
+  for k in 0..<c1.ninst {
+    let b = k * inst_size
+    if c1.inst[b + 5] == 0.0f && c1.inst[b + 44] < 0.0f {
+      has_cut1 = true
+    }
+  }
+  cou_check(has_cut1, "child under active clip_out must carry negative orc")
+  // Toggle Some -> None: must clear slot 40..47 on every descendant instance immediately.
+  cutout.set(Option::None)
+  t.frame(ms=16.0)
+  let c2 = g()
+  for k in 0..<c2.ninst {
+    let b = k * inst_size
+    cou_check(
+      c2.inst[b + 40] == 0.0f && c2.inst[b + 44] == 0.0f,
+      "child after clip_out -> None must clear slot 40/44, got \{c2.inst[b + 40]} / \{c2.inst[b + 44]}",
+    )
+  }
+  // Warm ride_kept while clip_out is None, then toggle None -> Some(A) -> Some(B) -> move -> None.
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  cutout.set(Some((12.0, 12.0, 70.0, 50.0, 8.0)))
+  t.frame(ms=16.0)
+  let c3 = g()
+  let mut has_cut3 = false
+  for k in 0..<c3.ninst {
+    let b = k * inst_size
+    if c3.inst[b + 5] == 0.0f && c3.inst[b + 40] == 12.0f && c3.inst[b + 44] == -8.0f {
+      has_cut3 = true
+    }
+  }
+  cou_check(has_cut3, "child after None -> Some(A) clip_out must apply cutout [12, r=-8]")
+  // Update Some(A) -> Some(B) with new rect & radius.
+  cutout.set(Some((20.0, 14.0, 64.0, 44.0, 10.0)))
+  t.frame(ms=16.0)
+  let c4 = g()
+  let mut has_cut4 = false
+  for k in 0..<c4.ninst {
+    let b = k * inst_size
+    if c4.inst[b + 5] == 0.0f && c4.inst[b + 44] < 0.0f {
+      cou_check(
+        c4.inst[b + 40] == 20.0f && c4.inst[b + 44] == -10.0f,
+        "child after Some(A) -> Some(B) must update cutout to [20, r=-10], got \{c4.inst[b + 40]} / \{c4.inst[b + 44]}",
+      )
+      has_cut4 = true
+    }
+  }
+  cou_check(has_cut4, "child under Some(B) must carry updated cutout")
+  // Shift ancestor while clip_out is active: screen-space cutout must follow dx=+15.
+  shift_x.set(15.0)
+  t.frame(ms=16.0)
+  let c5 = g()
+  let mut has_cut5 = false
+  for k in 0..<c5.ninst {
+    let b = k * inst_size
+    if c5.inst[b + 5] == 0.0f && c5.inst[b + 44] < 0.0f {
+      cou_check(
+        c5.inst[b + 40] == 35.0f && c5.inst[b + 44] == -10.0f,
+        "shifted ancestor cutout must move to x=35, got \{c5.inst[b + 40]}",
+      )
+      has_cut5 = true
+    }
+  }
+  cou_check(has_cut5, "shifted child under active clip_out must carry shifted cutout")
+  // Clear again -> None.
+  cutout.set(Option::None)
+  t.frame(ms=16.0)
+  let c6 = g()
+  for k in 0..<c6.ninst {
+    let b = k * inst_size
+    cou_check(
+      c6.inst[b + 40] == 0.0f && c6.inst[b + 44] == 0.0f,
+      "child after second clip_out -> None must clear slot 40/44, got \{c6.inst[b + 40]} / \{c6.inst[b + 44]}",
+    )
+  }
+  t.dispose()
+}
+
+test "ui: View::clip_out inside a steady-state Riding holder spoils outer cache cleanly" {
+  let cutout : signals::Signal[Option[(Double, Double, Double, Double, Double)]] =
+    signals::signal(Some((4.0, 4.0, 50.0, 30.0, 6.0)))
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(outer) {
+      outer.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(100.0)))
+      outer.box(fn(sibling) {
+        sibling
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(20.0)))
+          .ground(view::Live::Is(rgba(80, 80, 220, 255)))
+          |> ignore
+      }) |> ignore
+      outer.box(fn(holder) {
+        holder
+          .width(view::Live::Is(Some(100.0)))
+          .height(view::Live::Is(Some(60.0)))
+          .clip_out(view::Live::By(fn() { cutout.get() }))
+        holder.box(fn(fill) {
+          fill
+            .width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .ground(view::Live::Is(rgba(220, 80, 40, 255)))
+            |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=200.0, h=140.0)
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  cutout.set(Option::None)
+  t.frame(ms=16.0)
+  let c = g()
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    cou_check(
+      c.inst[b + 40] == 0.0f && c.inst[b + 44] == 0.0f,
+      "outer Riding holder must not replay stale clip_out after Some -> None, got \{c.inst[b + 40]} / \{c.inst[b + 44]}",
+    )
+  }
+  t.dispose()
+}
