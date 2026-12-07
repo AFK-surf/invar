@@ -38,7 +38,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
   let width = match width { Some(v) => v, None => toggle_w }
   let height = match height { Some(v) => v, None => toggle_h }
   let finger_only_lens = finger_only_lens.unwrap_or(false)
-  let controlled = controlled.unwrap_or(false)
+  let controlled = controlled.unwrap_or(true)
 
   let pad = toggle_pad
   let th = dmax(4.0, height - 2.0 * pad)
@@ -79,7 +79,11 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       pressing_here.v = false
       did_drag.v = false
       lifted_before_press.v = false
-      let orig = if signals::untracked(on) { 1.0 } else { 0.0 }
+      let orig = if controlled {
+        if signals::untracked(on) { 1.0 } else { 0.0 }
+      } else {
+        from_fraction.v
+      }
       fraction.v = orig
       from_fraction.v = orig
       if no_lens() {
@@ -163,13 +167,17 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
             return
           }
           let dx = d.wx - from_x.v
-          if dx != 0.0 || d.kind == .Down {
+          let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+          if !did_drag.v && ((next - from_fraction.v).abs() * drag_dist > ui::touch_slop() || dx.abs() >= drag_dist * 0.5) {
             did_drag.v = true
+          }
+          if !did_drag.v {
+            return
           }
           if !no_lens() && !dd.pressing() {
             dd.press()
           }
-          fraction.v = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+          fraction.v = next
           if no_lens() {
             dd.slide_to(fraction.v)
           } else {
@@ -179,14 +187,20 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
         view::DragIs::Up =>
         if pressing_here.v {
           let dx = d.wx - from_x.v
-          if !did_drag.v && dx.abs() <= ui::touch_slop() {
-            cancel_to_authority()
+          let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+          if !did_drag.v && dx.abs() >= drag_dist * 0.5 {
+            did_drag.v = true
+          }
+          if !did_drag.v {
+            if v.finger_target(d.wx, d.wy) {
+              pressing_here.v = false
+              stopped()
+            } else {
+              cancel_to_authority()
+            }
           } else {
             pressing_here.v = false
-            if dx != 0.0 || did_drag.v {
-              did_drag.v = true
-              fraction.v = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
-            }
+            fraction.v = next
             stopped()
           }
         }

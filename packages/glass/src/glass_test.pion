@@ -739,3 +739,73 @@ test "liquid_toggle_node mouse press and tap lift lens when !no_lens(), while fi
   t2.dispose()
   set_dark(None)
 }
+
+test "liquid_toggle_node vertical slip inside hit target still toggles while slide-away cancels" {
+  let on = signals::signal(false)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.35)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_toggle_node(page, fn() { on.get() }, fn(v : Bool) { on.set(v) }, fn() { "Slip Switch" }, drag=dd)
+  })
+  t.run_for(glass_test_settle_ms)
+  let r = t.get(view::Role::Switch, label="Slip Switch").rect
+  let cx = r.0 + r.2 / 2.0
+  let cy = r.1 + r.3 / 2.0
+  // Pure vertical slip (+8pt > 6pt slop) staying inside toggle -> toggles ON.
+  t.drag(cx, cy - 4.0, cx, cy + 4.0)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "pure vertical slip inside toggle must toggle on")
+  // Vertical slip (+8pt) + 1pt horizontal jitter inside toggle -> toggles OFF.
+  t.drag(cx, cy - 4.0, cx + 1.0, cy + 4.0)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), false, "vertical slip + 1pt horizontal jitter inside toggle must toggle off")
+  // Slide far away vertically (+50pt) outside toggle -> cancels cleanly.
+  t.drag(cx, cy, cx + 1.0, cy + 50.0)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), false, "vertical slide-away outside toggle must cancel")
+  check_eq_b(dd.pressing(), false, "cancelled slide-away must release lens")
+  // Short horizontal drag (-7pt > 6pt slop, under half of 22pt) when ON -> stays ON.
+  t.tap(cx, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "tap turns on before short horizontal drag")
+  t.drag(cx, cy, cx - 7.0, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "short horizontal drag under half must keep toggle on")
+  // Deliberate clamped-end drag (+20pt right while ON) stays ON.
+  t.drag(r.0 + 6.0, cy, r.0 + 26.0, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "deliberate +20pt right drag while ON must keep toggle on")
+  // Clamped-direction right micro-slip (+9pt < half while ON, inside switch) -> toggles OFF.
+  t.drag(cx - 6.0, cy, cx + 3.0, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), false, "clamped-direction right micro-slip while ON must toggle off")
+  // Deliberate clamped-end drag (-16pt left while OFF) stays OFF.
+  t.drag(r.0 + r.2 - 6.0, cy, r.0 + r.2 - 22.0, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), false, "deliberate -16pt left drag while OFF must keep toggle off")
+  // Fast single-shot Down -> Up click with +8pt horizontal slip (< half, no Moved frames) inside switch -> toggles ON.
+  t.press_at(cx - 4.0, cy)
+  t.release(cx + 4.0, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "fast single-shot click with +8pt horizontal slip inside toggle must toggle on")
+  t.dispose()
+  // Default controlled=true async switch rolls back cleanly without permanent desync.
+  let auth = signals::signal(false)
+  let calls = signals::ref_new(0)
+  let dd_a = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.35)
+  let ta = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_toggle_node(page, fn() { auth.get() }, fn(v : Bool) { if v { calls.v = calls.v + 1 } }, fn() { "Async Switch" }, drag=dd_a)
+  })
+  ta.run_for(glass_test_settle_ms)
+  let ra = ta.get(view::Role::Switch, label="Async Switch").rect
+  ta.tap(ra.0 + ra.2 / 2.0, ra.1 + ra.3 / 2.0)
+  ta.run_for(glass_test_settle_ms)
+  check_eq_b(calls.v == 1 && dd_a.target() < 0.01, true, "default controlled async tap rolls back cleanly")
+  ta.tap(ra.0 + ra.2 / 2.0, ra.1 + ra.3 / 2.0)
+  ta.run_for(glass_test_settle_ms)
+  check_eq_b(calls.v == 2 && dd_a.target() < 0.01, true, "second async tap still fires on_change(true)")
+  auth.set(true)
+  ta.run_for(glass_test_settle_ms)
+  check_eq_b(dd_a.target() > 0.99, true, "async authority commit slides toggle to on")
+  ta.dispose()
+  set_dark(None)
+}

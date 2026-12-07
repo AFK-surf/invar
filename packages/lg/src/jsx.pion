@@ -345,6 +345,7 @@ pub fn Toggle(
   label_by? : () -> String,
   into disabled~ : view::Live[Bool] = .Is(false),
   disabled_by? : () -> Bool,
+  controlled~ : Bool = true,
   drag? : DampedDrag,
   loc~ : String = "",
 ) -> view::View {
@@ -352,8 +353,8 @@ pub fn Toggle(
   let lbl = live_getter(label, label_by)
   let dis = live_getter(disabled, disabled_by)
   match drag {
-    Some(d) => liquid_toggle_node(parent, on_f, on_change, lbl, disabled=dis, drag=d, loc=loc)
-    None => liquid_toggle_node(parent, on_f, on_change, lbl, disabled=dis, loc=loc)
+    Some(d) => liquid_toggle_node(parent, on_f, on_change, lbl, disabled=dis, controlled=controlled, drag=d, loc=loc)
+    None => liquid_toggle_node(parent, on_f, on_change, lbl, disabled=dis, controlled=controlled, loc=loc)
   }
 }
 

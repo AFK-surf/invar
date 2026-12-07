@@ -17,6 +17,7 @@ pub fn liquid_toggle_node(
   track_color? : () -> Int64,
   on_color? : () -> Int64,
   finger_only_lens~ : Bool = false,
+  controlled~ : Bool = true,
   drag? : DampedDrag,
   loc~ : String = "",
 ) -> view::View {
@@ -35,10 +36,12 @@ pub fn liquid_toggle_node(
   }
   let fraction = fref(if was_on { 1.0 } else { 0.0 })
   let did_drag = ui::ref_new(false)
+  let pressing_here = ui::ref_new(false)
   let lens_lifted = ui::ref_new(false)
   let lifted_before_press = ui::ref_new(false)
   let holding : signals::Signal[Bool] = signals::signal(false)
-  let last_x = fref(0.0)
+  let from_x = fref(0.0)
+  let from_fraction = fref(if was_on { 1.0 } else { 0.0 })
   headless::toggle(loc=loc, parent, headless::ToggleKind::Switch, label, on, turn, disabled=disabled, fn(v : view::View, sw : headless::Toggle) -> Unit {
     dd.attach(v)
     let no_lens = fn() -> Bool {
@@ -70,90 +73,139 @@ pub fn liquid_toggle_node(
         dd.slide_to(target)
       }
     })
+    let cancel_to_authority = fn() -> Unit {
+      pressing_here.v = false
+      did_drag.v = false
+      lifted_before_press.v = false
+      let was_lifted = lens_lifted.v
+      lens_lifted.v = false
+      holding.set(false)
+      let orig = if controlled {
+        if signals::untracked(on) { 1.0 } else { 0.0 }
+      } else {
+        from_fraction.v
+      }
+      fraction.v = orig
+      from_fraction.v = orig
+      if no_lens() {
+        dd.drop_lens()
+        dd.slide_to(orig)
+      } else if was_lifted {
+        dd.settle_to(orig, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+      } else {
+        dd.slide_to(orig)
+      }
+    }
     let stopped = fn() -> Unit {
       let prev = signals::untracked(on)
       let was_lifted = lens_lifted.v
       let was_drag = did_drag.v
       let was_already_lifted = lifted_before_press.v
+      let requested = if was_drag { fraction.v >= 0.5 } else { !prev }
+      pressing_here.v = false
       lens_lifted.v = false
       did_drag.v = false
       lifted_before_press.v = false
       holding.set(false)
-      if was_drag {
-        fraction.v = if dd.target() >= 0.5 { 1.0 } else { 0.0 }
-      } else {
-        fraction.v = if prev { 0.0 } else { 1.0 }
+      if requested != prev {
+        turn(requested)
       }
-      let cur : Double = fraction.v
-      let now = cur >= 0.5
-      if now != prev {
-        turn(now)
+      if !v.alive() {
+        return
       }
+      let after = signals::untracked(on)
+      let settled = if after != prev || controlled { after } else { requested }
+      let target = if settled { 1.0 } else { 0.0 }
+      fraction.v = target
       if no_lens() {
         dd.drop_lens()
-        dd.slide_to(cur)
+        dd.slide_to(target)
       } else if !was_lifted {
-        dd.slide_to(cur)
+        dd.slide_to(target)
       } else {
-        dd.settle_to(cur, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
-        if !was_drag && !was_already_lifted && now != prev && dd.pressing() {
-          let dir = if now { 1.0 } else { -1.0 }
+        dd.settle_to(target, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+        if !was_drag && !was_already_lifted && settled != prev && dd.pressing() && !ui::reduced_motion() {
+          let dir = if settled { 1.0 } else { -1.0 }
           dd.launch_jelly(dir * 240.0)
         }
       }
     }
     v.gesture(
-      drag_dist * 0.25,
+      ui::touch_slop(),
       press=fn(d : view::Drag) -> Unit {
         if sw.disabled() {
           return
         }
-        last_x.v = d.wx
+        pressing_here.v = true
+        from_x.v = d.wx
+        from_fraction.v = fraction.v
+        did_drag.v = false
         lifted_before_press.v = dd.pressing() || dd.pressed_now() > lg_lens_alpha_floor
         lift_lens()
       },
       tap=fn(_d : view::Drag) -> Unit {
-        if !sw.disabled() {
-          stopped()
+        if !pressing_here.v {
+          return
         }
+        if sw.disabled() {
+          cancel_to_authority()
+          return
+        }
+        stopped()
       },
       drag=fn(d : view::Drag) -> Unit {
+        if d.kind == .Off {
+          if pressing_here.v {
+            cancel_to_authority()
+          }
+          return
+        }
         if sw.disabled() {
+          if pressing_here.v && d.kind == .Up {
+            cancel_to_authority()
+          }
           return
         }
         match d.kind {
           Down | Moved => {
-            lift_lens()
-            let dx = d.wx - last_x.v
-            last_x.v = d.wx
-            if dx != 0.0 {
+            if !pressing_here.v {
+              return
+            }
+            let dx = d.wx - from_x.v
+            let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+            if !did_drag.v && ((next - from_fraction.v).abs() * drag_dist > ui::touch_slop() || dx.abs() >= drag_dist * 0.5) {
               did_drag.v = true
             }
-            fraction.v = clamp(fraction.v + dx / drag_dist, 0.0, 1.0)
+            if !did_drag.v {
+              return
+            }
+            lift_lens()
+            fraction.v = next
             if no_lens() {
               dd.slide_to(fraction.v)
             } else {
               dd.update_value(fraction.v)
             }
           }
-          Up => stopped()
-          Off => {
-            did_drag.v = false
-            lifted_before_press.v = false
-            let was_lifted = lens_lifted.v
-            lens_lifted.v = false
-            holding.set(false)
-            let orig = if signals::untracked(on) { 1.0 } else { 0.0 }
-            fraction.v = orig
-            if no_lens() {
-              dd.drop_lens()
-              dd.slide_to(orig)
-            } else if was_lifted {
-              dd.settle_to(orig, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+          Up =>
+          if pressing_here.v {
+            let dx = d.wx - from_x.v
+            let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+            if !did_drag.v && dx.abs() >= drag_dist * 0.5 {
+              did_drag.v = true
+            }
+            if !did_drag.v {
+              if v.finger_target(d.wx, d.wy) {
+                stopped()
+              } else {
+                cancel_to_authority()
+              }
             } else {
-              dd.slide_to(orig)
+              fraction.v = next
+              stopped()
             }
           }
+          Off => ()
         }
       },
     )
