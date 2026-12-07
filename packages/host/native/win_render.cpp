@@ -3318,6 +3318,21 @@ int mb_render_init(void *hwnd) {
     return 0;
   }
   flip_chain = 1;
+  if (!hwnd) {
+    // Embed host mode: initialize shared D3D11 device, DXGI factory, optional
+    // DirectComposition device, and pipelines without creating a slot-0 swap chain.
+    const wchar_t *no_dc = mb_win_env(L"MBUI_NO_DCOMP");
+    if (!(no_dc && *no_dc && *no_dc != L'0') && !dcomp) {
+      (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
+    }
+    adapter->Release();
+    xdev->Release();
+    if (!warm && !make_pipeline()) {
+      win_device_teardown();
+      return 0;
+    }
+    return 1;
+  }
   target_hwnd = (HWND)hwnd;
   if (make_composed(xdev, (HWND)hwnd)) {
     // the composition's swap chain, made at the window's size (its first buffers' view: at the first frame's size)
@@ -3359,11 +3374,12 @@ int mb_render_open(int wid, void *hwnd) {
   rw = &render_wins[wid];
   render_win_fresh(rw);
   target_hwnd = (HWND)hwnd;
-  int ok;
+  int ok = 0;
   if (dcomp) {
     ok = make_composed(NULL, (HWND)hwnd);
     if (ok) fb_w = fb_h = 0;
-  } else {
+  }
+  if (!ok) {
     ok = make_own_chain((HWND)hwnd);
   }
   if (ok) dxgi_factory->MakeWindowAssociation((HWND)hwnd, DXGI_MWA_NO_ALT_ENTER);

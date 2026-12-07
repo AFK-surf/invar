@@ -254,13 +254,16 @@ extern int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, d
 
 extern void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,
                         mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text);
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
 extern void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
                            mb_key_fn key, mb_text_fn text);
-extern int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg);
+extern int32_t mb_embed_attach(void *parent_view, int32_t clear_bg);
 extern void mb_embed_detach(int32_t wid);
 extern void *mb_embed_view(int32_t wid);
 extern void *mb_embed_container(int32_t wid);
+#endif
+#if defined(_WIN32)
+extern void mb_embed_tick(void);
 #endif
 extern void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 extern void mb_host_wake_now(void);
@@ -581,7 +584,7 @@ void pion_host_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn
                            mb_key_fn key, pion_text_cb_fn text_cb) {
   pion_offscreen_active = 0;
   pion_text_cb = text_cb;
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
   mb_embed_start(frame, pointer, wheel, key, pion_text_trampoline);
 #else
   (void)frame; (void)pointer; (void)wheel; (void)key;
@@ -589,7 +592,7 @@ void pion_host_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn
 }
 
 int32_t pion_host_embed_attach(void *parent_view, int32_t clear_bg) {
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
   return mb_embed_attach(parent_view, clear_bg);
 #else
   (void)parent_view; (void)clear_bg;
@@ -598,7 +601,7 @@ int32_t pion_host_embed_attach(void *parent_view, int32_t clear_bg) {
 }
 
 void pion_host_embed_detach(int32_t wid) {
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
   mb_embed_detach(wid);
 #else
   (void)wid;
@@ -606,7 +609,7 @@ void pion_host_embed_detach(int32_t wid) {
 }
 
 void *pion_host_embed_view(int32_t wid) {
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
   return mb_embed_view(wid);
 #else
   (void)wid;
@@ -615,7 +618,7 @@ void *pion_host_embed_view(int32_t wid) {
 }
 
 void *pion_host_embed_container(int32_t wid) {
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
   return mb_embed_container(wid);
 #else
   (void)wid;
@@ -624,7 +627,9 @@ void *pion_host_embed_container(int32_t wid) {
 }
 
 void pion_host_embed_tick(void) {
-  // macOS CADisplayLink runs natively on the host NSRunLoop; Windows pumps frames here.
+#if defined(_WIN32)
+  mb_embed_tick();
+#endif
 }
 
 // ---- Text & Glyph Atlas bridges ----
