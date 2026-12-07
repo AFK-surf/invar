@@ -961,11 +961,30 @@ int main(void) {
       CHECK(atomic_load(&gpu_retry_calls) > calls_before_exp);
 
       // 11c. P1-2 regression: closed slot's stale gpu_fail_streak after mb_render_forget(1) must NEVER permanently
-      // keep the app in unhealthy=1 once the timed window expires.
+      // keep the app in unhealthy=1 once the timed window expires, and win_forget_epoch[1] bumps strictly on forget.
+      unsigned fep1_before = atomic_load(&win_forget_epoch[1]);
+      unsigned fep0_before = atomic_load(&win_forget_epoch[0]);
       mb_render_forget(1);
+      CHECK(atomic_load(&win_forget_epoch[1]) == fep1_before + 1);
+      CHECK(atomic_load(&win_forget_epoch[0]) == fep0_before);
       atomic_store(&render_wins[1].gpu_fail_streak, 1);
       CHECK(mb_render_gpu_unhealthy() == 0);
       atomic_store(&render_wins[1].gpu_fail_streak, 0);
+
+      // 11d. R2 P1-1 regression: memory_warning() increments win_ad_rb_epoch[0] via glass_free(), but MUST NOT bump
+      // win_forget_epoch[0] or drop the Metal completion handler of an open window!
+      unsigned adep0_before = atomic_load(&win_ad_rb_epoch[0]);
+      fep0_before = atomic_load(&win_forget_epoch[0]);
+      atomic_store(&render_wins[0].gpu_fail_streak, 2);
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      mb_render_memory_warning();
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(atomic_load(&win_ad_rb_epoch[0]) > adep0_before);
+      CHECK(atomic_load(&win_forget_epoch[0]) == fep0_before);
+      CHECK(atomic_load(&render_wins[0].gpu_fail_streak) == 0);
 
       gpu_backoff_base_ms = sv_base_ms;
       gpu_unhealthy_window_us = sv_win_us;

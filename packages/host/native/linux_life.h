@@ -290,7 +290,9 @@ static int notice_settings(void) {
       if (pass == 0 && !(now && strstr(now, ways[i].desktop))) continue;
       char *path = g_find_program_in_path(ways[i].program);
       char *argv[] = {path, (char *)ways[i].page, NULL};
-      gboolean ok = path && g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
+      char **clean_env = path ? mb_linux_clean_spawn_env() : NULL;
+      gboolean ok = path && g_spawn_async(NULL, argv, clean_env, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
+      g_strfreev(clean_env);
       g_free(path);
       if (ok) return 1;
     }

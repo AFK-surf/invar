@@ -286,6 +286,9 @@ static MBGpuRetryState gpu_retry_state[MB_WINS];
 // Adaptive readback epoch kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
 // non-atomically zeroing the epoch under an in-flight Metal completion handler.
 static atomic_uint win_ad_rb_epoch[MB_WINS];
+// Monotonic per-slot close generation incremented ONLY by mb_render_forget() so Metal completion handlers can
+// distinguish a closed window slot from transient adaptive-readback resets (glass_free/memory_warning).
+static atomic_uint win_forget_epoch[MB_WINS];
 
 // A part said to differ added to `d`: past as many as it keeps, the last grown round it.
 static void dirty_add(MBDirty *d, double x, double y, double w, double h) {
@@ -6488,6 +6491,7 @@ void mb_render_forget(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
   present_drain();
   atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
+  atomic_fetch_add(&win_forget_epoch[wid], 1);
   os_unfair_lock_lock(&gpu_retry_mu);
   gpu_retry_state[wid].due_us = 0;
   gpu_retry_state[wid].gen++;
@@ -6876,10 +6880,10 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   __block dispatch_semaphore_t sem = inflight;
   MBRenderWin *win = w;
   int cb_wid = (int)(w - render_wins);
-  unsigned cb_ep = (cb_wid >= 0 && cb_wid < MB_WINS) ? atomic_load_explicit(&win_ad_rb_epoch[cb_wid], memory_order_relaxed) : 0;
+  unsigned cb_fep = (cb_wid >= 0 && cb_wid < MB_WINS) ? atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) : 0;
   [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
     int slot_alive = (cb_wid >= 0 && cb_wid < MB_WINS &&
-                      atomic_load_explicit(&win_ad_rb_epoch[cb_wid], memory_order_relaxed) == cb_ep);
+                      atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) == cb_fep);
     if (done.status != MTLCommandBufferStatusCompleted ||
         (ccb && ccb.status != MTLCommandBufferStatusCompleted)) {
       if (slot_alive) gpu_record_failure(win);

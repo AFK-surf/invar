@@ -624,11 +624,12 @@ static gboolean update_again(gpointer data) {
   char pidbuf[32];
   snprintf(pidbuf, sizeof pidbuf, "%d", (int)getpid());
   int spawned = 0;
+  char **clean_env = mb_linux_clean_spawn_env();
   if (helper && root && sdir) {
     char *argv[] = {
       helper, "launch-slot", "--root", root, "--state-dir", sdir, "--exe", exe, "--wait-pid", pidbuf, NULL,
     };
-    spawned = g_spawn_async(root, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL) ? 1 : 0;
+    spawned = g_spawn_async(root, argv, clean_env, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL) ? 1 : 0;
     update_log(spawned ? "handed off relaunch to slot updater" : "failed to spawn slot updater");
   } else {
     char *log = update_dir("update.log");
@@ -636,9 +637,10 @@ static gboolean update_again(gpointer data) {
                                    "echo \"$(date -Iseconds) opened $0\" >> \"$1\"; exec \"$0\"",
                                    pidbuf);
     char *argv[] = {"/bin/sh", "-c", script, own_exe, log, NULL};
-    spawned = g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL) ? 1 : 0;
+    spawned = g_spawn_async(NULL, argv, clean_env, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL) ? 1 : 0;
     g_free(script), g_free(log);
   }
+  g_strfreev(clean_env);
   g_free(helper), g_free(root), g_free(sdir), g_free(exe);
   if (!spawned) {
     update_applying_now = 0;
