@@ -1548,6 +1548,11 @@ static const WinShapePiece *piece_cache_fill(WinShapeFont *sf, const WCHAR *s, i
     slot->clen[i] = (uint8_t)clen;
     slot->adv[i] = adv;
     slot->keys[i] = clen == 1 ? intern_bmp(sf, s[pos]) : intern(s + pos, clen, sf->size, sf->weight, sf->style);
+    if (slot->keys[i] < 0) {
+      // (memory out: no key for a cluster; the piece not kept, so a later shaping with memory again gets real keys)
+      slot->len = 0;
+      return NULL;
+    }
     pos += clen;
   }
   return slot;
@@ -1593,8 +1598,10 @@ static void win_shape_populate_from_out(WinShapeFont *sf, const WCHAR *s, int32_
       int32_t n_cl = ci_end - ci;
       if (expect_pos == tok_end && tok_len > 0 && tok_len <= WIN_PIECE_MAX_LEN &&
           n_cl > 0 && n_cl <= WIN_PIECE_MAX_LEN) {
+        bool keyed = true;  // (a cluster without a key, memory out: the piece not kept)
+        for (int32_t j = 0; j < n_cl; j++) keyed = keyed && (int)out[(ci + j) * 4 + 3] >= 0;
         uint32_t h = 0;
-        WinShapePiece *slot = piece_cache_slot(sf, s + tok_start, tok_len, &h);
+        WinShapePiece *slot = keyed ? piece_cache_slot(sf, s + tok_start, tok_len, &h) : NULL;
         if (slot) {
           slot->hash = h;
           slot->len = (uint8_t)tok_len;

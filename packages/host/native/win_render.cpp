@@ -6943,6 +6943,10 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           continue;
         }
         if (!ensure_lens_levels(lpw, lph)) {
+          // (glass_free unbound every slot, the atlas's too, and the capture: the pipeline bound again for what
+          // follows, the next glass captured anew)
+          bound = 0;
+          main_state(cur_rtv, pw, ph);
           start += 1 + child_n;
           continue;
         }

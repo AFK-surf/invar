@@ -2003,6 +2003,26 @@ static void test_text_oom_paths(void) {
   CHECK(n_entries == n0 && pool_len == pool0);
   int k1 = intern(a + 1, 2, 13.0, 400, 0);
   CHECK(k1 == n0 && intern(a, 1, 13.0, 400, 0) == k0 && intern(a + 1, 2, 13.0, 400, 0) == k1);
+  // a piece shaped while intern has no room: not kept with a key of none, kept with real keys once memory is back
+  {
+    WinShapeFont *sf = win_shape_font_get(13.25, 400, 0);  // (a size not shaped before: its glyphs new)
+    const WCHAR qz[] = {L'Q', L'Z'};
+    DWRITE_CLUSTER_METRICS *cm = NULL;
+    UINT32 cm_cap = 0;
+    if (sf) {
+      int was_cap_e = cap_entries;
+      cap_entries = n_entries;
+      test_text_oom = 1;
+      CHECK(piece_cache_fill(sf, qz, 2, &cm, &cm_cap) == NULL);
+      test_text_oom = 0;
+      cap_entries = was_cap_e;
+      CHECK(piece_cache_find(sf, qz, 2) == NULL);
+      const WinShapePiece *p = piece_cache_fill(sf, qz, 2, &cm, &cm_cap);
+      CHECK(p != NULL && p->keys[0] >= 0 && p->keys[1] >= 0);
+      CHECK(piece_cache_find(sf, qz, 2) == p);
+    }
+    free(cm);
+  }
   // a key of none: no glyph, nothing read past the entries
   double g[7] = {1, 1, 1, 1, 1, 1, 1};
   mb_host_glyph(-1, g);

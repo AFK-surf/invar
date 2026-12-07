@@ -805,6 +805,16 @@ static void test_donor_survives_glass_free(void) {
   CHECK(lens_lv[0].t == NULL);
   CHECK(test_donor_bound_calls >= 1);
   CHECK(test_donor_bound_dead == 0 && test_donor_bound_refs >= 1);
+  {
+    // (what follows the refused lens drawn with the pipeline bound again: the red mark after the words)
+    uint8_t *px = read_offscreen_bgra(W, H);
+    CHECK(px != NULL);
+    if (px) {
+      const uint8_t *r = px + (115 * W + 65) * 4;  // BGRA
+      CHECK(r[2] > 200 && r[1] < 60);
+    }
+    free(px);
+  }
   // the next frame, VRAM again: drawn, the lens too, the donor's hold let go with its pass (no SRV leaked: its levels
   // freed again by glass_free, a second time, without a fault)
   off_ok = 0;
