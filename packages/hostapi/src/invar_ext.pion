@@ -79,6 +79,10 @@ struct MicHooks {
   mut poll : (FixedArray[Double], Int) -> Int
 }
 
+struct MicPcmHook {
+  mut read_pcm : (FixedArray[Byte], Int) -> Int
+}
+
 struct LayerReadHooks {
   mut read_rgba : (Int, FixedArray[Byte], Int) -> Int
 }
@@ -138,6 +142,10 @@ fn mic_hooks_noop() -> MicHooks {
   }
 }
 
+fn mic_pcm_hook_noop() -> MicPcmHook {
+  MicPcmHook::{ read_pcm: fn(_out : FixedArray[Byte], _max_len : Int) -> Int { 0 } }
+}
+
 fn shader_hooks_noop() -> ShaderHooks {
   ShaderHooks::{
     create: fn(_id : Int, _msl : String, _glsl : String, _hlsl : String) -> Bool { false },
@@ -182,6 +190,7 @@ let wake_seq : AtomicInt = AtomicInt::new(0)
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mesh_hooks : MeshHooks = mesh_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
+let mic_pcm_hook : MicPcmHook = mic_pcm_hook_noop()
 let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
 let tilt_hooks : TiltHooks = tilt_hooks_noop()
 
@@ -233,6 +242,9 @@ pub let mic_max_bands : Int = 16
 /// Outside-event kind (`20`) posted by hosts when microphone state or amplitude levels update.
 pub let outside_mic : Int = 20
 
+/// Sample rate in Hz of 16-bit signed little-endian mono PCM returned by `mic_read_pcm`.
+pub let mic_pcm_sample_rate : Int = 16000
+
 /// Device orientation / tilt stream state codes returned in `tilt_poll` slot `0` and `outside_tilt` (`21`) events.
 pub let tilt_state_idle : Int = 0
 pub let tilt_state_starting : Int = 1
@@ -255,15 +267,22 @@ pub fn set_mic_hooks(
   mic_hooks.poll = poll
 }
 
+/// Installs the active microphone raw PCM16 (16 kHz mono LE) read hook alongside `set_mic_hooks`.
+pub fn set_mic_pcm_hook(read_pcm : (FixedArray[Byte], Int) -> Int) -> Unit {
+  mic_pcm_hook.read_pcm = read_pcm
+}
+
 /// Resets microphone hooks to no-ops (also called automatically by `set_host_ext`).
 pub fn reset_mic_hooks() -> Unit {
   let d = mic_hooks_noop()
   mic_hooks.start = d.start
   mic_hooks.stop = d.stop
   mic_hooks.poll = d.poll
+  mic_pcm_hook.read_pcm = mic_pcm_hook_noop().read_pcm
 }
 
 let saved_mic_hooks : MicHooks = mic_hooks_noop()
+let saved_mic_pcm_hook : MicPcmHook = mic_pcm_hook_noop()
 let has_saved_mic_hooks : Array[Bool] = [false]
 
 /// Saves the currently installed microphone hooks so a test harness can restore them after `set_host_ext`.
@@ -271,6 +290,7 @@ pub fn save_mic_hooks() -> Unit {
   saved_mic_hooks.start = mic_hooks.start
   saved_mic_hooks.stop = mic_hooks.stop
   saved_mic_hooks.poll = mic_hooks.poll
+  saved_mic_pcm_hook.read_pcm = mic_pcm_hook.read_pcm
   has_saved_mic_hooks[0] = true
 }
 
@@ -281,6 +301,7 @@ pub fn restore_mic_hooks() -> Unit {
     mic_hooks.start = saved_mic_hooks.start
     mic_hooks.stop = saved_mic_hooks.stop
     mic_hooks.poll = saved_mic_hooks.poll
+    mic_pcm_hook.read_pcm = saved_mic_pcm_hook.read_pcm
   }
 }
 
@@ -962,6 +983,16 @@ pub fn mic_poll(out : FixedArray[Double], max_len : Int) -> Int {
     return 0
   }
   (mic_hooks.poll)(out, max_len)
+}
+
+/// Drains captured microphone audio as 16 kHz mono signed 16-bit little-endian PCM bytes into
+/// `out[0..<max_len]` without heap allocation. Returns the exact (even) byte count written, or
+/// `0` if no audio is buffered, `max_len < 2`, or no host PCM backend is installed.
+pub fn mic_read_pcm(out : FixedArray[Byte], max_len : Int) -> Int {
+  if max_len < 2 || max_len > out.length() {
+    return 0
+  }
+  (mic_pcm_hook.read_pcm)(out, max_len)
 }
 
 /// Starts live device orientation / tilt capture. Returns `false` if no tilt sensor backend is

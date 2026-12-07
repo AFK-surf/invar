@@ -291,6 +291,14 @@ extern "C" int32_t mb_host_mic_poll(double *out, int32_t max_len) {
   return n;
 }
 
+extern "C" int32_t mb_host_mic_read_pcm(uint8_t *out, int32_t max_len) {
+  win_mic_ensure_lock();
+  EnterCriticalSection(&g_win_mic_cs);
+  int32_t n = mb_mic_dsp_read_pcm16(&g_win_mic_dsp, out, max_len);
+  LeaveCriticalSection(&g_win_mic_cs);
+  return n;
+}
+
 extern "C" void mb_mic_tell(mb_outside_fn f) {
   win_mic_ensure_lock();
   int32_t st = 0, seq = 0;

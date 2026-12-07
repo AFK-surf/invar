@@ -188,3 +188,49 @@ test "mic_hooks_saved_and_restored_across_tester_dispose" {
   }
   hostapi::set_host_ext(prev)
 }
+
+test "mic_stream_read_pcm_and_hook_restore" {
+  let prev = hostapi::host_ext()
+  let pcm_sentinel = [0]
+  hostapi::set_mic_pcm_hook(fn(_out : FixedArray[Byte], _max_len : Int) -> Int {
+    pcm_sentinel[0] = pcm_sentinel[0] + 1
+    2
+  })
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(_v : view::View) { () })
+  })
+  t.mic_enable()
+  let s = MicStream::new(bands=4, smoothing=0.0)
+  let buf = FixedArray::make(8, b'\x00')
+  if s.read_pcm(buf, 8) != 0 {
+    panic("stopped MicStream::read_pcm must return 0")
+  }
+  if !s.start() {
+    panic("MicStream::start must succeed under Tester::mic_enable")
+  }
+  let sb = StringBuilder::new()
+  sb.write_byte(b'\x34')
+  sb.write_byte(b'\x12')
+  sb.write_byte(b'\x78')
+  sb.write_byte(b'\x56')
+  sb.write_byte(b'\xbc')
+  sb.write_byte(b'\x9a')
+  t.mic_push_pcm(sb.take_bytes())
+  let n1 = s.read_pcm(buf, 4)
+  if n1 != 4 || buf[0] != b'\x34' || buf[1] != b'\x12' || buf[2] != b'\x78' || buf[3] != b'\x56' {
+    panic("first read_pcm must drain 4 bytes in order")
+  }
+  let n2 = s.read_pcm(buf, 8)
+  if n2 != 2 || buf[0] != b'\xbc' || buf[1] != b'\x9a' {
+    panic("second read_pcm must drain remaining 2 bytes")
+  }
+  if s.read_pcm(buf, 8) != 0 {
+    panic("empty ring must return 0")
+  }
+  s.destroy()
+  t.dispose()
+  if hostapi::mic_read_pcm(buf, 8) != 2 || pcm_sentinel[0] != 1 {
+    panic("Tester::dispose must restore outer mic pcm hook")
+  }
+  hostapi::set_host_ext(prev)
+}

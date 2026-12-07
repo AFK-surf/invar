@@ -3311,6 +3311,13 @@ int32_t mb_host_mic_poll(double *out, int32_t max_len) {
   return n;
 }
 
+int32_t mb_host_mic_read_pcm(uint8_t *out, int32_t max_len) {
+  pthread_mutex_lock(&g_mic_lock);
+  int32_t n = mb_mic_dsp_read_pcm16(&g_mic_dsp, out, max_len);
+  pthread_mutex_unlock(&g_mic_lock);
+  return n;
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_micPcm(JNIEnv *env, jclass c, jshortArray samples, jint count,
                                                     jint sampleRate, jint gen) {
   (void)c;

@@ -7177,6 +7177,19 @@ void main() {
   let micDcX = 0;
   let micDcY = 0;
   let micGestureCleanup = null;
+  const MIC_PCM_RATE = 16000;
+  const MIC_PCM_CAP = 16000;
+  const micPcmRing = new Int16Array(MIC_PCM_CAP);
+  let micPcmRead = 0;
+  let micPcmWrite = 0;
+  let micPcmCount = 0;
+  let micPcmPhase = 0;
+  let micPcmPrev = 0;
+  let micPcmHasPrev = false;
+  let micPcmDcX = 0;
+  let micPcmDcY = 0;
+  let micProcNode = null;
+  let micSinkGain = null;
 
   function micRecomputeBands(sr, nb) {
     const rate = sr >= 8000 && sr <= 192000 ? sr : 48000;
@@ -7243,9 +7256,65 @@ void main() {
     micBands.fill(0);
     micDcX = 0;
     micDcY = 0;
+    micPcmRead = 0;
+    micPcmWrite = 0;
+    micPcmCount = 0;
+    micPcmPhase = 0;
+    micPcmPrev = 0;
+    micPcmHasPrev = false;
+    micPcmDcX = 0;
+    micPcmDcY = 0;
+  }
+
+  function micPushPcmBlock(ch0, sr) {
+    const rate = sr >= 8000 && sr <= 192000 ? sr : 48000;
+    const step = MIC_PCM_RATE / rate;
+    for (let i = 0; i < ch0.length; i++) {
+      let raw = ch0[i];
+      if (!Number.isFinite(raw)) raw = 0;
+      else if (raw > 4) raw = 4;
+      else if (raw < -4) raw = -4;
+      const y = raw - micPcmDcX + 0.995 * micPcmDcY;
+      micPcmDcX = raw;
+      micPcmDcY = y;
+      if (!micPcmHasPrev) {
+        micPcmPrev = y;
+        micPcmHasPrev = true;
+        micPcmPhase = 0;
+      }
+      micPcmPhase += step;
+      while (micPcmPhase >= 1) {
+        micPcmPhase -= 1;
+        let frac = step > 0 ? 1 - micPcmPhase / step : 1;
+        if (frac < 0) frac = 0;
+        else if (frac > 1) frac = 1;
+        let s = micPcmPrev + (y - micPcmPrev) * frac;
+        if (s > 1) s = 1;
+        else if (s < -1) s = -1;
+        let q = Math.round(s * 32767);
+        if (q > 32767) q = 32767;
+        else if (q < -32768) q = -32768;
+        if (micPcmCount >= MIC_PCM_CAP) {
+          micPcmRead = (micPcmRead + 1) % MIC_PCM_CAP;
+          micPcmCount = MIC_PCM_CAP - 1;
+        }
+        micPcmRing[micPcmWrite] = q;
+        micPcmWrite = (micPcmWrite + 1) % MIC_PCM_CAP;
+        micPcmCount++;
+      }
+      micPcmPrev = y;
+    }
   }
 
   function micTeardown() {
+    if (micProcNode) {
+      try { micProcNode.onaudioprocess = null; micProcNode.disconnect(); } catch (_) {}
+      micProcNode = null;
+    }
+    if (micSinkGain) {
+      try { micSinkGain.disconnect(); } catch (_) {}
+      micSinkGain = null;
+    }
     if (micGestureCleanup) {
       micGestureCleanup();
       micGestureCleanup = null;
@@ -7357,6 +7426,25 @@ void main() {
       analyser.fftSize = MIC_WIN;
       analyser.smoothingTimeConstant = 0;
       src.connect(analyser);
+      if (typeof ctx.createScriptProcessor === 'function') {
+        try {
+          const proc = ctx.createScriptProcessor(2048, 1, 1);
+          const sink = ctx.createGain();
+          sink.gain.value = 0;
+          proc.onaudioprocess = (ev) => {
+            if (gen !== micGen || micState !== 2) return;
+            const buf = ev.inputBuffer;
+            if (buf && buf.numberOfChannels > 0) {
+              micPushPcmBlock(buf.getChannelData(0), ctx.sampleRate || 48000);
+            }
+          };
+          src.connect(proc);
+          proc.connect(sink);
+          sink.connect(ctx.destination);
+          micProcNode = proc;
+          micSinkGain = sink;
+        } catch (_) {}
+      }
       micStream = stream;
       micCtx = ctx;
       micAnalyser = analyser;
@@ -7429,6 +7517,20 @@ void main() {
     out[3] = micPeak;
     for (let k = 0; k < nb; k++) out[4 + k] = micBands[k];
     return 4 + nb;
+  };
+
+  H.micReadPcm = (out, maxLen) => {
+    if (!out || maxLen < 2 || micPcmCount <= 0) return 0;
+    const maxSamples = (maxLen | 0) >> 1;
+    const n = Math.min(micPcmCount, maxSamples);
+    for (let i = 0; i < n; i++) {
+      const u = micPcmRing[micPcmRead] & 0xffff;
+      micPcmRead = (micPcmRead + 1) % MIC_PCM_CAP;
+      out[i * 2] = u & 0xff;
+      out[i * 2 + 1] = (u >> 8) & 0xff;
+    }
+    micPcmCount -= n;
+    return n * 2;
   };
 
   // ---- Device orientation / tilt stream (`DeviceOrientationEvent`, iOS Safari requestPermission) ----

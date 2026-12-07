@@ -384,6 +384,7 @@ pub fn install() -> Unit {
   hostapi::set_shader_hooks(shader_create, shader_destroy, shader_run)
   hostapi::set_mesh_hook(mesh_draw_batch)
   hostapi::set_mic_hooks(mic_start, mic_stop, mic_poll)
+  hostapi::set_mic_pcm_hook(mic_read_pcm)
   hostapi::set_layer_read_hook(layer_read_rgba)
   hostapi::set_tilt_hooks(tilt_start, tilt_stop, tilt_poll)
   hostapi::set_window_overlay_hooks(screen_work_area, window_set_level)

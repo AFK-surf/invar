@@ -145,6 +145,42 @@ int main(void) {
   (void)mb_mic_dsp_read(&dsp_f32, o_f32, 20);
   CHECK((int)o_f32[0] == MB_MIC_STATE_DENIED && o_f32[2] == 0.0 && o_f32[3] == 0.0, "non-active state zeroes levels");
 
+  // 7. 16 kHz mono PCM16 resampling ring buffer: exact 3:1 downsample from 48 kHz, amplitude preservation,
+  // drain semantics, overflow drop-oldest, and reset on non-active state transition.
+  {
+    MBMicDSP pcm_dsp;
+    mb_mic_dsp_init(&pcm_dsp, 8, 48000.0);
+    mb_mic_dsp_set_state(&pcm_dsp, MB_MIC_STATE_ACTIVE);
+    float tone48[4800]; // 100 ms at 48 kHz -> 1600 samples (3200 bytes) at 16 kHz
+    for (int i = 0; i < 4800; i++) {
+      tone48[i] = (float)(0.5 * sin(2.0 * pi * 440.0 * (double)i / 48000.0));
+    }
+    (void)mb_mic_dsp_push_f32(&pcm_dsp, tone48, 4800, 1, 48000.0, 700.0);
+    uint8_t buf[4096];
+    int32_t got = mb_mic_dsp_read_pcm16(&pcm_dsp, buf, (int32_t)sizeof(buf));
+    CHECK(got >= 3196 && got <= 3204 && (got % 2) == 0, "48kHz 100ms resamples to ~1600 samples (3200B)");
+    int32_t max_abs = 0;
+    for (int32_t i = 0; i < got; i += 2) {
+      int16_t s = (int16_t)((uint16_t)buf[i] | ((uint16_t)buf[i + 1] << 8));
+      int32_t a = s < 0 ? -s : s;
+      if (a > max_abs) max_abs = a;
+    }
+    CHECK(max_abs > 12000 && max_abs < 20000, "0.5-amp 440 Hz PCM16 peak near ~16384");
+    CHECK(mb_mic_dsp_read_pcm16(&pcm_dsp, buf, (int32_t)sizeof(buf)) == 0, "second drain returns 0");
+    CHECK(mb_mic_dsp_read_pcm16(&pcm_dsp, buf, 1) == 0, "max_bytes < 2 returns 0");
+
+    // Overflow drops oldest and keeps capacity bounded at MB_MIC_PCM_CAP samples.
+    float burst[3000];
+    for (int i = 0; i < 3000; i++) burst[i] = 0.25f;
+    for (int r = 0; r < 20; r++) {
+      (void)mb_mic_dsp_push_f32(&pcm_dsp, burst, 3000, 1, 48000.0, 800.0 + (double)r * 20.0);
+    }
+    CHECK(pcm_dsp.pcm_count == MB_MIC_PCM_CAP, "PCM ring caps at MB_MIC_PCM_CAP on overflow");
+    mb_mic_dsp_set_state(&pcm_dsp, MB_MIC_STATE_IDLE);
+    CHECK(pcm_dsp.pcm_count == 0, "non-active state clears PCM ring");
+    CHECK(mb_mic_dsp_read_pcm16(&pcm_dsp, buf, (int32_t)sizeof(buf)) == 0, "read after reset returns 0");
+  }
+
   if (g_failed != 0) {
     fprintf(stderr, "mic_dsp_test: %d assertion(s) failed\n", g_failed);
     return 1;
