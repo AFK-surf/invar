@@ -31,12 +31,45 @@ fn set_empty_buckets(cap : Int) -> Array[Int] {
   Array::make(cap, SET_BUCKET_EMPTY)
 }
 
-fn set_cap_for(count : Int) -> Int {
-  let mut cap = 8
-  while cap * 3 <= (count + 1) * 4 {
-    cap = cap * 2
+/// Most live elements a set can hold (`MAX_MAP_ENTRIES`: 13/16 of a `MAX_TABLE_CAP` table).
+let MAX_SET_ENTRIES : Int = 872415232
+
+/// True when one more used bucket (live + tombstones) would pass the 3/4 load
+/// factor (`Int64` arithmetic), so the caller rebuilds. A `MAX_TABLE_CAP` table
+/// cannot grow: past `MAX_SET_ENTRIES` used buckets it rebuilds at the same size
+/// to drop tombstones, and aborts only once the live elements themselves are full.
+fn set_needs_grow(used : Int, size : Int, len : Int) -> Bool {
+  if len >= MAX_TABLE_CAP {
+    if size + 1 > MAX_SET_ENTRIES {
+      panic("abort: Set capacity overflow")
+    }
+    return used + 1 > MAX_SET_ENTRIES
   }
-  cap
+  (used.to_int64() + 1L) * 4L >= len.to_int64() * 3L
+}
+
+/// True when at most a quarter of a `nodes` table of at least 64 slots is live,
+/// so removal compacts it (`Int64` arithmetic).
+fn set_needs_compact(size : Int, nodes_len : Int) -> Bool {
+  nodes_len >= 64 && size.to_int64() * 4L <= nodes_len.to_int64()
+}
+
+/// True when `cap` elements exceed what any set can hold (`MAX_SET_ENTRIES`).
+fn set_reserve_too_big(cap : Int) -> Bool {
+  cap > MAX_SET_ENTRIES
+}
+
+/// Aborts before reserving more elements than a set can hold.
+fn set_reserve_check(cap : Int) -> Unit {
+  if set_reserve_too_big(cap) {
+    panic("abort: Set capacity overflow")
+  }
+}
+
+/// Elements reserved for an input of `n` (possibly repeated) keys: a longer input
+/// than any set can hold is still legal when its distinct keys fit.
+fn set_input_presize(n : Int) -> Int {
+  if set_reserve_too_big(n) { MAX_SET_ENTRIES } else { n }
 }
 
 fn ordered_set_new_raw[K](
@@ -44,15 +77,26 @@ fn ordered_set_new_raw[K](
   eq : (K, K) -> Bool,
   is_custom_by : Bool,
 ) -> OrderedSet[K] {
+  ordered_set_with_capacity_raw(hash, eq, is_custom_by, 0)
+}
+
+/// Empty set whose buckets hold `cap` elements under the 3/4 load factor, with
+/// `nodes` reserved to match. `cap <= 0` reserves nothing beyond the 8 buckets.
+fn ordered_set_with_capacity_raw[K](
+  hash : (K) -> Int,
+  eq : (K, K) -> Bool,
+  is_custom_by : Bool,
+  cap : Int,
+) -> OrderedSet[K] {
   OrderedSet::{
     hash_fn: hash,
     eq_fn: eq,
     is_custom_by: is_custom_by,
     head: None,
     tail: None,
-    nodes: [],
+    nodes: if cap > 0 { Array::with_capacity(cap) } else { [] },
     free_slots: [],
-    buckets: set_empty_buckets(8),
+    buckets: set_empty_buckets(if cap > 0 { table_cap_for(cap - 1) } else { 8 }),
     size: 0,
     used: 0,
   }
@@ -90,9 +134,24 @@ pub fn ordered_set_new[K : MapKey]() -> OrderedSet[K] {
   )
 }
 
+/// Empty `MapKey` set pre-sized for `cap` elements: inserting up to `cap`
+/// distinct keys never grows or rehashes the table. `cap <= 0` is `ordered_set_new()`;
+/// aborts when `cap` exceeds the largest set (`872,415,232` elements).
+pub fn ordered_set_with_capacity[K : MapKey](cap : Int) -> OrderedSet[K] {
+  set_reserve_check(cap)
+  ordered_set_with_capacity_raw(mapkey_hash, mapkey_eq, false, cap)
+}
+
+/// `ordered_set_with_capacity` for `String` keys.
+pub fn ordered_set_with_capacity_str(cap : Int) -> OrderedSet[String] {
+  set_reserve_check(cap)
+  ordered_set_with_capacity_raw(str_map_key_hash, str_map_key_eq, false, cap)
+}
+
 /// Free-function form of `OrderedSet::from_array()`.
+/// Pre-sizes the table for `xs.length()` elements, so building never rehashes.
 pub fn ordered_set_from_array[K : MapKey](xs : Array[K]) -> OrderedSet[K] {
-  let s : OrderedSet[K] = ordered_set_new()
+  let s : OrderedSet[K] = ordered_set_with_capacity(set_input_presize(xs.length()))
   for x in xs {
     s.add(x)
   }
@@ -108,19 +167,25 @@ pub fn ordered_set_from_iter[K : MapKey](it : Iter[K]) -> OrderedSet[K] {
 
 /// Empty set keyed by a pair of `MapKey` types (`Set[(A, B)]`).
 pub fn ordered_set_new_pair[A : MapKey, B : MapKey]() -> OrderedSet[(A, B)] {
-  OrderedSet::new_by(fn(k : (A, B)) -> Int { pair_key_hash(k) }, fn(
-    a : (A, B),
-    b : (A, B),
-  ) -> Bool {
-    a.0.key_eq(b.0) && a.1.key_eq(b.1)
-  })
+  ordered_set_with_capacity_pair(0)
+}
+
+fn ordered_set_with_capacity_pair[A : MapKey, B : MapKey](cap : Int) -> OrderedSet[(A, B)] {
+  ordered_set_with_capacity_raw(
+    fn(k : (A, B)) -> Int { pair_key_hash(k) },
+    fn(a : (A, B), b : (A, B)) -> Bool {
+      a.0.key_eq(b.0) && a.1.key_eq(b.1)
+    },
+    true,
+    cap,
+  )
 }
 
 /// `ordered_set_from_array` for pair keys.
 pub fn ordered_set_from_array_pair[A : MapKey, B : MapKey](
   xs : Array[(A, B)],
 ) -> OrderedSet[(A, B)] {
-  let s : OrderedSet[(A, B)] = ordered_set_new_pair()
+  let s : OrderedSet[(A, B)] = ordered_set_with_capacity_pair(set_input_presize(xs.length()))
   for x in xs {
     s.add(x)
   }
@@ -138,19 +203,25 @@ pub fn ordered_set_from_iter_pair[A : MapKey, B : MapKey](
 
 /// Empty set keyed by a triple of `MapKey` types (`Set[(A, B, C)]`).
 pub fn ordered_set_new_triple[A : MapKey, B : MapKey, C : MapKey]() -> OrderedSet[(A, B, C)] {
-  OrderedSet::new_by(fn(k : (A, B, C)) -> Int { triple_key_hash(k) }, fn(
-    a : (A, B, C),
-    b : (A, B, C),
-  ) -> Bool {
-    a.0.key_eq(b.0) && a.1.key_eq(b.1) && a.2.key_eq(b.2)
-  })
+  ordered_set_with_capacity_triple(0)
+}
+
+fn ordered_set_with_capacity_triple[A : MapKey, B : MapKey, C : MapKey](cap : Int) -> OrderedSet[(A, B, C)] {
+  ordered_set_with_capacity_raw(
+    fn(k : (A, B, C)) -> Int { triple_key_hash(k) },
+    fn(a : (A, B, C), b : (A, B, C)) -> Bool {
+      a.0.key_eq(b.0) && a.1.key_eq(b.1) && a.2.key_eq(b.2)
+    },
+    true,
+    cap,
+  )
 }
 
 /// `ordered_set_from_array` for triple keys.
 pub fn ordered_set_from_array_triple[A : MapKey, B : MapKey, C : MapKey](
   xs : Array[(A, B, C)],
 ) -> OrderedSet[(A, B, C)] {
-  let s : OrderedSet[(A, B, C)] = ordered_set_new_triple()
+  let s : OrderedSet[(A, B, C)] = ordered_set_with_capacity_triple(set_input_presize(xs.length()))
   for x in xs {
     s.add(x)
   }
@@ -233,7 +304,7 @@ fn OrderedSet::compact_nodes[K](self : OrderedSet[K]) -> Unit {
   }
   self.nodes = new_nodes
   self.free_slots = []
-  self.rehash(set_cap_for(self.size))
+  self.rehash(table_cap_for(self.size))
 }
 
 /// `s.add_and_check(k)`: inserts `k` if absent, returning `true` iff newly inserted.
@@ -264,8 +335,8 @@ pub fn OrderedSet::add_and_check[K](self : OrderedSet[K], k : K) -> Bool {
       i = (i + 1) & mask
     }
   }
-  if (self.used + 1) * 4 >= self.buckets.length() * 3 {
-    self.rehash(set_cap_for(self.size + 1))
+  if set_needs_grow(self.used, self.size, self.buckets.length()) {
+    self.rehash(table_cap_for(self.size + 1))
     let nmask = self.buckets.length() - 1
     let mut j = h & nmask
     while self.buckets[j] >= 0 {
@@ -417,7 +488,7 @@ fn OrderedSet::remove_bucket[K](self : OrderedSet[K], b : Int) -> Unit {
   self.nodes[slot] = None
   self.free_slots.push(slot)
   self.size = self.size - 1
-  if self.nodes.length() >= 64 && self.size * 4 <= self.nodes.length() {
+  if set_needs_compact(self.size, self.nodes.length()) {
     self.compact_nodes()
   }
 }
@@ -472,7 +543,7 @@ fn OrderedSet::remove_slot[K](self : OrderedSet[K], slot : Int, h : Int, allow_c
   self.nodes[slot] = None
   self.free_slots.push(slot)
   self.size = self.size - 1
-  if allow_compact && self.nodes.length() >= 64 && self.size * 4 <= self.nodes.length() {
+  if allow_compact && set_needs_compact(self.size, self.nodes.length()) {
     self.compact_nodes()
   }
 }
@@ -491,7 +562,7 @@ pub fn OrderedSet::retain[K](self : OrderedSet[K], f : (K) -> Bool) -> Unit {
       None => break
     }
   }
-  if self.nodes.length() >= 64 && self.size * 4 <= self.nodes.length() {
+  if set_needs_compact(self.size, self.nodes.length()) {
     self.compact_nodes()
   }
 }
