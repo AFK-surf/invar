@@ -397,3 +397,139 @@ test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_c
 
   t.dispose()
 }
+
+fn dp_verify_paint_at_readers(t : Tree, ids : Array[NodeId], label : String) -> Unit {
+  for id in ids {
+    let at = id.at
+    let c = t.paint_content_at(at)
+    dp_assert(t.paint_id_at(at) == c.id, label + ": paint_id_at")
+    dp_assert(t.paint_w_at(at) == c.w, label + ": paint_w_at")
+    dp_assert(t.paint_h_at(at) == c.h, label + ": paint_h_at")
+    dp_assert(t.paint_draws_any_at(at) == c.draws_any, label + ": paint_draws_any_at")
+    dp_assert(t.paint_clips_at(at) == c.clips, label + ": paint_clips_at")
+    dp_assert(t.paint_clips_self_at(at) == c.clips_self, label + ": paint_clips_self_at")
+    dp_assert(t.paint_clips_way_at(at) == c.clips_way, label + ": paint_clips_way_at")
+    dp_assert(t.paint_radius_at(at) == c.radius, label + ": paint_radius_at")
+    dp_assert(dp_opt_eq(t.paint_corners_at(at), c.corners), label + ": paint_corners_at")
+    dp_assert(t.paint_ground_at(at) == c.ground, label + ": paint_ground_at")
+    dp_assert(t.paint_hosted_at(at) == c.hosted, label + ": paint_hosted_at")
+    dp_assert(t.paint_bones_at(at) == c.bones, label + ": paint_bones_at")
+    dp_assert(t.paint_bone_as_at(at) == c.bone_as, label + ": paint_bone_as_at")
+    dp_assert(t.paint_blur_at(at) == c.blur, label + ": paint_blur_at")
+    dp_assert(t.paint_ring_w_at(at) == c.ring.0, label + ": paint_ring_w_at")
+    dp_assert(t.paint_halo_w_at(at) == c.halo.0, label + ": paint_halo_w_at")
+    dp_assert(t.paint_adaptive_ink_at(at) == c.adaptive_ink, label + ": paint_adaptive_ink_at")
+    dp_assert(t.paint_has_glass_at(at) == c.glass.is_some(), label + ": paint_has_glass_at")
+    dp_assert(t.paint_has_image_at(at) == c.image.is_some(), label + ": paint_has_image_at")
+    dp_assert(t.paint_has_picture_at(at) == c.picture.is_some(), label + ": paint_has_picture_at")
+    dp_assert(t.paint_has_words_or_runs_at(at) == (c.words != "" || !c.runs.is_empty()), label + ": paint_has_words_or_runs_at")
+    dp_assert(t.paint_has_runs_at(at) == !c.runs.is_empty(), label + ": paint_has_runs_at")
+    dp_assert(t.paint_has_shadow_at(at) == ((c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0), label + ": paint_has_shadow_at")
+    dp_assert(t.paint_shadow_blur_at(at) == c.shadow.0, label + ": paint_shadow_blur_at")
+    dp_assert(t.paint_shadow_dy_at(at) == c.shadow.1, label + ": paint_shadow_dy_at")
+    dp_assert(t.paint_edge_w_at(at) == c.edge.0, label + ": paint_edge_w_at")
+    for ov in [false, true] {
+      let ref_after = c.edge.0 > 0.0 && (
+        t.holds_drawn(c.id) ||
+        c.image is Some(_) ||
+        c.words != "" ||
+        !c.runs.is_empty() ||
+        !c.rects.is_empty() ||
+        !c.shapes.is_empty() ||
+        !c.lines.is_empty() ||
+        c.hosted ||
+        ov
+      )
+      dp_assert(t.paint_edge_after_at(at, ov) == ref_after, label + ": paint_edge_after_at")
+    }
+    let ref_blank = !c.clips && c.ground == 0L && c.words == "" && c.runs.is_empty() && c.picture is Option::None && c.glass is Option::None
+    dp_assert(t.paint_root_blank_at(at) == ref_blank, label + ": paint_root_blank_at")
+  }
+}
+
+test "Tree::paint_*_at and each_drawn_paint_nodes_ord match Content across uncached, cached, focused, notch and words_edge" {
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    ids.push(root.id())
+    let _ = root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    let _ = root.box(fn(v : View) {
+      ids.push(v.id())
+      let _ = v
+        .width(Is(Some(140.0)))
+        .height(Is(Some(48.0)))
+        .ground(Is(0x112233FFL))
+        .edge(Is((1.5, 0xAABBCCFFL)))
+        .radius(Is(6.0))
+        .corners(Is(Some((4.0, 6.0, 8.0, 10.0))))
+        .shadow(Is((8.0, 3.0, 0x00000044L)))
+        .focus_ring(Is(Some((2.0, 1.0, 0x3399FFFFL))))
+        .notch(Is((12.0, 4.0, 1.0)))
+        .words(Is("focused + notch"))
+        .words_edge(Is((1.0, 0x000000FFL)))
+        .words_halo(Is((2.0, 0xFFFFFF88L)))
+        .adaptive_ink(Is(true))
+    })
+    let _ = root.box(fn(v : View) {
+      ids.push(v.id())
+      let _ = v
+        .width(Is(Some(100.0)))
+        .height(Is(Some(40.0)))
+        .clips(Is(true))
+        .glass(Is(Some(paint::Glass::frosted(blur=6.0, tint=0xFFFFFF40L, solid=0xEEEEEEFFL))))
+        .blur(Is(3.0))
+        .image(Is(Some(("img.png", "", 64))))
+    })
+    let _ = root.box(fn(v : View) {
+      ids.push(v.id())
+      let _ = v
+        .width(Is(Some(90.0)))
+        .height(Is(Some(28.0)))
+        .bones(Is(0xCCCCCCFFL))
+        .bone_whole(Is(true))
+        .shadow(Is((5.0, 2.0, 0x00000055L)))
+    })
+  })
+  t.focus_to(Some(ids[1]), visible=true)
+  t.frame(400.0, 300.0, now=16.0)
+
+  // Phase A: non-bones nodes uncached (n.content is None), bones node has eager snapshot
+  for i in 0..<3 {
+    dp_assert(t.nodes[ids[i].at].content is None, "paint_at Phase A expects non-bones node uncached")
+  }
+  dp_assert(t.nodes[ids[3].at].content is Some(_), "paint_at Phase A expects bones node snapshot")
+  dp_assert(t.has_notch_at(ids[1].at) && !t.has_notch_at(ids[2].at), "has_notch_at accuracy")
+  dp_assert(t.has_words_edge_at(ids[1].at) && !t.has_words_edge_at(ids[2].at), "has_words_edge_at accuracy")
+  dp_verify_paint_at_readers(t, ids, "uncached")
+
+  // Verify each_drawn_paint_nodes_ord delivers exact same (ord, flags, id, x, y, a, s, ux, uy) as each_drawn_paint_ord without admitting n.content
+  let node_walk : Array[(Int, Int, NodeId, Double, Double, Double, Double, Double, Double)] = []
+  t.each_drawn_paint_nodes_ord(fn(ord, flags, at, x, y, a, s, ux, uy) {
+    node_walk.push((ord, flags, t.paint_id_at(at), x, y, a, s, ux, uy))
+    false
+  })
+  for i in 0..<3 {
+    dp_assert(t.nodes[ids[i].at].content is None, "each_drawn_paint_nodes_ord must not admit n.content")
+  }
+  let content_walk : Array[(Int, Int, NodeId, Double, Double, Double, Double, Double, Double)] = []
+  t.each_drawn_paint_ord(fn(ord, flags, c, x, y, a, s, ux, uy) {
+    content_walk.push((ord, flags, c.id, x, y, a, s, ux, uy))
+    false
+  })
+  dp_assert(node_walk.length() == content_walk.length(), "walk count parity")
+  for i in 0..<node_walk.length() {
+    dp_assert(node_walk[i] == content_walk[i], "walk entry parity at \{i}")
+  }
+
+  // Phase B: cached (admit via second content walk)
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  for id in ids {
+    dp_assert(t.nodes[id.at].content is Some(_), "paint_at Phase B expects cached")
+  }
+  dp_verify_paint_at_readers(t, ids, "cached")
+
+  // Phase C: preserved snapshot after live mutation (paint_*_at must honor cached snapshot)
+  t.nodes[ids[2].at].look_mut().ground = 0xDEADBEEFL
+  dp_verify_paint_at_readers(t, ids, "preserved")
+
+  t.dispose()
+}

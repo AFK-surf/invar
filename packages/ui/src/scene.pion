@@ -1350,21 +1350,30 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   // in a shot drawn at more pixels a point than the host's glyphs are made at (words_zoom): its words' glyphs made
   // that much larger, as crisp, drawn that much smaller, where its font is said (`font`: size, weight, style, spacing)
   let zoom = words_zoom.v
-  let zoomed = match font {
-    Some((size, weight, style, spacing)) => zoomed_keys(tl.text, s, size, weight, style, spacing)
-    Option::None => Option::None
-  }
-  let (keys, z) = match zoomed {
-    Some(big) => (big, zoom)
-    Option::None => (s.keys, 1.0)
+  let mut keys = s.keys
+  let mut z = 1.0
+  if zoom != 1.0 {
+    match font {
+      Some((size, weight, style, spacing)) =>
+        match zoomed_keys(tl.text, s, size, weight, style, spacing) {
+          Some(big) => {
+            keys = big
+            z = zoom
+          }
+          Option::None => ()
+        }
+      Option::None => ()
+    }
   }
   let mark_line = glass_paint.ink_r > 0.0 || glass_paint.ink_line
-  let (word_cx, has_word_cx) = if mark_line && n > 0 {
-    ink_short_word_centers(tl, keys)
-  } else {
-    (empty_f64_fixed, empty_bool_fixed)
+  let mut word_cx = empty_f64_fixed
+  let mut has_word_cx = empty_bool_fixed
+  if mark_line && n > 0 {
+    let (wc, hwc) = ink_short_word_centers(tl, keys)
+    word_cx = wc
+    has_word_cx = hwc
   }
-  if text_runs.on && inst_owners.tree_painting is Option::None {
+  if text_runs.on && inst_owners.tree_painting_at < 0 {
     keep_text_runs(tl, ox, oy, fn(line) {
       if center_in >= 0.0 && line < tl.line_w.length() {
         dmax((center_in - tl.line_w[line]) / 2.0, 0.0)

@@ -184,6 +184,15 @@ struct SegFontShapes {
 }
 
 ///|
+struct FontMetrics {
+  asc : Double
+  desc : Double
+  gap : Double
+  cjk_asc : Double
+  cjk_desc : Double
+  whole_px : Bool
+}
+
 struct TextCache {
   fonts : Array[FontShapes]
   mut last_font : Option[FontShapes]
@@ -194,7 +203,7 @@ struct TextCache {
   mut seg_shaped : Int
   mut rich_thinned : Int
   mut seg_thinned : Int
-  metrics : collections::OrderedMap[Int64, (Double, Double, Double, Double, Double, Bool)]
+  metrics : collections::OrderedMap[Int64, FontMetrics]
   glyphs : collections::OrderedMap[Int, Glyph]
   mut atlas : Option[hostapi::PagedAtlas]
   mut colour_atlas : Option[hostapi::PagedAtlas]
@@ -640,21 +649,17 @@ fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : I
 ///|
 /// Ascent, descent and line height of the system font at this size (its
 /// code face, slanted, its serif face: `style`, @hostapi.style_mono, style_italic, style_serif).
-fn font_metrics(size : Double, weight : Int, style? : Int) -> (Double, Double, Double) {
-  let style = style.unwrap_or(0)
-
-  let (a, d, l, _, _, _) = all_metrics(size, weight, style)
-  (a, d, l)
+fn font_metrics(size : Double, weight : Int, style~ : Int = 0) -> (Double, Double, Double) {
+  let m = all_metrics(size, weight, style)
+  (m.asc, m.desc, m.gap)
 }
 
 ///|
 /// Ascent and descent of the font a Han ideograph falls back to at this size (Noto Sans CJK, PingFang, Microsoft
 /// YaHei): taller than most Latin faces. A host that does not say (a kept text from before) answers the font's own.
-fn han_metrics(size : Double, weight : Int, style? : Int) -> (Double, Double) {
-  let style = style.unwrap_or(0)
-
-  let (_, _, _, a, d, _) = all_metrics(size, weight, style)
-  (a, d)
+fn han_metrics(size : Double, weight : Int, style~ : Int = 0) -> (Double, Double) {
+  let m = all_metrics(size, weight, style)
+  (m.cjk_asc, m.cjk_desc)
 }
 
 ///|
@@ -747,14 +752,12 @@ pub fn line_baseline(line : Double, size? : Double, weight? : Int, em? : (Double
 ///|
 /// Whether the host sets a line of words on whole device pixels, as Android's StaticLayout does (its font metrics
 /// whole pixels too): the sixth number it answers of font_metrics, 1. A host that does not say does not.
-fn whole_pixel_lines(size : Double, weight : Int, style? : Int) -> Bool {
-  let style = style.unwrap_or(0)
-
-  all_metrics(size, weight, style).5
+fn whole_pixel_lines(size : Double, weight : Int, style~ : Int = 0) -> Bool {
+  all_metrics(size, weight, style).whole_px
 }
 
 ///|
-fn all_metrics(size : Double, weight : Int, style : Int) -> (Double, Double, Double, Double, Double, Bool) {
+fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
   // (the font's figures change no line of it: its metrics are the same either way)
@@ -767,14 +770,14 @@ fn all_metrics(size : Double, weight : Int, style : Int) -> (Double, Double, Dou
       let o = FixedArray::make(6, -1.0)
       h_font_metrics(size, weight, style, o)
       // (-1: not said)
-      let m = (
-        o[0],
-        o[1],
-        o[2],
-        if o[3] < 0.0 { o[0] } else { o[3] },
-        if o[4] < 0.0 { o[1] } else { o[4] },
-        o[5] == 1.0,
-      )
+      let m = FontMetrics::{
+        asc: o[0],
+        desc: o[1],
+        gap: o[2],
+        cjk_asc: if o[3] < 0.0 { o[0] } else { o[3] },
+        cjk_desc: if o[4] < 0.0 { o[1] } else { o[4] },
+        whole_px: o[5] == 1.0,
+      }
       text_cache.metrics.set(key, m)
       m
     }

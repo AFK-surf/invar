@@ -32,7 +32,8 @@ struct InstOwners {
   cell_x1 : Array[Double]
   tree_at : Array[Int]
   tree_gen : Array[Int]
-  mut tree_painting : Option[view::NodeId]
+  mut tree_painting_at : Int
+  mut tree_painting_gen : Int
   tree_words : collections::OrderedMap[view::NodeId, String]
   mark : Array[Int]
   own_colours : collections::OrderedSet[Int]
@@ -135,10 +136,19 @@ fn InstOwners::remove_at(self : InstOwners, k : Int) -> Unit {
 
 ///|
 /// The frame's contrast asked again from nothing: no instance's owner known, no node said in its own colours.
+fn InstOwners::tree_painting_opt(self : InstOwners) -> Option[view::NodeId] {
+  if self.tree_painting_at >= 0 {
+    Some(view::NodeId::{ at: self.tree_painting_at, gen: self.tree_painting_gen })
+  } else {
+    Option::None
+  }
+}
+
 fn inst_owners_clear() -> Unit {
   inst_owners.painting = -1
   inst_owners.clear_entries()
-  inst_owners.tree_painting = None
+  inst_owners.tree_painting_at = -1
+  inst_owners.tree_painting_gen = 0
   inst_owners.own_colours.clear()
   bone_insts.clear()
 }
@@ -163,16 +173,7 @@ fn inst_owners_kept() -> Bool {
 ///|
 /// Instance `k` drawn by the node being painted.
 fn inst_owned(k : Int) -> Unit {
-  let mut pat = -1
-  let mut pgen = 0
-  match inst_owners.tree_painting {
-    Some(id) => {
-      pat = id.at
-      pgen = id.gen
-    }
-    Option::None => ()
-  }
-  inst_owners.set_entry(k, inst_owners.painting, 0.0, 1.0, pat, pgen, 0)
+  inst_owners.set_entry(k, inst_owners.painting, 0.0, 1.0, inst_owners.tree_painting_at, inst_owners.tree_painting_gen, 0)
 }
 
 ///|

@@ -41,7 +41,7 @@ fn run_space(cu : Int) -> Bool {
 fn keep_text_runs(tl : TextLayout, ox : Double, oy : Double, dx : (Int) -> Double, cy0 : Double, cy1 : Double) -> Unit {
   // (a node of the window's tree's words, made where it is its own (0, 0) and kept to be composed wherever it is
   // drawn: read where it is drawn, tree_text_runs, not here)
-  if !text_runs.on || inst_owners.tree_painting is Some(_) {
+  if !text_runs.on || inst_owners.tree_painting_at >= 0 {
     return
   }
   text_runs_into(text_runs.runs, tl, ox, oy, dx, cy0, cy1)
@@ -89,7 +89,7 @@ fn text_runs_into(out : Array[TextRun], tl : TextLayout, ox : Double, oy : Doubl
 fn keep_rich_runs(lay : RichLayout, ox : Double, oy : Double, cy0 : Double, cy1 : Double) -> Unit {
   // (a node of the window's tree's words, made where it is its own (0, 0) and kept to be composed wherever it is
   // drawn: read where it is drawn, tree_text_runs, not here)
-  if !text_runs.on || inst_owners.tree_painting is Some(_) {
+  if !text_runs.on || inst_owners.tree_painting_at >= 0 {
     return
   }
   rich_runs_into(text_runs.runs, lay, ox, oy, cy0, cy1)

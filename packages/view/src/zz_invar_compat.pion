@@ -1926,6 +1926,323 @@ pub fn Tree::each_drawn_paint_ord(
   )
 }
 
+///|
+/// Node-index twin of `Tree::each_drawn_paint_ord` delivering `node_at : Int` directly without materializing
+/// `Content` for containers, culled nodes, or `view_blocks` cache hits. Pair with `Tree::paint_*_at` readers
+/// and call `Tree::paint_content_at(node_at)` only on actual `view_blocks` misses or rare effect paths.
+pub fn Tree::each_drawn_paint_nodes_ord(
+  self : Tree,
+  f : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  draws? : (Content) -> Bool,
+  offsets? : (Content) -> Bool,
+  draws_rev? : Int,
+  draws_at? : (Int, Int, Bool) -> Bool,
+  offsets_at? : (Int, Int) -> Bool,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+) -> Unit {
+  let draws_rev = draws_rev.unwrap_or(-1)
+  self.each_drawn_nodes_in_order(
+    f,
+    drawing?=draws,
+    draws_at?=draws_at,
+    offsets?=offsets,
+    offsets_at?=offsets_at,
+    skip_at?=skip_at,
+    drawing_rev=draws_rev,
+    want_flags=true,
+  )
+}
+
+///|
+/// Zero-alloc committed paint-field readers for `Tree::each_drawn_paint_nodes_ord`.
+/// Each reader honours a cached `n.content` snapshot (lifted, bones, filler, or preserved look) first and
+/// otherwise reads straight from the committed `Node` / `NodeLook` without materializing a `Content` struct.
+pub fn Tree::paint_id_at(self : Tree, at : Int) -> NodeId {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.id
+    Option::None => n.draw_id
+  }
+}
+
+pub fn Tree::paint_w_at(self : Tree, at : Int) -> Double {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.w
+    Option::None => n.lw
+  }
+}
+
+pub fn Tree::paint_h_at(self : Tree, at : Int) -> Double {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.h
+    Option::None => n.lh
+  }
+}
+
+pub fn Tree::paint_draws_any_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.draws_any
+    Option::None => n.draw_flag(content_draws_any)
+  }
+}
+
+pub fn Tree::paint_clips_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.clips
+    Option::None => n.look.clips
+  }
+}
+
+pub fn Tree::paint_clips_self_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.clips_self
+    Option::None => n.draw_flag(content_clips_self)
+  }
+}
+
+pub fn Tree::paint_clips_way_at(self : Tree, at : Int) -> Int {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.clips_way
+    Option::None => (n.draw_flags >> content_clips_way_shift) & 3
+  }
+}
+
+pub fn Tree::paint_radius_at(self : Tree, at : Int) -> Double {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.radius
+    Option::None => n.look.radius
+  }
+}
+
+pub fn Tree::paint_corners_at(self : Tree, at : Int) -> Option[(Double, Double, Double, Double)] {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.corners
+    Option::None => n.look.extra_part.corners
+  }
+}
+
+pub fn Tree::paint_ground_at(self : Tree, at : Int) -> Int64 {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.ground
+    Option::None => blend_ground(n.look.ground, n.look.ground_over)
+  }
+}
+
+pub fn Tree::paint_hosted_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.hosted
+    Option::None => n.hosted
+  }
+}
+
+pub fn Tree::paint_bones_at(self : Tree, at : Int) -> Int64 {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.bones
+    Option::None => 0L
+  }
+}
+
+pub fn Tree::paint_bone_as_at(self : Tree, at : Int) -> Int {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.bone_as
+    Option::None => 0
+  }
+}
+
+pub fn Tree::paint_blur_at(self : Tree, at : Int) -> Double {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.blur
+    Option::None => n.look.extra_part.blur
+  }
+}
+
+pub fn Tree::paint_ring_w_at(self : Tree, at : Int) -> Double {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.ring.0
+    Option::None => {
+      let ext = n.look.extra_part
+      if n.draw_flag(content_focused) {
+        match ext.focus_ring {
+          Some(r) => r.0
+          Option::None => ext.ring.0
+        }
+      } else {
+        ext.ring.0
+      }
+    }
+  }
+}
+
+pub fn Tree::paint_halo_w_at(self : Tree, at : Int) -> Double {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.halo.0
+    Option::None => n.look.extra_part.halo.0
+  }
+}
+
+pub fn Tree::paint_adaptive_ink_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.adaptive_ink
+    Option::None => n.look.extra_part.adaptive_ink
+  }
+}
+
+pub fn Tree::paint_has_glass_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.glass is Some(_)
+    Option::None => n.look.extra_part.glass is Some(_)
+  }
+}
+
+pub fn Tree::paint_has_image_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.image is Some(_)
+    Option::None => n.look.image_part.image is Some(_)
+  }
+}
+
+pub fn Tree::paint_has_picture_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.picture is Some(_)
+    Option::None => n.look.extra_part.picture is Some(_)
+  }
+}
+
+pub fn Tree::paint_has_words_or_runs_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.words != "" || !c.runs.is_empty()
+    Option::None => n.look.words != "" || !n.effective_runs().is_empty()
+  }
+}
+
+pub fn Tree::paint_has_runs_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => !c.runs.is_empty()
+    Option::None => !n.effective_runs().is_empty()
+  }
+}
+
+pub fn Tree::paint_has_shadow_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0
+    Option::None => {
+      let sh = n.look.extra_part.shadow
+      (sh.2 & 0xFFL) != 0L && sh.0 != 0.0
+    }
+  }
+}
+
+pub fn Tree::paint_shadow_blur_at(self : Tree, at : Int) -> Double {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.shadow.0
+    Option::None => n.look.extra_part.shadow.0
+  }
+}
+
+pub fn Tree::paint_shadow_dy_at(self : Tree, at : Int) -> Double {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.shadow.1
+    Option::None => n.look.extra_part.shadow.1
+  }
+}
+
+pub fn Tree::paint_edge_w_at(self : Tree, at : Int) -> Double {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.edge.0
+    Option::None => n.look.edge.0
+  }
+}
+
+pub fn Tree::paint_edge_after_at(self : Tree, at : Int, has_overlay : Bool) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) =>
+      c.edge.0 > 0.0 && (
+        self.holds_drawn(c.id) ||
+        c.image is Some(_) ||
+        c.words != "" ||
+        !c.runs.is_empty() ||
+        !c.rects.is_empty() ||
+        !c.shapes.is_empty() ||
+        !c.lines.is_empty() ||
+        c.hosted ||
+        has_overlay
+      )
+    Option::None => {
+      if n.look.edge.0 <= 0.0 {
+        return false
+      }
+      let ext = n.look.extra_part
+      self.holds_drawn(n.draw_id) ||
+      n.look.image_part.image is Some(_) ||
+      n.look.words != "" ||
+      !n.effective_runs().is_empty() ||
+      !ext.rects.is_empty() ||
+      !ext.shapes.is_empty() ||
+      !ext.lines.is_empty() ||
+      n.hosted ||
+      has_overlay
+    }
+  }
+}
+
+pub fn Tree::paint_root_blank_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => !c.clips && c.ground == 0L && c.words == "" && c.runs.is_empty() && c.picture is Option::None && c.glass is Option::None
+    Option::None =>
+      !n.look.clips &&
+      blend_ground(n.look.ground, n.look.ground_over) == 0L &&
+      n.look.words == "" &&
+      n.effective_runs().is_empty() &&
+      n.look.extra_part.picture is Option::None &&
+      n.look.extra_part.glass is Option::None
+  }
+}
+
+///|
+/// Return the committed `Content` snapshot for `node_at`, materializing it on demand without forcing
+/// redundant `n.content` retention when the caller caches rendered output in `view_blocks`.
+pub fn Tree::paint_content_at(self : Tree, at : Int) -> Content {
+  self.nodes[at].read_content()
+}
+
+///|
+/// Fast scalar guards so hot paint paths skip allocating `(Double, Double, Double)` / `(Double, Int64)` tuples
+/// when a node has no notch or words edge.
+pub fn Tree::has_notch_at(self : Tree, at : Int) -> Bool {
+  !notches.is_empty() && self.paint_map_has(at, paint_map_notch)
+}
+
+pub fn Tree::has_words_edge_at(self : Tree, at : Int) -> Bool {
+  self.paint_map_has(at, paint_map_words_edge)
+}
+
 // ── Idle wakeup elimination: quiet_cycles, wake_from windows, node_cycles ──
 
 // kept across runs: per-Tree side table + 1-slot MRU cache for `View::cycle_resident` wake_from windows, cleared on `Tree::dispose`

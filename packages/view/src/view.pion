@@ -368,6 +368,7 @@ pub struct Tree {
   // the tree's own hot-path caches (perf_aux.pion), read with no lookup
   perf : PerfAux
   room : signals::Signal[(Double, Double)]
+  priv mut room_opt : Option[signals::Signal[(Double, Double)]]
   clock : signals::Signal[Double]
   mut frame_ms : Double
   beat : signals::Signal[Double]
@@ -773,11 +774,13 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     Some(f) => f()
     Option::None => 0.0
   }
+  let room = signals::signal_by((0.0, 0.0), same=pair_dd_eq)
   let t : Tree = Tree::{
     phys_id: next_phys_id(),
     has_life_callbacks: false,
     perf: perf_aux_new(),
-    room: signals::signal_by((0.0, 0.0), same=pair_dd_eq),
+    room: room,
+    room_opt: Some(room),
     clock: signals::signal(start, same=fn(a, b) { a == b }),
     frame_ms: start,
     beat: signals::signal(start, same=fn(a, b) { a == b }),
@@ -2245,6 +2248,7 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.inputs_aux_clear()
   self.perf_aux_clear()
   self.cycle_readers_clear()
+  self.room_opt = Option::None
   self.owner_maker_opt = Option::None
   self.words_measure_opt = Option::None
   self.owning_depth = 0
@@ -4312,7 +4316,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         b.moved = []
         bound_push_scopes(scopes)
         let prev_room = current_tree_room_ref.v
-        current_tree_room_ref.v = Some(tree.room)
+        current_tree_room_ref.v = tree.room_opt
         let reading_was = tree.binding_reading
         tree.binding_reading = at
         let looks_was = tree.looks_reading
@@ -8277,7 +8281,7 @@ pub fn View::measured[K : Eq](self : View, into content : Live[K], size : (K, Op
     match k.v {
       Some(v) => {
         let prev_room = current_tree_room_ref.v
-        current_tree_room_ref.v = Some(tree.room)
+        current_tree_room_ref.v = tree.room_opt
         let (mw, mh) = signals::untracked(fn() {
           size(v, match wm {
             .Exactly | .AtMost => Some(w)
